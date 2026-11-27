@@ -40,7 +40,7 @@ void usage() {
         "%s %s: Rock Band (Xbox 360) reimplementation (first skeleton)\n"
         "usage: %s [options] [disc.iso | game folder]\n"
         "  --song <id>          play one song directly (e.g. yyz), then quit\n"
-        "  --extra-disc <id>=<path>  additive songs: open another game's disc (gd-game-01, gd-game-02) and list its songs\n"
+        "  --extra-disc <id>=<path>  additive songs: open another game's disc (gd-game-01..04) and list its songs\n"
         "  --difficulty <0-3>   0 Easy, 1 Medium, 2 Hard, 3 Expert (default 3)\n"
         "  --autoplay           play the chart automatically\n"
         "  --no-fail            the rock meter cannot fail you\n"

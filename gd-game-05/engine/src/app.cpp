@@ -3910,7 +3910,44 @@ void App::startBand(const SongInfo& info, const Song& song, bool backdrop) {
                 };
             }
         }
-        band_->loadSong(parseMidi(data_->read(info.audio.midiPath)), &song);
+        // The band's performance MIDI drives the on-stage band's animation. A
+        // foreign song's MIDI lives on its own disc (data_ can't read it, and
+        // info.audio.midiPath is empty), so take its bytes from the shared
+        // reader. GH1 / GH2 / Rocks the 80s share Rock Band's band/venue track
+        // layout, so the band animates for a foreign song as for a native one.
+        // (Reading the empty native path used to throw "File not in archive" and
+        // reset the band, leaving a foreign song with NO BAND on stage.)
+        Bytes perfMidi = info.foreign() ? loadForeignMidi(foreignLib_, info) : data_->read(info.audio.midiPath);
+        // A GH3 foreign song ships no performance MIDI (its band/venue data is
+        // compiled QB, not a MIDI, so the reader returns no bytes). Borrow a
+        // native Rock Band song's performance MIDI so the band is still ON STAGE
+        // and animating generically — exact fretting to the foreign chart stays
+        // the known deferred limitation, but an absent band is a bug. Round-robin
+        // a native song for variety.
+        if (info.foreign() && perfMidi.empty()) {
+            std::vector<const SongInfo*> natives;
+            for (const SongInfo& s : songs_)
+                if (!s.foreign() && !s.audio.midiPath.empty()) natives.push_back(&s);
+            if (!natives.empty()) {
+                const SongInfo* nat = natives[size_t(std::max(0, info.foreignSong)) % natives.size()];
+                try {
+                    perfMidi = data_->read(nat->audio.midiPath);
+                } catch (const std::exception& e) {
+                    SDL_Log("band fallback midi: %s", e.what());
+                }
+            }
+        }
+        // parseMidi throws on empty/invalid bytes; keep the band present even
+        // with no usable MIDI by handing loadSong an empty tempo-only MidiFile.
+        MidiFile perf;
+        if (!perfMidi.empty()) {
+            try {
+                perf = parseMidi(perfMidi);
+            } catch (const std::exception& e) {
+                SDL_Log("band midi: %s", e.what());
+            }
+        }
+        band_->loadSong(perf, &song);
         // The characters enter with the world (World::start); a world already
         // started (the menus' world_panel) gets them at once.
         if (world_->started()) band_->enter();

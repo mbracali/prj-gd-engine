@@ -1324,9 +1324,10 @@ void UiManager::openGamepads() {
     gotoScreen("gamepads_screen");
 }
 
-// The yellow fret on Quick Play's song screen opens the "Custom songs" overlay
-// (additive songs, docs/guidelines/additive-wave2-contract.md §3). Returns true
-// when it handled the fret.
+// The BLUE fret on Quick Play's song screen opens the "Custom songs" overlay
+// (additive songs, docs/guidelines/additive-wave2-contract.md §3; gd-game-05 uses
+// blue because the yellow fret already changes Rock Band's song sort). Returns
+// true when it handled the fret.
 bool UiManager::openCustomSongs() {
     if (splash_ >= 0 || phase_ != Phase::Idle || !pending_.empty()) return false;
     if (currentScreen() != "qp_selsong_screen") return false;  // Quick Play only (wave 2)
@@ -1379,6 +1380,34 @@ void UiManager::drawGamepadsButton() {
     canvas_.flush();
 }
 
+// The "CUSTOM SONGS" hint pill on the Quick Play song screen (additive songs).
+// Bottom-left corner, clear of Rock Band's own help legend along the bottom
+// (whose yellow fret changes the sort). The blue fret opens the overlay, so the
+// pill carries a blue fret mark; a click opens it too.
+bool UiManager::customSongsHint(float& x0, float& y0, float& x1, float& y1) const {
+    if (splash_ >= 0 || phase_ != Phase::Idle || !pending_.empty()) return false;
+    if (currentScreen() != "qp_selsong_screen") return false;
+    x0 = 52, y0 = 650, x1 = 330, y1 = 692;
+    return true;
+}
+
+void UiManager::drawCustomSongsHint() {
+    float x0 = 0, y0 = 0, x1 = 0, y1 = 0;
+    if (!customSongsHint(x0, y0, x1, y1)) return;
+    const bool hover = mouseX_ >= x0 && mouseX_ <= x1 && mouseY_ >= y0 && mouseY_ <= y1;
+    PortDraw pd(*this);
+    pd.begin(0);
+    pill(pd, x0, y0, x1, y1, hover ? PortDraw::Color{0.3f, 0.55f, 1.f, 1} : PortDraw::Color{0.78f, 0.78f, 0.78f, 0.9f});
+    pill(pd, x0 + 2.5f, y0 + 2.5f, x1 - 2.5f, y1 - 2.5f, hover ? PortDraw::Color{0.08f, 0.18f, 0.45f, 0.95f} : PortDraw::Color{0.04f, 0.04f, 0.04f, 0.9f});
+    // The blue fret's mark (the blue fret opens it too).
+    const float cy = (y0 + y1) * 0.5f;
+    pd.quad(x0 + 22, cy - 4, x0 + 46, cy + 4, PortDraw::Color{0.3f, 0.55f, 1.f, 1});
+    canvas_.flush();
+    pd.begin(1);
+    pd.text("CUSTOM SONGS", (x0 + 56 + x1 - 18) * 0.5f, cy, (y1 - y0) * 0.62f, PortDraw::Color{1, 1, 1, 1}, 0x22);
+    canvas_.flush();
+}
+
 bool UiManager::mouse(float x, float y, bool click) {
     if (splash_ >= 0) {
         if (click) skipSplashes();
@@ -1390,6 +1419,10 @@ bool UiManager::mouse(float x, float y, bool click) {
     wheelHold_ = false;
     if (float x0, y0, x1, y1; gamepadsButton(x0, y0, x1, y1) && x >= x0 && x <= x1 && y >= y0 && y <= y1) {
         if (click) openGamepads();
+        return true;
+    }
+    if (float x0, y0, x1, y1; customSongsHint(x0, y0, x1, y1) && x >= x0 && x <= x1 && y >= y0 && y <= y1) {
+        if (click) openCustomSongs();
         return true;
     }
     for (PanelObj* p : current_->panels())
@@ -1440,9 +1473,13 @@ void UiManager::routeButton(int button, int player) {
                     int(phase_), int(pending_.size()));
         return;
     }
-    // Additive songs: the yellow fret on Quick Play's song screen opens the
-    // Custom Songs overlay (before the screen's own handlers see it).
-    if (button == kPad_Circle && openCustomSongs()) return;
+    // Additive songs: the BLUE fret on Quick Play's song screen opens the Custom
+    // Songs overlay (before the screen's own handlers see it). Rock Band's setlist
+    // already binds the YELLOW fret (kPad_Circle) to change the song sort, so the
+    // overlay sits on blue (kPad_Square) and yellow falls through to the native
+    // sort — they no longer collide (gd-game-05 is the special case on the fret;
+    // every other host opens the overlay on yellow).
+    if (button == kPad_Square && openCustomSongs()) return;
     const std::vector<Value> args{Value::integer(button), Value::integer(player)};
     // The ui object, the screen's script, GHScreen's auto back, the focus
     // panel's script, then PanelDir (the focused component, navigation).
@@ -1619,6 +1656,7 @@ void UiManager::draw() {
     } else {
         drawPanels(current_, phase_ == Phase::Out);
         drawGamepadsButton();
+        drawCustomSongsHint();  // the Quick Play "CUSTOM SONGS" pill (additive songs)
     }
     canvas_.flush();
     if (text_) text_->collect();

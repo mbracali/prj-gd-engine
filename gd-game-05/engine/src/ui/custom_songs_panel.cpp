@@ -156,7 +156,10 @@ private:
         rows_.clear();
         const auto& songs = ui.host().songs();
         if (view_ == View::Games) {
-            // Per-game collapsible folders: shared games first, then this game.
+            // Per-game collapsible folders: the shared games first, in canonical
+            // order by game id (01 GH1, 02 GH2, 03 Rocks the 80s, 04 GH3), then
+            // this game (05 Rock Band). The foreign songs arrive in disc-scan
+            // order, so the folders are sorted explicitly, not left in scan order.
             std::vector<std::string> order;
             std::map<std::string, std::vector<int>> groups;
             auto add = [&](bool foreign) {
@@ -168,7 +171,18 @@ private:
                     }
             };
             add(true);
-            add(false);
+            // Canonical rank by game id for the shared-game folder labels (the
+            // labels foreign_songs.cpp assigns per source disc).
+            auto rank = [](const std::string& label) {
+                if (label == "Guitar Hero") return 1;      // gd-game-01
+                if (label == "Guitar Hero II") return 2;   // gd-game-02
+                if (label == "Rocks the 80s") return 3;    // gd-game-03
+                if (label == "Guitar Hero III") return 4;  // gd-game-04
+                return 99;                                 // unknown source: after the rest
+            };
+            std::stable_sort(order.begin(), order.end(),
+                             [&](const std::string& a, const std::string& b) { return rank(a) < rank(b); });
+            add(false);  // the host (Rock Band) folder last
             for (const std::string& g : order) {
                 expanded_.try_emplace(g, false);  // folders start collapsed (spec)
                 rows_.push_back({true, g, -1});
