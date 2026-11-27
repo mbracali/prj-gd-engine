@@ -42,6 +42,7 @@
 #include "game/camera_director.h"
 #include "game/key_script.h"
 #include "game/light_presets.h"
+#include "game/foreign_songs.h"
 #include "game/song_db.h"
 #include "game/song_setup.h"
 #include "game/venue.h"
@@ -487,7 +488,7 @@ private:
     float practiceBackgroundDb() const;
     void makeGameParsers();
     void dropGameParsers();
-    void loadGameParsers(const SongAudio& audio);
+    void loadGameParsers(const SongInfo& info, const SongAudio& audio);
     void handleEvent(const SDL_Event& e);
     void handleAction(const InputEvent& a);
     // Mouse support in the menus (gd01's): `button` 0 hover, 1 left click, 3
@@ -709,7 +710,10 @@ private:
     int menuVenueSounds_ = 0;   // venue sounds played before the first song (the walks: none at boot, GD05-023)
     float overdriveDrainMs() const;
     int rbStars(const Player* p) const;
-    std::unique_ptr<VorbisStream> pendingStream_;
+    // The song's audio for the mixer: a native song's VorbisStream, or a
+    // foreign song's AudioSource (additive songs, game/foreign_songs.h).
+    std::unique_ptr<AudioSource> pendingStream_;
+    ForeignLibrary foreignLib_;  // additive songs: the discs the launcher shared (GDALL-042)
     float bandVolume_ = 1, guitarVolume_ = 1;
     int syncOffsetMs_ = 0;
     // Enhanced Options > Audio / Video Calibration (ms, + late): the heard
@@ -1205,6 +1209,19 @@ bool App::loadData(const std::string& path) {
         synth_.reset();
         musicLoader_.cancel(), musicLoader_.join(), musicPending_ = Music::None;
         data_ = std::move(data), rules_ = rules, songs_ = std::move(songs);
+        // Additive songs (GDALL-042): open the discs the launcher shared and
+        // append a SongInfo per foreign song (the custom-songs overlay lists
+        // them; --extra-disc on its own also makes them playable by id).
+        foreignLib_ = {};
+        for (SongInfo& fs : openForeignSongs(options_.extraDiscs, foreignLib_)) songs_.push_back(std::move(fs));
+        if (!foreignLib_.discs.empty())
+            SDL_Log("additive songs: %zu shared disc(s), %zu songs total", foreignLib_.discs.size(), songs_.size());
+        // GD05_DUMP_SONGS=1: list every song id (and the additive ones' source),
+        // for scripting --song and checking the additive catalogue.
+        if (SDL_getenv("GD05_DUMP_SONGS"))
+            for (const SongInfo& s : songs_)
+                SDL_Log("song: %s%s%s - %s", s.id.c_str(), s.foreign() ? " [" : "", s.foreign() ? (s.foreignLabel + "]").c_str() : "",
+                        s.name.c_str());
         // The sound effects: the banks decode here (all of them: ~0.1 s).
         const uint64_t t0 = SDL_GetTicksNS();
         synth_ = std::make_unique<Synth>();
@@ -1266,7 +1283,9 @@ bool App::loadSong(const SongInfo& info, int difficulty, bool autoplay, float ba
     stopMusic();
     mixer_.setVolumeDb(0);
     try {
-        song_ = std::make_unique<Song>(loadChart(*data_, info, rules_));
+        // Additive songs: a foreign song's chart (its guitar part) comes from
+        // its own game's gd-engine-core reader, not Rock Band's songs archive.
+        song_ = std::make_unique<Song>(info.foreign() ? loadForeignChart(foreignLib_, info) : loadChart(*data_, info, rules_));
         difficulty_ = std::clamp(difficulty, 0, kDifficultyCount - 1);
         // Without the menus: GD05_MODE (with the menus gameLoad set the mode).
         if (!ui_) {
@@ -1309,7 +1328,14 @@ bool App::loadSong(const SongInfo& info, int difficulty, bool autoplay, float ba
         const bool coopBlock = coop || (mode_ == DevMode::Practice && songBlock_ == "song_coop");
         const SongAudio& audio = coopBlock && info.coopAudio ? *info.coopAudio : info.audio;
         audio_ = &audio;
-        pendingStream_ = std::make_unique<VorbisStream>(data_->read(audio.moggPath));
+        // A foreign song's audio is on its own disc, decoded by its reader and
+        // wrapped as an AudioSource; a native song's is the disc's own mogg.
+        if (info.foreign()) {
+            pendingStream_ = loadForeignAudio(foreignLib_, info);
+            if (!pendingStream_) throw std::runtime_error("foreign song audio could not be opened");
+        } else {
+            pendingStream_ = std::make_unique<VorbisStream>(data_->read(audio.moggPath));
+        }
         // Face-off players own the face-off sections' gems: the parser fills
         // player_mask only with separate_parts and two players (0x823450B0)
         // [C]; the others play every gem.
@@ -1425,7 +1451,7 @@ bool App::loadSong(const SongInfo& info, int difficulty, bool autoplay, float ba
         failTicks_ = 0;
         exploded_ = false;
         setupPractice();
-        loadGameParsers(audio);
+        loadGameParsers(info, audio);
         // Development aid: GD05_LEFTY=1 (player 1), 2 (player 2) or 12 (both)
         // turns on the lefty flip (the options' lefty in the menus).
         if (const char* l = SDL_getenv("GD05_LEFTY")) input_.setLefty(SDL_strchr(l, '1') != nullptr, SDL_strchr(l, '2') != nullptr);
@@ -1612,10 +1638,15 @@ void App::dropGameParsers() {
     gameParsers_.reset();
 }
 
-void App::loadGameParsers(const SongAudio& audio) {
+void App::loadGameParsers(const SongInfo& info, const SongAudio& audio) {
     if (!ui_ || !song_) return;
     try {
-        const MidiFile midi = parseMidi(data_->read(audio.midiPath));
+        // Additive songs: a foreign song's performance MIDI (band/venue tracks)
+        // lives on its own disc; GH1/GH2 share Rock Band's band/venue track
+        // layout, so the band animates for a foreign song as for a native one.
+        const Bytes midiBytes = info.foreign() ? loadForeignMidi(foreignLib_, info) : data_->read(audio.midiPath);
+        if (midiBytes.empty()) return;
+        const MidiFile midi = parseMidi(midiBytes);
         if (gameParsers_) gameParsers_->load(midi, song_.get());
         if (eventsParser_) eventsParser_->load(ui_->interp(), midi, song_.get());
     } catch (const std::exception& e) {

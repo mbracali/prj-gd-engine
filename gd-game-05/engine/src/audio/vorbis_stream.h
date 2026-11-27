@@ -29,7 +29,7 @@ public:
     // Decodes up to `frames` frames into one buffer per channel; returns the
     // count decoded (less than asked only at the end of the stream).
     int decode(float* const* channelBuffers, int frames) override;
-    bool seek(uint64_t frame);
+    bool seek(uint64_t frame) override;
 
 private:
     Bytes data_;

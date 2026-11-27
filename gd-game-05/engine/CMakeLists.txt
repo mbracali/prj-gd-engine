@@ -76,6 +76,7 @@ target_sources(gd05 PRIVATE
   src/game/light_presets.cpp
   src/game/rules.cpp
   src/game/song_db.cpp
+  src/game/foreign_songs.cpp
   src/game/song_setup.cpp
   src/game/venue.cpp
   src/game/world.cpp
@@ -141,6 +142,7 @@ target_sources(gd05 PRIVATE
   src/ui/gamepad_panel.cpp
   src/ui/port_draw.cpp
   src/ui/enhanced_panel.cpp
+  src/ui/custom_songs_panel.cpp
   src/ui/natives_game.cpp
   src/ui/natives_meta.cpp
   src/ui/rb_natives.cpp

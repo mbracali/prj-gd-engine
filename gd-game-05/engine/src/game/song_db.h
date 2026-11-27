@@ -52,6 +52,17 @@ struct SongInfo {
     int context = 0;               // (context n)
     bool tutorial = false;         // a tutorial / drum trainer / test track (no rank), not in the song lists
     bool unlockable = false;       // (unlockable TRUE): a bonus song, unlocked by the tours only (SongMgr 0x82434020) [C data]
+    // Additive songs (GDALL-042, docs/guidelines/additive-wave2-contract.md): a
+    // song read from another installed game's disc, not Rock Band's own.
+    // foreignDisc >= 0 indexes App's foreign library; foreignSong is the song's
+    // index on that disc; foreignLabel is its section header ("Guitar Hero").
+    // audio.pans/vols/cores are the source song's (vols converted to Rock Band's
+    // dB); moggPath / midiPath are empty (the chart and audio come from the
+    // foreign reader, ui/../game/foreign_songs.*). Only the guitar part exists.
+    int foreignDisc = -1;
+    int foreignSong = -1;
+    std::string foreignLabel;
+    bool foreign() const { return foreignDisc >= 0; }
 };
 
 // The songs of config/gen/songs.dtb (retail build: _SHIP and HX_XBOX

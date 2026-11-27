@@ -1324,6 +1324,19 @@ void UiManager::openGamepads() {
     gotoScreen("gamepads_screen");
 }
 
+// The yellow fret on Quick Play's song screen opens the "Custom songs" overlay
+// (additive songs, docs/guidelines/additive-wave2-contract.md §3). Returns true
+// when it handled the fret.
+bool UiManager::openCustomSongs() {
+    if (splash_ >= 0 || phase_ != Phase::Idle || !pending_.empty()) return false;
+    if (currentScreen() != "qp_selsong_screen") return false;  // Quick Play only (wave 2)
+    playSfx("button_select");
+    // Back returns to Quick Play's song screen.
+    if (ScreenObj* g = screen("custom_songs_screen")) g->back = current_;
+    gotoScreen("custom_songs_screen");
+    return true;
+}
+
 // [I] Port (Owner wave 05, GD05-036): GAMEPADS as a button in the bottom-left
 // corner of the main menu, drawn like the options menu's buttons (a dark
 // pill with a light rim, white text, the focused one lit) and always there
@@ -1427,6 +1440,9 @@ void UiManager::routeButton(int button, int player) {
                     int(phase_), int(pending_.size()));
         return;
     }
+    // Additive songs: the yellow fret on Quick Play's song screen opens the
+    // Custom Songs overlay (before the screen's own handlers see it).
+    if (button == kPad_Circle && openCustomSongs()) return;
     const std::vector<Value> args{Value::integer(button), Value::integer(player)};
     // The ui object, the screen's script, GHScreen's auto back, the focus
     // panel's script, then PanelDir (the focused component, navigation).

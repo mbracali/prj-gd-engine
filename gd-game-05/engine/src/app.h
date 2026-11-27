@@ -3,9 +3,15 @@
 #pragma once
 
 #include <string>
+#include <utility>
+#include <vector>
 
 struct Options {
     std::string dataPath;  // disc image or extracted folder
+    // Additive songs (GDALL-042): (game id, disc path) pairs from
+    // --extra-disc <id>=<path> (the launcher passes the discs the player
+    // shared). Rock Band opens each through its game's gd-engine-core reader.
+    std::vector<std::pair<std::string, std::string>> extraDiscs;
     std::string song;      // --song <id>: play it, then quit
     int difficulty = 3;    // 0 Easy .. 3 Expert
     std::string part;      // --part guitar | bass | drum: the instrument played (the song's PART track)
