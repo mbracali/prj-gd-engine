@@ -95,6 +95,64 @@ target_link_libraries(gd01 PRIVATE SDL3::SDL3)
 # picks a core backend in Enhanced > Performance.
 add_subdirectory(${CMAKE_CURRENT_SOURCE_DIR}/../../gd-engine-core ${CMAKE_CURRENT_BINARY_DIR}/gd-engine-core)
 target_link_libraries(gd01 PRIVATE gdcore)
+# Additive songs wave 2: GH1 hosts GH2, Rocks the 80s (gdcore_gh1enc), GH3
+# (gdcore_gh3) and Rock Band 1 (gdcore_rb1). All four reader areas come in
+# transitively through `gdcore`, so no extra link is needed for them. GH3 is the
+# exception: its AudioStream decodes GH3's FSB3 / XMA1 stems through FFmpeg
+# (libavcodec, libavutil), exactly as gd-game-04 wires it. Without this wiring
+# gdcore_gh3 lists songs and loads charts but plays silence (gh3's
+# xma_stream.cpp guards on GDCORE_GH3_FFMPEG). GH1 has no videos of its own, so
+# only the reader is wired. Point GD01_GH3_FFMPEG_DIR at an FFmpeg prefix
+# (build_common.sh's build_ffmpeg) or leave it empty to use the system's
+# (pkg-config); with neither, GH3 additive songs still load but are silent.
+if(TARGET gdcore_gh3)
+  set(GD01_GH3_FFMPEG_DIR "" CACHE PATH "FFmpeg install prefix for the GH3 additive-songs audio reader")
+  set(gd01_gh3_ffmpeg_dir "${GD01_GH3_FFMPEG_DIR}")
+  if(ANDROID AND gd01_gh3_ffmpeg_dir)
+    set(gd01_gh3_ffmpeg_dir "${gd01_gh3_ffmpeg_dir}/${ANDROID_ABI}/ffmpeg-prefix")
+  endif()
+  if(gd01_gh3_ffmpeg_dir)
+    target_compile_definitions(gdcore_gh3 PRIVATE GDCORE_GH3_FFMPEG=1)
+    target_include_directories(gdcore_gh3 SYSTEM PRIVATE "${gd01_gh3_ffmpeg_dir}/include")
+    foreach(lib avcodec avutil)
+      find_library(GD01_GH3_FFMPEG_${lib} NAMES ${lib} PATHS "${gd01_gh3_ffmpeg_dir}/lib" NO_DEFAULT_PATH NO_CMAKE_FIND_ROOT_PATH)
+      if(NOT GD01_GH3_FFMPEG_${lib})
+        message(FATAL_ERROR "GD01_GH3_FFMPEG_DIR: no ${lib} library in ${gd01_gh3_ffmpeg_dir}/lib")
+      endif()
+      add_library(gd01_ffmpeg_${lib} SHARED IMPORTED)
+      if(WIN32)
+        file(GLOB dll "${gd01_gh3_ffmpeg_dir}/bin/${lib}-*.dll")
+        set_target_properties(gd01_ffmpeg_${lib} PROPERTIES IMPORTED_IMPLIB "${GD01_GH3_FFMPEG_${lib}}" IMPORTED_LOCATION "${dll}")
+        add_custom_command(TARGET gd01 POST_BUILD COMMAND ${CMAKE_COMMAND} -E copy_if_different "${dll}" "$<TARGET_FILE_DIR:gd01>")
+      else()
+        set_target_properties(gd01_ffmpeg_${lib} PROPERTIES IMPORTED_LOCATION "${GD01_GH3_FFMPEG_${lib}}")
+        if(NOT APPLE AND NOT ANDROID)
+          # The file named by the library's SONAME (libavcodec.so.61), copied next to the program.
+          file(GLOB sonames "${gd01_gh3_ffmpeg_dir}/lib/lib${lib}.so.[0-9]*")
+          list(FILTER sonames INCLUDE REGEX "\\.so\\.[0-9]+$")
+          add_custom_command(TARGET gd01 POST_BUILD COMMAND ${CMAKE_COMMAND} -E copy_if_different ${sonames} "$<TARGET_FILE_DIR:gd01>")
+        endif()
+      endif()
+      target_link_libraries(gdcore_gh3 PRIVATE gd01_ffmpeg_${lib})
+    endforeach()
+    if(NOT APPLE AND NOT ANDROID AND NOT WIN32)
+      set_target_properties(gd01 PROPERTIES BUILD_WITH_INSTALL_RPATH ON INSTALL_RPATH "$ORIGIN")
+    endif()
+    message(STATUS "gd01: GH3 additive-songs audio with FFmpeg (${gd01_gh3_ffmpeg_dir})")
+  else()
+    find_package(PkgConfig QUIET)
+    if(PkgConfig_FOUND)
+      pkg_check_modules(GD01_GH3_FFMPEG IMPORTED_TARGET libavcodec libavutil)
+    endif()
+    if(TARGET PkgConfig::GD01_GH3_FFMPEG)
+      target_compile_definitions(gdcore_gh3 PRIVATE GDCORE_GH3_FFMPEG=1)
+      target_link_libraries(gdcore_gh3 PRIVATE PkgConfig::GD01_GH3_FFMPEG)
+      message(STATUS "gd01: GH3 additive-songs audio with system FFmpeg (pkg-config)")
+    else()
+      message(STATUS "gd01: no FFmpeg for GH3 additive songs: GH3 songs load charts but play silence")
+    endif()
+  endif()
+endif()
 # The SPIR-V of the core renderer's shaders (the gd shader dialect's k<Name>Vs /
 # k<Name>Fs strings), compiled at build time for the SDL3 GPU and Vulkan
 # backends: core_renderer_spirv.h (k<Name>VsSpirv...), on the include path
