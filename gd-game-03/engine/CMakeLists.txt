@@ -59,6 +59,7 @@ target_sources(gd03 PRIVATE
   src/devaids/menu_keys.cpp
   src/devaids/screenshot.cpp
   src/game/camera_director.cpp
+  src/game/foreign_songs.cpp
   src/game/band.cpp
   src/game/band_performer.cpp
   src/game/chart.cpp
@@ -126,6 +127,7 @@ target_sources(gd03 PRIVATE
   src/ui/store.cpp
   src/ui/char_select.cpp
   src/ui/multi_select.cpp
+  src/ui/custom_songs_panel.cpp
   src/ui/gamepad_panel.cpp
   src/ui/port_draw.cpp
   src/ui/enhanced_panel.cpp

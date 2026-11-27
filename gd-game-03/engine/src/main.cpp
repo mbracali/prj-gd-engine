@@ -43,6 +43,7 @@ void usage() {
         "  --difficulty <0-3>   0 Easy, 1 Medium, 2 Hard, 3 Expert (default 3)\n"
         "  --autoplay           play the chart automatically\n"
         "  --no-fail            the rock meter cannot fail you\n"
+        "  --extra-disc <id>=<path>  additive songs: play another game's disc (e.g. gd-game-02=gh2.iso)\n"
         "  --selftest           check the data, auto-play every chart and check the rules headlessly\n"
         "  --scenetest          parse every .milo_ps2 scene and report decoded objects per class\n"
         "  --scripttest         load every script, run the boot scripts with stub objects and report (GD03_UILOG=1 logs\n"
@@ -184,6 +185,11 @@ int run(int argc, char** argv) {
         else if (a == "--difficulty") opt.difficulty = std::atoi(value().c_str());
         else if (a == "--autoplay") opt.autoplay = true;
         else if (a == "--no-fail") opt.noFail = true;
+        else if (a == "--extra-disc") {  // additive songs: "<game-id>=<disc path>"
+            const std::string v = value();
+            const size_t eq = v.find('=');
+            if (eq != std::string::npos) opt.extraDiscs.emplace_back(v.substr(0, eq), v.substr(eq + 1));
+        }
         else if (a == "--selftest") selftest = true;
         else if (a == "--scenetest") scenetest = true;
         else if (a == "--shadertest") shadertest = true;

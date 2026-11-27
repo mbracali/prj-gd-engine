@@ -1099,6 +1099,15 @@ void UiManager::openGamepads() {
     gotoScreen("gamepads_screen");
 }
 
+bool UiManager::openCustomSongs() {
+    if (splash_ >= 0 || phase_ != Phase::Idle || !pending_.empty()) return false;
+    if (currentScreen() != "qp_selsong_screen") return false;  // Quick Play only (wave 2)
+    playSfx("button_select");
+    if (ScreenObj* g = screen("custom_songs_screen")) g->back = current_;  // Back returns to Quick Play
+    gotoScreen("custom_songs_screen");
+    return true;
+}
+
 bool UiManager::mouse(float x, float y, bool click) {
     if (splash_ >= 0) {
         if (click) skipSplashes();

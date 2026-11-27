@@ -32,6 +32,7 @@
 #include "game/autoplay.h"
 #include "game/band.h"
 #include "game/band_performer.h"
+#include "game/foreign_songs.h"
 #include "game/camera_director.h"
 #include "game/key_script.h"
 #include "game/light_presets.h"
@@ -345,7 +346,7 @@ private:
     void setupPractice();
     void makeGameParsers();
     void dropGameParsers();
-    void loadGameParsers(const SongAudio& audio);
+    void loadGameParsers(const SongInfo& info, const SongAudio& audio);
     void handleEvent(const SDL_Event& e);
     void handleAction(const InputEvent& a);
     // Mouse support in the menus (gd01's): `button` 0 hover, 1 left click, 3
@@ -426,6 +427,7 @@ private:
     float trackFactor_ = 1;
     Rules playRules_;
     std::vector<SongInfo> songs_;
+    ForeignLibrary foreignLib_;  // additive songs: discs the launcher shared (GDALL-042)
     bool running_ = true;
     bool restart_ = false;  // Enhanced's Restart Now: runApp starts the game again
     int exitCode_ = 0;
@@ -881,6 +883,15 @@ bool App::loadData(const std::string& path) {
         trackTried_ = false;
         synth_.reset();
         data_ = std::move(data), rules_ = rules, songs_ = std::move(songs);
+        // Additive songs (GDALL-042): append the songs of the discs the launcher
+        // shared (other games the player exposed). Each foreign song already has
+        // a real performance venue and its source anim tempo (openForeignSongs),
+        // so it lands in a lit stage with the band performing, not the empty
+        // two-player "battle" venue.
+        foreignLib_ = {};
+        for (SongInfo& fs : openForeignSongs(options_.extraDiscs, foreignLib_)) songs_.push_back(std::move(fs));
+        if (!foreignLib_.discs.empty())
+            SDL_Log("additive songs: %zu shared disc(s), %zu songs total", foreignLib_.discs.size(), songs_.size());
         // The sound effects: the banks decode here (all of them: ~0.1 s).
         const uint64_t t0 = SDL_GetTicksNS();
         synth_ = std::make_unique<Synth>();
@@ -941,7 +952,9 @@ bool App::loadSong(const SongInfo& info, int difficulty, bool autoplay, float ba
     stopMusic();
     mixer_.setVolumeDb(0);
     try {
-        song_ = std::make_unique<Song>(loadChart(*data_, info, rules_));
+        // Additive songs (GDALL-042): a foreign song's chart and audio come from
+        // its own game's reader, transcoded to Rocks the 80s's formats.
+        song_ = std::make_unique<Song>(info.foreign() ? loadForeignChart(foreignLib_, info) : loadChart(*data_, info, rules_));
         difficulty_ = std::clamp(difficulty, 0, kDifficultyCount - 1);
         // Without the menus: GD03_MODE (with the menus gameLoad set the mode).
         if (!ui_) {
@@ -971,7 +984,8 @@ bool App::loadSong(const SongInfo& info, int difficulty, bool autoplay, float ba
         if (auto b = info.blocks.find(songBlock_); ui_ && b != info.blocks.end()) block = &b->second;
         const SongAudio& audio = block ? *block : coop && info.coopAudio ? *info.coopAudio : info.audio;
         audio_ = &audio;
-        pendingStream_ = std::make_unique<VgsStream>(data_->read(audio.audioPath));
+        pendingStream_ = info.foreign() ? std::make_unique<VgsStream>(loadForeignVgs(foreignLib_, info))
+                                        : std::make_unique<VgsStream>(data_->read(audio.audioPath));
         // Face-off players own the face-off sections' gems: the parser fills
         // player_mask only with separate_parts and two players (0x823450B0)
         // [C]; the others play every gem.
@@ -1047,7 +1061,7 @@ bool App::loadSong(const SongInfo& info, int difficulty, bool autoplay, float ba
         failTicks_ = 0;
         exploded_ = false;
         setupPractice();
-        loadGameParsers(audio);
+        loadGameParsers(info, audio);
         // Development aid: GD03_LEFTY=1 (player 1), 2 (player 2) or 12 (both)
         // turns on the lefty flip (the options' lefty in the menus).
         if (const char* l = SDL_getenv("GD03_LEFTY")) input_.setLefty(SDL_strchr(l, '1') != nullptr, SDL_strchr(l, '2') != nullptr);
@@ -1232,10 +1246,10 @@ void App::dropGameParsers() {
     gameParsers_.reset();
 }
 
-void App::loadGameParsers(const SongAudio& audio) {
+void App::loadGameParsers(const SongInfo& info, const SongAudio& audio) {
     if (!ui_ || !song_) return;
     try {
-        const MidiFile midi = parseMidi(data_->read(audio.midiPath));
+        const MidiFile midi = parseMidi(info.foreign() ? loadForeignMidi(foreignLib_, info) : data_->read(audio.midiPath));
         if (gameParsers_) gameParsers_->load(midi, song_.get());
         if (eventsParser_) eventsParser_->load(ui_->interp(), midi, song_.get());
     } catch (const std::exception& e) {
@@ -2432,7 +2446,8 @@ void App::startBand(const SongInfo& info, const Song& song, bool backdrop) {
             };
             band_->excitement = [this] { return worldDriver_.excitementLevel(); };
         }
-        band_->loadSong(parseMidi(data_->read(info.audio.midiPath)), &song);
+        // Additive songs: the band animates from the foreign song's shared MIDI.
+        band_->loadSong(parseMidi(info.foreign() ? loadForeignMidi(foreignLib_, info) : data_->read(info.audio.midiPath)), &song);
         // The characters enter with the world (World::start); a world already
         // started (the menus' world_panel) gets them at once.
         if (world_->started()) band_->enter();
