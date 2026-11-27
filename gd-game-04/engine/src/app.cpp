@@ -374,7 +374,10 @@ void App::menuMouse(float x, float y, int button) {
     if (ports_) {
         const std::string item = ports_->itemAt(x, y, state);
         if (!item.empty()) {
-            if (button == 1) ports_->open(item == "gamepads" ? PortScreens::Id::Gamepads : PortScreens::Id::Enhanced), front_->soundEvent("ui_sfx_select");
+            const PortScreens::Id id = item == "gamepads"     ? PortScreens::Id::Gamepads
+                                       : item == "customsongs" ? PortScreens::Id::CustomSongs
+                                                               : PortScreens::Id::Enhanced;
+            if (button == 1) ports_->open(id), front_->soundEvent("ui_sfx_select");
             return;
         }
     }

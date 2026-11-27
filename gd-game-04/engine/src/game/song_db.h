@@ -32,6 +32,10 @@ struct SongInfo {
     // cores (1 = the player's guitar channel, muted on a miss), one per channel.
     int foreignDisc = -1;
     int foreignSong = -1;
+    // The source game's canonical id ordinal (1 GH1, 2 GH2, 3 Rocks the 80s,
+    // 5 Rock Band) so the Custom Songs overlay can list the source folders in
+    // the games' launch order instead of disc-scan order (wave-2 fixes rule 1).
+    int foreignOrder = 99;
     std::string foreignLabel;
     std::vector<float> foreignPans, foreignVols;
     std::vector<int> foreignCores;

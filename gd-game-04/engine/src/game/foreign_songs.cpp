@@ -88,6 +88,17 @@ ForeignLibrary& foreignLibrary() {
 std::vector<SongInfo> openForeignSongs(const std::vector<std::pair<std::string, std::string>>& extra, ForeignLibrary& lib) {
     std::vector<SongInfo> out;
 
+    // The source game's canonical id ordinal (gd-game-01..05), so the overlay
+    // lists folders in the games' launch order (wave-2 fixes rule 1).
+    auto orderOf = [](ForeignKind k) {
+        switch (k) {
+        case ForeignKind::Gh1: return 1;
+        case ForeignKind::Gh2: return 2;
+        case ForeignKind::Rt80s: return 3;
+        case ForeignKind::Rb1: return 5;
+        }
+        return 99;
+    };
     auto addDisc = [&](ForeignKind kind, const std::string& label, const std::string& prefix, int discIdx, auto& songs) {
         for (int j = 0; j < int(songs.size()); ++j) {
             const auto& m = songs[size_t(j)];
@@ -98,6 +109,7 @@ std::vector<SongInfo> openForeignSongs(const std::vector<std::pair<std::string, 
             info.artist = m.artist;
             info.foreignDisc = discIdx;
             info.foreignSong = j;
+            info.foreignOrder = orderOf(kind);
             info.foreignLabel = label;
             info.foreignPans = m.pans;
             info.foreignVols = m.vols;

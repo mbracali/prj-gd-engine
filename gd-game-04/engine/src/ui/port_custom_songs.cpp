@@ -111,6 +111,7 @@ private:
 
     struct Folder {
         std::string label;
+        int order = 99;  // the source game's canonical id ordinal (SongInfo::foreignOrder)
         std::vector<const SongInfo*> songs;
         bool open = true;
     };
@@ -129,11 +130,16 @@ private:
             for (Folder& g : folders_)
                 if (g.label == label) { f = &g; break; }
             if (!f) {
-                folders_.push_back({label, {}, true});
+                folders_.push_back({label, s->foreignOrder, {}, true});
                 f = &folders_.back();
             }
             f->songs.push_back(s);
         }
+        // List the source games in canonical launch order (gd-game id ascending:
+        // GH1, GH2, Rocks the 80s, Rock Band), not disc-scan order (wave-2 rule 1).
+        std::sort(folders_.begin(), folders_.end(), [](const Folder& a, const Folder& b) {
+            return a.order != b.order ? a.order < b.order : a.label < b.label;
+        });
         for (Folder& f : folders_)
             std::sort(f.songs.begin(), f.songs.end(), [](const SongInfo* a, const SongInfo* b) {
                 return (a->title.empty() ? a->name : a->title) < (b->title.empty() ? b->name : b->title);

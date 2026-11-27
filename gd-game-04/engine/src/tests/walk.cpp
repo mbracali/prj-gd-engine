@@ -76,11 +76,18 @@ Walk::Walk(const std::string& name) : name_(name) {
         steps_ = boot;
         steps_.push_back({"main_menu_fs", {D, D, C}, 10000});  // QUICKPLAY
         steps_.push_back({"quickplay_select_difficulty_fs", {"key:Return"}, 20000});
-        // The yellow fret (Fret2) on the setlist opens the Custom Songs overlay.
+        // The set list advertises CUSTOM SONGS on its help bar (the yellow pill):
+        // shoot it, then click:item (fails if the pill's itemRect is absent) which
+        // opens the overlay through the mouse / legend path.
+        steps_.push_back({"quickplay_setlist_fs", {"shot:setlist_legend", "click:item"}, 20000});
+        steps_.push_back({"port_custom_songs", {B}, 20000});  // back to the set list
+        // The yellow fret (Fret2) on the set list opens the same Custom Songs overlay.
         steps_.push_back({"quickplay_setlist_fs", {Action::Fret2}, 20000});
         // The overlay: shoot it, then open the folder and select its first song.
         steps_.push_back({"port_custom_songs", {"shot:customsongs", Action::Down, C}, 20000});
-        steps_.push_back({"song", {}, 30000});  // the foreign song plays
+        // The foreign song plays: shoot it a few seconds in to show the band on
+        // stage in a real venue (the foreign chart drives the highway).
+        steps_.push_back({"song", {Op("shot:foreign_ingame", 6000)}, 30000});
         steps_.push_back({"song_over", {}, 600000});
     } else if (name == "results_art") {
         // A quick play song as GD04_WALK_CHARACTER ("<name>[,<outfit>,<style>]",

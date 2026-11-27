@@ -77,7 +77,20 @@ std::array<uint8_t, 4> globalColor(FrontEnd& fe, const char* name, std::array<ui
     return c;
 }
 
-const char* itemLabel(const std::string& flowState) { return flowState == "main_menu_fs" ? "GAMEPADS" : "ENHANCED"; }
+// The screens that carry a port item on their help bar, and its text / fret.
+// GAMEPADS on the main menu (yellow), ENHANCED on Options (blue), CUSTOM SONGS
+// on the Quick Play set list (yellow, like the other games: wave-2 fixes rule 2).
+bool portItemState(const std::string& flowState) {
+    return flowState == "main_menu_fs" || flowState == "options_select_option_fs" || flowState == "quickplay_setlist_fs";
+}
+
+const char* itemLabel(const std::string& flowState) {
+    if (flowState == "main_menu_fs") return "GAMEPADS";
+    if (flowState == "quickplay_setlist_fs") return "CUSTOM SONGS";
+    return "ENHANCED";
+}
+
+const char* itemButton(const std::string& flowState) { return flowState == "options_select_option_fs" ? "blue" : "yellow"; }
 
 }  // namespace
 
@@ -221,7 +234,10 @@ void PortScreens::helpRect(int k, float& x0, float& y0, float& x1, float& y1) co
 // layout) when the screen's helpers lack it (ensureItem), so it looks and
 // lines up as GH3's do [C script add_user_control_helper].
 void PortScreens::ensureItem(const std::string& flowState) {
-    if (isOpen() || (flowState != "main_menu_fs" && flowState != "options_select_option_fs")) return;
+    if (isOpen() || !portItemState(flowState)) return;
+    // The set-list item only when there are foreign songs to show (the yellow
+    // fret there opens the overlay only when hasForeignSongs(); App gates both).
+    if (flowState == "quickplay_setlist_fs" && (!ctx_.foreignSongs || ctx_.foreignSongs().empty())) return;
     ui::UiSystem& ui = ctx_.fe.ui();
     const ui::Element* box = ui.find(qbkey::key("user_control_container"));
     if (!box || box->children.empty()) return;  // the screen's own helpers first
@@ -230,13 +246,13 @@ void PortScreens::ensureItem(const std::string& flowState) {
         if (c->text == label) return;
     qb::Struct p;
     qs::Vm::set(p, qbkey::key("Text"), qs::Vm::makeString(label));
-    qs::Vm::set(p, qbkey::key("button"), qs::Vm::makeKey(qbkey::key(flowState == "main_menu_fs" ? "yellow" : "blue")));
+    qs::Vm::set(p, qbkey::key("button"), qs::Vm::makeKey(qbkey::key(itemButton(flowState))));
     qs::Vm::set(p, qbkey::key("z"), qs::Vm::makeInt(100));
     ctx_.fe.vm().run(qbkey::key("add_user_control_helper"), p);
 }
 
 bool PortScreens::itemRect(const std::string& flowState, float& x0, float& y0, float& x1, float& y1) const {
-    if (flowState != "main_menu_fs" && flowState != "options_select_option_fs") return false;
+    if (!portItemState(flowState)) return false;
     // GH3's pill holding the item's text (ensureItem), its glyph to the left.
     const ui::UiSystem& ui = ctx_.fe.ui();
     const ui::Element* box = ui.find(qbkey::key("user_control_container"));
@@ -255,5 +271,7 @@ void PortScreens::drawItems(Canvas&, const std::string& flowState) { ensureItem(
 std::string PortScreens::itemAt(float x, float y, const std::string& flowState) const {
     float x0, y0, x1, y1;
     if (isOpen() || !itemRect(flowState, x0, y0, x1, y1) || x < x0 || x > x1 || y < y0 || y > y1) return "";
-    return flowState == "main_menu_fs" ? "gamepads" : "enhanced";
+    if (flowState == "main_menu_fs") return "gamepads";
+    if (flowState == "quickplay_setlist_fs") return "customsongs";
+    return "enhanced";
 }
