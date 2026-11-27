@@ -9,7 +9,9 @@
 #include "audio/audio_source.h"
 #include "data/midi.h"
 #include "gd/core/gh1/reader.h"
+#include "gd/core/gh1enc/reader.h"
 #include "gd/core/gh2/reader.h"
+#include "gd/core/gh3/reader.h"
 
 namespace {
 
@@ -20,7 +22,7 @@ const char* const kVenues[] = {"small_club_01", "big_club_01", "theater_01", "ar
                                "small_club_07", "big_club_07", "theater_05", "arena_05"};
 constexpr int kVenueCount = int(sizeof(kVenues) / sizeof(kVenues[0]));
 
-// Wraps a gd-engine-core reader audio stream (gd::core::gh1 or gh2) as a Rock
+// Wraps a gd-engine-core reader audio stream (gd::core::gh1, gh2, gh1enc, gh3) as a Rock
 // Band mixer AudioSource. The reader pads silence past the end, so we clamp to
 // the real length and report the frames actually produced, which the mixer uses
 // to know the song ended.
@@ -54,9 +56,21 @@ struct ForeignAudioSource : AudioSource {
 template <class NeutralChart>
 Song chartFrom(const NeutralChart& nc, const std::vector<uint8_t>& midiBytes) {
     Song song;
+    // Build the tempo map so ms<->tick (and Star Power's tick->measure) stay
+    // valid for the whole song. A default-constructed TempoMap has no entries,
+    // so any conversion would read past the end and crash; build() always seeds
+    // a 120 BPM / 4-4 map. GH3 ships no performance MIDI (rawMidi() is empty),
+    // so without this fallback a GH3 song would crash on its first conversion.
+    // GH3 gems carry absolute ms, so timing stays exact; only the band
+    // animation is off for GH3 (the accepted deferred limitation). GH1 / GH2 /
+    // Rocks the 80s / RB1 have real MIDI and use it.
     try {
-        if (!midiBytes.empty()) song.tempo.build(parseMidi(midiBytes));
+        if (!midiBytes.empty())
+            song.tempo.build(parseMidi(midiBytes));
+        else
+            song.tempo.build(MidiFile{});  // safe default (120 BPM, 480 ppq, 4-4)
     } catch (...) {
+        song.tempo.build(MidiFile{});  // parse failed: same safe fallback
     }
     const size_t gp = size_t(Part::Guitar);
     for (size_t d = 0; d < nc.difficulties.size() && d < size_t(kDifficultyCount); ++d) {
@@ -101,7 +115,8 @@ std::vector<SongInfo> openForeignSongs(const std::vector<std::pair<std::string, 
             // stay the band mix (no per-instrument tracks mapped). pans/vols/cores
             // are enough for the mixer in single play, as gd01/gd02's hosts do.
             // Rock Band's channel volume is dB (mixerTracks: gain = 10^(dB/20)).
-            // GH2/GH3/RB share that unit; GH1 is a linear gain, so convert it.
+            // GH2 / Rocks the 80s / GH3 / RB share that unit; GH1 is a linear
+            // gain, so convert it (volsAreLinear true only for GH1).
             info.audio.vols.resize(m.vols.size());
             for (size_t c = 0; c < m.vols.size(); ++c)
                 info.audio.vols[c] = volsAreLinear ? 20.f * std::log10(std::max(m.vols[c], 1e-5f)) : m.vols[c];
@@ -131,8 +146,28 @@ std::vector<SongInfo> openForeignSongs(const std::vector<std::pair<std::string, 
             const auto& list = songs;
             auto meta = [&list](int j) -> const gd::core::gh2::SongMeta& { return list[size_t(j)]; };
             addDisc(std::move(fd), int(songs.size()), "gh2_", "Guitar Hero II", meta, false);
+        } else if (gameId == "gd-game-03") {  // Guitar Hero Encore: Rocks the 80s (PS2): VGS audio, dB vols
+            auto d = gd::core::gh1enc::Disc::open(path);
+            if (!d) continue;
+            const auto& songs = d->songs();
+            ForeignDisc fd;
+            fd.kind = ForeignKind::Rt80s;
+            fd.rt80s = std::move(d);
+            const auto& list = songs;
+            auto meta = [&list](int j) -> const gd::core::gh1enc::SongMeta& { return list[size_t(j)]; };
+            addDisc(std::move(fd), int(songs.size()), "rt80s_", "Rocks the 80s", meta, false);
+        } else if (gameId == "gd-game-04") {  // Guitar Hero III (Xbox 360): FSB/XMA audio (FFmpeg), dB vols
+            auto d = gd::core::gh3::Disc::open(path);
+            if (!d) continue;
+            const auto& songs = d->songs();
+            ForeignDisc fd;
+            fd.kind = ForeignKind::Gh3;
+            fd.gh3 = std::move(d);
+            const auto& list = songs;
+            auto meta = [&list](int j) -> const gd::core::gh3::SongMeta& { return list[size_t(j)]; };
+            addDisc(std::move(fd), int(songs.size()), "gh3_", "Guitar Hero III", meta, false);
         }
-        // Integration (supervisor) adds gd-game-03 / gd-game-04 / gd-game-05 here.
+        // Integration (supervisor) adds gd-game-05 (RB1 as a source) here.
     }
     return out;
 }
@@ -140,29 +175,63 @@ std::vector<SongInfo> openForeignSongs(const std::vector<std::pair<std::string, 
 Song loadForeignChart(const ForeignLibrary& lib, const SongInfo& info) {
     if (info.foreignDisc < 0 || info.foreignDisc >= int(lib.discs.size())) return {};
     const ForeignDisc& fd = lib.discs[size_t(info.foreignDisc)];
-    if (fd.kind == ForeignKind::Gh1)
-        return chartFrom(fd.gh1->loadChart(info.foreignSong), fd.gh1->rawMidi(info.foreignSong));
-    return chartFrom(fd.gh2->loadChart(info.foreignSong), fd.gh2->rawMidi(info.foreignSong));
+    switch (fd.kind) {
+        case ForeignKind::Gh1:
+            return chartFrom(fd.gh1->loadChart(info.foreignSong), fd.gh1->rawMidi(info.foreignSong));
+        case ForeignKind::Rt80s:
+            return chartFrom(fd.rt80s->loadChart(info.foreignSong), fd.rt80s->rawMidi(info.foreignSong));
+        case ForeignKind::Gh3:
+            // GH3 has no performance MIDI; chartFrom builds a safe fallback tempo map.
+            return chartFrom(fd.gh3->loadChart(info.foreignSong), fd.gh3->rawMidi(info.foreignSong));
+        case ForeignKind::Gh2:
+        default:
+            return chartFrom(fd.gh2->loadChart(info.foreignSong), fd.gh2->rawMidi(info.foreignSong));
+    }
 }
 
 std::unique_ptr<AudioSource> loadForeignAudio(const ForeignLibrary& lib, const SongInfo& info) {
     if (info.foreignDisc < 0 || info.foreignDisc >= int(lib.discs.size())) return nullptr;
     const ForeignDisc& fd = lib.discs[size_t(info.foreignDisc)];
-    if (fd.kind == ForeignKind::Gh1) {
-        auto s = fd.gh1->openAudio(info.foreignSong);
-        if (!s) return nullptr;
-        return std::make_unique<ForeignAudioSource<gd::core::gh1::AudioStream>>(std::move(s));
+    switch (fd.kind) {
+        case ForeignKind::Gh1: {
+            auto s = fd.gh1->openAudio(info.foreignSong);
+            if (!s) return nullptr;
+            return std::make_unique<ForeignAudioSource<gd::core::gh1::AudioStream>>(std::move(s));
+        }
+        case ForeignKind::Rt80s: {
+            auto s = fd.rt80s->openAudio(info.foreignSong);
+            if (!s) return nullptr;
+            return std::make_unique<ForeignAudioSource<gd::core::gh1enc::AudioStream>>(std::move(s));
+        }
+        case ForeignKind::Gh3: {
+            auto s = fd.gh3->openAudio(info.foreignSong);
+            if (!s) return nullptr;
+            return std::make_unique<ForeignAudioSource<gd::core::gh3::AudioStream>>(std::move(s));
+        }
+        case ForeignKind::Gh2:
+        default: {
+            auto s = fd.gh2->openAudio(info.foreignSong);
+            if (!s) return nullptr;
+            return std::make_unique<ForeignAudioSource<gd::core::gh2::AudioStream>>(std::move(s));
+        }
     }
-    auto s = fd.gh2->openAudio(info.foreignSong);
-    if (!s) return nullptr;
-    return std::make_unique<ForeignAudioSource<gd::core::gh2::AudioStream>>(std::move(s));
 }
 
 std::vector<uint8_t> loadForeignMidi(const ForeignLibrary& lib, const SongInfo& info) {
     if (info.foreignDisc < 0 || info.foreignDisc >= int(lib.discs.size())) return {};
     const ForeignDisc& fd = lib.discs[size_t(info.foreignDisc)];
     try {
-        return fd.kind == ForeignKind::Gh1 ? fd.gh1->rawMidi(info.foreignSong) : fd.gh2->rawMidi(info.foreignSong);
+        switch (fd.kind) {
+            case ForeignKind::Gh1:
+                return fd.gh1->rawMidi(info.foreignSong);
+            case ForeignKind::Rt80s:
+                return fd.rt80s->rawMidi(info.foreignSong);
+            case ForeignKind::Gh3:
+                return fd.gh3->rawMidi(info.foreignSong);  // empty: GH3 has no performance MIDI (band won't animate)
+            case ForeignKind::Gh2:
+            default:
+                return fd.gh2->rawMidi(info.foreignSong);
+        }
     } catch (...) {
         return {};
     }

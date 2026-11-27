@@ -4,12 +4,13 @@
 // playing another installed game's songs inside Rock Band 1. The launcher
 // shares the discs the player exposed (Additive Music tool); here Rock Band
 // opens each one through gd-engine-core's reader for its game (gd/core/gh1 for
-// Guitar Hero 1, gd/core/gh2 for Guitar Hero 2) and turns its songs into Rock
-// Band SongInfo entries, charts (guitar part), audio sources and performance
-// MIDI. Nothing is extracted; everything is read in memory from the player's
-// own disc. Dispatch is on the source game's id, so adding a source (gd03/gd04
-// at integration) is one more case; `ForeignDisc` tags each opened disc with
-// its source kind so loadForeignChart / Audio / Midi switch on it.
+// Guitar Hero 1, gd/core/gh2 for Guitar Hero 2, gd/core/gh1enc for Guitar Hero
+// Encore: Rocks the 80s, gd/core/gh3 for Guitar Hero III) and turns its songs
+// into Rock Band SongInfo entries, charts (guitar part), audio sources and
+// performance MIDI. Nothing is extracted; everything is read in memory from the
+// player's own disc. Dispatch is on the source game's id, so adding a source is
+// one more case; `ForeignDisc` tags each opened disc with its source kind so
+// loadForeignChart / Audio / Midi switch on it.
 #pragma once
 
 #include <memory>
@@ -28,9 +29,15 @@ class Disc;
 namespace gd::core::gh2 {
 class Disc;
 }
+namespace gd::core::gh1enc {
+class Disc;
+}
+namespace gd::core::gh3 {
+class Disc;
+}
 
 // Which game a shared disc came from.
-enum class ForeignKind { Gh1, Gh2 };
+enum class ForeignKind { Gh1, Gh2, Rt80s, Gh3 };
 
 // One foreign disc Rock Band opened for this run; SongInfo::foreignDisc indexes
 // the library. Only the reader for `kind` is set.
@@ -38,6 +45,8 @@ struct ForeignDisc {
     ForeignKind kind = ForeignKind::Gh1;
     std::shared_ptr<gd::core::gh1::Disc> gh1;
     std::shared_ptr<gd::core::gh2::Disc> gh2;
+    std::shared_ptr<gd::core::gh1enc::Disc> rt80s;  // Guitar Hero Encore: Rocks the 80s
+    std::shared_ptr<gd::core::gh3::Disc> gh3;
 };
 
 struct ForeignLibrary {
@@ -45,7 +54,8 @@ struct ForeignLibrary {
 };
 
 // Opens each shared disc a reader understands (wave 2: gd-game-01 = GH1,
-// gd-game-02 = GH2) and returns a Rock Band SongInfo per song (foreignDisc /
+// gd-game-02 = GH2, gd-game-03 = Rocks the 80s, gd-game-04 = GH3) and returns a
+// Rock Band SongInfo per song (foreignDisc /
 // foreignSong set; audio pans/vols/cores filled, vols in Rock Band's dB). The
 // opened discs are kept in `lib` for loadForeignChart / Audio / Midi.
 std::vector<SongInfo> openForeignSongs(const std::vector<std::pair<std::string, std::string>>& extra, ForeignLibrary& lib);
