@@ -8,7 +8,9 @@
 #include "audio/audio_source.h"
 #include "data/qbkey.h"
 #include "gd/core/gh1/reader.h"
+#include "gd/core/gh1enc/reader.h"
 #include "gd/core/gh2/reader.h"
+#include "gd/core/rb1/reader.h"
 
 namespace {
 
@@ -100,13 +102,15 @@ std::vector<SongInfo> openForeignSongs(const std::vector<std::pair<std::string, 
             info.foreignPans = m.pans;
             info.foreignVols = m.vols;
             info.foreignCores = m.cores;
-            info.foreignVolsDb = (kind == ForeignKind::Gh2);  // gh2 vols dB, gh1 linear
+            // gh1 vols are linear; gh2 / Rocks the 80s / Rock Band store dB.
+            info.foreignVolsDb = (kind != ForeignKind::Gh1);
             out.push_back(std::move(info));
         }
     };
 
     for (const auto& [gameId, path] : extra) {
-        // One case per source. The supervisor adds gd03/gd05 at integration.
+        // One case per source: open the disc through that game's reader, add its
+        // songs as GH3 SongInfo entries, and keep the opened disc in `lib`.
         if (gameId == "gd-game-01") {
             auto disc = gd::core::gh1::Disc::open(path);
             if (!disc) continue;
@@ -127,6 +131,26 @@ std::vector<SongInfo> openForeignSongs(const std::vector<std::pair<std::string, 
             e.kind = ForeignKind::Gh2;
             e.gh2 = std::move(disc);
             lib.discs.push_back(std::move(e));
+        } else if (gameId == "gd-game-03") {
+            auto disc = gd::core::gh1enc::Disc::open(path);
+            if (!disc) continue;
+            const int discIdx = int(lib.discs.size());
+            const auto& songs = disc->songs();
+            addDisc(ForeignKind::Rt80s, "Rocks the 80s", "rt80s", discIdx, songs);
+            ForeignLibrary::Entry e;
+            e.kind = ForeignKind::Rt80s;
+            e.rt80s = std::move(disc);
+            lib.discs.push_back(std::move(e));
+        } else if (gameId == "gd-game-05") {
+            auto disc = gd::core::rb1::Disc::open(path);
+            if (!disc) continue;
+            const int discIdx = int(lib.discs.size());
+            const auto& songs = disc->songs();
+            addDisc(ForeignKind::Rb1, "Rock Band", "rb1", discIdx, songs);
+            ForeignLibrary::Entry e;
+            e.kind = ForeignKind::Rb1;
+            e.rb1 = std::move(disc);
+            lib.discs.push_back(std::move(e));
         }
     }
     return out;
@@ -137,6 +161,8 @@ Chart loadForeignChart(const ForeignLibrary& lib, const SongInfo& info) {
     const ForeignLibrary::Entry& e = lib.discs[size_t(info.foreignDisc)];
     if (e.kind == ForeignKind::Gh1 && e.gh1) return buildChart(e.gh1->loadChart(info.foreignSong), info.name);
     if (e.kind == ForeignKind::Gh2 && e.gh2) return buildChart(e.gh2->loadChart(info.foreignSong), info.name);
+    if (e.kind == ForeignKind::Rt80s && e.rt80s) return buildChart(e.rt80s->loadChart(info.foreignSong), info.name);
+    if (e.kind == ForeignKind::Rb1 && e.rb1) return buildChart(e.rb1->loadChart(info.foreignSong), info.name);
     return {};
 }
 
@@ -153,6 +179,16 @@ std::unique_ptr<AudioSource> loadForeignAudio(const ForeignLibrary& lib, const S
         if (!s) return nullptr;
         return std::make_unique<ForeignAudioSource<gd::core::gh2::AudioStream>>(std::move(s));
     }
+    if (e.kind == ForeignKind::Rt80s && e.rt80s) {
+        auto s = e.rt80s->openAudio(info.foreignSong);
+        if (!s) return nullptr;
+        return std::make_unique<ForeignAudioSource<gd::core::gh1enc::AudioStream>>(std::move(s));
+    }
+    if (e.kind == ForeignKind::Rb1 && e.rb1) {
+        auto s = e.rb1->openAudio(info.foreignSong);
+        if (!s) return nullptr;
+        return std::make_unique<ForeignAudioSource<gd::core::rb1::AudioStream>>(std::move(s));
+    }
     return nullptr;
 }
 
@@ -162,6 +198,8 @@ std::vector<uint8_t> loadForeignMidi(const ForeignLibrary& lib, const SongInfo& 
     try {
         if (e.kind == ForeignKind::Gh1 && e.gh1) return e.gh1->rawMidi(info.foreignSong);
         if (e.kind == ForeignKind::Gh2 && e.gh2) return e.gh2->rawMidi(info.foreignSong);
+        if (e.kind == ForeignKind::Rt80s && e.rt80s) return e.rt80s->rawMidi(info.foreignSong);
+        if (e.kind == ForeignKind::Rb1 && e.rb1) return e.rb1->rawMidi(info.foreignSong);
     } catch (...) {
     }
     return {};
