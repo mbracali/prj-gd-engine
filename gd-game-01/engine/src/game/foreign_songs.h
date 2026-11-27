@@ -16,6 +16,7 @@
 #include <vector>
 
 #include "data/bytes.h"
+#include "data/vgs.h"  // PcmSource
 #include "game/chart.h"
 #include "game/song_db.h"
 
@@ -57,8 +58,19 @@ std::vector<SongInfo> openForeignSongs(const std::vector<std::pair<std::string, 
 // Builds a GH1 Song from a foreign song's chart (guitar part, every difficulty).
 Song loadForeignChart(const ForeignLibrary& lib, const SongInfo& info);
 
+// Opens a foreign song's audio as a streaming PcmSource GH1's mixer plays
+// directly (resampled to 44.1 kHz on the audio thread), so load is instant and
+// the frame rate stays stable even for long multi-stem songs — instead of
+// transcoding the whole song to VGS up front. When the source cannot decode
+// audio (e.g. a GH3 song in a build with no FFmpeg), returns a SILENT source of
+// `fallbackMs` so the song still loads and plays to completion (silent, not a
+// freeze). Null only on a bad disc index.
+std::unique_ptr<PcmSource> openForeignAudioSource(const ForeignLibrary& lib, const SongInfo& info, float fallbackMs);
+
 // Transcodes a foreign song's audio into VGS bytes GH1's VgsStream can play
-// (decoded, resampled to 44.1 kHz, PS-ADPCM encoded). Empty on failure.
+// (decoded, resampled to 44.1 kHz, PS-ADPCM encoded). Empty on failure. Still
+// used for the short hover-preview window; full playback streams instead (see
+// openForeignAudioSource).
 Bytes loadForeignVgs(const ForeignLibrary& lib, const SongInfo& info);
 
 // As loadForeignVgs, but only the [startMs, endMs) window (the song's preview

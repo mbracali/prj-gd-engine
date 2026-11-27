@@ -138,6 +138,19 @@ private:
             };
             add(true);
             add(false);
+            // Canonical order by game id (01 GH1 host, 02 GH2, 03 Rocks the 80s,
+            // 04 GH3, 05 Rock Band), not disc-scan/config order. Sort the folders
+            // explicitly by the label's canonical rank.
+            auto rank = [](const std::string& label) {
+                if (label == "Guitar Hero") return 1;      // host GH1 (gd-game-01)
+                if (label == "Guitar Hero II") return 2;   // gd-game-02
+                if (label == "Rocks the 80s") return 3;    // gd-game-03
+                if (label == "Guitar Hero III") return 4;  // gd-game-04
+                if (label == "Rock Band") return 5;        // gd-game-05
+                return 99;
+            };
+            std::stable_sort(order.begin(), order.end(),
+                             [&](const std::string& a, const std::string& b) { return rank(a) < rank(b); });
             for (const std::string& g : order) {
                 expanded_.try_emplace(g, false);
                 rows_.push_back({true, g, -1});

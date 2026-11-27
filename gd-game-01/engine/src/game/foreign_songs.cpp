@@ -188,6 +188,48 @@ Song chartFromDisc(const DiscT& disc, int songIdx) {
     return song;
 }
 
+// Wraps a source reader's AudioStream (gh2/gh1enc/gh3/rb1 all share the same
+// channels()/sampleRate()/lengthFrames()/decode()/seek() shape) as a PcmSource
+// GH1's VgsStream streams and resamples on the audio thread. Templated over the
+// reader's AudioStream type (one per namespace).
+template <class ReaderStream>
+struct ReaderPcmSource : PcmSource {
+    std::unique_ptr<ReaderStream> s;
+    explicit ReaderPcmSource(std::unique_ptr<ReaderStream> stream) : s(std::move(stream)) {}
+    int channels() const override { return s->channels(); }
+    int sampleRate() const override { return s->sampleRate(); }
+    uint64_t lengthFrames() const override { return s->lengthFrames(); }
+    void decode(float* const* out, int frames) override { s->decode(out, frames); }
+    void seek(uint64_t frame) override { s->seek(frame); }
+};
+
+// A silent source of a fixed length: a foreign song whose audio cannot be
+// decoded in this build (e.g. GH3's XMA with no FFmpeg) still loads and plays to
+// completion in silence rather than failing or hanging.
+struct SilentPcmSource : PcmSource {
+    int ch;
+    int rate;
+    uint64_t frames;
+    SilentPcmSource(int channels, int sampleRate, uint64_t len) : ch(channels), rate(sampleRate), frames(len) {}
+    int channels() const override { return ch; }
+    int sampleRate() const override { return rate; }
+    uint64_t lengthFrames() const override { return frames; }
+    void decode(float* const* out, int n) override {
+        for (int c = 0; c < ch; ++c)
+            for (int i = 0; i < n; ++i) out[c][i] = 0.f;
+    }
+    void seek(uint64_t) override {}
+};
+
+// Builds a PcmSource (ReaderPcmSource if the stream opened) or nullptr to let
+// the caller fall back to silence.
+template <class StreamPtr>
+std::unique_ptr<PcmSource> wrapStream(StreamPtr stream) {
+    if (!stream) return nullptr;
+    using Elem = typename StreamPtr::element_type;
+    return std::make_unique<ReaderPcmSource<Elem>>(std::move(stream));
+}
+
 }  // namespace
 
 std::vector<SongInfo> openForeignSongs(const std::vector<std::pair<std::string, std::string>>& extra, ForeignLibrary& lib) {
@@ -233,6 +275,37 @@ Song loadForeignChart(const ForeignLibrary& lib, const SongInfo& info) {
             return chartFromDisc(*e.rb1, info.foreignSong);
     }
     return {};
+}
+
+std::unique_ptr<PcmSource> openForeignAudioSource(const ForeignLibrary& lib, const SongInfo& info, float fallbackMs) {
+    if (info.foreignDisc < 0 || info.foreignDisc >= int(lib.discs.size())) return nullptr;
+    const ForeignEntry& e = lib.discs[size_t(info.foreignDisc)];
+    std::unique_ptr<PcmSource> src;
+    switch (e.kind) {
+        case ForeignEntry::Kind::Gh2:
+            src = wrapStream(e.gh2->openAudio(info.foreignSong));
+            break;
+        case ForeignEntry::Kind::Rt80s:
+            src = wrapStream(e.gh1enc->openAudio(info.foreignSong));
+            break;
+        case ForeignEntry::Kind::Gh3:
+            src = wrapStream(e.gh3->openAudio(info.foreignSong));
+            break;
+        case ForeignEntry::Kind::Rb1:
+            src = wrapStream(e.rb1->openAudio(info.foreignSong));
+            break;
+    }
+    if (src) return src;
+    // No decodable audio (e.g. GH3 XMA with no FFmpeg): play silently to the end
+    // of the chart so the song still loads and completes — a freeze is the bug,
+    // silence is acceptable. Match the track count to the song's mix (pans/cores)
+    // so the mixer's per-channel setup stays consistent.
+    int ch = int(info.pans.size());
+    if (ch <= 0) ch = int(info.cores.size());
+    if (ch <= 0) ch = 2;
+    const uint64_t frames = uint64_t(double(std::max(0.f, fallbackMs)) * 44100.0 / 1000.0) + 1;
+    SDL_Log("additive: %s has no decodable audio in this build; playing silently (%d ch, %.0f ms)", info.id.c_str(), ch, double(fallbackMs));
+    return std::make_unique<SilentPcmSource>(ch, 44100, frames);
 }
 
 Bytes loadForeignVgs(const ForeignLibrary& lib, const SongInfo& info) {
