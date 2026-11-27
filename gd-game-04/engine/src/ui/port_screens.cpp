@@ -91,18 +91,31 @@ void PortContext::sound(const char* what) const {
 }
 
 PortScreens::PortScreens(Input& input, FrontEnd& fe, EnhancedStore& store, std::function<void(const std::string&)> changed)
-    : ctx_{input, fe, store, *this, std::move(changed), {}, {}, {}, {}} {
+    : ctx_{input, fe, store, *this, std::move(changed), {}, {}, {}, {}, {}, {}} {
     gamepads_ = makeGamepadScreen(ctx_);
     enhanced_ = makeEnhancedScreen(ctx_);
+    customSongs_ = makeCustomSongsScreen(ctx_);
 }
 
 PortScreens::~PortScreens() = default;
 
-PortScreen* PortScreens::screen(Id id) const { return id == Id::Gamepads ? gamepads_.get() : enhanced_.get(); }
+PortScreen* PortScreens::screen(Id id) const {
+    switch (id) {
+    case Id::Gamepads: return gamepads_.get();
+    case Id::Enhanced: return enhanced_.get();
+    case Id::CustomSongs: return customSongs_.get();
+    }
+    return enhanced_.get();
+}
 
 std::string PortScreens::current() const {
     if (stack_.empty()) return "";
-    return stack_.back() == Id::Gamepads ? "port_gamepads" : "port_enhanced";
+    switch (stack_.back()) {
+    case Id::Gamepads: return "port_gamepads";
+    case Id::Enhanced: return "port_enhanced";
+    case Id::CustomSongs: return "port_custom_songs";
+    }
+    return "";
 }
 
 void PortScreens::open(Id id) {

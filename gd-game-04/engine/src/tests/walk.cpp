@@ -69,6 +69,19 @@ Walk::Walk(const std::string& name) : name_(name) {
             steps_.push_back({"quickplay_toprockers_fs", {"check:focus:score_name1", "probe:black", "key:Return"}, 30000});
             steps_.push_back({"quickplay_setlist_fs", {Op("check:no_black", 1000)}, 30000});
         }
+    } else if (name == "customsongs") {
+        // Additive songs (wave 2): Quick Play -> the setlist -> the yellow fret
+        // opens the Custom Songs overlay -> select a foreign song -> it plays.
+        // Run with --extra-disc gd-game-01=<gh1 iso> (or gd-game-02=<gh2 iso>).
+        steps_ = boot;
+        steps_.push_back({"main_menu_fs", {D, D, C}, 10000});  // QUICKPLAY
+        steps_.push_back({"quickplay_select_difficulty_fs", {"key:Return"}, 20000});
+        // The yellow fret (Fret2) on the setlist opens the Custom Songs overlay.
+        steps_.push_back({"quickplay_setlist_fs", {Action::Fret2}, 20000});
+        // The overlay: shoot it, then open the folder and select its first song.
+        steps_.push_back({"port_custom_songs", {"shot:customsongs", Action::Down, C}, 20000});
+        steps_.push_back({"song", {}, 30000});  // the foreign song plays
+        steps_.push_back({"song_over", {}, 600000});
     } else if (name == "results_art") {
         // A quick play song as GD04_WALK_CHARACTER ("<name>[,<outfit>,<style>]",
         // default Morello: a body with no asset_context), set while it plays;

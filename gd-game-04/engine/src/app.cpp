@@ -28,6 +28,7 @@
 #include "data/disc.h"
 #include "data/qbkey.h"
 #include "devaids/perf.h"
+#include "game/foreign_songs.h"
 #include "game/song_db.h"
 #include "script/globals.h"
 #include "tests/walk.h"
@@ -128,6 +129,10 @@ private:
     // GH3's main menu (yellow: GAMEPADS) and options (blue: ENHANCED), else
     // GH3's front end.
     void menuAction(const InputEvent& ev);
+    // Additive songs (wave 2): are any foreign songs loaded, and start one
+    // (chosen in the Custom Songs overlay) through GH3's normal song path.
+    bool hasForeignSongs() const;
+    void startForeignSong(uint32_t checksum);
     // The mouse in menu units: button 0 a move, 1 a left click, 3 a right click.
     void menuMouse(float x, float y, int button);
     bool menuMouseAllowed() const;
@@ -402,6 +407,39 @@ void App::menuMouse(float x, float y, int button) {
     if (button == 1) front_->handle(InputEvent{Action::Confirm, true, SDL_GetTicksNS(), ControllerMode::Guitar, 0});
 }
 
+bool App::hasForeignSongs() const {
+    for (const SongInfo& s : songs_.songs())
+        if (s.foreign()) return true;
+    return false;
+}
+
+// The Custom Songs overlay chose a foreign song: set up the song request and
+// current_song, then let App's normal song path play it (it finds the foreign
+// SongInfo by checksum and SongScreen::start branches on foreign()). The
+// quick-play difficulty was chosen before the setlist (current_difficulty).
+void App::startForeignSong(uint32_t checksum) {
+    if (!front_ || !globals_) return;
+    int diff = 3;  // Expert by default
+    if (const qb::Value* cd = front_->vm().global(qbkey::key("current_difficulty")); cd && cd->key) {
+        if (cd->key == qbkey::key("easy")) diff = 0;
+        else if (cd->key == qbkey::key("medium")) diff = 1;
+        else if (cd->key == qbkey::key("hard")) diff = 2;
+    }
+    FrontEnd::SongRequest& rq = front_->songRequest;
+    rq = FrontEnd::SongRequest{};
+    rq.pending = true;
+    rq.song = checksum;
+    rq.difficulty = diff;
+    rq.difficulty2 = diff;
+    rq.players = 1;
+    rq.gameMode = qbkey::key("p1_quickplay");
+    rq.transition = qbkey::key("intro");
+    front_->vm().setGlobal(qbkey::key("current_song"), qs::Vm::makeKey(checksum));
+    front_->vm().setGlobal(qbkey::key("current_difficulty"), qs::Vm::makeKey(diff == 0 ? qbkey::key("easy") : diff == 1 ? qbkey::key("medium") : diff == 2 ? qbkey::key("hard") : qbkey::key("expert")));
+    if (ports_) ports_->back();  // close the overlay; the song starts next frame
+    SDL_Log("custom songs: starting foreign song %s (difficulty %d)", qbkey::name(checksum).c_str(), diff);
+}
+
 void App::menuAction(const InputEvent& ev) {
     if (ports_ && ports_->isOpen()) return ports_->handle(ev);
     // Esc / Back three times in a row on the main menu quits (back to the
@@ -426,6 +464,12 @@ void App::menuAction(const InputEvent& ev) {
         if (state == "options_select_option_fs" && ev.action == Action::Fret3) {
             front_->soundEvent("ui_sfx_select");
             return ports_->open(PortScreens::Id::Enhanced);
+        }
+        // Additive songs (wave 2): the yellow fret on the quick-play setlist
+        // opens the Custom Songs overlay (only when foreign songs are loaded).
+        if (state == "quickplay_setlist_fs" && ev.action == Action::Fret2 && hasForeignSongs()) {
+            front_->soundEvent("ui_sfx_select");
+            return ports_->open(PortScreens::Id::CustomSongs);
         }
     }
     front_->handle(ev);
@@ -1190,6 +1234,13 @@ bool App::loadData(const std::string& path) {
         globals_ = std::make_unique<Globals>();
         globals_->load(*disc_);
         songs_.load(*globals_);
+        // Additive songs (wave 2): open the shared discs the launcher passed
+        // (--extra-disc gd-game-0X=<iso>) and append their songs to the list.
+        if (!options_.extraDiscs.empty()) {
+            std::vector<SongInfo> foreign = openForeignSongs(options_.extraDiscs, foreignLibrary());
+            SDL_Log("additive songs: %zu from %zu extra disc(s)", foreign.size(), foreignLibrary().discs.size());
+            songs_.addForeign(std::move(foreign));
+        }
         // The characters' animation library and ZONES/global.pak load on a
         // worker while the logos play (the menus' first characters and the
         // first song waited 0.6 s and more for them: owner 1.7).
@@ -1786,6 +1837,9 @@ int App::run() {
         std::string err;
         if (!s) {
             std::fprintf(stderr, "%s: no song '%s'\n", app::kProgram, options_.song.c_str());
+            // Additive songs: list the foreign ids so a verify run can pick one.
+            for (const SongInfo& fs : songs_.songs())
+                if (fs.foreign()) std::fprintf(stderr, "  foreign: %s (%s - %s)\n", fs.name.c_str(), fs.title.c_str(), fs.artist.c_str());
             running_ = false, exitCode_ = 2;
             song_.reset();
         } else if (SongSetup one; one.difficulty = {options_.difficulty, options_.difficulty},
@@ -1816,6 +1870,15 @@ int App::run() {
                 SDL_Log("restart: Restart Now (the new backends)");
                 restart_ = true, running_ = false;
             };
+            // Additive songs (wave 2): the Custom Songs overlay lists the
+            // foreign songs and starts the chosen one through the normal path.
+            ports_->context().foreignSongs = [this] {
+                std::vector<const SongInfo*> out;
+                for (const SongInfo& s : songs_.songs())
+                    if (s.foreign()) out.push_back(&s);
+                return out;
+            };
+            ports_->context().startForeign = [this](uint32_t checksum) { startForeignSong(checksum); };
             restartNav_ = options_.startScreen == "port_enhanced";
             if (!envOn("GD04_NO_HOOKS")) hooks_ = std::make_unique<SongHooks>(*front_, mixer_, *disc_, *textures_);
             addSongPreviewNatives(front_->vm(), *front_, mixer_, *disc_);  // practice's section preview (GD04-105)

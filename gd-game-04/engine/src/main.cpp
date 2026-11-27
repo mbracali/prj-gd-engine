@@ -37,7 +37,9 @@ void usage() {
     std::printf(
         "%s %s: Guitar Hero III: Legends of Rock (Xbox 360) reimplementation\n"
         "usage: %s [options] [disc.iso | disc folder]\n"
-        "  --song <id>          play one song directly (e.g. slowride), then quit\n"
+        "  --song <id>          play one song directly (e.g. slowride, gh2_jessica), then quit\n"
+        "  --extra-disc <id>=<p> additive songs: open another game's disc as a source\n"
+        "                       (gd-game-01=<gh1 iso>, gd-game-02=<gh2 iso>); its songs join the list\n"
         "  --difficulty <0-3>   0 Easy, 1 Medium, 2 Hard, 3 Expert (default 3)\n"
         "  --autoplay           play the chart automatically\n"
         "  --no-fail            the rock meter cannot fail you\n"
@@ -46,7 +48,7 @@ void usage() {
         "  --uitest             boot through the menus, then start every flow state's screen in turn (headless)\n"
         "  --walktest <walk>    play through GH3's own menus: quickplay, lose, back, boot, mouse, gamepads,\n"
         "                       stickyaxis, touch, options, practice, store, hub, venues, career, career_quickplay, pause, pausequit, coop, faceoff, proface, boss_keys,\n"
-        "                       battle, boss, boss_devil, boss_helper, vault, cheats, touchcheat, glitches, attract (headless:\n"
+        "                       battle, boss, boss_devil, boss_helper, vault, cheats, touchcheat, glitches, customsongs, attract (headless:\n"
         "                       SDL_VIDEO_DRIVER=offscreen SDL_AUDIO_DRIVER=dummy)\n"
         "  --audittest [--out f] the asset / reference audit: names the scripts call and pak types the engine lacks\n"
         "  --scripttest         tokenize every script; run the boot script against the natives (GD04_UILOG=1 logs\n"
@@ -159,7 +161,11 @@ int run(int argc, char** argv) {
             }
             return argv[++i];
         };
-        if (a == "--song") opt.song = value();
+        if (a == "--extra-disc") {  // additive songs: "<game-id>=<disc path>"
+            const std::string v = value();
+            const std::string::size_type eq = v.find('=');
+            if (eq != std::string::npos) opt.extraDiscs.emplace_back(v.substr(0, eq), v.substr(eq + 1));
+        } else if (a == "--song") opt.song = value();
         else if (a == "--difficulty") opt.difficulty = std::atoi(value().c_str());
         else if (a == "--autoplay") opt.autoplay = true;
         else if (a == "--no-fail") opt.noFail = true;

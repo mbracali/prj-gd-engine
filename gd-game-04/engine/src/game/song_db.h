@@ -22,6 +22,21 @@ struct SongInfo {
     bool keyboard = false;
     float hammerOnMeasureScale = 0;  // the song's own (0: default_hammer_on_measure_scale) [C script call_startup_scripts]
     bool useCoopNotetracks = false;  // flag use_coop_notetracks [C script setup_gemarrays]
+
+    // Additive songs (wave 2): a song from another installed game's disc,
+    // played inside GH3. foreignDisc >= 0 indexes App's ForeignLibrary;
+    // foreignSong is the song's index on that disc; foreignLabel is its
+    // section header in the Custom Songs overlay (e.g. "Guitar Hero").
+    // The foreign audio's channel layout comes from the foreign reader, not a
+    // GH3 FSB: pans (-1..1), vols (dB when foreignVolsDb, else linear) and
+    // cores (1 = the player's guitar channel, muted on a miss), one per channel.
+    int foreignDisc = -1;
+    int foreignSong = -1;
+    std::string foreignLabel;
+    std::vector<float> foreignPans, foreignVols;
+    std::vector<int> foreignCores;
+    bool foreignVolsDb = true;  // gh2 vols are dB, gh1 vols are linear
+    bool foreign() const { return foreignDisc >= 0; }
 };
 
 class SongDb {
@@ -30,6 +45,10 @@ public:
     bool load(const Globals& g);
     const std::vector<SongInfo>& songs() const { return songs_; }
     const SongInfo* find(const std::string& name) const;
+    // Appends additive (foreign) songs after the native ones (wave 2).
+    void addForeign(std::vector<SongInfo> foreign) {
+        for (SongInfo& s : foreign) songs_.push_back(std::move(s));
+    }
 
 private:
     std::vector<SongInfo> songs_;

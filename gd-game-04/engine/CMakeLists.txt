@@ -96,6 +96,7 @@ target_sources(gd04 PRIVATE
   src/render/venue_view.cpp
   src/render/xenos_glsl.cpp
   src/game/chart.cpp
+  src/game/foreign_songs.cpp
   src/game/note_track.cpp
   src/game/player.cpp
   src/game/match.cpp
@@ -132,6 +133,7 @@ target_sources(gd04 PRIVATE
   src/ui/natives_game.cpp
   src/ui/natives_sound.cpp
   src/ui/ui_system.cpp
+  src/ui/port_custom_songs.cpp
   src/ui/port_draw.cpp
   src/ui/port_enhanced.cpp
   src/ui/port_gamepads.cpp
@@ -262,6 +264,20 @@ if(GD04_VIDEO)
     target_link_libraries(gd04 PRIVATE PkgConfig::GD04_FFMPEG)
   endif()
   target_compile_definitions(gd04 PRIVATE GD04_VIDEO=1)
+  # The GH3 song reader in gd-engine-core (gdcore_gh3, additive-songs wave 2):
+  # its AudioStream decodes GH3's FSB3 / XMA1 stems through the same FFmpeg the
+  # videos use. The core stays self-contained (no gd-game-04 headers); only the
+  # build wires FFmpeg into it. Without this the reader lists songs and loads
+  # charts but plays silence. gh3's xma_stream.cpp guards on GDCORE_GH3_FFMPEG.
+  if(TARGET gdcore_gh3)
+    target_compile_definitions(gdcore_gh3 PRIVATE GDCORE_GH3_FFMPEG=1)
+    if(ffmpeg_dir)
+      target_include_directories(gdcore_gh3 SYSTEM PRIVATE "${ffmpeg_dir}/include")
+      target_link_libraries(gdcore_gh3 PRIVATE gd04_ffmpeg_avcodec gd04_ffmpeg_avutil)
+    else()
+      target_link_libraries(gdcore_gh3 PRIVATE PkgConfig::GD04_FFMPEG)
+    endif()
+  endif()
   message(STATUS "gd04: videos with FFmpeg (${ffmpeg_dir})")
 else()
   target_compile_definitions(gd04 PRIVATE GD04_VIDEO=0)
