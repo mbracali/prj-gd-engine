@@ -1073,6 +1073,33 @@ WalkDriver::WalkDriver(const std::string& name)
         press(kTri);
         at("main_screen");
         expect_ = {"main_screen", "gamepads_screen", "main_screen"};
+    } else if (scenario == "customsongs") {
+        // Additive songs (§7): the "Custom songs" overlay opens on the yellow
+        // fret of the Quick Play song screen (its CUSTOM SONGS help item),
+        // lists the other games and plays a shared song. Run with another
+        // game's disc, e.g. --extra-disc gd-game-02=<gh2 iso>.
+        endMs_ = 40000;
+        bootToMain();
+        at("main_screen");
+        press(kX);  // QUICK PLAY
+        at("qp_selsong_screen");
+        wait(300);
+        check("custom_songs_legend");  // the CUSTOM SONGS help item is drawn
+        key(SDLK_3);                    // the keyboard's yellow fret opens the overlay
+        at("custom_songs_screen", 5000);
+        wait(400);
+        press(kX);     // expand the first (foreign) folder, canonical order
+        wait(300);
+        press(kDown);  // its first song
+        wait(150);
+        press(kX);     // select -> difficulty
+        at("qp_diff_screen");
+        press(kUp);    // Medium -> Easy
+        wait(150);
+        press(kX);
+        at("game_screen", 30000);
+        wait(2000);
+        expect_ = {"main_screen", "qp_selsong_screen", "custom_songs_screen", "qp_diff_screen", "loading_screen", "game_screen"};
     } else if (scenario == "band") {
         // Band naming with real keys (universal_mechanisms.md 1.1.2): the
         // arrows change the letter (each one step: menu Up / Down and the
@@ -2079,6 +2106,15 @@ void WalkDriver::runCheck(ui::UiManager& ui, const Step& s, double nowMs) {
         const std::string v = ui.host().enhancedValue("max_fps");
         std::printf("  mouse: In-Game Max FPS %s\n", v.c_str());
         return v == "60" ? pass() : fail("clicking the dropdown's 60 did not set In-Game Max FPS");
+    }
+    if (s.screen == "custom_songs_legend") {  // the Quick Play CUSTOM SONGS help item is drawn
+        if (ui.currentScreen() != "qp_selsong_screen") return fail("not on qp_selsong_screen (on " + ui.currentScreen() + ")");
+        for (const auto& [kind, token] : ui::helpbarShownItems(ui))
+            if (kind == "fret3" && token == "port_custom_songs") {
+                std::printf("  custom songs: legend item '%s' (\"%s\") present\n", kind.c_str(), ui.localize(token).c_str());
+                return pass();
+            }
+        return fail("the CUSTOM SONGS (fret3 port_custom_songs) help item is not in the help bar");
     }
     if (s.screen == "click_help1") {  // the help bar's second item, clicked
         ui::PanelObj* hb = ui.panel("helpbar");

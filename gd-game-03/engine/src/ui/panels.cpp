@@ -97,6 +97,10 @@ public:
         return PanelObj::handleNative(in, msg, args, r);
     }
 
+    // The items (with the universal access buttons) as last drawn, so a test
+    // can assert a hint is present (e.g. the Quick Play CUSTOM SONGS item).
+    const std::vector<std::pair<std::string, std::string>>& shownItems() const { return shown_; }
+
     // The items act as their buttons (gd01's help bar): select, back, Start,
     // up / down (the strum bar's upper half up, its lower half down) and the
     // main menu's GAMEPADS; each label's rectangle grown left over its icon.
@@ -768,6 +772,11 @@ public:
 
 void setHelpbarDisplay(UiManager& ui, const Value& display) {
     if (auto* h = dynamic_cast<HelpBarPanelObj*>(ui.panel("helpbar"))) h->setDisplay(display);
+}
+
+std::vector<std::pair<std::string, std::string>> helpbarShownItems(UiManager& ui) {
+    if (auto* h = dynamic_cast<HelpBarPanelObj*>(ui.panel("helpbar"))) return h->shownItems();
+    return {};
 }
 
 std::string generateHeadline(UiManager& ui, const std::string& token, const std::vector<Value>& slots) {

@@ -168,6 +168,18 @@ private:
             };
             add(true);
             add(false);
+            // Canonical order: the other games sorted by gd-game id ascending
+            // (01 GH1, 02 GH2, 04 GH3, 05 Rock Band), then this game's folder
+            // last (additive-wave2-fixes rule 1). Rank by the group label.
+            auto rank = [](const std::string& g) {
+                if (g == "Guitar Hero") return 1;        // gd-game-01
+                if (g == "Guitar Hero II") return 2;     // gd-game-02
+                if (g == "Guitar Hero III") return 4;    // gd-game-04
+                if (g == "Rock Band") return 5;          // gd-game-05
+                return 100;                              // this game (Rocks the 80s) last
+            };
+            std::stable_sort(order.begin(), order.end(),
+                             [&](const std::string& a, const std::string& b) { return rank(a) < rank(b); });
             for (const std::string& g : order) {
                 expanded_.try_emplace(g, false);  // folders start collapsed (spec)
                 rows_.push_back({true, g, -1});

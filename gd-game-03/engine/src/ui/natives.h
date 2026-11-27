@@ -142,6 +142,9 @@ void resetFaders();
 
 // helpbar set_display: ((fret1 help_continue) (strum help_updown) ...).
 void setHelpbarDisplay(UiManager& ui, const Value& display);
+// The help bar's items as last drawn (kind, token), for tests to assert a
+// hint is present (e.g. the Quick Play CUSTOM SONGS item).
+std::vector<std::pair<std::string, std::string>> helpbarShownItems(UiManager& ui);
 // A game event (UiManager::gameEvent): the game panel's script and native
 // handler, then the sinks that asked for it (game add_sink / add_sinks).
 void gameEventImpl(UiManager& ui, const std::string& msg, std::vector<Value> args);
