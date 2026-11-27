@@ -3,7 +3,8 @@
 // Additive songs (GDALL-042, wave 2): playing another game's songs inside Rocks
 // the 80s. The launcher shares the discs the player exposed; here Rocks the 80s
 // opens each one through gd-engine-core's reader (gd/core/gh1/reader.h for
-// Guitar Hero 1, gd/core/gh2/reader.h for Guitar Hero 2) and turns its songs
+// Guitar Hero 1, gd/core/gh2/reader.h for Guitar Hero 2, gd/core/gh3/reader.h
+// for Guitar Hero III, gd/core/rb1/reader.h for Rock Band 1) and turns its songs
 // into Rocks the 80s SongInfo entries, charts and audio. Rocks the 80s's mixer
 // only plays VGS (PS-ADPCM), so the foreign audio is transcoded to VGS in
 // memory (the gd-game-01 host path); the chart is rebuilt as a native chart and
@@ -26,6 +27,12 @@ class Disc;
 namespace gd::core::gh2 {
 class Disc;
 }
+namespace gd::core::gh3 {
+class Disc;
+}
+namespace gd::core::rb1 {
+class Disc;
+}
 
 // One foreign disc Rocks the 80s opened for this run, tagged with the source
 // game so loadForeignChart / loadForeignVgs / loadForeignMidi switch on the
@@ -33,10 +40,12 @@ class Disc;
 // indexes this list. (For this wave only gd-game-01 and gd-game-02 are opened;
 // the supervisor adds the other new sources at integration.)
 struct ForeignEntry {
-    enum class Kind { Gh1, Gh2 };
+    enum class Kind { Gh1, Gh2, Gh3, Rb1 };
     Kind kind = Kind::Gh1;
     std::shared_ptr<gd::core::gh1::Disc> gh1;  // set when kind == Gh1
     std::shared_ptr<gd::core::gh2::Disc> gh2;  // set when kind == Gh2
+    std::shared_ptr<gd::core::gh3::Disc> gh3;  // set when kind == Gh3
+    std::shared_ptr<gd::core::rb1::Disc> rb1;  // set when kind == Rb1
 };
 
 struct ForeignLibrary {

@@ -12,6 +12,8 @@
 #include "game/chart.h"
 #include "gd/core/gh1/reader.h"
 #include "gd/core/gh2/reader.h"
+#include "gd/core/gh3/reader.h"
+#include "gd/core/rb1/reader.h"
 
 namespace {
 
@@ -129,6 +131,7 @@ template <class DiscT>
 Song chartFromDisc(const DiscT& disc, int songIdx) {
     Song song;
     const auto nc = disc.loadChart(songIdx);
+    bool builtTempo = false;
     try {
         const std::vector<uint8_t> midiBytes = disc.rawMidi(songIdx);
         if (!midiBytes.empty()) {
@@ -138,8 +141,28 @@ Song chartFromDisc(const DiscT& disc, int songIdx) {
             song.venueNotes = std::move(full.venueNotes);
             song.events = std::move(full.events);
             song.bigNotes = full.bigNotes;
+            builtTempo = true;
         }
     } catch (...) {
+    }
+    // A default-constructed TempoMap has no entries, so msToTick / tickToMs (the
+    // Star-Power poll, the track view) would dereference an empty vector and
+    // crash. A source whose chart is ms-based and ships no performance MIDI (GH3:
+    // rawMidi() is empty), or whose MIDI could not be parsed, lands here: give it
+    // an identity tempo map (1 tick == 1 ms) so its ms-based gems and beats stay
+    // consistent. 480000 us/beat at 480 ticks/beat is exactly 1 ms per tick.
+    if (!builtTempo) {
+        MidiFile identity;
+        identity.division = 480;
+        MidiTrack t0;
+        MidiEvent tempoEv;
+        tempoEv.tick = 0;
+        tempoEv.status = 0xFF;
+        tempoEv.data1 = 0x51;  // set-tempo meta event
+        tempoEv.text = std::string("\x07\x53\x00", 3);  // 0x075300 = 480000 us/beat
+        t0.events.push_back(tempoEv);
+        identity.tracks.push_back(std::move(t0));
+        song.tempo.build(identity);
     }
     const size_t gp = size_t(Part::Guitar);
     for (size_t d = 0; d < nc.difficulties.size() && d < size_t(kDifficultyCount); ++d) {
@@ -210,7 +233,7 @@ std::vector<SongInfo> openForeignSongs(const std::vector<std::pair<std::string, 
                 fillAudio(info.audio, m.pans, m.vols, m.cores, {}, /*volsLinear=*/true);  // GH1 vols are linear
                 out.push_back(std::move(info));
             }
-            lib.discs.push_back({ForeignEntry::Kind::Gh1, std::move(disc), nullptr});
+            lib.discs.push_back({ForeignEntry::Kind::Gh1, std::move(disc), nullptr, nullptr, nullptr});
         } else if (gameId == "gd-game-02") {  // Guitar Hero 2
             auto disc = gd::core::gh2::Disc::open(path);
             if (!disc) continue;
@@ -232,9 +255,53 @@ std::vector<SongInfo> openForeignSongs(const std::vector<std::pair<std::string, 
                 fillAudio(info.audio, m.pans, m.vols, m.cores, m.tracks, /*volsLinear=*/false);  // GH2 vols are dB
                 out.push_back(std::move(info));
             }
-            lib.discs.push_back({ForeignEntry::Kind::Gh2, nullptr, std::move(disc)});
+            lib.discs.push_back({ForeignEntry::Kind::Gh2, nullptr, std::move(disc), nullptr, nullptr});
+        } else if (gameId == "gd-game-04") {  // Guitar Hero III: Legends of Rock
+            auto disc = gd::core::gh3::Disc::open(path);
+            if (!disc) continue;
+            const int discIdx = int(lib.discs.size());
+            const auto& songs = disc->songs();
+            for (int j = 0; j < int(songs.size()); ++j) {
+                const gd::core::gh3::SongMeta& m = songs[size_t(j)];
+                SongInfo info;
+                info.id = "gh3_" + m.id;
+                info.name = m.name;
+                info.artist = m.artist;
+                info.animTempo = m.animTempo;
+                info.previewStartMs = m.previewStartMs;
+                info.previewEndMs = m.previewEndMs;
+                info.foreignDisc = discIdx;
+                info.foreignSong = j;
+                info.foreignLabel = "Guitar Hero III";
+                info.venue = rotateVenue(rotate++);
+                fillAudio(info.audio, m.pans, m.vols, m.cores, m.tracks, /*volsLinear=*/false);  // GH3 vols are dB
+                out.push_back(std::move(info));
+            }
+            lib.discs.push_back({ForeignEntry::Kind::Gh3, nullptr, nullptr, std::move(disc), nullptr});
+        } else if (gameId == "gd-game-05") {  // Rock Band 1
+            auto disc = gd::core::rb1::Disc::open(path);
+            if (!disc) continue;
+            const int discIdx = int(lib.discs.size());
+            const auto& songs = disc->songs();
+            for (int j = 0; j < int(songs.size()); ++j) {
+                const gd::core::rb1::SongMeta& m = songs[size_t(j)];
+                SongInfo info;
+                info.id = "rb1_" + m.id;
+                info.name = m.name;
+                info.artist = m.artist;
+                info.animTempo = m.animTempo;
+                info.previewStartMs = m.previewStartMs;
+                info.previewEndMs = m.previewEndMs;
+                info.foreignDisc = discIdx;
+                info.foreignSong = j;
+                info.foreignLabel = "Rock Band";
+                info.venue = rotateVenue(rotate++);
+                fillAudio(info.audio, m.pans, m.vols, m.cores, m.tracks, /*volsLinear=*/false);  // Rock Band vols are dB
+                out.push_back(std::move(info));
+            }
+            lib.discs.push_back({ForeignEntry::Kind::Rb1, nullptr, nullptr, nullptr, std::move(disc)});
         }
-        // The supervisor adds gd-game-03/04/05 cases here at integration.
+        // Pool: gd-game-01 (GH1), gd-game-02 (GH2), gd-game-04 (GH3), gd-game-05 (Rock Band 1).
     }
     return out;
 }
@@ -247,6 +314,10 @@ Song loadForeignChart(const ForeignLibrary& lib, const SongInfo& info) {
             return chartFromDisc(*e.gh1, info.foreignSong);
         case ForeignEntry::Kind::Gh2:
             return chartFromDisc(*e.gh2, info.foreignSong);
+        case ForeignEntry::Kind::Gh3:
+            return chartFromDisc(*e.gh3, info.foreignSong);
+        case ForeignEntry::Kind::Rb1:
+            return chartFromDisc(*e.rb1, info.foreignSong);
     }
     return {};
 }
@@ -277,6 +348,10 @@ Bytes loadForeignVgsWindow(const ForeignLibrary& lib, const SongInfo& info, floa
             return window(e.gh1->openAudio(info.foreignSong));
         case ForeignEntry::Kind::Gh2:
             return window(e.gh2->openAudio(info.foreignSong));
+        case ForeignEntry::Kind::Gh3:
+            return window(e.gh3->openAudio(info.foreignSong));
+        case ForeignEntry::Kind::Rb1:
+            return window(e.rb1->openAudio(info.foreignSong));
     }
     return {};
 }
@@ -290,6 +365,10 @@ std::vector<uint8_t> loadForeignMidi(const ForeignLibrary& lib, const SongInfo& 
                 return e.gh1->rawMidi(info.foreignSong);
             case ForeignEntry::Kind::Gh2:
                 return e.gh2->rawMidi(info.foreignSong);
+            case ForeignEntry::Kind::Gh3:
+                return e.gh3->rawMidi(info.foreignSong);
+            case ForeignEntry::Kind::Rb1:
+                return e.rb1->rawMidi(info.foreignSong);
         }
     } catch (...) {
     }
