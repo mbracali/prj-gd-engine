@@ -28,6 +28,12 @@ struct ForeignAudioSource : AudioSource {
     }
     int channels() const override { return stream->channels(); }
     int sampleRate() const override { return stream->sampleRate(); }
+    // The real song length, so LoopSource can clamp a preview window to it (and
+    // so a preview with no stored window loops the whole song instead of
+    // collapsing to zero frames). Without this the base returns 0 ("unknown"),
+    // which made a GH3 foreign preview — whose reader exposes no preview
+    // offsets — silent.
+    uint64_t lengthFrames() const override { return len; }
     int decode(float* const* channelBuffers, int frames) override {
         const uint64_t remain = pos < len ? len - pos : 0;
         const int n = int(std::min<uint64_t>(uint64_t(frames), remain));

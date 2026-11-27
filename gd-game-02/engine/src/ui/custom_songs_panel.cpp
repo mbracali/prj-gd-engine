@@ -101,20 +101,41 @@ public:
         PanelObj::poll(dtMs);
         d_.updateTransition();
         keepVisible();
-        previewHovered();  // loop the hovered song's preview, like the native list
+        previewHovered(dtMs);  // loop the hovered song's preview, like the native list
         scroll_ += (scrollTarget_ - scroll_) * std::min(1.0f, float(dtMs) / 60.f);
     }
 
     // Plays the hovered song's preview section, exactly as the native song list
     // does (song_preview). Deduped by session().lastPreview, so it starts once
     // when the cursor lands on a song and stops over a folder.
-    void previewHovered() {
+    //
+    // Opening a foreign song's audio is far heavier than a native mogg: a Rock
+    // Band song is read from the disc, AES-decrypted whole and its length
+    // scanned, which stalls a frame. Firing that on every cursor step while the
+    // player scrolls caused the "weird FPS" hitching. So wait for the cursor to
+    // settle on a row (kPreviewSettleMs) before opening the preview; the current
+    // preview is stopped the moment the cursor leaves its row.
+    void previewHovered(double dtMs) {
         std::string id;
         if (cursor_ >= 0 && cursor_ < int(rows_.size())) {
             const Row& r = rows_[size_t(cursor_)];
             if (!r.folder && r.song >= 0) id = ui.host().songs()[size_t(r.song)].id;
         }
-        if (id == ui.session().lastPreview) return;
+        if (id != hoverId_) {
+            hoverId_ = id;
+            hoverRestMs_ = 0;
+            // Stop the previous preview at once so no stale audio lingers while
+            // the player keeps moving (cheap: just stops the mixer).
+            if (!ui.session().lastPreview.empty()) {
+                ui.session().lastPreview.clear();
+                ui.host().songPreview("");
+            }
+            return;
+        }
+        if (id == ui.session().lastPreview) return;  // already previewing this row
+        if (id.empty()) return;                      // a folder: nothing to preview
+        hoverRestMs_ += dtMs;
+        if (hoverRestMs_ < kPreviewSettleMs) return;  // let the cursor settle first
         ui.session().lastPreview = id;
         ui.host().songPreview(id);
     }
@@ -151,7 +172,10 @@ private:
         rows_.clear();
         const auto& songs = ui.host().songs();
         if (view_ == View::Games) {
-            // Per-game collapsible folders: shared games first, then this game.
+            // Per-game collapsible folders: the shared games first in canonical
+            // order by game id (01 GH1, 03 Rocks the 80s, 04 GH3, 05 Rock Band),
+            // then this game (GH2). The foreign songs arrive in disc-scan order,
+            // so the folders are sorted explicitly, not left in scan order.
             std::vector<std::string> order;
             std::map<std::string, std::vector<int>> groups;
             auto add = [&](bool foreign) {
@@ -163,6 +187,17 @@ private:
                     }
             };
             add(true);
+            // Canonical rank by game id for the shared-game folder labels (the
+            // labels foreign_songs.cpp assigns per source disc).
+            auto rank = [](const std::string& label) {
+                if (label == "Guitar Hero") return 1;       // gd-game-01
+                if (label == "Rocks the 80s") return 3;     // gd-game-03
+                if (label == "Guitar Hero III") return 4;   // gd-game-04
+                if (label == "Rock Band") return 5;         // gd-game-05
+                return 99;                                  // unknown source: after the rest
+            };
+            std::stable_sort(order.begin(), order.end(),
+                             [&](const std::string& a, const std::string& b) { return rank(a) < rank(b); });
             add(false);
             for (const std::string& g : order) {
                 expanded_.try_emplace(g, false);  // folders start collapsed (spec)
@@ -322,6 +357,11 @@ private:
     std::map<std::string, bool> expanded_;
     int cursor_ = 0;
     float scroll_ = 0, scrollTarget_ = 0;
+    // Preview debounce: the row the cursor rests on and for how long, so a heavy
+    // foreign-audio open only happens once the cursor settles (see previewHovered).
+    std::string hoverId_;
+    double hoverRestMs_ = 0;
+    static constexpr double kPreviewSettleMs = 320;
     // Layout (menu units).
     static constexpr float boxX0_ = 180, boxX1_ = 1100, boxY0_ = 70, boxY1_ = 660;
     static constexpr float searchY_ = 118;
