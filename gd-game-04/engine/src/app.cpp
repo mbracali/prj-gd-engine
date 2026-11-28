@@ -439,6 +439,21 @@ void App::startForeignSong(uint32_t checksum) {
     rq.transition = qbkey::key("intro");
     front_->vm().setGlobal(qbkey::key("current_song"), qs::Vm::makeKey(checksum));
     front_->vm().setGlobal(qbkey::key("current_difficulty"), qs::Vm::makeKey(diff == 0 ? qbkey::key("easy") : diff == 1 ? qbkey::key("medium") : diff == 2 ? qbkey::key("hard") : qbkey::key("expert")));
+    // A native pick runs start_gem_scroller, which leaves the set list and runs
+    // the song at playing_song = 1 in the quickplay_play_song_fs flow state; the
+    // overlay pick bypasses that, so without this the front end stayed on the
+    // LIVE set list (quickplay_setlist_fs, playing_song = 0): a button in the
+    // ~8 s intro reached the set list and tore the song back to the GH3 list,
+    // and the end-of-song flow (GuitarEvent_SongWon/Failed, which transitions
+    // from quickplay_play_song_fs) misfired (owner: GH3 custom song "doesn't
+    // start, bounces back, behaves strange"). Match the native state here.
+    front_->vm().setGlobal(qbkey::key("playing_song"), qs::Vm::makeInt(1));
+    if (const qb::Value* a = front_->vm().global(qbkey::key("ui_flow_manager_state")); a && a->type == qb::Type::Array && a->arr && !a->arr->values.empty()) {
+        qb::Value nv = *a;
+        nv.arr = std::make_shared<qb::Array>(*a->arr);
+        nv.arr->values[0] = qs::Vm::makeKey(qbkey::key("quickplay_play_song_fs"));
+        front_->vm().setGlobal(qbkey::key("ui_flow_manager_state"), nv);
+    }
     if (ports_) ports_->back();  // close the overlay; the song starts next frame
     SDL_Log("custom songs: starting foreign song %s (difficulty %d)", qbkey::name(checksum).c_str(), diff);
 }

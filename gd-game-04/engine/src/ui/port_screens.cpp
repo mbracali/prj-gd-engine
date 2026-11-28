@@ -244,6 +244,16 @@ void PortScreens::ensureItem(const std::string& flowState) {
     const std::string label = itemLabel(flowState);
     for (const auto& c : box->children)
         if (c->text == label) return;
+    // Our item makes the quick-play set list's help bar six pills; GH3's
+    // user_control_build_pills narrows them all into action_safe_width_for_helpers
+    // (default 925) until each glyph / text spills across its neighbour (owner:
+    // "give the quickplay legends more space, they overlap"). Widen the safe area
+    // before add_user_control_helper rebuilds the bar so the pills keep their
+    // spacing. Only ever widens; screens with fewer pills just centre a touch
+    // further apart, still inside the 1280-wide action-safe frame.
+    if (flowState == "quickplay_setlist_fs" &&
+        qs::Vm::number(ctx_.fe.vm().global(qbkey::key("action_safe_width_for_helpers")), 925) < 1240)
+        ctx_.fe.vm().setGlobal(qbkey::key("action_safe_width_for_helpers"), qs::Vm::makeInt(1240));
     qb::Struct p;
     qs::Vm::set(p, qbkey::key("Text"), qs::Vm::makeString(label));
     qs::Vm::set(p, qbkey::key("button"), qs::Vm::makeKey(qbkey::key(itemButton(flowState))));
