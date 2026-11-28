@@ -3,7 +3,10 @@
 #include "game/foreign_songs.h"
 
 #include <algorithm>
+#include <cmath>
 #include <cstdint>
+
+#include <SDL3/SDL.h>
 
 #include "audio/audio_source.h"
 #include "data/qbkey.h"
@@ -22,6 +25,12 @@ template <class Stream>
 struct ForeignAudioSource : AudioSource {
     std::unique_ptr<Stream> stream;
     uint64_t pos = 0, len = 0;
+    // GD04_FOREIGN_AUDIO_PROBE=1: prove the foreign audio is non-silent — peak /
+    // RMS over each ~1 s window of decoded samples, on the mixer worker thread.
+    const bool probe_ = SDL_getenv("GD04_FOREIGN_AUDIO_PROBE") != nullptr;
+    float winPeak_ = 0;
+    double winSq_ = 0;
+    uint64_t winN_ = 0, winBase_ = 0;
     explicit ForeignAudioSource(std::unique_ptr<Stream> s) : stream(std::move(s)), len(stream->lengthFrames()) {
         stream->seek(0);
     }
@@ -32,8 +41,26 @@ struct ForeignAudioSource : AudioSource {
         const int n = int(std::min<uint64_t>(uint64_t(frames), remain));
         if (n <= 0) return 0;
         stream->decode(channelBuffers, n);
+        if (probe_) probe(channelBuffers, n);
         pos += uint64_t(n);
         return n;
+    }
+    void probe(float* const* ch, int n) {
+        const int c = channels();
+        for (int k = 0; k < c; ++k)
+            for (int i = 0; i < n; ++i) {
+                const float s = ch[k][i];
+                winPeak_ = std::max(winPeak_, std::fabs(s));
+                winSq_ += double(s) * double(s);
+            }
+        winN_ += uint64_t(n);
+        const uint64_t perWindow = uint64_t(sampleRate() > 0 ? sampleRate() : 44100);
+        if (winN_ >= perWindow) {
+            const double rms = c > 0 && winN_ > 0 ? std::sqrt(winSq_ / double(winN_ * uint64_t(c))) : 0.0;
+            SDL_Log("foreign audio probe: frames %llu-%llu (%d ch), peak %.4f, rms %.4f",
+                    (unsigned long long)winBase_, (unsigned long long)(winBase_ + winN_), c, double(winPeak_), rms);
+            winBase_ += winN_, winN_ = 0, winPeak_ = 0, winSq_ = 0;
+        }
     }
 };
 
