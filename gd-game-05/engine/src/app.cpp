@@ -188,7 +188,7 @@ Part partFor(const Song& song, const std::string& instrument, bool coop) {
 // fade in and out [I: GH2's fade times]; the menu music: the whole loop).
 class LoopSource final : public AudioSource {
 public:
-    LoopSource(std::unique_ptr<VorbisStream> s, double startMs, double endMs, double fadeMs)
+    LoopSource(std::unique_ptr<AudioSource> s, double startMs, double endMs, double fadeMs)
         : s_(std::move(s)), start_(uint64_t(std::max(0.0, startMs) * s_->sampleRate() / 1000.0)) {
         end_ = endMs > startMs ? uint64_t(endMs * s_->sampleRate() / 1000.0) : s_->lengthFrames();
         end_ = std::min<uint64_t>(std::max<uint64_t>(end_, start_ + 1), s_->lengthFrames() ? s_->lengthFrames() : end_);
@@ -227,7 +227,7 @@ public:
     }
 
 private:
-    std::unique_ptr<VorbisStream> s_;
+    std::unique_ptr<AudioSource> s_;
     uint64_t start_ = 0, end_ = 0, pos_ = 0, fade_ = 0;
 };
 
@@ -257,7 +257,13 @@ public:
         if ((thread_.joinable() || legacyDone_) && done_) {
             if (thread_.joinable()) thread_.join();
             legacyDone_ = false;
-            if (!error_.empty()) SDL_Log("music %s: %s", job_.key.c_str(), error_.c_str());
+            if (!error_.empty()) {
+                SDL_Log("music %s: %s", job_.key.c_str(), error_.c_str());
+                // A request that failed to open must not be retried every frame
+                // (that was the "File not in archive" spam): drop it unless a
+                // newer request has since replaced it.
+                if (job_.key == want_.key) wanted_ = false;
+            }
             if (wanted_ && result_ && job_.key == want_.key) out = std::move(result_), key = job_.key, wanted_ = false;
             result_.reset();
         }
@@ -4972,6 +4978,44 @@ void App::songPreview(const std::string& songId) {
     }
     auto it = std::find_if(songs_.begin(), songs_.end(), [&](const SongInfo& s) { return s.id == songId; });
     if (it == songs_.end() || !data_) return;
+    if (it->foreign()) {
+        // A foreign song's audio is on its own disc and has NO disc mogg path
+        // (info.audio.moggPath is empty), so the async disc loader cannot open
+        // it — requesting the empty path logged "File not in archive" EVERY
+        // frame. Open it from the shared reader and loop its preview window
+        // directly, like GH2's host does. Cheap enough once the overlay's hover
+        // has settled (the panel debounces, so this runs once per song).
+        musicLoader_.cancel();  // drop any native preview still opening
+        if (music_ == Music::Preview || musicPending_ == Music::Preview) stopMusic();
+        musicPending_ = Music::None;
+        try {
+            std::unique_ptr<AudioSource> s = loadForeignAudio(foreignLib_, *it);
+            if (!s) return;
+            double pStart = it->previewStartMs, pEnd = it->previewEndMs;
+            // A foreign song whose reader exposes no preview window (GH3 keeps
+            // its offsets in compiled QB) would preview from frame 0 — the quiet
+            // intro, which reads as "no preview". Pick a slice a third of the way
+            // in, clamped to the song's length (loop the whole of a short one).
+            if (pStart <= 0 && pEnd <= 0) {
+                const uint64_t len = s->lengthFrames();
+                const double sr = s->sampleRate() > 0 ? double(s->sampleRate()) : 44100.0;
+                if (len > 0) {
+                    const double totalMs = double(len) * 1000.0 / sr;
+                    pStart = std::min(30000.0, totalMs * 0.33);
+                    pEnd = std::min(totalMs - 500.0, pStart + 20000.0);
+                    if (pEnd <= pStart) pStart = pEnd = 0;  // very short: loop the whole song
+                }
+            }
+            auto loop = std::make_unique<LoopSource>(std::move(s), pStart, pEnd, 1000);
+            mixer_.play(std::move(loop), mixerTracks(it->audio), 0);
+            music_ = Music::Preview;
+            ++musicPlays_;
+            markFrame("preview_play");
+        } catch (const std::exception& e) {
+            SDL_Log("song_preview %s: %s", songId.c_str(), e.what());
+        }
+        return;
+    }
     // The (preview a b) section with a 1 s fade in and out [I: GH2's fade times].
     musicLoader_.request(*data_, {"preview:" + songId, it->audio.moggPath, it->previewStartMs, it->previewEndMs, 1000});
     musicPending_ = Music::Preview;

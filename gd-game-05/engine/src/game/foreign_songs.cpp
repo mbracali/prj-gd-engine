@@ -35,6 +35,11 @@ struct ForeignAudioSource : AudioSource {
     }
     int channels() const override { return stream->channels(); }
     int sampleRate() const override { return stream->sampleRate(); }
+    // The real song length, so a preview's LoopSource can clamp its window to it
+    // (and a preview with no stored window loops the whole song instead of
+    // collapsing to zero frames). Without this the AudioSource base returns 0
+    // ("unknown") and a foreign preview was silent.
+    uint64_t lengthFrames() const override { return len; }
     int decode(float* const* channelBuffers, int frames) override {
         const uint64_t remain = pos < len ? len - pos : 0;
         const int n = int(std::min<uint64_t>(uint64_t(frames), remain));

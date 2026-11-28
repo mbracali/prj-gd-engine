@@ -2776,6 +2776,47 @@ WalkDriver::WalkDriver(const std::string& scenario) : scenario_(scenario) {
         press(kX);  // the focused choice: pick another song
         at("qp_selsong_screen", 30000);  // through meta_loading_continue_screen
         wait(1000);
+    } else if (scenario == "customsongs") {
+        // Additive songs (docs/guidelines/additive-wave2-fixes.md): the full
+        // select->difficulty->play chain THROUGH the Custom Songs overlay, which
+        // is exactly what failed for the owner (the overlay opened but selecting
+        // a foreign song did nothing). Run with --extra-disc gd-game-02=<GH2 iso>
+        // (and/or gd-game-01). Blue fret opens the overlay; the first folder is a
+        // shared game (canonical order); expand it, pick its first song, and it
+        // must reach gameplay with the song clock running.
+        endMs_ = 30000;
+        if (const char* e = SDL_getenv("GD05_WALK_END")) endMs_ = float(std::atof(e));
+        at("splash_screen", 30000);
+        check("unlock_all_songs");
+        press(kX);
+        at("main_screen");
+        press(kX);  // SOLO
+        at("main_solomode_screen");
+        press(kX);  // QUICKPLAY
+        at("qp_selsong_screen", 30000);
+        wait(800);
+        press(kBlue);  // the BLUE fret opens the Custom Songs overlay (gd05's binding)
+        at("custom_songs_screen", 20000);
+        wait(600);
+        press(kX);  // expand the first shared-game folder (green)
+        wait(400);
+        press(kDown);  // the folder's first song
+        wait(1200);    // rest on it past the 320 ms debounce so its preview starts
+        // The foreign preview opens from the shared reader (not the disc loader),
+        // so it plays without logging "File not in archive" every frame. It opens
+        // a BOUNDED number of times (once the cursor settles), never per frame as
+        // the shipped overlay did: a handful of opens across the whole walk, not
+        // dozens. (The earlier native selsong preview also marks preview_play.)
+        check("counter_max:frame_marks:preview_play:6");
+        press(kX);  // select it -> the mode's ready (difficulty) screen
+        at("qp_seldiff_solo_screen", 20000);
+        press(kX);  // the guitar slot's part
+        wait(1500);
+        press(kX);  // the focused difficulty: ready
+        at("game_screen", 60000);
+        check("song_clock_running", 30000);  // the foreign song is actually playing
+        wait(3000);
+        check("counter:rb_track_frames:30");  // the track drew: gameplay, not a frozen screen
     } else if (scenario == "keys") {
         // The keyboard through SDL's events (as a player without a
         // controller): Enter starts at the title and selects in the menus,

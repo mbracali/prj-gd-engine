@@ -106,20 +106,38 @@ public:
         PanelObj::poll(dtMs);
         d_.updateTransition();
         keepVisible();
-        previewHovered();  // loop the hovered song's preview, like the native list
+        previewHovered(dtMs);  // loop the hovered song's preview, like the native list
         scroll_ += (scrollTarget_ - scroll_) * std::min(1.0f, float(dtMs) / 60.f);
     }
 
     // Plays the hovered song's preview section, exactly as the native song list
-    // does (song_preview). Deduped by session().lastPreview, so it starts once
-    // when the cursor lands on a song and stops over a folder.
-    void previewHovered() {
+    // does (song_preview). Deduped by session().lastPreview.
+    //
+    // Opening a foreign song's audio is far heavier than a native disc mogg (its
+    // reader opens the song off its own disc), so firing it on every cursor step
+    // while scrolling would hitch. Wait for the cursor to settle on a row
+    // (kPreviewSettleMs, mirroring GH2's host) before starting the preview; the
+    // current preview is stopped the moment the cursor leaves its row, so a
+    // foreign preview can never retrigger/spam.
+    void previewHovered(double dtMs) {
         std::string id;
         if (cursor_ >= 0 && cursor_ < int(rows_.size())) {
             const Row& r = rows_[size_t(cursor_)];
             if (!r.folder && r.song >= 0) id = ui.host().songs()[size_t(r.song)].id;
         }
-        if (id == ui.session().lastPreview) return;
+        if (id != hoverId_) {
+            hoverId_ = id;
+            hoverRestMs_ = 0;
+            if (!ui.session().lastPreview.empty()) {
+                ui.session().lastPreview.clear();
+                ui.host().songPreview("");
+            }
+            return;
+        }
+        if (id == ui.session().lastPreview) return;  // already previewing this row
+        if (id.empty()) return;                      // a folder: nothing to preview
+        hoverRestMs_ += dtMs;
+        if (hoverRestMs_ < kPreviewSettleMs) return;  // let the cursor settle first
         ui.session().lastPreview = id;
         ui.host().songPreview(id);
     }
@@ -234,9 +252,16 @@ private:
             return;
         }
         // A song: hand off to the difficulty screen (the normal Quick Play flow).
+        // Set the chosen song exactly as the native select does ({game set_song}
+        // -> session().song, which GamePanel::loadGame reads), then go to the
+        // mode's ready_screen. Rock Band's difficulty screen is mode-dependent
+        // (qp_seldiff_solo_screen for solo, qp_seldiff_screen for a band), and
+        // the GH2-style "qp_diff_screen" does NOT exist here — gotoScreen to it
+        // was a no-op, which is why selecting a song did nothing.
         ui.session().song = ui.host().songs()[size_t(r.song)].id;
         ui.playSfx("button_select");
-        ui.gotoScreen("qp_diff_screen");
+        const Value ready = ui.interp().send("gamemode", "get", {Value::symbol("ready_screen")});
+        ui.gotoScreen(ready.isText() && !ready.str().empty() ? ready.str() : "qp_seldiff_solo_screen");
     }
 
     void keepVisible() {
@@ -342,6 +367,11 @@ private:
     std::map<std::string, bool> expanded_;
     int cursor_ = 0;
     float scroll_ = 0, scrollTarget_ = 0;
+    // Preview debounce: the row the cursor rests on and for how long, so a heavy
+    // foreign-audio open only happens once the cursor settles (see previewHovered).
+    std::string hoverId_;
+    double hoverRestMs_ = 0;
+    static constexpr double kPreviewSettleMs = 320;
     // Layout (menu units).
     static constexpr float boxX0_ = 180, boxX1_ = 1100, boxY0_ = 70, boxY1_ = 660;
     static constexpr float searchY_ = 118;

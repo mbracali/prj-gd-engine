@@ -18,4 +18,8 @@ public:
     // Seeks to a frame (a start offset / practice). Sources that cannot seek
     // return false and keep playing from where they are.
     virtual bool seek(uint64_t /*frame*/) { return false; }
+    // The source's length in frames, or 0 when unknown. LoopSource uses it to
+    // clamp a preview window (a foreign song's preview loops over its length);
+    // the mixer treats 0 as "play to the natural end".
+    virtual uint64_t lengthFrames() const { return 0; }
 };

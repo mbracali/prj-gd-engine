@@ -65,7 +65,7 @@ void usage() {
         "                       scripts, headlessly\n"
         "  --inputcapture       a window that logs every controller / key event and what a song does with it to\n"
         "                       input-capture.txt in the save folder (strum, frets, whammy, tilt; Esc ends)\n"
-        "  --walktest <walk>    play through the menus with scripted buttons and check them: quickplay, lose, pause,\n"
+        "  --walktest <walk>    play through the menus with scripted buttons and check them: quickplay, customsongs, lose, pause,\n"
         "                       attract, career, career_full, career_song, career_encore, career_venues, career_venues_input, career_glitches, back, enhanced, cheats, coop, faceoff, proface,\n"
         "                       practice, practice_menus, tutorial, tutorial1, tutorial2, tutorial3, options, flaming_head, dev_cheats (headless: SDL_VIDEO_DRIVER=offscreen SDL_AUDIO_DRIVER=dummy)\n"
         "Environment: GD05_KEYS=\"<ms>:<key>,...,s<song ms>:<key>,...\" scripted input: menu keys at wall-clock ms\n"
