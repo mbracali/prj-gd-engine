@@ -50,6 +50,11 @@ struct PortContext {
     // plays it through the normal song path).
     std::function<std::vector<const SongInfo*>()> foreignSongs;
     std::function<void(uint32_t checksum)> startForeign;
+    // Preview the hovered foreign song (loads its audio and loops a slice on a
+    // menu buss), and stop any preview (the overlay closing, or the focus
+    // landing on a folder header). App owns the mixer.
+    std::function<void(uint32_t checksum)> previewForeign;
+    std::function<void()> stopPreview;
     // gd01's sound names: toggle (a move), select, back, error.
     void sound(const char* what) const;
 };

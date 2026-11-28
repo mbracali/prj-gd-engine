@@ -11,8 +11,10 @@
 #include <string>
 #include <vector>
 
+#include "data/qbkey.h"
 #include "game/song_db.h"
 #include "render/canvas.h"  // kScreenW / kScreenH
+#include "ui/front_end.h"
 #include "ui/port_draw.h"
 #include "ui/port_screens.h"
 
@@ -26,10 +28,40 @@ public:
 
     void enter() override {
         build();
-        focus_ = 0;
+        focus_ = 0;  // every folder starts collapsed, so land on the first folder header
         scroll_ = 0;
-        for (size_t i = 0; i < rows_.size(); ++i)
-            if (!rows_[i].isFolder) { focus_ = int(i); break; }  // land on the first song
+        // Stop GH3's set-list song preview (setlist_songpreview_monitor plays
+        // <song>_preview on the Music_Setlist buss). The overlay pauses GH3's
+        // scripts but not the audio, so the hovered GH3 song's preview would
+        // keep looping under the overlay (owner: "the preview of the original
+        // list keeps playing in the background"). SongUnLoadFSB stops that buss.
+        ctx_.fe.vm().run(qbkey::key("SongUnLoadFSB"), qb::Struct{});
+        hovered_ = 0, hoverMs_ = 0, previewing_ = false;
+    }
+
+    void exit() override {
+        if (ctx_.stopPreview) ctx_.stopPreview();  // no preview once the overlay is gone
+    }
+
+    // Preview the hovered foreign song once the focus has settled (a short
+    // debounce so arrowing through the list does not thrash the mixer); a
+    // folder header stops any preview.
+    void update(double dtMs) override {
+        uint32_t want = 0;
+        if (!rows_.empty()) {
+            const Row& r = rows_[size_t(focus_)];
+            if (!r.isFolder) want = folders_[size_t(r.folder)].songs[size_t(r.song)]->checksum;
+        }
+        if (want != hovered_) {
+            hovered_ = want, hoverMs_ = 0, previewing_ = false;
+            if (want == 0 && ctx_.stopPreview) ctx_.stopPreview();
+        } else if (want != 0 && !previewing_) {
+            hoverMs_ += dtMs;
+            if (hoverMs_ >= 350) {
+                previewing_ = true;
+                if (ctx_.previewForeign) ctx_.previewForeign(want);
+            }
+        }
     }
 
     bool button(PortButton b) override {
@@ -113,7 +145,7 @@ private:
         std::string label;
         int order = 99;  // the source game's canonical id ordinal (SongInfo::foreignOrder)
         std::vector<const SongInfo*> songs;
-        bool open = true;
+        bool open = false;  // the custom-song folders start collapsed (owner: show all lists collapsed)
     };
     struct Row {
         bool isFolder = false;
@@ -130,7 +162,7 @@ private:
             for (Folder& g : folders_)
                 if (g.label == label) { f = &g; break; }
             if (!f) {
-                folders_.push_back({label, s->foreignOrder, {}, true});
+                folders_.push_back({label, s->foreignOrder, {}, false});
                 f = &folders_.back();
             }
             f->songs.push_back(s);
@@ -196,6 +228,9 @@ private:
     std::vector<Row> rows_;
     int focus_ = 0;
     float scroll_ = 0;
+    uint32_t hovered_ = 0;    // the focused song's checksum for the preview debounce (0: a folder header)
+    double hoverMs_ = 0;      // how long the focus has rested on `hovered_`
+    bool previewing_ = false; // the preview for `hovered_` has been asked for
 };
 
 }  // namespace

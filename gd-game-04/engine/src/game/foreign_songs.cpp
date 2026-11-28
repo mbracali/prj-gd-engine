@@ -36,6 +36,16 @@ struct ForeignAudioSource : AudioSource {
     }
     int channels() const override { return stream->channels(); }
     int sampleRate() const override { return stream->sampleRate(); }
+    double durationMs() const override { return sampleRate() > 0 ? double(len) * 1000.0 / double(sampleRate()) : 0.0; }
+    // The reader streams seek (vorbis / xma), so the Custom Songs preview can
+    // start mid-song (a foreign song has no pre-decoded preview snippet).
+    bool seek(double ms) override {
+        const uint64_t frame = uint64_t(std::max(0.0, ms) * double(sampleRate()) / 1000.0);
+        if (frame >= len) return false;
+        stream->seek(frame);
+        pos = frame;
+        return true;
+    }
     int decode(float* const* channelBuffers, int frames) override {
         const uint64_t remain = pos < len ? len - pos : 0;
         const int n = int(std::min<uint64_t>(uint64_t(frames), remain));

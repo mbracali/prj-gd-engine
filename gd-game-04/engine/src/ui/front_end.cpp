@@ -9,6 +9,7 @@
 #include "data/qbkey.h"
 
 #include <string>
+#include <sstream>
 #include "render/canvas.h"
 #include "script/globals.h"
 #include "script/natives_core.h"
@@ -42,6 +43,28 @@ FrontEnd::FrontEnd(const Disc& disc, Globals& globals, TextureCache& textures, g
     ui_->addMovieNatives();  // after the game natives' movie stubs
     scene_ = std::make_unique<MenuScene>(disc_, globals_, *vm_, *ui_);
     scene_->addNatives();  // after the flow natives' stubs (PlayIGCCam, KillCamAnim)
+    // GD04_DUMPSCRIPT=a,b,c: disassemble those scripts and continue (dev aid).
+    if (const char* d = SDL_getenv("GD04_DUMPSCRIPT"); d && *d) {
+        std::stringstream ss(d);
+        std::string one;
+        while (std::getline(ss, one, ',')) {
+            auto c = vm_->code(qbkey::key(one.c_str()));
+            if (!c) { SDL_Log("dump: no script %s", one.c_str()); continue; }
+            SDL_Log("=== %s (%zu tokens) ===", one.c_str(), c->tokens.size());
+            std::string line;
+            for (const qs::Token& t : c->tokens) {
+                std::string tok = qs::opName(t.op);
+                if (t.op == qs::kName || t.op == qs::kGlobal || t.op == qs::kArg) tok += "[" + qbkey::name(t.u) + "]";
+                else if (t.op == qs::kInteger) tok += "[" + std::to_string(int32_t(t.u)) + "]";
+                else if (t.op == qs::kHexInteger) { char b[16]; std::snprintf(b, sizeof b, "0x%08x", t.u); tok += std::string("[") + b + "]"; }
+                else if (t.op == qs::kFloat) tok += "[" + std::to_string(t.f[0]) + "]";
+                else if (t.op == qs::kString || t.op == qs::kLocalString || t.op == qs::kWideString) tok += "[\"" + t.str + "\"]";
+                if (t.op == qs::kEndOfLine || t.op == qs::kEndOfLineNumber) { if (!line.empty()) SDL_Log("  %s", line.c_str()); line.clear(); }
+                else line += tok + " ";
+            }
+            if (!line.empty()) SDL_Log("  %s", line.c_str());
+        }
+    }
 }
 
 void FrontEnd::setZone(uint32_t zone) {

@@ -25,6 +25,7 @@
 #include "app_ids.h"
 #include "audio/audio_device.h"
 #include "audio/mixer.h"
+#include "audio/sound_buss.h"
 #include "data/disc.h"
 #include "data/qbkey.h"
 #include "devaids/perf.h"
@@ -133,6 +134,11 @@ private:
     // (chosen in the Custom Songs overlay) through GH3's normal song path.
     bool hasForeignSongs() const;
     void startForeignSong(uint32_t checksum);
+    // The Custom Songs overlay's preview: play a slice of the hovered foreign
+    // song on a menu buss (it has no pre-decoded preview snippet like a GH3
+    // song's <prefix>_preview), and stop it (focus change / overlay close).
+    void previewForeignSong(uint32_t checksum);
+    void stopForeignPreview();
     // The mouse in menu units: button 0 a move, 1 a left click, 3 a right click.
     void menuMouse(float x, float y, int button);
     bool menuMouseAllowed() const;
@@ -183,6 +189,7 @@ private:
     std::unique_ptr<Disc> disc_;
     std::unique_ptr<Globals> globals_;
     SongDb songs_;
+    uint32_t previewChecksum_ = 0;  // the foreign song the Custom Songs preview is playing (0: none)
     std::unique_ptr<SongScreen> song_;
     std::unique_ptr<TextureCache> textures_;
     std::unique_ptr<FrontEnd> front_;
@@ -422,40 +429,69 @@ bool App::hasForeignSongs() const {
 // quick-play difficulty was chosen before the setlist (current_difficulty).
 void App::startForeignSong(uint32_t checksum) {
     if (!front_ || !globals_) return;
-    int diff = 3;  // Expert by default
-    if (const qb::Value* cd = front_->vm().global(qbkey::key("current_difficulty")); cd && cd->key) {
-        if (cd->key == qbkey::key("easy")) diff = 0;
-        else if (cd->key == qbkey::key("medium")) diff = 1;
-        else if (cd->key == qbkey::key("hard")) diff = 2;
+    stopForeignPreview();  // the preview was on the mixer; the song takes it over
+    qs::Vm& vm = front_->vm();
+    // The overlay opens from the quick-play set list (after the difficulty
+    // screen, so current_difficulty is the player's pick). A native pick runs
+    // setlist_choose_song, which sets current_song from the set list and then
+    // calls ui_flow_manager_respond_to_action action = continue; that is the
+    // quickplay_setlist_fs `continue` action, which destroys the set list,
+    // shows the loading screen, moves the flow to quickplay_play_song_fs and
+    // runs quickplay_start_song -> start_song -> restart_gem_scroller on
+    // current_song (start_gem_scroller reads the global; props GH3 lacks for a
+    // foreign song degrade gracefully). So point current_song at the foreign
+    // song and fire that same action: driving the real flow — not poking
+    // songRequest / playing_song / ui_flow_manager_state, which left the song
+    // playing UNDER the live set list (owner: "it gets back to the set list,
+    // the song plays in the background") — makes a foreign pick behave exactly
+    // like a native one. [C scripts setlist_choose_song, quickplay_start_song,
+    // start_song, ui_flow_manager_respond_to_action; dumped GD04_DUMPSCRIPT.]
+    vm.setGlobal(qbkey::key("current_song"), qs::Vm::makeKey(checksum));
+    vm.setGlobal(qbkey::key("game_mode"), qs::Vm::makeKey(qbkey::key("p1_quickplay")));
+    vm.setGlobal(qbkey::key("current_num_players"), qs::Vm::makeInt(1));
+    if (ports_) ports_->back();  // close the overlay; the VM runs again next frame
+    qb::Struct p;
+    qs::Vm::set(p, qbkey::key("action"), qs::Vm::makeKey(qbkey::key("continue")));
+    qs::Vm::set(p, qbkey::key("player"), qs::Vm::makeInt(1));
+    qs::Vm::set(p, qbkey::key("device_num"), qs::Vm::makeInt(0));
+    vm.spawn(qbkey::key("ui_flow_manager_respond_to_action"), p);
+    SDL_Log("custom songs: starting foreign song %s (flow: continue)", qbkey::name(checksum).c_str());
+}
+
+void App::previewForeignSong(uint32_t checksum) {
+    if (!front_ || song_ || checksum == 0 || previewChecksum_ == checksum) return;
+    stopForeignPreview();
+    const SongInfo* info = nullptr;
+    for (const SongInfo& s : songs_.songs())
+        if (s.foreign() && s.checksum == checksum) { info = &s; break; }
+    if (!info) return;
+    std::unique_ptr<AudioSource> stream = loadForeignAudio(foreignLibrary(), *info);
+    if (!stream) return;
+    // Start a quarter of the way in, past the quiet intro (Rock Band's own
+    // previews do the same); fall back to the start for a very short song.
+    const double dur = stream->durationMs();
+    const double at = dur > 8000 ? dur * 0.25 : 0;
+    if (at > 0 && !stream->seek(at)) stream->seek(0);
+    const int ch = stream->channels();
+    const SoundBusses& sb = soundBusses();
+    const int band = sb.index(qbkey::key("Band_Playback"));
+    std::vector<Mixer::Track> tracks(size_t(ch < 1 ? 1 : ch));
+    for (int c = 0; c < ch; ++c) {
+        Mixer::Track& t = tracks[size_t(c)];
+        t.pan = c < int(info->foreignPans.size()) ? info->foreignPans[size_t(c)] : ((c % 2) ? 1.0f : -1.0f);
+        const float v = c < int(info->foreignVols.size()) ? info->foreignVols[size_t(c)] : 0.0f;
+        t.volume = info->foreignVolsDb ? std::pow(10.0f, v / 20.0f) : v;
+        t.buss = band;  // the whole mix on the band buss (no per-miss muting in a preview)
     }
-    FrontEnd::SongRequest& rq = front_->songRequest;
-    rq = FrontEnd::SongRequest{};
-    rq.pending = true;
-    rq.song = checksum;
-    rq.difficulty = diff;
-    rq.difficulty2 = diff;
-    rq.players = 1;
-    rq.gameMode = qbkey::key("p1_quickplay");
-    rq.transition = qbkey::key("intro");
-    front_->vm().setGlobal(qbkey::key("current_song"), qs::Vm::makeKey(checksum));
-    front_->vm().setGlobal(qbkey::key("current_difficulty"), qs::Vm::makeKey(diff == 0 ? qbkey::key("easy") : diff == 1 ? qbkey::key("medium") : diff == 2 ? qbkey::key("hard") : qbkey::key("expert")));
-    // A native pick runs start_gem_scroller, which leaves the set list and runs
-    // the song at playing_song = 1 in the quickplay_play_song_fs flow state; the
-    // overlay pick bypasses that, so without this the front end stayed on the
-    // LIVE set list (quickplay_setlist_fs, playing_song = 0): a button in the
-    // ~8 s intro reached the set list and tore the song back to the GH3 list,
-    // and the end-of-song flow (GuitarEvent_SongWon/Failed, which transitions
-    // from quickplay_play_song_fs) misfired (owner: GH3 custom song "doesn't
-    // start, bounces back, behaves strange"). Match the native state here.
-    front_->vm().setGlobal(qbkey::key("playing_song"), qs::Vm::makeInt(1));
-    if (const qb::Value* a = front_->vm().global(qbkey::key("ui_flow_manager_state")); a && a->type == qb::Type::Array && a->arr && !a->arr->values.empty()) {
-        qb::Value nv = *a;
-        nv.arr = std::make_shared<qb::Array>(*a->arr);
-        nv.arr->values[0] = qs::Vm::makeKey(qbkey::key("quickplay_play_song_fs"));
-        front_->vm().setGlobal(qbkey::key("ui_flow_manager_state"), nv);
-    }
-    if (ports_) ports_->back();  // close the overlay; the song starts next frame
-    SDL_Log("custom songs: starting foreign song %s (difficulty %d)", qbkey::name(checksum).c_str(), diff);
+    mixer_.play(std::move(stream), std::move(tracks), 0);
+    previewChecksum_ = checksum;
+    SDL_Log("custom songs: preview %s from %.0f ms", qbkey::name(checksum).c_str(), at);
+}
+
+void App::stopForeignPreview() {
+    if (previewChecksum_ == 0) return;
+    if (!song_) mixer_.stop();  // in the overlay the mixer holds only the preview
+    previewChecksum_ = 0;
 }
 
 void App::menuAction(const InputEvent& ev) {
@@ -1897,6 +1933,8 @@ int App::run() {
                 return out;
             };
             ports_->context().startForeign = [this](uint32_t checksum) { startForeignSong(checksum); };
+            ports_->context().previewForeign = [this](uint32_t checksum) { previewForeignSong(checksum); };
+            ports_->context().stopPreview = [this] { stopForeignPreview(); };
             restartNav_ = options_.startScreen == "port_enhanced";
             if (!envOn("GD04_NO_HOOKS")) hooks_ = std::make_unique<SongHooks>(*front_, mixer_, *disc_, *textures_);
             addSongPreviewNatives(front_->vm(), *front_, mixer_, *disc_);  // practice's section preview (GD04-105)

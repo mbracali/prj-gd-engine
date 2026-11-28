@@ -83,20 +83,26 @@ Walk::Walk(const std::string& name) : name_(name) {
         steps_.push_back({"port_custom_songs", {B}, 20000});  // back to the set list
         // The yellow fret (Fret2) on the set list opens the same Custom Songs overlay.
         steps_.push_back({"quickplay_setlist_fs", {Action::Fret2}, 20000});
-        // The overlay: shoot it, then open the folder and select its first song.
-        steps_.push_back({"port_custom_songs", {"shot:customsongs", Action::Down, C}, 20000});
+        // The overlay: shoot it (folders start collapsed, owner's rule), then
+        // open the first folder (C on its header), move to its first song and
+        // select it (C) -- the foreign pick.
+        steps_.push_back({"port_custom_songs", {"shot:customsongs", Op(C, 600), Op(Action::Down, 600), Op(C, 600)}, 20000});
         // The foreign song plays like a native pick: it runs in quickplay_play_song_fs
         // at playing_song = 1, so Back during the ~8 s intro does NOT tear it back to
         // the set list (the owner's bounce). Shoot it a few seconds in to show the
         // band on stage in a real venue (the foreign chart drives the highway).
         steps_.push_back({"song", {Op(B, 1500), Op(B, 3000), Op("shot:foreign_ingame", 6000)}, 30000});
         steps_.push_back({"song_over", {}, 600000});
-        // The end-of-song flow runs like a native win (GuitarEvent_SongWon): the
-        // You Rock results, then back to the set list (a foreign song is not on
-        // GH3's leaderboard, so no Top Rockers name entry). Regression: the overlay
-        // pick used to leave the flow on the live set list, so this whole chain
-        // misfired and a button in the intro tore the song back to the GH3 list.
+        // The end-of-song flow runs exactly like a native quickplay win
+        // (GuitarEvent_SongWon): the You Rock newspaper -> continue -> the Top
+        // Rockers leaderboard name entry -> continue -> autosave -> back to the
+        // set list. Driving the real flow (not poking globals) is what makes
+        // the foreign pick a true quickplay song, so it reaches Top Rockers like
+        // any native song. Regression: the overlay pick used to leave the flow
+        // on the live set list, so this chain misfired and a button in the intro
+        // tore the song back to the GH3 list.
         steps_.push_back({"quickplay_win_song_fs", {C}, 30000});
+        steps_.push_back({"quickplay_toprockers_fs", {Op(Action::Start, 1500), Op(C, 1500)}, 30000});  // finish name entry -> autosave
         steps_.push_back({"quickplay_setlist_fs", {}, 30000});
     } else if (name == "results_art") {
         // A quick play song as GD04_WALK_CHARACTER ("<name>[,<outfit>,<style>]",
