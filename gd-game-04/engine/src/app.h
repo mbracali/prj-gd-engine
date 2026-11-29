@@ -3,10 +3,15 @@
 #pragma once
 
 #include <string>
+#include <utility>
+#include <vector>
 
 struct Options {
     std::string dataPath;  // disc image or extracted folder
     std::string song;      // --song <id>: play it, then quit
+    // Additive songs (wave 2): other installed games' discs to open as extra
+    // sources, from --extra-disc <game-id>=<disc path> (e.g. gd-game-02=<gh2 iso>).
+    std::vector<std::pair<std::string, std::string>> extraDiscs;
     int difficulty = 3;    // 0 Easy .. 3 Expert
     bool autoplay = false;
     bool noFail = false;

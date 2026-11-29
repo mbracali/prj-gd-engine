@@ -25,9 +25,11 @@
 #include "app_ids.h"
 #include "audio/audio_device.h"
 #include "audio/mixer.h"
+#include "audio/sound_buss.h"
 #include "data/disc.h"
 #include "data/qbkey.h"
 #include "devaids/perf.h"
+#include "game/foreign_songs.h"
 #include "game/song_db.h"
 #include "script/globals.h"
 #include "tests/walk.h"
@@ -128,6 +130,15 @@ private:
     // GH3's main menu (yellow: GAMEPADS) and options (blue: ENHANCED), else
     // GH3's front end.
     void menuAction(const InputEvent& ev);
+    // Additive songs (wave 2): are any foreign songs loaded, and start one
+    // (chosen in the Custom Songs overlay) through GH3's normal song path.
+    bool hasForeignSongs() const;
+    void startForeignSong(uint32_t checksum);
+    // The Custom Songs overlay's preview: play a slice of the hovered foreign
+    // song on a menu buss (it has no pre-decoded preview snippet like a GH3
+    // song's <prefix>_preview), and stop it (focus change / overlay close).
+    void previewForeignSong(uint32_t checksum);
+    void stopForeignPreview();
     // The mouse in menu units: button 0 a move, 1 a left click, 3 a right click.
     void menuMouse(float x, float y, int button);
     bool menuMouseAllowed() const;
@@ -178,6 +189,7 @@ private:
     std::unique_ptr<Disc> disc_;
     std::unique_ptr<Globals> globals_;
     SongDb songs_;
+    uint32_t previewChecksum_ = 0;  // the foreign song the Custom Songs preview is playing (0: none)
     std::unique_ptr<SongScreen> song_;
     std::unique_ptr<TextureCache> textures_;
     std::unique_ptr<FrontEnd> front_;
@@ -369,7 +381,10 @@ void App::menuMouse(float x, float y, int button) {
     if (ports_) {
         const std::string item = ports_->itemAt(x, y, state);
         if (!item.empty()) {
-            if (button == 1) ports_->open(item == "gamepads" ? PortScreens::Id::Gamepads : PortScreens::Id::Enhanced), front_->soundEvent("ui_sfx_select");
+            const PortScreens::Id id = item == "gamepads"     ? PortScreens::Id::Gamepads
+                                       : item == "customsongs" ? PortScreens::Id::CustomSongs
+                                                               : PortScreens::Id::Enhanced;
+            if (button == 1) ports_->open(id), front_->soundEvent("ui_sfx_select");
             return;
         }
     }
@@ -402,6 +417,83 @@ void App::menuMouse(float x, float y, int button) {
     if (button == 1) front_->handle(InputEvent{Action::Confirm, true, SDL_GetTicksNS(), ControllerMode::Guitar, 0});
 }
 
+bool App::hasForeignSongs() const {
+    for (const SongInfo& s : songs_.songs())
+        if (s.foreign()) return true;
+    return false;
+}
+
+// The Custom Songs overlay chose a foreign song: set up the song request and
+// current_song, then let App's normal song path play it (it finds the foreign
+// SongInfo by checksum and SongScreen::start branches on foreign()). The
+// quick-play difficulty was chosen before the setlist (current_difficulty).
+void App::startForeignSong(uint32_t checksum) {
+    if (!front_ || !globals_) return;
+    stopForeignPreview();  // the preview was on the mixer; the song takes it over
+    qs::Vm& vm = front_->vm();
+    // The overlay opens from the quick-play set list (after the difficulty
+    // screen, so current_difficulty is the player's pick). A native pick runs
+    // setlist_choose_song, which sets current_song from the set list and then
+    // calls ui_flow_manager_respond_to_action action = continue; that is the
+    // quickplay_setlist_fs `continue` action, which destroys the set list,
+    // shows the loading screen, moves the flow to quickplay_play_song_fs and
+    // runs quickplay_start_song -> start_song -> restart_gem_scroller on
+    // current_song (start_gem_scroller reads the global; props GH3 lacks for a
+    // foreign song degrade gracefully). So point current_song at the foreign
+    // song and fire that same action: driving the real flow — not poking
+    // songRequest / playing_song / ui_flow_manager_state, which left the song
+    // playing UNDER the live set list (owner: "it gets back to the set list,
+    // the song plays in the background") — makes a foreign pick behave exactly
+    // like a native one. [C scripts setlist_choose_song, quickplay_start_song,
+    // start_song, ui_flow_manager_respond_to_action; dumped GD04_DUMPSCRIPT.]
+    vm.setGlobal(qbkey::key("current_song"), qs::Vm::makeKey(checksum));
+    vm.setGlobal(qbkey::key("game_mode"), qs::Vm::makeKey(qbkey::key("p1_quickplay")));
+    vm.setGlobal(qbkey::key("current_num_players"), qs::Vm::makeInt(1));
+    if (ports_) ports_->back();  // close the overlay; the VM runs again next frame
+    qb::Struct p;
+    qs::Vm::set(p, qbkey::key("action"), qs::Vm::makeKey(qbkey::key("continue")));
+    qs::Vm::set(p, qbkey::key("player"), qs::Vm::makeInt(1));
+    qs::Vm::set(p, qbkey::key("device_num"), qs::Vm::makeInt(0));
+    vm.spawn(qbkey::key("ui_flow_manager_respond_to_action"), p);
+    SDL_Log("custom songs: starting foreign song %s (flow: continue)", qbkey::name(checksum).c_str());
+}
+
+void App::previewForeignSong(uint32_t checksum) {
+    if (!front_ || song_ || checksum == 0 || previewChecksum_ == checksum) return;
+    stopForeignPreview();
+    const SongInfo* info = nullptr;
+    for (const SongInfo& s : songs_.songs())
+        if (s.foreign() && s.checksum == checksum) { info = &s; break; }
+    if (!info) return;
+    std::unique_ptr<AudioSource> stream = loadForeignAudio(foreignLibrary(), *info);
+    if (!stream) return;
+    // Start a quarter of the way in, past the quiet intro (Rock Band's own
+    // previews do the same); fall back to the start for a very short song.
+    const double dur = stream->durationMs();
+    const double at = dur > 8000 ? dur * 0.25 : 0;
+    if (at > 0 && !stream->seek(at)) stream->seek(0);
+    const int ch = stream->channels();
+    const SoundBusses& sb = soundBusses();
+    const int band = sb.index(qbkey::key("Band_Playback"));
+    std::vector<Mixer::Track> tracks(size_t(ch < 1 ? 1 : ch));
+    for (int c = 0; c < ch; ++c) {
+        Mixer::Track& t = tracks[size_t(c)];
+        t.pan = c < int(info->foreignPans.size()) ? info->foreignPans[size_t(c)] : ((c % 2) ? 1.0f : -1.0f);
+        const float v = c < int(info->foreignVols.size()) ? info->foreignVols[size_t(c)] : 0.0f;
+        t.volume = info->foreignVolsDb ? std::pow(10.0f, v / 20.0f) : v;
+        t.buss = band;  // the whole mix on the band buss (no per-miss muting in a preview)
+    }
+    mixer_.play(std::move(stream), std::move(tracks), 0);
+    previewChecksum_ = checksum;
+    SDL_Log("custom songs: preview %s from %.0f ms", qbkey::name(checksum).c_str(), at);
+}
+
+void App::stopForeignPreview() {
+    if (previewChecksum_ == 0) return;
+    if (!song_) mixer_.stop();  // in the overlay the mixer holds only the preview
+    previewChecksum_ = 0;
+}
+
 void App::menuAction(const InputEvent& ev) {
     if (ports_ && ports_->isOpen()) return ports_->handle(ev);
     // Esc / Back three times in a row on the main menu quits (back to the
@@ -426,6 +518,12 @@ void App::menuAction(const InputEvent& ev) {
         if (state == "options_select_option_fs" && ev.action == Action::Fret3) {
             front_->soundEvent("ui_sfx_select");
             return ports_->open(PortScreens::Id::Enhanced);
+        }
+        // Additive songs (wave 2): the yellow fret on the quick-play setlist
+        // opens the Custom Songs overlay (only when foreign songs are loaded).
+        if (state == "quickplay_setlist_fs" && ev.action == Action::Fret2 && hasForeignSongs()) {
+            front_->soundEvent("ui_sfx_select");
+            return ports_->open(PortScreens::Id::CustomSongs);
         }
     }
     front_->handle(ev);
@@ -1190,6 +1288,13 @@ bool App::loadData(const std::string& path) {
         globals_ = std::make_unique<Globals>();
         globals_->load(*disc_);
         songs_.load(*globals_);
+        // Additive songs (wave 2): open the shared discs the launcher passed
+        // (--extra-disc gd-game-0X=<iso>) and append their songs to the list.
+        if (!options_.extraDiscs.empty()) {
+            std::vector<SongInfo> foreign = openForeignSongs(options_.extraDiscs, foreignLibrary());
+            SDL_Log("additive songs: %zu from %zu extra disc(s)", foreign.size(), foreignLibrary().discs.size());
+            songs_.addForeign(std::move(foreign));
+        }
         // The characters' animation library and ZONES/global.pak load on a
         // worker while the logos play (the menus' first characters and the
         // first song waited 0.6 s and more for them: owner 1.7).
@@ -1786,6 +1891,9 @@ int App::run() {
         std::string err;
         if (!s) {
             std::fprintf(stderr, "%s: no song '%s'\n", app::kProgram, options_.song.c_str());
+            // Additive songs: list the foreign ids so a verify run can pick one.
+            for (const SongInfo& fs : songs_.songs())
+                if (fs.foreign()) std::fprintf(stderr, "  foreign: %s (%s - %s)\n", fs.name.c_str(), fs.title.c_str(), fs.artist.c_str());
             running_ = false, exitCode_ = 2;
             song_.reset();
         } else if (SongSetup one; one.difficulty = {options_.difficulty, options_.difficulty},
@@ -1816,6 +1924,17 @@ int App::run() {
                 SDL_Log("restart: Restart Now (the new backends)");
                 restart_ = true, running_ = false;
             };
+            // Additive songs (wave 2): the Custom Songs overlay lists the
+            // foreign songs and starts the chosen one through the normal path.
+            ports_->context().foreignSongs = [this] {
+                std::vector<const SongInfo*> out;
+                for (const SongInfo& s : songs_.songs())
+                    if (s.foreign()) out.push_back(&s);
+                return out;
+            };
+            ports_->context().startForeign = [this](uint32_t checksum) { startForeignSong(checksum); };
+            ports_->context().previewForeign = [this](uint32_t checksum) { previewForeignSong(checksum); };
+            ports_->context().stopPreview = [this] { stopForeignPreview(); };
             restartNav_ = options_.startScreen == "port_enhanced";
             if (!envOn("GD04_NO_HOOKS")) hooks_ = std::make_unique<SongHooks>(*front_, mixer_, *disc_, *textures_);
             addSongPreviewNatives(front_->vm(), *front_, mixer_, *disc_);  // practice's section preview (GD04-105)

@@ -40,6 +40,13 @@ struct SongInfo {
     float previewStartMs = 0, previewEndMs = 0;
     int animTempo = 1;  // kTempoMedium 1, kTempoFast 2
     std::string venue;  // (quickplay (venue x))
+    // Additive songs (GDALL-042): a foreign song read from another game's disc.
+    // foreignDisc >= 0 indexes App's ForeignLibrary; foreignSong is its index on
+    // that disc; foreignLabel is its section header ("Guitar Hero II").
+    int foreignDisc = -1;
+    int foreignSong = -1;
+    std::string foreignLabel;
+    bool foreign() const { return foreignDisc >= 0; }
 };
 
 // The songs of config/gen/songs.dtb (retail build: _SHIP and HX_XBOX

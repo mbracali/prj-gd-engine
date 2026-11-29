@@ -30,9 +30,19 @@ const char* const kPortScreens = R"DTA(
    (focus enhanced_panel)
    (helpbar (default ((fret1 help_select) (fret2 help_back) (strum help_updown))))
 }
+{new CustomSongsPanel custom_songs_panel (file "")}
+{new
+   GHScreen
+   custom_songs_screen
+   (animate_transition FALSE)
+   (panels custom_songs_panel helpbar)
+   (focus custom_songs_panel)
+   (helpbar (default ((fret1 help_select) (fret2 help_back) (strum help_updown))))
+}
 (port_patches
    (gamepads_screen (helpbar (helpbar_back helpbar_select)))
    (enhanced_options_screen (helpbar (helpbar_back helpbar_select)))
+   (custom_songs_screen (helpbar (helpbar_back helpbar_select)))
    (main_not_logged_in_screen
       (enter
          {signin_changed_title.lbl set_localized_text "NO XBOX LIVE"}

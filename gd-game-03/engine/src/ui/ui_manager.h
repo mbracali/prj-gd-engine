@@ -213,6 +213,9 @@ public:
     // waits out the cheat codes; openGamepads opens it now).
     void yellowButton();
     void openGamepads();
+    // Additive songs (§7): the "Custom songs" overlay, opened by the yellow
+    // fret on the Quick Play song screen. No-op off that screen.
+    bool openCustomSongs();
     // Mouse support (gd01's UiSystem::mouse): at (x, y) in menu units,
     // hovering focuses the component under it (a list takes clicks only), a
     // click selects it; the help bar's items act as their buttons; the

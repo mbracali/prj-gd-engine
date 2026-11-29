@@ -1,7 +1,7 @@
 # SPDX-License-Identifier: LicenseRef-GDE-PolyForm-NC-1.0.0-plus-terms
 # Guitar Dream Engine, https://github.com/mbracali/prj-gd-engine. See LICENSE and LICENSE-ADDITIONAL-TERMS.md.
 cmake_minimum_required(VERSION 3.24)
-project(gd05 VERSION 0.0.9 LANGUAGES C CXX)
+project(gd05 VERSION 0.0.10 LANGUAGES C CXX)
 
 set(CMAKE_CXX_STANDARD 20)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
@@ -76,6 +76,7 @@ target_sources(gd05 PRIVATE
   src/game/light_presets.cpp
   src/game/rules.cpp
   src/game/song_db.cpp
+  src/game/foreign_songs.cpp
   src/game/song_setup.cpp
   src/game/venue.cpp
   src/game/world.cpp
@@ -141,6 +142,7 @@ target_sources(gd05 PRIVATE
   src/ui/gamepad_panel.cpp
   src/ui/port_draw.cpp
   src/ui/enhanced_panel.cpp
+  src/ui/custom_songs_panel.cpp
   src/ui/natives_game.cpp
   src/ui/natives_meta.cpp
   src/ui/rb_natives.cpp
@@ -304,6 +306,21 @@ if(GD05_VIDEO)
     target_link_libraries(gd05 PRIVATE PkgConfig::GD05_FFMPEG)
   endif()
   target_compile_definitions(gd05 PRIVATE GD05_VIDEO=1)
+  # The GH3 song reader in gd-engine-core (gdcore_gh3, additive-songs wave 2):
+  # Rock Band hosts GH3 songs (gd/core/gh3) and its AudioStream decodes GH3's
+  # FSB3 / XMA1 stems through the same FFmpeg Rock Band's videos use. The core
+  # stays self-contained (no gd-game-05 headers); only the build wires FFmpeg
+  # into it. Without this the reader lists GH3 songs and loads charts but plays
+  # silence. gh3's xma_stream.cpp guards on GDCORE_GH3_FFMPEG. Mirrors gd04.
+  if(TARGET gdcore_gh3)
+    target_compile_definitions(gdcore_gh3 PRIVATE GDCORE_GH3_FFMPEG=1)
+    if(ffmpeg_dir)
+      target_include_directories(gdcore_gh3 SYSTEM PRIVATE "${ffmpeg_dir}/include")
+      target_link_libraries(gdcore_gh3 PRIVATE gd05_ffmpeg_avcodec gd05_ffmpeg_avutil)
+    else()
+      target_link_libraries(gdcore_gh3 PRIVATE PkgConfig::GD05_FFMPEG)
+    endif()
+  endif()
   message(STATUS "gd05: videos with FFmpeg (${ffmpeg_dir})")
 else()
   target_compile_definitions(gd05 PRIVATE GD05_VIDEO=0)

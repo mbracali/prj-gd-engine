@@ -1,7 +1,7 @@
 # SPDX-License-Identifier: LicenseRef-GDE-PolyForm-NC-1.0.0-plus-terms
 # Guitar Dream Engine, https://github.com/mbracali/prj-gd-engine. See LICENSE and LICENSE-ADDITIONAL-TERMS.md.
 cmake_minimum_required(VERSION 3.24)
-project(gd03 VERSION 1.1.10 LANGUAGES C CXX)
+project(gd03 VERSION 1.1.11 LANGUAGES C CXX)
 
 set(CMAKE_CXX_STANDARD 20)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
@@ -59,6 +59,7 @@ target_sources(gd03 PRIVATE
   src/devaids/menu_keys.cpp
   src/devaids/screenshot.cpp
   src/game/camera_director.cpp
+  src/game/foreign_songs.cpp
   src/game/band.cpp
   src/game/band_performer.cpp
   src/game/chart.cpp
@@ -126,6 +127,7 @@ target_sources(gd03 PRIVATE
   src/ui/store.cpp
   src/ui/char_select.cpp
   src/ui/multi_select.cpp
+  src/ui/custom_songs_panel.cpp
   src/ui/gamepad_panel.cpp
   src/ui/port_draw.cpp
   src/ui/enhanced_panel.cpp
@@ -225,6 +227,62 @@ target_compile_definitions(gd03 PRIVATE GD03_VERSION="${PROJECT_VERSION}")
 # No FFmpeg: the PSS movies are decoded by our own MPEG-2 decoder (from
 # gd-game-01) and the sound effects are SPU ADPCM (agents/DECISIONS.md D3).
 target_compile_definitions(gd03 PRIVATE GD03_VIDEO=0)
+
+# The GH3 song reader in gd-engine-core (gdcore_gh3, additive-songs wave 2): gd03
+# hosts GH3 songs, whose FSB3 / XMA1 audio stems decode through FFmpeg
+# (libavcodec, libavutil), exactly as gd-game-04 wires them. gd03 itself uses no
+# FFmpeg (its own movies/sfx do not need it); FFmpeg is linked ONLY into
+# gdcore_gh3 so the host plays GH3 audio instead of silence. Without a provided
+# FFmpeg the reader still lists GH3 songs and loads charts, but plays silence
+# (gh3's xma_stream.cpp guards on GDCORE_GH3_FFMPEG). Supply a minimal LGPL
+# build via GD03_FFMPEG_DIR (as gd-game-04's GD04_FFMPEG_DIR), or fall back to
+# the system's libav through pkg-config.
+set(GD03_FFMPEG_DIR "" CACHE PATH "FFmpeg install prefix (include/, lib/) for the GH3 audio reader (gdcore_gh3)")
+option(GD03_GH3_AUDIO "Decode hosted GH3 songs' XMA audio with FFmpeg (gdcore_gh3)" OFF)
+if(GD03_FFMPEG_DIR)
+  set(GD03_GH3_AUDIO ON CACHE BOOL "" FORCE)
+endif()
+if(GD03_GH3_AUDIO AND TARGET gdcore_gh3)
+  set(gd03_ffmpeg_dir "${GD03_FFMPEG_DIR}")
+  if(ANDROID AND gd03_ffmpeg_dir)
+    set(gd03_ffmpeg_dir "${gd03_ffmpeg_dir}/${ANDROID_ABI}/ffmpeg-prefix")
+  endif()
+  target_compile_definitions(gdcore_gh3 PRIVATE GDCORE_GH3_FFMPEG=1)
+  if(gd03_ffmpeg_dir)
+    target_include_directories(gdcore_gh3 SYSTEM PRIVATE "${gd03_ffmpeg_dir}/include")
+    foreach(lib avcodec avutil)
+      find_library(GD03_FFMPEG_${lib} NAMES ${lib} PATHS "${gd03_ffmpeg_dir}/lib" NO_DEFAULT_PATH NO_CMAKE_FIND_ROOT_PATH)
+      if(NOT GD03_FFMPEG_${lib})
+        message(FATAL_ERROR "GD03_FFMPEG_DIR: no ${lib} library in ${gd03_ffmpeg_dir}/lib")
+      endif()
+      add_library(gd03_ffmpeg_${lib} SHARED IMPORTED)
+      if(WIN32)
+        file(GLOB dll "${gd03_ffmpeg_dir}/bin/${lib}-*.dll")
+        set_target_properties(gd03_ffmpeg_${lib} PROPERTIES IMPORTED_IMPLIB "${GD03_FFMPEG_${lib}}" IMPORTED_LOCATION "${dll}")
+        add_custom_command(TARGET gd03 POST_BUILD COMMAND ${CMAKE_COMMAND} -E copy_if_different "${dll}" "$<TARGET_FILE_DIR:gd03>")
+      else()
+        set_target_properties(gd03_ffmpeg_${lib} PROPERTIES IMPORTED_LOCATION "${GD03_FFMPEG_${lib}}")
+        if(NOT APPLE AND NOT ANDROID)
+          # The file named by the library's SONAME (libavcodec.so.61), copied next to the program.
+          file(GLOB sonames "${gd03_ffmpeg_dir}/lib/lib${lib}.so.[0-9]*")
+          list(FILTER sonames INCLUDE REGEX "\\.so\\.[0-9]+$")
+          add_custom_command(TARGET gd03 POST_BUILD COMMAND ${CMAKE_COMMAND} -E copy_if_different ${sonames} "$<TARGET_FILE_DIR:gd03>")
+        endif()
+      endif()
+      target_link_libraries(gdcore_gh3 PRIVATE gd03_ffmpeg_${lib})
+    endforeach()
+    if(NOT APPLE AND NOT ANDROID AND NOT WIN32)
+      set_target_properties(gd03 PROPERTIES BUILD_WITH_INSTALL_RPATH ON INSTALL_RPATH "$ORIGIN")
+    endif()
+  else()
+    find_package(PkgConfig REQUIRED)
+    pkg_check_modules(GD03_FFMPEG REQUIRED IMPORTED_TARGET libavcodec libavutil)
+    target_link_libraries(gdcore_gh3 PRIVATE PkgConfig::GD03_FFMPEG)
+  endif()
+  message(STATUS "gd03: GH3 hosted-audio with FFmpeg (${gd03_ffmpeg_dir})")
+else()
+  message(STATUS "gd03: no FFmpeg for gdcore_gh3: hosted GH3 songs play silence")
+endif()
 
 # The Steam Deck download (build_linux_steamdeck.sh): the Linux program with
 # the handheld settings as its defaults (gd01's GD01_STEAM_DECK).

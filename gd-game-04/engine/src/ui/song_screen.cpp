@@ -8,15 +8,19 @@
 #include <SDL3/SDL_timer.h>
 
 #include <algorithm>
+#include <cmath>
 #include <cstdio>
 #include <cstdlib>
 #include <exception>
+#include <memory>
 
 #include "audio/mixer.h"
 #include "audio/song_stream.h"
 #include "data/band.h"
 #include "data/disc.h"
 #include "data/qbkey.h"
+#include "data/venue.h"
+#include "game/foreign_songs.h"
 #include "devaids/perf.h"
 #include "render/band.h"
 #include "render/canvas.h"
@@ -137,7 +141,7 @@ bool SongScreen::start(const Disc& disc, const Globals& g, const SongInfo& song,
     difficulty_ = std::clamp(setup.difficulty[0], 0, 3);
     twoPlayers_ = setup.mode != GameMode::Solo;
     try {
-        chart_ = loadChart(disc, song.name);
+        chart_ = song.foreign() ? loadForeignChart(foreignLibrary(), song) : loadChart(disc, song.name);
         // endtime: no gems after it (practice's section) [C script start_gem_scroller's endtime].
         if (setup.endMs > 0)
             for (PartChart& pc : chart_.parts)
@@ -241,14 +245,42 @@ bool SongScreen::start(const Disc& disc, const Globals& g, const SongInfo& song,
         intro_.setup(song.title, by, song.artist, startMs_, first, introFast_ ? -6700.0 : -6500.0);
     }
     if (!highwayOk_) SDL_Log("highway: the 2D highway's tables are missing; the debug highway is drawn");
+    // Practice: the song finishes at the section's end (practice_update ends the screen Song_Win_Delay later) [C scripts].
+    if (setup.endMs > 0) songEndMs_ = setup.endMs, practiceEnd_ = true;
+    const SoundBusses& sb = soundBusses();
+    if (song.foreign()) {
+        // Additive songs (wave 2): the audio comes from the foreign reader's
+        // stream (gd-game-02's mixer wraps it the same way). Its channel layout
+        // (pans / vols / cores) is the source game's; the player's guitar
+        // channels route to First_Player_Lead_Playback and mute on a miss, the
+        // rest to Band_Playback. Foreign audio has no mid-song seek, so a
+        // practice / mid-song start is not supported for a foreign song.
+        std::unique_ptr<AudioSource> stream = loadForeignAudio(foreignLibrary(), song);
+        if (!stream) {
+            error = song.name + ": the foreign audio could not be opened";
+            return false;
+        }
+        const int ch = stream->channels();
+        const int lead = sb.index(qbkey::key("First_Player_Lead_Playback"));
+        const int band = sb.index(qbkey::key("Band_Playback"));
+        std::vector<Mixer::Track> tracks(size_t(ch < 1 ? 1 : ch));
+        for (int c = 0; c < ch; ++c) {
+            Mixer::Track& t = tracks[size_t(c)];
+            t.pan = c < int(song.foreignPans.size()) ? song.foreignPans[size_t(c)] : ((c % 2) ? 1.0f : -1.0f);
+            const float v = c < int(song.foreignVols.size()) ? song.foreignVols[size_t(c)] : 0.0f;
+            t.volume = song.foreignVolsDb ? std::pow(10.0f, v / 20.0f) : v;  // dB (gh2) or linear (gh1)
+            const bool core = c < int(song.foreignCores.size()) && song.foreignCores[size_t(c)] != 0;
+            t.guitar = core;  // the player's guitar channel mutes on a miss
+            t.buss = core ? lead : band;
+        }
+        mixer.play(std::move(stream), std::move(tracks), leadInMs_);
+    } else {
     auto stream = SongStream::open(disc, song.name, error);
     if (!stream) return false;
     if (startMs_ > 0 && !stream->seek(startMs_)) {
         error = song.name + ": cannot start the audio at " + std::to_string(int(startMs_)) + " ms";
         return false;
     }
-    // Practice: the song finishes at the section's end (practice_update ends the screen Song_Win_Delay later) [C scripts].
-    if (setup.endMs > 0) songEndMs_ = setup.endMs, practiceEnd_ = true;
     // Six channels: guitar L R (muted on a miss), rhythm L R, song L R.
     std::vector<Mixer::Track> tracks(6);
     for (int i = 0; i < 6; ++i) tracks[size_t(i)].pan = (i % 2) ? 1.0f : -1.0f;
@@ -263,7 +295,6 @@ bool SongScreen::start(const Disc& disc, const Globals& g, const SongInfo& song,
     // other part player 2's (Second_Player_Rhythm_Playback, two players on
     // different parts) or the extra stream (Single_Player_Rhythm_Playback);
     // the song Band_Playback [C script startpreloadpaused_song].
-    const SoundBusses& sb = soundBusses();
     const int p1Buss = sb.index(qbkey::key("First_Player_Lead_Playback"));
     const int otherBuss = sb.index(qbkey::key(p2Other ? "Second_Player_Rhythm_Playback" : "Single_Player_Rhythm_Playback"));
     const int bandBuss = sb.index(qbkey::key("Band_Playback"));
@@ -273,6 +304,7 @@ bool SongScreen::start(const Disc& disc, const Globals& g, const SongInfo& song,
         tracks[size_t(4 + c)].buss = bandBuss;
     }
     mixer.play(std::move(stream), std::move(tracks), leadInMs_);
+    }
     // Practice's speed: the streams and the song clock (so the gems, the
     // venue and the intro) run at it [C script start_gem_scroller: setslomo].
     speed_ = std::clamp(setup.speed, 0.1f, 1.0f);
@@ -289,7 +321,15 @@ bool SongScreen::start(const Disc& disc, const Globals& g, const SongInfo& song,
     // The venue: its scene, cameras and light show (uploaded on the first frame).
     if (!SDL_getenv("GD04_NO_VENUE")) {
         disc_ = &disc;
-        const std::string zone = VenueStage::chooseZone(g);
+        // A foreign song is in no GH3 level, so chooseZone would give the same
+        // first venue every time; rotate the real venue zones by the song's
+        // index so each additive song gets a different native stage (never the
+        // empty / battle one). A native song keeps GH3's own zone choice.
+        std::string zone = VenueStage::chooseZone(g);
+        if (song.foreign() && !SDL_getenv("GD04_VENUE")) {
+            const std::vector<std::string> zones = venue::venueZones(g);
+            if (!zones.empty()) zone = zones[size_t(song.foreignSong < 0 ? 0 : song.foreignSong) % zones.size()];
+        }
         if (preload_) {
             // The preload (VenuePreload) when it is this song's, zone and intro.
             if (preload_->work.valid()) preload_->work.wait();

@@ -2479,8 +2479,38 @@ void App::startBand(const SongInfo& info, const Song& song, bool backdrop) {
         // (data_ can't read it), so take its bytes from the shared reader. The
         // GH1 and GH2 chart MIDIs share the band/venue track layout, so the
         // on-stage band animates for a foreign song as for a native one.
-        const std::vector<uint8_t> perfMidi = info.foreign() ? loadForeignMidi(foreignLib_, info) : data_->read(info.audio.midiPath);
-        band_->loadSong(parseMidi(perfMidi), &song);
+        std::vector<uint8_t> perfMidi = info.foreign() ? loadForeignMidi(foreignLib_, info) : data_->read(info.audio.midiPath);
+        // A GH3 foreign song ships no performance MIDI (its band/venue data is
+        // compiled QB, not a MIDI, so the reader returns no bytes). Borrow a
+        // native GH2 song's performance MIDI so the band is still ON STAGE and
+        // animating generically — exact fretting to the foreign chart stays the
+        // known deferred limitation, but an absent band is a bug. Round-robin a
+        // native song for variety.
+        if (info.foreign() && perfMidi.empty()) {
+            std::vector<const SongInfo*> natives;
+            for (const SongInfo& s : songs_)
+                if (!s.foreign() && !s.audio.midiPath.empty()) natives.push_back(&s);
+            if (!natives.empty()) {
+                const SongInfo* nat = natives[size_t(std::max(0, info.foreignSong)) % natives.size()];
+                try {
+                    perfMidi = data_->read(nat->audio.midiPath);
+                } catch (const std::exception& e) {
+                    SDL_Log("band fallback midi: %s", e.what());
+                }
+            }
+        }
+        // parseMidi throws on empty/invalid bytes; a thrown exception here used
+        // to reset the band (no band on stage). Keep the band present even with
+        // no usable MIDI by handing loadSong an empty tempo-only MidiFile.
+        MidiFile perf;
+        if (!perfMidi.empty()) {
+            try {
+                perf = parseMidi(perfMidi);
+            } catch (const std::exception& e) {
+                SDL_Log("band midi: %s", e.what());
+            }
+        }
+        band_->loadSong(perf, &song);
         // The characters enter with the world (World::start); a world already
         // started (the menus' world_panel) gets them at once.
         if (world_->started()) band_->enter();
@@ -2558,7 +2588,24 @@ void App::songPreview(const std::string& songId) {
         std::unique_ptr<AudioSource> s = it->foreign() ? loadForeignAudio(foreignLib_, *it)
                                                        : std::make_unique<VorbisStream>(data_->read(it->audio.moggPath));
         if (!s) return;
-        auto loop = std::make_unique<LoopSource>(std::move(s), it->previewStartMs, it->previewEndMs, 1000);
+        double pStart = it->previewStartMs, pEnd = it->previewEndMs;
+        // A foreign song whose reader exposes no preview window (GH3 keeps its
+        // preview offsets in compiled QB, which gd/core/gh3 does not read, so
+        // both are 0) would otherwise preview from frame 0 — the quiet intro,
+        // which reads as "no preview". Pick a slice a third of the way in, like
+        // a stored window, clamped to the song's length (the whole song for a
+        // very short one).
+        if (it->foreign() && pStart <= 0 && pEnd <= 0) {
+            const uint64_t len = s->lengthFrames();
+            const double sr = s->sampleRate() > 0 ? double(s->sampleRate()) : 44100.0;
+            if (len > 0) {
+                const double totalMs = double(len) * 1000.0 / sr;
+                pStart = std::min(30000.0, totalMs * 0.33);
+                pEnd = std::min(totalMs - 500.0, pStart + 20000.0);
+                if (pEnd <= pStart) pStart = pEnd = 0;  // very short: loop the whole song
+            }
+        }
+        auto loop = std::make_unique<LoopSource>(std::move(s), pStart, pEnd, 1000);
         mixer_.play(std::move(loop), mixerTracks(it->audio), 0);
         music_ = Music::Preview;
     } catch (const std::exception& e) {

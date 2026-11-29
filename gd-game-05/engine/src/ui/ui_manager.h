@@ -220,6 +220,15 @@ public:
     // waits out the cheat codes; openGamepads opens it now).
     void yellowButton();
     void openGamepads();
+    // The blue fret on Quick Play's song screen opens the Custom Songs overlay
+    // (additive songs); true when it took the fret.
+    bool openCustomSongs();
+    // The port's "CUSTOM SONGS" hint pill on the Quick Play song screen (additive
+    // songs): its rectangle in menu units when it shows (on qp_selsong_screen).
+    // Drawn on the blue fret so it does not collide with Rock Band's own yellow
+    // sort legend; a click opens the overlay too.
+    bool customSongsHint(float& x0, float& y0, float& x1, float& y1) const;
+    void drawCustomSongsHint();
     // Mouse support (gd01's UiSystem::mouse): at (x, y) in menu units,
     // hovering focuses the component under it (a list takes clicks only), a
     // click selects it; the help bar's items act as their buttons; the

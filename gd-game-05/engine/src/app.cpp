@@ -42,6 +42,7 @@
 #include "game/camera_director.h"
 #include "game/key_script.h"
 #include "game/light_presets.h"
+#include "game/foreign_songs.h"
 #include "game/song_db.h"
 #include "game/song_setup.h"
 #include "game/venue.h"
@@ -187,7 +188,7 @@ Part partFor(const Song& song, const std::string& instrument, bool coop) {
 // fade in and out [I: GH2's fade times]; the menu music: the whole loop).
 class LoopSource final : public AudioSource {
 public:
-    LoopSource(std::unique_ptr<VorbisStream> s, double startMs, double endMs, double fadeMs)
+    LoopSource(std::unique_ptr<AudioSource> s, double startMs, double endMs, double fadeMs)
         : s_(std::move(s)), start_(uint64_t(std::max(0.0, startMs) * s_->sampleRate() / 1000.0)) {
         end_ = endMs > startMs ? uint64_t(endMs * s_->sampleRate() / 1000.0) : s_->lengthFrames();
         end_ = std::min<uint64_t>(std::max<uint64_t>(end_, start_ + 1), s_->lengthFrames() ? s_->lengthFrames() : end_);
@@ -226,7 +227,7 @@ public:
     }
 
 private:
-    std::unique_ptr<VorbisStream> s_;
+    std::unique_ptr<AudioSource> s_;
     uint64_t start_ = 0, end_ = 0, pos_ = 0, fade_ = 0;
 };
 
@@ -256,7 +257,13 @@ public:
         if ((thread_.joinable() || legacyDone_) && done_) {
             if (thread_.joinable()) thread_.join();
             legacyDone_ = false;
-            if (!error_.empty()) SDL_Log("music %s: %s", job_.key.c_str(), error_.c_str());
+            if (!error_.empty()) {
+                SDL_Log("music %s: %s", job_.key.c_str(), error_.c_str());
+                // A request that failed to open must not be retried every frame
+                // (that was the "File not in archive" spam): drop it unless a
+                // newer request has since replaced it.
+                if (job_.key == want_.key) wanted_ = false;
+            }
             if (wanted_ && result_ && job_.key == want_.key) out = std::move(result_), key = job_.key, wanted_ = false;
             result_.reset();
         }
@@ -487,7 +494,7 @@ private:
     float practiceBackgroundDb() const;
     void makeGameParsers();
     void dropGameParsers();
-    void loadGameParsers(const SongAudio& audio);
+    void loadGameParsers(const SongInfo& info, const SongAudio& audio);
     void handleEvent(const SDL_Event& e);
     void handleAction(const InputEvent& a);
     // Mouse support in the menus (gd01's): `button` 0 hover, 1 left click, 3
@@ -709,7 +716,10 @@ private:
     int menuVenueSounds_ = 0;   // venue sounds played before the first song (the walks: none at boot, GD05-023)
     float overdriveDrainMs() const;
     int rbStars(const Player* p) const;
-    std::unique_ptr<VorbisStream> pendingStream_;
+    // The song's audio for the mixer: a native song's VorbisStream, or a
+    // foreign song's AudioSource (additive songs, game/foreign_songs.h).
+    std::unique_ptr<AudioSource> pendingStream_;
+    ForeignLibrary foreignLib_;  // additive songs: the discs the launcher shared (GDALL-042)
     float bandVolume_ = 1, guitarVolume_ = 1;
     int syncOffsetMs_ = 0;
     // Enhanced Options > Audio / Video Calibration (ms, + late): the heard
@@ -1205,6 +1215,19 @@ bool App::loadData(const std::string& path) {
         synth_.reset();
         musicLoader_.cancel(), musicLoader_.join(), musicPending_ = Music::None;
         data_ = std::move(data), rules_ = rules, songs_ = std::move(songs);
+        // Additive songs (GDALL-042): open the discs the launcher shared and
+        // append a SongInfo per foreign song (the custom-songs overlay lists
+        // them; --extra-disc on its own also makes them playable by id).
+        foreignLib_ = {};
+        for (SongInfo& fs : openForeignSongs(options_.extraDiscs, foreignLib_)) songs_.push_back(std::move(fs));
+        if (!foreignLib_.discs.empty())
+            SDL_Log("additive songs: %zu shared disc(s), %zu songs total", foreignLib_.discs.size(), songs_.size());
+        // GD05_DUMP_SONGS=1: list every song id (and the additive ones' source),
+        // for scripting --song and checking the additive catalogue.
+        if (SDL_getenv("GD05_DUMP_SONGS"))
+            for (const SongInfo& s : songs_)
+                SDL_Log("song: %s%s%s - %s", s.id.c_str(), s.foreign() ? " [" : "", s.foreign() ? (s.foreignLabel + "]").c_str() : "",
+                        s.name.c_str());
         // The sound effects: the banks decode here (all of them: ~0.1 s).
         const uint64_t t0 = SDL_GetTicksNS();
         synth_ = std::make_unique<Synth>();
@@ -1266,7 +1289,9 @@ bool App::loadSong(const SongInfo& info, int difficulty, bool autoplay, float ba
     stopMusic();
     mixer_.setVolumeDb(0);
     try {
-        song_ = std::make_unique<Song>(loadChart(*data_, info, rules_));
+        // Additive songs: a foreign song's chart (its guitar part) comes from
+        // its own game's gd-engine-core reader, not Rock Band's songs archive.
+        song_ = std::make_unique<Song>(info.foreign() ? loadForeignChart(foreignLib_, info) : loadChart(*data_, info, rules_));
         difficulty_ = std::clamp(difficulty, 0, kDifficultyCount - 1);
         // Without the menus: GD05_MODE (with the menus gameLoad set the mode).
         if (!ui_) {
@@ -1309,7 +1334,14 @@ bool App::loadSong(const SongInfo& info, int difficulty, bool autoplay, float ba
         const bool coopBlock = coop || (mode_ == DevMode::Practice && songBlock_ == "song_coop");
         const SongAudio& audio = coopBlock && info.coopAudio ? *info.coopAudio : info.audio;
         audio_ = &audio;
-        pendingStream_ = std::make_unique<VorbisStream>(data_->read(audio.moggPath));
+        // A foreign song's audio is on its own disc, decoded by its reader and
+        // wrapped as an AudioSource; a native song's is the disc's own mogg.
+        if (info.foreign()) {
+            pendingStream_ = loadForeignAudio(foreignLib_, info);
+            if (!pendingStream_) throw std::runtime_error("foreign song audio could not be opened");
+        } else {
+            pendingStream_ = std::make_unique<VorbisStream>(data_->read(audio.moggPath));
+        }
         // Face-off players own the face-off sections' gems: the parser fills
         // player_mask only with separate_parts and two players (0x823450B0)
         // [C]; the others play every gem.
@@ -1425,7 +1457,7 @@ bool App::loadSong(const SongInfo& info, int difficulty, bool autoplay, float ba
         failTicks_ = 0;
         exploded_ = false;
         setupPractice();
-        loadGameParsers(audio);
+        loadGameParsers(info, audio);
         // Development aid: GD05_LEFTY=1 (player 1), 2 (player 2) or 12 (both)
         // turns on the lefty flip (the options' lefty in the menus).
         if (const char* l = SDL_getenv("GD05_LEFTY")) input_.setLefty(SDL_strchr(l, '1') != nullptr, SDL_strchr(l, '2') != nullptr);
@@ -1612,10 +1644,15 @@ void App::dropGameParsers() {
     gameParsers_.reset();
 }
 
-void App::loadGameParsers(const SongAudio& audio) {
+void App::loadGameParsers(const SongInfo& info, const SongAudio& audio) {
     if (!ui_ || !song_) return;
     try {
-        const MidiFile midi = parseMidi(data_->read(audio.midiPath));
+        // Additive songs: a foreign song's performance MIDI (band/venue tracks)
+        // lives on its own disc; GH1/GH2 share Rock Band's band/venue track
+        // layout, so the band animates for a foreign song as for a native one.
+        const Bytes midiBytes = info.foreign() ? loadForeignMidi(foreignLib_, info) : data_->read(audio.midiPath);
+        if (midiBytes.empty()) return;
+        const MidiFile midi = parseMidi(midiBytes);
         if (gameParsers_) gameParsers_->load(midi, song_.get());
         if (eventsParser_) eventsParser_->load(ui_->interp(), midi, song_.get());
     } catch (const std::exception& e) {
@@ -3879,7 +3916,44 @@ void App::startBand(const SongInfo& info, const Song& song, bool backdrop) {
                 };
             }
         }
-        band_->loadSong(parseMidi(data_->read(info.audio.midiPath)), &song);
+        // The band's performance MIDI drives the on-stage band's animation. A
+        // foreign song's MIDI lives on its own disc (data_ can't read it, and
+        // info.audio.midiPath is empty), so take its bytes from the shared
+        // reader. GH1 / GH2 / Rocks the 80s share Rock Band's band/venue track
+        // layout, so the band animates for a foreign song as for a native one.
+        // (Reading the empty native path used to throw "File not in archive" and
+        // reset the band, leaving a foreign song with NO BAND on stage.)
+        Bytes perfMidi = info.foreign() ? loadForeignMidi(foreignLib_, info) : data_->read(info.audio.midiPath);
+        // A GH3 foreign song ships no performance MIDI (its band/venue data is
+        // compiled QB, not a MIDI, so the reader returns no bytes). Borrow a
+        // native Rock Band song's performance MIDI so the band is still ON STAGE
+        // and animating generically — exact fretting to the foreign chart stays
+        // the known deferred limitation, but an absent band is a bug. Round-robin
+        // a native song for variety.
+        if (info.foreign() && perfMidi.empty()) {
+            std::vector<const SongInfo*> natives;
+            for (const SongInfo& s : songs_)
+                if (!s.foreign() && !s.audio.midiPath.empty()) natives.push_back(&s);
+            if (!natives.empty()) {
+                const SongInfo* nat = natives[size_t(std::max(0, info.foreignSong)) % natives.size()];
+                try {
+                    perfMidi = data_->read(nat->audio.midiPath);
+                } catch (const std::exception& e) {
+                    SDL_Log("band fallback midi: %s", e.what());
+                }
+            }
+        }
+        // parseMidi throws on empty/invalid bytes; keep the band present even
+        // with no usable MIDI by handing loadSong an empty tempo-only MidiFile.
+        MidiFile perf;
+        if (!perfMidi.empty()) {
+            try {
+                perf = parseMidi(perfMidi);
+            } catch (const std::exception& e) {
+                SDL_Log("band midi: %s", e.what());
+            }
+        }
+        band_->loadSong(perf, &song);
         // The characters enter with the world (World::start); a world already
         // started (the menus' world_panel) gets them at once.
         if (world_->started()) band_->enter();
@@ -4904,6 +4978,44 @@ void App::songPreview(const std::string& songId) {
     }
     auto it = std::find_if(songs_.begin(), songs_.end(), [&](const SongInfo& s) { return s.id == songId; });
     if (it == songs_.end() || !data_) return;
+    if (it->foreign()) {
+        // A foreign song's audio is on its own disc and has NO disc mogg path
+        // (info.audio.moggPath is empty), so the async disc loader cannot open
+        // it — requesting the empty path logged "File not in archive" EVERY
+        // frame. Open it from the shared reader and loop its preview window
+        // directly, like GH2's host does. Cheap enough once the overlay's hover
+        // has settled (the panel debounces, so this runs once per song).
+        musicLoader_.cancel();  // drop any native preview still opening
+        if (music_ == Music::Preview || musicPending_ == Music::Preview) stopMusic();
+        musicPending_ = Music::None;
+        try {
+            std::unique_ptr<AudioSource> s = loadForeignAudio(foreignLib_, *it);
+            if (!s) return;
+            double pStart = it->previewStartMs, pEnd = it->previewEndMs;
+            // A foreign song whose reader exposes no preview window (GH3 keeps
+            // its offsets in compiled QB) would preview from frame 0 — the quiet
+            // intro, which reads as "no preview". Pick a slice a third of the way
+            // in, clamped to the song's length (loop the whole of a short one).
+            if (pStart <= 0 && pEnd <= 0) {
+                const uint64_t len = s->lengthFrames();
+                const double sr = s->sampleRate() > 0 ? double(s->sampleRate()) : 44100.0;
+                if (len > 0) {
+                    const double totalMs = double(len) * 1000.0 / sr;
+                    pStart = std::min(30000.0, totalMs * 0.33);
+                    pEnd = std::min(totalMs - 500.0, pStart + 20000.0);
+                    if (pEnd <= pStart) pStart = pEnd = 0;  // very short: loop the whole song
+                }
+            }
+            auto loop = std::make_unique<LoopSource>(std::move(s), pStart, pEnd, 1000);
+            mixer_.play(std::move(loop), mixerTracks(it->audio), 0);
+            music_ = Music::Preview;
+            ++musicPlays_;
+            markFrame("preview_play");
+        } catch (const std::exception& e) {
+            SDL_Log("song_preview %s: %s", songId.c_str(), e.what());
+        }
+        return;
+    }
     // The (preview a b) section with a 1 s fade in and out [I: GH2's fade times].
     musicLoader_.request(*data_, {"preview:" + songId, it->audio.moggPath, it->previewStartMs, it->previewEndMs, 1000});
     musicPending_ = Music::Preview;

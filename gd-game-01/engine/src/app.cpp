@@ -995,7 +995,11 @@ void App::startSong(size_t index, ControllerMode mode) {
         // its own game's reader, transcoded to GH1's formats.
         auto song = info.foreign() ? std::make_unique<Song>(loadForeignChart(foreignLib_, info))
                                    : std::make_unique<Song>(buildSong(parseMidi(data_->read(info.midiPath))));
-        auto vgs = info.foreign() ? std::make_unique<VgsStream>(loadForeignVgs(foreignLib_, info))
+        // Additive songs: stream+resample the foreign reader's audio on the audio
+        // thread (fast load, stable FPS even for long multi-stem songs) instead of
+        // transcoding the whole song to VGS up front; a song with no decodable
+        // audio plays silently to the end of its chart rather than failing.
+        auto vgs = info.foreign() ? std::make_unique<VgsStream>(openForeignAudioSource(foreignLib_, info, song->endMs))
                                   : std::make_unique<VgsStream>(data_->read(info.audioPath));
         std::vector<Mixer::Track> tracks(vgs->channels());
         for (size_t c = 0; c < tracks.size(); ++c) {

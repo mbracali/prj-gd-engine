@@ -40,6 +40,7 @@ void usage() {
         "%s %s: Rock Band (Xbox 360) reimplementation (first skeleton)\n"
         "usage: %s [options] [disc.iso | game folder]\n"
         "  --song <id>          play one song directly (e.g. yyz), then quit\n"
+        "  --extra-disc <id>=<path>  additive songs: open another game's disc (gd-game-01..04) and list its songs\n"
         "  --difficulty <0-3>   0 Easy, 1 Medium, 2 Hard, 3 Expert (default 3)\n"
         "  --autoplay           play the chart automatically\n"
         "  --no-fail            the rock meter cannot fail you\n"
@@ -64,7 +65,7 @@ void usage() {
         "                       scripts, headlessly\n"
         "  --inputcapture       a window that logs every controller / key event and what a song does with it to\n"
         "                       input-capture.txt in the save folder (strum, frets, whammy, tilt; Esc ends)\n"
-        "  --walktest <walk>    play through the menus with scripted buttons and check them: quickplay, lose, pause,\n"
+        "  --walktest <walk>    play through the menus with scripted buttons and check them: quickplay, customsongs, lose, pause,\n"
         "                       attract, career, career_full, career_song, career_encore, career_venues, career_venues_input, career_glitches, back, enhanced, cheats, coop, faceoff, proface,\n"
         "                       practice, practice_menus, tutorial, tutorial1, tutorial2, tutorial3, options, flaming_head, dev_cheats (headless: SDL_VIDEO_DRIVER=offscreen SDL_AUDIO_DRIVER=dummy)\n"
         "Environment: GD05_KEYS=\"<ms>:<key>,...,s<song ms>:<key>,...\" scripted input: menu keys at wall-clock ms\n"
@@ -182,7 +183,12 @@ int run(int argc, char** argv) {
             }
             return argv[++i];
         };
-        if (a == "--song") opt.song = value();
+        if (a == "--extra-disc") {  // additive songs: "<game-id>=<disc path>"
+            const std::string v = value();
+            const size_t eq = v.find('=');
+            if (eq != std::string::npos) opt.extraDiscs.emplace_back(v.substr(0, eq), v.substr(eq + 1));
+        }
+        else if (a == "--song") opt.song = value();
         else if (a == "--difficulty") opt.difficulty = std::atoi(value().c_str());
         else if (a == "--part") opt.part = value();
         else if (a == "--autoplay") opt.autoplay = true;

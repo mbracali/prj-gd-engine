@@ -228,6 +228,12 @@ private:
         int k = 0;
         for (const auto& [kind, token] : shown_) {
             scene::Xfm& p = kind == "strum" ? strumPen : pen;
+            // The strum item sits at its own fixed anchor (help_bar_strumbar.mesh),
+            // placed by GH2 for the usual short item set. A long extra item such
+            // as the port's "CUSTOM SONGS" (yellow fret, Quick Play) flows along
+            // `pen` and would run under that anchor, so keep the strum item right
+            // of where the buttons end. The max leaves it put when there is room.
+            if (kind == "strum") p.pos[0] = std::max(p.pos[0], pen.pos[0] + buttonSpacing);
             const bool button = kind == "fret1" || kind == "fret2" || kind == "fret3" || kind == "start";
             if (button || kind == "strum") {
                 const scene::Mesh* m = kind == "strum" && strumIcon ? strumIcon : icon;
