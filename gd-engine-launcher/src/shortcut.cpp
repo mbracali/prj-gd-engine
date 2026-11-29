@@ -42,7 +42,7 @@ std::string env(const char* name) {
     return v ? std::string(v) : std::string();
 }
 
-std::string homeDir() {
+[[maybe_unused]] std::string homeDir() {
 #if defined(_WIN32)
     std::string h = env("USERPROFILE");
     if (h.empty()) h = env("HOMEDRIVE") + env("HOMEPATH");
@@ -65,7 +65,7 @@ std::string safeFileName(const std::string& name) {
     return out.empty() ? std::string("gd-engine-game") : out;
 }
 
-bool writeFile(const std::string& path, const std::string& body, bool executable, std::string& error) {
+[[maybe_unused]] bool writeFile(const std::string& path, const std::string& body, bool executable, std::string& error) {
     std::ofstream f(fs::u8path(path), std::ios::binary | std::ios::trunc);
     if (!f) {
         error = "cannot write " + path;
@@ -88,7 +88,7 @@ bool writeFile(const std::string& path, const std::string& body, bool executable
 
 // The gd-engine icon (the embedded PNG) written once to the save folder, so a
 // shortcut's Icon= has a real file to point at. "" on failure.
-std::string writeGdeIcon() {
+[[maybe_unused]] std::string writeGdeIcon() {
     const std::string dir = platform::saveDir();
     if (dir.empty()) return "";
     const std::string path = platform::join(dir, "gdul_icon.png");
@@ -102,7 +102,7 @@ std::string writeGdeIcon() {
 }
 
 #if !defined(_WIN32)
-std::string dataHome() {
+[[maybe_unused]] std::string dataHome() {
     std::string d = env("XDG_DATA_HOME");  // SDL_GetPrefPath uses the same base
     if (d.empty()) {
         const std::string h = homeDir();

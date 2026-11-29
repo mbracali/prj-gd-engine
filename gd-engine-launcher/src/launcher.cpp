@@ -1362,7 +1362,7 @@ void Launcher::computeLayout() {
     lNameX_ = lPlayX_ + lPlayW_ + 18;
     lColW_ = 84;                       // right-column width — the action buttons sit closer together (owner 11-23)
     const float blockRight = lListRight_ - 6;
-    const float blockLeft = blockRight - kColumns * lColW_;
+    const float blockLeft = blockRight - int(kColumns) * lColW_;
     for (int i = 0; i < kColumns; ++i) lColCx_[i] = blockLeft + (float(i) + 0.5f) * lColW_;
     tableW_ = blockRight - kMargin;    // natural table width, for the horizontal scrollbar
 }
