@@ -2,6 +2,7 @@
 
 ## 1.1.18
 
+- Custom Songs: play songs from your other installed games across the library — Guitar Hero, Guitar Hero II, Guitar Hero Encore: Rocks the 80s, Guitar Hero III and Rock Band can each play tracks from the others, chosen from a Custom Songs list on the quick-play setlist and previewed as you browse (set the shared discs up in the launcher's Additive Music tool). In Guitar Hero III the song runs through the normal quick-play flow, in a real venue with the full band.
 - Guitar Hero II: the campaign ending is fixed — the end-of-game "Death Threat Records" letter no longer fades to a black screen, and the UFO abduction finale on the Stonehenge stage now plays before it (#127).
 - Guitar Hero II: the Rock Meter's drop shadow no longer lingers on screen after "You Rock" (#125).
 - Tutorial mode: pausing during the tutorial no longer freezes the controller in Guitar Hero II and Guitar Hero Encore 80s (#123).

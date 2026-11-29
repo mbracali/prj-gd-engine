@@ -6,6 +6,11 @@ matches the tag's version.
 
 ## [Unreleased]
 
+## [1.1.16] - 2026-11-29
+
+### Added
+- Custom Songs: play songs from your other installed Guitar Hero and Rock Band games, picked from a Custom Songs list on the quick-play setlist with a preview as you browse. Their audio now streams from the disc as the song plays, instead of a long conversion when you choose the song.
+
 ## [1.1.15] - 2026-11-21
 
 ### Added
