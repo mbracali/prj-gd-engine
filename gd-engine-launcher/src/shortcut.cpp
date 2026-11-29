@@ -53,7 +53,7 @@ std::string env(const char* name) {
 }
 
 // A file name safe on every system: only letters, digits, space and - _ ( ) .
-std::string safeFileName(const std::string& name) {
+[[maybe_unused]] std::string safeFileName(const std::string& name) {
     std::string out;
     for (char c : name) {
         const bool ok = (c >= 'A' && c <= 'Z') || (c >= 'a' && c <= 'z') || (c >= '0' && c <= '9') || c == ' ' ||
@@ -113,7 +113,7 @@ std::string safeFileName(const std::string& name) {
 }
 
 // The user's Desktop folder (XDG user-dirs, else ~/Desktop), or "" if none.
-std::string desktopDir() {
+[[maybe_unused]] std::string desktopDir() {
     const std::string home = homeDir();
     // ~/.config/user-dirs.dirs: XDG_DESKTOP_DIR="$HOME/Área de Trabalho" etc.
     std::string cfg = env("XDG_CONFIG_HOME");
