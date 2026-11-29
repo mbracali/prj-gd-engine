@@ -32,10 +32,15 @@ public:
         scroll_ = 0;
         // Stop GH3's set-list song preview (setlist_songpreview_monitor plays
         // <song>_preview on the Music_Setlist buss). The overlay pauses GH3's
-        // scripts but not the audio, so the hovered GH3 song's preview would
-        // keep looping under the overlay (owner: "the preview of the original
-        // list keeps playing in the background"). SongUnLoadFSB stops that buss.
-        ctx_.fe.vm().run(qbkey::key("SongUnLoadFSB"), qb::Struct{});
+        // scripts but not the audio, so the hovered GH3 song's preview keeps
+        // sounding under the overlay (owner: "the preview of the original list
+        // keeps playing in the background"); only one preview may play at once.
+        // Stop the buss directly: GH3's own QB *script* SongUnLoadFSB shadows
+        // the port's native of that name (vm.run runs the script, which only
+        // unloads the bank and never silences the voice), so running it does
+        // nothing here. The set-list's monitor resumes and replays the preview
+        // when the overlay closes (current_setlist_songpreview is untouched).
+        ctx_.fe.sfx.stopBuss(qbkey::key("Music_Setlist"));
         hovered_ = 0, hoverMs_ = 0, previewing_ = false;
     }
 
