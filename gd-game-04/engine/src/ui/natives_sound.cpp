@@ -162,6 +162,8 @@ void addSoundNatives(qs::Vm& vm, Sfx& sfx, const Disc& disc) {
         if (!s) return false;
         const float vol = Vm::number(Vm::param(p, K("vol")), 100), pitch = Vm::number(Vm::param(p, K("pitch")), 100);
         const qb::Value* b = Vm::param(p, K("buss"));
+        static const bool log = SDL_getenv("GD04_SFXLOG") != nullptr;  // development aid
+        if (log) SDL_Log("sfx: PlaySound %s buss=%s vol=%.0f", qbkey::name(s->key).c_str(), qbkey::name(b ? b->key : K("default")).c_str(), double(vol));
         if (!sfx.play(s->key, vol / 100.0f, pitch / 100.0f, b ? b->key : K("default"))) v.logOnce("PlaySound: no sample " + qbkey::name(s->key));
         return true;
     });

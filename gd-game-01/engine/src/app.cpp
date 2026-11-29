@@ -27,6 +27,7 @@
 #include "game/chart.h"
 #include "game/player.h"
 #include "game/rules.h"
+#include "game/foreign_songs.h"
 #include "game/song_db.h"
 #include "input/input.h"
 #include "gd/core/render/device.h"
@@ -215,6 +216,10 @@ const std::map<std::string, Json>& enhancedDefaults() {
         {"cheat_no_venue", Json::boolean(false)},   {"cheat_monkey_crowd", Json::boolean(false)},
         {"cheat_skull_crowd", Json::boolean(false)}, {"audio_offset", Json::string("0")},
         {"video_offset", Json::string("0")},
+        // Enhanced > HDR > True HDR output levels (#80): paper white and the
+        // black floor in nits. Free numbers (like the offsets), clamped where
+        // they reach the renderer. 203 = the HDR reference paper white.
+        {"hdr_white", Json::string("203")}, {"hdr_black", Json::string("0")},
         // Enhanced > Performance > Graphics / Audio backend (GDCORE-006): read
         // once at start-up (startupGraphicsBackend / startupAudioBackend); no
         // Mode button sets them. Graphics: Vulkan on Windows / Linux (GDALL-050),
@@ -508,6 +513,7 @@ private:
         return gd::core::speed::scrollSpeed(rules_.trackSpeed[size_t(difficulty_)], trackFactor_, songSpeed_);
     }
     std::vector<SongInfo> songs_;
+    ForeignLibrary foreignLib_;  // additive songs: discs the launcher shared (GDALL-042)
     size_t selected_ = 0;
     int difficulty_;
 
@@ -532,6 +538,7 @@ private:
     std::string hdrReason_;
     std::string hdrStatus() const;
     std::string hdrApplied_;  // the mode last applied (logged on change)
+    float hdrWhiteApplied_ = -1, hdrBlackApplied_ = -1;  // the White / Black levels last applied, in nits (#80)
     // A setting's value in effect: saved, else its default.
     Json enhanced(const std::string& key) const {
 #ifdef __ANDROID__
@@ -617,6 +624,8 @@ private:
     void playerEvent(const PlayerEvent& ev, int player = 0);
     void pollMenuMusic();
     bool menuMusicOn_ = false, previewing_ = false;
+    std::string previewCacheId_;  // additive songs: the last foreign preview transcoded (cached so re-hover is instant)
+    Bytes previewCacheVgs_;
     std::string menuLoop_;  // the metamusic loop picked when the meta panel loaded
     // meta play_movie (FUN_0024edf8): one picture per NTSC frame, 48 kHz PCM on its
     // own stream, everything else frozen and silent; Green / X / Start skip.
@@ -692,6 +701,29 @@ void App::tryLoadData(const std::string& path) {
         data_ = std::move(data);
         rules_ = rules;
         songs_ = std::move(songs);
+        // Additive songs (GDALL-042): append the songs of the discs the launcher
+        // shared (other games the player exposed in the Additive Music tool).
+        foreignLib_ = {};
+        const size_t nativeCount = songs_.size();
+        for (SongInfo& fs : openForeignSongs(opt_.extraDiscs, foreignLib_)) songs_.push_back(std::move(fs));
+        if (!foreignLib_.discs.empty()) {
+            // A native song plays in a campaign venue with a guitarist archetype
+            // and a backing band; a foreign song is in no campaign, so without a
+            // stage its venue would be empty (the highway on black). Give each one
+            // a real native setup (venue + character + band + anim tempo), rotating
+            // them so foreign songs land in a lit venue with the band performing.
+            std::vector<size_t> stages;
+            for (size_t i = 0; i < nativeCount; ++i)
+                if (!songs_[i].venue.empty() && !songs_[i].character.empty()) stages.push_back(i);
+            for (size_t k = nativeCount, s = 0; k < songs_.size() && !stages.empty(); ++k, ++s) {
+                const SongInfo& src = songs_[stages[s % stages.size()]];
+                songs_[k].venue = src.venue;
+                songs_[k].character = src.character;
+                songs_[k].band = src.band;
+                songs_[k].animTempo = src.animTempo;
+            }
+            SDL_Log("additive songs: %zu shared disc(s), %zu songs total", foreignLib_.discs.size(), songs_.size());
+        }
         selected_ = 0;
         screen_ = Screen::Menu;
         message_.clear();
@@ -959,8 +991,16 @@ void App::startSong(size_t index, ControllerMode mode) {
         if (!careerGuitar_.empty()) info.guitar = careerGuitar_;
     }
     try {
-        auto song = std::make_unique<Song>(buildSong(parseMidi(data_->read(info.midiPath))));
-        auto vgs = std::make_unique<VgsStream>(data_->read(info.audioPath));
+        // Additive songs (GDALL-042): a foreign song's chart and audio come from
+        // its own game's reader, transcoded to GH1's formats.
+        auto song = info.foreign() ? std::make_unique<Song>(loadForeignChart(foreignLib_, info))
+                                   : std::make_unique<Song>(buildSong(parseMidi(data_->read(info.midiPath))));
+        // Additive songs: stream+resample the foreign reader's audio on the audio
+        // thread (fast load, stable FPS even for long multi-stem songs) instead of
+        // transcoding the whole song to VGS up front; a song with no decodable
+        // audio plays silently to the end of its chart rather than failing.
+        auto vgs = info.foreign() ? std::make_unique<VgsStream>(openForeignAudioSource(foreignLib_, info, song->endMs))
+                                  : std::make_unique<VgsStream>(data_->read(info.audioPath));
         std::vector<Mixer::Track> tracks(vgs->channels());
         for (size_t c = 0; c < tracks.size(); ++c) {
             if (c < info.vols.size()) tracks[c].volume = info.vols[c];
@@ -1603,13 +1643,30 @@ void App::songPreview(const std::string& id) {
         return;
     }
     try {
-        auto vgs = std::make_unique<VgsStream>(data_->read(it->audioPath));
+        std::unique_ptr<VgsStream> vgs;
+        double loopStart = it->previewStartMs, loopEnd = it->previewEndMs;
+        if (it->foreign()) {
+            // GH1's mixer only plays VGS, so transcode the foreign song's preview
+            // window (a few seconds) to VGS. Cache the last one so looping it and
+            // re-hovering the same song never re-transcodes; the window becomes
+            // the whole stream, so loop it from 0.
+            if (previewCacheId_ != id) {
+                previewCacheVgs_ = loadForeignVgsWindow(foreignLib_, *it, it->previewStartMs, it->previewEndMs);
+                previewCacheId_ = id;
+            }
+            if (previewCacheVgs_.empty()) return;
+            vgs = std::make_unique<VgsStream>(previewCacheVgs_);
+            loopStart = 0;
+            loopEnd = it->previewEndMs - it->previewStartMs;
+        } else {
+            vgs = std::make_unique<VgsStream>(data_->read(it->audioPath));
+        }
         std::vector<Mixer::Track> tracks(vgs->channels());
         for (size_t c = 0; c < tracks.size(); ++c) {
             if (c < it->vols.size()) tracks[c].volume = it->vols[c];
             if (c < it->pans.size()) tracks[c].pan = it->pans[c];
         }
-        mixer_.playMusic(std::move(vgs), std::move(tracks), it->previewStartMs, it->previewEndMs, true, 1000, 1.0f);
+        mixer_.playMusic(std::move(vgs), std::move(tracks), loopStart, loopEnd, true, 1000, 1.0f);
         previewing_ = true;
     } catch (const std::exception& ex) {
         SDL_Log("preview %s: %s", id.c_str(), ex.what());
@@ -1766,6 +1823,9 @@ void App::uiButton(const InputEvent& e) {
     bool guitar = e.mode == ControllerMode::Guitar;
     // The main menu's GAMEPADS help item: the yellow fret opens the Gamepads screen (as in every game).
     if (e.action == Action::Fret2 && e.down && ui_->currentScreen() == "main") return ui_->gotoScreen("gamepads");
+    // The yellow fret on the Quick Play song screen opens the "Custom songs"
+    // overlay (additive songs, §7).
+    if (e.action == Action::Fret2 && e.down && ui_->currentScreen() == "qp_selsong") return ui_->gotoScreen("custom_songs");
     if (e.player == 1) mode2_ = e.mode;
     else uiMode_ = e.mode;
     int b = -1;
@@ -2125,6 +2185,15 @@ void App::applyEnhanced() {
         const std::string hdrMode = enhanced("hdr").str();
         post.hdr = hdrMode == "true" ? 2 : hdrMode == "emulated" ? 1 : 0;
         renderer_.setPost(post);
+        // True HDR output levels (#80): paper white and the black floor, in
+        // nits, clamped to the menu's range. They reach the scRGB / PQ pass.
+        const float hdrWhiteNits = float(std::clamp(enhancedInt("hdr_white"), 80, 480));
+        const float hdrBlackNits = std::clamp(float(std::atof(enhanced("hdr_black").str().c_str())), 0.0f, 1.0f);
+        renderer_.setHdrUserLevels(hdrWhiteNits, hdrBlackNits);
+        if (hdrWhiteNits != hdrWhiteApplied_ || hdrBlackNits != hdrBlackApplied_) {
+            hdrWhiteApplied_ = hdrWhiteNits, hdrBlackApplied_ = hdrBlackNits;
+            SDL_Log("hdr: levels white %.0f nits, black %.2f nits", double(hdrWhiteNits), double(hdrBlackNits));
+        }
         if (hdrMode != hdrApplied_) {
             hdrApplied_ = hdrMode;
             const std::string st = hdrStatus();
@@ -3079,6 +3148,97 @@ int inputSelfTest() {
     check(count(Action::Back, true) == 1, "Backspace: back");
     key(SDLK_BACKSPACE, false);
     out.clear();
+    // ---- Controls improvement Phase A (2026-11-24 audit): the calibrated
+    // SDL->action layer, data-derived expected-vs-measured on the named
+    // constants. The gameplay judgment layer is asserted unchanged at the end.
+    {
+        const int full = int(Input::kAxisFull);
+        using K = Input::Source::Kind;
+        // A1 axis-as-button: a half-deflected axis (~0.49, the OLD press point)
+        // must NOT fire a fret; a full pull (~0.8) does; it releases at ~0.6.
+        check(!Input::axisButtonActive(K::AxisPos, int(0.49f * full), false), "A1: half-pulled axis (0.49) does not press a fret");
+        check(Input::axisButtonActive(K::AxisPos, int(0.80f * full), false), "A1: full-pulled axis (0.80) presses a fret");
+        check(Input::axisButtonActive(K::AxisPos, int(0.70f * full), true), "A1: 0.70 while held stays pressed (hysteresis band)");
+        check(!Input::axisButtonActive(K::AxisPos, int(0.60f * full), true), "A1: releases at 0.60 (below kAxisRelease)");
+        check(!Input::axisButtonActive(K::AxisNeg, int(0.80f * full), false), "A1: a positive push does not press an AxisNeg binding");
+        check(Input::kAxisPress == 0.75f && Input::kAxisRelease == 0.65f, "A1: press 0.75 / release 0.65 named constants");
+    }
+    {
+        const int full = int(Input::kAxisFull);
+        using K = Input::Source::Kind;
+        // A2 tilt direction + the 3-frame hold on an axis-bound Gyro.
+        check(Input::tiltPast(K::AxisPos, int(0.95f * full)), "A2: a near-full tilt one way is past the tilt threshold");
+        check(!Input::tiltPast(K::AxisPos, -int(0.95f * full)), "A2: the same tilt the OTHER way is not (one direction)");
+        check(!Input::tiltPast(K::AxisPos, int(0.70f * full)), "A2: a partial tilt (0.70) is not past the tilt threshold");
+        int f = 0;
+        check(!Input::tiltDeploy(true, f), "A2: a one-frame tilt does not deploy");
+        check(!Input::tiltDeploy(false, f), "A2: a one-frame flick never deploys");
+        f = 0;
+        bool deployed = false;
+        for (int i = 0; i < Input::kTiltHoldFrames; ++i) deployed = Input::tiltDeploy(true, f);
+        check(deployed, "A2: a tilt held kTiltHoldFrames frames deploys Star Power");
+        check(Input::tiltDeploy(true, f), "A2: it stays deployed while the tilt is held");
+        check(!Input::tiltDeploy(false, f), "A2: releasing the tilt ends it");
+        f = 0;
+        bool any = false;
+        for (int i = 0; i < 10; ++i) any = any || Input::tiltDeploy(false, f);
+        check(!any, "A2: a wrong-direction tilt never deploys, however long");
+        check(Input::kTiltHoldFrames == 3, "A2: the tilt hold default is 3 frames (GH3)");
+    }
+    {
+        // A2: Select is instant (also shown by 'Tab: Star Power once' above), and
+        // an empty Star Power meter never deploys - the SP-ready gate in the
+        // judgment layer (player.cpp starPowerButton, untouched).
+        Song jsong;
+        Rules jrules;
+        Player jp(jsong, Difficulty::Expert, jrules, ControllerMode::Guitar, false);
+        jp.takeEvents();
+        jp.starPowerButton(0.0f);
+        check(jp.takeEvents().empty() && !jp.starPowerActive() && !jp.starPowerReady(), "A2: an empty Star Power meter never deploys");
+        jp.setStarPower(1.0f);
+        check(jp.starPowerReady() && !jp.starPowerActive(), "A2: a full meter is SP-ready (the gate opens)");
+    }
+    {
+        // A5 whammy input-layer deadzone / action constants.
+        check(Input::whammyDeadzone(0.05f) == 0.0f, "A5: below the 0.08 deadzone reads 0");
+        check(Input::whammyDeadzone(Input::kWhammyDeadzone) == 0.0f, "A5: exactly at the deadzone reads 0");
+        check(std::fabs(Input::whammyDeadzone(Input::kWhammyDeadzone + (1.0f - Input::kWhammyDeadzone) * 0.5f) - 0.5f) < 1e-4f, "A5: half past the deadzone reads 0.5");
+        check(Input::kWhammyDeadzone == 0.08f && Input::kWhammyAction == 0.15f, "A5: deadzone 0.08 / action 0.15 named constants");
+    }
+    {
+        // A4 menu strum debounce: two Up edges from one device within 52 ms
+        // advance the menu once; past 52 ms, twice. (The Up arrow is MenuUp +
+        // StrumUp, so a noisy strum bounces it.)
+        auto keyAt = [&](SDL_Keycode kc, bool down, uint64_t ns) {
+            SDL_Event e{};
+            e.type = down ? SDL_EVENT_KEY_DOWN : SDL_EVENT_KEY_UP;
+            e.key.key = kc, e.key.down = down, e.key.timestamp = ns;
+            in.handle(e, out);
+        };
+        const uint64_t base = SDL_GetTicksNS() + 60ull * 1000000000ull;  // safely after the earlier synthetic events
+        out.clear();
+        keyAt(SDLK_UP, true, base);
+        keyAt(SDLK_UP, false, base + 5000000ull);
+        keyAt(SDLK_UP, true, base + 40000000ull);  // bounce within 52 ms
+        keyAt(SDLK_UP, false, base + 45000000ull);
+        check(count(Action::Up, true) == 1, "A4: two strum edges within 52 ms advance the menu once");
+        out.clear();
+        const uint64_t base2 = base + 1000000000ull;
+        keyAt(SDLK_UP, true, base2);
+        keyAt(SDLK_UP, false, base2 + 5000000ull);
+        keyAt(SDLK_UP, true, base2 + 65000000ull);  // past 52 ms
+        keyAt(SDLK_UP, false, base2 + 70000000ull);
+        check(count(Action::Up, true) == 2, "A4: two strum edges 65 ms apart advance the menu twice");
+        out.clear();
+    }
+    {
+        // Regression: the gameplay JUDGMENT layer (rules.h / player.cpp) is
+        // untouched by this controls pass - its numbers must be unchanged.
+        Rules r;
+        check(r.slopMs == 100 && r.strumGraceMs == 60 && r.perfectMs == 30 && r.goodMs == 70, "judge: hit-window numbers unchanged (slop 100, grace 60, perfect 30, good 70)");
+        check(r.spReadyLevel == 0.5f && r.spWhammyRate == 0.034f && r.spPhrase == 0.25f && r.spMultiplier == 2, "judge: Star Power numbers unchanged (ready 0.5, whammy 0.034, phrase 0.25, x2)");
+        check(r.headPoints == 50 && r.tailPoints == 25, "judge: scoring numbers unchanged (head 50, tail 25)");
+    }
     // 1.1.6 Enhanced Settings take the new values.
     Json old = Json::parse(R"({"bloom":"high","chromatic":true,"particles":false,"ssao":true,"more_lights":"subtle",)"
                            R"("light_dust":true,"ground_fog":"super","light_streaks":true,"bokeh":"regular","star_blur":"high","xinput":false,"rockband":true})");

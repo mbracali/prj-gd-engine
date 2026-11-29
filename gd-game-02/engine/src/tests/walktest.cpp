@@ -164,6 +164,35 @@ WalkDriver::WalkDriver(const std::string& scenario) : scenario_(scenario) {
                    "guitar_help_screen", "main_screen", "qp_selsong_screen", "qp_diff_screen", "loading_screen", "game_screen",
                    "post_show_screen", "endgame_screen", "highscore_screen", "complete_screen", "meta_loading_screen", "saving_screen",
                    "qp_selsong_screen", "main_screen", "qp_selsong_screen", "qp_diff_screen", "loading_screen", "game_screen"};
+    } else if (scenario == "customsongs") {
+        // Additive songs (§7): the "Custom songs" overlay and playing a shared
+        // GH1 song. Run with --extra-disc gd-game-01=<gh1 iso>.
+        endMs_ = 30000;
+        wait(300);
+        press(kX);  // skip splashes
+        at("splash_screen", 30000);
+        press(kX);
+        at("startup_create_save_screen");
+        press(kX);
+        at("saving_screen");
+        at("guitar_help_screen");
+        press(kX);
+        at("main_screen");
+        press(kX);  // QUICK PLAY
+        at("qp_selsong_screen");
+        wait(900);        // GD02_WALK_SHOTS captures the yellow CUSTOM SONGS legend
+        press(kYellow);  // open the Custom songs overlay
+        at("custom_songs_screen");
+        wait(900);
+        press(kX);        // expand the first folder (Guitar Hero)
+        wait(1200);       // a shot of the expanded, aligned song rows
+        press(kDown);     // the first GH1 song
+        wait(300);
+        press(kX);        // select -> difficulty screen
+        at("qp_diff_screen");
+        press(kX);        // choose the difficulty -> game
+        at("game_screen", 30000);
+        wait(3000);
     } else if (scenario == "dev_cheats") {
         // GD02-045: Enhanced > Developer Keyboard Cheats on, then a real 'l'
         // key (SDL event, through the app's bound-key filter) runs cheats.dta's
@@ -2148,20 +2177,26 @@ void WalkDriver::runCheck(ui::UiManager& ui, const Step& s, double nowMs) {
         // the Band* displays at once (0x8268EBD8 -> set_meters_showing FALSE).
         const bool over = ui.host().gameCounter(0, "song_over") == 1;
         const int hidden = ui.host().gameCounter(0, "hud_displays_hidden");
+        const int shadow = ui.host().gameCounter(0, "hud_shadow_shown");
         if (!over) {
             if (hidden == 1) return fail("the HUD's displays hidden before the song ended");
+            // issue #125: while the song runs the drop shadow is part of the HUD.
+            if (shadow == 0) return fail("the rock-meter drop shadow was gone before the song ended");
             if (nowMs - stepStart_ > s.ms) return fail("the song did not end");
             return;
         }
         if (hudOverMs_ < 0) hudOverMs_ = nowMs;
-        if (hidden == 1) {
-            std::printf("  HUD displays hidden %.0f ms after the song ended\n", nowMs - hudOverMs_);
+        // issue #125: the displays AND the drop shadow (meter_extras.grp) must
+        // both leave together (set_meters_showing FALSE covers both).
+        if (hidden == 1 && shadow == 0) {
+            std::printf("  HUD displays hidden %.0f ms after the song ended (drop shadow gone too)\n", nowMs - hudOverMs_);
             hudOverMs_ = -1;
             return pass();
         }
         if (nowMs - hudOverMs_ > 1000) {
+            const char* what = hidden != 1 ? "displays" : "drop shadow (meter_extras.grp)";
             hudOverMs_ = -1;
-            return fail("the HUD's displays still showing 1 s after the song ended");
+            return fail(std::string("the HUD's ") + what + " still showing 1 s after the song ended");
         }
         return;
     }

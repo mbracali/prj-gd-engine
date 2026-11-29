@@ -57,7 +57,73 @@ void VgsStream::decodeBlock(Channel& ch) {
     }
 }
 
+// --- streaming (PcmSource) mode: resample a foreign reader's float stream to
+// GH1's 44.1 kHz as the mixer pulls it, instead of transcoding the whole song
+// to VGS up front (GDALL-042). The source is decoded in small chunks on demand,
+// so load is instant and the per-frame cost stays bounded (no FPS collapse). ---
+VgsStream::VgsStream(std::unique_ptr<PcmSource> src) : src_(std::move(src)) {
+    const int rate = src_ ? src_->sampleRate() : kStreamRate;
+    streamRatio_ = double(rate > 0 ? rate : kStreamRate) / double(kStreamRate);
+    streamBuf_.assign(src_ ? size_t(std::max(0, src_->channels())) : 0, {});
+}
+
+uint64_t VgsStream::lengthFrames() const {
+    if (!src_) return lengthFrames_;
+    const double rate = src_->sampleRate() > 0 ? double(src_->sampleRate()) : double(kStreamRate);
+    return uint64_t(double(src_->lengthFrames()) * double(kStreamRate) / rate);
+}
+
+void VgsStream::streamEnsure(uint64_t upToFrame) {
+    if (upToFrame <= streamDecoded_) return;
+    const int nch = src_->channels();
+    constexpr int kChunk = 2048;
+    std::vector<float*> ptr(size_t(nch), nullptr);
+    while (streamDecoded_ < upToFrame) {
+        const size_t old = streamBuf_.empty() ? 0 : streamBuf_[0].size();
+        for (int c = 0; c < nch; ++c) {
+            streamBuf_[size_t(c)].resize(old + kChunk);
+            ptr[size_t(c)] = streamBuf_[size_t(c)].data() + old;
+        }
+        src_->decode(ptr.data(), kChunk);  // always fills kChunk (silence past the end)
+        streamDecoded_ += kChunk;
+    }
+}
+
+void VgsStream::decodeStream(float* const* out, int frames) {
+    const int nch = src_->channels();
+    if (nch <= 0) return;
+    // Drop the consumed prefix so the sliding window stays small (playback is
+    // monotonic; the mixer never seeks the song stream backwards).
+    const uint64_t keep = uint64_t(streamPhase_);
+    if (keep > streamBufStart_ && !streamBuf_.empty()) {
+        const size_t drop = size_t(keep - streamBufStart_);
+        for (auto& v : streamBuf_) {
+            if (drop < v.size()) v.erase(v.begin(), v.begin() + ptrdiff_t(drop));
+            else v.clear();
+        }
+        streamBufStart_ = keep;
+        if (streamDecoded_ < keep) streamDecoded_ = keep;
+    }
+    for (int t = 0; t < frames; ++t) {
+        const double sp = streamPhase_;
+        const uint64_t i0 = uint64_t(sp);
+        const float frac = float(sp - double(i0));
+        streamEnsure(i0 + 2);
+        const size_t k = size_t(i0 - streamBufStart_);
+        for (int c = 0; c < nch; ++c) {
+            const float a = streamBuf_[size_t(c)][k];
+            const float b = streamBuf_[size_t(c)][k + 1];
+            out[c][t] = a + frac * (b - a);
+        }
+        streamPhase_ += streamRatio_;
+    }
+}
+
 void VgsStream::decode(float* const* out, int frames) {
+    if (src_) {
+        decodeStream(out, frames);
+        return;
+    }
     for (size_t c = 0; c < channels_.size(); ++c) {
         Channel& ch = channels_[c];
         for (int i = 0; i < frames; ++i) {
@@ -68,6 +134,15 @@ void VgsStream::decode(float* const* out, int frames) {
 }
 
 void VgsStream::seek(uint64_t frame) {
+    if (src_) {
+        streamPhase_ = double(frame) * streamRatio_;
+        const uint64_t sf = uint64_t(streamPhase_);
+        src_->seek(sf);
+        for (auto& v : streamBuf_) v.clear();
+        streamBufStart_ = sf;
+        streamDecoded_ = sf;
+        return;
+    }
     for (Channel& ch : channels_) {
         ch.nextBlock = std::min<size_t>(frame / 28, ch.blocks.size());
         ch.s1 = ch.s2 = 0;

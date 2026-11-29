@@ -283,8 +283,15 @@ bool Sfx::samplePlaying(uint32_t sample) const {
 }
 
 void Sfx::stopBuss(uint32_t buss) {
+    int cleared = 0, under = 0;  // GD04_SFXLOG: development aid
     for (Voice& v : voices_)
-        if (buss && soundBusses().under(v.buss, buss)) SDL_ClearAudioStream(v.stream), v.job.reset();
+        if (buss && soundBusses().under(v.buss, buss)) {
+            const bool audible = v.job || SDL_GetAudioStreamAvailable(v.stream) > 0;
+            SDL_ClearAudioStream(v.stream), v.job.reset();
+            ++under, cleared += audible ? 1 : 0;
+        }
+    static const bool log = SDL_getenv("GD04_SFXLOG") != nullptr;
+    if (log) SDL_Log("sfx: stopBuss %s (%d voices under, %d were audible; %zu total voices)", qbkey::name(buss).c_str(), under, cleared, voices_.size());
 }
 
 void Sfx::pauseBuss(uint32_t buss, bool paused) {

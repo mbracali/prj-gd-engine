@@ -1,7 +1,7 @@
 # SPDX-License-Identifier: LicenseRef-GDE-PolyForm-NC-1.0.0-plus-terms
 # Guitar Dream Engine, https://github.com/mbracali/prj-gd-engine. See LICENSE and LICENSE-ADDITIONAL-TERMS.md.
 cmake_minimum_required(VERSION 3.24)
-project(gd02 VERSION 1.1.17 LANGUAGES C CXX)
+project(gd02 VERSION 1.1.18 LANGUAGES C CXX)
 
 set(CMAKE_CXX_STANDARD 20)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
@@ -61,6 +61,8 @@ target_sources(gd02 PRIVATE
   src/game/band.cpp
   src/game/band_performer.cpp
   src/game/chart.cpp
+  src/game/foreign_songs.cpp
+  src/ui/custom_songs_panel.cpp
   src/game/crowd.cpp
   src/game/player.cpp
   src/game/light_presets.cpp
@@ -281,6 +283,20 @@ if(GD02_VIDEO)
     find_package(PkgConfig REQUIRED)
     pkg_check_modules(GD02_FFMPEG REQUIRED IMPORTED_TARGET libavformat libavcodec libavutil)
     target_link_libraries(gd02 PRIVATE PkgConfig::GD02_FFMPEG)
+  endif()
+  # The GH3 song reader in gd-engine-core (gdcore_gh3, additive-songs wave 2):
+  # its AudioStream decodes GH3's FSB3 / XMA1 stems through the same FFmpeg GH2
+  # uses for its own videos, so GH2 can host GH3 songs with real audio. Without
+  # this the reader lists songs and loads charts but plays silence (gh3's
+  # xma_stream.cpp guards on GDCORE_GH3_FFMPEG). Mirrors gd-game-04's wiring.
+  if(TARGET gdcore_gh3)
+    target_compile_definitions(gdcore_gh3 PRIVATE GDCORE_GH3_FFMPEG=1)
+    if(ffmpeg_dir)
+      target_include_directories(gdcore_gh3 SYSTEM PRIVATE "${ffmpeg_dir}/include")
+      target_link_libraries(gdcore_gh3 PRIVATE gd02_ffmpeg_avcodec gd02_ffmpeg_avutil)
+    else()
+      target_link_libraries(gdcore_gh3 PRIVATE PkgConfig::GD02_FFMPEG)
+    endif()
   endif()
   target_compile_definitions(gd02 PRIVATE GD02_VIDEO=1)
   message(STATUS "gd02: videos with FFmpeg (${ffmpeg_dir})")

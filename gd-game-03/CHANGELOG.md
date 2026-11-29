@@ -5,6 +5,11 @@ All notable changes for players. Versions follow SemVer; release tags are
 
 ## [Unreleased]
 
+## [1.1.11] - 2026-11-29
+
+### Added
+- Custom Songs: play songs from your other installed Guitar Hero and Rock Band games, picked from the Custom Songs list on the quick-play setlist with a preview as you browse.
+
 ## [1.1.10] - 2026-11-21
 
 ### Changed

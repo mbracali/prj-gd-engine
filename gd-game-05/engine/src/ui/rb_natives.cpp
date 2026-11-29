@@ -236,6 +236,7 @@ private:
         std::vector<const SongInfo*> songs;
         for (const SongInfo& s : ui_.host().songs()) {
             if (s.tutorial) continue;
+            if (s.foreign()) continue;  // additive songs live only in the Custom Songs overlay
             if (!everySong && !available.count(s.id)) {
                 ++locked_;
                 continue;

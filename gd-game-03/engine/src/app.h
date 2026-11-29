@@ -3,6 +3,8 @@
 #pragma once
 
 #include <string>
+#include <utility>
+#include <vector>
 
 struct Options {
     std::string dataPath;  // disc image or extracted folder
@@ -10,6 +12,9 @@ struct Options {
     int difficulty = 3;    // 0 Easy .. 3 Expert
     bool autoplay = false;
     bool noFail = false;
+    // Additive songs (GDALL-042): --extra-disc <game-id>=<disc path>, another
+    // installed game's disc whose songs play inside Rocks the 80s.
+    std::vector<std::pair<std::string, std::string>> extraDiscs;
     std::string walk;      // --walktest <scenario> (tests/walktest.h)
     // A restart from Enhanced > Graphics / Audio Backend (Restart Now): no
     // boot screens, this screen opens.

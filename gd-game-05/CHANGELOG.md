@@ -6,6 +6,11 @@ inside the Guitar Dream Universal Launcher's release
 
 ## [Unreleased]
 
+## [0.0.10] - 2026-11-29
+
+### Added
+- Custom Songs: play songs from your other installed Guitar Hero and Rock Band games, picked from the Custom Songs overlay (blue fret) on the quick-play setlist, with a preview as you browse.
+
 ## [0.0.9] - 2026-11-21
 
 ### Added

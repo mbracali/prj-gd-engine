@@ -313,9 +313,22 @@ bool memberGh4(const Globals& g, const qb::Struct& profile, uint32_t object, uin
         skeleton = female ? "GH_Rocker_Female" : "GH_Rocker_Male";
         for (const qb::Item& it : app->items) {
             if (!it.name || isInstrumentPart(it.name) || it.value.type != qb::Type::Struct || !it.value.st) continue;
-            if (const qb::Struct* d = casDesc(g, it.name, keyOf(it.value.st->find(K("desc_id")))))
+            if (const qb::Struct* d = casDesc(g, it.name, keyOf(it.value.st->find(K("desc_id"))))) {
                 if (std::string mesh = meshOf(g, *d); !mesh.empty()) m.meshes.push_back(mesh);
+                // cas_process_accessory_part: a part with acc_bones.
+                const qb::Value* ab = g.field(*d, K("acc_bones"));
+                const qb::Value *as = d->find(K("acc_skeleton")), *ar = d->find(K("acc_ragdoll"));
+                if (ab && ab->type == qb::Type::Array && ab->arr && as) {
+                    Member::AccPart ap;
+                    ap.skeleton = as->key;
+                    ap.ragdoll = ar ? ar->key : 0;
+                    for (const qb::Value& b : ab->arr->values)
+                        if (b.key) ap.bones.push_back(b.key);
+                    if (ap.skeleton && !ap.bones.empty()) m.accParts.push_back(std::move(ap));
+                }
+            }
         }
+        m.casBody = globalStruct(g, female ? K("cas_create_a_rocker_female") : K("cas_create_a_rocker_male"));
     }
     if (m.meshes.empty() || m.meshes.front().empty()) return false;
     m.female = female;
@@ -638,6 +651,59 @@ std::vector<Member> everyInstrument(const Globals& g) {
     return out;
 }
 
+// gh4: standalone instrument-only members built from the preset talents'
+// appearances — only the instrument parts (no body), skinned to the default
+// rocker skeleton, one per distinct mesh set. For the Explore screen's
+// Guitars / Bass / Drums / Mics groups (owner 11-23: "standalone, rough is
+// fine"); everyInstrument reads GH3's musician_instrument, empty on gh4 discs.
+std::vector<Member> everyInstrumentGh4(const Globals& g) {
+    std::vector<Member> out;
+    const qb::Array* a = globalArray(g, K("Preset_Musician_Profiles_Locked"));
+    if (!a) return out;
+    std::vector<std::vector<std::string>> seen;  // dedupe identical instruments
+    for (const qb::Value& e : a->values) {
+        if (e.type != qb::Type::Struct || !e.st) continue;
+        const qb::Struct* app = structOf(e.st->find(K("appearance")));
+        if (!app) continue;
+        const qb::Value* parts = e.st->find(K("allowed_parts"));
+        if (!parts || parts->type != qb::Type::Array || !parts->arr) continue;
+        std::unordered_map<uint32_t, const qb::Struct*> appParts;
+        for (const qb::Item& it : app->items)
+            if (it.name && it.value.type == qb::Type::Struct && it.value.st) appParts[it.name] = it.value.st.get();
+        const std::string talent = qbkey::names().get(keyOf(e.st->find(K("name"))));
+        for (const qb::Value& pv : parts->arr->values) {
+            const uint32_t part = keyOf(&pv);
+            std::vector<std::string> meshes;
+            for (const char* n : instrumentParts(part)) {
+                auto it = appParts.find(K(n));
+                if (it == appParts.end()) continue;
+                if (const qb::Struct* d = casDesc(g, K(n), keyOf(it->second->find(K("desc_id")))))
+                    if (std::string mesh = meshOf(g, *d); !mesh.empty()) meshes.push_back(mesh);
+            }
+            if (meshes.empty()) continue;
+            if (std::find(seen.begin(), seen.end(), meshes) != seen.end()) continue;
+            seen.push_back(meshes);
+            Member m{};
+            m.gh4 = true;
+            m.part = part;
+            m.role = part == K("bass")     ? Role::Bassist
+                     : part == K("drum")   ? Role::Drummer
+                     : part == K("vocals") ? Role::Vocalist
+                                           : Role::Guitarist;
+            m.object = m.role == Role::Bassist    ? K("bassist")
+                       : m.role == Role::Drummer  ? K("drummer")
+                       : m.role == Role::Vocalist ? K("vocalist")
+                                                  : K("guitarist");
+            m.profileName = talent;
+            m.meshes = std::move(meshes);
+            m.skeleton = K("GH_Rocker_Male_original");
+            m.body = m.skeleton;
+            out.push_back(std::move(m));
+        }
+    }
+    return out;
+}
+
 void Library::load(const Disc& disc) {
     const auto globalPak = Pak::shared(disc, "DATA/COMPRESSED/ZONES/global.pak.xen");
     const Pak& global = *globalPak;
@@ -863,6 +929,52 @@ std::unique_ptr<Model> loadModelGh4(const Disc& disc, Library& lib, const Member
         return nullptr;
     }
     const CasArchive& cas = CasArchive::shared(disc);
+    // skeleton_mergeskeleton: each accessory part's acc_bones as its
+    // acc_skeleton has them (bind pose, parent) over the body's skeleton,
+    // which holds every accessory bone at a stock place [C script
+    // cas_process_accessory_part; I: the bone's transforms and parent
+    // copied by name]. Without it the parts' hair / coat tails were skinned
+    // on the stock bones and no ragdoll moved them: they followed the head /
+    // hips rigidly, through the body.
+    if (!m.accParts.empty() && !std::getenv("GD07_NO_ACC_MERGE")) {
+        auto sk = std::make_shared<anim::Skeleton>(*model->skeleton);
+        for (const Member::AccPart& ap : m.accParts) {
+            const CasEntry* se = cas.byFull(ap.skeleton);
+            if (!se) {
+                SDL_Log("band: %s: accessory skeleton %s is not in the CAS paks", who.c_str(), qbkey::names().get(ap.skeleton).c_str());
+                continue;
+            }
+            try {
+                const Bytes sb = CasArchive::read(disc, *se);
+                const anim::Skeleton acc = anim::parseSkeleton(sb.data(), sb.size());
+                for (uint32_t k : ap.bones) {
+                    const int i = sk->find(k), j = acc.find(k);
+                    if (i < 0 || j < 0) {
+                        SDL_Log("band: %s: accessory bone %s is not in %s", who.c_str(), qbkey::names().get(k).c_str(),
+                                i < 0 ? "the body's skeleton" : qbkey::names().get(ap.skeleton).c_str());
+                        continue;
+                    }
+                    anim::Bone& d = sk->bones[size_t(i)];
+                    const anim::Bone& s = acc.bones[size_t(j)];
+                    const int p = sk->find(s.parentName);
+                    if (std::getenv("GD07_RAGDOLL_LOG"))
+                        SDL_Log("band: %s: merge %s from %s: parent %s -> %s, pos (%.3f %.3f %.3f) -> (%.3f %.3f %.3f)", who.c_str(),
+                                qbkey::names().get(k).c_str(), qbkey::names().get(ap.skeleton).c_str(), qbkey::names().get(d.parentName).c_str(),
+                                qbkey::names().get(s.parentName).c_str(), double(d.pos[0]), double(d.pos[1]), double(d.pos[2]), double(s.pos[0]),
+                                double(s.pos[1]), double(s.pos[2]));
+                    d.pos = s.pos, d.rot = s.rot, d.invBind = s.invBind, d.flags = s.flags;
+                    if (p >= 0 && p < i) d.parent = p, d.parentName = s.parentName;
+                    else if (s.parentName != d.parentName)
+                        SDL_Log("band: %s: accessory bone %s keeps its parent (%s is after it)", who.c_str(), qbkey::names().get(k).c_str(),
+                                qbkey::names().get(s.parentName).c_str());
+                }
+            } catch (const std::exception& ex) {
+                SDL_Log("band: %s: accessory skeleton %s: %s", who.c_str(), qbkey::names().get(ap.skeleton).c_str(), ex.what());
+            }
+        }
+        model->mergedSkeleton = sk;
+        model->skeleton = sk.get();
+    }
     std::vector<uint32_t> texDone;
     for (const std::string& mesh : m.meshes) {
         const CasEntry* e = cas.skin(mesh);
@@ -931,6 +1043,12 @@ std::unique_ptr<Model> loadModelGh4(const Disc& disc, Library& lib, const Member
 
 std::unique_ptr<Model> loadModelUncached(const Disc& disc, const Globals& g, Library& lib, const Member& m, const std::string& song,
                                          std::string& error);
+}
+
+Bytes casFile(const Disc& disc, uint32_t key) {
+    const CasArchive& cas = CasArchive::shared(disc);
+    const CasEntry* e = cas.byFull(key);
+    return e ? CasArchive::read(disc, *e) : Bytes{};
 }
 
 namespace {

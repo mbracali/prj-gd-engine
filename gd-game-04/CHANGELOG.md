@@ -5,6 +5,11 @@ All notable changes for players. Versions follow SemVer; release tags are
 
 ## [Unreleased]
 
+## [1.1.10] - 2026-11-29
+
+### Added
+- Custom Songs: play songs from your other installed Guitar Hero and Rock Band games, picked from the Custom Songs overlay (yellow fret) on the quick-play setlist. The song runs through Guitar Hero III's normal quick-play flow — a real venue with the full band — and both the setlist and Custom Songs lists preview one song at a time as you browse. The lists start collapsed, one folder per source game.
+
 ## [1.1.9] - 2026-11-21
 
 ### Added

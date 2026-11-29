@@ -18,6 +18,7 @@
 #include "scene/ui_styles.h"
 #include "script/tasks.h"
 #include "ui/char_select.h"
+#include "ui/custom_songs_panel.h"
 #include "ui/enhanced_panel.h"
 #include "ui/gamepad_panel.h"
 #include "ui/multi_select.h"
@@ -96,6 +97,10 @@ public:
         return PanelObj::handleNative(in, msg, args, r);
     }
 
+    // The items (with the universal access buttons) as last drawn, so a test
+    // can assert a hint is present (e.g. the Quick Play CUSTOM SONGS item).
+    const std::vector<std::pair<std::string, std::string>>& shownItems() const { return shown_; }
+
     // The items act as their buttons (gd01's help bar): select, back, Start,
     // up / down (the strum bar's upper half up, its lower half down) and the
     // main menu's GAMEPADS; each label's rectangle grown left over its icon.
@@ -112,6 +117,7 @@ public:
             const int b = kind == "fret1" ? kPad_X : kind == "fret2" ? kPad_Tri : kind == "start" ? kPad_Start
                           : kind == "strum" ? (y < (h.y0 + h.y1) * 0.5f ? kPad_DUp : kPad_DDown) : -1;
             if (kind == "fret3" && ui.currentScreen() == "main_screen") ui.openGamepads();
+            else if (kind == "fret3" && ui.currentScreen() == "qp_selsong_screen") ui.openCustomSongs();  // additive songs (§7)
             else if (b >= 0) ui.buttonDown(b, 0), ui.buttonUp(b, 0);
             return true;
         }
@@ -768,6 +774,11 @@ void setHelpbarDisplay(UiManager& ui, const Value& display) {
     if (auto* h = dynamic_cast<HelpBarPanelObj*>(ui.panel("helpbar"))) h->setDisplay(display);
 }
 
+std::vector<std::pair<std::string, std::string>> helpbarShownItems(UiManager& ui) {
+    if (auto* h = dynamic_cast<HelpBarPanelObj*>(ui.panel("helpbar"))) return h->shownItems();
+    return {};
+}
+
 std::string generateHeadline(UiManager& ui, const std::string& token, const std::vector<Value>& slots) {
     std::string s = ui.localize(token);
     const auto slot = [&](const std::string& key) -> std::string {
@@ -791,7 +802,8 @@ const std::vector<std::string>& knownClasses() {
         "GHScreen", "UIScreen", "MultiSelectScreen", "TrackBudgetScreen", "GHPanel", "UIPanel", "MetaPanel", "HelpBarPanel",
         "SelSongPanel", "SliderPanel", "EndGamePanel", "FadePanel", "GamePanel", "HudPanel", "TrackPanel", "TrackMaskPanel",
         "MidiLoaderPanel", "LagPanel", "CreditsPanel", "StatsProvider", "MultiSelectPanel", "GuitarDisplayPanel", "CharsysPanel",
-        "GuitarSelectPanel", "StorePanel", "MultiCharSelPanel", "MultiSelectListPanel", "TutorialPanel", "GamepadPanel", "EnhancedPanel"};
+        "GuitarSelectPanel", "StorePanel", "MultiCharSelPanel", "MultiSelectListPanel", "TutorialPanel", "GamepadPanel", "EnhancedPanel",
+        "CustomSongsPanel"};
     return k;
 }
 
@@ -814,6 +826,7 @@ std::unique_ptr<ScriptObject> makeClassObject(UiManager& ui, const std::string& 
     if (cls == "StatsProvider") return std::make_unique<StatsProviderObj>(name, cls);
     if (cls == "GamepadPanel") return makeGamepadPanel(ui, name);
     if (cls == "EnhancedPanel") return makeEnhancedPanel(ui, name);
+    if (cls == "CustomSongsPanel") return makeCustomSongsPanel(ui, name);
     // GHPanel / UIPanel, and the classes of screens outside quickplay
     // (multiplayer, tutorials: later milestones) as plain panels.
     if (std::find(knownClasses().begin(), knownClasses().end(), cls) != knownClasses().end())

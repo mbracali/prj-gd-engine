@@ -40,8 +40,10 @@ target_sources(gdul PRIVATE
   src/module_host.cpp
   src/explorer.cpp
   src/songs.cpp
+  src/additive.cpp
   src/action_log.cpp
   src/platform.cpp
+  src/shortcut.cpp
   src/ui_sounds.cpp
   src/update_ui.cpp
   src/updater.cpp
@@ -74,6 +76,8 @@ target_compile_options(gdul_stb PRIVATE $<IF:$<C_COMPILER_ID:MSVC>,/w,-w>)
 target_link_libraries(gdul PRIVATE gdul_stb)
 if(NOT WIN32)
   target_link_libraries(gdul PRIVATE m)
+else()
+  target_link_libraries(gdul PRIVATE ole32 shell32)  # IShellLink desktop shortcuts (#141)
 endif()
 
 if(MSVC)
@@ -117,6 +121,7 @@ gdul_embed(res/gdul_backdrop.jpg kGdulBackdropJpg)
 gdul_embed(res/fonts/MetalMania-Regular.ttf kFontMetalMania)
 gdul_embed(res/fonts/BarlowCondensed-Regular.ttf kFontBarlowRegular)
 gdul_embed(res/fonts/BarlowCondensed-SemiBold.ttf kFontBarlowSemiBold)
+gdul_embed(res/fonts/MaterialSymbols-subset.ttf kFontMaterialIcons)
 
 if(WIN32)
   enable_language(RC)
@@ -134,6 +139,8 @@ if(GDUL_BUILD_TESTS AND NOT ANDROID)
   # The list order: playable games first (tests/order/run_order.cmake, `ctest -R gdul_order`).
   add_test(NAME gdul_order COMMAND ${CMAKE_COMMAND} -DGDUL=$<TARGET_FILE:gdul> -DDIR=${CMAKE_BINARY_DIR}/order-test
            -P ${CMAKE_CURRENT_SOURCE_DIR}/tests/order/run_order.cmake)
-  # Updates (GDUL-031): version compare, asset pick, release JSON, SHA-256, the swap and its rollback.
+  # Updates (#114): version compare, asset pick, warn decision, release JSON, SHA-256, a download writing a file.
   add_test(NAME gdul_update COMMAND $<TARGET_FILE:gdul> --update-selftest)
+  # Instant icons (#141): the shortcut name, launch command and generated file.
+  add_test(NAME gdul_shortcut COMMAND $<TARGET_FILE:gdul> --shortcut-selftest)
 endif()

@@ -13,6 +13,7 @@
 
 class Canvas;
 class FrontEnd;
+struct SongInfo;
 
 // The port's own screens (not in the original game; guidelines/
 // universal_launcher.md "GAMEPADS screen, Enhanced menu and mouse"): the
@@ -44,6 +45,16 @@ struct PortContext {
     // key (after any fallback), and Restart Now (the app ends and starts again).
     std::function<std::string(const std::string& key)> backendNow;
     std::function<void()> restart;
+    // Additive songs (wave 2): the foreign songs to list in the Custom Songs
+    // overlay, and starting the chosen one (App sets up the SongRequest and
+    // plays it through the normal song path).
+    std::function<std::vector<const SongInfo*>()> foreignSongs;
+    std::function<void(uint32_t checksum)> startForeign;
+    // Preview the hovered foreign song (loads its audio and loops a slice on a
+    // menu buss), and stop any preview (the overlay closing, or the focus
+    // landing on a folder header). App owns the mixer.
+    std::function<void(uint32_t checksum)> previewForeign;
+    std::function<void()> stopPreview;
     // gd01's sound names: toggle (a move), select, back, error.
     void sound(const char* what) const;
 };
@@ -66,6 +77,9 @@ public:
 
 std::unique_ptr<PortScreen> makeGamepadScreen(PortContext& ctx);
 std::unique_ptr<PortScreen> makeEnhancedScreen(PortContext& ctx);
+// The Custom Songs overlay (additive songs, wave 2): the shared games' songs
+// as collapsible folders, opened with the yellow fret on the quick-play setlist.
+std::unique_ptr<PortScreen> makeCustomSongsScreen(PortContext& ctx);
 // For walks: the centre of an Enhanced setting's row (false: not shown), and
 // of the open dropdown's option k.
 bool enhancedRowCenter(PortScreen& enhanced, const std::string& key, float& x, float& y);
@@ -77,7 +91,7 @@ bool enhancedAsking(PortScreen& enhanced);
 
 class PortScreens {
 public:
-    enum class Id { Gamepads, Enhanced };
+    enum class Id { Gamepads, Enhanced, CustomSongs };
     PortScreens(Input& input, FrontEnd& fe, EnhancedStore& store, std::function<void(const std::string&)> changed);
     ~PortScreens();
 
@@ -111,7 +125,7 @@ public:
 
 private:
     PortContext ctx_;
-    std::unique_ptr<PortScreen> gamepads_, enhanced_;
+    std::unique_ptr<PortScreen> gamepads_, enhanced_, customSongs_;
     std::vector<Id> stack_;
     double transMs_ = 1e9;  // since the last screen change
     bool transBack_ = false;
