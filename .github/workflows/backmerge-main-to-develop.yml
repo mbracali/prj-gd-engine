@@ -56,5 +56,10 @@ jobs:
             --body "Automated guard: keeps every \`main\` commit contained in \`develop\` after a release. No content change when develop is ahead." \
             || gh pr edit "$BR" --title "Back-merge main into develop" >/dev/null
 
-          # Merges by itself if repo auto-merge is on; otherwise stays open for a click.
-          gh pr merge "$BR" --merge --auto || echo "Auto-merge unavailable; merge the PR manually."
+          # develop requires no approvals and no status checks, so an immediate
+          # merge succeeds without repo-wide auto-merge being enabled. Fall back to
+          # --auto (if a required check is ever added), then to leaving the PR open.
+          # --delete-branch keeps the backmerge/* branches from piling up.
+          gh pr merge "$BR" --merge --delete-branch \
+            || gh pr merge "$BR" --merge --auto --delete-branch \
+            || echo "Could not merge automatically; the back-merge PR is open for a manual merge."
