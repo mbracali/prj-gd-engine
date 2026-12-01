@@ -139,7 +139,7 @@ and a game module is only rebuilt when its `guitar_dream_version` changed.
 Architecture, the module ABI, the build manifest and the log:
 [gd-engine-launcher/README.md](gd-engine-launcher/README.md).
 
-# Licence
+# License
 
 Free to play, study and fork, **not to sell**: PolyForm Noncommercial 1.0.0
 ([LICENSE](LICENSE)) plus the project's
@@ -151,7 +151,7 @@ Free to play, study and fork, **not to sell**: PolyForm Noncommercial 1.0.0
   every changed file and lists the changes in a `CHANGES.md`;
 - gameplay videos and streams are welcome, monetised or not.
 
-Third-party code keeps its own licence. The games' names are trademarks of
+Third-party code keeps its own license. The games' names are trademarks of
 their owners; this project is not affiliated with or endorsed by them.
 
 # Documentation
