@@ -31,6 +31,56 @@ Canonical requirements: `docs/guidelines/universal-menus.md` §1.2.1 (menu layou
 ideal binding list) and `docs/guidelines/universal_mechanisms.md` §1.1.4 (default control
 mapping) + §1.1.3 (Universal Access Buttons) + Accessibility.
 
+## Wave 12 (2026-12-07): spec check of every booting game
+
+The owner's 12-07 spec ("Universal gamepad menu") restated this menu and
+added the **default profiles** (now in [gamepad-profiles.md](gamepad-profiles.md)).
+Owner decisions for the wave: the full spec; the shared model goes into
+`gd-engine-core/inputs` (`gdcore_inputs`); the **Rock Band guitar rows only
+in Rock Band games**; gd07 (World Tour) gets 4 players, Drums and Vocals in
+the menu **and** in gameplay. Games that do not boot (gd08, 09, 11-28) are
+not checked.
+
+Three implementations cover the eight games: gd01 (`gamepad_panel.cpp`),
+gd02 / 03 / 05 (`gamepad_panel.cpp`, the gd02 lineage) and gd04 / 06 / 07 /
+10 (`port_gamepads.cpp`, the GH3 lineage). Each still carries its own copy
+of `input.{cpp,h}`.
+
+| Spec item | gd01 | gd02 | gd03 | gd04 | gd05 | gd06 | gd07 | gd10 |
+|---|---|---|---|---|---|---|---|---|
+| 4 player boxes, P1 always on, unavailable players greyed | ✅ | ✅ | ✅ | ✅ | ✅ (4 players) | ✅ | 🟡 2 players (original has 4) | ✅ |
+| Instrument / Bind to / Customize inputs | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ |
+| Back / Export / Import | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ |
+| INPUTS MAPPING empty until Customize; Save / Discard lock | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ |
+| Two inputs per control, no double / missed inputs | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ |
+| General + 5 fret guitar rows | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ |
+| Rock Band guitar rows (Rock Band games only) | ➖ | ➖ | ➖ | ➖ | ❌ | ➖ | ➖ | ➖ |
+| Drums rows (games with drums) | ➖ | ➖ | ➖ | ➖ | ❌ (drums play through the fret controls) | ➖ | ❌ (kit detected, not playable) | ➖ |
+| Vocals rows + mic selection (games with vocals) | ➖ | ➖ | ➖ | ➖ | ❌ (Vocals instrument exists, no rows) | ➖ | ❌ | ➖ |
+| Instruments offered = the game's | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ | ❌ no Drums / Vocals choice | ✅ |
+| Named default profiles (12-07 §1.1) | ❌ | ❌ | ❌ | ❌ | ❌ | ❌ | ❌ | ❌ |
+| CRKD guitar recognised (045e:028e) | ✅ wave 12 | ✅ wave 12 | ✅ wave 12 | ✅ wave 12 | ✅ wave 12 | ✅ wave 12 | ✅ wave 12 | ✅ wave 12 |
+| Multiple keyboards as separate devices | ❌ | ❌ | ❌ | ❌ | ❌ | ❌ | ❌ | ❌ |
+| Mouse buttons never bindable | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ |
+
+➖ = not applicable (the game has no such part). What wave 12 changed so far:
+
+- **Detection (GDALL-076, all 8 games):** the CRKD Guitar enumerates as the
+  Xbox 360 pad (`045e:028e`) and its XInput descriptor has no subtype; the
+  games now read the USB product string from sysfs, type it as a guitar and
+  list it as "CRKD Guitar" (verified on the owner's guitar in gd01:
+  `Controller connected: CRKD Guitar (045e:028e, Xbox guitar)`).
+- **`gdcore_inputs` (core):** every spec control in its section (the first
+  15 keep their controllers.json keys), `mappingRows()` / `activeControls()`
+  per instrument type and game caps, the 8 profiles with their default
+  bindings, `detectProfile()`, and the Rock Band drum / solo-fret decoding.
+  `gdcore_selftest inputs` covers rows, keyboard defaults, the owner's pads
+  and the drum combinations.
+- **Still to do:** each game adopting `gdcore_inputs` (named profiles in
+  the type picker, rows from `mappingRows`), gd05's Rock Band guitar /
+  drum / vocal rows, gd07's 4 players with drums and vocals in gameplay,
+  and multiple keyboards where the platform reports them.
+
 ## The gamepad menu
 
 **Layout** (the owner's mockup, universal-menus.md §1.2.1.1; implemented in gd01

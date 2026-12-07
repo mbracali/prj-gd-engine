@@ -120,9 +120,9 @@ The defaults most players use.
 | Blue drumpad | 3 | -- | |
 | Green drumpad | 4 | -- | |
 | Kick drum | Space | -- | |
-| Yellow cymbal | F2 | -- | |
-| Blue cymbal | F3 | -- | |
-| Green cymbal | F4 | -- | |
+| Yellow cymbal | Q | -- | 12-07 spec (was F2, which is also Red fret Key 2) |
+| Blue cymbal | W | -- | Follows Q (wave 12) |
+| Green cymbal | E | -- | Follows Q (wave 12) |
 | Up | Up arrow | -- | Watch out for double inputs |
 | Down | Down arrow | -- | Watch out for double inputs |
 | Strum up | Up arrow | -- | Watch out for double inputs |
