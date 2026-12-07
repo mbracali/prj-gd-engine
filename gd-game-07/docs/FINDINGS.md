@@ -2766,3 +2766,53 @@ Not done here: the banner's letters are still greyer than the 360's (its
 material is alpha-blended, about 0.8 opaque in our frames, and
 `z_soundcheck_G_RE_ProjectionLight_01` is not drawn on the menu) and
 `godray` / `godrayonly` / `spotlightreceiver` are not honoured as passes.
+
+## Wave 12 look — drum highway, kick, vocal highway (2026-12-07)
+
+Compared with the original in Xenia (1280x720 guest frames; drums: Are You
+Gonna Go My Way, Expert, practice from Verse 1A; vocals: same song, practice).
+Xenia needs help for both parts on the keyboard pad: drums by writing the pad's
+device type 10 (GH drum kit) into the controller record (`*(*(0x82A7FB9C)+0x20)
++0x1C -> +8`, guest memory at host 0x200000000) plus a patch making
+`FUN_8217D198` / `IsDrumController` return 1; vocals by patching the mic checks
+(`IsMicrophonePluggedIn` 8217E9D0, `Vocals_ControllerHasUsableHeadset`
+821A1268, `IsMicAttachedForController` 823DD1E8, helpers 822ABD40 / 8212DF90)
+to return 1. Band mode could not be captured (one emulated pad).
+
+- **Drum gems [C data button_models]:** each lane's `gem_material_drum` /
+  `star_material_drum` / `star_power_material_drum` (pads; `Mat_Cym_*`
+  cymbals on yellow and orange), no hammer-ons. Lanes are drawn red, yellow,
+  blue, orange, green by chart bit 1, 2, 3, 4, 0 (generate_pos_table's drum
+  branch); our frame at song 35 s matches Xenia's Verse 1A pattern (hi-hat in
+  the yellow lane, snare red, kicks).
+- **Kick [C data, script]:** button_models' `white` gem (`Mat_Drum_Kickdrum`:
+  Button_Drum_Kick_Base01 in col_purple + collar in col_white; `_Star`,
+  `_Star_Power`) at the highway centre (psx / pex = 640), the gems' scale
+  (gem_start_scale / gem_end_scale [5] = 0.325 .. 1.04) and gem_y_just.
+  Purple core width, Xenia vs ours at the same y: 265 vs 261 (y 420), 361 vs
+  356 (y 517), 481-489 vs ~475 (playline); centre 640 both (within ~1.5 %).
+- **Now bar / strings [C script setup_highway]:** drums use the
+  `material_5d_*` buttons and `scale_5d`, no strings, no lefty mirror.
+- **Vocal highway [C data uidesc_vocals_highway, script vocals_create_highway]:**
+  placed at (0, 430) with one player on screen, (0, 0) otherwise (read from
+  `current_num_players`). bg 1280 x 104 at y H+34 in black alpha 0.3 (Xenia:
+  band y 465..567, white behind -> 170 = alpha 0.33); outlines at H+35 / H+137
+  (x 67..1168, sides fading; red when failing, measured 144,0,0); lyric strip
+  H+138..H+168 (Xenia 568..597, black ~0.68). Time: now bar x 400, 3000 ms
+  (vocal_scrolling_highway_timespan) to x 1280: 0.293 px/ms (Xenia 0.289-0.293).
+  Pitch: the note scale centre (H+85.5) at the middle of the song range,
+  75 px / (range + 12) a semitone [I: fit]: Xenia vs ours tube rows — pitch 67
+  495..511 vs 495..510, 64 504..519 vs 503..519, 62 (slanted slide) 509..533
+  vs 509..533, x 503..630 vs 500..636. Tubes 17 px with 2 px edges, 9 px gap
+  between back-to-back notes (measured), slides bend with no gap, phrase
+  markers 7 px [110,110,110,160]. Lyrics at their note's x, just left top,
+  x-height 580..593 in Xenia (ours 580..593 after the y fix), sung words
+  magenta, later words (200,200,200), fade left of the now bar
+  (vocals_scrolling_fade_*).
+- **Still [I] / different:** the past side (left of the now bar) in Xenia does
+  not line up with a linear time scale for every note (unexplained); the
+  fireball is drawn as discs (no texture access from VocalHighway); the phrase
+  rating text's place; the original's pitch trail (paint). Not ours (HUD
+  files): with vocals solo our gh4 rock meter sits over the band (Xenia: above
+  it, around (185, 330)); in band mode the data puts the band meter at the
+  top-left over the vocal highway's past side (x < 275, now bar at 400).

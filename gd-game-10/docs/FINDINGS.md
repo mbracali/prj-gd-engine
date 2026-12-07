@@ -616,3 +616,14 @@ and the scripts; World Tour's rules are in gd-game-07/docs/FINDINGS.md
   the band Star Power pool (band_ids[n].star_power_amount) is not ported;
   the 50 ms cymbal window is a constant in Player (the global is not read
   by game/tuning yet).
+
+## Wave 12 look — drum highway, kick, vocal highway (2026-12-07)
+
+Mirrored from gd07 (gd-game-07/docs/FINDINGS.md "Wave 12 look"; same gh4
+data here: button_models' `*_material_drum` / `white` kick, button_up_models'
+`material_5d_*`, uidesc_vocals_highway, vocal_* globals): drum gems are the
+lanes' drum / cymbal materials, the kick is `Mat_Drum_Kickdrum` at the centre
+at the gems' scale, drums have no strings and use the 5d now-bar; the vocal
+highway is placed at y 430 (one player) / 0 (band) with the desc's layout.
+Checked on Enter Sandman drums (song 36 s): pads, cymbals and kicks drawn
+from the materials.

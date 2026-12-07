@@ -612,7 +612,9 @@ void Highway2D::drawButtons(Canvas& c, const TextureCache& tex, uint8_t held, bo
     // battle_lefty_notes, animate_lefty_flip; I: a linear morph, the base's
     // `- pixels` y term left out]. The match flips the buttons as the slide
     // starts: drawn the old way, sliding, for 0.15 s.
-    bool lefty = lefty_ != fx_.leftyButtons;
+    // Drums: setup_highway's part = drum branch always takes pos_2d and
+    // now_scale (no lefty flip) [C script].
+    bool lefty = !drums_ && lefty_ != fx_.leftyButtons;
     if (!btnSeen_) btnSeen_ = true, btnLefty_ = btnFrom_ = lefty;
     if (lefty != btnLefty_) btnFrom_ = btnLefty_, btnLefty_ = lefty, btnSlideAt_ = now;
     const float slide = float(std::clamp((now - btnSlideAt_) / 150.0, 0.0, 1.0));
@@ -633,12 +635,15 @@ void Highway2D::drawButtons(Canvas& c, const TextureCache& tex, uint8_t held, bo
         };
         if (gh4_) {  // the same parts as materials [C data button_up_models]
             const gemmat::Lane& ln = gems_.lane(colorOf(l));
-            const float sx = sxl * ln.scale;
+            // Drums: the five-pad kit's material_5d_* parts, scale_5d [C script setup_highway, data button_up_models].
+            const bool d5 = drums_ && ln.mid5;
+            const float sx = sxl * (d5 ? ln.scale5 : ln.scale);
             const bool down = held & (1 << l);
-            matSprite(c, tex, ln.mid, x, y, sx, nowScaleY_, 0, 1, 255, now);
-            matSprite(c, tex, ln.neck, x, y - neckLipBase_, sx, (p + neckLipAdd_) / neckSprite_, 0, 1, 255, now);
-            matSprite(c, tex, !down ? ln.head : p <= 0 ? ln.down : ln.headLit, x, y - p, sx, nowScaleY_, 0, 1, 255, now);
-            matSprite(c, tex, ln.lip, x, y, sx, nowScaleY_, 0, 1, 255, now);
+            matSprite(c, tex, d5 ? ln.mid5 : ln.mid, x, y, sx, nowScaleY_, 0, 1, 255, now);
+            matSprite(c, tex, d5 ? ln.neck5 : ln.neck, x, y - neckLipBase_, sx, (p + neckLipAdd_) / neckSprite_, 0, 1, 255, now);
+            const uint32_t head = d5 ? (!down ? ln.head5 : p <= 0 ? ln.down5 : ln.headLit5) : (!down ? ln.head : p <= 0 ? ln.down : ln.headLit);
+            matSprite(c, tex, head, x, y - p, sx, nowScaleY_, 0, 1, 255, now);
+            matSprite(c, tex, d5 ? ln.lip5 : ln.lip, x, y, sx, nowScaleY_, 0, 1, 255, now);
             continue;
         }
         const int cl = colorOf(l);
@@ -817,8 +822,9 @@ void Highway2D::drawAll(Canvas& c, const TextureCache& tex, const NoteTrack& tra
     }
     // Strings (z 2): sys_String01 at pos_2d, turned by the lane's angle
     // (atan of (start_x - end_x) / height), scale (string_scale_x, _y), just
-    // centre bottom, rgba [200 200 200 200] [C script setup_highway].
-    for (int l = 0; l < 5; ++l) {
+    // centre bottom, rgba [200 200 200 200] [C script setup_highway]. The
+    // drum highway has none (setup_highway: not part = drum) [C script].
+    for (int l = 0; l < 5 && !drums_; ++l) {
         int tw = 32, th = 512;
         tex.size(kString, tw, th);
         const float ang = std::atan2(startX_[size_t(l)] - endX_[size_t(l)], height_) * 180.0f / float(M_PI);
@@ -853,7 +859,9 @@ void Highway2D::drawAll(Canvas& c, const TextureCache& tex, const NoteTrack& tra
         }
     }
     drawStarPowerFx(c, tex, now, false);  // Lightning01 (z 4) over the highway
-    const bool leftyGems = lefty_ != fx_.leftyGems;
+    // Drums: generate_pos_table's drum branch gives the left-handed lanes
+    // the same places (no mirror) [C script].
+    const bool leftyGems = !drums_ && lefty_ != fx_.leftyGems;
     const size_t first = player.current() > 8 ? player.current() - 8 : 0;
     // Dead tails (MakeDeadWhammy: z 3.1) under the now-bar buttons at rest
     // (z 3.6 .. 3.9); the live tails (z 4.0) and gems (4.1) over them, back
@@ -874,18 +882,30 @@ void Highway2D::drawAll(Canvas& c, const TextureCache& tex, const NoteTrack& tra
             const TrackNote& n = track.notes[i];
             const float v = depthOf(n.time, now);
             if (v < 0 || v > accum_.back()) continue;
-            // GHWT drums: the kick, a bar from the first lane to the last, under
-            // the pads' gems (setDrums); a struck pad's gem is gone at once.
+            // GHWT drums: the kick (track bit 5), under the pads' gems: button_models'
+            // white gem (Mat_Drum_Kickdrum: Button_Drum_Kick_Base01 in col_purple,
+            // the collar in col_white; _Star / _Star_Power for a star phrase / Star
+            // Power) at the highway's centre (generate_pos_table's psx / pex), the
+            // gems' scale (gem_start_scale / gem_end_scale [5]) and gem_y_just [C
+            // data, script]. Measured in Xenia (Are You Gonna Go My Way, practice,
+            // 1280x720): the purple core 481-489 px wide at the playline, 359-361 px
+            // at y 512-532, centre x 640. A struck kick is gone at once.
             if (drums_ && (n.frets & 0x20) && i >= player.current() && !(player.padsHit(i) & 0x20)) {
                 const float y = yAt(v), sc = gemStart_ + (gemEnd_ - gemStart_) * v;
-                const float x0 = laneX(0, v) - 28 * sc, x1 = laneX(4, v) + 28 * sc, h = 9 * sc;
                 const bool spOn = st.starPowerActive, starK = n.phrase >= 0 && !player.phraseLost(n.phrase);
-                const SDL_Color col = spOn ? SDL_Color{110, 230, 255, 255} : starK ? SDL_Color{230, 230, 255, 255} : SDL_Color{191, 0, 255, 255};
-                const auto a = uint8_t(float(col.a) * alphaAt(y));
-                const Vertex q[6] = {{x0, y - h, 0, 0, 0, col.r, col.g, col.b, a}, {x1, y - h, 0, 1, 0, col.r, col.g, col.b, a},
-                                     {x1, y + h, 0, 1, 1, col.r, col.g, col.b, a}, {x0, y - h, 0, 0, 0, col.r, col.g, col.b, a},
-                                     {x1, y + h, 0, 1, 1, col.r, col.g, col.b, a}, {x0, y + h, 0, 0, 1, col.r, col.g, col.b, a}};
-                c.draw(q, 6, 0, Blend::Alpha);
+                const gemmat::Lane& k = gems_.kick();
+                const uint32_t mat = spOn ? (k.drumSp ? k.drumSp : k.spGem) : starK ? (k.drumStar ? k.drumStar : k.star) : (k.drumGem ? k.drumGem : k.gem);
+                if (gh4_ && gems_.find(mat)) {
+                    gemGh4(c, tex, mat, (laneX(0, v) + laneX(4, v)) * 0.5f, y, sc, gemJust_, uint8_t(255 * alphaAt(y)), now);
+                } else {  // no kick material (not gh4 data): a flat bar in col_purple [I]
+                    const float x0 = laneX(0, v) - 28 * sc, x1 = laneX(4, v) + 28 * sc, h = 9 * sc;
+                    const SDL_Color col = spOn ? SDL_Color{110, 230, 255, 255} : starK ? SDL_Color{230, 230, 255, 255} : SDL_Color{191, 0, 255, 255};
+                    const auto a = uint8_t(float(col.a) * alphaAt(y));
+                    const Vertex q[6] = {{x0, y - h, 0, 0, 0, col.r, col.g, col.b, a}, {x1, y - h, 0, 1, 0, col.r, col.g, col.b, a},
+                                         {x1, y + h, 0, 1, 1, col.r, col.g, col.b, a}, {x0, y - h, 0, 0, 0, col.r, col.g, col.b, a},
+                                         {x1, y + h, 0, 1, 1, col.r, col.g, col.b, a}, {x0, y + h, 0, 0, 1, col.r, col.g, col.b, a}};
+                    c.draw(q, 6, 0, Blend::Alpha);
+                }
             }
             for (int l = 0; l < 5; ++l) {
                 if (!(n.frets & (1 << l))) continue;
@@ -921,8 +941,12 @@ void Highway2D::drawAll(Canvas& c, const TextureCache& tex, const NoteTrack& tra
                     } else key = n.hopo ? kGemHammer[colorOf(l)] : kGem[colorOf(l)];
                     if (gh4_) {
                         const gemmat::Lane& ln = gems_.lane(colorOf(l));
-                        const uint32_t mat = spGem ? (n.hopo ? ln.spHammer : ln.spGem) : star ? (n.hopo ? ln.starHammer : ln.star)
-                                                                                              : (n.hopo ? ln.hammer : ln.gem);
+                        // Drums: the lane's drum gem (pads; cymbals on yellow and
+                        // orange), no hammer-ons [C data gem_material_drum ..].
+                        const uint32_t mat = drums_ && ln.drumGem ? (spGem ? ln.drumSp : star ? ln.drumStar : ln.drumGem)
+                                             : spGem             ? (n.hopo ? ln.spHammer : ln.spGem)
+                                             : star              ? (n.hopo ? ln.starHammer : ln.star)
+                                                                 : (n.hopo ? ln.hammer : ln.gem);
                         const float y = yAt(v);
                         gemGh4(c, tex, mat, laneX(lane, v), y, gemStart_ + (gemEnd_ - gemStart_) * v, just, uint8_t(255 * alphaAt(y)), now);
                         continue;

@@ -58,9 +58,11 @@ public:
     // lefthanded_gems / lefthanded_button_ups from the lefty flip option [C script start_gem_scroller].
     void setLefty(bool lefty) { lefty_ = lefty; }
     // GHWT drums (wave 12): the lanes are the kit's, left to right red,
-    // yellow, blue, orange, green (the gem colours by lane), and the kick
-    // (track bit 5) a bar across the highway in standard_gems' col_purple
-    // [C data colour; I: the bar's shape and size, to be checked in Xenia].
+    // yellow, blue, orange, green; each lane's gems are its drum materials
+    // (pads, cymbals on yellow / orange), the kick (track bit 5) button_models'
+    // white gem across the centre, the now-bar the 5d buttons, no strings
+    // and no lefty mirror [C data button_models / button_up_models, scripts
+    // generate_pos_table / setup_highway; sizes checked in Xenia].
     void setDrums(bool on) { drums_ = on; }
     int colorOf(int lane) const {
         static constexpr int kDrum[5] = {1, 2, 3, 4, 0};
