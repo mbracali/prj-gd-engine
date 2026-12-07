@@ -84,6 +84,12 @@ void setShadowGlobals(Globals& g, const DynamicShadow& s, const gfx::Mat4& view)
     // [C: the shaders' microcode, c142.xy] (GD07 bug pass, owner).
     // GD07_SHADOW_LEVEL_LEGACY=1: .xy left 0.
     static const bool levelLegacy = SDL_getenv("GD07_SHADOW_LEVEL_LEGACY") != nullptr;
+    // .zw: the venue/world receivers' shadow. .xy: WT character receivers (SkinShader/HairShader) —
+    // AND the note highway reads .xy too, so this register must stay a single shadow intensity for
+    // everyone. To soften the BAND self-shadow only, we don't touch .xy here; instead the band draw
+    // passes a shadow with a softer s.intensity (venue_stage: sBand), so its own g_shadowLevel is
+    // softer while the venue/highway keep theirs. [owner 2026-12-01: band self-shadows too strong,
+    // but raising .xy globally washed the highway white.]
     if (levelLegacy) g.set(kRegShadowLevel, 0, 0, 1.0f - s.intensity, s.intensity);
     else g.set(kRegShadowLevel, 1.0f - s.intensity, s.intensity, 1.0f - s.intensity, s.intensity);
     if (!levelLegacy) g.set(kRegShadowDir, s.dirToLight[0], s.dirToLight[1], s.dirToLight[2], 0);

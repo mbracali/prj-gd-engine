@@ -132,6 +132,8 @@ public:
     void startPressed();
     // is_attract_mode = 1 (the demo after 110 s on "press any button").
     bool attractMode() const;
+    // Hide/show the gameplay HUD root (all gauges + gamertag banners); the attract demo hides it.
+    void setHudRootHidden(bool hide);
     // A movie the scripts asked for (PlayMovie movie = 'atvi'): the app plays
     // it modally (video/movie_player.h).
     std::string movieRequest;

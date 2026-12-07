@@ -262,6 +262,7 @@ public:
     UniformData stageUniforms(const void* data, size_t size) override;
     void drawableSize(int& w, int& h) const override;
     SDL_Surface* readPixels(int x, int y, int w, int h) override;
+    SDL_Surface* readTarget(TargetId t, int w, int h) override;
     void endFrame() override;
     void setFrameCap(int fps) override;
     void setInternalHeight(int height) override { internalH_ = std::max(0, height); }
@@ -1004,6 +1005,23 @@ SDL_Surface* CoreDevice::readPixels(int x, int y, int w, int h) {
     if (gamma_)  // what the window shows: through the display gamma, as local
         for (size_t i = 0; i < rows.size(); ++i)
             if ((i & 3) != 3) rows[i] = gammaRamp_[rows[i]];
+    for (int row = 0; row < h; ++row)
+        std::memcpy(static_cast<uint8_t*>(s->pixels) + size_t(row) * size_t(s->pitch), &rows[size_t(h - 1 - row) * size_t(w) * 4], size_t(w) * 4);
+    return s;
+}
+
+SDL_Surface* CoreDevice::readTarget(TargetId t, int w, int h) {
+    const CTarget* tg = targets_.get(t.id);
+    if (w <= 0 || h <= 0 || !tg) return nullptr;
+    if (inPass_) endPass();
+    // The target is stored bottom-up (like the frame); read it whole and flip
+    // the rows, as readPixels does. No display gamma: this is source art, not
+    // the presented frame.
+    const core::Readback r = dev_->readTexture(textures_.get(tg->color.id)->tex, core::Rect{0, 0, w, h});
+    std::vector<uint8_t> rows(size_t(w) * size_t(h) * 4);
+    if (!r || !dev_->readbackData(r, rows.data(), rows.size())) return nullptr;
+    SDL_Surface* s = SDL_CreateSurface(w, h, SDL_PIXELFORMAT_RGBA32);
+    if (!s) return nullptr;
     for (int row = 0; row < h; ++row)
         std::memcpy(static_cast<uint8_t*>(s->pixels) + size_t(row) * size_t(s->pitch), &rows[size_t(h - 1 - row) * size_t(w) * 4], size_t(w) * 4);
     return s;
