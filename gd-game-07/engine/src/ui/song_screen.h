@@ -137,6 +137,7 @@ public:
     // GHWT's band (wave 12), for the gh4 HUD (SongHooks): the members, each
     // one's Match side (-1 the singer) and highway place, and its stats.
     bool band() const { return band_; }
+    bool soloSinger() const { return vocals_ && !band_; }  // one player singing (the HUD: hud_1v)
     int bandPlayers() const { return bandPlayers_; }
     int sideOfSlot(int slot) const { return slot >= 0 && slot < kMaxPlayers ? sideOf_[size_t(slot)] : -1; }
     int placeOfSide(int side) const { return side >= 0 && side < 3 ? bandPlace_[size_t(side)] : 0; }

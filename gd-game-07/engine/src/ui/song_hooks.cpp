@@ -1083,7 +1083,12 @@ void SongHooks::beginHud(SongScreen& s) {
             if (const qb::Value* cur = vm.global(K(ps.c_str())); cur && cur->st) {
                 qb::Value v = *cur;
                 v.st = std::make_shared<qb::Struct>(*cur->st);
-                Vm::set(*v.st, K("hud_parent"), Vm::makeKey(K(p == 1 ? "alias_g1" : "alias_g2")));
+                // One singer (wave 12): part vocals, hud_parent alias_v1, so
+                // update_hud_layout picks hud_1v (its meter above the vocal
+                // highway, as GHWT in Xenia) [C script update_hud_layout].
+                const bool singer = p == 1 && s.soloSinger();
+                if (singer) Vm::set(*v.st, K("part"), Vm::makeKey(K("vocals")));
+                Vm::set(*v.st, K("hud_parent"), Vm::makeKey(K(singer ? "alias_v1" : p == 1 ? "alias_g1" : "alias_g2")));
                 vm.setGlobal(K(ps.c_str()), v);
             }
         }
