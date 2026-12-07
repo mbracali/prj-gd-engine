@@ -203,6 +203,7 @@ const char* Input::instrumentName(Instrument i) {
     case Instrument::Gamepad: return "Gamepad";
     case Instrument::Midi: return "Generic MIDI";
     case Instrument::Drums: return "Drum Kit";
+    case Instrument::Vocals: return "Vocals";
     }
     return "";
 }
@@ -344,6 +345,7 @@ Input::Bindings Input::defaults(Profile p) {
         set(C::DrumYellow, {btn(SDL_GAMEPAD_BUTTON_NORTH)});
         set(C::DrumBlue, {btn(SDL_GAMEPAD_BUTTON_WEST)});
         set(C::Kick, {btn(SDL_GAMEPAD_BUTTON_LEFT_SHOULDER), btn(SDL_GAMEPAD_BUTTON_LEFT_STICK)});
+        set(C::CymbalGreen, {btn(SDL_GAMEPAD_BUTTON_RIGHT_SHOULDER)});  // a GH kit's orange cymbal [web]
     }
     return b;
 }
@@ -551,9 +553,12 @@ void Input::load() {
     for (int i = 0; i < kTouchOptions; ++i)
         if (t[kTouchKeys[i]].type == Json::Type::Number) touchOpt_[size_t(i)] = std::clamp(int(t[kTouchKeys[i]].n), 0, 2);
     if (root["player2"].type == Json::Type::Bool) p2Enabled_ = root["player2"].b;
+    for (size_t pl = 0; pl < mics_.size(); ++pl) mics_[pl] = root["mics"][std::to_string(pl)].str();
     for (const auto& [guid, d] : root["devices"].o) {
         if (d["player"].type == Json::Type::Number) players_[guid] = std::clamp(int(d["player"].n), -1, 1);
         if (d["require_strum"].type == Json::Type::Bool) requireStrum_[guid] = d["require_strum"].b;
+        if (d["part"].str() == "drums") parts_[guid] = Instrument::Drums;
+        if (d["part"].str() == "vocals") parts_[guid] = Instrument::Vocals;
         else if (guid == "keyboard" && d["frets_strum"].truthy()) requireStrum_[guid] = false;  // version 1
         for (int t = 0; t < kTypes; ++t)
             if (d["type"].str() == kTypeKeys[t]) types_[guid] = Profile(t);
@@ -609,9 +614,11 @@ void Input::save() const {
     for (const auto& [g, p] : players_) ids.insert(g);
     for (const auto& [g, t] : types_) ids.insert(g);
     for (const auto& [g, t] : requireStrum_) ids.insert(g);
+    for (const auto& [g, t] : parts_) ids.insert(g);
     for (const std::string& g : ids) {
         Json d = Json::object();
         if (auto it = requireStrum_.find(g); it != requireStrum_.end()) d.set("require_strum", Json::boolean(it->second));
+        if (auto it = parts_.find(g); it != parts_.end()) d.set("part", Json::string(it->second == Instrument::Drums ? "drums" : "vocals"));
         if (auto it = players_.find(g); it != players_.end()) d.set("player", Json::number(it->second));
         if (auto it = types_.find(g); it != types_.end()) d.set("type", Json::string(kTypeKeys[size_t(it->second)]));
         if (auto it = named_.find(g); it != named_.end()) d.set("profile", Json::string(it->second));
@@ -638,6 +645,10 @@ void Input::save() const {
     Json root = Json::object();
     root.set("version", Json::number(2));
     root.set("player2", Json::boolean(p2Enabled_));
+    Json mics = Json::object();
+    for (size_t pl = 0; pl < mics_.size(); ++pl)
+        if (!mics_[pl].empty()) mics.set(std::to_string(pl), Json::string(mics_[pl]));
+    root.set("mics", mics);
     root.set("devices", devs);
     Json t = Json::object();
     const char* const kTouchKeys[] = {"buttons", "swipe_up", "swipe_down", "pause_corner"};
@@ -1224,13 +1235,24 @@ Input::ActionSet Input::actionsOf(const std::array<bool, size_t(Control::Count)>
         // (green fret0, red 1, yellow 2, blue 3, kick fret4; a cymbal its
         // colour). A kit's play actions stay dropped in a song (no drum
         // gameplay wired yet, GDALL-081); in the menus they move as frets.
-        case C::DrumGreen: case C::CymbalGreen: on(Action::Fret0); break;
-        case C::DrumRed: on(Action::Fret1); break;
-        case C::DrumYellow: case C::CymbalYellow: on(Action::Fret2); break;
-        case C::DrumBlue: case C::CymbalBlue: on(Action::Fret3); break;
-        case C::Kick: on(Action::Fret4); break;
+        // gh4's kit: red, yellow (hi-hat cymbal), blue, orange (crash
+        // cymbal), green (floor tom) and the kick. The spec's green cymbal is
+        // gh4's orange cymbal (as Clone Hero pairs RB and GH kits).
+        case C::DrumRed: on(Action::PadRed); break;
+        case C::DrumYellow: case C::CymbalYellow: on(Action::PadYellow); break;
+        case C::DrumBlue: case C::CymbalBlue: on(Action::PadBlue); break;
+        case C::CymbalGreen: on(Action::PadOrange); break;
+        case C::DrumGreen: on(Action::PadGreen); break;
+        case C::Kick: on(Action::PadKick); break;
+        // Vocals: the singer's buttons on its device.
+        case C::VoxConfirm: on(Action::Confirm); break;
+        case C::VoxCancel: on(Action::Back); break;
+        case C::VoxStart: on(Action::Start); break;
+        case C::VoxSelect: on(Action::StarPower); break;
+        case C::VoxUp: on(Action::Up); break;
+        case C::VoxDown: on(Action::Down); break;
         case C::Count: break;
-        default: break;  // Rock Band guitar / vocal rows: not in this game
+        default: break;  // Rock Band guitar rows: Rock Band games only
         }
     }
     return a;
@@ -1633,6 +1655,7 @@ void Input::discardEdit() {
 }
 
 Input::Instrument Input::instrument(const std::string& id) const {
+    if (auto it = parts_.find(guidOf(id)); it != parts_.end()) return it->second;  // Drums / Vocals chosen (wave 12)
     if (midiById(id)) return Instrument::Midi;
     if (const Pad* p = padById(id)) return p->drum ? Instrument::Drums : p->profile == Profile::Joypad ? Instrument::Gamepad : Instrument::Guitar;
     return Instrument::Guitar;  // the keyboard and touch play the guitar part
@@ -1640,20 +1663,34 @@ Input::Instrument Input::instrument(const std::string& id) const {
 
 bool Input::controlActive(const std::string& id, size_t c) const {
     namespace in = gd::core::inputs;
-    static const in::GameCaps kCaps{2, true, false, false, false};  // drums; vocals once they play (GDALL-081)
-    static const std::vector<bool> kMasks[4] = {
+    static const in::GameCaps kCaps{2, true, true, false, false};  // drums and vocals (wave 12)
+    static const std::vector<bool> kMasks[5] = {
         in::activeControls(in::InstrumentType::Guitar5, kCaps), in::activeControls(in::InstrumentType::Gamepad, kCaps),
-        in::activeControls(in::InstrumentType::Midi, kCaps), in::activeControls(in::InstrumentType::Drums, kCaps)};
-    return c < in::kControls && kMasks[size_t(instrument(id))][c];  // Instrument order: Guitar, Gamepad, Midi, Drums
+        in::activeControls(in::InstrumentType::Midi, kCaps), in::activeControls(in::InstrumentType::Drums, kCaps),
+        in::activeControls(in::InstrumentType::Vocals, kCaps)};
+    return c < in::kControls && kMasks[size_t(instrument(id))][c];  // Instrument order: Guitar, Gamepad, Midi, Drums, Vocals
 }
 
 std::vector<Input::Instrument> Input::instruments(const std::string& id) const {
-    if (midiById(id)) return {Instrument::Midi};
-    if (const Pad* p = padById(id)) return p->drum ? std::vector<Instrument>{Instrument::Drums} : std::vector<Instrument>{Instrument::Guitar, Instrument::Gamepad};
-    return {Instrument::Guitar};
+    // Wave 12: any device may play the drums or sing (the voice from the
+    // Mic selection, the device's buttons work the menus) [12-07 spec].
+    if (midiById(id)) return {Instrument::Midi, Instrument::Drums};
+    if (const Pad* p = padById(id))
+        return p->drum ? std::vector<Instrument>{Instrument::Drums, Instrument::Vocals}
+                       : std::vector<Instrument>{Instrument::Guitar, Instrument::Gamepad, Instrument::Drums, Instrument::Vocals};
+    return {Instrument::Guitar, Instrument::Drums, Instrument::Vocals};
 }
 
 void Input::setInstrument(const std::string& id, Instrument i) {
+    if (i == Instrument::Drums || i == Instrument::Vocals) {  // wave 12: the part, kept per device model
+        const bool kit = padById(id) && padById(id)->drum;
+        if (kit && i == Instrument::Drums) parts_.erase(guidOf(id));
+        else parts_[guidOf(id)] = i;
+        resync(id);
+        save();
+        return;
+    }
+    parts_.erase(guidOf(id));
     Pad* p = padById(id);
     // A drum kit's seat is fixed by detection (it is never a guitar / gamepad).
     if (!p || i == Instrument::Midi || i == Instrument::Drums || p->drum || instrument(id) == i) return;

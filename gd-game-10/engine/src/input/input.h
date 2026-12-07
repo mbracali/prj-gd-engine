@@ -51,8 +51,13 @@ enum class Action {
     Fret0, Fret1, Fret2, Fret3, Fret4,
     Strum, StarPower, Whammy,
     Up, Down, Left, Right, Confirm, Back,
+    // GHWT / gh4 drums (wave 12): a pad struck, in the drum highway's lane
+    // order (red, yellow cymbal, blue, orange cymbal, green) and the kick.
+    PadRed, PadYellow, PadBlue, PadOrange, PadGreen, PadKick,
     Start,  // pause in a song
 };
+inline bool isPad(Action a) { return a >= Action::PadRed && a <= Action::PadKick; }
+inline int padLane(Action a) { return int(a) - int(Action::PadRed); }  // 0 red .. 4 green, 5 kick
 
 struct InputEvent {
     Action action;
@@ -110,6 +115,14 @@ public:
     // Rock Band only). A device fires only its instrument's (controlActive).
     using Control = gd::core::inputs::Control;
     bool controlActive(const std::string& id, size_t c) const;
+    // The Vocals' "Mic selection" (12-07 spec): the recording device a
+    // player sings into, "" the default; saved in controllers.json ("mics").
+    std::string micDevice(int player) const { return player >= 0 && player < 4 ? mics_[size_t(player)] : std::string(); }
+    void setMicDevice(int player, const std::string& device) {
+        if (player < 0 || player >= 4) return;
+        mics_[size_t(player)] = device;
+        save();
+    }
     static constexpr size_t kSlots = 2;  // bindings per control (Key 1, Key 2)
     static const char* controlName(Control c);
     // A binding source: a gamepad button, an axis (past half way from its rest
@@ -130,7 +143,7 @@ public:
     // first-class controller in the original (descriptor type 10 GH / 11 RB)
     // but not yet a playable seat in this five-fret port -- detected so its
     // pads are not routed as scrambled guitar frets (see drumKitSuppressesPlay).
-    enum class Instrument { Guitar, Gamepad, Midi, Drums };
+    enum class Instrument { Guitar, Gamepad, Midi, Drums, Vocals };  // Vocals: wave 12
     static const char* instrumentName(Instrument i);
     // A drum kit must never feed the guitar judge: these play actions are
     // dropped for a drum-kit seat (the menus, Start and Star Power still work).
@@ -523,6 +536,8 @@ private:
     int detect_ = -1;
     bool p2Enabled_ = true;
     std::map<std::string, bool> requireStrum_;  // chosen per GUID
+    std::map<std::string, Instrument> parts_;    // Drums / Vocals chosen per GUID (wave 12; "part" in controllers.json)
+    std::array<std::string, 4> mics_;            // the Vocals' Mic selection per player (wave 12; "mics")
     bool saveHeld_ = false;  // during an edit controllers.json waits for commitEdit
     struct Edit {
         bool hadOverride = false, hadStrum = false, strum = false;

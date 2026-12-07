@@ -10,6 +10,7 @@
 #include "game/autoplay.h"
 #include "game/chart.h"
 #include "game/match.h"
+#include "game/vocal_player.h"
 #include "game/note_track.h"
 #include "game/player.h"
 #include "game/tuning.h"
@@ -379,6 +380,62 @@ bool playChart(const Globals& g, const SongInfo& song, const Chart& chart, PlayT
             ++t.failedCharts;
         }
     }
+    // GHWT drums (wave 12): every difficulty's real drum chart, autoplayed
+    // through the drum player (Player::setDrums): every gem hit, Star Power
+    // deployed from the cymbals.
+    for (int d = 0; d < 4; ++d) {
+        if (chart.drumNotes[size_t(d)].empty()) continue;
+        MatchSetup ms;
+        ms.drums = {true, false};
+        ms.difficulty = {d, d};
+        ms.autoplay = {true, false};
+        ms.hopoScale = scale;
+        Match m;
+        std::string err;
+        if (!m.start(chart, tu, &g, ms, 0, err)) {
+            if (ok) why = std::string("drums ") + difficultyName(d) + ": " + err;
+            ok = false, ++t.drumChartFails;
+            continue;
+        }
+        const double frame = 1000.0 / 60.0, end = m.lastNoteEndMs() + 2000.0;
+        for (double now = -2000; now < end; now += frame) {
+            m.frame(now, frame, {});
+            m.clearEvents();
+        }
+        const PlayerStats& s = m.player(0).stats();
+        ++t.drumCharts;
+        t.drumChartGems += m.track(0).notes.size();
+        t.drumChartHit += size_t(s.notesHit);
+        t.drumPhrases += size_t(s.phrasesCaptured);
+        t.drumStarPower += size_t(s.starPowerUses);
+        if (size_t(s.notesHit) != m.track(0).notes.size()) {
+            if (ok) why = std::string("drums ") + difficultyName(d) + ": " + std::to_string(s.notesHit) + " / " +
+                          std::to_string(m.track(0).notes.size()) + " gems hit";
+            ok = false, ++t.drumChartFails;
+        }
+    }
+    if (!chart.vocals.empty()) {
+        ++t.vocalSongs, t.vocalNotes += chart.vocals.size(), t.vocalLyrics += chart.lyrics.size();
+        // A singer on every target pitch (and any voice on talkies), 60 frames
+        // a second through the judge's own lag: every phrase rated the top quality.
+        VocalPlayer vp;
+        if (vp.load(chart, g, 3)) {
+            const double end = double(chart.vocals.back().time + chart.vocals.back().length) + 2000;
+            for (double now = 0; now < end; now += 1000.0 / 60.0) {
+                const float p = vp.targetPitch(now - vp.lagMs());
+                const bool talk = vp.talkieAt(now - vp.lagMs());
+                vp.sing(now, p >= 0 ? p : talk ? 60.0f : -1.0f, p >= 0 || talk ? 0.3f : 0.0f);
+            }
+            int top = 0;
+            for (const VocalPlayer::Event& e : vp.takeEvents())
+                if (e.kind == VocalPlayer::Event::Kind::PhraseRated && e.quality == int(vp.qualities().size()) - 1) ++top;
+            t.vocalPhrases += vp.phrases().size(), t.vocalTop += size_t(top);
+            if (size_t(top) + 1 < vp.phrases().size()) {  // one phrase may round down (a tutorial's short one) [I]
+                if (ok) why = "vocals: " + std::to_string(top) + " / " + std::to_string(vp.phrases().size()) + " phrases rated the top";
+                ok = false, ++t.vocalFails;
+            }
+        }
+    }
     // Battle (expert, both autoplayed): the Metallica power-up table must load
     // (nine attacks: GH3's seven, then Mines and blackout), cards are awarded
     // and attacks fire. A start failure is a hard failure -- it means the
@@ -417,6 +474,10 @@ void printPlayTotals(const PlayTotals& t) {
     std::printf("overstrum during a sustain: %zu sustains cut, %zu not ended\n", t.overstrumCuts, t.overstrumCutFails);
     std::printf("calibration (#69): %zu guitar expert runs played when heard, %zu failed\n", t.calibrationRuns, t.calibrationFails);
     std::printf("easy chords (GDALL-039): %zu guitar expert chords checked off and on, %zu failed\n", t.easyChordRuns, t.easyChordFails);
+    std::printf("drums (gh4 chart): %zu charts, %zu gems, %zu hit, %zu phrases captured, Star Power %zu times, %zu charts failed\n",
+                t.drumCharts, t.drumChartGems, t.drumChartHit, t.drumPhrases, t.drumStarPower, t.drumChartFails);
+    std::printf("vocals (gh4): %zu songs, %zu notes, %zu lyric lines parsed; the bot singer: %zu / %zu phrases rated the top, %zu songs failed\n",
+                t.vocalSongs, t.vocalNotes, t.vocalLyrics, t.vocalTop, t.vocalPhrases, t.vocalFails);
     std::printf("autoplay: score (strummed) %lld, HOPO landings %zu, phrases captured %zu, charts failing %zu\n",
                 static_cast<long long>(t.score), t.hopos, t.phrasesCaptured, t.failedCharts);
 }

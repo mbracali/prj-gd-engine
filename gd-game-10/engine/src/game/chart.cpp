@@ -9,6 +9,7 @@
 #include "data/pak.h"
 #include "data/qb.h"
 #include "data/qbkey.h"
+#include "data/qs.h"
 
 namespace {
 
@@ -92,6 +93,13 @@ Chart loadChart(const Disc& disc, const std::string& song) {
     if (!e) throw std::runtime_error("no songs\\" + song + ".mid.qb in its pak");
     auto span = pak.data(*e);
     qb::File f = qb::decode(span.first, span.second);
+    // The song's own strings (<song>.mid.qs: the lyrics' text, wave 12).
+    // (the song pak holds one .qs, named by its source path; taken by type).
+    for (const PakEntry& q : pak.entries())
+        if (q.type == qbkey::key(".qs")) {
+            auto qs = pak.data(q);
+            qstr::add(qs.first, qs.second);
+        }
 
     Chart c;
     c.song = song;
@@ -185,5 +193,39 @@ Chart loadChart(const Disc& disc, const std::string& song) {
     c.scriptsNotes = events(f, song + "_scripts_notes");
     c.triggers = events(f, song + "_triggers_notes");
     c.performanceNotes = events(f, song + "_performance_notes");
+    // GHWT drums and vocals (wave 12; chart.h).
+    for (int d = 0; d < kDifficulties; ++d) {
+        if (const qb::Array* a = array(f, song + "_song_drum_" + kDiff[d]); a && a->values.size() >= 2 && a->values.size() % 2 == 0) {
+            auto& out = c.drumNotes[size_t(d)];
+            for (size_t i = 0; i + 1 < a->values.size(); i += 2) {
+                const uint8_t pads = uint8_t((uint32_t(intOf(a->values[i + 1])) >> 16) & 0x3f);
+                if (!pads) continue;
+                const int32_t t = intOf(a->values[i]);
+                if (!out.empty() && out.back().time == t) out.back().pads = uint8_t(out.back().pads | pads);  // one hit, several pads
+                else out.push_back(DrumChartNote{t, pads});
+            }
+        }
+        c.drumStar[size_t(d)] = phrases(f, song + "_drum_" + kDiff[d] + "_Star", true);
+        for (auto& r : rows(array(f, song + "_" + kDiff[d] + "_DrumFill"), 2, song + "_DrumFill"))
+            c.drumFill[size_t(d)].push_back(ChartPhrase{r[0], r[1] - r[0], 0});
+    }
+    if (const qb::Array* a = array(f, song + "_song_vocals"); a && a->values.size() % 3 == 0)
+        for (size_t i = 0; i + 2 < a->values.size(); i += 3)
+            c.vocals.push_back(VocalChartNote{intOf(a->values[i]), intOf(a->values[i + 1]), intOf(a->values[i + 2])});
+    if (const qb::Array* a = array(f, song + "_vocals_phrases"); a && a->values.size() % 2 == 0)
+        for (size_t i = 0; i + 1 < a->values.size(); i += 2)
+            c.vocalPhrases.push_back(VocalPhraseMark{intOf(a->values[i]), intOf(a->values[i + 1])});
+    if (const qb::Array* a = array(f, song + "_vocals_note_range"); a && a->values.size() == 2)
+        c.vocalLow = intOf(a->values[0]), c.vocalHigh = intOf(a->values[1]);
+    for (auto& r : rows(array(f, song + "_vocals_freeform"), 3, song + "_vocals_freeform"))
+        c.vocalFreeform.push_back(ChartPhrase{r[0], r[1], r[2]});
+    if (const qb::Value* v = f.find(qbkey::key(song + "_lyrics")); v && v->type == qb::Type::Array && v->arr)
+        for (const qb::Value& e : v->arr->values) {
+            if (e.type != qb::Type::Struct || !e.st) continue;
+            LyricLine l;
+            if (const qb::Value* t = e.st->find(qbkey::key("time"))) l.time = intOf(*t);
+            if (const qb::Value* t = e.st->find(qbkey::key("text"))) l.text = t->key ? t->key : uint32_t(intOf(*t));
+            c.lyrics.push_back(l);
+        }
     return c;
 }

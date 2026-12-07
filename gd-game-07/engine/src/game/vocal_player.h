@@ -84,6 +84,7 @@ public:
     int lastQuality() const { return lastQuality_; }
     double lastRatedAt() const { return lastRatedAt_; }
     bool failed() const { return health_ <= 0; }
+    float lagMs() const { return lagMs_; }  // vocal_pitch_detection_lag (the bots sing this early)
 
 private:
     void rate(size_t phrase, double t);

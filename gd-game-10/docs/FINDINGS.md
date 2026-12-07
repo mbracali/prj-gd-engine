@@ -535,3 +535,15 @@ success, so this pass stops at analysis.
   exhaustively decoded.
 - No controller/XInput reading appears to be VMX128 in the functions read, but
   the deep pad layer was not disassembled instruction-by-instruction.
+
+## Wave 12 — drums and vocals played (2026-12-07)
+
+Ported from gd07 (see gd-game-07/docs/FINDINGS.md "Wave 12"): Metallica's
+songs carry the same `<song>_song_drum_<Diff>` / `_drum_<Diff>_Star` /
+`_song_vocals` / `_vocals_phrases` / `_lyrics` arrays and the same drum and
+vocal tuning tables, with one difference that matters: Metallica's
+`vocal_pitch_detection_lag` is **0** (World Tour's 32), and its easy
+slide_leniency pitch_class is 4 (World Tour 3) [C data qb.pak]. The judges
+read both from the data. Self-test: 316 drum charts autoplayed to 100 %;
+the bot singer 2725 / 2728 phrases at the top rating. `GD10_INSTRUMENT`
+(guitar, drums, vocals per player) forces a part.

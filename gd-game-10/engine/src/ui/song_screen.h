@@ -20,6 +20,9 @@
 #include "render/highway2d.h"
 #include "render/hud2d.h"
 #include "render/hud2p.h"
+#include "render/vocal_highway.h"
+#include "game/vocal_player.h"
+#include "audio/vocal_input.h"
 
 class Canvas;
 class Disc;
@@ -37,6 +40,9 @@ class VenueStage;
 struct SongSetup {
     GameMode mode = GameMode::Solo;
     std::array<bool, 2> rhythm{false, false};  // playerN_status.part = rhythm
+    std::array<bool, 2> drums{false, false};   // GHWT drums (wave 12): the player plays a drum kit
+    std::array<bool, 2> vocals{false, false};  // GHWT vocals (wave 12): the player sings
+    std::string micDevice;                     // player 1's Mic selection ("" the default recording device)
     std::array<int, 2> difficulty{3, 3};
     uint32_t bossProps = 0;
     bool suddenDeath = false;
@@ -121,7 +127,7 @@ public:
     void hideHud() { hudHidden_ = true; }
     void hideHighway() { highwayHidden_ = hudHidden_ = true; }
     bool highwayHidden() const { return highwayHidden_; }
-    const PlayerStats& stats() const { return player_->stats(); }
+    const PlayerStats& stats() const { return vocals_ ? vocalStats_ : player_->stats(); }
     double songMs() const { return lastMs_; }
     Hud2D& hud() { return hud_; }
     // The HUD texts' font functions (both HUDs).
@@ -130,6 +136,7 @@ public:
     void setHudText(Hud2D::TextFn text, Hud2D::WidthFn width) {
         hud_.setText(text, width);
         introText_ = text;
+        hudWidth_ = width;
         hud2p_.setText(std::move(text), std::move(width));
     }
     // The base score (50 a gem, no multiplier) and the Star Power phrases [I: GH3's base_score].
@@ -195,6 +202,7 @@ private:
     Hud2P hud2p_;
     IntroText intro_;
     Hud2D::TextFn introText_;
+    Hud2D::WidthFn hudWidth_;
     double startMs_ = 0;      // current_starttime
     float speed_ = 1;         // setslomo's speed (practice)
     SyncCheck sync_;
@@ -210,6 +218,7 @@ private:
     double lastMs_ = -1e9;
     // The live input between steps, per player.
     std::array<uint8_t, 2> held_{};
+    std::array<uint8_t, 2> pads_{};  // drums: pads struck since the last judge step
     std::array<bool, 2> strum_{}, star_{}, tilt_{};
     std::array<bool, 2> barStrum_{};  // the strum bar moved this step (FrameInput::fretStrum is the rest)
     std::array<float, 2> whammyBar_{};
@@ -264,7 +273,14 @@ public:
     double walkEndMs_ = -1, walkFailMs_ = -1;
 
 public:
-    bool failed() const { return forcedFail_ || match_->outcome() == Match::Outcome::Failed; }
+    bool failed() const { return forcedFail_ || (!vocals_ && match_->outcome() == Match::Outcome::Failed); }
+    // GHWT vocals (wave 12): player 1 sings; the guitar part under it is the
+    // hidden bot that keeps the song's clock and end as for any song.
+    std::unique_ptr<VocalPlayer> vocals_;
+    std::unique_ptr<VocalInput> mic_;
+    mutable VocalHighway vocalHw_;
+    PlayerStats vocalStats_;
+    bool vocalBot_ = false, vocalNoFail_ = false;
     // Decided before the end (a battle KO, a boss beaten): Match::Outcome.
     Match::Outcome outcome() const { return match_->outcome(); }
 };

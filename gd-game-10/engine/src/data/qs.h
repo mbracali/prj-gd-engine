@@ -20,6 +20,8 @@ namespace qstr {
 // Loads the English table (once; later calls add nothing). Never throws:
 // a missing pak leaves the table empty (logged).
 void load(const Disc& disc);
+// Adds the strings of one .qs file (a song pak's <song>.mid.qs: its lyrics, wave 12).
+void add(const uint8_t* data, size_t size);
 // The text of `key`, or null when the table has no such string.
 const std::string* find(uint32_t key);
 // The text shown for `key`: the string, without the leading "\L" mark the

@@ -536,8 +536,8 @@ bool playChart(const Globals& g, const SongInfo& song, const Chart& chart, PlayT
         if (vp.load(chart, g, 3)) {
             const double end = double(chart.vocals.back().time + chart.vocals.back().length) + 2000;
             for (double now = 0; now < end; now += 1000.0 / 60.0) {
-                const float p = vp.targetPitch(now - 32);
-                const bool talk = vp.talkieAt(now - 32);
+                const float p = vp.targetPitch(now - vp.lagMs());
+                const bool talk = vp.talkieAt(now - vp.lagMs());
                 vp.sing(now, p >= 0 ? p : talk ? 60.0f : -1.0f, p >= 0 || talk ? 0.3f : 0.0f);
             }
             int top = 0;

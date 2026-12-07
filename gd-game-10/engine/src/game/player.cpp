@@ -3,6 +3,7 @@
 #include "game/player.h"
 
 #include <algorithm>
+#include <bit>
 #include <cmath>
 #include <limits>
 
@@ -165,7 +166,12 @@ void Player::hit(size_t i, double now, bool tap) {
     ++st_.notesHit;
     ++st_.totalNotes;
     if (rules_.coop && partner_) ++partner_->st_.notesHit, ++partner_->st_.totalNotes;  // co-op: both count [C 0x8210BB40]
-    addScore(double(kPointsPerNote) * st_.multiplier() * n.fretCount());  // [C 0x8210BB40]
+    // Drums: each pad counts once, the kick x drum_kick_score_mult and the
+    // orange cymbal x drum_orange_cymbal_score_mult [C data drum_tweaks.qb; I: applied per pad].
+    const double count = drums_ ? double(std::popcount(unsigned(n.frets & 0x17))) + ((n.frets & 0x08) ? tu_.drumOrangeCymbalScoreMult : 0) +
+                                      ((n.frets & 0x20) ? tu_.drumKickScoreMult : 0)
+                                : double(n.fretCount());
+    addScore(double(kPointsPerNote) * st_.multiplier() * count);  // [C 0x8210BB40]
     // gh4: an open note is a button value of its own (0x100000 beside the
     // frets' 0x10000 .. 0x1), so a fretted HOPO after it differs from it and
     // can be tapped [C 0x8214EE70]; 0x20 stands for it here.
@@ -295,6 +301,7 @@ void Player::updateStarPower(double now, double dt, const FrameInput& in) {
 }
 
 void Player::frame(double now, double dt, const FrameInput& raw) {
+    if (drums_) return drumFrame(now, dt, raw);
     // Dead frets (broken_string_mask) are not seen by the judge [C 0x82100DA0].
     FrameInput in = raw;
     in.frets = uint8_t(in.frets & ~dead_);
@@ -417,4 +424,43 @@ void Player::startAt(double ms) {
         ++cur_;
     }
     firstCur_ = cur_;
+}
+
+// GHWT drums (wave 12, player.h setDrums): the hit window is
+// drum_time_early / drum_time_late [C data guitar_tweaks.qb]; the late
+// side split with the next gem as the guitar's (split_late_percent) [I].
+void Player::drumFrame(double now, double dt, const FrameInput& in) {
+    const auto& notes = t_.notes;
+    const size_t n = notes.size();
+    if (padsHit_.size() != n) padsHit_.assign(n, 0);
+    const double base = now + offsetMs_;
+    const double E = tu_.drumTimeEarly * 1000.0;
+    auto lateFor = [&](size_t k) {
+        const double late = tu_.drumTimeLate * 1000.0;
+        if (k + 1 < n) return std::min(late, double(notes[k + 1].time - notes[k].time) * tu_.splitLatePercent);
+        return late;
+    };
+    // 1. Gems whose window passed with a pad not hit are missed.
+    while (cur_ < n && double(notes[cur_].time) < base - lateFor(cur_)) miss(cur_, now), ++cur_;
+    // 2. Each pad struck hits the earliest open gem of that pad in reach.
+    for (int lane = 0; lane < 6; ++lane) {
+        if (!(in.pads >> lane & 1)) continue;
+        for (size_t k = cur_; k < n && double(notes[k].time) <= base + E; ++k) {
+            const uint8_t bit = uint8_t(1u << lane);
+            if (!(notes[k].frets & bit) || (padsHit_[k] & bit) || double(notes[k].time) < base - lateFor(k)) continue;
+            padsHit_[k] = uint8_t(padsHit_[k] | bit);
+            if ((padsHit_[k] & notes[k].frets) == notes[k].frets) hit(k, now, false);
+            break;
+        }
+        // A pad with no gem in reach is not an error [I: GHWT drums do not
+        // punish extra hits as guitar overstrums].
+    }
+    // 3. Star Power: both cymbals (lanes 1 yellow and 3 orange) struck within
+    // drum_star_power_grace_period of each other [I: what the grace period
+    // times is not read from the scripts yet].
+    if (in.pads & 0x02) cymbalsAt_[0] = now;
+    if (in.pads & 0x08) cymbalsAt_[1] = now;
+    FrameInput sp;
+    sp.starPower = std::abs(cymbalsAt_[0] - cymbalsAt_[1]) <= double(tu_.drumStarPowerGraceMs) && (in.pads & 0x0a) != 0;
+    updateStarPower(now, dt, sp);
 }

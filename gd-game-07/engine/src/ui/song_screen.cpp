@@ -446,8 +446,11 @@ void SongScreen::tick(double nowMs, Mixer& mixer) {
         if (vocals_) {  // GHWT vocals: the voice this step
             float loud = 0, pitch = -1;
             if (mic_) pitch = mic_->poll(float(stepMs_), loud);
-            else if (vocalBot_) pitch = vocals_->targetPitch(stepMs_ - 32), loud = pitch >= 0 || vocals_->talkieAt(stepMs_ - 32) ? 0.3f : 0;
-            if (pitch < 0 && vocalBot_ && vocals_->talkieAt(stepMs_ - 32)) pitch = 60;
+            else if (vocalBot_) {
+                const double at = stepMs_ - vocals_->lagMs();
+                pitch = vocals_->targetPitch(at), loud = pitch >= 0 || vocals_->talkieAt(at) ? 0.3f : 0;
+                if (pitch < 0 && vocals_->talkieAt(at)) pitch = 60;
+            }
             vocals_->sing(stepMs_, pitch, loud);
             if (star_[0] || (vocalBot_ && vocals_->starPower() >= 50)) vocals_->deploy(stepMs_);
             for (const VocalPlayer::Event& ev : vocals_->takeEvents())
