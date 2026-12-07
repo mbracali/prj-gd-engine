@@ -109,6 +109,43 @@ int runInputChecks() {
         key(SDLK_UP, false), key(SDLK_DOWN, false);
         check(count(Action::Strum, false) == 2 && count(Action::Up, false) == 1 && count(Action::Down, false) == 1, "... both released");
         out.clear();
+        // Wave 12: the keyboard set to Drums fires the drum rows only: Space
+        // is the kick (fret 4, the drum judge's kick lane), Q the yellow
+        // cymbal (fret 2); the guitar's Up / strum is off.
+        in.setInstrument("keyboard", Input::Instrument::Drums);
+        key(SDLK_SPACE, true);
+        check(count(Action::Fret4, true) == 1 && out.size() == 1, "Drums: Space is the kick, once");
+        key(SDLK_SPACE, false);
+        out.clear();
+        key(SDLK_Q, true);
+        check(count(Action::Fret2, true) == 1 && out.size() == 1, "Drums: Q is the yellow cymbal");
+        key(SDLK_Q, false);
+        out.clear();
+        key(SDLK_UP, true);
+        check(count(Action::Strum, true) == 0 && count(Action::Up, true) == 1, "Drums: Up moves the menus, never strums");
+        key(SDLK_UP, false);
+        in.setInstrument("keyboard", Input::Instrument::Guitar);
+        out.clear();
+        key(SDLK_SPACE, true);
+        check(out.empty(), "Guitar again: Space (the kick) does nothing");
+        key(SDLK_SPACE, false);
+        out.clear();
+        // Two keyboards: the second, player 2's, plays its own 1.
+        in.testAddKeyboard(0x40000001u, "Test Keyboard A");
+        in.testAddKeyboard(0x40000002u, "Test Keyboard B");
+        in.setPlayer("kbd:" + std::to_string(0x40000002u), 1);
+        {
+            SDL_Event e{};
+            e.type = SDL_EVENT_KEY_DOWN;
+            e.key.which = 0x40000002u, e.key.key = SDLK_1, e.key.down = true, e.key.timestamp = t += 200000000ull;
+            in.handle(e, out);
+            check(out.size() == 1 && out[0].action == Action::Fret0 && out[0].player == 1, "keyboard B's 1: player 2's green");
+            e.type = SDL_EVENT_KEY_UP, e.key.down = false, e.key.timestamp = t += 200000000ull;
+            in.handle(e, out);
+        }
+        in.setPlayer("kbd:" + std::to_string(0x40000002u), -1);
+        std::remove((dir + "controllers.json").c_str());  // the checks below start from nothing written
+        out.clear();
         key(SDLK_BACKSPACE, true);
         check(count(Action::Back, true) == 1, "Backspace: back");
         key(SDLK_BACKSPACE, false);
@@ -283,9 +320,9 @@ int runInputChecks() {
             return check.failures;
         }
         const std::string g = "pad:" + std::to_string(guitarId), p = "pad:" + std::to_string(padId);
-        check(in.deviceType(g) == "Auto (Xbox 360 guitar)", "the XInput guitar is an Xbox 360 guitar");
+        check(in.deviceType(g) == "Auto (XInput Guitar (Harmonix 1))", "the XInput guitar is an Xbox 360 guitar");
         check(in.gh2Type(g) == "hx_guitar_xbox_new", "... GH2's hx_guitar_xbox_new");
-        check(in.deviceType(p) == "Auto (Gamepad)" && in.gh2Type(p) == "joypad_guitar", "the Xbox 360 pad is GH2's joypad_guitar");
+        check(in.deviceType(p) == "Auto (XInput Gamepad)" && in.gh2Type(p) == "joypad_guitar", "the Xbox 360 pad is GH2's joypad_guitar");
         check(in.devices().size() == 4, "devices(): keyboard, touch and the two pads");
 
         // The whammy bar rests at -32768: read as the rest during the 300 ms settle.
@@ -369,17 +406,17 @@ int runInputChecks() {
 
         // Type cycling: Auto -> Xbox 360 guitar -> Gamepad, saved per model.
         in.cycleDeviceType(g, 1);
-        check(in.deviceType(g) == "Xbox 360 guitar", "Type cycles to a chosen Xbox 360 guitar");
+        check(in.deviceType(g) == "XInput Guitar (Harmonix 1)", "Type cycles to a chosen Xbox 360 guitar");
         in.cycleDeviceType(g, 1);
-        check(in.deviceType(g) == "Gamepad" && in.gh2Type(g) == "joypad_guitar", "... then to Gamepad");
+        check(in.deviceType(g) == "XInput Gamepad" && in.gh2Type(g) == "joypad_guitar", "... then to Gamepad");
         check(readFile(dir + "controllers.json").find("\"gamepad\"") != std::string::npos, "... saved in controllers.json");
         in.setInGame(true);
         SDL_SetJoystickVirtualAxis(guitar, SDL_GAMEPAD_AXIS_LEFT_TRIGGER, 32767);
         pump(in, evs);
         check(has(evs, Action::Fret0, true, ControllerMode::Joypad), "... and plays as a joypad");
         in.setInGame(false);
-        for (int k = 0; k < 4; ++k) in.cycleDeviceType(g, 1);
-        check(in.deviceType(g) == "Auto (Xbox 360 guitar)", "... and back to Auto");
+        for (int k = 0; k < 6; ++k) in.cycleDeviceType(g, 1);
+        check(in.deviceType(g) == "Auto (XInput Guitar (Harmonix 1))", "... and back to Auto");
 
         // A D-pad SDL's mapping reads from an axis resting off centre (an
         // adapter's): nothing at rest, a press from that rest, and no chatter

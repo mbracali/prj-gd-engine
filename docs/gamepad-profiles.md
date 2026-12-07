@@ -188,6 +188,23 @@ Windows and X11 [I: not tested here], but under **Wayland all keyboards share on
 on Wayland the keyboards act as one device (the split keyboard, `--kb2p`,
 stays the way to put two players on keyboards there).
 
+Implemented in every booting game (wave 12): when SDL reports two or more
+physical keyboards (`isPhysicalKeyboard` skips X11's "Virtual core" /
+XTEST and XWayland's), each is also listed in "Bind to:" as "Keyboard:
+<name>" (`kbd:<SDL id>`, saved as `keyboard:<name>`). Bound to a player it
+plays with its own keys, bindings and Require Strum; a keyboard without a
+player keeps working as the shared "Keyboard". Reading `/dev/input` directly
+would see every keyboard on Wayland too, but needs the `input` group (which
+can read every keystroke), so it is not used.
+
+## Checking a profile on hardware
+
+`tools/padcapture/padcapture.c` asks for each input in turn and prints the
+raw buttons / axes / hats that moved and their SDL gamepad names:
+
+    cc tools/padcapture/padcapture.c -o padcapture $(pkg-config --cflags --libs sdl3)
+    ./padcapture crkd guitar      # or: harmonix guitar, 8bitdo pad, drum drums
+
 ## Sources
 
 - Measured: SDL3 probe + `/sys/bus/usb/devices/*/descriptors` on the owner's

@@ -155,9 +155,9 @@ struct NamedProfile {
 const std::vector<NamedProfile>& padProfiles() {
     // Input::Profile order: Ps2Guitar, XboxGuitar, RockBand, Joypad.
     static const std::vector<NamedProfile> v = {
+        {core::profileInfo(core::ProfileId::XInputGuitar).key, core::profileInfo(core::ProfileId::XInputGuitar).name, 1},
         {core::profileInfo(core::ProfileId::XInputGamepad).key, core::profileInfo(core::ProfileId::XInputGamepad).name, 3},
         {core::profileInfo(core::ProfileId::XInput8BitDo).key, core::profileInfo(core::ProfileId::XInput8BitDo).name, 3},
-        {core::profileInfo(core::ProfileId::XInputGuitar).key, core::profileInfo(core::ProfileId::XInputGuitar).name, 1},
         {core::profileInfo(core::ProfileId::CrkdGuitar).key, core::profileInfo(core::ProfileId::CrkdGuitar).name, 1},
         {"ps2_guitar", "PS2 Guitar (adapter)", 0},
         {"rock_band_hid", "Rock Band Guitar (PS3 / Wii / RB4)", 2},

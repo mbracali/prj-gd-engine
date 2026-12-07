@@ -54,16 +54,17 @@ of `input.{cpp,h}`.
 | INPUTS MAPPING empty until Customize; Save / Discard lock | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ |
 | Two inputs per control, no double / missed inputs | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ |
 | General + 5 fret guitar rows | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ |
-| Rock Band guitar rows (Rock Band games only) | ➖ | ➖ | ➖ | ➖ | ❌ | ➖ | ➖ | ➖ |
-| Drums rows (games with drums) | ➖ | ➖ | ➖ | ➖ | ❌ (drums play through the fret controls) | ➖ | ❌ (kit detected, not playable) | ➖ |
-| Vocals rows + mic selection (games with vocals) | ➖ | ➖ | ➖ | ➖ | ❌ (Vocals instrument exists, no rows) | ➖ | ❌ | ➖ |
-| Instruments offered = the game's | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ | ❌ no Drums / Vocals choice | ✅ |
-| Named default profiles (12-07 §1.1) | ❌ | ❌ | ❌ | ❌ | ❌ | ❌ | ❌ | ❌ |
+| Rock Band guitar rows (Rock Band games only) | ➖ | ➖ | ➖ | ➖ | ✅ wave 12 | ➖ | ➖ | ➖ |
+| Drums rows (games with drums) | ➖ | ➖ | ➖ | ➖ | ✅ wave 12 (feed the drum judge) | ➖ | 🟡 wave 12 rows + bindings; no drum gameplay yet | 🟡 wave 12 rows + bindings; no drum gameplay yet |
+| Vocals rows + mic selection (games with vocals) | ➖ | ➖ | ➖ | ➖ | ✅ wave 12 (Mic selection feeds the vocal capture) | ➖ | ❌ no vocal gameplay | ❌ no vocal gameplay |
+| Instruments offered = the game's | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ | 🟡 Drums for a kit; no Vocals | 🟡 Drums for a kit; no Vocals |
+| Named default profiles (12-07 §1.1) | ✅ wave 12 | ✅ wave 12 | ✅ wave 12 | ✅ wave 12 | ✅ wave 12 | ✅ wave 12 | ✅ wave 12 | ✅ wave 12 |
 | CRKD guitar recognised (045e:028e) | ✅ wave 12 | ✅ wave 12 | ✅ wave 12 | ✅ wave 12 | ✅ wave 12 | ✅ wave 12 | ✅ wave 12 | ✅ wave 12 |
-| Multiple keyboards as separate devices | ❌ | ❌ | ❌ | ❌ | ❌ | ❌ | ❌ | ❌ |
+| Multiple keyboards as separate devices (Windows / X11; Wayland merges them) | ✅ wave 12 | ✅ wave 12 | ✅ wave 12 | ✅ wave 12 | ✅ wave 12 | ✅ wave 12 | ✅ wave 12 | ✅ wave 12 |
 | Mouse buttons never bindable | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ |
 
-➖ = not applicable (the game has no such part). What wave 12 changed so far:
+➖ = not applicable (the game has no such part). gd07 (World Tour) and gd10
+(Metallica) both have drums and vocals in the original. What wave 12 changed:
 
 - **Detection (GDALL-076, all 8 games):** the CRKD Guitar enumerates as the
   Xbox 360 pad (`045e:028e`) and its XInput descriptor has no subtype; the
@@ -76,10 +77,32 @@ of `input.{cpp,h}`.
   bindings, `detectProfile()`, and the Rock Band drum / solo-fret decoding.
   `gdcore_selftest inputs` covers rows, keyboard defaults, the owner's pads
   and the drum combinations.
-- **Still to do:** each game adopting `gdcore_inputs` (named profiles in
-  the type picker, rows from `mappingRows`), gd05's Rock Band guitar /
-  drum / vocal rows, gd07's 4 players with drums and vocals in gameplay,
-  and multiple keyboards where the platform reports them.
+- **Profiles (all 8):** the OPTIONS "Profile" row (gd01 new; the others'
+  "Controller Type" row renamed) cycles Auto + the spec's pad profiles +
+  the game's own guitar types, saved as `"profile"` in controllers.json.
+- **gd05 (Rock Band):** the core control set (36 controls); INPUTS MAPPING
+  rows come from `mappingRows()` per instrument (guitar: General + 5 fret +
+  Rock Band guitar; drums: General + Drums; vocals: Mic Selection + the six
+  vocal buttons). Each device fires only its instrument's controls. Drum
+  pads / kick / cymbals feed the existing faithful DrumPlayer through its
+  fret lanes (RB1 has no cymbals: a cymbal plays its colour's pad); solo
+  frets play as frets; the effect selector is bindable but has no consumer
+  yet. Mic Selection lists SDL's recording devices and the chosen one is
+  opened for that player's vocals (`"mics"` in controllers.json). A kit is
+  Drums by default.
+- **gd07 / gd10:** the core control set, Drums rows and kit bindings for a
+  detected kit; its play actions stay dropped in songs because neither
+  port has drum gameplay yet (GDALL-081).
+- **Multiple keyboards (all 8):** every physical keyboard SDL reports on
+  its own is also a device "kbd:<id>" ("Keyboard: <name>" in Bind to) once
+  two or more exist; bound to a player it plays with its own keys and
+  bindings. Wayland merges keyboards, so nothing changes there.
+- **`tools/padcapture`:** a guided press-every-button capture to confirm
+  the [I] defaults on real hardware.
+- **Still to do:** drum and vocal gameplay and 4 players in gd07 / gd10
+  (a reverse-engineering task: the only drum track parsed is the drummer's
+  animation track, there is no drum highway and nothing for vocals), and
+  the hardware capture on the owner's CRKD / RB1 guitar.
 
 ## The gamepad menu
 

@@ -14,6 +14,7 @@
 #include <string>
 #include <vector>
 
+#include "gd/core/inputs/controls.h"
 #include "input/input.h"
 #include "ui/port_draw.h"
 #include "render/canvas.h"
@@ -367,19 +368,21 @@ private:
     };
     std::vector<RRow> rightRows() const {
         std::vector<RRow> v;
-        using C = Input::Control;
-        v.push_back({RKind::Heading, "GENERAL CONTROL BINDINGS"});
-        for (C c : {C::Start, C::Select, C::MenuUp, C::MenuDown}) v.push_back({RKind::Binding, Input::controlName(c), int(c)});
-        // 5 fret guitar: every GH3 instrument plays the guitar part (a gamepad too).
-        v.push_back({RKind::Heading, "5 FRET GUITAR BINDINGS"});
-        for (C c : {C::GuitarStart, C::GuitarSelect, C::StrumUp, C::StrumDown, C::Green, C::Red, C::Yellow, C::Blue, C::Orange,
-                    C::Whammy, C::Gyro})
-            v.push_back({RKind::Binding, Input::controlName(c), int(c)});
+        // The spec's sections for the device's instrument (gdcore_inputs,
+        // universal-menus.md 1.2.1.2): a drum kit shows General + Drums.
+        namespace in = gd::core::inputs;
+        static const in::GameCaps kCaps{2, true, false, false, false};
+        static const in::InstrumentType kType[4] = {in::InstrumentType::Guitar5, in::InstrumentType::Gamepad,
+                                                    in::InstrumentType::Midi, in::InstrumentType::Drums};  // Input::Instrument order
+        for (const in::Row& r : in::mappingRows(kType[size_t(input_->instrument(editDevice_))], kCaps)) {
+            if (r.kind == in::Row::Kind::Heading) v.push_back({RKind::Heading, in::sectionTitle(r.section)});
+            else if (r.kind == in::Row::Kind::Binding) v.push_back({RKind::Binding, Input::controlName(r.control), int(r.control)});
+        }
         v.push_back({RKind::Heading, "OPTIONS"});
         v.push_back({RKind::RequireStrum, "Require Strum"});
         // A pad's controller type (the guitar layouts: Xbox 360, old Xbox, PS2
         // adapter, Rock Band, gamepad), gd03's.
-        if (editDevice_.rfind("pad:", 0) == 0) v.push_back({RKind::Type, "Controller Type"});
+        if (editDevice_.rfind("pad:", 0) == 0) v.push_back({RKind::Type, "Profile"});
         v.push_back({RKind::Reset, "Reset to Defaults"});
         if (editPlayer_ == 0 && input_->touch()) {  // the touch screen plays as player 1
             v.push_back({RKind::Heading, "TOUCH SCREEN (PLAYER 1)"});
@@ -461,7 +464,7 @@ private:
             if (!quiet) sound("button_select");
         } else {
             // The controller type chosen during the edit goes back too (Auto + 5 types).
-            for (int k = 0; k < 6 && editDevice_.rfind("pad:", 0) == 0 && input_->deviceType(editDevice_) != editType_; ++k)
+            for (int k = 0; k < 9 && editDevice_.rfind("pad:", 0) == 0 && input_->deviceType(editDevice_) != editType_; ++k)
                 input_->cycleDeviceType(editDevice_, 1);
             input_->discardEdit();
             if (!quiet) sound("button_back");

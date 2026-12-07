@@ -29,7 +29,9 @@ public:
     // of the first capture backend that opens (`preferred` first). False
     // with `error` when there is no voice source (the judge then hears
     // silence).
-    bool open(const std::string& preferred, std::string& error);
+    // `device`: an SDL recording device id (the Gamepad menu's Mic selection),
+    // "" the default one.
+    bool open(const std::string& preferred, std::string& error, const std::string& device = "");
     void close();
     bool isOpen() const { return open_; }
     const std::string& name() const { return name_; }

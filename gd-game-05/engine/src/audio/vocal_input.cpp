@@ -15,7 +15,7 @@ VocalInput::VocalInput() = default;
 
 VocalInput::~VocalInput() { close(); }
 
-bool VocalInput::open(const std::string& preferred, std::string& error) {
+bool VocalInput::open(const std::string& preferred, std::string& error, const std::string& device) {
     close();
     if (const char* file = SDL_getenv("GD05_VOCALS_FILE"); file && *file) {
         // A WAV file, converted to mono float at its own rate.
@@ -56,6 +56,7 @@ bool VocalInput::open(const std::string& preferred, std::string& error) {
         audio_in::InputSpec want;
         want.sampleRate = 48000;
         want.channels = 1;
+        if (id == "sdl3") want.device = device;  // the menu lists SDL's recording devices
         // SDL's dummy audio driver (the tests): a silent device in real time.
         if (const char* d = SDL_getenv("SDL_AUDIO_DRIVER"); d && std::strcmp(d, "dummy") == 0) want.nullDevice = true;
         const bool ok = in->open(want, [this](const float* f, int frames) {
