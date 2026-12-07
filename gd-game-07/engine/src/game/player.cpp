@@ -53,6 +53,8 @@ void Player::changeHealth(bool good, double now) {
     } else {
         if (rules_.health == HealthMode::Battle) delta = good ? tu_.healthGoodBattle[d] : tu_.healthBadBattle[d];
         else if (rules_.health == HealthMode::Boss) delta = good ? tu_.healthGoodBoss[d] : tu_.healthBadBoss[d];
+        else if (drums_)  // the drum row (wave 12) [C data health_change_*.drum]
+            delta = good ? (st_.starPowerActive ? tu_.drumHealthStar[d] : tu_.drumHealthGood[d]) : tu_.drumHealthBad[d];
         else delta = good ? (st_.starPowerActive ? tu_.healthStar[d] : tu_.healthGood[d]) : tu_.healthBad[d];
         // x1.35 in the red, x0.85 in the green [C 0x821062A8, 0x8210F6A0].
         if (st_.health <= tu_.healthPoorMedium) delta *= tu_.healthRedMulti;

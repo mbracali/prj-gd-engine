@@ -492,9 +492,35 @@ and what the port does with it.
   vocal_* values; its placement, arrow and lyric layout are [I] until
   compared with the original in Xenia. Freeform sections are not scored yet.
 
+### The band (four players)
+- [C scripts] `get_highway_pos_and_scale`: one non-vocal highway centred
+  (alias_g1); two at -/+ `x_offset_p2` (230; alias_g1 / g2); three with the
+  drums centred (alias_g2), the lowest-numbered guitar / bass at
+  -`x_offset_p3` (225) x 1.8 (alias_g1), the other at + (alias_g3); the
+  sizes from `highway_guitar<n>` (`get_highway_struct`), scroll_time x
+  `p2_scroll_time_factor` from two highways up (`difficulty_setup`);
+  `generate_pos_table` puts the drum lanes red, yellow, blue, orange, green
+  with the kick (purple) centred. The HUD: `update_hud_layout` picks
+  `hud_1g1v` / `hud_2g1v` / `hud_3g1v` ... by game_mode and the parts.
+- [C data] `health_change_good / _bad / _star` have guitar, Bass, drum and
+  Vocals rows (the port now uses the drum and Vocals ones);
+  band_dead_players_tweak 1.0, band_dead_vocals_tweak 2.5,
+  health_band_multiplier [1 1.167 1.333 1.5], band_max_star_power_health_boost 0.25.
+- **The port**: GameMode::Band (the menus' p2 / p3 / p4_quickplay with each
+  playerN_status.part, or `GD07_BAND=guitar,drums,bass,vocals`): up to three
+  Match sides (guitar / bass / drums) placed as above plus the singer on
+  the vocal highway; four input player slots (players 3 and 4 play only in
+  a band); the gh4 HUD built by the game's own `setup_band_hud` with each
+  member's part and hud_parent; the song fails on the members' average
+  meter, the singer's included [I: the band meter's own rules (the dead
+  player tweaks, the band multiplier, saving a failed member with Star
+  Power) are not read from the C yet]. Self-test: 97 songs with guitar +
+  drums + bass at once, every note hit.
+
 ### Not done yet
-- Four players (a band: guitar, bass, drums, vocals at once) — the port's
-  match and HUD are GH3's two-player ones.
+- The band meter's own rules (above) and reviving a failed member.
+- The vocal highway's placement and the band HUD next to it, to compare
+  with the original in Xenia.
 - The binary's own drum / vocal judges (PitchDetectWav, the VocalsHighway
   component, drum_multi_hit) are not read; the [I] items above come from
   that.

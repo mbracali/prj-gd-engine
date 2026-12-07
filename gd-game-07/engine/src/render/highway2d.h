@@ -43,6 +43,12 @@ public:
     // Reads the tweaks and builds the row tables; false if data is missing.
     // `players` 1 or 2 (two highways side by side; `player` 0 left, 1 right).
     bool init(const Globals& g, int difficulty, int players = 1, int player = 0);
+    // GHWT's band (wave 12): `highways` non-vocal highways on screen (1 .. 3)
+    // and this one's place (-1 left, 0 centre, 1 right) as
+    // get_highway_pos_and_scale puts them: two at -/+ x_offset_p2, three at
+    // -/+ x_offset_p3 x 1.8 with the drums in the centre; the sizes from
+    // highway_guitar<highways> (get_highway_struct) [C scripts].
+    bool initLayout(const Globals& g, int difficulty, int highways, int position);
     // The song's start (current_starttime): the intro's times count from it.
     // `firstMs`: the song time of the scroller's first frame.
     void setStart(double startMs, double firstMs);

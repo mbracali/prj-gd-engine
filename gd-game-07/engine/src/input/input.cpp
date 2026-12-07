@@ -503,22 +503,24 @@ bool Input::padConnected(int slot) const {
 }
 
 void Input::setPlayerEnabled(int player, bool on) {
-    if (player != 1 || p2Enabled_ == on) return;  // player 1 is always on
-    p2Enabled_ = on;
-    // Player 2's device works the menus only while it is off; it comes back when it is on.
+    if (player < 1 || player >= kPlayers || playerEnabled(player) == on) return;  // player 1 is always on
+    if (player == 1) p2Enabled_ = on;
+    else p34Enabled_[size_t(player - 2)] = on;
+    // The player's device works the menus only while it is off; it comes back when it is on.
     for (auto& [jid, p] : pads_)
-        if (p.slot == 1 && !on) p.slot = -1;
+        if (p.slot == player && !on) p.slot = -1;
     for (auto& [mid, m] : midiDevs_)
-        if (m.slot == 1 && !on) m.slot = -1;
+        if (m.slot == player && !on) m.slot = -1;
     for (auto& [kid, x] : kbs_)
-        if (x.slot == 1 && !on) x.slot = -1;
+        if (x.slot == player && !on) x.slot = -1;
     if (on) {
         for (auto& [jid, p] : pads_)
-            if (auto it = players_.find(p.guid); p.slot < 0 && it != players_.end() && it->second == 1 && !slotTaken(1, &p)) p.slot = 1;
+            if (auto it = players_.find(p.guid); p.slot < 0 && it != players_.end() && it->second == player && !slotTaken(player, &p)) p.slot = player;
         for (auto& [mid, m] : midiDevs_)
-            if (auto it = players_.find(m.guid); m.slot < 0 && it != players_.end() && it->second == 1 && !slotTaken(1, nullptr)) m.slot = 1;
+            if (auto it = players_.find(m.guid); m.slot < 0 && it != players_.end() && it->second == player && !slotTaken(player, nullptr))
+                m.slot = player;
         for (auto& [jid, p] : pads_)  // else a pad without a player takes it, as when it connected
-            if (p.slot < 0 && !p.chosenSlot && !slotTaken(1, &p)) p.slot = 1;
+            if (p.slot < 0 && !p.chosenSlot && !slotTaken(player, &p)) p.slot = player;
     }
     save();
 }
@@ -554,6 +556,8 @@ void Input::load() {
     for (int i = 0; i < kTouchOptions; ++i)
         if (t[kTouchKeys[i]].type == Json::Type::Number) touchOpt_[size_t(i)] = std::clamp(int(t[kTouchKeys[i]].n), 0, 2);
     if (root["player2"].type == Json::Type::Bool) p2Enabled_ = root["player2"].b;
+    for (int k = 0; k < 2; ++k)
+        if (const Json& j = root[k ? "player4" : "player3"]; j.type == Json::Type::Bool) p34Enabled_[size_t(k)] = j.b;
     for (size_t pl = 0; pl < mics_.size(); ++pl) mics_[pl] = root["mics"][std::to_string(pl)].str();
     for (const auto& [guid, d] : root["devices"].o) {
         if (d["player"].type == Json::Type::Number) players_[guid] = std::clamp(int(d["player"].n), -1, 1);
@@ -646,6 +650,8 @@ void Input::save() const {
     Json root = Json::object();
     root.set("version", Json::number(2));
     root.set("player2", Json::boolean(p2Enabled_));
+    root.set("player3", Json::boolean(p34Enabled_[0]));
+    root.set("player4", Json::boolean(p34Enabled_[1]));
     Json mics = Json::object();
     for (size_t pl = 0; pl < mics_.size(); ++pl)
         if (!mics_[pl].empty()) mics.set(std::to_string(pl), Json::string(mics_[pl]));

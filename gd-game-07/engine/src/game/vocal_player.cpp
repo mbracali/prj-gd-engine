@@ -41,6 +41,15 @@ bool VocalPlayer::load(const Chart& chart, const Globals& g, int difficulty) {
             phraseScore_ = numOf(d, "phrase_score", 500);
         }
     if (const qb::Value* v = g.find(qbkey::key("vocal_pitch_detection_lag")); v && v->type != qb::Type::None) lagMs_ = v->number();
+    // health_change_good / _bad = {... Vocals = [5]} by difficulty beginner .. expert [C data].
+    auto vocalsRow = [&](const char* name, float& out) {
+        const qb::Struct* t = structOf(g.find(qbkey::key(name)));
+        const qb::Value* v = t ? t->find(qbkey::key("Vocals")) : nullptr;
+        if (v && v->type == qb::Type::Array && v->arr && v->arr->values.size() >= 5)
+            out = std::fabs(v->arr->values[size_t(std::clamp(difficulty, 0, 3) + 1)].number());
+    };
+    vocalsRow("health_change_good", healthGood_);
+    vocalsRow("health_change_bad", healthBad_);
     if (const qb::Value* v = g.find(qbkey::key("vocal_starpower_increase")); v && v->type != qb::Type::None) spIncrease_ = v->number();
     if (const qb::Struct* mt = structOf(g.find(qbkey::key("vocal_mic_type_props"))))
         if (const qb::Struct* mic = structOf(mt->find(qbkey::key("mic")))) {
@@ -171,8 +180,8 @@ void VocalPlayer::rate(size_t pi, double now) {
     const Quality& Q = qualities_[size_t(q)];
     streak_ = share >= 0.6f ? streak_ + 1 : 0;
     score_ += int64_t(std::lround(phraseScore_ * share * float(multiplier())));
-    // The quality's health in GH's rock meter (0..2): x 0.05 [I: GHWT's scale not read].
-    health_ = std::clamp(health_ + Q.health * 0.05f, 0.0f, 2.0f);
+    // The quality's health in units of the Vocals row (good / bad) [I: the product].
+    health_ = std::clamp(health_ + Q.health * (Q.health >= 0 ? healthGood_ : healthBad_), 0.0f, 2.0f);
     if (!spActive_) starPower_ = std::min(100.0f, starPower_ + Q.spBoost);
     ++rated_;
     lastQuality_ = q, lastRatedAt_ = now;

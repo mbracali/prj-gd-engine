@@ -29,6 +29,8 @@ struct Tuning {
     // health_change_{bad,good,star}[_battle|_boss]_{easy..expert}
     std::array<float, 4> healthBad{}, healthGood{}, healthStar{};
     std::array<float, 4> healthBadBattle{}, healthGoodBattle{}, healthBadBoss{}, healthGoodBoss{};
+    // gh4: the drum and vocal rows of the same tables (wave 12) [C data].
+    std::array<float, 4> drumHealthBad{}, drumHealthGood{}, drumHealthStar{}, vocalHealthBad{}, vocalHealthGood{};
     float healthPoorMedium = 0, healthMediumGood = 0, healthRedMulti = 0, healthGreenMulti = 0;
     float healthInvincibleEasy = 0, healthInvincibleMedium = 0, healthInvincibleMinimum = 0;
     float starPowerWhammyAdd = 0, starPowerWhammyAddCoop = 0, starPowerSequenceBonus = 0;

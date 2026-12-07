@@ -40,6 +40,7 @@ const char* gameModeName(GameMode m) {
     case GameMode::ProFaceOff: return "pro face-off";
     case GameMode::Battle: return "battle";
     case GameMode::Boss: return "boss battle";
+    case GameMode::Band: return "band";
     }
     return "?";
 }
@@ -111,7 +112,7 @@ bool Match::start(const Chart& chart, const Tuning& tuning, const Globals* g, co
     setup_ = setup;
     tuning_ = &tuning;
     rng_.seed(setup.seed);
-    n_ = setup.mode == GameMode::Solo ? 1 : 2;
+    n_ = setup.mode == GameMode::Solo ? 1 : setup.mode == GameMode::Band ? std::clamp(setup.players, 1, kMaxPlayers) : 2;
     const bool battle = setup.mode == GameMode::Battle || setup.mode == GameMode::Boss;
     if (battle) {
         if (!g || !data_.load(*g)) {
@@ -180,6 +181,12 @@ bool Match::start(const Chart& chart, const Tuning& tuning, const Globals* g, co
         PlayerRules r;
         switch (setup.mode) {
         case GameMode::Solo: break;
+        case GameMode::Band:
+            // GHWT's band [I: its band meter rules not read]: each member's own
+            // meter may go below 0, the song fails on the members' average
+            // (the singer's included, so the screen decides: SongScreen).
+            r.negativeHealth = true, r.canFail = false;
+            break;
         case GameMode::Coop: {
             r.coop = true, r.negativeHealth = true, r.canFail = false;  // the Match fails on the average
             // Invincibility by both difficulties: both easy 20 %, easy / medium 10 % [C calc_health_invincible_time].
@@ -547,7 +554,7 @@ bool Match::gemHidden(int side, size_t note) const {
     return note < b.flicker.size() && b.flicker[note] > 0;
 }
 
-void Match::battleFrame(double now, double dt, std::array<FrameInput, 2>& in) {
+void Match::battleFrame(double now, double dt, FrameInputs& in) {
     (void)dt;
     for (int i = 0; i < n_; ++i) {
         Side& s = sides_[size_t(i)];
@@ -641,8 +648,8 @@ void Match::battleFrame(double now, double dt, std::array<FrameInput, 2>& in) {
     }
 }
 
-void Match::frame(double now, double dt, const std::array<FrameInput, 2>& live) {
-    std::array<FrameInput, 2> in = live;
+void Match::frame(double now, double dt, const FrameInputs& live) {
+    FrameInputs in = live;
     for (int i = 0; i < n_; ++i) fill(sides_[size_t(i)], i, now);
     for (int i = 0; i < n_; ++i) {
         Side& s = sides_[size_t(i)];
