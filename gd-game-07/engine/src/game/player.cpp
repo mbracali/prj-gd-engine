@@ -10,6 +10,7 @@
 namespace {
 
 constexpr int kPointsPerNote = 50;         // points_per_note [C 0x829CD708 table]
+constexpr double kDrumStarPowerWindowMs = 100.0;  // the two cymbals' window [C 0x8211F250: +0xca18 = 100.0f]
 constexpr double kPointsPerBeat = 25;      // points_per_note_per_beat [C 0x829BC0BC table]
 constexpr float kStarPowerNeeded = 50.0f;  // [C 0x82112D7C]
 constexpr float kHealthMax = 2.0f;         // health_scale [C]
@@ -59,6 +60,9 @@ void Player::changeHealth(bool good, double now) {
         // x1.35 in the red, x0.85 in the green [C 0x821062A8, 0x8210F6A0].
         if (st_.health <= tu_.healthPoorMedium) delta *= tu_.healthRedMulti;
         else if (st_.health >= tu_.healthMediumGood) delta *= tu_.healthGreenMulti;
+        // The band: a gain x health_band_multiplier[base multiplier - 1]
+        // [C 0x8211DCD8; I: the run read after this note's own increment].
+        if (good && rules_.band) delta *= rules_.bandMultiplier[size_t(std::min(4, st_.currentRun / 10 + 1) - 1)];
     }
     if (!good) {
         // CrowdDecrease (0x82110570 -> 0x8210FD18) returns before any loss
@@ -444,12 +448,16 @@ void Player::drumFrame(double now, double dt, const FrameInput& in) {
         // A pad with no gem in reach is not an error [I: GHWT drums do not
         // punish extra hits as guitar overstrums].
     }
-    // 3. Star Power: both cymbals (lanes 1 yellow and 3 orange) struck within
-    // drum_star_power_grace_period of each other [I: what the grace period
-    // times is not read from the scripts yet].
+    // 3. Star Power: both cymbals (yellow and orange) struck less than 100 ms
+    // apart, a window fixed in the code (+0xca18 = 100.0f) [C 0x8211F250,
+    // 0x82120328]. drum_star_power_grace_period (250) is not this window: it
+    // starts when the cymbals deploy Star Power (0x82120328 sets +0xca94) and
+    // counts down each frame (0x82123978); while it runs a pad struck with no
+    // gem is not punished (0x8211F4F0, 0x82122E08) [C]. The port does not
+    // punish such strikes yet [I], so the grace period has nothing to do here.
     if (in.pads & 0x02) cymbalsAt_[0] = now;
     if (in.pads & 0x08) cymbalsAt_[1] = now;
     FrameInput sp;
-    sp.starPower = std::abs(cymbalsAt_[0] - cymbalsAt_[1]) <= double(tu_.drumStarPowerGraceMs) && (in.pads & 0x0a) != 0;
+    sp.starPower = std::abs(cymbalsAt_[0] - cymbalsAt_[1]) < kDrumStarPowerWindowMs && (in.pads & 0x0a) != 0;
     updateStarPower(now, dt, sp);
 }

@@ -71,6 +71,13 @@ struct PlayerRules {
     // end_credits = 1 (the credits song after Through the Fire and Flames):
     // CrowdDecrease takes no health [C 0x8210FD18, globals cached by 0x821062A8].
     bool endCredits = false;
+    // GHWT's band (GameMode::Band; the game's cooperative p2-p4 modes): with
+    // more than one player a hit's gain (good / star) is x
+    // health_band_multiplier[base multiplier - 1], the base multiplier the
+    // player's own run / 10 + 1 capped at 4 (no Star Power doubling)
+    // [C 0x8211DCD8 at 0x8211e08c-0x8211e0f8, 0x82112088 / 0x82111F60].
+    bool band = false;
+    std::array<float, 4> bandMultiplier{1.0f, 1.0f, 1.0f, 1.0f};
 };
 
 class Player {

@@ -248,6 +248,7 @@ bool SongScreen::start(const Disc& disc, const Globals& g, const SongInfo& song,
         for (int k = 0; k < players; ++k) ms.travelMs[size_t(k)] = double(hwOf(k).travelMs());
     ms.hopoScale = scale;
     ms.noFail = noFail;
+    ms.bandSinger = band_ && vocals_ != nullptr;  // the singer is a band member (the band meter's n)
     ms.useCoopTracks = song.useCoopNotetracks;
     ms.endCredits = setup.endCredits;
     ms.suddenDeath = setup.suddenDeath;
@@ -263,6 +264,8 @@ bool SongScreen::start(const Disc& disc, const Globals& g, const SongInfo& song,
         hitch::Scope hs("match");
         if (!match_->start(chart_, tuning_, &g, ms, setup.bossProps, error)) return false;
     }
+    // The band's singer: the band multiplier on its gains, its meter's floor (game/match.h).
+    if (band_ && vocals_) vocals_->setBand(match_->bandTweaks().multiplier, false);
     player_ = &match_->player(0);
     // GHWT drums (wave 12): the kit's lanes and the kick bar.
     for (int k = 0; k < match_->players(); ++k) hwOf(k).setDrums(ms.drums[size_t(k)]);
@@ -466,16 +469,6 @@ void SongScreen::tick(double nowMs, Mixer& mixer) {
             strum_[p] = false;
         }
         match_->frame(stepMs_, kStepMs, in);
-        // GHWT's band (wave 12): the song fails on the members' average
-        // meter, the singer's included [I: GHWT's band meter rules not read;
-        // co-op's average rule, C 0x8210FD18].
-        if (band_ && !bandNoFail_ && finishedAt_ < 0) {
-            float sum = 0;
-            int n = 0;
-            for (int k = 0; k < match_->players(); ++k) sum += match_->player(k).stats().health, ++n;
-            if (vocals_) sum += vocals_->health(), ++n;
-            if (n && sum / float(n) <= 0) forcedFail_ = true, finishedAt_ = stepMs_;
-        }
         if (vocals_) {  // GHWT vocals: the voice this step
             float loud = 0, pitch = -1;
             if (mic_) pitch = mic_->poll(float(stepMs_), loud);
@@ -494,6 +487,27 @@ void SongScreen::tick(double nowMs, Mixer& mixer) {
             s.multiplierRun = (std::min(4, vocals_->multiplier() / (vocals_->starPowerActive() ? 2 : 1)) - 1) * 10;
             s.phrasesCaptured = vocals_->phrasesRated();
             if (!band_ && vocals_->failed() && !vocalNoFail_ && finishedAt_ < 0) forcedFail_ = true, s.failed = true, finishedAt_ = stepMs_;
+        }
+        if (band_) {
+            // Metallica's band (game/match.h): each singer meter change, taken
+            // before the clamp, moves the band meter (x band_health_mult_vocals;
+            // a loss at 0 x band_zero_health_mult_vocals) [C 0x82124900].
+            if (vocals_)
+                for (const VocalPlayer::HealthChange& c : vocals_->takeHealthChanges()) match_->bandChange(c.delta, c.before, true);
+            // The singer's Star Power lifts the highway members, a highway
+            // member's lifts the singer [C script star_power_boost_other_band_members].
+            const bool singerSp = vocals_ && vocals_->starPowerActive();
+            if (singerSp && !singerSpWas_) match_->bandStarPower(-1);
+            singerSpWas_ = singerSp;
+            for (int k = 0; k < match_->players() && k < 3; ++k) {
+                const bool on = match_->player(k).stats().starPowerActive;
+                if (on && !sideSpWas_[size_t(k)] && vocals_) vocals_->setHealth(match_->bandBoosted(vocals_->health()));
+                sideSpWas_[size_t(k)] = on;
+            }
+            // The band meter at 0 fails the song [C 0x82125A20 -> 0x8215D3E0].
+            // Checked after each miss there; the meter only falls on a miss,
+            // so a check every step fails on the same step [I: equivalent].
+            if (!bandNoFail_ && finishedAt_ < 0 && match_->bandMeter() <= 0) forcedFail_ = true, finishedAt_ = stepMs_;
         }
         for (int p = 0; p < match_->players(); ++p) shownHeld_[size_t(p)] = match_->shownInput(p).frets;
         if (venue_) venue_->update(stepMs_, player_->stats().health, match_->players() == 1 && player_->stats().starPowerActive);

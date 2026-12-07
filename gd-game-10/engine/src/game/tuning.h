@@ -21,6 +21,9 @@ struct Tuning {
     float drumTimeEarly = 0.1f, drumTimeLate = 0.08f;
     float drumKickScoreMult = 1.5f, drumOrangeCymbalScoreMult = 1.2f;
     float drumStarPowerGraceMs = 250;
+    // Metallica: the two cymbals' Star Power window (ms), a global known by
+    // its key only (0x98c11bcb) [C 0x82127870, 0x82128300]; 50 as on the disc.
+    float drumCymbalWindowMs = 50;
     float defaultHammerOnMeasureScale = 0;
     float strumBeforeForming = 0, formBeforeStrumming = 0, ignoreStrumsAfterHammers = 0;
     bool disallowToleranceStrums = false, clearHistoryOnHit = false;

@@ -114,6 +114,17 @@ bool Match::start(const Chart& chart, const Tuning& tuning, const Globals* g, co
     rng_.seed(setup.seed);
     n_ = setup.mode == GameMode::Solo ? 1 : setup.mode == GameMode::Band ? std::clamp(setup.players, 1, kMaxPlayers) : 2;
     const bool battle = setup.mode == GameMode::Battle || setup.mode == GameMode::Boss;
+    if (setup.mode == GameMode::Band && g) {
+        // The band's tweaks [C data guitar_gems.qb; defaults as the disc has them].
+        auto num = [&](const char* name, float& out) {
+            if (const qb::Value* v = g->find(K(name))) out = v->number();
+        };
+        num("band_dead_players_tweak", band_.deadPlayers);
+        num("band_dead_vocals_tweak", band_.deadVocals);
+        num("band_max_star_power_health_boost", band_.spBoost);
+        if (const qb::Value* v = g->find(K("health_band_multiplier")); v && v->arr && v->arr->values.size() >= 4)
+            for (size_t k = 0; k < 4; ++k) band_.multiplier[k] = v->arr->values[k].number();
+    }
     if (battle) {
         if (!g || !data_.load(*g)) {
             err = "the battle tables (battlemode_powerups) are missing";
@@ -182,10 +193,14 @@ bool Match::start(const Chart& chart, const Tuning& tuning, const Globals* g, co
         switch (setup.mode) {
         case GameMode::Solo: break;
         case GameMode::Band:
-            // GHWT's band [I: its band meter rules not read]: each member's own
-            // meter may go below 0, the song fails on the members' average
-            // (the singer's included, so the screen decides: SongScreen).
+            // GHWT's band: with more than one player a member's meter has no
+            // floor (a miss at 0 or below still takes health; one player alone
+            // stops at 0) and a hit's gain is x health_band_multiplier [C
+            // 0x8211E2F0 at 0x8211e674, 0x8211DCD8]. A member never fails
+            // alone: the band meter decides (bandMeter; the singer is the
+            // screen's, so SongScreen checks it).
             r.negativeHealth = true, r.canFail = false;
+            r.band = bandMembers() > 1, r.bandMultiplier = band_.multiplier;
             break;
         case GameMode::Coop: {
             r.coop = true, r.negativeHealth = true, r.canFail = false;  // the Match fails on the average
@@ -676,6 +691,11 @@ void Match::frame(double now, double dt, const FrameInputs& live) {
         s.player->frame(now, dt, in[size_t(i)]);
         s.lastIn = in[size_t(i)];
     }
+    // The band: a member's Star Power lifts the others [C script star_power_boost_other_band_members].
+    if (setup_.mode == GameMode::Band)
+        for (int i = 0; i < n_; ++i)
+            for (const PlayerEvent& e : sides_[size_t(i)].player->events())
+                if (e.kind == PlayerEvent::Kind::StarPowerOn) bandStarPower(i);
     // Co-op Star Power: a trigger readies its player and shows the raise-axe
     // prompt; both ready while it shows: Star Power for both [C 0x82112850, 0x821131E4].
     if (setup_.mode == GameMode::Coop) {
@@ -732,6 +752,28 @@ void Match::frame(double now, double dt, const FrameInputs& live) {
         default: break;
         }
     }
+}
+
+float Match::bandMeter(float singerHealth) const {
+    // GetBandHealth-like average over the members [C 0x821533F8]: n the
+    // members; a meter >= 0 adds itself, one below 0 adds meter x n x
+    // band_dead_vocals_tweak (part Vocals) or band_dead_players_tweak.
+    const int n = bandMembers();
+    if (n <= 0) return 0;
+    float sum = 0;
+    auto add = [&](float h, bool vocals) { sum += h >= 0 ? h : h * float(n) * (vocals ? band_.deadVocals : band_.deadPlayers); };
+    for (int i = 0; i < n_; ++i) add(sides_[size_t(i)].player->stats().health, false);
+    if (setup_.bandSinger) add(singerHealth, true);
+    return sum / float(n);
+}
+
+void Match::bandStarPower(int from) {
+    // Every band member but the one deploying, under 1.0: + boost x (1 - meter) [C script star_power_boost_other_band_members].
+    for (int i = 0; i < n_; ++i)
+        if (i != from) {
+            Player& p = *sides_[size_t(i)].player;
+            p.setHealth(bandBoosted(p.stats().health));
+        }
 }
 
 int Match::winnerAtEnd() const {

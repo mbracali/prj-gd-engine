@@ -32,7 +32,15 @@ struct PlayTotals {
     size_t drumCharts = 0, drumChartGems = 0, drumChartHit = 0, drumChartFails = 0, drumPhrases = 0, drumStarPower = 0;
     // gh4 vocals parsed (wave 12).
     size_t bandSongs = 0, bandNotes = 0, bandFails = 0;  // gh4 band (wave 12): guitar + drums + bass
+    // The band meter's rules (game/match.h): hit gains checked against
+    // health_band_multiplier (and how many differed); runs with the drummer
+    // idle (its meter reached 0, never went below, the band meter fell with
+    // it; errors; runs the band failed); the band meter's formula checked;
+    // Star Power revives checked (and failed).
+    size_t bandGainChecks = 0, bandGainFails = 0, bandDeadRuns = 0, bandDeadMembers = 0, bandMeterFails = 0, bandFailedRuns = 0;
+    size_t bandFormulaFails = 0, bandRevives = 0, bandReviveFails = 0;
     size_t vocalSongs = 0, vocalNotes = 0, vocalLyrics = 0, vocalPhrases = 0, vocalTop = 0, vocalFails = 0;
+    size_t vocalFreeform = 0, vocalFreeformScored = 0, vocalFreeformFails = 0, vocalRuleChecks = 0;
 };
 
 // Plays every part and difficulty of a chart with the autoplayer; false and

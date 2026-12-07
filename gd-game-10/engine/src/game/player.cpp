@@ -59,6 +59,9 @@ void Player::changeHealth(bool good, double now) {
         // x1.35 in the red, x0.85 in the green [C 0x821062A8, 0x8210F6A0].
         if (st_.health <= tu_.healthPoorMedium) delta *= tu_.healthRedMulti;
         else if (st_.health >= tu_.healthMediumGood) delta *= tu_.healthGreenMulti;
+        // The band: a gain x health_band_multiplier[base multiplier - 1]
+        // [C 0x821253F0; I: the run read after this note's own increment].
+        if (good && rules_.band) delta *= rules_.bandMultiplier[size_t(std::min(4, st_.currentRun / 10 + 1) - 1)];
     }
     if (!good) {
         // CrowdDecrease (0x82110570 -> 0x8210FD18) returns before any loss
@@ -69,8 +72,10 @@ void Player::changeHealth(bool good, double now) {
         // gd10's no-fail (the --no-fail flag, the Enhanced option) is
         // cheat_nofail: the meter never goes down.
         if (noFail_ || rules_.endCredits) return;
-        // No loss once at 0 (co-op excepted) [C 0x8210FD18].
-        if (st_.health <= 0 && !rules_.negativeHealth) return;
+        // No loss once at 0 (co-op excepted) [C 0x8210FD18]; Metallica stops
+        // there only with one player, so a band member at 0 still feeds the
+        // band meter [C 0x82125A20 at 0x82125da4].
+        if (st_.health <= 0 && !rules_.negativeHealth && !rules_.band) return;
         // Invincibility: the first 20% (Easy) / 10% (Medium) of the song, no
         // loss once at or below health_invincible_minimum x 0.02 [C 0x8210FD18].
         const float pct = rules_.invinciblePct >= 0 ? rules_.invinciblePct
@@ -79,7 +84,9 @@ void Player::changeHealth(bool good, double now) {
                                                       : 0;
         if (!rules_.boss && pct > 0 && now < songLengthMs_ * pct / 100.0 && st_.health <= tu_.healthInvincibleMinimum * 0.02f) return;
     }
+    if (rules_.band) healthChanges_.push_back({delta, st_.health});  // the change before the clamps [C 0x82125ecc, 0x82125868]
     st_.health = std::min(kHealthMax, st_.health + delta);
+    if (rules_.band) st_.health = std::max(st_.health, 0.0f);  // a member's meter stops at 0 [C 0x82125ed4]
     if (st_.health <= 0 && rules_.canFail && !noFail_ && !st_.failed) {
         st_.failed = true;
         events_.push_back({PlayerEvent::Kind::Failed, -1, now});
@@ -457,12 +464,16 @@ void Player::drumFrame(double now, double dt, const FrameInput& in) {
         // A pad with no gem in reach is not an error [I: GHWT drums do not
         // punish extra hits as guitar overstrums].
     }
-    // 3. Star Power: both cymbals (lanes 1 yellow and 3 orange) struck within
-    // drum_star_power_grace_period of each other [I: what the grace period
-    // times is not read from the scripts yet].
+    // 3. Star Power: both cymbals (yellow and orange) struck less than the
+    // window apart (+0xca44, read by 0x82127870 from the global 0x98c11bcb,
+    // 50 on the disc; World Tour's was a fixed 100) [C 0x82128300]. As in
+    // World Tour, drum_star_power_grace_period (250) is not this window: it
+    // starts when the cymbals deploy Star Power (0x82128300 sets +0xcacc)
+    // and while it runs a pad struck with no gem is not punished [C]; the
+    // port does not punish such strikes yet [I], so it has nothing to do here.
     if (in.pads & 0x02) cymbalsAt_[0] = now;
     if (in.pads & 0x08) cymbalsAt_[1] = now;
     FrameInput sp;
-    sp.starPower = std::abs(cymbalsAt_[0] - cymbalsAt_[1]) <= double(tu_.drumStarPowerGraceMs) && (in.pads & 0x0a) != 0;
+    sp.starPower = std::abs(cymbalsAt_[0] - cymbalsAt_[1]) < double(tu_.drumCymbalWindowMs) && (in.pads & 0x0a) != 0;
     updateStarPower(now, dt, sp);
 }

@@ -141,6 +141,9 @@ public:
     int placeOfSide(int side) const { return side >= 0 && side < 3 ? bandPlace_[size_t(side)] : 0; }
     bool slotDrums(int slot) const { const int sd = sideOfSlot(slot); return sd >= 0 && match_->player(sd).drums(); }
     bool slotBass(int slot) const { const int sd = sideOfSlot(slot); return sd >= 0 && bassSide_[size_t(sd)]; }
+    // The band meter (0 .. 2; the song fails at 0) and whether a member is out (its meter at 0) [C 0x82124900].
+    float bandMeter() const { return match_ ? match_->bandMeter() : 1.0f; }
+    bool memberDead(int slot) const { return band_ && Match::bandDead(memberStats(slot).health); }
     const PlayerStats& memberStats(int slot) const {
         const int sd = sideOfSlot(slot);
         return sd >= 0 ? match_->player(sd).stats() : vocalStats_;
@@ -310,6 +313,9 @@ public:
     mutable VocalHighway vocalHw_;
     PlayerStats vocalStats_;
     bool vocalBot_ = false, vocalNoFail_ = false, bandNoFail_ = false;
+    bool singerSpWas_ = false;
+    std::array<bool, 3> sideSpWas_{};  // the band: each highway member's Star Power last step      // the band: the singer's Star Power last step
+    float singerHealthWas_ = 1.0f;  // the band: the singer's meter last step
     // Decided before the end (a battle KO, a boss beaten): Match::Outcome.
     Match::Outcome outcome() const { return match_->outcome(); }
 };

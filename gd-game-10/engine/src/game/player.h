@@ -4,6 +4,7 @@
 
 #include <array>
 #include <cstdint>
+#include <utility>
 #include <vector>
 
 #include "game/note_track.h"
@@ -71,6 +72,22 @@ struct PlayerRules {
     // end_credits = 1 (the credits song after Through the Fire and Flames):
     // CrowdDecrease takes no health [C 0x8210FD18, globals cached by 0x821062A8].
     bool endCredits = false;
+    // Metallica's band (GameMode::Band; the game's cooperative p2-p4 modes):
+    // with more than one player a hit's gain (good / star) is x
+    // health_band_multiplier[base multiplier - 1], the base multiplier the
+    // player's own run / 10 + 1 capped at 4 [C 0x821253F0 at
+    // 0x82125790-0x82125814]; a miss at 0 still counts (its change goes to
+    // the band meter) but the member's meter stays at 0 [C 0x82125A20 at
+    // 0x82125da4, 0x82125ed4]. Each change is logged for the band meter
+    // (Match) [C 0x82124900].
+    bool band = false;
+    std::array<float, 4> bandMultiplier{1.0f, 1.0f, 1.0f, 1.0f};
+};
+
+// One change of a member's meter, for Metallica's band meter: the change
+// before the meter's clamps and the meter before it [C 0x821253F0 / 0x82125A20 -> 0x82124900].
+struct HealthChange {
+    float delta = 0, before = 0;
 };
 
 class Player {
@@ -139,6 +156,8 @@ public:
     // One miss's worth of health loss (CrowdDecrease: Death Drain) [C 0x8210FD18].
     void damage(double now) { changeHealth(false, now); }
     void setHealth(float h) { st_.health = h; }
+    // The band: the meter's changes since the last call (Match).
+    std::vector<HealthChange> takeHealthChanges() { return std::exchange(healthChanges_, {}); }
     // Co-op: Star Power switched on by both players' triggers (Match).
     void activateStarPower(double now);
     // Sets the shared Star Power amount (co-op).
@@ -199,6 +218,7 @@ private:
     } sus_;
     bool drums_ = false;
     std::vector<uint8_t> padsHit_;
+    std::vector<HealthChange> healthChanges_;  // the band (rules_.band)
     double cymbalsAt_[2] = {-1e18, -1e18};  // the last yellow / orange cymbal strike
     void drumFrame(double now, double dt, const FrameInput& in);
     // Base (1x) sustain points of ended hit-sustains that could not be

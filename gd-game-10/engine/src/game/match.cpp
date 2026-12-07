@@ -134,6 +134,20 @@ bool Match::start(const Chart& chart, const Tuning& tuning, const Globals* g, co
     rng_.seed(setup.seed);
     n_ = setup.mode == GameMode::Solo ? 1 : setup.mode == GameMode::Band ? std::clamp(setup.players, 1, kMaxPlayers) : 2;
     const bool battle = setup.mode == GameMode::Battle || setup.mode == GameMode::Boss;
+    bandMeter_ = 1.0f;  // crowd_reset: band_id current_health = 1.0 [C script]
+    if (setup.mode == GameMode::Band && g) {
+        // The band's tweaks [C data; defaults as the disc has them].
+        auto num = [&](const char* name, float& out) {
+            if (const qb::Value* v = g->find(K(name))) out = v->number();
+        };
+        num("band_health_mult", band_.mult);
+        num("band_health_mult_vocals", band_.multVocals);
+        num("band_zero_health_mult", band_.zeroMult);
+        num("band_zero_health_mult_vocals", band_.zeroMultVocals);
+        num("band_max_star_power_health_boost", band_.spBoost);
+        if (const qb::Value* v = g->find(K("health_band_multiplier")); v && v->arr && v->arr->values.size() >= 4)
+            for (size_t k = 0; k < 4; ++k) band_.multiplier[k] = v->arr->values[k].number();
+    }
     if (battle) {
         if (!g || !data_.load(*g)) {
             err = "the battle tables (battlemode_powerups) are missing";
@@ -202,10 +216,13 @@ bool Match::start(const Chart& chart, const Tuning& tuning, const Globals* g, co
         switch (setup.mode) {
         case GameMode::Solo: break;
         case GameMode::Band:
-            // GHWT's band [I: its band meter rules not read]: each member's own
-            // meter may go below 0, the song fails on the members' average
-            // (the singer's included, so the screen decides: SongScreen).
-            r.negativeHealth = true, r.canFail = false;
+            // Metallica's band: a member's meter stops at 0, its changes feed
+            // the band meter, a hit's gain is x health_band_multiplier [C
+            // 0x821253F0, 0x82125A20, 0x82124900]. A member never fails
+            // alone: the band meter decides (bandMeter; the singer is the
+            // screen's, so SongScreen checks it).
+            r.canFail = false;
+            r.band = bandMembers() > 1, r.bandMultiplier = band_.multiplier;
             break;
         case GameMode::Coop: {
             r.coop = true, r.negativeHealth = true, r.canFail = false;  // the Match fails on the average
@@ -710,6 +727,15 @@ void Match::frame(double now, double dt, const FrameInputs& live) {
         s.player->frame(now, dt, in[size_t(i)]);
         s.lastIn = in[size_t(i)];
     }
+    // The band: each member's meter changes move the band meter [C
+    // 0x82124900]; a member's Star Power lifts the others [C script
+    // star_power_boost_other_band_members].
+    if (setup_.mode == GameMode::Band)
+        for (int i = 0; i < n_; ++i) {
+            for (const HealthChange& c : sides_[size_t(i)].player->takeHealthChanges()) bandChange(c.delta, c.before, false);
+            for (const PlayerEvent& e : sides_[size_t(i)].player->events())
+                if (e.kind == PlayerEvent::Kind::StarPowerOn) bandStarPower(i);
+        }
     // Co-op Star Power: a trigger readies its player and shows the raise-axe
     // prompt; both ready while it shows: Star Power for both [C 0x82112850, 0x821131E4].
     if (setup_.mode == GameMode::Coop) {
@@ -766,6 +792,25 @@ void Match::frame(double now, double dt, const FrameInputs& live) {
         default: break;
         }
     }
+}
+
+void Match::bandChange(float delta, float before, bool vocals) {
+    // band current_health += change / num_players x (a loss at 0:
+    // band_zero_health_mult[_vocals]; else band_health_mult[_vocals]); one
+    // player: x 1; clamped to 0 .. health_scale [C 0x82124900].
+    const int n = bandMembers();
+    float k = 1.0f;
+    if (n > 1) k = delta < 0 && before <= 0 ? (vocals ? band_.zeroMultVocals : band_.zeroMult) : (vocals ? band_.multVocals : band_.mult);
+    bandMeter_ = std::clamp(bandMeter_ + delta / float(std::max(1, n)) * k, 0.0f, 2.0f);
+}
+
+void Match::bandStarPower(int from) {
+    // Every band member but the one deploying, under 1.0: + boost x (1 - meter) [C script star_power_boost_other_band_members].
+    for (int i = 0; i < n_; ++i)
+        if (i != from) {
+            Player& p = *sides_[size_t(i)].player;
+            p.setHealth(bandBoosted(p.stats().health));
+        }
 }
 
 int Match::winnerAtEnd() const {

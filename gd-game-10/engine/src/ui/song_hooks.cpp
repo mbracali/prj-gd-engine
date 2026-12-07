@@ -1153,7 +1153,7 @@ void SongHooks::frameHud(SongScreen& s, double now) {
         const PlayerStats& st = s.band() ? s.memberStats(p) : pl.stats();
         HudWidgets::Values& a = v[size_t(p)];
         a.score = st.score, a.streak = st.currentRun, a.multiplier = st.multiplier(), a.spActive = st.starPowerActive;
-        a.starPower = st.starPower, a.health = st.health, a.missedNote = st.misses > 0;
+        a.starPower = st.starPower, a.health = std::max(0.0f, st.health), a.missedNote = st.misses > 0;  // a dead band member (below 0) shows empty [I]
         // projected_song_stars: score / the judged notes' base score x
         // star_count_projection_base_mult, then 3 + to star4's cutoff, 4 + to
         // star5's, under the base 3 x the ratio [C 0x82118C30; I: the ratio's
@@ -1200,6 +1200,7 @@ void SongHooks::frameHud(SongScreen& s, double now) {
             }
             t.health += a.health / float(hudPlayers_);
         }
+        t.health = s.bandMeter();  // the real band meter (game/match.h) [C 0x821533F8 / 0x82124900]
     } else if (hudPlayers_ == 2) {
         band.on = true;
         HudWidgets::Values& t = band.team[0];

@@ -552,3 +552,67 @@ The band (four players) is ported from gd07 too (gd-game-07/docs/FINDINGS.md
 "The band"): Metallica's get_highway_pos_and_scale / highway_guitar<n> /
 update_hud_layout give the same placement and hud_3g1v; `GD10_BAND` forces
 a band. Self-test: 67 songs with guitar + drums + bass at once at 100 %.
+
+### Vocals scoring
+The judge (`game/vocal_player`) is World Tour's, identical in both games:
+every rule, its address in the World Tour binary and what stays [I] are in
+gd-game-07/docs/FINDINGS.md "Wave 12 / Vocals" (phrase rating and score
+inflation, the run multiplier, the meter rows, freeform noise / melodic
+sections, Star Power by Select or a mic tap, the unused `hit_credit` /
+`vocal_base_*` / `vocal_starpower_increase`). Metallica's tables have the
+same fields (`vocal_difficulty.<diff>` with jam_score / ff_*, round_to,
+sp_max_health, vocal_score_inflation, vocal_min_pitch_duration,
+vocal_sp_threshold_*) [C data qb.pak] and the judge reads them all from the
+data; Metallica's own binary was not read for the vocal judge [I: the same
+engine]. Self-test: see the "vocals" and "vocals freeform" lines.
+
+### The band meter (Metallica differs from World Tour)
+Read from the C (`ghidra/analysis` plus headless DumpAsm / FindConst runs)
+and the scripts; World Tour's rules are in gd-game-07/docs/FINDINGS.md
+"The band meter".
+- **A member's meter** [C 0x821253F0 hit, 0x82125A20 miss]: as World Tour
+  (the part's health_change_* row, red / green multipliers, and with more
+  than one player a hit's gain x `health_band_multiplier[m - 1]`, m the
+  base multiplier run / 10 + 1 capped at 4 [C 0x82125790-0x82125814]), but
+  the meter **stops at 0** [C 0x82125ed4]; with more than one player a miss
+  at 0 is still computed (only one player alone returns there) [C 0x82125da4].
+- **The band meter is its own value**: `band_ids[n].current_health`, 1.0 at
+  the start [C script crowd_reset], read by 0x8215D3E0. Every change of a
+  member's meter (taken before the clamps) adds change / num_players x
+  `band_health_mult` (1.0; the singer `band_health_mult_vocals` 2.1), or,
+  for a loss while that member's meter is at 0, x `band_zero_health_mult`
+  (2.0; the singer `band_zero_health_mult_vocals` 3.15); one player alone
+  x 1; clamped to 0 .. health_scale [C 0x82124900, called from 0x82125868
+  and 0x82125ed0]. These four globals' names were found by their keys
+  (0xc39380fd, 0x9a013920, 0x886326dc, 0x38af769a) [C data].
+  `band_dead_players_tweak` / `band_dead_vocals_tweak` are still on the
+  disc but the band meter does not read them (only the band object's destructor, 0x821604B0, touches their cache).
+- **The fail** [C 0x82125A20 at 0x82126098-0x821260d4]: after each miss in
+  a cooperative mode the song fails when the band meter is at 0.
+- **Star Power saves** [C script star_power_boost_other_band_members, the
+  same as World Tour's]: every other member under 1.0 gets 0.25 x
+  (1 - meter); this sets the members' meters only, the band meter does not move.
+- **Drums**: the two cymbals deploy Star Power when struck less than the
+  window apart; Metallica reads it from a global (key 0x98c11bcb, name not
+  known) = **50 ms** (World Tour: a fixed 100) [C 0x82127870, 0x82128300].
+  `drum_star_power_grace_period` (250) is, as in World Tour, the time
+  after that deploy when a pad struck with no gem is not punished (+0xcacc)
+  [C 0x82128300]; the port does not punish such strikes yet [I].
+- **The port**: `Player` logs each change of a band member's meter
+  (`takeHealthChanges`) and keeps it at 0 or above; `Match` adds them to
+  `bandMeter()` (`bandChange`) and lifts the others on a StarPowerOn;
+  `SongScreen` feeds the singer's changes (x _vocals) and its Star Power,
+  fails the song at 0 (checked every step: the meter only falls on a miss
+  [I: equivalent]) and exposes `bandMeter()` / `memberDead()`.
+  Self-test: hit gains x health_band_multiplier recomputed from the disc's
+  tables; an idle drummer reaches 0, never goes below, and its misses there
+  still drag the band meter; the band meter's formula; a Star Power deploy
+  lifting a member at 0 to 0.25 without moving the band meter.
+- **[I] / open**: the singer's change reaches the band meter only as
+  VocalPlayer's clamped one (a bad phrase at 0 adds nothing, where the game
+  adds it x 3.15); the singer is not lifted by a band mate's Star Power and
+  its gains are not x health_band_multiplier (VocalPlayer hooks needed);
+  the band changes are applied in member order within a 60 Hz step [I];
+  the band Star Power pool (band_ids[n].star_power_amount) is not ported;
+  the 50 ms cymbal window is a constant in Player (the global is not read
+  by game/tuning yet).

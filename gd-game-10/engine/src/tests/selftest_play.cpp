@@ -427,8 +427,31 @@ bool playChart(const Globals& g, const SongInfo& song, const Chart& chart, PlayT
         std::string err;
         if (m.start(chart, tu, &g, ms, 0, err)) {
             const double frame = 1000.0 / 60.0, end = m.lastNoteEndMs() + 2000.0;
+            const Match::BandTweaks& bt = m.bandTweaks();
             for (double now = -2000; now < end; now += frame) {
+                const float h0 = m.player(1).stats().health;
+                const bool sp0 = m.player(1).stats().starPowerActive;  // the cymbals deploy after the frame's hits
                 m.frame(now, frame, {});
+                // The drummer's (no sustains) gain on a frame with one hit:
+                // drum good (star) x red / green x health_band_multiplier[run / 10]
+                // [C 0x821253F0], recomputed from the disc's tables.
+                int hits = 0, other = 0;
+                for (const PlayerEvent& e : m.player(1).events()) {
+                    if (e.kind == PlayerEvent::Kind::Hit) ++hits;
+                    else if (e.kind == PlayerEvent::Kind::Miss || e.kind == PlayerEvent::Kind::Overstrum) ++other;
+                }
+                const float h1 = m.player(1).stats().health;
+                if (hits == 1 && other == 0 && h1 < 2.0f) {
+                    const float zone = h0 <= tu.healthPoorMedium ? tu.healthRedMulti : h0 >= tu.healthMediumGood ? tu.healthGreenMulti : 1.0f;
+                    const int mult = std::min(4, m.player(1).stats().currentRun / 10 + 1);
+                    const float want = h0 + (sp0 ? tu.drumHealthStar[3] : tu.drumHealthGood[3]) * zone * bt.multiplier[size_t(mult - 1)];
+                    ++t.bandGainChecks;
+                    if (std::fabs(h1 - want) > 1e-5f) {
+                        if (t.bandGainFails++ == 0) std::printf("band: drum gain %.6f, want %.6f (run %d)\n", double(h1 - h0), double(want - h0), m.player(1).stats().currentRun);
+                        if (ok) why = "band: a hit's gain is not x health_band_multiplier";
+                        ok = false;
+                    }
+                }
                 m.clearEvents();
             }
             ++t.bandSongs;
@@ -444,6 +467,79 @@ bool playChart(const Globals& g, const SongInfo& song, const Chart& chart, PlayT
         } else {
             if (ok) why = "band: " + err;
             ok = false, ++t.bandFails;
+        }
+        // The drummer idle (every gem missed), guitar and bass autoplayed: the
+        // drummer's meter stops at 0, its losses there still drag the band
+        // meter (x band_zero_health_mult), and the song fails only when the
+        // band meter reaches 0 [C 0x82125A20, 0x82124900]. A few songs.
+        if (t.bandDeadRuns < 8) {
+            ms.autoplay = {true, false, true, true};
+            Match d;
+            if (d.start(chart, tu, &g, ms, 0, err)) {
+                ++t.bandDeadRuns;
+                const double frame = 1000.0 / 60.0, end = d.lastNoteEndMs() + 2000.0;
+                bool dead = false, failed = false, meterOk = true, dragged = false;
+                for (double now = -2000; now < end && !failed; now += frame) {
+                    const float b0 = d.bandMeter();
+                    const bool dead0 = Match::bandDead(d.player(1).stats().health);
+                    d.frame(now, frame, {});
+                    int misses = 0;
+                    for (const PlayerEvent& e : d.player(1).events()) misses += e.kind == PlayerEvent::Kind::Miss;
+                    d.clearEvents();
+                    for (int k = 0; k < 3; ++k) {
+                        if (d.player(k).stats().health < 0) meterOk = false;            // a member's meter stops at 0
+                        if (k != 1 && d.player(k).stats().failed) meterOk = false;      // a member never fails alone
+                    }
+                    if (d.bandMeter() < 0 || d.bandMeter() > 2.0f) meterOk = false;
+                    if (dead0 && misses > 0 && d.bandMeter() < b0) dragged = true;      // a dead member's miss still costs the band
+                    dead = dead || Match::bandDead(d.player(1).stats().health);
+                    failed = d.bandMeter() <= 0;
+                }
+                t.bandDeadMembers += dead, t.bandFailedRuns += failed;
+                if (!meterOk || !dead || !dragged) {
+                    if (ok) why = !dead ? "band: an idle drummer's meter never reached 0" : !dragged ? "band: a dead member's miss left the band meter" : "band: a meter out of range";
+                    ok = false, ++t.bandMeterFails;
+                }
+            }
+            ms.autoplay = {true, true, true, true};
+        }
+        // The band meter's formula on a fresh match (3 members, the band at
+        // 1.0): a loss of 0.04 at 0 -> 1 - 0.04 / 3 x 2.0; a singer's loss of
+        // 0.03 at 0.5 -> - 0.03 / 3 x 2.1; a gain of 6 (/ 3 = 2) -> clamped to 2 [C 0x82124900].
+        // Then Star Power revives: a member at 0 and one at 1.0; a third deploys
+        // (Select at 100): the first gets 0.25 x (1 - 0) and the band meter
+        // does not move [C script star_power_boost_other_band_members].
+        if (t.bandRevives < 4) {
+            ms.autoplay = {false, false, false, false};
+            Match r;
+            if (r.start(chart, tu, &g, ms, 0, err)) {
+                ++t.bandRevives;
+                const Match::BandTweaks& bt = r.bandTweaks();
+                float want = 1.0f - 0.04f / 3.0f * bt.zeroMult;
+                r.bandChange(-0.04f, 0.0f, false);
+                bool formula = std::fabs(r.bandMeter() - want) < 1e-6f;
+                want -= 0.03f / 3.0f * bt.multVocals;
+                r.bandChange(-0.03f, 0.5f, true);
+                formula = formula && std::fabs(r.bandMeter() - want) < 1e-6f;
+                r.bandChange(6.0f, 1.0f, false);
+                formula = formula && r.bandMeter() == 2.0f;
+                if (!formula) {
+                    if (ok) why = "band: the band meter's formula (" + std::to_string(r.bandMeter()) + ", want " + std::to_string(want) + ")";
+                    ok = false, ++t.bandFormulaFails;
+                }
+                r.player(1).setHealth(0.0f);
+                r.player(0).setStarPowerAmount(100.0f);
+                FrameInputs in{};
+                in[0].starPower = true;
+                r.frame(-2000.0, 1000.0 / 60.0, in);
+                r.clearEvents();
+                if (!r.player(0).stats().starPowerActive || std::fabs(r.player(1).stats().health - bt.spBoost) > 1e-6f ||
+                    r.player(2).stats().health != 1.0f || r.player(0).stats().health != 1.0f || r.bandMeter() != 2.0f) {
+                    if (ok) why = "band: Star Power did not revive the member (" + std::to_string(r.player(1).stats().health) + ")";
+                    ok = false, ++t.bandReviveFails;
+                }
+            }
+            ms.autoplay = {true, true, true, true};
         }
     }
     if (!chart.vocals.empty()) {
@@ -464,6 +560,94 @@ bool playChart(const Globals& g, const SongInfo& song, const Chart& chart, PlayT
             t.vocalPhrases += vp.phrases().size(), t.vocalTop += size_t(top);
             if (size_t(top) + 1 < vp.phrases().size()) {  // one phrase may round down (a tutorial's short one) [I]
                 if (ok) why = "vocals: " + std::to_string(top) + " / " + std::to_string(vp.phrases().size()) + " phrases rated the top";
+                ok = false, ++t.vocalFails;
+            }
+        }
+        // Freeform: a singer moving between the scale's two lowest notes on
+        // every beat (melodic; a held note may earn nothing, as the sustain
+        // points are truncated per frame) or any loud voice (noise) through
+        // every section; each section closed before the last phrase mark must
+        // be rated (melodic: points scored).
+        VocalPlayer ff;
+        if (!chart.vocalFreeform.empty() && ff.load(chart, g, 3)) {
+            const int32_t lastMark = chart.vocalPhrases.empty() ? 0 : chart.vocalPhrases.back().time;
+            const double end = double(lastMark) + 2000;
+            for (double now = 0; now < end; now += 1000.0 / 60.0) {
+                const int s = ff.freeformAt(now - ff.lagMs());
+                float p = -1;
+                if (s >= 0 && ff.freeform()[size_t(s)].scale) {
+                    const auto& fb = chart.fretbars;
+                    const size_t beat = size_t(std::upper_bound(fb.begin(), fb.end(), int32_t(now - ff.lagMs())) - fb.begin());
+                    for (int pc = 0, n = 0; pc < 12 && p < 0; ++pc)
+                        if ((ff.freeform()[size_t(s)].scale & (1u << (pc + 1))) && n++ == int(beat % 2)) p = float(60 + pc);
+                }
+                ff.sing(now, p, s >= 0 ? 0.3f : 0.0f);
+            }
+            std::vector<int64_t> pts(ff.freeform().size(), -1);
+            for (const VocalPlayer::Event& e : ff.takeEvents())
+                if (e.kind == VocalPlayer::Event::Kind::FreeformRated && e.phrase >= 0) pts[size_t(e.phrase)] = e.points;
+            for (size_t i = 0; i < pts.size(); ++i) {
+                const VocalPlayer::Freeform& f = ff.freeform()[i];
+                if (f.time + f.length > lastMark) continue;  // no closing mark: never rated [C 0x821641C8]
+                ++t.vocalFreeform;
+                if (pts[i] < 0 || (f.scale && pts[i] <= 0)) {
+                    if (ok) why = "vocals: freeform section " + std::to_string(i) + " not scored (" + std::to_string(pts[i]) + ")";
+                    ok = false, ++t.vocalFreeformFails;
+                } else {
+                    ++t.vocalFreeformScored;
+                }
+            }
+        }
+        // The rules on a made-up chart (once): expert, a perfect phrase, a
+        // half-sung one, a melodic and a noise freeform section.
+        if (t.vocalSongs == 1) {
+            Chart c;
+            c.song = "gd_selftest";
+            c.vocals = {{1000, 1000, 60}, {4000, 1000, 62}};
+            c.vocalPhrases = {{0, 1}, {3000, 2}, {6000, 1}, {9000, 2}, {13000, 0}};
+            c.vocalFreeform = {{7000, 900, 0x2}, {10000, 1000, 0}};
+            for (int32_t b = 0; b <= 20000; b += 500) c.fretbars.push_back(b);
+            VocalPlayer r;
+            std::string err;
+            if (!r.load(c, g, 3)) err = "the made-up chart did not load";
+            std::vector<VocalPlayer::Event> ev;
+            float sp1 = -1, hBeforeNoise = -1;
+            for (double now = 0; now < 14000 && err.empty(); now += 1000.0 / 60.0) {
+                const double at = now - r.lagMs();
+                float p = -1, loud = 0;
+                if (at >= 1000 && at < 2000) p = 60, loud = 0.3f;  // all of phrase 1
+                if (at >= 4000 && at < 4500) p = 62, loud = 0.3f;  // half of phrase 2
+                if (r.freeformAt(at) == 0) p = 60, loud = 0.3f;    // the scale's C
+                if (r.freeformAt(at) == 1) loud = 0.3f;            // noise
+                if (at >= 9900 && hBeforeNoise < 0) hBeforeNoise = r.health();
+                r.sing(now, p, loud);
+                for (const VocalPlayer::Event& e : r.takeEvents()) {
+                    ev.push_back(e);
+                    if (ev.size() == 1) sp1 = r.starPower();
+                }
+            }
+            const auto& q = r.qualities();
+            if (err.empty() && ev.size() != 4) err = std::to_string(ev.size()) + " events, not 4";
+            if (err.empty()) {
+                using K = VocalPlayer::Event::Kind;
+                auto inflated = [&](double s) { return 0.6 + 0.3 * (s - q[1].min) / (q.back().min - q[1].min); };
+                const int64_t lo = 2 * int64_t(500 * inflated(0.48)), hi = 2 * int64_t(500 * inflated(0.52)) + 2;
+                int q05 = 0;  // the last quality whose min is below 0.5 (World Tour 2, Metallica 3)
+                while (size_t(q05) + 1 < q.size() && q[size_t(q05) + 1].min < 0.5f) ++q05;
+                if (ev[0].kind != K::PhraseRated || ev[0].quality != int(q.size()) - 1 || ev[0].points != 500) err = "a perfect phrase";
+                else if (sp1 != q.back().spBoost) err = "the perfect phrase's sp_boost";
+                else if (ev[1].kind != K::PhraseRated || ev[1].quality != q05 || ev[1].points < lo || ev[1].points > hi)
+                    err = "a half-sung phrase: quality " + std::to_string(ev[1].quality) + ", " + std::to_string(ev[1].points) + " points";
+                else if (ev[2].kind != K::FreeformRated || ev[2].phrase != 0 || ev[2].points < 2 * 8 * 50)
+                    err = "the melodic section: " + std::to_string(ev[2].points) + " points";
+                else if (ev[3].kind != K::FreeformRated || ev[3].phrase != 1 || !(r.health() > hBeforeNoise))
+                    err = "the noise section";
+                else if (r.score() != ev[0].points + ev[1].points + ev[2].points)
+                    err = "the score " + std::to_string(r.score());
+            }
+            ++t.vocalRuleChecks;
+            if (!err.empty()) {
+                std::printf("selftest: vocal rules: %s\n", err.c_str());
                 ok = false, ++t.vocalFails;
             }
         }
@@ -507,10 +691,16 @@ void printPlayTotals(const PlayTotals& t) {
     std::printf("calibration (#69): %zu guitar expert runs played when heard, %zu failed\n", t.calibrationRuns, t.calibrationFails);
     std::printf("easy chords (GDALL-039): %zu guitar expert chords checked off and on, %zu failed\n", t.easyChordRuns, t.easyChordFails);
     std::printf("band (GHWT): %zu songs with guitar + drums + bass at once, %zu notes, %zu songs failed\n", t.bandSongs, t.bandNotes, t.bandFails);
+    std::printf("band meter (Metallica): %zu hit gains x health_band_multiplier checked, %zu differed; idle drummer %zu runs (%zu reached 0, "
+                "%zu band fails, %zu errors); formula errors %zu; Star Power revives %zu checked, %zu failed\n",
+                t.bandGainChecks, t.bandGainFails, t.bandDeadRuns, t.bandDeadMembers, t.bandFailedRuns, t.bandMeterFails, t.bandFormulaFails,
+                t.bandRevives, t.bandReviveFails);
     std::printf("drums (gh4 chart): %zu charts, %zu gems, %zu hit, %zu phrases captured, Star Power %zu times, %zu charts failed\n",
                 t.drumCharts, t.drumChartGems, t.drumChartHit, t.drumPhrases, t.drumStarPower, t.drumChartFails);
     std::printf("vocals (gh4): %zu songs, %zu notes, %zu lyric lines parsed; the bot singer: %zu / %zu phrases rated the top, %zu songs failed\n",
                 t.vocalSongs, t.vocalNotes, t.vocalLyrics, t.vocalTop, t.vocalPhrases, t.vocalFails);
+    std::printf("vocals freeform (gh4): %zu / %zu sections scored, %zu failed; the rules on a made-up chart: %zu checked\n",
+                t.vocalFreeformScored, t.vocalFreeform, t.vocalFreeformFails, t.vocalRuleChecks);
     std::printf("autoplay: score (strummed) %lld, HOPO landings %zu, phrases captured %zu, charts failing %zu\n",
                 static_cast<long long>(t.score), t.hopos, t.phrasesCaptured, t.failedCharts);
 }

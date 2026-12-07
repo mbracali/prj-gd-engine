@@ -79,6 +79,8 @@ struct MatchSetup {
     // The judge's input offset (ms): time_input_offset - lag_calibration [C script gem_scroller].
     float inputOffsetMs = 0;
     uint32_t seed = 0x47483307;
+    // The band (GameMode::Band): a singer besides the Match's sides (one more member).
+    bool bandSinger = false;
 };
 
 // The players of one song and the rules between them: co-op's shared run
@@ -202,6 +204,29 @@ public:
     };
     const Counters& counters() const { return counters_; }
 
+    // -- GHWT's band (GameMode::Band; the game's cooperative p2-p4 modes), docs/FINDINGS.md "The band meter".
+    // The members: the sides plus the singer (MatchSetup::bandSinger), the
+    // mode's num_players [C 0x821298C8].
+    int bandMembers() const { return n_ + (setup_.bandSinger ? 1 : 0); }
+    // The band meter [C 0x821533F8]: the members' meters averaged, a member
+    // below 0 counting its meter x members x band_dead_players_tweak (1.0;
+    // the singer band_dead_vocals_tweak, 2.5). The song fails when it reaches
+    // 0 (checked after each miss in a cooperative mode) [C 0x8211E2F0 at 0x8211e95c].
+    float bandMeter(float singerHealth = 0) const;
+    // A member below 0 is out ("dead") until a hit or a band mate's Star Power brings it back [C 0x8211DCD8, 0x821533F8].
+    static bool bandDead(float health) { return health <= 0; }
+    // A member's Star Power deploys: every other member under 1.0 gains
+    // band_max_star_power_health_boost x (1 - meter) [C script
+    // star_power_boost_other_band_members, from star_power_activate_and_drain].
+    // `from` a side, or -1 the singer. The singer's own meter: bandBoosted().
+    void bandStarPower(int from);
+    float bandBoosted(float health) const { return health < 1.0f ? health + band_.spBoost * (1.0f - health) : health; }
+    struct BandTweaks {
+        float deadPlayers = 1.0f, deadVocals = 2.5f, spBoost = 0.25f;  // [C data band_dead_*_tweak, band_max_star_power_health_boost]
+        std::array<float, 4> multiplier{1.0f, 1.167f, 1.333f, 1.5f};    // [C data health_band_multiplier]
+    };
+    const BandTweaks& bandTweaks() const { return band_; }
+
 private:
     void fill(Side& s, int idx, double now);
     void battleFrame(double now, double dt, FrameInputs& in);
@@ -237,4 +262,5 @@ private:
         float pct = 0, fraction = 0;
     };
     std::vector<BossDamage> bossDamage_;
+    BandTweaks band_;
 };

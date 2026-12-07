@@ -45,6 +45,8 @@ bool Tuning::load(const Globals& g) {
     opt("drum_kick_score_mult", drumKickScoreMult);
     opt("drum_orange_cymbal_score_mult", drumOrangeCymbalScoreMult);
     opt("drum_star_power_grace_period", drumStarPowerGraceMs);
+    if (const qb::Value* v = g.find(0x98c11bcbu); v && (v->type == qb::Type::Float || v->type == qb::Type::Int))
+        drumCymbalWindowMs = v->number() * (v->number() < 1.0f ? 1000.0f : 1.0f);  // seconds or ms [I: the unit]
     num("default_hammer_on_measure_scale", defaultHammerOnMeasureScale);
     num("strum_before_forming", strumBeforeForming);
     num("form_before_strumming", formBeforeStrumming);
