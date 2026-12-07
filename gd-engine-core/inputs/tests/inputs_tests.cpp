@@ -91,6 +91,10 @@ GDCORE_TEST(inputs_detect_owner_pads) {
     GDCORE_CHECK(in::detectProfile(bitdo) == in::ProfileId::XInput8BitDo);
     GDCORE_CHECK(in::detectProfile(drums) == in::ProfileId::XInputDrums);
     GDCORE_CHECK(in::displayName(crkd) == "CRKD Guitar" && in::displayName(x360) == "Xbox 360 Controller");
+    // The keyboards SDL listed on the owner's machine (Wayland / XWayland): none is a player's own.
+    for (const char* v : {"Virtual core keyboard (seat0)", "Virtual core keyboard", "Virtual core XTEST keyboard", "xwayland-keyboard:11"})
+        GDCORE_CHECK(!in::isPhysicalKeyboard(v));
+    GDCORE_CHECK(in::isPhysicalKeyboard("Logitech K380s") && in::isPhysicalKeyboard("AT Translated Set 2 keyboard"));
 }
 
 GDCORE_TEST(inputs_drum_decoding) {

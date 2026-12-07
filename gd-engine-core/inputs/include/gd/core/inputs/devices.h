@@ -38,4 +38,12 @@ ProfileId detectProfile(const DeviceIdentity& d);
 // generic one hiding a guitar or drum kit ("CRKD Guitar"), else SDL's name.
 std::string displayName(const DeviceIdentity& d);
 
+// Multiple keyboards (12-07 spec, docs/gamepad-profiles.md "Multiple
+// keyboards"): SDL gives each keyboard its own SDL_KeyboardID on Windows and
+// native X11, so two players can each have one. X11 also lists virtual ones
+// ("Virtual core keyboard", "... XTEST keyboard"), XWayland one
+// "xwayland-keyboard", and Wayland merges every keyboard into one seat: those
+// are never a player's own keyboard.
+bool isPhysicalKeyboard(const std::string& sdlName);
+
 }  // namespace gd::core::inputs

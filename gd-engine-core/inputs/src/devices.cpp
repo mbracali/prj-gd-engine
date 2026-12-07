@@ -69,4 +69,12 @@ std::string displayName(const DeviceIdentity& d) {
     return d.sdlName.empty() ? "Gamepad" : d.sdlName;
 }
 
+bool isPhysicalKeyboard(const std::string& sdlName) {
+    const std::string n = lower(sdlName);
+    if (n.empty()) return false;
+    for (const char* v : {"virtual core", "xtest", "xwayland", "(seat", "virtual keyboard"})
+        if (has(n, v)) return false;
+    return true;
+}
+
 }  // namespace gd::core::inputs

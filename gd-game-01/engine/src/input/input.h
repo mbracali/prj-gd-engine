@@ -366,6 +366,29 @@ private:
         std::array<bool, size_t(Control::Count)> down{};
         float whammyAxis = 0;
     };
+    // Multiple keyboards (12-07 spec; docs/gamepad-profiles.md): every
+    // physical keyboard SDL reports on its own (Windows, native X11; Wayland
+    // merges them) is also a device "kbd:<SDL id>", saved by its name. Bound
+    // to a player it plays with its own keys, bindings and Require Strum; a
+    // keyboard without a player keeps working as "keyboard", the shared one.
+    struct ExtraKeyboard {
+        std::string id, name, guid;  // "kbd:<SDL id>", SDL's name, "keyboard:<name>"
+        int slot = -1;
+        std::set<SDL_Keycode> keys;
+        std::array<bool, size_t(Control::Count)> down{};
+    };
+    std::map<SDL_KeyboardID, ExtraKeyboard> kbs_;
+    uint64_t kbRefreshNs_ = 0;
+    void refreshKeyboards();
+    void addKeyboard(SDL_KeyboardID id, const char* name);
+    ExtraKeyboard* kbById(const std::string& id);
+    const ExtraKeyboard* kbById(const std::string& id) const;
+    bool multiKeyboard() const { return kbs_.size() >= 2; }
+    void updateKeyboard(ExtraKeyboard& kb, const SDL_KeyboardEvent& k, std::vector<InputEvent>& out);
+  public:
+    // The self-test: a keyboard as SDL would announce it.
+    void testAddKeyboard(SDL_KeyboardID id, const char* name) { addKeyboard(id, name); }
+  private:
     std::unique_ptr<MidiIn> midi_;
     std::map<std::string, MidiDev> midiDevs_;  // by id
     uint64_t midiRefreshNs_ = 0;
