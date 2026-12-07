@@ -13,6 +13,8 @@
 
 #include "data/json.h"
 #include "input/midi_in.h"
+#include "gd/core/inputs/devices.h"
+#include "gd/core/inputs/profiles.h"
 #include "platform/paths.h"
 
 namespace {
@@ -140,6 +142,32 @@ const char* const kKindKeys[] = {"button", "axis_pos", "axis_neg", "axis_any", "
 constexpr size_t kKinds = 7;
 // controllers.json "type" values, by Input::Profile (Keyboard is not a choice).
 const char* const kTypeKeys[] = {"ps2_guitar", "xbox_guitar", "rock_band", "gamepad"};
+// The profiles a pad can be (docs/gamepad-profiles.md): the 12-07 spec's pad
+// profiles from gdcore_inputs, then GH1's own guitar types. Each sets the
+// pad's layout (its Profile); controllers.json saves the key as "profile".
+namespace core = gd::core::inputs;
+struct NamedProfile {
+    const char* key;
+    const char* name;
+    int profile;  // Input::Profile
+};
+const std::vector<NamedProfile>& padProfiles() {
+    // Input::Profile order: Ps2Guitar, XboxGuitar, RockBand, Joypad.
+    static const std::vector<NamedProfile> v = {
+        {core::profileInfo(core::ProfileId::XInputGamepad).key, core::profileInfo(core::ProfileId::XInputGamepad).name, 3},
+        {core::profileInfo(core::ProfileId::XInput8BitDo).key, core::profileInfo(core::ProfileId::XInput8BitDo).name, 3},
+        {core::profileInfo(core::ProfileId::XInputGuitar).key, core::profileInfo(core::ProfileId::XInputGuitar).name, 1},
+        {core::profileInfo(core::ProfileId::CrkdGuitar).key, core::profileInfo(core::ProfileId::CrkdGuitar).name, 1},
+        {"ps2_guitar", "PS2 Guitar (adapter)", 0},
+        {"rock_band_hid", "Rock Band Guitar (PS3 / Wii / RB4)", 2},
+    };
+    return v;
+}
+const NamedProfile* padProfile(const std::string& key) {
+    for (const NamedProfile& n : padProfiles())
+        if (key == n.key) return &n;
+    return nullptr;
+}
 constexpr size_t kRawEvents = 400;
 
 std::string prefPath(const char* file) {
@@ -391,6 +419,7 @@ void Input::load() {
         else if (guid == "keyboard" && d["frets_strum"].truthy()) requireStrum_[guid] = false;  // version 1
         for (int t = 0; t < 4; ++t)
             if (d["type"].str() == kTypeKeys[t]) types_[guid] = Profile(t);
+        if (const NamedProfile* n = padProfile(d["profile"].str())) named_[guid] = n->key, types_[guid] = Profile(n->profile);
         if (d["bindings"].type != Json::Type::Object) continue;
         // A control saved empty stays unbound; one missing takes the default.
         // The defaults by the device's type are not known before it connects:
@@ -438,6 +467,7 @@ void Input::save() const {
         if (auto it = requireStrum_.find(g); it != requireStrum_.end()) d.set("require_strum", Json::boolean(it->second));
         if (auto it = players_.find(g); it != players_.end()) d.set("player", Json::number(it->second));
         if (auto it = types_.find(g); it != types_.end()) d.set("type", Json::string(kTypeKeys[size_t(it->second)]));
+        if (auto it = named_.find(g); it != named_.end()) d.set("profile", Json::string(it->second));
         for (const auto& [id, p] : pads_)
             if (p.guid == g) d.set("name", Json::string(p.name));
         for (const auto& [id, m] : midiDevs_)
@@ -529,7 +559,15 @@ void Input::handle(const SDL_Event& e, std::vector<InputEvent>& out) {
         // ("CRKD Guitar"), not a second "Xbox 360 Controller".
         if (const std::string usb = usbProduct(id); usb.find("guitar") != std::string::npos || usb.find("drum") != std::string::npos)
             np.name = usbProduct(id, true);
+        // The default profile it is (gdcore_inputs' detection), or GH1's own type.
+        {
+            const core::ProfileId cp = core::detectProfile(core::identify(id));
+            np.namedDetected = profile == Profile::RockBand ? "rock_band_hid" : profile == Profile::Ps2Guitar ? "ps2_guitar"
+                               : profile == Profile::XboxGuitar ? (cp == core::ProfileId::CrkdGuitar ? "crkd_guitar" : "xinput_guitar")
+                               : (cp == core::ProfileId::XInput8BitDo ? "xinput_8bitdo" : "xinput_gamepad");
+        }
         if (auto t = types_.find(np.guid); t != types_.end()) np.profile = profile = t->second;  // chosen in GAMEPADS
+        if (auto n = named_.find(np.guid); n != named_.end()) np.named = n->second;
         // The axes' rest values as connected (a whammy bar rests at -32768).
         for (int a = 0; a < SDL_GAMEPAD_AXIS_COUNT; ++a) np.axes[size_t(a)] = np.rest[size_t(a)] = SDL_GetGamepadAxis(pad, SDL_GamepadAxis(a));
         // Some report zeros until their first report: the rest values settle first.
@@ -622,9 +660,44 @@ void Input::cycleDeviceType(const std::string& id, int dir) {
     for (int k = 0; k < 5; ++k)
         if (kOrder[k] == cur) i = k;
     i = (i + (dir < 0 ? 4 : 1)) % 5;
+    named_.erase(p->guid), p->named.clear();  // the type alone: the profile shows Auto
     if (kOrder[i] < 0) types_.erase(p->guid), p->profile = p->detected;
     else types_[p->guid] = p->profile = Profile(kOrder[i]);
     p->down = {};  // the controls start released under the new type
+    resync(id);
+    save();
+}
+
+std::string Input::profileLabel(const std::string& id) const {
+    if (const Pad* p = padById(id)) {
+        if (!p->named.empty())
+            if (const NamedProfile* n = padProfile(p->named)) return n->name;
+        const NamedProfile* d = padProfile(p->namedDetected);
+        return std::string("Auto (") + (d ? d->name : profileName(p->detected)) + ")";
+    }
+    if (midiById(id)) return core::profileInfo(core::ProfileId::GenericMidi).name;
+    if (id == "touch") return core::profileInfo(core::ProfileId::Touch).name;
+    return core::profileInfo(core::ProfileId::Keyboard).name;
+}
+
+void Input::cycleProfile(const std::string& id, int dir) {
+    Pad* p = padById(id);
+    if (!p) return;
+    const auto& list = padProfiles();
+    const int n = int(list.size()) + 1;  // Auto first
+    int i = 0;
+    for (int k = 0; k < int(list.size()); ++k)
+        if (p->named == list[size_t(k)].key) i = k + 1;
+    i = (i + (dir < 0 ? n - 1 : 1)) % n;
+    if (i == 0) {
+        named_.erase(p->guid), types_.erase(p->guid);
+        p->named.clear(), p->profile = p->detected;
+    } else {
+        const NamedProfile& np = list[size_t(i - 1)];
+        named_[p->guid] = p->named = np.key;
+        types_[p->guid] = p->profile = Profile(np.profile);
+    }
+    p->down = {};  // the controls start released under the new layout
     resync(id);
     save();
 }
@@ -657,7 +730,7 @@ bool Input::writeReport() const {
             << ", GUID " << p.guid << ", SDL type " << (SDL_GetGamepadStringForType(SDL_GetGamepadType(p.pad)) ? SDL_GetGamepadStringForType(SDL_GetGamepadType(p.pad)) : "?")
             << ", " << (j ? SDL_GetNumJoystickButtons(j) : 0) << " buttons, " << (j ? SDL_GetNumJoystickAxes(j) : 0) << " axes, "
             << (j ? SDL_GetNumJoystickHats(j) : 0) << " hats\n"
-            << "  Type: " << deviceType(sid) << ", player " << (p.slot < 0 ? std::string("none") : std::to_string(p.slot + 1)) << "\n";
+            << "  Profile: " << profileLabel(sid) << "\n  Type: " << deviceType(sid) << ", player " << (p.slot < 0 ? std::string("none") : std::to_string(p.slot + 1)) << "\n";
         if (char* m = SDL_GetGamepadMapping(p.pad)) {
             out << "  SDL mapping: " << m << "\n";
             SDL_free(m);
@@ -1200,8 +1273,15 @@ void Input::setInstrument(const std::string& id, Instrument i) {
     // A guitar: the detected guitar type, else a PS2 guitar (adapter); the
     // exact guitar type stays a choice (deviceType / cycleDeviceType).
     Profile to = i == Instrument::Gamepad ? Profile::Joypad : p->detected != Profile::Joypad ? p->detected : Profile::Ps2Guitar;
-    if (to == p->detected) types_.erase(p->guid);
-    else types_[p->guid] = to;
+    if (to == p->detected) types_.erase(p->guid), named_.erase(p->guid), p->named.clear();
+    else {
+        types_[p->guid] = to;
+        // The profile that gives this layout (the detected one when it does).
+        const NamedProfile* d = padProfile(p->namedDetected);
+        std::string key = to == Profile::Ps2Guitar ? "ps2_guitar" : to == Profile::Joypad ? "xinput_gamepad" : "xinput_guitar";
+        if (d && Profile(d->profile) == to) key = d->key;
+        named_[p->guid] = p->named = key;
+    }
     p->profile = to;
     p->down = {};
     resync(id);
