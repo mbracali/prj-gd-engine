@@ -20,6 +20,9 @@ struct FrameInput {
     bool starPower = false;  // Select held this frame (deploys at once) [C 0x82112D7C]
     bool tilt = false;       // the guitar tilted this frame (deploys after star_power_trigger_frames frames) [C 0x82112F28]
     float whammy = 0;      // 0 rest .. 1
+    // Drums (wave 12): the pads struck this frame, in the drum track's lane
+    // bits (bit 0 red .. 4 green, 5 kick; note_track.h buildDrumTrack).
+    uint8_t pads = 0;
 };
 
 struct PlayerEvent {
@@ -110,6 +113,16 @@ public:
     // Song length for the invincibility window (health_invincible_time).
     void setSongLengthMs(double ms) { songLengthMs_ = ms; }
     void setRules(const PlayerRules& r) { rules_ = r; }
+    // GHWT drums (wave 12): each pad of a gem is struck on its own inside the
+    // hit window (FrameInput::pads); the gem counts once all its pads are hit.
+    // No strum, sustain or HOPO; scoring, the multiplier, Star Power and the
+    // rock meter are the guitar's. Star Power deploys from both cymbals
+    // (yellow + orange) struck together [I: GHWT's manual; the judge's own
+    // drum rules are not read from the binary yet, docs/FINDINGS.md "Drums"].
+    void setDrums(bool on) { drums_ = on; }
+    bool drums() const { return drums_; }
+    // The pads of note `i` struck so far (drums).
+    uint8_t padsHit(size_t i) const { return i < padsHit_.size() ? padsHit_[i] : 0; }
     const PlayerRules& rules() const { return rules_; }
     // Co-op: the other player (shared run for the multiplier, shared Star Power).
     void setPartner(Player* p) { partner_ = p; }
@@ -178,4 +191,8 @@ private:
         int awarded = 0;
         double lastMs = 0;
     } sus_;
+    bool drums_ = false;
+    std::vector<uint8_t> padsHit_;
+    double cymbalsAt_[2] = {-1e18, -1e18};  // the last yellow / orange cymbal strike
+    void drumFrame(double now, double dt, const FrameInput& in);
 };

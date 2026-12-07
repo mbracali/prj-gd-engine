@@ -35,6 +35,16 @@ bool Tuning::load(const Globals& g) {
     num("hammer_time_early", hammerTimeEarly);
     num("hammer_time_late", hammerTimeLate);
     num("split_late_percent", splitLatePercent);
+    // The drum values are optional (older data has none): the defaults stay.
+    auto opt = [&](const char* name, float& out) {
+        const qb::Value* v = g.find(qbkey::key(name));
+        if (v && (v->type == qb::Type::Float || v->type == qb::Type::Int)) out = v->number();
+    };
+    opt("drum_time_early", drumTimeEarly);
+    opt("drum_time_late", drumTimeLate);
+    opt("drum_kick_score_mult", drumKickScoreMult);
+    opt("drum_orange_cymbal_score_mult", drumOrangeCymbalScoreMult);
+    opt("drum_star_power_grace_period", drumStarPowerGraceMs);
     num("default_hammer_on_measure_scale", defaultHammerOnMeasureScale);
     num("strum_before_forming", strumBeforeForming);
     num("form_before_strumming", formBeforeStrumming);

@@ -15,6 +15,12 @@ struct Tuning {
     float checkTimeEarly = 0, checkTimeLate = 0;
     float hammerTimeEarly = 0, hammerTimeLate = 0;
     float splitLatePercent = 0;
+    // GHWT drums (wave 12) [C data guitar_tweaks.qb drum_time_early / _late,
+    // drum_tweaks.qb drum_kick_score_mult, drum_orange_cymbal_score_mult,
+    // drum_star_power_grace_period (ms)]; defaults as GHWT has them.
+    float drumTimeEarly = 0.1f, drumTimeLate = 0.08f;
+    float drumKickScoreMult = 1.5f, drumOrangeCymbalScoreMult = 1.2f;
+    float drumStarPowerGraceMs = 250;
     float defaultHammerOnMeasureScale = 0;
     float strumBeforeForming = 0, formBeforeStrumming = 0, ignoreStrumsAfterHammers = 0;
     bool disallowToleranceStrums = false, clearHistoryOnHit = false;

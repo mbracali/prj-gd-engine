@@ -291,9 +291,9 @@ int runInputChecks() {
             return check.failures;
         }
         const std::string g = "pad:" + std::to_string(guitarId), p = "pad:" + std::to_string(padId);
-        check(in.deviceType(g) == "Auto (Xbox 360 guitar)", "the XInput guitar is an Xbox 360 guitar");
+        check(in.deviceType(g) == "Auto (XInput Guitar (Harmonix 1))", "the XInput guitar is an Xbox 360 guitar");
         check(in.gh2Type(g) == "hx_guitar_xbox_new", "... GH2's hx_guitar_xbox_new");
-        check(in.deviceType(p) == "Auto (Gamepad)" && in.gh2Type(p) == "joypad_guitar", "the Xbox 360 pad is GH2's joypad_guitar");
+        check(in.deviceType(p) == "Auto (XInput Gamepad)" && in.gh2Type(p) == "joypad_guitar", "the Xbox 360 pad is GH2's joypad_guitar");
         check(in.devices().size() == 4, "devices(): keyboard, touch and the two pads");
 
         // The whammy bar rests at -32768: read as the rest during the 300 ms settle.
@@ -408,9 +408,9 @@ int runInputChecks() {
 
         // Type cycling: Auto -> Xbox 360 guitar -> Gamepad, saved per model.
         in.cycleDeviceType(g, 1);
-        check(in.deviceType(g) == "Xbox 360 guitar", "Type cycles to a chosen Xbox 360 guitar");
+        check(in.deviceType(g) == "XInput Guitar (Harmonix 1)", "Type cycles to a chosen Xbox 360 guitar");
         in.cycleDeviceType(g, 1);
-        check(in.deviceType(g) == "Gamepad" && in.gh2Type(g) == "joypad_guitar", "... then to Gamepad");
+        check(in.deviceType(g) == "XInput Gamepad" && in.gh2Type(g) == "joypad_guitar", "... then to Gamepad");
         check(readFile(dir + "controllers.json").find("\"gamepad\"") != std::string::npos, "... saved in controllers.json");
         in.setInGame(true);
         // Right shoulder is the yellow fret in the joypad layout (and nothing in
@@ -424,8 +424,8 @@ int runInputChecks() {
         SDL_SetJoystickVirtualButton(guitar, SDL_GAMEPAD_BUTTON_RIGHT_SHOULDER, false);
         pump(in, evs);
         in.setInGame(false);
-        for (int k = 0; k < 4; ++k) in.cycleDeviceType(g, 1);
-        check(in.deviceType(g) == "Auto (Xbox 360 guitar)", "... and back to Auto");
+        for (int k = 0; k < 6; ++k) in.cycleDeviceType(g, 1);
+        check(in.deviceType(g) == "Auto (XInput Guitar (Harmonix 1))", "... and back to Auto");
 
         // A D-pad SDL's mapping reads from an axis resting off centre (an
         // adapter's): nothing at rest, a press from that rest, and no chatter

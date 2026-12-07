@@ -437,6 +437,68 @@ pads (the active mis-detection error).
   into it, no Overdrive/fill deploy). Wiring it in is the remaining increment;
   it must keep the guitar path untouched for a guitar seat.
 
+## Wave 12 — drums and vocals played (2026-12-07)
+
+The owner's 12-07 gamepad spec asked for World Tour's drums and vocals in
+the menus and in gameplay. What was found on the disc and in the scripts,
+and what the port does with it.
+
+### Drums
+- **The real drum part** is `<song>_song_drum_<Diff>` in each song's
+  `.mid.qb` (the port only read the drummer's animation track,
+  `_drums_notes`, before): (time, packed) pairs, packed = flags << 16 |
+  length. The pad bits, matched against the animation track's kit-piece
+  notes at the same times on four songs: **0x01 green (floor tom), 0x02 red
+  (snare), 0x04 yellow (hi-hat cymbal), 0x08 blue (toms), 0x10 orange
+  (crash cymbal), 0x20 kick**. Star Power phrases: `<song>_drum_<Diff>_Star`
+  (as the guitar's); drum fills `<song>_<Diff>_DrumFill` ([start, end]).
+  Bits 0x0f80 / 0x1000 appear on ~2 % of gems in some songs [I: per-pad
+  marks, perhaps accents / ghost notes; not used].
+- **Tuning** [C data]: `guitar_tweaks.qb` drum_time_early 0.1 s,
+  drum_time_late 0.08 s, drum_accent_hit_velocity_threshold 80;
+  `drum_tweaks.qb` drum_kick_score_mult 1.5, drum_orange_cymbal_score_mult
+  1.2, drum_accent_score_mult 1.5, drum_star_power_grace_period 250,
+  drum_fill_score_per_hit 1, drum_sustain_max_gap 250.
+- **The port** (`Player::setDrums`, `buildDrumTrack`): each pad of a gem is
+  struck on its own inside drum_time_early / _late; the gem counts once all
+  its pads are hit; the guitar's scoring (x kick / orange multipliers),
+  multiplier, Star Power phrases, rock meter and fail. Star Power deploys
+  from both cymbals struck within the grace period [I: GHWT's manual; the
+  binary's drum judge is not read]. Extra hits are not punished [I]. The
+  highway: the kit's lanes (red, yellow, blue, orange, green) with the
+  gem colours, the kick a bar in standard_gems' col_purple [I: its shape].
+  A device set to Drums (a detected kit, or the Instrument dropdown) plays
+  the drums; `GD07_INSTRUMENT=drums` forces it. Self-test: every drum chart
+  autoplayed to 100 %.
+
+### Vocals
+- **Chart** [C data]: `<song>_song_vocals` (time, length, pitch) triples
+  (pitch 2: a 1 ms slide connector between two notes; 26: a talkie — from
+  the data of four songs), `<song>_vocals_phrases` (time, kind) — kind 0 a
+  break, 1 / 2 alternate phrases [I], `<song>_vocals_note_range`,
+  `<song>_vocals_freeform`, `<song>_lyrics` {time, text key}; the lyric
+  strings are in the song pak's `<song>.mid.qs`.
+- **Tuning** [C data]: `vocal_difficulty.<diff>` (leniency pitch_class +
+  cents, slide_leniency, hit_credit 0.5, phrase_score 200..500),
+  `vocal_phrase_qualities` (min 0 / 0.2 / 0.4 / 0.6 / 0.8; health -4 .. +3;
+  sp_boost 0 / 0 / 0 / 8 / 25), vocal_pitch_detection_lag 32 ms,
+  `vocal_mic_type_props` (noise gate, star_power_peak / _frames for a shout).
+- **The port** (`game/vocal_player`, `render/vocal_highway`,
+  `audio/vocal_input` + `pitch_detector` from gd05): time sung in tune
+  (pitch class, any octave) / the phrase's note time gives the rating;
+  points = phrase_score x share x multiplier [I]; health = quality.health x
+  0.05 [I]; Star Power from the quality's sp_boost, deployed by Select or a
+  shout; drain 16 s [I]. The highway's colours and sizes are the scripts'
+  vocal_* values; its placement, arrow and lyric layout are [I] until
+  compared with the original in Xenia. Freeform sections are not scored yet.
+
+### Not done yet
+- Four players (a band: guitar, bass, drums, vocals at once) — the port's
+  match and HUD are GH3's two-player ones.
+- The binary's own drum / vocal judges (PitchDetectWav, the VocalsHighway
+  component, drum_multi_hit) are not read; the [I] items above come from
+  that.
+
 ## Onboarding Step 2 — encoders + model explorer (2026-11-24)
 
 Aggregate-first verification of the onboarding spec's Step 2 (gate 16%): can the

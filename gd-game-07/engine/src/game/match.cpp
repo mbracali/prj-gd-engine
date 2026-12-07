@@ -150,6 +150,13 @@ bool Match::start(const Chart& chart, const Tuning& tuning, const Globals* g, co
             scoreInfo(s, base);
             s.phraseCount = int(base.phrases.size());
             if (!base.notes.empty()) lastNoteEnd_ = std::max(lastNoteEnd_, double(base.notes.back().time + base.notes.back().length));
+        } else if (setup.drums[size_t(i)]) {
+            s.live = buildDrumTrack(chart, s.diff);  // GHWT drums (wave 12)
+            scoreInfo(s, s.live);
+            int last = -1;
+            for (const TrackNote& n : s.live.notes)
+                if (n.phrase >= 0 && n.phrase != last) last = n.phrase, ++s.phraseCount;
+            if (!s.live.notes.empty()) lastNoteEnd_ = std::max(lastNoteEnd_, double(s.live.notes.back().time));
         } else {
             s.live = buildTrack(chart, part, s.diff, tuning, setup.hopoScale);
             if (setup.mode == GameMode::FaceOff) s.live = faceOffTrack(s.live, i == 0 ? chart.faceOffP1 : chart.faceOffP2);
@@ -160,11 +167,12 @@ bool Match::start(const Chart& chart, const Tuning& tuning, const Globals* g, co
             if (!s.live.notes.empty()) lastNoteEnd_ = std::max(lastNoteEnd_, double(s.live.notes.back().time + s.live.notes.back().length));
         }
         if (s.live.notes.empty() && !s.incremental && setup.mode != GameMode::FaceOff) {
-            err = std::string(partName(part)) + " " + difficultyName(s.diff) + " has no notes";
+            err = std::string(setup.drums[size_t(i)] ? "Drums" : partName(part)) + " " + difficultyName(s.diff) + " has no notes";
             return false;
         }
         s.player = std::make_unique<Player>(s.live, tuning, s.diff, setup.noFail && !(setup.mode == GameMode::Boss && i == 1),
                                             setup.inputOffsetMs);
+        s.player->setDrums(setup.drums[size_t(i)]);
     }
     // The rules per mode.
     for (int i = 0; i < n_; ++i) {

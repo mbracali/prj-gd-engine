@@ -51,6 +51,15 @@ public:
     void setContainerX(float x);
     // lefthanded_gems / lefthanded_button_ups from the lefty flip option [C script start_gem_scroller].
     void setLefty(bool lefty) { lefty_ = lefty; }
+    // GHWT drums (wave 12): the lanes are the kit's, left to right red,
+    // yellow, blue, orange, green (the gem colours by lane), and the kick
+    // (track bit 5) a bar across the highway in standard_gems' col_purple
+    // [C data colour; I: the bar's shape and size, to be checked in Xenia].
+    void setDrums(bool on) { drums_ = on; }
+    int colorOf(int lane) const {
+        static constexpr int kDrum[5] = {1, 2, 3, 4, 0};
+        return drums_ ? kDrum[lane] : lane;
+    }
     // The song's gem_offset (ms): gems and fretbars reach the playline that
     // much later (gem_scroller's gem_offset = default + the song's) [C script].
     void setGemOffset(double ms) { gemOffsetMs_ = ms; }
@@ -218,6 +227,7 @@ private:
     uint32_t surfaceTex_ = 0x2C0ED3FD;  // global fallback highway texture [C data]
     float tiling_ = 1.5f;                // gHighwayTiling1
     bool lefty_ = false;
+    bool drums_ = false;
     double gemOffsetMs_ = 0;
     // The intro (move_highway_2d, intro_buttonup_ripple) [C scripts].
     double startMs_ = 0;

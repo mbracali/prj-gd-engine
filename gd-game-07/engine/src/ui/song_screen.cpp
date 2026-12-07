@@ -17,6 +17,7 @@
 
 #include "audio/mixer.h"
 #include "audio/song_stream.h"
+#include "data/qs.h"
 #include "data/band.h"
 #include "data/disc.h"
 #include "data/qbkey.h"
@@ -207,6 +208,29 @@ bool SongScreen::start(const Disc& disc, const Globals& g, const SongInfo& song,
     ms.players = players;
     ms.difficulty = setup.difficulty;
     for (int i = 0; i < 2; ++i) ms.part[size_t(i)] = setup.rhythm[size_t(i)] ? Part::Rhythm : Part::Guitar;
+    ms.drums = setup.drums;
+    // GHWT vocals (wave 12): player 1 sings; the guitar part is a hidden bot.
+    if (setup.vocals[0] && !twoPlayers_) {
+        auto vp = std::make_unique<VocalPlayer>();
+        if (vp->load(chart_, g, difficulty_)) {
+            vocals_ = std::move(vp);
+            vocalBot_ = autoplay, vocalNoFail_ = noFail;
+            ms.autoplay[0] = true, ms.drums[0] = false;
+            vocalHw_.init(g);
+            if (!autoplay || SDL_getenv("GD07_VOCALS_FILE")) {
+                mic_ = std::make_unique<VocalInput>();
+                std::string err;
+                if (mic_->open("sdl3", err, setup.micDevice)) SDL_Log("vocals: the voice from %s", mic_->name().c_str());
+                else SDL_Log("vocals: no microphone (%s): the judge hears silence", err.c_str()), mic_.reset();
+            }
+            size_t resolved = 0;
+            for (const LyricLine& l : chart_.lyrics) resolved += !qstr::text(l.text).empty();
+            SDL_Log("vocals: %zu phrases, %zu notes, %zu / %zu lyrics with text (first: \"%s\")", vocals_->phrases().size(), vocals_->notes().size(),
+                    resolved, chart_.lyrics.size(), chart_.lyrics.empty() ? "" : qstr::text(chart_.lyrics[0].text).c_str());
+        } else {
+            SDL_Log("vocals: %s has no vocal part; playing the guitar", song.name.c_str());
+        }
+    }
     ms.autoplay = {autoplay, autoplay};
     ms.travelMs = {double(highway_.travelMs()), double(twoPlayers_ ? highway2_.travelMs() : highway_.travelMs())};
     ms.hopoScale = scale;
@@ -227,6 +251,8 @@ bool SongScreen::start(const Disc& disc, const Globals& g, const SongInfo& song,
         if (!match_->start(chart_, tuning_, &g, ms, setup.bossProps, error)) return false;
     }
     player_ = &match_->player(0);
+    highway_.setDrums(setup.drums[0]);  // GHWT drums (wave 12): the kit's lanes and the kick bar
+    if (twoPlayers_) highway2_.setDrums(setup.drums[1]);
     if (match_->lastNoteEndMs() <= 0) {
         error = song.name + " has no " + difficultyName(difficulty_) + " chart for this mode";
         return false;
@@ -369,7 +395,9 @@ bool SongScreen::start(const Disc& disc, const Globals& g, const SongInfo& song,
 
 void SongScreen::handle(const InputEvent& e) {
     const size_t p = (twoPlayers_ && e.player == 1) ? 1 : 0;
-    if (isFret(e.action)) {
+    if (isPad(e.action)) {  // GHWT drums: a strike (pads are momentary: only the press)
+        if (e.down) pads_[p] = uint8_t(pads_[p] | (1u << padLane(e.action)));
+    } else if (isFret(e.action)) {
         const uint8_t bit = uint8_t(1u << fretOf(e.action));
         held_[p] = e.down ? uint8_t(held_[p] | bit) : uint8_t(held_[p] & ~bit);
         // A joypad's fret press also strums (gd-game-02's input layer) [I for
@@ -410,9 +438,27 @@ void SongScreen::tick(double nowMs, Mixer& mixer) {
             in[p].starPower = star_[p];
             in[p].tilt = tilt_[p];
             in[p].whammy = whammy(int(p));
+            in[p].pads = pads_[p];
+            pads_[p] = 0;
             strum_[p] = false;
         }
         match_->frame(stepMs_, kStepMs, in);
+        if (vocals_) {  // GHWT vocals: the voice this step
+            float loud = 0, pitch = -1;
+            if (mic_) pitch = mic_->poll(float(stepMs_), loud);
+            else if (vocalBot_) pitch = vocals_->targetPitch(stepMs_ - 32), loud = pitch >= 0 || vocals_->talkieAt(stepMs_ - 32) ? 0.3f : 0;
+            if (pitch < 0 && vocalBot_ && vocals_->talkieAt(stepMs_ - 32)) pitch = 60;
+            vocals_->sing(stepMs_, pitch, loud);
+            if (star_[0] || (vocalBot_ && vocals_->starPower() >= 50)) vocals_->deploy(stepMs_);
+            for (const VocalPlayer::Event& ev : vocals_->takeEvents())
+                if (ev.kind == VocalPlayer::Event::Kind::PhraseRated) SDL_Log("vocals: phrase %d rated %d (%.0f%% sung)", ev.phrase, ev.quality, double(ev.share) * 100);
+            PlayerStats& s = vocalStats_;
+            s.score = vocals_->score(), s.scoreExact = double(s.score);
+            s.health = vocals_->health(), s.starPower = vocals_->starPower(), s.starPowerActive = vocals_->starPowerActive();
+            s.multiplierRun = (std::min(4, vocals_->multiplier() / (vocals_->starPowerActive() ? 2 : 1)) - 1) * 10;
+            s.phrasesCaptured = vocals_->phrasesRated();
+            if (vocals_->failed() && !vocalNoFail_ && finishedAt_ < 0) forcedFail_ = true, s.failed = true, finishedAt_ = stepMs_;
+        }
         for (int p = 0; p < match_->players(); ++p) shownHeld_[size_t(p)] = match_->shownInput(p).frets;
         if (venue_) venue_->update(stepMs_, player_->stats().health, match_->players() == 1 && player_->stats().starPowerActive);
         // star_power_on<p>: the player's band member's guitarist_idle handler
@@ -424,7 +470,7 @@ void SongScreen::tick(double nowMs, Mixer& mixer) {
             spSeen_[size_t(p)] = on;
         }
         if (twoPlayers_) hud2p_.update(*match_, stepMs_);
-        else hud_.update(player_->stats(), stepMs_);
+        else hud_.update(stats(), stepMs_);
         const GameMode mode = match_->mode();
         const bool twoModes = mode == GameMode::Coop || mode == GameMode::FaceOff || mode == GameMode::ProFaceOff;
         for (int p = 0; p < match_->players(); ++p) {
@@ -655,7 +701,10 @@ void SongScreen::draw(Canvas& c, double now, const TextureCache* textures) {
     }
     const NoteTrack& track_ = match_->track(0);
     if (highwayOk_ && textures && !std::getenv("GD07_DEBUG_HIGHWAY")) {
-        if (!highwayHidden_) highway_.draw(c, *textures, track_, *player_, now + drawOffsetMs_, shownHeld_[0]);
+        if (vocals_) {
+            vocalHw_.setText(introText_, hudWidth_);
+            if (!highwayHidden_) vocalHw_.draw(c, chart_, *vocals_, now + drawOffsetMs_);
+        } else if (!highwayHidden_) highway_.draw(c, *textures, track_, *player_, now + drawOffsetMs_, shownHeld_[0]);
         if (!hudHidden_) hud_.draw(c, *textures, now);
         intro_.draw(c, introText_, now);
         if (std::getenv("GD07_HUD_NUMBERS")) {  // development aid: the numbers behind the HUD

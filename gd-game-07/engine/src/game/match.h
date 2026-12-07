@@ -57,6 +57,8 @@ struct MatchSetup {
     GameMode mode = GameMode::Solo;
     int players = 1;
     std::array<Part, 2> part{Part::Guitar, Part::Guitar};
+    // GHWT drums per player (wave 12): the drum chart instead of `part`.
+    std::array<bool, 2> drums{false, false};
     std::array<int, 2> difficulty{3, 3};
     std::array<bool, 2> autoplay{false, false};
     std::array<bool, 2> autoplayFires{true, true};  // battle: autoplay fires its cards (walks: player 2 holds them in sudden death)

@@ -38,6 +38,10 @@ struct PlayTotals {
     // gems and lane-notes built, lane-notes the autoplay hit, and songs where
     // the drum judge did not clear its stream (a gem left unhit / an overhit).
     size_t drumSongs = 0, drumGems = 0, drumNotes = 0, drumHits = 0, drumJudgeFails = 0;
+    // GHWT drum part (wave 12): the real <song>_song_drum_<Diff> charts played by the drum player.
+    size_t drumCharts = 0, drumChartGems = 0, drumChartHit = 0, drumChartFails = 0, drumPhrases = 0, drumStarPower = 0;
+    // GHWT vocals parsed (wave 12).
+    size_t vocalSongs = 0, vocalNotes = 0, vocalLyrics = 0, vocalPhrases = 0, vocalTop = 0, vocalFails = 0;
 };
 
 // Plays every part and difficulty of a chart with the autoplayer; false and

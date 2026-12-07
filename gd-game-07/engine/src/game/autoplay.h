@@ -20,6 +20,12 @@ public:
 
     FrameInput input(double nowMs, double frameMs, const Player& player) {
         FrameInput in;
+        if (player.drums()) {  // GHWT drums: every pad of the gems due this frame, struck once
+            while (next_ < t_.notes.size() && double(t_.notes[next_].time) <= nowMs + frameMs * 0.5) in.pads |= t_.notes[next_++].frets;
+            // Star Power: both cymbals together once it can deploy.
+            if (player.stats().starPower >= 50.0f && !player.stats().starPowerActive) in.pads |= 0x0a;
+            return in;
+        }
         while (next_ < t_.notes.size() && double(t_.notes[next_].time) <= nowMs + frameMs * 0.5) {
             const TrackNote& n = t_.notes[next_];
             held_ = n.frets;
