@@ -1471,6 +1471,10 @@ void App::frame() {
         devDebugMenu_ = dev;
     }
     if (song_) {
+        // Attract/demo mode: keep the gameplay HUD (hud_root) hidden every frame — it is spawned a
+        // frame or two into the song, so a one-shot hide at start would miss it. The demo is a clean
+        // band-cam (ref WT in Xenia); the highway + song HUD are hidden at start via hideHighway().
+        if (front_ && front_->attractMode()) front_->setHudRootHidden(true);
         canvas_.begin(SDL_Color{0, 0, 0, 255});
         // An analog bar's real position, not just past its threshold.
         if (song_->twoPlayers()) {
@@ -1691,6 +1695,11 @@ void App::frame() {
             song_.reset();
             front_->songEnded(FrontEnd::SongResult{});
         } else {
+            // Attract/demo mode: the original shows a clean band-cam (venue + band + logo +
+            // "press any button"), with NO gameplay HUD — no highway, gauges, star-power/rock
+            // meter, multipliers or banners (ref: WT in Xenia, owner 2026-12-01). The attract
+            // script hides it via destroy_hud/disable_highway; force it here so our demo matches.
+            if (front_ && front_->attractMode()) song_->hideHighway();
             if (walk_) {
                 song_->walkEndMs_ = options_.walk == "lose" ? -1 : 20000.0;
                 song_->walkFailMs_ = options_.walk == "lose" ? 10000.0 : -1;

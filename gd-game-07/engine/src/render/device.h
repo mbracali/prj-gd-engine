@@ -247,6 +247,13 @@ public:
     // Reads a rectangle of the window's back buffer (origin top-left), as
     // RGBA32. Synchronous: development aids only (screenshots).
     virtual SDL_Surface* readPixels(int x, int y, int w, int h) = 0;
+    // Reads a colour render target's pixels (origin top-left), as RGBA32.
+    // Synchronous: development aids only (the menu sprite-order dump). An
+    // empty handle, or a back end that does not support it, returns nullptr.
+    virtual SDL_Surface* readTarget(TargetId t, int w, int h) {
+        (void)t, (void)w, (void)h;
+        return nullptr;
+    }
     // Presents, keeping to the frame cap (vsync where the display's rate
     // matches it, otherwise paced in software; headless is not paced).
     virtual void endFrame() = 0;

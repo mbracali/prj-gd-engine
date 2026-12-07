@@ -391,10 +391,16 @@ Walk::Walk(const std::string& name) : name_(name) {
         // Idle on "press any button": after 110 s the attract mode plays a
         // song by itself; a button ends it [C scripts attract_mode_spawner,
         // check_for_attract_mode_input].
-        steps_ = {{"bootup_press_any_button_fs", {}, 30000},
-                  {"bootup_attract_mode_fs", {}, 150000},
-                  {"song", {Op(C, 8000)}, 60000},
-                  {"bootup_press_any_button_fs", {}, 60000}};
+        // Press A/C through the boot logo movies, then IDLE on press-any-button (no input) so the
+        // attract spawner fires, then it bot-plays a song by itself; a button ends it.
+        steps_ = {
+            {"UIstate_boot_movie_atvi", {"wait", C}, 30000, true},
+            {"UIstate_boot_movie_red_octane", {"wait", C}, 30000, true},
+            {"UIstate_boot_movie_neversoft", {"wait", C}, 30000, true},
+            {"UIstate_boot_movie_intro", {"wait", C}, 30000, true},
+            {"uistate_boot_iis", {"shot:attract_press@"}, 150000},
+            {"UIstate_boot_attract", {"shot:attract_demo@", Op("wait", 8000), "shot:attract_song@", Op("wait", 5000), "shot:attract_song2@"}, 160000},
+            {"uistate_boot_iis", {}, 60000}};
     } else if (name == "vault") {
         // The Vault: career band 1 -> character hub -> THE STORE -> guitars ->
         // back -> back to the hub [C: career_character_hub_fs, store_fs].

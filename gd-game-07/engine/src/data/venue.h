@@ -44,6 +44,13 @@ struct Node {
     bool pushback = false;    // `rendermethod = $pushback`: drawn in a late pass of its own, after the
                               // scene and the light volumes (the menu logo, the viewport planes)
                               // [C 8238CE38: sector flag 0x20; 8242AB78; 82431B38]
+    bool godrayOnly = false;  // `rendermethod = $godrayonly`: its meshes replace the main pass with
+                              // pass 16 only (mask & ~1 | 0x10000), a late god-ray pass [C 8242AB78].
+    bool godray = false;      // `rendermethod = $godray`: adds pass 15 (drawn in the main pass AND
+                              // again in pass 15, with the beams) [C 8242AB78: mask |= 0x8000].
+    bool spotlightReceiver = false;  // `rendermethod = $spotlightreceiver`: adds pass 14 (main pass AND
+                                     // pass 14, re-drawn after the beams so the stage dressing sits over
+                                     // the rays) [C 8242AB78: mask |= 0x4000; 82431B38].
     const qb::Struct* st = nullptr;
 };
 

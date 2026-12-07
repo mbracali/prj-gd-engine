@@ -207,6 +207,7 @@ public:
     UniformData stageUniforms(const void* data, size_t size) override;
     void drawableSize(int& w, int& h) const override;
     SDL_Surface* readPixels(int x, int y, int w, int h) override;
+    SDL_Surface* readTarget(TargetId t, int w, int h) override;
     void endFrame() override;
     void setFrameCap(int fps) override;
     void setInternalHeight(int height) override { internalH_ = std::max(0, height); }
@@ -1050,6 +1051,22 @@ SDL_Surface* GlDevice::readPixels(int x, int y, int w, int h) {
     if (frame && gamma_)  // what the window shows: through the display gamma
         for (size_t i = 0; i < rows.size(); ++i)
             if ((i & 3) != 3) rows[i] = gammaRamp_[rows[i]];
+    for (int r = 0; r < h; ++r)  // GL rows run bottom-up
+        std::memcpy(static_cast<uint8_t*>(s->pixels) + size_t(r) * size_t(s->pitch), &rows[size_t(h - 1 - r) * size_t(w) * 4], size_t(w) * 4);
+    return s;
+}
+
+SDL_Surface* GlDevice::readTarget(TargetId t, int w, int h) {
+    if (!t || w <= 0 || h <= 0) return nullptr;
+    const GlTarget* tg = targets_.get(t.id);
+    if (!tg) return nullptr;
+    std::vector<uint8_t> rows(size_t(w) * size_t(h) * 4);
+    gl::glBindFramebuffer(GL_FRAMEBUFFER, tg->fbo);
+    gl::glReadPixels(0, 0, w, h, GL_RGBA, GL_UNSIGNED_BYTE, rows.data());
+    const GlTarget* frame = frameOn_ ? targets_.get(frame_.id) : nullptr;  // restore the frame's fbo
+    gl::glBindFramebuffer(GL_FRAMEBUFFER, frame ? frame->fbo : 0);
+    SDL_Surface* s = SDL_CreateSurface(w, h, SDL_PIXELFORMAT_RGBA32);
+    if (!s) return nullptr;
     for (int r = 0; r < h; ++r)  // GL rows run bottom-up
         std::memcpy(static_cast<uint8_t*>(s->pixels) + size_t(r) * size_t(s->pitch), &rows[size_t(h - 1 - r) * size_t(w) * 4], size_t(w) * 4);
     return s;
