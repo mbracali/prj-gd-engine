@@ -26,6 +26,34 @@ std::string lower(const char* s) {
     return n;
 }
 
+// The USB product string of a controller, lower case ("" when unknown or not
+// Linux). Wired XInput guitars and drum kits often reuse the Xbox 360 pad's
+// USB id (045e:028e) and SDL then names them "Xbox 360 Controller" and types
+// them as a plain gamepad; on Linux the xpad driver hides the XInput subtype
+// too, and some (the CRKD Guitar) leave it out of their descriptor. Their USB
+// product string still says what they are ("CRKD Guitar"), so read it from
+// sysfs through the device's /dev/input/eventN path (wave 12,
+// docs/gamepad-profiles.md). On Windows XInput reports the subtype, so SDL
+// already types such a guitar as GUITAR.
+std::string usbProduct(SDL_JoystickID id, bool keepCase = false) {
+#if defined(__linux__) && !defined(__ANDROID__)
+    const char* path = SDL_GetJoystickPathForID(id);
+    if (!path || std::string(path).rfind("/dev/input/", 0) != 0) return "";
+    std::string dir = "/sys/class/input/" + std::string(path).substr(11) + "/device";
+    for (int up = 0; up < 8; ++up, dir += "/..") {
+        std::ifstream vid(dir + "/idVendor");
+        if (!vid) continue;
+        std::ifstream f(dir + "/product");
+        std::string s;
+        std::getline(f, s);
+        return keepCase ? s : lower(s.c_str());
+    }
+#else
+    (void)id, (void)keepCase;
+#endif
+    return "";
+}
+
 
 // Xbox-style guitars: the Xbox 360 Guitar Hero (RedOctane 0x1430) and Rock
 // Band (Harmonix 0x1bad) guitars, or anything SDL types as a guitar. On Linux
@@ -33,6 +61,7 @@ std::string lower(const char* s) {
 // GAMEPAD), so the vendor decides.
 bool isXboxGuitar(SDL_JoystickID id) {
     if (SDL_GetJoystickTypeForID(id) == SDL_JOYSTICK_TYPE_GUITAR) return true;
+    if (usbProduct(id).find("guitar") != std::string::npos) return true;  // CRKD Guitar & co. on a 045e:028e id
     uint16_t vendor = SDL_GetGamepadVendorForID(id);
     SDL_GamepadType type = SDL_GetGamepadTypeForID(id);
     return (vendor == 0x1bad || vendor == 0x1430) && (type == SDL_GAMEPAD_TYPE_XBOX360 || type == SDL_GAMEPAD_TYPE_XBOXONE);
@@ -496,6 +525,10 @@ void Input::handle(const SDL_Event& e, std::vector<InputEvent>& out) {
         SDL_GUIDToString(SDL_GetGamepadGUIDForID(id), guid, sizeof guid);
         np.guid = guid;
         np.name = SDL_GetGamepadName(pad) ? SDL_GetGamepadName(pad) : "Gamepad";
+        // A guitar / drum kit behind a generic Xbox 360 id: show its own name
+        // ("CRKD Guitar"), not a second "Xbox 360 Controller".
+        if (const std::string usb = usbProduct(id); usb.find("guitar") != std::string::npos || usb.find("drum") != std::string::npos)
+            np.name = usbProduct(id, true);
         if (auto t = types_.find(np.guid); t != types_.end()) np.profile = profile = t->second;  // chosen in GAMEPADS
         // The axes' rest values as connected (a whammy bar rests at -32768).
         for (int a = 0; a < SDL_GAMEPAD_AXIS_COUNT; ++a) np.axes[size_t(a)] = np.rest[size_t(a)] = SDL_GetGamepadAxis(pad, SDL_GamepadAxis(a));
