@@ -122,3 +122,35 @@ work.
 
 Total: about 17-29 h of agent time, over several runs. Builds at -j4 (-j2
 while another build-heavy lane shares the machine), one at a time.
+
+## 2026-12-07: GD07-019 wave 10 live-render batch (done)
+
+Four bugs from the owner's live play sessions, fixed and verified on the
+live Vulkan path and against the original in Xenia (PR #187, commit
+2e67143):
+
+- Main-menu amp wash: the 2D light-volume haze (`drawVolumes2D`) drew over
+  the amp/speaker stacks and washed them white. The speaker meshes now
+  re-draw over the volumetrics so the projector rays sit behind the amps
+  (new `drawAmps` pass 6 in venue_view, `GD07_AMP_MATCH=speaker`). The
+  wanted projector effect on the logo is kept. Builds on the earlier menu
+  haze/beam scaling (fd6ced6, 82f41ec).
+- Band self-shadows too strong: softened band-only through the band's own
+  shadow globals (`sBand.intensity` 0.65, `GD07_CHAR_SHADOW_INTENSITY`,
+  venue_stage.cpp). The shared `g_shadowLevel.xy` is left untouched on
+  purpose — the note highway reads it too.
+- White highway: a regression from changing that shared shadow level
+  globally; fixed by scoping the band softening to the band and leaving the
+  global alone (gh3_shader.cpp).
+- Attract/demo mode drew the whole gameplay HUD (gauges + `This_is_15_char`
+  gamertag banners); the original is a clean band-cam. In attract mode
+  `song_->hideHighway()` at song start + per-frame hide of the `hud_root`
+  window (app.cpp / front_end.cpp `setHudRootHidden`); the logo and
+  "PRESS ANY BUTTON TO ROCK…" stay.
+
+Dev aids: `GD07_UITREE` dumps the visible UI element tree; the `attract`
+walktest fixed (boot-movie skip, correct flow states
+`uistate_boot_iis`/`UIstate_boot_attract`, longer idle window).
+
+Open for the owner: whether to ratchet `game-info.yaml` completeness above
+0.70 after this batch.
