@@ -39,15 +39,18 @@ class VenueStage;
 // Two players (GH3's modes, game/match.h): the start's setup.
 struct SongSetup {
     GameMode mode = GameMode::Solo;
-    std::array<bool, 2> rhythm{false, false};  // playerN_status.part = rhythm
-    std::array<bool, 2> drums{false, false};   // GHWT drums (wave 12): the player plays a drum kit
-    std::array<bool, 2> vocals{false, false};  // GHWT vocals (wave 12): the player sings
+    std::array<bool, kMaxPlayers> rhythm{};  // playerN_status.part = rhythm (bass)
+    std::array<bool, kMaxPlayers> drums{};   // GHWT drums (wave 12): the player plays a drum kit
+    std::array<bool, kMaxPlayers> vocals{};  // GHWT vocals (wave 12): the player sings
+    // GHWT's band (wave 12, mode Band): the members (player slots 0 .. bandPlayers-1)
+    // with rhythm / drums / vocals above giving each one's part.
+    int bandPlayers = 0;
     std::string micDevice;                     // player 1's Mic selection ("" the default recording device)
-    std::array<int, 2> difficulty{3, 3};
+    std::array<int, kMaxPlayers> difficulty{3, 3, 3, 3};
     uint32_t bossProps = 0;
     bool suddenDeath = false;
-    std::array<float, 2> startHealth{1.0f, 1.0f};
-    std::array<bool, 2> autoplayFires{true, true};
+    std::array<float, kMaxPlayers> startHealth{1.0f, 1.0f, 1.0f, 1.0f};
+    std::array<bool, kMaxPlayers> autoplayFires{true, true, true, true};
     // starttime (ms): a mid-song start; Lou's finish (devil_finish: player 2's
     // highway and HUD off screen); the players' lefty flip [C start_gem_scroller].
     double startMs = 0;
@@ -55,7 +58,7 @@ struct SongSetup {
     // Practice's speed and its guitar pitch correction (FrontEnd::SongRequest; Mixer::setSlomo).
     float speed = 1, slowPitch = 1;
     bool devilFinish = false;
-    std::array<bool, 2> lefty{false, false};
+    std::array<bool, kMaxPlayers> lefty{};
     // user_options.lag_calibration (ms): input_offset = the song's - this [C script gem_scroller].
     double lagMs = 0;
     // Enhanced > Audio / Video Calibration (gd01's, #69): the audio delay
@@ -130,6 +133,19 @@ public:
     const PlayerStats& stats() const { return vocals_ ? vocalStats_ : player_->stats(); }
     double songMs() const { return lastMs_; }
     Hud2D& hud() { return hud_; }
+    // GHWT's band (wave 12), for the gh4 HUD (SongHooks): the members, each
+    // one's Match side (-1 the singer) and highway place, and its stats.
+    bool band() const { return band_; }
+    int bandPlayers() const { return bandPlayers_; }
+    int sideOfSlot(int slot) const { return slot >= 0 && slot < kMaxPlayers ? sideOf_[size_t(slot)] : -1; }
+    int placeOfSide(int side) const { return side >= 0 && side < 3 ? bandPlace_[size_t(side)] : 0; }
+    bool slotDrums(int slot) const { const int sd = sideOfSlot(slot); return sd >= 0 && match_->player(sd).drums(); }
+    bool slotBass(int slot) const { const int sd = sideOfSlot(slot); return sd >= 0 && bassSide_[size_t(sd)]; }
+    const PlayerStats& memberStats(int slot) const {
+        const int sd = sideOfSlot(slot);
+        return sd >= 0 ? match_->player(sd).stats() : vocalStats_;
+    }
+    std::array<bool, 3> bassSide_{};
     // The HUD texts' font functions (both HUDs).
     void setHud2pAlertsOnly(bool on) { hud2p_.setAlertsOnly(on); }
     void setHud2pNoAlerts(bool on) { hud2p_.setNoAlerts(on); }
@@ -165,7 +181,10 @@ public:
     // The bar's position, 0 rest .. 1: analog bars set it every frame, a key
     // or button through handle() (held: 1). Kept apart, so a connected pad's
     // resting bar does not cancel the keyboard's Whammy key (#70, GD10-115).
-    void setWhammy(int player, float value) { whammyBar_[size_t(player & 1)] = value; }
+    void setWhammy(int player, float value) {
+        const int s = band_ ? (player >= 0 && player < kMaxPlayers ? sideOf_[size_t(player)] : -1) : (player & 1);
+        if (s >= 0) whammyBar_[size_t(s)] = value;
+    }
     // A strum waiting for the next judge step (the self-test's check).
     bool strumPending(int player) const { return strum_[size_t(player & 1)]; }
     float whammy(int player) const {
@@ -197,7 +216,17 @@ private:
     Tuning tuning_;
     std::unique_ptr<Match> match_;
     Player* player_ = nullptr;  // player 1's judge (match_->player(0))
-    Highway2D highway_, highway2_;
+    Highway2D highway_, highway2_, highway3_;  // highway3_: GHWT's band's third (wave 12)
+    Highway2D& hwOf(int side) { return side == 0 ? highway_ : side == 1 ? highway2_ : highway3_; }
+    const Highway2D& hwOf(int side) const { return side == 0 ? highway_ : side == 1 ? highway2_ : highway3_; }
+    // GHWT's band (wave 12): the input player slot -> its Match side (-1 the
+    // singer, who is not a side), the singer's slot (-1 none), its Star Power button.
+    bool band_ = false;
+    int bandPlayers_ = 0;
+    std::array<int, 3> bandPlace_{0, 0, 0};  // each side's highway place (-1 left, 0 centre, 1 right)
+    std::array<int, kMaxPlayers> sideOf_{0, 1, 2, 3};
+    int singer_ = -1;
+    bool singerStar_ = false;
     Hud2D hud_;
     Hud2P hud2p_;
     IntroText intro_;
@@ -207,22 +236,22 @@ private:
     float speed_ = 1;         // setslomo's speed (practice)
     SyncCheck sync_;
     bool devilFinish_ = false;
-    std::array<bool, 2> muted_{true, true};  // guitar_volume = 0 (a miss then pulses the highway)
+    std::array<bool, kMaxPlayers> muted_{true, true, true, true};  // guitar_volume = 0 (a miss then pulses the highway)
     bool twoPlayers_ = false, hud2pOk_ = false;
     bool highwayOk_ = false;
     const TextureCache* textures_ = nullptr;
-    std::array<uint8_t, 2> shownHeld_{};
-    std::array<double, 2> lastHammer_{-1e9, -1e9};  // Match::BattleSide::highwayPushAt last seen
-    std::array<bool, 2> spSeen_{};  // Star Power on at the last step (handle_star_power's edge)
+    std::array<uint8_t, kMaxPlayers> shownHeld_{};
+    std::array<double, kMaxPlayers> lastHammer_{-1e9, -1e9, -1e9, -1e9};  // Match::BattleSide::highwayPushAt last seen
+    std::array<bool, kMaxPlayers> spSeen_{};  // Star Power on at the last step (handle_star_power's edge)
     double stepMs_ = 0;      // the judge's own clock (60 Hz steps)
     double lastMs_ = -1e9;
     // The live input between steps, per player.
-    std::array<uint8_t, 2> held_{};
-    std::array<uint8_t, 2> pads_{};  // drums: pads struck since the last judge step
-    std::array<bool, 2> strum_{}, star_{}, tilt_{};
-    std::array<bool, 2> barStrum_{};  // the strum bar moved this step (FrameInput::fretStrum is the rest)
-    std::array<float, 2> whammyBar_{};
-    std::array<bool, 2> whammyKey_{};
+    std::array<uint8_t, kMaxPlayers> held_{};
+    std::array<uint8_t, kMaxPlayers> pads_{};  // drums: pads struck since the last judge step
+    std::array<bool, kMaxPlayers> strum_{}, star_{}, tilt_{};
+    std::array<bool, kMaxPlayers> barStrum_{};  // the strum bar moved this step (FrameInput::fretStrum is the rest)
+    std::array<float, kMaxPlayers> whammyBar_{};
+    std::array<bool, kMaxPlayers> whammyKey_{};
     double finishedAt_ = -1;
     // The SongWon / SongLost transition's length (Default_SongWon_Transition
     // time 8000 [C data]); the outro started (the venue told).
@@ -280,7 +309,7 @@ public:
     std::unique_ptr<VocalInput> mic_;
     mutable VocalHighway vocalHw_;
     PlayerStats vocalStats_;
-    bool vocalBot_ = false, vocalNoFail_ = false;
+    bool vocalBot_ = false, vocalNoFail_ = false, bandNoFail_ = false;
     // Decided before the end (a battle KO, a boss beaten): Match::Outcome.
     Match::Outcome outcome() const { return match_->outcome(); }
 };

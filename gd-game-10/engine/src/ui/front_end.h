@@ -61,6 +61,13 @@ public:
         int players = 1;
         int difficulty2 = 3;
         bool part2Rhythm[2] = {false, false};
+        // GHWT's band (wave 12): p2 / p3 / p4_quickplay or a band career, each
+        // member's playerN_status.part (0 guitar, 1 bass, 2 drum, 3 vocals) and
+        // difficulty [C scripts].
+        bool band = false;
+        int bandPlayers = 0;
+        int bandPart[4] = {0, 1, 2, 3};
+        int bandDifficulty[4] = {3, 3, 3, 3};
         uint32_t boss = 0;  // the boss props struct's name (boss_tom_props ...), 0: none
         // Battle's sudden death: battle_sudden_death and the saved health
         // (GuitarEvent_SongWon) [C script].

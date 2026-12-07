@@ -235,8 +235,13 @@ public:
     bool padConnected(int slot) const;
     // Players 1..2 (GH2 has two). Player 1 is always on; a player turned off
     // has no device (its device works the menus only) until turned on again.
-    static constexpr int kPlayers = 2;
-    bool playerEnabled(int player) const { return player == 0 || (player == 1 && p2Enabled_); }
+    // Four players (wave 12): GHWT's band (guitar, bass, drums, vocals). Players
+    // 3 and 4 play only in a band; in the two-player modes their devices work
+    // the menus (SongScreen ignores them in a song).
+    static constexpr int kPlayers = 4;
+    bool playerEnabled(int player) const {
+        return player == 0 || (player == 1 && p2Enabled_) || (player >= 2 && player < kPlayers && p34Enabled_[size_t(player - 2)]);
+    }
     void setPlayerEnabled(int player, bool on);
     // The device bound to `player` ("" none).
     std::string playerDevice(int player) const;
@@ -535,6 +540,7 @@ private:
     bool detectFrom(const std::string& id);
     int detect_ = -1;
     bool p2Enabled_ = true;
+    std::array<bool, 2> p34Enabled_{true, true};  // players 3 and 4 (wave 12)
     std::map<std::string, bool> requireStrum_;  // chosen per GUID
     std::map<std::string, Instrument> parts_;    // Drums / Vocals chosen per GUID (wave 12; "part" in controllers.json)
     std::array<std::string, 4> mics_;            // the Vocals' Mic selection per player (wave 12; "mics")

@@ -48,16 +48,16 @@ of `input.{cpp,h}`.
 
 | Spec item | gd01 | gd02 | gd03 | gd04 | gd05 | gd06 | gd07 | gd10 |
 |---|---|---|---|---|---|---|---|---|
-| 4 player boxes, P1 always on, unavailable players greyed | ✅ | ✅ | ✅ | ✅ | ✅ (4 players) | ✅ | 🟡 2 players (original has 4) | ✅ |
+| 4 player boxes, P1 always on, unavailable players greyed | ✅ | ✅ | ✅ | ✅ | ✅ (4 players) | ✅ | ✅ 4 players (band) | ✅ 4 players (band) |
 | Instrument / Bind to / Customize inputs | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ |
 | Back / Export / Import | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ |
 | INPUTS MAPPING empty until Customize; Save / Discard lock | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ |
 | Two inputs per control, no double / missed inputs | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ |
 | General + 5 fret guitar rows | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ |
 | Rock Band guitar rows (Rock Band games only) | ➖ | ➖ | ➖ | ➖ | ✅ wave 12 | ➖ | ➖ | ➖ |
-| Drums rows (games with drums) | ➖ | ➖ | ➖ | ➖ | ✅ wave 12 (feed the drum judge) | ➖ | 🟡 wave 12 rows + bindings; no drum gameplay yet | 🟡 wave 12 rows + bindings; no drum gameplay yet |
-| Vocals rows + mic selection (games with vocals) | ➖ | ➖ | ➖ | ➖ | ✅ wave 12 (Mic selection feeds the vocal capture) | ➖ | ❌ no vocal gameplay | ❌ no vocal gameplay |
-| Instruments offered = the game's | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ | 🟡 Drums for a kit; no Vocals | 🟡 Drums for a kit; no Vocals |
+| Drums rows (games with drums) | ➖ | ➖ | ➖ | ➖ | ✅ wave 12 (feed the drum judge) | ➖ | ✅ wave 12 (drums played) | ✅ wave 12 (drums played) |
+| Vocals rows + mic selection (games with vocals) | ➖ | ➖ | ➖ | ➖ | ✅ wave 12 (Mic selection feeds the vocal capture) | ➖ | ✅ wave 12 (vocals played) | ✅ wave 12 (vocals played) |
+| Instruments offered = the game's | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ guitar, gamepad, MIDI, drums, vocals | ✅ guitar, gamepad, MIDI, drums, vocals |
 | Named default profiles (12-07 §1.1) | ✅ wave 12 | ✅ wave 12 | ✅ wave 12 | ✅ wave 12 | ✅ wave 12 | ✅ wave 12 | ✅ wave 12 | ✅ wave 12 |
 | CRKD guitar recognised (045e:028e) | ✅ wave 12 | ✅ wave 12 | ✅ wave 12 | ✅ wave 12 | ✅ wave 12 | ✅ wave 12 | ✅ wave 12 | ✅ wave 12 |
 | Multiple keyboards as separate devices (Windows / X11; Wayland merges them) | ✅ wave 12 | ✅ wave 12 | ✅ wave 12 | ✅ wave 12 | ✅ wave 12 | ✅ wave 12 | ✅ wave 12 | ✅ wave 12 |
@@ -99,10 +99,11 @@ of `input.{cpp,h}`.
   bindings. Wayland merges keyboards, so nothing changes there.
 - **`tools/padcapture`:** a guided press-every-button capture to confirm
   the [I] defaults on real hardware.
-- **Still to do:** drum and vocal gameplay and 4 players in gd07 / gd10
-  (a reverse-engineering task: the only drum track parsed is the drummer's
-  animation track, there is no drum highway and nothing for vocals), and
-  the hardware capture on the owner's CRKD / RB1 guitar.
+- **gd07 / gd10 gameplay:** drums, vocals and the four-player band are
+  played (see the games' docs/FINDINGS.md "Wave 12").
+- **Still to do:** the band meter's own rules and the look against the
+  original in Xenia (GDALL-085); the hardware capture on the owner's CRKD /
+  RB1 guitar (GDALL-084).
 
 ## The gamepad menu
 

@@ -31,6 +31,7 @@ struct PlayTotals {
     // gh4 drum part (wave 12): the real <song>_song_drum_<Diff> charts played by the drum player.
     size_t drumCharts = 0, drumChartGems = 0, drumChartHit = 0, drumChartFails = 0, drumPhrases = 0, drumStarPower = 0;
     // gh4 vocals parsed (wave 12).
+    size_t bandSongs = 0, bandNotes = 0, bandFails = 0;  // gh4 band (wave 12): guitar + drums + bass
     size_t vocalSongs = 0, vocalNotes = 0, vocalLyrics = 0, vocalPhrases = 0, vocalTop = 0, vocalFails = 0;
 };
 

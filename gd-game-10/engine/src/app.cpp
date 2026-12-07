@@ -69,6 +69,22 @@ namespace {
 // device is a drum kit (Gamepad menu: Instrument Drums) plays the drums, one
 // set to Vocals sings into its Mic selection; GD10_INSTRUMENT (a list per
 // player: guitar, drums, vocals) forces it (wave 12).
+void bandFromEnv(SongSetup& setup) {
+    const char* e = SDL_getenv("GD10_BAND");
+    if (!e || !*e) return;
+    std::string v = e;
+    int n = 0;
+    while (!v.empty() && n < kMaxPlayers) {
+        const size_t c = v.find(',');
+        const std::string one = v.substr(0, c);
+        setup.rhythm[size_t(n)] = one == "bass", setup.drums[size_t(n)] = one == "drums" || one == "drum";
+        setup.vocals[size_t(n)] = one == "vocals", setup.difficulty[size_t(n)] = setup.difficulty[0];
+        ++n;
+        v = c == std::string::npos ? std::string() : v.substr(c + 1);
+    }
+    if (n > 1) setup.mode = GameMode::Band, setup.bandPlayers = n;
+}
+
 void playerParts(const Input& input, SongSetup& setup) {
     for (int pl = 0; pl < 2; ++pl) {
         const std::string dev = input.playerDevice(pl);
@@ -1657,6 +1673,16 @@ void App::frame() {
         setup.difficulty = {rq.difficulty, rq.difficulty2};
         setup.rhythm = {rq.part2Rhythm[0], rq.part2Rhythm[1]};
         playerParts(input_, setup);
+        // GHWT's band (wave 12): the menus' band request; GD10_BAND (a part
+        // per member: guitar, bass, drums, vocals) forces one.
+        if (rq.band && rq.bandPlayers > 1) {
+            setup.mode = GameMode::Band, setup.bandPlayers = rq.bandPlayers;
+            for (int pl = 0; pl < rq.bandPlayers; ++pl) {
+                setup.rhythm[size_t(pl)] = rq.bandPart[pl] == 1, setup.drums[size_t(pl)] = rq.bandPart[pl] == 2;
+                setup.vocals[size_t(pl)] = rq.bandPart[pl] == 3, setup.difficulty[size_t(pl)] = rq.bandDifficulty[pl];
+            }
+        }
+        bandFromEnv(setup);
         setup.bossProps = rq.boss;
         setup.suddenDeath = rq.suddenDeath;
         if (rq.suddenDeath) setup.startHealth = {rq.saveHealth[0], rq.saveHealth[1]};
@@ -2017,7 +2043,8 @@ int App::run() {
             std::fprintf(stderr, "%s: no song '%s'\n", app::kProgram, options_.song.c_str());
             running_ = false, exitCode_ = 2;
             song_.reset();
-        } else if (SongSetup one; one.difficulty = {options_.difficulty, options_.difficulty}, playerParts(input_, one),
+        } else if (SongSetup one; one.difficulty = {options_.difficulty, options_.difficulty, options_.difficulty, options_.difficulty},
+                   playerParts(input_, one), bandFromEnv(one),
                    one.startMs = SDL_getenv("GD10_START_AT") ? std::max(0.0, std::atof(SDL_getenv("GD10_START_AT"))) : 0.0,
                    // The intro quickplay plays (GD10_TRANSITION overrides; fastintro for the 3 s one).
                    one.transition = qbkey::key(SDL_getenv("GD10_TRANSITION") ? SDL_getenv("GD10_TRANSITION") : "intro"),

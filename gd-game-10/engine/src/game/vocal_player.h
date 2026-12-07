@@ -29,7 +29,9 @@ class Globals;
 // neighbours, 26 a talkie), <song>_vocals_phrases (phrase starts, kind 0 a
 // break), <song>_vocals_freeform (not scored here).
 // How GHWT weighs the parts of a phrase and turns the rating into points is
-// [I]: a phrase's share = time sung in tune / its notes' time (pitch-class
+// [I]: a phrase's health = the quality's health x health_change_good
+// (bad: x |health_change_bad|) of the Vocals row [C data; I: the product];
+// a phrase's share = time sung in tune / its notes' time (pitch-class
 // matching, any octave; a talkie counts any voice above the gate; a note
 // sung slightly off earns hit_credit), points = phrase_score x share x the
 // multiplier (phrases in a row rated 0.6+, up to x4) x 2 in Star Power
@@ -61,6 +63,11 @@ public:
     void sing(double t, float midiPitch, float loudness);
     // Select / a shout: Star Power (from the half-full meter).
     void deploy(double t);
+    // A mid-song start (practice, GDxx_START_AT): the phrases that began
+    // before `ms` are passed over, not rated (as the guitar's notes, Player::startAt).
+    void startAt(double ms) {
+        while (nextPhrase_ < phrases_.size() && double(phrases_[nextPhrase_].start) < ms) ++nextPhrase_;
+    }
     std::vector<Event> takeEvents() { return std::move(events_); }
 
     // -- for the highway and HUD
@@ -99,6 +106,7 @@ private:
     int pitchClass_ = 1, slidePitchClass_ = 2;
     float cents_ = 0, slideCents_ = 0, hitCredit_ = 0.5f, phraseScore_ = 500;
     float lagMs_ = 32;
+    float healthGood_ = 0.0625f, healthBad_ = 0.0625f;  // health_change_good / _bad .Vocals [difficulty]
     float noiseGate_ = 0.01f, spPeak_ = 0.4f, spIncrease_ = 25;
     int spFrames_ = 2;
     // state

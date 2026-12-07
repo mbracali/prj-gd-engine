@@ -547,3 +547,8 @@ slide_leniency pitch_class is 4 (World Tour 3) [C data qb.pak]. The judges
 read both from the data. Self-test: 316 drum charts autoplayed to 100 %;
 the bot singer 2725 / 2728 phrases at the top rating. `GD10_INSTRUMENT`
 (guitar, drums, vocals per player) forces a part.
+
+The band (four players) is ported from gd07 too (gd-game-07/docs/FINDINGS.md
+"The band"): Metallica's get_highway_pos_and_scale / highway_guitar<n> /
+update_hud_layout give the same placement and hud_3g1v; `GD10_BAND` forces
+a band. Self-test: 67 songs with guitar + drums + bass at once at 100 %.

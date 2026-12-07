@@ -414,6 +414,38 @@ bool playChart(const Globals& g, const SongInfo& song, const Chart& chart, PlayT
             ok = false, ++t.drumChartFails;
         }
     }
+    // GHWT's band (wave 12): guitar, drums and bass on expert at once, all
+    // autoplayed: every member hits every note.
+    if (!chart.drumNotes[3].empty() && !chart.notes(Part::Guitar, 3).empty() && !chart.notes(Part::Rhythm, 3).empty()) {
+        MatchSetup ms;
+        ms.mode = GameMode::Band, ms.players = 3;
+        ms.part = {Part::Guitar, Part::Guitar, Part::Rhythm, Part::Guitar};
+        ms.drums = {false, true, false, false};
+        ms.autoplay = {true, true, true, true};
+        ms.hopoScale = scale;
+        Match m;
+        std::string err;
+        if (m.start(chart, tu, &g, ms, 0, err)) {
+            const double frame = 1000.0 / 60.0, end = m.lastNoteEndMs() + 2000.0;
+            for (double now = -2000; now < end; now += frame) {
+                m.frame(now, frame, {});
+                m.clearEvents();
+            }
+            ++t.bandSongs;
+            bool all = true;
+            for (int k = 0; k < 3; ++k) {
+                t.bandNotes += m.track(k).notes.size();
+                all = all && size_t(m.player(k).stats().notesHit) == m.track(k).notes.size();
+            }
+            if (!all) {
+                if (ok) why = "band: a member missed notes";
+                ok = false, ++t.bandFails;
+            }
+        } else {
+            if (ok) why = "band: " + err;
+            ok = false, ++t.bandFails;
+        }
+    }
     if (!chart.vocals.empty()) {
         ++t.vocalSongs, t.vocalNotes += chart.vocals.size(), t.vocalLyrics += chart.lyrics.size();
         // A singer on every target pitch (and any voice on talkies), 60 frames
@@ -474,6 +506,7 @@ void printPlayTotals(const PlayTotals& t) {
     std::printf("overstrum during a sustain: %zu sustains cut, %zu not ended\n", t.overstrumCuts, t.overstrumCutFails);
     std::printf("calibration (#69): %zu guitar expert runs played when heard, %zu failed\n", t.calibrationRuns, t.calibrationFails);
     std::printf("easy chords (GDALL-039): %zu guitar expert chords checked off and on, %zu failed\n", t.easyChordRuns, t.easyChordFails);
+    std::printf("band (GHWT): %zu songs with guitar + drums + bass at once, %zu notes, %zu songs failed\n", t.bandSongs, t.bandNotes, t.bandFails);
     std::printf("drums (gh4 chart): %zu charts, %zu gems, %zu hit, %zu phrases captured, Star Power %zu times, %zu charts failed\n",
                 t.drumCharts, t.drumChartGems, t.drumChartHit, t.drumPhrases, t.drumStarPower, t.drumChartFails);
     std::printf("vocals (gh4): %zu songs, %zu notes, %zu lyric lines parsed; the bot singer: %zu / %zu phrases rated the top, %zu songs failed\n",

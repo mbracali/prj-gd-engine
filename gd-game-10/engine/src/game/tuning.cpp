@@ -93,6 +93,16 @@ bool Tuning::load(const Globals& g) {
         either("health_change_good_battle", healthGoodBattle[size_t(d)]);
         either("health_change_bad_boss", healthBadBoss[size_t(d)]);
         either("health_change_good_boss", healthGoodBoss[size_t(d)]);
+        // The drum / vocal rows (wave 12); the guitar's where a table has none.
+        auto row = [&](const char* name, const char* part, float& out, float fallback) {
+            const qb::Value* v = sub(g.find(qbkey::key(name)), part);
+            out = v && v->type == qb::Type::Array && v->arr && v->arr->values.size() >= 5 ? v->arr->values[size_t(d + 1)].number() : fallback;
+        };
+        row("health_change_bad", "drum", drumHealthBad[size_t(d)], healthBad[size_t(d)]);
+        row("health_change_good", "drum", drumHealthGood[size_t(d)], healthGood[size_t(d)]);
+        row("health_change_star", "drum", drumHealthStar[size_t(d)], healthStar[size_t(d)]);
+        row("health_change_bad", "Vocals", vocalHealthBad[size_t(d)], healthBad[size_t(d)]);
+        row("health_change_good", "Vocals", vocalHealthGood[size_t(d)], healthGood[size_t(d)]);
     }
     num("health_poor_medium", healthPoorMedium);
     num("health_medium_good", healthMediumGood);

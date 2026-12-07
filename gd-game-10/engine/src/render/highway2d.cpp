@@ -57,16 +57,21 @@ constexpr SDL_Color kNormal{255, 255, 255, 255}, kStarTint{64, 255, 255, 255}, k
 }  // namespace
 
 bool Highway2D::init(const Globals& g, int difficulty, int players, int player) {
+    return initLayout(g, difficulty, players, players == 2 ? (player == 0 ? -1 : 1) : 0);
+}
+
+bool Highway2D::initLayout(const Globals& g, int difficulty, int players, int position) {
+    players = std::clamp(players, 1, 3);
     // One player: the "...1" tweaks; two players: the "...2" ones, each
     // highway's container moved by x_offset_p2 left (player 1) or right
     // (player 2) (generate_pos_table, setup_highway) [C script].
-    const bool two = players == 2;
+    const bool two = players >= 2;  // the "...2" fallbacks and p2_scroll_time_factor from two highways up
     // gh4 (Metallica): one struct per layout, highway_guitar1 / _guitar2
     // {highway_playline highway_height highway_top_width widthoffsetfactor
     // gem_start_scale [6] gem_end_scale [6] perspectivefact perspectiveexp
     // ...} (setup_highway copies it into highway_pos_table) [C data
     // guitar_gems.qb]; GH3's "...1" / "...2" globals as the fallback.
-    const qb::Value* hs = g.find(qbkey::key(two ? "highway_guitar2" : "highway_guitar1"));
+    const qb::Value* hs = g.find(qbkey::key("highway_guitar" + std::to_string(players)));  // get_highway_struct [C script]
     const qb::Struct* hw = hs && hs->type == qb::Type::Struct && hs->st ? hs->st.get() : nullptr;
     auto tw = [&](const char* name, float fallback) {
         if (hw) {
@@ -111,7 +116,9 @@ bool Highway2D::init(const Globals& g, int difficulty, int players, int player) 
     pulseMs_ = num(g, "highway_pulse_time", 0.2f) * 1000.0f;
     // The lanes in the container's space (x centre 640); the container moves.
     cx_ = 640;
-    baseX_ = two ? (player == 0 ? -1.0f : 1.0f) * num(g, "x_offset_p2", 225) : 0.0f;
+    baseX_ = players == 2 ? float(position) * num(g, "x_offset_p2", 225)
+             : players == 3 ? float(position) * num(g, "x_offset_p3", 225) * 1.8f  // get_highway_pos_and_scale [C script]
+                            : 0.0f;
     topY_ = playline_ - height_;
     const float bottomW = topWidth_ * (1 + widthOffset_);
     for (int k = 0; k < 5; ++k) {
