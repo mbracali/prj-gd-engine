@@ -100,6 +100,26 @@ walk_quickplay() {
   result quickplay "$(( $(has quickplay "goto_screen qp_selsong") && $(has quickplay "ui: start game") ))" "main > Quick Play > song > difficulty > the song plays"
 }
 
+# W12F-10 (#172): the GPU frees each song's venue. Quick Play's first song,
+# then Restart from the pause menu twice: the GPU's objects between songs
+# (venue freed) stay the same (before: a whole venue more each time, until
+# Vulkan ran out of memory and songs drew without their venue and HUD).
+walk_gpu_free() {
+  needs_band
+  local keep="$seed"
+  seed="$work/gpu_free_seed"
+  cp -r "$keep" "$seed"
+  echo '{"fps_counter": false}' > "$seed/gd-engine/gd01/enhanced.json"  # no text changing every frame
+  run gpu_free 50000 "${GPU_FREE_KEYS:-3000:keyDown,3300:keyReturn,6000:keyReturn,8500:keyReturn,11000:keyReturn,13500:keyReturn,22000:keyReturn,24000:keyDown,24500:keyReturn,27000:keyReturn,36000:keyReturn,38000:keyDown,38500:keyReturn,41000:keyReturn}" GD01_SKIP_BOOT=1
+  seed="$keep"
+  local counts
+  counts="$(grep -o "gpu objects before the venue: .*" "$work/gpu_free.log" | sed 's/gpu objects before the venue: //')"
+  echo "$counts" | sed 's/^/  /'
+  grep -o "gpu objects with the venue: .*" "$work/gpu_free.log" | head -1 | sed 's/^/  /'
+  result gpu_free "$(( $(echo "$counts" | grep -c .) >= 3 && $(echo "$counts" | sed -n '2,$p' | sort -u | wc -l) == 1 ))" \
+    "three song starts, the GPU's objects between songs the same (each venue freed)"
+}
+
 # Issue #43: the first song (I Love Rock 'n Roll) on autoplay, to its end and
 # the results; the game must leave the song by itself.
 walk_song_end() {

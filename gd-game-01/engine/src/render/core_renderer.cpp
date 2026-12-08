@@ -330,6 +330,7 @@ void CoreRenderer::ensurePass() {
         p.depth.texture = targetDepth_[target_];
     }
     dev_->beginPass(p);
+    ++passCount_;
     rectsDirty_ = true;
 }
 
@@ -448,6 +449,7 @@ void CoreRenderer::beginFrame(SDL_Color clear) {
     p.depth.texture = frameDepth_;
     p.depth.stencilLoad = gr::LoadOp::DontCare;
     dev_->beginPass(p);
+    ++passCount_;
     for (int k = 0; k < 4; ++k) vp_[k] = sc_[k] = viewport[k];
     scissorOn_ = true, rectsDirty_ = true;
     const float rgba[4] = {clear.r / 255.0f, clear.g / 255.0f, clear.b / 255.0f, 1};
@@ -579,7 +581,7 @@ int CoreRenderer::createTexture(const Image& image, bool repeat) {
     t.tex = dev_->createTexture(d);
     if (image.width > 0 && image.height > 0) dev_->updateTexture({t.tex}, image.width, image.height, image.rgba.data());
     dev_->generateMipmaps(t.tex);
-    t.w = d.width, t.h = d.height, t.repeat = repeat;
+    t.w = d.width, t.h = d.height, t.repeat = repeat, t.mips = true;
     t.sampler = sampler(gr::Filter::Linear, gr::Filter::Linear, true, repeat);  // LINEAR_MIPMAP_LINEAR / LINEAR
     textures_.push_back(t);
     return int(textures_.size()) - 1;
@@ -587,6 +589,7 @@ int CoreRenderer::createTexture(const Image& image, bool repeat) {
 
 void CoreRenderer::updateTexture(int texture, const Image& image) {
     if (texture <= 0 || size_t(texture) >= textures_.size() || image.width <= 0 || image.height <= 0) return;
+    if (!textures_[size_t(texture)].tex) return;  // freed (deleteTexture)
     suspend();
     Tex& t = textures_[size_t(texture)];
     if (t.w != image.width || t.h != image.height) {
@@ -595,10 +598,50 @@ void CoreRenderer::updateTexture(int texture, const Image& image) {
         gr::TextureDesc d;
         d.width = image.width, d.height = image.height;
         t.tex = dev_->createTexture(d);
-        t.w = image.width, t.h = image.height;
+        t.w = image.width, t.h = image.height, t.mips = false;
     }
     dev_->updateTexture({t.tex}, image.width, image.height, image.rgba.data());
+    ++uploadCount_;
     t.sampler = sampler(gr::Filter::Linear, gr::Filter::Linear, false, t.repeat);  // MIN_FILTER LINEAR: level 0 only
+}
+
+void CoreRenderer::deleteTexture(int texture) {
+    if (!dev_ || texture <= 0 || size_t(texture) >= textures_.size() || !textures_[size_t(texture)].tex) return;
+    suspend();  // never while a pass may draw into it (a render target)
+    if (target_ == texture) target_ = 0;
+    dev_->destroyTexture(textures_[size_t(texture)].tex);  // the device waits for the frames that use it
+    if (auto it = targetDepth_.find(texture); it != targetDepth_.end()) {
+        dev_->destroyTexture(it->second);
+        targetDepth_.erase(it);
+    }
+    textures_[size_t(texture)] = Tex{};  // drawn afterwards: the white texture, as local's 0
+}
+
+void CoreRenderer::deleteMesh(int mesh) {
+    if (!dev_ || mesh <= 0 || size_t(mesh) >= meshes_.size()) return;
+    Mesh& m = meshes_[size_t(mesh)];
+    if (!m.vb && !m.ib) return;
+    dev_->destroyBuffer(m.vb);
+    dev_->destroyBuffer(m.ib);
+    m = Mesh{};  // count 0: drawMesh skips it, updateMesh leaves it
+}
+
+int CoreRenderer::liveTextures() const {
+    return int(std::count_if(textures_.begin(), textures_.end(), [](const Tex& t) { return bool(t.tex); }));
+}
+
+int CoreRenderer::liveMeshes() const {
+    return int(std::count_if(meshes_.begin(), meshes_.end(), [](const Mesh& m) { return m.vb || m.ib; }));
+}
+
+size_t CoreRenderer::liveBytes() const {
+    size_t n = 0;
+    for (const Tex& t : textures_)
+        if (t.tex) n += size_t(t.w) * size_t(t.h) * 4 * (t.mips ? 4 : 3) / 3;
+    for (const auto& [handle, depth] : targetDepth_) n += size_t(textures_[size_t(handle)].w) * size_t(textures_[size_t(handle)].h) * 4;
+    for (const Mesh& m : meshes_)
+        if (m.vb || m.ib) n += m.vbBytes + m.ibBytes;
+    return n;
 }
 
 void CoreRenderer::setTextureNearest(int texture) {
@@ -674,7 +717,7 @@ int CoreRenderer::createMesh(const std::vector<Vertex>& vertices, const std::vec
 }
 
 void CoreRenderer::updateMesh(int mesh, const std::vector<Vertex>& vertices, const std::vector<uint32_t>& indices) {
-    if (mesh <= 0 || size_t(mesh) >= meshes_.size()) return;
+    if (mesh <= 0 || size_t(mesh) >= meshes_.size() || (!meshes_[size_t(mesh)].vb && !meshes_[size_t(mesh)].ib)) return;
     suspend();
     Mesh& m = meshes_[size_t(mesh)];
     const size_t vb = vertices.size() * sizeof(Vertex), ib = indices.size() * sizeof(uint32_t);
@@ -684,6 +727,7 @@ void CoreRenderer::updateMesh(int mesh, const std::vector<Vertex>& vertices, con
         m.vb = dev_->createBuffer(gr::BufferDesc{vb, gr::kVertexBuffer, true}, vertices.data());
     } else if (vb) {
         dev_->updateBuffer(m.vb, 0, vertices.data(), vb);
+        ++uploadCount_;
     }
     if (ib > m.ibBytes) {
         dev_->destroyBuffer(m.ib);
@@ -783,6 +827,7 @@ void CoreRenderer::beginRenderTarget(int texture) {
     p.depth.texture = it->second;
     p.depth.stencilLoad = gr::LoadOp::DontCare;
     dev_->beginPass(p);
+    ++passCount_;
     const Tex& t = textures_[size_t(texture)];
     vp_[0] = vp_[1] = 0, vp_[2] = t.w, vp_[3] = t.h;
     scissorOn_ = false, rectsDirty_ = true;
@@ -903,6 +948,7 @@ void CoreRenderer::readDepthsAsync(unsigned& buffer, size_t& capacity, const std
     p.colors[0].texture = probeTex_;
     p.colors[0].load = gr::LoadOp::DontCare;
     dev_->beginPass(p);
+    ++passCount_;
     dev_->bindPipeline(pipeline(kProbe, Blend::Opaque, false, false, 0, false, gr::kWriteAll));
     gr::BufferRange vb = dev_->allocTransient(gr::kVertexBuffer, verts.data(), verts.size() * sizeof(float));
     dev_->bindVertexBuffers(0, &vb, 1);
@@ -999,6 +1045,7 @@ bool CoreRenderer::beginScene() {
     p.depth.stencilLoad = gr::LoadOp::DontCare;
     p.label = "scene";
     dev_->beginPass(p);
+    ++passCount_;
     r_.sceneJitter_ = post_->jitter(post, sw, sh);
     setJitter(r_.sceneJitter_);
     return true;

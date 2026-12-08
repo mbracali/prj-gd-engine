@@ -349,15 +349,24 @@ int Renderer::createTexture(const Image& image, bool repeat) {
 }
 
 void Renderer::deleteTexture(int texture) {
-    if (core_ || !context_ || texture <= 0 || size_t(texture) >= textures_.size()) return;
+    if (texture <= 0 || texture == font_) return;
+    if (core_) return core_->deleteTexture(texture);  // W12F-10 (#172): the core backends free theirs too
+    if (!context_ || size_t(texture) >= textures_.size()) return;
     unsigned& id = textures_[size_t(texture)];
-    if (texture == font_ || !id) return;
+    if (!id) return;
+    if (auto it = targets_.find(texture); it != targets_.end()) {  // a render target: its framebuffer and depth too
+        bindMain();
+        gl::glDeleteFramebuffers(1, &it->second.fbo);
+        if (it->second.depth) gl::glDeleteRenderbuffers(1, &it->second.depth);
+        targets_.erase(it);
+    }
     gl::glDeleteTextures(1, &id);
     id = 0;
 }
 
 void Renderer::deleteMesh(int mesh) {
-    if (core_ || !context_ || mesh <= 0 || size_t(mesh) >= meshes_.size()) return;
+    if (core_) return core_->deleteMesh(mesh);
+    if (!context_ || mesh <= 0 || size_t(mesh) >= meshes_.size()) return;
     GpuMesh& m = meshes_[size_t(mesh)];
     if (!m.vao) return;
     gl::glDeleteBuffers(1, &m.vbo);
@@ -367,11 +376,20 @@ void Renderer::deleteMesh(int mesh) {
 }
 
 int Renderer::liveTextures() const {
+    if (core_) return core_->liveTextures();
     return int(std::count_if(textures_.begin(), textures_.end(), [](unsigned t) { return t != 0; }));
 }
 
 int Renderer::liveMeshes() const {
+    if (core_) return core_->liveMeshes();
     return int(std::count_if(meshes_.begin(), meshes_.end(), [](const GpuMesh& m) { return m.vao != 0; }));
+}
+
+size_t Renderer::liveBytes() const { return core_ ? core_->liveBytes() : 0; }
+
+void Renderer::gpuCounters(uint64_t& passes, uint64_t& uploads) const {
+    passes = uploads = 0;
+    if (core_) core_->counters(passes, uploads);
 }
 
 void Renderer::updateTexture(int texture, const Image& image) {
@@ -591,7 +609,7 @@ int Renderer::createRenderTarget(int width, int height) {
     if (!ok) return 0;
     textures_.push_back(tex);
     int handle = static_cast<int>(textures_.size()) - 1;
-    targets_[handle] = {fbo, width, height};
+    targets_[handle] = {fbo, width, height, depth};
     return handle;
 }
 

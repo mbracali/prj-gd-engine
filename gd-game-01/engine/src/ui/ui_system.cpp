@@ -3013,7 +3013,20 @@ void UiSystem::drawText(const std::string& font, const std::string& text, float 
     const FontMetrics* fm = res_ ? res_->font(font) : nullptr;
     if (!fm || text.empty() || height <= 0) return;
     // Laid out once at size 1 (one cell wide) and scaled: the line height is cellH / cellW.
-    TextCache& c = textCache_[font + "|" + text];
+    const std::string key = font + "|" + text;
+    if (textCache_.size() >= 256 && !textCache_.count(key)) {
+        // Changing texts (the FPS counter, timers) made a mesh per string they
+        // ever showed (W12F-10): the ones not drawn for a while are freed.
+        for (auto it = textCache_.begin(); it != textCache_.end();) {
+            if (it->second.used + 2048 < textFrame_) {
+                renderer_.deleteMesh(it->second.mesh);
+                it = textCache_.erase(it);
+            } else {
+                ++it;
+            }
+        }
+    }
+    TextCache& c = textCache_[key];
     if (!c.mesh) {
         TextStyle ts;
         ts.align = 0x11;

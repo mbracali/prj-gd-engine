@@ -74,15 +74,20 @@ public:
     int createTexture(const Image& image, bool repeat = false);
     // Replaces a texture's pixels (same or new size; no mipmaps), for movies.
     void updateTexture(int texture, const Image& image);
-    // Frees a texture / mesh made by createTexture / createMesh (#100,
-    // GD01-321: they lived until the game quit). The local backend only (the
-    // core backends keep theirs, as before); nothing once shutdown ran; a
-    // handle freed twice or 0 does nothing. The handle is not reused.
+    // Frees a texture (a render target too) / mesh made by createTexture /
+    // createRenderTarget / createMesh (#100, GD01-321: they lived until the
+    // game quit). Every backend (W12F-10, #172: the core backends kept theirs,
+    // so Vulkan ran out of GPU memory after some songs); nothing once shutdown
+    // ran; a handle freed twice or 0 does nothing. The handle is not reused.
     void deleteTexture(int texture);
     void deleteMesh(int mesh);
-    // The local backend's live textures and meshes (the shader test's check).
+    // The live textures and meshes (the shader test's and the walks' checks);
+    // liveBytes: what they hold on a core backend (0 on local).
     int liveTextures() const;
     int liveMeshes() const;
+    size_t liveBytes() const;
+    // A core backend's passes begun and mesh / texture updates since the start (0 on local).
+    void gpuCounters(uint64_t& passes, uint64_t& uploads) const;
 
     // Immediate drawing. `mvp` is column-major; nullptr = the 2D screen projection.
     void draw(const Vertex* v, size_t count, int texture, Blend blend, const float* mvp = nullptr,
@@ -281,7 +286,7 @@ private:
     unsigned blurProgram_ = 0, blurTex_ = 0;
     int blurSize_[2] = {0, 0};
     int uBlurTex_ = -1, uBlurDepth_ = -1, uBlurTap_ = -1, uBlurSize_ = -1, uBlurOrigin_ = -1;
-    struct RenderTarget { unsigned fbo = 0; int width = 0, height = 0; };
+    struct RenderTarget { unsigned fbo = 0; int width = 0, height = 0; unsigned depth = 0; };
     std::map<int, RenderTarget> targets_;  // by texture handle
     float screenMvp_[16];
 };

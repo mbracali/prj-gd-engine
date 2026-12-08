@@ -525,6 +525,7 @@ private:
     uint64_t lastFrameNs_ = 0;
     uint64_t fpsWindowNs_ = 0;
     int fpsFrames_ = 0;
+    uint64_t fpsPasses_ = 0, fpsUploads_ = 0;  // GD01_FRAMELOG: the counters at the window's start
     float fps_ = 0, fpsWorst_ = 0;
 
     // Scene viewer (development).
@@ -1009,6 +1010,11 @@ void App::startSong(size_t index, ControllerMode mode) {
         }
         song_ = std::move(song);
         venue_.reset();
+        // W12F-10 (#172): what the GPU holds between songs (the last venue freed);
+        // the walk gpu_free checks it does not grow from one song to the next.
+        if (SDL_getenv("GD01_UILOG"))
+            SDL_Log("gpu objects before the venue: %d textures, %d meshes, %.1f MB", renderer_.liveTextures(), renderer_.liveMeshes(),
+                    double(renderer_.liveBytes()) / 1048576.0);
         venueEvent_ = 0;
         venueTrigger_ = 0;
         venueMs_ = -1e9f;
@@ -1041,6 +1047,9 @@ void App::startSong(size_t index, ControllerMode mode) {
                 SDL_Log("Venue %s unavailable: %s", info.venue.c_str(), ex.what());
             }
         }
+        if (SDL_getenv("GD01_UILOG"))
+            SDL_Log("gpu objects with the venue: %d textures, %d meshes, %.1f MB", renderer_.liveTextures(), renderer_.liveMeshes(),
+                    double(renderer_.liveBytes()) / 1048576.0);
         // Enhanced Settings cheats: no fail, autoplay (as --no-fail / --autoplay).
         const bool noFail = opt_.noFail || enhancedOn("no_fail"), autoplay = opt_.autoplay || enhancedOn("autoplay") || attractAutoplay_;
         if (ui_ && !attractAutoplay_) ui_->setTrackShowing(true);  // only the attract mode hides it
@@ -2586,7 +2595,15 @@ void App::frame() {
         if (fpsWindowNs_) {
             fps_ = float(fpsFrames_) * 1e9f / float(nowNs - fpsWindowNs_);
             static const bool log = SDL_getenv("GD01_FRAMELOG") != nullptr;
-            if (log) SDL_Log("fps %.1f worst %.1f ms", fps_, fpsWorst_ * 1000.0f);
+            if (log) {
+                // On a core backend also the passes and mesh / texture updates a frame (W12F-10).
+                uint64_t passes = 0, uploads = 0;
+                renderer_.gpuCounters(passes, uploads);
+                const double frames = std::max(1, fpsFrames_);
+                SDL_Log("fps %.1f worst %.1f ms, %.1f passes and %.1f uploads a frame", fps_, fpsWorst_ * 1000.0f,
+                        double(passes - fpsPasses_) / frames, double(uploads - fpsUploads_) / frames);
+                fpsPasses_ = passes, fpsUploads_ = uploads;
+            }
         }
         fpsWindowNs_ = nowNs, fpsFrames_ = 0, fpsWorst_ = 0;
     }
@@ -3910,31 +3927,52 @@ int runShaderTest() {
     if (failed.empty()) std::printf("all %d shader programs compiled\n", programs);
     else std::printf("%d of %d shader programs failed\n", int(failed.size()), programs);
     // GPU objects are freed (#100, GD01-321): made, freed (twice: nothing
-    // more), drawn freed (skipped), back to the count before.
-    int gpuFails = 0;
-    if (renderer.backend() == "local") {
-        const int t0 = renderer.liveTextures(), m0 = renderer.liveMeshes();
+    // more), drawn freed (skipped), back to the count before. On local and,
+    // since W12F-10 (#172), on a core backend (opengl3 on this window; Vulkan
+    // kept every venue until it ran out of memory): render targets too.
+    auto gpuObjects = [](Renderer& r) {
+        const int t0 = r.liveTextures(), m0 = r.liveMeshes();
+        const size_t b0 = r.liveBytes();
         Image img;
         img.width = img.height = 4, img.rgba.assign(4 * 4 * 4, 255);
         const std::vector<Vertex> quad{{0, 0, 0, 0, 0, 255, 255, 255, 255}, {1, 0, 0, 1, 0, 255, 255, 255, 255}, {1, 1, 0, 1, 1, 255, 255, 255, 255}};
         const std::vector<uint32_t> idx{0, 1, 2};
         std::vector<int> ts, ms;
-        for (int k = 0; k < 8; ++k) ts.push_back(renderer.createTexture(img)), ms.push_back(renderer.createMesh(quad, idx));
-        const bool made = renderer.liveTextures() == t0 + 8 && renderer.liveMeshes() == m0 + 8;
-        for (int k = 0; k < 8; ++k) renderer.deleteTexture(ts[size_t(k)]), renderer.deleteMesh(ms[size_t(k)]);
-        for (int k = 0; k < 8; ++k) renderer.deleteTexture(ts[size_t(k)]), renderer.deleteMesh(ms[size_t(k)]);
-        renderer.deleteTexture(0), renderer.deleteMesh(0);
+        for (int k = 0; k < 8; ++k) ts.push_back(r.createTexture(img)), ms.push_back(r.createMesh(quad, idx));
+        for (int k = 0; k < 2; ++k) ts.push_back(r.createRenderTarget(128, 256));
+        const bool made = r.liveTextures() == t0 + 10 && r.liveMeshes() == m0 + 8 && std::find(ts.begin(), ts.end(), 0) == ts.end();
+        for (int pass = 0; pass < 2; ++pass)
+            for (size_t k = 0; k < ts.size(); ++k) {
+                r.deleteTexture(ts[k]);
+                if (k < ms.size()) r.deleteMesh(ms[k]);
+            }
+        r.deleteTexture(0), r.deleteMesh(0);
         Renderer::RenderState st;
         Mat4 id;
-        renderer.drawMesh(ms[0], id.m.data(), st);
-        renderer.updateMesh(ms[0], quad, idx);
-        const bool freed = renderer.liveTextures() == t0 && renderer.liveMeshes() == m0;
-        gpuFails = !made + !freed;
-        std::printf("gpu objects: %d / %d live before, +8 / +8 made: %s, freed: %s (%d / %d)\n", t0, m0, made ? "yes" : "NO",
-                    freed ? "yes" : "NO", renderer.liveTextures(), renderer.liveMeshes());
-    }
+        r.drawMesh(ms[0], id.m.data(), st);
+        r.updateMesh(ms[0], quad, idx);
+        r.updateTexture(ts[0], img);
+        const bool freed = r.liveTextures() == t0 && r.liveMeshes() == m0 && r.liveBytes() == b0;
+        std::printf("gpu objects (%s): %d / %d live before, +10 / +8 made: %s, freed: %s (%d / %d)\n", r.backend().c_str(), t0, m0,
+                    made ? "yes" : "NO", freed ? "yes" : "NO", r.liveTextures(), r.liveMeshes());
+        return int(!made) + int(!freed);
+    };
+    int gpuFails = 0;
+    if (renderer.backend() == "local") gpuFails += gpuObjects(renderer);
     renderer.shutdown();
     renderer.deleteTexture(1), renderer.deleteMesh(1);  // after shutdown: nothing
+    if (!gles) {
+        Renderer core;
+        core.setBackend("opengl3");
+        std::string why;
+        if (core.init(window, why) && core.backend() == "opengl3") {
+            gpuFails += gpuObjects(core);
+            core.shutdown();
+            core.deleteTexture(1), core.deleteMesh(1);
+        } else {
+            std::printf("gpu objects (opengl3): skipped, the backend did not start (%s)\n", why.c_str());
+        }
+    }
     SDL_DestroyWindow(window);
     SDL_Quit();
     return failed.empty() && !gpuFails ? 0 : 1;

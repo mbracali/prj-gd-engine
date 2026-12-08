@@ -61,6 +61,9 @@ public:
     };
     // Throws std::runtime_error if the venue cannot be loaded.
     VenueRenderer(Renderer& renderer, const GameData& data, const std::string& venue, const Band& band);
+    ~VenueRenderer();  // frees the effect meshes (W12F-10); the scenes free their own
+    VenueRenderer(const VenueRenderer&) = delete;
+    VenueRenderer& operator=(const VenueRenderer&) = delete;
 
     void update(const VenueFrame& frame);
     // arena game_over: the guitarist plays kGuitarWin / kGuitarLose (set_game_over
