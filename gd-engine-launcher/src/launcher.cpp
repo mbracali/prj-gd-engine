@@ -13,6 +13,7 @@
 #include "module_host.h"
 #include "palette.h"
 #include "platform.h"
+#include "play_time.h"
 #include "shortcut.h"
 
 extern const unsigned char kGdulIconPng[];
@@ -1151,6 +1152,8 @@ void Launcher::play(Game& g) {
         showDialog("We can't rock this! Sorry...", g.title() + " did not start: " + r.error, {{"OK", Fret::Green, nullptr}});
         return;
     }
+    // Play time and last played on the card (W12F-21, #142).
+    catalog_.recordPlay(g.id, r.seconds);
     char secs[32];
     SDL_snprintf(secs, sizeof secs, "%.1f", r.seconds);
     log_.add("back from " + g.id + ": exit code " + std::to_string(r.exitCode) + " after " + secs + " s" +
@@ -1666,7 +1669,20 @@ void Launcher::drawRow(int index, float y) {
     gfx_.circle((nx + 4) * s_, (y + 24) * s_, 4.5f * s_, led);
     const Color nameColor = lit ? kCream : g.ready ? rgb(0xd6cab3) : rgb(0x8a8174);
     const float idW = text(FontId::SemiBold, 16, nx + 14, y + 13, g.id + "/", lit ? kSand : kDim);
-    text(FontId::SemiBold, 23, nx + 14 + idW, y + 7, g.title(), nameColor);
+    const float titleEnd = nx + 14 + idW + text(FontId::SemiBold, 23, nx + 14 + idW, y + 7, g.title(), nameColor);
+    const float nameMax = lColCx_[0] - lColW_ / 2 - (nx + 14) - 12;  // up to the first column
+    // Play time and last played (W12F-21, #142): after the name, else at the
+    // end of the details when the name leaves no room.
+    std::string played;
+    {
+        SDL_Time now = 0;
+        if (SDL_GetCurrentTime(&now)) played = play_time::cardText(g.played, int64_t(now / SDL_NS_PER_SECOND));
+    }
+    const float playedX = titleEnd + 14, playedMax = nx + 14 + nameMax - playedX;
+    if (!played.empty() && playedMax >= measure(FontId::Regular, 14, played)) {
+        text(FontId::Regular, 14, playedX, y + 15, played, lit ? kSand : kDim);
+        played.clear();
+    }
     std::string details = g.basedOn.empty() ? g.platforms : g.basedOn;
     details += kDot + year(g.launch) + kDot + "v" + g.version;
     if (!g.iso.empty())
@@ -1674,7 +1690,7 @@ void Launcher::drawRow(int index, float y) {
     else if (g.ready) details += kDot + "no disc yet: load one or drop it here";
     else details += kDot + "coming soon";
     if (g.ready && !g.hasModule) details += kDot + "module not built";
-    const float nameMax = lColCx_[0] - lColW_ / 2 - (nx + 14) - 12;  // up to the first column
+    if (!played.empty()) details += kDot + played;
     const std::string shown = gfx_.elide(FontId::Regular, 14 * s_, details, nameMax * s_);
     text(FontId::Regular, 14, nx + 14, y + 40, shown, lit ? rgb(0xa9b8a6) : kDim);
 

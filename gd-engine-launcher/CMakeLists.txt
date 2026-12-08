@@ -44,6 +44,7 @@ target_sources(gdul PRIVATE
   src/additive.cpp
   src/action_log.cpp
   src/platform.cpp
+  src/play_time.cpp
   src/shortcut.cpp
   src/ui_sounds.cpp
   src/update_ui.cpp
@@ -146,4 +147,6 @@ if(GDUL_BUILD_TESTS AND NOT ANDROID)
   add_test(NAME gdul_shortcut COMMAND $<TARGET_FILE:gdul> --shortcut-selftest)
   # Graphics API / resolution per game (W12F-19b, #186): every game's enhanced.json shape.
   add_test(NAME gdul_graphics COMMAND $<TARGET_FILE:gdul> --graphics-selftest)
+  # Play time and last played on the game card (W12F-21, #142): config keys, accumulation, card text.
+  add_test(NAME gdul_playtime COMMAND $<TARGET_FILE:gdul> --playtime-selftest)
 endif()
