@@ -2871,6 +2871,29 @@ to return 1. Band mode could not be captured (one emulated pad).
   (gem_start_scale / gem_end_scale [5] = 0.325 .. 1.04) and gem_y_just.
   Purple core width, Xenia vs ours at the same y: 265 vs 261 (y 420), 361 vs
   356 (y 517), 481-489 vs ~475 (playline); centre 640 both (within ~1.5 %).
+- **Kick in a star phrase / Star Power (12-08) [C 0x821330F8, data]:**
+  measured in our frames (Beat It drums, autoplay; a temporary log of the
+  material picked): the kick's three materials resolve and load all their
+  textures (`Mat_Drum_Kickdrum` 411b4e5c Base01 col_purple + Collar01 +
+  highlight01; `_Star` 88acef0e Kick_SP01 col_purple, highlight in
+  col_kick_star (0,1,1); `_Star_Power` Base01 in col_kick_star), so no
+  flat-bar fallback. Missing: the gem table builder (0x821330F8) also keeps
+  each lane's `star_power_star_material(_drum)` (kick:
+  `Mat_Drum_Kickdrum_Star_Power_Star`, Kick_SP01 in col_kick_star with a
+  col_kick_star highlight); a star-phrase kick in Star Power drew the plain
+  `_Star_Power`. Fixed: it takes `_Star_Power_Star`. Measured at the bar
+  centre: plain SP kick body (73,162,162) with a white collar edge
+  (220,215,220); star SP kick body (2..56,253,254) with a cyan edge
+  (0,234,234). Open [I]: the pads' and the guitar's gems have the same
+  `star_power_star_material` rows (Mat_Drum_Star_Star, Mat_Star_Star) and
+  still draw the plain Star Power gem for a star phrase in Star Power
+  (`Lane::spStar` / `drumSpStar` are loaded for that). `m_velocityU` 0.5 on
+  the `_Star` / `_Star_Power_Star` kicks (template
+  ImmediateMode_AlphaFade_UI_Wibble_3Pass, a vertex-shader UV scroll with
+  g_Time and m_psPass0Tiling) is not drawn: scrolling pass 0 alone moved the
+  bar's own silhouette off the collar in our frames, so the shader's real
+  UV use needs the microcode or a Xenia capture of a star kick (Xenia's
+  practice mode has no star phrases).
 - **Now bar / strings [C script setup_highway]:** drums use the
   `material_5d_*` buttons and `scale_5d`, no strings, no lefty mirror.
 - **Vocal highway [C data uidesc_vocals_highway, script vocals_create_highway]:**

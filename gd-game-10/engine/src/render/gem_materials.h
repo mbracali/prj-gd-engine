@@ -42,6 +42,9 @@ struct Lane {
     // now-bar button (material_5d_*, scale_5d) [C data guitar_gems.qb,
     // guitar_highway.qb; setup_highway's part = drum branch].
     uint32_t drumGem = 0, drumStar = 0, drumSp = 0;
+    // A star phrase's gem while Star Power is on (star_power_star_material /
+    // _drum: kept beside the others by GHWT's gem table builder [C 0x821330F8]).
+    uint32_t spStar = 0, drumSpStar = 0;
     // An accent gem's (gem_material_drum_accent, star_material_drum_accent,
     // star_power_material_drum_accent), loaded by the gem table builder [C World Tour
     // 0x821338B0-0x821339B4] and picked by Create2DGem for a gem IsAccent

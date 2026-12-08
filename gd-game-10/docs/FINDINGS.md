@@ -649,3 +649,10 @@ at the gems' scale, drums have no strings and use the 5d now-bar; the vocal
 highway is placed at y 430 (one player) / 0 (band) with the desc's layout.
 Checked on Enter Sandman drums (song 36 s): pads, cymbals and kicks drawn
 from the materials.
+
+Kick look (12-08, mirrored from gd07 "Kick in a star phrase / Star Power"):
+the kick's `_Star` / `_Star_Power` materials resolve; a star-phrase kick in
+Star Power now draws `Mat_Drum_Kickdrum_Star_Power_Star` (button_models'
+`star_power_star_material_drum`, present in Metallica's data too) instead of
+`_Star_Power`. Same open items as gd07: the pads' / guitar's
+`star_power_star_material` and the Wibble template's `m_velocityU` scroll.

@@ -892,8 +892,11 @@ void Highway2D::drawAll(Canvas& c, const TextureCache& tex, const NoteTrack& tra
             if (drums_ && (n.frets & 0x20) && i >= player.current() && !(player.padsHit(i) & 0x20)) {
                 const float y = yAt(v), sc = gemStart_ + (gemEnd_ - gemStart_) * v;
                 const bool spOn = st.starPowerActive, starK = n.phrase >= 0 && !player.phraseLost(n.phrase);
+                // A star phrase's kick in Star Power: _Star_Power_Star (star_power_star_
+                // material_drum; the gem table keeps it [GHWT C 0x821330F8]), not _Star_Power.
                 const gemmat::Lane& k = gems_.kick();
-                const uint32_t mat = spOn ? (k.drumSp ? k.drumSp : k.spGem) : starK ? (k.drumStar ? k.drumStar : k.star) : (k.drumGem ? k.drumGem : k.gem);
+                const uint32_t spMat = starK && k.drumSpStar ? k.drumSpStar : k.drumSp ? k.drumSp : k.spGem;
+                const uint32_t mat = spOn ? spMat : starK ? (k.drumStar ? k.drumStar : k.star) : (k.drumGem ? k.drumGem : k.gem);
                 if (gh4_ && gems_.find(mat)) {
                     gemGh4(c, tex, mat, (laneX(0, v) + laneX(4, v)) * 0.5f, y, sc, gemJust_, uint8_t(255 * alphaAt(y)), now);
                 } else {  // no kick material (not gh4 data): a flat bar in col_purple [I]
