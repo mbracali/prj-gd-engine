@@ -751,12 +751,16 @@ void SongHooks::step(SongScreen& s, double now) {
         }
         // Star Power ready: show_star_power_ready {player_status} when the
         // amount reaches 50 [C 0x8210C7A0].
-        if (pp.lastStar < 50.0f && st.starPower >= 50.0f && pl.rules().starPower) {
+        // Band scoring: when the band's pool reaches 100 / 6 [C 0x8213BC80];
+        // show_star_power_ready then shows the band message itself [C script].
+        const bool bandSp = s.band() && pl.rules().band;
+        const float spNow = bandSp ? m.bandStarPowerPool().amount : st.starPower, spNeed = bandSp ? BandStarPower::kUsage : 50.0f;
+        if (pp.lastStar < spNeed && spNow >= spNeed && pl.rules().starPower && (!bandSp || p == 0)) {  // the band: once
             qb::Struct sp;
             Vm::set(sp, K("player_status"), Vm::makeKey(ps));
             spawnTracked(K("show_star_power_ready"), sp, "show_star_power_ready", k_.spawned);
         }
-        pp.lastStar = st.starPower;
+        pp.lastStar = spNow;
         // The first gem: first_gem {player_status gem_id} as Create2DGem makes
         // it, scroll_time - destroy_time before its time; firstnote_window_open
         // {song player_status} check_time_early before it [C 0x82121C28, 0x82120300].

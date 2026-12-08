@@ -95,6 +95,10 @@ void Player::changeHealth(bool good, double now) {
 }
 
 void Player::addStarPower(float amount) {
+    if (bandSp_) {  // band scoring: the band's pool, / 3 [C 0x8213BC80]
+        bandSp_->add(amount);
+        return;
+    }
     st_.starPower = std::clamp(st_.starPower + amount, 0.0f, 100.0f);
     // Co-op: every gain goes to both players [C script increase_star_power].
     if (rules_.coop && partner_) partner_->st_.starPower = std::clamp(partner_->st_.starPower + amount, 0.0f, 100.0f);
@@ -115,7 +119,15 @@ void Player::resetRuns() {
 }
 
 void Player::activateStarPower(double now) {
-    if (st_.starPowerActive || st_.starPower <= 0) return;
+    if (bandSp_) {
+        // Band scoring: the pool pays 100 / 6 at once; the Star Power lasts
+        // the measure x 50 / star_power_drain_rate [C script star_power_activate_and_drain].
+        if (st_.starPowerActive || !bandSp_->ready()) return;
+        bandSp_->amount -= BandStarPower::kUsage;
+        bandSpTotalMs_ = bandSpLeftMs_ = double(std::max(1.0f, t_.measureAt(float(now)))) * 50.0 / std::max(1e-3, double(tu_.starPowerDrainRate));
+    } else if (st_.starPowerActive || st_.starPower <= 0) {
+        return;
+    }
     st_.starPowerActive = true;
     ++st_.starPowerUses;
     events_.push_back({PlayerEvent::Kind::StarPowerOn, -1, now});
@@ -177,9 +189,21 @@ void Player::hit(size_t i, double now, bool tap) {
     if (rules_.coop && partner_) ++partner_->st_.notesHit, ++partner_->st_.totalNotes;  // co-op: both count [C 0x8210BB40]
     // Drums: each pad counts once, the kick x drum_kick_score_mult and the
     // orange cymbal x drum_orange_cymbal_score_mult [C data drum_tweaks.qb; I: applied per pad].
-    const double count = drums_ ? double(std::popcount(unsigned(n.frets & 0x17))) + ((n.frets & 0x08) ? tu_.drumOrangeCymbalScoreMult : 0) +
-                                      ((n.frets & 0x20) ? tu_.drumKickScoreMult : 0)
-                                : double(n.fretCount());
+    // An accented pad (struck at velocity >= the threshold, or by a bot) x
+    // drum_accent_score_mult: each pad is scored on its own as its 1 (kick /
+    // orange: their mult) x the accent mult [C 0x8213C638 from 0x82143FF0,
+    // called per pad by 0x82122A48].
+    double count = double(n.fretCount());
+    if (drums_) {
+        const uint8_t acc = i < padsAccent_.size() ? padsAccent_[i] : 0;
+        count = 0;
+        for (int b = 0; b < 6; ++b) {
+            if (!(n.frets >> b & 1)) continue;
+            double w = b == 5 ? double(tu_.drumKickScoreMult) : b == 3 ? double(tu_.drumOrangeCymbalScoreMult) : 1.0;
+            if (acc >> b & 1) w *= double(tu_.drumAccentScoreMult), ++st_.accentsHit;
+            count += w;
+        }
+    }
     addScore(double(kPointsPerNote) * st_.multiplier() * count);  // [C 0x8210BB40]
     // gh4: an open note is a button value of its own (0x100000 beside the
     // frets' 0x10000 .. 0x1), so a fretted HOPO after it differs from it and
@@ -292,7 +316,25 @@ void Player::updateStarPower(double now, double dt, const FrameInput& in) {
     // The trigger (a press): co-op's raise-axe prompt and battle's attacks (Match).
     if (fired && !triggerHeld_) events_.push_back({PlayerEvent::Kind::Trigger, -1, now});
     triggerHeld_ = fired;
-    if (rules_.starPower && !rules_.coop && !st_.starPowerActive && fired && st_.starPower >= kStarPowerNeeded) activateStarPower(now);
+    const bool wasActive = st_.starPowerActive;
+    if (rules_.starPower && !rules_.coop && !st_.starPowerActive && fired && (bandSp_ ? bandSp_->ready() : st_.starPower >= kStarPowerNeeded))
+        activateStarPower(now);
+    if (bandSp_) {
+        // The band's deploy: from the next frame (Wait 1 gameframe first)
+        // power_time counts down and the display drains (frame /
+        // initial_power_time) x 100 / 6, not below 0 [C script star_power_activate_and_drain].
+        if (st_.starPowerActive && wasActive) {
+            bandSpLeftMs_ -= dt;
+            bandSp_->display = std::max(0.0f, bandSp_->display - float(dt / std::max(1.0, bandSpTotalMs_) * BandStarPower::kUsage));
+            if (bandSpLeftMs_ <= 0) {
+                st_.starPowerActive = false;
+                events_.push_back({PlayerEvent::Kind::StarPowerOff, -1, now});
+            }
+        }
+        if (Player::fullStarPower) bandSp_->amount = bandSp_->display = 100.0f;
+        st_.starPower = bandSp_->display;  // the HUD shows the band's
+        return;
+    }
     if (st_.starPowerActive) {
         // Drains star_power_drain_rate per measure (co-op: _coop) [C script star_power_activate_and_drain].
         const double measure = std::max(1.0f, t_.measureAt(float(now)));
@@ -441,7 +483,7 @@ void Player::startAt(double ms) {
 void Player::drumFrame(double now, double dt, const FrameInput& in) {
     const auto& notes = t_.notes;
     const size_t n = notes.size();
-    if (padsHit_.size() != n) padsHit_.assign(n, 0);
+    if (padsHit_.size() != n) padsHit_.assign(n, 0), padsAccent_.assign(n, 0);
     const double base = now + offsetMs_;
     const double E = tu_.drumTimeEarly * 1000.0;
     auto lateFor = [&](size_t k) {
@@ -458,6 +500,9 @@ void Player::drumFrame(double now, double dt, const FrameInput& in) {
             const uint8_t bit = uint8_t(1u << lane);
             if (!(notes[k].frets & bit) || (padsHit_[k] & bit) || double(notes[k].time) < base - lateFor(k)) continue;
             padsHit_[k] = uint8_t(padsHit_[k] | bit);
+            // An accent: the gem's pad is one (IsAccent, 0x821213A0) and the
+            // strike reached the velocity threshold, or the player is a bot [C 0x82122BCC-0x82122C08].
+            if ((notes[k].accents & bit) && (bot_ || (in.accentPads & bit))) padsAccent_[k] = uint8_t(padsAccent_[k] | bit);
             if ((padsHit_[k] & notes[k].frets) == notes[k].frets) hit(k, now, false);
             break;
         }

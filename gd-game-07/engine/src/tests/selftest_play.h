@@ -49,6 +49,14 @@ struct PlayTotals {
     // checked (and failed).
     size_t bandGainChecks = 0, bandGainFails = 0, bandDeadRuns = 0, bandDeadMembers = 0, bandMeterFails = 0, bandFailedRuns = 0;
     size_t bandRevives = 0, bandReviveFails = 0;
+    // The band's Star Power pool (game/player.h BandStarPower): frames where a
+    // phrase or a deploy changed it, checked against + bonus / 3 and - 100 / 6;
+    // the deploy gate and length checks.
+    size_t bandPoolChecks = 0, bandPoolPhrases = 0, bandPoolDeploys = 0, bandPoolFails = 0, bandPoolDeployChecks = 0, bandPoolDeployFails = 0;
+    // Drum accents (chart.h DrumChartNote::accents): charts checked, accented
+    // pads on Expert (and songs with any), pads marked on Easy (which never
+    // count), failures.
+    size_t accentCharts = 0, accentPads = 0, accentSongs = 0, accentEasyMarked = 0, accentFails = 0;
     size_t vocalSongs = 0, vocalNotes = 0, vocalLyrics = 0, vocalPhrases = 0, vocalTop = 0, vocalFails = 0;
     size_t vocalFreeform = 0, vocalFreeformScored = 0, vocalFreeformFails = 0, vocalRuleChecks = 0;
 };

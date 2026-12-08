@@ -23,7 +23,7 @@ public:
         if (player.drums()) {  // GHWT drums: every pad of the gems due this frame, struck once
             while (next_ < t_.notes.size() && double(t_.notes[next_].time) <= nowMs + frameMs * 0.5) in.pads |= t_.notes[next_++].frets;
             // Star Power: both cymbals together once it can deploy.
-            if (player.stats().starPower >= 50.0f && !player.stats().starPowerActive) in.pads |= 0x0a;
+            if (player.starPowerReady()) in.pads |= 0x0a;
             return in;
         }
         while (next_ < t_.notes.size() && double(t_.notes[next_].time) <= nowMs + frameMs * 0.5) {
@@ -51,7 +51,7 @@ public:
         // a held chord would otherwise tap the next HOPO early (the
         // original's rule, 0x82120160), which a player would not do.
         in.frets = nowMs <= holdUntil_ ? held_ : 0;
-        in.starPower = player.stats().starPower >= 50.0f && !player.stats().starPowerActive;
+        in.starPower = player.starPowerReady();
         return in;
     }
     bool done() const { return next_ >= t_.notes.size(); }

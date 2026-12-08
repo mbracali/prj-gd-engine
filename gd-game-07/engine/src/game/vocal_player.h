@@ -11,6 +11,7 @@
 #include "game/note_track.h"
 
 class Globals;
+struct BandStarPower;
 
 // GHWT's vocals, the judge (rendering-free, L17; wave 12). Fed every frame
 // with the singer's detected pitch (a MIDI note with fractions, < 0 no
@@ -151,7 +152,13 @@ public:
         float delta = 0, before = 0;
     };
     std::vector<HealthChange> takeHealthChanges() { return std::move(changes_); }
-    float starPower() const { return starPower_; }  // 0 .. 100
+    // Band scoring: the band's Star Power pool (game/player.h BandStarPower):
+    // the singer's gains go there / 3, a deploy takes 100 / 6 and lasts the
+    // measure x 50 / star_power_drain_rate [C 0x821629E0 -> 0x8213BC80,
+    // 0x82181D60, script star_power_activate_and_drain].
+    void setBandStarPower(BandStarPower* p) { bandSp_ = p; }
+    float starPower() const;  // 0 .. 100 (the band's display amount with a pool)
+    bool starPowerReady() const;  // a deploy would start now
     bool starPowerActive() const { return spActive_; }
     int phrasesRated() const { return rated_; }
     int lastQuality() const { return lastQuality_; }
@@ -210,6 +217,8 @@ private:
     int streak_ = 0, rated_ = 0, lastQuality_ = -1, loudFrames_ = 0;
     double lastRatedAt_ = -1e18;
     float health_ = 1.0f, starPower_ = 0;
+    BandStarPower* bandSp_ = nullptr;
+    double bandSpLeftMs_ = 0, bandSpTotalMs_ = 0;
     bool band_ = false, belowZero_ = false;
     std::array<float, 4> bandMult_{1, 1, 1, 1};
     std::vector<HealthChange> changes_;

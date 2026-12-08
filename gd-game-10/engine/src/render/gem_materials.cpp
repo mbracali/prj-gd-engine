@@ -120,6 +120,9 @@ bool Library::load(const Globals& g) {
         ln.drumGem = keyOf(s->find(K("gem_material_drum")));
         ln.drumStar = keyOf(s->find(K("star_material_drum")));
         ln.drumSp = keyOf(s->find(K("star_power_material_drum")));
+        ln.drumGemAccent = keyOf(s->find(K("gem_material_drum_accent")));
+        ln.drumStarAccent = keyOf(s->find(K("star_material_drum_accent")));
+        ln.drumSpAccent = keyOf(s->find(K("star_power_material_drum_accent")));
     };
     if (const qb::Struct* w = structOf(models->find(K("white")))) {
         kick_.gem = keyOf(w->find(K("gem_material")));

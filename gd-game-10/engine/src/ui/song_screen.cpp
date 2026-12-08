@@ -266,6 +266,7 @@ bool SongScreen::start(const Disc& disc, const Globals& g, const SongInfo& song,
     }
     // The band's singer: the band multiplier on its gains, its meter's floor (game/match.h).
     if (band_ && vocals_) vocals_->setBand(match_->bandTweaks().multiplier, false);
+    if (band_ && vocals_) vocals_->setBandStarPower(&match_->bandStarPowerPool());  // the band's Star Power pool (game/player.h)
     player_ = &match_->player(0);
     // GHWT drums (wave 12): the kit's lanes and the kick bar.
     for (int k = 0; k < match_->players(); ++k) hwOf(k).setDrums(ms.drums[size_t(k)]);
@@ -478,7 +479,7 @@ void SongScreen::tick(double nowMs, Mixer& mixer) {
                 if (pitch < 0 && vocals_->talkieAt(at)) pitch = 60;
             }
             vocals_->sing(stepMs_, pitch, loud);
-            if ((band_ ? singerStar_ : star_[0]) || (vocalBot_ && vocals_->starPower() >= 50)) vocals_->deploy(stepMs_);
+            if ((band_ ? singerStar_ : star_[0]) || (vocalBot_ && vocals_->starPowerReady())) vocals_->deploy(stepMs_);
             for (const VocalPlayer::Event& ev : vocals_->takeEvents())
                 if (ev.kind == VocalPlayer::Event::Kind::PhraseRated) SDL_Log("vocals: phrase %d rated %d (%.0f%% sung)", ev.phrase, ev.quality, double(ev.share) * 100);
             PlayerStats& s = vocalStats_;

@@ -78,9 +78,14 @@ struct PartChart {
 // 0x04 yellow (hi-hat cymbal), 0x08 blue (tom), 0x10 orange (crash cymbal),
 // 0x20 kick.
 enum DrumPad : uint8_t { kPadGreen = 0x01, kPadRed = 0x02, kPadYellow = 0x04, kPadBlue = 0x08, kPadOrange = 0x10, kPadKick = 0x20 };
+// Accents: flag bit 7 + k marks pad bit k (k 0..4) accented; the kick has
+// none and 0x1000 is not read [C 0x82187FB8 (the gem builder keeps bits 7..11
+// as gem words 9..13), 0x821213A0 (IsAccent reads word 9 + lane, lane < 5)].
+// On the disc an accented gem carries 0x1f80 (or 0x1e80: no red), ~3 % of gems.
 struct DrumChartNote {
     int32_t time = 0;
-    uint8_t pads = 0;  // DrumPad bits
+    uint8_t pads = 0;     // DrumPad bits
+    uint8_t accents = 0;  // DrumPad bits accented (of `pads`)
 };
 // GHWT vocals [C data: <song>_song_vocals (time, length, pitch) triples;
 // <song>_vocals_phrases (time, kind) pairs; <song>_vocals_note_range

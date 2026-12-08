@@ -44,6 +44,8 @@ bool Tuning::load(const Globals& g) {
     opt("drum_time_late", drumTimeLate);
     opt("drum_kick_score_mult", drumKickScoreMult);
     opt("drum_orange_cymbal_score_mult", drumOrangeCymbalScoreMult);
+    opt("drum_accent_score_mult", drumAccentScoreMult);
+    opt("drum_accent_hit_velocity_threshold", drumAccentVelocity);
     opt("drum_star_power_grace_period", drumStarPowerGraceMs);
     num("default_hammer_on_measure_scale", defaultHammerOnMeasureScale);
     num("strum_before_forming", strumBeforeForming);

@@ -613,9 +613,31 @@ and the scripts; World Tour's rules are in gd-game-07/docs/FINDINGS.md
   adds it x 3.15); the singer is not lifted by a band mate's Star Power and
   its gains are not x health_band_multiplier (VocalPlayer hooks needed);
   the band changes are applied in member order within a 60 Hz step [I];
-  the band Star Power pool (band_ids[n].star_power_amount) is not ported;
+  (the band Star Power pool is ported: "Drum accents and the band Star
+  Power pool" below);
   the 50 ms cymbal window is a constant in Player (the global is not read
   by game/tuning yet).
+
+## Drum accents and the band Star Power pool (wave 12, 12-08)
+
+Mirrored from gd07 (gd-game-07/docs/FINDINGS.md "Drum accents", "The band
+Star Power pool"); Metallica's code and scripts are World Tour's:
+- **Accents** [C 0x82128598 IsAccent (word 9 + lane, lane < 5, not easy /
+  easy_rhythm, a bot or a non-RB-kit controller), 0x821274F8 (the pads'
+  flags from the velocity bytes >= `drum_accent_hit_velocity_threshold` 80);
+  script GuitarEvent_HitNote_Spawned's `drum_accent`]: chart flag bit 7 + k
+  marks pad k; an accented pad struck hard enough (or by a bot) scores x
+  `drum_accent_score_mult` (1.5) [I: Metallica's scoring function not
+  located; World Tour's 0x8213C638, same data]; button_models'
+  `*_drum_accent` materials are drawn for accent pads. None on Easy.
+- **Band pool** [C 0x82142828 (gain / 3 to the band), 0x8218E2E8 (deploy
+  needs the band's >= 100 / 6); script star_power_activate_and_drain, the
+  same as World Tour's]: as gd07.
+- **Self-test**: `drum accents: 158 charts, 6931 accented pads on Expert in
+  60 songs (bot / hard / soft / mult checked), 4840 marked on Easy (none
+  count), 0 failed`; `band Star Power pool: 2814 frames checked (2077
+  phrases, 1022 deploys), 0 differed; deploy gate / length 4 checked, 0
+  failed`.
 
 ## Wave 12 look — drum highway, kick, vocal highway (2026-12-07)
 

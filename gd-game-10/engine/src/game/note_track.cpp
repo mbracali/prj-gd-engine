@@ -147,6 +147,8 @@ NoteTrack buildDrumTrack(const Chart& chart, int difficulty) {
         TrackNote n;
         n.time = d.time;
         n.frets = drumLanes(d.pads);
+        // IsAccent: no accents on easy (nor easy_rhythm) [C 0x821213A0].
+        n.accents = difficulty == 0 ? 0 : drumLanes(d.accents);
         tr.notes.push_back(n);
     }
     // Star Power phrases as the guitar's (buildTrack) [I: drum_<Diff>_Star read the same way].

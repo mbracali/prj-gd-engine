@@ -23,6 +23,9 @@ struct TrackNote {
     int maxSustainPoints = 0;  // round(length in beats x points_per_note_per_beat) [C 0x8210B774]
     int phrase = -1;      // index of the Star Power phrase it belongs to, or -1
     bool phraseLast = false;   // the phrase's last note
+    // GHWT drums: the lanes (frets' bits) whose pad is an accent (chart.h
+    // DrumChartNote::accents); none on Easy [C 0x821213A0].
+    uint8_t accents = 0;
     int fretCount() const { return std::popcount(unsigned(frets)); }
     bool chord() const { return (frets & (frets - 1)) != 0; }
 };

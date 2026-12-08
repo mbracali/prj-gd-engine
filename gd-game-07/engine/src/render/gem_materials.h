@@ -42,6 +42,11 @@ struct Lane {
     // now-bar button (material_5d_*, scale_5d) [C data guitar_gems.qb,
     // guitar_highway.qb; setup_highway's part = drum branch].
     uint32_t drumGem = 0, drumStar = 0, drumSp = 0;
+    // An accent gem's (gem_material_drum_accent, star_material_drum_accent,
+    // star_power_material_drum_accent), loaded by the gem table builder [C
+    // 0x821338B0-0x821339B4] and picked by Create2DGem for a gem IsAccent
+    // says is one [C 0x82137F84-0x82138188; I: which accent row goes with which plain one].
+    uint32_t drumGemAccent = 0, drumStarAccent = 0, drumSpAccent = 0;
     uint32_t lip5 = 0, mid5 = 0, head5 = 0, headLit5 = 0, neck5 = 0, down5 = 0;
     float scale5 = 1;
 };

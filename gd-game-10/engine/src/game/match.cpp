@@ -131,6 +131,7 @@ Match::~Match() = default;
 bool Match::start(const Chart& chart, const Tuning& tuning, const Globals* g, const MatchSetup& setup, uint32_t bossProps, std::string& err) {
     setup_ = setup;
     tuning_ = &tuning;
+    bandSp_ = BandStarPower{};
     rng_.seed(setup.seed);
     n_ = setup.mode == GameMode::Solo ? 1 : setup.mode == GameMode::Band ? std::clamp(setup.players, 1, kMaxPlayers) : 2;
     const bool battle = setup.mode == GameMode::Battle || setup.mode == GameMode::Boss;
@@ -260,6 +261,9 @@ bool Match::start(const Chart& chart, const Tuning& tuning, const Globals* g, co
         if (setup.mode == GameMode::Battle) s.player->setHealth(setup.startHealth[size_t(i)]);
         if (setup.mode == GameMode::Coop) s.player->setPartner(sides_[size_t(1 - i)].player.get());
         if (setup.autoplay[size_t(i)] && !s.bot) s.autoplay = std::make_unique<Autoplay>(s.live, true);
+        s.player->setBot(s.autoplay != nullptr || s.bot);  // bot_play: drum accents count [C 0x8213A720]
+        // Band scoring (two or more members): the band's Star Power pool [C 0x8213BC80, 0x82181D60].
+        if (setup.mode == GameMode::Band && bandMembers() > 1) s.player->setBandStarPower(&bandSp_);
     }
     for (int i = 0; i < n_; ++i) sides_[size_t(i)].player->setSongLengthMs(lastNoteEnd_ + 3000.0);
     if (setup.mode == GameMode::Boss)

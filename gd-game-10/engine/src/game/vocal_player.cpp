@@ -2,6 +2,8 @@
 // Guitar Dream Engine, https://github.com/mbracali/prj-gd-engine. See LICENSE and LICENSE-ADDITIONAL-TERMS.md.
 #include "game/vocal_player.h"
 
+#include "game/player.h"
+
 #include <algorithm>
 #include <bit>
 #include <cmath>
@@ -245,15 +247,31 @@ void VocalPlayer::sing(double now, float pitch, float loud) {
     loudFrames_ = loud >= spPeak_ && int(hz) <= spHertz_ ? loudFrames_ + 1 : 0;
     if (clap_ && loudFrames_ >= spFrames_) deploy(now);
     // The drain: star_power_drain_rate per measure [C script star_power_activate_and_drain].
-    if (spActive_) {
+    if (spActive_ && bandSp_) {
+        // The band's deploy: power_time counts down, the display drains 100 / 6 over it.
+        bandSpLeftMs_ -= dt;
+        bandSp_->display = std::max(0.0f, bandSp_->display - float(dt / std::max(1.0, bandSpTotalMs_) * BandStarPower::kUsage));
+        if (bandSpLeftMs_ <= 0) spActive_ = false, events_.push_back({Event::Kind::StarPowerOff});
+    } else if (spActive_) {
         const double measure = std::max(1.0f, beats_.measureAt(float(t)));
         starPower_ = float(std::max(0.0, double(starPower_) - double(drainRate_) * dt / measure));
         if (starPower_ <= 0) starPower_ = 0, spActive_ = false, events_.push_back({Event::Kind::StarPowerOff});
     }
 }
 
+float VocalPlayer::starPower() const { return bandSp_ ? bandSp_->display : starPower_; }
+
+bool VocalPlayer::starPowerReady() const { return !spActive_ && (bandSp_ ? bandSp_->ready() : starPower_ >= 50); }
+
 void VocalPlayer::deploy(double t) {
-    (void)t;
+    if (bandSp_) {  // band scoring: the pool pays 100 / 6 [C 0x82181D60, script star_power_activate_and_drain]
+        if (spActive_ || !bandSp_->ready()) return;
+        bandSp_->amount -= BandStarPower::kUsage;
+        bandSpTotalMs_ = bandSpLeftMs_ = double(std::max(1.0f, beats_.measureAt(float(t)))) * 50.0 / std::max(1e-3, double(drainRate_));
+        spActive_ = true;
+        events_.push_back({Event::Kind::StarPowerOn});
+        return;
+    }
     if (spActive_ || starPower_ < 50) return;  // [C 0x82162B10]
     spActive_ = true;
     events_.push_back({Event::Kind::StarPowerOn});
@@ -262,6 +280,10 @@ void VocalPlayer::deploy(double t) {
 void VocalPlayer::addStarPower(float amount, bool duringStarPower) {
     // [C 0x821629E0, 0x8213BC80]: none while Star Power is on (freeform excepted), up to 100.
     if (amount <= 0 || (spActive_ && !duringStarPower)) return;
+    if (bandSp_) {  // band scoring: the band's pool, / 3 [C 0x8213BC80]
+        bandSp_->add(amount);
+        return;
+    }
     starPower_ = std::min(100.0f, starPower_ + amount);
 }
 

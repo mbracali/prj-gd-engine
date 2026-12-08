@@ -20,6 +20,9 @@ struct Tuning {
     // drum_star_power_grace_period (ms)]; defaults as GHWT has them.
     float drumTimeEarly = 0.1f, drumTimeLate = 0.08f;
     float drumKickScoreMult = 1.5f, drumOrangeCymbalScoreMult = 1.2f;
+    // An accent: x drum_accent_score_mult when struck at velocity >=
+    // drum_accent_hit_velocity_threshold [C data drum_tweaks.qb / guitar_tweaks.qb; 0x8213C638, 0x821201F8].
+    float drumAccentScoreMult = 1.5f, drumAccentVelocity = 80;
     float drumStarPowerGraceMs = 250;
     // Metallica: the two cymbals' Star Power window (ms), a global known by
     // its key only (0x98c11bcb) [C 0x82127870, 0x82128300]; 50 as on the disc.

@@ -247,6 +247,10 @@ public:
         std::array<float, 4> multiplier{1.0f, 1.167f, 1.333f, 1.5f};                 // [C data health_band_multiplier]
     };
     const BandTweaks& bandTweaks() const { return band_; }
+    // The band's Star Power pool (band_ids[0]; player.h BandStarPower), shared
+    // by the sides and the singer (SongScreen hands it to VocalPlayer).
+    BandStarPower& bandStarPowerPool() { return bandSp_; }
+    const BandStarPower& bandStarPowerPool() const { return bandSp_; }
 
 private:
     void fill(Side& s, int idx, double now);
@@ -285,4 +289,5 @@ private:
     std::vector<BossDamage> bossDamage_;
     BandTweaks band_;
     float bandMeter_ = 1.0f;
+    BandStarPower bandSp_;
 };

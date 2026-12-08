@@ -198,11 +198,17 @@ Chart loadChart(const Disc& disc, const std::string& song) {
         if (const qb::Array* a = array(f, song + "_song_drum_" + kDiff[d]); a && a->values.size() >= 2 && a->values.size() % 2 == 0) {
             auto& out = c.drumNotes[size_t(d)];
             for (size_t i = 0; i + 1 < a->values.size(); i += 2) {
-                const uint8_t pads = uint8_t((uint32_t(intOf(a->values[i + 1])) >> 16) & 0x3f);
+                const uint32_t flags = uint32_t(intOf(a->values[i + 1])) >> 16;
+                const uint8_t pads = uint8_t(flags & 0x3f);
                 if (!pads) continue;
+                const uint8_t accents = uint8_t((flags >> 7) & 0x1f & pads);  // bit 7 + k: pad k accented (chart.h)
                 const int32_t t = intOf(a->values[i]);
-                if (!out.empty() && out.back().time == t) out.back().pads = uint8_t(out.back().pads | pads);  // one hit, several pads
-                else out.push_back(DrumChartNote{t, pads});
+                if (!out.empty() && out.back().time == t) {  // one hit, several pads
+                    out.back().pads = uint8_t(out.back().pads | pads);
+                    out.back().accents = uint8_t(out.back().accents | accents);
+                } else {
+                    out.push_back(DrumChartNote{t, pads, accents});
+                }
             }
         }
         c.drumStar[size_t(d)] = phrases(f, song + "_drum_" + kDiff[d] + "_Star", true);

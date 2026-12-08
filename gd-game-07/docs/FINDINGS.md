@@ -452,8 +452,8 @@ and what the port does with it.
   (snare), 0x04 yellow (hi-hat cymbal), 0x08 blue (toms), 0x10 orange
   (crash cymbal), 0x20 kick**. Star Power phrases: `<song>_drum_<Diff>_Star`
   (as the guitar's); drum fills `<song>_<Diff>_DrumFill` ([start, end]).
-  Bits 0x0f80 / 0x1000 appear on ~2 % of gems in some songs [I: per-pad
-  marks, perhaps accents / ghost notes; not used].
+  Bits 0x0f80 are per-pad **accents** (bit 7 + k for pad bit k); 0x1000 is
+  not read. See "Drum accents" below.
 - **Tuning** [C data]: `guitar_tweaks.qb` drum_time_early 0.1 s,
   drum_time_late 0.08 s, drum_accent_hit_velocity_threshold 80;
   `drum_tweaks.qb` drum_kick_score_mult 1.5, drum_orange_cymbal_score_mult
@@ -643,8 +643,7 @@ the functions' pseudocode is truncated) and the scripts:
   `band_max_star_power_health_boost` (0.25) x (1 - meter): a dead member at
   -0.2 comes back to 0.1.
 - Band scoring also shares a band Star Power pool (`band_ids[n].
-  star_power_amount`, 100 / 6 used per deploy) [C script
-  star_power_activate_and_drain]: not ported yet.
+  star_power_amount`): see "The band Star Power pool" below (ported).
 - **Drums**: the two cymbals (yellow, orange; blue with four_lane_highway)
   deploy Star Power when both are struck less than **100 ms** apart, a
   constant (+0xca18 = 100.0f) [C 0x8211F250, 0x82120328].
@@ -2766,6 +2765,87 @@ Not done here: the banner's letters are still greyer than the 360's (its
 material is alpha-blended, about 0.8 opaque in our frames, and
 `z_soundcheck_G_RE_ProjectionLight_01` is not drawn on the menu) and
 `godray` / `godrayonly` / `spotlightreceiver` are not honoured as passes.
+
+### Drum accents (wave 12, 12-08)
+
+- **The chart bits** [C 0x82187FB8, the gem builder]: of a drum gem's flags
+  (packed >> 16) bits 0..5 are the pads, bit 6 the hammer word, and bits
+  7..11 go to the gem's words 9..13 (x the length, so non-zero = set): bit
+  7 + k is the accent of pad bit k (green, red, yellow, blue, orange). Bit 12
+  (0x1000) is not read. On the disc an accented gem carries 0x1f80 (all five
+  plus 0x1000) or 0x1e80 (no red): Expert has 4,337 accented pads in 71 songs
+  (self-test count); ~3 % of gems.
+- **IsAccent** [C 0x821213A0, the drum player's vtable 0x82002BC0 slot 1;
+  the guitar classes' slot returns 0]: a gem's pad is an accent when its word
+  9 + lane is set, lane < 5 (never the kick), the difficulty is not easy (nor
+  easy_rhythm), and the player is a bot (0x8213A720: bot_play or not the
+  local client) or has a controller that is not a Rock Band kit (type 11).
+- **Judged** [C 0x82122A48 at 0x82122BC0-0x82122C3C]: a pad struck on an
+  accented gem pad counts as an accent when the pad's accent flag is set or
+  the player is a bot. The flags (+0xc86c..0xc871, one a pad) are set each
+  frame by 0x821201F8 from the kit's six velocity bytes (+0x43..+0x48) >=
+  `drum_accent_hit_velocity_threshold` (80), only when the controller reports
+  velocity (+0x49).
+- **Scored** [C 0x8213C638, called per pad by 0x82143FF0]: a pad is 1 (the
+  kick x `drum_kick_score_mult`, the orange cymbal x
+  `drum_orange_cymbal_score_mult`), then x `drum_accent_score_mult` (1.5)
+  for an accent, x the points and the multiplier. The hit event gets a
+  `drum_accent` param (0x82143FF0 at 0x821445A8), which spawns
+  `Drum_Accent_Hit_particle_FX` [C script GuitarEvent_HitNote_Spawned].
+- **Drawn** [C 0x821338B0-0x821339B4, Create2DGem 0x82137B60 at
+  0x82137F84-0x82138188]: the gem table loads button_models'
+  `gem_material_drum_accent`, `star_material_drum_accent`,
+  `star_power_material_drum_accent`, `star_power_star_material_drum_accent`
+  (Mat_Drum_Accent_*, Mat_Cym_Accent_*, ..) and Create2DGem picks the accent
+  row for a pad IsAccent says is one. [I: which accent row goes with which
+  plain row; the port pairs them by name.]
+- **The port**: `DrumChartNote::accents` / `TrackNote::accents` (none on
+  Easy); `Player` marks an accented pad struck with `FrameInput::accentPads`
+  (velocity >= the threshold) or by a bot (`setBot`, Match: autoplay) and
+  scores it x the mult; `Highway2D` draws the accent materials. Our inputs
+  (SDL) report no velocity, so a person's strikes never count as accents,
+  as on the original with a kit that sends none [I: a real kit's velocity is
+  not read; `accentPads` is ready for it]. The hit particle is not drawn [I].
+- **Self-test** (`--selftest`): `drum accents: 218 charts, 4337 accented pads
+  on Expert in 71 songs (bot / hard / soft / mult checked), 2710 marked on
+  Easy (none count), 0 failed` — on Expert and Easy every chart is played by a
+  bot, a hard hitter (velocity on every strike) and a soft one (none): the bot
+  and the hard hitter score every accented pad of the chart and the same
+  score, the soft one none and the bot's score at mult 1, and the score is
+  linear in the mult.
+
+### The band Star Power pool (wave 12, 12-08)
+
+- **Gain** [C 0x8213BC80]: in band scoring (GameMode_IsBandScoring,
+  0x82129880) a member's Star Power gain goes to its band
+  (`band_ids[n]`): star_power_amount and star_power_display_amount + gain / 3,
+  each capped at 100; the member's own amount is not touched. The "ready"
+  message fires when the band's amount crosses 100 / 6 (single player: 50);
+  show_star_power_ready then shows the band message [C script].
+- **Gate** [C 0x82181D60, used by check_for_star_power and the cymbals'
+  0x82120328]: band scoring needs the band's star_power_amount >= 100 / 6
+  (16.67), single player its own >= 50.
+- **Deploy** [C script star_power_activate_and_drain, band branch]: the
+  band's amount - 100 / 6 at once (return when short), star_power_activate,
+  the band-mates' boost, then power_time = initial_power_time =
+  playline_song_measure_time x 50 / star_power_drain_rate (as long as 50
+  would drain alone); each frame (after a first Wait) power_time - frame and
+  star_power_display_amount - (frame / initial_power_time) x 100 / 6, not
+  below 0; the Star Power ends at power_time <= 0.
+- **The port**: `BandStarPower` (game/player.h) owned by `Match`
+  (`bandStarPowerPool()`), handed to every side (`Player::setBandStarPower`,
+  band with two or more members) and to the singer
+  (`VocalPlayer::setBandStarPower`, SongScreen); a member's
+  `stats().starPower` shows the band's display amount (the HUD's
+  band1_starpower); the autoplay deploys at `starPowerReady()`. Co-op
+  (GameMode::Coop, GH3's raise-axe rules) is unchanged [I: GHWT's p2_coop is
+  band scoring too].
+- **Self-test**: `band Star Power pool: 2993 frames checked (2190 phrases,
+  1076 deploys), 0 differed; deploy gate / length 4 checked, 0 failed` — in the
+  three-member autoplay every frame with a phrase or a deploy changes the
+  pool by + star_power_sequence_bonus / 3 per phrase and - 100 / 6 per deploy;
+  with one deploy in the pool two members pressing get one deploy, lasting the
+  measure x 50 / drain rate (within a frame) and draining the display to 0.
 
 ## Wave 12 look — drum highway, kick, vocal highway (2026-12-07)
 

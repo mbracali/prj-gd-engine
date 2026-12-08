@@ -3,6 +3,7 @@
 #include "tests/selftest_play.h"
 
 #include <algorithm>
+#include <bit>
 #include <cmath>
 #include <cstdio>
 #include <cstdlib>
@@ -414,6 +415,56 @@ bool playChart(const Globals& g, const SongInfo& song, const Chart& chart, PlayT
             ok = false, ++t.drumChartFails;
         }
     }
+    // Drum accents [C 0x82187FB8, 0x821213A0, 0x82122BCC, 0x8213C638]: the
+    // chart's accented pads (flag bit 7 + pad, chart.h) played through the
+    // drum judge three ways: a bot (an accent counts with no velocity), a
+    // person striking every pad at velocity >= the threshold, and a person
+    // with no velocity (the port's inputs). Expected from the data: the bot
+    // and the hard hitter score every accented pad (accentsHit = the chart's
+    // count on Expert, 0 on Easy whatever the chart marks) and score the
+    // same; the soft hitter scores none of them, as the bot with
+    // drum_accent_score_mult 1; and the score is linear in the mult (x1.5 -
+    // x1 = x2 - x1.5).
+    for (int d : {0, 3}) {
+        if (chart.drumNotes[size_t(d)].empty()) continue;
+        size_t marked = 0;
+        for (const DrumChartNote& n : chart.drumNotes[size_t(d)]) marked += size_t(std::popcount(unsigned(n.accents)));
+        const size_t want = d == 0 ? 0 : marked;
+        const NoteTrack tr = buildDrumTrack(chart, d);
+        struct Out {
+            double score = 0;
+            int accents = 0, hit = 0;
+        };
+        auto run = [&](float mult, int mode) {  // mode 0 a bot, 1 hits hard, 2 no velocity
+            Tuning tv = tu;
+            tv.drumAccentScoreMult = mult;
+            Player p(tr, tv, d, true);
+            p.setDrums(true);
+            p.setBot(mode == 0);
+            Autoplay ap(tr, true);
+            const double frame = 1000.0 / 60.0, end = tr.notes.empty() ? 0.0 : double(tr.notes.back().time) + 2000.0;
+            for (double now = -2000; now < end; now += frame) {
+                FrameInput in = ap.input(now, frame, p);
+                if (mode == 1) in.accentPads = in.pads;
+                p.frame(now, frame, in);
+                p.clearEvents();
+            }
+            return Out{p.stats().scoreExact, p.stats().accentsHit, p.stats().notesHit};
+        };
+        const Out bot = run(tu.drumAccentScoreMult, 0), hard = run(tu.drumAccentScoreMult, 1), soft = run(tu.drumAccentScoreMult, 2);
+        const Out one = run(1.0f, 0), two = run(2.0f, 0);
+        ++t.accentCharts;
+        if (d == 3) t.accentPads += want, t.accentSongs += want > 0;
+        else t.accentEasyMarked += marked;
+        const double lin = (two.score - bot.score) * (tu.drumAccentScoreMult - 1.0) - (bot.score - one.score) * (2.0 - tu.drumAccentScoreMult);
+        if (size_t(bot.accents) != want || size_t(hard.accents) != want || soft.accents != 0 || std::fabs(hard.score - bot.score) > 1e-6 ||
+            std::fabs(soft.score - one.score) > 1e-6 || std::fabs(lin) > 1e-3 || (want > 0) != (bot.score > one.score) ||
+            size_t(bot.hit) != tr.notes.size()) {
+            if (ok) why = std::string("drum accents ") + difficultyName(d) + ": " + std::to_string(bot.accents) + " / " + std::to_string(hard.accents) + " / " +
+                          std::to_string(soft.accents) + " accented pads scored (bot / hard / soft), want " + std::to_string(want);
+            ok = false, ++t.accentFails;
+        }
+    }
     // GHWT's band (wave 12): guitar, drums and bass on expert at once, all
     // autoplayed: every member hits every note.
     if (!chart.drumNotes[3].empty() && !chart.notes(Part::Guitar, 3).empty() && !chart.notes(Part::Rhythm, 3).empty()) {
@@ -431,7 +482,32 @@ bool playChart(const Globals& g, const SongInfo& song, const Chart& chart, PlayT
             for (double now = -2000; now < end; now += frame) {
                 const float h0 = m.player(1).stats().health;
                 const bool sp0 = m.player(1).stats().starPowerActive;  // the cymbals deploy after the frame's hits
+                // The band's Star Power pool [C 0x8213BC80, script star_power_activate_and_drain]:
+                // a captured phrase (of a member not in Star Power) adds
+                // star_power_sequence_bonus / 3, a deploy takes 100 / 6.
+                const float pool0 = m.bandStarPowerPool().amount;
+                std::array<bool, 3> on0{};
+                for (int k = 0; k < 3; ++k) on0[size_t(k)] = m.player(k).stats().starPowerActive;
                 m.frame(now, frame, {});
+                {
+                    int phrases = 0, deploys = 0;
+                    for (int k = 0; k < 3; ++k)
+                        for (const PlayerEvent& e : m.player(k).events()) {
+                            if (e.kind == PlayerEvent::Kind::StarPhrase && !on0[size_t(k)]) ++phrases;
+                            if (e.kind == PlayerEvent::Kind::StarPowerOn) ++deploys;
+                        }
+                    const float add = float(phrases) * tu.starPowerSequenceBonus / 3.0f;
+                    if (phrases + deploys > 0 && pool0 + add <= 100.0f) {
+                        ++t.bandPoolChecks, t.bandPoolDeploys += size_t(deploys), t.bandPoolPhrases += size_t(phrases);
+                        const float want = pool0 + add - float(deploys) * BandStarPower::kUsage;
+                        if (std::fabs(m.bandStarPowerPool().amount - want) > 1e-3f) {
+                            if (t.bandPoolFails++ == 0)
+                                std::printf("band pool: %.4f, want %.4f (%d phrases, %d deploys)\n", double(m.bandStarPowerPool().amount), double(want), phrases, deploys);
+                            if (ok) why = "band: the Star Power pool is not + bonus / 3, - 100 / 6";
+                            ok = false;
+                        }
+                    }
+                }
                 // The drummer's (no sustains) gain on a frame with one hit:
                 // drum good (star) x red / green x health_band_multiplier[run / 10]
                 // [C 0x821253F0], recomputed from the disc's tables.
@@ -528,15 +604,39 @@ bool playChart(const Globals& g, const SongInfo& song, const Chart& chart, PlayT
                     ok = false, ++t.bandFormulaFails;
                 }
                 r.player(1).setHealth(0.0f);
-                r.player(0).setStarPowerAmount(100.0f);
+                // The band's pool holds one deploy (100 / 6): player 1 and 2
+                // both press; only player 1 gets it [C 0x8218E2E8].
+                r.bandStarPowerPool().amount = r.bandStarPowerPool().display = BandStarPower::kUsage;
                 FrameInputs in{};
                 in[0].starPower = true;
+                in[1].starPower = true;
                 r.frame(-2000.0, 1000.0 / 60.0, in);
                 r.clearEvents();
+                const bool gate = r.player(0).stats().starPowerActive && !r.player(1).stats().starPowerActive && r.bandStarPowerPool().amount < 1e-3f;
                 if (!r.player(0).stats().starPowerActive || std::fabs(r.player(1).stats().health - bt.spBoost) > 1e-6f ||
                     r.player(2).stats().health != 1.0f || r.player(0).stats().health != 1.0f || r.bandMeter() != 2.0f) {
                     if (ok) why = "band: Star Power did not revive the member (" + std::to_string(r.player(1).stats().health) + ")";
                     ok = false, ++t.bandReviveFails;
+                }
+                // The deploy lasts the measure x 50 / star_power_drain_rate
+                // (within a frame) and drains the display by 100 / 6 [C script
+                // star_power_activate_and_drain].
+                const double frame = 1000.0 / 60.0;
+                const double lasts = double(r.track(0).measureAt(-2000.0f)) * 50.0 / double(tu.starPowerDrainRate);
+                double off = -1;
+                for (double now = -2000.0 + frame; now < -2000.0 + lasts + 10 * frame && off < 0; now += frame) {
+                    r.frame(now, frame, {});
+                    for (const PlayerEvent& e : r.player(0).events())
+                        if (e.kind == PlayerEvent::Kind::StarPowerOff) off = now;
+                    r.clearEvents();
+                }
+                ++t.bandPoolDeployChecks;
+                if (!gate || off < 0 || std::fabs(off + 2000.0 - lasts) > frame || r.bandStarPowerPool().display > 1e-3f) {
+                    if (t.bandPoolDeployFails++ == 0)
+                        std::printf("band pool deploy: gate %d, lasted %.1f ms (want %.1f), display %.3f\n", int(gate), off + 2000.0, lasts,
+                                    double(r.bandStarPowerPool().display));
+                    if (ok) why = "band: the pool's deploy (gate / length / display)";
+                    ok = false;
                 }
             }
             ms.autoplay = {true, true, true, true};
@@ -695,6 +795,10 @@ void printPlayTotals(const PlayTotals& t) {
                 "%zu band fails, %zu errors); formula errors %zu; Star Power revives %zu checked, %zu failed\n",
                 t.bandGainChecks, t.bandGainFails, t.bandDeadRuns, t.bandDeadMembers, t.bandFailedRuns, t.bandMeterFails, t.bandFormulaFails,
                 t.bandRevives, t.bandReviveFails);
+    std::printf("band Star Power pool: %zu frames checked (%zu phrases, %zu deploys), %zu differed; deploy gate / length %zu checked, %zu failed\n",
+                t.bandPoolChecks, t.bandPoolPhrases, t.bandPoolDeploys, t.bandPoolFails, t.bandPoolDeployChecks, t.bandPoolDeployFails);
+    std::printf("drum accents: %zu charts, %zu accented pads on Expert in %zu songs (bot / hard / soft / mult checked), %zu marked on Easy (none count), %zu failed\n",
+                t.accentCharts, t.accentPads, t.accentSongs, t.accentEasyMarked, t.accentFails);
     std::printf("drums (gh4 chart): %zu charts, %zu gems, %zu hit, %zu phrases captured, Star Power %zu times, %zu charts failed\n",
                 t.drumCharts, t.drumChartGems, t.drumChartHit, t.drumPhrases, t.drumStarPower, t.drumChartFails);
     std::printf("vocals (gh4): %zu songs, %zu notes, %zu lyric lines parsed; the bot singer: %zu / %zu phrases rated the top, %zu songs failed\n",

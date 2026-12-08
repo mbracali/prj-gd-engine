@@ -942,7 +942,11 @@ void Highway2D::drawAll(Canvas& c, const TextureCache& tex, const NoteTrack& tra
                         const gemmat::Lane& ln = gems_.lane(colorOf(l));
                         // Drums: the lane's drum gem (pads; cymbals on yellow and
                         // orange), no hammer-ons [C data gem_material_drum ..].
-                        const uint32_t mat = drums_ && ln.drumGem ? (spGem ? ln.drumSp : star ? ln.drumStar : ln.drumGem)
+                        // An accent pad: the lane's accent material (not on Easy:
+                        // TrackNote::accents is empty there) [C 0x821213A0, 0x82137F84].
+                        const bool acc = drums_ && (n.accents >> l & 1) && ln.drumGemAccent;
+                        const uint32_t mat = acc               ? (spGem ? ln.drumSpAccent : star ? ln.drumStarAccent : ln.drumGemAccent)
+                                             : drums_ && ln.drumGem ? (spGem ? ln.drumSp : star ? ln.drumStar : ln.drumGem)
                                              : spGem             ? (n.hopo ? ln.spHammer : ln.spGem)
                                              : star              ? (n.hopo ? ln.starHammer : ln.star)
                                                                  : (n.hopo ? ln.hammer : ln.gem);

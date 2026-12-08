@@ -23,6 +23,28 @@ struct FrameInput {
     // Drums (wave 12): the pads struck this frame, in the drum track's lane
     // bits (bit 0 red .. 4 green, 5 kick; note_track.h buildDrumTrack).
     uint8_t pads = 0;
+    // Drums: the pads of `pads` struck at or above
+    // drum_accent_hit_velocity_threshold (80) [C 0x821201F8: the kit's six
+    // velocity bytes, read only when the pad reports velocity]. The port's
+    // inputs (SDL) carry no velocity, so a person's strikes leave it 0.
+    uint8_t accentPads = 0;
+};
+
+// GHWT's band Star Power (band_ids[n]: star_power_amount and its HUD copy
+// star_power_display_amount). In band scoring a member's Star Power gain goes
+// to the band, / 3, capped at 100 [C 0x8213BC80, 0x8213A4E0]; a member can
+// deploy once the band has 100 / 6 [C 0x82181D60], which the deploy takes at
+// once; the member's Star Power then lasts as long as 50 would drain alone
+// (playline_song_measure_time x 50 / star_power_drain_rate) while the display
+// drains the 100 / 6 over it [C script star_power_activate_and_drain].
+struct BandStarPower {
+    static constexpr float kUsage = 100.0f / 6.0f;  // star_usage
+    float amount = 0, display = 0;
+    void add(float a) {
+        amount = amount + a / 3.0f > 100.0f ? 100.0f : amount + a / 3.0f;
+        display = display + a / 3.0f > 100.0f ? 100.0f : display + a / 3.0f;
+    }
+    bool ready() const { return amount >= kUsage; }
 };
 
 struct PlayerEvent {
@@ -48,6 +70,7 @@ struct PlayerStats {
     float starPower = 0;          // 0 .. 100 [C 0x8210C5B8]
     bool starPowerActive = false;
     bool failed = false;
+    int accentsHit = 0;  // drums: accented pads scored x drum_accent_score_mult
     // The run the multiplier is read from: current_run, in co-op both
     // players' runs added [C 0x8210A748].
     int multiplierRun = 0;
@@ -144,6 +167,15 @@ public:
     void activateStarPower(double now);
     // Sets the shared Star Power amount (co-op).
     void setStarPowerAmount(float a) { st_.starPower = a; }
+    // The band's Star Power pool (BandStarPower; Match, band scoring): the
+    // member's gains go there and its deploys take from it. stats().starPower
+    // then shows the band's display amount.
+    void setBandStarPower(BandStarPower* p) { bandSp_ = p; }
+    // Star Power can be deployed now (>= 50; the band: the pool >= 100 / 6).
+    bool starPowerReady() const { return !st_.starPowerActive && (bandSp_ ? bandSp_->ready() : st_.starPower >= 50.0f); }
+    // A bot (autoplay; bot_play or not the local client): a drum accent
+    // counts without velocity [C 0x8213A720, 0x82122BCC].
+    void setBot(bool b) { bot_ = b; }
 
 private:
     void hit(size_t i, double now, bool tap);
@@ -199,7 +231,11 @@ private:
         double lastMs = 0;
     } sus_;
     bool drums_ = false;
+    bool bot_ = false;
     std::vector<uint8_t> padsHit_;
+    std::vector<uint8_t> padsAccent_;  // the accented pads struck hard enough (or by a bot)
+    BandStarPower* bandSp_ = nullptr;
+    double bandSpLeftMs_ = 0, bandSpTotalMs_ = 0;  // the band deploy's power_time / initial_power_time
     double cymbalsAt_[2] = {-1e18, -1e18};  // the last yellow / orange cymbal strike
     void drumFrame(double now, double dt, const FrameInput& in);
 };
