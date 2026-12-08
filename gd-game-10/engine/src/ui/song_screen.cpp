@@ -45,7 +45,7 @@ struct IntroTransition {
 IntroTransition introTransition(const Globals& g, uint32_t key) {
     IntroTransition t;
     // debugintro plays as intro [C script Transition_SelectTransition].
-    static const char* const kNames[] = {"FastIntro", "Intro", "Encore", "Boss", "Practice", "Immediate", "RestartEncore", "RestartBoss"};
+    static const char* const kNames[] = {"FastIntro", "Intro", "Encore", "Boss", "Practice", "Immediate", "RestartEncore", "RestartBoss", "CareerIntro"};
     std::string name = "FastIntro";
     for (const char* n : kNames)
         if (key == qbkey::key(n)) name = n;
@@ -55,6 +55,10 @@ IntroTransition introTransition(const Globals& g, uint32_t key) {
                    : name == "Practice"                                                  ? "practice_sequence_props"
                    : name == "Immediate"                                                 ? ""
                                                                                          : "intro_sequence_props";
+    // careerintro (W12F-18): its Transition_CameraCut has no prefix, so
+    // Transition_GetPrefix's 'cameras_careerintro' (z_Forum_cameras_careerintro;
+    // cameras_intro when the zone has none) [C script Transition_CameraCut].
+    if (name == "CareerIntro") t.cameras = "cameras_careerintro";
     if (const qb::Value* d = g.find(qbkey::key("Default_" + name + "_Transition")); d && d->st)
         if (const qb::Value* tm = d->st->find(qbkey::key("time"))) t.ms = tm->number();
     if (const qb::Value* c = g.find(qbkey::key("Common_" + name + "_Transition")); c && c->st)
@@ -454,6 +458,16 @@ void SongScreen::apply(const InputEvent& e) {
 }
 
 void SongScreen::tick(double nowMs, Mixer& mixer) {
+    // The careerintro transition's setslomo (setslomo_intro 0.1, the camera
+    // script's 0.25 and 1, ResetSlomo's 1 at its end): the game clock, so the
+    // song clock, runs at it during the lead-in (its silence: no stream yet)
+    // [C scripts setslomo_intro, z_Forum_camera_CareerIntro,
+    // CareerIntro_Transition_ResetSlomo] (W12F-18).
+    if (float s = 1; venue_ && venue_->takeSlomo(s)) {
+        mixer.setSlomo(s * speed_, 1.0f);
+        introSlomo_ = s;
+        SDL_Log("song: setslomo %.2f at %.0f ms", double(s), nowMs);
+    }
     // The judge runs on its own fixed 60 Hz steps up to the song clock, so
     // any frame rate plays the same (guidelines: frame-rate independence).
     // The steps' wall clock, for the frets and strums each one takes (W12F-16).

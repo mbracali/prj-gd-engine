@@ -115,6 +115,17 @@ public:
     void starPowerAnim(int p, double ms);
     // A band member's Obj_SwitchScript Transition_PlayAnim_Spawned (role 0 guitarist, 1 bassist).
     void playClip(int role, uint32_t clip, uint32_t stance, bool cycle, double ms);
+    // setslomo since the last call (the careerintro transition's
+    // setslomo_intro / the camera script's setslomo): the song clock's new
+    // rate; false when unchanged [C scripts setslomo_intro, z_Forum_camera_CareerIntro].
+    bool takeSlomo(float& s) {
+        if (!slomoChanged_) return false;
+        slomoChanged_ = false, s = slomo_;
+        return true;
+    }
+    float slomo() const { return slomo_; }
+    // The start transition's cameras in use (cameras_careerintro, cameras_intro, ...).
+    const std::string& introCameras() const { return cameras_.introCameras(); }
     const venue::LightShow& lights() const { return lights_; }
     const venue::Venue& venue() const { return *venue_; }
     const VenueView* view() const { return view_.get(); }
@@ -128,6 +139,22 @@ public:
 
 private:
     std::unique_ptr<venue::Venue> venue_;
+    // The intro transition's ScriptTable entries the stage plays itself
+    // (Common_CareerIntro_Transition): its Band_PlayClip clips (trPerf_, read
+    // with the song's performance), setslomo_intro, the zone's scripts
+    // (CareerIntro_LightingandFX) and ResetSlomo's setslomo 1 at its end.
+    struct TransitionEvent {
+        double t = 0;
+        float slomo = -1;      // >= 0: setslomo
+        uint32_t script = 0;   // a zone VM script
+    };
+    std::vector<TransitionEvent> trEvents_;
+    size_t trAt_ = 0;
+    std::vector<std::shared_ptr<qb::Struct>> trPerf_;
+    float slomo_ = 1;
+    bool slomoChanged_ = false;
+    void setSlomo(float s);
+    void buildTransition(const Globals& g, double from, double leadInMs);
     venue::CameraDirector cameras_;
     venue::MocapCameras mocap_;  // the camera lock targets (mocap / moment cameras)
     std::shared_ptr<const band::ClipMap> zoneCamClips_;  // the zone pak's clips (its transition camera anims)

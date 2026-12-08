@@ -37,6 +37,10 @@ public:
     // Loads the given members instead of create_band's (--chartest).
     bool startWith(const Disc& disc, const Globals& g, const venue::Venue* v, const Chart& chart, const std::vector<band::Member>& members,
                    const venue::PerfTimeline* perf, double startMs, std::string& error);
+    // Extra performance events read with the song's (the intro transition's
+    // ScriptTable Band_PlayClip entries, careerintro: render/venue_stage.cpp),
+    // set before start; the structs must outlive the band.
+    void setExtraPerformance(std::vector<const qb::Struct*> events) { extraPerf_ = std::move(events); }
     bool attach(gfx::RenderDevice& device, std::string& error);
     // attach a member at a time (the venue's attach steps, one a frame:
     // docs/render.md "Loading without a stutter"): 1 done, 0 more, -1 failed.
@@ -157,6 +161,7 @@ private:
     std::shared_ptr<const matlib::Library> shaderLib_;
     double skinnedAt_ = -1e18;  // the shadow pass's song time  // GH3's material library (render/gh3_shader.h)
     std::vector<Entry> members_;
+    std::vector<const qb::Struct*> extraPerf_;  // setExtraPerformance
     std::vector<qb::File> songFiles_;  // the song's .qb (its performance array)
     std::unique_ptr<BandView> view_;
 };

@@ -949,6 +949,7 @@ void Vm::update(double dtMs) {
     static const double uiSlow = [] { const char* s = SDL_getenv("GD10_UI_SLOW"); double v = s ? std::atof(s) : 1.0; return v >= 1.0 ? v : 1.0; }();
     if (uiSlow > 1.0 && slowArmed) dtMs /= uiSlow;
     clockMs_ += dtMs;
+    realClockMs_ += dtMs / slomo_;
     if (dtMs > 0) frameMs_ = dtMs;
     // Scripts spawned during this update start next frame (the list grows).
     const size_t n = runs_.size();
@@ -973,6 +974,10 @@ bool Vm::ready(ScriptRun& r) {
         if (clockMs_ < r.waitUntilMs) return false;
         r.waitUntilMs = -1;
     }
+    if (r.waitUntilRealMs >= 0) {
+        if (realClockMs_ < r.waitUntilRealMs) return false;
+        r.waitUntilRealMs = -1;
+    }
     if (r.waitFor) {
         if (!r.waitFor()) return false;
         r.waitFor = nullptr;
@@ -982,6 +987,7 @@ bool Vm::ready(ScriptRun& r) {
 
 void Vm::pump(double dtMs, uint32_t fromId) {
     clockMs_ += dtMs;
+    realClockMs_ += dtMs / slomo_;
     const size_t n = runs_.size();
     for (size_t k = 0; k < n && k < runs_.size(); ++k) {
         ScriptRun& r = *runs_[k];
@@ -1141,7 +1147,7 @@ bool Vm::step(ScriptRun& run, int budget) {
     while (budget-- > 0) {
         if (run.finished) return false;
         if (run.frames.empty()) return false;
-        if (run.waitFrames > 0 || run.waitUntilMs >= 0 || run.waitFor) return true;
+        if (run.waitFrames > 0 || run.waitUntilMs >= 0 || run.waitUntilRealMs >= 0 || run.waitFor) return true;
         Frame& fr = run.frames.back();
         const auto& t = fr.code->tokens;
         if (fr.pc >= t.size()) {

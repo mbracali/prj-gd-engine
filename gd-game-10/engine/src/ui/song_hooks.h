@@ -155,6 +155,12 @@ private:
     bool winMovie_ = false;           // win_song's movie preloaded
     double transitionAt_ = -1e18;     // the start transition's first frame (song ms; -1e18: not yet)
     bool startRendered_ = false;      // its Transition_StartRendering ran
+    // careerintro (W12F-18): Common_CareerIntro_Transition's front-end
+    // entries (disable_pause, CareerIntro_Transition_EcstacyOfGold,
+    // CareerIntro_Transition_TitleCard; ResetSlomo's enable_pause at its end),
+    // ms from the transition's start, in order.
+    std::vector<std::pair<double, uint32_t>> trFe_;
+    size_t trFeAt_ = 0;
     // gh4's HUD (GD10-063; GD10_HUD_LEGACY=1: GH3's Hud2D as before).
     void beginHud(SongScreen& s);
     void frameHud(SongScreen& s, double now);

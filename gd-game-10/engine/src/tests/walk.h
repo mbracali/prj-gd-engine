@@ -141,6 +141,8 @@ private:
     int sideBase_ = 0, rightBase_ = 0;
     int greenBase_ = 0, orangeBase_ = 0;  // lefty: Fret0 / Fret4 presses before the pad's A
     uint64_t crowdMark_ = 0, crowdMarkAt_ = 0;  // mark:crowd (check:crowd_rate)
+    uint64_t introWallNs_ = 0;                  // check:careerintro:slomo's sample (wall, song ms)
+    double introSongMs_ = 0;
     int seek_ = 0;  // setlist:<song> presses so far
     // fuzz:<n> (the fuzz walk): presses left, the random state, when a menu
     // was last seen focused and the presses made.

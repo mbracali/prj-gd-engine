@@ -73,7 +73,9 @@ void UiStates::enter(Entry& e, bool first) {
         qs::Vm::set(p, K("pakname"), *pak);
         vm_.run(K("ui_state_pak_load"), p);
     }
+    e.createLo = vm_.nextRunId();
     call(e, "ui_create_");
+    e.createHi = vm_.nextRunId();
     // The task menu focuses its menu: the state's focus_id, else
     // ui_task_menu_default_focus_id (current_menu) [C data uistatemachine.qb;
     // I: when the C does it].
@@ -89,6 +91,23 @@ void UiStates::enter(Entry& e, bool first) {
 }
 
 void UiStates::leave(Entry& e, bool remove) {
+    // A deferred ui event its create asked for and not yet sent
+    // (ui_event_wait's ui_event_wait_spawned, still waiting for
+    // ui_event_wait_for_safe) goes with the screen: ui_create_gig_posters_spawned's
+    // menu_back to uistate_select_difficulty, asked as the career intro's
+    // career_select_difficulty_flow_state_func adds the gig board under the
+    // intro gig's play_song, would otherwise pop the hub, the gig board and
+    // the song's screen, and the intro gig's own menu_back to the hub
+    // (ui_win_song_career_continue_spawned) would find no hub (W12F-18)
+    // [C scripts ui_event_wait, ui_create_gig_posters_spawned,
+    // career_select_difficulty_flow_state_func; I: the task menu's scripts
+    // die with its state].
+    for (auto& r : vm_.runs())
+        if (!r->finished && r->name == K("ui_event_wait_spawned") &&
+            ((r->id >= e.createLo && r->id < e.createHi) || (r->spawnedBy >= e.createLo && r->spawnedBy < e.createHi))) {
+            r->finished = true;
+            if (log_) SDL_Log("ui state: %s's deferred ui event dropped with it", qbkey::name(e.state).c_str());
+        }
     call(e, "ui_destroy_");
     if (remove) call(e, "ui_deinit_");
 }

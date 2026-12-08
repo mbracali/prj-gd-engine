@@ -177,6 +177,7 @@ public:
     const Highway2D& highway2() const { return highway2_; }
     double startMs() const { return startMs_; }
     float speed() const { return speed_; }  // practice's speed (1 normal)
+    float introSlomo() const { return introSlomo_; }  // careerintro's setslomo now (1: none)
     // The first gem's arrival (SongScreen::frame; walk practice checks it).
     struct SyncCheck {
         bool measured = false;
@@ -188,6 +189,7 @@ public:
     const std::string& introCameras() const { return introCameras_; }
     // The intro transition's play_intro props (current_intro); empty: no play_intro.
     const std::string& introProps() const { return introProps_; }
+    double leadInMs() const { return leadInMs_; }
     const Match& match() const { return *match_; }
     const Hud2P& hud2p() const { return hud2p_; }
     const Chart& chart() const { return chart_; }
@@ -250,6 +252,7 @@ private:
     Hud2D::WidthFn hudWidth_;
     double startMs_ = 0;      // current_starttime
     float speed_ = 1;         // setslomo's speed (practice)
+    float introSlomo_ = 1;    // the careerintro transition's setslomo (tick)
     SyncCheck sync_;
     bool devilFinish_ = false;
     std::array<bool, kMaxPlayers> muted_{true, true, true, true};  // guitar_volume = 0 (a miss then pulses the highway)

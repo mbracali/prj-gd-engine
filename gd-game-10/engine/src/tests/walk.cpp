@@ -38,6 +38,10 @@ std::string flowState(FrontEnd& fe) { return fe.flowState(); }  // gh4: the UI s
 }  // namespace
 
 Walk::Walk(const std::string& name) : name_(name) {
+    // The career intro gig and the gig board's first movies (W12F-18) play
+    // once for a new band; the walks start from an empty save, so all but
+    // career_intro mark them seen (front_end.cpp, the original's SkipCareerIntros).
+    if (name != "career_intro") SDL_setenv_unsafe("GD10_SKIP_CAREER_INTROS", "1", 0);
     const Action C = Action::Confirm, D = Action::Down, B = Action::Back;
     // Boot -> press any button -> save -> main menu -> Quickplay ->
     // game mode -> instrument -> setlist -> difficulty -> song -> results.
@@ -334,6 +338,37 @@ Walk::Walk(const std::string& name) : name_(name) {
         // [C scripts select_venue, start_gem_scroller].
         steps_.push_back({"UIstate_select_venue", {Op("wait", 2000), C}, 40000, true});
         steps_.push_back({"song", {}, 90000});
+    } else if (name == "career_intro") {
+        // W12F-18 (#171): a new band's first career pick plays the intro gig
+        // (career_intro_guitar_complete = 0: gh4_1_intro_tier's first song at
+        // z_Forum with the careerintro transition) instead of the hub [C
+        // scripts career_select_difficulty_flow_state_func,
+        // Transition_SelectTransition].
+        steps_ = boot;
+        steps_.push_back({"main_menu_fs", {C}, 10000});  // CAREER
+        steps_.push_back({"uistate_game_mode", {C}, 20000});  // SINGLE career
+        steps_.push_back({"uistate_select_instrument", {C}, 20000});
+        steps_.push_back({"uistate_select_difficulty", {"wait", "wait", "wait", "wait", D, D, D, D, "wait", C}, 20000});  // Expert
+        // The transition (real time): setslomo_intro 0.1 from 5.8 s, the title
+        // card from ~11 s, the camera script's setslomo 0.25 / 1 at ~37 / ~46 s,
+        // the song from ~53 s [C data Common_CareerIntro_Transition, script
+        // z_Forum_camera_CareerIntro].
+        steps_.push_back({"song", {Op("wait", 3000), "shot:careerintro_1@", Op("wait", 11000), "check:careerintro:slomo", "shot:careerintro_2@",
+                                   Op("wait", 3000), "check:careerintro:rate", Op("wait", 25000), "shot:careerintro_3@", Op("wait", 20000),
+                                   "check:careerintro:done", "shot:careerintro_4@"},
+                          120000});
+        // The intro gig won: its encore (The Unforgiven, gh4_1_intro_tier's
+        // last song: Progression_SongWon's preencore) -> won: the intro done
+        // (progression_set_intro_complete) -> GHM_Movie1 (movies_played 1,
+        // walks skip the movie itself), the autosave, back to the hub
+        // [C scripts Progression_SongWon, ui_win_song_career_continue_spawned].
+        steps_.push_back({"song_over", {}, 120000});
+        steps_.push_back({"uistate_song_breakdown", {"check:tag:band_info.career_intro_guitar_complete=0", Op("wait", 3000), C}, 30000});
+        steps_.push_back({"song", {"check:global:current_song=TheUnforgiven"}, 60000});
+        steps_.push_back({"song_over", {}, 120000});
+        steps_.push_back({"uistate_song_breakdown", {"check:tag:band_info.career_intro_guitar_complete=1", Op("wait", 3000), C}, 30000});
+        steps_.push_back({"uistate_cash_rewards_3", {Op("wait", 3000), C}, 30000, true});
+        steps_.push_back({"UIstate_singleplayer_character_hub", {"check:tag:band_info.career_guitar_movies_played=1"}, 90000});
     } else if (name == "career_encore") {
         // #84 (GD10-116): a new band on Medium wins three of tier 1's songs
         // (GH3_Career_NumSongToProgress medium = 3); the third win's
@@ -1958,6 +1993,68 @@ bool Walk::act(const std::string& what, FrontEnd& fe, WalkHost& host) {
         if (std::fabs(pv.speed - 1.0f) > 0.001f) return fail("preview: not at full speed");
         if (pos < pv.startMs || pos > pv.startMs + 15000.0) return fail("preview: the stream is not where it started");
         return true;
+    }
+    if (starts("check:careerintro:")) {
+        // W12F-18 (#171): the careerintro transition, from the data
+        // (Common_CareerIntro_Transition, Metallica_Intro_Slomo_Clip):
+        // slomo: setslomo_intro's factor in force, every member on the slomo
+        //   clip's anim, the title card (careerintro) up;
+        // rate: the song clock ran at that factor since slomo (wall clock);
+        // done: past the transition (song ms >= 0) and the slomo back at 1.
+        const std::string phase = rest("check:careerintro:");
+        VenueStage* venue = host.walkVenue();
+        Band* band = venue ? venue->band() : nullptr;
+        if (!venue || !band || band->members().empty()) return fail("careerintro: no venue / band in the song");
+        if (venue->introCameras() != "cameras_careerintro") return fail("careerintro: the song started with " + venue->introCameras());
+        const double ms = band->members().front().evaluatedAt;
+        const uint64_t now = SDL_GetTicksNS();
+        const Globals& g = fe.vm().globals();
+        float factor = 1;
+        if (const qb::Value* tv = g.find(qbkey::key("Common_CareerIntro_Transition")); tv && tv->st)
+            if (const qb::Value* tab = tv->st->find(qbkey::key("ScriptTable")); tab && tab->arr)
+                for (const qb::Value& e : tab->arr->values)
+                    if (const qb::Value* scr = e.st ? e.st->find(qbkey::key("scr")) : nullptr; scr && scr->key == qbkey::key("setslomo_intro"))
+                        if (const qb::Value* ps = e.st->find(qbkey::key("params")); ps && ps->st)
+                            if (const qb::Value* f = ps->st->find(qbkey::key("slomo_factor"))) factor = f->number();
+        if (phase == "slomo") {
+            if (std::fabs(venue->slomo() - factor) > 1e-3f)
+                return fail("careerintro: slomo " + std::to_string(venue->slomo()) + " at " + std::to_string(int(ms)) + " ms, the data's " + std::to_string(factor));
+            const qb::Value* cv = g.find(qbkey::key("Metallica_Intro_Slomo_Clip"));
+            const qb::Value* anims = cv && cv->st ? cv->st->find(qbkey::key("anims")) : nullptr;
+            if (!anims || !anims->st) return fail("careerintro: no Metallica_Intro_Slomo_Clip");
+            int on = 0;
+            for (const Band::Entry& e : band->members()) {
+                uint32_t key = 0;
+                double start = 0;
+                float offset = 0;
+                const qb::Value* want = anims->st->find(e.model->member.object);
+                const bool ok = e.anim.bodyAt(ms, key, start, offset) && want && key == want->key;
+                std::printf("  careerintro: %s on %s (the clip's %s)\n", e.model->member.profileName.c_str(), qbkey::name(key).c_str(),
+                            want ? qbkey::name(want->key).c_str() : "-");
+                on += ok;
+            }
+            if (on != int(band->members().size())) return fail("careerintro: " + std::to_string(on) + " of " + std::to_string(band->members().size()) + " members on the slomo clip");
+            if (!fe.ui().find(qbkey::key("careerintro"))) return fail("careerintro: no title card (careerintro) up");
+            introWallNs_ = now, introSongMs_ = ms;
+            std::printf("  careerintro: slomo %.2f at %.0f ms, %zu members on the slomo clip, the title card up\n", double(venue->slomo()), ms,
+                        band->members().size());
+            return true;
+        }
+        if (phase == "rate") {
+            if (!introWallNs_) return fail("careerintro: rate without a slomo sample");
+            const double wall = double(now - introWallNs_) / 1e6, rate = wall > 0 ? (ms - introSongMs_) / wall : 0;
+            std::printf("  careerintro: song clock %.0f ms over %.0f ms of wall clock: x%.3f (the data's %.2f)\n", ms - introSongMs_, wall, rate,
+                        double(factor));
+            if (wall < 1000 || std::fabs(rate - factor) > factor * 0.25) return fail("careerintro: the song clock ran x" + std::to_string(rate));
+            return true;
+        }
+        if (phase == "done") {
+            std::printf("  careerintro: at %.0f ms, slomo %.2f\n", ms, double(venue->slomo()));
+            if (ms < 0) return fail("careerintro: still in the transition at " + std::to_string(int(ms)) + " ms");
+            if (venue->slomo() != 1.0f) return fail("careerintro: slomo still " + std::to_string(venue->slomo()));
+            return true;
+        }
+        return fail("careerintro: unknown phase " + phase);
     }
     if (what == "check:band_motion") {
         VenueStage* venue = host.walkVenue();

@@ -47,6 +47,7 @@ private:
     struct Entry {
         uint32_t state = 0;
         qb::Struct params;  // task params + the event's data
+        uint32_t createLo = 0, createHi = 0;  // the run ids its ui_create_ ran / spawned
     };
     void enter(Entry& e, bool first);
     void leave(Entry& e, bool remove);
