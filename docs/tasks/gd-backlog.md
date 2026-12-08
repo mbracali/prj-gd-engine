@@ -1367,3 +1367,11 @@ universal launcher, not released on its own.
 | ID | Class | Status | Item | Notes | From |
 |---|---|---|---|---|---|
 | GD07-ONB | Enhancement | 🟡 | Run the universal onboarding spec on World Tour (gd-game-07), aggregating existing work (completeness 0.30→up). Milestone map + per-step status in docs/tasks/gd07-onboarding-status.md | Steps 0-7.10; ratchet completeness as each milestone verifies | Owner 11-24 onboarding-spec test |
+
+## Wave 12 feedbacks (2026-12-08, `feature/wave-12-feedbacks`)
+
+User feedback from GitHub issues, RecompLauncher and QuiverLauncher. The full table (findings, fixes, effort, owner decision) is in [features-wave-12-feedbacks.md](../features-wave-12-feedbacks.md); rows W12F-01..42 there. Waiting for the owner's approval before any development.
+
+| ID | Class | Status | Item | Notes | From |
+|---|---|---|---|---|---|
+| W12F | Bugfix / Enhancement | ❌ awaiting approval | 42 items: 33 from GitHub issues (#80-#189), 9 from RecompLauncher "Has Problems"/"Won't Run"; Quiver had none | Lanes A-F per game folder, one build at a time | Owner 12-08 (wave 12 feedbacks spec) |
