@@ -84,6 +84,24 @@ Walk::Walk(const std::string& name) : name_(name) {
         steps_.push_back({"song", {setChar.c_str()}, 30000});
         steps_.push_back({"song_over", {}, 600000});
         steps_.push_back({"quickplay_win_song_fs", {"check:mag_photo"}, 30000});
+    } else if (name == "band_name") {
+        // W12F-04 (#170): Start at boot from device 0 makes it
+        // $primary_controller, the band name's only device on the 360
+        // (create_enter_band_name_menu: ebn_marker exclusive_device). The
+        // name is then entered from device 1 (the keyboard beside a guitar)
+        // and typed: one player's other hand must work it, and the letters
+        // typed land in the name [C scripts menu_enter_band_name.qb].
+        steps_ = boot;
+        steps_.push_back({"main_menu_fs", {"check:global:primary_controller=0", C}, 10000});  // CAREER
+        steps_.push_back({"career_choose_band_fs", {C}, 20000, true});
+        steps_.push_back({"career_enter_band_name_fs",
+                          {"check:global:new_band_index=0", Op::p2(C), "check:global:new_band_index=1",  // device 1's green: 'A' kept
+                           "key:R", "key:O", "key:C", "key:K", "key:Space", "key:Z", "check:global:new_band_index=7",
+                           "check:text:band_name_text==AROCK Z", Op::p2(Action::Start)},                    // device 1's Start: ACCEPT
+                          20000});
+        steps_.push_back({"career_select_difficulty_fs", {Op::p2(C)}, 20000});
+        steps_.push_back({"career_select_character_fs", {Op::p2(C)}, 20000, true});  // first play (primary_controller only)
+        steps_.push_back({"career_character_hub_fs", {"check:global:game_mode=p1_career"}, 20000});
     } else if (name == "career") {
         // Career: band -> difficulty -> character hub -> venue -> setlist ->
         // the first song -> won -> newspaper -> autosave -> setlist [C: the

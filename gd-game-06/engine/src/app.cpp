@@ -1225,6 +1225,15 @@ bool App::loadData(const std::string& path) {
 
 void App::handleEvent(const SDL_Event& e) {
     if (e.type == SDL_EVENT_QUIT) running_ = false;
+    // ENTER BAND NAME takes typed letters and space (W12F-04, #170; gd02's
+    // GD02-085): FrontEnd::typeBandName. Digits stay the fret keys, Enter
+    // ACCEPT, Backspace / Esc BACK (the previous letter), the arrows the picker.
+    if (front_ && !song_ && e.type == SDL_EVENT_KEY_DOWN && !e.key.repeat && !(ports_ && ports_->isOpen()) && !input_.capturing() &&
+        !input_.detecting() && !(e.key.mod & (SDL_KMOD_CTRL | SDL_KMOD_ALT | SDL_KMOD_GUI))) {
+        const SDL_Keycode k = e.key.key;
+        const char c = k >= SDLK_A && k <= SDLK_Z ? char('A' + (k - SDLK_A)) : k == SDLK_SPACE ? ' ' : 0;
+        if (c && front_->typeBandName(c)) return;
+    }
     // The mouse in the menus (gd01's): hovering focuses (only while the window
     // has focus), a left click selects, a right click is Back, the wheel moves.
     if (front_ && (e.type == SDL_EVENT_MOUSE_MOTION || e.type == SDL_EVENT_MOUSE_BUTTON_DOWN) &&

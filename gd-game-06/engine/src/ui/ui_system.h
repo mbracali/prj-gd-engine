@@ -119,6 +119,13 @@ public:
     // A focused element of `device` handles pad_start as GH3's text entries
     // do (finish the name): the keyboard's Enter is Start there (FrontEnd::handle).
     bool startFinishesEntry(int device) const;
+    // An element hears a pad event of `device`: its exclusive_device (one
+    // device or an array of them; none: every device). In a one-player game
+    // every local device stands for $primary_controller, so the band name,
+    // the character hub and the other primary-only menus answer the pad,
+    // guitar, keyboard or mouse in hand, not only the one that pressed
+    // Start at boot (W12F-04, #170).
+    bool takesDevice(const Element& e, int device) const;
     Element* find(uint32_t id) const;
     // DisplayLoadingScreen's picture is up (over everything).
     bool loadingScreenUp() const { return loadingTex_ != 0; }

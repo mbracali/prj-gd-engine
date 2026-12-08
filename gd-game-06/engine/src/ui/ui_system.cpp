@@ -669,6 +669,28 @@ bool UiSystem::launch(Element* target, uint32_t event, const qb::Struct& data) {
     return handled;
 }
 
+bool UiSystem::takesDevice(const Element& e, int device) const {
+    auto in = [&](int d) { return e.exclusiveMask ? (d >= 0 && d < 32 && (e.exclusiveMask >> d & 1)) : (e.exclusiveDevice < 0 || e.exclusiveDevice == d); };
+    if (in(device)) return true;
+    // On the 360 only the signed-in controller ($primary_controller, set by
+    // bootup_check_for_sign_in from the device that pressed Start) works
+    // these menus [C scripts: create_enter_band_name_menu's ebn_marker,
+    // create_character_hub_menu ...]. The port's devices are player slots:
+    // a guitar on slot 0 and the keyboard on slot 1 are one player's hands,
+    // and the song is fed by every slot (input.cpp) - so outside a
+    // two-player game (game_mode p2_*) any device is the primary one. A
+    // keyboard Start at boot left the guitar dead on ENTER BAND NAME (and
+    // the other way round): the softlock of #170.
+    const qb::Value* pc = vm_.global(K("primary_controller"));
+    if (!pc || (pc->type != qb::Type::Int && pc->type != qb::Type::Float)) return false;
+    const int primary = int(pc->number());
+    if (primary == device || !in(primary)) return false;
+    static const uint32_t twoPlayer[] = {K("p2_career"), K("p2_coop"), K("p2_faceoff"), K("p2_pro_faceoff"), K("p2_battle"), K("p2_quickplay")};
+    const qb::Value* gm = vm_.global(K("game_mode"));
+    const uint32_t mode = gm && (gm->type == qb::Type::Key || gm->type == qb::Type::KeyPtr) ? gm->key : 0;
+    return std::find(std::begin(twoPlayer), std::end(twoPlayer), mode) == std::end(twoPlayer);
+}
+
 void UiSystem::padEvent(uint32_t event, int device) {
     qb::Struct data;
     qs::Vm::set(data, K("device_num"), qs::Vm::makeInt(device));
@@ -676,8 +698,7 @@ void UiSystem::padEvent(uint32_t event, int device) {
     // To every focused element (a menu and its selected child) [I].
     std::vector<uint32_t> ids;
     for (Element* e : focusedElements())
-        if (e->exclusiveMask ? (device >= 0 && device < 32 && (e->exclusiveMask >> device & 1)) : (e->exclusiveDevice < 0 || e->exclusiveDevice == device))
-            ids.push_back(e->id);
+        if (takesDevice(*e, device)) ids.push_back(e->id);
     // root_window gets pad_start (the pause handler lives there) [C data].
     if (event == K("pad_start") && std::find(ids.begin(), ids.end(), kRootWindow) == ids.end()) ids.push_back(kRootWindow);
     if (const char* v = SDL_getenv("GD06_UILOG"); v && *v && *v != '0') {
@@ -704,9 +725,7 @@ bool UiSystem::startFinishesEntry(int device) const {
                                         K("null_script"), K("gh3_start_pressed")};
     for (const Element* e : focusedElements()) {
         if (e->id == kRootWindow) continue;
-        const bool mine = e->exclusiveMask ? (device >= 0 && device < 32 && (e->exclusiveMask >> device & 1))
-                                           : (e->exclusiveDevice < 0 || e->exclusiveDevice == device);
-        if (!mine) continue;
+        if (!takesDevice(*e, device)) continue;
         for (const Element::Handler& h : e->handlers)
             if (h.event == K("pad_start") && std::find(std::begin(notEntry), std::end(notEntry), h.script) == std::end(notEntry)) return true;
     }

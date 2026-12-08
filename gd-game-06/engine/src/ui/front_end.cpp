@@ -107,6 +107,35 @@ void FrontEnd::handle(const InputEvent& e) {
     if (ev) ui_->padEvent(qbkey::key(ev), e.player);
 }
 
+bool FrontEnd::typeBandName(char c) {
+    // GH2 (gd02, GD02-085) takes typed letters on its text entry; GH3's
+    // console band name only knows the letter picker: up / down walk
+    // default_band_characters (change_character_up / _down set
+    // new_band_flashing_index and new_band_flashing_char), green commits
+    // the flashing one and moves on (band_advance_pointer) [C scripts
+    // menu_enter_band_name.qb]. A typed key does exactly that with the
+    // key's letter, so the name, its sounds, the 18-letter limit and the
+    // BACK / ACCEPT that follow are the game's own (W12F-04, #170).
+    if (songPlaying || songOutro) return false;
+    const uint32_t marker = qbkey::key("ebn_marker");
+    const ui::Element* m = ui_->find(marker);
+    if (!m || !m->focused) return false;
+    const qb::Value* full = vm_->global(qbkey::key("ebn_reached_max_chars"));
+    if (full && full->number() != 0) return true;  // as the picker: the name is full
+    const qb::Value* chars = vm_->global(qbkey::key("default_band_characters"));
+    if (!chars || !chars->arr) return false;
+    for (size_t i = 0; i < chars->arr->values.size(); ++i) {
+        const qb::Value& v = chars->arr->values[i];
+        if (v.str.size() != 1 || v.str[0] != c) continue;
+        vm_->setGlobal(qbkey::key("new_band_flashing_index"), qs::Vm::makeInt(int(i)));
+        vm_->setGlobal(qbkey::key("new_band_flashing_char"), v);
+        const qb::Value* pc = vm_->global(qbkey::key("primary_controller"));
+        ui_->padEvent(qbkey::key("pad_choose"), pc ? int(pc->number()) : 0);
+        return true;
+    }
+    return true;  // a key the name has no letter for: nothing, as on GH2
+}
+
 bool FrontEnd::attractMode() const {
     const qb::Value* a = vm_->global(qbkey::key("is_attract_mode"));
     return a && a->type == qb::Type::Int && a->i == 1;
