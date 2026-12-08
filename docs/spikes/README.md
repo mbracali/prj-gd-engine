@@ -42,6 +42,7 @@ newer one on the same topic replaces or merges.
 | [study_rb4dx.md](study_rb4dx.md) | 2026-11-13 | RB4 Deluxe: Forge rules in DTA, LibForge formats, HUD ideas | GD19-002, GDALL-056 |
 | [study_milo_script_library.md](study_milo_script_library.md) | 2026-11-13 | Milo script library: private corpus; gd05 lacks six builtins | GD05-101, GDALL-062 |
 | [study_arson.md](study_arson.md) | 2026-11-13 | Arson: DTA semantics; our text parser and / rules | GDALL-061, GD02-167 |
+| [study_gh_arcade.md](study_gh_arcade.md) | 2026-12-08 | Guitar Hero Arcade (Raw Thrills, 2009, #178): GH3 rules cut down for a cabinet; a small gd04 delta once data is known, but the only data is a cabinet's hard drive; its 50 songs are all GH3 / GH3 DLC songs. Researching, in the backlog | GDALL-087 |
 
 Each study ends with "Backlog candidates"; the IDs are given in
 [../tasks/gd-backlog.md](../tasks/gd-backlog.md) once the items are added there.
