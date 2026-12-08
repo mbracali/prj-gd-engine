@@ -118,6 +118,10 @@ public:
     std::function<std::string(const std::string& name, bool back)> redirect;
     void pushScreen(const std::string& name);
     void popScreen(const std::string& name);
+    void resetScreen(const std::string& name);
+    void syncScreen(const std::string& name, int depth);
+    // The screens pushed below the current one (bottom first).
+    const std::vector<ScreenObj*>& pushedScreens() const { return stack_; }
     Interp& interp() { return interp_; }
     Career& career() { return career_; }
     const std::string& savePath() const;
@@ -341,6 +345,7 @@ private:
     // one without exiting it; PopScreen (0x8236AE40) exits the pushed screen
     // and the one below goes on as it was (not entered again).
     bool pushing_ = false, popping_ = false;
+    ScreenObj* resetFrom_ = nullptr;  // the pushed screen a pop to another screen takes off (exits at the switch)
     std::vector<std::string> history_;
     double transitionMs_ = 500;  // default.dta (ui (transition_time 0.5))
 

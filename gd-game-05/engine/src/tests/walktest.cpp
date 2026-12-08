@@ -820,6 +820,73 @@ WalkDriver::WalkDriver(const std::string& scenario) : scenario_(scenario) {
         press(kX);  // yes
         at("main_screen", 40000);
         check("counter_max:song_loads:1");
+    } else if (scenario == "rb_pause_devices") {
+        // W12F-03 (#166): the pause menu's options act, with a guitar (player
+        // 1) and the keyboard (player 2) taking turns. QUIT's confirm screen
+        // comes over the paused game (RB's GotoScreen keeps the pushed
+        // screens): its NO goes back to the pause menu and RESUME to the same
+        // song, still loaded; RESTART > yes plays the song again from the
+        // start ({session end_game kRestart} -> game_restart); QUIT > yes
+        // goes to the main menu. Before: the confirm screen ended the song,
+        // RESUME had nothing to pop to, the keyboard's presses came as player
+        // 2 (not the pausing player) and RESTART did nothing.
+        auto checkS = [&](const std::string& what, double timeout = 0) { steps_.push_back({S::Check, what, 0, timeout}); };
+        auto dev = [&](const std::string& what) { checkS("dev_set " + what + " 1"), wait(90), checkS("dev_set " + what + " 0"), wait(220); };
+        checkS("dev_attach 1bad:0002:rbguitar", 10000);
+        rbQuickplay();
+        check("song_clock_running", 30000);
+        wait(1500);
+        key(SDLK_ESCAPE);  // the keyboard pauses
+        at("pause_screen", 10000);
+        wait(800);
+        for (int i = 0; i < 4; ++i) dev("hat4");  // the guitar: resume, restart, lefty, new song, QUIT
+        check("print_focus");
+        dev("b0");  // green: QUIT
+        at("confirm_quit_screen", 10000);
+        wait(800);
+        check("pause_game_kept");  // the song still loaded under the dialog
+        key(SDLK_RETURN);  // the keyboard: no (the focus)
+        at("pause_screen", 10000);
+        wait(800);
+        check("print_focus");  // QUIT still (pause_panel stayed up under the dialog: not entered again)
+        for (int i = 0; i < 4; ++i) key(SDLK_UP), wait(250);  // back up to RESUME
+        check("print_focus");
+        key(SDLK_RETURN);  // RESUME
+        at("game_screen", 10000);
+        wait(1500);
+        check("pause_game_kept");
+        check("counter_max:song_loads:1");  // the same song goes on
+        dev("b7");  // the guitar's Start pauses
+        at("pause_screen", 10000);
+        wait(800);
+        key(SDLK_DOWN), wait(300);  // the keyboard: RESTART
+        check("print_focus");
+        key(SDLK_RETURN);
+        at("confirm_quit_screen", 10000);
+        wait(800);
+        key(SDLK_UP), wait(300);  // no.btn -> yes.btn
+        dev("b0");  // the guitar's green: yes
+        at("game_screen", 40000);
+        check("counter:song_loads:2");  // loaded again: the restart
+        check("counter_max:song_loads:2");
+        check("song_restarted", 10000);  // from the start (the intro's clock)
+        check("song_clock_running", 30000);
+        wait(1500);
+        key(SDLK_ESCAPE);
+        at("pause_screen", 10000);
+        wait(800);
+        for (int i = 0; i < 4; ++i) key(SDLK_DOWN), wait(250);  // QUIT
+        key(SDLK_RETURN);
+        at("confirm_quit_screen", 10000);
+        wait(800);
+        key(SDLK_UP), wait(300);
+        key(SDLK_RETURN);  // yes
+        at("main_screen", 40000);
+        check("pause_game_gone");
+        check("counter_max:song_loads:2");
+        expect_ = {"main_screen", "main_solomode_screen", "qp_selsong_screen", "qp_seldiff_solo_screen", "game_screen", "pause_screen",
+                   "confirm_quit_screen", "pause_screen", "game_screen", "pause_screen", "confirm_quit_screen", "game_screen", "pause_screen",
+                   "confirm_quit_screen", "meta_loading_quit_early_screen", "main_screen"};
     } else if (scenario == "rb_lose_quit") {
         // RB's lose screen's QUIT (lose.dta: confirm_goto meta_loading_main_screen) back to the main menu.
         failMs_ = 8000;
@@ -8292,6 +8359,26 @@ void WalkDriver::runCheck(ui::UiManager& ui, const Step& s, double nowMs) {
         if (begin != 1) return fail("the crowd's crowd_begin did not play once at the intro");
         ++step_, stepStart_ = -1;
         return;
+    }
+    if (s.screen == "pause_game_kept" || s.screen == "pause_game_gone") {
+        // W12F-03: the song loaded and game_screen up (current or pushed
+        // below the pause / confirm screens), or neither once quit.
+        std::string below;
+        bool game = ui.currentScreen() == "game_screen";
+        for (const ui::ScreenObj* b : ui.pushedScreens()) below += " " + b->name(), game = game || b->name() == "game_screen";
+        std::printf("  %s: screen %s, pushed:%s, song %s\n", s.screen.c_str(), ui.currentScreen().c_str(), below.empty() ? " none" : below.c_str(),
+                    ui.host().gameLoaded() ? "loaded" : "not loaded");
+        if (s.screen == "pause_game_kept")
+            return game && ui.host().gameLoaded() ? pass() : fail("the paused song is gone (" + ui.currentScreen() + ")");
+        return !game && !ui.host().gameLoaded() ? pass() : fail("the song is still up after QUIT");
+    }
+    if (s.screen == "song_restarted") {
+        // Held until the reloaded song's clock is back before its start (the intro).
+        if (ui.host().gameLoaded() && ui.host().gameTimeMs() < 0) {
+            std::printf("  song restarted: clock %.0f ms\n", ui.host().gameTimeMs());
+            return pass();
+        }
+        return nowMs - stepStart_ > s.ms ? fail("the song did not start again") : void();
     }
     if (s.screen == "song_clock_running") {
         // Held until the song's clock reaches 0 (the intro shot over).

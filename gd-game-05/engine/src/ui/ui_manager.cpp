@@ -65,9 +65,10 @@ public:
         r = Value::integer(0);
         // {ui goto_screen <screen> <force> <back>}: the third argument plays
         // the backward transition (RB's scripts: {ui goto_screen x FALSE TRUE}).
-        if (msg == "goto_screen" || msg == "reset_screen") return ui_.gotoScreen(argStr(0), args.size() > 2 && args[2].truthy()), true;
+        if (msg == "goto_screen") return ui_.gotoScreen(argStr(0), args.size() > 2 && args[2].truthy()), true;
+        if (msg == "reset_screen") return ui_.resetScreen(argStr(0)), true;
         // RB: {ui sync_screen <screen> <depth>}: the band's screen change, local here [I: the network sync].
-        if (msg == "sync_screen") return ui_.gotoScreen(argStr(0)), true;
+        if (msg == "sync_screen") return ui_.syncScreen(argStr(0), args.size() > 1 ? int(args[1].integerValue()) : 0), true;
         if (msg == "push_screen") return ui_.pushScreen(argStr(0)), true;
         if (msg == "pop_screen") return ui_.popScreen(argStr(0)), true;
         if (msg == "current_screen") return r = Value::obj(ui_.current()), true;
@@ -568,13 +569,39 @@ void UiManager::pushScreen(const std::string& name) {
     gotoScreen(name);
 }
 
+// RB's PopScreen (0x82257B38, run by the poll 0x822582F0) [C]: nothing
+// pushed, nothing happens; else the screen below comes back as it was (not
+// entered again), and with a screen named that is not it, the UI goes on
+// from it to that one (its panels the named screen does not hold exit).
 void UiManager::popScreen(const std::string& name) {
-    if (!name.empty() && screen(name)) return gotoScreen(name, true);
     if (stack_.empty()) return;
     ScreenObj* s = stack_.back();
     stack_.pop_back();
-    popping_ = true;
-    gotoScreen(s->name(), true);
+    ScreenObj* target = name.empty() ? nullptr : screen(name);
+    if (!target || target == s) {
+        popping_ = true;
+        gotoScreen(s->name(), true);
+        return;
+    }
+    resetFrom_ = s;
+    gotoScreen(name);  // the poll's GotoScreen (0x822582F0 -> 0x822579F8): forward
+}
+
+// RB's ResetScreen (reset_screen 0x822586D8, force_reset_screen 0x82258698)
+// [C]: a goto when nothing is pushed, else a pop to the screen named.
+void UiManager::resetScreen(const std::string& name) {
+    if (stack_.empty()) return gotoScreen(name);
+    popScreen(name);
+}
+
+// RB's SyncScreen, local (BandUISink 0x824108D8) [C]: with nothing pushed,
+// depth 0 goes to the screen (depth 1 would push it); with a screen pushed,
+// depth 0 pops to it and depth 1 goes to it over the pushed one. The game's
+// outro (game.dta game_outro: lose / win screen, depth 1 over game_screen)
+// stays a goto: the port's lose / win screens replace the game screen [I].
+void UiManager::syncScreen(const std::string& name, int depth) {
+    if (depth == 0 && !stack_.empty()) return resetScreen(name);
+    gotoScreen(name);
 }
 
 void UiManager::loadPanel(PanelObj* p) {
@@ -752,16 +779,29 @@ void UiManager::switchScreens() {
         for (PanelObj* p : from->panels())
             if (!to->hasPanel(p)) exitPanel(p);
     }
-    // A plain goto from a pushed screen leaves the screens below too [I].
-    if (!push && !pop)
-        while (!stack_.empty()) {
-            ScreenObj* below = stack_.back();
-            stack_.pop_back();
-            if (below == to) continue;
-            callScript(below, "exit");
-            for (PanelObj* p : below->panels())
-                if (!to->hasPanel(p)) exitPanel(p);
-        }
+    // W12F-03 (#166): RB's GotoScreen (0x822579F8) leaves the pushed screens
+    // as they are (only PopScreen / ResetScreen take one off) [C]: pause >
+    // QUIT / RESTART goes to confirm_quit_screen over the paused game, whose
+    // NO goes back to pause_screen and RESUME pops to the game. The port took
+    // the game screen down at the confirm screen: the song ended there, RESUME
+    // had nothing to pop to and a second controller's buttons no longer came
+    // as the pausing player's (all a softlock). A pop to another screen (or
+    // a reset) takes the pushed screen off: it exits here. A screen gone to
+    // that is pushed below is taken off the stack (not twice) [I].
+    // GD05_GOTOSTACK_LEGACY=1: a plain goto leaves every pushed screen, as before.
+    std::vector<ScreenObj*> leaving;
+    if (resetFrom_) leaving.push_back(resetFrom_);
+    resetFrom_ = nullptr;
+    if (!push && !pop) {
+        if (SDL_getenv("GD05_GOTOSTACK_LEGACY")) leaving.insert(leaving.end(), stack_.rbegin(), stack_.rend()), stack_.clear();
+        stack_.erase(std::remove(stack_.begin(), stack_.end(), to), stack_.end());
+    }
+    for (ScreenObj* below : leaving) {
+        if (below == to || below == from) continue;
+        callScript(below, "exit");
+        for (PanelObj* p : below->panels())
+            if (!to->hasPanel(p)) exitPanel(p);
+    }
     // GH2 loads a screen's panels as it enters and unloads those the next
     // screen does not hold (UIPanel's load references); the port keeps the
     // menus' panels loaded, but world_panel's milo is the venue of the song
@@ -769,8 +809,9 @@ void UiManager::switchScreens() {
     // left: the next song's world_panel loads its own venue. Kept loaded it
     // stayed the first song's (quick play after a career song played in the
     // career's venue).
-    if (from && !push)
-        for (PanelObj* p : from->panels())
+    if (from && !push) leaving.push_back(from);
+    for (ScreenObj* left : leaving)
+        for (PanelObj* p : left->panels())
             if (p->loaded && !to->hasPanel(p) && p->path.rfind("world/", 0) == 0) p->unload();
     // GD05-114: the part / difficulty panels' unload (seldiff.dta
     // SELDIFF_PANEL_HANDLERS, hth_split_seldiff_panel: {session
