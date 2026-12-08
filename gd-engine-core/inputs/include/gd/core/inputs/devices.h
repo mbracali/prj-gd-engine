@@ -46,4 +46,18 @@ std::string displayName(const DeviceIdentity& d);
 // are never a player's own keyboard.
 bool isPhysicalKeyboard(const std::string& sdlName);
 
+// Automated tests (selftests, walks: GDALL-083) see only the virtual pads
+// they attach themselves (SDL_AttachVirtualJoystick): a real guitar or pad
+// plugged in would take Player 1 and change the device order the walks
+// expect. Call before SDL_Init. It hides every physical joystick and gamepad
+// through SDL_GAMECONTROLLER_IGNORE_DEVICES_EXCEPT (a list naming no real
+// device: SDL's device backends drop the rest, its virtual driver never
+// checks the list). GD_TEST_REAL_PADS=1 keeps the real ones.
+void hidePhysicalControllersForTests();
+
+// A test run: a "--<name>test" argument (--selftest, --walktest, --uitest,
+// --chartest ...) or the walks' injected keys (keysEnv, e.g. "GD07_KEYS",
+// set). Then hidePhysicalControllersForTests(). Call from main, before SDL_Init.
+void hidePhysicalControllersIfTestRun(int argc, char** argv, const char* keysEnv);
+
 }  // namespace gd::core::inputs

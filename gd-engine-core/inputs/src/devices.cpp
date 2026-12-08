@@ -6,6 +6,9 @@
 #include <fstream>
 
 #include <SDL3/SDL_gamepad.h>
+#include <SDL3/SDL_hints.h>
+#include <SDL3/SDL_log.h>
+#include <SDL3/SDL_stdinc.h>
 
 namespace gd::core::inputs {
 
@@ -75,6 +78,24 @@ bool isPhysicalKeyboard(const std::string& sdlName) {
     for (const char* v : {"virtual core", "xtest", "xwayland", "(seat", "virtual keyboard"})
         if (has(n, v)) return false;
     return true;
+}
+
+void hidePhysicalControllersForTests() {
+    if (SDL_getenv("GD_TEST_REAL_PADS")) return;
+    // SDL_ShouldIgnoreGamepad (every real backend, through
+    // SDL_ShouldIgnoreJoystick): with an include list, a device not on it is
+    // ignored. 0x0000/0x0000 is no real device.
+    SDL_SetHintWithPriority(SDL_HINT_GAMECONTROLLER_IGNORE_DEVICES_EXCEPT, "0x0000/0x0000", SDL_HINT_OVERRIDE);
+    SDL_Log("test mode: physical controllers hidden (GD_TEST_REAL_PADS=1 keeps them)");
+}
+
+void hidePhysicalControllersIfTestRun(int argc, char** argv, const char* keysEnv) {
+    bool test = keysEnv && SDL_getenv(keysEnv);
+    for (int i = 1; i < argc && !test; ++i) {
+        const std::string a = argv[i] ? argv[i] : "";
+        test = a.size() > 6 && a.rfind("--", 0) == 0 && a.compare(a.size() - 4, 4, "test") == 0;
+    }
+    if (test) hidePhysicalControllersForTests();
 }
 
 }  // namespace gd::core::inputs
