@@ -527,6 +527,15 @@ WalkDriver::WalkDriver(const std::string& name)
             // W12F-05 (#163): the store comes back lit, not black (the push left it as it was).
             check("fade_clear");
             check("guitar_bought");
+            // W12F-06 (#148): strumming in CHARACTERS keeps the CHARACTERS
+            // header (the original's false `if` at the end of update_index
+            // returns 0, so the press never reaches the hidden category buttons).
+            press(kTri);  // back to the categories (st_screen1)
+            wait(1500);
+            check("store_focus_chars", 20000);  // down to CHARACTERS
+            press(kX);
+            wait(1500);
+            check("store_char_strum", 30000);
             press(kTri);
             wait(800);
             press(kTri);
@@ -2193,6 +2202,36 @@ void WalkDriver::runCheck(ui::UiManager& ui, const Step& s, double nowMs) {
         storeSeen_.push_back(f);
         if (nowMs - stepStart_ > s.ms) return fail("the guitar list is longer than the walk waits");
         ui.buttonDown(kDown, 0), ui.buttonUp(kDown, 0), lastNavMs_ = nowMs;
+        return;
+    }
+    if (s.screen == "store_focus_chars") {
+        ui::PanelObj* fp = ui.focusPanel();
+        const std::string f = fp ? fp->focus : std::string();
+        if (nowMs - lastNavMs_ < 900 || ui.inTransition()) return;
+        std::printf("  store: focus %s\n", f.c_str());
+        if (f == "st_characters.btn") return pass();
+        if (storeFocusPresses_++ > 6) return fail("CHARACTERS was not reached from " + f);
+        ui.buttonDown(kDown, 0), ui.buttonUp(kDown, 0), lastNavMs_ = nowMs;
+        return;
+    }
+    if (s.screen == "store_char_strum") {
+        // Four strums (down, up, down, up) on the CHARACTERS list: the
+        // category stays character and the list (st_screen2) stays up.
+        ui::PanelObj* fp = ui.focusPanel();
+        const std::string cat = ui.interp().send("store_panel", "get", {Value::symbol("category")}).str();
+        const bool list = fp && fp->view && fp->view->showing("st_screen2.view");
+        if (nowMs - lastNavMs_ < 900 || ui.inTransition()) return;
+        if (cat != "character" || !list) {
+            std::printf("  store: after %d strums on CHARACTERS: category %s, list %s, focus %s\n", storeStrums_, cat.c_str(),
+                        list ? "up" : "gone", fp ? fp->focus.c_str() : "-");
+            return fail(storeStrums_ ? "a strum on CHARACTERS changed the store's category" : "the walk is not on the CHARACTERS list");
+        }
+        if (storeStrums_ == 4) {
+            std::printf("  store: 4 strums on CHARACTERS, category still %s\n", cat.c_str());
+            return pass();
+        }
+        const int b = storeStrums_++ % 2 ? kUp : kDown;
+        ui.buttonDown(b, 0), ui.buttonUp(b, 0), lastNavMs_ = nowMs;
         return;
     }
     if (s.screen == "guitar_bought") {

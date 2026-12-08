@@ -230,6 +230,8 @@ private:
     std::array<double, 2> practiceClock_{-1, 0};  // the practice walk: (wall ms, song ms) first seen
     std::array<int, 3> volumes_{};                 // the options walk: the volumes before the sliders
     double lastNavMs_ = -1e9;                      // focus_to: the last press
+    int storeFocusPresses_ = 0;                    // store_guitars: the presses down to CHARACTERS
+    int storeStrums_ = 0;                          // store_guitars: the strums on CHARACTERS (W12F-06)
     int lagStrikes_ = 0;                           // the options walk: strums on the lag clicks
     bool encoreDeclined_ = false;
     std::string winTarget_;                        // career_win: the tour's last song                  // career_song: NO on the encore offer
