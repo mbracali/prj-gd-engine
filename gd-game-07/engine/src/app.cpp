@@ -1729,6 +1729,7 @@ void App::frame() {
         // video delay draws the highway ahead.
         setup.audioOffsetMs = std::atof(enhanced_.get("audio_offset").c_str());
         setup.lagMs = rq.lagMs + setup.audioOffsetMs;
+        setup.hyperspeed = {rq.hyperspeed[0], rq.hyperspeed[1], rq.hyperspeed[2]};
         setup.videoOffsetMs = std::atof(enhanced_.get("video_offset").c_str());
         setup.endCredits = rq.endCredits;
         setup.transition = rq.transition;

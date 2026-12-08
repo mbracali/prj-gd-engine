@@ -241,10 +241,11 @@ bool SongScreen::start(const Disc& disc, const Globals& g, const SongInfo& song,
         bandPlace_ = place, bandPlayers_ = setup.bandPlayers;
         for (int k = 0; k < players; ++k) bassSide_[size_t(k)] = setup.rhythm[size_t(sidePlayer[size_t(k)])];
         for (int k = 0; k < players; ++k)
-            highwayOk_ = hwOf(k).initLayout(g, std::clamp(setup.difficulty[size_t(sidePlayer[size_t(k)])], 0, 3), players, place[size_t(k)]) && highwayOk_;
+            highwayOk_ = hwOf(k).initLayout(g, std::clamp(setup.difficulty[size_t(sidePlayer[size_t(k)])], 0, 3), players, place[size_t(k)],
+                                            setup.hyperspeedOf(sidePlayer[size_t(k)])) && highwayOk_;
     } else {
-        highwayOk_ = highway_.init(g, difficulty_, players, 0);
-        if (twoPlayers_) highwayOk_ = highway2_.init(g, std::clamp(setup.difficulty[1], 0, 3), 2, 1) && highwayOk_;
+        highwayOk_ = highway_.init(g, difficulty_, players, 0, setup.hyperspeedOf(0));
+        if (twoPlayers_) highwayOk_ = highway2_.init(g, std::clamp(setup.difficulty[1], 0, 3), 2, 1, setup.hyperspeedOf(1)) && highwayOk_;
     }
     // The players and the rules between them (game/match.h).
     MatchSetup ms;

@@ -295,6 +295,18 @@ void addGameNatives(FrontEnd& fe, const Disc& disc, TextureCache& textures) {
                 if (const qb::Value* l = it->second.find(K(i ? "lefty_flip_p2" : "lefty_flip_p1"))) r.lefty[i] = l->number() != 0;
         if (auto it = v.globalTags.find(K("user_options")); it != v.globalTags.end())
             if (const qb::Value* l = it->second.find(K("lag_calibration"))) r.lagMs = l->number();
+        // The Cheats menu's Hyperspeed: cheat_set_globals writes the
+        // user_options tag (the global when the tag is missing) [C scripts
+        // cheat_set_globals, start_gem_scroller] (W12F-38).
+        {
+            static const char* const kTag[3] = {"Hyperspeed_Guitar", "Hyperspeed_Bass", "Hyperspeed_Drum"};
+            const auto it = v.globalTags.find(K("user_options"));
+            for (int i = 0; i < 3; ++i) {
+                const qb::Value* h = it != v.globalTags.end() ? it->second.find(K(kTag[i])) : nullptr;
+                if (!h) h = v.global(K(kTag[i]));
+                r.hyperspeed[i] = h && (h->type == qb::Type::Float || h->type == qb::Type::Int) ? h->number() : 1.0f;
+            }
+        }
         r.song = song ? song->key : 0;
         r.difficulty = diffOf(diff);
         r.difficulty2 = diffOf(diff2);

@@ -40,15 +40,22 @@ public:
     // data's own value when off (inert). Used by init; header-inline so it can
     // be checked directly.
     static float applyHyperspeed(float travelMs) { return hyperspeed ? travelMs * kHyperspeedFactor : travelMs; }
+    // The game's own Options > Cheats > Hyperspeed (W12F-38): the player's
+    // player_status.hyperspeed (start_gem_scroller copies the user_options
+    // tag Hyperspeed_Guitar / _Bass / _Drum the cheat sets: 1.0, 0.88 ..
+    // 0.68) x battle_do_or_die_speed_scale, at least Hyperspeed_Fastest,
+    // scales scroll_time; 1 when not above 0 [C script difficulty_setup].
+    static float cheatHyperspeedScale(const Globals& g, float playerHyperspeed);
     // Reads the tweaks and builds the row tables; false if data is missing.
     // `players` 1 or 2 (two highways side by side; `player` 0 left, 1 right).
-    bool init(const Globals& g, int difficulty, int players = 1, int player = 0);
+    // `hyperspeed`: the player's player_status.hyperspeed (cheatHyperspeedScale).
+    bool init(const Globals& g, int difficulty, int players = 1, int player = 0, float hyperspeed = 1.0f);
     // GHWT's band (wave 12): `highways` non-vocal highways on screen (1 .. 3)
     // and this one's place (-1 left, 0 centre, 1 right) as
     // get_highway_pos_and_scale puts them: two at -/+ x_offset_p2, three at
     // -/+ x_offset_p3 x 1.8 with the drums in the centre; the sizes from
     // highway_guitar<highways> (get_highway_struct) [C scripts].
-    bool initLayout(const Globals& g, int difficulty, int highways, int position);
+    bool initLayout(const Globals& g, int difficulty, int highways, int position, float hyperspeed = 1.0f);
     // The song's start (current_starttime): the intro's times count from it.
     // `firstMs`: the song time of the scroller's first frame.
     void setStart(double startMs, double firstMs);

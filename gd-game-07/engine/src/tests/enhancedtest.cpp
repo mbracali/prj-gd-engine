@@ -20,6 +20,7 @@
 #include "render/highway2d.h"
 #include "script/globals.h"
 #include "script/natives_core.h"
+#include "script/natives_misc.h"
 #include "script/vm.h"
 #include "ui/glitches.h"
 #include "ui/natives_gh4.h"
@@ -261,6 +262,7 @@ int runEnhancedTest(const std::string& discPath) {
     // Build a VM over the real disc globals for the script-driven cheats / band.
     qs::Vm vm(g);
     qs::addCoreNatives(vm);
+    addMiscNatives(vm);  // AddParam (cheat_set_globals), as the front end's VM has
     addGh4Natives(vm);
 
     // (2f) Unlock Everything (cheat_unlock_all -> unlockEverything): the game's
@@ -296,6 +298,33 @@ int runEnhancedTest(const std::string& discPath) {
         std::printf("enhancedtest: guitar_hero_cheats: %d toggleable cheats (%d with a cheat global)\n", toggleable, withVar);
         check(toggleable > 0, "no toggleable cheats found in guitar_hero_cheats");
         check(withVar > 0, "no cheat exposes a cheat_set_globals global (var)");
+    }
+
+    // (2h) W12F-38: the Cheats menu's Hyperspeed option runs cheat_set_globals,
+    // which writes the user_options tag Hyperspeed_Guitar (seeded 1.0 as
+    // setup_user_option_tags does); start_gem_scroller copies it into
+    // player_status.hyperspeed, which --selftest checks scales the travel.
+    {
+        const qb::Value* cheats = vm.global(K("guitar_hero_cheats"));
+        const qb::Value* opt = nullptr;
+        if (cheats && cheats->arr)
+            for (const qb::Value& c : cheats->arr->values) {
+                const qb::Value* var = c.st ? qs::Vm::param(*c.st, K("var")) : nullptr;
+                const qb::Value* opts = c.st ? qs::Vm::param(*c.st, K("options")) : nullptr;
+                if (var && var->key == K("Cheat_Hyperspeed") && opts && opts->arr && opts->arr->values.size() > 3 && !opt) opt = &opts->arr->values[3];
+            }
+        check(opt && opt->st, "no Hyperspeed option 3 in guitar_hero_cheats");
+        if (opt && opt->st) {
+            qs::Vm::set(vm.globalTags[K("user_options")], K("Hyperspeed_Guitar"), qs::Vm::makeFloat(1.0f));
+            qb::Struct p;
+            if (const qb::Value* gl = qs::Vm::param(*opt->st, K("globals"))) qs::Vm::set(p, K("globals"), *gl);
+            vm.run(K("cheat_set_globals"), p);
+            const qb::Value* t = qs::Vm::param(vm.globalTags[K("user_options")], K("Hyperspeed_Guitar"));
+            const qb::Value* on = vm.global(K("Cheat_Hyperspeed"));
+            std::printf("enhancedtest: Hyperspeed option 3: user_options.Hyperspeed_Guitar=%.2f Cheat_Hyperspeed=%d\n", t ? double(t->number()) : -1.0,
+                        on ? int(on->number()) : -9);
+            check(t && std::abs(t->number() - 0.78f) < 0.001f, "the Hyperspeed option did not set user_options.Hyperspeed_Guitar to 0.78");
+        }
     }
 
     // ===================================================================== //

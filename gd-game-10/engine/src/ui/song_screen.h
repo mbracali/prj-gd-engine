@@ -62,6 +62,14 @@ struct SongSetup {
     std::array<bool, kMaxPlayers> lefty{};
     // user_options.lag_calibration (ms): input_offset = the song's - this [C script gem_scroller].
     double lagMs = 0;
+    // user_options.Hyperspeed_Guitar / _Bass / _Drum: each player's
+    // player_status.hyperspeed by part (vocals 1.0) [C script start_gem_scroller] (W12F-38).
+    std::array<float, 3> hyperspeed{1.0f, 1.0f, 1.0f};
+    float hyperspeedOf(int player) const {
+        const size_t p = size_t(player);
+        if (p >= vocals.size() || vocals[p]) return 1.0f;
+        return hyperspeed[drums[p] ? 2 : rhythm[p] ? 1 : 0];
+    }
     // Enhanced > Audio / Video Calibration (gd01's, #69): the audio delay
     // (also added to lagMs by the app) moves the highway with the judging,
     // so the gems reach the line when they are heard; the video delay draws
