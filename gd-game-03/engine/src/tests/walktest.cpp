@@ -524,6 +524,8 @@ WalkDriver::WalkDriver(const std::string& name)
             wait(900);
             press(kX);
             at("store_screen");
+            // W12F-05 (#163): the store comes back lit, not black (the push left it as it was).
+            check("fade_clear");
             check("guitar_bought");
             press(kTri);
             wait(800);
@@ -718,6 +720,8 @@ WalkDriver::WalkDriver(const std::string& name)
             wait(900);
             press(kX);
             at("store_screen");
+            // W12F-05 (#163): the store comes back lit, not black (the push left it as it was).
+            check("fade_clear");
             check("career_bought");
             press(kTri);  // the categories
             wait(800);

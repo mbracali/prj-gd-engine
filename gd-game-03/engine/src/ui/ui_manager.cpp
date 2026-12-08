@@ -540,7 +540,14 @@ void UiManager::beginTransition(ScreenObj* next, bool back) {
     // outgoing screen's transition: they open on the next frame. The game's
     // own screens without a transition still see the old one's exit, as on
     // the PS2 (GHScreen Exit 0x00145fb8 looks only at its own flag).
-    const bool animOut = current_ && current_->flag("animate_transition", true) && !next->flag("port_universal_menu", false) && !headless_;
+    // A push leaves the screen below as it is (W12F-05, #163): the PS2's
+    // push_screen (UIManager 0x002150a0) moves the current screen onto the
+    // pushed list and clears it before the goto (0x00214d88), so no
+    // GHScreen Exit runs for it: no ui_exit triggers, no fade to black.
+    // The port faded store_screen out under store_bought_screen, and the pop
+    // (which does not enter it again) left it black.
+    const bool animOut = current_ && !pushing_ && current_->flag("animate_transition", true) && !next->flag("port_universal_menu", false) &&
+                         !headless_;
     if (animOut) {
         // The outgoing panels' ui_exit triggers.
         for (PanelObj* p : current_->panels())
