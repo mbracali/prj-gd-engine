@@ -451,6 +451,8 @@ WalkDriver::WalkDriver(const std::string& name)
         wait(600);
         }
         at("tour_start_screen");
+        wait(1100);
+        check("sponsor_letter");
         press(kX);
         at("career_screen");
         expect_ = {"main_screen", "chooseprof_screen", "nameprof_screen", "autosave", "sel_difficulty_screen", "sel_character_new_screen",
@@ -2115,6 +2117,65 @@ void WalkDriver::runCheck(ui::UiManager& ui, const Step& s, double nowMs) {
             return fail("the picked character overlaps the entered name");
         if (s.screen == "name_entry_1") nameX0_ = entered->x0;
         else if (std::fabs(entered->x0 - nameX0_) > 1) return fail("the name does not grow left to right (its start moved)");
+        return pass();
+    }
+    if (s.screen == "sponsor_letter") {
+        // W12F-09 (#146): sponsorship<n>.milo's paper is three meshes
+        // (we_letter.grp: letter1..3.mesh) on letter.mat (cull TRUE); letter3
+        // is wound the other way (its normals face away). The PS2 Mat select
+        // (0x003d66c8) never reads cull (+0xb4), so the PS2 draws both sides
+        // and the blurb sits on paper; culled, its lower part sat on the wall.
+        // Its projected rectangle must show paper in the frame.
+        ui::PanelObj* p = ui.panel("tour_start_panel");
+        if (!p || !p->view) return fail("no tour_start_panel view");
+        auto rect = [&](const char* name, gfx::UiView::Hit& out) {
+            const scene::Object* o = p->view->find(name);
+            const auto* mesh = o ? o->as<scene::Mesh>() : nullptr;
+            scene::Xfm world;
+            if (!mesh || mesh->verts.empty() || !p->view->worldXfm(name, world)) return false;
+            float lo[3] = {1e9f, 1e9f, 1e9f}, hi[3] = {-1e9f, -1e9f, -1e9f};
+            for (const scene::MeshVertex& v : mesh->verts)
+                for (int k = 0; k < 3; ++k) lo[k] = std::min(lo[k], v.pos[k]), hi[k] = std::max(hi[k], v.pos[k]);
+            const size_t n = p->view->hits().size();
+            p->view->addHit(name, lo, hi, gfx::toMat4(world));
+            if (p->view->hits().size() == n) return false;
+            out = p->view->hits().back();
+            return true;
+        };
+        gfx::UiView::Hit r2{}, r3{};
+        if (!rect("letter2.mesh", r2) || !rect("letter3.mesh", r3)) return fail("sponsorship milo has no letter2/letter3.mesh on screen");
+        const char* dir = SDL_getenv("GD03_WALK_SHOTS");
+        const std::string path = (dir ? std::string(dir) : std::filesystem::temp_directory_path().string()) + "/tour_start_panel.bmp";
+        double bright2 = -1, bright3 = -1;
+        if (ui.host().saveScreenshot(path))
+            if (SDL_Surface* raw = SDL_LoadBMP(path.c_str())) {
+                if (SDL_Surface* img = SDL_ConvertSurface(raw, SDL_PIXELFORMAT_RGBA32)) {
+                    // The share of paper pixels (luma > 90; the wall around it stays
+                    // under) in a menu-unit rectangle.
+                    auto bright = [&](const gfx::UiView::Hit& h) {
+                        const int x0 = std::max(0, int(h.x0 * img->w / 1280)), x1 = std::min(img->w, int(h.x1 * img->w / 1280));
+                        const int y0 = std::max(0, int(h.y0 * img->h / 720)), y1 = std::min(img->h, int(h.y1 * img->h / 720));
+                        long n = 0, b = 0;
+                        for (int y = y0; y < y1; ++y)
+                            for (int x = x0; x < x1; ++x, ++n) {
+                                const uint8_t* px = static_cast<const uint8_t*>(img->pixels) + size_t(y) * size_t(img->pitch) + size_t(x) * 4;
+                                b += 0.299 * px[0] + 0.587 * px[1] + 0.114 * px[2] > 90;
+                            }
+                        return n ? double(b) / double(n) : -1.0;
+                    };
+                    bright2 = bright(r2), bright3 = bright(r3);
+                    SDL_DestroySurface(img);
+                }
+                SDL_DestroySurface(raw);
+                if (!dir) std::remove(path.c_str());
+            }
+        std::printf("  sponsor letter: letter2 %.0f,%.0f..%.0f,%.0f paper %.0f%%, letter3 %.0f,%.0f..%.0f,%.0f paper %.0f%%\n", double(r2.x0),
+                    double(r2.y0), double(r2.x1), double(r2.y1), bright2 * 100, double(r3.x0), double(r3.y0), double(r3.x1), double(r3.y1),
+                    bright3 * 100);
+        if (bright3 < 0) return fail("no screenshot of the sponsor screen");
+        // Measured: 6% culled (the string packs), 47% drawn (the packs and
+        // the text cover the rest).
+        if (bright3 < 0.3) return fail("letter3.mesh (the paper under the blurb) is not drawn: the wall shows through");
         return pass();
     }
     if (s.screen == "locked_portraits") {

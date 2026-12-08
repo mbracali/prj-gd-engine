@@ -35,7 +35,8 @@ class UiManager;
 //              metacam is reset after every transition).
 //   career     boot -> main -> Career -> Choose Band (NEW BAND) -> a band named "A" -> Medium -> the
 //              character select (Alterna) -> the guitar select (SG, skin
-//              sg_white) -> sponsored -> the career menu (autosave); the
+//              sg_white) -> sponsored (the paper whole under the blurb:
+//              letter3.mesh drawn, W12F-09) -> the career menu (autosave); the
 //              look in career.json and player 0's config; the name grows
 //              left to right, Back to Choose Band and the band again bring
 //              the difficulty screen back lit (meta_bricks), and the locked

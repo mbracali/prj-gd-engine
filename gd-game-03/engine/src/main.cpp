@@ -82,6 +82,7 @@ void usage() {
         "  GD03_PARTS=guitar,bass the co-op parts); GD03_LEFTY=1|2|12 lefty flip;\n"
         "  GD03_FAIL_AT=<ms> fails the song then, GD03_END_AT=<ms> ends (wins) it then; GD03_STATS=1 logs fps; GD03_SFXLOG=1 logs every sound played.\n"
         "  GD03_LOG=<file> also writes the log to that file (Windows: gd03.log in the save folder); GD03_PERF=1 logs a frame-time breakdown every 2 s.\n"
+        "  GD03_MAT_CULL=1 culls the Mats' back faces as their files say (the PS2 never does; to compare).\n"
         "  GD03_FACE_CAM=<member>[:<distance>] (guitarist0, singer, ...) frames that band member's head.\n"
         "  GD03_POST=0 draws the venue without GH2's post-process; GD03_POST_DEBUG=bloom|dof|lum|doflow shows its\n"
         "  buffers (--view: GD03_VIEW_POST=<milo>[:<PostProc>], GD03_VIEW_DOF=<focus>,<blur_depth>,<max_blur>).\n"

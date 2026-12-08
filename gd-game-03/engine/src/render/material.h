@@ -25,7 +25,8 @@
 //   decal (4) less-equal, write;
 // - cull: the game culls clockwise faces (Direct3D's "CW") when set, in its
 //   left-handed projection; in ours that is the counter-clockwise side
-//   (materialPipeline);
+//   (materialPipeline). This disc's PS2 renderer never culls a Mat
+//   (SceneCache::material clears it); the port's own draws may still set it;
 // - tex_wrap applies to the diffuse, normal, specular and glow maps; the
 //   environment and custom-diffuse maps always clamp;
 // - shader constants: emissive multiplier, intensify + 1 as the diffuse
