@@ -9,6 +9,7 @@
 #include <cstdio>
 #include <cstdlib>
 
+#include "game_settings.h"
 #include "module_host.h"
 #include "palette.h"
 #include "platform.h"
@@ -196,7 +197,7 @@ bool Launcher::init() {
 
     // Development aid: GDUL_SCRIPT="<ms>:<command>[=<argument>];..." runs
     // commands at those times (ms since start): up down left right green red
-    // yellow blue, drop=<file> (as if dropped on the window), play=<game id>,
+    // yellow blue orange, drop=<file> (as if dropped on the window), play=<game id>,
     // shot=<file.bmp> (saves the frame), drag=1|0 (the drop overlay),
     // toast=<text>, updates (the Updates menu), updatecheck (Check for updates), quit.
     if (const char* sc = SDL_getenv("GDUL_SCRIPT")) {
@@ -651,6 +652,7 @@ void Launcher::runScript() {
     else if (st.cmd == "red") press(Fret::Red);
     else if (st.cmd == "yellow") press(Fret::Yellow);
     else if (st.cmd == "blue") press(Fret::Blue);
+    else if (st.cmd == "orange") press(Fret::Orange);
     else if (st.cmd == "shot") pendingShot_ = st.arg;
     else if (st.cmd == "drag") dragging_ = st.arg != "0";
     else if (st.cmd == "toast") toast(st.arg);
@@ -735,6 +737,7 @@ void Launcher::handle(const SDL_Event& e) {
             break;
         case SDLK_L: if (!e.key.repeat) press(Fret::Yellow); break;
         case SDLK_E: if (!e.key.repeat) press(Fret::Blue); break;
+        case SDLK_G: if (!e.key.repeat) press(Fret::Orange); break;
         case SDLK_P: if (!e.key.repeat && !dialog_.open) activate(focusRow_, kPlay); break;
         case SDLK_U: if (!e.key.repeat && !dialog_.open) updateMenu(); break;
         case SDLK_F11: if (!e.key.repeat) toggleFullscreen(); break;
@@ -763,6 +766,7 @@ void Launcher::handle(const SDL_Event& e) {
         case SDL_GAMEPAD_BUTTON_EAST: case SDL_GAMEPAD_BUTTON_BACK: press(Fret::Red); break;
         case SDL_GAMEPAD_BUTTON_NORTH: press(Fret::Yellow); break;
         case SDL_GAMEPAD_BUTTON_WEST: press(Fret::Blue); break;
+        case SDL_GAMEPAD_BUTTON_LEFT_SHOULDER: press(Fret::Orange); break;  // a guitar's orange fret
         default: break;
         }
         if (dir) {
@@ -887,6 +891,7 @@ bool Launcher::enabled(int row, int col) const {
     case kLoad: return true;  // always usable; its colour is handled in drawRow (yellow when no disc)
     case kAdditive: return g.playable();           // the additive-music tool opens when the game is ready
     case kMod: return false;                        // coming soon (disabled placeholder)
+    case kGraphics: return g.hasModule && game_settings::supported(g.id);  // no disc needed
     case kExplore: return !g.iso.empty() && g.hasModule;  // the module shows the disc's models
     default: return false;
     }
@@ -957,6 +962,7 @@ void Launcher::press(Fret f) {
         break;
     case Fret::Yellow: activate(focusRow_, kLoad); break;
     case Fret::Blue: activate(focusRow_, kExplore); break;
+    case Fret::Orange: activate(focusRow_, kGraphics); break;
     default: break;
     }
 }
@@ -997,6 +1003,12 @@ void Launcher::activate(int row, int col) {
         sounds_.play(UiSound::Error);
         toast("The Mod menu is coming soon.");
         break;
+    case kGraphics:
+        if (enabled(row, kGraphics)) sounds_.play(UiSound::Select), graphicsMenu(row);
+        else if (!g.ready) sounds_.play(UiSound::Error), toast(g.title() + " is not playable yet. Coming soon!");
+        else if (!g.hasModule) sounds_.play(UiSound::Error), toast(noModuleText(g));
+        else sounds_.play(UiSound::Error), toast(g.title() + " has no graphics settings yet.");
+        break;
     case kExplore:
         if (g.iso.empty()) sounds_.play(UiSound::Error), toast("Load a " + g.title() + " disc image to explore its models.");
         else if (!g.hasModule)
@@ -1030,6 +1042,47 @@ void Launcher::gameMenu(int row) {
     buttons.push_back({"Cancel", Fret::Red, nullptr});
     showDialog(g.title(), "Put a desktop icon that starts " + g.title() + " straight away, with its loaded disc.",
                std::move(buttons));
+}
+
+void Launcher::graphicsMenu(int row, int focus) {
+    if (row < 0 || row >= int(catalog_.games().size())) return;
+    const Game& g = catalog_.games()[size_t(row)];
+    if (!game_settings::supported(g.id)) return;
+    const std::string path = game_settings::settingsPath(g.id);
+    const auto apis = game_settings::apiChoices(g.id), resolutions = game_settings::resolutionChoices(g.id);
+    const std::string api = game_settings::read(g.id, path, "graphics_backend");
+    const std::string res = game_settings::read(g.id, path, "internal_res");
+    // The next value of a list (a saved value the list lacks starts it again).
+    auto next = [](const std::vector<game_settings::Choice>& list, const std::string& now) {
+        for (size_t i = 0; i < list.size(); ++i)
+            if (list[i].value == now) return list[(i + 1) % list.size()].value;
+        return list.front().value;
+    };
+    // Writes one setting and shows the dialog again, the same button focused.
+    auto cycle = [this, row, path, id = g.id](const char* key, const std::string& value, int button) {
+        std::string error;
+        if (game_settings::write(id, path, key, value, error)) {
+            log_.add("graphics of " + id + ": " + key + " = " + (value.empty() ? std::string("game default") : value));
+        } else {
+            sounds_.play(UiSound::Error);
+            log_.add("graphics of " + id + ": " + key + " not saved: " + error);
+            toast("Could not save it: " + error);
+        }
+        graphicsMenu(row, button);
+    };
+    std::vector<Button> buttons;
+    buttons.push_back({"API: " + game_settings::label(apis, api), Fret::Green,
+                       [cycle, v = next(apis, api)] { cycle("graphics_backend", v, 0); }});
+    buttons.push_back({"Resolution: " + game_settings::label(resolutions, res), Fret::Yellow,
+                       [cycle, v = next(resolutions, res)] { cycle("internal_res", v, 1); }});
+    buttons.push_back({"Done", Fret::Red, nullptr});
+    showDialog(g.title(),
+               "Graphics API and internal resolution for " + g.title() +
+                   ". Press a button to change it; the game uses it the next time it starts. These are the game's own "
+                   "Graphics Backend and Internal Resolution settings. Game default lets the game choose. If the API "
+                   "you pick can't start on this device, the game falls back to another one.",
+               std::move(buttons));
+    dialog_.focus = std::clamp(focus, 0, int(dialog_.buttons.size()) - 1);
 }
 
 void Launcher::addInstantIcon(int row) {
@@ -1503,7 +1556,7 @@ void Launcher::drawDreamForge() {
 void Launcher::drawColumnHeaders() {
     const float hy = 158;
     text(FontId::SemiBold, 13, lPlayX_, hy, "GAME NAME", kMuted, 2.0f);
-    static const char* kHeads[kColumns] = {"% PLAY", "ADDITIVE MUSICS", "EXPLORE FILES", "MOD MENU", "LOAD ISO"};
+    static const char* kHeads[kColumns] = {"% PLAY", "ADDITIVE MUSICS", "EXPLORE FILES", "GRAPHICS", "MOD MENU", "LOAD ISO"};
     for (int i = 0; i < kColumns; ++i) {
         const float w = measure(FontId::SemiBold, 11, kHeads[i], 1.2f);
         text(FontId::SemiBold, 11, lColCx_[i] - hscroll_ - w / 2, hy + 1, kHeads[i], kMuted, 1.2f);
@@ -1633,7 +1686,7 @@ void Launcher::drawRow(int index, float y) {
          percent(g.completeness), g.ready ? kSand : kDim);
 
     // The right-hand action buttons, in the order the enum lists them: Additive,
-    // Explore, Mod, Load ISO (owner 11-23). Each draws at its own column index.
+    // Explore, Graphics, Mod, Load ISO (owner 11-23). Each draws at its own column index.
     const bool hasIso = !g.iso.empty();
 
     // Additive musics (neon red when the game is playable).
@@ -1643,6 +1696,10 @@ void Launcher::drawRow(int index, float y) {
     // Explore files.
     drawIconButton(R(lColCx_[kExplore] + dx - 23, cy - 23, 46, 46), gfx::icon::kDatabaseSearch, fretColor(Fret::Blue),
                    focused && focusCol_ == kExplore, enabled(index, kExplore), index, kExplore);
+
+    // Graphics API / resolution (W12F-19b, #186): orange, the fret that opens it.
+    drawIconButton(R(lColCx_[kGraphics] + dx - 23, cy - 23, 46, 46), gfx::icon::kDisplaySettings, fretColor(Fret::Orange),
+                   focused && focusCol_ == kGraphics, enabled(index, kGraphics), index, kGraphics);
 
     // Mod menu — disabled placeholder; hovering shows "Coming soon".
     const Rect modR = R(lColCx_[kMod] + dx - 23, cy - 23, 46, 46);

@@ -40,10 +40,11 @@ public:
 private:
     enum class Fret { Green, Red, Yellow, Blue, Orange };
     // Row buttons, left to right as drawn: Play (before the name), then the
-    // right-hand columns: % play (col 0, display only), Additive, Explore, Mod,
-    // Load ISO (owner 11-23). Mod is a disabled "coming soon" placeholder. The
-    // enum value is the column index, so this order is the on-screen order.
-    enum Column { kPlay = 0, kAdditive = 1, kExplore = 2, kMod = 3, kLoad = 4, kColumns = 5 };
+    // right-hand columns: % play (col 0, display only), Additive, Explore,
+    // Graphics (W12F-19b), Mod, Load ISO (owner 11-23). Mod is a disabled
+    // "coming soon" placeholder. The enum value is the column index, so this
+    // order is the on-screen order.
+    enum Column { kPlay = 0, kAdditive = 1, kExplore = 2, kGraphics = 3, kMod = 4, kLoad = 5, kColumns = 6 };
     struct Button {
         std::string label;
         Fret fret;
@@ -75,6 +76,10 @@ private:
 
     void play(Game& g);
     void gameMenu(int row);       // right-click quick-access menu (#141)
+    // The game's graphics API and internal resolution (W12F-19b, #186; game_settings.h):
+    // a dialog whose buttons cycle the values, written to the game's enhanced.json at once.
+    // `focus`: the dialog button focused (0 API, 1 resolution, 2 done).
+    void graphicsMenu(int row, int focus = 0);
     void addInstantIcon(int row); // create a desktop shortcut for that game
     void pickDisc(Game& g);
     void handleDisc(const std::string& path, const std::string& wantedId);

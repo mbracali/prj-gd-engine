@@ -13,6 +13,7 @@
 #include "launcher.h"
 #include "module_host.h"
 #include "platform.h"
+#include "game_settings.h"
 #include "shortcut.h"
 #include "updater.h"
 
@@ -116,6 +117,9 @@ int main(int argc, char** argv) {
         } else if (a == "--shortcut-selftest") {
             attachConsole();
             return shortcut::selfTest();
+        } else if (a == "--graphics-selftest") {
+            attachConsole();
+            return game_settings::selfTest();
         } else if (a == "--list") {
             listOnly = true;
         } else if (a == "--version" || a == "-v") {

@@ -19,6 +19,12 @@ Dream version and disc image. On the right:
   system's file dialog.
 - **Explore models**: the 3D models on your disc (characters, guitars,
   drum kits, venues and more), to turn, zoom and watch them move (below).
+- **Graphics**: the graphics API (Vulkan, SDL3 GPU, OpenGL3 or Local) and the
+  internal resolution the game uses the next time it starts. Each button
+  steps to the next choice; "Game default" lets the game choose. They are
+  the same settings as the game's own Graphics Backend and Internal
+  Resolution. If a game crashes or draws wrongly on your device, try
+  another API here.
 
 The light on the left: green, ready to rock (playable and a disc is known);
 yellow, playable but needs a disc; grey, coming soon. A green row is lit up.
@@ -52,6 +58,7 @@ The launcher recognises discs by their content, not their name.
 | Back / quit | Esc | B | red fret |
 | Load ISO | L | Y | yellow fret |
 | Explore models | E | X | blue fret |
+| Graphics | G | LB | orange fret |
 
 You can also point and click with the mouse, and scroll with the wheel.
 

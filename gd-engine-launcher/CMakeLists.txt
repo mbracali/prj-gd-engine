@@ -35,6 +35,7 @@ target_sources(gdul PRIVATE
   src/main.cpp
   src/launcher.cpp
   src/gfx.cpp
+  src/game_settings.cpp
   src/catalog.cpp
   src/iso_probe.cpp
   src/module_host.cpp
@@ -143,4 +144,6 @@ if(GDUL_BUILD_TESTS AND NOT ANDROID)
   add_test(NAME gdul_update COMMAND $<TARGET_FILE:gdul> --update-selftest)
   # Instant icons (#141): the shortcut name, launch command and generated file.
   add_test(NAME gdul_shortcut COMMAND $<TARGET_FILE:gdul> --shortcut-selftest)
+  # Graphics API / resolution per game (W12F-19b, #186): every game's enhanced.json shape.
+  add_test(NAME gdul_graphics COMMAND $<TARGET_FILE:gdul> --graphics-selftest)
 endif()

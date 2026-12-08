@@ -43,6 +43,12 @@ three buttons:
   is checked and saved for that game.
 - **Explore models**: the disc's 3D models, grouped and searchable, in a
   viewer that turns, zooms, pans and plays their animations (below).
+- **Graphics** (W12F-19b, #186): the game's graphics API (Vulkan, SDL3 GPU,
+  OpenGL3, Local) and internal resolution, or "Game default". They are the
+  game's own Enhanced Settings `graphics_backend` / `internal_res`, read and
+  written in its `enhanced.json` (its save folder, in the game's own shape;
+  `game_settings.cpp`), so a game whose default API fails on a device can be
+  switched before it starts. `--graphics-selftest` checks every game's shape.
 
 A row is lit (green) when its game is ready to play and has a disc. Disc
 images are found by themselves in these `original_isos/` folders:
@@ -79,6 +85,7 @@ Controls (keyboard, mouse, gamepad or guitar; the colours are the frets):
 | Back (red) | Esc, Backspace, right click | B, Back | red fret |
 | Load ISO (yellow) | L | Y | yellow fret |
 | Explore models (blue) | E | X | blue fret |
+| Graphics (orange) | G | LB | orange fret |
 
 The mouse points and clicks every button; the wheel scrolls. (The list has no
 legend of these keys: its buttons say what they do.)
@@ -231,6 +238,7 @@ iso_probe.*     disc identification: ISO 9660 (PVD, root folder, SYSTEM.CNF
 module_host.*   loads a game module and runs it in the window, or opens its
                 model explorer (below)
 explorer.cpp    the Explore models screen (list, groups, search, viewer, camera)
+game_settings.* a game's graphics API / internal resolution in its enhanced.json (Graphics)
 ui_sounds.*     the menu sounds (a game's, from its disc, or built-in) on SDL's audio device
 palette.h       the launcher's colours
 action_log.*    the action log
