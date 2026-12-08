@@ -91,6 +91,8 @@ Owner's take:
 - GDALL-087 (added): research Guitar Hero Arcade as a gd04 delta; blocked until a cabinet dump and its layout are
   available; then a Discovery task and a module number from the owner.
 
+Owner's take:
+
 ## Sources
 
 - Raw Thrills product page: https://rawthrills.com/?p=367
