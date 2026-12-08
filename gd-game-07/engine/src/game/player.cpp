@@ -386,7 +386,14 @@ void Player::frame(double now, double dt, const FrameInput& raw) {
     if (in.strum) {
         frameStrum_ = true;
         shapesSince(now - tu_.formBeforeStrumming * 1000.0 - 1e-6, shapes);
-        if (tu_.disallowToleranceStrums && pendingMs_ >= 0 && cur_ < n) {
+        // disallow_tolerance_strums is read for a guitar only
+        // [C 0x82131658 via 0x82139800: controller type 8 or 9;
+        // GH3 0x8211FF80]: a pad's strum is any change of its fret set, so
+        // a chord's second fret is a second strum that must not miss the
+        // chord. The port's frets that strum (a joypad, Require Strum off)
+        // are that pad strum (W12F-16, #145: two-fret chords missed unless
+        // both frets landed in the same frame).
+        if (tu_.disallowToleranceStrums && !in.fretStrum && pendingMs_ >= 0 && cur_ < n) {
             // A second strum while one is still forming: the note is missed [C 0x8211FF80].
             pendingMs_ = -1;
             miss(cur_, now);
