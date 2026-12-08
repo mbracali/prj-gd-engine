@@ -292,6 +292,7 @@ public:
     }
     void setMusicVolume(float db, float fadeMs) override { mixer_.setVolumeDb(db, fadeMs); }
     void setMusicPaused(bool paused) override {
+        if (paused != musicPaused_) beatmatchControllers(!paused);
         musicPaused_ = paused;
         mixer_.setPaused(paused || paused_);
     }
@@ -460,6 +461,7 @@ private:
     std::string gh2Mode_;  // the menus' mode (modes.dta)
     std::string songBlock_;
     bool skipIntro_ = false;
+    bool crowdRatingActive_ = true;  // GameSetup::crowdRatingActive
     float practiceSpeed_ = 1;
     int practiceStartTick_ = -1, practiceEndTick_ = -1;
     float practiceStartMs_ = 0, practiceEndMs_ = 1e30f;
@@ -504,6 +506,10 @@ private:
     float extendAtMs_ = float(kTrackExtendMs);
     bool extendSent_ = false, controllersLive_ = false;
     std::array<uint32_t, 2> heldBeforeLive_{};
+    // beatmatch set_paused: the players' controllers off, and the frets held
+    // meanwhile (synced when they come on again).
+    std::array<uint32_t, 2> heldWhileOff_{};
+    void beatmatchControllers(bool on);
     // Without the menus: track_panel.dta's intro sounds, played by the program.
     int introSfx_ = 0;
     std::vector<std::pair<std::string, double>> songSfx_;  // UiHost::gameSfx
@@ -1003,8 +1009,11 @@ bool App::loadSong(const SongInfo& info, int difficulty, bool autoplay, float ba
         // Two players never fail on their own meters: competitive modes
         // cannot fail, a co-op player cannot end the game (0x822C6B98); the
         // co-op band's meter does (game/band_performer.h) [C].
-        // Enhanced Options > No Fail Mode (as --no-fail).
-        const bool noFail = options_.noFail || enhancedValue("no_fail") == "on" || autoplay || mode_ != DevMode::Single;
+        // Enhanced Options > No Fail Mode (as --no-fail). The tutorials
+        // (modes.dta crowd_rating_active FALSE) never fail either: a lesson
+        // played badly went to lose_screen, the song wound down (#123) [C].
+        const bool noFail = options_.noFail || enhancedValue("no_fail") == "on" || autoplay || mode_ != DevMode::Single ||
+                            !crowdRatingActive_;
         const ScoreConfig* config = coop ? &rules_.coop : &rules_.solo;  // modes.dta score_config
         // The watcher follows the device that acted last: a guitar or the
         // keyboard strums, a gamepad's frets strum (GH2's joypad_guitar).
@@ -1293,6 +1302,7 @@ void App::beginSong() {
     extendSent_ = skipIntro_;
     controllersLive_ = false;
     heldBeforeLive_ = {};
+    heldWhileOff_ = {};
     introSfx_ = 0;
     songSfx_.clear();
     introCamSet_ = false;
@@ -1635,6 +1645,21 @@ void App::playerAction(const InputEvent& a) {
         }
         return;
     }
+    // A paused beatmatch (beatmatch set_paused TRUE, 0x822CECC0 -> 0x822E1F30)
+    // turns each player's controller off (its +0x40), on again by set_paused
+    // FALSE at the player's next poll (0x822E1E10 / 0x822E2510) [C]: every
+    // button in between is dropped. The tutorials pause it around their
+    // voice-overs, the tuner and the hopo trainer (those read the pads on their
+    // own): a strum there was an overstrum that muted the guitar track until
+    // the next hit (#123).
+    if (musicPaused_) {
+        if (isFret(a.action)) {
+            uint32_t& held = heldWhileOff_[p == player2_.get() ? 1 : 0];
+            const uint32_t bit = 1u << fretOf(a.action);
+            held = a.down ? held | bit : held & ~bit;
+        }
+        return;
+    }
     p->update(t);
     if (isFret(a.action)) {
         if (a.down) p->fretDown(fretOf(a.action), t);
@@ -1645,6 +1670,28 @@ void App::playerAction(const InputEvent& a) {
         p->starPowerEngage(a.down, t);  // Select / tilt (force_mercury): engaged while held
     } else if (a.action == Action::Whammy && !a.analog) {
         p->setWhammy(a.down);  // a key or button; an analog bar is sampled every frame
+    }
+}
+
+// beatmatch set_paused: off, the frets the players hold are kept; on again,
+// a fret pressed or released meanwhile reaches its player [I: the controller
+// re-made at 0x822E1E10 reads the frets as they are].
+void App::beatmatchControllers(bool on) {
+    for (int k = 0; k < 2; ++k) {
+        Player* pl = k == 0 ? player_.get() : player2_.get();
+        if (!pl || botFor(pl)) continue;
+        uint32_t& held = heldWhileOff_[size_t(k)];
+        if (!on) {
+            held = pl->heldFrets();
+            continue;
+        }
+        if (!controllersLive_ || exploded_ || wonSent_ || lostSent_) continue;
+        const uint32_t was = pl->heldFrets();
+        for (int f = 0; f < 5; ++f) {
+            const uint32_t bit = 1u << f;
+            if ((held & bit) && !(was & bit)) pl->fretDown(f, lastT_);
+            else if (!(held & bit) && (was & bit)) pl->fretUp(f, lastT_);
+        }
     }
 }
 
@@ -1687,6 +1734,10 @@ void App::updateIntro(float t) {
         for (int p = 0; p < 2; ++p) {
             Player* pl = p == 0 ? player_.get() : player2_.get();
             if (!pl || botFor(pl)) continue;
+            if (musicPaused_) {  // still off: held until beatmatch set_paused FALSE
+                heldWhileOff_[size_t(p)] = heldBeforeLive_[size_t(p)];
+                continue;
+            }
             for (int f = 0; f < 5; ++f)
                 if (heldBeforeLive_[size_t(p)] & (1u << f)) pl->fretDown(f, t);
         }
@@ -2168,6 +2219,7 @@ bool App::gameLoad(const GameSetup& setup, std::string& error) {
     syncOffsetMs_ = setup.syncOffsetMs;
     gh2Mode_ = setup.mode;
     songBlock_ = setup.songBlock, skipIntro_ = setup.skipIntro;
+    crowdRatingActive_ = setup.crowdRatingActive;
     practiceSpeed_ = std::clamp(setup.practiceSpeed, 0.1f, 1.0f);
     practiceStartTick_ = setup.practiceStartTick, practiceEndTick_ = setup.practiceEndTick;
     bandOutfit_ = setup.outfit, bandGuitar_ = setup.guitar, bandSkin_ = setup.skin;

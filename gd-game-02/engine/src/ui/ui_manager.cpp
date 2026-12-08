@@ -822,15 +822,16 @@ double UiManager::taskSeconds() const {
     return host_.gameLoaded() ? host_.gameTimeMs() / 1000.0 : secondsMs_ / 1000.0;
 }
 
-void UiManager::animate(PanelObj* panel, const std::string& object, float from, float to, float seconds, int units, const std::string& task) {
+void UiManager::animate(PanelObj* panel, const std::string& object, float from, float to, float seconds, int units, const std::string& task,
+                        bool loop) {
     stopAnimation(panel, object);
     if (!panel || !panel->view) return;
     setViewFrame(panel, object, from);
     if (seconds <= 0) {
-        setViewFrame(panel, object, to);
+        if (!loop) setViewFrame(panel, object, to);
         return;
     }
-    anims_.push_back({panel, object, from, to, clockSeconds(units), double(seconds), units, task});
+    anims_.push_back({panel, object, from, to, clockSeconds(units), double(seconds), units, task, loop});
     // A named task is an object while it runs ({exists unlock_anim}, unlock_venue_panel's poll).
     if (!task.empty() && !namedTasks_.count(task)) {
         auto o = std::make_unique<ScriptObject>(task, "Task");
@@ -861,7 +862,14 @@ void UiManager::stopAnimation(PanelObj* panel, const std::string& object) {
 void UiManager::updateAnims() {
     for (size_t i = 0; i < anims_.size();) {
         Anim& a = anims_[i];
-        const double t = std::clamp((clockSeconds(a.units) - a.start) / a.length, 0.0, 1.0);
+        const double elapsed = (clockSeconds(a.units) - a.start) / a.length;
+        if (a.loop) {  // AnimTask with (loop a b): wraps to `from` at `to` [C: 0x821E8EC8]
+            const double phase = elapsed - std::floor(elapsed);
+            setViewFrame(a.panel, a.object, a.from + float(std::max(0.0, phase)) * (a.to - a.from));
+            ++i;
+            continue;
+        }
+        const double t = std::clamp(elapsed, 0.0, 1.0);
         setViewFrame(a.panel, a.object, a.from + float(t) * (a.to - a.from));
         if (t >= 1) {
             const std::string task = a.task;

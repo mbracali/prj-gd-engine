@@ -1450,6 +1450,7 @@ WalkDriver::WalkDriver(const std::string& scenario) : scenario_(scenario) {
                    "pract_pause_screen", "meta_loading_screen", "practice_sel_section_screen", "practice_sel_speed_screen",
                    "practice_loading_screen", "practice_game_screen", "pract_pause_screen", "meta_loading_screen", "practice_selsong_screen"};
     } else if (scenario == "tutorial") {
+        autoplay_ = false;  // the strums below are the player's own (autoplay owns its frets)
         at("main_screen");
         wait(2000);  // the main menu's entrance (a press during it is lost)
         press(kDown), wait(150), press(kDown), wait(150);  // QUICK PLAY -> MULTIPLAYER -> TRAINING
@@ -1472,7 +1473,13 @@ WalkDriver::WalkDriver(const std::string& scenario) : scenario_(scenario) {
         }
         check("tutorial_tuned", 15000);
         check("tutorial_next_lesson", 60000);
-        wait(1000);
+        // tutorial_12_playing_notes: nothing played, the lesson times out at
+        // 97 % (about 90 s on) and pauses the beatmatch (its controllers live
+        // by then) for timeout_vo; three strums there are dropped (#123).
+        check("tutorial_beatmatch_paused", 150000);
+        for (int i = 0; i < 3; ++i) key(SDLK_DOWN), wait(250);
+        check("tutorial_paused_strums");
+        wait(500);
         press(kStart);  // tut_script_screen: Start pauses
         at("tut_pause_screen");
         press(kDown), wait(150), press(kDown), wait(150);  // RESUME -> RESTART -> QUIT
@@ -3112,9 +3119,53 @@ void WalkDriver::runCheck(ui::UiManager& ui, const Step& s, double nowMs) {
                 notes += name.size() == 6 && name.rfind("s101", 0) == 0;
                 complete += name == "tuning_complete";
             }
-            std::printf("  tutorial: %d tuning notes, tuning_complete %s, lesson %s\n", notes, complete ? "played" : "not played", lesson.c_str());
+            // The tuning runs with the beatmatch paused (tutorial_11_tuning:
+            // beatmatch set_paused TRUE), its controllers off: the 15 strums
+            // reach only the tuner, never the player, so no overstrum and the
+            // guitar track is not muted for the next lesson (#123).
+            const Player* pl = ui.host().gamePlayer(0);
+            const int penalties = pl ? pl->penalties() : -1;
+            const bool audible = pl && pl->guitarAudible();
+            std::printf("  tutorial: %d tuning notes, tuning_complete %s, lesson %s, player penalties %d, guitar %s\n", notes,
+                        complete ? "played" : "not played", lesson.c_str(), penalties, audible ? "audible" : "muted");
             if (notes != 15 || !complete) return fail("the tuning did not play its 15 notes and tuning_complete");
+            if (penalties != 0 || !audible) return fail("the tuning's strums reached the paused beatmatch (overstrums, guitar muted)");
         }
+        return pass();
+    }
+    // A paused beatmatch (beatmatch set_paused, 0x822CECC0) turns the
+    // players' controllers off: strums during a lesson's voice-over are
+    // no overstrums and leave the guitar track audible (#123).
+    if (s.screen == "tutorial_beatmatch_paused" || s.screen == "tutorial_paused_strums") {
+        static const Player* paused = nullptr;
+        static int before = 0;
+        static float highlight = -1;
+        const Player* pl = ui.host().gamePlayer(0);
+        // The lesson's {t1_highlights.view animate (loop 0 end_frame)} still
+        // pulses a minute later: (loop a b) plays its range over and over.
+        ui::PanelObj* tp = ui.panel("tut_script");
+        const float hl = tp && tp->view ? tp->view->frame("t1_highlights.view") : -1;
+        const float hlEnd = tp && tp->view ? tp->view->endFrame("t1_highlights.view") : -1;
+        if (s.screen == "tutorial_beatmatch_paused") {
+            if (!pl || !ui.host().musicPaused() || ui.host().gamePaused() || ui.host().gameTimeMs() < 1000) {
+                if (nowMs - stepStart_ > s.ms) return fail("the lesson's beatmatch never paused after the song started");
+                return;
+            }
+            paused = pl, before = pl->penalties(), highlight = hl;
+            std::printf("  tutorial: beatmatch paused at song %.0f ms, %d penalties, t1_highlights.view frame %.1f of %.0f\n",
+                        ui.host().gameTimeMs(), before, hl, hlEnd);
+            return pass();
+        }
+        const int after = pl ? pl->penalties() : -1;
+        std::printf("  tutorial: 3 strums with the beatmatch paused: %d penalties (%d before); t1_highlights.view frame %.1f\n", after,
+                    before, hl);
+        // A one-shot pass (the port's before #123) sits at the end frame.
+        if (hlEnd <= 0 || (hl >= hlEnd - 0.01f && highlight >= hlEnd - 0.01f))
+            return fail("t1_highlights.view's (loop 0 end_frame) animation does not loop");
+        if (pl != paused) return fail("the lesson moved on before the strums were checked");
+        // modes.dta (tutorial (crowd_rating_active FALSE)): nothing hit, and still no fail.
+        if (pl->failed()) return fail("the tutorial's player failed (lose_screen)");
+        if (after != before) return fail("strums with the beatmatch paused reached the player (overstrums, the guitar muted)");
         return pass();
     }
     // The later tutorials: tutorials_panel's buttons (enabled by

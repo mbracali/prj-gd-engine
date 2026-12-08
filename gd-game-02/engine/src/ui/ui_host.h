@@ -60,6 +60,9 @@ public:
         // skip_intro (practice: GamePanel sends intro_skip, not the intro).
         std::string songBlock;
         bool skipIntro = false;
+        // The mode's crowd_rating_active (modes.dta: FALSE in practice and
+        // the tutorials): FALSE, the player cannot fail (docs/FINDINGS.md "No fail") [C].
+        bool crowdRatingActive = true;
         // Practice (PS2 0x00106840) [C]: the speed (the song's
         // practice_speeds entry / 100, the chart's clock against the
         // audio's) and the chosen sections' ticks, start of the first and
