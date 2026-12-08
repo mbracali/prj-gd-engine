@@ -71,8 +71,53 @@ struct PartChart {
     }
 };
 
+// GHWT drums [C data: <song>_song_drum_<Diff>, (time, packed) pairs as
+// gh4's guitar, packed = flags << 16 | length]. The pad bits, matched
+// against the drummer's kit-piece notes (_drums_notes) on four songs (wave
+// 12, docs/gamepad-profiles.md): 0x01 green (floor tom), 0x02 red (snare),
+// 0x04 yellow (hi-hat cymbal), 0x08 blue (tom), 0x10 orange (crash cymbal),
+// 0x20 kick.
+enum DrumPad : uint8_t { kPadGreen = 0x01, kPadRed = 0x02, kPadYellow = 0x04, kPadBlue = 0x08, kPadOrange = 0x10, kPadKick = 0x20 };
+// Accents: flag bit 7 + k marks pad bit k (k 0..4) accented; the kick has
+// none and 0x1000 is not read [C 0x82187FB8 (the gem builder keeps bits 7..11
+// as gem words 9..13), 0x821213A0 (IsAccent reads word 9 + lane, lane < 5)].
+// On the disc an accented gem carries 0x1f80 (or 0x1e80: no red), ~3 % of gems.
+struct DrumChartNote {
+    int32_t time = 0;
+    uint8_t pads = 0;     // DrumPad bits
+    uint8_t accents = 0;  // DrumPad bits accented (of `pads`)
+};
+// GHWT vocals [C data: <song>_song_vocals (time, length, pitch) triples;
+// <song>_vocals_phrases (time, kind) pairs; <song>_vocals_note_range
+// [low, high]; <song>_vocals_freeform [time, length, ?]; <song>_lyrics
+// {time, text} with the text a string key]. Pitch is a MIDI note, except
+// 2: a 1 ms connector between two notes of different pitches (a slide), and
+// 26: a spoken note (a talkie) [I: from the data of four songs, wave 12].
+struct VocalChartNote {
+    int32_t time = 0, length = 0;
+    int pitch = 0;
+    static constexpr int kSlide = 2, kTalkie = 26;
+};
+struct VocalPhraseMark {
+    int32_t time = 0;
+    int kind = 0;  // 0 the phrases' end / a gap, 1 and 2 alternate [I]
+};
+struct LyricLine {
+    int32_t time = 0;
+    uint32_t text = 0;  // a string key
+};
+
 struct Chart {
     std::string song;
+    // GHWT's drum part per difficulty, its Star Power phrases and drum fills ([start, end]).
+    std::array<std::vector<DrumChartNote>, kDifficulties> drumNotes;
+    std::array<std::vector<ChartPhrase>, kDifficulties> drumStar, drumFill;
+    // GHWT's vocal part (one chart for every difficulty).
+    std::vector<VocalChartNote> vocals;
+    std::vector<VocalPhraseMark> vocalPhrases;
+    std::vector<ChartPhrase> vocalFreeform;
+    std::vector<LyricLine> lyrics;
+    int vocalLow = 0, vocalHigh = 0;
     std::array<PartChart, size_t(Part::Count)> parts;
     std::vector<ChartPhrase> faceOffP1, faceOffP2, bossP1, bossP2;
     std::vector<TimeSig> timesig;

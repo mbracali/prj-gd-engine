@@ -18,6 +18,7 @@
 #include <string>
 
 #include "app.h"
+#include "gd/core/inputs/devices.h"
 #include "app_ids.h"
 #include "platform/paths.h"
 #include "render/shadertest.h"
@@ -180,6 +181,8 @@ int run(int argc, char** argv) {
         else if (!a.empty() && a[0] == '-' && a.rfind("-psn_", 0) != 0) { usage(); return 2; }  // -psn_: macOS Finder
         else if (a.rfind("-psn_", 0) != 0) opt.dataPath = a;
     }
+    // GDALL-083: a test sees only the virtual pads it attaches, never the real ones.
+    gd::core::inputs::hidePhysicalControllersIfTestRun(argc, argv, "GD06_KEYS");
     if (shadertest || !movie.empty() || audittest || formattest || selftest || sfxtest || scripttest || venuetest || enhancedtest || chartest ||
         !opt.walk.empty())
         SDL_setenv_unsafe("GD06_SEED", "12345", 0);  // the tests' scripts pick the same randoms every run

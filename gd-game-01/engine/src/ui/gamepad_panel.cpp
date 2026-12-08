@@ -335,7 +335,7 @@ private:
             const std::string dev = input_->playerDevice(it.player);
             if (dev.empty()) return sound("button_error");
             input_->beginEdit(dev);
-            editPlayer_ = it.player, editDevice_ = dev;
+            editPlayer_ = it.player, editDevice_ = dev, editProfile_ = input_->profileLabel(dev);
             rfocus_ = 1, slot_ = 0, scroll_ = 0;
             return sound("button_select");
         }
@@ -349,7 +349,7 @@ private:
     }
 
     // -- the right side (Customize inputs)
-    enum class RKind { Heading, Binding, RequireStrum, Reset, Touch, Save, Discard };
+    enum class RKind { Heading, Binding, Profile, RequireStrum, Reset, Touch, Save, Discard };
     struct RRow {
         RKind kind;
         std::string text;
@@ -366,6 +366,7 @@ private:
                     C::Whammy, C::Gyro})
             v.push_back({RKind::Binding, Input::controlName(c), int(c)});
         v.push_back({RKind::Heading, "OPTIONS"});
+        v.push_back({RKind::Profile, "Profile"});  // the 12-07 spec's default profiles (docs/gamepad-profiles.md)
         v.push_back({RKind::RequireStrum, "Require Strum"});
         v.push_back({RKind::Reset, "Reset to Defaults"});
         if (editPlayer_ == 0 && input_->touch()) {  // the touch screen plays as player 1
@@ -419,6 +420,7 @@ private:
             if (row.kind == RKind::Binding) slot_ = button == kRight ? 1 : 0, sound("button_toggle");
             else if (row.kind == RKind::Touch) input_->cycleTouchOption(row.index, button == kRight ? 1 : -1), sound("button_select");
             else if (row.kind == RKind::RequireStrum) input_->setRequireStrum(editDevice_, button == kRight), sound("button_select");
+            else if (row.kind == RKind::Profile) cycleProfile(button == kRight ? 1 : -1);
             else if (row.kind == RKind::Save || row.kind == RKind::Discard) rfocus_ = button == kRight ? n - 1 : n - 2, sound("button_toggle");
             return;
         }
@@ -434,13 +436,23 @@ private:
         case RKind::RequireStrum:
             input_->setRequireStrum(editDevice_, !input_->requireStrum(editDevice_));
             return sound("button_select");
+        case RKind::Profile: return cycleProfile(1);
         case RKind::Reset: input_->resetBindings(editDevice_); return sound("button_select");
         case RKind::Touch: input_->cycleTouchOption(row.index, 1); return sound("button_select");
         case RKind::Save: return finishEdit(true);
         case RKind::Discard: return finishEdit(false);
         }
     }
+    // Only a pad has a choice; the keyboard, MIDI and touch are their one profile.
+    void cycleProfile(int dir) {
+        if (editDevice_.rfind("pad:", 0) != 0) return sound("button_error");
+        input_->cycleProfile(editDevice_, dir);
+        sound("button_select");
+    }
     void finishEdit(bool save) {
+        // Discard: the profile chosen during the edit goes back too (Auto + 6 profiles).
+        for (int k = 0; k < 8 && !save && editDevice_.rfind("pad:", 0) == 0 && input_->profileLabel(editDevice_) != editProfile_; ++k)
+            input_->cycleProfile(editDevice_, 1);
         if (save) input_->commitEdit(), sound("button_select");
         else input_->discardEdit(), sound("button_back");
         editPlayer_ = -1;
@@ -561,6 +573,15 @@ private:
                 text("impactor.font", row.text, kNameX + o, cy, 18, f ? kFocused : kNormal, 0x21);
                 check(kSlot1X0 + o, cy, input_->requireStrum(editDevice_), f);
                 text("impactor.font", "Off: a fret press also strums", kSlot1X0 + 34 + o, cy, 15, kDim, 0x21);
+                break;
+            }
+            case RKind::Profile: {
+                if (f) quad(x0 + o, y0, x1 + o, y1, {1, 0.86f, 0.2f, 0.14f});
+                text("impactor.font", row.text, kNameX + o, cy, 18, f ? kFocused : kNormal, 0x21);
+                const bool pad = editDevice_.rfind("pad:", 0) == 0;
+                const std::string v = fit(input_->profileLabel(editDevice_), 15, kSlotW * 2 - 40);
+                text("impactor.font", f && pad ? "< " + v + " >" : v, (kSlot1X0 + kSlot2X0 + kSlotW) * 0.5f + o, cy, 15,
+                     f ? kFocused : kOn, 0x22);
                 break;
             }
             case RKind::Reset:
@@ -689,7 +710,7 @@ private:
     Input* input_;
     int focus_ = 0, rfocus_ = 0, slot_ = 0, dropdown_ = -1, ddFocus_ = 0, editPlayer_ = -1;
     Item dropItem_{Field::Toggle};
-    std::string editDevice_, status_;
+    std::string editDevice_, editProfile_, status_;
     float ddX0_ = 0, ddX1_ = 0, ddY_ = 0, scroll_ = 0;
     float captureMs_ = 0, statusMs_ = 0, offset_ = 0, fade_ = 1;
     size_t reportedDevices_ = 0;

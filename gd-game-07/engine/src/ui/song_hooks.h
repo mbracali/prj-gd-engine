@@ -159,16 +159,16 @@ private:
     void frameHud(SongScreen& s, double now);
     HudWidgets hud_;
     bool gh4Hud_ = false, hudShown_ = false;
-    std::array<std::vector<double>, 2> basePrefix_;  // each player's base score of notes [0, i) (projected_song_stars)
-    std::array<bool, 2> streakOn_{};                  // player<n>_streak_started raised
+    std::array<std::vector<double>, 4> basePrefix_;  // each player's base score of notes [0, i) (projected_song_stars)
+    std::array<bool, 4> streakOn_{};                  // player<n>_streak_started raised
     bool bulbsOn_ = false;                            // starpower_bulbs_unhide raised
     int hudPlayers_ = 1;                              // the gh4 HUD's players (GD10-067: 2 in face-off)
     // gh4's in-song messages (GD10-068): each player's last streak, Star
     // Power and whether a note was missed yet (hot start).
     bool gh4Messages_ = false;
     int messages_ = 0;  // the message scripts spawned (walk checks)
-    std::array<int, 2> msgRun_{};
-    std::array<float, 2> msgSp_{};
-    std::array<bool, 2> msgMissed_{};
+    std::array<int, 4> msgRun_{};
+    std::array<float, 4> msgSp_{};
+    std::array<bool, 4> msgMissed_{};
     void frameMessages(SongScreen& s, const std::array<HudWidgets::Values, 4>& v, double now);
 };

@@ -35,6 +35,18 @@ bool Tuning::load(const Globals& g) {
     num("hammer_time_early", hammerTimeEarly);
     num("hammer_time_late", hammerTimeLate);
     num("split_late_percent", splitLatePercent);
+    // The drum values are optional (older data has none): the defaults stay.
+    auto opt = [&](const char* name, float& out) {
+        const qb::Value* v = g.find(qbkey::key(name));
+        if (v && (v->type == qb::Type::Float || v->type == qb::Type::Int)) out = v->number();
+    };
+    opt("drum_time_early", drumTimeEarly);
+    opt("drum_time_late", drumTimeLate);
+    opt("drum_kick_score_mult", drumKickScoreMult);
+    opt("drum_orange_cymbal_score_mult", drumOrangeCymbalScoreMult);
+    opt("drum_accent_score_mult", drumAccentScoreMult);
+    opt("drum_accent_hit_velocity_threshold", drumAccentVelocity);
+    opt("drum_star_power_grace_period", drumStarPowerGraceMs);
     num("default_hammer_on_measure_scale", defaultHammerOnMeasureScale);
     num("strum_before_forming", strumBeforeForming);
     num("form_before_strumming", formBeforeStrumming);
@@ -83,6 +95,16 @@ bool Tuning::load(const Globals& g) {
         either("health_change_good_battle", healthGoodBattle[size_t(d)]);
         either("health_change_bad_boss", healthBadBoss[size_t(d)]);
         either("health_change_good_boss", healthGoodBoss[size_t(d)]);
+        // The drum / vocal rows (wave 12); the guitar's where a table has none.
+        auto row = [&](const char* name, const char* part, float& out, float fallback) {
+            const qb::Value* v = sub(g.find(qbkey::key(name)), part);
+            out = v && v->type == qb::Type::Array && v->arr && v->arr->values.size() >= 5 ? v->arr->values[size_t(d + 1)].number() : fallback;
+        };
+        row("health_change_bad", "drum", drumHealthBad[size_t(d)], healthBad[size_t(d)]);
+        row("health_change_good", "drum", drumHealthGood[size_t(d)], healthGood[size_t(d)]);
+        row("health_change_star", "drum", drumHealthStar[size_t(d)], healthStar[size_t(d)]);
+        row("health_change_bad", "Vocals", vocalHealthBad[size_t(d)], healthBad[size_t(d)]);
+        row("health_change_good", "Vocals", vocalHealthGood[size_t(d)], healthGood[size_t(d)]);
     }
     num("health_poor_medium", healthPoorMedium);
     num("health_medium_good", healthMediumGood);

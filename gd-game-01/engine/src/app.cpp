@@ -3132,6 +3132,35 @@ int inputSelfTest() {
     key(SDLK_F1, false);
     check(count(Action::Fret0, false) == 1, "F1 released: green released");
     out.clear();
+    // Multiple keyboards (wave 12): two physical keyboards; the second one,
+    // bound to player 2, plays its own "1" as player 2's green while the
+    // first keyboard's "1" stays player 1's.
+    {
+        in.testAddKeyboard(0x40000001u, "Test Keyboard A");
+        in.testAddKeyboard(0x40000002u, "Test Keyboard B");
+        bool listed = false;
+        for (const Input::Device& d : in.devices()) listed = listed || d.id == "kbd:" + std::to_string(0x40000002u);
+        check(listed, "two keyboards: each listed in Bind to");
+        in.setPlayer("kbd:" + std::to_string(0x40000002u), 1);
+        auto keyOn = [&](SDL_KeyboardID which, SDL_Keycode k, bool down) {
+            SDL_Event e{};
+            e.type = down ? SDL_EVENT_KEY_DOWN : SDL_EVENT_KEY_UP;
+            e.key.which = which, e.key.key = k, e.key.down = down;
+            e.key.timestamp = SDL_GetTicksNS() + 200000000ull * uint64_t(checks + 1);
+            in.handle(e, out);
+        };
+        out.clear();
+        keyOn(0x40000002u, SDLK_1, true);
+        check(out.size() == 1 && out[0].action == Action::Fret0 && out[0].player == 1, "keyboard B's 1: player 2's green");
+        out.clear();
+        keyOn(0x40000002u, SDLK_1, false);
+        out.clear();
+        keyOn(0x40000001u, SDLK_1, true);
+        check(out.size() == 1 && out[0].action == Action::Fret0 && out[0].player == 0, "keyboard A's 1: player 1's green");
+        keyOn(0x40000001u, SDLK_1, false);
+        in.setPlayer("kbd:" + std::to_string(0x40000002u), -1);
+        out.clear();
+    }
     // Tab: Select, Select and the gyro trigger: Star Power once.
     key(SDLK_TAB, true);
     check(count(Action::StarPower, true) == 1 && out.size() == 1, "Tab: Star Power once");

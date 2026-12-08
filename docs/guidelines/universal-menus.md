@@ -80,7 +80,9 @@ buttons' colours as noted):
 - Even though some games have only two players, the menu **always lists
   four**. In two-player games, players 3 and 4 are shown as unavailable.
 - Not every game has drums, vocals and synth: only the instruments the game
-  has are offered. Synth is Rock Band 3 only.
+  has are offered. Synth is Rock Band 3 only. The Rock Band guitar rows
+  (small frets, effect selector) show only in Rock Band games (owner,
+  2026-12-07).
 - **"Bind to:"** lists, and captures inputs from, every input device
   connected to the computer.
 - The inputs mapping area shows something only after **"Customize inputs"**.

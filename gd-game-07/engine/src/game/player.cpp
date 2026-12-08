@@ -3,12 +3,14 @@
 #include "game/player.h"
 
 #include <algorithm>
+#include <bit>
 #include <cmath>
 #include <limits>
 
 namespace {
 
 constexpr int kPointsPerNote = 50;         // points_per_note [C 0x829CD708 table]
+constexpr double kDrumStarPowerWindowMs = 100.0;  // the two cymbals' window [C 0x8211F250: +0xca18 = 100.0f]
 constexpr double kPointsPerBeat = 25;      // points_per_note_per_beat [C 0x829BC0BC table]
 constexpr float kStarPowerNeeded = 50.0f;  // [C 0x82112D7C]
 constexpr float kHealthMax = 2.0f;         // health_scale [C]
@@ -52,10 +54,15 @@ void Player::changeHealth(bool good, double now) {
     } else {
         if (rules_.health == HealthMode::Battle) delta = good ? tu_.healthGoodBattle[d] : tu_.healthBadBattle[d];
         else if (rules_.health == HealthMode::Boss) delta = good ? tu_.healthGoodBoss[d] : tu_.healthBadBoss[d];
+        else if (drums_)  // the drum row (wave 12) [C data health_change_*.drum]
+            delta = good ? (st_.starPowerActive ? tu_.drumHealthStar[d] : tu_.drumHealthGood[d]) : tu_.drumHealthBad[d];
         else delta = good ? (st_.starPowerActive ? tu_.healthStar[d] : tu_.healthGood[d]) : tu_.healthBad[d];
         // x1.35 in the red, x0.85 in the green [C 0x821062A8, 0x8210F6A0].
         if (st_.health <= tu_.healthPoorMedium) delta *= tu_.healthRedMulti;
         else if (st_.health >= tu_.healthMediumGood) delta *= tu_.healthGreenMulti;
+        // The band: a gain x health_band_multiplier[base multiplier - 1]
+        // [C 0x8211DCD8; I: the run read after this note's own increment].
+        if (good && rules_.band) delta *= rules_.bandMultiplier[size_t(std::min(4, st_.currentRun / 10 + 1) - 1)];
     }
     if (!good) {
         // CrowdDecrease (0x82110570 -> 0x8210FD18) returns before any loss
@@ -85,6 +92,10 @@ void Player::changeHealth(bool good, double now) {
 }
 
 void Player::addStarPower(float amount) {
+    if (bandSp_) {  // band scoring: the band's pool, / 3 [C 0x8213BC80]
+        bandSp_->add(amount);
+        return;
+    }
     st_.starPower = std::clamp(st_.starPower + amount, 0.0f, 100.0f);
     // Co-op: every gain goes to both players [C script increase_star_power].
     if (rules_.coop && partner_) partner_->st_.starPower = std::clamp(partner_->st_.starPower + amount, 0.0f, 100.0f);
@@ -105,7 +116,15 @@ void Player::resetRuns() {
 }
 
 void Player::activateStarPower(double now) {
-    if (st_.starPowerActive || st_.starPower <= 0) return;
+    if (bandSp_) {
+        // Band scoring: the pool pays 100 / 6 at once; the Star Power lasts
+        // the measure x 50 / star_power_drain_rate [C script star_power_activate_and_drain].
+        if (st_.starPowerActive || !bandSp_->ready()) return;
+        bandSp_->amount -= BandStarPower::kUsage;
+        bandSpTotalMs_ = bandSpLeftMs_ = double(std::max(1.0f, t_.measureAt(float(now)))) * 50.0 / std::max(1e-3, double(tu_.starPowerDrainRate));
+    } else if (st_.starPowerActive || st_.starPower <= 0) {
+        return;
+    }
     st_.starPowerActive = true;
     ++st_.starPowerUses;
     events_.push_back({PlayerEvent::Kind::StarPowerOn, -1, now});
@@ -165,7 +184,24 @@ void Player::hit(size_t i, double now, bool tap) {
     ++st_.notesHit;
     ++st_.totalNotes;
     if (rules_.coop && partner_) ++partner_->st_.notesHit, ++partner_->st_.totalNotes;  // co-op: both count [C 0x8210BB40]
-    addScore(double(kPointsPerNote) * st_.multiplier() * n.fretCount());  // [C 0x8210BB40]
+    // Drums: each pad counts once, the kick x drum_kick_score_mult and the
+    // orange cymbal x drum_orange_cymbal_score_mult [C data drum_tweaks.qb; I: applied per pad].
+    // An accented pad (struck at velocity >= the threshold, or by a bot) x
+    // drum_accent_score_mult: each pad is scored on its own as its 1 (kick /
+    // orange: their mult) x the accent mult [C 0x8213C638 from 0x82143FF0,
+    // called per pad by 0x82122A48].
+    double count = double(n.fretCount());
+    if (drums_) {
+        const uint8_t acc = i < padsAccent_.size() ? padsAccent_[i] : 0;
+        count = 0;
+        for (int b = 0; b < 6; ++b) {
+            if (!(n.frets >> b & 1)) continue;
+            double w = b == 5 ? double(tu_.drumKickScoreMult) : b == 3 ? double(tu_.drumOrangeCymbalScoreMult) : 1.0;
+            if (acc >> b & 1) w *= double(tu_.drumAccentScoreMult), ++st_.accentsHit;
+            count += w;
+        }
+    }
+    addScore(double(kPointsPerNote) * st_.multiplier() * count);  // [C 0x8210BB40]
     // gh4: an open note is a button value of its own (0x100000 beside the
     // frets' 0x10000 .. 0x1), so a fretted HOPO after it differs from it and
     // can be tapped [C 0x8214EE70]; 0x20 stands for it here.
@@ -265,7 +301,25 @@ void Player::updateStarPower(double now, double dt, const FrameInput& in) {
     // The trigger (a press): co-op's raise-axe prompt and battle's attacks (Match).
     if (fired && !triggerHeld_) events_.push_back({PlayerEvent::Kind::Trigger, -1, now});
     triggerHeld_ = fired;
-    if (rules_.starPower && !rules_.coop && !st_.starPowerActive && fired && st_.starPower >= kStarPowerNeeded) activateStarPower(now);
+    const bool wasActive = st_.starPowerActive;
+    if (rules_.starPower && !rules_.coop && !st_.starPowerActive && fired && (bandSp_ ? bandSp_->ready() : st_.starPower >= kStarPowerNeeded))
+        activateStarPower(now);
+    if (bandSp_) {
+        // The band's deploy: from the next frame (Wait 1 gameframe first)
+        // power_time counts down and the display drains (frame /
+        // initial_power_time) x 100 / 6, not below 0 [C script star_power_activate_and_drain].
+        if (st_.starPowerActive && wasActive) {
+            bandSpLeftMs_ -= dt;
+            bandSp_->display = std::max(0.0f, bandSp_->display - float(dt / std::max(1.0, bandSpTotalMs_) * BandStarPower::kUsage));
+            if (bandSpLeftMs_ <= 0) {
+                st_.starPowerActive = false;
+                events_.push_back({PlayerEvent::Kind::StarPowerOff, -1, now});
+            }
+        }
+        if (Player::fullStarPower) bandSp_->amount = bandSp_->display = 100.0f;
+        st_.starPower = bandSp_->display;  // the HUD shows the band's
+        return;
+    }
     if (st_.starPowerActive) {
         // Drains star_power_drain_rate per measure (co-op: _coop) [C script star_power_activate_and_drain].
         const double measure = std::max(1.0f, t_.measureAt(float(now)));
@@ -283,6 +337,7 @@ void Player::updateStarPower(double now, double dt, const FrameInput& in) {
 }
 
 void Player::frame(double now, double dt, const FrameInput& raw) {
+    if (drums_) return drumFrame(now, dt, raw);
     // Dead frets (broken_string_mask) are not seen by the judge [C 0x82100DA0].
     FrameInput in = raw;
     in.frets = uint8_t(in.frets & ~dead_);
@@ -404,4 +459,50 @@ void Player::startAt(double ms) {
         ++cur_;
     }
     firstCur_ = cur_;
+}
+
+// GHWT drums (wave 12, player.h setDrums): the hit window is
+// drum_time_early / drum_time_late [C data guitar_tweaks.qb]; the late
+// side split with the next gem as the guitar's (split_late_percent) [I].
+void Player::drumFrame(double now, double dt, const FrameInput& in) {
+    const auto& notes = t_.notes;
+    const size_t n = notes.size();
+    if (padsHit_.size() != n) padsHit_.assign(n, 0), padsAccent_.assign(n, 0);
+    const double base = now + offsetMs_;
+    const double E = tu_.drumTimeEarly * 1000.0;
+    auto lateFor = [&](size_t k) {
+        const double late = tu_.drumTimeLate * 1000.0;
+        if (k + 1 < n) return std::min(late, double(notes[k + 1].time - notes[k].time) * tu_.splitLatePercent);
+        return late;
+    };
+    // 1. Gems whose window passed with a pad not hit are missed.
+    while (cur_ < n && double(notes[cur_].time) < base - lateFor(cur_)) miss(cur_, now), ++cur_;
+    // 2. Each pad struck hits the earliest open gem of that pad in reach.
+    for (int lane = 0; lane < 6; ++lane) {
+        if (!(in.pads >> lane & 1)) continue;
+        for (size_t k = cur_; k < n && double(notes[k].time) <= base + E; ++k) {
+            const uint8_t bit = uint8_t(1u << lane);
+            if (!(notes[k].frets & bit) || (padsHit_[k] & bit) || double(notes[k].time) < base - lateFor(k)) continue;
+            padsHit_[k] = uint8_t(padsHit_[k] | bit);
+            // An accent: the gem's pad is one (IsAccent, 0x821213A0) and the
+            // strike reached the velocity threshold, or the player is a bot [C 0x82122BCC-0x82122C08].
+            if ((notes[k].accents & bit) && (bot_ || (in.accentPads & bit))) padsAccent_[k] = uint8_t(padsAccent_[k] | bit);
+            if ((padsHit_[k] & notes[k].frets) == notes[k].frets) hit(k, now, false);
+            break;
+        }
+        // A pad with no gem in reach is not an error [I: GHWT drums do not
+        // punish extra hits as guitar overstrums].
+    }
+    // 3. Star Power: both cymbals (yellow and orange) struck less than 100 ms
+    // apart, a window fixed in the code (+0xca18 = 100.0f) [C 0x8211F250,
+    // 0x82120328]. drum_star_power_grace_period (250) is not this window: it
+    // starts when the cymbals deploy Star Power (0x82120328 sets +0xca94) and
+    // counts down each frame (0x82123978); while it runs a pad struck with no
+    // gem is not punished (0x8211F4F0, 0x82122E08) [C]. The port does not
+    // punish such strikes yet [I], so the grace period has nothing to do here.
+    if (in.pads & 0x02) cymbalsAt_[0] = now;
+    if (in.pads & 0x08) cymbalsAt_[1] = now;
+    FrameInput sp;
+    sp.starPower = std::abs(cymbalsAt_[0] - cymbalsAt_[1]) < kDrumStarPowerWindowMs && (in.pads & 0x0a) != 0;
+    updateStarPower(now, dt, sp);
 }

@@ -4,6 +4,8 @@
 
 #include <SDL3/SDL.h>
 
+#include "gd/core/inputs/controls.h"
+
 #include <array>
 #include <cstdint>
 #include <functional>
@@ -49,8 +51,13 @@ enum class Action {
     Fret0, Fret1, Fret2, Fret3, Fret4,
     Strum, StarPower, Whammy,
     Up, Down, Left, Right, Confirm, Back,
+    // GHWT / gh4 drums (wave 12): a pad struck, in the drum highway's lane
+    // order (red, yellow cymbal, blue, orange cymbal, green) and the kick.
+    PadRed, PadYellow, PadBlue, PadOrange, PadGreen, PadKick,
     Start,  // pause in a song
 };
+inline bool isPad(Action a) { return a >= Action::PadRed && a <= Action::PadKick; }
+inline int padLane(Action a) { return int(a) - int(Action::PadRed); }  // 0 red .. 4 green, 5 kick
 
 struct InputEvent {
     Action action;
@@ -103,12 +110,19 @@ inline bool isFret(Action a) { return a >= Action::Fret0 && a <= Action::Fret4; 
 // (back) buttons. Mouse buttons are never bindable (they are the mouse).
 class Input {
 public:
-    enum class Control {
-        Start, Select, MenuUp, MenuDown,                // SECTION: General control bindings
-        GuitarStart, GuitarSelect, StrumUp, StrumDown,  // SECTION: 5 fret guitar bindings
-        Green, Red, Yellow, Blue, Orange, Whammy, Gyro,
-        Count
-    };
+    // The universal controls (gdcore_inputs, wave 12): General, 5 fret guitar
+    // and Drums here (the original has drum kits; Rock Band guitar rows are
+    // Rock Band only). A device fires only its instrument's (controlActive).
+    using Control = gd::core::inputs::Control;
+    bool controlActive(const std::string& id, size_t c) const;
+    // The Vocals' "Mic selection" (12-07 spec): the recording device a
+    // player sings into, "" the default; saved in controllers.json ("mics").
+    std::string micDevice(int player) const { return player >= 0 && player < 4 ? mics_[size_t(player)] : std::string(); }
+    void setMicDevice(int player, const std::string& device) {
+        if (player < 0 || player >= 4) return;
+        mics_[size_t(player)] = device;
+        save();
+    }
     static constexpr size_t kSlots = 2;  // bindings per control (Key 1, Key 2)
     static const char* controlName(Control c);
     // A binding source: a gamepad button, an axis (past half way from its rest
@@ -129,7 +143,7 @@ public:
     // first-class controller in the original (descriptor type 10 GH / 11 RB)
     // but not yet a playable seat in this five-fret port -- detected so its
     // pads are not routed as scrambled guitar frets (see drumKitSuppressesPlay).
-    enum class Instrument { Guitar, Gamepad, Midi, Drums };
+    enum class Instrument { Guitar, Gamepad, Midi, Drums, Vocals };  // Vocals: wave 12
     static const char* instrumentName(Instrument i);
     // A drum kit must never feed the guitar judge: these play actions are
     // dropped for a drum-kit seat (the menus, Start and Star Power still work).
@@ -221,8 +235,13 @@ public:
     bool padConnected(int slot) const;
     // Players 1..2 (GH2 has two). Player 1 is always on; a player turned off
     // has no device (its device works the menus only) until turned on again.
-    static constexpr int kPlayers = 2;
-    bool playerEnabled(int player) const { return player == 0 || (player == 1 && p2Enabled_); }
+    // Four players (wave 12): GHWT's band (guitar, bass, drums, vocals). Players
+    // 3 and 4 play only in a band; in the two-player modes their devices work
+    // the menus (SongScreen ignores them in a song).
+    static constexpr int kPlayers = 4;
+    bool playerEnabled(int player) const {
+        return player == 0 || (player == 1 && p2Enabled_) || (player >= 2 && player < kPlayers && p34Enabled_[size_t(player - 2)]);
+    }
     void setPlayerEnabled(int player, bool on);
     // The device bound to `player` ("" none).
     std::string playerDevice(int player) const;
@@ -398,6 +417,7 @@ private:
         Profile detected = Profile::Joypad;  // what the game guessed (type Auto)
         bool drum = false;  // a drum kit (gh4 type 10/11): never routed as guitar
         std::string guid, name;
+        std::string named, namedDetected;  // profile keys (docs/gamepad-profiles.md)
         int slot = 0;
         bool chosenSlot = false;  // from controllers.json
         std::array<bool, SDL_GAMEPAD_BUTTON_COUNT> buttons{};
@@ -457,7 +477,8 @@ private:
 
     std::map<std::string, Bindings> overrides_;  // by GUID ("keyboard" for the keyboard)
     std::map<std::string, int> players_;         // chosen players by GUID
-    std::map<std::string, Profile> types_;       // chosen controller types by GUID
+    std::map<std::string, Profile> types_;
+    std::map<std::string, std::string> named_;   // chosen profile keys by GUID       // chosen controller types by GUID
     std::string saveDir_;                        // "" = the SDL pref dir
     bool loaded_ = false, capturing_ = false, inGame_ = false, menuOverSong_ = false;
     std::string captureId_;
@@ -486,6 +507,28 @@ private:
         std::array<bool, size_t(Control::Count)> down{};
         float whammyAxis = 0;
     };
+    // Multiple keyboards (12-07 spec; docs/gamepad-profiles.md): every
+    // physical keyboard SDL reports on its own (Windows, native X11; Wayland
+    // merges them) is also a device "kbd:<SDL id>", saved by its name. Bound
+    // to a player it plays with its own keys, bindings and Require Strum; a
+    // keyboard without a player keeps working as "keyboard", the shared one.
+    struct ExtraKeyboard {
+        std::string id, name, guid;  // "kbd:<SDL id>", SDL's name, "keyboard:<name>"
+        int slot = -1;
+        std::set<SDL_Keycode> keys;
+        std::array<bool, size_t(Control::Count)> down{};
+    };
+    std::map<SDL_KeyboardID, ExtraKeyboard> kbs_;
+    uint64_t kbRefreshNs_ = 0;
+    void refreshKeyboards();
+    void addKeyboard(SDL_KeyboardID id, const char* name);
+    ExtraKeyboard* kbById(const std::string& id);
+    const ExtraKeyboard* kbById(const std::string& id) const;
+    bool multiKeyboard() const { return kbs_.size() >= 2; }
+    void updateKeyboard(ExtraKeyboard& kb, const SDL_KeyboardEvent& k, std::vector<InputEvent>& out);
+  public:
+    void testAddKeyboard(SDL_KeyboardID id, const char* name) { addKeyboard(id, name); }  // the self-test
+  private:
     std::unique_ptr<MidiIn> midi_;
     std::map<std::string, MidiDev> midiDevs_;  // by id
     uint64_t midiRefreshNs_ = 0;
@@ -497,7 +540,10 @@ private:
     bool detectFrom(const std::string& id);
     int detect_ = -1;
     bool p2Enabled_ = true;
+    std::array<bool, 2> p34Enabled_{true, true};  // players 3 and 4 (wave 12)
     std::map<std::string, bool> requireStrum_;  // chosen per GUID
+    std::map<std::string, Instrument> parts_;    // Drums / Vocals chosen per GUID (wave 12; "part" in controllers.json)
+    std::array<std::string, 4> mics_;            // the Vocals' Mic selection per player (wave 12; "mics")
     bool saveHeld_ = false;  // during an edit controllers.json waits for commitEdit
     struct Edit {
         bool hadOverride = false, hadStrum = false, strum = false;

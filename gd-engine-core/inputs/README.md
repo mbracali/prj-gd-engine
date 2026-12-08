@@ -1,8 +1,28 @@
-# gd-engine-core/inputs (planned)
+# gd-engine-core/inputs
 
 The shared **input** area (`gdcore_inputs`, namespace `gd::core::inputs`):
-controls, bindings, gamepads, guitars and drums, MIDI devices. No code yet;
-this file records its purpose and plan so the area starts in the right shape.
+controls, bindings, gamepads, guitars and drums, MIDI devices.
+
+## What is in it (wave 12, 2026-12-07)
+
+The model of the universal Gamepad menu (docs/spec-gamepad-menu.md,
+docs/gamepad-profiles.md), SDL3 only, no game types:
+
+- `controls.h`: every bindable control in the spec's sections (General,
+  5 fret guitar, Rock Band guitar, Drums, Vocals), their names and
+  controllers.json keys (the first 15 unchanged from gd01), the instrument
+  types, `GameCaps` (players, drums, vocals, Rock Band guitar) and
+  `mappingRows()` / `activeControls()`: which INPUTS MAPPING rows a device
+  of a type shows, and fires, in a game.
+- `profiles.h`: the binding `Source` (the games' kinds plus the decoded
+  `drum_hit` / `solo_fret`) and the 8 default profiles of the 12-07 spec
+  with their default bindings.
+- `devices.h`: controller detection (`detectProfile`), the Linux USB
+  product string (`usbProductString`: the CRKD Guitar hides behind the Xbox
+  360 pad's 045e:028e) and the "Bind to:" name.
+- `drums.h`: Rock Band Xbox 360 drum kits (4 pads, pro cymbals) and the
+  guitar's solo frets, decoded from their button combinations.
+- `tests/inputs_tests.cpp`: `gdcore_selftest inputs`.
 
 ## Purpose
 

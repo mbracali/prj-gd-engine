@@ -15,6 +15,7 @@
 
 #include "audio/mixer.h"
 #include "audio/song_stream.h"
+#include "data/qs.h"
 #include "data/band.h"
 #include "data/disc.h"
 #include "data/qbkey.h"
@@ -135,7 +136,9 @@ bool SongScreen::start(const Disc& disc, const Globals& g, const SongInfo& song,
     introProps_ = intro.introProps;
     if (setup.transition) SDL_Log("song: transition %s, %.0f ms (%s)", introCameras_.c_str(), leadInMs_, intro.fast ? "fast" : "full");
     difficulty_ = std::clamp(setup.difficulty[0], 0, 3);
-    twoPlayers_ = setup.mode != GameMode::Solo;
+    band_ = setup.mode == GameMode::Band && setup.bandPlayers > 1;
+    bandNoFail_ = noFail;
+    twoPlayers_ = setup.mode != GameMode::Solo && !band_;
     try {
         hitch::Scope hs("chart");  // GD10-070: the song start's parts in a hitch's log
         chart_ = loadChart(disc, song.name);
@@ -156,19 +159,96 @@ bool SongScreen::start(const Disc& disc, const Globals& g, const SongInfo& song,
         return false;
     }
     const float scale = song.hammerOnMeasureScale > 0 ? song.hammerOnMeasureScale : tuning_.defaultHammerOnMeasureScale;
-    const int players = twoPlayers_ ? 2 : 1;
-    highwayOk_ = highway_.init(g, difficulty_, players, 0);
-    if (twoPlayers_) highwayOk_ = highway2_.init(g, std::clamp(setup.difficulty[1], 0, 3), 2, 1) && highwayOk_;
+    int players = twoPlayers_ ? 2 : 1;
+    // GHWT's band (wave 12): the members who play a highway are the Match's
+    // sides in player order; the first singer is the vocalist [C scripts
+    // get_highway_pos_and_scale, get_num_non_vocals_players_onscreen].
+    std::array<int, kMaxPlayers> sidePlayer{0, 1, 2, 3};
+    if (band_) {
+        players = 0, singer_ = -1;
+        for (int pl = 0; pl < setup.bandPlayers && pl < kMaxPlayers; ++pl) {
+            if (setup.vocals[size_t(pl)] && singer_ < 0) {
+                singer_ = pl, sideOf_[size_t(pl)] = -1;
+                continue;
+            }
+            if (players >= 3) {  // GHWT shows three highways at most
+                sideOf_[size_t(pl)] = -1;
+                continue;
+            }
+            sideOf_[size_t(pl)] = players, sidePlayer[size_t(players)] = pl, ++players;
+        }
+        if (players == 0) band_ = false, players = 1;  // a singer alone: the solo vocals below
+    }
+    if (band_) {
+        // Places: one centre; two left / right; three: the drums centre, the
+        // lowest-numbered guitar / bass left, the other right [C script get_highway_pos_and_scale].
+        std::array<int, 3> place{0, 0, 0};
+        if (players == 2) place = {-1, 1, 0};
+        if (players == 3) {
+            int drum = -1;
+            for (int k = 0; k < 3; ++k)
+                if (setup.drums[size_t(sidePlayer[size_t(k)])] && drum < 0) drum = k;
+            int next = -1;
+            for (int k = 0; k < 3; ++k) {
+                if (k == drum) continue;
+                place[size_t(k)] = drum < 0 ? k - 1 : next, next = 1;
+            }
+            if (drum >= 0) place[size_t(drum)] = 0;
+        }
+        highwayOk_ = true;
+        bandPlace_ = place, bandPlayers_ = setup.bandPlayers;
+        for (int k = 0; k < players; ++k) bassSide_[size_t(k)] = setup.rhythm[size_t(sidePlayer[size_t(k)])];
+        for (int k = 0; k < players; ++k)
+            highwayOk_ = hwOf(k).initLayout(g, std::clamp(setup.difficulty[size_t(sidePlayer[size_t(k)])], 0, 3), players, place[size_t(k)]) && highwayOk_;
+    } else {
+        highwayOk_ = highway_.init(g, difficulty_, players, 0);
+        if (twoPlayers_) highwayOk_ = highway2_.init(g, std::clamp(setup.difficulty[1], 0, 3), 2, 1) && highwayOk_;
+    }
     // The players and the rules between them (game/match.h).
     MatchSetup ms;
     ms.mode = setup.mode;
     ms.players = players;
-    ms.difficulty = setup.difficulty;
-    for (int i = 0; i < 2; ++i) ms.part[size_t(i)] = setup.rhythm[size_t(i)] ? Part::Rhythm : Part::Guitar;
-    ms.autoplay = {autoplay, autoplay};
+    for (int i = 0; i < kMaxPlayers; ++i) {
+        const size_t pl = size_t(band_ ? sidePlayer[size_t(i)] : i);
+        ms.difficulty[size_t(i)] = setup.difficulty[pl];
+        ms.part[size_t(i)] = setup.rhythm[pl] ? Part::Rhythm : Part::Guitar;
+        ms.drums[size_t(i)] = setup.drums[pl];
+    }
+    // GHWT vocals (wave 12): player 1 sings; the guitar part is a hidden bot.
+    const bool soloSinger = setup.vocals[0] && !twoPlayers_ && !band_;
+    if (soloSinger || (band_ && singer_ >= 0)) {
+        auto vp = std::make_unique<VocalPlayer>();
+        if (vp->load(chart_, g, band_ ? std::clamp(setup.difficulty[size_t(singer_)], 0, 3) : difficulty_)) {
+            vocals_ = std::move(vp);
+            vocalBot_ = autoplay, vocalNoFail_ = noFail;
+            vocals_->startAt(startMs_);
+            if (soloSinger) ms.autoplay[0] = true, ms.drums[0] = false;
+            vocalHw_.init(g);
+            if (!autoplay || SDL_getenv("GD10_VOCALS_FILE")) {
+                mic_ = std::make_unique<VocalInput>();
+                std::string err;
+                if (mic_->open("sdl3", err, setup.micDevice)) SDL_Log("vocals: the voice from %s", mic_->name().c_str());
+                else SDL_Log("vocals: no microphone (%s): the judge hears silence", err.c_str()), mic_.reset();
+            }
+            size_t resolved = 0;
+            for (const LyricLine& l : chart_.lyrics) resolved += !qstr::text(l.text).empty();
+            SDL_Log("vocals: %zu phrases, %zu notes, %zu / %zu lyrics with text (first: \"%s\")", vocals_->phrases().size(), vocals_->notes().size(),
+                    resolved, chart_.lyrics.size(), chart_.lyrics.empty() ? "" : qstr::text(chart_.lyrics[0].text).c_str());
+        } else {
+            SDL_Log("vocals: %s has no vocal part; playing the guitar", song.name.c_str());
+        }
+    }
+    {
+        const bool soloVocalBot = ms.autoplay[0];
+        ms.autoplay = {autoplay, autoplay, autoplay, autoplay};
+        if (soloVocalBot) ms.autoplay[0] = true;
+    }
     ms.travelMs = {double(highway_.travelMs()), double(twoPlayers_ ? highway2_.travelMs() : highway_.travelMs())};
+    if (band_)
+        for (int k = 0; k < players; ++k) ms.travelMs[size_t(k)] = double(hwOf(k).travelMs());
     ms.hopoScale = scale;
     ms.noFail = noFail;
+    ms.bandSinger = band_ && vocals_ != nullptr;  // the singer is a band member (the band meter's n)
     ms.useCoopTracks = song.useCoopNotetracks;
     ms.endCredits = setup.endCredits;
     ms.suddenDeath = setup.suddenDeath;
@@ -184,7 +264,12 @@ bool SongScreen::start(const Disc& disc, const Globals& g, const SongInfo& song,
         hitch::Scope hs("match");
         if (!match_->start(chart_, tuning_, &g, ms, setup.bossProps, error)) return false;
     }
+    // The band's singer: the band multiplier on its gains, its meter's floor (game/match.h).
+    if (band_ && vocals_) vocals_->setBand(match_->bandTweaks().multiplier, false);
+    if (band_ && vocals_) vocals_->setBandStarPower(&match_->bandStarPowerPool());  // the band's Star Power pool (game/player.h)
     player_ = &match_->player(0);
+    // GHWT drums (wave 12): the kit's lanes and the kick bar.
+    for (int k = 0; k < match_->players(); ++k) hwOf(k).setDrums(ms.drums[size_t(k)]);
     if (match_->lastNoteEndMs() <= 0) {
         error = song.name + " has no " + difficultyName(difficulty_) + " chart for this mode";
         return false;
@@ -213,8 +298,8 @@ bool SongScreen::start(const Disc& disc, const Globals& g, const SongInfo& song,
     // global fallback [C scripts create_guitarist, setup_highway].
     if (textures) {
         if (uint32_t t = highwayTexture(disc, g, *textures, 0, setup.bossProps)) highway_.setSurfaceTexture(t);
-        if (twoPlayers_)
-            if (uint32_t t = highwayTexture(disc, g, *textures, 1, setup.bossProps)) highway2_.setSurfaceTexture(t);
+        for (int k = 1; k < match_->players(); ++k)
+            if (uint32_t t = highwayTexture(disc, g, *textures, band_ ? 0 : k, setup.bossProps)) hwOf(k).setSurfaceTexture(t);
     }
     // The intro counts from current_starttime; the scroller's first frame is
     // the transition's time (fastintro 3000 ms) before it [C start_gem_scroller].
@@ -222,7 +307,7 @@ bool SongScreen::start(const Disc& disc, const Globals& g, const SongInfo& song,
     hud_.setStart(startMs_);
     hud2p_.setStart(startMs_);
     for (int p = 0; p < players; ++p) {
-        Highway2D& hw = p == 0 ? highway_ : highway2_;
+        Highway2D& hw = hwOf(p);
         hw.setStart(startMs_, first);
         hw.setLefty(setup.lefty[size_t(p)] && !(setup.mode == GameMode::Boss && p == 1));
         hud2p_.setLefty(p, setup.lefty[size_t(p)]);
@@ -326,8 +411,20 @@ bool SongScreen::start(const Disc& disc, const Globals& g, const SongInfo& song,
 }
 
 void SongScreen::handle(const InputEvent& e) {
-    const size_t p = (twoPlayers_ && e.player == 1) ? 1 : 0;
-    if (isFret(e.action)) {
+    size_t p = (twoPlayers_ && e.player == 1) ? 1 : 0;
+    if (band_) {  // GHWT's band: the slot's side; the singer has only Star Power here
+        const int slot = std::clamp(e.player, 0, kMaxPlayers - 1), side = sideOf_[size_t(slot)];
+        if (side < 0) {
+            if (slot == singer_ && e.action == Action::StarPower) singerStar_ = e.down;
+            return;
+        }
+        p = size_t(side);
+    } else if (e.player >= 2) {
+        return;  // players 3 and 4 play only in a band
+    }
+    if (isPad(e.action)) {  // GHWT drums: a strike (pads are momentary: only the press)
+        if (e.down) pads_[p] = uint8_t(pads_[p] | (1u << padLane(e.action)));
+    } else if (isFret(e.action)) {
         const uint8_t bit = uint8_t(1u << fretOf(e.action));
         held_[p] = e.down ? uint8_t(held_[p] | bit) : uint8_t(held_[p] & ~bit);
         // A joypad's fret press also strums (gd-game-02's input layer) [I for
@@ -359,8 +456,8 @@ void SongScreen::tick(double nowMs, Mixer& mixer) {
         // kill_gem_scroller]. Won: nothing is left to judge (a walk's forced
         // end stops the judge too); play_outro kills the song's iterators [C].
         if (match_->outcome() != Match::Outcome::None || won_) continue;
-        std::array<FrameInput, 2> in{};
-        for (size_t p = 0; p < 2; ++p) {
+        FrameInputs in{};
+        for (size_t p = 0; p < size_t(kMaxPlayers); ++p) {
             in[p].frets = held_[p];
             in[p].strum = strum_[p];
             in[p].fretStrum = strum_[p] && !barStrum_[p];
@@ -368,9 +465,51 @@ void SongScreen::tick(double nowMs, Mixer& mixer) {
             in[p].starPower = star_[p];
             in[p].tilt = tilt_[p];
             in[p].whammy = whammy(int(p));
+            in[p].pads = pads_[p];
+            pads_[p] = 0;
             strum_[p] = false;
         }
         match_->frame(stepMs_, kStepMs, in);
+        if (vocals_) {  // GHWT vocals: the voice this step
+            float loud = 0, pitch = -1;
+            if (mic_) pitch = mic_->poll(float(stepMs_), loud);
+            else if (vocalBot_) {
+                const double at = stepMs_ - vocals_->lagMs();
+                pitch = vocals_->targetPitch(at), loud = pitch >= 0 || vocals_->talkieAt(at) ? 0.3f : 0;
+                if (pitch < 0 && vocals_->talkieAt(at)) pitch = 60;
+            }
+            vocals_->sing(stepMs_, pitch, loud);
+            if ((band_ ? singerStar_ : star_[0]) || (vocalBot_ && vocals_->starPowerReady())) vocals_->deploy(stepMs_);
+            for (const VocalPlayer::Event& ev : vocals_->takeEvents())
+                if (ev.kind == VocalPlayer::Event::Kind::PhraseRated) SDL_Log("vocals: phrase %d rated %d (%.0f%% sung)", ev.phrase, ev.quality, double(ev.share) * 100);
+            PlayerStats& s = vocalStats_;
+            s.score = vocals_->score(), s.scoreExact = double(s.score);
+            s.health = vocals_->health(), s.starPower = vocals_->starPower(), s.starPowerActive = vocals_->starPowerActive();
+            s.multiplierRun = (std::min(4, vocals_->multiplier() / (vocals_->starPowerActive() ? 2 : 1)) - 1) * 10;
+            s.phrasesCaptured = vocals_->phrasesRated();
+            if (!band_ && vocals_->failed() && !vocalNoFail_ && finishedAt_ < 0) forcedFail_ = true, s.failed = true, finishedAt_ = stepMs_;
+        }
+        if (band_) {
+            // Metallica's band (game/match.h): each singer meter change, taken
+            // before the clamp, moves the band meter (x band_health_mult_vocals;
+            // a loss at 0 x band_zero_health_mult_vocals) [C 0x82124900].
+            if (vocals_)
+                for (const VocalPlayer::HealthChange& c : vocals_->takeHealthChanges()) match_->bandChange(c.delta, c.before, true);
+            // The singer's Star Power lifts the highway members, a highway
+            // member's lifts the singer [C script star_power_boost_other_band_members].
+            const bool singerSp = vocals_ && vocals_->starPowerActive();
+            if (singerSp && !singerSpWas_) match_->bandStarPower(-1);
+            singerSpWas_ = singerSp;
+            for (int k = 0; k < match_->players() && k < 3; ++k) {
+                const bool on = match_->player(k).stats().starPowerActive;
+                if (on && !sideSpWas_[size_t(k)] && vocals_) vocals_->setHealth(match_->bandBoosted(vocals_->health()));
+                sideSpWas_[size_t(k)] = on;
+            }
+            // The band meter at 0 fails the song [C 0x82125A20 -> 0x8215D3E0].
+            // Checked after each miss there; the meter only falls on a miss,
+            // so a check every step fails on the same step [I: equivalent].
+            if (!bandNoFail_ && finishedAt_ < 0 && match_->bandMeter() <= 0) forcedFail_ = true, finishedAt_ = stepMs_;
+        }
         for (int p = 0; p < match_->players(); ++p) shownHeld_[size_t(p)] = match_->shownInput(p).frets;
         if (venue_) venue_->update(stepMs_, player_->stats().health, match_->players() == 1 && player_->stats().starPowerActive);
         // star_power_on<p>: the player's band member's guitarist_idle handler
@@ -382,12 +521,12 @@ void SongScreen::tick(double nowMs, Mixer& mixer) {
             spSeen_[size_t(p)] = on;
         }
         if (twoPlayers_) hud2p_.update(*match_, stepMs_);
-        else hud_.update(player_->stats(), stepMs_);
+        else hud_.update(stats(), stepMs_);
         const GameMode mode = match_->mode();
         const bool twoModes = mode == GameMode::Coop || mode == GameMode::FaceOff || mode == GameMode::ProFaceOff;
         for (int p = 0; p < match_->players(); ++p) {
             Player& pl = match_->player(p);
-            Highway2D& hw = p == 0 ? highway_ : highway2_;
+            Highway2D& hw = hwOf(p);
             hw.step(pl.stats(), stepMs_, kStepMs, match_->battleMode(), twoModes);
             hw.stepTails(pl, match_->track(p), stepMs_, whammy(p), !match_->battleMode());
             const bool other = match_->mode() == GameMode::Coop || match_->mode() == GameMode::Boss;
@@ -600,6 +739,20 @@ void SongScreen::draw(Canvas& c, double now, const TextureCache* textures) {
     // play_outro: destroy_hud, the gems killed [C script]; a won song's
     // highway and HUD follow the scripts (hideHud / hideHighway).
     if (outro_ && !won_ && !holdAfterWin_) return;
+    if (band_ && highwayOk_ && textures) {  // GHWT's band (wave 12): every highway, the singer's on top, the gh4 HUD
+        for (int p = 0; p < match_->players(); ++p) {
+            if (highwayHidden_) break;
+            Highway2D& hw = hwOf(p);
+            hw.setEffects(effects(p, now));
+            hw.draw(c, *textures, match_->track(p), match_->player(p), now + drawOffsetMs_, shownHeld_[size_t(p)]);
+        }
+        if (vocals_ && !highwayHidden_) {
+            vocalHw_.setText(introText_, hudWidth_);
+            vocalHw_.draw(c, chart_, *vocals_, now + drawOffsetMs_);
+        }
+        intro_.draw(c, introText_, now);
+        return;
+    }
     if (twoPlayers_ && highwayOk_ && textures) {
         // GH3's two highways (x_offset_p2 left / right) and the mode's HUD.
         for (int p = 0; p < 2 && !highwayHidden_; ++p) {
@@ -613,7 +766,10 @@ void SongScreen::draw(Canvas& c, double now, const TextureCache* textures) {
     }
     const NoteTrack& track_ = match_->track(0);
     if (highwayOk_ && textures && !std::getenv("GD10_DEBUG_HIGHWAY")) {
-        if (!highwayHidden_) highway_.draw(c, *textures, track_, *player_, now + drawOffsetMs_, shownHeld_[0]);
+        if (vocals_) {
+            vocalHw_.setText(introText_, hudWidth_);
+            if (!highwayHidden_) vocalHw_.draw(c, chart_, *vocals_, now + drawOffsetMs_);
+        } else if (!highwayHidden_) highway_.draw(c, *textures, track_, *player_, now + drawOffsetMs_, shownHeld_[0]);
         if (!hudHidden_) hud_.draw(c, *textures, now);
         intro_.draw(c, introText_, now);
         if (std::getenv("GD10_HUD_NUMBERS")) {  // development aid: the numbers behind the HUD

@@ -43,6 +43,12 @@ public:
     // Reads the tweaks and builds the row tables; false if data is missing.
     // `players` 1 or 2 (two highways side by side; `player` 0 left, 1 right).
     bool init(const Globals& g, int difficulty, int players = 1, int player = 0);
+    // GHWT's band (wave 12): `highways` non-vocal highways on screen (1 .. 3)
+    // and this one's place (-1 left, 0 centre, 1 right) as
+    // get_highway_pos_and_scale puts them: two at -/+ x_offset_p2, three at
+    // -/+ x_offset_p3 x 1.8 with the drums in the centre; the sizes from
+    // highway_guitar<highways> (get_highway_struct) [C scripts].
+    bool initLayout(const Globals& g, int difficulty, int highways, int position);
     // The song's start (current_starttime): the intro's times count from it.
     // `firstMs`: the song time of the scroller's first frame.
     void setStart(double startMs, double firstMs);
@@ -51,6 +57,17 @@ public:
     void setContainerX(float x);
     // lefthanded_gems / lefthanded_button_ups from the lefty flip option [C script start_gem_scroller].
     void setLefty(bool lefty) { lefty_ = lefty; }
+    // GHWT drums (wave 12): the lanes are the kit's, left to right red,
+    // yellow, blue, orange, green; each lane's gems are its drum materials
+    // (pads, cymbals on yellow / orange), the kick (track bit 5) button_models'
+    // white gem across the centre, the now-bar the 5d buttons, no strings
+    // and no lefty mirror [C data button_models / button_up_models, scripts
+    // generate_pos_table / setup_highway; sizes checked in Xenia].
+    void setDrums(bool on) { drums_ = on; }
+    int colorOf(int lane) const {
+        static constexpr int kDrum[5] = {1, 2, 3, 4, 0};
+        return drums_ ? kDrum[lane] : lane;
+    }
     // The song's gem_offset (ms): gems and fretbars reach the playline that
     // much later (gem_scroller's gem_offset = default + the song's) [C script].
     void setGemOffset(double ms) { gemOffsetMs_ = ms; }
@@ -218,6 +235,7 @@ private:
     uint32_t surfaceTex_ = 0x2C0ED3FD;  // global fallback highway texture [C data]
     float tiling_ = 1.5f;                // gHighwayTiling1
     bool lefty_ = false;
+    bool drums_ = false;
     double gemOffsetMs_ = 0;
     // The intro (move_highway_2d, intro_buttonup_ripple) [C scripts].
     double startMs_ = 0;

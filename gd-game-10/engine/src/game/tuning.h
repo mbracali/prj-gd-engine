@@ -15,6 +15,18 @@ struct Tuning {
     float checkTimeEarly = 0, checkTimeLate = 0;
     float hammerTimeEarly = 0, hammerTimeLate = 0;
     float splitLatePercent = 0;
+    // GHWT drums (wave 12) [C data guitar_tweaks.qb drum_time_early / _late,
+    // drum_tweaks.qb drum_kick_score_mult, drum_orange_cymbal_score_mult,
+    // drum_star_power_grace_period (ms)]; defaults as GHWT has them.
+    float drumTimeEarly = 0.1f, drumTimeLate = 0.08f;
+    float drumKickScoreMult = 1.5f, drumOrangeCymbalScoreMult = 1.2f;
+    // An accent: x drum_accent_score_mult when struck at velocity >=
+    // drum_accent_hit_velocity_threshold [C data drum_tweaks.qb / guitar_tweaks.qb; 0x8213C638, 0x821201F8].
+    float drumAccentScoreMult = 1.5f, drumAccentVelocity = 80;
+    float drumStarPowerGraceMs = 250;
+    // Metallica: the two cymbals' Star Power window (ms), a global known by
+    // its key only (0x98c11bcb) [C 0x82127870, 0x82128300]; 50 as on the disc.
+    float drumCymbalWindowMs = 50;
     float defaultHammerOnMeasureScale = 0;
     float strumBeforeForming = 0, formBeforeStrumming = 0, ignoreStrumsAfterHammers = 0;
     bool disallowToleranceStrums = false, clearHistoryOnHit = false;
@@ -23,6 +35,8 @@ struct Tuning {
     // health_change_{bad,good,star}[_battle|_boss]_{easy..expert}
     std::array<float, 4> healthBad{}, healthGood{}, healthStar{};
     std::array<float, 4> healthBadBattle{}, healthGoodBattle{}, healthBadBoss{}, healthGoodBoss{};
+    // gh4: the drum and vocal rows of the same tables (wave 12) [C data].
+    std::array<float, 4> drumHealthBad{}, drumHealthGood{}, drumHealthStar{}, vocalHealthBad{}, vocalHealthGood{};
     float healthPoorMedium = 0, healthMediumGood = 0, healthRedMulti = 0, healthGreenMulti = 0;
     float healthInvincibleEasy = 0, healthInvincibleMedium = 0, healthInvincibleMinimum = 0;
     float starPowerWhammyAdd = 0, starPowerWhammyAddCoop = 0, starPowerSequenceBonus = 0;

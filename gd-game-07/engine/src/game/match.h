@@ -19,7 +19,10 @@ class Globals;
 
 // GH3's game modes (game_mode; boss songs set boss_battle) [C scripts
 // main_menu_select_*, mp_select_mode_menu_select_mode, start_gem_scroller].
-enum class GameMode : uint8_t { Solo, Coop, FaceOff, ProFaceOff, Battle, Boss };
+enum class GameMode : uint8_t { Solo, Coop, FaceOff, ProFaceOff, Battle, Boss, Band };  // Band: GHWT's p3 / p4 quickplay (wave 12)
+// Players in a match: GHWT's band has up to four (three highways and the singer, who is not a Match side).
+constexpr int kMaxPlayers = 4;
+using FrameInputs = std::array<FrameInput, kMaxPlayers>;
 const char* gameModeName(GameMode m);
 // From game_mode's key (p2_career / p2_coop: co-op, p2_faceoff, p2_pro_faceoff, p2_battle) and boss_battle.
 GameMode gameModeFromKey(uint32_t gameMode, bool boss);
@@ -56,24 +59,28 @@ struct BattleData {
 struct MatchSetup {
     GameMode mode = GameMode::Solo;
     int players = 1;
-    std::array<Part, 2> part{Part::Guitar, Part::Guitar};
-    std::array<int, 2> difficulty{3, 3};
-    std::array<bool, 2> autoplay{false, false};
-    std::array<bool, 2> autoplayFires{true, true};  // battle: autoplay fires its cards (walks: player 2 holds them in sudden death)
-    std::array<double, 2> travelMs{1500, 1500};  // each highway's scroll_time - destroy_time (the fill look-ahead)
+    std::array<Part, kMaxPlayers> part{Part::Guitar, Part::Guitar, Part::Guitar, Part::Guitar};
+    // GHWT drums per player (wave 12): the drum chart instead of `part`.
+    std::array<bool, kMaxPlayers> drums{};
+    std::array<int, kMaxPlayers> difficulty{3, 3, 3, 3};
+    std::array<bool, kMaxPlayers> autoplay{};
+    std::array<bool, kMaxPlayers> autoplayFires{true, true, true, true};  // battle: autoplay fires its cards (walks: player 2 holds them in sudden death)
+    std::array<double, kMaxPlayers> travelMs{1500, 1500, 1500, 1500};  // each highway's scroll_time - destroy_time (the fill look-ahead)
     float hopoScale = 2.95f;
     bool noFail = false;
     bool useCoopTracks = false;                    // the song's use_coop_notetracks [C setup_gemarrays]
     bool endCredits = false;                       // end_credits = 1: no health loss [C 0x8210FD18]
     // Battle: sudden death (every new card Death Drain), the saved health [C GuitarEvent_SongWon].
     bool suddenDeath = false;
-    std::array<float, 2> startHealth{1.0f, 1.0f};
+    std::array<float, kMaxPlayers> startHealth{1.0f, 1.0f, 1.0f, 1.0f};
     // A mid-song start (current_starttime, ms): the gem iterators begin
     // there, so earlier notes are never made [C script start_gem_scroller].
     double startMs = 0;
     // The judge's input offset (ms): time_input_offset - lag_calibration [C script gem_scroller].
     float inputOffsetMs = 0;
     uint32_t seed = 0x47483307;
+    // The band (GameMode::Band): a singer besides the Match's sides (one more member).
+    bool bandSinger = false;
 };
 
 // The players of one song and the rules between them: co-op's shared run
@@ -86,7 +93,7 @@ public:
     // `g` gives the battle tables and boss props (null: no battle data).
     bool start(const Chart& chart, const Tuning& tuning, const Globals* g, const MatchSetup& setup, uint32_t bossProps, std::string& err);
     // One 60 Hz game frame; `in` the players' live input (ignored for autoplay / the bot).
-    void frame(double nowMs, double dtMs, const std::array<FrameInput, 2>& in);
+    void frame(double nowMs, double dtMs, const FrameInputs& in);
 
     int players() const { return n_; }
     // The players' events of the last frame stay until this (the caller reads them first).
@@ -197,9 +204,36 @@ public:
     };
     const Counters& counters() const { return counters_; }
 
+    // -- GHWT's band (GameMode::Band; the game's cooperative p2-p4 modes), docs/FINDINGS.md "The band meter".
+    // The members: the sides plus the singer (MatchSetup::bandSinger), the
+    // mode's num_players [C 0x821298C8].
+    int bandMembers() const { return n_ + (setup_.bandSinger ? 1 : 0); }
+    // The band meter [C 0x821533F8]: the members' meters averaged, a member
+    // below 0 counting its meter x members x band_dead_players_tweak (1.0;
+    // the singer band_dead_vocals_tweak, 2.5). The song fails when it reaches
+    // 0 (checked after each miss in a cooperative mode) [C 0x8211E2F0 at 0x8211e95c].
+    float bandMeter(float singerHealth = 0) const;
+    // A member below 0 is out ("dead") until a hit or a band mate's Star Power brings it back [C 0x8211DCD8, 0x821533F8].
+    static bool bandDead(float health) { return health <= 0; }
+    // A member's Star Power deploys: every other member under 1.0 gains
+    // band_max_star_power_health_boost x (1 - meter) [C script
+    // star_power_boost_other_band_members, from star_power_activate_and_drain].
+    // `from` a side, or -1 the singer. The singer's own meter: bandBoosted().
+    void bandStarPower(int from);
+    float bandBoosted(float health) const { return health < 1.0f ? health + band_.spBoost * (1.0f - health) : health; }
+    struct BandTweaks {
+        float deadPlayers = 1.0f, deadVocals = 2.5f, spBoost = 0.25f;  // [C data band_dead_*_tweak, band_max_star_power_health_boost]
+        std::array<float, 4> multiplier{1.0f, 1.167f, 1.333f, 1.5f};    // [C data health_band_multiplier]
+    };
+    const BandTweaks& bandTweaks() const { return band_; }
+    // The band's Star Power pool (band_ids[0]; player.h BandStarPower), shared
+    // by the sides and the singer (SongScreen hands it to VocalPlayer).
+    BandStarPower& bandStarPowerPool() { return bandSp_; }
+    const BandStarPower& bandStarPowerPool() const { return bandSp_; }
+
 private:
     void fill(Side& s, int idx, double now);
-    void battleFrame(double now, double dt, std::array<FrameInput, 2>& in);
+    void battleFrame(double now, double dt, FrameInputs& in);
     void award(int who, int card, double now, bool steal);
     void fire(int who, double now);
     int select(int who);
@@ -213,7 +247,7 @@ private:
 
     MatchSetup setup_;
     const Tuning* tuning_ = nullptr;
-    std::array<Side, 2> sides_;
+    std::array<Side, kMaxPlayers> sides_;
     int n_ = 1;
     BattleData data_;
     BossProps boss_;
@@ -232,4 +266,6 @@ private:
         float pct = 0, fraction = 0;
     };
     std::vector<BossDamage> bossDamage_;
+    BandTweaks band_;
+    BandStarPower bandSp_;
 };

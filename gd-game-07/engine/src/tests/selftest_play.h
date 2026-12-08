@@ -38,6 +38,27 @@ struct PlayTotals {
     // gems and lane-notes built, lane-notes the autoplay hit, and songs where
     // the drum judge did not clear its stream (a gem left unhit / an overhit).
     size_t drumSongs = 0, drumGems = 0, drumNotes = 0, drumHits = 0, drumJudgeFails = 0;
+    // GHWT drum part (wave 12): the real <song>_song_drum_<Diff> charts played by the drum player.
+    size_t drumCharts = 0, drumChartGems = 0, drumChartHit = 0, drumChartFails = 0, drumPhrases = 0, drumStarPower = 0;
+    // GHWT vocals parsed (wave 12).
+    size_t bandSongs = 0, bandNotes = 0, bandFails = 0;  // GHWT band (wave 12): guitar + drums + bass
+    // The band meter's rules (game/match.h): hit gains checked against
+    // health_band_multiplier (and how many differed); runs with the drummer
+    // idle (it went below 0, frames where Match::bandMeter differed from the
+    // average recomputed here, runs the band failed); Star Power revives
+    // checked (and failed).
+    size_t bandGainChecks = 0, bandGainFails = 0, bandDeadRuns = 0, bandDeadMembers = 0, bandMeterFails = 0, bandFailedRuns = 0;
+    size_t bandRevives = 0, bandReviveFails = 0;
+    // The band's Star Power pool (game/player.h BandStarPower): frames where a
+    // phrase or a deploy changed it, checked against + bonus / 3 and - 100 / 6;
+    // the deploy gate and length checks.
+    size_t bandPoolChecks = 0, bandPoolPhrases = 0, bandPoolDeploys = 0, bandPoolFails = 0, bandPoolDeployChecks = 0, bandPoolDeployFails = 0;
+    // Drum accents (chart.h DrumChartNote::accents): charts checked, accented
+    // pads on Expert (and songs with any), pads marked on Easy (which never
+    // count), failures.
+    size_t accentCharts = 0, accentPads = 0, accentSongs = 0, accentEasyMarked = 0, accentFails = 0;
+    size_t vocalSongs = 0, vocalNotes = 0, vocalLyrics = 0, vocalPhrases = 0, vocalTop = 0, vocalFails = 0;
+    size_t vocalFreeform = 0, vocalFreeformScored = 0, vocalFreeformFails = 0, vocalRuleChecks = 0;
 };
 
 // Plays every part and difficulty of a chart with the autoplayer; false and

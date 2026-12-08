@@ -1408,7 +1408,8 @@ bool App::loadSong(const SongInfo& info, int difficulty, bool autoplay, float ba
             if (!autoplay || SDL_getenv("GD05_VOCALS_FILE")) {
                 mic_ = std::make_unique<VocalInput>();
                 std::string err;
-                if (mic_->open(startupAudioBackend() == "miniaudio" ? "miniaudio" : "sdl3", err))
+                const std::string micDev = input_.micDevice(0);  // Gamepad menu > Vocals > Mic selection
+                if (mic_->open(!micDev.empty() || startupAudioBackend() != "miniaudio" ? "sdl3" : "miniaudio", err, micDev))
                     SDL_Log("vocals: the voice from %s", mic_->name().c_str());
                 else
                     SDL_Log("vocals: no microphone (%s): the judge hears silence", err.c_str()), mic_.reset();
@@ -2243,7 +2244,7 @@ void App::makeSeats(bool autoplay) {
             if (!bot) {
                 st.mic = std::make_unique<VocalInput>();
                 std::string err;
-                if (!st.mic->open("sdl3", err)) st.mic.reset();
+                if (!st.mic->open("sdl3", err, input_.micDevice(m.pad))) st.mic.reset();
             }
         } else {
             if (bot) st.bot = std::make_unique<Autoplay>(st.player->chart(), -1);
