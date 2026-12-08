@@ -301,6 +301,7 @@ public:
 
     void setFocus(const std::string& c) {
         if (c == focus_) return;
+        if (SDL_getenv("GD01_UILOG")) SDL_Log("ui: focus %s", c.c_str());  // development aid (walk store_character)
         std::string old = focus_;
         ui_.route("component_focus", {{"new_focus", sym(c)}, {"old_focus", sym(old)}, {"panel", Value::obj(this)},
                                       {"screen", Value::obj(ui_.current_)}});
@@ -2300,6 +2301,27 @@ void UiSystem::enterScreen(ScreenObj* next) {
     // A {helpbar set_display ...} belongs to the screen that sent it; the new
     // screen shows its own (helpbar ...) property unless its enter sets one.
     if (PanelObj* hb = panel("helpbar")) hb->hasOverride_ = false;
+    // UIScreen Enter (UIScreen_v6 0x208878) first unloads prev's panels (refcounted):
+    // a panel neither the new screen nor a pushed one uses is freed, and its next
+    // load reads the RndDir again, every component back to kNormal. The port keeps
+    // the scene, so it resets the states here. The scripts count on it: init_pic_state
+    // (sel_character) and MultiCharSelPanel Enter (0x14e190) only ever disable the
+    // locked characters, so a character bought in the store or opened by Unlock All
+    // stayed disabled until a restart (#181).
+    if (prev) {
+        auto uses = [](ScreenObj* sc, const std::string& pn) {
+            auto names = sc->panelNames();
+            return std::find(names.begin(), names.end(), pn) != names.end();
+        };
+        for (const std::string& pn : prev->panelNames()) {
+            bool kept = uses(next, pn);
+            for (ScreenObj* s : stack_) kept = kept || uses(s, pn);
+            if (PanelObj* p = panel(pn); p && !kept && !p->up_ && p->scene_) {
+                if (SDL_getenv("GD01_UILOG")) SDL_Log("ui: unload %s", pn.c_str());  // development aid (walk store_character)
+                p->scene_->resetStates();
+            }
+        }
+    }
     bool going_back = prev && prev->back_ == next;
     for (const std::string& pn : next->panelNames())
         if (PanelObj* p = panel(pn); p && !p->up_) p->enter();

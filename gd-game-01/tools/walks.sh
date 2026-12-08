@@ -13,7 +13,7 @@
 #   tools/walks.sh <gd01 binary> <Guitar Hero (PS2) .iso> [walk ...]
 #
 # Walks (all by default): selftest logo_skip band quickplay mouse enhanced
-# gamepads gamepads_pad store tutorial_pause. song_end and career_win are run by name (each plays a whole song),
+# gamepads gamepads_pad store store_character tutorial_pause. song_end and career_win are run by name (each plays a whole song),
 # tutorial_cartoons and tutorial_pulloff too (about 40 s each). "band" runs first when another walk needs its save.
 # The universal menus (universal_mechanisms.md) are covered by: logo_skip and
 # band (1.1.1 skips, 1.1.2 band naming, band_typing), mouse (1.1.3, credits skip,
@@ -24,7 +24,7 @@ bin="$(realpath "$1")"
 iso="$(realpath "$2")"
 shift 2
 walks=("$@")
-[ ${#walks[@]} -eq 0 ] && walks=(selftest logo_skip band quickplay mouse enhanced gamepads gamepads_pad store tutorial_pause)
+[ ${#walks[@]} -eq 0 ] && walks=(selftest logo_skip band quickplay mouse enhanced gamepads gamepads_pad store store_character tutorial_pause)
 
 work="$(mktemp -d "${TMPDIR:-/tmp}/gd01-walks.XXXXXX")"
 trap '[ -n "${WALK_KEEP:-}" ] && cp "$work"/*.log "$WALK_KEEP"/ ; rm -rf "$work"' EXIT
@@ -487,6 +487,43 @@ walk_store() {
   seed="$keep"
   result store "$(( $(has store "goto_screen store_bought") && $(json "$(save store)/career.json" "d['profiles'][0]['careers']['medium']['cash'] == 49400 and d['profiles'][0]['careers']['medium']['items']['guitar:gibson_es335']['unlocked']") ))" \
     "buy the ES-335 for \$600, saved on leaving the shop"
+}
+
+# A character bought in the Unlock Shop is selectable at once (#181): Career
+# (Medium) > HERO, where Izzy Sparks (hair_metal) is locked and skipped; back,
+# UNLOCK SHOP > Characters > Izzy ($5000), SOLD, back out; HERO again now
+# stops on him. The sel_character panel is unloaded between the visits
+# (UIScreen Enter 0x208878), so init_pic_state's disabled pictures reset.
+walk_store_character() {
+  needs_band
+  local keep="$seed" keys="3000:keyReturn,5500:keyReturn,8000:keyDown,8500:keyReturn" t
+  for t in $(seq 11000 500 14000); do keys+=",$t:keyDown"; done
+  keys+=",15000:red,18000:keyDown,18300:keyDown,18800:keyReturn,21500:keyUp,21900:keyUp,22500:keyReturn,25000:keyReturn,27500:keyReturn,30000:red,32500:red,35500:keyUp,35800:keyUp,36300:keyReturn"
+  for t in $(seq 39000 500 42000); do keys+=",$t:keyDown"; done
+  career_seed "$work/storec_seed" medium 50000 band
+  seed="$work/storec_seed"
+  run store_character 45000 "$keys" GD01_SKIP_BOOT=1
+  seed="$keep"
+  local visits
+  visits=$(awk '/goto_screen sel_character_edit/ {n++} /focus sc_char_hair_metal.pic/ {h[n]=1} END {print (h[1] ? 1 : 0) (h[2] ? 1 : 0) n}' "$work/store_character.log")
+  result store_character "$(( $([ "$visits" = 012 ] && echo 1 || echo 0) && $(json "$(save store_character)/career.json" "d['profiles'][0]['careers']['medium']['cash'] == 45000 and d['profiles'][0]['careers']['medium']['items']['character:hair_metal']['unlocked']") ))" \
+    "Izzy locked on the first HERO visit, bought for \$5000, selectable on the next without a restart ($visits)"
+  walk_unlock_all_character
+}
+
+# Enhanced > Unlock All (cheat_unlock_all, campaign set_all_access): a new
+# Medium career's HERO screen stops on every character, Izzy and Grim too.
+walk_unlock_all_character() {
+  needs_band
+  local keep="$seed" keys="3000:keyReturn,5500:keyReturn,8000:keyDown,8500:keyReturn" t
+  for t in $(seq 11000 500 14500); do keys+=",$t:keyDown"; done
+  career_seed "$work/unlock_seed" medium 0 band
+  echo '{"cheat_unlock_all": true}' > "$work/unlock_seed/gd-engine/gd01/enhanced.json"
+  seed="$work/unlock_seed"
+  run unlock_all_character 17000 "$keys" GD01_SKIP_BOOT=1
+  seed="$keep"
+  result unlock_all_character "$(( $(has unlock_all_character "focus sc_char_hair_metal.pic") && $(has unlock_all_character "focus sc_char_grim.pic") ))" \
+    "Unlock All: Izzy and Grim selectable on HERO"
 }
 
 # The campaign's final song (Bark at the Moon, Expert) on autoplay: win_game,
