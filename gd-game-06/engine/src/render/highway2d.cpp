@@ -56,6 +56,14 @@ constexpr SDL_Color kNormal{255, 255, 255, 255}, kStarTint{64, 255, 255, 255}, k
 
 }  // namespace
 
+float Highway2D::cheatHyperspeedScale(const Globals& g) {
+    // switch $Cheat_Hyperspeed: case 1 .. 5 [C script difficulty_setup].
+    static constexpr float kScale[5] = {0.88f, 0.83f, 0.78f, 0.73f, 0.68f};
+    const int level = int(num(g, "Cheat_Hyperspeed", -1));
+    if (level < 1 || level > 5) return 1.0f;
+    return kScale[level - 1];
+}
+
 bool Highway2D::init(const Globals& g, int difficulty, int players, int player) {
     // One player: the "...1" tweaks; two players: the "...2" ones, each
     // highway's container moved by x_offset_p2 left (player 1) or right
@@ -110,6 +118,8 @@ bool Highway2D::init(const Globals& g, int difficulty, int players, int player) 
             if (const qb::Value* s = d->st->find(qbkey::key("scroll_time"))) scroll = s->number();
     // Two players: scroll_time x p2_scroll_time_factor [C script difficulty_setup].
     if (two) scroll *= num(g, "p2_scroll_time_factor", 0.8f);
+    // GH3's own Cheats > Hyperspeed level [C script difficulty_setup] (W12F-38).
+    scroll *= cheatHyperspeedScale(g);
     // Enhanced > CHEATS > Hyperspeed (issue #94): shorten the gems' top-to-play-
     // line travel time so they scroll faster (GH3's Hyperspeed cheat). Scaling
     // travelMs_ keeps all the gem geometry proportional; ~1.67x at 0.6.

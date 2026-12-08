@@ -504,6 +504,22 @@ Walk::Walk(const std::string& name) : name_(name) {
         steps_.push_back({"main_menu_fs", {D, D, C}, 10000});
         steps_.push_back({"quickplay_select_difficulty_fs", {B}, 20000});
         steps_.push_back({"main_menu_fs", {}, 20000});
+    } else if (name == "hyperspeed") {
+        // W12F-38: main menu -> OPTIONS -> ENHANCED: GH3's own Hyperspeed
+        // (Hyperspeed Level) runs toggle_hyperspeed: off, 1 .. 5, off
+        // [C scripts create_cheats_menu, toggle_hyperspeed].
+        steps_ = boot;
+        steps_.push_back({"main_menu_fs", {"click:menu:main_menu_options_text"}, 10000});
+        steps_.push_back({"options_select_option_fs", {"click:item"}, 20000});
+        steps_.push_back({"port_enhanced",
+                          {"check:global:Cheat_Hyperspeed=-1", "click:row:cheat_hyperspeed_level", "check:global:Cheat_Hyperspeed=1",
+                           "click:row:cheat_hyperspeed_level", "check:global:Cheat_Hyperspeed=2", "click:row:cheat_hyperspeed_level",
+                           "click:row:cheat_hyperspeed_level", "click:row:cheat_hyperspeed_level", "check:global:Cheat_Hyperspeed=5",
+                           "click:row:cheat_hyperspeed_level", "check:global:Cheat_Hyperspeed=0", "check:tag:user_options.unlock_Cheat_Hyperspeed=1",
+                           "rclick"},
+                          10000});
+        steps_.push_back({"options_select_option_fs", {B}, 20000});
+        steps_.push_back({"main_menu_fs", {}, 20000});
     } else if (name == "enhanced_backends") {
         // GDCORE-010 (universal-menus.md "Backends"): main menu -> OPTIONS ->
         // ENHANCED -> Audio Backend miniaudio: Restart Now / Later opens, Back
@@ -550,6 +566,10 @@ Walk::Walk(const std::string& name) : name_(name) {
                            "dialog:savedir", "click:row:export", "set:enhanced:max_fps=60", "set:enhanced:easy_chords=off", "click:row:load_settings",
                            "check:enhanced:max_fps=120", "check:enhanced:easy_chords=on", "click:row:load_progress", "set:enhanced:audio_offset=40", "set:enhanced:video_offset=-20", "click:row:calibrate_reset", "check:enhanced:audio_offset=0", "check:enhanced:video_offset=0",
                            "click:row:cheat_air_guitar", "check:global:Cheat_AirGuitar=1", "click:row:cheat_air_guitar", "check:global:Cheat_AirGuitar=2",
+                           // W12F-38: Hyperspeed is GH3's level cheat (toggle_hyperspeed): off, 1 .. 5, off.
+                           "click:row:cheat_hyperspeed_level", "check:global:Cheat_Hyperspeed=1", "click:row:cheat_hyperspeed_level", "check:global:Cheat_Hyperspeed=2",
+                           "click:row:cheat_hyperspeed_level", "click:row:cheat_hyperspeed_level", "click:row:cheat_hyperspeed_level", "check:global:Cheat_Hyperspeed=5",
+                           "click:row:cheat_hyperspeed_level", "check:global:Cheat_Hyperspeed=0", "check:tag:user_options.unlock_Cheat_Hyperspeed=1",
                            // GD06-117 (#85): a cheat switched on here is listed in Options > Cheats (its user_options tag);
                            // Unlocked All Songs unlocks once, as its code does (a bonus song, locked on a fresh save).
                            "check:tag:user_options.unlock_Cheat_AirGuitar=1", "check:tag:avalancha.unlocked=0",

@@ -48,6 +48,36 @@ static void checkWibble(const std::function<void(const std::string&)>& fail) {
         if (v != 1.0f) return fail("SetAllWhammyValues left an entry");
 }
 
+// W12F-38: GH3's own Cheats > Hyperspeed. Cheat_Hyperspeed 1 .. 5 scales
+// scroll_time by difficulty_setup's 0.88 / 0.83 / 0.78 / 0.73 / 0.68 before
+// destroy_time is taken off; -1 (locked) and 0 (off) leave it [C script
+// difficulty_setup]. Expected from the data: expert's scroll_time, destroy_time.
+static void checkCheatHyperspeed(Globals& g, const std::function<void(const std::string&)>& fail) {
+    const qb::Value* props = g.find(qbkey::key("difficulty_list_props"));
+    const qb::Value* ex = props && props->st ? g.field(*props->st, qbkey::key("expert")) : nullptr;
+    const qb::Value* st = ex && ex->st ? ex->st->find(qbkey::key("scroll_time")) : nullptr;
+    if (!st) return fail("hyperspeed: difficulty_list_props.expert.scroll_time missing");
+    const double scroll = st->number(), destroy = qbNumber(g, qbkey::key("destroy_time"), 1.0f);
+    qb::Value* var = g.ensure(qbkey::key("Cheat_Hyperspeed"));
+    const qb::Value saved = *var;
+    const bool enhanced = Highway2D::hyperspeed;
+    Highway2D::hyperspeed = false;
+    static constexpr double kScale[7] = {1, 1, 0.88, 0.83, 0.78, 0.73, 0.68};  // -1 .. 5
+    std::printf("hyperspeed (Cheats) travel ms, levels -1..5:");
+    for (int level = -1; level <= 5; ++level) {
+        var->type = qb::Type::Int, var->i = level;
+        Highway2D h;
+        h.init(g, 3, 1, 0);
+        const double want = (scroll * kScale[level + 1] - destroy) * 1000.0;
+        std::printf(" %.0f", double(h.travelMs()));
+        if (std::abs(double(h.travelMs()) - want) > 1.0)
+            fail("hyperspeed level " + std::to_string(level) + ": travel " + std::to_string(h.travelMs()) + " ms, want " + std::to_string(want));
+    }
+    std::printf("\n");
+    *var = saved;
+    Highway2D::hyperspeed = enhanced;
+}
+
 // #70 (GD06-115): the song's input from the keyboard. With Require Strum
 // off a key's fret press strums on its own; the Whammy key holds the bar
 // at 1 while a pad's resting bar (its value set every frame) reads 0.
@@ -192,6 +222,7 @@ int runSelfTest(const std::string& discPath) {
         return 1;
     }
     std::printf("globals: %zu from %zu files\n", globals.size(), globals.files());
+    checkCheatHyperspeed(globals, fail);
     SongDb db;
     if (!db.load(globals)) {
         std::printf("FAIL song list: gh3_songlist / gh3_songlist_props missing\n");

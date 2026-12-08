@@ -48,6 +48,8 @@ struct Item {
 // entry, a bit per fret: 0x10000 green, 0x1000 red, 0x100 yellow, 0x10 blue,
 // 1 orange [I: Hyperspeed's pattern 1 16 1 256 ... is its published code
 // Orange Blue Orange Yellow ...].
+const uint32_t kHyperspeedVar = qbkey::key("Cheat_Hyperspeed");
+
 std::vector<Item> gh3Cheats(qs::Vm& vm) {
     std::vector<Item> out;
     const qb::Value* list = vm.global(qbkey::key("guitar_hero_cheats"));
@@ -87,6 +89,15 @@ std::vector<Item> gh3Cheats(qs::Vm& vm) {
                      : "The original cheat, on or off (unlocked if it was not, and then listed in Options > Cheats). Its code, in Options > "
                        "Cheats > Enter Cheat, one strum per chord (G R Y B O: green, red, yellow, blue, orange): " + code + "."};
         it.cheatVar = var ? var->key : 0, it.cheatIndex = index;
+        // Hyperspeed is a level, not a switch: GH3's Cheats menu runs
+        // toggle_hyperspeed on it (off, 1 .. 5, off) [C script create_cheats_menu] (W12F-38).
+        // Its row is "Hyperspeed Level" (cheat_hyperspeed_level), apart from
+        // the port's own fixed Hyperspeed check above (cheat_hyperspeed).
+        if (it.cheatVar == kHyperspeedVar) {
+            it.key += "_level", it.name += " Level";
+            it.help += " Hyperspeed has levels: each press goes up one (1 to 5, faster each time) and past 5 it turns off, as in GH3's "
+                       "Cheats menu.";
+        }
         out.push_back(std::move(it));
     }
     return out;
@@ -358,6 +369,11 @@ public:
                     if (it.options[size_t(i)].ok) break;
                 }
                 setValue(it, it.options[size_t(i)].value);
+            } else if (it.kind == Kind::Cheat && it.cheatVar == kHyperspeedVar) {
+                // A level: right goes up (to 5), left down (to off).
+                const int lv = hyperspeedLevel();
+                if (dir > 0 && lv < 5) activate();
+                if (dir < 0 && lv > 0 && it.ready) ctx_.fe.vm().setGlobal(it.cheatVar, qs::Vm::makeInt(lv - 1)), rebuild(), ctx_.sound("select");
             } else if (it.kind == Kind::Check || it.kind == Kind::Cheat) {
                 if (isOn(it) != (dir > 0)) activate();
             }
@@ -530,11 +546,22 @@ private:
         return !v.empty() && v != "none" && v != "off";
     }
     bool isOn(const Item& it) const {
-        if (it.kind == Kind::Cheat) {  // GH3's own global: 1 on [C script toggle_cheat]
+        if (it.kind == Kind::Cheat) {  // GH3's own global: 1 on [C script toggle_cheat]; Hyperspeed: a level 1 .. 5
             const qb::Value* v = ctx_.fe.vm().global(it.cheatVar);
+            if (it.cheatVar == kHyperspeedVar) return it.ready && v && v->number() > 0;
             return it.ready && v && v->number() == 1;
         }
         return it.ready && ctx_.store.get(it.key) == "on";
+    }
+    // GH3's Cheat_Hyperspeed level (-1 locked, 0 off, 1 .. 5).
+    int hyperspeedLevel() const {
+        const qb::Value* v = ctx_.fe.vm().global(kHyperspeedVar);
+        return v ? int(v->number()) : -1;
+    }
+    // A row's name; Hyperspeed on shows its level, as GH3's menu does ("%c, %d") [C script toggle_hyperspeed].
+    std::string shownName(const Item& it) const {
+        if (it.kind == Kind::Cheat && it.cheatVar == kHyperspeedVar && isOn(it)) return it.name + " " + std::to_string(hyperspeedLevel());
+        return it.name;
     }
     // A choice of exactly two values is shown and used as a check box (gd01).
     static bool isToggle(const Item& it) { return it.kind == Kind::Choice && it.options.size() == 2; }
@@ -575,12 +602,16 @@ private:
             // GH3's toggle_cheat (its timing windows for Easy Expert / Precision
             // Mode); a locked cheat is unlocked first (2: off) [C script menu_cheats.qb].
             qs::Vm& vm = ctx_.fe.vm();
-            if (const qb::Value* v = vm.global(it.cheatVar); !v || v->number() <= 0) vm.setGlobal(it.cheatVar, qs::Vm::makeInt(2));
+            const bool level = it.cheatVar == kHyperspeedVar;
+            // Hyperspeed: unlocked it starts off (0) and toggle_hyperspeed
+            // steps it 1 .. 5 and back to 0 [C scripts create_cheats_menu, toggle_hyperspeed].
+            if (const qb::Value* v = vm.global(it.cheatVar); !v || (level ? v->number() < 0 : v->number() <= 0))
+                vm.setGlobal(it.cheatVar, qs::Vm::makeInt(level ? 0 : 2));
             qb::Struct p;
             qs::Vm::set(p, qbkey::key("cheat"), qs::Vm::makeKey(it.cheatVar));
             qs::Vm::set(p, qbkey::key("index"), qs::Vm::makeInt(it.cheatIndex));
             qs::Vm::set(p, qbkey::key("id"), qs::Vm::makeKey(qbkey::key("port_enhanced_cheat")));
-            vm.run(qbkey::key("toggle_cheat"), p);
+            vm.run(qbkey::key(level ? "toggle_hyperspeed" : "toggle_cheat"), p);
             // The Cheats menu lists a cheat once its user_options tag says it
             // is unlocked (updateUnlockedCheats, as entering its code does) [C script].
             vm.run(qbkey::key("updateUnlockedCheats"), qb::Struct{});
@@ -683,9 +714,10 @@ private:
         // A long name next to a dropdown is drawn smaller to fit before it.
         float nameH = 23;
         const float room = (it.kind == Kind::Choice && !isToggle(it) ? kDdX0 : kCtrlX1 - (it.kind == Kind::Button ? 130 : 40)) - kNameX - 14;
-        if (const float w = d.width(it.name, 23); w > room - (locked ? 30 : 0)) nameH = std::max(15.0f, 23 * (room - (locked ? 30 : 0)) / w);
-        d.text(it.name, kNameX + o, cy + 1, nameH, nameC, 0x21);
-        if (locked) d.warning(kNameX + o + d.width(it.name, nameH) + 10, cy);
+        const std::string name = shownName(it);
+        if (const float w = d.width(name, 23); w > room - (locked ? 30 : 0)) nameH = std::max(15.0f, 23 * (room - (locked ? 30 : 0)) / w);
+        d.text(name, kNameX + o, cy + 1, nameH, nameC, 0x21);
+        if (locked) d.warning(kNameX + o + d.width(name, nameH) + 10, cy);
         const Color ctrl = locked ? kDim : f ? kFocused : kNormal;
         const Kind shown = isToggle(it) || it.kind == Kind::Cheat ? Kind::Check : it.kind;
         switch (shown) {

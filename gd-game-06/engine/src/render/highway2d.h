@@ -36,6 +36,11 @@ public:
     static constexpr float kHyperspeedFactor = 0.6f;
     // The gems' top-to-play-line travel time, scaled by Hyperspeed when on.
     static float applyHyperspeed(float travelMs) { return hyperspeed ? travelMs * kHyperspeedFactor : travelMs; }
+    // GH3's own Options > Cheats > Hyperspeed (W12F-38): Cheat_Hyperspeed
+    // (-1 locked, 0 off, 1-5 the level toggle_hyperspeed cycles) scales
+    // scroll_time by 0.88 / 0.83 / 0.78 / 0.73 / 0.68 (level 1-5) [C script
+    // difficulty_setup]; 1 when off.
+    static float cheatHyperspeedScale(const Globals& g);
     // Reads the tweaks and builds the row tables; false if data is missing.
     // `players` 1 or 2 (two highways side by side; `player` 0 left, 1 right).
     bool init(const Globals& g, int difficulty, int players = 1, int player = 0);

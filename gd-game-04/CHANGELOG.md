@@ -7,6 +7,7 @@ All notable changes for players. Versions follow SemVer; release tags are
 
 ### Fixed
 - Lefty Flip now works with a gamepad too: in a song its frets flip with the mirrored highway (A is green). A guitar and the keyboard keep their fret order, as in the original.
+- The game's own Hyperspeed cheat (Options > Cheats) now speeds up the notes at the level you pick (1 to 5). In Enhanced Options it is the Hyperspeed Level row: each press goes up a level and past 5 it turns off, as in the original menu.
 
 ## [1.1.10] - 2026-11-29
 
