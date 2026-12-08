@@ -2316,10 +2316,13 @@ void UiSystem::enterScreen(ScreenObj* next) {
         for (const std::string& pn : prev->panelNames()) {
             bool kept = uses(next, pn);
             for (ScreenObj* s : stack_) kept = kept || uses(s, pn);
-            if (PanelObj* p = panel(pn); p && !kept && !p->up_ && p->scene_) {
+            PanelObj* p = panel(pn);
+            if (!p || kept || p->up_) continue;
+            if (p->scene_) {
                 if (SDL_getenv("GD01_UILOG")) SDL_Log("ui: unload %s", pn.c_str());  // development aid (walk store_character)
                 p->scene_->resetStates();
             }
+            if (p->native_) p->native_->unload();
         }
     }
     bool going_back = prev && prev->back_ == next;

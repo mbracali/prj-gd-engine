@@ -421,6 +421,15 @@ private:
     void tutorialLoad(size_t index);
     void tutorialStart(bool skipIntro, bool startPaused);
     bool tutorial_ = false;
+    // Development aid (GD01_TUTLOG, walk tutorial_wrapup_vo): logs when the
+    // voice-over stream stops.
+    bool voiceWasPlaying_ = false;
+    void logVoiceEnd() {
+        static const bool log = SDL_getenv("GD01_TUTLOG") != nullptr;
+        const bool now = mixer_.streamPlaying(Mixer::kVoice);
+        if (log && voiceWasPlaying_ && !now) SDL_Log("tutorial %.1f s: voice-over ended", SDL_GetTicks() / 1000.0);
+        voiceWasPlaying_ = now;
+    }
     int escapes_ = 0;  // Back presses in a row on the main menu
     bool attractAutoplay_ = false;  // set_auto_play before the song starts
     // UnmuteBeatMatchAudio (docs/guitar_audio.md): each player's SlipTo calls
@@ -784,7 +793,7 @@ void App::tryLoadData(const std::string& path) {
                 if (tutorial_) {
                     tutorial_ = false;
                     tutorialVgs_.reset();
-                    mixer_.stopStream(Mixer::kVoice, 0);
+                    // The voice-over is the TutorialPanel's: its Unload ends it (#123).
                     crowd_->setEnabled(true);
                 }
                 mixer_.setPaused(false);
@@ -2733,6 +2742,7 @@ void App::frame() {
                 float udt = uiTicks_ ? float(now - uiTicks_) / 1e6f : 16.0f;
                 uiTicks_ = now;
                 ui_->update(std::min(udt, 100.0f));
+                logVoiceEnd();
                 if (ui_->inGame()) ui_->draw();
             } else if (screen_ == Screen::Paused) {
                 renderer_.fillRect(0, 0, kScreenW, kScreenH, {0, 0, 0, 160});
@@ -2751,6 +2761,7 @@ void App::frame() {
         float dt = uiTicks_ ? float(now - uiTicks_) / 1e6f : 16.0f;
         uiTicks_ = now;
         ui_->update(std::min(dt, 100.0f));
+        logVoiceEnd();
         pollMenuMusic();
         pollUserFiles();
         if (screen_ == Screen::Menu) ui_->draw();

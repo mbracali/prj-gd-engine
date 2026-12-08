@@ -138,6 +138,7 @@ public:
     virtual void enter() {}    // before the script's enter
     virtual void entered() {}  // after it
     virtual void exit() {}
+    virtual void unload() {}  // the panel freed: no screen up uses it (UIScreen Enter, 0x208878)
     virtual void poll(float dtMs) { (void)dtMs; }
     virtual void setPaused(bool paused) { (void)paused; }
     // Mouse (Enhanced: mouse support), in 1280 x 720 menu units; true when handled.

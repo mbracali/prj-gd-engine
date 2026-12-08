@@ -14,7 +14,7 @@
 #
 # Walks (all by default): selftest logo_skip band quickplay mouse enhanced
 # gamepads gamepads_pad store store_character tutorial_pause. song_end and career_win are run by name (each plays a whole song),
-# tutorial_cartoons and tutorial_pulloff too (about 40 s each). "band" runs first when another walk needs its save.
+# tutorial_cartoons, tutorial_pulloff and tutorial_wrapup_vo too (about 40 s each). "band" runs first when another walk needs its save.
 # The universal menus (universal_mechanisms.md) are covered by: logo_skip and
 # band (1.1.1 skips, 1.1.2 band naming, band_typing), mouse (1.1.3, credits skip,
 # song row hover, one Back in Enhanced),
@@ -474,6 +474,23 @@ walk_tutorial_pulloff() {
   run tutorial_pulloff 47000 "$keys" GD01_SKIP_BOOT=1 GD01_TUTLOG=1 GD01_TUT_STATE=pulloff
   result tutorial_pulloff "$(( $(grep -c "play_vo hit_vo" "$work/tutorial_pulloff.log") == 3 && $(has tutorial_pulloff "end_hopo_train") ))" \
     "three pull-off runs (G+R+Y, strum, lift Y, R, G) count and end the trainer"
+}
+
+# The first tutorial's wrap-up (#123, W12F-29): wrapup1_1 (22.1 s, words to
+# 19.3 s) starts and the script leaves for tutorial_quit 19 s later. The
+# TutorialPanel's Exit (0x153d10) leaves the voice-over playing (its Unload
+# ends it), so the narrator finishes after the screen changes: the voice-over
+# stream ends 21+ s after play_vo (it was cut at 19 s).
+walk_tutorial_wrapup_vo() {
+  needs_band
+  run tutorial_wrapup_vo 40000 "4000:keyDown,4300:keyDown,4600:keyReturn,7000:keyReturn" GD01_SKIP_BOOT=1 GD01_TUTLOG=1 GD01_TUT_STATE=wrapup
+  local r
+  r="$(awk '/play_vo wrapup1_1/ { split($0, a, "tutorial "); split(a[2], b, " "); p = b[1] }
+            /goto_screen tutorial_quit/ { q = 1 }
+            /voice-over ended/ && p != "" && q { split($0, a, "tutorial "); split(a[2], b, " "); printf "%.1f", b[1] - p; exit }' \
+        "$work/tutorial_wrapup_vo.log")"
+  result tutorial_wrapup_vo "$(awk -v r="${r:-0}" 'BEGIN { print (r >= 21 ? 1 : 0) }')" \
+    "the wrap-up's voice-over plays to its end past tutorial_quit (${r:-?} s after play_vo, file 22.1 s)"
 }
 
 # Unlock Shop: Career > UNLOCK SHOP > Guitars > the Gibson ES-335 ($600),
