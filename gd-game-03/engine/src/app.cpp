@@ -1383,7 +1383,7 @@ bool App::prepareTrack() {
             track2->load(*data_, *milos_, 1);
         }
         auto hud = std::make_unique<HudView>();
-        hud->load(*data_, *milos_, hudFile(mode_));
+        hud->load(*data_, *milos_, hudFile(mode_), ui_ ? ui_->interp().language : std::string("eng"));
         track_ = std::move(track), track2_ = std::move(track2), hud_ = std::move(hud);
     } catch (const std::exception& ex) {
         SDL_Log("GH2's track or HUD could not be loaded (%s); using the debug highway", ex.what());
@@ -2199,6 +2199,9 @@ int App::gameCounter(int player, const std::string& key) const {
         const Player* pl = gamePlayer(p);
         return pl ? int(pl->chart().gems.size()) : 0;
     }
+    // "YOU ROCK!" (W12F-08, #183): youwin.mesh finds youwin.tex; times drawn.
+    if (key == "youwin_textured") return hud_ && hud_->youWinTextured() ? 1 : 0;
+    if (key == "youwin_draws") return hud_ ? hud_->youWinDraws() : 0;
     // The track's Star Power phrase effects (--walktest star_phrase).
     if (const TrackView* tv = p == 1 ? track2_.get() : track_.get()) {
         if (key == "star_smashes") return tv->starSmashes();

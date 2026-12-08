@@ -191,6 +191,25 @@ WalkDriver::WalkDriver(const std::string& name)
                    "post_show_screen", "endgame_screen", "endgame_stats_screen", "endgame_screen", "highscore_screen", "complete_screen",
                    "meta_loading_screen", "autosave",
                    "qp_selsong_screen", "main_screen"};
+    } else if (scenario == "endgame_stats") {
+        // W12F-08 (#183): a quick-play song (ended early) is won: "YOU ROCK!"
+        // (hud_sp's youwin.mesh) draws its texture, youwin.tex from the
+        // linked ../textures/og/eng/you_rock.milo; then the endgame screen and
+        // MORE STATS, each panel lit by metacam's ui.env (gd02 4bfd93b).
+        endMs_ = 15000;
+        quickplaySong(0);
+        check("youwin_textured");
+        at("endgame_screen", 90000);
+        check("youwin_drawn");
+        wait(1100);
+        check("endgame_env endgame_panel");
+        press(kDown), wait(150);  // CONTINUE -> MORE STATS
+        press(kX);
+        at("endgame_stats_screen");
+        wait(1100);
+        check("endgame_env endgame_stats_panel");
+        expect_ = {"main_screen", "qp_selsong_screen", "qp_diff_screen", "loading_screen", "game_screen", "post_show_screen",
+                   "endgame_screen", "endgame_stats_screen"};
     } else if (scenario == "dev_cheats") {
         // GD03-103: Enhanced > Developer Keyboard Cheats on, then a real 'l'
         // key (SDL event, through the app's bound-key filter) runs cheats.dta's
@@ -1751,7 +1770,7 @@ std::string WalkDriver::startScreen() const {
         scenario_ == "mouse" || scenario_ == "gamepads" || scenario_ == "gamepads_pad" || scenario_ == "menu_anim" || scenario_ == "stickyaxis" || scenario_ == "practice" ||
         scenario_ == "practice_menus" || scenario_ == "tutorial" || scenario_ == "tutorial2" || scenario_ == "tutorial3" || scenario_ == "options" || scenario_ == "whammy_tail" ||
         scenario_ == "flaming_head" || scenario_ == "dev_cheats" || scenario_ == "options_extras" || scenario_ == "pad_unplugged" ||
-        scenario_ == "enhanced_backends")
+        scenario_ == "enhanced_backends" || scenario_ == "endgame_stats")
         return "main_screen";
     if (scenario_ == "enhanced_backends_restarted") return "enhanced_options_screen";
     if (scenario_ == "attract") return "splash_screen";
@@ -1894,6 +1913,52 @@ void WalkDriver::runCheck(ui::UiManager& ui, const Step& s, double nowMs) {
             const bool shown = fp && fp->view && fp->view->showing("finalsong" + std::to_string(g) + ".grp");
             if (shown != (g <= n)) return fail("finalsong" + std::to_string(g) + ".grp " + (shown ? "shown" : "hidden"));
         }
+        return pass();
+    }
+    if (s.screen == "youwin_textured" || s.screen == "youwin_drawn") {
+        // W12F-08 (#183): youwin.mat's youwin.tex lives in the HUD's
+        // subdirectory you_rock.milo; unlinked, the mesh drew white.
+        const int tex = ui.host().gameCounter(0, "youwin_textured"), draws = ui.host().gameCounter(0, "youwin_draws");
+        std::printf("  you rock: youwin.tex %s, youwin.mesh drawn %d frames\n", tex ? "found" : "MISSING", draws);
+        if (!tex) return fail("youwin.mesh's material has no texture (you_rock.milo not linked)");
+        if (s.screen == "youwin_drawn" && draws < 1) return fail("YOU ROCK! (youwin.mesh) was never drawn at the song's end");
+        return pass();
+    }
+    if (s.screen.rfind("endgame_env ", 0) == 0) {
+        // W12F-08 (#183; gd02 4bfd93b, GD02-163): endgame.milo and
+        // endgame_stats.milo name no environ; they draw with metacam.milo's
+        // ui.env (its ambient), not the port's default 0.3 that darkened them.
+        const std::string name = s.screen.substr(12);
+        ui::PanelObj* p = ui.panel(name);
+        if (!p || !p->view) return fail(name + " has no view");
+        const scene::Object* e = p->view->find("ui.env");
+        const auto* env = e ? e->as<scene::Environ>() : nullptr;
+        if (!env) return fail("no ui.env under " + name);
+        const gfx::LightEnv le = p->view->environment();
+        double luma = -1;
+        const char* dir = SDL_getenv("GD03_WALK_SHOTS");
+        const std::string path = (dir ? std::string(dir) : std::filesystem::temp_directory_path().string()) + "/" + name + ".bmp";
+        if (ui.host().saveScreenshot(path))
+            if (SDL_Surface* raw = SDL_LoadBMP(path.c_str())) {
+                if (SDL_Surface* img = SDL_ConvertSurface(raw, SDL_PIXELFORMAT_RGBA32)) {
+                    double sum = 0;
+                    for (int y = 0; y < img->h; ++y)
+                        for (int x = 0; x < img->w; ++x) {
+                            const uint8_t* px = static_cast<const uint8_t*>(img->pixels) + size_t(y) * size_t(img->pitch) + size_t(x) * 4;
+                            sum += 0.299 * px[0] + 0.587 * px[1] + 0.114 * px[2];
+                        }
+                    luma = sum / (double(img->w) * img->h);
+                    SDL_DestroySurface(img);
+                }
+                SDL_DestroySurface(raw);
+                if (!dir) std::remove(path.c_str());
+            }
+        std::printf("  %s: ambient %.2f %.2f %.2f (ui.env %.2f %.2f %.2f), frame luma %.1f\n", name.c_str(), double(le.envAmbient.x),
+                    double(le.envAmbient.y), double(le.envAmbient.z), double(env->ambientColor[0]), double(env->ambientColor[1]),
+                    double(env->ambientColor[2]), luma);
+        const float got[3] = {le.envAmbient.x, le.envAmbient.y, le.envAmbient.z};
+        for (int k = 0; k < 3; ++k)
+            if (std::fabs(got[k] - env->ambientColor[size_t(k)]) > 0.01f) return fail(name + " is not lit by ui.env");
         return pass();
     }
     if (s.screen == "band_shadows") {

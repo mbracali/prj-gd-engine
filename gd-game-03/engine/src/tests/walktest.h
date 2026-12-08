@@ -20,6 +20,9 @@ class UiManager;
 //              cut short) -> results -> continue -> high score name ->
 //              complete -> the song list (autosave) -> back -> main;
 //              career.json written with the score.
+//   endgame_stats  main -> Quick Play -> a song cut short and won: "YOU ROCK!"
+//              (youwin.mesh) drawn with youwin.tex (W12F-08) -> results ->
+//              MORE STATS; both panels lit by metacam's ui.env.
 //   lose       main -> Quick Play -> a song that fails -> lose -> quit -> main
 //              (a menu sound plays) -> Options -> Enhanced Options (its
 //              backdrop shows the band) -> back -> back.
