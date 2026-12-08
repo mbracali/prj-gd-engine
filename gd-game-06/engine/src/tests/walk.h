@@ -140,6 +140,7 @@ private:
     bool act(const std::string& what, FrontEnd& fe, WalkHost& host);
     std::array<int, size_t(Action::Start) + 1> presses_{};
     int sideBase_ = 0, rightBase_ = 0;
+    int greenBase_ = 0, orangeBase_ = 0;  // lefty: Fret0 / Fret4 presses before the pad's A
     int seek_ = 0;  // setlist:<song> presses so far
     unsigned adapter_ = 0;  // stickyaxis: the virtual adapter (SDL_JoystickID)
     bool expectQuit_ = false, quitSeen_ = false;

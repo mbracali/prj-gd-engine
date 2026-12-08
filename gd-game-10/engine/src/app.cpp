@@ -1458,6 +1458,18 @@ bool App::loadCheckPassed() {
 
 void App::frame() {
     pollUserFiles();
+    // Lefty Flip (Options > Game Settings, user_options lefty_flip_p1 / _p2),
+    // per player, while a song plays (W12F-34): the highway and HUD already
+    // mirror from setup.lefty (song_screen.cpp), but the INPUT must flip too,
+    // or a gamepad's frets stay in hand order under mirrored lanes. Input maps
+    // a joypad to lefty_joypad_guitar; a guitar's and the keyboard's frets
+    // stay put [C]. Set before this frame's events are mapped; off in the
+    // menus, the pause menu and the attract mode, as gd07's app.cpp (the flip
+    // is a song-time mapping only).
+    if (front_ && song_ && !front_->songPaused && !front_->attractMode())
+        input_.setLefty(front_->songRequest.lefty[0], front_->songRequest.lefty[1]);
+    else
+        input_.setLefty(false, false);
     {
         std::vector<InputEvent> polled;  // touch chords, shake-to-whammy, MIDI notes
         input_.poll(SDL_GetTicksNS(), polled);

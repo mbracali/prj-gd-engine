@@ -254,6 +254,21 @@ Walk::Walk(const std::string& name) : name_(name) {
             steps_.push_back({"quickplay_song_ended_fs", {Op(D, 4000), C}, 20000});
             steps_.push_back({"quickplay_setlist_fs", {}, 30000});
         }
+    } else if (name == "lefty") {
+        // W12F-34: Lefty Flip on for player 1 (user_options lefty_flip_p1, as
+        // Options > Game Settings sets it) with a virtual Xbox 360 pad as
+        // player 1. In the song the pad's A is the GREEN fret
+        // (lefty_joypad_guitar: A RT RB LB LT), not the orange one
+        // (joypad_guitar: LT LB RB RT A) [C: beatmatch_controller.dta]; in the
+        // menus and the pause menu the flip is off.
+        steps_ = boot;
+        steps_.push_back({"main_menu_fs", {"xpad_attach", Op("keyboard_p2", 600), "set:tag:user_options.lefty_flip_p1=1", "check:lefty:0", D, D, C}, 10000});
+        steps_.push_back({"quickplay_select_difficulty_fs", {C}, 20000});
+        steps_.push_back({"quickplay_setlist_fs", {C}, 20000});
+        steps_.push_back({"song", {Op("check:lefty:1", 3000), "lefty_press", Op("lefty_release", 300), Op("check:lefty_frets", 300), "key:Escape"}, 30000});
+        steps_.push_back({"quickplay_pause_fs", {"check:lefty:0", C}, 20000});  // RESUME
+        steps_.push_back({"song_over", {}, 600000});
+        steps_.push_back({"quickplay_win_song_fs", {}, 30000});
     } else if (name == "attract") {
         // Idle on "press any button": after 110 s the attract mode plays a
         // song by itself; a button ends it [C scripts attract_mode_spawner,
@@ -1563,6 +1578,23 @@ bool Walk::act(const std::string& what, FrontEnd& fe, WalkHost& host) {
         std::printf("  stickyaxis: %d right press(es) once moved\n", r);
         if (SDL_Joystick* j = SDL_GetJoystickFromID(SDL_JoystickID(adapter_))) SDL_SetJoystickVirtualAxis(j, 6, -32768);
         return r == 1 ? true : fail("the moved adapter did not press right once");
+    }
+    if (starts("check:lefty:")) {  // check:lefty:<0|1>: player 1's input lefty flip now (W12F-34)
+        const bool want = rest("check:lefty:") == "1", got = host.walkInput().lefty(0);
+        std::printf("  lefty: player 1's input flip %s (want %s)\n", got ? "on" : "off", want ? "on" : "off");
+        return got == want ? true : fail(std::string("player 1's input lefty flip is ") + (got ? "on" : "off"));
+    }
+    if (what == "lefty_press" || what == "lefty_release") {  // the virtual pad's A (SDL_GAMEPAD_BUTTON_SOUTH)
+        if (what == "lefty_press") greenBase_ = presses_[size_t(Action::Fret0)], orangeBase_ = presses_[size_t(Action::Fret4)];
+        SDL_Joystick* j = SDL_GetJoystickFromID(SDL_JoystickID(adapter_));
+        if (!j) return fail("no virtual pad to press");
+        SDL_SetJoystickVirtualButton(j, SDL_GAMEPAD_BUTTON_SOUTH, what == "lefty_press");
+        return true;
+    }
+    if (what == "check:lefty_frets") {  // the lefty pad's A pressed a green fret, no orange one
+        const int green = presses_[size_t(Action::Fret0)] - greenBase_, orange = presses_[size_t(Action::Fret4)] - orangeBase_;
+        std::printf("  lefty: the pad's A pressed green %d, orange %d\n", green, orange);
+        return green >= 1 && orange == 0 ? true : fail("under Lefty Flip the pad's A is not the green fret (lefty_joypad_guitar)");
     }
     return fail("unknown act " + what);
 }
