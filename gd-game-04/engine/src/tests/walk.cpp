@@ -641,7 +641,15 @@ Walk::Walk(const std::string& name) : name_(name) {
             else if (downs == 3) steps_.push_back({state, {"wait", "check:centrex:character_name_text=900", D, "wait", "wait", "wait", "check:centrex:character_name_text=900", B}, 20000});
             else steps_.push_back({state, {B}, 20000});
         }
-        steps_.push_back({"store_fs", {}, 20000});
+        // DOWNLOADS: the marketplace blade (none in the port) closes at once,
+        // the content scan runs and the store comes back with its input; Back
+        // to the hub (before, wait_for_blade_complete never ended: softlock,
+        // W12F-02 #165) [C data store_fs, scripts store_select_downloads,
+        // create_download_scan_menu].
+        steps_.push_back({"store_fs", {D, D, D, D, D, D, D, C}, 20000});
+        steps_.push_back({"store_downloads_fs", {}, 20000, true});
+        steps_.push_back({"store_fs", {"wait", "wait", B}, 20000});
+        steps_.push_back({"career_character_hub_fs", {}, 20000});
     } else if (name == "practice") {
         // Training -> PRACTICE -> the first song -> difficulty -> VERSE 1 as
         // the start and the end section -> Slowest -> the section played ->
