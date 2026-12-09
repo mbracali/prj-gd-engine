@@ -413,8 +413,14 @@ void Player::frame(double now, double dt, const FrameInput& raw) {
         shapes.erase(std::remove_if(shapes.begin(), shapes.end(), [&](uint8_t s) { return (s & tappedMask_) != 0; }), shapes.end());
     // 4. The tap candidate: the highest held fret, differing from the last
     // note hit (which a miss clears) [C 0x82120160].
+    // A hammer-on / pull-off is judged only on a frame where the held frets
+    // change (a press or a release; gameplay-guitar.md 9, MATCH G-06 / G-09).
+    // Any fret's change counts: whether a change of a fret below the note's
+    // counts is UNKNOWN (a chord's lower fret released is such a change).
+    const bool fretsChanged = in.frets != prevFrets_;
+    prevFrets_ = in.frets;
     uint8_t candidate = 0;
-    if (!in.strum && lastHitMask_ != 0) {
+    if (!in.strum && lastHitMask_ != 0 && fretsChanged) {
         const uint8_t h = highest(in.frets);
         if (h && h != lastHitMask_) candidate = h;
     }
