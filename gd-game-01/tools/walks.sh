@@ -266,7 +266,8 @@ walk_menu_cycle() {
   seed="$work/menu_cycle_seed"
   cp -r "$keep" "$seed"
   # No text changing every frame; MENU_CYCLE_BACKEND=local / opengl3 / sdl3 another backend (default vulkan).
-  echo "{\"fps_counter\": false${MENU_CYCLE_BACKEND:+, \"graphics_backend\": \"$MENU_CYCLE_BACKEND\"}}" > "$seed/gd-engine/gd01/enhanced.json"
+  # settings_version 3 (the current one) so an older file's "local" is not migrated to the default backend.
+  echo "{\"fps_counter\": false, \"settings_version\": 3${MENU_CYCLE_BACKEND:+, \"graphics_backend\": \"$MENU_CYCLE_BACKEND\"}}" > "$seed/gd-engine/gd01/enhanced.json"
   local keys="3000:keyDown,3300:keyReturn,6000:keyReturn,8500:keyReturn,11000:keyReturn,13500:keyReturn" q=25000 i
   for i in $(seq "${MENU_CYCLE_ROUNDS:-4}"); do
     keys+=",$((q - 3000)):keyReturn,$((q - 1000)):keyDown,$((q - 700)):keyDown,$((q - 400)):keyDown,$q:keyReturn"
@@ -284,9 +285,22 @@ walk_menu_cycle() {
   grep -oE "enter [a-z_]+ took [0-9.]+ ms" "$log" | sed 's/^/  /'
   echo "$starts" | sed 's/^/  song start: /'
   echo "$lists" | sed 's/^/  song list: /'
-  result menu_cycle "$(( $(echo "$starts" | grep -c .) >= 4 && $(echo "$starts" | sed -n '2,$p' | sort -u | wc -l) == 1 && \
-    $(echo "$lists" | grep -c .) >= 6 && $(echo "$lists" | sed -n '3,$p' | sort -u | wc -l) == 1 ))" \
-    "$(echo "$starts" | grep -c .) song starts over menu round trips, the GPU's objects between songs and on the song list the same"
+  # The texture and mesh counts must match exactly from the second round on.
+  # The MB total may rise a little early and level off: CoreRenderer::updateMesh
+  # keeps a reused mesh's buffer at the largest size it has needed (a high-water
+  # mark, never shrunk), so a dynamic mesh (panel text, the highway's strips)
+  # that once gets longer grows its buffer for good, at a frame-timing-dependent
+  # round. So the MB check is a bound: over the later rounds it moves less than
+  # 0.1 MB (the leak this guards was 0.2-0.4 MB per round, with the counts).
+  local counts_flat mb_flat
+  counts_flat=$(( $(echo "$starts" | sed -n '2,$p' | sed -E 's/, [0-9.]+ MB.*//' | sort -u | wc -l) == 1 && \
+    $(echo "$lists" | sed -n '3,$p' | sed -E 's/, [0-9.]+ MB.*//' | sort -u | wc -l) == 1 ))
+  mb_spread() { grep -oE '[0-9.]+ MB' | awk '{ v = $1 + 0; if (NR == 1 || v < lo) lo = v; if (NR == 1 || v > hi) hi = v }
+    END { print (NR == 0 || hi - lo < 0.1) ? 1 : 0 }'; }
+  mb_flat=$(( $(echo "$starts" | sed -n '2,$p' | mb_spread) && $(echo "$lists" | sed -n '3,$p' | mb_spread) ))
+  echo "  counts flat: $counts_flat, MB within 0.1: $mb_flat"
+  result menu_cycle "$(( $(echo "$starts" | grep -c .) >= 4 && $(echo "$lists" | grep -c .) >= 6 && counts_flat && mb_flat ))" \
+    "$(echo "$starts" | grep -c .) song starts over menu round trips, the GPU's texture and mesh counts between songs and on the song list the same (MB within 0.1)"
 }
 
 # Issue #43: the first song (I Love Rock 'n Roll) on autoplay, to its end and
