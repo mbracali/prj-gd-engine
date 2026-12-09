@@ -19,6 +19,8 @@ struct WalkHost {
     virtual ~WalkHost() = default;
     // The mouse in menu units: button 0 a move (hover), 1 a left click, 3 a right click.
     virtual void walkMouse(float x, float y, int button) = 0;
+    // A mouse wheel step (-1 up, +1 down), as App's SDL_EVENT_MOUSE_WHEEL.
+    virtual void walkWheel(int dir) = 0;
     // A real key (an SDL_Keycode), pressed and released through the input layer.
     virtual void walkKey(int keycode) = 0;
     virtual PortScreens* walkPorts() = 0;

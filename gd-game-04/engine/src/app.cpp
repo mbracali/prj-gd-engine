@@ -112,6 +112,7 @@ public:
 
     // WalkHost (the port's walks).
     void walkMouse(float x, float y, int button) override { menuMouse(x, y, button); }
+    void walkWheel(int dir) override { menuWheel(dir); }
     void walkKey(int keycode) override;
     PortScreens* walkPorts() override { return ports_.get(); }
     Input& walkInput() override { return input_; }
@@ -159,6 +160,7 @@ private:
     };
     // The mouse in menu units: button 0 a move, 1 a left click, 3 a right click.
     void menuMouse(float x, float y, int button);
+    void menuWheel(int dir);  // -1 up, +1 down
     bool menuMouseAllowed() const;
     void updatePointer();
     void menuRepeat();
@@ -389,6 +391,13 @@ bool App::menuMouseAllowed() const {
     // song being played.
     if (!front_ || enhanced_.get("mouse") == "off") return false;
     return song_ ? front_->songPaused : !front_->songPlaying;
+}
+
+void App::menuWheel(int dir) {
+    if (!menuMouseAllowed()) return;
+    // A port page with its own list scrolls it (the Custom Songs overlay, W12F-12).
+    if (ports_ && ports_->isOpen() && ports_->wheel(dir)) return;
+    menuAction(InputEvent{dir < 0 ? Action::Up : Action::Down, true, SDL_GetTicksNS(), ControllerMode::Guitar, 0});
 }
 
 void App::menuMouse(float x, float y, int button) {
@@ -1390,7 +1399,9 @@ void App::handleEvent(const SDL_Event& e) {
     } else if (front_ && e.type == SDL_EVENT_MOUSE_WHEEL && e.wheel.which != SDL_TOUCH_MOUSEID && e.wheel.y != 0 && menuMouseAllowed()) {
         mouseMovedMs_ = double(SDL_GetTicksNS()) / 1e6;
         wheelHold_ = true, wheelX_ = mouseX_, wheelY_ = mouseY_;
-        menuAction(InputEvent{e.wheel.y > 0 ? Action::Up : Action::Down, true, SDL_GetTicksNS(), ControllerMode::Guitar, 0});
+        menuWheel(e.wheel.y > 0 ? -1 : 1);
+    } else if (ports_ && e.type == SDL_EVENT_MOUSE_BUTTON_UP && e.button.button == SDL_BUTTON_LEFT && e.button.which != SDL_TOUCH_MOUSEID) {
+        ports_->mouseUp();  // a dragged scrollbar lets go (W12F-12)
     } else if (e.type == SDL_EVENT_KEY_DOWN || e.type == SDL_EVENT_GAMEPAD_BUTTON_DOWN) {
         mouseMovedMs_ = -1e9;  // a key or a button hides the pointer
     }

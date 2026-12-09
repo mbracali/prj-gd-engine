@@ -194,7 +194,8 @@ public:
 private:
     struct Step {
         // Key: a real key (button: its SDL keycode). Mouse: button 0 hover,
-        // 1 click, 3 right click, 4 / 5 wheel up / down, at (x, y), or on the
+        // 1 click, 3 right click, 4 / 5 wheel up / down, 6 the left button let
+        // go (UiManager::mouseUp), at (x, y), or on the
         // focus panel's component `screen` (its drawn bounds' centre).
         enum Kind { Screen, Press, Wait, Hold, Check, Key, Mouse } kind;
         std::string screen;

@@ -219,6 +219,9 @@ public:
     bool mouse(float x, float y, bool click);
     // The wheel: one Up (-1) or Down (+1) press.
     void wheel(int dir);
+    // The left button released: a panel holding the pointer (a dragged
+    // scrollbar) lets it go (W12F-12).
+    void mouseUp();
     // After a wheel step, hover waits until the pointer really moves (more
     // than kWheelHoverSlack menu units), or a slight nudge would focus the
     // row under it again and undo the scroll (#51).

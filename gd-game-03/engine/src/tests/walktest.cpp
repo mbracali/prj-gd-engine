@@ -1107,6 +1107,46 @@ WalkDriver::WalkDriver(const std::string& name)
         press(kTri);
         at("main_screen");
         expect_ = {"main_screen", "gamepads_screen", "main_screen"};
+    } else if (scenario == "custom_scroll") {
+        // W12F-12 (#174): the Custom songs list scrolls with the mouse wheel
+        // and a dragged scrollbar, the cursor staying where it is (so no song
+        // preview starts), and a button brings the view back to the cursor.
+        // With no other disc the first folder is this game's own songs. The
+        // list: listTop 206, listBottom 622 (416 units), rows 32, the bar at
+        // x 1066..1074; a wheel step is 3 rows (96 units).
+        endMs_ = 30000;
+        bootToMain();
+        at("main_screen");
+        press(kX);  // QUICK PLAY
+        at("qp_selsong_screen");
+        wait(300);
+        key(SDLK_3);  // the keyboard's yellow fret opens the overlay
+        at("custom_songs_screen", 5000);
+        wait(400);
+        press(kX);  // open the first folder
+        wait(600);
+        check("cs_scroll:0:0");
+        for (int i = 0; i < 2; ++i) mouseAt(600, 400, 5), wait(150);
+        check("cs_scroll:192:0");  // two wheel steps, the cursor still on the folder
+        mouseAt(1070, 621, 1);     // the track's bottom: the thumb jumps there, held
+        wait(100);
+        check("cs_scroll:most:0");
+        mouseAt(1070, 414, 0);  // dragged to the track's middle (206 + 416 / 2)
+        wait(100);
+        check("cs_scroll:mid:0");
+        mouseAt(600, 150, 0);  // past the top, over the view tabs: still the bar's
+        wait(100);
+        check("cs_scroll:0:0");
+        mouseAt(600, 150, 6);  // let go
+        mouseAt(600, 300, 0);  // a hover focuses the row under it again (the third)
+        wait(100);
+        check("cs_scroll:0:2");
+        for (int i = 0; i < 3; ++i) mouseAt(600, 300, 5), wait(150);
+        check("cs_scroll:288:2");  // the hovered row scrolled out of view, still the cursor
+        press(kDown);              // a button: the view goes back to the cursor (the fourth row)
+        wait(150);
+        check("cs_scroll:96:3");
+        expect_ = {"custom_songs_screen"};
     } else if (scenario == "customsongs") {
         // Additive songs (§7): the "Custom songs" overlay opens on the yellow
         // fret of the Quick Play song screen (its CUSTOM SONGS help item),
@@ -1847,6 +1887,7 @@ void WalkDriver::poll(ui::UiManager& ui, double nowMs) {
             }
         }
         if (s.button == 3) ui.buttonDown(ui::kPad_Tri, 0), ui.buttonUp(ui::kPad_Tri, 0);
+        else if (s.button == 6) ui.mouseUp();  // the left button let go
         else if (s.button >= 4) ui.wheel(s.button == 4 ? -1 : 1);
         else ui.mouse(x, y, s.button == 1);
         ++step_, stepStart_ = -1;
@@ -1900,6 +1941,22 @@ static bool mainCamera(ui::UiManager& ui, std::array<float, 3>& pos) {
 void WalkDriver::runCheck(ui::UiManager& ui, const Step& s, double nowMs) {
     auto fail = [&](const std::string& e) { error_ = e, failed_ = done_ = true; };
     auto pass = [&] { ++step_, stepStart_ = -1; };
+    if (s.screen.rfind("cs_scroll:", 0) == 0) {
+        // cs_scroll:<offset | most | mid>:<cursor row>: the Custom songs list (W12F-12).
+        ui::PanelObj* fp = ui.focusPanel();
+        float off = 0, most = 0;
+        int cur = -1;
+        if (!fp || !fp->listScroll(off, most, cur)) return fail("custom_scroll: no scrolling list on " + ui.currentScreen());
+        const std::string want = s.screen.substr(10);
+        const size_t colon = want.find(':');
+        const std::string w = want.substr(0, colon);
+        const int wantCur = std::atoi(want.c_str() + colon + 1);
+        const float wantOff = w == "most" ? most : w == "mid" ? most * 0.5f : float(std::atof(w.c_str()));
+        std::printf("  custom songs list: offset %.1f of %.1f, cursor %d (expected %.1f, %d)\n", off, most, cur, wantOff, wantCur);
+        if (most < 300) return fail("custom_scroll: too few rows to scroll (most " + std::to_string(int(most)) + ")");
+        if (std::fabs(off - wantOff) > 1 || cur != wantCur) return fail("custom_scroll: " + s.screen + " not met");
+        return pass();
+    }
     if (s.screen.rfind("finalsong ", 0) == 0) {
         // endgame_encore_panel: is_final_song set, the focus on yes.btn, then
         // yes_finalsong1..3.btn with finalsong1..n.grp shown (GD03-092).

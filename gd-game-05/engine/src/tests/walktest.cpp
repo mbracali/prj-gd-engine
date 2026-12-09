@@ -2843,6 +2843,49 @@ WalkDriver::WalkDriver(const std::string& scenario) : scenario_(scenario) {
         press(kX);  // the focused choice: pick another song
         at("qp_selsong_screen", 30000);  // through meta_loading_continue_screen
         wait(1000);
+    } else if (scenario == "custom_scroll") {
+        // W12F-12 (#174): the Custom songs list scrolls with the mouse wheel
+        // and a dragged scrollbar, the cursor staying where it is (so no song
+        // preview starts), and a button brings the view back to the cursor.
+        // With no other disc the first folder is this game's own songs. The
+        // list: listTop 206, listBottom 622 (416 units), rows 32, the bar at
+        // x 1066..1074; a wheel step is 3 rows (96 units).
+        endMs_ = 30000;
+        at("splash_screen", 30000);
+        press(kX);
+        at("main_screen");
+        press(kX);  // SOLO
+        at("main_solomode_screen");
+        press(kX);  // QUICKPLAY
+        at("qp_selsong_screen", 30000);
+        wait(800);
+        press(kBlue);  // the BLUE fret opens the Custom Songs overlay (gd05's binding)
+        at("custom_songs_screen", 20000);
+        wait(600);
+        press(kX);  // open the first folder
+        wait(600);
+        check("cs_scroll:0:0");
+        for (int i = 0; i < 2; ++i) mouseAt(600, 400, 5), wait(150);
+        check("cs_scroll:192:0");  // two wheel steps, the cursor still on the folder
+        mouseAt(1070, 621, 1);     // the track's bottom: the thumb jumps there, held
+        wait(100);
+        check("cs_scroll:most:0");
+        mouseAt(1070, 414, 0);  // dragged to the track's middle (206 + 416 / 2)
+        wait(100);
+        check("cs_scroll:mid:0");
+        mouseAt(600, 150, 0);  // past the top, over the view tabs: still the bar's
+        wait(100);
+        check("cs_scroll:0:0");
+        mouseAt(600, 150, 6);  // let go
+        mouseAt(600, 300, 0);  // a hover focuses the row under it again (the third)
+        wait(100);
+        check("cs_scroll:0:2");
+        for (int i = 0; i < 3; ++i) mouseAt(600, 300, 5), wait(150);
+        check("cs_scroll:288:2");  // the hovered row scrolled out of view, still the cursor
+        press(kDown);              // a button: the view goes back to the cursor (the fourth row)
+        wait(150);
+        check("cs_scroll:96:3");
+        expect_ = {"custom_songs_screen"};
     } else if (scenario == "customsongs") {
         // Additive songs (docs/guidelines/additive-wave2-fixes.md): the full
         // select->difficulty->play chain THROUGH the Custom Songs overlay, which
@@ -4657,6 +4700,7 @@ void WalkDriver::poll(ui::UiManager& ui, double nowMs) {
             }
         }
         if (s.button == 3) ui.buttonDown(ui::kPad_Tri, 0), ui.buttonUp(ui::kPad_Tri, 0);
+        else if (s.button == 6) ui.mouseUp();  // the left button let go
         else if (s.button >= 4) ui.wheel(s.button == 4 ? -1 : 1);
         else ui.mouse(x, y, s.button == 1);
         ++step_, stepStart_ = -1;
@@ -5032,6 +5076,22 @@ void WalkDriver::runCheck(ui::UiManager& ui, const Step& s, double nowMs) {
         if (keepGoing) return (void)std::printf("  FAIL (kept going) %s\n", e.c_str()), pass();
         error_ = e, failed_ = done_ = true;
     };
+    if (s.screen.rfind("cs_scroll:", 0) == 0) {
+        // cs_scroll:<offset | most | mid>:<cursor row>: the Custom songs list (W12F-12).
+        ui::PanelObj* fp = ui.focusPanel();
+        float off = 0, most = 0;
+        int cur = -1;
+        if (!fp || !fp->listScroll(off, most, cur)) return fail("custom_scroll: no scrolling list on " + ui.currentScreen());
+        const std::string want = s.screen.substr(10);
+        const size_t colon = want.find(':');
+        const std::string w = want.substr(0, colon);
+        const int wantCur = std::atoi(want.c_str() + colon + 1);
+        const float wantOff = w == "most" ? most : w == "mid" ? most * 0.5f : float(std::atof(w.c_str()));
+        std::printf("  custom songs list: offset %.1f of %.1f, cursor %d (expected %.1f, %d)\n", off, most, cur, wantOff, wantCur);
+        if (most < 300) return fail("custom_scroll: too few rows to scroll (most " + std::to_string(int(most)) + ")");
+        if (std::fabs(off - wantOff) > 1 || cur != wantCur) return fail("custom_scroll: " + s.screen + " not met");
+        return pass();
+    }
     // The career rundown's checks (GD05-118 / 119: tests/walktest_career.cpp).
     {
         std::string err;

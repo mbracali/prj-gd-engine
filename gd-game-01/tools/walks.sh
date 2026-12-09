@@ -14,7 +14,7 @@
 #
 # Walks (all by default): selftest logo_skip band quickplay mouse enhanced
 # gamepads gamepads_pad store store_character tutorial_pause. song_end and career_win are run by name (each plays a whole song),
-# tutorial_cartoons, tutorial_pulloff and tutorial_wrapup_vo too, intro_music too (about 40 s each), custom_preview too (needs the Rock Band .iso). "band" runs first when another walk needs its save.
+# tutorial_cartoons, tutorial_pulloff and tutorial_wrapup_vo too, intro_music too (about 40 s each), custom_preview too (needs the Rock Band .iso), custom_scroll too. "band" runs first when another walk needs its save.
 # The universal menus (universal_mechanisms.md) are covered by: logo_skip and
 # band (1.1.1 skips, 1.1.2 band naming, band_typing), mouse (1.1.3, credits skip,
 # song row hover, one Back in Enhanced),
@@ -120,6 +120,29 @@ walk_custom_preview() {
                                    if (l[1] + 0 > 30000 || f[1] + 0 > 50) bad = 1 }
             END { print (asked == 2 && played == 2 && !bad) ? 1 : 0 }' "$work/custom_preview.log")"
   result custom_preview "$r" "only the rested songs are previewed, each transcoded off the UI thread (no frame over 50 ms), at most 30 s"
+}
+
+# Custom songs scrolling (W12F-12, #174): with no other disc the overlay's
+# first folder is GH1's own songs, opened. The list is 206..614 (408 units),
+# rows 32, the bar at x 1066..1074; "scrollprobe" logs its offset / most /
+# cursor. Two wheel steps scroll 192 (3 rows a step) with the cursor still on
+# the folder (no preview starts); a click on the track's bottom takes the
+# thumb there (the list's end), dragged to the track's middle it is half way,
+# dragged up over the view tabs it is still the bar's (the top); after the
+# release a hover focuses the third row; three wheel steps scroll it away
+# (288) and Down brings the view back to the cursor (the fourth row, 96).
+walk_custom_scroll() {
+  run custom_scroll 7500 "3000:green,3600:scrollprobe,3700:wheeldown,3850:wheeldown,4000:scrollprobe,4100:click1070_613,4200:scrollprobe,4300:hover1070_410,4400:scrollprobe,4500:hover600_150,4600:scrollprobe,4700:release,4800:hover600_300,4900:scrollprobe,5000:wheeldown,5150:wheeldown,5300:wheeldown,5450:scrollprobe,5600:keyDown,5800:scrollprobe" \
+    GD01_SKIP_BOOT=1 GD01_SCREEN=custom_songs
+  grep -E "list scroll:" "$work/custom_scroll.log" | sed 's/^/  /'
+  local r
+  r="$(awk 'BEGIN { split("0:0 192:0 most:0 mid:0 0:0 0:2 288:2 96:3", want, " ") }
+            /list scroll: offset/ { n++; match($0, /offset ([0-9.]+) of ([0-9.]+), cursor (-?[0-9]+)/, m)
+                                    split(want[n], w, ":"); o = w[1] == "most" ? m[2] : w[1] == "mid" ? m[2] / 2 : w[1]
+                                    d = m[1] - o; if (d < 0) d = -d
+                                    if (d > 1 || m[3] != w[2] || m[2] < 300) bad = 1 }
+            END { print (n == 8 && !bad) ? 1 : 0 }' "$work/custom_scroll.log")"
+  result custom_scroll "$r" "the wheel and a dragged scrollbar scroll the list without moving the cursor; a button brings it back"
 }
 
 # NAME YOUR BAND with the keyboard (#76): letters typed straight in (H is

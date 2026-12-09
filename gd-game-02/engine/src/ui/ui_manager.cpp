@@ -1119,6 +1119,8 @@ bool UiManager::mouse(float x, float y, bool click) {
     }
     if (!current_ || phase_ != Phase::Idle || !pending_.empty()) return false;
     mouseX_ = x, mouseY_ = y;
+    // A dragged scrollbar keeps the pointer wherever it goes (W12F-12).
+    if (PanelObj* fp = current_->focusPanel(); fp && fp->up && fp->mouseCaptured()) return fp->mouse(x, y, click);
     if (wheelHold_ && !click && std::hypot(x - wheelX_, y - wheelY_) <= kWheelHoverSlack) return true;
     wheelHold_ = false;
     for (PanelObj* p : current_->panels())
@@ -1129,10 +1131,17 @@ bool UiManager::mouse(float x, float y, bool click) {
 
 void UiManager::wheel(int dir) {
     if (splash_ >= 0 || !current_ || phase_ != Phase::Idle || !pending_.empty()) return;
-    const int b = dir < 0 ? kPad_DUp : kPad_DDown;
     wheelHold_ = true, wheelX_ = mouseX_, wheelY_ = mouseY_;
+    // A panel with its own list scrolls it (the Custom songs overlay, W12F-12).
+    if (PanelObj* fp = current_->focusPanel(); fp && fp->up && fp->wheel(dir)) return;
+    const int b = dir < 0 ? kPad_DUp : kPad_DDown;
     buttonDown(b, 0);
     buttonUp(b, 0);
+}
+
+void UiManager::mouseUp() {
+    if (!current_) return;
+    if (PanelObj* fp = current_->focusPanel()) fp->mouseUp();
 }
 
 void UiManager::skipSplashes() {

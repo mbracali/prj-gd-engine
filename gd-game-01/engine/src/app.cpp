@@ -1422,6 +1422,8 @@ void App::injectDebugKeys(std::vector<InputEvent>& out) {
                         keys.push_back({std::atof(item.substr(0, colon).c_str()), it->second, edge, player});
                     else if (name == "wheelup" || name == "wheeldown")  // a mouse wheel step
                         keys.push_back({std::atof(item.substr(0, colon).c_str()), Action::Confirm, name == "wheelup" ? 8 : 9, 0});
+                    else if (name == "release" || name == "scrollprobe")  // the left button let go; log the list's scroll (W12F-12)
+                        keys.push_back({std::atof(item.substr(0, colon).c_str()), Action::Confirm, name[0] == 'r' ? 10 : 11, 0});
                     else if (name.rfind("hover", 0) == 0 || name.rfind("click", 0) == 0) {
                         Key k{std::atof(item.substr(0, colon).c_str()), Action::Confirm, name[0] == 'h' ? 2 : 3, 0};
                         std::sscanf(name.c_str() + 5, "%f_%f", &k.mx, &k.my);
@@ -1503,6 +1505,14 @@ void App::injectDebugKeys(std::vector<InputEvent>& out) {
         }
         if (key.edge == 8 || key.edge == 9) {
             if (ui_) ui_->wheel(key.edge == 8 ? -1 : 1);
+            continue;
+        }
+        if (key.edge == 10 || key.edge == 11) {
+            float off = 0, most = 0;
+            int cur = -1;
+            if (key.edge == 10 && ui_) ui_->mouseUp();
+            else if (ui_ && ui_->listScroll(off, most, cur)) SDL_Log("list scroll: offset %.1f of %.1f, cursor %d", off, most, cur);
+            else SDL_Log("list scroll: none");
             continue;
         }
         if (key.edge >= 2) {
@@ -3082,6 +3092,9 @@ int App::run(int* restartSlot) {
             // A left click skips a movie (1.1.1), like a button.
             else if (e.type == SDL_EVENT_MOUSE_BUTTON_DOWN && e.button.button == SDL_BUTTON_LEFT && movie_ && enhancedOn("mouse"))
                 endMovie();
+            // The left button let go: a dragged scrollbar lets go (W12F-12).
+            else if (e.type == SDL_EVENT_MOUSE_BUTTON_UP && e.button.button == SDL_BUTTON_LEFT && ui_)
+                ui_->mouseUp();
             // Mouse support: hover focuses menu entries (only while the window has
             // focus), a left click selects, the wheel scrolls.
             else if ((e.type == SDL_EVENT_MOUSE_MOTION || e.type == SDL_EVENT_MOUSE_WHEEL ||

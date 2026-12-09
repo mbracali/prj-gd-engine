@@ -2818,6 +2818,8 @@ bool UiSystem::mouse(float x, float y, bool click) {
     }
     if (!logos_.empty() || phase_ != Phase::Idle || !current_) return false;
     mouseX_ = x, mouseY_ = y;
+    // A dragged scrollbar keeps the pointer wherever it goes (W12F-12).
+    if (PanelObj* fp = focusPanel(); fp && fp->native_ && fp->native_->mouseCaptured()) return fp->native_->mouse(x, y, click);
     if (wheelHold_ && !click) {
         if (std::hypot(x - wheelX_, y - wheelY_) <= kWheelHoverSlack) return true;
         wheelHold_ = false;
@@ -2935,10 +2937,22 @@ bool UiSystem::mouse(float x, float y, bool click) {
 
 void UiSystem::wheel(int dir) {
     if (!logos_.empty() || phase_ != Phase::Idle || !current_) return;
-    const int b = dir < 0 ? Up : Down;
     wheelHold_ = true, wheelX_ = mouseX_, wheelY_ = mouseY_;
+    // A panel with its own list scrolls it (the Custom songs overlay, W12F-12).
+    if (PanelObj* fp = focusPanel(); fp && fp->native_ && fp->native_->wheel(dir)) return;
+    const int b = dir < 0 ? Up : Down;
     buttonDown(b, guitar_, 0);
     buttonUp(b, 0);
+}
+
+void UiSystem::mouseUp() {
+    if (!current_) return;
+    if (PanelObj* fp = focusPanel(); fp && fp->native_) fp->native_->mouseUp();
+}
+
+bool UiSystem::listScroll(float& offset, float& most, int& cursor) const {
+    PanelObj* fp = current_ ? focusPanel() : nullptr;
+    return fp && fp->native_ && fp->native_->listScroll(offset, most, cursor);
 }
 
 bool UiSystem::trackShowing() const {

@@ -153,6 +153,11 @@ public:
     bool mouse(float x, float y, bool click);
     // The mouse wheel: one Up (-1) or Down (+1) press on the focused panel.
     void wheel(int dir);
+    // The left button released: a panel holding the pointer (a dragged
+    // scrollbar) lets it go (W12F-12).
+    void mouseUp();
+    // The focus panel's list scroll (NativePanel::listScroll); false: none.
+    bool listScroll(float& offset, float& most, int& cursor) const;
     // After a wheel step, hover waits until the pointer really moves (more
     // than kWheelHoverSlack menu units), or a slight nudge would focus the
     // row under it again and undo the scroll (#51).

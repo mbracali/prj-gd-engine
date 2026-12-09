@@ -85,6 +85,33 @@ Walk::Walk(const std::string& name) : name_(name) {
         for (int i = 0; i < 6; ++i) rows.push_back(Op(D, 100));
         rows.push_back(Op("check:custom_preview", 2500));
         steps_.push_back({"port_custom_songs", rows, 20000});
+    } else if (name == "custom_scroll") {
+        // W12F-12 (#174): the Custom Songs list scrolls with the mouse wheel
+        // and a dragged scrollbar, the focus staying where it is (so no song
+        // preview starts), and a button brings the view back to the focus.
+        // Run with --extra-disc gd-game-05=<rb iso> (the first folder, opened,
+        // is longer than the view). The list: 150..640 (490 units), rows 34,
+        // the bar at x 1206..1214; a wheel step is 3 rows (102 units).
+        steps_ = boot;
+        steps_.push_back({"main_menu_fs", {D, D, C}, 10000});  // QUICKPLAY
+        steps_.push_back({"quickplay_select_difficulty_fs", {"key:Return"}, 20000});
+        steps_.push_back({"quickplay_setlist_fs", {Action::Fret2}, 20000});
+        steps_.push_back({"port_custom_songs",
+                          {Op(C, 900), Op("check:cs_scroll:0:0", 600), Op("wheel:1", 150), Op("wheel:1", 150),
+                           Op("check:cs_scroll:204:0", 150),       // two wheel steps, the focus still on the folder
+                           Op("mouseat:1210_639_1", 100),          // the track's bottom: the thumb jumps there, held
+                           Op("check:cs_scroll:most:0", 100),
+                           Op("mouseat:1210_395_0", 100),          // dragged to the track's middle (150 + 490 / 2)
+                           Op("check:cs_scroll:mid:0", 100), Op("shot:custom_scroll", 50),
+                           Op("mouseat:600_100_0", 100),           // past the top, over the title: still the bar's
+                           Op("check:cs_scroll:0:0", 100),
+                           Op("mouseat:600_100_6", 100),           // let go
+                           Op("mouseat:600_250_0", 100),           // a hover focuses the row under it again (the third)
+                           Op("check:cs_scroll:0:2", 100), Op("wheel:1", 150), Op("wheel:1", 150), Op("wheel:1", 150),
+                           Op("check:cs_scroll:306:2", 150),       // the hovered row scrolled out of view, still the focus
+                           Op(D, 150),                             // a button: the view goes back to the focus (the fourth row)
+                           Op("check:cs_scroll:102:3", 150)},
+                          20000});
     } else if (name == "customsongs") {
         // Additive songs (wave 2): Quick Play -> the setlist -> the yellow fret
         // opens the Custom Songs overlay -> select a foreign song -> it plays.
@@ -1129,6 +1156,31 @@ bool Walk::act(const std::string& what, FrontEnd& fe, WalkHost& host) {
         return fe.heldPattern == want ? true : fail("held pattern " + std::to_string(fe.heldPattern));
     }
     if (what == "rclick") return host.walkMouse(640, 360, 3), true;
+    if (starts("mouseat:")) {  // mouseat:<x>_<y>_<button>: the mouse at menu units (0 hover, 1 click, 6 let go)
+        float x = 0, y = 0;
+        int b = 0;
+        std::sscanf(what.c_str() + 8, "%f_%f_%d", &x, &y, &b);
+        return host.walkMouse(x, y, b), true;
+    }
+    if (starts("wheel:")) return host.walkWheel(std::atoi(what.c_str() + 6)), true;  // wheel:-1 up, wheel:1 down
+    if (starts("check:cs_scroll:")) {
+        // check:cs_scroll:<offset | most | mid>:<focus row>: the Custom Songs list (W12F-12).
+        PortScreens* ports = host.walkPorts();
+        PortScreen* cs = ports ? ports->screen(PortScreens::Id::CustomSongs) : nullptr;
+        float off = 0, most = 0;
+        int cur = -1;
+        if (!ports || ports->current() != "port_custom_songs" || !cs || !cs->listScroll(off, most, cur))
+            return fail("custom_scroll: the Custom Songs list is not open");
+        const std::string want = rest("check:cs_scroll:");
+        const size_t colon = want.find(':');
+        const std::string w = want.substr(0, colon);
+        const int wantCur = std::atoi(want.c_str() + colon + 1);
+        const float wantOff = w == "most" ? most : w == "mid" ? most * 0.5f : float(std::atof(w.c_str()));
+        std::printf("  custom songs list: offset %.1f of %.1f, focus %d (expected %.1f, %d)\n", off, most, cur, wantOff, wantCur);
+        if (most < 320) return fail("custom_scroll: too few rows to scroll (most " + std::to_string(int(most)) + ")");
+        if (std::fabs(off - wantOff) > 1 || cur != wantCur) return fail("custom_scroll: " + what + " not met");
+        return true;
+    }
     if (what == "probe:black") return Canvas::countBlack = true, Canvas::countBlackLit = false, Canvas::blackFrames = 0, true;
     if (what == "check:no_black") {  // no all-black frame presented since probe:black (after its first lit one)
         Canvas::countBlack = false;

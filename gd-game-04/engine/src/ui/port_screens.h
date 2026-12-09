@@ -71,6 +71,15 @@ public:
     virtual bool button(PortButton b) = 0;
     // (x, y) in menu units; `click` a left click, else a hover. true: on something.
     virtual bool mouse(float x, float y, bool click) = 0;
+    // A screen's own list (the Custom Songs overlay, W12F-12): the wheel
+    // scrolls it (false: an Up / Down press), the left button's release lets a
+    // dragged scrollbar go, and while it is held the pointer goes to the
+    // screen first. listScroll: the list's offset, its most and the focus row
+    // (the walks).
+    virtual bool wheel(int dir) { (void)dir; return false; }
+    virtual void mouseUp() {}
+    virtual bool mouseCaptured() const { return false; }
+    virtual bool listScroll(float& offset, float& most, int& focus) const { (void)offset, (void)most, (void)focus; return false; }
     virtual void update(double dtMs) { (void)dtMs; }
     virtual void draw(PortDraw& d) = 0;
 };
@@ -104,8 +113,13 @@ public:
 
     // An action from the input layer while a screen is open.
     void handle(const InputEvent& e);
-    // The mouse while a screen is open: button 0 hover, 1 left click, 3 right click (Back).
+    // The mouse while a screen is open: button 0 hover, 1 left click, 3 right
+    // click (Back), 6 the left button let go (mouseUp).
     void mouse(float x, float y, int button);
+    // The wheel (-1 up, +1 down) while a screen is open: true when its own
+    // list took it (else the app moves the focus as Up / Down).
+    bool wheel(int dir);
+    void mouseUp();
     void update(double dtMs);
     void draw(Canvas& c);
 
