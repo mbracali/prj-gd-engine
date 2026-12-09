@@ -125,8 +125,8 @@ anything: `UNKNOWN`).
 **Each later frame**, starting with the first frame whose song time is at
 least the note time + 82.7 (bounds: a frame at note + 82.34 never paid,
 one at note + 82.68 always did; 82.7 is the 66 input offset of MATCH G-04 +
-one 1/60 s frame; which of the two forms is the rule: `UNKNOWN`), while
-the note's frets stay held, in this order:
+one 1/60 s frame; which of the two forms is the rule: `UNKNOWN`), on a
+frame where all the note's frets are held, in this order:
 
 1. now = song time x 1000 + 50. If now is past the previous point, the
    accumulator gains 25 x (now - previous point) / beat, where beat is the
@@ -149,14 +149,27 @@ nothing; line 693 (3,566.667 + 50 = 3,616.667): accumulator 6.6896, pays
 line 725 (32 frames after line 693), which pays 37 - 36 = 1; the next
 chord is struck on the same line (+100): +101.
 
-**Releasing the frets** ends the sustain on that frame with nothing more
-paid (14 sustains on the bot tape end this way, 1 to 3 points under their
-total).
+**Frame on which a sustain fret is released** (a fret of the note is no
+longer held on the frame's controller state; for a `bot` tape that is the
+state fed one frame late, section 2): steps 1 and 2 still run on that
+frame (accrue, and pay if 2 or more are due), step 3 does not (the
+countdown does not move and there is no finish payment, even when the
+countdown would have reached 0 on that frame), and the sustain ends; it is
+never paid up to its total. Whether the next note is struck on the same
+frame makes no difference. Examples (bot tape): line 921, chord green+red,
+input green only, countdown 8.83 left: accumulator 22.99 to 24.91, pays 2
+(x2 = 4), no finish (paid 24 of 25), and the strike of the next note +100:
++104. Line 973: accumulator 37.44 with 36 paid, due 1, nothing paid (36 of
+38), strike +100. Line 3124: countdown 0.83 left, due 1, nothing paid.
+Full song: 159 sustains (countdown start 159 of 159), 94 finished by the
+countdown, the others ended by a release.
 
 **Same frame as a strike.** When a sustain finishes on the frame where the
 next note is struck, both are paid on that frame (20 of 31 finishes).
 Which multiplier the sustain part uses when that strike changes the
-multiplier: `UNKNOWN` (no such frame on these tapes).
+multiplier: `UNKNOWN` (no frame of the full bot tape pays sustain points
+on a strike that changes the multiplier; a controller tape built for it
+will settle it).
 
 Integers only: the score changes by whole multiples of the multiplier on
 every paying frame, finishes included (162 of 162).
