@@ -283,6 +283,9 @@ std::vector<Item> buildItems(qs::Vm& vm) {
         {Kind::Button, "load_progress", "Load User Progress", true,
          "Choose a GD04-user-progress.json file to load. It replaces your save and takes effect at once; a file that is "
          "not a GH3 save is refused."},
+        {Kind::Check, "skip_intro", "Skip Intro", true,
+         "Starts the game at the title screen: the company logos and the intro movie are skipped. Off, as the "
+         "original. Takes effect the next time the game starts."},
         {Kind::Check, "no_fail", "No Fail Mode", true, "The rock meter cannot fail you: every song plays to the end."},
         {Kind::Check, "autoplay", "Autoplay", true, "The game plays every note of a song by itself, without a miss."},
         // Extra cheats (issue #94): the port's own switches, off by default.

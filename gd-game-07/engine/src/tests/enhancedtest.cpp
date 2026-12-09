@@ -74,7 +74,7 @@ int runEnhancedTest(const std::string& discPath) {
         // ACCESSIBILITY
         "easy_chords",
         // CHEATS & ENHANCERS
-        "hopo_mode", "no_fail", "autoplay", "dev_debug_menu",
+        "hopo_mode", "skip_intro", "no_fail", "autoplay", "dev_debug_menu",
         "cheat_unlock_all", "cheat_full_sp", "cheat_multiplier", "cheat_hyperspeed",
         // Calibration (numeric, set via the tool)
         "audio_offset", "video_offset"};
@@ -103,7 +103,7 @@ int runEnhancedTest(const std::string& discPath) {
         // GH3's own look is the original for this family (spec Option catalogue).
         {"bokeh", "medium"}, {"particles", "original"},
         // Accessibility + cheats: all off, original rules.
-        {"easy_chords", "off"}, {"hopo_mode", "original"}, {"no_fail", "off"}, {"autoplay", "off"},
+        {"easy_chords", "off"}, {"hopo_mode", "original"}, {"skip_intro", "off"}, {"no_fail", "off"}, {"autoplay", "off"},
         {"dev_debug_menu", "off"}, {"cheat_unlock_all", "off"}, {"cheat_full_sp", "off"},
         {"cheat_multiplier", "off"}, {"cheat_hyperspeed", "off"},
         // Calibration offsets default to 0.

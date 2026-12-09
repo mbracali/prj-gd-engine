@@ -4,6 +4,7 @@
 
 #include <array>
 #include <cstdint>
+#include <functional>
 #include <memory>
 #include <string>
 #include <unordered_map>
@@ -190,6 +191,11 @@ public:
         uint64_t missingTextures = 0, missingFonts = 0, memberCalls = 0;
     };
     const Stats& stats() const { return stats_; }
+
+    // Enhanced > Skip Intro (W12F-15, #169): set by the app; true for a
+    // movie PlayMovie must not play (the boot's logos and intro).
+    std::function<bool(const std::string& movie)> skipMovie;
+    std::vector<std::string> skippedMovies;  // the movies skipMovie kept from playing (walk skip_intro)
 
 private:
     struct FontEntry {

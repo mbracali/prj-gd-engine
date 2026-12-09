@@ -91,6 +91,7 @@ const std::vector<EnhancedSetting>& enhancedSettings() {
         {"light_dust", {"none", "1.5x", "2x", "2.5x"}},
         {"no_shaky_cam", {"off", "on"}},
         {"no_effects", {"off", "on"}},
+        {"skip_intro", {"off", "on"}},  // W12F-15 (#169): off, as the original
         {"no_fail", {"off", "on"}},
         // Extra cheats (issue #94): all default off, gated at their effect
         // sites. cheat_unlock_all runs GH3's own unlock-everything cheat;

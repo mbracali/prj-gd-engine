@@ -290,6 +290,14 @@ Walk::Walk(const std::string& name) : name_(name) {
         steps_.push_back({"quickplay_pause_fs", {"check:lefty:0", C}, 20000});  // RESUME
         steps_.push_back({"song_over", {}, 600000});
         steps_.push_back({"quickplay_win_song_fs", {}, 30000});
+    } else if (name == "skip_intro") {
+        // W12F-15 (#169): Enhanced > Skip Intro on from the start (the app
+        // sets it for this walk): the boot's logo and intro movies are kept
+        // from playing (PlayMovie), the rest of the boot goes on; the main
+        // menu's own movie is not one of them.
+        steps_ = boot;
+        steps_.insert(steps_.begin(), {"bootup_press_any_button_fs", {"check:skipped_movies=atvi,ro_logo,ns_logo,intro"}, 30000});
+        steps_.push_back({"main_menu_fs", {Op("check:skipped_movies=atvi,ro_logo,ns_logo,intro", 3000)}, 10000});
     } else if (name == "attract") {
         // Idle on "press any button": after 110 s the attract mode plays a
         // song by itself; a button ends it [C scripts attract_mode_spawner,
@@ -1206,6 +1214,12 @@ bool Walk::act(const std::string& what, FrontEnd& fe, WalkHost& host) {
                            std::to_string(int(cy)) + " takes no click;";
             }
         return bad.empty() ? true : fail("help bar:" + bad);
+    }
+    if (starts("check:skipped_movies=")) {  // check:skipped_movies=<a,b,...>: the movies Skip Intro kept from playing, in order
+        std::string got;
+        for (const std::string& m : fe.ui().skippedMovies) got += (got.empty() ? "" : ",") + m;
+        std::printf("  skipped movies: %s (want %s)\n", got.c_str(), rest("check:skipped_movies=").c_str());
+        return got == rest("check:skipped_movies=") ? true : fail("Skip Intro skipped the movies '" + got + "'");
     }
     if (starts("check:text:")) {  // check:text:<element id>!=<text>: the element's text is not that
         const std::string kv = rest("check:text:");

@@ -1938,6 +1938,7 @@ int App::run() {
         save::setFolder(saveDir_);
     }
     enhanced_.load(saveDir_.empty() ? prefDir() : saveDir_);
+    if (options_.walk == "skip_intro") enhanced_.set("skip_intro", "on");  // the walk: Enhanced > Skip Intro on from the start
     applyEnhanced("");
 
     const std::string path = options_.dataPath.empty() ? loadRememberedPath() : options_.dataPath;
@@ -1983,6 +1984,16 @@ int App::run() {
     } else if (disc_ && textures_ && !SDL_getenv("GD04_NO_FRONTEND")) {
         // GH3's own front end, from its boot script.
         front_ = std::make_unique<FrontEnd>(*disc_, *globals_, *textures_, canvas_.renderer().device());
+        // Enhanced > Skip Intro (W12F-15, #169), read once at the start: the
+        // movies of GH3's bootup_sequence (bootup_sequence_fs: atvi, ro_logo, ns_logo, intro)
+        // are not played; the legal screen and the rest of the boot stay.
+        if (enhanced_.on("skip_intro")) {
+            SDL_Log("skip intro: on");
+            FrontEnd* front = front_.get();
+            front_->ui().skipMovie = [front](const std::string&) {
+                return front->flowState() == "bootup_sequence_fs";
+            };
+        }
         if (!front_->start()) {
             SDL_Log("front end: guitar_startup did not start");
             front_.reset();

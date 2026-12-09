@@ -8,6 +8,7 @@
 #include <SDL3/SDL.h>
 
 #include <algorithm>
+#include <cctype>
 #include <chrono>
 #include <future>
 #include <cmath>
@@ -2022,6 +2023,7 @@ int App::run() {
         save::setFolder(saveDir_);
     }
     enhanced_.load(saveDir_.empty() ? prefDir() : saveDir_);
+    if (options_.walk == "skip_intro") enhanced_.set("skip_intro", "on");  // the walk: Enhanced > Skip Intro on from the start
     applyEnhanced("");
 
     const std::string path = options_.dataPath.empty() ? loadRememberedPath() : options_.dataPath;
@@ -2072,6 +2074,20 @@ int App::run() {
         // GH3's own front end, from its boot script.
         if (sfxWarm_.valid()) sfxWarm_.wait();
         front_ = std::make_unique<FrontEnd>(*disc_, *globals_, *textures_, canvas_.renderer().device());
+        // Enhanced > Skip Intro (W12F-15, #169), read once at the start: the
+        // movies of the boot movie states (UIstate_boot_movie_atvi, _red_octane, _neversoft, _intro)
+        // are not played; the legal screen and the rest of the boot stay.
+        if (enhanced_.on("skip_intro")) {
+            SDL_Log("skip intro: on");
+            FrontEnd* front = front_.get();
+            front_->ui().skipMovie = [front](const std::string&) {
+                auto lower = [](std::string s) {
+                    for (char& c : s) c = char(std::tolower(static_cast<unsigned char>(c)));
+                    return s;
+                };
+                return lower(front->flowState()).rfind("uistate_boot_movie", 0) == 0;
+            };
+        }
         const bool started = front_->start();
         loadtimes::mark("front end started");
         if (!started) {

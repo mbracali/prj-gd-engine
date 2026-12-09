@@ -145,6 +145,13 @@ void UiSystem::addMovieNatives() {
         const qs::Native modal = vm_.native(K("PlayMovie"));
         vm_.addNative("PlayMovie", [this, open, modal](Vm& v, ScriptRun& run, qb::Struct& p) {
             const qb::Value* m = Vm::param(p, K("movie"));
+            // Enhanced > Skip Intro: the boot's movies are not played, modal
+            // or not; PlayMovieAndWait sees no movie playing and goes on.
+            if (m && skipMovie && skipMovie(m->str)) {
+                SDL_Log("skip intro: movie %s skipped", m->str.c_str());
+                skippedMovies.push_back(m->str);
+                return true;
+            }
             if (m && Vm::flag(p, K("noblack")) && MoviePlayer::available() && !SDL_getenv("GD10_NO_MOVIES")) {
                 const int slot = int(Vm::number(Vm::param(p, K("textureslot")), 0));
                 MovieSlot* s = open(m->str, slot, p);
