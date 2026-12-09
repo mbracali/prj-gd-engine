@@ -1,0 +1,75 @@
+# gd06 tapes (`.jsonl`), format 1
+
+A tape records one play of one song by the original game, one line per
+displayed frame, so the clean room can replay the same inputs and compare
+the results frame by frame. Tapes live in
+`~/.local/share/gd-engine/tapes/gd06/` and are never edited after
+recording; every tape is recorded twice and both files must be
+byte-identical.
+
+## 1. File
+
+- UTF-8 text, one JSON object per line, `\n` after every line (also the
+  last). No blank lines, no header line. Keys always in the order of
+  section 3. No spaces inside a line.
+- Name: `<song>_<difficulty>_<inputs>_<n>.jsonl`, `n` = 1 or 2 (the two
+  identical recordings). `<inputs>` says what played: `bot` = the game's own
+  autoplay; other input sets (and `seed<k>` for random input) are named by
+  the lab when recorded.
+- Recording conditions: one player, guitar (lead) part, quickplay, frame
+  time fixed at exactly 1/60 s (every frame's measured time is 1/60 s; the
+  game's own frame-time rules then apply). Song and difficulty are in the
+  file name.
+
+## 2. When lines are written
+
+- A line is written once per frame, at the end of the frame: after the
+  frame's input logic, judging, scoring and physics, before the next
+  frame's delta is computed. Its values are the state the frame left.
+- The game sets the song timer back to the lead-in (-8.000 s on
+  dreampolice) when the song is loaded and holds it there while the venue
+  loads. **Line 0** is the first frame whose song time is larger than the
+  previous frame's after that set-back (dreampolice: `-7.983333332`). Frames
+  before it (loading) are not recorded; their count depends on load time.
+- **Last line**: recording stops after 180 consecutive frames in which the
+  song time did not change (the timer stops when the song ends). Those 180
+  frames are written, so a tape ends with 180 lines of equal `song_time`.
+
+## 3. Fields (in this order)
+
+| Key | Type | Unit / encoding | Replay |
+| --- | --- | --- | --- |
+| `tick` | int | line index, 0 on line 0, +1 per line | index |
+| `song_time` | float, 9 decimals | seconds of song time the frame used (it advanced by `delta` before the frame's input logic) | compare |
+| `delta` | float (32-bit value, `%.9g`) | the frame time in seconds used this frame (1/60 s = `0.0166666675`) | feed |
+| `buttons` | int | frets held at the end of the frame, one hex digit per fret: green `0x10000`, red `0x1000`, yellow `0x100`, blue `0x10`, orange `0x1`, summed (example: green + yellow = 65792). Chart note bits 1/2/4/8/16 map to green/red/yellow/blue/orange | feed |
+| `strum` | int 0 or 1 | 1 = a strum is pressed in this frame | feed |
+| `whammy` | int 0 or 1 | 1 = whammy active in this frame (format 1 records on/off only, no bar position) | feed |
+| `random` | array of strings | every random number the game drew in this frame, in draw order, `"mt:<u32>"` or `"crt:<u32>"` (the game's two generators); empty on every line of the dreampolice tapes | compare |
+| `judged_hit_calls` | int | times a note was judged hit in this frame | compare |
+| `hit_note_events` | int | hit-note events raised in this frame | compare |
+| `notes_hit` | int | notes hit so far | compare |
+| `score` | number (`%.9g`, integral in all tapes) | score so far | compare |
+| `streak` | int | current streak | compare |
+| `multiplier` | int | the game's multiplier rule (MATCH G-14, G-15) applied to this line's `streak` and `star_power_active`: 1 to 4, x2 while active | compare |
+| `star_power` | number (`%.9g`) | star power amount, 0 to 100 | compare |
+| `star_power_active` | int 0 or 1 | star power in use | compare |
+| `meter` | number (`%.9g`) | rock meter, 0 to 2, 1.0 at line 0 | compare |
+| `total_notes` | int | notes judged so far (hit or missed) | compare |
+
+Numbers keep the original's 32-bit float values: compare `delta`, `score`,
+`star_power` and `meter` as 32-bit floats, `song_time` to 9 decimals.
+
+## 4. Replay
+
+Feed, per line: `delta` as the frame time, then `buttons`, `strum` and
+`whammy` as the controller state for that frame. Start the song timer at
+the lead-in, advance it by `delta` once per line, and compare every
+"compare" field after the frame. A replay matches when every compared
+field of every line is equal.
+
+In `bot` tapes the inputs are the game's own autoplay pattern (it never
+misses); whether the autoplay passes through the same hit-window check as a
+player is `UNKNOWN`, so `bot` tapes test scoring, meter and star power, not
+the window edges. Star power deploy input (button or tilt) is
+not in format 1: `UNKNOWN` until format 2 adds it.
