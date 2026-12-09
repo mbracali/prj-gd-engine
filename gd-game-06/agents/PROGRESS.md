@@ -25,9 +25,10 @@ continues from the first open gate below.
 | Gate | Status | Evidence | Commit |
 |---|---|---|---|
 | 0. Identify | pass | title ID 41560819 (default.xex exec info), README row gd-game-06 | |
-| T. Takeover audit | done 12-09 | agents/AUDIT.md: 2 fail, 3 partial, 4 fail, 5 not tested, 6 fail, 7 fail, 8 fail, 9 fail, 10 not tested, 11 partial. Real completeness 0 (gate 1 open: lab + tape). Public stays 0.34 (owner 12-09: keep until gates pass) | |
+| T. Takeover audit | done 12-09 | agents/AUDIT.md: 2 fail, 3 partial, 4 fail, 5 not tested, 6 fail, 7 fail, 8 fail, 9 fail, 10 not tested, 11 partial. Real completeness 0 at audit; 0.10 after gate 2 (12-09). Public stays 0.34 (owner 12-09: keep until gates pass) | |
 | 1. Study | pass 12-09 | specs README/formats/boot, MATCH.md 46 rows, REA refuses (6.7.0 and 7.0.0: unsupported format) -> Ghidra; ReXGlue lab in ~/gd-lab/gd06 plays to the first song; 2 identical tapes dreampolice expert bot (sha 451c9c43...) | see git log |
-| 2..11 | open | | |
+| 2. Data | pass 12-09 | clean rebuild 0 warnings; --formattest 40176 of 40178 files read, 0 problems (not covered: default.xex, $SYSTEMUPDATE); tester speccheck2.py agrees, 4 of 4 corruptions caught; 5 random files per type (seeds 101584, 271828, 90210) OK; single-colour textures 1,055 = research | e9505ca |
+| 3..11 | open | | |
 
 ### Provenance (where the code came from)
 
