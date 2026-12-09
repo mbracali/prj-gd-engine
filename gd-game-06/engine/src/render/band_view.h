@@ -83,6 +83,18 @@ public:
     void setReuseSkinning(bool on) { reuseSkin_ = on; }
     // `flipY`: drawn upside down (a target sampled as a texture).
     void setView(float aspect, bool writeAlpha, bool flipY = false) { aspect_ = aspect, writeAlpha_ = writeAlpha, flipY_ = flipY; }
+    // How bright it draws: the approximation's exposure, dynamic light
+    // scale and fill (GD06_BAND_EXPOSURE / _DYN / _FILL, read per view, not
+    // once a process), and a portrait's light (no venue light reaches the
+    // model: the model explorer, the chartest): an ambient fill and a key
+    // light from the camera. The model explorer sets its own (W12F-23).
+    struct Look {
+        float exposure = 1, dyn = 0.6f, fill = 0.25f;
+        float portraitAmbient = 0.35f, portraitKey = 0.8f;
+    };
+    static Look defaultLook();
+    void setLook(const Look& l) { look_ = l; }
+    const Look& look() const { return look_; }
     void shutdown();
 
     struct Instance {
@@ -137,6 +149,7 @@ private:
     void probeAcne(const Member& m, const void* skinned);
     gfx::RenderDevice* dev_ = nullptr;
     gfx::ProgramId program_;
+    Look look_ = defaultLook();
     std::shared_ptr<const matlib::Library> lib_;
     gh3shader::Programs gh3_;
     gh3shader::DynamicShadow shadow_;

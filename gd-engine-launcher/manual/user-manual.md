@@ -97,6 +97,7 @@ Reset view, Next animation, Turntable) can be clicked.
 | Reset the view | R | double-click | Y, right stick click | yellow fret |
 | Next animation | N, Tab | | X | blue fret |
 | Show instrument on / off | I | click the checkbox | left stick click | |
+| Light darker / brighter | [ / ] | the Light slider, its - / + (double-click the slider: 100%) | right shoulder + D-pad down / up | |
 | Turntable on / off | T | | left shoulder | orange fret |
 | Back to the list | Esc | right click on the list | B | red fret |
 

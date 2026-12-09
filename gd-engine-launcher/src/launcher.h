@@ -99,6 +99,11 @@ private:
     void exploreToggleFullscreen();        // hide the list and chrome, the model alone
     void exploreAnim(int dir);             // +1 next animation, -1 previous
     void exploreCapture();                 // a high-res, no-background PNG of the model, for wikis
+    // The Light control (W12F-23): the light on the models, 1 = the module's
+    // own portrait light; kept for the launcher's run. `step`: a keyboard /
+    // gamepad step (a toast says the value; a drag of the slider does not).
+    void exploreSetLight(float light, bool step);
+    float exploreLight_ = 1;
     void exploreFrame();
     void exploreDraw();
     void exploreDrawList(const gfx::Rect& panel);

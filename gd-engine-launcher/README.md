@@ -184,7 +184,15 @@ character to get it back). A character with a guitar, bass or drum kit shows
 a **Show instrument** checkbox under its card (a click, `I`, or the left
 stick's click; `GdExplorer::has_instrument` / `show_instrument`, gdul 0.1.6,
 read only when the module's `size` covers them); the choice stays for the
-next models.
+next models. A **Light** slider under it (a drag, its - / + buttons, `[` /
+`]`, or the right shoulder held + the D-pad's down / up; 25% to 300%, a
+double click on it goes back to 100%) sets how bright the module lights the
+models (`GdExplorer::set_brightness`, optional; the module returns 1 when
+the model shown takes it, so a GH III-family venue on its own lights shows
+no slider); it stays for the launcher's run. The GH III family (gd04, gd06,
+gd07, gd10) draws its models with the band's own material shaders under a
+portrait light (an ambient and a key light from the camera) whose lit front
+averages about the model's own colours; `tests/explore_light.sh` checks it.
 
 The list is grouped by kind; a group's header opens and closes it (click it,
 or green on it; left closes and right opens it; a search shows every match).
@@ -487,7 +495,7 @@ A new game needs a recipe in `scripts/build.sh` (`build_module_NN`): see
 
 | Variable | Effect |
 |---|---|
-| `GDUL_SCRIPT="<ms>:<cmd>[=<arg>];..."` | commands at those times since start: `up down left right green red yellow blue`, `drop=<file>` (a real drop event), `play=<game id>`, `explore=<game id>`, `shot=<file.bmp>`, `drag=1\|0` (the drop overlay), `toast=<text>`, `folders` (the disc folders dialog), `quit`; in the explorer also `collapse=<group text>\|all`, `expand=<group text>\|all`, `pick=<text>` (the first model whose name or path has it, shown at once), `search=<text>`, `orbit=<yaw>,<pitch>` (degrees), `zoom=<factor>`, `pan=<x>,<y>`, `clip=next`, `reset`, `turntable=0\|1`, `instrument=0\|1` (the Show instrument checkbox) |
+| `GDUL_SCRIPT="<ms>:<cmd>[=<arg>];..."` | commands at those times since start: `up down left right green red yellow blue`, `drop=<file>` (a real drop event), `play=<game id>`, `explore=<game id>`, `shot=<file.bmp>`, `drag=1\|0` (the drop overlay), `toast=<text>`, `folders` (the disc folders dialog), `quit`; in the explorer also `collapse=<group text>\|all`, `expand=<group text>\|all`, `pick=<text>` (the first model whose name or path has it, shown at once), `search=<text>`, `orbit=<yaw>,<pitch>` (degrees), `zoom=<factor>`, `pan=<x>,<y>`, `clip=next`, `reset`, `turntable=0\|1`, `instrument=0\|1` (the Show instrument checkbox), `light=<x>` (the Light control, 1 = 100%) |
 | `GDUL_WINDOW=<w>x<h>` | the starting window size |
 | `GDUL_GAME_QUIT_AFTER=<ms>` | quits each game that long after it starts |
 | `GDUL_GAME_ARGS="..."` | more arguments for the game, before the disc |

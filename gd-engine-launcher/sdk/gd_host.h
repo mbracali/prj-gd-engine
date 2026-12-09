@@ -235,6 +235,15 @@ typedef struct GdExplorer {
     int (*instrument_variant_count)(void* self);
     const char* (*instrument_variant_name)(void* self, int index);
     void (*set_instrument_variant)(void* self, int index);
+
+    // (gdul 1.1.x, optional: read only when `size` covers it.) The light on
+    // the models (the launcher's Light control): 1 is the module's own
+    // portrait light, 0.5 half as bright, 2 twice (the launcher sends 0.25 ..
+    // 3). It holds from the next draw on, for every model selected after it
+    // too. Returns 1 when the model shown takes it (0: a venue drawn with
+    // its own lights, nothing shown): the launcher shows its Light control
+    // for those only (it calls this after every select). NULL: no control.
+    int (*set_brightness)(void* self, float brightness);
 } GdExplorer;
 
 // A GdExplorer field the module has (its `size` covers it).

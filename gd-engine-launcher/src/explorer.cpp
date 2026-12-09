@@ -103,6 +103,12 @@ struct Launcher::Explore {
     // "Show instrument" (a character's guitar, bass or drum kit): the module has it, its state.
     bool hasInstrument = false, showInstrument = true;
     Rect instrumentBox;  // the checkbox, inside the viewer (window pixels; empty: not shown)
+    // The Light control: the module takes it for the model shown
+    // (set_brightness returned 1). Its slider's track and the - / + buttons
+    // (window pixels; empty: not shown); 1: the slider is dragged.
+    bool hasLight = false;
+    Rect lightTrack, lightMinus, lightPlus, lightBox;
+    int lightDrag = 0;
     double shownAt = 0;
     // Instrument variants (Guitar Hero / Rock Band / World Tour-era): the
     // module offers them (GdExplorer::instrument_variant_*); 0/1 means none.
@@ -130,6 +136,9 @@ struct Launcher::Explore {
     std::vector<uint8_t> frame;
     std::vector<bool> collapsed;  // per group: its models hidden (not while searching)
 };
+
+// The Light control's range and step (x the module's portrait light).
+constexpr float kLightMin = 0.25f, kLightMax = 3.0f, kLightStep = 0.1f;
 
 Launcher::Launcher() = default;
 Launcher::~Launcher() = default;
@@ -527,6 +536,33 @@ void Launcher::explorePress(Fret f) {
     }
 }
 
+// The Light control (W12F-23; [ / ], the right shoulder held + D-pad up /
+// down, a click or a drag on its slider): how bright the module lights the
+// models, from a quarter to three times its own portrait light.
+void Launcher::exploreSetLight(float light, bool step) {
+    light = std::clamp(std::round(light * 100) / 100, kLightMin, kLightMax);
+    Explore* ex = explore_.get();
+    if (step && ex && !ex->hasLight) {
+        sounds_.play(UiSound::Error);
+        toast(ex->shown >= 0 && ex->ok ? "The light of this model cannot change." : "Pick a model first.");
+        return;
+    }
+    if (std::fabs(light - exploreLight_) < 0.001f) {
+        if (step) sounds_.play(UiSound::Error);  // at the end of the range
+        return;
+    }
+    exploreLight_ = light;
+    if (ex) {
+        const GdExplorer* api = ex->session.api();
+        if (api && GD_EXPLORER_HAS(api, set_brightness)) api->set_brightness(api->self, exploreLight_);
+        if (step) {
+            sounds_.play(UiSound::Move);
+            toast("Light " + std::to_string(int(std::lround(exploreLight_ * 100))) + "%");
+        }
+        log_.add("explore " + ex->gameId + ": light " + std::to_string(int(std::lround(exploreLight_ * 100))) + "%");
+    }
+}
+
 // The "Show instrument" checkbox (I, the left stick's click, a click on it).
 void Launcher::exploreToggleInstrument() {
     Explore& ex = *explore_;
@@ -620,6 +656,14 @@ void Launcher::exploreCapture() {
             }
         }
     }
+    // How bright the model came out: the mean Rec. 709 luma (0..255) of its
+    // solid pixels, for the log (tests/explore_light.sh, W12F-23).
+    double lumaSum = 0;
+    size_t solid = 0;
+    for (size_t i = 0; i + 3 < rgba.size(); i += 4)
+        if (rgba[i + 3] > 200) lumaSum += 0.2126 * rgba[i] + 0.7152 * rgba[i + 1] + 0.0722 * rgba[i + 2], ++solid;
+    char luma[96];
+    SDL_snprintf(luma, sizeof luma, ", model luma %.1f over %zu pixels", solid ? lumaSum / double(solid) : 0.0, solid);
     // Crop tight to the model (a small margin), for wiki use.
     int cx = 0, cy = 0, cw = w, ch = h;
     if (maxX >= minX && maxY >= minY) {
@@ -643,7 +687,7 @@ void Launcher::exploreCapture() {
         sounds_.play(UiSound::Select);
         ex.captureAt = now_;
         toast("Saved " + std::to_string(cw) + "\xC3\x97" + std::to_string(ch) + " PNG \xC2\xB7 " + path);
-        log_.add("explore " + ex.gameId + ": captured " + path + " (" + std::to_string(cw) + "x" + std::to_string(ch) + ")");
+        log_.add("explore " + ex.gameId + ": captured " + path + " (" + std::to_string(cw) + "x" + std::to_string(ch) + luma + ")");
     } else {
         sounds_.play(UiSound::Error);
         toast("Could not write the screenshot.");
@@ -759,6 +803,8 @@ bool Launcher::exploreHandle(const SDL_Event& e) {
         case SDLK_V: case SDLK_F11: exploreToggleFullscreen(); return true;
         case SDLK_P: case SDLK_F12: exploreCapture(); return true;  // transparent, high-res PNG for wikis
         case SDLK_H: ex.showLegend = !ex.showLegend; sounds_.play(UiSound::Select); return true;
+        case SDLK_LEFTBRACKET: exploreSetLight(exploreLight_ - kLightStep, true); return true;  // darker
+        case SDLK_RIGHTBRACKET: exploreSetLight(exploreLight_ + kLightStep, true); return true;  // brighter
         case SDLK_LEFT: case SDLK_A: exploreMove(0, -1); return true;  // also on key repeat
         case SDLK_RIGHT: case SDLK_D: exploreMove(0, 1); return true;
         case SDLK_UP: case SDLK_W: exploreMove(-1, 0); return true;
@@ -781,6 +827,18 @@ bool Launcher::exploreHandle(const SDL_Event& e) {
                 else if (h.row == -7) exploreSongTogglePart(h.col);
                 return true;
             }
+        }
+        if (e.button.button == SDL_BUTTON_LEFT && ex.lightBox.w > 0 && ex.lightBox.contains(mx, my)) {
+            if (ex.lightMinus.contains(mx, my)) exploreSetLight(exploreLight_ - kLightStep, true);
+            else if (ex.lightPlus.contains(mx, my)) exploreSetLight(exploreLight_ + kLightStep, true);
+            else if (mx < ex.lightTrack.x - 10 * s_ || mx > ex.lightTrack.x + ex.lightTrack.w + 10 * s_) {
+            } else if (e.button.clicks >= 2) exploreSetLight(1, false);  // a double click on the slider: the module's own light
+            else {
+                ex.lightDrag = 1;
+                const float t = std::clamp((mx - ex.lightTrack.x) / std::max(1.f, ex.lightTrack.w), 0.f, 1.f);
+                exploreSetLight(kLightMin + t * (kLightMax - kLightMin), false);
+            }
+            return true;
         }
         if (e.button.button == SDL_BUTTON_LEFT && ex.instrumentBox.w > 0 && ex.instrumentBox.contains(mx, my)) {
             exploreToggleInstrument();
@@ -824,9 +882,15 @@ bool Launcher::exploreHandle(const SDL_Event& e) {
         return false;
     }
     case SDL_EVENT_MOUSE_BUTTON_UP:
-        ex.drag = 0;
+        ex.drag = 0, ex.lightDrag = 0;
         return true;
     case SDL_EVENT_MOUSE_MOTION: {
+        if (ex.lightDrag && ex.lightTrack.w > 0) {  // the Light slider
+            const float density = SDL_GetWindowPixelDensity(window_);
+            const float t = std::clamp((e.motion.x * density - ex.lightTrack.x) / std::max(1.f, ex.lightTrack.w), 0.f, 1.f);
+            exploreSetLight(kLightMin + t * (kLightMax - kLightMin), false);
+            return true;
+        }
         if (!ex.drag) return true;
         const float density = SDL_GetWindowPixelDensity(window_);
         const float mx = e.motion.x * density, my = e.motion.y * density;
@@ -871,6 +935,10 @@ bool Launcher::exploreHandle(const SDL_Event& e) {
         case SDL_GAMEPAD_BUTTON_RIGHT_SHOULDER: ex.panHeld = true; return true;
         case SDL_GAMEPAD_BUTTON_RIGHT_STICK: explorePress(Fret::Yellow); return true;
         case SDL_GAMEPAD_BUTTON_LEFT_STICK: exploreToggleInstrument(); return true;
+        case SDL_GAMEPAD_BUTTON_DPAD_UP: case SDL_GAMEPAD_BUTTON_DPAD_DOWN:  // with the right shoulder held: the light
+            if (!ex.panHeld) return false;
+            exploreSetLight(exploreLight_ + (e.gbutton.button == SDL_GAMEPAD_BUTTON_DPAD_UP ? kLightStep : -kLightStep), true);
+            return true;
         default: return false;
         }
     case SDL_EVENT_GAMEPAD_BUTTON_UP:
@@ -885,7 +953,8 @@ bool Launcher::exploreHandle(const SDL_Event& e) {
 // while it is open orbit=<yaw>,<pitch> (degrees), zoom=<factor>, pan=<x>,<y>
 // (model radii), search=<text>, pick=<text> (the first model whose name or
 // path has it, shown at once), clip=next, reset, turntable=0|1,
-// instrument=0|1 (the "Show instrument" checkbox).
+// instrument=0|1 (the "Show instrument" checkbox), light=<x> (the Light
+// control, 1 = the module's own light).
 bool Launcher::exploreScript(const std::string& cmd, const std::string& arg) {
     if (cmd == "explore") {
         auto& games = catalog_.games();
@@ -951,6 +1020,8 @@ bool Launcher::exploreScript(const std::string& cmd, const std::string& arg) {
         exploreSongTogglePart(std::atoi(arg.c_str()));
     } else if (cmd == "turntable") {
         ex.turntable = arg != "0";
+    } else if (cmd == "light") {  // the Light control: <x> (1 = the module's own light)
+        exploreSetLight(float(std::atof(arg.c_str())), false);
     } else if (cmd == "collapse" || cmd == "expand") {  // a group (its name has <arg>), or "all"
         const std::string want = lower(arg);
         for (size_t gi = 0; gi < ex.groups.size(); ++gi)
@@ -1007,6 +1078,8 @@ void Launcher::exploreLoad() {
     ex.variant = 0;
     ex.shownAt = double(SDL_GetTicksNS() - startNs_) / 1e9;
     const Explore::Item& it = ex.items[size_t(item)];
+    // The Light control: the module takes it for this model (not, say, a GH III venue on its own lights).
+    ex.hasLight = ex.ok && GD_EXPLORER_HAS(api, set_brightness) && api->set_brightness(api->self, exploreLight_) != 0;
     char secs[32];
     SDL_snprintf(secs, sizeof secs, "%.2f", double(SDL_GetTicksNS() - t0) / 1e9);
     log_.add("explore " + ex.gameId + ": " + it.group + " / " + it.name + (ex.ok ? " shown (" : " failed (") + ex.info + ", " + secs + " s)");
@@ -1144,7 +1217,7 @@ void Launcher::exploreDrawLegend() {
     const Row rows[] = {
         {"V / F11", "Fullscreen"}, {"Space", "Pause / resume turning"}, {"R", "Reset view & pose"},
         {"N / B", "Next / previous animation"}, {"I", "Instrument on / off"}, {"K", "Instrument variant"},
-        {"P / F12", "Save transparent PNG"}, {"/", "Search"}, {"H", "Hide this"},
+        {"[ / ]", "Light darker / brighter"}, {"P / F12", "Save transparent PNG"}, {"/", "Search"}, {"H", "Hide this"},
     };
     const int n = int(sizeof rows / sizeof rows[0]);
     float keyW = 0, whatW = 0;
@@ -1399,7 +1472,7 @@ void Launcher::exploreDrawViewer(const Rect& viewPx) {
     const float vx = viewPx.x / s_, vy = viewPx.y / s_, vw = viewPx.w / s_, vh = viewPx.h / s_;
     gfx_.ring(viewPx, withAlpha(kCream, 0.07f), 16 * s_, 1 * s_);
     if (ex.songPlaying >= 0) {  // the song player fills the viewer instead of a model
-        ex.instrumentBox = {};
+        ex.instrumentBox = ex.lightBox = {};
         exploreDrawPlayer(viewPx);
         return;
     }
@@ -1440,6 +1513,51 @@ void Launcher::exploreDrawViewer(const Rect& viewPx) {
         }
         text(FontId::SemiBold, 16, bx + 32, by + 1, label, hover ? kCream : kSand);
         ex.instrumentBox = hit;
+    }
+    // The Light control (W12F-23): a slider with - / + buttons, under the
+    // checkbox (or in its place), for a model whose module takes it.
+    ex.lightBox = ex.lightTrack = ex.lightMinus = ex.lightPlus = {};
+    if (ex.shown >= 0 && ex.ok && ex.hasLight && !loading) {
+        float mx = -1, my = -1;
+        SDL_GetMouseState(&mx, &my);
+        const float density = SDL_GetWindowPixelDensity(window_);
+        mx *= density, my *= density;
+        const float bx = vx + 26, by = vy + 112 + (ex.instrumentBox.w > 0 ? 42.f : 0.f);
+        const float labelW = measure(FontId::SemiBold, 13, "LIGHT", 1.8f), trackW = 150, pctW = measure(FontId::SemiBold, 15, "300%");
+        const Rect hit = R(bx - 6, by - 6, labelW + 12 + 26 + 10 + trackW + 10 + 26 + 12 + pctW + 12, 34);
+        const bool hover = hit.contains(mx, my) || ex.lightDrag;
+        const Color accent = fretColor(Fret::Yellow);
+        gfx_.rect(hit, rgb(0x0e0d10, hover ? 0.9f : 0.7f), 10 * s_);
+        float x = bx;
+        x += text(FontId::SemiBold, 13, x, by + 4, "LIGHT", kSand, 1.8f) + 12;
+        // A round button with a - or a +.
+        auto roundButton = [&](float cx, bool plus, bool on) {
+            const Rect r = R(cx, by - 2, 26, 26);
+            const bool h = on && r.contains(mx, my);
+            gfx_.rect(r, h ? gfx::mix(accent, kInk, 0.55f) : rgb(0x1f1b23, 0.95f), 13 * s_);
+            gfx_.ring(r, withAlpha(on ? accent : kCream, h ? 0.95f : on ? 0.55f : 0.15f), 13 * s_, 1.2f * s_);
+            const Color mark = on ? (h ? kCream : kSand) : kMuted;
+            gfx_.rect(R(cx + 7, by + 10, 12, 2), mark, 1 * s_);
+            if (plus) gfx_.rect(R(cx + 12, by + 5, 2, 12), mark, 1 * s_);
+            return r;
+        };
+        ex.lightMinus = roundButton(x, false, exploreLight_ > kLightMin + 0.001f);
+        x += 26 + 10;
+        const float t = (exploreLight_ - kLightMin) / (kLightMax - kLightMin);
+        const Rect track = R(x, by + 8, trackW, 6);
+        gfx_.rect(track, rgb(0x2a2630), 3 * s_);
+        gfx_.rect(R(x, by + 8, trackW * t, 6), accent, 3 * s_);
+        // The module's own light (100%): a tick on the track.
+        const float one = (1 - kLightMin) / (kLightMax - kLightMin);
+        gfx_.rect(R(x + trackW * one - 1, by + 4, 2, 14), withAlpha(kCream, 0.35f), 1 * s_);
+        gfx_.circle((x + trackW * t) * s_, (by + 11) * s_, (hover ? 8.f : 7.f) * s_, kCream);
+        gfx_.circle((x + trackW * t) * s_, (by + 11) * s_, (hover ? 5.f : 4.f) * s_, accent);
+        ex.lightTrack = track;
+        x += trackW + 10;
+        ex.lightPlus = roundButton(x, true, exploreLight_ < kLightMax - 0.001f);
+        x += 26 + 12;
+        text(FontId::SemiBold, 15, x, by + 2, std::to_string(int(std::lround(exploreLight_ * 100))) + "%", hover ? kCream : kSand);
+        ex.lightBox = hit;
     }
     if (ex.shown >= 0 && !ex.ok && !loading) {
         // What went wrong, in the middle.
