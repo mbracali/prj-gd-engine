@@ -87,7 +87,9 @@ NoteTrack buildTrack(const Chart& chart, Part part, int difficulty, const Tuning
         n.sustain = float(c.length) > 0.5f * first;
         n.holdMs = n.sustain ? int32_t(float(c.length) - tuning.whammyShorten * first) : 0;
         if (n.sustain && float(c.length) > tuning.whammyShorten * first)
-            n.maxSustainPoints = int(std::lround(tr.beatsBetween(float(c.time), float(c.time + c.length)) * 25.0f));
+            // The note's total: floor(25 x length / beat at the note) (gameplay-guitar.md 4,
+            // MATCH G-33: 37 = floor(25 x 0.653 / 0.436); the exact total rule is UNKNOWN).
+            n.maxSustainPoints = int(std::floor(25.0 * double(c.length) / std::max(1.0, double(tr.beatAt(float(c.time))))));
         tr.notes.push_back(n);
     }
     // Star Power phrases: the notes whose time lies in [time, time + length), the

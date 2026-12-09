@@ -133,6 +133,7 @@ private:
         st_.score = int64_t(st_.scoreExact);
     }
     void updateSustain(double now, double dt, const FrameInput& in);
+    bool finishSustain(double now);
     void updateStarPower(double now, double dt, const FrameInput& in);
 
     const NoteTrack& t_;
@@ -171,8 +172,7 @@ private:
     struct Sustain {
         int note = -1;
         double start = 0, end = 0;
-        double units = 0;  // points_per_note_per_beat units accrued
-        int awarded = 0;
-        double lastMs = 0;
+        int awarded = 0;       // sustain points paid (base, before the multiplier)
+        double strikeMs = 0;   // song time of the frame the note was struck
     } sus_;
 };

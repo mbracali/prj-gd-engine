@@ -19,7 +19,7 @@ struct TrackNote {
     bool hopo = false;    // natural HOPO XOR the 0x20 flip
     bool sustain = false; // length > 0.5 x first beat [C 0x82102E28]
     int32_t holdMs = 0;   // the length to hold: length - whammy_shorten x first beat [C 0x82102E28]
-    int maxSustainPoints = 0;  // round(length in beats x points_per_note_per_beat) [C 0x8210B774]
+    int maxSustainPoints = 0;  // floor(25 x length / beat at the note) (gameplay-guitar.md 4)
     int phrase = -1;      // index of the Star Power phrase it belongs to, or -1
     bool phraseLast = false;   // the phrase's last note
     int fretCount() const { return std::popcount(unsigned(frets)); }
