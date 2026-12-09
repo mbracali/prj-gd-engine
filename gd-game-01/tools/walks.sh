@@ -14,7 +14,7 @@
 #
 # Walks (all by default): selftest logo_skip band quickplay mouse enhanced
 # gamepads gamepads_pad store store_character tutorial_pause. song_end and career_win are run by name (each plays a whole song),
-# tutorial_cartoons, tutorial_pulloff and tutorial_wrapup_vo too, intro_music too (about 40 s each), skip_intro too, custom_preview too (needs the Rock Band .iso), custom_scroll too. "band" runs first when another walk needs its save.
+# tutorial_cartoons, tutorial_pulloff and tutorial_wrapup_vo too, intro_music too (about 40 s each), skip_intro too, screen_fit too, custom_preview too (needs the Rock Band .iso), custom_scroll too. "band" runs first when another walk needs its save.
 # The universal menus (universal_mechanisms.md) are covered by: logo_skip and
 # band (1.1.1 skips, 1.1.2 band naming, band_typing), mouse (1.1.3, credits skip,
 # song row hover, one Back in Enhanced),
@@ -101,6 +101,55 @@ walk_skip_intro() {
   [ "$(has skip_intro_on "movie .*: starts")" = 1 ] && on=0
   off=$(( ! $(has skip_intro_off "goto_screen splash") && ! $(has skip_intro_off "skip intro:") ))
   result skip_intro "$(( on && off ))" "on: no logos, no intro movie, the title within 8 s; off: still on the logos at 8 s"
+}
+
+# Enhanced > Screen Fit (W12F-20, #150), a 20:9 phone's window (2400 x 1080,
+# GD01_WINDOW) on the title with a band saved: fit, the 16:9 picture at
+# 240,0 1920x1080, the bar's inner edge at menu x 0 and the frame's outer 3%
+# each side black; stretch, the picture the whole window, the window's
+# corners at the menu's 0,0 and 1280,720, the frame's sides drawn
+# (GD01_SCREENFIT_PROBE logs the picture and the pointer; the shot is read back).
+walk_screen_fit() {
+  needs_band
+  local keep="$seed" s mode ok=1 sides
+  for mode in fit stretch; do
+    s="$work/screen_fit_seed_$mode" && rm -rf "$s" && cp -r "$keep" "$s"
+    printf '{"fps_counter": false, "skip_intro": true, "screen_mode": "windowed", "screen_fit": "%s"}\n' "$mode" > "$s/gd-engine/gd01/enhanced.json"
+    seed="$s"
+    run "screen_fit_$mode" 6000 "" GD01_WINDOW=2400x1080 GD01_SCREENFIT_PROBE=1
+    grep -m1 "screen fit" "$work/screen_fit_$mode.log" | sed 's/^.*screen fit/  screen fit/'
+    sides="$(python3 -I - "$work/screen_fit_$mode/shot.bmp" <<'PY'
+import struct, sys
+b = open(sys.argv[1], 'rb').read()
+off = struct.unpack_from('<I', b, 10)[0]
+hsize, w, h, _, bpp, comp = struct.unpack_from('<IiiHHI', b, 14)
+masks = struct.unpack_from('<IIII', b, 54) if (comp == 3 or hsize >= 56) and bpp == 32 else (0xff0000, 0xff00, 0xff, 0)
+H, bytes_px = abs(h), bpp // 8
+rgb = masks[:3]
+def drawn(x0, band):
+    n = a = 0
+    for y in range(0, H, 2):
+        row = off + y * ((w * bytes_px + 3) & ~3)
+        for x in range(x0, x0 + band, 2):
+            v = int.from_bytes(b[row + x * bytes_px: row + (x + 1) * bytes_px], 'little')
+            c = max(((v & m) >> ((m & -m).bit_length() - 1)) if m else 0 for m in rgb)
+            a += 1; n += c > 12
+    return n / a
+band = max(1, w * 3 // 100)
+print(w, H, "%.2f" % drawn(0, band), "%.2f" % drawn(w - band, band))
+PY
+)"
+    echo "  screen fit $mode: the shot ${sides:-not read} (width height, left / right drawn)"
+    if [ "$mode" = fit ]; then
+      grep -q "screen fit fit: window 2400x1080 .*picture 240,0 1920x1080, pointer (0.0,0.0)..(1280.0,720.0) from x 240" "$work/screen_fit_$mode.log" || ok=0
+      [ "${sides:-}" = "2400 1080 0.00 0.00" ] || ok=0
+    else
+      grep -q "screen fit stretch: window 2400x1080 .*picture 0,0 2400x1080, pointer (0.0,0.0)..(1280.0,720.0) from x 0" "$work/screen_fit_$mode.log" || ok=0
+      python3 -I -c "import sys; w,h,l,r=sys.argv[1].split(); sys.exit(0 if (w,h)==('2400','1080') and float(l)>0.05 and float(r)>0.05 else 1)" "${sides:-0 0 0 0}" || ok=0
+    fi
+  done
+  seed="$keep"
+  result screen_fit "$ok" "a 2400x1080 window: fit, the 16:9 picture between black bars, the pointer from the bar's edge; stretch, the whole window, drawn to its sides, the pointer from its corners"
 }
 
 # The intro movie plays alone (W12F-14, #182): first boot, logos (Enter), the
@@ -221,7 +270,7 @@ walk_song_end() {
 # then Credits, skipped with green (1.1.1).
 walk_mouse() {
   needs_band
-  run mouse 24000 "3000:click640_554,5500:click520_376,8000:click200_190,8500:click200_252,9000:click480_455,9300:keyUp,9400:keyUp,9500:keyUp,9700:keyReturn,10500:click490_687,13000:click520_376,15500:click490_687,18000:click600_564,21000:green" GD01_SKIP_BOOT=1
+  run mouse 24000 "3000:click640_554,5500:click520_376,8000:click200_190,8500:click200_252,9000:click480_489,9300:keyUp,9400:keyUp,9500:keyUp,9700:keyReturn,10500:click490_687,13000:click520_376,15500:click490_687,18000:click600_564,21000:green" GD01_SKIP_BOOT=1
   local backs
   backs=$(grep -c "goto_screen options" "$work/mouse.log")
   result mouse "$(( $(json "$(save mouse)/enhanced.json" "d['internal_res'] == '720'") && backs >= 4 && $(has mouse "goto_screen credits") ))" \
@@ -333,7 +382,7 @@ walk_enhanced() {
 walk_no_transitions() {
   local keys="" keep="$seed" i ms_on ms_off
   run nt_default 6000 "3000:click640_554" GD01_SKIP_BOOT=1
-  for i in $(seq 0 40); do keys+="$((2500 + i * 60)):keyDown,"; done
+  for i in $(seq 0 41); do keys+="$((2500 + i * 60)):keyDown,"; done
   run nt_set 7000 "${keys}5500:keyReturn" GD01_SKIP_BOOT=1 GD01_SCREEN=enhanced_settings
   seed="$work/nt_set/xdg"
   run nt_on 6000 "3000:click640_554" GD01_SKIP_BOOT=1
@@ -354,7 +403,7 @@ walk_easy_chords() {
   s="$work/easy_chords_seed" && rm -rf "$s" && cp -r "$seed" "$s"
   printf '{}\n' > "$s/gd-engine/gd01/enhanced.json"
   seed="$s"
-  for i in $(seq 0 42); do keys+="$((2500 + i * 60)):keyDown,"; done  # down to Easy Chords
+  for i in $(seq 0 43); do keys+="$((2500 + i * 60)):keyDown,"; done  # down to Easy Chords
   mkdir -p "$work/ec_default" "$work/ec_on"
   run ec_default 8000 "${keys}5200:keyDown,5400:keyDown,5600:keyReturn" GD01_SKIP_BOOT=1 GD01_SCREEN=enhanced_settings GD01_DIALOG="$work/ec_default"
   run ec_on 8000 "${keys}5200:keyReturn,5600:keyDown,5800:keyDown,6000:keyReturn" GD01_SKIP_BOOT=1 GD01_SCREEN=enhanced_settings GD01_DIALOG="$work/ec_on"
@@ -459,7 +508,7 @@ walk_enhanced_hdr() {
   printf '{"bloom":"original","graphics_backend":"local","settings_version":2}\n' > "$s/gd-engine/gd01/enhanced.json"
   seed="$s"
   keys=""
-  for i in $(seq 0 24); do keys+="$((2500 + i * 100)):keyDown,"; done  # down to the HDR row
+  for i in $(seq 0 25); do keys+="$((2500 + i * 100)):keyDown,"; done  # down to the HDR row
   run enhanced_hdr 9000 "${keys}5000:keyRight,5800:keyRight,6600:keyRight,7400:keyRight" GD01_SKIP_BOOT=1 GD01_SCREEN=enhanced_settings
   result enhanced_hdr "$(( $(json "$(save enhanced_hdr)/enhanced.json" "d['hdr'] == 'emulated'") && $(has enhanced_hdr "hdr: mode none") && \
     $(has enhanced_hdr "hdr: mode emulated - Emulated") && $(has enhanced_hdr "hdr: mode true - True HDR unavailable.*Using Emulated") ))" \

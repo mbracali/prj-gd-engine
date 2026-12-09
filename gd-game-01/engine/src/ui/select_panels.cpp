@@ -1143,6 +1143,12 @@ private:
              "Windowed; full screen at the desktop's resolution; or full screen without a border (a window covering "
              "the screen, the quickest to switch away from).",
              {{"windowed", "Windowed"}, {"fullscreen", "Full Screen"}, {"borderless", "Full Screen (No Border)"}}},
+            // W12F-20 (#150): wide phones' side bars.
+            {Kind::Choice, "screen_fit", "Screen Fit", true,
+             "Fit: the picture keeps its 16:9 shape, with black bars where the screen is wider or taller. Stretch: "
+             "the picture fills the whole screen (no side bars on a wide phone), widened to fit; the touch lanes and "
+             "the mouse follow it. Takes effect at once.",
+             {{"fit", "Fit (16:9)"}, {"stretch", "Stretch"}}},
             {Kind::Choice, "internal_res", "Resolution", true,
              "The resolution the game draws at before it is scaled to the window. Higher is sharper and costs more; "
              "above the window's own size it also smooths the edges (supersampling). The PS2 drew 640 x 448. "

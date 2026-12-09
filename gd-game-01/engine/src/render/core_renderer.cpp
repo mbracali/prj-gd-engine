@@ -7,6 +7,8 @@
 
 #include "render/core_renderer.h"
 
+#include "gd/core/render/screen_fit.h"
+
 #include "platform/paths.h"
 
 #include <algorithm>
@@ -431,10 +433,11 @@ void CoreRenderer::beginFrame(SDL_Color clear) {
     ensureFrame();
     const int w = frameW_, h = frameH_;
     int* viewport = r_.viewport_;
-    float scale = std::min(w / kScreenW, h / kScreenH);
-    int vw = int(kScreenW * scale), vh = int(kScreenH * scale);
-    viewport[0] = (w - vw) / 2;
-    viewport[1] = (h - vh) / 2;
+    // Enhanced > Screen (W12F-20, #150): letterboxed (fit) or the whole window (stretch).
+    const gd::core::render::FitRect fit = gd::core::render::fitRect(w, h, kScreenW, kScreenH);
+    const int vw = fit.w, vh = fit.h;
+    viewport[0] = fit.x;
+    viewport[1] = fit.y;
     viewport[2] = vw;
     viewport[3] = vh;
     // Local clears the frame to opaque black, then the viewport to `clear`
@@ -556,7 +559,8 @@ void CoreRenderer::endWide() {
 
 void CoreRenderer::clip43() {
     const int* viewport = r_.viewport_;
-    int w = std::min(viewport[2], viewport[3] * 4 / 3);
+    // The 4:3 middle; stretched, the frame's own 3/4 (widened as the frame is).
+    int w = gd::core::render::screenFit() == gd::core::render::ScreenFit::Stretch ? viewport[2] * 3 / 4 : std::min(viewport[2], viewport[3] * 4 / 3);
     sc_[0] = viewport[0] + (viewport[2] - w) / 2, sc_[1] = viewport[1], sc_[2] = w, sc_[3] = viewport[3];
     rectsDirty_ = true;
 }

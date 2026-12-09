@@ -2,6 +2,8 @@
 // Guitar Dream Engine, https://github.com/mbracali/prj-gd-engine. See LICENSE and LICENSE-ADDITIONAL-TERMS.md.
 #include "render/renderer.h"
 
+#include "gd/core/render/screen_fit.h"
+
 #include <algorithm>
 #include <cmath>
 #include <cstdio>
@@ -524,10 +526,11 @@ void Renderer::beginFrame(SDL_Color clear) {
         }
     }
     bindMain();
-    float scale = std::min(w / kScreenW, h / kScreenH);
-    int vw = int(kScreenW * scale), vh = int(kScreenH * scale);
-    viewport_[0] = (w - vw) / 2;
-    viewport_[1] = (h - vh) / 2;
+    // Enhanced > Screen (W12F-20, #150): letterboxed (fit) or the whole window (stretch).
+    const gd::core::render::FitRect fit = gd::core::render::fitRect(w, h, kScreenW, kScreenH);
+    const int vw = fit.w, vh = fit.h;
+    viewport_[0] = fit.x;
+    viewport_[1] = fit.y;
     viewport_[2] = vw;
     viewport_[3] = vh;
 
@@ -900,7 +903,8 @@ void Renderer::endWide() {
 
 void Renderer::clip43() {
     if (core_) return core_->clip43();
-    int w = std::min(viewport_[2], viewport_[3] * 4 / 3);
+    // The 4:3 middle; stretched, the frame's own 3/4 (widened as the frame is).
+    int w = gd::core::render::screenFit() == gd::core::render::ScreenFit::Stretch ? viewport_[2] * 3 / 4 : std::min(viewport_[2], viewport_[3] * 4 / 3);
     gl::glScissor(viewport_[0] + (viewport_[2] - w) / 2, viewport_[1], w, viewport_[3]);
 }
 
@@ -1117,11 +1121,8 @@ void Renderer::windowToMenu(float x, float y, float& mx, float& my) const {
     SDL_GetWindowSizeInPixels(window_, &w, &h);
     float density = SDL_GetWindowPixelDensity(window_);
     if (density <= 0) density = 1;
-    float scale = std::min(w / kScreenW, h / kScreenH);
-    float vw = kScreenW * scale, vh = kScreenH * scale;
-    float ox = (w - vw) / 2, oy = (h - vh) / 2;
-    mx = (x * density - ox) / vw * kScreenW;
-    my = (y * density - oy) / vh * kScreenH;
+    // Letterboxed or stretched as the picture is (Enhanced > Screen, W12F-20).
+    gd::core::render::toLogical(x * density, y * density, float(w), float(h), kScreenW, kScreenH, mx, my);
 }
 
 void Renderer::fillRect(float x, float y, float w, float h, SDL_Color c) {

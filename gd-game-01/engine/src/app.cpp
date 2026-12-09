@@ -32,6 +32,7 @@
 #include "game/song_db.h"
 #include "input/input.h"
 #include "gd/core/render/device.h"
+#include "gd/core/render/screen_fit.h"
 #include "render/hdr_output.h"
 #include "render/highway.h"
 #include "render/scene_renderer.h"
@@ -201,6 +202,7 @@ const std::map<std::string, Json>& enhancedDefaults() {
         {"mouse", Json::boolean(true)},           {"touch", Json::boolean(false)},
         {"shake_whammy", Json::boolean(true)},
         {"screen_mode", Json::string("windowed")},
+        {"screen_fit", Json::string("fit")},  // Enhanced > Screen Fit (W12F-20, #150): letterboxed, as before
         {"max_fps", Json::string("120")},         {"fps_counter", Json::boolean(false)},
         {"internal_res", Json::string("1080")},   {"ai_upscaling_mode", Json::string("quality")},
         {"hopo_mode", Json::string("original")},  {"no_shaky_cam", Json::boolean(false)},
@@ -237,6 +239,7 @@ const std::map<std::string, Json>& enhancedDefaults() {
 const std::map<std::string, std::set<std::string>>& enhancedChoices() {
     static const std::map<std::string, std::set<std::string>> c = {
         {"screen_mode", {"windowed", "fullscreen", "borderless"}},
+        {"screen_fit", {"fit", "stretch"}},
         {"max_fps", {"60", "120", "144", "240", "unlimited"}},
         {"internal_res", {"448", "480", "720", "800", "900", "1080", "1440", "2160"}},
         {"antialiasing", {"none", "fxaa", "ssaa", "taa"}},
@@ -1306,6 +1309,23 @@ void App::captureDebugScreenshot() {
     if (walls.size() > 1) {
         out = out.substr(0, out.rfind('.')) + "_" + std::to_string(int(walls[next])) + ".bmp";
     }
+    // GD01_SCREENFIT_PROBE=1 (tools/walks.sh screen_fit, W12F-20): where the
+    // picture is in the window and where the pointer maps (the mouse and
+    // touch both go through Renderer::windowToMenu), for Enhanced > Screen Fit.
+    if (SDL_getenv("GD01_SCREENFIT_PROBE")) {
+        int winW = 0, winH = 0, pw = 0, ph = 0;
+        SDL_GetWindowSize(window_, &winW, &winH);
+        SDL_GetWindowSizeInPixels(window_, &pw, &ph);
+        const bool stretch = gd::core::render::screenFit() == gd::core::render::ScreenFit::Stretch;
+        const float edge = stretch ? 0.0f : (float(winW) - float(winH) * kScreenW / kScreenH) * 0.5f;
+        float ax = 0, ay = 0, bx = 0, by = 0;
+        renderer_.windowToMenu(edge, 0, ax, ay);
+        renderer_.windowToMenu(float(winW) - edge, float(winH), bx, by);
+        SDL_Log("screen fit %s: window %dx%d (%dx%d pixels), picture %d,%d %dx%d, pointer (%.1f,%.1f)..(%.1f,%.1f) from x %.0f",
+                gd::core::render::screenFitName(gd::core::render::screenFit()), winW, winH, pw, ph, renderer_.viewportX(),
+                renderer_.viewportY(), renderer_.viewportWidth(), renderer_.viewportHeight(), double(ax), double(ay), double(bx),
+                double(by), double(edge));
+    }
     Image img = renderer_.readPixels();
     if (SDL_Surface* shot = SDL_CreateSurfaceFrom(img.width, img.height, SDL_PIXELFORMAT_RGBA32, img.rgba.data(), img.width * 4)) {
         SDL_SaveBMP(shot, out.c_str());
@@ -2337,6 +2357,9 @@ void App::applyEnhanced() {
     SDL_SetHint(SDL_HINT_TOUCH_MOUSE_EVENTS, enhancedOn("touch") ? "0" : "1");
     input_.setGamepadPlay(true);  // XInput controllers and Rock Band guitars are always on
     input_.setRockBand(true);
+    // Enhanced > Screen Fit (W12F-20, #150): the picture letterboxed or the
+    // whole window; the renderer's viewport and windowToMenu (mouse, touch) follow it.
+    gd::core::render::screenFit() = gd::core::render::screenFitFromString(enhanced("screen_fit").str());
     if (venue_) {
         venue_->setStrongerBokeh(enhancedLevel("bokeh") >= 3);
         venue_->setShakyCamera(!enhancedOn("no_shaky_cam"));

@@ -99,6 +99,8 @@ public:
     bool ensureBlurProgram();  // builds the depth-of-field program on first use
     int viewportHeight() const { return viewport_[3]; }
     int viewportWidth() const { return viewport_[2]; }
+    int viewportX() const { return viewport_[0]; }
+    int viewportY() const { return viewport_[1]; }
     // Window depth (0..1) at viewport pixel (x, y from the bottom), or 1.
     float readDepth(int x, int y);
     // Depth samples read back without stalling the GPU: readDepthsAsync copies
