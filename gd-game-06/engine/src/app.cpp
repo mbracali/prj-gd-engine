@@ -1601,7 +1601,13 @@ void App::frame() {
         // and the judge (step 3), the scripts (step 3's spawned scripts),
         // then the physics (step 4: the venue's update, the band), then the
         // drawing (step 5).
-        song_->advance(canvas_, mixer_);
+        // The frame's delta (boot.md 4.6: a 32-bit float, then x the slow
+        // motion); 0 while the song is paused (its timer stops).
+        {
+            const float slomo = front_ ? front_->vm().slomo() : 1.0f;
+            const float deltaS = front_ && front_->songPaused ? 0.0f : float(FrontEnd::deltaMs(frameWallMs_) / 1000.0) * slomo;
+            song_->advance(canvas_, mixer_, deltaS);
+        }
         tickMark("song timer " + fmtMs(song_->songMs()) + ", input logic + judge x" + std::to_string(song_->lastTickSteps()));
         if (front_) front_->songClockMs = song_->songMs();
         if (front_ && song_->syncCheck().measured) {
@@ -1735,6 +1741,9 @@ void App::frame() {
         front_->songRequest.pending = false;
         // The loading screen goes with the song's start (GH3: after its async loads) [C script start_gem_scroller].
         front_->vm().spawn(qbkey::key("destroy_loading_screen"), qb::Struct{});
+        // Then the slow motion back to the practice speed (current_speedfactor;
+        // 1.0 outside practice), before the song proper (gameplay-guitar.md 1, 6).
+        front_->vm().setSlomo(qs::Vm::number(front_->vm().global(qbkey::key("current_speedfactor")), 1.0f));
         const SongInfo* info = nullptr;
         for (const SongInfo& s : songs_.songs())
             if (s.checksum == front_->songRequest.song) info = &s;
@@ -1867,6 +1876,7 @@ void App::frame() {
         const uint64_t nowNs = SDL_GetTicksNS();
         const double dt = std::max(0.0, frameWallMs_);
         canvas_.begin(SDL_Color{0, 0, 0, 255});
+        const uint64_t dcBegin = canvas_.renderer().device().drawCalls();
         // The Enhanced backdrop, made once while the menus run (drawn unseen
         // under the first screen, which covers it).
         if (!backdrop_ && !backdropTried_ && front_->flowState() == "bootup_press_any_button_fs") prepareMenuBackdrop();
@@ -1902,12 +1912,21 @@ void App::frame() {
             drawSongError();
             if (restartNav_) canvas_.flush(), canvas_.fillRect(0, 0, kScreenW, kScreenH, SDL_Color{0, 0, 0, 255});  // the boot screens unseen
         }
-        overlay();
+        // A save (a flow state made by memcard_sequence_begin_*): on this
+        // console no popup of its own, the screen behind kept as it was for
+        // as long as the save runs (boot.md 4.8): a frame that drew nothing
+        // is not presented, the overlay (FPS counter) not drawn over it.
+        bool saving = false;
+        if (const qb::Value* fs = front_->vm().global(qbkey::key(front_->flowState())); fs && fs->st)
+            if (const qb::Value* cr = fs->st->find(qbkey::key("Create")))
+                saving = cr->key == qbkey::key("memcard_sequence_begin_autosave") || cr->key == qbkey::key("memcard_sequence_begin_save");
+        canvas_.flush();
+        if (!saving || canvas_.renderer().device().drawCalls() != dcBegin) overlay();
         captureMenuScreenshot(canvas_, double(nowNs - startNs_) / 1e6, -1e9);  // no song
         if (options_.walk == "screen_fit") sampleScreenFit();
         // A frame that drew nothing (a screen gone, the next not drawn yet:
         // the song's end before the results) keeps the last picture (Canvas::end).
-        canvas_.end(true);
+        canvas_.end(true, saving ? -1.0 : Canvas::kMaxHoldMs);
         return;
     }
     canvas_.begin(SDL_Color{0, 0, 0, 255});

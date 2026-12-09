@@ -44,7 +44,9 @@ struct IntroTransition {
 IntroTransition introTransition(const Globals& g, uint32_t key) {
     IntroTransition t;
     // debugintro plays as intro [C script Transition_SelectTransition].
-    static const char* const kNames[] = {"FastIntro", "Intro", "Encore", "Boss", "Practice", "Immediate", "RestartEncore", "RestartBoss"};
+    // Every Default_<name>_Transition a song starts with (gameplay-guitar.md 1's lead-in table).
+    static const char* const kNames[] = {"FastIntro", "Intro",      "Encore",       "Boss",     "Practice",           "Immediate",
+                                         "RestartEncore", "RestartBoss", "PreEncore", "PreBoss", "PreAerosmith", "Aerosmith_Entrance", "DMCIntro"};
     std::string name = "FastIntro";
     for (const char* n : kNames)
         if (key == qbkey::key(n)) name = n;
@@ -309,7 +311,10 @@ bool SongScreen::start(const Disc& disc, const Globals& g, const SongInfo& song,
             }
         }
     }
-    stepMs_ = startMs_ - leadInMs_;
+    // The song timer: (start time - transition time) / 1000 s, held there
+    // through the setup (gameplay-guitar.md 1).
+    timerS_ = (startMs_ - leadInMs_) / 1000.0;
+    stepMs_ = timerS_ * 1000.0;
     if (twoPlayers_)
         SDL_Log("song %s (%s): %s, %s / %s%s", song.name.c_str(), song.title.c_str(), gameModeName(setup.mode), difficultyName(difficulty_),
                 difficultyName(setup.difficulty[1]), setup.suddenDeath ? ", sudden death" : "");
@@ -350,19 +355,20 @@ void SongScreen::apply(const InputEvent& e) {
 }
 
 void SongScreen::tick(double nowMs, Mixer& mixer) {
-    // The judge runs on its own fixed 60 Hz steps up to the song clock, so
-    // any frame rate plays the same (guidelines: frame-rate independence).
-    // The steps' wall clock, for the frets and strums each one takes (W12F-16).
-    const uint64_t tickNs = SDL_GetTicksNS();
+    // One input-logic and judge pass per frame, at this frame's song time
+    // (gameplay-guitar.md 1, MATCH G-34): the controller as read this frame
+    // (every fret / strum event up to now), the step the timer just took.
     lastTickSteps_ = 0;
-    while (stepMs_ + kStepMs <= nowMs) {
-        stepMs_ += kStepMs;
+    const double stepDt = nowMs - stepMs_;
+    if (stepDt <= 0) return;  // paused: the timer did not move
+    {
+        stepMs_ = nowMs;
         ++lastTickSteps_;
-        inputs_.drain(InputSteps::stepWallNs(tickNs, nowMs, stepMs_, speed_), [&](const InputEvent& e) { apply(e); });
+        inputs_.drain(SDL_GetTicksNS(), [&](const InputEvent& e) { apply(e); });
         // Decided (a fail, a KO, a boss beaten): the gem scroller stops [C
         // kill_gem_scroller]. Won: nothing is left to judge (a walk's forced
         // end stops the judge too); play_outro kills the song's iterators [C].
-        if (match_->outcome() != Match::Outcome::None || won_) continue;
+        if (match_->outcome() != Match::Outcome::None || won_) return;
         std::array<FrameInput, 2> in{};
         for (size_t p = 0; p < 2; ++p) {
             in[p].frets = held_[p];
@@ -374,7 +380,7 @@ void SongScreen::tick(double nowMs, Mixer& mixer) {
             in[p].whammy = whammy(int(p));
             strum_[p] = false;
         }
-        match_->frame(stepMs_, kStepMs, in);
+        match_->frame(stepMs_, stepDt, in);
         for (int p = 0; p < match_->players(); ++p) shownHeld_[size_t(p)] = match_->shownInput(p).frets;
         // The venue's update (the band's animation and physics) waits for
         // the frame's physics step, after the scripts (boot.md 4.5 steps 3, 4: physics()).
@@ -394,7 +400,7 @@ void SongScreen::tick(double nowMs, Mixer& mixer) {
         for (int p = 0; p < match_->players(); ++p) {
             Player& pl = match_->player(p);
             Highway2D& hw = p == 0 ? highway_ : highway2_;
-            hw.step(pl.stats(), stepMs_, kStepMs, match_->battleMode(), twoModes);
+            hw.step(pl.stats(), stepMs_, stepDt, match_->battleMode(), twoModes);
             hw.stepTails(pl, match_->track(p), stepMs_, whammy(p), !match_->battleMode());
             const bool other = match_->mode() == GameMode::Coop || match_->mode() == GameMode::Boss;
             for (const PlayerEvent& ev : pl.events()) {
@@ -437,7 +443,7 @@ void SongScreen::tick(double nowMs, Mixer& mixer) {
 }
 
 bool SongScreen::frame(Canvas& canvas, Mixer& mixer, const TextureCache* textures) {
-    advance(canvas, mixer);
+    advance(canvas, mixer, float(kStepMs / 1000.0));
     physics();
     return finish(canvas, mixer, textures);
 }
@@ -450,7 +456,7 @@ void SongScreen::physics() {
     venueSteps_.clear();
 }
 
-void SongScreen::advance(Canvas& canvas, Mixer& mixer) {
+void SongScreen::advance(Canvas& canvas, Mixer& mixer, float deltaS) {
     if (holdClock_) {
         holdClock_ = false;
         std::string verr;
@@ -468,7 +474,26 @@ void SongScreen::advance(Canvas& canvas, Mixer& mixer) {
     // lead-in's silent frames before the song's first sample): the song's
     // time is it plus the start. It subtracted the lead-in a second time,
     // so the music played 3 s (then, with the 8 s intro, 8 s) ahead of the gems.
-    const double now = mixer.frameTimeMs() + startMs_;
+    // The song timer: + the frame's delta, once per frame, nothing else
+    // (no audio clock). [Assumed (UNKNOWN in gameplay-guitar.md 1): the step
+    // is the delta times the slow motion (practice's speed), and the first
+    // step is taken on the song's first frame after the loading screen's removal.]
+    timerS_ += double(deltaS);
+    const double now = timerS_ * 1000.0;
+    // The audio follows the timer: ahead by more than 20 ms (a long frame,
+    // its delta capped), it waits until the timer reaches it.
+    // (Not while the song is paused: deltaS 0, the pause menu owns the mixer.)
+    if (deltaS > 0) {
+        const double audio = mixer.songTimeMs() + startMs_;
+        if (audio - now > 20.0) {
+            if (!audioHeld_) ++audioHolds_;
+            mixer.setPaused(true), audioHeld_ = true;
+        } else if (audioHeld_ && audio <= now) {
+            mixer.setPaused(false), audioHeld_ = false;
+        } else if (audioHeld_) {
+            mixer.setPaused(true);  // a resume from the pause menu let it go on
+        }
+    }
     // The first gem's arrival against the clocks (walk practice's sync check):
     // the frame clock where it reaches its time, the wall clock since the
     // first frame scaled by the speed, and the audio's own clock.

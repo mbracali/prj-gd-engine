@@ -1614,7 +1614,9 @@ bool Walk::act(const std::string& what, FrontEnd& fe, WalkHost& host) {
                     s.noteMs, s.lateMs, s.clockErrMs, s.audioErrMs);
         if (!s.measured) return fail("sync: no first gem measured");
         if (std::fabs(s.speed - want) > 0.01f) return fail("sync: speed " + std::to_string(s.speed));
-        if (s.lateMs < 0 || s.lateMs > 40.0 * s.speed || std::fabs(s.clockErrMs) > 40 || std::fabs(s.audioErrMs) > 25) return fail("sync: out of step");
+        // The song timer follows the frames, not the wall clock (gameplay-guitar.md 1:
+        // no resynchronisation), so the wall clock is shown only; the audio follows the timer.
+        if (s.lateMs < 0 || s.lateMs > 40.0 * s.speed || std::fabs(s.audioErrMs) > 25) return fail("sync: out of step");
         return true;
     }
     if (starts("check:preview:")) {
@@ -1918,9 +1920,31 @@ bool Walk::nativeTest(FrontEnd& fe) {
         calls -= 9999;
         std::string hist;
         for (int k = 0; k <= 9; ++k) hist += " " + std::to_string(counts[k]);
-        std::printf("native GetRandomValue a=0 b=9 integer x10000: %d..%d, counts 0..9:%s  [spec: an integer from a to b; upper end inclusive: UNKNOWN]\n", lo,
-                    hi, hist.c_str());
-        if (!ints) ++differs, std::printf("native GetRandomValue: no integer result DIFFERS\n");
+        // Both ends as likely as the middle (boot.md 4.7): each within 15 % of the mean count.
+        bool even = lo == 0 && hi == 9;
+        for (int k = 0; k <= 9; ++k) even = even && std::abs(counts[k] - 1000) < 150;
+        std::printf("native GetRandomValue a=0 b=9 integer x10000: %d..%d, counts 0..9:%s  [spec: a + floor(u (b-a+1) / 65536), 0 and 9 included, equal weight] %s\n",
+                    lo, hi, hist.c_str(), even ? "ok" : "DIFFERS");
+        if (!ints || !even) ++differs;
+        r = call("GetRandomValue", with({{"name", flagKey("r")}, {"_", flagKey("integer")}, {"a", Vm::makeInt(9)}, {"b", Vm::makeInt(0)}}));
+        const qb::Value* sw = field(r, "r");
+        show("GetRandomValue integer a=9 b=0 (swapped)", r, "an integer in 0..9", sw && sw->type == qb::Type::Int && sw->i >= 0 && sw->i <= 9);
+        float flo = 1e9f, fhi = -1e9f;
+        bool floats = true;
+        for (int k = 0; k < 2000; ++k) {
+            r = call("GetRandomValue", with({{"name", flagKey("f")}, {"a", Vm::makeFloat(0.1f)}, {"b", Vm::makeFloat(0.3f)}}));
+            const qb::Value* v = field(r, "f");
+            if (!v || v->type != qb::Type::Float) {
+                floats = false;
+                break;
+            }
+            flo = std::min(flo, v->f[0]), fhi = std::max(fhi, v->f[0]);
+        }
+        calls -= 1999;
+        const bool fok = floats && flo >= 0.1f && fhi <= 0.3f + 1e-6f && fhi > 0.29f && flo < 0.11f;
+        std::printf("native GetRandomValue a=0.1 b=0.3 (float) x2000: %.4f..%.4f  [spec: a + (b-a) k / 999, k = floor(u 1000 / 65536)] %s\n",
+                    double(flo), double(fhi), fok ? "ok" : "DIFFERS");
+        if (!fok) ++differs;
     }
     {
         qb::Value a;

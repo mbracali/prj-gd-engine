@@ -6,6 +6,7 @@
 #include <SDL3/SDL_timer.h>
 
 #include <algorithm>
+#include <cmath>
 #include <cstdio>
 #include <string>
 
@@ -90,9 +91,11 @@ void addCoreNatives(Vm& vm) {
         const qb::Value* n = Vm::positional(p);
         float amount = Vm::number(n, 1);
         if (Vm::flag(p, K("seconds")) || Vm::flag(p, K("second"))) {
-            // ignoreslomo: on the unscaled clock (boot.md 4.4).
+            // ignoreslomo: on the unscaled clock (boot.md 4.4). The duration
+            // truncated to whole ms first (seconds x 1000 toward zero, 4.7).
             run.waitTrue = Vm::flag(p, K("ignoreslomo"));
-            run.waitUntilMs = (run.waitTrue ? v.trueClockMs() : v.clockMs()) + double(amount) * 1000.0;
+            const double ms = std::trunc(double(amount) * 1000.0);
+            run.waitUntilMs = (run.waitTrue ? v.trueClockMs() : v.clockMs()) + ms;
         } else {
             run.waitFrames = std::max(1, int(amount + 0.5f));
         }
@@ -143,20 +146,10 @@ void addCoreNatives(Vm& vm) {
         v.logOnce("ScriptAssert in " + qbkey::name(run.name) + ": " + (s ? format(s->str, p, v) : std::string()));
         return true;
     });
-    // GetPlatform -> platform = Xenon (boot.md 4.7). Except in
-    // create_overwrite_menu, whose Xenon case is empty [C script
-    // menu_memcard_messages.qb: case PS3 'OVERWRITING...', case Xenon
-    // nothing, default 'SAVING...']: every autosave after the first
-    // overwrites, and memcard_save_file's 3 s (memcard_wait_for_timer) then
-    // showed 180 black frames after each song (GD06-093; walk quickplay's
-    // check:no_black). There the default case answers. OPEN (phase 3 spec
-    // gap): what the console shows during those 3 s.
+    // GetPlatform -> platform = Xenon (boot.md 4.7), in every script
+    // (create_overwrite_menu's empty Xenon case: boot.md 4.8).
     vm.addNative("GetPlatform", [](Vm&, ScriptRun& run, qb::Struct&) {
-        if (!run.frames.empty() && run.frames.back().locals) {
-            const Frame& f = run.frames.back();
-            const bool overwrite = f.code && f.code->name == K("create_overwrite_menu");
-            Vm::set(*f.locals, K("platform"), Vm::makeKey(overwrite ? K("PC") : K("Xenon")));
-        }
+        if (!run.frames.empty() && run.frames.back().locals) Vm::set(*run.frames.back().locals, K("platform"), Vm::makeKey(K("Xenon")));
         return true;
     });
     vm.addNative("IsXenon", [](Vm&, ScriptRun&, qb::Struct&) { return true; });
@@ -302,13 +295,26 @@ void addCoreNatives(Vm& vm) {
             Vm::set(*run.frames.back().locals, K("elapsedtime"), Vm::makeInt(int32_t(v.clockMs() - start)));
         return true;
     });
-    // Random numbers: GetRandomValue name = n a = lo b = hi [integer].
+    // GetRandomValue name = n a = lo b = hi [integer] (boot.md 4.7), u a
+    // 16-bit value of our generator (the console's sequence: UNKNOWN).
+    // integer: a, b swapped when a > b, n = a + floor(u (b - a + 1) / 65536),
+    // every value of a..b equally likely. Else k = floor(u R / 65536), R the
+    // resolution (default 1000; its parameter's name is not in boot.md:
+    // `resolution` [I], unused on the disc), n = a + (b - a) k / (R - 1), a float.
     vm.addNative("GetRandomValue", [](Vm& v, ScriptRun& run, qb::Struct& p) {
         const qb::Value* n = Vm::param(p, K("name"));
-        const float a = Vm::number(Vm::param(p, K("a")), 0), b = Vm::number(Vm::param(p, K("b")), 1);
         if (!n || run.frames.empty() || !run.frames.back().locals) return false;
-        const float r = a + (b - a) * float(v.rng()() % 100000) / 100000.0f;
-        Vm::set(*run.frames.back().locals, n->key, Vm::flag(p, K("integer")) ? Vm::makeInt(int32_t(r + 0.5f)) : Vm::makeFloat(r));
+        const int64_t u = int64_t(v.rng()() & 0xFFFFu);
+        if (Vm::flag(p, K("integer"))) {
+            int64_t a = int64_t(Vm::number(Vm::param(p, K("a")), 0)), b = int64_t(Vm::number(Vm::param(p, K("b")), 1));
+            if (a > b) std::swap(a, b);
+            Vm::set(*run.frames.back().locals, n->key, Vm::makeInt(int32_t(a + (u * (b - a + 1)) / 65536)));
+        } else {
+            const float a = Vm::number(Vm::param(p, K("a")), 0), b = Vm::number(Vm::param(p, K("b")), 1);
+            const int64_t r = std::max<int64_t>(2, int64_t(Vm::number(Vm::param(p, K("resolution")), 1000)));
+            const int64_t k = (u * r) / 65536;
+            Vm::set(*run.frames.back().locals, n->key, Vm::makeFloat(a + (b - a) * float(k) / float(r - 1)));
+        }
         return true;
     });
     // PermuteArray array = a newarrayname = n: a shuffled copy of a as the

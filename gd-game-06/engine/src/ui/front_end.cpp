@@ -255,16 +255,16 @@ void FrontEnd::update(double wallMs) {
     scene_->setSuspended(songPlaying || songOutro);  // the menus' characters wait while the song's band plays
     // One pass per displayed frame (boot.md 4.5): this frame's new presses,
     // then the scripts with the delta time (4.6) x the slow-motion factor.
-    // The native start_gem_scroller's `setslomo current_speedfactor`
-    // (practice's speed) applies while its song plays [C script
-    // start_gem_scroller; I: where it goes back to 1.0].
+    // The slow motion is the scripts' SetSlomo alone: the song start's 0.001
+    // then current_speedfactor (natives_game, App), and the practice end's
+    // 1.0 (gameplay-guitar.md 6).
     std::copy(std::begin(pad.pendingMakes), std::end(pad.pendingMakes), std::begin(pad.makes));
     std::fill(std::begin(pad.pendingMakes), std::end(pad.pendingMakes), 0u);
     pad.count = pad.pendingCount, pad.pendingCount = 0;
     if (pad.pendingDevice >= 0) pad.device = pad.pendingDevice, pad.pendingDevice = -1;
     const double trueDt = firstFrame_ ? kStepMs : deltaMs(wallMs);
     firstFrame_ = false;
-    const float slomo = vm_->slomo() * (songPlaying && !songPaused ? songRequest.speed : 1.0f);
+    const float slomo = vm_->slomo();
     const double dt = trueDt * double(slomo);
     lastFrame = {wallMs, dt, trueDt, slomo};
     ui_->advanceMovies(trueDt);

@@ -221,6 +221,9 @@ void addGameNatives(FrontEnd& fe, const Disc& disc, TextureCache& textures) {
         if (!diff) diff = v.global(K("current_difficulty"));
         const qb::Value* diff2 = Vm::param(p, K("difficulty2"));
         if (!diff2) diff2 = v.global(K("current_difficulty2"));
+        // The timer set to the lead-in and, in the same step, the slow motion
+        // to 0.001 through the setup (gameplay-guitar.md 1, 6).
+        v.setSlomo(0.001f);
         FrontEnd::SongRequest& r = fe.songRequest;
         r = FrontEnd::SongRequest{};
         fe.songSync = {};

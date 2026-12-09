@@ -111,7 +111,11 @@ public:
     // input logic and the judge's steps), then the app runs the scripts,
     // physics (the venue's updates: the band's animation and physics),
     // finish (the drawing, the song's end).
-    void advance(Canvas& canvas, Mixer& mixer);
+    // The song timer (gameplay-guitar.md 1): held at the lead-in through the
+    // setup, then + `deltaS` (the frame's 32-bit delta, boot.md 4.6, times
+    // the slow motion; 0 while paused) once per frame, summed in double;
+    // then one input-logic and judge pass at that time. The audio follows it.
+    void advance(Canvas& canvas, Mixer& mixer, float deltaS);
     void physics();
     bool finish(Canvas& canvas, Mixer& mixer, const TextureCache* textures);
     int lastPhysicsSteps() const { return lastPhysicsSteps_; }
@@ -137,6 +141,8 @@ public:
     // The judge's 60 Hz steps the last frame ran (GD06_FRAMEPROBE), its clock.
     int lastTickSteps() const { return lastTickSteps_; }
     double judgeMs() const { return stepMs_; }
+    double timerS() const { return timerS_; }  // the song timer (s, double)
+    int audioHolds() const { return audioHolds_; }  // times the audio waited for the timer
     Hud2D& hud() { return hud_; }
     // The HUD texts' font functions (both HUDs).
     void setHudText(Hud2D::TextFn text, Hud2D::WidthFn width) {
@@ -220,7 +226,10 @@ private:
     std::array<uint8_t, 2> shownHeld_{};
     std::array<double, 2> lastHammer_{-1e9, -1e9};  // Match::BattleSide::highwayPushAt last seen
     std::array<bool, 2> spSeen_{};  // Star Power on at the last step (handle_star_power's edge)
-    double stepMs_ = 0;      // the judge's own clock (60 Hz steps)
+    double stepMs_ = 0;      // the judge's last pass (song ms)
+    double timerS_ = 0;      // the song timer (gameplay-guitar.md 1)
+    bool audioHeld_ = false;  // the mixer paused: the audio ahead of the timer
+    int audioHolds_ = 0;
     int lastTickSteps_ = 0, lastPhysicsSteps_ = 0;
     struct VenueStep {
         double ms;

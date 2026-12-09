@@ -40,7 +40,8 @@ public:
     // screen until the next draws, rather than a black flash. A hold lasts
     // at most kMaxHoldMs (a screen that is really empty goes black after it).
     // Returns whether the frame was presented.
-    bool end(bool holdIfEmpty = false);
+    // `maxHoldMs` < 0: no limit (a save's screen, boot.md 4.8).
+    bool end(bool holdIfEmpty = false, double maxHoldMs = kMaxHoldMs);
     static constexpr double kMaxHoldMs = 250;
     // GD06_PERF: the time from begin() to the present (drawing, on the CPU)
     // and the frames drawn, summed until the caller clears them.
