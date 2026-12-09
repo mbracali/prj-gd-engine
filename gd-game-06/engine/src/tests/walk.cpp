@@ -771,6 +771,20 @@ Walk::Walk(const std::string& name) : name_(name) {
             else steps_.push_back({state, {B}, 20000});
         }
         steps_.push_back({"store_fs", {}, 20000});
+    } else if (name == "tutorial") {
+        // Training -> TUTORIAL -> the first lesson (run_training_script) ->
+        // Start: the lesson's pause (create_training_pause_handler's pad_start,
+        // show_training_pause_screen: CONTINUE, RESTART, QUIT) -> QUIT -> its
+        // warning (CANCEL, QUIT; tutorial_quit_warning waits 0.7 s first) ->
+        // QUIT: quit_tutorial, the lesson list [C scripts guitar_training_funcs.qb].
+        steps_ = boot;
+        steps_.push_back({"main_menu_fs", {"click:menu:main_menu_training_text"}, 10000});
+        steps_.push_back({"practice_select_mode_fs", {C}, 20000});      // TUTORIAL
+        steps_.push_back({"practice_tutorial_select_fs", {C}, 20000});  // the first lesson
+        steps_.push_back({"practice_play_tutorial_fs",
+                          {Op("wait", 3000), Op(Action::Start), Op(D, 800), Op(D, 300), Op(C, 300), Op(D, 1500), Op(C, 300)},
+                          20000});
+        steps_.push_back({"practice_tutorial_select_fs", {}, 20000});
     } else if (name == "practice") {
         // Training -> PRACTICE -> the first song -> difficulty -> VERSE 1 as
         // the start and the end section -> Slowest -> the section played ->
@@ -1037,7 +1051,11 @@ std::vector<Walk::Press> Walk::fuzzStep(FrontEnd& fe, bool songPlaying, double n
     fuzzWasSong_ = songPlaying;
     // The song itself (its play_song flow state), not a menu over it paused
     // (the pause menu and its options, a calibration): those are menus here.
-    const bool inSong = songPlaying && st.size() >= 12 && st.compare(st.size() - 12, 12, "play_song_fs") == 0;
+    // A tutorial lesson plays out as a song does: run_training_script's steps
+    // run on a clock and wait on their voice lines (the first lesson's first,
+    // en_tutorial_4a_01_god, is 43.6 s), so its flow state holds for minutes.
+    const bool inLesson = st == "practice_play_tutorial_fs";
+    const bool inSong = (songPlaying && st.size() >= 12 && st.compare(st.size() - 12, 12, "play_song_fs") == 0) || inLesson;
     if (st != fuzzState_ || inSong) {
         if (st != fuzzState_) ++fuzzVisited_[st], fuzzSame_ = 0;
         fuzzState_ = st, fuzzStateAt_ = now;
@@ -1089,6 +1107,24 @@ std::vector<Walk::Press> Walk::fuzzStep(FrontEnd& fe, bool songPlaying, double n
                     for (const auto& c : e->children) stack.push_back(c.get());
                 }
             }
+        // A lesson's way out: Start (its pause: CONTINUE, RESTART, QUIT,
+        // tutorial_pause_current_item), QUIT, then the warning's QUIT
+        // (tutorial_verify_quit_current_item 2) [C scripts guitar_training_funcs.qb].
+        if (inLesson) {
+            auto item = [&](const char* g) {
+                const qb::Value* v = fe.vm().global(qbkey::key(g));
+                return v ? int(v->number()) : 0;
+            };
+            Action a = Action::Start;
+            if (fe.ui().find(qbkey::key("tutorial_quit_warning_quit")))
+                a = item("tutorial_verify_quit_current_item") == 2 ? Action::Confirm : Action::Down;
+            else if (fe.ui().find(qbkey::key("lesson_quit_text")))
+                a = item("tutorial_pause_current_item") == 3 ? Action::Confirm : Action::Down;
+            fuzzNext_ = now + (a == Action::Confirm ? 1500 : 450);  // the warning comes 0.7 s after QUIT
+            out.push_back(Press{a, 0});
+            ++fuzzPresses_;
+            return out;
+        }
         if (!songPlaying) fuzzNoQuit_ = false;
         const bool pauseMenu = songPlaying && st.size() >= 8 && st.compare(st.size() - 8, 8, "pause_fs") == 0;
         Action a;

@@ -1517,7 +1517,12 @@ void App::songEvent(const InputEvent& ev) {
     if (front_ && ev.action == Action::Start && ev.down) {
         mixer_.setPaused(true);
         front_->songPaused = true, pauseSeen_ = false, pausedAtNs_ = SDL_GetTicksNS();
-        front_->startPressed();
+        // The pressing player's controller (playerN_status.controller): the
+        // pause menu is that controller's [C script gh3_start_pressed device_num].
+        int device = -1;
+        if (const qb::Value* ps = front_->vm().global(qbkey::key(ev.player == 1 ? "player2_status" : "player1_status")); ps && ps->st)
+            if (const qb::Value* c = qs::Vm::param(*ps->st, qbkey::key("controller"))) device = int(c->number());
+        front_->startPressed(device);
         return;
     }
     song_->handle(ev);
