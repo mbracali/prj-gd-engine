@@ -10,9 +10,10 @@ namespace {
 
 constexpr int kPointsPerNote = 50;         // points_per_note [C 0x829CD708 table]
 constexpr double kPointsPerBeat = 25;      // points_per_note_per_beat [C 0x829BC0BC table]
-// No sustain point before note time + 0.0827 s (0.066 input offset + one 1/60 frame;
-// gameplay-guitar.md 4: or "the frame after note + 0.066", UNKNOWN which).
-constexpr double kSustainStartMs = 82.7;
+// G-33 gate: a frame can pay sustain points when the previous frame's song
+// time is >= note time + 66 ms (the input offset). Exact offset within
+// (65.670, 66.009] ms and 32/64-bit comparison: UNKNOWN; 66.000 in double.
+constexpr double kSustainGateMs = 66.0;
 // gameplay-guitar.md 4: the sustain's start point is the strike frame's song
 // time + 50 ms (player 1 on every tape; what sets it: UNKNOWN), its
 // countdown the chart length - 108.5 ms (UNKNOWN whether 108.5 varies).
@@ -239,9 +240,9 @@ void Player::updateSustain(double now, double dt, const FrameInput& in) {
     // (countdown, finish) does not, then the sustain ends below its total.
     const bool released = !held;
     if (!killed) {
-        // Sustain points (gameplay-guitar.md 4, MATCH G-33), from the first
-        // frame at note time + 82.7 ms.
-        if (now >= double(n.time) + kSustainStartMs) {
+        // Sustain points (gameplay-guitar.md 4, MATCH G-33), from the frame
+        // after the first frame at note time + 66 ms.
+        if (prevNow_ >= double(n.time) + kSustainGateMs) {
             // 1. The float accumulator gains 25 x the time since the previous
             //    point / the fret-bar spacing at the previous point.
             const double point = now + kSustainPointLeadMs;
@@ -330,6 +331,7 @@ void Player::frame(double now, double dt, const FrameInput& raw) {
     FrameInput in = raw;
     in.frets = uint8_t(in.frets & ~dead_);
     frameIn_ = in, frameDt_ = dt, sustainStepped_ = false;
+    prevNow_ = lastNow_, lastNow_ = now;  // the previous frame's song time (G-33 gate)
     // G-17: q = the dead-zoned bar position (sign kept, rescaled to 0..1);
     // whammying when q changed by more than T since 5 frames earlier.
     {

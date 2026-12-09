@@ -172,6 +172,7 @@ private:
     FrameInput frameIn_{};
     double frameDt_ = 0;
     bool sustainStepped_ = false;
+    double prevNow_ = -1e18, lastNow_ = -1e18;  // song time of the previous / this frame, ms
     // G-17: the dead-zoned bar position of the last 5 frames, and whether
     // this frame is whammying.
     std::array<float, 5> whammyQ_{};
