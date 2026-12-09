@@ -45,7 +45,7 @@ byte-identical.
 | `buttons` | int | frets held at the end of the frame, one hex digit per fret: green `0x10000`, red `0x1000`, yellow `0x100`, blue `0x10`, orange `0x1`, summed (example: green + yellow = 65792). Chart note bits 1/2/4/8/16 map to green/red/yellow/blue/orange | feed |
 | `strum` | int 0 or 1 | 1 = a strum is pressed in this frame | feed |
 | `whammy` | int 0 or 1 | 1 = whammy active in this frame (format 1 records on/off only, no bar position) | feed |
-| `random` | array of strings | every random number the game drew in this frame, in draw order, `"mt:<u32>"` or `"crt:<u32>"` (the game's two generators); empty on every line of the dreampolice tapes | compare |
+| `random` | array of strings | every random number the game drew in this frame, in draw order, `"mt:<u32>"` or `"crt:<u32>"` (the game's two generators); empty on every line of the dreampolice tapes; see "Random draws" below | diagnostic (not compared) |
 | `judged_hit_calls` | int | times a note was judged hit in this frame | compare |
 | `hit_note_events` | int | hit-note events raised in this frame | compare |
 | `notes_hit` | int | notes hit so far | compare |
@@ -78,3 +78,34 @@ misses); whether the autoplay passes through the same hit-window check as a
 player is `UNKNOWN`, so `bot` tapes test scoring, meter and star power, not
 the window edges. Star power deploy input (button or tilt) is
 not in format 1. Format 2 = format 1 + the key `star_power_button` as the last key of every line; controller tapes (every `<inputs>` other than `bot`) recorded before 2026-12-09 are format 2. A one-frame press deploys star power on that frame (MATCH G-21); tilt is not recorded. Format 3 = format 2 + the key `whammy_raw` after `star_power_button` on every line; controller tapes recorded from 2026-12-09 on are format 3. Feed `whammy_raw` as the bar position of the frame; `whammy` (on/off) stays for comparison with format 1 and 2. A format 2 tape has no bar position: a replay of one cannot reproduce whammy star power (MATCH G-17). `bot` tapes stay format 1: the autoplay has no bar position and gains no star power from the whammy. Tapes are never converted between formats.
+
+## Random draws
+
+The `random` column is diagnostic: a replay does not compare it. No
+gameplay value on any tape recorded so far depends on a random draw.
+
+- `crt` draws on the gameplay tapes all come from the venue's particle
+  effect that a lightshow note 56 starts. Each such note gives a burst of 6
+  frames with 24 draws per frame, and each draw sets the start age of one
+  new particle. movinout has 14 lightshow notes 56 and 14 bursts (84
+  lines, 2,016 draws; the first is on line 4390, for the note at 65,189
+  ms). The bursts are the only draws of the run.
+- On every burst line the score, streak, multiplier, star power, meter
+  and note counts are the same as on the line before, except for the
+  sustain points of a held note on 4 lines (7947, 7950, 8304, 8307).
+  Those points follow the sustain rules (`gameplay-guitar.md` 4), not the
+  draws.
+- dreampolice has no lightshow note 56, and its tapes draw nothing.
+- `mt` draws: none on any tape recorded so far.
+- Which feature would use `mt` or a non-visual `crt` draw (for example a
+  random crowd, camera or band choice) is `UNKNOWN`.
+- The burst's first frame is the first frame whose song time plus one
+  frame's delta reaches the note's time; this holds for all 14 notes. The
+  exact offset is `UNKNOWN`: the bursts start from 6 to 17 ms before the
+  note.
+- Both generators keep one sequence each, shared by every user. A clean
+  room that draws its visual effects from its own generator stays in step
+  with the original's gameplay. Matching the `crt` values themselves
+  needs the same particle effect, the same seed and the same draw order:
+  `UNKNOWN` (seed not measured).
+
