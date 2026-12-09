@@ -258,18 +258,39 @@ does).
   difficulty played. dreampolice: no `_ENDOFSONG` marker; expert guitar
   ends at 239,036 + 515 = 239,551, expert rhythm at 239,036 + 721 =
   239,757, so E = 239,757.
-- The won sequence starts 2 s (the song-win delay) after the song time
-  reaches E: the "song won" event, then the "song won" transition (8,000
-  ms), which on its first frame sets star power to 0 for both players
-  (with the star power effects, the highway and the note events killed).
-  On the dreampolice expert `bot` tape the first frame at E + 2 s or later
-  is line 14985 (241.766680 s) and star power goes 100 to 0 on line 14987
-  (241.800013 s), 2 frames later; whether that 2-frame gap is fixed
-  (script passes between the wait's end, the event and the transition)
-  or depends on the wait rounding of `boot.md` 4.7: `UNKNOWN` (one case).
-- On that frame nothing else in the tape changes: multiplier 4, streak
+- The won sequence: 2 s (the song-win delay) after the song reaches E,
+  the "song won" event, then the "song won" transition (8,000 ms), which
+  sets star power to 0 for both players. Exact frames below.
+- Timing of the won sequence (lab log of the script waits and events on
+  the dreampolice expert `bot` run, every frame):
+  1. On the song's first frame (line 0, song time still at the lead-in,
+     before the timer's first step) a wait of (E - lead-in start) / 1000
+     s starts: 247.757 s for dreampolice (E = 239,757, start -8,000).
+  2. A wait counts the frame deltas of the frames after the one it
+     started on, and ends on the first frame where that sum reaches its
+     length (the length truncated to whole ms, `boot.md` 4.7): here line
+     14866 (14,866 deltas of 1/60 s = 247.767 s; line 14865 had 247.750).
+     It is game time, not a frame count: at another frame rate it ends on
+     the first frame whose summed deltas reach the length.
+  3. On that frame a second wait of 2 s (the song-win delay) starts; it
+     ends on line 14986 (120 deltas later).
+  4. On that same frame (14986) the "song won" event is broadcast and its
+     handler runs at once: it pauses and unpauses the game within the
+     frame (the timer does not miss a step) and starts the "song won"
+     transition, whose scripts are started for the next frame.
+  5. Next frame (14987): the transition's scripts run; one of them sets
+     star power to 0 for both players (with the star power effects, the
+     highway and the note events killed).
+  So the reset is exactly 1 frame after the frame on which the 2 s wait
+  ends; at 1/60 s per frame it lands 2 frames after the first frame at E
+  + 2 s (that first frame is 14985).
+- After the reset: the transition waits 8,000 ms the same way (game
+  time), then the game is paused (on line 15467, 480 frames after 14987):
+  from the next frame the song timer does not advance (delta 0 for the
+  song timer) while scripts keep running (the log shows script prints,
+  waits and spawned scripts on lines 15468 to 15470 and later). The tape's
+  `delta` column still shows the frame time on those lines.
+- On the reset frame (14987) nothing else in the tape changes: multiplier 4, streak
   658, meter, score 217,905 and notes stay as they were.
-- The song timer keeps advancing for the transition's 8,000 ms, then the
-  game is paused and the timer stops: last advancing line 15467 (249.800013
-  s, exactly 480 frames after line 14987), then 180 lines (15468 to 15647)
-  with the same song time and no other change.
+- Lines 15468 to 15647 (180 lines) keep the same song time and nothing
+  else changes.
