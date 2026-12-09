@@ -17,6 +17,14 @@ constexpr double kSustainStartMs = 82.7;
 // time + 50 ms (player 1 on every tape; what sets it: UNKNOWN), its
 // countdown the chart length - 108.5 ms (UNKNOWN whether 108.5 varies).
 constexpr double kSustainPointLeadMs = 50.0;
+// Star power from the whammy (gameplay-guitar.md 7, MATCH G-17 / G-19): the
+// bar position's dead zone and the 5-frame change threshold. Spec range,
+// UNKNOWN exact: dz 4,224 to 8,064 raw units (of 32,768), T 0.234 to 0.301
+// (T depends on dz).
+constexpr float kWhammyDeadZone = 6144.0f / 32768.0f;
+constexpr float kWhammyThreshold = 0.27f;
+constexpr int kWhammySpanFrames = 5;  // frames or 83.3 ms: UNKNOWN which
+constexpr float kStarWhammyGain = 3.3333f;  // x frame time / beat (G-19)
 constexpr double kSustainCountdownCutMs = 108.5;
 constexpr float kStarPowerNeeded = 50.0f;  // [C 0x82112D7C]
 constexpr float kHealthMax = 2.0f;         // health_scale [C]
@@ -265,8 +273,11 @@ void Player::updateSustain(double now, double dt, const FrameInput& in) {
     if (!released && !killed) {
         // Star whammy: a star sustain held with the whammy moving adds
         // star_power_whammy_add per beat, not while Star Power is on [C script star_power_whammy].
-        if (rules_.starPower && n.phrase >= 0 && !missedPhrase_[size_t(n.phrase)] && !st_.starPowerActive && in.whammy > 0.03f)
-            addStarPower(float((rules_.coop ? tu_.starPowerWhammyAddCoop : tu_.starPowerWhammyAdd) * dt / std::max(1.0f, t_.beatAt(float(now)))));
+        // G-19: on a whammying frame (G-17) + 3.3333 x frame time / beat (the
+        // fret-bar spacing now), counted at once, capped at 100 (co-op: the
+        // co-op add, not measured).
+        if (rules_.starPower && n.phrase >= 0 && !missedPhrase_[size_t(n.phrase)] && !st_.starPowerActive && whammying_)
+            addStarPower(float((rules_.coop ? tu_.starPowerWhammyAddCoop : kStarWhammyGain) * dt / std::max(1.0f, t_.beatAt(float(now)))));
         return;
     }
     // Released (or killed): ends with no remainder (gameplay-guitar.md 4);
@@ -319,6 +330,16 @@ void Player::frame(double now, double dt, const FrameInput& raw) {
     FrameInput in = raw;
     in.frets = uint8_t(in.frets & ~dead_);
     frameIn_ = in, frameDt_ = dt, sustainStepped_ = false;
+    // G-17: q = the dead-zoned bar position (sign kept, rescaled to 0..1);
+    // whammying when q changed by more than T since 5 frames earlier.
+    {
+        const float pos = std::clamp(in.whammy, -1.0f, 1.0f), a = std::fabs(pos);
+        const float q = a < kWhammyDeadZone ? 0.0f : std::copysign((a - kWhammyDeadZone) / (1.0f - kWhammyDeadZone), pos);
+        const size_t k = whammyFrame_ % whammyQ_.size();  // holds q(N - 5) until replaced
+        whammying_ = std::fabs(q - whammyQ_[k]) > kWhammyThreshold;
+        whammyQ_[k] = q;
+        ++whammyFrame_;
+    }
     const auto& notes = t_.notes;
     const size_t n = notes.size();
     if (pendingMs_ >= 0) pendingMs_ -= dt;

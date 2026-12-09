@@ -19,7 +19,7 @@ struct FrameInput {
     bool fretStrum = false;  // the strum came only from a fret press (a joypad, Require Strum off): Easy Chords
     bool starPower = false;  // Select held this frame (deploys at once) [C 0x82112D7C]
     bool tilt = false;       // the guitar tilted this frame (deploys after star_power_trigger_frames frames) [C 0x82112F28]
-    float whammy = 0;      // 0 rest .. 1
+    float whammy = 0;      // the bar position: raw axis / 32768 (-1 .. 1), 0 at rest (gameplay-guitar.md 7)
 };
 
 struct PlayerEvent {
@@ -172,6 +172,11 @@ private:
     FrameInput frameIn_{};
     double frameDt_ = 0;
     bool sustainStepped_ = false;
+    // G-17: the dead-zoned bar position of the last 5 frames, and whether
+    // this frame is whammying.
+    std::array<float, 5> whammyQ_{};
+    size_t whammyFrame_ = 0;
+    bool whammying_ = false;
     struct Sustain {
         int note = -1;
         double start = 0, end = 0;

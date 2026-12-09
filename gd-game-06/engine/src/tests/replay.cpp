@@ -38,10 +38,15 @@ constexpr double kLeadInS = -8.0;
 // One line's fields as their raw JSON text, in the spec's order.
 const char* const kKeys[] = {"tick",   "song_time",  "delta",      "buttons",         "strum", "whammy",
                              "random", "judged_hit_calls", "hit_note_events", "notes_hit", "score", "streak",
-                             "multiplier", "star_power", "star_power_active", "meter", "total_notes"};
+                             "multiplier", "star_power", "star_power_active", "meter", "total_notes",
+                             "star_power_button", "whammy_raw"};
 constexpr size_t kKeyCount = sizeof kKeys / sizeof kKeys[0];
+// tapes.md 4: format 1 ends at total_notes, format 2 adds star_power_button,
+// format 3 adds whammy_raw after it.
+constexpr size_t kFormat1Keys = 17;
 
-bool parseLine(const std::string& s, std::vector<std::string>& v, std::string& err) {
+// Reads one line; `format` gets 1, 2 or 3 from the keys present.
+bool parseLine(const std::string& s, std::vector<std::string>& v, int& format, std::string& err) {
     v.assign(kKeyCount, std::string());
     size_t o = 0;
     if (s.empty() || s[o++] != '{') return err = "not an object", false;
@@ -66,8 +71,12 @@ bool parseLine(const std::string& s, std::vector<std::string>& v, std::string& e
         }
         v[k] = s.substr(o, e - o);
         o = e;
-        const char sep = k + 1 < kKeyCount ? ',' : '}';
-        if (o >= s.size() || s[o] != sep) return err = std::string("after ") + kKeys[k], false;
+        if (o < s.size() && s[o] == '}' && k + 1 >= kFormat1Keys) {  // the line's last key
+            format = k + 1 == kFormat1Keys ? 1 : k + 1 == kFormat1Keys + 1 ? 2 : 3;
+            ++o;
+            break;
+        }
+        if (o >= s.size() || s[o] != ',' || k + 1 == kKeyCount) return err = std::string("after ") + kKeys[k], false;
         ++o;
     }
     if (o != s.size()) return err = "text after the object", false;
@@ -162,13 +171,17 @@ bool replayTape(Context& cx, const std::string& path) {
     std::vector<std::string> v;
     double t = kLeadInS;
     size_t n = 0;
+    int format = 0;
     // tapes.md 4: a bot tape's inputs of line N are judged on line N + 1
     // (gameplay-guitar.md 2), so they are fed one frame later; line 0 of a
     // bot tape gets no input. Controller tapes feed line N into frame N.
     const bool bot = nm.inputs == "bot";
     FrameInput late;
     while (std::getline(in, line)) {
-        if (!parseLine(line, v, err)) return end("line " + std::to_string(n) + ": not a format 1 line (" + err + ")");
+        int lineFormat = 0;
+        if (!parseLine(line, v, lineFormat, err)) return end("line " + std::to_string(n) + ": not a format 1, 2 or 3 line (" + err + ")");
+        if (n == 0) format = lineFormat;
+        if (lineFormat != format) return end("line " + std::to_string(n) + ": format " + std::to_string(lineFormat) + " in a format " + std::to_string(format) + " tape");
         if (std::atol(v[0].c_str()) != long(n)) return end("line " + std::to_string(n) + ": tick is " + v[0]);
         // Feed.
         const float delta = std::strtof(v[2].c_str(), nullptr);
@@ -176,9 +189,14 @@ bool replayTape(Context& cx, const std::string& path) {
         FrameInput fi;
         fi.frets = fretsOf(std::atol(v[3].c_str()));
         fi.strum = std::atoi(v[4].c_str()) != 0;
-        fi.whammy = std::atoi(v[5].c_str()) != 0 ? 1.0f : 0.0f;
+        // The whammy bar position (gameplay-guitar.md 7): format 3's whammy_raw
+        // / 32768. Formats 1 and 2 record on/off only, no position (tapes.md
+        // 4): fed as a bar at rest, so no whammy star power (bot tapes too).
+        fi.whammy = format == 3 ? float(std::atol(v[18].c_str())) / 32768.0f : 0.0f;
+        // Format 2 and 3: the star power button (a one-frame press deploys).
+        fi.starPower = format >= 2 && std::atoi(v[17].c_str()) != 0;
         if (bot) std::swap(fi, late);
-        // Star power deploy is not in format 1 (UNKNOWN): never pressed.
+        // Tilt is not recorded (tapes.md 4): never tilted.
         if (match.outcome() == Match::Outcome::None) match.frame(t * 1000.0, double(delta) * 1000.0, {fi, FrameInput{}});
         const Player& p = match.player(0);
         int hits = 0;
