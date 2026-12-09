@@ -277,6 +277,7 @@ public:
 private:
     bool forcedFail_ = false, forcedEnd_ = false, practiceEnd_ = false;
     double songEndMs_ = 0, winDelayMs_ = 2000;  // get_song_end_time, Song_Win_Delay (ms)
+    SongEnd songEnd_;  // song_won, the transition's star power reset, the timer's stop
     bool won_ = false, holdAfterWin_ = false, reported_ = false;
     bool highwayHidden_ = false, hudHidden_ = false;
     // The venue behind the highway (render/venue_stage.h; GD06_NO_VENUE=1: none).

@@ -149,9 +149,7 @@ bool SongScreen::start(const Disc& disc, const Globals& g, const SongInfo& song,
         error = e.what();
         return false;
     }
-    for (const char* t : {"Default_SongWon_Transition"})
-        if (const qb::Value* tr = g.find(qbkey::key(t)); tr && tr->st)
-            if (const qb::Value* tm = tr->st->find(qbkey::key("time"))) transitionMs_ = tm->number();
+    transitionMs_ = SongEnd::wonTransitionMs(g);
     if (!tuning_.load(g)) {
         error = "the gameplay tuning is incomplete";
         return false;
@@ -193,18 +191,12 @@ bool SongScreen::start(const Disc& disc, const Globals& g, const SongInfo& song,
     // scroller's starttime is the transition's start), then Song_Win_Delay
     // seconds, then song_won [C scripts win_song, get_song_end_time,
     // get_song_end_time_for_array, start_gem_scroller; data Song_Win_Delay = 2].
-    songEndMs_ = 2.0;
-    for (Part p : {Part::Guitar, Part::Rhythm, Part::GuitarCoop, Part::RhythmCoop}) {
-        if ((p == Part::GuitarCoop || p == Part::RhythmCoop) && !song.useCoopNotetracks) continue;
-        const std::vector<ChartNote>& n = chart_.notes(p, 3);
-        if (!n.empty()) songEndMs_ = std::max(songEndMs_, double(n.back().time) + double(n.back().length));
-    }
-    // A chart without expert arrays: the port's own notes' end [I: GH3's are all there].
-    songEndMs_ = std::max(songEndMs_, match_->lastNoteEndMs());
-    {
-        const qb::Value* d = g.find(qbkey::key("Song_Win_Delay"));
-        winDelayMs_ = (d && (d->type == qb::Type::Int || d->type == qb::Type::Float) ? double(d->number()) : 2.0) * 1000.0;
-    }
+    // The end time E (gameplay-guitar.md 8; SongEnd, shared with --replay).
+    songEndMs_ = SongEnd::endTimeMs(chart_, song.useCoopNotetracks);
+    // A chart without expert arrays (E 2 ms): the port's own notes' end [I: GH3's are all there].
+    if (songEndMs_ <= 2.0) songEndMs_ = std::max(songEndMs_, match_->lastNoteEndMs());
+    winDelayMs_ = SongEnd::winDelayMs(g);
+    songEnd_.start(songEndMs_, winDelayMs_, transitionMs_);
     if (twoPlayers_) hud2pOk_ = hud2p_.init(g, *match_);
     // Each player's highway: its character's sys_<name>_1_highway material
     // (player_status.highway_material, set by create_guitarist), else the
@@ -478,6 +470,11 @@ void SongScreen::advance(Canvas& canvas, Mixer& mixer, float deltaS) {
     // (no audio clock). [Assumed (UNKNOWN in gameplay-guitar.md 1): the step
     // is the delta times the slow motion (practice's speed), and the first
     // step is taken on the song's first frame after the loading screen's removal.]
+    // (The song-won transition over, the original's scripts pause the game
+    // and the timer stops, gameplay-guitar.md 8: here the app's pause gives
+    // the 0 delta; SongEnd::timerRuns models it for --replay, which has no
+    // scripts. Stopping it here stalls our won flow's scripts, which run on
+    // this timer.)
     timerS_ += double(deltaS);
     const double now = timerS_ * 1000.0;
     // The audio follows the timer: ahead by more than 20 ms (a long frame,
@@ -543,7 +540,12 @@ bool SongScreen::finish(Canvas& canvas, Mixer& mixer, const TextureCache* textur
     // win_song]; practice: the section's end, then the screen's end 2 s later.
     bool justWon = false;
     if (finishedAt_ < 0 && practiceEnd_ && now >= songEndMs_) finishedAt_ = now;
-    if (finishedAt_ < 0 && (forcedEnd_ || now >= songEndMs_ + winDelayMs_)) won_ = justWon = true, finishedAt_ = now;
+    // (SongEnd: song_won, and the song-won transition's star power reset.)
+    if (finishedAt_ < 0 && !practiceEnd_) {
+        if (forcedEnd_) songEnd_.forceWon(now, *match_);
+        else songEnd_.frame(now, *match_);
+        if (songEnd_.won()) won_ = justWon = true, finishedAt_ = now;
+    }
     // The song's end: GH3 plays the SongWon / SongLost transition over the
     // venue (play_outro: the HUD and the gems gone; the band's win / lose
     // stance, cameras_win / cameras_lose) for its time, then the results [C

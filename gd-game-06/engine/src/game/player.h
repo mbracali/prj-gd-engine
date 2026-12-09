@@ -95,6 +95,8 @@ public:
     const PlayerStats& stats() const { return st_; }
     const std::vector<PlayerEvent>& events() const { return events_; }
     void clearEvents() { events_.clear(); }
+    // The song-won transition's first frame: star power 0 (gameplay-guitar.md 8).
+    void clearStarPower() { st_.starPower = 0; }
     size_t current() const { return cur_; }
     // A star note of this Star Power phrase was missed: its gems are normal
     // gems now (star_miss_note) [C 0x8211F56C].

@@ -233,3 +233,44 @@ private:
     };
     std::vector<BossDamage> bossDamage_;
 };
+
+// The song's end when played to it (gameplay-guitar.md 8, MATCH G-20),
+// shared by the song screen and --replay: the end time E, song_won
+// Song_Win_Delay after it, the song-won transition (star power 0 on its first
+// frame), and the song timer that stops when the transition is over.
+class SongEnd {
+public:
+    // E: the _ENDOFSONG marker's time when the marker list ends with it, else
+    // the latest last-note end of the expert guitar and rhythm charts (and
+    // the expert co-op ones with co-op note tracks), at least 2 ms; the
+    // expert charts whatever the difficulty played [C scripts win_song,
+    // get_song_end_time, get_song_end_time_for_array].
+    static double endTimeMs(const Chart& chart, bool useCoopNotetracks);
+    // Song_Win_Delay (s, default 2) and Default_SongWon_Transition's time
+    // (default 8,000), in ms [C data].
+    static double winDelayMs(const Globals& g);
+    static double wonTransitionMs(const Globals& g);
+    void start(double endMs, double winDelayMs, double transitionMs) {
+        endMs_ = endMs, winDelayMs_ = winDelayMs, transitionMs_ = transitionMs, wonAt_ = -1;
+    }
+    // One frame at song time `now` (after the timer's step, after the judge):
+    // true on the frame song_won fires (the first frame at E + the delay or
+    // later). The song-won transition starts on that frame here, so star
+    // power is set to 0 for every player of `m` then. (The original's
+    // transition starts 2 frames after it on the dreampolice tape; the
+    // cause is UNKNOWN in the spec.)
+    bool frame(double now, Match& m);
+    // A walk's forced end: song_won now.
+    void forceWon(double now, Match& m);
+    bool won() const { return wonAt_ >= 0; }
+    double wonAtMs() const { return wonAt_; }
+    double endMs() const { return endMs_; }
+    double winDelayMs() const { return winDelayMs_; }
+    // The song timer takes a step on a frame whose song time (before the
+    // step) is still inside the song-won transition; then the scripts pause
+    // the game (gameplay-guitar.md 8). For --replay, which runs no scripts.
+    bool timerRuns(double nowBeforeStep) const { return wonAt_ < 0 || nowBeforeStep < wonAt_ + transitionMs_; }
+
+private:
+    double endMs_ = 2, winDelayMs_ = 2000, transitionMs_ = 8000, wonAt_ = -1;
+};

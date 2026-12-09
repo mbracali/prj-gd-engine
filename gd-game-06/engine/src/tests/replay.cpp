@@ -164,6 +164,9 @@ bool replayTape(Context& cx, const std::string& path) {
     std::string err;
     if (!match.start(chart, cx.tuning, &cx.globals, ms, 0, err)) return end("cannot start: " + err);
     match.player(0).clearEvents();
+    // The song's end as the song screen runs it (SongEnd, gameplay-guitar.md 8).
+    SongEnd songEnd;
+    songEnd.start(SongEnd::endTimeMs(chart, song->useCoopNotetracks), SongEnd::winDelayMs(cx.globals), SongEnd::wonTransitionMs(cx.globals));
 
     std::ifstream in(path, std::ios::binary);
     if (!in) return end("cannot open the tape");
@@ -185,7 +188,8 @@ bool replayTape(Context& cx, const std::string& path) {
         if (std::atol(v[0].c_str()) != long(n)) return end("line " + std::to_string(n) + ": tick is " + v[0]);
         // Feed.
         const float delta = std::strtof(v[2].c_str(), nullptr);
-        t += double(delta);
+        // The song-won transition over, the timer stops (SongEnd).
+        if (songEnd.timerRuns(t * 1000.0)) t += double(delta);
         FrameInput fi;
         fi.frets = fretsOf(std::atol(v[3].c_str()));
         fi.strum = std::atoi(v[4].c_str()) != 0;
@@ -197,7 +201,9 @@ bool replayTape(Context& cx, const std::string& path) {
         fi.starPower = format >= 2 && std::atoi(v[17].c_str()) != 0;
         if (bot) std::swap(fi, late);
         // Tilt is not recorded (tapes.md 4): never tilted.
-        if (match.outcome() == Match::Outcome::None) match.frame(t * 1000.0, double(delta) * 1000.0, {fi, FrameInput{}});
+        // Won: nothing is left to judge (as the song screen's tick).
+        if (match.outcome() == Match::Outcome::None && !songEnd.won()) match.frame(t * 1000.0, double(delta) * 1000.0, {fi, FrameInput{}});
+        if (match.outcome() == Match::Outcome::None) songEnd.frame(t * 1000.0, match);
         const Player& p = match.player(0);
         int hits = 0;
         for (const PlayerEvent& e : p.events())

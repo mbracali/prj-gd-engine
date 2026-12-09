@@ -729,3 +729,37 @@ int Match::winnerAtEnd() const {
         return sides_[1].player->stats().health > sides_[0].player->stats().health ? 1 : 0;
     return 0;
 }
+
+double SongEnd::endTimeMs(const Chart& chart, bool useCoopNotetracks) {
+    if (!chart.markers.empty() && chart.markers.back().text == qbkey::key("_ENDOFSONG")) return double(chart.markers.back().time);
+    double e = 2.0;
+    for (Part p : {Part::Guitar, Part::Rhythm, Part::GuitarCoop, Part::RhythmCoop}) {
+        if ((p == Part::GuitarCoop || p == Part::RhythmCoop) && !useCoopNotetracks) continue;
+        const std::vector<ChartNote>& n = chart.notes(p, 3);
+        if (!n.empty()) e = std::max(e, double(n.back().time) + double(n.back().length));
+    }
+    return e;
+}
+
+double SongEnd::winDelayMs(const Globals& g) {
+    const qb::Value* d = g.find(qbkey::key("Song_Win_Delay"));
+    return (d && (d->type == qb::Type::Int || d->type == qb::Type::Float) ? double(d->number()) : 2.0) * 1000.0;
+}
+
+double SongEnd::wonTransitionMs(const Globals& g) {
+    if (const qb::Value* tr = g.find(qbkey::key("Default_SongWon_Transition")); tr && tr->st)
+        if (const qb::Value* tm = tr->st->find(qbkey::key("time"))) return tm->number();
+    return 8000.0;
+}
+
+bool SongEnd::frame(double now, Match& m) {
+    if (wonAt_ >= 0 || now < endMs_ + winDelayMs_) return false;
+    forceWon(now, m);
+    return true;
+}
+
+void SongEnd::forceWon(double now, Match& m) {
+    if (wonAt_ >= 0) return;
+    wonAt_ = now;
+    for (int i = 0; i < m.players(); ++i) m.player(i).clearStarPower();
+}
