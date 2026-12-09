@@ -44,26 +44,35 @@ public:
     }
     void exit() override {
         host_.menuBackdrop(false);
-        lastPreview_.clear();
+        lastPreview_.clear(), hoverId_.clear(), hoverRestMs_ = 0;
         host_.songPreview("");  // stop the hover preview; Quick Play resumes its own
     }
 
     void poll(float dtMs) override {
         updateTransition();
         keepVisible();
-        previewHovered();  // loop the hovered song's preview, like the native song list
+        previewHovered(dtMs);  // loop the hovered song's preview, like the native song list
         scroll_ += (scrollTarget_ - scroll_) * std::min(1.0f, dtMs / 60.f);
     }
 
-    // Previews the hovered song (host transcodes a foreign song's preview window
-    // to VGS and loops it). Deduped so it starts once per song and stops on a folder.
-    void previewHovered() {
+    // Previews the hovered song (the host transcodes a foreign song's preview
+    // window to VGS on a worker and loops it). Deduped so it starts once per
+    // song; a folder stops it at once. W12F-11 (#173): a song's preview starts
+    // only once the cursor has rested kPreviewSettleMs on its row, so arrowing
+    // through the list no longer starts (and loads) one at every row; the
+    // playing preview goes on meanwhile.
+    void previewHovered(float dtMs) {
         std::string id;
         if (cursor_ >= 0 && cursor_ < int(rows_.size())) {
             const Row& r = rows_[size_t(cursor_)];
             if (!r.folder && r.song >= 0) id = host_.menuSongs()[size_t(r.song)].id;
         }
+        if (id != hoverId_) hoverId_ = id, hoverRestMs_ = 0;
         if (id == lastPreview_) return;
+        if (!id.empty()) {
+            hoverRestMs_ += dtMs;
+            if (hoverRestMs_ < kPreviewSettleMs) return;
+        }
         lastPreview_ = id;
         host_.songPreview(id);
     }
@@ -298,6 +307,9 @@ private:
     std::map<std::string, bool> expanded_;
     int cursor_ = 0;
     std::string lastPreview_;  // the song id currently previewing (dedupe)
+    std::string hoverId_;      // the song under the cursor ("" a folder)
+    float hoverRestMs_ = 0;    // how long the cursor has rested on it
+    static constexpr float kPreviewSettleMs = 400;
     float scroll_ = 0, scrollTarget_ = 0, offset_ = 0, fade_ = 1;
     static constexpr float boxX0_ = 180, boxX1_ = 1100, boxY0_ = 70, boxY1_ = 660;
     static constexpr float searchY_ = 118, tabsY_ = 160, listTop_ = 206, listBottom_ = 614, scrollX_ = 1066;

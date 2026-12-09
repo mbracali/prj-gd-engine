@@ -62,6 +62,10 @@ class UiManager;
 //              open, 720p clicked -> the scrollbar's bottom clicked (the
 //              list's end) -> Monkey Head Crowd clicked on and off -> the
 //              Back button -> Options -> the help bar's BACK clicked -> main.
+//   custom_preview  (--extra-disc gd-game-05=<Rock Band iso>) Quick Play ->
+//              Custom songs -> the Rock Band folder -> Down x6 fast, a rest:
+//              one preview asked for, opened off the UI thread (no frame over
+//              50 ms), playing (W12F-11).
 //   gamepads   the keyboard's yellow fret on the main menu -> the Gamepad menu
 //              (once the cheat codes' 750 ms are over) -> Player 1 > Customize
 //              inputs -> Key 2 of the keyboard's Whammy bound to E (a real

@@ -69,6 +69,22 @@ Walk::Walk(const std::string& name) : name_(name) {
             steps_.push_back({"quickplay_toprockers_fs", {"check:focus:score_name1", "probe:black", "key:Return"}, 30000});
             steps_.push_back({"quickplay_setlist_fs", {Op("check:no_black", 1000)}, 30000});
         }
+    } else if (name == "custom_preview") {
+        // W12F-11 (#173, #189): the Custom Songs overlay with Rock Band shared
+        // (--extra-disc gd-game-05=<rb iso>): the first folder opened, Down
+        // six times 100 ms apart (each row passed under the 350 ms settle time
+        // asks for no preview), then a rest on the sixth song: its preview is
+        // asked for once, opened on a worker (no preview call holds the UI
+        // thread over 10 ms; the mogg read and decrypted in it took 30-80 ms
+        // on a desktop) and plays.
+        steps_ = boot;
+        steps_.push_back({"main_menu_fs", {D, D, C}, 10000});  // QUICKPLAY
+        steps_.push_back({"quickplay_select_difficulty_fs", {"key:Return"}, 20000});
+        steps_.push_back({"quickplay_setlist_fs", {Action::Fret2}, 20000});
+        std::vector<Op> rows = {Op(C, 900)};
+        for (int i = 0; i < 6; ++i) rows.push_back(Op(D, 100));
+        rows.push_back(Op("check:custom_preview", 2500));
+        steps_.push_back({"port_custom_songs", rows, 20000});
     } else if (name == "customsongs") {
         // Additive songs (wave 2): Quick Play -> the setlist -> the yellow fret
         // opens the Custom Songs overlay -> select a foreign song -> it plays.
@@ -1450,6 +1466,14 @@ bool Walk::act(const std::string& what, FrontEnd& fe, WalkHost& host) {
         if (!s.measured) return fail("sync: no first gem measured");
         if (std::fabs(s.speed - want) > 0.01f) return fail("sync: speed " + std::to_string(s.speed));
         if (s.lateMs < 0 || s.lateMs > 40.0 * s.speed || std::fabs(s.clockErrMs) > 40 || std::fabs(s.audioErrMs) > 25) return fail("sync: out of step");
+        return true;
+    }
+    if (what == "check:custom_preview") {
+        std::printf("  custom songs preview: %d asked for, %d played, the UI thread's longest preview call %.1f ms\n", previewAsks, previewPlays,
+                    previewUiMs);
+        if (previewAsks != 1) return fail("expected one preview asked for (the rested row), got " + std::to_string(previewAsks));
+        if (previewPlays != 1) return fail("the rested song's preview does not play");
+        if (previewUiMs > 10) return fail("a preview call held the UI thread " + std::to_string(int(previewUiMs)) + " ms");
         return true;
     }
     if (starts("check:preview:")) {

@@ -71,6 +71,11 @@ public:
     int finish(FrontEnd& fe) const;
     // Song counters the walk checks (set by the app).
     int songsStarted = 0, songsEnded = 0;
+    // custom_preview (W12F-11): the Custom Songs previews asked for and
+    // played, and the longest the UI thread spent in one preview call (ms:
+    // asking for it, taking the opened one and starting it).
+    int previewAsks = 0, previewPlays = 0;
+    double previewUiMs = 0;
     // The keyboard walk (#70, GD04-115): the app plays the song on the
     // keyboard's keys (App::walkKeyBot), not autoplay, and counts here: the
     // notes pressed (200 ms ago or more) and hit, the frames a sustain was held (with the Whammy

@@ -193,6 +193,36 @@ WalkDriver::WalkDriver(const std::string& scenario) : scenario_(scenario) {
         press(kX);        // choose the difficulty -> game
         at("game_screen", 30000);
         wait(3000);
+    } else if (scenario == "custom_preview") {
+        // W12F-11 (#173, #189): the Custom songs overlay with Rock Band shared
+        // (--extra-disc gd-game-05=<rb iso>): the Rock Band folder opened,
+        // Down six times 100 ms apart (each row passed under the settle time
+        // asks for no preview), then a rest on the sixth song: its preview is
+        // asked for once, opened on a worker (no UI frame over 50 ms; the mogg
+        // read, decrypted and sought in the frame took longer) and plays.
+        endMs_ = 30000;
+        wait(300);
+        press(kX);  // skip splashes
+        at("splash_screen", 30000);
+        press(kX);
+        at("startup_create_save_screen");
+        press(kX);
+        at("saving_screen");
+        at("guitar_help_screen");
+        press(kX);
+        at("main_screen");
+        press(kX);  // QUICK PLAY
+        at("qp_selsong_screen");
+        wait(900);
+        press(kYellow);  // open the Custom songs overlay
+        at("custom_songs_screen");
+        wait(900);
+        press(kX);  // open the Rock Band folder (the only shared game: the first row)
+        wait(600);
+        check("frame_mark");
+        for (int i = 0; i < 6; ++i) press(kDown), wait(100);
+        wait(2500);
+        check("custom_preview");
     } else if (scenario == "dev_cheats") {
         // GD02-045: Enhanced > Developer Keyboard Cheats on, then a real 'l'
         // key (SDL event, through the app's bound-key filter) runs cheats.dta's
@@ -2165,6 +2195,15 @@ void WalkDriver::runCheck(ui::UiManager& ui, const Step& s, double nowMs) {
     }
     if (s.screen == "frame_mark") {
         ui.host().gameCounter(0, "frame_mark");
+        return pass();
+    }
+    if (s.screen == "custom_preview") {
+        const int asks = ui.host().gameCounter(0, "preview_asks"), playing = ui.host().gameCounter(0, "preview_playing");
+        const int worst = ui.host().gameCounter(0, "frame_max_ms");
+        std::printf("  custom songs preview: %d asked for, playing %d, the longest frame %d ms\n", asks, playing, worst);
+        if (asks != 1) return fail("expected one preview asked for (the rested row), got " + std::to_string(asks));
+        if (!playing) return fail("the rested song's preview does not play");
+        if (worst > 50) return fail("a frame of the preview took " + std::to_string(worst) + " ms");
         return pass();
     }
     if (s.screen == "char_switch_frames") {

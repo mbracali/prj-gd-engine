@@ -14,7 +14,7 @@
 #
 # Walks (all by default): selftest logo_skip band quickplay mouse enhanced
 # gamepads gamepads_pad store store_character tutorial_pause. song_end and career_win are run by name (each plays a whole song),
-# tutorial_cartoons, tutorial_pulloff and tutorial_wrapup_vo too, intro_music too (about 40 s each). "band" runs first when another walk needs its save.
+# tutorial_cartoons, tutorial_pulloff and tutorial_wrapup_vo too, intro_music too (about 40 s each), custom_preview too (needs the Rock Band .iso). "band" runs first when another walk needs its save.
 # The universal menus (universal_mechanisms.md) are covered by: logo_skip and
 # band (1.1.1 skips, 1.1.2 band naming, band_typing), mouse (1.1.3, credits skip,
 # song row hover, one Back in Enhanced),
@@ -30,6 +30,7 @@ work="$(mktemp -d "${TMPDIR:-/tmp}/gd01-walks.XXXXXX")"
 trap '[ -n "${WALK_KEEP:-}" ] && cp "$work"/*.log "$WALK_KEEP"/ ; rm -rf "$work"' EXIT
 fails=0
 seed=""
+extra_args=()  # more command-line arguments for run (custom_preview: --extra-disc)
 
 # run <name> <seconds to quit after> <GD01_KEYS> [VAR=value ...]: the log is $work/<name>.log.
 run() {
@@ -39,7 +40,7 @@ run() {
   [ -n "$seed" ] && cp -r "$seed/." "$work/$name/xdg/"
   (cd "$work/$name" && env XDG_DATA_HOME="$work/$name/xdg" SDL_VIDEO_DRIVER=offscreen SDL_AUDIO_DRIVER=dummy \
      GD01_UILOG=1 GD01_NO_DESKTOP_ENTRY=1 GD01_KEYS="$keys" GD01_SCREENSHOT="$work/$name/shot.bmp" \
-     GD01_SCREENSHOT_WALL="$quit" "$@" timeout "$(( quit / 1000 + 60 ))" "$bin" "$iso" >"$work/$name.log" 2>&1)
+     GD01_SCREENSHOT_WALL="$quit" "$@" timeout "$(( quit / 1000 + 60 ))" "$bin" "$iso" "${extra_args[@]}" >"$work/$name.log" 2>&1)
 }
 save() { echo "$work/$1/xdg/gd-engine/gd01"; }
 result() {  # <name> <ok 0/1> <what>
@@ -95,6 +96,30 @@ walk_intro_music() {
             /menu music: .* starts/ { if (m) bad = 1; else if (e) after = 1 }
             END { print (s && e && !bad && after) ? 1 : 0 }' "$work/intro_music.log")"
   result intro_music "$r" "the menu music starts only after the intro movie, not over it"
+}
+
+# Custom songs preview off the UI thread (W12F-11, #173 / #189), with Rock Band
+# (the .iso beside GH1's, or RB_ISO=...) shared: the Rock Band folder opened,
+# then Down six times 100 ms apart (each row passed under the 400 ms settle
+# time asks for no preview), a rest, two more Downs and a rest. Exactly the two
+# rested songs are asked for; each plays with no UI frame over 50 ms while the
+# worker transcoded it (it took 250-400 ms inside one frame before), and its
+# window is at most 30 s (a song with no preview window was the whole song).
+walk_custom_preview() {
+  local rb="${RB_ISO:-$(dirname "$iso")/X360 - Rock Band (USA).iso}"
+  if [ ! -f "$rb" ]; then result custom_preview 0 "no Rock Band disc at $rb (RB_ISO=...)"; return; fi
+  extra_args=(--extra-disc "gd-game-05=$rb")
+  run custom_preview 11000 "3000:keyDown,3300:green,4000:keyDown,4100:keyDown,4200:keyDown,4300:keyDown,4400:keyDown,4500:keyDown,7000:keyDown,7100:keyDown" \
+    GD01_SKIP_BOOT=1 GD01_SCREEN=custom_songs GD01_PREVIEWLOG=1
+  extra_args=()
+  grep -E "^preview |additive: transcoded" "$work/custom_preview.log" | sed 's/^/  /'
+  local r
+  r="$(awk '/^preview .*: asked for/ { asked++ }
+            /^preview .*: plays/ { played++;
+                                   match($0, /\(([0-9]+) ms loop\)/, l); match($0, /meanwhile ([0-9]+) ms/, f)
+                                   if (l[1] + 0 > 30000 || f[1] + 0 > 50) bad = 1 }
+            END { print (asked == 2 && played == 2 && !bad) ? 1 : 0 }' "$work/custom_preview.log")"
+  result custom_preview "$r" "only the rested songs are previewed, each transcoded off the UI thread (no frame over 50 ms), at most 30 s"
 }
 
 # NAME YOUR BAND with the keyboard (#76): letters typed straight in (H is

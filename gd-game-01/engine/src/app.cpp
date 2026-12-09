@@ -19,6 +19,7 @@
 #include <optional>
 
 #include "audio/mixer.h"
+#include "audio/preview_loader.h"
 #include "data/dta.h"
 #include "data/game_data.h"
 #include "data/json.h"
@@ -408,7 +409,10 @@ public:
     explicit App(const Options& o) : opt_(o), difficulty_(std::clamp(o.difficulty, 0, 3)) {}
     // track2_ is declared before renderer_, so it would be destroyed after
     // it: its SceneRenderer frees GPU objects through renderer_ (#100).
-    ~App() { track2_.reset(); }
+    ~App() {
+        previewLoader_.cancel();
+        track2_.reset();
+    }
     int run(int* restartSlot = nullptr);  // restartSlot: set (the profile slot) when Restart Now ends the run
 
 private:
@@ -634,8 +638,22 @@ private:
     void playerEvent(const PlayerEvent& ev, int player = 0);
     void pollMenuMusic();
     bool menuMusicOn_ = false, previewing_ = false;
-    std::string previewCacheId_;  // additive songs: the last foreign preview transcoded (cached so re-hover is instant)
-    Bytes previewCacheVgs_;
+    // Additive songs: the foreign previews transcoded lately (re-hovering one is
+    // instant), newest last, and the worker that transcodes them off the UI
+    // thread (W12F-11). Declared after foreignLib_, so it stops before that goes.
+    struct PreviewVgs {
+        Bytes vgs;
+        float lengthMs = 0;
+    };
+    std::vector<std::pair<std::string, PreviewVgs>> previewCache_;
+    std::string previewWant_;  // the foreign song whose preview is being prepared ("" none)
+    PreviewLoader<PreviewVgs> previewLoader_;
+    // GD01_PREVIEWLOG (walk custom_preview): from the ask to the preview
+    // playing, the longest UI frame (the transcode no longer runs in one).
+    uint64_t previewAskNs_ = 0, previewPollNs_ = 0;
+    double previewLongestFrameMs_ = 0;
+    void playForeignPreview(const SongInfo& info, const PreviewVgs& p);
+    void pollPreview();
     std::string menuLoop_;  // the metamusic loop picked when the meta panel loaded
     // meta play_movie (FUN_0024edf8): one picture per NTSC frame, 48 kHz PCM on its
     // own stream, everything else frozen and silent; Green / X / Start skip.
@@ -713,6 +731,8 @@ void App::tryLoadData(const std::string& path) {
         songs_ = std::move(songs);
         // Additive songs (GDALL-042): append the songs of the discs the launcher
         // shared (other games the player exposed in the Additive Music tool).
+        previewLoader_.cancel();  // it reads the discs being replaced
+        previewCache_.clear();
         foreignLib_ = {};
         const size_t nativeCount = songs_.size();
         for (SongInfo& fs : openForeignSongs(opt_.extraDiscs, foreignLib_)) songs_.push_back(std::move(fs));
@@ -1002,7 +1022,10 @@ void App::startSong(size_t index, ControllerMode mode) {
     }
     try {
         // Additive songs (GDALL-042): a foreign song's chart and audio come from
-        // its own game's reader, transcoded to GH1's formats.
+        // its own game's reader, transcoded to GH1's formats. A hover preview
+        // still being prepared is not wanted any more (and reads those discs).
+        previewLoader_.cancel();
+        previewWant_.clear();
         auto song = info.foreign() ? std::make_unique<Song>(loadForeignChart(foreignLib_, info))
                                    : std::make_unique<Song>(buildSong(parseMidi(data_->read(info.midiPath))));
         // Additive songs: stream+resample the foreign reader's audio on the audio
@@ -1657,40 +1680,97 @@ void App::endMovie() {
 // song's mix, fading over 1 s (config/synth.dta song_select fade_rate 1.0).
 void App::songPreview(const std::string& id) {
     auto it = std::find_if(songs_.begin(), songs_.end(), [&](const SongInfo& s) { return s.id == id; });
+    previewWant_.clear();
     if (id.empty() || it == songs_.end()) {
+        previewLoader_.drop();
         previewing_ = false;
         mixer_.stopMusic(1000);
         return;
     }
     try {
-        std::unique_ptr<VgsStream> vgs;
-        double loopStart = it->previewStartMs, loopEnd = it->previewEndMs;
         if (it->foreign()) {
-            // GH1's mixer only plays VGS, so transcode the foreign song's preview
-            // window (a few seconds) to VGS. Cache the last one so looping it and
-            // re-hovering the same song never re-transcodes; the window becomes
-            // the whole stream, so loop it from 0.
-            if (previewCacheId_ != id) {
-                previewCacheVgs_ = loadForeignVgsWindow(foreignLib_, *it, it->previewStartMs, it->previewEndMs);
-                previewCacheId_ = id;
-            }
-            if (previewCacheVgs_.empty()) return;
-            vgs = std::make_unique<VgsStream>(previewCacheVgs_);
-            loopStart = 0;
-            loopEnd = it->previewEndMs - it->previewStartMs;
-        } else {
-            vgs = std::make_unique<VgsStream>(data_->read(it->audioPath));
+            // GH1's mixer only plays VGS, so the foreign song's preview window
+            // is transcoded to VGS: on a worker thread (W12F-11, #173 / #189;
+            // it stalled the list at every row), at most kMaxPreviewMs of it.
+            // The last few are cached; the window becomes the whole stream, so
+            // it loops from 0.
+            for (const auto& [cid, p] : previewCache_)
+                if (cid == id) {
+                    previewLoader_.drop();
+                    playForeignPreview(*it, p);
+                    return;
+                }
+            constexpr float kMaxPreviewMs = 30000;
+            previewWant_ = id;
+            previewing_ = true;  // the menu music stays off while it is prepared
+            mixer_.stopMusic(1000);
+            const SongInfo info = *it;
+            const ForeignLibrary* lib = &foreignLib_;
+            previewLoader_.request(id, [lib, info](const std::atomic<bool>& cancel) {
+                PreviewVgs p;
+                p.vgs = loadForeignVgsWindow(*lib, info, info.previewStartMs, info.previewEndMs, kMaxPreviewMs, &p.lengthMs, &cancel);
+                return p;
+            });
+            previewAskNs_ = SDL_GetTicksNS(), previewLongestFrameMs_ = 0;
+            if (SDL_getenv("GD01_PREVIEWLOG")) SDL_Log("preview %s: asked for (worker)", id.c_str());
+            return;
         }
+        previewLoader_.drop();
+        auto vgs = std::make_unique<VgsStream>(data_->read(it->audioPath));
         std::vector<Mixer::Track> tracks(vgs->channels());
         for (size_t c = 0; c < tracks.size(); ++c) {
             if (c < it->vols.size()) tracks[c].volume = it->vols[c];
             if (c < it->pans.size()) tracks[c].pan = it->pans[c];
         }
-        mixer_.playMusic(std::move(vgs), std::move(tracks), loopStart, loopEnd, true, 1000, 1.0f);
+        mixer_.playMusic(std::move(vgs), std::move(tracks), it->previewStartMs, it->previewEndMs, true, 1000, 1.0f);
         previewing_ = true;
     } catch (const std::exception& ex) {
         SDL_Log("preview %s: %s", id.c_str(), ex.what());
     }
+}
+
+void App::playForeignPreview(const SongInfo& info, const PreviewVgs& p) {
+    if (p.vgs.empty()) return;
+    try {
+        auto vgs = std::make_unique<VgsStream>(p.vgs);
+        std::vector<Mixer::Track> tracks(vgs->channels());
+        for (size_t c = 0; c < tracks.size(); ++c) {
+            if (c < info.vols.size()) tracks[c].volume = info.vols[c];
+            if (c < info.pans.size()) tracks[c].pan = info.pans[c];
+        }
+        mixer_.playMusic(std::move(vgs), std::move(tracks), 0, p.lengthMs, true, 1000, 1.0f);
+        previewing_ = true;
+        if (SDL_getenv("GD01_PREVIEWLOG"))
+            SDL_Log("preview %s: plays (%.0f ms loop), %.0f ms after the ask, longest UI frame meanwhile %.0f ms", info.id.c_str(),
+                    double(p.lengthMs), previewAskNs_ ? double(SDL_GetTicksNS() - previewAskNs_) / 1e6 : 0.0, previewLongestFrameMs_);
+        previewAskNs_ = 0;
+    } catch (const std::exception& ex) {
+        SDL_Log("preview %s: %s", info.id.c_str(), ex.what());
+    }
+}
+
+// Once a frame: a foreign preview the worker finished goes into the cache and
+// plays if it is still the one wanted (the cursor may have moved on).
+void App::pollPreview() {
+    const uint64_t now = SDL_GetTicksNS();
+    if (previewAskNs_ && previewPollNs_ > previewAskNs_)
+        previewLongestFrameMs_ = std::max(previewLongestFrameMs_, double(now - previewPollNs_) / 1e6);
+    previewPollNs_ = now;
+    std::string id;
+    PreviewVgs p;
+    if (!previewLoader_.poll(id, p)) return;
+    if (p.vgs.empty()) {
+        if (id == previewWant_) previewWant_.clear();
+        return;
+    }
+    constexpr size_t kCached = 4;
+    std::erase_if(previewCache_, [&](const auto& c) { return c.first == id; });
+    previewCache_.emplace_back(id, std::move(p));
+    if (previewCache_.size() > kCached) previewCache_.erase(previewCache_.begin());
+    if (id != previewWant_ || !previewing_ || screen_ != Screen::Menu) return;
+    previewWant_.clear();
+    auto it = std::find_if(songs_.begin(), songs_.end(), [&](const SongInfo& s) { return s.id == id; });
+    if (it != songs_.end()) playForeignPreview(*it, previewCache_.back().second);
 }
 
 // Metamusic (FUN_0020dcd8 / FUN_0020e588): when the meta panel loads it
@@ -2771,6 +2851,7 @@ void App::frame() {
         uiTicks_ = now;
         ui_->update(std::min(dt, 100.0f));
         logVoiceEnd();
+        pollPreview();
         pollMenuMusic();
         pollUserFiles();
         if (screen_ == Screen::Menu) ui_->draw();

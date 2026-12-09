@@ -10,6 +10,7 @@
 // rebuilt as a GH1 chart. Nothing is extracted to disk.
 #pragma once
 
+#include <atomic>
 #include <memory>
 #include <string>
 #include <utility>
@@ -75,5 +76,9 @@ Bytes loadForeignVgs(const ForeignLibrary& lib, const SongInfo& info);
 
 // As loadForeignVgs, but only the [startMs, endMs) window (the song's preview
 // section), so a hover preview transcodes a few seconds, not the whole song.
-// The returned VGS starts at the window, so loop it from 0.
-Bytes loadForeignVgsWindow(const ForeignLibrary& lib, const SongInfo& info, float startMs, float endMs);
+// The returned VGS starts at the window, so loop it from 0. maxMs > 0 caps the
+// window's length (a song with no preview window is otherwise the whole song);
+// *lengthMs gets the window's length. Safe on a worker thread (the readers'
+// disc reads are); `cancel` turning true stops it with an empty result.
+Bytes loadForeignVgsWindow(const ForeignLibrary& lib, const SongInfo& info, float startMs, float endMs, float maxMs = 0,
+                           float* lengthMs = nullptr, const std::atomic<bool>* cancel = nullptr);

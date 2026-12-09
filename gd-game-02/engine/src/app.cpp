@@ -22,6 +22,7 @@
 #include "app_ids.h"
 #include "audio/audio_device.h"
 #include "audio/mixer.h"
+#include "audio/preview_loader.h"
 #include "audio/synth.h"
 #include "char/midi_parser.h"
 #include "data/dta.h"
@@ -646,6 +647,13 @@ private:
     float failMs_ = -1e9f;
     // The menus' music: none, a meta loop or a song's preview.
     enum class Music { None, Menu, Preview, Credits } music_ = Music::None;
+    // W12F-11 (#173, #189): a foreign song's preview is opened on a worker
+    // (declared after foreignLib_, so it stops before that goes); the song it
+    // is for ("" none) and, for the walks, how many were asked for.
+    PreviewLoader<std::unique_ptr<AudioSource>> previewLoader_;
+    std::string previewWant_;
+    int previewAsks_ = 0;
+    void pollPreview();
     // GH2's sound effects (audio/synth.h): config/sound.dta's banks, the
     // venue's through the world; made with the game data.
     std::unique_ptr<Synth> synth_;
@@ -897,6 +905,8 @@ bool App::loadData(const std::string& path) {
         data_ = std::move(data), rules_ = rules, songs_ = std::move(songs);
         // Additive songs (GDALL-042): append the songs of the discs the launcher
         // shared (other games the player exposed in the Additive Music tool).
+        previewLoader_.cancel();  // it reads the discs being replaced
+        previewWant_.clear();
         foreignLib_ = {};
         for (SongInfo& fs : openForeignSongs(options_.extraDiscs, foreignLib_)) songs_.push_back(std::move(fs));
         if (!foreignLib_.discs.empty())
@@ -962,7 +972,10 @@ bool App::loadSong(const SongInfo& info, int difficulty, bool autoplay, float ba
     mixer_.setVolumeDb(0);
     try {
         // Additive songs: a foreign song's chart comes from its own game's
-        // reader, not GH2's disc (GDALL-042).
+        // reader, not GH2's disc (GDALL-042). A hover preview still being
+        // opened is not wanted any more (and reads those discs).
+        previewLoader_.cancel();
+        previewWant_.clear();
         song_ = std::make_unique<Song>(info.foreign() ? loadForeignChart(foreignLib_, info) : loadChart(*data_, info, rules_));
         difficulty_ = std::clamp(difficulty, 0, kDifficultyCount - 1);
         // Without the menus: GD02_MODE (with the menus gameLoad set the mode).
@@ -2152,6 +2165,7 @@ void App::frameUi() {
         if (backdropShown_) loadBackdrop();
     }
     ui_->update();
+    pollPreview();
     if (!running_) return;
     // The menus get the guitar's green / red as Confirm / Back when no song is being played.
     // (Each mode's game_screen: modes.dta's quick play / career, practice, the tutorials.)
@@ -2267,6 +2281,9 @@ int App::gameCounter(int player, const std::string& key) const {
     // GD02-162: the longest frame's work (ms) since the last "frame_mark".
     if (key == "frame_mark") return frameMaxNs_ = 0, 0;
     if (key == "frame_max_ms") return int(frameMaxNs_ / 1'000'000ull);
+    // W12F-11: the foreign previews asked for (worker), and a preview playing.
+    if (key == "preview_asks") return previewAsks_;
+    if (key == "preview_playing") return music_ == Music::Preview ? 1 : 0;
     // GD02-164: the song over (won or lost), and the HUD's displays hidden.
     if (key == "song_over") return wonSent_ || lostSent_ ? 1 : 0;
     if (key == "hud_displays_hidden") return hud_ ? int(hud_->displaysHidden()) : -1;
@@ -2628,26 +2645,27 @@ void App::stopMusic() {
 
 void App::songPreview(const std::string& songId) {
     if (player_) return;
+    previewWant_.clear();
+    previewLoader_.drop();
     if (songId.empty()) {
         if (music_ == Music::Preview) stopMusic();
         return;
     }
     auto it = std::find_if(songs_.begin(), songs_.end(), [&](const SongInfo& s) { return s.id == songId; });
     if (it == songs_.end()) return;
-    try {
-        // A foreign song's audio is on its own disc; take it from the shared
-        // reader so its preview loops in the Custom Songs overlay like a native.
-        std::unique_ptr<AudioSource> s = it->foreign() ? loadForeignAudio(foreignLib_, *it)
-                                                       : std::make_unique<VorbisStream>(data_->read(it->audio.moggPath));
-        if (!s) return;
-        double pStart = it->previewStartMs, pEnd = it->previewEndMs;
+    // The preview: the song's (preview a b) window looped. A foreign song's
+    // audio is on its own disc; take it from the shared reader so its preview
+    // loops in the Custom Songs overlay like a native.
+    auto open = [](std::unique_ptr<AudioSource> s, const SongInfo& info) -> std::unique_ptr<AudioSource> {
+        if (!s) return nullptr;
+        double pStart = info.previewStartMs, pEnd = info.previewEndMs;
         // A foreign song whose reader exposes no preview window (GH3 keeps its
         // preview offsets in compiled QB, which gd/core/gh3 does not read, so
         // both are 0) would otherwise preview from frame 0 — the quiet intro,
         // which reads as "no preview". Pick a slice a third of the way in, like
         // a stored window, clamped to the song's length (the whole song for a
         // very short one).
-        if (it->foreign() && pStart <= 0 && pEnd <= 0) {
+        if (info.foreign() && pStart <= 0 && pEnd <= 0) {
             const uint64_t len = s->lengthFrames();
             const double sr = s->sampleRate() > 0 ? double(s->sampleRate()) : 44100.0;
             if (len > 0) {
@@ -2657,12 +2675,44 @@ void App::songPreview(const std::string& songId) {
                 if (pEnd <= pStart) pStart = pEnd = 0;  // very short: loop the whole song
             }
         }
-        auto loop = std::make_unique<LoopSource>(std::move(s), pStart, pEnd, 1000);
-        mixer_.play(std::move(loop), mixerTracks(it->audio), 0);
+        return std::make_unique<LoopSource>(std::move(s), pStart, pEnd, 1000);
+    };
+    try {
+        if (it->foreign()) {
+            // W12F-11 (#173, #189): opening it (a Rock Band mogg read and
+            // AES-decrypted whole, its length scanned, the window sought) ran
+            // in the UI frame and stalled the list; a worker opens it, and
+            // pollPreview plays it if the cursor is still on the song. The
+            // preview playing meanwhile goes on until then.
+            previewWant_ = songId;
+            ++previewAsks_;
+            const ForeignLibrary* lib = &foreignLib_;
+            previewLoader_.request(songId, [lib, info = *it, open](const std::atomic<bool>&) {
+                const uint64_t t0 = SDL_GetTicksNS();
+                auto s = open(loadForeignAudio(*lib, info), info);
+                SDL_Log("song_preview %s: opened in %.0f ms (worker)", info.id.c_str(), double(SDL_GetTicksNS() - t0) / 1e6);
+                return s;
+            });
+            return;
+        }
+        mixer_.play(open(std::make_unique<VorbisStream>(data_->read(it->audio.moggPath)), *it), mixerTracks(it->audio), 0);
         music_ = Music::Preview;
     } catch (const std::exception& e) {
         SDL_Log("song_preview %s: %s", songId.c_str(), e.what());
     }
+}
+
+// Once a frame: a foreign preview the worker opened plays if it is still the
+// one wanted (no song started, the cursor still on it).
+void App::pollPreview() {
+    std::string id;
+    std::unique_ptr<AudioSource> s;
+    if (!previewLoader_.poll(id, s) || !s || id != previewWant_ || player_) return;
+    previewWant_.clear();
+    auto it = std::find_if(songs_.begin(), songs_.end(), [&](const SongInfo& x) { return x.id == id; });
+    if (it == songs_.end()) return;
+    mixer_.play(std::move(s), mixerTracks(it->audio), 0);
+    music_ = Music::Preview;
 }
 
 void App::menuMusic(bool on) {

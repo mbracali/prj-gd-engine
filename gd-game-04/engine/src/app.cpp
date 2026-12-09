@@ -25,6 +25,7 @@
 #include "app_ids.h"
 #include "audio/audio_device.h"
 #include "audio/mixer.h"
+#include "audio/preview_loader.h"
 #include "audio/sound_buss.h"
 #include "data/disc.h"
 #include "data/qbkey.h"
@@ -139,6 +140,23 @@ private:
     // song's <prefix>_preview), and stop it (focus change / overlay close).
     void previewForeignSong(uint32_t checksum);
     void stopForeignPreview();
+    // W12F-11 (#173, #189): the foreign song's audio is opened (and sought to
+    // its slice) on a worker; pollForeignPreview plays it once ready.
+    struct OpenedPreview {
+        std::unique_ptr<AudioSource> stream;
+        double atMs = 0;
+    };
+    PreviewLoader<OpenedPreview> previewLoader_;
+    uint32_t previewWant_ = 0;  // the foreign song being opened (0: none)
+    void pollForeignPreview();
+    // Walks: the UI thread's time in a preview call, the longest kept (Walk::previewUiMs).
+    struct PreviewUiTimer {
+        Walk* walk;
+        uint64_t t0 = SDL_GetTicksNS();
+        ~PreviewUiTimer() {
+            if (walk) walk->previewUiMs = std::max(walk->previewUiMs, double(SDL_GetTicksNS() - t0) / 1e6);
+        }
+    };
     // The mouse in menu units: button 0 a move, 1 a left click, 3 a right click.
     void menuMouse(float x, float y, int button);
     bool menuMouseAllowed() const;
@@ -430,6 +448,7 @@ bool App::hasForeignSongs() const {
 void App::startForeignSong(uint32_t checksum) {
     if (!front_ || !globals_) return;
     stopForeignPreview();  // the preview was on the mixer; the song takes it over
+    previewLoader_.cancel();  // and a preview still being opened reads the discs the song loads from
     qs::Vm& vm = front_->vm();
     // The overlay opens from the quick-play set list (after the difficulty
     // screen, so current_difficulty is the player's pick). A native pick runs
@@ -459,20 +478,48 @@ void App::startForeignSong(uint32_t checksum) {
 }
 
 void App::previewForeignSong(uint32_t checksum) {
-    if (!front_ || song_ || checksum == 0 || previewChecksum_ == checksum) return;
+    if (!front_ || song_ || checksum == 0 || previewChecksum_ == checksum || previewWant_ == checksum) return;
+    PreviewUiTimer timer{walk_.get()};
     stopForeignPreview();
     const SongInfo* info = nullptr;
     for (const SongInfo& s : songs_.songs())
         if (s.foreign() && s.checksum == checksum) { info = &s; break; }
     if (!info) return;
-    std::unique_ptr<AudioSource> stream = loadForeignAudio(foreignLibrary(), *info);
-    if (!stream) return;
-    // Start a quarter of the way in, past the quiet intro (Rock Band's own
-    // previews do the same); fall back to the start for a very short song.
-    const double dur = stream->durationMs();
-    const double at = dur > 8000 ? dur * 0.25 : 0;
-    if (at > 0 && !stream->seek(at)) stream->seek(0);
-    const int ch = stream->channels();
+    // W12F-11 (#173, #189): opening it (a Rock Band mogg read and
+    // AES-decrypted whole, a GH2 / GH1 stream sought a quarter in) ran in the
+    // UI frame and stalled the overlay; a worker opens it now.
+    previewWant_ = checksum;
+    if (walk_) ++walk_->previewAsks;
+    const SongInfo copy = *info;
+    previewLoader_.request(std::to_string(checksum), [copy](const std::atomic<bool>&) {
+        OpenedPreview p;
+        const uint64_t t0 = SDL_GetTicksNS();
+        p.stream = loadForeignAudio(foreignLibrary(), copy);
+        if (!p.stream) return p;
+        // Start a quarter of the way in, past the quiet intro (Rock Band's own
+        // previews do the same); fall back to the start for a very short song.
+        const double dur = p.stream->durationMs();
+        p.atMs = dur > 8000 ? dur * 0.25 : 0;
+        if (p.atMs > 0 && !p.stream->seek(p.atMs)) p.stream->seek(0), p.atMs = 0;
+        SDL_Log("custom songs: preview %s opened in %.0f ms (worker)", qbkey::name(copy.checksum).c_str(), double(SDL_GetTicksNS() - t0) / 1e6);
+        return p;
+    });
+}
+
+// Once a frame: the preview the worker opened plays if it is still the one
+// wanted (the focus still on it, no song started).
+void App::pollForeignPreview() {
+    std::string key;
+    OpenedPreview p;
+    PreviewUiTimer timer{walk_.get()};
+    if (!previewLoader_.poll(key, p) || !p.stream || previewWant_ == 0 || key != std::to_string(previewWant_) || song_ || !front_) return;
+    const uint32_t checksum = previewWant_;
+    previewWant_ = 0;
+    const SongInfo* info = nullptr;
+    for (const SongInfo& s : songs_.songs())
+        if (s.foreign() && s.checksum == checksum) { info = &s; break; }
+    if (!info) return;
+    const int ch = p.stream->channels();
     const SoundBusses& sb = soundBusses();
     const int band = sb.index(qbkey::key("Band_Playback"));
     std::vector<Mixer::Track> tracks(size_t(ch < 1 ? 1 : ch));
@@ -483,12 +530,15 @@ void App::previewForeignSong(uint32_t checksum) {
         t.volume = info->foreignVolsDb ? std::pow(10.0f, v / 20.0f) : v;
         t.buss = band;  // the whole mix on the band buss (no per-miss muting in a preview)
     }
-    mixer_.play(std::move(stream), std::move(tracks), 0);
+    mixer_.play(std::move(p.stream), std::move(tracks), 0);
     previewChecksum_ = checksum;
-    SDL_Log("custom songs: preview %s from %.0f ms", qbkey::name(checksum).c_str(), at);
+    if (walk_) ++walk_->previewPlays;
+    SDL_Log("custom songs: preview %s from %.0f ms", qbkey::name(checksum).c_str(), p.atMs);
 }
 
 void App::stopForeignPreview() {
+    previewWant_ = 0;
+    previewLoader_.drop();
     if (previewChecksum_ == 0) return;
     if (!song_) mixer_.stop();  // in the overlay the mixer holds only the preview
     previewChecksum_ = 0;
@@ -2013,6 +2063,7 @@ int App::run() {
         }
         if (!disc_)
             if (std::string picked = picker_.takePicked(); !picked.empty()) loadData(picked);
+        pollForeignPreview();
         if (walk_ && front_) {
             for (const Walk::Press& p : walk_->update(*front_, front_->songPlaying, double(frameStart - startNs_) / 1e6, this,
                                                      ports_ ? ports_->current() : std::string()))
