@@ -146,6 +146,9 @@ private:
     void uiStep(FrontEnd& fe, double now);
     // An act; false fails the walk (failure_ says why).
     bool act(const std::string& what, FrontEnd& fe, WalkHost& host);
+    // --nativetest: calls each native of boot.md 4.7 as a script line would
+    // and prints its answer; false when one differs from the spec.
+    bool nativeTest(FrontEnd& fe);
     std::array<int, size_t(Action::Start) + 1> presses_{};
     int sideBase_ = 0, rightBase_ = 0;
     int greenBase_ = 0, orangeBase_ = 0;  // lefty: Fret0 / Fret4 presses before the pad's A

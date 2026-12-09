@@ -210,7 +210,14 @@ private:
         double firedAt = -1e9;
     } keyBot_;
     void walkKeyBot();
-    uint64_t lastFrameNs_ = 0;
+    // This displayed frame's measured time in ms (-1: the first frame), the
+    // frame clock of boot.md 4.6: the time since the last frame's start; a
+    // headless run (no display to pace it) counts its pace's period, so its
+    // game time does not depend on the machine's speed. GD06_FRAMETIME=<ms>
+    // fixes it (development aid).
+    double frameWallMs_ = -1, headlessFrameMs_ = -1;
+    uint64_t prevFrameStartNs_ = 0;
+    void frameProbe();  // GD06_TICKLOG=1: one line per frame
     bool pauseSeen_ = false;  // GH3's PauseGame came after Start
     uint64_t pausedAtNs_ = 0;
     uint64_t outroAtNs_ = 0;  // when a won song's end (songOutro) began
@@ -1508,6 +1515,27 @@ void App::songEvent(const InputEvent& ev) {
     song_->handle(ev);
 }
 
+// GD06_TICKLOG=1 (test aid): one line per displayed frame ("tick:"), in the order
+// the frame ran its parts (boot.md 4.5): the input events (polled before
+// it), the song timer (the mixer's clock), the judge's 60 Hz steps (each:
+// the input logic, the judge, the venue's update with the band's physics),
+// then one pass of the scripts with the frame's delta time (4.6).
+void App::frameProbe() {
+    static const bool on = [] {
+        const char* v = SDL_getenv("GD06_TICKLOG");
+        return v && *v && *v != '0';
+    }();
+    if (!on || !front_) return;
+    const FrontEnd::FrameProbe& f = front_->lastFrame;
+    char song[160] = "no song";
+    if (song_)
+        std::snprintf(song, sizeof song, "song timer %.3f s%s > %d judge steps (each: input logic, judge, venue update with the band's physics) to %.3f s", song_->songMs() / 1000.0,
+                      front_->songPaused ? " (paused)" : "", song_->lastTickSteps(), song_->judgeMs() / 1000.0);
+    SDL_Log("tick: frame %llu, wall dt %.3f ms, delta %.3f ms (unscaled %.3f, slomo %.3f), game %.3f s; order: input > %s > scripts; flow %s",
+            (unsigned long long)front_->vm().frame(), f.wallMs, f.deltaMs, f.trueDeltaMs, double(f.slomo), front_->vm().clockMs() / 1000.0, song,
+            front_->flowState().c_str());
+}
+
 void App::frame() {
     pollUserFiles();
     // Lefty Flip (Options > Game Settings, user_options lefty_flip_p1 / _p2),
@@ -1573,11 +1601,8 @@ void App::frame() {
         if (hooks_) hooks_->setPaused(front_->songPaused), hooks_->frame(*song_, song_->songMs());
         if (front_) {
             // GH3's scripts and elements over the song (the pause menu over the frozen song).
-            const uint64_t nowNs = SDL_GetTicksNS();
-            const double dt = lastFrameNs_ ? double(nowNs - lastFrameNs_) / 1e6 : 0;
-            lastFrameNs_ = nowNs;
             perf::Scope ps(perf::Scripts);
-            front_->frame(canvas_, dt);
+            front_->frame(canvas_, frameWallMs_);
             if (hooks_) hooks_->draw(canvas_, song_->songMs());
             if (front_->songPaused) pauseSeen_ = pauseSeen_ || front_->flow.paused;
         }
@@ -1818,13 +1843,11 @@ void App::frame() {
         const bool listed = !only || ("," + std::string(only) + ",").find("," + movie + ",") != std::string::npos;
         if (((!walk_ && !restartNav_ && !SDL_getenv("GD06_NO_MOVIES")) || SDL_getenv("GD06_WALK_MOVIES")) && listed)
             if (playMovie(*disc_, movie, canvas_, mixer_, input_) == MoviePlayer::Result::Quit) running_ = false;
-        lastFrameNs_ = SDL_GetTicksNS();
         return;
     }
     if (front_ && !front_->songPlaying) {
         const uint64_t nowNs = SDL_GetTicksNS();
-        const double dt = lastFrameNs_ ? double(nowNs - lastFrameNs_) / 1e6 : 0;
-        lastFrameNs_ = nowNs;
+        const double dt = std::max(0.0, frameWallMs_);
         canvas_.begin(SDL_Color{0, 0, 0, 255});
         // The Enhanced backdrop, made once while the menus run (drawn unseen
         // under the first screen, which covers it).
@@ -1852,7 +1875,7 @@ void App::frame() {
                     ++outroFrames_;
                 }
             }
-            front_->frame(canvas_, dt);
+            front_->frame(canvas_, frameWallMs_);
             if (ports_) ports_->drawItems(canvas_, front_->flowState());
             songErrorStep();
             drawSongError();
@@ -2018,7 +2041,41 @@ int App::run() {
                 return front->flowState() == "bootup_sequence_fs";
             };
         }
-        if (!front_->start()) {
+        // PlayMovie's movies play in their texture slot, with their sound
+        // (ui_movies.cpp); walks keep them off unless GD06_WALK_MOVIES=1,
+        // GD06_NO_MOVIES=1 too, GD06_MOVIES=<name>,... plays only those.
+        front_->ui().movieMixer = &mixer_;
+        {
+            const bool walkMovies = envOn("GD06_WALK_MOVIES") || options_.walk == "boot_movies" || options_.walk == "boot_movies_skip";
+            const bool off = (walk_ && !walkMovies) || options_.startScreen == "port_enhanced" || envOn("GD06_NO_MOVIES");
+            const std::string only = SDL_getenv("GD06_MOVIES") ? "," + std::string(SDL_getenv("GD06_MOVIES")) + "," : std::string();
+            front_->ui().moviePlays = [off, only](const std::string& m) {
+                return !off && (only.empty() || only.find("," + m + ",") != std::string::npos);
+            };
+        }
+        // guitar_startup runs to its end here, its legal-screen wait without
+        // yielding (boot.md 2.12): its loading screen (step 1) is put on the
+        // screen after every native call, at most every 16 ms, as the
+        // console draws it meanwhile (boot.md 2: shown while steps 3-11 run).
+        if (options_.startScreen != "port_enhanced") {
+            FrontEnd* fe = front_.get();
+            auto lastNs = std::make_shared<uint64_t>(0);
+            front_->vm().onNative = [this, fe, lastNs] {
+                if (!fe->ui().loadingScreenUp()) return;
+                const uint64_t now = SDL_GetTicksNS();
+                if (*lastNs && now - *lastNs < 16'000'000ull) return;
+                if (*lastNs) fe->ui().advanceLoading(double(now - *lastNs) / 1e6);
+                if (!*lastNs) SDL_Log("legal screen: first picture at real %.3f s", double(now) / 1e9);
+                *lastNs = now;
+                canvas_.begin(SDL_Color{0, 0, 0, 255});
+                fe->ui().drawLoadingScreen(canvas_);
+                canvas_.end();
+            };
+        }
+        const bool started = front_->start();
+        front_->vm().onNative = nullptr;
+        SDL_Log("guitar_startup: %s at real %.3f s", started ? "done" : "failed", double(SDL_GetTicksNS()) / 1e9);
+        if (!started) {
             SDL_Log("front end: guitar_startup did not start");
             front_.reset();
         } else {
@@ -2057,8 +2114,14 @@ int App::run() {
     // GD06_QUIT_AFTER=<ms>: quits by itself (headless smoke runs).
     const char* quitAfter = SDL_getenv("GD06_QUIT_AFTER");
     startNs_ = SDL_GetTicksNS();
+    static const double fixedFrameMs = SDL_getenv("GD06_FRAMETIME") ? std::atof(SDL_getenv("GD06_FRAMETIME")) : -1;
     while (running_) {
         const uint64_t frameStart = SDL_GetTicksNS();
+        frameWallMs_ = fixedFrameMs > 0 ? fixedFrameMs
+                       : !prevFrameStartNs_ ? -1
+                       : headlessFrameMs_ > 0 ? headlessFrameMs_
+                                              : double(frameStart - prevFrameStartNs_) / 1e6;
+        prevFrameStartNs_ = frameStart;
         SDL_Event e;
         while (SDL_PollEvent(&e)) handleEvent(e);
         if (keys_) {
@@ -2149,6 +2212,8 @@ int App::run() {
         static const int devFps = SDL_getenv("GD06_FPS") ? std::max(0, std::atoi(SDL_getenv("GD06_FPS"))) : -1;
         const int pace = devFps >= 0 ? devFps : cap;
         const uint64_t minNs = !headless ? 0 : pace == 0 ? kMinFrameNs : uint64_t(1e9 / pace);
+        headlessFrameMs_ = headless && pace > 0 ? 1000.0 / pace : -1;
+        frameProbe();
         const uint64_t spent = SDL_GetTicksNS() - frameStart;
         perf::frameDone(spent, song_ ? "song" : front_ ? front_->flowState() : "-");
         // GD06_FRAMELOG: every frame over 25 ms, with the screen (owner 1.7).

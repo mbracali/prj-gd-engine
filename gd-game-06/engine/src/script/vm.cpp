@@ -6,6 +6,7 @@
 
 #include <SDL3/SDL_log.h>
 #include <SDL3/SDL_stdinc.h>
+#include <SDL3/SDL_timer.h>
 
 #include <algorithm>
 #include <cmath>
@@ -737,7 +738,35 @@ const qb::Value* Vm::global(uint32_t name) const {
     return v;
 }
 
-void Vm::setGlobal(uint32_t name, qb::Value v) { *g_.ensure(name) = std::move(v); }
+void Vm::setGlobal(uint32_t name, qb::Value v) {
+    // GD06_FLOWLOG=1: each flow state player 1 enters, as the flow manager
+    // writes ui_flow_manager_state[0], with its frame and times: a state
+    // entered and left within one frame shows too.
+    static const bool flowLog = [] {
+        const char* f = SDL_getenv("GD06_FLOWLOG");
+        return f && *f && *f != '0';
+    }();
+    static constexpr uint32_t kFlowState = qbkey::key("ui_flow_manager_state");
+    if (flowLog && name == kFlowState) {
+        auto first = [](const qb::Value* a) { return a && a->arr && !a->arr->values.empty() ? a->arr->values[0].key : 0u; };
+        const uint32_t from = first(g_.find(name)), to = first(&v);
+        if (from != to)
+            SDL_Log("flow: %s (frame %llu, game %.3f s, real %.3f s; left %s)", qbkey::name(to).c_str(), (unsigned long long)frame_,
+                    clockMs_ / 1000.0, realMs() / 1000.0, from ? qbkey::name(from).c_str() : "-");
+    }
+    *g_.ensure(name) = std::move(v);
+}
+
+double Vm::realMs() { return double(SDL_GetTicksNS()) / 1e6; }
+
+bool Vm::spawnLimited(uint32_t name) const {
+    auto it = spawnLimit_.find(name);
+    if (it == spawnLimit_.end()) return false;
+    int n = 0;
+    for (const auto& r : runs_)
+        if (r->name == name && !r->finished) ++n;
+    return n >= it->second;
+}
 
 std::shared_ptr<const CodeCache> Vm::code(uint32_t name) {
     auto it = codes_.find(name);
@@ -768,6 +797,7 @@ bool Vm::callName(ScriptRun& run, uint32_t name, qb::Struct& params, bool& resul
     if (nat != natives_.end()) {
         ++stats_.nativeCalls;
         result = nat->second(*this, run, params);
+        if (onNative) onNative();
         return true;
     }
     if (auto c = code(name)) {
@@ -870,6 +900,7 @@ uint32_t Vm::spawn(uint32_t name, const qb::Struct& params, uint32_t spawnedBy) 
         if (unhandledNames_.insert(name).second) logOnce("UNHANDLED spawn " + qbkey::name(name));
         return 0;
     }
+    if (spawnLimited(name)) return 0;  // SetSpawnInstanceLimits ... ignore_spawn_request
     if (onScriptEnter) onScriptEnter(name, params);
     auto r = std::make_unique<ScriptRun>();
     r->id = nextId_++;
@@ -901,9 +932,11 @@ void Vm::runNow(uint32_t id) {
     }
 }
 
-void Vm::update(double dtMs) {
-    clockMs_ += dtMs;
-    if (dtMs > 0) frameMs_ = dtMs;
+void Vm::update(double dtMs, double trueDtMs) {
+    if (trueDtMs < 0) trueDtMs = dtMs;
+    clockMs_ += dtMs, trueClockMs_ += trueDtMs;
+    frameMs_ = dtMs, trueFrameMs_ = trueDtMs;
+    ++frame_;
     // Scripts spawned during this update start next frame (the list grows).
     const size_t n = runs_.size();
     for (size_t k = 0; k < n && k < runs_.size(); ++k) {
@@ -924,8 +957,11 @@ bool Vm::ready(ScriptRun& r) {
         if (r.waitFrames > 0) return false;
     }
     if (r.waitUntilMs >= 0) {
-        if (clockMs_ < r.waitUntilMs) return false;
-        r.waitUntilMs = -1;
+        // Over once the clock has reached the time: compared at a millionth
+        // of a ms, as the delta times' sum carries rounding (60 frames of
+        // 1/60 s are one second: Wait 1 second resumes on the 60th frame).
+        if ((r.waitTrue ? trueClockMs_ : clockMs_) + 1e-6 < r.waitUntilMs) return false;
+        r.waitUntilMs = -1, r.waitTrue = false;
     }
     if (r.waitFor) {
         if (!r.waitFor()) return false;
@@ -935,7 +971,7 @@ bool Vm::ready(ScriptRun& r) {
 }
 
 void Vm::pump(double dtMs, uint32_t fromId) {
-    clockMs_ += dtMs;
+    clockMs_ += dtMs, trueClockMs_ += dtMs;
     const size_t n = runs_.size();
     for (size_t k = 0; k < n && k < runs_.size(); ++k) {
         ScriptRun& r = *runs_[k];

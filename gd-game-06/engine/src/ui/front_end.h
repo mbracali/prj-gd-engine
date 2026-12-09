@@ -22,8 +22,8 @@ class MenuScene;
 // GH3's front end run from its own scripts (L1): the VM boots with
 // guitar_startup, the flow manager builds the screens with screen elements
 // (ui/ui_system.h), and the natives the scripts call (script/natives_*.cpp,
-// ui/natives_*.cpp) answer for the engine. Game time advances in 60 Hz
-// steps.
+// ui/natives_*.cpp) answer for the engine. One pass of the scripts per
+// displayed frame, by the frame's delta time (boot.md 4.5, 4.6).
 class FrontEnd {
 public:
     FrontEnd(const Disc& disc, Globals& globals, TextureCache& textures, gfx::RenderDevice& device);
@@ -35,14 +35,31 @@ public:
     // and is committed as the guitar's up / down then green would
     // (band_advance_pointer). False when no band name is being entered.
     bool typeBandName(char c);
-    void frame(Canvas& c, double dtMs);
+    // One displayed frame: `wallMs` the measured frame time (ms; < 0: none
+    // measured yet). The scripts run once with the delta time of boot.md 4.6.
+    void frame(Canvas& c, double wallMs);
+    // boot.md 4.6: the measured time, 1/60 s when negative or over 100
+    // frames, capped at 4/60 s (before the slow-motion factor).
+    static double deltaMs(double wallMs);
     qs::Vm& vm() { return *vm_; }
     ui::UiSystem& ui() { return *ui_; }
-    // Buttons pressed since the last GetButtonsPressed (natives).
+    // The buttons newly pressed this game frame (GetButtonsPressed,
+    // GuitarControllerMake: boot.md 4.7), per device, a bit per button
+    // (Pad::kStart ...). The presses that come between two frames are the
+    // next frame's.
     struct Pad {
-        int makes = 0;
-        int device = 0;
+        enum : uint32_t { kStart = 1, kX = 2, kCircle = 4, kTriangle = 8, kSquare = 16, kOther = 32 };
+        uint32_t makes[8] = {};     // this frame's
+        int count = 0;              // presses this frame
+        int device = 0;             // the device of this frame's last press (the last frame's if none)
+        uint32_t pendingMakes[8] = {};
+        int pendingCount = 0, pendingDevice = -1;
     } pad;
+    // Development aid / walks: every game frame's pass, logged (GD06_FRAMEPROBE).
+    struct FrameProbe {
+        double wallMs = 0, deltaMs = 0, trueDeltaMs = 0;
+        float slomo = 1;
+    } lastFrame;
     FlowState flow;
     Sfx sfx;
     // The controllers (device numbers 0..3) the scripts see as connected
@@ -171,7 +188,6 @@ private:
     std::unique_ptr<qs::Vm> vm_;
     std::unique_ptr<ui::UiSystem> ui_;
     std::unique_ptr<MenuScene> scene_;  // the menus' 3D background (ui/menu_scene.h)
-    double accum_ = 0;
-    uint32_t lastFlowState_ = 0;
+    bool firstFrame_ = true;
     bool glitchesDone_ = false;
 };

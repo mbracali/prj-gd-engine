@@ -354,8 +354,10 @@ void SongScreen::tick(double nowMs, Mixer& mixer) {
     // any frame rate plays the same (guidelines: frame-rate independence).
     // The steps' wall clock, for the frets and strums each one takes (W12F-16).
     const uint64_t tickNs = SDL_GetTicksNS();
+    lastTickSteps_ = 0;
     while (stepMs_ + kStepMs <= nowMs) {
         stepMs_ += kStepMs;
+        ++lastTickSteps_;
         inputs_.drain(InputSteps::stepWallNs(tickNs, nowMs, stepMs_, speed_), [&](const InputEvent& e) { apply(e); });
         // Decided (a fail, a KO, a boss beaten): the gem scroller stops [C
         // kill_gem_scroller]. Won: nothing is left to judge (a walk's forced

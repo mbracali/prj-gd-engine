@@ -13,6 +13,7 @@
 #include <SDL3/SDL_stdinc.h>
 
 #include <algorithm>
+#include <bit>
 #include <cctype>
 #include <deque>
 #include <exception>
@@ -530,19 +531,13 @@ void addGameNatives(FrontEnd& fe, const Disc& disc, TextureCache& textures) {
         if (qb::Struct* l = locals(run)) Vm::set(*l, K("controller"), Vm::makeInt(player - 1 + 4));
         return true;
     });
-    // IsStandardGuitarControllerPluggedIn: a genuine (GH-branded) guitar
-    // controller is physically attached [C 0x8210aa28, cfunc 0x828ecc68].
-    // Aerosmith is the first GH3-engine game whose press-any-button flow gates
-    // on it: check_for_any_input (new vs GH3's, which never called it) branches
-    // on it before continuing, and GH3's own boot path (gd04) never registered
-    // it (GD06-003). The port has no such hardware -- the player's keyboard or
-    // pad is mapped as their instrument -- so the literal answer is false, and
-    // with it the boot proceeds straight to the main menu exactly as the
-    // console does for a valid player, with the "using your guitar controller"
-    // intro (bootup_using_guitar_controller_fs) correctly skipped [C walktest
-    // boot: false reaches main_menu_fs cleanly; true wedges the flow].
-    // GD06_STD_GUITAR_LEGACY=1 forces the on-disc "has a standard guitar"
-    // answer (true) for anyone comparing against console hardware.
+    // IsStandardGuitarControllerPluggedIn: whether an UNSUPPORTED guitar
+    // peripheral is attached (the name as on the disc; boot.md 4.7, 3.3):
+    // true puts up the "unsupported guitar peripheral" box over the press-
+    // any-button and using-guitar screens and holds their input until it
+    // is unplugged (check_for_any_input). The port's controllers are all
+    // supported: false. GD06_STD_GUITAR_LEGACY=1 answers true (development
+    // aid: the box).
     vm.addNative("IsStandardGuitarControllerPluggedIn", [](Vm&, ScriptRun&, qb::Struct&) {
         static const bool legacy = [] {
             const char* v = SDL_getenv("GD06_STD_GUITAR_LEGACY");
@@ -558,13 +553,42 @@ void addGameNatives(FrontEnd& fe, const Disc& disc, TextureCache& textures) {
         const int i = int(c->number());
         return i > 3 || (i >= 0 && ((fe.guitarControllers >> i) & 1));
     });
-    // GetButtonsPressed: makes = buttons pressed since the last call, device_num [I].
-    vm.addNative("GetButtonsPressed", [&fe](Vm&, ScriptRun& run, qb::Struct&) {
-        if (qb::Struct* l = locals(run)) {
-            Vm::set(*l, K("makes"), Vm::makeInt(fe.pad.makes));
-            Vm::set(*l, K("device_num"), Vm::makeInt(fe.pad.device));
+    // GetButtonsPressed [startanda] -> makes (0: no new press this game
+    // frame), device_num (boot.md 4.7). With startanda only START and A
+    // count (the movies' skip, boot.md 3.1). makes is the number of new
+    // presses [I: the scripts only compare it with 0].
+    vm.addNative("GetButtonsPressed", [&fe](Vm&, ScriptRun& run, qb::Struct& p) {
+        const bool startA = Vm::flag(p, K("startanda"));
+        int makes = 0, device = fe.pad.device;
+        for (int d = 0; d < 8; ++d) {
+            const uint32_t m = fe.pad.makes[d] & (startA ? (FrontEnd::Pad::kStart | FrontEnd::Pad::kX) : ~0u);
+            if (m) makes += std::popcount(m), device = d;
         }
-        fe.pad.makes = 0;
+        if (!startA && makes) makes = std::max(makes, fe.pad.count);
+        if (qb::Struct* l = locals(run)) {
+            Vm::set(*l, K("makes"), Vm::makeInt(makes));
+            Vm::set(*l, K("device_num"), Vm::makeInt(device));
+        }
         return true;
+    });
+    // GuitarControllerMake <button> <controller>: whether that button was
+    // newly pressed this game frame on that controller (boot.md 4.7; the
+    // using-guitar screen: start, x or circle on $primary_controller).
+    vm.addNative("GuitarControllerMake", [&fe](Vm&, ScriptRun&, qb::Struct& p) {
+        uint32_t button = 0;
+        int device = -1;
+        for (const qb::Item& it : p.items) {
+            if (it.name) continue;
+            if ((it.value.type == qb::Type::Key || it.value.type == qb::Type::KeyPtr) && !button) button = it.value.key;
+            else if (it.value.type == qb::Type::Int || it.value.type == qb::Type::Float) device = int(it.value.number());
+        }
+        uint32_t bit = 0;
+        if (button == K("start")) bit = FrontEnd::Pad::kStart;
+        else if (button == K("x")) bit = FrontEnd::Pad::kX;
+        else if (button == K("circle")) bit = FrontEnd::Pad::kCircle;
+        else if (button == K("triangle")) bit = FrontEnd::Pad::kTriangle;
+        else if (button == K("square")) bit = FrontEnd::Pad::kSquare;
+        if (!bit || device < 0 || device > 7) return false;
+        return (fe.pad.makes[device] & bit) != 0;
     });
 }

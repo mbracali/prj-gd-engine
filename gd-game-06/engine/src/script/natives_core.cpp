@@ -3,6 +3,7 @@
 #include "script/natives_core.h"
 
 #include <SDL3/SDL_log.h>
+#include <SDL3/SDL_timer.h>
 
 #include <algorithm>
 #include <cstdio>
@@ -88,8 +89,28 @@ void addCoreNatives(Vm& vm) {
     vm.addNative("Wait", [](Vm& v, ScriptRun& run, qb::Struct& p) {
         const qb::Value* n = Vm::positional(p);
         float amount = Vm::number(n, 1);
-        if (Vm::flag(p, K("seconds")) || Vm::flag(p, K("second"))) run.waitUntilMs = v.clockMs() + double(amount) * 1000.0;
-        else run.waitFrames = std::max(1, int(amount + 0.5f));
+        if (Vm::flag(p, K("seconds")) || Vm::flag(p, K("second"))) {
+            // ignoreslomo: on the unscaled clock (boot.md 4.4).
+            run.waitTrue = Vm::flag(p, K("ignoreslomo"));
+            run.waitUntilMs = (run.waitTrue ? v.trueClockMs() : v.clockMs()) + double(amount) * 1000.0;
+        } else {
+            run.waitFrames = std::max(1, int(amount + 0.5f));
+        }
+        return true;
+    });
+    // SetSlomo <factor>: the slow-motion factor of the frames' delta time
+    // (boot.md 4.6; tutorials pause with 0.0 and wait ignoreslomo).
+    vm.addNative("SetSlomo", [](Vm& v, ScriptRun&, qb::Struct& p) {
+        if (const qb::Value* f = Vm::positional(p); f && (f->type == qb::Type::Float || f->type == qb::Type::Int)) v.setSlomo(f->number());
+        return true;
+    });
+    // SetSpawnInstanceLimits max = n management = ignore_spawn_request: a
+    // second start of the calling script does nothing (boot.md 4.4;
+    // Menu_Music_On's first line). Other management values: none on the disc.
+    vm.addNative("SetSpawnInstanceLimits", [](Vm& v, ScriptRun& run, qb::Struct& p) {
+        const qb::Value* m = Vm::param(p, K("management"));
+        if (!m || m->key != K("ignore_spawn_request") || run.frames.empty() || !run.frames.back().code) return true;
+        v.setSpawnLimit(run.frames.back().code->name, int(Vm::number(Vm::param(p, K("max")), 1)));
         return true;
     });
     // change <global> = value [C: the scripts' `change name = value`].
@@ -122,14 +143,14 @@ void addCoreNatives(Vm& vm) {
         v.logOnce("ScriptAssert in " + qbkey::name(run.name) + ": " + (s ? format(s->str, p, v) : std::string()));
         return true;
     });
-    // GetPlatform: platform = Xenon (the version this port follows).
-    // Except in create_overwrite_menu, whose Xenon case is empty [C script
-    // menu_memcard_messages.qb: case PS3 'OVERWRITING...', case Xenon nothing,
-    // default 'SAVING...' "Saving Content. Please don't turn off your
-    // console." (Xenon's create_save_menu text)]: every autosave after the
-    // first overwrites, and memcard_save_file's 3 s (memcard_wait_for_timer)
-    // showed no screen at all, black after each song (GD06-093). There the
-    // other platforms' default case answers (GH3 PC's) [I].
+    // GetPlatform -> platform = Xenon (boot.md 4.7). Except in
+    // create_overwrite_menu, whose Xenon case is empty [C script
+    // menu_memcard_messages.qb: case PS3 'OVERWRITING...', case Xenon
+    // nothing, default 'SAVING...']: every autosave after the first
+    // overwrites, and memcard_save_file's 3 s (memcard_wait_for_timer) then
+    // showed 180 black frames after each song (GD06-093; walk quickplay's
+    // check:no_black). There the default case answers. OPEN (phase 3 spec
+    // gap): what the console shows during those 3 s.
     vm.addNative("GetPlatform", [](Vm&, ScriptRun& run, qb::Struct&) {
         if (!run.frames.empty() && run.frames.back().locals) {
             const Frame& f = run.frames.back();
@@ -252,10 +273,10 @@ void addCoreNatives(Vm& vm) {
         }
         return true;
     });
-    // GetTrueStartTime -> starttime (ms since boot) [I].
-    vm.addNative("GetTrueStartTime", [](Vm& v, ScriptRun& run, qb::Struct&) {
+    // GetTrueStartTime -> starttime: the real time in ms, not slowed (boot.md 4.7).
+    vm.addNative("GetTrueStartTime", [](Vm&, ScriptRun& run, qb::Struct&) {
         if (!run.frames.empty() && run.frames.back().locals)
-            Vm::set(*run.frames.back().locals, K("starttime"), Vm::makeInt(int32_t(v.clockMs())));
+            Vm::set(*run.frames.back().locals, K("starttime"), Vm::makeInt(int32_t(Vm::realMs())));
         return true;
     });
     vm.addNative("GetStartTime", [](Vm& v, ScriptRun& run, qb::Struct&) {
@@ -263,17 +284,16 @@ void addCoreNatives(Vm& vm) {
             Vm::set(*run.frames.back().locals, K("starttime"), Vm::makeInt(int32_t(v.clockMs())));
         return true;
     });
-    // GetTrueElapsedTime's one caller is guitar_startup's legal-screen wait,
-    // a loop without a Wait until 6000 ms (the 360 draws the loading screen
-    // from another thread meanwhile) [C script guitar_startup]. Here the VM
-    // clock stands still within a frame, so the loop spun to the step's
-    // budget every frame (~70 ms: the legal screen ran at ~12 fps): the
-    // call yields the script to the next frame [I].
-    vm.addNative("GetTrueElapsedTime", [](Vm& v, ScriptRun& run, qb::Struct& p) {
-        const float start = Vm::number(Vm::param(p, K("starttime")), 0);
+    // GetTrueElapsedTime starttime = t -> elapsedtime: real ms since t
+    // (boot.md 4.7). Its one caller is guitar_startup's legal-screen wait, a
+    // loop without a Wait: it runs to its end within the call, as on the
+    // console (boot.md 2.12, 4.4), the legal screen kept on the screen
+    // meanwhile (Vm::onNative). A 0.5 ms sleep per call spares the CPU.
+    vm.addNative("GetTrueElapsedTime", [](Vm&, ScriptRun& run, qb::Struct& p) {
+        const double start = Vm::number(Vm::param(p, K("starttime")), 0);
+        SDL_DelayNS(500000);
         if (!run.frames.empty() && run.frames.back().locals)
-            Vm::set(*run.frames.back().locals, K("elapsedtime"), Vm::makeInt(int32_t(v.clockMs() - start)));
-        run.waitFrames = 1;
+            Vm::set(*run.frames.back().locals, K("elapsedtime"), Vm::makeInt(int32_t(int64_t(Vm::realMs()) - int64_t(start))));
         return true;
     });
     vm.addNative("GetElapsedTime", [](Vm& v, ScriptRun& run, qb::Struct& p) {

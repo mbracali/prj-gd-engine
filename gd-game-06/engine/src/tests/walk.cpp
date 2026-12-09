@@ -42,7 +42,9 @@ Walk::Walk(const std::string& name) : name_(name) {
     // difficulty -> setlist -> song -> results [C: flow_path.md].
     std::vector<Step> boot = {
         {"bootup_press_any_button_fs", {C}, 30000},
-        {"bootup_using_guitar_controller_fs", {C}, 60000, true},  // only without a save [C data: flow_path.md]
+        // Screen 6, after a save is made or a load fails (boot.md 3 rows 5, 6):
+        // it waits for START or A on the primary controller.
+        {"bootup_using_guitar_controller_fs", {C}, 60000, true},
         {"main_menu_fs", {}, 60000},
     };
     if (name == "quickplay" || name == "lose") {
@@ -928,8 +930,34 @@ Walk::Walk(const std::string& name) : name_(name) {
         steps_ = boot;
         expectQuit_ = true;
         steps_.push_back({"main_menu_fs", {B, "wait", B, "wait", D, "wait", B, "wait", B, "wait", B}, 10000});
+    } else if (name == "boot_movies" || name == "boot_movies_skip") {
+        // The boot with its movies (boot.md 3 row 1, 3.1; ~114 s played to
+        // their ends): bootup_sequence_fs, then press any button. The movies
+        // are logged ("movie <name>: start / first picture / ended") with the
+        // frames without a movie between them. boot_movies_skip: Back does
+        // not skip; START, A, green each skip one; the fourth plays on.
+        steps_ = boot;
+        if (name == "boot_movies") {
+            steps_.insert(steps_.begin(), {"bootup_sequence_fs", {Op("check:movie=atvi", 1500)}, 30000});
+            steps_[1].timeoutMs = 150000;
+            steps_[1].keys.insert(steps_[1].keys.begin(), Op("check:movies_started=atvi,ro_logo,ns_logo,intro", 0));
+        } else {
+            steps_.insert(steps_.begin(), {"bootup_sequence_fs",
+                                           {Op("check:movie=atvi", 1500), Op(B, 500), Op("check:movie=atvi", 500), Op(Action::Start, 500),
+                                            Op("check:movie=ro_logo", 1000), Op(C, 500), Op("check:movie=ns_logo", 1000), Op(Action::Fret0, 500),
+                                            Op("check:movie=intro", 1000), Op(Action::Start, 500)},
+                                           30000});
+            steps_[1].timeoutMs = 30000;
+            steps_[1].keys.insert(steps_[1].keys.begin(), Op("check:movies_started=atvi,ro_logo,ns_logo,intro", 0));
+        }
+        steps_[2].optional = false;  // a fresh save: screen 6 shows
+    } else if (name == "nativetest") {
+        // --nativetest: the natives of boot.md 4.7 called once the boot's
+        // flow has started, each answer printed (Walk::nativeTest).
+        steps_ = {{"bootup_press_any_button_fs", {"nativetest"}, 30000}};
     } else if (name == "boot") {
         steps_ = boot;
+        steps_[1].optional = false;  // a fresh save: screen 6 (bootup_using_guitar_controller_fs) shows
         // No black frame from the press-start screen's first picture to the
         // main menu (GD06-089: a render target made mid-frame, the backdrop's,
         // had the frame presented black).
@@ -1262,6 +1290,18 @@ bool Walk::act(const std::string& what, FrontEnd& fe, WalkHost& host) {
             }
         return bad.empty() ? true : fail("help bar:" + bad);
     }
+    if (starts("check:movie=")) {  // check:movie=<name>: the movie playing in texture slot 0 ("" none)
+        const std::string got = fe.ui().movieInSlot0();
+        std::printf("  movie in slot 0: '%s' (want '%s')\n", got.c_str(), rest("check:movie=").c_str());
+        return got == rest("check:movie=") ? true : fail("movie in slot 0 is '" + got + "'");
+    }
+    if (starts("check:movies_started=")) {  // check:movies_started=<a,b,...>: PlayMovie's movies started, in order
+        std::string got;
+        for (const std::string& m : fe.ui().startedMovies) got += (got.empty() ? "" : ",") + m;
+        std::printf("  movies started: %s (want %s)\n", got.c_str(), rest("check:movies_started=").c_str());
+        return got == rest("check:movies_started=") ? true : fail("movies started '" + got + "'");
+    }
+    if (what == "nativetest") return nativeTest(fe) ? true : fail("a native's answer differs from boot.md 4.7");
     if (starts("check:skipped_movies=")) {  // check:skipped_movies=<a,b,...>: the movies Skip Intro kept from playing, in order
         std::string got;
         for (const std::string& m : fe.ui().skippedMovies) got += (got.empty() ? "" : ",") + m;
@@ -1726,6 +1766,196 @@ bool Walk::act(const std::string& what, FrontEnd& fe, WalkHost& host) {
         return green >= 1 && orange == 0 ? true : fail("under Lefty Flip the pad's A is not the green fret (lefty_joypad_guitar)");
     }
     return fail("unknown act " + what);
+}
+
+namespace {
+
+std::string valueText(const qb::Value& v) {
+    switch (v.type) {
+    case qb::Type::Int: return std::to_string(v.i);
+    case qb::Type::Float: {
+        char b[32];
+        std::snprintf(b, sizeof b, "%g", double(v.f[0]));
+        return b;
+    }
+    case qb::Type::Key:
+    case qb::Type::KeyPtr: return qbkey::name(v.key);
+    case qb::Type::String:
+    case qb::Type::WString: return "'" + v.str + "'";
+    case qb::Type::Array: return "[" + std::to_string(v.arr ? v.arr->values.size() : 0) + " items]";
+    case qb::Type::Struct: return "{struct}";
+    default: return qb::typeName(v.type);
+    }
+}
+
+}  // namespace
+
+bool Walk::nativeTest(FrontEnd& fe) {
+    qs::Vm& vm = fe.vm();
+    using qs::Vm;
+    auto K = [](const char* n) { return qbkey::key(n); };
+    int differs = 0, calls = 0;
+    // One call: `name params`, in a run with a frame of its own (the
+    // script's parameters the native adds to). `want`: the spec's rule on
+    // the answer / result, checked by `ok` ("" = boot.md gives none).
+    struct Res {
+        bool answer = false, registered = false;
+        qb::Struct out;
+    };
+    auto call = [&](const char* name, qb::Struct params = {}) {
+        Res r;
+        qs::ScriptRun run;
+        run.name = K("nativetest");
+        qs::Frame f;
+        f.locals = std::make_shared<qb::Struct>();
+        run.frames.push_back(f);
+        r.registered = vm.hasNative(K(name));
+        if (r.registered) r.answer = vm.callNative(K(name), run, params);
+        r.out = *run.frames.back().locals;
+        ++calls;
+        return r;
+    };
+    auto show = [&](const char* name, const Res& r, const std::string& want, bool ok) {
+        std::string res;
+        for (const qb::Item& it : r.out.items) res += " " + qbkey::name(it.name) + "=" + valueText(it.value);
+        const char* verdict = want.empty() ? "no rule" : ok ? "ok" : "DIFFERS";
+        if (!want.empty() && !ok) ++differs;
+        std::printf("native %-36s %s; answer %s;%s%s  [spec: %s] %s\n", name, r.registered ? "registered" : "NOT REGISTERED", r.answer ? "true" : "false",
+                    res.empty() ? "" : " result", res.c_str(), want.empty() ? "-" : want.c_str(), verdict);
+    };
+    auto field = [](const Res& r, const char* n) { return Vm::param(r.out, qbkey::key(n)); };
+    auto keyIs = [&](const Res& r, const char* n, const char* v) {
+        const qb::Value* x = field(r, n);
+        return x && (x->type == qb::Type::Key || x->type == qb::Type::KeyPtr) && x->key == K(v);
+    };
+    auto isInt = [&](const Res& r, const char* n) {
+        const qb::Value* x = field(r, n);
+        return x && x->type == qb::Type::Int;
+    };
+    auto str = [](const char* s) { return Vm::makeString(s); };
+    auto with = [](std::initializer_list<std::pair<const char*, qb::Value>> kv) {
+        qb::Struct p;
+        for (const auto& [k, v] : kv) {
+            if (k[0] == '_') p.items.push_back({0, v});  // an unnamed item
+            else Vm::set(p, qbkey::key(k), v);
+        }
+        return p;
+    };
+    auto flagKey = [&](const char* n) { return Vm::makeKey(K(n)); };
+    std::printf("nativetest: boot.md 4.7's natives, called from flow state %s\n", fe.flowState().c_str());
+    Res r;
+    r = call("IsPS3"), show("IsPS3", r, "false", !r.answer);
+    r = call("IsXenon"), show("IsXenon", r, "true", r.answer);
+    r = call("GetPlatform"), show("GetPlatform", r, "platform = Xenon", keyIs(r, "platform", "Xenon"));
+    r = call("GetTerritory"), show("GetTerritory", r, "", true);
+    r = call("CD"), show("CD", r, "true (retail disc)", r.answer);
+    r = call("NotCD"), show("NotCD", r, "false (retail disc)", !r.answer);
+    for (const char* l : {"English", "French", "German", "Italian", "Spanish"}) r = call(l), show(l, r, "", true);
+    r = call("DisplayLoadingScreen", with({{"_", str("boot_legal")}, {"spin_texture", str("load_wheel")}, {"spin_x", Vm::makeInt(400)},
+                                          {"spin_y", Vm::makeInt(500)}, {"_", flagKey("localized")}}));
+    const bool shown = fe.ui().loadingScreenUp();
+    show("DisplayLoadingScreen", r, "the image shown", shown);
+    r = call("HideLoadingScreen"), show("HideLoadingScreen", r, "the image hidden", !fe.ui().loadingScreenUp());
+    r = call("GetTrueStartTime"), show("GetTrueStartTime", r, "starttime (ms)", isInt(r, "starttime"));
+    {
+        const qb::Value st = field(r, "starttime") ? *field(r, "starttime") : Vm::makeInt(0);
+        SDL_Delay(50);
+        r = call("GetTrueElapsedTime", with({{"starttime", st}}));
+        const qb::Value* e = field(r, "elapsedtime");
+        show("GetTrueElapsedTime (50 ms later)", r, "elapsedtime >= 50 ms", e && e->type == qb::Type::Int && e->i >= 50);
+    }
+    for (const char* n : {"MemInitHeap", "MemPushContext", "MemPopContext", "PushMemProfile", "PopMemProfile", "GotExtraMemory", "InitCOIM",
+                          "MemCardSystemInitialize", "InitAnimCompressTable", "InitAnimSystem", "InitLightManager", "LightShow_Init",
+                          "LightShow_SetProcessors", "AllocateDataBuffer", "EngineConfig", "InitAtoms", "SetProgressionMaxDifficulty",
+                          "SetScenePermanent", "CreatePakManMap", "AddEditableList", "SetFontProperties", "SetFontNonProportionalNumbers",
+                          "EnableRemoveSoundEntry", "SoundBussLock", "SoundBussUnlock", "SetShadowRenderingFlags", "SetShadowMapParams",
+                          "SetShadowProjectionTexture", "SetScreen", "ReAcquireControllers", "CheckForSignin", "RefreshSigninStatus",
+                          "RefreshXUserSigninInfo", "ClearXUserSigninInfo", "NetSessionFunc", "StartGameProfileSettingsRead",
+                          "GameProfileSettingsFinished", "UnPauseGame", "ToggleMetrics", "LaunchViewer", "StartKeyboardHandler", "Printf",
+                          "ScriptAssert", "EnableUserMusic"})
+        r = call(n), show(n, r, "", true);
+    r = call("LoadPak", with({{"_", str("pak/cutscene_infos/cutscene_infos.pak")}})), show("LoadPak cutscene_infos", r, "", true);
+    r = call("ParseNodeArray", with({{"zone_name", flagKey("global")}, {"array_name", flagKey("global_nodearray")}, {"_", flagKey("queue")}}));
+    show("ParseNodeArray", r, "", true);
+    r = call("IsFmodEnabled"), show("IsFmodEnabled", r, "true (sound on)", r.answer);
+    r = call("LoadFSB", with({{"filename", str("streams/streamall")}, {"numstreams", Vm::makeInt(4)}, {"_", flagKey("nowait")}}));
+    show("LoadFSB", r, "result fsb_index", field(r, "fsb_index") != nullptr);
+    r = call("SetSoundBussParams", with({{"_", Vm::makeKey(0)}})), show("SetSoundBussParams", r, "", true);
+    r = call("IsUserMusicPlaying"), show("IsUserMusicPlaying", r, "", true);
+    r = call("GetDisplaySettings");
+    show("GetDisplaySettings", r, "widescreen = true / false", keyIs(r, "widescreen", "true") || keyIs(r, "widescreen", "false"));
+    r = call("IsMoviePlaying", with({{"textureslot", Vm::makeInt(0)}})), show("IsMoviePlaying textureslot 0", r, "false (none plays)", !r.answer);
+    r = call("PlayMovie", with({{"movie", str("atvi")}, {"textureslot", Vm::makeInt(0)}, {"texturepri", Vm::makeInt(1000)}, {"_", flagKey("no_looping")},
+                                {"_", flagKey("no_hold")}}));
+    show("PlayMovie atvi (walks: not played)", r, "", true);
+    r = call("KillMovie", with({{"textureslot", Vm::makeInt(0)}})), show("KillMovie textureslot 0", r, "", true);
+    r = call("GetButtonsPressed"), show("GetButtonsPressed", r, "makes, device_num (0: no new press)", isInt(r, "makes") && isInt(r, "device_num"));
+    r = call("GetButtonsPressed", with({{"_", flagKey("startanda")}}));
+    show("GetButtonsPressed startanda", r, "makes, device_num", isInt(r, "makes") && isInt(r, "device_num"));
+    r = call("GuitarControllerMake", with({{"_", flagKey("start")}, {"_", Vm::makeInt(0)}}));
+    show("GuitarControllerMake start 0", r, "false (no press this frame)", r.registered && !r.answer);
+    r = call("IsStandardGuitarControllerPluggedIn"), show("IsStandardGuitarControllerPluggedIn", r, "false (no unsupported guitar)", !r.answer);
+    r = call("GetEnterButtonAssignment");
+    show("GetEnterButtonAssignment", r, "assignment = x or circle", keyIs(r, "assignment", "x") || keyIs(r, "assignment", "circle"));
+    r = call("CreateScreenElement", with({{"type", flagKey("containerelement")}, {"parent", flagKey("root_window")}, {"id", flagKey("nativetest_box")}}));
+    show("CreateScreenElement", r, "the element made", fe.ui().find(K("nativetest_box")) != nullptr);
+    r = call("LaunchEvent", with({{"type", flagKey("focus")}, {"target", flagKey("nativetest_box")}})), show("LaunchEvent", r, "", true);
+    r = call("DestroyScreenElement", with({{"id", flagKey("nativetest_box")}}));
+    show("DestroyScreenElement", r, "the element gone", fe.ui().find(K("nativetest_box")) == nullptr);
+    {
+        int lo = 1 << 30, hi = -(1 << 30), counts[12] = {};
+        bool ints = true;
+        for (int k = 0; k < 10000; ++k) {
+            r = call("GetRandomValue", with({{"name", flagKey("r")}, {"_", flagKey("integer")}, {"a", Vm::makeInt(0)}, {"b", Vm::makeInt(9)}}));
+            const qb::Value* v = field(r, "r");
+            if (!v || v->type != qb::Type::Int) {
+                ints = false;
+                break;
+            }
+            lo = std::min(lo, v->i), hi = std::max(hi, v->i);
+            if (v->i >= 0 && v->i <= 11) ++counts[v->i];
+        }
+        calls -= 9999;
+        std::string hist;
+        for (int k = 0; k <= 9; ++k) hist += " " + std::to_string(counts[k]);
+        std::printf("native GetRandomValue a=0 b=9 integer x10000: %d..%d, counts 0..9:%s  [spec: an integer from a to b; upper end inclusive: UNKNOWN]\n", lo,
+                    hi, hist.c_str());
+        if (!ints) ++differs, std::printf("native GetRandomValue: no integer result DIFFERS\n");
+    }
+    {
+        qb::Value a;
+        a.type = qb::Type::Array;
+        a.arr = std::make_shared<qb::Array>();
+        for (int k = 0; k < 3; ++k) a.arr->values.push_back(Vm::makeInt(k));
+        r = call("GetArraySize", with({{"_", a}})), show("GetArraySize [0 1 2]", r, "array_size = 3", isInt(r, "array_size") && field(r, "array_size")->i == 3);
+    }
+    r = call("StructureContains", with({{"structure", flagKey("bootup_sequence_fs")}, {"_", flagKey("Create")}}));
+    show("StructureContains bootup_sequence_fs Create", r, "", true);
+    r = call("GotParam", with({{"_", flagKey("x")}})), show("GotParam x", r, "", true);
+    r = call("AddParams", with({{"nativetest_p", Vm::makeInt(7)}})), show("AddParams nativetest_p = 7", r, "", true);
+    r = call("FormatText", with({{"textname", flagKey("t")}, {"_", str("p%i")}, {"i", Vm::makeInt(1)}}));
+    show("FormatText 'p%i' i = 1", r, "", true);
+    r = call("ScriptExists", with({{"_", flagKey("guitar_startup")}})), show("ScriptExists guitar_startup", r, "", true);
+    r = call("Change", with({{"nativetest_global", Vm::makeInt(5)}}));
+    {
+        const qb::Value* g = vm.global(K("nativetest_global"));
+        show("Change nativetest_global = 5", r, "the global set", g && g->number() == 5);
+    }
+    {
+        // SetSpawnInstanceLimits (Menu_Music_On's first line, running on this screen): another start does nothing.
+        int before = 0, after = 0;
+        for (auto& run : vm.runs()) before += run->name == K("Menu_Music_On") && !run->finished;
+        const uint32_t id = vm.spawn(K("Menu_Music_On"), qb::Struct{});
+        for (auto& run : vm.runs()) after += run->name == K("Menu_Music_On") && !run->finished;
+        std::printf("native SpawnScriptNow Menu_Music_On (running %d): spawn id %u, running %d  [spec: SetSpawnInstanceLimits max = 1 ignore_spawn_request: a second start does nothing] %s\n",
+                    before, id, after, before >= 1 && after == before ? "ok" : "DIFFERS");
+        if (!(before >= 1 && after == before)) ++differs;
+        ++calls;
+    }
+    for (const char* n : {"SpawnScriptNow", "SpawnScriptLater", "KillSpawnedScript", "Wait", "SetSlomo", "SetSpawnInstanceLimits", "Init2DParticles"})
+        std::printf("native %-36s %s\n", n, vm.hasNative(K(n)) ? "registered" : "NOT REGISTERED");
+    std::printf("nativetest: %d calls, %d differ from boot.md 4.7\n", calls, differs);
+    return differs == 0;
 }
 
 int Walk::finish(FrontEnd& fe) const {

@@ -8,6 +8,8 @@
 
 #include "data/qbkey.h"
 
+#include <algorithm>
+#include <iterator>
 #include <string>
 #include "render/canvas.h"
 #include "script/globals.h"
@@ -76,8 +78,25 @@ void FrontEnd::handle(const InputEvent& e) {
         heldPattern = e.down ? (heldPattern | bit) : (heldPattern & ~bit);
     }
     if (!e.down) return;
-    ++pad.makes;
-    pad.device = e.player;
+    {
+        // The button's name in the scripts (start, x = A, circle = B,
+        // triangle = Y, square = X): the guitar's green is A, red B, yellow
+        // Y, blue X; the keyboard's Enter (Confirm) is A [I: the port's mapping].
+        uint32_t bit = Pad::kOther;
+        switch (e.action) {
+        case Action::Start: bit = Pad::kStart; break;
+        case Action::Confirm:
+        case Action::Fret0: bit = Pad::kX; break;
+        case Action::Back:
+        case Action::Fret1: bit = Pad::kCircle; break;
+        case Action::Fret2: bit = Pad::kTriangle; break;
+        case Action::Fret3: bit = Pad::kSquare; break;
+        default: break;
+        }
+        const int d = std::clamp(e.player, 0, 7);
+        pad.pendingMakes[d] |= bit;
+        ++pad.pendingCount, pad.pendingDevice = d;
+    }
     const char* ev = nullptr;
     switch (e.action) {
     case Action::Up: ev = "pad_up"; break;
@@ -199,18 +218,17 @@ void FrontEnd::songEnded(const SongResult& r) {
     vm_->spawn(qbkey::key(r.won && !r.battleKo ? "GuitarEvent_SongWon" : "GuitarEvent_SongFailed"), qb::Struct{});
 }
 
-void FrontEnd::frame(Canvas& c, double dtMs) {
-    soundBusses().update(dtMs);  // the busses' fades (SetSoundBussParams time = s)
-    sfx.update();
-    if (!songPlaying && !songOutro && !flow.paused) songClockMs += dtMs;
+double FrontEnd::deltaMs(double wallMs) {
+    if (wallMs < 0 || wallMs > 100 * kStepMs) wallMs = kStepMs;
+    return std::min(wallMs, 4 * kStepMs);
+}
 
-    // GD06_FLOWLOG=1: each flow state player 1 enters (ui_flow_manager_state[0]).
-    static const bool flowLog = SDL_getenv("GD06_FLOWLOG") != nullptr;
-    if (flowLog) {
-        const qb::Value* a = vm_->global(qbkey::key("ui_flow_manager_state"));
-        const uint32_t st = a && a->arr && !a->arr->values.empty() ? a->arr->values[0].key : 0;
-        if (st != lastFlowState_) lastFlowState_ = st, SDL_Log("flow: %s", qbkey::name(st).c_str());
-    }
+void FrontEnd::frame(Canvas& c, double wallMs) {
+    const double busDt = wallMs < 0 ? 0 : wallMs;
+    soundBusses().update(busDt);  // the busses' fades (SetSoundBussParams time = s)
+    sfx.update();
+    if (!songPlaying && !songOutro && !flow.paused) songClockMs += busDt;
+
     // The Glitches, once the boot has loaded or created the save (the first main menu).
     if (!glitchesDone_) {
         const qb::Value* a = vm_->global(qbkey::key("ui_flow_manager_state"));
@@ -225,20 +243,23 @@ void FrontEnd::frame(Canvas& c, double dtMs) {
     // During a song GH3's scripts keep running (the attract mode's input
     // check, the end-of-song events) and their elements draw over it [C: one VM].
     scene_->setSuspended(songPlaying || songOutro);  // the menus' characters wait while the song's band plays
-    accum_ += dtMs;
-    int steps = 0;
-    // Practice's setslomo: the scripts' clock (Wait n seconds: the intro's
-    // sound waits, the song's events) runs at the song's speed while it
-    // plays [C script start_gem_scroller; I: GH3's script waits on game time].
-    const double vmStep = songPlaying && !songPaused ? kStepMs * double(songRequest.speed) : kStepMs;
-    while (accum_ >= kStepMs && steps < 8) {
-        accum_ -= kStepMs;
-        vm_->update(vmStep);
-        ui_->update(kStepMs);
-        scene_->update(kStepMs);
-        ++steps;
-    }
-    if (accum_ > kStepMs * 8) accum_ = 0;
+    // One pass per displayed frame (boot.md 4.5): this frame's new presses,
+    // then the scripts with the delta time (4.6) x the slow-motion factor.
+    // The native start_gem_scroller's `setslomo current_speedfactor`
+    // (practice's speed) applies while its song plays [C script
+    // start_gem_scroller; I: where it goes back to 1.0].
+    std::copy(std::begin(pad.pendingMakes), std::end(pad.pendingMakes), std::begin(pad.makes));
+    std::fill(std::begin(pad.pendingMakes), std::end(pad.pendingMakes), 0u);
+    pad.count = pad.pendingCount, pad.pendingCount = 0;
+    if (pad.pendingDevice >= 0) pad.device = pad.pendingDevice, pad.pendingDevice = -1;
+    const double trueDt = firstFrame_ ? kStepMs : deltaMs(wallMs);
+    firstFrame_ = false;
+    const float slomo = vm_->slomo() * (songPlaying && !songPaused ? songRequest.speed : 1.0f);
+    const double dt = trueDt * double(slomo);
+    lastFrame = {wallMs, dt, trueDt, slomo};
+    vm_->update(dt, trueDt);
+    ui_->update(trueDt);
+    scene_->update(trueDt);
     if (!songPlaying && !songOutro) scene_->draw(c);
     ui_->draw(c);
 }

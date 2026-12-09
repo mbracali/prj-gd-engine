@@ -57,6 +57,15 @@ public:
     // opened video on its own thread, without its sound, from the start
     // (again at its end with `loop`).
     bool startStream(bool loop);
+    // ... with its sound on `mixer` (nullptr: without; the boot movies of
+    // PlayMovieAndWait, boot.md 3.1): its clock is then the sound's.
+    bool startStream(bool loop, Mixer* mixer);
+    // Waits (at most `ms` of real time) for the first picture to be decoded,
+    // so it is on the screen the frame the movie starts.
+    void waitFirstPicture(double ms);
+    // Its clock in ms: the sound's while it has one, else `gameMs`.
+    double clockMs(double gameMs);
+    bool hasSound() const;
     // The newest picture due by `ms` (since the start) as RGBA rows; false
     // if no new one is due.
     bool takeFrame(double ms, std::vector<uint8_t>& rgba, int& w, int& h);

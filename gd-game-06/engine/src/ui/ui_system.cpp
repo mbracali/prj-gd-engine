@@ -1125,6 +1125,11 @@ void UiSystem::draw(Canvas& c) {
         }
     }
     c.clearClip();
+    drawLoadingScreen(c);
+    c.clearClip();
+}
+
+void UiSystem::drawLoadingScreen(Canvas& c) {
     // The loading screen: its image stretched over the screen, the wheel
     // (96 x 96 at spin_x, spin_y) turning [C 00a_boot_legal capture; I speed].
     if (const gfx::TextureId lt = loadingTex_ ? tex_.find(loadingTex_) : gfx::TextureId{}) {

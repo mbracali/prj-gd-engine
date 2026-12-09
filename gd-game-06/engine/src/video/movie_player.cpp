@@ -173,11 +173,13 @@ struct MoviePlayer::Impl {
     std::atomic<bool> abort{false};
     std::shared_ptr<SoundQueue> sound = std::make_shared<SoundQueue>();
     std::thread thread;
+    Mixer* soundMixer = nullptr;  // a texture-slot movie's sound (startStream with a mixer)
 
     ~Impl() { close(); }
 
     void close() {
         stopThread();
+        if (soundMixer) soundMixer->stop(), soundMixer = nullptr;
         av_frame_free(&frame);
         av_packet_free(&pkt);
         avcodec_free_context(&vctx);
@@ -242,6 +244,8 @@ struct MoviePlayer::Impl {
             cv.wait_for(lock, std::chrono::milliseconds(20));
         }
         frames.push_back(std::move(f));
+        lock.unlock();
+        cv.notify_all();  // waitFirstPicture
         return true;
     }
 
@@ -551,14 +555,41 @@ int MoviePlayer::dumpFrames(int count, std::FILE* out) {
     return done;
 }
 
-bool MoviePlayer::startStream(bool loop) {
+bool MoviePlayer::startStream(bool loop) { return startStream(loop, nullptr); }
+
+bool MoviePlayer::startStream(bool loop, Mixer* mixer) {
     Impl& d = *impl_;
     if (!d.fmt || d.thread.joinable()) return false;
-    d.aIndex = -1;  // no sound: the pictures alone
+    if (!mixer || !d.actx || loop) {
+        d.aIndex = -1;  // no sound: the pictures alone
+        d.extraIndex.clear();
+    }
     d.loop = loop, d.loopBase = 0, d.lastMs = 0;
     d.thread = std::thread([&d] { d.run(); });
+    if (d.aIndex >= 0) {
+        // As play(): the sound's first sample at its own start time, the mixer its clock.
+        std::vector<Mixer::Track> tracks(size_t(d.sound->channels));
+        if (tracks.size() == 2) tracks[0].pan = -1, tracks[1].pan = 1;
+        const AVStream* as = d.fmt->streams[d.aIndex];
+        const double soundStart = as->start_time == AV_NOPTS_VALUE ? 0.0 : double(as->start_time) * av_q2d(as->time_base) * 1000.0 - d.startMs;
+        mixer->play(std::make_unique<SoundSource>(d.sound, d.actx->sample_rate), std::move(tracks), std::max(0.0, soundStart));
+        d.soundMixer = mixer;
+    }
     return true;
 }
+
+void MoviePlayer::waitFirstPicture(double ms) {
+    Impl& d = *impl_;
+    std::unique_lock lock(d.m);
+    d.cv.wait_for(lock, std::chrono::microseconds(int64_t(ms * 1000)), [&d] { return !d.frames.empty() || d.videoEnded; });
+}
+
+double MoviePlayer::clockMs(double gameMs) {
+    Impl& d = *impl_;
+    return d.soundMixer ? std::max(gameMs, d.soundMixer->frameTimeMs()) : gameMs;
+}
+
+bool MoviePlayer::hasSound() const { return impl_->soundMixer != nullptr; }
 
 bool MoviePlayer::takeFrame(double ms, std::vector<uint8_t>& rgba, int& w, int& h) {
     Impl& d = *impl_;
@@ -746,6 +777,14 @@ MoviePlayer::Result MoviePlayer::play(Canvas&, Mixer&, Input&) { return Result::
 int MoviePlayer::dumpFrames(int, std::FILE*) { return -1; }
 
 bool MoviePlayer::startStream(bool) { return false; }
+
+bool MoviePlayer::startStream(bool, Mixer*) { return false; }
+
+void MoviePlayer::waitFirstPicture(double) {}
+
+double MoviePlayer::clockMs(double gameMs) { return gameMs; }
+
+bool MoviePlayer::hasSound() const { return false; }
 
 bool MoviePlayer::takeFrame(double, std::vector<uint8_t>&, int&, int&) { return false; }
 

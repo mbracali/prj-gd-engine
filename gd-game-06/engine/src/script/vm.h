@@ -62,6 +62,7 @@ struct ScriptRun {
     uint32_t name = 0;
     std::vector<Frame> frames;
     double waitUntilMs = -1;  // Wait in seconds (the VM clock)
+    bool waitTrue = false;    // ... on the unscaled clock (Wait ... ignoreslomo) [boot.md 4.4]
     int waitFrames = 0;       // Wait n frames
     std::function<bool()> waitFor;  // a native's own wait condition (true: go on)
     bool finished = false;
@@ -126,9 +127,29 @@ public:
     uint32_t spawn(uint32_t name, const qb::Struct& params, uint32_t spawnedBy = 0);
     // Runs a just-spawned script now, up to its first wait.
     void runNow(uint32_t id);
-    // Advances every spawned script by one game frame of `dtMs`.
-    void update(double dtMs);
+    // One game frame (boot.md 4.5: one pass per displayed frame): every
+    // spawned script runs once. `dtMs` is the frame's delta time (4.6:
+    // already clamped and scaled by the slow-motion factor), `trueDtMs` the
+    // same before the slow-motion factor (-1: the same as dtMs).
+    void update(double dtMs, double trueDtMs = -1);
+    // The game clock: the sum of the frames' delta times (Wait n seconds).
     double clockMs() const { return clockMs_; }
+    // The sum of the unscaled delta times (Wait ... ignoreslomo).
+    double trueClockMs() const { return trueClockMs_; }
+    // Game frames run so far (update calls).
+    uint64_t frame() const { return frame_; }
+    // The real time in ms, not slowed (GetTrueStartTime / GetTrueElapsedTime:
+    // the legal screen's wait runs without yielding, boot.md 2.12).
+    static double realMs();
+    // SetSlomo's factor (boot.md 4.6: delta time = frame time x it; 1.0 unless a script sets it).
+    float slomo() const { return slomo_; }
+    void setSlomo(float f) { slomo_ = f; }
+    // SetSpawnInstanceLimits max = n management = ignore_spawn_request on a
+    // script: a start of it while n copies run does nothing (boot.md 4.4).
+    void setSpawnLimit(uint32_t script, int max) { spawnLimit_[script] = max; }
+    // Called after every native call (the app keeps the legal screen on the
+    // screen while guitar_startup's loads run, boot.md 2.1-2.12).
+    std::function<void()> onNative;
     void kill(uint32_t id);
     void killByName(uint32_t name);
     bool running(uint32_t name) const;
@@ -164,8 +185,9 @@ public:
 
     // GH3's global tags (GetGlobalTags / SetGlobalTags): the progress and
     // options the save holds, by tag key.
-    // The last update's frame time (GetDeltaTime).
+    // The last update's delta time (GetDeltaTime; trueFrameMs: with ignore_slomo).
     double frameMs() const { return frameMs_; }
+    double trueFrameMs() const { return trueFrameMs_; }
     std::unordered_map<uint32_t, qb::Struct> globalTags;
     // PushGlobalTags / PopGlobalTags sections (a band's career, by section key).
     std::unordered_map<uint32_t, std::unordered_map<uint32_t, qb::Struct>> globalTagSections;
@@ -208,7 +230,11 @@ private:
     std::unordered_set<uint32_t> unhandledNames_;
     std::unordered_set<std::string> logged_;
     uint32_t nextId_ = 1;
-    double clockMs_ = 0;
+    double clockMs_ = 0, trueClockMs_ = 0;
+    uint64_t frame_ = 0;
+    float slomo_ = 1.0f;
+    std::unordered_map<uint32_t, int> spawnLimit_;
+    bool spawnLimited(uint32_t name) const;
     std::unordered_map<uint32_t, uint64_t> eventSeq_;  // launchEvent counts
     double loadingShownMs_ = -1, heldLoadingMs_ = 0, minLoadingShownMs_ = -1;  // the loading screen's hold (GD06-040)
     static constexpr uint32_t kCreateLoading = qbkey::key("create_loading_screen");
@@ -231,7 +257,7 @@ public:
     double minLoadingShownMs() const { return minLoadingShownMs_; }
 
 private:
-    double frameMs_ = 1000.0 / 60.0;
+    double frameMs_ = 1000.0 / 60.0, trueFrameMs_ = 1000.0 / 60.0;  // current_deltatime starts at 0.0167 (boot.md 4.6)
     VmStats stats_;
     bool uiLog_ = false;
     std::mt19937 rng_{12345};

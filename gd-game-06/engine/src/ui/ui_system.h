@@ -17,6 +17,7 @@
 class Canvas;
 class Disc;
 class MoviePlayer;
+class Mixer;
 class TextureCache;
 namespace qs {
 class Vm;
@@ -196,6 +197,22 @@ public:
     // movie PlayMovie must not play (the boot's logos and intro).
     std::function<bool(const std::string& movie)> skipMovie;
     std::vector<std::string> skippedMovies;  // the movies skipMovie kept from playing (walk skip_intro)
+    // PlayMovie's movies (the boot's, PlayMovieAndWait) play in their
+    // texture slot with their sound on this mixer (set by the app; nullptr:
+    // without sound), the scripts going on (boot.md 3.1).
+    Mixer* movieMixer = nullptr;
+    struct MovieSlot;  // ui_movies.h
+    // Set by the app: false for a movie PlayMovie does not play (walks
+    // without GD06_WALK_MOVIES, GD06_NO_MOVIES, GD06_MOVIES); the scripts
+    // then see it ended at once.
+    std::function<bool(const std::string& movie)> moviePlays;
+    // The movie playing in texture slot 0 ("" none), for walk checks.
+    std::string movieInSlot0() const;
+    std::vector<std::string> startedMovies;  // PlayMovie's (not noblack) movies started, in order
+    // Draws the loading screen alone (the legal screen while guitar_startup
+    // loads, boot.md 2.1-2.12); advanceLoading turns its wheel.
+    void drawLoadingScreen(Canvas& c);
+    void advanceLoading(double ms) { loadingMs_ += ms; }
 
 private:
     struct FontEntry {
@@ -251,10 +268,11 @@ private:
     // Texture-slot movies (PlayMovieFromBuffer, PreLoadMovie +
     // StartPreLoadedMovie): drawn full screen at their texturepri in the
     // elements' z order [C scripts create_loading_screen, win_song].
-    struct MovieSlot;
     std::unordered_map<int, std::unique_ptr<MovieSlot>> movies_;
     std::unordered_map<int, std::string> movieBuffers_;  // buffer_slot -> movie (LoadMovieIntoBuffer)
     void updateMovies(double dtMs);
+    std::string lastMovieName_;                // slot 0's last movie and the frame of its last picture
+    uint64_t lastMoviePictureFrame_ = 0;
     void moviesToDraw(std::vector<const Element*>& out);  // decodes due pictures; the slots to draw
     gfx::TextureId movieTexture(uint32_t key) const;
     std::vector<uint32_t> pendingFocus_;  // menus whose first item takes the focus at their next update

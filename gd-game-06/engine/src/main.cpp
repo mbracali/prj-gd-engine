@@ -49,6 +49,7 @@ void usage() {
         "                       type (docs/spec/formats.md); prints a table, the spec gaps and the total\n"
         "  --selftest           check the data (song list, every chart), auto-play every chart\n"
         "  --uitest             boot through the menus, then start every flow state's screen in turn (headless)\n"
+        "  --nativetest         call each native of spec boot.md 4.7 as a script would and print its answer\n"
         "  --walktest <walk>    play through GH3's own menus: quickplay, lose, back, boot, mouse, gamepads,\n"
         "                       stickyaxis, lefty, touch, options, practice, store, hub, venues, career, career_quickplay, pause, pausequit, coop, faceoff, proface, boss_keys,\n"
         "                       battle, boss, boss_devil, boss_helper, vault, cheats, touchcheat, glitches, attract, song_error (headless:\n"
@@ -182,6 +183,7 @@ int run(int argc, char** argv) {
         else if (a == "--shadertest") shadertest = true;
         else if (a == "--walktest") opt.walk = value();
         else if (a == "--uitest") opt.walk = "uitest";
+        else if (a == "--nativetest") opt.walk = "nativetest";
         else if (a == "--playmovie") movie = value();
         else if (a == "--help" || a == "-h") { usage(); return 0; }
         else if (!a.empty() && a[0] == '-' && a.rfind("-psn_", 0) != 0) { usage(); return 2; }  // -psn_: macOS Finder
