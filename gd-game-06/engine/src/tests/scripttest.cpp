@@ -1,8 +1,8 @@
 // SPDX-License-Identifier: LicenseRef-GDE-PolyForm-NC-1.0.0-plus-terms
 // Guitar Dream Engine, https://github.com/mbracali/prj-gd-engine. See LICENSE and LICENSE-ADDITIONAL-TERMS.md.
 #include "tests/scripttest.h"
+
 #include <cctype>
-#include "script/pc_strings.h"
 
 #include <algorithm>
 #include <cstdio>
@@ -68,7 +68,10 @@ int runScriptTest(const std::string& discPath) {
                         std::function<void(const qb::Struct&)> structStrings = [&](const qb::Struct& st) {
                             for (const qb::Item& it : st.items) {
                                 const qb::Value& v = it.value;
-                                if ((v.type == qb::Type::String || v.type == qb::Type::WString) && consoleWording(v.str) && ++failures <= 20)
+                                // As shown: the PC wording replaces the text (bytecode.cpp's
+                                // applyToStruct already did; pcText again is the same text).
+                                if ((v.type == qb::Type::String || v.type == qb::Type::WString) && consoleWording(pcstrings::pcText(v.str)) &&
+                                    ++failures <= 40)
                                     std::printf("FAIL console wording in %s: \"%s\"\n", qbkey::name(s.name).c_str(), v.str.c_str());
                                 if (v.st) structStrings(*v.st);
                             }
@@ -78,7 +81,7 @@ int runScriptTest(const std::string& discPath) {
                         for (const auto& t : toks)
                             if (english)
                             if ((t.op == qs::kString || t.op == qs::kWideString || t.op == qs::kLocalString) && consoleWording(pcstrings::pcText(t.str))) {
-                                if (++failures <= 20) std::printf("FAIL console wording in %s: \"%.80s\"\n", qbkey::name(s.name).c_str(), t.str.c_str());
+                                if (++failures <= 40) std::printf("FAIL console wording in %s: \"%s\"\n", qbkey::name(s.name).c_str(), t.str.c_str());
                             }
                     } catch (const std::exception& ex) {
                         if (++failures <= 20) std::printf("FAIL %s %s: %s\n", path.c_str(), qbkey::name(s.name).c_str(), ex.what());

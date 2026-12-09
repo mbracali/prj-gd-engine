@@ -5,6 +5,7 @@
 #include <array>
 #include <cstdint>
 #include <map>
+#include <random>
 #include <string>
 #include <utility>
 #include <vector>
@@ -144,6 +145,20 @@ private:
     int empty_ = 0;
     std::vector<std::string> emptyStates_;
     void uiStep(FrontEnd& fe, double now);
+    // fuzz (--walktest fuzz [--seed N]): random buttons over the menus for
+    // kFuzzMs, then Back (Confirm on a screen Back leaves as it is) home to
+    // the main menu. Fails on a softlock: the flow state unchanged, no song
+    // and no port screen for kFuzzStuckMs of presses; or the main menu not
+    // reached within kFuzzHomeMs of menu time (a song's time not counted).
+    bool fuzz_ = false;
+    uint32_t seed_ = 1;
+    std::mt19937 rng_;
+    double fuzzStart_ = -1, fuzzNext_ = 0, fuzzStateAt_ = 0, fuzzHomeMs_ = 0, fuzzLast_ = 0;
+    std::string fuzzState_;
+    int fuzzPresses_ = 0, fuzzSongs_ = 0, fuzzSame_ = 0;
+    bool fuzzHome_ = false, fuzzWasSong_ = false, fuzzNoQuit_ = false;
+    std::map<std::string, int> fuzzVisited_;
+    std::vector<Press> fuzzStep(FrontEnd& fe, bool songPlaying, double now, const std::string& port);
     // An act; false fails the walk (failure_ says why).
     bool act(const std::string& what, FrontEnd& fe, WalkHost& host);
     // --nativetest: calls each native of boot.md 4.7 as a script line would

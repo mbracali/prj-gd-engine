@@ -192,6 +192,12 @@ public:
         uint64_t missingTextures = 0, missingFonts = 0, memberCalls = 0;
     };
     const Stats& stats() const { return stats_; }
+    // --uitest (gate 6): the element types CreateScreenElement was asked for
+    // that this UI does not draw or lay out (type -> elements made), and the
+    // fonts a text asked for that are not on the disc (font -> texts drawn
+    // with the stand-in).
+    const std::unordered_map<uint32_t, uint64_t>& unsupportedTypes() const { return unsupportedTypes_; }
+    const std::unordered_map<uint32_t, uint64_t>& missingFontKeys() const { return missingFontKeys_; }
 
     // Enhanced > Skip Intro (W12F-15, #169): set by the app; true for a
     // movie PlayMovie must not play (the boot's logos and intro).
@@ -255,6 +261,8 @@ private:
     std::unordered_map<uint32_t, FontEntry> fonts_;
     std::vector<std::array<uint8_t, 4>> colorTab_;  // Default_Font_Colors
     Stats stats_;
+    std::unordered_map<uint32_t, uint64_t> unsupportedTypes_;
+    mutable std::unordered_map<uint32_t, uint64_t> missingFontKeys_;
     uint64_t drawCount_ = 0;
     uint64_t listSeq_ = 0;
     // DisplayLoadingScreen's image (full screen) and spinning wheel, over

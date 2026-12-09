@@ -160,9 +160,20 @@ bool FrontEnd::attractMode() const {
     return a && a->type == qb::Type::Int && a->i == 1;
 }
 
-void FrontEnd::startPressed() {
-    // Start in a song: GH3's gh3_start_pressed (the pause menu's flow action) [C script guitar_pause.qb].
-    vm_->spawn(qbkey::key("gh3_start_pressed"), qb::Struct{});
+void FrontEnd::startPressed(int device) {
+    // Start in a song: GH3's gh3_start_pressed (the pause menu's flow action)
+    // with the controller that pressed it, as the start key binding passes
+    // it: device_num -1 makes the pause menu's device -1, which is no
+    // player's, so create_pause_menu hid OPTIONS (dont_show_options) [C
+    // scripts guitar_pause.qb gh3_start_pressed, menu_pause.qb create_pause_menu].
+    if (device < 0) {
+        const qb::Value* p1 = vm_->global(qbkey::key("player1_status"));
+        const qb::Value* c = p1 && p1->st ? qs::Vm::param(*p1->st, qbkey::key("controller")) : nullptr;
+        device = c ? int(c->number()) : 0;
+    }
+    qb::Struct p;
+    qs::Vm::set(p, qbkey::key("device_num"), qs::Vm::makeInt(device));
+    vm_->spawn(qbkey::key("gh3_start_pressed"), p);
 }
 
 void FrontEnd::songEnded(const SongResult& r) {

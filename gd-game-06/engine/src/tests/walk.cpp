@@ -90,7 +90,7 @@ Walk::Walk(const std::string& name) : name_(name) {
         const char* who = SDL_getenv("GD06_WALK_CHARACTER");
         const std::string setChar = std::string("set:character:") + (who && *who ? who : "Morello");
         steps_ = boot;
-        steps_.push_back({"main_menu_fs", {D, D, C}, 10000});
+        steps_.push_back({"main_menu_fs", {D, C}, 10000});  // QUICKPLAY: create_main_menu's order CAREER, QUICKPLAY, MULTIPLAYER, TRAINING, ONLINE, OPTIONS
         steps_.push_back({"quickplay_select_difficulty_fs", {C}, 20000});
         steps_.push_back({"quickplay_setlist_fs", {C}, 20000});
         steps_.push_back({"song", {setChar.c_str()}, 30000});
@@ -158,6 +158,12 @@ Walk::Walk(const std::string& name) : name_(name) {
         // Progression_TierComplete (careertier1.complete, the AO_short_2
         // completion movie, tier 2 / z_MaxsKC unlocked) [C scripts
         // guitar_progression.qb / career_menu_flow.qb; the state names FLOWLOG].
+        // A walk's song is won after 20 s (App: walkEndMs_), too short a
+        // score for the > 2 stars progression needs: the walk turns on the
+        // test aid App::songResult reads (GD06_WALK_FULLSTARS: a won walk song
+        // reports base_score x 2.8 + 1, what the disc's own
+        // setlist_debug_completesong writes), unless the caller set it.
+        SDL_setenv_unsafe("GD06_WALK_FULLSTARS", "1", 0);
         steps_ = boot;
         steps_.push_back({"main_menu_fs", {C}, 10000});  // CAREER
         steps_.push_back({"career_choose_band_fs", {C}, 20000, true});
@@ -239,7 +245,7 @@ Walk::Walk(const std::string& name) : name_(name) {
         steps_.push_back({"career_select_character_fs", {B}, 20000, true});
         steps_.push_back({"career_select_difficulty_fs", {B}, 20000, true});
         steps_.push_back({"career_choose_band_fs", {B}, 20000, true});
-        steps_.push_back({"main_menu_fs", {D, D, C}, 20000});
+        steps_.push_back({"main_menu_fs", {D, C}, 20000});  // QUICKPLAY: create_main_menu's order CAREER, QUICKPLAY, MULTIPLAYER, TRAINING, ONLINE, OPTIONS
         steps_.push_back({"quickplay_select_difficulty_fs", {C}, 20000});
         steps_.push_back({"quickplay_setlist_fs", {C}, 20000});
         steps_.push_back({"song", {}, 30000});
@@ -247,7 +253,7 @@ Walk::Walk(const std::string& name) : name_(name) {
         // GD06-041: Enhanced > Developer Debug Menu on -> the pause menu
         // offers GH3's DEBUG MENU (enable_button_cheats) -> its debug menu.
         steps_ = boot;
-        steps_.push_back({"main_menu_fs", {"set:enhanced:dev_debug_menu=on", D, D, C}, 10000});
+        steps_.push_back({"main_menu_fs", {"set:enhanced:dev_debug_menu=on", D, C}, 10000});  // QUICKPLAY: create_main_menu's order CAREER, QUICKPLAY, MULTIPLAYER, TRAINING, ONLINE, OPTIONS
         steps_.push_back({"quickplay_select_difficulty_fs", {C}, 20000});
         steps_.push_back({"quickplay_setlist_fs", {C}, 20000});
         steps_.push_back({"song", {Action::Start}, 30000});
@@ -258,7 +264,7 @@ Walk::Walk(const std::string& name) : name_(name) {
         // unplugged mid-song: GH3's controller_disconnect_fs ("YOU ARE ROCKING
         // OUT A BIT TOO HARD"); plugged back, RESUME and the song plays on.
         steps_ = boot;
-        steps_.push_back({"main_menu_fs", {"xpad_attach", Op("keyboard_p2", 600), D, D, C}, 10000});
+        steps_.push_back({"main_menu_fs", {"xpad_attach", Op("keyboard_p2", 600), D, C}, 10000});  // QUICKPLAY: create_main_menu's order CAREER, QUICKPLAY, MULTIPLAYER, TRAINING, ONLINE, OPTIONS
         steps_.push_back({"quickplay_select_difficulty_fs", {C}, 20000});
         steps_.push_back({"quickplay_setlist_fs", {C}, 20000});
         steps_.push_back({"song", {Op("pad_detach", 10000)}, 30000});  // past the intro (playing_song = 1)
@@ -268,7 +274,7 @@ Walk::Walk(const std::string& name) : name_(name) {
         // Start in the song -> GH3's pause menu (quickplay_pause_fs) -> RESUME
         // and the song plays on; pausequit: QUIT -> its warning -> YES -> the menus.
         steps_ = boot;
-        steps_.push_back({"main_menu_fs", {D, D, C}, 10000});
+        steps_.push_back({"main_menu_fs", {D, C}, 10000});  // QUICKPLAY: create_main_menu's order CAREER, QUICKPLAY, MULTIPLAYER, TRAINING, ONLINE, OPTIONS
         steps_.push_back({"quickplay_select_difficulty_fs", {C}, 20000});
         steps_.push_back({"quickplay_setlist_fs", {C}, 20000});
         // The keyboard: Esc pauses, Enter picks RESUME (pausequit: Start, the pad's).
@@ -284,7 +290,8 @@ Walk::Walk(const std::string& name) : name_(name) {
             steps_.push_back({"quickplay_quit_warning_fs", {D, C}, 20000});         // QUIT (not CANCEL)
             // NEW SONG: kill_gem_scroller. The menu comes 3 s after the state
             // (the quit's spawned_func waits first) [C script].
-            steps_.push_back({"quickplay_song_ended_fs", {Op(D, 4000), C}, 20000});
+            // create_song_ended_menu: NEW SONG, MAIN MENU (no RETRY on this disc) [C script].
+            steps_.push_back({"quickplay_song_ended_fs", {Op("wait", 4000), "select:NEW SONG", C}, 20000});
             steps_.push_back({"quickplay_setlist_fs", {}, 30000});
         }
     } else if (name == "lefty") {
@@ -415,14 +422,17 @@ Walk::Walk(const std::string& name) : name_(name) {
         steps_.push_back({"main_menu_fs", {"check:tag:band5_info_p1_career.cash=1000000", C}, 10000});
         steps_.push_back({"career_choose_band_fs", {D, D, D, D, C}, 20000});
         steps_.push_back({"career_select_difficulty_fs", {Action::Down, Action::Down, Action::Down, C}, 20000});
-        // The Vault all bought for this band only (GD06-026).
+        // The Vault all bought for this band only (GD06-026). Aerosmith's
+        // career has 6 tiers (GH3_Career_Songs num_tiers = 6, tier6 "6. Rock 'N
+        // Roll Legends", level z_hof; GH3 had 8 and z_hell) [C data].
         steps_.push_back({"career_character_hub_fs",
-                          {"check:tag:careertier8.complete=1", "check:tag:career_song1_tier8.stars=5", "check:tag:Instrument_focus01.unlocked=1", C},
+                          {"check:tag:careertier6.complete=1", "check:tag:career_song1_tier6.stars=5", "check:tag:Instrument_focus01.unlocked=1", C},
                           20000});
         // Its venues are unlocked too: the list moves (owner report 1.4). The
         // career's atoms (GD06-116) leave current_level on the last tier's
-        // venue (Progression_UnlockTier 8: z_hell), so the list starts there.
-        steps_.push_back({"career_select_venue_fs", {"check:tag:venue_z_hell.unlocked=1", "check:focus:venue_7", "key:Down", "wait", "check:focus:venue_6", B}, 20000});
+        // venue (Progression_UnlockTier 6: z_hof, the 6th poster: one level a
+        // tier), so the list starts there.
+        steps_.push_back({"career_select_venue_fs", {"check:tag:venue_z_hof.unlocked=1", "check:focus:venue_5", "key:Down", "wait", "check:focus:venue_4", B}, 20000});
         steps_.push_back({"career_character_hub_fs", {}, 20000});
 
     } else if (name == "setlist_tabs") {
@@ -430,16 +440,16 @@ Walk::Walk(const std::string& name) : name_(name) {
         // orange DOWNLOADS (none on the disc), yellow SETLIST [C data
         // setlist_event_handlers, change_tab].
         steps_ = boot;
-        steps_.push_back({"main_menu_fs", {D, D, C}, 10000});
+        steps_.push_back({"main_menu_fs", {D, C}, 10000});  // QUICKPLAY: create_main_menu's order CAREER, QUICKPLAY, MULTIPLAYER, TRAINING, ONLINE, OPTIONS
         steps_.push_back({"quickplay_select_difficulty_fs", {C}, 20000});
         steps_.push_back({"quickplay_setlist_fs",
                           {"wait", "check:global:current_tab=tab_setlist", Action::Fret3, "wait", "wait", "check:global:current_tab=tab_bonus",
                            "check:text:sl_text_1!=", "log:focus", Action::Down, "log:focus", Action::Fret4, "wait", "wait",
                            "check:global:current_tab=tab_downloads", Action::Fret2, "wait", "wait", "check:global:current_tab=tab_setlist",
                            // A bonus song bought (its save tag unlocked): listed and played.
-                           "set:tag:avalancha.unlocked=1", Action::Fret3, "wait", "wait", C},
+                           "set:tag:walkthisway.unlocked=1", Action::Fret3, "wait", "wait", C},
                           20000});
-        steps_.push_back({"song", {"check:global:current_tab=tab_bonus", "check:global:current_song=avalancha"}, 30000});
+        steps_.push_back({"song", {"check:global:current_tab=tab_bonus", "check:global:current_song=walkthisway"}, 30000});
 
     } else if (name == "cutcontent") {
         // GD06-110: Enable Cut Content removed from Enhanced Options: a saved
@@ -550,7 +560,7 @@ Walk::Walk(const std::string& name) : name_(name) {
         steps_.push_back({"career_newspaper_fs", {}, 60000});
     } else if (name == "back") {
         steps_ = boot;
-        steps_.push_back({"main_menu_fs", {D, D, C}, 10000});
+        steps_.push_back({"main_menu_fs", {D, C}, 10000});  // QUICKPLAY: create_main_menu's order CAREER, QUICKPLAY, MULTIPLAYER, TRAINING, ONLINE, OPTIONS
         steps_.push_back({"quickplay_select_difficulty_fs", {B}, 20000});
         steps_.push_back({"main_menu_fs", {}, 20000});
     } else if (name == "hyperspeed") {
@@ -601,7 +611,7 @@ Walk::Walk(const std::string& name) : name_(name) {
         steps_.push_back({"options_select_option_fs", {"click:item"}, 20000});
         steps_.push_back({"port_enhanced",
                           {"check:audio_now=local", "click:row:audio_backend", "click:option:1", "check:asking=1", B, "check:asking=0",
-                           "check:enhanced:audio_backend=miniaudio", "click:row:graphics_backend", "click:option:0", "check:asking=0",
+                           "check:enhanced:audio_backend=miniaudio", "click:row:graphics_backend", "click:option:2", "check:asking=0",  // Vulkan: the one running
                            "click:row:audio_backend", "click:option:2", "check:asking=1", "click:ask:0"},
                           10000});
     } else if (name == "enhanced_backends_restarted") {
@@ -642,8 +652,8 @@ Walk::Walk(const std::string& name) : name_(name) {
                            "click:row:cheat_hyperspeed_level", "check:global:Cheat_Hyperspeed=0", "check:tag:user_options.unlock_Cheat_Hyperspeed=1",
                            // GD06-117 (#85): a cheat switched on here is listed in Options > Cheats (its user_options tag);
                            // Unlocked All Songs unlocks once, as its code does (a bonus song, locked on a fresh save).
-                           "check:tag:user_options.unlock_Cheat_AirGuitar=1", "check:tag:avalancha.unlocked=0",
-                           "click:row:cheat_unlocked_all_songs", "check:tag:avalancha.unlocked=1",
+                           "check:tag:user_options.unlock_Cheat_AirGuitar=1", "check:tag:walkthisway.unlocked=0",
+                           "click:row:cheat_unlocked_all_songs", "check:tag:walkthisway.unlocked=1",
                            "rclick"},
                           10000});
         steps_.push_back({"options_select_option_fs", {"click:help:BACK"}, 10000});
@@ -665,7 +675,7 @@ Walk::Walk(const std::string& name) : name_(name) {
         steps_.push_back({"port_enhanced", {Op("click:porthelp:2low", 700), "click:porthelp:2top", "click:porthelp:1"}, 10000});
         const std::pair<int, const char*> screens[] = {{0, "options_audio_settings_fs"},       {1, "options_calibrate_lag_fs"},
                                                        {2, "options_controller_settings_fs"}, {4, "options_data_settings_fs"},
-                                                       {5, "options_bonus_videos_fs"},        {7, "options_top_rockers_difficulty_select_fs"},
+                                                       {5, "options_bonus_videos_fs"},        {7, "options_top_rockers_select_mode_fs"},
                                                        {8, "options_cheats_fs"}};
         for (const auto& [downs, state] : screens) {
             std::vector<Op> go{W};
@@ -675,12 +685,14 @@ Walk::Walk(const std::string& name) : name_(name) {
             steps_.push_back({state, {W, W, W, P, "click:helpend:BACK"}, 20000});
         }
         steps_.push_back({"options_select_option_fs", {W, W, "click:helpend:BACK"}, 20000});
-        steps_.push_back({"main_menu_fs", {W, D, D, C}, 20000});  // QUICKPLAY
+        steps_.push_back({"main_menu_fs", {W, D, C}, 20000});  // QUICKPLAY (create_main_menu: CAREER, QUICKPLAY, MULTIPLAYER, ...)
         steps_.push_back({"quickplay_select_difficulty_fs", {W, W, P, "click:helpend:SELECT"}, 20000});
-        // The set list's five pills touch (narrowed to the safe width): each takes its own clicks.
+        // The set list's four pills (setlist_show_helperbar: UP/DOWN, SELECT,
+        // BACK, blue THE VAULT -> the bonus tab; no DOWNLOADS tab on this
+        // disc: setlist_event_handlers has pad_option2 / pad_option only)
+        // each take their own clicks [C scripts menu_setlist.qb].
         steps_.push_back({"quickplay_setlist_fs",
-                          {W, W, W, P, "click:helpend:BONUS", W, W, "check:global:current_tab=tab_bonus", P, "click:helpend:DOWNLOADS", W, W,
-                           "check:global:current_tab=tab_downloads", P, "click:helpend:BACK"},
+                          {W, W, W, P, "click:helpend:THE VAULT", W, W, "check:global:current_tab=tab_bonus", P, "click:helpend:BACK"},
                           20000});
         steps_.push_back({"quickplay_select_difficulty_fs", {W, "click:helpend:BACK"}, 20000});
         steps_.push_back({"main_menu_fs", {W, C}, 20000});  // CAREER
@@ -695,13 +707,14 @@ Walk::Walk(const std::string& name) : name_(name) {
         steps_.push_back({"career_setlist_fs", {W, W, W, P, C}, 20000});
         steps_.push_back({"song", {Op(Action::Start, 3000)}, 30000});
         // The pause menu (no BACK pill: Start resumes) -> OPTIONS and back -> QUIT -> its warning: QUIT.
-        steps_.push_back({"career_pause_fs", {W, W, P, D, D, D, "click:helpend:SELECT"}, 20000});  // OPTIONS
+        steps_.push_back({"career_pause_fs", {W, W, P, "select:OPTIONS", "click:helpend:SELECT"}, 20000});
         steps_.push_back({"career_pause_options_fs", {W, W, P, "click:helpend:BACK"}, 20000});
-        steps_.push_back({"career_pause_fs", {W, W, D, D, D, D, "click:helpend:SELECT"}, 20000});  // QUIT
+        steps_.push_back({"career_pause_fs", {W, W, "select:QUIT", "click:helpend:SELECT"}, 20000});
         // The popups' items (no help bar) take hover and click: QUIT (not
         // CANCEL), then NEW SONG (pausequit's keys, by the mouse).
         steps_.push_back({"career_quit_warning_fs", {W, W, "hover:menuitem:1", "check:menusel:1", "click:menuitem:1"}, 20000});
-        steps_.push_back({"career_song_ended_fs", {Op("wait", 4000), "hover:menuitem:1", "check:menusel:1", "click:menuitem:1"}, 20000});
+        // create_song_ended_menu: NEW SONG (0), MAIN MENU (1) [C script].
+        steps_.push_back({"career_song_ended_fs", {Op("wait", 4000), "hover:menuitem:1", "check:menusel:1", "hover:menuitem:0", "check:menusel:0", "click:menuitem:0"}, 20000});
         steps_.push_back({"career_setlist_fs", {}, 40000});
     } else if (name == "venues") {
         // Career venue select: down moves the focus to the next venue (owner
@@ -797,13 +810,15 @@ Walk::Walk(const std::string& name) : name_(name) {
     } else if (name == "options") {
         // Options' screens no other walk opens (GD06-043): AUDIO SETTINGS,
         // CALIBRATE LAG, CONTROLLER SETTINGS, DATA SETTINGS, BONUS VIDEOS,
-        // TOP ROCKERS, each opened and backed out of (the menu comes back
+        // TOP ROCKERS (its mode menu first: options_select_option_fs
+        // select_top_rockers -> options_top_rockers_select_mode_fs), each
+        // opened and backed out of (the menu comes back
         // with the top item focused) [C data options_select_option_fs].
         steps_ = boot;
         steps_.push_back({"main_menu_fs", {"click:menu:main_menu_options_text"}, 10000});
         const std::pair<int, const char*> screens[] = {{0, "options_audio_settings_fs"},   {1, "options_calibrate_lag_fs"},
                                                        {2, "options_controller_settings_fs"}, {4, "options_data_settings_fs"},
-                                                       {5, "options_bonus_videos_fs"},        {7, "options_top_rockers_difficulty_select_fs"}};
+                                                       {5, "options_bonus_videos_fs"},        {7, "options_top_rockers_select_mode_fs"}};
         for (const auto& [downs, state] : screens) {
             std::vector<Op> go(size_t(downs), D);
             go.push_back(C);
@@ -843,7 +858,7 @@ Walk::Walk(const std::string& name) : name_(name) {
         // an analog whammy at rest). The frets alone hit the notes and the
         // Whammy key bends a held sustain (App::walkKeyBot plays it).
         steps_ = boot;
-        steps_.push_back({"main_menu_fs", {"xpad_attach", "keyboard_p1", "keyboard_nostrum", D, D, C}, 10000});
+        steps_.push_back({"main_menu_fs", {"xpad_attach", "keyboard_p1", "keyboard_nostrum", D, C}, 10000});  // QUICKPLAY: create_main_menu's order CAREER, QUICKPLAY, MULTIPLAYER, TRAINING, ONLINE, OPTIONS
         steps_.push_back({"quickplay_select_difficulty_fs", {C}, 20000});
         steps_.push_back({"quickplay_setlist_fs", {C}, 20000});
         steps_.push_back({"song", {}, 30000});
@@ -968,6 +983,12 @@ Walk::Walk(const std::string& name) : name_(name) {
     } else if (name == "uitest") {
         steps_ = boot;
         uitest_ = true;
+    } else if (name == "fuzz") {
+        // Random buttons over every menu from the main menu on (Walk::fuzzStep).
+        steps_ = boot;
+        fuzz_ = true;
+        if (const char* sd = SDL_getenv("GD06_WALK_SEED"); sd && *sd) seed_ = uint32_t(std::strtoul(sd, nullptr, 10));
+        rng_.seed(seed_);
     }
 }
 
@@ -1000,10 +1021,127 @@ void Walk::uiStep(FrontEnd& fe, double now) {
     stateAt_ = now;
 }
 
+namespace {
+constexpr double kFuzzMs = 60000;       // the random part
+constexpr double kFuzzStuckMs = 30000;  // one flow state, no song, while pressing: a softlock
+constexpr double kFuzzHomeMs = 90000;   // menu time to get home afterwards
+}  // namespace
+
+std::vector<Walk::Press> Walk::fuzzStep(FrontEnd& fe, bool songPlaying, double now, const std::string& port) {
+    std::vector<Press> out;
+    const std::string st = port.empty() ? flowState(fe) : port;
+    if (fuzzStart_ < 0) fuzzStart_ = fuzzStateAt_ = fuzzLast_ = now, fuzzState_ = st, fuzzNext_ = now + 500;
+    const double dt = now - fuzzLast_;
+    fuzzLast_ = now;
+    if (songPlaying && !fuzzWasSong_) ++fuzzSongs_;
+    fuzzWasSong_ = songPlaying;
+    // The song itself (its play_song flow state), not a menu over it paused
+    // (the pause menu and its options, a calibration): those are menus here.
+    const bool inSong = songPlaying && st.size() >= 12 && st.compare(st.size() - 12, 12, "play_song_fs") == 0;
+    if (st != fuzzState_ || inSong) {
+        if (st != fuzzState_) ++fuzzVisited_[st], fuzzSame_ = 0;
+        fuzzState_ = st, fuzzStateAt_ = now;
+    }
+    auto fail = [&](const std::string& why) {
+        failed_ = true, failure_ = why;
+        SDL_Log("walk: FAILED: %s", why.c_str());
+    };
+    // A softlock: presses go on, nothing moves (no other flow state, no song).
+    if (now - fuzzStateAt_ > kFuzzStuckMs) {
+        fail("fuzz (seed " + std::to_string(seed_) + "): softlock on " + st + " (" + std::to_string(int(kFuzzStuckMs / 1000)) +
+             " s of presses, no other state)");
+        return out;
+    }
+    if (!fuzzHome_ && now - fuzzStart_ >= kFuzzMs) {
+        fuzzHome_ = true, fuzzSame_ = 0;
+        SDL_Log("walk: fuzz: %d presses in %.0f s, going home from %s", fuzzPresses_, kFuzzMs / 1000, st.c_str());
+    }
+    if (fuzzHome_) {
+        if (!inSong) fuzzHomeMs_ += dt;  // a song plays out (a walk's song is won after 20 s)
+        if (st == "main_menu_fs") {
+            std::string seen;
+            for (const auto& [n, k] : fuzzVisited_) seen += " " + n;
+            std::printf("fuzz: seed %u: %d presses, %d songs, %zu screens:%s\n", seed_, fuzzPresses_, fuzzSongs_, fuzzVisited_.size(), seen.c_str());
+            std::printf("fuzz: back on the main menu after %.1f s of menu time (songs not counted)\n", fuzzHomeMs_ / 1000);
+            step_ = steps_.size();  // done
+            return out;
+        }
+        if (fuzzHomeMs_ > kFuzzHomeMs) {
+            fail("fuzz (seed " + std::to_string(seed_) + "): not back on the main menu " + std::to_string(int(kFuzzHomeMs / 1000)) +
+                 " s after the random part (on " + st + ")");
+            return out;
+        }
+        if (now < fuzzNext_) return out;
+        fuzzNext_ = now + 450;
+        // A menu item reading QUIT (the pause menu, its warning, a section's
+        // results) is the way out of a song: focused, then chosen.
+        const ui::Element* menu = nullptr;
+        for (const ui::Element* e : fe.ui().focusedElements())
+            if (!e->children.empty() && e->selected >= 0) menu = e;
+        int quit = -1;
+        if (menu)
+            for (size_t i = 0; i < menu->children.size() && quit < 0; ++i) {
+                std::vector<const ui::Element*> stack{menu->children[i].get()};
+                while (!stack.empty() && quit < 0) {
+                    const ui::Element* e = stack.back();
+                    stack.pop_back();
+                    if (e->text == "QUIT") quit = int(i);
+                    for (const auto& c : e->children) stack.push_back(c.get());
+                }
+            }
+        if (!songPlaying) fuzzNoQuit_ = false;
+        const bool pauseMenu = songPlaying && st.size() >= 8 && st.compare(st.size() - 8, 8, "pause_fs") == 0;
+        Action a;
+        if (quit >= 0) a = quit == menu->selected ? Action::Confirm : quit > menu->selected ? Action::Down : Action::Up;
+        // A pause menu with no QUIT (the end credits' Train Kept a Rollin':
+        // create_pause_menu hides QUIT and RESTART when end_credits = 1):
+        // RESUME (its first item), and the song plays out.
+        else if (pauseMenu && menu) a = Action::Confirm, fuzzNoQuit_ = true;
+        else if (inSong && fuzzNoQuit_) return out;
+        else if (inSong) a = Action::Start;  // the pause menu
+        else a = fuzzSame_ >= 2 ? Action::Confirm : Action::Back;  // Confirm where Back twice left the screen as it was
+        fuzzSame_ = a == Action::Back ? fuzzSame_ + 1 : 0;
+        if (inSong && quit < 0) fuzzNext_ = now + 1500;  // the pause menu's build
+        out.push_back(Press{a, 0});
+        ++fuzzPresses_;
+        return out;
+    }
+    if (now < fuzzNext_) return out;
+    fuzzNext_ = now + 120 + double(rng_() % 200);
+    // Weighted: moves, choices, backs, Start, the frets (tabs, options).
+    static const std::pair<Action, int> kPick[] = {{Action::Up, 14},    {Action::Down, 16},   {Action::Left, 6},  {Action::Right, 6},
+                                                   {Action::Confirm, 24}, {Action::Back, 18},  {Action::Start, 4}, {Action::Fret1, 3},
+                                                   {Action::Fret2, 3},  {Action::Fret3, 3},   {Action::Fret4, 3}};
+    int total = 0;
+    for (const auto& k : kPick) total += k.second;
+    int r = int(rng_() % uint32_t(total));
+    Action a = Action::Confirm;
+    for (const auto& k : kPick) {
+        if (r < k.second) {
+            a = k.first;
+            break;
+        }
+        r -= k.second;
+    }
+    // Kept to the game's own menus: no Back on the main menu (three quit the
+    // game), not the port's screens' keys there and on the options (yellow:
+    // GAMEPADS, blue: ENHANCED); an open port screen is closed.
+    if (!port.empty()) a = Action::Back;
+    else if (st == "main_menu_fs" && (a == Action::Back || a == Action::Fret2)) a = Action::Down;
+    else if (st == "options_select_option_fs" && a == Action::Fret3) a = Action::Down;
+    out.push_back(Press{a, 0});
+    ++fuzzPresses_;
+    return out;
+}
+
 std::vector<Walk::Press> Walk::update(FrontEnd& fe, bool songPlaying, double now, WalkHost* host, const std::string& port) {
     std::vector<Press> out;
     if (uitest_ && step_ >= steps_.size() - 1 && reachedAt_ >= 0) {
         if (!done()) uiStep(fe, now);
+        return out;
+    }
+    if (fuzz_ && step_ >= steps_.size() - 1 && reachedAt_ >= 0) {
+        if (!done() && !failed_) return fuzzStep(fe, songPlaying, now, port);
         return out;
     }
     if (done() || failed_) return out;
@@ -1114,6 +1252,42 @@ std::vector<Walk::Press> Walk::update(FrontEnd& fe, bool songPlaying, double now
                     out.push_back(Press{above ? Action::Up : Action::Down, op.player});
                 } else {
                     SDL_Log("walk: setlist on %s (tier %d, song %d)", op.act.substr(8).c_str(), tier, song);
+                }
+            } else if (op.act.rfind("select:", 0) == 0) {
+                // Down (or Up) until the focused menu's selected item reads <TEXT>
+                // (menus whose items differ by mode: the pause menu's).
+                const std::string want = op.act.substr(7);
+                const ui::Element* menu = nullptr;
+                for (const ui::Element* e : fe.ui().focusedElements())
+                    if (!e->children.empty() && e->selected >= 0) menu = e;
+                int at = -1;
+                std::string items;
+                for (size_t i = 0; menu && i < menu->children.size() && at < 0; ++i) {
+                    std::vector<const ui::Element*> stack{menu->children[i].get()};
+                    while (!stack.empty()) {
+                        const ui::Element* e = stack.back();
+                        stack.pop_back();
+                        if (!e->text.empty()) items += (items.empty() ? "" : ", ") + e->text;
+                        if (e->text == want) at = int(i);
+                        for (const auto& c : e->children) stack.push_back(c.get());
+                    }
+                }
+                if (at < 0) {
+                    failed_ = true, failure_ = "the menu has no " + want + " (items: " + items + ")";
+                    SDL_Log("walk: FAILED: %s", failure_.c_str());
+                    return out;
+                }
+                if (at != menu->selected) {
+                    if (++seek_ > 40) {
+                        failed_ = true, failure_ = "cannot reach " + want;
+                        SDL_Log("walk: FAILED: %s", failure_.c_str());
+                        return out;
+                    }
+                    --key_;  // again next time
+                    out.push_back(Press{at > menu->selected ? Action::Down : Action::Up, op.player});
+                } else {
+                    seek_ = 0;
+                    SDL_Log("walk: %s selected (item %d)", want.c_str(), at);
                 }
             } else if (op.act.empty()) {
                 out.push_back(Press{op.a, op.player});
@@ -1399,20 +1573,25 @@ bool Walk::act(const std::string& what, FrontEnd& fe, WalkHost& host) {
         // The focused menu's selected item stands for that element (its focus handler names it).
         const uint32_t want = qbkey::key(rest("check:selected:").c_str());
         std::vector<const ui::Element*> stack{&fe.ui().root()};
+        std::string seen;
         while (!stack.empty()) {
             const ui::Element* e = stack.back();
             stack.pop_back();
             for (const auto& c : e->children) stack.push_back(c.get());
             if (!e->focused || e->selected < 0 || size_t(e->selected) >= e->children.size()) continue;
             const ui::Element& sel = *e->children[size_t(e->selected)];
+            seen += (seen.empty() ? "" : ", ") + qbkey::name(e->id) + "[" + std::to_string(e->selected) + "]=" + qbkey::name(sel.id);
             if (sel.id == want) return true;
+            // The item's own text child (CreateScreenElement parent = <item> id = <item>_text).
+            for (const auto& c : sel.children)
+                if (c->id == want) return true;
             for (const ui::Element::Handler& h : sel.handlers)
                 if (const qb::Value* v = qs::Vm::param(h.params, qbkey::key("id")); v && v->key == want) {
                     std::printf("  mouse: the hover focused %s\n", rest("check:selected:").c_str());
                     return true;
                 }
         }
-        return fail("hovering did not focus " + rest("check:selected:"));
+        return fail("hovering did not focus " + rest("check:selected:") + " (selected: " + (seen.empty() ? "none" : seen) + ")");
     }
     if (starts("check:tag:")) {
         // check:tag:<tag>.<field>=<int>: a live global tag's field (absent: 0, as check:save).
@@ -1553,7 +1732,8 @@ bool Walk::act(const std::string& what, FrontEnd& fe, WalkHost& host) {
     if (starts("check:asking=")) {  // the Restart Now / Later pop-up open (1) or not (0)
         if (!host.walkPorts()) return fail("no port screens");
         const bool open = enhancedAsking(*host.walkPorts()->screen(PortScreens::Id::Enhanced));
-        std::printf("  Restart Now / Later: %s\n", open ? "open" : "closed");
+        std::printf("  Restart Now / Later: %s (audio_backend %s, graphics_backend %s)\n", open ? "open" : "closed",
+                    host.walkEnhanced("audio_backend").c_str(), host.walkEnhanced("graphics_backend").c_str());
         return open == (rest("check:asking=") == "1") ? true : fail(std::string("the Restart Now / Later pop-up is ") + (open ? "open" : "closed"));
     }
     if (starts("check:audio_now=")) {  // the audio backend playing now (audio/audio_device.h)
@@ -2006,7 +2186,17 @@ int Walk::finish(FrontEnd& fe) const {
         std::printf("uitest: %zu flow states started, %d built no element:", states_.size(), empty_);
         for (const std::string& n : emptyStates_) std::printf(" %s", n.c_str());
         std::printf("\nuitest: every screen was started through the flow manager\n");
-        return 0;
+        // Gate 6: no element type the UI cannot draw, no font missing from the disc.
+        uint64_t unsupported = 0, fontTexts = 0;
+        std::string types, fonts;
+        for (const auto& [t, n] : fe.ui().unsupportedTypes())
+            unsupported += n, types += " " + qbkey::name(t) + " x" + std::to_string(n);
+        for (const auto& [f, n] : fe.ui().missingFontKeys()) fontTexts += n, fonts += " " + qbkey::name(f);
+        std::printf("uitest: unsupported elements: %llu (%zu types)%s\n", (unsigned long long)unsupported, fe.ui().unsupportedTypes().size(),
+                    types.c_str());
+        std::printf("uitest: missing fonts: %zu%s%s\n", fe.ui().missingFontKeys().size(), fonts.c_str(),
+                    fontTexts ? (" (" + std::to_string(fontTexts) + " text draws with the stand-in)").c_str() : "");
+        return unsupported || !fe.ui().missingFontKeys().empty() ? 1 : 0;
     }
     // Every loading screen stayed up 2 s (GD06-040).
     const double shown = fe.vm().minLoadingShownMs();

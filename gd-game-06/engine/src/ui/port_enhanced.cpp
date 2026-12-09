@@ -622,13 +622,16 @@ private:
         if (!it.ready) return ctx_.sound("error");
         for (const Option& o : it.options)
             if (v == o.value && !o.ok) return ctx_.sound("error");
-        const std::string before = ctx_.store.get(it.key);
         store(it.key, v);
         rebuild();  // a choice may show or hide its dependent row
         ctx_.sound("select");
         // A backend other than the one running: ask to restart now or later
         // (the value is saved already: Later keeps it for the next start).
-        if ((it.key == "graphics_backend" || it.key == "audio_backend") && v != before && ctx_.backendNow && v != ctx_.backendNow(it.key))
+        // Whatever was saved before: a saved choice that is not running yet
+        // (Later, or a backend that fell back) asks again (universal-menus.md
+        // "Backends": "choosing a backend other than the one running opens a
+        // pop-up"; the one running asks nothing).
+        if ((it.key == "graphics_backend" || it.key == "audio_backend") && ctx_.backendNow && v != ctx_.backendNow(it.key))
             ask_ = 0;
     }
     void activate() {

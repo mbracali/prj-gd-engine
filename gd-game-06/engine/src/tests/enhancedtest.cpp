@@ -28,6 +28,7 @@ namespace {
 
 constexpr double kStepMs = 1000.0 / 60.0;
 constexpr double kLeadInMs = 3000.0;
+constexpr const char* kSong = "dreampolice";  // on this disc (GH3_Career_Songs tier1)
 
 struct Picture {
     std::vector<uint8_t> rgb;  // the frame, 3 bytes a pixel
@@ -69,13 +70,15 @@ int runEnhancedTest(const std::string& discPath) {
     Chart chart;
     try {
         g.load(*disc);
-        chart = loadChart(*disc, "slowride");
+        // A song on this disc (GH3's slowride is not, audit F11): Dream Police,
+        // the quickplay set list's first song (tier 1, z_Nipmuc) [C data GH3_Career_Songs].
+        chart = loadChart(*disc, kSong);
     } catch (const std::exception& e) {
         std::printf("enhancedtest: %s\n", e.what());
         return 2;
     }
     const char* zoneEnv = SDL_getenv("GD06_VENUE");
-    const std::string zone = zoneEnv ? zoneEnv : "z_artdeco";
+    const std::string zone = zoneEnv ? zoneEnv : "z_Nipmuc";
     const double at = SDL_getenv("GD06_ENHANCEDTEST_AT") ? std::atof(SDL_getenv("GD06_ENHANCEDTEST_AT")) : 12000.0;
     if (!SDL_Init(SDL_INIT_VIDEO)) {
         std::printf("enhancedtest: cannot start video: %s\n", SDL_GetError());
@@ -92,7 +95,7 @@ int runEnhancedTest(const std::string& discPath) {
     int failures = 0;
     {
         VenueStage st;
-        if (!st.start(*disc, g, zone, chart, qbkey::key("slowride"), kLeadInMs, &renderer.device(), error)) {
+        if (!st.start(*disc, g, zone, chart, qbkey::key(kSong), kLeadInMs, &renderer.device(), error)) {
             std::printf("enhancedtest: %s: %s\n", zone.c_str(), error.c_str());
             renderer.shutdown();
             SDL_DestroyWindow(window);
@@ -173,16 +176,19 @@ int runEnhancedTest(const std::string& discPath) {
             const bool particleRow = std::string(c.key) == "particles";
             size_t origQuads = 0, twoQuads = 0;
             double particleAt = -1;
+            std::string particleZone;
             if (particleRow) {
                 VenueStage a2, b2;
                 store.set("particles", "original");
                 applyEnhancedGlobals(store);
-                // z_hell: emitters burning all song (z_artdeco's few pyro notes draw none at this rate).
-                const std::string pz = "z_hell";
-                const bool okA = a2.start(*disc, g, pz, chart, qbkey::key("slowride"), kLeadInMs, &renderer.device(), error);
+                // A venue whose emitters burn through the song (GD06_ENHANCEDTEST_PZONE: another).
+                const char* pzEnv = SDL_getenv("GD06_ENHANCEDTEST_PZONE");
+                const std::string pz = pzEnv ? pzEnv : "z_hof";
+                particleZone = pz;
+                const bool okA = a2.start(*disc, g, pz, chart, qbkey::key(kSong), kLeadInMs, &renderer.device(), error);
                 store.set(c.key, c.value);
                 applyEnhancedGlobals(store);
-                const bool okB = b2.start(*disc, g, pz, chart, qbkey::key("slowride"), kLeadInMs, &renderer.device(), error);
+                const bool okB = b2.start(*disc, g, pz, chart, qbkey::key(kSong), kLeadInMs, &renderer.device(), error);
                 double step = -kLeadInMs;
                 for (double t = 0; okA && okB && t <= 120000; t += 250) {
                     while (step + kStepMs <= t) {
@@ -226,9 +232,9 @@ int runEnhancedTest(const std::string& discPath) {
                             : faint     ? d > noise && share > noiseShare + 0.0001
                                         : sized || (d > noise * 2 + 0.05 && share > noiseShare + 0.001);
             if (particleRow)
-                std::printf("enhancedtest particles          %-12s %s: z_hell, particles drawn over the song (every 250 ms, first at %.0f ms): %zu with "
+                std::printf("enhancedtest particles          %-12s %s: %s, particles drawn over the song (every 250 ms, first at %.0f ms): %zu with "
                             "Original, %zu with %s\n",
-                            c.value, ok ? "changes the particles" : "FAIL: no change", particleAt, origQuads, twoQuads, c.value);
+                            c.value, ok ? "changes the particles" : "FAIL: no change", particleZone.c_str(), particleAt, origQuads, twoQuads, c.value);
             if (!particleRow)
                 std::printf("enhancedtest %-18s %-12s %s: mean |d| %.3f, %.2f %% changed, scene %d rows%s%s\n", c.key, c.value,
                             ok ? "changes the picture" : "FAIL: no change", d, share * 100, p.sceneH, passes.empty() ? "" : ", passes: ",

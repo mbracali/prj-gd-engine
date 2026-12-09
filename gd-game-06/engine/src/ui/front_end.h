@@ -144,7 +144,9 @@ public:
     // scripts' You Rock over it, until kill_gem_scroller (songKill).
     bool songOutro = false;
     uint32_t heldPattern = 0;  // frets held in the menus (GetHeldPattern)
-    void startPressed();
+    // Start in a song from controller `device` (-1: player 1's, the
+    // scripts' player1_status.controller).
+    void startPressed(int device = -1);
     // is_attract_mode = 1 (the demo after 110 s on "press any button").
     bool attractMode() const;
     // A movie the scripts asked for (PlayMovie movie = 'atvi'): the app plays

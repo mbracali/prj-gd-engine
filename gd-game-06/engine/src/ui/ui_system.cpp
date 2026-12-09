@@ -5,6 +5,7 @@
 #include <SDL3/SDL_log.h>
 
 #include <algorithm>
+#include <iterator>
 #include <cctype>
 #include <cmath>
 #include <exception>
@@ -154,6 +155,7 @@ void UiSystem::loadFonts(const std::string& pakPath) {
 const UiSystem::FontEntry* UiSystem::fontFor(uint32_t key) const {
     auto it = fonts_.find(key);
     if (it != fonts_.end()) return &it->second;
+    if (key) ++missingFontKeys_[key];  // --uitest counts them
     // `dialog` / `small` have no .fnt on the disc [C data]: text_a1 stands in [I].
     it = fonts_.find(K("text_a1"));
     if (it != fonts_.end()) return &it->second;
@@ -1650,6 +1652,16 @@ void UiSystem::addNatives() {
         static uint32_t anonymous = 0x80000000u;
         const qb::Value* type = Vm::param(p, K("type"));
         e->type = type ? type->key : K("containerelement");
+        // The types this UI lays out and draws; any other is counted (--uitest,
+        // gate 6). viewportelement (setup_bg_viewport's bg_viewport, texture
+        // viewport0) is the 3D view: MenuScene and the song's venue draw it.
+        static const uint32_t kKnown[] = {K("containerelement"), K("windowelement"), kSprite, kText, kTextBlock, kVMenu, kHMenu, kVScrollingMenu,
+                                          K("viewportelement")};
+        if (std::find(std::begin(kKnown), std::end(kKnown), e->type) == std::end(kKnown)) {
+            ++unsupportedTypes_[e->type];
+            const qb::Value* uid = Vm::param(p, K("id"));
+            SDL_Log("ui: element type %s not drawn by this UI (id %s)", qbkey::name(e->type).c_str(), uid ? qbkey::name(uid->key).c_str() : "-");
+        }
         // A window starts at just [left top], the screen's size [C ctor 0x82315138].
         if (e->type == K("windowelement")) e->justX = e->justY = -1, e->w = 1280, e->h = 720;
         const qb::Value* id = Vm::param(p, K("id"));

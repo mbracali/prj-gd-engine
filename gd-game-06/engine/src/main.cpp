@@ -52,7 +52,8 @@ void usage() {
         "  --nativetest         call each native of spec boot.md 4.7 as a script would and print its answer\n"
         "  --walktest <walk>    play through GH3's own menus: quickplay, lose, back, boot, mouse, gamepads,\n"
         "                       stickyaxis, lefty, touch, options, practice, store, hub, venues, career, career_quickplay, pause, pausequit, coop, faceoff, proface, boss_keys,\n"
-        "                       battle, boss, boss_devil, boss_helper, vault, cheats, touchcheat, glitches, attract, song_error (headless:\n"
+        "                       battle, boss, boss_devil, boss_helper, vault, cheats, touchcheat, glitches, attract, song_error,\n"
+        "                       fuzz [--seed N] (random buttons, then home to the main menu) (headless:\n"
         "                       SDL_VIDEO_DRIVER=offscreen SDL_AUDIO_DRIVER=dummy)\n"
         "  --audittest [--out f] the asset / reference audit: names the scripts call and pak types the engine lacks\n"
         "  --scripttest         tokenize every script; run the boot script against the natives (GD06_UILOG=1 logs\n"
@@ -182,6 +183,7 @@ int run(int argc, char** argv) {
         else if (a == "--out") opt.out = value();
         else if (a == "--shadertest") shadertest = true;
         else if (a == "--walktest") opt.walk = value();
+        else if (a == "--seed") SDL_setenv_unsafe("GD06_WALK_SEED", value().c_str(), 1);  // the fuzz walk's random buttons
         else if (a == "--uitest") opt.walk = "uitest";
         else if (a == "--nativetest") opt.walk = "nativetest";
         else if (a == "--playmovie") movie = value();
