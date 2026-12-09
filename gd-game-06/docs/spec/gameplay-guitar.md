@@ -96,47 +96,70 @@ All controller tapes use subtype 7.
 
 ## 4. Sustain points while a sustain is held
 
-Measured on controller and `bot` tapes of dreampolice expert (159 sustained
-notes of the controller tape, all consistent). Let t_s be the song time of
-the frame on which the note was struck, b the beat length at the note (the
-spacing of the two beat lines around the note time, in seconds) and
-v(t) = floor(25 x (t - t_s) / b), the whole sustain points due at song
-time t (base points, before the multiplier).
+Measured on dreampolice expert (`bot` tapes, controller tapes, and a lab
+dump of the sustain state on every frame of a `bot` run: 50 sustains, 1,380
+paying frames, 31 finishes, all consistent). Times in ms; "song time" is
+the frame's song time after its advance (section 1).
 
-- Start: no sustain point is paid before the first frame whose song time is
-  at least the note time + 0.0827 s (bounds from the tape: a frame at
-  note + 0.08234 s never paid, a frame at note + 0.08268 s always did when
-  points were due). 0.0827 is the 0.066 s input offset (MATCH G-04) + one
-  1/60 s frame; at a fixed 1/60 s frame the lab cannot tell "0.0827 s" from
-  "the frame after the first frame at note + 0.066 s or later": `UNKNOWN`
-  which of the two.
-- Pay frames: from then on, on every frame where v(t) - (points already
-  paid for this note) is 2 or more, the whole difference is paid at once,
-  times the multiplier of that frame. The first payment is therefore
-  everything due so far (often 5 to 7), and then 2 every second frame, with
-  a 3-frame gap whenever 2 points take 3 frames to come due (25 / b is
-  under 60 points per second).
-- Integers only: the score only ever changes by whole multiples of the
-  multiplier; no fraction is carried (v is recomputed from t, not summed).
-- End: on the frame where the sustain finishes, the remainder up to the
-  note's total is paid even when it is 1. Example, bot tape lines 686 to
-  725: struck on line 686 (t_s = 3.450000597, b = 0.436 s); nothing paid
-  on lines 687-692; line 693 pays 6 (v = 6); then +2 on lines 695, 697,
-  ..., 707, 710, ..., 724 (36 paid); on line 725 (song time 4.1, the note
-  ends at 4.126) the sustain finishes and is paid up to 37 =
-  floor(25 x 0.653 / 0.436), the note's length in beats x 25: +1. The same
-  line also strikes the next chord (+100): +101. The controller tape
-  (struck one frame later, line 687) also finishes on line 725 at 37 (+2
-  there, as v - paid was 2), so the finish does not depend on the next
-  strike. Finish frame: here the first frame at note end - 0.043 s or
-  later did not finish and the one at note end - 0.026 s did; the exact
-  finish rule and the total (totals of floor(25 x length / beat) +- 1 to 2
-  are seen on other notes, some of them cut by the next note's frets in the
-  lab input): `UNKNOWN`, to resolve with the sustain tapes.
-- The same rule for 1-gem notes and chords: the 2-point step does not
-  depend on the gem count (1-gem sustains at x4 pay 8 per step).
-- Whether v is capped at the note's own length (a sustain struck late and
-  held past its end): `UNKNOWN` (not reached on these tapes).
+Which notes are sustains: every note whose total (below) is not 0. On this
+chart the shortest such note is 404 ms; notes of 53-54 ms (under half a
+beat) have total 0 and pay nothing.
+
+**Total (fixed per note, before play).** total = round-half-up(25 x the
+number of beats the note spans), where the beats spanned are counted on the
+fret-bar grid: the note's start and end positions, each a fret-bar index +
+the fraction of the way to the next fret bar, subtracted. A tempo change
+inside the note is therefore taken bar by bar. Checked: 159 of 159
+sustains of dreampolice expert (for example the note at 4,126 ms, 653 ms
+long, bars at 3,909 / 4,344 / 4,780: 0.50115 + 0.99771 = 1.49886 beats,
+x 25 = 37.47, total 37; the note at 9,343 ms, 645 ms at 430 ms per beat:
+37.5, total 38). floor(25 x length / beat) is wrong on 76 of those 159.
+
+**At the strike** (the frame the note is hit) the sustain starts with:
+points paid 0; accumulator 0.0 (a 32-bit float); start point = the strike
+frame's song time x 1000 + 50 (a per-player value, 50 for player 1 on every
+tape; what sets it: `UNKNOWN`); countdown = the note's chart length - 108.5
+(50 of 50 sustains, beats of 430 to 442 ms; whether 108.5 depends on
+anything: `UNKNOWN`).
+
+**Each later frame**, starting with the first frame whose song time is at
+least the note time + 82.7 (bounds: a frame at note + 82.34 never paid,
+one at note + 82.68 always did; 82.7 is the 66 input offset of MATCH G-04 +
+one 1/60 s frame; which of the two forms is the rule: `UNKNOWN`), while
+the note's frets stay held, in this order:
+
+1. now = song time x 1000 + 50. If now is past the previous point, the
+   accumulator gains 25 x (now - previous point) / beat, where beat is the
+   fret-bar spacing at the previous point (1,380 of 1,380 frames; the bar
+   at "now" is wrong on 40). The previous point becomes now.
+2. due = whole part of the accumulator - points paid. If due is 2 or more,
+   it is paid (x the frame's multiplier) and added to points paid, unless
+   points paid + due would exceed the total, in which case nothing is paid
+   on that frame (not reached on these tapes).
+3. The countdown loses the frame delta x 1000 (16.6667). When it reaches 0
+   or less, the sustain finishes on that frame: total - points paid is paid
+   (x the multiplier), whatever it is (1, 2 or 3 on the tapes), and the
+   sustain ends.
+
+The countdown only starts going down on the first paying frame. Example
+(bot tape, the note at 3,473 ms, 653 ms long, total 37): struck on line
+686 (song time 3.450000597, start point 3,500.0); lines 687-692 pay
+nothing; line 693 (3,566.667 + 50 = 3,616.667): accumulator 6.6896, pays
+6; then 2 every second frame; the countdown 544.5 reaches 0 or less on
+line 725 (32 frames after line 693), which pays 37 - 36 = 1; the next
+chord is struck on the same line (+100): +101.
+
+**Releasing the frets** ends the sustain on that frame with nothing more
+paid (14 sustains on the bot tape end this way, 1 to 3 points under their
+total).
+
+**Same frame as a strike.** When a sustain finishes on the frame where the
+next note is struck, both are paid on that frame (20 of 31 finishes).
+Which multiplier the sustain part uses when that strike changes the
+multiplier: `UNKNOWN` (no such frame on these tapes).
+
+Integers only: the score changes by whole multiples of the multiplier on
+every paying frame, finishes included (162 of 162).
 
 ## 5. Hit window (expert, measured)
 
