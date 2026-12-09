@@ -178,10 +178,14 @@ std::vector<std::string> Disc::list() const {
     } else {
         std::error_code ec;
         fs::path root = toPath(folder_);
-        for (auto it = fs::recursive_directory_iterator(root, ec); it != fs::recursive_directory_iterator(); it.increment(ec)) {
+        // Symbolic links are followed (a folder of links, cp -rs): the path
+        // kept is the link's own place in the folder (lexical; fs::relative
+        // would resolve the link to its target's place).
+        for (auto it = fs::recursive_directory_iterator(root, fs::directory_options::follow_directory_symlink, ec);
+             it != fs::recursive_directory_iterator(); it.increment(ec)) {
             if (ec) break;
-            if (!it->is_regular_file(ec)) continue;
-            std::string rel = fromPathGeneric(fs::relative(it->path(), root, ec));
+            if (!it->is_regular_file(ec)) continue;  // follows a link to its file
+            std::string rel = fromPathGeneric(it->path().lexically_relative(root));
             if (rel == "names.tsv" || rel == "README.md") continue;  // the rip's own notes
             out.push_back(rel);
         }

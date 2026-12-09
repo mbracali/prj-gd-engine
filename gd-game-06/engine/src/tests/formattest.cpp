@@ -324,7 +324,8 @@ Outcome Test::dat(const Bytes& b, const std::string& path) {
     if (8 + 20 * size_t(count) != b.size()) return problem("size is not 8 + 20 x count");
     const std::string fsbPath = path.substr(0, path.size() - std::strlen(".dat.xen")) + ".fsb.xen";
     const auto bank = disc_.size(fsbPath);
-    if (!bank || be32(b.data() + 4) != *bank) return problem("bank size differs from the .fsb.xen");
+    if (!bank) return problem("no " + fsbPath + " beside it (9.2: the index of that bank)");
+    if (be32(b.data() + 4) != *bank) return problem("bank size differs from the .fsb.xen");
     for (uint32_t i = 0; i < count; ++i)
         if (!allBytes(b.data(), 8 + 20 * size_t(i) + 8, 8 + 20 * size_t(i) + 20, 0)) return problem("entry padding not zero");
     return read();
@@ -486,6 +487,11 @@ int Test::run() {
         }
         if (endsWith(l, ".pab.xen")) continue;  // with its pak
         if (endsWith(l, ".fsb.xen")) {
+            const std::string datPath = f.substr(0, f.size() - std::strlen(".fsb.xen")) + ".dat.xen";
+            if (!disc_.exists(datPath)) {  // 9.1 / 9.2: every bank has its index
+                add(".fsb.xen", f, size, problem("no " + datPath + " beside it (9.2)"));
+                continue;
+            }
             add(".fsb.xen", f, size, fsb(f), "sample header: mode, loop points, volume / pan / priority, distances; the codec data");
             continue;
         }

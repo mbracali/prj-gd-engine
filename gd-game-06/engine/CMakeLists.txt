@@ -139,6 +139,7 @@ target_sources(gd06 PRIVATE
   src/ui/port_settings.cpp
   src/video/movie_player.cpp
   src/tests/formattest.cpp
+  src/tests/replay.cpp
 )
 target_include_directories(gd06 PRIVATE src)
 target_link_libraries(gd06 PRIVATE SDL3::SDL3)

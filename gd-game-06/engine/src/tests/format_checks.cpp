@@ -2,6 +2,7 @@
 // Guitar Dream Engine, https://github.com/mbracali/prj-gd-engine. See LICENSE and LICENSE-ADDITIONAL-TERMS.md.
 #include "tests/format_checks.h"
 
+#include <algorithm>
 #include <cstdio>
 #include <cstring>
 #include <exception>
@@ -15,6 +16,7 @@
 #include "data/havok.h"
 #include "data/scene.h"
 #include "data/texture.h"
+#include "render/texture_codec.h"
 
 namespace {
 
@@ -95,6 +97,18 @@ bool checkPfx(const uint8_t* d, size_t n, std::string& what) {
     return true;
 }
 
+// Level 0 of a texture decoded to RGBA8 is one colour (every texel the
+// same): a blank decode (the tester's "decodes blank" check).
+void countSingleColour(const gh3tex::Texture& t, const std::string& type, FormatStats& s) {
+    if (t.levels.empty() || !t.supported) return;
+    std::vector<uint8_t> rgba;
+    if (!gfx::decodeToRgba8(t.format, t.levels[0].data(), t.levels[0].size(), t.width, t.height, rgba) || rgba.size() < 4) return;
+    ++s.textures;
+    for (size_t i = 4; i < rgba.size(); i += 4)
+        if (std::memcmp(&rgba[i], &rgba[0], 4) != 0) return;
+    ++s.singleColour, ++s.singleColourByType[type + (std::min(t.width, t.height) <= 16 ? " (<=16)" : " (>16)")];
+}
+
 }  // namespace
 
 // .wav (spec 9.3, little-endian): RIFF/WAVE with exactly three chunks in
@@ -156,6 +170,7 @@ bool checkPakFile(const Pak& pak, const PakEntry& e, FormatStats& s, std::string
             else {
                 const font::Font f = font::parseFont(p, n);
                 const gh3tex::Texture t = font::decodeFontTexture(f, p, n);  // its glyph page decodes too
+                countSingleColour(t, ".fnt", s);
                 if (t.width != f.texWidth || t.height != f.texHeight) throw std::runtime_error("font page size");
             }
         } catch (const std::exception& ex) {
@@ -176,6 +191,7 @@ bool checkPakFile(const Pak& pak, const PakEntry& e, FormatStats& s, std::string
             std::vector<gh3tex::Texture> ts;
             if (e.type == qbkey::key(".img")) ts.push_back(gh3tex::decodeImg(p, n));
             else ts = gh3tex::decodeTexDict(p, n);
+            for (const gh3tex::Texture& t : ts) countSingleColour(t, type, s);
             for (const gh3tex::Texture& t : ts) {
                 if (t.depth <= 1) continue;  // volumes: every slice untiled (3D tiling, GD06-014)
                 if (int(t.levels.size()) != t.depth) throw std::runtime_error("volume slices");
@@ -216,5 +232,8 @@ void printFormatStats(const FormatStats& s) {
     std::printf("havok: %zu rigid bodies (%zu accessory bones), %zu constraints, %zu collision triangles\n", s.havokBodies,
                 s.havokAccessoryBodies, s.havokConstraints, s.havokTriangles);
     std::printf("volume textures %zu (%zu slices, 3D tiled, FNV-1a %08x)\n", s.volumes, s.volumeSlices, unsigned(s.volumeHash));
+    std::printf("textures decoded to one colour (level 0): %zu of %zu", s.singleColour, s.textures);
+    for (auto& [t, n] : s.singleColourByType) std::printf(", %s %zu", t.c_str(), n);
+    std::printf("\n");
     for (auto& [t, n] : s.notDecoded) std::printf("not decoded  %-8s %6zu (no decoder yet)\n", t.c_str(), n);
 }

@@ -24,6 +24,7 @@
 #include "render/shadertest.h"
 #include "tests/audittest.h"
 #include "tests/formattest.h"
+#include "tests/replay.h"
 #include "tests/scripttest.h"
 #include "tests/selftest.h"
 #include "tests/chartest.h"
@@ -42,6 +43,8 @@ void usage() {
         "  --difficulty <0-3>   0 Easy, 1 Medium, 2 Hard, 3 Expert (default 3)\n"
         "  --autoplay           play the chart automatically\n"
         "  --no-fail            the rock meter cannot fail you\n"
+        "  --replay <tape.jsonl> [--replay-all <dir>]  replay the original's tapes (docs/spec/tapes.md) through the\n"
+        "                       gameplay core; stops at the first different line\n"
         "  --formattest         read every file on the disc (loose and inside every archive) to its last byte, by\n"
         "                       type (docs/spec/formats.md); prints a table, the spec gaps and the total\n"
         "  --selftest           check the data (song list, every chart), auto-play every chart\n"
@@ -149,7 +152,7 @@ namespace {
 
 int run(int argc, char** argv) {
     Options opt;
-    std::string movie;
+    std::string movie, replayTape, replayAll;
     bool audittest = false, formattest = false, shadertest = false, selftest = false, sfxtest = false, scripttest = false;
     bool venuetest = false, chartest = false, enhancedtest = false;
     for (int i = 1; i < argc; ++i) {
@@ -166,6 +169,8 @@ int run(int argc, char** argv) {
         else if (a == "--autoplay") opt.autoplay = true;
         else if (a == "--no-fail") opt.noFail = true;
         else if (a == "--formattest") formattest = true;
+        else if (a == "--replay") replayTape = value();
+        else if (a == "--replay-all") replayAll = value();
         else if (a == "--selftest") selftest = true;
         else if (a == "--venuetest") venuetest = true;
         else if (a == "--enhancedtest") enhancedtest = true;
@@ -195,6 +200,10 @@ int run(int argc, char** argv) {
     }
     if (!movie.empty()) return runPlayMovie(opt.dataPath, movie);
     if (formattest) return runFormatTest(opt.dataPath);
+    if (!replayTape.empty() || !replayAll.empty()) {
+        if (opt.dataPath.empty()) return usage(), 2;
+        return runReplay(opt.dataPath, replayTape, replayAll);
+    }
     if (selftest) return runSelfTest(opt.dataPath);
     if (venuetest) return runVenueTest(opt.dataPath);
     if (enhancedtest) return runEnhancedTest(opt.dataPath);

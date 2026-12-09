@@ -1,0 +1,260 @@
+// SPDX-License-Identifier: LicenseRef-GDE-PolyForm-NC-1.0.0-plus-terms
+// Guitar Dream Engine, https://github.com/mbracali/prj-gd-engine. See LICENSE and LICENSE-ADDITIONAL-TERMS.md.
+#include "tests/replay.h"
+
+#include <algorithm>
+#include <cctype>
+#include <cstdio>
+#include <cstdlib>
+#include <exception>
+#include <filesystem>
+#include <fstream>
+#include <memory>
+#include <string>
+#include <utility>
+#include <vector>
+
+#include "data/disc.h"
+#include "game/chart.h"
+#include "game/match.h"
+#include "game/song_db.h"
+#include "game/tuning.h"
+#include "script/globals.h"
+
+// The tape format and the replay rule: gd-game-06/docs/spec/tapes.md.
+// Fed per line: delta (the frame time), buttons, strum, whammy. The song
+// timer starts at the lead-in and advances by delta once per line (a double
+// adding each line's 32-bit delta). Compared after each frame: every
+// "compare" field of section 3. Nothing here reads the wall clock, a frame
+// delta of the host or a host random number.
+namespace {
+
+namespace fs = std::filesystem;
+
+// The song timer's lead-in: -8.000 s (spec/boot.md; where it comes from is
+// UNKNOWN there, the one value given).
+constexpr double kLeadInS = -8.0;
+
+// One line's fields as their raw JSON text, in the spec's order.
+const char* const kKeys[] = {"tick",   "song_time",  "delta",      "buttons",         "strum", "whammy",
+                             "random", "judged_hit_calls", "hit_note_events", "notes_hit", "score", "streak",
+                             "multiplier", "star_power", "star_power_active", "meter", "total_notes"};
+constexpr size_t kKeyCount = sizeof kKeys / sizeof kKeys[0];
+
+bool parseLine(const std::string& s, std::vector<std::string>& v, std::string& err) {
+    v.assign(kKeyCount, std::string());
+    size_t o = 0;
+    if (s.empty() || s[o++] != '{') return err = "not an object", false;
+    for (size_t k = 0; k < kKeyCount; ++k) {
+        const std::string want = std::string("\"") + kKeys[k] + "\":";
+        if (s.compare(o, want.size(), want) != 0) return err = std::string("expected key ") + kKeys[k], false;
+        o += want.size();
+        size_t e = o;
+        if (e < s.size() && s[e] == '[') {
+            int depth = 0;
+            bool str = false;
+            for (; e < s.size(); ++e) {
+                if (str) {
+                    if (s[e] == '\\') ++e;
+                    else if (s[e] == '"') str = false;
+                } else if (s[e] == '"') str = true;
+                else if (s[e] == '[') ++depth;
+                else if (s[e] == ']' && --depth == 0) { ++e; break; }
+            }
+        } else {
+            while (e < s.size() && s[e] != ',' && s[e] != '}') ++e;
+        }
+        v[k] = s.substr(o, e - o);
+        o = e;
+        const char sep = k + 1 < kKeyCount ? ',' : '}';
+        if (o >= s.size() || s[o] != sep) return err = std::string("after ") + kKeys[k], false;
+        ++o;
+    }
+    if (o != s.size()) return err = "text after the object", false;
+    return true;
+}
+
+// buttons: one hex digit a fret, green 0x10000 .. orange 0x1 -> bit 0 green .. bit 4 orange.
+uint8_t fretsOf(long b) {
+    uint8_t f = 0;
+    for (int i = 0; i < 5; ++i)
+        if ((b >> (4 * (4 - i))) & 0xF) f |= uint8_t(1u << i);
+    return f;
+}
+
+std::string fmtFloat(float f) {
+    char b[48];
+    std::snprintf(b, sizeof b, "%.9g", double(f));
+    return b;
+}
+
+struct Name {
+    std::string song, difficulty, inputs;
+    int diff = -1;
+};
+// <song>_<difficulty>_<inputs>_<n>.jsonl
+bool parseName(const std::string& file, Name& n) {
+    std::string stem = fs::path(file).filename().string();
+    if (stem.size() < 7 || stem.compare(stem.size() - 6, 6, ".jsonl") != 0) return false;
+    stem.resize(stem.size() - 6);
+    std::vector<std::string> parts;
+    for (size_t a = 0, b; a <= stem.size(); a = b + 1) {
+        b = stem.find('_', a);
+        if (b == std::string::npos) b = stem.size();
+        parts.push_back(stem.substr(a, b - a));
+    }
+    if (parts.size() < 4) return false;
+    n.inputs = parts[parts.size() - 2];
+    n.difficulty = parts[parts.size() - 3];
+    for (int d = 0; d < kDifficulties; ++d) {
+        std::string dn = difficultyName(d);
+        for (char& c : dn) c = char(std::tolower(static_cast<unsigned char>(c)));
+        if (dn == n.difficulty) n.diff = d;
+    }
+    for (size_t i = 0; i + 3 < parts.size(); ++i) n.song += (i ? "_" : "") + parts[i];
+    return n.diff >= 0 && !n.song.empty();
+}
+
+struct Context {
+    std::unique_ptr<Disc> disc;
+    Globals globals;
+    SongDb songs;
+    Tuning tuning;
+};
+
+// One tape; prints its end line. Returns true when identical.
+bool replayTape(Context& cx, const std::string& path) {
+    const std::string name = fs::path(path).filename().string();
+    auto end = [&](const std::string& what) {
+        std::printf("replay: %s: %s\n", name.c_str(), what.c_str());
+        return false;
+    };
+    Name nm;
+    if (!parseName(path, nm)) return end("cannot read the name (<song>_<difficulty>_<inputs>_<n>.jsonl)");
+    const SongInfo* song = nullptr;
+    for (const SongInfo& s : cx.songs.songs())
+        if (s.name == nm.song) song = &s;
+    if (!song) return end("no song " + nm.song + " on this disc");
+    Chart chart;
+    try {
+        chart = loadChart(*cx.disc, song->name);
+    } catch (const std::exception& e) {
+        return end(std::string("chart: ") + e.what());
+    }
+    // As the song screen sets up one player's quickplay guitar (ui/song_screen.cpp).
+    MatchSetup ms;
+    ms.mode = GameMode::Solo;
+    ms.players = 1;
+    ms.part = {Part::Guitar, Part::Guitar};
+    ms.difficulty = {nm.diff, nm.diff};
+    ms.autoplay = {false, false};
+    ms.hopoScale = song->hammerOnMeasureScale > 0 ? song->hammerOnMeasureScale : cx.tuning.defaultHammerOnMeasureScale;
+    ms.useCoopTracks = song->useCoopNotetracks;
+    ms.inputOffsetMs = float(song->inputOffset);
+    Match match;
+    std::string err;
+    if (!match.start(chart, cx.tuning, &cx.globals, ms, 0, err)) return end("cannot start: " + err);
+    match.player(0).clearEvents();
+
+    std::ifstream in(path, std::ios::binary);
+    if (!in) return end("cannot open the tape");
+    std::string line;
+    std::vector<std::string> v;
+    double t = kLeadInS;
+    size_t n = 0;
+    while (std::getline(in, line)) {
+        if (!parseLine(line, v, err)) return end("line " + std::to_string(n) + ": not a format 1 line (" + err + ")");
+        if (std::atol(v[0].c_str()) != long(n)) return end("line " + std::to_string(n) + ": tick is " + v[0]);
+        // Feed.
+        const float delta = std::strtof(v[2].c_str(), nullptr);
+        t += double(delta);
+        FrameInput fi;
+        fi.frets = fretsOf(std::atol(v[3].c_str()));
+        fi.strum = std::atoi(v[4].c_str()) != 0;
+        fi.whammy = std::atoi(v[5].c_str()) != 0 ? 1.0f : 0.0f;
+        // Star power deploy is not in format 1 (UNKNOWN): never pressed.
+        if (match.outcome() == Match::Outcome::None) match.frame(t * 1000.0, double(delta) * 1000.0, {fi, FrameInput{}});
+        const Player& p = match.player(0);
+        int hits = 0;
+        for (const PlayerEvent& e : p.events())
+            if (e.kind == PlayerEvent::Kind::Hit) ++hits;
+        match.player(0).clearEvents();
+        const PlayerStats& st = p.stats();
+        // Compare, in the spec's order.
+        char tb[48];
+        std::snprintf(tb, sizeof tb, "%.9f", t);
+        struct Cmp {
+            size_t k;
+            bool same;
+            std::string found;
+        };
+        auto i = [&](size_t k, long found) { return Cmp{k, std::atol(v[k].c_str()) == found, std::to_string(found)}; };
+        auto f = [&](size_t k, float found) { return Cmp{k, std::strtof(v[k].c_str(), nullptr) == found, fmtFloat(found)}; };
+        const Cmp cmp[] = {
+            {1, v[1] == tb, tb},
+            {6, v[6] == "[]", "[]"},  // the solo guitar core draws no random number
+            i(7, hits),                      // a hit judged: our judge raises one Hit event a note
+            i(8, hits),
+            i(9, st.notesHit),
+            f(10, float(st.scoreExact)),
+            i(11, st.currentRun),
+            i(12, st.multiplier()),
+            f(13, st.starPower),
+            i(14, st.starPowerActive ? 1 : 0),
+            f(15, st.health),
+            i(16, st.totalNotes),
+        };
+        for (const Cmp& c : cmp)
+            if (!c.same) {
+                char b[512];
+                std::snprintf(b, sizeof b, "first difference at line %zu (song time %s s): %s expected %s, found %s", n, v[1].c_str(), kKeys[c.k],
+                              v[c.k].c_str(), c.found.c_str());
+                return end(b);
+            }
+        ++n;
+    }
+    if (!n) return end("empty tape");
+    std::printf("replay: %s: identical (%zu lines)\n", name.c_str(), n);
+    return true;
+}
+
+}  // namespace
+
+int runReplay(const std::string& discPath, const std::string& tape, const std::string& folder) {
+    Context cx;
+    std::string error;
+    cx.disc = Disc::open(discPath, error);
+    if (!cx.disc) {
+        std::fprintf(stderr, "replay: %s\n", error.c_str());
+        return 2;
+    }
+    try {
+        cx.globals.load(*cx.disc);
+    } catch (const std::exception& e) {
+        std::fprintf(stderr, "replay: globals: %s\n", e.what());
+        return 2;
+    }
+    if (!cx.songs.load(cx.globals) || !cx.tuning.load(cx.globals)) {
+        std::fprintf(stderr, "replay: the song list or the gameplay tuning is missing\n");
+        return 2;
+    }
+    std::vector<std::string> tapes;
+    if (!tape.empty()) tapes.push_back(tape);
+    if (!folder.empty()) {
+        std::error_code ec;
+        std::vector<std::string> found;
+        for (const auto& e : fs::directory_iterator(folder, ec))
+            if (e.is_regular_file(ec) && e.path().extension() == ".jsonl") found.push_back(e.path().string());
+        if (ec) {
+            std::fprintf(stderr, "replay: %s: %s\n", folder.c_str(), ec.message().c_str());
+            return 2;
+        }
+        std::sort(found.begin(), found.end());
+        tapes.insert(tapes.end(), found.begin(), found.end());
+    }
+    size_t same = 0;
+    for (const std::string& t : tapes) same += replayTape(cx, t) ? 1 : 0;
+    // Format 1 tapes are all one player's guitar (lead) part.
+    if (!folder.empty() || tapes.size() > 1) std::printf("guitar: %zu of %zu tapes identical\n", same, tapes.size());
+    return same == tapes.size() && !tapes.empty() ? 0 : 1;
+}
