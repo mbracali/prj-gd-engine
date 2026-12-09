@@ -122,11 +122,16 @@ tape; what sets it: `UNKNOWN`); countdown = the note's chart length - 108.5
 (50 of 50 sustains, beats of 430 to 442 ms; whether 108.5 depends on
 anything: `UNKNOWN`).
 
-**Each later frame**, starting with the first frame whose song time is at
-least the note time + 82.7 (bounds: a frame at note + 82.34 never paid,
-one at note + 82.68 always did; 82.7 is the 66 input offset of MATCH G-04 +
-one 1/60 s frame; which of the two forms is the rule: `UNKNOWN`), on a
-frame where all the note's frets are held, in this order:
+**Each later frame**, starting with the frame after the first frame whose
+song time is at least the note time + 66 ms (the input offset of MATCH
+G-04), i.e. on every frame whose previous frame's song time is at least
+note + 66 ms (159 of 159 sustains of the dreampolice bot dump: previous
+frame at note + 66.009 ms or later always paid, at note + 65.670 ms or
+earlier never; also line 10416 of the bot tape, at note + 82.676 ms, pays
+because its previous frame is at note + 66.009 ms; a fixed "note + 82.7
+ms" gate is wrong there). The exact offset within (65.670, 66.009] ms and
+the precision of the comparison (32-bit or 64-bit): `UNKNOWN`, no frame
+falls closer. On a frame where all the note's frets are held, in this order:
 
 1. now = song time x 1000 + 50. If now is past the previous point, the
    accumulator gains 25 x (now - previous point) / beat, where beat is the
