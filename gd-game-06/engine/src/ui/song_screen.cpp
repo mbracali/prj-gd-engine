@@ -196,7 +196,6 @@ bool SongScreen::start(const Disc& disc, const Globals& g, const SongInfo& song,
     // A chart without expert arrays (E 2 ms): the port's own notes' end [I: GH3's are all there].
     if (songEndMs_ <= 2.0) songEndMs_ = std::max(songEndMs_, match_->lastNoteEndMs());
     winDelayMs_ = SongEnd::winDelayMs(g);
-    songEnd_.start(songEndMs_, winDelayMs_, transitionMs_);
     if (twoPlayers_) hud2pOk_ = hud2p_.init(g, *match_);
     // Each player's highway: its character's sys_<name>_1_highway material
     // (player_status.highway_material, set by create_guitarist), else the
@@ -307,6 +306,8 @@ bool SongScreen::start(const Disc& disc, const Globals& g, const SongInfo& song,
     // through the setup (gameplay-guitar.md 1).
     timerS_ = (startMs_ - leadInMs_) / 1000.0;
     stepMs_ = timerS_ * 1000.0;
+    // The song's end chain (SongEnd, shared with --replay), from the timer's start.
+    songEnd_.start(songEndMs_, startMs_ - leadInMs_, winDelayMs_, transitionMs_);
     if (twoPlayers_)
         SDL_Log("song %s (%s): %s, %s / %s%s", song.name.c_str(), song.title.c_str(), gameModeName(setup.mode), difficultyName(difficulty_),
                 difficultyName(setup.difficulty[1]), setup.suddenDeath ? ", sudden death" : "");
@@ -523,6 +524,10 @@ void SongScreen::advance(Canvas& canvas, Mixer& mixer, float deltaS) {
         perf::Scope ps(perf::SongTick);
         tick(now, mixer);
     }
+    // The song end's script waits: one step a game frame, after the judge
+    // (gameplay-guitar.md 8). Not in practice (its section end ends it) nor
+    // once the song is decided (failed, a KO).
+    if (!practiceEnd_ && match_->outcome() == Match::Outcome::None) songEnd_.frame(double(deltaS) * 1000.0, *match_);
 }
 
 bool SongScreen::finish(Canvas& canvas, Mixer& mixer, const TextureCache* textures) {
@@ -542,8 +547,7 @@ bool SongScreen::finish(Canvas& canvas, Mixer& mixer, const TextureCache* textur
     if (finishedAt_ < 0 && practiceEnd_ && now >= songEndMs_) finishedAt_ = now;
     // (SongEnd: song_won, and the song-won transition's star power reset.)
     if (finishedAt_ < 0 && !practiceEnd_) {
-        if (forcedEnd_) songEnd_.forceWon(now, *match_);
-        else songEnd_.frame(now, *match_);
+        if (forcedEnd_) songEnd_.forceWon();
         if (songEnd_.won()) won_ = justWon = true, finishedAt_ = now;
     }
     // The song's end: GH3 plays the SongWon / SongLost transition over the

@@ -3,6 +3,7 @@
 #pragma once
 
 #include <array>
+#include <cmath>
 #include <cstdint>
 #include <memory>
 #include <random>
@@ -235,9 +236,15 @@ private:
 };
 
 // The song's end when played to it (gameplay-guitar.md 8, MATCH G-20),
-// shared by the song screen and --replay: the end time E, song_won
-// Song_Win_Delay after it, the song-won transition (star power 0 on its first
-// frame), and the song timer that stops when the transition is over.
+// shared by the song screen and --replay, as the original's script waits
+// run it: on the song's first frame a wait of E - the lead-in start; then
+// the 2 s win delay; on the frame it ends song_won is broadcast and the
+// song-won transition starts, its scripts running the next frame (star power
+// 0 for every player); after the transition's 8,000 ms the game is paused
+// (the song timer stops from the next frame; the scripts keep running).
+// A wait counts the deltas of the frames after the one it started on and
+// ends on the first frame where the sum reaches its length, truncated to
+// whole ms (boot.md 4.7): game time, not frame counts.
 class SongEnd {
 public:
     // E: the _ENDOFSONG marker's time when the marker list ends with it, else
@@ -250,27 +257,29 @@ public:
     // (default 8,000), in ms [C data].
     static double winDelayMs(const Globals& g);
     static double wonTransitionMs(const Globals& g);
-    void start(double endMs, double winDelayMs, double transitionMs) {
-        endMs_ = endMs, winDelayMs_ = winDelayMs, transitionMs_ = transitionMs, wonAt_ = -1;
+    // `leadInStartMs`: the song timer's value before its first step.
+    void start(double endMs, double leadInStartMs, double winDelayMs, double transitionMs) {
+        *this = SongEnd{};
+        endMs_ = endMs, leadInStartMs_ = leadInStartMs, winDelayMs_ = winDelayMs, transitionMs_ = transitionMs;
     }
-    // One frame at song time `now` (after the timer's step, after the judge):
-    // true on the frame song_won fires (the first frame at E + the delay or
-    // later). The song-won transition starts on that frame here, so star
-    // power is set to 0 for every player of `m` then. (The original's
-    // transition starts 2 frames after it on the dreampolice tape; the
-    // cause is UNKNOWN in the spec.)
-    bool frame(double now, Match& m);
-    // A walk's forced end: song_won now.
-    void forceWon(double now, Match& m);
-    bool won() const { return wonAt_ >= 0; }
-    double wonAtMs() const { return wonAt_; }
+    // One game frame (after the song timer's step and the judge), `deltaMs`
+    // its frame time (0 while the game is paused by the pause menu: the
+    // waits do not move). True on the frame song_won is broadcast.
+    bool frame(double deltaMs, Match& m);
+    // A walk's forced end: song_won on this frame.
+    void forceWon();
+    bool won() const { return stage_ >= Stage::Transition; }
     double endMs() const { return endMs_; }
-    double winDelayMs() const { return winDelayMs_; }
-    // The song timer takes a step on a frame whose song time (before the
-    // step) is still inside the song-won transition; then the scripts pause
-    // the game (gameplay-guitar.md 8). For --replay, which runs no scripts.
-    bool timerRuns(double nowBeforeStep) const { return wonAt_ < 0 || nowBeforeStep < wonAt_ + transitionMs_; }
+    // False once the game is paused after the transition: from the next
+    // frame on the song timer takes no step (the scripts' PauseGame; for
+    // --replay, which runs no scripts).
+    bool timerRuns() const { return stage_ != Stage::Paused; }
 
 private:
-    double endMs_ = 2, winDelayMs_ = 2000, transitionMs_ = 8000, wonAt_ = -1;
+    enum class Stage { Start, ToEnd, WinDelay, Transition, TransitionWait, Paused };
+    // A wait of `ms` (truncated to whole ms) from this frame on.
+    void wait(Stage next, double ms) { stage_ = next, waitMs_ = std::trunc(ms), summedMs_ = 0; }
+    Stage stage_ = Stage::Start;
+    double endMs_ = 2, leadInStartMs_ = 0, winDelayMs_ = 2000, transitionMs_ = 8000;
+    double waitMs_ = 0, summedMs_ = 0;
 };

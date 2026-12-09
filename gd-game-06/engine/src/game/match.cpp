@@ -752,14 +752,34 @@ double SongEnd::wonTransitionMs(const Globals& g) {
     return 8000.0;
 }
 
-bool SongEnd::frame(double now, Match& m) {
-    if (wonAt_ >= 0 || now < endMs_ + winDelayMs_) return false;
-    forceWon(now, m);
-    return true;
+bool SongEnd::frame(double deltaMs, Match& m) {
+    switch (stage_) {
+    case Stage::Start:  // the song's first frame: the wait to E starts (its delta not counted)
+        wait(Stage::ToEnd, endMs_ - leadInStartMs_);
+        return false;
+    case Stage::ToEnd:
+        summedMs_ += deltaMs;
+        if (summedMs_ >= waitMs_) wait(Stage::WinDelay, winDelayMs_);
+        return false;
+    case Stage::WinDelay:
+        summedMs_ += deltaMs;
+        if (summedMs_ < waitMs_) return false;
+        stage_ = Stage::Transition;  // song_won; the transition's scripts run next frame
+        return true;
+    case Stage::Transition:
+        // The song-won transition's scripts: star power 0 for both players.
+        for (int i = 0; i < m.players(); ++i) m.player(i).clearStarPower();
+        wait(Stage::TransitionWait, transitionMs_);
+        return false;
+    case Stage::TransitionWait:
+        summedMs_ += deltaMs;
+        if (summedMs_ >= waitMs_) stage_ = Stage::Paused;
+        return false;
+    case Stage::Paused: return false;
+    }
+    return false;
 }
 
-void SongEnd::forceWon(double now, Match& m) {
-    if (wonAt_ >= 0) return;
-    wonAt_ = now;
-    for (int i = 0; i < m.players(); ++i) m.player(i).clearStarPower();
+void SongEnd::forceWon() {
+    if (stage_ < Stage::Transition) stage_ = Stage::Transition;
 }

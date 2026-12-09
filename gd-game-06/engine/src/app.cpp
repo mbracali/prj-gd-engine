@@ -1605,7 +1605,11 @@ void App::frame() {
         // motion); 0 while the song is paused (its timer stops).
         {
             const float slomo = front_ ? front_->vm().slomo() : 1.0f;
-            const float deltaS = front_ && front_->songPaused ? 0.0f : float(FrontEnd::deltaMs(frameWallMs_) / 1000.0) * slomo;
+            // A won song's end: the scripts' PauseGame after the song-won
+            // transition stops the song timer (delta 0) while the scripts
+            // keep running (gameplay-guitar.md 8).
+            const bool outroPaused = front_ && front_->songOutro && front_->flow.paused;
+            const float deltaS = front_ && (front_->songPaused || outroPaused) ? 0.0f : float(FrontEnd::deltaMs(frameWallMs_) / 1000.0) * slomo;
             song_->advance(canvas_, mixer_, deltaS);
         }
         tickMark("song timer " + fmtMs(song_->songMs()) + ", input logic + judge x" + std::to_string(song_->lastTickSteps()));
