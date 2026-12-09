@@ -175,6 +175,11 @@ bool replayTape(Context& cx, const std::string& path) {
     std::vector<std::string> v;
     double t = kLeadInS;
     size_t n = 0;
+    size_t randomLines = 0;  // lines whose random column is not empty (diagnostic)
+    auto randomInfo = [&]() {
+        std::printf("replay: %s: info: random column (diagnostic, not compared): %zu lines with draws, ours none\n", name.c_str(), randomLines);
+        return false;
+    };
     int format = 0;
     // tapes.md 4: a bot tape's inputs of line N are judged on line N + 1
     // (gameplay-guitar.md 2), so they are fed one frame later; line 0 of a
@@ -211,6 +216,9 @@ bool replayTape(Context& cx, const std::string& path) {
             if (e.kind == PlayerEvent::Kind::Hit) ++hits;
         match.player(0).clearEvents();
         const PlayerStats& st = p.stats();
+        // The random column is diagnostic, not compared (tapes.md "Random
+        // draws": venue particle draws); our guitar core draws none.
+        if (v[6] != "[]") ++randomLines;
         // Compare, in the spec's order.
         char tb[48];
         std::snprintf(tb, sizeof tb, "%.9f", t);
@@ -223,7 +231,6 @@ bool replayTape(Context& cx, const std::string& path) {
         auto f = [&](size_t k, float found) { return Cmp{k, std::strtof(v[k].c_str(), nullptr) == found, fmtFloat(found)}; };
         const Cmp cmp[] = {
             {1, v[1] == tb, tb},
-            {6, v[6] == "[]", "[]"},  // the solo guitar core draws no random number
             i(7, hits),                      // a hit judged: our judge raises one Hit event a note
             i(8, hits),
             i(9, st.notesHit),
@@ -240,12 +247,14 @@ bool replayTape(Context& cx, const std::string& path) {
                 char b[512];
                 std::snprintf(b, sizeof b, "first difference at line %zu (song time %s s): %s expected %s, found %s", n, v[1].c_str(), kKeys[c.k],
                               v[c.k].c_str(), c.found.c_str());
-                return end(b);
+                end(b);
+                return randomInfo();
             }
         ++n;
     }
     if (!n) return end("empty tape");
     std::printf("replay: %s: identical (%zu lines)\n", name.c_str(), n);
+    randomInfo();
     return true;
 }
 
