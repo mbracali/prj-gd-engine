@@ -187,8 +187,12 @@ rate. In one frame, in this order:
 1. System task list (engine tasks; includes controller reading: `UNKNOWN`
    which task).
 2. Engine updates (six steps, content `UNKNOWN`).
-3. Game logic task list (game tasks; the spawned scripts and the song
-   timer run in this phase: `UNKNOWN` until a phase 3 trace confirms).
+3. Game logic task list (game tasks; the spawned scripts run here). Lab
+   trace (session 2): during a song the song timer has already advanced by
+   this frame's delta (the delta computed at the end of the previous frame,
+   step 8) when the per-frame guitar input logic runs, and the guitar input
+   logic and note judging run before the physics step begins. Which of
+   steps 1-3 advances the song timer: `UNKNOWN`.
 4. Physics step begins (skipped while physics is paused).
 5. Render submission for this frame.
 6. Physics step ends.
@@ -252,6 +256,11 @@ Exact results for the error paths (no disc, no storage, sign-in refused):
 
 - Time from power-on to the first legal frame, and the real length of
   section 2's steps 3-11: `UNKNOWN` (capture).
+- Song timer (lab, dreampolice quickplay): when the song is loaded the timer
+  is set to -8.000 s and holds there while the venue loads (the frame delta
+  is 1/1000 of the measured frame time in those frames); it then advances
+  by exactly the frame delta each frame (1/60 s steps under a fixed 1/60 s
+  frame time). Where the -8 s comes from: `UNKNOWN`.
 - Script interpreter details: order in which spawned scripts run inside a
   frame, how many instructions a script may run before it must wait, event
   delivery order: `UNKNOWN`.

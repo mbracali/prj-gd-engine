@@ -122,7 +122,27 @@ Entry (32 bytes):
 | 24 | u32 | QB key of the parent file's full name (a scene's texture dictionary), or 0 (719 entries set) |
 | 28 | u32 | flags: 0, or 4 on 50 entries (10 each of `.pfx`, `.tex`, `.scn`, `.hkc`, `.nqb`); meaning of 4 `UNKNOWN` |
 
-The `.last` entry has size 4 and flags 0 in all 620 archives. Data offsets
+The `.last` entry has size 4 and flags 0 in all 620 archives.
+
+Placement and padding (all 620 archives, every byte accounted for):
+
+- The data follow the table in table order (offset order = table order).
+- After the table, zero bytes up to the next multiple of 4,096; the first
+  data starts there. With a `.pab.xen`, the `.pak.xen` is the table plus
+  zero bytes up to a multiple of 4,096, and the first data is byte 0 of the
+  pab.
+- Each next data starts at the first offset at or after the end of the
+  previous data that is a multiple of its type's alignment, zero bytes in
+  between: 4,096 for `.img`, `.tex`, `.fnt`, `.scn`, `.skin`, `.mdl`; 128
+  for `.ska`; 32 for every other type (`.qb`, `.dbg`, `.hkc`, `.rag`,
+  `.ske`, `.pfx`, `.nqb`, `.last`; `.table` only ever comes first). A `.wav` starts at the first
+  offset at or after the previous end that equals 1,988 modulo 2,048, so its
+  sample data (60 bytes into the `.wav`) sits on a 2,048-byte boundary. A
+  `.last` that follows a `.wav` (4 archives) starts 32 bytes past the next
+  multiple of 32 instead.
+- The `.last` data is the 4 bytes `AB AB AB AB`. After it: zero bytes up to
+  the next multiple of 16, then `0xAB` bytes up to the next multiple of
+  4,096; the buffer (pak, or pak + pab) ends there. Data offsets
 (absolute) are 16-byte aligned except the 243 `.wav` entries (4-byte
 aligned). Totals: 620 archives, 39,372 entries (without `.last`), no entry
 outside its buffer, no overlap.
@@ -302,6 +322,15 @@ big-endian words; mip levels of 16 texels or less share one tile. The exact
 tiling rule is the console GPU's; field-level description of the fetch
 constant: `UNKNOWN` here (phase 2).
 
+End rule of a single `.img` (all 768 in paks): the image header page is
+4,096 bytes; the texel data runs from offset 0x1000
+to the end of the file, and the file length is 4,096 + (texel data size at
+0x20) / (mip level count at 0x14). For the 749 images with one mip level
+that is 4,096 + the size; the 19 mipmapped images (all in `global.pak`,
+mip counts 6 to 10) store a size field equal to mip count x the bytes
+actually stored. Mip data offset (0x18) and base data offset (0x24) are 0
+in every single image.
+
 ### 8.2 `.tex` (texture dictionary)
 
 Header 0x1C bytes: u32 0xFACECAA7, u8 1, u8 0x1C, u16 texture count, u32
@@ -309,6 +338,17 @@ offset of the image-header table, u32 offset of the GPU headers, s32 -1, u32
 hash-table size in bits, u32 0x1C. Then a hash table (filled at load), then
 `count` image headers (8.1, flags 0x02 or 0x12, class 0-5), then `count` GPU
 headers, then the texel data. Class meaning: `UNKNOWN`.
+
+Hash table (all 603 dictionaries): it fills from 0x1C to the image-header
+table, 28 + 12 x 2^bits bytes of `0xEF`, where bits (header word at 0x18)
+= 1 for 0 or 1 textures, else the bit length of (count - 1) + 1. An empty
+dictionary (count 0; 4 files of 4,096 bytes) has both table offsets 0x50,
+the 52 bytes of `0xEF`, then zero bytes to the end of the file (4,096).
+Base data offsets (image header 0x24) count from the start of the
+dictionary: in every non-empty dictionary the file ends exactly at
+the largest (base offset + texel data size). In 80 dictionaries the lowest
+base offset (0x1000) lies inside the GPU-header table (which ends at
+0x1028); the texel data are read from the base offsets regardless.
 
 ### 8.3 `.ska` (animation clip)
 
@@ -341,6 +381,17 @@ bone; without 0x4000: one pose, (x, y, z, w) / (x, y, z, 1). The time of the
 float keys of the 7 multi-key clips: `UNKNOWN`. Flags 0x8000 and 0x2000 are
 never set. 33,213 clips parse.
 
+After the translation size table (it ends at its offset + 2 x bone count):
+- flags without 0x80000 (553 clips): word 0x18 is 0xFFFFFFFF; zero bytes up
+  to the next multiple of 4; the file ends there.
+- flags with 0x80000 (32,660 clips): zero bytes up to the next multiple of
+  4, where word 0x18 points: the bone mask. u32 bone count (= the clip's
+  bone count), then (count + 31) / 32 u32 words; bone i is bit (i AND 31)
+  of word i / 32, least significant bit first; 1 = the bone has at least
+  one rotation or translation key in this clip (true in every clip without
+  flag 0x10000000). The unused high bits of the last word are 1 (0 unused
+  bits in 287 clips). The file ends right after the last word.
+
 ### 8.4 `.ske` (skeleton) and `standardkey{Q,T}.bin.xen`
 
 `.ske`: header 0x30: u32 0x00010030, u32 `UNKNOWN` (a hash, not the bone
@@ -352,7 +403,10 @@ translations (4 x f32, w = 1) at 0x30, rotations (quaternion x, y, z, w).
 Bone count = (rotations offset - 0x30) / 16. Zero padding to 4. 36 files.
 
 `standardkey{Q,T}.bin.xen`: 2,048 bytes = 256 entries of 4 x u16 **LE**:
-(0, 0, 0, i) for entry i, in both files.
+(0, 0, 0, i) for entry i, in both files. Every rotation index key on the
+disc uses index 0, whose entry is (0, 0, 0, 0): x = y = z = 0 (w = 1)
+whichever three of the four u16 give x, y, z. That mapping is not needed
+for this disc and stays `UNKNOWN`.
 
 ### 8.5 `.scn`, `.mdl`, `.skin` (scenes)
 
@@ -381,6 +435,13 @@ then 2 s32; field meanings `UNKNOWN`). The texture: 0x28-byte header (u32
 0x0A281102, u16 width at +8, u16 height at +10, u32 0x28 at +0x1C), the GPU
 header, texels from the next 4,096-byte boundary to the end. 16 files.
 
+Glyph count = 1 + the largest value in the character map and the button
+map. Zero bytes follow the last glyph up to the next multiple of 4,096: the
+texture offset. The texture header (0x28) and its GPU header (0x34) are
+followed by zero bytes up to the next multiple of 4,096 after them; the
+texels (format code 2, one byte per texel, all 16 fonts) run from there to
+the end of the file, roundup(width, 128) x roundup(height, 128) bytes.
+
 ### 8.7 `.hkc`, `.rag` (Havok 4.6.0-r1 packfiles)
 
 0x40-byte header, one 0x30-byte record per section (`__classnames__`,
@@ -395,12 +456,29 @@ size, u16 flags, u16 offset). The data object of a `.hkc` is a physics data
 object. 20 `.hkc`, 29 `.rag`: 981 rigid bodies, 949 constraints, every
 fix-up used.
 
+Padding (all 49 files): each section starts right where the previous one
+ends (the first right after the section records); every section's data
+part ends on a 16-byte boundary (the class-name list is followed by `0xFF`
+bytes up to it). Each fix-up table is its entries followed by `0xFF` bytes
+up to the next multiple of 16 (relative to the section start, which is
+16-aligned); the `__data__` section's global table carries one extra
+12-byte entry of `0xFF` before that padding. A fix-up whose source word is
+0xFFFFFFFF ends the table. The file ends at the end of the last section's
+last table (its `0xFF` padding is the file's tail).
+
 ### 8.8 `.pfx`, `.table`, `.dbg`
 
 `.pfx`: u32 node array name key, u32 count, count x {u32 prefix key, u32 byte
 offset into the index list, u32 index count} sorted by key, then the u16 node
 indices. `.table`: one u32, 0xE5F50254 in every file, meaning `UNKNOWN`.
-`.dbg`: debug names, not needed to run; layout `UNKNOWN`.
+`.dbg`: debug names, not needed to run. Text, CRLF line ends, all 1,267
+files: `[LineNumbers]`, then one line per script: `<name> <n> ` followed by
+n pairs `(<byte offset>,<source line>) ` (offsets increasing), then an empty
+line, `[Checksums]`, one line per key: `0x<8 lowercase hex digits> <text>`,
+then two empty lines (the file ends with CRLF CRLF). In 79,309 of 115,540
+checksum lines the number is the QB key of the text; in the others the text
+is another spelling of the keyed name (a build path such as
+an absolute `c:/` build path ending in `.qb.ps3`, mixed case, other slashes).
 
 ### 8.9 `MaterialLibrary.bin.xen`
 
@@ -412,6 +490,20 @@ technique, 4,804 shaders. Shader header: 0x00 magic, 0x04 region offset, 0x08
 region size, 0x0C 0x24, 0x10 constant-table size word, 0x14 literal ranges
 or 0, 0x18 shader info, 0x24 hash, path length, path. Shader microcode
 semantics: the console GPU's; field list beyond this `UNKNOWN`.
+
+Measured (the one file, 420 templates): the offsets table holds 0x28 x
+(i + 1) for 419 of the 420 entries; the template records start right after
+it. Record words (from +0): 0; name offset; name key; a flag word (values
+0, 1, 2, 512, 1024, 2048, 9216, 32768, 49153, 66048); a word with 240
+distinct values; 0; a pass count (1 to 47, 550 in all); an offset, always a
+multiple of 0x28 (the lowest points right after the 420 template
+records; what it holds: `UNKNOWN`); a parameter count (0 to 3, 446 in all);
+the offset of the parameter list, 0xFFFFFFFF when the count is 0. Names and
+offsets in a record count from the end of the offsets table. The blocks those
+offsets point to, the parameter lists and the string table lie between the template
+records and the first shader; their field layout: `UNKNOWN`. Shaders:
+4,804, back to back with no gap (each is region offset + region size bytes
+long); the file ends with 8 bytes `0xCD` after the last shader.
 
 ## 9. Audio
 
@@ -425,11 +517,19 @@ bytes, u32 version 0x00030001, u32 mode; per sample: u16 header size, 30
 bytes name (NUL padded, truncated at 30), u32 length in samples, u32 stored
 bytes, u32 loop start, u32 loop end, u32 mode, s32 rate, u16 volume, s16 pan,
 u16 priority, u16 channels, f32 min distance, f32 max distance, then (header
-size - 80) bytes of codec data (the XMA seek table); zeros pad the headers
+size - 80) bytes of codec data (below); zeros pad the headers
 to 16 bytes; then the sample data back to back. 24 + headers + data = file
 size in all 61 banks (648 samples). Song bank samples: `<song>_crowd`,
 `_guitar`, `_preview`, `_rhythm`, `_song` (XMA, 44,100 Hz, 2 channels, mode
 0x01100040 in the bank checked).
+
+Codec data (all 648 samples): a 24-byte head of six u32 (little-endian):
+0x20; `UNKNOWN`; a value 0x03, 0x13, 0x23 or 0x33 (`UNKNOWN`); the codec
+data size - 16; 1; the packet count (= stored bytes / 2,048). Then the seek
+table: one u32 per 2,048-byte packet, the first 0, non-decreasing. Unit of
+the seek values: `UNKNOWN` (in 618 samples every value is below the
+sample's length in samples). The codec data size is 24 + 4 x packet
+count.
 
 ### 9.2 `.dat.xen` (bank index, big-endian)
 
