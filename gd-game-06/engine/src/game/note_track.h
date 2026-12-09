@@ -19,7 +19,7 @@ struct TrackNote {
     bool hopo = false;    // natural HOPO XOR the 0x20 flip
     bool sustain = false; // length > 0.5 x first beat [C 0x82102E28]
     int32_t holdMs = 0;   // the length to hold: length - whammy_shorten x first beat [C 0x82102E28]
-    int maxSustainPoints = 0;  // floor(25 x length / beat at the note) (gameplay-guitar.md 4)
+    int maxSustainPoints = 0;  // round-half-up(25 x fret-bar beats spanned) (gameplay-guitar.md 4)
     int phrase = -1;      // index of the Star Power phrase it belongs to, or -1
     bool phraseLast = false;   // the phrase's last note
     int fretCount() const { return std::popcount(unsigned(frets)); }
@@ -34,6 +34,8 @@ struct NoteTrack {
     int32_t firstBeatMs = 500;  // fretbar[1] - fretbar[0] [C 0x829E3918]
     // Beat length (ms) of the fretbar interval holding `t`.
     float beatAt(float t) const;
+    // Fret-bar index of time t + the fraction of the way to the next bar.
+    double barPosition(double t) const;
     // Length of the measure holding `t`: the time signature's numerator x
     // the beat there (fretbars are beats) [I: the drain script's measure].
     float measureAt(float t) const;

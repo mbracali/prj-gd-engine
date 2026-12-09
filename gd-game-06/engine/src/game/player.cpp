@@ -13,7 +13,11 @@ constexpr double kPointsPerBeat = 25;      // points_per_note_per_beat [C 0x829B
 // No sustain point before note time + 0.0827 s (0.066 input offset + one 1/60 frame;
 // gameplay-guitar.md 4: or "the frame after note + 0.066", UNKNOWN which).
 constexpr double kSustainStartMs = 82.7;
-constexpr double kSustainFinishMs = 26.0;  // see updateSustain: assumed inside the measured bounds
+// gameplay-guitar.md 4: the sustain's start point is the strike frame's song
+// time + 50 ms (player 1 on every tape; what sets it: UNKNOWN), its
+// countdown the chart length - 108.5 ms (UNKNOWN whether 108.5 varies).
+constexpr double kSustainPointLeadMs = 50.0;
+constexpr double kSustainCountdownCutMs = 108.5;
 constexpr float kStarPowerNeeded = 50.0f;  // [C 0x82112D7C]
 constexpr float kHealthMax = 2.0f;         // health_scale [C]
 
@@ -158,9 +162,11 @@ void Player::overstrum(double now) {
 }
 
 void Player::hit(size_t i, double now, bool tap) {
-    // A held sustain due to finish this frame is paid before the next strike
-    // replaces it: the finish does not depend on the strike (gameplay-guitar.md 4).
-    if (!overstrummed_) finishSustain(now);
+    // The held sustain takes its step for this frame before the strike can
+    // replace it: a finish and a strike on one frame are both paid
+    // (gameplay-guitar.md 4). The sustain part uses the multiplier before
+    // the strike (which multiplier the original uses: UNKNOWN).
+    updateSustain(now, frameDt_, frameIn_);
     // Earlier notes the scan passed over are missed [C 0x82120700].
     while (cur_ < i) miss(cur_++, now);
     const TrackNote& n = t_.notes[i];
@@ -189,7 +195,7 @@ void Player::hit(size_t i, double now, bool tap) {
     if (n.phrase >= 0 && !missedPhrase_[size_t(n.phrase)]) events_.push_back({PlayerEvent::Kind::StarHit, int(i), now});
     // A sustained note's health gain waits for the end of its sustain [C 0x82110E8C].
     if (n.sustain) {
-        sus_ = Sustain{int(i), double(n.time), double(n.time) + n.holdMs, 0, now};
+        sus_ = Sustain{int(i), double(n.time), double(n.time) + n.holdMs, 0, 0.0f, now + kSustainPointLeadMs, double(n.length) - kSustainCountdownCutMs, false};
         overstrummed_ = false;  // the sustain's start clears 0x829E4C80[player] [C 0x82106B84]
     } else {
         changeHealth(true, now);
@@ -208,24 +214,9 @@ void Player::hit(size_t i, double now, bool tap) {
     cur_ = i + 1;
 }
 
-// The held sustain's finish frame (gameplay-guitar.md 4): the frame at note
-// end - 0.043 s did not finish, the one at note end - 0.026 s did; the exact
-// rule is UNKNOWN. Assumed: the first frame at or after note end - 26 ms.
-// Pays the rest of the note's points, even 1 [C 0x82106B98]. True when it finished.
-bool Player::finishSustain(double now) {
-    if (sus_.note < 0) return false;
-    const TrackNote& n = t_.notes[size_t(sus_.note)];
-    if (now < double(n.time) + double(n.length) - kSustainFinishMs) return false;
-    if (n.maxSustainPoints > sus_.awarded) addScore(double(n.maxSustainPoints - sus_.awarded) * st_.multiplier());
-    changeHealth(true, now);
-    events_.push_back({PlayerEvent::Kind::SustainDone, sus_.note, now});
-    sus_ = Sustain{};
-    return true;
-}
-
 void Player::updateSustain(double now, double dt, const FrameInput& in) {
-    (void)dt;
-    if (sus_.note < 0) return;
+    if (sus_.note < 0 || sustainStepped_) return;
+    sustainStepped_ = true;  // one step a frame, even when a strike took it early (hit)
     const TrackNote& n = t_.notes[size_t(sus_.note)];
     const bool held = n.chord() ? chordShape(in.frets, n.frets) : highest(in.frets) == n.frets;  // [C 0x8211C9D0]
     const int mult = st_.multiplier();
@@ -234,20 +225,35 @@ void Player::updateSustain(double now, double dt, const FrameInput& in) {
     // sustain points or star whammy) before the held / end checks [C 0x8211C9D0].
     const bool killed = overstrummed_;
     overstrummed_ = false;
-    if (!killed && finishSustain(now)) return;
     if (held && !killed) {
-        // Sustain points (gameplay-guitar.md 4, MATCH G-33): v = floor(25 x
-        // (t - strike time) / beat at the note), recomputed from the song time
-        // each frame (no fraction carried); nothing before note time + 82.7 ms;
-        // then whenever v - paid >= 2 the whole difference, x the multiplier.
-        // Capped at the note's total (the cap is UNKNOWN in the spec).
-        const double beat = std::max(1.0f, t_.beatAt(float(n.time)));
+        // Sustain points (gameplay-guitar.md 4, MATCH G-33), from the first
+        // frame at note time + 82.7 ms while the frets stay held.
         if (now >= double(n.time) + kSustainStartMs) {
-            const int v = int(std::floor(kPointsPerBeat * (now - sus_.strikeMs) / beat));
-            const int due = std::min(v, n.maxSustainPoints) - sus_.awarded;
-            if (due >= 2) {
+            // 1. The float accumulator gains 25 x the time since the previous
+            //    point / the fret-bar spacing at the previous point.
+            const double point = now + kSustainPointLeadMs;
+            if (point > sus_.point) {
+                sus_.acc += float(kPointsPerBeat * (point - sus_.point) / std::max(1.0f, t_.beatAt(float(sus_.point))));
+                sus_.point = point;
+            }
+            // 2. 2 or more whole points due: paid, unless that passes the total.
+            const int due = int(sus_.acc) - sus_.awarded;
+            if (due >= 2 && sus_.awarded + due <= n.maxSustainPoints) {
                 addScore(double(due) * mult);
                 sus_.awarded += due;
+                sus_.counting = true;  // the countdown starts on the first paying frame
+            }
+            // 3. The countdown; at 0 or less the rest of the total is paid and
+            //    the sustain ends.
+            if (sus_.counting) {
+                sus_.countdown -= dt;
+                if (sus_.countdown <= 0) {
+                    if (n.maxSustainPoints > sus_.awarded) addScore(double(n.maxSustainPoints - sus_.awarded) * mult);
+                    changeHealth(true, now);
+                    events_.push_back({PlayerEvent::Kind::SustainDone, sus_.note, now});
+                    sus_ = Sustain{};
+                    return;
+                }
             }
         }
         // Star whammy: a star sustain held with the whammy moving adds
@@ -256,7 +262,8 @@ void Player::updateSustain(double now, double dt, const FrameInput& in) {
             addStarPower(float((rules_.coop ? tu_.starPowerWhammyAddCoop : tu_.starPowerWhammyAdd) * dt / std::max(1.0f, t_.beatAt(float(now)))));
         return;
     }
-    // Released early: complete if little was left [C 0x8211C9D0].
+    // Released (or killed): ends with nothing more paid (gameplay-guitar.md 4);
+    // health: complete if little was left [C 0x8211C9D0].
     const double hold = std::max(1.0, sus_.end - sus_.start), left = sus_.end - now;
     const bool shortHold = hold < tu_.whammyMinHoldMuteMs;
     if (left <= hold * tu_.whammyMinHoldPct / 100.0 || (shortHold && left <= hold * tu_.whammyMinHoldPctShort / 100.0))
@@ -304,6 +311,7 @@ void Player::frame(double now, double dt, const FrameInput& raw) {
     // Dead frets (broken_string_mask) are not seen by the judge [C 0x82100DA0].
     FrameInput in = raw;
     in.frets = uint8_t(in.frets & ~dead_);
+    frameIn_ = in, frameDt_ = dt, sustainStepped_ = false;
     const auto& notes = t_.notes;
     const size_t n = notes.size();
     if (pendingMs_ >= 0) pendingMs_ -= dt;

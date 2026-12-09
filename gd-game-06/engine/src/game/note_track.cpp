@@ -25,6 +25,13 @@ float NoteTrack::beatAt(float t) const {
     return float(fretbars[i + 1] - fretbars[i]);
 }
 
+double NoteTrack::barPosition(double t) const {
+    if (fretbars.size() < 2) return t / std::max(1.0, double(firstBeatMs));
+    const size_t i = intervalAt(fretbars, float(t));
+    const double a = fretbars[i], b = fretbars[i + 1];
+    return double(i) + (t - a) / std::max(1.0, b - a);
+}
+
 float NoteTrack::measureAt(float t) const {
     int num = 4;
     for (const TimeSig& ts : timesig)
@@ -86,10 +93,10 @@ NoteTrack buildTrack(const Chart& chart, Part part, int difficulty, const Tuning
         n.hopo = natural != flip;
         n.sustain = float(c.length) > 0.5f * first;
         n.holdMs = n.sustain ? int32_t(float(c.length) - tuning.whammyShorten * first) : 0;
-        if (n.sustain && float(c.length) > tuning.whammyShorten * first)
-            // The note's total: floor(25 x length / beat at the note) (gameplay-guitar.md 4,
-            // MATCH G-33: 37 = floor(25 x 0.653 / 0.436); the exact total rule is UNKNOWN).
-            n.maxSustainPoints = int(std::floor(25.0 * double(c.length) / std::max(1.0, double(tr.beatAt(float(c.time))))));
+        // The note's total (gameplay-guitar.md 4): round-half-up(25 x the beats
+        // it spans on the fret-bar grid, each end a bar index + the fraction
+        // to the next bar). Non-sustains: 0.
+        if (n.sustain) n.maxSustainPoints = int(std::floor(25.0 * (tr.barPosition(double(c.time) + c.length) - tr.barPosition(double(c.time))) + 0.5));
         tr.notes.push_back(n);
     }
     // Star Power phrases: the notes whose time lies in [time, time + length), the

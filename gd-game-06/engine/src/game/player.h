@@ -133,7 +133,6 @@ private:
         st_.score = int64_t(st_.scoreExact);
     }
     void updateSustain(double now, double dt, const FrameInput& in);
-    bool finishSustain(double now);
     void updateStarPower(double now, double dt, const FrameInput& in);
 
     const NoteTrack& t_;
@@ -169,10 +168,17 @@ private:
     // the sustain update ends the held note while it is set [C 0x8211FA14,
     // 0x82106B84, 0x8211C9D0].
     bool overstrummed_ = false;
+    // This frame's input and step, for the sustain step a strike takes early (hit).
+    FrameInput frameIn_{};
+    double frameDt_ = 0;
+    bool sustainStepped_ = false;
     struct Sustain {
         int note = -1;
         double start = 0, end = 0;
-        int awarded = 0;       // sustain points paid (base, before the multiplier)
-        double strikeMs = 0;   // song time of the frame the note was struck
+        int awarded = 0;          // sustain points paid (base, before the multiplier)
+        float acc = 0;            // the accumulator, a 32-bit float (gameplay-guitar.md 4)
+        double point = 0;         // the previous point: song time + 50 ms
+        double countdown = 0;     // chart length - 108.5 ms, ms
+        bool counting = false;    // the countdown runs from the first paying frame
     } sus_;
 };
