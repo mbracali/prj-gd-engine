@@ -26,7 +26,8 @@ continues from the first open gate below.
 |---|---|---|---|
 | 0. Identify | pass | title ID 41560819 (default.xex exec info), README row gd-game-06 | |
 | T. Takeover audit | done 12-09 | agents/AUDIT.md: 2 fail, 3 partial, 4 fail, 5 not tested, 6 fail, 7 fail, 8 fail, 9 fail, 10 not tested, 11 partial. Real completeness 0 (gate 1 open: lab + tape). Public stays 0.34 (owner 12-09: keep until gates pass) | |
-| 1..11 | open | | |
+| 1. Study | pass 12-09 | specs README/formats/boot, MATCH.md 46 rows, REA refuses (6.7.0 and 7.0.0: unsupported format) -> Ghidra; ReXGlue lab in ~/gd-lab/gd06 plays to the first song; 2 identical tapes dreampolice expert bot (sha 451c9c43...) | see git log |
+| 2..11 | open | | |
 
 ### Provenance (where the code came from)
 
