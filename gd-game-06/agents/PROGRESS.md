@@ -14,6 +14,7 @@ continues from the first open gate below.
 | completeness | 0.34 (game-info.yaml, README.md) |
 | guitar_dream_version | 0.0.1 |
 | ready_to_play | true (players use it: it MUST keep working in every launcher build) |
+| Play (launcher) | `gd-engine-launcher/local_builds/gdul-1.1.18-linux-x86_64/` launcher > Guitar Hero: Aerosmith > Play (or `--play gd-game-06`) with the ISO above |
 | Play (dev) | `gd-game-06/engine/build/linux/gd06` (reads `gd-game-06/extracted/`); in the launcher: Guitar Hero: Aerosmith row > Play with the ISO `original_isos/X360 - Guitar Hero - Aerosmith (USA, Europe).iso` |
 | Run inputs | ISO above; branch auto; existing code: keep and verify; REA refuses: continue with Ghidra; install research tools: yes; compare: auto |
 | Owner answers (12-09) | full fleet when files allow (builds one at a time, -j4); reuse board "gd-engine issue tracker" (#1); report at each gate and keep going; research may build the ReXGlue lab |
@@ -25,10 +26,12 @@ continues from the first open gate below.
 | Gate | Status | Evidence | Commit |
 |---|---|---|---|
 | 0. Identify | pass | title ID 41560819 (default.xex exec info), README row gd-game-06 | |
-| T. Takeover audit | done 12-09 | agents/AUDIT.md: 2 fail, 3 partial, 4 fail, 5 not tested, 6 fail, 7 fail, 8 fail, 9 fail, 10 not tested, 11 partial. Real completeness 0 at audit; 0.10 after gate 2 (12-09). Public stays 0.34 (owner 12-09: keep until gates pass) | |
+| T. Takeover audit | done 12-09 | agents/AUDIT.md: 2 fail, 3 partial, 4 fail, 5 not tested, 6 fail, 7 fail, 8 fail, 9 fail, 10 not tested, 11 partial. Real completeness 0 at audit; 0.10 after gate 2, 0.25 after gate 4 (12-09). Public stays 0.34 (owner 12-09: keep until gates pass) | |
 | 1. Study | pass 12-09 | specs README/formats/boot, MATCH.md 46 rows, REA refuses (6.7.0 and 7.0.0: unsupported format) -> Ghidra; ReXGlue lab in ~/gd-lab/gd06 plays to the first song; 2 identical tapes dreampolice expert bot (sha 451c9c43...) | see git log |
 | 2. Data | pass 12-09 | clean rebuild 0 warnings; --formattest 40176 of 40178 files read, 0 problems (not covered: default.xex, $SYSTEMUPDATE); tester speccheck2.py agrees, 4 of 4 corruptions caught; 5 random files per type (seeds 101584, 271828, 90210) OK; single-colour textures 1,055 = research | e9505ca |
-| 3..11 | open | | |
+| 3. Boot | pass 12-09 | boot.md: legal 6.17 s, 4 movies at nominal length (start-to-start within the capture's error), 72 +-1 black frames after the intro with a 0.39 s sound fade, screen 6, attract 110.000 s, --nativetest 88/0, frame order 4.5; bundle gdul-1.1.18-linux (verify complete, 8 modules): disc recognised, Play to main menu 0 black frames, Explore 46 models | 5b35c7e |
+| 4. First song | pass 12-09 | --walktest quickplay PASS (0 black frames, audio clock -18.9 ms headless, +12.2 ms real time, no dropouts); song timer G-34 PASS (13 lead-ins); Explore plays and seeks songs on the bundle; 2 identical original tapes; --replay identical through line 10415 of 15648 | 5b35c7e / c2d3b15 |
+| 5..11 | open | | |
 
 ### Provenance (where the code came from)
 
