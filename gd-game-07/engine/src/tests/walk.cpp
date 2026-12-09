@@ -387,6 +387,17 @@ Walk::Walk(const std::string& name) : name_(name) {
             steps_.push_back({"quickplay_song_ended_fs", {Op(D, 4000), C}, 20000});
             steps_.push_back({"quickplay_setlist_fs", {}, 30000});
         }
+    } else if (name == "screen_fit") {
+        // W12F-20 (#150): a 20:9 phone's window (2400 x 1080). Screen Fit
+        // "fit": the 16:9 picture between black side bars, a touch on the
+        // bar's inner edge at menu x 0; "stretch": the picture is the whole
+        // window, its sides drawn, the window's corners at the menu's corners.
+        steps_ = boot;
+        steps_.push_back({"main_menu_fs",
+                          {"set:enhanced:screen_mode=windowed", "window:2400x1080", "set:enhanced:screen_fit=fit",
+                           Op("check:screen_fit=fit", 1000), "set:enhanced:screen_fit=stretch", Op("check:screen_fit=stretch", 1000),
+                           "set:enhanced:screen_fit=fit", Op("check:screen_fit=fit", 1000)},
+                          10000});
     } else if (name == "skip_intro") {
         // W12F-15 (#169): Enhanced > Skip Intro on from the start (the app
         // sets it for this walk): the boot's logo and intro movies are kept
@@ -1774,6 +1785,16 @@ bool Walk::act(const std::string& what, FrontEnd& fe, WalkHost& host) {
         const int got = v ? int(v->type == qb::Type::Float ? v->f[0] : float(v->i)) : 0;
         std::printf("  save: %s.%s = %d\n", tag.c_str(), field.c_str(), got);
         return got == std::atoi(kv.c_str() + eq + 1) ? true : fail("saved tag " + kv + " is " + std::to_string(got));
+    }
+    if (starts("window:")) {  // window:<w>x<h>: the window made that size (points, windowed)
+        int w = 0, h = 0;
+        if (std::sscanf(rest("window:").c_str(), "%dx%d", &w, &h) != 2) return fail("bad " + what);
+        host.walkWindowSize(w, h);
+        return true;
+    }
+    if (starts("check:screen_fit=")) {  // check:screen_fit=<fit|stretch>: the picture, the pointer mapping and the frame (W12F-20)
+        const std::string bad = host.walkScreenFit(rest("check:screen_fit="));
+        return bad.empty() ? true : fail("screen fit " + rest("check:screen_fit=") + ": " + bad);
     }
     if (starts("set:enhanced:")) {  // set:enhanced:<key>=<value>: an Enhanced option set
         const std::string kv = rest("set:enhanced:");

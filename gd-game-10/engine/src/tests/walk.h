@@ -26,6 +26,12 @@ struct WalkHost {
     virtual std::string walkSaveDir() = 0;
     virtual std::string walkEnhanced(const std::string& key) = 0;
     virtual void walkSetEnhanced(const std::string& key, const std::string& value) = 0;
+    // screen_fit (W12F-20): the window made w x h points (windowed), and
+    // Enhanced > Screen Fit checked in `mode` ("fit" / "stretch"): the
+    // picture's rect, the mouse / touch mapping and the last frame's sides.
+    // "" when it holds, else what does not.
+    virtual void walkWindowSize(int, int) {}
+    virtual std::string walkScreenFit(const std::string&) { return "no screen fit probe in this build"; }
     // The song (its streams on the mixer) still alive (check:song_quiet).
     virtual bool walkSongAudio() { return false; }
     // The playing song's venue (check:band_motion); null: none.

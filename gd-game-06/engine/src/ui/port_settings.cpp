@@ -49,6 +49,7 @@ const std::vector<EnhancedSetting>& enhancedSettings() {
         {"touch", {"off", "on"}},
         {"shake_whammy", {"on", "off"}},
         {"screen_mode", {"windowed", "fullscreen", "borderless"}},
+        {"screen_fit", {"fit", "stretch"}},  // W12F-20 (#150): fit (letterboxed, as before) or stretch
         {"max_fps", {"60", "120", "144", "240", "unlimited"}},
         {"fps_counter", {"off", "on"}},
         {"hdr", {"none", "emulated", "true"}},
