@@ -1,0 +1,37 @@
+{
+  "game": "Guitar Hero: Aerosmith",
+  "platform": "Xbox 360",
+  "iso": {
+    "file_name": "X360 - Guitar Hero - Aerosmith (USA, Europe).iso",
+    "size_bytes": 7835492352,
+    "sha256": "f804ec4598c07c932f5c7e767fcb12e34930399b56674491cd188be959efd08a",
+    "file_system": "XDVDFS (XGD2), game partition at byte offset 0xFD90000",
+    "files": 806,
+    "files_total_bytes": 4666046318
+  },
+  "executable": {
+    "file_name": "default.xex",
+    "format": "XEX2",
+    "size_bytes": 10760192,
+    "sha256": "b06c36f8e5d378077288f7f71f2d0732f33cd8c983edb7bea4d55525fa046545",
+    "title_id": "41560819",
+    "media_id": "37A41C2D",
+    "version": 1,
+    "base_version": 1,
+    "disc_number": 1,
+    "disc_count": 1,
+    "game_regions": "0xFFFFFFFF (all regions)",
+    "allowed_media_types": "0x00000004",
+    "image_base": "0x82000000",
+    "image_size": "0x00ED0000",
+    "entry_point": "0x8213A0B0",
+    "build_timestamp_utc": "2008-03-31T08:18:03Z"
+  },
+  "rip_check": {
+    "rip": "gd-game-06/extracted/",
+    "method": "every file of the ISO's game partition hashed in place (SHA-256) and compared with the same path in the rip; names and sizes compared with the xdvdfs list",
+    "files_compared": 806,
+    "mismatches": 0,
+    "date": "2026-12-09"
+  }
+}
