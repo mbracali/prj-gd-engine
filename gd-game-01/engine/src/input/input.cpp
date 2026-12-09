@@ -553,6 +553,9 @@ void Input::handle(const SDL_Event& e, std::vector<InputEvent>& out) {
     case SDL_EVENT_GAMEPAD_ADDED: {
         SDL_JoystickID id = e.gdevice.which;
         if (pads_.count(id)) break;
+        // A PS3 Guitar Hero guitar's yellow / blue come swapped through SDL's
+        // PS3 driver: its mapping is made the Xbox guitar's first (W12F-35).
+        core::normalizeGuitarLayout(id);
         SDL_Gamepad* pad = SDL_OpenGamepad(id);
         if (!pad) break;
         Profile profile = Profile::Joypad;

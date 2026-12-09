@@ -34,6 +34,28 @@ DeviceIdentity identify(SDL_JoystickID id);
 // name), a drum kit (4-pad or with cymbals), the 8BitDo, else a gamepad.
 ProfileId detectProfile(const DeviceIdentity& d);
 
+// The PS3 Guitar Hero guitars (USB id 12ba:0100: the GH3 / World Tour / GH5
+// PS3 guitars, Santroller boards in PS3 Guitar Hero mode) report their frets
+// as yellow, green, red, blue, orange in bits 0..4; the Rock Band ones
+// (12ba:0200, the Wii 1bad:0004 / 3010) as blue, green, red, yellow, orange
+// [I: the PlasticBand report layouts]. SDL's PS3 driver
+// (SDL_hidapi_ps3.c, HandleStatePacket19) passes bits 0..3 on as Square
+// West, Cross South, Circle East, Triangle North, so on a Guitar Hero one
+// yellow comes as West (X) and blue as North (Y): the Xbox guitar layout
+// every game binds (yellow Y, blue X) with the two swapped (W12F-35).
+bool swapsYellowBlue(uint16_t vendor, uint16_t product);
+
+// An SDL mapping string ("guid,name,a:b0,...") with its x and y targets
+// swapped; anything else kept as it is.
+std::string swapMappingXY(const std::string& mapping);
+
+// Call before SDL_OpenGamepad: a gamepad swapsYellowBlue() names gets its SDL
+// mapping with x and y swapped (once a process: SDL keeps the new mapping for
+// its GUID), so it reads as an Xbox guitar (yellow North, blue West) in
+// every game's guitar profile and in the Gamepads screen. True when the
+// device is such a guitar (mapped now or before).
+bool normalizeGuitarLayout(SDL_JoystickID id);
+
 // The name to show in "Bind to:": the USB product string when SDL's name is a
 // generic one hiding a guitar or drum kit ("CRKD Guitar"), else SDL's name.
 std::string displayName(const DeviceIdentity& d);

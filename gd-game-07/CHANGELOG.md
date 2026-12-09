@@ -7,6 +7,7 @@ All notable changes for players. Versions follow SemVer; release tags are
 
 ### Fixed
 - The game's own Hyperspeed cheat (Options > Cheats) now speeds up the notes at the level you pick, for guitar, bass and drums, as in the original.
+- A PS3 Guitar Hero guitar (or a Santroller in PS3 Guitar Hero mode) no longer has its yellow and blue frets swapped: it now plays like an Xbox 360 guitar. If you had rebound them by hand in Gamepads, reset that guitar's bindings to the defaults.
 
 ## [0.0.1] - 2026-11-21
 

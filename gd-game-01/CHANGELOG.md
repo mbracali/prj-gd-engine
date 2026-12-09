@@ -6,6 +6,9 @@ matches the tag's version.
 
 ## [Unreleased]
 
+### Fixed
+- A PS3 Guitar Hero guitar (or a Santroller in PS3 Guitar Hero mode) no longer has its yellow and blue frets swapped: it now plays like an Xbox 360 guitar. If you had rebound them by hand in Gamepads, reset that guitar's bindings to the defaults.
+
 ## [1.1.16] - 2026-11-29
 
 ### Added

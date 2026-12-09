@@ -4,10 +4,12 @@
 
 #include <cctype>
 #include <fstream>
+#include <vector>
 
 #include <SDL3/SDL_gamepad.h>
 #include <SDL3/SDL_hints.h>
 #include <SDL3/SDL_log.h>
+#include <SDL3/SDL_properties.h>
 #include <SDL3/SDL_stdinc.h>
 
 namespace gd::core::inputs {
@@ -64,6 +66,48 @@ ProfileId detectProfile(const DeviceIdentity& d) {
     if (guitar) return has(usb, "crkd") || has(name, "crkd") ? ProfileId::CrkdGuitar : ProfileId::XInputGuitar;
     if (d.vendor == 0x2dc8) return ProfileId::XInput8BitDo;
     return ProfileId::XInputGamepad;
+}
+
+bool swapsYellowBlue(uint16_t vendor, uint16_t product) { return vendor == 0x12ba && product == 0x0100; }
+
+std::string swapMappingXY(const std::string& mapping) {
+    // guid, name, then "target:source" fields; the name may hold no comma.
+    std::vector<std::string> f;
+    for (size_t a = 0;;) {
+        const size_t b = mapping.find(',', a);
+        f.push_back(mapping.substr(a, b == std::string::npos ? std::string::npos : b - a));
+        if (b == std::string::npos) break;
+        a = b + 1;
+    }
+    for (size_t i = 2; i < f.size(); ++i) {
+        if (f[i].rfind("x:", 0) == 0) f[i][0] = 'y';
+        else if (f[i].rfind("y:", 0) == 0) f[i][0] = 'x';
+    }
+    std::string out;
+    for (size_t i = 0; i < f.size(); ++i) out += (i ? "," : "") + f[i];
+    return out;
+}
+
+bool normalizeGuitarLayout(SDL_JoystickID id) {
+    if (!swapsYellowBlue(SDL_GetJoystickVendorForID(id), SDL_GetJoystickProductForID(id)) || !SDL_IsGamepad(id)) return false;
+    char guid[64];
+    SDL_GUIDToString(SDL_GetJoystickGUIDForID(id), guid, sizeof guid);
+    // Once a process (the mapping stays with SDL until SDL_Quit, as this mark
+    // in its global properties): a reconnect must not swap it back.
+    const std::string mark = std::string("gd.inputs.yellow_blue_swapped.") + guid;
+    const SDL_PropertiesID props = SDL_GetGlobalProperties();
+    if (SDL_GetBooleanProperty(props, mark.c_str(), false)) return true;
+    char* m = SDL_GetGamepadMappingForID(id);
+    if (!m) return false;
+    const std::string swapped = swapMappingXY(m);
+    SDL_free(m);
+    if (SDL_AddGamepadMapping(swapped.c_str()) < 0) {
+        SDL_Log("guitar layout: %s", SDL_GetError());
+        return false;
+    }
+    SDL_SetBooleanProperty(props, mark.c_str(), true);
+    SDL_Log("PS3 Guitar Hero guitar: yellow / blue fret buttons swapped to the Xbox guitar layout (%s)", guid);
+    return true;
 }
 
 std::string displayName(const DeviceIdentity& d) {
