@@ -376,10 +376,9 @@ void SongScreen::tick(double nowMs, Mixer& mixer) {
         }
         match_->frame(stepMs_, kStepMs, in);
         for (int p = 0; p < match_->players(); ++p) shownHeld_[size_t(p)] = match_->shownInput(p).frets;
-        if (venue_) {
-            perf::Scope ps(perf::VenueUpdate);
-            venue_->update(stepMs_, player_->stats().health, match_->players() == 1 && player_->stats().starPowerActive);
-        }
+        // The venue's update (the band's animation and physics) waits for
+        // the frame's physics step, after the scripts (boot.md 4.5 steps 3, 4: physics()).
+        if (venue_) venueSteps_.push_back({stepMs_, player_->stats().health, match_->players() == 1 && player_->stats().starPowerActive});
         // star_power_on<p>: the player's band member's guitarist_idle handler
         // (handle_star_power) [C scripts guitarist_idle, handle_star_power].
         for (int p = 0; p < match_->players() && p < 2; ++p) {
@@ -438,6 +437,20 @@ void SongScreen::tick(double nowMs, Mixer& mixer) {
 }
 
 bool SongScreen::frame(Canvas& canvas, Mixer& mixer, const TextureCache* textures) {
+    advance(canvas, mixer);
+    physics();
+    return finish(canvas, mixer, textures);
+}
+
+void SongScreen::physics() {
+    lastPhysicsSteps_ = int(venueSteps_.size());
+    if (!venue_) return venueSteps_.clear();
+    perf::Scope ps(perf::VenueUpdate);
+    for (const VenueStep& v : venueSteps_) venue_->update(v.ms, v.health, v.starPower);
+    venueSteps_.clear();
+}
+
+void SongScreen::advance(Canvas& canvas, Mixer& mixer) {
     if (holdClock_) {
         holdClock_ = false;
         std::string verr;
@@ -488,6 +501,11 @@ bool SongScreen::frame(Canvas& canvas, Mixer& mixer, const TextureCache* texture
         perf::Scope ps(perf::SongTick);
         tick(now, mixer);
     }
+}
+
+bool SongScreen::finish(Canvas& canvas, Mixer& mixer, const TextureCache* textures) {
+    (void)mixer;
+    const double now = lastMs_;
     draw(canvas, now, textures);
     // GD06_END_AT=<song ms> / GD06_FAIL_AT=<song ms>: end (win) or fail the song then (walk tests).
     static const double endAt = SDL_getenv("GD06_END_AT") ? std::atof(SDL_getenv("GD06_END_AT")) : walkEndMs_;

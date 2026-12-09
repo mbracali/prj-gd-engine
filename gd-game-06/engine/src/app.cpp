@@ -218,6 +218,14 @@ private:
     double frameWallMs_ = -1, headlessFrameMs_ = -1;
     uint64_t prevFrameStartNs_ = 0;
     void frameProbe();  // GD06_TICKLOG=1: one line per frame
+    // The parts this frame ran, in the order they ran (frameProbe).
+    std::vector<std::string> tickOrder_;
+    void tickMark(const std::string& what) { tickOrder_.push_back(what); }
+    static std::string fmtMs(double ms) {
+        char b[32];
+        std::snprintf(b, sizeof b, "%.3f s", ms / 1000.0);
+        return b;
+    }
     bool pauseSeen_ = false;  // GH3's PauseGame came after Start
     uint64_t pausedAtNs_ = 0;
     uint64_t outroAtNs_ = 0;  // when a won song's end (songOutro) began
@@ -1515,11 +1523,10 @@ void App::songEvent(const InputEvent& ev) {
     song_->handle(ev);
 }
 
-// GD06_TICKLOG=1 (test aid): one line per displayed frame ("tick:"), in the order
-// the frame ran its parts (boot.md 4.5): the input events (polled before
-// it), the song timer (the mixer's clock), the judge's 60 Hz steps (each:
-// the input logic, the judge, the venue's update with the band's physics),
-// then one pass of the scripts with the frame's delta time (4.6).
+// GD06_TICKLOG=1 (test aid): one line per displayed frame ("tick:"): its
+// times (boot.md 4.6) and the parts it ran, in the order they ran (tickMark
+// at each call: input, song timer + input logic + judge steps, song hooks,
+// scripts, physics steps, render).
 void App::frameProbe() {
     static const bool on = [] {
         const char* v = SDL_getenv("GD06_TICKLOG");
@@ -1527,13 +1534,11 @@ void App::frameProbe() {
     }();
     if (!on || !front_) return;
     const FrontEnd::FrameProbe& f = front_->lastFrame;
-    char song[160] = "no song";
-    if (song_)
-        std::snprintf(song, sizeof song, "song timer %.3f s%s > %d judge steps (each: input logic, judge, venue update with the band's physics) to %.3f s", song_->songMs() / 1000.0,
-                      front_->songPaused ? " (paused)" : "", song_->lastTickSteps(), song_->judgeMs() / 1000.0);
-    SDL_Log("tick: frame %llu, wall dt %.3f ms, delta %.3f ms (unscaled %.3f, slomo %.3f), game %.3f s; order: input > %s > scripts; flow %s",
-            (unsigned long long)front_->vm().frame(), f.wallMs, f.deltaMs, f.trueDeltaMs, double(f.slomo), front_->vm().clockMs() / 1000.0, song,
-            front_->flowState().c_str());
+    std::string order;
+    for (const std::string& o : tickOrder_) order += (order.empty() ? "" : " > ") + o;
+    SDL_Log("tick: frame %llu, wall dt %.3f ms, delta %.3f ms (unscaled %.3f, slomo %.3f), game %.3f s%s; order: %s; flow %s",
+            (unsigned long long)front_->vm().frame(), f.wallMs, f.deltaMs, f.trueDeltaMs, double(f.slomo), front_->vm().clockMs() / 1000.0,
+            front_->songPaused ? " (song paused)" : "", order.c_str(), front_->flowState().c_str());
 }
 
 void App::frame() {
@@ -1592,20 +1597,33 @@ void App::frame() {
         } else if (input_.analogWhammy() || input_.shakeWhammyActive()) {
             song_->setWhammy(0, std::max(input_.whammyValue(), input_.whammyValue(0)));
         }
-        const bool more = song_->frame(canvas_, mixer_, textures_.get());
+        // One frame in boot.md 4.5's order: the song timer, the input logic
+        // and the judge (step 3), the scripts (step 3's spawned scripts),
+        // then the physics (step 4: the venue's update, the band), then the
+        // drawing (step 5).
+        song_->advance(canvas_, mixer_);
+        tickMark("song timer " + fmtMs(song_->songMs()) + ", input logic + judge x" + std::to_string(song_->lastTickSteps()));
         if (front_) front_->songClockMs = song_->songMs();
         if (front_ && song_->syncCheck().measured) {
             const SongScreen::SyncCheck& sc = song_->syncCheck();
             front_->songSync = {true, sc.speed, sc.noteMs, sc.lateMs, sc.clockErrMs, sc.audioErrMs};
         }
-        if (hooks_) hooks_->setPaused(front_->songPaused), hooks_->frame(*song_, song_->songMs());
+        if (hooks_) hooks_->setPaused(front_->songPaused), hooks_->frame(*song_, song_->songMs()), tickMark("song hooks");
         if (front_) {
-            // GH3's scripts and elements over the song (the pause menu over the frozen song).
             perf::Scope ps(perf::Scripts);
-            front_->frame(canvas_, frameWallMs_);
+            front_->update(frameWallMs_);
+            tickMark("scripts");
+        }
+        song_->physics();
+        tickMark("physics x" + std::to_string(song_->lastPhysicsSteps()));
+        const bool more = song_->finish(canvas_, mixer_, textures_.get());
+        if (front_) {
+            // GH3's elements over the song (the pause menu over the frozen song).
+            front_->draw(canvas_);
             if (hooks_) hooks_->draw(canvas_, song_->songMs());
             if (front_->songPaused) pauseSeen_ = pauseSeen_ || front_->flow.paused;
         }
+        tickMark("render");
         overlay();
         captureMenuScreenshot(canvas_, double(SDL_GetTicksNS() - startNs_) / 1e6, song_->songMs());
         {
@@ -1875,7 +1893,10 @@ void App::frame() {
                     ++outroFrames_;
                 }
             }
-            front_->frame(canvas_, frameWallMs_);
+            front_->update(frameWallMs_);
+            tickMark("scripts");
+            front_->draw(canvas_);
+            tickMark("render");
             if (ports_) ports_->drawItems(canvas_, front_->flowState());
             songErrorStep();
             drawSongError();
@@ -2122,8 +2143,10 @@ int App::run() {
                        : headlessFrameMs_ > 0 ? headlessFrameMs_
                                               : double(frameStart - prevFrameStartNs_) / 1e6;
         prevFrameStartNs_ = frameStart;
+        tickOrder_.clear();
         SDL_Event e;
         while (SDL_PollEvent(&e)) handleEvent(e);
+        tickMark("input");
         if (keys_) {
             for (const MenuKeys::Key& k : keys_->due(double(frameStart - startNs_) / 1e6)) {
                 // GD06_KEYS: a scripted button as the input layer would report it.

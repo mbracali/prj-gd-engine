@@ -38,6 +38,9 @@ public:
     // One displayed frame: `wallMs` the measured frame time (ms; < 0: none
     // measured yet). The scripts run once with the delta time of boot.md 4.6.
     void frame(Canvas& c, double wallMs);
+    // frame()'s two halves: the scripts' pass (game logic), the drawing.
+    void update(double wallMs);
+    void draw(Canvas& c);
     // boot.md 4.6: the measured time, 1/60 s when negative or over 100
     // frames, capped at 4/60 s (before the slow-motion factor).
     static double deltaMs(double wallMs);

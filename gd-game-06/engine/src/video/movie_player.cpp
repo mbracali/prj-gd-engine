@@ -591,6 +591,15 @@ double MoviePlayer::clockMs(double gameMs) {
 
 bool MoviePlayer::hasSound() const { return impl_->soundMixer != nullptr; }
 
+double MoviePlayer::endMs() {
+    Impl& d = *impl_;
+    std::lock_guard lock(d.m);
+    if (!d.videoEnded) return -1;
+    const AVStream* vs = d.fmt->streams[d.vIndex];
+    const double rate = av_q2d(vs->avg_frame_rate.num ? vs->avg_frame_rate : vs->r_frame_rate);
+    return d.lastMs + (rate > 0 ? 1000.0 / rate : 0.0);
+}
+
 bool MoviePlayer::takeFrame(double ms, std::vector<uint8_t>& rgba, int& w, int& h) {
     Impl& d = *impl_;
     std::optional<Frame> due;
@@ -785,6 +794,8 @@ void MoviePlayer::waitFirstPicture(double) {}
 double MoviePlayer::clockMs(double gameMs) { return gameMs; }
 
 bool MoviePlayer::hasSound() const { return false; }
+
+double MoviePlayer::endMs() { return 0; }
 
 bool MoviePlayer::takeFrame(double, std::vector<uint8_t>&, int&, int&) { return false; }
 

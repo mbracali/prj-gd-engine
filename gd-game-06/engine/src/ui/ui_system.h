@@ -213,6 +213,8 @@ public:
     // loads, boot.md 2.1-2.12); advanceLoading turns its wheel.
     void drawLoadingScreen(Canvas& c);
     void advanceLoading(double ms) { loadingMs_ += ms; }
+    // The texture-slot movies' clocks, by a frame's delta time (FrontEnd, before the scripts).
+    void advanceMovies(double dtMs);
 
 private:
     struct FontEntry {

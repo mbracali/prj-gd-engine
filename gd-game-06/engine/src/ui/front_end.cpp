@@ -224,6 +224,16 @@ double FrontEnd::deltaMs(double wallMs) {
 }
 
 void FrontEnd::frame(Canvas& c, double wallMs) {
+    update(wallMs);
+    draw(c);
+}
+
+void FrontEnd::draw(Canvas& c) {
+    if (!songPlaying && !songOutro) scene_->draw(c);
+    ui_->draw(c);
+}
+
+void FrontEnd::update(double wallMs) {
     const double busDt = wallMs < 0 ? 0 : wallMs;
     soundBusses().update(busDt);  // the busses' fades (SetSoundBussParams time = s)
     sfx.update();
@@ -257,11 +267,10 @@ void FrontEnd::frame(Canvas& c, double wallMs) {
     const float slomo = vm_->slomo() * (songPlaying && !songPaused ? songRequest.speed : 1.0f);
     const double dt = trueDt * double(slomo);
     lastFrame = {wallMs, dt, trueDt, slomo};
+    ui_->advanceMovies(trueDt);
     vm_->update(dt, trueDt);
     ui_->update(trueDt);
     scene_->update(trueDt);
-    if (!songPlaying && !songOutro) scene_->draw(c);
-    ui_->draw(c);
 }
 
 std::string FrontEnd::flowState() const {

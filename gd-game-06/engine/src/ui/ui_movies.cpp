@@ -35,6 +35,13 @@ std::string UiSystem::movieInSlot0() const {
 
 namespace {
 
+// Played to its stated length: every picture shown and the last one's time over.
+bool ended(UiSystem::MovieSlot& s) {
+    if (!s.player->streamEnded()) return false;
+    const double end = s.player->endMs();
+    return end < 0 || s.ms >= end - 1e-6;
+}
+
 void logMovieEnd(const UiSystem::MovieSlot& s, const char* how, const qs::Vm& vm) {
     if (!s.boot) return;
     SDL_Log("movie %s: %s at frame %llu (game %.3f s, real %.3f s); pictures on frames %llu..%llu", s.name.c_str(), how,
@@ -44,13 +51,21 @@ void logMovieEnd(const UiSystem::MovieSlot& s, const char* how, const qs::Vm& vm
 
 }  // namespace
 
-void UiSystem::updateMovies(double dtMs) {
+void UiSystem::advanceMovies(double dtMs) {
+    // Their clocks: game time (the frames' delta times; the sound plays
+    // along), before the scripts' pass, so PlayMovieAndWait sees a movie
+    // ended in the frame its stated length is over. OPEN: whether the
+    // console paces Bink pictures by their sound.
+    for (auto& [n, sp] : movies_)
+        if (sp->started && !sp->paused) sp->ms += dtMs;
+}
+
+void UiSystem::updateMovies(double) {
     for (auto it = movies_.begin(); it != movies_.end();) {
         MovieSlot& s = *it->second;
-        // Its clock: game time, or its sound's while it has one.
-        if (s.started && !s.paused) s.ms = s.player->clockMs(s.ms + dtMs);
-        // no_hold: gone at its end; else its last picture stays [I: the names].
-        if (s.started && !s.loop && !s.hold && s.player->streamEnded()) {
+        // no_hold: gone at its end, its stated length (the last picture
+        // shown for its time); else its last picture stays [I: the names].
+        if (s.started && !s.loop && !s.hold && ended(s)) {
             logMovieEnd(s, "ended", vm_);
             if (it->first == 0) lastMovieName_ = s.name, lastMoviePictureFrame_ = s.lastPictureFrame;
             it = movies_.erase(it);
@@ -206,7 +221,7 @@ void UiSystem::addMovieNatives() {
     });
     vm_.addNative("IsMoviePlaying", [this](Vm&, ScriptRun&, qb::Struct& p) {
         auto it = movies_.find(slotOf(p));
-        return it != movies_.end() && it->second->started && (it->second->loop || !it->second->player->streamEnded());
+        return it != movies_.end() && it->second->started && (it->second->loop || !ended(*it->second));
     });
     vm_.addNative("KillMovie", [this](Vm&, ScriptRun&, qb::Struct& p) {
         const int slot = slotOf(p);

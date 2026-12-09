@@ -71,6 +71,10 @@ public:
     bool takeFrame(double ms, std::vector<uint8_t>& rgba, int& w, int& h);
     // Not looping and every picture shown.
     bool streamEnded();
+    // Once decoded to its end: when its last picture's time is over (its
+    // time + one picture at the stated frame rate), the movie's stated
+    // length; -1 before.
+    double endMs();
 
 private:
     struct Impl;
