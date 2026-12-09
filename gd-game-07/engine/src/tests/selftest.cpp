@@ -12,6 +12,7 @@
 #include <fstream>
 #include <functional>
 #include <memory>
+#include <set>
 #include <string>
 
 #include "audio/fast_pitch.h"
@@ -181,16 +182,28 @@ static void checkGuitarFx(const std::function<void(const std::string&)>& fail) {
 }
 
 // Wave 20261118 §4 (supersedes GDALL-050): the shared core backend is the
-// default everywhere — Vulkan on Windows / Linux / Steam Deck / Android, sdl3
-// on macOS; audio is miniaudio everywhere. An enhanced.json older than version
-// 4 takes the new defaults of the policy keys once (its "local" graphics /
+// default — Vulkan on Windows / Linux / Steam Deck, sdl3 on macOS; Android is
+// back on local (W12F-19a, #186, #138: GH3 / Metallica crashed loading into
+// the main menu on Vulkan phones); audio is miniaudio everywhere. An
+// enhanced.json older than version 4 takes the new defaults of the policy keys once (its "local" graphics /
 // audio become the new defaults); local picked by this version stays.
 static void checkBackendDefault(const std::function<void(const std::string&)>& fail) {
 #if defined(__APPLE__)
     const std::string wantGfx = "sdl3";
+#elif defined(__ANDROID__)
+    const std::string wantGfx = "local";
 #else
-    const std::string wantGfx = "vulkan";  // Windows, Linux, Steam Deck, Android
+    const std::string wantGfx = "vulkan";  // Windows, Linux, Steam Deck
 #endif
+    // Every OS's list (each build compiles only its own into enhancedSettings):
+    // the default first, no value twice, macOS without OpenGL (rule 7).
+    for (const auto& [os, want] : {std::pair<char, std::string>{'d', "vulkan"}, {'m', "sdl3"}, {'a', "local"}}) {
+        const std::vector<const char*> l = graphicsBackendsFor(os);
+        std::set<std::string> seen(l.begin(), l.end());
+        if (l.empty() || l.front() != want || seen.size() != l.size() || !seen.count("local") || !seen.count("vulkan") ||
+            (os == 'm') == bool(seen.count("opengl3")))
+            fail(std::string("graphics backends for '") + os + "': default " + (l.empty() ? "none" : l.front()) + ", want " + want);
+    }
     const std::string wantAudio = "miniaudio";
     if (enhancedDefault("graphics_backend") != wantGfx || enhancedDefault("graphics_backend", true) != wantGfx || enhancedDefault("audio_backend") != wantAudio)
         fail("backend defaults: graphics " + enhancedDefault("graphics_backend") + " audio " + enhancedDefault("audio_backend") + ", want " + wantGfx + " / " + wantAudio);
