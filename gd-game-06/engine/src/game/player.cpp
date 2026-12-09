@@ -225,9 +225,14 @@ void Player::updateSustain(double now, double dt, const FrameInput& in) {
     // sustain points or star whammy) before the held / end checks [C 0x8211C9D0].
     const bool killed = overstrummed_;
     overstrummed_ = false;
-    if (held && !killed) {
+    // The release frame (gameplay-guitar.md 4): any of the note's frets no
+    // longer in this frame's state (the held test above; with Easy Chords a
+    // part of the chord holds it). Steps 1 and 2 still run on it, step 3
+    // (countdown, finish) does not, then the sustain ends below its total.
+    const bool released = !held;
+    if (!killed) {
         // Sustain points (gameplay-guitar.md 4, MATCH G-33), from the first
-        // frame at note time + 82.7 ms while the frets stay held.
+        // frame at note time + 82.7 ms.
         if (now >= double(n.time) + kSustainStartMs) {
             // 1. The float accumulator gains 25 x the time since the previous
             //    point / the fret-bar spacing at the previous point.
@@ -245,7 +250,7 @@ void Player::updateSustain(double now, double dt, const FrameInput& in) {
             }
             // 3. The countdown; at 0 or less the rest of the total is paid and
             //    the sustain ends.
-            if (sus_.counting) {
+            if (sus_.counting && !released) {
                 sus_.countdown -= dt;
                 if (sus_.countdown <= 0) {
                     if (n.maxSustainPoints > sus_.awarded) addScore(double(n.maxSustainPoints - sus_.awarded) * mult);
@@ -256,13 +261,15 @@ void Player::updateSustain(double now, double dt, const FrameInput& in) {
                 }
             }
         }
+    }
+    if (!released && !killed) {
         // Star whammy: a star sustain held with the whammy moving adds
         // star_power_whammy_add per beat, not while Star Power is on [C script star_power_whammy].
         if (rules_.starPower && n.phrase >= 0 && !missedPhrase_[size_t(n.phrase)] && !st_.starPowerActive && in.whammy > 0.03f)
             addStarPower(float((rules_.coop ? tu_.starPowerWhammyAddCoop : tu_.starPowerWhammyAdd) * dt / std::max(1.0f, t_.beatAt(float(now)))));
         return;
     }
-    // Released (or killed): ends with nothing more paid (gameplay-guitar.md 4);
+    // Released (or killed): ends with no remainder (gameplay-guitar.md 4);
     // health: complete if little was left [C 0x8211C9D0].
     const double hold = std::max(1.0, sus_.end - sus_.start), left = sus_.end - now;
     const bool shortHold = hold < tu_.whammyMinHoldMuteMs;
