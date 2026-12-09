@@ -203,3 +203,42 @@ When the gem scroller starts (each song start) the slow motion is set to
 0.001 while it sets up and then to
 `current_speedfactor` (so a speed left below 1.0 also applies to the
 next song loaded before one of the points above).
+
+## 7. Star power from the whammy
+
+Measured with controller tapes of dreampolice expert (lab whammy on the
+right stick X axis, raw signed 16-bit value r, -32768 to 32767; 18 star
+sustains with constant, single-jump, alternating and ramp patterns of
+the bar; every gaining and non-gaining frame of the held part of each
+sustain fits the rule below, and no rule with a different frame span
+does).
+
+- Bar position: p = r / 32768, then a dead zone: q = 0 when |p| < dz,
+  else sign(p) x (|p| - dz) / (1 - dz). dz is between 4,224 and 8,064 raw
+  units (0.129 to 0.246); the exact value: `UNKNOWN` (the commonly used
+  right stick dead zone, 8,689, is outside this range).
+- Whammying on frame N: |q(N) - q(N - 5)|, the change since 5 frames
+  earlier, is more than T. T is between 0.234 and 0.301 (it depends on
+  dz: for dz = 5,760 units any T from 0.2422 to 0.3008 fits); exact value
+  `UNKNOWN`. Whether the span is 5 frames or a time (83.3 ms at the lab's
+  fixed 1/60 s): `UNKNOWN`.
+  Consequences seen on the tapes: holding the bar still gives nothing,
+  whatever its position (20,000 held: gain only on the 5 frames after it
+  was reached); one jump from 0 to -32,768 or from -32,768 to 32,767 gives
+  exactly 5 frames of gain; jumps of 1,024, 2,048 or 4,096 and
+  alternating swings of 1,500, 3,000 or 6,000 every frame give nothing; a
+  ramp of 1,024 per frame gives nothing; a ramp of 2,048 per frame gains
+  only once the 5-frame change passes T.
+- Gain on a whammying frame: + 3.3333 x frame time / beat length, where
+  the beat length is the fret-bar spacing at that time (0.1271 at 437 ms,
+  0.1283 at 433 ms, 0.1292 at 430 ms per frame), added on that frame.
+- Only while a sustain of a star phrase is held (the note struck, its
+  frets held, before its finish or release: section 4), and not while
+  star power is active. The amount is capped at 100 (frames at 100 gain
+  nothing). The gain counts at once: it is not held back until the phrase
+  is completed (star power rose from 0 to 0.64 during the first phrase,
+  before its +25 completion bonus).
+- The game's autoplay (`bot` tapes) turns its whammy flag on during
+  sustains but does not move a bar position, so it gains nothing from the
+  whammy (dreampolice expert bot: star power 0 from line 1142, with the
+  flag on, until the phrase bonus on line 1311).

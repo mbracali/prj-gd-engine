@@ -57,6 +57,7 @@ byte-identical.
 | `meter` | number (`%.9g`) | rock meter, 0 to 2, 1.0 at line 0 | compare |
 | `total_notes` | int | notes judged so far (hit or missed) | compare |
 | `star_power_button` | int 0 or 1 | format 2 only (controller tapes): 1 = the star power button (BACK on the lab's guitar) is pressed in this frame; absent from `bot` tapes and from format 1 | feed |
+| `whammy_raw` | int -32768 to 32767 | format 3 only (controller tapes): the whammy bar position read by the game in this frame, the controller's raw signed 16-bit axis value (the lab's right stick X); 0 when the bar is not touched by the input; star power from the whammy depends on its changes (`gameplay-guitar.md` 7, MATCH G-17) | feed |
 
 Numbers keep the original's 32-bit float values: compare `delta`, `score`,
 `star_power` and `meter` as 32-bit floats, `song_time` to 9 decimals.
@@ -76,4 +77,4 @@ In `bot` tapes the inputs are the game's own autoplay pattern (it never
 misses); whether the autoplay passes through the same hit-window check as a
 player is `UNKNOWN`, so `bot` tapes test scoring, meter and star power, not
 the window edges. Star power deploy input (button or tilt) is
-not in format 1. Format 2 = format 1 + the key `star_power_button` as the last key of every line; all controller tapes (every `<inputs>` other than `bot`) are format 2. A one-frame press deploys star power on that frame (MATCH G-21); tilt is not recorded.
+not in format 1. Format 2 = format 1 + the key `star_power_button` as the last key of every line; all controller tapes (every `<inputs>` other than `bot`) are format 2. A one-frame press deploys star power on that frame (MATCH G-21); tilt is not recorded. Format 3 = format 2 + the key `whammy_raw` after `star_power_button` on every line; controller tapes recorded from 2026-12-09 on are format 3. Feed `whammy_raw` as the bar position of the frame; `whammy` (on/off) stays for comparison with format 1 and 2. A format 2 tape has no bar position: a replay of one cannot reproduce whammy star power (MATCH G-17). `bot` tapes stay format 1: the autoplay has no bar position and gains no star power from the whammy. Tapes are never converted between formats.
