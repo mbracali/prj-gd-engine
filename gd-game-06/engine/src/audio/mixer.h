@@ -56,6 +56,10 @@ public:
     // The song's streams stopped (GH3's StopStream at the song's end) while
     // the song clock runs on: the rest plays silent [C script end_song].
     void silence() { silenced_ = true; }
+    // Fades the whole output out linearly over `seconds` from now, then
+    // silent (the boot intro's sound under the black after it, boot.md 3.1).
+    // play() clears it.
+    void fadeOut(float seconds) { fadeSeconds_ = std::max(1e-3f, seconds), fadeStartNs_ = SDL_GetTicksNS(); }
     // GH3's Band_Balance / Guitar_Balance busses at the song's end
     // (SetSoundBussParams {Band_Balance = {vol pitch}} time = s): `db` the
     // band's (guitar = false) or the guitars' volume, `semitones` the pitch,
@@ -137,6 +141,8 @@ private:
     std::atomic<int64_t> leadIn_{0};
     std::atomic<bool> paused_{false};
     std::atomic<bool> silenced_{false};
+    std::atomic<uint64_t> fadeStartNs_{0};  // fadeOut's start (0: none)
+    std::atomic<float> fadeSeconds_{1};
     // The busses' ramps (setBuss; under the stream's lock): band 0, guitar 1.
     struct Buss {
         float fromDb = 0, toDb = 0, fromSt = 0, toSt = 0, seconds = 0;

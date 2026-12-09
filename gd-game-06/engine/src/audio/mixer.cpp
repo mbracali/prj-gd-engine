@@ -76,6 +76,7 @@ void Mixer::play(std::unique_ptr<AudioSource> stream, std::vector<Track> tracks,
     ring_.assign(size_t(stream->channels()), std::vector<float>(size_t(kRing), 0.0f));
     written_ = 0, read_ = 0, sourceEnded_ = false, underruns_ = 0;
     silenced_ = false;
+    fadeStartNs_ = 0;
     buss_ = {}, pitched_ = false, ratio_ = 1;
     speed_ = 1, slowPitch_ = 1, slowShift_ = SlowShift{};
     source_ = std::move(stream);
@@ -254,6 +255,15 @@ void Mixer::fill(int frames) {
     guitarLag_[0].store(pitch_[0].lag()), guitarLag_[1].store(pitch_[1].lag());
     read_.store(r + n, std::memory_order_release);
     if (silenced_.load()) std::fill(out_.begin(), out_.end(), 0.0f);
+    // fadeOut: a linear ramp to 0 from its start (by the wall clock, per sample).
+    if (const uint64_t f0 = fadeStartNs_.load()) {
+        const uint64_t now = SDL_GetTicksNS();
+        const double t0 = now > f0 ? double(now - f0) / 1e9 : 0.0, len = double(fadeSeconds_.load());
+        for (int i = 0; i < frames; ++i) {
+            const float g = float(std::clamp(1.0 - (t0 + double(i) / rate_) / len, 0.0, 1.0));
+            out_[size_t(i) * 2] *= g, out_[size_t(i) * 2 + 1] *= g;
+        }
+    }
 }
 
 // Two taps W / 2 apart whose delay falls by (pitch - 1) a frame, wrapping

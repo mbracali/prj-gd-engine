@@ -8,6 +8,7 @@
 
 #include <string>
 
+#include "audio/mixer.h"
 #include "data/qbkey.h"
 #include "script/vm.h"
 #include "ui/ui_movies.h"
@@ -36,10 +37,25 @@ std::string UiSystem::movieInSlot0() const {
 namespace {
 
 // Played to its stated length: every picture shown and the last one's time over.
-bool ended(UiSystem::MovieSlot& s) {
+bool pictureEnded(UiSystem::MovieSlot& s) {
     if (!s.player->streamEnded()) return false;
     const double end = s.player->endMs();
     return end < 0 || s.ms >= end - 1e-6;
+}
+
+// After the boot's `intro` (boot.md 3.1): its last picture, then pure black
+// for 72 frames (1.20 s at 60 a second) before the title screen. The
+// scripts' own 2 frames after the movie (PlayMovieAndWait) are part of it,
+// so the movie counts as playing for the other 70 (by game time), nothing
+// drawn; its sound fades out over the first 0.39 s, then silence.
+// [UNKNOWN in boot.md: what the game does during the black; here the
+// movie's end is held, the scripts' order unchanged.]
+constexpr double kIntroBlackMs = (72 - 2) * 1000.0 / 60.0;
+constexpr float kIntroSoundFadeS = 0.39f;
+
+bool ended(UiSystem::MovieSlot& s) {
+    if (!pictureEnded(s)) return false;
+    return !s.tail || s.ms >= s.tailUntilMs - 1e-6;
 }
 
 void logMovieEnd(const UiSystem::MovieSlot& s, const char* how, const qs::Vm& vm) {
@@ -56,8 +72,16 @@ void UiSystem::advanceMovies(double dtMs) {
     // along), before the scripts' pass, so PlayMovieAndWait sees a movie
     // ended in the frame its stated length is over. OPEN: whether the
     // console paces Bink pictures by their sound.
-    for (auto& [n, sp] : movies_)
-        if (sp->started && !sp->paused) sp->ms += dtMs;
+    for (auto& [n, sp] : movies_) {
+        MovieSlot& s = *sp;
+        if (s.started && !s.paused) s.ms += dtMs;
+        if (s.started && s.boot && !s.tail && s.name == "intro" && pictureEnded(s)) {
+            s.tail = true, s.tailUntilMs = s.ms + kIntroBlackMs;
+            if (movieMixer && s.player->hasSound()) movieMixer->fadeOut(kIntroSoundFadeS);
+            SDL_Log("movie %s: last picture over at frame %llu (game %.3f s): black for %.0f ms, its sound faded over %.2f s", s.name.c_str(),
+                    (unsigned long long)vm_.frame(), vm_.clockMs() / 1000.0, kIntroBlackMs, double(kIntroSoundFadeS));
+        }
+    }
 }
 
 void UiSystem::updateMovies(double) {
@@ -78,7 +102,7 @@ void UiSystem::updateMovies(double) {
 void UiSystem::moviesToDraw(std::vector<const Element*>& out) {
     for (auto& [n, sp] : movies_) {
         MovieSlot& s = *sp;
-        if (!s.started) continue;
+        if (!s.started || s.tail) continue;  // the intro's black (boot.md 3.1)
         int w = 0, h = 0;
         if (s.player->takeFrame(s.ms, s.rgba, w, h)) {
             if (!s.tex || w != s.w || h != s.h) {
