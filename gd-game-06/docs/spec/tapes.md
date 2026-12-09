@@ -1,4 +1,4 @@
-# gd06 tapes (`.jsonl`), format 1
+# gd06 tapes (`.jsonl`), formats 1 and 2
 
 A tape records one play of one song by the original game, one line per
 displayed frame, so the clean room can replay the same inputs and compare
@@ -56,6 +56,7 @@ byte-identical.
 | `star_power_active` | int 0 or 1 | star power in use | compare |
 | `meter` | number (`%.9g`) | rock meter, 0 to 2, 1.0 at line 0 | compare |
 | `total_notes` | int | notes judged so far (hit or missed) | compare |
+| `star_power_button` | int 0 or 1 | format 2 only (controller tapes): 1 = the star power button (BACK on the lab's guitar) is pressed in this frame; absent from `bot` tapes and from format 1 | feed |
 
 Numbers keep the original's 32-bit float values: compare `delta`, `score`,
 `star_power` and `meter` as 32-bit floats, `song_time` to 9 decimals.
@@ -75,4 +76,4 @@ In `bot` tapes the inputs are the game's own autoplay pattern (it never
 misses); whether the autoplay passes through the same hit-window check as a
 player is `UNKNOWN`, so `bot` tapes test scoring, meter and star power, not
 the window edges. Star power deploy input (button or tilt) is
-not in format 1: `UNKNOWN` until format 2 adds it.
+not in format 1. Format 2 = format 1 + the key `star_power_button` as the last key of every line; all controller tapes (every `<inputs>` other than `bot`) are format 2. A one-frame press deploys star power on that frame (MATCH G-21); tilt is not recorded.

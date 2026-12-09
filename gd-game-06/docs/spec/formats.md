@@ -321,7 +321,10 @@ GPU header (0x34 bytes): 7 fixed words 0x00200003, 1, 0, 0, 0, 0xFFFF0000,
 0xFFFF0000, then the six-word GPU texture fetch constant. Formats on the disc
 (images inside every pak and loose): DXT1 3,919, DXN 1,968, DXT5 2,083 (+1
 volume), 8_8_8_8 4 (+221 cube maps), DXT3 5, 16_16_FLOAT 1: 8,202 textures
-in 1,385 files, plus the 16 font textures (8.6).
+in 1,385 files (7,420 inside 603 `.tex` dictionaries, 768 `.img` in paks, 14
+loose `.img.xen`; the volume and the cube maps count once each), plus the 16
+font textures (8.6), 8,218 images in all. A count of 8,203 is this list plus
+one other image; which one depends on the counter (compare the lists).
 
 **Fetch constant** (six big-endian u32, d0 to d5; every value below holds
 for every texture and font on the disc):
@@ -520,18 +523,18 @@ exactly at 0x20 + the section size):
 
 | Offset | Content |
 | --- | --- |
-| 0x00 | u32 material name key (every one is in the disc's name lists); a mesh refers to its material by this key |
+| 0x00 | u32 material name key (QB key; the name text itself is not on the disc for most of them); a mesh refers to its material by this key; 0 in 602 materials, and those 602 also have shader key 0 |
 | 0x04-0x9F | zero |
-| 0xA0 | u32 shader key: the key of a template in `MaterialLibrary.bin.xen` (8.9); 0 in 602 materials (meaning `UNKNOWN`) |
+| 0xA0 | u32 shader key: the key of a template in `MaterialLibrary.bin.xen` (8.9); 0 in the 602 materials whose name key is 0 (no mesh uses them) |
 | 0xA4 | u32 0 |
 | 0xA8, 0xAC | u32 count nA, u32 offset of array A (0x100) |
 | 0xB0, 0xB4 | u32 count nB, u32 offset of array B (0x100 + 16 nA) |
 | 0xB8, 0xBC | u32 texture count nT, u32 offset of the texture keys (offset of B + 16 nB) |
 | 0xC0, 0xC4 | u32 0, u32 S |
 | 0xC8 | u32: 0 in 4,498; 1, 3, 5 in 3 each |
-| 0xCC | u32 0 to 71 |
+| 0xCC | u32, 31 values from 0 to 100 (decimal): 0-5, 7-13, 15, 32, 36, 64-72, 75-79, 100 |
 | 0xD0 | u32 0 |
-| 0xD4 | f32 whole numbers 0 to 12 (0 in 3,726) |
+| 0xD4 | f32 whole numbers: 0 (3,726), 1-10, 12, 15, 20, 25, 30 |
 | 0xD8 | u32 0, 1 or 3 |
 | 0xDC | u32 0 or 1 |
 | 0xE0 | u32 0 |
@@ -540,7 +543,7 @@ exactly at 0x20 + the section size):
 | 0xEC | u32 (0 in 4,491) |
 | 0xF0 | u32 0 |
 | 0xF4-0xFF | zero |
-| 0x100 | nA x 4 f32, then nB x 4 f32 (shader constants), then nT x u32 texture keys (every one in the name lists), zero bytes up to S |
+| 0x100 | nA x 4 f32, then nB x 4 f32 (shader constants), then nT x u32 texture keys (QB keys), zero bytes up to S |
 
 S = (texture-key offset + 4 nT) rounded up to 16. Meanings of 0xC8, 0xCC,
 0xD4, 0xD8, 0xDC, 0xE8, 0xEC and of arrays A and B entry by entry:
@@ -560,7 +563,7 @@ B follows (B is a multiple of 16 in every file).
 | 0x20 | f32 x 4 bounding sphere (centre, radius) |
 | 0x30 | u32 0x000E0090 |
 | 0x34, 0x38 | u32 0, 0 |
-| 0x3C | u32 scene end - 0x20 (scene end = file size, or file size - 16 for `.skin`) |
+| 0x3C | u32, counted from the file start (not from B): file size - 0x20, or for `.skin` file size - 16 - 0x20 |
 | 0x40, 0x44 | u32 0, -1 |
 | 0x48 | offset of the mesh order table = T + 4 nm |
 | 0x4C | nm |
@@ -576,8 +579,7 @@ B follows (B is a multiple of 16 in every file).
 | 0x84, 0x88 | 0, 0 |
 | 0x8C | offset T of the mesh pointer table = 0x80 value + 0x80 nm |
 
-**Sector** (0x60 bytes): 0x00 u32 0; 0x04 u32 name key (all in the name
-lists); 0x08 u32 flags (18 values, e.g. 0x80042807 666 times, 0x80040827
+**Sector** (0x60 bytes): 0x00 u32 0; 0x04 u32 name key (QB key); 0x08 u32 flags (18 values, e.g. 0x80042807 666 times, 0x80040827
 221; meaning `UNKNOWN`); 0x0C u32 its own index k, or -1; 0x10 u32 -1;
 0x14-0x3F zero; 0x40 f32 x 4 bounding sphere; 0x50-0x5F zero.
 
@@ -763,7 +765,8 @@ an absolute `c:/` build path ending in `.qb.ps3`, mixed case, other slashes).
 
 ### 8.9 `MaterialLibrary.bin.xen`
 
-0x00: `MATL`, u32 2, u32 template count, u32 0, u32 string base, u32 0, u32
+0x00: `MATL`, u32 2, u32 template count, u32 0, u32 offset of the first
+shader (counted from R below: 0x1BD4D0 + 0x6A8 = 0x1BDB78), u32 0, u32
 offsets[count]; template records of 0x28 bytes (u32 0, u32 name offset, u32
 QB key of the name, rest `UNKNOWN`); then compiled console GPU shaders, one
 vertex (magic 0x102A1101) and one pixel (magic 0x102A1100) shader per
@@ -835,7 +838,8 @@ Parameter list entry (0x14 bytes): u32 name offset, u32 QB key of the name
 Order of the parts after the template records: pass records, state
 records, an area of `UNKNOWN` layout, the technique lists, the parameter
 lists, the string table, the shaders. String table: NUL-terminated ASCII
-names back to back (names of templates, passes, state records, parameters),
+names back to back (the names of templates, passes, state records and
+parameters, plus names no record points to),
 then `0xCD` bytes up to the first shader. Shaders: 4,804, back to back with
 no gap (each is region offset + region size bytes long); the file ends with
 8 bytes `0xCD` after the last shader.

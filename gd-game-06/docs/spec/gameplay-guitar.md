@@ -17,6 +17,20 @@ of the traced ranges):
    step 2 against the song time of step 3.
 5. The rest of the frame (physics, then the end of the frame).
 
+The song timer is a double-precision number of seconds. It advances only
+by the frame delta, once per frame (the delta is the 32-bit float of 4.6
+in `boot.md`: 0.0166666675 at 1/60 s), and nothing else moves it while the
+song plays: no audio clock, no resynchronisation. Lab evidence: over the
+15,648 lines of a dreampolice expert tape every `song_time` equals the
+previous one + the 32-bit 1/60 (summed in double precision) to 9
+decimals, while the run's wall time was 283 s for 257.8 s of song time.
+At the lead-in the timer is set to -8.0 exactly and stays there while the
+venue loads; the first frame after the hold gives -8.0 + delta
+(-7.983333332, line 0 of every tape). The judge (step 4) runs exactly once
+per frame, whatever the frame time: there is no fixed judging rate; with a
+longer frame the timer just takes a larger step (capped at 4/60 s, `boot.md`
+4.6).
+
 Consequences, each seen on a tape:
 
 - A strum read in frame N is judged in frame N, against line N's
@@ -54,3 +68,77 @@ the right stick X axis; star power on BACK. With the device subtype
 "guitar" (6) the song stopped advancing after 28 frames (the cause:
 `UNKNOWN`); with subtype "guitar alternate" (7) or "gamepad" (1) it plays.
 All controller tapes use subtype 7.
+
+## 4. Sustain points while a sustain is held
+
+Measured on controller and `bot` tapes of dreampolice expert (159 sustained
+notes of the controller tape, all consistent). Let t_s be the song time of
+the frame on which the note was struck, b the beat length at the note (the
+spacing of the two beat lines around the note time, in seconds) and
+v(t) = floor(25 x (t - t_s) / b), the whole sustain points due at song
+time t (base points, before the multiplier).
+
+- Start: no sustain point is paid before the first frame whose song time is
+  at least the note time + 0.0827 s (bounds from the tape: a frame at
+  note + 0.08234 s never paid, a frame at note + 0.08268 s always did when
+  points were due). 0.0827 is the 0.066 s input offset (MATCH G-04) + one
+  1/60 s frame; at a fixed 1/60 s frame the lab cannot tell "0.0827 s" from
+  "the frame after the first frame at note + 0.066 s or later": `UNKNOWN`
+  which of the two.
+- Pay frames: from then on, on every frame where v(t) - (points already
+  paid for this note) is 2 or more, the whole difference is paid at once,
+  times the multiplier of that frame. The first payment is therefore
+  everything due so far (often 5 to 7), and then 2 every second frame, with
+  a 3-frame gap whenever 2 points take 3 frames to come due (25 / b is
+  under 60 points per second).
+- Integers only: the score only ever changes by whole multiples of the
+  multiplier; no fraction is carried (v is recomputed from t, not summed).
+- End: on the frame where the sustain finishes, the remainder up to the
+  note's total is paid even when it is 1. Example, bot tape lines 686 to
+  725: struck on line 686 (t_s = 3.450000597, b = 0.436 s); nothing paid
+  on lines 687-692; line 693 pays 6 (v = 6); then +2 on lines 695, 697,
+  ..., 707, 710, ..., 724 (36 paid); on line 725 (song time 4.1, the note
+  ends at 4.126) the sustain finishes and is paid up to 37 =
+  floor(25 x 0.653 / 0.436), the note's length in beats x 25: +1. The same
+  line also strikes the next chord (+100): +101. The controller tape
+  (struck one frame later, line 687) also finishes on line 725 at 37 (+2
+  there, as v - paid was 2), so the finish does not depend on the next
+  strike. Finish frame: here the first frame at note end - 0.043 s or
+  later did not finish and the one at note end - 0.026 s did; the exact
+  finish rule and the total (totals of floor(25 x length / beat) +- 1 to 2
+  are seen on other notes, some of them cut by the next note's frets in the
+  lab input): `UNKNOWN`, to resolve with the sustain tapes.
+- The same rule for 1-gem notes and chords: the 2-point step does not
+  depend on the gem count (1-gem sustains at x4 pay 8 per step).
+- Whether v is capped at the note's own length (a sustain struck late and
+  held past its end): `UNKNOWN` (not reached on these tapes).
+
+## 5. Hit window (expert, measured)
+
+A strum (or a hammer-on fret change) judged on a frame with song time t
+hits a note at time n when t - n is from -0.050 s to +0.166 s: the disc's
+0.116 s early and 0.100 s late windows, both moved 0.066 s later by the
+input offset. Measured edges (controller tapes, isolated notes): -49.998
+ms hit, -50.998 ms missed; +165.669 ms hit, +166.669 ms missed. Whether
+each edge itself counts: `UNKNOWN` (no frame within 1 ms of it). A note
+nobody hits is counted missed on the first frame past n + 0.166 s.
+
+## 6. Slow motion after a practice song
+
+Practice plays the song at the chosen speed (`current_speedfactor`, set
+with the slow-motion factor and the song pitch). It returns to 1.0 (speed
+factor 1.0, slow motion 1.0, practice pitch 1.0, all three together) only
+at these points:
+
+- the `continue` action of the practice quit warning, of the "change
+  section" quit warning and of the "new song" quit warning, and the
+  `go_back` action of the practice section-select screen (each runs the
+  practice end: speed back to 1.0, then the session is closed and the gem
+  scroller removed);
+- when the practice section menu is created;
+- when the game shuts down for a sign-in change.
+
+When the gem scroller starts (each song start) the slow motion is set to
+0.001 while it sets up and then to
+`current_speedfactor` (so a speed left below 1.0 also applies to the
+next song loaded before one of the points above).

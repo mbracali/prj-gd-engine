@@ -86,7 +86,7 @@ when steps 3-11 take more time. How long steps 3-11 take on the console:
 | 1b | movie `ro_logo` | 10.40 s (260 frames at 25 fps) | end, or skip |
 | 1c | movie `ns_logo` | 14.11 s (423 frames at 29.97 fps) | end, or skip |
 | 1d | movie `intro` | 79.01 s (4,736 frames at 59.94 fps) | end, or skip |
-| 2 | `bootup_press_any_button_fs` | Re-acquires the controllers, forgets the primary controller and sign-in info; plays the guitar-lick sound and, 3 s later, starts the menu music (the music event again every 4 s: 3 s wait, a check, 1 s wait); when a console soundtrack is playing, no lick and no 3 s wait; shows the backdrop `boot_copyright_bg` (1280x720, centred) and the text `JUST PUSH ANY BUTTON TO PLAY...` (a text block, font `text_a5`, box 500x200, position (665, 425) = the box's top-left corner (justification left, top), the text inside the box centred horizontally and top-aligned (internal justification centre, top), the box may grow to fit (expansion allowed), colour (160, 160, 195, 255), scale 0.7; whether the scale also applies to the box size: `UNKNOWN`. The colour multiplies the font's texels, which are pure white (255, 255, 255) wherever they are opaque, with alpha 0 to 255 at the glyph edges; so (160, 160, 195) is the on-screen colour only where the filtered texel alpha is 255; elsewhere the pixel is that colour blended over the backdrop by the filtered alpha (a lower measured value such as (147, 147, 187) on thin strokes is that blend)); 0.3 s pause first when coming back from attract mode | any button press (after all buttons were released once): action `continue`, with that controller as the primary one; or 110 s with no press: action `enter_attract_mode` |
+| 2 | `bootup_press_any_button_fs` | Re-acquires the controllers, forgets the primary controller and sign-in info; plays the guitar-lick sound and, 3 s later, starts the menu music (the music event again every 4 s: 3 s wait, a check, 1 s wait); when a console soundtrack is playing, no lick and no 3 s wait; shows the backdrop `boot_copyright_bg` (1280x720, centred) and the text `JUST PUSH ANY BUTTON TO PLAY...` (a text block, font `text_a5`, box 500x200, position (665, 425) = the box's top-left corner (justification left, top), the text inside the box centred horizontally and top-aligned (internal justification centre, top), the box may grow to fit (expansion allowed), colour (160, 160, 195, 255), scale 0.7; whether the scale also applies to the box size: `UNKNOWN` from the scripts; if it does (box 350x140 from (665, 425), text centre x 840) the on-screen rect is (665, 425)-(1015, 565) at 1280x720, if not (500x200) the text centre x is 915: to settle on a capture of the original. The colour multiplies the font's texels, which are pure white (255, 255, 255) wherever they are opaque, with alpha 0 to 255 at the glyph edges; so (160, 160, 195) is the on-screen colour only where the filtered texel alpha is 255; elsewhere the pixel is that colour blended over the backdrop by the filtered alpha (a lower measured value such as (147, 147, 187) on thin strokes is that blend)); 0.3 s pause first when coming back from attract mode | any button press (after all buttons were released once): action `continue`, with that controller as the primary one; or 110 s with no press: action `enter_attract_mode` |
 | 3 | `bootup_attract_mode_fs` | See 3.2 | any input: back to screen 2 |
 | 4 | sign-in check | If the chosen controller has no signed-in profile, the console's sign-in screen opens; without a profile: `bootup_signin_warning_fs` (continue without saving / choose a storage device / continue without signing in) | profile read |
 | 5 | `bootup_do_memcard_sequence_fs` | storage device chooser forced, load or create the save | load ok: screen 7; load failed or saved: screen 6 |
@@ -115,7 +115,10 @@ which the end is seen if the ended movie draws nothing on it, plus the
 frames until the next movie delivers its first picture. The last two depend
 on the movie player, not on a script rule: the exact on-screen count is
 `UNKNOWN` (the lab runs without a GPU; to measure on a capture). The 4 to 6
-frames measured by the clean room are consistent with 2 + those.
+frames measured by the clean room are consistent with 2 + those. Whether
+the movie player paces pictures by the movie's audio, its own frame rate or
+game frames, and each boot movie's length in game frames on the console:
+`UNKNOWN` (needs a capture of the original; the lab has no GPU output).
 On a disc build with `show_movies = 0` (it is 1 on the disc) no movie plays.
 
 ### 3.2 Attract mode
@@ -259,13 +262,25 @@ do, as the scripts use it ("result" = parameters it adds to the caller;
 | `ReAcquireControllers`, `GetEnterButtonAssignment` | controller set-up; result `assignment` (`x` or `circle`) |
 | `CheckForSignin`, `RefreshSigninStatus`, `RefreshXUserSigninInfo`, `ClearXUserSigninInfo`, `NetSessionFunc`, `StartGameProfileSettingsRead`, `GameProfileSettingsFinished` | profile sign-in; offline answers are a design choice for the clean room |
 | `CreateScreenElement`, `DestroyScreenElement`, `LaunchEvent` | UI elements and focus events |
-| `GetRandomValue` | `name`, `integer`, `a`, `b`: result named `name`, a random integer from a to b |
+| `GetRandomValue` | `name`, `integer`, `a`, `b`: result named `name`. With `integer`: a and b are swapped when a > b, then the result is a + floor(u x (b - a + 1) / 65536), where u is a 16-bit value (0 to 65535) from the engine's random generator: both a and b can come out, each of the b - a + 1 values for floor or ceil of 65536 / (b - a + 1) of the u values (no half weight at the ends). Without `integer`: a parameter for the resolution (default 1000, R) is read, k = floor(u x R / 65536), result a + (b - a) x k / (R - 1) as a 32-bit float (so a and b themselves are reachable). The generator's own sequence: `UNKNOWN` here |
 | `GetArraySize`, `SetArrayElement`, `StructureContains`, `GotParam`, `AddParams`, `FormatText`, `ScriptExists`, `Change`, `Printf`, `ScriptAssert` | script utilities (`GetArraySize` result `array_size`) |
-| `SpawnScriptNow`, `SpawnScriptLater`, `KillSpawnedScript`, `SetSpawnInstanceLimits`, `Wait` | 4.4 |
+| `SpawnScriptNow`, `SpawnScriptLater`, `KillSpawnedScript`, `SetSpawnInstanceLimits`, `Wait` | 4.4. `Wait` in seconds: the duration is first truncated to whole milliseconds (seconds x 1000, toward zero), then stored as that many ms x 0.001 s. Whether the wait ends at elapsed >= or > that, and whether this frame's delta is added before the check: `UNKNOWN` |
 | `UnPauseGame`, `ToggleMetrics`, `LaunchViewer`, `StartKeyboardHandler`, `Init2DParticles` | engine state / debug (debug ones may do nothing) |
 
 Exact results for the error paths (no disc, no storage, sign-in refused):
 `UNKNOWN` (phase 2).
+
+### 4.8 Overwriting a save on this console
+
+When the save already exists and the overwrite was confirmed, the save
+script removes the current warning popup (unless the sign-in-changed menu
+is up) and, on this console, shows **no** popup of its own (the PS3 shows
+"OVERWRITING..."; the other non-PS3 path would show "SAVING..."): no new
+element is created, so the screen keeps whatever the screen that started
+the save already shows (its menu and background), without a popup, while
+the save is written. Nothing in the scripts makes that time black. The
+length of that phase is set by the save itself and the script timer reset
+just before it; a fixed 3 s figure is not in this script.
 
 ## 5. Open items for this file
 
