@@ -7,6 +7,7 @@
 #include <algorithm>
 #include <cmath>
 #include <cstdio>
+#include <cstring>
 #include <map>
 #include <memory>
 #include <set>
@@ -30,6 +31,8 @@
 #include "game/world.h"
 #include "game/world_driver.h"
 #include "render/band_view.h"
+#include "render/material.h"
+#include "render/standard_shader.h"
 #include "render/scene_gpu.h"
 #include "scene/milo.h"
 #include "tests/miditest.h"
@@ -450,8 +453,65 @@ int bandRun(const GameData& data) {
 
 }  // namespace
 
+namespace {
+
+// W12F-07 (#147, #183; gd02's GD02-161 / 163): a prelit material on a
+// skinned mesh reads a vertex colour the skinned layout does not have (bone
+// weights take its place). GL reads the missing input as (0, 0, 0, 1);
+// Vulkan / D3D12 leave it undefined (Johnny Napalm's body drew nothing on
+// Vulkan). Every character's prelit skinned meshes must draw with
+// NoColorInput (white), rigid prelit meshes without it.
+int prelitSkinRun(const GameData& data) {
+    int problems = 0, skinnedPrelit = 0, chars = 0, charsWith = 0;
+    std::string per;
+    for (const std::string& path : data.paths()) {
+        if (path.rfind("char/", 0) != 0 || path.find("/og/gen/") == std::string::npos) continue;
+        if (path.size() < 9 || path.compare(path.size() - 9, 9, ".milo_ps2") != 0) continue;
+        std::unique_ptr<scene::Milo> milo;
+        try {
+            milo = std::make_unique<scene::Milo>(data.read(path), path);
+        } catch (const std::exception& e) {
+            std::printf("  prelit skin: %s: %s\n", path.c_str(), e.what());
+            ++problems;
+            continue;
+        }
+        ++chars;
+        int n = 0;
+        for (const auto& o : milo->root().objects) {
+            const auto* m = o->as<scene::Mesh>();
+            if (!m) continue;
+            const scene::Mat* mat = milo->root().resolve<scene::Mat>(m->mat);
+            if (!mat || !mat->prelit) continue;
+            const scene::Mesh* geom = m;
+            if (m->verts.empty() && !m->geomOwner.empty())
+                if (auto* g = milo->root().resolve<scene::Mesh>(m->geomOwner)) geom = g;
+            const bool skinned = !geom->bones.empty();
+            gfx::Material gm;
+            gm.prelit = true;
+            gfx::DrawContext ctx;
+            ctx.bones = skinned ? int(std::min<size_t>(geom->bones.size(), 4)) : 1;
+            const uint32_t key = gfx::meshDrawKey(skinned, gm, nullptr, ctx);
+            if (skinned != ((key & gfx::stdkey::NoColorInput) != 0)) {
+                std::printf("  prelit skin: %s %s: key %#x\n", path.c_str(), m->name.c_str(), key);
+                ++problems;
+            }
+            n += skinned;
+        }
+        skinnedPrelit += n;
+        charsWith += n > 0;
+        if (path.find("/punk1.") != std::string::npos) per += std::string(per.empty() ? "" : " ") + "punk1 " + std::to_string(n);
+    }
+    std::printf("prelit skinned meshes: %d in %d of %d character milos (%s), drawn without a colour input: %s\n", skinnedPrelit, charsWith,
+                chars, per.c_str(), problems ? "NO" : "yes");
+    if (!chars) ++problems;
+    return problems;
+}
+
+}  // namespace
+
 int chartestBandChecks(const GameData& data) {
     int failures = loadChecks(data);
+    failures += prelitSkinRun(data);
     failures += driverRun(data);
     failures += runMidiParserTest(data);
     failures += bandRun(data);

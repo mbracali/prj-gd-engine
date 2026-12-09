@@ -69,6 +69,49 @@ Walk::Walk(const std::string& name) : name_(name) {
             steps_.push_back({"quickplay_toprockers_fs", {"check:focus:score_name1", "probe:black", "key:Return"}, 30000});
             steps_.push_back({"quickplay_setlist_fs", {Op("check:no_black", 1000)}, 30000});
         }
+    } else if (name == "custom_preview") {
+        // W12F-11 (#173, #189): the Custom Songs overlay with Rock Band shared
+        // (--extra-disc gd-game-05=<rb iso>): the first folder opened, Down
+        // six times 100 ms apart (each row passed under the 350 ms settle time
+        // asks for no preview), then a rest on the sixth song: its preview is
+        // asked for once, opened on a worker (no preview call holds the UI
+        // thread over 10 ms; the mogg read and decrypted in it took 30-80 ms
+        // on a desktop) and plays.
+        steps_ = boot;
+        steps_.push_back({"main_menu_fs", {D, D, C}, 10000});  // QUICKPLAY
+        steps_.push_back({"quickplay_select_difficulty_fs", {"key:Return"}, 20000});
+        steps_.push_back({"quickplay_setlist_fs", {Action::Fret2}, 20000});
+        std::vector<Op> rows = {Op(C, 900)};
+        for (int i = 0; i < 6; ++i) rows.push_back(Op(D, 100));
+        rows.push_back(Op("check:custom_preview", 2500));
+        steps_.push_back({"port_custom_songs", rows, 20000});
+    } else if (name == "custom_scroll") {
+        // W12F-12 (#174): the Custom Songs list scrolls with the mouse wheel
+        // and a dragged scrollbar, the focus staying where it is (so no song
+        // preview starts), and a button brings the view back to the focus.
+        // Run with --extra-disc gd-game-05=<rb iso> (the first folder, opened,
+        // is longer than the view). The list: 150..640 (490 units), rows 34,
+        // the bar at x 1206..1214; a wheel step is 3 rows (102 units).
+        steps_ = boot;
+        steps_.push_back({"main_menu_fs", {D, D, C}, 10000});  // QUICKPLAY
+        steps_.push_back({"quickplay_select_difficulty_fs", {"key:Return"}, 20000});
+        steps_.push_back({"quickplay_setlist_fs", {Action::Fret2}, 20000});
+        steps_.push_back({"port_custom_songs",
+                          {Op(C, 900), Op("check:cs_scroll:0:0", 600), Op("wheel:1", 150), Op("wheel:1", 150),
+                           Op("check:cs_scroll:204:0", 150),       // two wheel steps, the focus still on the folder
+                           Op("mouseat:1210_639_1", 100),          // the track's bottom: the thumb jumps there, held
+                           Op("check:cs_scroll:most:0", 100),
+                           Op("mouseat:1210_395_0", 100),          // dragged to the track's middle (150 + 490 / 2)
+                           Op("check:cs_scroll:mid:0", 100), Op("shot:custom_scroll", 50),
+                           Op("mouseat:600_100_0", 100),           // past the top, over the title: still the bar's
+                           Op("check:cs_scroll:0:0", 100),
+                           Op("mouseat:600_100_6", 100),           // let go
+                           Op("mouseat:600_250_0", 100),           // a hover focuses the row under it again (the third)
+                           Op("check:cs_scroll:0:2", 100), Op("wheel:1", 150), Op("wheel:1", 150), Op("wheel:1", 150),
+                           Op("check:cs_scroll:306:2", 150),       // the hovered row scrolled out of view, still the focus
+                           Op(D, 150),                             // a button: the view goes back to the focus (the fourth row)
+                           Op("check:cs_scroll:102:3", 150)},
+                          20000});
     } else if (name == "customsongs") {
         // Additive songs (wave 2): Quick Play -> the setlist -> the yellow fret
         // opens the Custom Songs overlay -> select a foreign song -> it plays.
@@ -254,6 +297,40 @@ Walk::Walk(const std::string& name) : name_(name) {
             steps_.push_back({"quickplay_song_ended_fs", {Op(D, 4000), C}, 20000});
             steps_.push_back({"quickplay_setlist_fs", {}, 30000});
         }
+    } else if (name == "lefty") {
+        // W12F-34: Lefty Flip on for player 1 (user_options lefty_flip_p1, as
+        // Options > Game Settings sets it) with a virtual Xbox 360 pad as
+        // player 1. In the song the pad's A is the GREEN fret
+        // (lefty_joypad_guitar: A RT RB LB LT), not the orange one
+        // (joypad_guitar: LT LB RB RT A) [C: beatmatch_controller.dta]; in the
+        // menus and the pause menu the flip is off.
+        steps_ = boot;
+        steps_.push_back({"main_menu_fs", {"xpad_attach", Op("keyboard_p2", 600), "set:tag:user_options.lefty_flip_p1=1", "check:lefty:0", D, D, C}, 10000});
+        steps_.push_back({"quickplay_select_difficulty_fs", {C}, 20000});
+        steps_.push_back({"quickplay_setlist_fs", {C}, 20000});
+        steps_.push_back({"song", {Op("check:lefty:1", 3000), "lefty_press", Op("lefty_release", 300), Op("check:lefty_frets", 300), "key:Escape"}, 30000});
+        steps_.push_back({"quickplay_pause_fs", {"check:lefty:0", C}, 20000});  // RESUME
+        steps_.push_back({"song_over", {}, 600000});
+        steps_.push_back({"quickplay_win_song_fs", {}, 30000});
+    } else if (name == "screen_fit") {
+        // W12F-20 (#150): a 20:9 phone's window (2400 x 1080). Screen Fit
+        // "fit": the 16:9 picture between black side bars, a touch on the
+        // bar's inner edge at menu x 0; "stretch": the picture is the whole
+        // window, its sides drawn, the window's corners at the menu's corners.
+        steps_ = boot;
+        steps_.push_back({"main_menu_fs",
+                          {"set:enhanced:screen_mode=windowed", "window:2400x1080", "set:enhanced:screen_fit=fit",
+                           Op("check:screen_fit=fit", 1000), "set:enhanced:screen_fit=stretch", Op("check:screen_fit=stretch", 1000),
+                           "set:enhanced:screen_fit=fit", Op("check:screen_fit=fit", 1000)},
+                          10000});
+    } else if (name == "skip_intro") {
+        // W12F-15 (#169): Enhanced > Skip Intro on from the start (the app
+        // sets it for this walk): the boot's logo and intro movies are kept
+        // from playing (PlayMovie), the rest of the boot goes on; the main
+        // menu's own movie is not one of them.
+        steps_ = boot;
+        steps_.insert(steps_.begin(), {"bootup_press_any_button_fs", {"check:skipped_movies=atvi,ro_logo,ns_logo,intro"}, 30000});
+        steps_.push_back({"main_menu_fs", {Op("check:skipped_movies=atvi,ro_logo,ns_logo,intro", 3000)}, 10000});
     } else if (name == "attract") {
         // Idle on "press any button": after 110 s the attract mode plays a
         // song by itself; a button ends it [C scripts attract_mode_spawner,
@@ -478,6 +555,27 @@ Walk::Walk(const std::string& name) : name_(name) {
         steps_.push_back({"main_menu_fs", {D, D, C}, 10000});
         steps_.push_back({"quickplay_select_difficulty_fs", {B}, 20000});
         steps_.push_back({"main_menu_fs", {}, 20000});
+    } else if (name == "av_offsets") {
+        // W12F-37: main menu -> OPTIONS -> ENHANCED: the Audio / Video Offset
+        // rows set by hand: Right / Left 1 ms, Select 10 ms steps (and back),
+        // the arrows clicked (row- / row+), the range's ends (-300 .. 500)
+        // kept, Reset Calibration back to 0.
+        steps_ = boot;
+        steps_.push_back({"main_menu_fs", {"click:menu:main_menu_options_text"}, 10000});
+        steps_.push_back({"options_select_option_fs", {"click:item"}, 20000});
+        steps_.push_back({"port_enhanced",
+                          {"check:enhanced:audio_offset=0", "check:enhanced:video_offset=0",
+                           "hover:row:audio_offset", Action::Right, Action::Right, "check:enhanced:audio_offset=2", Action::Left,
+                           "check:enhanced:audio_offset=1", C, Action::Right, "check:enhanced:audio_offset=11", "shot:enhanced_offsets", "click:row:audio_offset-",
+                           "check:enhanced:audio_offset=1", "click:row:audio_offset", "click:row:video_offset+", "check:enhanced:video_offset=1",
+                           "click:row:video_offset-", "click:row:video_offset-", "check:enhanced:video_offset=-1", "set:enhanced:audio_offset=499",
+                           "click:row:audio_offset+", "click:row:audio_offset+", "check:enhanced:audio_offset=500", "set:enhanced:video_offset=-299",
+                           "hover:row:video_offset", Action::Left, Action::Left, "check:enhanced:video_offset=-300", "click:row:calibrate_reset",
+                           "check:enhanced:audio_offset=0", "check:enhanced:video_offset=0",
+                           "rclick"},
+                          10000});
+        steps_.push_back({"options_select_option_fs", {B}, 20000});
+        steps_.push_back({"main_menu_fs", {}, 20000});
     } else if (name == "enhanced_backends") {
         // GDCORE-010 (universal-menus.md "Backends"): main menu -> OPTIONS ->
         // ENHANCED -> Audio Backend miniaudio: Restart Now / Later opens, Back
@@ -524,6 +622,10 @@ Walk::Walk(const std::string& name) : name_(name) {
                            "dialog:savedir", "click:row:export", "set:enhanced:max_fps=60", "set:enhanced:easy_chords=off", "click:row:load_settings",
                            "check:enhanced:max_fps=120", "check:enhanced:easy_chords=on", "click:row:load_progress", "set:enhanced:audio_offset=40", "set:enhanced:video_offset=-20", "click:row:calibrate_reset", "check:enhanced:audio_offset=0", "check:enhanced:video_offset=0",
                            "click:row:cheat_air_guitar", "check:global:Cheat_AirGuitar=1", "click:row:cheat_air_guitar", "check:global:Cheat_AirGuitar=2",
+                           // W12F-38: Hyperspeed is GH3's level cheat (toggle_hyperspeed): off, 1 .. 5, off.
+                           "click:row:cheat_hyperspeed_level", "check:global:Cheat_Hyperspeed=1", "click:row:cheat_hyperspeed_level", "check:global:Cheat_Hyperspeed=2",
+                           "click:row:cheat_hyperspeed_level", "click:row:cheat_hyperspeed_level", "click:row:cheat_hyperspeed_level", "check:global:Cheat_Hyperspeed=5",
+                           "click:row:cheat_hyperspeed_level", "check:global:Cheat_Hyperspeed=0", "check:tag:user_options.unlock_Cheat_Hyperspeed=1",
                            // GD04-117 (#85): a cheat switched on here is listed in Options > Cheats (its user_options tag);
                            // Unlocked All Songs unlocks once, as its code does (a bonus song, locked on a fresh save).
                            "check:tag:user_options.unlock_Cheat_AirGuitar=1", "check:tag:avalancha.unlocked=0",
@@ -641,7 +743,15 @@ Walk::Walk(const std::string& name) : name_(name) {
             else if (downs == 3) steps_.push_back({state, {"wait", "check:centrex:character_name_text=900", D, "wait", "wait", "wait", "check:centrex:character_name_text=900", B}, 20000});
             else steps_.push_back({state, {B}, 20000});
         }
-        steps_.push_back({"store_fs", {}, 20000});
+        // DOWNLOADS: the marketplace blade (none in the port) closes at once,
+        // the content scan runs and the store comes back with its input; Back
+        // to the hub (before, wait_for_blade_complete never ended: softlock,
+        // W12F-02 #165) [C data store_fs, scripts store_select_downloads,
+        // create_download_scan_menu].
+        steps_.push_back({"store_fs", {D, D, D, D, D, D, D, C}, 20000});
+        steps_.push_back({"store_downloads_fs", {}, 20000, true});
+        steps_.push_back({"store_fs", {"wait", "wait", B}, 20000});
+        steps_.push_back({"career_character_hub_fs", {}, 20000});
     } else if (name == "practice") {
         // Training -> PRACTICE -> the first song -> difficulty -> VERSE 1 as
         // the start and the end section -> Slowest -> the section played ->
@@ -1086,6 +1196,31 @@ bool Walk::act(const std::string& what, FrontEnd& fe, WalkHost& host) {
         return fe.heldPattern == want ? true : fail("held pattern " + std::to_string(fe.heldPattern));
     }
     if (what == "rclick") return host.walkMouse(640, 360, 3), true;
+    if (starts("mouseat:")) {  // mouseat:<x>_<y>_<button>: the mouse at menu units (0 hover, 1 click, 6 let go)
+        float x = 0, y = 0;
+        int b = 0;
+        std::sscanf(what.c_str() + 8, "%f_%f_%d", &x, &y, &b);
+        return host.walkMouse(x, y, b), true;
+    }
+    if (starts("wheel:")) return host.walkWheel(std::atoi(what.c_str() + 6)), true;  // wheel:-1 up, wheel:1 down
+    if (starts("check:cs_scroll:")) {
+        // check:cs_scroll:<offset | most | mid>:<focus row>: the Custom Songs list (W12F-12).
+        PortScreens* ports = host.walkPorts();
+        PortScreen* cs = ports ? ports->screen(PortScreens::Id::CustomSongs) : nullptr;
+        float off = 0, most = 0;
+        int cur = -1;
+        if (!ports || ports->current() != "port_custom_songs" || !cs || !cs->listScroll(off, most, cur))
+            return fail("custom_scroll: the Custom Songs list is not open");
+        const std::string want = rest("check:cs_scroll:");
+        const size_t colon = want.find(':');
+        const std::string w = want.substr(0, colon);
+        const int wantCur = std::atoi(want.c_str() + colon + 1);
+        const float wantOff = w == "most" ? most : w == "mid" ? most * 0.5f : float(std::atof(w.c_str()));
+        std::printf("  custom songs list: offset %.1f of %.1f, focus %d (expected %.1f, %d)\n", off, most, cur, wantOff, wantCur);
+        if (most < 320) return fail("custom_scroll: too few rows to scroll (most " + std::to_string(int(most)) + ")");
+        if (std::fabs(off - wantOff) > 1 || cur != wantCur) return fail("custom_scroll: " + what + " not met");
+        return true;
+    }
     if (what == "probe:black") return Canvas::countBlack = true, Canvas::countBlackLit = false, Canvas::blackFrames = 0, true;
     if (what == "check:no_black") {  // no all-black frame presented since probe:black (after its first lit one)
         Canvas::countBlack = false;
@@ -1125,6 +1260,12 @@ bool Walk::act(const std::string& what, FrontEnd& fe, WalkHost& host) {
                            std::to_string(int(cy)) + " takes no click;";
             }
         return bad.empty() ? true : fail("help bar:" + bad);
+    }
+    if (starts("check:skipped_movies=")) {  // check:skipped_movies=<a,b,...>: the movies Skip Intro kept from playing, in order
+        std::string got;
+        for (const std::string& m : fe.ui().skippedMovies) got += (got.empty() ? "" : ",") + m;
+        std::printf("  skipped movies: %s (want %s)\n", got.c_str(), rest("check:skipped_movies=").c_str());
+        return got == rest("check:skipped_movies=") ? true : fail("Skip Intro skipped the movies '" + got + "'");
     }
     if (starts("check:text:")) {  // check:text:<element id>!=<text>: the element's text is not that
         const std::string kv = rest("check:text:");
@@ -1291,6 +1432,16 @@ bool Walk::act(const std::string& what, FrontEnd& fe, WalkHost& host) {
         std::printf("  save: %s.%s = %d\n", tag.c_str(), field.c_str(), got);
         return got == std::atoi(kv.c_str() + eq + 1) ? true : fail("saved tag " + kv + " is " + std::to_string(got));
     }
+    if (starts("window:")) {  // window:<w>x<h>: the window made that size (points, windowed)
+        int w = 0, h = 0;
+        if (std::sscanf(rest("window:").c_str(), "%dx%d", &w, &h) != 2) return fail("bad " + what);
+        host.walkWindowSize(w, h);
+        return true;
+    }
+    if (starts("check:screen_fit=")) {  // check:screen_fit=<fit|stretch>: the picture, the pointer mapping and the frame (W12F-20)
+        const std::string bad = host.walkScreenFit(rest("check:screen_fit="));
+        return bad.empty() ? true : fail("screen fit " + rest("check:screen_fit=") + ": " + bad);
+    }
     if (starts("set:enhanced:")) {  // set:enhanced:<key>=<value>: an Enhanced option set
         const std::string kv = rest("set:enhanced:");
         const size_t eq = kv.find('=');
@@ -1425,6 +1576,14 @@ bool Walk::act(const std::string& what, FrontEnd& fe, WalkHost& host) {
         if (s.lateMs < 0 || s.lateMs > 40.0 * s.speed || std::fabs(s.clockErrMs) > 40 || std::fabs(s.audioErrMs) > 25) return fail("sync: out of step");
         return true;
     }
+    if (what == "check:custom_preview") {
+        std::printf("  custom songs preview: %d asked for, %d played, the UI thread's longest preview call %.1f ms\n", previewAsks, previewPlays,
+                    previewUiMs);
+        if (previewAsks != 1) return fail("expected one preview asked for (the rested row), got " + std::to_string(previewAsks));
+        if (previewPlays != 1) return fail("the rested song's preview does not play");
+        if (previewUiMs > 10) return fail("a preview call held the UI thread " + std::to_string(int(previewUiMs)) + " ms");
+        return true;
+    }
     if (starts("check:preview:")) {
         // check:preview:on: practice's section preview plays the song from the
         // highlighted section's marker (target_practice_songpreview_starttime)
@@ -1555,6 +1714,23 @@ bool Walk::act(const std::string& what, FrontEnd& fe, WalkHost& host) {
         std::printf("  stickyaxis: %d right press(es) once moved\n", r);
         if (SDL_Joystick* j = SDL_GetJoystickFromID(SDL_JoystickID(adapter_))) SDL_SetJoystickVirtualAxis(j, 6, -32768);
         return r == 1 ? true : fail("the moved adapter did not press right once");
+    }
+    if (starts("check:lefty:")) {  // check:lefty:<0|1>: player 1's input lefty flip now (W12F-34)
+        const bool want = rest("check:lefty:") == "1", got = host.walkInput().lefty(0);
+        std::printf("  lefty: player 1's input flip %s (want %s)\n", got ? "on" : "off", want ? "on" : "off");
+        return got == want ? true : fail(std::string("player 1's input lefty flip is ") + (got ? "on" : "off"));
+    }
+    if (what == "lefty_press" || what == "lefty_release") {  // the virtual pad's A (SDL_GAMEPAD_BUTTON_SOUTH)
+        if (what == "lefty_press") greenBase_ = presses_[size_t(Action::Fret0)], orangeBase_ = presses_[size_t(Action::Fret4)];
+        SDL_Joystick* j = SDL_GetJoystickFromID(SDL_JoystickID(adapter_));
+        if (!j) return fail("no virtual pad to press");
+        SDL_SetJoystickVirtualButton(j, SDL_GAMEPAD_BUTTON_SOUTH, what == "lefty_press");
+        return true;
+    }
+    if (what == "check:lefty_frets") {  // the lefty pad's A pressed a green fret, no orange one
+        const int green = presses_[size_t(Action::Fret0)] - greenBase_, orange = presses_[size_t(Action::Fret4)] - orangeBase_;
+        std::printf("  lefty: the pad's A pressed green %d, orange %d\n", green, orange);
+        return green >= 1 && orange == 0 ? true : fail("under Lefty Flip the pad's A is not the green fret (lefty_joypad_guitar)");
     }
     return fail("unknown act " + what);
 }

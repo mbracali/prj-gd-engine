@@ -7,8 +7,8 @@
 namespace app {
 
 inline constexpr const char* kProgram = "gd03";
-inline constexpr const char* kDisplayName = "GD Engine 02";
-inline constexpr const char* kWindowTitle = "Guitar Dream Engine: Game 02";
+inline constexpr const char* kDisplayName = "GD Engine 03";
+inline constexpr const char* kWindowTitle = "Guitar Dream Engine: Game 03";
 inline constexpr const char* kAppId = "io.github.mbracali.gd03";
 // The save folder: SDL_GetPrefPath(kPrefOrg, kPrefApp).
 inline constexpr const char* kPrefOrg = "gd-engine";

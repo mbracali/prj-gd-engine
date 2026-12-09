@@ -25,7 +25,8 @@
 //   decal (4) less-equal, write;
 // - cull: the game culls clockwise faces (Direct3D's "CW") when set, in its
 //   left-handed projection; in ours that is the counter-clockwise side
-//   (materialPipeline);
+//   (materialPipeline). This disc's PS2 renderer never culls a Mat
+//   (SceneCache::material clears it); the port's own draws may still set it;
 // - tex_wrap applies to the diffuse, normal, specular and glow maps; the
 //   environment and custom-diffuse maps always clamp;
 // - shader constants: emissive multiplier, intensify + 1 as the diffuse
@@ -96,6 +97,9 @@ struct DrawContext {
 };
 
 uint32_t standardKey(const Material& m, const LightEnv* env, const DrawContext& ctx);
+// The key a mesh is drawn with: standardKey plus gd03's NoColorInput for a
+// prelit skinned mesh (its vertices have no colour input; W12F-07).
+uint32_t meshDrawKey(bool skinned, const Material& m, const LightEnv* env, const DrawContext& ctx);
 PipelineState materialPipeline(const Material& m, const LightEnv* env);
 
 // A mesh on the GPU, in GH2's vertex layout (meshLayout).
@@ -121,6 +125,7 @@ public:
     void setFrame(const Camera& camera, const LightEnv& env, int viewportW, int viewportH, TextureId sceneDepth = {});
     // `bones`: ctx.bones transforms (one for a rigid mesh).
     void draw(const GpuMesh& mesh, const Mat4* bones, const Material& m, const DrawContext& ctx);
+    const LightEnv& env() const { return env_; }
 
 private:
     RenderDevice& device_;

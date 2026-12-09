@@ -144,7 +144,9 @@ public:
     // Plays an anim / group of a panel over time: frames from..to over
     // `seconds` (units: kTaskUISeconds, kTaskSeconds...); looping by the data.
     // `task`: the task's (name ...), an object `exists` finds while it runs.
-    void animate(PanelObj* panel, const std::string& object, float from, float to, float seconds, int units, const std::string& task = "");
+    // `loop` ((loop a b)): from..to again and again until stopped or replaced.
+    void animate(PanelObj* panel, const std::string& object, float from, float to, float seconds, int units, const std::string& task = "",
+                 bool loop = false);
     void stopAnimation(PanelObj* panel, const std::string& object);
     // A task clock in seconds (kTaskSeconds: game time, paused with the
     // game; kTaskUISeconds: the menus'; kTaskBeats: the song's beats).
@@ -217,6 +219,9 @@ public:
     bool mouse(float x, float y, bool click);
     // The wheel: one Up (-1) or Down (+1) press.
     void wheel(int dir);
+    // The left button released: a panel holding the pointer (a dragged
+    // scrollbar) lets it go (W12F-12).
+    void mouseUp();
     // After a wheel step, hover waits until the pointer really moves (more
     // than kWheelHoverSlack menu units), or a slight nudge would focus the
     // row under it again and undo the scroll (#51).
@@ -330,6 +335,7 @@ private:
         double start, length;  // in the units' clock (s)
         int units;
         std::string task;  // (name ...): registered while it runs
+        bool loop = false;
     };
     std::vector<Anim> anims_;
     std::map<std::string, std::unique_ptr<ScriptObject>> namedTasks_;

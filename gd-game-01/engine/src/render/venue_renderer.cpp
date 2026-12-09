@@ -14,6 +14,11 @@
 
 #include "data/game_data.h"
 
+VenueRenderer::~VenueRenderer() {
+    if (renderer_)
+        for (int mesh : fxMeshes_) renderer_->deleteMesh(mesh);
+}
+
 VenueRenderer::VenueRenderer(Renderer& renderer, const GameData& data, const std::string& venue, const Band& band) {
     data_ = &data;
     renderer_ = &renderer;

@@ -84,6 +84,24 @@ Walk::Walk(const std::string& name) : name_(name) {
         steps_.push_back({"song", {setChar.c_str()}, 30000});
         steps_.push_back({"song_over", {}, 600000});
         steps_.push_back({"quickplay_win_song_fs", {"check:mag_photo"}, 30000});
+    } else if (name == "band_name") {
+        // W12F-04 (#170): Start at boot from device 0 makes it
+        // $primary_controller, the band name's only device on the 360
+        // (create_enter_band_name_menu: ebn_marker exclusive_device). The
+        // name is then entered from device 1 (the keyboard beside a guitar)
+        // and typed: one player's other hand must work it, and the letters
+        // typed land in the name [C scripts menu_enter_band_name.qb].
+        steps_ = boot;
+        steps_.push_back({"main_menu_fs", {"check:global:primary_controller=0", C}, 10000});  // CAREER
+        steps_.push_back({"career_choose_band_fs", {C}, 20000, true});
+        steps_.push_back({"career_enter_band_name_fs",
+                          {"check:global:new_band_index=0", Op::p2(C), "check:global:new_band_index=1",  // device 1's green: 'A' kept
+                           "key:R", "key:O", "key:C", "key:K", "key:Space", "key:Z", "check:global:new_band_index=7",
+                           "check:text:band_name_text==AROCK Z", Op::p2(Action::Start)},                    // device 1's Start: ACCEPT
+                          20000});
+        steps_.push_back({"career_select_difficulty_fs", {Op::p2(C)}, 20000});
+        steps_.push_back({"career_select_character_fs", {Op::p2(C)}, 20000, true});  // first play (primary_controller only)
+        steps_.push_back({"career_character_hub_fs", {"check:global:game_mode=p1_career"}, 20000});
     } else if (name == "career") {
         // Career: band -> difficulty -> character hub -> venue -> setlist ->
         // the first song -> won -> newspaper -> autosave -> setlist [C: the
@@ -257,6 +275,40 @@ Walk::Walk(const std::string& name) : name_(name) {
             steps_.push_back({"quickplay_song_ended_fs", {Op(D, 4000), C}, 20000});
             steps_.push_back({"quickplay_setlist_fs", {}, 30000});
         }
+    } else if (name == "lefty") {
+        // W12F-34: Lefty Flip on for player 1 (user_options lefty_flip_p1, as
+        // Options > Game Settings sets it) with a virtual Xbox 360 pad as
+        // player 1. In the song the pad's A is the GREEN fret
+        // (lefty_joypad_guitar: A RT RB LB LT), not the orange one
+        // (joypad_guitar: LT LB RB RT A) [C: beatmatch_controller.dta]; in the
+        // menus and the pause menu the flip is off.
+        steps_ = boot;
+        steps_.push_back({"main_menu_fs", {"xpad_attach", Op("keyboard_p2", 600), "set:tag:user_options.lefty_flip_p1=1", "check:lefty:0", D, C}, 10000});  // QUICKPLAY (item 1 in Aerosmith)
+        steps_.push_back({"quickplay_select_difficulty_fs", {C}, 20000});
+        steps_.push_back({"quickplay_setlist_fs", {C}, 20000});
+        steps_.push_back({"song", {Op("check:lefty:1", 3000), "lefty_press", Op("lefty_release", 300), Op("check:lefty_frets", 300), "key:Escape"}, 30000});
+        steps_.push_back({"quickplay_pause_fs", {"check:lefty:0", C}, 20000});  // RESUME
+        steps_.push_back({"song_over", {}, 600000});
+        steps_.push_back({"quickplay_win_song_fs", {}, 30000});
+    } else if (name == "screen_fit") {
+        // W12F-20 (#150): a 20:9 phone's window (2400 x 1080). Screen Fit
+        // "fit": the 16:9 picture between black side bars, a touch on the
+        // bar's inner edge at menu x 0; "stretch": the picture is the whole
+        // window, its sides drawn, the window's corners at the menu's corners.
+        steps_ = boot;
+        steps_.push_back({"main_menu_fs",
+                          {"set:enhanced:screen_mode=windowed", "window:2400x1080", "set:enhanced:screen_fit=fit",
+                           Op("check:screen_fit=fit", 1000), "set:enhanced:screen_fit=stretch", Op("check:screen_fit=stretch", 1000),
+                           "set:enhanced:screen_fit=fit", Op("check:screen_fit=fit", 1000)},
+                          10000});
+    } else if (name == "skip_intro") {
+        // W12F-15 (#169): Enhanced > Skip Intro on from the start (the app
+        // sets it for this walk): the boot's logo and intro movies are kept
+        // from playing (PlayMovie), the rest of the boot goes on; the main
+        // menu's own movie is not one of them.
+        steps_ = boot;
+        steps_.insert(steps_.begin(), {"bootup_press_any_button_fs", {"check:skipped_movies=atvi,ro_logo,ns_logo,intro"}, 30000});
+        steps_.push_back({"main_menu_fs", {Op("check:skipped_movies=atvi,ro_logo,ns_logo,intro", 3000)}, 10000});
     } else if (name == "attract") {
         // Idle on "press any button": after 110 s the attract mode plays a
         // song by itself; a button ends it [C scripts attract_mode_spawner,
@@ -489,6 +541,43 @@ Walk::Walk(const std::string& name) : name_(name) {
         steps_.push_back({"main_menu_fs", {D, D, C}, 10000});
         steps_.push_back({"quickplay_select_difficulty_fs", {B}, 20000});
         steps_.push_back({"main_menu_fs", {}, 20000});
+    } else if (name == "hyperspeed") {
+        // W12F-38: main menu -> OPTIONS -> ENHANCED: GH3's own Hyperspeed
+        // (Hyperspeed Level) runs toggle_hyperspeed: off, 1 .. 5, off
+        // [C scripts create_cheats_menu, toggle_hyperspeed].
+        steps_ = boot;
+        steps_.push_back({"main_menu_fs", {"click:menu:main_menu_options_text"}, 10000});
+        steps_.push_back({"options_select_option_fs", {"click:item"}, 20000});
+        steps_.push_back({"port_enhanced",
+                          {"check:global:Cheat_Hyperspeed=-1", "click:row:cheat_hyperspeed_level", "check:global:Cheat_Hyperspeed=1",
+                           "click:row:cheat_hyperspeed_level", "check:global:Cheat_Hyperspeed=2", "click:row:cheat_hyperspeed_level",
+                           "click:row:cheat_hyperspeed_level", "click:row:cheat_hyperspeed_level", "check:global:Cheat_Hyperspeed=5",
+                           "click:row:cheat_hyperspeed_level", "check:global:Cheat_Hyperspeed=0", "check:tag:user_options.unlock_Cheat_Hyperspeed=1",
+                           "rclick"},
+                          10000});
+        steps_.push_back({"options_select_option_fs", {B}, 20000});
+        steps_.push_back({"main_menu_fs", {}, 20000});
+    } else if (name == "av_offsets") {
+        // W12F-37: main menu -> OPTIONS -> ENHANCED: the Audio / Video Offset
+        // rows set by hand: Right / Left 1 ms, Select 10 ms steps (and back),
+        // the arrows clicked (row- / row+), the range's ends (-300 .. 500)
+        // kept, Reset Calibration back to 0.
+        steps_ = boot;
+        steps_.push_back({"main_menu_fs", {"click:menu:main_menu_options_text"}, 10000});
+        steps_.push_back({"options_select_option_fs", {"click:item"}, 20000});
+        steps_.push_back({"port_enhanced",
+                          {"check:enhanced:audio_offset=0", "check:enhanced:video_offset=0",
+                           "hover:row:audio_offset", Action::Right, Action::Right, "check:enhanced:audio_offset=2", Action::Left,
+                           "check:enhanced:audio_offset=1", C, Action::Right, "check:enhanced:audio_offset=11", "shot:enhanced_offsets", "click:row:audio_offset-",
+                           "check:enhanced:audio_offset=1", "click:row:audio_offset", "click:row:video_offset+", "check:enhanced:video_offset=1",
+                           "click:row:video_offset-", "click:row:video_offset-", "check:enhanced:video_offset=-1", "set:enhanced:audio_offset=499",
+                           "click:row:audio_offset+", "click:row:audio_offset+", "check:enhanced:audio_offset=500", "set:enhanced:video_offset=-299",
+                           "hover:row:video_offset", Action::Left, Action::Left, "check:enhanced:video_offset=-300", "click:row:calibrate_reset",
+                           "check:enhanced:audio_offset=0", "check:enhanced:video_offset=0",
+                           "rclick"},
+                          10000});
+        steps_.push_back({"options_select_option_fs", {B}, 20000});
+        steps_.push_back({"main_menu_fs", {}, 20000});
     } else if (name == "enhanced_backends") {
         // GDCORE-010 (universal-menus.md "Backends"): main menu -> OPTIONS ->
         // ENHANCED -> Audio Backend miniaudio: Restart Now / Later opens, Back
@@ -535,6 +624,10 @@ Walk::Walk(const std::string& name) : name_(name) {
                            "dialog:savedir", "click:row:export", "set:enhanced:max_fps=60", "set:enhanced:easy_chords=off", "click:row:load_settings",
                            "check:enhanced:max_fps=120", "check:enhanced:easy_chords=on", "click:row:load_progress", "set:enhanced:audio_offset=40", "set:enhanced:video_offset=-20", "click:row:calibrate_reset", "check:enhanced:audio_offset=0", "check:enhanced:video_offset=0",
                            "click:row:cheat_air_guitar", "check:global:Cheat_AirGuitar=1", "click:row:cheat_air_guitar", "check:global:Cheat_AirGuitar=2",
+                           // W12F-38: Hyperspeed is GH3's level cheat (toggle_hyperspeed): off, 1 .. 5, off.
+                           "click:row:cheat_hyperspeed_level", "check:global:Cheat_Hyperspeed=1", "click:row:cheat_hyperspeed_level", "check:global:Cheat_Hyperspeed=2",
+                           "click:row:cheat_hyperspeed_level", "click:row:cheat_hyperspeed_level", "click:row:cheat_hyperspeed_level", "check:global:Cheat_Hyperspeed=5",
+                           "click:row:cheat_hyperspeed_level", "check:global:Cheat_Hyperspeed=0", "check:tag:user_options.unlock_Cheat_Hyperspeed=1",
                            // GD06-117 (#85): a cheat switched on here is listed in Options > Cheats (its user_options tag);
                            // Unlocked All Songs unlocks once, as its code does (a bonus song, locked on a fresh save).
                            "check:tag:user_options.unlock_Cheat_AirGuitar=1", "check:tag:avalancha.unlocked=0",
@@ -1154,6 +1247,12 @@ bool Walk::act(const std::string& what, FrontEnd& fe, WalkHost& host) {
             }
         return bad.empty() ? true : fail("help bar:" + bad);
     }
+    if (starts("check:skipped_movies=")) {  // check:skipped_movies=<a,b,...>: the movies Skip Intro kept from playing, in order
+        std::string got;
+        for (const std::string& m : fe.ui().skippedMovies) got += (got.empty() ? "" : ",") + m;
+        std::printf("  skipped movies: %s (want %s)\n", got.c_str(), rest("check:skipped_movies=").c_str());
+        return got == rest("check:skipped_movies=") ? true : fail("Skip Intro skipped the movies '" + got + "'");
+    }
     if (starts("check:text:")) {  // check:text:<element id>!=<text>: the element's text is not that
         const std::string kv = rest("check:text:");
         // check:text:<element id>==<text>: the element's text is that
@@ -1318,6 +1417,16 @@ bool Walk::act(const std::string& what, FrontEnd& fe, WalkHost& host) {
         const int got = v ? int(v->type == qb::Type::Float ? v->f[0] : float(v->i)) : 0;
         std::printf("  save: %s.%s = %d\n", tag.c_str(), field.c_str(), got);
         return got == std::atoi(kv.c_str() + eq + 1) ? true : fail("saved tag " + kv + " is " + std::to_string(got));
+    }
+    if (starts("window:")) {  // window:<w>x<h>: the window made that size (points, windowed)
+        int w = 0, h = 0;
+        if (std::sscanf(rest("window:").c_str(), "%dx%d", &w, &h) != 2) return fail("bad " + what);
+        host.walkWindowSize(w, h);
+        return true;
+    }
+    if (starts("check:screen_fit=")) {  // check:screen_fit=<fit|stretch>: the picture, the pointer mapping and the frame (W12F-20)
+        const std::string bad = host.walkScreenFit(rest("check:screen_fit="));
+        return bad.empty() ? true : fail("screen fit " + rest("check:screen_fit=") + ": " + bad);
     }
     if (starts("set:enhanced:")) {  // set:enhanced:<key>=<value>: an Enhanced option set
         const std::string kv = rest("set:enhanced:");
@@ -1583,6 +1692,23 @@ bool Walk::act(const std::string& what, FrontEnd& fe, WalkHost& host) {
         std::printf("  stickyaxis: %d right press(es) once moved\n", r);
         if (SDL_Joystick* j = SDL_GetJoystickFromID(SDL_JoystickID(adapter_))) SDL_SetJoystickVirtualAxis(j, 6, -32768);
         return r == 1 ? true : fail("the moved adapter did not press right once");
+    }
+    if (starts("check:lefty:")) {  // check:lefty:<0|1>: player 1's input lefty flip now (W12F-34)
+        const bool want = rest("check:lefty:") == "1", got = host.walkInput().lefty(0);
+        std::printf("  lefty: player 1's input flip %s (want %s)\n", got ? "on" : "off", want ? "on" : "off");
+        return got == want ? true : fail(std::string("player 1's input lefty flip is ") + (got ? "on" : "off"));
+    }
+    if (what == "lefty_press" || what == "lefty_release") {  // the virtual pad's A (SDL_GAMEPAD_BUTTON_SOUTH)
+        if (what == "lefty_press") greenBase_ = presses_[size_t(Action::Fret0)], orangeBase_ = presses_[size_t(Action::Fret4)];
+        SDL_Joystick* j = SDL_GetJoystickFromID(SDL_JoystickID(adapter_));
+        if (!j) return fail("no virtual pad to press");
+        SDL_SetJoystickVirtualButton(j, SDL_GAMEPAD_BUTTON_SOUTH, what == "lefty_press");
+        return true;
+    }
+    if (what == "check:lefty_frets") {  // the lefty pad's A pressed a green fret, no orange one
+        const int green = presses_[size_t(Action::Fret0)] - greenBase_, orange = presses_[size_t(Action::Fret4)] - orangeBase_;
+        std::printf("  lefty: the pad's A pressed green %d, orange %d\n", green, orange);
+        return green >= 1 && orange == 0 ? true : fail("under Lefty Flip the pad's A is not the green fret (lefty_joypad_guitar)");
     }
     return fail("unknown act " + what);
 }

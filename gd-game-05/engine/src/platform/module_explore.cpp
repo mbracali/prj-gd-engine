@@ -105,6 +105,11 @@ public:
     void draw(const GdExploreView& v);
     int hasInstrument() const { return char_ && instrument_ ? 1 : 0; }
     void showInstrument(bool shown);
+    // The launcher's Light control (W12F-23): every model and venue takes it.
+    int setBrightness(float b) {
+        brightness_ = std::clamp(b, 0.1f, 4.0f);
+        return selected_ >= 0 && (char_ || !drawn_.empty()) ? 1 : 0;
+    }
 
 private:
     void reloadCharacter();
@@ -137,6 +142,7 @@ private:
     double animTime_ = 0;
     gfx::LightEnv env_;
     bool ownEnv_ = false;  // the scene's Environ (else a light from the camera)
+    float brightness_ = 1; // the launcher's Light control: x the lights and the ambient
     Vec3 center_;
     float radius_ = 1;
     float frontYaw_ = 0;  // the model's front, radians
@@ -468,6 +474,17 @@ void Explorer::draw(const GdExploreView& v) {
         env.lights[0].vec = gfx::normalize(offset * (1.0f / dist) + right * 0.4f + Vec3{0, 0, 0.5f});
         env.lights[0].color = {0.95f, 0.93f, 0.88f};
     }
+    // The Light control scales the environment's ambient and lights (not
+    // `ambient`, the white of the materials that do not use the environ).
+    // GD05_EXPLORE_FLAT=1 (development aid): the unlit reference, ambient 1
+    // and no light (the model's own colours).
+    if (SDL_getenv("GD05_EXPLORE_FLAT")) {
+        env.envAmbient = {1, 1, 1};
+        env.lightCount = env.projectedCount = 0;
+    } else {
+        env.envAmbient = env.envAmbient * brightness_;
+        for (int i = 0; i < env.lightCount && i < 7; ++i) env.lights[i].color = env.lights[i].color * brightness_;
+    }
     r.materials().setFrame(cam, env, dw, dh);
     if (char_) {
         band_->resetStats();
@@ -506,6 +523,7 @@ int selectItem(void* p, int index, char* info, int infoSize) { return self(p)->s
 int clipCount(void* p) { return self(p)->clipCount(); }
 int hasInstrument(void* p) { return self(p)->hasInstrument(); }
 void showInstrument(void* p, int shown) { self(p)->showInstrument(shown != 0); }
+int setBrightness(void* p, float b) { return self(p)->setBrightness(b); }
 const char* clipName(void* p, int index) { return self(p)->clipName(index); }
 void drawView(void* p, const GdExploreView* v) {
     if (v) self(p)->draw(*v);
@@ -544,5 +562,6 @@ extern "C" GD_MODULE_EXPORT const GdExplorer* gd_game_explore(const GdHost* host
     g_api.show_instrument = &showInstrument;
     g_api.draw = &drawView;
     g_api.close = &closeExplorer;
+    g_api.set_brightness = &setBrightness;
     return &g_api;
 }

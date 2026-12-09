@@ -181,6 +181,7 @@ void Catalog::load() {
 #endif
     if (!repo.empty()) addDiscDir(platform::join(repo, "original_isos"), "in the repository");
     readConfig();
+    for (Game& g : games_) g.played = play_time::read(config_, g.id);
     rescanDiscs();
 }
 
@@ -242,6 +243,14 @@ void Catalog::saveIso(const std::string& id, const std::string& path) {
     if (Game* g = find(id)) g->iso = path, g->isoName = platform::displayName(path), g->isoSource = Game::IsoSource::Saved;
 }
 
+void Catalog::recordPlay(const std::string& id, double seconds) {
+    SDL_Time now = 0;
+    if (!SDL_GetCurrentTime(&now)) now = 0;
+    const play_time::Stats s = play_time::record(config_, id, seconds, int64_t(now / SDL_NS_PER_SECOND));
+    writeConfig();
+    if (Game* g = find(id)) g->played = s;
+}
+
 std::string Catalog::configPath() const { return platform::join(platform::saveDir(), "config.txt"); }
 
 void Catalog::readConfig() {
@@ -260,7 +269,8 @@ void Catalog::readConfig() {
 }
 
 void Catalog::writeConfig() {
-    std::string text = "# Guitar Dream Universal Launcher settings (iso.<game id>=<disc image>)\n";
+    std::string text = "# Guitar Dream Universal Launcher settings (iso.<game id>=<disc image>, playtime.<game id>=<seconds>, "
+                       "lastplayed.<game id>=<Unix time>)\n";
     for (const auto& [k, v] : config_) text += k + "=" + v + "\n";
     SDL_SaveFile(configPath().c_str(), text.data(), text.size());
 }

@@ -19,6 +19,7 @@
 #include <optional>
 
 #include "audio/mixer.h"
+#include "audio/preview_loader.h"
 #include "data/dta.h"
 #include "data/game_data.h"
 #include "data/json.h"
@@ -31,6 +32,7 @@
 #include "game/song_db.h"
 #include "input/input.h"
 #include "gd/core/render/device.h"
+#include "gd/core/render/screen_fit.h"
 #include "render/hdr_output.h"
 #include "render/highway.h"
 #include "render/scene_renderer.h"
@@ -200,10 +202,12 @@ const std::map<std::string, Json>& enhancedDefaults() {
         {"mouse", Json::boolean(true)},           {"touch", Json::boolean(false)},
         {"shake_whammy", Json::boolean(true)},
         {"screen_mode", Json::string("windowed")},
+        {"screen_fit", Json::string("fit")},  // Enhanced > Screen Fit (W12F-20, #150): letterboxed, as before
         {"max_fps", Json::string("120")},         {"fps_counter", Json::boolean(false)},
         {"internal_res", Json::string("1080")},   {"ai_upscaling_mode", Json::string("quality")},
         {"hopo_mode", Json::string("original")},  {"no_shaky_cam", Json::boolean(false)},
         {"no_menu_transitions", Json::boolean(false)},
+        {"skip_intro", Json::boolean(false)},  // Enhanced > Skip Intro (W12F-15, #169): off, as the original
         {"cut_content", Json::boolean(false)},    {"no_fail", Json::boolean(false)},
         {"autoplay", Json::boolean(false)},
         {"easy_chords", Json::boolean(false)},  // Enhanced > Accessibility (GDALL-039): off, as the original
@@ -235,6 +239,7 @@ const std::map<std::string, Json>& enhancedDefaults() {
 const std::map<std::string, std::set<std::string>>& enhancedChoices() {
     static const std::map<std::string, std::set<std::string>> c = {
         {"screen_mode", {"windowed", "fullscreen", "borderless"}},
+        {"screen_fit", {"fit", "stretch"}},
         {"max_fps", {"60", "120", "144", "240", "unlimited"}},
         {"internal_res", {"448", "480", "720", "800", "900", "1080", "1440", "2160"}},
         {"antialiasing", {"none", "fxaa", "ssaa", "taa"}},
@@ -408,7 +413,10 @@ public:
     explicit App(const Options& o) : opt_(o), difficulty_(std::clamp(o.difficulty, 0, 3)) {}
     // track2_ is declared before renderer_, so it would be destroyed after
     // it: its SceneRenderer frees GPU objects through renderer_ (#100).
-    ~App() { track2_.reset(); }
+    ~App() {
+        previewLoader_.cancel();
+        track2_.reset();
+    }
     int run(int* restartSlot = nullptr);  // restartSlot: set (the profile slot) when Restart Now ends the run
 
 private:
@@ -421,8 +429,18 @@ private:
     void tutorialLoad(size_t index);
     void tutorialStart(bool skipIntro, bool startPaused);
     bool tutorial_ = false;
+    // Development aid (GD01_TUTLOG, walk tutorial_wrapup_vo): logs when the
+    // voice-over stream stops.
+    bool voiceWasPlaying_ = false;
+    void logVoiceEnd() {
+        static const bool log = SDL_getenv("GD01_TUTLOG") != nullptr;
+        const bool now = mixer_.streamPlaying(Mixer::kVoice);
+        if (log && voiceWasPlaying_ && !now) SDL_Log("tutorial %.1f s: voice-over ended", SDL_GetTicks() / 1000.0);
+        voiceWasPlaying_ = now;
+    }
     int escapes_ = 0;  // Back presses in a row on the main menu
     bool attractAutoplay_ = false;  // set_auto_play before the song starts
+    bool skipIntro_ = false;        // Enhanced > Skip Intro, read once at boot
     // UnmuteBeatMatchAudio (docs/guitar_audio.md): each player's SlipTo calls
     // seen (resyncs of that player's guitar copy), the common-section flag
     // (+0xe0: active players 0 or 3) and its gain, latched with set_volume.
@@ -525,6 +543,7 @@ private:
     uint64_t lastFrameNs_ = 0;
     uint64_t fpsWindowNs_ = 0;
     int fpsFrames_ = 0;
+    uint64_t fpsPasses_ = 0, fpsUploads_ = 0;  // GD01_FRAMELOG: the counters at the window's start
     float fps_ = 0, fpsWorst_ = 0;
 
     // Scene viewer (development).
@@ -624,8 +643,22 @@ private:
     void playerEvent(const PlayerEvent& ev, int player = 0);
     void pollMenuMusic();
     bool menuMusicOn_ = false, previewing_ = false;
-    std::string previewCacheId_;  // additive songs: the last foreign preview transcoded (cached so re-hover is instant)
-    Bytes previewCacheVgs_;
+    // Additive songs: the foreign previews transcoded lately (re-hovering one is
+    // instant), newest last, and the worker that transcodes them off the UI
+    // thread (W12F-11). Declared after foreignLib_, so it stops before that goes.
+    struct PreviewVgs {
+        Bytes vgs;
+        float lengthMs = 0;
+    };
+    std::vector<std::pair<std::string, PreviewVgs>> previewCache_;
+    std::string previewWant_;  // the foreign song whose preview is being prepared ("" none)
+    PreviewLoader<PreviewVgs> previewLoader_;
+    // GD01_PREVIEWLOG (walk custom_preview): from the ask to the preview
+    // playing, the longest UI frame (the transcode no longer runs in one).
+    uint64_t previewAskNs_ = 0, previewPollNs_ = 0;
+    double previewLongestFrameMs_ = 0;
+    void playForeignPreview(const SongInfo& info, const PreviewVgs& p);
+    void pollPreview();
     std::string menuLoop_;  // the metamusic loop picked when the meta panel loaded
     // meta play_movie (FUN_0024edf8): one picture per NTSC frame, 48 kHz PCM on its
     // own stream, everything else frozen and silent; Green / X / Start skip.
@@ -703,6 +736,8 @@ void App::tryLoadData(const std::string& path) {
         songs_ = std::move(songs);
         // Additive songs (GDALL-042): append the songs of the discs the launcher
         // shared (other games the player exposed in the Additive Music tool).
+        previewLoader_.cancel();  // it reads the discs being replaced
+        previewCache_.clear();
         foreignLib_ = {};
         const size_t nativeCount = songs_.size();
         for (SongInfo& fs : openForeignSongs(opt_.extraDiscs, foreignLib_)) songs_.push_back(std::move(fs));
@@ -783,7 +818,7 @@ void App::tryLoadData(const std::string& path) {
                 if (tutorial_) {
                     tutorial_ = false;
                     tutorialVgs_.reset();
-                    mixer_.stopStream(Mixer::kVoice, 0);
+                    // The voice-over is the TutorialPanel's: its Unload ends it (#123).
                     crowd_->setEnabled(true);
                 }
                 mixer_.setPaused(false);
@@ -960,7 +995,13 @@ void App::tryLoadData(const std::string& path) {
                 if (!screen && !opt_.startScreen.empty()) screen = opt_.startScreen.c_str();
                 ui_->gotoScreen(screen ? screen : "main");
             } else {
-                ui_->boot(false);
+                // Enhanced > Skip Intro (W12F-15, #169): no logos; the
+                // memory-card boot (bootup_load) still runs, and cut_scene's
+                // ghintro.pss is not started (startMovie), so the title
+                // (splash) follows at once.
+                skipIntro_ = enhancedOn("skip_intro");
+                if (skipIntro_) SDL_Log("skip intro: the boot logos skipped");
+                ui_->boot(skipIntro_);
             }
         } catch (const std::exception& ex) {
             SDL_Log("Original menus unavailable (%s); using the simple menu", ex.what());
@@ -992,7 +1033,10 @@ void App::startSong(size_t index, ControllerMode mode) {
     }
     try {
         // Additive songs (GDALL-042): a foreign song's chart and audio come from
-        // its own game's reader, transcoded to GH1's formats.
+        // its own game's reader, transcoded to GH1's formats. A hover preview
+        // still being prepared is not wanted any more (and reads those discs).
+        previewLoader_.cancel();
+        previewWant_.clear();
         auto song = info.foreign() ? std::make_unique<Song>(loadForeignChart(foreignLib_, info))
                                    : std::make_unique<Song>(buildSong(parseMidi(data_->read(info.midiPath))));
         // Additive songs: stream+resample the foreign reader's audio on the audio
@@ -1009,6 +1053,11 @@ void App::startSong(size_t index, ControllerMode mode) {
         }
         song_ = std::move(song);
         venue_.reset();
+        // W12F-10 (#172): what the GPU holds between songs (the last venue freed);
+        // the walk gpu_free checks it does not grow from one song to the next.
+        if (SDL_getenv("GD01_UILOG"))
+            SDL_Log("gpu objects before the venue: %d textures, %d meshes, %.1f MB", renderer_.liveTextures(), renderer_.liveMeshes(),
+                    double(renderer_.liveBytes()) / 1048576.0);
         venueEvent_ = 0;
         venueTrigger_ = 0;
         venueMs_ = -1e9f;
@@ -1041,6 +1090,9 @@ void App::startSong(size_t index, ControllerMode mode) {
                 SDL_Log("Venue %s unavailable: %s", info.venue.c_str(), ex.what());
             }
         }
+        if (SDL_getenv("GD01_UILOG"))
+            SDL_Log("gpu objects with the venue: %d textures, %d meshes, %.1f MB", renderer_.liveTextures(), renderer_.liveMeshes(),
+                    double(renderer_.liveBytes()) / 1048576.0);
         // Enhanced Settings cheats: no fail, autoplay (as --no-fail / --autoplay).
         const bool noFail = opt_.noFail || enhancedOn("no_fail"), autoplay = opt_.autoplay || enhancedOn("autoplay") || attractAutoplay_;
         if (ui_ && !attractAutoplay_) ui_->setTrackShowing(true);  // only the attract mode hides it
@@ -1257,6 +1309,23 @@ void App::captureDebugScreenshot() {
     if (walls.size() > 1) {
         out = out.substr(0, out.rfind('.')) + "_" + std::to_string(int(walls[next])) + ".bmp";
     }
+    // GD01_SCREENFIT_PROBE=1 (tools/walks.sh screen_fit, W12F-20): where the
+    // picture is in the window and where the pointer maps (the mouse and
+    // touch both go through Renderer::windowToMenu), for Enhanced > Screen Fit.
+    if (SDL_getenv("GD01_SCREENFIT_PROBE")) {
+        int winW = 0, winH = 0, pw = 0, ph = 0;
+        SDL_GetWindowSize(window_, &winW, &winH);
+        SDL_GetWindowSizeInPixels(window_, &pw, &ph);
+        const bool stretch = gd::core::render::screenFit() == gd::core::render::ScreenFit::Stretch;
+        const float edge = stretch ? 0.0f : (float(winW) - float(winH) * kScreenW / kScreenH) * 0.5f;
+        float ax = 0, ay = 0, bx = 0, by = 0;
+        renderer_.windowToMenu(edge, 0, ax, ay);
+        renderer_.windowToMenu(float(winW) - edge, float(winH), bx, by);
+        SDL_Log("screen fit %s: window %dx%d (%dx%d pixels), picture %d,%d %dx%d, pointer (%.1f,%.1f)..(%.1f,%.1f) from x %.0f",
+                gd::core::render::screenFitName(gd::core::render::screenFit()), winW, winH, pw, ph, renderer_.viewportX(),
+                renderer_.viewportY(), renderer_.viewportWidth(), renderer_.viewportHeight(), double(ax), double(ay), double(bx),
+                double(by), double(edge));
+    }
     Image img = renderer_.readPixels();
     if (SDL_Surface* shot = SDL_CreateSurfaceFrom(img.width, img.height, SDL_PIXELFORMAT_RGBA32, img.rgba.data(), img.width * 4)) {
         SDL_SaveBMP(shot, out.c_str());
@@ -1381,6 +1450,8 @@ void App::injectDebugKeys(std::vector<InputEvent>& out) {
                         keys.push_back({std::atof(item.substr(0, colon).c_str()), it->second, edge, player});
                     else if (name == "wheelup" || name == "wheeldown")  // a mouse wheel step
                         keys.push_back({std::atof(item.substr(0, colon).c_str()), Action::Confirm, name == "wheelup" ? 8 : 9, 0});
+                    else if (name == "release" || name == "scrollprobe")  // the left button let go; log the list's scroll (W12F-12)
+                        keys.push_back({std::atof(item.substr(0, colon).c_str()), Action::Confirm, name[0] == 'r' ? 10 : 11, 0});
                     else if (name.rfind("hover", 0) == 0 || name.rfind("click", 0) == 0) {
                         Key k{std::atof(item.substr(0, colon).c_str()), Action::Confirm, name[0] == 'h' ? 2 : 3, 0};
                         std::sscanf(name.c_str() + 5, "%f_%f", &k.mx, &k.my);
@@ -1464,6 +1535,14 @@ void App::injectDebugKeys(std::vector<InputEvent>& out) {
             if (ui_) ui_->wheel(key.edge == 8 ? -1 : 1);
             continue;
         }
+        if (key.edge == 10 || key.edge == 11) {
+            float off = 0, most = 0;
+            int cur = -1;
+            if (key.edge == 10 && ui_) ui_->mouseUp();
+            else if (ui_ && ui_->listScroll(off, most, cur)) SDL_Log("list scroll: offset %.1f of %.1f, cursor %d", off, most, cur);
+            else SDL_Log("list scroll: none");
+            continue;
+        }
         if (key.edge >= 2) {
             mouseUsedMs_ = double(SDL_GetTicksNS()) / 1e6;  // as a real mouse motion (cursorEvent)
             if (ui_) ui_->mouse(key.mx, key.my, key.edge == 3);
@@ -1493,6 +1572,12 @@ constexpr double kMovieLead = 0.5;
 
 void App::startMovie(const std::string& file) {
     std::string path = "videos/" + file;
+    // Enhanced > Skip Intro: the boot's intro movie (cut_scene, the screen
+    // before the title) is not played; Bonus Videos and the rest still are.
+    if (skipIntro_ && ui_ && ui_->currentScreen() == "cut_scene") {
+        SDL_Log("skip intro: movie %s skipped", path.c_str());
+        return;
+    }
     if (!data_ || !data_->exists(path)) {
         SDL_Log("movie %s: not on the disc", path.c_str());
         return;
@@ -1531,6 +1616,7 @@ void App::startMovie(const std::string& file) {
     }
     mixer_.stopMusic(0);  // the movie plays alone
     m->startNs = SDL_GetTicksNS();
+    if (SDL_getenv("GD01_UILOG")) SDL_Log("movie %s: starts", path.c_str());
     movie_ = std::move(m);
 }
 
@@ -1627,6 +1713,7 @@ void App::drawVersion() {
 
 void App::endMovie() {
     if (!movie_) return;
+    if (SDL_getenv("GD01_UILOG")) SDL_Log("movie %s: ends", movie_->path.c_str());
     if (movie_->route) movie_->route.reset();  // stops its output, destroys `audio`
     else if (movie_->audio) SDL_DestroyAudioStream(movie_->audio);
     movie_.reset();
@@ -1637,40 +1724,97 @@ void App::endMovie() {
 // song's mix, fading over 1 s (config/synth.dta song_select fade_rate 1.0).
 void App::songPreview(const std::string& id) {
     auto it = std::find_if(songs_.begin(), songs_.end(), [&](const SongInfo& s) { return s.id == id; });
+    previewWant_.clear();
     if (id.empty() || it == songs_.end()) {
+        previewLoader_.drop();
         previewing_ = false;
         mixer_.stopMusic(1000);
         return;
     }
     try {
-        std::unique_ptr<VgsStream> vgs;
-        double loopStart = it->previewStartMs, loopEnd = it->previewEndMs;
         if (it->foreign()) {
-            // GH1's mixer only plays VGS, so transcode the foreign song's preview
-            // window (a few seconds) to VGS. Cache the last one so looping it and
-            // re-hovering the same song never re-transcodes; the window becomes
-            // the whole stream, so loop it from 0.
-            if (previewCacheId_ != id) {
-                previewCacheVgs_ = loadForeignVgsWindow(foreignLib_, *it, it->previewStartMs, it->previewEndMs);
-                previewCacheId_ = id;
-            }
-            if (previewCacheVgs_.empty()) return;
-            vgs = std::make_unique<VgsStream>(previewCacheVgs_);
-            loopStart = 0;
-            loopEnd = it->previewEndMs - it->previewStartMs;
-        } else {
-            vgs = std::make_unique<VgsStream>(data_->read(it->audioPath));
+            // GH1's mixer only plays VGS, so the foreign song's preview window
+            // is transcoded to VGS: on a worker thread (W12F-11, #173 / #189;
+            // it stalled the list at every row), at most kMaxPreviewMs of it.
+            // The last few are cached; the window becomes the whole stream, so
+            // it loops from 0.
+            for (const auto& [cid, p] : previewCache_)
+                if (cid == id) {
+                    previewLoader_.drop();
+                    playForeignPreview(*it, p);
+                    return;
+                }
+            constexpr float kMaxPreviewMs = 30000;
+            previewWant_ = id;
+            previewing_ = true;  // the menu music stays off while it is prepared
+            mixer_.stopMusic(1000);
+            const SongInfo info = *it;
+            const ForeignLibrary* lib = &foreignLib_;
+            previewLoader_.request(id, [lib, info](const std::atomic<bool>& cancel) {
+                PreviewVgs p;
+                p.vgs = loadForeignVgsWindow(*lib, info, info.previewStartMs, info.previewEndMs, kMaxPreviewMs, &p.lengthMs, &cancel);
+                return p;
+            });
+            previewAskNs_ = SDL_GetTicksNS(), previewLongestFrameMs_ = 0;
+            if (SDL_getenv("GD01_PREVIEWLOG")) SDL_Log("preview %s: asked for (worker)", id.c_str());
+            return;
         }
+        previewLoader_.drop();
+        auto vgs = std::make_unique<VgsStream>(data_->read(it->audioPath));
         std::vector<Mixer::Track> tracks(vgs->channels());
         for (size_t c = 0; c < tracks.size(); ++c) {
             if (c < it->vols.size()) tracks[c].volume = it->vols[c];
             if (c < it->pans.size()) tracks[c].pan = it->pans[c];
         }
-        mixer_.playMusic(std::move(vgs), std::move(tracks), loopStart, loopEnd, true, 1000, 1.0f);
+        mixer_.playMusic(std::move(vgs), std::move(tracks), it->previewStartMs, it->previewEndMs, true, 1000, 1.0f);
         previewing_ = true;
     } catch (const std::exception& ex) {
         SDL_Log("preview %s: %s", id.c_str(), ex.what());
     }
+}
+
+void App::playForeignPreview(const SongInfo& info, const PreviewVgs& p) {
+    if (p.vgs.empty()) return;
+    try {
+        auto vgs = std::make_unique<VgsStream>(p.vgs);
+        std::vector<Mixer::Track> tracks(vgs->channels());
+        for (size_t c = 0; c < tracks.size(); ++c) {
+            if (c < info.vols.size()) tracks[c].volume = info.vols[c];
+            if (c < info.pans.size()) tracks[c].pan = info.pans[c];
+        }
+        mixer_.playMusic(std::move(vgs), std::move(tracks), 0, p.lengthMs, true, 1000, 1.0f);
+        previewing_ = true;
+        if (SDL_getenv("GD01_PREVIEWLOG"))
+            SDL_Log("preview %s: plays (%.0f ms loop), %.0f ms after the ask, longest UI frame meanwhile %.0f ms", info.id.c_str(),
+                    double(p.lengthMs), previewAskNs_ ? double(SDL_GetTicksNS() - previewAskNs_) / 1e6 : 0.0, previewLongestFrameMs_);
+        previewAskNs_ = 0;
+    } catch (const std::exception& ex) {
+        SDL_Log("preview %s: %s", info.id.c_str(), ex.what());
+    }
+}
+
+// Once a frame: a foreign preview the worker finished goes into the cache and
+// plays if it is still the one wanted (the cursor may have moved on).
+void App::pollPreview() {
+    const uint64_t now = SDL_GetTicksNS();
+    if (previewAskNs_ && previewPollNs_ > previewAskNs_)
+        previewLongestFrameMs_ = std::max(previewLongestFrameMs_, double(now - previewPollNs_) / 1e6);
+    previewPollNs_ = now;
+    std::string id;
+    PreviewVgs p;
+    if (!previewLoader_.poll(id, p)) return;
+    if (p.vgs.empty()) {
+        if (id == previewWant_) previewWant_.clear();
+        return;
+    }
+    constexpr size_t kCached = 4;
+    std::erase_if(previewCache_, [&](const auto& c) { return c.first == id; });
+    previewCache_.emplace_back(id, std::move(p));
+    if (previewCache_.size() > kCached) previewCache_.erase(previewCache_.begin());
+    if (id != previewWant_ || !previewing_ || screen_ != Screen::Menu) return;
+    previewWant_.clear();
+    auto it = std::find_if(songs_.begin(), songs_.end(), [&](const SongInfo& s) { return s.id == id; });
+    if (it != songs_.end()) playForeignPreview(*it, previewCache_.back().second);
 }
 
 // Metamusic (FUN_0020dcd8 / FUN_0020e588): when the meta panel loads it
@@ -1678,6 +1822,12 @@ void App::songPreview(const std::string& id) {
 // ... meta_loop1g)) at random and plays it looping; meta_music_stop /
 // meta_music_start (and the meta panel's Exit) stop and restart that loop.
 void App::pollMenuMusic() {
+    // play_movie is blocking on the PS2 (FUN_0024edf8): nothing of the meta
+    // panel runs until the movie ends, so its loop starts only after it. The
+    // movie is asked for from the UI update of the same frame (startMovie
+    // stopped the music), so without this the loop came back at once and
+    // played over the intro movie (W12F-14, #182).
+    if (movie_) return;
     // MetaPanel_v10 / FUN_0014ca70: while the menu music plays, the meta_people
     // sequence every U(10, 20) s.
     if (menuMusicOn_ && screen_ == Screen::Menu && synth_) {
@@ -1697,6 +1847,7 @@ void App::pollMenuMusic() {
         std::vector<Mixer::Track> tracks(vgs->channels());
         for (size_t c = 0; c < tracks.size(); ++c) tracks[c].pan = tracks.size() == 2 ? (c == 0 ? -1.0f : 1.0f) : 0.0f;
         mixer_.playMusic(std::move(vgs), std::move(tracks), 0, 0, true, 1000, 0.6f);
+        if (SDL_getenv("GD01_UILOG")) SDL_Log("menu music: %s starts", menuLoop_.c_str());  // the walk intro_music's check
     } catch (const std::exception& ex) {
         SDL_Log("menu music %s: %s", path.c_str(), ex.what());
         menuMusicOn_ = false;
@@ -2206,6 +2357,9 @@ void App::applyEnhanced() {
     SDL_SetHint(SDL_HINT_TOUCH_MOUSE_EVENTS, enhancedOn("touch") ? "0" : "1");
     input_.setGamepadPlay(true);  // XInput controllers and Rock Band guitars are always on
     input_.setRockBand(true);
+    // Enhanced > Screen Fit (W12F-20, #150): the picture letterboxed or the
+    // whole window; the renderer's viewport and windowToMenu (mouse, touch) follow it.
+    gd::core::render::screenFit() = gd::core::render::screenFitFromString(enhanced("screen_fit").str());
     if (venue_) {
         venue_->setStrongerBokeh(enhancedLevel("bokeh") >= 3);
         venue_->setShakyCamera(!enhancedOn("no_shaky_cam"));
@@ -2586,7 +2740,15 @@ void App::frame() {
         if (fpsWindowNs_) {
             fps_ = float(fpsFrames_) * 1e9f / float(nowNs - fpsWindowNs_);
             static const bool log = SDL_getenv("GD01_FRAMELOG") != nullptr;
-            if (log) SDL_Log("fps %.1f worst %.1f ms", fps_, fpsWorst_ * 1000.0f);
+            if (log) {
+                // On a core backend also the passes and mesh / texture updates a frame (W12F-10).
+                uint64_t passes = 0, uploads = 0;
+                renderer_.gpuCounters(passes, uploads);
+                const double frames = std::max(1, fpsFrames_);
+                SDL_Log("fps %.1f worst %.1f ms, %.1f passes and %.1f uploads a frame", fps_, fpsWorst_ * 1000.0f,
+                        double(passes - fpsPasses_) / frames, double(uploads - fpsUploads_) / frames);
+                fpsPasses_ = passes, fpsUploads_ = uploads;
+            }
         }
         fpsWindowNs_ = nowNs, fpsFrames_ = 0, fpsWorst_ = 0;
     }
@@ -2716,6 +2878,7 @@ void App::frame() {
                 float udt = uiTicks_ ? float(now - uiTicks_) / 1e6f : 16.0f;
                 uiTicks_ = now;
                 ui_->update(std::min(udt, 100.0f));
+                logVoiceEnd();
                 if (ui_->inGame()) ui_->draw();
             } else if (screen_ == Screen::Paused) {
                 renderer_.fillRect(0, 0, kScreenW, kScreenH, {0, 0, 0, 160});
@@ -2734,6 +2897,8 @@ void App::frame() {
         float dt = uiTicks_ ? float(now - uiTicks_) / 1e6f : 16.0f;
         uiTicks_ = now;
         ui_->update(std::min(dt, 100.0f));
+        logVoiceEnd();
+        pollPreview();
         pollMenuMusic();
         pollUserFiles();
         if (screen_ == Screen::Menu) ui_->draw();
@@ -2964,6 +3129,9 @@ int App::run(int* restartSlot) {
             // A left click skips a movie (1.1.1), like a button.
             else if (e.type == SDL_EVENT_MOUSE_BUTTON_DOWN && e.button.button == SDL_BUTTON_LEFT && movie_ && enhancedOn("mouse"))
                 endMovie();
+            // The left button let go: a dragged scrollbar lets go (W12F-12).
+            else if (e.type == SDL_EVENT_MOUSE_BUTTON_UP && e.button.button == SDL_BUTTON_LEFT && ui_)
+                ui_->mouseUp();
             // Mouse support: hover focuses menu entries (only while the window has
             // focus), a left click selects, the wheel scrolls.
             else if ((e.type == SDL_EVENT_MOUSE_MOTION || e.type == SDL_EVENT_MOUSE_WHEEL ||
@@ -3910,31 +4078,52 @@ int runShaderTest() {
     if (failed.empty()) std::printf("all %d shader programs compiled\n", programs);
     else std::printf("%d of %d shader programs failed\n", int(failed.size()), programs);
     // GPU objects are freed (#100, GD01-321): made, freed (twice: nothing
-    // more), drawn freed (skipped), back to the count before.
-    int gpuFails = 0;
-    if (renderer.backend() == "local") {
-        const int t0 = renderer.liveTextures(), m0 = renderer.liveMeshes();
+    // more), drawn freed (skipped), back to the count before. On local and,
+    // since W12F-10 (#172), on a core backend (opengl3 on this window; Vulkan
+    // kept every venue until it ran out of memory): render targets too.
+    auto gpuObjects = [](Renderer& r) {
+        const int t0 = r.liveTextures(), m0 = r.liveMeshes();
+        const size_t b0 = r.liveBytes();
         Image img;
         img.width = img.height = 4, img.rgba.assign(4 * 4 * 4, 255);
         const std::vector<Vertex> quad{{0, 0, 0, 0, 0, 255, 255, 255, 255}, {1, 0, 0, 1, 0, 255, 255, 255, 255}, {1, 1, 0, 1, 1, 255, 255, 255, 255}};
         const std::vector<uint32_t> idx{0, 1, 2};
         std::vector<int> ts, ms;
-        for (int k = 0; k < 8; ++k) ts.push_back(renderer.createTexture(img)), ms.push_back(renderer.createMesh(quad, idx));
-        const bool made = renderer.liveTextures() == t0 + 8 && renderer.liveMeshes() == m0 + 8;
-        for (int k = 0; k < 8; ++k) renderer.deleteTexture(ts[size_t(k)]), renderer.deleteMesh(ms[size_t(k)]);
-        for (int k = 0; k < 8; ++k) renderer.deleteTexture(ts[size_t(k)]), renderer.deleteMesh(ms[size_t(k)]);
-        renderer.deleteTexture(0), renderer.deleteMesh(0);
+        for (int k = 0; k < 8; ++k) ts.push_back(r.createTexture(img)), ms.push_back(r.createMesh(quad, idx));
+        for (int k = 0; k < 2; ++k) ts.push_back(r.createRenderTarget(128, 256));
+        const bool made = r.liveTextures() == t0 + 10 && r.liveMeshes() == m0 + 8 && std::find(ts.begin(), ts.end(), 0) == ts.end();
+        for (int pass = 0; pass < 2; ++pass)
+            for (size_t k = 0; k < ts.size(); ++k) {
+                r.deleteTexture(ts[k]);
+                if (k < ms.size()) r.deleteMesh(ms[k]);
+            }
+        r.deleteTexture(0), r.deleteMesh(0);
         Renderer::RenderState st;
         Mat4 id;
-        renderer.drawMesh(ms[0], id.m.data(), st);
-        renderer.updateMesh(ms[0], quad, idx);
-        const bool freed = renderer.liveTextures() == t0 && renderer.liveMeshes() == m0;
-        gpuFails = !made + !freed;
-        std::printf("gpu objects: %d / %d live before, +8 / +8 made: %s, freed: %s (%d / %d)\n", t0, m0, made ? "yes" : "NO",
-                    freed ? "yes" : "NO", renderer.liveTextures(), renderer.liveMeshes());
-    }
+        r.drawMesh(ms[0], id.m.data(), st);
+        r.updateMesh(ms[0], quad, idx);
+        r.updateTexture(ts[0], img);
+        const bool freed = r.liveTextures() == t0 && r.liveMeshes() == m0 && r.liveBytes() == b0;
+        std::printf("gpu objects (%s): %d / %d live before, +10 / +8 made: %s, freed: %s (%d / %d)\n", r.backend().c_str(), t0, m0,
+                    made ? "yes" : "NO", freed ? "yes" : "NO", r.liveTextures(), r.liveMeshes());
+        return int(!made) + int(!freed);
+    };
+    int gpuFails = 0;
+    if (renderer.backend() == "local") gpuFails += gpuObjects(renderer);
     renderer.shutdown();
     renderer.deleteTexture(1), renderer.deleteMesh(1);  // after shutdown: nothing
+    if (!gles) {
+        Renderer core;
+        core.setBackend("opengl3");
+        std::string why;
+        if (core.init(window, why) && core.backend() == "opengl3") {
+            gpuFails += gpuObjects(core);
+            core.shutdown();
+            core.deleteTexture(1), core.deleteMesh(1);
+        } else {
+            std::printf("gpu objects (opengl3): skipped, the backend did not start (%s)\n", why.c_str());
+        }
+    }
     SDL_DestroyWindow(window);
     SDL_Quit();
     return failed.empty() && !gpuFails ? 0 : 1;

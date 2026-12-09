@@ -270,6 +270,7 @@ shipped in the universal launcher.
 | GDALL-084 | Enhancement | 🟡 tool ready (wave 12) | Gamepads: press-every-button capture on the owner's CRKD guitar and RB1 guitar (pickup / effect switch axis, CRKD button order) to confirm the [I] defaults | `tools/padcapture`: the owner runs it on the CRKD / RB1 guitar, then the [I] defaults are confirmed or fixed | Wave 12 gamepads 12-07 |
 | GDALL-085 | Original re-implementation | ❌ | gd07 / gd10 band and vocals fidelity: read the band meter's rules (band_dead_*_tweak, health_band_multiplier, reviving a failed member with Star Power) and the vocal scoring from the C; compare the vocal highway, band HUD and drum gems with the original in Xenia; score freeform vocal sections | FINDINGS "Wave 12" [I] items | Wave 12 gamepads 12-07 |
 | GDALL-086 | Original re-implementation | ✅ (wave 12) | gd07 / gd10 drum accents and the band Star Power pool, read from the binary and scripts | gd07 + gd10: drum chart flag bits 7..11 are per-pad accents (none on Easy) [C 0x82187FB8 / 0x821213A0]; an accented pad struck at velocity >= 80 (or by a bot) scores x1.5 [C 0x8213C638, 0x821201F8]; accent gems drawn with button_models' *_drum_accent materials. Band scoring shares band_ids' pool: gains / 3, a deploy needs and takes 100 / 6 and lasts measure x 50 / drain rate [C 0x8213BC80, 0x82181D60, script star_power_activate_and_drain]. Self-tests 100 % (FINDINGS "Drum accents", "The band Star Power pool"). Open [I]: real kits' velocity (SDL has none), the accent hit particle, which accent row pairs with which plain material | Wave 12 gamepads 12-08 |
+| GDALL-087 | Enhancement | ❌ researching | Guitar Hero Arcade (Raw Thrills, 2009) as a new module: a delta on gd-game-04 (GH3 rules, no whammy, tilt-only Star Power, arcade front end) | [docs/spikes/study_gh_arcade.md](../spikes/study_gh_arcade.md). Blocked until a cabinet drive dump and its file layout are available (no disc exists); then a Discovery task and a module number from the owner. Its 50 songs are GH3 / GH3 DLC songs, reachable through gd04 and GDALL-042 | GitHub #178, W12F-32 (wave 12) |
 
 ## gd-engine-core
 
@@ -1367,3 +1368,11 @@ universal launcher, not released on its own.
 | ID | Class | Status | Item | Notes | From |
 |---|---|---|---|---|---|
 | GD07-ONB | Enhancement | 🟡 | Run the universal onboarding spec on World Tour (gd-game-07), aggregating existing work (completeness 0.30→up). Milestone map + per-step status in docs/tasks/gd07-onboarding-status.md | Steps 0-7.10; ratchet completeness as each milestone verifies | Owner 11-24 onboarding-spec test |
+
+## Wave 12 feedbacks (2026-12-08, `feature/wave-12-feedbacks`)
+
+User feedback from GitHub issues, RecompLauncher and QuiverLauncher. The full table (findings, fixes, effort, owner decision) is in [features-wave-12-feedbacks.md](../features-wave-12-feedbacks.md); rows W12F-01..42 there. 2026-12-09: 29 tasks (T01-T29) developed, QA-passed and pushed; PR to develop open, waiting for the owner's review and merge.
+
+| ID | Class | Status | Item | Notes | From |
+|---|---|---|---|---|---|
+| W12F | Bugfix / Enhancement | 🟡 in review | 42 items: 33 from GitHub issues (#80-#189), 9 from RecompLauncher "Has Problems"/"Won't Run"; Quiver had none | Done and QA-passed: W12F-01, 02, 03, 04, 05, 06, 07, 08, 09, 10, 11, 12, 13, 14, 15, 16, 18, 19a, 19b, 20, 21, 22, 23, 29, 32 (research only), 34, 35, 37, 38. Cards In review. Follow-ups: W12F-19c (crash fallback) not done; gd01/02/03 still default to Vulkan on Android; on-device checks for 19a/19b; real-hardware check for 35; stale tests (gd01/gd02/gd03/gd05 enhanced walks, gd03 internal_res selftest, gd06 options, gd10 boot walks, quicktest using no-FFmpeg builds and a shared log folder) | Owner 12-08 (wave 12 feedbacks spec) |

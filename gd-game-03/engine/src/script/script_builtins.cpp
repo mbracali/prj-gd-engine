@@ -154,15 +154,14 @@ void Interp::installCoreBuiltins() {
     }
 
     // -- control flow
-    // A true `if` runs its body and returns 0; a false one returns
-    // kDataUnhandled, so a handler ending in a false `if` passes the message
-    // on (gd01, GH1's DataIf [C]; same in GH2 [I]).
+    // `if` runs its body when the condition holds and returns 0 either way
+    // (GH80s' DataIf, FUN_002b2bf0 [C]): a handler ending in a false `if` is handled, it does not
+    // pass the message on. (GH1 differs: gd01's false `if` is kDataUnhandled.)
     addBuiltin("if", [](Interp& in, const DataNode& c) {
         if (c.children.size() > 1 && in.eval(c.children[1]).truthy()) {
             in.runBody(c.children, 2);
-            return Value::integer(0);
         }
-        return Value::unhandled();
+        return Value::integer(0);
     });
     addBuiltin("unless", [](Interp& in, const DataNode& c) {
         if (c.children.size() > 1 && !in.eval(c.children[1]).truthy()) return in.runBody(c.children, 2);

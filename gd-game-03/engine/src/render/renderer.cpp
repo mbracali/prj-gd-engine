@@ -2,6 +2,8 @@
 // Guitar Dream Engine, https://github.com/mbracali/prj-gd-engine. See LICENSE and LICENSE-ADDITIONAL-TERMS.md.
 #include "render/renderer.h"
 
+#include <gd/core/render/screen_fit.h>
+
 #include <algorithm>
 #include <cmath>
 #include <cstdlib>
@@ -115,18 +117,19 @@ void Renderer::shutdown() {
 void Renderer::frameRect(int& x, int& y, int& w, int& h) const {
     int ww = 0, wh = 0;
     device_->drawableSize(ww, wh);
-    const float scale = std::min(ww / kLogicalW, wh / kLogicalH);
-    w = std::max(1, int(kLogicalW * scale));
-    h = std::max(1, int(kLogicalH * scale));
-    x = (ww - w) / 2;
-    y = (wh - h) / 2;
+    // Enhanced > Screen (W12F-20, #150): letterboxed (fit) or the whole window (stretch).
+    const gd::core::render::FitRect r = gd::core::render::fitRect(ww, wh, kLogicalW, kLogicalH);
+    x = r.x, y = r.y, w = r.w, h = r.h;
 }
 
 void Renderer::pictureRect(int& x, int& y, int& w, int& h) const {
     frameRect(x, y, w, h);
     if (wide()) return;
-    // The 4:3 middle of the frame, the bars on either side.
-    const int pw = std::max(1, int(std::lround(float(h) * 4.0f / 3.0f)));
+    // The 4:3 middle of the frame, the bars on either side. Stretched, the
+    // frame's own 3/4 (the picture is widened as the frame is).
+    const int pw = gd::core::render::screenFit() == gd::core::render::ScreenFit::Stretch
+                       ? std::max(1, int(std::lround(float(w) * 0.75f)))
+                       : std::max(1, int(std::lround(float(h) * 4.0f / 3.0f)));
     x += (w - pw) / 2;
     w = pw;
 }

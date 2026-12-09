@@ -62,6 +62,10 @@ class UiManager;
 //              open, 720p clicked -> the scrollbar's bottom clicked (the
 //              list's end) -> Monkey Head Crowd clicked on and off -> the
 //              Back button -> Options -> the help bar's BACK clicked -> main.
+//   custom_preview  (--extra-disc gd-game-05=<Rock Band iso>) Quick Play ->
+//              Custom songs -> the Rock Band folder -> Down x6 fast, a rest:
+//              one preview asked for, opened off the UI thread (no frame over
+//              50 ms), playing (W12F-11).
 //   gamepads   the keyboard's yellow fret on the main menu -> the Gamepad menu
 //              (once the cheat codes' 750 ms are over) -> Player 1 > Customize
 //              inputs -> Key 2 of the keyboard's Whammy bound to E (a real
@@ -169,7 +173,8 @@ public:
 private:
     struct Step {
         // Key: a real key (button: its SDL keycode). Mouse: button 0 hover,
-        // 1 click, 3 right click, 4 / 5 wheel up / down, at (x, y), or on the
+        // 1 click, 3 right click, 4 / 5 wheel up / down, 6 the left button let
+        // go (UiManager::mouseUp), at (x, y), or on the
         // focus panel's component `screen` (its drawn bounds' centre).
         enum Kind { Screen, Press, Wait, Hold, Check, Key, Mouse } kind;
         std::string screen;

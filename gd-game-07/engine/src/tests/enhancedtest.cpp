@@ -20,6 +20,7 @@
 #include "render/highway2d.h"
 #include "script/globals.h"
 #include "script/natives_core.h"
+#include "script/natives_misc.h"
 #include "script/vm.h"
 #include "ui/glitches.h"
 #include "ui/natives_gh4.h"
@@ -66,14 +67,14 @@ int runEnhancedTest(const std::string& discPath) {
         // CONTROLS
         "mouse", "touch", "shake_whammy",
         // PERFORMANCE & GRAPHICS
-        "graphics_backend", "audio_backend", "screen_mode", "internal_res", "sharp_ui", "antialiasing",
+        "graphics_backend", "audio_backend", "screen_mode", "screen_fit", "internal_res", "sharp_ui", "antialiasing",
         "ai_upscaling", "ai_upscaling_mode", "max_fps", "fps_counter", "hdr", "bokeh", "particles", "bloom",
         "cinematic_color", "color_grade", "film_grain", "chromatic", "ssao", "sharpening", "star_blur",
         "shadows_all", "more_lights", "light_dust", "no_shaky_cam", "no_effects",
         // ACCESSIBILITY
         "easy_chords",
         // CHEATS & ENHANCERS
-        "hopo_mode", "no_fail", "autoplay", "dev_debug_menu",
+        "hopo_mode", "skip_intro", "no_fail", "autoplay", "dev_debug_menu",
         "cheat_unlock_all", "cheat_full_sp", "cheat_multiplier", "cheat_hyperspeed",
         // Calibration (numeric, set via the tool)
         "audio_offset", "video_offset"};
@@ -94,7 +95,7 @@ int runEnhancedTest(const std::string& discPath) {
     struct DefCheck { const char* key; const char* want; };
     const DefCheck wantDesktop[] = {
         {"mouse", "on"}, {"fps_counter", "on"}, {"sharp_ui", "on"}, {"screen_mode", "borderless"},
-        {"internal_res", "1080"}, {"hdr", "none"}, {"audio_backend", "miniaudio"},
+        {"screen_fit", "fit"}, {"internal_res", "1080"}, {"hdr", "none"}, {"audio_backend", "miniaudio"},
         {"bloom", "none"}, {"no_effects", "off"}, {"cinematic_color", "off"}, {"film_grain", "none"},
         {"chromatic", "none"}, {"ssao", "none"}, {"star_blur", "none"}, {"color_grade", "off"},
         {"sharpening", "off"}, {"shadows_all", "off"}, {"more_lights", "none"}, {"light_dust", "none"},
@@ -102,7 +103,7 @@ int runEnhancedTest(const std::string& discPath) {
         // GH3's own look is the original for this family (spec Option catalogue).
         {"bokeh", "medium"}, {"particles", "original"},
         // Accessibility + cheats: all off, original rules.
-        {"easy_chords", "off"}, {"hopo_mode", "original"}, {"no_fail", "off"}, {"autoplay", "off"},
+        {"easy_chords", "off"}, {"hopo_mode", "original"}, {"skip_intro", "off"}, {"no_fail", "off"}, {"autoplay", "off"},
         {"dev_debug_menu", "off"}, {"cheat_unlock_all", "off"}, {"cheat_full_sp", "off"},
         {"cheat_multiplier", "off"}, {"cheat_hyperspeed", "off"},
         // Calibration offsets default to 0.
@@ -261,6 +262,7 @@ int runEnhancedTest(const std::string& discPath) {
     // Build a VM over the real disc globals for the script-driven cheats / band.
     qs::Vm vm(g);
     qs::addCoreNatives(vm);
+    addMiscNatives(vm);  // AddParam (cheat_set_globals), as the front end's VM has
     addGh4Natives(vm);
 
     // (2f) Unlock Everything (cheat_unlock_all -> unlockEverything): the game's
@@ -296,6 +298,33 @@ int runEnhancedTest(const std::string& discPath) {
         std::printf("enhancedtest: guitar_hero_cheats: %d toggleable cheats (%d with a cheat global)\n", toggleable, withVar);
         check(toggleable > 0, "no toggleable cheats found in guitar_hero_cheats");
         check(withVar > 0, "no cheat exposes a cheat_set_globals global (var)");
+    }
+
+    // (2h) W12F-38: the Cheats menu's Hyperspeed option runs cheat_set_globals,
+    // which writes the user_options tag Hyperspeed_Guitar (seeded 1.0 as
+    // setup_user_option_tags does); start_gem_scroller copies it into
+    // player_status.hyperspeed, which --selftest checks scales the travel.
+    {
+        const qb::Value* cheats = vm.global(K("guitar_hero_cheats"));
+        const qb::Value* opt = nullptr;
+        if (cheats && cheats->arr)
+            for (const qb::Value& c : cheats->arr->values) {
+                const qb::Value* var = c.st ? qs::Vm::param(*c.st, K("var")) : nullptr;
+                const qb::Value* opts = c.st ? qs::Vm::param(*c.st, K("options")) : nullptr;
+                if (var && var->key == K("Cheat_Hyperspeed") && opts && opts->arr && opts->arr->values.size() > 3 && !opt) opt = &opts->arr->values[3];
+            }
+        check(opt && opt->st, "no Hyperspeed option 3 in guitar_hero_cheats");
+        if (opt && opt->st) {
+            qs::Vm::set(vm.globalTags[K("user_options")], K("Hyperspeed_Guitar"), qs::Vm::makeFloat(1.0f));
+            qb::Struct p;
+            if (const qb::Value* gl = qs::Vm::param(*opt->st, K("globals"))) qs::Vm::set(p, K("globals"), *gl);
+            vm.run(K("cheat_set_globals"), p);
+            const qb::Value* t = qs::Vm::param(vm.globalTags[K("user_options")], K("Hyperspeed_Guitar"));
+            const qb::Value* on = vm.global(K("Cheat_Hyperspeed"));
+            std::printf("enhancedtest: Hyperspeed option 3: user_options.Hyperspeed_Guitar=%.2f Cheat_Hyperspeed=%d\n", t ? double(t->number()) : -1.0,
+                        on ? int(on->number()) : -9);
+            check(t && std::abs(t->number() - 0.78f) < 0.001f, "the Hyperspeed option did not set user_options.Hyperspeed_Guitar to 0.78");
+        }
     }
 
     // ===================================================================== //

@@ -40,10 +40,11 @@ public:
 private:
     enum class Fret { Green, Red, Yellow, Blue, Orange };
     // Row buttons, left to right as drawn: Play (before the name), then the
-    // right-hand columns: % play (col 0, display only), Additive, Explore, Mod,
-    // Load ISO (owner 11-23). Mod is a disabled "coming soon" placeholder. The
-    // enum value is the column index, so this order is the on-screen order.
-    enum Column { kPlay = 0, kAdditive = 1, kExplore = 2, kMod = 3, kLoad = 4, kColumns = 5 };
+    // right-hand columns: % play (col 0, display only), Additive, Explore,
+    // Graphics (W12F-19b), Mod, Load ISO (owner 11-23). Mod is a disabled
+    // "coming soon" placeholder. The enum value is the column index, so this
+    // order is the on-screen order.
+    enum Column { kPlay = 0, kAdditive = 1, kExplore = 2, kGraphics = 3, kMod = 4, kLoad = 5, kColumns = 6 };
     struct Button {
         std::string label;
         Fret fret;
@@ -75,6 +76,10 @@ private:
 
     void play(Game& g);
     void gameMenu(int row);       // right-click quick-access menu (#141)
+    // The game's graphics API and internal resolution (W12F-19b, #186; game_settings.h):
+    // a dialog whose buttons cycle the values, written to the game's enhanced.json at once.
+    // `focus`: the dialog button focused (0 API, 1 resolution, 2 done).
+    void graphicsMenu(int row, int focus = 0);
     void addInstantIcon(int row); // create a desktop shortcut for that game
     void pickDisc(Game& g);
     void handleDisc(const std::string& path, const std::string& wantedId);
@@ -94,6 +99,11 @@ private:
     void exploreToggleFullscreen();        // hide the list and chrome, the model alone
     void exploreAnim(int dir);             // +1 next animation, -1 previous
     void exploreCapture();                 // a high-res, no-background PNG of the model, for wikis
+    // The Light control (W12F-23): the light on the models, 1 = the module's
+    // own portrait light; kept for the launcher's run. `step`: a keyboard /
+    // gamepad step (a toast says the value; a drag of the slider does not).
+    void exploreSetLight(float light, bool step);
+    float exploreLight_ = 1;
     void exploreFrame();
     void exploreDraw();
     void exploreDrawList(const gfx::Rect& panel);
@@ -113,6 +123,12 @@ private:
     void exploreSongTogglePause();
     void exploreSongTogglePart(int part);
     void exploreSongFeed();                 // keep the audio device fed (each frame)
+    void exploreSongSeek(int64_t frame);    // seek the song there (a stopped one starts) (W12F-22)
+    void exploreSongSeekFraction(double frac);  // the progress bar: 0 .. 1 of the song
+    void exploreSongSeekBy(double seconds);     // Left / Right, the D-pad: from where it is heard
+    void exploreSongSeekCommit(bool now);       // make the gathered Left / Right seek (after 0.25 s, or now)
+    double exploreSongPosition() const;         // the frame heard now (0: stopped)
+    bool exploreCursorOnPlayer() const;         // the cursor is on the song the player shows
     void exploreDrawPlayer(const gfx::Rect& view);
 
     // The "Hear the songs" screen (songs.cpp): a module's songs listed, one

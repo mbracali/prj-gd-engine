@@ -410,6 +410,11 @@ void installRbNatives(UiManager& ui, Interp& in, std::vector<std::unique_ptr<Scr
     gamemode->on("is_bwt", [&ui](std::vector<Value>&) { return Value::integer(ui.session().mode == "tour_world_local" ? 1 : 0); });
     gamemode->on("is_solo_tour", [&ui](std::vector<Value>&) { return Value::integer(ui.session().mode == "tour_solo" ? 1 : 0); });
     gamemode->on("separate_parts", [modeValue](std::vector<Value>&) { return modeValue("separate_parts"); });
+    // {gamemode on_pause_restart} (pause.dta on_restart, practice.dta's
+    // restart.btn): the mode's (on_pause_restart ...) script, modes.dta's
+    // defaults {session end_game kRestart} [C data; I: GameMode runs its
+    // mode's handler]. Unhandled, pause > RESTART > yes did nothing (W12F-03).
+    gamemode->on("on_pause_restart", [modeValue](std::vector<Value>&) { return modeValue("on_pause_restart"); });
 
     // Online play is not in the port (GD05-013): a local session, signed out.
     RbHost* session = add(std::make_unique<RbHost>(ui, "session"));
@@ -456,7 +461,15 @@ void installRbNatives(UiManager& ui, Interp& in, std::vector<std::unique_ptr<Scr
     // has no sinks for it (pause_panel adds itself only online); the
     // meta_loading screen that follows clears the song [I: Session EndGame
     // not read]. It was logged unhandled on pause > New Song (GD05-114).
-    session->quiet({"end_game"});
+    // W12F-03 (#166): {session end_game kRestart} (modes.dta on_pause_restart,
+    // pause > RESTART > yes): Session EndGame (0x82373B08) sends end_game_msg
+    // and the Game's handler (0x8242D8E0) runs {game_restart} for kRestart (0)
+    // (global.dta: the game screen entered again, the confirm screen popped)
+    // [C]. Ignored, RESTART left the confirm screen up for good.
+    session->on("end_game", [&ui](std::vector<Value>& a) {
+        if (!a.empty() && a[0].isNumber() && a[0].integerValue() == 0) ui.interp().callFunc("game_restart", {});
+        return Value::integer(0);
+    });
     // GD05-114: Session SetAllLocalReadyStatus (RB 0x82372F30) [C]: every
     // local player whose ready flag differs gets the new one (0x8236EEC8).
     // seldiff's panels send it FALSE as they unload (SELDIFF_PANEL_HANDLERS);
@@ -615,9 +628,11 @@ void installRbNatives(UiManager& ui, Interp& in, std::vector<std::unique_ptr<Scr
     sink->on("is_network_busy", no);
     sink->on("get_controller_type", [&ui](std::vector<Value>& a) { return Value::integer(ui.host().controllerType(a.empty() ? 0 : a[0].integerValue())); });
     sink->on("is_forced_transition_active", no);
-    // sync_screen <screen> [depth]: the band's screen change, local only here [I: the network sync].
+    // sync_screen <screen> [depth]: the band's screen change (UiManager::syncScreen), local only here [I: the network sync].
     sink->on("sync_screen", [&ui](std::vector<Value>& a) {
-        if (!a.empty()) ui.gotoScreen(a[0].type == Value::Type::Object && a[0].object ? a[0].object->name() : a[0].str(), false);
+        if (!a.empty())
+            ui.syncScreen(a[0].type == Value::Type::Object && a[0].object ? a[0].object->name() : a[0].str(),
+                          a.size() > 1 ? int(a[1].integerValue()) : 0);
         return Value::integer(0);
     });
     sink->quiet({"enable_lefty_override", "set_net_sync", "net_sync", "set_block_mode", "dismiss_event", "hide_network_busy_icon",
@@ -626,9 +641,10 @@ void installRbNatives(UiManager& ui, Interp& in, std::vector<std::unique_ptr<Scr
     // pushes pause_controller_screen) [I: the port's own disconnect pause is the input layer's].
     sink->on("check_controllers", yes);
     sink->on("current_event", no);  // no band event (sign_out, invites) [I]
-    // force_reset_screen <screen>: straight to it (meta_loading.dta) [I: the reset's network side].
+    // force_reset_screen <screen>: a reset to it (0x82410168: UIManager
+    // ResetScreen, meta_loading.dta: the paused game pushed below goes) [C; I: the reset's network side].
     sink->on("force_reset_screen", [&ui](std::vector<Value>& a) {
-        if (!a.empty()) ui.gotoScreen(a[0].type == Value::Type::Object && a[0].object ? a[0].object->name() : a[0].str(), false);
+        if (!a.empty()) ui.resetScreen(a[0].type == Value::Type::Object && a[0].object ? a[0].object->name() : a[0].str());
         return Value::integer(0);
     });
     installRbMeta(ui, in, owned);

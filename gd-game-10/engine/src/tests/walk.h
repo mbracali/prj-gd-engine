@@ -26,6 +26,12 @@ struct WalkHost {
     virtual std::string walkSaveDir() = 0;
     virtual std::string walkEnhanced(const std::string& key) = 0;
     virtual void walkSetEnhanced(const std::string& key, const std::string& value) = 0;
+    // screen_fit (W12F-20): the window made w x h points (windowed), and
+    // Enhanced > Screen Fit checked in `mode` ("fit" / "stretch"): the
+    // picture's rect, the mouse / touch mapping and the last frame's sides.
+    // "" when it holds, else what does not.
+    virtual void walkWindowSize(int, int) {}
+    virtual std::string walkScreenFit(const std::string&) { return "no screen fit probe in this build"; }
     // The song (its streams on the mixer) still alive (check:song_quiet).
     virtual bool walkSongAudio() { return false; }
     // The playing song's venue (check:band_motion); null: none.
@@ -139,7 +145,10 @@ private:
     bool act(const std::string& what, FrontEnd& fe, WalkHost& host);
     std::array<int, size_t(Action::Start) + 1> presses_{};
     int sideBase_ = 0, rightBase_ = 0;
+    int greenBase_ = 0, orangeBase_ = 0;  // lefty: Fret0 / Fret4 presses before the pad's A
     uint64_t crowdMark_ = 0, crowdMarkAt_ = 0;  // mark:crowd (check:crowd_rate)
+    uint64_t introWallNs_ = 0;                  // check:careerintro:slomo's sample (wall, song ms)
+    double introSongMs_ = 0;
     int seek_ = 0;  // setlist:<song> presses so far
     // fuzz:<n> (the fuzz walk): presses left, the random state, when a menu
     // was last seen focused and the presses made.

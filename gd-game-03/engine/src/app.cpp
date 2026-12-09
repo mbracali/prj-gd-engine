@@ -63,6 +63,7 @@
 #include "ui/screen_text.h"
 #include "ui/ui_host.h"
 #include "ui/ui_manager.h"
+#include "gd/core/render/screen_fit.h"
 #include "gd/core/audio/speed_options.h"
 #include "video/movie_player.h"
 
@@ -322,6 +323,12 @@ public:
     bool saveScreenshot(const std::string& path) override { return ::saveScreenshot(canvas_, path); }
     std::string enhancedValue(const std::string& key) override;
     void setEnhancedValue(const std::string& key, const std::string& value) override;
+    void walkWindowSize(int w, int h) override;
+    std::string screenFitCheck(const std::string& mode) override;
+    // A window point (SDL_GetWindowSize units) in menu units: the picture's
+    // own mapping, letterboxed or stretched (Enhanced > Screen Fit, W12F-20);
+    // the mouse and touch both go through it.
+    void windowToMenu(float wx, float wy, float& mx, float& my) const;
     void enhancedAction(const std::string& action) override;
     std::string enhancedStatus() override { return userFilesStatus_; }
     int enhancedState(const std::string& key) override;
@@ -430,6 +437,7 @@ private:
     ForeignLibrary foreignLib_;  // additive songs: discs the launcher shared (GDALL-042)
     bool running_ = true;
     bool restart_ = false;  // Enhanced's Restart Now: runApp starts the game again
+    bool skipBootIntro_ = false;  // Enhanced > Skip Intro, read once when the menus start
     int exitCode_ = 0;
     // The first screen (no disc image yet): the file dialog and its last error.
     DiscPicker picker_;
@@ -733,9 +741,7 @@ int App::run() {
     input_.setTouchToMenu([this](float nx, float ny, float& mx, float& my) {
         int ww = 0, wh = 0;
         SDL_GetWindowSize(window_, &ww, &wh);
-        const float scale = std::max(1e-4f, std::min(float(ww) / 1280.0f, float(wh) / 720.0f));
-        mx = (nx * float(ww) - (float(ww) - 1280.0f * scale) * 0.5f) / scale;
-        my = (ny * float(wh) - (float(wh) - 720.0f * scale) * 0.5f) / scale;
+        windowToMenu(nx * float(ww), ny * float(wh), mx, my);
     });
     std::string error;
     gfx::setRendererBackend(graphicsBackend);
@@ -942,7 +948,12 @@ void App::startUi() {
     if (walk_) screen = walk_->startScreen();
     const bool skip = envOn("GD03_SKIP_BOOT") || !screen.empty();
     if (envOn("GD03_SKIP_BOOT") && screen.empty()) screen = "splash_screen";
-    ui_->start(skip, screen);
+    // Enhanced > Skip Intro (W12F-15, #169): no boot splashes, and the boot's
+    // intro movie (intro.pss on cut_scene_screen) is not played (playMovie): the
+    // screen goes on to the title at once.
+    skipBootIntro_ = enhancedValue("skip_intro") == "on";
+    if (skipBootIntro_ && !skip) SDL_Log("skip intro: the boot splashes skipped");
+    ui_->start(skip || skipBootIntro_, screen);
     loadBackdrop();  // Enhanced Options' backdrop, ready before the menus show
     uiStartMs_ = double(SDL_GetTicksNS()) / 1e6;
 }
@@ -1383,7 +1394,7 @@ bool App::prepareTrack() {
             track2->load(*data_, *milos_, 1);
         }
         auto hud = std::make_unique<HudView>();
-        hud->load(*data_, *milos_, hudFile(mode_));
+        hud->load(*data_, *milos_, hudFile(mode_), ui_ ? ui_->interp().language : std::string("eng"));
         track_ = std::move(track), track2_ = std::move(track2), hud_ = std::move(hud);
     } catch (const std::exception& ex) {
         SDL_Log("GH2's track or HUD could not be loaded (%s); using the debug highway", ex.what());
@@ -1480,11 +1491,13 @@ void App::handleEvent(const SDL_Event& e) {
         const float wx = click ? e.button.x : e.motion.x, wy = click ? e.button.y : e.motion.y;
         int ww = 0, wh = 0;
         SDL_GetWindowSize(window_, &ww, &wh);
-        const float scale = std::min(float(ww) / 1280.0f, float(wh) / 720.0f);
-        if (scale <= 0) return;
-        const float mx = (wx - (float(ww) - 1280.0f * scale) * 0.5f) / scale, my = (wy - (float(wh) - 720.0f * scale) * 0.5f) / scale;
+        if (ww <= 0 || wh <= 0) return;
+        float mx = 0, my = 0;
+        windowToMenu(wx, wy, mx, my);
         if (menuMouseAllowed()) mouseMovedMs_ = double(SDL_GetTicksNS()) / 1e6;
         menuMouse(mx, my, !click ? 0 : e.button.button == SDL_BUTTON_LEFT ? 1 : 3);
+    } else if (ui_ && e.type == SDL_EVENT_MOUSE_BUTTON_UP && e.button.button == SDL_BUTTON_LEFT && e.button.which != SDL_TOUCH_MOUSEID) {
+        ui_->mouseUp();  // a dragged scrollbar lets go (W12F-12)
     } else if (ui_ && e.type == SDL_EVENT_MOUSE_WHEEL && e.wheel.which != SDL_TOUCH_MOUSEID && e.wheel.y != 0 && enhancedValue("mouse") != "off") {
         if (menuMouseAllowed()) mouseMovedMs_ = double(SDL_GetTicksNS()) / 1e6;
         menuWheel(e.wheel.y > 0 ? -1 : 1);
@@ -2199,6 +2212,9 @@ int App::gameCounter(int player, const std::string& key) const {
         const Player* pl = gamePlayer(p);
         return pl ? int(pl->chart().gems.size()) : 0;
     }
+    // "YOU ROCK!" (W12F-08, #183): youwin.mesh finds youwin.tex; times drawn.
+    if (key == "youwin_textured") return hud_ && hud_->youWinTextured() ? 1 : 0;
+    if (key == "youwin_draws") return hud_ ? hud_->youWinDraws() : 0;
     // The track's Star Power phrase effects (--walktest star_phrase).
     if (const TrackView* tv = p == 1 ? track2_.get() : track_.get()) {
         if (key == "star_smashes") return tv->starSmashes();
@@ -2587,6 +2603,12 @@ void App::creditsMusic(bool on) {
 }
 
 void App::playMovie(const std::string& name) {
+    // Enhanced > Skip Intro: only the boot's intro (cut_scene_screen); Bonus
+    // Videos and the rest still play.
+    if (skipBootIntro_ && ui_ && ui_->currentScreen() == "cut_scene_screen") {
+        SDL_Log("skip intro: movie %s skipped", name.c_str());
+        return;
+    }
     stopMusic();
     if (name.empty() || !data_) return;
     if (::playMovie(*data_, name, canvas_, mixer_, input_) == MoviePlayer::Result::Quit) running_ = false;
@@ -2640,7 +2662,8 @@ void latchStartupBackends() {
 
 std::string prepareWalkDirs() {
     // No videos, a fresh save of its own, its song settings.
-    SDL_setenv_unsafe("GD03_SKIP_MOVIES", "1", 1);
+    // GD03_WALK_MOVIES=1 (the skip_intro walk): the videos play.
+    if (!SDL_getenv("GD03_WALK_MOVIES")) SDL_setenv_unsafe("GD03_SKIP_MOVIES", "1", 1);
     static std::string dir;
     if (!dir.empty() && std::filesystem::exists(dir)) return dir;
     dir = (std::filesystem::temp_directory_path() / ("gd03-walk-" + std::to_string(SDL_GetTicksNS()))).string() + "/";
@@ -2762,6 +2785,73 @@ std::string App::enhancedValue(const std::string& key) {
         if (const std::string& v = enhanced_[key].str(); ui::enhancedValid(*e, v)) return v;
     if (const char* d = deckDefault(key)) return d;
     return e->values.empty() ? "0" : e->values.front();  // unset or not valid: the default (a number: 0 ms)
+}
+
+void App::windowToMenu(float wx, float wy, float& mx, float& my) const {
+    int ww = 0, wh = 0;
+    SDL_GetWindowSize(window_, &ww, &wh);
+    // Letterboxed or stretched as the picture is (Enhanced > Screen Fit, W12F-20).
+    gd::core::render::toLogical(wx, wy, float(std::max(ww, 1)), float(std::max(wh, 1)), 1280.0f, 720.0f, mx, my);
+}
+
+void App::walkWindowSize(int w, int h) {
+    if (!window_) return;
+    SDL_SetWindowFullscreen(window_, false);
+    SDL_SetWindowSize(window_, w, h);
+    SDL_SyncWindow(window_);
+}
+
+std::string App::screenFitCheck(const std::string& mode) {
+    namespace cr = gd::core::render;
+    const bool stretch = mode == "stretch";
+    std::string bad;
+    if (enhancedValue("screen_fit") != mode || cr::screenFit() != cr::screenFitFromString(mode)) bad += " the setting is not applied;";
+    int winW = 0, winH = 0;
+    SDL_GetWindowSize(window_, &winW, &winH);
+    if (winW * 9 <= winH * 16) bad += " the window " + std::to_string(winW) + "x" + std::to_string(winH) + " is not wider than 16:9;";
+    gfx::Renderer& r = canvas_.renderer();
+    int ww = 0, wh = 0, x = 0, y = 0, w = 0, h = 0;
+    r.device().drawableSize(ww, wh);
+    r.frameRect(x, y, w, h);  // the 16:9 frame (the 4:3 picture is its middle without Widescreen)
+    const cr::FitRect want = cr::fitRect(ww, wh, 1280.0f, 720.0f, stretch ? cr::ScreenFit::Stretch : cr::ScreenFit::Fit);
+    if (x != want.x || y != want.y || w != want.w || h != want.h) bad += " the picture is not where it should be;";
+    if (stretch && (x != 0 || y != 0 || w != ww || h != wh)) bad += " the picture is not the whole window;";
+    // The pointer (mouse and touch): stretch, the window's corners at the
+    // menu's; fit, the bar's inner edge at x 0.
+    float ax = 0, ay = 0, bx = 0, by = 0;
+    const float edge = stretch ? 0.0f : (float(winW) - float(winH) * 1280.0f / 720.0f) * 0.5f;
+    windowToMenu(edge, 0, ax, ay);
+    windowToMenu(float(winW) - edge, float(winH), bx, by);
+    if (std::fabs(ax) > 1 || std::fabs(ay) > 1 || std::fabs(bx - 1280) > 1 || std::fabs(by - 720) > 1) bad += " the pointer does not follow the picture;";
+    // The frame read back, the whole window: black bars (fit) or drawn sides (stretch).
+    float left = -1, right = -1;
+    int fw = 0, fh = 0;
+    canvas_.flush();
+    if (SDL_Surface* raw = r.device().readPixels(0, 0, ww, wh)) {
+        if (SDL_Surface* px = SDL_ConvertSurface(raw, SDL_PIXELFORMAT_RGBA32)) {
+            const int band = std::max(1, px->w * 3 / 100);
+            auto drawn = [&](int x0) {
+                int n = 0, all = 0;
+                for (int yy = 0; yy < px->h; yy += 2)
+                    for (int xx = x0; xx < x0 + band; xx += 2) {
+                        const Uint8* c = static_cast<const Uint8*>(px->pixels) + size_t(yy) * size_t(px->pitch) + size_t(xx) * 4;
+                        ++all, n += std::max({c[0], c[1], c[2]}) > 12;
+                    }
+                return all ? float(n) / float(all) : 0.0f;
+            };
+            fw = px->w, fh = px->h, left = drawn(0), right = drawn(px->w - band);
+            SDL_DestroySurface(px);
+        }
+        SDL_DestroySurface(raw);
+    }
+    if (fw != ww || fh != wh) bad += " the frame could not be read back;";
+    else if (stretch ? !(left > 0.05f && right > 0.05f) : !(left == 0 && right == 0))
+        bad += stretch ? " the frame's sides are black;" : " the frame has no black side bars;";
+    SDL_Log("walk: screen fit %s: window %dx%d, drawable %dx%d, picture %d,%d %dx%d, pointer (%.1f,%.1f)..(%.1f,%.1f) from x %.0f, "
+            "frame %dx%d sides drawn %.2f / %.2f%s",
+            mode.c_str(), winW, winH, ww, wh, x, y, w, h, double(ax), double(ay), double(bx), double(by), double(edge), fw, fh,
+            double(left), double(right), bad.empty() ? "" : (" -" + bad).c_str());
+    return bad;
 }
 
 void App::setEnhancedValue(const std::string& key, const std::string& value) {
@@ -2949,6 +3039,9 @@ void App::applyEnhanced() {
 #endif
     input_.setRockBand(true);
     input_.setGamepadPlay(true);
+    // Enhanced > Screen Fit (W12F-20, #150): the picture letterboxed or the
+    // whole window; Renderer::pictureRect and the mouse / touch mapping follow it.
+    gd::core::render::screenFit() = gd::core::render::screenFitFromString(enhancedValue("screen_fit"));
     // Sharper Text and Sprites: the menus' textures made from now on.
     if (ui_ && ui_->sceneCache()) ui_->sceneCache()->setEnhance(on("sharp_ui"));
     applyEnhancedLook();

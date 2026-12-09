@@ -28,6 +28,8 @@ struct PlayTotals {
     size_t calibrationRuns = 0, calibrationFails = 0;
     // GDALL-039: Enhanced > Accessibility > Easy Chords, off and on (charts checked, failed).
     size_t easyChordRuns = 0, easyChordFails = 0;
+    // W12F-16 (#145): a chord's frets played apart (frets that strum; strum then form at 30 fps).
+    size_t chordTimingRuns = 0, chordTimingFails = 0;
 };
 
 // Plays every part and difficulty of a chart with the autoplayer; false and

@@ -254,14 +254,21 @@ SceneRenderer::~SceneRenderer() {
 
 void SceneRenderer::replaceTexture(const std::string& tex, const Image& image) {
     if (image.width <= 0) return;
+    replaced_[tex] = image;
+    // Every handle made for this Tex (clamped / repeated, plain / enhanced) is
+    // made again from the new picture and the old one freed: until W12F-10 the
+    // old handle stayed alive, two textures more on each character change
+    // (the HUD's status picture, the track surface).
     std::map<int, int> swap;  // old handle -> new
-    for (bool repeat : {false, true}) {
-        std::string key = tex + (repeat ? "#r" : "");
-        auto it = textures_.find(key);
-        if (it == textures_.end() && repeat) continue;
-        int id = renderer_.createTexture(image, repeat);
-        if (it != textures_.end()) swap[it->second] = id;
-        textures_[key] = id;
+    for (const char* variant : {"", "#r", "#e", "#r#e"}) {
+        auto it = textures_.find(tex + variant);
+        if (it == textures_.end()) continue;
+        const int old = it->second;
+        textures_.erase(it);
+        const int id = texture(tex, std::string(variant).find("#r") != std::string::npos,
+                               std::string(variant).find("#e") != std::string::npos);
+        swap[old] = id;
+        renderer_.deleteTexture(old);
     }
     for (auto& [key, dm] : meshes_)
         if (dm.texName == tex)
@@ -270,14 +277,23 @@ void SceneRenderer::replaceTexture(const std::string& tex, const Image& image) {
 
 int SceneRenderer::texture(const std::string& name, bool repeat) {
     if (name.empty()) return 0;
-    const bool enhance = uiTextures_ && renderer_.uiEnhance();
+    return texture(name, repeat, uiTextures_ && renderer_.uiEnhance());
+}
+
+int SceneRenderer::texture(const std::string& name, bool repeat, bool enhance) {
     std::string key = name + (repeat ? "#r" : "") + (enhance ? "#e" : "");
     if (auto it = textures_.find(key); it != textures_.end()) return it->second;
-    const SceneObject* t = scene_.find(name);
-    if (!t && lookup_) t = lookup_(name);
+    const Image* src = nullptr;
+    if (auto r = replaced_.find(name); r != replaced_.end()) {
+        src = &r->second;
+    } else {
+        const SceneObject* t = scene_.find(name);
+        if (!t && lookup_) t = lookup_(name);
+        if (t && t->tex) src = &t->tex->image;
+    }
     int id = 0;
-    if (t && t->tex && t->tex->image.width > 0) {
-        Image img = enhance ? enhanceImage(t->tex->image, glyphTextures_.count(name) > 0) : t->tex->image;
+    if (src && src->width > 0) {
+        Image img = enhance ? enhanceImage(*src, glyphTextures_.count(name) > 0) : *src;
         if (uiTextures_) bleedTransparent(img);  // the menus' blended edges without a light fringe (GD01-322, #98)
         id = renderer_.createTexture(img, repeat);
     }

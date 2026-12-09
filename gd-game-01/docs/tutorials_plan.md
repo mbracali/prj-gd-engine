@@ -203,6 +203,10 @@ Notes:
   - An unknown event gives "Streaming voice-over event %s does not exist".
 - **is_vo_playing** (FUN_00154c58 → FUN_00155700): `stream != null`. It stays true from the request until the poll deletes the finished stream, including the load latency.
 - **reset_vo** (FUN_00154c78 → FUN_00155588): stop and delete the stream.
+- TutorialPanel **Exit** (v4) leaves the stream playing; **Unload** (v14) deletes the VoiceMgr with it. The PS2 unloads
+  the panel once the next screen has loaded from disc, so the wrap-ups' last line (wrapup1_1: words to 19.3 s, the script
+  leaves 19 s after play_vo) ends naturally. The port loads at once: at Unload a paused line stops, a playing one is left to
+  end [I] (#123; walk `tutorial_wrapup_vo`).
 - **Poll** (FUN_00155710):
   - Not paused, stream exists and not finished: when it becomes ready the first time, set the volume `vol * master` (FUN_001557d0) and play.
   - Once it has been started and has ended, delete it, so `is_vo_playing` becomes false.

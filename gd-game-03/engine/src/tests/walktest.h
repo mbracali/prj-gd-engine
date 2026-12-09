@@ -20,6 +20,9 @@ class UiManager;
 //              cut short) -> results -> continue -> high score name ->
 //              complete -> the song list (autosave) -> back -> main;
 //              career.json written with the score.
+//   endgame_stats  main -> Quick Play -> a song cut short and won: "YOU ROCK!"
+//              (youwin.mesh) drawn with youwin.tex (W12F-08) -> results ->
+//              MORE STATS; both panels lit by metacam's ui.env.
 //   lose       main -> Quick Play -> a song that fails -> lose -> quit -> main
 //              (a menu sound plays) -> Options -> Enhanced Options (its
 //              backdrop shows the band) -> back -> back.
@@ -32,7 +35,8 @@ class UiManager;
 //              metacam is reset after every transition).
 //   career     boot -> main -> Career -> Choose Band (NEW BAND) -> a band named "A" -> Medium -> the
 //              character select (Alterna) -> the guitar select (SG, skin
-//              sg_white) -> sponsored -> the career menu (autosave); the
+//              sg_white) -> sponsored (the paper whole under the blurb:
+//              letter3.mesh drawn, W12F-09) -> the career menu (autosave); the
 //              look in career.json and player 0's config; the name grows
 //              left to right, Back to Choose Band and the band again bring
 //              the difficulty screen back lit (meta_bricks), and the locked
@@ -190,7 +194,8 @@ public:
 private:
     struct Step {
         // Key: a real key (button: its SDL keycode). Mouse: button 0 hover,
-        // 1 click, 3 right click, 4 / 5 wheel up / down, at (x, y), or on the
+        // 1 click, 3 right click, 4 / 5 wheel up / down, 6 the left button let
+        // go (UiManager::mouseUp), at (x, y), or on the
         // focus panel's component `screen` (its drawn bounds' centre).
         enum Kind { Screen, Press, Wait, Hold, Check, Key, Mouse } kind;
         std::string screen;
@@ -230,6 +235,8 @@ private:
     std::array<double, 2> practiceClock_{-1, 0};  // the practice walk: (wall ms, song ms) first seen
     std::array<int, 3> volumes_{};                 // the options walk: the volumes before the sliders
     double lastNavMs_ = -1e9;                      // focus_to: the last press
+    int storeFocusPresses_ = 0;                    // store_guitars: the presses down to CHARACTERS
+    int storeStrums_ = 0;                          // store_guitars: the strums on CHARACTERS (W12F-06)
     int lagStrikes_ = 0;                           // the options walk: strums on the lag clicks
     bool encoreDeclined_ = false;
     std::string winTarget_;                        // career_win: the tour's last song                  // career_song: NO on the encore offer

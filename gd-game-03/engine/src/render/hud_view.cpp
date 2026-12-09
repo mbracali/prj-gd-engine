@@ -72,11 +72,36 @@ uint32_t value(const scene::Directory* dir, size_t i, uint32_t fallback) {
 
 HudView::~HudView() = default;
 
-void HudView::load(const GameData& data, scene::MiloLibrary& library, const std::string& hudFile) {
-    (void)data;
+void HudView::load(const GameData& data, scene::MiloLibrary& library, const std::string& hudFile, const std::string& language) {
     std::string file = hudFile;
     if (file.size() > 5 && file.compare(file.size() - 5, 5, ".milo") == 0) file.resize(file.size() - 5);
     hud_ = &library.load("hud/gen/" + file + ".milo_ps2");
+    youWinDraws_ = 0;
+    // The HUD's ObjectDir subdirectories: hud_sp / hud_vs / hud_coop name
+    // ../textures/og/eng/you_rock.milo, whose only object is youwin.tex, the
+    // "YOU ROCK!" picture youwin.mat maps [C data: the PanelDir's subdir
+    // list; youwin.tex is in no HUD milo]. ObjectDir loads its subdirs with
+    // the directory and resolves names through them, so youwin.mesh drew
+    // untextured (a white square) without them (W12F-08, #183). The file
+    // layer puts the language in a path's /eng/ (as the venues' star message
+    // and gd02 0x82276048) [C on gd02; I: the PS2's file layer the same].
+    if (const auto* own = hud_->root().self ? hud_->root().self->as<scene::DirObj>() : nullptr) {
+        auto& linked = hud_->root().linked;
+        for (std::string sub : own->objectDir.subdirs) {
+            if (const size_t at = sub.find("/eng/"); at != std::string::npos && !language.empty()) sub.replace(at + 1, 3, language);
+            std::string p = scene::findMiloRelative(data, hud_->path(), sub);
+            if (!data.exists(p)) {
+                SDL_Log("HUD %s: missing subdirectory %s", file.c_str(), p.c_str());
+                continue;
+            }
+            try {
+                const scene::Directory* d = &library.load(p).root();
+                if (std::find(linked.begin(), linked.end(), d) == linked.end()) linked.push_back(d);
+            } catch (const std::exception& e) {
+                SDL_Log("HUD %s: %s", file.c_str(), e.what());
+            }
+        }
+    }
     const bool coop = file == "hud_coop";
     parts_.clear();
     for (const auto& o : hud_->root().objects) {
@@ -345,6 +370,13 @@ void HudView::drive(const std::vector<PerformerState>& players, const PerformerS
     }
 }
 
+bool HudView::youWinTextured() const {
+    const scene::Mesh* m = hud_ ? hud_->find<scene::Mesh>("youwin.mesh") : nullptr;
+    const scene::Mat* mat = m && m->dir ? m->dir->resolve<scene::Mat>(m->mat) : nullptr;
+    const scene::Tex* tex = mat && mat->dir ? mat->dir->resolve<scene::Tex>(mat->diffuseTex) : nullptr;
+    return tex && tex->decoded && tex->width > 0 && tex->height > 0;
+}
+
 void HudView::setEnv(gfx::MaterialRenderer& mr, gfx::SceneCache& cache, const scene::Environ* env, const gfx::ScenePose& pose) {
     if (env == currentEnv_ && frameSet_) return;
     currentEnv_ = env;
@@ -359,6 +391,7 @@ void HudView::drawObject(gfx::MaterialRenderer& mr, gfx::SceneCache& cache, cons
     const gfx::ScenePose& pose = part ? part->pose : pose_;
     if (!o || depth > 16 || !pose.showing(o)) return;
     if (auto* m = o->as<scene::Mesh>()) {
+        if (!part && m->name == "youwin.mesh") ++youWinDraws_;
         setEnv(mr, cache, env, pose);
         const Mat4 world = gfx::toMat4(scene::compose(pose.world(m), base));
         const scene::Mat* mat = nullptr;

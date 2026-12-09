@@ -89,6 +89,9 @@ public:
         bool lefty[2] = {false, false};
         // user_options.lag_calibration (ms; CALIBRATE LAG) [C script gem_scroller].
         double lagMs = 0;
+        // user_options.Hyperspeed_Guitar / _Bass / _Drum (the Cheats menu's
+        // Hyperspeed; 1.0 off) -> player_status.hyperspeed [C script start_gem_scroller].
+        float hyperspeed[3] = {1.0f, 1.0f, 1.0f};
         // end_credits: kept by an end_credits_restart or for
         // thrufireandflames, else cleared [C script start_gem_scroller].
         bool endCredits = false;

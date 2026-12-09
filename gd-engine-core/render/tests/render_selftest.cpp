@@ -18,6 +18,7 @@
 
 #include "common/spirv_reflect.h"
 #include "gd/core/render/device.h"
+#include "gd/core/render/screen_fit.h"
 
 using namespace gd::core::render;
 
@@ -151,6 +152,29 @@ const uint8_t* at(const std::vector<uint8_t>& px, int w, int x, int y) { return 
 
 }  // namespace
 
+// Screen fit (W12F-20, #150): Fit is the games' old letterbox to the pixel,
+// Stretch the whole window, and a window point maps back to the same logical
+// point the picture shows there.
+void checkScreenFit() {
+    const FitRect a = fitRect(2400, 1080, 1280, 720, ScreenFit::Fit);  // a 20:9 phone
+    check(a.x == 240 && a.y == 0 && a.w == 1920 && a.h == 1080, "screen fit: 2400x1080 fit = 1920x1080 at x 240 (pillarbox)");
+    const FitRect b = fitRect(1280, 1024, 1280, 720, ScreenFit::Fit);
+    check(b.x == 0 && b.y == 152 && b.w == 1280 && b.h == 720, "screen fit: 1280x1024 fit = 1280x720 at y 152 (letterbox)");
+    const FitRect c = fitRect(2400, 1080, 1280, 720, ScreenFit::Stretch);
+    check(c.x == 0 && c.y == 0 && c.w == 2400 && c.h == 1080, "screen fit: 2400x1080 stretch = the whole window");
+    float lx = 0, ly = 0;
+    toLogical(0, 0, 2400, 1080, 1280, 720, lx, ly, ScreenFit::Stretch);
+    bool ok = std::fabs(lx) < 1e-3f && std::fabs(ly) < 1e-3f;
+    toLogical(2400, 1080, 2400, 1080, 1280, 720, lx, ly, ScreenFit::Stretch);
+    ok = ok && std::fabs(lx - 1280) < 1e-3f && std::fabs(ly - 720) < 1e-3f;
+    toLogical(240, 540, 2400, 1080, 1280, 720, lx, ly, ScreenFit::Fit);
+    ok = ok && std::fabs(lx) < 1e-3f && std::fabs(ly - 360) < 1e-3f;
+    check(ok, "screen fit: window corners map to the logical corners (stretch), the bar's edge to x 0 (fit)");
+    check(screenFitFromString("stretch") == ScreenFit::Stretch && screenFitFromString("fit") == ScreenFit::Fit &&
+              screenFitFromString("") == ScreenFit::Fit && screenFit() == ScreenFit::Fit,
+          "screen fit: setting values, default fit");
+}
+
 int main(int argc, char** argv) {
     Backend backend = Backend::OpenGL3;
     for (int i = 1; i + 1 < argc; ++i)
@@ -159,6 +183,7 @@ int main(int argc, char** argv) {
             return 2;
         }
     checkSpirv();
+    checkScreenFit();
     if (!SDL_Init(SDL_INIT_VIDEO)) {
         std::fprintf(stderr, "SDL_Init: %s\n", SDL_GetError());
         return 2;

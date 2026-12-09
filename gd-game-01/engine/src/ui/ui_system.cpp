@@ -301,6 +301,7 @@ public:
 
     void setFocus(const std::string& c) {
         if (c == focus_) return;
+        if (SDL_getenv("GD01_UILOG")) SDL_Log("ui: focus %s", c.c_str());  // development aid (walk store_character)
         std::string old = focus_;
         ui_.route("component_focus", {{"new_focus", sym(c)}, {"old_focus", sym(old)}, {"panel", Value::obj(this)},
                                       {"screen", Value::obj(ui_.current_)}});
@@ -2300,6 +2301,30 @@ void UiSystem::enterScreen(ScreenObj* next) {
     // A {helpbar set_display ...} belongs to the screen that sent it; the new
     // screen shows its own (helpbar ...) property unless its enter sets one.
     if (PanelObj* hb = panel("helpbar")) hb->hasOverride_ = false;
+    // UIScreen Enter (UIScreen_v6 0x208878) first unloads prev's panels (refcounted):
+    // a panel neither the new screen nor a pushed one uses is freed, and its next
+    // load reads the RndDir again, every component back to kNormal. The port keeps
+    // the scene, so it resets the states here. The scripts count on it: init_pic_state
+    // (sel_character) and MultiCharSelPanel Enter (0x14e190) only ever disable the
+    // locked characters, so a character bought in the store or opened by Unlock All
+    // stayed disabled until a restart (#181).
+    if (prev) {
+        auto uses = [](ScreenObj* sc, const std::string& pn) {
+            auto names = sc->panelNames();
+            return std::find(names.begin(), names.end(), pn) != names.end();
+        };
+        for (const std::string& pn : prev->panelNames()) {
+            bool kept = uses(next, pn);
+            for (ScreenObj* s : stack_) kept = kept || uses(s, pn);
+            PanelObj* p = panel(pn);
+            if (!p || kept || p->up_) continue;
+            if (p->scene_) {
+                if (SDL_getenv("GD01_UILOG")) SDL_Log("ui: unload %s", pn.c_str());  // development aid (walk store_character)
+                p->scene_->resetStates();
+            }
+            if (p->native_) p->native_->unload();
+        }
+    }
     bool going_back = prev && prev->back_ == next;
     for (const std::string& pn : next->panelNames())
         if (PanelObj* p = panel(pn); p && !p->up_) p->enter();
@@ -2395,8 +2420,16 @@ void UiSystem::startIn() {
     phase_ = Phase::In;
     phaseMs_ = 0;
     entering_ = true;
+    const uint64_t t0 = SDL_GetTicksNS();
     enterScreen(target_);
     entering_ = false;
+    // W12F-10 (#172): the CPU cost of a screen's enter (its panels' loads) and
+    // what the GPU holds once it is up; the walk menu_cycle checks the objects
+    // stay flat over song > menus > song round trips.
+    if (SDL_getenv("GD01_UILOG") && current_)
+        SDL_Log("ui: enter %s took %.1f ms, gpu objects %d textures, %d meshes, %.2f MB", current_->name().c_str(),
+                double(SDL_GetTicksNS() - t0) / 1e6, renderer_.liveTextures(), renderer_.liveMeshes(),
+                double(renderer_.liveBytes()) / 1048576.0);
     drawn_ = current_;
     if (noTransitions_ || !current_->flag("animate_transition", true)) finishTransition();
 }
@@ -2793,6 +2826,8 @@ bool UiSystem::mouse(float x, float y, bool click) {
     }
     if (!logos_.empty() || phase_ != Phase::Idle || !current_) return false;
     mouseX_ = x, mouseY_ = y;
+    // A dragged scrollbar keeps the pointer wherever it goes (W12F-12).
+    if (PanelObj* fp = focusPanel(); fp && fp->native_ && fp->native_->mouseCaptured()) return fp->native_->mouse(x, y, click);
     if (wheelHold_ && !click) {
         if (std::hypot(x - wheelX_, y - wheelY_) <= kWheelHoverSlack) return true;
         wheelHold_ = false;
@@ -2910,10 +2945,22 @@ bool UiSystem::mouse(float x, float y, bool click) {
 
 void UiSystem::wheel(int dir) {
     if (!logos_.empty() || phase_ != Phase::Idle || !current_) return;
-    const int b = dir < 0 ? Up : Down;
     wheelHold_ = true, wheelX_ = mouseX_, wheelY_ = mouseY_;
+    // A panel with its own list scrolls it (the Custom songs overlay, W12F-12).
+    if (PanelObj* fp = focusPanel(); fp && fp->native_ && fp->native_->wheel(dir)) return;
+    const int b = dir < 0 ? Up : Down;
     buttonDown(b, guitar_, 0);
     buttonUp(b, 0);
+}
+
+void UiSystem::mouseUp() {
+    if (!current_) return;
+    if (PanelObj* fp = focusPanel(); fp && fp->native_) fp->native_->mouseUp();
+}
+
+bool UiSystem::listScroll(float& offset, float& most, int& cursor) const {
+    PanelObj* fp = current_ ? focusPanel() : nullptr;
+    return fp && fp->native_ && fp->native_->listScroll(offset, most, cursor);
 }
 
 bool UiSystem::trackShowing() const {
@@ -3013,7 +3060,20 @@ void UiSystem::drawText(const std::string& font, const std::string& text, float 
     const FontMetrics* fm = res_ ? res_->font(font) : nullptr;
     if (!fm || text.empty() || height <= 0) return;
     // Laid out once at size 1 (one cell wide) and scaled: the line height is cellH / cellW.
-    TextCache& c = textCache_[font + "|" + text];
+    const std::string key = font + "|" + text;
+    if (textCache_.size() >= 256 && !textCache_.count(key)) {
+        // Changing texts (the FPS counter, timers) made a mesh per string they
+        // ever showed (W12F-10): the ones not drawn for a while are freed.
+        for (auto it = textCache_.begin(); it != textCache_.end();) {
+            if (it->second.used + 2048 < textFrame_) {
+                renderer_.deleteMesh(it->second.mesh);
+                it = textCache_.erase(it);
+            } else {
+                ++it;
+            }
+        }
+    }
+    TextCache& c = textCache_[key];
     if (!c.mesh) {
         TextStyle ts;
         ts.align = 0x11;

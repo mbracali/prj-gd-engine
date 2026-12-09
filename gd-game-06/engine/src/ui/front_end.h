@@ -30,6 +30,11 @@ public:
     ~FrontEnd();
     bool start();
     void handle(const InputEvent& e);
+    // A typed character on GH3's band name entry (ENTER BAND NAME, its
+    // ebn_marker focused): 'A'..'Z' or ' '. It becomes the flashing letter
+    // and is committed as the guitar's up / down then green would
+    // (band_advance_pointer). False when no band name is being entered.
+    bool typeBandName(char c);
     void frame(Canvas& c, double dtMs);
     qs::Vm& vm() { return *vm_; }
     ui::UiSystem& ui() { return *ui_; }

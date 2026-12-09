@@ -290,6 +290,10 @@ bool ComponentObj::handleNative(Interp& in, const std::string& msg, std::vector<
             }
         const float end = v->endFrame(name());
         float from = optionNumber(args, "range", 1, 0), to = optionNumber(args, "range", 2, end);
+        // (loop a b) (0x821E8EC8) [C]: the range, played over and over (the
+        // tutorials' pulsing t1_highlights.view stopped after one pass, #123).
+        const bool loop = option(args, "loop") != nullptr;
+        if (loop) from = optionNumber(args, "loop", 1, 0), to = optionNumber(args, "loop", 2, end);
         if (option(args, "dest")) from = v->frame(name()), to = optionNumber(args, "dest", 1, end);
         const float period = optionNumber(args, "period", 1, -1);
         const int units = int(optionNumber(args, "units", 1, float(kTaskUISeconds)));
@@ -297,7 +301,7 @@ bool ComponentObj::handleNative(Interp& in, const std::string& msg, std::vector<
         const Value* task = option(args, "name");
         std::string taskName;
         if (task && task->array->size() > 1) taskName = (*task->array)[1].str();
-        ui.animate(panel, name(), from, to, seconds, units, taskName);
+        ui.animate(panel, name(), from, to, seconds, units, taskName, loop);
         return true;
     }
     if (msg == "stop_animation") return ui.stopAnimation(panel, name()), true;

@@ -1,6 +1,8 @@
 // SPDX-License-Identifier: LicenseRef-GDE-PolyForm-NC-1.0.0-plus-terms
 // Guitar Dream Engine, https://github.com/mbracali/prj-gd-engine. See LICENSE and LICENSE-ADDITIONAL-TERMS.md.
 #include <SDL3/SDL_gamepad.h>
+#include <SDL3/SDL_init.h>
+#include <SDL3/SDL_joystick.h>
 #include <SDL3/SDL_keycode.h>
 
 #include "gd/core/inputs/controls.h"
@@ -122,4 +124,72 @@ GDCORE_TEST(inputs_drum_decoding) {
     g.b = g.leftStick = true;
     uint32_t big = 0;
     GDCORE_CHECK(in::decodeSoloFrets(g, &big) == 2u && big == 0u);
+}
+
+// W12F-35: a PS3 Guitar Hero guitar (12ba:0100) through SDL's PS3 driver sends
+// yellow (report bit 0) as SDL button 2 (West) and blue (bit 3) as button 3
+// (North). After normalizeGuitarLayout it reads as an Xbox guitar: yellow
+// North, blue West; a Rock Band PS3 guitar (12ba:0200) is left alone, and a
+// second call (a reconnect) does not swap it back.
+GDCORE_TEST(inputs_ps3_gh_guitar_yellow_blue) {
+    GDCORE_CHECK(in::swapsYellowBlue(0x12ba, 0x0100) && !in::swapsYellowBlue(0x12ba, 0x0200) && !in::swapsYellowBlue(0x1bad, 0x0004));
+    GDCORE_CHECK(in::swapMappingXY("0300,Guitar,a:b0,b:b1,x:b2,y:b3,leftx:a0,") == "0300,Guitar,a:b0,b:b1,y:b2,x:b3,leftx:a0,");
+    GDCORE_CHECK(in::swapMappingXY("g,xbox y-pad,a:b0,") == "g,xbox y-pad,a:b0,");  // the name is never touched
+    const bool inited = SDL_WasInit(SDL_INIT_GAMEPAD) != 0;
+    if (!inited && !SDL_InitSubSystem(SDL_INIT_GAMEPAD)) {
+        ctx.note(std::string("no SDL gamepad subsystem: ") + SDL_GetError());
+        return;
+    }
+    auto attach = [](uint16_t product) {
+        SDL_VirtualJoystickDesc d;
+        SDL_INIT_INTERFACE(&d);
+        d.type = SDL_JOYSTICK_TYPE_GUITAR;
+        d.vendor_id = 0x12ba, d.product_id = product;
+        d.naxes = SDL_GAMEPAD_AXIS_COUNT, d.nbuttons = SDL_GAMEPAD_BUTTON_COUNT, d.nhats = 0;
+        d.name = product == 0x0100 ? "Guitar Hero3 for PlayStation (R) 3 (virtual)" : "Harmonix Guitar for PlayStation(R)3 (virtual)";
+        const SDL_JoystickID id = SDL_AttachVirtualJoystick(&d);
+        // SDL maps a virtual gamepad by itself, not a virtual guitar: give it
+        // the mapping SDL's HIDAPI drivers make (buttons in SDL_GamepadButton order).
+        char guid[64];
+        SDL_GUIDToString(SDL_GetJoystickGUIDForID(id), guid, sizeof guid);
+        const std::string m = std::string(guid) + "," + d.name +
+                              ",a:b0,b:b1,x:b2,y:b3,back:b4,guide:b5,start:b6,leftstick:b7,rightstick:b8,leftshoulder:b9,"
+                              "rightshoulder:b10,dpup:b11,dpdown:b12,dpleft:b13,dpright:b14,leftx:a0,lefty:a1,rightx:a2,"
+                              "righty:a3,lefttrigger:a4,righttrigger:a5,";
+        SDL_AddGamepadMapping(m.c_str());
+        return id;
+    };
+    // Presses raw button `raw` (what SDL's PS3 driver sends) and reads the gamepad's yellow (North) and blue (West).
+    auto frets = [](SDL_JoystickID id, int raw, bool& yellow, bool& blue) {
+        SDL_Gamepad* pad = SDL_OpenGamepad(id);
+        if (!pad) return false;
+        SDL_Joystick* j = SDL_GetGamepadJoystick(pad);
+        SDL_SetJoystickVirtualButton(j, raw, true);
+        SDL_UpdateJoysticks();
+        yellow = SDL_GetGamepadButton(pad, SDL_GAMEPAD_BUTTON_NORTH);
+        blue = SDL_GetGamepadButton(pad, SDL_GAMEPAD_BUTTON_WEST);
+        SDL_SetJoystickVirtualButton(j, raw, false);
+        SDL_UpdateJoysticks();
+        SDL_CloseGamepad(pad);
+        return true;
+    };
+    const SDL_JoystickID gh = attach(0x0100), rb = attach(0x0200);
+    GDCORE_CHECK(gh && rb);
+    bool y = false, b = false;
+    // Before: the PS3 driver's yellow (button 2, West) is read as the blue fret.
+    GDCORE_CHECK(frets(gh, SDL_GAMEPAD_BUTTON_WEST, y, b) && !y && b);
+    GDCORE_CHECK(in::normalizeGuitarLayout(gh) && !in::normalizeGuitarLayout(rb));
+    GDCORE_CHECK(frets(gh, SDL_GAMEPAD_BUTTON_WEST, y, b) && y && !b);   // yellow -> North
+    GDCORE_CHECK(frets(gh, SDL_GAMEPAD_BUTTON_NORTH, y, b) && !y && b);  // blue -> West
+    GDCORE_CHECK(in::normalizeGuitarLayout(gh));                         // a reconnect: still swapped once
+    GDCORE_CHECK(frets(gh, SDL_GAMEPAD_BUTTON_WEST, y, b) && y && !b);
+    // The Rock Band guitar keeps SDL's layout: its yellow (bit 3) is North already.
+    GDCORE_CHECK(frets(rb, SDL_GAMEPAD_BUTTON_NORTH, y, b) && y && !b);
+    if (char* m = SDL_GetGamepadMappingForID(gh)) {
+        ctx.note(std::string("PS3 GH guitar mapping: ") + m);
+        SDL_free(m);
+    }
+    SDL_DetachVirtualJoystick(gh);
+    SDL_DetachVirtualJoystick(rb);
+    if (!inited) SDL_QuitSubSystem(SDL_INIT_GAMEPAD);
 }

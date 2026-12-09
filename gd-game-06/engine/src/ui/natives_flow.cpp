@@ -96,11 +96,32 @@ void addFlowNatives(qs::Vm& vm, FlowState& st) {
                           // Achievements_SongWon, send_leader_board_message].
                           "AddParam", "GetNetID", "CheckAndWriteMakerAchievement"})
         vm.addNative(n, yes);
-    for (const char* n : {"NetSessionFunc", "IsHost", "EnumContentFiles", "IsEnumContentFilesDamaged", "GetLatestContentIndexFile",
+    for (const char* n : {"IsHost", "EnumContentFiles", "IsEnumContentFilesDamaged", "GetLatestContentIndexFile",
                           "GetContentFolderIndexFromFile", "French", "German", "Spanish", "Italian", "IsCreated", "CompositeObjectExists",
                           "IsInNodeArray", "IsMovieInBuffer", "IsMoviePreLoaded", "GetGameProfileSetting"})
         vm.addNative(n, no);
     vm.addNative("EnumContentFilesFinished", yes);
+    // NetSessionFunc: no Xbox LIVE in the port, false. func = showsigninui /
+    // showmarketplaceui open the system's sign-in / marketplace blade; the
+    // scripts then wait for it to close (wait_for_blade_complete ->
+    // wait_for_sysnotify_unpause: the flag sysnotify_handle_unpause sets as
+    // the system unpauses). The port has no blade: it closes at once, so the
+    // store's DOWNLOADS goes on to the content scan and back to the store
+    // (before, the wait never ended: softlock, W12F-02 #165) [C scripts
+    // store_select_downloads, online_select_downloads, bootup_check_for_sign_in,
+    // wait_for_blade_complete, sysnotify_handle_unpause_console; I].
+    vm.addNative("NetSessionFunc", [](Vm& v, ScriptRun&, qb::Struct& p) {
+        if (const qb::Value* f = Vm::param(p, K("func")); f && (f->key == K("showsigninui") || f->key == K("showmarketplaceui")))
+            v.spawn(K("sysnotify_handle_unpause_console"), qb::Struct{});
+        return false;
+    });
+    // No system UI (guide, blades, notifications) ever pauses the port, so
+    // sysnotify_handle_unpause goes on and sysnotify_wait_until_safe does not
+    // wait (unregistered, their bare names read as true: the unpause returned
+    // before its flag, or waited for ever) [C scripts sysnotify_handle_unpause,
+    // sysnotify_wait_until_safe; I].
+    vm.addNative("ShouldGameBePausedDueToSysNotification", [](Vm&, ScriptRun&, qb::Struct&) { return false; });
+    vm.addNative("SystemUIDelayed", [](Vm&, ScriptRun&, qb::Struct&) { return false; });
     // GetDisplaySettings: a 16:9 frame (widescreen = 1) [I].
     vm.addNative("GetDisplaySettings", [](Vm&, ScriptRun& run, qb::Struct&) {
         if (qb::Struct* l = locals(run)) Vm::set(*l, K("widescreen"), Vm::makeInt(1));

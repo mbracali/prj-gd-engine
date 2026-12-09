@@ -13,8 +13,8 @@
 #   tools/walks.sh <gd01 binary> <Guitar Hero (PS2) .iso> [walk ...]
 #
 # Walks (all by default): selftest logo_skip band quickplay mouse enhanced
-# gamepads gamepads_pad store tutorial_pause. song_end and career_win are run by name (each plays a whole song),
-# tutorial_cartoons and tutorial_pulloff too (about 40 s each). "band" runs first when another walk needs its save.
+# gamepads gamepads_pad store store_character tutorial_pause. song_end and career_win are run by name (each plays a whole song),
+# tutorial_cartoons, tutorial_pulloff and tutorial_wrapup_vo too, intro_music too (about 40 s each), gpu_free and menu_cycle too (about 1-2 min), skip_intro too, screen_fit too, custom_preview too (needs the Rock Band .iso), custom_scroll too. "band" runs first when another walk needs its save.
 # The universal menus (universal_mechanisms.md) are covered by: logo_skip and
 # band (1.1.1 skips, 1.1.2 band naming, band_typing), mouse (1.1.3, credits skip,
 # song row hover, one Back in Enhanced),
@@ -24,12 +24,13 @@ bin="$(realpath "$1")"
 iso="$(realpath "$2")"
 shift 2
 walks=("$@")
-[ ${#walks[@]} -eq 0 ] && walks=(selftest logo_skip band quickplay mouse enhanced gamepads gamepads_pad store tutorial_pause)
+[ ${#walks[@]} -eq 0 ] && walks=(selftest logo_skip band quickplay mouse enhanced gamepads gamepads_pad store store_character tutorial_pause)
 
 work="$(mktemp -d "${TMPDIR:-/tmp}/gd01-walks.XXXXXX")"
 trap '[ -n "${WALK_KEEP:-}" ] && cp "$work"/*.log "$WALK_KEEP"/ ; rm -rf "$work"' EXIT
 fails=0
 seed=""
+extra_args=()  # more command-line arguments for run (custom_preview: --extra-disc)
 
 # run <name> <seconds to quit after> <GD01_KEYS> [VAR=value ...]: the log is $work/<name>.log.
 run() {
@@ -39,7 +40,7 @@ run() {
   [ -n "$seed" ] && cp -r "$seed/." "$work/$name/xdg/"
   (cd "$work/$name" && env XDG_DATA_HOME="$work/$name/xdg" SDL_VIDEO_DRIVER=offscreen SDL_AUDIO_DRIVER=dummy \
      GD01_UILOG=1 GD01_NO_DESKTOP_ENTRY=1 GD01_KEYS="$keys" GD01_SCREENSHOT="$work/$name/shot.bmp" \
-     GD01_SCREENSHOT_WALL="$quit" "$@" timeout "$(( quit / 1000 + 60 ))" "$bin" "$iso" >"$work/$name.log" 2>&1)
+     GD01_SCREENSHOT_WALL="$quit" "$@" timeout "$(( quit / 1000 + 60 ))" "$bin" "$iso" "${extra_args[@]}" >"$work/$name.log" 2>&1)
 }
 save() { echo "$work/$1/xdg/gd-engine/gd01"; }
 result() {  # <name> <ok 0/1> <what>
@@ -82,6 +83,137 @@ walk_band() {
   walk_band_typing
 }
 
+# Enhanced > Skip Intro (W12F-15, #169), with a band saved and no key
+# pressed: on, the logos (3 x 3 s) and ghintro.pss are skipped, so the title
+# (splash) is up within 8 s with no movie started; off (the control run), the
+# logos alone still hold it back at 8 s.
+walk_skip_intro() {
+  needs_band
+  local keep="$seed" s on off
+  for mode in on off; do
+    s="$work/skip_intro_seed_$mode" && rm -rf "$s" && cp -r "$keep" "$s"
+    printf '{"fps_counter": false, "skip_intro": %s}\n' "$([ $mode = on ] && echo true || echo false)" > "$s/gd-engine/gd01/enhanced.json"
+    seed="$s"
+    run "skip_intro_$mode" 8000 ""
+  done
+  seed="$keep"
+  on=$(( $(has skip_intro_on "goto_screen splash") && $(has skip_intro_on "skip intro: movie videos/ghintro.pss skipped") ))
+  [ "$(has skip_intro_on "movie .*: starts")" = 1 ] && on=0
+  off=$(( ! $(has skip_intro_off "goto_screen splash") && ! $(has skip_intro_off "skip intro:") ))
+  result skip_intro "$(( on && off ))" "on: no logos, no intro movie, the title within 8 s; off: still on the logos at 8 s"
+}
+
+# Enhanced > Screen Fit (W12F-20, #150), a 20:9 phone's window (2400 x 1080,
+# GD01_WINDOW) on the title with a band saved: fit, the 16:9 picture at
+# 240,0 1920x1080, the bar's inner edge at menu x 0 and the frame's outer 3%
+# each side black; stretch, the picture the whole window, the window's
+# corners at the menu's 0,0 and 1280,720, the frame's sides drawn
+# (GD01_SCREENFIT_PROBE logs the picture and the pointer; the shot is read back).
+walk_screen_fit() {
+  needs_band
+  local keep="$seed" s mode ok=1 sides
+  for mode in fit stretch; do
+    s="$work/screen_fit_seed_$mode" && rm -rf "$s" && cp -r "$keep" "$s"
+    printf '{"fps_counter": false, "skip_intro": true, "screen_mode": "windowed", "screen_fit": "%s"}\n' "$mode" > "$s/gd-engine/gd01/enhanced.json"
+    seed="$s"
+    run "screen_fit_$mode" 6000 "" GD01_WINDOW=2400x1080 GD01_SCREENFIT_PROBE=1
+    grep -m1 "screen fit" "$work/screen_fit_$mode.log" | sed 's/^.*screen fit/  screen fit/'
+    sides="$(python3 -I - "$work/screen_fit_$mode/shot.bmp" <<'PY'
+import struct, sys
+b = open(sys.argv[1], 'rb').read()
+off = struct.unpack_from('<I', b, 10)[0]
+hsize, w, h, _, bpp, comp = struct.unpack_from('<IiiHHI', b, 14)
+masks = struct.unpack_from('<IIII', b, 54) if (comp == 3 or hsize >= 56) and bpp == 32 else (0xff0000, 0xff00, 0xff, 0)
+H, bytes_px = abs(h), bpp // 8
+rgb = masks[:3]
+def drawn(x0, band):
+    n = a = 0
+    for y in range(0, H, 2):
+        row = off + y * ((w * bytes_px + 3) & ~3)
+        for x in range(x0, x0 + band, 2):
+            v = int.from_bytes(b[row + x * bytes_px: row + (x + 1) * bytes_px], 'little')
+            c = max(((v & m) >> ((m & -m).bit_length() - 1)) if m else 0 for m in rgb)
+            a += 1; n += c > 12
+    return n / a
+band = max(1, w * 3 // 100)
+print(w, H, "%.2f" % drawn(0, band), "%.2f" % drawn(w - band, band))
+PY
+)"
+    echo "  screen fit $mode: the shot ${sides:-not read} (width height, left / right drawn)"
+    if [ "$mode" = fit ]; then
+      grep -q "screen fit fit: window 2400x1080 .*picture 240,0 1920x1080, pointer (0.0,0.0)..(1280.0,720.0) from x 240" "$work/screen_fit_$mode.log" || ok=0
+      [ "${sides:-}" = "2400 1080 0.00 0.00" ] || ok=0
+    else
+      grep -q "screen fit stretch: window 2400x1080 .*picture 0,0 2400x1080, pointer (0.0,0.0)..(1280.0,720.0) from x 0" "$work/screen_fit_$mode.log" || ok=0
+      python3 -I -c "import sys; w,h,l,r=sys.argv[1].split(); sys.exit(0 if (w,h)==('2400','1080') and float(l)>0.05 and float(r)>0.05 else 1)" "${sides:-0 0 0 0}" || ok=0
+    fi
+  done
+  seed="$keep"
+  result screen_fit "$ok" "a 2400x1080 window: fit, the 16:9 picture between black bars, the pointer from the bar's edge; stretch, the whole window, drawn to its sides, the pointer from its corners"
+}
+
+# The intro movie plays alone (W12F-14, #182): first boot, logos (Enter), the
+# save (Enter), then the intro movie is left to play 8 s before red skips it.
+# The meta loop must not start while the movie plays, only after it ends.
+walk_intro_music() {
+  local keep="$seed"
+  seed=""
+  run intro_music 26000 "1500:keyReturn,9500:keyReturn,13000:keyReturn,23000:red"
+  seed="$keep"
+  local r
+  r="$(awk '/movie .*: starts/ { m = 1; s = 1 } /movie .*: ends/ { m = 0; e = 1 }
+            /menu music: .* starts/ { if (m) bad = 1; else if (e) after = 1 }
+            END { print (s && e && !bad && after) ? 1 : 0 }' "$work/intro_music.log")"
+  result intro_music "$r" "the menu music starts only after the intro movie, not over it"
+}
+
+# Custom songs preview off the UI thread (W12F-11, #173 / #189), with Rock Band
+# (the .iso beside GH1's, or RB_ISO=...) shared: the Rock Band folder opened,
+# then Down six times 100 ms apart (each row passed under the 400 ms settle
+# time asks for no preview), a rest, two more Downs and a rest. Exactly the two
+# rested songs are asked for; each plays with no UI frame over 50 ms while the
+# worker transcoded it (it took 250-400 ms inside one frame before), and its
+# window is at most 30 s (a song with no preview window was the whole song).
+walk_custom_preview() {
+  local rb="${RB_ISO:-$(dirname "$iso")/X360 - Rock Band (USA).iso}"
+  if [ ! -f "$rb" ]; then result custom_preview 0 "no Rock Band disc at $rb (RB_ISO=...)"; return; fi
+  extra_args=(--extra-disc "gd-game-05=$rb")
+  run custom_preview 11000 "3000:keyDown,3300:green,4000:keyDown,4100:keyDown,4200:keyDown,4300:keyDown,4400:keyDown,4500:keyDown,7000:keyDown,7100:keyDown" \
+    GD01_SKIP_BOOT=1 GD01_SCREEN=custom_songs GD01_PREVIEWLOG=1
+  extra_args=()
+  grep -E "^preview |additive: transcoded" "$work/custom_preview.log" | sed 's/^/  /'
+  local r
+  r="$(awk '/^preview .*: asked for/ { asked++ }
+            /^preview .*: plays/ { played++;
+                                   match($0, /\(([0-9]+) ms loop\)/, l); match($0, /meanwhile ([0-9]+) ms/, f)
+                                   if (l[1] + 0 > 30000 || f[1] + 0 > 50) bad = 1 }
+            END { print (asked == 2 && played == 2 && !bad) ? 1 : 0 }' "$work/custom_preview.log")"
+  result custom_preview "$r" "only the rested songs are previewed, each transcoded off the UI thread (no frame over 50 ms), at most 30 s"
+}
+
+# Custom songs scrolling (W12F-12, #174): with no other disc the overlay's
+# first folder is GH1's own songs, opened. The list is 206..614 (408 units),
+# rows 32, the bar at x 1066..1074; "scrollprobe" logs its offset / most /
+# cursor. Two wheel steps scroll 192 (3 rows a step) with the cursor still on
+# the folder (no preview starts); a click on the track's bottom takes the
+# thumb there (the list's end), dragged to the track's middle it is half way,
+# dragged up over the view tabs it is still the bar's (the top); after the
+# release a hover focuses the third row; three wheel steps scroll it away
+# (288) and Down brings the view back to the cursor (the fourth row, 96).
+walk_custom_scroll() {
+  run custom_scroll 7500 "3000:green,3600:scrollprobe,3700:wheeldown,3850:wheeldown,4000:scrollprobe,4100:click1070_613,4200:scrollprobe,4300:hover1070_410,4400:scrollprobe,4500:hover600_150,4600:scrollprobe,4700:release,4800:hover600_300,4900:scrollprobe,5000:wheeldown,5150:wheeldown,5300:wheeldown,5450:scrollprobe,5600:keyDown,5800:scrollprobe" \
+    GD01_SKIP_BOOT=1 GD01_SCREEN=custom_songs
+  grep -E "list scroll:" "$work/custom_scroll.log" | sed 's/^/  /'
+  local r
+  r="$(awk 'BEGIN { split("0:0 192:0 most:0 mid:0 0:0 0:2 288:2 96:3", want, " ") }
+            /list scroll: offset/ { n++; match($0, /offset ([0-9.]+) of ([0-9.]+), cursor (-?[0-9]+)/, m)
+                                    split(want[n], w, ":"); o = w[1] == "most" ? m[2] : w[1] == "mid" ? m[2] / 2 : w[1]
+                                    d = m[1] - o; if (d < 0) d = -d
+                                    if (d > 1 || m[3] != w[2] || m[2] < 300) bad = 1 }
+            END { print (n == 8 && !bad) ? 1 : 0 }' "$work/custom_scroll.log")"
+  result custom_scroll "$r" "the wheel and a dragged scrollbar scroll the list without moving the cursor; a button brings it back"
+}
+
 # NAME YOUR BAND with the keyboard (#76): letters typed straight in (H is
 # also a player 2 key: here it is a letter), Backspace deletes the last one,
 # Enter accepts the name "ROCKH".
@@ -98,6 +230,77 @@ walk_quickplay() {
   needs_band
   run quickplay 26000 "3000:keyDown,3300:keyReturn,6000:keyReturn,8500:keyReturn,11000:keyReturn,13500:keyReturn" GD01_SKIP_BOOT=1
   result quickplay "$(( $(has quickplay "goto_screen qp_selsong") && $(has quickplay "ui: start game") ))" "main > Quick Play > song > difficulty > the song plays"
+}
+
+# W12F-10 (#172): the GPU frees each song's venue. Quick Play's first song,
+# then Restart from the pause menu twice: the GPU's objects between songs
+# (venue freed) stay the same (before: a whole venue more each time, until
+# Vulkan ran out of memory and songs drew without their venue and HUD).
+walk_gpu_free() {
+  needs_band
+  local keep="$seed"
+  seed="$work/gpu_free_seed"
+  cp -r "$keep" "$seed"
+  echo '{"fps_counter": false}' > "$seed/gd-engine/gd01/enhanced.json"  # no text changing every frame
+  run gpu_free 50000 "${GPU_FREE_KEYS:-3000:keyDown,3300:keyReturn,6000:keyReturn,8500:keyReturn,11000:keyReturn,13500:keyReturn,22000:keyReturn,24000:keyDown,24500:keyReturn,27000:keyReturn,36000:keyReturn,38000:keyDown,38500:keyReturn,41000:keyReturn}" GD01_SKIP_BOOT=1
+  seed="$keep"
+  local counts
+  counts="$(grep -o "gpu objects before the venue: .*" "$work/gpu_free.log" | sed 's/gpu objects before the venue: //')"
+  echo "$counts" | sed 's/^/  /'
+  grep -o "gpu objects with the venue: .*" "$work/gpu_free.log" | head -1 | sed 's/^/  /'
+  result gpu_free "$(( $(echo "$counts" | grep -c .) >= 3 && $(echo "$counts" | sed -n '2,$p' | sort -u | wc -l) == 1 ))" \
+    "three song starts, the GPU's objects between songs the same (each venue freed)"
+}
+
+# W12F-10 (#172): song > menus > song round trips. Quick Play's first song,
+# then each round: the pause menu's Quit (Down x3) to the song list, Escape to
+# the main menu, Quick Play again and a song, the other one each round (I Love
+# Rock 'n Roll / alterna, then two rows down / nu_metal: the HUD's status
+# picture and the highway's surface change). The GPU's objects at each song
+# start (the last venue freed) and on each song list stay the same from the
+# second round on (before: two textures more on each character change, the
+# pictures replaced but never freed). Also logs each screen's enter cost.
+walk_menu_cycle() {
+  needs_band
+  local keep="$seed"
+  seed="$work/menu_cycle_seed"
+  cp -r "$keep" "$seed"
+  # No text changing every frame; MENU_CYCLE_BACKEND=local / opengl3 / sdl3 another backend (default vulkan).
+  # settings_version 3 (the current one) so an older file's "local" is not migrated to the default backend.
+  echo "{\"fps_counter\": false, \"settings_version\": 3${MENU_CYCLE_BACKEND:+, \"graphics_backend\": \"$MENU_CYCLE_BACKEND\"}}" > "$seed/gd-engine/gd01/enhanced.json"
+  local keys="3000:keyDown,3300:keyReturn,6000:keyReturn,8500:keyReturn,11000:keyReturn,13500:keyReturn" q=25000 i
+  for i in $(seq "${MENU_CYCLE_ROUNDS:-4}"); do
+    keys+=",$((q - 3000)):keyReturn,$((q - 1000)):keyDown,$((q - 700)):keyDown,$((q - 400)):keyDown,$q:keyReturn"
+    keys+=",$((q + 2500)):keyEscape,$((q + 5000)):keyReturn"
+    [ $((i % 2)) = 1 ] && keys+=",$((q + 7000)):keyDown,$((q + 7300)):keyDown"
+    keys+=",$((q + 7500)):keyReturn,$((q + 10000)):keyReturn,$((q + 12500)):keyReturn"
+    q=$((q + 24000))
+  done
+  run menu_cycle "$((q - 5000))" "$keys" GD01_SKIP_BOOT=1
+  seed="$keep"
+  local log="$work/menu_cycle.log" starts lists
+  grep -oE "start game: song [0-9]+.*character [a-z_]+" "$log" | sed 's/^/  /'
+  starts="$(grep -oE "gpu objects before the venue: .*" "$log" | sed 's/.*: //')"
+  lists="$(grep -oE "enter qp_selsong took .*" "$log" | sed 's/.*gpu objects //')"
+  grep -oE "enter [a-z_]+ took [0-9.]+ ms" "$log" | sed 's/^/  /'
+  echo "$starts" | sed 's/^/  song start: /'
+  echo "$lists" | sed 's/^/  song list: /'
+  # The texture and mesh counts must match exactly from the second round on.
+  # The MB total may rise a little early and level off: CoreRenderer::updateMesh
+  # keeps a reused mesh's buffer at the largest size it has needed (a high-water
+  # mark, never shrunk), so a dynamic mesh (panel text, the highway's strips)
+  # that once gets longer grows its buffer for good, at a frame-timing-dependent
+  # round. So the MB check is a bound: over the later rounds it moves less than
+  # 0.1 MB (the leak this guards was 0.2-0.4 MB per round, with the counts).
+  local counts_flat mb_flat
+  counts_flat=$(( $(echo "$starts" | sed -n '2,$p' | sed -E 's/, [0-9.]+ MB.*//' | sort -u | wc -l) == 1 && \
+    $(echo "$lists" | sed -n '3,$p' | sed -E 's/, [0-9.]+ MB.*//' | sort -u | wc -l) == 1 ))
+  mb_spread() { grep -oE '[0-9.]+ MB' | awk '{ v = $1 + 0; if (NR == 1 || v < lo) lo = v; if (NR == 1 || v > hi) hi = v }
+    END { print (NR == 0 || hi - lo < 0.1) ? 1 : 0 }'; }
+  mb_flat=$(( $(echo "$starts" | sed -n '2,$p' | mb_spread) && $(echo "$lists" | sed -n '3,$p' | mb_spread) ))
+  echo "  counts flat: $counts_flat, MB within 0.1: $mb_flat"
+  result menu_cycle "$(( $(echo "$starts" | grep -c .) >= 4 && $(echo "$lists" | grep -c .) >= 6 && counts_flat && mb_flat ))" \
+    "$(echo "$starts" | grep -c .) song starts over menu round trips, the GPU's texture and mesh counts between songs and on the song list the same (MB within 0.1)"
 }
 
 # Issue #43: the first song (I Love Rock 'n Roll) on autoplay, to its end and
@@ -118,7 +321,7 @@ walk_song_end() {
 # then Credits, skipped with green (1.1.1).
 walk_mouse() {
   needs_band
-  run mouse 24000 "3000:click640_554,5500:click520_376,8000:click200_190,8500:click200_252,9000:click480_455,9300:keyUp,9400:keyUp,9500:keyUp,9700:keyReturn,10500:click490_687,13000:click520_376,15500:click490_687,18000:click600_564,21000:green" GD01_SKIP_BOOT=1
+  run mouse 24000 "3000:click640_554,5500:click520_376,8000:click200_190,8500:click200_252,9000:click480_489,9300:keyUp,9400:keyUp,9500:keyUp,9700:keyReturn,10500:click490_687,13000:click520_376,15500:click490_687,18000:click600_564,21000:green" GD01_SKIP_BOOT=1
   local backs
   backs=$(grep -c "goto_screen options" "$work/mouse.log")
   result mouse "$(( $(json "$(save mouse)/enhanced.json" "d['internal_res'] == '720'") && backs >= 4 && $(has mouse "goto_screen credits") ))" \
@@ -219,6 +422,7 @@ walk_enhanced() {
   walk_easy_chords
   walk_enhanced_hdr
   walk_calibration_reset
+  walk_av_offsets
   walk_enhanced_backends
 }
 
@@ -229,7 +433,7 @@ walk_enhanced() {
 walk_no_transitions() {
   local keys="" keep="$seed" i ms_on ms_off
   run nt_default 6000 "3000:click640_554" GD01_SKIP_BOOT=1
-  for i in $(seq 0 38); do keys+="$((2500 + i * 60)):keyDown,"; done
+  for i in $(seq 0 41); do keys+="$((2500 + i * 60)):keyDown,"; done
   run nt_set 7000 "${keys}5500:keyReturn" GD01_SKIP_BOOT=1 GD01_SCREEN=enhanced_settings
   seed="$work/nt_set/xdg"
   run nt_on 6000 "3000:click640_554" GD01_SKIP_BOOT=1
@@ -250,7 +454,7 @@ walk_easy_chords() {
   s="$work/easy_chords_seed" && rm -rf "$s" && cp -r "$seed" "$s"
   printf '{}\n' > "$s/gd-engine/gd01/enhanced.json"
   seed="$s"
-  for i in $(seq 0 40); do keys+="$((2500 + i * 60)):keyDown,"; done  # down to Easy Chords
+  for i in $(seq 0 43); do keys+="$((2500 + i * 60)):keyDown,"; done  # down to Easy Chords
   mkdir -p "$work/ec_default" "$work/ec_on"
   run ec_default 8000 "${keys}5200:keyDown,5400:keyDown,5600:keyReturn" GD01_SKIP_BOOT=1 GD01_SCREEN=enhanced_settings GD01_DIALOG="$work/ec_default"
   run ec_on 8000 "${keys}5200:keyReturn,5600:keyDown,5800:keyDown,6000:keyReturn" GD01_SKIP_BOOT=1 GD01_SCREEN=enhanced_settings GD01_DIALOG="$work/ec_on"
@@ -276,10 +480,10 @@ walk_enhanced_backends() {
   s="$work/enhanced_backends_seed" && rm -rf "$s" && cp -r "$seed" "$s"
   printf '{"graphics_backend":"metal","audio_backend":"nope"}\n' > "$s/gd-engine/gd01/enhanced.json"
   seed="$s"
-  for i in $(seq 0 13); do keys+="$((2500 + i * 100)):keyDown,"; done  # down to Graphics Backend
+  for i in $(seq 0 15); do keys+="$((2500 + i * 100)):keyDown,"; done  # down to Graphics Backend
   keys+="4500:keyRight,4800:keyEscape,5100:keyRight,5400:keyEscape,"  # OpenGL3, Later; local, Later
   keys+="5700:keyDown,6000:keyReturn,6200:keyDown,6400:keyDown,6700:keyReturn,7000:keyEscape,"  # dropdown: OpenAL, Later
-  for i in $(seq 0 13); do keys+="$((7300 + i * 100)):keyUp,"; done  # up to MODES > Steam Deck
+  for i in $(seq 0 15); do keys+="$((7300 + i * 100)):keyUp,"; done  # up to MODES > Steam Deck
   run enhanced_backends 11000 "${keys}9800:keyReturn" GD01_SKIP_BOOT=1 GD01_SCREEN=enhanced_settings
   result enhanced_backends "$(( $(has enhanced_backends "backends: graphics vulkan, audio local") && \
     ! $(has enhanced_backends "restart:") && \
@@ -295,7 +499,7 @@ walk_enhanced_backends() {
   printf '{}\n' > "$s/gd-engine/gd01/enhanced.json"
   seed="$s"
   keys=""
-  for i in $(seq 0 13); do keys+="$((2500 + i * 100)):keyDown,"; done
+  for i in $(seq 0 15); do keys+="$((2500 + i * 100)):keyDown,"; done
   run enhanced_restart 12000 "${keys}4500:keyRight,5000:keyReturn" GD01_SKIP_BOOT=1 GD01_SCREEN=enhanced_settings
   seed="$keep"
   result enhanced_restart "$(( $(has enhanced_restart "restart: Enhanced Settings asked") && $(has enhanced_restart "backends: graphics opengl3, audio local") && \
@@ -315,6 +519,33 @@ walk_calibration_reset() {
     "Reset Calibration sets the audio and video delays back to 0 ms"
 }
 
+# Enhanced > Audio / Video Offset (W12F-37): the calibration's two results set
+# by hand, the rows under Reset Calibration. From 0: Right Right Left (audio
+# 1), Return (10 ms steps) Right (11), Down Left (video -10), Return (1 ms)
+# Right (-9). From 495 / -295: Right Right Left Return Right Right (audio held
+# at 500), Down Left (video held at -300), Return Right (-299).
+walk_av_offsets() {
+  needs_band
+  local s keys="" keep="$seed" i ok=1 start
+  for i in $(seq 0 12); do keys+="$((2500 + i * 100)):keyDown,"; done  # down to Audio Offset
+  for start in '{}' '{"audio_offset":"495","video_offset":"-295"}'; do
+    s="$work/av_offsets_seed" && rm -rf "$s" && cp -r "$keep" "$s"
+    printf '%s\n' "$start" > "$s/gd-engine/gd01/enhanced.json"
+    seed="$s"
+    if [ "$start" = '{}' ]; then
+      run av_offsets 8000 "${keys}4300:keyRight,4500:keyRight,4700:keyLeft,4900:keyReturn,5100:keyRight,5300:keyDown,5500:keyLeft,5700:keyReturn,5900:keyRight" \
+        GD01_SKIP_BOOT=1 GD01_SCREEN=enhanced_settings
+      [ "$(json "$(save av_offsets)/enhanced.json" "d['audio_offset'] == '11' and d['video_offset'] == '-9'")" = 1 ] || ok=0
+    else
+      run av_offsets_ends 8000 "${keys}4300:keyRight,4500:keyRight,4700:keyLeft,4900:keyReturn,5100:keyRight,5300:keyRight,5500:keyDown,5700:keyLeft,5900:keyReturn,6100:keyRight" \
+        GD01_SKIP_BOOT=1 GD01_SCREEN=enhanced_settings
+      [ "$(json "$(save av_offsets_ends)/enhanced.json" "d['audio_offset'] == '500' and d['video_offset'] == '-299'")" = 1 ] || ok=0
+    fi
+  done
+  seed="$keep"
+  result av_offsets "$ok" "Audio / Video Offset: Left / Right 1 ms, Return 10 ms steps, held at -300 .. 500"
+}
+
 # Enhanced > HDR (universal_mechanisms.md 1.2.2): from a file without the key
 # (None), Right steps the row through Emulated, True HDR (offscreen has no HDR
 # surface: the logged fallback to Emulated), None and Emulated again, each
@@ -328,7 +559,7 @@ walk_enhanced_hdr() {
   printf '{"bloom":"original","graphics_backend":"local","settings_version":2}\n' > "$s/gd-engine/gd01/enhanced.json"
   seed="$s"
   keys=""
-  for i in $(seq 0 22); do keys+="$((2500 + i * 100)):keyDown,"; done  # down to the HDR row
+  for i in $(seq 0 25); do keys+="$((2500 + i * 100)):keyDown,"; done  # down to the HDR row
   run enhanced_hdr 9000 "${keys}5000:keyRight,5800:keyRight,6600:keyRight,7400:keyRight" GD01_SKIP_BOOT=1 GD01_SCREEN=enhanced_settings
   result enhanced_hdr "$(( $(json "$(save enhanced_hdr)/enhanced.json" "d['hdr'] == 'emulated'") && $(has enhanced_hdr "hdr: mode none") && \
     $(has enhanced_hdr "hdr: mode emulated - Emulated") && $(has enhanced_hdr "hdr: mode true - True HDR unavailable.*Using Emulated") ))" \
@@ -456,6 +687,23 @@ walk_tutorial_pulloff() {
     "three pull-off runs (G+R+Y, strum, lift Y, R, G) count and end the trainer"
 }
 
+# The first tutorial's wrap-up (#123, W12F-29): wrapup1_1 (22.1 s, words to
+# 19.3 s) starts and the script leaves for tutorial_quit 19 s later. The
+# TutorialPanel's Exit (0x153d10) leaves the voice-over playing (its Unload
+# ends it), so the narrator finishes after the screen changes: the voice-over
+# stream ends 21+ s after play_vo (it was cut at 19 s).
+walk_tutorial_wrapup_vo() {
+  needs_band
+  run tutorial_wrapup_vo 40000 "4000:keyDown,4300:keyDown,4600:keyReturn,7000:keyReturn" GD01_SKIP_BOOT=1 GD01_TUTLOG=1 GD01_TUT_STATE=wrapup
+  local r
+  r="$(awk '/play_vo wrapup1_1/ { split($0, a, "tutorial "); split(a[2], b, " "); p = b[1] }
+            /goto_screen tutorial_quit/ { q = 1 }
+            /voice-over ended/ && p != "" && q { split($0, a, "tutorial "); split(a[2], b, " "); printf "%.1f", b[1] - p; exit }' \
+        "$work/tutorial_wrapup_vo.log")"
+  result tutorial_wrapup_vo "$(awk -v r="${r:-0}" 'BEGIN { print (r >= 21 ? 1 : 0) }')" \
+    "the wrap-up's voice-over plays to its end past tutorial_quit (${r:-?} s after play_vo, file 22.1 s)"
+}
+
 # Unlock Shop: Career > UNLOCK SHOP > Guitars > the Gibson ES-335 ($600),
 # SOLD, back out twice: the purchase is saved by the shop's autosave_goto.
 walk_store() {
@@ -467,6 +715,43 @@ walk_store() {
   seed="$keep"
   result store "$(( $(has store "goto_screen store_bought") && $(json "$(save store)/career.json" "d['profiles'][0]['careers']['medium']['cash'] == 49400 and d['profiles'][0]['careers']['medium']['items']['guitar:gibson_es335']['unlocked']") ))" \
     "buy the ES-335 for \$600, saved on leaving the shop"
+}
+
+# A character bought in the Unlock Shop is selectable at once (#181): Career
+# (Medium) > HERO, where Izzy Sparks (hair_metal) is locked and skipped; back,
+# UNLOCK SHOP > Characters > Izzy ($5000), SOLD, back out; HERO again now
+# stops on him. The sel_character panel is unloaded between the visits
+# (UIScreen Enter 0x208878), so init_pic_state's disabled pictures reset.
+walk_store_character() {
+  needs_band
+  local keep="$seed" keys="3000:keyReturn,5500:keyReturn,8000:keyDown,8500:keyReturn" t
+  for t in $(seq 11000 500 14000); do keys+=",$t:keyDown"; done
+  keys+=",15000:red,18000:keyDown,18300:keyDown,18800:keyReturn,21500:keyUp,21900:keyUp,22500:keyReturn,25000:keyReturn,27500:keyReturn,30000:red,32500:red,35500:keyUp,35800:keyUp,36300:keyReturn"
+  for t in $(seq 39000 500 42000); do keys+=",$t:keyDown"; done
+  career_seed "$work/storec_seed" medium 50000 band
+  seed="$work/storec_seed"
+  run store_character 45000 "$keys" GD01_SKIP_BOOT=1
+  seed="$keep"
+  local visits
+  visits=$(awk '/goto_screen sel_character_edit/ {n++} /focus sc_char_hair_metal.pic/ {h[n]=1} END {print (h[1] ? 1 : 0) (h[2] ? 1 : 0) n}' "$work/store_character.log")
+  result store_character "$(( $([ "$visits" = 012 ] && echo 1 || echo 0) && $(json "$(save store_character)/career.json" "d['profiles'][0]['careers']['medium']['cash'] == 45000 and d['profiles'][0]['careers']['medium']['items']['character:hair_metal']['unlocked']") ))" \
+    "Izzy locked on the first HERO visit, bought for \$5000, selectable on the next without a restart ($visits)"
+  walk_unlock_all_character
+}
+
+# Enhanced > Unlock All (cheat_unlock_all, campaign set_all_access): a new
+# Medium career's HERO screen stops on every character, Izzy and Grim too.
+walk_unlock_all_character() {
+  needs_band
+  local keep="$seed" keys="3000:keyReturn,5500:keyReturn,8000:keyDown,8500:keyReturn" t
+  for t in $(seq 11000 500 14500); do keys+=",$t:keyDown"; done
+  career_seed "$work/unlock_seed" medium 0 band
+  echo '{"cheat_unlock_all": true}' > "$work/unlock_seed/gd-engine/gd01/enhanced.json"
+  seed="$work/unlock_seed"
+  run unlock_all_character 17000 "$keys" GD01_SKIP_BOOT=1
+  seed="$keep"
+  result unlock_all_character "$(( $(has unlock_all_character "focus sc_char_hair_metal.pic") && $(has unlock_all_character "focus sc_char_grim.pic") ))" \
+    "Unlock All: Izzy and Grim selectable on HERO"
 }
 
 # The campaign's final song (Bark at the Moon, Expert) on autoplay: win_game,

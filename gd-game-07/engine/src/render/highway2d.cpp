@@ -56,11 +56,19 @@ constexpr SDL_Color kNormal{255, 255, 255, 255}, kStarTint{64, 255, 255, 255}, k
 
 }  // namespace
 
-bool Highway2D::init(const Globals& g, int difficulty, int players, int player) {
-    return initLayout(g, difficulty, players, players == 2 ? (player == 0 ? -1 : 1) : 0);
+float Highway2D::cheatHyperspeedScale(const Globals& g, float playerHyperspeed) {
+    // hyperspeed_scale = player_status.hyperspeed x battle_do_or_die_speed_scale,
+    // raised to Hyperspeed_Fastest; used when above 0 [C script difficulty_setup].
+    float scale = playerHyperspeed * num(g, "battle_do_or_die_speed_scale", 1.0f);
+    scale = std::max(scale, num(g, "Hyperspeed_Fastest", 0.68f));
+    return scale > 0 ? scale : 1.0f;
 }
 
-bool Highway2D::initLayout(const Globals& g, int difficulty, int players, int position) {
+bool Highway2D::init(const Globals& g, int difficulty, int players, int player, float hyperspeed) {
+    return initLayout(g, difficulty, players, players == 2 ? (player == 0 ? -1 : 1) : 0, hyperspeed);
+}
+
+bool Highway2D::initLayout(const Globals& g, int difficulty, int players, int position, float hyperspeed) {
     players = std::clamp(players, 1, 3);
     // One player: the "...1" tweaks; two players: the "...2" ones, each
     // highway's container moved by x_offset_p2 left (player 1) or right
@@ -133,6 +141,8 @@ bool Highway2D::initLayout(const Globals& g, int difficulty, int players, int po
             if (const qb::Value* s = d->st->find(qbkey::key("scroll_time"))) scroll = s->number();
     // Two players: scroll_time x p2_scroll_time_factor [C script difficulty_setup].
     if (two) scroll *= num(g, "p2_scroll_time_factor", 0.8f);
+    // The Cheats menu's Hyperspeed [C script difficulty_setup] (W12F-38).
+    scroll *= cheatHyperspeedScale(g, hyperspeed);
     travelMs_ = (scroll - num(g, "destroy_time", 1.0f)) * 1000.0f;
     // Enhanced > CHEATS > Hyperspeed (issue #94): shorten the gems' time on
     // screen so they travel faster; off (default), the data's own travel time.

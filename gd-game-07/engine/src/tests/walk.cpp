@@ -387,6 +387,25 @@ Walk::Walk(const std::string& name) : name_(name) {
             steps_.push_back({"quickplay_song_ended_fs", {Op(D, 4000), C}, 20000});
             steps_.push_back({"quickplay_setlist_fs", {}, 30000});
         }
+    } else if (name == "screen_fit") {
+        // W12F-20 (#150): a 20:9 phone's window (2400 x 1080). Screen Fit
+        // "fit": the 16:9 picture between black side bars, a touch on the
+        // bar's inner edge at menu x 0; "stretch": the picture is the whole
+        // window, its sides drawn, the window's corners at the menu's corners.
+        steps_ = boot;
+        steps_.push_back({"main_menu_fs",
+                          {"set:enhanced:screen_mode=windowed", "window:2400x1080", "set:enhanced:screen_fit=fit",
+                           Op("check:screen_fit=fit", 1000), "set:enhanced:screen_fit=stretch", Op("check:screen_fit=stretch", 1000),
+                           "set:enhanced:screen_fit=fit", Op("check:screen_fit=fit", 1000)},
+                          10000});
+    } else if (name == "skip_intro") {
+        // W12F-15 (#169): Enhanced > Skip Intro on from the start (the app
+        // sets it for this walk): the boot's logo and intro movies are kept
+        // from playing (PlayMovie), the rest of the boot goes on; the main
+        // menu's own movie is not one of them.
+        steps_ = boot;
+        steps_.insert(steps_.begin(), {"uistate_boot_iis", {"check:skipped_movies=atvi,ro_logo,ns_logo,band_intro"}, 30000});
+        steps_.push_back({"main_menu_fs", {Op("check:skipped_movies=atvi,ro_logo,ns_logo,band_intro", 3000)}, 10000});
     } else if (name == "attract") {
         // Idle on "press any button": after 110 s the attract mode plays a
         // song by itself; a button ends it [C scripts attract_mode_spawner,
@@ -655,6 +674,28 @@ Walk::Walk(const std::string& name) : name_(name) {
         steps_ = boot;
         steps_.push_back({"main_menu_fs", {D, D, C}, 10000});
         steps_.push_back({"quickplay_select_difficulty_fs", {B}, 20000});
+        steps_.push_back({"main_menu_fs", {}, 20000});
+    } else if (name == "av_offsets") {
+        // W12F-37: main menu -> OPTIONS -> ENHANCED: the Audio / Video Offset
+        // rows set by hand: Right / Left 1 ms, Select 10 ms steps (and back),
+        // the arrows clicked (row- / row+), the range's ends (-300 .. 500)
+        // kept, Reset Calibration back to 0.
+        steps_ = boot;
+        // CAREER wraps up to OPTIONS; the options' blue fret opens ENHANCED (the pad alone: no menu mouse here).
+        steps_.push_back({"main_menu_fs", {"wait", "wait", Action::Up, C}, 10000});
+        steps_.push_back({"options_select_option_fs", {"wait", Action::Fret3}, 20000});
+        steps_.push_back({"port_enhanced",
+                          {"check:enhanced:audio_offset=0", "check:enhanced:video_offset=0",
+                           "hover:row:audio_offset", Action::Right, Action::Right, "check:enhanced:audio_offset=2", Action::Left,
+                           "check:enhanced:audio_offset=1", C, Action::Right, "check:enhanced:audio_offset=11", "shot:enhanced_offsets", "click:row:audio_offset-",
+                           "check:enhanced:audio_offset=1", "click:row:audio_offset", "click:row:video_offset+", "check:enhanced:video_offset=1",
+                           "click:row:video_offset-", "click:row:video_offset-", "check:enhanced:video_offset=-1", "set:enhanced:audio_offset=499",
+                           "click:row:audio_offset+", "click:row:audio_offset+", "check:enhanced:audio_offset=500", "set:enhanced:video_offset=-299",
+                           "hover:row:video_offset", Action::Left, Action::Left, "check:enhanced:video_offset=-300", "click:row:calibrate_reset",
+                           "check:enhanced:audio_offset=0", "check:enhanced:video_offset=0",
+                           "rclick"},
+                          10000});
+        steps_.push_back({"options_select_option_fs", {B}, 20000});
         steps_.push_back({"main_menu_fs", {}, 20000});
     } else if (name == "enhanced_backends") {
         // GDCORE-010 (universal-menus.md "Backends"): main menu -> OPTIONS ->
@@ -1456,6 +1497,12 @@ bool Walk::act(const std::string& what, FrontEnd& fe, WalkHost& host) {
             }
         return bad.empty() ? true : fail("help bar:" + bad);
     }
+    if (starts("check:skipped_movies=")) {  // check:skipped_movies=<a,b,...>: the movies Skip Intro kept from playing, in order
+        std::string got;
+        for (const std::string& m : fe.ui().skippedMovies) got += (got.empty() ? "" : ",") + m;
+        std::printf("  skipped movies: %s (want %s)\n", got.c_str(), rest("check:skipped_movies=").c_str());
+        return got == rest("check:skipped_movies=") ? true : fail("Skip Intro skipped the movies '" + got + "'");
+    }
     if (starts("check:text:")) {  // check:text:<element id>!=<text>: the element's text is not that
         const std::string kv = rest("check:text:");
         const size_t ne = kv.find("!=");
@@ -1738,6 +1785,16 @@ bool Walk::act(const std::string& what, FrontEnd& fe, WalkHost& host) {
         const int got = v ? int(v->type == qb::Type::Float ? v->f[0] : float(v->i)) : 0;
         std::printf("  save: %s.%s = %d\n", tag.c_str(), field.c_str(), got);
         return got == std::atoi(kv.c_str() + eq + 1) ? true : fail("saved tag " + kv + " is " + std::to_string(got));
+    }
+    if (starts("window:")) {  // window:<w>x<h>: the window made that size (points, windowed)
+        int w = 0, h = 0;
+        if (std::sscanf(rest("window:").c_str(), "%dx%d", &w, &h) != 2) return fail("bad " + what);
+        host.walkWindowSize(w, h);
+        return true;
+    }
+    if (starts("check:screen_fit=")) {  // check:screen_fit=<fit|stretch>: the picture, the pointer mapping and the frame (W12F-20)
+        const std::string bad = host.walkScreenFit(rest("check:screen_fit="));
+        return bad.empty() ? true : fail("screen fit " + rest("check:screen_fit=") + ": " + bad);
     }
     if (starts("set:enhanced:")) {  // set:enhanced:<key>=<value>: an Enhanced option set
         const std::string kv = rest("set:enhanced:");

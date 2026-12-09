@@ -2,6 +2,8 @@
 // Guitar Dream Engine, https://github.com/mbracali/prj-gd-engine. See LICENSE and LICENSE-ADDITIONAL-TERMS.md.
 #include "render/renderer.h"
 
+#include "gd/core/render/screen_fit.h"
+
 #include <algorithm>
 #include <cmath>
 #include <cstdio>
@@ -349,15 +351,24 @@ int Renderer::createTexture(const Image& image, bool repeat) {
 }
 
 void Renderer::deleteTexture(int texture) {
-    if (core_ || !context_ || texture <= 0 || size_t(texture) >= textures_.size()) return;
+    if (texture <= 0 || texture == font_) return;
+    if (core_) return core_->deleteTexture(texture);  // W12F-10 (#172): the core backends free theirs too
+    if (!context_ || size_t(texture) >= textures_.size()) return;
     unsigned& id = textures_[size_t(texture)];
-    if (texture == font_ || !id) return;
+    if (!id) return;
+    if (auto it = targets_.find(texture); it != targets_.end()) {  // a render target: its framebuffer and depth too
+        bindMain();
+        gl::glDeleteFramebuffers(1, &it->second.fbo);
+        if (it->second.depth) gl::glDeleteRenderbuffers(1, &it->second.depth);
+        targets_.erase(it);
+    }
     gl::glDeleteTextures(1, &id);
     id = 0;
 }
 
 void Renderer::deleteMesh(int mesh) {
-    if (core_ || !context_ || mesh <= 0 || size_t(mesh) >= meshes_.size()) return;
+    if (core_) return core_->deleteMesh(mesh);
+    if (!context_ || mesh <= 0 || size_t(mesh) >= meshes_.size()) return;
     GpuMesh& m = meshes_[size_t(mesh)];
     if (!m.vao) return;
     gl::glDeleteBuffers(1, &m.vbo);
@@ -367,11 +378,20 @@ void Renderer::deleteMesh(int mesh) {
 }
 
 int Renderer::liveTextures() const {
+    if (core_) return core_->liveTextures();
     return int(std::count_if(textures_.begin(), textures_.end(), [](unsigned t) { return t != 0; }));
 }
 
 int Renderer::liveMeshes() const {
+    if (core_) return core_->liveMeshes();
     return int(std::count_if(meshes_.begin(), meshes_.end(), [](const GpuMesh& m) { return m.vao != 0; }));
+}
+
+size_t Renderer::liveBytes() const { return core_ ? core_->liveBytes() : 0; }
+
+void Renderer::gpuCounters(uint64_t& passes, uint64_t& uploads) const {
+    passes = uploads = 0;
+    if (core_) core_->counters(passes, uploads);
 }
 
 void Renderer::updateTexture(int texture, const Image& image) {
@@ -506,10 +526,11 @@ void Renderer::beginFrame(SDL_Color clear) {
         }
     }
     bindMain();
-    float scale = std::min(w / kScreenW, h / kScreenH);
-    int vw = int(kScreenW * scale), vh = int(kScreenH * scale);
-    viewport_[0] = (w - vw) / 2;
-    viewport_[1] = (h - vh) / 2;
+    // Enhanced > Screen (W12F-20, #150): letterboxed (fit) or the whole window (stretch).
+    const gd::core::render::FitRect fit = gd::core::render::fitRect(w, h, kScreenW, kScreenH);
+    const int vw = fit.w, vh = fit.h;
+    viewport_[0] = fit.x;
+    viewport_[1] = fit.y;
     viewport_[2] = vw;
     viewport_[3] = vh;
 
@@ -591,7 +612,7 @@ int Renderer::createRenderTarget(int width, int height) {
     if (!ok) return 0;
     textures_.push_back(tex);
     int handle = static_cast<int>(textures_.size()) - 1;
-    targets_[handle] = {fbo, width, height};
+    targets_[handle] = {fbo, width, height, depth};
     return handle;
 }
 
@@ -882,7 +903,8 @@ void Renderer::endWide() {
 
 void Renderer::clip43() {
     if (core_) return core_->clip43();
-    int w = std::min(viewport_[2], viewport_[3] * 4 / 3);
+    // The 4:3 middle; stretched, the frame's own 3/4 (widened as the frame is).
+    int w = gd::core::render::screenFit() == gd::core::render::ScreenFit::Stretch ? viewport_[2] * 3 / 4 : std::min(viewport_[2], viewport_[3] * 4 / 3);
     gl::glScissor(viewport_[0] + (viewport_[2] - w) / 2, viewport_[1], w, viewport_[3]);
 }
 
@@ -1099,11 +1121,8 @@ void Renderer::windowToMenu(float x, float y, float& mx, float& my) const {
     SDL_GetWindowSizeInPixels(window_, &w, &h);
     float density = SDL_GetWindowPixelDensity(window_);
     if (density <= 0) density = 1;
-    float scale = std::min(w / kScreenW, h / kScreenH);
-    float vw = kScreenW * scale, vh = kScreenH * scale;
-    float ox = (w - vw) / 2, oy = (h - vh) / 2;
-    mx = (x * density - ox) / vw * kScreenW;
-    my = (y * density - oy) / vh * kScreenH;
+    // Letterboxed or stretched as the picture is (Enhanced > Screen, W12F-20).
+    gd::core::render::toLogical(x * density, y * density, float(w), float(h), kScreenW, kScreenH, mx, my);
 }
 
 void Renderer::fillRect(float x, float y, float w, float h, SDL_Color c) {

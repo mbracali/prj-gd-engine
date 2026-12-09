@@ -265,6 +265,22 @@ void SongHooks::begin(SongScreen& s) {
     nowMs_ = s.startMs() - 3000;
     winMovie_ = false;
     transitionAt_ = -1e18, startRendered_ = false;
+    trFe_.clear(), trFeAt_ = 0;
+    if (s.introCameras() == "cameras_careerintro")
+        if (const qb::Value* tv = fe_.vm().global(K("Common_CareerIntro_Transition")); tv && tv->st)
+            if (const qb::Value* tab = tv->st->find(K("ScriptTable")); tab && tab->arr) {
+                for (const qb::Value& e : tab->arr->values) {
+                    const qb::Value* scr = e.st ? e.st->find(K("scr")) : nullptr;
+                    const qb::Value* tm = e.st ? e.st->find(K("time")) : nullptr;
+                    if (!scr) continue;
+                    if (scr->key == K("disable_pause") || scr->key == K("CareerIntro_Transition_EcstacyOfGold") ||
+                        scr->key == K("CareerIntro_Transition_TitleCard"))
+                        trFe_.push_back({tm ? double(tm->number()) : 0.0, scr->key});
+                    // ResetSlomo: enable_pause once transition_playing = false (its end) [C script].
+                    if (scr->key == K("CareerIntro_Transition_ResetSlomo")) trFe_.push_back({s.leadInMs(), K("enable_pause")});
+                }
+                std::stable_sort(trFe_.begin(), trFe_.end(), [](const auto& a, const auto& b) { return a.first < b.first; });
+            }
     // play_intro: current_intro = the transition's sequence props (fast:
     // fastintro_sequence_props) [C scripts play_intro, Common_*_Transition];
     // no play_intro (Immediate): no intro sounds.
@@ -514,6 +530,15 @@ void SongHooks::introAndEndMedia(SongScreen& s, double now) {
     if (!startRendered_ && now >= transitionAt_ + 100) {
         startRendered_ = true;
         vm.spawn(K("Transition_StartRendering"), qb::Struct{});
+    }
+    // careerintro's front-end entries at their (game) times: the Ecstasy of
+    // Gold sound event and the title card (its waits ignoreslomo: the
+    // front-end VM's real-time clock) [C data Common_CareerIntro_Transition].
+    while (trFeAt_ < trFe_.size() && now >= s.startMs() - s.leadInMs() + trFe_[trFeAt_].first) {
+        const uint32_t scr = trFe_[trFeAt_++].second;
+        SDL_Log("transition: careerintro %s at %.0f ms", qbkey::name(scr).c_str(), now);
+        if (scr == K("disable_pause") || scr == K("enable_pause")) vm.run(scr, qb::Struct{});
+        else spawnTracked(scr, qb::Struct{}, nullptr, k_.spawned);
     }
     const qb::Value* ci = vm.global(K("current_intro"));
     const bool noIntro = Vm::number(vm.global(K("show_boss_helper_screen")), 0) == 1 || Vm::number(vm.global(K("is_attract_mode")), 0) == 1;
@@ -1402,6 +1427,14 @@ void SongHooks::end(bool killed) {
     for (auto& r : fe_.vm().runs())
         if (runs_.count(r->id) || r->type == K("song_event_scripts")) r->finished = true;
     runs_.clear();
+    // careerintro's title card and Ecstasy of Gold: their OnExitRun
+    // (CareerIntro_Transition_TitleCard_Destroy / _EcstacyOfGold_Destroy) when
+    // killed with the song [C scripts guitar_transitions_metallica.qb].
+    if (trFeAt_ > 0) {
+        fe_.vm().run(K("CareerIntro_Transition_TitleCard_Destroy"), qb::Struct{});
+        fe_.vm().run(K("CareerIntro_Transition_EcstacyOfGold_Destroy"), qb::Struct{});
+    }
+    trFe_.clear(), trFeAt_ = 0;
     fx_.clear();
     bolts_.clear();
     destroyProxies();

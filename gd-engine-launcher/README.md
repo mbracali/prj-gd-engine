@@ -43,6 +43,12 @@ three buttons:
   is checked and saved for that game.
 - **Explore models**: the disc's 3D models, grouped and searchable, in a
   viewer that turns, zooms, pans and plays their animations (below).
+- **Graphics** (W12F-19b, #186): the game's graphics API (Vulkan, SDL3 GPU,
+  OpenGL3, Local) and internal resolution, or "Game default". They are the
+  game's own Enhanced Settings `graphics_backend` / `internal_res`, read and
+  written in its `enhanced.json` (its save folder, in the game's own shape;
+  `game_settings.cpp`), so a game whose default API fails on a device can be
+  switched before it starts. `--graphics-selftest` checks every game's shape.
 
 A row is lit (green) when its game is ready to play and has a disc. Disc
 images are found by themselves in these `original_isos/` folders:
@@ -79,6 +85,7 @@ Controls (keyboard, mouse, gamepad or guitar; the colours are the frets):
 | Back (red) | Esc, Backspace, right click | B, Back | red fret |
 | Load ISO (yellow) | L | Y | yellow fret |
 | Explore models (blue) | E | X | blue fret |
+| Graphics (orange) | G | LB | orange fret |
 
 The mouse points and clicks every button; the wheel scrolls. (The list has no
 legend of these keys: its buttons say what they do.)
@@ -177,7 +184,15 @@ character to get it back). A character with a guitar, bass or drum kit shows
 a **Show instrument** checkbox under its card (a click, `I`, or the left
 stick's click; `GdExplorer::has_instrument` / `show_instrument`, gdul 0.1.6,
 read only when the module's `size` covers them); the choice stays for the
-next models.
+next models. A **Light** slider under it (a drag, its - / + buttons, `[` /
+`]`, or the right shoulder held + the D-pad's down / up; 25% to 300%, a
+double click on it goes back to 100%) sets how bright the module lights the
+models (`GdExplorer::set_brightness`, optional; the module returns 1 when
+the model shown takes it, so a GH III-family venue on its own lights shows
+no slider); it stays for the launcher's run. The GH III family (gd04, gd06,
+gd07, gd10) draws its models with the band's own material shaders under a
+portrait light (an ambient and a key light from the camera) whose lit front
+averages about the model's own colours; `tests/explore_light.sh` checks it.
 
 The list is grouped by kind; a group's header opens and closes it (click it,
 or green on it; left closes and right opens it; a search shows every match).
@@ -231,6 +246,7 @@ iso_probe.*     disc identification: ISO 9660 (PVD, root folder, SYSTEM.CNF
 module_host.*   loads a game module and runs it in the window, or opens its
                 model explorer (below)
 explorer.cpp    the Explore models screen (list, groups, search, viewer, camera)
+game_settings.* a game's graphics API / internal resolution in its enhanced.json (Graphics)
 ui_sounds.*     the menu sounds (a game's, from its disc, or built-in) on SDL's audio device
 palette.h       the launcher's colours
 action_log.*    the action log
@@ -479,7 +495,7 @@ A new game needs a recipe in `scripts/build.sh` (`build_module_NN`): see
 
 | Variable | Effect |
 |---|---|
-| `GDUL_SCRIPT="<ms>:<cmd>[=<arg>];..."` | commands at those times since start: `up down left right green red yellow blue`, `drop=<file>` (a real drop event), `play=<game id>`, `explore=<game id>`, `shot=<file.bmp>`, `drag=1\|0` (the drop overlay), `toast=<text>`, `folders` (the disc folders dialog), `quit`; in the explorer also `collapse=<group text>\|all`, `expand=<group text>\|all`, `pick=<text>` (the first model whose name or path has it, shown at once), `search=<text>`, `orbit=<yaw>,<pitch>` (degrees), `zoom=<factor>`, `pan=<x>,<y>`, `clip=next`, `reset`, `turntable=0\|1`, `instrument=0\|1` (the Show instrument checkbox) |
+| `GDUL_SCRIPT="<ms>:<cmd>[=<arg>];..."` | commands at those times since start: `up down left right green red yellow blue`, `drop=<file>` (a real drop event), `play=<game id>`, `explore=<game id>`, `shot=<file.bmp>`, `drag=1\|0` (the drop overlay), `toast=<text>`, `folders` (the disc folders dialog), `quit`; in the explorer also `collapse=<group text>\|all`, `expand=<group text>\|all`, `pick=<text>` (the first model whose name or path has it, shown at once), `search=<text>`, `orbit=<yaw>,<pitch>` (degrees), `zoom=<factor>`, `pan=<x>,<y>`, `clip=next`, `reset`, `turntable=0\|1`, `instrument=0\|1` (the Show instrument checkbox), `light=<x>` (the Light control, 1 = 100%) |
 | `GDUL_WINDOW=<w>x<h>` | the starting window size |
 | `GDUL_GAME_QUIT_AFTER=<ms>` | quits each game that long after it starts |
 | `GDUL_GAME_ARGS="..."` | more arguments for the game, before the disc |

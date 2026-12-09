@@ -6,6 +6,7 @@
 #include "ui/natives_gh4.h"
 #include "data/disc.h"
 
+#include <algorithm>
 #include <string_view>
 
 #include "audio/sound_buss.h"
@@ -270,23 +271,83 @@ void FrontEnd::frame(Canvas& c, double dtMs) {
                 const qb::Value* nm = qs::Vm::param(bi, qbkey::key("name"));
                 if (!nm || nm->str.empty()) qs::Vm::set(bi, qbkey::key("name"), qs::Vm::makeString("The Glitches"));
                 SDL_Log("The Glitches (gh4): unlock_all_profiles, purchase_all_profiles");
-                // The Glitches is a returning band (everything unlocked), so its
-                // career intro is done: without this, picking a career difficulty
-                // runs the first-play intro (career_select_difficulty_flow_state_func,
-                // not progression_check_intro_complete) which auto-plays the
-                // gh4_1_intro_tier song through a cutscene-driven path; with it,
-                // career takes the normal route to the gig board / set list, which
-                // starts songs exactly as quick play does [C scripts
-                // career_menu_flow.qb, progression_check_intro_complete].
-                // ... and its gig-board intro movies (GHM_Movie1..3) are seen, so
-                // the gig board builds the set list straight away instead of
-                // playing a movie, autosaving and returning to the hub on the
-                // first few visits (ui_gig_posters_spawned gates the set list on
-                // career_<part>_movies_played) [C scripts ui_gig_posters.qb].
-                for (const char* p : {"guitar", "bass", "drum", "vocals", "band"}) {
-                    qs::Vm::set(bi, qbkey::key(std::string("career_intro_") + p + "_complete"), qs::Vm::makeInt(1));
-                    qs::Vm::set(bi, qbkey::key(std::string("career_") + p + "_movies_played"), qs::Vm::makeInt(3));
+                // W12F-18 (#171): a new band's career opens as the original's
+                // does. career_select_difficulty_flow_state_func sends a band
+                // whose career_intro_<part>_complete is 0 to the intro gig
+                // (uistate_play_song gig_num 1: gh4_1_intro_tier at z_Forum),
+                // Transition_SelectTransition plays it with the careerintro
+                // transition (Metallica walking up onto the stage), its encore
+                // win runs progression_set_intro_complete, and the gig board
+                // then plays GHM_Movie1..3 (career_<part>_movies_played) on its
+                // first visits; both are saved in band_info, so they play once
+                // [C scripts career_menu_flow.qb, guitar_progression.qb,
+                // guitar_transitions_metallica.qb, ui_gig_posters.qb]. The port
+                // no longer marks them seen. GD10_SKIP_CAREER_INTROS=1 (the
+                // walks other than career_intro, a development aid) marks them
+                // seen as the original's debug SkipCareerIntros does
+                // [C script guitar_debug_menu.qb].
+                if (SDL_getenv("GD10_SKIP_CAREER_INTROS"))
+                    for (const char* p : {"guitar", "bass", "drum", "vocals", "band"}) {
+                        qs::Vm::set(bi, qbkey::key(std::string("career_intro_") + p + "_complete"), qs::Vm::makeInt(1));
+                        qs::Vm::set(bi, qbkey::key(std::string("career_") + p + "_movies_played"), qs::Vm::makeInt(3));
+                    }
+                // The career's song tags as SetupSongtags makes them on a new
+                // save (<song><part><difficulty> = default_songtags_with_difficulty:
+                // unlocked 0, stars 0, ...) [C scripts reset_globaltags,
+                // format_globaltag_song_checksum; data default_songtags_with_difficulty].
+                // The port has no SetupSongtags, so they were missing, and:
+                // - career_select_difficulty_flow_state_func plays the intro gig
+                //   only while its first song's tag reads unlocked = 0, and
+                //   Progression_SongWon offers its encore (The Unforgiven) only
+                //   while that one does: a missing tag skipped straight to the
+                //   encore song [C scripts; data gh4_1_intro_tier];
+                // - progression_check_all_songs_complete reads each song's stars
+                //   into the same local: a missing tag kept the last song's, so
+                //   once a song was won every career song read complete and the
+                //   credits played after the next win [C script].
+                // Only tags not there (a band's own stay). The Glitches has
+                // everything unlocked (unlocked = 1, as GlobalTags_UnlockAll
+                // sets it), except the intro gig's songs while that part's intro
+                // is still to play (W12F-18).
+                const qb::Value* defs = vm_->global(qbkey::key("default_songtags_with_difficulty"));
+                // get_difficulty_text_nl: difficulty_list_props.<d>.text_nl_real
+                // (easy_rhythm, easy, medium, hard, expert) [C script, data].
+                std::vector<std::string> diffs;
+                const qb::Value* dl = vm_->global(qbkey::key("difficulty_list"));
+                const qb::Value* dp = vm_->global(qbkey::key("difficulty_list_props"));
+                if (dl && dl->arr && dp && dp->st)
+                    for (const qb::Value& d : dl->arr->values)
+                        if (const qb::Value* e = dp->st->find(d.key); e && e->st)
+                            if (const qb::Value* t = e->st->find(qbkey::key("text_nl_real")); t && !t->str.empty()) diffs.push_back(t->str);
+                std::vector<uint32_t> introSongs;
+                if (const qb::Value* it = vm_->global(qbkey::key("gh4_1_intro_tier")); it && it->st)
+                    if (const qb::Value* ss = it->st->find(qbkey::key("songs")); ss && ss->arr)
+                        for (const qb::Value& v : ss->arr->values) introSongs.push_back(v.key);
+                int seeded = 0, introLocked = 0;
+                for (const char* part : {"guitar", "bass", "drum", "vocals", "band"}) {
+                    const qb::Value* done = qs::Vm::param(bi, qbkey::key(std::string("career_intro_") + part + "_complete"));
+                    const bool introPending = !done || done->i == 0;
+                    // GH4_Career_<part>_Songs: its tiers' songs [C data].
+                    const qb::Value* lv = vm_->global(qbkey::key(std::string("GH4_Career_") + part + "_Songs"));
+                    const qb::Value* nt = lv && lv->st ? lv->st->find(qbkey::key("num_tiers")) : nullptr;
+                    if (!defs || !defs->st || !nt) continue;
+                    for (int t = 1; t <= nt->i; ++t) {
+                        const qb::Value* tier = vm_->globals().field(*lv->st, qbkey::key("tier" + std::to_string(t)));
+                        const qb::Value* songs = tier && tier->st ? vm_->globals().field(*tier->st, qbkey::key("songs")) : nullptr;
+                        if (!songs || !songs->arr) continue;
+                        for (const qb::Value& song : songs->arr->values)
+                            for (const std::string& d : diffs) {
+                                const uint32_t tag = qbkey::key(qbkey::name(song.key) + part + d);
+                                if (vm_->globalTags.count(tag)) continue;
+                                qb::Struct& st = vm_->globalTags[tag];
+                                for (const qb::Item& item : vm_->globals().expand(*defs->st)) qs::Vm::set(st, item.name, item.value);
+                                const bool intro = std::find(introSongs.begin(), introSongs.end(), song.key) != introSongs.end();
+                                qs::Vm::set(st, qbkey::key("unlocked"), qs::Vm::makeInt(intro && introPending ? 0 : 1));
+                                ++seeded, introLocked += intro && introPending;
+                            }
+                    }
                 }
+                if (seeded) SDL_Log("career: %d song tags set up (default_songtags_with_difficulty), %d intro gig ones locked", seeded, introLocked);
                 // Singleplayer career needs a chosen character: the port has no
                 // Create-A-Rocker, so last_singleplayer_character is never set by
                 // the CAS paths (choose_character_to_play, exit_save_changes) and

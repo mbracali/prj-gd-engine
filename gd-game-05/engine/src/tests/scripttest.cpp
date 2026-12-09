@@ -206,7 +206,15 @@ void checkLanguage(Checker& c) {
     c.equal(s.v("a").str(), "two_or_three", "switch with a list of keys");
     c.equal(s.v("b").str(), "other", "switch default");
     c.equal(s.v("c").str() + " " + s.v("d").str(), "second third", "cond and its default");
-    c.check(s.v("e").isUnhandled() && !s.v("e").truthy(), "a false if is kDataUnhandled (false)");
+    c.check(s.v("e").type == Value::Type::Int && s.v("e").integerValue() == 0, "a false if returns 0, not kDataUnhandled");
+    // W12F-06 (#148): store_screen's BUTTON_DOWN_MSG ends in store_panel
+    // update_index, whose last form is an `if` that is false on a one-item
+    // list; the press is still handled, so it never reaches store_panel's
+    // hidden category buttons.
+    s.run("{new Object scr (nav ($b) {cond ({== $b 1} {do ($old 0) {if {!= $old 0} {set $moved 1}}}) (TRUE kDataUnhandled)})}"
+          "{set $nav1 {scr nav 1}}"
+          "{set $nav2 {scr nav 2}}");
+    c.check(!s.v("nav1").isUnhandled() && s.v("nav2").isUnhandled(), "a handler ending in a false if handles the message");
     c.equal(s.v("f").str(), "yes", "if_else");
     c.equal(s.v("g").str(), "6", "func with params");
     c.equal(s.v("h").str() + " " + s.v("x").str(), "10 100", "do locals are restored");

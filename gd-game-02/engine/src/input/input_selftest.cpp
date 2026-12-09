@@ -432,6 +432,43 @@ int runInputChecks() {
                   report.find("Xbox 360 Controller (virtual)") != std::string::npos &&
                   report.find("GH2 type hx_guitar_xbox_new") != std::string::npos,
               "the report lists both controllers with their GH2 types");
+
+        // W12F-35: a PS3 Guitar Hero guitar (12ba:0100) through SDL's PS3
+        // driver sends yellow (report bit 0) as West and blue (bit 3) as
+        // North; its mapping is swapped as it connects, so it plays as an
+        // Xbox guitar: West yellow, North blue (it takes the Xbox guitar's player).
+        SDL_DetachVirtualJoystick(guitarId);
+        pump(in, evs);
+        evs.clear();
+        const SDL_JoystickID ghId = Input::attachVirtualPad("12ba:0100:guitar");
+        SDL_Joystick* gh = nullptr;
+        for (int k = 0; k < 100 && !gh; ++k) {
+            pump(in, evs);
+            gh = in.devices().size() == 4 ? SDL_GetJoystickFromID(ghId) : nullptr;
+            if (!gh) SDL_Delay(10);
+        }
+        check(gh != nullptr, "a PS3 Guitar Hero guitar opens as a gamepad");
+        if (gh) {
+            SDL_Delay(350);
+            pump(in, evs);
+            evs.clear();
+            SDL_SetJoystickVirtualButton(gh, SDL_GAMEPAD_BUTTON_WEST, true);  // its yellow fret
+            pump(in, evs);
+            check(has(evs, Action::Fret2, true, ControllerMode::Guitar) && !has(evs, Action::Fret3, true, ControllerMode::Guitar),
+                  "PS3 Guitar Hero guitar: yellow (West from SDL's PS3 driver) is the yellow fret");
+            SDL_SetJoystickVirtualButton(gh, SDL_GAMEPAD_BUTTON_WEST, false);
+            pump(in, evs);
+            evs.clear();
+            SDL_SetJoystickVirtualButton(gh, SDL_GAMEPAD_BUTTON_NORTH, true);  // its blue fret
+            pump(in, evs);
+            check(has(evs, Action::Fret3, true, ControllerMode::Guitar) && !has(evs, Action::Fret2, true, ControllerMode::Guitar),
+                  "... and blue (North) the blue fret");
+            SDL_SetJoystickVirtualButton(gh, SDL_GAMEPAD_BUTTON_NORTH, false);
+            pump(in, evs);
+            evs.clear();
+        }
+        SDL_DetachVirtualJoystick(ghId);
+        pump(in, evs);
         in.close();
         SDL_DetachVirtualJoystick(guitarId);
         SDL_DetachVirtualJoystick(padId);

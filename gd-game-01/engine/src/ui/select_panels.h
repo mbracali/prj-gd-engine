@@ -138,10 +138,20 @@ public:
     virtual void enter() {}    // before the script's enter
     virtual void entered() {}  // after it
     virtual void exit() {}
+    virtual void unload() {}  // the panel freed: no screen up uses it (UIScreen Enter, 0x208878)
     virtual void poll(float dtMs) { (void)dtMs; }
     virtual void setPaused(bool paused) { (void)paused; }
     // Mouse (Enhanced: mouse support), in 1280 x 720 menu units; true when handled.
     virtual bool mouse(float x, float y, bool click) { (void)x, (void)y, (void)click; return false; }
+    // The port's lists (the Custom songs overlay, W12F-12): the wheel scrolls
+    // the panel's own list (false: an Up / Down press, UiSystem::wheel), the
+    // left button's release lets a dragged scrollbar go, and while it is held
+    // the pointer goes to the panel first. listScroll: the list's offset, its
+    // most and the cursor row (the walks' GD01_KEYS "scrollprobe").
+    virtual bool wheel(int dir) { (void)dir; return false; }
+    virtual void mouseUp() {}
+    virtual bool mouseCaptured() const { return false; }
+    virtual bool listScroll(float& offset, float& most, int& cursor) const { (void)offset, (void)most, (void)cursor; return false; }
     virtual void drawBefore() {}  // under the panel's own scene
     virtual void drawAfter() {}   // over it
     virtual bool drawsScene() const { return true; }  // false: the panel's scene is drawn elsewhere

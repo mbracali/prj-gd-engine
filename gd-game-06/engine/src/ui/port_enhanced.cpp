@@ -14,6 +14,7 @@
 #include <cctype>
 #include <cmath>
 #include <cstdint>
+#include <cstdlib>
 #include <map>
 #include <string>
 #include <vector>
@@ -26,7 +27,8 @@
 
 namespace {
 
-enum class Kind { Section, Separator, Check, Choice, Button, Cheat };
+// Offset (W12F-37): a number of ms set by hand, Left / Right in 1 or 10 ms steps.
+enum class Kind { Section, Separator, Check, Choice, Button, Cheat, Offset };
 struct Option {
     std::string value, label;
     bool ok = true;  // false: not in gd06 (shown, cannot be chosen)
@@ -48,6 +50,8 @@ struct Item {
 // entry, a bit per fret: 0x10000 green, 0x1000 red, 0x100 yellow, 0x10 blue,
 // 1 orange [I: Hyperspeed's pattern 1 16 1 256 ... is its published code
 // Orange Blue Orange Yellow ...].
+const uint32_t kHyperspeedVar = qbkey::key("Cheat_Hyperspeed");
+
 std::vector<Item> gh3Cheats(qs::Vm& vm) {
     std::vector<Item> out;
     const qb::Value* list = vm.global(qbkey::key("guitar_hero_cheats"));
@@ -87,6 +91,15 @@ std::vector<Item> gh3Cheats(qs::Vm& vm) {
                      : "The original cheat, on or off (unlocked if it was not, and then listed in Options > Cheats). Its code, in Options > "
                        "Cheats > Enter Cheat, one strum per chord (G R Y B O: green, red, yellow, blue, orange): " + code + "."};
         it.cheatVar = var ? var->key : 0, it.cheatIndex = index;
+        // Hyperspeed is a level, not a switch: GH3's Cheats menu runs
+        // toggle_hyperspeed on it (off, 1 .. 5, off) [C script create_cheats_menu] (W12F-38).
+        // Its row is "Hyperspeed Level" (cheat_hyperspeed_level), apart from
+        // the port's own fixed Hyperspeed check above (cheat_hyperspeed).
+        if (it.cheatVar == kHyperspeedVar) {
+            it.key += "_level", it.name += " Level";
+            it.help += " Hyperspeed has levels: each press goes up one (1 to 5, faster each time) and past 5 it turns off, as in GH3's "
+                       "Cheats menu.";
+        }
         out.push_back(std::move(it));
     }
     return out;
@@ -143,6 +156,17 @@ std::vector<Item> buildItems(qs::Vm& vm) {
          "you HEAR, then on each flash you SEE, 8 times each. Back cancels."},
         {Kind::Button, "calibrate_reset", "Reset Calibration", true,
          "Removes the calibration: the audio and video delays go back to 0 ms, as before calibrating."},
+        // W12F-37: the calibration's two results, set by hand (enhanced.json, -300 .. 500 ms).
+        {Kind::Offset, "audio_offset", "Audio Offset", true,
+         "Your setup's sound and input delay, in milliseconds: notes are judged this much later. The calibration measures it; "
+         "here you set it by hand. Raise it if your hits count as late, lower it if they count as early. Left / Right change "
+         "it by 1 ms; Select switches to 10 ms steps (double arrows) and back. With the mouse or touch, click an arrow; the "
+         "middle switches the step. From -300 to 500 ms."},
+        {Kind::Offset, "video_offset", "Video Offset", true,
+         "Your screen's delay, in milliseconds: the notes are drawn this much ahead, so they reach the strike line in time with "
+         "the music. The calibration measures it; here you set it by hand. Raise it if the notes reach the line after you hear "
+         "them, lower it if before. Left / Right change it by 1 ms; Select switches to 10 ms steps (double arrows) and back. "
+         "With the mouse or touch, click an arrow; the middle switches the step. From -300 to 500 ms."},
         {Kind::Separator, "", "", true, ""},
         {Kind::Section, "graphics", "PERFORMANCE & GRAPHICS", true, "Window, frame rate, image quality and the venue's effects."},
         // engine-backend-guidelines.md 4 (GDCORE-010): the gd-engine-core
@@ -169,6 +193,12 @@ std::vector<Item> buildItems(qs::Vm& vm) {
          "Windowed; full screen at the desktop's resolution; or full screen without a border (a window covering the "
          "screen, the quickest to switch away from).",
          {{"windowed", "Windowed"}, {"fullscreen", "Full Screen"}, {"borderless", "Full Screen (No Border)"}}},
+        // W12F-20 (#150): wide phones' side bars.
+        {Kind::Choice, "screen_fit", "Screen Fit", true,
+         "Fit: the picture keeps its 16:9 shape, with black bars where the screen is wider or taller. Stretch: the "
+         "picture fills the whole screen (no side bars on a wide phone), widened to fit; the touch lanes and the mouse "
+         "follow it. Takes effect at once.",
+         {{"fit", "Fit (16:9)"}, {"stretch", "Stretch"}}},
         {Kind::Choice, "internal_res", "Resolution", true,
          "The resolution the game draws the venue at before it is scaled to the window. Higher is sharper and costs "
          "more; above the window's own size it also smooths the edges. The Xbox 360 drew 1280 x 720 (x360).",
@@ -267,6 +297,9 @@ std::vector<Item> buildItems(qs::Vm& vm) {
         {Kind::Button, "load_progress", "Load User Progress", true,
          "Choose a GD06-user-progress.json file to load. It replaces your save and takes effect at once; a file that is "
          "not a GH3 save is refused."},
+        {Kind::Check, "skip_intro", "Skip Intro", true,
+         "Starts the game at the title screen: the company logos and the intro movie are skipped. Off, as the "
+         "original. Takes effect the next time the game starts."},
         {Kind::Check, "no_fail", "No Fail Mode", true, "The rock meter cannot fail you: every song plays to the end."},
         {Kind::Check, "autoplay", "Autoplay", true, "The game plays every note of a song by itself, without a miss."},
         // Extra cheats (issue #94): the port's own switches, off by default.
@@ -344,6 +377,7 @@ public:
         }
         if (b == PortButton::Left || b == PortButton::Right) {
             const int dir = b == PortButton::Right ? 1 : -1;
+            if (it.kind == Kind::Offset) return stepOffset(it, dir), true;
             if (it.kind == Kind::Choice) {
                 if (!it.ready) return ctx_.sound("error"), true;
                 const int n = int(it.options.size());
@@ -353,6 +387,11 @@ public:
                     if (it.options[size_t(i)].ok) break;
                 }
                 setValue(it, it.options[size_t(i)].value);
+            } else if (it.kind == Kind::Cheat && it.cheatVar == kHyperspeedVar) {
+                // A level: right goes up (to 5), left down (to off).
+                const int lv = hyperspeedLevel();
+                if (dir > 0 && lv < 5) activate();
+                if (dir < 0 && lv > 0 && it.ready) ctx_.fe.vm().setGlobal(it.cheatVar, qs::Vm::makeInt(lv - 1)), rebuild(), ctx_.sound("select");
             } else if (it.kind == Kind::Check || it.kind == Kind::Cheat) {
                 if (isOn(it) != (dir > 0)) activate();
             }
@@ -389,7 +428,8 @@ public:
             if (x < kListX0 - 6 || x > kCtrlX1 + 12 || y < top || y > top + h) continue;
             // Hovering focuses (without scrolling the list) and shows the explanation.
             if (int(r) != focus_) focus_ = int(r), ctx_.sound("toggle");
-            if (click) activate();
+            if (click && item(int(r)).kind == Kind::Offset) offsetClick(item(int(r)), x);
+            else if (click) activate();
             return true;
         }
         return false;
@@ -423,10 +463,15 @@ public:
 
     // For walks: the centre of a setting's row, and of its open dropdown's option `k`.
     // (Walks) the row's centre, the list scrolled to it first if it is off the list.
-    bool rowCenter(const std::string& key, float& x, float& y) {
+    // A key ending in - or + is an Offset row's left or right arrow (W12F-37).
+    bool rowCenter(const std::string& keyArrow, float& x, float& y) {
+        std::string key = keyArrow;
+        int arrow = 0;
+        if (!key.empty() && (key.back() == '+' || key.back() == '-')) arrow = key.back() == '+' ? 1 : -1, key.pop_back();
         for (size_t r = 0; r < rows_.size(); ++r)
             if (item(int(r)).key == key) {
                 x = (kNameX + kCtrlX1) * 0.5f, y = rowY(int(r)) + rowHeight(item(int(r))) * 0.5f;
+                if (arrow) x = arrow > 0 ? kCtrlX1 - 16 : kCtrlX1 - kOffW + 16;
                 if (y <= kListTop || y >= kListBottom) {
                     focus_ = int(r);
                     keepVisible();
@@ -525,14 +570,44 @@ private:
         return !v.empty() && v != "none" && v != "off";
     }
     bool isOn(const Item& it) const {
-        if (it.kind == Kind::Cheat) {  // GH3's own global: 1 on [C script toggle_cheat]
+        if (it.kind == Kind::Cheat) {  // GH3's own global: 1 on [C script toggle_cheat]; Hyperspeed: a level 1 .. 5
             const qb::Value* v = ctx_.fe.vm().global(it.cheatVar);
+            if (it.cheatVar == kHyperspeedVar) return it.ready && v && v->number() > 0;
             return it.ready && v && v->number() == 1;
         }
         return it.ready && ctx_.store.get(it.key) == "on";
     }
+    // GH3's Cheat_Hyperspeed level (-1 locked, 0 off, 1 .. 5).
+    int hyperspeedLevel() const {
+        const qb::Value* v = ctx_.fe.vm().global(kHyperspeedVar);
+        return v ? int(v->number()) : -1;
+    }
+    // A row's name; Hyperspeed on shows its level, as GH3's menu does ("%c, %d") [C script toggle_hyperspeed].
+    std::string shownName(const Item& it) const {
+        if (it.kind == Kind::Cheat && it.cheatVar == kHyperspeedVar && isOn(it)) return it.name + " " + std::to_string(hyperspeedLevel());
+        return it.name;
+    }
     // A choice of exactly two values is shown and used as a check box (gd01).
     static bool isToggle(const Item& it) { return it.kind == Kind::Choice && it.options.size() == 2; }
+    // -- Audio / Video Offset (W12F-37): enhanced.json's ms as a string, -300 .. 500 (port_settings).
+    static constexpr float kOffW = 190;  // the control's width, right-aligned
+    static constexpr int kOffMin = -300, kOffMax = 500;
+    int offsetValue(const Item& it) const { return std::clamp(std::atoi(ctx_.store.get(it.key).c_str()), kOffMin, kOffMax); }
+    static std::string offsetLabel(int v) { return (v > 0 ? "+" : "") + std::to_string(v) + " ms"; }
+    void stepOffset(const Item& it, int dir) {
+        if (!it.ready) return ctx_.sound("error");
+        const int before = offsetValue(it), v = std::clamp(before + dir * (coarse_ ? 10 : 1), kOffMin, kOffMax);
+        if (v == before) return ctx_.sound("error");  // at the end of the range
+        store(it.key, std::to_string(v));
+        ctx_.sound("toggle");
+    }
+    // A click (or a tap): the left arrow lowers, the right one raises, the middle switches the step.
+    void offsetClick(const Item& it, float x) {
+        const float x1 = kCtrlX1, x0 = x1 - kOffW;
+        if (x >= x0 - 4 && x <= x0 + 44) return stepOffset(it, -1);
+        if (x >= x1 - 44 && x <= x1 + 12) return stepOffset(it, 1);
+        activate();
+    }
     int optionIndex(const Item& it) const {
         const std::string v = ctx_.store.get(it.key);
         for (size_t k = 0; k < it.options.size(); ++k)
@@ -565,17 +640,26 @@ private:
             ctx_.sound("select");
             return;
         case Kind::Separator: return;
+        case Kind::Offset:  // Select switches the step: 1 ms, 10 ms
+            if (!it.ready) return ctx_.sound("error");
+            coarse_ = !coarse_;
+            ctx_.sound("toggle");
+            return;
         case Kind::Cheat: {
             if (!it.ready) return ctx_.sound("error");
             // GH3's toggle_cheat (its timing windows for Easy Expert / Precision
             // Mode); a locked cheat is unlocked first (2: off) [C script menu_cheats.qb].
             qs::Vm& vm = ctx_.fe.vm();
-            if (const qb::Value* v = vm.global(it.cheatVar); !v || v->number() <= 0) vm.setGlobal(it.cheatVar, qs::Vm::makeInt(2));
+            const bool level = it.cheatVar == kHyperspeedVar;
+            // Hyperspeed: unlocked it starts off (0) and toggle_hyperspeed
+            // steps it 1 .. 5 and back to 0 [C scripts create_cheats_menu, toggle_hyperspeed].
+            if (const qb::Value* v = vm.global(it.cheatVar); !v || (level ? v->number() < 0 : v->number() <= 0))
+                vm.setGlobal(it.cheatVar, qs::Vm::makeInt(level ? 0 : 2));
             qb::Struct p;
             qs::Vm::set(p, qbkey::key("cheat"), qs::Vm::makeKey(it.cheatVar));
             qs::Vm::set(p, qbkey::key("index"), qs::Vm::makeInt(it.cheatIndex));
             qs::Vm::set(p, qbkey::key("id"), qs::Vm::makeKey(qbkey::key("port_enhanced_cheat")));
-            vm.run(qbkey::key("toggle_cheat"), p);
+            vm.run(qbkey::key(level ? "toggle_hyperspeed" : "toggle_cheat"), p);
             // The Cheats menu lists a cheat once its user_options tag says it
             // is unlocked (updateUnlockedCheats, as entering its code does) [C script].
             vm.run(qbkey::key("updateUnlockedCheats"), qb::Struct{});
@@ -677,10 +761,11 @@ private:
         const Color nameC = f ? kFocused : locked ? kDim : kNormal;
         // A long name next to a dropdown is drawn smaller to fit before it.
         float nameH = 23;
-        const float room = (it.kind == Kind::Choice && !isToggle(it) ? kDdX0 : kCtrlX1 - (it.kind == Kind::Button ? 130 : 40)) - kNameX - 14;
-        if (const float w = d.width(it.name, 23); w > room - (locked ? 30 : 0)) nameH = std::max(15.0f, 23 * (room - (locked ? 30 : 0)) / w);
-        d.text(it.name, kNameX + o, cy + 1, nameH, nameC, 0x21);
-        if (locked) d.warning(kNameX + o + d.width(it.name, nameH) + 10, cy);
+        const float room = (it.kind == Kind::Choice && !isToggle(it) ? kDdX0 : kCtrlX1 - (it.kind == Kind::Button ? 130 : it.kind == Kind::Offset ? kOffW + 10 : 40)) - kNameX - 14;
+        const std::string name = shownName(it);
+        if (const float w = d.width(name, 23); w > room - (locked ? 30 : 0)) nameH = std::max(15.0f, 23 * (room - (locked ? 30 : 0)) / w);
+        d.text(name, kNameX + o, cy + 1, nameH, nameC, 0x21);
+        if (locked) d.warning(kNameX + o + d.width(name, nameH) + 10, cy);
         const Color ctrl = locked ? kDim : f ? kFocused : kNormal;
         const Kind shown = isToggle(it) || it.kind == Kind::Cheat ? Kind::Check : it.kind;
         switch (shown) {
@@ -693,6 +778,17 @@ private:
             const std::string label = it.options.empty() ? "" : it.options[size_t(optionIndex(it))].label;
             d.text(d.fit(label, 20, x1 - x0 - 40), x0 + 10, cy + 1, 20, ctrl, 0x21);
             d.triangle(x1 - 22, cy - 4, x1 - 8, cy - 4, x1 - 15, cy + 5, ctrl);
+            break;
+        }
+        case Kind::Offset: {  // < value >, double arrows in 10 ms steps
+            const float x1 = kCtrlX1 + o, x0 = x1 - kOffW;
+            d.frame(x0, cy - 13, x1, cy + 13, 2, locked ? kDim : Color{0.5f, 0.5f, 0.55f, 1});
+            for (int k = 0; k < (coarse_ ? 2 : 1); ++k) {
+                const float dx = float(k) * 9;
+                d.triangle(x0 + 21 + dx, cy + 7, x0 + 21 + dx, cy - 7, x0 + 10 + dx, cy, ctrl);
+                d.triangle(x1 - 21 - dx, cy - 7, x1 - 21 - dx, cy + 7, x1 - 10 - dx, cy, ctrl);
+            }
+            d.text(offsetLabel(offsetValue(it)), (x0 + x1) * 0.5f, cy + 1, 20, ctrl, 0x22);
             break;
         }
         case Kind::Button: {
@@ -773,6 +869,7 @@ private:
     int focus_ = 0, dropdown_ = -1, ddFocus_ = 0;
     int ask_ = -1;  // the Restart Now / Later pop-up: -1 closed, else the focused button
     bool entered_ = false;
+    bool coarse_ = false;  // the Offset rows' step: 1 ms, or 10 ms (W12F-37)
 
     // -- Restart Now / Later: after a Graphics or Audio Backend change
     // (universal-menus.md "Backends"; gd01's, gd02's), in this page's look: a

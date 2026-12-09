@@ -241,10 +241,11 @@ bool SongScreen::start(const Disc& disc, const Globals& g, const SongInfo& song,
         bandPlace_ = place, bandPlayers_ = setup.bandPlayers;
         for (int k = 0; k < players; ++k) bassSide_[size_t(k)] = setup.rhythm[size_t(sidePlayer[size_t(k)])];
         for (int k = 0; k < players; ++k)
-            highwayOk_ = hwOf(k).initLayout(g, std::clamp(setup.difficulty[size_t(sidePlayer[size_t(k)])], 0, 3), players, place[size_t(k)]) && highwayOk_;
+            highwayOk_ = hwOf(k).initLayout(g, std::clamp(setup.difficulty[size_t(sidePlayer[size_t(k)])], 0, 3), players, place[size_t(k)],
+                                            setup.hyperspeedOf(sidePlayer[size_t(k)])) && highwayOk_;
     } else {
-        highwayOk_ = highway_.init(g, difficulty_, players, 0);
-        if (twoPlayers_) highwayOk_ = highway2_.init(g, std::clamp(setup.difficulty[1], 0, 3), 2, 1) && highwayOk_;
+        highwayOk_ = highway_.init(g, difficulty_, players, 0, setup.hyperspeedOf(0));
+        if (twoPlayers_) highwayOk_ = highway2_.init(g, std::clamp(setup.difficulty[1], 0, 3), 2, 1, setup.hyperspeedOf(1)) && highwayOk_;
     }
     // The players and the rules between them (game/match.h).
     MatchSetup ms;
@@ -453,6 +454,11 @@ bool SongScreen::start(const Disc& disc, const Globals& g, const SongInfo& song,
 }
 
 void SongScreen::handle(const InputEvent& e) {
+    if ((isFret(e.action) || isPad(e.action) || e.action == Action::Strum) && e.timestampNs != 0) inputs_.push(e);
+    else apply(e);
+}
+
+void SongScreen::apply(const InputEvent& e) {
     size_t p = (twoPlayers_ && e.player == 1) ? 1 : 0;
     if (band_) {  // GHWT's band: the slot's side; the singer has only Star Power here
         const int slot = std::clamp(e.player, 0, kMaxPlayers - 1), side = sideOf_[size_t(slot)];
@@ -492,8 +498,11 @@ void SongScreen::handle(const InputEvent& e) {
 void SongScreen::tick(double nowMs, Mixer& mixer) {
     // The judge runs on its own fixed 60 Hz steps up to the song clock, so
     // any frame rate plays the same (guidelines: frame-rate independence).
+    // The steps' wall clock, for the frets and strums each one takes (W12F-16).
+    const uint64_t tickNs = SDL_GetTicksNS();
     while (stepMs_ + kStepMs <= nowMs) {
         stepMs_ += kStepMs;
+        inputs_.drain(InputSteps::stepWallNs(tickNs, nowMs, stepMs_, speed_), [&](const InputEvent& e) { apply(e); });
         // Decided (a fail, a KO, a boss beaten): the gem scroller stops [C
         // kill_gem_scroller]. Won: nothing is left to judge (a walk's forced
         // end stops the judge too); play_outro kills the song's iterators [C].

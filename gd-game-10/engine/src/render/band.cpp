@@ -81,6 +81,7 @@ bool Band::startWith(const Disc& disc, const Globals& g, const venue::Venue* v, 
                 for (const qb::Value& e : pv->arr->values)
                     if (e.type == qb::Type::Struct && e.st) perfEvents.push_back(e.st.get());
     }
+    perfEvents.insert(perfEvents.end(), extraPerf_.begin(), extraPerf_.end());
     // The bassist plays the guitar part when the song's bassist is Morello or Slash [C script].
     bool bassGuitar = false;
     for (const band::Member& m : chosen)

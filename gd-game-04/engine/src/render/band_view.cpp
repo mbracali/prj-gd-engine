@@ -128,6 +128,14 @@ float envFloat(const char* name, float fallback) {
 
 }  // namespace
 
+BandView::Look BandView::defaultLook() {
+    Look l;
+    l.exposure = envFloat("GD04_BAND_EXPOSURE", l.exposure);
+    l.dyn = envFloat("GD04_BAND_DYN", l.dyn);
+    l.fill = envFloat("GD04_BAND_FILL", l.fill);
+    return l;
+}
+
 BandView::~BandView() { shutdown(); }
 
 gfx::ProgramDesc BandView::programDesc() {
@@ -385,10 +393,7 @@ void BandView::draw(const venue::CamPose& cam, const std::vector<Instance>& inst
     FrameUniforms fu{};
     std::memcpy(fu.viewProj, vp.m, sizeof fu.viewProj);
     fu.eye[0] = cam.pos[0], fu.eye[1] = cam.pos[1], fu.eye[2] = cam.pos[2];
-    static const float exposure = envFloat("GD04_BAND_EXPOSURE", 1.0f);
-    static const float dyn = envFloat("GD04_BAND_DYN", 0.6f);
-    static const float fill = envFloat("GD04_BAND_FILL", 0.25f);
-    fu.params[0] = exposure, fu.params[1] = dyn, fu.params[2] = fill;
+    fu.params[0] = look_.exposure, fu.params[1] = look_.dyn, fu.params[2] = look_.fill;
     const gfx::UniformData frame = d.stageUniforms(&fu, sizeof fu);
     // GH3's shaders: the camera's engine constants (world = identity: the
     // vertices are skinned into world space).
@@ -467,11 +472,11 @@ void BandView::draw(const venue::CamPose& cam, const std::vector<Instance>& inst
                 // No venue (portraits): a neutral key light from the camera and an ambient fill.
                 gh3shader::LightIn amb;
                 amb.type = gh3shader::LightIn::Ambient;
-                amb.color = {0.35f, 0.35f, 0.35f};
+                amb.color = {look_.portraitAmbient, look_.portraitAmbient, look_.portraitAmbient};
                 gh3shader::LightIn keyl;
                 keyl.type = gh3shader::LightIn::Directional;
                 keyl.dir = gfx::normalize(gfx::Vec3{fwd[0], fwd[1] - 0.5f, fwd[2]});
-                keyl.color = {0.8f, 0.8f, 0.8f};
+                keyl.color = {look_.portraitKey, look_.portraitKey, look_.portraitKey};
                 lin = {amb, keyl};
             }
             gh3shader::ObjectConstants obj;

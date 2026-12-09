@@ -4,7 +4,8 @@
 // screen (gd_game_explore, gd-engine-launcher/sdk/gd_host.h): GH III's band
 // members and instruments, loaded with the game's own .skin/.pak loaders
 // (data/band.h) and drawn at their bind pose through the game's band renderer
-// (render/band_view.h) with a brighter portrait fill. The launcher draws the
+// (render/band_view.h) with GH III's own material shaders under a portrait
+// light (see kPortraitAmbient). The launcher draws the
 // list and drives the orbit camera; this renders the model into the viewer's
 // region of the shared back buffer and never presents the frame.
 #include <SDL3/SDL.h>
@@ -23,6 +24,7 @@
 #include "game/chart.h"
 #include "render/band_anim.h"
 #include "render/band_view.h"
+#include "render/gh3_shader.h"
 #include "render/renderer.h"
 #include "render/venue_camera.h"
 #include "render/venue_lights.h"
@@ -30,6 +32,21 @@
 #include "script/globals.h"
 
 namespace {
+
+// The portrait light (W12F-23): no venue light reaches a model here, so
+// BandView lights it with an ambient fill and a key light from the camera
+// (a little above it). These levels make a model's lit front average
+// about its own unlit colours (its look under an ambient of 1, the
+// GD04_EXPLORE_FLAT=1 reference): GH III's band with the old 0.35 / 0.8
+// drew at 0.9 of that, these at 1.08 .. 1.14 (gd04 / 06 / 07 / 10's first
+// character), and the approximation the explorer used before (no material
+// library: its fill only, 0.5 x 1.2) at 0.35 .. 0.5: the dark models of
+// issue #162 (tests/explore_light.sh in gd-engine-launcher measures it).
+// The launcher's Light control scales both (set_brightness).
+constexpr float kPortraitAmbient = 0.55f, kPortraitKey = 0.8f;
+// The approximation's fill (GL ES / a template without shaders): its lit
+// front at about 1 as well (fill x (0.6 + 0.4 N.V)).
+constexpr float kPortraitFill = 1.0f;
 
 using venue::Quat;
 using venue::Vec3;
@@ -100,12 +117,20 @@ public:
     const Item& item(int i) const { return items_[size_t(i)]; }
     int select(int index, char* info, int infoSize);
     void draw(const GdExploreView& v);
+    // The launcher's Light control: 1 when the shown model takes it (a venue
+    // stage keeps its own lights).
+    int setBrightness(float b) {
+        brightness_ = std::clamp(b, 0.1f, 4.0f);
+        return model_ && view_ && !venueShown_ ? 1 : 0;
+    }
 
 private:
     SDL_Window* window_ = nullptr;
     std::unique_ptr<Disc> disc_;
     std::unique_ptr<Globals> globals_;
     std::shared_ptr<band::Library> lib_;
+    std::shared_ptr<const matlib::Library> shaders_;  // GH III's material library (null: the approximation)
+    float brightness_ = 1;                            // the launcher's Light control
     gfx::Renderer renderer_;
     std::vector<band::Member> bodies_, instruments_;
     std::vector<Item> items_;
@@ -142,15 +167,18 @@ bool Explorer::open(const GdHost* host) {
         return false;
     }
     if (!SDL_Init(SDL_INIT_VIDEO)) return false;
-    // A brighter portrait fill so the models read well on the dark viewer (the
-    // band renderer reads these once; the game process is separate).
-    gdshim_setenv("GD04_BAND_FILL", "0.5");
-    gdshim_setenv("GD04_BAND_EXPOSURE", "1.2");
     gfx::prepareWindow();
     std::string error;
     if (!renderer_.init(window_, error)) {
         SDL_Log("explore: cannot start the renderer: %s", error.c_str());
         return false;
+    }
+    // The band's own shaders, as the game draws it (Band::attach); without
+    // them BandView's approximation draws the models.
+    try {
+        shaders_ = gh3shader::library(*disc_);
+    } catch (const std::exception& e) {
+        SDL_Log("explore: no material library: %s", e.what());
     }
     // Chars = the preset roster only: one Member per named profile, not every
     // outfit/style appearance variant everyBody() returns (owner 11-23).
@@ -252,6 +280,7 @@ int Explorer::select(int index, char* info, int infoSize) {
             const Vec3 d = {hi[0] - lo[0], hi[1] - lo[1], hi[2] - lo[2]};
             radius_ = std::max(0.4f, 0.5f * std::sqrt(dot(d, d)));
             view_ = std::make_unique<BandView>();
+            view_->setLibrary(shaders_);
             memberId_ = view_->add(renderer_.device(), *model_, error);
             if (memberId_ < 0) throw std::runtime_error(error.empty() ? "the band renderer rejected the model" : error);
             char line[128];
@@ -352,6 +381,14 @@ void Explorer::draw(const GdExploreView& v) {
     cam.rot = quatFor(right, up, fwd);
 
     view_->setView(aspect, false);
+    {
+        BandView::Look look = BandView::defaultLook();
+        const bool flat = SDL_getenv("GD04_EXPLORE_FLAT") != nullptr;  // development aid: the unlit reference
+        look.portraitAmbient = flat ? 1.0f : kPortraitAmbient * brightness_;
+        look.portraitKey = flat ? 0.0f : kPortraitKey * brightness_;
+        look.exposure = 1, look.fill = flat ? 1.0f : kPortraitFill * brightness_;
+        view_->setLook(look);
+    }
     view_->setTime(v.seconds);
     venue::Venue empty;
     venue::LightShow show;
@@ -375,6 +412,7 @@ int itemAt(void* p, int index, GdExploreItem* out) {
     return 0;
 }
 int selectItem(void* p, int index, char* info, int infoSize) { return self(p)->select(index, info, infoSize); }
+int setBrightness(void* p, float b) { return self(p)->setBrightness(b); }
 void drawView(void* p, const GdExploreView* v) {
     if (v) self(p)->draw(*v);
 }
@@ -408,5 +446,6 @@ extern "C" GD_MODULE_EXPORT const GdExplorer* gd_game_explore(const GdHost* host
     g_api.select = &selectItem;
     g_api.draw = &drawView;
     g_api.close = &closeExplorer;
+    g_api.set_brightness = &setBrightness;
     return &g_api;
 }

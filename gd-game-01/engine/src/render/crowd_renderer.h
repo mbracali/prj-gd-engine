@@ -34,6 +34,9 @@ public:
     // `venue` resolves the venue's objects; `venueName` picks the pool size.
     // Throws std::runtime_error when the venue has no crowd.
     CrowdRenderer(Renderer& renderer, const GameData& data, AnimPlayer& venue, const std::string& venueName);
+    ~CrowdRenderer();  // frees the impostor targets and the quad (W12F-10)
+    CrowdRenderer(const CrowdRenderer&) = delete;
+    CrowdRenderer& operator=(const CrowdRenderer&) = delete;
 
     // `newShot`: a camera switch (switch_region with `region`, -1 = auto, then
     // update_crowd). `camera` / `projX` (1 / tan(fovX / 2)) score the regions.

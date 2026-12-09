@@ -17,6 +17,7 @@
 #include "game/song_db.h"
 #include "game/tuning.h"
 #include "input/input.h"
+#include "input/input_steps.h"
 #include "render/highway2d.h"
 #include "render/hud2d.h"
 #include "render/hud2p.h"
@@ -100,6 +101,8 @@ public:
                std::string& error, TextureCache* textures = nullptr);
     bool start(const Disc& disc, const Globals& g, const SongInfo& song, const SongSetup& setup, bool autoplay, bool noFail, Mixer& mixer,
                std::string& error, TextureCache* textures = nullptr);
+    // A fret or strum with a timestamp waits for the judge's step it
+    // falls in (InputSteps, W12F-16); the rest applies at once.
     void handle(const InputEvent& e);
     // Advances and draws one frame; false once the song is over (a won
     // song with holdAfterWin goes on until the caller ends it).
@@ -176,6 +179,7 @@ public:
 
 private:
     void tick(double nowMs, Mixer& mixer);
+    void apply(const InputEvent& e);
     void draw(Canvas& canvas, double nowMs, const TextureCache* textures);
 
     Highway2D::Effects effects(int player, double now) const;
@@ -211,6 +215,7 @@ private:
     std::array<uint8_t, 2> held_{};
     std::array<bool, 2> strum_{}, star_{}, tilt_{};
     std::array<bool, 2> barStrum_{};  // the strum bar moved this step (FrameInput::fretStrum is the rest)
+    InputSteps inputs_;  // frets and strums waiting for their step (W12F-16)
     std::array<float, 2> whammyBar_{};
     std::array<bool, 2> whammyKey_{};
     double finishedAt_ = -1;

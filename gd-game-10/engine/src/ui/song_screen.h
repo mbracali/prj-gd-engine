@@ -17,6 +17,7 @@
 #include "game/song_db.h"
 #include "game/tuning.h"
 #include "input/input.h"
+#include "input/input_steps.h"
 #include "render/highway2d.h"
 #include "render/hud2d.h"
 #include "render/hud2p.h"
@@ -61,6 +62,14 @@ struct SongSetup {
     std::array<bool, kMaxPlayers> lefty{};
     // user_options.lag_calibration (ms): input_offset = the song's - this [C script gem_scroller].
     double lagMs = 0;
+    // user_options.Hyperspeed_Guitar / _Bass / _Drum: each player's
+    // player_status.hyperspeed by part (vocals 1.0) [C script start_gem_scroller] (W12F-38).
+    std::array<float, 3> hyperspeed{1.0f, 1.0f, 1.0f};
+    float hyperspeedOf(int player) const {
+        const size_t p = size_t(player);
+        if (p >= vocals.size() || vocals[p]) return 1.0f;
+        return hyperspeed[drums[p] ? 2 : rhythm[p] ? 1 : 0];
+    }
     // Enhanced > Audio / Video Calibration (gd01's, #69): the audio delay
     // (also added to lagMs by the app) moves the highway with the judging,
     // so the gems reach the line when they are heard; the video delay draws
@@ -109,6 +118,8 @@ public:
                std::string& error, TextureCache* textures = nullptr);
     bool start(const Disc& disc, const Globals& g, const SongInfo& song, const SongSetup& setup, bool autoplay, bool noFail, Mixer& mixer,
                std::string& error, TextureCache* textures = nullptr);
+    // A fret or strum (or drum pad) with a timestamp waits for the judge's step it
+    // falls in (InputSteps, W12F-16); the rest applies at once.
     void handle(const InputEvent& e);
     // Advances and draws one frame; false once the song is over (a won
     // song with holdAfterWin goes on until the caller ends it).
@@ -166,6 +177,7 @@ public:
     const Highway2D& highway2() const { return highway2_; }
     double startMs() const { return startMs_; }
     float speed() const { return speed_; }  // practice's speed (1 normal)
+    float introSlomo() const { return introSlomo_; }  // careerintro's setslomo now (1: none)
     // The first gem's arrival (SongScreen::frame; walk practice checks it).
     struct SyncCheck {
         bool measured = false;
@@ -177,6 +189,7 @@ public:
     const std::string& introCameras() const { return introCameras_; }
     // The intro transition's play_intro props (current_intro); empty: no play_intro.
     const std::string& introProps() const { return introProps_; }
+    double leadInMs() const { return leadInMs_; }
     const Match& match() const { return *match_; }
     const Hud2P& hud2p() const { return hud2p_; }
     const Chart& chart() const { return chart_; }
@@ -207,6 +220,7 @@ public:
 
 private:
     void tick(double nowMs, Mixer& mixer);
+    void apply(const InputEvent& e);
     void draw(Canvas& canvas, double nowMs, const TextureCache* textures);
 
     Highway2D::Effects effects(int player, double now) const;
@@ -238,6 +252,7 @@ private:
     Hud2D::WidthFn hudWidth_;
     double startMs_ = 0;      // current_starttime
     float speed_ = 1;         // setslomo's speed (practice)
+    float introSlomo_ = 1;    // the careerintro transition's setslomo (tick)
     SyncCheck sync_;
     bool devilFinish_ = false;
     std::array<bool, kMaxPlayers> muted_{true, true, true, true};  // guitar_volume = 0 (a miss then pulses the highway)
@@ -254,6 +269,7 @@ private:
     std::array<uint8_t, kMaxPlayers> pads_{};  // drums: pads struck since the last judge step
     std::array<bool, kMaxPlayers> strum_{}, star_{}, tilt_{};
     std::array<bool, kMaxPlayers> barStrum_{};  // the strum bar moved this step (FrameInput::fretStrum is the rest)
+    InputSteps inputs_;  // frets and strums waiting for their step (W12F-16)
     std::array<float, kMaxPlayers> whammyBar_{};
     std::array<bool, kMaxPlayers> whammyKey_{};
     double finishedAt_ = -1;

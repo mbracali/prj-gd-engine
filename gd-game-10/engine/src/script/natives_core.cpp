@@ -89,7 +89,9 @@ void addCoreNatives(Vm& vm) {
     vm.addNative("Wait", [](Vm& v, ScriptRun& run, qb::Struct& p) {
         const qb::Value* n = Vm::positional(p);
         float amount = Vm::number(n, 1);
-        if (Vm::flag(p, K("seconds")) || Vm::flag(p, K("second"))) run.waitUntilMs = v.clockMs() + double(amount) * 1000.0;
+        if ((Vm::flag(p, K("seconds")) || Vm::flag(p, K("second"))) && Vm::flag(p, K("ignoreslomo")))
+            run.waitUntilRealMs = v.realClockMs() + double(amount) * 1000.0;  // setSlomo's real time
+        else if (Vm::flag(p, K("seconds")) || Vm::flag(p, K("second"))) run.waitUntilMs = v.clockMs() + double(amount) * 1000.0;
         else run.waitFrames = std::max(1, int(amount + 0.5f));
         return true;
     });

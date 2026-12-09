@@ -12,6 +12,7 @@
 #include <fstream>
 #include <functional>
 #include <memory>
+#include <set>
 #include <string>
 
 #include "audio/fast_pitch.h"
@@ -46,6 +47,36 @@ static void checkWibble(const std::function<void(const std::string&)>& fail) {
     h.setAllWhammyValues(1.0f);
     for (float v : w)
         if (v != 1.0f) return fail("SetAllWhammyValues left an entry");
+}
+
+// W12F-38: GH3's own Cheats > Hyperspeed. Cheat_Hyperspeed 1 .. 5 scales
+// scroll_time by difficulty_setup's 0.88 / 0.83 / 0.78 / 0.73 / 0.68 before
+// destroy_time is taken off; -1 (locked) and 0 (off) leave it [C script
+// difficulty_setup]. Expected from the data: expert's scroll_time, destroy_time.
+static void checkCheatHyperspeed(Globals& g, const std::function<void(const std::string&)>& fail) {
+    const qb::Value* props = g.find(qbkey::key("difficulty_list_props"));
+    const qb::Value* ex = props && props->st ? g.field(*props->st, qbkey::key("expert")) : nullptr;
+    const qb::Value* st = ex && ex->st ? ex->st->find(qbkey::key("scroll_time")) : nullptr;
+    if (!st) return fail("hyperspeed: difficulty_list_props.expert.scroll_time missing");
+    const double scroll = st->number(), destroy = qbNumber(g, qbkey::key("destroy_time"), 1.0f);
+    qb::Value* var = g.ensure(qbkey::key("Cheat_Hyperspeed"));
+    const qb::Value saved = *var;
+    const bool enhanced = Highway2D::hyperspeed;
+    Highway2D::hyperspeed = false;
+    static constexpr double kScale[7] = {1, 1, 0.88, 0.83, 0.78, 0.73, 0.68};  // -1 .. 5
+    std::printf("hyperspeed (Cheats) travel ms, levels -1..5:");
+    for (int level = -1; level <= 5; ++level) {
+        var->type = qb::Type::Int, var->i = level;
+        Highway2D h;
+        h.init(g, 3, 1, 0);
+        const double want = (scroll * kScale[level + 1] - destroy) * 1000.0;
+        std::printf(" %.0f", double(h.travelMs()));
+        if (std::abs(double(h.travelMs()) - want) > 1.0)
+            fail("hyperspeed level " + std::to_string(level) + ": travel " + std::to_string(h.travelMs()) + " ms, want " + std::to_string(want));
+    }
+    std::printf("\n");
+    *var = saved;
+    Highway2D::hyperspeed = enhanced;
 }
 
 // #70 (GD04-115): the song's input from the keyboard. With Require Strum
@@ -134,16 +165,28 @@ static void checkGuitarFx(const std::function<void(const std::string&)>& fail) {
 }
 
 // Wave 20261118 §4 (supersedes GDALL-050): the shared core backend is the
-// default everywhere — Vulkan on Windows / Linux / Steam Deck / Android, sdl3
-// on macOS; audio is miniaudio everywhere. An enhanced.json older than version
-// 4 takes the new defaults of the policy keys once (its "local" graphics /
+// default — Vulkan on Windows / Linux / Steam Deck, sdl3 on macOS; Android is
+// back on local (W12F-19a, #186, #138: GH3 / Metallica crashed loading into
+// the main menu on Vulkan phones); audio is miniaudio everywhere. An
+// enhanced.json older than version 4 takes the new defaults of the policy keys once (its "local" graphics /
 // audio become the new defaults); local picked by this version stays.
 static void checkBackendDefault(const std::function<void(const std::string&)>& fail) {
 #if defined(__APPLE__)
     const std::string wantGfx = "sdl3";
+#elif defined(__ANDROID__)
+    const std::string wantGfx = "local";
 #else
-    const std::string wantGfx = "vulkan";  // Windows, Linux, Steam Deck, Android
+    const std::string wantGfx = "vulkan";  // Windows, Linux, Steam Deck
 #endif
+    // Every OS's list (each build compiles only its own into enhancedSettings):
+    // the default first, no value twice, macOS without OpenGL (rule 7).
+    for (const auto& [os, want] : {std::pair<char, std::string>{'d', "vulkan"}, {'m', "sdl3"}, {'a', "local"}}) {
+        const std::vector<const char*> l = graphicsBackendsFor(os);
+        std::set<std::string> seen(l.begin(), l.end());
+        if (l.empty() || l.front() != want || seen.size() != l.size() || !seen.count("local") || !seen.count("vulkan") ||
+            (os == 'm') == bool(seen.count("opengl3")))
+            fail(std::string("graphics backends for '") + os + "': default " + (l.empty() ? "none" : l.front()) + ", want " + want);
+    }
     const std::string wantAudio = "miniaudio";
     if (enhancedDefault("graphics_backend") != wantGfx || enhancedDefault("graphics_backend", true) != wantGfx || enhancedDefault("audio_backend") != wantAudio)
         fail("backend defaults: graphics " + enhancedDefault("graphics_backend") + " audio " + enhancedDefault("audio_backend") + ", want " + wantGfx + " / " + wantAudio);
@@ -192,6 +235,7 @@ int runSelfTest(const std::string& discPath) {
         return 1;
     }
     std::printf("globals: %zu from %zu files\n", globals.size(), globals.files());
+    checkCheatHyperspeed(globals, fail);
     SongDb db;
     if (!db.load(globals)) {
         std::printf("FAIL song list: gh3_songlist / gh3_songlist_props missing\n");
@@ -229,6 +273,7 @@ int runSelfTest(const std::string& discPath) {
     }
     printPlayTotals(totals);
     if (totals.easyChordRuns == 0) fail("easy chords (GDALL-039): no chord to check");
+    if (totals.chordTimingRuns == 0) fail("chord timing (W12F-16): no chord to check");
     // The input layer's rules on virtual controllers (gd03's checks: two slots,
     // no double inputs, the axis rest rules, Require Strum, controllers.json v2).
     std::printf("input checks (virtual controllers):\n");

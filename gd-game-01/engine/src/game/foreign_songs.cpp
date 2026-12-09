@@ -5,6 +5,7 @@
 #include <SDL3/SDL.h>
 
 #include <algorithm>
+#include <atomic>
 #include <cmath>
 #include <cstdint>
 
@@ -48,78 +49,95 @@ void encodeBlock(const int16_t* s, int n, int ch, uint8_t out[16]) {
     }
 }
 
-// Linear resample one channel from srcRate to kOutRate.
-std::vector<int16_t> resample(const std::vector<float>& in, int srcRate) {
-    if (in.empty()) return {};
-    if (srcRate == kOutRate) {
-        std::vector<int16_t> out(in.size());
-        for (size_t i = 0; i < in.size(); ++i) out[i] = int16_t(std::clamp(in[i], -1.f, 1.f) * 32767.f);
-        return out;
-    }
-    const double ratio = double(srcRate) / kOutRate;
-    const size_t outN = size_t(double(in.size()) / ratio);
-    std::vector<int16_t> out(outN);
-    for (size_t t = 0; t < outN; ++t) {
-        const double sp = double(t) * ratio;
-        const size_t i0 = size_t(sp);
-        const double frac = sp - double(i0);
-        const float a = in[i0], b = i0 + 1 < in.size() ? in[i0 + 1] : a;
-        out[t] = int16_t(std::clamp(a + float(frac) * (b - a), -1.f, 1.f) * 32767.f);
-    }
-    return out;
-}
-
 // Decodes [startFrame, startFrame+count) of a foreign stream, resamples each
-// channel to GH1's rate and PS-ADPCM encodes it into VGS bytes, one block per
-// channel per 28-frame step. The VGS starts at startFrame (loop it from 0).
-// Templated so it serves any source reader's AudioStream (gh2/gh1enc/gh3/rb1).
+// channel to GH1's rate (linear) and PS-ADPCM encodes it into VGS bytes, one
+// block per channel per 28-frame step. The VGS starts at startFrame (loop it
+// from 0). Templated so it serves any source reader's AudioStream
+// (gh2/gh1enc/gh3/rb1).
+//
+// W12F-11 (#189): it streams, a 64 K-frame chunk at a time: decode, resample,
+// encode every whole 28-frame step, carry the rest. It held the whole window
+// as float PCM per channel plus its int16 copy (a Rock Band mogg's dozen
+// channels over a song with no preview window: hundreds of MB, the Android
+// crash). The output is the same bytes. `cancel` (may be null) stops it early
+// (empty result).
 template <class StreamT>
-Bytes transcodeToVgs(StreamT& stream, uint64_t startFrame, uint64_t count, const char* id) {
+Bytes transcodeToVgs(StreamT& stream, uint64_t startFrame, uint64_t count, const char* id, const std::atomic<bool>* cancel) {
     const uint64_t t0 = SDL_GetTicksNS();
     const int nch = stream.channels();
     const size_t nchz = size_t(nch);
     const int rate = stream.sampleRate();
-    if (nch <= 0 || count == 0) return {};
+    if (nch <= 0 || count == 0 || rate <= 0) return {};
     stream.seek(startFrame);
-    std::vector<std::vector<float>> pcm(nchz);
-    for (auto& v : pcm) v.assign(size_t(count), 0.f);
-    {
-        std::vector<float*> ptrs(nchz);
-        const uint64_t kChunk = 1 << 16;
-        for (uint64_t pos = 0; pos < count; pos += kChunk) {
-            const int want = int(std::min<uint64_t>(kChunk, count - pos));
-            for (int c = 0; c < nch; ++c) ptrs[size_t(c)] = pcm[size_t(c)].data() + pos;
-            stream.decode(ptrs.data(), want);
-        }
-    }
-    std::vector<std::vector<int16_t>> res(nchz);
-    size_t outFrames = 0;
-    int peak = 0;  // loudest sample across channels (0 = silent transcode, e.g. GH3 without FFmpeg)
-    for (int c = 0; c < nch; ++c) {
-        res[size_t(c)] = resample(pcm[size_t(c)], rate);
-        outFrames = std::max(outFrames, res[size_t(c)].size());
-        for (int16_t s : res[size_t(c)]) peak = std::max(peak, std::abs(int(s)));
-    }
-    pcm.clear();
-    pcm.shrink_to_fit();
+    const bool same = rate == kOutRate;
+    const double ratio = double(rate) / kOutRate;
+    const size_t outFrames = same ? size_t(count) : size_t(double(count) / ratio);
     const size_t blocks = (outFrames + 27) / 28;
     Bytes vgs;
-    vgs.reserve(0x80 + blocks * size_t(nch) * 16);
+    vgs.reserve(0x80 + blocks * nchz * 16);
     for (char ch : {'V', 'g', 'S', '!'}) vgs.push_back(uint8_t(ch));
     putU32(vgs, 2);
     for (int c = 0; c < nch; ++c) putU32(vgs, uint32_t(kOutRate)), putU32(vgs, uint32_t(blocks));
     vgs.resize(0x80, 0);
-    for (size_t blk = 0; blk < blocks; ++blk) {
-        for (int c = 0; c < nch; ++c) {
-            const auto& r = res[size_t(c)];
-            int16_t buf[28] = {};
-            const size_t base = blk * 28;
-            int n = 0;
-            for (; n < 28 && base + size_t(n) < r.size(); ++n) buf[n] = r[base + size_t(n)];
-            uint8_t out[16];
-            encodeBlock(buf, n, c, out);
-            vgs.insert(vgs.end(), out, out + 16);
+
+    const uint64_t kChunk = 1 << 16;
+    std::vector<std::vector<float>> in(nchz, std::vector<float>(size_t(kChunk)));
+    std::vector<std::vector<int16_t>> stage(nchz);  // resampled, not yet encoded (under 28 + a chunk)
+    std::vector<float> prev(nchz, 0.f);             // the last input sample of the previous chunk
+    std::vector<float*> ptrs(nchz);
+    size_t nextOut = 0;  // the next output frame to resample
+    int peak = 0;        // loudest sample across channels (0 = silent transcode, e.g. GH3 without FFmpeg)
+    auto emit = [&](bool last) {
+        size_t have = stage[0].size(), done = 0;
+        for (; done < have && (have - done >= 28 || last); done += 28) {
+            const int n = int(std::min<size_t>(28, have - done));
+            for (int c = 0; c < nch; ++c) {
+                int16_t buf[28] = {};
+                std::copy_n(stage[size_t(c)].begin() + std::ptrdiff_t(done), n, buf);
+                uint8_t out[16];
+                encodeBlock(buf, n, c, out);
+                vgs.insert(vgs.end(), out, out + 16);
+            }
         }
+        for (auto& st : stage) st.erase(st.begin(), st.begin() + std::ptrdiff_t(done));
+    };
+    auto toS16 = [&](float v) {
+        const int16_t s = int16_t(std::clamp(v, -1.f, 1.f) * 32767.f);
+        peak = std::max(peak, std::abs(int(s)));
+        return s;
+    };
+    for (uint64_t base = 0; base < count; base += kChunk) {
+        if (cancel && *cancel) return {};
+        const size_t n = size_t(std::min<uint64_t>(kChunk, count - base));
+        for (size_t c = 0; c < nchz; ++c) {
+            std::fill_n(in[c].begin(), n, 0.f);  // what does not decode stays silent
+            ptrs[c] = in[c].data();
+        }
+        stream.decode(ptrs.data(), int(n));
+        const bool lastChunk = base + n == count;
+        for (size_t c = 0; c < nchz; ++c) {
+            const float* x = in[c].data();
+            std::vector<int16_t>& st = stage[c];
+            size_t t = nextOut;
+            if (same) {
+                for (size_t i = 0; i < n; ++i) st.push_back(toS16(x[i]));
+                t += n;
+            } else {
+                // in[i] at absolute index base + i; index base - 1 is prev[c].
+                auto at = [&](uint64_t i) { return i < base ? prev[c] : x[size_t(i - base)]; };
+                for (; t < outFrames; ++t) {
+                    const double sp = double(t) * ratio;
+                    const uint64_t i0 = uint64_t(sp);
+                    if (i0 + 1 >= base + n && !(lastChunk && i0 + 1 >= count)) break;  // needs the next chunk
+                    const double frac = sp - double(i0);
+                    const float a = at(i0), b = i0 + 1 < count ? at(i0 + 1) : a;
+                    st.push_back(toS16(a + float(frac) * (b - a)));
+                }
+            }
+            prev[c] = x[n - 1];
+            if (c + 1 == nchz) nextOut = t;
+        }
+        emit(lastChunk);
     }
     SDL_Log("additive: transcoded %s (%d ch, %d Hz -> %d Hz, %zu KB VGS, peak %.3f) in %.0f ms", id, nch, rate, kOutRate,
             vgs.size() / 1024, double(peak) / 32767.0, double(SDL_GetTicksNS() - t0) / 1e6);
@@ -312,22 +330,29 @@ Bytes loadForeignVgs(const ForeignLibrary& lib, const SongInfo& info) {
     return loadForeignVgsWindow(lib, info, 0, 0);  // 0,0 = the whole song
 }
 
-Bytes loadForeignVgsWindow(const ForeignLibrary& lib, const SongInfo& info, float startMs, float endMs) {
+Bytes loadForeignVgsWindow(const ForeignLibrary& lib, const SongInfo& info, float startMs, float endMs, float maxMs, float* lengthMs,
+                           const std::atomic<bool>* cancel) {
+    if (lengthMs) *lengthMs = 0;
     if (info.foreignDisc < 0 || info.foreignDisc >= int(lib.discs.size())) return {};
     const ForeignEntry& e = lib.discs[size_t(info.foreignDisc)];
     auto window = [&](auto stream) -> Bytes {
-        if (!stream) return {};
+        if (!stream || (cancel && *cancel)) return {};
         const uint64_t total = stream->lengthFrames();
-        if (endMs <= startMs && startMs <= 0) return transcodeToVgs(*stream, 0, total, info.id.c_str());
         const double rate = stream->sampleRate();
-        uint64_t start = uint64_t(std::max(0.f, startMs) * rate / 1000.0);
-        uint64_t end = endMs > startMs ? uint64_t(double(endMs) * rate / 1000.0) : total;
-        if (total) {
-            start = std::min(start, total);
-            end = std::min(std::max(end, start + 1), total);
+        uint64_t start = 0, end = total;
+        if (!(endMs <= startMs && startMs <= 0)) {
+            start = uint64_t(std::max(0.f, startMs) * rate / 1000.0);
+            end = endMs > startMs ? uint64_t(double(endMs) * rate / 1000.0) : total;
+            if (total) {
+                start = std::min(start, total);
+                end = std::min(std::max(end, start + 1), total);
+            }
         }
+        if (maxMs > 0 && rate > 0) end = std::min(end, start + uint64_t(double(maxMs) * rate / 1000.0));
         if (end <= start) return {};
-        return transcodeToVgs(*stream, start, end - start, info.id.c_str());
+        Bytes vgs = transcodeToVgs(*stream, start, end - start, info.id.c_str(), cancel);
+        if (lengthMs && !vgs.empty()) *lengthMs = float(double(end - start) * 1000.0 / rate);
+        return vgs;
     };
     switch (e.kind) {
         case ForeignEntry::Kind::Gh2:

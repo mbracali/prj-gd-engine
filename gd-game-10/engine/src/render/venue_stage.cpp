@@ -118,14 +118,26 @@ bool VenueStage::start(const Disc& disc, const Globals& g, const std::string& zo
         return false;
     }
     perf_ = {};
-    cameras_ = {};
+    {
+        // The transition's camera prefix (setIntroCameras, before start) outlives
+        // the reset: careerintro's cameras_careerintro, the encore's, the boss's.
+        const std::string intro = cameras_.introPrefix_;
+        cameras_ = {};
+        cameras_.setIntroCameras(intro);
+    }
     lights_ = {};
     cameras_.init(*venue_, g, chart, songKey ^ venue_->zoneKey, leadInMs, songStartMs);
     lights_.init(*venue_, g, chart, songKey);
+    buildTransition(g, from, leadInMs);
     // The band (create_band, at the song's start: the gem scroller's lead-in) [C script].
     band_.reset();
     if (!SDL_getenv("GD10_NO_BAND")) {
         band_ = std::make_unique<Band>();
+        {
+            std::vector<const qb::Struct*> extra;
+            for (const auto& e : trPerf_) extra.push_back(e.get());
+            band_->setExtraPerformance(std::move(extra));
+        }
         std::string berr;
         const uint64_t t0 = SDL_GetTicks();
         if (!band_->start(disc, g, *venue_, chart, songKey, &perf_, from, berr)) {
@@ -149,6 +161,7 @@ bool VenueStage::start(const Disc& disc, const Globals& g, const std::string& zo
             if (const qb::Value* pv = f.find(qbkey::key(chart.song + "_performance")); pv && pv->type == qb::Type::Array && pv->arr)
                 for (const qb::Value& e : pv->arr->values)
                     if (e.type == qb::Type::Struct && e.st) perfEvents.push_back(e.st.get());
+        for (const auto& e : trPerf_) perfEvents.push_back(e.get());  // the transition's clips' cameras
         mocap_ = {};
         mocap_.init(*venue_, g, &b->songFiles(), perfEvents, b->library().skeleton(qbkey::key("GH4_Camera")),
                     [b](uint32_t key) -> const anim::Clip* {
@@ -162,7 +175,7 @@ bool VenueStage::start(const Disc& disc, const Globals& g, const std::string& zo
         {
             const std::string& ic = cameras_.introCameras();
             const std::string tr = ic == "cameras_intro" ? "Intro" : ic == "cameras_fastintro" ? "FastIntro" : ic == "cameras_encore" ? "Encore"
-                                   : ic == "cameras_boss" ? "Boss" : "";
+                                   : ic == "cameras_boss" ? "Boss" : ic == "cameras_careerintro" ? "CareerIntro" : "";
             if (!tr.empty()) {
                 try {
                     auto zc = std::make_shared<band::ClipMap>(band::readPakClips(*Pak::shared(disc, "DATA/COMPRESSED/ZONES/" + zone + ".pak.xen")));
@@ -269,6 +282,7 @@ bool VenueStage::start(const Disc& disc, const Globals& g, const std::string& zo
         // The camera's script shots run on the zone VM (CameraCuts_NewIntro, the encores, the boss cameras).
         particles_->camMorph = [this](const qb::Struct& p, double ms) { cameras_.scriptMorph(p, ms); };
         particles_->camMorphDone = [this](double ms) { return cameras_.scriptMorphDone(ms); };
+        particles_->onSlomo = [this](float f) { setSlomo(f); };
         cameras_.startScript = [this](uint32_t script, double) { return particles_ ? particles_->spawnCameraScript(script) : 0u; };
         cameras_.stopScript = [this](uint32_t run) {
             if (particles_) particles_->killRun(run);
@@ -444,8 +458,72 @@ void VenueStage::starPowerAnim(int p, double) {
     if (p >= 0 && p < 2 && band_) spAnimCuts_[size_t(p)] = cameras_.cuts();
 }
 
+void VenueStage::setSlomo(float s) {
+    s = std::clamp(s, 0.05f, 1.0f);
+    if (s == slomo_) return;
+    slomo_ = s, slomoChanged_ = true;
+    if (particles_) particles_->setSlomo(s);
+    if (std::getenv("GD10_CAMLOG")) SDL_Log("transition: setslomo %.2f", double(s));
+}
+
+void VenueStage::buildTransition(const Globals& g, double from, double leadInMs) {
+    trEvents_.clear(), trPerf_.clear(), trAt_ = 0;
+    slomo_ = 1, slomoChanged_ = false;
+    // Transition_Play <t>: Common_<t>_Transition's ScriptTable, each entry at
+    // its time from the transition's start (the venue's first ms) [C scripts
+    // Transition_Play, guitar_transitions.qb]. Only careerintro has entries the
+    // port does not play elsewhere (the others' are native: song_screen.cpp,
+    // song_hooks.cpp, venue_camera.cpp).
+    const std::string& prefix = cameras_.introPrefix_;
+    if (prefix != "cameras_careerintro") return;
+    const qb::Value* tv = g.find(qbkey::key("Common_CareerIntro_Transition"));
+    const qb::Value* tab = tv && tv->st ? tv->st->find(qbkey::key("ScriptTable")) : nullptr;
+    if (!tab || !tab->arr) return;
+    bool resetSlomo = false;
+    for (const qb::Value& e : tab->arr->values) {
+        if (!e.st) continue;
+        const qb::Value* scr = e.st->find(qbkey::key("scr"));
+        const qb::Value* tm = e.st->find(qbkey::key("time"));
+        const qb::Value* ps = e.st->find(qbkey::key("params"));
+        if (!scr) continue;
+        const double at = from + (tm ? double(tm->number()) : 0.0);
+        if (scr->key == qbkey::key("Band_PlayClip") && ps && ps->st) {
+            // Metallica_Intro_underground_Clip (100 ms, 12000), Metallica_Intro_Slomo_Clip (5800):
+            // a performance event (time, scr, params) for the band and the clips' cameras.
+            auto ev = std::make_shared<qb::Struct>();
+            qb::Value t;
+            t.type = qb::Type::Float, t.f[0] = float(at);
+            qb::Value sc;
+            sc.type = qb::Type::Key, sc.key = qbkey::key("band_playclip");
+            ev->items.push_back({qbkey::key("time"), t});
+            ev->items.push_back({qbkey::key("scr"), sc});
+            ev->items.push_back({qbkey::key("params"), *ps});
+            trPerf_.push_back(ev);
+        } else if (scr->key == qbkey::key("setslomo_intro")) {
+            // setslomo_intro {slomo_factor = 1.0}: careerintro_current_slomo, setslomo [C script].
+            const qb::Value* f = ps && ps->st ? ps->st->find(qbkey::key("slomo_factor")) : nullptr;
+            trEvents_.push_back({at, f ? f->number() : 1.0f, 0});
+        } else if (scr->key == qbkey::key("CareerIntro_Transition_ResetSlomo")) {
+            // Waits for transition_playing = false (the transition's end), then
+            // OnExitRun setslomo_intro (1.0) [C script].
+            resetSlomo = true;
+        } else if (scr->key == qbkey::key("CareerIntro_LightingandFX")) {
+            // The zone's nodes, lights and pyro (Z_ForumCareerIntro_Pyro) [C script].
+            trEvents_.push_back({at, -1.0f, scr->key});
+        }
+    }
+    if (resetSlomo) trEvents_.push_back({from + leadInMs, 1.0f, 0});
+    std::stable_sort(trEvents_.begin(), trEvents_.end(), [](const TransitionEvent& a, const TransitionEvent& b) { return a.t < b.t; });
+    SDL_Log("transition: careerintro, %zu band clips, %zu timed entries", trPerf_.size(), trEvents_.size());
+}
+
 void VenueStage::advance(double ms) {
     if (!venue_) return;
+    while (trAt_ < trEvents_.size() && trEvents_[trAt_].t <= ms) {
+        const TransitionEvent& e = trEvents_[trAt_++];
+        if (e.slomo >= 0) setSlomo(e.slomo);
+        if (e.script && particles_) particles_->spawnCameraScript(e.script);
+    }
     if (band_) band_->advance(ms);
     if (crowd_) crowd_->advance(ms);
     if (particles_) particles_->advance(ms);

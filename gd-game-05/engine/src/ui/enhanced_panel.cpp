@@ -33,6 +33,7 @@ const std::vector<EnhancedSetting>& enhancedSettings() {
         {"shake_whammy", {"on", "off"}},
         {"touch", {"on", "off"}},
         {"screen_mode", {"windowed", "fullscreen", "borderless"}},
+        {"screen_fit", {"fit", "stretch"}},  // W12F-20 (#150): fit (letterboxed, as before) or stretch
         {"max_fps", {"120", "60", "144", "240", "unlimited"}},
         {"fps_counter", {"off", "on"}},
         {"hdr", {"none", "emulated", "true"}},
@@ -70,6 +71,7 @@ const std::vector<EnhancedSetting>& enhancedSettings() {
         {"more_lights", {"none", "1.5x", "2x", "2.5x"}},
         {"light_dust", {"none", "1.5x", "2x", "2.5x"}},
         {"no_shaky_cam", {"off", "on"}},
+        {"skip_intro", {"off", "on"}},  // W12F-15 (#169): off, as the original
         {"no_fail", {"off", "on"}},
         {"autoplay", {"off", "on"}},
         {"hopo_mode", {"original", "forgiving"}},
@@ -243,7 +245,8 @@ std::string enhancedDefault(const std::string& key, bool deck) {
 
 namespace {
 
-enum class Kind { Section, Separator, Check, Choice, Button, Cheat, Slider };
+// Offset (W12F-37): a number of ms set by hand, Left / Right in 1 or 10 ms steps.
+enum class Kind { Section, Separator, Check, Choice, Button, Cheat, Slider, Offset };
 struct Option {
     const char* value;
     const char* label;
@@ -319,6 +322,17 @@ const std::vector<Item>& items() {
          "you HEAR, then on each flash you SEE, 8 times each. Back cancels."},
         {Kind::Button, "calibrate_reset", "Reset Calibration", true,
          "Removes the calibration: the audio and video delays go back to 0 ms, as before calibrating."},
+        // W12F-37: the calibration's two results, set by hand (enhanced.json, -300 .. 500 ms).
+        {Kind::Offset, "audio_offset", "Audio Offset", true,
+         "Your setup's sound and input delay, in milliseconds: notes are judged this much later. The calibration measures it; "
+         "here you set it by hand. Raise it if your hits count as late, lower it if they count as early. Left / Right change "
+         "it by 1 ms; Select switches to 10 ms steps (double arrows) and back. With the mouse or touch, click an arrow; the "
+         "middle switches the step. From -300 to 500 ms."},
+        {Kind::Offset, "video_offset", "Video Offset", true,
+         "Your screen's delay, in milliseconds: the notes are drawn this much ahead, so they reach the strike line in time with "
+         "the music. The calibration measures it; here you set it by hand. Raise it if the notes reach the line after you hear "
+         "them, lower it if before. Left / Right change it by 1 ms; Select switches to 10 ms steps (double arrows) and back. "
+         "With the mouse or touch, click an arrow; the middle switches the step. From -300 to 500 ms."},
         {Kind::Separator, "", "", true, ""},
         {Kind::Section, "graphics", "PERFORMANCE & GRAPHICS", true, "Window, frame rate, image quality and the venue's effects."},
         // engine-backend-guidelines.md 4 (GDCORE-008): the gd-engine-core
@@ -345,6 +359,12 @@ const std::vector<Item>& items() {
          "Windowed; full screen at the desktop's resolution; or full screen without a border (a window covering the "
          "screen, the quickest to switch away from).",
          {{"windowed", "Windowed"}, {"fullscreen", "Full Screen"}, {"borderless", "Full Screen (No Border)"}}},
+        // W12F-20 (#150): wide phones' side bars.
+        {Kind::Choice, "screen_fit", "Screen Fit", true,
+         "Fit: the picture keeps its 16:9 shape, with black bars where the screen is wider or taller. Stretch: the "
+         "picture fills the whole screen (no side bars on a wide phone), widened to fit; the touch lanes and the mouse "
+         "follow it. Takes effect at once.",
+         {{"fit", "Fit (16:9)"}, {"stretch", "Stretch"}}},
         {Kind::Choice, "internal_res", "Resolution", true,
          "The resolution the game draws at before it is scaled to the window. Higher is sharper and costs more; above "
          "the window's own size it also smooths the edges. The Xbox 360 drew 1280 x 720 (x360), the PS2 640 x 448 (ps2). "
@@ -462,6 +482,9 @@ const std::vector<Item>& items() {
          "Choose a GD05-user-progress.json file to load. It replaces your bands and their progress and is saved at once; "
          "a file that is not a gd05 save is refused."},
         {Kind::Check, "cut_content", "Enable Cut Content", false, "Loads content left unused on the original disc into the game."},
+        {Kind::Check, "skip_intro", "Skip Intro", true,
+         "Starts the game at the title screen: the company logos and the intro movie are skipped. Off, as the "
+         "original. Takes effect the next time the game starts."},
         {Kind::Check, "no_fail", "No Fail Mode", true, "The rock meter cannot fail you: every song plays to the end."},
         {Kind::Check, "autoplay", "Autoplay", true, "The game plays every note of a song by itself, without a miss."},
         {Kind::Choice, "hopo_mode", "Forgiving Hammer-ons and Pull-offs", true,
@@ -565,6 +588,7 @@ public:
         }
         if (button == kPad_DLeft || button == kPad_DRight) {
             const int dir = button == kPad_DRight ? 1 : -1;
+            if (it.kind == Kind::Offset) return stepOffset(it, dir), true;
             if (it.kind == Kind::Choice) {
                 if (!editable(it)) return ui.playSfx("button_error"), true;
                 const int n = int(it.options.size());
@@ -634,7 +658,8 @@ public:
             if (int(r) != focus_) focus_ = int(r), ui.playSfx("button_toggle");
             if (click) {
                 const Item& it = item(int(r));
-                if (it.kind == Kind::Slider && editable(it)) sliderClick(it, x);
+                if (it.kind == Kind::Offset && editable(it)) offsetClick(it, x);
+                else if (it.kind == Kind::Slider && editable(it)) sliderClick(it, x);
                 else activate();
             }
             return true;
@@ -764,6 +789,25 @@ private:
     }
     // A choice of exactly two values is shown and used as a check box (gd01).
     static bool isToggle(const Item& it) { return it.kind == Kind::Choice && it.options.size() == 2; }
+    // -- Audio / Video Offset (W12F-37): enhanced.json's ms as a string, -300 .. 500.
+    static constexpr float kOffW = 190;  // the control's width, right-aligned
+    static constexpr int kOffMin = -300, kOffMax = 500;
+    int offsetValue(const Item& it) const { return std::clamp(std::atoi(ui.host().enhancedValue(it.key).c_str()), kOffMin, kOffMax); }
+    static std::string offsetLabel(int v) { return (v > 0 ? "+" : "") + std::to_string(v) + " ms"; }
+    void stepOffset(const Item& it, int dir) {
+        if (!editable(it)) return ui.playSfx("button_error");
+        const int before = offsetValue(it), v = std::clamp(before + dir * (coarse_ ? 10 : 1), kOffMin, kOffMax);
+        if (v == before) return ui.playSfx("button_error");  // at the end of the range
+        ui.host().setEnhancedValue(it.key, std::to_string(v));
+        ui.playSfx("button_toggle");
+    }
+    // A click (or a tap; x in menu units): the left arrow lowers, the right one raises, the middle switches the step.
+    void offsetClick(const Item& it, float x) {
+        const float x1 = kCtrlX1, x0 = x1 - kOffW;
+        if (x >= x0 - 4 && x <= x0 + 44) return stepOffset(it, -1);
+        if (x >= x1 - 44 && x <= x1 + 12) return stepOffset(it, 1);
+        activate();
+    }
     int optionIndex(const Item& it) const {
         const std::string v = it.ready ? ui.host().enhancedValue(it.key) : std::string();
         for (size_t k = 0; k < it.options.size(); ++k)
@@ -832,6 +876,11 @@ private:
         case Kind::Cheat:
             if (!it.ready) return ui.playSfx("button_error");
             ui.setCheat(it.key, !isOn(it));
+            return;
+        case Kind::Offset:  // Select switches the step: 1 ms, 10 ms
+            if (!editable(it)) return ui.playSfx("button_error");
+            coarse_ = !coarse_;
+            ui.playSfx("button_toggle");
             return;
         case Kind::Slider:
             return;  // adjusted with D-pad Left / Right or by clicking the track
@@ -928,7 +977,7 @@ private:
         const std::string n = name(it);
         // A long name next to a dropdown is drawn smaller to fit before it.
         float nameH = 23;
-        const float room = ((it.kind == Kind::Choice && !isToggle(it)) || it.kind == Kind::Slider ? kDdX0 : kCtrlX1 - (it.kind == Kind::Button ? 130 : 40)) - kNameX - 14;
+        const float room = ((it.kind == Kind::Choice && !isToggle(it)) || it.kind == Kind::Slider ? kDdX0 : kCtrlX1 - (it.kind == Kind::Button ? 130 : it.kind == Kind::Offset ? kOffW + 10 : 40)) - kNameX - 14;
         if (const float w = d_.width(n, 23); w > room - (locked ? 30 : 0)) nameH = std::max(15.0f, 23 * (room - (locked ? 30 : 0)) / w);
         d_.text(n, kNameX + o, cy + 1, nameH, nameC, 0x21);
         if (!it.ready) d_.warning(kNameX + o + d_.width(n, nameH) + 10, cy);
@@ -950,6 +999,17 @@ private:
             const float x1 = kCtrlX1 + o, x0 = x1 - 120;
             d_.frame(x0, cy - 13, x1, cy + 13, 2, ctrl);
             d_.text(buttonLabel(it.key), (x0 + x1) * 0.5f, cy + 1, 20, ctrl, 0x22);
+            break;
+        }
+        case Kind::Offset: {  // < value >, double arrows in 10 ms steps
+            const float x1 = kCtrlX1 + o, x0 = x1 - kOffW;
+            d_.frame(x0, cy - 13, x1, cy + 13, 2, locked ? kDim : Color{0.5f, 0.5f, 0.55f, 1});
+            for (int k = 0; k < (coarse_ ? 2 : 1); ++k) {
+                const float dx = float(k) * 9;
+                d_.triangle(x0 + 21 + dx, cy + 7, x0 + 21 + dx, cy - 7, x0 + 10 + dx, cy, ctrl);
+                d_.triangle(x1 - 21 - dx, cy - 7, x1 - 21 - dx, cy + 7, x1 - 10 - dx, cy, ctrl);
+            }
+            d_.text(offsetLabel(offsetValue(it)), (x0 + x1) * 0.5f, cy + 1, 20, ctrl, 0x22);
             break;
         }
         case Kind::Slider: {
@@ -1209,6 +1269,7 @@ private:
     int focus_ = 0, dropdown_ = -1, ddFocus_ = 0, hoverButton_ = -1;
     int ask_ = -1;  // the Restart Now / Later pop-up: -1 closed, else the focused button
     bool entered_ = false;
+    bool coarse_ = false;  // the Offset rows' step: 1 ms, or 10 ms (W12F-37)
     bool backdropMissed_ = false;  // drawn without the backdrop since entering (it fades in when it comes)
     double backdropFromMs_ = -1;
     float scroll_ = 0, scrollTarget_ = 0, ddTop_ = 0;

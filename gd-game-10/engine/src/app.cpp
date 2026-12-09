@@ -8,6 +8,7 @@
 #include <SDL3/SDL.h>
 
 #include <algorithm>
+#include <cctype>
 #include <chrono>
 #include <future>
 #include <cmath>
@@ -23,6 +24,7 @@
 #include <vector>
 
 #include "app_ids.h"
+#include "gd/core/render/screen_fit.h"
 #include "audio/audio_device.h"
 #include "audio/mixer.h"
 #include "data/disc.h"
@@ -158,6 +160,8 @@ public:
     VenueStage* walkVenue() override { return song_ ? song_->venue() : nullptr; }
     std::string walkEnhanced(const std::string& key) override { return enhanced_.get(key); }
     void walkSetEnhanced(const std::string& key, const std::string& value) override { enhanced_.set(key, value), applyEnhanced(key); }
+    void walkWindowSize(int w, int h) override;
+    std::string walkScreenFit(const std::string& mode) override;
 
 private:
     bool loadData(const std::string& path);
@@ -212,6 +216,13 @@ private:
     int backdropPose_ = 0;            // then its unseen draws, one a frame
     void drawTouchButtons();
     bool windowToMenu(float wx, float wy, float& mx, float& my) const;
+    // The screen_fit walk (W12F-20): the last menu frame's whole drawable
+    // read back, the share of drawn pixels in its outer 3% each side.
+    void sampleScreenFit();
+    struct {
+        int w = 0, h = 0;
+        float left = -1, right = -1;
+    } fitSample_;
 
     Options options_;
     SDL_Window* window_ = nullptr;
@@ -387,6 +398,70 @@ void App::walkKey(int keycode) {
         e.key.windowID = SDL_GetWindowID(window_);
         handleEvent(e);
     }
+}
+
+void App::walkWindowSize(int w, int h) {
+    if (!window_) return;
+    SDL_SetWindowFullscreen(window_, false);
+    SDL_SetWindowSize(window_, w, h);
+    SDL_SyncWindow(window_);
+}
+
+void App::sampleScreenFit() {
+    canvas_.flush();
+    auto& device = canvas_.renderer().device();
+    int ww = 0, wh = 0;
+    device.drawableSize(ww, wh);
+    SDL_Surface* raw = device.readPixels(0, 0, ww, wh);
+    if (!raw) return;
+    SDL_Surface* px = SDL_ConvertSurface(raw, SDL_PIXELFORMAT_RGBA32);
+    SDL_DestroySurface(raw);
+    if (!px) return;
+    const int band = std::max(1, px->w * 3 / 100);
+    auto drawn = [&](int x0) {
+        int n = 0, all = 0;
+        for (int y = 0; y < px->h; y += 2)
+            for (int x = x0; x < x0 + band; x += 2) {
+                const Uint8* c = static_cast<const Uint8*>(px->pixels) + size_t(y) * size_t(px->pitch) + size_t(x) * 4;
+                ++all, n += std::max({c[0], c[1], c[2]}) > 12;
+            }
+        return all ? float(n) / float(all) : 0.0f;
+    };
+    fitSample_.w = px->w, fitSample_.h = px->h, fitSample_.left = drawn(0), fitSample_.right = drawn(px->w - band);
+    SDL_DestroySurface(px);
+}
+
+std::string App::walkScreenFit(const std::string& mode) {
+    namespace cr = gd::core::render;
+    const bool stretch = mode == "stretch";
+    std::string bad;
+    if (enhanced_.get("screen_fit") != mode || cr::screenFit() != cr::screenFitFromString(mode)) bad += " the setting is not applied;";
+    int winW = 0, winH = 0;
+    SDL_GetWindowSize(window_, &winW, &winH);
+    if (winW * 9 <= winH * 16) bad += " the window " + std::to_string(winW) + "x" + std::to_string(winH) + " is not wider than 16:9;";
+    int ww = 0, wh = 0, x = 0, y = 0, w = 0, h = 0;
+    canvas_.renderer().device().drawableSize(ww, wh);
+    canvas_.renderer().pictureRect(x, y, w, h);
+    const cr::FitRect want = cr::fitRect(ww, wh, kScreenW, kScreenH, stretch ? cr::ScreenFit::Stretch : cr::ScreenFit::Fit);
+    if (x != want.x || y != want.y || w != want.w || h != want.h) bad += " the picture is not where it should be;";
+    if (stretch && (x != 0 || y != 0 || w != ww || h != wh)) bad += " the picture is not the whole window;";
+    if (!stretch && (w * 9 != h * 16 && std::abs(w * 9 - h * 16) > 16)) bad += " the picture is not 16:9;";
+    // The pointer (mouse; touch goes through the same windowToMenu): stretch,
+    // the window's corners at the menu's; fit, the bar's inner edge at x 0.
+    float ax = 0, ay = 0, bx = 0, by = 0;
+    const float edge = stretch ? 0.0f : (float(winW) - float(winH) * kScreenW / kScreenH) * 0.5f;
+    windowToMenu(edge, 0, ax, ay);
+    windowToMenu(float(winW) - edge, float(winH), bx, by);
+    if (std::fabs(ax) > 1 || std::fabs(ay) > 1 || std::fabs(bx - kScreenW) > 1 || std::fabs(by - kScreenH) > 1) bad += " the pointer does not follow the picture;";
+    // The frame read back: black bars (fit) or drawn sides (stretch).
+    const bool sides = fitSample_.left > 0.05f && fitSample_.right > 0.05f, bars = fitSample_.left == 0 && fitSample_.right == 0;
+    if (fitSample_.w != ww || fitSample_.h != wh) bad += " no frame of this window read back;";
+    else if (stretch ? !sides : !bars) bad += stretch ? " the frame's sides are black;" : " the frame has no black side bars;";
+    std::printf("  screen fit %s: window %dx%d, drawable %dx%d, picture %d,%d %dx%d, pointer (%.1f,%.1f)..(%.1f,%.1f) from x %.0f, "
+                "frame %dx%d sides drawn %.2f / %.2f%s\n",
+                mode.c_str(), winW, winH, ww, wh, x, y, w, h, double(ax), double(ay), double(bx), double(by), double(edge), fitSample_.w,
+                fitSample_.h, double(fitSample_.left), double(fitSample_.right), bad.empty() ? "" : (" -" + bad).c_str());
+    return bad;
 }
 
 bool App::windowToMenu(float wx, float wy, float& mx, float& my) const {
@@ -970,6 +1045,9 @@ void App::applyEnhanced(const std::string& key) {
     // Rock Band guitars and XInput pads always play (universal_mechanisms.md 1.2.2: everything on by default).
     input_.setRockBand(true), input_.setGamepadPlay(true);
     if (is("touch")) input_.setTouch(enhanced_.on("touch"));
+    // Enhanced > Screen Fit (W12F-20, #150): the picture letterboxed or the
+    // whole window; Renderer::pictureRect and windowToMenu (mouse, touch) follow it.
+    if (is("screen_fit")) gd::core::render::screenFit() = gd::core::render::screenFitFromString(enhanced_.get("screen_fit"));
     if (is("mouse")) mouseMovedMs_ = -1e9;
     // Enhanced > CHEATS > Unlock Everything (issue #94): a live toggle to on
     // runs the unlock at once (the save is already loaded by now). At boot the
@@ -1458,6 +1536,18 @@ bool App::loadCheckPassed() {
 
 void App::frame() {
     pollUserFiles();
+    // Lefty Flip (Options > Game Settings, user_options lefty_flip_p1 / _p2),
+    // per player, while a song plays (W12F-34): the highway and HUD already
+    // mirror from setup.lefty (song_screen.cpp), but the INPUT must flip too,
+    // or a gamepad's frets stay in hand order under mirrored lanes. Input maps
+    // a joypad to lefty_joypad_guitar; a guitar's and the keyboard's frets
+    // stay put [C]. Set before this frame's events are mapped; off in the
+    // menus, the pause menu and the attract mode, as gd07's app.cpp (the flip
+    // is a song-time mapping only).
+    if (front_ && song_ && !front_->songPaused && !front_->attractMode())
+        input_.setLefty(front_->songRequest.lefty[0], front_->songRequest.lefty[1]);
+    else
+        input_.setLefty(false, false);
     {
         std::vector<InputEvent> polled;  // touch chords, shake-to-whammy, MIDI notes
         input_.poll(SDL_GetTicksNS(), polled);
@@ -1695,6 +1785,7 @@ void App::frame() {
         // video delay draws the highway ahead.
         setup.audioOffsetMs = std::atof(enhanced_.get("audio_offset").c_str());
         setup.lagMs = rq.lagMs + setup.audioOffsetMs;
+        setup.hyperspeed = {rq.hyperspeed[0], rq.hyperspeed[1], rq.hyperspeed[2]};
         setup.videoOffsetMs = std::atof(enhanced_.get("video_offset").c_str());
         setup.endCredits = rq.endCredits;
         setup.transition = rq.transition;
@@ -1901,6 +1992,7 @@ void App::frame() {
         }
         overlay();
         captureMenuScreenshot(canvas_, double(nowNs - startNs_) / 1e6, -1e9);  // no song
+        if (options_.walk == "screen_fit") sampleScreenFit();
         // A frame that drew nothing (a screen gone, the next not drawn yet:
         // the song's end before the results) keeps the last picture (Canvas::end).
         {
@@ -2009,6 +2101,7 @@ int App::run() {
         save::setFolder(saveDir_);
     }
     enhanced_.load(saveDir_.empty() ? prefDir() : saveDir_);
+    if (options_.walk == "skip_intro") enhanced_.set("skip_intro", "on");  // the walk: Enhanced > Skip Intro on from the start
     applyEnhanced("");
 
     const std::string path = options_.dataPath.empty() ? loadRememberedPath() : options_.dataPath;
@@ -2059,6 +2152,20 @@ int App::run() {
         // GH3's own front end, from its boot script.
         if (sfxWarm_.valid()) sfxWarm_.wait();
         front_ = std::make_unique<FrontEnd>(*disc_, *globals_, *textures_, canvas_.renderer().device());
+        // Enhanced > Skip Intro (W12F-15, #169), read once at the start: the
+        // movies of the boot movie states (UIstate_boot_movie_atvi, _red_octane, _neversoft, _intro)
+        // are not played; the legal screen and the rest of the boot stay.
+        if (enhanced_.on("skip_intro")) {
+            SDL_Log("skip intro: on");
+            FrontEnd* front = front_.get();
+            front_->ui().skipMovie = [front](const std::string&) {
+                auto lower = [](std::string s) {
+                    for (char& c : s) c = char(std::tolower(static_cast<unsigned char>(c)));
+                    return s;
+                };
+                return lower(front->flowState()).rfind("uistate_boot_movie", 0) == 0;
+            };
+        }
         const bool started = front_->start();
         loadtimes::mark("front end started");
         if (!started) {
