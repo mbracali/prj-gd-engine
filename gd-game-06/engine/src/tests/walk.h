@@ -32,6 +32,8 @@ struct WalkHost {
     // "" when it holds, else what does not.
     virtual void walkWindowSize(int, int) {}
     virtual std::string walkScreenFit(const std::string&) { return "no screen fit probe in this build"; }
+    // The song error screen's stage (App::SongError: 0 none, 1 shown, 2-3 leaving); -1: no probe.
+    virtual int walkSongError() { return -1; }
 };
 
 // --walktest <walk>: plays through GH3's own menus with scripted buttons

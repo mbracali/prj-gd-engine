@@ -118,6 +118,7 @@ public:
     void walkSetEnhanced(const std::string& key, const std::string& value) override { enhanced_.set(key, value), applyEnhanced(key); }
     void walkWindowSize(int w, int h) override;
     std::string walkScreenFit(const std::string& mode) override;
+    int walkSongError() override { return songError_.stage; }
 
 private:
     bool loadData(const std::string& path);
@@ -214,6 +215,18 @@ private:
     uint64_t pausedAtNs_ = 0;
     uint64_t outroAtNs_ = 0;  // when a won song's end (songOutro) began
     std::string message_;
+    // A song that cannot start (its audio cannot be decoded, a chart
+    // missing): a clear error over the menus instead of GH3's FAIL SONG
+    // screen (audit F1). stage 1: shown, waiting for a button; 2: the flow
+    // is sent to the mode's fail state (fail_song); 3: on to its setlist
+    // (select_new_song). The panel stays until the flow left the song.
+    struct SongError {
+        int stage = 0, frames = 0;
+        std::string title, reason;
+    } songError_;
+    void songErrorStep();
+    void drawSongError();
+    bool songErrorInput(const InputEvent& ev);
     bool running_ = true;
     bool restart_ = false;  // Enhanced's Restart Now: runApp starts the game again
     int exitCode_ = 0;
@@ -437,6 +450,10 @@ bool App::menuMouseAllowed() const {
 
 void App::menuMouse(float x, float y, int button) {
     if (!menuMouseAllowed()) return;
+    if (songError_.stage) {  // a click is a button on the song error screen
+        if (button == 1) songErrorInput(InputEvent{Action::Confirm, true, SDL_GetTicksNS(), ControllerMode::Guitar, 0});
+        return;
+    }
     if (ports_ && ports_->isOpen()) return ports_->mouse(x, y, button);
     const std::string state = front_->flowState();
     if (button == 3) return menuAction(InputEvent{Action::Back, true, SDL_GetTicksNS(), ControllerMode::Guitar, 0});
@@ -477,6 +494,7 @@ void App::menuMouse(float x, float y, int button) {
 }
 
 void App::menuAction(const InputEvent& ev) {
+    if (songErrorInput(ev)) return;  // the song error screen takes every button
     if (ports_ && ports_->isOpen()) return ports_->handle(ev);
     // Esc / Back three times in a row on the main menu quits (back to the
     // launcher), as every game (docs/guidelines/universal-behaviors.md; gd03's rule).
@@ -1162,6 +1180,59 @@ void App::finishMenuBackdrop(bool wait) {
     SDL_Log("menu backdrop: %s, ready in %.0f ms", backdrop_->venue().zone.c_str(), double(SDL_GetTicksNS() - t0) / 1e6);
 }
 
+bool App::songErrorInput(const InputEvent& ev) {
+    if (!songError_.stage) return false;
+    // Any button (a press, not a release or the whammy) closes the message;
+    // until the flow is back at the setlist the menus get nothing.
+    if (songError_.stage == 1 && ev.down && !ev.analog && ev.action != Action::Whammy) {
+        songError_.stage = 2, songError_.frames = 0;
+        front_->soundEvent("ui_sfx_select");
+        qb::Struct p;
+        p.items.push_back({qbkey::key("action"), qs::Vm::makeKey(qbkey::key("fail_song"))});
+        p.items.push_back({qbkey::key("play_sound"), qs::Vm::makeInt(0)});
+        front_->vm().spawn(qbkey::key("ui_flow_manager_respond_to_action"), p);
+    }
+    return true;
+}
+
+void App::songErrorStep() {
+    if (songError_.stage < 2) return;
+    const std::string st = front_->flowState();
+    auto ends = [&](const char* tail) {
+        const size_t n = std::strlen(tail);
+        return st.size() >= n && st.compare(st.size() - n, n, tail) == 0;
+    };
+    ++songError_.frames;
+    if (songError_.stage == 2 && ends("fail_song_fs")) {
+        // Every mode's fail state but online's has NEW SONG: to its setlist.
+        songError_.stage = 3, songError_.frames = 0;
+        qb::Struct p;
+        p.items.push_back({qbkey::key("action"), qs::Vm::makeKey(qbkey::key("select_new_song"))});
+        p.items.push_back({qbkey::key("play_sound"), qs::Vm::makeInt(0)});
+        front_->vm().spawn(qbkey::key("ui_flow_manager_respond_to_action"), p);
+        return;
+    }
+    // Done when the flow left the song's states (or did not move in 3 s of
+    // frames: the panel never stays up for good).
+    if ((songError_.stage == 3 && !ends("fail_song_fs") && !ends("play_song_fs")) || songError_.frames > 180) {
+        SDL_Log("song: error closed, flow at %s", st.c_str());
+        songError_ = {};
+    }
+}
+
+void App::drawSongError() {
+    if (!songError_.stage) return;
+    canvas_.flush();
+    canvas_.fillRect(0, 0, kScreenW, kScreenH, SDL_Color{0, 0, 0, 235});
+    const uint32_t font = qbkey::key("text_a5");  // the options' font
+    const std::array<uint8_t, 4> title{255, 210, 60, 255}, text{235, 235, 235, 255}, dim{170, 170, 170, 255};
+    ui::UiSystem& ui = front_->ui();
+    ui.drawText(canvas_, font, "THIS SONG CANNOT PLAY", 640, 250, 40, title, 0x22);
+    ui.drawText(canvas_, font, songError_.title, 640, 320, 30, text, 0x22);
+    ui.drawText(canvas_, font, songError_.reason, 640, 380, 20, dim, 0x22);
+    if (songError_.stage == 1) ui.drawText(canvas_, font, "Press any button to choose another song", 640, 470, 24, text, 0x22);
+}
+
 void App::overlay() {
     // Touch: the lanes of this frame's highways for the fingers, menu taps as clicks, the buttons.
     if (input_.touch()) {
@@ -1661,10 +1732,23 @@ void App::frame() {
         if (setup.mode == GameMode::Boss) setup.difficulty[1] = rq.difficulty;  // the 1P menu sets both [C selected_difficulty]
         // A walk's sudden death ends: player 2's autoplay keeps its Death Drains.
         if (walk_ && rq.suddenDeath) setup.autoplayFires[1] = false;
-        if (!info || !song_->start(*disc_, *globals_, *info, setup, autoplay, noFail, mixer_, err, textures_.get())) {
+        // GD06_SONG_ERROR=<text>: every song fails to start with that error
+        // (development aid; the song_error walk sets it).
+        const char* forcedError = SDL_getenv("GD06_SONG_ERROR");
+        if (forcedError && *forcedError) err = forcedError;
+        if (!info || (forcedError && *forcedError) ||
+            !song_->start(*disc_, *globals_, *info, setup, autoplay, noFail, mixer_, err, textures_.get())) {
             SDL_Log("song: cannot start %s: %s", qbkey::name(front_->songRequest.song).c_str(), err.c_str());
             song_.reset();
-            front_->songEnded(FrontEnd::SongResult{});
+            // Not GH3's FAIL SONG (the player did not fail it): the error,
+            // then back to the setlist (songErrorStep).
+            songError_ = {};
+            songError_.stage = 1;
+            songError_.title = info ? info->title : qbkey::name(front_->songRequest.song);
+            songError_.reason = !info ? "The song is not on this disc."
+                                : err.find("no XMA decoder") != std::string::npos
+                                    ? "This build cannot decode the song's audio (built without FFmpeg: no XMA decoder)."
+                                    : err;
         } else {
             if (walk_) {
                 song_->walkEndMs_ = options_.walk == "lose" ? -1 : 20000.0;
@@ -1770,6 +1854,8 @@ void App::frame() {
             }
             front_->frame(canvas_, dt);
             if (ports_) ports_->drawItems(canvas_, front_->flowState());
+            songErrorStep();
+            drawSongError();
             if (restartNav_) canvas_.flush(), canvas_.fillRect(0, 0, kScreenW, kScreenH, SDL_Color{0, 0, 0, 255});  // the boot screens unseen
         }
         overlay();

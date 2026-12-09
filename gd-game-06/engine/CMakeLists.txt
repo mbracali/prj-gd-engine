@@ -219,7 +219,14 @@ target_compile_definitions(gd06 PRIVATE GD06_VERSION="${PROJECT_VERSION}")
 # puts them in the .app, and the Android Gradle plugin into the APK. Without
 # FFmpeg (GD06_VIDEO OFF) the videos are skipped with a log line and the
 # sound effects are silent.
-set(GD06_FFMPEG_DIR "" CACHE PATH "FFmpeg install prefix (include/, lib/) for the video player")
+# A Linux build configured with no prefix takes build.sh's own FFmpeg when it
+# is built (build/ffmpeg/linux): the songs' audio is XMA, so a build without
+# FFmpeg cannot play a song (audit F1: the dev build/linux had been set up OFF).
+set(gd06_ffmpeg_default "")
+if(CMAKE_SYSTEM_NAME STREQUAL "Linux" AND NOT ANDROID AND EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/build/ffmpeg/linux/ffmpeg-prefix/lib/libavcodec.so")
+  set(gd06_ffmpeg_default "${CMAKE_CURRENT_SOURCE_DIR}/build/ffmpeg/linux/ffmpeg-prefix")
+endif()
+set(GD06_FFMPEG_DIR "${gd06_ffmpeg_default}" CACHE PATH "FFmpeg install prefix (include/, lib/) for the video player")
 if(GD06_FFMPEG_DIR)
   option(GD06_VIDEO "Play GH3's videos and sounds with FFmpeg" ON)
 else()
@@ -265,7 +272,8 @@ if(GD06_VIDEO)
   message(STATUS "gd06: videos with FFmpeg (${ffmpeg_dir})")
 else()
   target_compile_definitions(gd06 PRIVATE GD06_VIDEO=0)
-  message(STATUS "gd06: no FFmpeg (GD06_VIDEO OFF): videos are skipped")
+  message(STATUS "gd06: no FFmpeg (GD06_VIDEO OFF): videos are skipped and no song can play (no XMA decoder); "
+                 "run ./build.sh once, or configure with -DGD06_FFMPEG_DIR=<prefix>")
 endif()
 
 # The Steam Deck download (build_linux_steamdeck.sh): the Linux program with

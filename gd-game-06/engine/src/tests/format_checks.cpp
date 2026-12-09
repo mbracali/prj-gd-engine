@@ -77,46 +77,62 @@ bool checkScene(const Pak& pak, const PakEntry& e, FormatStats& st, std::string&
 
 uint32_t le32(const uint8_t* p) { return uint32_t(p[0]) | uint32_t(p[1]) << 8 | uint32_t(p[2]) << 16 | uint32_t(p[3]) << 24; }
 uint32_t be32(const uint8_t* p) { return uint32_t(p[0]) << 24 | uint32_t(p[1]) << 16 | uint32_t(p[2]) << 8 | p[3]; }
+uint16_t le16(const uint8_t* p) { return uint16_t(p[0] | p[1] << 8); }
 
-// .wav: RIFF/WAVE (little-endian) with fmt (XMA, tag 0x165), data (2048-byte
-// packets) and seek chunks, read by FMOD's XMA codec [C data, docs/formats.md].
-bool checkWav(const uint8_t* d, size_t n, std::string& what) {
-    if (n < 12 || std::memcmp(d, "RIFF", 4) != 0 || std::memcmp(d + 8, "WAVE", 4) != 0) return what = "not RIFF/WAVE", false;
-    if (le32(d + 4) + 8 != n) return what = "RIFF size", false;
-    bool fmt = false, data = false;
-    for (size_t o = 12; o < n;) {
-        if (o + 8 > n) return what = "chunk header past the end", false;
-        const uint32_t size = le32(d + o + 4);
-        if (o + 8 + size > n) return what = "chunk past the end", false;
-        if (std::memcmp(d + o, "fmt ", 4) == 0) {
-            fmt = true;
-            if (size < 2 || (d[o + 8] | d[o + 9] << 8) != 0x165) return what = "fmt is not XMA (0x165)", false;
-        } else if (std::memcmp(d + o, "data", 4) == 0) {
-            data = true;
-            if (size % 2048) return what = "data is not whole 2048-byte packets", false;
-        } else if (std::memcmp(d + o, "seek", 4) != 0) {
-            return what = "unknown chunk", false;
-        }
-        o += 8 + size + (size & 1);
-    }
-    if (!fmt || !data) return what = "fmt or data chunk missing", false;
-    return true;
-}
-
-// .pfx: node-array prefix index: u32 node array key, u32 count, count x
-// {u32 prefix key, u32 offset, u32 count}, then the u16 node indices [C data].
+// .pfx (spec 8.8): u32 node array key, u32 count, count x {u32 prefix key,
+// u32 byte offset into the index list, u32 index count} sorted by key, then
+// the u16 node indices; offsets count from the index list's start.
 bool checkPfx(const uint8_t* d, size_t n, std::string& what) {
     if (n < 8) return what = "too short", false;
     const uint32_t count = be32(d + 4);
-    if (8 + size_t(count) * 12 > n) return what = "table past the end", false;
+    const size_t list = 8 + size_t(count) * 12;
+    if (list > n) return what = "table past the end", false;
     for (uint32_t i = 0; i < count; ++i) {
         const uint8_t* e = d + 8 + 12 * size_t(i);
-        if (be32(e + 4) + size_t(be32(e + 8)) * 2 > n) return what = "indices past the end", false;
+        if (i && be32(e) <= be32(e - 12)) return what = "prefixes not sorted by key", false;
+        if (list + be32(e + 4) + size_t(be32(e + 8)) * 2 > n) return what = "indices past the end", false;
     }
     return true;
 }
 
 }  // namespace
+
+// .wav (spec 9.3, little-endian): RIFF/WAVE with exactly three chunks in
+// this order: fmt (32 bytes: tag 0x165 XMA, 16, ..., stream count 1, ...,
+// version 2, ..., channels 1 or 2, u16 0), data (whole 2,048-byte packets),
+// seek (u32 1, u32 packet count, packet-count x u32, non-decreasing, first 0).
+bool checkWavSpec(const uint8_t* d, size_t n, std::string& what) {
+    if (n < 12 || std::memcmp(d, "RIFF", 4) != 0 || std::memcmp(d + 8, "WAVE", 4) != 0) return what = "not RIFF/WAVE", false;
+    if (le32(d + 4) + 8 != n) return what = "RIFF size", false;
+    static const char* const kOrder[3] = {"fmt ", "data", "seek"};
+    size_t o = 12, packets = 0;
+    for (int c = 0; c < 3; ++c) {
+        if (o + 8 > n) return what = std::string("no ") + kOrder[c] + " chunk", false;
+        if (std::memcmp(d + o, kOrder[c], 4) != 0) return what = std::string("chunk ") + std::to_string(c + 1) + " is not " + kOrder[c], false;
+        const uint32_t size = le32(d + o + 4);
+        const uint8_t* b = d + o + 8;
+        if (o + 8 + size > n) return what = "chunk past the end", false;
+        if (c == 0) {
+            if (size != 32) return what = "fmt is not 32 bytes", false;
+            if (le16(b) != 0x165 || le16(b + 2) != 16) return what = "fmt is not XMA (0x165, 16)", false;
+            if (le16(b + 8) != 1 || b[11] != 2) return what = "fmt stream count / version", false;
+            if ((b[29] != 1 && b[29] != 2) || le16(b + 30) != 0) return what = "fmt channels", false;
+        } else if (c == 1) {
+            if (size % 2048) return what = "data is not whole 2048-byte packets", false;
+            packets = size / 2048;
+        } else {
+            if (size < 8 || le32(b) != 1) return what = "seek head", false;
+            const uint32_t count = le32(b + 4);
+            if (count != packets) return what = "seek count is not the data's packet count", false;
+            if (size != 8 + 4 * size_t(count)) return what = "seek size", false;
+            for (uint32_t i = 0; i < count; ++i)
+                if (i ? le32(b + 8 + 4 * i) < le32(b + 4 + 4 * i) : le32(b + 8) != 0) return what = "seek entries", false;
+        }
+        o += 8 + size;
+    }
+    if (o != n) return what = "bytes after the seek chunk", false;
+    return true;
+}
 
 bool checkPakFile(const Pak& pak, const PakEntry& e, FormatStats& s, std::string& what) {
     const std::string type = qbkey::name(e.type);
@@ -175,7 +191,7 @@ bool checkPakFile(const Pak& pak, const PakEntry& e, FormatStats& s, std::string
         }
     } else if (e.type == qbkey::key(".wav")) {
         auto [p, n] = pak.data(e);
-        ok = checkWav(p, n, what);
+        ok = checkWavSpec(p, n, what);
     } else if (e.type == qbkey::key(".pfx")) {
         auto [p, n] = pak.data(e);
         ok = checkPfx(p, n, what);

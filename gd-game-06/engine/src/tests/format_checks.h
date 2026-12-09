@@ -23,5 +23,7 @@ struct FormatStats {
     std::map<std::string, size_t> notDecoded;  // per type: no decoder yet
 };
 
+// .wav as spec/formats.md 9.3 lays it out (three chunks, to the last byte).
+bool checkWavSpec(const uint8_t* d, size_t n, std::string& what);
 bool checkPakFile(const Pak& pak, const PakEntry& e, FormatStats& stats, std::string& what);
 void printFormatStats(const FormatStats& stats);

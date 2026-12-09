@@ -19,6 +19,7 @@ class Inflater {
 public:
     Inflater(const uint8_t* d, size_t n) : in_(d), size_(n) {}
 
+    size_t consumed() const { return pos_; }
     Bytes run() {
         int last;
         do {
@@ -174,4 +175,9 @@ private:
 
 }  // namespace
 
-Bytes inflateRaw(const uint8_t* data, size_t size) { return Inflater(data, size).run(); }
+Bytes inflateRaw(const uint8_t* data, size_t size, size_t* consumed) {
+    Inflater f(data, size);
+    Bytes out = f.run();
+    if (consumed) *consumed = f.consumed();
+    return out;
+}

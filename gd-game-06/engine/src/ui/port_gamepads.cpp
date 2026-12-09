@@ -186,7 +186,7 @@ private:
             text("impactor.font", fit(status_, 16, 300), kLeftX1 + o, 34, 16, c, 0x31);
         }
         const auto items = leftItems();
-        for (int p = 0; p < kBoxes; ++p) drawBox(p, items);
+        for (size_t box = 0; box < kPlayerColors.size(); ++box) drawBox(box, items);
         for (size_t i = 0; i < items.size(); ++i)
             if (items[i].kind == Field::Back || items[i].kind == Field::Export || items[i].kind == Field::Import) drawBottom(items[i], int(i) == focus_);
         drawRight();
@@ -470,12 +470,14 @@ private:
     }
 
     // -- drawing
-    void drawBox(int p, const std::vector<Item>& items) {
+    // box: 0..3 (kPlayerColors' rows; one box a player).
+    void drawBox(size_t box, const std::vector<Item>& items) {
+        const int p = int(box);
         const float o = offset_;
         float x0, y0, x1, y1;
         boxRect(p, x0, y0, x1, y1);
         const bool available = p < kGamePlayers, on = available && input_->playerEnabled(p), locked = editPlayer_ >= 0 && editPlayer_ != p;
-        auto pc = kPlayerColors[size_t(p)];
+        auto pc = kPlayerColors[box];
         if (!on) pc[3] = 0.35f;
         if (editPlayer_ == p) quad(x0 + o, y0, x1 + o, y1, {pc[0], pc[1], pc[2], 0.1f});
         frame(x0 + o, y0, x1 + o, y1, 2, pc);

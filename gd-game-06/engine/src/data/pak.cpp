@@ -89,14 +89,11 @@ Pak Pak::fromBytes(Bytes buffer, size_t headerSize, std::string name) {
     Pak p;
     p.name_ = std::move(name);
     p.buf_ = std::move(buffer);
+    p.headerSize_ = headerSize;
     for (size_t pos = 0; pos + 32 <= headerSize; pos += 32) {
         const uint8_t* e = p.buf_.data() + pos;
         PakEntry en;
         en.type = be32(e);
-        if (en.type == kLast || en.type == kLast2) {
-            p.ended_ = true;
-            break;
-        }
         en.offset = be32(e + 4);
         en.size = be32(e + 8);
         en.pakName = be32(e + 12);
@@ -105,6 +102,11 @@ Pak Pak::fromBytes(Bytes buffer, size_t headerSize, std::string name) {
         en.parent = be32(e + 24);
         en.flags = be32(e + 28);
         en.pos = pos;
+        if (en.type == kLast || en.type == kLast2) {
+            p.ended_ = true;
+            p.last_ = en;
+            break;
+        }
         if (en.dataOffset() + en.size > p.buf_.size())
             throw std::runtime_error(p.name_ + ": entry " + std::to_string(p.entries_.size()) + " lies outside the data");
         p.entries_.push_back(en);

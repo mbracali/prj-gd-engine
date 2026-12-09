@@ -35,11 +35,6 @@ bool iequals(const std::string& a, const std::string& b) {
     return true;
 }
 
-bool isCompressed(const std::string& path) {
-    std::string p = path;
-    std::transform(p.begin(), p.end(), p.begin(), [](unsigned char c) { return char(std::tolower(c)); });
-    return p.rfind("data/compressed/", 0) == 0 && p.find(".lst") == std::string::npos;
-}
 
 }  // namespace
 
@@ -147,8 +142,33 @@ Bytes Disc::readRaw(const std::string& path) const {
 
 Bytes Disc::read(const std::string& path) const {
     Bytes raw = readRaw(path);
-    if (!isCompressed(path)) return raw;
+    if (!compressed(path)) return raw;
     return inflateRaw(raw.data(), raw.size());
+}
+
+bool Disc::compressed(const std::string& path) const {
+    std::string p = path;
+    std::transform(p.begin(), p.end(), p.begin(), [](unsigned char c) { return char(std::tolower(c)); });
+    const std::string dir = "data/compressed/";
+    if (p.rfind(dir, 0) != 0) return false;
+    // compress.toc.xen (spec 3.2): "TOC1", u32 count, u32 first entry
+    // offset, then 16-byte entries whose first word is the QB key of the
+    // path below DATA/COMPRESSED (lower case, backslashes).
+    std::call_once(tocOnce_, [&] {
+        try {
+            const Bytes t = readRaw("DATA/COMPRESSED/compress.toc.xen");
+            auto be = [&](size_t o) { return uint32_t(t[o]) << 24 | uint32_t(t[o + 1]) << 16 | uint32_t(t[o + 2]) << 8 | t[o + 3]; };
+            if (t.size() < 0x20 || std::string(t.begin(), t.begin() + 4) != "TOC1") return;
+            const uint32_t count = be(4), first = be(8);
+            if (first + 16 * uint64_t(count) > t.size()) return;
+            for (uint32_t i = 0; i < count; ++i) toc_.insert(be(first + 16 * size_t(i)));
+        } catch (const std::exception&) {
+        }
+    });
+    std::string rel = p.substr(dir.size());
+    std::replace(rel.begin(), rel.end(), '/', '\\');
+    if (toc_.empty()) return rel.rfind("compress.toc", 0) != 0;  // no TOC (a partial folder): every other file
+    return toc_.count(qbkey::key(rel)) != 0;
 }
 
 std::vector<std::string> Disc::list() const {

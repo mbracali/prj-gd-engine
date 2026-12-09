@@ -50,10 +50,17 @@ public:
     const std::string& name() const { return name_; }
     bool ended() const { return ended_; }
     size_t bytes() const { return buf_.size(); }
+    // The table's end entry (.last) and the whole buffer (the pak's inflated
+    // bytes, then its pab's): --formattest accounts for every byte.
+    const PakEntry& last() const { return last_; }
+    const Bytes& buffer() const { return buf_; }
+    size_t headerSize() const { return headerSize_; }
 
 private:
     std::string name_;
     Bytes buf_;
     std::vector<PakEntry> entries_;
     bool ended_ = false;
+    PakEntry last_;
+    size_t headerSize_ = 0;
 };

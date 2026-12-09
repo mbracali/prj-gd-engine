@@ -71,6 +71,16 @@ Walk::Walk(const std::string& name) : name_(name) {
             steps_.push_back({"quickplay_toprockers_fs", {"check:focus:score_name1", "probe:black", "key:Return"}, 30000});
             steps_.push_back({"quickplay_setlist_fs", {Op("check:no_black", 1000)}, 30000});
         }
+    } else if (name == "song_error") {
+        // A song that cannot start (audit F1: no XMA decoder): the error
+        // screen, not GH3's FAIL SONG; any button goes back to the setlist.
+        SDL_setenv_unsafe("GD06_SONG_ERROR", "built without FFmpeg (GD06_VIDEO OFF): no XMA decoder", 1);
+        steps_ = boot;
+        steps_.push_back({"main_menu_fs", {D, C}, 10000});
+        steps_.push_back({"quickplay_select_difficulty_fs", {"key:Return"}, 20000});
+        steps_.push_back({"quickplay_setlist_fs", {C}, 20000});
+        steps_.push_back({"quickplay_play_song_fs", {Op("check:song_error", 10000), Op("shot:song_error", 500), C}, 30000});
+        steps_.push_back({"quickplay_setlist_fs", {Op("check:no_song_error", 1000)}, 30000});
     } else if (name == "results_art") {
         // A quick play song as GD06_WALK_CHARACTER ("<name>[,<outfit>,<style>]",
         // default Morello: a body with no asset_context), set while it plays;
@@ -1208,6 +1218,11 @@ bool Walk::act(const std::string& what, FrontEnd& fe, WalkHost& host) {
     }
     if (what == "rclick") return host.walkMouse(640, 360, 3), true;
     if (what == "probe:black") return Canvas::countBlack = true, Canvas::countBlackLit = false, Canvas::blackFrames = 0, true;
+    if (what == "check:song_error" || what == "check:no_song_error") {  // the song error screen up (waiting for a button) / gone
+        const int st = host.walkSongError();
+        std::printf("  song error stage: %d\n", st);
+        return st == (what == "check:song_error" ? 1 : 0) ? true : fail("song error stage " + std::to_string(st));
+    }
     if (what == "check:no_black") {  // no all-black frame presented since probe:black (after its first lit one)
         Canvas::countBlack = false;
         std::printf("  black frames: %d\n", Canvas::blackFrames);
