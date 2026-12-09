@@ -72,6 +72,7 @@ struct Row {
     uint64_t bytes = 0;
     std::map<std::string, size_t> gaps;  // reason -> files
     std::string unknownRaw;              // the spec's UNKNOWN fields, kept raw
+    int printed = 0;                     // problems printed (5 a type)
 };
 
 class Test {
@@ -87,7 +88,7 @@ private:
     FormatStats stats_;
     // compress.toc.xen: key -> (inflated size, disc size)
     std::map<uint32_t, std::pair<uint32_t, uint32_t>> toc_;
-    size_t streams_ = 0;
+    size_t streams_ = 0, shaders_ = 0;
 
     Row& row(const std::string& type, const char* unknown = nullptr) {
         if (!rows_.count(type)) order_.push_back(type);
@@ -103,7 +104,7 @@ private:
         case Outcome::NotCovered: ++r.notCovered, ++r.gaps[o.why]; break;
         case Outcome::Problem:
             ++r.problems;
-            if (++printed_ <= 40) std::printf("PROBLEM %s %s: %s\n", type.c_str(), path.c_str(), o.why.c_str());
+            if (++r.printed <= 5) std::printf("PROBLEM %s %s: %s\n", type.c_str(), path.c_str(), o.why.c_str());
             break;
         }
     }
@@ -124,6 +125,11 @@ private:
     Outcome png(const Bytes& b);
     Outcome standardKey(const Bytes& b);
     Outcome qbFile(const uint8_t* p, size_t n);
+    Outcome ska(const uint8_t* p, size_t n);
+    Outcome havok(const uint8_t* p, size_t n);
+    Outcome dbg(const uint8_t* p, size_t n);
+    Outcome matlib(const Bytes& b);
+    Outcome pakLayout(const Pak& p, size_t headerSize, bool hasPab);
 };
 
 // A stored file: the raw deflate stream inflated (spec 3.1: the stream ends
@@ -224,10 +230,14 @@ Outcome Test::img(const uint8_t* p, size_t n, bool loose) {
         return problem(ex.what());
     }
     (void)loose;
-    const uint32_t dataSize = be32(p + 0x20);
-    if (0x1000 + size_t(dataSize) == n) return read();
-    if (0x1000 + size_t(dataSize) < n) return problem("bytes after the texel data size");
-    return gap("8.1: texel data size (0x20) is larger than the file (cube / mipmapped images of global.pak); no end rule");
+    // End rule: the header page is 4,096 bytes, the file is 4,096 + (texel
+    // data size) / (mip level count); mip and base data offsets 0.
+    const uint32_t dataSize = be32(p + 0x20), mips = p[0x14];
+    if (be32(p + 0x18) || be32(p + 0x24)) return problem("mip / base data offset not 0");
+    if (!mips || dataSize % mips) return problem("texel data size is not a multiple of the mip count");
+    if (0x1000 + size_t(dataSize / mips) != n)
+        return problem("file length " + std::to_string(n) + ", spec says 4096 + " + std::to_string(dataSize) + " / " + std::to_string(mips));
+    return read();
 }
 
 // 8.2: the dictionary ends with its last texture's data (base data offset
@@ -240,8 +250,20 @@ Outcome Test::tex(const uint8_t* p, size_t n) {
         return problem(ex.what());
     }
     const uint16_t count = be16(p + 6);
-    if (!count) return gap("8.2: an empty dictionary (count 0): no rule for the bytes after its hash table");
-    const uint32_t table = be32(p + 8);
+    // The hash table: 0x1C to the image-header table, 28 + 12 x 2^bits bytes
+    // of 0xEF; bits = 1 for 0 or 1 textures, else bitlength(count - 1) + 1.
+    uint32_t wantBits = 1;
+    if (count > 1) {
+        wantBits = 1;
+        for (uint32_t v = uint32_t(count - 1); v; v >>= 1) ++wantBits;
+    }
+    const uint32_t bits = be32(p + 0x14), table = be32(p + 8);  // the header's own layout (8.2: after the s32 -1); its "word at 0x18" is the 0x1C word
+    if (bits != wantBits) return problem("hash table bits " + std::to_string(bits) + ", spec says " + std::to_string(wantBits));
+    if (size_t(table) != 0x1C + 28 + 12 * (size_t(1) << bits) || !allBytes(p, 0x1C, table, 0xEF)) return problem("hash table");
+    if (!count) {  // empty: both table offsets 0x50, then zero bytes to 4,096
+        if (table != 0x50 || be32(p + 12) != 0x50 || n != 4096 || !allBytes(p, 0x50, n, 0)) return problem("empty dictionary layout");
+        return read();
+    }
     size_t end = 0;
     for (uint32_t i = 0; i < count; ++i) end = std::max(end, size_t(be32(p + table + 0x28 * i + 0x24)) + be32(p + table + 0x28 * i + 0x20));
     if (end == n) return read();
@@ -256,9 +278,23 @@ Outcome Test::fnt(const uint8_t* p, size_t n) {
         const gh3tex::Texture t = font::decodeFontTexture(f, p, n);
         if (t.width != f.texWidth || t.height != f.texHeight) return problem("font page size");
         if (be32(p + 0x10) != 0x200A4) return problem("glyph table offset");
-        const uint32_t texAt = be32(p + 0x200A0);
-        if ((texAt - 0x200A4) % 0x24) return gap("8.6: glyph count / the bytes between the glyphs and the texture");
+        if (be32(p + 0x20054) != 0x0001DEAD || be32(p + 0x20058) != 0xFFFFFFFFu) return problem("0x20054 words");
         if (!allBytes(p, 0x20060, 0x200A0, 0)) return problem("0x20060-0x2009F not zero");
+        // Glyph count = 1 + the largest value of the character and button maps.
+        uint32_t top = 0;
+        for (size_t i = 0; i < 65536 + 32; ++i) top = std::max<uint32_t>(top, be16(p + 0x14 + 2 * i));
+        const size_t glyphEnd = 0x200A4 + 0x24 * (size_t(top) + 1);
+        const uint32_t texAt = be32(p + 0x200A0);
+        if (texAt != align(glyphEnd, 0x1000) || !allBytes(p, glyphEnd, texAt, 0)) return problem("texture offset is not the 4,096 boundary after the glyphs");
+        if (be32(p + texAt) != 0x0A281102u || be32(p + texAt + 0x1C) != 0x28) return problem("texture header");
+        const size_t px = align(size_t(texAt) + 0x28 + 0x34, 0x1000);
+        if (!allBytes(p, texAt + 0x28 + 0x34, px, 0)) return problem("texture header padding");
+        // "format code 2, one byte per texel": the image header's class byte
+        // (0x03) is 2 and bits per texel (0x15) 8 in all 16 (the compression
+        // code at 0x16 is 5, DXT5).
+        if (p[texAt + 3] != 2 || p[texAt + 0x15] != 8) return problem("texture class / bits per texel");
+        const size_t w = be16(p + texAt + 8), h = be16(p + texAt + 10);
+        if (n - px != align(w, 128) * align(h, 128)) return problem("texel bytes are not roundup(w,128) x roundup(h,128)");
     } catch (const std::exception& ex) {
         return problem(ex.what());
     }
@@ -311,7 +347,22 @@ Outcome Test::fsb(const std::string& path) {
     disc_.readRange(path, 24, h.data(), h.size());
     if (bank.encrypted) fsbDecrypt(h.data(), h.size(), 24);
     size_t o = 0;
-    for (uint32_t i = 0; i < count; ++i) o += le16(h.data() + o);
+    for (uint32_t i = 0; i < count; ++i) {
+        // Codec data: six u32 (0x20, ?, ?, codec size - 16, 1, packet
+        // count = stored / 2,048), then one seek u32 a packet, the first 0,
+        // non-decreasing; codec size = 24 + 4 x packets.
+        if (o + 80 > h.size()) return problem("sample header past the headers");
+        const uint8_t* sh = h.data() + o;
+        const size_t hs = le16(sh), codec = hs - 80, stored = le32(sh + 36);
+        if (hs < 80 + 24 || o + hs > h.size()) return problem("sample " + std::to_string(i) + ": header size");
+        const uint8_t* c = sh + 80;
+        const size_t packets = stored / 2048;
+        if (stored % 2048 || le32(c) != 0x20 || le32(c + 12) != codec - 16 || le32(c + 16) != 1 || le32(c + 20) != packets || codec != 24 + 4 * packets)
+            return problem("sample " + std::to_string(i) + ": codec data head");
+        for (size_t k = 0; k < packets; ++k)
+            if (k ? le32(c + 24 + 4 * k) < le32(c + 20 + 4 * k) : le32(c + 24) != 0) return problem("sample " + std::to_string(i) + ": seek table");
+        o += hs;
+    }
     if (align(o, 16) != shdr && align(24 + o, 16) - 24 != shdr) return problem("sample headers end at " + std::to_string(o) + " of " + std::to_string(shdr));
     if (!allBytes(h.data(), o, shdr, 0)) return problem("sample header padding not zero");
     return read();
@@ -364,9 +415,217 @@ Outcome Test::standardKey(const Bytes& b) {
     return read();
 }
 
-// 4: the table of 32-byte entries ended by .last (size 4, flags 0), then the
-// data; offsets through the pak and its pab as one buffer; data 16-byte
-// aligned (.wav 4); none outside the buffer, none overlapping.
+// 8.3, after the translation size table (its offset + 2 x bone count):
+// without flag 0x80000 word 0x18 is -1 and zero bytes run to the next
+// multiple of 4, the end; with it, zero bytes to the next multiple of 4,
+// where word 0x18 points: u32 bone count, (count + 31) / 32 words, bit i
+// = bone i has a key (every clip without flag 0x10000000), unused high bits
+// 1; the file ends after the last word.
+Outcome Test::ska(const uint8_t* p, size_t n) {
+    const uint32_t flags = be32(p + 0x24), w18 = be32(p + 0x18);
+    const size_t nb = be16(p + 0x2C), tail = size_t(be32(p + 0x64)) + 2 * nb, m = align(tail, 4);
+    if (m > n || !allBytes(p, tail, m, 0)) return problem("padding after the size tables");
+    if (!(flags & 0x80000)) {
+        if (w18 != 0xFFFFFFFFu) return problem("word 0x18 is not -1 without flag 0x80000");
+        return n == m ? read() : problem("the file does not end at the next multiple of 4 after the size tables");
+    }
+    if (w18 != m) return problem("word 0x18 does not point at the mask");
+    const size_t words = (nb + 31) / 32;
+    if (m + 4 + 4 * words != n) return problem("the file does not end after the mask");
+    if (be32(p + m) != nb) return problem("mask count is not the bone count");
+    anim::Clip c;
+    try {
+        c = anim::parseClip(p, n);
+    } catch (const std::exception& ex) {
+        return problem(ex.what());
+    }
+    for (size_t i = nb; i < words * 32; ++i)
+        if (!((be32(p + m + 4 + 4 * (i / 32)) >> (i % 32)) & 1u)) return problem("unused mask bits not 1");
+    if (!(flags & 0x10000000))
+        for (size_t i = 0; i < nb; ++i) {
+            const bool bit = (be32(p + m + 4 + 4 * (i / 32)) >> (i % 32)) & 1u;
+            if (bit != (!c.bones[i].rot.empty() || !c.bones[i].pos.empty())) return problem("mask bit " + std::to_string(i) + " is not the bone's has-keys");
+        }
+    return read();
+}
+
+// 8.7 padding: sections back to back from the end of the records, each
+// data part ending on 16; each fix-up table its entries, then 0xFF to the
+// next 16 from the section start (__data__'s global table one extra 12-byte
+// 0xFF entry first); a source of 0xFFFFFFFF ends a table; the file ends at
+// the last section's last table. The record's fields are read as our
+// reader reads them (the spec names the record, not its fields).
+Outcome Test::havok(const uint8_t* p, size_t n) {
+    if (n < 0x40) return problem("short");
+    const uint32_t nsec = be32(p + 20);
+    size_t pos = 0x40 + 0x30 * size_t(nsec);
+    for (uint32_t k = 0; k < nsec; ++k) {
+        const uint8_t* r = p + 0x40 + 0x30 * size_t(k);
+        const size_t start = be32(r + 20);
+        uint32_t off[6];
+        for (int j = 0; j < 6; ++j) off[j] = be32(r + 24 + 4 * j);
+        if (start != pos) return problem("section " + std::to_string(k) + " does not start where the previous one ends");
+        if (start % 16 || off[0] % 16) return problem("section data does not end on 16");
+        for (int kind = 0; kind < 3; ++kind) {
+            const size_t lo = start + off[kind], hi = start + off[kind + 1], width = kind == 0 ? 8 : 12;
+            size_t e = lo;
+            while (e + width <= hi && be32(p + e) != 0xFFFFFFFFu) e += width;
+            const size_t extra = (k == 1 && kind == 1) ? 12 : 0;
+            if (hi != start + align(e + extra - start, 16) || !allBytes(p, e, hi, 0xFF))
+                return problem("fix-up table " + std::to_string(kind) + " of section " + std::to_string(k) + " is not its entries + 0xFF to 16");
+        }
+        if (off[3] != off[5] || off[4] != off[5]) return problem("bytes after the virtual fix-ups");
+        pos = start + off[5];
+    }
+    return pos == n ? read() : problem("the file does not end at the last section's last table");
+}
+
+// 8.8 .dbg: CRLF text: [LineNumbers], "<name> <n> " + n x "(<offset>,<line>) "
+// (offsets increasing), an empty line, [Checksums], "0x<8 lower hex> <text>"
+// lines, then two empty lines.
+Outcome Test::dbg(const uint8_t* p, size_t n) {
+    std::vector<std::string> lines;
+    for (size_t o = 0; o < n;) {
+        size_t e = o;
+        while (e + 1 < n && !(p[e] == '\r' && p[e + 1] == '\n')) ++e;
+        if (e + 1 >= n) return problem("a line does not end in CR LF");
+        lines.emplace_back(reinterpret_cast<const char*>(p + o), e - o);
+        o = e + 2;
+    }
+    size_t i = 0;
+    if (lines.empty() || lines[i++] != "[LineNumbers]") return problem("no [LineNumbers]");
+    for (; i < lines.size() && !lines[i].empty(); ++i) {
+        const std::string& l = lines[i];
+        const size_t sp = l.find(' ');
+        if (sp == std::string::npos || sp == 0) return problem("line number line " + std::to_string(i));
+        char* q = nullptr;
+        const long cnt = std::strtol(l.c_str() + sp + 1, &q, 10);
+        if (q == l.c_str() + sp + 1 || *q != ' ') return problem("line number count " + std::to_string(i));
+        ++q;
+        long prev = -1;
+        for (long k = 0; k < cnt; ++k) {
+            long a = 0, b = 0;
+            int used = 0;
+            if (std::sscanf(q, "(%ld,%ld) %n", &a, &b, &used) != 2 || used == 0 || q[used - 1] != ' ' || a <= prev)
+                return problem("pair " + std::to_string(k) + " of line " + std::to_string(i));
+            prev = a, q += used;
+        }
+        if (*q) return problem("text after the pairs of line " + std::to_string(i));
+    }
+    if (i >= lines.size() || !lines[i].empty()) return problem("no empty line after the line numbers");
+    ++i;
+    if (i >= lines.size() || lines[i++] != "[Checksums]") return problem("no [Checksums]");
+    for (; i < lines.size() && !lines[i].empty(); ++i) {
+        const std::string& l = lines[i];
+        if (l.size() < 11 || l.compare(0, 2, "0x") != 0 || l[10] != ' ') return problem("checksum line " + std::to_string(i));
+        for (size_t k = 2; k < 10; ++k)
+            if (!std::isdigit(static_cast<unsigned char>(l[k])) && !(l[k] >= 'a' && l[k] <= 'f')) return problem("checksum digits " + std::to_string(i));
+    }
+    // "then two empty lines (the file ends with CRLF CRLF)": on the disc the
+    // last checksum line's CR LF and one empty line's, the file's last 4 bytes.
+    if (lines.size() - i != 1 || !lines[i].empty()) return problem("the file does not end with CR LF CR LF after the checksums");
+    return read();
+}
+
+// 8.9: MATL 2, count, 0, string base, 0, offsets[count], template records
+// (0x28 each) right after; then blocks of UNKNOWN layout (kept raw) up to
+// the first shader; shaders back to back (each region offset + region size
+// long, magic 0x102A1101 / 0x102A1100, word 0x0C 0x24); 8 bytes 0xCD end.
+Outcome Test::matlib(const Bytes& b) {
+    const uint8_t* p = b.data();
+    const size_t n = b.size();
+    try {
+        matlib::Library lib;
+        lib.parse(p, n);
+    } catch (const std::exception& ex) {
+        return problem(ex.what());
+    }
+    if (n < 0x18 || std::memcmp(p, "MATL", 4) != 0 || be32(p + 4) != 2 || be32(p + 12) || be32(p + 20)) return problem("header");
+    const size_t count = be32(p + 8), records = 0x18 + 4 * count, recEnd = records + 0x28 * count;
+    if (recEnd > n) return problem("template records past the end");
+    for (size_t i = 0; i < count; ++i)
+        if (be32(p + records + 0x28 * i) != 0) return problem("template record word 0");
+    if (n < 8 || !allBytes(p, n - 8, n, 0xCD)) return problem("the file does not end with 8 bytes 0xCD");
+    auto chain = [&](size_t o) -> size_t {  // shaders from o back to back: their count, 0 if they do not end at n - 8
+        size_t k = 0;
+        while (o < n - 8) {
+            if (o + 0x10 > n) return 0;
+            const uint32_t magic = be32(p + o);
+            if ((magic != 0x102A1101u && magic != 0x102A1100u) || be32(p + o + 0x0C) != 0x24) return 0;
+            const size_t len = size_t(be32(p + o + 4)) + be32(p + o + 8);
+            if (!len) return 0;
+            o += len, ++k;
+        }
+        return o == n - 8 ? k : 0;
+    };
+    for (size_t o = recEnd; o + 4 <= n - 8; o += 4) {
+        const uint32_t w = be32(p + o);
+        if (w != 0x102A1101u && w != 0x102A1100u) continue;
+        if (const size_t k = chain(o)) {
+            shaders_ = k;
+            return read();
+        }
+    }
+    return problem("no chain of shaders ends 8 bytes before the end");
+}
+
+// 4, placement and padding: the table, zero bytes to the next 4,096 (with a
+// pab the pak ends there and the data start at the pab's byte 0), the data
+// in table order each at the first offset at or after the previous end
+// that fits its type (4,096 for .img .tex .fnt .scn .skin .mdl, 128 for
+// .ska, 32 for the others, .wav at 1,988 mod 2,048, a .last after a .wav
+// 32 past the next multiple of 32), zero bytes between; the .last data AB
+// AB AB AB, zero bytes to the next 16, 0xAB bytes to the next 4,096: the
+// buffer's end.
+Outcome Test::pakLayout(const Pak& p, size_t headerSize, bool hasPab) {
+    const Bytes& b = p.buffer();
+    const PakEntry& last = p.last();
+    if (last.type != qbkey::key(".last")) return problem("table not ended by .last");
+    if (last.size != 4 || last.flags) return problem(".last: size / flags");
+    const size_t tableEnd = last.pos + 32;
+    if (tableEnd > headerSize) return problem("table past the pak");
+    const size_t page = align(tableEnd, 4096);
+    if (hasPab && headerSize != page) return problem("the pak is not its table padded to 4,096");
+    if (!allBytes(b.data(), tableEnd, std::min(page, b.size()), 0)) return problem("bytes after the table are not zero");
+    const size_t first = hasPab ? headerSize : page;
+    auto alignOf = [](uint32_t t) -> size_t {
+        for (const char* k : {".img", ".tex", ".fnt", ".scn", ".skin", ".mdl"})
+            if (t == qbkey::key(k)) return 4096;
+        return t == qbkey::key(".ska") ? 128 : 32;
+    };
+    size_t prevEnd = 0;
+    bool any = false, prevWav = false;
+    auto place = [&](uint32_t type) -> size_t {
+        if (!any) return first;
+        if (type == qbkey::key(".wav")) return prevEnd + (1988 + 2048 - prevEnd % 2048) % 2048;
+        if (type == qbkey::key(".last") && prevWav) return align(prevEnd, 32) + 32;  // the 4 archives; see below
+        return align(prevEnd, alignOf(type));
+    };
+    size_t i = 0;
+    for (const PakEntry& e : p.entries()) {
+        const size_t want = place(e.type), a = e.dataOffset();
+        if (a != want)
+            return problem("entry " + std::to_string(i) + " (" + qbkey::name(e.type) + ") data at " + std::to_string(a) + ", spec places it at " + std::to_string(want));
+        if (any && !allBytes(b.data(), prevEnd, a, 0)) return problem("padding before entry " + std::to_string(i) + " is not zero");
+        prevEnd = a + e.size, any = true, prevWav = e.type == qbkey::key(".wav");
+        ++i;
+    }
+    const size_t la = last.dataOffset(), want = place(last.type);
+    // A .last after a .wav: the spec gives 32 past the next multiple of 32
+    // for 4 archives; 3 more end on a .wav and use the 32 rule. Which rule
+    // applies when is not in the spec.
+    bool lastAfterWavGap = false;
+    if (prevWav && la == align(prevEnd, 32)) lastAfterWavGap = true;
+    else if (la != want) return problem(".last data at " + std::to_string(la) + ", spec places it at " + std::to_string(want));
+    if (any && !allBytes(b.data(), prevEnd, la, 0)) return problem("padding before the .last data is not zero");
+    if (la + 4 > b.size() || !allBytes(b.data(), la, la + 4, 0xAB)) return problem(".last data is not AB AB AB AB");
+    const size_t z = align(la + 4, 16), end = align(z, 4096);
+    if (b.size() != end) return problem("buffer ends at " + std::to_string(b.size()) + ", spec says " + std::to_string(end));
+    if (!allBytes(b.data(), la + 4, z, 0) || !allBytes(b.data(), z, end, 0xAB)) return problem("tail after the .last data");
+    if (lastAfterWavGap) return gap("4: a .last after a .wav: the spec says 32 past the next multiple of 32 (4 archives), these use the 32 rule; which applies when is missing");
+    return read();
+}
+
 void Test::pak(const std::string& path) {
     const std::string pabPath = path.substr(0, path.size() - std::strlen(".pak.xen")) + ".pab.xen";
     const bool hasPab = disc_.exists(pabPath);
@@ -391,34 +650,10 @@ void Test::pak(const std::string& path) {
     }
     if (pk) {
         const Pak& p = *pk;
-        const PakEntry& last = p.last();
-        if (last.type != qbkey::key(".last")) o = problem("table not ended by .last");
-        else if (last.size != 4 || last.flags) o = problem(".last: size / flags");
-        else if (last.pos + 32 > headerSize) o = problem("table past the pak");
-        else {
-            // Every byte: the table, the entries' data, the .last data; what
-            // lies between them is padding the spec has no rule for.
-            std::vector<std::pair<size_t, size_t>> spans{{0, last.pos + 32}, {last.dataOffset(), last.dataOffset() + 4}};
-            for (const PakEntry& e : p.entries()) {
-                const size_t a = e.dataOffset();
-                if (a % (e.type == qbkey::key(".wav") ? 4 : 16)) o = problem("entry data not aligned");
-                spans.push_back({a, a + e.size});
-            }
-            if (last.dataOffset() + 4 > p.bytes()) o = problem(".last data outside the buffer");
-            std::sort(spans.begin(), spans.end());
-            size_t at = 0, padding = 0;
-            for (auto [a, b] : spans) {
-                if (a < at) o = problem("data overlap");
-                padding += a > at ? a - at : 0;
-                at = std::max(at, b);
-            }
-            padding += p.bytes() - std::min(at, p.bytes());
-            if (o.kind != Outcome::Problem && padding)
-                o = gap("4: the bytes between the entries' data (zero) and after the .last data (0xAB / zero) have no padding rule");
-        }
+        o = pakLayout(p, headerSize, hasPab);
         for (const PakEntry& e : p.entries()) inner(p, e);
     }
-    add(".pak.xen", path, pakBytes, o, "entry +12 asset name key which-is-0, +28 flag 4, the .last data (4 bytes)");
+    add(".pak.xen", path, pakBytes, o, "entry +12 (which entries carry 0), the meaning of flag 4 (+28)");
     if (hasPab) add(".pab.xen", pabPath, pabBytes, o.kind == Outcome::Problem ? read() : o);
 }
 
@@ -435,7 +670,7 @@ void Test::inner(const Pak& pak, const PakEntry& e) {
     } else if (e.type == qbkey::key(".img")) {
         add(type, path, n, img(p, n, false), "image header 0x17 (0), the fetch constant's fields (24 bytes)");
     } else if (e.type == qbkey::key(".tex")) {
-        add(type, path, n, tex(p, n), "the hash table (filled at load), image header class, the fetch constants");
+        add(type, path, n, tex(p, n), "image header class, the fetch constants");
     } else if (e.type == qbkey::key(".fnt")) {
         add(type, path, n, fnt(p, n), "glyph records (7 f32 + 2 s32 each)");
     } else if (e.type == qbkey::key(".pfx")) {
@@ -448,14 +683,13 @@ void Test::inner(const Pak& pak, const PakEntry& e) {
         // anim::parseSkeleton: the tables, the flags (u8 a bone), zero padding to 4 (8.4).
         add(type, path, n, read(), "+4 u32 (a hash), the per-bone flags");
     } else if (e.type == qbkey::key(".ska")) {
-        add(type, path, n, gap("8.3: the bytes after the translation size table (padding, and the bone mask the 0x18 word points to) are not in the spec"),
-            "0x18 u32, 0x2E u16, 0x30 / 0x40 4 x f32, 0x50 u16");
+        add(type, path, n, ska(p, n), "0x2E u16, 0x30 / 0x40 4 x f32, 0x50 u16; the float-key times of the 7 multi-key clips");
     } else if (e.type == qbkey::key(".scn") || e.type == qbkey::key(".mdl") || e.type == qbkey::key(".skin")) {
         add(type, path, n, gap("8.5: materials, sectors, geometries, meshes, vertex descriptors and the padding rules are UNKNOWN (phase 2)"));
     } else if (e.type == qbkey::key(".hkc") || e.type == qbkey::key(".rag")) {
-        add(type, path, n, gap("8.7: the padding after each fix-up table and after the last section (0xFF bytes) has no rule"));
+        add(type, path, n, havok(p, n), "the section record's fields (name, start, 6 offsets: from our reader, not the spec)");
     } else if (e.type == qbkey::key(".dbg")) {
-        add(type, path, n, gap("8.8: .dbg layout UNKNOWN"));
+        add(type, path, n, dbg(p, n));
     } else {
         add(type, path, n, gap("4: the type is not in the spec"));
     }
@@ -492,7 +726,7 @@ int Test::run() {
                 add(".fsb.xen", f, size, problem("no " + datPath + " beside it (9.2)"));
                 continue;
             }
-            add(".fsb.xen", f, size, fsb(f), "sample header: mode, loop points, volume / pan / priority, distances; the codec data");
+            add(".fsb.xen", f, size, fsb(f), "codec head words 1 and 2, the seek values' unit");
             continue;
         }
         Outcome o;
@@ -506,14 +740,8 @@ int Test::run() {
         else if (o.kind == Outcome::Problem) add("(read)", f, size, o);
         else if (endsWith(l, ".img.xen")) add(".img.xen (loose)", f, size, img(b.data(), b.size(), true), "image header 0x17 (0), the fetch constant's fields");
         else if (endsWith(l, "materiallibrary.bin.xen")) {
-            try {
-                matlib::Library lib;
-                lib.parse(b.data(), b.size());
-                add("MaterialLibrary.bin.xen", f, size,
-                    gap("8.9: the template records past +12, the technique records, the string table and the shader microcode are UNKNOWN; no end rule"));
-            } catch (const std::exception& ex) {
-                add("MaterialLibrary.bin.xen", f, size, problem(ex.what()));
-            }
+            add("MaterialLibrary.bin.xen", f, size, matlib(b),
+                "template record words +12 on, the blocks between the records and the first shader (passes, techniques, parameters, strings), the shader microcode");
         } else if (endsWith(l, "standardkeyq.bin.xen") || endsWith(l, "standardkeyt.bin.xen")) {
             add("standardkey?.bin.xen", f, size, standardKey(b));
         } else if (endsWith(l, ".qb.xen")) {
@@ -539,6 +767,7 @@ int Test::run() {
     }
     std::printf("%-22s %7zu %14llu %7zu %12zu %9zu\n", "total", total.files, (unsigned long long)total.bytes, total.read, total.notCovered,
                 total.problems);
+    std::printf("\nMaterialLibrary: %zu shaders back to back\n", shaders_);
     std::printf("\ndeflate: %zu streams end on their file's last byte and inflate to the TOC's size\n", streams_);
     std::printf("\nUNKNOWN fields kept raw:\n");
     for (const std::string& t : order_)

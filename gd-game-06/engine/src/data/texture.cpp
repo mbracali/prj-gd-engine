@@ -372,9 +372,12 @@ Texture readImage(const uint8_t* d, size_t size, size_t pos, bool img, size_t re
     return t;
 }
 
+// The hash table's size in bits (spec/formats.md 8.2): 1 for 0 or 1
+// textures, else the bit length of (count - 1) + 1.
 int hashBits(uint32_t n) {
     int b = 1;
-    while ((1u << (b - 1)) < n && b < 8) ++b;
+    if (n > 1)
+        for (uint32_t v = n - 1; v; v >>= 1) ++b;
     return b;
 }
 
