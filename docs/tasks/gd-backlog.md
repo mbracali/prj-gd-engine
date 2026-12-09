@@ -1371,8 +1371,8 @@ universal launcher, not released on its own.
 
 ## Wave 12 feedbacks (2026-12-08, `feature/wave-12-feedbacks`)
 
-User feedback from GitHub issues, RecompLauncher and QuiverLauncher. The full table (findings, fixes, effort, owner decision) is in [features-wave-12-feedbacks.md](../features-wave-12-feedbacks.md); rows W12F-01..42 there. Waiting for the owner's approval before any development.
+User feedback from GitHub issues, RecompLauncher and QuiverLauncher. The full table (findings, fixes, effort, owner decision) is in [features-wave-12-feedbacks.md](../features-wave-12-feedbacks.md); rows W12F-01..42 there. 2026-12-09: 29 tasks (T01-T29) developed, QA-passed and pushed; PR to develop open, waiting for the owner's review and merge.
 
 | ID | Class | Status | Item | Notes | From |
 |---|---|---|---|---|---|
-| W12F | Bugfix / Enhancement | ❌ awaiting approval | 42 items: 33 from GitHub issues (#80-#189), 9 from RecompLauncher "Has Problems"/"Won't Run"; Quiver had none | Lanes A-F per game folder, one build at a time | Owner 12-08 (wave 12 feedbacks spec) |
+| W12F | Bugfix / Enhancement | 🟡 in review | 42 items: 33 from GitHub issues (#80-#189), 9 from RecompLauncher "Has Problems"/"Won't Run"; Quiver had none | Done and QA-passed: W12F-01, 02, 03, 04, 05, 06, 07, 08, 09, 10, 11, 12, 13, 14, 15, 16, 18, 19a, 19b, 20, 21, 22, 23, 29, 32 (research only), 34, 35, 37, 38. Cards In review. Follow-ups: W12F-19c (crash fallback) not done; gd01/02/03 still default to Vulkan on Android; on-device checks for 19a/19b; real-hardware check for 35; stale tests (gd01/gd02/gd03/gd05 enhanced walks, gd03 internal_res selftest, gd06 options, gd10 boot walks, quicktest using no-FFmpeg builds and a shared log folder) | Owner 12-08 (wave 12 feedbacks spec) |
