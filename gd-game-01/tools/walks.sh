@@ -14,7 +14,7 @@
 #
 # Walks (all by default): selftest logo_skip band quickplay mouse enhanced
 # gamepads gamepads_pad store store_character tutorial_pause. song_end and career_win are run by name (each plays a whole song),
-# tutorial_cartoons, tutorial_pulloff and tutorial_wrapup_vo too, intro_music too (about 40 s each), skip_intro too, screen_fit too, custom_preview too (needs the Rock Band .iso), custom_scroll too. "band" runs first when another walk needs its save.
+# tutorial_cartoons, tutorial_pulloff and tutorial_wrapup_vo too, intro_music too (about 40 s each), gpu_free and menu_cycle too (about 1-2 min), skip_intro too, screen_fit too, custom_preview too (needs the Rock Band .iso), custom_scroll too. "band" runs first when another walk needs its save.
 # The universal menus (universal_mechanisms.md) are covered by: logo_skip and
 # band (1.1.1 skips, 1.1.2 band naming, band_typing), mouse (1.1.3, credits skip,
 # song row hover, one Back in Enhanced),
@@ -250,6 +250,43 @@ walk_gpu_free() {
   grep -o "gpu objects with the venue: .*" "$work/gpu_free.log" | head -1 | sed 's/^/  /'
   result gpu_free "$(( $(echo "$counts" | grep -c .) >= 3 && $(echo "$counts" | sed -n '2,$p' | sort -u | wc -l) == 1 ))" \
     "three song starts, the GPU's objects between songs the same (each venue freed)"
+}
+
+# W12F-10 (#172): song > menus > song round trips. Quick Play's first song,
+# then each round: the pause menu's Quit (Down x3) to the song list, Escape to
+# the main menu, Quick Play again and a song, the other one each round (I Love
+# Rock 'n Roll / alterna, then two rows down / nu_metal: the HUD's status
+# picture and the highway's surface change). The GPU's objects at each song
+# start (the last venue freed) and on each song list stay the same from the
+# second round on (before: two textures more on each character change, the
+# pictures replaced but never freed). Also logs each screen's enter cost.
+walk_menu_cycle() {
+  needs_band
+  local keep="$seed"
+  seed="$work/menu_cycle_seed"
+  cp -r "$keep" "$seed"
+  # No text changing every frame; MENU_CYCLE_BACKEND=local / opengl3 / sdl3 another backend (default vulkan).
+  echo "{\"fps_counter\": false${MENU_CYCLE_BACKEND:+, \"graphics_backend\": \"$MENU_CYCLE_BACKEND\"}}" > "$seed/gd-engine/gd01/enhanced.json"
+  local keys="3000:keyDown,3300:keyReturn,6000:keyReturn,8500:keyReturn,11000:keyReturn,13500:keyReturn" q=25000 i
+  for i in $(seq "${MENU_CYCLE_ROUNDS:-4}"); do
+    keys+=",$((q - 3000)):keyReturn,$((q - 1000)):keyDown,$((q - 700)):keyDown,$((q - 400)):keyDown,$q:keyReturn"
+    keys+=",$((q + 2500)):keyEscape,$((q + 5000)):keyReturn"
+    [ $((i % 2)) = 1 ] && keys+=",$((q + 7000)):keyDown,$((q + 7300)):keyDown"
+    keys+=",$((q + 7500)):keyReturn,$((q + 10000)):keyReturn,$((q + 12500)):keyReturn"
+    q=$((q + 24000))
+  done
+  run menu_cycle "$((q - 5000))" "$keys" GD01_SKIP_BOOT=1
+  seed="$keep"
+  local log="$work/menu_cycle.log" starts lists
+  grep -oE "start game: song [0-9]+.*character [a-z_]+" "$log" | sed 's/^/  /'
+  starts="$(grep -oE "gpu objects before the venue: .*" "$log" | sed 's/.*: //')"
+  lists="$(grep -oE "enter qp_selsong took .*" "$log" | sed 's/.*gpu objects //')"
+  grep -oE "enter [a-z_]+ took [0-9.]+ ms" "$log" | sed 's/^/  /'
+  echo "$starts" | sed 's/^/  song start: /'
+  echo "$lists" | sed 's/^/  song list: /'
+  result menu_cycle "$(( $(echo "$starts" | grep -c .) >= 4 && $(echo "$starts" | sed -n '2,$p' | sort -u | wc -l) == 1 && \
+    $(echo "$lists" | grep -c .) >= 6 && $(echo "$lists" | sed -n '3,$p' | sort -u | wc -l) == 1 ))" \
+    "$(echo "$starts" | grep -c .) song starts over menu round trips, the GPU's objects between songs and on the song list the same"
 }
 
 # Issue #43: the first song (I Love Rock 'n Roll) on autoplay, to its end and

@@ -2420,8 +2420,16 @@ void UiSystem::startIn() {
     phase_ = Phase::In;
     phaseMs_ = 0;
     entering_ = true;
+    const uint64_t t0 = SDL_GetTicksNS();
     enterScreen(target_);
     entering_ = false;
+    // W12F-10 (#172): the CPU cost of a screen's enter (its panels' loads) and
+    // what the GPU holds once it is up; the walk menu_cycle checks the objects
+    // stay flat over song > menus > song round trips.
+    if (SDL_getenv("GD01_UILOG") && current_)
+        SDL_Log("ui: enter %s took %.1f ms, gpu objects %d textures, %d meshes, %.2f MB", current_->name().c_str(),
+                double(SDL_GetTicksNS() - t0) / 1e6, renderer_.liveTextures(), renderer_.liveMeshes(),
+                double(renderer_.liveBytes()) / 1048576.0);
     drawn_ = current_;
     if (noTransitions_ || !current_->flag("animate_transition", true)) finishTransition();
 }

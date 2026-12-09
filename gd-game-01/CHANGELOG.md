@@ -10,6 +10,7 @@ matches the tag's version.
 - Enhanced Options > Controls: Audio Offset and Video Offset rows, under Reset Calibration, to set your setup's delay by hand (-300 to 500 ms) when the calibration is hard to get right. Left / Right change it by 1 ms; Select switches to 10 ms steps (double arrows) and back; with the mouse or touch, click an arrow.
 
 ### Fixed
+- Going back to the menus and into another song no longer keeps the last character's HUD picture and highway surface in graphics memory (about 0.3 MB more each time the guitarist changed).
 - A PS3 Guitar Hero guitar (or a Santroller in PS3 Guitar Hero mode) no longer has its yellow and blue frets swapped: it now plays like an Xbox 360 guitar. If you had rebound them by hand in Gamepads, reset that guitar's bindings to the defaults.
 
 ## [1.1.16] - 2026-11-29
