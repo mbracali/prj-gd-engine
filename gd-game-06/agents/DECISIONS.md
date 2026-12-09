@@ -402,3 +402,16 @@ the player's own character on the guitar even on an Aerosmith song.
 
 Undo: restore the previous `chooseBand` tail (generic drummer/bassist/singer +
 player guitarist) and the `if (!e.model) return false;` in startWith.
+
+## D17. Takeover under runbook "New game from ISO V1" (2026-12-09)
+
+Owner answers before phase 0: the full agent fleet may run when files allow
+(builds still one at a time at -j4, Ghidra never during a build); the cards go
+on the existing board "gd-engine issue tracker" (project #1) with the column map
+in PROGRESS.md; the project manager reports at each gate and keeps going; the
+research agent may build the ReXGlue lab in `~/gd-lab/gd06/`. Existing code:
+keep and verify; a copied system that fails is rewritten in the clean room.
+Room split: `research/` (git-ignored by `gd-game-06/.gitignore`), `ghidra/`,
+`docs/FINDINGS.md`, `docs/FORMATS.md`, `CONTEXT.md`, this file and the old
+PROGRESS entries are research-room reading; clean agents get `docs/spec/`,
+`docs/MATCH.md`, tapes and the TAKEOVER section of PROGRESS.md.

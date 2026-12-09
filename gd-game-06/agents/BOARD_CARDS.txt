@@ -1,0 +1,10 @@
+PVTI_lAHOAjXDdc4BsAURzhP8E2k In progress gd06: phase 0, identify, game number branch board
+PVTI_lAHOAjXDdc4BsAURzhP8E5k In progress gd06: phase T, audit, gates 1 to 11 on the current code
+PVTI_lAHOAjXDdc4BsAURzhP8E80 In progress gd06: phase T, provenance, own or copied per system
+PVTI_lAHOAjXDdc4BsAURzhP8E-s Research gd06: phase 1, research, REA session and disc identity manifest
+PVTI_lAHOAjXDdc4BsAURzhP8FAw Research gd06: phase 1, research, system map of the executable
+PVTI_lAHOAjXDdc4BsAURzhP8FD4 Research gd06: phase 1, spec, formats
+PVTI_lAHOAjXDdc4BsAURzhP8FGg Research gd06: phase 1, spec, boot and script system
+PVTI_lAHOAjXDdc4BsAURzhP8FI4 Research gd06: phase 1, match, MATCH.md first rows
+PVTI_lAHOAjXDdc4BsAURzhP8FLA Research gd06: phase 1, lab, ReXGlue lab to the first song
+PVTI_lAHOAjXDdc4BsAURzhP8FM8 Research gd06: phase 1, research, content counts

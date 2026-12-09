@@ -1,5 +1,53 @@
 # gd-game-06 progress log
 
+## TAKEOVER (runbook "20261208 - New game from ISO V1"), started 2026-12-09
+
+Resume rule: this table is the takeover table of that runbook. A new session
+continues from the first open gate below.
+
+### Starting point (frozen)
+
+| Field | Value |
+|---|---|
+| Commit | `2455c88` (develop, "Merge pull request #192 ... wave-12-feedbacks") |
+| Branch | `feature/gd06-next-level` (from develop 2455c88) |
+| completeness | 0.34 (game-info.yaml, README.md) |
+| guitar_dream_version | 0.0.1 |
+| ready_to_play | true (players use it: it MUST keep working in every launcher build) |
+| Play (dev) | `gd-game-06/engine/build/linux/gd06` (reads `gd-game-06/extracted/`); in the launcher: Guitar Hero: Aerosmith row > Play with the ISO `original_isos/X360 - Guitar Hero - Aerosmith (USA, Europe).iso` |
+| Run inputs | ISO above; branch auto; existing code: keep and verify; REA refuses: continue with Ghidra; install research tools: yes; compare: auto |
+| Owner answers (12-09) | full fleet when files allow (builds one at a time, -j4); reuse board "gd-engine issue tracker" (#1); report at each gate and keep going; research may build the ReXGlue lab |
+| Board column map | Research=Backlog, Ready=Ready, In progress=In progress, In test=In review, passed=Ready to merge, Done=Done (after merge), Blocked=Backlog + `[Blocked]` title prefix |
+| Untracked at start | `scratchpad/refs/*.png` at repo root (Nov 27, an older session's); not ours, never committed |
+
+### Gates
+
+| Gate | Status | Evidence | Commit |
+|---|---|---|---|
+| 0. Identify | in progress | title ID 41560819 (default.xex exec info), README row gd-game-06 | |
+| T. Takeover audit | open | | |
+| 1..11 | open | | |
+
+### Provenance (where the code came from)
+
+`engine/src` (116 .cpp, 232 files) was created in one step by commit `1a052dd`
+(11-17) as a copy of gd-game-04's engine (GH3). Every Aerosmith change since
+is an edit on that copy. Under the blind rule the copy is not opened again
+before phase 10. So **every system is `copied from gd04`, not verified**:
+
+| System | Folder | Origin | gd06 edits on the copy |
+|---|---|---|---|
+| Disc / file readers (pak, qb, img, scn, skin, havok, matlib, fsb, font) | `data/` | copied from gd04 | `.ska` rotation keys (anim), song band struct (band) |
+| Script VM and natives | `script/`, `ui/natives_*` | copied from gd04 | Aerosmith's new natives answered offline; band-name entry |
+| Boot, menus, UI system, fonts | `ui/`, `video/` | copied from gd04 | Skip Intro, Screen Fit, offsets rows, store downloads |
+| Chart, judge, score, star power, meter | `game/` | copied from gd04 | two-fret chord timing (W12F-16), lefty (W12F-34), cheats |
+| Audio (FSB/XMA, mixer, whammy fx, sfx) | `audio/` | copied from gd04 | none known |
+| Render: highway, venue, band, light, shadow, ragdoll, camera | `render/` | copied from gd04 | band shadow self-receive, hyperspeed |
+| Input | `input/` | copied from gd04 | profiles, PS3 guitar, CRKD (cross-game waves) |
+| Launcher module, explore, songs | `platform/` | copied from gd04 | explore groups, songs seek |
+| Tests and walks | `tests/` | copied from gd04 | Aerosmith walk names |
+
+
 ## 2026-11-17: BAND lane — Aerosmith (the title band) now takes the stage (uncommitted)
 
 Bug (owner, high priority): "the main band is not even appearing." Root cause
