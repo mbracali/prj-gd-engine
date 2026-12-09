@@ -162,6 +162,11 @@ bool replayTape(Context& cx, const std::string& path) {
     std::vector<std::string> v;
     double t = kLeadInS;
     size_t n = 0;
+    // tapes.md 4: a bot tape's inputs of line N are judged on line N + 1
+    // (gameplay-guitar.md 2), so they are fed one frame later; line 0 of a
+    // bot tape gets no input. Controller tapes feed line N into frame N.
+    const bool bot = nm.inputs == "bot";
+    FrameInput late;
     while (std::getline(in, line)) {
         if (!parseLine(line, v, err)) return end("line " + std::to_string(n) + ": not a format 1 line (" + err + ")");
         if (std::atol(v[0].c_str()) != long(n)) return end("line " + std::to_string(n) + ": tick is " + v[0]);
@@ -172,6 +177,7 @@ bool replayTape(Context& cx, const std::string& path) {
         fi.frets = fretsOf(std::atol(v[3].c_str()));
         fi.strum = std::atoi(v[4].c_str()) != 0;
         fi.whammy = std::atoi(v[5].c_str()) != 0 ? 1.0f : 0.0f;
+        if (bot) std::swap(fi, late);
         // Star power deploy is not in format 1 (UNKNOWN): never pressed.
         if (match.outcome() == Match::Outcome::None) match.frame(t * 1000.0, double(delta) * 1000.0, {fi, FrameInput{}});
         const Player& p = match.player(0);

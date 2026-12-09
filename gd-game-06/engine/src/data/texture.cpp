@@ -141,23 +141,28 @@ std::vector<Level> layout(const Fetch& f, size_t base, size_t mips) {
     bool haveTail = false;
     size_t tailAddr = 0;
     int tailPitch = 0;
-    int tailK = 1;  // the tail's levels sit where a 16-texel first level's would [C data: white, 4x4 at x 16]
     for (int i = 0; i < f.levels; ++i) {
         const int w = i == 0 ? f.width : std::max(1, npot(f.width) >> i);
         const int h = i == 0 ? f.height : std::max(1, npot(f.height) >> i);
         const int wb = (w + bw - 1) / bw, hb = (h + bw - 1) / bw;
-        if (i == 0 && f.tiled && f.pitch != int(align(size_t(wb), 32)) * bw) fail("pitch");
-        if (f.tiled && std::min(w, h) <= 16) {
+        if (i == 0 && f.pitch != int(align(size_t(wb), 32)) * bw) fail("pitch");
+        // formats.md 8.1 packed mip tail: the first level whose short side is
+        // 16 texels or less (level 0 included) and every smaller one share one
+        // allocation, P = that level's width in blocks rounded up to 32; this
+        // holds for linear textures too.
+        if (std::min(w, h) <= 16) {
             if (!haveTail) {
                 haveTail = true;
                 tailAddr = i == 0 ? base : addr;
                 tailPitch = int(align(size_t(wb), 32));
-                tailK = std::max(1, 16 / npot(std::min(w, h)));
             }
+            const bool wide = f.width > f.height;
             for (int face = 0; face < faces; ++face) {
-                Level L{w, h, wb, hb, tailAddr, tailPitch, true, 0, 0, false};
+                Level L{w, h, wb, hb, tailAddr, tailPitch, f.tiled, 0, 0, false};
                 if (faces == 1) {
-                    tailOffset(w * tailK, h * tailK, f.width > f.height, L.ox, L.oy);
+                    // a base level in the tail: (0, 16) when wide, else (16, 0)
+                    if (i == 0) L.ox = wide ? 0 : 16, L.oy = wide ? 16 : 0;
+                    else tailOffset(w, h, wide, L.ox, L.oy);
                     L.ox /= bw, L.oy /= bw;
                 } else {
                     // cube tails: each level's faces stacked down one column;
