@@ -31,6 +31,31 @@ per frame, whatever the frame time: there is no fixed judging rate; with a
 longer frame the timer just takes a larger step (capped at 4/60 s, `boot.md`
 4.6).
 
+Where the lead-in comes from and what ends the hold (song start script):
+
+- The timer is set to (start time - transition time) / 1000 s, with the
+  frame delta reset to 1/60 s. The start time is 0 ms unless the song
+  starts part-way (practice sections). The transition time comes from the
+  transition the song starts with (none counts as the fast intro): intro
+  8000 ms (so -8.0 s), fast intro 3000, practice 5000, encore 5000,
+  pre-encore 8000, boss 9000, pre-boss 8000, restart encore 3000, restart
+  boss 3000, Aerosmith entrance 13000, DMC intro 8000, immediate 0. A
+  venue-specific transition of the same type would win over these; the
+  disc has none.
+- In the same step the slow motion is set to 0.001. Then, in this order:
+  the band, crowd, song, score, highway and per-player scripts are set up;
+  the transition starts; 1 game frame is waited (a network game also
+  waits for the other player); the loading screen is destroyed; the slow
+  motion is set back to the practice speed (1.0 outside practice); the
+  song proper is started.
+- The tape shows the timer exactly at the lead-in until it moves: line 0
+  of every tape is the lead-in + one 1/60 s delta, so nothing at all (not
+  0.001 x delta) was added during the hold. Whether the step after the hold
+  is the delta scaled by the slow motion / practice speed or the unscaled
+  delta: `UNKNOWN` (every lab tape ran at speed 1.0; a practice-speed tape
+  will settle it). The frame on which the first step happens, counted
+  from the loading screen's removal: `UNKNOWN`.
+
 Consequences, each seen on a tape:
 
 - A strum read in frame N is judged in frame N, against line N's
