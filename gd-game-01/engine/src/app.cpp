@@ -205,6 +205,7 @@ const std::map<std::string, Json>& enhancedDefaults() {
         {"internal_res", Json::string("1080")},   {"ai_upscaling_mode", Json::string("quality")},
         {"hopo_mode", Json::string("original")},  {"no_shaky_cam", Json::boolean(false)},
         {"no_menu_transitions", Json::boolean(false)},
+        {"skip_intro", Json::boolean(false)},  // Enhanced > Skip Intro (W12F-15, #169): off, as the original
         {"cut_content", Json::boolean(false)},    {"no_fail", Json::boolean(false)},
         {"autoplay", Json::boolean(false)},
         {"easy_chords", Json::boolean(false)},  // Enhanced > Accessibility (GDALL-039): off, as the original
@@ -436,6 +437,7 @@ private:
     }
     int escapes_ = 0;  // Back presses in a row on the main menu
     bool attractAutoplay_ = false;  // set_auto_play before the song starts
+    bool skipIntro_ = false;        // Enhanced > Skip Intro, read once at boot
     // UnmuteBeatMatchAudio (docs/guitar_audio.md): each player's SlipTo calls
     // seen (resyncs of that player's guitar copy), the common-section flag
     // (+0xe0: active players 0 or 3) and its gain, latched with set_volume.
@@ -990,7 +992,13 @@ void App::tryLoadData(const std::string& path) {
                 if (!screen && !opt_.startScreen.empty()) screen = opt_.startScreen.c_str();
                 ui_->gotoScreen(screen ? screen : "main");
             } else {
-                ui_->boot(false);
+                // Enhanced > Skip Intro (W12F-15, #169): no logos; the
+                // memory-card boot (bootup_load) still runs, and cut_scene's
+                // ghintro.pss is not started (startMovie), so the title
+                // (splash) follows at once.
+                skipIntro_ = enhancedOn("skip_intro");
+                if (skipIntro_) SDL_Log("skip intro: the boot logos skipped");
+                ui_->boot(skipIntro_);
             }
         } catch (const std::exception& ex) {
             SDL_Log("Original menus unavailable (%s); using the simple menu", ex.what());
@@ -1544,6 +1552,12 @@ constexpr double kMovieLead = 0.5;
 
 void App::startMovie(const std::string& file) {
     std::string path = "videos/" + file;
+    // Enhanced > Skip Intro: the boot's intro movie (cut_scene, the screen
+    // before the title) is not played; Bonus Videos and the rest still are.
+    if (skipIntro_ && ui_ && ui_->currentScreen() == "cut_scene") {
+        SDL_Log("skip intro: movie %s skipped", path.c_str());
+        return;
+    }
     if (!data_ || !data_->exists(path)) {
         SDL_Log("movie %s: not on the disc", path.c_str());
         return;

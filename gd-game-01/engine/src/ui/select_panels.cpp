@@ -1256,6 +1256,9 @@ private:
              {{"", "Browse..."}}},
             {Kind::Check, "cut_content", "Enable Cut Content", false,
              "Loads content left unused on the original disc into the game."},
+            {Kind::Check, "skip_intro", "Skip Intro", true,
+             "Starts the game at the title screen: the company logos and the intro movie are skipped. Off, as the "
+             "original. Takes effect the next time the game starts."},
             {Kind::Check, "no_fail", "No Fail Mode", true, "The rock meter cannot fail you: every song plays to the end."},
             {Kind::Check, "autoplay", "Autoplay", true, "The game plays every note of a song by itself, without a miss."},
             {Kind::Choice, "song_speed", "Song Speed", true,

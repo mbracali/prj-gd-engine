@@ -14,7 +14,7 @@
 #
 # Walks (all by default): selftest logo_skip band quickplay mouse enhanced
 # gamepads gamepads_pad store store_character tutorial_pause. song_end and career_win are run by name (each plays a whole song),
-# tutorial_cartoons, tutorial_pulloff and tutorial_wrapup_vo too, intro_music too (about 40 s each), custom_preview too (needs the Rock Band .iso), custom_scroll too. "band" runs first when another walk needs its save.
+# tutorial_cartoons, tutorial_pulloff and tutorial_wrapup_vo too, intro_music too (about 40 s each), skip_intro too, custom_preview too (needs the Rock Band .iso), custom_scroll too. "band" runs first when another walk needs its save.
 # The universal menus (universal_mechanisms.md) are covered by: logo_skip and
 # band (1.1.1 skips, 1.1.2 band naming, band_typing), mouse (1.1.3, credits skip,
 # song row hover, one Back in Enhanced),
@@ -81,6 +81,26 @@ walk_band() {
   result band "$ok" "logos, movie (red) skipped; band named CD with up / down, green and Enter"
   [ "$ok" = 1 ] && seed="$work/band/xdg"
   walk_band_typing
+}
+
+# Enhanced > Skip Intro (W12F-15, #169), with a band saved and no key
+# pressed: on, the logos (3 x 3 s) and ghintro.pss are skipped, so the title
+# (splash) is up within 8 s with no movie started; off (the control run), the
+# logos alone still hold it back at 8 s.
+walk_skip_intro() {
+  needs_band
+  local keep="$seed" s on off
+  for mode in on off; do
+    s="$work/skip_intro_seed_$mode" && rm -rf "$s" && cp -r "$keep" "$s"
+    printf '{"fps_counter": false, "skip_intro": %s}\n' "$([ $mode = on ] && echo true || echo false)" > "$s/gd-engine/gd01/enhanced.json"
+    seed="$s"
+    run "skip_intro_$mode" 8000 ""
+  done
+  seed="$keep"
+  on=$(( $(has skip_intro_on "goto_screen splash") && $(has skip_intro_on "skip intro: movie videos/ghintro.pss skipped") ))
+  [ "$(has skip_intro_on "movie .*: starts")" = 1 ] && on=0
+  off=$(( ! $(has skip_intro_off "goto_screen splash") && ! $(has skip_intro_off "skip intro:") ))
+  result skip_intro "$(( on && off ))" "on: no logos, no intro movie, the title within 8 s; off: still on the logos at 8 s"
 }
 
 # The intro movie plays alone (W12F-14, #182): first boot, logos (Enter), the

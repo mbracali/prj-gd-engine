@@ -432,6 +432,7 @@ private:
     ForeignLibrary foreignLib_;  // additive songs: discs the launcher shared (GDALL-042)
     bool running_ = true;
     bool restart_ = false;  // Enhanced's Restart Now: runApp starts the game again
+    bool skipBootIntro_ = false;  // Enhanced > Skip Intro, read once when the menus start
     int exitCode_ = 0;
     // The first screen (no disc image yet): the file dialog and its last error.
     DiscPicker picker_;
@@ -961,7 +962,12 @@ void App::startUi() {
     if (walk_) screen = walk_->startScreen();
     const bool skip = envOn("GD02_SKIP_BOOT") || !screen.empty();
     if (envOn("GD02_SKIP_BOOT") && screen.empty()) screen = "splash_screen";
-    ui_->start(skip, screen);
+    // Enhanced > Skip Intro (W12F-15, #169): no boot splashes, and the boot's
+    // intro movie (intro.wmv on cut_scene_screen) is not played (playMovie): the
+    // screen goes on to the title at once.
+    skipBootIntro_ = enhancedValue("skip_intro") == "on";
+    if (skipBootIntro_ && !skip) SDL_Log("skip intro: the boot splashes skipped");
+    ui_->start(skip || skipBootIntro_, screen);
     loadBackdrop();  // Enhanced Options' backdrop, ready before the menus show
     uiStartMs_ = double(SDL_GetTicksNS()) / 1e6;
 }
@@ -2775,6 +2781,12 @@ void App::creditsMusic(bool on) {
 }
 
 void App::playMovie(const std::string& name) {
+    // Enhanced > Skip Intro: only the boot's intro (cut_scene_screen); Bonus
+    // Videos and the rest still play.
+    if (skipBootIntro_ && ui_ && ui_->currentScreen() == "cut_scene_screen") {
+        SDL_Log("skip intro: movie %s skipped", name.c_str());
+        return;
+    }
     stopMusic();
     if (name.empty() || !data_) return;
     if (::playMovie(*data_, name, canvas_, mixer_, input_) == WmvPlayer::Result::Quit) running_ = false;
@@ -2831,7 +2843,8 @@ void latchStartupBackends() {
 
 void prepareWalkDirs() {
     // No videos, a fresh save of its own, its song settings.
-    SDL_setenv_unsafe("GD02_SKIP_MOVIES", "1", 1);
+    // GD02_WALK_MOVIES=1 (the skip_intro walk): the videos play.
+    if (!SDL_getenv("GD02_WALK_MOVIES")) SDL_setenv_unsafe("GD02_SKIP_MOVIES", "1", 1);
     static std::string dir;
     if (!dir.empty()) return;
     dir = (std::filesystem::temp_directory_path() / ("gd02-walk-" + std::to_string(SDL_GetTicksNS()))).string() + "/";

@@ -2843,6 +2843,17 @@ WalkDriver::WalkDriver(const std::string& scenario) : scenario_(scenario) {
         press(kX);  // the focused choice: pick another song
         at("qp_selsong_screen", 30000);  // through meta_loading_continue_screen
         wait(1000);
+    } else if (scenario == "skip_intro") {
+        // W12F-15 (#169): Enhanced > Skip Intro on (the walk's enhanced.json),
+        // the videos not skipped by the walk (GD05_WALK_MOVIES): no boot
+        // splash shows and the intro movie (rb_cinematic.bik, modal) is not played, so
+        // the title is up within 8 s.
+        if (!SDL_getenv("GD05_WALK_ENHANCED_SEED")) SDL_setenv_unsafe("GD05_WALK_ENHANCED_SEED", "{\"format\": \"gd05-enhanced\", \"skip_intro\": \"on\"}", 1);
+        SDL_setenv_unsafe("GD05_WALK_MOVIES", "1", 1);
+        check("no_splashes");
+        at("splash_screen", 8000);
+        check("title_within:8000");  // a modal movie holds the polls: measured, not only timed out
+        expect_ = {"intro_movie_screen", "intro_to_splash_screen", "splash_screen"};
     } else if (scenario == "custom_scroll") {
         // W12F-12 (#174): the Custom songs list scrolls with the mouse wheel
         // and a dragged scrollbar, the cursor staying where it is (so no song
@@ -8231,6 +8242,19 @@ void WalkDriver::runCheck(ui::UiManager& ui, const Step& s, double nowMs) {
         std::printf("  stickyaxis: %d right press(es) once moved\n", r);
         if (SDL_Joystick* j = SDL_GetJoystickFromID(adapter_)) SDL_SetJoystickVirtualAxis(j, 6, -32768);
         return r == 1 ? pass() : fail("the moved adapter did not press right once");
+    }
+    if (s.screen.rfind("title_within:", 0) == 0) {  // skip_intro: the title this soon after the start
+        const double most = std::atof(s.screen.c_str() + 13);
+        SDL_Log("walk: the title %.1f s after the start", nowMs / 1000);
+        if (nowMs > most) return fail("the title came after " + std::to_string(int(nowMs)) + " ms (the intro played?)");
+        ++step_, stepStart_ = -1;
+        return;
+    }
+    if (s.screen == "no_splashes") {  // skip_intro: the menus start with no splash up
+        SDL_Log("walk: %s at the start (%.1f s)", ui.inSplashes() ? "a splash is up" : "no splash", nowMs / 1000);
+        if (ui.inSplashes()) return fail("a boot splash is up with Skip Intro on");
+        ++step_, stepStart_ = -1;
+        return;
     }
     if (s.screen == "splashes_skipped") {
         if (!ui.inSplashes()) {

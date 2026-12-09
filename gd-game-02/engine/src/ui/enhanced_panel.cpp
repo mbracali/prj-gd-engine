@@ -75,6 +75,7 @@ const std::vector<EnhancedSetting>& enhancedSettings() {
         {"more_lights", {"none", "1.5x", "2x", "2.5x"}},
         {"light_dust", {"none", "1.5x", "2x", "2.5x"}},
         {"no_shaky_cam", {"off", "on"}},
+        {"skip_intro", {"off", "on"}},  // W12F-15 (#169): off, as the original
         {"no_fail", {"off", "on"}},
         {"autoplay", {"off", "on"}},
         {"hopo_mode", {"original", "forgiving"}},
@@ -489,6 +490,9 @@ const std::vector<Item>& items() {
          "Choose a GD02-user-progress.json file to load. It replaces your bands and their progress and is saved at once; "
          "a file that is not a gd02 save is refused."},
         {Kind::Check, "cut_content", "Enable Cut Content", false, "Loads content left unused on the original disc into the game."},
+        {Kind::Check, "skip_intro", "Skip Intro", true,
+         "Starts the game at the title screen: the company logos and the intro movie are skipped. Off, as the "
+         "original. Takes effect the next time the game starts."},
         {Kind::Check, "no_fail", "No Fail Mode", true, "The rock meter cannot fail you: every song plays to the end."},
         {Kind::Check, "autoplay", "Autoplay", true, "The game plays every note of a song by itself, without a miss."},
         {Kind::Choice, "song_speed", "Song Speed", true,
