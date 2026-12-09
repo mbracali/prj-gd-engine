@@ -24,8 +24,8 @@ continues from the first open gate below.
 
 | Gate | Status | Evidence | Commit |
 |---|---|---|---|
-| 0. Identify | in progress | title ID 41560819 (default.xex exec info), README row gd-game-06 | |
-| T. Takeover audit | open | | |
+| 0. Identify | pass | title ID 41560819 (default.xex exec info), README row gd-game-06 | |
+| T. Takeover audit | done 12-09 | agents/AUDIT.md: 2 fail, 3 partial, 4 fail, 5 not tested, 6 fail, 7 fail, 8 fail, 9 fail, 10 not tested, 11 partial. Real completeness 0 (gate 1 open: lab + tape). Public 0.34: owner asked before any change | |
 | 1..11 | open | | |
 
 ### Provenance (where the code came from)
