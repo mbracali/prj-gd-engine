@@ -82,7 +82,18 @@ struct Launcher::Explore {
     };
     std::vector<SongPart> songParts;
     std::string songTitle, songArtist;
-    std::vector<Hit> songHits;  // player controls: {rect, -6, 0=play/pause 1=stop}, parts {rect, -7, partIndex}
+    std::vector<Hit> songHits;  // player controls: {rect, -6, 0=play/pause 1=stop}, parts {rect, -7, partIndex}, the bar {rect, -8, 0}
+    // The progress bar seeks (W12F-22): its track (window pixels; empty: not
+    // shown) and a drag on it (the position follows the pointer, the song
+    // seeks when the button is let go).
+    Rect seekTrack;
+    bool seekDrag = false;
+    double seekDragFrac = 0;
+    // Left / Right (held: key repeat) gather into one seek, made once they stop
+    // for a moment: a module may take a while to seek (World Tour-era banks
+    // decode from the song's start), so one seek, not one per step.
+    bool seekPending = false;
+    double seekPendingFrame = 0, seekPendingAt = 0;
     // The list as shown: an item index, or -1 - n for the header of group n.
     std::vector<int> rows;
     std::vector<std::string> groups;
@@ -258,6 +269,7 @@ void Launcher::exploreSongStopAudio() {  // stop playback but keep the song sele
     ex.songPaused = false;
     ex.songAtEnd = false;
     ex.songFramesFed = 0;
+    ex.seekPending = false;
 }
 
 void Launcher::exploreSongStop() {  // stop and close the player (click away / leave Explore)
@@ -266,6 +278,8 @@ void Launcher::exploreSongStop() {  // stop and close the player (click away / l
     ex.songPlaying = -1;
     ex.songParts.clear();
     ex.songTotalFrames = 0;
+    ex.seekDrag = false;
+    ex.seekTrack = {};
 }
 
 void Launcher::exploreSongSelect(int songIndex) {  // click a song: show the player, do not start it
@@ -357,6 +371,89 @@ void Launcher::exploreSongTogglePart(int part) {
         if (api && GD_SONGS_HAS(api, set_part)) api->set_part(api->self, part, ex.songParts[size_t(part)].on ? 1 : 0);
     }
     sounds_.play(UiSound::Move);
+}
+
+// Seek the song to `frame` (W12F-22: the progress bar, Left / Right, the
+// D-pad): a stopped song starts there. The module moves its stream
+// (GdSongs::seek_song), the audio queued for the old place is dropped and the
+// device is fed from the new one at once (paused: it stays paused there).
+void Launcher::exploreSongSeek(int64_t frame) {
+    Explore& ex = *explore_;
+    ex.seekPending = false;
+    if (ex.songPlaying < 0 || !ex.songsOk) return;
+    const GdSongs* api = ex.songSession.api();
+    if (!api || !GD_SONGS_HAS(api, seek_song)) {
+        sounds_.play(UiSound::Error);
+        toast("This game's songs can't seek yet.");
+        return;
+    }
+    if (!ex.songStarted) {
+        exploreSongStart();
+        if (!ex.songStarted || !ex.songStream) return;
+    }
+    if (ex.songTotalFrames <= 0) return;  // unknown length: nowhere to aim
+    frame = std::clamp<int64_t>(frame, 0, ex.songTotalFrames);
+    const Uint64 t0 = SDL_GetTicksNS();
+    if (api->seek_song(api->self, int(frame)) != 0) {
+        sounds_.play(UiSound::Error);
+        toast("This song could not seek there.");
+        return;
+    }
+    SDL_ClearAudioStream(ex.songStream);
+    ex.songFramesFed = uint64_t(frame);
+    ex.songAtEnd = false;
+    const bool paused = ex.songPaused;
+    ex.songPaused = false;  // feed the new place now, even when paused (the device stays paused)
+    exploreSongFeed();
+    ex.songPaused = paused;
+    char line[160];
+    SDL_snprintf(line, sizeof line, "explore songs: seek to %.3f s (frame %lld of %d) in %.0f ms", double(frame) / std::max(1, ex.songRate),
+                 (long long)frame, ex.songTotalFrames, double(SDL_GetTicksNS() - t0) / 1e6);
+    log_.add(line);
+}
+
+// Seek to a fraction (0 .. 1) of the song: the progress bar's click / drag.
+void Launcher::exploreSongSeekFraction(double frac) {
+    Explore& ex = *explore_;
+    if (ex.songPlaying < 0) return;
+    if (!ex.songStarted) {  // a stopped song: start it, then aim (its length is known once it plays)
+        exploreSongStart();
+        if (!ex.songStarted) return;
+    }
+    exploreSongSeek(int64_t(std::llround(std::clamp(frac, 0.0, 1.0) * double(ex.songTotalFrames))));
+}
+
+// Seek by `seconds` from where the song is heard now (Left / Right, the D-pad):
+// the steps add up while they come, the song seeks 0.25 s after the last one
+// (exploreSongSeekCommit; the bar shows the target meanwhile).
+void Launcher::exploreSongSeekBy(double seconds) {
+    Explore& ex = *explore_;
+    if (ex.songPlaying < 0 || !ex.songsOk) return;
+    if (!ex.songStarted) {  // a stopped song starts, then the step applies
+        exploreSongStart();
+        if (!ex.songStarted) return;
+    }
+    const int rate = ex.songRate > 0 ? ex.songRate : 48000;
+    const double from = ex.seekPending ? ex.seekPendingFrame : exploreSongPosition();
+    ex.seekPendingFrame = std::clamp(from + seconds * rate, 0.0, double(std::max(0, ex.songTotalFrames)));
+    ex.seekPending = true;
+    ex.seekPendingAt = now_;
+    sounds_.play(UiSound::Move);
+}
+
+void Launcher::exploreSongSeekCommit(bool now) {
+    Explore& ex = *explore_;
+    if (!ex.seekPending || (!now && now_ - ex.seekPendingAt < 0.25)) return;
+    ex.seekPending = false;
+    exploreSongSeek(int64_t(std::llround(ex.seekPendingFrame)));
+}
+
+// The frame heard now: those fed to the device less those it still queues.
+double Launcher::exploreSongPosition() const {
+    const Explore& ex = *explore_;
+    if (!ex.songStarted || !ex.songStream) return 0;
+    const double queued = double(SDL_GetAudioStreamQueued(ex.songStream)) / double(2 * sizeof(float));
+    return std::max(0.0, double(ex.songFramesFed) - queued);
 }
 
 void Launcher::exploreSongFeed() {
@@ -470,12 +567,24 @@ void Launcher::exploreGroup(int g, int state) {
     exploreFilter();
 }
 
+// The cursor is on the song the player shows (green plays / pauses it).
+bool Launcher::exploreCursorOnPlayer() const {
+    const Explore& ex = *explore_;
+    if (ex.songPlaying < 0 || ex.cursor < 0 || ex.cursor >= int(ex.rows.size()) || ex.rows[size_t(ex.cursor)] < 0) return false;
+    const Explore::Item& it = ex.items[size_t(ex.rows[size_t(ex.cursor)])];
+    return it.song && it.songIndex == ex.songPlaying;
+}
+
 void Launcher::exploreMove(int dRow, int dCol) {
     Explore& ex = *explore_;
     mouseUsed_ = false;
     const int onRow = ex.cursor >= 0 && ex.cursor < int(ex.rows.size()) ? ex.rows[size_t(ex.cursor)] : 0;
     if (dCol && onRow < 0 && !dRow) {  // on a group's header: left collapses, right expands
         exploreGroup(-1 - onRow, dCol < 0 ? 1 : 0);
+        return;
+    }
+    if (dCol && !dRow && ex.songPlaying >= 0) {  // the song player shows: left / right seek 5 s
+        exploreSongSeekBy(5.0 * dCol);
         return;
     }
     if (dCol) {  // left / right: turn the model by 15 degrees
@@ -500,7 +609,10 @@ void Launcher::explorePress(Fret f) {
             exploreGroup(-1 - ex.rows[size_t(ex.cursor)], -1);
         } else if (ex.cursor >= 0 && ex.cursor < int(ex.rows.size()) && ex.rows[size_t(ex.cursor)] >= 0 &&
                    ex.items[size_t(ex.rows[size_t(ex.cursor)])].song) {
-            exploreSongSelect(ex.items[size_t(ex.rows[size_t(ex.cursor)])].songIndex);  // select it; Play starts it
+            const int si = ex.items[size_t(ex.rows[size_t(ex.cursor)])].songIndex;
+            if (si != ex.songPlaying) exploreSongSelect(si);  // select it; Play (or green again) starts it
+            else if (!ex.songStarted) exploreSongStart();
+            else exploreSongTogglePause();
         } else if (ex.pending >= 0) {
             ex.pendingAt = now_;
             sounds_.play(UiSound::Select);
@@ -797,7 +909,14 @@ bool Launcher::exploreHandle(const SDL_Event& e) {
         case SDLK_R: explorePress(Fret::Yellow); return true;
         case SDLK_N: case SDLK_TAB: exploreAnim(1); return true;
         case SDLK_B: exploreAnim(-1); return true;  // previous animation
-        case SDLK_T: case SDLK_O: case SDLK_SPACE: explorePress(Fret::Orange); return true;  // pause / resume the rotation
+        case SDLK_SPACE:
+            if (ex.songPlaying >= 0) {  // the song player shows: play / pause, as a media player
+                if (!e.key.repeat) { if (!ex.songStarted) exploreSongStart(); else exploreSongTogglePause(); }
+                return true;
+            }
+            explorePress(Fret::Orange);
+            return true;
+        case SDLK_T: case SDLK_O: explorePress(Fret::Orange); return true;  // pause / resume the rotation
         case SDLK_I: exploreToggleInstrument(); return true;
         case SDLK_K: exploreCycleInstrumentVariant(); return true;  // Rock Band / World Tour-era instruments
         case SDLK_V: case SDLK_F11: exploreToggleFullscreen(); return true;
@@ -825,6 +944,10 @@ bool Launcher::exploreHandle(const SDL_Event& e) {
                     else exploreSongStopAudio();  // Stop: back to the Play state, player stays
                 }
                 else if (h.row == -7) exploreSongTogglePart(h.col);
+                else if (h.row == -8 && e.button.button == SDL_BUTTON_LEFT && ex.seekTrack.w > 0) {  // the bar: drag, seek on release
+                    ex.seekDrag = true;
+                    ex.seekDragFrac = std::clamp(double(mx - ex.seekTrack.x) / std::max(1.f, ex.seekTrack.w), 0.0, 1.0);
+                }
                 return true;
             }
         }
@@ -862,8 +985,8 @@ bool Launcher::exploreHandle(const SDL_Event& e) {
                 ex.searching = true;
                 SDL_StartTextInput(window_);
                 sounds_.play(UiSound::Select);
-            } else if (h.row == -3) {  // a footer button: as its fret
-                exploreSongStop();
+            } else if (h.row == -3) {  // a footer button: as its fret (green on the player's song: play / pause)
+                if (!(h.col == int(Fret::Green) && exploreCursorOnPlayer())) exploreSongStop();
                 explorePress(Fret(h.col));
             } else if (ex.rows[size_t(h.row)] < 0) {  // a group's header: open / close it
                 exploreSongStop();
@@ -883,8 +1006,21 @@ bool Launcher::exploreHandle(const SDL_Event& e) {
     }
     case SDL_EVENT_MOUSE_BUTTON_UP:
         ex.drag = 0, ex.lightDrag = 0;
+        if (ex.seekDrag) {
+            ex.seekDrag = false;
+            if (ex.seekTrack.w > 0) {
+                const float density = SDL_GetWindowPixelDensity(window_);
+                ex.seekDragFrac = std::clamp(double(e.button.x * density - ex.seekTrack.x) / std::max(1.f, ex.seekTrack.w), 0.0, 1.0);
+            }
+            exploreSongSeekFraction(ex.seekDragFrac);
+        }
         return true;
     case SDL_EVENT_MOUSE_MOTION: {
+        if (ex.seekDrag && ex.seekTrack.w > 0) {  // the song's progress bar
+            const float density = SDL_GetWindowPixelDensity(window_);
+            ex.seekDragFrac = std::clamp(double(e.motion.x * density - ex.seekTrack.x) / std::max(1.f, ex.seekTrack.w), 0.0, 1.0);
+            return true;
+        }
         if (ex.lightDrag && ex.lightTrack.w > 0) {  // the Light slider
             const float density = SDL_GetWindowPixelDensity(window_);
             const float t = std::clamp((e.motion.x * density - ex.lightTrack.x) / std::max(1.f, ex.lightTrack.w), 0.f, 1.f);
@@ -1018,6 +1154,19 @@ bool Launcher::exploreScript(const std::string& cmd, const std::string& arg) {
             if (it.song && lower(it.name).find(lower(arg)) != std::string::npos) { exploreSongSelect(it.songIndex); exploreSongStart(); break; }
     } else if (cmd == "exsongpart") {  // dev aid: toggle stem <arg> of the pane player
         exploreSongTogglePart(std::atoi(arg.c_str()));
+    } else if (cmd == "exsongseek") {  // dev aid: seek the pane player to <arg> seconds (a click on the bar there)
+        if (ex.songTotalFrames <= 0 && !ex.songStarted) exploreSongStart();
+        const int rate = ex.songRate > 0 ? ex.songRate : 48000;
+        if (ex.songTotalFrames > 0) exploreSongSeekFraction(std::atof(arg.c_str()) * rate / ex.songTotalFrames);
+    } else if (cmd == "exsongseekby") {  // dev aid: seek by <arg> seconds (Left / Right)
+        exploreSongSeekBy(std::atof(arg.c_str()));
+    } else if (cmd == "exsongpause") {  // dev aid: pause / resume the pane player
+        exploreSongTogglePause();
+    } else if (cmd == "exsongpos") {  // dev aid: log where the pane player is heard
+        char line[128];
+        SDL_snprintf(line, sizeof line, "explore songs: position %.3f s (%s)", exploreSongPosition() / std::max(1, ex.songRate),
+                     !ex.songStarted ? "stopped" : ex.songPaused ? "paused" : "playing");
+        log_.add(line);
     } else if (cmd == "turntable") {
         ex.turntable = arg != "0";
     } else if (cmd == "light") {  // the Light control: <x> (1 = the module's own light)
@@ -1089,6 +1238,7 @@ void Launcher::exploreFrame() {
     Explore& ex = *explore_;
     const float dt = float(std::clamp(now_ - ex.lastFrame, 0.0, 0.1));
     ex.lastFrame = now_;
+    exploreSongSeekCommit(false);  // Left / Right steps, once they stop
     exploreSongFeed();  // keep the song player's audio flowing
     // A model waiting to load: one frame says so, the next loads it.
     if (ex.pending >= 0 && now_ >= ex.pendingAt) {
@@ -1217,7 +1367,8 @@ void Launcher::exploreDrawLegend() {
     const Row rows[] = {
         {"V / F11", "Fullscreen"}, {"Space", "Pause / resume turning"}, {"R", "Reset view & pose"},
         {"N / B", "Next / previous animation"}, {"I", "Instrument on / off"}, {"K", "Instrument variant"},
-        {"[ / ]", "Light darker / brighter"}, {"P / F12", "Save transparent PNG"}, {"/", "Search"}, {"H", "Hide this"},
+        {"[ / ]", "Light darker / brighter"}, {"P / F12", "Save transparent PNG"}, {"/", "Search"},
+        {"Space", "Song: play / pause"}, {"\xE2\x86\x90 / \xE2\x86\x92", "Song: seek 5 s back / on"}, {"H", "Hide this"},
     };
     const int n = int(sizeof rows / sizeof rows[0]);
     float keyW = 0, whatW = 0;
@@ -1444,17 +1595,30 @@ void Launcher::exploreDrawPlayer(const Rect& viewPx) {
         py += rowH;
     }
 
-    // Progress bar + time, at the bottom.
-    double posFrames = 0;
-    if (ex.songStarted && ex.songStream) {
-        const double queuedFrames = double(SDL_GetAudioStreamQueued(ex.songStream)) / double(2 * sizeof(float));
-        posFrames = std::max(0.0, double(ex.songFramesFed) - queuedFrames);
-    }
+    // Progress bar + time, at the bottom. A click or a drag on it seeks
+    // (W12F-22); while dragged it shows where the song will go.
+    double posFrames = exploreSongPosition();
     const double tot = double(ex.songTotalFrames);
-    const double frac = tot > 0 ? std::clamp(posFrames / tot, 0.0, 1.0) : 0.0;
     const float barW = std::min(vw - 90, 440.f);
+    const Rect track = R(cx - barW / 2, barY, barW, 6);
+    const Rect barHit = R(cx - barW / 2 - 8, barY - 12, barW + 16, 30);
+    const GdSongs* sapi = ex.songsOk ? ex.songSession.api() : nullptr;
+    const bool canSeek = sapi && GD_SONGS_HAS(sapi, seek_song);
+    ex.seekTrack = canSeek ? track : Rect{};
+    if (ex.seekDrag && tot > 0) posFrames = ex.seekDragFrac * tot;
+    else if (ex.seekPending) posFrames = ex.seekPendingFrame;
+    const double frac = tot > 0 ? std::clamp(posFrames / tot, 0.0, 1.0) : (ex.seekDrag ? ex.seekDragFrac : 0.0);
+    const bool barHover = canSeek && (barHit.contains(mx, my) || ex.seekDrag);
     gfx_.rect(R(cx - barW / 2, barY, barW, 6), rgb(0x2a2630), 3 * s_);
     if (frac > 0) gfx_.rect(R(cx - barW / 2, barY, barW * float(frac), 6), fretColor(Fret::Green), 3 * s_);
+    if (canSeek) {
+        if (barHover || ex.songStarted || ex.seekPending) {  // the knob: where the song is heard (or will go)
+            const float kx = (cx - barW / 2 + barW * float(frac)) * s_, ky = (barY + 3) * s_;
+            gfx_.circle(kx, ky, (barHover ? 8.f : 6.f) * s_, kCream);
+            gfx_.circle(kx, ky, (barHover ? 5.f : 3.5f) * s_, fretColor(Fret::Green));
+        }
+        ex.songHits.push_back({barHit, -8, 0});
+    }
     const int rate = ex.songRate > 0 ? ex.songRate : 48000;
     auto mmss = [](double sec) {
         const int t = int(sec);
@@ -1639,12 +1803,13 @@ void Launcher::exploreDrawFooter() {
         x += bw + 10;
     };
     const bool onHeader = ex.cursor >= 0 && ex.cursor < int(ex.rows.size()) && ex.rows[size_t(ex.cursor)] < 0;
-    button(Fret::Green, onHeader ? "Open / close" : "Show", true);
+    const bool onPlayer = exploreCursorOnPlayer();
+    button(Fret::Green, onHeader ? "Open / close" : onPlayer ? (ex.songStarted && !ex.songPaused ? "Pause" : "Play") : "Show", true);
     button(Fret::Red, ex.searching || !ex.search.empty() ? "Clear search" : "Back", true);
     button(Fret::Yellow, "Reset view", true);
     button(Fret::Blue, "Next animation", !ex.clips.empty());
     button(Fret::Orange, ex.turntable ? "Stop turning" : "Turntable", true);
-    const std::string mouse = "Drag to turn" + kDot + "wheel to zoom";
+    const std::string mouse = ex.songPlaying >= 0 ? "Click the bar to seek" + kDot + "\xE2\x86\x90 / \xE2\x86\x92 5 s" : "Drag to turn" + kDot + "wheel to zoom";
     if (x + measure(FontId::Regular, 15, mouse) + 20 < W_ - kMargin)
         text(FontId::Regular, 15, W_ - kMargin - measure(FontId::Regular, 15, mouse), cy - 10, mouse, kDim);
 }

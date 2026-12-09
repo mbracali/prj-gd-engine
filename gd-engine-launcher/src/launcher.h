@@ -123,6 +123,12 @@ private:
     void exploreSongTogglePause();
     void exploreSongTogglePart(int part);
     void exploreSongFeed();                 // keep the audio device fed (each frame)
+    void exploreSongSeek(int64_t frame);    // seek the song there (a stopped one starts) (W12F-22)
+    void exploreSongSeekFraction(double frac);  // the progress bar: 0 .. 1 of the song
+    void exploreSongSeekBy(double seconds);     // Left / Right, the D-pad: from where it is heard
+    void exploreSongSeekCommit(bool now);       // make the gathered Left / Right seek (after 0.25 s, or now)
+    double exploreSongPosition() const;         // the frame heard now (0: stopped)
+    bool exploreCursorOnPlayer() const;         // the cursor is on the song the player shows
     void exploreDrawPlayer(const gfx::Rect& view);
 
     // The "Hear the songs" screen (songs.cpp): a module's songs listed, one

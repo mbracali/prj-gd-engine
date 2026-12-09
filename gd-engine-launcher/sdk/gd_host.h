@@ -342,6 +342,12 @@ typedef struct GdSongs {
     // The total length of the streaming song in frames (after play_song), so the
     // launcher can show a progress bar. 0 when unknown.
     int (*song_frames)(void* self);
+
+    // (optional, W12F-22) Moves the streaming song (after play_song) to `frame`
+    // (0 .. song_frames; clamped), so read_song goes on from there with the
+    // same part mask. The launcher's progress bar seeks with it. Returns 0 on
+    // success, non-zero when the song cannot seek (it keeps playing as it was).
+    int (*seek_song)(void* self, int frame);
 } GdSongs;
 
 #define GD_SONGS_HAS(api, field) ((api)->size >= offsetof(GdSongs, field) + sizeof((api)->field) && (api)->field)

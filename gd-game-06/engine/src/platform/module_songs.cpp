@@ -178,6 +178,29 @@ int songFrames(void* self) {
     return pb.stream ? int(pb.stream->length()) : 0;
 }
 
+// The progress bar's seek (W12F-22). SongStream::seek is made for a fresh
+// stream (it moves the packet read position but keeps the XMA decoder's state
+// and the frames it already decoded), so the song opens again and seeks
+// there, as the game starts a song mid-way; the part mask stays. The half
+// frame keeps the ms round trip on `frame`.
+int seekSong(void* self, int frame) {
+    auto* impl = static_cast<SongsImpl*>(self);
+    Playback& pb = impl->pb;
+    if (!pb.stream || pb.index < 0 || pb.index >= int(impl->list.size())) return 1;
+    try {
+        std::string error;
+        std::unique_ptr<SongStream> stream = SongStream::open(*impl->disc, impl->list[size_t(pb.index)]->name, error);
+        if (!stream || stream->channels() != pb.nch || stream->sampleRate() != pb.rate) return 2;
+        uint64_t f = uint64_t(std::max(0, frame));
+        if (stream->length()) f = std::min<uint64_t>(f, stream->length());
+        if (f && !stream->seek((double(f) + 0.5) * 1000.0 / double(pb.rate))) return 3;
+        pb.stream = std::move(stream);
+        return 0;
+    } catch (const std::exception&) {
+        return 4;
+    }
+}
+
 void closeSongs(void* self) {
     delete static_cast<SongsImpl*>(self);
 }
@@ -232,6 +255,7 @@ extern "C" GD_MODULE_EXPORT const GdSongs* gd_game_songs(const GdHost* host) {
     g_songs.set_part = setPart;
     g_songs.stop_song = stopSong;
     g_songs.song_frames = songFrames;
+    g_songs.seek_song = seekSong;
     if (host->log) host->log(host->log_user, "gd06: song previews ready");
     return &g_songs;
 }
