@@ -1549,6 +1549,7 @@ void App::startMovie(const std::string& file) {
     }
     mixer_.stopMusic(0);  // the movie plays alone
     m->startNs = SDL_GetTicksNS();
+    if (SDL_getenv("GD01_UILOG")) SDL_Log("movie %s: starts", path.c_str());
     movie_ = std::move(m);
 }
 
@@ -1645,6 +1646,7 @@ void App::drawVersion() {
 
 void App::endMovie() {
     if (!movie_) return;
+    if (SDL_getenv("GD01_UILOG")) SDL_Log("movie %s: ends", movie_->path.c_str());
     if (movie_->route) movie_->route.reset();  // stops its output, destroys `audio`
     else if (movie_->audio) SDL_DestroyAudioStream(movie_->audio);
     movie_.reset();
@@ -1696,6 +1698,12 @@ void App::songPreview(const std::string& id) {
 // ... meta_loop1g)) at random and plays it looping; meta_music_stop /
 // meta_music_start (and the meta panel's Exit) stop and restart that loop.
 void App::pollMenuMusic() {
+    // play_movie is blocking on the PS2 (FUN_0024edf8): nothing of the meta
+    // panel runs until the movie ends, so its loop starts only after it. The
+    // movie is asked for from the UI update of the same frame (startMovie
+    // stopped the music), so without this the loop came back at once and
+    // played over the intro movie (W12F-14, #182).
+    if (movie_) return;
     // MetaPanel_v10 / FUN_0014ca70: while the menu music plays, the meta_people
     // sequence every U(10, 20) s.
     if (menuMusicOn_ && screen_ == Screen::Menu && synth_) {
@@ -1715,6 +1723,7 @@ void App::pollMenuMusic() {
         std::vector<Mixer::Track> tracks(vgs->channels());
         for (size_t c = 0; c < tracks.size(); ++c) tracks[c].pan = tracks.size() == 2 ? (c == 0 ? -1.0f : 1.0f) : 0.0f;
         mixer_.playMusic(std::move(vgs), std::move(tracks), 0, 0, true, 1000, 0.6f);
+        if (SDL_getenv("GD01_UILOG")) SDL_Log("menu music: %s starts", menuLoop_.c_str());  // the walk intro_music's check
     } catch (const std::exception& ex) {
         SDL_Log("menu music %s: %s", path.c_str(), ex.what());
         menuMusicOn_ = false;

@@ -14,7 +14,7 @@
 #
 # Walks (all by default): selftest logo_skip band quickplay mouse enhanced
 # gamepads gamepads_pad store store_character tutorial_pause. song_end and career_win are run by name (each plays a whole song),
-# tutorial_cartoons, tutorial_pulloff and tutorial_wrapup_vo too (about 40 s each). "band" runs first when another walk needs its save.
+# tutorial_cartoons, tutorial_pulloff and tutorial_wrapup_vo too, intro_music too (about 40 s each). "band" runs first when another walk needs its save.
 # The universal menus (universal_mechanisms.md) are covered by: logo_skip and
 # band (1.1.1 skips, 1.1.2 band naming, band_typing), mouse (1.1.3, credits skip,
 # song row hover, one Back in Enhanced),
@@ -80,6 +80,21 @@ walk_band() {
   result band "$ok" "logos, movie (red) skipped; band named CD with up / down, green and Enter"
   [ "$ok" = 1 ] && seed="$work/band/xdg"
   walk_band_typing
+}
+
+# The intro movie plays alone (W12F-14, #182): first boot, logos (Enter), the
+# save (Enter), then the intro movie is left to play 8 s before red skips it.
+# The meta loop must not start while the movie plays, only after it ends.
+walk_intro_music() {
+  local keep="$seed"
+  seed=""
+  run intro_music 26000 "1500:keyReturn,9500:keyReturn,13000:keyReturn,23000:red"
+  seed="$keep"
+  local r
+  r="$(awk '/movie .*: starts/ { m = 1; s = 1 } /movie .*: ends/ { m = 0; e = 1 }
+            /menu music: .* starts/ { if (m) bad = 1; else if (e) after = 1 }
+            END { print (s && e && !bad && after) ? 1 : 0 }' "$work/intro_music.log")"
+  result intro_music "$r" "the menu music starts only after the intro movie, not over it"
 }
 
 # NAME YOUR BAND with the keyboard (#76): letters typed straight in (H is
