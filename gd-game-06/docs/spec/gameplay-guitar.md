@@ -118,9 +118,15 @@ x 25 = 37.47, total 37; the note at 9,343 ms, 645 ms at 430 ms per beat:
 **At the strike** (the frame the note is hit) the sustain starts with:
 points paid 0; accumulator 0.0 (a 32-bit float); start point = the strike
 frame's song time x 1000 + 50 (a per-player value, 50 for player 1 on every
-tape; what sets it: `UNKNOWN`); countdown = the note's chart length - 108.5
-(50 of 50 sustains, beats of 430 to 442 ms; whether 108.5 depends on
-anything: `UNKNOWN`).
+tape; what sets it: `UNKNOWN`); countdown = the note's chart length - S, where S = 0.25 x the song's
+first fret-bar spacing (fret bar 1 - fret bar 0, in ms), the same S for
+every sustain of the song whatever the tempo at the note: dreampolice S =
+0.25 x 434 = 108.5 (159 of 159 sustains, beats at the notes 430 to 442),
+movinout S = 0.25 x 736 = 184.0 (192 of 192 sustains, beats at the notes
+372 to 774; its second spacing, 737, would give 184.25 and the mean
+spacing 740.7 would give 185.2, both wrong). S from another song-level
+value equal to the first spacing on both songs: not excluded (`UNKNOWN`
+beyond these two).
 
 **Each later frame**, starting with the frame after the first frame whose
 song time is at least the note time + 66 ms (the input offset of MATCH
@@ -150,7 +156,7 @@ The countdown only starts going down on the first paying frame. Example
 (bot tape, the note at 3,473 ms, 653 ms long, total 37): struck on line
 686 (song time 3.450000597, start point 3,500.0); lines 687-692 pay
 nothing; line 693 (3,566.667 + 50 = 3,616.667): accumulator 6.6896, pays
-6; then 2 every second frame; the countdown 544.5 reaches 0 or less on
+6; then 2 every second frame; the countdown 544.5 (653 - 108.5) reaches 0 or less on
 line 725 (32 frames after line 693), which pays 37 - 36 = 1; the next
 chord is struck on the same line (+100): +101.
 
