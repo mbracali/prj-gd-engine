@@ -2843,6 +2843,24 @@ WalkDriver::WalkDriver(const std::string& scenario) : scenario_(scenario) {
         press(kX);  // the focused choice: pick another song
         at("qp_selsong_screen", 30000);  // through meta_loading_continue_screen
         wait(1000);
+    } else if (scenario == "screen_fit") {
+        // W12F-20 (#150): a 20:9 phone's window (2400 x 1080) on the main
+        // menu. Screen Fit "fit": the 16:9 picture between black side bars,
+        // the bar's inner edge at menu x 0; "stretch": the picture is the
+        // whole window, its sides drawn, the window's corners at the menu's
+        // corners; back to "fit" as before.
+        endMs_ = 30000;
+        at("splash_screen", 30000);
+        press(kX);
+        at("main_screen");
+        wait(600);
+        check("set_enhanced:screen_mode=windowed");
+        check("window:2400x1080");
+        for (const char* mode : {"fit", "stretch", "fit"}) {
+            check((std::string("set_enhanced:screen_fit=") + mode).c_str());
+            wait(1000);
+            check((std::string("screen_fit:") + mode).c_str());
+        }
     } else if (scenario == "skip_intro") {
         // W12F-15 (#169): Enhanced > Skip Intro on (the walk's enhanced.json),
         // the videos not skipped by the walk (GD05_WALK_MOVIES): no boot
@@ -3852,9 +3870,9 @@ WalkDriver::WalkDriver(const std::string& scenario) : scenario_(scenario) {
         check("enhanced_calibration_reset");
         press(kDown), wait(120), press(kDown), wait(120);  // Video Offset, the section's last row
         // PERFORMANCE & GRAPHICS -> Graphics Backend -> Audio Backend (the
-        // section's first rows, kept at their defaults) -> Screen Mode -> Resolution;
+        // section's first rows, kept at their defaults) -> Screen Mode -> Screen Fit (W12F-20) -> Resolution;
         // select opens its dropdown, down and select pick the next option.
-        for (int i = 0; i < 5; ++i) press(kDown), wait(120);
+        for (int i = 0; i < 6; ++i) press(kDown), wait(120);
         press(kX);
         wait(200);
         press(kDown), wait(120);
@@ -3995,8 +4013,8 @@ WalkDriver::WalkDriver(const std::string& scenario) : scenario_(scenario) {
         wait(300);
         check("enhanced_mode_clean");
         // MODES collapsed (a click on its title): Graphics Backend is the
-        // list's 11th row, hovered; the wheel moves past Audio Backend and
-        // Screen Mode to Resolution, scrolled into its place, and the small
+        // list's 11th row, hovered; the wheel moves past Audio Backend,
+        // Screen Mode and Screen Fit to Resolution, scrolled into its place, and the small
         // nudge after it keeps that focus (#51), so select opens its
         // dropdown, upward: 720p 180 units above the row.
         mouseAt(300, 190, 0);
@@ -4004,7 +4022,7 @@ WalkDriver::WalkDriver(const std::string& scenario) : scenario_(scenario) {
         wait(300);
         mouseAt(480, 523, 0);
         wait(200);
-        for (int i = 0; i < 3; ++i) mouseAt(480, 523, 5), wait(200);
+        for (int i = 0; i < 4; ++i) mouseAt(480, 523, 5), wait(200);
         wait(400);
         mouseAt(483, 525, 0);
         press(kX);  // the focused row's dropdown: Resolution's only if the nudge kept the focus
@@ -8298,6 +8316,26 @@ void WalkDriver::runCheck(ui::UiManager& ui, const Step& s, double nowMs) {
         const double most = std::atof(s.screen.c_str() + 13);
         SDL_Log("walk: the title %.1f s after the start", nowMs / 1000);
         if (nowMs > most) return fail("the title came after " + std::to_string(int(nowMs)) + " ms (the intro played?)");
+        ++step_, stepStart_ = -1;
+        return;
+    }
+    if (s.screen.rfind("set_enhanced:", 0) == 0) {  // set_enhanced:<key>=<value>: an Enhanced option set
+        const std::string kv = s.screen.substr(13);
+        const size_t eq = kv.find('=');
+        ui.host().setEnhancedValue(kv.substr(0, eq), eq == std::string::npos ? "" : kv.substr(eq + 1));
+        ++step_, stepStart_ = -1;
+        return;
+    }
+    if (s.screen.rfind("window:", 0) == 0) {  // window:<w>x<h>: the window made that size (points, windowed)
+        int w = 0, h = 0;
+        if (std::sscanf(s.screen.c_str() + 7, "%dx%d", &w, &h) != 2) return fail("bad " + s.screen);
+        ui.host().walkWindowSize(w, h);
+        ++step_, stepStart_ = -1;
+        return;
+    }
+    if (s.screen.rfind("screen_fit:", 0) == 0) {  // screen_fit:<fit|stretch>: the picture, the pointer mapping and the frame (W12F-20)
+        const std::string mode = s.screen.substr(11), bad = ui.host().screenFitCheck(mode);
+        if (!bad.empty()) return fail("screen fit " + mode + ":" + bad);
         ++step_, stepStart_ = -1;
         return;
     }

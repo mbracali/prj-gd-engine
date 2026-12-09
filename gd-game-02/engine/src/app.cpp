@@ -64,6 +64,7 @@
 #include "ui/ui_host.h"
 #include "ui/ui_manager.h"
 #include "video/wmv_player.h"
+#include "gd/core/render/screen_fit.h"
 #include "gd/core/audio/speed_options.h"
 
 namespace {
@@ -325,6 +326,12 @@ public:
     bool saveScreenshot(const std::string& path) override { return ::saveScreenshot(canvas_, path); }
     std::string enhancedValue(const std::string& key) override;
     void setEnhancedValue(const std::string& key, const std::string& value) override;
+    void walkWindowSize(int w, int h) override;
+    std::string screenFitCheck(const std::string& mode) override;
+    // A window point (SDL_GetWindowSize units) in menu units: the picture's
+    // own mapping, letterboxed or stretched (Enhanced > Screen Fit, W12F-20);
+    // the mouse and touch both go through it.
+    void windowToMenu(float wx, float wy, float& mx, float& my) const;
     void enhancedAction(const std::string& action) override;
     std::string enhancedStatus() override { return userFilesStatus_; }
     int enhancedState(const std::string& key) override;
@@ -749,9 +756,7 @@ int App::run() {
     input_.setTouchToMenu([this](float nx, float ny, float& mx, float& my) {
         int ww = 0, wh = 0;
         SDL_GetWindowSize(window_, &ww, &wh);
-        const float scale = std::max(1e-4f, std::min(float(ww) / 1280.0f, float(wh) / 720.0f));
-        mx = (nx * float(ww) - (float(ww) - 1280.0f * scale) * 0.5f) / scale;
-        my = (ny * float(wh) - (float(wh) - 720.0f * scale) * 0.5f) / scale;
+        windowToMenu(nx * float(ww), ny * float(wh), mx, my);
     });
     std::string error;
     gfx::setRendererBackend(graphicsBackend);
@@ -1516,9 +1521,9 @@ void App::handleEvent(const SDL_Event& e) {
         const float wx = click ? e.button.x : e.motion.x, wy = click ? e.button.y : e.motion.y;
         int ww = 0, wh = 0;
         SDL_GetWindowSize(window_, &ww, &wh);
-        const float scale = std::min(float(ww) / 1280.0f, float(wh) / 720.0f);
-        if (scale <= 0) return;
-        const float mx = (wx - (float(ww) - 1280.0f * scale) * 0.5f) / scale, my = (wy - (float(wh) - 720.0f * scale) * 0.5f) / scale;
+        if (ww <= 0 || wh <= 0) return;
+        float mx = 0, my = 0;
+        windowToMenu(wx, wy, mx, my);
         if (menuMouseAllowed()) mouseMovedMs_ = double(SDL_GetTicksNS()) / 1e6;
         menuMouse(mx, my, !click ? 0 : e.button.button == SDL_BUTTON_LEFT ? 1 : 3);
     } else if (ui_ && e.type == SDL_EVENT_MOUSE_BUTTON_UP && e.button.button == SDL_BUTTON_LEFT && e.button.which != SDL_TOUCH_MOUSEID) {
@@ -2954,6 +2959,73 @@ std::string App::enhancedValue(const std::string& key) {
     return ui::enhancedDefault(key, handheldHost());  // unset or not valid: the build's default
 }
 
+void App::windowToMenu(float wx, float wy, float& mx, float& my) const {
+    int ww = 0, wh = 0;
+    SDL_GetWindowSize(window_, &ww, &wh);
+    // Letterboxed or stretched as the picture is (Enhanced > Screen Fit, W12F-20).
+    gd::core::render::toLogical(wx, wy, float(std::max(ww, 1)), float(std::max(wh, 1)), 1280.0f, 720.0f, mx, my);
+}
+
+void App::walkWindowSize(int w, int h) {
+    if (!window_) return;
+    SDL_SetWindowFullscreen(window_, false);
+    SDL_SetWindowSize(window_, w, h);
+    SDL_SyncWindow(window_);
+}
+
+std::string App::screenFitCheck(const std::string& mode) {
+    namespace cr = gd::core::render;
+    const bool stretch = mode == "stretch";
+    std::string bad;
+    if (enhancedValue("screen_fit") != mode || cr::screenFit() != cr::screenFitFromString(mode)) bad += " the setting is not applied;";
+    int winW = 0, winH = 0;
+    SDL_GetWindowSize(window_, &winW, &winH);
+    if (winW * 9 <= winH * 16) bad += " the window " + std::to_string(winW) + "x" + std::to_string(winH) + " is not wider than 16:9;";
+    gfx::Renderer& r = canvas_.renderer();
+    int ww = 0, wh = 0, x = 0, y = 0, w = 0, h = 0;
+    r.device().drawableSize(ww, wh);
+    r.pictureRect(x, y, w, h);
+    const cr::FitRect want = cr::fitRect(ww, wh, 1280.0f, 720.0f, stretch ? cr::ScreenFit::Stretch : cr::ScreenFit::Fit);
+    if (x != want.x || y != want.y || w != want.w || h != want.h) bad += " the picture is not where it should be;";
+    if (stretch && (x != 0 || y != 0 || w != ww || h != wh)) bad += " the picture is not the whole window;";
+    // The pointer (mouse and touch): stretch, the window's corners at the
+    // menu's; fit, the bar's inner edge at x 0.
+    float ax = 0, ay = 0, bx = 0, by = 0;
+    const float edge = stretch ? 0.0f : (float(winW) - float(winH) * 1280.0f / 720.0f) * 0.5f;
+    windowToMenu(edge, 0, ax, ay);
+    windowToMenu(float(winW) - edge, float(winH), bx, by);
+    if (std::fabs(ax) > 1 || std::fabs(ay) > 1 || std::fabs(bx - 1280) > 1 || std::fabs(by - 720) > 1) bad += " the pointer does not follow the picture;";
+    // The frame read back, the whole window: black bars (fit) or drawn sides (stretch).
+    float left = -1, right = -1;
+    int fw = 0, fh = 0;
+    canvas_.flush();
+    if (SDL_Surface* raw = r.device().readPixels(0, 0, ww, wh)) {
+        if (SDL_Surface* px = SDL_ConvertSurface(raw, SDL_PIXELFORMAT_RGBA32)) {
+            const int band = std::max(1, px->w * 3 / 100);
+            auto drawn = [&](int x0) {
+                int n = 0, all = 0;
+                for (int yy = 0; yy < px->h; yy += 2)
+                    for (int xx = x0; xx < x0 + band; xx += 2) {
+                        const Uint8* c = static_cast<const Uint8*>(px->pixels) + size_t(yy) * size_t(px->pitch) + size_t(xx) * 4;
+                        ++all, n += std::max({c[0], c[1], c[2]}) > 12;
+                    }
+                return all ? float(n) / float(all) : 0.0f;
+            };
+            fw = px->w, fh = px->h, left = drawn(0), right = drawn(px->w - band);
+            SDL_DestroySurface(px);
+        }
+        SDL_DestroySurface(raw);
+    }
+    if (fw != ww || fh != wh) bad += " the frame could not be read back;";
+    else if (stretch ? !(left > 0.05f && right > 0.05f) : !(left == 0 && right == 0))
+        bad += stretch ? " the frame's sides are black;" : " the frame has no black side bars;";
+    SDL_Log("walk: screen fit %s: window %dx%d, drawable %dx%d, picture %d,%d %dx%d, pointer (%.1f,%.1f)..(%.1f,%.1f) from x %.0f, "
+            "frame %dx%d sides drawn %.2f / %.2f%s",
+            mode.c_str(), winW, winH, ww, wh, x, y, w, h, double(ax), double(ay), double(bx), double(by), double(edge), fw, fh,
+            double(left), double(right), bad.empty() ? "" : (" -" + bad).c_str());
+    return bad;
+}
+
 void App::setEnhancedValue(const std::string& key, const std::string& value) {
     if (key == "restart_now") {  // not a setting: Enhanced's Restart Now
         restart_ = true, running_ = false;
@@ -3131,6 +3203,9 @@ void App::applyEnhanced() {
 #endif
     input_.setRockBand(true);
     input_.setGamepadPlay(true);
+    // Enhanced > Screen Fit (W12F-20, #150): the picture letterboxed or the
+    // whole window; Renderer::pictureRect and the mouse / touch mapping follow it.
+    gd::core::render::screenFit() = gd::core::render::screenFitFromString(enhancedValue("screen_fit"));
     // Sharper Text and Sprites: the menus' textures made from now on.
     if (ui_ && ui_->sceneCache()) ui_->sceneCache()->setEnhance(on("sharp_ui"));
     applyEnhancedLook();

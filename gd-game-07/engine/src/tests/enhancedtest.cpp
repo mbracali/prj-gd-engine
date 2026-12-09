@@ -67,7 +67,7 @@ int runEnhancedTest(const std::string& discPath) {
         // CONTROLS
         "mouse", "touch", "shake_whammy",
         // PERFORMANCE & GRAPHICS
-        "graphics_backend", "audio_backend", "screen_mode", "internal_res", "sharp_ui", "antialiasing",
+        "graphics_backend", "audio_backend", "screen_mode", "screen_fit", "internal_res", "sharp_ui", "antialiasing",
         "ai_upscaling", "ai_upscaling_mode", "max_fps", "fps_counter", "hdr", "bokeh", "particles", "bloom",
         "cinematic_color", "color_grade", "film_grain", "chromatic", "ssao", "sharpening", "star_blur",
         "shadows_all", "more_lights", "light_dust", "no_shaky_cam", "no_effects",
@@ -95,7 +95,7 @@ int runEnhancedTest(const std::string& discPath) {
     struct DefCheck { const char* key; const char* want; };
     const DefCheck wantDesktop[] = {
         {"mouse", "on"}, {"fps_counter", "on"}, {"sharp_ui", "on"}, {"screen_mode", "borderless"},
-        {"internal_res", "1080"}, {"hdr", "none"}, {"audio_backend", "miniaudio"},
+        {"screen_fit", "fit"}, {"internal_res", "1080"}, {"hdr", "none"}, {"audio_backend", "miniaudio"},
         {"bloom", "none"}, {"no_effects", "off"}, {"cinematic_color", "off"}, {"film_grain", "none"},
         {"chromatic", "none"}, {"ssao", "none"}, {"star_blur", "none"}, {"color_grade", "off"},
         {"sharpening", "off"}, {"shadows_all", "off"}, {"more_lights", "none"}, {"light_dust", "none"},
