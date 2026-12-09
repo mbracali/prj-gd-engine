@@ -86,7 +86,7 @@ when steps 3-11 take more time. How long steps 3-11 take on the console:
 | 1b | movie `ro_logo` | 10.40 s (260 frames at 25 fps) | end, or skip |
 | 1c | movie `ns_logo` | 14.11 s (423 frames at 29.97 fps) | end, or skip |
 | 1d | movie `intro` | 79.01 s (4,736 frames at 59.94 fps) | end, or skip |
-| 2 | `bootup_press_any_button_fs` | Re-acquires the controllers, forgets the primary controller and sign-in info; plays the guitar-lick sound and, 3 s later, starts the menu music (the music event again every 4 s: 3 s wait, a check, 1 s wait); when a console soundtrack is playing, no lick and no 3 s wait; shows the backdrop `boot_copyright_bg` (1280x720, centred) and the text `JUST PUSH ANY BUTTON TO PLAY...` (a text block, font `text_a5`, box 500x200, position (665, 425) = the box's top-left corner (justification left, top), the text inside the box centred horizontally and top-aligned (internal justification centre, top), the box may grow to fit (expansion allowed), colour (160, 160, 195, 255), scale 0.7; whether the scale also applies to the box size: `UNKNOWN` from the scripts; if it does (box 350x140 from (665, 425), text centre x 840) the on-screen rect is (665, 425)-(1015, 565) at 1280x720, if not (500x200) the text centre x is 915: to settle on a capture of the original. The colour multiplies the font's texels, which are pure white (255, 255, 255) wherever they are opaque, with alpha 0 to 255 at the glyph edges; so (160, 160, 195) is the on-screen colour only where the filtered texel alpha is 255; elsewhere the pixel is that colour blended over the backdrop by the filtered alpha (a lower measured value such as (147, 147, 187) on thin strokes is that blend)); 0.3 s pause first when coming back from attract mode | any button press (after all buttons were released once): action `continue`, with that controller as the primary one; or 110 s with no press: action `enter_attract_mode` |
+| 2 | `bootup_press_any_button_fs` | Re-acquires the controllers, forgets the primary controller and sign-in info; plays the guitar-lick sound and, 3 s later, starts the menu music (the music event again every 4 s: 3 s wait, a check, 1 s wait); when a console soundtrack is playing, no lick and no 3 s wait; shows the backdrop `boot_copyright_bg` (1280x720, centred) and the text `JUST PUSH ANY BUTTON TO PLAY...` (a text block, font `text_a5`, box 500x200, position (665, 425) = the box's top-left corner (justification left, top), the text inside the box centred horizontally and top-aligned (internal justification centre, top), the box may grow to fit (expansion allowed), colour (160, 160, 195, 255), scale 0.7; whether the scale also applies to the box size: it does: on a capture of the original (Xenia, guest frame 1280x720) the text's centre x is 840.5 and its top 423, which fits the box scaled by 0.7 (350x140 from (665, 425), on-screen rect (665, 425)-(1015, 565), centre x 840) and not the unscaled box (centre x 915). The two text lines cover (703, 423)-(978, 483). The text's solid colour on that capture is (149, 149, 187) (1,687 pixels), not the script colour's (160, 160, 195): the drawn colour is (149, 149, 187). The colour multiplies the font's texels, which are pure white (255, 255, 255) wherever they are opaque, with alpha 0 to 255 at the glyph edges; so (160, 160, 195) is the on-screen colour only where the filtered texel alpha is 255; elsewhere the pixel is that colour blended over the backdrop by the filtered alpha (a lower measured value such as (147, 147, 187) on thin strokes is that blend)); 0.3 s pause first when coming back from attract mode | any button press (after all buttons were released once): action `continue`, with that controller as the primary one; or 110 s with no press: action `enter_attract_mode` |
 | 3 | `bootup_attract_mode_fs` | See 3.2 | any input: back to screen 2 |
 | 4 | sign-in check | If the chosen controller has no signed-in profile, the console's sign-in screen opens; without a profile: `bootup_signin_warning_fs` (continue without saving / choose a storage device / continue without signing in) | profile read |
 | 5 | `bootup_do_memcard_sequence_fs` | storage device chooser forced, load or create the save | load ok: screen 7; load failed or saved: screen 6 |
@@ -115,10 +115,36 @@ which the end is seen if the ended movie draws nothing on it, plus the
 frames until the next movie delivers its first picture. The last two depend
 on the movie player, not on a script rule: the exact on-screen count is
 `UNKNOWN` (the lab runs without a GPU; to measure on a capture). The 4 to 6
-frames measured by the clean room are consistent with 2 + those. Whether
-the movie player paces pictures by the movie's audio, its own frame rate or
-game frames, and each boot movie's length in game frames on the console:
-`UNKNOWN` (needs a capture of the original; the lab has no GPU output).
+frames measured by the clean room are consistent with 2 + those. Measured on a capture of the original (Xenia, display and sound recorded
+together, 60 pictures per second of wall time; the capture drops pictures
+now and then, gaps up to 217 ms, and the emulator's pace is not exact, so
+lengths below are wall time with a resolution of +-0.05 s for starts and
+about +-0.3 s for a whole movie):
+
+- The pictures are not shown one per game frame: the 260 pictures of
+  `ro_logo` would last 4.3 s at 60 per second; it lasts about 10.4 s.
+- Start of one movie's sound to the start of the next: `ro_logo` 10.45 s,
+  `ns_logo` 14.15 s (nominal 10.40 and 14.11 + the gap between movies).
+- `intro`: pictures from 46.600 s to the last picture at 125.850 s (79.27
+  s of wall time against its nominal 79.01 s); the 0.26 s difference is
+  within the emulator's pace error, so the length in game frames on the
+  console is taken as the nominal length (79.01 s, 4,741 frames at 60 per
+  second): the measured value does not resolve it further. Exact frame
+  counts on the console: `UNKNOWN` at this resolution.
+- Picture and sound of each movie start within one capture frame of each
+  other. Whether the pictures follow the movie's sound or its own frame
+  rate (they give the same length): `UNKNOWN`.
+
+After `intro`: its last picture is followed directly (no fade) by pure
+black, for 72 capture frames (1.20 s, 125.867 s to 127.067 s; resolution
++-1 frame plus the capture's drops); the intro's sound fades out during
+the first 0.39 s of it and the rest is silent. Then the title screen
+appears complete in one frame (no fade-in) at 127.083 s, and a sound
+starts at 127.11 s and continues without a break for the next 15 s.
+Whether that first sound is the guitar lick played when the press-start
+screen is created or the menu music, and what the game does during the
+black (a script wait, loading): `UNKNOWN` (the capture shows only black
+and silence).
 On a disc build with `show_movies = 0` (it is 1 on the disc) no movie plays.
 
 ### 3.2 Attract mode
