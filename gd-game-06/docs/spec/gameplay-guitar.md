@@ -247,3 +247,29 @@ does).
   sustains but does not move a bar position, so it gains nothing from the
   whammy (dreampolice expert bot: star power 0 from line 1142, with the
   flag on, until the phrase bonus on line 1311).
+
+## 8. Song end (song won)
+
+- End time E (ms): if the song's section-marker list ends with the
+  marker `_ENDOFSONG`, its time; otherwise the largest "last note time +
+  its length" over the song's expert guitar and expert rhythm charts (and
+  the expert co-op guitar and rhythm charts when the song uses co-op note
+  tracks), and at least 2. The expert charts are used whatever the
+  difficulty played. dreampolice: no `_ENDOFSONG` marker; expert guitar
+  ends at 239,036 + 515 = 239,551, expert rhythm at 239,036 + 721 =
+  239,757, so E = 239,757.
+- The won sequence starts 2 s (the song-win delay) after the song time
+  reaches E: the "song won" event, then the "song won" transition (8,000
+  ms), which on its first frame sets star power to 0 for both players
+  (with the star power effects, the highway and the note events killed).
+  On the dreampolice expert `bot` tape the first frame at E + 2 s or later
+  is line 14985 (241.766680 s) and star power goes 100 to 0 on line 14987
+  (241.800013 s), 2 frames later; whether that 2-frame gap is fixed
+  (script passes between the wait's end, the event and the transition)
+  or depends on the wait rounding of `boot.md` 4.7: `UNKNOWN` (one case).
+- On that frame nothing else in the tape changes: multiplier 4, streak
+  658, meter, score 217,905 and notes stay as they were.
+- The song timer keeps advancing for the transition's 8,000 ms, then the
+  game is paused and the timer stops: last advancing line 15467 (249.800013
+  s, exactly 480 frames after line 14987), then 180 lines (15468 to 15647)
+  with the same song time and no other change.
