@@ -56,6 +56,7 @@ said. "Speed factor" = the practice speed (1.0 in normal play).
 | G-29 | Guitar | Stars at the end | 5 if score >= 2.8 x base score; 4 if >= 2.0 x base score; else 3 (fewer than 3 never set by this rule). Lab: dreampolice expert perfect run: score 217,905, base score 55,869, stars 5. | UNKNOWN | UNKNOWN | UNKNOWN |
 | G-30 | Guitar | Base score (for stars) | sum over notes of 50 per gem + sustain score of G-13; computed before play. Lab: dreampolice expert base score is 55,869 in the player state before the first note. The rule as written (shortened sustains) gives 54,882; 50 per gem plus 25 per full beat for each note longer than half a beat gives 55,876. The exact rule: UNKNOWN. | UNKNOWN | UNKNOWN | UNKNOWN |
 | G-31 | Guitar | Note speed | scroll time on screen: easy 3.5 s, medium 3.0 s, hard 2.75 s, expert 2.5 s (`game_speed` 1.5 / 2.0 / 2.125 / 2.25) | UNKNOWN | UNKNOWN | UNKNOWN |
+| G-32 | Guitar | Input-to-judge frame | a strum, a fret change (hammer-on / pull-off) and whammy read in frame N are judged in frame N against frame N's song time after its advance (the controller is read before the song timer advances, the judge runs after). Lab: controller tapes, dreampolice expert: strum in frame 687 hit on line 687; HOPO fret change in frame 3648 hit on line 3648; whammy from frame 1144 raises star power on line 1144. The title's autoplay inputs of line N are judged on line N + 1. `gameplay-guitar.md` section 1. | UNKNOWN | UNKNOWN | UNKNOWN |
 
 ## Bass (and co-op rhythm)
 

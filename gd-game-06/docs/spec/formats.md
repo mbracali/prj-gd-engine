@@ -138,8 +138,13 @@ Placement and padding (all 620 archives, every byte accounted for):
   `.ske`, `.pfx`, `.nqb`, `.last`; `.table` only ever comes first). A `.wav` starts at the first
   offset at or after the previous end that equals 1,988 modulo 2,048, so its
   sample data (60 bytes into the `.wav`) sits on a 2,048-byte boundary. A
-  `.last` that follows a `.wav` (4 archives) starts 32 bytes past the next
-  multiple of 32 instead.
+  `.last` that follows a `.wav` (7 archives: `global_sfx`, `z_Fenway`,
+  `z_JPPlay`, `z_MaxsKC`, `z_Nipmuc`, `z_hof`, `z_nine_lives`) starts at
+  the first multiple of 32 at or after (end of the `.wav` + k), where k is
+  between 9 and 12: every k from 9 to 12 gives all 7 observed offsets (the
+  `.wav` ends at 0, 12, 20, 24, 28 modulo 32 and the `.last` starts 32, 20,
+  12, 40, 36 bytes after it), and no file tells these four values apart.
+  In the other 613 archives the `.last` follows the 32-byte rule above.
 - The `.last` data is the 4 bytes `AB AB AB AB`. After it: zero bytes up to
   the next multiple of 16, then `0xAB` bytes up to the next multiple of
   4,096; the buffer (pak, or pak + pab) ends there. Data offsets
@@ -313,14 +318,99 @@ data starting at the next 4,096-byte boundary. Image header:
 | 0x24 | u32 | base data offset |
 
 GPU header (0x34 bytes): 7 fixed words 0x00200003, 1, 0, 0, 0, 0xFFFF0000,
-0xFFFF0000, then the six-word GPU texture fetch constant (format, size,
-tiling, endianness). Formats on the disc (images inside every pak and loose):
-DXT1 3,919, DXN 1,968, DXT5 2,083 (+1 volume), 8_8_8_8 4 (+221 cube maps),
-DXT3 5, 16_16_FLOAT 1: 8,202 textures in 1,385 files. Texel data is in the
-GPU's tiled order, 16-bit (block formats) or 32-bit (8_8_8_8, 16_16_FLOAT)
-big-endian words; mip levels of 16 texels or less share one tile. The exact
-tiling rule is the console GPU's; field-level description of the fetch
-constant: `UNKNOWN` here (phase 2).
+0xFFFF0000, then the six-word GPU texture fetch constant. Formats on the disc
+(images inside every pak and loose): DXT1 3,919, DXN 1,968, DXT5 2,083 (+1
+volume), 8_8_8_8 4 (+221 cube maps), DXT3 5, 16_16_FLOAT 1: 8,202 textures
+in 1,385 files, plus the 16 font textures (8.6).
+
+**Fetch constant** (six big-endian u32, d0 to d5; every value below holds
+for every texture and font on the disc):
+
+| Word | Bits | Field | Values on the disc |
+| --- | --- | --- | --- |
+| d0 | 0-1 | constant type | 2 |
+| d0 | 2-9 | sign of X, Y, Z, W (2 bits each) | 0; 0x55 (all four signed) for the one 16_16_FLOAT |
+| d0 | 10-18 | clamp X, Y, Z | 0 |
+| d0 | 19-21 | (reserved) | 0 |
+| d0 | 22-30 | pitch / 32 (texels) | width rounded up to a multiple of 32 blocks, in texels |
+| d0 | 31 | tiled | 1 for 8,195 textures and 1 font; 0 (linear) for 7 `.img` and 15 fonts |
+| d1 | 0-5 | format | 0x06 8_8_8_8, 0x12 DXT1, 0x13 DXT3, 0x14 DXT5, 0x1F 16_16_FLOAT, 0x31 DXN |
+| d1 | 6-7 | byte order | 1: bytes swapped in each 16-bit word (block formats); 2: in each 32-bit word (8_8_8_8, 16_16_FLOAT) |
+| d1 | 8-11 | (reserved) | 0 |
+| d1 | 12-31 | base address (4 KiB pages) | 0 (set at load) |
+| d2 | 0-12, 13-25, 26-31 | width - 1, height - 1, depth - 1 (2D, cube) | cube: depth - 1 = 5; 2D: 0 |
+| d2 | 0-10, 11-21, 22-31 | width - 1, height - 1, depth - 1 (3D) | the one volume |
+| d3 | 0 | number format | 1 for 16_16_FLOAT, else 0 |
+| d3 | 1-12 | swizzle X, Y, Z, W (3 bits each: 0-3 = source channel, 4 = zero, 5 = one) | (0,1,2,3) block formats; (2,1,0,3) 8_8_8_8; (0,1,5,5) 16_16_FLOAT |
+| d3 | 13-31 | exponent adjust, filters | 0 |
+| d4 | 0-1, 10-31 | LOD and filter fields | 0 |
+| d4 | 2-5 | lowest mip level | 0 |
+| d4 | 6-9 | highest mip level | mip level count - 1 |
+| d5 | 0-8 | border colour, clamp policy, aniso bias | 0 |
+| d5 | 9-10 | dimension | 1 2D, 2 3D, 3 cube |
+| d5 | 11 | packed mips | 1 in every texture, single-level ones included |
+| d5 | 12-31 | mip address (4 KiB pages) | 0, except 19 `.img` (mip data after the base) and 203 cube maps |
+
+**Texel order.** Texel data is stored as blocks: 4x4 texels for DXT1 (8
+bytes), DXT3, DXT5 and DXN (16 bytes); single texels for 8_8_8_8 and
+16_16_FLOAT (4 bytes). Let B = bytes per block, L = log2(B), P = the pitch
+in blocks (pitch / block width), and (x, y) a block position counted from
+the level's origin (ox, oy) in the allocation (below), so bx = x + ox, by =
+y + oy.
+
+- Linear (tiled bit 0): offset = (by x P + bx) x B.
+- Tiled (tiled bit 1), in 32x32-block tiles laid out row by row:
+  1. macro = (floor(bx / 32) + floor(by / 32) x P / 32) x 2^(L+7)
+  2. micro = ((bx mod 8) + 4 x (by AND 6)) x 2^L
+  3. t = macro + 2 x (micro AND NOT 15) + (micro AND 15)
+     + (by AND 8) x 2^(L+3) + (by AND 1) x 16
+  4. offset = 8 x (t AND NOT 511) + 4 x (t AND 448) + (t AND 63)
+     + (by AND 16) x 128 + ((((by AND 8) / 4) + floor(bx / 8)) mod 4) x 64
+
+Every allocation of a tiled level is P x (height in blocks rounded up to 32)
+x B bytes, rounded up to 4,096.
+
+**Packed mip tail.** Level i (i >= 1) is max(1, W' / 2^i) x max(1, H' /
+2^i), W' and H' the base size rounded up to a power of two. Levels are
+stored one allocation each, level 0 at the base and level 1 onward from the
+mip address, until the first level whose short side is 16 texels or less
+(level 0 included). That level and every smaller one share one allocation
+(the tail): P = that level's width in blocks rounded up to 32, one tile
+high. Placement inside the tail, in texels, with "wide" = base width >
+base height:
+
+- a mip level (i >= 1) w x h: wide: (0, h) when h >= 4, else (4w, 0); not
+  wide: (w, 0) when w >= 4, else (0, 4h);
+- a base level (level 0) whose short side is 16 or less: (0, 16) when wide,
+  else (16, 0); that is the same rule applied to the base scaled up so its
+  short side is 16. This holds for linear textures too, and for single-level
+  textures (packed mips is 1 in all).
+
+Test case: `fontstrip_numbers_mono_sk8` (global.pak, a font, 88x16 DXT5):
+tiled bit 0, pitch 128 texels (P = 32), wide, so the base sits at (0, 16)
+texels = block row 4: blocks (0..21, 4..7), linear offsets 128 to 245 x 16
+bytes, the 88 non-zero blocks of its 16,384-byte texel area. Sizes on the
+disc with a short side of 16 or less (all single-level): 16x16, 32x16,
+64x16, 128x16, 256x16, 1024x16, 88x16, 16x32, 16x128, 16x256, 8x32, 8x128,
+32x8, 4x4.
+
+Cube maps (221, all 8_8_8_8): each level is the six faces stacked; in the
+tail, each tail level's six faces are stacked down one column at x = w; the
+2x2 faces sit at (16, 8 + 2 x face); the 1x1 faces are not stored (no
+texel of the tail holds them): `UNKNOWN` what the GPU reads there.
+
+Checked against every texture on the disc: every block of every level of
+the 8,202 textures and 16 fonts lies inside its file, no block is used
+twice, and every non-zero byte outside the headers is a texel block or an
+allocation's padding.
+
+Single-colour textures (all levels decode to one colour): 1,055, and in
+every one of them every stored block of every level has the same bytes, so
+they are single-coloured in the data (no decoding error): 784 DXT1 32x32,
+249 DXN 32x32, 13 DXT1 64x64, 2 DXN 64x64, 1 DXN 128x64, 1 each DXT1
+128x128, 256x256, 512x512, 16x16, and 2 DXT1 4x4 `.img`. 1,053 are in
+`.tex` dictionaries (mostly character and instrument textures), 2 are
+`.img`.
 
 End rule of a single `.img` (all 768 in paks): the image header page is
 4,096 bytes; the texel data runs from offset 0x1000
@@ -335,12 +425,12 @@ in every single image.
 
 Header 0x1C bytes: u32 0xFACECAA7, u8 1, u8 0x1C, u16 texture count, u32
 offset of the image-header table, u32 offset of the GPU headers, s32 -1, u32
-hash-table size in bits, u32 0x1C. Then a hash table (filled at load), then
+hash-table size in bits (at 0x14), u32 0x1C (at 0x18). Then a hash table (filled at load), then
 `count` image headers (8.1, flags 0x02 or 0x12, class 0-5), then `count` GPU
 headers, then the texel data. Class meaning: `UNKNOWN`.
 
 Hash table (all 603 dictionaries): it fills from 0x1C to the image-header
-table, 28 + 12 x 2^bits bytes of `0xEF`, where bits (header word at 0x18)
+table, 28 + 12 x 2^bits bytes of `0xEF`, where bits (header word at 0x14)
 = 1 for 0 or 1 textures, else the bit length of (count - 1) + 1. An empty
 dictionary (count 0; 4 files of 4,096 bytes) has both table offsets 0x50,
 the 52 bytes of `0xEF`, then zero bytes to the end of the file (4,096).
@@ -420,9 +510,183 @@ for this disc and stays `UNKNOWN`.
 | B | scene header 0x90 bytes, sectors (0x60 each), geometries (0x60 each), one zero 0x14-byte record per sector (padded to 16), meshes (0x80 each), three u32 tables (one entry per mesh), 0xAA padding, then per mesh a vertex block (0x20-byte descriptor + data) and an index block (0x20-byte descriptor + u16 strips); `.skin` adds a skinning block aligned to 0x1000 from B |
 | end | `.skin`: 16-byte trailer 01 10 00 FE, 8 zero bytes, 00 00 00 10 |
 
-Offsets inside the scene count from B. Field-level layout of materials,
-sectors, geometries, meshes and vertex descriptors: `UNKNOWN` here (phase 2).
-159 `.scn`, 11 `.mdl`, 432 `.skin` parse to their last byte.
+Offsets inside the scene count from B. All values big-endian. Every rule
+below holds in all 159 `.scn`, 11 `.mdl` and 432 `.skin` (602 files, 4,507
+materials, 1,756 sectors, 4,934 meshes); each file is read to its last byte
+by these rules.
+
+**Material** (at 0x30, one after the other; size S each; the last one ends
+exactly at 0x20 + the section size):
+
+| Offset | Content |
+| --- | --- |
+| 0x00 | u32 material name key (every one is in the disc's name lists); a mesh refers to its material by this key |
+| 0x04-0x9F | zero |
+| 0xA0 | u32 shader key: the key of a template in `MaterialLibrary.bin.xen` (8.9); 0 in 602 materials (meaning `UNKNOWN`) |
+| 0xA4 | u32 0 |
+| 0xA8, 0xAC | u32 count nA, u32 offset of array A (0x100) |
+| 0xB0, 0xB4 | u32 count nB, u32 offset of array B (0x100 + 16 nA) |
+| 0xB8, 0xBC | u32 texture count nT, u32 offset of the texture keys (offset of B + 16 nB) |
+| 0xC0, 0xC4 | u32 0, u32 S |
+| 0xC8 | u32: 0 in 4,498; 1, 3, 5 in 3 each |
+| 0xCC | u32 0 to 71 |
+| 0xD0 | u32 0 |
+| 0xD4 | f32 whole numbers 0 to 12 (0 in 3,726) |
+| 0xD8 | u32 0, 1 or 3 |
+| 0xDC | u32 0 or 1 |
+| 0xE0 | u32 0 |
+| 0xE4 | u32 S (again) |
+| 0xE8 | u32 (0, 0x20000 and 9 other values; 1,134 larger values) |
+| 0xEC | u32 (0 in 4,491) |
+| 0xF0 | u32 0 |
+| 0xF4-0xFF | zero |
+| 0x100 | nA x 4 f32, then nB x 4 f32 (shader constants), then nT x u32 texture keys (every one in the name lists), zero bytes up to S |
+
+S = (texture-key offset + 4 nT) rounded up to 16. Meanings of 0xC8, 0xCC,
+0xD4, 0xD8, 0xDC, 0xE8, 0xEC and of arrays A and B entry by entry:
+`UNKNOWN`. Common (nA, nB, nT): (0, 12, 3) 1,985; (0, 0, 0) 604; (0, 1, 2)
+401; (1, 13, 3) 361.
+
+**Between materials and scene:** u32 0xBABEFACE, u32 n (8 in 366 files, 24
+in 236; n is a multiple of 4 and at least 4), n - 4 zero bytes, u32 0xEA;
+B follows (B is a multiple of 16 in every file).
+
+**Scene header** (0x90 bytes at B; ns = sector count, nm = mesh count):
+
+| Offset | Content |
+| --- | --- |
+| 0x00 | f32 x 3 bounding box min, u32 0 |
+| 0x10 | f32 x 3 bounding box max, u32 0 |
+| 0x20 | f32 x 4 bounding sphere (centre, radius) |
+| 0x30 | u32 0x000E0090 |
+| 0x34, 0x38 | u32 0, 0 |
+| 0x3C | u32 scene end - 0x20 (scene end = file size, or file size - 16 for `.skin`) |
+| 0x40, 0x44 | u32 0, -1 |
+| 0x48 | offset of the mesh order table = T + 4 nm |
+| 0x4C | nm |
+| 0x50 | offset of the second mesh table = T + 8 nm |
+| 0x54-0x63 | zero |
+| 0x64, 0x68 | -1, 0 |
+| 0x6C | ns |
+| 0x70 | offset of the sectors (0x90) |
+| 0x74 | offset of the geometries = 0x90 + 0x60 ns |
+| 0x78 | -1 |
+| 0x7C | offset of the per-sector records = 0x74 value + 0x60 ns |
+| 0x80 | offset of the meshes = (0x7C value + 0x14 ns) rounded up to 16 |
+| 0x84, 0x88 | 0, 0 |
+| 0x8C | offset T of the mesh pointer table = 0x80 value + 0x80 nm |
+
+**Sector** (0x60 bytes): 0x00 u32 0; 0x04 u32 name key (all in the name
+lists); 0x08 u32 flags (18 values, e.g. 0x80042807 666 times, 0x80040827
+221; meaning `UNKNOWN`); 0x0C u32 its own index k, or -1; 0x10 u32 -1;
+0x14-0x3F zero; 0x40 f32 x 4 bounding sphere; 0x50-0x5F zero.
+
+**Geometry** (0x60 bytes, one per sector, same order): 0x00 u32 0x60 x ns;
+0x04, 0x08 u32 0; 0x0C u32 0x100; 0x10 f32 x 3 box min, u32 0; 0x20 f32 x 3
+box max, u32 0; 0x30-0x47 zero; 0x48 u32 first mesh index, 0x4C u32 mesh
+count (the geometries cover meshes 0 to nm - 1 in order, without gaps);
+0x50-0x5B zero; 0x5C u32 (0 in 1,360; small values otherwise; meaning
+`UNKNOWN`).
+
+**Per-sector records:** ns x 0x14 zero bytes, zero up to 16.
+
+**Mesh** (0x80 bytes):
+
+| Offset | Content |
+| --- | --- |
+| 0x00 | f32 x 4 bounding sphere |
+| 0x10 | u32: 0x20042, 0x20002, 0x42 or 0x2 (meaning `UNKNOWN`) |
+| 0x14 | u32 material key (always the key of a material of the same file) |
+| 0x18 | u32 (7 values: 0x1410, 0x2420, 0x2000, ...; meaning `UNKNOWN`) |
+| 0x1C | u32 vertex flags (below) |
+| 0x20 | u32 0xFF000000 |
+| 0x24 | u16 index count, u16 vertex count |
+| 0x28 | u32 6 |
+| 0x2C-0x3F | zero |
+| 0x40 | vertex block offset |
+| 0x44, 0x48 | -1, -1 |
+| 0x4C | vertex data bytes = stride x vertex count (stride of the stored stream, below) |
+| 0x50, 0x54 | 0, 0 |
+| 0x58 | u32 (0x10C00 to 0x13000, multiples of 0x400; meaning `UNKNOWN`) |
+| 0x5C | index block offset = vertex block offset + 0x20 + vertex data bytes |
+| 0x60 | skin block offset (`.skin`), else -1 |
+| 0x64 | 0 |
+| 0x68 | `.skin`: high 16 bits R, low 16 bits 0; else 0 |
+| 0x6C-0x77 | zero |
+| 0x78 | `.skin`: 0x05000000; else 0 |
+| 0x7C | 0 |
+
+Mesh pointer table: nm x 0xEAEAEAEA. Mesh order table: nm u32, a
+permutation of 0 to nm - 1 (the identity in 357 files; meaning `UNKNOWN`).
+Second mesh table: nm x -1.
+
+**Vertex layout from the flags** (fl), elements in this order, offsets
+packed:
+
+1. ((fl >> 12) AND 3) + 1 positions: 4 x f32 if fl AND 1, else 3 x f32.
+2. Normal if fl AND 8: one packed 32-bit normal (x 11 bits, y 11 bits, z
+   10 bits, signed, normalised; x in the low bits) if fl AND 0x28 = 0x28,
+   else 3 x f32.
+3. (fl >> 10) AND 3 binormals, then (fl >> 8) AND 3 tangents, each a packed
+   32-bit normal.
+4. If fl AND 0x80 is 0: blend weights (fl AND 2: one 32-bit word, three
+   unsigned normalised fields 11/11/10 bits) and blend indices (fl AND 4: 4
+   bytes). If fl AND 0x80 is set: what follows is a second stream starting
+   at offset 0.
+5. Colour if fl AND 0x10: 4 bytes A, R, G, B (A in the high byte).
+6. Extra blend indices if fl AND 0x4000: 4 bytes.
+7. Texture coordinates: for i = 0, 1, ... the 2-bit field (fl >> (16 + 2i))
+   AND 3, c: when c > 0, coordinate set i is present: with fl AND 0x40,
+   2 x f16 (c = 1 or 2) or 4 x f16 (c = 3); else c x f32.
+
+Stride = the end of the last element of the stream. Non-skinned meshes have
+fl AND 0x80 = 0 and one stream in the vertex block. Skinned meshes (every
+`.skin` mesh, and only those) have fl AND 0x80 set, a first stream of 24
+bytes that is not in the vertex block (it is the skin block's vertices,
+below), and the vertex block holds the second stream.
+
+**Vertex block:** 0x20-byte input descriptor, then the vertex data. The
+descriptor is 16 bytes of usage codes and 16 bytes of usage indices (zero
+filled): 0 position, 1 blend weight, 2 blend indices, 3 normal, 5 texture
+coordinate, 6 tangent, 7 binormal, 10 colour. It is not derived from the
+flags: in every one of the 4,934 meshes it equals bytes 0x1C-0x3B of the
+first pass record of its material's shader template (8.9), i.e. the inputs
+the shader reads (a subset of the stored elements in 4,830 meshes).
+
+**Index block:** 0x20-byte descriptor whose first 16 bytes are the vertex
+descriptor's last 16 bytes in reverse order; its last 16 bytes are, for a
+non-skinned mesh, the vertex descriptor's first 16 bytes in reverse order
+(all 1,984), and for a skinned mesh the skin block's four group counts
+(below) as u32 in reverse order, c3 first (all 2,950). Then index count x
+u16 triangle strips: 0x7FFF ends a strip (restart); every other index is
+below the vertex count. Strip winding and the handling of repeated indices:
+`UNKNOWN` (not checked against the game).
+
+**Skin block** (`.skin`): 4 x 0xCAFEBAB4; u32 x 4 group counts c0 to c3
+(c0 = 0); then the groups of 1 bone (c1 of them), of 2 bones (c2), of 3
+bones (c3): u32 vertex count g, 4 bytes bone indices (the first 1, 2 or 3
+used, the rest 0), u32 0xFACEF000, u32 0xFACEF001, then g vertices of 32
+bytes: 3 x f32 position; u32 weights (low 16 bits w0 / 65535, high 16 bits
+w1 / 65535; with 3 bones the third weight is 1 - w0 - w1; with 1 bone the
+weight is 1); the first stream's other elements at their stream offset + 4;
+0xBAADF00D at +28. The groups cover the vertex count exactly, in vertex
+order.
+
+**Placement and padding:**
+
+- After the second mesh table: 0xAA bytes up to the next multiple of 32
+  from B; the first vertex block starts there. A scene with no mesh (144
+  `.scn`, 1 `.mdl`) is 0xAA bytes up to that point and ends there.
+- Blocks come in mesh order; in a `.skin` each mesh's vertex block (with
+  its index block) is followed by its skin block: v0, s0, v1, s1, ...
+- A vertex block starts at the previous block's end rounded up to 16, zero
+  bytes between.
+- Before a skin block: 2 x R zero bytes (R = mesh 0x68 high half), then
+  0xEE bytes up to the next multiple of 0x1000 from B.
+- After the last block: zero bytes up to a multiple of 16; the scene ends
+  there (then the `.skin` trailer).
+
+Byte 0x00 of the file and the `.skin` trailer: see the table above.
 
 ### 8.6 `.fnt` (font)
 
@@ -431,21 +695,37 @@ glyph table offset (0x200A4); 0x14: 65,536 x u16 character-to-glyph map;
 0x20014: 32 x u16 button map; 0x20054: u32 0x0001DEAD, u32 0xFFFFFFFF, f32
 space width; 0x20060-0x2009F zero; 0x200A0: u32 texture offset (multiple of
 0x1000); 0x200A4: glyphs, 0x24 bytes each (7 f32: the first 4 in 0..1,
-then 2 s32; field meanings `UNKNOWN`). The texture: 0x28-byte header (u32
-0x0A281102, u16 width at +8, u16 height at +10, u32 0x28 at +0x1C), the GPU
-header, texels from the next 4,096-byte boundary to the end. 16 files.
+then 2 s32; field meanings `UNKNOWN`). The texture: the 0x28-byte image header of 8.1 with, in all 16 fonts:
+version 0x0A28, flags (0x02) 0x11, class (0x03) 2, name key (0x04) 0 in 11
+fonts and other values in 5 (meaning `UNKNOWN`), width and height (0x08,
+0x0A, repeated at 0x0E), depth 1, mip level count (0x14) 1, bits per texel
+(0x15) 8, compression code (0x16) 5, 0x17 0, mip data offset (0x18) 0, GPU
+header offset (0x1C) 0x28, texel data size (0x20) = the bytes from the texel
+start to the end of the file, base data offset (0x24) 0. Then the GPU header
+(fetch constant format DXT5 in all 16; tiled bit 0 in 15, 1 in `text_a5`),
+texels from the next 4,096-byte boundary to the end. 16 files.
 
 Glyph count = 1 + the largest value in the character map and the button
 map. Zero bytes follow the last glyph up to the next multiple of 4,096: the
 texture offset. The texture header (0x28) and its GPU header (0x34) are
 followed by zero bytes up to the next multiple of 4,096 after them; the
-texels (format code 2, one byte per texel, all 16 fonts) run from there to
-the end of the file, roundup(width, 128) x roundup(height, 128) bytes.
+texels (DXT5, one byte per texel, all 16 fonts; placed by the 8.1 rules,
+linear or tiled per the fetch constant, the base in the packed tail when its
+short side is 16 or less) run from there to the end of the file,
+roundup(width, 128) x roundup(height, 128) bytes.
 
 ### 8.7 `.hkc`, `.rag` (Havok 4.6.0-r1 packfiles)
 
 0x40-byte header, one 0x30-byte record per section (`__classnames__`,
-`__data__`, `__types__`), then the sections. Each section's data is followed
+`__data__`, `__types__`), then the sections. Section record (0x30 bytes, all 147
+records): 0x00 the section name, NUL-padded to 19 bytes; 0x13 u8 0xFF; 0x14
+u32 the section's start (from the file start; 208 for the first section,
+i.e. 0x40 + 3 x 0x30); then six u32 offsets from the section start, in
+non-decreasing order: 0x18 local fix-up table (= end of the data part),
+0x1C global fix-up table, 0x20 virtual fix-up table, 0x24 exports, 0x28
+imports, 0x2C end of the section. Exports and imports are empty in every
+file (0x24 = 0x28 = 0x2C). Each next section starts at the previous start +
+its end offset, and the file ends at the last section's end. Each section's data is followed
 by its fix-up tables: local (u32 source, u32 target), global (u32 source,
 u32 target section, u32 target), virtual (u32 source, 0, u32 class-name
 offset). 32-bit pointers stored as 0 and set by the fix-ups. `__types__`
@@ -475,7 +755,8 @@ indices. `.table`: one u32, 0xE5F50254 in every file, meaning `UNKNOWN`.
 files: `[LineNumbers]`, then one line per script: `<name> <n> ` followed by
 n pairs `(<byte offset>,<source line>) ` (offsets increasing), then an empty
 line, `[Checksums]`, one line per key: `0x<8 lowercase hex digits> <text>`,
-then two empty lines (the file ends with CRLF CRLF). In 79,309 of 115,540
+then the file ends: the last checksum line's CRLF followed by one empty
+line, so the last 4 bytes are CR LF CR LF in all 1,267 files. In 79,309 of 115,540
 checksum lines the number is the QB key of the text; in the others the text
 is another spelling of the keyed name (a build path such as
 an absolute `c:/` build path ending in `.qb.ps3`, mixed case, other slashes).
@@ -491,19 +772,73 @@ region size, 0x0C 0x24, 0x10 constant-table size word, 0x14 literal ranges
 or 0, 0x18 shader info, 0x24 hash, path length, path. Shader microcode
 semantics: the console GPU's; field list beyond this `UNKNOWN`.
 
-Measured (the one file, 420 templates): the offsets table holds 0x28 x
-(i + 1) for 419 of the 420 entries; the template records start right after
-it. Record words (from +0): 0; name offset; name key; a flag word (values
-0, 1, 2, 512, 1024, 2048, 9216, 32768, 49153, 66048); a word with 240
-distinct values; 0; a pass count (1 to 47, 550 in all); an offset, always a
-multiple of 0x28 (the lowest points right after the 420 template
-records; what it holds: `UNKNOWN`); a parameter count (0 to 3, 446 in all);
-the offset of the parameter list, 0xFFFFFFFF when the count is 0. Names and
-offsets in a record count from the end of the offsets table. The blocks those
-offsets point to, the parameter lists and the string table lie between the template
-records and the first shader; their field layout: `UNKNOWN`. Shaders:
-4,804, back to back with no gap (each is region offset + region size bytes
-long); the file ends with 8 bytes `0xCD` after the last shader.
+Measured (the one file, 420 templates). All offsets below count from the
+end of the offsets table (R = 0x18 + 4 x 420 = 0x6A8); every rule holds for
+all 420 templates, 550 pass records and 2,750 technique slots. The offsets
+table holds 0x28 x (i + 1) for 419 of the 420 entries; the template records
+start right after it.
+
+Template record (0x28 bytes):
+
+| Offset | Content |
+| --- | --- |
+| 0x00 | 0 |
+| 0x04 | name offset (string table) |
+| 0x08 | QB key of the name (the key a scene material's shader key names, 8.5) |
+| 0x0C | flag word (values 0, 1, 2, 512, 1024, 2048, 9216, 32768, 49153, 66048; meaning `UNKNOWN`) |
+| 0x10 | word with 240 distinct values, high byte 2, 5 or 6 (meaning `UNKNOWN`) |
+| 0x14 | 0 |
+| 0x18 | pass count P (1 to 47; 550 in all) |
+| 0x1C | offset of the template's P pass records |
+| 0x20 | parameter count (0 to 3; 446 in all) |
+| 0x24 | offset of the parameter list; 0xFFFFFFFF when the count is 0 |
+
+Pass records (0x1B8 = 440 bytes each) follow the template records with no
+gap, the templates' blocks in template order and back to back (each
+template's block is P x 440 bytes). Pass record:
+
+| Offset | Content |
+| --- | --- |
+| 0x00 | name offset (`Default` in 386 of 550) |
+| 0x04 | QB key of the name |
+| 0x08 | flag word (5 values: 0x801, 0x4801, 0x14801, ...; meaning `UNKNOWN`) |
+| 0x0C | 1 |
+| 0x10 | offset of the pass's 0xA8-byte state record (below) |
+| 0x14, 0x18 | 0 and 0xFFFFFFFF (501 passes), or 1 and an offset (49; what it points to: `UNKNOWN`) |
+| 0x1C | 16 bytes: vertex input usage codes (0 position, 1 blend weight, 2 blend indices, 3 normal, 5 texture coordinate, 6 tangent, 7 binormal, 10 colour), zero after the count |
+| 0x2C | 16 bytes: the inputs' usage indices, zero after the count |
+| 0x3C | 16 bytes, one per input, zero after the count (meaning `UNKNOWN`) |
+| 0x4C | u8 input count, then 3 bytes 0xCD |
+| 0x50 | 5 technique slots of 0x48 bytes |
+
+Technique slot (18 u32): 0x00 vertex shader length (the shader's full
+length); 0x04 `UNKNOWN`; 0x08 vertex shader offset, counted from the start
+of the first shader; 0x0C `UNKNOWN`; 0x10 pixel shader length (0 with no
+pixel shader); 0x14 `UNKNOWN`; 0x18 pixel shader offset, from the first
+shader, or 0xFFFFFFFF (slot 1 never has one; slots 0, 2, 3, 4 lack it in
+the same 4 passes); 0x1C `UNKNOWN`; then five lists, each u32 count + u32
+offset of 12-byte entries (a non-zero count always has an offset; a zero count has 0xFFFFFFFF or an offset) (three
+u32; meaning `UNKNOWN`): 0x20, 0x28, 0x30, 0x38, 0x40. Lists at 0x38 have
+second words 4, 0x10, 0x14 or 0x18 (16,711 entries); lists at 0x40 occur 8
+times, all (0x10, 0x10000, 0x10). Every shader offset lands on a shader
+start; the vertex shader offset always names a vertex shader and the pixel
+shader offset a pixel shader. Which slot the game uses for which render
+pass: `UNKNOWN`.
+
+State records (0xA8 bytes, 550): right after the last pass record, back to
+back in pass order. Word 0x00: name offset (`P0` in 549, `Pass0` in 1);
+the rest: `UNKNOWN`.
+
+Parameter list entry (0x14 bytes): u32 name offset, u32 QB key of the name
+(all 446), u32 type (4 in all), two u32 `UNKNOWN`.
+
+Order of the parts after the template records: pass records, state
+records, an area of `UNKNOWN` layout, the technique lists, the parameter
+lists, the string table, the shaders. String table: NUL-terminated ASCII
+names back to back (names of templates, passes, state records, parameters),
+then `0xCD` bytes up to the first shader. Shaders: 4,804, back to back with
+no gap (each is region offset + region size bytes long); the file ends with
+8 bytes `0xCD` after the last shader.
 
 ## 9. Audio
 

@@ -63,7 +63,10 @@ Numbers keep the original's 32-bit float values: compare `delta`, `score`,
 ## 4. Replay
 
 Feed, per line: `delta` as the frame time, then `buttons`, `strum` and
-`whammy` as the controller state for that frame. Start the song timer at
+`whammy` as the controller state for that frame (read before the song timer
+advances, judged against the advanced time: `gameplay-guitar.md` section
+1). Exception: in `bot` tapes the inputs of line N are judged on line N + 1
+(`gameplay-guitar.md` section 2), so feed them one frame later. Start the song timer at
 the lead-in, advance it by `delta` once per line, and compare every
 "compare" field after the frame. A replay matches when every compared
 field of every line is equal.

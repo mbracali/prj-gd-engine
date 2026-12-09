@@ -86,7 +86,7 @@ when steps 3-11 take more time. How long steps 3-11 take on the console:
 | 1b | movie `ro_logo` | 10.40 s (260 frames at 25 fps) | end, or skip |
 | 1c | movie `ns_logo` | 14.11 s (423 frames at 29.97 fps) | end, or skip |
 | 1d | movie `intro` | 79.01 s (4,736 frames at 59.94 fps) | end, or skip |
-| 2 | `bootup_press_any_button_fs` | Re-acquires the controllers, forgets the primary controller and sign-in info; plays the guitar-lick sound and, 3 s later, starts the menu music (the music event again every 4 s: 3 s wait, a check, 1 s wait); when a console soundtrack is playing, no lick and no 3 s wait; shows the backdrop `boot_copyright_bg` (1280x720, centred) and the text `JUST PUSH ANY BUTTON TO PLAY...` (font `text_a5`, position (665, 425), box 500x200, colour (160, 160, 195, 255), scale 0.7); 0.3 s pause first when coming back from attract mode | any button press (after all buttons were released once): action `continue`, with that controller as the primary one; or 110 s with no press: action `enter_attract_mode` |
+| 2 | `bootup_press_any_button_fs` | Re-acquires the controllers, forgets the primary controller and sign-in info; plays the guitar-lick sound and, 3 s later, starts the menu music (the music event again every 4 s: 3 s wait, a check, 1 s wait); when a console soundtrack is playing, no lick and no 3 s wait; shows the backdrop `boot_copyright_bg` (1280x720, centred) and the text `JUST PUSH ANY BUTTON TO PLAY...` (a text block, font `text_a5`, box 500x200, position (665, 425) = the box's top-left corner (justification left, top), the text inside the box centred horizontally and top-aligned (internal justification centre, top), the box may grow to fit (expansion allowed), colour (160, 160, 195, 255), scale 0.7; whether the scale also applies to the box size: `UNKNOWN`. The colour multiplies the font's texels, which are pure white (255, 255, 255) wherever they are opaque, with alpha 0 to 255 at the glyph edges; so (160, 160, 195) is the on-screen colour only where the filtered texel alpha is 255; elsewhere the pixel is that colour blended over the backdrop by the filtered alpha (a lower measured value such as (147, 147, 187) on thin strokes is that blend)); 0.3 s pause first when coming back from attract mode | any button press (after all buttons were released once): action `continue`, with that controller as the primary one; or 110 s with no press: action `enter_attract_mode` |
 | 3 | `bootup_attract_mode_fs` | See 3.2 | any input: back to screen 2 |
 | 4 | sign-in check | If the chosen controller has no signed-in profile, the console's sign-in screen opens; without a profile: `bootup_signin_warning_fs` (continue without saving / choose a storage device / continue without signing in) | profile read |
 | 5 | `bootup_do_memcard_sequence_fs` | storage device chooser forced, load or create the save | load ok: screen 7; load failed or saved: screen 6 |
@@ -95,12 +95,27 @@ when steps 3-11 take more time. How long steps 3-11 take on the console:
 
 ### 3.1 Movie playback rule (every boot movie)
 
-Before: the screen is set to black at once (alpha 1.0); hardware letterbox
-on when the display is not widescreen. Plays in texture slot 0, priority
-1000, no looping, no hold; subtitles start. After 2 game frames the black
-is removed. Each game frame: when the movie has ended, stop; when START or A
-is pressed **and** a frame with no such press was seen since the movie began,
-the movie is killed. After: 2 game frames, black removed, letterbox off.
+Before: a black layer is set at once (alpha 1.0, draw priority -10, under
+the movie); hardware letterbox on when the display is not widescreen. Plays
+in texture slot 0, priority 1000, no looping, no hold; subtitles start. Then
+2 game frames are waited; the black layer is removed at that point only when
+the caller asked for no black (no boot movie does), so during the boot
+movies the black layer stays under the movie. Each game frame: when the
+movie has ended, stop; when START or A is pressed **and** a frame with no
+such press was seen since the movie began, the movie is killed. After: 2
+game frames are waited, the black layer is removed, letterbox off.
+
+Black between two boot movies: the four boot movies are played one after
+the other by the same script with nothing between them, so from the game
+frame on which the end of one movie is seen, the game waits exactly 2 game
+frames, removes the black layer and sets it again in the same frame (no
+frame shows without it), and starts the next movie. The frames on which no
+movie picture is drawn are therefore: the 2 waited frames, plus the frame on
+which the end is seen if the ended movie draws nothing on it, plus the
+frames until the next movie delivers its first picture. The last two depend
+on the movie player, not on a script rule: the exact on-screen count is
+`UNKNOWN` (the lab runs without a GPU; to measure on a capture). The 4 to 6
+frames measured by the clean room are consistent with 2 + those.
 On a disc build with `show_movies = 0` (it is 1 on the disc) no movie plays.
 
 ### 3.2 Attract mode
