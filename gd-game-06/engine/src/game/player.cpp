@@ -16,7 +16,9 @@ constexpr double kPointsPerBeat = 25;      // points_per_note_per_beat [C 0x829B
 constexpr double kSustainGateMs = 66.0;
 // gameplay-guitar.md 4: the sustain's start point is the strike frame's song
 // time + 50 ms (player 1 on every tape; what sets it: UNKNOWN), its
-// countdown the chart length - 108.5 ms (UNKNOWN whether 108.5 varies).
+// countdown the chart length - S, S = 0.25 x the song's first fret-bar
+// spacing (fret bar 1 - fret bar 0), the same for every sustain whatever
+// the tempo at the note (dreampolice 108.5, movinout 184.0).
 constexpr double kSustainPointLeadMs = 50.0;
 // Star power from the whammy (gameplay-guitar.md 7, MATCH G-17 / G-19): the
 // bar position's dead zone and the 5-frame change threshold. Spec range,
@@ -26,7 +28,6 @@ constexpr float kWhammyDeadZone = 6144.0f / 32768.0f;
 constexpr float kWhammyThreshold = 0.27f;
 constexpr int kWhammySpanFrames = 5;  // frames or 83.3 ms: UNKNOWN which
 constexpr float kStarWhammyGain = 3.3333f;  // x frame time / beat (G-19)
-constexpr double kSustainCountdownCutMs = 108.5;
 constexpr float kStarPowerNeeded = 50.0f;  // [C 0x82112D7C]
 constexpr float kHealthMax = 2.0f;         // health_scale [C]
 
@@ -204,7 +205,7 @@ void Player::hit(size_t i, double now, bool tap) {
     if (n.phrase >= 0 && !missedPhrase_[size_t(n.phrase)]) events_.push_back({PlayerEvent::Kind::StarHit, int(i), now});
     // A sustained note's health gain waits for the end of its sustain [C 0x82110E8C].
     if (n.sustain) {
-        sus_ = Sustain{int(i), double(n.time), double(n.time) + n.holdMs, 0, 0.0f, now + kSustainPointLeadMs, double(n.length) - kSustainCountdownCutMs, false};
+        sus_ = Sustain{int(i), double(n.time), double(n.time) + n.holdMs, 0, 0.0f, now + kSustainPointLeadMs, double(n.length) - 0.25 * double(t_.firstBeatMs), false};
         overstrummed_ = false;  // the sustain's start clears 0x829E4C80[player] [C 0x82106B84]
     } else {
         changeHealth(true, now);
