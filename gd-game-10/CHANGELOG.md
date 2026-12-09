@@ -5,6 +5,9 @@ All notable changes for players. Versions follow SemVer; release tags are
 
 ## [Unreleased]
 
+### Added
+- Enhanced Options > Controls: Audio Offset and Video Offset rows, under Reset Calibration, to set your setup's delay by hand (-300 to 500 ms) when the calibration is hard to get right. Left / Right change it by 1 ms; Select switches to 10 ms steps (double arrows) and back; with the mouse or touch, click an arrow.
+
 ### Fixed
 - Lefty Flip now works with a gamepad too: in a song its frets flip with the mirrored highway (A is green). A guitar and the keyboard keep their fret order, as in the original.
 - The game's own Hyperspeed cheat (Options > Cheats) now speeds up the notes at the level you pick, for guitar, bass and drums, as in the original.

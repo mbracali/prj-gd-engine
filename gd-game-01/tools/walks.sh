@@ -322,6 +322,7 @@ walk_enhanced() {
   walk_easy_chords
   walk_enhanced_hdr
   walk_calibration_reset
+  walk_av_offsets
   walk_enhanced_backends
 }
 
@@ -332,7 +333,7 @@ walk_enhanced() {
 walk_no_transitions() {
   local keys="" keep="$seed" i ms_on ms_off
   run nt_default 6000 "3000:click640_554" GD01_SKIP_BOOT=1
-  for i in $(seq 0 38); do keys+="$((2500 + i * 60)):keyDown,"; done
+  for i in $(seq 0 40); do keys+="$((2500 + i * 60)):keyDown,"; done
   run nt_set 7000 "${keys}5500:keyReturn" GD01_SKIP_BOOT=1 GD01_SCREEN=enhanced_settings
   seed="$work/nt_set/xdg"
   run nt_on 6000 "3000:click640_554" GD01_SKIP_BOOT=1
@@ -353,7 +354,7 @@ walk_easy_chords() {
   s="$work/easy_chords_seed" && rm -rf "$s" && cp -r "$seed" "$s"
   printf '{}\n' > "$s/gd-engine/gd01/enhanced.json"
   seed="$s"
-  for i in $(seq 0 40); do keys+="$((2500 + i * 60)):keyDown,"; done  # down to Easy Chords
+  for i in $(seq 0 42); do keys+="$((2500 + i * 60)):keyDown,"; done  # down to Easy Chords
   mkdir -p "$work/ec_default" "$work/ec_on"
   run ec_default 8000 "${keys}5200:keyDown,5400:keyDown,5600:keyReturn" GD01_SKIP_BOOT=1 GD01_SCREEN=enhanced_settings GD01_DIALOG="$work/ec_default"
   run ec_on 8000 "${keys}5200:keyReturn,5600:keyDown,5800:keyDown,6000:keyReturn" GD01_SKIP_BOOT=1 GD01_SCREEN=enhanced_settings GD01_DIALOG="$work/ec_on"
@@ -379,10 +380,10 @@ walk_enhanced_backends() {
   s="$work/enhanced_backends_seed" && rm -rf "$s" && cp -r "$seed" "$s"
   printf '{"graphics_backend":"metal","audio_backend":"nope"}\n' > "$s/gd-engine/gd01/enhanced.json"
   seed="$s"
-  for i in $(seq 0 13); do keys+="$((2500 + i * 100)):keyDown,"; done  # down to Graphics Backend
+  for i in $(seq 0 15); do keys+="$((2500 + i * 100)):keyDown,"; done  # down to Graphics Backend
   keys+="4500:keyRight,4800:keyEscape,5100:keyRight,5400:keyEscape,"  # OpenGL3, Later; local, Later
   keys+="5700:keyDown,6000:keyReturn,6200:keyDown,6400:keyDown,6700:keyReturn,7000:keyEscape,"  # dropdown: OpenAL, Later
-  for i in $(seq 0 13); do keys+="$((7300 + i * 100)):keyUp,"; done  # up to MODES > Steam Deck
+  for i in $(seq 0 15); do keys+="$((7300 + i * 100)):keyUp,"; done  # up to MODES > Steam Deck
   run enhanced_backends 11000 "${keys}9800:keyReturn" GD01_SKIP_BOOT=1 GD01_SCREEN=enhanced_settings
   result enhanced_backends "$(( $(has enhanced_backends "backends: graphics vulkan, audio local") && \
     ! $(has enhanced_backends "restart:") && \
@@ -398,7 +399,7 @@ walk_enhanced_backends() {
   printf '{}\n' > "$s/gd-engine/gd01/enhanced.json"
   seed="$s"
   keys=""
-  for i in $(seq 0 13); do keys+="$((2500 + i * 100)):keyDown,"; done
+  for i in $(seq 0 15); do keys+="$((2500 + i * 100)):keyDown,"; done
   run enhanced_restart 12000 "${keys}4500:keyRight,5000:keyReturn" GD01_SKIP_BOOT=1 GD01_SCREEN=enhanced_settings
   seed="$keep"
   result enhanced_restart "$(( $(has enhanced_restart "restart: Enhanced Settings asked") && $(has enhanced_restart "backends: graphics opengl3, audio local") && \
@@ -418,6 +419,33 @@ walk_calibration_reset() {
     "Reset Calibration sets the audio and video delays back to 0 ms"
 }
 
+# Enhanced > Audio / Video Offset (W12F-37): the calibration's two results set
+# by hand, the rows under Reset Calibration. From 0: Right Right Left (audio
+# 1), Return (10 ms steps) Right (11), Down Left (video -10), Return (1 ms)
+# Right (-9). From 495 / -295: Right Right Left Return Right Right (audio held
+# at 500), Down Left (video held at -300), Return Right (-299).
+walk_av_offsets() {
+  needs_band
+  local s keys="" keep="$seed" i ok=1 start
+  for i in $(seq 0 12); do keys+="$((2500 + i * 100)):keyDown,"; done  # down to Audio Offset
+  for start in '{}' '{"audio_offset":"495","video_offset":"-295"}'; do
+    s="$work/av_offsets_seed" && rm -rf "$s" && cp -r "$keep" "$s"
+    printf '%s\n' "$start" > "$s/gd-engine/gd01/enhanced.json"
+    seed="$s"
+    if [ "$start" = '{}' ]; then
+      run av_offsets 8000 "${keys}4300:keyRight,4500:keyRight,4700:keyLeft,4900:keyReturn,5100:keyRight,5300:keyDown,5500:keyLeft,5700:keyReturn,5900:keyRight" \
+        GD01_SKIP_BOOT=1 GD01_SCREEN=enhanced_settings
+      [ "$(json "$(save av_offsets)/enhanced.json" "d['audio_offset'] == '11' and d['video_offset'] == '-9'")" = 1 ] || ok=0
+    else
+      run av_offsets_ends 8000 "${keys}4300:keyRight,4500:keyRight,4700:keyLeft,4900:keyReturn,5100:keyRight,5300:keyRight,5500:keyDown,5700:keyLeft,5900:keyReturn,6100:keyRight" \
+        GD01_SKIP_BOOT=1 GD01_SCREEN=enhanced_settings
+      [ "$(json "$(save av_offsets_ends)/enhanced.json" "d['audio_offset'] == '500' and d['video_offset'] == '-299'")" = 1 ] || ok=0
+    fi
+  done
+  seed="$keep"
+  result av_offsets "$ok" "Audio / Video Offset: Left / Right 1 ms, Return 10 ms steps, held at -300 .. 500"
+}
+
 # Enhanced > HDR (universal_mechanisms.md 1.2.2): from a file without the key
 # (None), Right steps the row through Emulated, True HDR (offscreen has no HDR
 # surface: the logged fallback to Emulated), None and Emulated again, each
@@ -431,7 +459,7 @@ walk_enhanced_hdr() {
   printf '{"bloom":"original","graphics_backend":"local","settings_version":2}\n' > "$s/gd-engine/gd01/enhanced.json"
   seed="$s"
   keys=""
-  for i in $(seq 0 22); do keys+="$((2500 + i * 100)):keyDown,"; done  # down to the HDR row
+  for i in $(seq 0 24); do keys+="$((2500 + i * 100)):keyDown,"; done  # down to the HDR row
   run enhanced_hdr 9000 "${keys}5000:keyRight,5800:keyRight,6600:keyRight,7400:keyRight" GD01_SKIP_BOOT=1 GD01_SCREEN=enhanced_settings
   result enhanced_hdr "$(( $(json "$(save enhanced_hdr)/enhanced.json" "d['hdr'] == 'emulated'") && $(has enhanced_hdr "hdr: mode none") && \
     $(has enhanced_hdr "hdr: mode emulated - Emulated") && $(has enhanced_hdr "hdr: mode true - True HDR unavailable.*Using Emulated") ))" \

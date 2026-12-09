@@ -874,6 +874,39 @@ WalkDriver::WalkDriver(const std::string& scenario) : scenario_(scenario) {
         press(kTri);
         at("main_screen");
         expect_ = {"main_screen", "options_screen", "audio_settings_screen", "options_screen", "main_screen", "options_screen", "main_screen"};
+    } else if (scenario == "av_offsets") {
+        // W12F-37: Options -> Enhanced Options -> CONTROLS' Audio Offset (the
+        // 13th row down: past the modes, Gamepads ... Touch, Calibrate, Reset
+        // Calibration) and Video Offset set by hand: right / left 1 ms, select
+        // 10 ms steps (double arrows) and back, the range's ends kept
+        // (-300 .. 500), Reset Calibration back to 0.
+        at("main_screen");
+        for (int i = 0; i < 4; ++i) press(kDown), wait(150);  // OPTIONS (past MULTIPLAYER)
+        press(kX);
+        at("options_screen");
+        press(kDown), wait(150), press(kDown), wait(150);  // Audio Settings -> Video Settings -> Enhanced Options
+        press(kX);
+        at("enhanced_options_screen");
+        for (int i = 0; i < 13; ++i) press(kDown), wait(120);
+        press(kRight), wait(120), press(kRight), wait(150);
+        check("enhanced_value:audio_offset=2");
+        press(kLeft), wait(150);
+        check("enhanced_value:audio_offset=1");
+        press(kX), wait(120), press(kRight), wait(150);
+        check("enhanced_value:audio_offset=11");
+        check("shot_enhanced_offsets");
+        for (int i = 0; i < 50; ++i) press(kRight), wait(60);  // 10 ms steps: 500 at most
+        check("enhanced_value:audio_offset=500");
+        press(kDown), wait(120), press(kLeft), wait(150);
+        check("enhanced_value:video_offset=-10");
+        press(kX), wait(120), press(kRight), wait(150);
+        check("enhanced_value:video_offset=-9");
+        for (int i = 0; i < 300; ++i) press(kLeft), wait(20);  // 1 ms steps: -300 at least
+        check("enhanced_value:video_offset=-300");
+        press(kUp), wait(120), press(kUp), wait(120), press(kX), wait(300);
+        check("enhanced_calibration_reset");
+        press(kTri);
+        at("options_screen");
     } else if (scenario == "enhanced") {
         at("main_screen");
         for (int i = 0; i < 4; ++i) press(kDown), wait(150);  // OPTIONS (past MULTIPLAYER)
@@ -922,6 +955,22 @@ WalkDriver::WalkDriver(const std::string& scenario) : scenario_(scenario) {
         press(kDown), wait(120);
         press(kX), wait(300);
         check("enhanced_calibration_reset");
+        // Audio Offset and Video Offset, the next rows, set by hand (W12F-37):
+        // right / left 1 ms, select 10 ms steps (and back), Reset again.
+        press(kDown), wait(120);
+        press(kRight), wait(120), press(kRight), wait(150);
+        check("enhanced_value:audio_offset=2");
+        press(kLeft), wait(150);
+        check("enhanced_value:audio_offset=1");
+        press(kX), wait(120), press(kRight), wait(150);
+        check("enhanced_value:audio_offset=11");
+        press(kDown), wait(120), press(kLeft), wait(150);
+        check("enhanced_value:video_offset=-10");
+        press(kX), wait(120), press(kRight), wait(150);
+        check("enhanced_value:video_offset=-9");
+        press(kUp), wait(120), press(kUp), wait(120), press(kX), wait(300);
+        check("enhanced_calibration_reset");
+        press(kDown), wait(120), press(kDown), wait(120);  // Video Offset, the section's last row
         // PERFORMANCE & GRAPHICS -> Graphics Backend -> Audio Backend (the
         // section's first rows, kept at local) -> Screen Mode -> Resolution;
         // select opens its dropdown, down and select pick the next option.
@@ -1801,7 +1850,7 @@ WalkDriver::WalkDriver(const std::string& scenario) : scenario_(scenario) {
 }
 
 std::string WalkDriver::startScreen() const {
-    if (scenario_ == "lose" || scenario_ == "pause" || scenario_ == "back" || scenario_ == "enhanced" || scenario_ == "cheats" ||
+    if (scenario_ == "lose" || scenario_ == "pause" || scenario_ == "back" || scenario_ == "enhanced" || scenario_ == "av_offsets" || scenario_ == "cheats" ||
         scenario_ == "mouse" || scenario_ == "gamepads" || scenario_ == "gamepads_pad" || scenario_ == "stickyaxis" ||
         scenario_ == "whammy_tail" || scenario_ == "practice" || scenario_ == "practice_menus" || scenario_ == "tutorial" || scenario_ == "tutorial1" || scenario_ == "tutorial2" ||
         scenario_ == "tutorial3" || scenario_ == "options" || scenario_ == "flaming_head" || scenario_ == "pad_unplugged" ||
@@ -2515,6 +2564,9 @@ void WalkDriver::runCheck(ui::UiManager& ui, const Step& s, double nowMs) {
                 std::printf("  enhanced: reset %s %s\n", key, v.c_str());
                 if (v != "0") problems += std::string(problems.empty() ? "" : "; ") + key + " not reset (" + v + ")";
             }
+        } else if (w.rfind("enhanced_value:", 0) == 0) {  // enhanced_value:<key>=<value> (W12F-37)
+            const std::string kv = w.substr(15), key = kv.substr(0, kv.find('='));
+            want(key.c_str(), kv.substr(kv.find('=') + 1));
         } else if (w == "enhanced_changed") {
             want("internal_res", "480");
         } else if (w == "enhanced_graphics") {
