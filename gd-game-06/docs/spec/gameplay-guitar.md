@@ -300,3 +300,55 @@ does).
   658, meter, score 217,905 and notes stay as they were.
 - Lines 15468 to 15647 (180 lines) keep the same song time and nothing
   else changes.
+
+## 9. Hitting a hammer-on or pull-off with no strum (measured)
+
+A note the game marks as a hammer-on (MATCH G-06) can be hit with no strum,
+but only on a frame where the held frets change (a fret pressed or a fret
+released) while the note is inside the hit window (section 5). On that
+frame the note is hit when the highest held fret is the note's fret;
+frets below it may also be held, a fret above it may not. Holding the
+right frets with no change inside the window hits nothing: the note is
+missed unless it is strummed.
+
+Consequences:
+
+- Fret pressed early: switching to the note's fret before the window and
+  holding it, with no strum, misses the note.
+- Anchoring: keeping the previous note's fret held and pressing a higher
+  note fret on top hits the note on that frame.
+- Lower note fret: keeping the previous fret held and pressing a lower
+  note fret (so a higher fret is still held) misses the note.
+- From a chord: after a chord, a single note on one of the chord's frets
+  is not hit while the whole chord stays held; releasing the other frets
+  inside the window (a pull-off) hits it on the frame of the release.
+
+Evidence (movinout expert, controller tape, meter held full for the
+research run, every other note strummed; hammer-on candidates are single
+notes 150-200 ms after a hit note on a different fret):
+
+| Input for the candidate note (no strum) | Hit on the change frame | Missed |
+| --- | --- | --- |
+| previous fret held, the note's fret alone on the note frame | 98 | 0 |
+| previous fret held, a higher note fret added on the note frame | 45 | 0 |
+| previous fret held, a lower note fret added on the note frame | 0 | 52 |
+| note fret pressed 2 frames after the previous note, then held | 0 | 98 |
+| chord held, the other frets released on the note frame | 5 | 0 |
+| chord held through the note | 0 | 5 |
+
+The game's autoplay tape (movinout expert, line 8677) shows the pull-off
+case. The chord yellow + blue is hit on line 8666 and held. The next note
+is blue at 136.655 s. Yellow is released in the input of line 8676, and the
+note is hit on line 8677: the autoplay's inputs are judged one frame later
+(section 2). Nothing is hit on lines 8667 to 8676, even though blue is held
+throughout. On line 8676 the frets judged are still yellow + blue, and
+the note is already inside the window there (song time 136.617 s, 38 ms
+before the note).
+
+`UNKNOWN`:
+
+- whether a change of a fret that is neither the note's fret nor any fret
+  above it counts as a change (for example a lower fret pressed or
+  released while the note's fret stays held);
+- whether a change outside the window that is followed by no change inside
+  it is ever taken later.
