@@ -28,6 +28,18 @@ Sources: the game's script and settings data on the disc, and lab tapes
   bass tapes (`dreampolice_rhythm_expert_bot` and
   `dreampolice_rhythm_expert_perfect`, in the queue). Until those match:
   `UNKNOWN`.
+- From code (B-01 to B-08, resolved from code as far as it goes):
+  - The per-frame judge, sustain, rock meter and star power code reads no
+    part value; nothing in it branches on guitar versus bass.
+  - The part (`part`) is read only to build the chart's array name
+    and to pass it on in events (miss sound, animation). So the bass
+    rules are the guitar rules of `gameplay-guitar.md`, on the `rhythm`
+    chart: hit window, HOPO (the `hammer_on_tolerance` per fret bar),
+    chords, scoring, sustains and whammy, star power, rock meter and
+    stars.
+  - What the bass tapes above must show: identical behaviour to the
+    guitar rules on the rhythm chart. That is needs lab for B-01 to
+    B-08 until they replay.
 
 ## 2. Two players together (co-op and co-op quickplay)
 
