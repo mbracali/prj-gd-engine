@@ -506,7 +506,7 @@ bool Animator::init(const Setup& s, std::string& error) {
     if (role_ == band::Role::Drummer) {
         // Drum_countoff_iterator (gameplay-notes-r2.md S1): drums note 70,
         // lead stick_tap_lead_time (640); none when the song's countoff is
-        // hihat01 / hihat02 / hihat03 (case-insensitive, stage.md R3-2), none with two players (Band_PlaySimpleAnim
+        // hihat01 / hihat02 (case-insensitive, stage.md R3-2), none with two players (Band_PlaySimpleAnim
         // returns); each note 70 followed by another plays a tap, the one
         // after which comes another note is the last (the iterator returns).
         const qb::Value* np = g.find(K("current_num_players"));
@@ -517,7 +517,7 @@ bool Animator::init(const Setup& s, std::string& error) {
                 {
                     std::string c = co->str;
                     for (char& ch : c) ch = char(std::tolower(static_cast<unsigned char>(ch)));
-                    hihat = c == "hihat01" || c == "hihat02" || c == "hihat03";
+                    hihat = c == "hihat01" || c == "hihat02";
                 }
         if (std::getenv("GD06_TAPLOG"))
             SDL_Log("taps: drummer for %s: %s players, countoff %s, %zu drums notes", s.chart->song.c_str(), np ? std::to_string(int(np->number())).c_str() : "?",
@@ -582,6 +582,25 @@ bool Animator::init(const Setup& s, std::string& error) {
     return true;
 }
 
+// <node>.<skill>.<speed> with the performance and tempo rules of the clip choice.
+const qb::Value* Animator::skillSpeed(const qb::Struct* node, double t) {
+    if (!node) return nullptr;
+    const venue::Performance p = perf_ ? perf_->at(t) : venue::Performance::Medium;
+    const qb::Struct* bySkill = structOf(node->find(p == venue::Performance::Poor ? K("bad") : p == venue::Performance::Good ? K("good")
+                                                                                                                              : K("normal")));
+    if (!bySkill) return nullptr;
+    // The beat at t [I: current_song_beat_time is the fretbar spacing].
+    double beat = 500;
+    if (fretbars_.size() >= 2) {
+        size_t i = size_t(std::upper_bound(fretbars_.begin(), fretbars_.end(), int32_t(t)) - fretbars_.begin());
+        i = std::clamp<size_t>(i, 1, fretbars_.size() - 1);
+        beat = std::max(1, fretbars_[i] - fretbars_[i - 1]);
+    }
+    const double bpm = 60000.0 / beat;
+    const uint32_t speed = bpm < (slowTempo_ + medTempo_) * 0.5 ? K("slow") : bpm < (medTempo_ + fastTempo_) * 0.5 ? K("med") : K("fast");
+    return bySkill->find(speed);
+}
+
 // hero_play_tempo_anim_cfunc (0x821090B0 -> 0x82108E58): anim_set.<stance>.
 // <anim>.<skill>.<speed>, a random entry other than the last one played;
 // skill from player 1's health (< 0.66 bad, > 1.33 good, 0x82108C90),
@@ -596,20 +615,7 @@ const anim::Clip* Animator::tempoAnim(uint32_t animKey, double t, uint32_t& key)
     const qb::Struct* stance = structOf(g_->field(*st, stance_));
     const qb::Struct* anims = stance ? structOf(stance->find(animKey)) : nullptr;
     if (!anims) return nullptr;
-    const venue::Performance p = perf_ ? perf_->at(t) : venue::Performance::Medium;
-    const qb::Struct* bySkill = structOf(anims->find(p == venue::Performance::Poor ? K("bad") : p == venue::Performance::Good ? K("good")
-                                                                                                                             : K("normal")));
-    if (!bySkill) return nullptr;
-    // The beat at t (the fretbars around it) [I: current_song_beat_time is the fretbar spacing].
-    double beat = 500;
-    if (fretbars_.size() >= 2) {
-        size_t i = size_t(std::upper_bound(fretbars_.begin(), fretbars_.end(), int32_t(t)) - fretbars_.begin());
-        i = std::clamp<size_t>(i, 1, fretbars_.size() - 1);
-        beat = std::max(1, fretbars_[i] - fretbars_[i - 1]);
-    }
-    const double bpm = 60000.0 / beat;
-    const uint32_t speed = bpm < (slowTempo_ + medTempo_) * 0.5 ? K("slow") : bpm < (medTempo_ + fastTempo_) * 0.5 ? K("med") : K("fast");
-    const qb::Value* arr = bySkill->find(speed);
+    const qb::Value* arr = skillSpeed(anims, t);
     if (!arr || arr->type != qb::Type::Array || !arr->arr || arr->arr->values.empty()) return nullptr;
     const auto& v = arr->arr->values;
     size_t pick = 0;
@@ -718,11 +724,19 @@ void Animator::bodyFinished(double t) {
     if (nextStance_ != stance_) {
         // play_stance_transition_cfunc: anim_set.<old>.transitions.<new> [I: the C function's lookup].
         const anim::Clip* tr = nullptr;
+        uint32_t trKey = 0;
         if (const qb::Struct* st = structOf(animSet()))
             if (const qb::Struct* old = structOf(g_->field(*st, stance_)))
-                if (const qb::Struct* trs = structOf(old->find(K("transitions")))) tr = clip(keyOf(trs->find(nextStance_)));
+                if (const qb::Struct* trs = structOf(old->find(K("transitions")))) {
+                    const qb::Value* v = trs->find(nextStance_);
+                    if (v && structOf(v)) v = skillSpeed(structOf(v), t);  // a tree: <performance>.<tempo>, one clip per leaf (C10-03)
+                    if (v && v->type == qb::Type::Array && v->arr && !v->arr->values.empty()) v = &v->arr->values[0];
+                    trKey = keyOf(v);
+                    tr = clip(trKey);
+                }
         if (tr) {
             body_.play(tr, t, 0.2f);
+            bodyKey_ = trKey;
             ++bodyGen_;
             schedule(t + std::max(kFrameMs, double(tr->duration) * 1000.0), Ev::TransitionDone, 0, 0, bodyGen_);
             return;

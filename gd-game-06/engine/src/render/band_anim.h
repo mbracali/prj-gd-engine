@@ -208,6 +208,7 @@ private:
     void scheduleClipEvents(uint32_t clipKey, double t);
     std::vector<ClipEvent> clipEvents_;
     void bodyFinished(double t);
+    const qb::Value* skillSpeed(const qb::Struct* node, double t);
     void afterStance(double t, bool stanceChanged);
     void setArms(int disable, double t, float blend);
     void playAnimEvent(const qb::Struct& p, double t);

@@ -174,6 +174,8 @@ struct BodyResult {
 
 // Guitarist / bassist bodies whose handle_star_power anim (play_special_anim
 // Stance_A Starpower) played, and those without one (GD06-097).
+int g_stanceTrees = 0;
+std::vector<std::string> g_stanceTreeBad;
 int g_spAnims = 0;
 std::vector<std::string> g_spMissing;
 
@@ -292,6 +294,30 @@ BodyResult testMember(const Disc& disc, const Globals& g, band::Library& lib, co
         a.playSpecial(K("Stance_A"), K("Starpower"), t0 + double(frames) * kStepMs, 0.0f, 0);
         if (a.stats().bodyAnims > before) ++g_spAnims;
         else g_spMissing.push_back(label(m));
+    }
+    // C10-03 (stage.md R3-1): the female singer's Stance_A -> Stance_B transition is a
+    // tree (<performance>.<tempo>); Band_ChangeStance waits for the end of the idle, then the
+    // transition clip must play (a clip whose name has "Trans").
+    if (m.role == band::Role::Vocalist) {
+        const qb::Value* set = m.profile ? m.profile->find(K("anim_set")) : nullptr;
+        if (set && set->key == K("singer_female_animations")) {
+            bandanim::Animator b;
+            bandanim::Animator::Setup bs = s;
+            bs.stance = K("Stance_A");
+            bs.performance.clear();  // only the stance change below
+            bs.startMs = t0;
+            std::string e2;
+            bool played = false;
+            if (b.init(bs, e2)) {
+                b.changeStance(K("Stance_B"), false, t0);
+                for (double t = t0; t < t0 + 60000 && !played; t += kStepMs) {
+                    b.advance(t);
+                    if (b.bodyClip() && nameOf(b.bodyClip()).find("Trans") != std::string::npos) played = true;
+                }
+            }
+            if (played) ++g_stanceTrees;
+            else g_stanceTreeBad.push_back(label(m));
+        }
     }
     // A body stands between 0.4 and 3.5 m tall (Lou's wings, the drum kit) [I].
     if (!(height > 0.4f && height < 3.5f)) res = {false, "skinned height " + std::to_string(height) + " m"};
@@ -804,6 +830,8 @@ int runCharTest(const std::string& discPath) {
         std::printf("chartest: %zu bodies: %d loaded, skinned and animated, %d not on the disc, %d never on stage\n", all.size(), loaded, notOnDisc,
                     notOnStage);
         std::printf("chartest: %d playable guitarist bodies play the Star Power anim (handle_star_power)\n", g_spAnims);
+        std::printf("chartest: %d female singers play the Stance_A -> B transition tree (C10-03)\n", g_stanceTrees);
+        for (const std::string& who : g_stanceTreeBad) fail(who + ": the Stance_A -> B transition tree played no clip (C10-03)");
         for (const std::string& who : g_spMissing) fail(who + ": no Starpower anim in Stance_A (handle_star_power)");
     }
     int instLoaded = 0, instMissing = 0;
