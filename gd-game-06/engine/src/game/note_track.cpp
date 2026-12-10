@@ -98,7 +98,7 @@ NoteTrack buildTrack(const Chart& chart, Part part, int difficulty, const Tuning
         // to the next bar). Non-sustains: 0.
         const int total = int(std::floor(25.0 * (tr.barPosition(double(c.time) + c.length) - tr.barPosition(double(c.time))) + 0.5));
         if (n.sustain) n.maxSustainPoints = total;
-        if (float(c.length) > 0.5f * tr.beatAt(float(c.time))) n.baseSustainPoints = total;
+        if (n.sustain) n.baseSustainPoints = total;  // the same sustains as in play (half the first spacing, gameplay-guitar.md 4)
         tr.notes.push_back(n);
     }
     // Star Power phrases: the notes whose time lies in [time, time + length), the

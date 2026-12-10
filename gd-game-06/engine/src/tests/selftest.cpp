@@ -252,7 +252,7 @@ static void checkBaseScoreAndStars(Disc& disc, const Globals& g, const SongDb& d
     }
     const double dp = base("dreampolice", Part::Guitar, 3);
     std::printf("base score (G-30): dreampolice expert %.0f (lab 55869); predicted, not yet measured: easy %.0f (19984), medium %.0f (27202), "
-                "hard %.0f (42652), rhythm expert %.0f (54885), movinout expert %.0f (73264)\n",
+                "hard %.0f (42652), rhythm expert %.0f (54885), movinout expert %.0f (74893)\n",
                 dp, base("dreampolice", Part::Guitar, 0), base("dreampolice", Part::Guitar, 1), base("dreampolice", Part::Guitar, 2),
                 base("dreampolice", Part::Rhythm, 3), base("movinout", Part::Guitar, 3));
     if (dp != 55869) fail("base score: dreampolice expert " + std::to_string(dp) + ", lab 55869");

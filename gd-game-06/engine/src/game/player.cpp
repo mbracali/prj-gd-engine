@@ -470,8 +470,11 @@ void Player::frame(double now, double dt, const FrameInput& raw) {
     if (tapTimerMs_ >= 0) tapTimerMs_ -= dt;
     const double base = now + offsetMs_;
     // check_time_early / _late x current_speedfactor (float32), G-34.
-    const double E = double(tu_.checkTimeEarly * speed_) * 1000.0, HE = tu_.hammerTimeEarly * 1000.0;
+    const double HE = tu_.hammerTimeEarly * 1000.0;
     const double lateS = double(tu_.checkTimeLate * speed_);
+    // The early edge: float64(note) <= now, now = the check's clock (checkNow,
+    // gameplay-notes-r2.md A2 steps 1-3 and B2): no separate early term.
+    const double earlyEdge = double(checkNow(now));
     auto lateFor = [&](size_t k, double late) {
         // Capped at split_late_percent of the gap to the next note [C 0x8211FA28].
         if (k + 1 < n) return std::min(late, double(notes[k + 1].time - notes[k].time) * tu_.splitLatePercent);
@@ -571,7 +574,7 @@ void Player::frame(double now, double dt, const FrameInput& raw) {
     if (forgivingHopos && !in.strum && !candidate && in.frets) candidate = highest(in.frets);
     // 5. The scan [C 0x82120260-0x82120880].
     bool hitSomething = false;
-    for (size_t k = cur_; k < n && double(notes[k].time) <= base + E; ++k) {
+    for (size_t k = cur_; k < n && double(notes[k].time) <= earlyEdge; ++k) {
         const TrackNote& note = notes[k];
         if (strumActive) {
             bool ok = false;
@@ -588,7 +591,7 @@ void Player::frame(double now, double dt, const FrameInput& raw) {
             // The post-tap window: the time until the note leaves its window,
             // capped at the next note [C 0x82120840].
             tapTimerMs_ = double(note.time) - (base - L);
-            if (k + 1 < n) tapTimerMs_ = std::min(tapTimerMs_, double(notes[k + 1].time) - (base + E));
+            if (k + 1 < n) tapTimerMs_ = std::min(tapTimerMs_, double(notes[k + 1].time) - earlyEdge);
             hitSomething = true;
             break;
         }
@@ -600,7 +603,7 @@ void Player::frame(double now, double dt, const FrameInput& raw) {
     const bool chordRest = easyChords && in.fretStrum && easyChordHit_ >= 0 && in.frets &&
                            (in.frets & ~notes[size_t(easyChordHit_)].frets) == 0 &&
                            double(notes[size_t(easyChordHit_)].time) >= base - lateFor(size_t(easyChordHit_), lateS * 1000.0);
-    if (in.strum && !hitSomething && !chordRest && (cur_ >= n || double(notes[cur_].time) > base + E)) {
+    if (in.strum && !hitSomething && !chordRest && (cur_ >= n || double(notes[cur_].time) > earlyEdge)) {
         if (!(tapTimerMs_ >= 0 && (in.frets & tappedMask_))) overstrum(now);
         pendingMs_ = -1;
     }
