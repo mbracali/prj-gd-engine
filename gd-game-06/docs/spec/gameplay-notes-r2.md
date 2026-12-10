@@ -340,9 +340,18 @@ for comparisons. The rule depends on the operator:
   - a native's name is called;
   - comparison operators dereference name operands through globals;
   - logical operators treat names as 0.
-- **UNKNOWN:** how a lone `( name )` with no operator is tested by
-  `fastif` / `if`. The evaluator's final truth test on a name result was
-  not read.
+- **Lone `( ... )` in `if` / `fastif` (resolved):** the condition step
+  evaluates the parenthesised expression.
+  - If the result is not a name, the condition is true when its raw
+    32-bit value is non-zero. For an int that means non-zero; for a
+    float, every value except +0.0 (-0.0 counts as true).
+  - If the result is a name (for example `fastif ( isSinglePlayerGame )`
+    with no operator), the name is run as a command, exactly like
+    `fastif isSinglePlayerGame`: a script is called and its returned
+    `$true` / `$false` decides, and a native is called. A name with no
+    global counts as true, except in one VM state (UNKNOWN which).
+  - So a bare script name is called when it is the whole condition, and
+    counts as 0 when it is an operand of `or` / `and`.
 
 ### U2. Screen element z (screens.md 1.2 corrected)
 
@@ -442,3 +451,56 @@ last time.
   m = 1, 7, 9 and m >= 6.
 - **Tapes:** the coop tapes (`dreampolice_coop-guitar-expert-bass-expert_*`).
   The HUD frame is checked against p1 + p2 runs.
+
+### G-17 follow-up. How `rightx` is scaled (native `GuitarGetAnalogueInfo`)
+
+- The controller layer keeps each stick axis as one byte; the axis value
+  is v = byte - 128, from -128 to 127. -128 is treated as -127.
+- `rightx` (and `righty`, `leftx`, `lefty`) = 0 if v = 0. Otherwise
+  float32((v - 50) x 0.012987013) for v > 0, and float32((v + 50) x
+  0.012987013) for v < 0. 0.012987013 is 1/77.
+- So |v| = 127 maps to +/-1.0, with an offset of 50 steps.
+- There is no clamp: |v| from 1 to 49 gives the opposite sign (v = 1 gives
+  -0.636). Only v = 0 gives exactly 0.
+- For controllers 4 and up, every stick value is 0.
+- With rest -0.76 (the default calibration), the bar at rest sits near v =
+  -108.5.
+- The step from the controller's 16-bit axis to the byte (most likely the
+  high byte + 128) is UNKNOWN. It is inside the platform input layer.
+- Combined with the script (G-17/G-19): px = (rightx + 0.76) / 1.76,
+  clamped at 0, and a gain needs a change in px above 0.03 between
+  frames. That is about 4 byte steps (0.03 x 1.76 x 77 = 4.07): 5 steps
+  always, 4 steps never.
+- That fits the lab's "small swings give nothing" better than a dead
+  zone does.
+- Tape: `dreampolice_expert_whammy_1/_2` (compare whammy_raw >> 8
+  steps per frame).
+
+### V1. Camera framing failures (z_hof, z_JPPlay, z_MaxsKC): partial
+
+- **What the failing shots share:** all three aim at a band member:
+  - `z_hof` `STAGE_High01`: HandCam, `LockTo` / `lookat` Guitarist,
+    `lookatbone` `bone_chest`, FOV 37, `screenoffset` (-1.311, 0.275);
+  - `z_JPPlay` `SINGER_CloseUp04`: `lookatbone` `bone_head`,
+    `screenoffset` (-0.382, -0.462);
+  - `z_MaxsKC` `SINGER_Vert_Up01`: TwoCam, `cam1` `lookatbone`
+    `Bone_Brow_Mid`, `screenoffset` (0.000, -0.922).
+
+  Each has `lookat` + `lookatbone` + a non-zero `screenoffset`, and two
+  have an offset beyond +/-0.9. No per-venue camera override or FOV rule
+  was found. These venues only have more shots with large offsets.
+- **What the camera reader does with these keys:**
+  - `lookat` and `lookatbone` are read into the camera setting; `lookat
+    = world` disables the look-at.
+  - `lookatpos` is an optional fixed world point.
+  - `screenoffset` is read as a pair (screen x, y).
+  - Other keys it reads: `hfov`, `usingcameracoordinates`,
+    `locktoworldorientation`, `locktobone`, `facing`.
+- **Not yet read:** how the per-frame camera applies the look-at with
+  `screenoffset`. It is most likely a rotation that places the bone at
+  that screen position, but this is UNKNOWN. `stage.md` 2.5 lists
+  `screenoffset` without that math.
+- **Next step:** read the camera per-frame code that consumes the
+  setting; it is copied by the camera-setting copy step.
+- **Lab check:** one capture of `STAGE_High01` with the guitarist's
+  chest position on screen.
