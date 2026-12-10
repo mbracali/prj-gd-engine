@@ -355,6 +355,25 @@ Resolved from code and checked on
 
 - Per player: a hit raises the hitting player's own run, notes hit and
   total notes; none of these is shared.
+- **A miss breaks both streaks, resolved from code (research 4).** In
+  these three modes, with both players present, a missed note (a note
+  that passes the window, or a wrong strum that counts as a miss) adds 1
+  to the missing player's own total notes and then sets both players'
+  runs to 0. An unnecessary note (overstrum with nothing to hit) also
+  sets both runs to 0 and changes no note count. Nothing else of the
+  partner changes: not its notes hit, not its total notes, not its meter,
+  not its score or star power. In every other mode (one player, face-off,
+  battle) only the missing player's run is reset.
+  - Multiplier-off cue: the combined run before the miss (player 1's run
+    + player 2's) picks the cue: >= 30 the 4x-off cue, >= 20 the 3x-off
+    cue, >= 10 the 2x-off cue, < 10 none. In these modes the cue is
+    started twice, once for player 1 and once for player 2, whoever
+    missed (one player: once, for that player, from the own run).
+  - Lab: `dreampolice_qp2p-guitar-medium-bass-medium_early-miss` (no
+    player 1 input): 21 lines where player 1's miss (total notes +1)
+    sets player 2's streak to 0 with player 2's notes hit, total notes
+    and meter unchanged (line 1402: p2 streak 1 -> 0; line 2261: 17 ->
+    0). The `coop` tapes have no miss while a streak is running.
 - Multiplier of a hit, with both players present: from the sum of both
   players' runs, read after the hitter's own run went up for this hit: 1
   when the sum is < 10, 2 when < 20, 3 when < 30, else 4; doubled while

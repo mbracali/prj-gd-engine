@@ -794,7 +794,7 @@ song's end. Keys, in this order:
 | `rng_a` | [u32, u32, u32] | generator A words (x, a, c) at the start of the frame; line 0 also has `rng_b` |
 | `draws` | array of [n, result] | every generator A draw of the frame, in order (n = range size) |
 | `notes` | array of [kind, time, note, length] | chart notes handled this frame, kind = `cam`, `light`, `anim`, `drums`, `crowd`, `event` |
-| `cam` | object | `table` (array name), `index` (in the table), `name`, `type`, `start_ms`, `len_ms`, `pos` [x,y,z], `quat` [x,y,z,w], `fov` (deg), `lock` (object name), `dof` (screen-effect name), `crowd` (0/1) — values as used to draw this frame |
+| `cam` | object | `table` (array name), `index` (in the table), `name`, `type`, `start_ms`, `len_ms`, `pos` [x,y,z], `quat` [x,y,z,w], `fov` (deg), `lock` (object name), `dof` (screen-effect name), `crowd` (0/1), `pre_shake` {`pos`, `quat`} (the morphed camera before shake) — values as used to draw this frame |
 | `light` | object | `mood`, `perf`, `snap` (last played), `remembered`, `counter`, `blend_s`, `override` (colour name or `off`), `lights`: for the venue's 4 sample lights below, [r, g, b, intensity] after blending |
 | `band` | object | per member present (`Guitarist`, `Bassist`, `Rhythm`, `vocalist`, `vocalist2`, `Drummer`): `profile`, `body`, `stance`, `anim` (clip name), `anim_t` (s into the clip), `blend` (0-1 of the newest clip), `root` [x,y,z], `bones`: world positions of `head`, `chest`, `l_hand`, `r_hand` [x,y,z] |
 
@@ -809,12 +809,18 @@ A[i][j] = m[4*j + i] (the transpose of the logged upper-left 3x3) and
 p = (x, y, z, w) the unit quaternion of A (column-vector convention). Then
 `quat` = p * (0, 1, 0, 0) = (-z, w, x, -y) (a half turn about the camera's
 own Y axis), sign chosen with w >= 0 (q and -q are the same rotation; a
-comparison should accept both). The drawn camera (with the TwoCam morph and
-shake applied) is the struct passed as r7 to the third 821C3AA0 call of the
-frame (the render camera): quat (x, y, z, w) at +0x00 in the
-p convention above (apply the same (-z, w, x, -y)), pos [x, y, z] at
-+0x20. The first two calls are the shot's two end cameras (cam1, cam2);
-the drawn fov is the shot camera's fov (the second call's fov). In GHA the
+comparison should accept both). The drawn camera (lab, research 4,
+replaces the earlier "third call" reading, which logged stack contents
+before the call, not the camera): the venue camera update evaluates the
+shot's two end cameras (cam1, cam2; position, matrix, fov), morphs them
+(position lerp, matrix slerp, fov lerp by the TwoCam factor), applies
+shake, then the cut blends, and stores the result as the camera that is
+drawn: position, matrix (same row layout as above, same quat rule) and
+fov. Stage tapes from 2026-12-10 17:30 hold that stored camera as
+`cam.pos` / `cam.quat` / `cam.fov`, and the morphed camera before shake as
+`cam.pre_shake` {`pos`, `quat`}. A second camera object is updated every
+frame too, parked at (500, -100, -100), fov 68; it is not the venue view.
+In GHA the
 original's camera shot draws are not reproducible run to run (generator A
 is shared with worker-thread effect draws), so a lab stage tape only holds
 the moments where both recordings agree.

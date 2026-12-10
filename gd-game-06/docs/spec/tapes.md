@@ -170,6 +170,21 @@ written once, at the top level.
 every judged hit of the frame, and the hit-note events raised before it, go
 to the player whose note was hit.
 
+Exception, a recording artefact (not game behaviour): until both players
+have hit at least one note, all hits of a line are counted in player 1's
+`judged_hit_calls` and `hit_note_events`, and player 2's are 0. The game
+judges each player's hits separately from the first note; the recorder
+only learns which hits belong to player 2 once it has seen hits from both
+players. So when player 2 hits before player 1 has hit anything, player
+2's hits show up in player 1's two counter columns, while `notes_hit`,
+`streak`, `score` and `total_notes` are each player's own (example:
+`dreampolice_coop-guitar-easy-bass-easy_early-miss`, 11 lines, and
+`dreampolice_qp2p-guitar-medium-bass-medium_early-miss`, 55 lines, where
+player 1's counters are 1 while player 1's `notes_hit` stays 0 and player
+2's goes up). A replay should
+compare these two columns as the sum of both players' values on lines
+before player 1's first hit (or skip them there).
+
 - Name: `<song>_<mode>-<p1 part>-<p1 difficulty>-<p2 part>-<p2
   difficulty>_<inputs>_<n>.jsonl`. `<mode>` is `coop` (game mode p2_coop), `qp2p`
   (game mode p2_quickplay, the two-player quickplay), `faceoff` or `battle`. A part is `guitar` or `bass`. Example:
