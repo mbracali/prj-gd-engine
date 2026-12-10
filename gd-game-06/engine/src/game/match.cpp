@@ -741,31 +741,56 @@ void Match::frame(double now, double dt, const std::array<FrameInput, 2>& live) 
     }
     // Co-op star power deploy (gameplay-notes-r2.md B).
     if (setup_.mode == GameMode::Coop) {
-        // The prompt (showing_raise_axe) is up for 1.24 s of script waits
-        // from the first accepted press (its exact frame edge: UNKNOWN); while
-        // it is down each player's ready flag is cleared.
-        if (raiseAxeStart_ >= 0 && !raiseAxeShowing(now)) raiseAxeStart_ = -1;
-        if (raiseAxeStart_ < 0) starReady_ = {false, false};
+        // The prompt script show_coop_raise_axe_for_starpower (gameplay-notes-
+        // r2.md Round 13): queued by the first press, it first runs on the
+        // next frame, before the checks (newest script first): showing_raise_
+        // axe = 1, then waits 0.2 s and 8 x 0.13 s (each wait counts its start
+        // frame's delta and ends on the frame its sum reaches the length; the
+        // next starts on that frame), then showing_raise_axe = 0 at once. At
+        // 60 fps: 1 on frames P+1 .. P+67, 0 from P+68.
+        {
+            const float step = float(dt / 1000.0);
+            if (raiseAxeQueued_) {
+                raiseAxeQueued_ = false;
+                raiseAxeShowing_ = true, raiseAxeStart_ = now, ++counters_.raiseAxe;
+                raiseAxeWait_ = 0, raiseAxeAcc_ = step;
+            } else if (raiseAxeShowing_) {
+                raiseAxeAcc_ += step;
+            }
+            static constexpr float kWaits[9] = {0.2f, 0.13f, 0.13f, 0.13f, 0.13f, 0.13f, 0.13f, 0.13f, 0.13f};
+            while (raiseAxeShowing_ && raiseAxeAcc_ >= kWaits[raiseAxeWait_]) {
+                if (++raiseAxeWait_ == 9) {
+                    raiseAxeShowing_ = false, raiseAxeStart_ = -1;
+                    break;
+                }
+                raiseAxeAcc_ = step;  // the next wait starts on this frame, its delta counted
+            }
+        }
         // star_power_coop_trigger_ms (1,000): both flags cleared when a frame
         // step is over it (a stall guard, not the window).
         if ((starReady_[0] || starReady_[1]) && dt > double(tuning_->starPowerCoopTriggerMs)) starReady_ = {false, false};
-        // Each player's check (gameplay-guitar.md 11, two players): an
+        // Each player's check (gameplay-guitar.md 11, two players): with
+        // showing_raise_axe 0 the player's own ready flag is cleared; then an
         // accepted press (>= 50 of the presser's own amount) marks the player
-        // ready and starts the prompt unless the presser's star power is in
-        // use or the prompt is already up (a second press does not restart it).
+        // ready and queues the prompt unless the presser's star power is in
+        // use or the prompt is already running (a second press does not
+        // restart it).
+        bool anyPress = false;
         for (int k = 0; k < 2; ++k) {
             const Player& pl = *sides_[size_t(k)].player;
+            if (!raiseAxeShowing_) starReady_[size_t(k)] = false;
             bool pressed = false;
             for (const PlayerEvent& e : pl.events())
                 if (e.kind == PlayerEvent::Kind::Trigger && pl.stats().starPower >= 50.0f) pressed = true;
             if (!pressed) continue;
+            anyPress = true;
             starReady_[size_t(k)] = true;
-            if (raiseAxeStart_ < 0 && !pl.stats().starPowerActive) raiseAxeStart_ = now, raiseAxeBy_ = k, ++counters_.raiseAxe;
+            if (!raiseAxeShowing_ && !raiseAxeQueued_ && !pl.stats().starPowerActive) raiseAxeQueued_ = true, raiseAxeBy_ = k;
         }
         // After both checks: both ready while the prompt shows deploys for
         // both on this frame, whichever player pressed second. p2_coop
         // (online / debug) never deploys here (gameplay-notes-r2.md B3).
-        if (!setup_.coopNetworkDeploy && starReady_[0] && starReady_[1] && raiseAxeStart_ >= 0 &&
+        if (anyPress && !setup_.coopNetworkDeploy && starReady_[0] && starReady_[1] && raiseAxeShowing_ &&
             !sides_[0].player->stats().starPowerActive && !sides_[1].player->stats().starPowerActive) {
             // After both players' frame steps: the drain starts 2 frames
             // after the deploy frame (MATCH G-22), as in one player.

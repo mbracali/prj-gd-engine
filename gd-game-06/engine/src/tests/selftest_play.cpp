@@ -815,13 +815,19 @@ bool playChart(const Globals& g, const SongInfo& song, const Chart& chart, PlayT
     // Co-op deploy (gameplay-notes-r2.md B, B3), before the first note: one
     // player presses, the other `gap` ms later; both at 60 unless noted. The
     // deploy lands on the second press's frame, whichever player presses
-    // second (gameplay-guitar.md 11); p2_coop offline never deploys.
+    // second (gameplay-guitar.md 11); p2_coop offline never deploys; the
+    // window is showing_raise_axe in frames (Round 13).
     if (!chart.notes(Part::Guitar, 3).empty() && !chart.notes(Part::Rhythm, 3).empty()) {
         // want: the deploy frame less the second press's frame, or none (-1).
         struct Case { double gap; float sp2; bool p1Second; bool network; int want; };
         for (const Case& c : {Case{500, 60, false, false, 0}, Case{900, 60, false, false, 0}, Case{1100, 60, false, false, 0},
                               Case{1300, 60, false, false, -1}, Case{500, 40, false, false, -1}, Case{500, 60, true, false, 0},
-                              Case{1100, 60, true, false, 0}, Case{500, 60, false, true, -1}, Case{500, 60, true, true, -1}}) {
+                              Case{1100, 60, true, false, 0}, Case{500, 60, false, true, -1}, Case{500, 60, true, true, -1},
+                              // Round 13: showing_raise_axe is 1 on frames P+1 .. P+67 (60 fps):
+                              // 67 frames apart deploys, 68 does not; both on frame P does not.
+                              Case{67 * 1000.0 / 60.0 - 0.5, 60, false, false, 0}, Case{68 * 1000.0 / 60.0 - 0.5, 60, false, false, -1},
+                              Case{67 * 1000.0 / 60.0 - 0.5, 60, true, false, 0}, Case{68 * 1000.0 / 60.0 - 0.5, 60, true, false, -1},
+                              Case{0, 60, false, false, -1}}) {
             MatchSetup ms;
             ms.mode = GameMode::Coop, ms.players = 2;
             ms.coopNetworkDeploy = c.network;

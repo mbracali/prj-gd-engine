@@ -141,11 +141,12 @@ public:
 
     // -- co-op Star Power: the raise-axe prompt (show_coop_raise_axe_for_starpower) [C 0x82112850].
     double raiseAxeStart() const { return raiseAxeStart_; }
-    bool raiseAxeShowing(double now) const { return raiseAxeStart_ >= 0 && now < raiseAxeStart_ + kRaiseAxeMs; }
+    // showing_raise_axe (gameplay-notes-r2.md Round 13): set by the prompt
+    // script's first run, cleared when its waits end.
+    bool raiseAxeShowing(double /*now*/) const { return raiseAxeShowing_; }
     // The player who raised first (0 / 1): the prompt shows on the other's
     // side, P1 raising -> P2's (865,240), P2 -> P1's (415,240) [C 0x82112850].
     int raiseAxeBy() const { return raiseAxeBy_; }
-    static constexpr double kRaiseAxeMs = 1240;  // 0.2 s + 8 x 0.13 s of script waits (gameplay-notes-r2.md B)
 
     // -- battle state (the HUD and highway read it)
     struct BattleSide {
@@ -245,8 +246,13 @@ private:
     BossProps boss_;
     Outcome outcome_ = Outcome::None;
     double lastNoteEnd_ = 0;
-    double raiseAxeStart_ = -1;
+    double raiseAxeStart_ = -1;  // the prompt script's first run (song ms), -1: none
     int raiseAxeBy_ = 0;
+    // show_coop_raise_axe_for_starpower: queued on the first press, run from
+    // the next frame; its waits (0.2 s, 8 x 0.13 s) in frame deltas.
+    bool raiseAxeQueued_ = false, raiseAxeShowing_ = false;
+    int raiseAxeWait_ = 0;
+    float raiseAxeAcc_ = 0;
     std::array<bool, 2> starReady_{};
     std::mt19937 rng_;
     ScriptRandom ownRandom_;
