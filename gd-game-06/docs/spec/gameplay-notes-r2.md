@@ -885,9 +885,13 @@ phrase**
     `change_stars_to_gems` first if star power is active). This holds
     for (a) as well: an overstrum right after hitting a note of a phrase
     still in progress loses it.
-  - Inside an EARLIER phrase only: `star_miss_note` runs but there is no
-    advance, so it changes only star gems older than the current
-    phrase start (normally none). In effect, nothing.
+  - Inside an EARLIER phrase only: `star_miss_note` runs, with no
+    advance. It turns plain every star gem of the player whose note time
+    is before the current window's start. The window can already be on
+    the next phrase, because gem creation moves it (Round 11). In that
+    case this includes the rest of the earlier phrase, so that phrase is
+    LOST. (Corrected in Round 12: the earlier text "normally none, in
+    effect nothing" was wrong; tape `overstrum-phrase` line 2963.)
   - Inside no phrase: nothing.
 - The handler does not touch `star_power_sequence` or
   `star_power_note_count`.
@@ -1066,3 +1070,58 @@ phrase**
     (it goes from phrase 3 to phrase 4 there);
   - check that 202-204 draw with the plain gem material, not the
     star-power material, between 72.96 s and their hits.
+
+## Round 12 (round 9 fix; battle phrase window)
+
+### (1) `star_miss_note` and an earlier phrase (fixes Round 9)
+
+- `star_miss_note` changes every gem of that player whose recorded type
+  is `star` and whose note `time` is before the player's current window
+  start. Each such gem gets:
+  - type `gem`;
+  - the plain gem material (the hammer-on material for a hammer-on);
+  - its `star` and `last` removed.
+- The window start is read when the event begins.
+- Gem creation moves the window forward as soon as a gem past the
+  current window's end is created (Round 11). So once the next phrase's
+  first gem exists, every remaining gem of the earlier phrase is
+  "before the start".
+- Tape `overstrum-phrase`, line 2963:
+  - the last passed note, 86, is in phrase 1;
+  - the window is already on phrase 2 (note 93 has been created);
+  - the overstrum runs `star_miss_note` with no advance;
+  - this turns the rest of phrase 1 plain, so phrase 1 is lost.
+- Round 9 is corrected in place.
+
+### (2) Battle: how the phrase window is ordered
+
+- One phrase array per player, and only one. Nothing is stacked across
+  difficulties or players.
+- `setup_gemarrays` → `reset_star_array` sets the player's
+  `current_song_star_array` to a disc array named from:
+  - the song prefix;
+  - the part: `` (lead), `rhythm_`, or the coop prefix (`guitarcoop_` /
+    `rhythmcoop_`) when the coop rule applies;
+  - THAT player's own difficulty.
+- The array's name depends on the mode:
+  - `p2_battle`, or `boss_battle` = 1: `<song>_<part><difficulty>_starbattlemode`;
+  - otherwise: `<song>_<part><difficulty>_star`.
+- The same script sets `current_star_array_entry` to 0. In battle it
+  also sets `sp_phrases_total` to 0.
+- The window is that array's entry at `current_star_array_entry`:
+  - start = element 0;
+  - end = start + element 1;
+  - count = element 2.
+- The window is cached per player and reloaded whenever the player's
+  array name or entry index changes.
+- A move takes the next index while index < array size - 1. Otherwise
+  there is no window.
+- The order is the array's own index order on disc. Nothing sorts it,
+  and the note's own phrase is not looked up.
+- So in battle each player walks their own `..._starbattlemode` array
+  for their own difficulty, in disc order, with the same window rules as
+  single play (Rounds 8-12). A port should use that array and the
+  moving index, not the note's own phrase.
+- Whether the battle array's entries differ from `..._star` (battle
+  phrases are the attack phrases) is data. That comparison is not made
+  here.
