@@ -848,7 +848,16 @@ for those speeds.
   shrinks by the factor and stays the same in wall-clock time.
 - The song, guitar, extra and crowd streams play at the factor x 100%.
 
-Not taped (every lab tape ran at 1.0).
+Lab (`dreampolice_expert_bot-slow` _1 and _2, 19,509 lines, speed
+factor 0.8 set by the lab in the quickplay flow, not through the
+practice menu, so the practice lead-in and sections are not covered;
+`tapes.md`): every frame's `delta` is 0.0133333346 (float32 of 1/60 x
+0.8), and the song time steps by it from the lead-in (line 0 at
+-7.986666665). The autoplay hits all 658 notes (first on line 859,
+3.466667745 s) for a score of 218,179, against 217,905 at speed 1.0
+(`dreampolice_expert_bot`); where the 274 points come from is not analysed (`UNKNOWN`). The last
+line holds at 249.720024242 s (249.800013445 at 1.0). The windows'
+scaling is not tested by an autoplay tape.
 
 ## 13. Star phrases: award and loss (from code, research 2; checked on tapes)
 

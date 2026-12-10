@@ -20,6 +20,10 @@ byte-identical.
   time fixed at exactly 1/60 s (every frame's measured time is 1/60 s; the
   game's own frame-time rules then apply). Song and difficulty are in the
   file name. Tapes whose name ends in `-30fps` use 1/30 s instead.
+- Speed: tapes whose `<inputs>` ends in `-slow` ran with the speed factor
+  0.8, set by the lab before the song in the quickplay flow (not through
+  the practice menu); their `delta` is 0.0133333346
+  (`gameplay-guitar.md` 12).
 - Controller: player inputs come from a controller of device subtype
   "guitar alternate" (7). The game takes it as a guitar, not a pad: the
   strum bar strums, and a held fret pattern can be strummed again without
