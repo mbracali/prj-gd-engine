@@ -202,6 +202,30 @@ each kind byte-identical with its twin), so a battle replay feeds the
   entries.
 - A pair counts as identical only when both of its tapes were recorded
   on the same lab build, so both are of the same revision.
+- Revision 2 battle pairs are the one exception to byte-identical
+  pairs. The game's random sequence drifts between lab runs, so two runs
+  with the same inputs can draw different `gen` values. Such a pair
+  counts only when all of these hold:
+  - every column except `random` is byte-identical on every line;
+  - the `random` values may differ, but they give the same attacks on
+    every line;
+  - each tape replays identical on its own, fed its own `gen` values; if
+    either one does not, the pair does not count.
+  No unseeded battle pair recorded so far meets these conditions.
+- Why the values drift (lab): the game draws its visual effects from the
+  same generator on other threads, and on the main thread one draw (its
+  purpose is `UNKNOWN`) comes on a frame that depends on host timing (dreampolice: tick 1254 in
+  one run, 1372 in another). Which value a script's request receives
+  then depends on host thread timing, not on the inputs.
+- Tapes marked "script draws seeded by the lab": the lab answers the
+  scripts' random requests from a sequence of its own, with a fixed
+  seed, instead of the game's shared generator. The values in `gen` are
+  the ones the game used, so the tape is self-consistent, and both
+  recordings of a pair are byte-identical. The draws themselves are not
+  the original's. What these tapes test is everything after the draw: a
+  replay feeds the `gen` values and compares every other column as
+  usual. Marked tapes:
+  - `dreampolice_battle-guitar-expert-guitar-expert_p1-fire` _1 and _2.
 
 
 - `crt` draws on the gameplay tapes all come from the venue's particle
