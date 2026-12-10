@@ -4,7 +4,7 @@ Updated 2026-12-10. Branch feature/gd06-next-level. Runbook: "20261208 - New gam
 
 ## Gates
 - 0-4 pass, 6 pass (12-10).
-- 5 Gameplay: MATCH 39/50 (78%), replay 128/128 identical (12-10).
+- 5 Gameplay: pass 12-10 (MATCH 50/50, replay 140/140).
 - 7 Stage: venuetest 60/240, chartest, 390 lineups green; 5-moments comparison waits on lab stage tapes (--stagetest ready, 096fb8e3).
 - 8 Modes: pass 12-10 (open research: Q1, cash screen after LEAVE).
 - 9 Universal: pass 12-10.
