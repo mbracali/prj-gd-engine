@@ -26,8 +26,9 @@ const char* perfName(Performance p) { return p == Performance::Poor ? "poor" : p
 
 }  // namespace
 
-void LightShow::init(const Venue& v, const Globals& g, const Chart& chart) {
+void LightShow::init(const Venue& v, const Globals& g, const Chart& chart, size_t counter) {
     v_ = &v, g_ = &g;
+    counter_ = counter;
     notes_ = chart.lightshow;
     std::stable_sort(notes_.begin(), notes_.end(), [](const ChartEvent& a, const ChartEvent& b) { return a.time < b.time; });
     offsetMs_ = qbNumber(g, K("lightshow_offset_ms"), 100);
@@ -290,14 +291,17 @@ void LightShow::applyNote(const ChartEvent& e, double t) {
 }
 
 void LightShow::update(double ms, const PerfTimeline& perf) {
-    // lightshow_iterator runs with time_offset = gem offset + lightshow_offset_ms:
-    // a note fires lightshow_offset_ms early [I: the sign].
+    // The light-show iterator (stage.md 2.1) checks its notes once per game
+    // frame: a note is due when song time + gem_offset + lightshow_offset_ms
+    // >= its time, and is handled on that frame, at the frame's song time
+    // (the blend starts there). gem_offset is the gem scroller's (-66 on the
+    // 360, gameplay-notes-r2 Round 23). Called once per game frame (`ms`).
     for (;;) {
-        const double tNote = noteAt_ < notes_.size() ? double(notes_[noteAt_].time) - offsetMs_ : 1e300;
+        const double tNote = noteAt_ < notes_.size() ? double(notes_[noteAt_].time) - (offsetMs_ + gemOffsetMs_) : 1e300;
         const double tPerf = perfAt_ < perf.changes.size() ? perf.changes[perfAt_].first : 1e300;
         const double t = std::min(tNote, tPerf);
         if (t > ms) break;
-        now_ = std::max(now_, t);
+        now_ = std::max(now_, std::min(ms, tPerf <= tNote ? tPerf : ms));
         if (tPerf <= tNote) {
             const Performance p = perf.changes[perfAt_++].second;
             if (p == perf_) continue;

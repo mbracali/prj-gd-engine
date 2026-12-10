@@ -161,3 +161,93 @@ Status: ANSWERED from code (research, 2026-12-10). See gameplay-notes-r2.md,
    wait in the boss branch, counted from the paused KO frame: 12 frames
    at 1/60 s (6 at 1/30 s). Frame time only, nothing loaded.
 5. Confirmed: the counters hook game-wide hit natives.
+
+## Q4. Stage lights against the lab stage tapes (gate 7)
+
+Source: the lab stage tapes of 2026-12-10 (`tapes/gd06/stage/*_bot_1.jsonl`)
+against `--stagetest` (60 FPS, bot, 360 offsets). Lights match 80 of 116
+samples after the fix below; 36 differ. Each sample is [r, g, b, intensity]
+of one of the 4 poor01 sample lights (stage.md 4.1).
+
+Fixed in our code (needs a spec line): the light-show iterator's offset is
+the gem scroller's `gem_offset` (-66 on the 360, Round 23) + 100, so a light
+note is handled 34 ms before its time, on the first game frame whose song
+time reaches it, and a snapshot blend starts at that frame's song time.
+stage.md 2.1 says "the song's gem_offset (0)". With 100 ms the tapes fail;
+with 34 ms and frame times they match, e.g. Hall of Fame M4 (11,600.001 ms,
+note 58 at 11,619): still Verse02, L0 = [255, 46, 46, 0.712]. Please confirm
+that `lightshow_iterator` gets the scroller's gem_offset.
+
+Open (the spec is silent; numbers for the research lane):
+
+1. Blend curve (L-S5). Three mid-blend samples, all from the snapshot
+   values in the disc, with the blend start on the frame above:
+   - Moscow M3 (8,283.334 ms): Blackout01 -> Solo02, 1.0 s blend, frame
+     8,150.000, elapsed 133.33 ms (x = 0.1333). Lab L0 [168.938, 170.243,
+     255, 0.987] = fraction s = 0.04837 on every channel and light.
+   - Maxs KC M1 (6,400.001 ms): Blackout01 -> INTRO01, 1.0 s, frame
+     5,866.667, elapsed 533.33 ms (x = 0.5333). Lab s = 0.5494.
+   - Hall of Fame M3 (11,016.668 ms): flare (0.15 s) then verse 116.67 ms
+     later; lab L0 [114.179, 96.995, 228.457, 0.204].
+   Linear gives s = x (0.133, 0.533). Smoothstep 3x^2 - 2x^3 gives 0.0486
+   and 0.5499: all 12 values within 0.06 of the lab (0.5 of 255 at Hall of
+   Fame M3), but still outside the 1e-4 tolerance, as if the elapsed time
+   were ~0.35 ms shorter. Which curve, and is the elapsed time song time,
+   summed frame dt, or something else?
+2. Colour override (notes 61-69). `lightshow_coloroverrideblend` = 0.4 is
+   used today as a 0.4 mix toward the colour. The lab does not fit a mix, a
+   multiply or a per-channel time lerp toward the colour: the same red
+   override moves different lights by different fractions. Orpheum M1
+   (4,766.667 ms; green at 4,168 then red at 4,520, notes 57 between,
+   snapshot Verse02, blend time 0): lab L0 [255, 162.830, 197.721] (snapshot
+   245, 210, 255), L1 [255, 182.081, 171.280] (255, 236, 222), L2
+   [255, 80.599, 188.556] (209, 109, 255). Green and blue keep their ratio
+   within a light (0.7754, 0.7715, 0.7394) and red goes to 255. Orpheum M2
+   (11,350.001 ms, green at 11,259): L1 [217.216, 255, 208.258], L2
+   [181.499, 187.237, 229.322]. Half-time M5 (60,000 ms, magenta) and Maxs
+   KC M2-M5 (blue, green) differ the same way. How does the override colour
+   combine with the snapshot colour, and over what time?
+3. Performance changes. We re-enter the mood's processor (next snapshot)
+   when our rock-meter band changes. Without that, Half-time M3 (34,833 ms)
+   matches (lab L0 [237.002, 173, 255, 0.54] = Chorus02; ours Chorus03) but
+   Orpheum M3 (25,716.668 ms) breaks (lab Chorus05; without re-entry
+   Chorus04). So the original changes the light performance at other times
+   than our health bands (stage.md 3.2: UNKNOWN). The lab line could carry
+   `light.perf` and `light.counter` (dropped today) to settle it.
+4. The song-start counter (stage.md 3.2: carried over). Our app now carries
+   it from song to song; the stagetest starts at 0. Starting values 1-5 give
+   the same 116 results, so it is not the cause of 3.
+
+Status: OPEN.
+
+## Q5. Stage cameras and bones against the lab stage tapes
+
+`--stagetest` marks a moment "not comparable" when the lab camera fits
+another entry of our shot's array (5 fov, 4 pos, 2 quat values). On the
+comparable moments: fov 15/19, pos 2/16, quat 0/3, rng_a 0/4.
+
+1. Same shot, small position gaps: Maxs KC M1 GUITAR_Closeup01 lab pos
+   [0.80100888, 1.83029258, -1.06117296], ours [0.801090062, 1.83013499,
+   -1.06109691] (0.2 mm); quat lab [0.0199027, -0.9559007, 0.1600356,
+   0.2454515], ours [0.0207330, -0.9584589, 0.1567565, 0.2373900]. Hall of
+   Fame M3/M4 LONGSHOT_Low03 lab [-18.8424683, 2.26028919, 35.4890556],
+   ours [-18.8378754, 2.25311899, 35.4915199] (9 mm, the lab value is the
+   same at both moments). Is a hand-held sway or a look-at on these shots,
+   and what is its signal (L-S4)?
+2. Moving vs. still: Moscow M2 (11,916.668) and M3 (8,283.334) have the
+   same lab pos [-1.99393308, 4.31272936, 22.8259468], fov 98, so the lab
+   camera does not move over 3.6 s; ours, LONGSHOT_High02 (start 8,170, 7,489
+   ms), moves from x = -3.487 to -2.740. Orpheum M2 (11,350.001) and M4
+   (14,266.668): lab pos [0.705266953, 2.74355412, -5.09173727], fov 52 at
+   both; ours STAGE_Orbit_CCW01 then SINGER_Medium06. Which shot holds still
+   that long?
+3. Bones: world space and the bone origin are right. Where our clip is the
+   original's (Maxs KC vocalist, GH3_Singer_Steven_MovinOut_1), bone_head,
+   bone_chest and bone_palm_l/r are within 0.000-0.014 m of the lab. The
+   larger gaps come from other clips (generator A, not repeatable) and, at
+   Orpheum M1, the guitarist standing 0.54 m further in -z on every bone
+   (placement, not convention). The drummer's r_hand at Orpheum is constant
+   in the lab ([0.11165, 1.57072, -2.4536] at M1 and M2) and ~0.25 m from
+   our bone_palm_r: is the drummer's right hand held by an IK target there?
+
+Status: OPEN.

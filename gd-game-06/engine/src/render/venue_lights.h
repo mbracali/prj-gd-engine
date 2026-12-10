@@ -41,10 +41,15 @@ struct HousingState {
 
 class LightShow {
 public:
-    void init(const Venue& v, const Globals& g, const Chart& chart);
+    // `counter`: the "next snapshot" counter k at song start (stage.md 3.2: set
+    // to 0 only at boot, it carries over from song to song).
+    void init(const Venue& v, const Globals& g, const Chart& chart, size_t counter = 0);
+    size_t counter() const { return counter_; }
     // Advances to song time `ms`: the lightshow notes and the performance's
     // changes in time order.
     void update(double ms, const PerfTimeline& perf);
+    // The gem scroller's gem_offset (ms): part of the iterator's offset (stage.md 2.1).
+    void setGemOffset(double ms) { gemOffsetMs_ = ms; }
     // Every venue light's values at song time `ms` (indexed as Venue::lights).
     void evaluate(double ms, std::vector<LightState>& out) const;
     // A node flag (createdonprogress / createdfromvariable): LS_ALWAYS, the
@@ -88,6 +93,7 @@ private:
     size_t noteAt_ = 0;
     double now_ = -1e18;
     double offsetMs_ = 100;  // lightshow_offset_ms [C]
+    double gemOffsetMs_ = 0;
     double defaultBlend_ = 0.15, blend_ = 0.15;  // lightshow_defaultblendtime, LightShow_SetTime [C]
     bool timeEnabled_ = true;
     float overrideMix_ = 0.4f;  // lightshow_coloroverrideblend [C; I: a mix amount]

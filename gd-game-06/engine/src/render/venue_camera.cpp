@@ -258,6 +258,26 @@ CamPose CameraDirector::world(const Keyed& k) const {
     return p;
 }
 
+std::vector<CameraDirector::Candidate> CameraDirector::candidates() const {
+    std::vector<Candidate> out;
+    const qb::Value* arr = shot_.array ? global(shot_.array) : nullptr;
+    if (!arr || arr->type != qb::Type::Array || !arr->arr) return out;
+    for (size_t i = 0; i < arr->arr->values.size(); ++i) {
+        const qb::Struct* e = structOf(&arr->arr->values[i]);
+        if (!e) continue;
+        Candidate c;
+        c.index = int(i);
+        c.name = keyOf(entryField(e, K("name")));
+        const qb::Struct* params = structOf(e->find(K("params"))) ? structOf(e->find(K("params"))) : e;
+        for (const char* n : {"cam1", "cam2", "cam3", "cam4"})
+            if (const Keyed k = readCam(structOf(params->find(K(n)))); k.valid) c.cams.push_back(world(k));
+        if (c.cams.empty())
+            if (const Keyed k = readCam(e); k.valid) c.cams.push_back(world(k));
+        out.push_back(std::move(c));
+    }
+    return out;
+}
+
 void CameraDirector::startShot(double t) {
     // GD06_CAMLOG=1: every shot as it starts (development aid).
     static const bool camLog = std::getenv("GD06_CAMLOG") != nullptr;

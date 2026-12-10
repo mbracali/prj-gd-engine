@@ -124,6 +124,9 @@ Json tapeLine(const VenueStage& st, const ScriptRandom& gen, double ms, long fra
     }
     // band
     if (const Band* band = st.band()) {
+        // The bones at this frame's song time: headless, nothing else evaluates
+        // the poses (draws do), so e.world would be a stale frame's.
+        const_cast<Band*>(band)->evaluate(ms);
         Json b = Json::object();
         for (const Band::Entry& e : band->members()) {
             if (!e.model) continue;
@@ -155,6 +158,24 @@ Json tapeLine(const VenueStage& st, const ScriptRandom& gen, double ms, long fra
                     }
                 }
             mem.set("bones", bones);
+            if (SDL_getenv("GD06_STAGETEST_BONES")) {
+                // Diagnostic: the skeleton's head / chest / hand bone names.
+                std::string names;
+                for (const auto& [key, idx] : e.anim.rig().index) {
+                    std::string n = nameOf(key), l = n;
+                    for (char& ch : l) ch = char(std::tolower(static_cast<unsigned char>(ch)));
+                    if (l.find("hand") != std::string::npos || l.find("palm") != std::string::npos || l.find("wrist") != std::string::npos ||
+                        l.find("chest") != std::string::npos || l.find("head") != std::string::npos || l.find("spine") != std::string::npos)
+                        names += " " + n;
+                }
+                (void)names;
+                Json all = Json::object();
+                for (const auto& [key, idx] : e.anim.rig().index) {
+                    venue::Vec3 p;
+                    if (band->bonePos(m.object, key, p)) all.set(nameOf(key), vec(p.data(), 3));
+                }
+                mem.set("all_bones", all);
+            }
             b.set(nameOf(m.object), mem);
         }
         line.set("band", b);
@@ -162,34 +183,108 @@ Json tapeLine(const VenueStage& st, const ScriptRandom& gen, double ms, long fra
     return line;
 }
 
+// The tally key of a compared path (stage.md 4.1 keys): band members folded
+// together (band.Guitarist.bones.head[0] -> bones), the light samples ->
+// lights, array indices dropped.
+std::string keyOfPath(const std::string& path) {
+    std::string k;
+    for (size_t i = 0; i < path.size(); ++i) {
+        if (path[i] == '[') {
+            i = path.find(']', i);
+            if (i == std::string::npos) break;
+            continue;
+        }
+        k += path[i];
+    }
+    if (k.rfind("band.", 0) == 0) {
+        if (k.find(".bones.") != std::string::npos) return "bones";
+        const size_t dot = k.find('.', 5);
+        return dot == std::string::npos ? k : "band." + k.substr(dot + 1);
+    }
+    if (k == "light.lights") return "lights";
+    return k;
+}
+
+struct Tally {
+    int match = 0, total = 0, notComparable = 0;
+};
+
+bool numClose(double w, double g) { return std::fabs(w - g) <= 1e-4 * std::max(1.0, std::fabs(w)); }
+
 // Compares `got` to `want` (stage.md 4.1: every key but frame, dt, draws);
 // numbers within 1e-4 x max(1, |value|) (the 32-bit floats printed with 9
-// digits; venuetest's tolerance). Keys `want` has and `got` lacks are listed
-// apart (`missing`: what our tape does not produce yet).
-void compare(const Json& want, const Json& got, const std::string& path, std::vector<std::string>& diffs, std::vector<std::string>& missing) {
+// digits; venuetest's tolerance). One item per scalar and per array of
+// numbers (a vector: pos, quat, a light sample, a bone); `quat` matches as q
+// or -q (stage.md 4.1). Keys `want` has and `got` lacks are listed apart
+// (`missing`: what our tape does not produce yet) and count as differences.
+// `skip`: a key prefix not compared (counted not comparable).
+void compare(const Json& want, const Json& got, const std::string& path, std::vector<std::string>& diffs, std::vector<std::string>& missing,
+             std::map<std::string, Tally>* tally = nullptr, const std::string& skip = std::string()) {
+    auto count = [&](bool ok) {
+        if (!tally) return;
+        Tally& t = (*tally)[keyOfPath(path)];
+        ++t.total;
+        if (ok) ++t.match;
+    };
+    if (!skip.empty() && path.rfind(skip, 0) == 0 && want.type != Json::Type::Object) {
+        if (tally) ++(*tally)[keyOfPath(path)].notComparable;
+        return;
+    }
     if (want.type == Json::Type::Object) {
         for (const auto& [k, v] : want.o) {
-            if (path.empty() && (k == "frame" || k == "dt" || k == "draws" || k == "rng_b")) continue;
+            if (path.empty() && (k == "frame" || k == "dt" || k == "draws" || k == "rng_b" || k == "moment" || k == "song_ms")) continue;
             const std::string p = path.empty() ? k : path + "." + k;
             if (!got.has(k)) {
                 missing.push_back(p);
+                if (!skip.empty() && p.rfind(skip, 0) == 0) continue;
+                // Every item under the missing key counts as a difference.
+                std::vector<std::string> d, m;
+                compare(v, Json(), p, d, m, tally, skip);
                 continue;
             }
-            compare(v, got[k], p, diffs, missing);
+            compare(v, got[k], p, diffs, missing, tally, skip);
         }
         return;
     }
     if (want.type == Json::Type::Array) {
-        if (got.type != Json::Type::Array || got.a.size() != want.a.size()) {
-            diffs.push_back(path + ": " + std::to_string(want.a.size()) + " entries, ours " + std::to_string(got.a.size()));
+        const bool numbers = !want.a.empty() && std::all_of(want.a.begin(), want.a.end(), [](const Json& j) { return j.type == Json::Type::Number; });
+        if (numbers) {
+            bool ok = got.type == Json::Type::Array && got.a.size() == want.a.size();
+            bool okNeg = ok && path.size() >= 4 && path.compare(path.size() - 4, 4, "quat") == 0;
+            for (size_t i = 0; ok && i < want.a.size(); ++i) {
+                const double g = got.a[i].num(1e300);
+                if (!numClose(want.a[i].n, g)) ok = false;
+            }
+            for (size_t i = 0; okNeg && i < want.a.size(); ++i)
+                if (!numClose(want.a[i].n, -got.a[i].num(1e300))) okNeg = false;
+            count(ok || okNeg);
+            if (!(ok || okNeg)) {
+                std::string w = "[", g = got.type == Json::Type::Array ? "[" : got.dump();
+                char b[32];
+                for (size_t i = 0; i < want.a.size(); ++i) std::snprintf(b, sizeof b, "%s%.9g", i ? ", " : "", want.a[i].n), w += b;
+                if (got.type == Json::Type::Array)
+                    for (size_t i = 0; i < got.a.size(); ++i) std::snprintf(b, sizeof b, "%s%.9g", i ? ", " : "", got.a[i].num(0)), g += b;
+                diffs.push_back(path + ": " + w + "], ours " + g + (got.type == Json::Type::Array ? "]" : ""));
+            }
             return;
         }
-        for (size_t i = 0; i < want.a.size(); ++i) compare(want.a[i], got.a[i], path + "[" + std::to_string(i) + "]", diffs, missing);
+        if (got.type != Json::Type::Array || got.a.size() != want.a.size()) {
+            diffs.push_back(path + ": " + std::to_string(want.a.size()) + " entries, ours " + std::to_string(got.type == Json::Type::Array ? got.a.size() : 0));
+            for (size_t i = 0; i < want.a.size(); ++i) {
+                std::vector<std::string> d, m;
+                compare(want.a[i], i < got.a.size() && got.type == Json::Type::Array ? got.a[i] : Json(), path + "[" + std::to_string(i) + "]", d, m,
+                        tally, skip);
+            }
+            return;
+        }
+        for (size_t i = 0; i < want.a.size(); ++i) compare(want.a[i], got.a[i], path + "[" + std::to_string(i) + "]", diffs, missing, tally, skip);
         return;
     }
     if (want.type == Json::Type::Number) {
         const double w = want.n, g = got.num(1e300);
-        if (!(std::fabs(w - g) <= 1e-4 * std::max(1.0, std::fabs(w)))) {
+        const bool ok = numClose(w, g);
+        count(ok);
+        if (!ok) {
             char b[160];
             std::snprintf(b, sizeof b, "%s: %.9g, ours %.9g", path.c_str(), w, g);
             diffs.push_back(b);
@@ -200,8 +295,65 @@ void compare(const Json& want, const Json& got, const std::string& path, std::ve
         std::string a = want.s, b = got.type == Json::Type::String ? got.s : got.dump();
         for (char& ch : a) ch = char(std::tolower(static_cast<unsigned char>(ch)));
         for (char& ch : b) ch = char(std::tolower(static_cast<unsigned char>(ch)));
+        count(a == b);
         if (a != b) diffs.push_back(path + ": " + want.s + ", ours " + (got.type == Json::Type::String ? got.s : got.dump()));
     }
+}
+
+// Which entry of our shot's camera array the lab's camera (pos / fov) fits:
+// the distance from the lab position to the entry's authored camera path
+// (the segment cam1 - cam2 - ..., or its one camera) and the fov within the
+// entry's range. Returns "" when our own entry fits, or no entry fits
+// better (comparable), else the fitting entry's name (not comparable: the
+// original drew another shot, stage.md 4.1).
+std::string otherShot(const Json& labCam, const Json& ourCam, const std::vector<venue::CameraDirector::Candidate>& cands, int ourIndex) {
+    const bool hasPos = labCam.has("pos") && labCam["pos"].type == Json::Type::Array && labCam["pos"].a.size() == 3;
+    const bool hasFov = labCam.has("fov");
+    if (!hasPos && !hasFov) return "";
+    auto fits = [&](const venue::CameraDirector::Candidate& c) {
+        if (c.cams.empty()) return false;
+        if (hasFov) {
+            float lo = c.cams[0].fov, hi = lo;
+            for (const venue::CamPose& p : c.cams) lo = std::min(lo, p.fov), hi = std::max(hi, p.fov);
+            const double f = labCam["fov"].num(0);
+            if (f < lo - 0.5 || f > hi + 0.5) return false;
+        }
+        if (hasPos) {
+            const double lp[3] = {labCam["pos"].a[0].n, labCam["pos"].a[1].n, labCam["pos"].a[2].n};
+            double best = 1e300;
+            for (size_t i = 0; i < c.cams.size(); ++i) {
+                const venue::Vec3& a = c.cams[i].pos;
+                const venue::Vec3& b = c.cams[std::min(i + 1, c.cams.size() - 1)].pos;
+                double ab[3], ap[3], l2 = 0, t = 0;
+                for (int k = 0; k < 3; ++k) ab[k] = b[size_t(k)] - a[size_t(k)], ap[k] = lp[k] - a[size_t(k)], l2 += ab[k] * ab[k], t += ab[k] * ap[k];
+                t = l2 > 0 ? std::clamp(t / l2, 0.0, 1.0) : 0.0;
+                double d2 = 0;
+                for (int k = 0; k < 3; ++k) d2 += (ap[k] - t * ab[k]) * (ap[k] - t * ab[k]);
+                best = std::min(best, std::sqrt(d2));
+            }
+            if (best > 1.0) return false;  // hand-held sway and look-at aims stay well within 1 m
+        }
+        return true;
+    };
+    // Ours fits when our drawn camera is within 1 m and 0.5 degrees of the lab's.
+    {
+        bool near = true;
+        if (hasFov) near = std::fabs(labCam["fov"].num(0) - ourCam["fov"].num(1e9)) <= 0.5;
+        if (hasPos && near) {
+            double d2 = 0;
+            for (size_t k = 0; k < 3; ++k) {
+                const double d = labCam["pos"].a[k].n - (ourCam["pos"].a.size() == 3 ? ourCam["pos"].a[k].n : 1e9);
+                d2 += d * d;
+            }
+            near = std::sqrt(d2) <= 1.0;
+        }
+        if (near) return "";
+    }
+    for (const auto& c : cands)
+        if (c.index == ourIndex && fits(c)) return "";
+    for (const auto& c : cands)
+        if (c.index != ourIndex && fits(c)) return nameOf(c.name);
+    return "";
 }
 
 struct Ctx {
@@ -212,7 +364,8 @@ struct Ctx {
 };
 
 // Plays `cs` at `fps` and returns the tape lines at `at` (song ms, ascending).
-bool play(Ctx& cx, const Case& cs, int fps, const std::vector<double>& at, std::vector<Json>& out, std::string& err) {
+bool play(Ctx& cx, const Case& cs, int fps, const std::vector<double>& at, std::vector<Json>& out, std::string& err,
+          std::vector<std::vector<venue::CameraDirector::Candidate>>* cands = nullptr) {
     const SongInfo* song = nullptr;
     auto lower = [](std::string x) {
         for (char& ch : x) ch = char(std::tolower(static_cast<unsigned char>(ch)));
@@ -234,6 +387,9 @@ bool play(Ctx& cx, const Case& cs, int fps, const std::vector<double>& at, std::
     const IntroTransition it = introTransition(cx.g, qbkey::key(tr ? tr : "Intro"));
     VenueStage st;
     st.setIntroCameras(it.cameras);
+    // The light show's snapshot counter at song start (stage.md 3.2: it carries
+    // over from the session's earlier songs; the lab's is not on the tapes).
+    if (const char* k = SDL_getenv("GD06_STAGETEST_COUNTER")) st.setLightCounter(size_t(std::atoi(k)));
     if (!st.start(*cx.disc, cx.g, cs.zone, chart, qbkey::key(song->name), it.ms, nullptr, err, 0)) {
         venue::CameraDirector::sharedGen = nullptr;
         return false;
@@ -259,7 +415,33 @@ bool play(Ctx& cx, const Case& cs, int fps, const std::vector<double>& at, std::
         return false;
     }
     match.player(0).clearEvents();
+    if (fps == 60 && SDL_getenv("GD06_STAGETEST_NOTES")) {
+        // Diagnostic: the song's light and camera notes (time, note, length).
+        for (const ChartEvent& e : chart.lightshow) std::printf("stagenote %s light %d %d %d\n", cs.zone, e.time, e.note, e.length);
+        for (const ChartEvent& e : chart.cameras) std::printf("stagenote %s cam %d %d %d\n", cs.zone, e.time, e.note, e.length);
+    }
     std::vector<size_t> sample = st.lights().snapshotLights(qbkey::key("poor01"), 4);
+    if (fps == 60 && SDL_getenv("GD06_STAGETEST_NOTES")) {
+        // Diagnostic: every snapshot's entries for the sample lights (r g b intensity).
+        const venue::Venue& v = st.venue();
+        if (const qb::Value* sv = v.find(v.key("_snapshots")); sv && sv->type == qb::Type::Struct && sv->st)
+            for (const qb::Item& it : sv->st->items) {
+                if (it.value.type != qb::Type::Array || !it.value.arr) continue;
+                std::printf("stagesnap %s %s", cs.zone, nameOf(it.name).c_str());
+                for (size_t si = 0; si < sample.size(); ++si)
+                    for (const qb::Value& ev : it.value.arr->values) {
+                        if (ev.type != qb::Type::Struct || !ev.st) continue;
+                        const qb::Value* lc = ev.st->find(qbkey::key("lightchecksum"));
+                        if (!lc || lc->key != v.lights[sample[si]].name) continue;
+                        auto f = [&](const char* k) {
+                            const qb::Value* x = ev.st->find(qbkey::key(k));
+                            return x ? double(x->number()) : -1.0;
+                        };
+                        std::printf(" L%zu=%g,%g,%g,%g", si, f("r"), f("g"), f("b"), f("intensity"));
+                    }
+                std::printf("\n");
+            }
+    }
     const double t0 = -it.ms;
     const double endMs = at.empty() ? 0 : at.back();
     // The frame grid at `fps`, with each sample time a frame of its own.
@@ -292,19 +474,23 @@ bool play(Ctx& cx, const Case& cs, int fps, const std::vector<double>& at, std::
         st.advance(t);
         (void)st.camera(t);
         ++frame;
-        if (sampleFrame) out.push_back(tapeLine(st, gen, t, frame, sample));
+        if (sampleFrame) {
+            out.push_back(tapeLine(st, gen, t, frame, sample));
+            if (cands) cands->push_back(st.cameras().candidates());
+        }
     }
     venue::CameraDirector::sharedGen = nullptr;
     return out.size() == at.size() || (err = "song ended before the last moment", false);
 }
 
-// The lab tape's lines at the moments: the first line whose song_ms >= each.
+// The lab tape's lines by moment (its "moment" key, M1..M5; a line without
+// one: the first whose song_ms >= the moment). A moment the lab did not
+// record stays null: it is not compared (and not counted as a match).
 std::vector<Json> labLines(const std::string& path, const double* moments) {
     std::vector<Json> out(5);
     std::ifstream in(path);
     if (!in) return {};
     std::string l;
-    std::array<bool, 5> found{};
     while (std::getline(in, l)) {
         if (l.empty()) continue;
         Json j;
@@ -313,10 +499,14 @@ std::vector<Json> labLines(const std::string& path, const double* moments) {
         } catch (const std::exception&) {
             continue;
         }
+        if (j.has("moment") && j["moment"].type == Json::Type::String) {
+            const std::string m = j["moment"].s;
+            if (m.size() == 2 && m[0] == 'M' && m[1] >= '1' && m[1] <= '5') out[size_t(m[1] - '1')] = j;
+            continue;
+        }
         const double t = j["song_ms"].num(-1e18);
         for (int k = 0; k < 5; ++k)
-            if (!found[size_t(k)] && t >= moments[k]) out[size_t(k)] = j, found[size_t(k)] = true;
-        if (std::all_of(found.begin(), found.end(), [](bool b) { return b; })) break;
+            if (out[size_t(k)].type == Json::Type::Null && t >= moments[k]) out[size_t(k)] = j;
     }
     return out;
 }
@@ -350,6 +540,7 @@ int runStageTest(const std::string& discPath) {
     const std::string labDir = std::string(home ? home : ".") + "/.local/share/gd-engine/tapes/gd06/stage/";
     const char* only = SDL_getenv("GD06_STAGETEST_VENUE");
     int failures = 0, venues = 0, labCompared = 0;
+    std::map<std::string, Tally> labTally;  // per key over every venue
     for (const Case& cs : kCases) {
         if (only && std::string(only) != cs.zone) continue;
         ++venues;
@@ -362,11 +553,13 @@ int runStageTest(const std::string& discPath) {
         std::vector<double> at;
         for (const auto& [t, k] : times) at.push_back(t);
         std::map<int, std::vector<Json>> got;
+        std::vector<std::vector<venue::CameraDirector::Candidate>> cands;
         bool ok = true;
         for (int fps : {60, 240}) {
             std::string err;
             std::vector<Json> lines;
-            if (!play(cx, cs, fps, at, lines, err)) {
+            std::vector<std::vector<venue::CameraDirector::Candidate>> c;
+            if (!play(cx, cs, fps, at, lines, err, &c)) {
                 std::printf("stagetest %s %s: FAIL at %d fps: %s\n", cs.zone, cs.song, fps, err.c_str());
                 ++failures, ok = false;
                 break;
@@ -380,6 +573,10 @@ int runStageTest(const std::string& discPath) {
                 f << byMoment[size_t(k)].dump() << "\n";
             }
             got[fps] = byMoment;
+            if (fps == 60) {
+                cands.assign(5, {});
+                for (size_t i = 0; i < times.size() && i < c.size(); ++i) cands[size_t(times[i].second)] = c[i];
+            }
         }
         if (!ok) continue;
         // 60 against 240 fps.
@@ -394,28 +591,65 @@ int runStageTest(const std::string& discPath) {
             }
         }
         failures += selfBad;
-        // Against the lab's tape.
+        // Against the lab's tape: per key (stage.md 4.1) and per moment.
         std::string labWord = "no lab tape yet";
         if (!lab.empty()) {
             ++labCompared;
-            int labBad = 0;
+            int labBad = 0, labMoments = 0;
+            std::map<std::string, Tally> tally;
             for (int k = 0; k < 5; ++k) {
+                const Json& want = lab[size_t(k)];
+                if (want.type == Json::Type::Null) {
+                    std::printf("stagetest %s M%d: no lab line (not compared)\n", cs.zone, k + 1);
+                    continue;
+                }
+                ++labMoments;
+                const Json& mine = got[60][size_t(k)];
+                // The camera: comparable only on the same shot. The original's
+                // shot draws are not repeatable (generator A shared with worker
+                // threads, stage.md 4.1): a lab camera that fits another entry
+                // of our shot's array is "not comparable", not a difference.
+                std::string skip;
+                if (want.has("cam")) {
+                    const std::string other = otherShot(want["cam"], mine["cam"], cands[size_t(k)], int(mine["cam"]["index"].num(-1)));
+                    if (!other.empty()) {
+                        skip = "cam.";
+                        std::printf("stagetest %s M%d: camera not comparable: the lab's fits %s, ours is %s\n", cs.zone, k + 1, other.c_str(),
+                                    mine["cam"]["name"].s.c_str());
+                    }
+                }
                 std::vector<std::string> diffs, missing;
-                compare(lab[size_t(k)], got[60][size_t(k)], "", diffs, missing);
+                compare(want, mine, "", diffs, missing, &tally, skip);
                 if (!missing.empty())
-                    std::printf("stagetest %s M%d: not in our tape yet: %s%s\n", cs.zone, k + 1, missing.front().c_str(),
+                    std::printf("stagetest %s M%d: not in our tape: %s%s\n", cs.zone, k + 1, missing.front().c_str(),
                                 missing.size() > 1 ? (" (+" + std::to_string(missing.size() - 1) + " more)").c_str() : "");
-                if (!diffs.empty()) {
+                if (!diffs.empty() || !missing.empty()) {
                     ++labBad;
                     std::printf("stagetest %s M%d (%.0f ms): differs from the lab: %zu values, first %s\n", cs.zone, k + 1, cs.moments[k],
-                                diffs.size(), diffs.front().c_str());
+                                diffs.size(), diffs.empty() ? missing.front().c_str() : diffs.front().c_str());
                 }
             }
             failures += labBad;
-            labWord = std::to_string(5 - labBad) + " of 5 moments as the lab";
+            std::string keys;
+            for (const auto& [key, t] : tally) {
+                keys += " " + key + " " + std::to_string(t.match) + "/" + std::to_string(t.total);
+                if (t.notComparable) keys += " (+" + std::to_string(t.notComparable) + " n/c)";
+                Tally& all = labTally[key];
+                all.match += t.match, all.total += t.total, all.notComparable += t.notComparable;
+            }
+            std::printf("stagetest %s lab keys:%s\n", cs.zone, keys.c_str());
+            labWord = std::to_string(labMoments - labBad) + " of " + std::to_string(labMoments) + " lab moments as the lab";
         }
         std::printf("stagetest %s %s: 60 vs 240 fps: %d of 5 moments agree; %s\n", cs.zone, cs.song, 5 - selfBad, labWord.c_str());
         std::fflush(stdout);
+    }
+    if (!labTally.empty()) {
+        std::string keys;
+        for (const auto& [key, t] : labTally) {
+            keys += " " + key + " " + std::to_string(t.match) + "/" + std::to_string(t.total);
+            if (t.notComparable) keys += " (+" + std::to_string(t.notComparable) + " n/c)";
+        }
+        std::printf("stagetest lab keys, all venues:%s\n", keys.c_str());
     }
     std::printf("stagetest: %d venues, %d with a lab tape, %d failures; tapes in %s\n", venues, labCompared, failures, outDir.string().c_str());
     return failures ? 1 : 0;

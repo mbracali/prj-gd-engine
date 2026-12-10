@@ -20,21 +20,27 @@
   Options: GD06_STAGETEST_VENUE, GD06_STAGETEST_TRANSITION (default Intro).
 - Replay: `gd06 <disc> --replay-all ~/.local/share/gd-engine/tapes/gd06` (the dir argument is required).
 
-## Status (2026-12-10)
-- venuetest 8/8 at 60 and 240 fps; bulbs 15/15; screenoffset 139833/139833.
-- stagetest: 6 venues, 5/5 moments agree at 60 vs 240 fps; no lab tape yet.
+## Status (2026-12-10, after the lab stage tapes)
+- stagetest vs lab (per key, all venues): lights 80/116 (was 66), cam.fov 15/19 (+5 n/c), cam.pos 2/16 (+4 n/c),
+  cam.quat 0/3 (+2 n/c), rng_a 0/4, bones 0/200. 60 vs 240 fps agree everywhere.
+- Reporting: lab lines by their "moment" key (a missing moment is not compared); quat q or -q; per-key and
+  per-venue tallies ("lab keys:"); a camera that fits another entry of our shot's array is "not comparable".
+  Diagnostics: GD06_STAGETEST_NOTES (light/camera notes, snapshot sample values), GD06_STAGETEST_BONES
+  (all bones in the tape), GD06_STAGETEST_COUNTER (light counter at song start).
+- Lights fixed: iterator offset = gem_offset (-66) + 100, notes handled on game frames (VenueStage::update
+  only), blend starts at the frame time. Counter carried from song to song in the app (song_screen.cpp
+  sessionLightCounter; VenueStage::setLightCounter / restartLights).
+- Bones: tape read stale poses (nothing evaluated headless); now Band::evaluate(ms) first. Convention
+  (world, bone origin, bone_head/chest/palm) confirmed; the gaps are clips and placement.
+- Regressions after the change: venuetest 8/8 (60/240), chartest ok, selftest ok, replay_check 128/132 (4 guitar; replay does not use the stage).
+- Open for research: docs/spec/OPEN_QUESTIONS.md Q4 (blend curve: smoothstep fits within 0.06; colour
+  override formula; performance-change timing) and Q5 (camera sway / still shots, drummer r_hand).
 
 ## Open items
-- Stage tapes: the lab tapes are not here yet. When they arrive, run --stagetest; every lab key we lack is
-  printed as "not in our tape yet". The tolerance is 1e-4 relative (venuetest's) and must be confirmed against stage.md 4.x.
-  The bone choice is ours (head=bone_head, chest=bone_chest, hands=first of bone_palm/hand/wrist_l|r) and the lab must confirm it.
 - Starpower anim start (render/venue_stage.cpp, VenueStage::advance): it starts at the camera cut's own time
-  (shot().start). This is an inference, UNKNOWN in the spec. The old code started it at the render frame, which made it frame-rate dependent.
-- IntroTransition / introTransition() moved into ui/song_screen.h (used by stagetest); no behaviour change.
+  (shot().start). This is an inference, UNKNOWN in the spec.
+- IntroTransition / introTransition() in ui/song_screen.h (used by stagetest).
 
-## Uncommitted (mine)
-- engine/CMakeLists.txt (stagetest source), src/main.cpp (--stagetest flag)
-- src/tests/stagetest.cpp, src/tests/stagetest.h (new)
-- src/render/band_anim.h (bodyState), venue_camera.h (lockTo), venue_lights.h/.cpp (debug, snapshotLights)
-- src/render/venue_stage.cpp (Starpower start), src/ui/song_screen.h/.cpp (IntroTransition moved)
-- Not mine: src/tests/walk.cpp, tools/replay_check.sh
+## Uncommitted (mine, 2026-12-10)
+- src/tests/stagetest.cpp; src/render/venue_lights.h/.cpp, venue_stage.h/.cpp, venue_camera.h/.cpp
+  (candidates()); src/ui/song_screen.cpp (light counter); docs/spec/OPEN_QUESTIONS.md Q4, Q5.

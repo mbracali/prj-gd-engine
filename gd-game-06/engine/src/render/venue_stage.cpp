@@ -119,7 +119,7 @@ bool VenueStage::start(const Disc& disc, const Globals& g, const std::string& zo
     perf_ = {};
     cameras_ = {};
     lights_ = {};
-    lights_.init(*venue_, g, chart);
+    lights_.init(*venue_, g, chart, lightCounter_);
     // The band (create_band, at the song's start: the gem scroller's lead-in) [C script].
     band_.reset();
     if (!SDL_getenv("GD06_NO_BAND")) {
@@ -342,10 +342,22 @@ void VenueStage::update(double ms, float health, bool starPower) {
     if (!venue_) return;
     perf_.record(ms, performance(health));
     advance(ms);
+    {
+        // The light show: once per game frame (its notes are handled on frames, stage.md 2.1).
+        perf::Scope perfShow(perf::AdvShow);
+        lights_.update(ms, perf_);
+    }
     if (starPower != starPower_) {
         starPower_ = starPower;
         cameras_.starPower(ms, starPower);
     }
+}
+
+void VenueStage::restartLights(const Globals& g, const Chart& chart, size_t k) {
+    if (!venue_) return;
+    lightCounter_ = k;
+    lights_ = {};
+    lights_.init(*venue_, g, chart, k);
 }
 
 void VenueStage::starPowerAnim(int p, double) {
@@ -381,7 +393,6 @@ void VenueStage::advance(double ms) {
             band_->playSpecial(p == 0 ? band::Role::Guitarist : band::Role::Bassist, qbkey::key("Stance_A"), qbkey::key("Starpower"), at,
                                0.0f, 0);
         }
-    lights_.update(ms, perf_);
 }
 
 namespace {

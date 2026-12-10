@@ -97,6 +97,15 @@ public:
         uint32_t dof = 0;  // its dof (a DOF_*_tod_manager global; 0: DOF_Off_TOD_Manager)
     };
     const Shot& shot() const { return shot_; }
+    // Every entry of the playing shot's camera array with its authored
+    // cameras in world space (cam1 / cam2 ... or the single pose): which
+    // entry a recorded camera belongs to (--stagetest).
+    struct Candidate {
+        int index = 0;
+        uint32_t name = 0;
+        std::vector<CamPose> cams;
+    };
+    std::vector<Candidate> candidates() const;
     int cuts() const { return cuts_; }
     const std::vector<Shot>& history() const { return history_; }
     // Where a band member's bone is at a song time (render/band.h): the

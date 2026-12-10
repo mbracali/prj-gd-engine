@@ -92,6 +92,7 @@ public:
     void setGemOffset(double ms) {
         if (band_) band_->setGemOffset(ms);
         if (particles_) particles_->setGemOffset(ms);
+        lights_.setGemOffset(ms);
     }
     void playerNote(double ms, bool hit, uint8_t frets = 0) {
         if (band_) band_->playerNote(ms, hit);
@@ -124,6 +125,12 @@ public:
     // A band member's Obj_SwitchScript Transition_PlayAnim_Spawned (role 0 guitarist, 1 bassist).
     void playClip(int role, uint32_t clip, uint32_t stance, bool cycle, double ms);
     const venue::LightShow& lights() const { return lights_; }
+    // The light show's snapshot counter at song start (stage.md 3.2: it carries
+    // over from the previous song); call before start().
+    void setLightCounter(size_t k) { lightCounter_ = k; }
+    // Restarts the light show (before the song plays) with counter `k`: a
+    // preloaded stage started before the previous song's counter was known.
+    void restartLights(const Globals& g, const Chart& chart, size_t k);
     const venue::Venue& venue() const { return *venue_; }
     const VenueView* view() const { return view_.get(); }
     // The band on the stage (render/band.h; GD06_NO_BAND=1: none); null if it could not load.
@@ -145,6 +152,7 @@ private:
     std::unique_ptr<venue::Venue> venue_;
     venue::CameraDirector cameras_;
     venue::LightShow lights_;
+    size_t lightCounter_ = 0;
     std::unique_ptr<VenueView> view_;
     static constexpr int kAttachSteps = 6;
     int attachStep_ = 0;

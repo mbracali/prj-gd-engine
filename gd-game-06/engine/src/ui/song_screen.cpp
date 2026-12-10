@@ -27,6 +27,10 @@
 namespace {
 
 constexpr double kStepMs = 1000.0 / 60.0;  // GH3 runs its judge once per game frame [I: 60 Hz]
+
+// The light show's "next snapshot" counter for the power-on session (stage.md
+// 3.2: 0 at boot, carried from song to song).
+size_t sessionLightCounter = 0;
 }  // namespace
 
 IntroTransition introTransition(const Globals& g, uint32_t key) {
@@ -368,6 +372,8 @@ bool SongScreen::start(const Disc& disc, const Globals& g, const SongInfo& song,
                 venue_.reset();
             }
         }
+        // The light show's snapshot counter carries over from the previous song (stage.md 3.2).
+        if (venue_ && sessionLightCounter != 0) venue_->restartLights(g, chart_, sessionLightCounter);
         if (venue_) venue_->setGemOffset(gemOffsetMs_[0]);  // the band's and the drum kicks' iterators (notes Round 23)
     }
     // The song timer: (start time - transition time) / 1000 s, held there
@@ -531,6 +537,7 @@ void SongScreen::physics() {
     perf::Scope ps(perf::VenueUpdate);
     for (const VenueStep& v : venueSteps_) venue_->update(v.ms, v.health, v.starPower);
     venueSteps_.clear();
+    sessionLightCounter = venue_->lights().counter();
 }
 
 void SongScreen::advance(Canvas& canvas, Mixer& mixer, float deltaS) {
