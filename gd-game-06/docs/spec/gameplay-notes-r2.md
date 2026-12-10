@@ -496,11 +496,38 @@ last time.
   - `screenoffset` is read as a pair (screen x, y).
   - Other keys it reads: `hfov`, `usingcameracoordinates`,
     `locktoworldorientation`, `locktobone`, `facing`.
-- **Not yet read:** how the per-frame camera applies the look-at with
-  `screenoffset`. It is most likely a rotation that places the bone at
-  that screen position, but this is UNKNOWN. `stage.md` 2.5 lists
-  `screenoffset` without that math.
-- **Next step:** read the camera per-frame code that consumes the
-  setting; it is copied by the camera-setting copy step.
-- **Lab check:** one capture of `STAGE_High01` with the guitarist's
-  chest position on screen.
+- **How the per-frame camera applies it (resolved):**
+  1. FOV: `hfov` if given, else the setting's FOV (after HandCam zoom),
+     in degrees.
+  2. Only when a look-at is active (`lookat` + optional `lookatbone`, or
+     `lookatpos`): the orientation is first built to aim straight at the
+     target (bone world position).
+  3. That look-at orientation is smoothed against the previous frame's
+     when the smoothing flag is set (`UseHandCamSmooth` path; the
+     smoothing rule itself is UNKNOWN).
+  4. The result is then rotated by two angles, in radians, float32:
+     - h = FOV x pi/360 (half the horizontal FOV);
+     - yaw = h x `screenoffset.x`;
+     - pitch = (h / aspect) x `screenoffset.y`, where aspect is the
+       render aspect ratio (a runtime value, 16:9 = 1.7778 expected).
+     Each makes a rotation matrix (yaw about the camera's vertical axis,
+     pitch about its horizontal axis), and both are combined with the
+     look-at orientation.
+- **Answers:**
+  - It is an angle, not a projection: linear in half-FOV, no tan.
+  - It scales with FOV (horizontal) and with FOV / aspect (vertical).
+  - There is no clamp: |offset| > 1 turns the camera more than half the
+    FOV.
+  - Without a look-at, `screenoffset` is ignored.
+  - Multiply order and sign (which way +x turns): UNKNOWN. The VMX matrix
+    code was not decoded.
+- **Consequence for STAGE_High01:** x = -1.311 at FOV 37 is a yaw of
+  24.25 deg against a half-FOV of 18.5 deg. In the angle model the chest
+  lands outside the frame (tan 24.25 / tan 18.5 = 1.35) whichever way
+  the sign goes. The original may also lose the guitarist in that shot.
+  `SINGER_Vert_Up01` (y = -0.922 at FOV 72, aspect 1.78): pitch 18.6
+  deg against a vertical half-angle of 20.2 deg (in the same model), so
+  the head sits near the top or bottom edge.
+- **Lab check:** one original capture of each of the 3 shots, to fix the
+  sign and the order, and to confirm whether the original frames the
+  guitarist at all in `STAGE_High01`.
