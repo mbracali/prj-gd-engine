@@ -1821,6 +1821,11 @@ void App::frame() {
         setup.videoOffsetMs = std::atof(enhanced_.get("video_offset").c_str());
         // Enhanced > Timing Offset (D18): 0 by default; -66 the 360's timing.
         setup.timingOffsetMs = std::atof(enhanced_.get("timing_offset").c_str());
+        // GD06_TIMING_OFFSET=<ms>: overrides it (development aid: walks start with fresh settings).
+        if (const char* to = SDL_getenv("GD06_TIMING_OFFSET")) setup.timingOffsetMs = std::atof(to);
+        setup.slowedTraining = (rq.gameMode == qbkey::key("training") || rq.gameMode == qbkey::key("practice") ||
+                                rq.gameMode == qbkey::key("p1_training")) &&
+                               rq.speed != 1.0f;  // D18: + the practice offset only with a Timing Offset
         setup.endCredits = rq.endCredits;
         setup.transition = rq.transition;
         // GD06_TRANSITION=<name>: every song starts with that transition (encore, boss, intro...; development aid).

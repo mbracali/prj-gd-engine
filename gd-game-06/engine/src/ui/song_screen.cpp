@@ -199,8 +199,15 @@ bool SongScreen::start(const Disc& disc, const Globals& g, const SongInfo& song,
     // input_offset) - lag_calibration; gem_offset = default_gem_offset (the
     // same setting) + the song's gem_offset [C scripts call_startup_scripts,
     // gem_scroller; notes Round 23].
-    ms.inputOffsetMs = float(setup.timingOffsetMs + song.inputOffset - setup.lagMs);
-    ms.gemOffsetMs = setup.timingOffsetMs + song.gemOffset;
+    double timing = setup.timingOffsetMs;
+    if (timing != 0 && setup.slowedTraining) {
+        const qb::Value* v = g.find(qbkey::key("xenon_practice_mode_geminput_offset"));
+        timing += v && (v->type == qb::Type::Float || v->type == qb::Type::Int) ? double(v->number()) : 53.0;
+    }
+    SDL_Log("song: timing offset %.1f ms (Enhanced %.1f%s)", timing, setup.timingOffsetMs,
+            setup.slowedTraining ? (setup.timingOffsetMs != 0 ? ", slowed training + practice offset" : ", slowed training, none at 0") : "");
+    ms.inputOffsetMs = float(timing + song.inputOffset - setup.lagMs);
+    ms.gemOffsetMs = timing + song.gemOffset;
     ms.lagCalibration = setup.lagMs - setup.audioOffsetMs;  // the stored lag_calibration (the app adds the audio delay)
     whammyRest_ = setup.whammyRest;
     ms.speed = std::clamp(setup.speed, 0.1f, 1.0f);

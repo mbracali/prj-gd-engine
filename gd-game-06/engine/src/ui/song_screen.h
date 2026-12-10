@@ -75,6 +75,10 @@ struct SongSetup {
     // (the 360's -66; 0 on PC by default), into the gem lead, the input offset,
     // the highway, the fret bars and the band's iterators alike.
     double timingOffsetMs = 0;
+    // Training / practice at a speed other than 1.0: with a Timing Offset
+    // other than 0, both offsets get + xenon_practice_mode_geminput_offset
+    // (53: -66 gives the 360's -13); at 0 nothing (D18; notes Round 23).
+    bool slowedTraining = false;
     // The highway's draw time less the song time.
     double drawOffsetMs() const { return videoOffsetMs - audioOffsetMs; }
     bool endCredits = false;  // end_credits = 1 (the credits song) [C script start_gem_scroller]
