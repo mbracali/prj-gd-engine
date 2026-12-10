@@ -684,3 +684,113 @@ start time, E = start + length.
   and other readers remain UNKNOWN.
 - An assembly-level search for the bit-extract forms is still to do.
 - Tape: `movinout_expert_hopo-rules_1/_2` (unchanged).
+
+## Round 7 (batch: face-off effect, G-10 assembly search, p1/p2 order)
+
+### P-07 follow-up. What the face-off window does
+
+Runs only in `p2_faceoff`. `faceoff_init` / `faceoff_volumes_init` are
+spawned only when `game_mode = p2_faceoff`, so `p2_pro_faceoff` has no
+sections: all notes count for both players there.
+
+**Notes (scoring)**
+
+- The input array of each player (`fill_input_array` /
+  `FillInputArray`) skips any note whose time is outside that player's
+  [`gem_filler_enabled_time_on`, `gem_filler_enabled_time_off`), unless
+  `on` = -1.
+  - -1 is the default and the value after `faceoff_volumes_deinit`.
+  - `faceoff_init` sets on = off = 0, so in face-off every note is
+    skipped until the player's first section opens.
+- A skipped note never enters the input array. It cannot be hit, is
+  never missed, gives no score, no streak and no meter change.
+- The section iterator and `fill_input_array` use the same time offset:
+  (scroll_time - `destroy_time`) x 1000 + gem offset + 1000 ms. The
+  window therefore opens and closes for the notes as they are filled
+  ahead of the strike line.
+- The two face-off iterators (sections and volumes) run once per frame
+  in the per-frame gameplay update, right after the song clock, while
+  `faceoff_enabled` = 1. They are not spawned scripts.
+
+**Gems (drawing)**
+
+- The gem-creation path (`create_gem`) does not read the window: no
+  reference to `gem_filler_*` was found there.
+- Whether the inactive player's gems are drawn is therefore UNKNOWN
+  from code (a frame check is needed).
+- The input array is built separately, so drawn gems outside the
+  window would not be hittable.
+
+**Guitar volume (`faceoffv_*`, offset check_time_early x 1000 + input
+offset)**
+
+The same kind of section walk sets `faceoffv_note_on_pN` = 1 while
+inside a section of player N, and 0 after it ends. On the frame a
+section starts or ends (not on `solo_highway` layout; nothing in attract
+mode):
+
+- **Player A's section starts:**
+  - If A's `last_faceoff_note` = 100: A.`last_faceoff_note` = 0 and
+    A.`guitar_volume` = 100.
+  - If the other player B is not in a section: B.`last_faceoff_note` =
+    B.`guitar_volume`, then B.`guitar_volume` = 0 (B muted).
+  - Then the volumes are applied (`UpdateGuitarVolume` native).
+- **Player A's section ends while B is in a section:**
+  A.`last_faceoff_note` = A.`guitar_volume`, then A.`guitar_volume` = 0
+  (A muted). Then the volumes are applied.
+- **A's section ends while B is not in a section:** no volume change.
+
+`faceoff_volumes_init` starts both players at volume 100 and
+`last_faceoff_note` 100. The hit/miss volume events
+(`GuitarEvent_HitNotes` / `_MissedNote`) also call `UpdateGuitarVolume`;
+their interplay with these writes was not traced.
+
+- Tape: a new `p2_faceoff` tape (format 4). Check that notes outside a
+  player's sections give that player no hit, miss or score, and check
+  the guitar_volume per player at section edges.
+
+### G-10 follow-up. Assembly search for bit 0x20
+
+Searched every instruction in 820D0000-8213FFFF (all gameplay code: note
+build, input step, gems, hold, star, HUD, menus input) for these forms:
+
+- `andi.` with 0x20
+- `rlwinm` keeping only bit 0x20
+- `srawi` by 5
+- a single-bit extract of bit 5
+
+Results:
+
+- The only extract of chart bit 0x20 is the note build's
+  (`srawi 5` then keep bit 0), used for the G-06 XOR.
+- Every other `srawi 5` is a divide-by-constant (HUD digits, gem names).
+- Every other bit-5 extract is the compiler's "is zero" idiom.
+- The 0x20 masks are controller/menu button bits (820E range).
+
+Conclusion: in the gameplay code, chart bit 0x20 has no other reader.
+Code outside 820D0000-8213FFFF was not searched (UNKNOWN there; it
+holds no note logic found so far).
+
+### G-33 follow-up 2. Player 1 / player 2 order in a frame
+
+- `SpawnScriptLater` and `SpawnScriptNow` both put the new script at the
+  front of the list at spawn time; Now also runs it at once.
+- At song start, the per-player setup loop runs player 1 then player 2.
+  Each pass runs `gem_scroller` at once, and it spawns that player's
+  `check_buttons_fast` (or the bot / boss / net variant) with no `Wait`
+  before.
+- Player 2's input step is therefore newer and runs BEFORE player 1's on
+  every frame.
+- Sustain holds (`check_note_hold`) and `star_power_whammy` are newer
+  than both input steps. Among themselves, the most recently spawned
+  runs first (for example p1's sustain struck after p2's runs before
+  p2's).
+- Per frame, then: newest hold/whammy scripts, ..., player 2 input
+  step, player 1 input step (other spawned scripts interleave by spawn
+  time).
+- The song clock, face-off iterators and bot input are not spawned
+  scripts. They run in the per-frame update before the script walk
+  (order of those two stages: UNKNOWN).
+- Tape: the coop tapes (`dreampolice_coop-guitar-expert-bass-expert_*`).
+  A frame where both players strike notes that change the shared HUD
+  (L-U3) shows the p2-then-p1 order.
