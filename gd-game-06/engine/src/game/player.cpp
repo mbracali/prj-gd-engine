@@ -276,7 +276,7 @@ void Player::startSustain(Sustain& s, double now) {
     s.start = double(n.time), s.end = double(n.time) + n.holdMs;
     s.awarded = 0, s.acc = 0.0f;
     s.point = now + kSustainPointLeadMs;
-    s.countdown = double(n.length) - 0.25 * double(t_.firstBeatMs);
+    s.countdown = s.countdownStart = float(double(n.length) - 0.25 * double(t_.firstBeatMs));
     s.stepFrame = -1;
     s.startFrame = frameNo_;
     s.whammyS = 0.0f;
@@ -337,7 +337,9 @@ bool Player::stepSustain(Sustain& sus_, double now, double dt, const FrameInput&
             // 3. The countdown; at 0 or less the rest of the total is paid and
             //    the sustain ends.
             if (!released) {
-                sus_.countdown -= dt;
+                // One fused float32 multiply-subtract: countdown - delta x 1000
+                // (gameplay-notes-r2.md C).
+                sus_.countdown = std::fma(-float(dt / 1000.0), 1000.0f, sus_.countdown);
                 if (sus_.countdown <= 0) {
                     if (n.maxSustainPoints > sus_.awarded) addScore(double(n.maxSustainPoints - sus_.awarded) * mult);
                     changeHealth(true, now);
@@ -352,18 +354,13 @@ bool Player::stepSustain(Sustain& sus_, double now, double dt, const FrameInput&
         return true;
     }
     // Released (or killed): ends with no remainder (gameplay-guitar.md 4).
-    // The meter gain of a released sustain (gameplay-guitar.md 4, MATCH G-24):
-    // gain when the countdown left (step 3, not moved on the release frame)
-    // is at most a share of its start value, the chart length - S: the
-    // disc's whammy_min_hold_pct_short (35%) for short notes, its
-    // whammy_min_hold_pct (10%) for long ones. Short = up to 901 ms, long =
-    // from 909 ms: the split is UNKNOWN in (901, 909]; 905 chosen (how the
-    // disc's 1,100 ms cutoff gives it: UNKNOWN). "<=" and double precision:
-    // UNKNOWN, chosen.
-    constexpr double kSplitMs = 905;
-    const double start = double(n.length) - 0.25 * double(t_.firstBeatMs);
-    const double pct = double(n.length) <= kSplitMs ? tu_.whammyMinHoldPctShort : tu_.whammyMinHoldPct;
-    if (sus_.countdown <= start * pct / 100.0) changeHealth(true, now);
+    // The meter gain of a released sustain (MATCH G-24, gameplay-notes-r2.md
+    // C): share = float32(countdown left / its start value), scaled x 100 in
+    // float32; gain when <= whammy_min_hold_pct_short (35) if the start value
+    // is < whammy_min_hold_mute_ms (750, strict), else whammy_min_hold_pct (10).
+    const float share = float(sus_.countdown / sus_.countdownStart) * 100.0f;
+    const float limit = sus_.countdownStart < tu_.whammyMinHoldMuteMs ? tu_.whammyMinHoldPctShort : tu_.whammyMinHoldPct;
+    if (share <= limit) changeHealth(true, now);
     events_.push_back({PlayerEvent::Kind::SustainLost, sus_.note, now});
     return false;
 }

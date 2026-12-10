@@ -204,7 +204,8 @@ private:
         int awarded = 0;          // sustain points paid (base, before the multiplier)
         float acc = 0;            // the accumulator, a 32-bit float (gameplay-guitar.md 4)
         double point = 0;         // the previous point: song time + 50 ms
-        double countdown = 0;     // chart length - 108.5 ms, ms
+        float countdown = 0;      // ms, a 32-bit float (gameplay-notes-r2.md C)
+        float countdownStart = 0; // its value at the strike: chart length - S
         bool queued = false;      // struck while another ran: starts the frame after it ends
         long stepFrame = -1;      // the frame of its last step (one a frame)
         long startFrame = -1;     // the frame it started (the strike's, or the frame after the one before ended)
