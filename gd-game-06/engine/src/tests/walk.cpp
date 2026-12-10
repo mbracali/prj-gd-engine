@@ -24,8 +24,24 @@
 #include "script/vm.h"
 #include "ui/front_end.h"
 #include "ui/port_screens.h"
+#include "gd/core/render/screen_fit.h"
 
 namespace {
+
+// A point in menu units (1280 x 720) to the window-normalised place a finger
+// lands (SDL finger events): through the window's picture (Screen Fit), as
+// App's windowToMenu maps it back. The window is not always 1280 x 720 (a
+// fresh save's borderless window takes the display's size).
+void menuToFinger(float mx, float my, float& nx, float& ny) {
+    int ww = 1280, wh = 720, count = 0;
+    if (SDL_Window** wins = SDL_GetWindows(&count)) {
+        if (count > 0) SDL_GetWindowSize(wins[0], &ww, &wh);
+        SDL_free(wins);
+    }
+    const gd::core::render::FitRectF r = gd::core::render::fitRectF(float(ww), float(wh), 1280.0f, 720.0f);
+    nx = (r.x + mx / 1280.0f * r.w) / float(std::max(ww, 1));
+    ny = (r.y + my / 720.0f * r.h) / float(std::max(wh, 1));
+}
 
 // The flow state player 1 is in (ui_flow_manager_state[0]).
 std::string flowState(FrontEnd& fe) {
@@ -85,10 +101,11 @@ Walk::Walk(const std::string& name) : name_(name) {
         steps_.push_back({"quickplay_setlist_fs", {Op("check:no_song_error", 1000)}, 30000});
     } else if (name == "results_art") {
         // A quick play song as GD06_WALK_CHARACTER ("<name>[,<outfit>,<style>]",
-        // default Morello: a body with no asset_context), set while it plays;
+        // default JoeP, one of this disc's Secret_Characters with its own
+        // JoeP_1 pak; GH3's Morello is not on this disc), set while it plays;
         // the results art must be that character's (check:mag_photo).
         const char* who = SDL_getenv("GD06_WALK_CHARACTER");
-        const std::string setChar = std::string("set:character:") + (who && *who ? who : "Morello");
+        const std::string setChar = std::string("set:character:") + (who && *who ? who : "JoeP");
         steps_ = boot;
         steps_.push_back({"main_menu_fs", {D, C}, 10000});  // QUICKPLAY: create_main_menu's order CAREER, QUICKPLAY, MULTIPLAYER, TRAINING, ONLINE, OPTIONS
         steps_.push_back({"quickplay_select_difficulty_fs", {C}, 20000});
@@ -305,7 +322,7 @@ Walk::Walk(const std::string& name) : name_(name) {
         steps_.push_back({"main_menu_fs", {"xpad_attach", Op("keyboard_p2", 600), "set:tag:user_options.lefty_flip_p1=1", "check:lefty:0", D, C}, 10000});  // QUICKPLAY (item 1 in Aerosmith)
         steps_.push_back({"quickplay_select_difficulty_fs", {C}, 20000});
         steps_.push_back({"quickplay_setlist_fs", {C}, 20000});
-        steps_.push_back({"song", {Op("check:lefty:1", 3000), "lefty_press", Op("lefty_release", 300), Op("check:lefty_frets", 300), "key:Escape"}, 30000});
+        steps_.push_back({"song", {Op("check:lefty:1", 3000), "lefty_press", Op("lefty_release", 300), Op("check:lefty_frets", 300), Action::Start}, 30000});
         steps_.push_back({"quickplay_pause_fs", {"check:lefty:0", C}, 20000});  // RESUME
         steps_.push_back({"song_over", {}, 600000});
         steps_.push_back({"quickplay_win_song_fs", {}, 30000});
@@ -370,14 +387,16 @@ Walk::Walk(const std::string& name) : name_(name) {
         steps_.push_back({"store_fs", {B}, 20000});
         steps_.push_back({"career_character_hub_fs", {}, 20000});
     } else if (name == "cheats") {
-        // Options -> CHEATS -> ENTER NEW CHEAT -> Performance Mode's chords,
-        // strummed (GH3's guitar_hero_cheats unlock_pattern) -> Start.
+        // Options -> CHEATS -> enter cheat (the 6th item, after this disc's
+        // five cheats) -> Performance Mode's chords, strummed (this disc's
+        // guitar_hero_cheats unlock_pattern 69632 69632 4097 4112 69632 69632
+        // 4097 4112: GR GR RO RB GR GR RO RB; not GH3's) -> Start [C data].
         steps_ = boot;
         steps_.push_back({"main_menu_fs", {"click:menu:main_menu_options_text"}, 10000});
         steps_.push_back({"options_select_option_fs", {D, D, D, D, D, D, D, D, C}, 20000});  // CHEATS
-        steps_.push_back({"options_cheats_fs", {D, D, D, D, D, D, D, C}, 20000});              // ENTER CHEAT
+        steps_.push_back({"options_cheats_fs", {"select:enter cheat", C}, 20000});
         std::vector<Op> chords;
-        for (const char* f : {"1100", "1010", "1001", "1010", "1100", "10010", "1100", "1010"}) {
+        for (const char* f : {"11000", "11000", "1001", "1010", "11000", "11000", "1001", "1010"}) {
             chords.push_back(Op(("frets:" + std::string(f)).c_str()));
             chords.push_back(D);  // strum
             chords.push_back(Op("frets:0"));
@@ -396,7 +415,8 @@ Walk::Walk(const std::string& name) : name_(name) {
         steps_.push_back({"options_select_option_fs", {D, D, D, D, D, D, D, D, C}, 20000});  // CHEATS (options_change_index: no menu to tap)
         steps_.push_back({"options_cheats_fs", {"check:text:Cheat_PerformanceMode_Text==locked", "tap:menu:Cheat_EnterCheat_Text"}, 20000});
         std::vector<Op> chords{Op("wait", 1200)};  // the guitar's zoom-in and cheats_watch_buttons' 0.75 s
-        for (uint32_t pat : {0x1100u, 0x1010u, 0x1001u, 0x1010u, 0x1100u, 0x10010u, 0x1100u, 0x1010u}) {
+        // This disc's Performance Mode code (cheats walk) [C data guitar_hero_cheats].
+        for (uint32_t pat : {0x11000u, 0x11000u, 0x1001u, 0x1010u, 0x11000u, 0x11000u, 0x1001u, 0x1010u}) {
             std::string downs, ups;
             int id = 10;
             for (int k = 0; k < 5; ++k)
@@ -436,16 +456,18 @@ Walk::Walk(const std::string& name) : name_(name) {
         steps_.push_back({"career_character_hub_fs", {}, 20000});
 
     } else if (name == "setlist_tabs") {
-        // GD06-090: quick play's set list tabs: blue BONUS (the bonus songs),
-        // orange DOWNLOADS (none on the disc), yellow SETLIST [C data
-        // setlist_event_handlers, change_tab].
+        // GD06-090: quick play's set list tabs: blue THE VAULT (pad_option ->
+        // tab_bonus, the bonus songs), yellow SETLIST (pad_option2 ->
+        // tab_setlist). This disc has no DOWNLOADS tab: setlist_event_handlers
+        // has only those two (GH3's orange DOWNLOADS step is gone) [C data
+        // setlist_event_handlers, scripts change_tab, setlist_show_helperbar].
         steps_ = boot;
         steps_.push_back({"main_menu_fs", {D, C}, 10000});  // QUICKPLAY: create_main_menu's order CAREER, QUICKPLAY, MULTIPLAYER, TRAINING, ONLINE, OPTIONS
         steps_.push_back({"quickplay_select_difficulty_fs", {C}, 20000});
         steps_.push_back({"quickplay_setlist_fs",
                           {"wait", "check:global:current_tab=tab_setlist", Action::Fret3, "wait", "wait", "check:global:current_tab=tab_bonus",
-                           "check:text:sl_text_1!=", "log:focus", Action::Down, "log:focus", Action::Fret4, "wait", "wait",
-                           "check:global:current_tab=tab_downloads", Action::Fret2, "wait", "wait", "check:global:current_tab=tab_setlist",
+                           "check:text:sl_text_1!=", "log:focus", Action::Down, "log:focus", Action::Fret2, "wait", "wait",
+                           "check:global:current_tab=tab_setlist",
                            // A bonus song bought (its save tag unlocked): listed and played.
                            "set:tag:walkthisway.unlocked=1", Action::Fret3, "wait", "wait", C},
                           20000});
@@ -455,8 +477,13 @@ Walk::Walk(const std::string& name) : name_(name) {
         // GD06-110: Enable Cut Content removed from Enhanced Options: a saved
         // "on" is dropped on load, a set to on refused, the row is gone; The
         // Glitches (every character unlocked) -> CHANGE CHARACTER -> down
-        // past the last character: GH3's 13 guitarists on one page (the
-        // GD06-094 paging stays, unreachable).
+        // past the last character: this disc's 12 guitarists on one page
+        // (the GD06-094 paging stays, unreachable). 12 = Musician_Profiles'
+        // Type Guitarist entries get_valid_character_index keeps: Axel, Casey,
+        // Izzy, Judy, Johnny, Lars, Midori, Xavier, DMC, JoeP, BradW, TomH
+        // (the four JoeP song variants are character_select_ignore,
+        // BoneMan_Axel debug_only, no profile is marked aerosmith) [C data
+        // Musician_Profiles, scripts cs_get_total_guitarists]. GH3 had 13.
         steps_ = boot;
         steps_.push_back({"main_menu_fs",
                           {"check:cut_content_ignored", "set:enhanced:cut_content=on", "check:enhanced:cut_content=off", "check:backends_saved",
@@ -473,9 +500,9 @@ Walk::Walk(const std::string& name) : name_(name) {
         for (int i = 0; i < 20; ++i) cs.push_back(Op(D, 300));
         cs.push_back(Op("log:cs"));
         cs.push_back(Op("check:global:g_cs_jumped_p1=0"));
-        cs.push_back(Op("check:global:cs_total_guitarists_p1=13"));
-        // Quick play's random guitarist keeps to GH3's 13 (GD06-091).
-        cs.push_back(Op("check:qp_guitarists=13"));
+        cs.push_back(Op("check:global:cs_total_guitarists_p1=12"));
+        // Quick play's random guitarist keeps to the same 12 (GD06-091).
+        cs.push_back(Op("check:qp_guitarists=12"));
         steps_.push_back({"career_select_character_fs", cs, 20000});
 
     } else if (name == "boss") {
@@ -495,50 +522,45 @@ Walk::Walk(const std::string& name) : name_(name) {
         steps_.push_back({"career_character_hub_fs", {C}, 20000});  // PLAY SHOW
         steps_.push_back({"career_select_venue_fs", {C}, 20000});  // z_hof (tier 6)
         steps_.push_back({"career_setlist_fs", {Op("shot:boss_setlist"), "setlist:bossjoe", C}, 20000});
-        // Reaching the boss is the gate: career_battle_help_fs is "JOE PERRY
-        // WANTS TO BATTLE!" (Boss_Joe_Props, the battle-gems helper). The shot
-        // captures it; C presses BATTLE (start_song -> the boss battle, which
-        // plays to a KO). This is the terminal step, so the walk passes on
-        // reaching the boss.
-        steps_.push_back({"career_battle_help_fs", {Op("shot:boss_help", 2000), C}, 20000});  // JOE PERRY WANTS TO BATTLE!: BATTLE
+        // career_battle_help_fs is "JOE PERRY WANTS TO BATTLE!" (Boss_Joe_Props,
+        // the battle-gems helper). The shot captures it; C presses BATTLE
+        // (start_song -> the boss battle). The first time in
+        // (gbh_first_time_in = 1) wait_and_show_ready focuses the text after
+        // 4 s and shows the BATTLE / DECLINE pills at 9.8 s: an earlier press
+        // does nothing, so C waits for the pills [C scripts
+        // create_battle_helper_menu, wait_and_show_ready]. The battle starting
+        // ends the walk (it plays to a KO).
+        steps_.push_back({"career_battle_help_fs", {Op("shot:boss_help", 2000), Op(C, 8500)}, 20000});  // JOE PERRY WANTS TO BATTLE!: BATTLE
+        steps_.push_back({"song", {}, 60000});
     } else if (name == "boss_keys") {
-        // GD06-120: Slash's battle (bossslash, tier 5) played on the keys as
-        // a player plays it (App::walkKeyBot: the notes on the fret keys,
-        // Require Strum off; a card fired as it comes; the Whammy key worked
-        // under a Whammy attack): the player gets power-ups from the battle
-        // phrases, Slash's attacks end and the frets play again after them.
+        // GD06-120: the disc's one boss battle, Joe Perry (bossjoe, tier 6:
+        // GH3_Career_Songs tier6 songs index 2, $boss; GH3's Slash is not on
+        // this disc) played on the keys as a player plays it (App::walkKeyBot:
+        // the notes on the fret keys, Require Strum off; a card fired as it
+        // comes; the Whammy key worked under a Whammy attack): the player gets
+        // power-ups from the battle phrases, Joe's attacks end and the frets
+        // play again after them. The Glitches' venue select starts on tier 6's z_hof.
         steps_ = boot;
         steps_.push_back({"main_menu_fs", {"xpad_attach", "keyboard_p1", "keyboard_nostrum", C}, 10000});
         steps_.push_back({"career_choose_band_fs", {D, D, D, D, C}, 20000});
         steps_.push_back({"career_select_difficulty_fs", {C}, 20000});
         steps_.push_back({"career_character_hub_fs", {C}, 20000});
         steps_.push_back({"career_select_venue_fs", {C}, 20000});
-        steps_.push_back({"career_setlist_fs", {"setlist:bossslash", C}, 20000});
-        steps_.push_back({"career_battle_help_fs", {C}, 20000});
+        steps_.push_back({"career_setlist_fs", {"setlist:bossjoe", C}, 20000});
+        steps_.push_back({"career_battle_help_fs", {Op(C, 10500)}, 20000});  // BATTLE once its pills show (boss walk)
         steps_.push_back({"song", {}, 60000});
         steps_.push_back({"song_over", {"check:battlekeys"}, 900000});
-    } else if (name == "boss_devil") {
-        // Lou's battle (bossdevil, the last tier's boss): won, GH3 restarts
-        // the song mid-way for the finish (start_devil_finish: <song>_markers[37],
-        // devil_finish_restart = 1; player 2's highway at x 1000, no death
-        // meter) and plays it to its end [C scripts] -> the newspaper.
-        steps_ = boot;
-        steps_.push_back({"main_menu_fs", {C}, 10000});
-        steps_.push_back({"career_choose_band_fs", {D, D, D, D, C}, 20000});
-        steps_.push_back({"career_select_difficulty_fs", {C}, 20000});
-        steps_.push_back({"career_character_hub_fs", {C}, 20000});
-        steps_.push_back({"career_select_venue_fs", {C}, 20000});
-        steps_.push_back({"career_setlist_fs", {"setlist:bossdevil", C}, 20000});
-        steps_.push_back({"career_battle_help_fs", {C}, 20000});
-        steps_.push_back({"song", {}, 60000});
-        steps_.push_back({"song_over", {}, 1200000});
-        steps_.push_back({"career_newspaper_fs", {}, 120000});
+    // boss_devil (GH3's Lou, bossdevil, and its start_devil_finish restart)
+    // is gone: this disc has no such boss. GH3_Career_Songs has one boss song,
+    // bossjoe (tier 6), there is no bossdevil song pak, and Boss_Devil_Props /
+    // start_devil_finish are unused leftovers [C data].
     } else if (name == "boss_helper") {
         // The boss after the song that unlocks it (GD06-038): a new band on
-        // Easy; Slow Ride played and, during it, GH3's own
-        // Progression_TierBossUnlock tier = 2 (what Progression_SongWon runs
-        // when a win completes tier 2: the boss song tag, its unlock,
-        // current_transition = preboss); the song won: GuitarEvent_SongWon_Spawned's preboss ->
+        // Easy; Dream Police (tier 1, unlocked from the start) played and,
+        // during it, the disc's own Progression_TierBossUnlock tier = 6 (what
+        // Progression_SongWon runs when a win completes tier 6, the one tier
+        // with a $boss: Progression_GetBossSong -> bossjoe, its tag and
+        // unlock, current_transition = preboss); the song won: GuitarEvent_SongWon_Spawned's preboss ->
         // preboss_win_song -> start_boss (show_boss_helper_screen = 1) -> the
         // boss song set up, its helper (should_play_boss_intro) ->
         // battle_mode_helper -> BATTLE -> the battle [C scripts].
@@ -550,11 +572,11 @@ Walk::Walk(const std::string& name) : name_(name) {
         steps_.push_back({"career_select_character_fs", {C}, 20000, true});
         steps_.push_back({"career_character_hub_fs", {C}, 20000});
         steps_.push_back({"career_select_venue_fs", {C}, 20000});
-        steps_.push_back({"career_setlist_fs", {"setlist:slowride", C}, 30000});
-        steps_.push_back({"song", {Op("script:Progression_TierBossUnlock tier=2", 3000)}, 30000});
+        steps_.push_back({"career_setlist_fs", {"setlist:dreampolice", C}, 30000});
+        steps_.push_back({"song", {Op("script:Progression_TierBossUnlock tier=6", 3000)}, 30000});
         steps_.push_back({"song_over", {}, 900000});
         steps_.push_back({"career_autosave_boss_confirmation_fs", {}, 60000, true});
-        steps_.push_back({"career_battle_help_boss_confirmation_fs", {C}, 60000});  // the boss's help: BATTLE
+        steps_.push_back({"career_battle_help_boss_confirmation_fs", {Op(C, 10500)}, 60000});  // the boss's help: BATTLE once its pills show (boss walk)
         steps_.push_back({"song", {}, 60000});
         steps_.push_back({"song_over", {}, 900000});
         steps_.push_back({"career_newspaper_fs", {}, 60000});
@@ -727,8 +749,8 @@ Walk::Walk(const std::string& name) : name_(name) {
         steps_.push_back({"career_select_character_fs", {C}, 20000, true});
         steps_.push_back({"career_character_hub_fs", {"unlock:all", C}, 20000});  // the venues unlocked (as progress does)
         // A new career starts on tier 1's venue: Progression_Init, the first
-        // atom, sets current_level (z_party) (GD06-116; before, the global's
-        // default z_artdeco).
+        // atom, sets current_level (tier 1's z_Nipmuc) (GD06-116; before,
+        // the global's default).
         steps_.push_back({"career_select_venue_fs", {"check:focus:venue_0", Action::Up, "wait", "check:focus:venue_1", Action::Up, "wait", "check:focus:venue_2", D, "wait",
                                                      "check:focus:venue_1", "key:Down", "wait", "check:focus:venue_0", "key:Up", "wait",
                                                      "check:focus:venue_1", B}, 20000});
@@ -1410,7 +1432,8 @@ bool Walk::act(const std::string& what, FrontEnd& fe, WalkHost& host) {
     if (starts("tap:menu:")) {  // a finger down and up on an element (window-normalised, the walk's 1280 x 720 window)
         float x0, y0, x1, y1;
         if (!fe.ui().drawnBounds(qbkey::key(what.substr(9).c_str()), x0, y0, x1, y1)) return fail("the finger: " + what + " is not on the screen");
-        const float nx = (x0 + x1) * 0.5f / 1280.0f, ny = (y0 + y1) * 0.5f / 720.0f;
+        float nx = 0, ny = 0;
+        menuToFinger((x0 + x1) * 0.5f, (y0 + y1) * 0.5f, nx, ny);
         for (SDL_EventType t : {SDL_EVENT_FINGER_DOWN, SDL_EVENT_FINGER_UP}) {
             SDL_Event e{};
             e.type = t;
@@ -1444,7 +1467,7 @@ bool Walk::act(const std::string& what, FrontEnd& fe, WalkHost& host) {
                 fingers_[e.tfinger.fingerID] = {x, y};
             }
             const auto at = fingers_[e.tfinger.fingerID];
-            e.tfinger.x = at.first / 1280.0f, e.tfinger.y = at.second / 720.0f;
+            menuToFinger(at.first, at.second, e.tfinger.x, e.tfinger.y);
             SDL_PushEvent(&e);
         }
         return true;
