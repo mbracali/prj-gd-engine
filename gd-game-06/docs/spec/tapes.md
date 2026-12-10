@@ -109,8 +109,8 @@ every judged hit of the frame, and the hit-note events raised before it, go
 to the player whose note was hit.
 
 - Name: `<song>_<mode>-<p1 part>-<p1 difficulty>-<p2 part>-<p2
-  difficulty>_<inputs>_<n>.jsonl`. `<mode>` is `coop` (co-op), `faceoff`
-  or `battle`. A part is `guitar` or `bass`. Example:
+  difficulty>_<inputs>_<n>.jsonl`. `<mode>` is `coop` (game mode p2_coop), `qp2p`
+  (game mode p2_quickplay, the two-player quickplay), `faceoff` or `battle`. A part is `guitar` or `bass`. Example:
   `dreampolice_coop-guitar-expert-bass-expert_bot_1.jsonl`.
 - Inputs: both players are the game's autoplay (`bot`) or both are fed
   from the lab's input (controller tapes). Player 1 is controller 0 and

@@ -413,3 +413,52 @@ switches to `bandmember_idle`.
 - First count-off note: `sticktap_into_l`, blend 0. The script waits
   for it to finish, then plays `sticktap_l` with blend 0.
 - Each later note: a wait of 12/30 s, then `sticktap_l` with blend 0.2.
+
+## B3. Co-op modes and the deploy frame (lab follow-up to B)
+
+**1. Which mode the title's co-op path sets (resolved from code).**
+
+| Path | Game mode |
+| --- | --- |
+| Local multiplayer menu (`mp_select_mode_fs`, `select_coop`), via `setup_coop_quickplay` | `p2_quickplay` (with `current_num_players` = 2) |
+| Co-op career (`Progression_SetProgressionNodeFlags` while `coop_dlc_active` = 1) | `p2_career` |
+| Online lobby (`translate_lobby_message`, mode index 4) | `p2_coop` |
+| Debug player-mode toggle | `p2_coop` |
+
+So `p2_coop` is the online co-op mode; no local menu path sets it.
+
+**2. What deploys star power in `p2_coop` (resolved from code).**
+
+- Each accepted press launches the raise-axe prompt. Only when
+  `is_network_game` is set does it also run `coop_attempt_star_power`,
+  which:
+  - sends `coop_star_power_notify` to the peer;
+  - blocks the next attempt for 30 frames.
+- Activation is `net_coop_init_star_power`, run by the native network
+  message handler. If neither player has `star_power_used`, it starts
+  `star_power_activate_and_drain` for player 1 and for player 2 at the
+  same time. So online, one press is enough, with no both-ready test.
+- The local both-ready activation skips `p2_coop`.
+- So `p2_coop` played offline has no activation path: nothing deploys,
+  as the lab saw.
+- This also settles B's open point for co-op: the drain runs once per
+  player (two `player_status`), started together, in the online path.
+  For `p2_quickplay`, the lab shows both draining in step.
+
+**3. The deploy frame (reconciled).**
+
+- Each player has their own deploy check, and both run once per frame.
+- The order is p2's check before p1's, the same order C3 found for
+  judging. This order is from the tape: the script mechanism is not
+  decoded.
+- If p2 presses second on frame N:
+  1. p2's check accepts the press and sets `p2_star_ready`.
+  2. p1's check, later in the same frame, sees no press of its own,
+     with both flags = 1 and the prompt showing, and activates.
+  3. The deploy lands on the press frame, as the lab saw.
+- If p1 presses second, p1's check is the pressing one: no activation
+  in it. p2's check activates on frame N + 1.
+- Prediction to test: swap the press order. With p1 second, the deploy
+  should come one frame after p1's press.
+- §B's "next no-press frame" holds per check; the same-frame result
+  comes from the other player's check running later in that frame.
