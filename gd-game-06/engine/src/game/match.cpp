@@ -347,7 +347,8 @@ int Match::select(int who) {
     }
     if (setup_.suddenDeath && setup_.mode == GameMode::Battle) return kDeathLick;
     if (total <= 0) return 0;
-    int r = std::uniform_int_distribution<int>(0, total - 1)(rng_);
+    // One random integer in [0, total - 1] (gameplay-2p.md 3: battlemode_select's draw, generator A).
+    int r = random().draw(total);
     for (int i = 0; i < kAttacks; ++i) {
         r -= w[size_t(i)];
         if (r < 0) {
@@ -398,6 +399,7 @@ void Match::fire(int who, double now) {
 }
 
 void Match::startAttack(int v, int card, int drain, double now) {
+    now = std::floor(now);  // attack times on the integer ms song clock (gameplay-2p.md 3)
     Side& s = sides_[size_t(v)];
     BattleSide& b = s.battle;
     const int d = s.diff;
@@ -566,6 +568,8 @@ bool Match::gemHidden(int side, size_t note) const {
 
 void Match::battleFrame(double now, double dt, std::array<FrameInput, 2>& in) {
     (void)dt;
+    // An attack ends on the first frame whose integer ms song time is past its end (gameplay-2p.md 3).
+    now = std::floor(now);
     for (int i = 0; i < n_; ++i) {
         Side& s = sides_[size_t(i)];
         BattleSide& b = s.battle;

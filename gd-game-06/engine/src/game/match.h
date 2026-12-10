@@ -2,6 +2,8 @@
 // Guitar Dream Engine, https://github.com/mbracali/prj-gd-engine. See LICENSE and LICENSE-ADDITIONAL-TERMS.md.
 #pragma once
 
+#include "script/random.h"
+
 #include <array>
 #include <cmath>
 #include <cstdint>
@@ -74,7 +76,10 @@ struct MatchSetup {
     double startMs = 0;
     // The judge's input offset (ms): time_input_offset - lag_calibration [C script gem_scroller].
     float inputOffsetMs = 0;
-    float speed = 1.0f;  // practice speed (current_speedfactor, G-34): the judge window x it
+    float speed = 1.0f;
+    // The script generator A (stage.md 2.2) the battle choice draws from;
+    // null: the match's own, seeded at the start-up seed.
+    ScriptRandom* random = nullptr;  // practice speed (current_speedfactor, G-34): the judge window x it
     uint32_t seed = 0x47483307;
 };
 
@@ -230,6 +235,8 @@ private:
     int raiseAxeBy_ = 0;
     std::array<bool, 2> starReady_{};
     std::mt19937 rng_;
+    ScriptRandom ownRandom_;
+    ScriptRandom& random() { return setup_.random ? *setup_.random : ownRandom_; }
     Counters counters_;
     double deathLickAt_ = -1;  // the boss song's scripted Death Drain (boss_battle_begin_deathlick)
     struct BossDamage {

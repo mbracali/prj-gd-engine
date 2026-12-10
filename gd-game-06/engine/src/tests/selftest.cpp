@@ -232,6 +232,24 @@ static void checkBaseScoreAndStars(Disc& disc, const Globals& g, const SongDb& d
                 double(tu.starPowerWhammyAdd), double(tu.starPowerDrainRateCoop), double(tu.starPowerDrainRate), tu.starPowerCoopTriggerMs);
     if (tu.starPowerWhammyAddCoop != 2.5f || std::fabs(tu.starPowerDrainRateCoop - 16.6666f) > 1e-4f || tu.starPowerCoopTriggerMs != 1000)
         fail("co-op settings differ from gameplay-bass.md 2");
+    // Battle attack table (gameplay-2p.md 3), as loaded from the disc.
+    {
+        BattleData bd;
+        struct Row { int w, lo, losing, drain; };
+        static const Row want[8] = {{10, 0, 0, 7500}, {10, 0, 0, 5000}, {10, 0, 0, 5000}, {10, 0, 10, 5000},
+                                    {10, 0, 10, 5000}, {10, 0, 0, 5000}, {10, 0, 10, 5000}, {0, 0, 0, 10000}};
+        bool okTable = bd.load(g) && bd.powerups.size() >= 8 && bd.maxCards == 3 && bd.drainOffset == std::array<int, 4>{0, 1500, 3000, 4500};
+        for (size_t i = 0; okTable && i < 8; ++i) {
+            const BattlePowerup& p = bd.powerups[i];
+            okTable = p.weight == want[i].w && p.weightLow == want[i].lo && p.weightLosing == want[i].losing && p.drainMs == want[i].drain;
+        }
+        if (okTable) {
+            okTable = bd.powerups[0].flicker == std::array<int, 4>{2, 2, 3, 3} && bd.powerups[5].repair == std::array<int, 4>{6, 8, 10, 12} &&
+                      bd.powerups[6].repair == std::array<int, 4>{3, 4, 5, 6} && bd.powerups[7].killRate == std::array<float, 4>{0.4f, 0.3f, 0.25f, 0.2f};
+        }
+        std::printf("battle attack table (gameplay-2p.md 3): %s\n", okTable ? "as spec" : "DIFFERS");
+        if (!okTable) fail("battle attack table differs from gameplay-2p.md 3");
+    }
     const double dp = base("dreampolice", Part::Guitar, 3);
     std::printf("base score (G-30): dreampolice expert %.0f (lab 55869); predicted, not yet measured: easy %.0f (19984), medium %.0f (27202), "
                 "hard %.0f (42652), rhythm expert %.0f (54885), movinout expert %.0f (73264)\n",
