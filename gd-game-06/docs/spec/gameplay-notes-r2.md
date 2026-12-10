@@ -1579,6 +1579,10 @@ runs once per player status, and these are its rules.
 
 ### What `save_current_powerups_pN = <current_powerups_pN>` saves
 
+> Superseded by Round 22: `<current_powerups_pN>` here is a reference to
+> the global, not a parameter. The text below is wrong; the real hands
+> are saved.
+
 - `GuitarEvent_SongWon` is reached two ways:
   - from the `song_won` gameplay event, through `event_spawner`, which
     passes only its own parameters (`event_spawned` plus the event's
@@ -1666,3 +1670,65 @@ runs once per player status, and these are its rules.
 - `total_end_time` comes from `get_song_end_time` for the current song.
   How the meter uses `health_invincible_time` is in the existing rows
   (G-25/G-28).
+
+## Round 22 (`<name>` inside a compiled struct: global reference; corrects Round 20)
+
+### Two different forms
+
+- The disc has two forms that the dumps print with angle brackets:
+  - `<arg> name` (script token): a read of the running script's own
+    parameter `name`. Missing: nothing is added (no global fallback).
+    This is the form in `{ time = <arg> time }`.
+  - `<name>` (a component of type 0x1A inside a struct compiled into
+    the script, printed without `arg`): a reference to the GLOBAL
+    `name`. It is not a parameter read and never looks at the script's
+    parameters.
+- `change { save_current_powerups_p1 = <current_powerups_p1> }`
+  (`GuitarEvent_SongWon`) uses the second form. So does
+  `GetArraySize { <current_powerups_p1> }` in `print_powerup_arrays`,
+  `GetArraySize { <gem_colors> }`, `GetArraySize { <guitar_events> }`.
+- So there is no fallback rule: the dump's `<name>` was misread in
+  Round 20. No spawned-script parameter carries the hands.
+
+### How the reference is used
+
+- Building the argument struct: the compiled struct is copied as is.
+  The reference stays a reference (the global is not read yet).
+- `change { g = <other> }`:
+  - the global `g` is found by the component's name (scripts and C
+    functions cannot be changed; the change is refused);
+  - the value is the referenced global `other`, read at the moment of
+    the `change`, following chains of globals that are themselves a
+    checksum or a reference to another global, to the last one;
+  - the result is stored as an independent copy, by the final type:
+    integer, float, checksum, string, wide string, pair, vector copied;
+    an array becomes a new array with the elements copied; a struct
+    becomes a new struct with the components copied.
+  - Later writes to `other` (in place with `SetArrayElement`, or by a
+    new `change`) do not reach `g`.
+- A plain checksum value is not followed unless the `change` call has
+  the `resolve` flag.
+- Parameter reads by C functions (`GetArraySize { <gem_colors> }`): a
+  named reference component is read through the global at read time
+  (chains followed as above). An unnamed reference to a global struct
+  makes that struct's components visible to name lookups, as if they
+  were in the parameter set.
+
+### Effect on battle sudden death
+
+- On the song-won frame, `save_current_powerups_pN` gets a copy of the
+  live hand, then `current_powerups_pN` becomes a new [0, 0, 0].
+- The intro HUD move (`restore_saved_powerups`) gives back the real
+  cards in their slots. This matches the lab (p1 [5, 0, 5], p2
+  [2, 5, 5] saved at 241.78 s, back at song time -0.400).
+- Round 20's "all Amp Overload" effect is withdrawn. Round 16's
+  "cards restored at the intro HUD move" stands as written.
+
+### What our VM must do
+
+- Keep the two forms apart: `<arg> name` reads only parameters;
+  a struct-literal `<name>` component is a global reference.
+- `change` copies the referenced global's current value (deep copy for
+  arrays and structs) at the time of the `change`.
+- Nothing else changes: no global fallback for missing parameters.
+
