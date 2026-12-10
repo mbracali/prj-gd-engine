@@ -146,6 +146,20 @@ Xbox LIVE friends list. `font_spacing` (the HUD score uses 5): a whole
 number >= 0 (negative values are ignored) added between glyphs; unit
 (glyph pixels before or after scale) `UNKNOWN`.
 
+`font_spacing` given as a float is ignored, the same as no
+`font_spacing`. Examples: 0.8 on the setlist footnote, 0.5 elsewhere.
+- The text element reads `font_spacing` only as an integer component,
+  and the component lookup matches the type exactly. The only type
+  change it allows is integer to float, never float to integer, so a
+  float value is not found at all: it is not truncated or scaled.
+- The element then keeps the font's own spacing (bearing / advance) and
+  its spacing flag stays off.
+- An integer `font_spacing` >= 0 sets the element's spacing value and
+  turns that flag on.
+- How the flag replaces the font's own spacing when drawing was not
+  traced. The capture reading ("replaces bearing / tracking") is
+  consistent with the code but not confirmed by it.
+
 ### 1.5 Colours
 
 Every colour global of the disc (4 values, r, g, b, a). These are the

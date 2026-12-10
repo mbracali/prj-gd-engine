@@ -185,8 +185,8 @@ There is no count test. The decision rides on the gems:
   fits "the rest of the phrase". This covers the late miss, the silent
   miss of a note passed over by a later hit, and the double-strum miss
   (G-16).
-- **Overstrum.** An overstrum (`unnecessary_note`) alone does nothing to
-  the phrase.
+- **Overstrum.** Withdrawn (round 9): an overstrum CAN lose the phrase.
+  See "Unnecessary note" in Round 8 and the round 9 wording fix.
 - **Counters.** `star_power_sequence` and `star_power_note_count` are
   running per-player counters:
   - +1 on each star note hit;
@@ -865,8 +865,41 @@ holds no note logic found so far).
   - `star_miss_note`.
 - So an unnecessary strum can still lose the phrase after its gems were
   turned plain.
-- Requires: no training, a star array present, and the player's current
-  phrase index >= 0.
+- Requires: a star array present, the player's current phrase index
+  >= 0, and a global flag off. That flag is the same one that disables
+  hit and miss handling; its meaning is UNKNOWN. (The earlier "no
+  training" here was a guess and is withdrawn.)
+
+**Round 9 wording fix: which `unnecessary_note` sources can lose the
+phrase**
+
+- The `unnecessary_note` handler takes only the player and the song
+  time. It does not know which of the two G-16 sources raised it, so
+  both sources run the same star check:
+  - (a) a strum with no note in reach (the plain overstrum);
+  - (b) a note passing its miss edge while a strum is pending.
+- The check uses the most recently passed input entry (the position
+  - 1, which is the last hit or missed note):
+  - Inside the CURRENT phrase window: the window advances and
+    `star_miss_note` runs, so the phrase is LOST (with
+    `change_stars_to_gems` first if star power is active). This holds
+    for (a) as well: an overstrum right after hitting a note of a phrase
+    still in progress loses it.
+  - Inside an EARLIER phrase only: `star_miss_note` runs but there is no
+    advance, so it changes only star gems older than the current
+    phrase start (normally none). In effect, nothing.
+  - Inside no phrase: nothing.
+- The handler does not touch `star_power_sequence` or
+  `star_power_note_count`.
+- For (b), the same frame also gives `missed_note` for the passed note.
+  That note's own star gem (if still flagged) runs the gem-keyed star
+  miss as well.
+- This replaces R3 G-23 "an overstrum alone does nothing to the
+  phrase".
+- Tape check: `dreampolice_expert_wrong-extra_1/_2`. An extra strum with
+  no note in reach, made after hitting a mid-phrase star note, should
+  turn the rest of that phrase plain and give no award. If a tape keeps
+  the phrase there, this reading is wrong.
 
 - Tape: `dreampolice_expert_wrong-extra_1/_2`. After a star miss
   mid-phrase, a second miss of a converted note gives no further star
