@@ -1778,6 +1778,10 @@ void App::frame() {
         setup.mode = rq.players == 2 || rq.boss ? gameModeFromKey(rq.gameMode, rq.boss != 0) : GameMode::Solo;
         setup.coopNetworkDeploy = rq.gameMode == qbkey::key("p2_coop");
         setup.coopCareer = rq.gameMode == qbkey::key("p2_career");
+        // Training and tutorial get no start invincible time (notes Round 21);
+        // a boss battle is GameMode::Boss above (rq.boss), which gets none either.
+        setup.training = rq.gameMode == qbkey::key("training") || rq.gameMode == qbkey::key("p1_training") ||
+                         rq.gameMode == qbkey::key("tutorial");
         setup.difficulty = {rq.difficulty, rq.difficulty2};
         setup.rhythm = {rq.part2Rhythm[0], rq.part2Rhythm[1]};
         setup.bossProps = rq.boss;

@@ -164,6 +164,7 @@ bool SongScreen::start(const Disc& disc, const Globals& g, const SongInfo& song,
     ms.mode = setup.mode;
     ms.coopNetworkDeploy = setup.coopNetworkDeploy;
     ms.coopCareer = setup.coopCareer;
+    ms.training = setup.training;
     ms.players = players;
     ms.difficulty = setup.difficulty;
     for (int i = 0; i < 2; ++i) ms.part[size_t(i)] = setup.rhythm[size_t(i)] ? Part::Rhythm : Part::Guitar;
