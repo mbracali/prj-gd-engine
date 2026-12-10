@@ -106,6 +106,11 @@ venue::Performance VenueStage::performance(float health) {
     return health < 0.66f ? venue::Performance::Poor : health > 1.33f ? venue::Performance::Good : venue::Performance::Medium;
 }
 
+venue::Performance VenueStage::lightPerformance(float health) {
+    // crowd_poor_medium / crowd_medium_good (stage.md R2-4).
+    return health < 0.6666f ? venue::Performance::Poor : health < 1.3333f ? venue::Performance::Medium : venue::Performance::Good;
+}
+
 bool VenueStage::start(const Disc& disc, const Globals& g, const std::string& zone, const Chart& chart, uint32_t songKey, double leadInMs,
                        gfx::RenderDevice* device, std::string& error, double songStartMs) {
     const double from = songStartMs - leadInMs;  // the venue's first ms
@@ -117,6 +122,7 @@ bool VenueStage::start(const Disc& disc, const Globals& g, const std::string& zo
         return false;
     }
     perf_ = {};
+    lightPerf_ = {};
     cameras_ = {};
     lights_ = {};
     lights_.init(*venue_, g, chart, lightCounter_);
@@ -150,6 +156,7 @@ bool VenueStage::start(const Disc& disc, const Globals& g, const std::string& zo
             b->evaluate(ms);
             return b->bonePos(member, bone, out);
         });
+        cameras_.setPastBoneLookup([b](uint32_t member, uint32_t bone, double ms, venue::Vec3& out) { return b->bonePosAt(member, bone, ms, out); });
     }
     // The crowd (create_crowd_models) and its cards: textures the crowd
     // cameras' renders replace (<zone>_crowd_models[].textureasset,
@@ -341,11 +348,18 @@ bool VenueStage::lightersOn(double ms) const {
 void VenueStage::update(double ms, float health, bool starPower) {
     if (!venue_) return;
     perf_.record(ms, performance(health));
+    // The rock meter's code sets the light show's performance on every
+    // health change; skipped when the crowd value is 0 or less (stage.md
+    // R2-4). Tutorial, crowd_debug_mode and end_credits are not seen here.
+    if (health > 0) lightPerf_.record(ms, lightPerformance(health));
+    // The camera notes: checked once per game frame (stage.md 2.1, R2-1);
+    // before advance, so a note whose cut is due on this frame runs in it.
+    cameras_.step(ms);
     advance(ms);
     {
         // The light show: once per game frame (its notes are handled on frames, stage.md 2.1).
         perf::Scope perfShow(perf::AdvShow);
-        lights_.update(ms, perf_);
+        lights_.update(ms, lightPerf_);
     }
     if (starPower != starPower_) {
         starPower_ = starPower;

@@ -93,6 +93,7 @@ public:
         if (band_) band_->setGemOffset(ms);
         if (particles_) particles_->setGemOffset(ms);
         lights_.setGemOffset(ms);
+        cameras_.setGemOffset(ms);
     }
     void playerNote(double ms, bool hit, uint8_t frets = 0) {
         if (band_) band_->playerNote(ms, hit);
@@ -147,6 +148,9 @@ public:
     };
     static inline Acne acne{0, 0, 0};
     static venue::Performance performance(float health);
+    // The light show's performance for a health (stage.md R2-4): < 0.6666
+    // poor, < 1.3333 medium, else good.
+    static venue::Performance lightPerformance(float health);
 
 private:
     std::unique_ptr<venue::Venue> venue_;
@@ -159,6 +163,7 @@ private:
     std::vector<venue::LightState> lightState_;
     std::vector<uint32_t> hide_;  // the crowd cards' textures
     venue::PerfTimeline perf_;
+    venue::PerfTimeline lightPerf_;  // the light show's performance (stage.md R2-4)
     std::unique_ptr<Band> band_;
     std::unique_ptr<Crowd> crowd_;  // the crowd's peds and their card renders (GD06_NO_CROWD=1: none)
     std::unique_ptr<StagePeds> peds_;  // the stage peds and animated venue objects (GD06_NO_STAGEPEDS=1: none)

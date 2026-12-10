@@ -66,8 +66,16 @@ public:
     // and every cut up to it in time order (a cut picks its camera array by
     // the performance at its own time).
     void update(double ms, const PerfTimeline& perf);
-    // The camera at song time `ms` (>= the last update's time).
-    CamPose pose(double ms) const;
+    // The gem scroller's gem_offset (ms): the camera-note iterator's offset (stage.md 2.1, R2-1).
+    void setGemOffset(double ms) { gemOffsetMs_ = ms; }
+    // One game frame at song time `ms`, before update(ms): the camera-note
+    // iterator handles the notes due (song time + gem_offset >= note time);
+    // a handled note's cut is drawn 2 frames later (stage.md R2-1), so its
+    // script runs on the second game frame after this one.
+    void step(double ms);
+    // The camera at song time `ms` (>= the last update's time); `shake`
+    // false: before the hand-held shake (stage.md R2-5).
+    CamPose pose(double ms, bool shake = true) const;
     // A venue's camera script (controlscript not one of the CameraCuts_*
     // the director plays itself: CameraCuts_NewIntro, <zone>_camera_encore,
     // the boss cameras): run by the zone's VM (render/particles), which
@@ -112,6 +120,9 @@ public:
     // cameras' lookat / lookatbone aim at it. Unset: the authored Quat.
     using BoneLookup = std::function<bool(uint32_t member, uint32_t bone, double ms, Vec3& out)>;
     void setBoneLookup(BoneLookup f) { lookup_ = std::move(f); }
+    // The same for an earlier frame (the drift's 60 Hz frames), with no
+    // effect on the band's evaluated state; unset: the lookup above.
+    void setPastBoneLookup(BoneLookup f) { pastLookup_ = std::move(f); }
     // The composite objects on stage (the band members' names: guitarist,
     // vocalist, ...), for the shots' includeobjects / excludeobjects; set
     // before init (stage.md 2.4).
@@ -132,7 +143,11 @@ private:
         float screenOffset[2] = {0, 0};       // screenoffset: where the bone sits on screen
         bool valid = false;
     };
-    CamPose aim(const CamPose& p, const Keyed& k0, const Keyed& k1, float mix, double ms) const;
+    CamPose aim(const CamPose& p, const Keyed& k0, const Keyed& k1, float mix, double ms, bool* lookedAt = nullptr) const;
+    // The shot's camera before the drift and the shake (`lookedAt`: a look-at aimed it).
+    CamPose poseRaw(double ms, bool* lookedAt) const;
+    Quat driftTurn(const Quat& from, const Quat& to, float fov, double ms) const;
+    float shakeValue(int signal, double ms) const;
     Keyed readCam(const qb::Struct* st) const;
     CamPose world(const Keyed& k) const;
     uint32_t findArray(const std::string& prefix, const char* perf) const;
@@ -159,6 +174,17 @@ private:
     std::vector<ChartEvent> notes_;
     std::vector<int32_t> downbeats_;  // lightshow note 58 [C script CameraCuts_GetNextDownbeat]
     size_t noteAt_ = 0, downbeatAt_ = 0;
+    double gemOffsetMs_ = 0;
+    // Camera notes handled by step(): frames left before their script runs
+    // (2 -> 0) and the song time they run at (until then: handled + 2 x 1000 / 60).
+    struct NoteDue {
+        size_t note;
+        int frames;
+        double at;
+    };
+    std::vector<NoteDue> noteDue_;
+    bool stepped_ = false;  // step() runs (else the notes run at note - gem_offset + 2 frames)
+    double nextNoteEstimate() const;
     // Generator A (stage.md 2.2): the script VM's (sharedGen, set by the
     // app), else this director's own, seeded like the engine's at start-up
     // (the stand-alone tests).
@@ -214,8 +240,23 @@ private:
     float zoomFov_ = 0;           // HandCam's random zoom target (0: none)
     float orbitRad_ = 0;          // total orbit angle
     bool orbit1_ = true, orbit2_ = true, handCam_ = false;
-    float handScale_ = 1;  // the shake's size: 1 HandCam, 0.05 / 0.24 HandCamSmooth (stage.md 2.5)
-    BoneLookup lookup_;
+    // The hand-held shake (stage.md R2-5): the script amplitudes (position /
+    // rotation) and five signals (motionx, motiony, position amplitude,
+    // rotation amplitude, drift allowed amplitude), each a phase.
+    float handPos_ = 0.24f, handRot_ = -0.384f;
+    bool driftOnly_ = false;  // Orbit: CameraCuts_SetHandCamDriftOnly
+    struct Shake {
+        double phase[5] = {0, 0, 0, 0, 0};
+        double at = 0;  // the song time the phases are at
+    };
+    mutable Shake shake_;
+    void resetShake(double ms);
+    // The look-at drift (stage.md R2-6): the previous frame's orientation of this shot.
+    mutable bool driftHave_ = false;
+    mutable Quat driftRot_{0, 0, 0, 1};
+    mutable double driftAt_ = -1e18;
+    BoneLookup lookup_, pastLookup_;
+    mutable bool past_ = false;  // poseRaw for a drift frame: pastLookup_
 };
 
 }  // namespace venue

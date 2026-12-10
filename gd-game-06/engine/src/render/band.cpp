@@ -229,6 +229,22 @@ void Band::evaluateEntry(Entry& e, double ms) {
     e.evaluatedAt = ms;
 }
 
+bool Band::bonePosAt(uint32_t member, uint32_t bone, double ms, venue::Vec3& out) const {
+    for (const Entry& e : members_) {
+        if (e.model->member.object != member) continue;
+        if (e.evaluatedAt == ms && !e.world.empty()) return bonePos(member, bone, out);
+        const int b = e.anim.rig().find(bone);
+        if (b < 0) return false;
+        std::vector<bandanim::Mat34> world, skin;
+        e.anim.evaluate(ms, world, skin);
+        if (size_t(b) >= world.size()) return false;
+        const bandanim::Vec p = bandanim::xform(e.root, bandanim::xform(world[size_t(b)], {0, 0, 0}));
+        out = {p.x, p.y, p.z};
+        return true;
+    }
+    return false;
+}
+
 bool Band::bonePos(uint32_t member, uint32_t bone, venue::Vec3& out) const {
     for (const Entry& e : members_) {
         if (e.model->member.object != member || e.world.empty()) continue;

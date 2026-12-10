@@ -4,6 +4,7 @@
 
 #include <algorithm>
 #include <cmath>
+#include <cstdlib>
 
 #include "data/qbkey.h"
 #include "script/globals.h"
@@ -68,8 +69,9 @@ void LightShow::init(const Venue& v, const Globals& g, const Chart& chart, size_
     for (const char* f : {"LS_ALWAYS", "LS_3_5_PRE", "LS_ENCORE_PRE", "LS_SPOTLIGHT_GUITARIST"}) flags_.insert(K(f));
     // LightShow_InitEventMappings: LightShow_SetParams performance=medium mood=intro [C].
     perf_ = Performance::Medium;
+    mood_ = K("intro");
     setStateFlags();
-    enterMood(K("intro"), -1e9);
+    enterProcessor(-1e9);
 }
 
 const qb::Value* LightShow::modeEntry() const {
@@ -104,10 +106,28 @@ void LightShow::setStateFlags() {
     apply(structOf(ms->find(K("mood"))), mood_);
 }
 
+float LightShow::progress(double start, double blend, uint32_t motion, double ms) {
+    // stage.md R2-2: t = e / d, e = elapsed whole ms since the play, d =
+    // trunc(blend time x 1000) ms; t = 1 when e > d or d = 0; f the morph
+    // curve (smooth 3t^2 - 2t^3 unless the entry names another motion).
+    // UNKNOWN (open): which whole-ms clock and its phase; taken as the
+    // frame's song time truncated to ms, which fits both lab samples.
+    const double d = std::trunc(double(float(blend) * 1000.0f));
+    if (d <= 0) return 1.0f;
+    const double e = std::floor(ms) - std::floor(start);
+    if (e >= d) return 1.0f;
+    if (e <= 0) return 0.0f;
+    const float u = float(e / d);
+    if (motion == K("ease_in")) return u * u;
+    if (motion == K("ease_out")) return 2 * u - u * u;
+    if (motion == K("linear")) return u;
+    return u * u * (3 - 2 * u);
+}
+
 LightState LightShow::at(size_t i, double t) const {
     const Target& tg = lights_[i];
-    if (tg.blend <= 0 || t >= tg.start + tg.blend * 1000.0) return tg.to;
-    const float s = float(std::clamp((t - tg.start) / (tg.blend * 1000.0), 0.0, 1.0));
+    const float s = progress(tg.start, tg.blend, tg.motion, t);
+    if (s >= 1.0f) return tg.to;
     LightState r;
     for (size_t k = 0; k < 3; ++k) r.color[k] = tg.from.color[k] + (tg.to.color[k] - tg.from.color[k]) * s;
     r.intensity = tg.from.intensity + (tg.to.intensity - tg.from.intensity) * s;
@@ -174,7 +194,8 @@ void LightShow::play(uint32_t snapshot, double t) {
                                    num(e->find(K("projectorcolorgreen")), h.to.projectorColor[1] * 255) / 255.0f,
                                    num(e->find(K("projectorcolorblue")), h.to.projectorColor[2] * 255) / 255.0f};
             h.start = t;
-            h.blend = timeEnabled_ ? blend_ : 0.0;
+            h.blend = timeEnabled_ ? blend_ : num(e->find(K("time")), 0.0f);
+            h.motion = timeEnabled_ ? 0 : keyOf(e->find(K("motion")));
             continue;
         }
         const uint32_t light = keyOf(e->find(K("lightchecksum")));
@@ -189,8 +210,23 @@ void LightShow::play(uint32_t snapshot, double t) {
             tg.to.specular = num(e->find(K("specularintensity")), tg.to.specular);
             tg.to.shadow = num(e->find(K("shadowintensity")), tg.to.shadow);
             if (strobeOn_ && mood_ == K("strobe")) tg.to.intensity = 1.0f;  // LightShow_AppendSnapshotParams intensity=1.0
+            // The colour override (stage.md R2-3), at the play, unless the
+            // light is excluded or the performance is poor: c = s + w (o - s),
+            // scaled to |s| (r, g, b), each channel clamped to [0, 1].
+            if (override_ && perf_ != Performance::Poor && !overrideExclude_.count(light)) {
+                const Vec3 sc = tg.to.color;
+                Vec3 c;
+                for (size_t k = 0; k < 3; ++k) c[k] = sc[k] + overrideMix_ * (overrideColor_[k] - sc[k]);
+                const float ls = std::sqrt(sc[0] * sc[0] + sc[1] * sc[1] + sc[2] * sc[2]);
+                const float lc = std::sqrt(c[0] * c[0] + c[1] * c[1] + c[2] * c[2]);
+                if (lc > 0)
+                    for (size_t k = 0; k < 3; ++k) c[k] *= ls / lc;
+                for (size_t k = 0; k < 3; ++k) tg.to.color[k] = std::clamp(c[k], 0.0f, 1.0f);
+            }
             tg.start = t;
-            tg.blend = timeEnabled_ ? blend_ : 0.0;
+            // Blend time disabled (strobe): the entry's own time (default 0) and motion (R2-2).
+            tg.blend = timeEnabled_ ? blend_ : num(e->find(K("time")), 0.0f);
+            tg.motion = timeEnabled_ ? 0 : keyOf(e->find(K("motion")));
         }
     }
 }
@@ -217,12 +253,23 @@ void LightShow::cycle(double t, bool positions, bool remember) {
     counter_ = k + 1;
 }
 
-void LightShow::enterMood(uint32_t mood, double t) {
-    const uint32_t oldProc = processor_;
-    // The old processor's exit script.
-    if (oldProc == K("Strobe_Generic")) timeEnabled_ = true;  // LightShow_Strobe_Exit: SetTime enable [C]
-    mood_ = mood;
+void LightShow::setParams(uint32_t mood, Performance perf, double t) {
+    // LightShow_SetParams (stage.md R2-4): only on a change; the node flags
+    // recomputed; the processor of the new (mood, performance) re-entered
+    // (exit, then enter) only if it differs from the current one. The
+    // venue's transition scripts are not run here.
+    if (mood == mood_ && perf == perf_) return;
+    mood_ = mood, perf_ = perf;
     setStateFlags();
+    const qb::Struct* e = structOf(modeEntry());
+    const uint32_t proc = e ? keyOf(e->find(K("processor"))) : 0;
+    if (proc == processor_) return;
+    enterProcessor(t);
+}
+
+void LightShow::enterProcessor(double t) {
+    // The old processor's exit script.
+    if (processor_ == K("Strobe_Generic")) timeEnabled_ = true;  // LightShow_Strobe_Exit: SetTime enable
     const qb::Struct* e = structOf(modeEntry());
     processor_ = e ? keyOf(e->find(K("processor"))) : 0;
     strobeOn_ = false;
@@ -251,7 +298,7 @@ void LightShow::applyNote(const ChartEvent& e, double t) {
         const uint32_t scr = keyOf(st->find(K("scr"))), event = keyOf(st->find(K("event")));
         if (scr == K("LightShow_SetParams")) {
             const uint32_t mood = params ? keyOf(params->find(K("mood"))) : 0;
-            if (mood && mood != mood_) enterMood(mood, t);
+            if (mood) setParams(mood, perf_, t);
         } else if (scr == K("LightShow_OverrideColor")) {
             override_ = !hasFlag(params, K("OFF"));
             if (override_) {
@@ -291,36 +338,25 @@ void LightShow::applyNote(const ChartEvent& e, double t) {
 }
 
 void LightShow::update(double ms, const PerfTimeline& perf) {
-    // The light-show iterator (stage.md 2.1) checks its notes once per game
-    // frame: a note is due when song time + gem_offset + lightshow_offset_ms
-    // >= its time, and is handled on that frame, at the frame's song time
-    // (the blend starts there). gem_offset is the gem scroller's (-66 on the
-    // 360, gameplay-notes-r2 Round 23). Called once per game frame (`ms`).
-    for (;;) {
-        const double tNote = noteAt_ < notes_.size() ? double(notes_[noteAt_].time) - (offsetMs_ + gemOffsetMs_) : 1e300;
-        const double tPerf = perfAt_ < perf.changes.size() ? perf.changes[perfAt_].first : 1e300;
-        const double t = std::min(tNote, tPerf);
-        if (t > ms) break;
-        now_ = std::max(now_, std::min(ms, tPerf <= tNote ? tPerf : ms));
-        if (tPerf <= tNote) {
-            const Performance p = perf.changes[perfAt_++].second;
-            if (p == perf_) continue;
-            // The crowd's performance changed: the state flags and the mood's
-            // snapshots for it [I: re-entering the mood's processor].
-            perf_ = p;
-            const uint32_t m = mood_;
-            mood_ = 0;
-            enterMood(m, now_);
-        } else {
-            applyNote(notes_[noteAt_++], now_);
-        }
-    }
+    // One game frame at song time `ms`. The rock meter's changes come first
+    // (the gem and input iterators run before the light-show iterator,
+    // stage.md 2.1, R2-4), then the light-show iterator: a note is due when
+    // song time + gem_offset + lightshow_offset_ms >= its time, handled on
+    // that frame, at the frame's song time (the blend starts there).
+    // gem_offset is the gem scroller's (-66 on the 360). Called once per game frame.
+    // Open: the lab's MaxsKC M4 fits a note check one frame later (the
+    // previous frame's song time), its M1 and every other blend this frame's;
+    // this frame's is kept (lights 98 against 97 of 104).
+    const double check = ms;
     now_ = std::max(now_, ms);
+    while (perfAt_ < perf.changes.size() && perf.changes[perfAt_].first <= ms) setParams(mood_, perf.changes[perfAt_++].second, now_);
+    while (noteAt_ < notes_.size() && double(notes_[noteAt_].time) - (offsetMs_ + gemOffsetMs_) <= check) applyNote(notes_[noteAt_++], now_);
 }
 
 HousingState LightShow::housingAt(const HousingTarget& h, double t) const {
-    if (h.blend <= 0 || t >= h.start + h.blend * 1000.0) return h.to;
-    const float s = float(std::clamp((t - h.start) / (h.blend * 1000.0), 0.0, 1.0));
+    // The lights' blend (stage.md R2-2) [I: the housings blend the same way].
+    const float s = progress(h.start, h.blend, h.motion, t);
+    if (s >= 1.0f) return h.to;
     auto mix = [s](float a, float b) { return a + (b - a) * s; };
     HousingState r = h.to;
     for (size_t k = 0; k < 3; ++k) {
@@ -352,9 +388,7 @@ bool LightShow::housing(uint32_t node, double ms, HousingState& out) const {
 void LightShow::evaluate(double ms, std::vector<LightState>& out) const {
     out.resize(lights_.size());
     for (size_t i = 0; i < lights_.size(); ++i) {
-        out[i] = at(i, ms);
-        if (override_ && !overrideExclude_.count(v_->lights[i].name))
-            for (size_t k = 0; k < 3; ++k) out[i].color[k] += (overrideColor_[k] - out[i].color[k]) * overrideMix_;
+        out[i] = at(i, ms);  // the colour override is in the targets (play, R2-3)
     }
 }
 

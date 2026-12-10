@@ -51,6 +51,10 @@ public:
     // (Guitarist, Bassist, Drummer, vocalist) at the last advance; false if
     // there is no such member or bone.
     bool bonePos(uint32_t member, uint32_t bone, venue::Vec3& out) const;
+    // The same at song time `ms` without changing the band's evaluated state
+    // (the last evaluate's when it was at `ms`; else the member's animation
+    // alone, no accessory physics): the camera drift's earlier frames.
+    bool bonePosAt(uint32_t member, uint32_t bone, double ms, venue::Vec3& out) const;
     // `<member> : hide` / `: Unhide` (Hide_Band: practicemode_init) [C scripts]: not drawn while hidden.
     bool setHidden(uint32_t member, bool hidden) {
         bool found = false;

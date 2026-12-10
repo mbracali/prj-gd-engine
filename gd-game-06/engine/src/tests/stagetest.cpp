@@ -89,6 +89,14 @@ Json tapeLine(const VenueStage& st, const ScriptRandom& gen, double ms, long fra
         cam.set("pos", vec(p.pos.data(), 3));
         cam.set("quat", vec(p.rot.data(), 4));
         cam.set("fov", Json::number(double(p.fov)));
+        {
+            // The camera before the hand-held shake (stage.md R2-5, R2-9).
+            const venue::CamPose q = cd.pose(ms, false);
+            Json pre = Json::object();
+            pre.set("pos", vec(q.pos.data(), 3));
+            pre.set("quat", vec(q.rot.data(), 4));
+            cam.set("pre_shake", pre);
+        }
         cam.set("lock", Json::string(nameOf(cd.lockTo())));
         cam.set("dof", Json::string(nameOf(s.dof)));
         line.set("cam", cam);

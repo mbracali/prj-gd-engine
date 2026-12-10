@@ -45,8 +45,9 @@ public:
     // to 0 only at boot, it carries over from song to song).
     void init(const Venue& v, const Globals& g, const Chart& chart, size_t counter = 0);
     size_t counter() const { return counter_; }
-    // Advances to song time `ms`: the lightshow notes and the performance's
-    // changes in time order.
+    // One game frame at song time `ms`: the performance's changes up to it
+    // (the rock meter's code runs before the light-show iterator), then the
+    // notes due by it, all handled at `ms` (stage.md 2.1, R2-4).
     void update(double ms, const PerfTimeline& perf);
     // The gem scroller's gem_offset (ms): part of the iterator's offset (stage.md 2.1).
     void setGemOffset(double ms) { gemOffsetMs_ = ms; }
@@ -78,9 +79,16 @@ private:
     struct Target {
         LightState from, to;
         double start = 0, blend = 0;
+        uint32_t motion = 0;  // the blend's curve (0: smooth, stage.md R2-2)
     };
     void applyNote(const ChartEvent& e, double t);
-    void enterMood(uint32_t mood, double t);
+    // LightShow_SetParams: the mood and performance; acts only on a change,
+    // re-enters the processor only when its name changes (stage.md R2-4).
+    void setParams(uint32_t mood, Performance perf, double t);
+    void enterProcessor(double t);
+    // The blend's progress f(t) at song time `ms` of a blend that started at
+    // `start` over `blend` s on `motion` (stage.md R2-2).
+    static float progress(double start, double blend, uint32_t motion, double ms);
     void cycle(double t, bool positions, bool remember);
     void play(uint32_t snapshot, double t);
     const qb::Value* modeEntry() const;
@@ -112,6 +120,7 @@ private:
     struct HousingTarget {
         HousingState from, to;
         double start = 0, blend = 0;
+        uint32_t motion = 0;
     };
     std::unordered_map<uint32_t, HousingTarget> housings_;
     HousingState housingAt(const HousingTarget& h, double t) const;
