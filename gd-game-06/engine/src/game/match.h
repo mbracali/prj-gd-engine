@@ -385,6 +385,12 @@ private:
         summedS_ += deltaS;
         return summedS_ >= waitS_;
     }
+    // A script wait as win_song runs it (gameplay-notes-r2.md Round 26): a
+    // float32 countdown f32(trunc(ms) x 0.001) losing each frame's scaled
+    // delta, stored as a float32.
+    void countdown(Stage next, double ms) { stage_ = next, remainS_ = float(std::trunc(ms) * 0.001); }
+    bool tick(float deltaS);
+    float remainS_ = 0;
     Stage stage_ = Stage::Start;
     double endMs_ = 2, leadInStartMs_ = 0, winDelayMs_ = 2000, transitionMs_ = 8000;
     float waitS_ = 0, summedS_ = 0;

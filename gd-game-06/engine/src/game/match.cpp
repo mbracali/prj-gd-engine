@@ -992,19 +992,18 @@ bool SongEnd::frame(float deltaS, Match& m, double clockS) {
         // the unpause frame before the first frame adds its delta, then this
         // frame's. (Assumed: the frame before has this frame's delta; the
         // lab's runs have 1/60 s on both.)
-        wait(Stage::ToEnd, endMs_ - leadInStartMs_);
-        add(deltaS);
-        if (add(deltaS)) return longWaitEnded();
+        countdown(Stage::ToEnd, endMs_ - leadInStartMs_);
+        if (tick(deltaS) || tick(deltaS)) return longWaitEnded();
         return false;
     case Stage::ToEnd:
-        if (add(deltaS)) return longWaitEnded();
+        if (tick(deltaS)) return longWaitEnded();
         return false;
     case Stage::MovieStop:  // the win movie preloaded; the song-win delay counts this frame
-        wait(Stage::WinDelay, winDelayMs_);
-        add(deltaS);
+        countdown(Stage::WinDelay, winDelayMs_);
+        tick(deltaS);
         return false;
     case Stage::WinDelay:
-        if (!add(deltaS)) return false;
+        if (!tick(deltaS)) return false;
         stage_ = Stage::Transition;  // song_won; the transition's scripts run next frame
         // The song-won transition's 8,000 ms wait reads the song clock
         // (gameplay-notes-r2.md E4): t0 = float32(float32(clock s) x 1000) on
@@ -1054,6 +1053,16 @@ bool SongEnd::frame(float deltaS, Match& m, double clockS) {
         return false;
     case Stage::Paused: return false;
     }
+    return false;
+}
+
+bool SongEnd::tick(float deltaS) {
+    // Round 26: the countdown loses the frame's delta (float32) while at
+    // least one delta is left; the tick that finds less ends the wait (the
+    // fit to every tape with the start-frame rules above: the E wait ticks
+    // twice on its first frame, the song-win delay once on its start frame).
+    if (remainS_ < deltaS) return true;
+    remainS_ = remainS_ - deltaS;
     return false;
 }
 
