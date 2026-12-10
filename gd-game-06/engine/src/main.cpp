@@ -52,7 +52,7 @@ void usage() {
         "  --nativetest         call each native of spec boot.md 4.7 as a script would and print its answer\n"
         "  --walktest <walk>    play through GH3's own menus: quickplay, lose, back, boot, mouse, gamepads,\n"
         "                       stickyaxis, lefty, touch, options, practice, store, hub, venues, career, career_quickplay, pause, pausequit, coop, faceoff, proface, boss_keys,\n"
-        "                       battle, boss, boss_helper, hud_1p, hud_coop, hud_faceoff, hud_battle, vault, cheats, touchcheat, glitches, attract, song_error,\n"
+        "                       battle, boss, boss_helper, hud_1p, hud_coop, hud_faceoff, hud_battle, battle_sd, vault, cheats, touchcheat, glitches, attract, song_error,\n"
         "                       fuzz [--seed N] (random buttons, then home to the main menu) (headless:\n"
         "                       SDL_VIDEO_DRIVER=offscreen SDL_AUDIO_DRIVER=dummy)\n"
         "  --audittest [--out f] the asset / reference audit: names the scripts call and pak types the engine lacks\n"

@@ -29,8 +29,10 @@ gfx::TextureId UiSystem::movieTexture(uint32_t key) const {
     return {};
 }
 
-std::string UiSystem::movieInSlot0() const {
-    auto it = movies_.find(0);
+std::string UiSystem::movieInSlot0() const { return movieInSlot(0); }
+
+std::string UiSystem::movieInSlot(int slot) const {
+    auto it = movies_.find(slot);
     return it != movies_.end() && it->second->started ? it->second->name : std::string();
 }
 
@@ -191,8 +193,9 @@ void UiSystem::addMovieNatives() {
         }
         return true;
     });
-    vm_.addNative("PreLoadMovie", [open](Vm&, ScriptRun&, qb::Struct& p) {
+    vm_.addNative("PreLoadMovie", [this, open](Vm&, ScriptRun&, qb::Struct& p) {
         const qb::Value* m = Vm::param(p, K("movie"));
+        if (m) slotMovieEvents.push_back("preload " + m->str);
         return m && open(m->str, slotOf(p), p) != nullptr;
     });
     vm_.addNative("IsMoviePreLoaded", [this](Vm&, ScriptRun&, qb::Struct& p) { return movies_.count(slotOf(p)) != 0; });
@@ -200,6 +203,7 @@ void UiSystem::addMovieNatives() {
         auto it = movies_.find(slotOf(p));
         if (it == movies_.end() || it->second->started) return false;
         it->second->started = it->second->player->startStream(it->second->loop);
+        slotMovieEvents.push_back((it->second->started ? "start " : "start failed ") + it->second->name);
         return it->second->started;
     });
     // PlayMovie {textureslot texturepri no_looping no_hold [noblack] movie}

@@ -989,6 +989,33 @@ Walk::Walk(const std::string& name) : name_(name) {
             steps_.push_back({"song_over", {}, 900000});
             steps_.push_back({"mp_faceoff_newspaper_fs", {"check:mag_photo"}, 120000});
         }
+    } else if (name == "battle_sd") {
+        // Battle's sudden death (notes Round 16): two bots that never miss
+        // play a p2_battle to the walk's song end (60 s) with no fail, so
+        // GuitarEvent_SongWon (no battle_win) saves each player's cards and
+        // health, sets battle_sudden_death and shows "Sudden Death!" and its
+        // helper text over the song; then select_retry and restart_song
+        // sudden_death = 1: the fast intro (song clock from -3.0 s), each
+        // meter from its saved health, the saved hands.
+        // Each bot misses every 7th of its notes (as hud_coop), so the two
+        // meters end apart and below full: the saved health is checked on
+        // real values.
+        SDL_setenv_unsafe("GD06_AUTOPLAY_MISS", "3", 0);
+        twoPlayers_ = true;
+        const Op P2C = Op::p2(C);
+        steps_ = boot;
+        steps_.push_back({"main_menu_fs", {D, D, C}, 10000});  // MULTIPLAYER
+        steps_.push_back({"mp_select_controller_fs", {Op::p2(D, 1500), Op::p2(C, 800), Op(C, 800)}, 20000});
+        steps_.push_back({"mp_select_mode_fs", {D, D, C}, 20000});  // BATTLE
+        steps_.push_back({"mp_faceoff_character_select_fs", {C, P2C}, 20000});
+        steps_.push_back({"mp_faceoff_character_hub_fs", {C, P2C}, 20000, true});
+        steps_.push_back({"mp_faceoff_select_venue_fs", {C}, 20000});
+        steps_.push_back({"mp_faceoff_setlist_fs", {C}, 20000});
+        steps_.push_back({"mp_faceoff_battle_help_fs", {Op(C, 10500)}, 20000});
+        steps_.push_back({"mp_faceoff_select_difficulty_fs", {C, P2C}, 20000, true});
+        steps_.push_back({"song", {Op("check:global:battle_sudden_death=0", 5000), Op("watch:sudden_death", 40000)}, 60000});
+        steps_.push_back({"song_over", {Op("check:global:battle_sudden_death=1", 1000), Op("check:sudden_death_shown", 4500)}, 120000});
+        steps_.push_back({"song", {Op("check:sudden_death_start", 1500)}, 30000});
     } else if (name == "hud_1p" || name == "hud_coop" || name == "hud_faceoff" || name == "hud_battle") {
         // Gate 6: the HUD complete for one and two players. Into a song of the
         // mode, 16 s in (past the intro camera and the highway's rise), every
@@ -1516,6 +1543,46 @@ std::vector<Walk::Press> Walk::update(FrontEnd& fe, bool songPlaying, double now
                             qbkey::name(id).c_str(), double(e->x), double(e->y), double(e->sx), double(e->sy), double(e->alpha), e->rgba[0], e->rgba[1],
                             e->rgba[2], e->rgba[3], double(e->bx0), double(e->by0), double(e->bx1), double(e->by1));
         if (now - traceAt_ >= traceUntil_) traceUntil_ = -1;
+    }
+    // The song clock's first value in each song (GetSongTimeMs at its start: -lead-in).
+    if (songPlaying && !prevPlaying_) songFirstClock_ = fe.songClockMs;
+    else if (songPlaying) songFirstClock_ = std::min(songFirstClock_, fe.songClockMs);
+    prevPlaying_ = songPlaying;
+    if (sdWatch_) {
+        // GuitarEvent_SongWon_Spawned's sudden death: "Sudden Death!" as
+        // create_exploding_text's letters under you_rock_physics, and
+        // Sudden_Death_Helper_Text's two lines [C scripts].
+        if (const ui::Element* yr = fe.ui().find(qbkey::key("you_rock_physics"))) {
+            std::string t;
+            std::vector<const ui::Element*> stack{yr};
+            while (!stack.empty()) {
+                const ui::Element* e = stack.back();
+                stack.pop_back();
+                // A letter is three TextElements in its physics element (face,
+                // gold and black outlines; split_text_into_physics_array_elements):
+                // the first drawn one read.
+                bool read = false;
+                for (const auto& c : e->children)
+                    if (!read && !c->text.empty() && c->drawnIn && c->drawnIn == fe.ui().drawCount()) t += c->text, read = true;
+                for (auto it = e->children.rbegin(); it != e->children.rend(); ++it)
+                    if ((*it)->text.empty()) stack.push_back(it->get());
+            }
+            if (t.size() > sdText_.size()) sdText_ = t;
+        }
+        for (int i = 0; i < 2; ++i)
+            if (const ui::Element* e = fe.ui().find(qbkey::key(i ? "sudden_death_helper2" : "sudden_death_helper")))
+                if (e->drawnIn && e->drawnIn == fe.ui().drawCount() && !e->text.empty()) sdHelper_[i] = true;
+        if (!sdSound_) {
+            qs::ScriptRun r;
+            qs::Frame f;
+            f.locals = std::make_shared<qb::Struct>();
+            r.frames.push_back(std::move(f));
+            qb::Struct p;
+            qb::Value ev;
+            ev.type = qb::Type::Key, ev.key = qbkey::key("GH_SFX_BattleMode_Sudden_Death");
+            qs::Vm::set(p, qbkey::key("event"), ev);
+            sdSound_ = fe.vm().condition(r, qbkey::key("IsSoundEventPlaying"), p);
+        }
     }
     if ((uitest_ || mouseEnum_ || !capStates_.empty()) && step_ >= steps_.size() - 1 && reachedAt_ >= 0 && key_ >= steps_.back().keys.size()) {
         if (!done()) uiStep(fe, now);
@@ -2155,6 +2222,58 @@ bool Walk::act(const std::string& what, FrontEnd& fe, WalkHost& host) {
         }
         traceUntil_ = std::atof(r.c_str() + c + 1), traceAt_ = -1;
         return true;
+    }
+    if (what == "watch:sudden_death") {  // battle_sd: start recording the song end's sudden death (update)
+        sdWatch_ = true, sdText_.clear(), sdHelper_[0] = sdHelper_[1] = false, sdSound_ = false;
+        fe.ui().slotMovieEvents.clear();
+        return true;
+    }
+    if (what == "check:sudden_death_shown") {
+        // GuitarEvent_SongWon_Spawned with battle_sudden_death = 1: its sound
+        // (GH_SFX_BattleMode_Sudden_Death), "Sudden Death!", the helper text,
+        // the Fret_Flames movie preloaded in slot 1 (and started by
+        // wait_and_play_you_rock_movie) [C scripts; notes Round 16].
+        sdWatch_ = false;
+        std::string letters;
+        for (char c : sdText_)
+            if (c != ' ') letters += c;
+        std::string movies;
+        bool preloaded = false;
+        for (const std::string& m : fe.ui().slotMovieEvents) movies += (movies.empty() ? "" : ", ") + m, preloaded |= m == "preload Fret_Flames";
+        std::printf("  sudden death: text \"%s\", helper %d %d, sound %s, slot movies: %s\n", sdText_.c_str(), int(sdHelper_[0]), int(sdHelper_[1]),
+                    sdSound_ ? "playing" : "not seen playing", movies.empty() ? "none" : movies.c_str());
+        if (letters != "SuddenDeath!") return fail("the song end drew \"" + sdText_ + "\", not \"Sudden Death!\"");
+        if (!sdHelper_[0] || !sdHelper_[1]) return fail("the sudden death helper text was not drawn");
+        if (!preloaded) return fail("Fret_Flames was not preloaded");
+        return true;
+    }
+    if (what == "check:sudden_death_start") {
+        // The restart (restart_song sudden_death = 1): battle_sudden_death
+        // still 1, the fast intro (the song clock from -3.0 s), each meter
+        // from its saved health, and each hand saved as it was at the song's
+        // end (save_num_powerups = the cards held) [notes Round 16].
+        const FrontEnd::SongRequest& rq = fe.songRequest;
+        const FrontEnd::SongResult& end = fe.lastSongResult;
+        const qb::Value* sd = fe.vm().global(qbkey::key("battle_sudden_death"));
+        std::printf("  sudden death start: battle_sudden_death %g, request %d, transition %s, first song clock %.1f ms\n", sd ? double(sd->number()) : -1.0,
+                    int(rq.suddenDeath), qbkey::name(rq.transition).c_str(), songFirstClock_);
+        std::string bad;
+        if (!sd || sd->number() != 1) bad += " battle_sudden_death is not 1;";
+        if (!rq.suddenDeath) bad += " the song request is not sudden death;";
+        if (std::fabs(songFirstClock_ + 3000.0) > 100.0) bad += " the song clock started at " + std::to_string(songFirstClock_) + " ms, not -3000;";
+        for (int p = 0; p < 2; ++p) {
+            const qb::Value* ps = fe.vm().global(qbkey::key(p ? "player2_status" : "player1_status"));
+            const qb::Value* sh = ps && ps->st ? qs::Vm::param(*ps->st, qbkey::key("save_health")) : nullptr;
+            const qb::Value* sn = ps && ps->st ? qs::Vm::param(*ps->st, qbkey::key("save_num_powerups")) : nullptr;
+            const float endHealth = p ? end.p2.health : end.health;
+            const int endCards = int(end.cards[size_t(p)].size());
+            std::printf("  p%d: health at the end %.4f, save_health %.4f, the request's %.4f; cards at the end %d, save_num_powerups %d\n", p + 1,
+                        double(endHealth), sh ? double(sh->number()) : -1.0, double(rq.saveHealth[p]), endCards, sn ? int(sn->number()) : -1);
+            if (!sh || std::fabs(sh->number() - endHealth) > 1e-4f || std::fabs(rq.saveHealth[p] - endHealth) > 1e-4f)
+                bad += " p" + std::to_string(p + 1) + "'s saved health differs;";
+            if (!sn || int(sn->number()) != endCards) bad += " p" + std::to_string(p + 1) + "'s save_num_powerups differs;";
+        }
+        return bad.empty() ? true : fail("sudden death start:" + bad);
     }
     if (starts("check:drawntext:")) {  // check:drawntext:<prefix>: an element drawn in the last frame has text starting so
         const std::string want = rest("check:drawntext:");

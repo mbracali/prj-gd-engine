@@ -167,6 +167,14 @@ private:
     double capDownAt_ = -1;
     std::vector<uint32_t> traceIds_;  // trace:
     double traceUntil_ = -1, traceAt_ = -1;
+    // battle_sd: what the song end's sudden death showed (watch:sudden_death
+    // on, every frame: the longest "Sudden Death!" read off you_rock_physics'
+    // drawn letters, the two helper texts drawn, its sound playing), and the
+    // song clock's first value of each song (the restart's -3.0 s).
+    bool sdWatch_ = false, sdHelper_[2] = {false, false}, sdSound_ = false;
+    std::string sdText_;
+    bool prevPlaying_ = false;
+    double songFirstClock_ = 0;
     int mouseStates_ = 0, mouseStatesWith_ = 0, mouseItems_ = 0, mouseItemsOk_ = 0, mouseItemsOff_ = 0, mousePills_ = 0, mousePillsOk_ = 0;
     std::vector<std::string> mouseFails_;
     void mouseStateCheck(FrontEnd& fe, const std::string& state);

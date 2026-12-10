@@ -242,6 +242,8 @@ public:
     std::function<bool(const std::string& movie)> moviePlays;
     // The movie playing in texture slot 0 ("" none), for walk checks.
     std::string movieInSlot0() const;
+    std::string movieInSlot(int slot) const;  // the same for any texture slot (walk checks)
+    std::vector<std::string> slotMovieEvents;  // "preload <movie>" / "start <movie>" (PreLoadMovie, StartPreLoadedMovie; walk checks)
     std::vector<std::string> startedMovies;  // PlayMovie's (not noblack) movies started, in order
     // Draws the loading screen alone (the legal screen while guitar_startup
     // loads, boot.md 2.1-2.12); advanceLoading turns its wheel.

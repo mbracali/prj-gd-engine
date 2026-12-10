@@ -176,6 +176,7 @@ public:
         std::array<std::vector<int>, 2> cards;
     };
     void songEnded(const SongResult& r);
+    SongResult lastSongResult;  // the last songEnded's result (walk checks)
     // GetSongTimeMs: the song's time while it plays (set by the app), then
     // running on with the game unless paused (the end-of-song transitions wait on it).
     double songClockMs = 0;

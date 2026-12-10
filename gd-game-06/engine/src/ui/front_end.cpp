@@ -178,6 +178,7 @@ void FrontEnd::startPressed(int device) {
 
 void FrontEnd::songEnded(const SongResult& r) {
     songPlaying = false;
+    lastSongResult = r;
     using qs::Vm;
     // playerN_status as GH3's gem scroller leaves it [C data: the fields
     // GuitarEvent_SongWon_Spawned, Progression_SongWon and the newspaper
