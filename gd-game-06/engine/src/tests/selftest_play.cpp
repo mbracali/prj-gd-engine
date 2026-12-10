@@ -490,6 +490,42 @@ bool inputRows(const NoteTrack& track, const Tuning& tu, std::string& why) {
         }
         break;
     }
+    // G-17 follow-up: the bar moving 5 byte steps a frame (from v = 60 up)
+    // gains on every frame after the first two; 4 steps a frame never gains.
+    for (size_t i = 1; i < notes.size(); ++i) {
+        const TrackNote& sn = notes[i];
+        if (sn.phrase < 0 || notes[i - 1].phrase == sn.phrase || !sn.sustain || sn.chord() || sn.holdMs < 600 || !spaced(i)) continue;
+        for (int step : {5, 4}) {
+            int gains = 0, moving = 0;
+            float last = -1;
+            long frame = 0;
+            Player p(track, tu, 3, false);
+            p.setSongLengthMs(notes.back().time + 3000.0);
+            p.startAt(sn.time - 900.0);
+            bool struck = false;
+            for (double now = sn.time - 900.0; now < sn.time + 250.0; now += dt) {
+                FrameInput in{};
+                in.frets = sn.frets;
+                if (!struck && now >= sn.time - 30.0) in.strum = true, struck = true;
+                if (struck) ++frame;
+                const int v = 60 + step * int(std::min<long>(frame, 12));
+                in.whammy = float(v * 256) / 32768.0f;
+                p.frame(now, dt, in);
+                if (frame > 2 && frame <= 12) {
+                    ++moving;
+                    if (p.stats().starPower > last) ++gains;
+                }
+                last = p.stats().starPower;
+            }
+            const int want = step == 5 ? moving : 0;
+            if (gains != want) {
+                why = "G-17: whammy " + std::to_string(step) + " byte steps a frame: " + std::to_string(gains) + " gain frames of " +
+                      std::to_string(moving) + ", want " + std::to_string(want);
+                return false;
+            }
+        }
+        break;
+    }
     // G-09: a chord with an extra higher fret, strummed.
     for (size_t i = 1; i < notes.size(); ++i) {
         if (!notes[i].chord() || notes[i].frets >= 16 || !spaced(i)) continue;

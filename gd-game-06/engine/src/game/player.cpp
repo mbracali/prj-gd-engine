@@ -466,7 +466,13 @@ void Player::frame(double now, double dt, const FrameInput& raw) {
     }
     // G-17: px = (rightx - rest) / (1 - rest), 0 below the rest.
     const float rest = in.whammyRest < 1.0f ? in.whammyRest : -0.76f;  // a rest at the top would divide by 0
-    whammyPx_ = std::max(0.0f, (std::clamp(in.whammy, -1.0f, 1.0f) - rest) / (1.0f - rest));
+    // rightx (G-17 follow-up): the axis as one byte, v = byte - 128 (the
+    // 16-bit axis' high byte + 128: UNKNOWN, chosen), -128 as -127; 0 at
+    // v = 0, else float32((v -/+ 50) x 0.012987013), no clamp.
+    const long axis = std::clamp(std::lround(double(in.whammy) * 32768.0), -32768L, 32767L);
+    const int v = std::max(-127, int(axis >> 8));
+    const float rightx = v == 0 ? 0.0f : float(v > 0 ? v - 50 : v + 50) * 0.012987013f;
+    whammyPx_ = std::max(0.0f, (rightx - rest) / (1.0f - rest));
     deployStarPower(now, in);
     const auto& notes = t_.notes;
     const size_t n = notes.size();
