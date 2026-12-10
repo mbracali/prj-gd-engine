@@ -991,3 +991,78 @@ phrase**
   objects) and the gem-change event itself (it does not go through the
   hooked event natives; `star_power_off` does, on line 4941). A gem-flag
   log needs the gem object layout.
+
+## Round 11 (runout: why 202-204 pay nothing)
+
+### (1) Does `change_stars_to_gems` clear the flag the hit test reads
+
+- Yes. A gem's `star` and `last` live in the gem object's own parameter
+  list. Gem creation writes them there, the hit test and the miss test
+  read them from there, and `change_stars_to_gems` removes every `star`
+  and `last` entry from that same list.
+- It also sets the gem's recorded type to `gem`.
+- It touches every gem of that player whose recorded type is `star`,
+  whatever its phrase and whatever its time.
+- After it, the hit of that gem takes the plain-note path, which sends
+  nothing.
+- The lookup also searches nested structures inside the list. No
+  nested structure holding `star` is added at gem creation (the only
+  `star` write is the one above). A `star` from the element's creation
+  parameters: not found; nothing points to one.
+
+### (2) Is the hit-side send keyed on something it does not clear
+
+- No. The send happens only on the star-hit path. That path is chosen
+  only by the hit gem's `star` flag, plus `star_power_used` = 1 read
+  inside it.
+- Neither the input array nor the phrase window chooses it.
+- So a gem stripped by an earlier send cannot send again. 201 cannot
+  strip 202-204 if 195's hit stripped 201.
+
+### The rule that was missing: the star hit during star power also moves the phrase window
+
+- On a star hit with `star_power_used` = 1, after `change_stars_to_gems`:
+  - if the hit note's time lies inside the player's current phrase
+    window (start <= time < start + length), the window moves to the
+    next star phrase;
+  - after the last phrase there is no window, and no later gem is a star.
+- With `star_power_used` = 0 the star hit does not move the window here.
+- The gem-creation star test (G-23) checks the note time against that
+  window, so it does not read the phrase list directly:
+  - first, while window end <= note time, it moves the window forward;
+  - then it gives `star` only if start <= note time < end.
+  - A note of a phrase that the window has already passed is therefore
+    created as a plain gem.
+- Before moving, the same star hit also sets `star_power_note_count`
+  and one other per-player counter to 0. That counter's name is
+  UNKNOWN.
+
+### Consequence for the tape (phrase 3 = notes 188-204, 71,427 ms, 3,585 ms)
+
+- Take any star hit of a phrase-3 gem while `star_power_used` = 1. The
+  last one is 195, at 72.933 s.
+- That hit:
+  - strips every phrase-3 star gem then on screen, which includes
+    196-201 (created by 72.745 s);
+  - moves the window to phrase 4, because 72,933 ms lies inside phrase 3.
+- 202-204 are created at 72.964 / 73.183 / 73.402 s, after that hit.
+  The window then is phrase 4, which starts after 74,902 ms, so all
+  three are created as PLAIN gems:
+  - no `star`, no `last`;
+  - recorded type `gem`;
+  - plain material.
+- So 196-204 are all plain at their hits: none sends anything, and 204's
+  hit cannot pay the award.
+- The Round 10 lab reading ("201's star hit strips 202-204") cannot
+  happen under the code, because 201 was already stripped at 195's hit.
+  The outcome is the same (no award). The cause is the window move plus
+  creation, not a send from 201.
+- What makes a port pay here: creating 202-204 as star gems. That
+  happens if the star test uses phrase membership instead of the moving
+  window, or if the window is not moved on the star hit during star
+  power.
+- Lab check (optional, confirms the cause):
+  - log the player's current star-phrase index on the frame of 195's hit
+    (it goes from phrase 3 to phrase 4 there);
+  - check that 202-204 draw with the plain gem material, not the
+    star-power material, between 72.96 s and their hits.
