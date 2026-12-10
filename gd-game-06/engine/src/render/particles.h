@@ -50,6 +50,9 @@ public:
     void shutdown();
     // Runs the zone's scripts and creates systems up to song time `ms`.
     void advance(double ms);
+    // gem_scroller's gem_offset (ms): Drum_iterator's kicks fire at drum_anim_lead_time
+    // + it before the note (notes Round 23); re-times the kicks not yet launched.
+    void setGemOffset(double ms);
     // Draws the live particles (blended, depth tested, no depth writes).
     void draw(const venue::CamPose& cam, double ms);
     static gfx::ProgramDesc programDesc();
@@ -254,6 +257,7 @@ private:
     // The drummer's kicks: (time, drumkick_left / _right) (Drum_iterator_CFunc).
     std::vector<std::pair<double, uint32_t>> kicks_;
     size_t kickAt_ = 0;
+    double gemOffsetMs_ = 0;
     size_t pyroAt_ = 0, perfAt_ = 0;
     venue::Performance lastPerf_ = venue::Performance::Medium;
     double vmTime_ = 0;

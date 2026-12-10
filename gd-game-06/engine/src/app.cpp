@@ -1819,6 +1819,8 @@ void App::frame() {
         setup.audioOffsetMs = std::atof(enhanced_.get("audio_offset").c_str());
         setup.lagMs = rq.lagMs + setup.audioOffsetMs;
         setup.videoOffsetMs = std::atof(enhanced_.get("video_offset").c_str());
+        // Enhanced > Timing Offset (D18): 0 by default; -66 the 360's timing.
+        setup.timingOffsetMs = std::atof(enhanced_.get("timing_offset").c_str());
         setup.endCredits = rq.endCredits;
         setup.transition = rq.transition;
         // GD06_TRANSITION=<name>: every song starts with that transition (encore, boss, intro...; development aid).
@@ -2180,6 +2182,7 @@ int App::run() {
                    one.startMs = SDL_getenv("GD06_START_AT") ? std::max(0.0, std::atof(SDL_getenv("GD06_START_AT"))) : 0.0,
                    // The intro quickplay plays (GD06_TRANSITION overrides; fastintro for the 3 s one).
                    one.transition = qbkey::key(SDL_getenv("GD06_TRANSITION") ? SDL_getenv("GD06_TRANSITION") : "intro"),
+                   one.timingOffsetMs = std::atof(enhanced_.get("timing_offset").c_str()),  // Enhanced > Timing Offset (D18)
                    !song_->start(*disc_, *globals_, *s, one, options_.autoplay, options_.noFail, mixer_, err, textures_.get())) {
             std::fprintf(stderr, "%s: %s\n", app::kProgram, err.c_str());
             running_ = false, exitCode_ = 2;

@@ -71,6 +71,10 @@ struct SongSetup {
     // it that much ahead. GH3's lag_calibration moves the judging only.
     double audioOffsetMs = 0;
     double videoOffsetMs = 0;
+    // Enhanced > Timing Offset (D18): default_gem_offset / default_input_offset
+    // (the 360's -66; 0 on PC by default), into the gem lead, the input offset,
+    // the highway, the fret bars and the band's iterators alike.
+    double timingOffsetMs = 0;
     // The highway's draw time less the song time.
     double drawOffsetMs() const { return videoOffsetMs - audioOffsetMs; }
     bool endCredits = false;  // end_credits = 1 (the credits song) [C script start_gem_scroller]
@@ -257,6 +261,7 @@ private:
     std::array<uint8_t, 2> held_{};
     std::array<bool, 2> strum_{}, star_{}, tilt_{};
     std::array<float, 2> whammyRest_{-0.76f, -0.76f};  // SongSetup::whammyRest
+    std::array<double, 2> gemOffsetMs_{0, 0};  // each player's gem_offset (the Match's; notes Round 23)
     std::array<bool, 2> barStrum_{};  // the strum bar moved this step (FrameInput::fretStrum is the rest)
     InputSteps inputs_;  // frets and strums waiting for their step (W12F-16)
     std::array<float, 2> whammyBar_{};

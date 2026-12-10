@@ -72,7 +72,7 @@ struct MatchSetup {
     // time_gem_offset (ms) as call_startup_scripts sets it (gameplay-notes-r2.md
     // Round 23): default_gem_offset + the song's gem_offset (+ the slowed
     // training adjustment); see platformGemOffset. Unset: the global
-    // time_gem_offset is read (the live port, D7).
+    // time_gem_offset is read. The live port sets it from Enhanced > Timing Offset (D18).
     std::optional<double> gemOffsetMs;
     float hopoScale = 2.95f;
     bool noFail = false;

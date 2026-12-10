@@ -38,6 +38,10 @@ public:
                    const venue::PerfTimeline* perf, double startMs, std::string& error);
     bool attach(gfx::RenderDevice& device, std::string& error);
     void advance(double ms);
+    // gem_scroller's gem_offset (ms) for every member's iterators (notes Round 23).
+    void setGemOffset(double ms) {
+        for (Entry& e : members_) e.anim.setGemOffset(ms);
+    }
     // The player's note judged at `ms` (a 60 Hz step): the player's band member's missed-note strum.
     void playerNote(double ms, bool hit);
     void draw(double ms, const venue::CamPose& cam, const venue::Venue& v, const std::vector<venue::LightState>& lights,

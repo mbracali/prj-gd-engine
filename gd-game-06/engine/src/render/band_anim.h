@@ -116,6 +116,11 @@ public:
         uint32_t stance = 0;
     };
     bool init(const Setup& s, std::string& error);
+    // gem_scroller's gem_offset (ms; notes Round 23): the strum, fret, drum,
+    // cymbal and stick-tap iterators fire at their lead + gem_offset before
+    // the note, so a negative offset fires them later. Re-times the song's
+    // events not yet played (set before the song plays; 0 at init).
+    void setGemOffset(double ms);
     // Processes every event up to song time `ms` (monotonic).
     void advance(double ms);
     // The player's judge at song time `ms` (after advance(ms)): a missed
@@ -173,6 +178,7 @@ private:
         int a = 0, b = 0;
         uint32_t gen = 0;
         const qb::Struct* params = nullptr;
+        bool lead = false;  // timed by a lead before a note (setGemOffset moves it)
         bool operator>(const Event& o) const { return t != o.t ? t > o.t : seq > o.seq; }
     };
     void schedule(double t, Ev kind, int a = 0, int b = 0, uint32_t gen = 0, const qb::Struct* params = nullptr);
@@ -205,6 +211,7 @@ private:
     band::Role role_ = band::Role::Guitarist;
     std::vector<int32_t> fretbars_;
     std::vector<Event> fixed_;  // the song's events, sorted
+    double gemOffsetMs_ = 0;  // setGemOffset
     size_t fixedAt_ = 0;
     std::priority_queue<Event, std::vector<Event>, std::greater<Event>> queue_;
     uint64_t seq_ = 0;

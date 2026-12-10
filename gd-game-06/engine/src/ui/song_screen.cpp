@@ -194,9 +194,13 @@ bool SongScreen::start(const Disc& disc, const Globals& g, const SongInfo& song,
     ms.startHealth = setup.startHealth;
     ms.autoplayFires = setup.autoplayFires;
     ms.startMs = startMs_;
-    // input_offset = time_input_offset (the song's input_offset; the 360's
-    // default -66 ms is left out, D7) - lag_calibration [C script gem_scroller].
-    ms.inputOffsetMs = float(song.inputOffset - setup.lagMs);
+    // input_offset = time_input_offset (default_input_offset, Enhanced >
+    // Timing Offset: 0 by default, the 360's -66 there, D18; + the song's
+    // input_offset) - lag_calibration; gem_offset = default_gem_offset (the
+    // same setting) + the song's gem_offset [C scripts call_startup_scripts,
+    // gem_scroller; notes Round 23].
+    ms.inputOffsetMs = float(setup.timingOffsetMs + song.inputOffset - setup.lagMs);
+    ms.gemOffsetMs = setup.timingOffsetMs + song.gemOffset;
     ms.lagCalibration = setup.lagMs - setup.audioOffsetMs;  // the stored lag_calibration (the app adds the audio delay)
     whammyRest_ = setup.whammyRest;
     ms.speed = std::clamp(setup.speed, 0.1f, 1.0f);
@@ -204,6 +208,14 @@ bool SongScreen::start(const Disc& disc, const Globals& g, const SongInfo& song,
     drawOffsetMs_ = setup.drawOffsetMs();
     match_ = std::make_unique<Match>();
     if (!match_->start(chart_, tuning_, &g, ms, setup.bossProps, error)) return false;
+    // gem_scroller's gem_offset, as the Match leads its gems with it (notes
+    // Round 23): the gem lead's offset part, so the highway's gems and fret
+    // bars and the band's iterators use the very same value.
+    for (size_t p = 0; p < 2; ++p) {
+        const int d = std::clamp(ms.difficulty[p], 0, 3);
+        gemOffsetMs_[p] = gemLeadMs(&g, d, twoPlayers_, ms.lagCalibration, ms.gemOffsetMs) - gemLeadMs(&g, d, twoPlayers_, 0, 0.0);
+    }
+    SDL_Log("song: gem_offset %.1f / %.1f ms (gems, fret bars, band iterators)", gemOffsetMs_[0], gemOffsetMs_[1]);
     // p2_faceoff only (faceoff_volumes_init): the guitar volume walk over
     // each player's sections at check_time_early x 1000 + the input offset.
     faceOffVolumeOn_ = ms.mode == GameMode::FaceOff;
@@ -258,7 +270,7 @@ bool SongScreen::start(const Disc& disc, const Globals& g, const SongInfo& song,
         hw.setStart(startMs_, first);
         hw.setLefty(setup.lefty[size_t(p)] && !(setup.mode == GameMode::Boss && p == 1));
         hud2p_.setLefty(p, setup.lefty[size_t(p)]);
-        hw.setGemOffset(song.gemOffset);  // gem_offset = default (0 on PC, D7) + the song's [C script gem_scroller]
+        hw.setGemOffset(gemOffsetMs_[size_t(p)]);  // the Match's gem_offset (notes Round 23) [C script gem_scroller]
     }
     // devil_finish: player 2's gem container at x 1000 (off screen) [C script setup_highway].
     if (devilFinish_ && twoPlayers_) highway2_.setContainerX(1000);
@@ -359,6 +371,7 @@ bool SongScreen::start(const Disc& disc, const Globals& g, const SongInfo& song,
                 venue_.reset();
             }
         }
+        if (venue_) venue_->setGemOffset(gemOffsetMs_[0]);  // the band's and the drum kicks' iterators (notes Round 23)
     }
     // The song timer: (start time - transition time) / 1000 s, held there
     // through the setup (gameplay-guitar.md 1).

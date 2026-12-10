@@ -107,6 +107,8 @@ const std::vector<EnhancedSetting>& enhancedSettings() {
         {"cut_content", {"off"}},
         {"audio_offset", {}, -300, 500},
         {"video_offset", {}, -300, 500},
+        // D18: the gem / input timing offset (ms; 0 the PC default, -66 the Xbox 360's).
+        {"timing_offset", {}, -300, 500},
     };
     return k;
 }

@@ -167,9 +167,11 @@ float Highway2D::rowDepth(float r) const {
 
 float Highway2D::depthOf(double noteMs, double nowMs) const {
     // e = (now - (note - gem_offset)) + T; row = e / T x 1024 [C 0x821190B8,
-    // 0x8210E750]. The 360's default gem offset (xenon_gem_offset -66 ms) is
-    // left out on PC (D7); the song's gem_offset is kept.
-    const double r = ((nowMs - noteMs - gemOffsetMs_) + travelMs_) / travelMs_ * kRealRows;
+    // 0x8210E750]: with gem_offset -66 (notes Round 23) the gem reaches the
+    // line 66 ms after its note, as create_gem's lead (T + gem_offset) and the
+    // fret bars. gem_offset: the Match's (song_screen sets it: Enhanced >
+    // Timing Offset + the song's, 0 on PC by default, D18).
+    const double r = ((nowMs - (noteMs - gemOffsetMs_)) + travelMs_) / travelMs_ * kRealRows;
     if (r < 0) return -1;
     if (r >= kRows - 1) return accum_.back() + 1;
     const int i = int(r);
@@ -178,7 +180,7 @@ float Highway2D::depthOf(double noteMs, double nowMs) const {
 }
 
 double Highway2D::rowOf(double noteMs, double nowMs) const {
-    return ((nowMs - noteMs - gemOffsetMs_) + travelMs_) / travelMs_ * kRealRows;
+    return ((nowMs - (noteMs - gemOffsetMs_)) + travelMs_) / travelMs_ * kRealRows;
 }
 
 void Highway2D::setNewWhammyValue(float value, float remainingMs, int speed) {

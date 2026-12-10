@@ -329,6 +329,18 @@ const qb::Struct* Animator::drummerArmAnims() const {
 // blend time, the clip full-body in `body` over the blend time; 0.25 s
 // before its end arms and IK back to 1 over 0.25 s; at its end Stance_A and
 // the idle loop.
+void Animator::setGemOffset(double ms) {
+    const double delta = ms - gemOffsetMs_;
+    if (delta == 0) return;
+    gemOffsetMs_ = ms;
+    // fire at note - (lead + gem_offset): a larger offset fires earlier.
+    for (size_t i = fixedAt_; i < fixed_.size(); ++i)
+        if (fixed_[i].lead) fixed_[i].t -= delta;
+    std::stable_sort(fixed_.begin() + std::ptrdiff_t(fixedAt_), fixed_.end(), [](const Event& a, const Event& b) { return a.t < b.t; });
+    uint64_t seq = fixedAt_ < fixed_.size() ? fixed_[fixedAt_].seq : 0;
+    for (size_t i = fixedAt_; i < fixed_.size(); ++i) fixed_[i].seq = seq++;
+}
+
 void Animator::playTap(const anim::Clip* c, float blend, double t) {
     armBranch_.set(0, t, blend > 0 ? blend : 2.0);
     handIk_.set(0, t, blend);
@@ -467,10 +479,12 @@ bool Animator::init(const Setup& s, std::string& error) {
     // The song's events [C scripts Strum_iterator, FretPos_iterator,
     // FretFingers_iterator, Drum_iterator, Drum_cymbal_iterator, event_iterator].
     fixed_.clear();
+    gemOffsetMs_ = 0;
     auto add = [&](double t, Ev k, int a, int b, const qb::Struct* p = nullptr) {
         if (t < s.startMs) return;
         Event e;
         e.t = t, e.kind = k, e.a = a, e.b = b, e.params = p;
+        e.lead = k == Ev::Strum || k == Ev::Chord || k == Ev::Fret || k == Ev::CountOff || k == Ev::DrumArm || k == Ev::Cymbal;
         fixed_.push_back(e);
     };
     if (guitarLike()) {

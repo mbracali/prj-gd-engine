@@ -87,6 +87,12 @@ public:
     void advance(double ms);
     // The player's judged note at step time `ms` (after update(ms)): the band's guitarist reacts.
     // `frets`: the hit note's frets (bit 0 green; the speakers' pulses).
+    // gem_scroller's gem_offset (ms, notes Round 23): the band's and the drum
+    // kicks' iterators (their lead + it); call before the song plays.
+    void setGemOffset(double ms) {
+        if (band_) band_->setGemOffset(ms);
+        if (particles_) particles_->setGemOffset(ms);
+    }
     void playerNote(double ms, bool hit, uint8_t frets = 0) {
         if (band_) band_->playerNote(ms, hit);
         if (particles_ && hit) particles_->playerHit(ms, frets);

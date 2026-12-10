@@ -131,7 +131,7 @@ bool Particles::start(const Disc& disc, const Globals& g, const venue::Venue& v,
     // 48 drumkick_right, as it reaches them drum_anim_lead_time early (the
     // arms' lead, render/band_anim.cpp) [C]; the speakers' Venue_PulseDrum*
     // then wait drum_kick_anim_delay (0.2 s) and pulse [C script].
-    kicks_.clear(), kickAt_ = 0;
+    kicks_.clear(), kickAt_ = 0, gemOffsetMs_ = 0;
     {
         const double lead = qbInt(g, K("drum_anim_lead_time"), 150);
         for (const ChartEvent& e : chart.drums)
@@ -933,6 +933,12 @@ void Particles::step(double t) {
         vm_->run(pyroScript_, params);
     }
     vm_->update(kStepMs);
+}
+
+void Particles::setGemOffset(double ms) {
+    const double delta = ms - gemOffsetMs_;
+    gemOffsetMs_ = ms;
+    for (size_t i = kickAt_; i < kicks_.size(); ++i) kicks_[i].first -= delta;
 }
 
 void Particles::advance(double ms) {
