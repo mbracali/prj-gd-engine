@@ -623,7 +623,9 @@ void SongScreen::advance(Canvas& canvas, Mixer& mixer, float deltaS) {
     // scripts (GuitarEvent_SongFailed_Spawned's pausegame after Transition_Wait,
     // which waits on the song time itself), so SongEnd only keeps the count.
     if (!practiceEnd_) {
-        if (match_->outcome() == Match::Outcome::Failed && !lostStarted_) lostStarted_ = true, songEnd_.failed(lostMs_, now / 1000.0);
+        // A boss KO: pause, the 0.2 s wait, then the song-lost transition (notes Round 30 5).
+        if (match_->outcome() == Match::Outcome::Failed && !lostStarted_ && match_->mode() == GameMode::Boss) lostStarted_ = true, songEnd_.bossKo(lostMs_, deltaS);
+        else if (match_->outcome() == Match::Outcome::Failed && !lostStarted_) lostStarted_ = true, songEnd_.failed(lostMs_, now / 1000.0);
         // A battle KO: the song-won transition from this frame (notes Round 19).
         else if (match_->mode() == GameMode::Battle && match_->outcome() != Match::Outcome::None && match_->outcome() != Match::Outcome::Failed && !lostStarted_) lostStarted_ = true, songEnd_.battleKo(now / 1000.0);
         else if (match_->outcome() == Match::Outcome::None || lostStarted_) songEnd_.frame(deltaS, *match_, now / 1000.0);
