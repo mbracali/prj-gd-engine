@@ -13,6 +13,10 @@ constexpr double kPointsPerBeat = 25;      // points_per_note_per_beat [C 0x829B
 // G-33 gate: a frame can pay sustain points when the previous frame's song
 // time is >= note time + 66 ms (the input offset). Exact offset within
 // (65.670, 66.009] ms and 32/64-bit comparison: UNKNOWN; 66.000 in double.
+// Measured (MATCH G-33): every tape accepts a gate in (65.6813, 66.0038] ms;
+// the lower edge from kingofrock_expert_sustain-pct (a frame at +65.681..
+// 65.6813 must not count), the upper from movinout_expert_bot (its +66.004
+// frame, 66.0038..66.004 in double, must count).
 constexpr double kSustainGateMs = 66.0;
 // gameplay-guitar.md 4: the sustain's start point is the strike frame's song
 // time + 50 ms (player 1 on every tape; what sets it: UNKNOWN), its
