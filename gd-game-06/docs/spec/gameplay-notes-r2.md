@@ -1,45 +1,62 @@
-# gd06 gameplay notes, research 2 (round 2)
 
-Notes for merging into `gameplay-guitar.md` and `MATCH.md`. Each value is
-exact from the code and the disc data, or written `UNKNOWN`.
+## B. Co-op star power deploy (`star_power_coop_trigger_ms` 1000)
 
-## C. G-24: rock meter gain when a sustain is released early
+Each player's deploy check runs once per gameframe. It keeps a ready flag
+per player (`p1_star_ready`, `p2_star_ready`) and uses the shared global
+`showing_raise_axe`.
 
-The quantity compared is the countdown (`gameplay-guitar.md` 4, step 3),
-as a share of its own start value; short / long is decided by the
-countdown's start value, not by the chart length.
-
-- Start value: the note's chart length - S (the countdown's value at the
-  strike), kept unchanged for the whole sustain.
-- Countdown step: each counting frame the countdown loses
-  `current_deltatime` x 1000 in one fused 32-bit float multiply-subtract
-  (one rounding); it ends the sustain when it is <= 0.
-- On the release frame: share = float32(countdown left / start value),
-  then float32(share x 100.0).
-- Threshold: `whammy_min_hold_pct_short` (35.0) when the start value is
-  < `whammy_min_hold_mute_ms` (750.0, strict "<"); otherwise
-  `whammy_min_hold_pct` (10.0). All three are disc globals read at the
-  strike.
-- The meter gains (the note's `health_change_good_*`) when the scaled
-  share <= the threshold ("<=", 32-bit floats); above it, there is no
-  gain.
-- `whammy_cutoff` (1,100) is not used by this rule.
-
-Check against the probe tapes (countdown modelled as in `gameplay-guitar.md` 4;
-frames with the meter already at 2.0 left out):
-
-- dreampolice expert, S 108.5: 159 of 159 releases match (split at chart
-  length 858.5).
-- kingofrock expert: 157 of 157 sustains (notes of 306 ms and up) match
-  for every S in 151.5 to 159.0. The (901, 909] ms split is the 750 ms
-  start value with S in that range. The notes of 300 to 305 ms are not
-  sustains, because they gain at the strike.
-- completecontrol expert, S 88.5: 161 of 161 releases inside run 1
-  match; the 837 ms note at share 0.3320 (start 748.5 < 750, so 35%)
-  gains.
-- The "contradicting" 787, 878 and 887+ ms notes come after the song
-  restarted. From tick 7,4xx in `completecontrol_expert_sustain-pct_1`,
-  the song time restarts near 4.5 s, `notes_hit` reads 0, and the meter
-  falls below 0. Those notes were never struck, so they are not
-  evidence. 40 further releases in the side json lie past the tape's end
-  (tick 9,459).
+- What a press does: the deploy input (as in G-21: tilt, select or a
+  d-pad direction) is accepted only if that player's
+  `star_power_amount` >= 50.0. The check is skipped in `p2_battle` and
+  boss battles. An accepted press sets the presser's own ready flag to 1.
+  In `p2_career`, `p2_coop` and `p2_quickplay` it also starts the
+  "raise your axe" prompt (`show_coop_raise_axe_for_starpower`). The 50
+  test is made on each presser's own amount, at their own press; it is
+  not tested again at activation.
+- The prompt does nothing if: the presser's `star_power_used` = 1,
+  attract mode is on, `showing_raise_axe` = 1 already, no song is
+  playing, or `cheat_performancemode` is on outside network mode.
+  Otherwise it sets `showing_raise_axe` = 1 and runs its animation. That
+  is a 0.2 s scale-in plus 8 wiggle steps of a 0.13 s wait each. It sets
+  `showing_raise_axe` = 0 after the last step: 1.24 s of script waits
+  after it starts, or at once if its element is missing after the
+  scale-in.
+- What starts and ends the window: the window is the time
+  `showing_raise_axe` = 1. It starts with the first accepted press.
+  - Each frame, before reading input, a player's check clears that
+    player's own ready flag while `showing_raise_axe` = 0. So a flag
+    lives only while the prompt shows.
+  - The second player must press inside the same 1.24 s prompt. A
+    second press does not restart the prompt.
+  - Predictions for the queued lab pair: 0.5 s and 0.9 s apart deploy.
+    1.1 s apart also deploys (< 1.24 s), unless the wait timing ends the
+    prompt earlier.
+  - Unknowns, still needing the lab: the exact frame edge of the 1.24 s,
+    whether the waits follow slow motion, and whether the first
+    presser's flag survives the frame between the press and the
+    prompt's start.
+- The 1000 ms value is not the window. Each frame, while either ready
+  flag is 1, the check takes the clock value of its previous frame as
+  "last". It then reads the clock (ms) and clears both ready flags when
+  clock - last > 1000 (signed integer ms, strict ">"). In play this
+  fires only when one frame takes longer than 1 s, a stall.
+- Activation: in `p2_career` and `p2_quickplay`, a player's check
+  activates on a frame where that player made no accepted press,
+  `p1_star_ready` = 1, `p2_star_ready` = 1 and `showing_raise_axe` = 1.
+  So the earliest deploy frame is the frame after the second press. On
+  that frame it sends the star power start event (the
+  `star_power_activate_and_drain` script, with `star_power_used` = 1 at
+  once).
+  - Gem event `star_power_on`: 1 gameframe later.
+  - Drain: each later gameframe takes `star_power_drain_rate_coop`
+    (16.666601) x 1000 x `current_deltatime` /
+    `playline_song_measure_time` from that `player_status`'s
+    `star_power_amount`, in `p2_coop` and `p2_quickplay`. Other modes use
+    `star_power_drain_rate` (12.5); `tutorial` uses 0. At <= 0 the amount
+    is set to 0 and the drain stops; `star_power_used` = 0; 1 gameframe
+    later comes `star_power_off`.
+  - In `p2_coop` this activation path is not taken (the check goes
+    back to waiting). What activates there: `UNKNOWN`.
+  - Whether the start event runs the drain once per player (two
+    `player_status`) or once for the detecting player: `UNKNOWN` from
+    this code (lab: per-player drain start).
