@@ -45,7 +45,7 @@ byte-identical.
 | `buttons` | int | frets held at the end of the frame, one hex digit per fret: green `0x10000`, red `0x1000`, yellow `0x100`, blue `0x10`, orange `0x1`, summed (example: green + yellow = 65792). Chart note bits 1/2/4/8/16 map to green/red/yellow/blue/orange | feed |
 | `strum` | int 0 or 1 | 1 = a strum is pressed in this frame | feed |
 | `whammy` | int 0 or 1 | 1 = whammy active in this frame (format 1 records on/off only, no bar position) | feed |
-| `random` | array of strings | every random number the game drew in this frame, in draw order, `"mt:<u32>"` or `"crt:<u32>"` (the game's two generators); empty on every line of the dreampolice tapes; see "Random draws" below | diagnostic (not compared) |
+| `random` | array of strings | every random number the game drew in this frame, in draw order, `"mt:<u32>"` or `"crt:<u32>"` (the game's two generators), or `"gen:<u32>"` for a draw made for a script's request of a random value (`"gen:?"` when such a request drew from neither generator); tapes recorded before 2026-12-09 23:00 label those draws `mt` or `crt`; empty on every line of the dreampolice tapes; see "Random draws" below | diagnostic (not compared) |
 | `judged_hit_calls` | int | times a note was judged hit in this frame | compare |
 | `hit_note_events` | int | hit-note events raised in this frame | compare |
 | `notes_hit` | int | notes hit so far | compare |
@@ -98,6 +98,10 @@ the same number in both places. The shared values are found from the tapes
 (`gameplay-bass.md` 2). `tick`, `song_time`, `delta` and `random` are
 written once, at the top level.
 
+`judged_hit_calls` and `hit_note_events` count each player's own hits:
+every judged hit of the frame, and the hit-note events raised before it, go
+to the player whose note was hit.
+
 - Name: `<song>_<mode>-<p1 part>-<p1 difficulty>-<p2 part>-<p2
   difficulty>_<inputs>_<n>.jsonl`. `<mode>` is `coop` (co-op), `faceoff`
   or `battle`. A part is `guitar` or `bass`. Example:
@@ -129,6 +133,11 @@ gameplay value on any tape recorded so far depends on a random draw.
   draws.
 - dreampolice has no lightshow note 56, and its tapes draw nothing.
 - `mt` draws: none on any tape recorded so far.
+- `gen` draws: the scripts ask for random values (for example the
+  stage's camera and light choices). From 2026-12-09 23:00 the lab tags
+  each such draw `gen` instead of the generator's name, so a clean room can
+  tell the script draws from the effect draws. `gen` is diagnostic like the
+  rest of the column.
 - Which feature would use `mt` or a non-visual `crt` draw (for example a
   random crowd, camera or band choice) is `UNKNOWN`.
 - The burst's first frame is the first frame whose song time plus one

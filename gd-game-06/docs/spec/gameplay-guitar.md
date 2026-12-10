@@ -76,6 +76,42 @@ Consequences, each seen on a tape:
   0, line 1144 0.127128139, then +0.127128 per frame (3.3333 per beat at
   1/60 s per frame; MATCH G-19).
 
+### Input during the lead-in, and when the highway appears
+
+The controller is read on every frame from line 0 on (step 2), but before
+song time 0 nothing it does is judged:
+
+- A strum on a frame whose song time is below 0 does nothing: no meter
+  loss, no streak or note change. From the first frame whose song time is
+  above 0 (line 479 at 1/60 s, song time 0.000000417), a strum with no note
+  in its window is a wrong strum: the meter loses 0.048 (MATCH G-25) on
+  that frame. Evidence: `dreampolice_expert_lead-in` (a strum every 30
+  lines from line 0; strums up to line 450, -0.483 s, change nothing; the
+  strum on line 480, 0.017 s, costs 0.048, and so does every later one
+  before the first note) and `dreampolice_expert_lead-in-edge` (a strum on
+  every second line from 457 to 481: the strum on line 477, -0.0333 s,
+  changes nothing; the strum on line 479 costs 0.048). Line 478 (-0.0167 s)
+  was not strummed, so whether a strum at a song time just below 0 counts
+  is `UNKNOWN`; the edge lies in (-0.0333, 0.000000417] s.
+- Frets pressed or released with no strum, the whammy bar moved, and the
+  star power button pressed during the lead-in change nothing on the tape
+  (no note to judge, star power 0); the same holds between song time 0 and
+  the first note (lead-in tape: no change on any of those frames).
+- The first note (3.473 s) is played normally after this lead-in input:
+  the rest of the lead-in tape matches the perfect tape on every compared
+  key except the meter, which starts lower by the wrong strums.
+
+When the highway and the HUD appear (disc data, the intro scripts; the
+quickplay song starts with the intro or the fast intro, which share these
+values): the highway starts rising into place when the song time passes
+-2.0 s and takes 2.0 s, so it is in place at 0.0 s; the fret buttons'
+ripple starts at -0.8 s (0.1 s per button); the HUD starts moving in at
+-0.4 s and takes 0.2 s. The song title shows from -6.5 s (fast intro -6.7
+s) for 3.0 s. A practice start uses -3.0 s for the highway, -1.8 s for the
+ripple and -1.4 s for the HUD. So the highway is fully visible from the
+same moment input starts to count (song time 0). Notes appear on the
+highway the scroll time before they reach the strike line (MATCH G-31).
+
 ## 2. The game's autoplay is one frame later
 
 In a `bot` tape (the title's own autoplay) the `buttons` / `strum` recorded
@@ -200,6 +236,34 @@ input green only, countdown 8.83 left: accumulator 22.99 to 24.91, pays 2
 38), strike +100. Line 3124: countdown 0.83 left, due 1, nothing paid.
 Full song: 159 sustains (countdown start 159 of 159), 94 finished by the
 countdown, the others ended by a release.
+
+**Rock meter gain of a released sustain.** A note with a sustain gains
+the rock meter (MATCH G-24) when its sustain ends, not at the strike. A
+sustain that runs to its finish always gains. A sustain ended by a release
+gains on the release frame only if it was held long enough, measured on the
+chart. Let held = the release frame's song time x 1000 - the note's chart
+time, and length = the note's chart length (not shortened by S):
+
+- notes of 886 ms or shorter: the gain is given when held is at least
+  0.6983 x length, and not when held is 0.6956 x length or less. The exact
+  fraction inside that range: `UNKNOWN`. It is not 0.70 measured this way
+  (a 432 ms note released at 0.6983 gains); it fits 0.70 if held is taken
+  0.7 to 1.8 ms later than the frame's song time (`UNKNOWN` which);
+- notes of 1,062 ms or longer: the gain is given when held is 0.9220 x
+  length or more, not at 0.8780 or less (consistent with 0.90, the disc's
+  10% minimum-hold value);
+- the length that splits the two groups lies between 886 and 1,062 ms
+  (`UNKNOWN`; the disc's 1,100 ms whammy cutoff value does not fit it,
+  since notes of 1,062 to 1,084 ms follow the long rule).
+
+The strike time plays no part: held measured from the strike frame does not
+separate the cases. The disc's 35% short-note value does not fit either: a
+404 ms note released at 0.6956 x its length (30.4% left) gets no gain.
+Evidence: `dreampolice_expert_sustain-pct` (159 sustains released at 50% to
+95% of their length, the meter kept below its cap by skipped single notes;
+short notes: 77 gain, 72 none, cleanly split; long notes: 2 gain, 8 none),
+and the `bot` and `sustain-dropped` tapes (bot releases at 89% to 93% of
+short notes gain; releases at 48% to 52% do not).
 
 **Release before the first counting frame.** The frets are only looked at
 on counting frames (from the strike on, whose previous frame is at least
