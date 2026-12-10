@@ -351,17 +351,17 @@ bool Player::stepSustain(Sustain& sus_, double now, double dt, const FrameInput&
     }
     // Released (or killed): ends with no remainder (gameplay-guitar.md 4).
     // The meter gain of a released sustain (gameplay-guitar.md 4, MATCH G-24):
-    // heldMs = the release frame's song time - the note's chart time, against
-    // the chart length (not shortened by S); the strike time plays no part.
-    // The disc's 35% short value does not fit the tapes (sustain-pct).
-    const double length = std::max(1.0, double(n.length)), heldMs = now - double(n.time);
-    // The short/long split: UNKNOWN between 886 and 1,062 ms; 974 chosen (midpoint).
-    constexpr double kSplitMs = 974;
-    // Short notes: gain at 0.6983 x length, none at 0.6956: UNKNOWN inside;
-    // 0.697 chosen. Long notes: gain at 0.9220, none at 0.8780; 0.90 chosen
-    // (the disc's 10% minimum-hold value).
-    constexpr double kShortFraction = 0.697, kLongFraction = 0.90;
-    if (heldMs >= length * (length <= kSplitMs ? kShortFraction : kLongFraction)) changeHealth(true, now);
+    // gain when the countdown left (step 3, not moved on the release frame)
+    // is at most a share of its start value, the chart length - S: the
+    // disc's whammy_min_hold_pct_short (35%) for short notes, its
+    // whammy_min_hold_pct (10%) for long ones. Short = up to 901 ms, long =
+    // from 909 ms: the split is UNKNOWN in (901, 909]; 905 chosen (how the
+    // disc's 1,100 ms cutoff gives it: UNKNOWN). "<=" and double precision:
+    // UNKNOWN, chosen.
+    constexpr double kSplitMs = 905;
+    const double start = double(n.length) - 0.25 * double(t_.firstBeatMs);
+    const double pct = double(n.length) <= kSplitMs ? tu_.whammyMinHoldPctShort : tu_.whammyMinHoldPct;
+    if (sus_.countdown <= start * pct / 100.0) changeHealth(true, now);
     events_.push_back({PlayerEvent::Kind::SustainLost, sus_.note, now});
     return false;
 }
