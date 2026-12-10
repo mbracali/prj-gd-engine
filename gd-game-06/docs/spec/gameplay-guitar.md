@@ -863,7 +863,12 @@ Not taped (every lab tape ran at 1.0).
   3.0, hard 2.75, expert 2.5 s) x 0.8 with two players, x the
   Hyperspeed scale. One player, no calibration: easy 2,500, medium
   2,000, hard 1,750, expert 1,500 ms ahead; two players 1,800 / 1,400 /
-  1,200 / 1,000. At creation, while the window's end is at or before
+  1,200 / 1,000. Lab (`dreampolice_battle-guitar-expert-guitar-expert_p1-fire`,
+  developer 1's replay): the battle attack draw made at gem creation,
+  and which notes Double Notes changes, fit only with gems created 50.0
+  to 66.67 ms later than this T (one frame steps of 16.67 ms cannot
+  narrow it). The disc's platform gem offset is -66 ms (MATCH G-04);
+  that it is this shift is `UNKNOWN` from code. At creation, while the window's end is at or before
   the note time the window moves on; the gem is a star gem only when
   start <= note time < end (the last gem of the phrase is also marked
   last). Star power does not change this, only the material drawn.
