@@ -23,6 +23,7 @@ struct PlayTotals {
     long long score = 0;
     // GD06-108: sustains cut by an injected overstrum (0x829E4C80) and the
     // charts where the cut did not end the sustain / stop its points.
+    size_t coopRuleCases = 0, coopRuleDrain = 0, coopRuleStrums = 0;  // C10-01 / C10-02
     size_t overstrumCuts = 0, overstrumCutFails = 0;
     size_t doubleNotesBuilt = 0;  // battle notes built while Double Notes was on (G-06)
     size_t gemLeadCases = 0;  // the gem lead with the platform gem offset (notes Round 23)

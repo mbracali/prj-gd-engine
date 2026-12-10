@@ -108,8 +108,8 @@ void Player::changeHealth(bool good, double now) {
 
 void Player::addStarPower(float amount) {
     st_.starPower = std::clamp(st_.starPower + amount, 0.0f, 100.0f);
-    // Co-op: every gain goes to both players [C script increase_star_power].
-    if (rules_.coop && partner_) partner_->st_.starPower = std::clamp(partner_->st_.starPower + amount, 0.0f, 100.0f);
+    // p2_coop / p2_quickplay: every gain goes to both players; p2_career: each gain stays with its player (coopWhammyAdd is false there).
+    if (rules_.coop && rules_.coopWhammyAdd && partner_) partner_->st_.starPower = std::clamp(partner_->st_.starPower + amount, 0.0f, 100.0f);
 }
 
 void Player::syncMultiplierRun() {
@@ -171,6 +171,11 @@ void Player::miss(size_t i, double now) {
 void Player::overstrum(double now) {
     ++st_.overstrums;
     resetRuns();
+    // Co-op: an overstrum also sets the partner's run to 0 (gameplay-2p.md 5); no note count changes.
+    if (rules_.coop && partner_) {
+        partner_->st_.currentRun = 0;
+        partner_->syncMultiplierRun();
+    }
     lastHitMask_ = 0;
     changeHealth(false, now);
     // unnecessary_note's star loss (gameplay-notes-r2.md G-23 follow-up 3,
@@ -554,7 +559,7 @@ void Player::drainStarPower(double now, double dt) {
         // f32(rate x 1000); b = f32(delta / measure ms); drain = f32(a x b);
         // amount = f32(amount - drain); at <= 0 it is 0 and the drain ends.
         // (32-bit intermediates chosen; 64-bit: UNKNOWN.)
-        const float rate = rules_.coop ? tu_.starPowerDrainRateCoop : tu_.starPowerDrainRate;
+        const float rate = (rules_.coop && rules_.coopWhammyAdd) ? tu_.starPowerDrainRateCoop : tu_.starPowerDrainRate;
         const float a = rate * 1000.0f;
         const float b = float(dt / 1000.0) / std::max(1.0f, measureMs_);
         const float drain = a * b;

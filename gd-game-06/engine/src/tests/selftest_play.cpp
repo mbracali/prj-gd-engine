@@ -153,6 +153,76 @@ bool overstrumCut(const NoteTrack& track, const Tuning& tu, PlayTotals& t, std::
     return false;
 }
 
+// C10-01 / C10-02 (gameplay-bass.md 2, gameplay-guitar.md 11, gameplay-2p.md 5):
+// two players on one track, partnered with the co-op rules.
+//  - p2_career (coopWhammyAdd false): each star power gain stays with its
+//    player (p2 misses every 2nd note, so the meters part) and p1 drains at
+//    the one-player rate; p2_coop / p2_quickplay (true): the meters stay equal.
+//  - Either: an overstrum by p1 sets both players' runs to 0 and changes no
+//    note count of the partner.
+bool coopRules(const NoteTrack& track, const Tuning& tu, PlayTotals& t, std::string& why) {
+    if (track.notes.size() < 20) return true;
+    const double frame = 1000.0 / 60.0, E = tu.checkTimeEarly * 1000.0;
+    double strumAt = -1;
+    for (size_t i = 8; i + 1 < track.notes.size(); ++i) {
+        const TrackNote& n = track.notes[i];
+        if (n.sustain || double(track.notes[i + 1].time) - double(n.time) < 2 * E + 300) continue;
+        strumAt = (double(n.time) + double(track.notes[i + 1].time)) / 2.0;
+        break;
+    }
+    const double end = track.notes.back().time + track.notes.back().length + 3000.0, start = track.notes.front().time - 2000.0;
+    for (bool shared : {false, true}) {
+        PlayerRules r;
+        r.coop = true, r.negativeHealth = true, r.canFail = false, r.coopWhammyAdd = shared;
+        Player a(track, tu, 3, true), b(track, tu, 3, true);
+        a.setRules(r), b.setRules(r), a.setPartner(&b), b.setPartner(&a);
+        a.setSongLengthMs(end), b.setSongLengthMs(end);
+        Autoplay pa(track, false), pb(track, false);
+        int unequal = 0, drainFrames = 0, drainWrong = 0, runsBefore = 0, runsAfterA = -1, runsAfterB = -1, hitB = 0, totalB = 0, overB = 0, overA = 0, totA = 0, hitA = 0;
+        bool strummed = false, activated = false;
+        for (double now = start; now < end; now += frame) {
+            pb.setMissEvery(strumAt >= 0 && now > strumAt - 1500 && now < strumAt + 200 ? 0 : 2);  // p2 plays clean around the strum
+            FrameInput ia = pa.input(now, frame, a), ib = pb.input(now, frame, b);
+            if (!strummed && strumAt >= 0 && now >= strumAt && a.stats().currentRun > 0 && b.stats().currentRun > 0 && now < strumAt + 3 * frame) {
+                runsBefore = std::min(a.stats().currentRun, b.stats().currentRun);
+                hitB = b.stats().notesHit, totalB = b.stats().totalNotes, overB = b.stats().overstrums;
+                ia.strum = true, strummed = true;
+            }
+            const float sp0 = a.stats().starPower;
+            const bool act0 = a.stats().starPowerActive;
+            a.frame(now, frame, ia), b.frame(now, frame, ib);
+            if (strummed && runsAfterA < 0) runsAfterA = a.stats().currentRun, runsAfterB = b.stats().currentRun, overA = b.stats().overstrums, totA = b.stats().totalNotes, hitA = b.stats().notesHit;
+            if (a.stats().starPower != b.stats().starPower) ++unequal;
+            if (act0 && a.stats().starPowerActive && a.stats().starPower < sp0) {
+                const float measure = std::max(1.0f, track.measureAt(float(now - frame + 50.0)));
+                const float rate = shared ? tu.starPowerDrainRateCoop : tu.starPowerDrainRate;
+                const float want = std::max(0.0f, sp0 - (rate * 1000.0f) * (float(frame / 1000.0) / measure));
+                ++drainFrames, drainWrong += a.stats().starPower != want ? 1 : 0;
+            }
+            if (!activated && a.stats().starPower >= 50 && !a.stats().starPowerActive) { a.activateStarPower(now); if (shared) b.activateStarPower(now); activated = true; }
+            a.clearEvents(), b.clearEvents();
+        }
+        ++t.coopRuleCases;
+        const char* mode = shared ? "co-op" : "co-op career";
+        if (shared ? unequal != 0 : (unequal == 0 && !track.phrases.empty())) {
+            why = std::string(mode) + ": star power meters " + (shared ? "differ on " + std::to_string(unequal) + " frames" : "never part");
+            return false;
+        }
+        if (drainWrong) {
+            why = std::string(mode) + ": " + std::to_string(drainWrong) + " of " + std::to_string(drainFrames) + " drain frames off the " + (shared ? "co-op" : "one-player") + " rate";
+            return false;
+        }
+        t.coopRuleDrain += size_t(drainFrames);
+        if (strummed) ++t.coopRuleStrums;
+        if (strummed && (runsBefore <= 0 || runsAfterA != 0 || runsAfterB != 0 || overA != overB || totA != totalB || hitA != hitB)) {
+            why = std::string(mode) + ": an overstrum by player 1 left runs " + std::to_string(runsAfterA) + " / " + std::to_string(runsAfterB) +
+                  " (want 0 / 0), strummed " + std::to_string(strummed) + ", before " + std::to_string(runsBefore) + ", b overstrums " + std::to_string(b.stats().overstrums) + " vs " + std::to_string(overB) + ", total " + std::to_string(totA) + " vs " + std::to_string(totalB);
+            return false;
+        }
+    }
+    return true;
+}
+
 // Input during the lead-in (gameplay-guitar.md 1): the frames from line 0
 // (-8.0 s + delta) on, as the tapes step them. Frets, whammy and Star Power
 // presses every frame change nothing; a strum every 30 lines does nothing
@@ -895,6 +965,13 @@ bool playChart(const Globals& g, const SongInfo& song, const Chart& chart, PlayT
     }
     if (!chart.notes(Part::Guitar, 3).empty()) {
         std::string w;
+        if (!coopRules(buildTrack(chart, Part::Guitar, 3, tu, scale), tu, t, w)) {
+            if (ok) why = "guitar expert: " + w;
+            ok = false;
+        }
+    }
+    if (!chart.notes(Part::Guitar, 3).empty()) {
+        std::string w;
         if (!tiltGraceSpeed(buildTrack(chart, Part::Guitar, 3, tu, scale), tu, w)) {
             if (ok) why = "guitar expert: " + w;
             ok = false;
@@ -1228,6 +1305,7 @@ void printPlayTotals(const PlayTotals& t) {
     std::printf("face-off volume (notes Rounds 7, 15): %zu section edges on dreampolice, the player alone in a section at 100 (85 / 85), the other 0 (0 / 0); UpdateGuitarVolume table checked\n", t.faceOffVolumeEdges);
     std::printf("co-op star power (gameplay-bass.md 2): meters equal on every frame, %zu drain frames at the co-op rate %s\n", t.coopDrainFrames,
                 t.coopDrainFrames ? "checked" : "(none)");
+    std::printf("co-op rules (C10-01, C10-02): %zu cases, %zu overstrums (career meters part, one-player drain over %zu frames; co-op overstrum resets both runs)\n", t.coopRuleCases, t.coopRuleStrums, t.coopRuleDrain);
     std::printf("overstrum during a sustain: %zu sustains cut, %zu not ended\n", t.overstrumCuts, t.overstrumCutFails);
     std::printf("calibration (#69): %zu guitar expert runs played when heard, %zu failed\n", t.calibrationRuns, t.calibrationFails);
     std::printf("easy chords (GDALL-039): %zu guitar expert chords checked off and on, %zu failed\n", t.easyChordRuns, t.easyChordFails);
