@@ -146,24 +146,44 @@ bool overstrumCut(const NoteTrack& track, const Tuning& tu, PlayTotals& t, std::
     return false;
 }
 
-// GD06-112: strums before the first note's window (the highway's intro)
-// are nothing: no overstrum, no health lost; the first note is still hit.
+// Input during the lead-in (gameplay-guitar.md 1): the frames from line 0
+// (-8.0 s + delta) on, as the tapes step them. Frets, whammy and Star Power
+// presses every frame change nothing; a strum every 30 lines does nothing
+// while the song time is not above 0, and from the first frame above 0 each
+// one before the first note's window is a wrong strum (-0.048 each, no
+// other change). The first note is still hit.
 bool strumBeforeFirst(const NoteTrack& track, const Tuning& tu, std::string& why) {
     if (track.notes.empty()) return true;
     const double E = tu.checkTimeEarly * 1000.0, first = track.notes.front().time;
-    Player p(track, tu, 3, true);
+    Player p(track, tu, 3, false);
     Autoplay ap(track, false);
-    const double frame = 1000.0 / 60.0;
+    const double dt = double(1.0f / 60.0f) * 1000.0;  // the float32 1/60 s
     p.setSongLengthMs(first + 2000);
-    int strums = 0;
-    for (double now = first - 3000.0; now < first + 500.0; now += frame) {
-        FrameInput in = ap.input(now, frame, p);
-        if (now < first - E - 2 * frame && int((now - first) / frame) % 10 == 0) in.strum = true, ++strums;
-        p.frame(now, frame, in);
+    int before = 0, after = 0;
+    bool changedBefore = false;
+    double t = -8.0;
+    for (long line = 0;; ++line) {
+        t += double(1.0f / 60.0f);
+        const double now = t * 1000.0;
+        if (now >= first + 500.0) break;
+        FrameInput in = ap.input(now, dt, p);
+        const bool lead = now < first - E - 2 * dt;
+        if (lead) {
+            in.frets = uint8_t(line % 32), in.whammy = float(line % 7) / 7.0f, in.starPower = line % 3 == 0;
+            if (line % 30 == 0 && (now <= 0 || after < 3)) in.strum = true, ++(now > 0 ? after : before);  // 3 after 0: the meter far from 0
+        }
+        const PlayerStats s0 = p.stats();
+        p.frame(now, dt, in);
+        const PlayerStats& s = p.stats();
+        if (lead && now <= 0 && (s.health != s0.health || s.overstrums != s0.overstrums || s.score != s0.score || s.currentRun != s0.currentRun ||
+                                 s.starPower != s0.starPower))
+            changedBefore = true;
     }
-    if (strums > 0 && p.stats().overstrums == 0 && p.stats().notesHit >= 1) return true;
-    why = "strums before the first note: " + std::to_string(strums) + " strums, " + std::to_string(p.stats().overstrums) + " overstrums, " +
-          std::to_string(p.stats().notesHit) + " hit";
+    const PlayerStats& s = p.stats();
+    if (before > 0 && after > 0 && !changedBefore && s.overstrums == after && s.notesHit >= 1 && s.starPower == 0) return true;
+    why = "lead-in input: " + std::to_string(before) + " strums at song time <= 0 (changed something: " + std::to_string(changedBefore) +
+          "), " + std::to_string(after) + " after 0, " + std::to_string(s.overstrums) + " overstrums, " + std::to_string(s.notesHit) +
+          " hit";
     return false;
 }
 

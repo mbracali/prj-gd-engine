@@ -461,11 +461,14 @@ void Player::frame(double now, double dt, const FrameInput& raw) {
         miss(cur_, now);
         ++cur_;
     }
-    // Before the first note's window opens (the highway's intro, the
-    // count-in: GH3's firstnote_window_open) a strum is nothing: no
-    // overstrum, no tolerance miss (owner GD06-112) [I: GH3 runs
-    // check_buttons_fast from the gem scroller's start].
-    if (in.strum && cur_ < n && cur_ == firstCur_ && double(notes[cur_].time) > base + E) {
+    // Input during the lead-in (gameplay-guitar.md 1): a strum on a frame
+    // whose song time is not above 0 does nothing (no meter loss, streak or
+    // note change); from the first frame above 0 a strum with no note in its
+    // window is a wrong strum (-0.048), also before the first note
+    // (dreampolice_expert_lead-in, lead-in-edge). The edge lies in
+    // (-0.0333, 0.000000417] s: UNKNOWN; "> 0" as the spec states it.
+    // (Replaces GD06-112's "nothing before the first note's window".)
+    if (in.strum && now <= 0.0) {
         in.strum = false;
         pendingMs_ = -1;
     }
@@ -568,5 +571,4 @@ void Player::startAt(double ms) {
         if (n.phrase >= 0 && size_t(n.phrase) < missedPhrase_.size()) missedPhrase_[size_t(n.phrase)] = true;
         ++cur_;
     }
-    firstCur_ = cur_;
 }
