@@ -703,35 +703,30 @@ void Match::frame(double now, double dt, const std::array<FrameInput, 2>& live) 
         // star_power_coop_trigger_ms (1,000): both flags cleared when a frame
         // step is over it (a stall guard, not the window).
         if ((starReady_[0] || starReady_[1]) && dt > double(tuning_->starPowerCoopTriggerMs)) starReady_ = {false, false};
-        // One deploy check per player, p2's before p1's in a frame (the order
-        // C3 found for judging; gameplay-notes-r2.md B3). A check with an
-        // accepted press (>= 50 of the presser's own amount) sets its flag and
-        // starts the prompt unless the presser's star power is in use or the
-        // prompt is already up (a second press does not restart it). A check
-        // without one activates when both flags are set and the prompt is up:
-        // so when p2 presses second the deploy lands on that frame (p1's check
-        // runs after), when p1 presses second on the next frame.
-        for (int k = 1; k >= 0; --k) {
+        // Each player's check (gameplay-guitar.md 11, two players): an
+        // accepted press (>= 50 of the presser's own amount) marks the player
+        // ready and starts the prompt unless the presser's star power is in
+        // use or the prompt is already up (a second press does not restart it).
+        for (int k = 0; k < 2; ++k) {
             const Player& pl = *sides_[size_t(k)].player;
             bool pressed = false;
             for (const PlayerEvent& e : pl.events())
                 if (e.kind == PlayerEvent::Kind::Trigger && pl.stats().starPower >= 50.0f) pressed = true;
-            if (pressed) {
-                starReady_[size_t(k)] = true;
-                if (raiseAxeStart_ < 0 && !pl.stats().starPowerActive) raiseAxeStart_ = now, raiseAxeBy_ = k, ++counters_.raiseAxe;
-                continue;
-            }
-            // p2_coop: no local activation (network path only, B3).
-            if (setup_.coopNetworkDeploy) continue;
-            if (starReady_[0] && starReady_[1] && raiseAxeStart_ >= 0 && !sides_[0].player->stats().starPowerActive &&
-                !sides_[1].player->stats().starPowerActive) {
-                // After both players' frame steps: the drain starts 2 frames
-                // after the deploy frame (MATCH G-22), as in one player.
-                sides_[0].player->activateStarPower(now, true);
-                sides_[1].player->activateStarPower(now, true);
-                ++counters_.coopActivations;
-                starReady_ = {false, false};
-            }
+            if (!pressed) continue;
+            starReady_[size_t(k)] = true;
+            if (raiseAxeStart_ < 0 && !pl.stats().starPowerActive) raiseAxeStart_ = now, raiseAxeBy_ = k, ++counters_.raiseAxe;
+        }
+        // After both checks: both ready while the prompt shows deploys for
+        // both on this frame, whichever player pressed second. p2_coop
+        // (online / debug) never deploys here (gameplay-notes-r2.md B3).
+        if (!setup_.coopNetworkDeploy && starReady_[0] && starReady_[1] && raiseAxeStart_ >= 0 &&
+            !sides_[0].player->stats().starPowerActive && !sides_[1].player->stats().starPowerActive) {
+            // After both players' frame steps: the drain starts 2 frames
+            // after the deploy frame (MATCH G-22), as in one player.
+            sides_[0].player->activateStarPower(now, true);
+            sides_[1].player->activateStarPower(now, true);
+            ++counters_.coopActivations;
+            starReady_ = {false, false};
         }
     }
     if (battleMode()) {
