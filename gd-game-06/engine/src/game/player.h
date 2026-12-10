@@ -117,6 +117,16 @@ public:
     // A star note of this Star Power phrase was missed: its gems are normal
     // gems now (star_miss_note) [C 0x8211F56C].
     bool phraseLost(int phrase) const { return phrase >= 0 && size_t(phrase) < missedPhrase_.size() && missedPhrase_[size_t(phrase)]; }
+    // The note's gem was turned plain by change_stars_to_gems (G-23): drawn
+    // as a normal gem, no `star` / `last` (no phrase award, no star whammy).
+    bool gemPlain(int note) const { return note >= 0 && size_t(note) < plainGem_.size() && plainGem_[size_t(note)]; }
+    // The note's gem is a star gem: a phrase note, the phrase not lost, not made plain.
+    bool starGem(size_t note) const {
+        const int ph = t_.notes[note].phrase;
+        return ph >= 0 && !phraseLost(ph) && !gemPlain(int(note));
+    }
+    // How far ahead of the song time gems are on screen (ms): the highway's travel time.
+    void setGemLeadMs(double ms) { gemLeadMs_ = ms; }
     // The note index whose sustain is held, or -1.
     int sustaining() const { return live_.empty() ? -1 : live_.back().note; }
     // A mid-song start: the notes before `ms` are passed over (not judged;
@@ -163,6 +173,7 @@ private:
     void startSustain(Sustain& s, double now);
     float checkNow(double nowMs) const;
     void starWhammy(Sustain& sus, double dt);
+    void starsToGems(double now);
     void deployStarPower(double now, const FrameInput& in);
     void drainStarPower(double now, double dt);
     int drainDelay_ = 0;
@@ -195,6 +206,8 @@ private:
     double tapTimerMs_ = -1;      // 0x829CD710
     uint8_t tappedMask_ = 0;      // 0x829BD540
     std::vector<bool> missedPhrase_;  // a star note of the phrase was missed
+    std::vector<bool> plainGem_;      // per note: made plain by change_stars_to_gems
+    double gemLeadMs_ = 1500;
     int triggerFrames_ = 0;
     bool frameStrum_ = false;  // 0x829BA008: a strum since the last hit / miss
     // 0x829E4C80[player]: set by an overstrum, cleared when a sustain starts;

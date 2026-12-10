@@ -134,10 +134,6 @@ public:
     // The end marker reached (win_song's first wait over; a walk's forced end too).
     bool endReached() const { return forcedEnd_ || lastMs_ >= songEndMs_; }
     double songEndMs() const { return songEndMs_; }
-    // SongEnd's question at the long wait's end: a movie in texture slot 1 (gameplay-notes-r2.md E).
-    // Withdrawn (tapes.md 2: slot 1 does not move the song end); a no-op
-    // until app.cpp's caller is removed.
-    void setSlot1MoviePlaying(std::function<bool()>) {}
     // GH3's scripts run the end: a won or decided song (failed, a battle
     // KO, a boss beaten) keeps playing and drawing under them until
     // kill_gem_scroller (the app ends it) [C: song_won / song_failed fire

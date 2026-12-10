@@ -140,14 +140,15 @@ void Player::miss(size_t i, double now) {
     // length) the phrase is given up (the pointer moves to the next one) and
     // star_miss_note turns the phrase's gems into normal gems [C 0x8211F56C,
     // 0x8211E8B8, 0x82102830].
-    const bool lost = n.phrase >= 0 && !missedPhrase_[size_t(n.phrase)];
-    if (n.phrase >= 0) missedPhrase_[size_t(n.phrase)] = true;
+    const bool lost = starGem(i);
+    if (lost) missedPhrase_[size_t(n.phrase)] = true;
     changeHealth(false, now);
     // bum_note: a strum since the last hit or miss (0x829BA008: set by a
     // strum, cleared by a hit and by a miss) [C 0x8211FF38, 0x8211EC6C, 0x8211F3DC].
     events_.push_back({PlayerEvent::Kind::Miss, int(i), now, frameStrum_});
     frameStrum_ = false;
     if (lost) events_.push_back({PlayerEvent::Kind::StarMiss, int(i), now});
+    if (lost && st_.starPowerActive) starsToGems(now);
 }
 
 void Player::overstrum(double now) {
@@ -206,7 +207,8 @@ void Player::hit(size_t i, double now, bool tap) {
     }
     events_.push_back({PlayerEvent::Kind::Hit, int(i), now, frameStrum_});
     frameStrum_ = false;
-    if (n.phrase >= 0 && !missedPhrase_[size_t(n.phrase)]) events_.push_back({PlayerEvent::Kind::StarHit, int(i), now});
+    const bool starHit = starGem(i);
+    if (starHit) events_.push_back({PlayerEvent::Kind::StarHit, int(i), now});
     // A sustained note's health gain waits for the end of its sustain [C 0x82110E8C].
     if (n.sustain) {
         // One sustain a player (gameplay-guitar.md 4): struck while one
@@ -236,7 +238,7 @@ void Player::hit(size_t i, double now, bool tap) {
     // (battlemode_ready). Otherwise, with star power off, on this frame:
     // star_sequence_bonus and +25; with star power on the last hit pays
     // nothing (change_stars_to_gems).
-    if (n.phrase >= 0 && n.phraseLast && !missedPhrase_[size_t(n.phrase)]) {
+    if (n.phraseLast && starHit) {
         if (!rules_.starPower) {
             ++st_.phrasesCaptured;
             events_.push_back({PlayerEvent::Kind::BattlePhrase, int(i), now});
@@ -247,6 +249,20 @@ void Player::hit(size_t i, double now, bool tap) {
         }
     }
     cur_ = i + 1;
+    if (starHit && st_.starPowerActive) starsToGems(now);
+}
+
+void Player::starsToGems(double now) {
+    // change_stars_to_gems (gameplay-notes-r2.md G-23 follow-up): a star hit
+    // or star miss while star power is active turns every star gem of the
+    // player on screen (made, not yet judged) into a plain gem for good,
+    // `star` and `last` cleared, whatever its phrase. On screen: notes up
+    // to now + the highway's travel time (the gem creation lead: UNKNOWN,
+    // chosen).
+    const auto& notes = t_.notes;
+    if (plainGem_.size() < notes.size()) plainGem_.resize(notes.size(), false);
+    for (size_t j = cur_; j < notes.size() && double(notes[j].time) <= now + gemLeadMs_; ++j)
+        if (notes[j].phrase >= 0) plainGem_[j] = true;
 }
 
 void Player::starWhammy(Sustain& sus, double dt) {
@@ -299,7 +315,7 @@ void Player::startSustain(Sustain& s, double now) {
     // The star whammy script: a star sustain (its phrase not lost), not
     // while star power is active when it starts; its countdown the
     // sustain's (length - S; the start value: UNKNOWN, G-19).
-    s.whammyRuns = rules_.starPower && n.phrase >= 0 && !missedPhrase_[size_t(n.phrase)] && !st_.starPowerActive;
+    s.whammyRuns = rules_.starPower && starGem(size_t(s.note)) && !st_.starPowerActive;
     s.whammyFirst = true, s.whammyHold = 0, s.whammyLast = 0;
     s.whammyTime = s.countdownStart;
 }
