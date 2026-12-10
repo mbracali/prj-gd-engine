@@ -1025,6 +1025,17 @@ Walk::Walk(const std::string& name) : name_(name) {
             }
         }
         steps_.push_back({"song", {Op("check:hud", 16000)}, 60000});
+    } else if (name == "screens") {
+        // docs/spec/screens.md comparison (development aid): each screen's
+        // drawn elements (log:drawn) once it has settled.
+        steps_ = boot;
+        steps_.push_back({"main_menu_fs", {Op("log:drawn", 3000), D, C}, 10000});  // QUICKPLAY
+        steps_.push_back({"quickplay_select_difficulty_fs", {Op("log:drawn", 3000), C}, 20000});
+        steps_.push_back({"quickplay_setlist_fs", {Op("log:drawn", 3000), B}, 20000});
+        steps_.push_back({"quickplay_select_difficulty_fs", {B}, 20000});
+        steps_.push_back({"main_menu_fs", {Op("click:menu:main_menu_options_text", 1500)}, 20000});
+        steps_.push_back({"options_select_option_fs", {Op("log:drawn", 3000), B}, 20000});
+        steps_.push_back({"main_menu_fs", {}, 20000});
     } else if (name == "escquit") {
         // Back three times in a row on the main menu quits (to the launcher);
         // another button between them starts the count again (owner 1.9).
@@ -1893,6 +1904,28 @@ bool Walk::act(const std::string& what, FrontEnd& fe, WalkHost& host) {
         const int got = n ? int(n->number()) : -1;
         std::printf("  quick play guitarists: %d\n", got);
         return got == std::atoi(rest("check:qp_guitarists=").c_str()) ? true : fail("quick play deals from " + std::to_string(got) + " guitarists");
+    }
+    if (what == "log:drawn" || starts("log:drawn:")) {
+        // Every element drawn in the last frame (screen bounds in the
+        // 1280 x 720 space, its data rgba and alpha, z, font, texture, text),
+        // optionally only ids starting with a prefix: for comparing a screen
+        // with docs/spec/screens.md / screens-elements.md (development aid).
+        const std::string prefix = starts("log:drawn:") ? rest("log:drawn:") : std::string();
+        std::vector<const ui::Element*> stack{&fe.ui().root()};
+        while (!stack.empty()) {
+            const ui::Element* e = stack.back();
+            stack.pop_back();
+            for (const auto& c : e->children) stack.push_back(c.get());
+            if (e->drawnIn != fe.ui().drawCount() || !e->drawnIn) continue;
+            const std::string id = qbkey::name(e->id);
+            if (!prefix.empty() && id.rfind(prefix, 0) != 0) continue;
+            std::printf("  drawn: %s %s rect (%.1f, %.1f)-(%.1f, %.1f) size %.1f x %.1f rgba %d,%d,%d,%d alpha %.2f z %.2f font %s tex %s \"%s\"\n",
+                        qbkey::name(e->type).c_str(), id.c_str(), double(e->bx0), double(e->by0), double(e->bx1), double(e->by1),
+                        double(e->bx1 - e->bx0), double(e->by1 - e->by0), e->rgba[0], e->rgba[1], e->rgba[2], e->rgba[3], double(e->alpha),
+                        double(e->listZ), e->font ? qbkey::name(e->font).c_str() : "-", e->texture ? qbkey::name(e->texture).c_str() : "-",
+                        e->text.substr(0, 40).c_str());
+        }
+        return true;
     }
     if (what == "log:cs") {  // character select's page, icon and name (player 1)
         auto num = [&](const char* g) {
