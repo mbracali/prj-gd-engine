@@ -194,3 +194,32 @@ Set when the note is built (before it scrolls in):
   while active.
 - Tape: none has a meter below full while active. New: a tape with the
   meter low before deploying.
+
+### G-33. Sustain gate offset and multiplier
+
+- The sustain clock is the early-edge clock: point = float32(float32(song
+  seconds) x 1000 + `time_offset`), the same now_e as A2/B2/R3-0. The
+  "strike + 50 ms" start is `time_offset` (A3: 116 + the lab's
+  input/gem offset), not a separate constant.
+- The multiplier is read live at each payment from the player's own
+  `current_run` and `star_power_used` (run < 10: x1, < 20: x2, < 30: x3,
+  else x4; x2 while active). A strike earlier in the same frame that
+  changes the run is therefore seen if the hold step runs after the input
+  step that frame. The order of the two per-player steps in a frame:
+  UNKNOWN (two spawned scripts).
+- Payment per counting frame: due = whole(accumulator) - paid. It pays
+  only if due >= 2. If paid + due would pass the total, that frame pays 0
+  (no clamp) and paid is unchanged. Score += float32(float32(points x
+  due) x multiplier).
+- Finish: score += float32(float32((total - paid) x points) x
+  multiplier), added straight to the score value.
+- Tapes: `dreampolice_expert_sustain-pct_1/_2` and
+  `kingofrock_expert_sustain-pct_1/_2`. A sustain struck on the frame the
+  multiplier steps up (10th, 20th, 30th note of a run) would settle the
+  order.
+
+### G-17 / G-19. Not resolved this round
+
+The whammy detection is not in the sustain payment step. The code that
+reads the bar was not located this round: dead zone, T, sum precision
+and `<` vs `<=` all remain UNKNOWN.
