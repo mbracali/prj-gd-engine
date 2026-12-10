@@ -948,6 +948,20 @@ Walk::Walk(const std::string& name) : name_(name) {
         // venue -> set list -> choose part -> song. Reaching its difficulty
         // screen proves co-op quickplay is selectable and routed in.
         steps_.push_back({"coop_quickplay_select_difficulty_fs", {Op("shot:coop_quickplay_diff")}, 20000});
+        if (name == "coop") {
+            // Gate 8: on to the song and back (modes.md 5: co-op difficulty ->
+            // venue -> setlist -> choose part -> song; results -> top rockers
+            // -> autosave -> setlist).
+            steps_.back().keys.push_back(C), steps_.back().keys.push_back(P2C);
+            steps_.push_back({"coop_quickplay_venue_fs", {C}, 20000});
+            steps_.push_back({"coop_quickplay_setlist_fs", {C}, 20000});
+            steps_.push_back({"coop_quickplay_choose_part", {C, P2C}, 20000, true});
+            steps_.push_back({"song", {"check:global:game_mode=p2_quickplay"}, 30000});
+            steps_.push_back({"song_over", {}, 600000});
+            steps_.push_back({"coop_quickplay_win_song_fs", {C}, 30000});
+            steps_.push_back({"coop_quickplay_toprockers_fs", {"key:Return"}, 30000, true});
+            steps_.push_back({"coop_quickplay_setlist_fs", {}, 30000});
+        }
     } else if (name == "faceoff" || name == "proface" || name == "battle") {
         // MULTIPLAYER -> controllers (as co-op) -> the mode [C script
         // create_mp_select_mode_menu: FACE-OFF, PRO FACE-OFF, BATTLE; CO-OP
@@ -978,17 +992,110 @@ Walk::Walk(const std::string& name) : name_(name) {
         steps_.push_back({"mp_faceoff_select_venue_fs", {C}, 20000});
         steps_.push_back({"mp_faceoff_setlist_fs", {C}, 20000});
         if (name == "battle") {
-            // BATTLE is selectable: the two-player battle help (the battle-gems
-            // / power-ups rules) is reached. Its BATTLE button only arms after
-            // the wait_and_show_ready animation, so reaching the help is the
-            // terminal proof (as the boss walk reaches its battle help).
-            steps_.push_back({"mp_faceoff_battle_help_fs", {Op("shot:battle_help", 2000)}, 20000});
+            // BATTLE: the two-player battle help (the battle-gems / power-ups
+            // rules); its BATTLE button arms after wait_and_show_ready (9.8 s
+            // the first time). Then the song: two bots that never miss reach
+            // the walk's song end (60 s) with no KO, so sudden death restarts
+            // it (notes Round 16; player 2's bot keeps its Death Drains, App),
+            // player 1's Death Drains end it, then the results (gate 8).
+            steps_.push_back({"mp_faceoff_battle_help_fs", {Op("shot:battle_help", 2000), Op(C, 8500)}, 20000});
+            steps_.push_back({"mp_faceoff_select_difficulty_fs", {C, P2C}, 20000, true});
+            steps_.push_back({"song", {"check:global:game_mode=p2_battle"}, 30000});
+            steps_.push_back({"song_over", {}, 900000});
+            steps_.push_back({"song", {Op("check:global:battle_sudden_death=1", 1500)}, 60000});
+            steps_.push_back({"song_over", {}, 900000});
+            steps_.push_back({"mp_faceoff_newspaper_fs", {"check:global:battle_sudden_death=0"}, 120000});
         } else {
             steps_.push_back({"mp_faceoff_select_difficulty_fs", {C, P2C}, 20000});  // pro face-off shares one list; both ready starts the song
             steps_.push_back({"song", {}, 30000});
             steps_.push_back({"song_over", {}, 900000});
             steps_.push_back({"mp_faceoff_newspaper_fs", {"check:mag_photo"}, 120000});
         }
+    } else if (name == "career_gate" || name == "career_gate_reopen") {
+        // Gate 8's career (modes.md 3): a new band on Easy plays tier 1's two
+        // intro songs (dreampolice, alltheyoungdudes) whole with autoplay
+        // (GD06_END_AT=-1: no forced end), each 3 stars or more (autoplay: 5,
+        // checked exactly, as the cash: 300 a song); each pays its
+        // cash (Progression_AwardCash, Cash_System_rules easy: 0->3 75, 0->4
+        // 175, 0->5 300) on the cash screen; the second completes the intro:
+        // Progression_TierAerosmithUnlock unlocks the tier's songs and the
+        // confirmation offers the Aerosmith song (BRING ON AEROSMITH / LEAVE).
+        // LEAVE -> results -> cash -> autosave -> setlist, and the game ends.
+        // career_gate_reopen (the same save folder, GD06_WALK_KEEP_SAVE=1):
+        // the band is listed, and on Easy the stars, the unlocks and the cash
+        // are still there [modes.md 3 "What progress is there means"].
+        SDL_setenv_unsafe("GD06_END_AT", "-1", 0);
+        const bool reopen = name == "career_gate_reopen";
+        if (reopen) SDL_setenv_unsafe("GD06_WALK_KEEP_SAVE", "1", 0);
+        const std::vector<Op> kept = {"check:tag:career_song1_tier1.stars=5", "check:tag:career_song2_tier1.stars=5",
+                                      "check:tag:careertier1.aerosmith_unlocked=1", "check:tag:career_song3_tier1.unlocked=1",
+                                      "check:tag:career_song4_tier1.unlocked=1", "check:tag:career_song5_tier1.unlocked=0",
+                                      "check:tag:band1_info_p1_career.cash=600"};
+        steps_ = boot;
+        steps_.push_back({"main_menu_fs", {C}, 10000});  // CAREER
+        if (reopen) {
+            steps_.push_back({"career_choose_band_fs", {Op("log:drawn", 1500), C}, 20000});  // the band named last time
+            steps_.push_back({"career_select_difficulty_fs", {C}, 20000});                   // EASY
+            std::vector<Op> hub = {"check:global:current_difficulty=easy"};
+            hub.insert(hub.end(), kept.begin(), kept.end());
+            hub.push_back(C);
+            steps_.push_back({"career_character_hub_fs", hub, 20000});  // not the first play: no character select
+            steps_.push_back({"career_select_venue_fs", {C}, 20000});
+            steps_.push_back({"career_setlist_fs", {Op("log:drawn", 2000)}, 30000});
+        } else {
+            // A fresh save has no band: main_menu_career_flow_state_func goes
+            // to the name entry; the port goes to the band choice first (its
+            // VM: the default name '' never equals the empty wstring, vm.cpp),
+            // so that step is optional here.
+            steps_.push_back({"career_choose_band_fs", {C}, 20000, true});
+            steps_.push_back({"career_enter_band_name_fs", {C, C, C, "key:Return"}, 20000});
+            steps_.push_back({"career_select_difficulty_fs", {C}, 20000});                    // EASY
+            steps_.push_back({"career_select_character_fs", {C}, 20000});                     // the band's first play
+            steps_.push_back({"career_character_hub_fs",
+                              {"check:global:current_difficulty=easy", "check:tag:career_song1_tier1.unlocked=1", "check:tag:career_song2_tier1.unlocked=1",
+                               "check:tag:career_song3_tier1.unlocked=0", "check:tag:band1_info_p1_career.cash=0", C},
+                              20000});
+            steps_.push_back({"career_select_venue_fs", {C}, 20000});
+            steps_.push_back({"career_setlist_fs", {Op("setlist:dreampolice"), C}, 30000});
+            steps_.push_back({"song", {}, 30000});
+            steps_.push_back({"song_over", {}, 900000});
+            steps_.push_back({"career_newspaper_fs", {"check:tag:career_song1_tier1.stars=5", C}, 60000});
+            steps_.push_back({"career_cash_reward_fs", {"check:tag:band1_info_p1_career.cash=300", "log:drawn", C}, 30000});
+            steps_.push_back({"career_unlock_1_fs", {C}, 30000, true});
+            steps_.push_back({"career_setlist_fs", {"check:tag:career_song3_tier1.unlocked=0", Op("setlist:alltheyoungdudes"), C}, 60000});
+            steps_.push_back({"song", {}, 30000});
+            steps_.push_back({"song_over", {}, 900000});
+            // The Aerosmith step: its menu takes input once the crowd shout has run (g_encore_ready).
+            std::vector<Op> conf = {Op("check:global:g_encore_ready=1", 8000), "check:drawntext:BRING ON AEROSMITH", "check:drawntext:LEAVE"};
+            conf.insert(conf.end(), kept.begin(), kept.end() - 1);
+            conf.push_back(D), conf.push_back(C);  // LEAVE: quit -> kill_gem_scroller -> the results
+            steps_.push_back({"career_aerosmith_confirmation_fs", conf, 60000});
+            steps_.push_back({"career_newspaper_fs", {C}, 60000});
+            // Seen: after LEAVE the results go straight to the setlist (no cash
+            // screen; the 300 is paid, the tag reads 600): optional until checked
+            // against career_find_newspaper_successor.
+            steps_.push_back({"career_cash_reward_fs", {"check:tag:band1_info_p1_career.cash=600", "log:drawn", C}, 30000, true});
+            steps_.push_back({"career_unlock_1_fs", {C}, 30000, true});
+            std::vector<Op> end = {Op("wait", 2000)};
+            end.insert(end.end(), kept.begin(), kept.end());
+            steps_.push_back({"career_setlist_fs", end, 60000});
+        }
+    } else if (name == "online") {
+        // Gate 8's online (modes.md 7): the main menu's Xbox LIVE item is
+        // drawn but the port greys it and nothing focuses it (GD06-101: no
+        // Xbox LIVE; GH3's demo_mode_disable look). The sign-in splash
+        // itself (online_signin_fs, started as --uitest does) shows its
+        // popup (not signed in: SIGN IN / CANCEL), and CANCEL goes back to
+        // the main menu; the online menu is never reached.
+        steps_ = boot;
+        steps_.push_back({"main_menu_fs",
+                          {Op("log:drawn", 1500), Action::Up, "check:selected:main_menu_options_text", D, "check:selected:main_menu_career_text",
+                           "hover:menu:main_menu_leaderboards_text", "check:selected:main_menu_career_text",
+                           // the main menu's own destroy first, as leaving it would
+                           "script:shut_down_flow_manager", Op("flow:online_signin_fs", 500)},
+                          10000});
+        steps_.push_back({"online_signin_fs", {Op("log:drawn", 3000), "log:focus", D, C}, 20000});
+        steps_.push_back({"main_menu_fs", {Op("check:selected:main_menu_career_text", 1500)}, 20000});
     } else if (name == "battle_sd") {
         // Battle's sudden death (notes Round 16): two bots that never miss
         // play a p2_battle to the walk's song end (60 s) with no fail, so
@@ -2044,16 +2151,18 @@ bool Walk::act(const std::string& what, FrontEnd& fe, WalkHost& host) {
         return fail("hovering did not focus " + rest("check:selected:") + " (selected: " + (seen.empty() ? "none" : seen) + ")");
     }
     if (starts("check:tag:")) {
-        // check:tag:<tag>.<field>=<int>: a live global tag's field (absent: 0, as check:save).
+        // check:tag:<tag>.<field>=<int>: a live global tag's field (absent: 0, as check:save);
+        // <tag>.<field>>=<int>: at least that.
         const std::string kv = rest("check:tag:");
         const size_t dot = kv.find('.'), eq = kv.find('=');
-        const std::string tag = kv.substr(0, dot), field = kv.substr(dot + 1, eq - dot - 1);
+        const bool atLeast = eq > 0 && kv[eq - 1] == '>';
+        const std::string tag = kv.substr(0, dot), field = kv.substr(dot + 1, eq - dot - 1 - (atLeast ? 1 : 0));
         const int want = std::atoi(kv.c_str() + eq + 1);
         auto it = fe.vm().globalTags.find(qbkey::key(tag.c_str()));
         const qb::Value* v = it == fe.vm().globalTags.end() ? nullptr : qs::Vm::param(it->second, qbkey::key(field.c_str()));
         const int got = v ? int(v->type == qb::Type::Float ? v->f[0] : float(v->i)) : 0;
         std::printf("  tags: %s.%s = %d%s\n", tag.c_str(), field.c_str(), got, v ? "" : " (absent)");
-        return got == want ? true : fail("tag " + kv + " is " + std::to_string(got));
+        return (atLeast ? got >= want : got == want) ? true : fail("tag " + kv + " is " + std::to_string(got));
     }
     if (starts("set:tag:")) {  // set:tag:<tag>.<field>=<int>: a save tag's field set (a test's shortcut)
         const std::string kv = rest("set:tag:");
@@ -2222,6 +2331,12 @@ bool Walk::act(const std::string& what, FrontEnd& fe, WalkHost& host) {
             a = b + 1;
         }
         traceUntil_ = std::atof(r.c_str() + c + 1), traceAt_ = -1;
+        return true;
+    }
+    if (starts("flow:")) {  // flow:<state>: the flow manager started in that state (as --uitest)
+        qb::Struct p;
+        qs::Vm::set(p, qbkey::key("flow_state"), qs::Vm::makeKey(qbkey::key(rest("flow:").c_str())));
+        fe.vm().spawn(qbkey::key("start_flow_manager"), p);
         return true;
     }
     if (what == "watch:sudden_death") {  // battle_sd: start recording the song end's sudden death (update)
