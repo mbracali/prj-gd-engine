@@ -841,6 +841,11 @@ bool SongEnd::frame(float deltaS, Match& m, double clockS) {
         stage_ = Stage::TransitionWait;
         [[fallthrough]];
     case Stage::TransitionWait:
+        if (lostOutro_) {
+            // play_outro (F1): star power 0 for both players.
+            for (int i = 0; i < m.players(); ++i) m.player(i).clearStarPower();
+            lostOutro_ = false;
+        }
         if (wonTimed_) {
             // Each frame after the start: time = float32(float32(clock s) x
             // 1000 - t0), one fused single-precision multiply-add; the game
@@ -850,9 +855,6 @@ bool SongEnd::frame(float deltaS, Match& m, double clockS) {
             if (float(transitionMs_) <= time) stage_ = Stage::Paused;
             return false;
         }
-        // The song-lost transition: its own ms timer (MATCH G-28).
-        transitionLeftMs_ -= double(deltaS) * 1000.0;
-        if (transitionLeftMs_ <= 0) stage_ = Stage::Paused;
         return false;
     case Stage::Paused: return false;
     }

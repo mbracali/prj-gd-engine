@@ -322,7 +322,7 @@ bool replayTape(Context& cx, const std::string& path, std::string& group) {
         const bool playing = match.outcome() == Match::Outcome::None;
         if (playing && !songEnd.won()) match.frame(t * 1000.0, double(delta) * 1000.0, {fi, fi2});
         // Failed on this frame: the song-lost transition, then the timer stops (G-28).
-        if (playing && match.outcome() == Match::Outcome::Failed) songEnd.failed(SongEnd::lostTransitionMs(cx.globals));
+        if (playing && match.outcome() == Match::Outcome::Failed) songEnd.failed(SongEnd::lostTransitionMs(cx.globals), t);
         else songEnd.frame(delta, match, t);
         // The random column is diagnostic, not compared (tapes.md "Random
         // draws": venue particle draws); our guitar core draws none.

@@ -296,8 +296,15 @@ public:
     // The song failed on this frame: the song-lost transition's `ms`, counted
     // from the next frame, then the timer stops (MATCH G-28: the failing miss
     // on frame 1050, the last timer step on frame 1530, 480 frames later).
-    void failed(double ms) {
-        if (stage_ < Stage::TransitionWait) stage_ = Stage::TransitionWait, transitionLeftMs_ = ms;
+    // The songlost transition (gameplay-notes-r2.md F1): started on the
+    // fail frame, its scripts run on the next frame (play_outro: star power
+    // 0 for both players; the meter, runs, score and star power in use
+    // kept), its `ms` read on the song clock as the won one (E4), t0 from
+    // this frame's clock (s).
+    void failed(double ms, double clockS) {
+        if (stage_ >= Stage::TransitionWait) return;
+        stage_ = Stage::TransitionWait, transitionMs_ = ms, lostOutro_ = true;
+        wonT0_ = float(clockS) * 1000.0f, wonTimed_ = true;
     }
     bool won() const { return stage_ >= Stage::Transition; }
     double endMs() const { return endMs_; }
@@ -321,7 +328,7 @@ private:
     Stage stage_ = Stage::Start;
     double endMs_ = 2, leadInStartMs_ = 0, winDelayMs_ = 2000, transitionMs_ = 8000;
     float waitS_ = 0, summedS_ = 0;
-    double transitionLeftMs_ = 0;  // the song-lost transition's timer, in ms
-    float wonT0_ = 0;              // the song-won transition's start time (gameplay-notes-r2.md E4)
+    bool lostOutro_ = false;       // the songlost transition's play_outro runs next frame
+    float wonT0_ = 0;              // the song-won / songlost transition's start time (gameplay-notes-r2.md E4, F1)
     bool wonTimed_ = false;
 };
