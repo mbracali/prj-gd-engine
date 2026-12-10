@@ -179,6 +179,7 @@ bool SongScreen::start(const Disc& disc, const Globals& g, const SongInfo& song,
     // default -66 ms is left out, D7) - lag_calibration [C script gem_scroller].
     ms.inputOffsetMs = float(song.inputOffset - setup.lagMs);
     ms.speed = std::clamp(setup.speed, 0.1f, 1.0f);
+    ms.random = setup.random;
     drawOffsetMs_ = setup.drawOffsetMs();
     match_ = std::make_unique<Match>();
     if (!match_->start(chart_, tuning_, &g, ms, setup.bossProps, error)) return false;

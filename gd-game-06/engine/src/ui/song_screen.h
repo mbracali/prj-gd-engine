@@ -41,6 +41,9 @@ struct SongSetup {
     std::array<int, 2> difficulty{3, 3};
     uint32_t bossProps = 0;
     bool suddenDeath = false;
+    // The VM's script generator A, shared by every draw (stage.md 2.2); the
+    // battle choice draws from it. Null: the match's own.
+    ScriptRandom* random = nullptr;
     std::array<float, 2> startHealth{1.0f, 1.0f};
     std::array<bool, 2> autoplayFires{true, true};
     // starttime (ms): a mid-song start; Lou's finish (devil_finish: player 2's
