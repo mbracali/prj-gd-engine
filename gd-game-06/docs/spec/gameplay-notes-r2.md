@@ -1487,3 +1487,59 @@ runs once per player status, and these are its rules.
 - Code alone does not show why the start frame is skipped; the tape
   fixes it. An engine that counts the start frame for both waits stops
   one step early, at 364.
+
+## Round 18 (battle attacks: what each does to the target's judging)
+
+### Firing
+
+- `battle_trigger_on` (the attacker's BACK / select, or tilt) does this,
+  all in the same frame:
+  - takes the attacker's LAST card (`current_powerups_pN[count - 1]`)
+    and removes it;
+  - sets `drain_time` = the card's `drain_time` + `battle_<difficulty>_drain_offset`
+    for the TARGET's difficulty;
+  - spawns the card's `scr` at once (spawnscriptnow, so it runs up to its
+    first wait in that frame), unless the attacker's layout is
+    `solo_highway`;
+  - plays the band anims, `hammer_highway` and, when `fire_bolt` = 1,
+    `attack_bolt`.
+- None of these waits on a movie or an animation before the effect
+  starts. The bolt and the highway hammer are visual (8 + 2 frames;
+  0.1 s waits).
+- The end times use `GetSongTimeMs` (the song clock) and 1-frame waits.
+
+### Per card (effect on the target)
+
+| Card (index) | Effect on input and judging | Ends |
+| --- | --- | --- |
+| Amp Overload / Lightning (0) | Visual only: gem flicker (`battle_flicker_difficulty_pN` 2/2/3/3), highway shake, `shake_notes` window. No native judge reads `shake_notes`. | song ms > start + drain |
+| Difficulty Up (1) | At an expert target it runs Double Notes instead. Otherwise it waits until song ms > `hold_difficulty_up`, then broadcasts `change_difficulty<pN>` one level up, which switches the gem-array iterator to the higher chart (the input array follows the new chart). It broadcasts the original level back when song ms > start + drain. | as left |
+| Double Notes (2) | While `double_notes` != -1, each note as it is FILLED into the input array (ahead of the strike line, Round 7 offset) gets an extra fret added by a fixed rule from its pattern (no random). Notes filled before the attack keep their pattern. | song ms > end, then -1 |
+| Powerup Steal (3) | Cards only (0.5 + 0.4 + 0.1 s animation, then the card moves). No judging effect. | |
+| Lefty Flip (4) | Flips `lefthanded_gems` and `lefthanded_button_ups` (drawing). Natively the flag is read at gem creation, so the fret-to-button mapping of the judge is unchanged. | song ms > end |
+| Broken String (5) | Picks a fret with `GetRandomValue`: frets 1..3 / 4 / 5 for easy / medium / other, among the unbroken ones (1..highest if all are broken). Sets that fret's bit in `broken_string_mask` (green 0x10000, red 0x1000, yellow 0x100, blue 0x10, orange 0x1). The native hit, miss and unnecessary judges and the held pattern all read the mask. Repair: 6/8/10/12 strums of that fret, counted by a script loop using `GetHeldPattern nobrokenstring`. | repaired |
+| Whammy (6) | Sets ALL five bits of `broken_string_mask`, so no fret counts. `whammy_attack` = 3/4/5/6 repairs. Only on the local client, a per-frame loop reads the target's analog whammy (`GuitarGetAnalogueInfo`; guitar: (rightx + 1) / 2, pad: stick length) and counts one repair per release after a push. | repairs reach 0 |
+| Death Drain (7) | Health drain at the `*_kill_rate` (sudden death only). | |
+
+### What can differ between two runs of the same input
+
+- Broken String: the fret comes from the script `GetRandomValue`. If the
+  lab hooks that draw, a silent run is not this card.
+- Whammy: the repair count comes from the target's ANALOG whammy value
+  read every frame. If the target is the bot and the tape does not fix
+  the analog axis (noise, or the pad's stick), the release count, and so
+  whether p2's frets are still masked 12 frames later, can differ.
+- Lightning's gem flicker uses the native random (`rand`-style, 10000
+  range, in the gem event's flicker mode), which is not the script draw.
+  It only changes drawing, so it cannot turn a hit into a miss.
+- Double Notes: deterministic, but it depends on the fill frame. A note
+  filled on the fire frame or later gets the extra fret; earlier ones do
+  not. That only differs between runs if the fire frame differs.
+- Difficulty Up: the chart switch happens on the first frame song ms >
+  `hold_difficulty_up`, then through an event broadcast. Deterministic
+  given the frame.
+- Which card p1 holds at line 1340 is not in this file. The lab can read
+  `current_powerups_p1[current_num_powerups - 1]` just before the BACK.
+- A p2 hit/miss flip 12 frames after the fire fits Broken String (a
+  random fret masked) or Whammy (all frets masked until analog repairs)
+  best.
