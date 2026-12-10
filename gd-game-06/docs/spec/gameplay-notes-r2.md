@@ -1357,3 +1357,86 @@ runs once per player status, and these are its rules.
     instances, one per player, panned as above.
   - The hit/miss events are unchanged, which is right.
   - The edge order is not simply p1 then p2: it is the order above.
+
+## Round 16 (P-05 / P-07: battle sudden death)
+
+### Trigger
+
+- In `p2_battle` a fail never fails the song. `GuitarEvent_SongFailed`
+  calls `GuitarEvent_SongWon` with `battle_win = 1`, so the first player
+  to fail loses.
+- When the song reaches its end, `GuitarEvent_SongWon` is called without
+  `battle_win`, and in `p2_battle` this starts sudden death.
+
+### At the song end (no fail)
+
+- Save each player's cards (`current_powerups_pN` into
+  `save_current_powerups_pN`, and `current_num_powerups` into
+  `save_num_powerups`), then empty both card lists.
+- Save each player's `current_health` into `save_health`.
+- Kill the battle scripts (`battlemode_killspawnedscripts`) and destroy
+  `battlemode_container`.
+- Set `battle_sudden_death` = 1.
+- `GuitarEvent_SongWon_Spawned`:
+  - plays the sudden-death sound;
+  - shows "Sudden Death!" and the helper text;
+  - preloads the movie `Fret_Flames`;
+  - plays no You Rock movie;
+  - then, not in a network game, it triggers the flow action
+    `select_retry` and runs `restart_song` with `sudden_death = 1`.
+- In a network game it instead sends `sudden_death_begin` and syncs
+  with a start delay of 4000.
+
+### The restart (`restart_song sudden_death = 1`)
+
+- `battle_sudden_death` stays 1, and the saved cards and health are kept.
+  A normal restart clears both to 0.
+- The transition is `FASTINTRO`, and the song restarts from
+  `current_starttime`.
+- The fast intro is 3000 ms, so the song time starts at -3.0 s. That is
+  the lab's jump to -3.0 at line 15354: the G-34 lead-in rule with the
+  fast intro.
+- `start_gem_scroller` runs its normal resets:
+  - `reset_score` for both players: score 0;
+  - `star_power_reset`: amount 0, sequence 0, note count 0,
+    `star_power_used` 0, `current_star_array_entry` 0;
+  - the gem arrays and phrase windows are rebuilt from entry 0
+    (`setup_gemarrays` → `reset_star_array`, Round 12);
+  - `reset_hud`;
+  - `crowd_reset`.
+- Rock meter: `crowd_reset` sets `current_health` to 1.0 normally. In
+  `p2_battle` with sudden death it sets it to the player's `save_health`,
+  so each meter continues from its value at the song end.
+- Cards: at the intro's HUD move (`intro_hud_move`),
+  `restore_saved_powerups` gives each player their saved cards back, in
+  saved order, through `battlemode_ready` with no "attack ready" text.
+- Attacks in flight are not carried over: the battle scripts were
+  killed.
+
+### Attack draw in sudden death
+
+- `battlemode_select` still sums the weights. Then, while
+  `battle_sudden_death` = 1, the first loop step sets
+  `battlemode_creation_selection` = 7 and stops.
+- So every new card is entry 7 of `battlemode_powerups`, `DeathLick`
+  (weight 0, so it is never drawn in normal play). It is the "death
+  drain" of the help text.
+- The random value is still drawn first: `GetRandomValue`, 0 to
+  total_weight - 1.
+- Exception: if no attack has weight > 0, the selection is 0 and it
+  returns before that loop.
+- Cards restored from the save keep their original attacks.
+
+### How it ends
+
+- The first fail ends it: `battle_win = 1` →
+  `battlemode_killspawnedscripts`, `battle_sudden_death` = 0.
+- The winner is chosen on health: "Two" if p2's health > p1's,
+  otherwise "One".
+- If the replay also reaches its end with no fail, the same song-end
+  path runs again: save cards and health, then restart at -3.0 s. There
+  is no counter or limit in the scripts, so it repeats until someone
+  fails.
+- A normal `restart_song` (not sudden death), `start_song`, quitting a
+  network game, the main menu and the default globals all set
+  `battle_sudden_death` = 0.
