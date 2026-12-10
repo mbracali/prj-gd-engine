@@ -685,6 +685,11 @@ Walk::Walk(const std::string& name) : name_(name) {
         steps_.push_back({"options_select_option_fs", {"click:help:BACK"}, 10000});
         steps_.push_back({"main_menu_fs", {}, 20000});
     } else if (name == "mouseall") {
+        // Then (gate 6: every option and legend clickable, the pause menus
+        // too) every flow state --uitest starts, not a hand-picked list:
+        // each focused menu's items and each help-bar pill drawn must have a
+        // hit box that the mouse focuses (mouseStateCheck).
+        mouseEnum_ = true;
         // GD06-111: the help bar's pills on every screen the walk reaches take
         // the mouse over all they draw (check:pills), and clicked (at their
         // backing's left end: click:helpend) do what their buttons do; the
@@ -1034,8 +1039,47 @@ Walk::Walk(const std::string& name) : name_(name) {
         steps_.push_back({"quickplay_setlist_fs", {Op("log:drawn", 3000), B}, 20000});
         steps_.push_back({"quickplay_select_difficulty_fs", {B}, 20000});
         steps_.push_back({"main_menu_fs", {Op("click:menu:main_menu_options_text", 1500)}, 20000});
-        steps_.push_back({"options_select_option_fs", {Op("log:drawn", 3000), B}, 20000});
-        steps_.push_back({"main_menu_fs", {}, 20000});
+        steps_.push_back({"options_select_option_fs", {Op("log:drawn", 3000), D, D, D, C}, 20000});  // MANAGE BAND
+        steps_.push_back({"options_choose_band_fs", {C}, 20000});  // the band slot
+        steps_.push_back({"options_enter_band_name_fs", {C, C, C, Action::Start}, 20000, true});
+        steps_.push_back({"options_choose_band_fs", {C}, 20000, true});  // the band just named
+        steps_.push_back({"options_manage_band_fs", {Op("log:drawn", 3000), "log:focus"}, 20000});
+    } else if (name == "capshots") {
+        // The reference captures' front-end screens (refcaps/gd06/ui/MANIFEST.tsv):
+        // each flow state started on its own (as --uitest), 3 s on its drawn
+        // elements logged and a frame saved under the capture's name, for the
+        // numeric comparison with the original (development aid).
+        steps_ = boot;
+        capStates_ = {{"main_menu_fs", "ui_02_main_menu"},
+                      {"quickplay_select_difficulty_fs", "ui_04_select_difficulty"},
+                      {"quickplay_setlist_fs", "ui_05_setlist"},
+                      {"options_select_option_fs", "ui_17_options"},
+                      {"options_audio_settings_fs", "ui_18_options_audio"},
+                      {"options_calibrate_lag_fs", "ui_19_calibrate_lag"},
+                      {"options_controller_settings_fs", "ui_22_controller_settings"},
+                      {"options_choose_band_fs", "ui_23_choose_band"},
+                      {"options_data_settings_fs", "ui_24_data_settings"},
+                      {"options_bonus_videos_fs", "ui_25_bonus_videos"},
+                      {"options_choose_band_for_store_fs", "ui_26_choose_band_for_store"},
+                      {"options_cheats_fs", "ui_28_cheats"},
+                      {"options_enter_new_cheat_fs", "ui_29_enter_cheat"},
+                      {"practice_select_mode_fs", "ui_30_training_select_mode"},
+                      {"practice_setlist_fs", "ui_31_practice_setlist"},
+                      {"practice_select_part_fs", "ui_32_practice_part"},
+                      {"practice_select_difficulty_fs", "ui_33_practice_difficulty"},
+                      {"mp_select_controller_fs", "ui_36_mp_select_controller"},
+                      {"online_signin_warning_fs", "ui_38_online_signin_warning"},
+                      {"career_enter_band_name_fs", "ui_39_enter_band_name"},
+                      {"career_no_band_fs", "ui_40_no_band_name"},
+                      {"career_select_difficulty_fs", "ui_41_career_difficulty"},
+                      {"career_select_character_fs", "ui_42_career_select_character"},
+                      {"career_character_hub_fs", "ui_43_career_hub"},
+                      {"career_select_outfit_fs", "ui_44_career_select_outfit"},
+                      {"career_select_guitar_fs", "ui_45_career_select_guitar"},
+                      {"store_fs", "ui_46_store"},
+                      {"store_songs_fs", "ui_47_store_songs"},
+                      // last: its screen outlives shut_down_flow_manager here
+                      {"options_top_rockers_select_mode_fs", "ui_27_top_rockers_select_mode"}};
     } else if (name == "escquit") {
         // Back three times in a row on the main menu quits (to the launcher);
         // another button between them starts the count again (owner 1.9).
@@ -1089,7 +1133,32 @@ Walk::Walk(const std::string& name) : name_(name) {
     }
 }
 
+// Every element drawn in the last frame (screen bounds in the 1280 x 720
+// space, its data rgba and alpha, z, font, texture, text), optionally only
+// ids starting with a prefix: for comparing a screen with
+// docs/spec/screens.md / screens-elements.md and the captures (development aid).
+static void logDrawn(FrontEnd& fe, const std::string& prefix) {
+    std::vector<const ui::Element*> stack{&fe.ui().root()};
+    while (!stack.empty()) {
+        const ui::Element* e = stack.back();
+        stack.pop_back();
+        for (const auto& c : e->children) stack.push_back(c.get());
+        if (e->drawnIn != fe.ui().drawCount() || !e->drawnIn) continue;
+        const std::string id = qbkey::name(e->id);
+        if (!prefix.empty() && id.rfind(prefix, 0) != 0) continue;
+        std::printf("  drawn: %s %s rect (%.1f, %.1f)-(%.1f, %.1f) size %.1f x %.1f rgba %d,%d,%d,%d alpha %.2f z %.2f font %s tex %s \"%s\"\n",
+                    qbkey::name(e->type).c_str(), id.c_str(), double(e->bx0), double(e->by0), double(e->bx1), double(e->by1),
+                    double(e->bx1 - e->bx0), double(e->by1 - e->by0), e->rgba[0], e->rgba[1], e->rgba[2], e->rgba[3], double(e->alpha),
+                    double(e->listZ), e->font ? qbkey::name(e->font).c_str() : "-", e->texture ? qbkey::name(e->texture).c_str() : "-",
+                    e->text.substr(0, 40).c_str());
+    }
+}
+
 void Walk::uiStep(FrontEnd& fe, double now) {
+    if (states_.empty() && stateIdx_ == 0 && !capStates_.empty()) {
+        // capshots: the captured screens' flow states only, in the captures' order.
+        for (const auto& [st, shot] : capStates_) states_.push_back(qbkey::key(st.c_str()));
+    }
     if (states_.empty() && stateIdx_ == 0) {
         // Every global struct ending in _fs with a Create script [C data].
         for (const auto& name : fe.vm().globals().names()) {
@@ -1101,7 +1170,27 @@ void Walk::uiStep(FrontEnd& fe, double now) {
         }
         std::sort(states_.begin(), states_.end(), [](uint32_t a, uint32_t b) { return qbkey::name(a) < qbkey::name(b); });
     }
-    if (stateAt_ >= 0 && now - stateAt_ < 500) return;
+    if (stateAt_ >= 0 && now - stateAt_ < (mouseEnum_ || !capStates_.empty() ? 3000 : 500)) return;
+    if (stateAt_ >= 0 && mouseEnum_) mouseStateCheck(fe, qbkey::name(states_[stateIdx_ - 1]));
+    if (stateAt_ >= 0 && !capStates_.empty() && !capShot_) {
+        // capshots: this state's drawn elements, and the next frame saved
+        // as <GD06_WALK_SHOTS>/<capture name>.bmp; the next state a frame on.
+        const std::string& shot = capStates_[stateIdx_ - 1].second;
+        std::printf("capshots: %s (%s)\n", shot.c_str(), capStates_[stateIdx_ - 1].first.c_str());
+        logDrawn(fe, std::string());
+        if (const char* dir = SDL_getenv("GD06_WALK_SHOTS")) Canvas::shotPath = std::string(dir) + "/" + shot + ".bmp";
+        capShot_ = true, capDownAt_ = -1;
+        return;
+    }
+    if (capShot_ && capDownAt_ < 0) {
+        // Then the state's own destroy (shut_down_flow_manager), 0.5 s
+        // before the next, so screens do not pile up.
+        fe.vm().spawn(qbkey::key("shut_down_flow_manager"), qb::Struct{});
+        capDownAt_ = now;
+        return;
+    }
+    if (capShot_ && now - capDownAt_ < 500) return;
+    capShot_ = false;
     if (stateAt_ >= 0) {
         const size_t made = size_t(fe.ui().stats().created) - created0_;
         if (made == 0) ++empty_, emptyStates_.push_back(qbkey::name(states_[stateIdx_ - 1]));
@@ -1112,6 +1201,7 @@ void Walk::uiStep(FrontEnd& fe, double now) {
         // sparks, all PhysicsElements). do_text_slam's morphs take 3.6 s, then
         // the white flash and the explosion; 2 s on, every letter and spark
         // must be moving (applyforce, apply_gravity) [C scripts].
+        if (physPhase_ == 0 && (mouseEnum_ || !capStates_.empty())) physPhase_ = 2;
         if (physPhase_ == 0) {
             fe.vm().spawn(qbkey::key("create_exploding_text"), qb::Struct{});
             physPhase_ = 1, physAt_ = now;
@@ -1146,6 +1236,55 @@ void Walk::uiStep(FrontEnd& fe, double now) {
     qs::Vm::set(p, qbkey::key("flow_state"), qs::Vm::makeKey(st));
     fe.vm().spawn(qbkey::key("start_flow_manager"), p);
     stateAt_ = now;
+}
+
+void Walk::mouseStateCheck(FrontEnd& fe, const std::string& state) {
+    // The screen this state built, 3 s on (its menus' entry morphs done): each focused menu's focusable
+    // items drawn on screen - the mouse at its hit box's middle must focus
+    // that item (menuAt, as App::menuMouse's hover / click) - and each
+    // help-bar pill drawn - the mouse there must find that pill (helperAt,
+    // a click does its button). Items not drawn (scrolled away, alpha 0)
+    // are counted apart.
+    ui::UiSystem& ui = fe.ui();
+    ++mouseStates_;
+    bool any = false;
+    std::vector<ui::Element*> menus;
+    // This state's menus only (made since it started): uitest starts the
+    // states back to back, and a screen whose create script still waits
+    // when the next state starts can outlive its destroy.
+    for (ui::Element* m : ui.focusedElements())
+        if (ui::UiSystem::isMenuElement(*m) && !m->hidden && m->made > created0_) menus.push_back(m);
+    for (ui::Element* m : menus) {
+        const uint32_t menuId = m->id;
+        for (size_t i = 0; i < m->children.size(); ++i) {
+            ui::Element* mm = ui.find(menuId);
+            if (!mm || i >= mm->children.size()) break;
+            const ui::Element& ch = *mm->children[i];
+            if (ch.notFocusable || ch.hidden) continue;
+            ++mouseItems_, any = true;
+            float x0, y0, x1, y1;
+            if (!ui.itemBounds(*mm, i, x0, y0, x1, y1) || x1 < 0 || y1 < 0 || x0 > 1280 || y0 > 720) {
+                ++mouseItemsOff_;
+                continue;
+            }
+            const float x = (x0 + x1) * 0.5f, y = (y0 + y1) * 0.5f;
+            bool isList = false;
+            const bool hit = ui.menuAt(x, y, true, &isList);
+            mm = ui.find(menuId);
+            if (hit && mm && mm->selected == int(i)) ++mouseItemsOk_;
+            else
+                mouseFails_.push_back(state + ": item " + std::to_string(i) + " (" + qbkey::name(ch.id) + ") at " + std::to_string(int(x)) + "," +
+                                      std::to_string(int(y)) + (hit ? " focuses item " + std::to_string(mm ? mm->selected : -1) : " is not hit"));
+        }
+    }
+    for (const ui::UiSystem::HelpPillHit& p : ui.helperPills()) {
+        ++mousePills_, any = true;
+        std::string button;
+        const std::string got = ui.helperAt((p.x0 + p.x1) * 0.5f, (p.y0 + p.y1) * 0.5f, &button);
+        if (got == p.text && button == p.button) ++mousePillsOk_;
+        else mouseFails_.push_back(state + ": pill " + p.text + " (" + p.button + ") finds \"" + got + "\" (" + button + ")");
+    }
+    mouseStatesWith_ += any;
 }
 
 namespace {
@@ -1285,7 +1424,7 @@ std::vector<Walk::Press> Walk::fuzzStep(FrontEnd& fe, bool songPlaying, double n
 
 std::vector<Walk::Press> Walk::update(FrontEnd& fe, bool songPlaying, double now, WalkHost* host, const std::string& port) {
     std::vector<Press> out;
-    if (uitest_ && step_ >= steps_.size() - 1 && reachedAt_ >= 0) {
+    if ((uitest_ || mouseEnum_ || !capStates_.empty()) && step_ >= steps_.size() - 1 && reachedAt_ >= 0 && key_ >= steps_.back().keys.size()) {
         if (!done()) uiStep(fe, now);
         return out;
     }
@@ -1906,25 +2045,7 @@ bool Walk::act(const std::string& what, FrontEnd& fe, WalkHost& host) {
         return got == std::atoi(rest("check:qp_guitarists=").c_str()) ? true : fail("quick play deals from " + std::to_string(got) + " guitarists");
     }
     if (what == "log:drawn" || starts("log:drawn:")) {
-        // Every element drawn in the last frame (screen bounds in the
-        // 1280 x 720 space, its data rgba and alpha, z, font, texture, text),
-        // optionally only ids starting with a prefix: for comparing a screen
-        // with docs/spec/screens.md / screens-elements.md (development aid).
-        const std::string prefix = starts("log:drawn:") ? rest("log:drawn:") : std::string();
-        std::vector<const ui::Element*> stack{&fe.ui().root()};
-        while (!stack.empty()) {
-            const ui::Element* e = stack.back();
-            stack.pop_back();
-            for (const auto& c : e->children) stack.push_back(c.get());
-            if (e->drawnIn != fe.ui().drawCount() || !e->drawnIn) continue;
-            const std::string id = qbkey::name(e->id);
-            if (!prefix.empty() && id.rfind(prefix, 0) != 0) continue;
-            std::printf("  drawn: %s %s rect (%.1f, %.1f)-(%.1f, %.1f) size %.1f x %.1f rgba %d,%d,%d,%d alpha %.2f z %.2f font %s tex %s \"%s\"\n",
-                        qbkey::name(e->type).c_str(), id.c_str(), double(e->bx0), double(e->by0), double(e->bx1), double(e->by1),
-                        double(e->bx1 - e->bx0), double(e->by1 - e->by0), e->rgba[0], e->rgba[1], e->rgba[2], e->rgba[3], double(e->alpha),
-                        double(e->listZ), e->font ? qbkey::name(e->font).c_str() : "-", e->texture ? qbkey::name(e->texture).c_str() : "-",
-                        e->text.substr(0, 40).c_str());
-        }
+        logDrawn(fe, starts("log:drawn:") ? rest("log:drawn:") : std::string());
         return true;
     }
     if (what == "log:cs") {  // character select's page, icon and name (player 1)
@@ -2405,6 +2526,18 @@ int Walk::finish(FrontEnd& fe) const {
         std::printf("walktest %s: FAILED (%s); reached: %s\n", name_.c_str(),
                     failure_.empty() ? "did not finish in time" : failure_.c_str(), path.c_str());
         return 1;
+    }
+    if (mouseEnum_) {
+        std::printf("mouseall: %d flow states started, %d with a focused menu or help-bar pills; items %d (%d on screen, %d focused by the mouse), "
+                    "pills %d (%d found by the mouse); %zu failures\n",
+                    mouseStates_, mouseStatesWith_, mouseItems_, mouseItems_ - mouseItemsOff_, mouseItemsOk_, mousePills_, mousePillsOk_,
+                    mouseFails_.size());
+        for (const std::string& f : mouseFails_) std::printf("  mouseall: FAILED %s\n", f.c_str());
+        if (!mouseFails_.empty()) {
+            std::printf("walktest %s: FAILED (%zu menu items / pills the mouse does not reach); reached: %s\n", name_.c_str(), mouseFails_.size(),
+                        path.c_str());
+            return 1;
+        }
     }
     if (uitest_) {
         std::printf("uitest: %zu flow states started, %d built no element:", states_.size(), empty_);

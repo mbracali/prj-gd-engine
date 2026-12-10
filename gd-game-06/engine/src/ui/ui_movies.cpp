@@ -256,6 +256,14 @@ void UiSystem::addMovieNatives() {
         }
         return true;
     });
+    vm_.addNative("KillAllMovies", [this](Vm&, ScriptRun&, qb::Struct&) {  // every slot (GuitarEvent_SongWon_Spawned)
+        for (auto& [slot, m] : movies_) {
+            logMovieEnd(*m, "killed", vm_);
+            if (slot == 0) lastMovieName_ = m->name, lastMoviePictureFrame_ = m->lastPictureFrame;
+        }
+        movies_.clear();
+        return true;
+    });
     for (const char* n : {"PauseMovie", "ResumeMovie"}) {
         const bool pause = std::string(n) == "PauseMovie";
         vm_.addNative(n, [this, pause](Vm&, ScriptRun&, qb::Struct& p) {

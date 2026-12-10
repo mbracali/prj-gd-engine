@@ -159,6 +159,15 @@ private:
     size_t stateIdx_ = 0;
     double stateAt_ = -1;
     // --uitest's last part: the song won's exploding "You Rock!" (PhysicsElements).
+    // mouseall's last part: every flow state --uitest starts, each focused
+    // menu item and help-bar pill hit by the mouse (mouseStateCheck).
+    bool mouseEnum_ = false;
+    std::vector<std::pair<std::string, std::string>> capStates_;  // capshots: flow state, capture name
+    bool capShot_ = false;
+    double capDownAt_ = -1;
+    int mouseStates_ = 0, mouseStatesWith_ = 0, mouseItems_ = 0, mouseItemsOk_ = 0, mouseItemsOff_ = 0, mousePills_ = 0, mousePillsOk_ = 0;
+    std::vector<std::string> mouseFails_;
+    void mouseStateCheck(FrontEnd& fe, const std::string& state);
     int physPhase_ = 0;
     double physAt_ = -1;
     std::string physResult_;

@@ -280,6 +280,7 @@ void FrontEnd::update(double wallMs) {
     lastFrame = {wallMs, dt, trueDt, slomo};
     ui_->advanceMovies(trueDt);
     vm_->update(dt, trueDt);
+    ui_->stepPhysics(dt);  // the You Rock! bodies: the delta after the slow motion (screens.md 7.2)
     ui_->update(trueDt);
     scene_->update(trueDt);
 }

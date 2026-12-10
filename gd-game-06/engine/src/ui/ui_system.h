@@ -92,6 +92,8 @@ struct Element {
     // (UiSystem::drawCount): the mouse hit-tests what was drawn last.
     mutable float bx0 = 0, by0 = 0, bx1 = 0, by1 = 0;
     mutable uint64_t drawnIn = 0;
+    int motion = 4;  // DoMorph motion kept per element: linear at creation (screens.md 1.3; Morph::motion numbers)
+    uint64_t made = 0;  // the UI's creation count when it was made (stats().created after it)
     // Its place in GH3's one draw list: (re)inserted when it becomes
     // visible or its z changes, in front of the older equals there, i.e.
     // drawn behind them [C 0x8238D7D0, 0x8238F6F8].
@@ -100,7 +102,7 @@ struct Element {
     struct Morph {
         bool active = false;
         double t = 0, duration = 0;
-        int motion = 0;  // 0 linear, 1 smooth, 2 ease_in, 3 ease_out [C 0x822A6B28]
+        int motion = 4;  // 1 smooth, 2 ease_in, 3 ease_out, 4 linear [C 0x822A6B28]
         float x0 = 0, y0 = 0, sx0 = 1, sy0 = 1, a0 = 1, r0 = 0, x1 = 0, y1 = 0, sx1 = 1, sy1 = 1, a1 = 1, r1 = 0;
         std::array<float, 4> c0{}, c1{};
         bool pos = false, scale = false, alpha = false, rot = false, rgba = false;
@@ -110,14 +112,13 @@ struct Element {
     // container whose pos a 2D body moves. mass, center (the circle's middle,
     // element-local), radius and elasticity are its create params [C data];
     // apply_gravity / apply_drag switch $g_gravity / $g_drag_force on;
-    // applyforce adds a force for the next step; circleaabbcollisioncheck
-    // keeps the circle inside a box. The integration itself is not on the
-    // disc (docs/spec gaps, see UiSystem::stepPhysics).
+    // applyforce adds to the force sum; circleaabbcollisioncheck keeps the
+    // circle inside a box (screens.md 7.1-7.3, UiSystem::stepPhysics).
     struct Physics {
         bool on = false;
-        float mass = 1, cx = 0, cy = 0, radius = 0, elasticity = 0;
-        float vx = 0, vy = 0, fx = 0, fy = 0;
-        bool gravity = false, drag = false, screen = false;  // screen: check_screen_collision (every step)
+        float mass = 1, invMass = 1, cx = 0, cy = 0, radius = 0, elasticity = 0;
+        float px = 0, py = 0, vx = 0, vy = 0, fx = 0, fy = 0;  // momentum, velocity, force sum
+        bool gravity = false, drag = false, screen = false;     // screen: check_screen_collision
     } phys;
 };
 
@@ -129,10 +130,12 @@ public:
     // The texture-slot movies' natives (ui_movies.cpp), after the game's stubs.
     void addMovieNatives();
     void update(double dtMs);
-    // The PhysicsElements' bodies one step on (update calls it).
+    // The PhysicsElements' bodies one step on: dtMs is the frame's delta
+    // after the slow motion (FrontEnd::update calls it, screens.md 7.2).
     void stepPhysics(double dtMs);
-    // A PhysicsElement's circle kept inside the box l, t, r, b.
-    static void collideBox(Element& e, float l, float t, float r, float b);
+    // circleaabbcollisioncheck: the edge hit (1 top, 2 right, 3 bottom,
+    // 4 left) or 0 (screens.md 7.3).
+    static int collideBox(Element& e, float l, float t, float r, float b);
     void draw(Canvas& c);
     // A pad event (pad_choose, pad_back, pad_up ...) to every focused element.
     void padEvent(uint32_t event, int device);
@@ -189,6 +192,11 @@ public:
     // the element its focus handler names, as the main menu's do). `focus`
     // moves the selection there (a hover). Returns whether one was hit.
     bool menuAt(float x, float y, bool focus, bool* isList = nullptr);
+    // A focused menu's item i: the screen box menuAt takes for it (its own
+    // drawn elements, else the element its focus handler names). False:
+    // nothing of it drawn in the last frame.
+    bool itemBounds(const Element& menu, size_t i, float& x0, float& y0, float& x1, float& y1) const;
+    static bool isMenuElement(const Element& e);
     // The help bar's item (user_control_container) at (x, y): its text, upper
     // case ("SELECT", "BACK"), or "". `button`: its button ("green", "red",
     // "yellow", "blue", "orange", "strumbar", "start" or ""), `midY` the
@@ -241,6 +249,9 @@ public:
     void advanceLoading(double ms) { loadingMs_ += ms; }
     // The texture-slot movies' clocks, by a frame's delta time (FrontEnd, before the scripts).
     void advanceMovies(double dtMs);
+    // Nothing loaded, preloaded, playing or finished in a movie slot
+    // (gameplay-notes-r2.md E: win_song's KillMovie waits a frame unless slot 1 is idle).
+    bool movieSlotIdle(int slot) const { return movies_.count(slot) == 0; }
 
 private:
     struct FontEntry {
