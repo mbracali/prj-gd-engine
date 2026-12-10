@@ -352,3 +352,60 @@ for comparisons. The rule depends on the operator:
 - Re-attaching a subtree passes the parent's inherited value + 1 down to
   the unset children.
 - `screens.md` 1.2 is fixed.
+
+### F1. Song lost: star power reset (from scripts)
+
+Same mechanism as song won (`gameplay-guitar.md` 8):
+
+1. **Fail frame.** The fail broadcasts `GuitarEvent_SongFailed`, which
+   spawns `GuitarEvent_SongFailed_Spawned` (except in training/tutorial,
+   net play, and `p2_battle`, where the fail is a win for the other
+   player). On the same frame that script:
+   - stores `failed_song_time`;
+   - runs `pausegame`, `Achievements_SongFailed`,
+     `Progression_SongFailed`, then `UnPauseGame`, all within the frame,
+     so the song timer keeps running (boss songs add a movie and a
+     0.2 s wait first);
+   - calls `Transition_Play` with type `songlost`.
+2. **Next frame.** The transition's time-0 scripts start
+   (`Common_SongLost_Transition`: `play_lose_anims`,
+   `change_crowd_looping_sfx` bad, `play_outro`, ...). `play_outro`
+   sets `star_power_amount` = 0 for both players. This is the same
+   `play_outro` as the song-won transition.
+
+**What `play_outro` resets:**
+
+- `star_power_amount` (both players), `showing_raise_axe`,
+  `star_power_ready_on_p1/p2`;
+- the star power camera and stage effects, the HUD, the gems
+  (`kill_objects`), and the note/star/whammy event scripts.
+
+**What it does not reset:**
+
+- rock meter (`current_health`);
+- `current_run`, so the multiplier is unchanged;
+- score;
+- `star_power_used` (only `kill_gem_scroller` clears that). The
+  `star_power_activate_and_drain` script is not killed by `play_outro`.
+
+That fits the tape: star power 0 from the frame after the fail, the
+meter keeps -0.0608, and the timer runs.
+
+**After the transition:** the `songlost` transition then runs its 8,000
+ms on the game clock (E4). Then `pausegame` and the `fail_song` UI
+action.
+
+**Tape:** the bass miss-fail tape (line 3329, then 3330).
+
+### F2. Intro song title timing (screens.md 4 corrected)
+
+- In `intro_song_info`, after the instant position morphs, each text
+  element gets a `DoScreenElementMorph` to alpha 1 over
+  `song_title_fade_time`. That morph starts the fade and returns at once:
+  the disc scripts follow such timed morphs with an explicit `Wait` (11
+  places).
+- Then `Wait song_title_on_time`, then the alpha 0 morphs.
+- So the on-time counts from the fade-in start: in 0-700, full to 3000,
+  out by 3700 (700 / 3000). Developer 2's read is right.
+- That the native morph itself never blocks is inferred from the script
+  pattern, not from reading the native.

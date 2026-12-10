@@ -614,9 +614,13 @@ first frame whose song time is past its start time.
 
 - Song title text (not in tutorial mode): at `song_title_start_time` the
   title, artist, "AS PERFORMED BY" line and, when the song has one, the
-  "COVERED BY" lines (all upper case) move to their positions above, fade
-  in over `song_title_fade_time`, stay `song_title_on_time`, fade out over
-  `song_title_fade_time`. With `song_title_on_time` 0 nothing is shown.
+  "COVERED BY" lines (all upper case) move to their positions above.
+  The fade-in over `song_title_fade_time` starts without blocking, and
+  the `song_title_on_time` wait counts from that same moment. The fade
+  out over `song_title_fade_time` starts when the wait ends. With the
+  disc values (700 / 3000): fading in 0-700 ms, full until 3000 ms,
+  fading out 3000-3700 ms, measured from `song_title_start_time`. With
+  `song_title_on_time` 0 nothing is shown.
   Elements (built by `setup_sprites`, font `text_a10`, `just` left top,
   z 5, shadow offset (1, 1)): `intro_song_info_text` scale 1.23, rgba
   (210, 210, 210, 250); `intro_performed_by_text` scale (1, 0.5), rgba
