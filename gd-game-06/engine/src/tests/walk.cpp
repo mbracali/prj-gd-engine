@@ -1093,7 +1093,8 @@ Walk::Walk(const std::string& name) : name_(name) {
         steps_.push_back({"main_menu_fs", {D, C}, 10000});  // QUICKPLAY
         steps_.push_back({"quickplay_select_difficulty_fs", {D, C}, 20000});  // MEDIUM
         steps_.push_back({"quickplay_setlist_fs", {Op("wait", 1500), Action::Fret3, Op("cap:ui_07_setlist_vault", 2000), Action::Fret2, Op(C, 2000)}, 20000});
-        steps_.push_back({"song", {Op("key:Escape", 9000)}, 30000});
+        // The intro's song title about 6 s in, the HUD's first notes at 11 s.
+        steps_.push_back({"song", {Op("cap:ui_08_song_intro_title", 6000), Op("cap:ui_09_hud_1p", 5000), Op("key:Escape", 1000)}, 30000});
         steps_.push_back({"quickplay_pause_fs", {Op("cap:ui_10_pause", 1500), "select:OPTIONS", C}, 20000});
         steps_.push_back({"quickplay_pause_options_fs", {Op("cap:ui_11_pause_options", 1500), "log:focus", C}, 20000});
         steps_.push_back({"quickplay_audio_settings_fs", {Op("cap:ui_12_audio_settings", 1500), B}, 20000, true});
@@ -1114,7 +1115,7 @@ Walk::Walk(const std::string& name) : name_(name) {
         steps_.push_back({"options_top_rockers_select_mode_fs", {Op("cap:ui_27_top_rockers_select_mode", 2000), B}, 20000});
         steps_.push_back({"options_select_option_fs", {Op("cap:options_after_top_rockers", 2000), "set:tag:user_options.unlock_Cheat_NoFail=1", D, D, D, D, D, D, D, D, C}, 20000});  // CHEATS
         steps_.push_back({"options_cheats_fs", {Op("cap:ui_28_cheats", 1500), "log:focus", C,
-                                                Op("cap:ui_48_cheats_warning", 1500), "select:enter cheat", C}, 20000});
+                                                Op("cap:ui_48_cheats_warning", 1500), "log:tree:cheats_warning_container", "check:global:cheat_nofail=1", "select:enter cheat", C}, 20000});
         steps_.push_back({"options_enter_new_cheat_fs", {Op("cap:ui_29_enter_cheat", 2000), Op("key:Return")}, 20000});
         steps_.push_back({"options_cheats_fs", {B}, 20000});
         steps_.push_back({"options_select_option_fs", {B}, 20000});
@@ -1127,6 +1128,14 @@ Walk::Walk(const std::string& name) : name_(name) {
         steps_.push_back({"practice_select_difficulty_fs", {C}, 20000});
         steps_.push_back({"practice_select_song_section_fs", {Op("cap:ui_34_practice_section", 2000), D, C, Op(C, 800)}, 20000});
         steps_.push_back({"practice_select_speed_fs", {Op("cap:ui_35_practice_speed", 1500), B}, 20000});
+    } else if (name == "capnav_boot") {
+        // The boot's press any button, then the memory card sequence's
+        // popup (load successful when a save exists: run it twice on one
+        // data folder) (cap:, development aid).
+        steps_ = boot;
+        steps_[0].keys.insert(steps_[0].keys.begin(), Op("cap:ui_00_press_any_button", 2000));
+        steps_.insert(steps_.begin() + 1, {"bootup_do_memcard_sequence_fs", {Op("cap:ui_01_load_successful", 1200)}, 30000, true});
+        steps_.push_back({"main_menu_fs", {Op("cap:ui_02_main_menu", 3000)}, 20000});
     } else if (name == "capnav_band") {
         // Career's "You must enter a Band Name to proceed!": Start on the
         // band name before a letter is entered, an alert popup over
