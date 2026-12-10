@@ -262,10 +262,10 @@ public:
         *this = SongEnd{};
         endMs_ = endMs, leadInStartMs_ = leadInStartMs, winDelayMs_ = winDelayMs, transitionMs_ = transitionMs;
     }
-    // One game frame (after the song timer's step and the judge), `deltaMs`
+    // One game frame (after the song timer's step and the judge), `deltaS`
     // its frame time (0 while the game is paused by the pause menu: the
     // waits do not move). True on the frame song_won is broadcast.
-    bool frame(double deltaMs, Match& m);
+    bool frame(float deltaS, Match& m);
     // A walk's forced end: song_won on this frame.
     void forceWon();
     bool won() const { return stage_ >= Stage::Transition; }
@@ -276,10 +276,17 @@ public:
     bool timerRuns() const { return stage_ != Stage::Paused; }
 
 private:
-    enum class Stage { Start, ToEnd, WinDelay, Transition, TransitionWait, Paused };
-    // A wait of `ms` (truncated to whole ms) from this frame on.
-    void wait(Stage next, double ms) { stage_ = next, waitMs_ = std::trunc(ms), summedMs_ = 0; }
+    enum class Stage { Start, ToEnd, MovieStop, WinDelay, Transition, TransitionWait, Paused };
+    // A script wait of `ms` (truncated to whole ms): each frame's delta is
+    // added to its elapsed seconds as a 32-bit float, the frame it starts on
+    // included; it ends on the first frame the sum reaches the length
+    // (gameplay-guitar.md 8, step 2).
+    void wait(Stage next, double ms) { stage_ = next, waitS_ = float(std::trunc(ms) / 1000.0), summedS_ = 0.0f; }
+    bool add(float deltaS) {
+        summedS_ += deltaS;
+        return summedS_ >= waitS_;
+    }
     Stage stage_ = Stage::Start;
     double endMs_ = 2, leadInStartMs_ = 0, winDelayMs_ = 2000, transitionMs_ = 8000;
-    double waitMs_ = 0, summedMs_ = 0;
+    float waitS_ = 0, summedS_ = 0;
 };

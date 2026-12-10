@@ -209,7 +209,7 @@ bool replayTape(Context& cx, const std::string& path) {
         // Tilt is not recorded (tapes.md 4): never tilted.
         // Won: nothing is left to judge (as the song screen's tick).
         if (match.outcome() == Match::Outcome::None && !songEnd.won()) match.frame(t * 1000.0, double(delta) * 1000.0, {fi, FrameInput{}});
-        if (match.outcome() == Match::Outcome::None) songEnd.frame(double(delta) * 1000.0, match);
+        if (match.outcome() == Match::Outcome::None) songEnd.frame(delta, match);
         const Player& p = match.player(0);
         int hits = 0;
         for (const PlayerEvent& e : p.events())

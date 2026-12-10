@@ -752,28 +752,39 @@ double SongEnd::wonTransitionMs(const Globals& g) {
     return 8000.0;
 }
 
-bool SongEnd::frame(double deltaMs, Match& m) {
+bool SongEnd::frame(float deltaS, Match& m) {
     switch (stage_) {
-    case Stage::Start:  // the song's first frame: the wait to E starts (its delta not counted)
+    case Stage::Start:
+        // The wait to E (E - lead-in start) starts 2 frames before the song's
+        // first frame, while the game is still paused (that frame adds 0);
+        // the unpause frame before the first frame adds its delta, then this
+        // frame's. (Assumed: the frame before has this frame's delta; the
+        // lab's runs have 1/60 s on both.)
         wait(Stage::ToEnd, endMs_ - leadInStartMs_);
+        add(deltaS);
+        if (add(deltaS)) stage_ = Stage::MovieStop;
         return false;
     case Stage::ToEnd:
-        summedMs_ += deltaMs;
-        if (summedMs_ >= waitMs_) wait(Stage::WinDelay, winDelayMs_);
+        if (add(deltaS)) stage_ = Stage::MovieStop;  // the slot-1 movie stops; the script goes on next frame
+        return false;
+    case Stage::MovieStop:  // the win movie preloaded; the song-win delay counts this frame
+        wait(Stage::WinDelay, winDelayMs_);
+        add(deltaS);
         return false;
     case Stage::WinDelay:
-        summedMs_ += deltaMs;
-        if (summedMs_ < waitMs_) return false;
+        if (!add(deltaS)) return false;
         stage_ = Stage::Transition;  // song_won; the transition's scripts run next frame
         return true;
     case Stage::Transition:
         // The song-won transition's scripts: star power 0 for both players.
+        // Its 8 s wait counts from the next frame: the game is paused 480
+        // frames after this one (line 15467 after 14987 on dreampolice), and
+        // 480 deltas of 1/60 s reach 8 s as a 32-bit float sum.
         for (int i = 0; i < m.players(); ++i) m.player(i).clearStarPower();
         wait(Stage::TransitionWait, transitionMs_);
         return false;
     case Stage::TransitionWait:
-        summedMs_ += deltaMs;
-        if (summedMs_ >= waitMs_) stage_ = Stage::Paused;
+        if (add(deltaS)) stage_ = Stage::Paused;
         return false;
     case Stage::Paused: return false;
     }

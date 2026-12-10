@@ -527,7 +527,7 @@ void SongScreen::advance(Canvas& canvas, Mixer& mixer, float deltaS) {
     // The song end's script waits: one step a game frame, after the judge
     // (gameplay-guitar.md 8). Not in practice (its section end ends it) nor
     // once the song is decided (failed, a KO).
-    if (!practiceEnd_ && match_->outcome() == Match::Outcome::None) songEnd_.frame(double(deltaS) * 1000.0, *match_);
+    if (!practiceEnd_ && match_->outcome() == Match::Outcome::None) songEnd_.frame(deltaS, *match_);
 }
 
 bool SongScreen::finish(Canvas& canvas, Mixer& mixer, const TextureCache* textures) {
