@@ -1097,3 +1097,107 @@ tapes and the lab camera / bone logs of `runs/stage2`. Evidence:
   at each snapshot play, to pin R2-2's clock.
 - Band: guitarist object position and clip name at Orpheum M1; IK chain
   strengths per member.
+
+## Stage notes round 3 (2026-12-10, the two repeatable band gaps of D20)
+
+From the disc scripts and data, the drum iterator's C code, the clip files
+and the lab bone logs of `runs/stage3` (Orpheum = z_Fenway, Complete
+Control; both lab runs are identical up to 10.3-15.1 s per member, so M1 and
+M2 are repeatable). Evidence: `research/STAGE_EVIDENCE.md`, "Round 3".
+
+### R3-1. Orpheum guitarist: a stance, not a placement
+
+- Nothing moves the guitarist object. The 0.54 m is the stance: at M1
+  (4,766.7) the lab guitarist is still in Stance_A, ours is already in
+  Stance_B. Axel's Stance_A clips stand ~0.56 m further back (-z) than his
+  Stance_B clips: the transition clip `GH3_Guit_Axel_Trans_AtoB` (2.133 s)
+  moves the pelvis 0.56 m forward between 0.5 s and 1.8 s of the clip.
+- Lab guitarist chest z (both runs): -0.39 to -0.63 from -8.0 s to 5.9 s
+  (Stance_A), moving 6.0 -> 7.5 s, then -0.01 to -0.05 (Stance_B) until
+  Stance_A comes back after 17,746. Our Stance_A clips give the same band
+  (our M3, `GH3_Guit_Axel_A_Fst_Idle1`: -0.711).
+- How a stance change is applied (scripts `Band_ChangeStance`,
+  `handle_change_stance`, `hero_play_adjusting_random_anims`): without
+  `no_wait` it only stores `next_stance`. The idle loop looks at it after
+  the current clip has finished: if it differs, it plays
+  `<old stance>.transitions.<new stance>` (if any) to its end, then the new
+  stance's idles. So the change waits for the end of the idle clip that is
+  playing when the event arrives.
+- When the event arrives: `<song>_performance` is played by
+  `event_iterator` with time_offset = `gem_offset` + 0 (scripts_array
+  entry `performance`, lead_ms 0, not audio-only), the same as the
+  `scripts`, `anim`, `triggers` and `cameras` arrays. So an entry at time T
+  is handled at song time >= T + 66 ms (Xbox 360, `gem_offset` -66), not at
+  T. The entry's script (`Band_ChangeStance`) runs at once and sends the
+  member a `change_stance` event.
+- Complete Control: `completecontrol_performance` [0] = Guitarist Stance_B
+  at time 0 (handled at 66.7 ms), then Stance_A 17,746, Kick 32,171,
+  Stance_B 32,890, Stance_A 42,046, Stance_B 51,067.
+- Ours: the B idle `GH3_Guit_Axel_B_Fst_Idle02` is at 2.567 s at M1, so it
+  started at 2,200 and the AtoB transition at 66.7 = -8,000 + 8,066.7, the
+  length of `GH3_Guit_Axel_A_Fst_Idle2`. Our first A idle ended exactly
+  when the event was due; our event fires at 0 (no `gem_offset`), so ours
+  took the change there.
+- Lab: a fit of the AtoB pelvis track to the lab chest z puts the
+  transition start at 5.6 s (+-0.15 s), the B idles from ~7.7 s. Which A
+  idles the lab played before it: `UNKNOWN` (no clip names in the lab
+  log). Two readings fit: (a) the same first idle (`Fst_Idle2`, ending at
+  66.7) with the event handled after the loop's end-of-clip check in that
+  frame, then one more A idle of ~5.5-5.8 s (no fast A idle has that
+  length: Fst 4.5 / 8.067 / 4.9 / 8.567 s; Slw_Idle4 5.633 and Med_Idle3
+  5.833 do, which needs a non-fast tempo pick); (b) `Fst_Idle3` (4.9 s)
+  then `Fst_Idle4` (8.567 s) from -8,000, ending at 5,466.7.
+- Same-frame order of the performance event and the idle loop's
+  end-of-clip check: `UNKNOWN` (lab request L-R3-1).
+- Rule to port: performance entries at T + 66 ms; the stance change
+  waits for the end of the current idle. Both are deterministic; the clip
+  pick behind them is generator A.
+
+### R3-2. Drummer right hand: the hi-hat count-off and `stickdown_r`
+
+- The drummer's hand IK targets (`Bone_IK_Hand_Slave_R` / `_L`, bones 100 /
+  99 of `GH3_Drummer`) are animated by the body idle and, on top of it, by
+  the arm layers (`DrummerLeftArm` / `DrummerRightArm`, partial clips,
+  `hero_drumming_branch`). The 0.24 m gap is the right arm layer: in the
+  lab it is playing `stickdown_r` (`GH3_Drummer_Stickdown_R`, 2.467 s,
+  cycled); ours has no right-arm clip yet, so the idle's slave bone shows.
+- Slave bone local position: every drummer idle (-0.242, -0.005, 0.906);
+  `Stickdown_R` (-0.294, -0.060, 0.667). Lab Orpheum r_hand (0.112, 1.570,
+  -2.453), ours (0.353, 1.612, -2.397), lab before 0.9 s (0.354, 1.610,
+  -2.399).
+- What puts it there: the hi-hat count-off. Songs whose songlist
+  `countoff` is `HiHat01`, `HiHat02` or `HiHat03` (case-insensitive; Complete
+  Control `hihat02`, Cat Scratch Fever `hihat01`) get no stick taps
+  (`Drum_countoff_iterator` returns). Instead the drum iterator handles each
+  drums note 70 (handled at note - 501 ms: `gem_offset` + 567
+  `drum_anim_lead_time`):
+  1. sets `drummer_info.desired_twist` = 0.0;
+  2. if the song's countoff is a hi-hat one and the arm set has
+     `countoff_hihat_r` (`Drummer_anims`: `Gh3_Drum_RH_HH_MEDLP`, 0.467 s;
+     JoeyK: `Gh3_Drum_JoeyK_RH_HH_MEDLP`), starts
+     `play_drummer_right_arm_anim` with it, blend 0.2, no delay;
+  3. `play_drummer_right_arm_anim`: the clip on the right arm layer, at
+     its end + `drummer_arm_blend_out_delay` (0.0025 s) `stickdown_r`
+     cycled with blend `drum_blend_out_time` (0.3 s), then 0.005 s later
+     `last_right_arm_note` = 0.
+- The whole drum iterator skips a note while
+  `drummer_info.playing_special_anim` is true. No player-count check on
+  this path.
+- Check, Orpheum (notes 70 at 1,416 / 1,770 / 2,125 / 2,479): taps handled
+  at 915 / 1,269 / 1,624 / 1,978; lab right hand leaves rest at 0.9-1.0 s
+  and swings with a 0.35 s period (left hand still); the last tap ends at
+  2,444.7, `stickdown_r` blends 2,466.7 -> 2,766.7 in the lab (linear,
+  0.035 m per 50 ms in x), then holds (0.112-0.120: the kick drum's
+  movement, period 354 ms) until the first right-arm note (49 at 14,016:
+  lab hit from 13.72 s, back at 0.112 by 14.52 s).
+- Hall of Fame: notes 70 at 0 / 927 / 1,855 / 2,319: the lab right hand
+  swings from ~-0.9 s and rests at (0.405, 1.970, -3.254) from ~2.7 s.
+- The kick (notes 36 / 48, `GH3_Drum_Kick`, `rightfoot` layer) animates 6
+  leg bones only (thigh_r, toe_r, `Bone_IK_Foot_Slave_R` and three
+  others), not the hand slaves.
+
+### R3-3. Lab request from this round
+
+- L-R3-1: Orpheum, guitarist: log the body clip name and its start time
+  for each clip from -8 s to 8 s, and the frame on which `next_stance`
+  becomes Stance_B. That settles R3-1's reading (a) or (b).
