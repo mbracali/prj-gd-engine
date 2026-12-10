@@ -259,6 +259,73 @@ section 5 below and `gameplay-guitar.md` 11 (star power). Everything not listed 
     `UNKNOWN` (not in the tape). Sudden death: the bot battle tapes
     (both bots to the end; `tapes.md` 2).
 
+### 3.1 Boss battle (`boss_battle` 1)
+
+Player 1 plays its part; player 2 is the boss, the game's own bot on the
+rhythm part, with the song's boss table (`bossjoe`: `Boss_Joe_Props`).
+Resolved from code (gameplay-notes-r2.md, Notes round 30); checked on the
+`bossjoe_boss-guitar-expert_bot` tapes.
+
+- **Picks.** Every star-phrase pick is `bossbattle_select`, for both
+  players, each when its own phrase gem is made (as in battle):
+  - only the boss table's attacks count (Joe: Lightning, DifficultyUp,
+    DoubleNotes, BrokenString, WhammyAttack);
+  - DifficultyUp is skipped when the other player is on expert;
+  - `weight_low` for the drawer's last selected attack and its newest
+    held card, `weight` otherwise; no losing weight, no meter test;
+  - one draw in [0, total - 1], walked in list order.
+- **The boss's input.** Its checker sets a pattern, a strum and a hold
+  time when each note reaches the early edge (check_time_early x 1000 +
+  input_offset). They reach the boss's controller at the start of the next
+  frame, so the boss is judged one frame later, as the autoplay
+  (`gameplay-guitar.md` 2).
+  - HOPO notes are tapped while a counter is below 4 (counter + 1); the
+    5th is strummed and the counter goes back to 0. Other notes are
+    strummed.
+  - A note with any entry marked -2 is not strummed (`UNKNOWN` what
+    writes -2).
+  - The frets are held 1.0 s, or the note's longest length (ms) x 0.001 +
+    1.0 s when over 60 ms. The time loses each unpaused frame's song step;
+    at 0 or less the frets are released.
+- **The boss's repairs** (song ms; tests strict; both timers 0 at song
+  start):
+  - Whammy: one repair step each time more than `WhammySpeed` has passed
+    since the last one. Joe: 1125 / 875 / 550 / 375 ms (easy..expert, at
+    `current_difficulty`).
+  - Broken String, while no Whammy attack is on it: every broken fret
+    pressed once each time more than `BrokenStringSpeed` has passed
+    (Joe 1175 / 900 / 670 / 425 ms); the press is judged on the next
+    frame.
+- **When the boss fires** (counted in frames):
+  - Holding 0 cards keeps a counter at 100. Holding 1: each frame the
+    counter goes down by 1; on the frame it is already 0, the card is
+    fired. Holding 2: the newest is fired at once. The counter is not
+    reset while a card is held.
+  - The check runs before the boss's own input step and before player
+    1's. A card given by the boss's hit on frame A is first seen on A + 1
+    and fired on A + 101. A second card given on Y is fired on Y + 1.
+  - The fire works as player 1's (section 3, firing): the newest card's
+    attack starts at once on player 1, before player 1's input step of
+    the same frame, so player 1's judge on the fire frame already has it.
+    Drain time = the attack's `drain_time`, no difficulty offset.
+  - After a fire nothing more is checked that frame.
+  - Tape: card on line 1453, Whammy fired on 1554, player 1's note
+    judged on 1554 is a miss.
+- **Player 1's KO** (meter 0 or less): the song-fail event, not a battle
+  win.
+  - On the KO frame F the game pauses. The boss branch preloads
+    `Player2_wins`, shows "<boss name> Rocks!" and waits 0.2 s (follows
+    slow motion; counts the frame step while paused).
+  - At 1/60 s the wait ends on F + 12 (at 1/30 s on F + 6). Then: unpause
+    and the 8,000 ms song-lost transition.
+  - The song clock holds on F + 1 to F + 12, steps on F + 13 to F + 492
+    and holds from F + 493. Tape: F = 2040, held 2041-2052, steps
+    2053-2532.
+  - The highway prepass and background viewport stay on (a fail outside
+    a boss battle turns them off).
+- The tape's hit counters (`judged_hit_calls`, `hit_note_events`) count
+  the boss's hits too (`tapes.md` 1).
+
 ## 4. Co-op modes and star power in `p2_coop`
 
 - **Which path sets which mode, resolved from code.** The local

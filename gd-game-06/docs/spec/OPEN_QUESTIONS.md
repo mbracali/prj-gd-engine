@@ -141,5 +141,23 @@ Questions:
 5. Confirm that `judged_hit_calls` and `hit_note_events` on a boss tape
    count the boss's hits too (the tapes fit it on every line to 2040).
 
-Status: OPEN. The replay stops at line 1554 (the engine's 100-frame fire
-rule is kept: no value is chosen until answered).
+Status: ANSWERED from code (research, 2026-12-10). See gameplay-notes-r2.md,
+"Notes round 30", and gameplay-2p.md 3.1. In short:
+1. Player 2's star-power check: 0 cards -> counter 100; 1 card -> counter
+   - 1, fire when it is already 0; 2 cards -> fire. It runs before the
+   boss's input step and before player 1's, so a card given on A is
+   fired on A + 101, before player 1's judge of that frame (the tape:
+   card 1453, fire 1554). An engine that applies fires after the input
+   steps must use A + 100 (1553). A second card fires on the frame after
+   it is given.
+2. Yes, judged one frame late (copied to the controller at the start of
+   the next frame). HOPO tapped up to 4 in a row, frets held 1.0 s or
+   length + 1.0 s, repairs every > WhammySpeed / BrokenStringSpeed ms.
+   Who writes the -2 "no strum" entries: UNKNOWN.
+3. `bossbattle_select` for both players: boss table attacks only, no
+   losing weight. 31 = the boss (Whammy), 15 = player 1, 23 = player 1
+   by gem order (the value fits either).
+4. The one-player fail transition (`songlost`, 8,000 ms) after a 0.2 s
+   wait in the boss branch, counted from the paused KO frame: 12 frames
+   at 1/60 s (6 at 1/30 s). Frame time only, nothing loaded.
+5. Confirmed: the counters hook game-wide hit natives.

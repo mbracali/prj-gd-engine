@@ -2305,3 +2305,164 @@ we match.
 - The same runner starts `Common_SongLost_Transition` (its `play_outro`
   is also at time 0, F1). So the fail frame's star power reset follows the
   same test. Not checked on the fail tapes this round.
+
+## Notes round 30 (boss battle: the boss's fire, picks, bot input, the KO end)
+
+Answers OPEN_QUESTIONS Q3, from the scripts (`guitar_boss.qb`,
+`GuitarEvent_SongFailed_Spawned`, the battle attack scripts) and the
+natives. Tapes: `bossjoe_boss-guitar-expert_bot` _1 and _2. Player 1 is
+the human side, player 2 the boss.
+
+### 1. When the boss fires
+
+- The boss has no fire input of its own. Player 2's star-power check (the
+  per-frame `check_for_star_power` script, the same one that reads a
+  player's select button and tilt) applies a boss rule instead, using one
+  global counter, `boss_powerup_delay`:
+  - boss holds 0 cards: counter = 100, no fire;
+  - boss holds 1 card: if the counter is not 0, counter - 1 and no fire;
+    if it is 0, fire;
+  - boss holds 2 cards: fire;
+  - 3 or more: the boss rule sets nothing; what the rest of the check
+    decides for the boss's controller is `UNKNOWN` (2 cards fire at once,
+    so 3 is only reachable with two awards on one frame);
+  - tutorial mode: never fires.
+- It counts frames (one step per frame), not song time. The counter is
+  not reset while the boss holds at least one card.
+- A fire runs `bossbattle_trigger_on`: the newest card is removed and its
+  attack script starts at once on player 1 (it runs up to its first
+  wait in the same frame; Whammy and Broken String set player 1's
+  `broken_string_mask` before waiting).
+- After a fire the check does nothing more that frame. It checks again on
+  the next frame.
+- Frame order (Round 6: spawned scripts run newest first):
+  - player 2's star-power check is newer than player 2's input step, and
+    both are newer than player 1's input step. Per frame: player 2's
+    check, player 2's input step, ..., player 1's input step.
+  - The boss's card is given inside player 2's input step (the hit of the
+    phrase's last note runs `bossbattle_ready` at once). The check runs
+    earlier in the frame, so it first sees the card on the next frame.
+  - The fire runs before player 1's input step, so player 1's judge on
+    the fire frame already sees the attack.
+- Result: card given on frame A (the boss's hit). The check sees 1 card
+  from A + 1 (counter 99), reaches 0 on A + 100, and fires on A + 101,
+  before player 1's input step of A + 101.
+  - A second card given on frame Y while one is held fires on Y + 1
+    (the newest, the second card). The first then fires when the running
+    counter reaches 0.
+- Tape: the boss's Whammy card is given on line 1453 and fired on line
+  1554, before player 1's input step. Player 1's tap judged on 1554 is a
+  miss (Whammy: every fret dead). That is the tape's "before 1554": an
+  engine that applies fires after both input steps must apply this one
+  on 1553 (A + 100), not on 1552.
+
+### 2. The boss's hit model
+
+- Its input is set by the 'boss' gem iterator (`check_buttons_boss` ->
+  `CheckButtonsBoss`), a spawned script older than player 2's input
+  step, so it runs after it in the frame. It writes three globals:
+  `boss_pattern`, `boss_strum`, the hold time.
+- At the start of the next frame, after the song clock step and before
+  the scripts, the per-frame update copies `boss_pattern` and
+  `boss_strum` into the boss's controller and clears `boss_strum`. The
+  boss's input step then judges it.
+- So the boss is judged one frame after its checker sets the input, as
+  the autoplay (`gameplay-guitar.md` 2). The tape fits this on every
+  line (`judged_hit_calls` with the boss's hits).
+- Per note, when the note reaches the early edge (check_time_early x 1000
+  + input_offset):
+  - pattern = the frets whose response-array entry is > 0;
+  - HOPO note and `boss_hammer_count` < `boss_hammer_try_strum` (4):
+    count + 1, no strum (tapped);
+  - otherwise: strum, count = 0;
+  - no strum at all if any of the note's five entries is -2. Which step
+    writes -2 (probably the forced misses of `ApplyBossBattleGemMisses`):
+    `UNKNOWN`.
+- Hold: hold time = 1.0 s, or (the note's longest sustain in ms) x 0.001
+  + 1.0 s when that length is > 60 ms. After the scripts of each
+  unpaused frame (`CheckBossCutoff`, post-callback) it loses the frame's
+  song step (`current_deltatime`); on the frame it reaches 0 or less,
+  `boss_pattern` = 0, so the frets are released from the next frame's
+  copy. A new note restarts it.
+- Repairs (only when the victim is the boss, player 2; song time from
+  `GetSongTimeMs`, the boss's tables at `current_difficulty`):
+  - Whammy: each frame of the whammy loop, the bar counts as pushed (len
+    0.5) when time - `boss_lastwhammytime` > `WhammySpeed`, and then
+    `boss_lastwhammytime` = time; otherwise released (len 0). A push after
+    a released frame is one repair step. The boss's controller is not
+    used. Joe: 1125 / 875 / 550 / 375 ms (easy..expert).
+  - Broken String, only while no Whammy is active (`whammy_attack` < 1):
+    when time - `boss_lastbrokenstringtime` > `BrokenStringSpeed`,
+    `boss_pattern` = the broken mask (every broken fret pressed) and the
+    time is kept; otherwise `boss_pattern` = 0 on that frame. The press
+    reaches the controller on the next frame, as above. Joe: 1175 / 900 /
+    670 / 425 ms.
+  - Both tests are strict (>), both timers start at 0 at song start.
+
+### 3. The attack picks
+
+- In a boss battle every star-phrase pick is `bossbattle_select`. Both
+  players draw one, each when its own phrase gem is made with
+  `battlemode_creation_selection` = -1 (the same native as battle).
+- `bossbattle_select`, for the player drawing:
+  - only attacks in `current_boss.PowerUps` count (Joe: Lightning,
+    DifficultyUp, DoubleNotes, BrokenString, WhammyAttack);
+  - DifficultyUp is skipped when the other player is on expert;
+  - weight = `weight_low` if the attack is the drawer's
+    `last_selected_attack` or its newest held card, else `weight`. There
+    is no `weight_losing` and no meter test;
+  - one draw in [0, total - 1], walked in list order as in battle.
+- With player 1 on expert, the boss's first pick: Lightning 0-9,
+  DoubleNotes 10-19, BrokenString 20-29, WhammyAttack 30-39 (total 40).
+- The tape's picks:
+  - 31 (line 1225): the boss's. It is WhammyAttack, the card fired on
+    1554. It needs a total of at least 32, so it is the boss's first pick.
+  - 15 (line 1051): player 1's. Had it been the boss's (DoubleNotes,
+    then `weight_low` 0), the boss's total would be 30 and 31 could not
+    be drawn.
+  - 23 (line 1555): the value fits both players. Player 1's by the gem
+    order of the replay, which matches to line 2040.
+
+### 4. Hit counters
+
+- `judged_hit_calls` and `hit_note_events` count calls of the two
+  game-wide hit natives (the judged hit and `GuitarEvent_HitNotes`). The
+  boss's input step uses the same natives, so on a boss tape they
+  include the boss's hits. Confirmed.
+
+### 5. The end when player 1's meter reaches 0 (KO)
+
+- It is the song-fail event, as in one-player play (a boss battle is not
+  `p2_battle`, so it is not turned into a battle win). It runs
+  `GuitarEvent_SongFailed_Spawned`, with its boss branch.
+- On the KO frame F: the game pauses (`pausegame`; the clock stopped on
+  F was already stepped). Boss branch, same frame:
+  - the start button binding is removed;
+  - the movie `Player2_wins` is preloaded (no wait);
+  - "<boss name> Rocks!" is set up, and the you-rock movie script is
+    spawned;
+  - `Wait 0.2 Seconds` (it follows slow motion, not `ignoreslomo`).
+- The wait loses the game frame step on every frame, paused or not. At
+  1/60 s it ends on F + 12 (the start frame counts, Round 26 countdown).
+  At 1/30 s it would be F + 6. It depends on the frame time only:
+  nothing loaded is waited on.
+- On F + 12: the highway is removed (spawned), then the exploding text,
+  `UnPauseGame`, the fail sounds, and `Transition_Play songlost`, the
+  same 8,000 ms transition as a one-player fail.
+- So the clock holds on F + 1 .. F + 12, steps on F + 13 .. F + 492 (480
+  frames) and holds from F + 493. Tape: F = 2040, held 2041-2052, steps
+  2053-2532, held from 2533.
+- A one-player fail has no `Wait` between the pause and the unpause, so
+  its clock steps from F + 1 (G-28).
+- Outside a boss battle the fail also turns off the highway prepass and
+  the background viewport. In a boss battle it does not.
+
+### What our engine must do
+
+- Boss fire: keep the counter rule (100 frames, 2 cards at once), and
+  apply the attack before player 1's input step of the fire frame. With
+  fires applied after both input steps, that is the frame before
+  (`bossjoe`: 1553).
+- Boss repairs: strict `>` against `WhammySpeed` / `BrokenStringSpeed`.
+- Boss KO: pause on F, unpause on F + 12 at 1/60 s (the 0.2 s countdown),
+  then the 8,000 ms song-lost steps.
