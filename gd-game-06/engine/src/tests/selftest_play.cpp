@@ -546,7 +546,8 @@ bool inputRows(const NoteTrack& track, const Tuning& tu, std::string& why) {
         break;
     }
     // G-23 round 9: an overstrum between two notes of one phrase, no note in
-    // reach, the phrase still the current window: it is given up (one fewer).
+    // reach, the phrase still the current window: it is given up (its last
+    // note pays no award).
     for (size_t i = 0; i + 1 < notes.size(); ++i) {
         const TrackNote& a = notes[i];
         if (a.phrase < 0 || notes[i + 1].phrase != a.phrase || a.sustain || notes[i + 1].time - a.time < 500) continue;
@@ -559,22 +560,32 @@ bool inputRows(const NoteTrack& track, const Tuning& tu, std::string& why) {
         for (size_t j = i + 1; j < notes.size() && notes[j].time <= mid + 1500.0 && current; ++j)
             current = notes[j].time < ph.time + ph.length;
         if (!current) continue;
-        auto play = [&](bool inject) {
+        // The phrase's award: the hit of its last note (StarPhrase), with
+        // and without the overstrum (later phrases may differ: the meter).
+        size_t z = i + 1;
+        while (z + 1 < notes.size() && notes[z + 1].phrase == a.phrase) ++z;
+        auto play = [&](bool inject, bool& paid) {
             Player p(track, tu, 3, false);
             Autoplay ap(track, false);
             p.setSongLengthMs(notes.back().time + 3000.0);
             bool done = false;
-            for (double now = notes.front().time - 2000.0; now < notes.back().time + 1000.0; now += dt) {
+            paid = false;
+            for (double now = notes.front().time - 2000.0; now < notes[z].time + 500.0; now += dt) {
                 FrameInput in = ap.input(now, dt, p);
                 if (inject && !done && now >= mid) in.strum = true, done = true;
                 p.frame(now, dt, in);
+                for (const PlayerEvent& e : p.events())
+                    if (e.kind == PlayerEvent::Kind::StarPhrase && e.note == int(z)) paid = true;
+                p.clearEvents();
             }
             return p.stats();
         };
-        const PlayerStats base = play(false), hit = play(true);
-        if (hit.overstrums != 1 || hit.phrasesCaptured + 1 != base.phrasesCaptured) {
-            why = "G-23: an overstrum mid phrase: " + std::to_string(hit.overstrums) + " overstrums, phrases " +
-                  std::to_string(hit.phrasesCaptured) + ", want " + std::to_string(base.phrasesCaptured - 1);
+        bool basePaid = false, hitPaid = false;
+        play(false, basePaid);
+        const PlayerStats hit = play(true, hitPaid);
+        if (hit.overstrums != 1 || !basePaid || hitPaid) {
+            why = "G-23: an overstrum mid phrase: " + std::to_string(hit.overstrums) + " overstrums, phrase paid " + std::to_string(hitPaid) +
+                  " (without the overstrum " + std::to_string(basePaid) + "), want 0 (1)";
             return false;
         }
         break;

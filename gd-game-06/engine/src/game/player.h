@@ -114,16 +114,21 @@ public:
     // The song-won transition's first frame: star power 0 (gameplay-guitar.md 8).
     void clearStarPower() { st_.starPower = 0; }
     size_t current() const { return cur_; }
-    // A star note of this Star Power phrase was missed: its gems are normal
-    // gems now (star_miss_note) [C 0x8211F56C].
-    bool phraseLost(int phrase) const { return phrase >= 0 && size_t(phrase) < missedPhrase_.size() && missedPhrase_[size_t(phrase)]; }
-    // The note's gem was turned plain by change_stars_to_gems (G-23): drawn
-    // as a normal gem, no `star` / `last` (no phrase award, no star whammy).
-    bool gemPlain(int note) const { return note >= 0 && size_t(note) < plainGem_.size() && plainGem_[size_t(note)]; }
-    // The note's gem is a star gem: a phrase note, the phrase not lost, not made plain.
+    // The note's gem carries `star` (gameplay-notes-r2.md G-23, Round 11):
+    // decided when the gem is made (inside the current phrase window), then
+    // cleared by star_miss_note / change_stars_to_gems. A gem not made yet:
+    // its phrase not passed by the window (a prediction, for drawing).
     bool starGem(size_t note) const {
-        const int ph = t_.notes[note].phrase;
-        return ph >= 0 && !phraseLost(ph) && !gemPlain(int(note));
+        if (note < made_) return gemStar_[note] != 0;
+        const int ph = note < t_.notes.size() ? t_.notes[note].phrase : -1;
+        if (ph < 0) return false;
+        return windowed_ ? size_t(ph) >= win_ : !(size_t(ph) < lostPhrase_.size() && lostPhrase_[size_t(ph)]);
+    }
+    // The current star phrase window (index into the track's phrases).
+    size_t phraseWindow() const { return win_; }
+    // A phrase note whose gem was made plain (built plain or stripped).
+    bool gemPlain(int note) const {
+        return note >= 0 && size_t(note) < made_ && t_.notes[size_t(note)].phrase >= 0 && !gemStar_[size_t(note)];
     }
     // How far ahead of the song time gems are on screen (ms): the highway's travel time.
     void setGemLeadMs(double ms) { gemLeadMs_ = ms; }
@@ -173,7 +178,10 @@ private:
     void startSustain(Sustain& s, double now);
     float checkNow(double nowMs) const;
     void starWhammy(Sustain& sus, double dt);
-    void starsToGems(double now);
+    void starsToGems();
+    void starMissNote(int phrase);
+    void makeGems(double now);
+    bool inWindow(double t) const;
     void deployStarPower(double now, const FrameInput& in);
     void drainStarPower(double now, double dt);
     int drainDelay_ = 0;
@@ -205,8 +213,12 @@ private:
     double pendingMs_ = -1;       // 0x829E4B3C: a strum still forming (strum_before_forming)
     double tapTimerMs_ = -1;      // 0x829CD710
     uint8_t tappedMask_ = 0;      // 0x829BD540
-    std::vector<bool> missedPhrase_;  // a star note of the phrase was missed
-    std::vector<bool> plainGem_;      // per note: made plain by change_stars_to_gems
+    // Gems and the star phrase window (gameplay-notes-r2.md G-23, Round 11).
+    std::vector<uint8_t> gemStar_, gemLast_;  // per note: its gem's `star` / `last`
+    size_t made_ = 0;                         // notes whose gems are made
+    size_t win_ = 0;                          // the current phrase window (index into t_.phrases)
+    bool windowed_ = true;                    // phrases in time order (battle's per-difficulty lists are not)
+    std::vector<bool> lostPhrase_;            // battle: phrases given up (no window there)
     double gemLeadMs_ = 1500;
     int triggerFrames_ = 0;
     bool frameStrum_ = false;  // 0x829BA008: a strum since the last hit / miss
