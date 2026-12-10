@@ -237,3 +237,274 @@ non-JoeP guitarist forced by a band wears outfit 1 style 1.
 - Boss song (`bossjoe`): number of players on stage during the battle,
   and whether the vocalist is present: `UNKNOWN`.
 - Co-op quickplay venue: `UNKNOWN`.
+
+## 2. One frame of stage work, and the camera system
+
+### 2.1 Where stage work sits in a frame
+
+The stage systems that the disc scripts drive run as spawned scripts in
+step 3 of the frame (`boot.md` 4.5, game logic task list). Started at song
+start by the gem scroller, in this order, after the gem, fretbar and input
+iterators of each player: the light-show iterator (2.6 / 3.1), then the
+camera-note iterator (2.3), then one event iterator per entry of the song
+event table. Each of them checks its next chart note once per frame and
+then waits 1 game frame; when a note is due, it handles that note and
+checks the next one in the same frame, so several notes due in one frame
+are all handled in that frame, in chart order.
+
+A chart note is due when (song time in seconds x 1000, as a 32-bit float)
++ the iterator's offset >= the note's time in ms. Offsets:
+
+| Iterator | Offset (ms) | Effect |
+| --- | --- | --- |
+| camera notes | the song's `gem_offset` (0 on every song of the disc) | note handled on the first frame whose song time reaches the note |
+| light-show notes | `gem_offset` + `lightshow_offset_ms` (100) | note handled 100 ms before its chart time |
+
+What runs in steps 1, 2, 4-6 for the stage (camera morph update, bone
+evaluation, light blending, crowd, physics of hair and accessories) and in
+which order: `UNKNOWN` (lab request L-S2).
+
+### 2.2 Random numbers used by the stage
+
+The stage draws from the engine's script generator ("generator A"); every
+`GetRandomValue` with `integer`, every `random_range` (QScript op 0x30) and
+the camera filter in 2.4 use it. A second generator ("generator B") is used
+only by the op `random_range2` (0x38) and a few other script ops.
+
+Generator A keeps three 32-bit words (x, a, c). Seeding with s sets x = s,
+a = 314,159,265, c = 178,453,311. One draw for a range of n values:
+
+1. x <- a x x + c (modulo 2^32);
+2. a <- (a XOR x) + (x shifted right by 4 with sign);
+3. c <- c + (x shifted right by 3 with sign) - 269,488,144 (modulo 2^32);
+4. result = ((x AND 65,535) x n) shifted right by 16 (signed 32-bit
+   product), a value in [0, n - 1].
+
+`GetRandomValue a b integer` is a + one draw with n = b - a + 1
+(`boot.md` 4.7). `random_range (lo, hi)` with two whole numbers (both
+within 0.00001 of an integer) is an integer in [lo, hi] drawn the same way
+(n = hi - lo + 1); with other values it is a float lo + draw(32,761) x (hi -
+lo) x 0.000030525. So the camera script's `random_range (3.0, 8.0)` gives a
+whole number of seconds, 3 to 8, each with weight floor or ceil of 65,536 /
+6 of the 16-bit values.
+
+Generator B: same three steps on its own three words (seeded with the same
+s, the same a and c).
+
+Seed: the engine seeds both with s = 107,482,099 at start-up. It reseeds
+both with the millisecond clock only when it has to create the console's
+16-character machine id (when: `UNKNOWN`). No disc script calls
+`Randomize` (which would also reseed both from the clock). The six words
+are stored in the replay buffer when a song starts in record mode
+(`GetRandomSeeds`) and restored by the replay (`SetRandomSeeds`). The
+generator is shared by everything that draws (menus, attract mode, quickplay
+character and venue, cameras, crowd), so the stage sequence of a song
+depends on every draw since start-up: a stage tape records the six words on
+its first line (section 4).
+
+### 2.3 Camera notes
+
+A song's camera notes are the disc array `<song>_cameras_notes` (entries
+[time ms, note, length ms]). A note number is mapped through
+`CameraCuts_NoteMapping` (disc data, `guitar_cameras` section). In summary:
+
+| Notes | Action |
+| --- | --- |
+| 0 | allow cuts and cut now |
+| 1 | forbid cuts (the current shot is held until note 0 or a forced cut) |
+| 3-8 rhythm, 10-15 bassist, 17-22 drummer, 24-29 singer, 31-36 guitarist | shot set `cameras_<member>` with a forced type (`<MEMBER>_Vert_Down`, `_Vert_Up`, `_Orbit_CCW`, `_Orbit_CW`, `_CloseUp`, `_Medium` in that note order) and cut now |
+| 38-40 | `cameras_guitar`: GUITAR_CloseUp, GUITAR_Solo_Neck, GUITAR_Solo_Body |
+| 42-47 | `cameras_stage`: STAGE_Vert_Down, Vert_Up, Orbit_CCW, Orbit_CW, Low, High |
+| 49-54 | `cameras_mid`: MID_Vert_Down, Vert_Up, Orbit_CCW, Orbit_CW, Low, High |
+| 56-57 | `cameras_longshot`: LONGSHOT_Low, LONGSHOT_High |
+| 59-62 | `cameras_zoom`: ZOOM_In_Fast, In_Slow, Out_Fast, Out_Slow |
+| 64-65 | `cameras_pan`: PAN_Singer_Guitarist, PAN_Guitarist_Singer |
+| 67-70 | `cameras_dolly`: DOLLY_Front_R, Front_L, Rear_R, Rear_L |
+| 72-75 | `cameras_special`: SPECIAL_A-D |
+| 77-80 | `cameras_mocap`: the shot named MOCAP01-04 |
+| 82 | `cameras_audience`: AUDIENCE |
+| 84-85 | `cameras_boss_battle`: PLAYER_CloseUp, BOSS_CloseUp |
+| 87-89 | `cameras_singer`: the shot named SINGER_CloseUp01-03 |
+| 91 | `cameras_stagediver` |
+
+Other note numbers do nothing. Notes are ignored (not mapped) while
+note scripts are off: in `training`, during the walk camera (7 s) and the
+star power camera (7 s). A shot-set note ("cut now") with length > 200 ms
+makes the next shot last exactly length ms; with length <= 200 ms the
+next shot's length is drawn (2.5).
+
+Setting a shot set (by a note, a transition or the scripts) also resets the
+forced type to the note's type (or to none), sets the forced name to the
+note's name (or none), and resolves the three shot tables (2.4).
+
+### 2.4 Shot tables and shot choice
+
+For the current prefix p (start `cameras`) and venue zone z, each of the
+three performance tables (good, normal, poor) is the first that exists of:
+`<z>_<p>_<perf>_2p` (2 players), `<z>_<p>_2p` (2 players), `<z>_<p>_<perf>`,
+`<z>_<p>`, `default_<p>_<perf>`, `default_<p>`. The performance used for
+shots is always **good** on this disc (nothing changes it). So for p =
+`cameras`: Nipmuc and Fenway use their own `_cameras_good` table (1 shot:
+`good_from_stage`), the other four venues use `default_cameras_good` (1
+shot). For any other prefix the three tables are the same array.
+
+Shot counts per venue, one player (`.` = falls back to the `default_`
+table; 2-player tables `_2p` exist for most and are listed in the
+evidence file):
+
+| Table | default | Nipmuc | MaxsKC | Fenway | nine_lives | JPPlay | hof |
+| --- | --- | --- | --- | --- | --- | --- | --- |
+| cameras_good | 1 | 1 | . | 1 | . | . | . |
+| cameras_longshot | 2 | 6 | 6 | 6 | 5 | 9 | 7 |
+| cameras_mid | 7 | 12 | 13 | 8 | 8 | 12 | 12 |
+| cameras_stage | 6 | 11 | 14 | 12 | 13 | 15 | 10 |
+| cameras_guitar | 3 | 4 | 3 | 3 | 3 | 3 | 3 |
+| cameras_guitarist | 6 | 16 | 19 | 16 | 18 | 18 | 15 |
+| cameras_singer | 6 | 16 | 19 | 16 | 15 | 19 | 15 |
+| cameras_drummer | 6 | 8 | 11 | 8 | 8 | 8 | 8 |
+| cameras_bassist | 6 | 10 | 8 | 8 | 9 | 8 | 8 |
+| cameras_rhythm | 6 | 10 | 10 | 8 | 8 | 10 | 8 |
+| cameras_dolly | 4 | 4 | 4 | 4 | 6 | 5 | 4 |
+| cameras_pan | 2 | 2 | 2 | 2 | 2 | 2 | 2 |
+| cameras_zoom | 4 | 11 | 6 | 12 | 11 | 6 | 12 |
+| cameras_special | 4 | 7 | 6 | 6 | 6 | 6 | 6 |
+| cameras_mocap | 4 | 4 | 4 | 4 | 4 | 4 | 4 |
+| cameras_audience | 1 | 1 | 2 | 1 | 1 | 1 | 1 |
+| cameras_starpower | 1 | 1 | 1 | 1 | 1 | 1 | 1 |
+| cameras_intro | 1 | 1 | 1 | 1 | 1 | 1 | 1 |
+| cameras_fastintro | 1 | 3 | 3 | 3 | 3 | 3 | 3 |
+| cameras_win | 1 | 1 | 3 | 1 | 3 | 3 | 3 |
+| cameras_lose | 1 | 2 | 3 | 2 | 3 | 3 | 2 |
+| cameras_walk, _encore, _aerosmith_entrance, _stagedive | 1 each | 1 | 1 | 1 | 1 | 1 | 1 |
+| cameras_preboss / _preencore / _stagediver | 1 / 1 / 1 | 1/1/1 | ./././ | 1/1/1 | ./././ | ./././ | 1/1/1 |
+| cameras_boss | 1 | . | . | . | . | . | 1 |
+| cameras_dmcintro | - | - | - | - | 1 | - | - |
+| cameras_preaerosmith | 1 | . | . | . | . | . | . |
+
+Choosing a shot (every cut):
+
+1. Candidate filter over the table, in table order. A shot is kept unless
+   one of these removes it (each field is read from the shot, or from its
+   `params` when the shot itself lacks it):
+   - a forced name is set and the shot's `name` differs (or is missing);
+   - else a forced type is set and the shot's `Type` differs (or is
+     missing);
+   - else (no forced name or type) the shot's `Type` equals the previous
+     shot's type (a shot without `Type` is kept);
+   - `includenodes` given and the guitarist's start node is not in it;
+     `excludenodes` given and it is;
+   - `includeobjects` given and none of the listed objects exists;
+     `excludeobjects` given and one of them exists (shots made in two
+     copies, "with singer" and "without singer", use this: songs with no
+     vocalist get the copy without);
+   - 2 players only: a "leader" exists and the shot's `winplayer` is given
+     and differs from it. Leader: in `p2_faceoff` / `p2_pro_faceoff` the
+     player whose score x 0.0002 is higher, in `p2_battle` / `p1_career`
+     the player whose rock meter is higher; equal values: no leader; other
+     modes: no leader;
+   - only when the forced type is `closeup`: the shot's `player` is given
+     and differs from the dominant player (leader ahead by more than 0.5 in
+     the measure above); one extra draw in [0, 99] is made in that case
+     and, if it is above `winning_player_camera_percentage` (100), no
+     dominant player is used.
+2. If no shot is left: shot 0 of the table, no draw. Else one draw k in
+   [0, count - 1] (`GetRandomValue`), the shot is the k-th kept shot.
+3. The shot's type becomes the "previous type" (none if it has none).
+4. Depth of field: the shot's `dof` (or `params.dof`) first screen effect,
+   else the "DOF off" effect, set on the background view.
+5. Crowd models hidden if the shot has `CrowdOff`, shown otherwise.
+6. The shot starts (its control script, 2.5) with the song time of this
+   moment as its start time.
+
+### 2.5 Shot length and cut timing
+
+When a shot starts, its length L (seconds) is:
+
+1. if a fixed time is set (none on the disc): that time;
+2. else if a "next length" is set (a shot-set note with length > 200 ms,
+   or the star power camera's 7,000 ms): that length / 1000, used once;
+3. else: d = `random_range (3, 8)` (whole seconds, 2.2); end = now + d x
+   1000 ms; end moves to the time of the first light-show note 58
+   (the "downbeat" snapshot note) after end, searching forward from the
+   last such note found in this song (none left: end stays); L = (end -
+   now) / 1000.
+
+The shot is replaced (a cut) on the first frame on which cuts are allowed
+and either the song time >= start + L x 1000, or "cut now" is set, or a
+forced change time is set and is less than (song time - start). The next
+shot is chosen when the previous control script ends (same frame or next:
+`UNKNOWN`, lab request L-S3).
+
+Control scripts (disc scripts) and what they need from the engine:
+
+| Control | Movement |
+| --- | --- |
+| static (no control script) | one camera setting, held |
+| TwoCam | cut to `cam1`, then move to `cam2` over L |
+| HandCam / HandCamSmooth | one camera setting with hand-held shake; types `longshot` and `mid` draw r in [0, 100]: longshot r < 25 -> FOV to 62 over L, r > 95 -> FOV 78; mid r < 5 -> FOV 64, r > 85 -> FOV 82; shake amplitudes position / rotation 0.24 / -0.384 (HandCam) or 0.05 / -0.08 (Smooth), 0.01 / -0.01 while zooming |
+| Orbit | orbit about the vertical axis by `orbitangle` degrees over L (pi taken as 3.141) |
+| Pan, QuickZoom, ThreePos, SpecialStepMove, OrbitAndMorphTwoCam, FastIntroHold, Encore | disc scripts, same building blocks |
+
+Camera settings: `LockTo` (world or a band member), `pos`, `Quat` (3
+components), `FOV` (degrees), optional `lookat` + `lookatbone` +
+`screenoffset`, `time` (morph duration, s), `motion` (`smooth` seen).
+How the engine moves between two settings over a time (curve, `smooth`
+versus default), how `Quat`'s fourth component is formed, and the
+hand-held shake signal: `UNKNOWN` (lab request L-S4).
+
+### 2.6 Transitions (song start, encore, end)
+
+At song start the transition `current_transition` (FASTINTRO when none is
+set) runs; its length is `<zone>_<type>_Transition.time`, else
+`default_<type>_Transition.time`. Each transition cuts to its own shot set
+(with "cut now" and that length as the next shot length):
+
+| Transition | Default length (ms) | Shot set | Venue lengths (ms) |
+| --- | --- | --- | --- |
+| Immediate | 0 | cameras | - |
+| FASTINTRO | 3000 | cameras_fastintro | - |
+| intro | 8000 | cameras_intro | Nipmuc 8000, MaxsKC 10000, Fenway 8000, nine_lives 10000, JPPlay 10000, hof 7500 |
+| practice | 5000 | cameras_fastintro | - |
+| preencore | 8000 | cameras_preencore | - |
+| PREAEROSMITH | 8000 | cameras_preaerosmith | - |
+| ENCORE | 5000 | cameras_encore | Nipmuc 11000, MaxsKC 12000, Fenway 11000, nine_lives 15050, JPPlay 12000, hof 17400 |
+| aerosmith_entrance | 13000 | cameras_aerosmith_entrance | 13000 in all six |
+| restartencore, restartboss | 3000 | cameras_fastintro | - |
+| preboss | 8000 | cameras_preboss | - |
+| boss | 9000 | cameras_boss | hof 9266 |
+| songwon, songlost | 8000 | cameras_win, cameras_lose | - |
+| dmcintro | 8000 | cameras_intro, then (Moscow only) the venue's own table switches to cameras_dmcintro | nine_lives 15430 |
+
+Two script tables run for a transition, both started at its start: the
+venue's (or default) table and the common one (`Common_<type>_Transition`);
+each entry runs at its `time` (ms after the start). The venue tables play
+the band, prop and effect animations of intros, encores and the Aerosmith
+entrance (disc data).
+
+At the end of a transition (song time >= its start + its length), for the
+transitions marked `EndWithDefaultCamera` (every one except Immediate),
+the cameras go back to `cameras` with "cut now". Those also marked
+`SyncWithNoteCameras` (all except preencore, PREAEROSMITH, preboss,
+songwon and songlost) instead forbid cuts when the next camera note is less
+than 2000 ms away (that note allows them again). In `training` cuts stay
+forbidden.
+
+### 2.7 Walk and star power cameras
+
+- Walk camera (a band member walks): shot set `cameras_walk` with a forced
+  change after 1000 ms (`max_walk_camera_cut_delay`), note scripts off for
+  7 s, then back to `cameras`. Not in `training`, not while the star power
+  camera runs.
+- Star power camera: one frame after it starts, note scripts off, shot set
+  `cameras_starpower`, forced change after 2500 ms, next shot length
+  7000 ms; after 7 s back to `cameras`. Skipped in a 1-player song whose
+  band is not `default_band`. No disc script starts it; whether the engine
+  does (on star power deploy): `UNKNOWN` (lab request L-S3).
+
+### 2.8 Open items for section 2
+
+- Engine-side order of camera, animation, light and physics evaluation in
+  a frame (L-S2).
+- Morph curve, quaternion fourth component, shake signal (L-S4).
+- Same-frame or next-frame start of the next shot after a cut (L-S3).
+- When the machine-id reseed happens (affects every random draw after it).
