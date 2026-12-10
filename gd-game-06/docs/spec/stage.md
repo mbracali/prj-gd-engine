@@ -293,7 +293,11 @@ s, the same a and c).
 
 Seed: the engine seeds both with s = 107,482,099 at start-up. It reseeds
 both with the millisecond clock only when it has to create the console's
-16-character machine id (when: `UNKNOWN`). No disc script calls
+16-character machine id. That happens only when the website item of the
+online menu is selected (`online_menu_select_website` ->
+`create_link_text`, which asks for the link code with `NetSessionFunc
+func = get_agora_token`) and no machine id is saved yet; with a saved id
+there is no reseed. No disc script calls
 `Randomize` (which would also reseed both from the clock). The six words
 are stored in the replay buffer when a song starts in record mode
 (`GetRandomSeeds`) and restored by the replay (`SetRandomSeeds`). The
@@ -498,8 +502,14 @@ forbidden.
 - Star power camera: one frame after it starts, note scripts off, shot set
   `cameras_starpower`, forced change after 2500 ms, next shot length
   7000 ms; after 7 s back to `cameras`. Skipped in a 1-player song whose
-  band is not `default_band`. No disc script starts it; whether the engine
-  does (on star power deploy): `UNKNOWN` (lab request L-S3).
+  band is not `default_band`. Started by the engine: the `StarPowerOn`
+  native (called by `GuitarEvent_StarPowerOn`, i.e. on each star power
+  deploy) starts `do_starpower_camera` only when `current_num_players` = 1,
+  and runs it at once up to its first wait (so `using_starpower_camera`
+  is set on the deploy frame and the shot set changes one frame later).
+  With 2 players there is no star power camera. A deploy while it runs
+  does nothing (the script returns while `using_starpower_camera` or
+  `using_walk_camera` is true).
 
 ### 2.8 Open items for section 2
 
@@ -507,7 +517,8 @@ forbidden.
   a frame (L-S2).
 - Morph curve, quaternion fourth component, shake signal (L-S4).
 - Same-frame or next-frame start of the next shot after a cut (L-S3).
-- When the machine-id reseed happens (affects every random draw after it).
+- Machine-id reseed: resolved (2.2: website item of the online menu, first
+  time only). Star power camera trigger: resolved (2.7).
 
 ## 3. Lights and band animation
 
@@ -588,7 +599,10 @@ last remembered snapshot, k advances by 1 (mod n); then if n > 2 and entry
 k is the last played snapshot, k advances again. Entry k is played with
 the current blend time; it becomes the last played snapshot, and (positions
 = yes) the remembered one; then k increases by 1. No random draw.
-Whether k resets at song start: `UNKNOWN`.
+k is set to 0 only by `LightShow_Init`, which runs once, in
+`guitar_startup` at boot (boot.md 2). k does not reset at song start: it
+carries over from song to song (and from the attract mode) for the whole
+power-on session.
 
 A snapshot (venue data, `<zone>_snapshots.<name>`) is a list of light
 settings: light id, r, g, b (0-255), intensity, specular intensity,
@@ -638,17 +652,43 @@ animation for its anim set and stance (blend 0.2 s by default), choosing
 the clip by the song tempo (engine), and changes stance when a new stance
 is pending. The per-song and per-section choices (idle, play, special,
 win, lose, intro, walk) are disc scripts (`guitar_anim_tree`,
-`guitar_hand_events`, the venues' transition tables); the engine parts
-(tempo-based clip choice, animation blending, finger and drum solvers) are
+`guitar_hand_events`, the venues' transition tables).
+
+Clip choice (`hero_play_tempo_anim_cfunc`, each time a member starts an
+animation `Anim`): the clip list is
+`<anim_set>.<stance>.<Anim>.<performance>.<tempo>` (anim set data, e.g.
+`axel_animations.Stance_A.idle.good.slow`); a missing level means no clip
+and the script does not play one.
+- Performance (good / normal / bad) from a health value h: the member's
+  player's `current_health` (player 1 when the member is player 1's band
+  member or `current_num_players` = 1; player 2 when it is player 2's band
+  member; player 1 when `game_mode` is empty or `p2_coop`; otherwise no
+  health and the performance is good). h < 0.66 -> bad; 0.66 <= h <= 1.33
+  -> normal; h > 1.33 -> good (float32 constants 0.66 and 1.33).
+- Tempo: beats per minute b = (1000 / beat time ms) x 60 in float32, from
+  `player1_status.current_song_beat_time` (no value or 0: b = 100). b <
+  (`slow_tempo` + `med_tempo`) / 2 = 95 -> slow; b < (`med_tempo` +
+  `fast_tempo`) / 2 = 130 -> med; else fast (`slow_tempo` 75,
+  `med_tempo` 115, `fast_tempo` 145).
+- From the list of n clips: n = 1: that clip, no draw. n > 1: i = draw(n)
+  from generator A (2.2); if clip i is the member's last played clip, a
+  second draw j = draw(n - 1), and j = i + 1 when j = i; the clip is entry
+  j. So each band-loop clip choice uses 1 or 2 generator A draws. n = 0:
+  does not occur (no empty tempo list in the disc's anim sets).
+- The clip plays with the call's blend time; motion extraction off when
+  the stance is `stance_frontend` or `stance_frontend_guitar`, else on;
+  the clip becomes the member's last played clip.
+
+The other engine parts (animation blending, finger and drum solvers) are
 `UNKNOWN` here (lab request L-S6). The frame each animation starts: the
 frame on which its iterator finds the note due (2.1) with the lead above.
 
 ### 3.4 Open items for section 3
 
-- Snapshot blend curve; the meaning of "positions"; disabled blend time;
-  counter reset (L-S5).
+- Snapshot blend curve; the meaning of "positions"; disabled blend time
+  (L-S5). The counter reset is resolved (3.2: boot only).
 - Performance change rule for lights (L-S5).
-- Tempo-based clip choice, which random draws the band loop makes (L-S6).
+- Tempo-based clip choice and its draws: resolved (3.3); L-S6 confirms.
 
 ## 4. Stage tapes
 
@@ -744,7 +784,7 @@ ms (half of the default 0.15 s blend); M5 = 60,000 ms (band clips, crowd).
 | --- | --- |
 | `Singer_Bret` / `Singer_Bret_Alt`: no skeleton | 1.5: these profiles are on the disc but no band and no select screen puts them on stage; the right test checks only the profiles of 1.4-1.6 |
 | `Aero_Singer_walk`: no body animation played | 1.4 / 1.5: it is the second vocalist of walkthiswayrundmc only (Rhythm slot emptied); its animation set is `singer_StevenT_animations`; the song's vocal archive `singer_dmc_anims_wtydmc` is loaded when each vocalist is created (creating the second unloads and reloads it), and which clips it holds for this profile is `UNKNOWN`; band loop 3.3; L-S1, L-S6 |
-| BradW x4 / TomH x4: no Starpower anim in Stance_A | 1.5 table (BradW_animations, TomH_animations, stance Stance_A); the star power animation choice is band-loop data (3.3, `UNKNOWN` engine part, L-S6) |
+| BradW x4 / TomH x4: no Starpower anim in Stance_A | 1.5 table (BradW_animations, TomH_animations, stance Stance_A); the star power animation choice follows the 3.3 clip rule (anim set, stance, `Anim`, performance, tempo); with no list for that path no clip plays; L-S6 confirms |
 | `Singer_Male + Microphone_ST_*` bone 126 / 127 not in skeleton (118 bones) | 1.5 / 1.6: the Steven Tyler microphones belong to the `Aero_Singer*` profiles, whose body is `Aero_Singer` or its venue body (1.6), never `Singer_Male`; the pairing in the test does not happen in the game |
 | z_hof: 26 checkpoints lose the guitarist (STAGE_High01), z_JPPlay 20 (SINGER_CloseUp04), z_MaxsKC 5 (SINGER_Vert_Up01) | 2.4 (shot filter: `includeobjects` / `excludeobjects` copies, target node), 2.5 (control script and length), 1.6 (the right bodies), L-S3 / L-S4 (camera values per frame) and 4.3 (moments) |
 | "Right band per song": no test | 1.2-1.6 and L-S1 |
