@@ -1778,11 +1778,15 @@ void App::frame() {
         setup.mode = rq.players == 2 || rq.boss ? gameModeFromKey(rq.gameMode, rq.boss != 0) : GameMode::Solo;
         setup.coopNetworkDeploy = rq.gameMode == qbkey::key("p2_coop");
         setup.coopCareer = rq.gameMode == qbkey::key("p2_career");
-        // Training, practice and tutorial get no start invincible time (notes
-        // Round 21: only p1_quickplay / p1_career / p2_coop / p2_quickplay get
-        // any); a boss battle is GameMode::Boss above (rq.boss), none either.
-        setup.training = rq.gameMode == qbkey::key("training") || rq.gameMode == qbkey::key("p1_training") ||
-                         rq.gameMode == qbkey::key("tutorial") || rq.gameMode == qbkey::key("practice");
+        // No start invincible time (MatchSetup::training) unless game_mode is
+        // one Round 21 gives time: p1_quickplay, p1_career, p2_coop,
+        // p2_quickplay (training, practice, tutorial, improv, p2_career,
+        // battle, face-off: none; a boss battle is GameMode::Boss: none).
+        {
+            const uint32_t gm = rq.gameMode;
+            setup.training = !(gm == qbkey::key("p1_quickplay") || gm == qbkey::key("p1_career") ||
+                               gm == qbkey::key("p2_coop") || gm == qbkey::key("p2_quickplay"));
+        }
         setup.difficulty = {rq.difficulty, rq.difficulty2};
         setup.rhythm = {rq.part2Rhythm[0], rq.part2Rhythm[1]};
         setup.bossProps = rq.boss;
