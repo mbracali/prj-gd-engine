@@ -452,9 +452,23 @@ Control scripts (disc scripts) and what they need from the engine:
 Camera settings: `LockTo` (world or a band member), `pos`, `Quat` (3
 components), `FOV` (degrees), optional `lookat` + `lookatbone` +
 `screenoffset`, `time` (morph duration, s), `motion` (`smooth` seen).
-How the engine moves between two settings over a time (curve, `smooth`
-versus default), how `Quat`'s fourth component is formed, and the
-hand-held shake signal: `UNKNOWN` (lab request L-S4).
+Moving between two settings over a time (from code, L-S4 in part):
+progress t = elapsed / duration, where duration = trunc(`time` x 1000)
+ms. The curve depends on `motion`:
+
+- `smooth`: 3t^2 - 2t^3
+- `ease_in`: t^2
+- `ease_out`: 2t - t^2
+- `linear`: t
+
+Camera morphs and the other camera movers start as `smooth`, so a camera
+setting without a recognised `motion` (none, or `gentle`) moves on the
+smooth curve. Screen-element morphs differ (`screens.md` 1.3).
+
+`Quat`'s fourth component w = sqrt(1 - clamp(x^2 + y^2 + z^2, 0, 1)),
+always >= 0.
+
+The hand-held shake signal is `UNKNOWN` (lab request L-S4, shake only).
 
 ### 2.6 Transitions (song start, encore, end)
 
@@ -515,7 +529,7 @@ forbidden.
 
 - Engine-side order of camera, animation, light and physics evaluation in
   a frame (L-S2).
-- Morph curve, quaternion fourth component, shake signal (L-S4).
+- Shake signal (L-S4; curve and quaternion w resolved from code, 2.5).
 - Same-frame or next-frame start of the next shot after a cut (L-S3).
 - Machine-id reseed: resolved (2.2: website item of the online menu, first
   time only). Star power camera trigger: resolved (2.7).
