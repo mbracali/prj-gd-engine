@@ -165,6 +165,8 @@ private:
     std::vector<std::pair<std::string, std::string>> capStates_;  // capshots: flow state, capture name
     bool capShot_ = false;
     double capDownAt_ = -1;
+    std::vector<uint32_t> traceIds_;  // trace:
+    double traceUntil_ = -1, traceAt_ = -1;
     int mouseStates_ = 0, mouseStatesWith_ = 0, mouseItems_ = 0, mouseItemsOk_ = 0, mouseItemsOff_ = 0, mousePills_ = 0, mousePillsOk_ = 0;
     std::vector<std::string> mouseFails_;
     void mouseStateCheck(FrontEnd& fe, const std::string& state);

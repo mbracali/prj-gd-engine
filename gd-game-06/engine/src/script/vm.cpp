@@ -9,6 +9,7 @@
 #include <SDL3/SDL_timer.h>
 
 #include <algorithm>
+#include <cstring>
 #include <cmath>
 #include <stdexcept>
 
@@ -163,8 +164,14 @@ struct Exec {
         case kName: {
             // A call inside an expression (`( StructureContains structure = s boss )`):
             // a native or script name followed by its parameters [C data].
+            // A bare name in an expression (gameplay-notes-r2.md U1): a name
+            // value (checksum); a native's name is called in place with the
+            // parameters that follow (int 1 / 0); a script's name is never
+            // called, except as the whole condition of `fastif ( name )` /
+            // `if ( name )` (open, kept).
             const uint32_t n = k.u;
-            const bool callable = vm.hasNative(n) || (vm.globals().find(n) && vm.globals().find(n)->type == qb::Type::Script);
+            const bool native = vm.hasNative(n);
+            const bool script = !native && vm.globals().find(n) && vm.globals().find(n)->type == qb::Type::Script;
             const Op next = i + 1 < t.size() ? t[i + 1].op : kEndOfLine;
             const bool operandFollows = next == kName || next == kArg || next == kStartStruct || next == kInlineStruct ||
                                         next == kInlineStruct2 || next == kAllArgs;
@@ -178,13 +185,18 @@ struct Exec {
                 ++i;
                 return Vm::makeKey(n);
             }
-            if (parens > 0 && callable && operandFollows) {
+            if (parens > 0 && native && operandFollows) {
                 ++i;
                 qb::Struct p = params();
                 return Vm::makeInt(vm.callForValue(run, n, p) ? 1 : 0);
             }
-            if (parens > 0 && callable && (next == kCloseParen || next == kOr || next == kAnd)) {
-                // A call without parameters (`( IsXenon )`).
+            if (parens > 0 && native && (next == kCloseParen || next == kOr || next == kAnd)) {
+                // A native call without parameters (`( IsXenon )`).
+                ++i;
+                qb::Struct p;
+                return Vm::makeInt(vm.callForValue(run, n, p) ? 1 : 0);
+            }
+            if (script && wholeIfCondition(i)) {
                 ++i;
                 qb::Struct p;
                 return Vm::makeInt(vm.callForValue(run, n, p) ? 1 : 0);
@@ -428,6 +440,51 @@ struct Exec {
         }
     }
 
+    // `fastif ( name )` / `if ( name )` with nothing else on the line: the
+    // name at `at` is the condition's only operand (U1 leaves its rule open).
+    bool wholeIfCondition(size_t at) const {
+        size_t a = at;
+        while (a > 0 && t[a - 1].op == kNop) --a;
+        if (a == 0 || t[a - 1].op != kOpenParen) return false;
+        size_t b = a - 1;
+        while (b > 0 && t[b - 1].op == kNop) --b;
+        if (b == 0 || (t[b - 1].op != kFastIf && t[b - 1].op != kIf)) return false;
+        size_t c = at + 1;
+        while (c < t.size() && t[c].op == kNop) ++c;
+        if (c >= t.size() || t[c].op != kCloseParen) return false;
+        ++c;
+        while (c < t.size() && t[c].op == kNop) ++c;
+        return c >= t.size() || isEnd(t[c].op);
+    }
+
+    // A comparison operand: a name reads the global it names, following
+    // alias chains (a global holding a name), down to a value; a name with
+    // no global, or naming a script / struct / array, stays the name (U1).
+    qb::Value compareOperand(const qb::Value& v0) const {
+        qb::Value v = v0;
+        for (int depth = 0; depth < 8 && (v.type == qb::Type::Key || v.type == qb::Type::KeyPtr); ++depth) {
+            const qb::Value* g = vm.global(v.key);
+            if (!g) break;
+            if (g->type == qb::Type::Key || g->type == qb::Type::KeyPtr) {
+                v = *g;
+                continue;
+            }
+            if (g->type == qb::Type::Int || g->type == qb::Type::Float || g->type == qb::Type::String || g->type == qb::Type::WString ||
+                g->type == qb::Type::Pair || g->type == qb::Type::Vector)
+                v = *g;
+            break;
+        }
+        return v;
+    }
+
+    // or / and (U1): an int by its value, a float when non-zero; anything
+    // else (names included) is 0.
+    static bool logical(const qb::Value& v) {
+        if (v.type == qb::Type::Int) return v.i != 0;
+        if (v.type == qb::Type::Float) return v.f[0] != 0;
+        return false;
+    }
+
     qb::Value binary(Op op, const qb::Value& a0, const qb::Value& b0) {
         // A key naming a global number / pair / vector stands for its value
         // (`pair:(1.0, 0.0) * <arg> column_x`, column_x = FormatText's
@@ -440,8 +497,11 @@ struct Exec {
             return v;
         };
         const bool arith = op == kAdd || op == kMinus || op == kMultiply || op == kDivide;
-        const qb::Value& a = arith ? deref(a0) : a0;
-        const qb::Value& b = arith ? deref(b0) : b0;
+        const bool compare = op == kLessThan || op == kLessThanEqual || op == kGreaterThan || op == kGreaterThanEqual || op == kSameAs ||
+                             op == kEquals || op == kNotEqual;
+        const qb::Value ca = compare ? compareOperand(a0) : qb::Value{}, cb = compare ? compareOperand(b0) : qb::Value{};
+        const qb::Value& a = arith ? deref(a0) : compare ? ca : a0;
+        const qb::Value& b = arith ? deref(b0) : compare ? cb : b0;
         const bool anyFloat = a.type == qb::Type::Float || b.type == qb::Type::Float;
         auto numeric = [](const qb::Value& v) { return v.type == qb::Type::Int || v.type == qb::Type::Float; };
         switch (op) {
@@ -501,9 +561,9 @@ struct Exec {
             return Vm::makeInt(op != kNotEqual ? eq : !eq);
         }
         case kAnd:
-        case kAnd2: return Vm::makeInt(Vm::truth(a) && Vm::truth(b));
+        case kAnd2: return Vm::makeInt(logical(a) && logical(b));
         case kOr:
-        case kOr2: return Vm::makeInt(Vm::truth(a) || Vm::truth(b));
+        case kOr2: return Vm::makeInt(logical(a) || logical(b));
         case kXor: return Vm::makeInt(Vm::truth(a) != Vm::truth(b));
         default: return none();
         }
@@ -1116,7 +1176,16 @@ bool Vm::evalCondition(Exec& ex) {
         ++stats_.calls;
         value = callForValue(ex.run, ex.t[at].u, p);
     } else {
-        value = truth(ex.expression());
+        // A condition's value (U1): true iff its raw 32-bit value is not 0
+        // (-0.0 counts true); a name (no global, not a script / native) is true.
+        const qb::Value c = ex.expression();
+        if (c.type == qb::Type::Float) {
+            uint32_t bits;
+            std::memcpy(&bits, &c.f[0], sizeof bits);
+            value = bits != 0;
+        } else {
+            value = truth(c);
+        }
     }
     // The rest of the line belongs to the condition.
     while (ex.i < ex.t.size() && !isEnd(ex.t[ex.i].op)) ++ex.i;

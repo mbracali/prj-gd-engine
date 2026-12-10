@@ -1128,6 +1128,18 @@ Walk::Walk(const std::string& name) : name_(name) {
         steps_.push_back({"practice_select_difficulty_fs", {C}, 20000});
         steps_.push_back({"practice_select_song_section_fs", {Op("cap:ui_34_practice_section", 2000), D, C, Op(C, 800)}, 20000});
         steps_.push_back({"practice_select_speed_fs", {Op("cap:ui_35_practice_speed", 1500), B}, 20000});
+    } else if (name == "morphs") {
+        // The reference videos' morphs, traced every frame (trace:): the main
+        // menu's Up from QUICKPLAY to CAREER (ui_03: main_menu_highlight /
+        // unhighlight, wiggle_hilite) and the set list's Down from song 1 to
+        // song 2 (ui_06: setlist_scroll, set_song_icon's clipart fade)
+        // (development aid).
+        const Action U = Action::Up;
+        steps_ = boot;
+        steps_.push_back({"main_menu_fs", {Op(D, 1500), Op("trace:main_menu_career_HL,main_menu_quickplay_HL,main_menu_career_text,main_menu_quickplay_text:1000", 2000), Op(U, 0),
+                                           Op(D, 1500), C}, 10000});  // QUICKPLAY
+        steps_.push_back({"quickplay_select_difficulty_fs", {C}, 20000});
+        steps_.push_back({"quickplay_setlist_fs", {Op("trace:sl_clipart,scrolling_setlist,sl_highlight:1200", 3000), Op(D, 0), Op("cap:setlist_after_down", 1500)}, 20000});
     } else if (name == "capnav_boot") {
         // The boot's press any button, then the memory card sequence's
         // popup (load successful when a save exists: run it twice on one
@@ -1488,6 +1500,16 @@ std::vector<Walk::Press> Walk::fuzzStep(FrontEnd& fe, bool songPlaying, double n
 
 std::vector<Walk::Press> Walk::update(FrontEnd& fe, bool songPlaying, double now, WalkHost* host, const std::string& port) {
     std::vector<Press> out;
+    // trace:: each traced element's drawn state every frame until the end (morph timing).
+    if (traceUntil_ >= 0) {
+        if (traceAt_ < 0) traceAt_ = now;
+        for (uint32_t id : traceIds_)
+            if (const ui::Element* e = fe.ui().find(id))
+                std::printf("  trace: %.1f ms %s pos (%.2f, %.2f) scale (%.4f, %.4f) alpha %.4f rgba %d,%d,%d,%d rect (%.1f, %.1f)-(%.1f, %.1f)\n", now - traceAt_,
+                            qbkey::name(id).c_str(), double(e->x), double(e->y), double(e->sx), double(e->sy), double(e->alpha), e->rgba[0], e->rgba[1],
+                            e->rgba[2], e->rgba[3], double(e->bx0), double(e->by0), double(e->bx1), double(e->by1));
+        if (now - traceAt_ >= traceUntil_) traceUntil_ = -1;
+    }
     if ((uitest_ || mouseEnum_ || !capStates_.empty()) && step_ >= steps_.size() - 1 && reachedAt_ >= 0 && key_ >= steps_.back().keys.size()) {
         if (!done()) uiStep(fe, now);
         return out;
@@ -2112,6 +2134,19 @@ bool Walk::act(const std::string& what, FrontEnd& fe, WalkHost& host) {
         std::printf("capshots: %s (%s)\n", rest("cap:").c_str(), flowState(fe).c_str());
         logDrawn(fe, std::string());
         if (const char* dir = SDL_getenv("GD06_WALK_SHOTS")) Canvas::shotPath = std::string(dir) + "/" + rest("cap:") + ".bmp";
+        return true;
+    }
+    if (starts("trace:")) {  // trace:<id>[,<id>...]:<ms>: those elements' state logged every frame from now for <ms> (morph timing)
+        const std::string r = rest("trace:");
+        const size_t c = r.rfind(':');
+        traceIds_.clear();
+        for (size_t a = 0; a < c;) {
+            size_t b = r.find(',', a);
+            if (b == std::string::npos || b > c) b = c;
+            traceIds_.push_back(qbkey::key(r.substr(a, b - a).c_str()));
+            a = b + 1;
+        }
+        traceUntil_ = std::atof(r.c_str() + c + 1), traceAt_ = -1;
         return true;
     }
     if (starts("check:drawntext:")) {  // check:drawntext:<prefix>: an element drawn in the last frame has text starting so
