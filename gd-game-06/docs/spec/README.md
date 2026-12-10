@@ -11,6 +11,8 @@ Phase 1 (Study), session 1, 2026-12-09.
 | `formats.md` | every file type on the disc: containers, inner types, fields |
 | `boot.md` | boot sequence with timings, script system behaviour, one frame of the main loop, natives the boot scripts need |
 | `stage.md` | venues and band per song, camera system (notes, shot tables, choice, timing), light show, band animation triggers, stage tape format and lab requests (phase 7) |
+| `screens.md` | every screen: conventions (screen space, element tree, morphs, fonts, colours), the 228 flow states, capture checks, song intro timings, the HUD for 1 and 2 players (placement, element tables, entry move, animations), open items L-U1..L-U3 (phase 6) |
+| `screens-elements.md` | generated: every element and animation each screen script builds, with the data values |
 
 ## Systems
 
