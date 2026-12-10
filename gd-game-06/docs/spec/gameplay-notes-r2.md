@@ -60,3 +60,49 @@ per player (`p1_star_ready`, `p2_star_ready`) and uses the shared global
   - Whether the start event runs the drain once per player (two
     `player_status`) or once for the detecting player: `UNKNOWN` from
     this code (lab: per-player drain start).
+
+## A. Sustain points across a fret-bar boundary (`gameplay-guitar.md` 4, step 1)
+
+The spacing in step 1 is neither the bar at the previous point nor the
+bar at "now". Two facts come from the code.
+
+- Step 1 divides by the player's current beat value,
+  `playline_song_beat_time` in the `player_status`. The sustain step
+  never looks the bar up itself.
+- That value is written once per gameframe by the per-player fret-bar
+  tempo script (`fretbar_update_tempo`). The script walks the fret bars
+  in order. For each bar at or before its clock (bar time converted to
+  float and compared: it moves on when clock >= bar), it sets
+  `playline_song_beat_time` = next bar - this bar (integer ms) and
+  `playline_song_measure_time` = beats per measure x that spacing. Its
+  clock is float32(song time x 1000 + its time offset), on the same song
+  clock as the sustain's "now".
+
+Result: the spacing for frame f is the spacing of the last fret bar at or
+before (previous frame's song time x 1000 + 50). It does not depend on
+where the previous point is.
+
+- For a frame that follows a counting frame, this is the same as "the
+  bar at the previous point", which is why the previous-point rule
+  fitted dreampolice.
+- It differs when the previous point is older than the previous frame.
+  On kingofrock line 4732, the first counting frame after the strike
+  still holds the start point: the start point is before 70,789, but
+  the previous frame + 50 is past it, so the spacing is 608.
+- Checked with a replay of step 1, step 2 (whole-part pays >= 2) and the
+  countdown finish against the score on every sustain frame of the
+  probe tapes:
+  - `dreampolice_expert_sustain-pct`: 3,287 of 3,287 frames.
+  - `kingofrock_expert_sustain-pct`: 4,523 of 4,523 frames, including
+    the pays at 4,733 / 4,736.
+- Comparison with the other rules:
+  - Previous-point rule: kingofrock 47 wrong, dreampolice 0.
+  - "Now" rule: 11 / 10 wrong.
+  - Range of the offset that fits both tapes: the bar at (this frame's
+    song time x 1000 + x) fits for x in 31.5 to 34.5 ms only, so the
+    lead is equal to "previous frame + 50" (33.33) and not to
+    `check_time_early` x 1000 = 116.
+- `UNKNOWN`: why the tempo script's effective lead is 50 ms past the
+  previous frame. The script's time offset parameter is
+  (`check_time_early` x 1000) + gem offset; the frame order of the
+  script against the hold check; the lab's lag calibration.
