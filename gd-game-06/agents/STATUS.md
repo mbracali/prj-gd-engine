@@ -31,7 +31,6 @@ Partial: lab 240 FPS, bot-slow last frame. Prove: everything below except those 
 - bot-slow last frame.
 
 ## Pending code
-- ui/song_screen.cpp: live boss KO must call SongEnd::bossKo(lostMs_, deltaS) instead of failed() (round 30); do after the render agent commits song_screen.cpp.
 
 ## Research queue (next research agent)
 
