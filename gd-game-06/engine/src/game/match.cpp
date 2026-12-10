@@ -148,6 +148,19 @@ double gemLeadMs(const Globals* g, int difficulty, bool twoPlayers, double lagCa
 bool Match::start(const Chart& chart, const Tuning& tuning, const Globals* g, const MatchSetup& setup, uint32_t bossProps, std::string& err) {
     setup_ = setup;
     tuning_ = &tuning;
+    // points_per_note / points_per_note_per_beat for the global
+    // current_difficulty (player 1's): CalcSongScoreInfo reads them so
+    // (gameplay-notes-r2.md Round 14).
+    {
+        static const char* const kDiff[4] = {"easy", "medium", "hard", "expert"};
+        const uint32_t dk = qbkey::key(kDiff[std::clamp(setup.difficulty[0], 0, 3)]);
+        auto byDiff = [&](const char* name, float def) {
+            const qb::Value* v = g ? g->find(qbkey::key(name)) : nullptr;
+            const qb::Value* f = v && v->st ? g->field(*v->st, dk) : nullptr;
+            return f && (f->type == qb::Type::Float || f->type == qb::Type::Int) ? f->number() : def;
+        };
+        simPpn_ = byDiff("points_per_note", 50.0f), simPpnpb_ = byDiff("points_per_note_per_beat", 25.0f);
+    }
     rng_.seed(setup.seed);
     n_ = setup.mode == GameMode::Solo ? 1 : 2;
     const bool battle = setup.mode == GameMode::Battle || setup.mode == GameMode::Boss;
@@ -277,10 +290,10 @@ void Match::scoreInfo(Side& s, const NoteTrack& t) const {
     // sim_bot_score, float32 throughout: the notes counted (face-off: the
     // player's own sections, the track already filtered; time >= the start
     // time), the multiplier by the counted note's number (1-9 x1, 10-19 x2,
-    // 20-29 x3, then x4); each gem f32(50 x mult + sim); a sustain (L > 0.5
+    // 20-29 x3, then x4); each gem f32(ppn x mult + sim); a sustain (L > 0.5
     // x the first spacing and L > that x whammy_shorten) its fractional
     // beats of the full length over the fret-bar grid, each piece
-    // f32(f32(piece / spacing) x 25 + acc), rounded half up once, then
+    // f32(f32(piece / spacing) x ppnpb + acc), rounded half up once, then
     // f32(points x mult + sim).
     const float first = float(t.firstBeatMs);
     const float shorten = tuning_ ? tuning_->whammyShorten : 0.25f;
@@ -291,7 +304,7 @@ void Match::scoreInfo(Side& s, const NoteTrack& t) const {
         if (double(n.time) < setup_.startMs) continue;
         ++c;
         const float mult = c < 10 ? 1.0f : c < 20 ? 2.0f : c < 30 ? 3.0f : 4.0f;
-        for (int g = 0; g < n.fretCount(); ++g) sim = std::fma(50.0f, mult, sim);
+        for (int g = 0; g < n.fretCount(); ++g) sim = std::fma(simPpn_, mult, sim);
         const float L = float(n.length);
         if (L > 0.5f * first && L - first * shorten > 0 && fb.size() >= 2) {
             size_t i = 0;
@@ -301,7 +314,7 @@ void Match::scoreInfo(Side& s, const NoteTrack& t) const {
             while (rem > 0 && i + 1 < fb.size()) {
                 const double piece = std::min(double(fb[i + 1]) - pos, rem);
                 const float q = float(piece) / float(fb[i + 1] - fb[i]);
-                acc = std::fma(q, 25.0f, acc);
+                acc = std::fma(q, simPpnpb_, acc);
                 rem -= piece, pos = fb[i + 1], ++i;
             }
             const int points = int(acc + 0.5f);

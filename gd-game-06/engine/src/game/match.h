@@ -246,6 +246,7 @@ private:
     BossProps boss_;
     Outcome outcome_ = Outcome::None;
     double lastNoteEnd_ = 0;
+    float simPpn_ = 50, simPpnpb_ = 25;  // CalcSongScoreInfo's points per note / per beat
     double raiseAxeStart_ = -1;  // the prompt script's first run (song ms), -1: none
     int raiseAxeBy_ = 0;
     // show_coop_raise_axe_for_starpower: queued on the first press, run from

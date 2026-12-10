@@ -187,6 +187,11 @@ bool SongScreen::start(const Disc& disc, const Globals& g, const SongInfo& song,
     drawOffsetMs_ = setup.drawOffsetMs();
     match_ = std::make_unique<Match>();
     if (!match_->start(chart_, tuning_, &g, ms, setup.bossProps, error)) return false;
+    // p2_faceoff only (faceoff_volumes_init): the guitar volume walk over
+    // each player's sections at check_time_early x 1000 + the input offset.
+    faceOffVolumeOn_ = ms.mode == GameMode::FaceOff;
+    faceOffVolume_ = faceOffVolumeOn_ ? FaceOffVolume(chart_.faceOffP1, chart_.faceOffP2, double(tuning_.checkTimeEarly) * 1000.0 + ms.inputOffsetMs)
+                                      : FaceOffVolume();
     player_ = &match_->player(0);
     if (match_->lastNoteEndMs() <= 0) {
         error = song.name + " has no " + difficultyName(difficulty_) + " chart for this mode";
@@ -404,6 +409,11 @@ void SongScreen::tick(double nowMs, Mixer& mixer) {
             strum_[p] = false;
         }
         match_->frame(stepMs_, stepDt, in);
+        // The face-off volume walk runs in the per-frame update (before the
+        // hit / miss events); its writes applied to the one guitar track:
+        // audible while either player's volume is up (how UpdateGuitarVolume
+        // combines the two: UNKNOWN, chosen).
+        if (faceOffVolumeOn_ && faceOffVolume_.step(stepMs_)) mixer.setGuitarAudible(faceOffVolume_.volume(0) > 0 || faceOffVolume_.volume(1) > 0);
         for (int p = 0; p < match_->players(); ++p) shownHeld_[size_t(p)] = match_->shownInput(p).frets;
         // The venue's update (the band's animation and physics) waits for
         // the frame's physics step, after the scripts (boot.md 4.5 steps 3, 4: physics()).

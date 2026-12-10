@@ -7,6 +7,7 @@
 #include <cstdio>
 #include <cstdlib>
 
+#include "game/faceoff_volume.h"
 #include "game/autoplay.h"
 #include "game/chart.h"
 #include "game/match.h"
@@ -652,6 +653,30 @@ bool inputRows(const NoteTrack& track, const Tuning& tu, std::string& why) {
 }
 
 bool playChart(const Globals& g, const SongInfo& song, const Chart& chart, PlayTotals& t, std::string& why) {
+    // Face-off guitar volume (notes Round 7) on dreampolice's sections, at
+    // 60 fps with no hit / miss writes: while exactly one player is in a
+    // section that player's volume is 100 and the other's 0; each edge seen.
+    if (song.name == "dreampolice" && !chart.faceOffP1.empty() && !chart.faceOffP2.empty()) {
+        FaceOffVolume v(chart.faceOffP1, chart.faceOffP2, 0.0);
+        bool prev[2] = {false, false};
+        double end = 0;
+        for (const auto* list : {&chart.faceOffP1, &chart.faceOffP2})
+            for (const ChartPhrase& c : *list) end = std::max(end, double(c.time) + c.length);
+        for (double now = 0; now < end + 1000.0; now += 1000.0 / 60.0) {
+            v.step(now);
+            for (int p = 0; p < 2; ++p)
+                if (v.inside(p) != prev[p]) ++t.faceOffVolumeEdges, prev[p] = v.inside(p);
+            if (v.inside(0) != v.inside(1)) {
+                const int a = v.inside(0) ? 0 : 1;
+                if (v.volume(a) != 100 || v.volume(1 - a) != 0) {
+                    why = "face-off volume at " + std::to_string(int(now)) + " ms: p" + std::to_string(a + 1) + " alone in a section, volumes " +
+                          std::to_string(int(v.volume(0))) + " / " + std::to_string(int(v.volume(1))) + ", want it 100 and the other 0";
+                    return false;
+                }
+            }
+        }
+        if (t.faceOffVolumeEdges == 0) return why = "face-off volume: no section edge walked on dreampolice", false;
+    }
     Tuning tu;
     if (!t.tuningLoaded) {
         if (!tu.load(g)) return why = "the gameplay tuning is incomplete", false;
@@ -914,6 +939,7 @@ void printPlayTotals(const PlayTotals& t) {
     std::printf("two players: co-op %zu charts (%zu notes, Star Power raised together %zu times), battles %zu (%zu attacks, %zu KOs)\n",
                 t.coopCharts, t.coopNotes, t.coopStarPower, t.battles, t.battleAttacks, t.battleKos);
     std::printf("battle Double Notes (G-06): %zu notes built while on, none flagged HOPO\n", t.doubleNotesBuilt);
+    std::printf("face-off volume (notes Round 7): %zu section edges on dreampolice, the player alone in a section at 100, the other 0\n", t.faceOffVolumeEdges);
     std::printf("co-op star power (gameplay-bass.md 2): meters equal on every frame, %zu drain frames at the co-op rate %s\n", t.coopDrainFrames,
                 t.coopDrainFrames ? "checked" : "(none)");
     std::printf("overstrum during a sustain: %zu sustains cut, %zu not ended\n", t.overstrumCuts, t.overstrumCutFails);

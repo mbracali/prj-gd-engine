@@ -11,6 +11,7 @@
 #include "data/qb.h"
 #include "game/autoplay.h"
 #include "game/chart.h"
+#include "game/faceoff_volume.h"
 #include "game/match.h"
 #include "game/note_track.h"
 #include "game/player.h"
@@ -229,6 +230,8 @@ private:
     float speed_ = 1;         // setslomo's speed (practice)
     SyncCheck sync_;
     bool devilFinish_ = false;
+    FaceOffVolume faceOffVolume_;  // p2_faceoff's section volume walk (notes Round 7)
+    bool faceOffVolumeOn_ = false;
     std::array<bool, 2> muted_{true, true};  // guitar_volume = 0 (a miss then pulses the highway)
     bool twoPlayers_ = false, hud2pOk_ = false;
     bool highwayOk_ = false;
