@@ -257,6 +257,8 @@ public:
     // (default 8,000), in ms [C data].
     static double winDelayMs(const Globals& g);
     static double wonTransitionMs(const Globals& g);
+    // Default_SongLost_Transition's time (default 8,000) [C data].
+    static double lostTransitionMs(const Globals& g);
     // `leadInStartMs`: the song timer's value before its first step.
     void start(double endMs, double leadInStartMs, double winDelayMs, double transitionMs) {
         *this = SongEnd{};
@@ -268,6 +270,12 @@ public:
     bool frame(float deltaS, Match& m);
     // A walk's forced end: song_won on this frame.
     void forceWon();
+    // The song failed on this frame: the song-lost transition's `ms`, counted
+    // from the next frame, then the timer stops (MATCH G-28: the failing miss
+    // on frame 1050, the last timer step on frame 1530, 480 frames later).
+    void failed(double ms) {
+        if (stage_ < Stage::TransitionWait) wait(Stage::TransitionWait, ms);
+    }
     bool won() const { return stage_ >= Stage::Transition; }
     double endMs() const { return endMs_; }
     // False once the game is paused after the transition: from the next

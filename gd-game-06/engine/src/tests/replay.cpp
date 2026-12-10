@@ -8,7 +8,9 @@
 #include <cstdlib>
 #include <exception>
 #include <filesystem>
+#include <map>
 #include <fstream>
+#include <array>
 #include <memory>
 #include <string>
 #include <utility>
@@ -83,6 +85,48 @@ bool parseLine(const std::string& s, std::vector<std::string>& v, int& format, s
     return true;
 }
 
+// Format 4 (tapes.md "Format 4: two players"): player 1's line of format 1
+// or 3, then a last key "p2": player 2's keys. Splits the line into player
+// 1's object and player 2's object text; false when there is no p2.
+bool splitP2(const std::string& s, std::string& p1, std::string& p2) {
+    const std::string key = ",\"p2\":{";
+    const size_t at = s.rfind(key);
+    if (at == std::string::npos || s.size() < 2 || s.compare(s.size() - 2, 2, "}}") != 0) return false;
+    p1 = s.substr(0, at) + "}";
+    p2 = s.substr(at + key.size() - 1, s.size() - 1 - (at + key.size() - 1));
+    return true;
+}
+
+// Player 2's object, its values stored at the indices of kKeys (the same
+// names): buttons .. total_notes, then on controller tapes star_power_button
+// and whammy_raw. `controller`: those two expected.
+bool parseP2(const std::string& s, std::vector<std::string>& v, bool controller, std::string& err) {
+    static const size_t kIdx[] = {3, 4, 5, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18};
+    const size_t count = controller ? 15 : 13;
+    v.assign(kKeyCount, std::string());
+    size_t o = 0;
+    if (s.empty() || s[o++] != '{') return err = "p2: not an object", false;
+    for (size_t j = 0; j < count; ++j) {
+        const size_t k = kIdx[j];
+        const std::string want = std::string("\"") + kKeys[k] + "\":";
+        if (s.compare(o, want.size(), want) != 0) return err = std::string("p2: expected key ") + kKeys[k], false;
+        o += want.size();
+        size_t e = o;
+        while (e < s.size() && s[e] != ',' && s[e] != '}') ++e;
+        v[k] = s.substr(o, e - o);
+        o = e;
+        if (j + 1 == count) {
+            if (o >= s.size() || s[o] != '}') return err = "p2: keys after " + std::string(kKeys[k]), false;
+            ++o;
+        } else {
+            if (o >= s.size() || s[o] != ',') return err = std::string("p2: after ") + kKeys[k], false;
+            ++o;
+        }
+    }
+    if (o != s.size()) return err = "p2: text after the object", false;
+    return true;
+}
+
 // buttons: one hex digit a fret, green 0x10000 .. orange 0x1 -> bit 0 green .. bit 4 orange.
 uint8_t fretsOf(long b) {
     uint8_t f = 0;
@@ -100,7 +144,20 @@ std::string fmtFloat(float f) {
 struct Name {
     std::string song, difficulty, inputs;
     int diff = -1;
+    // Format 4: <mode>-<p1 part>-<p1 difficulty>-<p2 part>-<p2 difficulty>.
+    std::string mode;  // "" one player; coop, faceoff, battle
+    std::array<Part, 2> part{Part::Guitar, Part::Guitar};
+    std::array<int, 2> diffs{-1, -1};
 };
+
+int difficultyOf(const std::string& s) {
+    for (int d = 0; d < kDifficulties; ++d) {
+        std::string dn = difficultyName(d);
+        for (char& c : dn) c = char(std::tolower(static_cast<unsigned char>(c)));
+        if (dn == s) return d;
+    }
+    return -1;
+}
 // <song>_<difficulty>_<inputs>_<n>.jsonl
 bool parseName(const std::string& file, Name& n) {
     std::string stem = fs::path(file).filename().string();
@@ -115,12 +172,28 @@ bool parseName(const std::string& file, Name& n) {
     if (parts.size() < 4) return false;
     n.inputs = parts[parts.size() - 2];
     n.difficulty = parts[parts.size() - 3];
-    for (int d = 0; d < kDifficulties; ++d) {
-        std::string dn = difficultyName(d);
-        for (char& c : dn) c = char(std::tolower(static_cast<unsigned char>(c)));
-        if (dn == n.difficulty) n.diff = d;
-    }
     for (size_t i = 0; i + 3 < parts.size(); ++i) n.song += (i ? "_" : "") + parts[i];
+    if (n.difficulty.find('-') != std::string::npos) {
+        std::vector<std::string> f;
+        for (size_t a = 0, b; a <= n.difficulty.size(); a = b + 1) {
+            b = n.difficulty.find('-', a);
+            if (b == std::string::npos) b = n.difficulty.size();
+            f.push_back(n.difficulty.substr(a, b - a));
+        }
+        if (f.size() != 5 || (f[0] != "coop" && f[0] != "faceoff" && f[0] != "battle")) return false;
+        n.mode = f[0];
+        for (int p = 0; p < 2; ++p) {
+            const std::string& part = f[size_t(1 + 2 * p)];
+            if (part != "guitar" && part != "bass") return false;
+            n.part[size_t(p)] = part == "bass" ? Part::Rhythm : Part::Guitar;
+            n.diffs[size_t(p)] = difficultyOf(f[size_t(2 + 2 * p)]);
+            if (n.diffs[size_t(p)] < 0) return false;
+        }
+        n.diff = n.diffs[0];
+        return !n.song.empty();
+    }
+    n.diff = difficultyOf(n.difficulty);
+    n.diffs = {n.diff, n.diff};
     return n.diff >= 0 && !n.song.empty();
 }
 
@@ -132,14 +205,18 @@ struct Context {
 };
 
 // One tape; prints its end line. Returns true when identical.
-bool replayTape(Context& cx, const std::string& path) {
+bool replayTape(Context& cx, const std::string& path, std::string& group) {
     const std::string name = fs::path(path).filename().string();
     auto end = [&](const std::string& what) {
         std::printf("replay: %s: %s\n", name.c_str(), what.c_str());
         return false;
     };
     Name nm;
-    if (!parseName(path, nm)) return end("cannot read the name (<song>_<difficulty>_<inputs>_<n>.jsonl)");
+    group = "guitar";
+    if (!parseName(path, nm))
+        return end("cannot read the name (<song>_<difficulty>_<inputs>_<n>.jsonl, or <song>_<mode>-<part>-<difficulty>-<part>-<difficulty>_<inputs>_<n>.jsonl)");
+    const bool two = !nm.mode.empty();
+    if (two) group = nm.mode;
     const SongInfo* song = nullptr;
     for (const SongInfo& s : cx.songs.songs())
         if (s.name == nm.song) song = &s;
@@ -150,12 +227,13 @@ bool replayTape(Context& cx, const std::string& path) {
     } catch (const std::exception& e) {
         return end(std::string("chart: ") + e.what());
     }
-    // As the song screen sets up one player's quickplay guitar (ui/song_screen.cpp).
+    // As the song screen sets up one player's quickplay guitar (ui/song_screen.cpp);
+    // format 4: the two players of the name's mode, parts and difficulties.
     MatchSetup ms;
-    ms.mode = GameMode::Solo;
-    ms.players = 1;
-    ms.part = {Part::Guitar, Part::Guitar};
-    ms.difficulty = {nm.diff, nm.diff};
+    ms.mode = !two ? GameMode::Solo : nm.mode == "coop" ? GameMode::Coop : nm.mode == "faceoff" ? GameMode::FaceOff : GameMode::Battle;
+    ms.players = two ? 2 : 1;
+    ms.part = two ? nm.part : std::array<Part, 2>{Part::Guitar, Part::Guitar};
+    ms.difficulty = nm.diffs;
     ms.autoplay = {false, false};
     ms.hopoScale = song->hammerOnMeasureScale > 0 ? song->hammerOnMeasureScale : cx.tuning.defaultHammerOnMeasureScale;
     ms.useCoopTracks = song->useCoopNotetracks;
@@ -166,7 +244,7 @@ bool replayTape(Context& cx, const std::string& path) {
     Match match;
     std::string err;
     if (!match.start(chart, cx.tuning, &cx.globals, ms, 0, err)) return end("cannot start: " + err);
-    match.player(0).clearEvents();
+    for (int p = 0; p < match.players(); ++p) match.player(p).clearEvents();
     // The song's end as the song screen runs it (SongEnd, gameplay-guitar.md 8).
     SongEnd songEnd;
     songEnd.start(SongEnd::endTimeMs(chart, song->useCoopNotetracks), kLeadInS * 1000.0, SongEnd::winDelayMs(cx.globals),
@@ -188,10 +266,16 @@ bool replayTape(Context& cx, const std::string& path) {
     // (gameplay-guitar.md 2), so they are fed one frame later; line 0 of a
     // bot tape gets no input. Controller tapes feed line N into frame N.
     const bool bot = nm.inputs == "bot";
-    FrameInput late;
+    FrameInput late, late2;
+    std::vector<std::string> v2;
+    std::string p1Text, p2Text;
     while (std::getline(in, line)) {
         int lineFormat = 0;
-        if (!parseLine(line, v, lineFormat, err)) return end("line " + std::to_string(n) + ": not a format 1, 2 or 3 line (" + err + ")");
+        const bool hasP2 = splitP2(line, p1Text, p2Text);
+        if (hasP2 != two) return end("line " + std::to_string(n) + (two ? ": no p2 object in a two-player tape" : ": a p2 object in a one-player tape"));
+        if (!parseLine(hasP2 ? p1Text : line, v, lineFormat, err)) return end("line " + std::to_string(n) + ": not a format 1, 2, 3 or 4 line (" + err + ")");
+        if (two && lineFormat == 2) return end("line " + std::to_string(n) + ": format 4 holds a format 1 or 3 line");
+        if (two && !parseP2(p2Text, v2, lineFormat == 3, err)) return end("line " + std::to_string(n) + ": " + err);
         if (n == 0) format = lineFormat;
         if (lineFormat != format) return end("line " + std::to_string(n) + ": format " + std::to_string(lineFormat) + " in a format " + std::to_string(format) + " tape");
         if (std::atol(v[0].c_str()) != long(n)) return end("line " + std::to_string(n) + ": tick is " + v[0]);
@@ -209,50 +293,70 @@ bool replayTape(Context& cx, const std::string& path) {
         // Format 2 and 3: the star power button (a one-frame press deploys).
         fi.starPower = format >= 2 && std::atoi(v[17].c_str()) != 0;
         if (bot) std::swap(fi, late);
+        // Format 4: player 2's input, read the same way (one frame late on bot tapes).
+        FrameInput fi2;
+        if (two) {
+            fi2.frets = fretsOf(std::atol(v2[3].c_str()));
+            fi2.strum = std::atoi(v2[4].c_str()) != 0;
+            fi2.whammy = format == 3 ? float(std::atol(v2[18].c_str())) / 32768.0f : 0.0f;
+            fi2.starPower = format == 3 && std::atoi(v2[17].c_str()) != 0;
+            if (bot) std::swap(fi2, late2);
+        }
         // Tilt is not recorded (tapes.md 4): never tilted.
         // Won: nothing is left to judge (as the song screen's tick).
-        if (match.outcome() == Match::Outcome::None && !songEnd.won()) match.frame(t * 1000.0, double(delta) * 1000.0, {fi, FrameInput{}});
-        if (match.outcome() == Match::Outcome::None) songEnd.frame(delta, match);
-        const Player& p = match.player(0);
-        int hits = 0;
-        for (const PlayerEvent& e : p.events())
-            if (e.kind == PlayerEvent::Kind::Hit) ++hits;
-        match.player(0).clearEvents();
-        const PlayerStats& st = p.stats();
+        const bool playing = match.outcome() == Match::Outcome::None;
+        if (playing && !songEnd.won()) match.frame(t * 1000.0, double(delta) * 1000.0, {fi, fi2});
+        // Failed on this frame: the song-lost transition, then the timer stops (G-28).
+        if (playing && match.outcome() == Match::Outcome::Failed) songEnd.failed(SongEnd::lostTransitionMs(cx.globals));
+        else songEnd.frame(delta, match);
         // The random column is diagnostic, not compared (tapes.md "Random
         // draws": venue particle draws); our guitar core draws none.
         if (v[6] != "[]") ++randomLines;
-        // Compare, in the spec's order.
+        // Compare, in the spec's order: player 1, then player 2 (format 4).
         char tb[48];
         std::snprintf(tb, sizeof tb, "%.9f", t);
-        struct Cmp {
-            size_t k;
-            bool same;
-            std::string found;
-        };
-        auto i = [&](size_t k, long found) { return Cmp{k, std::atol(v[k].c_str()) == found, std::to_string(found)}; };
-        auto f = [&](size_t k, float found) { return Cmp{k, std::strtof(v[k].c_str(), nullptr) == found, fmtFloat(found)}; };
-        const Cmp cmp[] = {
-            {1, v[1] == tb, tb},
-            i(7, hits),                      // a hit judged: our judge raises one Hit event a note
-            i(8, hits),
-            i(9, st.notesHit),
-            f(10, float(st.scoreExact)),
-            i(11, st.currentRun),
-            i(12, st.multiplier()),
-            f(13, st.starPower),
-            i(14, st.starPowerActive ? 1 : 0),
-            f(15, st.health),
-            i(16, st.totalNotes),
-        };
-        for (const Cmp& c : cmp)
-            if (!c.same) {
-                char b[512];
-                std::snprintf(b, sizeof b, "first difference at line %zu (song time %s s): %s expected %s, found %s", n, v[1].c_str(), kKeys[c.k],
-                              v[c.k].c_str(), c.found.c_str());
-                end(b);
-                return randomInfo();
-            }
+        if (v[1] != tb) {
+            char b[512];
+            std::snprintf(b, sizeof b, "first difference at line %zu (song time %s s): song_time expected %s, found %s", n, v[1].c_str(), v[1].c_str(), tb);
+            end(b);
+            return randomInfo();
+        }
+        for (int pi = 0; pi < match.players(); ++pi) {
+            const std::vector<std::string>& w = pi ? v2 : v;
+            Player& p = match.player(pi);
+            int hits = 0;
+            for (const PlayerEvent& e : p.events())
+                if (e.kind == PlayerEvent::Kind::Hit) ++hits;
+            p.clearEvents();
+            const PlayerStats& st = p.stats();
+            struct Cmp {
+                size_t k;
+                bool same;
+                std::string found;
+            };
+            auto i = [&](size_t k, long found) { return Cmp{k, std::atol(w[k].c_str()) == found, std::to_string(found)}; };
+            auto f = [&](size_t k, float found) { return Cmp{k, std::strtof(w[k].c_str(), nullptr) == found, fmtFloat(found)}; };
+            const Cmp cmp[] = {
+                i(7, hits),  // a hit judged: our judge raises one Hit event a note
+                i(8, hits),
+                i(9, st.notesHit),
+                f(10, float(st.scoreExact)),
+                i(11, st.currentRun),
+                i(12, st.multiplier()),
+                f(13, st.starPower),
+                i(14, st.starPowerActive ? 1 : 0),
+                f(15, st.health),
+                i(16, st.totalNotes),
+            };
+            for (const Cmp& c : cmp)
+                if (!c.same) {
+                    char b[512];
+                    std::snprintf(b, sizeof b, "first difference at line %zu (song time %s s): %s%s expected %s, found %s", n, v[1].c_str(),
+                                  two ? (pi ? "p2 " : "p1 ") : "", kKeys[c.k], w[c.k].c_str(), c.found.c_str());
+                    end(b);
+                    return randomInfo();
+                }
+        }
         ++n;
     }
     if (!n) return end("empty tape");
@@ -295,9 +399,19 @@ int runReplay(const std::string& discPath, const std::string& tape, const std::s
         std::sort(found.begin(), found.end());
         tapes.insert(tapes.end(), found.begin(), found.end());
     }
+    // Per group: one player's guitar (formats 1-3), then each two-player mode (format 4).
+    std::map<std::string, std::pair<size_t, size_t>> groups;
     size_t same = 0;
-    for (const std::string& t : tapes) same += replayTape(cx, t) ? 1 : 0;
-    // Format 1 tapes are all one player's guitar (lead) part.
-    if (!folder.empty() || tapes.size() > 1) std::printf("guitar: %zu of %zu tapes identical\n", same, tapes.size());
+    for (const std::string& t : tapes) {
+        std::string group;
+        const bool ok = replayTape(cx, t, group);
+        same += ok ? 1 : 0;
+        auto& g = groups[group];
+        g.first += ok ? 1 : 0, ++g.second;
+    }
+    if (!folder.empty() || tapes.size() > 1)
+        for (const char* gname : {"guitar", "coop", "faceoff", "battle"})
+            if (auto it = groups.find(gname); it != groups.end())
+                std::printf("%s: %zu of %zu tapes identical\n", gname, it->second.first, it->second.second);
     return same == tapes.size() && !tapes.empty() ? 0 : 1;
 }

@@ -138,7 +138,10 @@ private:
     struct Sustain;
     // One frame of one live sustain; false once it has ended.
     bool stepSustain(Sustain& s, double now, double dt, const FrameInput& in);
-    void updateStarPower(double now, double dt, const FrameInput& in);
+    void deployStarPower(double now, const FrameInput& in);
+    void drainStarPower(double now, double dt);
+    int drainDelay_ = 0;
+    int noTapNote_ = -1;  // the note a skipping strum made strum-only (gameplay-guitar.md 9)  // frames before the drain starts (G-22)
 
     const NoteTrack& t_;
     const Tuning& tu_;

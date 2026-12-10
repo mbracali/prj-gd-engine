@@ -98,7 +98,9 @@ void Player::changeHealth(bool good, double now) {
         st_.failed = true;
         events_.push_back({PlayerEvent::Kind::Failed, -1, now});
     }
-    if (noFail_ || (!rules_.negativeHealth && rules_.canFail)) st_.health = std::max(st_.health, 0.0f);
+    // The failing miss leaves the meter below 0 (0.0160 - 0.0648 = -0.0488)
+    // and there it stays: no loss once at 0 or below (above) (MATCH G-28).
+    if (noFail_) st_.health = std::max(st_.health, 0.0f);
 }
 
 void Player::addStarPower(float amount) {
@@ -124,6 +126,7 @@ void Player::resetRuns() {
 void Player::activateStarPower(double now) {
     if (st_.starPowerActive || st_.starPower <= 0) return;
     st_.starPowerActive = true;
+    drainDelay_ = 2;  // this frame and the next (drainStarPower)
     ++st_.starPowerUses;
     events_.push_back({PlayerEvent::Kind::StarPowerOn, -1, now});
 }
@@ -177,8 +180,12 @@ void Player::hit(size_t i, double now, bool tap) {
     // (gameplay-guitar.md 4). The sustain part uses the multiplier before
     // the strike (which multiplier the original uses: UNKNOWN).
     updateSustain(now, frameDt_, frameIn_);
-    // Earlier notes the scan passed over are missed [C 0x82120700].
+    // Earlier notes the scan passed over are missed [C 0x82120700]. After a
+    // strum that does so, the next note cannot be tapped: it must be strummed
+    // (gameplay-guitar.md 9; past the next note: UNKNOWN, not blocked).
+    const bool skipped = cur_ < i;
     while (cur_ < i) miss(cur_++, now);
+    noTapNote_ = !tap && skipped ? int(i) + 1 : -1;
     const TrackNote& n = t_.notes[i];
     easyChordHit_ = easyChords && n.chord() ? int(i) : -1;
     ++st_.currentRun;
@@ -283,12 +290,22 @@ bool Player::stepSustain(Sustain& sus_, double now, double dt, const FrameInput&
         // fret-bar spacing now), counted at once, capped at 100 (co-op: the
         // co-op add, not measured).
         if (rules_.starPower && n.phrase >= 0 && !missedPhrase_[size_t(n.phrase)] && !st_.starPowerActive && whammying_)
-            addStarPower(float((rules_.coop ? tu_.starPowerWhammyAddCoop : kStarWhammyGain) * dt / std::max(1.0f, t_.beatAt(float(now)))));
+        {
+            // Every step a 32-bit float (gameplay-guitar.md 7): beat = ms /
+            // 1000; ratio = delta / beat; gain = K x ratio (K 3.3333, co-op 2.5).
+            const float K = rules_.coop ? tu_.starPowerWhammyAddCoop : kStarWhammyGain;
+            const float beat = std::max(1.0f, t_.beatAt(float(now))) / 1000.0f;
+            const float ratio = float(dt / 1000.0) / beat;
+            addStarPower(K * ratio);
+        }
         return true;
     }
     // Released (or killed): ends with no remainder (gameplay-guitar.md 4);
     // health: complete if little was left [C 0x8211C9D0].
-    const double hold = std::max(1.0, sus_.end - sus_.start), left = sus_.end - now;
+    // Measured on the note's chart length (sustain-dropped tape, line 805:
+    // 436 ms, 218 ms left = 50% > whammy_min_hold_pct_short 35%: no gain;
+    // the shortened tail made it 33%) (MATCH G-24).
+    const double hold = std::max(1.0, double(n.length)), left = double(n.time) + double(n.length) - now;
     const bool shortHold = hold < tu_.whammyMinHoldMuteMs;
     if (left <= hold * tu_.whammyMinHoldPct / 100.0 || (shortHold && left <= hold * tu_.whammyMinHoldPctShort / 100.0))
         changeHealth(true, now);
@@ -296,7 +313,7 @@ bool Player::stepSustain(Sustain& sus_, double now, double dt, const FrameInput&
     return false;
 }
 
-void Player::updateStarPower(double now, double dt, const FrameInput& in) {
+void Player::deployStarPower(double now, const FrameInput& in) {
     // Select (or tilt for star_power_trigger_frames frames) deploys at >= 50 [C 0x82112D7C, 0x82112F28].
     // Tilt [C 0x82112EE0-0x82112F90, 0x822AFD90]: byte 1 of the pad record
     // (right stick Y [I]), v = b - 128, as (v -/+ 50) / 77 (-1 .. 1; tilted
@@ -313,7 +330,19 @@ void Player::updateStarPower(double now, double dt, const FrameInput& in) {
     // The trigger (a press): co-op's raise-axe prompt and battle's attacks (Match).
     if (fired && !triggerHeld_) events_.push_back({PlayerEvent::Kind::Trigger, -1, now});
     triggerHeld_ = fired;
+    // Deployed before the judge: a strike on the deploy frame already pays
+    // the star power multiplier (MATCH G-15: line 3100, x8 on the chord).
     if (rules_.starPower && !rules_.coop && !st_.starPowerActive && fired && st_.starPower >= kStarPowerNeeded) activateStarPower(now);
+}
+
+void Player::drainStarPower(double now, double dt) {
+    // The drain starts 2 frames after the deploy frame (MATCH G-22: line 3100
+    // 50, 3101 50, 3102 49.8780251).
+    if (st_.starPowerActive && drainDelay_ > 0) {
+        --drainDelay_;
+        if (fullStarPower) st_.starPower = 100.0f;
+        return;
+    }
     if (st_.starPowerActive) {
         // Drains star_power_drain_rate per measure (co-op: _coop) [C script star_power_activate_and_drain].
         const double measure = std::max(1.0f, t_.measureAt(float(now)));
@@ -347,6 +376,7 @@ void Player::frame(double now, double dt, const FrameInput& raw) {
         whammyQ_[k] = q;
         ++whammyFrame_;
     }
+    deployStarPower(now, in);
     const auto& notes = t_.notes;
     const size_t n = notes.size();
     if (pendingMs_ >= 0) pendingMs_ -= dt;
@@ -445,7 +475,7 @@ void Player::frame(double now, double dt, const FrameInput& raw) {
                 break;
             }
         }
-        if (candidate && k == cur_ && note.hopo && !note.chord() && note.frets == candidate &&
+        if (candidate && k == cur_ && int(k) != noTapNote_ && note.hopo && !note.chord() && note.frets == candidate &&
             double(note.time) > base - HL && double(note.time) <= base + HE) {
             hit(k, now, true);
             // The post-tap window: the time until the note leaves its window,
@@ -468,7 +498,7 @@ void Player::frame(double now, double dt, const FrameInput& raw) {
         pendingMs_ = -1;
     }
     updateSustain(now, dt, in);
-    updateStarPower(now, dt, in);
+    drainStarPower(now, dt);
 }
 
 void Player::startAt(double ms) {

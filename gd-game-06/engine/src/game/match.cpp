@@ -752,6 +752,12 @@ double SongEnd::wonTransitionMs(const Globals& g) {
     return 8000.0;
 }
 
+double SongEnd::lostTransitionMs(const Globals& g) {
+    if (const qb::Value* tr = g.find(qbkey::key("Default_SongLost_Transition")); tr && tr->st)
+        if (const qb::Value* tm = tr->st->find(qbkey::key("time"))) return tm->number();
+    return 8000.0;
+}
+
 bool SongEnd::frame(float deltaS, Match& m) {
     switch (stage_) {
     case Stage::Start:
