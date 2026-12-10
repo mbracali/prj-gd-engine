@@ -519,8 +519,13 @@ last time.
   - There is no clamp: |offset| > 1 turns the camera more than half the
     FOV.
   - Without a look-at, `screenoffset` is ignored.
-  - Multiply order and sign (which way +x turns): UNKNOWN. The VMX matrix
-    code was not decoded.
+  - Multiply order and sign: measured by research 1 at the lab hook
+    (before/after matrices, 110 offset shots, fit within 5e-7). The
+    result is in `stage.md` 2.5, which is the reference; the earlier
+    UNKNOWN here is withdrawn.
+  - Correction to item 0 (lab log point): in those logs row 3 of the
+    output matrix is 0, 0, 0, 1. The camera position is not in that
+    matrix, so my "row 3 = position" was wrong.
 - **Consequence for STAGE_High01:** x = -1.311 at FOV 37 is a yaw of
   24.25 deg against a half-FOV of 18.5 deg. In the angle model the chest
   lands outside the frame (tan 24.25 / tan 18.5 = 1.35) whichever way
