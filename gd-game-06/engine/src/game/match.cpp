@@ -211,12 +211,12 @@ bool Match::start(const Chart& chart, const Tuning& tuning, const Globals* g, co
             r.scoreScale = float((sides_[0].simBotScore + sides_[1].simBotScore) * 0.5 / s.simBotScore);
         r.endCredits = setup.endCredits;
         s.player->setRules(r);
-        s.player->setSongLengthMs(lastNoteEnd_ + 3000.0);
+        s.player->setSongLengthMs(SongEnd::endTimeMs(chart, setup.useCoopTracks));
         if (setup.mode == GameMode::Battle) s.player->setHealth(setup.startHealth[size_t(i)]);
         if (setup.mode == GameMode::Coop) s.player->setPartner(sides_[size_t(1 - i)].player.get());
         if (setup.autoplay[size_t(i)] && !s.bot) s.autoplay = std::make_unique<Autoplay>(s.live, true);
     }
-    for (int i = 0; i < n_; ++i) sides_[size_t(i)].player->setSongLengthMs(lastNoteEnd_ + 3000.0);
+    for (int i = 0; i < n_; ++i) sides_[size_t(i)].player->setSongLengthMs(SongEnd::endTimeMs(chart, setup.useCoopTracks)), sides_[size_t(i)].player->setSpeed(setup.speed);
     if (setup.mode == GameMode::Boss)
         for (const Chart::TimedScript& t : chart.scripts)
             if (t.script == K("boss_battle_begin_deathlick") && t.time >= setup.startMs) deathLickAt_ = t.time;

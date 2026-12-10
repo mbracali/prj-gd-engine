@@ -19,6 +19,12 @@ struct FrameInput {
     bool fretStrum = false;  // the strum came only from a fret press (a joypad, Require Strum off): Easy Chords
     bool starPower = false;  // Select held this frame (deploys at once) [C 0x82112D7C]
     bool tilt = false;       // the guitar tilted this frame (deploys after star_power_trigger_frames frames) [C 0x82112F28]
+    // G-21 (gameplay-notes-r2.md 2): a kind A controller (index >= 4 or
+    // device type 8) and its tilt reading, 0.0 unless the device reports a
+    // tilt sensor. Counted while <= star_tilt_threshold (16.0). input/ fills
+    // these; with tiltDevice false the `tilt` flag above is used.
+    bool tiltDevice = false;
+    float tiltValue = 0.0f;
     float whammy = 0;      // the bar position: raw axis / 32768 (-1 .. 1), 0 at rest (gameplay-guitar.md 7)
 };
 
@@ -106,8 +112,12 @@ public:
     // A mid-song start: the notes before `ms` are passed over (not judged;
     // their Star Power phrases cannot be completed).
     void startAt(double ms);
-    // Song length for the invincibility window (health_invincible_time).
+    // The song end time E for the low-meter grace (health_invincible_time =
+    // E x percentage / 100, gameplay-notes-r2.md 1).
     void setSongLengthMs(double ms) { songLengthMs_ = ms; }
+    // Practice speed (current_speedfactor, G-34): check_time_early / _late
+    // x the factor at the gem scroller's start.
+    void setSpeed(float f) { speed_ = f; }
     void setRules(const PlayerRules& r) { rules_ = r; }
     const PlayerRules& rules() const { return rules_; }
     // Co-op: the other player (shared run for the multiplier, shared Star Power).
@@ -157,6 +167,7 @@ private:
     bool noFail_;
     float offsetMs_;
     double songLengthMs_ = 0;
+    float speed_ = 1.0f;
     size_t cur_ = 0;
     PlayerStats st_;
     std::vector<PlayerEvent> events_;

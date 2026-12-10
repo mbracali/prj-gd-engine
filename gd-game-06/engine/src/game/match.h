@@ -74,6 +74,7 @@ struct MatchSetup {
     double startMs = 0;
     // The judge's input offset (ms): time_input_offset - lag_calibration [C script gem_scroller].
     float inputOffsetMs = 0;
+    float speed = 1.0f;  // practice speed (current_speedfactor, G-34): the judge window x it
     uint32_t seed = 0x47483307;
 };
 

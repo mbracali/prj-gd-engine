@@ -90,7 +90,9 @@ void Player::changeHealth(bool good, double now) {
                           : diff_ == 0                ? tu_.healthInvincibleEasy
                           : diff_ == 1                ? tu_.healthInvincibleMedium
                                                       : 0;
-        if (!rules_.boss && pct > 0 && now < songLengthMs_ * pct / 100.0 && st_.health <= tu_.healthInvincibleMinimum * 0.02f) return;
+        // float(song time s x 1000) < health_invincible_time (a float) and
+        // meter <= float(25.0 x 0.02) (gameplay-notes-r2.md 1, step 2).
+        if (!rules_.boss && pct > 0 && float(now) < float(songLengthMs_) * pct / 100.0f && st_.health <= tu_.healthInvincibleMinimum * 0.02f) return;
     }
     st_.health = std::min(kHealthMax, st_.health + delta);
     if (st_.health <= 0 && rules_.canFail && !noFail_ && !st_.failed) {
@@ -378,8 +380,14 @@ void Player::deployStarPower(double now, const FrameInput& in) {
     // 0x82112F90]. The port's tilt is input/'s axis binding past its
     // threshold (FrameInput::tilt) [I: the byte mapping against the
     // calibrated threshold is not applied to SDL's axes].
-    triggerFrames_ = in.tilt ? triggerFrames_ + 1 : 0;
-    const bool fired = in.starPower || (in.tilt && triggerFrames_ >= std::max(1, tu_.starPowerTriggerFrames));
+    // G-21: kind A counts frames with the tilt reading <= star_tilt_threshold
+    // (16.0); a value above resets the count; at star_power_trigger_frames
+    // (3) it deploys and the count is reset (gameplay-notes-r2.md 2).
+    const bool tilted = in.tiltDevice ? in.tiltValue <= tu_.starTiltThreshold : in.tilt;
+    triggerFrames_ = tilted ? triggerFrames_ + 1 : 0;
+    const bool tiltFired = tilted && triggerFrames_ >= std::max(1, tu_.starPowerTriggerFrames);
+    if (tiltFired) triggerFrames_ = 0;
+    const bool fired = in.starPower || tiltFired;
     // The trigger (a press): co-op's raise-axe prompt and battle's attacks (Match).
     if (fired && !triggerHeld_) events_.push_back({PlayerEvent::Kind::Trigger, -1, now});
     triggerHeld_ = fired;
@@ -443,13 +451,15 @@ void Player::frame(double now, double dt, const FrameInput& raw) {
     if (pendingMs_ >= 0) pendingMs_ -= dt;
     if (tapTimerMs_ >= 0) tapTimerMs_ -= dt;
     const double base = now + offsetMs_;
-    const double E = tu_.checkTimeEarly * 1000.0, HE = tu_.hammerTimeEarly * 1000.0;
+    // check_time_early / _late x current_speedfactor (float32), G-34.
+    const double E = double(tu_.checkTimeEarly * speed_) * 1000.0, HE = tu_.hammerTimeEarly * 1000.0;
+    const double lateS = double(tu_.checkTimeLate * speed_);
     auto lateFor = [&](size_t k, double late) {
         // Capped at split_late_percent of the gap to the next note [C 0x8211FA28].
         if (k + 1 < n) return std::min(late, double(notes[k + 1].time - notes[k].time) * tu_.splitLatePercent);
         return late;
     };
-    const double L = cur_ < n ? lateFor(cur_, tu_.checkTimeLate * 1000.0) : 0;
+    const double L = cur_ < n ? lateFor(cur_, lateS * 1000.0) : 0;
     const double HL = cur_ < n ? lateFor(cur_, tu_.hammerTimeLate * 1000.0) : 0;
 
     // 1. The current note passed its window: missed (one per frame) [C 0x8211FD40].
@@ -556,7 +566,7 @@ void Player::frame(double now, double dt, const FrameInput& raw) {
     // hit, while it is still in its window, is the rest of that chord [the port's].
     const bool chordRest = easyChords && in.fretStrum && easyChordHit_ >= 0 && in.frets &&
                            (in.frets & ~notes[size_t(easyChordHit_)].frets) == 0 &&
-                           double(notes[size_t(easyChordHit_)].time) >= base - lateFor(size_t(easyChordHit_), tu_.checkTimeLate * 1000.0);
+                           double(notes[size_t(easyChordHit_)].time) >= base - lateFor(size_t(easyChordHit_), lateS * 1000.0);
     if (in.strum && !hitSomething && !chordRest && (cur_ >= n || double(notes[cur_].time) > base + E)) {
         if (!(tapTimerMs_ >= 0 && (in.frets & tappedMask_))) overstrum(now);
         pendingMs_ = -1;

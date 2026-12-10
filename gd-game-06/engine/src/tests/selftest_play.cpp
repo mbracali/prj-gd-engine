@@ -187,6 +187,65 @@ bool strumBeforeFirst(const NoteTrack& track, const Tuning& tu, std::string& why
     return false;
 }
 
+// G-21 tilt (gameplay-notes-r2.md 2), at star power 50 before the first
+// note: a kind A reading of 20 (above 16.0) never deploys; readings <= 16.0
+// deploy on the 3rd frame in a row, a reading above in between resets the
+// count; a kind B controller (tiltDevice false) with tiltValue 0 does not.
+// G-28 grace / G-34 window: easy misses with the meter <= 0.5 before 20% of
+// the song end do nothing; at speed 0.5 a strum 80 ms early (window 58 ms)
+// is a wrong strum, at 1.0 a hit.
+bool tiltGraceSpeed(const NoteTrack& track, const Tuning& tu, std::string& why) {
+    if (track.notes.size() < 2 || track.notes.front().time < 3000) return true;
+    const double dt = 1000.0 / 60.0, first = track.notes.front().time;
+    auto tiltRun = [&](std::initializer_list<float> vals, bool device) {
+        Player p(track, tu, 3, true);
+        p.setStarPowerAmount(50);
+        double now = first - 2000;
+        int frame = 0, at = -1;
+        for (float v : vals) {
+            FrameInput in;
+            in.tiltDevice = device, in.tiltValue = v;
+            p.frame(now, dt, in);
+            if (at < 0 && p.stats().starPowerActive) at = frame;
+            now += dt, ++frame;
+        }
+        return at;
+    };
+    if (int a = tiltRun({20, 20, 20, 20, 20}, true); a != -1) return why = "tilt: a reading above 16 deployed on frame " + std::to_string(a), false;
+    if (int a = tiltRun({20, 10, 16, 16, 16}, true); a != 3) return why = "tilt: deployed on frame " + std::to_string(a) + ", want 3", false;
+    if (int a = tiltRun({10, 10, 20, 10, 10, 10}, true); a != 5) return why = "tilt: a reading above did not reset (frame " + std::to_string(a) + ")", false;
+    if (int a = tiltRun({0, 0, 0, 0, 0}, false); a != -1) return why = "tilt: a kind B controller deployed", false;
+    // Grace: easy, meter 0.5, a miss at song time 0 + note: no change below 20% of E.
+    {
+        Player p(track, tu, 0, false);
+        p.setSongLengthMs(first * 20.0);  // 20% of E = 4 x first: the first miss is inside
+        p.setHealth(0.5f);
+        for (double now = first - 1000; now < first + 400; now += dt) p.frame(now, dt, FrameInput{});
+        if (p.stats().misses < 1 || p.stats().health != 0.5f) return why = "grace: easy miss at meter 0.5 changed it to " + std::to_string(p.stats().health), false;
+        Player q(track, tu, 0, false);
+        q.setSongLengthMs(first * 20.0);
+        q.setHealth(0.51f);
+        for (double now = first - 1000; now < first + 400; now += dt) q.frame(now, dt, FrameInput{});
+        if (q.stats().health >= 0.51f) return why = "grace: easy miss at meter 0.51 did not lose", false;
+    }
+    // Window x speed: strum the first note 80 ms early.
+    for (float speed : {1.0f, 0.5f}) {
+        Player p(track, tu, 3, true);
+        p.setSpeed(speed);
+        p.setSongLengthMs(first + 2000);
+        const double strumAt = first - 80;
+        for (double now = first - 1000; now < first + 30; now += dt) {
+            FrameInput in;
+            if (now >= strumAt && now < strumAt + dt) in.frets = track.notes.front().frets, in.strum = true;
+            p.frame(now, dt, in);
+        }
+        const bool hit = p.stats().notesHit >= 1;
+        if (hit != (speed == 1.0f))
+            return why = "speed " + std::to_string(speed) + ": a strum 80 ms early " + (hit ? "hit" : "did not hit"), false;
+    }
+    return true;
+}
+
 // Enhanced > Accessibility > Easy Chords (GDALL-039): the first chord with
 // room around it, strummed with `frets` held. Off (the default, as the
 // original) one fret of the chord misses; on, any part of it hits and scores
@@ -320,6 +379,13 @@ bool playChart(const Globals& g, const SongInfo& song, const Chart& chart, PlayT
     if (!chart.notes(Part::Guitar, 3).empty()) {
         std::string w;
         if (!overstrumCut(buildTrack(chart, Part::Guitar, 3, tu, scale), tu, t, w)) {
+            if (ok) why = "guitar expert: " + w;
+            ok = false;
+        }
+    }
+    if (!chart.notes(Part::Guitar, 3).empty()) {
+        std::string w;
+        if (!tiltGraceSpeed(buildTrack(chart, Part::Guitar, 3, tu, scale), tu, w)) {
             if (ok) why = "guitar expert: " + w;
             ok = false;
         }
