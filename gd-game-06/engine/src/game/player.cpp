@@ -162,12 +162,14 @@ void Player::overstrum(double now) {
     // window, that phrase is given up (the window advances, star_miss_note
     // turns its star gems plain), change_stars_to_gems first while star
     // power is active. A note inside an earlier phrase, or in none: nothing.
+    // No note passed yet: the entry is clamped at 0 (the first note, Round 8).
     // The current window: the first phrase whose end is past the newest
     // gem made (gems are made gemLeadMs_ ahead, follow-up 2).
-    if (cur_ > 0 && cur_ - 1 < t_.notes.size()) {
-        const double at = double(t_.notes[cur_ - 1].time);
+    if (!t_.notes.empty()) {
+        const size_t entry = std::min(cur_ > 0 ? cur_ - 1 : 0, t_.notes.size() - 1);
+        const double at = double(t_.notes[entry].time);
         double newest = -1e18;
-        for (size_t j = cur_ - 1; j < t_.notes.size() && double(t_.notes[j].time) <= now + gemLeadMs_; ++j) newest = double(t_.notes[j].time);
+        for (size_t j = entry; j < t_.notes.size() && double(t_.notes[j].time) <= now + gemLeadMs_; ++j) newest = double(t_.notes[j].time);
         for (size_t k = 0; k < t_.phrases.size(); ++k) {
             const ChartPhrase& ph = t_.phrases[k];
             const double end = double(ph.time) + ph.length;
@@ -175,7 +177,7 @@ void Player::overstrum(double now) {
             if (at >= double(ph.time) && at < end && !missedPhrase_[k]) {
                 if (st_.starPowerActive) starsToGems(now);
                 missedPhrase_[k] = true;
-                events_.push_back({PlayerEvent::Kind::StarMiss, int(cur_ - 1), now});
+                events_.push_back({PlayerEvent::Kind::StarMiss, int(entry), now});
             }
             break;
         }
