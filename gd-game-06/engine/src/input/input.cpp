@@ -897,6 +897,16 @@ std::string Input::gh2Type(const std::string& id) const {
     return "";
 }
 
+bool Input::guitarDevice(const std::string& id) const {
+    const Pad* p = padById(id);
+    if (!p) return false;
+    switch (p->profile) {
+    case Profile::XboxGuitar: case Profile::XboxGuitarOld: case Profile::RockBand: case Profile::Ps2Guitar: return true;
+    case Profile::Joypad: case Profile::Keyboard: case Profile::Midi: break;
+    }
+    return false;
+}
+
 bool Input::writeReport() const {
     std::ofstream out(reportPath());
     if (!out) return false;

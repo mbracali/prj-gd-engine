@@ -163,7 +163,8 @@ private:
     enum class Ev : uint8_t {
         Strum, Fret, Chord, Perf, DrumArm, Cymbal,                                       // from the song
         BodyDone, TransitionDone, StrumDone, FaceDone, ChordRelease, ArmDone, Twist,  // scheduled
-        ClipEvent                                                                     // ped_animevents
+        ClipEvent,                                                                    // ped_animevents
+        CountOff, CountOffTap, ArmsBack                                               // the drummer's count-off stick taps
     };
     struct Event {
         double t = 0;
@@ -234,6 +235,11 @@ private:
     // The tree's nodes.
     Node body_, face_, rightArm_, leftArm_, leftHand_, drumArm_[2], cymbal_[4];
     Ramp leftStrength_, rightStrength_;
+    // The drummer's arm_branch strength and hand IK chains' strength (the
+    // count-off taps disable them, gameplay-notes-r2.md S1).
+    Ramp armBranch_, handIk_;
+    void playTap(const anim::Clip* c, float blend, double t);
+    const qb::Struct* drummerArmAnims() const;
     const anim::Clip* twistClip_ = nullptr;
     // Two-bone IK chains: bicep, forearm, palm -> target bone [C data Hero_Ik_params].
     struct Chain {

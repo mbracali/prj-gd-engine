@@ -310,6 +310,10 @@ public:
     // GH2's beatmatch controller type for the device (hx_guitar_xbox_new,
     // joypad_guitar, ...; see the top of this file).
     std::string gh2Type(const std::string& id) const;
+    // A guitar controller (the scripts' IsGuitarController: the pad's type is
+    // a guitar): Xbox 360 / old-layout Xbox / Rock Band / PS2-adapter guitars;
+    // not the keyboard, MIDI or a joypad.
+    bool guitarDevice(const std::string& id) const;
     // controllers-report.txt in the save folder: the system, every
     // controller (name, USB id, SDL mapping, type, player, bindings) and the
     // last raw button / axis / hat events, for bug reports.

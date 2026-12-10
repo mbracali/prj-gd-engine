@@ -33,7 +33,15 @@ const qb::Value* entryField(const qb::Struct* e, uint32_t name) {
     return structOf(e->find(K("params"))) ? structOf(e->find(K("params")))->find(name) : nullptr;
 }
 
-float smooth(float s) { return s * s * (3 - 2 * s); }  // ccam_domorph's default motion [I: smooth]
+float smooth(float s) { return s * s * (3 - 2 * s); }  // camera movers' default motion (stage.md 2.5)
+// A camera morph's curve by its `motion` (stage.md 2.5): ease_in t^2,
+// ease_out 2t - t^2, linear t, else (smooth, none, gentle) 3t^2 - 2t^3.
+float motionCurve(uint32_t motion, float t) {
+    if (motion == qbkey::key("ease_in")) return t * t;
+    if (motion == qbkey::key("ease_out")) return 2 * t - t * t;
+    if (motion == qbkey::key("linear")) return t;
+    return smooth(t);
+}
 
 Quat slerp(Quat a, Quat b, float t) {
     float d = a[0] * b[0] + a[1] * b[1] + a[2] * b[2] + a[3] * b[3];
@@ -77,7 +85,8 @@ void CameraDirector::init(const Venue& v, const Globals& g, const Chart& chart, 
     for (const ChartEvent& e : chart.lightshow)
         if (e.note == 58) downbeats_.push_back(e.time);
     std::sort(downbeats_.begin(), downbeats_.end());
-    rng_ = 0x9E3779B97F4A7C15ull ^ seed;
+    (void)seed;
+    own_.seed(ScriptRandom::kStartSeed);
     {
         const qb::Value* np = g.find(K("current_num_players"));
         twoPlayers_ = np && np->number() == 2;
@@ -110,14 +119,15 @@ void CameraDirector::init(const Venue& v, const Globals& g, const Chart& chart, 
     p.items.push_back({0, cn});
     setArrayPrefix(&p, int(leadInMs));
     transitionEnd_ = startMs;
-    startShot(now_);
+    // The first shot's draws come from generator A in script order on the
+    // main thread, not from a preload worker: started on the first update.
+    firstShot_ = true;
 }
 
 uint32_t CameraDirector::random(uint32_t n) {
-    // xorshift64*: the scripts' GetRandomValue, made deterministic per song.
-    rng_ ^= rng_ >> 12, rng_ ^= rng_ << 25, rng_ ^= rng_ >> 27;
-    const uint64_t r = rng_ * 0x2545F4914F6CDD1Dull;
-    return n ? uint32_t((r >> 32) % n) : 0;
+    // GetRandomValue / random_range with whole numbers: one generator A draw in [0, n - 1] (stage.md 2.2).
+    ScriptRandom& r = sharedGen ? *sharedGen : own_;
+    return n ? uint32_t(r.draw(int32_t(n))) : 0;
 }
 
 uint32_t CameraDirector::findArray(const std::string& prefix, const char* perf) const {
@@ -214,9 +224,9 @@ CameraDirector::Keyed CameraDirector::readCam(const qb::Struct* st) const {
     const qb::Value* q = st->find(K("quat"));
     if (!pos || pos->type != qb::Type::Vector || !q || q->type != qb::Type::Vector) return k;
     k.pos = {pos->f[0], pos->f[1], pos->f[2]};
-    // Quat: x, y, z; w = sqrt(1 - x^2 - y^2 - z^2) [I: w >= 0].
-    const float w2 = 1 - q->f[0] * q->f[0] - q->f[1] * q->f[1] - q->f[2] * q->f[2];
-    k.rot = {q->f[0], q->f[1], q->f[2], std::sqrt(std::max(0.0f, w2))};
+    // Quat: x, y, z; w = sqrt(1 - clamp(x^2 + y^2 + z^2, 0, 1)) >= 0 (stage.md 2.5).
+    const float s2 = std::clamp(q->f[0] * q->f[0] + q->f[1] * q->f[1] + q->f[2] * q->f[2], 0.0f, 1.0f);
+    k.rot = {q->f[0], q->f[1], q->f[2], std::sqrt(1.0f - s2)};
     if (const qb::Value* f = st->find(K("fov"))) k.fov = f->number();
     k.lockTo = keyOf(st->find(K("lockto")));
     if (k.lockTo == K("world")) k.lockTo = 0;
@@ -437,6 +447,7 @@ void CameraDirector::startShot(double t) {
 
 void CameraDirector::update(double ms, const PerfTimeline& perf) {
     perf_ = &perf;
+    if (firstShot_) firstShot_ = false, startShot(now_);
     double changeNowAt = now_;
     for (int guard = 0; guard < 100000; ++guard) {
         const double tNote = noteAt_ < notes_.size() ? double(notes_[noteAt_].time) : kNever;
@@ -564,7 +575,7 @@ CamPose CameraDirector::pose(double ms) const {
         if (!haveMorph_) return handCamLegacy ? lastPose_ : scriptHold_;
         const CamPose to = world(morphTo_);
         const float u = morphDur_ > 0 ? float(std::clamp((ms - morphStart_) / morphDur_, 0.0, 1.0)) : 1.0f;
-        lastPose_ = u >= 1.0f ? to : blend(morphFrom_, to, smooth(u));
+        lastPose_ = u >= 1.0f ? to : blend(morphFrom_, to, motionCurve(morphMotion_, u));
         return lastPose_;
     }
     if (keys_.empty()) return {};
@@ -664,7 +675,10 @@ void CameraDirector::scriptMorph(const qb::Struct& params, double ms) {
     morphTo_ = k;
     morphStart_ = ms;
     const qb::Value* tm = params.find(K("time"));
-    morphDur_ = tm ? double(tm->number()) * 1000.0 : 0.0;
+    // duration = trunc(time x 1000) ms; the curve by `motion` (stage.md 2.5).
+    morphDur_ = tm ? std::trunc(double(float(tm->number()) * 1000.0f)) : 0.0;
+    const qb::Value* mo = params.find(K("motion"));
+    morphMotion_ = !mo ? 0 : mo->type == qb::Type::Key || mo->type == qb::Type::KeyPtr ? mo->key : mo->type == qb::Type::String ? qbkey::key(mo->str.c_str()) : 0;
     haveMorph_ = true;
 }
 

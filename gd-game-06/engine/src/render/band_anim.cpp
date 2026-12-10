@@ -316,6 +316,32 @@ void Ramp::set(float target, double t, double seconds) {
     length = seconds * 1000.0;
 }
 
+// The drummer's arm_anims: the profile's (JoeyK: drummer_anims_JoeyK), else Drummer_anims (create_drummer) [C script].
+const qb::Struct* Animator::drummerArmAnims() const {
+    const qb::Value* a = model_->member.profile ? model_->member.profile->find(K("arm_anims")) : nullptr;
+    if (a && (a->type == qb::Type::Key || a->type == qb::Type::KeyPtr)) return structOf(g_->find(a->key));
+    return structOf(g_->find(K("drummer_anims")));
+}
+
+// play_simple_anim on the drummer (gameplay-notes-r2.md S1): arm_branch to 0
+// (over 2.0 s at blend 0, else over the blend time; the [0, 1] start-blend's
+// direction is UNKNOWN, taken as arms off), the hand IK chains to 0 over the
+// blend time, the clip full-body in `body` over the blend time; 0.25 s
+// before its end arms and IK back to 1 over 0.25 s; at its end Stance_A and
+// the idle loop.
+void Animator::playTap(const anim::Clip* c, float blend, double t) {
+    armBranch_.set(0, t, blend > 0 ? blend : 2.0);
+    handIk_.set(0, t, blend);
+    specialOnce_ = true;
+    scriptedClip_ = 0, nextAnim_ = 0;
+    ++bodyGen_;
+    body_.play(c, t, blend);
+    ++stats_.bodyAnims;
+    const double end = t + std::max(kFrameMs, double(c->duration) * 1000.0);
+    schedule(std::max(t, end - 250.0), Ev::ArmsBack, 0, 0, bodyGen_);
+    schedule(end, Ev::BodyDone, 0, 0, bodyGen_);
+}
+
 void Animator::schedule(double t, Ev kind, int a, int b, uint32_t gen, const qb::Struct* params) {
     Event e;
     e.t = t, e.seq = ++seq_, e.kind = kind, e.a = a, e.b = b, e.gen = gen, e.params = params;
@@ -460,6 +486,28 @@ bool Animator::init(const Setup& s, std::string& error) {
             if (e.note >= fretLo && e.note <= fretLo + 9) add(e.time - strumLead, Ev::Fret, e.note, 0);
     }
     if (role_ == band::Role::Drummer) {
+        // Drum_countoff_iterator (gameplay-notes-r2.md S1): drums note 70,
+        // lead stick_tap_lead_time (640); none when the song's countoff is
+        // hihat01 / hihat02, none with two players (Band_PlaySimpleAnim
+        // returns); each note 70 followed by another plays a tap, the one
+        // after which comes another note is the last (the iterator returns).
+        const qb::Value* np = g.find(K("current_num_players"));
+        bool hihat = false;
+        if (const qb::Value* props = g.find(K("gh3_songlist_props")); props && props->st)
+            if (const qb::Value* ss = g.field(*props->st, qbkey::key(s.chart->song)); ss && ss->st)
+                if (const qb::Value* co = ss->st->find(K("countoff")); co && co->type == qb::Type::String)
+                    hihat = co->str == "hihat01" || co->str == "hihat02";
+        if (!(np && np->number() == 2) && !hihat) {
+            const double tapLead = qbInt(g, K("stick_tap_lead_time"), 640);
+            const std::vector<ChartEvent>& d = s.chart->drums;
+            bool first = true;
+            for (size_t i = 0; i < d.size(); ++i) {
+                if (d[i].note != 70 || d[i].time - tapLead < s.startMs) continue;
+                add(d[i].time - tapLead, Ev::CountOff, first ? 1 : 0, 0);
+                first = false;
+                if (i + 1 >= d.size() || d[i + 1].note != 70) break;  // last_countoff: the iterator returns
+            }
+        }
         for (const ChartEvent& e : s.chart->drums) {
             if ((e.note >= 37 && e.note <= 45) || (e.note >= 49 && e.note <= 57)) {
                 add(e.time - drumLead, Ev::DrumArm, e.note, 0);
@@ -943,6 +991,29 @@ void Animator::handle(const Event& e) {
         schedule(t + double(c->duration) * 1000.0 + double(armBlendOutDelay_) * 1000.0, Ev::ArmDone, arm, 0, ++armGen_[arm]);
         break;
     }
+    case Ev::CountOff: {
+        // play_countoff_anim: the first note sticktap_into_l (blend 0), then
+        // when it ends sticktap_l (blend 0); later notes wait 12/30 s, then
+        // sticktap_l with blend 0.2 [C script; gameplay-notes-r2.md S1].
+        const qb::Struct* aa = drummerArmAnims();
+        if (!aa) break;
+        if (e.a) {
+            const anim::Clip* into = clip(keyOf(aa->find(K("sticktap_into_l"))));
+            if (!into) break;
+            playTap(into, 0.0f, t);
+            schedule(t + double(into->duration) * 1000.0, Ev::CountOffTap, 0, 0);
+        } else {
+            schedule(t + 12.0 / 30.0 * 1000.0, Ev::CountOffTap, 200, 0);
+        }
+        break;
+    }
+    case Ev::CountOffTap:
+        if (const qb::Struct* aa = drummerArmAnims())
+            if (const anim::Clip* tap = clip(keyOf(aa->find(K("sticktap_l"))))) playTap(tap, float(e.a) / 1000.0f, t);
+        break;
+    case Ev::ArmsBack:
+        if (e.gen == bodyGen_) armBranch_.set(1, t, 0.25), handIk_.set(1, t, 0.25);
+        break;
     case Ev::ArmDone:
         if (e.gen == armGen_[e.a]) {
             const qb::Struct* da = structOf([this]() -> const qb::Value* {
@@ -1041,7 +1112,15 @@ void Animator::evaluate(double ms, std::vector<Mat34>& world, std::vector<Mat34>
         evalDelta(rig_, rightArm_, ms, r, pose, tmp);
     }
     if (role_ == band::Role::Drummer) {
-        for (const Node& n : drumArm_) evalNode(rig_, n, ms, pose, false, tmp);
+        // arm_branch (the drum arms) at its strength over the body (count-off taps).
+        const float arms = armBranch_.at(ms);
+        if (arms >= 1.0f) {
+            for (const Node& n : drumArm_) evalNode(rig_, n, ms, pose, false, tmp);
+        } else if (arms > 0.0f) {
+            const Pose under = pose;
+            for (const Node& n : drumArm_) evalNode(rig_, n, ms, pose, false, tmp);
+            for (size_t b = 0; b < pose.size(); ++b) pose[b] = lerpXf(under[b], pose[b], arms);
+        }
         for (const Node& n : cymbal_) evalNode(rig_, n, ms, pose, false, tmp);
         if (twistClip_ && twist_ != 0) {
             Node tw;
@@ -1067,7 +1146,11 @@ void Animator::evaluate(double ms, std::vector<Mat34>& world, std::vector<Mat34>
         for (const Chain& c : chains_) {
             // The legs and the drummer's / singer's arms always; the guitarists'
             // arms by hero_toggle_arms' strength [I: the others' toggles].
-            const float s = c.leg || !guitarLike() ? 1.0f : c.right ? rightStrength_.at(ms) : leftStrength_.at(ms);
+            const float s = c.leg ? 1.0f
+                            : role_ == band::Role::Drummer ? handIk_.at(ms)  // count-off taps (S1)
+                            : !guitarLike()                ? 1.0f
+                            : c.right                      ? rightStrength_.at(ms)
+                                                           : leftStrength_.at(ms);
             if (s <= 0) continue;
             const Vec A = posOf(world[size_t(c.b0)]), B = posOf(world[size_t(c.b1)]), C = posOf(world[size_t(c.b2)]);
             const Vec T = posOf(world[size_t(c.target)]);

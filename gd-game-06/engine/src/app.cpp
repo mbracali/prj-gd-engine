@@ -1776,6 +1776,7 @@ void App::frame() {
         const FrontEnd::SongRequest& rq = front_->songRequest;
         SongSetup setup;
         setup.mode = rq.players == 2 || rq.boss ? gameModeFromKey(rq.gameMode, rq.boss != 0) : GameMode::Solo;
+        setup.coopNetworkDeploy = rq.gameMode == qbkey::key("p2_coop");
         setup.difficulty = {rq.difficulty, rq.difficulty2};
         setup.rhythm = {rq.part2Rhythm[0], rq.part2Rhythm[1]};
         setup.bossProps = rq.boss;
@@ -1784,6 +1785,7 @@ void App::frame() {
         setup.startMs = rq.startMs, setup.devilFinish = rq.devilFinish;
         setup.endMs = rq.endMs;
         setup.speed = rq.speed, setup.slowPitch = rq.slowPitch;
+        setup.random = &front_->vm().genA();  // battle draws: the scripts' generator A (stage.md 2.2)
         setup.lefty = {rq.lefty[0], rq.lefty[1]};
         // GH3's lag_calibration plus Enhanced > Calibration's audio delay
         // (judged later by it, the highway drawn later with it, #69); the
@@ -2159,6 +2161,7 @@ int App::run() {
     } else if (disc_ && textures_ && !SDL_getenv("GD06_NO_FRONTEND")) {
         // GH3's own front end, from its boot script.
         front_ = std::make_unique<FrontEnd>(*disc_, *globals_, *textures_, canvas_.renderer().device());
+        venue::CameraDirector::sharedGen = &front_->vm().genA();  // the stage's draws: generator A (stage.md 2.2)
         // Enhanced > Skip Intro (W12F-15, #169), read once at the start: the
         // movies of GH3's bootup_sequence (bootup_sequence_fs: atvi, ro_logo, ns_logo, intro)
         // are not played; the legal screen and the rest of the boot stay.
@@ -2205,6 +2208,7 @@ int App::run() {
         SDL_Log("guitar_startup: %s at real %.3f s", started ? "done" : "failed", double(SDL_GetTicksNS()) / 1e9);
         if (!started) {
             SDL_Log("front end: guitar_startup did not start");
+            venue::CameraDirector::sharedGen = nullptr;
             front_.reset();
         } else {
             ports_ = std::make_unique<PortScreens>(input_, *front_, enhanced_, [this](const std::string& k) { applyEnhanced(k); });
@@ -2312,6 +2316,12 @@ int App::run() {
             for (int i = 1; i < 4; ++i)
                 if (input_.padConnected(i)) m |= 1u << i;
             front_->activeControllers = m;
+            // IsGuitarController: the slot's device is a guitar (the training
+            // menu's tutorials need one) [C 0x82100D00].
+            uint32_t gm = 0;
+            for (int i = 0; i < Input::kPlayers; ++i)
+                if (input_.guitarDevice(input_.playerDevice(i))) gm |= 1u << i;
+            front_->guitarControllers = gm;
         }
         if (restartNav_) restartToEnhanced();
         frame();
@@ -2371,6 +2381,7 @@ int App::run() {
     backdrop_.reset(), backdropPending_.reset(), backdropChart_.reset();  // the menu backdrop's too
     ports_.reset();
     hooks_.reset();
+    venue::CameraDirector::sharedGen = nullptr;
     front_.reset();
     textures_.reset();
     mixer_.stop();

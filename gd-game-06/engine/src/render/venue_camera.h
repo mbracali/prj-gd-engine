@@ -10,6 +10,7 @@
 
 #include "data/venue.h"
 #include "game/chart.h"
+#include "script/random.h"
 
 class Globals;
 
@@ -129,6 +130,11 @@ private:
     void setArrayPrefix(const qb::Struct* params, int length);
     void startShot(double t);
     double calcTime(double t);
+public:
+    // The script VM's generator A for every director (App sets it; null: each director's own).
+    static inline ScriptRandom* sharedGen = nullptr;
+
+private:
     uint32_t random(uint32_t n);
     const qb::Value* global(uint32_t name) const;
 
@@ -137,7 +143,11 @@ private:
     std::vector<ChartEvent> notes_;
     std::vector<int32_t> downbeats_;  // lightshow note 58 [C script CameraCuts_GetNextDownbeat]
     size_t noteAt_ = 0, downbeatAt_ = 0;
-    uint64_t rng_ = 1;
+    // Generator A (stage.md 2.2): the script VM's (sharedGen, set by the
+    // app), else this director's own, seeded like the engine's at start-up
+    // (the stand-alone tests).
+    ScriptRandom own_;
+    bool firstShot_ = false;  // the intro's first shot, started on the first update (the main thread)
     std::vector<uint32_t> objects_;  // setObjects
     bool twoPlayers_ = false;        // current_num_players = 2: the _2p tables first
     bool noSpCamera_ = false;        // a one-player song of a band other than default_band: no star power camera
@@ -176,6 +186,7 @@ private:
     CamPose morphFrom_;
     Keyed morphTo_;
     double morphStart_ = 0, morphDur_ = 0;
+    uint32_t morphMotion_ = 0;  // the morph's `motion` (0: smooth)
     mutable CamPose lastPose_;
     // GA-003: the pose held by a Ctl::Script shot before (or without) a
     // resolvable ccam_domorph target, captured at the exact cut time so the

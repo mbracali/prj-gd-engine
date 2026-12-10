@@ -10,6 +10,7 @@
 #include <cstdlib>
 #include <cstring>
 #include <exception>
+#include <memory>
 #include <string>
 #include <utility>
 #include <vector>
@@ -114,7 +115,7 @@ int runEnhancedTest(const std::string& discPath) {
         // One picture of the same song time: a few frames (TAA's history,
         // HDR's exposure settle), the last read back.
         int chainFrames = 0;
-        auto picture = [&](bool starPower = false) {
+        auto pictureOf = [&](VenueStage& st, double at, bool starPower) {
             applyEnhancedGlobals(store);
             st.setStarPower(starPower);
             Picture p;
@@ -138,6 +139,51 @@ int runEnhancedTest(const std::string& discPath) {
             p.sceneH = st.sceneHeight();
             if (st.enhancedFx() && st.enhancedFx()->frames() != chainFrames) p.passes = st.enhancedFx()->lastPasses();
             chainFrames = st.enhancedFx() ? st.enhancedFx()->frames() : 0;
+            return p;
+        };
+        auto picture = [&](bool starPower = false) { return pictureOf(st, at, starPower); };
+        // The Bloom rows: GH3's bloom shows only where stencil-1 materials are
+        // in frame, so they use a bloom-heavy venue (z_Fenway: 49 such meshes;
+        // GD06_ENHANCEDTEST_BLOOMZONE another) at the time, of every 2 s from
+        // 8 s to 60 s, where Original and None differ the most.
+        std::unique_ptr<VenueStage> bloomStage;
+        double bloomAt = -1;
+        std::string bloomZone;
+        auto bloomStageAt = [&](double t) -> VenueStage* {
+            const char* bz = SDL_getenv("GD06_ENHANCEDTEST_BLOOMZONE");
+            bloomZone = bz ? bz : "z_Fenway";
+            bloomStage = std::make_unique<VenueStage>();
+            if (!bloomStage->start(*disc, g, bloomZone, chart, qbkey::key(kSong), kLeadInMs, &renderer.device(), error)) return nullptr;
+            for (double step = -kLeadInMs; step + kStepMs <= t; step += kStepMs) bloomStage->update(step + kStepMs, 1.0f);
+            bloomStage->advance(t);
+            return bloomStage.get();
+        };
+        auto bloomPicture = [&](const char* value) -> Picture {
+            const std::string was = store.get("bloom");
+            if (bloomAt < 0) {
+                double best = -1;
+                bloomStage = std::make_unique<VenueStage>();
+                const char* bz = SDL_getenv("GD06_ENHANCEDTEST_BLOOMZONE");
+                bloomZone = bz ? bz : "z_Fenway";
+                if (bloomStage->start(*disc, g, bloomZone, chart, qbkey::key(kSong), kLeadInMs, &renderer.device(), error)) {
+                    double step = -kLeadInMs;
+                    for (double t = 8000; t <= 60000; t += 2000) {
+                        for (; step + kStepMs <= t; step += kStepMs) bloomStage->update(step + kStepMs, 1.0f);
+                        bloomStage->advance(t);
+                        store.set("bloom", "original");
+                        const Picture o = pictureOf(*bloomStage, t, false);
+                        store.set("bloom", "none");
+                        const Picture n = pictureOf(*bloomStage, t, false);
+                        const double dd = compare(o, n).first;
+                        if (dd > best) best = dd, bloomAt = t;
+                    }
+                }
+                if (bloomAt < 0) bloomAt = at;
+                bloomStageAt(bloomAt);
+            }
+            store.set("bloom", value);
+            Picture p = bloomStage ? pictureOf(*bloomStage, bloomAt, false) : Picture{};
+            store.set("bloom", was);
             return p;
         };
         const Picture base = picture();
@@ -212,7 +258,18 @@ int runEnhancedTest(const std::string& discPath) {
                         } else {
                 p = picture(c.starPower);
             }
-            const auto [d, share] = compare(base, p);
+            // A case that is the default itself (Bloom: None on desktop,
+            // port_settings): compared with the option's "original" instead,
+            // GH3's own look, so the case still shows what it turns off.
+            Picture ref;
+            const bool bloomRow = std::string(c.key) == "bloom";
+            const bool againstOriginal = bloomRow && before == c.value;
+            if (bloomRow) {
+                // In the bloom venue: against Original when the case is the default, else against the default.
+                ref = bloomPicture(againstOriginal ? "original" : before.c_str());
+                p = bloomPicture(c.value);
+            }
+            const auto [d, share] = compare(bloomRow ? ref : base, p);
             if (const char* dir = SDL_getenv("GD06_ENHANCEDTEST_SHOTS"); dir && !p.rgb.empty()) {
                 // GD06_ENHANCEDTEST_SHOTS=<dir>: each case's frame and the defaults' (development aid).
                 for (const Picture* q : {&base, static_cast<const Picture*>(&p)}) {
@@ -236,9 +293,12 @@ int runEnhancedTest(const std::string& discPath) {
                             "Original, %zu with %s\n",
                             c.value, ok ? "changes the particles" : "FAIL: no change", particleZone.c_str(), particleAt, origQuads, twoQuads, c.value);
             if (!particleRow)
-                std::printf("enhancedtest %-18s %-12s %s: mean |d| %.3f, %.2f %% changed, scene %d rows%s%s\n", c.key, c.value,
+                std::printf("enhancedtest %-18s %-12s %s: mean |d| %.3f, %.2f %% changed, scene %d rows%s%s%s\n", c.key, c.value,
                             ok ? "changes the picture" : "FAIL: no change", d, share * 100, p.sceneH, passes.empty() ? "" : ", passes: ",
-                            passes.c_str());
+                            passes.c_str(),
+                            bloomRow ? (std::string(" (") + bloomZone + " at " + std::to_string(int(bloomAt)) + " ms" +
+                                        (againstOriginal ? "; the default, against original)" : ")")).c_str()
+                                     : "");
             if (!ok) ++failures;
             store.set(c.key, before);
             if (c.with) store.set(c.with, beforeWith);
