@@ -140,26 +140,27 @@ The tape counts the miss on 10221, which matches.
 The same chain (song time first rounded to float32 seconds) feeds the
 sustain start point and "now" of `gameplay-guitar.md` 4.
 
-## B2. 30 fps bot, early judge call (line 342) — partly open
+## B2. Early edge of the judge window (resolved)
 
-From code:
+A note can be judged when float64(note ms) <= now, with "<=". Here now
+is A2's float32(float32(t x 1000) + `time_offset`), where t is the song
+time rounded to float32 seconds. The early edge has no separate term:
+`check_time_early` is already inside `time_offset`
+(`check_time_early` x 1000 + input offset, the "+50"). The frame delta
+is not used.
 
-- The check reads the controller state of the current frame.
-- Its window edges come only from the current frame's clock (A2 steps
-  1-3) plus `check_time_early`, `check_time_late` and the split
-  percentages. No previous-frame time enters the window.
-- The frame delta is not part of the window.
+Check, `dreampolice_expert_bot-30fps`, first note 3,473:
 
-So at 30 fps the edge moves only through the coarser song times. The
-one-frame-late feed of the bot is a lab property (`tapes.md` 4), not
-the game's.
+| Line | Song time | now | Note in window? | Tape |
+| --- | --- | --- | --- | --- |
+| 341 | 3.4000006 | 3,450.0 | no | |
+| 342 | 3.43333393 | 3,483.33 | yes (3,473 <= 3,483.33) | press recorded, no judge call |
+| 343 | | | yes | judge call, `notes_hit` 1 |
 
-The exact early-edge expression is `UNKNOWN`. Its stored value is
-float32(now + E x 1000), with E as in A2 but using the early split. I
-did not finish decoding how the judge uses it; the vector code is
-truncated in the decompile. Next step: decode the judge's early
-compare with A2's float chain and line 342 (t = 3.4333 s, now =
-float32(3,433.33 + 50)).
+So the window does not explain the tape. The press recorded on line N
+is acted on on line N + 1 at 30 fps as at 60 fps (the one-frame-late
+feed of `tapes.md` 4). An engine that judges on 342 is using the input
+of the same line.
 
 `gen:` draws (`tapes.md`): not seen in this code.
 
