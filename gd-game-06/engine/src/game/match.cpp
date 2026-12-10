@@ -987,11 +987,11 @@ double SongEnd::lostTransitionMs(const Globals& g) {
 bool SongEnd::frame(float deltaS, Match& m, double clockS) {
     switch (stage_) {
     case Stage::Start:
-        // The wait to E (E - lead-in start) starts 2 frames before the song's
-        // first frame, while the game is still paused (that frame adds 0);
-        // the unpause frame before the first frame adds its delta, then this
-        // frame's. (Assumed: the frame before has this frame's delta; the
-        // lab's runs have 1/60 s on both.)
+        // win_song's wait to E (E - lead-in start) as a float32 countdown
+        // (gameplay-notes-r2.md Round 26): it ticks twice on the song's first
+        // replay frame (the fit to every tape at 1.0), then once a frame; the
+        // song-win delay ticks once on its start frame. At speed 0.8 this is
+        // one frame late against bot-slow (song_won 18728, tape 18727): open.
         countdown(Stage::ToEnd, endMs_ - leadInStartMs_);
         if (tick(deltaS) || tick(deltaS)) return longWaitEnded();
         return false;
