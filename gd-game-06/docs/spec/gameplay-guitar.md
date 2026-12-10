@@ -103,13 +103,19 @@ song time 0 nothing it does is judged:
 
 When the highway and the HUD appear (disc data, the intro scripts; the
 quickplay song starts with the intro or the fast intro, which share these
-values): the highway starts rising into place when the song time passes
--2.0 s and takes 2.0 s, so it is in place at 0.0 s; the fret buttons'
-ripple starts at -0.8 s (0.1 s per button); the HUD starts moving in at
+values): the highway starts rising on the first frames after the song
+time passes -2.0 s (the intro's 2,000 ms move time is not used by the
+rise). The rise is counted in game frames, not in time: the highway
+starts 720 units below its place and each frame moves by speed x the
+frame's unscaled delta, with the speed starting at -720 per second, then
+multiplied each frame by a factor that starts at 1.0 and drops by 0.00044
+per frame. At 60 frames per second it reaches its place on the 129th
+frame (2.15 s after its first moving frame, so after song time 0); at 30 frames per second
+on the 33rd frame (1.1 s). How many frames pass between the -2.0 s
+check and the first moving frame: `UNKNOWN`. The fret buttons' ripple starts at -0.8 s (0.1 s per button); the HUD starts moving in at
 -0.4 s and takes 0.2 s. The song title shows from -6.5 s (fast intro -6.7
 s) for 3.0 s. A practice start uses -3.0 s for the highway, -1.8 s for the
-ripple and -1.4 s for the HUD. So the highway is fully visible from the
-same moment input starts to count (song time 0). Notes appear on the
+ripple and -1.4 s for the HUD. So input starts to count (song time 0) while the highway is still finishing its rise, 129 frames long at 60 frames per second. Notes appear on the
 highway the scroll time before they reach the strike line (MATCH G-31).
 
 ## 2. The game's autoplay is one frame later
