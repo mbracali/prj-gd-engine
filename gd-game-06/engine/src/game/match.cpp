@@ -420,10 +420,12 @@ int Match::select(int who) {
         else w[size_t(i)] = p.weightLosing;
         total += w[size_t(i)];
     }
-    if (setup_.suddenDeath && setup_.mode == GameMode::Battle) return kDeathLick;
     if (total <= 0) return 0;
     // One random integer in [0, total - 1] (gameplay-2p.md 3: battlemode_select's draw, generator A).
     int r = random().draw(total);
+    // Sudden death: the draw is still made (generator A stays in step), then
+    // the first loop step picks entry 7, DeathLick (gameplay-notes-r2.md Round 16).
+    if (setup_.suddenDeath && setup_.mode == GameMode::Battle) return kDeathLick;
     for (int i = 0; i < kAttacks; ++i) {
         r -= w[size_t(i)];
         if (r < 0) {
@@ -434,7 +436,7 @@ int Match::select(int who) {
     return 0;
 }
 
-void Match::award(int who, int card, double now, bool steal) {
+void Match::award(int who, int card, double now, bool steal, bool text) {
     // battlemode_ready: a stack of max_num_powerups, a full hand loses its top [C script].
     if (card < 0 || card >= int(data_.powerups.size())) return;
     BattleSide& b = sides_[size_t(who)].battle;
@@ -449,6 +451,7 @@ void Match::award(int who, int card, double now, bool steal) {
     // are) [C script; I: the player's own lefty option left out].
     const BattleSide& v = sides_[size_t(other(who))].battle;
     const bool flipped = (v.leftyUntil >= 0 || v.leftyEnd >= 0) ? !v.leftyButtons : v.leftyButtons;
+    if (!text) return;
     b.text = (card == kLefty && flipped && !p.altText.empty()) ? p.altText : p.text;
     b.textAt = now + 300;
 }
@@ -758,6 +761,13 @@ void Match::frame(double now, double dt, const std::array<FrameInput, 2>& live) 
                 in[size_t(i)].starPower = s.player->stats().starPower >= 50.0f && !s.player->stats().starPowerActive && !s.lastIn.starPower;
             }
         }
+    }
+    // Sudden death: restore_saved_powerups at the intro's HUD move, the saved
+    // cards in saved order, no "attack ready" text (Round 16).
+    if (setup_.mode == GameMode::Battle && setup_.suddenDeath && !savedCardsGiven_ && now >= setup_.savedCardsAtMs) {
+        savedCardsGiven_ = true;
+        for (int i = 0; i < n_; ++i)
+            for (int card : setup_.savedCards[size_t(i)]) award(i, card, now, false, false);
     }
     if (battleMode()) battleFrame(now, dt, in);
     // Player 2's input step runs before player 1's every frame, in every

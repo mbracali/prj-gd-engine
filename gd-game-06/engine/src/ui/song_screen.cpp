@@ -174,6 +174,22 @@ bool SongScreen::start(const Disc& disc, const Globals& g, const SongInfo& song,
     ms.useCoopTracks = song.useCoopNotetracks;
     ms.endCredits = setup.endCredits;
     ms.suddenDeath = setup.suddenDeath;
+    if (setup.suddenDeath) {
+        // The saved hands (save_current_powerups_pN, save_num_powerups of
+        // playerN_status), given back at the intro's HUD move: current_starttime
+        // + current_intro.hud_move_time (restore_saved_powerups, notes Round 16).
+        for (int p = 0; p < 2; ++p) {
+            const qb::Value* arr = g.find(qbkey::key(p ? "save_current_powerups_p2" : "save_current_powerups_p1"));
+            const qb::Value* ps = g.find(qbkey::key(p ? "player2_status" : "player1_status"));
+            const qb::Value* num = ps && ps->st ? g.field(*ps->st, qbkey::key("save_num_powerups")) : nullptr;
+            const int count = num ? int(num->number()) : 0;
+            for (int i = 0; arr && arr->arr && i < count && size_t(i) < arr->arr->values.size(); ++i)
+                ms.savedCards[size_t(p)].push_back(int(arr->arr->values[size_t(i)].number()));
+        }
+        const qb::Value* ci = g.find(qbkey::key("current_intro"));
+        const qb::Value* hud = ci && ci->st ? g.field(*ci->st, qbkey::key("hud_move_time")) : nullptr;
+        ms.savedCardsAtMs = setup.startMs + (hud ? double(hud->number()) : 0.0);
+    }
     ms.startHealth = setup.startHealth;
     ms.autoplayFires = setup.autoplayFires;
     ms.startMs = startMs_;

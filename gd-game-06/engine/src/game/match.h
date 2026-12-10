@@ -82,6 +82,11 @@ struct MatchSetup {
     // Battle: sudden death (every new card Death Drain), the saved health [C GuitarEvent_SongWon].
     bool suddenDeath = false;
     std::array<float, 2> startHealth{1.0f, 1.0f};
+    // Sudden death (gameplay-notes-r2.md Round 16): each player's saved cards
+    // (save_current_powerups_pN, in order), given back through battlemode_ready
+    // without the "attack ready" text at the intro's HUD move (song ms).
+    std::array<std::vector<int>, 2> savedCards{};
+    double savedCardsAtMs = 0;
     // A mid-song start (current_starttime, ms): the gem iterators begin
     // there, so earlier notes are never made [C script start_gem_scroller].
     double startMs = 0;
@@ -227,7 +232,7 @@ public:
 private:
     void fill(Side& s, int idx, double now);
     void battleFrame(double now, double dt, std::array<FrameInput, 2>& in);
-    void award(int who, int card, double now, bool steal);
+    void award(int who, int card, double now, bool steal, bool text = true);
     void fire(int who, double now);
     int select(int who);
     void startAttack(int victim, int card, int drainMs, double now);
@@ -245,6 +250,7 @@ private:
     BattleData data_;
     BossProps boss_;
     Outcome outcome_ = Outcome::None;
+    bool savedCardsGiven_ = false;
     double lastNoteEnd_ = 0;
     float simPpn_ = 50, simPpnpb_ = 25;  // CalcSongScoreInfo's points per note / per beat
     double raiseAxeStart_ = -1;  // the prompt script's first run (song ms), -1: none

@@ -973,6 +973,72 @@ bool playChart(const Globals& g, const SongInfo& song, const Chart& chart, PlayT
             if (m.outcome() != Match::Outcome::None) ++t.battleKos;
         }
     }
+    // Sudden death (gameplay-notes-r2.md Round 16), dreampolice: two bots
+    // holding their cards play to the end with no fail; the restart from
+    // -3.0 s keeps each meter and gives the saved cards back, in order, at
+    // the HUD move (no "attack ready" text); every new card is DeathLick.
+    if (song.name == "dreampolice" && !chart.notes(Part::Guitar, 3).empty()) {
+        MatchSetup ms;
+        ms.mode = GameMode::Battle, ms.players = 2;
+        ms.autoplay = {true, true};
+        ms.autoplayFires = {false, false};
+        ms.hopoScale = scale;
+        Match m;
+        std::string err;
+        const double frame = 1000.0 / 60.0;
+        if (m.start(chart, tu, &g, ms, 0, err)) {
+            for (double now = -2000; now < m.lastNoteEndMs() + 1000.0 && m.outcome() == Match::Outcome::None; now += frame) {
+                m.frame(now, frame, {});
+                m.clearEvents();
+            }
+            if (m.outcome() != Match::Outcome::None) {
+                if (ok) why = "sudden death: the first pass ended in a KO";
+                ok = false;
+            } else {
+                MatchSetup sd = ms;
+                sd.suddenDeath = true;
+                for (int i = 0; i < 2; ++i) sd.startHealth[size_t(i)] = m.player(i).stats().health, sd.savedCards[size_t(i)] = m.battle(i).cards;
+                sd.savedCardsAtMs = -1500.0;
+                Match r;
+                if (!r.start(chart, tu, &g, sd, 0, err)) {
+                    if (ok) why = "sudden death: cannot restart: " + err;
+                    ok = false;
+                } else {
+                    std::string bad;
+                    for (int i = 0; i < 2; ++i)
+                        if (r.player(i).stats().health != sd.startHealth[size_t(i)]) bad += " p" + std::to_string(i + 1) + " health not kept;";
+                    bool before = true, given = false, deathLick = false;
+                    std::array<size_t, 2> handAt{};
+                    for (double now = -3000.0; now < r.lastNoteEndMs() + 1000.0 && r.outcome() == Match::Outcome::None; now += frame) {
+                        r.frame(now, frame, {});
+                        r.clearEvents();
+                        for (int i = 0; i < 2; ++i) {
+                            const auto& cards = r.battle(i).cards;
+                            if (now < sd.savedCardsAtMs && !cards.empty()) before = false;
+                            if (!given && now >= sd.savedCardsAtMs) {
+                                if (cards != sd.savedCards[size_t(i)] || !r.battle(i).text.empty()) bad += " p" + std::to_string(i + 1) + " cards not restored as saved;";
+                                handAt[size_t(i)] = size_t(r.counters().cards[size_t(i)]);
+                            }
+                            if (given && size_t(r.counters().cards[size_t(i)]) > handAt[size_t(i)] && !cards.empty()) {
+                                if (cards.back() != kDeathLick) bad += " a new card is not DeathLick;";
+                                deathLick = true;
+                                handAt[size_t(i)] = size_t(r.counters().cards[size_t(i)]);
+                            }
+                        }
+                        if (now >= sd.savedCardsAtMs) given = true;
+                        if (!bad.empty()) break;
+                    }
+                    if (!before) bad += " cards before the HUD move;";
+                    if (!deathLick) bad += " no new card drawn;";
+                    if (!bad.empty()) {
+                        if (ok) why = "sudden death:" + bad;
+                        ok = false;
+                    }
+                    t.suddenDeathChecked = bad.empty();
+                }
+            }
+        }
+    }
     return ok;
 }
 
@@ -990,6 +1056,7 @@ void printPlayTotals(const PlayTotals& t) {
     std::printf("two players: co-op %zu charts (%zu notes, Star Power raised together %zu times), battles %zu (%zu attacks, %zu KOs)\n",
                 t.coopCharts, t.coopNotes, t.coopStarPower, t.battles, t.battleAttacks, t.battleKos);
     std::printf("battle Double Notes (G-06): %zu notes built while on, none flagged HOPO\n", t.doubleNotesBuilt);
+    std::printf("battle sudden death (notes Round 16): %s\n", t.suddenDeathChecked ? "dreampolice restart from -3.0 s keeps health and cards, new cards DeathLick" : "not checked");
     std::printf("face-off volume (notes Rounds 7, 15): %zu section edges on dreampolice, the player alone in a section at 100 (85 / 85), the other 0 (0 / 0); UpdateGuitarVolume table checked\n", t.faceOffVolumeEdges);
     std::printf("co-op star power (gameplay-bass.md 2): meters equal on every frame, %zu drain frames at the co-op rate %s\n", t.coopDrainFrames,
                 t.coopDrainFrames ? "checked" : "(none)");
