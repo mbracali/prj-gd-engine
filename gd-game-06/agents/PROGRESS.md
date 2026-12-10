@@ -33,7 +33,9 @@ continues from the first open gate below.
 | 4. First song | pass 12-09 | --walktest quickplay PASS (0 black frames, audio clock -18.9 ms headless, +12.2 ms real time, no dropouts); song timer G-34 PASS (13 lead-ins); Explore plays and seeks songs on the bundle; 2 identical original tapes; --replay identical through line 10415 of 15648 | 5b35c7e / c2d3b15 |
 | 5. Gameplay | in progress | MATCH 39/50, no DIFFERS; replay 100 of 102 identical (bot-slow song end pending) | |
 | 6. Screens | pass 12-10 | --uitest: 0 unsupported elements, 0 missing fonts, 226 flow states; mouseall 0 failures (177/177 on-screen menu items, 2805/2805 help pills, pause/quit screens); fuzz seeds 1-10 pass; HUD walks hud_1p/hud_coop/hud_faceoff/hud_battle 0 missing, 0 never drawn; 4-player HUD n/a (disc has 2 players max) | 7c0a861.. |
-| 7..11 | open | | |
+| 7. Stage | in progress | venuetest 8/8 at 60 and 240; chartest 103/108 bodies (5 never on stage or not on disc), 186/186 instruments, 993 checkpoints identical 60 vs 240; 390 lineups 0 differ; --stagetest 6 venues x 5 moments 60=240; lab stage tapes pending (D19) | 096fb8e3 |
+| 8. Modes | pass 12-10 | walks: career_gate (tier 1, reward, cash) + career_gate_reopen (progress kept), quickplay, coop, faceoff, proface, battle, practice, tutorial, online (visible, not selectable: GD06-101). Open: Q1 String vs WString (new save opens band choice), cash screen after LEAVE | d7497b59 |
+| 9..11 | open | | |
 
 ### Provenance (where the code came from)
 

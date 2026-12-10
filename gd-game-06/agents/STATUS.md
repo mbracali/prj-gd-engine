@@ -6,7 +6,7 @@ Updated 2026-12-10. Branch feature/gd06-next-level. Runbook: "20261208 - New gam
 - 0-4 pass, 6 pass (12-10).
 - 5 Gameplay: MATCH 39/50 (78%), replay 100/102 (only bot-slow _1/_2, 1 frame at 0.8, parked).
 - 7 Stage: venuetest 60/240, chartest, 390 lineups green; 5-moments comparison waits on lab stage tapes (--stagetest ready, 096fb8e3).
-- 8 Modes: UI agent running the per-mode walks (walk.cpp uncommitted until its report).
+- 8 Modes: pass 12-10 (open research: Q1, cash screen after LEAVE).
 - 9, 10, 11 open.
 
 ## How work runs now (token rules, owner 2026-12-10)
