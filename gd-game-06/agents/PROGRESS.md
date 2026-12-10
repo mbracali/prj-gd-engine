@@ -36,7 +36,8 @@ continues from the first open gate below.
 | 7. Stage | in progress | venuetest 8/8 at 60 and 240; chartest 103/108 bodies (5 never on stage or not on disc), 186/186 instruments, 993 checkpoints identical 60 vs 240; 390 lineups 0 differ; --stagetest 6 venues x 5 moments 60=240; lab stage tapes pending (D19) | 096fb8e3 |
 | 8. Modes | pass 12-10 | walks: career_gate (tier 1, reward, cash) + career_gate_reopen (progress kept), quickplay, coop, faceoff, proface, battle, practice, tutorial, online (visible, not selectable: GD06-101). Open: Q1 String vs WString (new save opens band choice), cash screen after LEAVE | d7497b59 |
 | 9. Universal | pass 12-10 | universal.md 36 rules: 32 pass, 4 exceptions with reasons (Android backend, True HDR, Cut Content GD06-110, Xbox LIVE GD06-101); walks gamepads, mouse, glitches, enhanced (new) pass; GD06_ENHANCED_ALL=0 and =1 give the same replay result as default (no Enhanced-caused difference); remaining replay differences are Gate 5 items (bot-slow D19 partial; seed7 pair new) | c2e7d336 |
-| 10..11 | open | | |
+| 10. Compare | open | after gates 5 and 7 | |
+| 11. Bundles | pass 12-10 | verify_bundle pass Linux, AppImage, Deck, Windows, Android (APK); special-character ISO paths pass; Wine not installed, CHD not run (chdman needs ~20 GB RAM; OOM-killed the session twice); bundle.md | 394dd9e4 |
 
 ### Provenance (where the code came from)
 

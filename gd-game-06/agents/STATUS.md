@@ -4,11 +4,13 @@ Updated 2026-12-10. Branch feature/gd06-next-level. Runbook: "20261208 - New gam
 
 ## Gates
 - 0-4 pass, 6 pass (12-10).
-- 5 Gameplay: MATCH 39/50 (78%), replay 100/102 (only bot-slow _1/_2, 1 frame at 0.8, parked).
+- 5 Gameplay: MATCH 39/50 (78%), replay 104/106 (only bot-slow _1/_2, 1 frame at 0.8, D19 partial).
 - 7 Stage: venuetest 60/240, chartest, 390 lineups green; 5-moments comparison waits on lab stage tapes (--stagetest ready, 096fb8e3).
 - 8 Modes: pass 12-10 (open research: Q1, cash screen after LEAVE).
 - 9 Universal: pass 12-10.
-- 10, 11 open.
+- 11 Bundles: pass 12-10 (Wine and CHD not run, reasons in bundle.md).
+- 10 open (after 5 and 7).
+- New save with The Glitches (U13) opens band choice by design; walks use GD06_NO_GLITCHES=1 to test name entry.
 
 ## How work runs now (token rules, owner 2026-12-10)
 - Fresh agent per work package, ~10-line brief pointing at a handoff file; retire at ~150k context.
@@ -29,10 +31,9 @@ Partial: lab 240 FPS, bot-slow last frame. Prove: everything below except those 
 - bot-slow last frame.
 
 ## Research queue (next research agent)
-- OPEN_QUESTIONS.md Q1: String vs WString equality in the script VM (new save opens band choice instead of name entry).
-- Career: second song after LEAVE skips the cash screen (check career_find_newspaper_successor).
 
-- seed7 pair (new lab tapes): song_time jumps 10.583 -> -3.000 at line 1120 (restart?), replay differs there. Ask the lab what that run did.
+- tapes.md: the strum column is the bar state (a strum held over consecutive lines counts once; 111 cases in seed tapes). Confirm and add to tapes.md.
+- Q2 meter line L+4 (tapes) vs L+5 (code): one lab log of crowd/meter over L..L+8.
 
 ## Lab
 The queue runs unattended (see research/handoff_lab.md). Stage tapes step 1 (cam rot/fov, rng_a) and step 2 (cam metadata, 2 builds max) come after the Gate 5 items.
