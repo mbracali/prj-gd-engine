@@ -327,8 +327,7 @@ bool Player::stepSustain(Sustain& sus_, double now, double dt, const FrameInput&
             //    50) (gameplay-notes-r2.md A), whatever the previous point.
             const double point = now + kSustainPointLeadMs;
             if (point > sus_.point) {
-                const float beat = t_.beatAt(float(prevNow_ + kSustainPointLeadMs));
-                sus_.acc += float(kPointsPerBeat * (point - sus_.point) / std::max(1.0f, beat));
+                sus_.acc += float(kPointsPerBeat * (point - sus_.point) / std::max(1.0f, beatMs_));
                 sus_.point = point;
             }
             // 2. 2 or more whole points due: paid, unless that passes the total.
@@ -406,14 +405,9 @@ void Player::drainStarPower(double now, double dt) {
     }
     if (st_.starPowerActive) {
         // Drains star_power_drain_rate per measure (co-op: _coop) [C script star_power_activate_and_drain].
-        // The measure of the fret-bar segment at song time + X, X in [33.33,
-        // 34.33) ms (G-22): taken as 2 x the frame delta (or a fixed 33.3:
-        // UNKNOWN between the two).
-        // Every step a 32-bit float, as the whammy gain (gameplay-guitar.md 7):
-        // measure = ms / 1000; ratio = delta / measure; drain = rate x ratio
-        // (the one order that fits all 415 drain frames of the starpower tape;
-        // a double computation misses 3).
-        const float measure = std::max(1.0f, t_.measureAt(float(now + 2.0 * dt))) / 1000.0f;
+        // The measure: the player's measure time of this frame (the bar
+        // containing the previous frame's song time + 50 ms, MATCH G-22).
+        const float measure = std::max(1.0f, measureMs_) / 1000.0f;
         const float rate = rules_.coop ? tu_.starPowerDrainRateCoop : tu_.starPowerDrainRate;
         const float ratio = float(dt / 1000.0) / measure;
         st_.starPower = std::max(0.0f, st_.starPower - rate * ratio);
@@ -435,6 +429,14 @@ void Player::frame(double now, double dt, const FrameInput& raw) {
     in.frets = uint8_t(in.frets & ~dead_);
     frameIn_ = in, frameDt_ = dt, ++frameNo_;
     prevNow_ = lastNow_, lastNow_ = now;  // the previous frame's song time (G-33 gate)
+    // The player's beat and measure time, set once per frame from the last
+    // fret bar <= float32(previous frame's song time x 1000 + 50): the
+    // sustain step's spacing (gameplay-notes-r2.md A) and the drain's
+    // measure (MATCH G-22).
+    {
+        const float at = float(prevNow_ + kSustainPointLeadMs);
+        beatMs_ = t_.beatAt(at), measureMs_ = t_.measureAt(at);
+    }
     // G-17: q = the dead-zoned bar position (sign kept, rescaled to 0..1);
     // whammying when q changed by more than T since 5 frames earlier.
     {
