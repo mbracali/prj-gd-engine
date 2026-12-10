@@ -1348,7 +1348,14 @@ bool Vm::step(ScriptRun& run, int budget) {
                     cv.i = vpos;
                     qb::Value c = cv.expression();
                     bool eq = false;
-                    if (c.type == v.type || ((c.type == qb::Type::Int || c.type == qb::Type::Float) &&
+                    const bool isName = c.type == qb::Type::Key || c.type == qb::Type::KeyPtr;
+                    const bool vName = v.type == qb::Type::Key || v.type == qb::Type::KeyPtr;
+                    if (isName || vName) {
+                        // A case value that is a name is compared as a name
+                        // (checksum) with the switch value: no global lookup
+                        // (`switch <arg> platform` ... `case Xenon`).
+                        eq = isName && vName && c.key == v.key;
+                    } else if (c.type == v.type || ((c.type == qb::Type::Int || c.type == qb::Type::Float) &&
                                              (v.type == qb::Type::Int || v.type == qb::Type::Float))) {
                         Exec tmp(*this, run);
                         eq = truth(tmp.binary(kSameAs, v, c));

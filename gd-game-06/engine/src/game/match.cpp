@@ -685,11 +685,22 @@ void Match::frame(double now, double dt, const std::array<FrameInput, 2>& live) 
         }
     }
     if (battleMode()) battleFrame(now, dt, in);
-    // Co-op: player 2 is judged before player 1 within a frame (the co-op
-    // tape, line 777: a hit's multiplier includes the hits judged earlier in
-    // the frame; why p2 runs first is UNKNOWN, gameplay-notes-r2.md C3).
+    // Player 2's input step runs before player 1's every frame, in every
+    // two-player mode (gameplay-notes-r2.md C3, Round 7; the co-op tape,
+    // line 777: a hit's multiplier includes the hits judged earlier in the
+    // frame).
+    // Before them, every player's hold step (check_note_hold /
+    // star_power_whammy are newer than both input steps), the most recently
+    // started sustain first; two started on the same frame: player 1's first
+    // (its input step, which spawned it, runs after player 2's)
+    // (gameplay-notes-r2.md G-33 follow-up 2).
+    if (n_ > 1) {
+        std::array<int, 2> order{0, 1};
+        if (sides_[1].player->holdSpawnFrame() > sides_[0].player->holdSpawnFrame()) order = {1, 0};
+        for (int i : order) sides_[size_t(i)].player->holdStep(now, dt, in[size_t(i)]);
+    }
     for (int k = 0; k < n_; ++k) {
-        const int i = setup_.mode == GameMode::Coop ? n_ - 1 - k : k;
+        const int i = n_ - 1 - k;
         Side& s = sides_[size_t(i)];
         s.player->frame(now, dt, in[size_t(i)]);
         s.lastIn = in[size_t(i)];

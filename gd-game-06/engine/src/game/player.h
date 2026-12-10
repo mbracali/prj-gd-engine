@@ -103,6 +103,11 @@ public:
 
     // One game frame at song time `nowMs` (dtMs since the last one).
     void frame(double nowMs, double dtMs, const FrameInput& in);
+    // The frame's hold step (sustain points, star whammy) alone; frame() runs
+    // it first unless it was run this frame. holdSpawnFrame: the frame the
+    // running sustain started (-1: none), the newest hold runs first.
+    void holdStep(double nowMs, double dtMs, const FrameInput& in);
+    int holdSpawnFrame() const;
     const PlayerStats& stats() const { return st_; }
     const std::vector<PlayerEvent>& events() const { return events_; }
     void clearEvents() { events_.clear(); }
@@ -157,7 +162,7 @@ private:
     bool stepSustain(Sustain& s, double now, double dt, const FrameInput& in);
     void startSustain(Sustain& s, double now);
     float checkNow(double nowMs) const;
-    void starWhammy(Sustain& sus, double now, double dt);
+    void starWhammy(Sustain& sus, double dt);
     void deployStarPower(double now, const FrameInput& in);
     void drainStarPower(double now, double dt);
     int drainDelay_ = 0;
@@ -200,6 +205,7 @@ private:
     FrameInput frameIn_{};
     double frameDt_ = 0;
     uint8_t prevFrets_ = 0;  // the previous frame's held frets (hammer-ons need a change)
+    bool holdDone_ = false;
     float beatMs_ = 500, measureMs_ = 2000;  // this frame's beat / measure time (set in frame)
     double prevNow_ = -1e18, lastNow_ = -1e18;  // song time of the previous / this frame, ms
     float whammyPx_ = 0;  // this frame's rescaled bar position (G-17)

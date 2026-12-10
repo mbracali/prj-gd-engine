@@ -249,7 +249,7 @@ void Player::hit(size_t i, double now, bool tap) {
     cur_ = i + 1;
 }
 
-void Player::starWhammy(Sustain& sus, double now, double dt) {
+void Player::starWhammy(Sustain& sus, double dt) {
     // The script star_power_whammy, one a held star sustain (G-17 / G-19),
     // each frame: the hold counter armed (5) by a change of the rescaled
     // position above 0.03 from the last frame (none on its first frame);
@@ -262,7 +262,11 @@ void Player::starWhammy(Sustain& sus, double now, double dt) {
     if (std::fabs(px - sus.whammyLast) > kWhammyChange) sus.whammyHold = kWhammyHoldFrames;
     if (sus.whammyHold > 0) {
         const float K = rules_.coopWhammyAdd ? tu_.starPowerWhammyAddCoop : tu_.starPowerWhammyAdd;
-        const float beat = std::max(1.0f, t_.beatAt(float(now))) / 1000.0f;
+        // The beat is the player's beat spacing (gameplay-notes-r2.md A: the
+        // last fret bar <= previous frame's song time + 50 ms), the one the
+        // sustain points use: dreampolice_rhythm_expert_mixed line 13435
+        // steps 438 -> 437 ms one frame before the bar itself.
+        const float beat = std::max(1.0f, beatMs_) / 1000.0f;
         const float ratio = float(dt / 1000.0) / beat;
         addStarPower(K * ratio);
         --sus.whammyHold;
@@ -316,26 +320,27 @@ bool Player::stepSustain(Sustain& sus_, double now, double dt, const FrameInput&
     const TrackNote& n = t_.notes[size_t(sus_.note)];
     const bool held = n.chord() ? chordShape(in.frets, n.frets) : highest(in.frets) == n.frets;  // [C 0x8211C9D0]
     const int mult = st_.multiplier();
-    // An overstrum since the sustain started: 0x8211C9D0 clears the flag and
-    // takes the released path (whammy_off finished 0, the tail dead, no more
-    // sustain points or star whammy) before the held / end checks [C 0x8211C9D0].
+    // An overstrum since the sustain's last step: the flag is cleared and the
+    // released path taken (whammy_off finished 0, the tail dead): steps 1
+    // and 2 still run on that frame, as on a release (the overstrum on
+    // line 8388 of dreampolice_rhythm_expert_mixed, +2 on 8389).
     const bool killed = overstrummed_;
     overstrummed_ = false;
     // The release frame (gameplay-guitar.md 4): any of the note's frets no
     // longer in this frame's state (the held test above; with Easy Chords a
     // part of the chord holds it). Steps 1 and 2 still run on it, step 3
     // (countdown, finish) does not, then the sustain ends below its total.
-    const bool released = !held;
+    const bool released = !held || killed;
     // The steps run on every frame from the strike on (the strike frame
     // included) whose previous frame is at note + 66 ms or later; the frets
     // are checked on those frames only: a release before it acts on the
     // first such frame (gameplay-guitar.md 4).
     const bool counting = prevNow_ >= double(n.time) + kSustainGateMs;
     if (!counting && !killed) {
-        if (held) starWhammy(sus_, now, dt);
+        if (held) starWhammy(sus_, dt);
         return true;
     }
-    if (!killed) {
+    {
         {
             // 1. The float accumulator gains 25 x the time since the previous
             //    point / the player's beat spacing, set each frame from the
@@ -368,7 +373,7 @@ bool Player::stepSustain(Sustain& sus_, double now, double dt, const FrameInput&
         }
     }
     if (!released && !killed) {
-        starWhammy(sus_, now, dt);
+        starWhammy(sus_, dt);
         return true;
     }
     // Released (or killed): ends with no remainder (gameplay-guitar.md 4).
@@ -450,7 +455,7 @@ void Player::drainStarPower(double now, double dt) {
     if (fullStarPower) st_.starPower = 100.0f;
 }
 
-void Player::frame(double now, double dt, const FrameInput& raw) {
+void Player::holdStep(double now, double dt, const FrameInput& raw) {
     // Dead frets (broken_string_mask) are not seen by the judge [C 0x82100DA0].
     FrameInput in = raw;
     in.frets = uint8_t(in.frets & ~dead_);
@@ -473,6 +478,26 @@ void Player::frame(double now, double dt, const FrameInput& raw) {
     const int v = std::max(-127, int(axis >> 8));
     const float rightx = v == 0 ? 0.0f : float(v > 0 ? v - 50 : v + 50) * 0.012987013f;
     whammyPx_ = std::max(0.0f, (rightx - rest) / (1.0f - rest));
+    // The hold step runs before the input step every frame (gameplay-notes-
+    // r2.md G-33 follow-up: each sustain's check_note_hold is newer than the
+    // input step): its payment reads the run as the previous frame left it.
+    // A sustain struck this frame takes its first step in the input step
+    // (updateSustain at the end of the frame).
+    updateSustain(now, dt, in);
+    holdDone_ = true;
+}
+
+int Player::holdSpawnFrame() const {
+    return live_.empty() || live_.front().queued ? -1 : int(live_.front().startFrame);
+}
+
+void Player::frame(double now, double dt, const FrameInput& raw) {
+    // The hold step, unless the Match ran it already this frame (all the
+    // players' hold steps run before the input steps, gameplay-notes-r2.md
+    // G-33 follow-up 2).
+    if (!holdDone_) holdStep(now, dt, raw);
+    holdDone_ = false;
+    FrameInput in = frameIn_;
     deployStarPower(now, in);
     const auto& notes = t_.notes;
     const size_t n = notes.size();

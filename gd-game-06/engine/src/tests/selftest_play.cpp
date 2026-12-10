@@ -126,6 +126,7 @@ bool overstrumCut(const NoteTrack& track, const Tuning& tu, PlayTotals& t, std::
     p.setSongLengthMs(nextAt + 1000);
     bool injected = false, held = false;
     long long scoreAfter = -1;
+    int afterFrames = 0;
     for (double now = track.notes.front().time - 2000.0; now < nextAt - E - 2 * frame; now += frame) {
         FrameInput in = ap.input(now, frame, p);
         if (!injected && now >= strumAt) {
@@ -133,7 +134,10 @@ bool overstrumCut(const NoteTrack& track, const Tuning& tu, PlayTotals& t, std::
             in.strum = true, injected = true;
         }
         p.frame(now, frame, in);
-        if (injected && scoreAfter < 0) scoreAfter = p.stats().score;
+        // The hold step of the frame after the overstrum still runs steps 1
+        // and 2 (the kill takes the released path, G-33 frame order); from
+        // then on nothing is paid.
+        if (injected && ++afterFrames == 2) scoreAfter = p.stats().score;
     }
     bool lost = false;
     for (const PlayerEvent& e : p.events()) lost = lost || (e.kind == PlayerEvent::Kind::SustainLost && e.note == target);
@@ -785,9 +789,25 @@ bool playChart(const Globals& g, const SongInfo& song, const Chart& chart, PlayT
         if (m.start(chart, tu, &g, ms, 0, err)) {
             ++t.battles;
             const double frame = 1000.0 / 60.0, end = m.lastNoteEndMs() + 3000.0;
+            // G-06: a note built while Double Notes is on (doubleUntil not -1)
+            // never gets the HOPO flag.
+            std::array<size_t, 2> built{m.track(0).notes.size(), m.track(1).notes.size()};
             for (double now = -2000; now < end && m.outcome() == Match::Outcome::None; now += frame) {
+                const std::array<bool, 2> dbl{m.battle(0).doubleUntil >= 0, m.battle(1).doubleUntil >= 0};
                 m.frame(now, frame, {});
                 m.clearEvents();
+                for (int i = 0; i < 2; ++i) {
+                    const auto& ns = m.track(i).notes;
+                    for (size_t k = built[size_t(i)]; k < ns.size(); ++k) {
+                        if (!dbl[size_t(i)]) continue;
+                        ++t.doubleNotesBuilt;
+                        if (ns[k].hopo) {
+                            if (ok) why = "battle: a note built during Double Notes has the HOPO flag (G-06)";
+                            ok = false;
+                        }
+                    }
+                    built[size_t(i)] = ns.size();
+                }
             }
             t.battleAttacks += size_t(m.counters().fired[0] + m.counters().fired[1]);
             if (m.outcome() != Match::Outcome::None) ++t.battleKos;
@@ -809,6 +829,7 @@ void printPlayTotals(const PlayTotals& t) {
     std::printf("face-off: %zu notes split between the players\n", t.faceOffNotes);
     std::printf("two players: co-op %zu charts (%zu notes, Star Power raised together %zu times), battles %zu (%zu attacks, %zu KOs)\n",
                 t.coopCharts, t.coopNotes, t.coopStarPower, t.battles, t.battleAttacks, t.battleKos);
+    std::printf("battle Double Notes (G-06): %zu notes built while on, none flagged HOPO\n", t.doubleNotesBuilt);
     std::printf("co-op star power (gameplay-bass.md 2): meters equal on every frame, %zu drain frames at the co-op rate %s\n", t.coopDrainFrames,
                 t.coopDrainFrames ? "checked" : "(none)");
     std::printf("overstrum during a sustain: %zu sustains cut, %zu not ended\n", t.overstrumCuts, t.overstrumCutFails);
