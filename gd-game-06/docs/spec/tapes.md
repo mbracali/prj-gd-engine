@@ -19,7 +19,13 @@ byte-identical.
 - Recording conditions: one player, guitar (lead) part, quickplay, frame
   time fixed at exactly 1/60 s (every frame's measured time is 1/60 s; the
   game's own frame-time rules then apply). Song and difficulty are in the
-  file name.
+  file name. Tapes whose name ends in `-30fps` use 1/30 s instead.
+- Options: every tape is recorded with the game's default options on a
+  fresh boot, with no saved profile, so the lag calibration is 0 (never
+  calibrated). The input offset is then the platform's -66 ms alone. The
+  sustain and drain time point "song time + 50 ms" (`gameplay-guitar.md`
+  4, MATCH G-22) is 116 (the early window, 0.116 s x 1000) - 66 at this
+  calibration. A calibrated profile would move it (`UNKNOWN`, not taped).
 
 ## 2. When lines are written
 
