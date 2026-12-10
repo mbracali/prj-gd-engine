@@ -508,3 +508,144 @@ forbidden.
 - Morph curve, quaternion fourth component, shake signal (L-S4).
 - Same-frame or next-frame start of the next shot after a cut (L-S3).
 - When the machine-id reseed happens (affects every random draw after it).
+
+## 3. Lights and band animation
+
+### 3.1 Light show: notes
+
+A song's light notes are the disc array `<song>_lightshow_notes` ([time
+ms, note, length ms]); they are handled 100 ms before their chart time
+(2.1). Every frame in which the light-show iterator checks a note, the
+light show is updated once before the check. Mapping
+(`LightShow_NoteMapping`, disc data):
+
+| Note | Action |
+| --- | --- |
+| 76, 75, 74, 73, 72, 71, 70 | mood = intro, verse, chorus, solo, blackout, flare, strobe |
+| 69, 68, 67, 66, 65, 64, 62, 61 | colour override = green, red, blue, yellow, white, magenta, orange, purple |
+| 63 | colour override off |
+| 60 | event `strobetoggle` |
+| 58 | event `snapshotchange`, use snapshot positions = yes |
+| 57 | event `snapshotchange`, use snapshot positions = no |
+| 56 | pyro: the venue's `pyro_script` with the current performance |
+| 53 ... 40 | blend time = 1.0, 0.9, 0.8, 0.7, 0.6, 0.5, 0.4, 0.3, 0.25, 0.2, 0.15, 0.1, 0.05, 0.0 s (note 53 -> 1.0, each lower note the next value) |
+| 39 | blend time = default (`lightshow_defaultblendtime` = 0.15 s) |
+
+Other notes do nothing. Colour override values (r, g, b, 0-255):
+red (255, 0, 0), blue (20, 132, 247), yellow (252, 227, 61), white (255,
+255, 255), magenta (240, 79, 255), green (66, 228, 97), purple (162, 80,
+232), orange (248, 142, 56); the override blends in over
+`lightshow_coloroverrideblend` = 0.4 s (`UNKNOWN` whether it uses that
+value as a time); lights in `LightShow_ColorOverrideExcludeLights` (52
+venue lights, disc data) are not recoloured.
+
+### 3.2 Light show: start, moods, performance, snapshots
+
+At song start (if `lightshow_enabled` = 1 and the song has light notes):
+colour override off, blend time default and enabled, guitarist spotlight
+flag on, bassist spotlight flag on only with 2 players; the venue tables
+`<zone>_lightshow_mapping`, `<zone>_snapshots`, `<zone>_lightshow_processors`
+(all six venues have an empty processor list) are installed; the light show
+becomes active with performance = medium and mood = intro. If the mapping
+or snapshot table is missing the light show does not run for that song.
+
+State: mood (intro, verse, chorus, solo, blackout, flare, strobe, fail,
+win) and performance (poor, medium, good). For each pair the venue mapping
+gives a processor and a snapshot list; e.g. Nipmuc High:
+
+| Mood | poor | medium | good |
+| --- | --- | --- | --- |
+| intro | Poor_Generic, [poor01] | Intro_Generic, [Verse01, Verse02] | Intro_Generic, [Chorus01, Chorus02] |
+| verse | Poor_Generic, [poor01] | Verse_Generic, [Verse01, Verse02] | same as medium |
+| chorus | Poor_Generic, [poor01] | Chorus_Generic, [Chorus01, Chorus02] | same |
+| solo | Poor_Generic, [poor01] | Solo_Generic, [solo01, Solo02] | same |
+| fail / win | Fail_Generic [poor01] / Win_Generic [Chorus01, Chorus02] (any performance) | | |
+
+(The other venues: same structure, their own lists; medium/good intro
+lists per venue: MaxsKC [Verse_Medium01, 02] / [Chorus_Medium01-03],
+Fenway [Verse01-03] / [Chorus01, 02], Moscow [Verse01-03] /
+[Chorus01-03], Half-time [Verse01-03] / [Chorus01, 02], Hall of Fame
+[Verse01-03] / [Chorus01-03]; poor [poor01] everywhere.)
+
+When the mood or the performance changes: the venue's transition scripts
+for that change run (Nipmuc High: `z_Nipmuc_Performance_Changed` on a
+performance change), the current processor's exit script runs, the
+light-state node flags are recomputed (all off, then the flags listed for
+the new performance in `lightshow_statenodeflagmapping`, then, unless the
+performance is poor, the flags for the new mood), and the new processor's
+enter script runs. The disc processors:
+
+| Processor | Enter | On events |
+| --- | --- | --- |
+| Poor_Generic | next snapshot (positions yes, remembered) | nothing (waits for `snapshotchange`, does not change) |
+| Intro/Verse/Chorus/Solo/Fail/Win_Generic | next snapshot (positions yes, remembered) | each `snapshotchange`: next snapshot (positions from the note: 58 yes, 57 no; remembered) |
+| Blackout_Generic, Flare_Generic | next snapshot (positions yes, not remembered); in the viewer zone only, intensity and specular first scaled by 0.25 (cleared on exit) | nothing |
+| Strobe_Generic | blend time disabled | alternates on each `strobetoggle`: next snapshot (positions no, not remembered), then back to the snapshot that was showing when the strobe started at intensity 1.0 |
+
+"Next snapshot" (list of n names): a counter k (one for the whole light
+show) is taken modulo n. When positions = yes: if n > 1 and entry k is the
+last remembered snapshot, k advances by 1 (mod n); then if n > 2 and entry
+k is the last played snapshot, k advances again. Entry k is played with
+the current blend time; it becomes the last played snapshot, and (positions
+= yes) the remembered one; then k increases by 1. No random draw.
+Whether k resets at song start: `UNKNOWN`.
+
+A snapshot (venue data, `<zone>_snapshots.<name>`) is a list of light
+settings: light id, r, g, b (0-255), intensity, specular intensity,
+attenuation start and end, and for some lights position / direction.
+Playing a snapshot moves every listed light from its current values to the
+snapshot's over the blend time. Blend curve (linear or other), what
+"positions" changes, and what disabled blend time means: `UNKNOWN` (lab
+request L-S5).
+
+What changes the performance during a song (the rock meter bands of MATCH
+G-27, poor below 0.6666, good above 1.3333, are the expected source) and
+exactly when: `UNKNOWN` (L-S5). The camera performance is not affected
+(2.4).
+
+Pyro (note 56): the venue's pyro script draws particles from the engine's
+other random source (`tapes.md`, "Random draws": 6 frames x 24 draws).
+
+### 3.3 Band animation: what starts each animation
+
+Iterators started at song start (step 3, spawned after the player's gem
+iterators; not in training mode). Lead times are added to the song time
+when testing whether a note is due, so the animation starts that many ms
+before the note:
+
+| Iterator | Member | Reads | Lead (ms) | Effect |
+| --- | --- | --- | --- | --- |
+| strum | each guitar-type member | the expert chart of its part (`<song>_song_<part>expert`) | 250 (`strum_anim_lead_time`) | each note with length > 0: a strum event with the note length (only while the member is "playing") |
+| fret fingers | same | same | 250 | finger poses (engine) |
+| fret position | same | `<song>_anim_notes`, notes 118-127 (guitar), 84-93 (rhythm), 101-110 (bass) | 250 | a fret-hand position event per note |
+| drums | drummer | `<song>_drums_notes` | 567 (`drum_anim_lead_time`) | drum hits (engine) |
+| cymbals | drummer | `<song>_drums_notes` notes 41-45 and 53-57 | 100 (`cymbal_anim_lead_time`) | cymbal wobble animations: 44/56 -> cymbal 1, 45/57 -> 2, 43/55 -> 3, 41/42/53/54 -> 4, from the drummer's `cymbal_anims` |
+| count-off | drummer | stick taps | 640 (`stick_tap_lead_time`) | stick taps |
+| face-off | both players (p2_faceoff) | `<song>_faceoff<p1/p2>` | 250 | |
+| event iterators | any | `<song>_scripts`, `_anim`, `_triggers`, `_cameras`, `_lightshow`, `_crowd`, `_drums`, `_performance` text events (lead 0, except lightshow 100) | | each event's script started with its params |
+| note-map iterators | crowd, drummer | `<song>_crowd_notes` (`Crowd_AutoNoteMapping`: 72 applause, 73 surge fast, ...), `<song>_drums_notes` note 70 = count-off | 0 | |
+
+Which part each member reads, one player: the player's member reads the
+player's part; Bassist reads `rhythm_` (bass) chart and bass fret notes;
+Rhythm reads `aux_` and rhythm fret notes; when the song has
+`rhythm_track = 1` the bassist reads `aux_` and the rhythm player
+`rhythm_` (or `rhythmcoop_` with `use_coop_notetracks`).
+
+`<song>_performance_notes` is on the disc but nothing reads it.
+
+Body animation loop: each member runs a loop that plays its current
+animation for its anim set and stance (blend 0.2 s by default), choosing
+the clip by the song tempo (engine), and changes stance when a new stance
+is pending. The per-song and per-section choices (idle, play, special,
+win, lose, intro, walk) are disc scripts (`guitar_anim_tree`,
+`guitar_hand_events`, the venues' transition tables); the engine parts
+(tempo-based clip choice, animation blending, finger and drum solvers) are
+`UNKNOWN` here (lab request L-S6). The frame each animation starts: the
+frame on which its iterator finds the note due (2.1) with the lead above.
+
+### 3.4 Open items for section 3
+
+- Snapshot blend curve; the meaning of "positions"; disabled blend time;
+  counter reset (L-S5).
+- Performance change rule for lights (L-S5).
+- Tempo-based clip choice, which random draws the band loop makes (L-S6).
