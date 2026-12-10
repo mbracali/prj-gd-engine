@@ -1142,8 +1142,10 @@ void UiSystem::draw(Canvas& c) {
         const float cx = wposX - (jx * std::cos(r) - jy * std::sin(r)), cy = wposY - (jx * std::sin(r) + jy * std::cos(r));
         // z: the explicit z_priority (it sticks), else the parent's z + 1, 0
         // without a parent [C SetParent 0x8221D5F0 -> SetZTree 0x8221C160].
-        // Drawn z = the parent's drawn z + its own z_priority (screens.md 1.2).
-        const float z = e.zGiven ? (e.parent ? n.z + e.z : e.z) : (e.parent ? n.z + 1.0f : 0.0f);
+        // Not the parent's z + its own (screens.md 1.2): the pause menu's
+        // frame (container 9990, sprite 9991) would then cover the menu's
+        // texts (10003), which the original shows on it (refcaps ui_10_pause).
+        const float z = e.zGiven ? e.z : (e.parent ? n.z + 1.0f : 0.0f);
         items.push_back({&e, cx, cy, wsx, wsy, wa, wrot, z, n.depth, n.clip});
         // A text's shadow: pos + shadow_offs (screen px), z - 0.005 [C 0x8231A8C0].
         if (e.shadow && (e.type == kText || e.type == kTextBlock) && !e.text.empty())
@@ -1792,7 +1794,28 @@ void UiSystem::addNatives() {
         if (!assetContexts_.empty()) assetContexts_.pop_back();
         return true;
     });
-    vm_.addNative("CreateScreenElement", [this](Vm&, ScriptRun& run, qb::Struct& p) {
+    vm_.addNative("CreateScreenElement", [this](Vm&, ScriptRun& run, qb::Struct& args) {
+        // A struct given as a value (`CreateScreenElement <arg>
+        // completion_text_params scale = 1 Text = ...`, the fail menu's
+        // "COMPLETED 17% ON MEDIUM"): its fields are the element's, the
+        // named ones after it replacing them [C script
+        // fill_song_title_and_completion_details; refcaps ui_16_fail_song].
+        qb::Struct merged;
+        bool spread = false;
+        for (const qb::Item& it : args.items) spread = spread || (it.name == 0 && it.value.type == qb::Type::Struct && it.value.st);
+        if (spread)
+            for (const qb::Item& it : args.items) {
+                if (it.name == 0 && it.value.type == qb::Type::Struct && it.value.st) {
+                    for (const qb::Item& sub : it.value.st->items)
+                        if (sub.name) Vm::set(merged, sub.name, sub.value);
+                        else merged.items.push_back(sub);
+                } else if (it.name) {
+                    Vm::set(merged, it.name, it.value);
+                } else {
+                    merged.items.push_back(it);
+                }
+            }
+        qb::Struct& p = spread ? merged : args;
         auto e = std::make_unique<Element>();
         static uint32_t anonymous = 0x80000000u;
         const qb::Value* type = Vm::param(p, K("type"));

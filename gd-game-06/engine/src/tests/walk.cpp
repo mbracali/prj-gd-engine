@@ -79,7 +79,7 @@ Walk::Walk(const std::string& name) : name_(name) {
         steps_.push_back({"song_over", {}, 600000});
         if (name == "lose") {
             // A few steps on the fail menu, over the paused song (screenshots).
-            steps_.push_back({"quickplay_fail_song_fs", {"wait", "wait", "wait"}, 30000});
+            steps_.push_back({"quickplay_fail_song_fs", {Op("cap:ui_16_fail_song", 1500), "log:tree:fail_completion_stacker", "wait", "wait", "wait"}, 30000});
         } else {
             // CONTINUE -> Top Rockers: the autoplayed score beats the scores
             // (cleared: the walk's song is cut short), so GH3 asks for
@@ -808,9 +808,11 @@ Walk::Walk(const std::string& name) : name_(name) {
         // show_training_pause_screen: CONTINUE, RESTART, QUIT) -> QUIT -> its
         // warning (CANCEL, QUIT; tutorial_quit_warning waits 0.7 s first) ->
         // QUIT: quit_tutorial, the lesson list [C scripts guitar_training_funcs.qb].
+        // The tutorials need a guitar on player 1 (IsGuitarController): a
+        // virtual Xbox 360 guitar, the keyboard moved to player 2.
         steps_ = boot;
-        steps_.push_back({"main_menu_fs", {"click:menu:main_menu_training_text"}, 10000});
-        steps_.push_back({"practice_select_mode_fs", {C}, 20000});      // TUTORIAL
+        steps_.push_back({"main_menu_fs", {"guitar_attach", Op("keyboard_p2", 600), Op("click:menu:main_menu_training_text", 500)}, 10000});
+        steps_.push_back({"practice_select_mode_fs", {Op("check:global:training_mode=tutorials", 1500), C}, 20000});  // TUTORIAL
         steps_.push_back({"practice_tutorial_select_fs", {C}, 20000});  // the first lesson
         steps_.push_back({"practice_play_tutorial_fs",
                           {Op("wait", 3000), Op(Action::Start), Op(D, 800), Op(D, 300), Op(C, 300), Op(D, 1500), Op(C, 300)},
@@ -825,7 +827,10 @@ Walk::Walk(const std::string& name) : name_(name) {
         // practice_*_fs, scripts practice_update, menu_choose_practice_speed_set_speed].
         steps_ = boot;
         steps_.push_back({"main_menu_fs", {"click:menu:main_menu_training_text"}, 10000});
-        steps_.push_back({"practice_select_mode_fs", {D, C}, 20000});  // TUTORIAL, PRACTICE
+        // No guitar (the keyboard only): PRACTICE focused and the footnote
+        // "*CONNECT A GUITAR HERO GUITAR CONTROLLER TO ACCESS TUTORIALS"
+        // (create_select_practice_mode_menu; refcaps ui_30).
+        steps_.push_back({"practice_select_mode_fs", {Op("check:global:training_mode=practice", 1500), "check:drawntext:*CONNECT A GUITAR", C}, 20000});
         steps_.push_back({"practice_setlist_fs", {C}, 20000});
         steps_.push_back({"practice_select_part_fs", {C}, 20000, true});
         steps_.push_back({"practice_select_difficulty_fs", {C}, 20000});
@@ -1080,6 +1085,56 @@ Walk::Walk(const std::string& name) : name_(name) {
                       {"store_songs_fs", "ui_47_store_songs"},
                       // last: its screen outlives shut_down_flow_manager here
                       {"options_top_rockers_select_mode_fs", "ui_27_top_rockers_select_mode"}};
+    } else if (name == "capnav_song") {
+        // The reference captures reached through a song (cap:, as capshots):
+        // the set list's Vault tab, the pause menu, its options and audio,
+        // then the results newspaper and the detailed stats (development aid).
+        steps_ = boot;
+        steps_.push_back({"main_menu_fs", {D, C}, 10000});  // QUICKPLAY
+        steps_.push_back({"quickplay_select_difficulty_fs", {D, C}, 20000});  // MEDIUM
+        steps_.push_back({"quickplay_setlist_fs", {Op("wait", 1500), Action::Fret3, Op("cap:ui_07_setlist_vault", 2000), Action::Fret2, Op(C, 2000)}, 20000});
+        steps_.push_back({"song", {Op("key:Escape", 9000)}, 30000});
+        steps_.push_back({"quickplay_pause_fs", {Op("cap:ui_10_pause", 1500), "select:OPTIONS", C}, 20000});
+        steps_.push_back({"quickplay_pause_options_fs", {Op("cap:ui_11_pause_options", 1500), "log:focus", C}, 20000});
+        steps_.push_back({"quickplay_audio_settings_fs", {Op("cap:ui_12_audio_settings", 1500), B}, 20000, true});
+        steps_.push_back({"quickplay_pause_options_fs", {B}, 20000, true});
+        steps_.push_back({"quickplay_pause_fs", {"select:RESUME", C}, 20000});
+        steps_.push_back({"song_over", {}, 600000});
+        steps_.push_back({"quickplay_win_song_fs", {Op("cap:ui_50_results_newspaper", 3000), D, D, C}, 30000});
+        steps_.push_back({"quickplay_detailed_stats_fs", {Op("cap:ui_51_detailed_stats", 2000)}, 20000});
+    } else if (name == "capnav") {
+        // The reference captures reached through the menus (cap:, as
+        // capshots): options -> CHEATS (enter cheat, NO FAIL's warning),
+        // TOP ROCKERS and back (nothing of it left), the
+        // controller screen and its READY, training's sections and speed
+        // (development aid).
+        steps_ = boot;
+        steps_.push_back({"main_menu_fs", {"click:menu:main_menu_options_text"}, 10000});
+        steps_.push_back({"options_select_option_fs", {D, D, D, D, D, D, D, C}, 20000});  // TOP ROCKERS
+        steps_.push_back({"options_top_rockers_select_mode_fs", {Op("cap:ui_27_top_rockers_select_mode", 2000), B}, 20000});
+        steps_.push_back({"options_select_option_fs", {Op("cap:options_after_top_rockers", 2000), "set:tag:user_options.unlock_Cheat_NoFail=1", D, D, D, D, D, D, D, D, C}, 20000});  // CHEATS
+        steps_.push_back({"options_cheats_fs", {Op("cap:ui_28_cheats", 1500), "log:focus", C,
+                                                Op("cap:ui_48_cheats_warning", 1500), "select:enter cheat", C}, 20000});
+        steps_.push_back({"options_enter_new_cheat_fs", {Op("cap:ui_29_enter_cheat", 2000), Op("key:Return")}, 20000});
+        steps_.push_back({"options_cheats_fs", {B}, 20000});
+        steps_.push_back({"options_select_option_fs", {B}, 20000});
+        steps_.push_back({"main_menu_fs", {"click:menu:main_menu_multiplayer_text"}, 20000});
+        steps_.push_back({"mp_select_controller_fs", {Op("cap:ui_36_mp_select_controller", 1500), Op(C, 500), Op("cap:ui_37_mp_select_controller_ready", 1500), B, Op(B, 800)}, 20000});
+        steps_.push_back({"main_menu_fs", {"click:menu:main_menu_training_text"}, 20000});
+        steps_.push_back({"practice_select_mode_fs", {Op("cap:ui_30_training_select_mode", 1500), C}, 20000});  // PRACTICE (no guitar: focused)
+        steps_.push_back({"practice_setlist_fs", {C}, 20000});
+        steps_.push_back({"practice_select_part_fs", {C}, 20000, true});
+        steps_.push_back({"practice_select_difficulty_fs", {C}, 20000});
+        steps_.push_back({"practice_select_song_section_fs", {Op("cap:ui_34_practice_section", 2000), D, C, Op(C, 800)}, 20000});
+        steps_.push_back({"practice_select_speed_fs", {Op("cap:ui_35_practice_speed", 1500), B}, 20000});
+    } else if (name == "capnav_band") {
+        // Career's "You must enter a Band Name to proceed!": Start on the
+        // band name before a letter is entered, an alert popup over
+        // career_enter_band_name_fs (cap:, development aid).
+        steps_ = boot;
+        steps_.push_back({"main_menu_fs", {"click:menu:main_menu_career_text"}, 20000});
+        steps_.push_back({"career_choose_band_fs", {C}, 20000, true});
+        steps_.push_back({"career_enter_band_name_fs", {Op("key:Return", 1500), Op("cap:ui_40_no_band_name", 1500)}, 20000});
     } else if (name == "escquit") {
         // Back three times in a row on the main menu quits (to the launcher);
         // another button between them starts the count again (owner 1.9).
@@ -2044,6 +2099,36 @@ bool Walk::act(const std::string& what, FrontEnd& fe, WalkHost& host) {
         std::printf("  quick play guitarists: %d\n", got);
         return got == std::atoi(rest("check:qp_guitarists=").c_str()) ? true : fail("quick play deals from " + std::to_string(got) + " guitarists");
     }
+    if (starts("cap:")) {  // cap:<capture name>: as capshots: the drawn elements logged and the next frame saved under that name
+        std::printf("capshots: %s (%s)\n", rest("cap:").c_str(), flowState(fe).c_str());
+        logDrawn(fe, std::string());
+        if (const char* dir = SDL_getenv("GD06_WALK_SHOTS")) Canvas::shotPath = std::string(dir) + "/" + rest("cap:") + ".bmp";
+        return true;
+    }
+    if (starts("check:drawntext:")) {  // check:drawntext:<prefix>: an element drawn in the last frame has text starting so
+        const std::string want = rest("check:drawntext:");
+        std::vector<const ui::Element*> stack{&fe.ui().root()};
+        while (!stack.empty()) {
+            const ui::Element* e = stack.back();
+            stack.pop_back();
+            for (const auto& c : e->children) stack.push_back(c.get());
+            if (e->drawnIn && e->drawnIn == fe.ui().drawCount() && e->text.rfind(want, 0) == 0) return true;
+        }
+        return fail("no drawn text starts with \"" + want + "\"");
+    }
+    if (starts("log:tree:")) {  // log:tree:<id>: that element and everything under it, drawn or not (development aid)
+        std::vector<std::pair<const ui::Element*, int>> stack;
+        if (const ui::Element* e = fe.ui().find(qbkey::key(rest("log:tree:").c_str()))) stack.push_back({e, 0});
+        while (!stack.empty()) {
+            auto [e, d] = stack.back();
+            stack.pop_back();
+            std::printf("  tree: %*s%s %s hidden %d alpha %.2f rgba a %d rect (%.1f, %.1f)-(%.1f, %.1f) drawn %d \"%s\"\n", d * 2, "",
+                        qbkey::name(e->type).c_str(), qbkey::name(e->id).c_str(), int(e->hidden), double(e->alpha), e->rgba[3],
+                        double(e->bx0), double(e->by0), double(e->bx1), double(e->by1), int(e->drawnIn == fe.ui().drawCount()), e->text.substr(0, 30).c_str());
+            for (auto it = e->children.rbegin(); it != e->children.rend(); ++it) stack.push_back({it->get(), d + 1});
+        }
+        return true;
+    }
     if (what == "log:drawn" || starts("log:drawn:")) {
         logDrawn(fe, starts("log:drawn:") ? rest("log:drawn:") : std::string());
         return true;
@@ -2156,6 +2241,10 @@ bool Walk::act(const std::string& what, FrontEnd& fe, WalkHost& host) {
         }
         std::printf("  gamepads: Whammy %s, controllers.json %s\n", bound ? "on E" : "not on E", saved ? "has it" : "does not");
         return bound && saved ? true : fail("the rebinding of the keyboard's Whammy to E did not take or was not saved");
+    }
+    if (what == "guitar_attach") {  // a virtual Xbox 360 guitar (RedOctane 1430:4748; player 1 when plugged in first)
+        adapter_ = unsigned(Input::attachVirtualPad("1430:4748:guitar"));
+        return adapter_ ? true : fail("no virtual guitar");
     }
     if (what == "xpad_attach") {  // a virtual Xbox 360 pad (player 1 when plugged in first)
         adapter_ = unsigned(Input::attachVirtualPad("045e:028e"));
