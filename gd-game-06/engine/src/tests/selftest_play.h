@@ -19,7 +19,7 @@ struct PlayTotals {
     size_t phrasesCaptured = 0, failedCharts = 0, faceOffNotes = 0;
     // Two players (game/match.h): co-op charts both autoplayed, their Star
     // Power raised together; battles autoplayed with attacks.
-    size_t coopCharts = 0, coopNotes = 0, coopStarPower = 0, battles = 0, battleAttacks = 0, battleKos = 0;
+    size_t coopCharts = 0, coopNotes = 0, coopStarPower = 0, coopDrainFrames = 0, battles = 0, battleAttacks = 0, battleKos = 0;
     long long score = 0;
     // GD06-108: sustains cut by an injected overstrum (0x829E4C80) and the
     // charts where the cut did not end the sustain / stop its points.

@@ -446,11 +446,36 @@ bool playChart(const Globals& g, const SongInfo& song, const Chart& chart, PlayT
         double start = 1e18;
         for (int i = 0; i < 2; ++i)
             if (!m.track(i).notes.empty()) start = std::min(start, double(m.track(i).notes.front().time) - 2000.0);
+        // gameplay-bass.md 2: every star power gain goes to both players, the
+        // deploy is for both, so the two meters stay equal on every frame;
+        // the drain while active is star_power_drain_rate_coop (16.6666) x
+        // delta / measure (float32, gameplay-guitar.md 7 order).
+        int unequal = 0, drainFrames = 0, drainWrong = 0;
         for (double now = start; now < end; now += frame) {
+            const float sp0 = m.player(0).stats().starPower;
+            const bool act0 = m.player(0).stats().starPowerActive;
             m.frame(now, frame, {});
+            const float sp1 = m.player(0).stats().starPower;
+            if (m.player(0).stats().starPower != m.player(1).stats().starPower) ++unequal;
+            if (act0 && m.player(0).stats().starPowerActive && sp1 < sp0) {
+                const float measure = std::max(1.0f, m.track(0).measureAt(float(now + 2.0 * frame))) / 1000.0f;
+                const float want = std::max(0.0f, sp0 - tu.starPowerDrainRateCoop * (float(frame / 1000.0) / measure));
+                ++drainFrames, drainWrong += sp1 != want ? 1 : 0;
+            }
             m.clearEvents();
         }
+        t.coopDrainFrames += size_t(drainFrames);
         bool full = m.outcome() == Match::Outcome::None;
+        if (unequal || drainWrong) {
+            if (ok) why = std::string("co-op ") + difficultyName(d) + ": star power " + std::to_string(unequal) + " frames unequal, drain " +
+                          std::to_string(drainWrong) + " of " + std::to_string(drainFrames) + " frames off the co-op rate";
+            ok = false;
+        }
+        // The co-op note tracks when the song asks for them (gameplay-bass.md 2).
+        if (song.useCoopNotetracks && !chart.notes(Part::GuitarCoop, d).empty() && m.track(0).notes.size() != chart.notes(Part::GuitarCoop, d).size()) {
+            if (ok) why = std::string("co-op ") + difficultyName(d) + ": player 1 not on the guitarcoop chart";
+            ok = false;
+        }
         for (int i = 0; i < 2; ++i) {
             const PlayerStats& st = m.player(i).stats();
             t.coopNotes += m.track(i).notes.size();
@@ -502,6 +527,8 @@ void printPlayTotals(const PlayTotals& t) {
     std::printf("face-off: %zu notes split between the players\n", t.faceOffNotes);
     std::printf("two players: co-op %zu charts (%zu notes, Star Power raised together %zu times), battles %zu (%zu attacks, %zu KOs)\n",
                 t.coopCharts, t.coopNotes, t.coopStarPower, t.battles, t.battleAttacks, t.battleKos);
+    std::printf("co-op star power (gameplay-bass.md 2): meters equal on every frame, %zu drain frames at the co-op rate %s\n", t.coopDrainFrames,
+                t.coopDrainFrames ? "checked" : "(none)");
     std::printf("overstrum during a sustain: %zu sustains cut, %zu not ended\n", t.overstrumCuts, t.overstrumCutFails);
     std::printf("calibration (#69): %zu guitar expert runs played when heard, %zu failed\n", t.calibrationRuns, t.calibrationFails);
     std::printf("easy chords (GDALL-039): %zu guitar expert chords checked off and on, %zu failed\n", t.easyChordRuns, t.easyChordFails);

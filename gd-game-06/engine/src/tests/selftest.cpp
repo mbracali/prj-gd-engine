@@ -226,6 +226,12 @@ static void checkBaseScoreAndStars(Disc& disc, const Globals& g, const SongDb& d
             }
         return -1.0;
     };
+    // Co-op settings (gameplay-bass.md 2): whammy K 2.5, drain 16.6666 a
+    // measure, star_power_coop_trigger_ms 1,000.
+    std::printf("co-op settings: whammy K %.4f (one player %.4f), drain %.4f (%.4f), trigger %d ms\n", double(tu.starPowerWhammyAddCoop),
+                double(tu.starPowerWhammyAdd), double(tu.starPowerDrainRateCoop), double(tu.starPowerDrainRate), tu.starPowerCoopTriggerMs);
+    if (tu.starPowerWhammyAddCoop != 2.5f || std::fabs(tu.starPowerDrainRateCoop - 16.6666f) > 1e-4f || tu.starPowerCoopTriggerMs != 1000)
+        fail("co-op settings differ from gameplay-bass.md 2");
     const double dp = base("dreampolice", Part::Guitar, 3);
     std::printf("base score (G-30): dreampolice expert %.0f (lab 55869); predicted, not yet measured: easy %.0f (19984), medium %.0f (27202), "
                 "hard %.0f (42652), rhythm expert %.0f (54885), movinout expert %.0f (73264)\n",
