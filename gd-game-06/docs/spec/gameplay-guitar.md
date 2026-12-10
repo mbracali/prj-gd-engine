@@ -183,9 +183,32 @@ the precision of the comparison (32-bit or 64-bit): `UNKNOWN`, no frame
 falls closer. On a frame where all the note's frets are held, in this order:
 
 1. now = song time x 1000 + 50. If now is past the previous point, the
-   accumulator gains 25 x (now - previous point) / beat, where beat is the
-   fret-bar spacing at the previous point (1,380 of 1,380 frames; the bar
-   at "now" is wrong on 40). The previous point becomes now.
+   accumulator gains 25 x (now - previous point) / beat. Beat is the
+   player's current beat length: once per frame the game walks the fret
+   bars up to its tempo clock (float32(previous frame's song time x 1000
+   + 50); it moves to a bar when the clock is >= the bar time converted to
+   float) and sets beat = next bar - that bar (integer ms). So beat is the
+   spacing of the last fret bar at or before the previous frame's song
+   time x 1000 + 50, wherever the previous point is. The previous point
+   becomes now.
+   - After a counting frame this equals the bar at the previous point.
+     It differs when the previous point is older than the previous frame:
+     kingofrock line 4732, the first counting frame after the strike, has
+     its start point before the bar at 70,789 but the previous frame + 50
+     past it, so beat is 608.
+   - Checked with steps 1 to 3 against the score on every sustain frame:
+     `dreampolice_expert_sustain-pct` 3,287 of 3,287 frames,
+     `kingofrock_expert_sustain-pct` 4,523 of 4,523 (including the pays on
+     4,733 and 4,736). The bar at the previous point is wrong on 47
+     kingofrock frames; the bar at "now" is wrong on 11 / 10. A bar at
+     (this frame's song time x 1000 + x) fits both tapes only for x from
+     31.5 to 34.5 ms, which is the previous frame + 50 (33.33) and not
+     116.
+   - The tempo clock's offset is the early window x 1000 plus the gem
+     offset; the hold check's is the early window x 1000 plus the input
+     offset. Both are -66 here (`tapes.md` 1, options), so both leads are
+     +50. With a calibrated lag the gem and input offsets can differ
+     (`UNKNOWN`, not taped).
 2. due = whole part of the accumulator - points paid. If due is 2 or more,
    it is paid (x the frame's multiplier) and added to points paid, unless
    points paid + due would exceed the total, in which case nothing is paid
@@ -326,6 +349,30 @@ ms hit, -50.998 ms missed; +165.669 ms hit, +166.669 ms missed. Whether
 each edge itself counts: `UNKNOWN` (no frame within 1 ms of it). A note
 nobody hits is counted missed on the first frame past n + 0.166 s.
 
+**Precision of the two edges** (from the code, research 2; checked on
+the tapes below). Each frame:
+
+1. t = the song time rounded to a 32-bit float, in seconds.
+2. now = float32(float32(t x 1000) + offset), where offset = the early
+   window x 1000 + the input offset (+50 on the tapes, `tapes.md` 1).
+3. Early edge: a note at n ms can be judged when n (as a 64-bit float)
+   <= now. There is no other early term and the frame delta is not used.
+4. Late window L (seconds) = 0.1 (float32), or float32((float32(next
+   note) - float32(this note)) x 0.001 x 0.5) when that is smaller (note
+   times are the chart's integer ms as floats).
+5. E = float32(0.116 + L) (0.21599999 for L = 0.1); late edge =
+   float32(now - E x 1000).
+6. The note is missed when float32(n) < late edge (strict, 32-bit).
+
+Check (kingofrock, note 162,184, next 162,492, L = 0.1): line 10220, t =
+162.35000610, now 162,400.0, late edge 162,184.0, not missed (162,184 <
+162,184.0 is false); line 10221, t = 162.36666870, late edge 162,200.67,
+missed, as the tape counts. Early edge on `dreampolice_expert_bot-30fps`,
+first note 3,473: line 341 (now 3,450.0) out; line 342 (now 3,483.33) in,
+the press is recorded there and judged on line 343 (`notes_hit` 1), the
+one-frame-late feed of section 2. The same rounding of the song time to
+32-bit seconds feeds the sustain start point and "now" of section 4.
+
 ## 6. Slow motion after a practice song
 
 Practice plays the song at the chosen speed (`current_speedfactor`, set
@@ -441,7 +488,8 @@ does).
      frame rate it ends on the first frame whose summed deltas reach the
      length.
   3. On line N the song-end script stops the movie in texture slot 1 and
-     goes on on the next frame (N + 1: 14866, 18603). There it preloads the
+     goes on on the next frame (N + 1: 14866, 18603; kingofrock 19215,
+     N = 19,214 from E = 312,222, no co-op charts, no `_ENDOFSONG`). There it preloads the
      win movie and starts the 2 s wait (the song-win delay), counting its
      own frame. That wait ends 120 frames later: line 14986 for
      dreampolice, 18723 for movinout.
@@ -457,10 +505,12 @@ does).
   end 1 frame early (line 18602 instead of 18603 for the 2 s wait start):
   the 32-bit float sum and the extra frame before line 0 are both needed.
 - After the reset: the transition's own timer (not a script wait) runs
-  8,000 ms. It counts the deltas of the frames after the first frame its
-  scripts run (14987, 18724), so 480 frames at 1/60 s. It then pauses the
-  game on line 15467 (dreampolice) and 19204 (movinout). Whether it sums
-  in 32-bit float or in ms: `UNKNOWN` (both give 480 here). From the frame after the pause the song timer does not advance (delta 0 for the
+  8,000 ms. It pauses the game 480 frames after the first frame its
+  scripts run on dreampolice and movinout (line 15467 from 14987, 19204
+  from 18724) and 479 on kingofrock (19815 from 19336). Its clock moves in
+  steps of whole multiples of 256 ms in the lab, so the end frame depends
+  on host timing; a replay takes it from the tape (`tapes.md` 2). Which
+  clock: `UNKNOWN`. From the frame after the pause the song timer does not advance (delta 0 for the
   song timer) while scripts keep running (the log shows script prints,
   waits and spawned scripts on lines 15468 to 15470 and later). The tape's
   `delta` column still shows the frame time on those lines.
@@ -603,6 +653,16 @@ Checked once per frame per player while deploying is possible:
   16.0 adds 1 to a counter; a frame above it resets the counter to 0. At 3
   the star power deploys and the counter goes back to 0. Sensor units and
   which direction is "up": `UNKNOWN`. Not taped.
+- Drain step (from the code, research 2; MATCH G-22): from the second
+  frame after the deploy, each frame computes in 32-bit floats, left to
+  right: a = float32(rate x 1000.0); b = float32(frame delta /
+  float32(measure)); drain = float32(a x b); star power =
+  float32(star power - drain). At <= 0 it is set to 0 and star power
+  ends. Rate 12.5 per measure (co-op below: 16.666601; tutorial 0).
+  Measure = beats per measure x the beat length of section 4 step 1 (same
+  bar choice, an integer). Whether the script engine keeps a and b in
+  32-bit or 64-bit floats: `UNKNOWN` (2 or 3 frames per tape do not fit,
+  MATCH G-22).
 
 ### Two players (co-op)
 
@@ -624,7 +684,8 @@ Checked once per frame per player while deploying is possible:
   lines 3161/3191, 6389/6443, 8999/9065, both active on the second press
   line). The 1.24 s edge itself: `UNKNOWN` (not taped).
 - Drain: in co-op each player's star power drains at 16.666601 per
-  measure (one player: 12.5), from the second frame after the deploy;
+  measure (one player: 12.5; tutorial: 0), from the second frame after
+  the deploy;
   both players drain in step. Lab: 100 lasts 626 frames (deploy on line
   3191, 99.8377457 on 3193, 0 on 3817). At 0 the amount is set to 0 and
   star power ends.
