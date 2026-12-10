@@ -123,10 +123,10 @@ void Player::resetRuns() {
     syncMultiplierRun();
 }
 
-void Player::activateStarPower(double now) {
+void Player::activateStarPower(double now, bool afterFrame) {
     if (st_.starPowerActive || st_.starPower <= 0) return;
     st_.starPowerActive = true;
-    drainDelay_ = 2;  // this frame and the next (drainStarPower)
+    drainDelay_ = afterFrame ? 1 : 2;  // the rest of the deploy frame and the next (drainStarPower)
     ++st_.starPowerUses;
     events_.push_back({PlayerEvent::Kind::StarPowerOn, -1, now});
 }

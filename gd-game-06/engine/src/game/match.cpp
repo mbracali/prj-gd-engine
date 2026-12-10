@@ -725,8 +725,10 @@ void Match::frame(double now, double dt, const std::array<FrameInput, 2>& live) 
             if (setup_.coopNetworkDeploy) continue;
             if (starReady_[0] && starReady_[1] && raiseAxeStart_ >= 0 && !sides_[0].player->stats().starPowerActive &&
                 !sides_[1].player->stats().starPowerActive) {
-                sides_[0].player->activateStarPower(now);
-                sides_[1].player->activateStarPower(now);
+                // After both players' frame steps: the drain starts 2 frames
+                // after the deploy frame (MATCH G-22), as in one player.
+                sides_[0].player->activateStarPower(now, true);
+                sides_[1].player->activateStarPower(now, true);
                 ++counters_.coopActivations;
                 starReady_ = {false, false};
             }

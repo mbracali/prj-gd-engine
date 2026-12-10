@@ -130,7 +130,9 @@ public:
     void damage(double now) { changeHealth(false, now); }
     void setHealth(float h) { st_.health = h; }
     // Co-op: Star Power switched on by both players' triggers (Match).
-    void activateStarPower(double now);
+    // `afterFrame`: called after this frame's step (its drain step already
+    // passed), so the drain still starts 2 frames after the deploy frame.
+    void activateStarPower(double now, bool afterFrame = false);
     // Sets the shared Star Power amount (co-op).
     void setStarPowerAmount(float a) { st_.starPower = a; }
 
