@@ -147,9 +147,14 @@ section 5 below and `gameplay-guitar.md` 11 (star power). Everything not listed 
     - `battle_sudden_death` = 1, and the song is played again.
     - Saved attacks are restored at the start.
     - In it, every awarded attack is `DeathLick`.
-  - Needs lab: `<song>_expert_battle-p2-fails` (P2 missing everything:
-    win frame and winner), and a sudden-death tape (both bots to the
-    end).
+  - Lab (`dreampolice_battle-guitar-expert-guitar-expert_p2-fails` _1
+    and _2, player 1 bot, player 2 given no input): player 2's meter
+    first reaches 0 or less on line 1050 (9.51666758 s). The song then
+    ends with the one-player "song won" transition: the song clock steps
+    for 480 more lines and first holds on line 1531 (17.516667997 s),
+    8.0 s later (`tapes.md` 2). Which player the game shows as winner:
+    `UNKNOWN` (not in the tape). Sudden death: the bot battle tapes
+    (both bots to the end; `tapes.md` 2).
 
 ## 4. Co-op modes and star power in `p2_coop`
 

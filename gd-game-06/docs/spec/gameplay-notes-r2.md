@@ -1543,3 +1543,34 @@ runs once per player status, and these are its rules.
 - A p2 hit/miss flip 12 frames after the fire fits Broken String (a
   random fret masked) or Whammy (all frets masked until analog repairs)
   best.
+
+## Round 19 (battle KO: when the clock stops)
+
+- Path:
+  - the first fail runs `GuitarEvent_SongFailed`;
+  - in `p2_battle` that calls `GuitarEvent_SongWon` with `battle_win` = 1;
+  - this runs `battlemode_killspawnedscripts`, sets `battle_sudden_death`
+    = 0, and spawns `GuitarEvent_SongWon_Spawned` at once.
+- In `GuitarEvent_SongWon_Spawned` there is no script `Wait` before the
+  end transition. It runs:
+  - `pausegame` at the top;
+  - the winner text by health and the movie preload (`Player1_wins` /
+    `Player2_wins`, no wait);
+  - `Progression_SongWon` (since `devil_finish` = 0 and
+    `battle_sudden_death` = 0).
+- `current_transition` is not `preencore`, `PREAEROSMITH` or `preboss`
+  in a battle, so it takes the plain branch:
+  - `UnPauseGame`;
+  - `Transition_Play` type `songwon`;
+  - `Transition_Wait`;
+  - `current_transition` = none;
+  - `pausegame`.
+- This is the same branch and the same calls as the single-play song
+  won. So the clock stop is the songwon transition's 8000 ms timer
+  (`gameplay-guitar.md` 8, the E4 float chain), started on the KO frame
+  F from F's clock. The `pausegame` follows on the frame the transition
+  ends.
+- The tape's F+1..F+480 steps and hold from F+481 match it: developer 1
+  can reuse the single-play songwon stop unchanged.
+- Differences from single play are not in the timing: the battle scripts
+  are killed, and the winner text / movie are chosen by health.

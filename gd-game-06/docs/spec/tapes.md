@@ -52,6 +52,12 @@ byte-identical.
   dreampolice restarts on line 15354, from 247.867 s). A battle tape
   stops before the first line whose song time is more than 1 s below the
   previous line's, so it ends on the last line of the first song.
+  When a player fails (battle KO, the first line on which a player's
+  `meter` is 0 or less, line F), the song ends with the same "song won"
+  transition as one player (below): the song clock steps on lines F + 1
+  to F + 480 and first holds on line F + 481 (dreampolice
+  `battle-guitar-expert-guitar-expert_p2-fails` _1 and _2: F = 1050 at
+  9.51666758 s, first held line 1531 at 17.516667997 s).
 
 ### Song end: the "song won" transition length
 
