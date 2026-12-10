@@ -139,7 +139,7 @@ private:
     // One frame of one live sustain; false once it has ended.
     bool stepSustain(Sustain& s, double now, double dt, const FrameInput& in);
     void startSustain(Sustain& s, double now);
-    void starWhammy(const TrackNote& n, double now, double dt);
+    void starWhammy(const Sustain& sus, const TrackNote& n, double now, double dt);
     void deployStarPower(double now, const FrameInput& in);
     void drainStarPower(double now, double dt);
     int drainDelay_ = 0;
@@ -197,6 +197,8 @@ private:
         double countdown = 0;     // chart length - 108.5 ms, ms
         bool queued = false;      // struck while another ran: starts the frame after it ends
         long stepFrame = -1;      // the frame of its last step (one a frame)
+        long startFrame = -1;     // the frame it started (the strike's, or the frame after the one before ended)
+        float whammyS = 0, whammyLimitS = 0;  // star whammy window: deltas since the start, length - S (G-19)
     };
     // The running sustain, then at most one queued (gameplay-guitar.md 4).
     std::vector<Sustain> live_;

@@ -220,7 +220,9 @@ void Player::hit(size_t i, double now, bool tap) {
             live_.push_back(ns);
         } else {
             ns.queued = true;
-            live_.resize(1);  // a newer strike replaces a queued one (UNKNOWN: not measured)
+            // A newer strike replaces a queued one: UNKNOWN (not measured;
+            // chosen, gameplay-guitar.md 4 keeps one sustain plus one queued).
+            live_.resize(1);
             live_.push_back(ns);
         }
         overstrummed_ = false;  // the sustain's start clears 0x829E4C80[player] [C 0x82106B84]
@@ -241,7 +243,14 @@ void Player::hit(size_t i, double now, bool tap) {
     cur_ = i + 1;
 }
 
-void Player::starWhammy(const TrackNote& n, double now, double dt) {
+void Player::starWhammy(const Sustain& sus, const TrackNote& n, double now, double dt) {
+    // Only on the frames after the strike while the deltas summed since the
+    // strike (this frame included) stay below length - S (gameplay-guitar.md
+    // 7, G-19): not the +66 ms gate, the bar's movement or the points. The
+    // sum's precision and < against <= are UNKNOWN (no tape separates them):
+    // a 32-bit float sum in seconds and <, chosen. A queued sustain counts
+    // from its start (UNKNOWN: not measured).
+    if (sus.whammyS >= sus.whammyLimitS) return;
     // Star whammy: a star sustain held with the whammy moving adds
     // star_power_whammy_add per beat, not while Star Power is on [C script star_power_whammy].
     // G-19: on a whammying frame (G-17), counted at once, capped at 100.
@@ -263,6 +272,9 @@ void Player::startSustain(Sustain& s, double now) {
     s.point = now + kSustainPointLeadMs;
     s.countdown = double(n.length) - 0.25 * double(t_.firstBeatMs);
     s.stepFrame = -1;
+    s.startFrame = frameNo_;
+    s.whammyS = 0.0f;
+    s.whammyLimitS = float((double(n.length) - 0.25 * double(t_.firstBeatMs)) / 1000.0);
 }
 
 void Player::updateSustain(double now, double dt, const FrameInput& in) {
@@ -279,6 +291,7 @@ void Player::updateSustain(double now, double dt, const FrameInput& in) {
 
 bool Player::stepSustain(Sustain& sus_, double now, double dt, const FrameInput& in) {
     const TrackNote& n = t_.notes[size_t(sus_.note)];
+    if (frameNo_ != sus_.startFrame) sus_.whammyS += float(dt / 1000.0);  // the whammy window's sum (starWhammy)
     const bool held = n.chord() ? chordShape(in.frets, n.frets) : highest(in.frets) == n.frets;  // [C 0x8211C9D0]
     const int mult = st_.multiplier();
     // An overstrum since the sustain started: 0x8211C9D0 clears the flag and
@@ -297,7 +310,7 @@ bool Player::stepSustain(Sustain& sus_, double now, double dt, const FrameInput&
     // first such frame (gameplay-guitar.md 4).
     const bool counting = prevNow_ >= double(n.time) + kSustainGateMs;
     if (!counting && !killed) {
-        if (held) starWhammy(n, now, dt);
+        if (held) starWhammy(sus_, n, now, dt);
         return true;
     }
     if (!killed) {
@@ -329,7 +342,7 @@ bool Player::stepSustain(Sustain& sus_, double now, double dt, const FrameInput&
         }
     }
     if (!released && !killed) {
-        starWhammy(n, now, dt);
+        starWhammy(sus_, n, now, dt);
         return true;
     }
     // Released (or killed): ends with no remainder (gameplay-guitar.md 4);
