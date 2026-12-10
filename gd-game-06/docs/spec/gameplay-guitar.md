@@ -337,7 +337,8 @@ does).
   2. A wait in seconds (the length truncated to whole ms, `boot.md` 4.7)
      adds each frame's delta to its elapsed time as a 32-bit float (the
      rounding of each addition counts). The frame it starts on is included,
-     but it adds 0 while the game is paused. The wait ends on the first
+     except here: this wait's start frame (paused for the set-up) adds
+     nothing (`boot.md` 4.7). The wait ends on the first
      frame where the elapsed time is at least the length. At 1/60 s per frame
      (delta 0.0166666675 as a 32-bit float) the sums cross 247.757 after
      14,867 deltas and 310.019 after 18,604. The long wait counts the frame
