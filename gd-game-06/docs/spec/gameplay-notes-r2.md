@@ -1657,3 +1657,113 @@ runs once per player status, and these are its rules.
   added to gem_offset and input_offset.
 - Note: `change { time_gem_offset = <default_gem_offset> }` is the
   global-reference form from Round 22 (a copy of the global's value).
+
+## Round 24 (Gate 5: whammy byte, hold-wait offset, 2-player speed, invincible minimum, slow sustain)
+
+### (a) G-17: 16-bit stick axis to the byte
+
+- The Xbox 360 pad layer reads the controller state once per poll and
+  stores each stick axis as one unsigned byte:
+  - X axes: byte = (raw + 32767) / 256, integer division truncating
+    toward zero. Raw -32768 gives -1 / 256 = 0.
+  - Y axes are inverted first: byte = (32767 - raw) / 256, same
+    division.
+- No dead zone and no other rescale in this step. The script value
+  then follows the G-17 follow-up rule: v = byte - 128 (-128 treated
+  as -127), rightx = (v - 50) / 77 for v > 0, (v + 50) / 77 for v < 0,
+  0 for v = 0.
+- So v = ((raw + 32767) div 256) - 128. This is NOT the plain
+  high byte. The +32767 bias moves every raw value that is an exact
+  multiple of 256 down one step (raw -26624: plain high byte -104,
+  this rule -105).
+- The constraints check:
+  - raw -26624: byte 23, v -105, rightx -0.714286 (<= -0.7072), px
+    0.0260 (<= 0.03);
+  - raw -24576: byte 31, v -97, rightx -0.610390, px 0.0850 (> 0.03);
+  - raw -32768: byte 0, v -127, rightx -1.0, px 0;
+  - raw 0: byte 127, v -1, rightx +0.636364, px 0.7934. So -32768
+    against 0 arms.
+- The whammy rest is unchanged (-0.76, `resting_whammy_position`).
+- The triggers are stored as they come (one byte each). A trigger
+  below 31 counts as not pressed.
+
+### (b) G-33: hold-wait gate offset
+
+- The input step's clock is song ms + the button checker's
+  `time_offset`. `time_offset` = check_time_early x 1000 +
+  input_offset = 116 - 66 = 50 ms at full speed.
+- The -66 part is `xenon_input_offset` (Round 23), an integer: exactly
+  66 ms. That is inside the tape's bound (65.670, 66.009].
+- Not traced this round: the hold-wait compare inside the input step.
+  So which side of that compare carries the 66 is UNKNOWN.
+
+### (c) P-01: `p2_game_speed_factor`
+
+- Used only by `difficulty_setup` (once per player at song start).
+- When `current_num_players` = 2 (every 2-player mode and the career
+  boss, which sets 2 players) or `end_credits` = 1:
+  - the player's `scroll_time` = the difficulty's scroll_time x
+    `p2_scroll_time_factor` (0.8);
+  - `game_speed` = the difficulty's game_speed x
+    `p2_game_speed_factor` (0.8).
+- Difficulty values (scroll_time s / game_speed): easy 3.5 / 1.5,
+  medium 3.0 / 2.0, hard 2.75 / 2.125, expert 2.5 / 2.25.
+- The Hyperspeed cheat multiplies both again (0.88 / 0.83 / 0.78 /
+  0.73 / 0.68 for levels 1-5).
+- `scroll_time` feeds the gem lead (Round 23: (scroll_time -
+  destroy_time) x 1000 + gem_offset). `game_speed` is read only by
+  the engine: no script reads it.
+
+### (d) P-06: "minimum 25"
+
+- `health_invincible_minimum` = 25.0 (a global). No script reads it.
+  The engine loads it once into its health settings.
+- It is used by the health-drop routine (`CrowdDecrease`):
+  - the drop is skipped when song time (f32(song s x 1000)) is below
+    the player's `health_invincible_time` AND the player's
+    `current_health` <= f32(25 x 0.02) = 0.5;
+  - so during the invincible time a miss can still lower health, but
+    never once health is at or below 0.5 (25 % of the 2.0 meter).
+- When `health_invincible_time` is 0 (every mode without invincible
+  time, Round 21), the first condition never holds and the minimum
+  has no effect.
+
+### (e) Slow-speed sustain
+
+- The sustain step's own clock t = fused(f32(song s) x 1000.0 +
+  offset) with one float32 rounding. The offset is the same per-player
+  value the input step uses: the button checker's `time_offset`
+  (check_time_early x 1000 + input_offset), handed to the engine by
+  `GuitarInputLogicInit`.
+  - check_time_early here is the player's value: 0.116 x
+    `current_speedfactor` (set by `gem_scroller` before the
+    iterators start).
+  - So at speed 1 it is song + 50 ms. In slowed training it is song +
+    116 x speed - 13 (input offset -66 + 53).
+- The beat length is the player's current `playline_song_beat_time`.
+  `fretbar_update_tempo` writes it, and its iterator runs on
+  check_time_early x 1000 + gem_offset. On the Xbox 360 with the
+  default calibration, gem_offset = input_offset, so it is the same
+  check clock. So yes: the beat is chosen on the check clock, not on
+  song + 50.
+- Accumulator, per player, all float32:
+  - at the start of the sustain: last = t (same formula), acc = 0,
+    counted = 0;
+  - each later step with t > last (strict):
+    - d = f32(t - last);
+    - last = t;
+    - q = f32(d / beat);
+    - acc = fused(q x 25.0 + acc), one rounding;
+    - 25.0 = `points_per_note_per_beat` of the player's difficulty
+      (25 on every difficulty);
+  - whole = acc truncated toward zero; n = whole - counted;
+  - only when n >= 2:
+    - if counted + n > the note's maximum units, n becomes 0;
+    - score += f32(f32(per-unit value x n) x multiplier);
+    - counted += n.
+    The multiplier is 1 / 2 / 3 / 4 for a streak of < 10 / < 20 /
+    < 30 / more, doubled in star power.
+  - when the sustain is closed out: score += f32(f32((maximum -
+    counted) x per-unit value) x multiplier).
+- An award needs 2 or more new whole units: a 1-unit gain waits for
+  the next step.

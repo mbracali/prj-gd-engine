@@ -230,6 +230,20 @@ each kind byte-identical with its twin), so a battle replay feeds the
   replay feeds the `gen` values and compares every other column as
   usual. Marked tapes:
   - `dreampolice_battle-guitar-expert-guitar-expert_p1-fire` _1 and _2.
+- Tapes marked "attack picks chosen by the lab": as above (script draws
+  seeded by the lab), and in addition the first two attack picks of the
+  song are values chosen by the lab instead of drawn, so that player 1's
+  first attack is a chosen one (player 2's first pick is 5, Lightning,
+  which only changes drawing). The chosen values are written in `gen`
+  like any other. With the opponent on expert, the first pick maps to
+  Lightning 0-9, Double Notes 10-19, Powerup Steal 20-29, Lefty Flip
+  30-39, Broken String 40-49, Whammy 50-59; with the opponent on hard,
+  Difficulty Up takes 10-19 and the rest move up by 10 (section
+  `gameplay-2p.md` 3, choice of attack). Marked tapes:
+  - `dreampolice_battle-guitar-expert-guitar-expert_fire-broken`,
+    `_fire-whammy`, `_fire-steal` (picks 45, 55, 25) and
+    `dreampolice_battle-guitar-expert-guitar-hard_fire-diffup` (pick 15),
+    each _1 and _2 (once delivered).
 
 
 - `crt` draws on the gameplay tapes all come from the venue's particle
