@@ -120,6 +120,9 @@ public:
         for (int i = 0; i < n_; ++i) sides_[size_t(i)].player->clearEvents();
     }
     GameMode mode() const { return setup_.mode; }
+    // --replay: the values the scripts' next random draws return (a revision
+    // 2 tape line's `gen` values, tapes.md "Random column revisions").
+    void setRandomFeed(std::deque<int32_t> values) { random().setFeed(std::move(values)); }
     // A player's autoplay bot miss rate (every n-th note missed, 0 = none;
     // Autoplay::setMissEvery). No effect on a player with no autoplay bot.
     void setAutoplayMiss(int player, int every) {

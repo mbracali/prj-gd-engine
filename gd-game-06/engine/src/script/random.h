@@ -1,6 +1,7 @@
 #pragma once
 
 #include <cstdint>
+#include <deque>
 
 // The engine's script generator (stage.md 2.2): three 32-bit words (x, a, c).
 // Generator A serves GetRandomValue, random_range (op 0x30) and the camera
@@ -15,6 +16,13 @@ public:
 
     // One draw for a range of n values: a value in [0, n - 1].
     int32_t draw(int32_t n) {
+        // A replay's recorded draws come first (tapes.md "Random column
+        // revisions", revision 2: the line's `gen` values, in order).
+        if (!feed_.empty()) {
+            const int32_t v = feed_.front();
+            feed_.pop_front();
+            return v;
+        }
         x_ = a_ * x_ + c_;
         a_ = (a_ ^ x_) + uint32_t(int32_t(x_) >> 4);
         c_ = c_ + uint32_t(int32_t(x_) >> 3) - 269488144u;
@@ -25,7 +33,11 @@ public:
     // The three words (GetRandomSeeds / SetRandomSeeds keep them).
     void state(uint32_t& x, uint32_t& a, uint32_t& c) const { x = x_, a = a_, c = c_; }
     void setState(uint32_t x, uint32_t a, uint32_t c) { x_ = x, a_ = a, c_ = c; }
+    // --replay: the values the next draws return (one line's `gen` values;
+    // the unused ones are dropped when the next line's are set).
+    void setFeed(std::deque<int32_t> values) { feed_ = std::move(values); }
 
 private:
     uint32_t x_ = 0, a_ = 0, c_ = 0;
+    std::deque<int32_t> feed_;
 };
