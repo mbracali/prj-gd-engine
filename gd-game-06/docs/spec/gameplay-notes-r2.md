@@ -1608,3 +1608,52 @@ runs once per player status, and these are its rules.
   arrays and structs) at the time of the `change`.
 - Nothing else changes: no global fallback for missing parameters.
 
+
+## Round 23 (gem lead: the platform gem offset)
+
+### Where the gem and input offsets come from
+
+- `start_gem_scroller` (run by every song start and by
+  `restart_gem_scroller`, so by every mode, restarts and sudden death
+  included) does, on Xbox 360 (`IsXenon`):
+  - `default_gem_offset` = `xenon_gem_offset` = -66;
+  - `default_input_offset` = `xenon_input_offset` = -66.
+  - Both are integers on the disc: exactly -66 ms, not -66.67.
+- It then calls `call_startup_scripts`, which sets:
+  - `time_gem_offset` = `default_gem_offset`;
+  - `time_input_offset` = `default_input_offset`;
+  - plus the song's `gem_offset` / `input_offset` if its song struct
+    has them. All 65 song structs on the disc have 0 for both;
+  - training only (`game_mode = training`, not in the practice-section
+    menu, `current_speedfactor` != 1.0): both get
+    + the slow/slower/slowest pitch-shift offset (Xbox 360: 0, 0, 0)
+    + `xenon_practice_mode_geminput_offset` (53). So slowed practice
+    uses -13; full speed practice and every other mode use -66.
+- `gem_scroller` (per player) copies them into its locals `gem_offset`
+  and `input_offset`, then applies the user's `lag_calibration` tag
+  (default 0.0):
+  - lag_calibration > 999: audio part = lag / 1000 - 1, video part =
+    lag mod 1000 (capped at 250 - audio part); input_offset -= audio
+    part; gem_offset += video part - audio part;
+  - otherwise: input_offset -= lag_calibration; gem_offset unchanged.
+  - With the default tag: gem_offset = -66, input_offset = -66.
+
+### Which iterators use them
+
+- So the -66 is part of the lead itself, not a separate compare:
+  - `create_gem` iterator: time_offset = (scroll_time - destroy_time)
+    x 1000.0 + gem_offset;
+  - `fill_input_array` iterator: (scroll_time - destroy_time) x 1000.0
+    + gem_offset + 1000.0;
+  - fret bars: (scroll_time - destroy_time) x 1000.0 + gem_offset;
+  - strum / drum / cymbal / stick-tap animation iterators: gem_offset
+    + the matching lead time (`strum_anim_lead_time` 250);
+  - pre-fret-bar: `default_prefretbar_time` x 1000.0 + gem_offset;
+  - button checkers (player, bot, boss): check_time_early x 1000.0 +
+    input_offset.
+- Every gameplay mode goes through the same `gem_scroller`, so the
+  value is the same in every mode except slowed training (-13).
+- Round 8 counted only the calibration part; the platform -66 must be
+  added to gem_offset and input_offset.
+- Note: `change { time_gem_offset = <default_gem_offset> }` is the
+  global-reference form from Round 22 (a copy of the global's value).
