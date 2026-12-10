@@ -2101,3 +2101,128 @@ first held line). L = the frame the Retry press is taken.
   - the cash screen itself (it shows and clears it);
   - Quit from the career fail menu;
   - the debug unlock scripts.
+
+## Notes round 28 (stick dead zone; slow-speed replays; broken-string repair delay)
+
+### 1. Whammy byte: a dead zone of 50 steps on every stick axis
+
+Tapes `dreampolice_expert_whammy-byte` and `dreampolice_rhythm_expert_whammy-byte`
+(_1 and _2): no star power is gained from any of the small swings. Our
+replay gains 0.127128139 on line 1151 (rhythm: line 1360).
+
+- After the pad poll (Round 24 (a): byte = (raw + 32767) / 256,
+  truncated), the per-controller update copies the four stick bytes
+  (right X, right Y, left X, left Y) into the analog record that
+  `GuitarGetAnalogueInfo` reads. For the lab's controller it then applies
+  a dead zone to each of the four bytes separately:
+  - if |byte - 128| < 51, the byte becomes 128.
+- So v = byte - 128 is 0 for every v from -50 to 50. The G-17 follow-up
+  scaling then gives `rightx` = 0 there. The full rule is:
+  - |v| <= 50: `rightx` = 0;
+  - v > 50: `rightx` = float32((v - 50) x 0.012987013);
+  - v < -50: `rightx` = float32((v + 50) x 0.012987013) (-128 as -127).
+  `rightx` never takes the opposite sign. The values from 1/77 up to
+  1.0 are unchanged.
+- Raw values from about -12,800 to +12,800 therefore read as `rightx` 0,
+  so px = 0.76 / 1.76 = 0.4318 at the default rest. This includes the
+  lab's bar at rest (raw 0). The old reading was v = -1, `rightx`
+  0.636364, px 0.7934.
+- Which controllers it covers: the dead zone is on the path for pad types
+  7 and 8. The pad type comes from the XInput subtype:
+  - subtype 7 (guitar alternate, the lab's) is type 8;
+  - subtype 1 (gamepad), subtype 5 and every subtype outside 2..7 are
+    type 7.
+  - Subtypes 3 and 4 take another path (type 5) with no dead zone.
+  - Subtype 2 maps to a value with no handler. Subtype 6 maps to a type
+    whose poll is skipped.
+- The same step keeps a second copy of the four bytes, used only for the
+  stick lengths (`leftlength`, `rightlength`). In that copy, a stick's X
+  and Y are both set to 128 only when both are within 50. Star power from
+  the whammy uses `rightx`, not this copy (pad branch only).
+- Against the tapes, D = 0 (no dead zone) against the 50-step dead zone,
+  counting only frames where the 5-frame hold would differ and star power
+  is below 100:
+  - whammy-byte guitar: 68 such frames. The tape agrees with the dead zone
+    on all 68 and with D = 0 on none.
+  - whammy-byte rhythm: the same, 68 of 68.
+  - whammy-patterns: 4 frames, all with the dead zone.
+  - whammy and qp2p whammy: no frames where the two differ.
+- The checks in Round 24 (a) are unchanged. Raw -26624 (v -105) and
+  -24576 (v -97) are outside the dead zone. The rest at raw 0 now reads
+  px 0.4318 instead of 0.7934. A change from raw 0 to -32768 still arms.
+- Other readers of the same bytes get the dead zone too:
+  - the battle Whammy attack repair loop. On a guitar, len = (`rightx` +
+    1) / 2, so the bar reads as pushed (len >= 0.5) whenever `rightx` >=
+    0, including the whole dead zone;
+  - the tilt read of right Y (star power deploy). A tilt byte within 50
+    of the centre reads 0.
+
+### 2. and 3. Slow speeds 0.6666667 and 0.5: no new game rule
+
+Tapes `dreampolice_expert_bot-slower` (speed 0.6666667, delta
+0.0111111123) and `dreampolice_expert_bot-slowest` (speed 0.5, delta
+0.00833333377). Our replay pays a sustain unit one frame early at 0.6667
+(line 7987: 69311 against 69303) and one frame late at 0.5 (line 1710:
+718 against 720).
+
+- The original follows Round 24 (e) at both speeds. The sustain clock and
+  the beat clock are song ms + 116 x speed - 66:
+  - +11.333 ms at 0.6666667;
+  - -8 ms at 0.5.
+- Check: I simulated the Round 24 (e) accumulator from the tape's own
+  song times (float32 throughout, the 66 ms step gate, the beat chosen
+  on the previous frame's clock). It matches the tape on every unit
+  award of every sustain in all three slow tapes (0.8, 0.6666667 and
+  0.5).
+- Our differences come from the replay, not the engine. The replay sets
+  the speed factor only for tape names that end in `-slow`. `-slower`
+  and `-slowest` play at speed 1, so both clocks use +50 ms.
+  - The clock offset alone cancels out (the accumulator takes
+    differences).
+  - The beat switch does not cancel. The beat changes from 436 to 437 ms
+    (fret bar 6088) on a different frame, so a few steps use the wrong
+    beat. The total moves by about 0.001 units per such step.
+  - At 0.5 the tape's total at line 1710 is 21.0037, only 0.0037 above
+    the award line, so the shift is enough to move the award.
+  - With speed 1 the simulation gives exactly our two differences: the
+    award on 1711 instead of 1710 (0.5), and on 7987 instead of 7988
+    (0.6666667).
+- Tapes rule to add (tapes.md): `-slower` = speed 0.6666667 and
+  `-slowest` = speed 0.5, set the same way as `-slow` (0.8). Each delta
+  is f32(f32(1/60) x speed). A replay can take the speed from the name or
+  from delta x 60.
+- Not checked here: the song end of these tapes (the Round 26 float
+  rule) once the speed is set.
+
+### 4. Battle: a broken string is mended one frame after the last press
+
+Tape `dreampolice_battle-guitar-expert-guitar-expert_fire-steal` (_1 and
+_2), line 3645: player 2's hammer-on (blue, note 127) is judged on 3646,
+not 3645. Player 1 hits the same note on 3645.
+
+- This is not the steal; the fire on line 3500 is `battle_steal` (cards
+  only, Round 18). It is player 1's Broken String, fired on line 2000. The
+  random string pick gives index 3 of the unbroken list, which is the
+  blue string, and the expert repair count is 12.
+- The repair loop of `battle_broken_string` runs once per game frame:
+  - it reads the held pattern without the broken mask;
+  - it counts one repair for each broken fret that went from up to down
+    since the last frame (no strum needed);
+  - when that fret's count reaches 0, it calls `repair_string`, then
+    waits 1 game frame;
+  - only after that wait does it clear the fret's bit in
+    `broken_string_mask`, and only if no Whammy attack is active
+    (`whammy_attack` < 1).
+- So the fret stays dead for the rest of the frame of the last press. It
+  counts again from the next frame. The loop is newer than the input
+  step, so it runs before it: the mask is cleared before the next frame's
+  judging.
+- Tape: player 2's 12th blue press after line 2000 is on line 3645 (11 by
+  3644). The mask clears on 3646 and the held blue hammer-on is judged on
+  3646. That frame is still inside the note's window.
+- Our engine clears the mask on the frame of the last press. The rule is:
+  clear it one game frame later.
+- UNKNOWN: whether the Whammy attack's own repair end (`whammy_attack`
+  reaching 0) has the same one-frame delay. Its loop also ends with
+  `Wait 1 gameframe`, but where the mask is cleared was not traced this
+  round.
