@@ -11,6 +11,10 @@
 #include <vector>
 
 #include "data/disc.h"
+#include "game/chart.h"
+#include "game/note_track.h"
+#include "game/song_db.h"
+#include "game/tuning.h"
 #include "render/highway2d.h"
 #include "script/globals.h"
 
@@ -46,6 +50,43 @@ const std::vector<Row> kExpert2 = {
     {0.60, 438.10f, 0.3406f, {554, 597, 640, 683, 726}}, {0.40, 480.09f, 0.3965f, {540, 590, 640, 690, 740}},
     {0.20, 536.24f, 0.4712f, {521, 581, 640, 699, 759}}, {0.10, 572.87f, 0.5199f, {509, 575, 640, 705, 771}},
     {0.00, 618.45f, 0.5805f, {494, 567, 640, 713, 786}},
+};
+const std::vector<Row> kMedium1 = {
+    {1.90, 307.08f, 0.2533f, {575, 608, 640, 672, kN}},
+    {1.60, 327.54f, 0.2854f, {567, 603, 640, 677, kN}},
+    {1.40, 343.31f, 0.3102f, {561, 600, 640, 680, kN}},
+    {1.20, 361.41f, 0.3387f, {553, 597, 640, 683, kN}},
+    {1.00, 382.71f, 0.3721f, {545, 592, 640, 688, kN}},
+    {0.80, 408.47f, 0.4126f, {534, 587, 640, 693, kN}},
+    {0.60, 440.67f, 0.4632f, {521, 581, 640, 699, kN}},
+    {0.40, 482.52f, 0.5290f, {505, 572, 640, 708, kN}},
+    {0.20, 539.31f, 0.6183f, {482, 561, 640, 719, kN}},
+    {0.10, 576.01f, 0.6759f, {467, 553.5f, 640, 726.5f, kN}},
+    {0.00, 620.58f, 0.7459f, {449, 544.5f, 640, 735.5f, kN}},
+};
+const std::vector<Row> kHard1 = {
+    {1.65, 307.38f, 0.2537f, {575, 608, 640, 672, kN}},
+    {1.40, 326.86f, 0.2844f, {567, 604, 640, 676, kN}},
+    {1.20, 344.94f, 0.3128f, {560, 600, 640, 680, kN}},
+    {1.00, 366.17f, 0.3461f, {551, 596, 640, 684, kN}},
+    {0.80, 391.93f, 0.3866f, {541, 591, 640, 689.5f, kN}},
+    {0.60, 424.40f, 0.4377f, {528, 584, 640, 696, kN}},
+    {0.40, 467.24f, 0.5050f, {511, 575, 640, 705, kN}},
+    {0.20, 527.01f, 0.5989f, {487, 563, 640, 717, kN}},
+    {0.10, 566.72f, 0.6613f, {471, 555, 640, 725, kN}},
+    {0.00, 615.98f, 0.7388f, {451, 545.5f, 640, 734.5f, kN}},
+};
+const std::vector<Row> kEasy2 = {
+    {1.70, 387.58f, 0.2734f, {571, 606, 640, kN, kN}},
+    {1.40, 412.55f, 0.3066f, {563, 601, 640, kN, kN}},
+    {1.20, 431.34f, 0.3316f, {556.5f, 598, 640, kN, kN}},
+    {1.00, 452.39f, 0.3596f, {549, 595, 640, kN, kN}},
+    {0.80, 476.52f, 0.3917f, {541, 591, 640, kN, kN}},
+    {0.60, 504.73f, 0.4292f, {532, 586, 640, kN, kN}},
+    {0.40, 538.58f, 0.4743f, {521, 580, 640, kN, kN}},
+    {0.20, 580.36f, 0.5298f, {507, 573, 640, kN, kN}},
+    {0.10, 605.39f, 0.5631f, {498, 569, 640, kN, kN}},
+    {0.00, 633.99f, 0.6012f, {489, 564, 640, kN, kN}},
 };
 
 // The tables' x are given to 0.1 (expert 1p) or to 0.5 / 1 unit (the
@@ -118,6 +159,60 @@ bool check(const Globals& g, const char* name, int difficulty, int players, cons
     return ok;
 }
 
+// Face-off (gameplay-2p.md 2, "Gems drawn per player"): each highway draws
+// the notes of its player's sections only, a note in both players' sections
+// on both. Dreampolice guitar expert, the first 40 s (the lab: 53 / 53 /
+// 35 on both = 176 gems). The highway draws the match's per-player track
+// (Match: faceOffTrack), so the track is what is counted: one gem per fret.
+bool faceOffGems(const Globals& g, const Disc& disc, int& bad) {
+    SongDb songs;
+    Tuning tu;
+    if (!songs.load(g) || !tu.load(g)) {
+        std::printf("gemtest: face-off: songs / tuning missing\n");
+        return ++bad, false;
+    }
+    const SongInfo* song = nullptr;
+    for (const SongInfo& s : songs.songs())
+        if (s.name == "dreampolice") song = &s;
+    if (!song) {
+        std::printf("gemtest: face-off: no dreampolice\n");
+        return ++bad, false;
+    }
+    Chart chart;
+    try {
+        chart = loadChart(disc, song->name);
+    } catch (const std::exception& e) {
+        std::printf("gemtest: face-off: chart: %s\n", e.what());
+        return ++bad, false;
+    }
+    const float scale = song->hammerOnMeasureScale > 0 ? song->hammerOnMeasureScale : tu.defaultHammerOnMeasureScale;
+    const NoteTrack full = buildTrack(chart, Part::Guitar, 3, tu, scale);
+    const NoteTrack t1 = faceOffTrack(full, chart.faceOffP1), t2 = faceOffTrack(full, chart.faceOffP2);
+    auto gems = [](const NoteTrack& t, int32_t from, int32_t to, const NoteTrack* other, int mode) {
+        // mode 0: all; 1: only notes not in `other`; 2: notes also in `other`.
+        int n = 0;
+        for (const TrackNote& a : t.notes) {
+            if (a.time < from || a.time >= to) continue;
+            bool both = false;
+            if (other)
+                for (const TrackNote& b : other->notes) both = both || (b.time == a.time && b.frets == a.frets);
+            if (mode == 1 && both) continue;
+            if (mode == 2 && !both) continue;
+            n += a.fretCount();
+        }
+        return n;
+    };
+    const int32_t from = 0, to = 40500;
+    const int only1 = gems(t1, from, to, &t2, 1), only2 = gems(t2, from, to, &t1, 1), both = gems(t1, from, to, &t2, 2);
+    const int total1 = gems(t1, from, to, nullptr, 0), total2 = gems(t2, from, to, nullptr, 0);
+    const int totalAll = total1 + total2;
+    const bool ok = only1 == 53 && only2 == 53 && both == 35 && total1 == 88 && total2 == 88 && totalAll == 176;
+    std::printf("gemtest: face-off dreampolice first 40 s: p1 only %d (lab 53), p2 only %d (53), both %d on each (35), p1 %d + p2 %d = %d (176): %s\n",
+                only1, only2, both, total1, total2, totalAll, ok ? "match" : "OFF");
+    if (!ok) ++bad;
+    return ok;
+}
+
 }  // namespace
 
 int runGemTest(const std::string& discPath) {
@@ -137,7 +232,11 @@ int runGemTest(const std::string& discPath) {
     int bad = 0;
     check(g, "one player expert", 3, 1, kExpert1, 0.1f, bad);
     check(g, "one player easy", 0, 1, kEasy1, 1.0f, bad);
+    check(g, "one player medium", 1, 1, kMedium1, 1.0f, bad);
+    check(g, "one player hard", 2, 1, kHard1, 1.0f, bad);
+    check(g, "two players easy", 0, 2, kEasy2, 1.0f, bad);
     check(g, "two players expert", 3, 2, kExpert2, 1.0f, bad);
+    faceOffGems(g, *disc, bad);
     std::printf("gemtest: %s\n", bad ? "gem positions differ from the measured tables" : "gem positions match the measured tables");
     return bad ? 1 : 0;
 }
