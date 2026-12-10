@@ -458,8 +458,9 @@ bool playChart(const Globals& g, const SongInfo& song, const Chart& chart, PlayT
             const float sp1 = m.player(0).stats().starPower;
             if (m.player(0).stats().starPower != m.player(1).stats().starPower) ++unequal;
             if (act0 && m.player(0).stats().starPowerActive && sp1 < sp0) {
-                const float measure = std::max(1.0f, m.track(0).measureAt(float(now - frame + 50.0))) / 1000.0f;  // MATCH G-22
-                const float want = std::max(0.0f, sp0 - tu.starPowerDrainRateCoop * (float(frame / 1000.0) / measure));
+                const float measure = std::max(1.0f, m.track(0).measureAt(float(now - frame + 50.0)));  // MATCH G-22
+                const float a = tu.starPowerDrainRateCoop * 1000.0f, b = float(frame / 1000.0) / measure;  // gameplay-notes-r2.md D
+                const float want = std::max(0.0f, sp0 - a * b);
                 ++drainFrames, drainWrong += sp1 != want ? 1 : 0;
             }
             m.clearEvents();

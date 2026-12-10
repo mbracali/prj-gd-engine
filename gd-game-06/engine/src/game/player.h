@@ -149,6 +149,7 @@ private:
     // One frame of one live sustain; false once it has ended.
     bool stepSustain(Sustain& s, double now, double dt, const FrameInput& in);
     void startSustain(Sustain& s, double now);
+    float checkNow(double nowMs) const;
     void starWhammy(const Sustain& sus, const TrackNote& n, double now, double dt);
     void deployStarPower(double now, const FrameInput& in);
     void drainStarPower(double now, double dt);

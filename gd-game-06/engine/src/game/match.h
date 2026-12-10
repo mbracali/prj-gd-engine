@@ -280,7 +280,7 @@ public:
     // from the next frame, then the timer stops (MATCH G-28: the failing miss
     // on frame 1050, the last timer step on frame 1530, 480 frames later).
     void failed(double ms) {
-        if (stage_ < Stage::TransitionWait) wait(Stage::TransitionWait, ms);
+        if (stage_ < Stage::TransitionWait) stage_ = Stage::TransitionWait, transitionLeftMs_ = ms;
     }
     bool won() const { return stage_ >= Stage::Transition; }
     double endMs() const { return endMs_; }
@@ -303,4 +303,5 @@ private:
     Stage stage_ = Stage::Start;
     double endMs_ = 2, leadInStartMs_ = 0, winDelayMs_ = 2000, transitionMs_ = 8000;
     float waitS_ = 0, summedS_ = 0;
+    double transitionLeftMs_ = 0;  // the transition's own timer, in ms
 };

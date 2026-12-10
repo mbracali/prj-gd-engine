@@ -270,12 +270,23 @@ void Player::starWhammy(const Sustain& sus, const TrackNote& n, double now, doub
     addStarPower(K * ratio);
 }
 
+// The check's clock (gameplay-notes-r2.md A2 steps 1-3): song time as
+// float32 seconds, f32(t x 1000), + time_offset = check_time_early x 1000 +
+// the input offset, in 32-bit floats. It also gives the sustain start point
+// and "now" of gameplay-guitar.md 4 (50 ms ahead in the lab's profile).
+float Player::checkNow(double nowMs) const {
+    const float t = float(nowMs / 1000.0);
+    const float ms = t * 1000.0f;
+    const float offset = tu_.checkTimeEarly * speed_ * 1000.0f + float(offsetMs_);
+    return ms + offset;
+}
+
 void Player::startSustain(Sustain& s, double now) {
     const TrackNote& n = t_.notes[size_t(s.note)];
     s.queued = false;
     s.start = double(n.time), s.end = double(n.time) + n.holdMs;
     s.awarded = 0, s.acc = 0.0f;
-    s.point = now + kSustainPointLeadMs;
+    s.point = double(checkNow(now));
     s.countdown = s.countdownStart = float(double(n.length) - 0.25 * double(t_.firstBeatMs));
     s.stepFrame = -1;
     s.startFrame = frameNo_;
@@ -325,7 +336,7 @@ bool Player::stepSustain(Sustain& sus_, double now, double dt, const FrameInput&
             //    point / the player's beat spacing, set each frame from the
             //    last fret bar <= float32(previous frame's song time x 1000 +
             //    50) (gameplay-notes-r2.md A), whatever the previous point.
-            const double point = now + kSustainPointLeadMs;
+            const double point = double(checkNow(now));
             if (point > sus_.point) {
                 sus_.acc += float(kPointsPerBeat * (point - sus_.point) / std::max(1.0f, beatMs_));
                 sus_.point = point;
@@ -407,10 +418,15 @@ void Player::drainStarPower(double now, double dt) {
         // Drains star_power_drain_rate per measure (co-op: _coop) [C script star_power_activate_and_drain].
         // The measure: the player's measure time of this frame (the bar
         // containing the previous frame's song time + 50 ms, MATCH G-22).
-        const float measure = std::max(1.0f, measureMs_) / 1000.0f;
+        // In 32-bit floats, left to right (gameplay-notes-r2.md D): a =
+        // f32(rate x 1000); b = f32(delta / measure ms); drain = f32(a x b);
+        // amount = f32(amount - drain); at <= 0 it is 0 and the drain ends.
+        // (32-bit intermediates chosen; 64-bit: UNKNOWN.)
         const float rate = rules_.coop ? tu_.starPowerDrainRateCoop : tu_.starPowerDrainRate;
-        const float ratio = float(dt / 1000.0) / measure;
-        st_.starPower = std::max(0.0f, st_.starPower - rate * ratio);
+        const float a = rate * 1000.0f;
+        const float b = float(dt / 1000.0) / std::max(1.0f, measureMs_);
+        const float drain = a * b;
+        st_.starPower = std::max(0.0f, st_.starPower - drain);
         if (st_.starPower <= 0) {
             st_.starPowerActive = false;
             events_.push_back({PlayerEvent::Kind::StarPowerOff, -1, now});
@@ -464,8 +480,23 @@ void Player::frame(double now, double dt, const FrameInput& raw) {
     const double L = cur_ < n ? lateFor(cur_, lateS * 1000.0) : 0;
     const double HL = cur_ < n ? lateFor(cur_, tu_.hammerTimeLate * 1000.0) : 0;
 
-    // 1. The current note passed its window: missed (one per frame) [C 0x8211FD40].
-    if (cur_ < n && double(notes[cur_].time) < base - L) {
+    // 1. The current note passed its window: missed (one per frame).
+    //    The compare in 32-bit floats (gameplay-notes-r2.md A2): t = song
+    //    time as float32 seconds; ms = f32(t x 1000); now = f32(ms +
+    //    time_offset), time_offset = check_time_early x 1000 + input offset;
+    //    L = check_time_late, or f32((f32(next) - f32(this)) x 0.001 x
+    //    split_late_percent) when smaller; E = f32(check_time_early + L);
+    //    late edge = f32(now - E x 1000); missed when f32(note) < edge.
+    auto missedNow = [&](size_t k) {
+        const float early = tu_.checkTimeEarly * speed_, late = tu_.checkTimeLate * speed_;
+        const float nowF = checkNow(now);
+        float Ls = late;
+        if (k + 1 < n) Ls = std::min(Ls, (float(notes[k + 1].time) - float(notes[k].time)) * 0.001f * tu_.splitLatePercent);
+        const float E = early + Ls;
+        const float edge = nowF - E * 1000.0f;
+        return float(notes[k].time) < edge;
+    };
+    if (cur_ < n && missedNow(cur_)) {
         if (pendingMs_ >= 0) {
             pendingMs_ = -1;
             overstrum(now);

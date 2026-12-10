@@ -277,7 +277,8 @@ bool replayTape(Context& cx, const std::string& path, std::string& group) {
     // tapes.md 4: a bot tape's inputs of line N are judged on line N + 1
     // (gameplay-guitar.md 2), so they are fed one frame later; line 0 of a
     // bot tape gets no input. Controller tapes feed line N into frame N.
-    const bool bot = nm.inputs == "bot";
+    // "bot" and its variants ("bot-30fps": the bot at another frame time).
+    const bool bot = nm.inputs == "bot" || nm.inputs.rfind("bot-", 0) == 0;
     FrameInput late, late2;
     std::vector<std::string> v2;
     std::string p1Text, p2Text;

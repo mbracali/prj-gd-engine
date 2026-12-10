@@ -824,14 +824,17 @@ bool SongEnd::frame(float deltaS, Match& m) {
         return true;
     case Stage::Transition:
         // The song-won transition's scripts: star power 0 for both players.
-        // Its 8 s wait counts from the next frame: the game is paused 480
-        // frames after this one (line 15467 after 14987 on dreampolice), and
-        // 480 deltas of 1/60 s reach 8 s as a 32-bit float sum.
+        // Its 8 s timer (not a script wait) counts from the next frame: the
+        // game is paused 480 frames after this one at 1/60 s (line 15467
+        // after 14987 on dreampolice). Counted in ms (gameplay-guitar.md 8
+        // left ms vs float open): the 30 fps tapes pause after 240 frames,
+        // which a 32-bit float seconds sum (241) does not give.
         for (int i = 0; i < m.players(); ++i) m.player(i).clearStarPower();
-        wait(Stage::TransitionWait, transitionMs_);
+        stage_ = Stage::TransitionWait, transitionLeftMs_ = transitionMs_;
         return false;
     case Stage::TransitionWait:
-        if (add(deltaS)) stage_ = Stage::Paused;
+        transitionLeftMs_ -= double(deltaS) * 1000.0;
+        if (transitionLeftMs_ <= 0) stage_ = Stage::Paused;
         return false;
     case Stage::Paused: return false;
     }
