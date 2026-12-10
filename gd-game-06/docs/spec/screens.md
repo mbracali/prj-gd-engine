@@ -19,7 +19,7 @@ captures of the Xbox 360 output show text whose data value is 160 at 149
 Sections: 1 conventions, 2 screen flow, 3 screens (summary and capture
 checks; the full element lists are generated in `screens-elements.md`),
 4 song intro, 5 HUD for 1 and 2 players, 6 open items and capture
-requests.
+requests, 7 UI physics (the "You Rock!" explosion).
 
 ## 1. Conventions
 
@@ -101,7 +101,13 @@ that name on the disc (`UNKNOWN` which font is drawn). `font_spacing`
 
 ### 1.5 Colours
 
-Every colour global of the disc (4 values, r, g, b, a):
+Every colour global of the disc (4 values, r, g, b, a). These are the
+globals' values on the disc; scripts change some at run time (e.g.
+`new_menu` sets `menu_focus_color` / `menu_unfocus_color` from its
+`focus_color` / `unfocus_color` (names in `g_menu_colors`; without them
+from `default_menu_focus_color` / `default_menu_unfocus_color`), so the
+main menu's focus colour is
+`g_menu_colors.dk_violet_red`, not the start value (170, 80, 115)):
 
 | Global | r, g, b, a |
 | --- | --- |
@@ -1093,3 +1099,114 @@ lights `hud2d_rock_lights_*`, `HUD2D_score_light_*`, `HUD2D_score_nixie_*`):
 - Co-op player 1 container start positions (5.3: the co-op struct has no
   `_p1` names): `UNKNOWN`; the entry move (5.4) overwrites them on the
   first frame.
+
+## 7. UI physics ("You Rock!" explosion)
+
+`create_exploding_text` (`ui_exploding_text.qb`) builds the text as one
+`physicselement` per character and, the first time, 100
+(`num_exploding_particles`) particle `physicselement`s; `do_text_slam`
+zooms the text in and then (with `explode` = 1) starts the explosion.
+All values below are from the executable and the disc data.
+
+### 7.1 A physics element
+
+Data it takes (at creation or through `SetScreenElementProps`): `mass`,
+`elasticity`, `center` (x, y), `radius`, `initial_force` (x, y),
+`linear_momentum` (x, y), `linear_velocity` (x, y), and the flags
+`apply_gravity`, `apply_drag`, `check_screen_collision`. Its state:
+position (its `pos`, in its parent's space), momentum p, velocity v,
+force sum F (all (x, y) float32), mass m, inverse mass 1 / m, elasticity
+e, and a step limit of 0.02 s.
+
+- `mass` m: sets m and 1 / m; m = 0 is stored as -1 (and 1 / m = -1).
+  An element moves only while m > 0.
+- `initial_force` f: added to F when the element is created (so it acts
+  like one `applyforce` f, 7.2).
+- `linear_momentum`, `linear_velocity`: set p, v.
+- The flags turn on gravity, drag and the automatic screen collision.
+
+### 7.2 One update (each frame the element is updated)
+
+In this order:
+
+1. If `check_screen_collision` is on: collision test and response (7.3)
+   against the box (0, 0)-(1279, 719).
+2. If `apply_gravity` is on: F.y = F.y + m x `g_gravity` (1000.0; y grows
+   downwards, so gravity pulls down). `g_gravity` is read every update.
+3. If `apply_drag` is on: F = F + `g_drag_force` x v (`g_drag_force` =
+   -20.0, read every update; v is the velocity from the last step).
+4. Step, only when m > 0: dt = the frame's delta time (`boot.md` 4.6,
+   after the slow-motion factor), but at most 0.02 s. p = p + F x dt;
+   v = p x (1 / m); position = position + v x dt (explicit Euler, one step
+   per update, float32). Then F is set to v (not to 0: the velocity
+   just computed becomes the force sum the next update starts from, and
+   gravity, drag and any `applyforce` add to it).
+
+`applyforce force = f`: F = F + f at once; it changes the momentum by
+f x dt in the next step (a force over one step, not an impulse).
+`clearphysicsdata`: p = 0, v = 0; the value F gets: `UNKNOWN`.
+
+### 7.3 Collision with a box (`circleaabbcollisioncheck tl br`)
+
+Circle centre c = position + `center`; radius r = `radius`. Box corners
+a0 = (tl.x, tl.y), a1 = (br.x, tl.y), a2 = (br.x, br.y), a3 = (tl.x,
+br.y); edges 1-4 are a0-a1 (top), a1-a2 (right), a2-a3 (bottom), a3-a0
+(left), tested in that order:
+
+- For edge k from a to b: t = ((c - a) . (b - a)) / |b - a|^2; q = a +
+  t (b - a); d = |c - q|. The edge is hit when -0.000001 <= t <= 1.000001
+  and d + 0.000001 <= r. Only the first hit edge is used; no hit: result
+  0, nothing changes.
+- On a hit: n = (c - q) / d (points from the edge to the centre);
+  position = position + n x (r - d) (the circle is pushed out to touch
+  the edge).
+- Response (the wall has no mass and elasticity 1.0): u = -(v . n). If
+  u < 0 (moving away) nothing more. Else J = (1 + (e + 1.0) x 0.5) x m x
+  u, and (when m > 0) p = p + J n. The new velocity along n follows on the
+  next step's v = p / m; the effective restitution is (e + 1) / 2 (0.65
+  for the letters, e 0.3; 0.875 for the particles, e 0.75).
+- Result returned to the script as `collision`: the edge number 1-4, or 0.
+
+The explosion does not set `check_screen_collision`: the script
+`check_screen_collisions` (run on each element) calls
+`circleaabbcollisioncheck` once per frame (`Wait 1 gameframe`, script
+time) with tl = (`left`, `top` + top_offset), br = (`right`, `bottom` +
+bottom_offset) from `ui_physics_struct`. `check_screen_for_physics`
+sets that box from the display settings: widescreen (0, 0)-(1280, 720),
+otherwise (184, 36)-(1096, 684). Offsets: letters top -100, bottom
++300; particles top -100, bottom +200 (so they fall out of the bottom of
+the screen). Whether the script check runs before or after the elements'
+update in a frame: `UNKNOWN` (`boot.md` 4.5 does not place the screen
+element update).
+
+### 7.4 The explosion's data
+
+- Letters (`split_text_into_physics_array_elements`): font
+  `text_a10_large`, rgba (250, 240, 220, 255), z 95, plus two copies
+  behind (z 94 rgba (184, 134, 11, 255) scale x (1.15, 1.1); z 93 black
+  scale x (1.3, 1.2)); `center` (640, 290), `radius` 85.5, `elasticity`
+  0.3, mass = character width x 2 when the width is over 50, else 100;
+  container `you_rock_physics` at `g_ui_exploding_text_top_pos` (640,
+  240) (bottom placement: (640, 380) and the y rule in
+  `screens-elements.md`); pitch and fit scale (0.625 to 1.6) from the
+  text width (fit box 640 x 120).
+- Explosion of the letters (`do_exploding_text_physics`): gravity and
+  drag on; F0 direction = normalised (position + container position -
+  (640, 680) + (x, 0)) with x = `random_range (-300, 300)`; `applyforce`
+  F0 x 5,000,000; rotation morph to +-720 x `random_range (0.5, 2.0)`
+  degrees (sign: + when F0.x >= 0) over `GetRandomValue 3..7` s,
+  ease_out.
+- Particles (`create_exploding_particles`): at (x, y) with x =
+  `GetRandomValue 280..980`, y = `GetRandomValue 200..400`; `mass` 125,
+  `center` (2, 2), `radius` 2.83, `elasticity` 0.75, alpha 0; a 5 x 5
+  `particle_red_32` sprite, additive, z 30, colour by a random choice of
+  weight 1 each among (255, 255, 255), (200, 100, 100), (255, 215, 100),
+  (255, 250, 200), (255, 165, 75) (alpha 255).
+- Explosion of the particles (`do_exploding_text_particle_physics`):
+  alpha to 1 over 0.5 s, scale x 3 over 1.0 s, gravity on (no drag);
+  `applyforce` normalised(position - (640, 680)) x 7,000,000; after 1 s,
+  each fades to alpha 0 over `GetRandomValue 0.1..3.0` s.
+- With the explosion: a white full-screen sprite (z 1000) fading out over
+  0.1 s, the `You_Rock_Explosion` sound and a 2D spark system
+  (`do_extra_exploding_particles`, values in `screens-elements.md`).
+- The random draws are generator A (`stage.md` 2.2), in script order.
