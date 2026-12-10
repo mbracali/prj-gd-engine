@@ -25,6 +25,7 @@ struct PlayTotals {
     // charts where the cut did not end the sustain / stop its points.
     size_t overstrumCuts = 0, overstrumCutFails = 0;
     size_t doubleNotesBuilt = 0;  // battle notes built while Double Notes was on (G-06)
+    size_t invincibleCases = 0;  // calc_health_invincible_time per mode and difficulty pair (notes Round 21)
     bool suddenDeathChecked = false;  // battle sudden death restart checked (notes Round 16)
     size_t faceOffVolumeEdges = 0;  // dreampolice's face-off section edges walked by the volume check (notes Round 7)
     // #69: guitar expert played late by a calibrated audio delay (cases run, failed).

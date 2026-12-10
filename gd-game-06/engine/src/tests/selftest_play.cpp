@@ -733,6 +733,37 @@ bool playChart(const Globals& g, const SongInfo& song, const Chart& chart, PlayT
         if (!tu.load(g)) return why = "the gameplay tuning is incomplete", false;
     }
     tu.load(g);
+    // calc_health_invincible_time (notes Round 21): 0 in every mode but one
+    // player (quickplay / career: own difficulty, easy 20 %, medium 10 %; not
+    // in training, tutorial or sudden death) and co-op (p2_quickplay /
+    // p2_coop: shared, both easy 20 %, both at most medium 10 %; not p2_career).
+    if (tu.healthInvincibleEasy != 20.0f || tu.healthInvincibleMedium != 10.0f)
+        return why = "health_invincible_time_easy / _medium are not 20 / 10", false;
+    for (int mode = 0; mode < 6 && t.invincibleCases < 576; ++mode)
+        for (int flag = 0; flag < 3; ++flag)  // 0 none, 1 training / p2_career, 2 sudden death
+            for (int a = 0; a < 4; ++a)
+                for (int b = 0; b < 4; ++b)
+                    for (int p = 0; p < 2; ++p) {
+                        MatchSetup ms;
+                        ms.mode = GameMode(mode);
+                        ms.training = flag == 1 && ms.mode == GameMode::Solo;
+                        ms.coopCareer = flag == 1 && ms.mode == GameMode::Coop;
+                        ms.suddenDeath = flag == 2;
+                        float want = 0;
+                        if (ms.mode == GameMode::Solo && flag == 0) {
+                            const int d = p == 0 ? a : b;
+                            want = d == 0 ? 20.0f : d == 1 ? 10.0f : 0.0f;
+                        } else if (ms.mode == GameMode::Coop && flag != 1) {
+                            want = (a == 0 && b == 0) ? 20.0f : (a <= 1 && b <= 1) ? 10.0f : 0.0f;
+                        }
+                        const float got = invinciblePercent(ms, tu, a, b, p);
+                        ++t.invincibleCases;
+                        if (got != want)
+                            return why = std::string("invincible time: ") + gameModeName(ms.mode) + " flag " + std::to_string(flag) + " diffs " +
+                                         std::to_string(a) + "/" + std::to_string(b) + " p" + std::to_string(p + 1) + ": " +
+                                         std::to_string(got) + " %, want " + std::to_string(want) + " %",
+                                   false;
+                    }
     t.rulesImplemented = true;
     const float scale = song.hammerOnMeasureScale > 0 ? song.hammerOnMeasureScale : tu.defaultHammerOnMeasureScale;
     bool ok = true;
@@ -1056,6 +1087,7 @@ void printPlayTotals(const PlayTotals& t) {
     std::printf("two players: co-op %zu charts (%zu notes, Star Power raised together %zu times), battles %zu (%zu attacks, %zu KOs)\n",
                 t.coopCharts, t.coopNotes, t.coopStarPower, t.battles, t.battleAttacks, t.battleKos);
     std::printf("battle Double Notes (G-06): %zu notes built while on, none flagged HOPO\n", t.doubleNotesBuilt);
+    std::printf("invincible time (notes Round 21): %zu mode / difficulty cases checked\n", t.invincibleCases);
     std::printf("battle sudden death (notes Round 16): %s\n", t.suddenDeathChecked ? "dreampolice restart from -3.0 s keeps health and cards, new cards DeathLick" : "not checked");
     std::printf("face-off volume (notes Rounds 7, 15): %zu section edges on dreampolice, the player alone in a section at 100 (85 / 85), the other 0 (0 / 0); UpdateGuitarVolume table checked\n", t.faceOffVolumeEdges);
     std::printf("co-op star power (gameplay-bass.md 2): meters equal on every frame, %zu drain frames at the co-op rate %s\n", t.coopDrainFrames,

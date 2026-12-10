@@ -111,6 +111,31 @@ bool BattleData::loadBoss(const Globals& g, uint32_t key, BossProps& out) const 
 }
 
 Match::Match() = default;
+
+float invinciblePercent(const MatchSetup& setup, const Tuning& tuning, int diffP1, int diffP2, int player) {
+    // 0 first, for every player in every mode; then only these get time.
+    switch (setup.mode) {
+    case GameMode::Solo: {
+        // p1_quickplay / p1_career: the player's own difficulty; none in
+        // training, tutorial or sudden death.
+        if (setup.training || setup.suddenDeath) return 0;
+        const int d = player == 0 ? diffP1 : diffP2;
+        return d == 0 ? tuning.healthInvincibleEasy : d == 1 ? tuning.healthInvincibleMedium : 0;
+    }
+    case GameMode::Coop:
+        // p2_coop / p2_quickplay: one shared value from both difficulties
+        // (both easy 20 %, both at most medium 10 %); p2_career: none.
+        if (setup.coopCareer) return 0;
+        return (diffP1 == 0 && diffP2 == 0) ? tuning.healthInvincibleEasy
+               : (diffP1 <= 1 && diffP2 <= 1) ? tuning.healthInvincibleMedium
+                                              : 0;
+    case GameMode::FaceOff:
+    case GameMode::ProFaceOff:
+    case GameMode::Battle:
+    case GameMode::Boss: return 0;  // face-off, pro face-off, battle, a boss battle: none
+    }
+    return 0;
+}
 Match::~Match() = default;
 
 double gemLeadMs(const Globals* g, int difficulty, bool twoPlayers, double lagCalibration) {
@@ -228,23 +253,14 @@ bool Match::start(const Chart& chart, const Tuning& tuning, const Globals* g, co
         case GameMode::Coop: {
             r.coop = true, r.negativeHealth = true, r.canFail = false;  // the Match fails on the average
             r.coopWhammyAdd = !setup.coopCareer;
-            // Invincibility by both difficulties: both easy 20 %, easy / medium 10 % [C calc_health_invincible_time].
-            const int a = sides_[0].diff, b = sides_[1].diff;
-            r.invinciblePct = (a == 0 && b == 0) ? tuning.healthInvincibleEasy : (a <= 1 && b <= 1) ? tuning.healthInvincibleMedium : 0;
             break;
         }
         case GameMode::FaceOff:
         case GameMode::ProFaceOff:
             r.canFail = false;
-            // No start invincibility: the invincible time is one player's
-            // (quickplay / career) and co-op's only (gameplay-bass.md 2);
-            // the face-off easy tapes lose meter below 0.5 inside 20 % of E
-            // (gameplay-2p.md 2).
-            r.invinciblePct = 0;
             break;
         case GameMode::Battle:
             r.health = HealthMode::Battle, r.starPower = false;
-            if (setup.suddenDeath) r.invinciblePct = 0;
             break;
         case GameMode::Boss:
             r.starPower = false;
@@ -266,6 +282,8 @@ bool Match::start(const Chart& chart, const Tuning& tuning, const Globals* g, co
             r.scoreScale = h / float(s.simBotScore);
         }
         r.endCredits = setup.endCredits;
+        // The invincible time (calc_health_invincible_time, Round 21).
+        r.invinciblePct = invinciblePercent(setup, tuning, sides_[0].diff, n_ > 1 ? sides_[1].diff : sides_[0].diff, i);
         s.player->setRules(r);
         s.player->setSongLengthMs(SongEnd::endTimeMs(chart, setup.useCoopTracks));
         if (setup.mode == GameMode::Battle) s.player->setHealth(setup.startHealth[size_t(i)]);

@@ -78,6 +78,9 @@ struct MatchSetup {
     // game_mode = p2_career (co-op career): the whammy add stays
     // star_power_whammy_add (3.3333), not _coop (gameplay-notes-r2.md G-17 / G-19).
     bool coopCareer = false;
+    // game_mode = training / p1_training / tutorial: no invincible time
+    // (gameplay-notes-r2.md Round 21). Set by whoever starts the song.
+    bool training = false;
     bool endCredits = false;                       // end_credits = 1: no health loss [C 0x8210FD18]
     // Battle: sudden death (every new card Death Drain), the saved health [C GuitarEvent_SongWon].
     bool suddenDeath = false;
@@ -103,6 +106,9 @@ struct MatchSetup {
 // and Star Power, face-off's sections and score scale, battle's cards and
 // attacks, the boss bot. Rendering-free (L17); docs/modes.md.
 // How far ahead of the song time a note's gems are made (ms; gameplay-notes-r2.md G-23 follow-up 2).
+// calc_health_invincible_time (gameplay-notes-r2.md Round 21): the
+// invincible time's share of the song end time, in %, for player `player`.
+float invinciblePercent(const MatchSetup& setup, const Tuning& tuning, int diffP1, int diffP2, int player);
 double gemLeadMs(const Globals* g, int difficulty, bool twoPlayers, double lagCalibration);
 
 class Match {
