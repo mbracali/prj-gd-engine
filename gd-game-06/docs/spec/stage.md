@@ -1123,6 +1123,15 @@ M2 are repeatable). Evidence: `research/STAGE_EVIDENCE.md`, "Round 3".
   `<old stance>.transitions.<new stance>` (if any) to its end, then the new
   stance's idles. So the change waits for the end of the idle clip that is
   playing when the event arrives.
+- The transition entry is either a clip or a tree
+  `transitions.<new stance>.<performance>.<tempo>` (performance good /
+  normal / bad, tempo slow / med / fast), resolved by
+  `play_stance_transition_cfunc` with the same performance and tempo rules
+  as the clip choice of 3.3 (no generator draw: each leaf is one clip). On
+  this disc the trees are in `singer_female_animations` (Stance_A -> B, e.g.
+  `good.med` = `GH3_Singer_Fem_Trans_Med_NoSngSng`; the female vocalist of
+  1.4) and `Johnny_animations`; every other anim set stores a clip (Phase 10
+  compare, card C10-03).
 - When the event arrives: `<song>_performance` is played by
   `event_iterator` with time_offset = `gem_offset` + 0 (scripts_array
   entry `performance`, lead_ms 0, not audio-only), the same as the
@@ -1166,9 +1175,10 @@ M2 are repeatable). Evidence: `research/STAGE_EVIDENCE.md`, "Round 3".
   -2.453), ours (0.353, 1.612, -2.397), lab before 0.9 s (0.354, 1.610,
   -2.399).
 - What puts it there: the hi-hat count-off. Songs whose songlist
-  `countoff` is `HiHat01`, `HiHat02` or `HiHat03` (case-insensitive; Complete
-  Control `hihat02`, Cat Scratch Fever `hihat01`) get no stick taps
-  (`Drum_countoff_iterator` returns). Instead the drum iterator handles each
+  `countoff` is `hihat01` or `hihat02` (Complete Control `hihat02`, Cat
+  Scratch Fever `hihat01`) get no stick taps (`Drum_countoff_iterator`
+  returns; it tests these two only, `hihat03` would still get taps; no song
+  of this disc uses `hihat03`). Instead the drum iterator handles each
   drums note 70 (handled at note - 501 ms: `gem_offset` + 567
   `drum_anim_lead_time`):
   1. sets `drummer_info.desired_twist` = 0.0;

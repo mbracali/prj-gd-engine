@@ -1,7 +1,7 @@
 # gd06 Phase 10: Compare
 
 Blind version: commit b061b901 (2026-12-10, gates 0-6, 8, 9, 11 pass; Gate 7 render round 3 in progress).
-The owner OK'd starting Phase 10 in parallel with Gate 7 (2026-12-10). The stage part of the comparison waits for Gate 7 to close.
+The owner OK'd starting Phase 10 in parallel with Gate 7 (2026-12-10). The stage part (S rows) was compared after Gate 7 closed (commit 101067b8).
 
 ## Games compared
 
@@ -30,9 +30,8 @@ Verdicts (gd06's side is proven on this disc and executable in every row unless 
 
 ## Differences
 
-50 rows plus the stage row: `Different originals` 12, `We are wrong` 2 (R-26, R-27),
-`Other game is wrong` 19, `Not proven` 17, stage pending Gate 7. Gate 10 is open: cards C10-01 and
-C10-02 and the stage part.
+66 rows (50 R rows, 16 stage S rows): `Different originals` 16, `We are wrong` 3 (R-26, R-27, S-13),
+`Other game is wrong` 29, `Not proven` 18. Gate 10 is open: cards C10-01, C10-02 and C10-03.
 
 | Area | Difference (gd06 / gd04) | Verdict | Evidence |
 | --- | --- | --- | --- |
@@ -86,7 +85,22 @@ C10-02 and the stage part.
 | Script system | R-48. gd06's VM: bare names, `String` = `WString` compare, `Wait` truncation and frame-exact end, -0.0 true, case names, generators A / B seeded 107,482,099, `GetTrueElapsedTime` runs its loop within the call; gd04 differs in each. | Not proven | boot.md 4.4-4.8, stage.md 2.2; GH3's interpreter not compared. |
 | Script-run behaviour | R-49. HUD, star power effects and sounds (multiplayer star power sounds, exploding "You Rock" text, Perry's mic stand, drum count-off) differ. | Different originals | Each game runs its own disc's scripts; 697 of the 2,002 shared guitar scripts differ between the discs, 240 are Aerosmith-only. |
 | Port features | R-50. gd04 has additive Custom Songs (list scroll, preview loader); gd06 does not. | Not proven | Port feature, not an original rule; the owner decides whether gd06 gets it. |
-| Stage | Light, camera, band animation, physics, draw order; gd04's later stage fixes (blackout / flare moods at 0.25, the singer's stance transitions). | Pending Gate 7 | Not compared until Gate 7 closes. |
+| Stage: light note offset | S-01. gd06 handles a light-show note at chart time - 34 ms (`gem_offset` -66 + `lightshow_offset_ms` 100); gd04 at - 100. | Other game is wrong | Both discs' `gem_scroller` spawn `lightshow_iterator` with `gem_offset + lightshow_offset_ms` (100 on both); gd04 leaves the 360's -66 out on PC (its D7). stage.md R2-1. |
+| Stage: light blend | S-02. gd06 blends a light from its start to its target with the smooth curve 3t^2 - 2t^3 over whole elapsed ms (t = e / trunc(blend x 1000)); gd04 linear over the float song time. | Other game is wrong | The light update, the dynamic-light set and the blender (curve, reset, duration, clock) are identical in both executables. stage.md R2-2. |
+| Stage: colour override | S-03. gd06 folds the override into a light's target when a snapshot plays (lerp 0.4, keep the snapshot colour's length, clamp; not while poor); gd04 mixes 0.4 into every light's shown colour at once, no length or clamp, also while poor. | Other game is wrong | `LightShow_OverrideColor`, the snapshot play and the dynamic-light set are the same in both executables (the lerp / length body is vector code, not decompiled in either). stage.md R2-3. |
+| Stage: light performance | S-04. gd06 sets the light performance from each rock meter change and re-enters the mood only when the mapped processor changes; gd04 re-enters the mood on every performance change. | Other game is wrong | `LightShow_SetParams`, the performance setter and the processor compare are identical in both executables; `crowd_poor_medium` / `crowd_medium_good` the same on both discs. stage.md R2-4. |
+| Stage: blackout / flare 0.25 | S-05. gd06 scales blackout / flare snapshots to intensity and specular 0.25 in the viewer zone only; gd04 in every venue except the three debug zones (its later fix). | Other game is wrong | `LightShow_Blackout_Enter` / `_Flare_Enter` / `_Exit` are identical on both discs: the switch runs `LightShow_AppendSnapshotParams` only in the `z_viewer` case. stage.md 3.2. |
+| Stage: camera note offset | S-06. gd06 handles a camera note at chart time + 66 ms; gd04 at chart time. | Other game is wrong | Both discs' `gem_scroller` spawn `cameracuts_iterator` with `gem_offset`; gd04 leaves the -66 out on PC (D7). stage.md R2-1. |
+| Stage: cut delay | S-07. gd06 shows a cut 2 frames after the frame that handles its note (lab camera logs); gd04 cuts at the note's time, folding a timed cut within a frame into it. | Not proven | `cameracuts_iterator`, `CameraCuts_WaitScript` and `CameraCuts_StartCallback` are identical on both discs, but the camera update function differs in size (80 bytes); not compared further. stage.md R2-1. |
+| Stage: camera shake | S-08. gd06: five signals (sum of sin(phase x m) / m), phases drawn from generator A, position and two rotations scaled by the FOV map; gd04: a fixed yaw / pitch sway from the shot's start, no position. | Other game is wrong | The handcam parameter parser, the signal evaluation, the phase step, the reset and the shake apply are identical in both executables (same sizes, same decompile); `CameraCuts_SetHandCamParams` is identical on both discs. stage.md R2-5. |
+| Stage: HandCam amplitudes | S-09. HandCam's position / rotation amplitudes are 0.24 / -0.384 in gd06, 0.05 / -0.08 in GH3; GHA adds `CameraCuts_HandCamSmooth`, TwoCam's `UseHandCam` / `UseHandCamSmooth` and the 4x-effect hiding on neck shots. | Different originals | `CameraCuts_HandCam` and `CameraCuts_TwoCam` differ between the discs; GH3 has no `CameraCuts_HandCamSmooth`. |
+| Stage: camera drift | S-10. gd06 slerps look-at shots from the previous frame's orientation (`driftslerpmap`, `zoomdriftmap`, the drift signal); gd04 has no drift. | Other game is wrong | GH3's parser reads the same drift keys and maps and has the drift function (12 bytes shorter than GHA's; its maths not compared). stage.md R2-6. |
+| Band: performance timing | S-11. gd06 runs a `<song>_performance` entry at T + 66 ms; gd04 at T. | Other game is wrong | `event_iterator` identical on both discs; both `gem_scroller`s give it `gem_offset` + lead_ms (0); gd04's D7. stage.md R3-1. |
+| Band: stance changes | S-12. gd06's `Band_ChangeStance` ignores entries in two-player play unless `allow_in_2player`, maps Stance_D to Stance_A, and handles the Rhythm member; gd04 none of these. Both wait for the end of the current clip. | Different originals | `Band_ChangeStance`, `handle_change_stance` and `hero_play_adjusting_random_anims` differ between the discs in exactly these tests. |
+| Band: stance transition trees | S-13. gd04 resolves a transition stored as a performance / tempo tree; gd06 reads only a clip key, so Johnny's and the female singer's transitions are skipped. | We are wrong | `play_stance_transition_cfunc` and its resolver are identical in both executables (152 / 668 bytes) and call the skill and tempo functions; both discs store trees in `singer_female_animations` and `Johnny_animations`. Card C10-03. |
+| Band: drums count-off | S-14. gd06: stick taps by the `Drum_countoff_iterator` script (none for hihat01 / hihat02), drums note 70 plays `countoff_hihat_r` on the right arm (hi-hat songs); gd04 has no note-70 handling. | Different originals | GH3 has no `Drum_countoff_iterator` and no `countoff_hihat_r`; GH3's `Drum_iterator_CFunc` plays `sticktap_l` / `sticktap_r` on note 70 (the right arm only for HiHat01-03). gd04 lacks GH3's own note-70 taps (not touched). stage.md R3-2. |
+| Band: drum arm timing | S-15. gd06: arm lead 567 ms, `stickdown` after 0.0025 s over 0.3 s cycled, notes skipped during a special anim, cymbal lead 100, twist rate 0.04; gd04 (GH3): 150 ms, after 0.25 s over 0.6 s once, no skip, cymbal lead 0, twist 0.05. | Different originals | Disc values (`drum_anim_lead_time`, `drummer_arm_blend_out_delay`, `drum_blend_out_time`, `cymbal_anim_lead_time`, `drummer_twist_rate`), `play_drummer_*_arm_anim`, and the `playing_special_anim` test only in GHA's `Drum_iterator_CFunc`. |
+| Band: drummer IK | S-16. gd06's drummer hand chains follow `hero_disable_arms` / `hero_enable_arms` (strength 0 / 1); gd04 keeps the drummer's arms at full strength. | Other game is wrong | `hero_disable_arms`, `hero_enable_arms`, `hero_toggle_arms` and `Drummer_IK_Params` identical on both discs. stage.md R2-8. |
 
 ## Cards (`We are wrong`)
 
@@ -97,3 +111,7 @@ C10-02 and the stage part.
 - C10-02 (R-26): co-op (`p2_career`, `p2_coop`, `p2_quickplay`): an overstrum (unnecessary note) sets
   both players' runs to 0, as gameplay-2p.md 5 says; today only the overstrummer's run is reset. Test:
   a co-op selftest case; a co-op overstrum tape if the lab can make one.
+- C10-03 (S-13): a stance transition stored as a tree (`transitions.<new>.<performance>.<tempo>`,
+  `singer_female_animations` and `Johnny_animations`) is resolved with the clip choice's performance
+  and tempo rules; today only a clip key is read and the transition is skipped. Spec: stage.md R3-1
+  (fixed). Test: a selftest case on the female singer's Stance_A -> B (no tape needed: disc data).
