@@ -365,6 +365,7 @@ bool SongScreen::start(const Disc& disc, const Globals& g, const SongInfo& song,
     stepMs_ = timerS_ * 1000.0;
     // The song's end chain (SongEnd, shared with --replay), from the timer's start.
     songEnd_.start(songEndMs_, startMs_ - leadInMs_, winDelayMs_, transitionMs_);
+    songEnd_.setBattle(match_ && match_->mode() == GameMode::Battle);  // the sudden-death song end (notes Round 17)
     if (twoPlayers_)
         SDL_Log("song %s (%s): %s, %s / %s%s", song.name.c_str(), song.title.c_str(), gameModeName(setup.mode), difficultyName(difficulty_),
                 difficultyName(setup.difficulty[1]), setup.suddenDeath ? ", sudden death" : "");

@@ -324,6 +324,11 @@ public:
         stage_ = Stage::TransitionWait, transitionMs_ = ms, lostOutro_ = true;
         wonT0_ = float(clockS) * 1000.0f, wonTimed_ = true;
     }
+    // p2_battle: a song end with no fail takes GuitarEvent_SongWon_Spawned's
+    // sudden-death branch: no transition; Wait 0.1 s (from the frame after
+    // song_won), Wait 6 s (its start frame counted), then pausegame
+    // (gameplay-notes-r2.md Round 17).
+    void setBattle(bool battle) { battle_ = battle; }
     bool won() const { return stage_ >= Stage::Transition; }
     double endMs() const { return endMs_; }
     // False once the game is paused after the transition: from the next
@@ -332,7 +337,7 @@ public:
     bool timerRuns() const { return stage_ != Stage::Paused; }
 
 private:
-    enum class Stage { Start, ToEnd, MovieStop, WinDelay, Transition, TransitionWait, Paused };
+    enum class Stage { Start, ToEnd, MovieStop, WinDelay, Transition, TransitionWait, BattleShort, BattleLong, Paused };
     bool longWaitEnded();
     // A script wait of `ms` (truncated to whole ms): each frame's delta is
     // added to its elapsed seconds as a 32-bit float, the frame it starts on
@@ -349,4 +354,5 @@ private:
     bool lostOutro_ = false;       // the songlost transition's play_outro runs next frame
     float wonT0_ = 0;              // the song-won / songlost transition's start time (gameplay-notes-r2.md E4, F1)
     bool wonTimed_ = false;
+    bool battle_ = false;
 };

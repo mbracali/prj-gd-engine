@@ -263,6 +263,7 @@ bool replayTape(Context& cx, const std::string& path, std::string& group) {
     SongEnd songEnd;
     songEnd.start(SongEnd::endTimeMs(chart, song->useCoopNotetracks), kLeadInS * 1000.0, SongEnd::winDelayMs(cx.globals),
                   SongEnd::wonTransitionMs(cx.globals));
+    songEnd.setBattle(ms.mode == GameMode::Battle);  // the sudden-death song end (Round 17)
 
     std::ifstream in(path, std::ios::binary);
     if (!in) return end("cannot open the tape");

@@ -956,6 +956,16 @@ bool SongEnd::frame(float deltaS, Match& m, double clockS) {
         wonT0_ = float(clockS) * 1000.0f, wonTimed_ = true;
         return true;
     case Stage::Transition:
+        if (battle_ && !lostOutro_) {
+            // The sudden-death branch (Round 17): Wait 0.1 s skips its start
+            // frame (the song-won frame) and counts from this one.
+            wait(Stage::BattleShort, 100);
+            if (add(deltaS)) {
+                wait(Stage::BattleLong, 6000);
+                if (add(deltaS)) stage_ = Stage::Paused;
+            }
+            return false;
+        }
         // The song-won transition's scripts: star power 0 for both players.
         for (int i = 0; i < m.players(); ++i) m.player(i).clearStarPower();
         if (!wonTimed_) wonT0_ = float(clockS) * 1000.0f, wonTimed_ = true;  // a walk's forced end
@@ -976,6 +986,15 @@ bool SongEnd::frame(float deltaS, Match& m, double clockS) {
             if (float(transitionMs_) <= time) stage_ = Stage::Paused;
             return false;
         }
+        return false;
+    case Stage::BattleShort:
+        if (add(deltaS)) {
+            wait(Stage::BattleLong, 6000);  // its start frame counted
+            if (add(deltaS)) stage_ = Stage::Paused;
+        }
+        return false;
+    case Stage::BattleLong:
+        if (add(deltaS)) stage_ = Stage::Paused;  // pausegame: the timer holds from the next frame
         return false;
     case Stage::Paused: return false;
     }
