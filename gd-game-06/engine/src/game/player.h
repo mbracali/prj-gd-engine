@@ -138,6 +138,8 @@ private:
     struct Sustain;
     // One frame of one live sustain; false once it has ended.
     bool stepSustain(Sustain& s, double now, double dt, const FrameInput& in);
+    void startSustain(Sustain& s, double now);
+    void starWhammy(const TrackNote& n, double now, double dt);
     void deployStarPower(double now, const FrameInput& in);
     void drainStarPower(double now, double dt);
     int drainDelay_ = 0;
@@ -179,7 +181,6 @@ private:
     // This frame's input and step, for the sustain step a strike takes early (hit).
     FrameInput frameIn_{};
     double frameDt_ = 0;
-    bool sustainStepped_ = false;
     uint8_t prevFrets_ = 0;  // the previous frame's held frets (hammer-ons need a change)
     double prevNow_ = -1e18, lastNow_ = -1e18;  // song time of the previous / this frame, ms
     // G-17: the dead-zoned bar position of the last 5 frames, and whether
@@ -194,9 +195,10 @@ private:
         float acc = 0;            // the accumulator, a 32-bit float (gameplay-guitar.md 4)
         double point = 0;         // the previous point: song time + 50 ms
         double countdown = 0;     // chart length - 108.5 ms, ms
-        bool counting = false;    // the countdown runs from the first paying frame
+        bool queued = false;      // struck while another ran: starts the frame after it ends
+        long stepFrame = -1;      // the frame of its last step (one a frame)
     };
-    // The live sustains, oldest first. A strike still replaces them (one at
-    // most); kept a list for the overlapping-sustain case (pending research).
+    // The running sustain, then at most one queued (gameplay-guitar.md 4).
     std::vector<Sustain> live_;
+    long frameNo_ = 0, endedFrame_ = -1;  // frames counted; the frame the running sustain ended
 };

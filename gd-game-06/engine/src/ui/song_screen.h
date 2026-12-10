@@ -249,6 +249,8 @@ private:
     // The SongWon / SongLost transition's length (Default_SongWon_Transition
     // time 8000 [C data]); the outro started (the venue told).
     double transitionMs_ = 8000;
+    double lostMs_ = 8000;     // Default_SongLost_Transition's time (SongEnd::failed)
+    bool lostStarted_ = false;  // SongEnd::failed called
     bool holdClock_ = false;  // the mixer paused until the venue is up (frame)
     double drawOffsetMs_ = 0;  // the highway's draw time - now (video - audio calibration)
     double leadInMs_ = 3000;  // the intro transition's time before the music

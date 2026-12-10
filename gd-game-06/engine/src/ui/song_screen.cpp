@@ -150,6 +150,7 @@ bool SongScreen::start(const Disc& disc, const Globals& g, const SongInfo& song,
         return false;
     }
     transitionMs_ = SongEnd::wonTransitionMs(g);
+    lostMs_ = SongEnd::lostTransitionMs(g);
     if (!tuning_.load(g)) {
         error = "the gameplay tuning is incomplete";
         return false;
@@ -527,7 +528,14 @@ void SongScreen::advance(Canvas& canvas, Mixer& mixer, float deltaS) {
     // The song end's script waits: one step a game frame, after the judge
     // (gameplay-guitar.md 8). Not in practice (its section end ends it) nor
     // once the song is decided (failed, a KO).
-    if (!practiceEnd_ && match_->outcome() == Match::Outcome::None) songEnd_.frame(deltaS, *match_);
+    // A failed song: the song-lost transition from the next frame, as --replay
+    // runs it (SongEnd::failed, MATCH G-28). Here the timer stop stays with the
+    // scripts (GuitarEvent_SongFailed_Spawned's pausegame after Transition_Wait,
+    // which waits on the song time itself), so SongEnd only keeps the count.
+    if (!practiceEnd_) {
+        if (match_->outcome() == Match::Outcome::Failed && !lostStarted_) lostStarted_ = true, songEnd_.failed(lostMs_);
+        else if (match_->outcome() == Match::Outcome::None || lostStarted_) songEnd_.frame(deltaS, *match_);
+    }
 }
 
 bool SongScreen::finish(Canvas& canvas, Mixer& mixer, const TextureCache* textures) {

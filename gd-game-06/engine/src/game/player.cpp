@@ -27,7 +27,6 @@ constexpr double kSustainPointLeadMs = 50.0;
 constexpr float kWhammyDeadZone = 6144.0f / 32768.0f;
 constexpr float kWhammyThreshold = 0.27f;
 constexpr int kWhammySpanFrames = 5;  // frames or 83.3 ms: UNKNOWN which
-constexpr float kStarWhammyGain = 3.3333f;  // x frame time / beat (G-19)
 constexpr float kStarPowerNeeded = 50.0f;  // [C 0x82112D7C]
 constexpr float kHealthMax = 2.0f;         // health_scale [C]
 
@@ -212,8 +211,18 @@ void Player::hit(size_t i, double now, bool tap) {
     if (n.phrase >= 0 && !missedPhrase_[size_t(n.phrase)]) events_.push_back({PlayerEvent::Kind::StarHit, int(i), now});
     // A sustained note's health gain waits for the end of its sustain [C 0x82110E8C].
     if (n.sustain) {
-        live_.clear();  // a strike replaces the held sustain
-        live_.push_back(Sustain{int(i), double(n.time), double(n.time) + n.holdMs, 0, 0.0f, now + kSustainPointLeadMs, double(n.length) - 0.25 * double(t_.firstBeatMs), false});
+        // One sustain a player (gameplay-guitar.md 4): struck while one
+        // runs, it is queued and starts on the frame after that one ends.
+        Sustain ns;
+        ns.note = int(i);
+        if (live_.empty()) {
+            startSustain(ns, now);
+            live_.push_back(ns);
+        } else {
+            ns.queued = true;
+            live_.resize(1);  // a newer strike replaces a queued one (UNKNOWN: not measured)
+            live_.push_back(ns);
+        }
         overstrummed_ = false;  // the sustain's start clears 0x829E4C80[player] [C 0x82106B84]
     } else {
         changeHealth(true, now);
@@ -232,10 +241,40 @@ void Player::hit(size_t i, double now, bool tap) {
     cur_ = i + 1;
 }
 
+void Player::starWhammy(const TrackNote& n, double now, double dt) {
+    // Star whammy: a star sustain held with the whammy moving adds
+    // star_power_whammy_add per beat, not while Star Power is on [C script star_power_whammy].
+    // G-19: on a whammying frame (G-17), counted at once, capped at 100.
+    // Every step a 32-bit float (gameplay-guitar.md 7): beat = ms / 1000;
+    // ratio = delta / beat; gain = K x ratio, K the disc's
+    // star_power_whammy_add (bits 0x405554C9; co-op _coop, 2.5).
+    if (!(rules_.starPower && n.phrase >= 0 && !missedPhrase_[size_t(n.phrase)] && !st_.starPowerActive && whammying_)) return;
+    const float K = rules_.coop ? tu_.starPowerWhammyAddCoop : tu_.starPowerWhammyAdd;
+    const float beat = std::max(1.0f, t_.beatAt(float(now))) / 1000.0f;
+    const float ratio = float(dt / 1000.0) / beat;
+    addStarPower(K * ratio);
+}
+
+void Player::startSustain(Sustain& s, double now) {
+    const TrackNote& n = t_.notes[size_t(s.note)];
+    s.queued = false;
+    s.start = double(n.time), s.end = double(n.time) + n.holdMs;
+    s.awarded = 0, s.acc = 0.0f;
+    s.point = now + kSustainPointLeadMs;
+    s.countdown = double(n.length) - 0.25 * double(t_.firstBeatMs);
+    s.stepFrame = -1;
+}
+
 void Player::updateSustain(double now, double dt, const FrameInput& in) {
-    if (live_.empty() || sustainStepped_) return;
-    sustainStepped_ = true;  // one step a frame, even when a strike took it early (hit)
-    std::erase_if(live_, [&](Sustain& s) { return !stepSustain(s, now, dt, in); });
+    // A queued sustain starts on the frame after the running one ended.
+    if (!live_.empty() && live_.front().queued && frameNo_ > endedFrame_) startSustain(live_.front(), now);
+    // One step a frame for the running sustain (a strike may take it early, in hit).
+    if (live_.empty() || live_.front().queued || live_.front().stepFrame == frameNo_) return;
+    live_.front().stepFrame = frameNo_;
+    if (!stepSustain(live_.front(), now, dt, in)) {
+        live_.erase(live_.begin());
+        endedFrame_ = frameNo_;
+    }
 }
 
 bool Player::stepSustain(Sustain& sus_, double now, double dt, const FrameInput& in) {
@@ -252,10 +291,17 @@ bool Player::stepSustain(Sustain& sus_, double now, double dt, const FrameInput&
     // part of the chord holds it). Steps 1 and 2 still run on it, step 3
     // (countdown, finish) does not, then the sustain ends below its total.
     const bool released = !held;
+    // The steps run on every frame from the strike on (the strike frame
+    // included) whose previous frame is at note + 66 ms or later; the frets
+    // are checked on those frames only: a release before it acts on the
+    // first such frame (gameplay-guitar.md 4).
+    const bool counting = prevNow_ >= double(n.time) + kSustainGateMs;
+    if (!counting && !killed) {
+        if (held) starWhammy(n, now, dt);
+        return true;
+    }
     if (!killed) {
-        // Sustain points (gameplay-guitar.md 4, MATCH G-33), from the frame
-        // after the first frame at note time + 66 ms.
-        if (prevNow_ >= double(n.time) + kSustainGateMs) {
+        {
             // 1. The float accumulator gains 25 x the time since the previous
             //    point / the fret-bar spacing at the previous point.
             const double point = now + kSustainPointLeadMs;
@@ -268,11 +314,10 @@ bool Player::stepSustain(Sustain& sus_, double now, double dt, const FrameInput&
             if (due >= 2 && sus_.awarded + due <= n.maxSustainPoints) {
                 addScore(double(due) * mult);
                 sus_.awarded += due;
-                sus_.counting = true;  // the countdown starts on the first paying frame
             }
             // 3. The countdown; at 0 or less the rest of the total is paid and
             //    the sustain ends.
-            if (sus_.counting && !released) {
+            if (!released) {
                 sus_.countdown -= dt;
                 if (sus_.countdown <= 0) {
                     if (n.maxSustainPoints > sus_.awarded) addScore(double(n.maxSustainPoints - sus_.awarded) * mult);
@@ -284,20 +329,7 @@ bool Player::stepSustain(Sustain& sus_, double now, double dt, const FrameInput&
         }
     }
     if (!released && !killed) {
-        // Star whammy: a star sustain held with the whammy moving adds
-        // star_power_whammy_add per beat, not while Star Power is on [C script star_power_whammy].
-        // G-19: on a whammying frame (G-17) + 3.3333 x frame time / beat (the
-        // fret-bar spacing now), counted at once, capped at 100 (co-op: the
-        // co-op add, not measured).
-        if (rules_.starPower && n.phrase >= 0 && !missedPhrase_[size_t(n.phrase)] && !st_.starPowerActive && whammying_)
-        {
-            // Every step a 32-bit float (gameplay-guitar.md 7): beat = ms /
-            // 1000; ratio = delta / beat; gain = K x ratio (K 3.3333, co-op 2.5).
-            const float K = rules_.coop ? tu_.starPowerWhammyAddCoop : kStarWhammyGain;
-            const float beat = std::max(1.0f, t_.beatAt(float(now))) / 1000.0f;
-            const float ratio = float(dt / 1000.0) / beat;
-            addStarPower(K * ratio);
-        }
+        starWhammy(n, now, dt);
         return true;
     }
     // Released (or killed): ends with no remainder (gameplay-guitar.md 4);
@@ -345,9 +377,17 @@ void Player::drainStarPower(double now, double dt) {
     }
     if (st_.starPowerActive) {
         // Drains star_power_drain_rate per measure (co-op: _coop) [C script star_power_activate_and_drain].
-        const double measure = std::max(1.0f, t_.measureAt(float(now)));
-        const double rate = rules_.coop ? tu_.starPowerDrainRateCoop : tu_.starPowerDrainRate;
-        st_.starPower = float(std::max(0.0, double(st_.starPower) - rate * dt / measure));
+        // The measure of the fret-bar segment at song time + X, X in [33.33,
+        // 34.33) ms (G-22): taken as 2 x the frame delta (or a fixed 33.3:
+        // UNKNOWN between the two).
+        // Every step a 32-bit float, as the whammy gain (gameplay-guitar.md 7):
+        // measure = ms / 1000; ratio = delta / measure; drain = rate x ratio
+        // (the one order that fits all 415 drain frames of the starpower tape;
+        // a double computation misses 3).
+        const float measure = std::max(1.0f, t_.measureAt(float(now + 2.0 * dt))) / 1000.0f;
+        const float rate = rules_.coop ? tu_.starPowerDrainRateCoop : tu_.starPowerDrainRate;
+        const float ratio = float(dt / 1000.0) / measure;
+        st_.starPower = std::max(0.0f, st_.starPower - rate * ratio);
         if (st_.starPower <= 0) {
             st_.starPowerActive = false;
             events_.push_back({PlayerEvent::Kind::StarPowerOff, -1, now});
@@ -364,7 +404,7 @@ void Player::frame(double now, double dt, const FrameInput& raw) {
     // Dead frets (broken_string_mask) are not seen by the judge [C 0x82100DA0].
     FrameInput in = raw;
     in.frets = uint8_t(in.frets & ~dead_);
-    frameIn_ = in, frameDt_ = dt, sustainStepped_ = false;
+    frameIn_ = in, frameDt_ = dt, ++frameNo_;
     prevNow_ = lastNow_, lastNow_ = now;  // the previous frame's song time (G-33 gate)
     // G-17: q = the dead-zoned bar position (sign kept, rescaled to 0..1);
     // whammying when q changed by more than T since 5 frames earlier.
