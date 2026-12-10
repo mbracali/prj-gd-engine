@@ -604,6 +604,35 @@ Checked once per frame per player while deploying is possible:
   the star power deploys and the counter goes back to 0. Sensor units and
   which direction is "up": `UNKNOWN`. Not taped.
 
+### Two players (co-op)
+
+- Local co-op (the co-op menu, both offline quickplay and career): one
+  player's press alone never deploys. A press is accepted only when that
+  player's own star power is 50.0 or more (tested at the press only),
+  marks that player ready and shows the "raise your axe" prompt (unless it
+  already shows). The prompt is a 0.2 s scale-in plus 8 steps of 0.13 s:
+  it shows for 1.24 s of the game's script waits. A player's ready mark is
+  cleared on any frame on which the prompt is not showing, and both marks
+  are cleared on a frame that ends more than 1,000 ms (strict) of clock
+  after the previous frame (a stall). A second press does not restart the
+  prompt.
+- Star power deploys for both players at once when both are ready while
+  the prompt shows. Lab: it deploys on the frame of the second press,
+  whichever player presses second. Presses 0.5 s, 0.9 s and 1.1 s apart
+  all deploy (p2 second: `dreampolice_qp2p-guitar-expert-bass-expert_sp-presses`;
+  p1 second: `dreampolice_qp2p-guitar-expert-bass-expert_sp-p1second`,
+  lines 3161/3191, 6389/6443, 8999/9065, both active on the second press
+  line). The 1.24 s edge itself: `UNKNOWN` (not taped).
+- Drain: in co-op each player's star power drains at 16.666601 per
+  measure (one player: 12.5), from the second frame after the deploy;
+  both players drain in step. Lab: 100 lasts 626 frames (deploy on line
+  3191, 99.8377457 on 3193, 0 on 3817). At 0 the amount is set to 0 and
+  star power ends.
+- Online co-op (and the debug co-op mode) never deploys through this
+  path. Lab: `dreampolice_coop-guitar-expert-bass-expert_sp-presses`
+  shows no deploy. What deploys there: `UNKNOWN`.
+- Whether the prompt's 1.24 s follows slow motion: `UNKNOWN`.
+
 ## 12. Practice speed
 
 The practice speed option sets the speed factor: full 1.0, slow 0.8
