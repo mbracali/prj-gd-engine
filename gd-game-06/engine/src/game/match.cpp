@@ -265,7 +265,10 @@ bool Match::start(const Chart& chart, const Tuning& tuning, const Globals* g, co
         s.player->setSongLengthMs(SongEnd::endTimeMs(chart, setup.useCoopTracks));
         if (setup.mode == GameMode::Battle) s.player->setHealth(setup.startHealth[size_t(i)]);
         if (setup.mode == GameMode::Coop) s.player->setPartner(sides_[size_t(1 - i)].player.get());
-        if (setup.autoplay[size_t(i)] && !s.bot) s.autoplay = std::make_unique<Autoplay>(s.live, true);
+        if (setup.autoplay[size_t(i)] && !s.bot) {
+            s.autoplay = std::make_unique<Autoplay>(s.live, true);
+            if (i == 1 && Autoplay::missEveryP2() >= 0) s.autoplay->setMissEvery(Autoplay::missEveryP2());
+        }
     }
     for (int i = 0; i < n_; ++i) sides_[size_t(i)].player->setSongLengthMs(SongEnd::endTimeMs(chart, setup.useCoopTracks)), sides_[size_t(i)].player->setSpeed(setup.speed);
     if (setup.mode == GameMode::Boss)

@@ -120,6 +120,11 @@ public:
         for (int i = 0; i < n_; ++i) sides_[size_t(i)].player->clearEvents();
     }
     GameMode mode() const { return setup_.mode; }
+    // A player's autoplay bot miss rate (every n-th note missed, 0 = none;
+    // Autoplay::setMissEvery). No effect on a player with no autoplay bot.
+    void setAutoplayMiss(int player, int every) {
+        if (player >= 0 && player < n_ && sides_[size_t(player)].autoplay) sides_[size_t(player)].autoplay->setMissEvery(every);
+    }
     const MatchSetup& setup() const { return setup_; }
     Player& player(int i) { return *sides_[size_t(i)].player; }
     const Player& player(int i) const { return *sides_[size_t(i)].player; }
