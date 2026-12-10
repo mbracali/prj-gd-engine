@@ -408,7 +408,13 @@ void Player::deployStarPower(double now, const FrameInput& in) {
     triggerHeld_ = fired;
     // Deployed before the judge: a strike on the deploy frame already pays
     // the star power multiplier (MATCH G-15: line 3100, x8 on the chord).
-    if (rules_.starPower && !rules_.coop && !st_.starPowerActive && fired && st_.starPower >= kStarPowerNeeded) activateStarPower(now);
+    if (rules_.starPower && !rules_.coop && !st_.starPowerActive && fired && st_.starPower >= kStarPowerNeeded) {
+        // The held sustain takes this frame's step first: its points and an
+        // end's meter gain are settled before the deploy (MATCH G-26: line
+        // 13800 of starpower-meter, x1 points and the normal 0.0102).
+        updateSustain(now, frameDt_, frameIn_);
+        activateStarPower(now);
+    }
 }
 
 void Player::drainStarPower(double now, double dt) {
