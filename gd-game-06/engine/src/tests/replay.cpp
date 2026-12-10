@@ -257,6 +257,9 @@ bool replayTape(Context& cx, const std::string& path, std::string& group) {
     // tapes are the 360's, whose windows sit 0.066 s later (gameplay-guitar.md 5).
     // (The live port leaves xenon_input_offset out, D7.)
     ms.inputOffsetMs = float(cx.tuning.xenonInputOffset + song->inputOffset);
+    // tapes.md: `<inputs>` ending in `-slow` ran at the speed factor 0.8,
+    // set before the song (current_speedfactor, G-34; gameplay-guitar.md 12).
+    if (nm.inputs.size() >= 5 && nm.inputs.compare(nm.inputs.size() - 5, 5, "-slow") == 0) ms.speed = 0.8f;
     // The 360's gem offset (Round 23): xenon_gem_offset (-66) + the song's,
     // in the create_gem and fill_input_array leads.
     ms.gemOffsetMs = platformGemOffset(&cx.globals, cx.tuning, song->gemOffset, false);
