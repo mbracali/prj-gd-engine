@@ -28,6 +28,19 @@ section 5 below and `gameplay-guitar.md` 11 (star power). Everything not listed 
   `last_time_in_lead_player`.
   - Which player leads, and when the lead changes (score compare, ties):
     needs lab (any two-player score tape).
+- **Order of the two players in a frame (from code, research 2).** Player
+  2's judging runs before player 1's on every frame (it was started
+  later, and the newest runs first). Sustain holds and whammy gains run
+  before both, the most recently started first. Lab: the co-op scoring
+  of section 5.
+- **Fail protection at the start (from code, research 2).** One player
+  (quickplay or career): 20 % of the song end time on easy, 10 % on
+  medium, none on hard and expert (`gameplay-bass.md` 2). Co-op
+  (`p2_coop`, `p2_quickplay`): 20 % when both players are on easy, 10 %
+  when both are on easy or medium with at least one on medium, none
+  otherwise. Every other mode has none: battle (at every difficulty,
+  sudden death included), face-off and pro face-off, two-player career,
+  training, tutorial, a boss battle.
 
 ## 2. Face-off (`p2_faceoff`, `p2_pro_faceoff`)
 
@@ -46,20 +59,52 @@ section 5 below and `gameplay-guitar.md` 11 (star power). Everything not listed 
     again, though player 1 misses 175 more notes (191 judged). The song
     plays to its end (15,648 lines) with no fail. Player 2 ends on the
     same -0.0149498582 (185 judged).
-- **Turn and section switching, needs lab.** Each player has a separate
-  face-off note array and an iterator state: `faceoff_note_array_pN`,
-  `faceoff_note_time_pN`, `faceoff_time_offset_pN`, and a second set
-  `faceoffv_*` with `faceoffv_note_on_pN`. These come from the song's
-  face-off sections. The rule that switches play between the players is
-  native code and was not decoded.
-  - Tape: `<song>_expert_faceoff-bot` (both players bot), with
-    per-player `notes_hit` and judge calls on every line.
-- **Scoring and who wins, needs lab.** The winner is recorded per mode
-  (`faceoff_wins` / `faceoff_loses`, `pro_faceoff_*`). Each player
-  scores as in `gameplay-guitar.md`. Whether the winner is the higher
-  score and what a tie does: not decoded.
-  - Tape: the bot face-off tape plus a one-player-misses variant.
-- **Pro face-off.** Differences from face-off: needs lab.
+- **Sections (from code, research 2; lab above).** Only `p2_faceoff`
+  has sections; in `p2_pro_faceoff` every note counts for both players.
+  Each player has the song's face-off section list for that player
+  (start, length). A note outside the player's sections never enters
+  that player's notes: it cannot be hit, is never missed, and gives no
+  score, streak or meter change. Before the player's first section, no
+  note counts. The sections are applied to notes as they are prepared
+  1,000 ms ahead of their gems (`gameplay-guitar.md` 13), with the same
+  time offset. Whether the other player's gems are drawn: `UNKNOWN` from
+  code.
+- **Guitar audio (from code, research 2).** With two players the guitar
+  track is played once per player, each copy at its own player's guitar
+  volume (in face-off both copies are the guitar track). The volume is
+  set to 100 on a hit and on the first-note window, and to 0 on a miss
+  (not on a silent miss) and on an overstrum. On face-off section edges,
+  checked once per frame right after the song clock and before judging,
+  in this order: player 1 section start, player 2 section end, player 2
+  section start, player 1 section end:
+  - a section start brings the player back to 100 if the player was
+    muted only by the other's section (not after a miss), and mutes the
+    other player if the other is not in a section (remembering their
+    volume);
+  - a section end while the other player is in a section mutes the
+    player (remembering the volume); with the other not in a section,
+    nothing changes.
+  Placement: both audible = player 1 hard left and player 2 hard right
+  at 100; one audible = that one centred at 85 / 85; muted = 0. Ramps:
+  0.0 s up, 0.02 s down. Other two-player modes: each copy at (v, v),
+  no panning.
+- **Score scale (from code, research 2).** Face-off scores are scaled so
+  the two parts weigh the same. For each player the game computes an
+  "ideal" score s from the notes that count for that player (in
+  face-off, only inside its sections; only notes at or after the start
+  time; points per note for the global difficulty): a counter c of
+  counted notes gives x1 for notes 1 to 9, x2 for 10 to 19, x3 for 20 to
+  29, then x4; each gem adds points x multiplier (32-bit float, one
+  rounding per add); each sustain longer than half the song's first
+  fret-bar spacing adds its points, computed from fractional beats of the
+  full length and rounded half up once per note, x the multiplier. Then
+  h = (s1 + s2) x 0.5, and each player's scale = h / own s (when s > 0).
+  A hit adds float32(float32(float32(scale x points per note) x
+  multiplier) x gems) to that player's score, so scores are fractional
+  (lab: +50 gives 98.90168). Sustain points are scaled as well; the
+  exact factor there is `UNKNOWN`.
+- **Who wins.** Recorded per mode. Whether the winner is the higher
+  score and what a tie does: `UNKNOWN`.
 
 ## 3. Battle (`p2_battle`)
 
@@ -79,8 +124,12 @@ section 5 below and `gameplay-guitar.md` 11 (star power). Everything not listed 
 - **Holding attacks, resolved from code.** A player holds up to
   `max_num_powerups` (3) attacks. A new one beyond 3 replaces the newest
   held one.
-  - What awards an attack (the battle star phrases): native, needs lab
-    (tape `<song>_expert_battle-bot`, first awarded line).
+  - Phrases in battle come from the song's battle-mode phrase list for
+    each player's own part and difficulty, walked with the same moving
+    window as single play (`gameplay-guitar.md` 13). Lab (dreampolice,
+    both players autoplay on expert): the two players are given an
+    attack on the same lines (10 lines in 9,748, from line 1153); what
+    exactly gives the attack: `UNKNOWN`.
 - **Choice of attack, resolved from code** (`battlemode_select`, one
   random integer in [0, total weight - 1]):
   - Attacks are walked in list order.
@@ -102,7 +151,32 @@ section 5 below and `gameplay-guitar.md` 11 (star power). Everything not listed 
     `expert` 4,500 ms.
   - The attack script runs on the opponent. The attacker's
     `final_blow_powerup` = the attack, and `battle_num_attacks` + 1.
-  - What input fires it (deploy input as G-21): native, needs lab.
+  - Fired with the star power input (the BACK / select button, or the
+    tilt) and taking effect in the same frame: the newest held attack is
+    removed and its script starts at once on the opponent; the bolt and
+    highway hammer are only visual. Lab: `dreampolice_battle-guitar-expert-guitar-expert_p1-fire`
+    (BACK on line 1340; `tapes.md`, script draws seeded by the lab).
+- **What each attack does to the opponent's judging (from code, research
+  2):**
+  - Lightning: drawing only (gem flicker, highway shake). It never turns
+    a hit into a miss.
+  - Double Notes: every note prepared for judging after the fire (notes
+    are prepared ahead of the strike line, `gameplay-guitar.md` 13) gets
+    one extra fret by a fixed rule of its pattern (no random); notes
+    prepared before keep their pattern. While it is on, new notes are
+    not hammer-ons (`gameplay-guitar.md` 9.1).
+  - Difficulty Up: switches the opponent's notes to the next harder
+    chart (judging follows the new chart), back at the end.
+  - Lefty Flip: drawing only; the judge's fret-to-button mapping does not
+    change.
+  - Powerup Steal: moves a card; no judging effect.
+  - Broken String: one fret, picked at random among the unbroken ones
+    (frets 1 to 3 on easy, 1 to 4 on medium, 1 to 5 otherwise), stops
+    counting for the opponent: hits, misses, overstrums and the held
+    frets all ignore it. It is repaired by 6 / 8 / 10 / 12 strums of that
+    fret (easy to expert).
+  - Whammy: all five frets stop counting until the opponent makes 3 / 4 /
+    5 / 6 whammy releases (a push then a release of the analog bar).
 - **Attack effects** (song times are integer ms from the song clock,
   checked every gameframe; an attack ends on the first frame with song
   time > end):
@@ -121,9 +195,9 @@ section 5 below and `gameplay-guitar.md` 11 (star power). Everything not listed 
         passed first.
       - At the end it changes back.
       - On an expert opponent it acts as `DoubleNotes`.
-    - **What the native code does with these flags**: needs lab, the
-      `battle-bot` tape. That covers how double notes are made, and how
-      "harder" notes are chosen.
+    - What these do to judging: "What each attack does to the
+      opponent's judging" above. The rule that adds the extra fret of a
+      double note: `UNKNOWN` in this file.
   - `BrokenString` and `WhammyAttack` (resolved from code, partly):
     - The opponent gets a repair count (the table's per-difficulty
       value).
@@ -157,7 +231,25 @@ section 5 below and `gameplay-guitar.md` 11 (star power). Everything not listed 
       attacks are cleared.
     - `battle_sudden_death` = 1, and the song is played again.
     - Saved attacks are restored at the start.
-    - In it, every awarded attack is `DeathLick`.
+    - In it, every awarded attack is `DeathLick` (the random value is
+      still drawn first).
+    - Details (from code, research 2, and lab): the song restarts with
+      the 3.0 s fast intro (song time from -3.0 s); score, multiplier,
+      star power and the phrase windows start over; each meter continues
+      from its value at the song end. The held cards are taken away at
+      the song end and given back, in their slots, at the intro's HUD
+      move (lab, both players autoplay: p1 [5, 0, 5] and p2 [2, 5, 5],
+      emptied at 241.78 s, back at song time -0.400 s). Attacks in
+      flight are not carried over. The first fail ends it, the winner
+      chosen on meter (player 2 when its meter is higher, otherwise
+      player 1). A replay that again reaches its end with no fail starts
+      sudden death again, with no limit.
+    - When the song clock stops at the song end with no fail: with the
+      song-won frame S, the clock steps on S+1 to S+365 and first holds
+      on S+366 (a 0.1 s wait whose start frame is not counted, then a
+      6 s wait whose start frame is counted); there is no 8 s
+      transition on this path. Lab: the bot battle tapes (`tapes.md`
+      2).
   - Lab (`dreampolice_battle-guitar-expert-guitar-expert_p2-fails` _1
     and _2, player 1 bot, player 2 given no input): player 2's meter
     first reaches 0 or less on line 1050 (9.51666758 s). The song then

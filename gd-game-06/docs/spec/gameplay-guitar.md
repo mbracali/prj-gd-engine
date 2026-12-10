@@ -379,6 +379,85 @@ the press is recorded there and judged on line 343 (`notes_hit` 1), the
 one-frame-late feed of section 2. The same rounding of the song time to
 32-bit seconds feeds the sustain start point and "now" of section 4.
 
+### 5.1 One frame of judging (from code, research 2; checked on tapes)
+
+Disc values used: early window 0.116 s, late window 0.1 s, tap early
+window 0.116 s, tap late window 0.116 s, late split 0.5, strum-before-
+forming 0.034 s, form-before-strumming 0.025 s; a fourth value, 0.05 s
+(ignore strums after hammer-ons), is on the disc but has no effect.
+"now" and the edges are those of the precision chain above. The
+"position" is the player's next unjudged note.
+
+Each player keeps: the last 16 held-fret patterns with their song times
+(newest first); a pending-strum time P (ms); a tap time H (ms); the
+pattern of the last hit note (LH); the pattern of the last tapped note
+(LT); last frame's held frets. Each frame, in this order:
+
+1. P and H each lose the frame time x 1000.
+2. Late miss: if the position's note is past the late edge, it is
+   missed (a "bum note" miss when a strum came since the last judged
+   note), LH = 0; if P >= 0 the frame also counts an overstrum; P = -1;
+   the position moves one note. At most one late miss per frame.
+3. The held frets (frets of broken strings removed in battle) are added
+   to the history with the song time (32-bit seconds).
+4. On a strum frame:
+   - candidates = every distinct non-zero pattern of the history whose
+     time is >= now - 0.025 s, except LT while H >= 0;
+   - guitar controller only: if P >= 0 (an earlier strum still pending),
+     the position's note is missed (bum note) but not moved past, and
+     can still be hit;
+   - if H < 0, P = 34 ms.
+5. No strum and P >= 0: candidates = every distinct non-zero pattern of
+   the history since the strum (time >= now - (34 ms - P)). Tap
+   candidate: if LH is not 0 and the held frets changed this frame, the
+   highest held fret alone, when it differs from LH.
+6. If there is any candidate, the notes are walked from the position
+   while the note time is <= now (early edge):
+   - single note: hit when a strum candidate, reduced to its highest
+     fret, is the note's fret (guitar controller: any candidate; pad: the
+     newest only). A tap hits only the first note of the walk, only if
+     it is a hammer-on (section 9), inside the tap window (section 9)
+     and the tap candidate is the note's fret;
+   - chord: hit when a strum candidate is exactly the chord's pattern;
+     chords are never tapped;
+   - no match: the next note is tried.
+   On a hit, the notes passed over are missed silently, the note is hit,
+   P = -1, LH = the note's pattern and the history is cleared. If it was
+   a tap: LT = its pattern, H = the time left to that note's own late
+   edge, capped at the time until the next note reaches the early edge.
+   At most one hit per frame.
+7. A strum frame whose position note is later than the early edge (no
+   note in reach) counts an overstrum: P = -1, LH = 0. Exception: while
+   H >= 0 and the held frets include LT, that strum is ignored.
+
+What follows from it:
+
+- Overstrums: a strum with no note in reach (step 7, minus the tap
+  exception), and a note passing its late edge while a strum is pending
+  (step 2: a miss and an overstrum on the same frame). Nothing else. A
+  wrong-fret strum with a note in reach only sets P; if nothing matches
+  within 34 ms, P runs out with no event and no streak reset. On the
+  guitar controller a second strum while P >= 0 misses the position's
+  note without moving past it. Bass is the same (`gameplay-bass.md`).
+- Fret timing around a strum: frets held in any frame from 0.025 s
+  before the strum count (60 fps: the strum frame and the one before; 30
+  fps: the strum frame only). Frets formed while P >= 0 also count (60
+  fps: the next two frames, as 34 - 16.667 = 17.333 then 0.667; 30 fps:
+  the next frame only).
+- Chords: a strummed chord needs exactly its frets, every chord fret
+  held and no other, in one history sample of the strum window. A
+  single note compares only the highest held fret, so lower extra frets
+  are allowed. A pad (not a guitar controller) also needs all buttons
+  released at some frame since the last hit before a chord.
+- The late split (0.5) clamps both late windows to half the gap to the
+  next note (precision chain step 4, and the tap window of section 9).
+
+Tapes that check it: `dreampolice_expert_early-limit`, `late-limit` and
+`wrong-extra` (_1/_2), `movinout_expert_hopo-rules` and `late-tap`
+(_1/_2). Not taped yet: frets formed 1, 2 and 3 frames after a strum;
+a chord with an extra higher fret, strummed; two wrong-fret strums one
+frame apart.
+
 ## 6. Slow motion after a practice song
 
 Practice plays the song at the chosen speed (`current_speedfactor`, set
@@ -607,6 +686,45 @@ this one case was seen; how long the block lasts beyond the next note is
 - whether a change outside the window that is followed by no change inside
   it is ever taken later.
 
+### 9.1 Which notes are hammer-ons, and the tap window (from code, research 2)
+
+A note is marked when it is built, before it scrolls in:
+
+- natural = the note is a single fret, its pattern differs from the
+  previously built note's pattern, and float32(float32(t) - float32(t
+  previous)) <= the hammer-on tolerance (MATCH G-05), compared with `<=`.
+- The mark = natural, flipped when the chart's note has bit 0x20 and a
+  non-zero length. Bit 0x20 therefore forces a strum where the natural
+  rule says hammer-on, and forces a hammer-on on a single note where it
+  says no. No other use of bit 0x20 in building notes was found; other
+  readers elsewhere were not searched exhaustively (`UNKNOWN`).
+- While the battle attack Double Notes is on, every new note is unmarked.
+- The mark only matters for single notes: chords are never tapped, even
+  when marked.
+
+The tap window (one frame, "now" and Lh in ms):
+
+- Early edge: the note time is <= now. This is the strum's early edge
+  (section 5), as measured above (42 to 49 ms before hits, 51 to 58 ms
+  does not).
+- Late edge: the note time is > now - float32(float32(0.116 + Lh) x
+  1000), where Lh = min(0.116, gap x 0.001 x 0.5) and gap = the next
+  note - the position's note (ms). The compare is strict.
+- The late miss uses the 0.1 s late window, so it normally comes first:
+  a tap after the note is bounded by the strum's late edge (lab,
+  `movinout_expert_late-tap`: 53 late taps on hammer-on notes, +126.35 to
+  +164.67 ms hit 32 of 32, +166.0 ms or later 0 of 21). With a gap under
+  200 ms both late windows are gap / 2, and a note exactly on that edge
+  is neither missed nor tappable on that frame.
+- Only the position's note can be tapped. A tap also needs a last hit
+  (LH not 0: no tap after a miss or an overstrum until the next hit) and
+  a fret change on that frame (section 5.1 step 5). This is why a strum
+  that skips a note blocks the next tap (above).
+
+Not taped yet: a hammer-on gap exactly equal to the tolerance (pins
+`<=`); a bit-0x20 single note with a long gap played unstrummed (forced
+hammer-on).
+
 ## 10. Rock meter on a miss, and fail
 
 From the game's code and the disc's values (research 2), checked against
@@ -697,7 +815,13 @@ Checked once per frame per player while deploying is possible:
   all deploy (p2 second: `dreampolice_qp2p-guitar-expert-bass-expert_sp-presses`;
   p1 second: `dreampolice_qp2p-guitar-expert-bass-expert_sp-p1second`,
   lines 3161/3191, 6389/6443, 8999/9065, both active on the second press
-  line). The 1.24 s edge itself: `UNKNOWN` (not taped).
+  line). The edge (frame counts at 60 fps): the prompt starts showing
+  on the frame after the first press and stops showing 67 frames later,
+  so a second press 1 to 67 frames after the first deploys (1,116.7 ms)
+  and one 68 or more frames after it does not; a second press on the
+  first press's own frame does not deploy either (the prompt is not yet
+  showing). Lab (qp2p edge tapes, MATCH P-04): 67 deploys, 68 and 70 do
+  not.
 - Drain: in co-op each player's star power drains at 16.666601 per
   measure (one player: 12.5; tutorial: 0), from the second frame after
   the deploy;
@@ -725,3 +849,44 @@ for those speeds.
 - The song, guitar, extra and crowd streams play at the factor x 100%.
 
 Not taped (every lab tape ran at 1.0).
+
+## 13. Star phrases: award and loss (from code, research 2; checked on tapes)
+
+- **The phrase window.** Each player walks one list of star phrases
+  (start, length, note count), in the list's own order, through a
+  moving window: the current phrase. In battle the list is the song's
+  battle-mode phrase list for that player's part and difficulty;
+  otherwise the normal phrase list.
+- **Gems are marked when created.** A note's gems are created when the
+  song time + T reaches the note time, T = (scroll time - 1.0 s) x 1000 +
+  gem offset (ms), with scroll time = the difficulty's (easy 3.5, medium
+  3.0, hard 2.75, expert 2.5 s) x 0.8 with two players, x the
+  Hyperspeed scale. One player, no calibration: easy 2,500, medium
+  2,000, hard 1,750, expert 1,500 ms ahead; two players 1,800 / 1,400 /
+  1,200 / 1,000. At creation, while the window's end is at or before
+  the note time the window moves on; the gem is a star gem only when
+  start <= note time < end (the last gem of the phrase is also marked
+  last). Star power does not change this, only the material drawn.
+- **Hit.** Only a gem still marked star is a star hit. The phrase bonus
+  is paid on the hit of the gem marked last while star power is not in
+  use (not in battle). A star hit while star power is in use turns every
+  star gem of that player now on screen into a plain gem and, when the
+  hit note is inside the current window, moves the window to the next
+  phrase. Gems created later for the rest of that phrase are therefore
+  plain: the phrase pays nothing (lab, `dreampolice_expert_starpower-runout`,
+  phrase 3: notes 196 to 204 plain after the star hit of 195, no bonus
+  on 204).
+- **Late miss.** Only a gem still marked star loses the phrase: the
+  window moves on, star gems before the new window's start turn plain,
+  and the phrase's star count resets. A note whose gem is already plain,
+  or that has no gem on screen, loses nothing.
+- **Overstrum.** It loses by time, not by gem: if the last passed note
+  (hit or missed) lies inside the current window, the window moves on
+  and the star gems before its start turn plain (first every star gem
+  on screen if star power is in use); if it lies only inside an earlier
+  phrase, the star gems before the current window's start turn plain,
+  which loses the rest of that earlier phrase (lab,
+  `dreampolice_expert_overstrum-phrase`, line 2963); inside no phrase,
+  nothing. The phrase's star count is not reset by an overstrum.
+- How long a gem stays on screen after its time: `UNKNOWN`.
+
