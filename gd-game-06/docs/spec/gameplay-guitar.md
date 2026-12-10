@@ -267,29 +267,41 @@ does).
 - The won sequence: 2 s (the song-win delay) after the song reaches E,
   the "song won" event, then the "song won" transition (8,000 ms), which
   sets star power to 0 for both players. Exact frames below.
-- Timing of the won sequence (lab log of the script waits and events on
-  the dreampolice expert `bot` run, every frame):
-  1. On the song's first frame (line 0, song time still at the lead-in,
-     before the timer's first step) a wait of (E - lead-in start) / 1000
-     s starts: 247.757 s for dreampolice (E = 239,757, start -8,000).
-  2. A wait counts the frame deltas of the frames after the one it
-     started on, and ends on the first frame where that sum reaches its
-     length (the length truncated to whole ms, `boot.md` 4.7): here line
-     14866 (14,866 deltas of 1/60 s = 247.767 s; line 14865 had 247.750).
-     It is game time, not a frame count: at another frame rate it ends on
-     the first frame whose summed deltas reach the length.
-  3. On that frame a second wait of 2 s (the song-win delay) starts; it
-     ends on line 14986 (120 deltas later).
-  4. On that same frame (14986) the "song won" event is broadcast and its
-     handler runs at once: it pauses and unpauses the game within the
-     frame (the timer does not miss a step) and starts the "song won"
+- Timing of the won sequence (lab log of the script waits, natives and
+  events on the dreampolice and movinout expert `bot` runs, every frame):
+  1. Two frames before line 0, while the game is still paused for the song
+     set-up, a wait of (E - lead-in start) / 1000 s starts: 247.757 s for
+     dreampolice (E = 239,757, start -8,000), 310.019 s for movinout (E =
+     302,019). The game is unpaused on the next frame (one frame before
+     line 0).
+  2. A wait in seconds (the length truncated to whole ms, `boot.md` 4.7)
+     adds each frame's delta to its elapsed time as a 32-bit float (the
+     rounding of each addition counts). The frame it starts on is included,
+     but it adds 0 while the game is paused. The wait ends on the first
+     frame where the elapsed time is at least the length. At 1/60 s per frame
+     (delta 0.0166666675 as a 32-bit float) the sums cross 247.757 after
+     14,867 deltas and 310.019 after 18,604. The long wait counts the frame
+     before line 0 and lines 0 to N, so it ends on line N = 14865 for
+     dreampolice and 18602 for movinout. A 2 s wait needs 121 deltas (120
+     sum to just under 2). It is game time, not a frame count: at another
+     frame rate it ends on the first frame whose summed deltas reach the
+     length.
+  3. On line N the song-end script stops the movie in texture slot 1 and
+     goes on on the next frame (N + 1: 14866, 18603). There it preloads the
+     win movie and starts the 2 s wait (the song-win delay), counting its
+     own frame. That wait ends 120 frames later: line 14986 for
+     dreampolice, 18723 for movinout.
+  4. On that same frame (14986, 18723) the "song won" event is broadcast
+     and its handler runs at once. It pauses and unpauses the game within
+     the frame (the timer does not miss a step) and starts the "song won"
      transition, whose scripts are started for the next frame.
-  5. Next frame (14987): the transition's scripts run; one of them sets
-     star power to 0 for both players (with the star power effects, the
-     highway and the note events killed).
+  5. Next frame (14987, 18724): the transition's scripts run. One of them
+     sets star power to 0 for both players (with the star power effects,
+     the highway and the note events killed).
   So the reset is exactly 1 frame after the frame on which the 2 s wait
-  ends; at 1/60 s per frame it lands 2 frames after the first frame at E
-  + 2 s (that first frame is 14985).
+  ends. A plain real-number sum of the deltas from line 0 puts movinout's
+  end 1 frame early (line 18602 instead of 18603 for the 2 s wait start):
+  the 32-bit float sum and the extra frame before line 0 are both needed.
 - After the reset: the transition waits 8,000 ms the same way (game
   time), then the game is paused (on line 15467, 480 frames after 14987):
   from the next frame the song timer does not advance (delta 0 for the
