@@ -287,3 +287,5 @@ in `research/MODES_EVIDENCE.md`.
   selectable. The only visible online element is the main menu item,
   which leads to the sign-in popup and back.
 - Options -> Bonus Videos and the Store are offline and reachable.
+
+Port note: by the runbook's Gate 8 rule ("Online options visible but not selectable") the port draws the Xbox LIVE main menu item grey and does not let it be selected (GD06-101). The original behaviour above is unchanged.

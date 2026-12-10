@@ -27,5 +27,9 @@ Partial: lab 240 FPS, bot-slow last frame. Prove: everything below except those 
 - lab 240 FPS;
 - bot-slow last frame.
 
+## Research queue (next research agent)
+- OPEN_QUESTIONS.md Q1: String vs WString equality in the script VM (new save opens band choice instead of name entry).
+- Career: second song after LEAVE skips the cash screen (check career_find_newspaper_successor).
+
 ## Lab
 The queue runs unattended (see research/handoff_lab.md). Stage tapes step 1 (cam rot/fov, rng_a) and step 2 (cam metadata, 2 builds max) come after the Gate 5 items.
