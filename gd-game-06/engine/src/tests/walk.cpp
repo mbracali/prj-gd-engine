@@ -1021,6 +1021,13 @@ Walk::Walk(const std::string& name) : name_(name) {
             steps_.push_back({"mp_faceoff_character_select_fs", {C, P2C}, 20000});
             steps_.push_back({"mp_faceoff_character_hub_fs", {C, P2C}, 20000, true});
             if (name == "hud_coop") {
+                // The co-op lights (a run of both players' streaks) need odd
+                // run sums and sums past 10: the bots hit on the same frames
+                // (sums 0, 2, 4, 5, 7, 9 only), so each bot misses every 7th of
+                // its own notes (the two parts' notes differ, so the misses
+                // fall apart) and the song plays 45 s, the check at 40 s.
+                SDL_setenv_unsafe("GD06_AUTOPLAY_MISS", "7", 1);
+                SDL_setenv_unsafe("GD06_END_AT", "45000", 1);
                 // coop_quickplay_menu_flow.qb: difficulty -> venue -> set list -> choose part -> the song.
                 steps_.push_back({"coop_quickplay_select_difficulty_fs", {C, P2C}, 20000});
                 steps_.push_back({"coop_quickplay_venue_fs", {C}, 20000});
@@ -1034,7 +1041,7 @@ Walk::Walk(const std::string& name) : name_(name) {
                 steps_.push_back({"mp_faceoff_select_difficulty_fs", {C, P2C}, 20000, name == "hud_battle"});
             }
         }
-        steps_.push_back({"song", {Op("check:hud", 16000)}, 60000});
+        steps_.push_back({"song", {Op("check:hud", name == "hud_coop" ? 40000 : 16000)}, 60000});
     } else if (name == "screens") {
         // docs/spec/screens.md comparison (development aid): each screen's
         // drawn elements (log:drawn) once it has settled.

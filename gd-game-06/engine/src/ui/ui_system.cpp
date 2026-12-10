@@ -146,6 +146,8 @@ void UiSystem::loadFonts(const std::string& pakPath) {
             std::string err;
             auto lv = t.texLevels();
             fe.tex = dev_.createTexture(t.desc(), lv.data(), err);
+            if (SDL_getenv("GD06_FONTLOG"))  // development aid: each font's header metrics
+                SDL_Log("font %s: bearing %d tracking %d", qbkey::name(e.fullName).c_str(), int(fe.f.bearing), int(fe.f.tracking));
             fonts_[e.fullName] = std::move(fe);  // by the font's name (text_a6) [C data]
         }
     } catch (const std::exception& ex) {
@@ -351,7 +353,11 @@ void UiSystem::applyProps(Element& e, const qb::Struct& p, bool create) {
             }
         }
         // An integer >= 0; a negative one is ignored (screens.md 1.4).
-        else if (n == K("font_spacing") && v.number() >= 0) e.fontSpacing = std::trunc(v.number()), e.fontSpacingGiven = true;
+        // font_spacing: a whole number >= 0 (screens.md 1.4); a float one
+        // (the set list's footnote, 0.8) is not taken: the font's own bearing
+        // and tracking stay (text_a11: -1 / +1, 2 font units a glyph wider,
+        // as the original's footnote measures, refcaps ui_06) [I].
+        else if (n == K("font_spacing") && v.type == qb::Type::Int && v.number() >= 0) e.fontSpacing = v.number(), e.fontSpacingGiven = true;
         else if (n == K("space_spacing")) e.spaceSpacing = v.number();
         else if (n == K("line_spacing")) e.lineSpacing = v.number();
         else if (n == K("regular_space_amount")) e.regularSpace = v.number();
