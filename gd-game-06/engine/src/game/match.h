@@ -7,6 +7,7 @@
 #include "script/random.h"
 
 #include <array>
+#include <optional>
 #include <cmath>
 #include <cstdint>
 #include <memory>
@@ -68,6 +69,11 @@ struct MatchSetup {
     std::array<double, 2> travelMs{1500, 1500};  // each highway's scroll_time - destroy_time (the fill look-ahead)
     // user_options.lag_calibration as stored (its value c > 999 moves the gems: gemLeadMs).
     double lagCalibration = 0;
+    // time_gem_offset (ms) as call_startup_scripts sets it (gameplay-notes-r2.md
+    // Round 23): default_gem_offset + the song's gem_offset (+ the slowed
+    // training adjustment); see platformGemOffset. Unset: the global
+    // time_gem_offset is read (the live port, D7).
+    std::optional<double> gemOffsetMs;
     float hopoScale = 2.95f;
     bool noFail = false;
     bool useCoopTracks = false;                    // the song's use_coop_notetracks [C setup_gemarrays]
@@ -109,7 +115,11 @@ struct MatchSetup {
 // calc_health_invincible_time (gameplay-notes-r2.md Round 21): the
 // invincible time's share of the song end time, in %, for player `player`.
 float invinciblePercent(const MatchSetup& setup, const Tuning& tuning, int diffP1, int diffP2, int player);
-double gemLeadMs(const Globals* g, int difficulty, bool twoPlayers, double lagCalibration);
+double gemLeadMs(const Globals* g, int difficulty, bool twoPlayers, double lagCalibration, std::optional<double> gemOffsetMs = std::nullopt);
+// The Xbox 360's time_gem_offset (Round 23): xenon_gem_offset (-66) + the
+// song's gem_offset; slowed training (game_mode training, current_speedfactor
+// != 1.0, not the practice-section menu) adds xenon_practice_mode_geminput_offset (53).
+double platformGemOffset(const Globals* g, const Tuning& tuning, int songGemOffset, bool slowedTraining);
 
 class Match {
 public:

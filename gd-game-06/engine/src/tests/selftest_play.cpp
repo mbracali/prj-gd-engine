@@ -790,6 +790,29 @@ bool playChart(const Globals& g, const SongInfo& song, const Chart& chart, PlayT
     // p2_coop: shared, both easy 20 %, both at most medium 10 %; not p2_career).
     if (tu.healthInvincibleEasy != 20.0f || tu.healthInvincibleMedium != 10.0f)
         return why = "health_invincible_time_easy / _medium are not 20 / 10", false;
+    // The gem lead (notes Round 23): (scroll - destroy) x 1000 + gem_offset,
+    // gem_offset = xenon_gem_offset (-66, an integer) on the 360; the
+    // input array 1000 ms more; slowed training -66 + 53 = -13; a
+    // calibration c > 999 adds video - audio.
+    if (t.gemLeadCases == 0) {
+        if (tu.xenonGemOffset != -66) return why = "xenon_gem_offset is not -66", false;
+        const double base = platformGemOffset(&g, tu, 0, false), slow = platformGemOffset(&g, tu, 0, true);
+        if (base != -66.0 || slow != -13.0)
+            return why = "platform gem offset " + std::to_string(base) + " / slowed training " + std::to_string(slow) + ", want -66 / -13", false;
+        const double one[4] = {2434, 1934, 1684, 1434}, two[4] = {1734, 1334, 1134, 934};
+        for (int d = 0; d < 4; ++d)
+            for (int p = 0; p < 2; ++p) {
+                const double want = p ? two[d] : one[d];
+                const double got = gemLeadMs(&g, d, p == 1, 0, base);
+                const double cal = gemLeadMs(&g, d, p == 1, 2050, base);  // audio 1, video 50: +49
+                const double trn = gemLeadMs(&g, d, p == 1, 0, slow);
+                t.gemLeadCases += 3;
+                if (std::fabs(got - want) > 1e-3 || std::fabs(cal - (want + 49)) > 1e-3 || std::fabs(trn - (want + 53)) > 1e-3)
+                    return why = std::string("gem lead ") + difficultyName(d) + (p ? " 2p" : " 1p") + ": " + std::to_string(got) + " / calibrated " +
+                                 std::to_string(cal) + " / slowed training " + std::to_string(trn) + " ms, want " + std::to_string(want) + " / +49 / +53",
+                           false;
+            }
+    }
     for (int mode = 0; mode < 6 && t.invincibleCases < 576; ++mode)
         for (int flag = 0; flag < 3; ++flag)  // 0 none, 1 training / p2_career, 2 sudden death
             for (int a = 0; a < 4; ++a)
@@ -1149,6 +1172,7 @@ void printPlayTotals(const PlayTotals& t) {
     std::printf("two players: co-op %zu charts (%zu notes, Star Power raised together %zu times), battles %zu (%zu attacks, %zu KOs)\n",
                 t.coopCharts, t.coopNotes, t.coopStarPower, t.battles, t.battleAttacks, t.battleKos);
     std::printf("battle Double Notes (G-06): %zu notes built while on, none flagged HOPO\n", t.doubleNotesBuilt);
+    std::printf("gem lead (notes Round 23): %zu cases, xenon_gem_offset -66 in the create_gem / fill_input_array leads\n", t.gemLeadCases);
     std::printf("invincible time (notes Round 21): %zu mode / difficulty cases checked\n", t.invincibleCases);
     std::printf("battle sudden death (notes Round 16): %s\n", t.suddenDeathChecked ? "dreampolice restart from -3.0 s keeps health and cards, new cards DeathLick" : "not checked");
     std::printf("face-off volume (notes Rounds 7, 15): %zu section edges on dreampolice, the player alone in a section at 100 (85 / 85), the other 0 (0 / 0); UpdateGuitarVolume table checked\n", t.faceOffVolumeEdges);

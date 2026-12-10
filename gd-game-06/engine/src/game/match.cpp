@@ -138,7 +138,7 @@ float invinciblePercent(const MatchSetup& setup, const Tuning& tuning, int diffP
 }
 Match::~Match() = default;
 
-double gemLeadMs(const Globals* g, int difficulty, bool twoPlayers, double lagCalibration) {
+double gemLeadMs(const Globals* g, int difficulty, bool twoPlayers, double lagCalibration, std::optional<double> gemOffsetMs) {
     // A note's gems are made when song time + T reaches its time (gameplay-
     // notes-r2.md G-23 follow-up 2): T = (scroll_time - destroy_time) x 1000
     // + the gem offset. scroll_time: the difficulty's, x p2_scroll_time_factor
@@ -157,17 +157,27 @@ double gemLeadMs(const Globals* g, int difficulty, bool twoPlayers, double lagCa
             if (const qb::Value* sv = dv->st->find(qbkey::key("scroll_time"))) scroll = sv->number();
     if (twoPlayers) scroll *= num("p2_scroll_time_factor", 0.8f);
     if (const int level = int(num("Cheat_Hyperspeed", -1)); level >= 1 && level <= 5) scroll *= kHyper[level - 1];
-    // The gem offset: time_gem_offset, or with a calibration value c > 999,
-    // video - audio (video = c mod 1000, at most 250 - audio; audio =
-    // trunc(c / 1000) - 1).
-    double offset = num("time_gem_offset", 0.0f);
+    // gem_scroller's gem_offset (Round 23): time_gem_offset (on the 360
+    // default_gem_offset = xenon_gem_offset -66 + the song's), plus, with a
+    // calibration value c > 999, video - audio (video = c mod 1000, at most
+    // 250 - audio; audio = trunc(c / 1000) - 1); otherwise unchanged.
+    double offset = gemOffsetMs ? *gemOffsetMs : double(num("time_gem_offset", 0.0f));
     if (lagCalibration > 999) {
         const int c = int(lagCalibration);
         const int audio = c / 1000 - 1;
         const int video = std::min(c % 1000, 250 - audio);
-        offset = video - audio;
+        offset += video - audio;
     }
     return double((scroll - num("destroy_time", 1.0f)) * 1000.0f) + offset;
+}
+
+double platformGemOffset(const Globals* g, const Tuning& tuning, int songGemOffset, bool slowedTraining) {
+    double off = double(tuning.xenonGemOffset) + songGemOffset;
+    if (slowedTraining) {
+        const qb::Value* v = g ? g->find(qbkey::key("xenon_practice_mode_geminput_offset")) : nullptr;
+        off += v && (v->type == qb::Type::Float || v->type == qb::Type::Int) ? double(v->number()) : 53.0;
+    }
+    return off;
 }
 
 bool Match::start(const Chart& chart, const Tuning& tuning, const Globals* g, const MatchSetup& setup, uint32_t bossProps, std::string& err) {
@@ -241,7 +251,7 @@ bool Match::start(const Chart& chart, const Tuning& tuning, const Globals* g, co
         }
         s.player = std::make_unique<Player>(s.live, tuning, s.diff, setup.noFail && !(setup.mode == GameMode::Boss && i == 1),
                                             setup.inputOffsetMs);
-        s.player->setGemLeadMs(gemLeadMs(g, s.diff, n_ > 1, setup.lagCalibration));
+        s.player->setGemLeadMs(gemLeadMs(g, s.diff, n_ > 1, setup.lagCalibration, setup.gemOffsetMs));
         if (s.incremental) s.player->setPhraseRange(size_t(s.phraseOffset[size_t(s.diff)]), s.src[size_t(s.diff)].phrases.size());
     }
     // The rules per mode.
