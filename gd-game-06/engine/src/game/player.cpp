@@ -20,13 +20,13 @@ constexpr double kSustainGateMs = 66.0;
 // spacing (fret bar 1 - fret bar 0), the same for every sustain whatever
 // the tempo at the note (dreampolice 108.5, movinout 184.0).
 constexpr double kSustainPointLeadMs = 50.0;
-// Star power from the whammy (gameplay-guitar.md 7, MATCH G-17 / G-19): the
-// bar position's dead zone and the 5-frame change threshold. Spec range,
-// UNKNOWN exact: dz 4,224 to 8,064 raw units (of 32,768), T 0.234 to 0.301
-// (T depends on dz).
-constexpr float kWhammyDeadZone = 6144.0f / 32768.0f;
-constexpr float kWhammyThreshold = 0.27f;
-constexpr int kWhammySpanFrames = 5;  // frames or 83.3 ms: UNKNOWN which
+// Star power from the whammy (gameplay-notes-r2.md G-17 / G-19, guitar
+// controller): resting_whammy_position's disc default (the per-controller
+// calibration in user_options is not applied: UNKNOWN how rightx scales);
+// a frame-to-frame change above 0.03 holds the gain for 5 frames.
+constexpr float kWhammyRest = -0.76f;
+constexpr float kWhammyChange = 0.03f;
+constexpr int kWhammyHoldFrames = 5;
 constexpr float kStarPowerNeeded = 50.0f;  // [C 0x82112D7C]
 constexpr float kHealthMax = 2.0f;         // health_scale [C]
 
@@ -233,39 +233,45 @@ void Player::hit(size_t i, double now, bool tap) {
     } else {
         changeHealth(true, now);
     }
-    // Star Power phrase: its last note hit with no star note missed [C 0x8211E4E8].
+    // Star Power phrase (gameplay-notes-r2.md G-23): its last note hit with
+    // no star note missed. Battle / boss: the phrase gives its card
+    // (battlemode_ready). Otherwise, with star power off, on this frame:
+    // star_sequence_bonus and +25; with star power on the last hit pays
+    // nothing (change_stars_to_gems).
     if (n.phrase >= 0 && n.phraseLast && !missedPhrase_[size_t(n.phrase)]) {
-        ++st_.phrasesCaptured;
         if (!rules_.starPower) {
-            // Battle / boss: the phrase gives its card (battlemode_ready) [C 0x8211E7B0].
+            ++st_.phrasesCaptured;
             events_.push_back({PlayerEvent::Kind::BattlePhrase, int(i), now});
-        } else {
-            if (!st_.starPowerActive) addStarPower(tu_.starPowerSequenceBonus);
+        } else if (!st_.starPowerActive) {
+            ++st_.phrasesCaptured;
+            addStarPower(tu_.starPowerSequenceBonus);
             events_.push_back({PlayerEvent::Kind::StarPhrase, int(i), now});
         }
     }
     cur_ = i + 1;
 }
 
-void Player::starWhammy(const Sustain& sus, const TrackNote& n, double now, double dt) {
-    // Only on the frames after the strike while the deltas summed since the
-    // strike (this frame included) stay below length - S (gameplay-guitar.md
-    // 7, G-19): not the +66 ms gate, the bar's movement or the points. The
-    // sum's precision and < against <= are UNKNOWN (no tape separates them):
-    // a 32-bit float sum in seconds and <, chosen. A queued sustain counts
-    // from its start (UNKNOWN: not measured).
-    if (sus.whammyS >= sus.whammyLimitS) return;
-    // Star whammy: a star sustain held with the whammy moving adds
-    // star_power_whammy_add per beat, not while Star Power is on [C script star_power_whammy].
-    // G-19: on a whammying frame (G-17), counted at once, capped at 100.
-    // Every step a 32-bit float (gameplay-guitar.md 7): beat = ms / 1000;
-    // ratio = delta / beat; gain = K x ratio, K the disc's
-    // star_power_whammy_add (bits 0x405554C9; co-op _coop, 2.5).
-    if (!(rules_.starPower && n.phrase >= 0 && !missedPhrase_[size_t(n.phrase)] && !st_.starPowerActive && whammying_)) return;
-    const float K = rules_.coop ? tu_.starPowerWhammyAddCoop : tu_.starPowerWhammyAdd;
-    const float beat = std::max(1.0f, t_.beatAt(float(now))) / 1000.0f;
-    const float ratio = float(dt / 1000.0) / beat;
-    addStarPower(K * ratio);
+void Player::starWhammy(Sustain& sus, double now, double dt) {
+    // The script star_power_whammy, one a held star sustain (G-17 / G-19),
+    // each frame: the hold counter armed (5) by a change of the rescaled
+    // position above 0.03 from the last frame (none on its first frame);
+    // while armed it adds star_power_whammy_add (co-op _coop) x delta /
+    // (beat / 1000), then counts down; its countdown loses delta x 1000 and
+    // at <= 0 it stops. Every step a 32-bit float.
+    if (!sus.whammyRuns) return;
+    const float px = whammyPx_;
+    if (sus.whammyFirst) sus.whammyLast = px, sus.whammyFirst = false;
+    if (std::fabs(px - sus.whammyLast) > kWhammyChange) sus.whammyHold = kWhammyHoldFrames;
+    if (sus.whammyHold > 0) {
+        const float K = rules_.coop ? tu_.starPowerWhammyAddCoop : tu_.starPowerWhammyAdd;
+        const float beat = std::max(1.0f, t_.beatAt(float(now))) / 1000.0f;
+        const float ratio = float(dt / 1000.0) / beat;
+        addStarPower(K * ratio);
+        --sus.whammyHold;
+    }
+    sus.whammyLast = px;
+    sus.whammyTime -= float(dt / 1000.0) * 1000.0f;
+    if (sus.whammyTime <= 0) sus.whammyRuns = false;
 }
 
 // The check's clock (gameplay-notes-r2.md A2 steps 1-3): song time as
@@ -288,8 +294,12 @@ void Player::startSustain(Sustain& s, double now) {
     s.countdown = s.countdownStart = float(double(n.length) - 0.25 * double(t_.firstBeatMs));
     s.stepFrame = -1;
     s.startFrame = frameNo_;
-    s.whammyS = 0.0f;
-    s.whammyLimitS = float((double(n.length) - 0.25 * double(t_.firstBeatMs)) / 1000.0);
+    // The star whammy script: a star sustain (its phrase not lost), not
+    // while star power is active when it starts; its countdown the
+    // sustain's (length - S; the start value: UNKNOWN, G-19).
+    s.whammyRuns = rules_.starPower && n.phrase >= 0 && !missedPhrase_[size_t(n.phrase)] && !st_.starPowerActive;
+    s.whammyFirst = true, s.whammyHold = 0, s.whammyLast = 0;
+    s.whammyTime = s.countdownStart;
 }
 
 void Player::updateSustain(double now, double dt, const FrameInput& in) {
@@ -306,7 +316,6 @@ void Player::updateSustain(double now, double dt, const FrameInput& in) {
 
 bool Player::stepSustain(Sustain& sus_, double now, double dt, const FrameInput& in) {
     const TrackNote& n = t_.notes[size_t(sus_.note)];
-    if (frameNo_ != sus_.startFrame) sus_.whammyS += float(dt / 1000.0);  // the whammy window's sum (starWhammy)
     const bool held = n.chord() ? chordShape(in.frets, n.frets) : highest(in.frets) == n.frets;  // [C 0x8211C9D0]
     const int mult = st_.multiplier();
     // An overstrum since the sustain started: 0x8211C9D0 clears the flag and
@@ -325,7 +334,7 @@ bool Player::stepSustain(Sustain& sus_, double now, double dt, const FrameInput&
     // first such frame (gameplay-guitar.md 4).
     const bool counting = prevNow_ >= double(n.time) + kSustainGateMs;
     if (!counting && !killed) {
-        if (held) starWhammy(sus_, n, now, dt);
+        if (held) starWhammy(sus_, now, dt);
         return true;
     }
     if (!killed) {
@@ -361,7 +370,7 @@ bool Player::stepSustain(Sustain& sus_, double now, double dt, const FrameInput&
         }
     }
     if (!released && !killed) {
-        starWhammy(sus_, n, now, dt);
+        starWhammy(sus_, now, dt);
         return true;
     }
     // Released (or killed): ends with no remainder (gameplay-guitar.md 4).
@@ -451,16 +460,8 @@ void Player::frame(double now, double dt, const FrameInput& raw) {
         const float at = float(prevNow_ + kSustainPointLeadMs);
         beatMs_ = t_.beatAt(at), measureMs_ = t_.measureAt(at);
     }
-    // G-17: q = the dead-zoned bar position (sign kept, rescaled to 0..1);
-    // whammying when q changed by more than T since 5 frames earlier.
-    {
-        const float pos = std::clamp(in.whammy, -1.0f, 1.0f), a = std::fabs(pos);
-        const float q = a < kWhammyDeadZone ? 0.0f : std::copysign((a - kWhammyDeadZone) / (1.0f - kWhammyDeadZone), pos);
-        const size_t k = whammyFrame_ % whammyQ_.size();  // holds q(N - 5) until replaced
-        whammying_ = std::fabs(q - whammyQ_[k]) > kWhammyThreshold;
-        whammyQ_[k] = q;
-        ++whammyFrame_;
-    }
+    // G-17: px = (rightx - rest) / (1 - rest), 0 below the rest.
+    whammyPx_ = std::max(0.0f, (std::clamp(in.whammy, -1.0f, 1.0f) - kWhammyRest) / (1.0f - kWhammyRest));
     deployStarPower(now, in);
     const auto& notes = t_.notes;
     const size_t n = notes.size();

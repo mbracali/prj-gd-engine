@@ -350,6 +350,7 @@ bool easyChords(const NoteTrack& track, const Tuning& tu, PlayTotals& t, std::st
 //   with an extra lower fret: hit.
 // G-26: a hit while star power is active gains health_change_star.
 // G-23: an overstrum with no note in reach mid phrase keeps the phrase.
+// G-17 / G-19: a single move of the bar on a held star sustain gains 5 frames.
 bool inputRows(const NoteTrack& track, const Tuning& tu, std::string& why) {
     const auto& notes = track.notes;
     const double dt = 1000.0 / 60.0;
@@ -455,6 +456,39 @@ bool inputRows(const NoteTrack& track, const Tuning& tu, std::string& why) {
                 return false;
             }
         }
+    }
+    // G-17 / G-19: a held star sustain; the bar moved once (rest -> full)
+    // 10 frames after the strike gains on exactly 5 frames; held at full from
+    // the strike on (no change) it never gains.
+    for (size_t i = 1; i < notes.size(); ++i) {
+        const TrackNote& sn = notes[i];
+        if (sn.phrase < 0 || notes[i - 1].phrase == sn.phrase || !sn.sustain || sn.chord() || sn.holdMs < 600 || !spaced(i)) continue;
+        for (bool still : {false, true}) {
+            int gains = 0;
+            float last = -1;
+            long frame = 0;
+            Player p(track, tu, 3, false);
+            p.setSongLengthMs(notes.back().time + 3000.0);
+            p.startAt(sn.time - 900.0);
+            bool struck = false;
+            for (double now = sn.time - 900.0; now < sn.time + 400.0; now += dt) {
+                FrameInput in{};
+                in.frets = sn.frets;
+                if (!struck && now >= sn.time - 30.0) in.strum = true, struck = true;
+                if (struck) ++frame;
+                in.whammy = still || frame > 11 ? 1.0f : 0.0f;
+                p.frame(now, dt, in);
+                if (frame > 1 && p.stats().starPower > last) ++gains;
+                last = p.stats().starPower;
+            }
+            const int want = still ? 0 : 5;
+            if (gains != want) {
+                why = std::string("G-17: star whammy ") + (still ? "held still" : "moved once") + ": " + std::to_string(gains) +
+                      " gain frames, want " + std::to_string(want);
+                return false;
+            }
+        }
+        break;
     }
     // G-09: a chord with an extra higher fret, strummed.
     for (size_t i = 1; i < notes.size(); ++i) {

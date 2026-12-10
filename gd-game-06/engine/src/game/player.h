@@ -152,7 +152,7 @@ private:
     bool stepSustain(Sustain& s, double now, double dt, const FrameInput& in);
     void startSustain(Sustain& s, double now);
     float checkNow(double nowMs) const;
-    void starWhammy(const Sustain& sus, const TrackNote& n, double now, double dt);
+    void starWhammy(Sustain& sus, double now, double dt);
     void deployStarPower(double now, const FrameInput& in);
     void drainStarPower(double now, double dt);
     int drainDelay_ = 0;
@@ -197,11 +197,7 @@ private:
     uint8_t prevFrets_ = 0;  // the previous frame's held frets (hammer-ons need a change)
     float beatMs_ = 500, measureMs_ = 2000;  // this frame's beat / measure time (set in frame)
     double prevNow_ = -1e18, lastNow_ = -1e18;  // song time of the previous / this frame, ms
-    // G-17: the dead-zoned bar position of the last 5 frames, and whether
-    // this frame is whammying.
-    std::array<float, 5> whammyQ_{};
-    size_t whammyFrame_ = 0;
-    bool whammying_ = false;
+    float whammyPx_ = 0;  // this frame's rescaled bar position (G-17)
     struct Sustain {
         int note = -1;
         double start = 0, end = 0;
@@ -213,7 +209,11 @@ private:
         bool queued = false;      // struck while another ran: starts the frame after it ends
         long stepFrame = -1;      // the frame of its last step (one a frame)
         long startFrame = -1;     // the frame it started (the strike's, or the frame after the one before ended)
-        float whammyS = 0, whammyLimitS = 0;  // star whammy window: deltas since the start, length - S (G-19)
+        // The star whammy script (G-17 / G-19): running, its countdown (ms,
+        // float32), the last position, the hold counter, its first frame.
+        bool whammyRuns = false, whammyFirst = true;
+        float whammyTime = 0, whammyLast = 0;
+        int whammyHold = 0;
     };
     // The running sustain, then at most one queued (gameplay-guitar.md 4).
     std::vector<Sustain> live_;
