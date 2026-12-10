@@ -227,3 +227,54 @@ of the same line.
   `performance` other than the start (`medium`). The change is made in
   native code, which I did not find. `UNKNOWN`.
 - **L-S3**: not decoded this round. `UNKNOWN`, still needs the lab.
+
+## E. Song end on kingofrock: the extra frame is the movie stop, not E
+
+### E and the long wait (resolved from code)
+
+`get_song_end_time` works as in `gameplay-guitar.md` 8:
+
+- It takes the last entry (size - 3) of `<song>_song_expert` and
+  `<song>_song_rhythm_expert`, plus the co-op expert pair when
+  `use_coop_notetracks` is set. For each it computes time + length and
+  keeps the largest, starting from 2.0.
+- If the last `<song>_markers` entry is `_ENDOFSONG`, that marker's time
+  is used instead.
+
+For kingofrock:
+
+| Chart | Last note | Length | End |
+| --- | --- | --- | --- |
+| expert guitar | 310,985 | 1,237 | 312,222 |
+| expert rhythm | 310,985 | 76 | 311,061 |
+
+There are no co-op charts and no `_ENDOFSONG`, so E = 312,222.
+
+- `win_song` waits (E - starttime) / 1000.0 = 320.222 s; the start time
+  is -8,000 here, as on the other songs.
+- 320.222 s (float32 320.22198, whole ms 320,222) is crossed after
+  19,216 deltas, so N = 19,214, as in our engine.
+- For N = 19,213, E would have to be in (312,199.28, 312,215.94]. That
+  does not fit the rule. A constant cut of the end does not fit either,
+  because movinout allows only 0.57 ms below its E.
+
+### The post-wait step (resolved from code)
+
+On line N `win_song` runs `KillMovie {textureslot = 1}`.
+
+- With a movie in texture slot 1, the native blocks the script until the
+  movie is stopped, which is the "goes on on the next frame (N + 1)" of
+  `gameplay-guitar.md` 8 step 3.
+- With no movie in that slot, it returns at once. The win-movie preload
+  and the 2 s song-win delay then start on line N itself, and the whole
+  sequence is one frame shorter: timer stop = N + 602, not N + 603.
+- kingofrock's tape (stop on 19,816 = 19,214 + 602) fits N = 19,214 with
+  no movie in slot 1. dreampolice and movinout (N + 603) had one.
+
+### For the engine
+
+Count the movie-stop frame only when a movie is playing in slot 1.
+
+`UNKNOWN`, needs lab: which venues or songs have a movie in slot 1 at
+the song end. The lab log of the kingofrock run would show no KillMovie
+wait on line 19,214.
