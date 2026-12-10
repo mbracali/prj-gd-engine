@@ -1440,3 +1440,50 @@ runs once per player status, and these are its rules.
 - A normal `restart_song` (not sudden death), `start_song`, quitting a
   network game, the main menu and the default globals all set
   `battle_sudden_death` = 0.
+
+## Round 17 (battle song end: when the clock stops)
+
+### What governs it
+
+- In `GuitarEvent_SongWon_Spawned` (spawned at once from
+  `GuitarEvent_SongWon` on the song-won frame), the sudden-death path
+  runs, all within that frame:
+  - `pausegame` (with the other start-of-script steps);
+  - `UnPauseGame`;
+  - `Transition_Play songwon`;
+  - the movie and exploding-text spawns;
+  - `Sudden_Death_Helper_Text` spawned.
+- Then it runs `Wait 0.1 s` → spawn `waitAndKillHighway` → `Wait 6 s` →
+  `current_transition` = none → `pausegame`.
+- That `pausegame` is what stops the song clock.
+- There is no `Transition_Wait` on this path. The songwon transition's
+  own 8000 ms timer, which stops the clock in single play (481 frames),
+  does not decide it here, because the pause comes first.
+- The helper text and sound do not wait on this path.
+- `select_retry` and `restart_song` come after the pause: the 2-line
+  hold, then the set-back to -3.0 s (Round 16).
+
+### Frame rule
+
+- Wait lengths (`boot.md` 4.7: ms truncated, x 0.001, float32 sum of
+  0.0166666675 per frame):
+  - 0.1 s = 100 ms takes 6 deltas (the sum is exactly 0.1);
+  - 6 s = 6000 ms takes 360 deltas (sum 6.0000234 >= 6.0000005).
+- To get the tape's 365 clock steps:
+  - the 0.1 s wait does NOT count its start frame (the song-won frame);
+  - the 6 s wait DOES count its start frame (the frame the first wait
+    ends).
+- This is the same pattern as the single-play song-end wait in `boot.md`
+  4.7: a wait started from the song-end event on that frame skips the
+  frame.
+- With song-won on frame S:
+  - wait 1 runs on S+1..S+6;
+  - wait 2 runs on S+6..S+365;
+  - `pausegame` is set on S+365, after that frame's clock step.
+- So the clock steps on S+1..S+365 (365 steps = 6 + 360 - 1) and first
+  holds on S+366. That matches "stops 366 frames after song-won".
+- The stop value is the song time after the 365th step: 247.866680011 on
+  the tape, from the G-34 timer arithmetic, not from the wait sums.
+- Code alone does not show why the start frame is skipped; the tape
+  fixes it. An engine that counts the start frame for both waits stops
+  one step early, at 364.
