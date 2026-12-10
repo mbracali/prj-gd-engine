@@ -551,7 +551,7 @@ void SongScreen::advance(Canvas& canvas, Mixer& mixer, float deltaS) {
     // which waits on the song time itself), so SongEnd only keeps the count.
     if (!practiceEnd_) {
         if (match_->outcome() == Match::Outcome::Failed && !lostStarted_) lostStarted_ = true, songEnd_.failed(lostMs_);
-        else if (match_->outcome() == Match::Outcome::None || lostStarted_) songEnd_.frame(deltaS, *match_);
+        else if (match_->outcome() == Match::Outcome::None || lostStarted_) songEnd_.frame(deltaS, *match_, now / 1000.0);
     }
 }
 

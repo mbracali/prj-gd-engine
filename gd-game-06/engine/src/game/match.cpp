@@ -806,7 +806,7 @@ double SongEnd::lostTransitionMs(const Globals& g) {
     return 8000.0;
 }
 
-bool SongEnd::frame(float deltaS, Match& m) {
+bool SongEnd::frame(float deltaS, Match& m, double clockS) {
     switch (stage_) {
     case Stage::Start:
         // The wait to E (E - lead-in start) starts 2 frames before the song's
@@ -816,10 +816,10 @@ bool SongEnd::frame(float deltaS, Match& m) {
         // lab's runs have 1/60 s on both.)
         wait(Stage::ToEnd, endMs_ - leadInStartMs_);
         add(deltaS);
-        if (add(deltaS)) return longWaitEnded(deltaS);
+        if (add(deltaS)) return longWaitEnded();
         return false;
     case Stage::ToEnd:
-        if (add(deltaS)) return longWaitEnded(deltaS);
+        if (add(deltaS)) return longWaitEnded();
         return false;
     case Stage::MovieStop:  // the win movie preloaded; the song-win delay counts this frame
         wait(Stage::WinDelay, winDelayMs_);
@@ -828,18 +828,28 @@ bool SongEnd::frame(float deltaS, Match& m) {
     case Stage::WinDelay:
         if (!add(deltaS)) return false;
         stage_ = Stage::Transition;  // song_won; the transition's scripts run next frame
+        // The song-won transition's 8,000 ms wait reads the song clock
+        // (gameplay-notes-r2.md E4): t0 = float32(float32(clock s) x 1000) on
+        // the song-won frame.
+        wonT0_ = float(clockS) * 1000.0f, wonTimed_ = true;
         return true;
     case Stage::Transition:
         // The song-won transition's scripts: star power 0 for both players.
-        // Its 8 s timer (not a script wait) counts from the next frame: the
-        // game is paused 480 frames after this one at 1/60 s (line 15467
-        // after 14987 on dreampolice). Counted in ms (gameplay-guitar.md 8
-        // left ms vs float open): the 30 fps tapes pause after 240 frames,
-        // which a 32-bit float seconds sum (241) does not give.
         for (int i = 0; i < m.players(); ++i) m.player(i).clearStarPower();
-        stage_ = Stage::TransitionWait, transitionLeftMs_ = transitionMs_;
-        return false;
+        if (!wonTimed_) wonT0_ = float(clockS) * 1000.0f, wonTimed_ = true;  // a walk's forced end
+        stage_ = Stage::TransitionWait;
+        [[fallthrough]];
     case Stage::TransitionWait:
+        if (wonTimed_) {
+            // Each frame after the start: time = float32(float32(clock s) x
+            // 1000 - t0), one fused single-precision multiply-add; the game
+            // pauses on the first frame with 8,000 <= time (E4: 481 frames on
+            // dreampolice and movinout, 480 on kingofrock).
+            const float time = std::fma(float(clockS), 1000.0f, -wonT0_);
+            if (float(transitionMs_) <= time) stage_ = Stage::Paused;
+            return false;
+        }
+        // The song-lost transition: its own ms timer (MATCH G-28).
         transitionLeftMs_ -= double(deltaS) * 1000.0;
         if (transitionLeftMs_ <= 0) stage_ = Stage::Paused;
         return false;
@@ -848,16 +858,11 @@ bool SongEnd::frame(float deltaS, Match& m) {
     return false;
 }
 
-bool SongEnd::longWaitEnded(float deltaS) {
-    // win_song's KillMovie (texture slot 1): with a movie playing the script
-    // goes on next frame; with none the song-win delay starts on this frame
-    // (gameplay-notes-r2.md E).
-    if (!slot1MoviePlaying || slot1MoviePlaying()) {
-        stage_ = Stage::MovieStop;
-        return false;
-    }
-    wait(Stage::WinDelay, winDelayMs_);
-    add(deltaS);
+bool SongEnd::longWaitEnded() {
+    // win_song's KillMovie (texture slot 1) holds the script one frame: it
+    // goes on on the next frame, which preloads the win movie and starts
+    // the song-win delay (gameplay-guitar.md 8).
+    stage_ = Stage::MovieStop;
     return false;
 }
 

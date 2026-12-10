@@ -280,20 +280,14 @@ public:
     static double lostTransitionMs(const Globals& g);
     // `leadInStartMs`: the song timer's value before its first step.
     void start(double endMs, double leadInStartMs, double winDelayMs, double transitionMs) {
-        auto movie = std::move(slot1MoviePlaying);
         *this = SongEnd{};
-        slot1MoviePlaying = std::move(movie);
         endMs_ = endMs, leadInStartMs_ = leadInStartMs, winDelayMs_ = winDelayMs, transitionMs_ = transitionMs;
     }
     // One game frame (after the song timer's step and the judge), `deltaS`
     // its frame time (0 while the game is paused by the pause menu: the
     // waits do not move). True on the frame song_won is broadcast.
-    bool frame(float deltaS, Match& m);
-    // Whether a movie plays in texture slot 1 on the frame the long wait ends
-    // (gameplay-notes-r2.md E): win_song's KillMovie then holds the script one
-    // frame; with none the song-win delay starts on that frame. Asked once,
-    // on that frame. Unset: a movie plays (the dreampolice / movinout tapes).
-    std::function<bool()> slot1MoviePlaying;
+    // `clockS`: the song clock (seconds, the deltas summed) after this frame's step.
+    bool frame(float deltaS, Match& m, double clockS);
     // A walk's forced end: song_won on this frame.
     void forceWon();
     // The song failed on this frame: the song-lost transition's `ms`, counted
@@ -311,7 +305,7 @@ public:
 
 private:
     enum class Stage { Start, ToEnd, MovieStop, WinDelay, Transition, TransitionWait, Paused };
-    bool longWaitEnded(float deltaS);
+    bool longWaitEnded();
     // A script wait of `ms` (truncated to whole ms): each frame's delta is
     // added to its elapsed seconds as a 32-bit float, the frame it starts on
     // included; it ends on the first frame the sum reaches the length
@@ -324,5 +318,7 @@ private:
     Stage stage_ = Stage::Start;
     double endMs_ = 2, leadInStartMs_ = 0, winDelayMs_ = 2000, transitionMs_ = 8000;
     float waitS_ = 0, summedS_ = 0;
-    double transitionLeftMs_ = 0;  // the transition's own timer, in ms
+    double transitionLeftMs_ = 0;  // the song-lost transition's timer, in ms
+    float wonT0_ = 0;              // the song-won transition's start time (gameplay-notes-r2.md E4)
+    bool wonTimed_ = false;
 };
