@@ -353,7 +353,20 @@ std::vector<Member> everyInstrument(const Globals& g) {
         const uint32_t id = keyOf(e.st->find(K("desc_id")));
         const uint32_t type = keyOf(e.st->find(K("type")));
         const std::string name = lower(qbkey::names().get(id));
-        const qb::Struct* p = type == K("guitar") ? guitarist : type == K("bass") ? bassist
+        // The first profile that carries the instrument (its musician_instrument
+        // desc_id), on that profile's skeleton: Steven Tyler's microphones are
+        // skinned to GH3_Singer_StevenTyler's bones [C data: musician_profiles];
+        // else a stand-in profile of the instrument's kind.
+        const qb::Struct* owner = nullptr;
+        if (const qb::Array* profiles = globalArray(g, K("musician_profiles")))
+            for (const qb::Value& pv : profiles->values)
+                if (pv.type == qb::Type::Struct && pv.st && profileField(pv.st.get(), "musician_instrument") == id) {
+                    owner = pv.st.get();
+                    break;
+                }
+        const qb::Struct* p = owner                                    ? owner
+                              : type == K("guitar")                    ? guitarist
+                              : type == K("bass")                      ? bassist
                               : name.find("drum") != std::string::npos ? drummer
                               : name.find("fem") != std::string::npos  ? female
                               : name.find("mic") != std::string::npos  ? singer

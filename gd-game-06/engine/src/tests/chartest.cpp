@@ -5,6 +5,7 @@
 #include <SDL3/SDL.h>
 
 #include <algorithm>
+#include <cctype>
 #include <cmath>
 #include <cstdint>
 #include <cstdio>
@@ -178,7 +179,8 @@ std::vector<std::string> g_spMissing;
 
 // Loads, checks, animates (and draws) one member.
 BodyResult testMember(const Disc& disc, const Globals& g, band::Library& lib, const Chart& chart, const band::Member& m, int frames,
-                      gfx::Renderer* r, Grid* grid, int& missingTex, int& missingClips, size_t& verts) {
+                      gfx::Renderer* r, Grid* grid, int& missingTex, int& missingClips, size_t& verts,
+                      const std::vector<const qb::Struct*>* performance = nullptr, double t0 = 20000.0) {
     BodyResult res;
     std::string err;
     auto model = band::loadModel(disc, g, lib, m, chart.song, err);
@@ -209,11 +211,11 @@ BodyResult testMember(const Disc& disc, const Globals& g, band::Library& lib, co
     s.chart = &chart;
     s.seed = m.body ^ m.instrument;
     s.startMs = -kLeadInMs;
+    if (performance) s.performance = *performance;
     if (!a.init(s, err)) return {false, err};
     const float be = bindError(a.rig());
     if (be > 1e-3f) return {false, "bind pose x inverse bind is off by " + std::to_string(be)};
     std::vector<bandanim::Mat34> world, skin;
-    const double t0 = 20000.0;
     float lo[3], hi[3];
     // The accessory bones as the band gets them (render/band_ragdoll.h), so
     // the portraits show the hair / chains hanging after `frames` steps.
@@ -274,9 +276,18 @@ BodyResult testMember(const Disc& disc, const Globals& g, band::Library& lib, co
     // handle_star_power: play_special_anim stance = Stance_A Anim = Starpower
     // on the player's member, the same for every character: each playable
     // body's anim set has the clip (the band's own bassist plays no Star
-    // Power; the debug_only BoneMan bodies have none) [C script].
+    // Power; the debug_only BoneMan bodies have none) [C script]. Only where
+    // the anim set names it: BradW_animations and TomH_animations have no
+    // Stance_A.Starpower, so hero_play_tempo_anim_cfunc finds nothing and
+    // play_special_anim goes back to guitarist_idle [C data, C script play_special_anim].
     const qb::Value* debugOnly = m.profile ? m.profile->find(K("debug_only")) : nullptr;
-    if (m.role == band::Role::Guitarist && !(debugOnly && debugOnly->number() == 1)) {
+    auto hasStarpower = [&g, &m] {
+        const qb::Value* set = m.profile ? m.profile->find(K("anim_set")) : nullptr;
+        const qb::Value* sv = set ? g.find(set->key) : nullptr;
+        const qb::Value* stance = sv && sv->type == qb::Type::Struct && sv->st ? sv->st->find(K("Stance_A")) : nullptr;
+        return stance && stance->type == qb::Type::Struct && stance->st && stance->st->find(K("Starpower"));
+    };
+    if (m.role == band::Role::Guitarist && !(debugOnly && debugOnly->number() == 1) && hasStarpower()) {
         const int before = a.stats().bodyAnims;
         a.playSpecial(K("Stance_A"), K("Starpower"), t0 + double(frames) * kStepMs, 0.0f, 0);
         if (a.stats().bodyAnims > before) ++g_spAnims;
@@ -365,6 +376,51 @@ std::vector<Sample> simulate(VenueStage& st, double endMs, int fps, int& offScre
     return out;
 }
 
+// The song's <song>_performance entries (as render/band.cpp reads them);
+// `files` keeps the decoded qb alive.
+std::vector<const qb::Struct*> performanceOf(const Disc& disc, const std::string& song, std::vector<qb::File>& files) {
+    std::vector<const qb::Struct*> perf;
+    const std::string songPak = "DATA/COMPRESSED/SONGS/" + song + "_song.pak.xen";
+    if (!disc.exists(songPak)) return perf;
+    try {
+        const auto pakShared = Pak::shared(disc, songPak);
+        for (const PakEntry& e : pakShared->entries()) {
+            if (e.type != K(".qb")) continue;
+            auto [p, size] = pakShared->data(e);
+            files.push_back(qb::decode(p, size));
+        }
+    } catch (const std::exception&) {
+    }
+    for (const qb::File& f : files)
+        if (const qb::Value* pv = f.find(qbkey::key(song + "_performance")); pv && pv->type == qb::Type::Array && pv->arr)
+            for (const qb::Value& e : pv->arr->values)
+                if (e.type == qb::Type::Struct && e.st) perf.push_back(e.st.get());
+    return perf;
+}
+
+// The song whose band names `profileName` as its vocalist2 (create_band: the
+// second vocalist takes the rhythm slot), else "" [C script create_band; data
+// aerosmith_band_walkthiswayDMC.vocalist2 = 'Aero_Singer_walk'].
+std::string vocalist2Song(const Globals& g, const std::string& profileName) {
+    auto lower = [](std::string x) {
+        for (char& c : x) c = char(std::tolower(static_cast<unsigned char>(c)));
+        return x;
+    };
+    const qb::Value* props = g.find(K("gh3_songlist_props"));
+    if (!props || props->type != qb::Type::Struct || !props->st) return "";
+    for (const qb::Item& it : g.expand(*props->st)) {
+        if (it.value.type != qb::Type::Struct || !it.value.st) continue;
+        const qb::Value* b = it.value.st->find(K("band"));
+        const qb::Value* bv = b && (b->type == qb::Type::Key || b->type == qb::Type::KeyPtr) ? g.find(b->key) : nullptr;
+        const qb::Value* v2 = bv && bv->type == qb::Type::Struct && bv->st ? bv->st->find(K("vocalist2")) : nullptr;
+        if (v2 && v2->type == qb::Type::String && lower(v2->str) == lower(profileName)) {
+            const qb::Value* name = it.value.st->find(K("name"));
+            if (name && name->type == qb::Type::String) return lower(name->str);
+        }
+    }
+    return "";
+}
+
 // GD06-GA-007: the vocalist's per-song animation coverage. For a few Aerosmith
 // songs it loads the band's singer and reports the clip-pool size and how many
 // of the singer's own band_playanim / facial performance clips resolve in the
@@ -391,25 +447,8 @@ int singerAnimReport(const Disc& disc, const Globals& g, band::Library& lib) {
             std::printf("  %s: no chart: %s\n", song.c_str(), e.what());
             continue;
         }
-        // The song's performance events (<song>_performance), as render/band.cpp reads them.
         std::vector<qb::File> songFiles;
-        std::vector<const qb::Struct*> perf;
-        const std::string songPak = "DATA/COMPRESSED/SONGS/" + song + "_song.pak.xen";
-        if (disc.exists(songPak)) {
-            try {
-                const auto pakShared = Pak::shared(disc, songPak);
-                for (const PakEntry& e : pakShared->entries()) {
-                    if (e.type != K(".qb")) continue;
-                    auto [p, size] = pakShared->data(e);
-                    songFiles.push_back(qb::decode(p, size));
-                }
-            } catch (const std::exception&) {
-            }
-            for (const qb::File& f : songFiles)
-                if (const qb::Value* pv = f.find(qbkey::key(song + "_performance")); pv && pv->type == qb::Type::Array && pv->arr)
-                    for (const qb::Value& e : pv->arr->values)
-                        if (e.type == qb::Type::Struct && e.st) perf.push_back(e.st.get());
-        }
+        const std::vector<const qb::Struct*> perf = performanceOf(disc, song, songFiles);
         const std::vector<band::Member> chosen = band::chooseBand(g, "", qbkey::key(song));
         const band::Member* vm = nullptr;
         for (const band::Member& m : chosen)
@@ -484,6 +523,14 @@ int singerAnimReport(const Disc& disc, const Globals& g, band::Library& lib) {
         }
     }
     return fail;
+}
+
+// stage.md 1.5: the profiles on the disc that no band and no select screen
+// uses during a song (BoneMan_Axel is debug_only and stays in the sweep).
+bool neverOnStage(const std::string& profile) {
+    std::string p = profile;
+    for (char& c : p) c = char(std::tolower(static_cast<unsigned char>(c)));
+    return p == "singer_bret" || p == "singer_bret_alt" || p == "singer_alt" || p == "singer_female_alt";
 }
 
 uint64_t hashPose(const std::vector<float>& p) {
@@ -567,16 +614,54 @@ int runCharTest(const std::string& discPath) {
         SDL_Quit();
         return singerFail ? 1 : 0;
     }
-    int loaded = 0, notOnDisc = 0, missingTex = 0, missingClips = 0;
+    int loaded = 0, notOnDisc = 0, notOnStage = 0, missingTex = 0, missingClips = 0;
     size_t verts = 0;
     {
         Grid bodies{shots ? shots : "", "bodies"};
         const std::vector<band::Member> all = band::everyBody(g);
         for (const band::Member& m : all) {
             if (only && label(m).find(onlyText) == std::string::npos) continue;
-            const BodyResult r = testMember(*disc, g, lib, chart, m, frames, &renderer, &bodies, missingTex, missingClips, verts);
+            // Only the pairings that occur in the game: the profiles no band and
+            // no select screen puts on stage are left out (Singer_Bret /
+            // Singer_Bret_Alt also lack their skeleton GH3_Singer_BretMichaels)
+            // [stage.md 1.5 "Profiles on the disc that no band and no select screen uses", 5].
+            if (neverOnStage(m.profileName)) {
+                std::printf("chartest: %s: never on stage (stage.md 1.5), not tested\n", label(m).c_str());
+                ++notOnStage;
+                continue;
+            }
+            BodyResult r = testMember(*disc, g, lib, chart, m, frames, &renderer, &bodies, missingTex, missingClips, verts);
+            // A second vocalist (Aero_Singer_walk: Steven Tyler in Walk This Way
+            // (Run DMC)) moves only by its song's performance: its anims_pak
+            // (Rhythm_anims) has none of singer_StevenT_animations' idles; the
+            // song's Band_PlaySimpleAnim name = vocalist2 events play its clips
+            // [C data: musician_body Aero_Singer_Walk, walkthiswayrundmc_performance].
+            if (!r.ok && r.why == "no body animation played")
+                if (const std::string v2 = vocalist2Song(g, m.profileName); !v2.empty()) {
+                    try {
+                        const Chart c2 = loadChart(*disc, v2);
+                        std::vector<qb::File> files;
+                        const std::vector<const qb::Struct*> perf = performanceOf(*disc, v2, files);
+                        double first = -1;
+                        for (const qb::Struct* e : perf) {
+                            const qb::Value* params = e->find(K("params"));
+                            const qb::Value* nm = params && params->type == qb::Type::Struct && params->st ? params->st->find(K("name")) : nullptr;
+                            const qb::Value* tv = e->find(K("time"));
+                            if (nm && nm->key == K("vocalist2") && tv && (first < 0 || tv->number() < first)) first = tv->number();
+                        }
+                        band::Member m2 = m;
+                        m2.object = K("vocalist2");
+                        int tex2 = 0, clips2 = 0;
+                        size_t verts2 = 0;
+                        r = testMember(*disc, g, lib, c2, m2, frames, nullptr, nullptr, tex2, clips2, verts2, &perf, std::max(0.0, first) + 100.0);
+                        std::printf("chartest: %s: animated by %s's performance (vocalist2, from %.0f ms): %s\n", label(m).c_str(), v2.c_str(),
+                                    first, r.ok ? "ok" : r.why.c_str());
+                    } catch (const std::exception& e) {
+                        r.why += std::string(" (") + v2 + ": " + e.what() + ")";
+                    }
+                }
+            // A desc whose pak the disc does not carry (debug-only profiles) [C data].
             if (!r.ok && r.why.find("is not on the disc") != std::string::npos) {
-                // A desc whose pak the disc does not carry (debug-only profiles) [C data].
                 std::printf("chartest: %s: %s\n", label(m).c_str(), r.why.c_str());
                 ++notOnDisc;
                 continue;
@@ -591,7 +676,8 @@ int runCharTest(const std::string& discPath) {
             if (!r.ok) fail(label(m) + ": " + r.why);
             else ++loaded;
         }
-        std::printf("chartest: %zu bodies: %d loaded, skinned and animated, %d not on the disc\n", all.size(), loaded, notOnDisc);
+        std::printf("chartest: %zu bodies: %d loaded, skinned and animated, %d not on the disc, %d never on stage\n", all.size(), loaded, notOnDisc,
+                    notOnStage);
         std::printf("chartest: %d playable guitarist bodies play the Star Power anim (handle_star_power)\n", g_spAnims);
         for (const std::string& who : g_spMissing) fail(who + ": no Starpower anim in Stance_A (handle_star_power)");
     }

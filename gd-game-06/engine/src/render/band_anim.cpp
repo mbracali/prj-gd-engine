@@ -753,6 +753,7 @@ void Animator::playClip(uint32_t clipKey, uint32_t stance, bool cycle, double t)
     bodyKey_ = clipKey;
     scheduleClipEvents(clipKey, t);
     scriptedClip_ = clipKey, scriptedCycle_ = cycle;
+    ++stats_.bodyAnims;  // a body clip too (the stats count every clip the body plays)
     schedule(t + std::max(kFrameMs, double(c->duration) * 1000.0), Ev::BodyDone, 0, 0, bodyGen_);
 }
 
