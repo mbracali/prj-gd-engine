@@ -339,6 +339,166 @@ bool easyChords(const NoteTrack& track, const Tuning& tu, PlayTotals& t, std::st
 
 }  // namespace
 
+// The guitar input step's rows (gameplay-notes-r2.md R3, guitar controller),
+// on the chart's own notes, one scenario a fresh player:
+// G-08: frets formed 1 / 2 / 3 frames after the strum: hit, hit, no hit; one
+//   frame before: hit; only 2 frames before (33 ms > 25): no hit.
+// G-16: a wrong-fret strum with the note in reach: no event when its 34 ms
+//   run out; two wrong strums 1 frame apart: one missed_note, the note not
+//   passed (a right strum 4 frames later hits it).
+// G-09: a chord strummed with an extra higher fret: no hit; a single note
+//   with an extra lower fret: hit.
+// G-26: a hit while star power is active gains health_change_star.
+// G-23: an overstrum with no note in reach mid phrase keeps the phrase.
+bool inputRows(const NoteTrack& track, const Tuning& tu, std::string& why) {
+    const auto& notes = track.notes;
+    const double dt = 1000.0 / 60.0;
+    auto spaced = [&](size_t i) {
+        return (i == 0 || notes[i].time - notes[i - 1].time >= 1000) && (i + 1 >= notes.size() || notes[i + 1].time - notes[i].time >= 400);
+    };
+    // Plays note i's surroundings to `until`, starting 900 ms before it (the
+    // earlier notes skipped, startAt); `feed(rel, in)` gives every frame's
+    // input, frame 0 the first at note - 30 ms or later; `setup` runs first.
+    float preHealth = 0;  // the meter before frame 0
+    auto run = [&](size_t i, double until, auto feed, auto setup) {
+        Player p(track, tu, 3, false);
+        p.setSongLengthMs(notes.back().time + 3000.0);
+        p.startAt(notes[i].time - 900.0);
+        setup(p);
+        std::vector<double> nows;
+        for (double now = notes[i].time - 900.0; now < until; now += dt) nows.push_back(now);
+        const long zero = long(std::find_if(nows.begin(), nows.end(), [&](double v) { return v >= notes[i].time - 30.0; }) - nows.begin());
+        for (long j = 0; j < long(nows.size()); ++j) {
+            FrameInput in{};
+            const long rel = j - zero;
+            if (rel == 0) preHealth = p.stats().health;
+            feed(rel, in);
+            p.frame(nows[size_t(j)], dt, in);
+        }
+        return p.stats();
+    };
+    auto none = [](Player&) {};
+    // A single spaced note below orange, not first.
+    size_t single = notes.size();
+    for (size_t i = 1; i < notes.size(); ++i)
+        if (!notes[i].chord() && !notes[i].sustain && notes[i].frets < 16 && spaced(i)) {
+            single = i;
+            break;
+        }
+    if (single < notes.size()) {
+        const size_t i = single;
+        const uint8_t fret = notes[i].frets, wrong = uint8_t(fret << 1);
+        const double until = notes[i].time + 50.0;
+        // G-08: frets formed k frames after the strum (k < 0: before);
+        // k = -2 held on that frame only (33 ms before: not a candidate).
+        for (int k : {-2, -1, 1, 2, 3}) {
+            const PlayerStats st = run(i, until, [&](long f, FrameInput& in) {
+                in.strum = f == 0;
+                if (k == -2 ? f == -2 : f >= k) in.frets = fret;
+            }, none);
+            const bool want = k == -1 || k == 1 || k == 2;
+            if ((st.notesHit == 1 && st.misses == 0) != want || st.overstrums != 0) {
+                why = "G-08: frets " + std::to_string(k) + " frames from the strum: " + std::to_string(st.notesHit) + " hit, " +
+                      std::to_string(st.misses) + " misses, " + std::to_string(st.overstrums) + " overstrums, want hit " + std::to_string(want);
+                return false;
+            }
+        }
+        {
+            const PlayerStats st = run(i, until, [&](long f, FrameInput& in) {
+                in.strum = f == 0;
+                in.frets = wrong;
+            }, none);
+            if (st.overstrums != 0 || st.misses != 0 || st.notesHit != 0) {
+                why = "G-16: a wrong-fret strum in reach: " + std::to_string(st.overstrums) + " overstrums, " + std::to_string(st.misses) +
+                      " misses, want none";
+                return false;
+            }
+        }
+        {
+            // The right strum on frame 5, once the second strum's 34 ms ran
+            // out (frames +2, +3), before the late miss (note + 100 ms).
+            const PlayerStats st = run(i, notes[i].time + 95.0, [&](long f, FrameInput& in) {
+                in.strum = f == 0 || f == 1 || f == 5;
+                in.frets = f >= 5 ? fret : wrong;
+            }, none);
+            if (st.misses != 1 || st.notesHit != 1 || st.overstrums != 0) {
+                why = "G-16: two wrong strums 1 frame apart, then a right one: " + std::to_string(st.misses) + " misses, " +
+                      std::to_string(st.notesHit) + " hit, " + std::to_string(st.overstrums) + " overstrums, want 1, 1, 0";
+                return false;
+            }
+        }
+        if (fret > 1) {
+            const PlayerStats st = run(i, until, [&](long f, FrameInput& in) {
+                in.strum = f == 0;
+                in.frets = uint8_t(fret | 1);
+            }, none);
+            if (st.notesHit != 1) {
+                why = "G-09: a single note with an extra lower fret not hit";
+                return false;
+            }
+        }
+        {
+            // G-26: star power deployed 40 frames before.
+            const PlayerStats st = run(i, until, [&](long f, FrameInput& in) {
+                in.starPower = f == -40;
+                in.strum = f == 0;
+                if (f >= -1) in.frets = fret;
+            }, [](Player& p) { p.setStarPowerAmount(100); });
+            const float h0 = preHealth;
+            float want = tu.healthStar[3];
+            if (h0 <= tu.healthPoorMedium) want *= tu.healthRedMulti;
+            else if (h0 >= tu.healthMediumGood) want *= tu.healthGreenMulti;
+            want = std::min(2.0f, h0 + want);
+            if (!st.starPowerActive || st.notesHit != 1 || st.health != want) {
+                why = "G-26: a hit with star power active: health " + std::to_string(st.health) + ", want " + std::to_string(want) +
+                      " (active " + std::to_string(st.starPowerActive) + ", hit " + std::to_string(st.notesHit) + ")";
+                return false;
+            }
+        }
+    }
+    // G-09: a chord with an extra higher fret, strummed.
+    for (size_t i = 1; i < notes.size(); ++i) {
+        if (!notes[i].chord() || notes[i].frets >= 16 || !spaced(i)) continue;
+        const uint8_t extra = uint8_t(notes[i].frets | 16);
+        const PlayerStats st = run(i, notes[i].time + 50.0, [&](long f, FrameInput& in) {
+            in.strum = f == 0;
+            in.frets = extra;
+        }, none);
+        if (st.notesHit != 0) {
+            why = "G-09: a chord strummed with an extra higher fret was hit";
+            return false;
+        }
+        break;
+    }
+    // G-23: an overstrum between two notes of one phrase, no note in reach.
+    for (size_t i = 0; i + 1 < notes.size(); ++i) {
+        const TrackNote& a = notes[i];
+        if (a.phrase < 0 || notes[i + 1].phrase != a.phrase || a.sustain || notes[i + 1].time - a.time < 500) continue;
+        const double mid = (a.time + notes[i + 1].time) / 2.0;
+        if (notes[i + 1].time - mid <= tu.checkTimeEarly * 1000.0 + 2 * dt) continue;
+        auto play = [&](bool inject) {
+            Player p(track, tu, 3, false);
+            Autoplay ap(track, false);
+            p.setSongLengthMs(notes.back().time + 3000.0);
+            bool done = false;
+            for (double now = notes.front().time - 2000.0; now < notes.back().time + 1000.0; now += dt) {
+                FrameInput in = ap.input(now, dt, p);
+                if (inject && !done && now >= mid) in.strum = true, done = true;
+                p.frame(now, dt, in);
+            }
+            return p.stats();
+        };
+        const PlayerStats base = play(false), hit = play(true);
+        if (hit.overstrums != 1 || hit.phrasesCaptured != base.phrasesCaptured) {
+            why = "G-23: an overstrum mid phrase: " + std::to_string(hit.overstrums) + " overstrums, phrases " +
+                  std::to_string(hit.phrasesCaptured) + ", want " + std::to_string(base.phrasesCaptured);
+            return false;
+        }
+        break;
+    }
+    return true;
+}
+
 bool playChart(const Globals& g, const SongInfo& song, const Chart& chart, PlayTotals& t, std::string& why) {
     Tuning tu;
     if (!t.tuningLoaded) {
@@ -393,6 +553,13 @@ bool playChart(const Globals& g, const SongInfo& song, const Chart& chart, PlayT
     if (!chart.notes(Part::Guitar, 3).empty()) {
         std::string w;
         if (!strumBeforeFirst(buildTrack(chart, Part::Guitar, 3, tu, scale), tu, w)) {
+            if (ok) why = "guitar expert: " + w;
+            ok = false;
+        }
+    }
+    if (!chart.notes(Part::Guitar, 3).empty()) {
+        std::string w;
+        if (!inputRows(buildTrack(chart, Part::Guitar, 3, tu, scale), tu, w)) {
             if (ok) why = "guitar expert: " + w;
             ok = false;
         }

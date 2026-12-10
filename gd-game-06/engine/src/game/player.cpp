@@ -154,23 +154,15 @@ void Player::miss(size_t i, double now) {
 
 void Player::overstrum(double now) {
     ++st_.overstrums;
-    int lostPhrase = -1;
     resetRuns();
     lastHitMask_ = 0;
-    // The phrase in progress is lost if the previous note was in it [C 0x8211F938].
-    if (cur_ > 0 && cur_ < t_.notes.size()) {
-        const int p = t_.notes[cur_ - 1].phrase;
-        if (p >= 0 && t_.notes[cur_].phrase == p && !missedPhrase_[size_t(p)]) {
-            missedPhrase_[size_t(p)] = true;
-            lostPhrase = int(cur_ - 1);
-        }
-    }
+    // unnecessary_note does not reset the star phrase (gameplay-notes-r2.md
+    // G-23): only a missed star note does.
     changeHealth(false, now);
     // The overstrum's last step sets 0x829E4C80[player] = 1 [C 0x8211FA10-
     // 0x8211FA14]: a sustain being held ends (updateSustain).
     overstrummed_ = true;
     events_.push_back({PlayerEvent::Kind::Overstrum, int(cur_), now, true});
-    if (lostPhrase >= 0) events_.push_back({PlayerEvent::Kind::StarMiss, lostPhrase, now});
 }
 
 void Player::hit(size_t i, double now, bool tap) {
@@ -476,7 +468,6 @@ void Player::frame(double now, double dt, const FrameInput& raw) {
     if (tapTimerMs_ >= 0) tapTimerMs_ -= dt;
     const double base = now + offsetMs_;
     // check_time_early / _late x current_speedfactor (float32), G-34.
-    const double HE = tu_.hammerTimeEarly * 1000.0;
     const double lateS = double(tu_.checkTimeLate * speed_);
     // The early edge: float64(note) <= now, now = the check's clock (checkNow,
     // gameplay-notes-r2.md A2 steps 1-3 and B2): no separate early term.
@@ -487,7 +478,18 @@ void Player::frame(double now, double dt, const FrameInput& raw) {
         return late;
     };
     const double L = cur_ < n ? lateFor(cur_, lateS * 1000.0) : 0;
-    const double HL = cur_ < n ? lateFor(cur_, tu_.hammerTimeLate * 1000.0) : 0;
+    // The tap window (G-07), in 32-bit floats: early edge = now_e -
+    // f32(f32(check_time_early - hammer_time_early) x 1000); late edge =
+    // early edge - f32(f32(hammer_time_early + Lh) x 1000), Lh =
+    // min(hammer_time_late, gap x 0.001 x split_late_percent), gap = next
+    // note - the position's note; tappable when note <= early and > late.
+    float tapEarly = 0, tapLate = 0;
+    if (cur_ < n) {
+        float Lh = tu_.hammerTimeLate;
+        if (cur_ + 1 < n) Lh = std::min(Lh, float(notes[cur_ + 1].time - notes[cur_].time) * 0.001f * tu_.splitLatePercent);
+        tapEarly = checkNow(now) - float(tu_.checkTimeEarly - tu_.hammerTimeEarly) * 1000.0f;
+        tapLate = tapEarly - float(tu_.hammerTimeEarly + Lh) * 1000.0f;
+    }
 
     // 1. The current note passed its window: missed (one per frame).
     //    The compare in 32-bit floats (gameplay-notes-r2.md A2): t = song
@@ -505,12 +507,12 @@ void Player::frame(double now, double dt, const FrameInput& raw) {
         const float edge = nowF - E * 1000.0f;
         return float(notes[k].time) < edge;
     };
+    // R3-0 step 2: missed_note, then unnecessary_note too when a strum is
+    // pending (gameplay-notes-r2.md G-16).
     if (cur_ < n && missedNow(cur_)) {
-        if (pendingMs_ >= 0) {
-            pendingMs_ = -1;
-            overstrum(now);
-        }
         miss(cur_, now);
+        if (pendingMs_ >= 0) overstrum(now);
+        pendingMs_ = -1;
         ++cur_;
     }
     // Input during the lead-in (gameplay-guitar.md 1): a strum on a frame
@@ -537,30 +539,24 @@ void Player::frame(double now, double dt, const FrameInput& raw) {
     bool strumActive = false;
     if (in.strum) {
         frameStrum_ = true;
+        // R3-0 step 4: every distinct pattern held since strum time -
+        // form_before_strumming, except the last tapped pattern while the tap
+        // window is open.
         shapesSince(now - tu_.formBeforeStrumming * 1000.0 - 1e-6, shapes);
-        // disallow_tolerance_strums is read for a guitar only
-        // [C 0x821235E0: bVar5, controller type 8;
-        // GH3 0x8211FF80]: a pad's strum is any change of its fret set, so
-        // a chord's second fret is a second strum that must not miss the
-        // chord. The port's frets that strum (a joypad, Require Strum off)
-        // are that pad strum (W12F-16, #145: two-fret chords missed unless
-        // both frets landed in the same frame).
-        if (tu_.disallowToleranceStrums && !in.fretStrum && pendingMs_ >= 0 && cur_ < n) {
-            // A second strum while one is still forming: the note is missed [C 0x8211FF80].
-            pendingMs_ = -1;
-            miss(cur_, now);
-            ++cur_;
-        } else if (tapTimerMs_ < 0) {
-            pendingMs_ = tu_.strumBeforeForming * 1000.0;
-        }
+        if (tapTimerMs_ >= 0) shapes.erase(std::remove(shapes.begin(), shapes.end(), tappedMask_), shapes.end());
+        // disallow_tolerance_strums, guitar controller only (G-16): a second
+        // strum while one is pending gives the position's note missed_note
+        // (bum_note); it is not moved past and can still be hit. A pad's
+        // strum is any change of its fret set, so the port's frets that strum
+        // (a joypad, Require Strum off) are left out (W12F-16, #145).
+        if (tu_.disallowToleranceStrums && !in.fretStrum && pendingMs_ >= 0 && cur_ < n) miss(cur_, now);
+        if (tapTimerMs_ < 0) pendingMs_ = tu_.strumBeforeForming * 1000.0;
         strumActive = true;
     } else if (pendingMs_ >= 0) {
-        // Strum, then form the chord within strum_before_forming [C 0x82120090].
-        shapesSince(now - tu_.strumBeforeForming * 1000.0 - 1e-6, shapes);
+        // R3-0 step 5: the patterns held since the strum (now - (34 ms - P)).
+        shapesSince(now - (tu_.strumBeforeForming * 1000.0 - pendingMs_) - 1e-6, shapes);
         strumActive = true;
     }
-    if (tapTimerMs_ >= 0)
-        shapes.erase(std::remove_if(shapes.begin(), shapes.end(), [&](uint8_t s) { return (s & tappedMask_) != 0; }), shapes.end());
     // 4. The tap candidate: the highest held fret, differing from the last
     // note hit (which a miss clears) [C 0x82120160].
     // A hammer-on / pull-off is judged only on a frame where the held frets
@@ -592,7 +588,7 @@ void Player::frame(double now, double dt, const FrameInput& raw) {
             }
         }
         if (candidate && k == cur_ && int(k) != noTapNote_ && note.hopo && !note.chord() && note.frets == candidate &&
-            double(note.time) > base - HL && double(note.time) <= base + HE) {
+            float(note.time) <= tapEarly && float(note.time) > tapLate) {
             hit(k, now, true);
             // The post-tap window: the time until the note leaves its window,
             // capped at the next note [C 0x82120840].
@@ -610,7 +606,7 @@ void Player::frame(double now, double dt, const FrameInput& raw) {
                            (in.frets & ~notes[size_t(easyChordHit_)].frets) == 0 &&
                            double(notes[size_t(easyChordHit_)].time) >= base - lateFor(size_t(easyChordHit_), lateS * 1000.0);
     if (in.strum && !hitSomething && !chordRest && (cur_ >= n || double(notes[cur_].time) > earlyEdge)) {
-        if (!(tapTimerMs_ >= 0 && (in.frets & tappedMask_))) overstrum(now);
+        if (!(tapTimerMs_ >= 0 && tappedMask_ && (in.frets & tappedMask_) == tappedMask_)) overstrum(now);
         pendingMs_ = -1;
     }
     updateSustain(now, dt, in);
