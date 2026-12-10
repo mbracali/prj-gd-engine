@@ -363,3 +363,53 @@ shows 2 from line 895 (own run 10) while p1's hits there score x3. So
 it is not the scoring multiplier in co-op. It matches the HUD formula
 (`get_current_multiplier`: own run, 10 / 20 / 30 steps, x2 in star
 power). Which field the lab reads for it is the lab's to confirm.
+
+## S1. Drummer count-off stick taps: animation slot and blending
+
+Resolved from code (scripts and the anim-tree data); one item is
+`UNKNOWN`.
+
+**Not in two-player play.** `Band_PlaySimpleAnim` returns at once when
+`current_num_players` = 2 (no `allow_in_2player`), so there are no
+count-off taps in two-player play.
+
+**Slot.** The drummer's tree is, top to bottom:
+
+1. constraint bones
+2. ragdoll
+3. IK (hand chains `Bone_IK_Hand_Slave_L` / `_R`)
+4. a partial switch of the cymbals branch over:
+   - `face`
+   - an apply-difference of `BodyTwist` over a partial switch of:
+     - `arm_branch`, a modulate (strength 1.0) over partials
+       `DrummerLeftArm`, `DrummerRightArm`, `leftfoot`, `rightfoot`, where
+       the drum-hit anims play;
+     - `body`
+
+The tap (via `play_simple_anim`) plays as a **full-body anim in
+`body`**. It is not a partial over the arms.
+
+**Blending.** Each tap first disables the arms with the tap's blend
+time, which is `disable_arms` by default.
+
+- With blend time 0 (the first tap, `sticktap_into_l`, and the
+  following `sticktap_l` taps): `arm_branch` strength is set to 0.0
+  with a 2.0 s blend.
+- With blend time > 0 (the 0.2 s second call): `arm_branch` gets a
+  start-blend with curve [0.0, 1.0] over that time. Whether that curve
+  runs from full arms to none is `UNKNOWN`; `hero_enable_arms` uses
+  [1.0, 0.0].
+- Both hand IK chains go to strength 0.0 over the same blend time.
+- The tap anim then starts in `body` over the blend time. At blend 0
+  the ragdoll is marked for reset and the position is snapped.
+
+**After the tap.** At 0.25 s from the anim's end, the arms are
+re-enabled: `arm_branch` curve [1.0, 0.0] and IK chains to 1.0, each
+over 0.25 s. At the end the stance returns to Stance_A and the drummer
+switches to `bandmember_idle`.
+
+**Count-off order** (`play_countoff_anim`):
+
+- First count-off note: `sticktap_into_l`, blend 0. The script waits
+  for it to finish, then plays `sticktap_l` with blend 0.
+- Each later note: a wait of 12/30 s, then `sticktap_l` with blend 0.2.
