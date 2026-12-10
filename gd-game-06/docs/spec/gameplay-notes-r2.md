@@ -302,3 +302,34 @@ sustain. It ends at once if star power is active when it starts.
 - **Tape:** `dreampolice_expert_whammy_1/_2`. Check that the lab's stick
   reports as a guitar, since the pad path differs. New: single-frame
   bar flicks (expect 5 gain frames each).
+
+## UI / script VM questions (from code)
+
+### U1. Bare names in script expressions
+
+- In the script bytecode, a global's value is read only through the
+  explicit global-value token (shown as `$ name` in our dumps). Every
+  disc test of `cheat_nofail` is written that way (`( $ cheat_nofail = 1
+  )`), so it reads the global's value. A dump that prints it without `$`
+  has dropped the token.
+- A bare name (a plain checksum token, no `$`, no `<arg>`) is a checksum
+  literal. It is not a global lookup and not a script call. Script calls
+  happen only as statements (a name at the start of a line, or after
+  `fastif` / `not` with no parentheses, as in `fastif isSinglePlayerGame`).
+- `( ( isSinglePlayerGame ) or <arg> dont_show_options = 1 )` therefore
+  does not run the script. The capture ("P1 PAUSED" in `p1_quickplay`)
+  shows that the checksum literal counted as false in `or`.
+- The interpreter's general truth rule for a checksum operand is
+  UNKNOWN from code (the evaluator was not located). Use the capture
+  rule: checksum literal = false.
+- Tapes / captures: the pause screen in `p1_quickplay` (P1 PAUSED); NO
+  FAIL box shown when `cheat_nofail` = 1.
+
+### U2. Screen element z (screens.md 1.2 corrected)
+
+- An explicit `z_priority` is absolute and locked against parent
+  propagation.
+- Without one, z = the parent's drawn z + 1 at attach (root: 0).
+- Re-attaching a subtree passes the parent's inherited value + 1 down to
+  the unset children.
+- `screens.md` 1.2 is fixed.

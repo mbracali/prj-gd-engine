@@ -57,10 +57,19 @@ both edges there (1 px).
   elements place their text block by the sign of h only (h < 0: left
   edge at `pos`; h = 0: centred; h > 0: right edge at `pos`).
 - `z_priority` (also `z` in `displayText` / `displaySprite`): draw order;
-  higher is drawn over lower. An element's drawn z is its parent's drawn z
-  plus its own `z_priority`. Order of two elements with equal drawn z:
-  `UNKNOWN` (the data puts the pause menu at 10000-10005
-  over the HUD at 0-26; not yet checked on a capture).
+  higher is drawn over lower.
+  - An element given `z_priority` (at creation or later by
+    `SetScreenElementProps`) keeps that value as its drawn z. It is
+    absolute (not added to the parent's) and parent changes do not
+    overwrite it.
+  - An element without one gets its parent's drawn z + 1 when it is
+    attached. The screen root's elements without one get 0.
+  - When an already-built subtree is re-attached, its unset children get
+    the value passed to their parent + 1. That value is the parent's
+    inherited value, even when the parent itself has an explicit
+    `z_priority`.
+  - Order of two elements with equal drawn z: `UNKNOWN`. The data puts
+    the pause menu at 10000-10005 over the HUD at 0-26.
 - `rgba`: 0-255 per channel; `alpha` 0-1. Drawn alpha = rgba alpha x the
   element's `alpha` x the `alpha` of every parent up the tree (parents'
   rgba alpha is not inherited); below 0.0001 the element draws with alpha 0.
