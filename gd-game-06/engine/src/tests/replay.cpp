@@ -19,6 +19,9 @@
 #include <vector>
 
 #include "data/disc.h"
+#include "data/qb.h"
+#include "data/qbkey.h"
+#include "data/venue.h"
 #include "game/chart.h"
 #include "game/match.h"
 #include "game/song_db.h"
@@ -39,6 +42,8 @@ namespace fs = std::filesystem;
 // The song timer's lead-in: -8.000 s (spec/boot.md; where it comes from is
 // UNKNOWN there, the one value given).
 constexpr double kLeadInS = -8.0;
+// The boss tapes' venue (tapes.md "script draws seeded by the lab": z_hof).
+constexpr const char* kBossZone = "z_hof";
 
 // One line's fields as their raw JSON text, in the spec's order.
 const char* const kKeys[] = {"tick",   "song_time",  "delta",      "buttons",         "strum", "whammy",
@@ -148,7 +153,7 @@ struct Name {
     std::string song, difficulty, inputs;
     int diff = -1;
     // Format 4: <mode>-<p1 part>-<p1 difficulty>-<p2 part>-<p2 difficulty>.
-    std::string mode;  // "" one player; coop (p2_coop), qp2p (p2_quickplay), faceoff, battle
+    std::string mode;  // "" one player; coop (p2_coop), qp2p (p2_quickplay), faceoff, battle, boss
     std::array<Part, 2> part{Part::Guitar, Part::Guitar};
     std::array<int, 2> diffs{-1, -1};
 };
@@ -192,6 +197,15 @@ bool parseName(const std::string& file, Name& n) {
             b = n.difficulty.find('-', a);
             if (b == std::string::npos) b = n.difficulty.size();
             f.push_back(n.difficulty.substr(a, b - a));
+        }
+        // The boss form (tapes.md 1): boss-<p1 part>-<p1 difficulty>; player
+        // 2 is the song's boss, its columns not recorded (one-player lines).
+        if (f.size() == 3 && f[0] == "boss") {
+            if (f[1] != "guitar") return false;  // the boss battle is guitar against the boss's rhythm
+            n.mode = f[0];
+            n.diff = difficultyOf(f[2]);
+            n.diffs = {n.diff, n.diff};  // the boss's tables are read by player 1's difficulty
+            return n.diff >= 0 && !n.song.empty();
         }
         if (f.size() != 5 || (f[0] != "coop" && f[0] != "qp2p" && f[0] != "faceoff" && f[0] != "battle")) return false;
         n.mode = f[0];
@@ -255,9 +269,12 @@ bool replayTape(Context& cx, const std::string& path, std::string& group) {
     Name nm;
     group = "guitar";
     if (!parseName(path, nm))
-        return end("cannot read the name (<song>_[<part>_]<difficulty>_<inputs>_<n>.jsonl, or <song>_<mode>-<part>-<difficulty>-<part>-<difficulty>_<inputs>_<n>.jsonl)");
-    const bool two = !nm.mode.empty();
-    if (two) group = nm.mode;
+        return end("cannot read the name (<song>_[<part>_]<difficulty>_<inputs>_<n>.jsonl, or <song>_<mode>-<part>-<difficulty>-<part>-<difficulty>_<inputs>_<n>.jsonl, or <song>_boss-<part>-<difficulty>_<inputs>_<n>.jsonl)");
+    // `two`: the lines carry a p2 object (format 4). A boss tape is a
+    // two-player match written as one-player lines (tapes.md 1).
+    const bool boss = nm.mode == "boss";
+    const bool two = !nm.mode.empty() && !boss;
+    if (!nm.mode.empty()) group = nm.mode;
     else if (nm.part[0] == Part::Rhythm) group = "bass";
     const SongInfo* song = nullptr;
     for (const SongInfo& s : cx.songs.songs())
@@ -274,9 +291,9 @@ bool replayTape(Context& cx, const std::string& path, std::string& group) {
     // format 4: the two players of the name's mode, parts and difficulties.
     MatchSetup ms;
     const bool coop = nm.mode == "coop" || nm.mode == "qp2p";
-    ms.mode = !two ? GameMode::Solo : coop ? GameMode::Coop : nm.mode == "faceoff" ? GameMode::FaceOff : GameMode::Battle;
+    ms.mode = boss ? GameMode::Boss : !two ? GameMode::Solo : coop ? GameMode::Coop : nm.mode == "faceoff" ? GameMode::FaceOff : GameMode::Battle;
     ms.coopNetworkDeploy = two && nm.mode == "coop";  // p2_coop recorded offline (gameplay-notes-r2.md B3)
-    ms.players = two ? 2 : 1;
+    ms.players = two || boss ? 2 : 1;
     ms.part = nm.part;
     ms.difficulty = nm.diffs;
     ms.autoplay = {false, false};
@@ -305,13 +322,40 @@ bool replayTape(Context& cx, const std::string& path, std::string& group) {
     // draws from it; a retry builds a new Match on it).
     ScriptRandom scriptRandom;
     ms.random = &scriptRandom;
+    // The boss form: the song's props name its boss (`boss`, as the song
+    // start sets current_boss and boss_battle = 1).
+    uint32_t bossProps = 0;
+    double leadInS = kLeadInS;
+    if (boss) {
+        if (const qb::Value* props = cx.globals.find(qbkey::key("gh3_songlist_props")); props && props->st)
+            if (const qb::Value* ss = cx.globals.field(*props->st, qbkey::key(song->name)); ss && ss->st)
+                if (const qb::Value* b = ss->st->find(qbkey::key("boss"))) bossProps = b->key;
+        if (!bossProps) return end("the song " + song->name + " has no boss");
+        // The lead-in: the quickplay intro's length in the tape's venue
+        // (tapes.md: z_hof), `<zone>_<type>_Transition.time` (stage.md 2.6).
+        // The venue table is in the zone's own QB files, else the default.
+        std::unique_ptr<venue::Venue> zone;
+        try {
+            zone = venue::load(*cx.disc, kBossZone);
+        } catch (const std::exception& e) {
+            return end(std::string(kBossZone) + ": " + e.what());
+        }
+        const qb::Value* tr = zone->find(zone->key("_Intro_Transition"));
+        if (!tr || !tr->st) tr = cx.globals.find(qbkey::key("Default_Intro_Transition"));
+        const qb::Value* tm = tr && tr->st ? tr->st->find(qbkey::key("time")) : nullptr;
+        if (!tm) return end("no intro transition time");
+        leadInS = -double(tm->number()) / 1000.0;
+        // Each highway's travel (scroll_time x p2_scroll_time_factor -
+        // destroy_time), as the song screen's highways give it.
+        for (int p = 0; p < 2; ++p) ms.travelMs[size_t(p)] = gemLeadMs(&cx.globals, nm.diff, true, 0, 0.0);
+    }
     auto match = std::make_unique<Match>();
     std::string err;
-    if (!match->start(chart, cx.tuning, &cx.globals, ms, 0, err)) return end("cannot start: " + err);
+    if (!match->start(chart, cx.tuning, &cx.globals, ms, bossProps, err)) return end("cannot start: " + err);
     for (int p = 0; p < match->players(); ++p) match->player(p).clearEvents();
     // The song's end as the song screen runs it (SongEnd, gameplay-guitar.md 8).
     SongEnd songEnd;
-    songEnd.start(SongEnd::endTimeMs(chart, song->useCoopNotetracks), kLeadInS * 1000.0, SongEnd::winDelayMs(cx.globals),
+    songEnd.start(SongEnd::endTimeMs(chart, song->useCoopNotetracks), leadInS * 1000.0, SongEnd::winDelayMs(cx.globals),
                   SongEnd::wonTransitionMs(cx.globals));
     songEnd.setBattle(ms.mode == GameMode::Battle);  // the sudden-death song end (Round 17)
 
@@ -319,7 +363,7 @@ bool replayTape(Context& cx, const std::string& path, std::string& group) {
     if (!in) return end("cannot open the tape");
     std::string line;
     std::vector<std::string> v;
-    double t = kLeadInS;
+    double t = leadInS;
     size_t n = 0;
     size_t randomLines = 0;  // lines whose random column is not empty (diagnostic)
     auto randomInfo = [&]() {
@@ -379,7 +423,7 @@ bool replayTape(Context& cx, const std::string& path, std::string& group) {
             heldMeter = match->player(0).stats().health;
             failedMatch = std::move(match);
             match = std::make_unique<Match>();
-            if (!match->start(chart, cx.tuning, &cx.globals, ms, 0, err)) return end("cannot restart: " + err);
+            if (!match->start(chart, cx.tuning, &cx.globals, ms, bossProps, err)) return end("cannot restart: " + err);
             for (int p = 0; p < match->players(); ++p) match->player(p).clearEvents();
             songEnd.start(SongEnd::endTimeMs(chart, song->useCoopNotetracks), -3000.0, SongEnd::winDelayMs(cx.globals),
                           SongEnd::wonTransitionMs(cx.globals));
@@ -430,7 +474,7 @@ bool replayTape(Context& cx, const std::string& path, std::string& group) {
         }
         // Revision 2 tapes (tapes.md "Random column revisions"): the battle
         // scripts' random requests take this line's `gen` values, in order.
-        if (ms.mode == GameMode::Battle) {
+        if (ms.mode == GameMode::Battle || boss) {
             // `"gen:<value>@attack"` / `"gen:<value>@string"`, each kind in order.
             std::deque<int32_t> attack, string;
             const std::string& rcol = v[6];
@@ -470,13 +514,20 @@ bool replayTape(Context& cx, const std::string& path, std::string& group) {
             return randomInfo();
         }
         Match& shown = k == 2 && failedMatch ? *failedMatch : *match;
-        for (int pi = 0; pi < shown.players(); ++pi) {
+        // A boss tape records player 1 only (the boss's columns are not taped).
+        for (int pi = 0; pi < (boss ? 1 : shown.players()); ++pi) {
             const std::vector<std::string>& w = pi ? v2 : v;
             Player& p = shown.player(pi);
             int hits = 0;
             for (const PlayerEvent& e : p.events())
                 if (e.kind == PlayerEvent::Kind::Hit) ++hits;
             p.clearEvents();
+            // A boss tape's two hit counters count the boss's hits too (tapes.md 1, the boss form).
+            if (boss) {
+                for (const PlayerEvent& e : shown.player(1).events())
+                    if (e.kind == PlayerEvent::Kind::Hit) ++hits;
+                shown.player(1).clearEvents();
+            }
             const PlayerStats& st = p.stats();
             struct Cmp {
                 size_t k;
@@ -598,7 +649,7 @@ int runReplay(const std::string& discPath, const std::string& tape, const std::s
         g.first += ok ? 1 : 0, ++g.second;
     }
     if (!folder.empty() || tapes.size() > 1)
-        for (const char* gname : {"guitar", "bass", "coop", "qp2p", "faceoff", "battle"})
+        for (const char* gname : {"guitar", "bass", "coop", "qp2p", "faceoff", "battle", "boss"})
             if (auto it = groups.find(gname); it != groups.end())
                 std::printf("%s: %zu of %zu tapes identical\n", gname, it->second.first, it->second.second);
     return same == tapes.size() && !tapes.empty() ? 0 : 1;

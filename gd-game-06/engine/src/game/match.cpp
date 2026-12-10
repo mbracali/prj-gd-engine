@@ -630,7 +630,9 @@ void Match::bossInput(Side& s, double now, double dtMs, FrameInput& in) {
     // CheckButtonsBoss: each planned note as it reaches the early edge of
     // the window; HOPO runs tapped 4 times, strummed on the 5th; the frets
     // held for the length + 1 s (CheckBossCutoff) [C 0x821096E8, 0x82109A78].
-    const double early = tuning_->checkTimeEarly * 1000.0;
+    // The early edge is check_time_early x 1000 + input_offset, as for every
+    // button checker (gameplay-notes-r2.md Round 23, "Which iterators use them").
+    const double early = tuning_->checkTimeEarly * 1000.0 + double(setup_.inputOffsetMs);
     if (s.botNext < s.live.notes.size() && s.live.notes[s.botNext].time <= now + early) {
         const TrackNote& n = s.live.notes[s.botNext];
         s.lastResponse = s.botNext;
@@ -644,8 +646,9 @@ void Match::bossInput(Side& s, double now, double dtMs, FrameInput& in) {
         if (s.botHold <= 0) s.botPattern = 0;
     }
     in = FrameInput{};
-    in.frets = s.botPattern;
-    in.strum = s.botStrum;
+    in.frets = s.botLateFrets;
+    in.strum = s.botLateStrum;
+    s.botLateFrets = s.botPattern, s.botLateStrum = s.botStrum;
     s.botStrum = false;
     // The boss's repairs (battle_whammy_attack / battle_broken_string, boss branches) [C].
     BattleSide& b = s.battle;

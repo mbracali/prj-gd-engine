@@ -90,3 +90,56 @@ Earlier status: not implemented. The replay (tests/replay.cpp) runs `Match` +
 `SongEnd` headless. The app's FrontEnd runs the fail menu from the
 scripts, but on wall-clock time with a worker preload, so it cannot give
 these frame counts.
+
+## Q3. Boss battle: when the boss fires, and the end after player 1's KO
+
+Needed to replay `bossjoe_boss-guitar-expert_bot_1` / `_2` (tapes.md 1,
+boss form). The spec has the boss meter (gameplay-guitar.md 10, step 4),
+the award (gameplay-notes-r2.md, "Battle: how an attack is awarded") and
+the checker's early edge (check_time_early x 1000 + input_offset, Round
+23). It has no rule for the boss bot itself: its hit model, when it fires
+a held card, or how the song ends when player 1's meter reaches 0.
+
+What the replay shows (Match in GameMode::Boss, p1 fed from the tape,
+`gen` picks fed):
+- Lines 0 to 1553 match, with the boss's checker judged one frame later
+  (as the autoplay, gameplay-guitar.md 2) and its hits counted in
+  `judged_hit_calls` / `hit_note_events`.
+- The boss draws pick 31 (Whammy) on the frame its phrase's gems are
+  made, holds it, and fires it on player 1. Player 1 is `bot` (whammy
+  0), so from then on every note is missed (44 misses, KO on line 2040).
+- The engine's current rule (first card fired 100 frames after the boss
+  gets it, a second at once) fires on line 1554 (18.4167 s): player 1's
+  tap judged on 1554 is still a hit (tape: no hit). Firing 1 or 2 frames
+  earlier (lines 1553 or 1552) makes every column of lines 0 to 2040
+  identical, including all 44 misses and the meter bits. So the tape
+  says "before line 1554" but cannot tell 1552 from 1553.
+- After the KO frame F = 2040 (26.516668441 s), the song clock holds for
+  12 lines (2041 to 2052), then steps 480 lines (2053 to 2532, +8.000 s),
+  first holds on 2533 (34.516668858 s) and the tape ends 180 lines
+  later. A one-player fail (G-28) steps at once, F + 1 to F + 480, with
+  no held lines.
+
+Questions:
+1. The boss's fire rule: on which frame does the boss press its fire
+   input after it is given its first card (counted how: frames, song
+   time, from the award frame or from the frame after)? When does it fire
+   a second card? Is the fire seen by player 1's judge on the same frame
+   (the boss's input step runs before player 1's) or the next?
+2. The boss's checker (hit model): is its input judged one frame after
+   the checker sets it, as the autoplay? Its HOPO rule, how long it holds
+   the frets, and when it repairs Broken String / Whammy (per-difficulty
+   speeds) are not in the spec either.
+3. The boss's attack pick: weights (which attacks the boss may draw, the
+   losing weight), and whether player 1 draws a pick for its own star
+   phrases in a boss battle. Whose pick is each `gen:<v>@attack` on the
+   tape (15 on line 1051, 31 on 1225, 23 on 1555)?
+4. The end when player 1's meter reaches 0 in a boss battle: which
+   transition runs, and why does the song clock hold for 12 frames
+   (2041 to 2052) before the 8,000 ms of steps? Do the 12 frames depend
+   on the frame rate or on something loaded?
+5. Confirm that `judged_hit_calls` and `hit_note_events` on a boss tape
+   count the boss's hits too (the tapes fit it on every line to 2040).
+
+Status: OPEN. The replay stops at line 1554 (the engine's 100-frame fire
+rule is kept: no value is chosen until answered).

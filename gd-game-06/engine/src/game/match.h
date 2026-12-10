@@ -239,6 +239,10 @@ public:
         size_t botNext = 0, lastResponse = 0;
         uint8_t botPattern = 0;
         bool botStrum = false;
+        // The checker's frets and strum of the frame before: judged one frame
+        // later, as the game's autoplay (gameplay-guitar.md 2).
+        uint8_t botLateFrets = 0;
+        bool botLateStrum = false;
         int botHammer = 0, botDelay = 100;
         double botHold = 0, botWhammyAt = 0, botBrokenAt = 0;
         std::vector<uint8_t> botMiss;  // per live note: frets the bot leaves out (ApplyBossBattleGemMisses)

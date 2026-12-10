@@ -16,6 +16,30 @@ byte-identical.
   identical recordings). `<inputs>` says what played: `bot` = the game's own
   autoplay; other input sets (and `seed<k>` for random input) are named by
   the lab when recorded.
+- Boss form: `<song>_boss-<p1 part>-<p1 difficulty>_<inputs>_<n>.jsonl`
+  (example: `bossjoe_boss-guitar-expert_bot_1.jsonl`). A boss battle
+  (`boss_battle` 1) on a song whose song-list props name a `boss`: player 1
+  plays the part and difficulty of the name (only `guitar` so far), player
+  2 is the game's own boss bot on the rhythm part, its tables read at
+  player 1's difficulty. `<inputs>` describes player 1's input.
+  - Lines are one-player lines (format 1 for `bot`; no `p2` object): the
+    boss's own columns are not recorded. A replay compares player 1's
+    columns only.
+  - `judged_hit_calls` and `hit_note_events` are game-wide on these
+    tapes: they count the boss's judged hits too (`bossjoe` line 667: 1
+    with no player 1 input; line 1050: 2, player 1's hit and the boss's).
+    Measured: every line 0 to 2040 of the `bossjoe` pair fits player 1's
+    hits plus the boss's.
+  - Lead-in: the quickplay intro transition of the tape's venue (stage.md
+    2.6, `<zone>_Intro_Transition.time`): z_hof 7,500 ms, so line 0 is
+    -7.483333332.
+  - The `gen:<v>@attack` values are fed in draw order, as in battle
+    (each pick made when a star phrase's gems are made). The lab entry
+    below calls them the boss's picks; the replay, which also gives
+    player 1 a pick per star phrase, draws them as player 1, boss, player
+    1 on `bossjoe` (15, 31, 23). Player 1's cards change no compared
+    column (the `bot` never fires), so whose pick each one is
+    (`UNKNOWN`) is not decided by this tape.
 - Recording conditions: one player, guitar (lead) part, quickplay, frame
   time fixed at exactly 1/60 s (every frame's measured time is 1/60 s; the
   game's own frame-time rules then apply). Song and difficulty are in the
