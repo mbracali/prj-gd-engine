@@ -6,6 +6,7 @@
 #include <cctype>
 #include <cstdio>
 #include <cstdlib>
+#include <cstring>
 #include <deque>
 #include <exception>
 #include <filesystem>
@@ -328,10 +329,16 @@ bool replayTape(Context& cx, const std::string& path, std::string& group) {
         // Revision 2 tapes (tapes.md "Random column revisions"): the battle
         // scripts' random requests take this line's `gen` values, in order.
         if (ms.mode == GameMode::Battle) {
-            std::deque<int32_t> gen;
-            for (size_t p = v[6].find("\"gen:"); p != std::string::npos; p = v[6].find("\"gen:", p + 5))
-                gen.push_back(int32_t(std::strtol(v[6].c_str() + p + 5, nullptr, 10)));
-            match.setRandomFeed(std::move(gen));
+            // `"gen:<value>@attack"` / `"gen:<value>@string"`, each kind in order.
+            std::deque<int32_t> attack, string;
+            for (size_t p = v[6].find("\"gen:"); p != std::string::npos; p = v[6].find("\"gen:", p + 5)) {
+                char* e = nullptr;
+                const int32_t value = int32_t(std::strtol(v[6].c_str() + p + 5, &e, 10));
+                const std::string kind(e, std::strcspn(e, "\""));
+                if (kind == "@attack") attack.push_back(value);
+                else if (kind == "@string") string.push_back(value);
+            }
+            match.setRandomFeed(std::move(attack), std::move(string));
         }
         // Tilt is not recorded (tapes.md 4): never tilted.
         // Won: nothing is left to judge (as the song screen's tick).

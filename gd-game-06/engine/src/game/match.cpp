@@ -425,7 +425,7 @@ int Match::select(int who) {
     }
     if (total <= 0) return 0;
     // One random integer in [0, total - 1] (gameplay-2p.md 3: battlemode_select's draw, generator A).
-    int r = random().draw(total);
+    int r = random().pick(ScriptRandom::Pick::Attack, total);
     // Sudden death: the draw is still made (generator A stays in step), then
     // the first loop step picks entry 7, DeathLick (gameplay-notes-r2.md Round 16).
     if (setup_.suddenDeath && setup_.mode == GameMode::Battle) return kDeathLick;
@@ -526,7 +526,12 @@ void Match::startAttack(int v, int card, int drain, double now) {
             if (b.broken[size_t(k)] == 0) free.push_back(k);
         if (free.empty())
             for (int k = 0; k < lanes; ++k) free.push_back(k);
-        const int k = free[size_t(std::uniform_int_distribution<int>(0, int(free.size()) - 1)(rng_))];
+        // A revision 2 tape's `gen:<value>@string`: taken as the index into
+        // the unbroken frets (how the script forms the fret from the value:
+        // UNKNOWN, tapes.md "Random column revisions"); else the old draw.
+        const int k = random().fed(ScriptRandom::Pick::String)
+                          ? free[size_t(std::clamp(int(random().pick(ScriptRandom::Pick::String, int(free.size()))), 0, int(free.size()) - 1))]
+                          : free[size_t(std::uniform_int_distribution<int>(0, int(free.size()) - 1)(rng_))];
         b.broken[size_t(k)] += p.repair[size_t(d)];
         break;
     }

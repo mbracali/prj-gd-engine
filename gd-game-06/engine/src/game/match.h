@@ -122,7 +122,9 @@ public:
     GameMode mode() const { return setup_.mode; }
     // --replay: the values the scripts' next random draws return (a revision
     // 2 tape line's `gen` values, tapes.md "Random column revisions").
-    void setRandomFeed(std::deque<int32_t> values) { random().setFeed(std::move(values)); }
+    void setRandomFeed(std::deque<int32_t> attack, std::deque<int32_t> string) {
+        random().setFeed(std::move(attack), std::move(string));
+    }
     // A player's autoplay bot miss rate (every n-th note missed, 0 = none;
     // Autoplay::setMissEvery). No effect on a player with no autoplay bot.
     void setAutoplayMiss(int player, int every) {

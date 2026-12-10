@@ -15,14 +15,23 @@ public:
     void seed(uint32_t s) { x_ = s, a_ = 314159265u, c_ = 178453311u; }
 
     // One draw for a range of n values: a value in [0, n - 1].
-    int32_t draw(int32_t n) {
-        // A replay's recorded draws come first (tapes.md "Random column
-        // revisions", revision 2: the line's `gen` values, in order).
-        if (!feed_.empty()) {
-            const int32_t v = feed_.front();
-            feed_.pop_front();
+    // The battle picks a revision 2 tape records (tapes.md "Random column
+    // revisions": `gen:<value>@attack`, `gen:<value>@string`).
+    enum class Pick { Attack, String };
+    // One battle pick: a replay's recorded value of that kind first (the
+    // line's next unused one), else a draw.
+    int32_t pick(Pick kind, int32_t n) {
+        std::deque<int32_t>& f = kind == Pick::Attack ? feedAttack_ : feedString_;
+        if (!f.empty()) {
+            const int32_t v = f.front();
+            f.pop_front();
             return v;
         }
+        return draw(n);
+    }
+    bool fed(Pick kind) const { return !(kind == Pick::Attack ? feedAttack_ : feedString_).empty(); }
+
+    int32_t draw(int32_t n) {
         x_ = a_ * x_ + c_;
         a_ = (a_ ^ x_) + uint32_t(int32_t(x_) >> 4);
         c_ = c_ + uint32_t(int32_t(x_) >> 3) - 269488144u;
@@ -33,11 +42,13 @@ public:
     // The three words (GetRandomSeeds / SetRandomSeeds keep them).
     void state(uint32_t& x, uint32_t& a, uint32_t& c) const { x = x_, a = a_, c = c_; }
     void setState(uint32_t x, uint32_t a, uint32_t c) { x_ = x, a_ = a, c_ = c; }
-    // --replay: the values the next draws return (one line's `gen` values;
-    // the unused ones are dropped when the next line's are set).
-    void setFeed(std::deque<int32_t> values) { feed_ = std::move(values); }
+    // --replay: the values the next picks of each kind return (one line's
+    // `gen` values; the unused ones are dropped when the next line's are set).
+    void setFeed(std::deque<int32_t> attack, std::deque<int32_t> string) {
+        feedAttack_ = std::move(attack), feedString_ = std::move(string);
+    }
 
 private:
     uint32_t x_ = 0, a_ = 0, c_ = 0;
-    std::deque<int32_t> feed_;
+    std::deque<int32_t> feedAttack_, feedString_;
 };
