@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: LicenseRef-GDE-PolyForm-NC-1.0.0-plus-terms
 // Guitar Dream Engine, https://github.com/mbracali/prj-gd-engine. See LICENSE and LICENSE-ADDITIONAL-TERMS.md.
 #include "render/hud2d.h"
+#include "render/hud_probe.h"
 
 #include <SDL3/SDL_log.h>
 
@@ -55,6 +56,7 @@ struct Item {
     std::array<uint8_t, 4> rgba{255, 255, 255, 255};
     float alpha = 1;
     float z = 0;
+    uint32_t probe = 0;  // the element's own texture for the HUD probe (0: tex)
 };
 
 }  // namespace
@@ -376,11 +378,13 @@ void Hud2D::draw(Canvas& c, const TextureCache& tex, double now) const {
             std::snprintf(n2, sizeof n2, "hud_score_light_2%s", suffix);
             const bool any = lights_ > 1;
             items.push_back(Item{K(n0), score.child(0, y), 0, 0, -1, -1});
-            items.back().z = 5;
+            items.back().z = 5, items.back().probe = K("hud_score_light_0");
             items.push_back(Item{K(n1), score.child(0, y), 0, 0, -1, -1});
             items.back().z = 5.1f, items.back().alpha = any && (lights_ & 1) && i == full ? 1.0f : 0.0f;
+            items.back().probe = K("hud_score_light_1");
             items.push_back(Item{K(n2), score.child(0, y), 0, 0, -1, -1});
             items.back().z = 5.2f, items.back().alpha = any && i < full ? 1.0f : 0.0f;
+            items.back().probe = K("hud_score_light_2");
         }
         char nixie[32];
         std::snprintf(nixie, sizeof nixie, "HUD_score_nixie_%d%c", mult_, multSp_ ? 'b' : 'a');
@@ -432,6 +436,7 @@ void Hud2D::draw(Canvas& c, const TextureCache& tex, double now) const {
             const_cast<Hud2D*>(this)->n_.missingTextures++;
             continue;
         }
+        if (HudProbe::get().active) HudProbe::get().texture(0, it.probe ? it.probe : it.tex);
         float w = it.w, h = it.h;
         if (w <= 0 || h <= 0) {
             int tw = 0, th = 0;
@@ -450,6 +455,7 @@ void Hud2D::draw(Canvas& c, const TextureCache& tex, double now) const {
         c.draw(q, 6, int(id.id), Blend::Alpha);
     }
 
+    if (HudProbe::get().active) HudProbe::get().endFrame();
     if (!text_) return;
     // Score text: num_a9, (222,70) in the score body, scale 1.1, right bottom, z 20,
     // font_spacing 5, shadow (3,3) black; past 5 digits the scale becomes
@@ -484,7 +490,10 @@ void Hud2D::draw(Canvas& c, const TextureCache& tex, double now) const {
         std::snprintf(b, sizeof b, "%d Note Streak!", combo_);
         drawAlert(c, comboText_, K("text_a6"), b, now, 0x12);
     }
-    if (readyText_.running(now) && ready_) drawAlert(c, readyText_, K("text_a6"), "Star Power Ready", now, 0x12);
+    if (readyText_.running(now) && ready_) {
+        drawAlert(c, readyText_, K("text_a6"), "Star Power Ready", now, 0x12);
+        if (HudProbe::get().active && readyText_.at(now).alpha > 0.002f) HudProbe::get().texts.insert({0, "Star Power Ready"});
+    }
 }
 
 void Hud2D::drawAlert(Canvas& c, const HudAnim& a, uint32_t font, const std::string& s, double now, uint32_t align) const {

@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: LicenseRef-GDE-PolyForm-NC-1.0.0-plus-terms
 // Guitar Dream Engine, https://github.com/mbracali/prj-gd-engine. See LICENSE and LICENSE-ADDITIONAL-TERMS.md.
 #include "render/hud2p.h"
+#include "render/hud_probe.h"
 
 #include <algorithm>
 #include <cmath>
@@ -363,11 +364,13 @@ void Hud2P::update(const Match& m, double now) {
 
 void Hud2P::draw(Canvas& c, const TextureCache& tex, const Match& m, double now) const {
     if (!started_) return;
+    if (HudProbe::get().active) HudProbe::get().twoPlayer = true;
     struct Item {
         uint32_t tex;
         Xf at;
         float w, h, jx, jy, z, alpha;
         bool fh, fv;
+        int inst = -1;  // its element instance (the HUD probe)
     };
     std::vector<Item> items;
     std::vector<Xf> xf(inst_.size());
@@ -466,16 +469,20 @@ void Hud2P::draw(Canvas& c, const TextureCache& tex, const Match& m, double now)
         // down, its card holes over the meter's top while the cards sit at
         // card_default_2/3_p1, the left of the p2 positions (GD06-120).
         items.push_back(Item{texKey, at, w, h, e.jx, e.jy, e.z, alpha, e.flipV[p], e.flipH[p]});
+        items.back().inst = int(k);
         if (e.tube) {
             // The tube's fill and full sprites [C 0x821164D0].
             const int t = num.kind == 5 ? num.n : 1;
             const float left = s.sp100 - kPerTube * float(t - 1);
             const float f = left >= kPerTube ? 1.0f : std::max(0.0f, left / kPerTube);
             const bool b = s.sp;
-            if (f > 0)
+            if (f > 0) {
                 items.push_back(Item{K(b ? "HUD_rock_tube_glow_fill_b" : "HUD_rock_tube_glow_fill"), at.child(0, e.tubeFillOff), 64 * e.bulb * 0.56f,
                                      16 * e.bulb * 3 * f, 0, 1, e.z + 0.1f, 1, false, false});
+                items.back().inst = int(k);
+            }
             items.push_back(Item{K(b ? "HUD_rock_tube_glow_full_b" : "HUD_rock_tube_glow_full"), at, w, h, e.jx, e.jy, e.z + 0.2f, f, false, false});
+            items.back().inst = int(k);
         }
     }
     // Battle: the hand's cards in battlemode_container (screen space): the top
@@ -520,6 +527,11 @@ void Hud2P::draw(Canvas& c, const TextureCache& tex, const Match& m, double now)
         if (!id.id) {
             const_cast<Hud2P*>(this)->n_.missingTextures++;
             continue;
+        }
+        if (it.inst >= 0 && HudProbe::get().active) {
+            // The instance and its containers (drawn when something in them is).
+            for (int k = it.inst; k >= 0; k = inst_[size_t(k)].parent)
+                HudProbe::get().instances.insert({inst_[size_t(k)].player, inst_[size_t(k)].el->id});
         }
         const float l = -(it.jx + 1) / 2 * it.w, t = -(it.jy + 1) / 2 * it.h;
         const float a = it.at.rot * float(M_PI) / 180, cs = std::cos(a), sn = std::sin(a);
@@ -582,7 +594,10 @@ void Hud2P::draw(Canvas& c, const TextureCache& tex, const Match& m, double now)
         char b[48];
         std::snprintf(b, sizeof b, "%d Note Streak!", al.comboN);
         hudalert::draw(c, text_, al.combo, K("text_a6"), b, now, 0x12);
-        if (al.readyOn) hudalert::draw(c, text_, al.ready, K("text_a6"), "Star Power Ready", now, 0x12);
+        if (al.readyOn) {
+            hudalert::draw(c, text_, al.ready, K("text_a6"), "Star Power Ready", now, 0x12);
+            if (HudProbe::get().active && al.ready.running(now) && al.ready.at(now).alpha > 0.002f) HudProbe::get().texts.insert({p, "Star Power Ready"});
+        }
     }
     // Co-op: the raise-axe prompt on the side of the player who has not
     // raised yet: P1 raised -> P2's (865,240)/(865,270), P2 -> P1's (415,..)
@@ -593,6 +608,10 @@ void Hud2P::draw(Canvas& c, const TextureCache& tex, const Match& m, double now)
         const float x = m.raiseAxeBy() == 0 ? 865.0f : 415.0f;
         text_(c, K("text_a6"), "Tilt guitar to trigger", x, 240, 0.7f * sc, white, 0x22, Hud2D::TextStyle{});
         text_(c, K("text_a6"), "Star Power", x, 270, 1.0f * sc, std::array<uint8_t, 4>{190, 225, 255, 255}, 0x22, Hud2D::TextStyle{});
+        if (HudProbe::get().active && sc > 0) {
+            HudProbe::get().texts.insert({m.raiseAxeBy() == 0 ? 1 : 0, "Tilt guitar to trigger"});
+            HudProbe::get().texts.insert({m.raiseAxeBy() == 0 ? 1 : 0, "Star Power"});
+        }
     }
 }
 
@@ -943,5 +962,6 @@ void Hud2P::drawAlertFrame(Canvas& c, const TextureCache& tex, int p, double now
         Hud2D::TextStyle ts;
         ts.sx = a.textSx / a.textSy;
         text_(c, K("text_a6"), a.text, cx + 1.5f, cy + 2.5f, a.textSy, {100, 0, 0, 255}, 0x22, ts);
+        if (HudProbe::get().active) HudProbe::get().texts.insert({p, a.text});
     }
 }

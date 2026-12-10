@@ -16,6 +16,7 @@
 #include <cstring>
 #include <fstream>
 #include <iterator>
+#include <map>
 #include <memory>
 #include <mutex>
 #include <set>
@@ -31,6 +32,8 @@
 #include "devaids/perf.h"
 #include "game/song_db.h"
 #include "script/globals.h"
+#include "render/hud_probe.h"
+#include "script/vm.h"
 #include "tests/walk.h"
 #include "ui/front_end.h"
 #include "ui/glitches.h"
@@ -119,6 +122,7 @@ public:
     void walkWindowSize(int w, int h) override;
     std::string walkScreenFit(const std::string& mode) override;
     int walkSongError() override { return songError_.stage; }
+    std::vector<HudElement> walkHudElements(bool& probed) override;
 
 private:
     bool loadData(const std::string& path);
@@ -1954,6 +1958,78 @@ void App::frame() {
     const double wallMs = double(SDL_GetTicksNS() - startNs_) / 1e6;
     captureMenuScreenshot(canvas_, wallMs, -1e9);  // no song
     canvas_.end();
+}
+
+// Gate 6's HUD probe (tests/walk.h): the disc's HUD elements of the song
+// playing or last played, mapped to what Hud2D / Hud2P drew (render/hud_probe.h).
+// Two players: Hud2P's element instances. One player: Hud2D draws by
+// texture, so the n-th element with a texture counts as drawn when that
+// texture was drawn at least n times in one frame; a container counts as
+// drawn when something in it was. The hud_screen_elements texts by their
+// Text; reset_hud_text sets each to alpha 0 at the song's start [C script],
+// so a text never drawn was kept invisible by the scripts.
+std::vector<WalkHost::HudElement> App::walkHudElements(bool& probed) {
+    probed = false;
+    const HudProbe& pr = HudProbe::get();
+    if (!pr.active || !front_ || !globals_) return {};
+    probed = true;
+    const qs::Vm& vm = front_->vm();
+    auto keyOf = [](const qb::Value* v) { return v && (v->type == qb::Type::Key || v->type == qb::Type::KeyPtr) ? v->key : 0u; };
+    const uint32_t mode = keyOf(vm.global(qbkey::key("game_mode")));
+    const bool boss = qs::Vm::number(vm.global(qbkey::key("boss_battle")), 0) != 0;
+    const char* set = "career_hud_2d_elements";  // setup_hud's choice [C script]
+    if (mode == qbkey::key("p2_coop") || mode == qbkey::key("p2_quickplay")) set = "coop_career_hud_2d_elements";
+    else if (mode == qbkey::key("p2_faceoff") || mode == qbkey::key("p2_pro_faceoff")) set = "faceoff_hud_2d_elements";
+    else if (mode == qbkey::key("p2_battle") || boss) set = "battle_hud_2d_elements";
+    const int players = pr.twoPlayer ? 2 : 1;
+    auto extend = [](uint32_t c, const std::string& suffix) {  // ExtendCRC
+        for (char ch : suffix) c = qbkey::detail::kTable[(c ^ uint8_t(qbkey::detail::lower(ch))) & 0xFF] ^ (c >> 8);
+        return c;
+    };
+    std::vector<HudElement> out;
+    const qb::Value* hs = vm.global(qbkey::key(set));
+    const qb::Value* els = hs && hs->st ? hs->st->find(qbkey::key("elements")) : nullptr;
+    if (els && els->arr) {
+        std::vector<const qb::Struct*> list;
+        for (const qb::Value& e : els->arr->values)
+            if (e.st) list.push_back(e.st.get());
+        for (int p = 0; p < players; ++p) {
+            std::vector<bool> drawn(list.size(), false);
+            std::map<uint32_t, int> seenTex;
+            for (size_t i = 0; i < list.size(); ++i) {
+                const uint32_t id = keyOf(list[i]->find(qbkey::key("element_id")));
+                if (pr.twoPlayer) drawn[i] = pr.instances.count({p, id}) > 0;
+                else if (const uint32_t t = keyOf(list[i]->find(qbkey::key("texture")))) {
+                    const int n = ++seenTex[t];
+                    auto it = pr.textureMax.find({0, t});
+                    drawn[i] = it != pr.textureMax.end() && it->second >= n;
+                }
+            }
+            if (!pr.twoPlayer)  // containers: drawn when a child is (children follow their parents in the list)
+                for (size_t i = list.size(); i-- > 0;)
+                    if (drawn[i])
+                        if (const uint32_t par = keyOf(list[i]->find(qbkey::key("element_parent"))))
+                            for (size_t j = 0; j < i; ++j)
+                                if (keyOf(list[j]->find(qbkey::key("element_id"))) == par) drawn[j] = true;
+            for (size_t i = 0; i < list.size(); ++i) {
+                const uint32_t id = keyOf(list[i]->find(qbkey::key("element_id")));
+                if (!id) continue;
+                const qb::Value* a = list[i]->find(qbkey::key("alpha"));
+                out.push_back({extend(id, "p" + std::to_string(p + 1)), bool(drawn[i]), a && a->number() <= 0.0f});
+            }
+        }
+    }
+    if (const qb::Value* scr = vm.global(qbkey::key("hud_screen_elements")); scr && scr->arr)
+        for (int p = 0; p < players; ++p)
+            for (const qb::Value& e : scr->arr->values) {
+                if (!e.st) continue;
+                const uint32_t id = keyOf(e.st->find(qbkey::key("id")));
+                const qb::Value* tx = e.st->find(qbkey::key("Text"));
+                if (!id) continue;
+                const bool d = tx && pr.texts.count({p, tx->str}) > 0;
+                out.push_back({extend(id, "p" + std::to_string(p + 1)), d, true});
+            }
+    return out;
 }
 
 int App::run() {

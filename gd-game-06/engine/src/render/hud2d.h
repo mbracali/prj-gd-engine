@@ -10,6 +10,7 @@
 #include <vector>
 
 #include "render/canvas.h"
+#include "render/hud_probe.h"
 
 class TextureCache;
 struct PlayerStats;
@@ -68,7 +69,7 @@ public:
     void setText(TextFn text, WidthFn width) { text_ = std::move(text), width_ = std::move(width); }
 
     // The song's start (current_starttime, ms): the intro's times count from it.
-    void setStart(double startMs) { startMs_ = startMs; }
+    void setStart(double startMs) { startMs_ = startMs, HudProbe::get().reset(); }  // a new song: the probe starts over
     // One game frame's state at song time `nowMs` (the driver: runs only on changes).
     void update(const PlayerStats& st, double nowMs);
     void draw(Canvas& c, const TextureCache& tex, double nowMs) const;
