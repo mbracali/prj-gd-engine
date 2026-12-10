@@ -639,6 +639,11 @@ void Match::bossInput(Side& s, double now, double dtMs, FrameInput& in) {
         s.botPattern = uint8_t(n.frets & ~s.botMiss[s.botNext]);
         if (n.hopo && s.botHammer < 4) ++s.botHammer, s.botStrum = false;
         else s.botStrum = true, s.botHammer = 0;
+        // A note with any response entry at -2 is not strummed (Round 30 2).
+        // UNKNOWN: what writes -2 (probably the forced misses of
+        // ApplyBossBattleGemMisses); we mark those as botMiss, so they count
+        // here; no other source is modelled.
+        if (s.botMiss[s.botNext] != 0) s.botStrum = false;
         s.botHold = n.length > 60 ? n.length / 1000.0 + 1.0 : 1.0;
         ++s.botNext;
     } else {
@@ -657,18 +662,22 @@ void Match::bossInput(Side& s, double now, double dtMs, FrameInput& in) {
         // The bar down between the boss's repairs, at rest (pushed, the dead
         // zone, Round 28 1) on each one: one rising edge per repair.
         in.whammy = -1.0f;
-        if (now - s.botWhammyAt >= boss_.whammySpeed[d]) s.botWhammyAt = now, in.whammy = 0.0f;
-    } else if (b.brokenMask && now - s.botBrokenAt >= boss_.brokenSpeed[d]) {
+        if (now - s.botWhammyAt > boss_.whammySpeed[d]) s.botWhammyAt = now, in.whammy = 0.0f;
+    } else if (b.brokenMask && now - s.botBrokenAt > boss_.brokenSpeed[d]) {
         s.botBrokenAt = now;
         in.frets = b.brokenMask;  // each broken fret pressed once
         b.lastRaw = 0;
     }
-    // Boss firing: a first card after 100 frames, a second at once [C 0x82108948].
+    // Boss firing (Round 30 1): the boss's check counts 100 frames from the
+    // frame after its card is given and fires on the next one, before player
+    // 1's input step. Our fires are applied after both input steps, so a
+    // card given on frame A fires here on A + 100 (the counter at 1), which
+    // player 1's judge sees from A + 101. A second card: at once.
     in.starPower = false;
     const size_t cards = b.cards.size();
     if (cards == 0) s.botDelay = 100;
     else if (cards == 1) {
-        if (s.botDelay > 0) --s.botDelay;
+        if (s.botDelay > 1) --s.botDelay;
         else in.starPower = true;
     } else if (cards == 2) {
         in.starPower = true;
@@ -1081,6 +1090,13 @@ bool SongEnd::frame(float deltaS, Match& m, double clockS) {
         if (add(deltaS)) stage_ = Stage::Paused;  // pausegame: the timer holds from the next frame
         return false;
     case Stage::Paused: return false;
+    case Stage::BossKoWait:
+        // The 0.2 s wait ends: UnPauseGame, then Transition_Play songlost.
+        if (tick(deltaS)) {
+            stage_ = Stage::TransitionWait, lostOutro_ = true;
+            wonT0_ = float(clockS) * 1000.0f, wonTimed_ = true;
+        }
+        return false;
     }
     return false;
 }

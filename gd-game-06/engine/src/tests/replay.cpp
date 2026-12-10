@@ -497,6 +497,8 @@ bool replayTape(Context& cx, const std::string& path, std::string& group) {
         if (playing && !songEnd.won()) match->frame(t * 1000.0, double(delta) * 1000.0, {fi, fi2});
         // Failed on this frame: the song-lost transition, then the timer stops (G-28).
         if (retrying) {
+        } else if (playing && ms.mode == GameMode::Boss && match->outcome() == Match::Outcome::Failed) {
+            songEnd.bossKo(SongEnd::lostTransitionMs(cx.globals), delta);  // pause, 0.2 s, then the transition (Round 30 5)
         } else if (playing && match->outcome() == Match::Outcome::Failed) songEnd.failed(SongEnd::lostTransitionMs(cx.globals), t);
         // A battle KO on this frame: the song-won transition from it (Round 19).
         else if (playing && ms.mode == GameMode::Battle && match->outcome() != Match::Outcome::None) songEnd.battleKo(t);

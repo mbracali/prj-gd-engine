@@ -356,6 +356,19 @@ public:
         stage_ = Stage::TransitionWait, transitionMs_ = ms, lostOutro_ = true;
         wonT0_ = float(clockS) * 1000.0f, wonTimed_ = true;
     }
+    // A boss battle's KO (player 1's meter at 0 or less on frame F, Round 30
+    // 5): the song-fail event pauses the game on F and waits 0.2 s (a float32
+    // countdown that counts F's own step and every later frame step, paused
+    // or not); on its end (F + 12 at 1/60 s) it unpauses and starts the
+    // song-lost transition as `failed` does, from that frame's clock. The
+    // song clock holds from F + 1 until the wait ends (`timerRuns` false).
+    // `deltaS`: this frame's step.
+    void bossKo(double ms, float deltaS) {
+        if (stage_ >= Stage::TransitionWait || stage_ == Stage::BossKoWait) return;
+        transitionMs_ = ms;
+        stage_ = Stage::BossKoWait, remainS_ = 0.2f;
+        tick(deltaS);
+    }
     // p2_battle KO (a player's meter at 0 or less on frame F): SongFailed ->
     // SongWon with battle_win = 1, which takes the plain song-won branch
     // (Transition_Play songwon, Transition_Wait, pausegame): the single-play
@@ -376,10 +389,10 @@ public:
     // False once the game is paused after the transition: from the next
     // frame on the song timer takes no step (the scripts' PauseGame; for
     // --replay, which runs no scripts).
-    bool timerRuns() const { return stage_ != Stage::Paused; }
+    bool timerRuns() const { return stage_ != Stage::Paused && stage_ != Stage::BossKoWait; }
 
 private:
-    enum class Stage { Start, ToEnd, MovieStop, WinDelay, Transition, TransitionWait, BattleShort, BattleLong, Paused };
+    enum class Stage { Start, ToEnd, MovieStop, WinDelay, Transition, TransitionWait, BattleShort, BattleLong, Paused, BossKoWait };
     bool longWaitEnded();
     // A script wait of `ms` (truncated to whole ms): each frame's delta is
     // added to its elapsed seconds as a 32-bit float, the frame it starts on
