@@ -102,8 +102,14 @@ once. Value = start + (end - start) x f(t):
 | `ease_in` | t² |
 | `ease_out` | 2t - t² |
 | `linear` | t |
-| none (default) | 3t² - 2t³ (each morph starts as `smooth`) |
-| `gentle` | 3t² - 2t³ (not a recognised name, so the morph stays `smooth`) |
+| none | the element's last motion (see below) |
+| `gentle` | the element's last motion (not a recognised name) |
+
+A screen element starts with `linear`. A morph that gives a recognised
+`motion` sets it for that element; a morph with no `motion` (or with
+`gentle`) keeps the element's current one, so on a fresh element it is
+`linear`, and after e.g. an `ease_in` morph it stays `ease_in`. (Camera
+morphs differ: each camera morph starts as `smooth`, `stage.md` 2.5.)
 
 Colour morphs interpolate each rgba channel the same way.
 `relative_scale` and `pos = { <pair> relative }` mark a scale or position

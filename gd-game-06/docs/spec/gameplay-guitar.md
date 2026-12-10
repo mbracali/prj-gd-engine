@@ -542,20 +542,23 @@ float, 1.0 at the song start. On a miss, in this order:
    sudden death) and for co-op / two-player quickplay when both
    difficulties are easy (20%) or both are easy or medium (10%); 0
    otherwise.
-3. Factor k from the meter before the miss: meter <= 0.6666 gives 1.35;
-   meter >= 1.3333 gives 0.85; otherwise 1.0.
+3. Factor k from the meter before the miss: meter <= 0.6666 (float
+   0.6665999889) gives the disc's 1.35, stored as the float with bits
+   0x3FACCCCC (1.3499999046, one step below float32(1.35) = 0x3FACCCCD);
+   meter >= 1.3333 gives 0.85 (float 0.8500000238); otherwise 1.0.
 4. Loss L = the difficulty's miss loss (MATCH G-25; the battle values in
    battle; player 2 uses its own difficulty). Boss battle: player 1 uses
    the boss loss x k; the boss uses meter - (its loss per note x 0.02),
    no factor.
 5. New meter = float32(float32(L x k) + meter).
 
-Checked on tapes: the 15 first misses of `dreampolice_expert_none-fail`
-(1.0 down to 0.1456001, k 1.0 then 1.35 from the 8th miss, at 0.6640002)
-and the green-zone miss of the `starpower` tapes (2.0 to 1.9592, k 0.85)
-follow step 5 exactly. The 16th to 18th misses (0.1456001 to 0.0808001,
-0.0160002, -0.0487998) come out one float step (7.5e-9) higher on the tape
-than step 5 gives; the cause is `UNKNOWN`.
+Checked on tapes: all 18 misses of `dreampolice_expert_none-fail` (1.0
+down to -0.0487998; k 1.0, then the red factor from the 8th miss, at
+0.6640002; the 15th to 18th give the float bits 3e151834, 3da57a8c,
+3c8312c0, bd47e258, as on the tape) and the green-zone miss of the
+`starpower` tapes (2.0 to 1.9592, k 0.85) follow step 5 exactly, with L =
+-0.048 as a float (-0.048000000417) and two separate roundings (a fused
+multiply-add gives other values).
 
 Fail: after the update the song fails when the new meter is <= 0 (a
 meter of exactly 0 fails), unless the viewer-camera no-fail switch is on.
