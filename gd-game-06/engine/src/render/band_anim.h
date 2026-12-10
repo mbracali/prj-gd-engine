@@ -183,6 +183,7 @@ private:
         BodyDone, TransitionDone, StrumDone, FaceDone, ChordRelease, ArmDone, Twist,  // scheduled
         ClipEvent,                                                                    // ped_animevents
         CountOff, CountOffTap, ArmsBack                                               // the drummer's count-off stick taps
+        , HiHat                                                                       // drums note 70, hi-hat count-off (stage.md R3-2)
     };
     struct Event {
         double t = 0;

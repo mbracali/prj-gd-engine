@@ -6,6 +6,7 @@
 
 #include <algorithm>
 #include <set>
+#include <cctype>
 #include <cmath>
 #include <cstdio>
 #include <string_view>
@@ -484,7 +485,10 @@ bool Animator::init(const Setup& s, std::string& error) {
         if (t < s.startMs) return;
         Event e;
         e.t = t, e.kind = k, e.a = a, e.b = b, e.params = p;
-        e.lead = k == Ev::Strum || k == Ev::Chord || k == Ev::Fret || k == Ev::CountOff || k == Ev::DrumArm || k == Ev::Cymbal;
+        // event_iterator's performance entries too: time_offset = gem_offset + 0
+        // (stage.md R3-1), an entry at T handled at T - gem_offset (360: T + 66).
+        e.lead = k == Ev::Strum || k == Ev::Chord || k == Ev::Fret || k == Ev::CountOff || k == Ev::DrumArm || k == Ev::Cymbal || k == Ev::Perf ||
+                 k == Ev::HiHat;
         fixed_.push_back(e);
     };
     if (guitarLike()) {
@@ -502,7 +506,7 @@ bool Animator::init(const Setup& s, std::string& error) {
     if (role_ == band::Role::Drummer) {
         // Drum_countoff_iterator (gameplay-notes-r2.md S1): drums note 70,
         // lead stick_tap_lead_time (640); none when the song's countoff is
-        // hihat01 / hihat02, none with two players (Band_PlaySimpleAnim
+        // hihat01 / hihat02 / hihat03 (case-insensitive, stage.md R3-2), none with two players (Band_PlaySimpleAnim
         // returns); each note 70 followed by another plays a tap, the one
         // after which comes another note is the last (the iterator returns).
         const qb::Value* np = g.find(K("current_num_players"));
@@ -510,7 +514,11 @@ bool Animator::init(const Setup& s, std::string& error) {
         if (const qb::Value* props = g.find(K("gh3_songlist_props")); props && props->st)
             if (const qb::Value* ss = g.field(*props->st, qbkey::key(s.chart->song)); ss && ss->st)
                 if (const qb::Value* co = ss->st->find(K("countoff")); co && co->type == qb::Type::String)
-                    hihat = co->str == "hihat01" || co->str == "hihat02";
+                {
+                    std::string c = co->str;
+                    for (char& ch : c) ch = char(std::tolower(static_cast<unsigned char>(ch)));
+                    hihat = c == "hihat01" || c == "hihat02" || c == "hihat03";
+                }
         if (std::getenv("GD06_TAPLOG"))
             SDL_Log("taps: drummer for %s: %s players, countoff %s, %zu drums notes", s.chart->song.c_str(), np ? std::to_string(int(np->number())).c_str() : "?",
                     hihat ? "hihat" : "not hihat", s.chart->drums.size());
@@ -526,6 +534,11 @@ bool Animator::init(const Setup& s, std::string& error) {
                 if (i + 1 >= d.size() || d[i + 1].note != 70) break;  // last_countoff: the iterator returns
             }
         }
+        // Drum_iterator, drums note 70 (stage.md R3-2): with a hi-hat count-off,
+        // countoff_hihat_r on the right arm, at the drum lead (note - 501 ms on 360).
+        if (hihat)
+            for (const ChartEvent& e : s.chart->drums)
+                if (e.note == 70) add(e.time - drumLead, Ev::HiHat, e.note, 0);
         for (const ChartEvent& e : s.chart->drums) {
             if ((e.note >= 37 && e.note <= 45) || (e.note >= 49 && e.note <= 57)) {
                 add(e.time - drumLead, Ev::DrumArm, e.note, 0);
@@ -827,7 +840,12 @@ void Animator::playClip(uint32_t clipKey, uint32_t stance, bool cycle, double t)
     schedule(t + std::max(kFrameMs, double(c->duration) * 1000.0), Ev::BodyDone, 0, 0, bodyGen_);
 }
 
-// handle_change_stance [C script].
+// handle_change_stance [C script]. Without no_wait only next_stance is
+// stored: the idle loop takes it when the playing clip ends (stage.md R3-1).
+// OPEN (L-R3-1): which A idles the original plays before the Complete Control
+// time-0 Stance_B, and the same-frame order of the performance event (T + 66)
+// and the loop's end-of-clip check; ours picks its own idles and handles the
+// earlier time first.
 void Animator::changeStanceEvent(uint32_t stance, bool noWait, double t) {
     const bool introish = stance == K("intro") || stance == K("intro_smstg") || stance == K("stance_frontend") ||
                           stance == K("stance_frontend_guitar");
@@ -1044,10 +1062,27 @@ void Animator::handle(const Event& e) {
                 if (a && (a->type == qb::Type::Key || a->type == qb::Type::KeyPtr)) return g_->find(a->key);
                 return g_->find(K("drummer_anims"));
             }());
-            drumArm_[e.a].play(clip(da ? keyOf(da->find(K(e.a ? "stickdown_r" : "stickdown_l"))) : 0), t, 0.6f);
+            // e.b: the blend in ms (the hi-hat count-off's drum_blend_out_time), else 0.6 s.
+            drumArm_[e.a].play(clip(da ? keyOf(da->find(K(e.a ? "stickdown_r" : "stickdown_l"))) : 0), t, e.b ? float(e.b) / 1000.0f : 0.6f);
             lastArmNote_[e.a] = 0;  // drummer_clear_arm_twist_value_delay 0
         }
         break;
+    case Ev::HiHat: {
+        // Drum_iterator on drums note 70 with a hi-hat countoff (stage.md R3-2):
+        // skipped while playing_special_anim; desired_twist = 0 (our twist is
+        // recomputed from the arm notes each frame); play_drummer_right_arm_anim
+        // countoff_hihat_r, blend 0.2, no delay; at its end +
+        // drummer_arm_blend_out_delay, stickdown_r cycled with drum_blend_out_time.
+        if (specialOnce_) break;
+        const qb::Struct* aa = drummerArmAnims();
+        const anim::Clip* c = aa ? clip(keyOf(aa->find(K("countoff_hihat_r")))) : nullptr;
+        if (!c) break;
+        drumArm_[1].play(c, t, 0.2f);
+        ++stats_.drumHits;
+        const int blendOut = int(std::lround(double(numOf(*g_, "drum_blend_out_time", 0.3f)) * 1000.0));
+        schedule(t + double(c->duration) * 1000.0 + double(armBlendOutDelay_) * 1000.0, Ev::ArmDone, 1, std::max(1, blendOut), ++armGen_[1]);
+        break;
+    }
     case Ev::Cymbal: {
         // Drum_cymbal_iterator: 44/56 cymbal1, 45/57 cymbal2, 43/55 cymbal3,
         // 41/53 and 42/54 cymbal4, cymbal_anims[0..3] [C script].
