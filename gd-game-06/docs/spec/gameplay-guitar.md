@@ -783,10 +783,39 @@ Checked once per frame per player while deploying is possible:
   frame with star power at 50 deploys on that frame; presses while active
   do nothing (`starpower`, `starpower2` tapes).
 - Tilt (kind A only): the tilt value is 0.0 unless the device has a tilt
-  sensor, then it is the sensor reading. Each frame with the tilt value <=
-  16.0 adds 1 to a counter; a frame above it resets the counter to 0. At 3
-  the star power deploys and the counter goes back to 0. Sensor units and
-  which direction is "up": `UNKNOWN`. Not taped.
+  sensor, then it is the sensor reading. Each frame with the tilt value at
+  the deploy level adds 1 to a counter; a frame above it resets the
+  counter to 0. At 3 the star power deploys and the counter goes back to
+  0. (Code reading of research 2 gave the level as "<= 16.0"; the
+  measured rule below is the one to implement.)
+- Tilt, measured (lab, 2026-12-10, controller 0 of subtype "guitar
+  alternate" (7), so the lab's guitar is kind A). The tilt sensor is the
+  right stick Y axis, a raw signed 16-bit value RY (-32768 to 32767):
+  1. b1 = (32767 - RY) >> 8 (integer, 0 to 255; RY 32767 gives 0, RY
+     -32768 gives 255).
+  2. tilt = float32((b1 - 78) / 77) for b1 <= 77, clamped at -1.0 (b1 0
+     and 1 both give -1.0); 0.0 for b1 78 to 178; float32((b1 - 178) /
+     77) for b1 179 to 255 (b1 255 gives +1.0). Measured over every b1
+     from 0 to 255 (for example b1 2 = -0.987012982, b1 77 =
+     -0.012987013, b1 179 = 0.012987013). The game reads b1 as 128 for
+     the whole 78 to 178 band (a dead zone); the tilt is 0.0 there
+     either way.
+  3. Deploy level: tilt = -1.0 (b1 0 or 1, RY >= 32256: the guitar neck
+     up). Star power deploys on the 3rd consecutive frame at -1.0, on
+     that frame (its line shows `star_power_active` 1); 2 frames do
+     not deploy. -0.987 (b1 2) on 6 frames in a row and +1.0 (b1 255,
+     the other direction) on 6 frames in a row do not deploy.
+  Tapes (format 5, `tapes.md`), star power 50 from line 3035 on, guitar
+  expert: `dreampolice_expert_tilt-2frames` (RY 32767 on lines 3100 and
+  3101: no deploy), `dreampolice_expert_tilt-3frames` (RY 32767 on lines
+  3100 to 3102: deploys on line 3102), `dreampolice_expert_tilt-near`
+  (RY 32000 = -0.987 on 3050 to 3055 and RY -32768 = +1.0 on 3070 to
+  3075: no deploy; RY 32256 = -1.0 on 3100 to 3102: deploys on 3102);
+  bass expert: `dreampolice_rhythm_expert_tilt-3frames` (RY 32767 on
+  lines 3000 to 3002, star power 50 from line 2800). The autoplay (bot)
+  never reads the tilt.
+- Which real devices report type 8, and the mapping for other devices:
+  `UNKNOWN`.
 - Drain step (from the code, research 2; MATCH G-22): from the second
   frame after the deploy, each frame computes in 32-bit floats, left to
   right: a = float32(rate x 1000.0); b = float32(frame delta /
@@ -902,5 +931,107 @@ scaling is not tested by an autoplay tape.
   which loses the rest of that earlier phrase (lab,
   `dreampolice_expert_overstrum-phrase`, line 2963); inside no phrase,
   nothing. The phrase's star count is not reset by an overstrum.
-- How long a gem stays on screen after its time: `UNKNOWN`.
+- How long a gem stays on screen after its time: with the autoplay (all
+  hit) its position is set until 0.067 to 0.083 s after the note time
+  (section 14, life in frames); for a missed note: `UNKNOWN`.
 
+
+## 14. Gem positions on the highway (measured)
+
+Lab, 2026-12-10, dreampolice, the game's autoplay (every note hit),
+frame time 1/60 s, no calibration, no Hyperspeed. Values are the
+arguments the game passes to each gem element's position and scale
+setters, once per frame:
+
+- **Space.** The highway's own 2D element space: x to the right, y
+  down, the highway's centre lane at x 640 (a 1280-unit-wide space; the
+  output resolution does not enter: the lab draws nothing). In two-player
+  modes (two-player quickplay, co-op, face-off) each player's gems use the
+  same coordinates in their own highway space (player 1 guitar and
+  player 2 bass give identical tables below); where each highway space is
+  placed on the screen is not measured here.
+- **Scale** is uniform (x and y equal).
+- **tau** = note time (chart ms / 1000) - the line's `song_time` (tape
+  column): the time left before the note. Values at a given tau are
+  linear interpolations between the two frames around it; the spread
+  over all gems is under 0.5 unit in y (y ranges below).
+- **Appearance.** A gem's first frame is the first frame with tau <=
+  T_vis: one player easy 2.4173 to 2.4177 s, expert 1.4173 to 1.4177 s;
+  two players expert 0.9173 to 0.9177 s (first-frame tau over all gems:
+  2.4010 to 2.4170, 1.4010 to 1.4170, 0.9010 to 0.9170). This is the
+  creation lead of section 13 (easy 2,500, expert 1,500, two players
+  expert 1,000 ms) - 66 ms (the platform gem offset), less one frame: a
+  gem is made on one frame and first moved on the next.
+- **Life.** The position is set on 150 frames (easy), 90 (expert), 60
+  (two players, expert) per gem (autoplay, notes hit), then no more.
+- **Spawn point.** On a gem's first frame the sustain trail (a second
+  element of the same note, x scale 0.6, its y scale the trail length)
+  is placed at the far end of the highway: one player x 576, 608, 640,
+  672, 704 (green to orange), y 305; two players x 572, 606, 640, 674,
+  708, y 385. The gem itself is already one frame along (table rows of
+  the highest tau).
+- **Sustain trail hold point.** While a sustain is held the trail's
+  position stays at: one player x 453.845428, 546.922729, 640,
+  733.077332, 826.154663, y 608.651306; two players x 490.197571,
+  565.098755, 640, 714.901184, 789.802368, y 629.213379.
+
+One player, expert (also the same values on venue z_Nipmuc, 263 gems):
+
+| tau (s) | y | scale | x green, red, yellow, blue, orange |
+| --- | --- | --- | --- |
+| 1.40 | 307.79 | 0.2544 | 575.0, 607.4, 640, 672.6, 705.1 |
+| 1.20 | 325.92 | 0.2829 | 567.6, 603.8, 640, 676.2, 712.4 |
+| 1.00 | 347.13 | 0.3162 | 559.0, 599.5, 640, 680.5, 721.0 |
+| 0.80 | 372.80 | 0.3566 | 548.8, 594.3, 640, 685.7, 731.2 |
+| 0.60 | 405.38 | 0.4078 | 535.7, 587.8, 640, 692.2, 744.3 |
+| 0.40 | 449.06 | 0.4764 | 518.0, 579.0, 640, 701.0, 762.0 |
+| 0.20 | 511.82 | 0.5751 | 492.8, 566.4, 640, 713.6, 787.2 |
+| 0.10 | 554.85 | 0.6427 | 475.5, 557.8, 640, 722.2, 804.5 |
+| 0.00 | 610.04 | 0.7294 | 453.3, 546.7, 640, 733.3, 826.6 |
+
+One player, easy (dreampolice easy uses green, red, yellow only):
+
+| tau (s) | y | scale | x green, red, yellow |
+| --- | --- | --- | --- |
+| 2.40 | 306.64 | 0.2526 | 575, 608, 640 |
+| 2.00 | 328.52 | 0.2870 | 567, 603, 640 |
+| 1.60 | 355.06 | 0.3287 | 556, 598, 640 |
+| 1.20 | 389.08 | 0.3821 | 542, 591, 640 |
+| 1.00 | 410.40 | 0.4156 | 534, 587, 640 |
+| 0.80 | 435.88 | 0.4557 | 523, 582, 640 |
+| 0.60 | 467.19 | 0.5049 | 511, 575, 640 |
+| 0.40 | 506.65 | 0.5669 | 495, 567, 640 |
+| 0.20 | 557.96 | 0.6476 | 474, 557, 640 |
+| 0.10 | 589.84 | 0.6978 | 461.5, 551, 640 |
+| 0.00 | 627.11 | 0.7562 | 446.5, 543, 640 |
+
+Two players, expert (two-player quickplay: player 1 guitar 80 gems and
+player 2 bass 60 gems give the same values to 0.05; face-off guitar /
+guitar, 176 gems, the same again):
+
+| tau (s) | y | scale | x green, red, yellow, blue, orange |
+| --- | --- | --- | --- |
+| 0.90 | 389.70 | 0.2763 | 570, 605, 640, 675, 710 |
+| 0.80 | 404.44 | 0.2959 | 565.5, 603, 640, 677, 714.5 |
+| 0.60 | 438.10 | 0.3406 | 554, 597, 640, 683, 726 |
+| 0.40 | 480.09 | 0.3965 | 540, 590, 640, 690, 740 |
+| 0.20 | 536.24 | 0.4712 | 521, 581, 640, 699, 759 |
+| 0.10 | 572.87 | 0.5199 | 509, 575, 640, 705, 771 |
+| 0.00 | 618.45 | 0.5805 | 494, 567, 640, 713, 786 |
+
+- The y and scale at a given tau differ between easy and expert (at tau
+  0: y 627.11 vs 610.04), so the drawn position is not the same function
+  of tau on every difficulty; the formula that maps tau, scroll time and
+  `game_speed` to these values is not derived here (the tables are the
+  check).
+- Face-off: every gem follows the two-player table. In the first 40 s
+  the face-off run sets 176 gem lives, while one player expert sets 145
+  in the same window: so the two face-off players together get fewer
+  gems than twice the chart, which fits gems drawn only for a player's
+  own face-off sections. Which player each gem belongs to is not
+  separable here (same coordinates); per-section counts: not checked.
+- Beat lines are separate elements on the same setters (x 640, scale
+  0.150 at y 305 when they appear, one player); not tabulated.
+- Lab files: `runs/d20/gem_{expert,easy,qp2p,faceoff}.txt` and
+  `runs/stage2/z_Nipmuc_dreampolice_bot_1.gem.txt` (single runs, not
+  tapes; the Nipmuc pair is identical except element addresses).

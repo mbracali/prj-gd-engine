@@ -68,7 +68,23 @@ Settings data and scripts (the native parts are marked `UNKNOWN`):
     20 % of E on easy, 10 % on medium, none on hard or expert;
   - co-op: 20 % of E when both players are on easy, 10 % when both are on
     easy or medium with at least one on medium, none otherwise.
-  How the meter behaves during that time: `UNKNOWN`.
+  How the meter behaves during that time (lab, 2026-12-10; code reading
+  in `gameplay-notes-r2.md` Round 24 (d)): misses still lower the meter
+  while it is above 0.5; a miss that finds it at or below 0.5 leaves it
+  unchanged until the invincible time ends.
+  - `dreampolice_coop-guitar-easy-bass-easy_early-miss` _1/_2 (both
+    players give no input before 30 s, then play every note): the shared
+    meter falls to 0.485900164 on line 1011 (8.87 s) and stays there
+    through every miss up to 30.13 s; the song is won (meter 2 at the
+    end).
+  - `dreampolice_qp2p-guitar-medium-bass-medium_early-miss` _1/_2 (player
+    1 no input before 30 s, player 2 none before 15 s): player 2's meter
+    stops at 0.472674698 (line 1193, 11.9 s); player 1's reaches
+    0.472674698 on line 1363 (14.73 s), is unchanged by its misses up to
+    line 1902 (23.717 s), then drops again on line 1928 (24.150 s,
+    0.436629713) and 1954, 2261, 2287. So the medium/medium invincible
+    time ends between song time 23.717 and 24.150 s (10 % of E; the
+    song's last note is at 239.036 s). Both players finish the song.
 - Song end: the song-end script waits for the last player to finish (in
   co-op, player 2's script waits for player 1). The "song won" event is
   broadcast once both have finished.

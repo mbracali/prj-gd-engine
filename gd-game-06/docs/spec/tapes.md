@@ -1,4 +1,4 @@
-# gd06 tapes (`.jsonl`), formats 1 to 4
+# gd06 tapes (`.jsonl`), formats 1 to 5
 
 A tape records one play of one song by the original game, one line per
 displayed frame, so the clean room can replay the same inputs and compare
@@ -125,6 +125,7 @@ byte-identical.
 | `total_notes` | int | notes judged so far (hit or missed) | compare |
 | `star_power_button` | int 0 or 1 | formats 2 and 3 (controller tapes): 1 = the star power button (BACK on the lab's guitar) is pressed in this frame; absent from `bot` tapes and from format 1 | feed |
 | `whammy_raw` | int -32768 to 32767 | format 3 only (controller tapes): the whammy bar position read by the game in this frame, the controller's raw signed 16-bit axis value (the lab's right stick X); 0 when the bar is not touched by the input; star power from the whammy depends on its changes (`gameplay-guitar.md` 7, MATCH G-17) | feed |
+| `tilt` | int -32768 to 32767 | format 5 only: the tilt sensor read by the game in this frame, the controller's raw signed 16-bit axis value (the lab's right stick Y); 0 when the input does not tilt. Tilt value and deploy rule: `gameplay-guitar.md` 11 (MATCH G-21, B-06) | feed |
 
 Numbers keep the original's 32-bit float values: compare `delta`, `score`,
 `star_power` and `meter` as 32-bit floats, `song_time` to 9 decimals.
@@ -144,7 +145,7 @@ In `bot` tapes the inputs are the game's own autoplay pattern (it never
 misses); whether the autoplay passes through the same hit-window check as a
 player is `UNKNOWN`, so `bot` tapes test scoring, meter and star power, not
 the window edges. Star power deploy input (button or tilt) is
-not in format 1. Format 2 = format 1 + the key `star_power_button` as the last key of every line; controller tapes (every `<inputs>` other than `bot`) recorded before 2026-12-09 are format 2. A one-frame press deploys star power on that frame (MATCH G-21); tilt is not recorded. Format 3 = format 2 + the key `whammy_raw` after `star_power_button` on every line; controller tapes recorded from 2026-12-09 on are format 3. Feed `whammy_raw` as the bar position of the frame; `whammy` (on/off) stays for comparison with format 1 and 2. A format 2 tape has no bar position: a replay of one cannot reproduce whammy star power (MATCH G-17). `bot` tapes stay format 1: the autoplay has no bar position and gains no star power from the whammy. Tapes are never converted between formats.
+not in format 1. Format 2 = format 1 + the key `star_power_button` as the last key of every line; controller tapes (every `<inputs>` other than `bot`) recorded before 2026-12-09 are format 2. A one-frame press deploys star power on that frame (MATCH G-21); formats 2 to 4 do not record tilt (format 5 does). Format 3 = format 2 + the key `whammy_raw` after `star_power_button` on every line; controller tapes recorded from 2026-12-09 on are format 3. Feed `whammy_raw` as the bar position of the frame; `whammy` (on/off) stays for comparison with format 1 and 2. A format 2 tape has no bar position: a replay of one cannot reproduce whammy star power (MATCH G-17). `bot` tapes stay format 1: the autoplay has no bar position and gains no star power from the whammy. Tapes are never converted between formats. Format 5 = format 3 + the key `tilt` after `whammy_raw` on every line; only tapes whose lab input tilts the guitar are format 5 (from 2026-12-10, 16:30: the `tilt-*` tapes). Feed `tilt` as the frame's raw tilt axis value and derive the tilt value from it (`gameplay-guitar.md` 11); a tape without the key has tilt 0 on every line. In format 4 (two players) the `p2` object of a format 5 player ends with `tilt` after `whammy_raw` the same way.
 
 
 ## Format 4: two players

@@ -22,6 +22,12 @@ section 5 below and `gameplay-guitar.md` 11 (star power). Everything not listed 
   besides note scrolling reads these two values: needs lab.
   - Tape that would prove it: `<song>_expert_faceoff-bot`, gem positions
     at the strike line.
+  - Lab (2026-12-10, `gameplay-guitar.md` 14): with two players, expert,
+    gems appear 0.9173 to 0.9177 s before the note (one player 1.4173 to
+    1.4177 s) and follow one table of y / scale / x against time to the
+    note, the same for player 1 and player 2 (two-player quickplay) and
+    in face-off; the two-player highway space differs from one player's
+    (spawn y 385 vs 305).
 - **Time in lead, resolved from code.** At the end of a two-player song,
   the time since the last lead change is added to the leading player's
   `time_in_lead`. That is the player recorded in
