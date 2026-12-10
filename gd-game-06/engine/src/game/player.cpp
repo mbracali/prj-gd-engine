@@ -21,10 +21,8 @@ constexpr double kSustainGateMs = 66.0;
 // the tempo at the note (dreampolice 108.5, movinout 184.0).
 constexpr double kSustainPointLeadMs = 50.0;
 // Star power from the whammy (gameplay-notes-r2.md G-17 / G-19, guitar
-// controller): resting_whammy_position's disc default (the per-controller
-// calibration in user_options is not applied: UNKNOWN how rightx scales);
-// a frame-to-frame change above 0.03 holds the gain for 5 frames.
-constexpr float kWhammyRest = -0.76f;
+// controller; how rightx scales: UNKNOWN): a frame-to-frame change above
+// 0.03 holds the gain for 5 frames.
 constexpr float kWhammyChange = 0.03f;
 constexpr int kWhammyHoldFrames = 5;
 constexpr float kStarPowerNeeded = 50.0f;  // [C 0x82112D7C]
@@ -263,7 +261,7 @@ void Player::starWhammy(Sustain& sus, double now, double dt) {
     if (sus.whammyFirst) sus.whammyLast = px, sus.whammyFirst = false;
     if (std::fabs(px - sus.whammyLast) > kWhammyChange) sus.whammyHold = kWhammyHoldFrames;
     if (sus.whammyHold > 0) {
-        const float K = rules_.coop ? tu_.starPowerWhammyAddCoop : tu_.starPowerWhammyAdd;
+        const float K = rules_.coopWhammyAdd ? tu_.starPowerWhammyAddCoop : tu_.starPowerWhammyAdd;
         const float beat = std::max(1.0f, t_.beatAt(float(now))) / 1000.0f;
         const float ratio = float(dt / 1000.0) / beat;
         addStarPower(K * ratio);
@@ -461,7 +459,8 @@ void Player::frame(double now, double dt, const FrameInput& raw) {
         beatMs_ = t_.beatAt(at), measureMs_ = t_.measureAt(at);
     }
     // G-17: px = (rightx - rest) / (1 - rest), 0 below the rest.
-    whammyPx_ = std::max(0.0f, (std::clamp(in.whammy, -1.0f, 1.0f) - kWhammyRest) / (1.0f - kWhammyRest));
+    const float rest = in.whammyRest < 1.0f ? in.whammyRest : -0.76f;  // a rest at the top would divide by 0
+    whammyPx_ = std::max(0.0f, (std::clamp(in.whammy, -1.0f, 1.0f) - rest) / (1.0f - rest));
     deployStarPower(now, in);
     const auto& notes = t_.notes;
     const size_t n = notes.size();

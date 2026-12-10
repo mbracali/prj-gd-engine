@@ -180,6 +180,7 @@ bool Match::start(const Chart& chart, const Tuning& tuning, const Globals* g, co
         case GameMode::Solo: break;
         case GameMode::Coop: {
             r.coop = true, r.negativeHealth = true, r.canFail = false;  // the Match fails on the average
+            r.coopWhammyAdd = !setup.coopCareer;
             // Invincibility by both difficulties: both easy 20 %, easy / medium 10 % [C calc_health_invincible_time].
             const int a = sides_[0].diff, b = sides_[1].diff;
             r.invinciblePct = (a == 0 && b == 0) ? tuning.healthInvincibleEasy : (a <= 1 && b <= 1) ? tuning.healthInvincibleMedium : 0;

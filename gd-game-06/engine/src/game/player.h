@@ -26,6 +26,10 @@ struct FrameInput {
     bool tiltDevice = false;
     float tiltValue = 0.0f;
     float whammy = 0;      // the bar position: raw axis / 32768 (-1 .. 1), 0 at rest (gameplay-guitar.md 7)
+    // The controller's whammy rest (G-17): user_options
+    // resting_whammy_position_device_<n> when calibrated, else the disc
+    // default -0.76. input/ fills it.
+    float whammyRest = -0.76f;
 };
 
 struct PlayerEvent {
@@ -69,6 +73,7 @@ struct PlayerRules {
     bool negativeHealth = false;      // co-op: a player's health may go below 0
     bool starPower = true;            // battle / boss: star phrases give cards instead [C 0x8211E704]
     bool coop = false;                // co-op Star Power rates; activation by both players (Match)
+    bool coopWhammyAdd = false;       // star_power_whammy_add_coop (2.5): p2_coop / p2_quickplay only, not p2_career (G-17 / G-19)
     float scoreScale = 1.0f;          // face-off: (base_p1 + base_p2) x 0.5 / base_p [C 0x8210B9A0]
     float invinciblePct = -1;         // the invincibility window in % of the song (-1: by own difficulty)
     // end_credits = 1 (the credits song after Through the Fire and Flames):

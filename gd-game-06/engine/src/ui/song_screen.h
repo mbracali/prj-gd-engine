@@ -42,6 +42,7 @@ struct SongSetup {
     uint32_t bossProps = 0;
     bool suddenDeath = false;
     bool coopNetworkDeploy = false;  // game_mode = p2_coop (MatchSetup::coopNetworkDeploy)
+    bool coopCareer = false;         // game_mode = p2_career (MatchSetup::coopCareer)
     // The VM's script generator A, shared by every draw (stage.md 2.2); the
     // battle choice draws from it. Null: the match's own.
     ScriptRandom* random = nullptr;

@@ -73,6 +73,9 @@ struct MatchSetup {
     // power deploys only through the network path, so offline a press shows
     // the raise-axe prompt and nothing activates.
     bool coopNetworkDeploy = false;
+    // game_mode = p2_career (co-op career): the whammy add stays
+    // star_power_whammy_add (3.3333), not _coop (gameplay-notes-r2.md G-17 / G-19).
+    bool coopCareer = false;
     bool endCredits = false;                       // end_credits = 1: no health loss [C 0x8210FD18]
     // Battle: sudden death (every new card Death Drain), the saved health [C GuitarEvent_SongWon].
     bool suddenDeath = false;
