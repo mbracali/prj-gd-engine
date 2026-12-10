@@ -1574,3 +1574,64 @@ runs once per player status, and these are its rules.
   can reuse the single-play songwon stop unchanged.
 - Differences from single play are not in the timing: the battle scripts
   are killed, and the winner text / movie are chosen by health.
+
+## Round 20 (`save_current_powerups_pN`; G-33 strike-frame end)
+
+### What `save_current_powerups_pN = <current_powerups_pN>` saves
+
+- `GuitarEvent_SongWon` is reached two ways:
+  - from the `song_won` gameplay event, through `event_spawner`, which
+    passes only its own parameters (`event_spawned` plus the event's
+    data);
+  - from `GuitarEvent_SongFailed` / the network fail handlers, with only
+    `battle_win = 1`.
+- The pad debug path calls it with no parameters.
+- No caller passes `current_powerups_p1` / `_p2`. The front end does not
+  copy the hands into a local of that name either: the hands exist only
+  as the globals `current_powerups_pN`. They are written in place with
+  `SetArrayElement ... globalarray` and read as `$current_powerups_pN`
+  everywhere else.
+- So `<current_powerups_pN>` names a parameter that is never present.
+  The same `<current_powerups_p1>` form appears only in the debug script
+  `print_powerup_arrays`.
+- Whether the VM falls back to the global for a missing `<name>` in a
+  struct value: UNKNOWN. The parameter read that was found (the
+  name-reading path) looks only in the script's own parameter set, with
+  no global fallback, and leaves the value empty (0). The runtime
+  struct-value builder itself was not located.
+- If there is no fallback, `change` gets an empty or absent value and
+  `save_current_powerups_pN` keeps its last value:
+  - [0, 0, 0] from `start_song` / `restart_song` for the first sudden
+    death;
+  - for a second sudden death, the same.
+- `save_num_powerups` IS saved correctly: it reads
+  `$player_status.current_num_powerups`, a global.
+- Effect: the sudden-death restore would give back the right NUMBER of
+  cards, all of attack 0 (Amp Overload).
+- Lab check: on the battle-bot tape, after the -3.0 s set-back, read
+  `current_powerups_pN` once the intro's HUD move restores the cards:
+  - all 0 means no fallback;
+  - the pre-end hands mean a fallback.
+
+### G-33: what ends the sustain on the strike frame
+
+- It is the EXTRA HIGHER FRET, in the hold step, before the strike is
+  judged. The new hit does not end it.
+- The per-frame hold check takes the held frets minus
+  `broken_string_mask`.
+  - For a single-fret sustain it keeps only that fret and the frets
+    ABOVE it; lower frets are ignored, so anchoring is allowed.
+  - It then requires an exact match with the sustain's pattern; chords
+    need an exact match of all frets.
+- Holding the sustain fret plus a higher fret therefore fails the match.
+  The hold ends through the release path: accrue and pay the due, no
+  finish payment.
+- That happens in the hold step, which runs before the input step
+  (Round 6). So the strike is judged after the sustain has already
+  ended, and the strike frame's payment is at the old multiplier.
+- The hit path never touches the hold. The only other forced end is a
+  per-player flag set at the end of the unnecessary-note handler (an
+  overstrum). It is cleared when a sustain starts, and the next hold
+  check ends the sustain through the same release path.
+- So an overstrum during a sustain also ends it, on the next frame's
+  hold step.
