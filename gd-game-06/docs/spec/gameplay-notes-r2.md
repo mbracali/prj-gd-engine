@@ -971,3 +971,23 @@ phrase**
 - Lab check: log `star_power_used`, the `star` field of the gems of
   notes 202-204, and the hit frame of each star note between 72.0 and
   74.9 s. The first frame where 204's gem loses `star` names the cause.
+
+### Round 10 lab result (research 1)
+
+- The tape's `star_power_active` column is `star_power_used` (the lab
+  reads that field), so premise (a) is out: it is 1 up to line 4939 and 0
+  from line 4940, where the amount reaches 0.
+- Premise "last star-gem hit during star power at 72.933 s" is wrong.
+  Phrase 3 (71,427 ms, 3,585 ms, 17 notes) is notes 188-204, and notes
+  196-201 are all hit with `star_power_used` = 1: 201 (74,245 ms) on line
+  4934 (74.250 s, amount 0.607). The gems of 202-204 (74,464 / 74,683 /
+  74,902 ms) exist from 72.964 / 73.183 / 73.402 s (note time - 1,500
+  ms), so they are on screen at that hit.
+- So the star hit of 201 on line 4934, with `star_power_used` = 1, sends
+  the change of star gems to plain gems, which strips 202-204, and 204's
+  hit on line 4973 pays no award. This is the code rule of (2) with the
+  right last star hit; no other cause is needed.
+- Not directly observed: the gems' `star` flags (no hook on the gem
+  objects) and the gem-change event itself (it does not go through the
+  hooked event natives; `star_power_off` does, on line 4941). A gem-flag
+  log needs the gem object layout.
