@@ -345,8 +345,10 @@ A strum (or a hammer-on fret change) judged on a frame with song time t
 hits a note at time n when t - n is from -0.050 s to +0.166 s: the disc's
 0.116 s early and 0.100 s late windows, both moved 0.066 s later by the
 input offset. Measured edges (controller tapes, isolated notes): -49.998
-ms hit, -50.998 ms missed; +165.669 ms hit, +166.669 ms missed. Whether
-each edge itself counts: `UNKNOWN` (no frame within 1 ms of it). A note
+ms hit, -50.998 ms missed; +165.669 ms hit, +166.669 ms missed. Both
+edges count (the early test is "<=", the late miss test a strict "<"),
+compared in the precision below; the kingofrock line 10220 is a frame
+exactly on the late edge, and its note is not missed there. A note
 nobody hits is counted missed on the first frame past n + 0.166 s.
 
 **Precision of the two edges** (from the code, research 2; checked on
@@ -664,9 +666,8 @@ Checked once per frame per player while deploying is possible:
   float32(star power - drain). At <= 0 it is set to 0 and star power
   ends. Rate 12.5 per measure (co-op below: 16.666601; tutorial 0).
   Measure = beats per measure x the beat length of section 4 step 1 (same
-  bar choice, an integer). Whether the script engine keeps a and b in
-  32-bit or 64-bit floats: `UNKNOWN` (2 or 3 frames per tape do not fit,
-  MATCH G-22).
+  bar choice, an integer). With this order and bar choice every drain
+  frame of the star power tapes (60 and 30 fps) replays identical.
 
 ### Two players (co-op)
 
