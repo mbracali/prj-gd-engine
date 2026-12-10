@@ -409,3 +409,36 @@ action.
   out by 3700 (700 / 3000). Developer 2's read is right.
 - That the native morph itself never blocks is inferred from the script
   pattern, not from reading the native.
+
+### L-U3. HUD score bulbs (halflit / allwaylit), from code
+
+The HUD's per-frame update drives them. Per HUD slot, it acts only on
+frames where the player's `current_run` differs from the value stored
+last time.
+
+- **Run used (n):** the player's `current_run`. In the co-op modes
+  (`p2_career`, `p2_coop`, `p2_quickplay`) there is one shared HUD (slot
+  p1), and n = p1 `current_run` + p2 `current_run` (the same sum as the
+  co-op multiplier, C3).
+- **Bulb count (m):** m = 10 if n > 30; n - 20 if n > 20; n - 10 if n >
+  10; else n. The compares are strict, so run 10, 20 or 30 shows 10
+  (all lit) and run 11 shows 1.
+- **Lighting:**
+  1. Every `halflit_i` and `allwaylit_i` (i = 1-5) is set to alpha 0.
+  2. k = truncate(m x 0.5).
+  3. If m is odd, `halflit_(k+1)` gets alpha 1.
+  4. `allwaylit_1` ... `allwaylit_k` get alpha 1.
+  5. `unlit_i` is untouched (always shown underneath).
+  - Example: m = 5 gives allwaylit_1-2 + halflit_3. m = 10 gives
+    allwaylit_1-5.
+- **Colour:** when the multiplier value changes, the textures of all 15
+  bulb elements (unlit / halflit / allwaylit of each bulb) are swapped:
+  - x1 and x2: `hud_score_light_0/1/2`;
+  - x3: `_green`;
+  - x4: `_purple`;
+  - star power active: `_blue`.
+- **Our hud_coop:** it must use the summed co-op run in slot p1. For
+  example, halflit_1/4/5 and allwaylit_3/4/5 appear only through
+  m = 1, 7, 9 and m >= 6.
+- **Tapes:** the coop tapes (`dreampolice_coop-guitar-expert-bass-expert_*`).
+  The HUD frame is checked against p1 + p2 runs.
