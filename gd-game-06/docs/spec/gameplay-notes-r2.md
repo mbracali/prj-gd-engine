@@ -531,3 +531,156 @@ last time.
 - **Lab check:** one original capture of each of the 3 shots, to fix the
   sign and the order, and to confirm whether the original frames the
   guitarist at all in `STAGE_High01`.
+
+## Round 6 (batch: G-33 order, G-19 start, G-23 scope, P-07, G-10)
+
+### G-33 follow-up. Frame order of the hold step and the input step
+
+- Spawned scripts run once per frame, newest first: a newly spawned
+  script is put at the front of the list and the frame walk starts at
+  the front.
+- The input step (`check_buttons_fast` / `GuitarInputLogicPerFrame`) is
+  spawned at song start. Each sustain gets its own `check_note_hold`,
+  spawned later by the hit of that sustain note, so it is newer. On
+  every frame after the strike, the hold step (`CheckNoteHoldPerFrame`)
+  runs BEFORE the input step of the same player.
+- On the strike frame itself, the hit spawns `check_note_hold` and runs
+  it at once, inside the input step, up to its first `Wait`. It waits
+  first if the player's `currently_holding` is still 1 (an older hold
+  still running); otherwise it runs `CheckNoteHoldInit`, then
+  `CheckNoteHoldWait` (and, if that returns false at once,
+  `CheckNoteHoldStart` and the first `CheckNoteHoldPerFrame`) before
+  waiting.
+- A script spawned during the walk is not run a second time in that
+  frame.
+- Consequence for the multiplier (G-33): a payment on frame f reads the
+  run as it stood at the end of frame f - 1. A strike on frame f that
+  changes the run is seen by the hold payment on frame f + 1.
+- `star_power_whammy` (G-19) is spawned right after `check_note_hold` by
+  the same hit, so it is newer still. Per frame the order is:
+  `star_power_whammy`, then `check_note_hold`, then the input step.
+- The order between player 1's and player 2's scripts: UNKNOWN (it
+  depends on their spawn order, which was not traced).
+- Tape: `dreampolice_expert_sustain-pct_1/_2`. A sustain held while the
+  10th, 20th or 30th note of the run is struck shows the step up one
+  frame late in the sustain points.
+
+### G-19 resolved. Start value of `time` in `star_power_whammy`
+
+- The hit of a note spawns `check_note_hold` and, when the gem is a
+  `star` gem, also `star_power_whammy`. Both get the same `time`,
+  `pattern`, `guitar_stream`, `song`, `array_entry`, `player_status`
+  and player; `star_power_whammy` also gets the gem's `last` flag.
+- L = the longest of the note's five per-fret lengths (entries 1 to 5
+  of the note, ms; on equal lengths the first counts).
+- B = the player's first beat length (ms): fretbar 1 time minus fretbar
+  0 time of `current_song_fretbar_array`, set when the input step
+  starts.
+- Start value: `time` = float32(L - float32(`whammy_shorten` x B)), ms.
+  `whammy_shorten` = 0.25.
+- `whammy_length` = (time / (scroll_time x 1000)) x
+  `whammy_units_per_second` x scroll_time, computed in float32
+  (`whammy_units_per_second` = 6.35).
+- If L <= 0.5 x B, then time = 0 and `whammy_length` = 0.
+- Neither script is spawned unless `whammy_length` > 0, so a star note
+  needs L > 0.5 x B (B > 0) to get `star_power_whammy`.
+- Tape: `dreampolice_expert_whammy_1/_2`. The first star sustain's
+  gains stop after time ms (time counts down by dt x 1000 per frame).
+
+### G-23 follow-up. Which gems `star_miss_note` and `change_stars_to_gems` change
+
+Gem state used here: each gem object on screen has a type (`gem`,
+`star` or `whammy`) and the player it belongs to. Each player has a
+current star window [S, E): from the song's star array, S = phrase
+start time, E = start + length.
+
+- **Window advance.** A gem is created as `star` only if its note time
+  is inside [S, E) when it is created. Before that test the window is
+  moved to the next phrase while E <= note time. The gem's `last` flag
+  = (next note time >= E).
+- **On a miss of a star note** (and the other star-miss paths: the
+  missed-note path for player 2, and the unnecessary-note path):
+  - If the missed note's time is inside [S, E), the window first
+    advances to the next phrase (S and E of the next entry; none left:
+    S = 10,000,000).
+  - Then `star_miss_note` turns every `star` gem of that player on
+    screen whose time is < S into a plain `gem`, with gem or
+    gem-hammer material (it also changes the gem's y offset).
+  - So it changes the rest of the missed phrase that is already on
+    screen, plus any older star gems. It never changes gems of the next
+    phrase.
+  - Gems of the missed phrase that are not created yet come out plain,
+    because their time is now < S.
+- **`change_stars_to_gems`:** sent on a star hit or star miss while
+  `star_power_used` = 1 (star power active). It turns EVERY `star` gem
+  of that player on screen into `gem` and removes its `star` and `last`
+  flags (no time filter, any phrase).
+- `whammy` objects are not changed by either mode.
+- Material of gems created while star power is active: not checked this
+  round (UNKNOWN).
+- Tape: `dreampolice_expert_wrong-extra_1/_2`, at a missed star note
+  mid-phrase. The following star gems of that phrase render plain and
+  the next phrase stays star.
+
+### P-07. Face-off and battle
+
+**Face-off (`p2_faceoff` / `p2_pro_faceoff`)**
+
+- Each player has a section array `<song>_faceoffp1` / `_faceoffp2`
+  (entries [start ms, length ms]). An empty array gives a first time of
+  1,000,000.
+- Every frame, at song time + `faceoff_time_offset_pN`: when a section
+  starts, that player's `gem_filler_enabled_time_on` / `_off` = start /
+  start + length. At the section end the counter moves to the next
+  entry; after the last one, the next time is 1,000,000.
+- So "who is active" is that player's own section array. Both players
+  can be active at once if their sections overlap. There is no hand-off
+  rule beyond the disc sections.
+- How the gem filler window changes the gems and the guitar volume
+  (`UpdateGuitarVolume`, `faceoffv_*`): UNKNOWN this round.
+- Not run in a boss battle.
+
+**Battle: how an attack is awarded**
+
+- In `p2_battle` (and the boss battle), hitting the `last` gem of a
+  star phrase runs `battlemode_ready` (boss battle: `bossbattle_ready`)
+  instead of the star power gain. G-23: no star power award in
+  `p2_battle`.
+- The attack it awards (the battle gem) is chosen when that phrase's
+  gems are created, by `battlemode_select`:
+  - It is a weighted draw over `battlemode_powerups`. Each attack uses
+    `weight_low` if it is the last selected attack or the queued next
+    attack; else `weight`; but `weight_losing` if the player's
+    `current_health` <= 0.5.
+  - `DifficultyUp` is excluded when the other player plays expert.
+  - The draw is one `GetRandomValue` in [0, total - 1]; the first
+    attack that drives the running total below 0 is chosen.
+  - During `battle_sudden_death`, selection is 7.
+  - No attack with weight > 0: selection 0.
+- At most `max_num_powerups` = 3 cards are held. A fourth award
+  replaces the newest card (`battlemode_ready` destroys card
+  count - 1).
+
+**Battle: the fire input**
+
+- It is the star power activation input. Guitar controller: tilt above
+  `star_tilt_threshold` (16.0) for `star_power_trigger_frames` (3)
+  frames in a row, or `select`. Pad: `select` or any d-pad direction.
+- In `p2_battle` the star meter >= 50 condition is skipped. Firing runs
+  `battle_trigger_on`, which does nothing with 0 cards and otherwise
+  uses the newest card (`current_powerups_pN[count - 1]`).
+- Steal and broken string take a separate script path.
+- Tapes: none exist for battle or face-off. New: a `p2_battle` tape
+  (format 4) with a tilt fire after the first completed phrase, and a
+  `p2_faceoff` tape.
+
+### G-10 follow-up. Other readers of chart bit 0x20
+
+- Searched the decompiled gameplay blocks (820D0000-8213FFFF) for tests
+  of 0x20. The only hits are unrelated: UI button bits, and the camera
+  look-at flag.
+- The note build's own test does not show in the decompiled text (it
+  was found in the assembly). So this text search is not exhaustive,
+  and other readers remain UNKNOWN.
+- An assembly-level search for the bit-extract forms is still to do.
+- Tape: `movinout_expert_hopo-rules_1/_2` (unchanged).
