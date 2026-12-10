@@ -113,6 +113,38 @@ bool BattleData::loadBoss(const Globals& g, uint32_t key, BossProps& out) const 
 Match::Match() = default;
 Match::~Match() = default;
 
+double gemLeadMs(const Globals* g, int difficulty, bool twoPlayers, double lagCalibration) {
+    // A note's gems are made when song time + T reaches its time (gameplay-
+    // notes-r2.md G-23 follow-up 2): T = (scroll_time - destroy_time) x 1000
+    // + the gem offset. scroll_time: the difficulty's, x p2_scroll_time_factor
+    // with two players, x the Hyperspeed cheat's scale.
+    static const char* const kDiff[4] = {"easy", "medium", "hard", "expert"};
+    static constexpr float kDefault[4] = {3.5f, 3.0f, 2.75f, 2.5f};
+    static constexpr float kHyper[5] = {0.88f, 0.83f, 0.78f, 0.73f, 0.68f};
+    const int d = std::clamp(difficulty, 0, 3);
+    auto num = [&](const char* name, float def) {
+        const qb::Value* v = g ? g->find(qbkey::key(name)) : nullptr;
+        return v && (v->type == qb::Type::Float || v->type == qb::Type::Int) ? v->number() : def;
+    };
+    float scroll = kDefault[d];
+    if (const qb::Value* props = g ? g->find(qbkey::key("difficulty_list_props")) : nullptr; props && props->st)
+        if (const qb::Value* dv = g->field(*props->st, qbkey::key(kDiff[d])); dv && dv->st)
+            if (const qb::Value* sv = dv->st->find(qbkey::key("scroll_time"))) scroll = sv->number();
+    if (twoPlayers) scroll *= num("p2_scroll_time_factor", 0.8f);
+    if (const int level = int(num("Cheat_Hyperspeed", -1)); level >= 1 && level <= 5) scroll *= kHyper[level - 1];
+    // The gem offset: time_gem_offset, or with a calibration value c > 999,
+    // video - audio (video = c mod 1000, at most 250 - audio; audio =
+    // trunc(c / 1000) - 1).
+    double offset = num("time_gem_offset", 0.0f);
+    if (lagCalibration > 999) {
+        const int c = int(lagCalibration);
+        const int audio = c / 1000 - 1;
+        const int video = std::min(c % 1000, 250 - audio);
+        offset = video - audio;
+    }
+    return double((scroll - num("destroy_time", 1.0f)) * 1000.0f) + offset;
+}
+
 bool Match::start(const Chart& chart, const Tuning& tuning, const Globals* g, const MatchSetup& setup, uint32_t bossProps, std::string& err) {
     setup_ = setup;
     tuning_ = &tuning;
@@ -171,7 +203,7 @@ bool Match::start(const Chart& chart, const Tuning& tuning, const Globals* g, co
         }
         s.player = std::make_unique<Player>(s.live, tuning, s.diff, setup.noFail && !(setup.mode == GameMode::Boss && i == 1),
                                             setup.inputOffsetMs);
-        s.player->setGemLeadMs(setup.travelMs[size_t(i)]);
+        s.player->setGemLeadMs(gemLeadMs(g, s.diff, n_ > 1, setup.lagCalibration));
     }
     // The rules per mode.
     for (int i = 0; i < n_; ++i) {

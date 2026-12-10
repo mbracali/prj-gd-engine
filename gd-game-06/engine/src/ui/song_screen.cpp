@@ -180,6 +180,7 @@ bool SongScreen::start(const Disc& disc, const Globals& g, const SongInfo& song,
     // input_offset = time_input_offset (the song's input_offset; the 360's
     // default -66 ms is left out, D7) - lag_calibration [C script gem_scroller].
     ms.inputOffsetMs = float(song.inputOffset - setup.lagMs);
+    ms.lagCalibration = setup.lagMs - setup.audioOffsetMs;  // the stored lag_calibration (the app adds the audio delay)
     whammyRest_ = setup.whammyRest;
     ms.speed = std::clamp(setup.speed, 0.1f, 1.0f);
     ms.random = setup.random;

@@ -353,7 +353,8 @@ bool easyChords(const NoteTrack& track, const Tuning& tu, PlayTotals& t, std::st
 // G-09: a chord strummed with an extra higher fret: no hit; a single note
 //   with an extra lower fret: hit.
 // G-26: a hit while star power is active gains health_change_star.
-// G-23: an overstrum with no note in reach mid phrase keeps the phrase.
+// G-23 round 9: an overstrum with no note in reach mid phrase loses the
+// phrase (keyed on the window: the last passed note is inside the current one).
 // G-17 / G-19: a single move of the bar on a held star sustain gains 5 frames.
 bool inputRows(const NoteTrack& track, const Tuning& tu, std::string& why) {
     const auto& notes = track.notes;
@@ -544,12 +545,20 @@ bool inputRows(const NoteTrack& track, const Tuning& tu, std::string& why) {
         }
         break;
     }
-    // G-23: an overstrum between two notes of one phrase, no note in reach.
+    // G-23 round 9: an overstrum between two notes of one phrase, no note in
+    // reach, the phrase still the current window: it is given up (one fewer).
     for (size_t i = 0; i + 1 < notes.size(); ++i) {
         const TrackNote& a = notes[i];
         if (a.phrase < 0 || notes[i + 1].phrase != a.phrase || a.sustain || notes[i + 1].time - a.time < 500) continue;
         const double mid = (a.time + notes[i + 1].time) / 2.0;
         if (notes[i + 1].time - mid <= tu.checkTimeEarly * 1000.0 + 2 * dt) continue;
+        // The phrase still the current window: no gem made past its end yet
+        // (gems are made 1500 ms ahead, the Player's default lead).
+        const ChartPhrase& ph = track.phrases[size_t(a.phrase)];
+        bool current = double(a.time) >= ph.time && double(a.time) < double(ph.time) + ph.length;
+        for (size_t j = i + 1; j < notes.size() && notes[j].time <= mid + 1500.0 && current; ++j)
+            current = notes[j].time < ph.time + ph.length;
+        if (!current) continue;
         auto play = [&](bool inject) {
             Player p(track, tu, 3, false);
             Autoplay ap(track, false);
@@ -563,9 +572,67 @@ bool inputRows(const NoteTrack& track, const Tuning& tu, std::string& why) {
             return p.stats();
         };
         const PlayerStats base = play(false), hit = play(true);
-        if (hit.overstrums != 1 || hit.phrasesCaptured != base.phrasesCaptured) {
+        if (hit.overstrums != 1 || hit.phrasesCaptured + 1 != base.phrasesCaptured) {
             why = "G-23: an overstrum mid phrase: " + std::to_string(hit.overstrums) + " overstrums, phrases " +
-                  std::to_string(hit.phrasesCaptured) + ", want " + std::to_string(base.phrasesCaptured);
+                  std::to_string(hit.phrasesCaptured) + ", want " + std::to_string(base.phrasesCaptured - 1);
+            return false;
+        }
+        break;
+    }
+    // G-23 change_stars_to_gems: star power active over a phrase's first two
+    // notes, ending before the third; the star hits under star power turn
+    // the phrase's gems on screen plain for good: the rest draw plain and the
+    // last note pays no +25 (the same phrase without star power pays it).
+    for (size_t a = 1; a + 3 < notes.size(); ++a) {
+        const int ph = notes[a].phrase;
+        if (ph < 0 || notes[a - 1].phrase == ph) continue;
+        size_t z = a;
+        while (z + 1 < notes.size() && notes[z + 1].phrase == ph) ++z;
+        if (z - a < 3 || notes[z].time - notes[a].time > 1400 || !notes[z].phraseLast) continue;
+        bool ok = z + 1 >= notes.size() || notes[z + 1].time - notes[z].time >= 400;
+        for (size_t k = a; k <= z && ok; ++k) ok = (k == a || notes[k].time - notes[k - 1].time >= 4 * dt);
+        if (!ok) continue;
+        struct Out { bool phrase = false, activeAtSecond = false, activeAtLast = true; int hits = 0; std::vector<bool> plain; };
+        auto play = [&](bool sp) {
+            Out o;
+            Player p(track, tu, 3, false);
+            p.setSongLengthMs(notes.back().time + 3000.0);
+            const double t0 = notes[a].time - 900.0;
+            p.startAt(t0);
+            if (sp) p.setStarPowerAmount(100);
+            size_t next = a;
+            uint8_t held = 0;
+            long f = 0;
+            for (double now = t0; now < notes[z].time + 200.0; now += dt, ++f) {
+                FrameInput in{};
+                in.starPower = sp && f == 2;
+                if (next <= z && double(notes[next].time) <= now + dt * 0.5) held = notes[next].frets, in.strum = true, ++next;
+                in.frets = held;
+                p.frame(now, dt, in);
+                for (const PlayerEvent& e : p.events()) {
+                    if (e.kind == PlayerEvent::Kind::StarPhrase) o.phrase = true;
+                    if (e.kind != PlayerEvent::Kind::Hit || e.note < int(a) || e.note > int(z)) continue;
+                    ++o.hits;
+                    if (e.note == int(a) + 1) {
+                        o.activeAtSecond = p.stats().starPowerActive;
+                        if (sp) p.setStarPowerAmount(0.001f);  // drains out on the next frame
+                    }
+                    if (e.note == int(z)) o.activeAtLast = p.stats().starPowerActive;
+                }
+                p.clearEvents();
+            }
+            for (size_t k = a; k <= z; ++k) o.plain.push_back(p.gemPlain(int(k)));
+            return o;
+        };
+        const Out base = play(false), sp = play(true);
+        bool restPlain = true;
+        for (size_t k = 2; k < sp.plain.size(); ++k) restPlain = restPlain && sp.plain[k];
+        if (!base.phrase || base.hits != int(z - a + 1) || sp.hits != int(z - a + 1) || !sp.activeAtSecond || sp.activeAtLast || sp.phrase ||
+            !restPlain) {
+            why = "G-23: star power ending mid phrase: phrase paid " + std::to_string(sp.phrase) + " (without star power " +
+                  std::to_string(base.phrase) + "), hits " + std::to_string(sp.hits) + "/" + std::to_string(z - a + 1) +
+                  ", active at the 2nd " + std::to_string(sp.activeAtSecond) + ", at the last " + std::to_string(sp.activeAtLast) +
+                  ", rest plain " + std::to_string(restPlain);
             return false;
         }
         break;

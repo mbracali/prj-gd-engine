@@ -66,6 +66,8 @@ struct MatchSetup {
     std::array<bool, 2> autoplay{false, false};
     std::array<bool, 2> autoplayFires{true, true};  // battle: autoplay fires its cards (walks: player 2 holds them in sudden death)
     std::array<double, 2> travelMs{1500, 1500};  // each highway's scroll_time - destroy_time (the fill look-ahead)
+    // user_options.lag_calibration as stored (its value c > 999 moves the gems: gemLeadMs).
+    double lagCalibration = 0;
     float hopoScale = 2.95f;
     bool noFail = false;
     bool useCoopTracks = false;                    // the song's use_coop_notetracks [C setup_gemarrays]
@@ -95,6 +97,9 @@ struct MatchSetup {
 // The players of one song and the rules between them: co-op's shared run
 // and Star Power, face-off's sections and score scale, battle's cards and
 // attacks, the boss bot. Rendering-free (L17); docs/modes.md.
+// How far ahead of the song time a note's gems are made (ms; gameplay-notes-r2.md G-23 follow-up 2).
+double gemLeadMs(const Globals* g, int difficulty, bool twoPlayers, double lagCalibration);
+
 class Match {
 public:
     Match();

@@ -155,9 +155,31 @@ void Player::overstrum(double now) {
     ++st_.overstrums;
     resetRuns();
     lastHitMask_ = 0;
-    // unnecessary_note does not reset the star phrase (gameplay-notes-r2.md
-    // G-23): only a missed star note does.
     changeHealth(false, now);
+    // unnecessary_note's star loss (gameplay-notes-r2.md round 9, G-23
+    // follow-up 3): keyed on the phrase window, not the gem. When the most
+    // recently passed note (hit or missed) lies inside the current star
+    // window, that phrase is given up (the window advances, star_miss_note
+    // turns its star gems plain), change_stars_to_gems first while star
+    // power is active. A note inside an earlier phrase, or in none: nothing.
+    // The current window: the first phrase whose end is past the newest
+    // gem made (gems are made gemLeadMs_ ahead, follow-up 2).
+    if (cur_ > 0 && cur_ - 1 < t_.notes.size()) {
+        const double at = double(t_.notes[cur_ - 1].time);
+        double newest = -1e18;
+        for (size_t j = cur_ - 1; j < t_.notes.size() && double(t_.notes[j].time) <= now + gemLeadMs_; ++j) newest = double(t_.notes[j].time);
+        for (size_t k = 0; k < t_.phrases.size(); ++k) {
+            const ChartPhrase& ph = t_.phrases[k];
+            const double end = double(ph.time) + ph.length;
+            if (end <= newest) continue;  // passed by the window
+            if (at >= double(ph.time) && at < end && !missedPhrase_[k]) {
+                if (st_.starPowerActive) starsToGems(now);
+                missedPhrase_[k] = true;
+                events_.push_back({PlayerEvent::Kind::StarMiss, int(cur_ - 1), now});
+            }
+            break;
+        }
+    }
     // The overstrum's last step sets 0x829E4C80[player] = 1 [C 0x8211FA10-
     // 0x8211FA14]: a sustain being held ends (updateSustain).
     overstrummed_ = true;
@@ -564,9 +586,9 @@ void Player::frame(double now, double dt, const FrameInput& raw) {
     // pending (gameplay-notes-r2.md G-16).
     if (cur_ < n && missedNow(cur_)) {
         miss(cur_, now);
+        ++cur_;  // the missed note is passed: unnecessary_note's "most recently passed note" (round 9)
         if (pendingMs_ >= 0) overstrum(now);
         pendingMs_ = -1;
-        ++cur_;
     }
     // Input during the lead-in (gameplay-guitar.md 1): a strum on a frame
     // whose song time is not above 0 does nothing (no meter loss, streak or
