@@ -294,8 +294,18 @@ does).
   0x3E022DE1). Doing the same in double precision gives 0.12712815, 1 ulp
   too high. Co-op uses K = 2.5 (`gameplay-bass.md` 2).
 - Only while a sustain of a star phrase is held (the note struck, its
-  frets held, before its finish or release: section 4), and not while
-  star power is active. The amount is capped at 100 (frames at 100 gain
+  frets held, not released: section 4), and not while star power is
+  active, and only for a fixed time after the strike that does not follow
+  the points. The gain runs on the frames after the strike frame while
+  the frame deltas summed since the strike (this frame included) are below
+  length - S, where S is the same 0.25 x first fret-bar spacing as the
+  points countdown (section 4). At 1/60 s that is 32 frames for a 655 ms
+  note on dreampolice (546.5 ms) and 19 frames for 429 ms (320.5 ms). After
+  that the bar may still move and the sustain may still pay points: no
+  more gain. It does not wait for the +66 ms gate. Fit by the replay on 6
+  of 6 star sustains of the whammy tape (line 1176 is the first frame it
+  decides). Not settled: the precision of the sum and `<` vs `<=` (no sum
+  lands on the limit). The amount is capped at 100 (frames at 100 gain
   nothing). The gain counts at once: it is not held back until the phrase
   is completed (star power rose from 0 to 0.64 during the first phrase,
   before its +25 completion bonus).
