@@ -42,6 +42,10 @@ struct Member {
     uint32_t skeleton = 0;         // the .ske key (Skeleton, or skeleton2 for outfit 2)
     int outfit = 1, style = 1;
     float scale = 1;               // the profile's uniform scale [C script create_guitarist]
+    // get_start_node_id's member name: <zone>_TRG_Waypoint_<waypoint>_start
+    // (guitarist, bassist, rhythm, drummer, vocalist, vocalist2; 2 players:
+    // guitarist_player1 / guitarist_player2); empty: the role's [C script].
+    std::string waypoint;
 };
 
 // The band of a one-player song in `zone` (create_band with

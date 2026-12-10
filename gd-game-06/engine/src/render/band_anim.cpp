@@ -366,7 +366,9 @@ bool Animator::init(const Setup& s, std::string& error) {
     fingerPress_ = numOf(g, "finger_press_blend_time", 0.07f), fingerRelease_ = numOf(g, "finger_release_blend_time", 0.2f);
     fretBlend_ = numOf(g, "fret_blend_time", 0.1f), drumBlend_ = numOf(g, "drum_blend_time", 0.1f);
     armBlendOutDelay_ = numOf(g, "drummer_arm_blend_out_delay", 0.25f), twistRate_ = numOf(g, "drummer_twist_rate", 0.05f);
-    const double strumLead = qbInt(g, K("strum_anim_lead_time"), 250), drumLead = qbInt(g, K("drum_anim_lead_time"), 150);
+    const double strumLead = qbInt(g, K("strum_anim_lead_time"), 250), drumLead = qbInt(g, K("drum_anim_lead_time"), 567);
+    // Drum_cymbal_iterator's lead: cymbal_anim_lead_time (100 ms) (stage.md 3.3).
+    const double cymbalLead = qbInt(g, K("cymbal_anim_lead_time"), 100);
 
     const qb::Struct* prof = model_->member.profile;
     stance_ = nextStance_ = prof ? keyOf(prof->find(K("stance"))) : K("stance_a");
@@ -447,19 +449,21 @@ bool Animator::init(const Setup& s, std::string& error) {
     };
     if (guitarLike()) {
         const bool guitar = role_ == band::Role::Guitarist || s.guitarPart;
-        const std::vector<ChartNote>& notes = s.chart->notes(guitar ? Part::Guitar : Part::Rhythm, 3);
+        const std::vector<ChartNote>& notes = s.partNotes ? *s.partNotes : s.chart->notes(guitar ? Part::Guitar : Part::Rhythm, 3);
         for (const ChartNote& n : notes) {
             if (n.length > 0) add(n.time - strumLead, Ev::Strum, n.length, 0);
             add(n.time - strumLead, Ev::Chord, n.frets & 0x1F, n.length);
         }
+        // Fret positions: 118-127 guitar, 101-110 bass, 84-93 rhythm (stage.md 3.3).
+        const int fretLo = s.fretLo ? s.fretLo : guitar ? 118 : 101;
         for (const ChartEvent& e : s.chart->anim)
-            if (guitar ? (e.note >= 118 && e.note <= 127) : (e.note >= 101 && e.note <= 110)) add(e.time - strumLead, Ev::Fret, e.note, 0);
+            if (e.note >= fretLo && e.note <= fretLo + 9) add(e.time - strumLead, Ev::Fret, e.note, 0);
     }
     if (role_ == band::Role::Drummer) {
         for (const ChartEvent& e : s.chart->drums) {
             if ((e.note >= 37 && e.note <= 45) || (e.note >= 49 && e.note <= 57)) {
                 add(e.time - drumLead, Ev::DrumArm, e.note, 0);
-                add(e.time, Ev::Cymbal, e.note, 0);
+                add(e.time - cymbalLead, Ev::Cymbal, e.note, 0);
             }
         }
     }
@@ -923,7 +927,12 @@ void Animator::handle(const Event& e) {
         const int arm = e.a <= 45 ? 0 : 1;
         char name[16];
         std::snprintf(name, sizeof name, "track_%d", e.a);
-        const qb::Struct* da = structOf(g_->find(K("drummer_anims")));
+        const qb::Struct* da = structOf([this]() -> const qb::Value* {
+                // The drummer's arm_anims: the profile's (JoeyK: drummer_anims_JoeyK), else Drummer_anims (create_drummer) [C script].
+                const qb::Value* a = model_->member.profile ? model_->member.profile->find(K("arm_anims")) : nullptr;
+                if (a && (a->type == qb::Type::Key || a->type == qb::Type::KeyPtr)) return g_->find(a->key);
+                return g_->find(K("drummer_anims"));
+            }());
         const qb::Value* arr = da ? da->find(K(name)) : nullptr;
         if (!arr || arr->type != qb::Type::Array || !arr->arr || arr->arr->values.empty()) break;
         const anim::Clip* c = clip(keyOf(&arr->arr->values[random(uint32_t(arr->arr->values.size()))]));
@@ -936,7 +945,12 @@ void Animator::handle(const Event& e) {
     }
     case Ev::ArmDone:
         if (e.gen == armGen_[e.a]) {
-            const qb::Struct* da = structOf(g_->find(K("drummer_anims")));
+            const qb::Struct* da = structOf([this]() -> const qb::Value* {
+                // The drummer's arm_anims: the profile's (JoeyK: drummer_anims_JoeyK), else Drummer_anims (create_drummer) [C script].
+                const qb::Value* a = model_->member.profile ? model_->member.profile->find(K("arm_anims")) : nullptr;
+                if (a && (a->type == qb::Type::Key || a->type == qb::Type::KeyPtr)) return g_->find(a->key);
+                return g_->find(K("drummer_anims"));
+            }());
             drumArm_[e.a].play(clip(da ? keyOf(da->find(K(e.a ? "stickdown_r" : "stickdown_l"))) : 0), t, 0.6f);
             lastArmNote_[e.a] = 0;  // drummer_clear_arm_twist_value_delay 0
         }
@@ -947,7 +961,10 @@ void Animator::handle(const Event& e) {
         const int n = e.a >= 49 ? e.a - 12 : e.a;
         const int which = n == 44 ? 0 : n == 45 ? 1 : n == 43 ? 2 : (n == 41 || n == 42) ? 3 : -1;
         if (which < 0) break;
-        const qb::Value* ca = g_->find(K("cymbal_anims"));
+        // The drummer's cymbal_anims: the profile's, else the global (create_drummer) [stage.md 3.3; C script].
+        const qb::Value* ca = model_->member.profile ? model_->member.profile->find(K("cymbal_anims")) : nullptr;
+        if (ca && (ca->type == qb::Type::Key || ca->type == qb::Type::KeyPtr)) ca = g_->find(ca->key);
+        if (!ca) ca = g_->find(K("cymbal_anims"));
         if (!ca || ca->type != qb::Type::Array || !ca->arr || size_t(which) >= ca->arr->values.size()) break;
         if (const anim::Clip* c = clip(keyOf(&ca->arr->values[size_t(which)]))) {
             cymbal_[which].play(c, t, drumBlend_);

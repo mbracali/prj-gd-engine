@@ -4,6 +4,9 @@
 
 #include <algorithm>
 #include <cmath>
+#include <cstdlib>
+
+#include <SDL3/SDL_log.h>
 #include <string>
 
 #include "data/qbkey.h"
@@ -147,7 +150,7 @@ void Highway2D::setStart(double startMs, double firstMs) {
     startMs_ = startMs;
     // The container waits at y 720 for the intro's highway_start_time
     // (fastintro -2000 ms); a start already past it begins raised [C scripts].
-    containerY_ = 720, riseV_ = -720, riseK_ = 1, rising_ = false, rippled_ = 0;
+    containerY_ = 720, riseV_ = -720, riseK_ = 1, rising_ = false, rippled_ = 0, riseAcc_ = 0;
     pixels_ = {};
     if (firstMs > startMs + 1000) containerY_ = 0, rippled_ = 6;
 }
@@ -352,16 +355,27 @@ SDL_Color Highway2D::surfaceTint(double now) const {
 void Highway2D::step(const PlayerStats& st, double now, double dt, bool battleRules, bool twoPlayerModes) {
     // move_highway_2d: from highway_start_time (fastintro -2000), each game
     // frame y += v dt, v *= k, k -= 0.00044, until y <= 0 [C script].
-    if (!rising_ && containerY_ > 0 && now > startMs_ - 2000) rising_ = true;
-    if (rising_ && containerY_ > 0) {
-        containerY_ += riseV_ * float(dt / 1000.0);
+    // The script steps once a game frame (1/60 s on the original); stepped
+    // the same way here at any frame rate (at 240 fps a step a frame left
+    // the highway stuck half way: k goes negative before y reaches 0).
+    if (!rising_ && containerY_ > 0 && now > startMs_ + intro_.highwayStart) rising_ = true, riseAcc_ = 1000.0 / 60.0;
+    else if (rising_) riseAcc_ += dt;
+    while (rising_ && containerY_ > 0 && riseAcc_ >= 1000.0 / 60.0 - 1e-6) {
+        riseAcc_ -= 1000.0 / 60.0;
+        containerY_ += riseV_ * float(1.0 / 60.0);
         riseV_ *= riseK_;
         riseK_ -= 0.00044f;
-        if (containerY_ <= 0) containerY_ = 0, rising_ = false;
+        if (containerY_ <= 0) {
+            containerY_ = 0, rising_ = false;
+            if (std::getenv("GD06_INTROLOG")) SDL_Log("intro: highway in place at %.0f ms", now - startMs_);
+        }
     }
     // intro_buttonup_ripple: from button_ripple_start_time (-800), one button
     // a button_ripple_per_button_time (100 ms) [C script].
-    while (rippled_ < 6 && now >= startMs_ - 800 + 100.0 * (rippled_ + 1)) {
+    // button_ripple_per_button_time 0: no ripple (intro_buttonup_ripple returns).
+    while (intro_.ripplePer > 0 && rippled_ < 6 && now >= startMs_ + intro_.rippleStart + intro_.ripplePer * (rippled_ + 1)) {
+        if (std::getenv("GD06_INTROLOG") && (rippled_ == 0 || rippled_ == 5))
+            SDL_Log("intro: ripple step %d at %.0f ms", rippled_ + 1, now - startMs_);
         if (rippled_ < 5) pixels_[size_t(rippled_)] = buttonUpPixels_;
         ++rippled_;
     }

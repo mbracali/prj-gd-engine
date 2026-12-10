@@ -106,6 +106,11 @@ public:
         uint32_t seed = 1;
         double startMs = 0;  // when the member is created (the song's lead-in)
         bool guitarPart = true;  // the bassist plays the guitar part (song bassist Morello / Slash) [C script]
+        // A member reading another part (stage.md 3.3: the Rhythm member reads
+        // aux_, or the bassist when the song has rhythm_track = 1): its expert
+        // notes, and the first of its ten fret-position anim notes (84 rhythm).
+        const std::vector<ChartNote>* partNotes = nullptr;
+        int fretLo = 0;
         // The menus' members (ui/menu_objects.h): the stance of the member's
         // info struct at its creation (0: the profile's) [C script create_guitarist].
         uint32_t stance = 0;

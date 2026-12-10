@@ -135,9 +135,10 @@ void Hud2D::update(const PlayerStats& st, double now) {
         for (auto& t : bigTube_) t.rest = V2{0, 0};
         // move_2d_elements_to_default, then the settle [C script intro_hud_move].
         // (current_intro times count from current_starttime.)
-        const double t0 = startMs_;
-        rock_.add(t0 + kHudIn, kHudMove, V2{kRockX, kRockY}, 0, 1, 0, now);
-        score_.add(t0 + kHudIn, kHudMove, V2{kScoreX, kScoreY}, 0, 1, 0, now);
+        // hud_start_time / hud_move_time (screens.md 4); the settle follows the move in.
+        const double t0 = startMs_ + (intro_.hudStart - kHudIn) + (intro_.hudMove - kHudMove);
+        rock_.add(startMs_ + intro_.hudStart, intro_.hudMove, V2{kRockX, kRockY}, 0, 1, 0, now);
+        score_.add(startMs_ + intro_.hudStart, intro_.hudMove, V2{kScoreX, kScoreY}, 0, 1, 0, now);
         rock_.add(t0 - 200, 100, V2{kRockX - 50, kRockY}, -5, 1, 0, now);
         score_.add(t0 - 200, 100, V2{kScoreX + 50, kScoreY}, 0, 1, 0, now);
         rock_.add(t0 - 100, 125, V2{kRockX + 25, kRockY}, 5, 1, 0, now);

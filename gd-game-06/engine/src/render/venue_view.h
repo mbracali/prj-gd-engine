@@ -87,6 +87,7 @@ public:
         size_t drawsLastFrame = 0;
         size_t gh3Meshes = 0, fallbackMeshes = 0;  // drawn with GH3's shaders / the approximation
         size_t housings = 0;
+        size_t bloomMeshes = 0;  // meshes whose material writes stencil 1 (simple_bloom's materialfilter reads them)
         size_t raytraced = 0;  // `volume` beam draws (all frames)
         size_t projected = 0;  // projector pool draws (all frames)
     };

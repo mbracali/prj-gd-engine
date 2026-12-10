@@ -385,6 +385,34 @@ void addGameNatives(FrontEnd& fe, const Disc& disc, TextureCache& textures) {
             // starttime, as startScroller reads it (bossdevil without devil_finish_restart: 0).
             pr.startMs = std::max(0.0, double(Vm::number(Vm::param(p, K("starttime")), 0)));
             if (song && song->key == K("bossdevil") && Vm::number(Vm::param(p, K("devil_finish_restart")), 0) != 1) pr.startMs = 0;
+            // create_bassist's draw for a band whose bassist_instrument is
+            // random_tom_guitar: GetRandomValue a = 0 b = (size of TomH_Guitars
+            // - 1) integer, made here (the venue and its band load on a worker,
+            // data/band.cpp chooseBand reads port_tom_guitar_index) [stage.md
+            // 1.4; C script create_bassist]. One player only (two players: the
+            // bassist slot is a player's character).
+            v.setGlobal(K("port_tom_guitar_index"), Vm::makeInt(-1));
+            if (song && Vm::number(v.global(K("current_num_players")), 1) == 1 && Vm::number(v.global(K("disable_band")), 0) != 1)
+                if (const qb::Value* props = v.global(K("gh3_songlist_props")); props && props->st)
+                    if (const qb::Value* ss = v.globals().field(*props->st, song->key); ss && ss->type == qb::Type::Struct && ss->st)
+                        if (const qb::Value* bk = ss->st->find(K("band")))
+                            if (const qb::Value* band = v.global(bk->key); band && band->type == qb::Type::Struct && band->st)
+                                if (const qb::Value* bi = band->st->find(K("bassist_instrument")); bi && bi->key == K("random_tom_guitar") &&
+                                                                                                   band->st->find(K("Bassist")))
+                                    if (const qb::Value* tg = v.global(K("TomH_Guitars")); tg && tg->type == qb::Type::Array && tg->arr &&
+                                                                                       !tg->arr->values.empty() && !run.frames.empty() &&
+                                                                                       run.frames.back().locals) {
+                                        qb::Struct q;
+                                        Vm::set(q, K("a"), Vm::makeInt(0));
+                                        Vm::set(q, K("b"), Vm::makeInt(int32_t(tg->arr->values.size()) - 1));
+                                        Vm::set(q, K("name"), Vm::makeKey(K("port_tom_guitar_index")));
+                                        qb::Item flag;
+                                        flag.value = Vm::makeKey(K("integer"));
+                                        q.items.push_back(flag);
+                                        if (v.callNative(K("GetRandomValue"), run, q))
+                                            if (const qb::Value* r = run.frames.back().locals->find(K("port_tom_guitar_index")))
+                                                v.setGlobal(K("port_tom_guitar_index"), *r);
+                                    }
             ++pr.serial;
         }
         // The script goes on once the song has started (App: its venue

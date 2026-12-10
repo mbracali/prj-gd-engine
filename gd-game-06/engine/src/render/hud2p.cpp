@@ -412,7 +412,8 @@ void Hud2P::draw(Canvas& c, const TextureCache& tex, const Match& m, double now)
                 fx = ox + bx * (1 - shown), fy = oy + by * (1 - shown);
                 ox = fx, oy = fy;
             }
-            const float u = float((now - startMs_ + 400.0) / 200.0);
+            // hud_start_time over hud_move_time (screens.md 4).
+            const float u = intro_.hudMove > 0 ? float((now - startMs_ - intro_.hudStart) / intro_.hudMove) : (now >= startMs_ + intro_.hudStart ? 1.0f : 0.0f);
             const float t = ease(u, 0);
             px = ox + (fx - ox) * t + e.px, py = oy + (fy - oy) * t + e.py;
             if (mode_ == 0 && p == 1) {

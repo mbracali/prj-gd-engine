@@ -11,6 +11,7 @@
 #include <exception>
 #include <memory>
 #include <string>
+#include <utility>
 #include <vector>
 
 #include "data/disc.h"
@@ -151,6 +152,22 @@ bool same(const Sample& a, const Sample& b, std::string& why) {
     return true;
 }
 
+// Every venue of the disc: LevelZoneArray in its order, each entry's
+// LevelZones.<entry>.name (6 selectable, then viewer, credits, soundcheck --
+// debug only, still loaded: the credits song, the menus) [stage.md 1.1].
+std::vector<std::string> discVenues(const Globals& g) {
+    std::vector<std::string> out;
+    const qb::Value* arr = g.find(qbkey::key("LevelZoneArray"));
+    const qb::Value* zones = g.find(qbkey::key("LevelZones"));
+    if (!arr || arr->type != qb::Type::Array || !arr->arr || !zones || zones->type != qb::Type::Struct || !zones->st) return out;
+    for (const qb::Value& e : arr->arr->values) {
+        const qb::Value* entry = g.field(*zones->st, e.key);
+        const qb::Value* name = entry && entry->type == qb::Type::Struct && entry->st ? g.field(*entry->st, qbkey::key("name")) : nullptr;
+        if (name && name->type == qb::Type::String && std::find(out.begin(), out.end(), name->str) == out.end()) out.push_back(name->str);
+    }
+    return out;
+}
+
 }  // namespace
 
 int runVenueTest(const std::string& discPath) {
@@ -189,7 +206,8 @@ int runVenueTest(const std::string& discPath) {
 
     std::vector<std::string> zones;
     if (const char* z = SDL_getenv("GD06_VENUE")) zones.push_back(z);
-    else zones = venue::venueZones(g);
+    else zones = discVenues(g);
+    if (zones.empty()) zones = venue::venueZones(g);
 
     if (!SDL_Init(SDL_INIT_VIDEO)) {
         std::printf("venuetest: cannot start video: %s\n", SDL_GetError());
@@ -208,7 +226,24 @@ int runVenueTest(const std::string& discPath) {
     std::printf("venuetest: %s, %zu venues, %d frames at 60 and at 240 fps from %.0f ms\n", song.c_str(), zones.size(), frames, drawAt);
     // The most of the band's lit texels allowed to be acne-prone (GD06-119).
     constexpr double kAcneMaxPct = 10.0;
+    std::vector<std::pair<std::string, int>> perVenue;  // each venue's failures (card 4: pass/fail per venue)
+    std::vector<std::string> skipped;                   // debug-only zones without a scene
     for (const std::string& zone : zones) {
+        const int failuresBefore = failures;
+        struct Verdict {
+            const std::string& zone;
+            const int& failures;
+            int before;
+            std::vector<std::pair<std::string, int>>& out;
+            const std::vector<std::string>& skip;
+            ~Verdict() {
+                if (std::find(skip.begin(), skip.end(), zone) != skip.end()) return;
+                const int n = failures - before;
+                out.emplace_back(zone, n);
+                if (n) std::printf("venuetest %s: FAIL (%d)\n", zone.c_str(), n);
+                else std::printf("venuetest %s: PASS (60 and 240 fps)\n", zone.c_str());
+            }
+        } verdict{zone, failures, failuresBefore, perVenue, skipped};
         auto fail = [&](const std::string& why) {
             std::printf("venuetest %s: FAIL %s\n", zone.c_str(), why.c_str());
             ++failures;
@@ -217,6 +252,14 @@ int runVenueTest(const std::string& discPath) {
         VenueStage a, b;
         if (!a.start(*disc, g, zone, chart, songKey, kLeadInMs, nullptr, error) ||
             !b.start(*disc, g, zone, chart, songKey, kLeadInMs, nullptr, error)) {
+            // z_viewer (debug only, stage.md 1.1: no menu offers it, a new save
+            // never unlocks it): its zone pak carries no scene on the disc.
+            const std::vector<std::string> playable = venue::venueZones(g);
+            if (error.find("no scene") != std::string::npos && std::find(playable.begin(), playable.end(), zone) == playable.end()) {
+                std::printf("venuetest %s: not drawable: %s (a debug-only zone)\n", zone.c_str(), error.c_str());
+                skipped.push_back(zone);
+                continue;
+            }
             fail(error);
             continue;
         }
@@ -403,14 +446,24 @@ int runVenueTest(const std::string& discPath) {
         const VenueView::Stats& vs = d.view()->stats();
         const std::string shotText = shots ? ", " + std::to_string(saved) + " screenshots" : std::string();
         std::printf("venuetest %s: %zu meshes, %zu triangles, %zu textures (%zu missing), %zu lights; %zu cuts, %d snapshot changes; "
-                    "60/240 fps: %zu checkpoints identical; %ld frames drawn (%zu..%zu draws)%s\n",
+                    "60/240 fps: %zu checkpoints identical; %ld frames drawn (%zu..%zu draws); %zu bloom-filter meshes%s\n",
                     zone.c_str(), vs.meshes, vs.triangles, vs.textures, vs.missingTextures, d.venue().lights.size(), ha.size(),
-                    a.lights().snapshotChanges(), agree, drawn, drawsMin, drawsMax,
+                    a.lights().snapshotChanges(), agree, drawn, drawsMin, drawsMax, vs.bloomMeshes,
                     shotText.c_str());
     }
     renderer.shutdown();
     SDL_DestroyWindow(window);
     SDL_Quit();
+    {
+        std::string list;
+        int passed = 0;
+        for (const auto& [z, n] : perVenue) {
+            list += (list.empty() ? "" : ", ") + z + (n ? " FAIL" : " pass");
+            passed += n == 0;
+        }
+        for (const std::string& z : skipped) list += (list.empty() ? "" : ", ") + z + " not drawable (no scene)";
+        std::printf("venuetest: %d of %zu venues pass at 60 and 240 fps: %s\n", passed, perVenue.size(), list.c_str());
+    }
     if (failures) {
         std::printf("venuetest: %d failures\n", failures);
         return 1;

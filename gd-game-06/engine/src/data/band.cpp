@@ -127,6 +127,14 @@ const qb::Struct* findProfile(const Globals& g, const std::string& name) {
 const qb::Struct* bodyDesc(const Globals& g, uint32_t id) { return findDesc(g, K("musician_body"), id); }
 const qb::Struct* instrumentDesc(const Globals& g, uint32_t id) { return findDesc(g, K("musician_instrument"), id); }
 
+// create_guitarist_profile's body name: 'Guitarist_%n_Outfit%o_Style%s' with
+// %n the profile's `highway` when it has one (the Joe Perry variants:
+// 'JoeP'), else its name [C script create_guitarist_profile; stage.md 1.5].
+static std::string bodyBase(const qb::Struct* profile) {
+    if (const qb::Value* h = profile->find(K("highway")); h && h->type == qb::Type::String && !h->str.empty()) return h->str;
+    return strOf(profile->find(K("name")));
+}
+
 std::vector<Member> chooseBand(const Globals& g, const std::string& zone, uint32_t songKey) {
     std::vector<Member> out;
     if (const qb::Value* d = g.find(K("disable_band")); intOf(d, 0) == 1) return out;
@@ -139,7 +147,7 @@ std::vector<Member> chooseBand(const Globals& g, const std::string& zone, uint32
     bool p2Lead = false;
     if (two) {
         const uint32_t mode = keyOf(g.find(K("game_mode")));
-        if (mode == K("p2_career") || mode == K("p2_coop"))
+        if (mode == K("p2_career") || mode == K("p2_coop") || mode == K("p2_quickplay"))
             if (const qb::Struct* p1 = globalStruct(g, K("player1_status")); p1 && keyOf(p1->find(K("part"))) != K("guitar")) p2Lead = true;
     }
     auto guitarist = [&](const qb::Struct* ps, Role role, uint32_t object) {
@@ -162,7 +170,7 @@ std::vector<Member> chooseBand(const Globals& g, const std::string& zone, uint32
             m.outfit = std::max(1, ps ? intOf(ps->find(K("outfit")), 1) : 1);
             m.style = std::max(1, ps ? intOf(ps->find(K("style")), 1) : 1);
             char body[160];
-            std::snprintf(body, sizeof body, "Guitarist_%s_Outfit%d_Style%d", m.profileName.c_str(), m.outfit, m.style);
+            std::snprintf(body, sizeof body, "Guitarist_%s_Outfit%d_Style%d", bodyBase(gp).c_str(), m.outfit, m.style);
             if (bodyDesc(g, qbkey::key(body))) m.body = qbkey::key(body);
             if (const uint32_t inst = ps ? keyOf(ps->find(K("instrument_id"))) : 0; inst && instrumentDesc(g, inst)) m.instrument = inst;
             if (intOf(g.find(K("cheat_airguitar")), 0) == 1) m.instrument = 0;
@@ -172,30 +180,18 @@ std::vector<Member> chooseBand(const Globals& g, const std::string& zone, uint32
             out.push_back(m);
         }
     };
-    if (two && zone != "z_credits") {
-        guitarist(globalStruct(g, K(p2Lead ? "player2_status" : "player1_status")), Role::Guitarist, K("guitarist"));
-        guitarist(globalStruct(g, K(p2Lead ? "player1_status" : "player2_status")), Role::Bassist, K("bassist"));
-        if (const qb::Struct* p = findProfile(g, "drummer")) out.push_back(makeMember(g, Role::Drummer, K("drummer"), p));
-        return out;
-    }
     // The song's band (create_band / create_guitarist_profile): the song struct's
-    // `band` field names a band struct whose Drummer / Bassist / vocalist_male /
-    // vocalist_female (and Guitarist, *_instrument) name the member profiles,
-    // else $default_band. Aerosmith's songs use $aerosmith_band_<song> (Joe
-    // Perry, Steven Tyler, Tom Hamilton, Joey Kramer -- the title band, which
-    // never showed because GH3's chooseBand only knew the generic session band);
-    // the opening acts, quickplay and co-op use $default_band (the player's
-    // character + generic drummer / bassist / singer) [C scripts create_band,
-    // create_guitarist_profile; data gh3_songlist_props.<song>.band, default_band,
-    // aerosmith_band_*].
+    // `band` field names a band struct whose slots name the member profiles,
+    // else $default_band (stage.md 1.4) [C scripts create_band,
+    // create_guitarist_profile; data gh3_songlist_props.<song>.band].
     const qb::Struct* songSt = nullptr;
     if (const qb::Struct* props = globalStruct(g, K("gh3_songlist_props")))
         if (const qb::Value* s = g.field(*props, songKey); s && s->type == qb::Type::Struct && s->st) songSt = s->st.get();
     const uint32_t bandKey = songSt ? keyOf(songSt->find(K("band"))) : 0;
-    // default_band / dmc_band let the player pick the guitarist (GD06 keeps the
-    // player's own character for them); GH3's dmc_band path is out of scope.
+    // default_band / dmc_band keep the player's own guitarist (stage.md 1.4);
+    // dmc_band's own slots (Singer_DMC) still apply.
     const bool defaultBand = !bandKey || bandKey == K("default_band") || bandKey == K("dmc_band");
-    const qb::Struct* bandSt = globalStruct(g, defaultBand ? K("default_band") : bandKey);
+    const qb::Struct* bandSt = globalStruct(g, bandKey ? bandKey : K("default_band"));
     if (!bandSt) bandSt = globalStruct(g, K("default_band"));
     // A non-default band without allow_player_selected_guitarist forces its own
     // guitarist (create_guitarist_profile: override_player_selected_guitarist).
@@ -212,27 +208,63 @@ std::vector<Member> chooseBand(const Globals& g, const std::string& zone, uint32
             if (const uint32_t k = keyOf(v)) s = qbkey::names().get(k);
         return s;
     };
-    // A band-struct instrument override (<role>_instrument) when it is a real
-    // musician_instrument (the random_* tables stay the profile's default).
+    // A band-struct instrument override (<slot>_instrument) when it is a real musician_instrument.
     auto bandInstrument = [&](const char* field) -> uint32_t {
         const uint32_t id = bandSt ? keyOf(bandSt->find(K(field))) : 0;
         return id && instrumentDesc(g, id) ? id : 0;
     };
+    // The Aerosmith members' body in the venue loaded (create_bassist:
+    // Aero_Bassist / Aero_Guitar -> Guitarist_TomH / _BradW_Outfit1_Style2-6;
+    // create_vocalist: Aero_Singer -> Aero_Singer_<venue>; create_drummer:
+    // Aero_Drummer -> Aero_Drummer_<venue>; any other zone: the profile's body)
+    // [stage.md 1.6; C scripts create_bassist, create_vocalist, create_drummer].
+    const std::string zl = lower(zone);
+    const int venueStyle = zl == "z_nipmuc" ? 2 : zl == "z_maxskc" ? 3 : zl == "z_fenway" ? 4 : zl == "z_nine_lives" ? 5 : zl == "z_jpplay" ? 6 : 0;
+    auto venueBody = [&](Member& m) {
+        if (!venueStyle) return;
+        static const char* const kVenue[7] = {"", "", "Nipmuc", "MaxKC", "Orpheum", "Nine_Lives", "JPPlay"};
+        char b[160] = {0};
+        if (m.body == K("Aero_Bassist")) std::snprintf(b, sizeof b, "Guitarist_TomH_Outfit1_Style%d", venueStyle);
+        else if (m.body == K("Aero_Guitar")) std::snprintf(b, sizeof b, "Guitarist_BradW_Outfit1_Style%d", venueStyle);
+        else if (m.body == K("Aero_Singer")) std::snprintf(b, sizeof b, "Aero_Singer_%s", kVenue[venueStyle]);
+        else if (m.body == K("Aero_Drummer")) std::snprintf(b, sizeof b, "Aero_Drummer_%s", kVenue[venueStyle]);
+        if (b[0] && bodyDesc(g, qbkey::key(b))) m.body = qbkey::key(b);
+    };
+    // The drummer: the band's Drummer profile (default 'drummer'), also with two players.
+    auto drummer = [&] {
+        std::string dn = bandName("Drummer");
+        if (dn.empty()) dn = "drummer";
+        if (const qb::Struct* p = findProfile(g, dn)) {
+            Member m = makeMember(g, Role::Drummer, K("drummer"), p);
+            venueBody(m);
+            out.push_back(m);
+        }
+    };
+
+    if (two && zone != "z_credits") {
+        // get_start_node_id with two players: the lead's member at
+        // guitarist_player<its player>, the other's at the other one [C script].
+        guitarist(globalStruct(g, K(p2Lead ? "player2_status" : "player1_status")), Role::Guitarist, K("guitarist"));
+        if (!out.empty()) out.back().waypoint = p2Lead ? "guitarist_player2" : "guitarist_player1";
+        const size_t before = out.size();
+        guitarist(globalStruct(g, K(p2Lead ? "player1_status" : "player2_status")), Role::Bassist, K("bassist"));
+        if (out.size() > before) out.back().waypoint = p2Lead ? "guitarist_player1" : "guitarist_player2";
+        drummer();
+        return out;
+    }
 
     if (overrideGuitarist) {
         // The forced guitarist (Joe Perry): band.Guitarist's profile, Joe's
         // per-venue outfit / style and the band's guitarist_instrument
-        // [C create_guitarist_profile].
+        // [stage.md 1.5, 1.6; C create_guitarist_profile].
         if (const qb::Struct* gp = findProfile(g, bandName("Guitarist"))) {
             Member m = makeMember(g, Role::Guitarist, K("guitarist"), gp);
             const std::string name = lower(m.profileName);
-            const std::string z = lower(zone);
             m.outfit = 1, m.style = 1;
             if (name == "joepshakinmycage") m.outfit = 2, m.style = 1;
-            else if (name == "joep" || name == "joepragdoll" || name == "joepsweetemotion")
-                m.style = z == "z_nipmuc" ? 2 : z == "z_maxskc" ? 3 : z == "z_fenway" ? 4 : z == "z_nine_lives" ? 5 : z == "z_jpplay" ? 6 : 1;
+            else if ((name == "joep" || name == "joepragdoll" || name == "joepsweetemotion") && venueStyle) m.style = venueStyle;
             char body[160];
-            std::snprintf(body, sizeof body, "Guitarist_%s_Outfit%d_Style%d", m.profileName.c_str(), m.outfit, m.style);
+            std::snprintf(body, sizeof body, "Guitarist_%s_Outfit%d_Style%d", bodyBase(gp).c_str(), m.outfit, m.style);
             if (bodyDesc(g, qbkey::key(body))) m.body = qbkey::key(body);
             if (const uint32_t inst = bandInstrument("guitarist_instrument")) m.instrument = inst;
             if (m.outfit == 2)
@@ -244,37 +276,69 @@ std::vector<Member> chooseBand(const Globals& g, const std::string& zone, uint32
     }
     if (zone == "z_credits") return out;
 
-    // The drummer (band.Drummer, default 'drummer').
-    {
-        std::string dn = bandName("Drummer");
-        if (dn.empty()) dn = "drummer";
-        if (const qb::Struct* p = findProfile(g, dn)) out.push_back(makeMember(g, Role::Drummer, K("drummer"), p));
-    }
+    drummer();
 
-    // The bassist (band.Bassist, default 'bassist'); band.bassist_instrument,
-    // else current_bass_model, overrides the instrument [C create_bassist].
-    {
-        std::string bn = bandName("Bassist");
-        if (bn.empty()) bn = "bassist";
+    // The bassist: the band's Bassist profile, none when the band has none
+    // (aerosmith_band_walkthiswayDMC). Instrument: bassist_instrument
+    // (random_tom_guitar: TomH_Guitars[the script's draw], see
+    // port_tom_guitar_index), else current_bass_model, else the profile's
+    // [stage.md 1.5 step 3; C create_bassist].
+    if (const std::string bn = bandName("Bassist"); !bn.empty())
         if (const qb::Struct* p = findProfile(g, bn)) {
             Member m = makeMember(g, Role::Bassist, K("bassist"), p);
-            if (const uint32_t inst = bandInstrument("bassist_instrument")) m.instrument = inst;
-            else if (const uint32_t cb = keyOf(g.find(K("current_bass_model"))); cb && cb != K("none")) m.instrument = cb;
+            const bool aeroBassist = m.body == K("Aero_Bassist");
+            venueBody(m);
+            const uint32_t alt = bandSt ? keyOf(bandSt->find(K("bassist_instrument"))) : 0;
+            if (alt == K("random_tom_guitar")) {
+                // The draw is the script generator's (start_gem_scroller's native
+                // makes it as create_bassist would); without one (the tests) the profile's guitar.
+                const qb::Array* tg = globalArray(g, K("TomH_Guitars"));
+                const qb::Value* idx = g.find(K("port_tom_guitar_index"));
+                if (aeroBassist && tg && idx && !tg->values.empty()) {
+                    const int i = std::clamp(intOf(idx, 0), 0, int(tg->values.size()) - 1);
+                    if (const uint32_t id = keyOf(&tg->values[size_t(i)]); id && instrumentDesc(g, id)) m.instrument = id;
+                }
+            } else if (const uint32_t inst = bandInstrument("bassist_instrument")) {
+                m.instrument = inst;
+            } else if (const uint32_t cb = keyOf(g.find(K("current_bass_model"))); cb && cb != K("none")) {
+                m.instrument = cb;
+            }
+            out.push_back(m);
+        }
+
+    // The vocalist: song_struct.singer: none -> no vocalist (and no second);
+    // female -> band.vocalist_female; else band.vocalist_male (fallback
+    // 'singer' / 'singer_female') [stage.md 1.5 step 4; C create_band].
+    const uint32_t singer = songSt ? keyOf(songSt->find(K("singer"))) : 0;
+    if (singer != K("none")) {
+        const bool female = singer == K("female");
+        std::string sn = bandName(female ? "vocalist_female" : "vocalist_male");
+        if (sn.empty()) sn = female ? "singer_female" : "singer";
+        if (const qb::Struct* p = findProfile(g, sn)) {
+            Member m = makeMember(g, Role::Vocalist, K("vocalist"), p);
+            venueBody(m);
             out.push_back(m);
         }
     }
 
-    // The vocalist: song_struct.singer (male / female / none); the profile is
-    // band.vocalist_male / vocalist_female (fallback 'singer' / 'singer_female')
-    // [C create_band]. The bretmichaels cheat swaps the default band's singer.
-    {
-        const uint32_t s = songSt ? keyOf(songSt->find(K("singer"))) : 0;
-        if (s != K("none")) {
-            const bool female = s == K("female");
-            std::string sn = bandName(female ? "vocalist_female" : "vocalist_male");
-            if (sn.empty()) sn = female ? "singer_female" : "singer";
-            if (defaultBand && !female && intOf(g.find(K("cheat_bretmichaels")), 0) == 1) sn = "singer_bret";
-            if (const qb::Struct* p = findProfile(g, sn)) out.push_back(makeMember(g, Role::Vocalist, K("vocalist"), p));
+    // vocalist2 empties the Rhythm slot and adds a second vocalist; else the
+    // band's Rhythm profile, created like a bassist with rhythm_instrument
+    // [stage.md 1.5 step 5; C create_band, create_bassist name = Rhythm].
+    if (const std::string v2 = bandName("vocalist2"); !v2.empty()) {
+        if (singer != K("none"))
+            if (const qb::Struct* p = findProfile(g, v2)) {
+                Member m = makeMember(g, Role::Vocalist, K("vocalist2"), p);
+                venueBody(m);
+                m.waypoint = "vocalist2";
+                out.push_back(m);
+            }
+    } else if (const std::string rn = bandName("Rhythm"); !rn.empty()) {
+        if (const qb::Struct* p = findProfile(g, rn)) {
+            Member m = makeMember(g, Role::Bassist, K("rhythm"), p);
+            venueBody(m);
+            if (const uint32_t inst = bandInstrument("rhythm_instrument")) m.instrument = inst;
+            m.waypoint = "rhythm";
+            out.push_back(m);
         }
     }
     return out;

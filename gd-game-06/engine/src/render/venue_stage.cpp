@@ -119,7 +119,6 @@ bool VenueStage::start(const Disc& disc, const Globals& g, const std::string& zo
     perf_ = {};
     cameras_ = {};
     lights_ = {};
-    cameras_.init(*venue_, g, chart, songKey ^ venue_->zoneKey, leadInMs, songStartMs);
     lights_.init(*venue_, g, chart);
     // The band (create_band, at the song's start: the gem scroller's lead-in) [C script].
     band_.reset();
@@ -136,6 +135,15 @@ bool VenueStage::start(const Disc& disc, const Globals& g, const std::string& zo
             SDL_Log("band: %s (%llu ms)", who.c_str(), static_cast<unsigned long long>(SDL_GetTicks() - t0));
         }
     }
+    // The cameras after the band: the shots' includeobjects / excludeobjects
+    // read which members exist (stage.md 2.4).
+    {
+        std::vector<uint32_t> objects;
+        if (band_)
+            for (const Band::Entry& e : band_->members()) objects.push_back(e.model->member.object);
+        cameras_.setObjects(std::move(objects));
+    }
+    cameras_.init(*venue_, g, chart, songKey ^ venue_->zoneKey, leadInMs, songStartMs);
     if (band_) {
         Band* b = band_.get();
         cameras_.setBoneLookup([b](uint32_t member, uint32_t bone, double ms, venue::Vec3& out) {

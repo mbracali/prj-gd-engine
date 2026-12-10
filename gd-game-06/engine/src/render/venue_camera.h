@@ -102,6 +102,10 @@ public:
     // cameras' lookat / lookatbone aim at it. Unset: the authored Quat.
     using BoneLookup = std::function<bool(uint32_t member, uint32_t bone, double ms, Vec3& out)>;
     void setBoneLookup(BoneLookup f) { lookup_ = std::move(f); }
+    // The composite objects on stage (the band members' names: guitarist,
+    // vocalist, ...), for the shots' includeobjects / excludeobjects; set
+    // before init (stage.md 2.4).
+    void setObjects(std::vector<uint32_t> objects) { objects_ = std::move(objects); }
     // The member and bone the shot playing frames (lookat / lookatbone of its first camera; 0: none).
     uint32_t lookatMember() const { return keys_.empty() ? 0 : keys_.front().lookat; }
     uint32_t lookatBone() const { return keys_.empty() ? 0 : keys_.front().lookatBone; }
@@ -134,6 +138,9 @@ private:
     std::vector<int32_t> downbeats_;  // lightshow note 58 [C script CameraCuts_GetNextDownbeat]
     size_t noteAt_ = 0, downbeatAt_ = 0;
     uint64_t rng_ = 1;
+    std::vector<uint32_t> objects_;  // setObjects
+    bool twoPlayers_ = false;        // current_num_players = 2: the _2p tables first
+    bool noSpCamera_ = false;        // a one-player song of a band other than default_band: no star power camera
     double now_ = -1e18;
     const PerfTimeline* perf_ = nullptr;
     uint32_t targetNode_ = 0;
@@ -180,6 +187,7 @@ private:
     float zoomFov_ = 0;           // HandCam's random zoom target (0: none)
     float orbitRad_ = 0;          // total orbit angle
     bool orbit1_ = true, orbit2_ = true, handCam_ = false;
+    float handScale_ = 1;  // the shake's size: 1 HandCam, 0.05 / 0.24 HandCamSmooth (stage.md 2.5)
     BoneLookup lookup_;
 };
 

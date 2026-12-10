@@ -78,6 +78,17 @@ void CameraDirector::init(const Venue& v, const Globals& g, const Chart& chart, 
         if (e.note == 58) downbeats_.push_back(e.time);
     std::sort(downbeats_.begin(), downbeats_.end());
     rng_ = 0x9E3779B97F4A7C15ull ^ seed;
+    {
+        const qb::Value* np = g.find(K("current_num_players"));
+        twoPlayers_ = np && np->number() == 2;
+        // do_starpower_camera returns in a one-player song whose song struct
+        // names a band other than default_band (stage.md 2.7) [C script].
+        uint32_t band = 0;
+        if (const qb::Value* props = g.find(K("gh3_songlist_props")); props && props->type == qb::Type::Struct && props->st)
+            if (const qb::Value* ss = g.field(*props->st, qbkey::key(chart.song)); ss && ss->type == qb::Type::Struct && ss->st)
+                band = keyOf(ss->st->find(K("band")));
+        noSpCamera_ = !twoPlayers_ && band && band != K("default_band");
+    }
     // The guitarist's target node in a one-player song: <zone>_TRG_Waypoint_Guitarist_Start
     // [C script get_start_node_id: '%s_TRG_Waypoint_%a_start', character "guitarist"].
     targetNode_ = v.key("_TRG_Waypoint_Guitarist_Start");
@@ -110,9 +121,13 @@ uint32_t CameraDirector::random(uint32_t n) {
 }
 
 uint32_t CameraDirector::findArray(const std::string& prefix, const char* perf) const {
-    // set_defaultcameracut_perf: '%s_%p_%c', '%s_%p', 'default_%p_%c', 'default_%p' [C].
-    const std::string names[4] = {v_->zone + "_" + prefix + "_" + perf, v_->zone + "_" + prefix, "default_" + prefix + "_" + perf,
-                                  "default_" + prefix};
+    // The first that exists of <z>_<p>_<perf>_2p, <z>_<p>_2p (two players),
+    // <z>_<p>_<perf>, <z>_<p>, default_<p>_<perf>, default_<p> (stage.md 2.4) [C].
+    std::vector<std::string> names;
+    if (twoPlayers_) names = {v_->zone + "_" + prefix + "_" + perf + "_2p", v_->zone + "_" + prefix + "_2p"};
+    for (const std::string& n : {v_->zone + "_" + prefix + "_" + perf, v_->zone + "_" + prefix, "default_" + prefix + "_" + perf,
+                                 "default_" + prefix})
+        names.push_back(n);
     for (const std::string& n : names) {
         const qb::Value* a = global(qbkey::key(n));
         if (a && a->type == qb::Type::Array) return qbkey::key(n);
@@ -180,7 +195,8 @@ double CameraDirector::calcTime(double t) {
         nextTimeMs_ = 0;
         return s;
     }
-    const double r = 3.0 + 5.0 * double(random(1u << 24)) / double(1u << 24);
+    // random_range (3, 8): whole seconds, 3 to 8 (stage.md 2.2, 2.5).
+    const double r = 3.0 + double(random(6));
     double end = t + r * 1000.0;
     for (size_t i = downbeatAt_; i < downbeats_.size(); ++i)
         if (double(downbeats_[i]) > end) {
@@ -220,6 +236,8 @@ CamPose CameraDirector::world(const Keyed& k) const {
     const char* wp = k.lockTo == K("Bassist")    ? "_TRG_Waypoint_Bassist_Start"
                      : k.lockTo == K("Drummer")  ? "_TRG_Waypoint_Drummer_Start"
                      : k.lockTo == K("Vocalist") ? "_TRG_Waypoint_Vocalist_Start"
+                     : k.lockTo == K("Rhythm")   ? "_TRG_Waypoint_Rhythm_Start"
+                     : k.lockTo == K("vocalist2") ? "_TRG_Waypoint_vocalist2_Start"
                                                  : nullptr;
     const Node* n = v_->node(wp ? v_->key(wp) : targetNode_);
     if (!n) return p;
@@ -252,7 +270,11 @@ void CameraDirector::startShot(double t) {
     scriptRun_ = 0, haveMorph_ = false, scriptPending_ = false;
     // CameraCuts_Performance [I: CameraCuts_Performance starts good; the crowd's
     // performance is set by C code (cameracuts_setparams), here the rock meter's band].
-    const Performance perf = perf_ ? perf_->at(t) : Performance::Good;
+    // The performance used for shots is always good on this disc: nothing
+    // changes CameraCuts_Performance (stage.md 2.4). GD06_CAMERA_PERF_LEGACY:
+    // the rock meter's band, as before.
+    static const bool perfLegacy = std::getenv("GD06_CAMERA_PERF_LEGACY") != nullptr;
+    const Performance perf = perfLegacy && perf_ ? perf_->at(t) : Performance::Good;
     uint32_t arrKey = perf == Performance::Poor ? poorArray_ : perf == Performance::Good ? goodArray_ : normalArray_;
     // GD06 camera framing [GD06_CAMERA_LEGACY restores the old behaviour]: gd06
     // cannot reproduce the venue's MOCAP cinematic cameras. They are motion-
@@ -275,7 +297,7 @@ void CameraDirector::startShot(double t) {
     ++cuts_;
     keys_.clear();
     ctl_ = Ctl::Static;
-    zoomFov_ = 0, orbitRad_ = 0, handCam_ = false, orbit1_ = orbit2_ = true;
+    zoomFov_ = 0, orbitRad_ = 0, handCam_ = false, handScale_ = 1, orbit1_ = orbit2_ = true;
     calcAt_ = t;
     if (!arr || arr->type != qb::Type::Array || !arr->arr || arr->arr->values.empty()) {
         camTime_ = calcTime(t);
@@ -305,6 +327,21 @@ void CameraDirector::startShot(double t) {
             for (const qb::Value& n : inc->arr->values) found = found || n.key == targetNode_;
             if (!found) continue;
         }
+        if (const qb::Value* exc = entryField(e, K("excludenodes")); exc && exc->type == qb::Type::Array && exc->arr) {
+            bool found = false;
+            for (const qb::Value& n : exc->arr->values) found = found || n.key == targetNode_;
+            if (found) continue;
+        }
+        // includeobjects: kept if one listed object exists; excludeobjects:
+        // dropped if one exists (the "with / without singer" copies) (stage.md 2.4).
+        auto exists = [&](const qb::Value* list) {
+            if (!list || list->type != qb::Type::Array || !list->arr) return false;
+            for (const qb::Value& o : list->arr->values)
+                if (std::find(objects_.begin(), objects_.end(), o.key) != objects_.end()) return true;
+            return false;
+        };
+        if (const qb::Value* io = entryField(e, K("includeobjects")); io && !exists(io)) continue;
+        if (const qb::Value* eo = entryField(e, K("excludeobjects")); eo && exists(eo)) continue;
         pick.push_back(int(i));
     }
     const int index = pick.empty() ? 0 : pick[random(uint32_t(pick.size()))];
@@ -330,7 +367,10 @@ void CameraDirector::startShot(double t) {
     } else if (script == K("CameraCuts_TwoCam") || script == K("CameraCuts_SpecialStepMove")) {
         ctl_ = Ctl::TwoCam;
         keys_ = {cam("cam1"), cam("cam2")};
-        handCam_ = hasFlag(params, K("UseHandCam"));
+        // UseHandCam or UseHandCamSmooth (97 of z_Nipmuc's shots): the
+        // smooth shake is 0.05 / -0.08 against 0.24 / -0.384 (stage.md 2.5).
+        handCam_ = hasFlag(params, K("UseHandCam")) || hasFlag(params, K("UseHandCamSmooth"));
+        if (!hasFlag(params, K("UseHandCam")) && handCam_) handScale_ = 0.05f / 0.24f;
     } else if (script == K("CameraCuts_HandCam")) {
         ctl_ = Ctl::HandCam;
         keys_.push_back(readCam(params));
@@ -427,6 +467,7 @@ void CameraDirector::update(double ms, const PerfTimeline& perf) {
                 ct.type = qb::Type::Float;
                 ct.f[0] = 2500;
                 p.items.push_back({K("changetime"), ct});
+                nextTimeMs_ = 7000;  // and length = 7000: the next shot lasts 7 s (stage.md 2.7)
             } else {
                 v.str = "cameras";
                 p.items.push_back({K("prefix"), v});
@@ -491,7 +532,7 @@ void CameraDirector::starPower(double ms, bool on) {
         // do_starpower_camera: not while a walk / Star Power camera runs; one
         // game frame later the cameras_starpower prefix (notes off), 7 s later
         // back to cameras (notes on) [C].
-        if (spCamera_) return;
+        if (spCamera_ || noSpCamera_) return;
         spCamera_ = true;
         const double t0 = std::max(ms, now_) + 1000.0 / 60.0;
         pending_.push_back({t0, 0});
@@ -603,7 +644,7 @@ CamPose CameraDirector::pose(double ms) const {
             for (double m : {1.0, 3.0, 4.0}) v += std::sin(2 * 3.14159265358979 * base * m * fr) / m;
             return float(v / 1.583);
         };
-        const float yaw = 0.034f * 0.25f * sway(0.013), pitch = 0.04f * 0.25f * sway(0.017);
+        const float yaw = handScale_ * 0.034f * 0.25f * sway(0.013), pitch = handScale_ * 0.04f * 0.25f * sway(0.017);
         p.rot = mul(p.rot, mul(yRot(yaw), Quat{std::sin(pitch * 0.5f), 0, 0, std::cos(pitch * 0.5f)}));
     }
     lastPose_ = p;

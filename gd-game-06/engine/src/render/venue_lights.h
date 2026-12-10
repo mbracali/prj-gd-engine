@@ -63,7 +63,7 @@ private:
     };
     void applyNote(const ChartEvent& e, double t);
     void enterMood(uint32_t mood, double t);
-    void cycle(double t, bool save);
+    void cycle(double t, bool positions, bool remember);
     void play(uint32_t snapshot, double t);
     const qb::Value* modeEntry() const;
     void setStateFlags();
@@ -82,9 +82,12 @@ private:
     Vec3 overrideColor_{};
     std::unordered_set<uint32_t> overrideExclude_;
     uint32_t mood_ = 0, processor_ = 0, snapshot_ = 0, savedSnapshot_ = 0;
+    uint32_t strobeBase_ = 0;  // the snapshot showing when the strobe started
+    size_t counter_ = 0;       // "next snapshot"'s counter k, one for the light show (stage.md 3.2)
     Performance perf_ = Performance::Medium;
     size_t perfAt_ = 0;  // the timeline's next change
     bool strobeOn_ = false;
+    bool strobeAway_ = false;  // the strobe shows its next snapshot (else its base)
     int changes_ = 0;
     std::vector<Target> lights_;
     struct HousingTarget {

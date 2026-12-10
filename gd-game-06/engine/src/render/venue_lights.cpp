@@ -176,20 +176,26 @@ void LightShow::play(uint32_t snapshot, double t) {
     }
 }
 
-void LightShow::cycle(double t, bool save) {
-    // LightShow_CycleNextSnapshot: the next snapshot of the mood's list for
-    // the performance [I: in list order, from the one showing].
+void LightShow::cycle(double t, bool positions, bool remember) {
+    // "Next snapshot" of the mood's list for the performance (stage.md 3.2):
+    // k = counter mod n; with positions: past the remembered snapshot (n > 1),
+    // then past the last played (n > 2); entry k plays, becomes the last
+    // played (and, remembering, the remembered one); k + 1. No random draw.
     const qb::Struct* e = structOf(modeEntry());
     if (!e) return;
     const qb::Value* list = e->find(K("snapshots"));
     if (list && list->type == qb::Type::KeyPtr) list = v_->find(list->key);
     if (!list || list->type != qb::Type::Array || !list->arr || list->arr->values.empty()) return;
     const auto& vals = list->arr->values;
-    size_t next = 0;
-    for (size_t i = 0; i < vals.size(); ++i)
-        if (vals[i].key == snapshot_) next = (i + 1) % vals.size();
-    play(vals[next].key, t);
-    if (save) savedSnapshot_ = vals[next].key;
+    const size_t n = vals.size();
+    size_t k = counter_ % n;
+    if (positions) {
+        if (n > 1 && vals[k].key == savedSnapshot_) k = (k + 1) % n;
+        if (n > 2 && vals[k].key == snapshot_) k = (k + 1) % n;
+    }
+    play(vals[k].key, t);
+    if (remember) savedSnapshot_ = vals[k].key;
+    counter_ = k + 1;
 }
 
 void LightShow::enterMood(uint32_t mood, double t) {
@@ -202,12 +208,15 @@ void LightShow::enterMood(uint32_t mood, double t) {
     processor_ = e ? keyOf(e->find(K("processor"))) : 0;
     strobeOn_ = false;
     if (processor_ == K("Strobe_Generic")) {
-        timeEnabled_ = false;  // LightShow_Strobe_Enter: SetTime enable=false
-        cycle(t, false);       // LightShow_Strobe_Event's first CycleNextSnapshot (the blackout)
+        // Strobe_Generic's enter: the blend time disabled; the strobetoggles
+        // alternate from the snapshot showing now (stage.md 3.2).
+        timeEnabled_ = false;
+        strobeBase_ = snapshot_;
+        strobeAway_ = false;
     } else if (processor_ == K("Blackout_Generic") || processor_ == K("Flare_Generic")) {
-        cycle(t, false);
+        cycle(t, true, false);  // positions yes, not remembered
     } else if (processor_) {
-        cycle(t, true);  // LightShow_GenericMood_Enter / LightShow_Poor_Enter
+        cycle(t, true, true);  // LightShow_GenericMood_Enter / LightShow_Poor_Enter: positions yes, remembered
     }
 }
 
@@ -238,14 +247,24 @@ void LightShow::applyNote(const ChartEvent& e, double t) {
             else if (params) blend_ = num(params->find(K("time")), float(defaultBlend_));
         } else if (event == K("snapshotchange")) {
             // GenericMood_Event cycles on it; Poor_Event and the others wait [C].
+            // positions from the note: 58 usesnapshotpositions = true, 57 false (stage.md 3.1).
+            const bool positions = !params || keyOf(params->find(K("usesnapshotpositions"))) != K("false");
             if (processor_ && processor_ != K("Poor_Generic") && processor_ != K("Blackout_Generic") && processor_ != K("Flare_Generic") &&
                 processor_ != K("Strobe_Generic"))
-                cycle(t, true);
+                cycle(t, positions, true);
         } else if (event == K("strobetoggle")) {
             if (processor_ == K("Strobe_Generic")) {
-                strobeOn_ = !strobeOn_;
-                if (strobeOn_ && savedSnapshot_) play(savedSnapshot_, t);
-                else cycle(t, false);
+                // Alternates: the next snapshot (positions no, not remembered),
+                // then back to the one showing when the strobe started at intensity 1.0 (stage.md 3.2).
+                // strobeAway_: showing the next snapshot; strobeOn_ (read by
+                // play()) only while the base plays again at intensity 1.0.
+                strobeAway_ = !strobeAway_;
+                if (strobeAway_) cycle(t, false, false);
+                else if (strobeBase_) {
+                    strobeOn_ = true;
+                    play(strobeBase_, t);
+                    strobeOn_ = false;
+                }
             }
         }
         return;

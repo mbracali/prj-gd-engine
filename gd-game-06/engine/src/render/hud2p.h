@@ -30,6 +30,7 @@ public:
     void setText(Hud2D::TextFn text, Hud2D::WidthFn width) { text_ = std::move(text), width_ = std::move(width); }
     // The song's start (current_starttime): the intro's HUD move counts from it.
     void setStart(double startMs) { startMs_ = startMs; }
+    void setIntro(const IntroTimes& t) { intro_ = t; }
     // devil_finish: player 2's rock meter off screen, no death meter [C script setup_hud].
     void setDevilFinish(bool on) { devilFinish_ = on; }
     // The song (current_song): the boss's death icon and death meter end time.
@@ -119,6 +120,7 @@ public:
 private:
     bool started_ = false;
     double startMs_ = 0;
+    IntroTimes intro_;
     uint32_t song_ = 0;
     // Battle pieces drawn over the HUD (battlemode_container) [C scripts
     // attack_bolt, battle_death_lick, death_text, death_text_wing_flap,

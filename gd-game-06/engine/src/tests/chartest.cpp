@@ -542,6 +542,115 @@ uint64_t hashPose(const std::vector<float>& p) {
     return h;
 }
 
+// Card 6: the band on stage for every song of the disc in each of the six
+// venues, one player, against stage.md 1.4-1.6 written out here on its own
+// (the expected profile per slot from the song's band struct, the Aerosmith
+// bodies per venue from the 1.6 table) and the waypoints in the venue.
+int lineupReport(const Disc& disc, const Globals& g) {
+    auto lower = [](std::string x) {
+        for (char& c : x) c = char(std::tolower(static_cast<unsigned char>(c)));
+        return x;
+    };
+    auto keyOf = [](const qb::Value* v) -> uint32_t { return v && (v->type == qb::Type::Key || v->type == qb::Type::KeyPtr) ? v->key : 0; };
+    auto strOf = [&](const qb::Value* v) -> std::string {
+        if (!v) return "";
+        if (v->type == qb::Type::String) return v->str;
+        return keyOf(v) ? qbkey::names().get(v->key) : "";
+    };
+    const qb::Value* props = g.find(K("gh3_songlist_props"));
+    if (!props || props->type != qb::Type::Struct || !props->st) return 1;
+    // stage.md 1.1: the six selectable venues; 1.6: the style / venue name.
+    struct V {
+        const char* zone;
+        int style;
+        const char* suffix;
+    };
+    const V venues[6] = {{"z_hof", 1, nullptr},       {"z_nine_lives", 5, "Nine_Lives"}, {"z_JPPlay", 6, "JPPlay"},
+                         {"z_Nipmuc", 2, "Nipmuc"}, {"z_MaxsKC", 3, "MaxKC"},           {"z_Fenway", 4, "Orpheum"}};
+    std::map<std::string, std::unique_ptr<venue::Venue>> loaded;
+    for (const V& v : venues) {
+        try {
+            loaded[v.zone] = venue::load(disc, v.zone);
+        } catch (const std::exception& e) {
+            std::printf("chartest lineup: %s: %s\n", v.zone, e.what());
+        }
+    }
+    int songs = 0, checked = 0, bad = 0;
+    for (const qb::Item& it : g.expand(*props->st)) {
+        if (it.value.type != qb::Type::Struct || !it.value.st) continue;
+        const qb::Struct& ss = *it.value.st;
+        const std::string song = strOf(ss.find(K("name")));
+        if (song.empty()) continue;
+        ++songs;
+        // 1.4: the song's band, else default_band; the player keeps the
+        // guitarist with default_band / dmc_band (or allow_player_selected_guitarist).
+        const uint32_t bandKey = keyOf(ss.find(K("band")));
+        const qb::Value* bv = g.find(bandKey ? bandKey : K("default_band"));
+        if (!bv || bv->type != qb::Type::Struct || !bv->st) bv = g.find(K("default_band"));
+        const qb::Struct& band = *bv->st;
+        const bool keeps = !bandKey || bandKey == K("default_band") || bandKey == K("dmc_band") || band.find(K("allow_player_selected_guitarist"));
+        const uint32_t singer = keyOf(ss.find(K("singer")));
+        // object -> expected profile (lower case); "" = nobody.
+        std::map<std::string, std::string> want;
+        want["guitarist"] = keeps ? "axel" : lower(strOf(band.find(K("Guitarist"))));
+        want["drummer"] = lower(strOf(band.find(K("Drummer"))));
+        want["bassist"] = lower(strOf(band.find(K("Bassist"))));
+        want["vocalist"] = singer == K("none") ? "" : lower(strOf(band.find(K(singer == K("female") ? "vocalist_female" : "vocalist_male"))));
+        const std::string v2 = lower(strOf(band.find(K("vocalist2"))));
+        want["vocalist2"] = singer == K("none") ? "" : v2;
+        want["rhythm"] = v2.empty() ? lower(strOf(band.find(K("Rhythm")))) : "";
+        for (const V& v : venues) {
+            ++checked;
+            std::string why;
+            const std::vector<band::Member> got = band::chooseBand(g, v.zone, it.name ? it.name : qbkey::key(song));
+            std::map<std::string, const band::Member*> by;
+            for (const band::Member& m : got) by[lower(qbkey::names().get(m.object))] = &m;
+            for (const auto& [obj, prof] : want) {
+                auto f = by.find(obj);
+                const std::string have = f == by.end() ? "" : lower(f->second->profileName);
+                if (have != prof) why += " " + obj + " " + (have.empty() ? "-" : have) + " (want " + (prof.empty() ? "-" : prof) + ")";
+            }
+            for (const auto& [obj, m] : by)
+                if (!want.count(obj)) why += " unexpected " + obj;
+            // 1.6: the Aerosmith bodies of this venue.
+            for (const band::Member& m : got) {
+                const std::string prof = lower(m.profileName), body = qbkey::names().get(m.body);
+                std::string expect;
+                char b[96];
+                if ((prof == "joep" || prof == "joepragdoll" || prof == "joepsweetemotion") && m.object == K("guitarist")) {
+                    std::snprintf(b, sizeof b, "Guitarist_JoeP_Outfit1_Style%d", v.style);
+                    expect = b;
+                } else if (prof == "joepproject") {
+                    expect = "Guitarist_JoeP_Outfit1_Style1";
+                } else if (prof == "joepshakinmycage") {
+                    expect = "Guitarist_JoeP_Outfit2_Style1";
+                } else if (prof == "aero_tomh" && v.suffix) {
+                    std::snprintf(b, sizeof b, "Guitarist_TomH_Outfit1_Style%d", v.style), expect = b;
+                } else if (prof == "aero_bradw" && v.suffix) {
+                    std::snprintf(b, sizeof b, "Guitarist_BradW_Outfit1_Style%d", v.style), expect = b;
+                } else if (prof.rfind("aero_singer", 0) == 0 && prof != "aero_singer_walk" && v.suffix) {
+                    expect = std::string("Aero_Singer_") + v.suffix;
+                } else if (prof == "aero_drummer" && v.suffix) {
+                    expect = std::string("Aero_Drummer_") + v.suffix;
+                }
+                if (!expect.empty() && lower(body) != lower(expect) && qbkey::key(expect) != m.body)
+                    why += " " + qbkey::names().get(m.object) + " body " + body + " (want " + expect + ")";
+                // get_start_node_id: the member's waypoint is in the venue.
+                if (auto lv = loaded.find(v.zone); lv != loaded.end() && lv->second) {
+                    const std::string wp = m.waypoint.empty() ? lower(qbkey::names().get(m.object)) : m.waypoint;
+                    if (!lv->second->node(lv->second->key("_TRG_Waypoint_" + wp + "_start"))) why += " no waypoint " + wp;
+                }
+            }
+            if (!why.empty()) {
+                if (bad < 40) std::printf("chartest lineup: FAIL %s in %s:%s\n", song.c_str(), v.zone, why.c_str());
+                ++bad;
+            }
+        }
+    }
+    std::printf("chartest lineup: %d songs x 6 venues = %d lineups, %d differ from stage.md 1.4-1.6\n", songs, checked, bad);
+    return bad;
+}
+
 }  // namespace
 
 int runCharTest(const std::string& discPath) {
@@ -605,7 +714,14 @@ int runCharTest(const std::string& discPath) {
     }
     // GD06-GA-007: the vocalist's per-song singer_anim_pak coverage. On its own
     // with GD06_CHARTEST_SINGER=1 (fast; skips the full body / venue sweep).
-    const int singerFail = singerAnimReport(*disc, g, lib);
+    const int lineupFail = lineupReport(*disc, g);
+    if (SDL_getenv("GD06_CHARTEST_LINEUP")) {
+        renderer.shutdown();
+        SDL_DestroyWindow(window);
+        SDL_Quit();
+        return lineupFail ? 1 : 0;
+    }
+    const int singerFail = singerAnimReport(*disc, g, lib) + (lineupFail ? 1 : 0);
     if (SDL_getenv("GD06_CHARTEST_SINGER")) {
         if (singerFail) std::printf("chartest: %d singer-anim checks FAILED\n", singerFail);
         else std::printf("chartest: singer anim coverage OK\n");

@@ -178,6 +178,7 @@ bool SongScreen::start(const Disc& disc, const Globals& g, const SongInfo& song,
     // input_offset = time_input_offset (the song's input_offset; the 360's
     // default -66 ms is left out, D7) - lag_calibration [C script gem_scroller].
     ms.inputOffsetMs = float(song.inputOffset - setup.lagMs);
+    ms.speed = std::clamp(setup.speed, 0.1f, 1.0f);
     drawOffsetMs_ = setup.drawOffsetMs();
     match_ = std::make_unique<Match>();
     if (!match_->start(chart_, tuning_, &g, ms, setup.bossProps, error)) return false;
@@ -211,6 +212,20 @@ bool SongScreen::start(const Disc& disc, const Globals& g, const SongInfo& song,
     const double first = startMs_ - leadInMs_;
     hud_.setStart(startMs_);
     hud2p_.setStart(startMs_);
+    {
+        // current_intro's times (screens.md 4: intro / fastintro / practice / immediate sequence props).
+        IntroTimes it;
+        if (const qb::Value* ip = g.find(qbkey::key(introProps_.c_str())); ip && ip->st) {
+            auto num = [&](const char* k, double d) {
+                const qb::Value* v = ip->st->find(qbkey::key(k));
+                return v && (v->type == qb::Type::Int || v->type == qb::Type::Float) ? double(v->number()) : d;
+            };
+            it.highwayStart = num("highway_start_time", it.highwayStart), it.rippleStart = num("button_ripple_start_time", it.rippleStart);
+            it.ripplePer = num("button_ripple_per_button_time", it.ripplePer), it.hudStart = num("hud_start_time", it.hudStart);
+            it.hudMove = num("hud_move_time", it.hudMove);
+        }
+        hud_.setIntro(it), hud2p_.setIntro(it), highway_.setIntro(it), highway2_.setIntro(it);
+    }
     for (int p = 0; p < players; ++p) {
         Highway2D& hw = p == 0 ? highway_ : highway2_;
         hw.setStart(startMs_, first);

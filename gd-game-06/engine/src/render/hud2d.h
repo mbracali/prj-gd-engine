@@ -15,6 +15,13 @@
 class TextureCache;
 struct PlayerStats;
 
+// The song intro's times (ms after current_starttime) from current_intro's
+// sequence props (screens.md 4): intro / fastintro -2000, -800 + 100 a
+// button, -400 over 200; practice -3000, -1800, -1400; immediate all 0.
+struct IntroTimes {
+    double highwayStart = -2000, rippleStart = -800, ripplePer = 100, hudStart = -400, hudMove = 200;
+};
+
 // A screen element's props as DoScreenElementMorph / <id>:DoMorph change
 // them: each step sets some props, interpolated from their values at the
 // step's start over its time by its motion (GH3's 0x822A6B28: 0 linear,
@@ -69,7 +76,8 @@ public:
     void setText(TextFn text, WidthFn width) { text_ = std::move(text), width_ = std::move(width); }
 
     // The song's start (current_starttime, ms): the intro's times count from it.
-    void setStart(double startMs) { startMs_ = startMs, HudProbe::get().reset(); }  // a new song: the probe starts over
+    void setStart(double startMs) { startMs_ = startMs, HudProbe::get().reset(); }
+    void setIntro(const IntroTimes& t) { intro_ = t; }  // a new song: the probe starts over
     // One game frame's state at song time `nowMs` (the driver: runs only on changes).
     void update(const PlayerStats& st, double nowMs);
     void draw(Canvas& c, const TextureCache& tex, double nowMs) const;
@@ -134,6 +142,7 @@ private:
     HudAnim comboText_, glowburst_, readyText_;
     double lightningStart_ = -1e18;
     double startMs_ = 0;
+    IntroTimes intro_;
     void drawAlert(Canvas& c, const HudAnim& a, uint32_t font, const std::string& s, double now, uint32_t align) const;
     // Star Power look.
     bool ready_ = false, active_ = false;

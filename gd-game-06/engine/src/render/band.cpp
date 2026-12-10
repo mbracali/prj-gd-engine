@@ -76,6 +76,27 @@ bool Band::startWith(const Disc& disc, const Globals& g, const venue::Venue* v, 
     for (const band::Member& m : chosen)
         if (m.role == band::Role::Bassist && (m.profileName == "Morello" || m.profileName == "Slash")) bassGuitar = true;
 
+    // The parts the bass-type members read (stage.md 3.3): the Rhythm member
+    // the aux_ expert notes and the rhythm fret notes (84-93); with the song's
+    // rhythm_track = 1 the bassist reads aux_ and the Rhythm member rhythm_
+    // [C scripts Strum_iterator, FretPos_iterator; data <song>_song_aux_Expert].
+    std::vector<ChartNote> auxNotes;
+    for (const qb::File& f : songFiles_)
+        if (const qb::Value* a = f.find(qbkey::key(chart.song + "_song_aux_Expert")); a && a->type == qb::Type::Array && a->arr) {
+            const auto& vals = a->arr->values;
+            for (size_t i = 0; i + 2 < vals.size(); i += 3) {
+                ChartNote n;
+                n.time = int32_t(vals[i].number()), n.length = int32_t(vals[i + 1].number());
+                n.frets = uint8_t(int32_t(vals[i + 2].number()) & 0x1f);
+                auxNotes.push_back(n);
+            }
+            break;
+        }
+    bool rhythmTrack = false;
+    if (const qb::Value* props = g.find(K("gh3_songlist_props")); props && props->type == qb::Type::Struct && props->st)
+        if (const qb::Value* ss = g.field(*props->st, qbkey::key(chart.song)); ss && ss->type == qb::Type::Struct && ss->st)
+            if (const qb::Value* rt = ss->st->find(K("rhythm_track"))) rhythmTrack = rt->number() == 1;
+
     members_.reserve(chosen.size());
     for (const band::Member& m : chosen) {
         Entry e;
@@ -99,12 +120,18 @@ bool Band::startWith(const Disc& disc, const Globals& g, const venue::Venue* v, 
         s.seed = m.object ^ qbkey::key(chart.song) ^ m.body;
         s.startMs = startMs;
         s.guitarPart = bassGuitar;
+        if (m.object == K("rhythm")) {
+            s.fretLo = 84;
+            if (!rhythmTrack) s.partNotes = &auxNotes;  // else the rhythm_ part (the default for a bass-type member)
+        } else if (m.object == K("bassist") && m.waypoint.empty() && rhythmTrack && !bassGuitar) {
+            s.partNotes = &auxNotes;
+        }
         if (!e.anim.init(s, error)) return false;
         // The waypoint: position and facing (obj_setorientation dir =
         // GetWaypointDir) [C script create_band_member; I: the model faces its +z].
         bandanim::Xf root;
         if (v)
-            if (const venue::Node* n = v->node(v->key(waypointName(m.role)))) {
+            if (const venue::Node* n = v->node(v->key(m.waypoint.empty() ? waypointName(m.role) : "_TRG_Waypoint_" + m.waypoint + "_start"))) {
                 root.t = {n->pos[0], n->pos[1], n->pos[2]};
                 root.q = {n->rot[0], n->rot[1], n->rot[2], n->rot[3]};
                 e.placed = true;

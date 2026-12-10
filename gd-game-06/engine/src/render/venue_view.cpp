@@ -331,6 +331,7 @@ bool VenueView::init(gfx::RenderDevice& dev, const Disc& disc, const venue::Venu
             it.alphaRef = float(mat->e8 >> 24) / 255.0f;
             it.drawOrder = mat->d4;
             it.stencil = (mat->cc & 0x80) ? -1 : int8_t(mat->dc & 1);
+            if (it.stencil == 1) ++stats_.bloomMeshes;
             // 823DC180: the blend from +0xd8 (0 opaque, 1 SRC_ALPHA / ONE, 2 its
             // reverse subtract, 3 SRC_ALPHA / ONE_MINUS_SRC_ALPHA, 7 ONE / ONE);
             // +0xcc: 8 cull none, 0x20 no z write, 0x40 no alpha test (else
