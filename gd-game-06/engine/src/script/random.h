@@ -1,0 +1,31 @@
+#pragma once
+
+#include <cstdint>
+
+// The engine's script generator (stage.md 2.2): three 32-bit words (x, a, c).
+// Generator A serves GetRandomValue, random_range (op 0x30) and the camera
+// filter; generator B random_range2 (op 0x38). Both are seeded with
+// kStartSeed at start-up.
+class ScriptRandom {
+public:
+    static constexpr uint32_t kStartSeed = 107482099;
+
+    explicit ScriptRandom(uint32_t s = kStartSeed) { seed(s); }
+    void seed(uint32_t s) { x_ = s, a_ = 314159265u, c_ = 178453311u; }
+
+    // One draw for a range of n values: a value in [0, n - 1].
+    int32_t draw(int32_t n) {
+        x_ = a_ * x_ + c_;
+        a_ = (a_ ^ x_) + uint32_t(int32_t(x_) >> 4);
+        c_ = c_ + uint32_t(int32_t(x_) >> 3) - 269488144u;
+        // ((x AND 65535) x n) as a signed 32-bit product, shifted right by 16.
+        return int32_t((x_ & 0xFFFFu) * uint32_t(n)) >> 16;
+    }
+
+    // The three words (GetRandomSeeds / SetRandomSeeds keep them).
+    void state(uint32_t& x, uint32_t& a, uint32_t& c) const { x = x_, a = a_, c = c_; }
+    void setState(uint32_t x, uint32_t a, uint32_t c) { x_ = x, a_ = a, c_ = c; }
+
+private:
+    uint32_t x_ = 0, a_ = 0, c_ = 0;
+};

@@ -298,24 +298,25 @@ void addCoreNatives(Vm& vm) {
             Vm::set(*run.frames.back().locals, K("elapsedtime"), Vm::makeInt(int32_t(v.clockMs() - start)));
         return true;
     });
-    // GetRandomValue name = n a = lo b = hi [integer] (boot.md 4.7), u a
-    // 16-bit value of our generator (the console's sequence: UNKNOWN).
-    // integer: a, b swapped when a > b, n = a + floor(u (b - a + 1) / 65536),
-    // every value of a..b equally likely. Else k = floor(u R / 65536), R the
+    // GetRandomValue name = n a = lo b = hi [integer] (boot.md 4.7, stage.md
+    // 2.2): integer: a, b swapped when a > b, a + a generator A draw over
+    // b - a + 1 values. Else k = a draw over R values, R the
     // resolution (default 1000; its parameter's name is not in boot.md:
     // `resolution` [I], unused on the disc), n = a + (b - a) k / (R - 1), a float.
     vm.addNative("GetRandomValue", [](Vm& v, ScriptRun& run, qb::Struct& p) {
         const qb::Value* n = Vm::param(p, K("name"));
         if (!n || run.frames.empty() || !run.frames.back().locals) return false;
-        const int64_t u = int64_t(v.rng()() & 0xFFFFu);
         if (Vm::flag(p, K("integer"))) {
+            // a + one draw of generator A with n = b - a + 1 (stage.md 2.2).
             int64_t a = int64_t(Vm::number(Vm::param(p, K("a")), 0)), b = int64_t(Vm::number(Vm::param(p, K("b")), 1));
             if (a > b) std::swap(a, b);
-            Vm::set(*run.frames.back().locals, n->key, Vm::makeInt(int32_t(a + (u * (b - a + 1)) / 65536)));
+            Vm::set(*run.frames.back().locals, n->key, Vm::makeInt(int32_t(a + v.genA().draw(int32_t(b - a + 1)))));
         } else {
+            // The float form's draw: one draw of generator A with n = R
+            // (the count of steps; how the console draws it: UNKNOWN).
             const float a = Vm::number(Vm::param(p, K("a")), 0), b = Vm::number(Vm::param(p, K("b")), 1);
             const int64_t r = std::max<int64_t>(2, int64_t(Vm::number(Vm::param(p, K("resolution")), 1000)));
-            const int64_t k = (u * r) / 65536;
+            const int64_t k = v.genA().draw(int32_t(r));
             Vm::set(*run.frames.back().locals, n->key, Vm::makeFloat(a + (b - a) * float(k) / float(r - 1)));
         }
         return true;

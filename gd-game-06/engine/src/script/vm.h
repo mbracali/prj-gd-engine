@@ -2,6 +2,8 @@
 // Guitar Dream Engine, https://github.com/mbracali/prj-gd-engine. See LICENSE and LICENSE-ADDITIONAL-TERMS.md.
 #pragma once
 
+#include "script/random.h"
+
 #include <cstdint>
 #include <functional>
 #include <memory>
@@ -178,6 +180,10 @@ public:
     const VmStats& stats() const { return stats_; }
     const std::unordered_set<uint32_t>& unhandled() const { return unhandledNames_; }
     std::mt19937& rng() { return rng_; }
+    // The script generators A and B (stage.md 2.2): A for GetRandomValue,
+    // random_range and the camera filter, B for random_range2.
+    ScriptRandom& genA() { return genA_; }
+    ScriptRandom& genB() { return genB_; }
 
     // Object member calls (`<id>:DoMorph ...`, or `DoMorph ...` in a script
     // running on an object): (vm, run, object id, method, params, handled)
@@ -263,7 +269,8 @@ private:
     double frameMs_ = 1000.0 / 60.0, trueFrameMs_ = 1000.0 / 60.0;  // current_deltatime starts at 0.0167 (boot.md 4.6)
     VmStats stats_;
     bool uiLog_ = false;
-    std::mt19937 rng_{12345};
+    std::mt19937 rng_{12345};  // non-script draws (sound picks): not generator A
+    ScriptRandom genA_, genB_;
 };
 
 }  // namespace qs

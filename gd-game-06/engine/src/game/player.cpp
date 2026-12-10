@@ -322,10 +322,13 @@ bool Player::stepSustain(Sustain& sus_, double now, double dt, const FrameInput&
     if (!killed) {
         {
             // 1. The float accumulator gains 25 x the time since the previous
-            //    point / the fret-bar spacing at the previous point.
+            //    point / the player's beat spacing, set each frame from the
+            //    last fret bar <= float32(previous frame's song time x 1000 +
+            //    50) (gameplay-notes-r2.md A), whatever the previous point.
             const double point = now + kSustainPointLeadMs;
             if (point > sus_.point) {
-                sus_.acc += float(kPointsPerBeat * (point - sus_.point) / std::max(1.0f, t_.beatAt(float(sus_.point))));
+                const float beat = t_.beatAt(float(prevNow_ + kSustainPointLeadMs));
+                sus_.acc += float(kPointsPerBeat * (point - sus_.point) / std::max(1.0f, beat));
                 sus_.point = point;
             }
             // 2. 2 or more whole points due: paid, unless that passes the total.

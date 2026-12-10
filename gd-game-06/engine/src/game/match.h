@@ -126,7 +126,7 @@ public:
     // The player who raised first (0 / 1): the prompt shows on the other's
     // side, P1 raising -> P2's (865,240), P2 -> P1's (415,240) [C 0x82112850].
     int raiseAxeBy() const { return raiseAxeBy_; }
-    static constexpr double kRaiseAxeMs = 1240;
+    static constexpr double kRaiseAxeMs = 1240;  // 0.2 s + 8 x 0.13 s of script waits (gameplay-notes-r2.md B)
 
     // -- battle state (the HUD and highway read it)
     struct BattleSide {

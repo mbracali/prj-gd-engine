@@ -686,24 +686,40 @@ void Match::frame(double now, double dt, const std::array<FrameInput, 2>& live) 
         s.player->frame(now, dt, in[size_t(i)]);
         s.lastIn = in[size_t(i)];
     }
-    // Co-op Star Power: a trigger readies its player and shows the raise-axe
-    // prompt; both ready while it shows: Star Power for both [C 0x82112850, 0x821131E4].
+    // Co-op star power deploy (gameplay-notes-r2.md B).
     if (setup_.mode == GameMode::Coop) {
-        // The ready flags drop when the prompt ends [C 0x82112C30].
-        if (raiseAxeStart_ >= 0 && !raiseAxeShowing(now)) starReady_ = {false, false}, raiseAxeStart_ = -1;
-        for (int i = 0; i < 2; ++i)
-            for (const PlayerEvent& e : sides_[size_t(i)].player->events())
-                if (e.kind == PlayerEvent::Kind::Trigger && sides_[size_t(i)].player->stats().starPower >= 50.0f &&
-                    !sides_[size_t(i)].player->stats().starPowerActive) {
-                    starReady_[size_t(i)] = true;
-                    if (raiseAxeStart_ < 0) raiseAxeStart_ = now, raiseAxeBy_ = i, ++counters_.raiseAxe;
-                }
-        if (starReady_[0] && starReady_[1] && raiseAxeStart_ >= 0) {
+        // The prompt (showing_raise_axe) is up for 1.24 s of script waits
+        // from the first accepted press (its exact frame edge: UNKNOWN); while
+        // it is down each player's ready flag is cleared.
+        if (raiseAxeStart_ >= 0 && !raiseAxeShowing(now)) raiseAxeStart_ = -1;
+        if (raiseAxeStart_ < 0) starReady_ = {false, false};
+        // star_power_coop_trigger_ms (1,000): both flags cleared when a frame
+        // step is over it (a stall guard, not the window).
+        if ((starReady_[0] || starReady_[1]) && dt > double(tuning_->starPowerCoopTriggerMs)) starReady_ = {false, false};
+        const std::array<bool, 2> readyBefore = starReady_;
+        std::array<bool, 2> pressed{};
+        for (int i = 0; i < 2; ++i) {
+            const Player& pl = *sides_[size_t(i)].player;
+            for (const PlayerEvent& e : pl.events())
+                // Accepted at >= 50 of the presser's own amount, at the press.
+                if (e.kind == PlayerEvent::Kind::Trigger && pl.stats().starPower >= 50.0f) pressed[size_t(i)] = true;
+            if (!pressed[size_t(i)]) continue;
+            starReady_[size_t(i)] = true;
+            // The prompt starts unless the presser's star power is in use or
+            // it is already up (a second press does not restart it).
+            if (raiseAxeStart_ < 0 && !pl.stats().starPowerActive) raiseAxeStart_ = now, raiseAxeBy_ = i, ++counters_.raiseAxe;
+        }
+        // Activation: on a frame where a player made no accepted press, with
+        // both flags set and the prompt up; the earliest is the frame after
+        // the second press. (Whether the activation precedes this frame's
+        // judge, and p2_coop's own path: UNKNOWN.)
+        const bool idle = !pressed[0] || !pressed[1];
+        if (idle && readyBefore[0] && readyBefore[1] && raiseAxeStart_ >= 0 && !sides_[0].player->stats().starPowerActive &&
+            !sides_[1].player->stats().starPowerActive) {
             sides_[0].player->activateStarPower(now);
             sides_[1].player->activateStarPower(now);
             ++counters_.coopActivations;
             starReady_ = {false, false};
-            raiseAxeStart_ = -1;
         }
     }
     if (battleMode()) {

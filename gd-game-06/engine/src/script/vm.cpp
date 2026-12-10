@@ -261,6 +261,8 @@ struct Exec {
         case kRandomPermute: return randomChoice();
         case kRandomRange:
         case kRandomRange2: {
+            // random_range draws from generator A, random_range2 from B (stage.md 2.2).
+            ScriptRandom& gen = k.op == kRandomRange ? vm.genA() : vm.genB();
             // random_range pair:(a, b): whole-number ends give an integer in
             // [min, max]; otherwise a float in [min, max) [C 0x82190940].
             ++i;
@@ -271,9 +273,9 @@ struct Exec {
             const float lo = std::min(a, b), hi = std::max(a, b);
             if (std::fabs(lo - std::round(lo)) <= 1e-5f && std::fabs(hi - std::round(hi)) <= 1e-5f) {
                 const int32_t il = int32_t(std::lround(lo)), ih = int32_t(std::lround(hi));
-                return Vm::makeInt(il + int32_t(vm.rng()() % uint32_t(ih - il + 1)));
+                return Vm::makeInt(il + gen.draw(ih - il + 1));
             }
-            return Vm::makeFloat(lo + float(vm.rng()() % 0x7ff9u) * (hi - lo) * 3.0525032e-05f);
+            return Vm::makeFloat(lo + float(gen.draw(32761)) * (hi - lo) * 3.0525032e-05f);
         }
         default:
             ++i;
@@ -644,6 +646,10 @@ Vm::Vm(Globals& globals) : g_(globals) {
     // for the tests (main.cpp sets 12345 for every test mode).
     const char* seed = SDL_getenv("GD06_SEED");
     rng_.seed(seed && *seed ? uint32_t(std::strtoul(seed, nullptr, 10)) : std::random_device{}());
+    // Generators A and B: seeded with 107,482,099 at start-up (stage.md 2.2);
+    // GD06_SEED overrides it for the tests.
+    const uint32_t s = seed && *seed ? uint32_t(std::strtoul(seed, nullptr, 10)) : ScriptRandom::kStartSeed;
+    genA_.seed(s), genB_.seed(s);
 }
 
 Native Vm::native(const std::string& name) const {

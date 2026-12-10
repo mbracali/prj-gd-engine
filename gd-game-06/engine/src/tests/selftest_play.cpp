@@ -492,6 +492,41 @@ bool playChart(const Globals& g, const SongInfo& song, const Chart& chart, PlayT
             ++t.failedCharts;
         }
     }
+    // Co-op deploy (gameplay-notes-r2.md B), before the first note: player 1
+    // presses, player 2 presses `gap` ms later; both at 60 unless noted.
+    if (!chart.notes(Part::Guitar, 3).empty() && !chart.notes(Part::Rhythm, 3).empty()) {
+        struct Case { double gap; float sp2; int want; };  // want: deploy frame after p2's press (1), or none (-1)
+        for (const Case& c : {Case{500, 60, 1}, Case{900, 60, 1}, Case{1100, 60, 1}, Case{1300, 60, -1}, Case{500, 40, -1}}) {
+            MatchSetup ms;
+            ms.mode = GameMode::Coop, ms.players = 2;
+            ms.part = {Part::Guitar, Part::Rhythm};
+            ms.difficulty = {3, 3};
+            ms.hopoScale = scale;
+            Match m;
+            std::string err;
+            if (!m.start(chart, tu, &g, ms, 0, err)) break;
+            const double frame = 1000.0 / 60.0, first = std::min(m.track(0).notes.front().time, m.track(1).notes.front().time);
+            const double t0 = first - 2500.0;
+            if (t0 < 0) break;
+            m.player(0).setStarPowerAmount(60), m.player(1).setStarPowerAmount(c.sp2);
+            long f = 0, p2Frame = -1, deployFrame = -1;
+            for (double now = t0; now < first - 100.0; now += frame, ++f) {
+                std::array<FrameInput, 2> in{};
+                in[0].starPower = f == 0;
+                if (p2Frame < 0 && now >= t0 + c.gap) in[1].starPower = true, p2Frame = f;
+                m.frame(now, frame, in);
+                if (deployFrame < 0 && m.player(0).stats().starPowerActive) deployFrame = f;
+                m.clearEvents();
+            }
+            const long got = deployFrame < 0 ? -1 : deployFrame - p2Frame;
+            const bool both = m.player(0).stats().starPowerActive == m.player(1).stats().starPowerActive;
+            if (got != c.want || !both) {
+                if (ok) why = "co-op deploy: p2 " + std::to_string(int(c.gap)) + " ms after p1 at " + std::to_string(int(c.sp2)) + ": deploy " +
+                              std::to_string(got) + " frames after p2's press, want " + std::to_string(c.want) + (both ? "" : ", not both");
+                ok = false;
+            }
+        }
+    }
     // Battle (expert, both autoplayed): cards, attacks, the KO or sudden death.
     if (!chart.notes(Part::Guitar, 3).empty()) {
         MatchSetup ms;
