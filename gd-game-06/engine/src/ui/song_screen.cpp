@@ -27,19 +27,7 @@
 namespace {
 
 constexpr double kStepMs = 1000.0 / 60.0;  // GH3 runs its judge once per game frame [I: 60 Hz]
-// The intro before the music: the transition's time (fastintro 3000 ms,
-// intro / boss 8000, encore 5000), its cameras the Transition_CameraCut
-// prefix in its Common_ table [C script start_gem_scroller: starttime -=
-// Transition_GetTime; data Default_ / Common_<t>_Transition].
-struct IntroTransition {
-    double ms = 3000;
-    std::string cameras = "cameras_fastintro";
-    bool fast = true;
-    // The transition's play_intro: {fast} fastintro_sequence_props, {practice}
-    // practice_sequence_props, {} intro_sequence_props; none for Immediate [C
-    // data Common_*_Transition, script play_intro].
-    std::string introProps = "fastintro_sequence_props";
-};
+}  // namespace
 
 IntroTransition introTransition(const Globals& g, uint32_t key) {
     IntroTransition t;
@@ -67,6 +55,8 @@ IntroTransition introTransition(const Globals& g, uint32_t key) {
                             if (const qb::Value* pre = ps->st->find(qbkey::key("prefix")); pre && !pre->str.empty()) t.cameras = pre->str;
     return t;
 }
+
+namespace {
 const SDL_Color kFretColors[5] = {{40, 200, 60, 255}, {220, 40, 40, 255}, {230, 210, 40, 255}, {40, 100, 230, 255}, {240, 130, 30, 255}};
 
 }  // namespace

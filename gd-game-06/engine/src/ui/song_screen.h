@@ -36,6 +36,22 @@ class VenueStage;
 // debug highway until GH3's own 2D highway and HUD (highway_2d.qb, M4) are
 // reimplemented: a labelled development aid, not GH3's look.
 // Two players (GH3's modes, game/match.h): the start's setup.
+// The intro before the music: the transition's time (fastintro 3000 ms,
+// intro / boss 8000, encore 5000), its cameras the Transition_CameraCut
+// prefix in its Common_ table [C script start_gem_scroller: starttime -=
+// Transition_GetTime; data Default_ / Common_<t>_Transition].
+struct IntroTransition {
+    double ms = 3000;
+    std::string cameras = "cameras_fastintro";
+    bool fast = true;
+    // The transition's play_intro: {fast} fastintro_sequence_props, {practice}
+    // practice_sequence_props, {} intro_sequence_props; none for Immediate [C
+    // data Common_*_Transition, script play_intro].
+    std::string introProps = "fastintro_sequence_props";
+};
+
+IntroTransition introTransition(const Globals& g, uint32_t key);
+
 struct SongSetup {
     GameMode mode = GameMode::Solo;
     std::array<bool, 2> rhythm{false, false};  // playerN_status.part = rhythm

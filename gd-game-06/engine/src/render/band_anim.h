@@ -2,6 +2,8 @@
 // Guitar Dream Engine, https://github.com/mbracali/prj-gd-engine. See LICENSE and LICENSE-ADDITIONAL-TERMS.md.
 #pragma once
 
+#include <algorithm>
+#include <cmath>
 #include <cstdint>
 #include <queue>
 #include <string>
@@ -154,6 +156,17 @@ public:
     // The clip names a member asked for and did not have (chartest).
     const std::vector<uint32_t>& missing() const { return missing_; }
     uint32_t stance() const { return stance_; }
+    // The newest body clip at `ms`: seconds into it (looped) and its blend-in
+    // weight 0..1 (stage tape `anim_t`, `blend`; --stagetest). False: none.
+    bool bodyState(double ms, double& tS, float& blend) const {
+        if (body_.plays.empty() || !body_.plays.back().clip) return false;
+        const Play& p = body_.plays.back();
+        const double d = double(p.clip->duration);
+        tS = (ms - p.start) / 1000.0;
+        if (d > 0 && tS > d) tS = std::fmod(tS, d);
+        blend = p.blend > 0 ? float(std::min(1.0, (ms - p.start) / (double(p.blend) * 1000.0))) : 1.0f;
+        return true;
+    }
     uint32_t bodyClip() const { return body_.plays.empty() || !body_.plays.back().clip ? 0 : bodyKey_; }
     // ped_animevents.<clip>: {time scr params} entries of the body clips
     // played, due by the last advance (the caller runs `scr` on the game's

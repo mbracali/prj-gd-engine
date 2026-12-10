@@ -110,6 +110,8 @@ public:
     // The member and bone the shot playing frames (lookat / lookatbone of its first camera; 0: none).
     uint32_t lookatMember() const { return keys_.empty() ? 0 : keys_.front().lookat; }
     uint32_t lookatBone() const { return keys_.empty() ? 0 : keys_.front().lookatBone; }
+    // The shot's LockTo object (its first camera; 0: none) (--stagetest).
+    uint32_t lockTo() const { return keys_.empty() ? 0 : keys_.front().lockTo; }
 
 private:
     struct Keyed {  // a camera position: pos / Quat / FOV in the frame of LockTo

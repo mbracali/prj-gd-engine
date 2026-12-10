@@ -117,6 +117,24 @@ LightState LightShow::at(size_t i, double t) const {
     return r;
 }
 
+std::vector<size_t> LightShow::snapshotLights(uint32_t snapshot, size_t n) const {
+    std::vector<size_t> out;
+    const qb::Value* list = snapshots_ ? snapshots_->find(snapshot) : nullptr;
+    if (!list || list->type != qb::Type::Array || !list->arr || !v_) return out;
+    for (const qb::Value& ev : list->arr->values) {
+        if (out.size() >= n) break;
+        const qb::Struct* e = structOf(&ev);
+        const uint32_t light = e ? keyOf(e->find(K("lightchecksum"))) : 0;
+        if (!light) continue;
+        for (size_t i = 0; i < v_->lights.size(); ++i)
+            if (v_->lights[i].name == light) {
+                out.push_back(i);
+                break;
+            }
+    }
+    return out;
+}
+
 void LightShow::play(uint32_t snapshot, double t) {
     // LightShow_PlaySnapshot: each entry sets one light (lightchecksum) to
     // light_setparams (821B4950): r g b / 255, intensity, specularintensity,

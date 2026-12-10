@@ -371,11 +371,14 @@ void VenueStage::advance(double ms) {
     // handle_star_power: at the next camera cut (CameraCuts_StartCallback),
     // the Starpower anim once, cut in, the arms on; then Stance_A's idle
     // [C scripts handle_star_power, play_special_anim; I: player 1's band
-    // member the guitarist, player 2's the bassist].
+    // member the guitarist, player 2's the bassist]. [I: UNKNOWN in the spec]
+    // it starts at the cut's own time, not this frame's, so it is the same at
+    // any frame rate (--stagetest); the original may use the callback's game frame.
     for (int p = 0; p < 2; ++p)
         if (spAnimCuts_[size_t(p)] >= 0 && cameras_.cuts() != spAnimCuts_[size_t(p)] && band_) {
             spAnimCuts_[size_t(p)] = -1;
-            band_->playSpecial(p == 0 ? band::Role::Guitarist : band::Role::Bassist, qbkey::key("Stance_A"), qbkey::key("Starpower"), ms,
+            const double at = std::min(ms, cameras_.shot().start);
+            band_->playSpecial(p == 0 ? band::Role::Guitarist : band::Role::Bassist, qbkey::key("Stance_A"), qbkey::key("Starpower"), at,
                                0.0f, 0);
         }
     lights_.update(ms, perf_);

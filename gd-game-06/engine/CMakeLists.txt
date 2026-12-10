@@ -118,6 +118,7 @@ target_sources(gd06 PRIVATE
   src/tests/selftest_play.cpp
   src/tests/sfxtest.cpp
   src/tests/venuetest.cpp
+  src/tests/stagetest.cpp
   src/tests/enhancedtest.cpp
   src/ui/song_screen.cpp
   src/ui/song_hooks.cpp

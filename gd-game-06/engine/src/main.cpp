@@ -30,6 +30,7 @@
 #include "tests/chartest.h"
 #include "tests/enhancedtest.h"
 #include "tests/venuetest.h"
+#include "tests/stagetest.h"
 #include "video/movie_player.h"
 #include "tests/sfxtest.h"
 
@@ -52,7 +53,7 @@ void usage() {
         "  --nativetest         call each native of spec boot.md 4.7 as a script would and print its answer\n"
         "  --walktest <walk>    play through GH3's own menus: quickplay, lose, back, boot, mouse, gamepads,\n"
         "                       stickyaxis, lefty, touch, options, practice, store, hub, venues, career, career_quickplay, pause, pausequit, coop, faceoff, proface, boss_keys,\n"
-        "                       battle, boss, boss_helper, hud_1p, hud_coop, hud_faceoff, hud_battle, battle_sd, vault, cheats, touchcheat, glitches, attract, song_error,\n"
+        "                       battle, boss, boss_helper, hud_1p, hud_coop, hud_faceoff, hud_battle, battle_sd, career_gate, career_gate_reopen, online, vault, cheats, touchcheat, glitches, attract, song_error,\n"
         "                       fuzz [--seed N] (random buttons, then home to the main menu) (headless:\n"
         "                       SDL_VIDEO_DRIVER=offscreen SDL_AUDIO_DRIVER=dummy)\n"
         "  --audittest [--out f] the asset / reference audit: names the scripts call and pak types the engine lacks\n"
@@ -65,6 +66,8 @@ void usage() {
         "  --venuetest          draw every venue with a song's camera cuts and light show; check they are the\n"
         "                       same at 60 and 240 fps (GD06_VENUE=<zone>, GD06_VENUETEST_SONG / _FRAMES / _SHOTS=<dir>);\n"
         "                       in a song GD06_VENUE=<zone> picks the venue, GD06_NO_VENUE=1 draws none\n"
+        "  --stagetest          gate 7's five moments per venue (stage.md 4.3): the stage tape keys at 60 and 240 fps,\n"
+        "                       against each other and the lab's stage tape when present (GD06_STAGETEST_VENUE / _OUT)\n"
         "  --enhancedtest       draw a venue with every Enhanced picture option at each value; each must change the frame\n"
         "  --chartest           load, skin and animate every character, outfit and instrument; the band in every\n"
         "                       venue (60 vs 240 fps, framed by its cameras); GD06_CHARTEST_SHOTS=<dir> saves grids\n"
@@ -156,7 +159,7 @@ int run(int argc, char** argv) {
     Options opt;
     std::string movie, replayTape, replayAll;
     bool audittest = false, formattest = false, shadertest = false, selftest = false, sfxtest = false, scripttest = false;
-    bool venuetest = false, chartest = false, enhancedtest = false;
+    bool venuetest = false, chartest = false, enhancedtest = false, stagetest = false;
     for (int i = 1; i < argc; ++i) {
         std::string a = argv[i];
         auto value = [&]() -> std::string {
@@ -175,6 +178,7 @@ int run(int argc, char** argv) {
         else if (a == "--replay-all") replayAll = value();
         else if (a == "--selftest") selftest = true;
         else if (a == "--venuetest") venuetest = true;
+        else if (a == "--stagetest") stagetest = true;
         else if (a == "--enhancedtest") enhancedtest = true;
         else if (a == "--chartest") chartest = true;
         else if (a == "--sfxtest") sfxtest = true;
@@ -193,11 +197,11 @@ int run(int argc, char** argv) {
     }
     // GDALL-083: a test sees only the virtual pads it attaches, never the real ones.
     gd::core::inputs::hidePhysicalControllersIfTestRun(argc, argv, "GD06_KEYS");
-    if (shadertest || !movie.empty() || audittest || formattest || selftest || sfxtest || scripttest || venuetest || enhancedtest || chartest ||
+    if (shadertest || !movie.empty() || audittest || formattest || selftest || sfxtest || scripttest || venuetest || stagetest || enhancedtest || chartest ||
         !opt.walk.empty())
         SDL_setenv_unsafe("GD06_SEED", "12345", 0);  // the tests' scripts pick the same randoms every run
     if (shadertest) return runShaderTest(opt.dataPath);
-    if ((!movie.empty() || audittest || formattest || selftest || sfxtest || scripttest || venuetest || enhancedtest || chartest || !opt.walk.empty()) &&
+    if ((!movie.empty() || audittest || formattest || selftest || sfxtest || scripttest || venuetest || stagetest || enhancedtest || chartest || !opt.walk.empty()) &&
         opt.dataPath.empty()) {
         usage();
         return 2;
@@ -210,6 +214,7 @@ int run(int argc, char** argv) {
     }
     if (selftest) return runSelfTest(opt.dataPath);
     if (venuetest) return runVenueTest(opt.dataPath);
+    if (stagetest) return runStageTest(opt.dataPath);
     if (enhancedtest) return runEnhancedTest(opt.dataPath);
     if (chartest) return runCharTest(opt.dataPath);
     if (sfxtest) return runSfxTest(opt.dataPath);

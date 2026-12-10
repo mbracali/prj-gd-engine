@@ -55,6 +55,19 @@ public:
     uint32_t mood() const { return mood_; }
     int snapshotChanges() const { return changes_; }
     uint32_t snapshot() const { return snapshot_; }
+    // The show's state (stage tape `light`, stage.md 4.1; --stagetest).
+    struct Debug {
+        uint32_t mood = 0, snapshot = 0, remembered = 0;
+        Performance perf = Performance::Medium;
+        size_t counter = 0;
+        double blendS = 0;
+        bool override = false;
+        Vec3 overrideColor{};
+    };
+    Debug debug() const { return {mood_, snapshot_, savedSnapshot_, perf_, counter_, blend_, override_, overrideColor_}; }
+    // The venue light indices of a snapshot's first `n` light entries, disc
+    // order (the stage tape's sample lights: poor01's first 4).
+    std::vector<size_t> snapshotLights(uint32_t snapshot, size_t n) const;
 
 private:
     struct Target {
