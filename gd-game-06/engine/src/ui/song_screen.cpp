@@ -439,7 +439,12 @@ void SongScreen::tick(double nowMs, Mixer& mixer) {
             barStrum_[p] = false;
             in[p].starPower = star_[p];
             in[p].tilt = tilt_[p];
-            in[p].whammy = whammy(int(p));
+            // The judge takes the 360's raw axis, pressed = negative (the
+            // lab's bar rests at 0 and goes to -32768): the live bar (0 rest
+            // .. 1 pressed; key, gamepad or guitar) is fed negated, so the
+            // dead zone leaves the rest "pushed" for the battle Whammy repair
+            // and a press moves rightx down (Round 28 1).
+            in[p].whammy = liveWhammyAxis(whammy(int(p)));
             in[p].whammyRest = whammyRest_[p];
             strum_[p] = false;
         }

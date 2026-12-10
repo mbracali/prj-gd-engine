@@ -471,7 +471,8 @@ bool inputRows(const NoteTrack& track, const Tuning& tu, std::string& why) {
     for (size_t i = 1; i < notes.size(); ++i) {
         const TrackNote& sn = notes[i];
         if (sn.phrase < 0 || notes[i - 1].phrase == sn.phrase || !sn.sustain || sn.chord() || sn.holdMs < 600 || !spaced(i)) continue;
-        for (bool still : {false, true}) {
+        for (int mode : {0, 1, 2}) {  // moved once, held still, moved once from the live bar
+            const bool still = mode == 1;
             int gains = 0;
             float last = -1;
             long frame = 0;
@@ -485,13 +486,14 @@ bool inputRows(const NoteTrack& track, const Tuning& tu, std::string& why) {
                 if (!struck && now >= sn.time - 30.0) in.strum = true, struck = true;
                 if (struck) ++frame;
                 in.whammy = still || frame > 11 ? 1.0f : 0.0f;
+                if (mode == 2) in.whammy = liveWhammyAxis(in.whammy);  // the song screen's feed (Round 28 1)
                 p.frame(now, dt, in);
                 if (frame > 1 && p.stats().starPower > last) ++gains;
                 last = p.stats().starPower;
             }
             const int want = still ? 0 : 5;
             if (gains != want) {
-                why = std::string("G-17: star whammy ") + (still ? "held still" : "moved once") + ": " + std::to_string(gains) +
+                why = std::string("G-17: star whammy ") + (still ? "held still" : mode == 2 ? "moved once (live bar)" : "moved once") + ": " + std::to_string(gains) +
                       " gain frames, want " + std::to_string(want);
                 return false;
             }
@@ -1153,6 +1155,39 @@ bool playChart(const Globals& g, const SongInfo& song, const Chart& chart, PlayT
                     t.suddenDeathChecked = bad.empty();
                 }
             }
+        }
+    }
+    // The battle Whammy repair from live input (Round 28 1): player 2's bot
+    // fires a saved Whammy at a live player 1, who works the port's bar
+    // (0 rest .. 1 pressed, fed as the song screen feeds it, liveWhammyAxis):
+    // the attack must be repaired.
+    if (song.name == "dreampolice" && !chart.notes(Part::Guitar, 3).empty()) {
+        MatchSetup ms;
+        ms.mode = GameMode::Battle, ms.players = 2;
+        ms.autoplay = {false, true};
+        ms.hopoScale = scale;
+        ms.suddenDeath = true;
+        ms.savedCards[1] = {kWhammy};
+        ms.savedCardsAtMs = -1500.0;
+        Match m;
+        std::string err;
+        const double frame = 1000.0 / 60.0;
+        if (m.start(chart, tu, &g, ms, 0, err)) {
+            long f = 0;
+            bool hit = false;
+            for (double now = -3000.0; now < 60000.0 && m.outcome() == Match::Outcome::None; now += frame, ++f) {
+                FrameInput live{};
+                live.whammy = liveWhammyAxis((f / 2) % 2 ? 1.0f : 0.0f);  // pressed 2 frames, at rest 2 frames
+                m.frame(now, frame, {live, FrameInput{}});
+                m.clearEvents();
+                hit = hit || m.battle(0).whammyLeft > 0;
+                if (hit && m.counters().repaired[0] > 0) break;
+            }
+            if (!hit || m.counters().repaired[0] < 1) {
+                if (ok) why = std::string("battle Whammy repair from live input: ") + (hit ? "never repaired" : "the attack never landed");
+                ok = false;
+            }
+            std::printf("battle Whammy repair from live input: %s\n", hit && m.counters().repaired[0] > 0 ? "repaired" : "FAILED");
         }
     }
     return ok;

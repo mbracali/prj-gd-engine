@@ -286,9 +286,18 @@ bool replayTape(Context& cx, const std::string& path, std::string& group) {
     // tapes are the 360's, whose windows sit 0.066 s later (gameplay-guitar.md 5).
     // (The live port leaves xenon_input_offset out, D7.)
     ms.inputOffsetMs = float(cx.tuning.xenonInputOffset + song->inputOffset);
-    // tapes.md: `<inputs>` ending in `-slow` ran at the speed factor 0.8,
-    // set before the song (current_speedfactor, G-34; gameplay-guitar.md 12).
-    if (nm.inputs.size() >= 5 && nm.inputs.compare(nm.inputs.size() - 5, 5, "-slow") == 0) ms.speed = 0.8f;
+    // tapes.md "Speed": `<inputs>` ending in `-slow` / `-slower` / `-slowest`
+    // ran at the speed factor 0.8 / 0.6666667 / 0.5, set before the song
+    // (current_speedfactor, G-34; gameplay-guitar.md 12). Taken from the name:
+    // the delta x 60 rule is not exact in float32 at 0.8 and 0.6666667
+    // (f32(delta x 60) = 0.8000001, 0.66666675).
+    auto endsWith = [&](const char* suf) {
+        const size_t k = std::strlen(suf);
+        return nm.inputs.size() >= k && nm.inputs.compare(nm.inputs.size() - k, k, suf) == 0;
+    };
+    if (endsWith("-slow")) ms.speed = 0.8f;
+    else if (endsWith("-slower")) ms.speed = 0.6666667f;
+    else if (endsWith("-slowest")) ms.speed = 0.5f;
     // The 360's gem offset (Round 23): xenon_gem_offset (-66) + the song's,
     // in the create_gem and fill_input_array leads.
     ms.gemOffsetMs = platformGemOffset(&cx.globals, cx.tuning, song->gemOffset, false);

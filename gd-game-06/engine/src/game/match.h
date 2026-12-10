@@ -192,6 +192,7 @@ public:
         double leftyEnd = -1;
         std::array<int, 5> broken{};  // presses left per broken fret
         uint8_t brokenMask = 0;
+        uint8_t brokenMending = 0;  // frets whose last repair press was this frame (still dead, Round 28 4)
         int whammyLeft = -1;
         bool whammyUp = true;
         double deathLickRate = -1, deathLickNext = -1;

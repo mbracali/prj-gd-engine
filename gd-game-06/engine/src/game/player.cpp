@@ -501,7 +501,9 @@ void Player::deployStarPower(double now, const FrameInput& in) {
     // star_power_trigger_frames (3) game frames in a row [C 0x82112F28 -
     // 0x82112F90]. The port's tilt is input/'s axis binding past its
     // threshold (FrameInput::tilt) [I: the byte mapping against the
-    // calibrated threshold is not applied to SDL's axes].
+    // calibrated threshold is not applied to SDL's axes]. A byte-fed tilt
+    // reading takes the 50-step dead zone (Round 28 1): stickReading, so a
+    // tilt byte within 50 of the centre reads 0.
     // G-21: kind A counts frames with the tilt reading <= star_tilt_threshold
     // (16.0); a value above resets the count; at star_power_trigger_frames
     // (3) it deploys and the count is reset (gameplay-notes-r2.md 2).
@@ -579,13 +581,9 @@ void Player::holdStep(double now, double dt, const FrameInput& raw) {
     }
     // G-17: px = (rightx - rest) / (1 - rest), 0 below the rest.
     const float rest = in.whammyRest < 1.0f ? in.whammyRest : -0.76f;  // a rest at the top would divide by 0
-    // rightx (G-17 follow-up): the axis as one byte, v = byte - 128, -128 as
-    // -127; 0 at v = 0, else float32((v -/+ 50) x 0.012987013), no clamp.
-    const long axis = std::clamp(std::lround(double(in.whammy) * 32768.0), -32768L, 32767L);
-    // The 360 pad layer's byte (Round 24 (a)): X axes byte = (raw + 32767)
-    // / 256 truncating, v = byte - 128 (-128 as -127).
-    const int v = std::max(-127, int((axis + 32767) / 256) - 128);
-    const float rightx = v == 0 ? 0.0f : float(v > 0 ? v - 50 : v + 50) * 0.012987013f;
+    // rightx (G-17 follow-up, Round 24 (a)): the byte with the 50-step dead
+    // zone (Round 28 1), 0 within it (stickReading, player.h).
+    const float rightx = stickReading(in.whammy);
     whammyPx_ = std::max(0.0f, (rightx - rest) / (1.0f - rest));
     // The hold step runs before the input step every frame (gameplay-notes-
     // r2.md G-33 follow-up: each sustain's check_note_hold is newer than the

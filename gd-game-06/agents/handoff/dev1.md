@@ -57,6 +57,21 @@
   step after LEAVE.
 - Replay 104/106 (only bot-slow).
 
+## Done 12-10 (uncommitted): Round 28
+- player.h `stickReading` / `stickByteV`: byte + 50-step dead zone; used by
+  the whammy (player.cpp) and the battle Whammy repair (len = (rightx+1)/2
+  >= 0.5, match.cpp); tilt comment. Autoplay/boss repair now alternate the
+  bar between rest (0, pushed) and full down (-1).
+- replay.cpp: `-slower` 0.6666667, `-slowest` 0.5 by name (delta x 60 is
+  not exact in f32); tapes.md "Speed" updated.
+- match.cpp: broken string bit cleared one frame after the last press
+  (`brokenMending`); the Whammy attack's end left as is (UNKNOWN, comment).
+- Replay 120/126: only bot-slow/-slower/-slowest _1/_2, all at the song end
+  (star_power 0 vs 100 on the last line: the open song-end item below).
+- Live whammy fixed: song_screen.cpp feeds `liveWhammyAxis(bar)` (= -bar,
+  pressed negative as on the 360). Selftest: G-17 live-bar variant and
+  "battle Whammy repair from live input: repaired" (dreampolice).
+
 ## Build and run (from the repo root, one heavy job at a time)
 - `free -g` first (8 GB+ available); S=/tmp/claude-1000/s/707650979043/scratchpad
 - Build: `$S/memguard.sh build cmake --build gd-game-06/engine/build/linux -j4`

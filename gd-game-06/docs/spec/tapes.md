@@ -23,7 +23,12 @@ byte-identical.
 - Speed: tapes whose `<inputs>` ends in `-slow` ran with the speed factor
   0.8, set by the lab before the song in the quickplay flow (not through
   the practice menu); their `delta` is 0.0133333346
-  (`gameplay-guitar.md` 12).
+  (`gameplay-guitar.md` 12). `-slower` is speed 0.6666667 (`delta`
+  0.0111111123) and `-slowest` speed 0.5 (`delta` 0.00833333377), set the
+  same way. Each `delta` is f32(f32(1/60) x speed). A replay takes the
+  speed from the name (or from `delta` x 60; in float32 that product is
+  0.8000001 and 0.66666675, not the speed, so the name is the exact rule;
+  f32(`delta` / f32(1/60)) gives all three exactly).
 - Controller: player inputs come from a controller of device subtype
   "guitar alternate" (7). The game takes it as a guitar, not a pad: the
   strum bar strums, and a held fret pattern can be strummed again without

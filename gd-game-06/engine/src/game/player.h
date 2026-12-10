@@ -3,6 +3,7 @@
 #pragma once
 
 #include <array>
+#include <cmath>
 #include <cstdint>
 #include <vector>
 
@@ -31,6 +32,31 @@ struct FrameInput {
     // default -0.76. input/ fills it.
     float whammyRest = -0.76f;
 };
+
+// A stick axis as the 360 pad layer reads it (gameplay-notes-r2.md Round 24
+// (a), Round 28 1): byte = (raw + 32767) / 256 truncating; then the
+// per-controller copy after the poll sets a byte within 50 steps of the
+// centre to 128 (the dead zone, |byte - 128| < 51; pad types 7 and 8: the
+// guitar alternate (subtype 7) and gamepads; the port has no subtype 3/4
+// device, whose path has none). v = byte - 128 (-128 as -127); the reading
+// (rightx, G-17 follow-up) is 0 for |v| <= 50, else float32((v -/+ 50) x
+// 0.012987013), never the opposite sign. `axis` is raw / 32768 (-1 .. 1).
+// Every reader of the bytes takes it: the whammy, the battle Whammy repair
+// and a byte-fed tilt (FrameInput::tiltValue is already this reading).
+inline int stickByteV(float axis) {
+    long raw = std::lround(double(axis) * 32768.0);
+    raw = raw < -32768L ? -32768L : raw > 32767L ? 32767L : raw;
+    int b = int((raw + 32767) / 256);
+    if (b - 128 < 51 && 128 - b < 51) b = 128;  // the dead zone
+    return b - 128 < -127 ? -127 : b - 128;
+}
+// The port's live bar (0 rest .. 1 pressed) as the 360's raw axis / 32768:
+// pressed is negative there.
+inline float liveWhammyAxis(float bar) { return -bar; }
+inline float stickReading(float axis) {
+    const int v = stickByteV(axis);
+    return v == 0 ? 0.0f : float(v > 0 ? v - 50 : v + 50) * 0.012987013f;
+}
 
 struct PlayerEvent {
     // Trigger: the Star Power trigger was pressed (Select / tilt) -- co-op's

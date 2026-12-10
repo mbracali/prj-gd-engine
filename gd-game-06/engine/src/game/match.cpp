@@ -651,7 +651,10 @@ void Match::bossInput(Side& s, double now, double dtMs, FrameInput& in) {
     BattleSide& b = s.battle;
     const size_t d = size_t(sides_[0].diff);
     if (b.whammyLeft > 0) {
-        if (now - s.botWhammyAt >= boss_.whammySpeed[d]) s.botWhammyAt = now, in.whammy = 1;
+        // The bar down between the boss's repairs, at rest (pushed, the dead
+        // zone, Round 28 1) on each one: one rising edge per repair.
+        in.whammy = -1.0f;
+        if (now - s.botWhammyAt >= boss_.whammySpeed[d]) s.botWhammyAt = now, in.whammy = 0.0f;
     } else if (b.brokenMask && now - s.botBrokenAt >= boss_.brokenSpeed[d]) {
         s.botBrokenAt = now;
         in.frets = b.brokenMask;  // each broken fret pressed once
@@ -741,16 +744,29 @@ void Match::battleFrame(double now, double dt, std::array<FrameInput, 2>& in) {
         const uint8_t raw = in[size_t(i)].frets;
         const uint8_t pressed = uint8_t(raw & ~b.lastRaw);
         b.lastRaw = raw;
+        // The fret's last press calls repair_string, then the loop waits one
+        // game frame before clearing its bit in the mask (gameplay-notes-r2.md
+        // Round 28 4): dead for the rest of this frame, live from the next
+        // (this loop runs before the input steps). The clear also needs no
+        // Whammy attack active (whammy_attack < 1); with one active every fret
+        // is dead anyway, and what happens to the bit when that attack ends is
+        // UNKNOWN, so it is cleared here as before.
+        b.brokenMending = 0;
         for (int k = 0; k < 5; ++k)
             if (b.broken[size_t(k)] > 0 && ((pressed >> k) & 1))
-                if (--b.broken[size_t(k)] == 0) ++counters_.repaired[size_t(i)];
+                if (--b.broken[size_t(k)] == 0) ++counters_.repaired[size_t(i)], b.brokenMending |= uint8_t(1u << k);
         // Whammy: all frets dead until whammied past half N times [C battle_whammy_attack].
-        const bool up = in[size_t(i)].whammy >= 0.5f;
+        // Its own repair end (whammy_attack reaching 0) also ends with a
+        // one-frame wait; whether the frets come back a frame later too is
+        // UNKNOWN (Round 28 4), so they come back on the frame of the last push.
+        // The bar reads as pushed when len = (rightx + 1) / 2 >= 0.5, rightx
+        // after the 50-step dead zone (Round 28 1): the whole dead zone counts.
+        const bool up = (stickReading(in[size_t(i)].whammy) + 1.0f) / 2.0f >= 0.5f;
         if (b.whammyLeft > 0 && up && b.whammyUp) {
             if (--b.whammyLeft == 0) b.whammyLeft = -1, ++counters_.repaired[size_t(i)];
         }
         b.whammyUp = !up;
-        b.brokenMask = 0;
+        b.brokenMask = b.brokenMending;
         for (int k = 0; k < 5; ++k)
             if (b.broken[size_t(k)] > 0) b.brokenMask |= uint8_t(1u << k);
         s.player->setDeadFrets(uint8_t(b.brokenMask | (b.whammyLeft > 0 ? 0x1F : 0)));
@@ -787,7 +803,7 @@ void Match::frame(double now, double dt, const std::array<FrameInput, 2>& live) 
                 in[size_t(i)].starPower = setup_.autoplayFires[size_t(i)] && !s.battle.cards.empty() && !s.lastIn.starPower;
                 const bool odd = (s.battle.flickerFrame++ & 1) != 0;
                 if (s.battle.brokenMask && odd) in[size_t(i)].frets |= s.battle.brokenMask;
-                if (s.battle.whammyLeft > 0) in[size_t(i)].whammy = odd ? 1.0f : 0.0f;
+                if (s.battle.whammyLeft > 0) in[size_t(i)].whammy = odd ? 0.0f : -1.0f;  // rest (pushed) / full down
             } else if (setup_.mode == GameMode::Coop) {
                 // Co-op autoplay: raise the axe when both can (the prompt's rule).
                 in[size_t(i)].starPower = s.player->stats().starPower >= 50.0f && !s.player->stats().starPowerActive && !s.lastIn.starPower;
