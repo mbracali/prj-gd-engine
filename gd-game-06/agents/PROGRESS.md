@@ -36,7 +36,7 @@ continues from the first open gate below.
 | 7. Stage | pass 12-10 (D20) | venuetest 8/8 at 60 and 240; chartest 103/108 bodies, 186/186 instruments, 390 lineups 0 differ; --stagetest vs lab on repeatable parts: lights 98/104, camera before shake exact at comparable moments, drummer r_hand equal to the lab, 60 = 240 at all 30 moments. Listed (D20): Orpheum guitarist first A idle at M1 (lab request L-R3-1), right-arm stickdown blend 0.6 vs 0.3 s, random shake/shot/clip picks not comparable moment by moment | 096fb8e3..HEAD |
 | 8. Modes | pass 12-10 | walks: career_gate (tier 1, reward, cash) + career_gate_reopen (progress kept), quickplay, coop, faceoff, proface, battle, practice, tutorial, online (visible, not selectable: GD06-101). Open: Q1 String vs WString (new save opens band choice), cash screen after LEAVE | d7497b59 |
 | 9. Universal | pass 12-10 | universal.md 36 rules: 32 pass, 4 exceptions with reasons (Android backend, True HDR, Cut Content GD06-110, Xbox LIVE GD06-101); walks gamepads, mouse, glitches, enhanced (new) pass; GD06_ENHANCED_ALL=0 and =1 give the same replay result as default (no Enhanced-caused difference); remaining replay differences are Gate 5 items (bot-slow D19 partial; seed7 pair new) | c2e7d336 |
-| 10. Compare | open | after gates 5 and 7 | |
+| 10. Compare | pass 12-10 | vs gd04: 66 rows (16 different originals, 3 we are wrong fixed C10-01..03, 29 other game is wrong, 18 not proven); COMPARE.md | 4908170b |
 | 11. Bundles | pass 12-10 | verify_bundle pass Linux, AppImage, Deck, Windows, Android (APK); special-character ISO paths pass; Wine not installed, CHD not run (chdman needs ~20 GB RAM; OOM-killed the session twice); bundle.md | 394dd9e4 |
 
 ### Provenance (where the code came from)

@@ -9,7 +9,7 @@ Updated 2026-12-10. Branch feature/gd06-next-level. Runbook: "20261208 - New gam
 - 8 Modes: pass 12-10 (open research: Q1, cash screen after LEAVE).
 - 9 Universal: pass 12-10.
 - 11 Bundles: pass 12-10 (Wine and CHD not run, reasons in bundle.md).
-- 10 open (after 5 and 7).
+- 10 Compare: pass 12-10.
 - New save with The Glitches (U13) opens band choice by design; walks use GD06_NO_GLITCHES=1 to test name entry.
 
 ## How work runs now (token rules, owner 2026-12-10)

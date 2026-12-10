@@ -31,7 +31,7 @@ Verdicts (gd06's side is proven on this disc and executable in every row unless 
 ## Differences
 
 66 rows (50 R rows, 16 stage S rows): `Different originals` 16, `We are wrong` 3 (R-26, R-27, S-13),
-`Other game is wrong` 29, `Not proven` 18. Gate 10 is open: cards C10-01, C10-02 and C10-03.
+`Other game is wrong` 29, `Not proven` 18. Gate 10 passes (12-10): cards C10-01 (2fca3e4e), C10-02 (2fca3e4e) and C10-03 (4908170b) are fixed and closed; no `We are wrong` card is open.
 
 | Area | Difference (gd06 / gd04) | Verdict | Evidence |
 | --- | --- | --- | --- |
