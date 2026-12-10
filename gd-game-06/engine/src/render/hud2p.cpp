@@ -294,14 +294,15 @@ void Hud2P::update(const Match& m, double now) {
         // Streak / multiplier: co-op reads both runs [C 0x821174C8].
         const int run = mode_ == 0 ? st.currentRun + o.currentRun : st.currentRun;
         if (run != s.run) {
+            static const bool runLog = SDL_getenv("GD06_HUDRUNLOG") != nullptr;
+            if (runLog) SDL_Log("hud2p: p%d run %d (%d + %d), bulbs m %d", p + 1, run, st.currentRun, mode_ == 0 ? o.currentRun : 0, scoreBulbs(run).m);
             if (run >= 25 && !s.barShown) s.barShown = true, s.barAt = now;
             else if (run < 25 && s.barShown) s.barShown = false, s.barAt = now;
             s.run = run;
         }
         s.mult = st.multiplier() / (st.starPowerActive ? 2 : 1);
         s.sp = st.starPowerActive;
-        const int r = st.multiplierRun;
-        s.lights = r > 30 ? 10 : r > 20 ? r - 20 : r > 10 ? r - 10 : r;
+        s.lights = scoreBulbs(run).m;  // notes L-U3: the (co-op summed) current_run
         s.sp100 = st.starPower;
         // The needle [C 0x82116D08, 0x82116E8C].
         float ang;
@@ -447,11 +448,11 @@ void Hud2P::draw(Canvas& c, const TextureCache& tex, const Match& m, double now)
             alpha = (num.n == (s.sp ? s.mult * 2 : s.mult) && (num.sub == 'b') == s.sp) ? 1.0f : 0.0f;
         } else if (num.kind >= 2 && num.kind <= 4) {
             // The multiplier lights; textures by the multiplier [C jump table 0x821172D8].
-            const int i = num.n - 1, full = s.lights / 2;
-            const bool any = s.lights > 1;
+            const int i = num.n - 1;
+            const ScoreBulbs bulbs = scoreBulbs(s.run);
             const bool half = num.kind == 3, all = num.kind == 4;
-            if (half) alpha = any && (s.lights & 1) && i == full ? 1.0f : 0.0f;
-            else if (all) alpha = any && i < full ? 1.0f : 0.0f;
+            if (half) alpha = (bulbs.half >> i) & 1 ? 1.0f : 0.0f;
+            else if (all) alpha = (bulbs.all >> i) & 1 ? 1.0f : 0.0f;
             else alpha = 1;
             const char* suffix = s.sp ? "_blue" : s.mult == 3 ? "_green" : s.mult == 4 ? "_purple" : "";
             texKey = K((std::string(half ? "hud_score_light_1" : all ? "hud_score_light_2" : "hud_score_light_0") + suffix).c_str());

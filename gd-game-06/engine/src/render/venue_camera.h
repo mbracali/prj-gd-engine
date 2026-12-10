@@ -133,6 +133,8 @@ private:
 public:
     // The script VM's generator A for every director (App sets it; null: each director's own).
     static inline ScriptRandom* sharedGen = nullptr;
+    // The render aspect the screenoffset pitch divides by (notes V1; 16:9).
+    static inline float aspect = 16.0f / 9.0f;
 
 private:
     uint32_t random(uint32_t n);

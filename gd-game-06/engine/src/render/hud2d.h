@@ -18,6 +18,24 @@ struct PlayerStats;
 // The song intro's times (ms after current_starttime) from current_intro's
 // sequence props (screens.md 4): intro / fastintro -2000, -800 + 100 a
 // button, -400 over 200; practice -3000, -1800, -1400; immediate all 0.
+// The score bulbs for a run (notes L-U3): n = current_run (co-op: p1 +
+// p2 on the shared p1 HUD); m = 10 if n > 30, n - 20 if n > 20, n - 10 if
+// n > 10, else n; k = trunc(m / 2): allwaylit_1..k lit, halflit_(k+1) lit
+// when m is odd; unlit_1..5 always drawn [C HUD update].
+struct ScoreBulbs {
+    int m = 0;
+    uint8_t half = 0, all = 0;  // bit i: halflit_(i+1) / allwaylit_(i+1) at alpha 1
+};
+inline ScoreBulbs scoreBulbs(int run) {
+    ScoreBulbs b;
+    b.m = run > 30 ? 10 : run > 20 ? run - 20 : run > 10 ? run - 10 : run;
+    if (b.m < 0) b.m = 0;
+    const int k = b.m / 2;
+    b.all = uint8_t((1u << k) - 1);
+    if (b.m & 1) b.half = uint8_t(1u << k);
+    return b;
+}
+
 struct IntroTimes {
     double highwayStart = -2000, rippleStart = -800, ripplePer = 100, hudStart = -400, hudMove = 200;
 };

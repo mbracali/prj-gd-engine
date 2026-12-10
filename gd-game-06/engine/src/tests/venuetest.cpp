@@ -18,6 +18,7 @@
 #include "data/qbkey.h"
 #include "data/venue.h"
 #include "game/chart.h"
+#include "render/hud2d.h"
 #include "render/renderer.h"
 #include "render/venue_stage.h"
 #include "script/globals.h"
@@ -170,7 +171,35 @@ std::vector<std::string> discVenues(const Globals& g) {
 
 }  // namespace
 
+// The HUD score bulbs at known runs (notes L-U3; co-op passes p1 + p2):
+// "A" = allwaylit_1..k, "H<i>" = halflit_i, "-" = none lit.
+int checkScoreBulbs() {
+    struct Case {
+        int run;
+        const char* want;
+    };
+    const Case cases[] = {{0, "-"},      {1, "H1"},      {2, "A1"},     {5, "A2 H3"},   {7, "A3 H4"},
+                          {9, "A4 H5"},  {10, "A5"},     {11, "H1"},    {19, "A4 H5"},  {20, "A5"},
+                          {21, "H1"},    {27, "A3 H4"},  {30, "A5"},    {31, "A5"},     {57, "A5"}};
+    int bad = 0;
+    for (const Case& c : cases) {
+        const ScoreBulbs b = scoreBulbs(c.run);
+        std::string got;
+        int k = 0;
+        while (k < 5 && (b.all >> k) & 1) ++k;
+        if (k) got = "A" + std::to_string(k);
+        for (int i = 0; i < 5; ++i)
+            if ((b.half >> i) & 1) got += (got.empty() ? "H" : " H") + std::to_string(i + 1);
+        if (got.empty()) got = "-";
+        if (got != c.want) ++bad, std::printf("venuetest: score bulbs: run %d: %s, want %s\n", c.run, got.c_str(), c.want);
+    }
+    std::printf("venuetest: score bulbs: %d of %zu runs as L-U3\n", int(std::size(cases)) - bad, std::size(cases));
+    std::fflush(stdout);
+    return bad;
+}
+
 int runVenueTest(const std::string& discPath) {
+    if (checkScoreBulbs()) return 1;
     std::string error;
     auto disc = Disc::open(discPath, error);
     if (!disc) {

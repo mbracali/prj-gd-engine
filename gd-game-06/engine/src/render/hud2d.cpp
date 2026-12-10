@@ -269,7 +269,7 @@ void Hud2D::update(const PlayerStats& st, double now) {
         digits_ = {run % 10, run / 10 % 10, run / 100 % 10, run / 1000};
         if (m != lastMult_ || sp != multSp_) ++n_.multiplierChanges;
         mult_ = m, multSp_ = sp, lastMult_ = m;
-        lights_ = run > 30 ? 10 : run > 20 ? run - 20 : run > 10 ? run - 10 : run;
+        lights_ = scoreBulbs(run).m;
         lastRun_ = run;
     }
 }
@@ -370,21 +370,20 @@ void Hud2D::draw(Canvas& c, const TextureCache& tex, double now) const {
     {
         // Light textures: _blue in Star Power, else by multiplier [C jump table 0x821172D8].
         const char* suffix = multSp_ ? "_blue" : mult_ == 3 ? "_green" : mult_ == 4 ? "_purple" : "";
-        const int full = lights_ / 2;
+        const ScoreBulbs bulbs = scoreBulbs(lastRun_);
         for (int i = 0; i < 5; ++i) {
             const float y = 200.0f - 30.0f * float(i);
             char n0[48], n1[48], n2[48];
             std::snprintf(n0, sizeof n0, "hud_score_light_0%s", suffix);
             std::snprintf(n1, sizeof n1, "hud_score_light_1%s", suffix);
             std::snprintf(n2, sizeof n2, "hud_score_light_2%s", suffix);
-            const bool any = lights_ > 1;
             items.push_back(Item{K(n0), score.child(0, y), 0, 0, -1, -1});
             items.back().z = 5, items.back().probe = K("hud_score_light_0");
             items.push_back(Item{K(n1), score.child(0, y), 0, 0, -1, -1});
-            items.back().z = 5.1f, items.back().alpha = any && (lights_ & 1) && i == full ? 1.0f : 0.0f;
+            items.back().z = 5.1f, items.back().alpha = (bulbs.half >> i) & 1 ? 1.0f : 0.0f;
             items.back().probe = K("hud_score_light_1");
             items.push_back(Item{K(n2), score.child(0, y), 0, 0, -1, -1});
-            items.back().z = 5.2f, items.back().alpha = any && i < full ? 1.0f : 0.0f;
+            items.back().z = 5.2f, items.back().alpha = (bulbs.all >> i) & 1 ? 1.0f : 0.0f;
             items.back().probe = K("hud_score_light_2");
         }
         char nixie[32];
