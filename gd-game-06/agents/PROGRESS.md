@@ -35,7 +35,8 @@ continues from the first open gate below.
 | 6. Screens | pass 12-10 | --uitest: 0 unsupported elements, 0 missing fonts, 226 flow states; mouseall 0 failures (177/177 on-screen menu items, 2805/2805 help pills, pause/quit screens); fuzz seeds 1-10 pass; HUD walks hud_1p/hud_coop/hud_faceoff/hud_battle 0 missing, 0 never drawn; 4-player HUD n/a (disc has 2 players max) | 7c0a861.. |
 | 7. Stage | in progress | venuetest 8/8 at 60 and 240; chartest 103/108 bodies (5 never on stage or not on disc), 186/186 instruments, 993 checkpoints identical 60 vs 240; 390 lineups 0 differ; --stagetest 6 venues x 5 moments 60=240; lab stage tapes pending (D19) | 096fb8e3 |
 | 8. Modes | pass 12-10 | walks: career_gate (tier 1, reward, cash) + career_gate_reopen (progress kept), quickplay, coop, faceoff, proface, battle, practice, tutorial, online (visible, not selectable: GD06-101). Open: Q1 String vs WString (new save opens band choice), cash screen after LEAVE | d7497b59 |
-| 9..11 | open | | |
+| 9. Universal | pass 12-10 | universal.md 36 rules: 32 pass, 4 exceptions with reasons (Android backend, True HDR, Cut Content GD06-110, Xbox LIVE GD06-101); walks gamepads, mouse, glitches, enhanced (new) pass; GD06_ENHANCED_ALL=0 and =1 give the same replay result as default (no Enhanced-caused difference); remaining replay differences are Gate 5 items (bot-slow D19 partial; seed7 pair new) | c2e7d336 |
+| 10..11 | open | | |
 
 ### Provenance (where the code came from)
 
