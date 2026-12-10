@@ -1025,6 +1025,14 @@ bool SongEnd::frame(float deltaS, Match& m, double clockS) {
         // (gameplay-notes-r2.md E4): t0 = float32(float32(clock s) x 1000) on
         // the song-won frame.
         wonT0_ = float(clockS) * 1000.0f, wonTimed_ = true;
+        // Round 29: the transition's time-0 scripts start on this same frame.
+        // Its runner reads time = float32(float32(clock s) x 1000 - t0); if
+        // that is >= 0, play_outro clears star power now, else one frame later
+        // (the Transition stage below). The sudden-death branch has no outro.
+        if (!(battle_ && !lostOutro_) && std::fma(float(clockS), 1000.0f, -wonT0_) >= 0.0f) {
+            for (int i = 0; i < m.players(); ++i) m.player(i).clearStarPower();
+            stage_ = Stage::TransitionWait;
+        }
         return true;
     case Stage::Transition:
         if (battle_ && !lostOutro_) {
@@ -1044,7 +1052,9 @@ bool SongEnd::frame(float deltaS, Match& m, double clockS) {
         [[fallthrough]];
     case Stage::TransitionWait:
         if (lostOutro_) {
-            // play_outro (F1): star power 0 for both players.
+            // play_outro (F1): star power 0 for both players. Round 29 notes the
+            // song_lost runner follows the same time >= 0 test, but no fail tape
+            // checks it, so the fail frame is left unchanged.
             for (int i = 0; i < m.players(); ++i) m.player(i).clearStarPower();
             lostOutro_ = false;
         }

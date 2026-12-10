@@ -16,5 +16,5 @@ fi
 run run "$BIN" "$ISO" --replay-all "$TAPES" >"$LOG" 2>&1
 # Summary lines, then the first difference of every tape that is not identical.
 grep -E '^[a-z0-9]+: [0-9]+ of [0-9]+ tapes identical' "$LOG"
-grep -E '^replay: .*(differ|first difference|stops|error)' "$LOG" | head -20
+grep -E '^replay: .*(differ|first difference|stops|error|cannot)' "$LOG" | head -20
 echo "full log: $LOG"
