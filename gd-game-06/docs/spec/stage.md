@@ -697,6 +697,32 @@ The other engine parts (animation blending, finger and drum solvers) are
 `UNKNOWN` here (lab request L-S6). The frame each animation starts: the
 frame on which its iterator finds the note due (2.1) with the lead above.
 
+Drummer count-off stick taps (from the scripts and the anim-tree data,
+research 2):
+
+- None in two-player play: the band's simple-animation call returns at
+  once when `current_num_players` = 2.
+- The drummer's tree, top to bottom: constraint bones; ragdoll; IK (both
+  hand chains); a partial switch of the cymbals branch over `face` and an
+  apply-difference of `BodyTwist` over a partial switch of `arm_branch`
+  (a modulate, strength 1.0, over the partials `DrummerLeftArm`,
+  `DrummerRightArm`, `leftfoot`, `rightfoot`, where the drum hits play)
+  and `body`. A tap plays as a full-body animation in `body`, not as an
+  arm partial.
+- Each tap first turns the arms off over its blend time (default
+  `disable_arms`). Blend 0: `arm_branch` strength to 0.0 over 2.0 s.
+  Blend > 0: `arm_branch` gets a start-blend with curve [0.0, 1.0] over
+  that time (whether that runs from full arms to none: `UNKNOWN`; turning
+  the arms on uses [1.0, 0.0]). Both hand IK chains go to 0.0 over the
+  blend time. The tap then starts in `body` over the blend time; at blend
+  0 the ragdoll is reset and the position snapped.
+- 0.25 s before the tap's end the arms come back: `arm_branch` curve
+  [1.0, 0.0] and the IK chains to 1.0, each over 0.25 s. At the end the
+  stance returns to Stance_A and the drummer goes back to its idle loop.
+- Order: the first count-off note plays `sticktap_into_l` (blend 0); the
+  script waits for its end, then plays `sticktap_l` (blend 0). Each later
+  note: a 12/30 s wait, then `sticktap_l` with blend 0.2.
+
 ### 3.4 Open items for section 3
 
 - Snapshot blend curve; the meaning of "positions"; disabled blend time

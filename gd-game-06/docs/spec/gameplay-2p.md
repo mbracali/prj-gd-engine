@@ -7,8 +7,8 @@ and from the game code. Each item is marked:
 - **needs lab**: not settled from code; the tape that would prove it is
   named.
 
-Co-op (`p2_career`, `p2_quickplay`) is in `gameplay-bass.md` 2 and
-`gameplay-notes-r2.md` B. Everything not listed here is as in
+Co-op (`p2_career`, `p2_quickplay`) is in `gameplay-bass.md` 2,
+section 5 below and `gameplay-guitar.md` 11 (star power). Everything not listed here is as in
 `gameplay-guitar.md`.
 
 ## 1. All two-player modes
@@ -151,9 +151,45 @@ Co-op (`p2_career`, `p2_quickplay`) is in `gameplay-bass.md` 2 and
     win frame and winner), and a sudden-death tape (both bots to the
     end).
 
-## 4. Co-op star power in `p2_coop` (left from case B)
+## 4. Co-op modes and star power in `p2_coop`
 
-`p2_coop` takes the co-op prompt path at the press, but not the
-both-ready activation. What activates star power there is `UNKNOWN`:
-not found in the deploy code, so needs lab (a `p2_coop` tape with both
-players deploying).
+- **Which path sets which mode, resolved from code.** The local
+  multiplayer menu's co-op choice sets `p2_quickplay` (with
+  `current_num_players` = 2); co-op career sets `p2_career`; the online
+  lobby sets `p2_coop`, and so does a debug player-mode toggle. No local
+  menu path sets `p2_coop`.
+- **Star power in `p2_coop`, resolved from code.** A press takes the
+  co-op prompt path (`gameplay-guitar.md` 11) but not the both-ready
+  activation. Only in a network game does an accepted press also notify
+  the other side (and block the next attempt for 30 frames); the network
+  message then starts star power for both players at once if neither has
+  it running, so online one press is enough. Played offline, `p2_coop`
+  never deploys. Lab: `dreampolice_coop-guitar-expert-bass-expert_sp-presses`
+  shows no deploy.
+
+## 5. Co-op scoring (`p2_career`, `p2_coop`, `p2_quickplay`)
+
+Resolved from code and checked on
+`dreampolice_coop-guitar-expert-bass-expert_bot`:
+
+- Per player: a hit raises the hitting player's own run, notes hit and
+  total notes; none of these is shared.
+- Multiplier of a hit, with both players present: from the sum of both
+  players' runs, read after the hitter's own run went up for this hit: 1
+  when the sum is < 10, 2 when < 20, 3 when < 30, else 4; doubled while
+  the hitter's star power is running. Score added = gems x points per
+  note (50 on expert) x that multiplier.
+- Sustain points use the sustain player's own run only (same 10 / 20 /
+  30 steps, x2 in star power), with no co-op sum.
+- Order in a frame: p2 is judged before p1 when both hit, so a hit's
+  multiplier includes the hits judged earlier in that frame. Line 777:
+  p2's note +50 (p1 run 3 + p2 run 6 = 9, x1), then p1's note +100 (4 + 6
+  = 10, x2); p1-first would give p2 +100. Line 895: p1 2 gems +300 (10 +
+  11 = 21, x3), p2 +150 (9 + 11 = 20, x3). Line 986: p1 1 gem +200 (14 +
+  16 = 30, x4). p1's sustain pays on lines 902-918 are +4 per 2 points
+  (x2 from p1's own run of 10; the sum 21 would give x3). What sets the
+  order: `UNKNOWN`.
+- The tape's per-player `multiplier` column is the HUD's value from that
+  player's own run (p2 shows 2 from line 882, own run 10, sum 18; p1 2
+  from line 895 while its hits there score x3), not the co-op scoring
+  multiplier.
