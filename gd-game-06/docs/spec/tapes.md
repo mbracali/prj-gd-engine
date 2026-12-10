@@ -79,7 +79,7 @@ byte-identical.
 | `buttons` | int | frets held at the end of the frame, one hex digit per fret: green `0x10000`, red `0x1000`, yellow `0x100`, blue `0x10`, orange `0x1`, summed (example: green + yellow = 65792). Chart note bits 1/2/4/8/16 map to green/red/yellow/blue/orange | feed |
 | `strum` | int 0 or 1 | 1 = a strum is pressed in this frame | feed |
 | `whammy` | int 0 or 1 | 1 = whammy active in this frame (format 1 records on/off only, no bar position) | feed |
-| `random` | array of strings | every random number the game drew in this frame, in draw order, `"mt:<u32>"` or `"crt:<u32>"` (the game's two generators), or `"gen:<u32>"` for a value the game drew for a script's request of a random value (random column revision 2, see "Random draws"); see "Random draws" below | diagnostic, except `gen` in battle tapes of revision 2: feed (see "Random draws") |
+| `random` | array of strings | random numbers the game drew in this frame (which ones: "Random draws"), in draw order, `"mt:<u32>"` or `"crt:<u32>"` (the game's two generators), or `"gen:<u32>@attack"` or `"gen:<u32>@string"` for a battle pick the game drew for a script (random column revision 2, see "Random draws"); see "Random draws" below | diagnostic, except `gen` in battle tapes of revision 2: feed (see "Random draws") |
 | `judged_hit_calls` | int | times a note was judged hit in this frame | compare |
 | `hit_note_events` | int | hit-note events raised in this frame | compare |
 | `notes_hit` | int | notes hit so far | compare |
@@ -172,24 +172,34 @@ each kind byte-identical with its twin), so a battle replay feeds the
 
 ### Random column revisions
 
-- Revision 1: tapes recorded before 2026-12-10 04:50 (lab build of
-  that time). Their `gen`, `mt` and `crt` entries never include the
-  draws the game makes for scripts' random requests: on these tapes an
-  empty column does not mean that nothing was drawn. Revision 1 tapes stay
-  valid and are never edited.
-- Revision 2: tapes recorded from 2026-12-10 04:50 on. Every value the
-  game draws while answering a script's request for a random value is
-  written as `"gen:<value>"`, in draw order, on the line of the frame
-  that drew it. `<value>` is the generator's result for a range of n
-  values, a number from 0 to n - 1. n itself is not written, and how the
-  script's value is formed from the result (for example a lower bound
-  added) is `UNKNOWN`. The game's
-  visual effects draw from the same generator many times per frame; those
-  draws are not written. Keys and every other column are unchanged.
+- Revision 1: tapes recorded before 2026-12-10 05:09 (lab build of
+  that time). They never include the draws the game makes for scripts'
+  random requests, so on these tapes an empty column does not mean that
+  nothing was drawn. Revision 1 tapes stay valid and are never edited.
+- Revision 2: tapes recorded from 2026-12-10 05:09 on. The column holds,
+  in draw order, the battle draws the game makes for two script
+  requests:
+  - `"gen:<value>@attack"`: the pick of the attack a player is given.
+  - `"gen:<value>@string"`: the pick of the fret a Broken String attack
+    breaks.
+  `<value>` is the generator's result for a range of n values, a number
+  from 0 to n - 1. n is not written, and how the script's value is formed
+  from the result (for example a lower bound added) is `UNKNOWN`. Every
+  other script draw (camera, light and other stage choices) is left out:
+  those values differ from run to run in the lab (dreampolice face-off
+  medium-easy with no input: 789 lines of such draws differ between two
+  runs whose other columns are all equal), while no compared column
+  depends on them. Effect draws are not written either. The `mt` and
+  `crt` entries are unchanged, and keys and every other column are
+  unchanged.
+- Lab (dreampolice battle, both players autoplay, 9,748 lines): 20
+  `attack` draws, two on each of 10 lines (both players are given an
+  attack on the same frame), and no other script draw on those lines.
+  Which of the two belongs to which player is `UNKNOWN`.
 - Replay of a revision 2 battle tape: when the replay's battle scripts
-  ask for a random value, answer with the next unused `gen` value of the
-  same line, in order. Other modes may ignore `gen`; their compared
-  columns do not depend on it.
+  ask for an attack or a broken fret, answer with the next unused value
+  of that kind on the same line, in order. Other modes have no `gen`
+  entries.
 - A pair counts as identical only when both of its tapes were recorded
   on the same lab build, so both are of the same revision.
 
@@ -209,7 +219,8 @@ each kind byte-identical with its twin), so a battle replay feeds the
 - `mt` draws: none on any tape recorded so far.
 - `gen` draws: the scripts ask for random values (for example the
   stage's camera and light choices and the battle attacks). Revision 1
-  tapes hold none of them; revision 2 tapes hold all of them (above).
+  tapes hold none of them; revision 2 tapes hold the battle attack and
+  broken-fret picks only (above).
 - Which feature would use `mt` or a non-visual `crt` draw (for example a
   random crowd, camera or band choice) is `UNKNOWN`.
 - The burst's first frame is the first frame whose song time plus one
