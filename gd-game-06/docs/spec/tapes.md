@@ -138,6 +138,17 @@ to the player whose note was hit.
   from the lab's input (controller tapes). Player 1 is controller 0 and
   player 2 is controller 1. On `bot` tapes the inputs of line N are judged
   on line N + 1 for both players (section 4).
+- Mixed tapes (player 1 `bot`, player 2 controller): each player keeps the
+  format of its own input. Player 1's top-level keys are format 1 (no
+  `star_power_button`, no `whammy_raw`); the `p2` object is the controller
+  form and ends with `star_power_button` and `whammy_raw`, parsed and fed
+  exactly as in format 3 (section 3). The `<inputs>` name describes player
+  2's input (example: `dreampolice_battle-guitar-expert-guitar-expert_p2-fails`,
+  player 2 given no input at all, so every `p2` input key is 0 on every
+  line). The bot rule follows the player, not the name: player 1's inputs
+  of line N are judged on line N + 1 (its first hit, line 686, is judged
+  the line after its strum on line 685), and player 2's inputs are judged
+  on their own line (section 4).
 - Recording conditions are as for one player (quickplay flow, frame time
   1/60 s), with the two-player mode, parts and difficulties of the name.
 - Line 0 and the last line follow section 2 (one song timer for both
