@@ -48,20 +48,34 @@ both edges there (1 px).
 - `dims`: element size in pixels; a sprite with no `dims` is its
   texture's size (texture sizes in the tables).
 - `scale`: a number or an (x, y) pair, multiplies `dims`.
-- `just`: anchor of `pos` inside the element, `[h, v]`, h in left /
-  center / right, v in top / center / bottom. Numeric `just` values (e.g.
-  the rock needle's `[0.5, 0.8]`): meaning `UNKNOWN` (see 6).
+- `just`: anchor of `pos` inside the element, `[h, v]`, each on a -1..1
+  scale: `left` / `top` = -1, `right` / `bottom` = 1, `center` (and any
+  other name) = 0; a numeric pair (e.g. the rock needle's `[0.5, 0.8]`) is
+  used as given. The element's top-left corner is `pos` minus
+  ((h + 1) / 2 x width, (v + 1) / 2 x height), width and height after
+  scale, that offset turned around `pos` by the element's rotation. Text
+  elements place their text block by the sign of h only (h < 0: left
+  edge at `pos`; h = 0: centred; h > 0: right edge at `pos`).
 - `z_priority` (also `z` in `displayText` / `displaySprite`): draw order;
-  higher is drawn over lower (the data puts the pause menu at 10000-10005
+  higher is drawn over lower. An element's drawn z is its parent's drawn z
+  plus its own `z_priority`. Order of two elements with equal drawn z:
+  `UNKNOWN` (the data puts the pause menu at 10000-10005
   over the HUD at 0-26; not yet checked on a capture).
-- `rgba`: 0-255 per channel; `alpha` 0-1. How `alpha` and the rgba alpha
-  combine: `UNKNOWN`.
-- `rot_angle`: degrees; sign convention `UNKNOWN` until a capture with a
-  rotated element is measured (the 1-player rock tubes, 5.3, are the test).
+- `rgba`: 0-255 per channel; `alpha` 0-1. Drawn alpha = rgba alpha x the
+  element's `alpha` x the `alpha` of every parent up the tree (parents'
+  rgba alpha is not inherited); below 0.0001 the element draws with alpha 0.
+  Scale is inherited the same way (product of the parents' scales).
+- `rot_angle`: degrees; positive turns clockwise on screen. Checked on
+  `ui_09_hud_1p.png`: the rock tube containers at -47.5, -33, -18.5 (5.3)
+  lean left, the -47.5 one furthest left.
 - `blend`: `add` (7 uses), `subtract` / `sub` (2), `blend` (1),
   `blendprev` (1); no `blend` = normal alpha blend.
 - `shadow`, `shadow_offs` (x, y), `shadow_rgba`: text shadow on, its
-  offset and colour (how it is drawn: `UNKNOWN`); `noshadow` off.
+  offset and colour; `noshadow` off. The shadow is a second copy of the
+  text with the same font, scale and text, at the text's screen position +
+  `shadow_offs` (screen pixels, not scaled), coloured `shadow_rgba` with
+  its alpha x the text's inherited alpha (as above), at drawn z - 0.005
+  (just behind the text).
 - `flip_v` / `flip_h`: mirrored sprite.
 
 ### 1.3 Animations
@@ -78,7 +92,20 @@ Screen animations are morphs: a change of `pos`, `scale`, `alpha`,
 | `gentle` | 1 |
 | `linear` | 1 |
 
-The curve of each motion (and of the default): `UNKNOWN` (request L-U1).
+Progress t = elapsed / duration, clamped to 1. The duration is `time` x
+1000 truncated to whole milliseconds; `time` 0 (or none) gives t = 1 at
+once. Value = start + (end - start) x f(t):
+
+| `motion` | f(t) |
+| --- | --- |
+| `smooth` | 3t² - 2t³ |
+| `ease_in` | t² |
+| `ease_out` | 2t - t² |
+| `linear` | t |
+| none (default) | 3t² - 2t³ (each morph starts as `smooth`) |
+| `gentle` | 3t² - 2t³ (not a recognised name, so the morph stays `smooth`) |
+
+Colour morphs interpolate each rgba channel the same way.
 `relative_scale` and `pos = { <pair> relative }` mark a scale or position
 given relative to the current one (exact rule `UNKNOWN`).
 
@@ -96,8 +123,13 @@ the scripts (count of `font = <name>`): `text_a1` 183,
 1, `small` 1, and 219 through per-screen font globals (`training_font`, `cash_reward_font`,
 `menu_using_guitar_controller_font`, `store_menu_font`, ...) whose values
 are in the element tables. `dialog` and `small`: no font file of
-that name on the disc (`UNKNOWN` which font is drawn). `font_spacing`
-(the HUD score uses 5) adds space between glyphs (unit `UNKNOWN`).
+that name on the disc. The font lookup finds no font for them, and the
+text element is left without a font; what that draws: `UNKNOWN`. No screen
+a player reaches offline uses them: `dialog` only in `DisplayAnimCacheState`
+(debug) and the never-called `sliderbar_add_item`, `small` only in the
+Xbox LIVE friends list. `font_spacing` (the HUD score uses 5): a whole
+number >= 0 (negative values are ignored) added between glyphs; unit
+(glyph pixels before or after scale) `UNKNOWN`.
 
 ### 1.5 Colours
 
@@ -514,7 +546,29 @@ the same file under their own names: `new_menu` (vertical menus),
 | `05_results_make_it.png` | `quickplay_win_song_fs`, `create_newspaper_menu` | not measured |
 | `makeit_*`, `movinout_*` | `quickplay_play_song_fs`, HUD (5) | 1-player score box position (1.2) |
 
-Every other screen: no capture yet (6, request L-U2).
+The L-U2 set (`ui/` under the refcaps directory, `ui/MANIFEST.tsv` gives
+file, flow state and note for each) adds, not yet measured:
+`bootup_do_memcard_sequence_fs` (load popup), `quickplay_select_difficulty_fs`,
+`quickplay_setlist_fs` (and the Vault tab), song intro title,
+`quickplay_pause_fs`, `quickplay_pause_options_fs`,
+`quickplay_audio_settings_fs`, `quickplay_fail_song_fs`,
+`quickplay_win_song_fs`, `quickplay_detailed_stats_fs`,
+`options_select_option_fs`, `options_audio_settings_fs`,
+`options_calibrate_lag_fs`, `options_controller_settings_fs`,
+`options_choose_band_fs`, `options_data_settings_fs`,
+`options_bonus_videos_fs`, `options_choose_band_for_store_fs`,
+`options_top_rockers_select_mode_fs`, `options_cheats_fs` (with and
+without the warning box), `options_enter_new_cheat_fs`,
+`practice_select_mode_fs`, `practice_setlist_fs`, `practice_select_part_fs`,
+`practice_select_difficulty_fs`, `practice_select_song_section_fs`,
+`practice_select_speed_fs`, `mp_select_controller_fs`,
+`online_signin_warning_fs`, `career_enter_band_name_fs`, `career_no_band_fs`,
+`career_select_difficulty_fs`, `career_select_character_fs`,
+`career_character_hub_fs`, `career_select_outfit_fs`,
+`career_select_guitar_fs`, `store_fs`, `store_songs_fs`, the 1-player HUD
+(start, red meter, 16 frames late in a song) and two 60 fps videos (main
+menu focus change, setlist scroll; the emulator window updates every 4th
+frame). Every other screen: no capture yet.
 
 ## 4. Song intro (song title, highway, HUD entry)
 
@@ -1079,23 +1133,19 @@ lights `hud2d_rock_lights_*`, `HUD2D_score_light_*`, `HUD2D_score_nixie_*`):
 
 ## 6. Open items and requests
 
-- **L-U1** Morph curves: one element morphing with each `motion`
-  (default, `ease_in`, `ease_out`, `smooth`, `gentle`, `linear`):
-  position every frame. Candidate: the main menu focus bar
-  (`main_menu_highlight`) and the note streak message (5.5).
-- **L-U2** Captures of every screen not in 3.2 (all flow states of 2:
-  options and its sub-screens, character / guitar select, difficulty,
-  venue select, pause, fail, song ended, detailed stats, top rockers,
-  cheats, practice, training, store, credits, popups) and of the HUD in
-  co-op, face-off and battle (2 controllers).
+- **L-U1** Morph curves: answered from the binary (1.3).
+- **L-U2** Captures: the 1-player set is taken (3.2). Still open: venue
+  select, song ended, credits, the 2-player menus, and the HUD in
+  co-op, face-off and battle. These need a second controller; one
+  virtual pad works in the emulator, a second one connected but its
+  input did not reach the game.
 - **L-U3** HUD value display: with the 1-player HUD, at rock meter
   values 0.25, 0.5, 0.6666, 1.0, 1.3333, 1.75, 2.0 and multipliers 1-4
   (and 2-8 in star power), capture the needle angle, which meter light
   shows, the score lights and the nixie digits.
-- Numeric `just` values, the `rot_angle` sign, how `alpha` combines with
-  the rgba alpha, the shadow drawing, the `font_spacing` unit, the fonts
-  `dialog` and `small`, relative morphs: `UNKNOWN` (L-U1 / L-U2 captures
-  answer the visible ones).
+- Still `UNKNOWN`: the `font_spacing` unit, what a text with the
+  `dialog` / `small` names draws (1.4), relative morphs, and the order
+  of two elements with equal drawn z.
 - Co-op player 1 container start positions (5.3: the co-op struct has no
   `_p1` names): `UNKNOWN`; the entry move (5.4) overwrites them on the
   first frame.
