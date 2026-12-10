@@ -166,23 +166,52 @@ Set when the note is built (before it scrolls in):
 - Tape: `movinout_expert_hopo-rules_1/_2`. New: a tap 1 frame before the
   late miss.
 
-### G-23. What resets the star phrase count
+### G-23. Star phrase: when it is awarded and how it is lost
 
-- `star_power_sequence` is set to 0 by:
-  - a `missed_note` on a note carrying a star gem (late miss, the walk's
-    silent miss, or the double-strum miss of G-16);
-  - hitting a star note while star power is active (reset, then +1);
-  - the song-start reset.
-- `unnecessary_note` (overstrum) does not reset it. Our "an overstrum
-  after a note of the phrase also loses it" is not in the code. It
-  matches only when that overstrum also misses a star note (step 2 or the
-  double strum).
-- The +25 also needs star power not active (`star_power_used` 0) and
-  count > `star_power_sequence_min`.
-- In net play (`new_net_logic`), player 2's miss does not reset it.
-- Tapes: `dreampolice_expert_wrong-extra_1/_2` and
-  `dreampolice_expert_starpower_1/_2`. New: an overstrum with no note in
-  reach in the middle of a phrase (expect the +25 kept).
+There is no count test. The decision rides on the gems:
+
+- Each star note's gems carry `star`. The phrase's last note also carries
+  `last`.
+- **Award.** On a hit, if a gem of the note has `star` and `last`, star
+  power is off (`star_power_used` 0) and the mode is not `p2_battle`:
+  - `star_sequence_bonus` is broadcast;
+  - `star_power_sequence_bonus` (25) is added;
+  - the phrase counters are cleared.
+  This happens on the hit frame of the last note.
+- **Lost by a miss.** A `missed_note` on a note carrying a `star` gem runs
+  the gem change for `star_miss_note`. That event changes the phrase's
+  remaining star gems to normal gems, so its `last` note no longer pays
+  (lab: phrase 3 lost). The exact set of gems changed is UNKNOWN; the lab
+  fits "the rest of the phrase". This covers the late miss, the silent
+  miss of a note passed over by a later hit, and the double-strum miss
+  (G-16).
+- **Overstrum.** An overstrum (`unnecessary_note`) alone does nothing to
+  the phrase.
+- **Counters.** `star_power_sequence` and `star_power_note_count` are
+  running per-player counters:
+  - +1 on each star note hit;
+  - 0 on a star miss, on the award, on a star hit while star power is
+    active (then +1), and at song start.
+  No gameplay code compares them. `star_power_sequence_min` (0 on disc)
+  is read only by the unused script `star_power_hit_note`. Your rule
+  ("captured when its last note is hit with no star note missed and star
+  power off") is the code's rule. My earlier "count > min" wording is
+  withdrawn.
+- **Star power active.** Hitting or missing a star note while star power
+  is on runs `change_stars_to_gems`, and a `last` hit pays nothing. A
+  phrase whose notes are all played during star power is gone.
+- **Star power ends mid-phrase.** The phrase's notes that were hit or
+  missed during star power were already handled as above. Which gems
+  `change_stars_to_gems` changes (only the current phrase, every star gem
+  on the highway, or also gems not yet spawned) is UNKNOWN. So whether
+  the phrase's remaining notes, hit after star power ends, still pay at
+  their `last` note is UNKNOWN.
+  - Lab tape needed: deploy so that star power runs out 2 to 3 notes
+    before the end of the next phrase, then hit the rest (watch for +25
+    at its last note).
+- In net play (`new_net_logic`), player 2's star miss skips this.
+- Tapes: `dreampolice_expert_wrong-extra_1/_2`,
+  `dreampolice_expert_starpower_1/_2`, `starpower2_1/_2`.
 
 ### G-26. Rock meter while star power is active
 
@@ -223,3 +252,53 @@ Set when the note is built (before it scrolls in):
 The whammy detection is not in the sustain payment step. The code that
 reads the bar was not located this round: dead zone, T, sum precision
 and `<` vs `<=` all remain UNKNOWN.
+
+### G-17 / G-19. Whammy on star sustains (resolved: script `star_power_whammy`)
+
+This replaces the "not resolved" entry above. One script per held star
+sustain. It ends at once if star power is active when it starts.
+
+**Every gameframe, in this order:**
+
+1. If the player's `whammy_on` is 0 (the sustain was released or ended):
+   `star_whammy_off`, stop.
+2. Guitar controller (`IsGuitarController`):
+   - px = (`rightx` - `resting_whammy_position`) / (1 - rest), set to 0
+     if negative. Rest = the per-controller calibration in
+     `user_options`; disc default -0.76.
+   - First frame: last = px.
+   - If |px - last| > 0.03, the local counter W = 5.
+
+   Pad: the left stick (x and y) if `leftlength` > 0, else the right
+   stick. W = 5 if |dx| > 0.03 or |dy| > 0.03.
+3. If W > 0: star power += `star_power_whammy_add` (3.3333; 2.5 in
+   `p2_coop` / `p2_quickplay`) x (`current_deltatime` /
+   (`playline_song_beat_time` / 1000)). Then W -= 1. A frame whose stick
+   change is above 0.03 therefore gives that frame plus the 4 following
+   frames (5 in all), and each new change restarts the 5.
+4. last = px (the change is frame to frame, not over 5 frames).
+5. `time` -= `current_deltatime` x 1000. If `time` <= 0:
+   `star_whammy_off`, stop.
+
+**Answers:**
+
+- **Dead zone:** there is no fixed dead zone in the script. Positions
+  below the calibrated rest become 0. The `rightx` scaling of the native
+  `GuitarGetAnalogueInfo` (and any dead zone inside it) is UNKNOWN. With
+  rightx = raw/32768 and rest -0.76, a px step of 0.03 is about 1,730 raw
+  units in one frame.
+- **T:** 0.03 of the rescaled range, frame to frame, strict `>`. Our
+  "change over 5 frames > T" is a different rule. The 5 is the hold
+  counter.
+- **Stop test:** a script countdown of float32 ms values (the script uses
+  32-bit floats). The gain comes before the decrement, and the stop is
+  `<= 0`. So frame k gains while the countdown left after the previous
+  frames is > 0, which is our "sum < length - S" with a strict compare.
+- **Start value of `time`:** UNKNOWN. It is passed from the code that
+  spawns the script, most likely the sustain countdown (length - S). The
+  first frame never gains, because last = px on it.
+- **Resting check:** `resting_whammy_tolerance` 0.1 is used only by
+  `is_whammy_resting` (not by the gain).
+- **Tape:** `dreampolice_expert_whammy_1/_2`. Check that the lab's stick
+  reports as a guitar, since the pad path differs. New: single-frame
+  bar flicks (expect 5 gain frames each).
