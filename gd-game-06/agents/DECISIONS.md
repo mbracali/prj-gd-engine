@@ -434,3 +434,9 @@ gets the 360's -13; at the default 0 slowed practice stays at 0).
 ## D19 (owner, 2026-12-10): expensive proofs
 - PARTIAL with evidence: lab 240 FPS stage tapes (our 60 vs 240 runs agree) and the bot-slow last frame at 0.8 (1 frame, 10 ms, replay 100/102).
 - PROVE (no shortcut): boss battle tape, tilt, gem screen positions, stage light colours and band bones.
+
+## D20 (owner, 2026-12-10): Gate 7 compares the repeatable parts
+The original's camera shake, shot picks and band clip picks are random (generator A with worker-thread draws), so two original runs split within seconds.
+- Gate 7 compares only what the original repeats: lights, the camera path before shake, fov, and band bones where the same clip plays.
+- Random parts pass if they follow the spec's rules and agree at 60 and 240 FPS.
+- The remaining repeatable gaps (Fenway guitarist offset, drummer r_hand slave bone) get fixed, or listed with evidence.

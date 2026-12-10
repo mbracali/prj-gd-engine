@@ -956,14 +956,17 @@ setters, once per frame:
   linear interpolations between the two frames around it; the spread
   over all gems is under 0.5 unit in y (y ranges below).
 - **Appearance.** A gem's first frame is the first frame with tau <=
-  T_vis: one player easy 2.4173 to 2.4177 s, expert 1.4173 to 1.4177 s;
-  two players expert 0.9173 to 0.9177 s (first-frame tau over all gems:
-  2.4010 to 2.4170, 1.4010 to 1.4170, 0.9010 to 0.9170). This is the
-  creation lead of section 13 (easy 2,500, expert 1,500, two players
-  expert 1,000 ms) - 66 ms (the platform gem offset), less one frame: a
-  gem is made on one frame and first moved on the next.
-- **Life.** The position is set on 150 frames (easy), 90 (expert), 60
-  (two players, expert) per gem (autoplay, notes hit), then no more.
+  T_vis: one player easy 2.4173 to 2.4177 s, medium 1.9173 to 1.9177 s,
+  hard 1.6673 to 1.6677 s, expert 1.4173 to 1.4177 s; two players easy
+  1.7173 to 1.7177 s, expert 0.9173 to 0.9177 s (first-frame tau over all
+  gems: 2.4010 to 2.4170, 1.9010 to 1.9170, 1.6510 to 1.6670, 1.4010 to
+  1.4170, 1.7010 to 1.7170, 0.9010 to 0.9170). This is the creation lead
+  of section 13 (easy 2,500, medium 2,000, hard 1,750, expert 1,500, two
+  players easy 1,800, expert 1,000 ms) - 66 ms (the platform gem offset),
+  less one frame: a gem is made on one frame and first moved on the next.
+- **Life.** The position is set on 150 frames (easy), 120 (medium), 105
+  (hard), 90 (expert), 108 (two players, easy), 60 (two players, expert)
+  per gem (autoplay, notes hit), then no more.
 - **Spawn point.** On a gem's first frame the sustain trail (a second
   element of the same note, x scale 0.6, its y scale the trail length)
   is placed at the far end of the highway: one player x 576, 608, 640,
@@ -1005,6 +1008,58 @@ One player, easy (dreampolice easy uses green, red, yellow only):
 | 0.10 | 589.84 | 0.6978 | 461.5, 551, 640 |
 | 0.00 | 627.11 | 0.7562 | 446.5, 543, 640 |
 
+One player, medium (dreampolice medium uses green to blue; 73 gems):
+
+| tau (s) | y | scale | x green, red, yellow, blue |
+| --- | --- | --- | --- |
+| 1.90 | 307.08 | 0.2533 | 575, 608, 640, 672 |
+| 1.60 | 327.54 | 0.2854 | 567, 603, 640, 677 |
+| 1.40 | 343.31 | 0.3102 | 561, 600, 640, 680 |
+| 1.20 | 361.41 | 0.3387 | 553, 597, 640, 683 |
+| 1.00 | 382.71 | 0.3721 | 545, 592, 640, 688 |
+| 0.80 | 408.47 | 0.4126 | 534, 587, 640, 693 |
+| 0.60 | 440.67 | 0.4632 | 521, 581, 640, 699 |
+| 0.40 | 482.52 | 0.5290 | 505, 572, 640, 708 |
+| 0.20 | 539.31 | 0.6183 | 482, 561, 640, 719 |
+| 0.10 | 576.01 | 0.6759 | 467, 553.5, 640, 726.5 |
+| 0.00 | 620.58 | 0.7459 | 449, 544.5, 640, 735.5 |
+
+One player, hard (dreampolice hard uses green to blue; 126 gems):
+
+| tau (s) | y | scale | x green, red, yellow, blue |
+| --- | --- | --- | --- |
+| 1.65 | 307.38 | 0.2537 | 575, 608, 640, 672 |
+| 1.40 | 326.86 | 0.2844 | 567, 604, 640, 676 |
+| 1.20 | 344.94 | 0.3128 | 560, 600, 640, 680 |
+| 1.00 | 366.17 | 0.3461 | 551, 596, 640, 684 |
+| 0.80 | 391.93 | 0.3866 | 541, 591, 640, 689.5 |
+| 0.60 | 424.40 | 0.4377 | 528, 584, 640, 696 |
+| 0.40 | 467.24 | 0.5050 | 511, 575, 640, 705 |
+| 0.20 | 527.01 | 0.5989 | 487, 563, 640, 717 |
+| 0.10 | 566.72 | 0.6613 | 471, 555, 640, 725 |
+| 0.00 | 615.98 | 0.7388 | 451, 545.5, 640, 734.5 |
+
+- Medium and hard: the y spread over all gems at a tau is under 0.8
+  unit (medium 0.75 at tau 0, hard 0.66); x is the rounded centre of
+  each lane's values (whole units, half where two values split).
+
+Two players, easy (two-player quickplay, player 1 guitar easy 10 gems
+and player 2 bass easy 42 gems, the same values to 0.07; green, red,
+yellow only):
+
+| tau (s) | y | scale | x green, red, yellow |
+| --- | --- | --- | --- |
+| 1.70 | 387.58 | 0.2734 | 571, 606, 640 |
+| 1.40 | 412.55 | 0.3066 | 563, 601, 640 |
+| 1.20 | 431.34 | 0.3316 | 556.5, 598, 640 |
+| 1.00 | 452.39 | 0.3596 | 549, 595, 640 |
+| 0.80 | 476.52 | 0.3917 | 541, 591, 640 |
+| 0.60 | 504.73 | 0.4292 | 532, 586, 640 |
+| 0.40 | 538.58 | 0.4743 | 521, 580, 640 |
+| 0.20 | 580.36 | 0.5298 | 507, 573, 640 |
+| 0.10 | 605.39 | 0.5631 | 498, 569, 640 |
+| 0.00 | 633.99 | 0.6012 | 489, 564, 640 |
+
 Two players, expert (two-player quickplay: player 1 guitar 80 gems and
 player 2 bass 60 gems give the same values to 0.05; face-off guitar /
 guitar, 176 gems, the same again):
@@ -1019,19 +1074,16 @@ guitar, 176 gems, the same again):
 | 0.10 | 572.87 | 0.5199 | 509, 575, 640, 705, 771 |
 | 0.00 | 618.45 | 0.5805 | 494, 567, 640, 713, 786 |
 
-- The y and scale at a given tau differ between easy and expert (at tau
-  0: y 627.11 vs 610.04), so the drawn position is not the same function
+- The y and scale at a given tau differ by difficulty (at tau 0: y
+  easy 627.11, medium 620.58, hard 615.98, expert 610.04), so the drawn position is not the same function
   of tau on every difficulty; the formula that maps tau, scroll time and
   `game_speed` to these values is not derived here (the tables are the
   check).
-- Face-off: every gem follows the two-player table. In the first 40 s
-  the face-off run sets 176 gem lives, while one player expert sets 145
-  in the same window: so the two face-off players together get fewer
-  gems than twice the chart, which fits gems drawn only for a player's
-  own face-off sections. Which player each gem belongs to is not
-  separable here (same coordinates); per-section counts: not checked.
+- Face-off: every gem follows the two-player table; which gems each
+  player gets is in `gameplay-2p.md` (face-off): only the notes of that
+  player's own face-off sections.
 - Beat lines are separate elements on the same setters (x 640, scale
   0.150 at y 305 when they appear, one player); not tabulated.
-- Lab files: `runs/d20/gem_{expert,easy,qp2p,faceoff}.txt` and
+- Lab files: `runs/d20/gem_{expert,easy,medium,hard,qp2p,qp2p_easy,faceoff}.txt` and
   `runs/stage2/z_Nipmuc_dreampolice_bot_1.gem.txt` (single runs, not
   tapes; the Nipmuc pair is identical except element addresses).

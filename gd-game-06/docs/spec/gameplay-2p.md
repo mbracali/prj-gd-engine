@@ -73,8 +73,30 @@ section 5 below and `gameplay-guitar.md` 11 (star power). Everything not listed 
   score, streak or meter change. Before the player's first section, no
   note counts. The sections are applied to notes as they are prepared
   1,000 ms ahead of their gems (`gameplay-guitar.md` 13), with the same
-  time offset. Whether the other player's gems are drawn: `UNKNOWN` from
-  code.
+  time offset. Gems drawn: only the player's own notes (lab below).
+- **Gems drawn per player (lab, 2026-12-10).** In `p2_faceoff` each
+  player's highway gets a gem only for a note inside that player's own
+  sections; a note in both players' sections gets one gem on each
+  highway; a note in neither section list gets none on either highway
+  (not seen: the first 40 s of dreampolice have no such note). Lab:
+  dreampolice, guitar expert / guitar expert, both players the game's
+  autoplay, first 40 s (notes 3,473 to about 40,400 ms). Each gem is a
+  child of its player's gem container (`gem_containerp1` /
+  `gem_containerp2`), read from the gem element when it first moves:
+  - notes only in player 1's sections: 53 gems (one per note and fret),
+    all under player 1's container;
+  - notes only in player 2's sections: 53 gems, all under player 2's;
+  - notes in both (the sections overlap, for example player 2 15,645 ms
+    for 8,878 ms and player 1 from 20,917 ms): 35 notes and frets, 70
+    gems, one under each container, created on the same frame and both
+    moved for 60 frames;
+  - total 176 gem lives (one player expert in the same 40 s: 145); every
+    gem follows the two-player expert table of `gameplay-guitar.md` 14.
+  Which container is player 1's: in two-player quickplay (guitar /
+  bass, expert) every guitar gem is under the container created first
+  and every bass gem under the other; in face-off the gems of player 1's
+  sections are under the container created first. Beat lines are under
+  both containers. Sustain trails: not split.
 - **Guitar audio (from code, research 2).** With two players the guitar
   track is played once per player, each copy at its own player's guitar
   volume (in face-off both copies are the guitar track). The volume is
