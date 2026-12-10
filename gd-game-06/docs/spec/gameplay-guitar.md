@@ -276,6 +276,12 @@ of 886 to 2,029 ms released at 0.80 of their length), and the `bot` and
 `sustain-dropped` tapes (bot releases with 0.8 to 9 ms of countdown left
 gain; releases at half the length do not).
 
+Cross-check (lab run on completecontrol expert, S = 88.5, up to its fail
+at 76 s; the pair is not identical after the fail, so it is not
+delivered): short notes gain at countdown fractions 0.332 to 0.342 and do
+not from 0.354; notes of 1,007 ms and longer do not gain at 0.207 to
+0.228. Both agree with the rule.
+
 **Release before the first counting frame.** The frets are only looked at
 on counting frames (from the strike on, whose previous frame is at least
 note + 66 ms). A release on an earlier frame is not acted on there. The
