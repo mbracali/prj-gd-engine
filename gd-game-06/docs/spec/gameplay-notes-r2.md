@@ -1125,3 +1125,61 @@ phrase**
 - Whether the battle array's entries differ from `..._star` (battle
   phrases are the attack phrases) is data. That comparison is not made
   here.
+
+## Round 13 (P-04: what bounds the coop star power window)
+
+### What ends "ready" acceptance
+
+- The bound is the global `showing_raise_axe`. The prompt length and
+  `star_power_coop_trigger_ms` are not what bound it.
+- Every frame, each player's star-power check (in coop / quickplay /
+  career two-player) does this before reading that player's press: if
+  `showing_raise_axe` = 0, it sets that player's own `pN_star_ready`
+  to 0.
+- So a ready flag survives past its press frame only while
+  `showing_raise_axe` = 1.
+- Deploy (`star_power_activate_and_drain`) needs all three of
+  `p1_star_ready`, `p2_star_ready` and `showing_raise_axe` = 1. It is
+  tested in the pressing player's check, after the press.
+- A press sets `pN_star_ready` = 1 only when:
+  - `star_power_amount` >= 50;
+  - the input is select, or the tilt counter reaches
+    `star_power_trigger_frames`.
+- The first press (with no prompt running) spawns
+  `show_coop_raise_axe_for_starpower`:
+  - it is spawned like SpawnScriptLater: queued, not run at once;
+  - it sets `showing_raise_axe` = 1 on its first run;
+  - it waits 0.2 s, then 8 x 0.13 s;
+  - then, with no further wait, it sets `showing_raise_axe` = 0;
+  - it returns at once if star power is in use or the prompt is
+    already showing.
+- `star_power_coop_trigger_ms` (1000): each check keeps a timestamp of
+  its previous frame. While either ready flag is 1, the reference time
+  is reset to that previous frame. If the reference time is more than
+  1000 ms before now (compared as now - reference > 1000), both flags are
+  cleared. So it fires only on a gap of more than 1000 ms between two
+  frames of that check. It never bounds a normal press window.
+
+### Exact limit (60 fps, the wait rule of `boot.md` 4.7: start frame counted)
+
+- 0.2 s takes 12 deltas. 0.13 s takes 8 deltas. Each wait ends on the
+  frame its sum reaches the length, and the next wait starts on that
+  same frame.
+- So `showing_raise_axe` goes to 0 on prompt frame 1 + 11 + 8 x 7 =
+  prompt start + 67 frames.
+- The first press is on frame P. The prompt script first runs on P + 1,
+  because a queued script is not run in the frame it is queued. It runs
+  before the checks on each later frame, because the newest script runs
+  first (G-33).
+- So `showing_raise_axe` is 1 on frames P+1 .. P+67 and 0 from P+68,
+  set before the checks run.
+- The second player's press deploys if it lands on frame P+1 .. P+67,
+  that is gap <= 67 frames (1,116.7 ms). It fails at gap >= 68 frames
+  (1,133.3 ms).
+- A press on frame P itself: `showing_raise_axe` is still 0 there, so
+  the deploy test fails.
+- Tape fit: 66 frames deploys, 74 fails. Prediction for the 68-73
+  bisect: 67 deploys, 68 does not.
+- Notes B's "now < start + 1240 ms" is wrong as a press rule. 1,240 ms
+  is the sum of the waits, but the waits overlap by one frame each
+  (start frame counted) and the prompt starts one frame late.
