@@ -46,7 +46,14 @@ const char* gameModeName(GameMode m) {
 
 GameMode gameModeFromKey(uint32_t m, bool boss) {
     if (boss) return GameMode::Boss;
-    if (m == K("p2_career") || m == K("p2_coop")) return GameMode::Coop;
+    // Co-op: p2_coop, and p2_quickplay = co-op quickplay (the multiplayer
+    // menu's CO-OP item: mp_select_mode_menu_select_mode -> select_coop;
+    // setup_hud groups p2_coop with p2_quickplay) [C script]. p2_career: the
+    // engine's co-op career key (no menu sets it). The disc's game_mode_names:
+    // p1_career, p1_quickplay, p2_quickplay, p2_faceoff, p2_pro_faceoff,
+    // p2_battle, p2_coop; besides p2_career, p1_training, training and
+    // tutorial are compared in the scripts. p1_* / training / tutorial: one player.
+    if (m == K("p2_career") || m == K("p2_coop") || m == K("p2_quickplay")) return GameMode::Coop;
     if (m == K("p2_faceoff")) return GameMode::FaceOff;
     if (m == K("p2_pro_faceoff")) return GameMode::ProFaceOff;
     if (m == K("p2_battle")) return GameMode::Battle;

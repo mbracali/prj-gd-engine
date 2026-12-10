@@ -22,7 +22,7 @@ class Globals;
 // main_menu_select_*, mp_select_mode_menu_select_mode, start_gem_scroller].
 enum class GameMode : uint8_t { Solo, Coop, FaceOff, ProFaceOff, Battle, Boss };
 const char* gameModeName(GameMode m);
-// From game_mode's key (p2_career / p2_coop: co-op, p2_faceoff, p2_pro_faceoff, p2_battle) and boss_battle.
+// From game_mode's key (p2_career / p2_coop / p2_quickplay: co-op, p2_faceoff, p2_pro_faceoff, p2_battle) and boss_battle.
 GameMode gameModeFromKey(uint32_t gameMode, bool boss);
 
 // battlemode_powerups (guitar_battle.qb) [C data].
