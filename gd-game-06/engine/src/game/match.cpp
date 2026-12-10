@@ -251,7 +251,9 @@ bool Match::start(const Chart& chart, const Tuning& tuning, const Globals* g, co
         }
         s.player = std::make_unique<Player>(s.live, tuning, s.diff, setup.noFail && !(setup.mode == GameMode::Boss && i == 1),
                                             setup.inputOffsetMs);
-        s.player->setGemLeadMs(gemLeadMs(g, s.diff, n_ > 1, setup.lagCalibration, setup.gemOffsetMs));
+        // scroll_time x p2_scroll_time_factor with 2 players (boss included)
+        // or during end credits (difficulty_setup, Round 24 (c)).
+        s.player->setGemLeadMs(gemLeadMs(g, s.diff, n_ > 1 || setup.endCredits, setup.lagCalibration, setup.gemOffsetMs));
         if (s.incremental) s.player->setPhraseRange(size_t(s.phraseOffset[size_t(s.diff)]), s.src[size_t(s.diff)].phrases.size());
     }
     // The rules per mode.

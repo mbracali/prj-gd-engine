@@ -369,6 +369,15 @@ void Player::starWhammy(Sustain& sus, double dt) {
 // float32 seconds, f32(t x 1000), + time_offset = check_time_early x 1000 +
 // the input offset, in 32-bit floats. It also gives the sustain start point
 // and "now" of gameplay-guitar.md 4 (50 ms ahead in the lab's profile).
+// The sustain step's clock (gameplay-notes-r2.md Round 24 (e)): fused
+// f32(song s) x 1000 + time_offset (check_time_early x speed x 1000 + the
+// input offset), one float32 rounding.
+float Player::sustainClock(double nowMs) const {
+    const float t = float(nowMs / 1000.0);
+    const float offset = tu_.checkTimeEarly * speed_ * 1000.0f + float(offsetMs_);
+    return std::fma(t, 1000.0f, offset);
+}
+
 float Player::checkNow(double nowMs) const {
     const float t = float(nowMs / 1000.0);
     const float ms = t * 1000.0f;
@@ -381,7 +390,7 @@ void Player::startSustain(Sustain& s, double now) {
     s.queued = false;
     s.start = double(n.time), s.end = double(n.time) + n.holdMs;
     s.awarded = 0, s.acc = 0.0f;
-    s.point = double(checkNow(now));
+    s.point = sustainClock(now);
     s.countdown = s.countdownStart = float(double(n.length) - 0.25 * double(t_.firstBeatMs));
     s.stepFrame = -1;
     s.startFrame = frameNo_;
@@ -435,10 +444,14 @@ bool Player::stepSustain(Sustain& sus_, double now, double dt, const FrameInput&
             //    point / the player's beat spacing, set each frame from the
             //    last fret bar <= float32(previous frame's song time x 1000 +
             //    50) (gameplay-notes-r2.md A), whatever the previous point.
-            const double point = double(checkNow(now));
+            //    Round 24 (e), all float32: d = t - last, q = d / beat,
+            //    acc = fused(q x 25 + acc).
+            const float point = sustainClock(now);
             if (point > sus_.point) {
-                sus_.acc += float(kPointsPerBeat * (point - sus_.point) / std::max(1.0f, beatMs_));
+                const float d = point - sus_.point;
                 sus_.point = point;
+                const float q = d / std::max(1.0f, beatMs_);
+                sus_.acc = std::fma(q, float(kPointsPerBeat), sus_.acc);
             }
             // 2. 2 or more whole points due: paid, unless that passes the total.
             const int due = int(sus_.acc) - sus_.awarded;
@@ -558,16 +571,20 @@ void Player::holdStep(double now, double dt, const FrameInput& raw) {
     // sustain step's spacing (gameplay-notes-r2.md A) and the drain's
     // measure (MATCH G-22).
     {
-        const float at = float(prevNow_ + kSustainPointLeadMs);
-        beatMs_ = t_.beatAt(at), measureMs_ = t_.measureAt(at);
+        // The beat: playline_song_beat_time, whose fret-bar iterator runs on
+        // check_time_early x 1000 + gem_offset; on the 360 at the default
+        // calibration gem_offset = input_offset, the check clock (Round 24 (e)).
+        beatMs_ = t_.beatAt(sustainClock(prevNow_));
+        measureMs_ = t_.measureAt(float(prevNow_ + kSustainPointLeadMs));
     }
     // G-17: px = (rightx - rest) / (1 - rest), 0 below the rest.
     const float rest = in.whammyRest < 1.0f ? in.whammyRest : -0.76f;  // a rest at the top would divide by 0
-    // rightx (G-17 follow-up): the axis as one byte, v = byte - 128 (the
-    // 16-bit axis' high byte + 128: UNKNOWN, chosen), -128 as -127; 0 at
-    // v = 0, else float32((v -/+ 50) x 0.012987013), no clamp.
+    // rightx (G-17 follow-up): the axis as one byte, v = byte - 128, -128 as
+    // -127; 0 at v = 0, else float32((v -/+ 50) x 0.012987013), no clamp.
     const long axis = std::clamp(std::lround(double(in.whammy) * 32768.0), -32768L, 32767L);
-    const int v = std::max(-127, int(axis >> 8));
+    // The 360 pad layer's byte (Round 24 (a)): X axes byte = (raw + 32767)
+    // / 256 truncating, v = byte - 128 (-128 as -127).
+    const int v = std::max(-127, int((axis + 32767) / 256) - 128);
     const float rightx = v == 0 ? 0.0f : float(v > 0 ? v - 50 : v + 50) * 0.012987013f;
     whammyPx_ = std::max(0.0f, (rightx - rest) / (1.0f - rest));
     // The hold step runs before the input step every frame (gameplay-notes-

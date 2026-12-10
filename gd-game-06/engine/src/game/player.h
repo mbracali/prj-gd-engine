@@ -186,6 +186,7 @@ private:
     bool stepSustain(Sustain& s, double now, double dt, const FrameInput& in);
     void startSustain(Sustain& s, double now);
     float checkNow(double nowMs) const;
+    float sustainClock(double nowMs) const;
     void starWhammy(Sustain& sus, double dt);
     void starsToGems();
     void starMissNote();
@@ -250,7 +251,7 @@ private:
         double start = 0, end = 0;
         int awarded = 0;          // sustain points paid (base, before the multiplier)
         float acc = 0;            // the accumulator, a 32-bit float (gameplay-guitar.md 4)
-        double point = 0;         // the previous point: song time + 50 ms
+        float point = 0;          // `last`: the previous step's sustain clock (Round 24 (e))
         float countdown = 0;      // ms, a 32-bit float (gameplay-notes-r2.md C)
         float countdownStart = 0; // its value at the strike: chart length - S
         bool queued = false;      // struck while another ran: starts the frame after it ends
