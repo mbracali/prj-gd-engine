@@ -239,8 +239,15 @@ countdown, the others ended by a release.
 
 **Rock meter gain of a released sustain.** A note with a sustain gains
 the rock meter (MATCH G-24) when its sustain ends, not at the strike (a
-note whose length is not over half the fret-bar spacing at the note has
-no sustain and gains at the strike). A sustain that runs to its finish
+note whose length is not over half the song's first fret-bar spacing has
+no sustain and gains at the strike). In play the first spacing decides,
+not the spacing at the note: kingofrock expert (first spacing 611 ms) has
+three notes of 308 ms where the spacing is 616 to 617 ms; all three act as
+sustains (released at 0.686, 0.695 and 0.706 of their length, each gains
+on the release frame), while its notes of 300 to 305 ms gain at the
+strike. The base score for the stars uses the same first-spacing test
+(MATCH G-30: kingofrock expert base score 51,095 on the original, which
+the first-spacing test gives and the at-note test, 51,058, does not). A sustain that runs to its finish
 always gains. A sustain ended by a release (including the release acted
 on at the first counting frame) gains on that frame only if the countdown
 left on it (step 3, which does not move on the release frame) is a small
@@ -515,3 +522,80 @@ this one case was seen; how long the block lasts beyond the next note is
   released while the note's fret stays held);
 - whether a change outside the window that is followed by no change inside
   it is ever taken later.
+
+## 10. Rock meter on a miss, and fail
+
+From the game's code and the disc's values (research 2), checked against
+the `none-fail`, `starpower` and `lead-in` tapes. The meter is a 32-bit
+float, 1.0 at the song start. On a miss, in this order:
+
+1. No change at all in these cases: player 2 in a network game of the new
+   network logic; the no-fail cheat on (outside a network game, career,
+   co-op and battle); the tutorial or training modes; the crowd debug,
+   end credits or character debug camera modes. Then the grace (2), then:
+   no change when the meter is already 0 or less (except in two-player
+   career, co-op and two-player quickplay).
+2. Low-meter grace, easy and medium only: no change while (song time in
+   ms, as a float) < the grace time and the meter <= 0.5 (25.0 x 0.02).
+   Grace time = song end time x 20% (easy) or 10% (medium), set at the
+   song start for one-player quickplay and career (not in a boss battle or
+   sudden death) and for co-op / two-player quickplay when both
+   difficulties are easy (20%) or both are easy or medium (10%); 0
+   otherwise.
+3. Factor k from the meter before the miss: meter <= 0.6666 gives 1.35;
+   meter >= 1.3333 gives 0.85; otherwise 1.0.
+4. Loss L = the difficulty's miss loss (MATCH G-25; the battle values in
+   battle; player 2 uses its own difficulty). Boss battle: player 1 uses
+   the boss loss x k; the boss uses meter - (its loss per note x 0.02),
+   no factor.
+5. New meter = float32(float32(L x k) + meter).
+
+Checked on tapes: the 15 first misses of `dreampolice_expert_none-fail`
+(1.0 down to 0.1456001, k 1.0 then 1.35 from the 8th miss, at 0.6640002)
+and the green-zone miss of the `starpower` tapes (2.0 to 1.9592, k 0.85)
+follow step 5 exactly. The 16th to 18th misses (0.1456001 to 0.0808001,
+0.0160002, -0.0487998) come out one float step (7.5e-9) higher on the tape
+than step 5 gives; the cause is `UNKNOWN`.
+
+Fail: after the update the song fails when the new meter is <= 0 (a
+meter of exactly 0 fails), unless the viewer-camera no-fail switch is on.
+In two-player career, co-op and two-player quickplay the test is
+float32((meter of player 1 + meter of player 2) x 0.5) <= 0. Battle has its
+own rule (`UNKNOWN` here). After the fail the meter keeps its value and
+the song timer runs 480 more frames (MATCH G-28).
+
+## 11. Star power deploy (button and tilt)
+
+Checked once per frame per player while deploying is possible:
+
+- Star power must be 50.0 or more (not required in battle and boss
+  battles).
+- Controllers are of two kinds. Kind A (controller index 4 or more, or a
+  controller of device type 8): tilt, or BACK. Kind B (every other
+  controller): any of up, down, left, right or BACK. Which devices report
+  type 8: `UNKNOWN`.
+- A button deploys on the frame it is pressed. Lab: BACK held for one
+  frame with star power at 50 deploys on that frame; presses while active
+  do nothing (`starpower`, `starpower2` tapes).
+- Tilt (kind A only): the tilt value is 0.0 unless the device has a tilt
+  sensor, then it is the sensor reading. Each frame with the tilt value <=
+  16.0 adds 1 to a counter; a frame above it resets the counter to 0. At 3
+  the star power deploys and the counter goes back to 0. Sensor units and
+  which direction is "up": `UNKNOWN`. Not taped.
+
+## 12. Practice speed
+
+The practice speed option sets the speed factor: full 1.0, slow 0.8
+(float 0.800000011920929), slower 0.6666667 (float 0.6666667461395264),
+slowest 0.5. The song audio is pitch-corrected by 1.0, 1.25, 1.5 and 2.0
+for those speeds.
+
+- Song timer: the slow motion is set to the speed factor at the song
+  start (section 1). Each frame's step is float32(clamped frame time x
+  factor), summed in double, so the timer runs at the speed factor.
+- Hit window: at the song start the early and late windows (0.116 s and
+  0.1 s) are multiplied by the factor, so in song seconds the window
+  shrinks by the factor and stays the same in wall-clock time.
+- The song, guitar, extra and crowd streams play at the factor x 100%.
+
+Not taped (every lab tape ran at 1.0).
