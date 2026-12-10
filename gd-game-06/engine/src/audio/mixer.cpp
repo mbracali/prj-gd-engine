@@ -79,6 +79,12 @@ void Mixer::play(std::unique_ptr<AudioSource> stream, std::vector<Track> tracks,
     fadeStartNs_ = 0;
     buss_ = {}, pitched_ = false, ratio_ = 1;
     speed_ = 1, slowPitch_ = 1, slowShift_ = SlowShift{};
+    duet_ = false;
+    for (int p = 0; p < 2; ++p) {
+        duetTarget_[size_t(p)][0] = 1, duetTarget_[size_t(p)][1] = 1, duetRamp_[size_t(p)] = 0;
+        duetSeen_[size_t(p)] = duetSeq_[size_t(p)].load();
+        duetLevel_[p][0] = duetLevel_[p][1] = 1, duetStep_[p][0] = duetStep_[p][1] = 0;
+    }
     source_ = std::move(stream);
     leadInFrames_ = static_cast<int64_t>(leadInMs * rate_ / 1000.0);
     leadIn_ = leadInFrames_;
@@ -217,6 +223,22 @@ void Mixer::fill(int frames) {
     const float slow = slowPitch_.load();
     const int64_t ahead = slow != 1.0f ? SlowShift::kW / 2 : 0;
     const int64_t end = written_.load(std::memory_order_acquire);
+    // setGuitarLevel: a new target sets each side's step (its ramp time over
+    // the distance; ramp 0 jumps).
+    const bool duet = duet_.load();
+    float duetGoal[2][2];
+    for (size_t p = 0; p < 2; ++p) {
+        for (size_t c = 0; c < 2; ++c) duetGoal[p][c] = duetTarget_[p][c].load();
+        const uint32_t seq = duetSeq_[p].load();
+        if (seq != duetSeen_[p]) {
+            duetSeen_[p] = seq;
+            const float ramp = duetRamp_[p].load();
+            for (size_t c = 0; c < 2; ++c) {
+                if (ramp <= 0) duetLevel_[p][c] = duetGoal[p][c], duetStep_[p][c] = 0;
+                else duetStep_[p][c] = std::fabs(duetGoal[p][c] - duetLevel_[p][c]) / (ramp * float(rate_));
+            }
+        }
+    }
     float bussTarget[16];
     const size_t nt = std::min<size_t>(tracks_.size(), 16);
     for (size_t c = 0; c < nt; ++c) bussTarget[c] = soundBusses().gainAt(tracks_[c].buss);
@@ -225,6 +247,14 @@ void Mixer::fill(int frames) {
         // ~8 ms ramp, no click (gd01) [I].
         guitarGain_ += (target - guitarGain_) * 0.003f;
         guitar2Gain_ += (target2 - guitar2Gain_) * 0.003f;
+        if (duet)
+            for (size_t p = 0; p < 2; ++p)
+                for (size_t c = 0; c < 2; ++c) {
+                    float& lv = duetLevel_[p][c];
+                    const float goal = duetGoal[p][c], st = duetStep_[p][c];
+                    lv = lv < goal ? std::min(goal, lv + st) : std::max(goal, lv - st);
+                    if (st == 0) lv = goal;
+                }
         float l = 0, rr = 0;
         float g[2][2] = {};  // each player's guitar, ahead of the buss's effects
         for (size_t c = 0; c < tracks_.size(); ++c) {
@@ -233,6 +263,14 @@ void Mixer::fill(int frames) {
             if (c < nt) bussGain_[c] += (bussTarget[c] - bussGain_[c]) * 0.003f, bg = bussGain_[c];
             float s = ring_[c][at];
             if (ahead && t.guitar) s = r + i + ahead < end ? ring_[c][size_t((r + i + ahead) & (kRing - 1))] : 0.0f;
+            if (duet && t.guitar) {
+                // Face-off: the track twice, player 1's instance and player 2's,
+                // each side at that instance's level.
+                const float v = s * t.volume * bg;
+                const float pl = std::clamp(1.0f - t.pan, 0.0f, 1.0f), pr = std::clamp(1.0f + t.pan, 0.0f, 1.0f);
+                for (size_t p = 0; p < 2; ++p) g[p][0] += v * pl * duetLevel_[p][0], g[p][1] += v * pr * duetLevel_[p][1];
+                continue;
+            }
             float v = s * t.volume * bg * (t.guitar ? guitarGain_ : t.guitar2 ? guitar2Gain_ : 1.0f);
             // gd01's linear pan law: -1 = left only, 0 = both at full, 1 = right only [I].
             // The players' guitar tracks go through the guitar buss's effects.

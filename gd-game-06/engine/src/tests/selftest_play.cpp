@@ -653,11 +653,57 @@ bool inputRows(const NoteTrack& track, const Tuning& tu, std::string& why) {
 }
 
 bool playChart(const Globals& g, const SongInfo& song, const Chart& chart, PlayTotals& t, std::string& why) {
-    // Face-off guitar volume (notes Round 7) on dreampolice's sections, at
-    // 60 fps with no hit / miss writes: while exactly one player is in a
-    // section that player's volume is 100 and the other's 0; each edge seen.
+    // Face-off guitar volume (notes Rounds 7, 15). First UpdateGuitarVolume's
+    // table on hit / miss writes alone. Then dreampolice's sections at 60 fps:
+    // with no hits, the hand-off at 6,961 ms (p1's end and p2's start on one
+    // frame: p2 start mutes p1 and saves 100, then p1's end with p2 in saves
+    // p1's 0) leaves p1's last_faceoff_note 0, so p1's next start (10,418 ms)
+    // does not restore it: both 0 there. With a hit by the player alone in a
+    // section on every frame, that player is at 100 centred (85 / 85) and
+    // the other muted (0 / 0).
     if (song.name == "dreampolice" && !chart.faceOffP1.empty() && !chart.faceOffP2.empty()) {
+        {
+            FaceOffVolume v;
+            struct Want { const char* what; float l1, r1, ramp1, l2, r2, ramp2; };
+            auto check = [&](const Want& w) {
+                const auto& a1 = v.level(0);
+                const auto& a2 = v.level(1);
+                if (a1.left != w.l1 || a1.right != w.r1 || a1.ramp != w.ramp1 || a2.left != w.l2 || a2.right != w.r2 || a2.ramp != w.ramp2) {
+                    why = std::string("face-off UpdateGuitarVolume after ") + w.what + ": p1 (" + std::to_string(a1.left) + ", " +
+                          std::to_string(a1.right) + ", " + std::to_string(a1.ramp) + "), p2 (" + std::to_string(a2.left) + ", " +
+                          std::to_string(a2.right) + ", " + std::to_string(a2.ramp) + ")";
+                    return false;
+                }
+                return true;
+            };
+            const float up = FaceOffVolume::kRampUp, down = FaceOffVolume::kRampDown;
+            v.init();
+            if (!check({"init", 1, 0, up, 0, 1, up})) return false;
+            v.miss(1);
+            if (!check({"p2 miss", 0.85f, 0.85f, down, 0, 0, down})) return false;
+            v.hit(1);
+            if (!check({"p2 hit", 1, 0, up, 0, 1, up})) return false;
+            v.miss(0);
+            if (!check({"p1 miss", 0, 0, down, 0.85f, 0.85f, down})) return false;
+            v.miss(1);
+            if (!check({"p2 miss with p1 off", 0, 0, 0, 0, 0, down})) return false;
+            v.hit(0);
+            if (!check({"p1 hit with p2 off", 0.85f, 0.85f, up, 0, 0, 0})) return false;
+        }
+        {
+            FaceOffVolume q(chart.faceOffP1, chart.faceOffP2, 0.0);
+            q.init();
+            double at = 0;
+            for (; at < 10440.0; at += 1000.0 / 60.0) q.step(at);
+            if (chart.faceOffP1.size() > 1 && chart.faceOffP1[1].time == 10418 && chart.faceOffP2[0].time == 6961 &&
+                (q.volume(0) != 0 || q.volume(1) != 0 || q.lastNote(0) != 0)) {
+                why = "face-off volume without hits at " + std::to_string(int(at)) + " ms: volumes " + std::to_string(int(q.volume(0))) + " / " +
+                      std::to_string(int(q.volume(1))) + ", p1 last_faceoff_note " + std::to_string(int(q.lastNote(0))) + ", want 0 / 0, 0";
+                return false;
+            }
+        }
         FaceOffVolume v(chart.faceOffP1, chart.faceOffP2, 0.0);
+        v.init();
         bool prev[2] = {false, false};
         double end = 0;
         for (const auto* list : {&chart.faceOffP1, &chart.faceOffP2})
@@ -668,9 +714,14 @@ bool playChart(const Globals& g, const SongInfo& song, const Chart& chart, PlayT
                 if (v.inside(p) != prev[p]) ++t.faceOffVolumeEdges, prev[p] = v.inside(p);
             if (v.inside(0) != v.inside(1)) {
                 const int a = v.inside(0) ? 0 : 1;
-                if (v.volume(a) != 100 || v.volume(1 - a) != 0) {
+                v.hit(a);
+                const auto& la = v.level(a);
+                const auto& lb = v.level(1 - a);
+                if (v.volume(a) != 100 || v.volume(1 - a) != 0 || la.left != 0.85f || la.right != 0.85f || lb.left != 0 || lb.right != 0) {
                     why = "face-off volume at " + std::to_string(int(now)) + " ms: p" + std::to_string(a + 1) + " alone in a section, volumes " +
-                          std::to_string(int(v.volume(0))) + " / " + std::to_string(int(v.volume(1))) + ", want it 100 and the other 0";
+                          std::to_string(int(v.volume(0))) + " / " + std::to_string(int(v.volume(1))) + ", levels " + std::to_string(la.left) +
+                          "/" + std::to_string(la.right) + " and " + std::to_string(lb.left) + "/" + std::to_string(lb.right) +
+                          ", want it 100 centred at 85 and the other 0";
                     return false;
                 }
             }
@@ -939,7 +990,7 @@ void printPlayTotals(const PlayTotals& t) {
     std::printf("two players: co-op %zu charts (%zu notes, Star Power raised together %zu times), battles %zu (%zu attacks, %zu KOs)\n",
                 t.coopCharts, t.coopNotes, t.coopStarPower, t.battles, t.battleAttacks, t.battleKos);
     std::printf("battle Double Notes (G-06): %zu notes built while on, none flagged HOPO\n", t.doubleNotesBuilt);
-    std::printf("face-off volume (notes Round 7): %zu section edges on dreampolice, the player alone in a section at 100, the other 0\n", t.faceOffVolumeEdges);
+    std::printf("face-off volume (notes Rounds 7, 15): %zu section edges on dreampolice, the player alone in a section at 100 (85 / 85), the other 0 (0 / 0); UpdateGuitarVolume table checked\n", t.faceOffVolumeEdges);
     std::printf("co-op star power (gameplay-bass.md 2): meters equal on every frame, %zu drain frames at the co-op rate %s\n", t.coopDrainFrames,
                 t.coopDrainFrames ? "checked" : "(none)");
     std::printf("overstrum during a sustain: %zu sustains cut, %zu not ended\n", t.overstrumCuts, t.overstrumCutFails);

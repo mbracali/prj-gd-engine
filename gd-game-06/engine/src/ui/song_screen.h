@@ -230,7 +230,8 @@ private:
     float speed_ = 1;         // setslomo's speed (practice)
     SyncCheck sync_;
     bool devilFinish_ = false;
-    FaceOffVolume faceOffVolume_;  // p2_faceoff's section volume walk (notes Round 7)
+    FaceOffVolume faceOffVolume_;  // p2_faceoff's guitar volumes (notes Rounds 7, 15)
+    void applyFaceOffVolume(Mixer& mixer);
     bool faceOffVolumeOn_ = false;
     std::array<bool, 2> muted_{true, true};  // guitar_volume = 0 (a miss then pulses the highway)
     bool twoPlayers_ = false, hud2pOk_ = false;

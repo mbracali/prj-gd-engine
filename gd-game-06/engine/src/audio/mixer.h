@@ -73,6 +73,18 @@ public:
     void setGuitarAudible(bool audible) { guitarTarget_.store(audible ? 1.0f : 0.0f); }
     // The second player's part (Track::guitar2), the same way.
     void setGuitar2Audible(bool audible) { guitar2Target_.store(audible ? 1.0f : 0.0f); }
+    // Two players on the same part (face-off): two instances of the guitar
+    // tracks, one per player, each at its own (left, right) level and
+    // through that player's pitch (gameplay-notes-r2.md Round 15). While on,
+    // setGuitarAudible is not used for the guitar tracks. play() turns it off.
+    void setGuitarDuet(bool on) { duet_.store(on); }
+    // A player's instance level, left / right 0..1, reached linearly over
+    // `rampS` seconds (0: at once).
+    void setGuitarLevel(int player, float left, float right, float rampS) {
+        const size_t p = size_t(player & 1);
+        duetTarget_[p][0].store(left), duetTarget_[p][1].store(right), duetRamp_[p].store(rampS);
+        duetSeq_[p].fetch_add(1);
+    }
     // Practice's slowed song (GH3's setslomo current_speedfactor, the streams
     // started at pitch = current_speedfactor * 100) [C scripts
     // start_gem_scroller, startpreloadpaused_song]: every stream is resampled
@@ -130,6 +142,14 @@ private:
     float guitarGain_ = 1;  // audio thread only
     std::atomic<float> guitar2Target_{1};
     float guitar2Gain_ = 1;
+    // setGuitarDuet / setGuitarLevel: the targets (main thread) and, on the
+    // audio thread, each instance's level and per-frame step.
+    std::atomic<bool> duet_{false};
+    std::array<std::array<std::atomic<float>, 2>, 2> duetTarget_{};
+    std::array<std::atomic<float>, 2> duetRamp_{};
+    std::array<std::atomic<uint32_t>, 2> duetSeq_{};
+    std::array<uint32_t, 2> duetSeen_{};
+    float duetLevel_[2][2] = {{1, 1}, {1, 1}}, duetStep_[2][2] = {};
     std::vector<float> bussGain_;  // per track, eased to its buss's level (audio thread)
     GuitarFx guitarFx_;
     std::array<FastPitch, 2> pitch_;  // audio thread only

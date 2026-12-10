@@ -300,6 +300,13 @@ bool SongScreen::start(const Disc& disc, const Globals& g, const SongInfo& song,
         tracks[size_t(4 + c)].buss = bandBuss;
     }
     mixer.play(std::move(stream), std::move(tracks), leadInMs_);
+    // Face-off: one guitar instance per player (notes Round 15), both at
+    // volume 100 to start (faceoff_volumes_init).
+    if (faceOffVolumeOn_) {
+        mixer.setGuitarDuet(true);
+        faceOffVolume_.init();
+        applyFaceOffVolume(mixer);
+    }
     // Practice's speed: the streams and the song clock (so the gems, the
     // venue and the intro) run at it [C script start_gem_scroller: setslomo].
     speed_ = std::clamp(setup.speed, 0.1f, 1.0f);
@@ -409,11 +416,9 @@ void SongScreen::tick(double nowMs, Mixer& mixer) {
             strum_[p] = false;
         }
         match_->frame(stepMs_, stepDt, in);
-        // The face-off volume walk runs in the per-frame update (before the
-        // hit / miss events); its writes applied to the one guitar track:
-        // audible while either player's volume is up (how UpdateGuitarVolume
-        // combines the two: UNKNOWN, chosen).
-        if (faceOffVolumeOn_ && faceOffVolume_.step(stepMs_)) mixer.setGuitarAudible(faceOffVolume_.volume(0) > 0 || faceOffVolume_.volume(1) > 0);
+        // The face-off volume walk runs in the per-frame update, before this
+        // frame's hit / miss writes (notes Round 15).
+        if (faceOffVolumeOn_) faceOffVolume_.step(stepMs_);
         for (int p = 0; p < match_->players(); ++p) shownHeld_[size_t(p)] = match_->shownInput(p).frets;
         // The venue's update (the band's animation and physics) waits for
         // the frame's physics step, after the scripts (boot.md 4.5 steps 3, 4: physics()).
@@ -441,7 +446,12 @@ void SongScreen::tick(double nowMs, Mixer& mixer) {
                     venue_->playerNote(stepMs_, ev.kind == PlayerEvent::Kind::Hit,
                                        size_t(ev.note) < match_->track(0).notes.size() ? uint8_t(match_->track(0).notes[size_t(ev.note)].frets) : 0);
                 const bool hit = ev.kind == PlayerEvent::Kind::Hit;
-                if (hit || ev.kind == PlayerEvent::Kind::Miss || ev.kind == PlayerEvent::Kind::Overstrum) {
+                if (faceOffVolumeOn_) {
+                    // The same per-player guitar_volume as the section walk; last write wins.
+                    if (hit) faceOffVolume_.hit(p);
+                    else if (ev.kind == PlayerEvent::Kind::Miss) faceOffVolume_.miss(p);
+                    else if (ev.kind == PlayerEvent::Kind::Overstrum) faceOffVolume_.overstrum(p);
+                } else if (hit || ev.kind == PlayerEvent::Kind::Miss || ev.kind == PlayerEvent::Kind::Overstrum) {
                     if (p == 1 && other) mixer.setGuitar2Audible(hit);
                     else mixer.setGuitarAudible(hit);
                 }
@@ -454,6 +464,7 @@ void SongScreen::tick(double nowMs, Mixer& mixer) {
                     hw.noteHit(match_->track(p).notes[size_t(ev.note)].frets, shownHeld_[size_t(p)], stepMs_, pl.stats().starPowerActive);
             }
         }
+        if (faceOffVolumeOn_) applyFaceOffVolume(mixer);
         // Battle / boss: the scripts that move gem_container<p>: shake_highway
         // (Amp Overload), then hammer_highway for an attack's hit on that
         // player (-/+70, 50; 0.1 s) and Death Drain's bites (0, 30; 0.01 s)
@@ -836,4 +847,14 @@ bool SongScreen::memberPlayAnim(uint32_t object, const qb::Struct& params, doubl
 
 void SongScreen::playClip(int role, uint32_t clip, uint32_t stance, bool cycle, double ms) {
     if (venue_) venue_->playClip(role, clip, stance, cycle, ms);
+}
+
+void SongScreen::applyFaceOffVolume(Mixer& mixer) {
+    // The frame's instance writes (UpdateGuitarVolume) to the mixer.
+    for (int p = 0; p < 2; ++p)
+        if (faceOffVolume_.written(p)) {
+            const FaceOffVolume::Level& l = faceOffVolume_.level(p);
+            mixer.setGuitarLevel(p, l.left, l.right, l.ramp);
+        }
+    faceOffVolume_.clearWritten();
 }
