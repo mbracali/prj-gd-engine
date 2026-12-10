@@ -145,7 +145,7 @@ struct Name {
     std::string song, difficulty, inputs;
     int diff = -1;
     // Format 4: <mode>-<p1 part>-<p1 difficulty>-<p2 part>-<p2 difficulty>.
-    std::string mode;  // "" one player; coop, faceoff, battle
+    std::string mode;  // "" one player; coop (p2_coop), qp2p (p2_quickplay), faceoff, battle
     std::array<Part, 2> part{Part::Guitar, Part::Guitar};
     std::array<int, 2> diffs{-1, -1};
 };
@@ -190,7 +190,7 @@ bool parseName(const std::string& file, Name& n) {
             if (b == std::string::npos) b = n.difficulty.size();
             f.push_back(n.difficulty.substr(a, b - a));
         }
-        if (f.size() != 5 || (f[0] != "coop" && f[0] != "faceoff" && f[0] != "battle")) return false;
+        if (f.size() != 5 || (f[0] != "coop" && f[0] != "qp2p" && f[0] != "faceoff" && f[0] != "battle")) return false;
         n.mode = f[0];
         for (int p = 0; p < 2; ++p) {
             const std::string& part = f[size_t(1 + 2 * p)];
@@ -242,7 +242,9 @@ bool replayTape(Context& cx, const std::string& path, std::string& group) {
     // guitar, or bass on the rhythm charts and star phrases (gameplay-bass.md 1);
     // format 4: the two players of the name's mode, parts and difficulties.
     MatchSetup ms;
-    ms.mode = !two ? GameMode::Solo : nm.mode == "coop" ? GameMode::Coop : nm.mode == "faceoff" ? GameMode::FaceOff : GameMode::Battle;
+    const bool coop = nm.mode == "coop" || nm.mode == "qp2p";
+    ms.mode = !two ? GameMode::Solo : coop ? GameMode::Coop : nm.mode == "faceoff" ? GameMode::FaceOff : GameMode::Battle;
+    ms.coopNetworkDeploy = two && nm.mode == "coop";  // p2_coop recorded offline (gameplay-notes-r2.md B3)
     ms.players = two ? 2 : 1;
     ms.part = nm.part;
     ms.difficulty = nm.diffs;
@@ -429,7 +431,7 @@ int runReplay(const std::string& discPath, const std::string& tape, const std::s
         g.first += ok ? 1 : 0, ++g.second;
     }
     if (!folder.empty() || tapes.size() > 1)
-        for (const char* gname : {"guitar", "bass", "coop", "faceoff", "battle"})
+        for (const char* gname : {"guitar", "bass", "coop", "qp2p", "faceoff", "battle"})
             if (auto it = groups.find(gname); it != groups.end())
                 std::printf("%s: %zu of %zu tapes identical\n", gname, it->second.first, it->second.second);
     return same == tapes.size() && !tapes.empty() ? 0 : 1;

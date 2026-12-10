@@ -493,13 +493,19 @@ bool playChart(const Globals& g, const SongInfo& song, const Chart& chart, PlayT
             ++t.failedCharts;
         }
     }
-    // Co-op deploy (gameplay-notes-r2.md B), before the first note: player 1
-    // presses, player 2 presses `gap` ms later; both at 60 unless noted.
+    // Co-op deploy (gameplay-notes-r2.md B, B3), before the first note: one
+    // player presses, the other `gap` ms later; both at 60 unless noted. The
+    // per-player checks run p2's before p1's: p2 second deploys on its press
+    // frame, p1 second one frame later; p2_coop offline never deploys.
     if (!chart.notes(Part::Guitar, 3).empty() && !chart.notes(Part::Rhythm, 3).empty()) {
-        struct Case { double gap; float sp2; int want; };  // want: deploy frame after p2's press (1), or none (-1)
-        for (const Case& c : {Case{500, 60, 1}, Case{900, 60, 1}, Case{1100, 60, 1}, Case{1300, 60, -1}, Case{500, 40, -1}}) {
+        // want: the deploy frame less the second press's frame, or none (-1).
+        struct Case { double gap; float sp2; bool p1Second; bool network; int want; };
+        for (const Case& c : {Case{500, 60, false, false, 0}, Case{900, 60, false, false, 0}, Case{1100, 60, false, false, 0},
+                              Case{1300, 60, false, false, -1}, Case{500, 40, false, false, -1}, Case{500, 60, true, false, 1},
+                              Case{1100, 60, true, false, 1}, Case{500, 60, false, true, -1}, Case{500, 60, true, true, -1}}) {
             MatchSetup ms;
             ms.mode = GameMode::Coop, ms.players = 2;
+            ms.coopNetworkDeploy = c.network;
             ms.part = {Part::Guitar, Part::Rhythm};
             ms.difficulty = {3, 3};
             ms.hopoScale = scale;
@@ -510,20 +516,23 @@ bool playChart(const Globals& g, const SongInfo& song, const Chart& chart, PlayT
             const double t0 = first - 2500.0;
             if (t0 < 0) break;
             m.player(0).setStarPowerAmount(60), m.player(1).setStarPowerAmount(c.sp2);
-            long f = 0, p2Frame = -1, deployFrame = -1;
+            const int a = c.p1Second ? 1 : 0, b = 1 - a;  // first and second presser
+            long f = 0, secondFrame = -1, deployFrame = -1;
             for (double now = t0; now < first - 100.0; now += frame, ++f) {
                 std::array<FrameInput, 2> in{};
-                in[0].starPower = f == 0;
-                if (p2Frame < 0 && now >= t0 + c.gap) in[1].starPower = true, p2Frame = f;
+                in[size_t(a)].starPower = f == 0;
+                if (secondFrame < 0 && now >= t0 + c.gap) in[size_t(b)].starPower = true, secondFrame = f;
                 m.frame(now, frame, in);
                 if (deployFrame < 0 && m.player(0).stats().starPowerActive) deployFrame = f;
                 m.clearEvents();
             }
-            const long got = deployFrame < 0 ? -1 : deployFrame - p2Frame;
+            const long got = deployFrame < 0 ? -1 : deployFrame - secondFrame;
             const bool both = m.player(0).stats().starPowerActive == m.player(1).stats().starPowerActive;
             if (got != c.want || !both) {
-                if (ok) why = "co-op deploy: p2 " + std::to_string(int(c.gap)) + " ms after p1 at " + std::to_string(int(c.sp2)) + ": deploy " +
-                              std::to_string(got) + " frames after p2's press, want " + std::to_string(c.want) + (both ? "" : ", not both");
+                if (ok) why = std::string("co-op deploy") + (c.network ? " (p2_coop)" : "") + ": p" + std::to_string(b + 1) + " " +
+                              std::to_string(int(c.gap)) + " ms after p" + std::to_string(a + 1) + " at " + std::to_string(int(c.sp2)) +
+                              ": deploy " + std::to_string(got) + " frames after the second press, want " + std::to_string(c.want) +
+                              (both ? "" : ", not both");
                 ok = false;
             }
         }

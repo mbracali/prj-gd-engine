@@ -69,6 +69,10 @@ struct MatchSetup {
     float hopoScale = 2.95f;
     bool noFail = false;
     bool useCoopTracks = false;                    // the song's use_coop_notetracks [C setup_gemarrays]
+    // game_mode = p2_coop (online co-op; gameplay-notes-r2.md B3): its star
+    // power deploys only through the network path, so offline a press shows
+    // the raise-axe prompt and nothing activates.
+    bool coopNetworkDeploy = false;
     bool endCredits = false;                       // end_credits = 1: no health loss [C 0x8210FD18]
     // Battle: sudden death (every new card Death Drain), the saved health [C GuitarEvent_SongWon].
     bool suddenDeath = false;

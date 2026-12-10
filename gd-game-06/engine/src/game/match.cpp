@@ -46,10 +46,9 @@ const char* gameModeName(GameMode m) {
 
 GameMode gameModeFromKey(uint32_t m, bool boss) {
     if (boss) return GameMode::Boss;
-    // Co-op: p2_coop, and p2_quickplay = co-op quickplay (the multiplayer
-    // menu's CO-OP item: mp_select_mode_menu_select_mode -> select_coop;
-    // setup_hud groups p2_coop with p2_quickplay) [C script]. p2_career: the
-    // engine's co-op career key (no menu sets it). The disc's game_mode_names:
+    // Co-op (gameplay-notes-r2.md B3): p2_quickplay = the local multiplayer
+    // menu's co-op (setup_coop_quickplay), p2_career = co-op career, p2_coop =
+    // online / debug only (MatchSetup::coopNetworkDeploy). The disc's game_mode_names:
     // p1_career, p1_quickplay, p2_quickplay, p2_faceoff, p2_pro_faceoff,
     // p2_battle, p2_coop; besides p2_career, p1_training, training and
     // tutorial are compared in the scripts. p1_* / training / tutorial: one player.
@@ -704,30 +703,33 @@ void Match::frame(double now, double dt, const std::array<FrameInput, 2>& live) 
         // star_power_coop_trigger_ms (1,000): both flags cleared when a frame
         // step is over it (a stall guard, not the window).
         if ((starReady_[0] || starReady_[1]) && dt > double(tuning_->starPowerCoopTriggerMs)) starReady_ = {false, false};
-        const std::array<bool, 2> readyBefore = starReady_;
-        std::array<bool, 2> pressed{};
-        for (int i = 0; i < 2; ++i) {
-            const Player& pl = *sides_[size_t(i)].player;
+        // One deploy check per player, p2's before p1's in a frame (the order
+        // C3 found for judging; gameplay-notes-r2.md B3). A check with an
+        // accepted press (>= 50 of the presser's own amount) sets its flag and
+        // starts the prompt unless the presser's star power is in use or the
+        // prompt is already up (a second press does not restart it). A check
+        // without one activates when both flags are set and the prompt is up:
+        // so when p2 presses second the deploy lands on that frame (p1's check
+        // runs after), when p1 presses second on the next frame.
+        for (int k = 1; k >= 0; --k) {
+            const Player& pl = *sides_[size_t(k)].player;
+            bool pressed = false;
             for (const PlayerEvent& e : pl.events())
-                // Accepted at >= 50 of the presser's own amount, at the press.
-                if (e.kind == PlayerEvent::Kind::Trigger && pl.stats().starPower >= 50.0f) pressed[size_t(i)] = true;
-            if (!pressed[size_t(i)]) continue;
-            starReady_[size_t(i)] = true;
-            // The prompt starts unless the presser's star power is in use or
-            // it is already up (a second press does not restart it).
-            if (raiseAxeStart_ < 0 && !pl.stats().starPowerActive) raiseAxeStart_ = now, raiseAxeBy_ = i, ++counters_.raiseAxe;
-        }
-        // Activation: on a frame where a player made no accepted press, with
-        // both flags set and the prompt up; the earliest is the frame after
-        // the second press. (Whether the activation precedes this frame's
-        // judge, and p2_coop's own path: UNKNOWN.)
-        const bool idle = !pressed[0] || !pressed[1];
-        if (idle && readyBefore[0] && readyBefore[1] && raiseAxeStart_ >= 0 && !sides_[0].player->stats().starPowerActive &&
-            !sides_[1].player->stats().starPowerActive) {
-            sides_[0].player->activateStarPower(now);
-            sides_[1].player->activateStarPower(now);
-            ++counters_.coopActivations;
-            starReady_ = {false, false};
+                if (e.kind == PlayerEvent::Kind::Trigger && pl.stats().starPower >= 50.0f) pressed = true;
+            if (pressed) {
+                starReady_[size_t(k)] = true;
+                if (raiseAxeStart_ < 0 && !pl.stats().starPowerActive) raiseAxeStart_ = now, raiseAxeBy_ = k, ++counters_.raiseAxe;
+                continue;
+            }
+            // p2_coop: no local activation (network path only, B3).
+            if (setup_.coopNetworkDeploy) continue;
+            if (starReady_[0] && starReady_[1] && raiseAxeStart_ >= 0 && !sides_[0].player->stats().starPowerActive &&
+                !sides_[1].player->stats().starPowerActive) {
+                sides_[0].player->activateStarPower(now);
+                sides_[1].player->activateStarPower(now);
+                ++counters_.coopActivations;
+                starReady_ = {false, false};
+            }
         }
     }
     if (battleMode()) {
