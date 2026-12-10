@@ -8,6 +8,7 @@
 #include <cstdlib>
 #include <exception>
 #include <filesystem>
+#include <iterator>
 #include <map>
 #include <fstream>
 #include <array>
@@ -261,6 +262,24 @@ bool replayTape(Context& cx, const std::string& path, std::string& group) {
     for (int p = 0; p < match.players(); ++p) match.player(p).clearEvents();
     // The song's end as the song screen runs it (SongEnd, gameplay-guitar.md 8).
     SongEnd songEnd;
+    // The slot-1 movie state at the last stop (tapes.md 2 "Slot-1 movie
+    // state"): <tape>.meta.json {"slot1_at_kill":N}, 0 = idle (the song-win
+    // delay starts on that frame), any other value = busy (the next frame);
+    // no side file or no value: busy.
+    {
+        fs::path meta = path;
+        meta.replace_extension(".meta.json");
+        std::ifstream mf(meta, std::ios::binary);
+        const std::string text((std::istreambuf_iterator<char>(mf)), std::istreambuf_iterator<char>());
+        bool busy = true;
+        if (const size_t k = text.find("\"slot1_at_kill\""); k != std::string::npos)
+            if (const size_t c = text.find(':', k); c != std::string::npos) {
+                char* e = nullptr;
+                const long v = std::strtol(text.c_str() + c + 1, &e, 10);
+                if (e != text.c_str() + c + 1) busy = v != 0;
+            }
+        songEnd.slot1MoviePlaying = [busy] { return busy; };
+    }
     songEnd.start(SongEnd::endTimeMs(chart, song->useCoopNotetracks), kLeadInS * 1000.0, SongEnd::winDelayMs(cx.globals),
                   SongEnd::wonTransitionMs(cx.globals));
 
