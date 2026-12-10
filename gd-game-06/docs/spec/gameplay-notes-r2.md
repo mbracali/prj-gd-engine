@@ -915,3 +915,59 @@ phrase**
 - Without a tilt reading the value stays 0.0, which counts.
 - `gameplay-guitar.md` section 11 is right. My Round 6 battle text
   ("above") was wrong and is corrected in place.
+
+## Round 10 (G-23 vs the starpower-runout tape)
+
+### (1) What gem creation does with the star flag while star power is active
+
+- Gem creation does not make phrase gems plain during star power. The
+  star test (phrase window, G-23) runs first and does not read star
+  power.
+- A gem inside the current window gets type `star`, the `star` field
+  (set to the phrase's note count) and its `last` flag, whether star
+  power is on or off.
+- Star power only picks the material: `star_power_material` /
+  `star_power_hammer_material` instead of `star_material` /
+  `star_hammer_material`.
+- When star power ends, `star_power_off` (sent one frame after
+  `star_power_used` goes to 0) only switches star gems back to the star
+  (or battle-star) material. `star_power_on` likewise only switches the
+  material. Neither removes `star` or `last`.
+
+### (2) What `change_stars_to_gems` is keyed on
+
+- It is sent from only three places:
+  - the star hit, while `star_power_used` = 1;
+  - the star miss, while `star_power_used` = 1;
+  - the unnecessary-note path (Round 9), while `star_power_used` = 1.
+- The star hit is reached only when the hit note's gem still has the
+  `star` flag. So on a hit the send is keyed on the GEM's star flag
+  plus `star_power_used` = 1 at the hit, not on the phrase window.
+- A plain-note hit during star power sends nothing.
+- When sent, it converts every star gem of that player then on screen
+  (G-23).
+- The award, on a hit of a gem with `star` and `last`, needs
+  `star_power_used` = 0 at that hit, not `p2_battle`, and a second flag
+  (which is set only in boss/battle setups) off. `star_power_sequence`
+  is not compared.
+
+### Consequence for the tape
+
+- Read literally (gems 202-204 created at note time - 1500 ms, after the
+  last star-gem hit during star power at 72.933 s, and hit with
+  `star_power_used` = 0), the code pays the award at 204. Our port
+  agrees with that.
+- The original paying nothing means one of these premises is wrong
+  there. The two code-consistent explanations:
+  - (a) `star_power_used` was still 1 when 202 or 203 was hit. That
+    star hit sends `change_stars_to_gems`, which strips 203/204, so
+    there is no award. `star_power_used` drops in the drain script on
+    the frame the amount reaches <= 0; the tape's "SP active" field may
+    not be `star_power_used`.
+  - (b) A star gem was hit during star power after 202-204 existed (a
+    hit judged later than its note time, or a larger lead than 1500 ms,
+    e.g. a non-zero gem offset or 2-player scroll time).
+- Which one holds is UNKNOWN from code.
+- Lab check: log `star_power_used`, the `star` field of the gems of
+  notes 202-204, and the hit frame of each star note between 72.0 and
+  74.9 s. The first frame where 204's gem loses `star` names the cause.
