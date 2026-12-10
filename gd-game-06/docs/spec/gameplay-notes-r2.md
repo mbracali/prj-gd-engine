@@ -663,9 +663,12 @@ start time, E = start + length.
 
 **Battle: the fire input**
 
-- It is the star power activation input. Guitar controller: tilt above
-  `star_tilt_threshold` (16.0) for `star_power_trigger_frames` (3)
-  frames in a row, or `select`. Pad: `select` or any d-pad direction.
+- It is the star power activation input. Guitar controller: a tilt
+  value <= `star_tilt_threshold` (16.0) on `star_power_trigger_frames`
+  (3) frames in a row (a frame with a value > 16.0 resets the count), or
+  `select`. Pad: `select` or any d-pad direction. (Corrected in round 8:
+  this said "above"; the code counts a frame when value <= 16.0, as in
+  `gameplay-guitar.md` section 11.)
 - In `p2_battle` the star meter >= 50 condition is skipped. Firing runs
   `battle_trigger_on`, which does nothing with 0 cards and otherwise
   uses the newest card (`current_powerups_pN[count - 1]`).
@@ -794,3 +797,83 @@ holds no note logic found so far).
 - Tape: the coop tapes (`dreampolice_coop-guitar-expert-bass-expert_*`).
   A frame where both players strike notes that change the shared HUD
   (L-U3) shows the p2-then-p1 order.
+
+## Round 8 (G-23 follow-ups, tilt direction)
+
+### G-23 follow-up 2. How far ahead a gem is created ("on screen")
+
+- Gems come from the `create_gem` gem iterator. A note's gems are
+  created when song time + T reaches the note time, where:
+  - T = (player `scroll_time` - `destroy_time`) x 1000 + gem offset (ms).
+  - `destroy_time` = 1.0 s.
+  - Player `scroll_time` = the difficulty's `scroll_time` x 0.8 with 2
+    players (or during end credits) x the Hyperspeed cheat scale (0.88 /
+    0.83 / 0.78 / 0.73 / 0.68 for levels 1-5).
+  - Difficulty `scroll_time`: easy 3.5, medium 3.0, hard 2.75, expert
+    2.5.
+- So T, one player, no cheat, no calibration: easy 2500, medium 2000,
+  hard 1750, expert 1500 ms. Two players: easy 1800, medium 1400, hard
+  1200, expert 1000 ms.
+- Gem offset = `time_gem_offset` (0) adjusted by the lag calibration:
+  - If the calibration value c > 999: gem offset = video - audio, with
+    video = c mod 1000 (at most 250 - audio) and audio =
+    trunc(c / 1000) - 1.
+  - Otherwise the gem offset is 0 (c only changes the input offset).
+- The same lead (+1000 ms) feeds the input array, so a note's input
+  entry exists 1000 ms before its gems.
+- How long a gem stays on screen after its time is not traced here:
+  UNKNOWN. A hit gem and a missed gem leave by different paths.
+- So "on screen" for `star_miss_note` / `change_stars_to_gems` means
+  every gem object created and not yet destroyed. The newest such gem
+  has a time up to T ahead of the song time.
+
+### G-23 follow-up 3. Is the miss path keyed on the gem flag or the window?
+
+**Missed note (late miss)**
+
+- Keyed on the GEM. The star loss runs only if one of the note's fret
+  gem objects still exists and has the `star` flag.
+- Both conversions remove the flag: `change_stars_to_gems` and
+  `star_miss_note` each delete the gem's `star` and `last` fields
+  (G-23).
+- So missing a note whose gem was already turned plain does NOT:
+  - lose the phrase (no window advance),
+  - send `star_miss_note`,
+  - reset `star_power_sequence`.
+- A note with no live gem object (not created or already destroyed) is
+  never a star miss either.
+
+**Hit**
+
+- Also keyed on the gem's `star` flag. Hitting a gem that was turned
+  plain is an ordinary hit: no star hit, no award, even if it was the
+  phrase's `last` gem.
+
+**Unnecessary note (G-16 path)**
+
+- Keyed on the WINDOW, not the gem. It takes the time of input entry
+  (current entry - 1, clamped at 0). If that time lies inside any star
+  phrase from the first up to the current window index, it runs the
+  star loss:
+  - `change_stars_to_gems` if star power is active,
+  - a window advance if the time is inside the current window,
+  - `star_miss_note`.
+- So an unnecessary strum can still lose the phrase after its gems were
+  turned plain.
+- Requires: no training, a star array present, and the player's current
+  phrase index >= 0.
+
+- Tape: `dreampolice_expert_wrong-extra_1/_2`. After a star miss
+  mid-phrase, a second miss of a converted note gives no further star
+  reset; an unnecessary strum right after a phrase note does.
+
+### Tilt direction (battle note fix)
+
+- In code, the tilt value is compared to `star_tilt_threshold`:
+  - value > 16.0: the counter is reset;
+  - otherwise (value <= 16.0, or an unordered compare): the counter
+    goes +1.
+- At `star_power_trigger_frames` (3) it fires.
+- Without a tilt reading the value stays 0.0, which counts.
+- `gameplay-guitar.md` section 11 is right. My Round 6 battle text
+  ("above") was wrong and is corrected in place.

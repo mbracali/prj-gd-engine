@@ -468,6 +468,42 @@ smooth curve. Screen-element morphs differ (`screens.md` 1.3).
 `Quat`'s fourth component w = sqrt(1 - clamp(x^2 + y^2 + z^2, 0, 1)),
 always >= 0.
 
+`screenoffset` (with a look-at; from code, research 2, and lab-measured):
+the camera is first turned to look straight at the target (the
+`lookatbone` of the `lookat` member, or `lookatpos`), then turned by two
+angles, float32 radians, with h = FOV x pi / 360 (half the horizontal
+FOV, the FOV in use, `hfov` if given) and the render aspect 16:9:
+
+- Y = h x `screenoffset.x`; P = (h / (16/9)) x `screenoffset.y`.
+- With the camera's three axis rows r0, r1, r2 (r2 = forward) before the
+  turn, the rows after it are:
+  - r0' = cos Y r0 + sin Y sin P r1 - sin Y cos P r2
+  - r1' = cos P r1 + sin P r2
+  - r2' = sin Y r0 - cos Y sin P r1 + cos Y cos P r2
+
+  So x = -1 turns the forward axis h toward -r0, and y = +1 turns it
+  h / aspect toward -r1. It is an angle, not a screen projection: no tan
+  and no clamp (|offset| > 1 turns the camera more than half the FOV).
+  Without a look-at the offset is ignored.
+- Lab (dreampolice bot, all shots with an offset in z_hof, z_JPPlay and
+  z_MaxsKC, 110 shots): every camera evaluation fits these rows within
+  5e-7. The three V1 shots: z_hof `STAGE_High01` (FOV 37, offset -1.311,
+  0.275, from line 873, 7.07 s), z_JPPlay `SINGER_CloseUp04` (FOV 68,
+  -0.382, -0.462, from line 7728, 118.82 s), z_MaxsKC `SINGER_Vert_Up01`
+  (FOV 72, 0.000, -0.922, from line 4263, 61.07 s). Recovering the offsets
+  from the logged rows with aspect 16/9 gives the disc values to 3
+  decimals, so the aspect is 16:9.
+- Captures: `~/.local/share/gd-engine/tapes/gd06/stage/cam/<venue>_dreampolice_bot.jsonl`,
+  one line per camera evaluation that applied an offset (several per
+  frame): `tick` (the gameplay tape line of the same frame), `song_time`,
+  `fov` (full horizontal, degrees), `pre` and `post` (the 4 x 4 matrix
+  rows before and after the turn, 16 floats, row 3 is 0, 0, 0, 1: the
+  position is not in this matrix). One recording per venue (not a pair).
+  Whether a later step (shake, blend) changes the camera before drawing:
+  `UNKNOWN`. Whether the original frames the guitarist in `STAGE_High01`:
+  by these angles the chest is 24.3 degrees off the centre with a half
+  FOV of 18.5, so outside the frame.
+
 The hand-held shake signal is `UNKNOWN` (lab request L-S4, shake only).
 
 ### 2.6 Transitions (song start, encore, end)
