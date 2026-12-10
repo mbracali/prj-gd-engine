@@ -956,6 +956,14 @@ bool Vm::ready(ScriptRun& r) {
         --r.waitFrames;
         if (r.waitFrames > 0) return false;
     }
+    if (r.waitLenS >= 0) {
+        // Ends on the first frame the summed deltas reach the length (4.7).
+        if (r.waitSumS < r.waitLenS) {
+            r.waitSumS += float((r.waitTrue ? trueFrameMs_ : frameMs_) / 1000.0);
+            if (r.waitSumS < r.waitLenS) return false;
+        }
+        r.waitLenS = -1, r.waitSumS = 0, r.waitTrue = false;
+    }
     if (r.waitUntilMs >= 0) {
         // Over once the clock has reached the time: compared at a millionth
         // of a ms, as the delta times' sum carries rounding (60 frames of
@@ -1114,7 +1122,7 @@ bool Vm::step(ScriptRun& run, int budget) {
     while (budget-- > 0) {
         if (run.finished) return false;
         if (run.frames.empty()) return false;
-        if (run.waitFrames > 0 || run.waitUntilMs >= 0 || run.waitFor) return true;
+        if (run.waitFrames > 0 || run.waitUntilMs >= 0 || run.waitLenS >= 0 || run.waitFor) return true;
         Frame& fr = run.frames.back();
         const auto& t = fr.code->tokens;
         if (fr.pc >= t.size()) {

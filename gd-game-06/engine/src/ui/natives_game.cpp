@@ -342,6 +342,10 @@ void addGameNatives(FrontEnd& fe, const Disc& disc, TextureCache& textures) {
         // flag cleared [C script start_gem_scroller's end; battlemode_container's
         // alpha: the port's battle HUD is native].
         if (r.boss && Vm::number(v.global(K("show_boss_helper_screen")), 0) == 1) {
+            // The set-up's end comes first: setslomo <current_speedfactor>,
+            // then the helper's spawn; the song is dropped before it starts,
+            // so the App's reset at the song's start never runs [C script start_gem_scroller].
+            v.setSlomo(std::clamp(Vm::number(v.global(K("current_speedfactor")), 1), 0.1f, 1.0f));
             qb::Struct q;
             if (v.condition(run, K("should_play_boss_intro"), q)) {
                 if (const uint32_t id = v.spawn(K("wait_and_show_boss_helper_after_intro"), qb::Struct{})) v.runNow(id);

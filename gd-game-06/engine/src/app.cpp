@@ -319,8 +319,11 @@ void App::walkKeyBot() {
         b.frets = 0, b.whammy = b.sustain = false;
     };
     // Read before this frame's keys reach it: what the last frame (its pad
-    // poll included) left on the held sustain.
-    if (m.player(0).sustaining() >= 0) {
+    // poll included) left on the held sustain. Only while the song is played:
+    // after the walk's forced win the song takes no input (its outro) and the
+    // held sustain is never closed (judging has stopped).
+    const bool played = !(song_->walkEndMs_ > 0 && now >= song_->walkEndMs_);
+    if (played && m.player(0).sustaining() >= 0) {
         ++walk_->keyHoldFrames;
         if (b.whammy) ++walk_->keyWhammyFrames, walk_->keyWhammy = std::min(walk_->keyWhammy, song_->whammy(0));
         else walk_->keyRest = std::max(walk_->keyRest, song_->whammy(0));

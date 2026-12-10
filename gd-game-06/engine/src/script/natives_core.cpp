@@ -94,8 +94,11 @@ void addCoreNatives(Vm& vm) {
             // ignoreslomo: on the unscaled clock (boot.md 4.4). The duration
             // truncated to whole ms first (seconds x 1000 toward zero, 4.7).
             run.waitTrue = Vm::flag(p, K("ignoreslomo"));
+            // Our one script pass runs after the frame's clock step, so the
+            // start frame's delta counts at once (4.7, waits after the step).
             const double ms = std::trunc(double(amount) * 1000.0);
-            run.waitUntilMs = (run.waitTrue ? v.trueClockMs() : v.clockMs()) + ms;
+            run.waitLenS = float(ms * 0.001);
+            run.waitSumS = float((run.waitTrue ? v.trueFrameMs() : v.frameMs()) / 1000.0);
         } else {
             run.waitFrames = std::max(1, int(amount + 0.5f));
         }

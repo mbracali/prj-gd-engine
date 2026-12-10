@@ -61,7 +61,10 @@ struct ScriptRun {
     uint32_t id = 0;
     uint32_t name = 0;
     std::vector<Frame> frames;
-    double waitUntilMs = -1;  // Wait in seconds (the VM clock)
+    double waitUntilMs = -1;  // the port's loading-screen hold (the VM clock)
+    // Wait in seconds (boot.md 4.7): its length (ms truncated, x 0.001) and
+    // the frame deltas summed as 32-bit floats, its start frame included.
+    float waitLenS = -1, waitSumS = 0;
     bool waitTrue = false;    // ... on the unscaled clock (Wait ... ignoreslomo) [boot.md 4.4]
     int waitFrames = 0;       // Wait n frames
     std::function<bool()> waitFor;  // a native's own wait condition (true: go on)
