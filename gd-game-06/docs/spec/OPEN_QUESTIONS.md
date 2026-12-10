@@ -13,3 +13,57 @@ same characters, and is an empty one equal to an empty other? Is the "no band
 named yet" test written against the empty String or the empty WString?
 
 Status: not implemented; waiting for an answer from the spec owner.
+
+## Q2. Quickplay fail menu: when it takes input, and the Retry restart's frames
+
+Needed to replay `dreampolice_expert_seed7` / `seed10` past their first fail
+(they differ at line 1120 / 1100). Each tape fails about 18 times and picks
+Retry each time.
+
+What the spec has:
+- fail -> 480 more frames -> `songlost` 8000 ms -> `pausegame` + `fail_song`
+  (gameplay-notes-r2.md F1, gameplay-guitar.md 10);
+- `quickplay_fail_song_fs` = `create_fail_song_menu`, with items RETRY SONG,
+  PRACTICE, TUTORIAL, NEW SONG, QUIT (screens.md, screens-elements.md);
+  quickplay shows Retry, New Song, Quit (modes.md 4);
+- the first start: timer set to -(transition ms)/1000, slow motion 0.001,
+  1 game frame waited, slow motion back (gameplay-guitar.md 1).
+
+What the tapes show (all 36 cycles of both tapes, no exception). H is the
+first line whose song time equals the line before it:
+- Retry is taken on the first line L >= H on which green goes from up to
+  down. A green press before H is ignored. Green held down from before H
+  counts only after a release and a new press.
+- The song time is -3.000 on line L + 2. The lines between are still at the
+  held time.
+- Lines L + 2 to L + 7 are at -3.000. Their deltas are 1/60, then 4 x
+  1.66666687e-05 (slow motion 0.001), then 1/60. Line L + 8 is the first to
+  move (-2.983333332).
+- `meter` keeps the failed value on L + 2 and L + 3 and is 1 from L + 4.
+- Strums never change the pick. Some strums come between H and L with no
+  green (seed7 lines 5181 and 14116, seed10 lines 11648-11649), and one
+  comes on the same line as the green (seed7 1118). Retry is picked
+  every time.
+
+Questions:
+1. What is the menu's first frame that takes input, counted from the
+   `pausegame` that stops the clock? Is that the same frame (the tapes'
+   line H)? Is the input an edge, a press after a release?
+2. What is the default focus, and does the strum (or only strum up/down)
+   move it? Does the focus wrap? The tapes record the strum with no
+   direction.
+3. Which script does the fail menu's Retry run (screens.md lists
+   `select_retry -> quickplay_play_song_fs` with no script): `restart_song`,
+   `start_song`, or another? Which transition does it use (fast intro, 3000
+   ms)?
+4. Frame by frame from the press to the first moving line: why 2 lines
+   before the set-back, why 6 lines at -3.000 (1 + 4 slow-motion + 1), and
+   on which frame does `crowd_reset` set the meter to 1 (L + 4 on the tape)?
+   Do these counts hold at the speed factor 0.8 and at 30 fps?
+5. Does a retry reload the venue or song? If it does, how many frames does
+   that take?
+
+Status: not implemented. The replay (tests/replay.cpp) runs `Match` +
+`SongEnd` headless. The app's FrontEnd runs the fail menu from the
+scripts, but on wall-clock time with a worker preload, so it cannot give
+these frame counts.

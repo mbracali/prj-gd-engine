@@ -40,6 +40,10 @@
   differs at 0.8. Needs research or the lab. Sim:
   /tmp/claude-1000/s/707650979043/scratchpad/sim/cd.py.
 
+## Open item: seed7 / seed10 fail-menu Retry
+- Waiting on OPEN_QUESTIONS.md Q2 (menu input frame, Retry script, restart
+  frame counts). The tape pattern is in Q2. Nothing is implemented yet.
+
 ## Build and run (from the repo root, one heavy job at a time)
 - `free -g` first (8 GB+ available); S=/tmp/claude-1000/s/707650979043/scratchpad
 - Build: `$S/memguard.sh build cmake --build gd-game-06/engine/build/linux -j4`
