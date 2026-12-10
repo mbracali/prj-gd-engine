@@ -1635,3 +1635,34 @@ runs once per player status, and these are its rules.
   check ends the sustain through the same release path.
 - So an overstrum during a sustain also ends it, on the next frame's
   hold step.
+
+## Round 21 (start invincible time: which modes)
+
+- `calc_health_invincible_time` runs for EVERY player in EVERY mode: it
+  is called from `gem_scroller` (per player) right after
+  `setup_gemarrays`. It first sets `health_invincible_time` = 0.0, then:
+- **`p1_quickplay` or `p1_career`, and neither `boss_battle` = 1 nor
+  `battle_sudden_death` = 1:**
+  - an easy player gets total_end_time x
+    `health_invincible_time_percentage_easy` (20.0) / 100;
+  - a medium player gets x `..._medium` (10.0) / 100;
+  - hard and expert get 0.
+  - Each player's own difficulty is used (`current_difficulty` for p1,
+    `current_difficulty2` for p2).
+- **`p2_coop` or `p2_quickplay`:** one value, from BOTH difficulties,
+  for each player:
+  - both easy → easy (20 %);
+  - otherwise both at most medium (easy/medium, medium/easy,
+    medium/medium) → medium (10 %);
+  - any hard or expert → 0.
+- **Every other mode gets 0:**
+  - `p2_battle`, at any difficulty, including easy and medium;
+  - `p2_faceoff` and `p2_pro_faceoff` (fits the face-off easy tape);
+  - `p2_career` (two-player career is not in either list);
+  - training, tutorial;
+  - a boss battle (in `p1_career`, excluded by `boss_battle`);
+  - any sudden-death restart (excluded by `battle_sudden_death`; it is
+    `p2_battle` anyway).
+- `total_end_time` comes from `get_song_end_time` for the current song.
+  How the meter uses `health_invincible_time` is in the existing rows
+  (G-25/G-28).
