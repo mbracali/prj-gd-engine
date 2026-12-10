@@ -40,9 +40,22 @@
   differs at 0.8. Needs research or the lab. Sim:
   /tmp/claude-1000/s/707650979043/scratchpad/sim/cd.py.
 
-## Open item: seed7 / seed10 fail-menu Retry
-- Waiting on OPEN_QUESTIONS.md Q2 (menu input frame, Retry script, restart
-  frame counts). The tape pattern is in Q2. Nothing is implemented yet.
+## Done 12-10 (uncommitted): Q1, Q2, cash after LEAVE
+- vm.cpp: `=` / `!=` compare String vs WString by characters (either order).
+- tests/replay.cpp: quickplay fail menu (`FailMenu`: input from H, one event
+  a frame, green new press = choose, strum edge moves focus down, wraps);
+  Retry: L, L+1 held; L+2 new Match + SongEnd (lead-in -3000), clock -3.000;
+  paused to L+7; L+8 first moving line; 2 script draws per retry on the
+  tape's own ScriptRandom (ms.random). Player columns show the failed song on
+  L+2 (total_notes, seed7 10954); meter held L+2..L+3, 1 from L+4 (OPEN vs
+  the scripts' L+5, comment in code).
+- Strum column = bar state: a strum held on consecutive lines is one strum
+  (seed tapes: 111/111 second lines cost nothing). Only seed tapes have
+  consecutive strum lines. Spec (tapes.md) should say so: research.
+- walk.cpp career_gate(_reopen): GD06_NO_GLITCHES=1 (the port's Glitches band in slot 5
+  made every save "named"); band name entry required; no cash
+  step after LEAVE.
+- Replay 104/106 (only bot-slow).
 
 ## Build and run (from the repo root, one heavy job at a time)
 - `free -g` first (8 GB+ available); S=/tmp/claude-1000/s/707650979043/scratchpad

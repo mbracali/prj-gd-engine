@@ -552,9 +552,14 @@ struct Exec {
         case kEquals:
         case kNotEqual: {
             bool eq;
+            const bool aText = a.type == qb::Type::String || a.type == qb::Type::WString;
+            const bool bText = b.type == qb::Type::String || b.type == qb::Type::WString;
             if (numeric(a) && numeric(b)) eq = a.number() == b.number();
+            // String vs WString (either order) compares the characters, so
+            // '' = WString '' (notes round 27, Q1). Both kinds hold UTF-8 in
+            // .str here; the non-ASCII order differences never occur on disc.
+            else if (aText && bText) eq = a.str == b.str;
             else if (a.type != b.type) eq = false;
-            else if (a.type == qb::Type::String || a.type == qb::Type::WString) eq = a.str == b.str;
             else if (a.type == qb::Type::Key || a.type == qb::Type::KeyPtr) eq = a.key == b.key;
             else if (a.type == qb::Type::Vector || a.type == qb::Type::Pair) eq = a.f[0] == b.f[0] && a.f[1] == b.f[1] && a.f[2] == b.f[2];
             else eq = false;

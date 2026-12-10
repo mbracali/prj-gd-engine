@@ -210,6 +210,34 @@ bool parseName(const std::string& file, Name& n) {
     return n.diff >= 0 && !n.song.empty();
 }
 
+// The quickplay fail menu's input (screens.md 2.1; notes round 27, Q2):
+// RETRY SONG, NEW SONG, QUIT, focus on RETRY SONG, wrapping. Each frame
+// sends at most one event: the first newly pressed mapped button (green A
+// = choose, red B, yellow Y, blue X, orange LB), else the newly pressed
+// strum's direction. The tapes record the strum with no direction: taken
+// as down (next item). The held-direction repeat delay is UNKNOWN (no
+// tape holds a strum that long): no repeat.
+struct FailMenu {
+    enum class Pick { None, Retry, Other };
+    uint8_t prevFrets = 0;
+    bool prevStrum = false;
+    int focus = 0;
+    static constexpr int kItems = 3;
+    void track(uint8_t frets, bool strum) { prevFrets = frets, prevStrum = strum, focus = 0; }
+    Pick input(uint8_t frets, bool strum) {
+        const uint8_t pressed = uint8_t(frets & ~prevFrets);
+        const bool strumPressed = strum && !prevStrum;
+        prevFrets = frets, prevStrum = strum;
+        if (pressed) {
+            if (!(pressed & 1u)) return Pick::None;  // another button's event takes the slot
+            return focus == 0 ? Pick::Retry : Pick::Other;
+        }
+        if (strumPressed) focus = (focus + 1) % kItems;
+        return Pick::None;
+    }
+    std::string focusName() const { return focus == 1 ? "NEW SONG" : "QUIT"; }
+};
+
 struct Context {
     std::unique_ptr<Disc> disc;
     Globals globals;
@@ -264,10 +292,14 @@ bool replayTape(Context& cx, const std::string& path, std::string& group) {
     // The 360's gem offset (Round 23): xenon_gem_offset (-66) + the song's,
     // in the create_gem and fill_input_array leads.
     ms.gemOffsetMs = platformGemOffset(&cx.globals, cx.tuning, song->gemOffset, false);
-    Match match;
+    // The tape's script generator, kept across fail-menu retries (restart_song
+    // draws from it; a retry builds a new Match on it).
+    ScriptRandom scriptRandom;
+    ms.random = &scriptRandom;
+    auto match = std::make_unique<Match>();
     std::string err;
-    if (!match.start(chart, cx.tuning, &cx.globals, ms, 0, err)) return end("cannot start: " + err);
-    for (int p = 0; p < match.players(); ++p) match.player(p).clearEvents();
+    if (!match->start(chart, cx.tuning, &cx.globals, ms, 0, err)) return end("cannot start: " + err);
+    for (int p = 0; p < match->players(); ++p) match->player(p).clearEvents();
     // The song's end as the song screen runs it (SongEnd, gameplay-guitar.md 8).
     SongEnd songEnd;
     songEnd.start(SongEnd::endTimeMs(chart, song->useCoopNotetracks), kLeadInS * 1000.0, SongEnd::winDelayMs(cx.globals),
@@ -298,6 +330,13 @@ bool replayTape(Context& cx, const std::string& path, std::string& group) {
     // object in controller form; the bot rule follows the player (p1 one
     // frame late, p2 on its own line). Fixed by line 0.
     bool mixed = false;
+    FailMenu menu;
+    bool prevStrum = false, prevStrum2 = false;
+    long retryLine = -1;      // L: the line the fail menu's Retry was taken on
+    float heldMeter = 0;      // the failed meter, shown until the reset line
+    // The failed song's players, still shown on L + 2: the tapes' player
+    // columns (total_notes, seed7 line 10954) reset from L + 3.
+    std::unique_ptr<Match> failedMatch;
     while (std::getline(in, line)) {
         int lineFormat = 0;
         const bool hasP2 = splitP2(line, p1Text, p2Text);
@@ -311,11 +350,56 @@ bool replayTape(Context& cx, const std::string& path, std::string& group) {
         if (std::atol(v[0].c_str()) != long(n)) return end("line " + std::to_string(n) + ": tick is " + v[0]);
         // Feed.
         const float delta = std::strtof(v[2].c_str(), nullptr);
-        // The song-won transition over, the timer stops (SongEnd).
-        if (songEnd.timerRuns()) t += double(delta);
         FrameInput fi;
         fi.frets = fretsOf(std::atol(v[3].c_str()));
-        fi.strum = std::atoi(v[4].c_str()) != 0;
+        // The strum column is the strum bar's state: a strum held over
+        // consecutive lines is one strum, judged on its first line (seed7 /
+        // seed10: no second line of a held strum ever costs meter, 111 of
+        // 111; notes round 27 Q2 2, "the same strum still held").
+        const bool strumHeld = std::atoi(v[4].c_str()) != 0;
+        fi.strum = strumHeld && !prevStrum;
+        prevStrum = strumHeld;
+        // The quickplay fail menu's Retry (notes round 27, Q2; screens.md
+        // 2.1). k = lines since the press (L): L and L + 1 held (the kill's
+        // 2-game-frame wait); on L + 2 the song starts again: clock -3.000
+        // (fast intro 3000 ms), slow motion; L + 2 .. L + 7 paused (p = 2
+        // stream polls, the crowd-sound wait, the transition wait, the
+        // unpause frame); L + 8 is the first moving line.
+        const long k = retryLine >= 0 ? long(n) - retryLine : -1;
+        if (k == 2) {
+            heldMeter = match->player(0).stats().health;
+            failedMatch = std::move(match);
+            match = std::make_unique<Match>();
+            if (!match->start(chart, cx.tuning, &cx.globals, ms, 0, err)) return end("cannot restart: " + err);
+            for (int p = 0; p < match->players(); ++p) match->player(p).clearEvents();
+            songEnd.start(SongEnd::endTimeMs(chart, song->useCoopNotetracks), -3000.0, SongEnd::winDelayMs(cx.globals),
+                          SongEnd::wonTransitionMs(cx.globals));
+            songEnd.setBattle(ms.mode == GameMode::Battle);
+            t = -3.0;
+        }
+        const bool retrying = k >= 0 && k < 8;
+        if (k >= 8) retryLine = -1;
+        if (k == 3) failedMatch.reset();
+        // The song-won transition over, the timer stops (SongEnd).
+        if (!retrying && songEnd.timerRuns()) t += double(delta);
+        // The fail menu takes input from H, the first line after the pause
+        // (one player; the two-player fail menus are not replayed).
+        if (!two && retryLine < 0 && match->outcome() == Match::Outcome::Failed && !songEnd.timerRuns()) {
+            switch (menu.input(fi.frets, strumHeld)) {
+            case FailMenu::Pick::None: break;
+            case FailMenu::Pick::Retry:
+                retryLine = long(n);
+                // restart_song's loading screen (restart mode): 2 script random
+                // draws, the tip source and the tip (their ranges do not move
+                // the generator).
+                scriptRandom.draw(1), scriptRandom.draw(1);
+                break;
+            case FailMenu::Pick::Other:
+                return end("line " + std::to_string(n) + ": the fail menu chose " + menu.focusName() + ", not RETRY SONG (not replayed)");
+            }
+        } else {
+            menu.track(fi.frets, strumHeld);
+        }
         // The whammy bar position (gameplay-guitar.md 7): format 3's whammy_raw
         // / 32768. Formats 1 and 2 record on/off only, no position (tapes.md
         // 4): fed as a bar at rest, so no whammy star power (bot tapes too).
@@ -327,7 +411,9 @@ bool replayTape(Context& cx, const std::string& path, std::string& group) {
         FrameInput fi2;
         if (two) {
             fi2.frets = fretsOf(std::atol(v2[3].c_str()));
-            fi2.strum = std::atoi(v2[4].c_str()) != 0;
+            const bool strumHeld2 = std::atoi(v2[4].c_str()) != 0;
+            fi2.strum = strumHeld2 && !prevStrum2;
+            prevStrum2 = strumHeld2;
             const bool p2Controller = format == 3 || mixed;
             fi2.whammy = p2Controller ? float(std::atol(v2[18].c_str())) / 32768.0f : 0.0f;
             fi2.starPower = p2Controller && std::atoi(v2[17].c_str()) != 0;
@@ -350,17 +436,18 @@ bool replayTape(Context& cx, const std::string& path, std::string& group) {
             // other order (which belongs to which player: UNKNOWN, tapes.md).
             static const bool swapPicks = std::getenv("GD06_REPLAY_GEN_SWAP") != nullptr;
             if (swapPicks && attack.size() == 2) std::swap(attack[0], attack[1]);
-            match.setRandomFeed(std::move(attack), std::move(string));
+            match->setRandomFeed(std::move(attack), std::move(string));
         }
         // Tilt is not recorded (tapes.md 4): never tilted.
         // Won: nothing is left to judge (as the song screen's tick).
-        const bool playing = match.outcome() == Match::Outcome::None;
-        if (playing && !songEnd.won()) match.frame(t * 1000.0, double(delta) * 1000.0, {fi, fi2});
+        const bool playing = !retrying && match->outcome() == Match::Outcome::None;
+        if (playing && !songEnd.won()) match->frame(t * 1000.0, double(delta) * 1000.0, {fi, fi2});
         // Failed on this frame: the song-lost transition, then the timer stops (G-28).
-        if (playing && match.outcome() == Match::Outcome::Failed) songEnd.failed(SongEnd::lostTransitionMs(cx.globals), t);
+        if (retrying) {
+        } else if (playing && match->outcome() == Match::Outcome::Failed) songEnd.failed(SongEnd::lostTransitionMs(cx.globals), t);
         // A battle KO on this frame: the song-won transition from it (Round 19).
-        else if (playing && ms.mode == GameMode::Battle && match.outcome() != Match::Outcome::None) songEnd.battleKo(t);
-        else songEnd.frame(delta, match, t);
+        else if (playing && ms.mode == GameMode::Battle && match->outcome() != Match::Outcome::None) songEnd.battleKo(t);
+        else songEnd.frame(delta, *match, t);
         // The random column is diagnostic, not compared (tapes.md "Random
         // draws": venue particle draws); our guitar core draws none.
         if (v[6] != "[]") ++randomLines;
@@ -373,9 +460,10 @@ bool replayTape(Context& cx, const std::string& path, std::string& group) {
             end(b);
             return randomInfo();
         }
-        for (int pi = 0; pi < match.players(); ++pi) {
+        Match& shown = k == 2 && failedMatch ? *failedMatch : *match;
+        for (int pi = 0; pi < shown.players(); ++pi) {
             const std::vector<std::string>& w = pi ? v2 : v;
-            Player& p = match.player(pi);
+            Player& p = shown.player(pi);
             int hits = 0;
             for (const PlayerEvent& e : p.events())
                 if (e.kind == PlayerEvent::Kind::Hit) ++hits;
@@ -397,7 +485,12 @@ bool replayTape(Context& cx, const std::string& path, std::string& group) {
                 i(12, st.multiplier()),
                 f(13, st.starPower),
                 i(14, st.starPowerActive ? 1 : 0),
-                f(15, st.health),
+                // The meter keeps the failed value on L + 2 and L + 3 and is 1
+                // from L + 4 (the tapes). OPEN (notes round 27, Q2 4): the
+                // scripts set the player meter on L + 5 (crowd_reset after the
+                // 1-frame sound wait); L + 4 fits the tapes, as if the column
+                // follows the crowd value set at crowd_reset's start.
+                f(15, pi == 0 && (k == 2 || k == 3) ? heldMeter : st.health),
                 i(16, st.totalNotes),
             };
             for (const Cmp& c : cmp)
@@ -415,10 +508,10 @@ bool replayTape(Context& cx, const std::string& path, std::string& group) {
     std::printf("replay: %s: identical (%zu lines)\n", name.c_str(), n);
     // G-30 / G-29: base score before play and the stars the song-won script
     // would give this score (the tapes carry neither: info, not compared).
-    for (int p = 0; p < match.players(); ++p)
+    for (int p = 0; p < match->players(); ++p)
         std::printf("replay: %s: info: %sbase score %.0f, score %.0f, stars %d\n", name.c_str(), two ? (p ? "p2 " : "p1 ") : "",
-                    match.baseScore(p), double(match.player(p).stats().scoreExact),
-                    Match::stars(double(match.player(p).stats().scoreExact), match.baseScore(p)));
+                    match->baseScore(p), double(match->player(p).stats().scoreExact),
+                    Match::stars(double(match->player(p).stats().scoreExact), match->baseScore(p)));
     randomInfo();
     return true;
 }

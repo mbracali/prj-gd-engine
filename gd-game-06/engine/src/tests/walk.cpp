@@ -1041,11 +1041,14 @@ Walk::Walk(const std::string& name) : name_(name) {
         // 175, 0->5 300) on the cash screen; the second completes the intro:
         // Progression_TierAerosmithUnlock unlocks the tier's songs and the
         // confirmation offers the Aerosmith song (BRING ON AEROSMITH / LEAVE).
-        // LEAVE -> results -> cash -> autosave -> setlist, and the game ends.
+        // LEAVE -> results -> autosave -> setlist (no cash screen), and the game ends.
         // career_gate_reopen (the same save folder, GD06_WALK_KEEP_SAVE=1):
         // the band is listed, and on Easy the stars, the unlocks and the cash
         // are still there [modes.md 3 "What progress is there means"].
         SDL_setenv_unsafe("GD06_END_AT", "-1", 0);
+        // Without the port's The Glitches band (ui/glitches.h, slot 5 named
+        // in every save), so a new save has no named band, as on the disc.
+        SDL_setenv_unsafe("GD06_NO_GLITCHES", "1", 0);
         const bool reopen = name == "career_gate_reopen";
         if (reopen) SDL_setenv_unsafe("GD06_WALK_KEEP_SAVE", "1", 0);
         const std::vector<Op> kept = {"check:tag:career_song1_tier1.stars=5", "check:tag:career_song2_tier1.stars=5",
@@ -1064,11 +1067,9 @@ Walk::Walk(const std::string& name) : name_(name) {
             steps_.push_back({"career_select_venue_fs", {C}, 20000});
             steps_.push_back({"career_setlist_fs", {Op("log:drawn", 2000)}, 30000});
         } else {
-            // A fresh save has no band: main_menu_career_flow_state_func goes
-            // to the name entry; the port goes to the band choice first (its
-            // VM: the default name '' never equals the empty wstring, vm.cpp),
-            // so that step is optional here.
-            steps_.push_back({"career_choose_band_fs", {C}, 20000, true});
+            // A fresh save has no band: the default name '' (String) equals the
+            // empty WString, so Career opens the name entry straight away, with
+            // no band choice first (modes.md 3 Start; notes round 27, Q1).
             steps_.push_back({"career_enter_band_name_fs", {C, C, C, "key:Return"}, 20000});
             steps_.push_back({"career_select_difficulty_fs", {C}, 20000});                    // EASY
             steps_.push_back({"career_select_character_fs", {C}, 20000});                     // the band's first play
@@ -1092,10 +1093,11 @@ Walk::Walk(const std::string& name) : name_(name) {
             conf.push_back(D), conf.push_back(C);  // LEAVE: quit -> kill_gem_scroller -> the results
             steps_.push_back({"career_aerosmith_confirmation_fs", conf, 60000});
             steps_.push_back({"career_newspaper_fs", {C}, 60000});
-            // Seen: after LEAVE the results go straight to the setlist (no cash
-            // screen; the 300 is paid, the tag reads 600): optional until checked
-            // against career_find_newspaper_successor.
-            steps_.push_back({"career_cash_reward_fs", {"check:tag:band1_info_p1_career.cash=600", "log:drawn", C}, 30000, true});
+            // After LEAVE no cash screen: the confirmation screen already showed
+            // and used up the new cash, so career_find_newspaper_successor goes
+            // to autosave / the setlist (the 300 is paid: the tag reads 600;
+            // notes round 27, modes.md 3 "After a song"). A cash screen here
+            // would stall the walk before the setlist.
             steps_.push_back({"career_unlock_1_fs", {C}, 30000, true});
             std::vector<Op> end = {Op("wait", 2000)};
             end.insert(end.end(), kept.begin(), kept.end());
