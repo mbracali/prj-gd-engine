@@ -41,25 +41,15 @@ byte-identical.
   song time did not change (the timer stops when the song ends). Those 180
   frames are written, so a tape ends with 180 lines of equal `song_time`.
 
-### Song end: the "song won" transition length (input, not a rule)
+### Song end: the "song won" transition length
 
-- The frame on which the game pauses after the "song won" transition
-  (`gameplay-guitar.md` 8) is not the same on every song: the
-  transition's 8,000 ms ends 481 frames after the song-won frame on
-  dreampolice (bot and co-op tapes) and movinout, and 480 on kingofrock
-  (lab logs: song-won on lines 14986 / 18723 / 19335, pause on 15467 /
-  19204 / 19815). The movie stops and preloads before it fall on the same
-  frames in all three (stop on N, preload on N + 1, song won on N + 121).
-- The clock that transition reads advances in steps of whole multiples
-  of 256 ms in the lab logs while the frames are fixed at 1/60 s, so the
-  frame on which it passes 8,000 ms depends on host timing. Which clock
-  it is: `UNKNOWN`.
-- A replay takes it from the tape: the pause frame is the line before
-  the 180 lines of equal song time (section 2, "Last line"), so every
-  tape already holds it. No side file is written.
-- The slot-1 movie state is not the cause: logged at the stop calls of
-  the co-op p1-second run, slot 1 read idle (0) at both, yet that run
-  pauses after 481 frames like the other dreampolice tapes.
+- The frame on which the game pauses after the "song won" transition is
+  set by a 32-bit float rule on the song clock (`gameplay-guitar.md` 8):
+  481 frames after the song-won frame on dreampolice and movinout, 480 on
+  kingofrock. It is deterministic; a replay computes it.
+- The slot-1 movie state is not involved: the movie stop and preload
+  fall on the same frames on every song (stop on N, preload on N + 1,
+  song won on N + 121). No side file is written.
 
 ## 3. Fields (in this order)
 

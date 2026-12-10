@@ -504,13 +504,17 @@ does).
   ends. A plain real-number sum of the deltas from line 0 puts movinout's
   end 1 frame early (line 18602 instead of 18603 for the 2 s wait start):
   the 32-bit float sum and the extra frame before line 0 are both needed.
-- After the reset: the transition's own timer (not a script wait) runs
-  8,000 ms. It pauses the game 480 frames after the first frame its
-  scripts run on dreampolice and movinout (line 15467 from 14987, 19204
-  from 18724) and 479 on kingofrock (19815 from 19336). Its clock moves in
-  steps of whole multiples of 256 ms in the lab, so the end frame depends
-  on host timing; a replay takes it from the tape (`tapes.md` 2). Which
-  clock: `UNKNOWN`. From the frame after the pause the song timer does not advance (delta 0 for the
+- After the reset: the transition's own 8,000 ms timer (not a script
+  wait) reads the song clock (the 64-bit seconds value advanced by each
+  frame's delta). On the song-won frame it takes t0 = float32(float32(song
+  clock) x 1000). Each later frame: time = float32(float32(song clock) x
+  1000 - t0), one fused 32-bit multiply-add; it ends on the first frame
+  where 8,000 <= time, and the game pauses on that frame. Because the
+  clock is first rounded to 32-bit seconds, whether 480 summed deltas
+  (8.0000004 s) reach 8,000 depends on where t0 falls (from the code,
+  research 2; checked against the lab logs): dreampolice song won 14986,
+  481 frames, pause 15467; movinout 18723, 481, 19204; kingofrock 19335,
+  480, 19815. From the frame after the pause the song timer does not advance (delta 0 for the
   song timer) while scripts keep running (the log shows script prints,
   waits and spawned scripts on lines 15468 to 15470 and later). The tape's
   `delta` column still shows the frame time on those lines.
