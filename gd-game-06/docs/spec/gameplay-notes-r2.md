@@ -106,3 +106,123 @@ where the previous point is.
   previous frame. The script's time offset parameter is
   (`check_time_early` x 1000) + gem offset; the frame order of the
   script against the hold check; the lab's lag calibration.
+
+## A2. Miss compare: units, precision, strict "<"
+
+The per-frame note check computes, in this order:
+
+1. Song time: t = the song clock (a 64-bit seconds value) rounded to a
+   32-bit float, in seconds.
+2. ms = float32(t x 1000).
+3. now = float32(ms + time_offset). `time_offset` is the check script's
+   parameter (`check_time_early` x 1000 + input offset; this is the
+   "+50" of `gameplay-guitar.md` 4).
+4. L (seconds) = `check_time_late` (float32 0.1), lowered to
+   float32((float32(next note) - float32(this note)) x 0.001 x
+   `split_late_percent` (0.5)) when that is smaller. Both note times are
+   the integer chart ms converted to float.
+5. E = float32(`check_time_early` + L), in seconds (float32 0.116 +
+   float32 0.1 = 0.21599999).
+6. Late edge = float32(now - E x 1000).
+7. The note is missed when float32(note ms) < late edge, a strict "<"
+   in 32-bit floats.
+
+The 32-bit seconds rounding of the song time decides the kingofrock case
+(note 162,184, next 162,492, L = 0.1):
+
+| Line | t (float32 s) | now | Late edge | Missed? |
+| --- | --- | --- | --- | --- |
+| 10220 | 162.35000610 | 162,400.0 | 162,184.0 | no (162,184 < 162,184.0 is false) |
+| 10221 | 162.36666870 | 162,416.67 | 162,200.67 | yes |
+
+The tape counts the miss on 10221, which matches.
+
+The same chain (song time first rounded to float32 seconds) feeds the
+sustain start point and "now" of `gameplay-guitar.md` 4.
+
+## B2. 30 fps bot, early judge call (line 342) — partly open
+
+From code:
+
+- The check reads the controller state of the current frame.
+- Its window edges come only from the current frame's clock (A2 steps
+  1-3) plus `check_time_early`, `check_time_late` and the split
+  percentages. No previous-frame time enters the window.
+- The frame delta is not part of the window.
+
+So at 30 fps the edge moves only through the coarser song times. The
+one-frame-late feed of the bot is a lab property (`tapes.md` 4), not
+the game's.
+
+The exact early-edge expression is `UNKNOWN`. Its stored value is
+float32(now + E x 1000), with E as in A2 but using the early split. I
+did not finish decoding how the judge uses it; the vector code is
+truncated in the decompile. Next step: decode the judge's early
+compare with A2's float chain and line 342 (t = 3.4333 s, now =
+float32(3,433.33 + 50)).
+
+`gen:` draws (`tapes.md`): not seen in this code.
+
+## A3. Why the sustain-spacing lead is 50 ms
+
+- Both the sustain "now" offset and the tempo script's clock offset are
+  script parameters:
+  - check script: `check_time_early` x 1000 + input offset;
+  - `fretbar_update_tempo`: `check_time_early` x 1000 + gem offset.
+- The input offset and gem offset differ only when lag calibration is
+  set:
+  - lag_calibration <= 999: input offset -= lag, gem offset unchanged;
+  - lag_calibration > 999: both -= audio part, and gem += video part.
+- The measured +50 on both, that is 116 - 66, fits a lab profile with
+  an audio lag of 66 and video 0. With lag_calibration 0 both would be
+  +116.
+- The remaining one-frame shift (previous frame's time rather than this
+  frame's) fits the tempo script updating the beat value before the
+  clock advance of the frame.
+- `UNKNOWN`, for the lab to confirm:
+  - the lab profile's `lag_calibration` value (read it from the
+    profile);
+  - the order of the tempo script within the frame.
+
+## D. Star power drain step (float order)
+
+- The drain reads the player's `playline_song_measure_time`. The same
+  tempo script writes it on the same frame as `playline_song_beat_time`
+  of case A: beats per measure x the bar spacing, an integer. So the
+  bar choice is the same as in case A.
+- Each gameframe, after its 1-gameframe wait, the script evaluates left
+  to right in 32-bit floats:
+  1. a = float32(rate x 1000.0)
+  2. b = float32(`current_deltatime` / float32(measure))
+  3. drain = float32(a x b)
+  4. amount = float32(amount - drain)
+  5. If amount <= 0: amount = 0, and the drain ends.
+- Rates: `star_power_drain_rate_coop` (16.666601) in `p2_coop` /
+  `p2_quickplay`; `star_power_drain_rate` (12.5) otherwise; `tutorial`
+  0.
+- Whether the script engine keeps the intermediate a and b in 32-bit
+  floats or in 64-bit floats is `UNKNOWN` (the script interpreter was
+  not decoded). If 2 or 3 frames per tape still miss, try (a x b)
+  computed as float32(rate x 1000 x delta / measure) in 64-bit floats
+  first.
+
+## L-S5 / L-S3 status (stopped: ballooning)
+
+- **L-S5, how a snapshot is played** (native `LightShow_PlaySnapshot`):
+  - It needs the light show to be active. It reads `name`, `save` and
+    `usesnapshotpositions` (the last two as `true` / other) and looks
+    the snapshot up in `venuesnapshots`.
+  - With `save`, it stores the name as `previous_snapshot`.
+  - It then applies each listed light entry through
+    `ApplySnapshotToLight`: `light_setparams` on `lightchecksum`, or on
+    a `housingchecksum` `pm_setparams` (position morph, when the object
+    has one) plus `lightvolume_setparams`.
+- **L-S5, still `UNKNOWN`**:
+  - the blend curve, which is inside the light / position-morph
+    components' parameter morph and was not decoded;
+  - what "positions" changes beyond choosing the position-morph path;
+  - what a disabled blend does.
+- **L-S5, the performance change**: there is no script call that sets
+  `performance` other than the start (`medium`). The change is made in
+  native code, which I did not find. `UNKNOWN`.
+- **L-S3**: not decoded this round. `UNKNOWN`, still needs the lab.
