@@ -33,8 +33,19 @@ section 5 below and `gameplay-guitar.md` 11 (star power). Everything not listed 
 
 - **Fail, resolved from code.** The online result flow treats
   `p2_battle` and `p2_faceoff` as modes without a song fail.
-  - Whether the rock meter can fail a local face-off: needs lab (tape
-    `<song>_expert_faceoff-miss-all`, player 1 missing everything).
+  - Lab (`dreampolice_faceoff-guitar-easy-guitar-easy_none` _1 and _2,
+    both players given no input): the rock meter does not fail a local
+    face-off. Each player loses meter only on the notes of its own
+    sections (player 1: notes 1 to 4, 9 to 14, 21 to ...; player 2:
+    notes 5 to 8, 15 to ...; the song's player 1 section from 10,418 ms
+    for 5,226 ms holds note 14 at 14,553 ms). Each miss takes 0.053
+    (easy) while the meter is 0.6666 or more and 0.07155 (0.053 x 1.35)
+    below it. Player 1's meter goes 0.629 (miss 7, line 1219), then
+    0.55745, 0.4859, 0.41435 (miss 10, line 1363) and on down to
+    -0.0149498582 (miss 16, line 1876). After that it never changes
+    again, though player 1 misses 175 more notes (191 judged). The song
+    plays to its end (15,648 lines) with no fail. Player 2 ends on the
+    same -0.0149498582 (185 judged).
 - **Turn and section switching, needs lab.** Each player has a separate
   face-off note array and an iterator state: `faceoff_note_array_pN`,
   `faceoff_note_time_pN`, `faceoff_time_offset_pN`, and a second set

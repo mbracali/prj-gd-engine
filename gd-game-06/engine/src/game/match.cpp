@@ -236,6 +236,11 @@ bool Match::start(const Chart& chart, const Tuning& tuning, const Globals* g, co
         case GameMode::FaceOff:
         case GameMode::ProFaceOff:
             r.canFail = false;
+            // No start invincibility: the invincible time is one player's
+            // (quickplay / career) and co-op's only (gameplay-bass.md 2);
+            // the face-off easy tapes lose meter below 0.5 inside 20 % of E
+            // (gameplay-2p.md 2).
+            r.invinciblePct = 0;
             break;
         case GameMode::Battle:
             r.health = HealthMode::Battle, r.starPower = false;
