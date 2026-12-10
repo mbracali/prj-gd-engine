@@ -615,7 +615,11 @@ first frame whose song time is past its start time.
   70, 255); `intro_covered_by_text` scale (1, 0.5), rgba (230, 205, 160,
   255); `intro_covered_by` scale 1, rgba (255, 190, 70, 255).
 - Highway (`intro_highway_move`, skipped with the performance-mode cheat):
-  starts at `highway_start_time`, moves over `highway_move_time`.
+  starts at `highway_start_time`. `highway_move_time` is not used: the
+  rise is counted in frames (start y 720, speed -720/s x unscaled delta,
+  times a factor starting at 1.0 that drops 0.00044 per frame). It is in
+  place on the 129th frame at 60 fps (2.15 s) and on the 33rd frame at
+  30 fps. See `gameplay-guitar.md` 1.
 - Button ripple (each player): at `button_ripple_start_time` the
   `Notes_Ripple_Up_SFX` sound, then every `button_ripple_per_button_time`
   ms one more fret button pops up (5 buttons, 6 steps); the player's input
