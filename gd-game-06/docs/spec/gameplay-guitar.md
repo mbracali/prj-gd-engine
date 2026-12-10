@@ -238,32 +238,36 @@ Full song: 159 sustains (countdown start 159 of 159), 94 finished by the
 countdown, the others ended by a release.
 
 **Rock meter gain of a released sustain.** A note with a sustain gains
-the rock meter (MATCH G-24) when its sustain ends, not at the strike. A
-sustain that runs to its finish always gains. A sustain ended by a release
-gains on the release frame only if it was held long enough, measured on the
-chart. Let held = the release frame's song time x 1000 - the note's chart
-time, and length = the note's chart length (not shortened by S):
+the rock meter (MATCH G-24) when its sustain ends, not at the strike (a
+note whose length is not over half the fret-bar spacing at the note has
+no sustain and gains at the strike). A sustain that runs to its finish
+always gains. A sustain ended by a release (including the release acted
+on at the first counting frame) gains on that frame only if the countdown
+left on it (step 3, which does not move on the release frame) is a small
+enough part of the countdown's start value, the note's chart length - S:
 
-- notes of 886 ms or shorter: the gain is given when held is at least
-  0.6983 x length, and not when held is 0.6956 x length or less. The exact
-  fraction inside that range: `UNKNOWN`. It is not 0.70 measured this way
-  (a 432 ms note released at 0.6983 gains); it fits 0.70 if held is taken
-  0.7 to 1.8 ms later than the frame's song time (`UNKNOWN` which);
-- notes of 1,062 ms or longer: the gain is given when held is 0.9220 x
-  length or more, not at 0.8780 or less (consistent with 0.90, the disc's
-  10% minimum-hold value);
-- the length that splits the two groups lies between 886 and 1,062 ms
-  (`UNKNOWN`; the disc's 1,100 ms whammy cutoff value does not fit it,
-  since notes of 1,062 to 1,084 ms follow the long rule).
+- notes up to 901 ms long: gain when countdown left <= 0.35 x (length -
+  S) (the disc's 35% short-note minimum-hold value): dreampolice
+  expert, gains up to 0.3404, none from 0.3525;
+- notes of 909 ms or longer: gain when countdown left <= 0.10 x (length
+  - S) (the disc's 10% minimum-hold value): gains at 0.0356 and 0.0751,
+  none from 0.1175 (dreampolice expert, kingofrock expert);
+- the split length lies in (901, 909] ms of chart length on kingofrock
+  expert (890, 898 and 901 ms at 0.150 to 0.164 gain; 909 to 990 ms at 0.147 to
+  0.174 do not) and agrees with dreampolice (886 short, 1,062 long). How
+  the disc's 1,100 ms whammy cutoff value gives this split: `UNKNOWN`.
+  Whether the compares are "<=" or "<" and their precision: `UNKNOWN`.
 
-The strike time plays no part: held measured from the strike frame does not
-separate the cases. The disc's 35% short-note value does not fit either: a
-404 ms note released at 0.6956 x its length (30.4% left) gets no gain.
-Evidence: `dreampolice_expert_sustain-pct` (159 sustains released at 50% to
-95% of their length, the meter kept below its cap by skipped single notes;
-short notes: 77 gain, 72 none, cleanly split; long notes: 2 gain, 8 none),
-and the `bot` and `sustain-dropped` tapes (bot releases at 89% to 93% of
-short notes gain; releases at 48% to 52% do not).
+A fraction of the chart length does not fit both songs (dreampolice
+splits at 0.6956 / 0.6983 of the length, kingofrock gains from 0.6786),
+and neither does the time since the strike. Evidence:
+`dreampolice_expert_sustain-pct` (159 sustains released at 50% to 95% of
+their length; short: 77 gain, 72 none; long: 2 gain, 8 none, all as
+above), `kingofrock_expert_sustain-pct` (short notes released near 0.70 of
+their length, all at countdown fractions 0.14 to 0.30, all gain; the notes
+of 886 to 2,029 ms released at 0.80 of their length), and the `bot` and
+`sustain-dropped` tapes (bot releases with 0.8 to 9 ms of countdown left
+gain; releases at half the length do not).
 
 **Release before the first counting frame.** The frets are only looked at
 on counting frames (from the strike on, whose previous frame is at least
