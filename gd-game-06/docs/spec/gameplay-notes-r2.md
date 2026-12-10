@@ -1183,3 +1183,81 @@ phrase**
 - Notes B's "now < start + 1240 ms" is wrong as a press rule. 1,240 ms
   is the sum of the waits, but the waits overlap by one frame each
   (start frame counted) and the prompt starts one frame late.
+
+## Round 14 (P-07: face-off score scale)
+
+The `calc_songscoreinfo` script body after `return` is dead. The native
+`CalcSongScoreInfo` does the work, and it differs from that script. It
+runs once per player status, and these are its rules.
+
+### Which notes count (per player)
+
+- The notes are those of the player's `current_song_gem_array`.
+- In `p2_faceoff` only, a note counts only inside that player's own
+  sections:
+  - the array is `<song>_faceoff` + the player's `Text` (`p1` / `p2`);
+  - each entry is [start, length];
+  - a note is inside when start <= note time < start + length;
+  - outside face-off every note counts.
+  - In a network game the suffix follows a host test; that is not
+    resolved here.
+- A note must also have time >= `current_starttime`.
+- `points_per_note` and `points_per_note_per_beat` are read for the
+  GLOBAL `current_difficulty`, not each player's own.
+
+### Sim bot score (float32 throughout)
+
+- Note counter c: +1 for each counted note, before its points.
+- The multiplier comes from c: c < 10 → x1, c < 20 → x2, c < 30 → x3,
+  otherwise x4. So notes 1-9 are x1 and note 10 is the first x2.
+- Gems: for each set fret bit, sim = f32(ppn x mult + sim), one rounding
+  (a fused multiply-add), and base += ppn. A chord pays once per gem.
+- Sustain (once per note, length L = the first set fret's length):
+  - Gate:
+    - L > 0.5 x S0, where S0 = fret bar[1] - fret bar[0] (the song's
+      first spacing);
+    - and ((L - S0 x `whammy_shorten`) / (scroll x 1000)) x (scroll x
+      `whammy_units_per_second`) > 0, with scroll = the player's
+      `scroll_time`.
+  - Beats: walk the fret bars from the bar containing the note time.
+    - Each piece is the bar spacing; the first piece is (next bar - note
+      time).
+    - Each piece is taken from the FULL length L, not the shortened
+      length, until L runs out; the last piece is what is left.
+    - Each piece adds f32(piece / spacing x ppnpb + acc), one rounding.
+    - So beats are FRACTIONAL, not whole.
+  - Points = truncate(acc + 0.5), so round half up, rounded once per
+    note.
+  - sim = f32(points x mult + sim), with mult from the same c. base +=
+    points.
+- `sim_bot_score` is stored as that float.
+
+### Scale (stored at the end of each call)
+
+- Only in `p2_faceoff` or `p2_pro_faceoff`, with s1 = p1's
+  `sim_bot_score` and s2 = p2's:
+  - h = f32(f32(s2 + s1) x 0.5);
+  - p1 scale = f32(h / s1), set only if s1 > 0;
+  - p2 scale = f32(h / s2), set only if s2 > 0.
+- In other modes only the p1 scale is set, to 1.0.
+- Since each call reads both players' current values, the call that runs
+  last decides.
+- This is the same float order as our port. So a one-step difference in
+  the scale must come from s1 / s2. The candidates are our whole-beat
+  sustains (the code uses fractional beats of the full length, rounded
+  once), the x1..x4 steps by counted-note number, or the face-off
+  section test.
+
+### Player score (float32 sum)
+
+- Score is a float field, and each hit adds a float32 delta:
+  - delta = f32(f32(f32(scale x P) x mult) x gems);
+  - score = f32(score + delta).
+  - P = a per-player float, 50 on the tape (+50 → 98.90168).
+  - mult = x1/x2/x3/x4 from `current_run` (after its +1): < 10, < 20,
+    < 30, otherwise.
+  - gems = the number of fret bits in the hit.
+- The order matters for x3 and for 3-gem chords: scale x 50 is rounded
+  first, then x mult, then x gems. It is not scale x (50 x mult x gems).
+- Sustain ticks also add f32(f32(scale x n) x k) to the score, with n
+  the whole new points. What k is was not resolved this round.
