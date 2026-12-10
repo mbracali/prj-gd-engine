@@ -249,21 +249,27 @@ strike. The base score for the stars uses the same first-spacing test
 (MATCH G-30: kingofrock expert base score 51,095 on the original, which
 the first-spacing test gives and the at-note test, 51,058, does not). A sustain that runs to its finish
 always gains. A sustain ended by a release (including the release acted
-on at the first counting frame) gains on that frame only if the countdown
-left on it (step 3, which does not move on the release frame) is a small
-enough part of the countdown's start value, the note's chart length - S:
+on at the first counting frame) gains on that frame by this rule (from the
+code, research 2, and checked on the probe tapes):
 
-- notes up to 901 ms long: gain when countdown left <= 0.35 x (length -
-  S) (the disc's 35% short-note minimum-hold value): dreampolice
-  expert, gains up to 0.3404, none from 0.3525;
-- notes of 909 ms or longer: gain when countdown left <= 0.10 x (length
-  - S) (the disc's 10% minimum-hold value): gains at 0.0356 and 0.0751,
-  none from 0.1175 (dreampolice expert, kingofrock expert);
-- the split length lies in (901, 909] ms of chart length on kingofrock
-  expert (890, 898 and 901 ms at 0.150 to 0.164 gain; 909 to 990 ms at 0.147 to
-  0.174 do not) and agrees with dreampolice (886 short, 1,062 long). How
-  the disc's 1,100 ms whammy cutoff value gives this split: `UNKNOWN`.
-  Whether the compares are "<=" or "<" and their precision: `UNKNOWN`.
+- Start value = the note's chart length - S (the countdown at the
+  strike), kept for the whole sustain. Each counting frame the countdown
+  loses the frame delta x 1000 in one fused 32-bit multiply-subtract (one
+  rounding); it finishes the sustain at <= 0.
+- On the release frame: share = float32(countdown left / start value),
+  then scaled = float32(share x 100.0).
+- Threshold: 35.0 when the start value is < 750.0 (strict), else 10.0
+  (the disc's short-note and normal minimum-hold percentages and its 750
+  ms minimum-hold value, read at the strike). The disc's 1,100 ms whammy
+  cutoff is not used.
+- The meter gains (the note's normal hit gain) when scaled <= threshold
+  (32-bit floats); otherwise there is no gain.
+
+Checked: dreampolice expert (S 108.5) 159 of 159 releases (split at
+chart length 858.5); kingofrock expert 157 of 157 sustains (its measured
+split between 901 and 909 ms of chart length is the 750 ms start value);
+completecontrol expert (S 88.5) 161 of 161 releases before its fail (an
+837 ms note, start 748.5, gains at share 0.3320).
 
 A fraction of the chart length does not fit both songs (dreampolice
 splits at 0.6956 / 0.6983 of the length, kingofrock gains from 0.6786),
