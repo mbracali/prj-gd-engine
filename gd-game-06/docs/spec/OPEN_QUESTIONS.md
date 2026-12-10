@@ -218,7 +218,19 @@ Open (the spec is silent; numbers for the research lane):
    it from song to song; the stagetest starts at 0. Starting values 1-5 give
    the same 116 results, so it is not the cause of 3.
 
-Status: OPEN.
+Status: ANSWERED (research, 2026-12-10; stage.md "Stage notes round 2").
+- Offset: yes, the iterator gets the scroller's local gem_offset (-66), so
+  34 ms for lights; the camera iterator gets -66 too (R2-1; stage.md 2.1
+  fixed).
+- 1. Blend curve: smooth 3t^2 - 2t^3, t = whole elapsed ms / whole
+  duration ms (e = 133 and 533 fit the lab); the whole-ms clock's phase:
+  UNKNOWN (R2-2).
+- 2. Colour override: lerp toward the colour by 0.4, rescale to the
+  snapshot colour's length, clamp to 255; applied to the target when the
+  next snapshot plays, then the normal blend time; not while poor (R2-3).
+- 3. Performance: from health on every rock meter change; the processor is
+  re-entered only when the mapped processor changes (R2-4).
+- 4. Counter: no change (not the cause).
 
 ## Q5. Stage cameras and bones against the lab stage tapes
 
@@ -250,4 +262,12 @@ comparable moments: fov 15/19, pos 2/16, quat 0/3, rng_a 0/4.
    in the lab ([0.11165, 1.57072, -2.4536] at M1 and M2) and ~0.25 m from
    our bone_palm_r: is the drummer's right hand held by an IK target there?
 
-Status: OPEN.
+Status: ANSWERED (research, 2026-12-10; stage.md "Stage notes round 2").
+- 1. Sway: hand-held shake formula and parameters in R2-5, look-at drift
+  in R2-6; the lab values exclude shake, so the Q5.1 gaps are not shake
+  (drift likely for the quat gaps; LockTo placement for pos: UNKNOWN).
+- 2. No shot holds still: the stage tape's cam key is the morph's target
+  setting; the lab camera log moves like ours, 66 ms later (R2-7).
+  Re-extract the tape camera (R2-9).
+- 3. Drummer: yes, palms on IK targets Bone_IK_Hand_Slave_R/L (R2-8).
+  Orpheum guitarist 0.54 m: not a waypoint move; cause UNKNOWN (R2-8).

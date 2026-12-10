@@ -257,8 +257,12 @@ A chart note is due when (song time in seconds x 1000, as a 32-bit float)
 
 | Iterator | Offset (ms) | Effect |
 | --- | --- | --- |
-| camera notes | the song's `gem_offset` (0 on every song of the disc) | note handled on the first frame whose song time reaches the note |
-| light-show notes | `gem_offset` + `lightshow_offset_ms` (100) | note handled 100 ms before its chart time |
+| camera notes | the gem scroller's local `gem_offset`: -66 on Xbox 360 (`time_gem_offset` = `xenon_gem_offset`, gameplay-notes-r2 Round 23; the songs' own `gem_offset` is 0) | note handled on the first frame whose song time reaches note time + 66 ms |
+| light-show notes | `gem_offset` + `lightshow_offset_ms` (-66 + 100 = 34) | note handled 34 ms before its chart time |
+
+Both iterators are spawned by `gem_scroller` (player 1) with its local
+`gem_offset`, after the lag calibration is applied (Round 23). The song's
+`gem_offset` field is not this value (round 2, R2-1).
 
 What runs in steps 1, 2, 4-6 for the stage (camera morph update, bone
 evaluation, light blending, crowd, physics of hair and accessories) and in
@@ -504,7 +508,9 @@ FOV, the FOV in use, `hfov` if given) and the render aspect 16:9:
   by these angles the chest is 24.3 degrees off the centre with a half
   FOV of 18.5, so outside the frame.
 
-The hand-held shake signal is `UNKNOWN` (lab request L-S4, shake only).
+The hand-held shake and the look-at drift are given in Stage notes round 2
+(R2-5, R2-6). Camera morphs time on the raw millisecond timer, not the
+game clock (R2-5).
 
 ### 2.6 Transitions (song start, encore, end)
 
@@ -565,7 +571,8 @@ forbidden.
 
 - Engine-side order of camera, animation, light and physics evaluation in
   a frame (L-S2).
-- Shake signal (L-S4; curve and quaternion w resolved from code, 2.5).
+- Shake signal: resolved (round 2, R2-5). Drift slerp details: partly
+  open (R2-6).
 - Same-frame or next-frame start of the next shot after a cut (L-S3).
 - Machine-id reseed: resolved (2.2: website item of the online menu, first
   time only). Star power camera trigger: resolved (2.7).
@@ -575,8 +582,8 @@ forbidden.
 ### 3.1 Light show: notes
 
 A song's light notes are the disc array `<song>_lightshow_notes` ([time
-ms, note, length ms]); they are handled 100 ms before their chart time
-(2.1). Every frame in which the light-show iterator checks a note, the
+ms, note, length ms]); they are handled 34 ms before their chart time
+(2.1: -66 + 100). Every frame in which the light-show iterator checks a note, the
 light show is updated once before the check. Mapping
 (`LightShow_NoteMapping`, disc data):
 
@@ -595,10 +602,13 @@ light show is updated once before the check. Mapping
 Other notes do nothing. Colour override values (r, g, b, 0-255):
 red (255, 0, 0), blue (20, 132, 247), yellow (252, 227, 61), white (255,
 255, 255), magenta (240, 79, 255), green (66, 228, 97), purple (162, 80,
-232), orange (248, 142, 56); the override blends in over
-`lightshow_coloroverrideblend` = 0.4 s (`UNKNOWN` whether it uses that
-value as a time); lights in `LightShow_ColorOverrideExcludeLights` (52
-venue lights, disc data) are not recoloured.
+232), orange (248, 142, 56). The override is not a time: it changes the
+target colour of each light when the next snapshot plays, with
+`lightshow_coloroverrideblend` = 0.4 as a mix weight, then the light
+blends to that target over the normal blend time (round 2, R2-3). Lights
+in `LightShow_ColorOverrideExcludeLights` (52 venue lights, disc data)
+are not recoloured, and nothing is recoloured while the performance is
+poor.
 
 ### 3.2 Light show: start, moods, performance, snapshots
 
@@ -658,14 +668,15 @@ A snapshot (venue data, `<zone>_snapshots.<name>`) is a list of light
 settings: light id, r, g, b (0-255), intensity, specular intensity,
 attenuation start and end, and for some lights position / direction.
 Playing a snapshot moves every listed light from its current values to the
-snapshot's over the blend time. Blend curve (linear or other), what
-"positions" changes, and what disabled blend time means: `UNKNOWN` (lab
-request L-S5).
+snapshot's over the blend time, on the smooth curve 3t^2 - 2t^3 with t =
+whole elapsed ms / whole duration ms (round 2, R2-2). With the blend time
+disabled (strobe), each light takes the entry's own `time` (default 0:
+at once) and `motion`. What "positions" changes: `UNKNOWN`.
 
-What changes the performance during a song (the rock meter bands of MATCH
-G-27, poor below 0.6666, good above 1.3333, are the expected source) and
-exactly when: `UNKNOWN` (L-S5). The camera performance is not affected
-(2.4).
+The performance follows the player's health on every rock meter change
+(hit, miss, bad strum, sustain release), and the processor is re-entered
+only when the new mood/performance pair maps to a different processor
+(round 2, R2-4). The camera performance is not affected (2.4).
 
 Pyro (note 56): the venue's pyro script draws particles from the engine's
 other random source (`tapes.md`, "Random draws": 6 frames x 24 draws).
@@ -761,9 +772,9 @@ research 2):
 
 ### 3.4 Open items for section 3
 
-- Snapshot blend curve; the meaning of "positions"; disabled blend time
-  (L-S5). The counter reset is resolved (3.2: boot only).
-- Performance change rule for lights (L-S5).
+- Snapshot blend curve and disabled blend time: resolved (R2-2). The
+  meaning of "positions": open. The counter reset is resolved (3.2).
+- Performance change rule for lights: resolved (R2-4).
 - Tempo-based clip choice and its draws: resolved (3.3); L-S6 confirms.
 
 ## 4. Stage tapes
@@ -884,3 +895,199 @@ ms (half of the default 0.15 s blend); M5 = 60,000 ms (band clips, crowd).
 | `--venuetest` 60/240 FPS identical | 2.1 (notes due by song time; several per frame in chart order), 2.2 (draw order), L-S2 |
 | Band leaves camera framing | same as the three venues above |
 | Lights not checked against anything | 3.1, 3.2, L-S5, 4.3 M3/M4 |
+
+## Stage notes round 2 (2026-12-10, answers OPEN_QUESTIONS Q4 and Q5)
+
+From the original's code and disc scripts, checked against the lab stage
+tapes and the lab camera / bone logs of `runs/stage2`. Evidence:
+`research/STAGE_EVIDENCE.md`, "Round 2".
+
+### R2-1. Offset of the light and camera iterators
+
+- `gem_scroller` (player 1) spawns `lightshow_iterator` with time_offset
+  = its local `gem_offset` + `lightshow_offset_ms`, and
+  `cameracuts_iterator` with its local `gem_offset`. That local is
+  `time_gem_offset` (-66 on Xbox 360) after the lag calibration (Round
+  23). So the lab's -66 is right for both; the "0" of the old 2.1 was the
+  songs' own `gem_offset` field, a different value.
+- Light notes: handled 34 ms early. Camera notes: handled 66 ms late.
+- Lab check (camera logs): Moscow note 57 at 8,170 is due at song time
+  8,236; the frame 8,250.0 still draws the old shot, 8,266.7 has no shot
+  evaluation, and the new shot is first drawn at 8,283.3. Orpheum note 44
+  at 8,498: due 8,564, old shot at 8,566.7, gap 8,583.3, new shot 8,600.0.
+  So a cut becomes visible 2 frames after the frame that handles its note.
+
+### R2-2. Snapshot blend curve and its clock
+
+- Each light keeps its start values (colour r, g, b, a and three floats:
+  intensity, specular, attenuation) from the moment the snapshot plays,
+  and its target values. Every update: value = start + (target - start)
+  x f(t), the same f for all channels.
+- t = e / d, with e = elapsed whole milliseconds since the play and d =
+  trunc(blend time x 1000) ms; t = 1 when e > d or d = 0.
+- f is the morph curve of 2.5 chosen by the blender's motion type; the
+  light blend uses smooth: f = 3t^2 - 2t^3.
+- The clock counts whole ms, so the elapsed time is an integer: the lab
+  samples fit e = 133 ms (Moscow M3, frames 133.33 ms apart: f = 0.04836,
+  lab 0.04837) and e = 533 ms (Maxs KC M1: f = 0.54943, lab 0.5494).
+  That is the "0.35 ms shorter" of Q4.1. Which whole-ms clock (game clock,
+  which stops in pause, or raw timer) and its phase against the frame
+  song time: `UNKNOWN`; the frame's song time truncated to ms fits both
+  samples.
+- Blend time disabled (strobe, `LightShow_SetTime enable = false`): the
+  light takes `time` (default 0.0 s, so at once) and `motion` from the
+  snapshot entry itself.
+
+### R2-3. Colour override (notes 61-69)
+
+- The override is applied when a snapshot plays (not when the note
+  arrives): for each light of the snapshot that is not in
+  `LightShow_ColorOverrideExcludeLights`, and only if the override is on
+  and the performance is not poor, the light's target colour becomes:
+  1. c = s + w x (o - s), with s the snapshot colour, o the override
+     colour, w = `lightshow_coloroverrideblend` (0.4);
+  2. c = c x |s| / |c| (keep the snapshot colour's length; |x| over r, g,
+     b);
+  3. clamp each of r, g, b to [0, 255] (0 to 1 in the engine's units).
+- The light then blends to that target over the normal blend time (R2-2).
+  The override note only stores the colour; lights already playing do not
+  change until the next snapshot.
+- Check, Orpheum M1 (red over Verse02): L0 (245, 210, 255) -> (255,
+  162.830, 197.721), L2 (209, 109, 255) -> (255, 80.599, 188.555); lab
+  [255, 162.830, 197.721] and [255, 80.599, 188.556].
+- Override off (note 63) clears the flag; the next snapshot plays without
+  it.
+
+### R2-4. When the light performance changes
+
+- The rock meter's gain and loss code (every hit, miss, bad strum and
+  sustain release that changes the health) ends by setting the light
+  show's performance from the health of player 1 (the mean of both
+  players' health with 2 players, outside boss battles): health <
+  `crowd_poor_medium` (0.6666) -> poor; < `crowd_medium_good` (1.3333)
+  -> medium; else good. It is skipped in tutorial mode, with
+  `crowd_debug_mode` or `end_credits` set, or when the crowd value is 0
+  or less.
+- `LightShow_SetParams` acts only when the value changes. Then it runs the
+  venue's transition scripts and recomputes the node flags (3.2), and
+  re-enters the processor (exit script, then enter script, which plays the
+  next snapshot) only if the processor named by the mapping for the new
+  (mood, performance) differs from the current one. A mood note works the
+  same way.
+- So medium <-> good, where both map to the same processor (e.g. Nipmuc
+  `Verse_Generic`), re-enters nothing: the new snapshot list is used at
+  the next `snapshotchange`. poor <-> medium changes processor
+  (`Poor_Generic`), so the next snapshot plays at once. Mood notes while
+  poor (all moods map to `Poor_Generic`) re-enter nothing.
+- This fits both Q4.3 cases: Half-time M3 (no re-entry on a same-processor
+  change) and Orpheum M3 (re-entry on a processor change).
+- At song start `LightShow_InitEventMappings` sets medium / intro.
+
+### R2-5. Camera hand-held shake (`ccam_enablehandcam`, `ccam_sethandcamparams`)
+
+- A shake signal has amplitude A, center C, period base P and a list of
+  whole multiples m (disc: `CameraCuts_SetHandCamParams`):
+  - value = A x sum over m of sin(phase x m) / m + C;
+  - each frame: phase += dt x 60 x P x pi (dt = frame time, s), wrapped
+    to [0, 2 pi);
+  - phase at reset = generator A draw in [0, 10000) x 0.0006283185.
+- Signals and their disc values: motionx (A 0.034, P 0.013, m 1, 3, 4),
+  motiony (A 0.04, P 0.017, m 1, 3, 4), position amplitude (A = the
+  script's `amplitudeposition`, P 0.0023, m 1, 16), rotation amplitude (A
+  = `amplituderotation`, P 0.0023, m 1), drift allowed amplitude (A 0.4,
+  C 1.0, P 0.02, m 1). All centers 0 except the last.
+- Script amplitudes (position / rotation): HandCam 0.24 / -0.384,
+  HandCamSmooth and HandCamZoom2 0.05 / -0.08, while zooming 0.01 / -0.01
+  (also the defaults of `CameraCuts_SetHandCamParams`). TwoCam uses them
+  with `UseHandCam` / `UseHandCamSmooth`; Orbit turns shake off and keeps
+  drift (`CameraCuts_SetHandCamDriftOnly`).
+- Applied after the shot's camera is evaluated (after the look-at and the
+  screen offset of 2.5), when shake is on:
+  - k = `zoomstabilitymap` on the current FOV: 1.3 at FOV <= 30, 0.7 at
+    FOV >= 100, linear between;
+  - position += ap x mx x r0 + ap x my x r1 (camera right and up rows; ap
+    = position amplitude signal, mx / my = motionx / motiony);
+  - the camera is turned by two rotations, angles k x ar x mx and k x ar
+    x my (ar = rotation amplitude signal), about two camera axes (yaw and
+    pitch; which axis takes which angle: `UNKNOWN`).
+- Reset (new phases) draws 5 values from generator A (4 for the four
+  shake signals, 1 for the drift signal). When the reset runs (each
+  `ccam_enablehandcam`, each shot, or once per camera): `UNKNOWN`; these
+  draws are in rng_a.
+- Camera morph clock: the camera's morph blenders are created with the
+  smooth curve and count the raw millisecond timer (not the game clock,
+  so they do not stop in pause).
+- Size: with HandCam values the position offset is at most ~0.014 m and
+  the turn ~1.6 degrees; the Q5.1 gaps are not shake (the lab values do
+  not include shake, R2-7).
+
+### R2-6. Camera look-at drift
+
+- On look-at shots, with drift on, the camera's turn toward the look-at
+  is slerped from the previous frame's orientation: the fraction comes
+  from the angle between the old and new forward axes through
+  `driftslerpmap` (HandCam default [(0.0, 0.8), (0.05, 1.0)]; drift only
+  [(0.1, 0.3), (0.2, 0.3)]), scaled by `zoomdriftmap` on the FOV (1.2 at
+  <= 30, 0.6 at >= 100) and by the drift allowed amplitude signal,
+  clamped to [0, 1]. This is inside the shot evaluation, so the lab
+  camera values include it. The exact order of the factors: `UNKNOWN`.
+- The first frame of a shot (no previous orientation) has no drift.
+- This is the likely source of the small quaternion gaps on look-at shots
+  (Maxs KC M1 GUITAR_Closeup01, ~1 degree).
+
+### R2-7. "Still" shots in the lab (Q5.2): a tape reading, not a held shot
+
+- Each frame the original evaluates the current camera and, during a
+  morph, the morph's target setting as a separate evaluation. The lab
+  stage tape's `cam.pos` / `cam.fov` came from the target setting
+  evaluation: Moscow M2 / M3 is LONGSHOT_High02's cam2, Orpheum M2 / M4 is
+  STAGE_Orbit_CCW01's cam2, exactly the disc values.
+- The lab camera log shows the current camera moving like ours: Moscow x
+  from -3.4879 (8,283) to -2.7794 (11,916.7); Orpheum x from -1.4248
+  (8,600) through -0.4242 (11,350) to 0.7062 (14,266.7). Ours (-3.487 ->
+  -2.740) differs by the 66 ms later cut (R2-1).
+- So no shot holds still; the stage tape's camera key must be re-extracted
+  from the current camera evaluation (lab request below). The Orpheum M4
+  "SINGER_Medium06" of ours is again the cut timing: the lab cuts at
+  14,300 (note 14,192 + 66, two frames later).
+- Q5.1 position gaps: LONGSHOT_Low03 and GUITAR_Closeup01 are LockTo a
+  band member, so pos depends on the member's placement / bones; with the
+  target-setting reading the 9 mm Hall of Fame gap is the drummer object
+  position: `UNKNOWN` beyond that.
+
+### R2-8. Band IK (Q5.3)
+
+- Every band member is created with an IK node: the drummer with
+  `Drummer_IK_Params`, a singer with `Singer_IK_Params`, others with
+  `Hero_Ik_params` (unless the profile has its own `ik_params`).
+- Drummer chains: bicep -> forearm -> palm (right and left) to the
+  animated target bones `Bone_IK_Hand_Slave_R` / `_L`, hinge axis (0, 0,
+  -1), cos of the hinge angle limited to [-0.97, 0.97]; legs thigh ->
+  knee -> ankle to `Bone_IK_Foot_Slave_L` / `_R` (hinge (0, 0, 1), [-0.99,
+  0.97]). Guitarists: the hands go to `Bone_IK_Hand_Guitar_R` / `_L`.
+- Chain strength is 1.0 except while `hero_disable_arms` has set the hand
+  chains to 0 (blend over its blend time); `hero_enable_arms` sets 1.0.
+- So yes: the drummer's palms sit on the IK target bones of the clip. At
+  Orpheum M1 / M2 both palms are nearly still in the lab (r [0.1117,
+  1.5707, -2.4528 / -2.4523], l [0.527 / 0.529, 1.54, -2.45]) while the
+  chest moves; later (30 s, 45 s) they move. Our bone_palm_r without IK is
+  ~0.25 m away. The solver's exact maths (two-bone with hinge limits):
+  `UNKNOWN` beyond these parameters.
+- Orpheum guitarist 0.54 m further in -z: not a waypoint move. In a
+  1-player song the guitarist is placed at `<zone>_TRG_Waypoint_Guitarist_Start`
+  (z_Fenway: (3.519, -0.010, -0.169), yaw 0.142 rad) and nothing on this
+  path moves it (CompleteControl has no song scripts; `Band_MoveToNode` /
+  `Band_WalkToNode` are not called). The lab chest is at z -0.563, 0.39 m
+  behind the node. Cause (clip root offset, IK, or another placement):
+  `UNKNOWN`; lab request: log the guitarist object's position and current
+  clip at M1.
+
+### R2-9. Lab requests from this round (via the project manager)
+
+- Stage tape camera: take pos / quat / fov from the current camera (the
+  evaluation that feeds the screen), not from the morph target; add the
+  post-shake values as a second key.
+- Light: add `light.perf`, `light.processor` and the whole-ms clock value
+  at each snapshot play, to pin R2-2's clock.
+- Band: guitarist object position and clip name at Orpheum M1; IK chain
+  strengths per member.
