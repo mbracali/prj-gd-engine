@@ -20,6 +20,12 @@ byte-identical.
   time fixed at exactly 1/60 s (every frame's measured time is 1/60 s; the
   game's own frame-time rules then apply). Song and difficulty are in the
   file name. Tapes whose name ends in `-30fps` use 1/30 s instead.
+- Controller: player inputs come from a controller of device subtype
+  "guitar alternate" (7). The game takes it as a guitar, not a pad: the
+  strum bar strums, and a held fret pattern can be strummed again without
+  a release (`dreampolice_expert_perfect` strums 71 repeated notes and
+  chords with the frets held through, and hits all 658 notes;
+  `gameplay-guitar.md` 3).
 - Options: every tape is recorded with the game's default options on a
   fresh boot, with no saved profile, so the lag calibration is 0 (never
   calibrated). The input offset is then the platform's -66 ms alone. The

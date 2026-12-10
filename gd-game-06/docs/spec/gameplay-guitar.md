@@ -134,7 +134,11 @@ orange on A, B, Y, X, left shoulder; strum on the d-pad (down); whammy on
 the right stick X axis; star power on BACK. With the device subtype
 "guitar" (6) the song stopped advancing after 28 frames (the cause:
 `UNKNOWN`); with subtype "guitar alternate" (7) or "gamepad" (1) it plays.
-All controller tapes use subtype 7.
+All controller tapes use subtype 7, which the game handles as a guitar
+(strum bar strums; no release needed between repeated patterns): the
+`dreampolice_expert_perfect` input holds the same frets through 71 pairs
+of repeated notes or chords, strums each, and hits all 658 notes. The pad
+rules (a fret press is the strum; chords need a release) are not taped.
 
 ## 4. Sustain points while a sustain is held
 
