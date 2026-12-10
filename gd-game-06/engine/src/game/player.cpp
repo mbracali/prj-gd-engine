@@ -111,16 +111,15 @@ void Player::addStarPower(float amount) {
 }
 
 void Player::syncMultiplierRun() {
-    // Co-op: the multiplier counts both players' runs [C 0x8210A748].
-    const int r = st_.currentRun + (rules_.coop && partner_ ? partner_->st_.currentRun : 0);
-    st_.multiplierRun = r;
-    if (rules_.coop && partner_) partner_->st_.multiplierRun = r;
+    // The player's own multiplier (the HUD's, get_current_multiplier): its
+    // own run, also in co-op (gameplay-notes-r2.md C3).
+    st_.multiplierRun = st_.currentRun;
 }
 
 void Player::resetRuns() {
-    // A miss or an overstrum ends the run (co-op: both runs) [C 0x8210C800, 0x8210CB10].
+    // A miss or an overstrum ends the player's own run; nothing is shared
+    // in co-op (gameplay-notes-r2.md C2).
     st_.currentRun = 0;
-    if (rules_.coop && partner_) partner_->st_.currentRun = 0;
     syncMultiplierRun();
 }
 
@@ -134,8 +133,7 @@ void Player::activateStarPower(double now) {
 
 void Player::miss(size_t i, double now) {
     const TrackNote& n = t_.notes[i];
-    ++st_.totalNotes;
-    if (rules_.coop && partner_) ++partner_->st_.totalNotes;  // co-op: both count [C 0x8210C800]
+    ++st_.totalNotes;  // the player's own (gameplay-notes-r2.md C2)
     ++st_.misses;
     resetRuns();
     lastHitMask_ = 0;
@@ -193,9 +191,17 @@ void Player::hit(size_t i, double now, bool tap) {
     syncMultiplierRun();
     st_.bestRun = std::max(st_.bestRun, st_.currentRun);
     ++st_.notesHit;
-    ++st_.totalNotes;
-    if (rules_.coop && partner_) ++partner_->st_.notesHit, ++partner_->st_.totalNotes;  // co-op: both count [C 0x8210BB40]
-    addScore(double(kPointsPerNote) * st_.multiplier() * n.fretCount());  // [C 0x8210BB40]
+    ++st_.totalNotes;  // notes_hit, total_notes, current_run: the player's own (gameplay-notes-r2.md C2)
+    // The hit's multiplier. Co-op (p2_career / p2_coop / p2_quickplay): from
+    // p1 run + p2 run, read after this hit's own +1 (gameplay-notes-r2.md C3);
+    // x2 with this player's star power in use. Otherwise the own run.
+    int hitMult = st_.multiplier();
+    if (rules_.coop && partner_) {
+        const int r = st_.currentRun + partner_->st_.currentRun;
+        hitMult = Player::maxMultiplier ? 4 : r < 10 ? 1 : r < 20 ? 2 : r < 30 ? 3 : 4;
+        if (st_.starPowerActive) hitMult *= 2;
+    }
+    addScore(double(kPointsPerNote) * hitMult * n.fretCount());
     lastHitMask_ = n.frets;
     pendingMs_ = -1;
     if (tap) {

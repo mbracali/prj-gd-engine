@@ -482,9 +482,9 @@ bool playChart(const Globals& g, const SongInfo& song, const Chart& chart, PlayT
             t.coopNotes += m.track(i).notes.size();
             full = full && st.misses == 0 && st.overstrums == 0;
         }
-        // Both players' counters rise together [C 0x8210BB40]: each counted every note.
+        // Each player's own counters (gameplay-notes-r2.md C2): its own notes, every one hit.
         const int both = int(m.track(0).notes.size() + m.track(1).notes.size());
-        full = full && m.player(0).stats().notesHit == both && m.player(1).stats().notesHit == both;
+        full = full && m.player(0).stats().notesHit == int(m.track(0).notes.size()) && m.player(1).stats().notesHit == int(m.track(1).notes.size());
         t.coopStarPower += size_t(m.counters().coopActivations);
         if (!full) {
             if (ok) why = std::string("co-op ") + difficultyName(d) + ": notes missed (" + std::to_string(m.player(0).stats().notesHit) + " / " +

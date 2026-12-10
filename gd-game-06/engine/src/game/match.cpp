@@ -685,7 +685,11 @@ void Match::frame(double now, double dt, const std::array<FrameInput, 2>& live) 
         }
     }
     if (battleMode()) battleFrame(now, dt, in);
-    for (int i = 0; i < n_; ++i) {
+    // Co-op: player 2 is judged before player 1 within a frame (the co-op
+    // tape, line 777: a hit's multiplier includes the hits judged earlier in
+    // the frame; why p2 runs first is UNKNOWN, gameplay-notes-r2.md C3).
+    for (int k = 0; k < n_; ++k) {
+        const int i = setup_.mode == GameMode::Coop ? n_ - 1 - k : k;
         Side& s = sides_[size_t(i)];
         s.player->frame(now, dt, in[size_t(i)]);
         s.lastIn = in[size_t(i)];
