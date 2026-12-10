@@ -331,9 +331,10 @@ bool replayTape(Context& cx, const std::string& path, std::string& group) {
         if (ms.mode == GameMode::Battle) {
             // `"gen:<value>@attack"` / `"gen:<value>@string"`, each kind in order.
             std::deque<int32_t> attack, string;
-            for (size_t p = v[6].find("\"gen:"); p != std::string::npos; p = v[6].find("\"gen:", p + 5)) {
+            const std::string& rcol = v[6];
+            for (size_t p = rcol.find("\"gen:"); p != std::string::npos; p = rcol.find("\"gen:", p + 5)) {
                 char* e = nullptr;
-                const int32_t value = int32_t(std::strtol(v[6].c_str() + p + 5, &e, 10));
+                const int32_t value = int32_t(std::strtol(rcol.c_str() + p + 5, &e, 10));
                 const std::string kind(e, std::strcspn(e, "\""));
                 if (kind == "@attack") attack.push_back(value);
                 else if (kind == "@string") string.push_back(value);

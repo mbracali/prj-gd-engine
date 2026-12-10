@@ -190,6 +190,7 @@ public:
         int flickerFrame = 0;
         std::vector<int> phraseCard;  // the card rolled for each phrase (-1 none)
         int selection = -1;
+        size_t gemsSeen = 0;  // live notes whose gem creation was looked at (the selection)
         uint8_t lastRaw = 0;
         double highwayPushAt = -1e9;  // hammer_highway (the attack hit)
         // A steal on this player (animate_steal): the open hand from
@@ -246,7 +247,7 @@ public:
     const Counters& counters() const { return counters_; }
 
 private:
-    void fill(Side& s, int idx, double now);
+    void fill(Side& s, double now);
     void battleFrame(double now, double dt, std::array<FrameInput, 2>& in);
     void award(int who, int card, double now, bool steal, bool text = true);
     void fire(int who, double now);

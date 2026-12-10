@@ -135,6 +135,7 @@ public:
     }
     // How far ahead of the song time gems are on screen (ms): the highway's travel time.
     void setGemLeadMs(double ms) { gemLeadMs_ = ms; }
+    double gemLeadMs() const { return gemLeadMs_; }
     // The note index whose sustain is held, or -1.
     int sustaining() const { return live_.empty() ? -1 : live_.back().note; }
     // A mid-song start: the notes before `ms` are passed over (not judged;
@@ -188,7 +189,6 @@ private:
     void starWhammy(Sustain& sus, double dt);
     void starsToGems();
     void starMissNote();
-    void makeGems(double now);
     bool inWindow(double t) const;
     void deployStarPower(double now, const FrameInput& in);
     void drainStarPower(double now, double dt);
@@ -224,6 +224,10 @@ private:
     // Gems and the star phrase window (gameplay-notes-r2.md G-23, Round 11).
     std::vector<uint8_t> gemStar_, gemLast_;  // per note: its gem's `star` / `last`
     size_t made_ = 0;                         // notes whose gems are made
+public:
+    size_t gemsMade() const { return made_; }
+    void makeGems(double now);
+private:
     size_t win_ = 0;                          // the current phrase window (index into t_.phrases)
     size_t phraseBegin_ = 0, phraseEnd_ = 0;  // the phrase array walked: [begin, end) of t_.phrases
     double gemLeadMs_ = 1500;

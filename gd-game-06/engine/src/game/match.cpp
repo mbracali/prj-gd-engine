@@ -389,12 +389,14 @@ uint8_t Match::doubled(uint8_t f, int diff) const {
     }
 }
 
-void Match::fill(Side& s, int idx, double now) {
+void Match::fill(Side& s, double now) {
     if (!s.incremental) return;
-    // GH3's fill_input_array: a note enters the input array (L + 1000) ms
-    // before its time, from the chart of the difficulty in force [C
-    // 0x821044C8; gem_scroller params].
-    const double horizon = now + setup_.travelMs[size_t(idx)] + 1000.0;
+    // fill_input_array: a note enters the input array (T + 1000) ms before
+    // its time, T the gem lead ((scroll_time - destroy_time) x 1000 + gem
+    // offset), from the chart of the difficulty in force (gameplay-notes-r2.md
+    // G-23 follow-up 2 and the face-off notes: the same offset as the
+    // section iterator).
+    const double horizon = now + s.player->gemLeadMs() + 1000.0;
     BattleSide& b = s.battle;
     for (;;) {
         const NoteTrack& src = s.src[size_t(s.curDiff)];
@@ -402,20 +404,7 @@ void Match::fill(Side& s, int idx, double now) {
         if (p >= src.notes.size() || src.notes[p].time > horizon) break;
         TrackNote n = src.notes[p++];
         if (n.time <= s.filledTo) continue;  // passed while another difficulty was read
-        if (n.phrase >= 0) {
-            n.phrase += s.phraseOffset[size_t(s.curDiff)];
-            // battlemode_creation_selection: a phrase gem made while it is -1
-            // rolls it (battlemode_select / bossbattle_select); every phrase
-            // gem carries it as battle_gem, and the hit of the last one awards
-            // the last one's. A gem outside the phrases and a completed phrase
-            // set it back to -1, so a phrase made before the one ahead of it
-            // completes keeps that one's card [C 0x821217A0-0x82121A98,
-            // 0x82121B40, 0x8211E870, 0x8211F074].
-            if (b.selection < 0) b.selection = select(idx);
-            b.phraseCard[size_t(n.phrase)] = b.selection;
-        } else {
-            b.selection = -1;
-        }
+        if (n.phrase >= 0) n.phrase += s.phraseOffset[size_t(s.curDiff)];
         if (b.doubleUntil >= 0) {
             // Double Notes: HOPOs off, a fret added [C 0x821044C8].
             n.frets = doubled(n.frets, s.diff);
@@ -773,7 +762,7 @@ void Match::battleFrame(double now, double dt, std::array<FrameInput, 2>& in) {
 
 void Match::frame(double now, double dt, const std::array<FrameInput, 2>& live) {
     std::array<FrameInput, 2> in = live;
-    for (int i = 0; i < n_; ++i) fill(sides_[size_t(i)], i, now);
+    for (int i = 0; i < n_; ++i) fill(sides_[size_t(i)], now);
     for (int i = 0; i < n_; ++i) {
         Side& s = sides_[size_t(i)];
         if (s.bot) bossInput(s, now, dt, in[size_t(i)]);
@@ -810,6 +799,30 @@ void Match::frame(double now, double dt, const std::array<FrameInput, 2>& live) 
     // started sustain first; two started on the same frame: player 1's first
     // (its input step, which spawned it, runs after player 2's)
     // (gameplay-notes-r2.md G-33 follow-up 2).
+    // The gem iterator (per-frame update, before the scripts): the attack a
+    // phrase awards is chosen when its gems are created (gameplay-notes-r2.md
+    // G-23 follow-up 2 and the battle choice: battlemode_select at gem
+    // creation). battlemode_creation_selection: a phrase gem made while it
+    // is -1 rolls it (battlemode_select / bossbattle_select); every phrase
+    // gem carries it as battle_gem, and the hit of the last one awards the
+    // last one's. A gem outside the phrases and a completed phrase set it
+    // back to -1, so a phrase made before the one ahead of it completes
+    // keeps that one's card. Player 1, then player 2 (order: UNKNOWN).
+    if (battleMode())
+        for (int i = 0; i < n_; ++i) {
+            Side& s = sides_[size_t(i)];
+            s.player->makeGems(now);
+            BattleSide& b = s.battle;
+            for (; b.gemsSeen < s.player->gemsMade(); ++b.gemsSeen) {
+                const TrackNote& n = s.live.notes[b.gemsSeen];
+                if (n.phrase >= 0) {
+                    if (b.selection < 0) b.selection = select(i);
+                    if (size_t(n.phrase) < b.phraseCard.size()) b.phraseCard[size_t(n.phrase)] = b.selection;
+                } else {
+                    b.selection = -1;
+                }
+            }
+        }
     if (n_ > 1) {
         std::array<int, 2> order{0, 1};
         if (sides_[1].player->holdSpawnFrame() > sides_[0].player->holdSpawnFrame()) order = {1, 0};
