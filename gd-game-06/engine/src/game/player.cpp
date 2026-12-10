@@ -349,15 +349,19 @@ bool Player::stepSustain(Sustain& sus_, double now, double dt, const FrameInput&
         starWhammy(sus_, n, now, dt);
         return true;
     }
-    // Released (or killed): ends with no remainder (gameplay-guitar.md 4);
-    // health: complete if little was left [C 0x8211C9D0].
-    // Measured on the note's chart length (sustain-dropped tape, line 805:
-    // 436 ms, 218 ms left = 50% > whammy_min_hold_pct_short 35%: no gain;
-    // the shortened tail made it 33%) (MATCH G-24).
-    const double hold = std::max(1.0, double(n.length)), left = double(n.time) + double(n.length) - now;
-    const bool shortHold = hold < tu_.whammyMinHoldMuteMs;
-    if (left <= hold * tu_.whammyMinHoldPct / 100.0 || (shortHold && left <= hold * tu_.whammyMinHoldPctShort / 100.0))
-        changeHealth(true, now);
+    // Released (or killed): ends with no remainder (gameplay-guitar.md 4).
+    // The meter gain of a released sustain (gameplay-guitar.md 4, MATCH G-24):
+    // heldMs = the release frame's song time - the note's chart time, against
+    // the chart length (not shortened by S); the strike time plays no part.
+    // The disc's 35% short value does not fit the tapes (sustain-pct).
+    const double length = std::max(1.0, double(n.length)), heldMs = now - double(n.time);
+    // The short/long split: UNKNOWN between 886 and 1,062 ms; 974 chosen (midpoint).
+    constexpr double kSplitMs = 974;
+    // Short notes: gain at 0.6983 x length, none at 0.6956: UNKNOWN inside;
+    // 0.697 chosen. Long notes: gain at 0.9220, none at 0.8780; 0.90 chosen
+    // (the disc's 10% minimum-hold value).
+    constexpr double kShortFraction = 0.697, kLongFraction = 0.90;
+    if (heldMs >= length * (length <= kSplitMs ? kShortFraction : kLongFraction)) changeHealth(true, now);
     events_.push_back({PlayerEvent::Kind::SustainLost, sus_.note, now});
     return false;
 }
