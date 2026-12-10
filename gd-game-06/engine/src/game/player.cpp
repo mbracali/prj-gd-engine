@@ -205,7 +205,8 @@ void Player::hit(size_t i, double now, bool tap) {
     if (n.phrase >= 0 && !missedPhrase_[size_t(n.phrase)]) events_.push_back({PlayerEvent::Kind::StarHit, int(i), now});
     // A sustained note's health gain waits for the end of its sustain [C 0x82110E8C].
     if (n.sustain) {
-        sus_ = Sustain{int(i), double(n.time), double(n.time) + n.holdMs, 0, 0.0f, now + kSustainPointLeadMs, double(n.length) - 0.25 * double(t_.firstBeatMs), false};
+        live_.clear();  // a strike replaces the held sustain
+        live_.push_back(Sustain{int(i), double(n.time), double(n.time) + n.holdMs, 0, 0.0f, now + kSustainPointLeadMs, double(n.length) - 0.25 * double(t_.firstBeatMs), false});
         overstrummed_ = false;  // the sustain's start clears 0x829E4C80[player] [C 0x82106B84]
     } else {
         changeHealth(true, now);
@@ -225,8 +226,12 @@ void Player::hit(size_t i, double now, bool tap) {
 }
 
 void Player::updateSustain(double now, double dt, const FrameInput& in) {
-    if (sus_.note < 0 || sustainStepped_) return;
+    if (live_.empty() || sustainStepped_) return;
     sustainStepped_ = true;  // one step a frame, even when a strike took it early (hit)
+    std::erase_if(live_, [&](Sustain& s) { return !stepSustain(s, now, dt, in); });
+}
+
+bool Player::stepSustain(Sustain& sus_, double now, double dt, const FrameInput& in) {
     const TrackNote& n = t_.notes[size_t(sus_.note)];
     const bool held = n.chord() ? chordShape(in.frets, n.frets) : highest(in.frets) == n.frets;  // [C 0x8211C9D0]
     const int mult = st_.multiplier();
@@ -266,8 +271,7 @@ void Player::updateSustain(double now, double dt, const FrameInput& in) {
                     if (n.maxSustainPoints > sus_.awarded) addScore(double(n.maxSustainPoints - sus_.awarded) * mult);
                     changeHealth(true, now);
                     events_.push_back({PlayerEvent::Kind::SustainDone, sus_.note, now});
-                    sus_ = Sustain{};
-                    return;
+                    return false;
                 }
             }
         }
@@ -280,7 +284,7 @@ void Player::updateSustain(double now, double dt, const FrameInput& in) {
         // co-op add, not measured).
         if (rules_.starPower && n.phrase >= 0 && !missedPhrase_[size_t(n.phrase)] && !st_.starPowerActive && whammying_)
             addStarPower(float((rules_.coop ? tu_.starPowerWhammyAddCoop : kStarWhammyGain) * dt / std::max(1.0f, t_.beatAt(float(now)))));
-        return;
+        return true;
     }
     // Released (or killed): ends with no remainder (gameplay-guitar.md 4);
     // health: complete if little was left [C 0x8211C9D0].
@@ -289,7 +293,7 @@ void Player::updateSustain(double now, double dt, const FrameInput& in) {
     if (left <= hold * tu_.whammyMinHoldPct / 100.0 || (shortHold && left <= hold * tu_.whammyMinHoldPctShort / 100.0))
         changeHealth(true, now);
     events_.push_back({PlayerEvent::Kind::SustainLost, sus_.note, now});
-    sus_ = Sustain{};
+    return false;
 }
 
 void Player::updateStarPower(double now, double dt, const FrameInput& in) {

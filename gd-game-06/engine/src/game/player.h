@@ -102,7 +102,7 @@ public:
     // gems now (star_miss_note) [C 0x8211F56C].
     bool phraseLost(int phrase) const { return phrase >= 0 && size_t(phrase) < missedPhrase_.size() && missedPhrase_[size_t(phrase)]; }
     // The note index whose sustain is held, or -1.
-    int sustaining() const { return sus_.note; }
+    int sustaining() const { return live_.empty() ? -1 : live_.back().note; }
     // A mid-song start: the notes before `ms` are passed over (not judged;
     // their Star Power phrases cannot be completed).
     void startAt(double ms);
@@ -135,6 +135,9 @@ private:
         st_.score = int64_t(st_.scoreExact);
     }
     void updateSustain(double now, double dt, const FrameInput& in);
+    struct Sustain;
+    // One frame of one live sustain; false once it has ended.
+    bool stepSustain(Sustain& s, double now, double dt, const FrameInput& in);
     void updateStarPower(double now, double dt, const FrameInput& in);
 
     const NoteTrack& t_;
@@ -189,5 +192,8 @@ private:
         double point = 0;         // the previous point: song time + 50 ms
         double countdown = 0;     // chart length - 108.5 ms, ms
         bool counting = false;    // the countdown runs from the first paying frame
-    } sus_;
+    };
+    // The live sustains, oldest first. A strike still replaces them (one at
+    // most); kept a list for the overlapping-sustain case (pending research).
+    std::vector<Sustain> live_;
 };
