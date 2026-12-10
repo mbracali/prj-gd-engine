@@ -12,7 +12,13 @@ String compares with a WString. Needed: is a String equal to a WString with the
 same characters, and is an empty one equal to an empty other? Is the "no band
 named yet" test written against the empty String or the empty WString?
 
-Status: not implemented; waiting for an answer from the spec owner.
+Status: ANSWERED (research, 2026-12-10). See gameplay-notes-r2.md, "Notes
+round 27", Q1, and modes.md 3 Start.
+- `=` between a String and a WString compares the characters (the wide side
+  is converted). So '' = WString '' is true, in either order.
+- The test is `not (name = <empty WString>)`. A never-named slot has the
+  default `name = ''`, an empty String, so it counts as unnamed. A new save
+  opens band name entry. The engine VM needs that cross-type rule.
 
 ## Q2. Quickplay fail menu: when it takes input, and the Retry restart's frames
 
@@ -63,7 +69,24 @@ Questions:
 5. Does a retry reload the venue or song? If it does, how many frames does
    that take?
 
-Status: not implemented. The replay (tests/replay.cpp) runs `Match` +
+Status: ANSWERED from code (research, 2026-12-10). See gameplay-notes-r2.md,
+"Notes round 27", Q2, and screens.md 2.1. In short:
+1. The menu takes input from H (the frame after the pause frame). Choose
+   fires on a new press only.
+2. Focus starts on Retry and wraps. Strum = d-pad up/down moves the focus,
+   but a fret newly pressed on the same frame takes the frame's direction
+   slot, so the strum's move is lost. Every tape strum between H and L had
+   a new orange press with it.
+3. Retry runs `restart_song` (fast intro 3000 ms, clock -3.000).
+4. Frames:
+   - L + 2 = the kill's 2-game-frame wait;
+   - 4 slow-motion deltas = p stream polls (2 in the lab) + 1 crowd-sound
+     wait + 1 transition wait;
+   - the unpause comes 1 frame later.
+   Open: the meter line (code L + 5, tape L + 4), and the poll count at
+   30 fps.
+5. No venue or song-pak reload. The streams, band and crowd are re-created.
+Earlier status: not implemented. The replay (tests/replay.cpp) runs `Match` +
 `SongEnd` headless. The app's FrontEnd runs the fail menu from the
 scripts, but on wall-clock time with a worker preload, so it cannot give
 these frame counts.

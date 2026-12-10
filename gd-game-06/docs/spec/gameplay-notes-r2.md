@@ -1916,3 +1916,188 @@ sees no 0.001 frames on the song clock. This round replaces it.
 - The "383 ms unscaled wait" fit is not needed: no unscaled wait exists
   on this path (Round 25), and the float drift gives the sign and most
   of the size.
+
+## Notes round 27 (String vs WString equality; fail menu timing; cash screen after LEAVE)
+
+### Q1. `=` between a String and a WString
+
+- The script expressions use two equality operators: `=` and `!=`
+  (`!=` is the negation of `=`). The `==` token is not supported by the
+  expression evaluator ("Operator not supported"). No script on the disc
+  uses it.
+- `=` compares the two values by type pair:
+  - String = String: byte-by-byte, case-sensitive, up to and including
+    the terminator.
+  - String = WString (String on the left): the WString is first
+    converted to UTF-8 (at most 99 bytes plus the terminator). The bytes
+    are then compared as String = String.
+  - WString = String (WString on the left): each byte of the String
+    becomes one 16-bit character (no UTF-8 decoding). The two wide
+    strings are then compared character by character.
+  - WString = WString: 16-bit characters, character by character.
+  - Any other type paired with a String or WString: not equal.
+- So a String and a WString with the same ASCII characters are equal, in
+  either order. An empty String `''` equals an empty WString. Outside
+  ASCII the two orders can disagree (UTF-8 on one side, byte widening
+  on the other). A WString that needs more than 99 UTF-8 bytes is cut
+  off with no terminator, so the result is undefined. No disc path
+  reaches either case.
+- The "no band named yet" test (`main_menu_get_any_band_names_exist`):
+  - for each of the career band slots, it reads the slot's `name` tag
+    and tests `not (name = <empty WString>)`. The first slot with a
+    non-empty name returns `name_exists = 1`;
+  - a slot that was never named has the default band tags' `name = ''`,
+    which is an empty plain String. String '' = WString '' is equal, so
+    that slot counts as unnamed;
+  - so on a new save `name_exists = 0` and Career opens
+    `career_enter_band_name_fs` (band name entry), not band choice.
+- So the test is written against the empty WString (the literal). The
+  value it is given is the empty String (the default tag).
+
+### Q2. Quickplay fail menu: input and the Retry restart
+
+Frame names: P = the frame the song-lost transition ends and the game
+pauses (the last line whose song time moved). H = P + 1 (the tape's
+first held line). L = the frame the Retry press is taken.
+
+1. When the menu takes input
+   - On frame P, the song-lost script pauses the game and starts the
+     `fail_song` flow action at once. That action builds the whole fail
+     menu in the same frame (no waits) and pauses again at its end.
+   - Controller events for a frame are sent before that frame's scripts
+     run. So frame P's presses find no menu. The first frame whose
+     presses reach the menu is P + 1 = H, which is the tape's line H.
+   - Menu events come from presses, not from held buttons. Each newly
+     pressed button that has a mapping sends its event once (green / A
+     = choose). A held green does not send choose again. So green held
+     from before H counts only after a release and a new press.
+   - This matches the tapes: Retry on the first new green press on or
+     after H.
+2. Focus and the strum
+   - Items in quickplay: RETRY SONG, NEW SONG, QUIT. Career adds
+     PRACTICE for a non-boss song. A boss song played with a guitar
+     controller adds TUTORIAL. These extra items come second, after
+     RETRY SONG.
+   - Default focus: the first item, RETRY SONG. The list wraps, since
+     the menu is built without `no_wrap`.
+   - Up / down events come from the d-pad. Strum down is d-pad down, so
+     it moves to the next item, and strum up to the previous one. With
+     lefty flip on a guitar, up and down are swapped.
+   - A direction sends its event on the first frame of the press. While
+     it stays held, it repeats after an initial delay. The delay values
+     are UNKNOWN; the tapes never hold a strum that long.
+   - Each frame has one direction slot. If any mapped button (any fret:
+     green A, red B, yellow Y, blue X, orange LB; also Back) is newly
+     pressed on that frame, the first such button's event takes the
+     slot and the direction event is lost.
+   - The tapes: each strum between H and L (seed7 5181 and 14116,
+     seed10 11648) comes with a new orange press, so its "down" is
+     lost. seed10 11649 is the same strum still held, which does not
+     repeat yet. seed7 1118 has green and strum together, so choose
+     takes the slot. A strum alone on a frame between H and L would
+     have moved the focus to NEW SONG. The tapes have no such frame.
+3. What Retry runs (quickplay)
+   - Retry's choose handler: stop the fail sounds, unpause, flow action
+     `select_retry` (the fail menu is destroyed and the state becomes
+     the play-song state), then the script `restart_song`.
+   - `restart_song`:
+     - shows the loading screen (restart mode). This makes 2 script
+       random draws: one picks the tip source and one picks the tip;
+     - starts the single-player session;
+     - stops the crowd fail sound;
+     - picks the transition: fast intro. In career, an encore song uses
+       restart encore and a boss song restart boss. All three are
+       3000 ms;
+     - calls `restart_gem_scroller` with the same song, difficulties and
+       start time.
+   - `restart_gem_scroller`, in order:
+     - pauses the game;
+     - kills the song (`kill_gem_scroller`, restarting: rendering is not
+       stopped). It waits 2 game frames before its last step;
+     - starts the song exactly like a first start (`start_gem_scroller`);
+     - simulates a Start press. With the game paused, this spawns the
+       unpause script, which waits 1 game frame and then unpauses.
+   - So the clock is set to (start time 0 - 3000) / 1000 = -3.000.
+4. Frame by frame (line N's song time is read after frame N's scripts)
+   - L: the handler runs. The game ends the frame paused. The kill's
+     2-frame wait starts.
+   - L + 1: still waiting. Song time held.
+   - L + 2: the kill ends and the song start begins:
+     - slow motion 0.001;
+     - clock -3.000 (the set-back);
+     - then band, crowd and song set-up;
+     - then the stream preload, which polls once per game frame until
+       each audio stream is ready.
+   - Once the streams are ready, the per-player set-up runs `crowd_reset`:
+     - it sets the crowd values to 1.0;
+     - it changes the crowd loop sound, which waits 1 game frame;
+     - then it sets the player's meter to 1.
+   - Then the intro transition starts, 1 game frame is waited, the
+     loading screen is destroyed, and slow motion goes back to the speed
+     factor (frame S).
+   - On S the unpause script starts. It unpauses on S + 1, after that
+     frame's timer step. S + 2 is the first moving line.
+   - The delta on line N is the one computed at the end of frame N - 1:
+     - L + 2 shows 1/60;
+     - L + 3 to S show 0.001 x 1/60;
+     - S + 1 shows 1/60 again.
+   - The tapes give S = L + 6:
+     - 4 slow-motion deltas;
+     - lines L + 2 to L + 7 at -3.000 (6 lines);
+     - L + 8 moving.
+   - The code gives S = L + 2 + p + 2, where p = stream-preload polls.
+     So p = 2 in the lab.
+   - Why 2 lines before the set-back: the kill's 2-game-frame wait.
+   - Why 6 lines at -3.000: the reset frame, then p + 2 frames to the
+     slow-motion reset, then 1 frame for the unpause.
+   - Why 4 slow-motion deltas: S - (L + 2) = p + 2.
+   - Meter: the code sets the player meter on frame L + 2 + p + 1 =
+     L + 5. The tapes show 1 from L + 4. UNKNOWN which of these holds:
+     - the meter column follows the crowd value set at the start of
+       `crowd_reset` (L + 4, before the 1-frame sound wait);
+     - or p is 1 and one more 1-frame wait comes after the meter, which
+       I did not find in the scripts.
+     Lab: log the crowd value and player 1's meter per frame over L to
+     L + 8.
+   - Speed 0.8: every wait on this path counts game frames. The slow
+     motion goes back to 0.8 instead of 1.0. So the frame counts are the
+     same, and the first moving step is the 0.8 delta.
+   - 30 fps:
+     - the game-frame waits give the same counts;
+     - p is a poll count against real loading time, so at 30 fps it may
+       be smaller (each frame lasts twice as long). UNKNOWN; lab.
+     - The 2 frames before the set-back and the 1 unpause frame do not
+       depend on speed or frame rate.
+5. Reload
+   - The venue is not reloaded: no level or zone load on this path.
+   - The song pak is not reloaded, because it is already the current
+     song's pak.
+   - Reloaded: the audio streams (preloaded again, p polls) and the
+     band, crowd models, camera cuts, highway and HUD. All of these are
+     re-created inside the frames above.
+   - In the lab, the press-to-moving time is 8 frames: L + 8 is the first
+     moving line.
+
+### Career: no cash screen after LEAVE
+
+- On the won song that leads to the encore, `Progression_SongWon` runs
+  first. It pays the cash (the band's `cash` tag, 300 in the walk) and
+  adds the same amount to the "new cash" counter.
+- The pre-encore transition then opens the encore confirmation screen.
+  That screen shows the new cash as its money text and sets the counter
+  to 0. The Aerosmith confirmation screen does the same.
+- LEAVE (only while the encore is ready) sends `quit`. The song is
+  killed and the results (newspaper) open.
+- Continue on the results runs `career_find_newspaper_successor`. In
+  order, it picks:
+  1. the online menu, in a network game;
+  2. the unlock screen, if a guitar was unlocked;
+  3. the cash screen, only if the new-cash counter is not 0;
+  4. otherwise autosave (`autosave` option 1) or the setlist.
+- After LEAVE the counter is already 0. So the original also skips the
+  cash screen: the results go to autosave or the setlist. The cash was
+  paid once and shown on the encore screen.
+- The counter is also cleared by:
+  - the cash screen itself (it shows and clears it);
+  - Quit from the career fail menu;
+  - the debug unlock scripts.

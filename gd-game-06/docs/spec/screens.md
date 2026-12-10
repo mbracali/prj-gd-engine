@@ -544,6 +544,34 @@ screens.
 | `quickplay_toprockers_fs` | `create_top_rockers_menu` (menu_top_rockers.qb) | - | continue -> quickplay_autosave_fs |
 | `quickplay_autosave_fs` | `memcard_sequence_begin_autosave` (guitar_memcard.qb) | - | memcard_sequence_save_success -> quickplay_setlist_fs; memcard_sequence_save_failed -> quickplay_setlist_fs |
 
+### 2.1 Menu input, the fail menu and the encore cash (notes round 27)
+
+- Menu events from the controller:
+  - Each newly pressed mapped button sends its event once per press.
+    On Xbox 360: A / green = choose, B / red = back, Y / yellow,
+    X / blue, LB / orange, Back. A held button sends nothing more.
+  - Up / down come from the d-pad (guitar strum = d-pad; lefty flip
+    swaps them). Each sends its event on the first frame of the press,
+    then repeats while held.
+  - A frame has one direction slot. A newly pressed mapped button on
+    the same frame takes it, and that frame's direction is lost.
+- A menu built by a frame's scripts first takes input on the next
+  frame. That frame's controller events were already sent.
+- Fail menu (`create_fail_song_menu`):
+  - items: RETRY SONG; then PRACTICE (career, non-boss song) or
+    TUTORIAL (boss song, guitar controller); then NEW SONG and QUIT;
+  - focus starts on RETRY SONG, and the list wraps;
+  - the menu is built on the frame the game pauses after the song-lost
+    transition. It takes input from the next frame.
+  - RETRY SONG: stop the fail sounds, unpause, `select_retry`, then
+    `restart_song`. Details are in gameplay-notes-r2.md, notes round
+    27, Q2.
+- Encore / Aerosmith confirmation screens:
+  - they show the just-won song's new cash and use it up;
+  - LEAVE (`quit`, only while the encore is ready) goes to the results;
+  - the results' `career_find_newspaper_successor` then finds no new
+    cash, so no cash screen follows LEAVE.
+
 ## 3. Screens
 
 ### 3.1 Where each screen's values are

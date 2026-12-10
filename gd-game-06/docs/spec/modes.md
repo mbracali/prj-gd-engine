@@ -71,6 +71,13 @@ in `research/MODES_EVIDENCE.md`.
 - No band named yet: `career_enter_band_name_fs`. Otherwise
   `career_choose_band_fs` (existing band, or a new one). There are 5
   band slots.
+  - "Named" means a slot's `name` tag is not equal to the empty
+    WString.
+  - A never-named slot has the default `name = ''`, an empty plain
+    String. The script `=` treats a String and a WString with the same
+    characters as equal, and two empty ones as equal.
+  - So a new save opens band name entry (gameplay-notes-r2.md, notes
+    round 27, Q1).
 - Difficulty select. Career progress is kept per band AND per
   difficulty: the tag set for (band, difficulty) is loaded here.
 - The progression rules are then registered and evaluated once.
@@ -173,7 +180,11 @@ in `research/MODES_EVIDENCE.md`.
 - Won:
   1. results (newspaper);
   2. an unlock screen if a guitar was unlocked;
-  3. the cash screen if cash was earned;
+  3. the cash screen if cash was earned and not already shown. The
+     encore (or Aerosmith) confirmation screen shows the song's cash
+     and uses it up. So after LEAVE the results go straight to
+     autosave / setlist with no cash screen. The cash is still paid
+     (notes round 27);
   4. autosave (the `autosave` option, default 1);
   5. setlist, or venue select after a tier unlock.
 - The tier completion movie plays when leaving the cash screen.
@@ -208,7 +219,12 @@ in `research/MODES_EVIDENCE.md`.
 - End:
   - won: results -> top rockers -> autosave -> setlist (or Try Again
     / Save and Try Again);
-  - failed: fail menu (Retry, New Song, Quit).
+  - failed: fail menu (Retry, New Song, Quit). The menu:
+    - takes input from the frame after the pause;
+    - focuses Retry first;
+    - fires choose on a new green press.
+    Retry runs `restart_song` (fast intro, clock -3.000). Frame counts
+    are in gameplay-notes-r2.md, notes round 27, Q2.
 - Progress: a 100 % hit sets that song's `percent100` tag. No stars,
   cash or unlocks come from quickplay.
 
