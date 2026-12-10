@@ -324,6 +324,16 @@ public:
         stage_ = Stage::TransitionWait, transitionMs_ = ms, lostOutro_ = true;
         wonT0_ = float(clockS) * 1000.0f, wonTimed_ = true;
     }
+    // p2_battle KO (a player's meter at 0 or less on frame F): SongFailed ->
+    // SongWon with battle_win = 1, which takes the plain song-won branch
+    // (Transition_Play songwon, Transition_Wait, pausegame): the single-play
+    // song-won rule unchanged, its 8000 ms timer from frame F's clock
+    // (gameplay-notes-r2.md Round 19).
+    void battleKo(double clockS) {
+        if (stage_ >= Stage::Transition) return;
+        stage_ = Stage::Transition, battle_ = false;
+        wonT0_ = float(clockS) * 1000.0f, wonTimed_ = true;
+    }
     // p2_battle: a song end with no fail takes GuitarEvent_SongWon_Spawned's
     // sudden-death branch: no transition; Wait 0.1 s (from the frame after
     // song_won), Wait 6 s (its start frame counted), then pausegame

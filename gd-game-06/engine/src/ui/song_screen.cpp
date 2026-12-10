@@ -601,6 +601,8 @@ void SongScreen::advance(Canvas& canvas, Mixer& mixer, float deltaS) {
     // which waits on the song time itself), so SongEnd only keeps the count.
     if (!practiceEnd_) {
         if (match_->outcome() == Match::Outcome::Failed && !lostStarted_) lostStarted_ = true, songEnd_.failed(lostMs_, now / 1000.0);
+        // A battle KO: the song-won transition from this frame (notes Round 19).
+        else if (match_->mode() == GameMode::Battle && match_->outcome() != Match::Outcome::None && match_->outcome() != Match::Outcome::Failed && !lostStarted_) lostStarted_ = true, songEnd_.battleKo(now / 1000.0);
         else if (match_->outcome() == Match::Outcome::None || lostStarted_) songEnd_.frame(deltaS, *match_, now / 1000.0);
     }
 }
