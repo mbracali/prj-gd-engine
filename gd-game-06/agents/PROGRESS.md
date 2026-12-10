@@ -31,7 +31,9 @@ continues from the first open gate below.
 | 2. Data | pass 12-09 | clean rebuild 0 warnings; --formattest 40176 of 40178 files read, 0 problems (not covered: default.xex, $SYSTEMUPDATE); tester speccheck2.py agrees, 4 of 4 corruptions caught; 5 random files per type (seeds 101584, 271828, 90210) OK; single-colour textures 1,055 = research | e9505ca |
 | 3. Boot | pass 12-09 | boot.md: legal 6.17 s, 4 movies at nominal length (start-to-start within the capture's error), 72 +-1 black frames after the intro with a 0.39 s sound fade, screen 6, attract 110.000 s, --nativetest 88/0, frame order 4.5; bundle gdul-1.1.18-linux (verify complete, 8 modules): disc recognised, Play to main menu 0 black frames, Explore 46 models | 5b35c7e |
 | 4. First song | pass 12-09 | --walktest quickplay PASS (0 black frames, audio clock -18.9 ms headless, +12.2 ms real time, no dropouts); song timer G-34 PASS (13 lead-ins); Explore plays and seeks songs on the bundle; 2 identical original tapes; --replay identical through line 10415 of 15648 | 5b35c7e / c2d3b15 |
-| 5..11 | open | | |
+| 5. Gameplay | in progress | MATCH 39/50, no DIFFERS; replay 100 of 102 identical (bot-slow song end pending) | |
+| 6. Screens | pass 12-10 | --uitest: 0 unsupported elements, 0 missing fonts, 226 flow states; mouseall 0 failures (177/177 on-screen menu items, 2805/2805 help pills, pause/quit screens); fuzz seeds 1-10 pass; HUD walks hud_1p/hud_coop/hud_faceoff/hud_battle 0 missing, 0 never drawn; 4-player HUD n/a (disc has 2 players max) | 7c0a861.. |
+| 7..11 | open | | |
 
 ### Provenance (where the code came from)
 
