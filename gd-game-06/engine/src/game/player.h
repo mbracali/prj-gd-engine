@@ -170,8 +170,13 @@ private:
     void overstrum(double now);
     void changeHealth(bool good, double now);
     void addStarPower(float amount);
-    void addScore(double points) {
-        st_.scoreExact += points * rules_.scoreScale;
+    // The score is a float32 sum (gameplay-notes-r2.md Round 14): each award
+    // adds f32(f32(f32(scale x unit) x mult) x gems). Sustain points pass
+    // their whole new points as `unit`, gems 1 (their k taken as the
+    // multiplier: UNKNOWN, chosen).
+    void addScore(float unit, int mult, int gems) {
+        const float delta = float(float(rules_.scoreScale * unit) * float(mult)) * float(gems);
+        st_.scoreExact = double(float(float(st_.scoreExact) + delta));
         st_.score = int64_t(st_.scoreExact);
     }
     void updateSustain(double now, double dt, const FrameInput& in);

@@ -236,7 +236,7 @@ private:
     void applyBossMisses(double now);
     int other(int i) const { return 1 - i; }
     uint8_t doubled(uint8_t frets, int diff) const;
-    static void scoreInfo(Side& s, const NoteTrack& t);
+    void scoreInfo(Side& s, const NoteTrack& t) const;
 
     MatchSetup setup_;
     const Tuning* tuning_ = nullptr;

@@ -220,7 +220,7 @@ void Player::hit(size_t i, double now, bool tap) {
         hitMult = Player::maxMultiplier ? 4 : r < 10 ? 1 : r < 20 ? 2 : r < 30 ? 3 : 4;
         if (st_.starPowerActive) hitMult *= 2;
     }
-    addScore(double(kPointsPerNote) * hitMult * n.fretCount());
+    addScore(float(kPointsPerNote), hitMult, n.fretCount());
     lastHitMask_ = n.frets;
     pendingMs_ = -1;
     if (tap) {
@@ -439,7 +439,7 @@ bool Player::stepSustain(Sustain& sus_, double now, double dt, const FrameInput&
             // 2. 2 or more whole points due: paid, unless that passes the total.
             const int due = int(sus_.acc) - sus_.awarded;
             if (due >= 2 && sus_.awarded + due <= n.maxSustainPoints) {
-                addScore(double(due) * mult);
+                addScore(float(due), mult, 1);
                 sus_.awarded += due;
             }
             // 3. The countdown; at 0 or less the rest of the total is paid and
@@ -449,7 +449,7 @@ bool Player::stepSustain(Sustain& sus_, double now, double dt, const FrameInput&
                 // (gameplay-notes-r2.md C).
                 sus_.countdown = std::fma(-float(dt / 1000.0), 1000.0f, sus_.countdown);
                 if (sus_.countdown <= 0) {
-                    if (n.maxSustainPoints > sus_.awarded) addScore(double(n.maxSustainPoints - sus_.awarded) * mult);
+                    if (n.maxSustainPoints > sus_.awarded) addScore(float(n.maxSustainPoints - sus_.awarded), mult, 1);
                     changeHealth(true, now);
                     events_.push_back({PlayerEvent::Kind::SustainDone, sus_.note, now});
                     return false;

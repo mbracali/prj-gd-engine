@@ -240,9 +240,13 @@ bool Match::start(const Chart& chart, const Tuning& tuning, const Globals* g, co
             }
             break;
         }
-        // Face-off's score scale: (base_p1 + base_p2) x 0.5 / base_p [C 0x8210B9A0].
-        if (setup.mode == GameMode::FaceOff && s.simBotScore > 0)
-            r.scoreScale = float((sides_[0].simBotScore + sides_[1].simBotScore) * 0.5 / s.simBotScore);
+        // Face-off's score scale (gameplay-notes-r2.md Round 14): h =
+        // f32(f32(s2 + s1) x 0.5), scale = f32(h / s_own), each sim_bot_score
+        // a float32; p2_faceoff and p2_pro_faceoff.
+        if ((setup.mode == GameMode::FaceOff || setup.mode == GameMode::ProFaceOff) && s.simBotScore > 0) {
+            const float h = float(float(float(sides_[1].simBotScore) + float(sides_[0].simBotScore)) * 0.5f);
+            r.scoreScale = h / float(s.simBotScore);
+        }
         r.endCredits = setup.endCredits;
         s.player->setRules(r);
         s.player->setSongLengthMs(SongEnd::endTimeMs(chart, setup.useCoopTracks));
@@ -266,21 +270,45 @@ bool Match::start(const Chart& chart, const Tuning& tuning, const Globals* g, co
     return true;
 }
 
-void Match::scoreInfo(Side& s, const NoteTrack& t) {
-    // CalcSongScoreInfo: base_score = 50 x frets a note plus its sustain's
-    // points (25 a beat); sim_bot_score the same at a perfect run's
-    // multiplier (x1 / x2 / x3 / x4 at 10 / 20 / 30); max_notes the notes
-    // [C 0x8210AF70, 0x8210B9A0].
-    // base_score as measured (G-30, MATCH.md): 50 x gems + each note's
-    // baseSustainPoints (dreampolice expert 55,869); the script's shortened
-    // rule (54,876.55) is not what the game uses.
+void Match::scoreInfo(Side& s, const NoteTrack& t) const {
+    // CalcSongScoreInfo (gameplay-notes-r2.md Round 14). base_score as
+    // measured (G-30, MATCH.md): 50 x gems + each note's baseSustainPoints.
     s.baseScore = baseScore(t);
-    int run = 0;
+    // sim_bot_score, float32 throughout: the notes counted (face-off: the
+    // player's own sections, the track already filtered; time >= the start
+    // time), the multiplier by the counted note's number (1-9 x1, 10-19 x2,
+    // 20-29 x3, then x4); each gem f32(50 x mult + sim); a sustain (L > 0.5
+    // x the first spacing and L > that x whammy_shorten) its fractional
+    // beats of the full length over the fret-bar grid, each piece
+    // f32(f32(piece / spacing) x 25 + acc), rounded half up once, then
+    // f32(points x mult + sim).
+    const float first = float(t.firstBeatMs);
+    const float shorten = tuning_ ? tuning_->whammyShorten : 0.25f;
+    const auto& fb = t.fretbars;
+    float sim = 0;
+    int c = 0;
     for (const TrackNote& n : t.notes) {
-        const double pts = 50.0 * n.fretCount() + (n.sustain ? n.maxSustainPoints : 0);
-        ++run;
-        s.simBotScore += pts * (run < 10 ? 1 : run < 20 ? 2 : run < 30 ? 3 : 4);
+        if (double(n.time) < setup_.startMs) continue;
+        ++c;
+        const float mult = c < 10 ? 1.0f : c < 20 ? 2.0f : c < 30 ? 3.0f : 4.0f;
+        for (int g = 0; g < n.fretCount(); ++g) sim = std::fma(50.0f, mult, sim);
+        const float L = float(n.length);
+        if (L > 0.5f * first && L - first * shorten > 0 && fb.size() >= 2) {
+            size_t i = 0;
+            while (i + 1 < fb.size() && fb[i + 1] <= n.time) ++i;
+            float acc = 0;
+            double rem = n.length, pos = n.time;
+            while (rem > 0 && i + 1 < fb.size()) {
+                const double piece = std::min(double(fb[i + 1]) - pos, rem);
+                const float q = float(piece) / float(fb[i + 1] - fb[i]);
+                acc = std::fma(q, 25.0f, acc);
+                rem -= piece, pos = fb[i + 1], ++i;
+            }
+            const int points = int(acc + 0.5f);
+            sim = std::fma(float(points), mult, sim);
+        }
     }
+    s.simBotScore = sim;
     s.maxNotes = int(t.notes.size());
 }
 
