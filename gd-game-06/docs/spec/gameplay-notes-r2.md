@@ -1843,3 +1843,76 @@ runs once per player status, and these are its rules.
   value per frame from the clock reset to `setslomo
   current_speedfactor`. Count the frames (L) and the song time that
   passes in them.
+
+## Round 26 (song end at slow speed: pre-reset frames and the float rule)
+
+The Round 25 "almost frozen window" explanation is withdrawn: the lab
+sees no 0.001 frames on the song clock. This round replaces it.
+
+### When `win_song` starts
+
+- `start_gem_scroller` resets the song clock (`reset_song_time`)
+  first. After it come the band and crowd set-up, `preload_song` (whose
+  `waitforpreload_stream` loops wait one `gameframe` per try until the
+  stream is ready), the score reset and the player set-up. Only then
+  does it spawn `gem_scroller`. `gem_scroller` spawns `win_song`
+  (`SpawnScriptLater`) as its last step.
+- So `win_song` and its waits begin after the clock reset. The pre-reset
+  frames (16 at 1.0, 12 at 0.8) are not counted by either wait.
+- If they were counted, 0.8 would end later (12 x 0.8/60 = 0.16 s
+  already paid against 16/60 = 0.2667 s), not earlier. The sign rules
+  it out.
+
+### E for the tape song
+
+- `dreampolice` has no `_ENDOFSONG` marker.
+- Expert guitar ends at 239551 ms; expert rhythm ends at 239757 ms;
+  the co-op arrays are empty. So E = 239757 ms.
+- With starttime -8000 ms: end_s = 247.757 s.
+
+### The float rule that makes 0.8 earlier
+
+- Both waits follow slow motion. Each frame the countdown loses the
+  scaled delta, and the result is stored as a 32-bit float.
+- The first tick that finds the remaining time smaller than the delta
+  zeroes it; the next such tick ends the wait. So a wait takes
+  (frames until the remainder is smaller than one delta) + 1 frames.
+- At 1.0 the delta is f32(1/60) = 0.016666668.
+  - End wait: 14867 frames. The real-number count is 247.757 x 60 =
+    14865.42, so the float steps add nothing.
+  - Song_Win_Delay: 121 frames.
+  - Total 14988 frames = 247.8000 s of song time.
+- At 0.8 the delta is f32(f32(1/60) x 0.8) = 0.013333335.
+  - Above 128 s the float spacing is 1/65536 s. Each step then rounds
+    to a loss of 0.013336182 s, 0.0000028 s more than the delta. So
+    the countdown runs fast.
+  - End wait: 18579 frames, 4 fewer than the real-number count (247.757
+    x 60 / 0.8 = 18581.77, so 18583 frames).
+  - Song_Win_Delay: 151 frames.
+  - Total 18730 frames = 247.7333 s of song time.
+- Result: `song_won` comes 66.7 ms earlier in song time at 0.8. This
+  holds whether the 0.8 delta is formed in single or double precision.
+  It also holds if one to five ticks at slow motion 0.001 come first:
+  each such tick adds one frame at both speeds.
+- 1.0 and 0.8 share the same arithmetic, so a port that keeps the
+  countdown as a 32-bit float that loses f32(frame time x slow motion)
+  each frame gets this shift on its own. No speed-specific rule is
+  needed.
+
+### Against the tape
+
+- Tape `song_won`: 241.7833 s at 1.0 = 14987 frames after the reset;
+  241.7067 s at 0.8 = 18728 frames after the reset.
+- Model (wait armed on the reset frame): 14988 and 18730 frames. That
+  is one frame later than the tape at 1.0 and two frames later at 0.8.
+- A fixed frame offset (set-up frames between reset and arming, the
+  frame the script resumes on) is the same at both speeds. With a -1
+  frame offset, 1.0 matches exactly and 0.8 is one 0.8 frame
+  (13.3 ms song time) late.
+- So the float rule explains 66.7 ms of the 76.7 ms. The last frame at
+  0.8 is UNKNOWN. It is not the pre-reset frames (wrong sign). Measured
+  frame times that are not exactly 1/60 would change the float drift;
+  whether the lab steps exactly f32(1/60) is UNKNOWN here.
+- The "383 ms unscaled wait" fit is not needed: no unscaled wait exists
+  on this path (Round 25), and the float drift gives the sign and most
+  of the size.
