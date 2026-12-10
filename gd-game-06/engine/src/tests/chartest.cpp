@@ -329,7 +329,14 @@ struct Sample {
 };
 
 // The stage played from the lead-in to `endMs` at `fps` (as ui/song_screen.cpp does), sampled every kCheckMs.
-std::vector<Sample> simulate(VenueStage& st, double endMs, int fps, int& offScreen, int& framed, std::string& offWhat) {
+// Shots the original frames with their member off screen (stage.md 2.5:
+// z_hof STAGE_High01's screenoffset -1.311 at FOV 37 turns the chest 24.3
+// degrees off centre, half the FOV being 18.5; lab-confirmed): their
+// checkpoints must be off screen, counted apart.
+bool expectedOffScreen(const std::string& zone, const std::string& shot) { return zone == "z_hof" && shot == "STAGE_High01"; }
+
+std::vector<Sample> simulate(VenueStage& st, double endMs, int fps, int& offScreen, int& framed, std::string& offWhat,
+                             const std::string& zone, int& expectedOff, int& expectedOn) {
     std::vector<Sample> out;
     const double t0 = -kLeadInMs;
     const int perCheck = int(std::lround(kCheckMs * fps / 1000.0));
@@ -366,7 +373,9 @@ std::vector<Sample> simulate(VenueStage& st, double endMs, int fps, int& offScre
                 const float th = std::tan(c.fov * 0.5f * 3.14159265f / 180.0f), tv = th / (16.0f / 9.0f);
                 on = z > 0.05f && std::fabs(x / z / th) <= 1.0f && std::fabs(y / z / tv) <= 1.0f;
             }
-            if (!on) {
+            if (expectedOffScreen(zone, nameOf(st.cameras().shot().name))) {
+                ++(on ? expectedOn : expectedOff);
+            } else if (!on) {
                 if (!offScreen) offWhat = nameOf(who) + " at " + std::to_string(int(t)) + " ms (" + nameOf(st.cameras().shot().name) + ")";
                 ++offScreen;
             }
@@ -850,8 +859,9 @@ int runCharTest(const std::string& discPath) {
         if (placed != a.band()->members().size()) fail(zone + ": " + std::to_string(a.band()->members().size() - placed) + " members without a waypoint");
         int offA = 0, framedA = 0, offB = 0, framedB = 0;
         std::string offWhat, offWhatB;
-        const std::vector<Sample> sa = simulate(a, songEnd, 60, offA, framedA, offWhat);
-        const std::vector<Sample> sb = simulate(b, songEnd, 240, offB, framedB, offWhatB);
+        int expOffA = 0, expOnA = 0, expOffB = 0, expOnB = 0;
+        const std::vector<Sample> sa = simulate(a, songEnd, 60, offA, framedA, offWhat, zone, expOffA, expOnA);
+        const std::vector<Sample> sb = simulate(b, songEnd, 240, offB, framedB, offWhatB, zone, expOffB, expOnB);
         size_t agree = 0;
         bool differ = sa.size() != sb.size();
         for (size_t i = 0; !differ && i < sa.size(); ++i) {
@@ -865,6 +875,9 @@ int runCharTest(const std::string& discPath) {
             }
             ++agree;
         }
+        if (expOffA || expOnA)
+            std::printf("chartest %s: %d checkpoints off screen as the original (STAGE_High01, stage.md 2.5)\n", zone.c_str(), expOffA);
+        if (expOnA) fail(zone + ": " + std::to_string(expOnA) + " checkpoints framed in STAGE_High01, which the original leaves off screen (stage.md 2.5)");
         if (offA) fail(zone + ": " + std::to_string(offA) + " of " + std::to_string(framedA) + " framed checkpoints lose their member, first " + offWhat);
         // Golden: the poses at 5, 30 and 60 s of song time.
         std::vector<float> all;

@@ -2,12 +2,10 @@
 // Guitar Dream Engine, https://github.com/mbracali/prj-gd-engine. See LICENSE and LICENSE-ADDITIONAL-TERMS.md.
 #include "render/venue_camera.h"
 #include <SDL3/SDL_log.h>
-#include <SDL3/SDL_stdinc.h>
 #include <cstdlib>
 
 #include <algorithm>
 #include <cmath>
-#include <cstring>
 #include <string>
 #include <limits>
 
@@ -685,16 +683,26 @@ void CameraDirector::scriptMorph(const qb::Struct& params, double ms) {
     haveMorph_ = true;
 }
 
-// lookat / lookatbone / screenoffset (notes V1): with an active look-at
-// the camera is first aimed straight at the target (the member's bone),
-// then turned by two angles in radians (float32): h = FOV x pi/360 (FOV
-// horizontal degrees), yaw = h x screenoffset.x about the camera's
-// vertical axis, pitch = (h / aspect) x screenoffset.y about its
-// horizontal axis; aspect = the render aspect. No tan, no clamp; without
-// a look-at screenoffset is ignored. Sign and order: the lab's z_hof
-// measurement (below), still switchable. I: the aim keeps the authored roll (the
+// stage.md 2.5 (lab: 110 shots in z_hof, z_JPPlay, z_MaxsKC fit within
+// 5e-7): Y = h x, P = (h / aspect) y, h = FOV x pi / 360, float32; the
+// rows become r1' = cosP r1 + sinP r2, r0' = cosY r0 + sinY sinP r1 -
+// sinY cosP r2, r2' = sinY r0 - cosY sinP r1 + cosY cosP r2 (pitch about
+// r0, then yaw about the new r1): in our local axes rot x Rx(P) x Ry(Y).
+// So x = -1 turns forward h toward -r0, y = +1 h / aspect toward -r1.
+Quat CameraDirector::applyScreenOffset(const Quat& rot, float fov, float x, float y) {
+    const float h = fov * 3.14159265f / 360.0f;
+    const float yaw = h * x, pitch = (h / aspect) * y;
+    const Quat ry{0, std::sin(yaw * 0.5f), 0, std::cos(yaw * 0.5f)};
+    const Quat rx{std::sin(pitch * 0.5f), 0, 0, std::cos(pitch * 0.5f)};
+    return mul(rot, mul(rx, ry));
+}
+
+// lookat / lookatbone / screenoffset (stage.md 2.5): with an active
+// look-at the camera is first aimed straight at the target (the member's
+// bone), then turned by applyScreenOffset. No tan, no clamp; without a
+// look-at screenoffset is ignored. I: the aim keeps the authored roll (the
 // least rotation from the authored forward); the HandCam smoothing rule
-// is UNKNOWN (notes V1 step 3) and not applied.
+// is UNKNOWN (notes V1 step 3) and not applied. lookatpos: not read yet.
 CamPose CameraDirector::aim(const CamPose& p, const Keyed& k0, const Keyed& k1, float mix, double ms) const {
     if (!lookup_) return p;
     const Keyed& k = mix < 0.5f || !k1.lookat ? k0 : k1;
@@ -720,30 +728,9 @@ CamPose CameraDirector::aim(const CamPose& p, const Keyed& k0, const Keyed& k1, 
         for (float& x : r) x /= n;
         aimed = mul(r, p.rot);
     }
-    // 2. The screen offset as angles (float32), applied as the lab measured
-    // on z_hof STAGE_High01 (fit 1.3e-4): pitch first, then yaw, on the
-    // camera rows r0, r1, r2 (= forward): r1' = cosP r1 + sinP r2, then
-    // r0' = cosY r0 - sinY r2'', r2' = sinY r0 + cosY r2''. In our local
-    // axes that is rot x Rx(P) x Ry(Y) (intrinsic: pitch about r0, then
-    // yaw about the new r1). x = -1.311 turns forward towards -r0.
-    // Kept switchable until JPPlay / MaxsKC confirm: GD06_SCREENOFFSET_SIGN
-    // "<x><y>" (+ / -, default "++") and GD06_SCREENOFFSET_ORDER "py"
-    // (default) or "yp" (yaw first).
-    static const std::string sign = [] {
-        const char* e = SDL_getenv("GD06_SCREENOFFSET_SIGN");
-        return std::string(e && std::strlen(e) >= 2 ? e : "++");
-    }();
-    static const bool yawFirst = [] {
-        const char* e = SDL_getenv("GD06_SCREENOFFSET_ORDER");
-        return e && std::string(e) == "yp";
-    }();
-    const float h = p.fov * 3.14159265f / 360.0f;
-    const float yaw = (sign[0] == '-' ? -1.0f : 1.0f) * h * so[0];
-    const float pitch = (sign[1] == '-' ? -1.0f : 1.0f) * (h / aspect) * so[1];
-    const Quat ry{0, std::sin(yaw * 0.5f), 0, std::cos(yaw * 0.5f)};
-    const Quat rx{std::sin(pitch * 0.5f), 0, 0, std::cos(pitch * 0.5f)};
+    // 2. The screen offset turn (stage.md 2.5).
     CamPose out = p;
-    out.rot = yawFirst ? mul(aimed, mul(ry, rx)) : mul(aimed, mul(rx, ry));
+    out.rot = applyScreenOffset(aimed, p.fov, so[0], so[1]);
     return out;
 }
 

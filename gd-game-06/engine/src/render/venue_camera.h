@@ -133,8 +133,11 @@ private:
 public:
     // The script VM's generator A for every director (App sets it; null: each director's own).
     static inline ScriptRandom* sharedGen = nullptr;
-    // The render aspect the screenoffset pitch divides by (notes V1; 16:9).
+    // The render aspect the screenoffset pitch divides by (stage.md 2.5: 16:9).
     static inline float aspect = 16.0f / 9.0f;
+    // A look-at camera's rotation turned by screenoffset (x, y) at FOV `fov`
+    // (horizontal degrees) (stage.md 2.5).
+    static Quat applyScreenOffset(const Quat& rot, float fov, float x, float y);
 
 private:
     uint32_t random(uint32_t n);

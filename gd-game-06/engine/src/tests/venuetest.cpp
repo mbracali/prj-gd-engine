@@ -8,7 +8,9 @@
 #include <cmath>
 #include <cstdio>
 #include <cstdlib>
+#include <cstring>
 #include <exception>
+#include <fstream>
 #include <memory>
 #include <string>
 #include <utility>
@@ -20,6 +22,7 @@
 #include "game/chart.h"
 #include "render/hud2d.h"
 #include "render/renderer.h"
+#include "render/venue_camera.h"
 #include "render/venue_stage.h"
 #include "script/globals.h"
 
@@ -198,8 +201,116 @@ int checkScoreBulbs() {
     return bad;
 }
 
+// stage.md 2.5's lab camera records (<venue>_dreampolice_bot.jsonl: fov,
+// the rows before / after the screen offset): each record's offset is read
+// back from two components (sin Y = r2'.r0, sin P = r1'.r2), our
+// applyScreenOffset turns the pre rows by it, and all nine row components
+// must match the post rows (the lab fit: 5e-7; checked within 2e-6, as
+// the offset read back carries the records' rounding). The three V1 shots
+// (their first tape line, `tick`) must read back the disc's offsets to 3
+// decimals. No records: skipped.
+int checkScreenOffsetRecords() {
+    const char* home = SDL_getenv("HOME");
+    if (!home) return 0;
+    const std::string dir = std::string(home) + "/.local/share/gd-engine/tapes/gd06/stage/cam/";
+    struct V1Shot {
+        const char* venue;
+        int line;
+        float x, y;
+    };
+    const V1Shot v1[] = {{"z_hof", 873, -1.311f, 0.275f}, {"z_JPPlay", 7728, -0.382f, -0.462f}, {"z_MaxsKC", 4263, 0.000f, -0.922f}};
+    auto quatOf = [](const float r[3][3]) {
+        // R's columns are the rows r0, r1, r2 (rotate(q, e_i) = r_i).
+        const float m00 = r[0][0], m11 = r[1][1], m22 = r[2][2];
+        auto M = [&](int i, int j) { return r[j][i]; };  // M(i, j): row i, column j
+        venue::Quat q;
+        const float tr = m00 + m11 + m22;
+        if (tr > 0) {
+            const float s = std::sqrt(tr + 1.0f) * 2;
+            q = {(M(2, 1) - M(1, 2)) / s, (M(0, 2) - M(2, 0)) / s, (M(1, 0) - M(0, 1)) / s, 0.25f * s};
+        } else if (m00 > m11 && m00 > m22) {
+            const float s = std::sqrt(1.0f + m00 - m11 - m22) * 2;
+            q = {0.25f * s, (M(0, 1) + M(1, 0)) / s, (M(0, 2) + M(2, 0)) / s, (M(2, 1) - M(1, 2)) / s};
+        } else if (m11 > m22) {
+            const float s = std::sqrt(1.0f + m11 - m00 - m22) * 2;
+            q = {(M(0, 1) + M(1, 0)) / s, 0.25f * s, (M(1, 2) + M(2, 1)) / s, (M(0, 2) - M(2, 0)) / s};
+        } else {
+            const float s = std::sqrt(1.0f + m22 - m00 - m11) * 2;
+            q = {(M(0, 2) + M(2, 0)) / s, (M(1, 2) + M(2, 1)) / s, 0.25f * s, (M(1, 0) - M(0, 1)) / s};
+        }
+        return q;
+    };
+    auto floatsAfter = [](const std::string& l, const char* key, float* out, int n) {
+        size_t at = l.find(std::string("\"") + key + "\":");
+        if (at == std::string::npos) return false;
+        at = l.find_first_of("-0123456789", at + std::strlen(key) + 3);
+        for (int i = 0; i < n; ++i) {
+            if (at == std::string::npos) return false;
+            char* end = nullptr;
+            out[i] = std::strtof(l.c_str() + at, &end);
+            at = l.find_first_of("-0123456789", size_t(end - l.c_str()));
+        }
+        return true;
+    };
+    int bad = 0, records = 0, venues = 0;
+    bool v1Found[3] = {false, false, false};  // a record of that gameplay tick reads back the disc's offset
+    double worst = 0;
+    for (const char* venueName : {"z_hof", "z_JPPlay", "z_MaxsKC"}) {
+        std::ifstream f(dir + venueName + "_dreampolice_bot.jsonl");
+        if (!f) continue;
+        ++venues;
+        std::string l;
+        int lineNo = 0;
+        while (std::getline(f, l)) {
+            ++lineNo;
+            float fov = 0, pre[16], post[16], applied = 1;
+            if (!floatsAfter(l, "fov", &fov, 1) || !floatsAfter(l, "pre", pre, 16) || !floatsAfter(l, "post", post, 16)) continue;
+            floatsAfter(l, "offset_applied", &applied, 1);
+            float r[3][3], rp[3][3];
+            for (int i = 0; i < 3; ++i)
+                for (int j = 0; j < 3; ++j) r[i][j] = pre[i * 4 + j], rp[i][j] = post[i * 4 + j];
+            auto dot = [](const float* a, const float* b) { return a[0] * b[0] + a[1] * b[1] + a[2] * b[2]; };
+            const float h = fov * 3.14159265f / 360.0f;
+            const float yaw = std::asin(std::clamp(dot(rp[2], r[0]), -1.0f, 1.0f));
+            const float pitch = std::asin(std::clamp(dot(rp[1], r[2]), -1.0f, 1.0f));
+            const float x = applied != 0 ? yaw / h : 0, y = applied != 0 ? pitch * venue::CameraDirector::aspect / h : 0;
+            const venue::Quat q = venue::CameraDirector::applyScreenOffset(quatOf(r), fov, x, y);
+            double err = 0;
+            for (int i = 0; i < 3; ++i) {
+                venue::Vec3 e{0, 0, 0};
+                e[size_t(i)] = 1;
+                const venue::Vec3 row = venue::rotate(q, e);
+                for (int j = 0; j < 3; ++j) err = std::max(err, double(std::fabs(row[size_t(j)] - rp[i][j])));
+            }
+            ++records, worst = std::max(worst, err);
+            if (err > 2e-6) {
+                if (++bad <= 5) std::printf("venuetest: screenoffset %s line %d: rows differ by %.2g (fov %.1f, offset %.4f, %.4f)\n", venueName, lineNo, err, fov, x, y);
+            }
+            float tick = -1;
+            floatsAfter(l, "tick", &tick, 1);
+            for (size_t k = 0; k < std::size(v1); ++k)
+                if (v1[k].venue == std::string(venueName) && int(tick) == v1[k].line && std::fabs(x - v1[k].x) <= 5e-4f &&
+                    std::fabs(y - v1[k].y) <= 5e-4f)
+                    v1Found[k] = true;
+        }
+    }
+    if (!venues) {
+        std::printf("venuetest: screenoffset: no lab camera records in %s (skipped)\n", dir.c_str());
+        return 0;
+    }
+    for (size_t k = 0; k < std::size(v1); ++k)
+        if (!v1Found[k]) {
+            ++bad;
+            std::printf("venuetest: screenoffset %s tick %d: no record reads back the disc's offset %.3f, %.3f\n", v1[k].venue, v1[k].line, v1[k].x, v1[k].y);
+        }
+    std::printf("venuetest: screenoffset: %d of %d lab camera records (%d venues) match stage.md 2.5 (worst %.2g)\n", records - bad, records, venues, worst);
+    std::fflush(stdout);
+    return bad;
+}
+
 int runVenueTest(const std::string& discPath) {
     if (checkScoreBulbs()) return 1;
+    if (checkScreenOffsetRecords()) return 1;
     std::string error;
     auto disc = Disc::open(discPath, error);
     if (!disc) {
