@@ -2,6 +2,8 @@
 // Guitar Dream Engine, https://github.com/mbracali/prj-gd-engine. See LICENSE and LICENSE-ADDITIONAL-TERMS.md.
 #pragma once
 
+#include <functional>
+
 #include "script/random.h"
 
 #include <array>
@@ -274,13 +276,20 @@ public:
     static double lostTransitionMs(const Globals& g);
     // `leadInStartMs`: the song timer's value before its first step.
     void start(double endMs, double leadInStartMs, double winDelayMs, double transitionMs) {
+        auto movie = std::move(slot1MoviePlaying);
         *this = SongEnd{};
+        slot1MoviePlaying = std::move(movie);
         endMs_ = endMs, leadInStartMs_ = leadInStartMs, winDelayMs_ = winDelayMs, transitionMs_ = transitionMs;
     }
     // One game frame (after the song timer's step and the judge), `deltaS`
     // its frame time (0 while the game is paused by the pause menu: the
     // waits do not move). True on the frame song_won is broadcast.
     bool frame(float deltaS, Match& m);
+    // Whether a movie plays in texture slot 1 on the frame the long wait ends
+    // (gameplay-notes-r2.md E): win_song's KillMovie then holds the script one
+    // frame; with none the song-win delay starts on that frame. Asked once,
+    // on that frame. Unset: a movie plays (the dreampolice / movinout tapes).
+    std::function<bool()> slot1MoviePlaying;
     // A walk's forced end: song_won on this frame.
     void forceWon();
     // The song failed on this frame: the song-lost transition's `ms`, counted
@@ -298,6 +307,7 @@ public:
 
 private:
     enum class Stage { Start, ToEnd, MovieStop, WinDelay, Transition, TransitionWait, Paused };
+    bool longWaitEnded(float deltaS);
     // A script wait of `ms` (truncated to whole ms): each frame's delta is
     // added to its elapsed seconds as a 32-bit float, the frame it starts on
     // included; it ends on the first frame the sum reaches the length

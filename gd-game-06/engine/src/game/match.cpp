@@ -813,10 +813,10 @@ bool SongEnd::frame(float deltaS, Match& m) {
         // lab's runs have 1/60 s on both.)
         wait(Stage::ToEnd, endMs_ - leadInStartMs_);
         add(deltaS);
-        if (add(deltaS)) stage_ = Stage::MovieStop;
+        if (add(deltaS)) return longWaitEnded(deltaS);
         return false;
     case Stage::ToEnd:
-        if (add(deltaS)) stage_ = Stage::MovieStop;  // the slot-1 movie stops; the script goes on next frame
+        if (add(deltaS)) return longWaitEnded(deltaS);
         return false;
     case Stage::MovieStop:  // the win movie preloaded; the song-win delay counts this frame
         wait(Stage::WinDelay, winDelayMs_);
@@ -842,6 +842,19 @@ bool SongEnd::frame(float deltaS, Match& m) {
         return false;
     case Stage::Paused: return false;
     }
+    return false;
+}
+
+bool SongEnd::longWaitEnded(float deltaS) {
+    // win_song's KillMovie (texture slot 1): with a movie playing the script
+    // goes on next frame; with none the song-win delay starts on this frame
+    // (gameplay-notes-r2.md E).
+    if (!slot1MoviePlaying || slot1MoviePlaying()) {
+        stage_ = Stage::MovieStop;
+        return false;
+    }
+    wait(Stage::WinDelay, winDelayMs_);
+    add(deltaS);
     return false;
 }
 
