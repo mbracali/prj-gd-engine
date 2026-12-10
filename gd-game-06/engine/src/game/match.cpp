@@ -204,6 +204,7 @@ bool Match::start(const Chart& chart, const Tuning& tuning, const Globals* g, co
         s.player = std::make_unique<Player>(s.live, tuning, s.diff, setup.noFail && !(setup.mode == GameMode::Boss && i == 1),
                                             setup.inputOffsetMs);
         s.player->setGemLeadMs(gemLeadMs(g, s.diff, n_ > 1, setup.lagCalibration));
+        if (s.incremental) s.player->setPhraseRange(size_t(s.phraseOffset[size_t(s.diff)]), s.src[size_t(s.diff)].phrases.size());
     }
     // The rules per mode.
     for (int i = 0; i < n_; ++i) {

@@ -53,9 +53,7 @@ int PlayerStats::multiplier() const {
 
 Player::Player(const NoteTrack& track, const Tuning& tuning, int difficulty, bool noFail, float inputOffsetMs)
     : t_(track), tu_(tuning), diff_(std::clamp(difficulty, 0, 3)), noFail_(noFail), offsetMs_(inputOffsetMs) {
-    lostPhrase_.assign(t_.phrases.size(), false);
-    for (size_t k = 1; k < t_.phrases.size(); ++k)
-        if (t_.phrases[k].time < t_.phrases[k - 1].time) windowed_ = false;
+    phraseEnd_ = t_.phrases.size();
     histTime_.fill(-1e18);
 }
 
@@ -144,12 +142,8 @@ void Player::miss(size_t i, double now) {
     // 0x8211E8B8, 0x82102830].
     const bool lost = i < made_ && gemStar_[i];
     if (lost) {
-        if (windowed_) {
-            if (inWindow(double(n.time))) ++win_;
-        } else if (n.phrase >= 0) {
-            lostPhrase_[size_t(n.phrase)] = true;
-        }
-        starMissNote(n.phrase);
+        if (inWindow(double(n.time))) ++win_;
+        starMissNote();
     }
     changeHealth(false, now);
     // bum_note: a strum since the last hit or miss (0x829BA008: set by a
@@ -177,28 +171,18 @@ void Player::overstrum(double now) {
     // (Round 11).
     if (!t_.notes.empty()) {
         const size_t entry = std::min(cur_ > 0 ? cur_ - 1 : 0, t_.notes.size() - 1);
-        const int ph = t_.notes[entry].phrase;
         // Windowed: inside any phrase from the first up to the current
         // window (Round 8 text; dreampolice_expert_overstrum-phrase line
         // 2963: the window had passed the phrase, and star_miss_note still
         // turned its last gems plain, line 3035 pays nothing).
         const double at = double(t_.notes[entry].time);
-        bool inside = false, current = false;
-        if (windowed_) {
-            for (size_t k = 0; k <= win_ && k < t_.phrases.size() && !inside; ++k)
-                inside = at >= double(t_.phrases[k].time) && at < double(t_.phrases[k].time) + t_.phrases[k].length;
-            current = inWindow(at);
-        } else {
-            inside = current = ph >= 0 && !lostPhrase_[size_t(ph)];
-        }
+        bool inside = false;
+        for (size_t k = phraseBegin_; k <= win_ && k < phraseEnd_ && !inside; ++k)
+            inside = at >= double(t_.phrases[k].time) && at < double(t_.phrases[k].time) + t_.phrases[k].length;
         if (inside) {
             if (st_.starPowerActive) starsToGems();
-            if (windowed_) {
-                if (current) ++win_;
-            } else {
-                lostPhrase_[size_t(ph)] = true;
-            }
-            starMissNote(ph);
+            if (inWindow(at)) ++win_;
+            starMissNote();
             events_.push_back({PlayerEvent::Kind::StarMiss, int(entry), now});
         }
     }
@@ -297,12 +281,12 @@ void Player::hit(size_t i, double now, bool tap) {
     // window moves on when the note lies inside it (Round 11).
     if (starHit && st_.starPowerActive) {
         starsToGems();
-        if (windowed_ && inWindow(double(n.time))) ++win_;
+        if (inWindow(double(n.time))) ++win_;
     }
 }
 
 bool Player::inWindow(double t) const {
-    return win_ < t_.phrases.size() && t >= double(t_.phrases[win_].time) &&
+    return win_ < phraseEnd_ && t >= double(t_.phrases[win_].time) &&
            t < double(t_.phrases[win_].time) + t_.phrases[win_].length;
 }
 
@@ -317,18 +301,11 @@ void Player::makeGems(double now) {
         const TrackNote& n = notes[made_];
         const double t = double(n.time);
         bool star = false, last = false;
-        if (windowed_) {
-            while (win_ < t_.phrases.size() && double(t_.phrases[win_].time) + t_.phrases[win_].length <= t) ++win_;
-            star = inWindow(t);
-            if (star) {
-                const double end = double(t_.phrases[win_].time) + t_.phrases[win_].length;
-                last = made_ + 1 >= notes.size() || double(notes[made_ + 1].time) >= end;
-            }
-        } else {
-            // Battle: the phrase lists of every difficulty one after another;
-            // the note's own phrase stands for the window (UNKNOWN, chosen).
-            star = n.phrase >= 0 && !lostPhrase_[size_t(n.phrase)];
-            last = star && n.phraseLast;
+        while (win_ < phraseEnd_ && double(t_.phrases[win_].time) + t_.phrases[win_].length <= t) ++win_;
+        star = inWindow(t);
+        if (star) {
+            const double end = double(t_.phrases[win_].time) + t_.phrases[win_].length;
+            last = made_ + 1 >= notes.size() || double(notes[made_ + 1].time) >= end;
         }
         gemStar_[made_] = star, gemLast_[made_] = last;
         ++made_;
@@ -342,15 +319,19 @@ void Player::starsToGems() {
     for (size_t j = cur_; j < made_; ++j) gemStar_[j] = gemLast_[j] = 0;
 }
 
-void Player::starMissNote(int phrase) {
+void Player::starMissNote() {
     // star_miss_note (G-23 follow-up): every star gem on screen older than
-    // the (just moved) window's start becomes plain; none left: all. Battle:
-    // the given-up phrase's gems.
-    const double S = windowed_ ? (win_ < t_.phrases.size() ? double(t_.phrases[win_].time) : 1e7) : 0;
-    for (size_t j = cur_; j < made_; ++j) {
-        const bool older = windowed_ ? double(t_.notes[j].time) < S : t_.notes[j].phrase == phrase;
-        if (older) gemStar_[j] = gemLast_[j] = 0;
-    }
+    // the (just moved) window's start becomes plain; none left: all.
+    const double S = win_ < phraseEnd_ ? double(t_.phrases[win_].time) : 1e7;
+    for (size_t j = cur_; j < made_; ++j)
+        if (double(t_.notes[j].time) < S) gemStar_[j] = gemLast_[j] = 0;
+}
+
+void Player::setPhraseRange(size_t begin, size_t count) {
+    // Battle / boss: the player's own <song>_<part><difficulty>_starbattlemode
+    // array, walked from its entry 0 (gameplay-notes-r2.md round 12).
+    phraseBegin_ = win_ = std::min(begin, t_.phrases.size());
+    phraseEnd_ = std::min(begin + count, t_.phrases.size());
 }
 
 void Player::starWhammy(Sustain& sus, double dt) {
@@ -762,12 +743,8 @@ void Player::startAt(double ms) {
     while (cur_ < t_.notes.size() && double(t_.notes[cur_].time) < ms) {
         const TrackNote& n = t_.notes[cur_];
         const double t = double(n.time);
-        if (windowed_) {
-            while (win_ < t_.phrases.size() && double(t_.phrases[win_].time) + t_.phrases[win_].length <= t) ++win_;
-            if (inWindow(t)) ++win_;
-        } else if (n.phrase >= 0) {
-            lostPhrase_[size_t(n.phrase)] = true;
-        }
+        while (win_ < phraseEnd_ && double(t_.phrases[win_].time) + t_.phrases[win_].length <= t) ++win_;
+        if (inWindow(t)) ++win_;
         ++cur_;
     }
     if (gemStar_.size() < t_.notes.size()) gemStar_.resize(t_.notes.size(), 0), gemLast_.resize(t_.notes.size(), 0);

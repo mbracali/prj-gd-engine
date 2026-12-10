@@ -122,10 +122,13 @@ public:
         if (note < made_) return gemStar_[note] != 0;
         const int ph = note < t_.notes.size() ? t_.notes[note].phrase : -1;
         if (ph < 0) return false;
-        return windowed_ ? size_t(ph) >= win_ : !(size_t(ph) < lostPhrase_.size() && lostPhrase_[size_t(ph)]);
+        return size_t(ph) >= win_ && size_t(ph) < phraseEnd_;
     }
     // The current star phrase window (index into the track's phrases).
     size_t phraseWindow() const { return win_; }
+    // The phrases the window walks (battle: the player's own difficulty's
+    // block of the stacked list); default all.
+    void setPhraseRange(size_t begin, size_t count);
     // A phrase note whose gem was made plain (built plain or stripped).
     bool gemPlain(int note) const {
         return note >= 0 && size_t(note) < made_ && t_.notes[size_t(note)].phrase >= 0 && !gemStar_[size_t(note)];
@@ -179,7 +182,7 @@ private:
     float checkNow(double nowMs) const;
     void starWhammy(Sustain& sus, double dt);
     void starsToGems();
-    void starMissNote(int phrase);
+    void starMissNote();
     void makeGems(double now);
     bool inWindow(double t) const;
     void deployStarPower(double now, const FrameInput& in);
@@ -217,8 +220,7 @@ private:
     std::vector<uint8_t> gemStar_, gemLast_;  // per note: its gem's `star` / `last`
     size_t made_ = 0;                         // notes whose gems are made
     size_t win_ = 0;                          // the current phrase window (index into t_.phrases)
-    bool windowed_ = true;                    // phrases in time order (battle's per-difficulty lists are not)
-    std::vector<bool> lostPhrase_;            // battle: phrases given up (no window there)
+    size_t phraseBegin_ = 0, phraseEnd_ = 0;  // the phrase array walked: [begin, end) of t_.phrases
     double gemLeadMs_ = 1500;
     int triggerFrames_ = 0;
     bool frameStrum_ = false;  // 0x829BA008: a strum since the last hit / miss
