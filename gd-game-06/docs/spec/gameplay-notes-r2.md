@@ -462,3 +462,36 @@ So `p2_coop` is the online co-op mode; no local menu path sets it.
   should come one frame after p1's press.
 - §B's "next no-press frame" holds per check; the same-frame result
   comes from the other player's check running later in that frame.
+
+### E3. Movie slot state: where it lives and what drives it
+
+Static read, given to research 1 for frame logging.
+
+**Location.**
+
+- Per-slot movie state: a u32 at 0x82CB1268 + slot x 0x240. For slot 1
+  that is 0x82CB14A8.
+- Stream handle: slot base + 0x14C (slot 1: 0x82CB15F4).
+- Command queue: 0x82CB11A0, entries of 12 bytes: type (1 play /
+  preload, 2 kill), slot, and a done byte at +8.
+
+**States.**
+
+| State | Meaning |
+| --- | --- |
+| 0 | idle: a kill completes inside the call |
+| 6 | loading: moves on once the stream's buffers are allocated |
+| 3 | playing |
+| 7 | kill pending: back to 0 on the next update |
+| 8 | goes back to 1 |
+| 1, 2, 4, 5 | not idle; meaning not pinned |
+
+**What drives it.** The update that changes these states has no static
+caller (it is reached through a pointer). It only runs a pass when two
+try-locks succeed; otherwise that pass is skipped. The preload's
+progress also depends on stream buffer allocation and reads.
+
+So whether slot 1 is idle at a given `KillMovie` is not locked to game
+frames: it depends on host timing (asynchronous), not on a game rule.
+The engine can pick either outcome. Matching the tapes means modelling
+the state the lab log shows (`UNKNOWN` until research 1's log).
