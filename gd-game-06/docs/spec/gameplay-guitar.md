@@ -425,8 +425,14 @@ does).
   ramp of 1,024 per frame gives nothing; a ramp of 2,048 per frame gains
   only once the 5-frame change passes T.
 - Gain on a whammying frame: + 3.3333 x frame time / beat length, where
-  the beat length is the fret-bar spacing at that time (0.1271 at 437 ms,
-  0.1283 at 433 ms, 0.1292 at 430 ms per frame), added on that frame.
+  the beat length is the player's beat length of section 4 step 1 (the
+  spacing of the last fret bar at or before the previous frame's song time
+  x 1000 + 50), not the spacing at the frame's own time (0.1271 at 437
+  ms, 0.1283 at 433 ms, 0.1292 at 430 ms per frame), added on that frame.
+  Evidence: `dreampolice_rhythm_expert_mixed` line 13435 (song time
+  215,933.35 ms, bar 215,966 not yet reached) already gains 0.12712814
+  (437 ms, the bar at the previous frame + 50 = 215,966.7); the bar at
+  the frame's own time (438 ms) would give 0.12683791.
   Exact arithmetic, every step a 32-bit float: beat = (beat length in ms)
   / 1000.0; ratio = frame delta / beat; gain = K x ratio, with K the
   value stored on the disc, bits 0x405554C9 (3.33329987...): 1 ulp below the
