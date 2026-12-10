@@ -13,6 +13,9 @@
 #include <filesystem>
 #include <fstream>
 #include <iterator>
+#include <map>
+#include <functional>
+#include <set>
 #include <sstream>
 
 #include "audio/audio_device.h"
@@ -21,6 +24,7 @@
 #include "data/qbkey.h"
 #include "render/canvas.h"
 #include "game/save.h"
+#include "script/bytecode.h"
 #include "script/vm.h"
 #include "ui/front_end.h"
 #include "ui/port_screens.h"
@@ -975,6 +979,52 @@ Walk::Walk(const std::string& name) : name_(name) {
             steps_.push_back({"song_over", {}, 900000});
             steps_.push_back({"mp_faceoff_newspaper_fs", {"check:mag_photo"}, 120000});
         }
+    } else if (name == "hud_1p" || name == "hud_coop" || name == "hud_faceoff" || name == "hud_battle") {
+        // Gate 6: the HUD complete for one and two players. Into a song of the
+        // mode, 16 s in (past the intro camera and the highway's rise), every
+        // HUD element the disc's scripts make for it is checked present and
+        // drawn (check:hud). setup_hud picks the element set by game_mode
+        // [C scripts setup_hud, create_2d_hud_elements]:
+        // career_hud_2d_elements (one player), coop_career_hud_2d_elements
+        // (p2_coop / p2_quickplay), faceoff_hud_2d_elements (p2_faceoff,
+        // p2_pro_faceoff), battle_hud_2d_elements (p2_battle, boss_battle).
+        // No four-player HUD: this disc has player1_status and player2_status
+        // only (no player3/4_status anywhere in its scripts or data), its
+        // game modes are p1_*, p2_*, training, practice and tutorial, and
+        // setup_hud lays out at most two players (num_players = 2: x 0.4 +
+        // (player - 1) x 640) [C data, scripts].
+        const Op P2C = Op::p2(C);
+        steps_ = boot;
+        if (name == "hud_1p") {
+            steps_.push_back({"main_menu_fs", {D, C}, 10000});  // QUICKPLAY
+            steps_.push_back({"quickplay_select_difficulty_fs", {C}, 20000});
+            steps_.push_back({"quickplay_setlist_fs", {C}, 20000});
+        } else {
+            twoPlayers_ = true;
+            steps_.push_back({"main_menu_fs", {D, D, C}, 10000});  // MULTIPLAYER
+            steps_.push_back({"mp_select_controller_fs", {Op::p2(D, 1500), Op::p2(C, 800), Op(C, 800)}, 20000});
+            const int modeIdx = name == "hud_faceoff" ? 0 : name == "hud_battle" ? 2 : 3;  // FACE-OFF, PRO FACE-OFF, BATTLE, CO-OP
+            std::vector<Op> mode;
+            for (int i = 0; i < modeIdx; ++i) mode.push_back(D);
+            mode.push_back(C);
+            steps_.push_back({"mp_select_mode_fs", mode, 20000});
+            steps_.push_back({"mp_faceoff_character_select_fs", {C, P2C}, 20000});
+            steps_.push_back({"mp_faceoff_character_hub_fs", {C, P2C}, 20000, true});
+            if (name == "hud_coop") {
+                // coop_quickplay_menu_flow.qb: difficulty -> venue -> set list -> choose part -> the song.
+                steps_.push_back({"coop_quickplay_select_difficulty_fs", {C, P2C}, 20000});
+                steps_.push_back({"coop_quickplay_venue_fs", {C}, 20000});
+                steps_.push_back({"coop_quickplay_setlist_fs", {C}, 20000});
+                steps_.push_back({"coop_quickplay_choose_part", {C, P2C}, 20000, true});
+            } else {
+                steps_.push_back({"mp_faceoff_select_venue_fs", {C}, 20000});
+                steps_.push_back({"mp_faceoff_setlist_fs", {C}, 20000});
+                // BATTLE: its help arms BATTLE after wait_and_show_ready (9.8 s the first time; see boss).
+                if (name == "hud_battle") steps_.push_back({"mp_faceoff_battle_help_fs", {Op(C, 10500)}, 20000});
+                steps_.push_back({"mp_faceoff_select_difficulty_fs", {C, P2C}, 20000, name == "hud_battle"});
+            }
+        }
+        steps_.push_back({"song", {Op("check:hud", 16000)}, 60000});
     } else if (name == "escquit") {
         // Back three times in a row on the main menu quits (to the launcher);
         // another button between them starts the count again (owner 1.9).
@@ -1046,6 +1096,36 @@ void Walk::uiStep(FrontEnd& fe, double now) {
         if (made == 0) ++empty_, emptyStates_.push_back(qbkey::name(states_[stateIdx_ - 1]));
     }
     if (stateIdx_ >= states_.size()) {
+        // Then the screen no flow state builds: the song won's "You Rock!"
+        // (create_exploding_text, ui_exploding_text.qb: 9 letters and 100
+        // sparks, all PhysicsElements). do_text_slam's morphs take 3.6 s, then
+        // the white flash and the explosion; 2 s on, every letter and spark
+        // must be moving (applyforce, apply_gravity) [C scripts].
+        if (physPhase_ == 0) {
+            fe.vm().spawn(qbkey::key("create_exploding_text"), qb::Struct{});
+            physPhase_ = 1, physAt_ = now;
+            return;
+        }
+        if (physPhase_ == 1 && now - physAt_ < 5600) return;
+        if (physPhase_ == 1) {
+            int bodies = 0, moving = 0, falling = 0;
+            for (const char* fmt : {"you_rock_physics_%d", "particle_%d"})
+                for (int i = 0; i < 100; ++i) {
+                    char id[40];
+                    std::snprintf(id, sizeof id, fmt, i);
+                    const ui::Element* e = fe.ui().find(qbkey::key(id));
+                    if (!e) continue;
+                    ++bodies;
+                    moving += e->phys.on && (e->phys.vx != 0 || e->phys.vy != 0);
+                    falling += e->phys.on && e->phys.vy > 0;
+                }
+            char buf[160];
+            std::snprintf(buf, sizeof buf, "%d bodies (want 109), %d moving, %d falling", bodies, moving, falling);
+            physResult_ = buf;
+            if (bodies != 109 || moving != bodies) failure_ = "the exploding You Rock!: " + physResult_;
+            fe.vm().spawn(qbkey::key("destroy_all_exploding_text"), qb::Struct{});
+            physPhase_ = 2;
+        }
         step_ = steps_.size();  // done
         return;
     }
@@ -1939,6 +2019,58 @@ bool Walk::act(const std::string& what, FrontEnd& fe, WalkHost& host) {
         host.walkInput().setRequireStrum("keyboard", false);
         return true;
     }
+    if (what == "check:hud") {
+        // The disc's HUD for this song: the element set setup_hud picks by
+        // game_mode, each element_id once per player (create_once: player 1
+        // alone), and hud_screen_elements' ids per player [C scripts setup_hud,
+        // create_2d_hud_elements].
+        const qs::Vm& vm = fe.vm();
+        auto keyOfV = [](const qb::Value* v) { return v && (v->type == qb::Type::Key || v->type == qb::Type::KeyPtr) ? v->key : 0u; };
+        const uint32_t mode = keyOfV(vm.global(qbkey::key("game_mode")));
+        const bool boss = qs::Vm::number(vm.global(qbkey::key("boss_battle")), 0) != 0;
+        const char* set = "career_hud_2d_elements";
+        if (mode == qbkey::key("p2_coop") || mode == qbkey::key("p2_quickplay")) set = "coop_career_hud_2d_elements";
+        else if (mode == qbkey::key("p2_faceoff") || mode == qbkey::key("p2_pro_faceoff")) set = "faceoff_hud_2d_elements";
+        else if (mode == qbkey::key("p2_battle") || boss) set = "battle_hud_2d_elements";
+        const int players = int(qs::Vm::number(vm.global(qbkey::key("current_num_players")), 1));
+        auto extend = [](uint32_t c, const std::string& suffix) {
+            for (char ch : suffix) c = qbkey::detail::kTable[(c ^ uint8_t(qbkey::detail::lower(ch))) & 0xFF] ^ (c >> 8);
+            return c;
+        };
+        std::vector<uint32_t> want;
+        const qb::Value* hs = vm.global(qbkey::key(set));
+        const qb::Value* els = hs && hs->st ? hs->st->find(qbkey::key("elements")) : nullptr;
+        const qb::Value* scr = vm.global(qbkey::key("hud_screen_elements"));
+        for (int pl = 1; pl <= players; ++pl) {
+            const std::string pt = "p" + std::to_string(pl);
+            if (els && els->arr)
+                for (const qb::Value& e : els->arr->values) {
+                    if (!e.st) continue;
+                    const uint32_t id = keyOfV(e.st->find(qbkey::key("element_id")));
+                    if (!id || (pl > 1 && (qs::Vm::flag(*e.st, qbkey::key("create_once")) || e.st->find(qbkey::key("create_once"))))) continue;
+                    want.push_back(extend(id, pt));
+                }
+            if (scr && scr->arr)
+                for (const qb::Value& e : scr->arr->values)
+                    if (e.st)
+                        if (const uint32_t id = keyOfV(e.st->find(qbkey::key("id")))) want.push_back(extend(id, pt));
+        }
+        bool probed = false;
+        const std::vector<WalkHost::HudElement> seen = host.walkHudElements(probed);
+        std::printf("  hud: %s, %d player(s), %s: %zu elements expected\n", qbkey::name(mode).c_str(), players, set, want.size());
+        if (!probed) return fail("check:hud: no HUD probe in this build (WalkHost::walkHudElements; " + std::to_string(want.size()) + " elements expected from " + set + ")");
+        int missing = 0, undrawn = 0, invisible = 0;
+        std::string list;
+        for (uint32_t id : want) {
+            const auto it = std::find_if(seen.begin(), seen.end(), [&](const WalkHost::HudElement& h) { return h.id == id; });
+            if (it == seen.end()) ++missing, list += " " + qbkey::name(id) + " (missing)";
+            else if (!it->drawn && it->invisible) ++invisible;
+            else if (!it->drawn) ++undrawn, list += " " + qbkey::name(id) + " (never drawn)";
+        }
+        std::printf("  hud: %zu expected, %d missing, %d never drawn (%d kept invisible by their own alpha / hide)%s\n", want.size(), missing,
+                    undrawn, invisible, list.c_str());
+        return missing + undrawn == 0 ? true : fail("the HUD is incomplete: " + std::to_string(missing) + " missing, " + std::to_string(undrawn) + " never drawn");
+    }
     if (what == "check:keyplay") {
         std::printf("  keyboard: %d notes pressed, %d hit; sustains held %d frames (%d with the Whammy key), whammy %.2f with it, %.2f without\n",
                     keyNotes, keyHits, keyHoldFrames, keyWhammyFrames, double(keyWhammy), double(keyRest));
@@ -2245,6 +2377,94 @@ int Walk::finish(FrontEnd& fe) const {
         std::printf("uitest: %zu flow states started, %d built no element:", states_.size(), empty_);
         for (const std::string& n : emptyStates_) std::printf(" %s", n.c_str());
         std::printf("\nuitest: every screen was started through the flow manager\n");
+        std::printf("uitest: the song won's exploding You Rock!: %s\n", physResult_.empty() ? "not reached" : physResult_.c_str());
+        // Every element type a disc script creates (CreateScreenElement's
+        // Type, read from the bytecode), drawn or not: the screens no walk
+        // reaches count too.
+        std::map<uint32_t, std::vector<uint32_t>> made;
+        int dynamicTypes = 0;
+        std::string dynamicIn;
+        // Who names what: every script's names and every global's keys (flow
+        // states' Create = $script, event handlers), debugger_names (a list
+        // of every name) left out. A script nothing names, or named only by
+        // such scripts, is treated as unreachable [I: the C may call a script
+        // by name, so these are listed, not hidden]: on this disc the THPS
+        // leftovers PlaySubtitledMovie -> SubtitleMovie (movieelement) and
+        // controlpadmotion_debug_create (element3d).
+        std::set<uint32_t> named;
+        std::map<uint32_t, std::set<uint32_t>> namers;  // script -> the scripts naming it
+        std::set<uint32_t> allScripts;
+        const uint32_t kDebuggerNames = qbkey::key("debugger_names");
+        std::function<void(const qb::Value&)> keysOf = [&](const qb::Value& v) {
+            if (v.type == qb::Type::Key || v.type == qb::Type::KeyPtr) named.insert(v.key);
+            if (v.st)
+                for (const qb::Item& it : v.st->items) named.insert(it.name), keysOf(it.value);
+            if (v.arr)
+                for (const qb::Value& a : v.arr->values) keysOf(a);
+        };
+        for (const auto& name : fe.vm().globals().names()) {
+            const qb::Value* v = fe.vm().globals().find(name);
+            if (!v) continue;
+            if (v->type != qb::Type::Script || !v->script) {
+                if (name != kDebuggerNames) keysOf(*v);
+                continue;
+            }
+            allScripts.insert(name);
+            for (const qs::Token& t : qs::tokenize(v->script->code.data(), v->script->code.size())) {
+                if (t.op == qs::kName && t.u != name) namers[t.u].insert(name);
+                if (t.st) {
+                    qb::Value sv;
+                    sv.type = qb::Type::Struct, sv.st = t.st;
+                    keysOf(sv);
+                }
+            }
+        }
+        // Unreachable: no global names it and every script naming it is unreachable.
+        std::set<uint32_t> dead;
+        for (bool grew = true; grew;) {
+            grew = false;
+            for (uint32_t sc : allScripts) {
+                if (dead.count(sc) || named.count(sc)) continue;
+                const auto it = namers.find(sc);
+                bool allDead = true;
+                if (it != namers.end())
+                    for (uint32_t by : it->second) allDead = allDead && dead.count(by);
+                if (allDead) dead.insert(sc), grew = true;
+            }
+        }
+        for (const auto& name : fe.vm().globals().names()) {
+            const qb::Value* v = fe.vm().globals().find(name);
+            if (!v || v->type != qb::Type::Script || !v->script) continue;
+            const auto toks = qs::tokenize(v->script->code.data(), v->script->code.size());
+            for (size_t i = 0; i < toks.size(); ++i) {
+                if (toks[i].op != qs::kName || toks[i].u != qbkey::key("CreateScreenElement")) continue;
+                bool found = false;
+                for (size_t j = i + 1, depth = 0; j < toks.size() && !found; ++j) {
+                    const qs::Token& t = toks[j];
+                    if (t.op == qs::kStartStruct) ++depth;
+                    else if (t.op == qs::kEndStruct && depth) --depth;
+                    else if ((t.op == qs::kEndOfLine || t.op == qs::kEndOfLineNumber) && depth == 0) break;
+                    else if (t.op == qs::kInlineStruct || t.op == qs::kInlineStruct2) {
+                        if (const qb::Value* ty = t.st ? t.st->find(qbkey::key("type")) : nullptr)
+                            made[ty->key].push_back(name), found = true;
+                    } else if (t.op == qs::kName && t.u == qbkey::key("type") && j + 2 < toks.size() && toks[j + 1].op == qs::kEquals) {
+                        if (toks[j + 2].op == qs::kName) made[toks[j + 2].u].push_back(name);
+                        else ++dynamicTypes, dynamicIn += " " + qbkey::name(name);  // a type from a parameter
+                        found = true;
+                    }
+                }
+            }
+        }
+        int notDrawn = 0;
+        std::string list;
+        for (const auto& [type, scripts] : made) {
+            const bool ok = ui::UiSystem::drawsType(type);
+            const bool reachable = std::any_of(scripts.begin(), scripts.end(), [&](uint32_t sc) { return !dead.count(sc); });
+            notDrawn += !ok && reachable;
+            list += " " + qbkey::name(type);
+            if (!ok) list += reachable ? " (NOT DRAWN, e.g. " + qbkey::name(scripts.front()) + ")" : " (not drawn; only in scripts nothing names: " + qbkey::name(scripts.front()) + ")";
+        }
+        std::printf("uitest: the disc's scripts create %zu element types (%d from a parameter:%s):%s\n", made.size(), dynamicTypes, dynamicIn.c_str(), list.c_str());
         // Gate 6: no element type the UI cannot draw, no font missing from the disc.
         uint64_t unsupported = 0, fontTexts = 0;
         std::string types, fonts;
@@ -2255,7 +2475,15 @@ int Walk::finish(FrontEnd& fe) const {
                     types.c_str());
         std::printf("uitest: missing fonts: %zu%s%s\n", fe.ui().missingFontKeys().size(), fonts.c_str(),
                     fontTexts ? (" (" + std::to_string(fontTexts) + " text draws with the stand-in)").c_str() : "");
-        return unsupported || !fe.ui().missingFontKeys().empty() ? 1 : 0;
+        if (!failure_.empty()) std::printf("uitest: FAILED: %s\n", failure_.c_str());
+        return unsupported || notDrawn || !failure_.empty() || !fe.ui().missingFontKeys().empty() ? 1 : 0;
+    }
+    // Gate 6 on every walk: no element the UI cannot draw on any screen it reached.
+    if (!fe.ui().unsupportedTypes().empty()) {
+        std::string types;
+        for (const auto& [t, n] : fe.ui().unsupportedTypes()) types += " " + qbkey::name(t) + " x" + std::to_string(n);
+        std::printf("walktest %s: FAILED (element types not drawn:%s); reached: %s\n", name_.c_str(), types.c_str(), path.c_str());
+        return 1;
     }
     // Every loading screen stayed up 2 s (GD06-040).
     const double shown = fe.vm().minLoadingShownMs();

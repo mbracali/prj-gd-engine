@@ -35,6 +35,23 @@ struct WalkHost {
     virtual std::string walkScreenFit(const std::string&) { return "no screen fit probe in this build"; }
     // The song error screen's stage (App::SongError: 0 none, 1 shown, 2-3 leaving); -1: no probe.
     virtual int walkSongError() { return -1; }
+    // Gate 6's HUD check (check:hud): the HUD's element instances of the
+    // song playing or last played (Hud2D for one player, Hud2P for two): each
+    // element_id of g_hud_2d_struct_used's elements and each id of
+    // hud_screen_elements, extended with its player's text ('p1' / 'p2', as
+    // ExtendCRC) - one per instance - whether it was drawn at least once
+    // since that song started, and whether its own state kept it invisible
+    // the whole time (alpha 0 / hidden by the scripts or the element data:
+    // the event texts, "Star Power Ready", start at alpha 0). `probed`
+    // false: no HUD probe in this build.
+    struct HudElement {
+        uint32_t id = 0;
+        bool drawn = false, invisible = false;
+    };
+    virtual std::vector<HudElement> walkHudElements(bool& probed) {
+        probed = false;
+        return {};
+    }
 };
 
 // --walktest <walk>: plays through GH3's own menus with scripted buttons
@@ -141,6 +158,10 @@ private:
     std::vector<uint32_t> states_;
     size_t stateIdx_ = 0;
     double stateAt_ = -1;
+    // --uitest's last part: the song won's exploding "You Rock!" (PhysicsElements).
+    int physPhase_ = 0;
+    double physAt_ = -1;
+    std::string physResult_;
     size_t created0_ = 0;
     int empty_ = 0;
     std::vector<std::string> emptyStates_;

@@ -105,6 +105,20 @@ struct Element {
         std::array<float, 4> c0{}, c1{};
         bool pos = false, scale = false, alpha = false, rot = false, rgba = false;
     } morph;
+    // A PhysicsElement (Type = physicselement: the song won's "You Rock!"
+    // letters and sparks, ui_exploding_text.qb; ui_physics.qb's test): a
+    // container whose pos a 2D body moves. mass, center (the circle's middle,
+    // element-local), radius and elasticity are its create params [C data];
+    // apply_gravity / apply_drag switch $g_gravity / $g_drag_force on;
+    // applyforce adds a force for the next step; circleaabbcollisioncheck
+    // keeps the circle inside a box. The integration itself is not on the
+    // disc (docs/spec gaps, see UiSystem::stepPhysics).
+    struct Physics {
+        bool on = false;
+        float mass = 1, cx = 0, cy = 0, radius = 0, elasticity = 0;
+        float vx = 0, vy = 0, fx = 0, fy = 0;
+        bool gravity = false, drag = false, screen = false;  // screen: check_screen_collision (every step)
+    } phys;
 };
 
 class UiSystem {
@@ -115,6 +129,10 @@ public:
     // The texture-slot movies' natives (ui_movies.cpp), after the game's stubs.
     void addMovieNatives();
     void update(double dtMs);
+    // The PhysicsElements' bodies one step on (update calls it).
+    void stepPhysics(double dtMs);
+    // A PhysicsElement's circle kept inside the box l, t, r, b.
+    static void collideBox(Element& e, float l, float t, float r, float b);
     void draw(Canvas& c);
     // A pad event (pad_choose, pad_back, pad_up ...) to every focused element.
     void padEvent(uint32_t event, int device);
@@ -197,6 +215,8 @@ public:
     // fonts a text asked for that are not on the disc (font -> texts drawn
     // with the stand-in).
     const std::unordered_map<uint32_t, uint64_t>& unsupportedTypes() const { return unsupportedTypes_; }
+    // The element types this UI lays out and draws (CreateScreenElement's Type).
+    static bool drawsType(uint32_t type);
     const std::unordered_map<uint32_t, uint64_t>& missingFontKeys() const { return missingFontKeys_; }
 
     // Enhanced > Skip Intro (W12F-15, #169): set by the app; true for a

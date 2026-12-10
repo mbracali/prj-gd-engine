@@ -266,6 +266,11 @@ void UiSystem::applyProps(Element& e, const qb::Struct& p, bool create) {
             else if (f == K("dont_allow_wrap")) e.dontWrap = true;
             else if (f == K("preserve_local_orientation")) e.preserveOrientation = true;
             else if (f == K("shadow")) e.shadow = true;
+            // PhysicsElement switches [C scripts do_exploding_text_physics,
+            // create_ui_physics_test].
+            else if (f == K("apply_gravity")) e.phys.gravity = true;
+            else if (f == K("apply_drag")) e.phys.drag = true;
+            else if (f == K("check_screen_collision")) e.phys.screen = true;
             else if (f == K("no_shadow") || f == K("noshadow")) e.shadow = false;
             // A scrolling menu's window back to its menu's top [C 0x82317348].
             else if (f == K("reset_window_top")) e.scroll = 0, e.scrollDirty = true;
@@ -284,6 +289,17 @@ void UiSystem::applyProps(Element& e, const qb::Struct& p, bool create) {
             } else {
                 readPair(v, e.x, e.y);
             }
+        } else if (e.phys.on && n == K("mass")) {
+            e.phys.mass = v.number();
+        } else if (e.phys.on && n == K("center")) {
+            readPair(v, e.phys.cx, e.phys.cy);
+        } else if (e.phys.on && n == K("radius")) {
+            e.phys.radius = v.number();
+        } else if (e.phys.on && n == K("elasticity")) {
+            e.phys.elasticity = v.number();
+        } else if (e.phys.on && n == K("initial_force")) {
+            float a = 0, b = 0;
+            if (readPair(v, a, b)) e.phys.fx += a, e.phys.fy += b;
         } else if (n == K("dims")) {
             if (v.type == qb::Type::Pair) newDimsW = v.f[0], newDimsH = v.f[1];
         } else if (n == K("scale")) {
@@ -924,8 +940,68 @@ void UiSystem::startMorph(Element& e, const qb::Struct& p) {
     }
 }
 
+bool UiSystem::drawsType(uint32_t type) {
+    // viewportelement (setup_bg_viewport's bg_viewport, texture viewport0) is
+    // the 3D view: MenuScene and the song's venue draw it. physicselement
+    // draws as a container (its children: the letters, the spark sprites)
+    // at the pos its body moves (stepPhysics).
+    static const uint32_t kKnown[] = {K("containerelement"), K("windowelement"), kSprite, kText, kTextBlock, kVMenu, kHMenu, kVScrollingMenu,
+                                      K("viewportelement"), K("physicselement")};
+    return std::find(std::begin(kKnown), std::end(kKnown), type) != std::end(kKnown);
+}
+
+void UiSystem::collideBox(Element& e, float l, float t, float r, float b) {
+    // The circle (pos + center, radius) kept inside the box: pushed back to
+    // the edge it crossed, its speed into that edge reversed and scaled by
+    // the elasticity [I: circleaabbcollisioncheck's own code is not on the
+    // disc; the reflection is the usual one].
+    Element::Physics& ph = e.phys;
+    const float x = e.x + ph.cx, y = e.y + ph.cy, rad = ph.radius;
+    if (x - rad < l && ph.vx < 0) e.x += l - (x - rad), ph.vx = -ph.vx * ph.elasticity;
+    if (x + rad > r && ph.vx > 0) e.x -= (x + rad) - r, ph.vx = -ph.vx * ph.elasticity;
+    if (y - rad < t && ph.vy < 0) e.y += t - (y - rad), ph.vy = -ph.vy * ph.elasticity;
+    if (y + rad > b && ph.vy > 0) e.y -= (y + rad) - b, ph.vy = -ph.vy * ph.elasticity;
+}
+
+void UiSystem::stepPhysics(double dtMs) {
+    // Every PhysicsElement one step: its forces this step (applyforce,
+    // initial_force) over its mass, $g_gravity (units / s^2, down) with
+    // apply_gravity, $g_drag_force x its speed with apply_drag [C data
+    // ui_physics.qb: g_gravity = 1000.0, g_drag_force = -20.0]; then the
+    // speed and the pos (explicit Euler), the forces cleared. Not on the
+    // disc, so inferred [I]: a force acts for one step (the explosion's
+    // 7,000,000 on a 125 mass spark: 933 units / s at 60 Hz), the drag is a
+    // force (divided by the mass), the step is the frame's delta.
+    if (dtMs <= 0) return;
+    const float dt = float(dtMs / 1000.0);
+    const float g = float(qs::Vm::number(vm_.global(K("g_gravity")), 1000.0f));
+    const float drag = float(qs::Vm::number(vm_.global(K("g_drag_force")), -20.0f));
+    float l = 0, t = 0, r = 1280, b = 720;
+    if (const qb::Value* box = vm_.global(K("ui_physics_struct")); box && box->st) {
+        l = float(qs::Vm::number(box->st->find(K("left")), 0.0f)), t = float(qs::Vm::number(box->st->find(K("top")), 0.0f));
+        r = float(qs::Vm::number(box->st->find(K("right")), 1280.0f)), b = float(qs::Vm::number(box->st->find(K("bottom")), 720.0f));
+    }
+    std::vector<Element*> stack{root_.get()};
+    while (!stack.empty()) {
+        Element* e = stack.back();
+        stack.pop_back();
+        for (auto& c : e->children) stack.push_back(c.get());
+        Element::Physics& ph = e->phys;
+        if (!ph.on) continue;
+        const float m = ph.mass > 0 ? ph.mass : 1.0f;
+        float ax = ph.fx / m, ay = ph.fy / m;
+        if (ph.gravity) ay += g;
+        if (ph.drag) ax += drag * ph.vx / m, ay += drag * ph.vy / m;
+        ph.vx += ax * dt, ph.vy += ay * dt;
+        e->x += ph.vx * dt, e->y += ph.vy * dt;
+        ph.fx = ph.fy = 0;
+        if (ph.screen) collideBox(*e, l, t, r, b);
+    }
+}
+
 void UiSystem::update(double dtMs) {
     if (loadingTex_) loadingMs_ += dtMs;
+    stepPhysics(dtMs);
     updateMovies(dtMs);
     while (!pendingFocus_.empty()) resolvePendingFocus(pendingFocus_.front());
     std::vector<Element*> stack{root_.get()};
@@ -1502,6 +1578,19 @@ bool UiSystem::member(qs::ScriptRun& run, uint32_t obj, uint32_t method, qb::Str
         }
         return true;
     }
+    // PhysicsElement members [C scripts ui_exploding_text.qb, ui_physics.qb].
+    if (method == K("applyforce")) {
+        float a = 0, b = 0;
+        if (const qb::Value* f = qs::Vm::param(p, K("force")); e && e->phys.on && f && readPair(*f, a, b)) e->phys.fx += a, e->phys.fy += b;
+        return e != nullptr;
+    }
+    if (method == K("circleaabbcollisioncheck")) {
+        float l = 0, t = 0, r = 1280, b = 720;
+        if (const qb::Value* tl = qs::Vm::param(p, K("tl"))) readPair(*tl, l, t);
+        if (const qb::Value* br = qs::Vm::param(p, K("br"))) readPair(*br, r, b);
+        if (e && e->phys.on) collideBox(*e, l, t, r, b);
+        return e != nullptr;
+    }
     if (method == K("Die")) {
         destroy(e);
         return true;
@@ -1653,15 +1742,13 @@ void UiSystem::addNatives() {
         const qb::Value* type = Vm::param(p, K("type"));
         e->type = type ? type->key : K("containerelement");
         // The types this UI lays out and draws; any other is counted (--uitest,
-        // gate 6). viewportelement (setup_bg_viewport's bg_viewport, texture
-        // viewport0) is the 3D view: MenuScene and the song's venue draw it.
-        static const uint32_t kKnown[] = {K("containerelement"), K("windowelement"), kSprite, kText, kTextBlock, kVMenu, kHMenu, kVScrollingMenu,
-                                          K("viewportelement")};
-        if (std::find(std::begin(kKnown), std::end(kKnown), e->type) == std::end(kKnown)) {
+        // gate 6).
+        if (!drawsType(e->type)) {
             ++unsupportedTypes_[e->type];
             const qb::Value* uid = Vm::param(p, K("id"));
             SDL_Log("ui: element type %s not drawn by this UI (id %s)", qbkey::name(e->type).c_str(), uid ? qbkey::name(uid->key).c_str() : "-");
         }
+        e->phys.on = e->type == K("physicselement");
         // A window starts at just [left top], the screen's size [C ctor 0x82315138].
         if (e->type == K("windowelement")) e->justX = e->justY = -1, e->w = 1280, e->h = 720;
         const qb::Value* id = Vm::param(p, K("id"));
@@ -1787,6 +1874,13 @@ void UiSystem::addNatives() {
             for (uint8_t b : e->rgba) rgba.arr->values.push_back(Vm::makeInt(b));
             Vm::set(*l, K("rgba"), rgba);
             if (e->texture) Vm::set(*l, K("texture"), Vm::makeKey(e->texture));
+            if (e->phys.on) {  // apply_positional_force reads center [C script]
+                qb::Value c;
+                c.type = qb::Type::Pair;
+                c.f[0] = e->phys.cx, c.f[1] = e->phys.cy;
+                Vm::set(*l, K("center"), c);
+                Vm::set(*l, K("mass"), Vm::makeFloat(e->phys.mass));
+            }
         }
         return true;
     });
