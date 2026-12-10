@@ -20,6 +20,10 @@ struct TrackNote {
     bool sustain = false; // length > 0.5 x first beat [C 0x82102E28]
     int32_t holdMs = 0;   // the length to hold: length - whammy_shorten x first beat [C 0x82102E28]
     int maxSustainPoints = 0;  // round-half-up(25 x fret-bar beats spanned) (gameplay-guitar.md 4)
+    // G-30: the base score's sustain part: the same total, full chart length,
+    // for a note longer than half the fret-bar spacing at the note (not the
+    // first spacing). Counted once per note, chords too.
+    int baseSustainPoints = 0;
     int phrase = -1;      // index of the Star Power phrase it belongs to, or -1
     bool phraseLast = false;   // the phrase's last note
     int fretCount() const { return std::popcount(unsigned(frets)); }

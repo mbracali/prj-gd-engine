@@ -105,6 +105,11 @@ public:
     double lastNoteEndMs() const { return lastNoteEnd_; }
     // Per player: the base score (CalcSongScoreInfo), Star Power phrases and notes of the full chart.
     double baseScore(int i) const { return sides_[size_t(i)].baseScore; }
+    // G-30: 50 x gems + the notes' baseSustainPoints.
+    static double baseScore(const NoteTrack& t);
+    // G-29: the stars the disc's song-won script gives (5 / 4 / 3). The live
+    // game runs that script (ui/front_end.cpp); this is its rule, for tests.
+    static int stars(double score, double baseScore);
     int phraseCount(int i) const { return sides_[size_t(i)].phraseCount; }
     int maxNotes(int i) const { return sides_[size_t(i)].maxNotes; }
 

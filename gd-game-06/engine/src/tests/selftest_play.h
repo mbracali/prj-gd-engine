@@ -28,6 +28,10 @@ struct PlayTotals {
     size_t calibrationRuns = 0, calibrationFails = 0;
     // GDALL-039: Enhanced > Accessibility > Easy Chords, off and on (charts checked, failed).
     size_t easyChordRuns = 0, easyChordFails = 0;
+    // Per part x difficulty (Part order: guitar, rhythm/bass, co-op guitar,
+    // co-op rhythm; easy .. expert): charts played, and charts fully hit both
+    // strummed and tapped.
+    size_t partCharts[4][4] = {}, partFullyHit[4][4] = {};
 };
 
 // Plays every part and difficulty of a chart with the autoplayer; false and

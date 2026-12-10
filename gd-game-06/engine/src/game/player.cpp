@@ -222,6 +222,10 @@ void Player::hit(size_t i, double now, bool tap) {
             ns.queued = true;
             // A newer strike replaces a queued one: UNKNOWN (not measured;
             // chosen, gameplay-guitar.md 4 keeps one sustain plus one queued).
+            // Unreachable on this disc's charts: a scan of all 479 charts (60
+            // songs, every part and difficulty) finds no sustain A, sustain B,
+            // note C where C's window (-50 ms) opens before A can end (a strike
+            // at +166 ms, then length - S), so no tape can show it.
             live_.resize(1);
             live_.push_back(ns);
         }

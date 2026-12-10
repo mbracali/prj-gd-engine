@@ -20,6 +20,9 @@
 #include "data/disc.h"
 #include "data/qbkey.h"
 #include "game/chart.h"
+#include "game/match.h"
+#include "game/note_track.h"
+#include "game/tuning.h"
 #include "game/song_db.h"
 #include "render/highway2d.h"
 #include "script/globals.h"
@@ -209,6 +212,35 @@ static void checkBackendDefault(const std::function<void(const std::string&)>& f
 // --selftest <disc>: the data checks (globals, song list, every chart), then
 // every chart auto-played at every difficulty and part (selftest_play.cpp).
 // Prints "selftest: all charts fully hit" when everything passed.
+// G-30 base score (lab: dreampolice expert 55,869) and G-29 stars (score
+// 217,905 on that base gives 5; both compares >=, factor float 2.79999995).
+static void checkBaseScoreAndStars(Disc& disc, const Globals& g, const SongDb& db, const std::function<void(const std::string&)>& fail) {
+    Tuning tu;
+    if (!tu.load(g)) return fail("base score: the gameplay tuning is incomplete");
+    auto base = [&](const std::string& song, Part part, int d) {
+        for (const SongInfo& s : db.songs())
+            if (s.name == song) {
+                const Chart c = loadChart(disc, song);
+                const float scale = s.hammerOnMeasureScale > 0 ? s.hammerOnMeasureScale : tu.defaultHammerOnMeasureScale;
+                return Match::baseScore(buildTrack(c, part, d, tu, scale));
+            }
+        return -1.0;
+    };
+    const double dp = base("dreampolice", Part::Guitar, 3);
+    std::printf("base score (G-30): dreampolice expert %.0f (lab 55869); predicted, not yet measured: easy %.0f (19984), medium %.0f (27202), "
+                "hard %.0f (42652), rhythm expert %.0f (54885), movinout expert %.0f (73264)\n",
+                dp, base("dreampolice", Part::Guitar, 0), base("dreampolice", Part::Guitar, 1), base("dreampolice", Part::Guitar, 2),
+                base("dreampolice", Part::Rhythm, 3), base("movinout", Part::Guitar, 3));
+    if (dp != 55869) fail("base score: dreampolice expert " + std::to_string(dp) + ", lab 55869");
+    const float b = 55869.0f, five = 2.79999995f * b;
+    struct Case { double score; int want; };
+    for (const Case& c : {Case{217905, 5}, Case{double(five), 5}, Case{double(std::nextafter(five, 0.0f)), 4}, Case{2.0 * b, 4},
+                          Case{2.0 * b - 1, 3}, Case{0, 3}})
+        if (Match::stars(c.score, b) != c.want)
+            fail("stars (G-29): score " + std::to_string(c.score) + " on base 55869 gave " + std::to_string(Match::stars(c.score, b)) + ", want " +
+                 std::to_string(c.want));
+}
+
 int runSelfTest(const std::string& discPath) {
     std::string error;
     auto disc = Disc::open(discPath, error);
@@ -243,6 +275,7 @@ int runSelfTest(const std::string& discPath) {
     }
     std::printf("songs: %zu\n", db.songs().size());
 
+    checkBaseScoreAndStars(*disc, globals, db, fail);
     PlayTotals totals;
     for (const SongInfo& s : db.songs()) {
         Chart c;

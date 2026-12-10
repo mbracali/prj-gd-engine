@@ -158,7 +158,9 @@ int difficultyOf(const std::string& s) {
     }
     return -1;
 }
-// <song>_<difficulty>_<inputs>_<n>.jsonl
+// <song>_[<part>_]<difficulty>_<inputs>_<n>.jsonl; <part> = rhythm or bass
+// (gameplay-bass.md 1: the bass tapes, e.g. dreampolice_rhythm_expert_bot),
+// or guitar; none = guitar. No song on the disc ends in _rhythm/_bass/_guitar.
 bool parseName(const std::string& file, Name& n) {
     std::string stem = fs::path(file).filename().string();
     if (stem.size() < 7 || stem.compare(stem.size() - 6, 6, ".jsonl") != 0) return false;
@@ -172,7 +174,15 @@ bool parseName(const std::string& file, Name& n) {
     if (parts.size() < 4) return false;
     n.inputs = parts[parts.size() - 2];
     n.difficulty = parts[parts.size() - 3];
-    for (size_t i = 0; i + 3 < parts.size(); ++i) n.song += (i ? "_" : "") + parts[i];
+    size_t songParts = parts.size() - 3;
+    if (songParts >= 2) {
+        const std::string& p = parts[songParts - 1];
+        if (p == "rhythm" || p == "bass" || p == "guitar") {
+            n.part[0] = n.part[1] = p == "guitar" ? Part::Guitar : Part::Rhythm;
+            --songParts;
+        }
+    }
+    for (size_t i = 0; i < songParts; ++i) n.song += (i ? "_" : "") + parts[i];
     if (n.difficulty.find('-') != std::string::npos) {
         std::vector<std::string> f;
         for (size_t a = 0, b; a <= n.difficulty.size(); a = b + 1) {
@@ -214,9 +224,10 @@ bool replayTape(Context& cx, const std::string& path, std::string& group) {
     Name nm;
     group = "guitar";
     if (!parseName(path, nm))
-        return end("cannot read the name (<song>_<difficulty>_<inputs>_<n>.jsonl, or <song>_<mode>-<part>-<difficulty>-<part>-<difficulty>_<inputs>_<n>.jsonl)");
+        return end("cannot read the name (<song>_[<part>_]<difficulty>_<inputs>_<n>.jsonl, or <song>_<mode>-<part>-<difficulty>-<part>-<difficulty>_<inputs>_<n>.jsonl)");
     const bool two = !nm.mode.empty();
     if (two) group = nm.mode;
+    else if (nm.part[0] == Part::Rhythm) group = "bass";
     const SongInfo* song = nullptr;
     for (const SongInfo& s : cx.songs.songs())
         if (s.name == nm.song) song = &s;
@@ -227,12 +238,13 @@ bool replayTape(Context& cx, const std::string& path, std::string& group) {
     } catch (const std::exception& e) {
         return end(std::string("chart: ") + e.what());
     }
-    // As the song screen sets up one player's quickplay guitar (ui/song_screen.cpp);
+    // As the song screen sets up one player's quickplay (ui/song_screen.cpp):
+    // guitar, or bass on the rhythm charts and star phrases (gameplay-bass.md 1);
     // format 4: the two players of the name's mode, parts and difficulties.
     MatchSetup ms;
     ms.mode = !two ? GameMode::Solo : nm.mode == "coop" ? GameMode::Coop : nm.mode == "faceoff" ? GameMode::FaceOff : GameMode::Battle;
     ms.players = two ? 2 : 1;
-    ms.part = two ? nm.part : std::array<Part, 2>{Part::Guitar, Part::Guitar};
+    ms.part = nm.part;
     ms.difficulty = nm.diffs;
     ms.autoplay = {false, false};
     ms.hopoScale = song->hammerOnMeasureScale > 0 ? song->hammerOnMeasureScale : cx.tuning.defaultHammerOnMeasureScale;
@@ -361,6 +373,12 @@ bool replayTape(Context& cx, const std::string& path, std::string& group) {
     }
     if (!n) return end("empty tape");
     std::printf("replay: %s: identical (%zu lines)\n", name.c_str(), n);
+    // G-30 / G-29: base score before play and the stars the song-won script
+    // would give this score (the tapes carry neither: info, not compared).
+    for (int p = 0; p < match.players(); ++p)
+        std::printf("replay: %s: info: %sbase score %.0f, score %.0f, stars %d\n", name.c_str(), two ? (p ? "p2 " : "p1 ") : "",
+                    match.baseScore(p), double(match.player(p).stats().scoreExact),
+                    Match::stars(double(match.player(p).stats().scoreExact), match.baseScore(p)));
     randomInfo();
     return true;
 }
@@ -399,7 +417,7 @@ int runReplay(const std::string& discPath, const std::string& tape, const std::s
         std::sort(found.begin(), found.end());
         tapes.insert(tapes.end(), found.begin(), found.end());
     }
-    // Per group: one player's guitar (formats 1-3), then each two-player mode (format 4).
+    // Per group: one player's guitar, then bass (formats 1-3), then each two-player mode (format 4).
     std::map<std::string, std::pair<size_t, size_t>> groups;
     size_t same = 0;
     for (const std::string& t : tapes) {
@@ -410,7 +428,7 @@ int runReplay(const std::string& discPath, const std::string& tape, const std::s
         g.first += ok ? 1 : 0, ++g.second;
     }
     if (!folder.empty() || tapes.size() > 1)
-        for (const char* gname : {"guitar", "coop", "faceoff", "battle"})
+        for (const char* gname : {"guitar", "bass", "coop", "faceoff", "battle"})
             if (auto it = groups.find(gname); it != groups.end())
                 std::printf("%s: %zu of %zu tapes identical\n", gname, it->second.first, it->second.second);
     return same == tapes.size() && !tapes.empty() ? 0 : 1;

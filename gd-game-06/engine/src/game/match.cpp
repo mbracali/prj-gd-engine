@@ -230,14 +230,32 @@ void Match::scoreInfo(Side& s, const NoteTrack& t) {
     // points (25 a beat); sim_bot_score the same at a perfect run's
     // multiplier (x1 / x2 / x3 / x4 at 10 / 20 / 30); max_notes the notes
     // [C 0x8210AF70, 0x8210B9A0].
+    // base_score as measured (G-30, MATCH.md): 50 x gems + each note's
+    // baseSustainPoints (dreampolice expert 55,869); the script's shortened
+    // rule (54,876.55) is not what the game uses.
+    s.baseScore = baseScore(t);
     int run = 0;
     for (const TrackNote& n : t.notes) {
         const double pts = 50.0 * n.fretCount() + (n.sustain ? n.maxSustainPoints : 0);
-        s.baseScore += pts;
         ++run;
         s.simBotScore += pts * (run < 10 ? 1 : run < 20 ? 2 : run < 30 ? 3 : 4);
     }
     s.maxNotes = int(t.notes.size());
+}
+
+double Match::baseScore(const NoteTrack& t) {
+    long long b = 0;
+    for (const TrackNote& n : t.notes) b += 50LL * n.fretCount() + n.baseSustainPoints;
+    return double(b);
+}
+
+int Match::stars(double score, double baseScore) {
+    // G-29, the disc's song-won script: both compares >=, the 2.8 factor the
+    // float32 2.79999995; score and base_score as the script's floats.
+    const float sc = float(score), base = float(baseScore);
+    if (sc >= 2.79999995f * base) return 5;
+    if (sc >= 2.0f * base) return 4;
+    return 3;
 }
 
 uint8_t Match::doubled(uint8_t f, int diff) const {

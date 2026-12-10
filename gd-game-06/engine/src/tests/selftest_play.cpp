@@ -284,14 +284,16 @@ bool playChart(const Globals& g, const SongInfo& song, const Chart& chart, PlayT
             for (const ChartNote& n : notes)
                 if (n.flag20) ++t.flagged;
             t.phrases += chart.parts[p].star[size_t(d)].size();
+            bool full = true;
             for (bool tap : {false, true}) {
                 std::string w;
                 if (!playOnce(track, tu, d, tap, t, w)) {
                     if (ok) why = std::string(partName(Part(p))) + " " + difficultyName(d) + ": " + w;
-                    ok = false;
+                    ok = false, full = false;
                     ++t.failedCharts;
                 }
             }
+            if (p < 4) ++t.partCharts[p][d], t.partFullyHit[p][d] += full ? 1 : 0;
         }
     }
     // GD06-108: an overstrum while a sustain is held ends it (guitar expert).
@@ -402,6 +404,13 @@ bool playChart(const Globals& g, const SongInfo& song, const Chart& chart, PlayT
 }
 
 void printPlayTotals(const PlayTotals& t) {
+    // Every chart of every part and difficulty, fully hit (strummed and tapped).
+    std::printf("fully hit / charts, per part x difficulty (easy medium hard expert):\n");
+    for (size_t p = 0; p < 4; ++p) {
+        std::printf("  %-12s", partName(Part(p)));
+        for (int d = 0; d < kDifficulties; ++d) std::printf(" %3zu/%-3zu", t.partFullyHit[p][size_t(d)], t.partCharts[p][size_t(d)]);
+        std::printf("\n");
+    }
     std::printf("charts: %zu, notes: %zu, chords: %zu, sustains: %zu, HOPO notes: %zu, flagged (0x20): %zu, star phrases: %zu\n",
                 t.charts, t.notes, t.chords, t.sustains, t.hopoNotes, t.flagged, t.phrases);
     std::printf("face-off: %zu notes split between the players\n", t.faceOffNotes);
