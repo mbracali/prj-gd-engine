@@ -128,10 +128,11 @@ spacing 740.7 would give 185.2, both wrong). S from another song-level
 value equal to the first spacing on both songs: not excluded (`UNKNOWN`
 beyond these two).
 
-**Each later frame**, starting with the frame after the first frame whose
-song time is at least the note time + 66 ms (the input offset of MATCH
-G-04), i.e. on every frame whose previous frame's song time is at least
-note + 66 ms (159 of 159 sustains of the dreampolice bot dump: previous
+**Each frame from the strike on** (the strike frame included) whose
+previous frame's song time is at least note + 66 ms (the input offset of
+MATCH G-04). For a note struck early or on time that is the frame after
+the first frame at or past note + 66 ms; for a note struck later than
+that it is the strike frame itself (159 of 159 sustains of the dreampolice bot dump: previous
 frame at note + 66.009 ms or later always paid, at note + 65.670 ms or
 earlier never; also line 10416 of the bot tape, at note + 82.676 ms, pays
 because its previous frame is at note + 66.009 ms; a fixed "note + 82.7
@@ -152,13 +153,38 @@ falls closer. On a frame where all the note's frets are held, in this order:
    (x the multiplier), whatever it is (1, 2 or 3 on the tapes), and the
    sustain ends.
 
-The countdown only starts going down on the first paying frame. Example
+The countdown starts going down on the first such frame, and the
+accumulator too (on the strike frame "now" equals the start point, so
+nothing accrues there). Example of a late strike (controller tape
+`dreampolice_expert_early-limit`, lab dump of the same run): the note at
+3,473 ms, 653 ms long, total 37, struck on line 697 (song time 3.633;
+the previous line, 3.600, is past 3,539). On line 697 the start point is
+3,683.33 and the countdown already drops to 527.83 (544.5 - 16.67). The
+accumulator reaches 2.87 on line 700, which pays 2; then 2 every second
+frame. The countdown reaches 0 or less on line 729 (33 frames after 697,
+not after 700), which pays 37 - 28 = 9. Example of an early strike
 (bot tape, the note at 3,473 ms, 653 ms long, total 37): struck on line
 686 (song time 3.450000597, start point 3,500.0); lines 687-692 pay
 nothing; line 693 (3,566.667 + 50 = 3,616.667): accumulator 6.6896, pays
 6; then 2 every second frame; the countdown 544.5 (653 - 108.5) reaches 0 or less on
 line 725 (32 frames after line 693), which pays 37 - 36 = 1; the next
 chord is struck on the same line (+100): +101.
+
+**One sustain at a time per player.** A player has one running sustain.
+When a sustain note is struck while an earlier sustain is still running,
+the earlier one goes on (accrues, pays, finishes or is released by its own
+rules). The new note's sustain starts on the frame after the earlier one
+ends, as if struck there: start point = that frame's song time x 1000 + 50,
+accumulator 0, points paid 0, countdown = the new note's chart length - S
+(not shortened by the wait). From then on it follows the rules above,
+including the note + 66 ms condition for its first counting frame.
+Evidence (same early-limit run): the chord at 4,126 ms (653 ms, total 37)
+is struck on line 727 (+100). The first sustain finishes on line 729
+(+9). The chord's sustain starts on line 730 (start point 4,233.33,
+countdown 544.5), counts from line 732 (the previous line, 4.200, is past
+4,192), and pays its first 2 on line 733. Only this case was measured; a
+release of the earlier sustain while a later one waits is assumed to
+behave the same way (`UNKNOWN`).
 
 **Frame on which a sustain fret is released** (a fret of the note is no
 longer held on the frame's controller state; for a `bot` tape that is the
@@ -174,6 +200,18 @@ input green only, countdown 8.83 left: accumulator 22.99 to 24.91, pays 2
 38), strike +100. Line 3124: countdown 0.83 left, due 1, nothing paid.
 Full song: 159 sustains (countdown start 159 of 159), 94 finished by the
 countdown, the others ended by a release.
+
+**Release before the first counting frame.** The frets are only looked at
+on counting frames (from the strike on, whose previous frame is at least
+note + 66 ms). A release on an earlier frame is not acted on there. The
+first counting frame then acts as the release frame: steps 1 and 2 run,
+accruing from the start point over every frame since the strike, step 3
+does not, and the sustain ends. Evidence (`movinout_expert_hopo-rules`,
+lab dump of the same run): orange at 8,110 ms, 729 ms long, struck on line
+966 (start point 8,166.67, countdown 545). The frets are released from
+line 969 (8.167 s), before 8,176. Lines 967-970 change nothing. Line 971
+(previous line 8.183 s): accumulator 0 to 2.858 (8,250.0 - 8,166.67 at
+the bar spacing), pays 2, countdown stays 545, and the sustain ends.
 
 **Same frame as a strike.** When a sustain finishes on the frame where the
 next note is struck, both are paid on that frame (20 of 31 finishes).
@@ -245,7 +283,11 @@ does).
   0.1283 at 433 ms, 0.1292 at 430 ms per frame), added on that frame.
   Exact arithmetic, every step a 32-bit float: beat = (beat length in ms)
   / 1000.0; ratio = frame delta / beat; gain = K x ratio, with K the
-  stored 32-bit value 3.3333 (bits 0x405554C9, 3.33329987...), not 10/3;
+  value stored on the disc, bits 0x405554C9 (3.33329987...): 1 ulp below the
+  nearest float to 3.3333 (0x405554CA), so writing 3.3333f in code gives the
+  wrong K (it yields 0x3E022DE2 at line 1144), and 10/3 is wrong too. Every
+  division is an ordinary correctly rounded single-precision divide (with
+  K = 0x405554C9 the plain IEEE steps give the tape's value);
   then star power = star power + gain. Check (dreampolice whammy tape,
   line 1144: beat 437 ms, delta 0.0166666675): beat 0.437, ratio
   0.038138825, gain 0.12712814, star power 0 -> 0.12712814 (bits
