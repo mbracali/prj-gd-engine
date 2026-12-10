@@ -791,6 +791,23 @@ Sample lights (first 4 lights of the venue's `poor01` snapshot, disc
 order). Positions in metres, world space of the venue. Floats as the game
 holds them (32-bit), printed with 9 significant digits.
 
+`cam.quat` convention (lab, 2026-12-10): the shot-table convention
+(`quat` of the camera structs, as our engine holds it). The lab's camera
+hook (821C3AA0) logs a row-major 4x4 `m` per camera; let A be the 3x3 with
+A[i][j] = m[4*j + i] (the transpose of the logged upper-left 3x3) and
+p = (x, y, z, w) the unit quaternion of A (column-vector convention). Then
+`quat` = p * (0, 1, 0, 0) = (-z, w, x, -y) (a half turn about the camera's
+own Y axis), sign chosen with w >= 0 (q and -q are the same rotation; a
+comparison should accept both). The drawn camera (with the TwoCam morph and
+shake applied) is the struct passed as r7 to the third 821C3AA0 call of the
+frame (the render camera): quat (x, y, z, w) at +0x00 in the
+p convention above (apply the same (-z, w, x, -y)), pos [x, y, z] at
++0x20. The first two calls are the shot's two end cameras (cam1, cam2);
+the drawn fov is the shot camera's fov (the second call's fov). In GHA the
+original's camera shot draws are not reproducible run to run (generator A
+is shared with worker-thread effect draws), so a lab stage tape only holds
+the moments where both recordings agree.
+
 Comparison: every key except `dt`, `draws` (diagnostic) must match. A
 stage replay feeds `dt` and the gameplay inputs of the matching gameplay
 tape.
