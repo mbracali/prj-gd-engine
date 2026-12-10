@@ -1,4 +1,4 @@
-# gd06 tapes (`.jsonl`), formats 1, 2 and 3
+# gd06 tapes (`.jsonl`), formats 1 to 4
 
 A tape records one play of one song by the original game, one line per
 displayed frame, so the clean room can replay the same inputs and compare
@@ -78,6 +78,38 @@ misses); whether the autoplay passes through the same hit-window check as a
 player is `UNKNOWN`, so `bot` tapes test scoring, meter and star power, not
 the window edges. Star power deploy input (button or tilt) is
 not in format 1. Format 2 = format 1 + the key `star_power_button` as the last key of every line; controller tapes (every `<inputs>` other than `bot`) recorded before 2026-12-09 are format 2. A one-frame press deploys star power on that frame (MATCH G-21); tilt is not recorded. Format 3 = format 2 + the key `whammy_raw` after `star_power_button` on every line; controller tapes recorded from 2026-12-09 on are format 3. Feed `whammy_raw` as the bar position of the frame; `whammy` (on/off) stays for comparison with format 1 and 2. A format 2 tape has no bar position: a replay of one cannot reproduce whammy star power (MATCH G-17). `bot` tapes stay format 1: the autoplay has no bar position and gains no star power from the whammy. Tapes are never converted between formats.
+
+
+## Format 4: two players
+
+Format 4 = the one-player line of format 1 (bot) or format 3
+(controller), all keys as they are for player 1, followed by one more last
+key `p2`, a JSON object holding player 2's keys of the same line:
+
+`buttons`, `strum`, `whammy`, `judged_hit_calls`, `hit_note_events`,
+`notes_hit`, `score`, `streak`, `multiplier`, `star_power`,
+`star_power_active`, `meter`, `total_notes`, then on controller tapes
+`star_power_button` and `whammy_raw`.
+
+The keys are in that order, with the same types, units and replay roles as
+in section 3. Each value is player 2's own status as the game keeps it,
+even where the mode shares it with player 1: a shared value then shows
+the same number in both places. The shared values are found from the tapes
+(`gameplay-bass.md` 2). `tick`, `song_time`, `delta` and `random` are
+written once, at the top level.
+
+- Name: `<song>_<mode>-<p1 part>-<p1 difficulty>-<p2 part>-<p2
+  difficulty>_<inputs>_<n>.jsonl`. `<mode>` is `coop` (co-op), `faceoff`
+  or `battle`. A part is `guitar` or `bass`. Example:
+  `dreampolice_coop-guitar-expert-bass-expert_bot_1.jsonl`.
+- Inputs: both players are the game's autoplay (`bot`) or both are fed
+  from the lab's input (controller tapes). Player 1 is controller 0 and
+  player 2 is controller 1. On `bot` tapes the inputs of line N are judged
+  on line N + 1 for both players (section 4).
+- Recording conditions are as for one player (quickplay flow, frame time
+  1/60 s), with the two-player mode, parts and difficulties of the name.
+- Line 0 and the last line follow section 2 (one song timer for both
+  players).
 
 ## Random draws
 
