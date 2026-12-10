@@ -1609,6 +1609,12 @@ void App::frame() {
         } else if (input_.analogWhammy() || input_.shakeWhammyActive()) {
             song_->setWhammy(0, std::max(input_.whammyValue(), input_.whammyValue(0)));
         }
+        // The tilt sensor's raw axis (gameplay-guitar.md 11; the judge decides).
+        for (int p = 0; p < (song_->twoPlayers() ? 2 : 1); ++p) {
+            int ry = 0;
+            const bool has = input_.tiltAxis(song_->twoPlayers() ? p : -1, ry);
+            song_->setTilt(p, has, ry);
+        }
         // One frame in boot.md 4.5's order: the song timer, the input logic
         // and the judge (step 3), the scripts (step 3's spawned scripts),
         // then the physics (step 4: the venue's update, the band), then the

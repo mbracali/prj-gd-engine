@@ -194,34 +194,49 @@ bool strumBeforeFirst(const NoteTrack& track, const Tuning& tu, std::string& why
     return false;
 }
 
-// G-21 tilt (gameplay-notes-r2.md 2), at star power 50 before the first
-// note: a kind A reading of 20 (above 16.0) never deploys; readings <= 16.0
-// deploy on the 3rd frame in a row, a reading above in between resets the
-// count; a kind B controller (tiltDevice false) with tiltValue 0 does not.
+// G-21 tilt (gameplay-guitar.md 11, the tilt tapes), at star power 50 before
+// the first note, fed raw right stick Y: tiltReading's table points (b1 0, 1
+// -1.0; 2 -0.987012982; 77 -0.012987013; 78 .. 178 0; 179 0.012987013; 255
+// +1.0); RY 32767 or 32256 (-1.0) on 3 frames in a row deploys on the 3rd, 2
+// frames do not; RY 32000 (-0.987) and -32768 (+1.0) on 6 frames never; a
+// frame off -1.0 resets the count; a kind B controller does not.
 // G-28 grace / G-34 window: easy misses with the meter <= 0.5 before 20% of
 // the song end do nothing; at speed 0.5 a strum 80 ms early (window 58 ms)
 // is a wrong strum, at 1.0 a hit.
 bool tiltGraceSpeed(const NoteTrack& track, const Tuning& tu, std::string& why) {
     if (track.notes.size() < 2 || track.notes.front().time < 3000) return true;
     const double dt = 1000.0 / 60.0, first = track.notes.front().time;
-    auto tiltRun = [&](std::initializer_list<float> vals, bool device) {
+    auto tiltRun = [&](std::initializer_list<int> vals, bool device) {
         Player p(track, tu, 3, true);
         p.setStarPowerAmount(50);
         double now = first - 2000;
         int frame = 0, at = -1;
-        for (float v : vals) {
+        for (int ry : vals) {
             FrameInput in;
-            in.tiltDevice = device, in.tiltValue = v;
+            in.tiltDevice = device, in.tiltValue = tiltReading(ry);
             p.frame(now, dt, in);
             if (at < 0 && p.stats().starPowerActive) at = frame;
             now += dt, ++frame;
         }
         return at;
     };
-    if (int a = tiltRun({20, 20, 20, 20, 20}, true); a != -1) return why = "tilt: a reading above 16 deployed on frame " + std::to_string(a), false;
-    if (int a = tiltRun({20, 10, 16, 16, 16}, true); a != 3) return why = "tilt: deployed on frame " + std::to_string(a) + ", want 3", false;
-    if (int a = tiltRun({10, 10, 20, 10, 10, 10}, true); a != 5) return why = "tilt: a reading above did not reset (frame " + std::to_string(a) + ")", false;
-    if (int a = tiltRun({0, 0, 0, 0, 0}, false); a != -1) return why = "tilt: a kind B controller deployed", false;
+    {
+        // b1 = (32767 - RY) >> 8: RY = 32767 - 256 x b1 gives that b1.
+        const struct { int b1; float want; } pts[] = {{0, -1.0f}, {1, -1.0f}, {2, -0.987012982f}, {77, -0.012987013f}, {78, 0.0f},
+                                                     {128, 0.0f}, {178, 0.0f}, {179, 0.012987013f}, {255, 1.0f}};
+        for (const auto& pt : pts)
+            if (const float got = tiltReading(32767 - 256 * pt.b1); got != pt.want)
+                return why = "tilt: b1 " + std::to_string(pt.b1) + " reads " + std::to_string(got), false;
+        if (tiltReading(-32768) != 1.0f || tiltReading(32256) != -1.0f || tiltReading(32255) == -1.0f)
+            return why = "tilt: RY edges (-32768, 32256, 32255)", false;
+    }
+    if (int a = tiltRun({0, 32767, 32767}, true); a != -1) return why = "tilt: 2 frames deployed on frame " + std::to_string(a), false;
+    if (int a = tiltRun({0, 32767, 32767, 32767, 0}, true); a != 3) return why = "tilt: 3 frames deployed on frame " + std::to_string(a) + ", want 3", false;
+    if (int a = tiltRun({0, 32256, 32256, 32256}, true); a != 3) return why = "tilt: RY 32256 deployed on frame " + std::to_string(a) + ", want 3", false;
+    if (int a = tiltRun({32000, 32000, 32000, 32000, 32000, 32000}, true); a != -1) return why = "tilt: -0.987 deployed on frame " + std::to_string(a), false;
+    if (int a = tiltRun({-32768, -32768, -32768, -32768, -32768, -32768}, true); a != -1) return why = "tilt: +1.0 deployed on frame " + std::to_string(a), false;
+    if (int a = tiltRun({32767, 32767, 32000, 32767, 32767, 32767}, true); a != 5) return why = "tilt: a frame off -1.0 did not reset (frame " + std::to_string(a) + ")", false;
+    if (int a = tiltRun({32767, 32767, 32767, 32767, 32767}, false); a != -1) return why = "tilt: a kind B controller deployed", false;
     // Grace: easy, meter 0.5, a miss at song time 0 + note: no change below 20% of E.
     {
         Player p(track, tu, 0, false);

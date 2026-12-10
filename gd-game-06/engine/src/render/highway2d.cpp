@@ -176,7 +176,16 @@ float Highway2D::depthOf(double noteMs, double nowMs) const {
     if (r >= kRows - 1) return accum_.back() + 1;
     const int i = int(r);
     const float f = float(r - i);
-    return accum_[size_t(i)] + (d_[size_t(i + 1)] - d_[size_t(i)]) * f;
+    // Smooth between row centres (accum - d / 2), not one row at a time:
+    // gameplay-guitar.md 14's tables (one player expert / easy, two players
+    // expert) give every gem's y at a tau within 0.5 unit of the others; a
+    // gem that steps whole rows spreads up to 0.95 near the playline (a row
+    // there is ~0.9 unit), and its mean is the row-centre curve. --gemtest:
+    // within 0.07 of every table row, spread under 0.5. The exact formula is
+    // not in the spec (UNKNOWN); this is the measured curve.
+    const float c0 = accum_[size_t(i)] - d_[size_t(i)] * 0.5f;
+    const float c1 = accum_[size_t(i + 1)] - d_[size_t(i + 1)] * 0.5f;
+    return std::max(0.0f, c0 + (c1 - c0) * f);
 }
 
 double Highway2D::rowOf(double noteMs, double nowMs) const {

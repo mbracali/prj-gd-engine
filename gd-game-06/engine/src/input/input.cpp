@@ -1253,6 +1253,25 @@ bool Input::analogWhammy(int player) const {
     return false;
 }
 
+bool Input::tiltAxis(int player, int& ry) const {
+    ry = 0;
+    for (const auto& [id, p] : pads_) {
+        if ((player >= 0 && p.slot != player) || p.settleNs > SDL_GetTicksNS()) continue;
+        for (const Source& s : bindingsFor(p.guid, p.profile)[size_t(C::Gyro)]) {
+            if (s.kind != Kind::AxisPos && s.kind != Kind::AxisNeg && s.kind != Kind::AxisAny) continue;
+            if (s.index < 0 || s.index >= SDL_GAMEPAD_AXIS_COUNT) continue;
+            const int v = p.axes[size_t(s.index)];
+            ry = s.kind == Kind::AxisPos ? v : -1 - v;  // the bound direction is "neck up"
+            return true;
+        }
+        if (p.profile == Profile::Joypad) {
+            ry = -1 - int(p.axes[size_t(SDL_GAMEPAD_AXIS_RIGHTY)]);  // stick up = neck up
+            return true;
+        }
+    }
+    return false;
+}
+
 // ----------------------------------------------------------- the Gamepad menu
 
 Input::Pad* Input::padById(const std::string& id) {

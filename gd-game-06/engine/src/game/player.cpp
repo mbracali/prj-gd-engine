@@ -138,6 +138,16 @@ void Player::miss(size_t i, double now) {
     ++st_.totalNotes;  // the player's own (gameplay-notes-r2.md C2)
     ++st_.misses;
     resetRuns();
+    // Co-op (p2_quickplay, p2_coop, p2_career): a missed note also ends the
+    // partner's run (its streak column only: its notes, meter and multiplier
+    // are untouched). Measured: dreampolice_qp2p-guitar-medium-bass-medium_
+    // early-miss, player 1's 21 misses between 15.38 and 30 s each set player
+    // 2's streak to 0 (line 1402 ...). Player 2's misses on player 1, and
+    // overstrums: not taped (applied the same way for misses, not overstrums).
+    if (rules_.coop && partner_) {
+        partner_->st_.currentRun = 0;
+        partner_->syncMultiplierRun();
+    }
     lastHitMask_ = 0;
     // A missed note with a gem still tagged `star` (its phrase not lost yet):
     // star_power_sequence = 0; if the note's time is in [phrase time, time +
@@ -504,10 +514,12 @@ void Player::deployStarPower(double now, const FrameInput& in) {
     // calibrated threshold is not applied to SDL's axes]. A byte-fed tilt
     // reading takes the 50-step dead zone (Round 28 1): stickReading, so a
     // tilt byte within 50 of the centre reads 0.
-    // G-21: kind A counts frames with the tilt reading <= star_tilt_threshold
-    // (16.0); a value above resets the count; at star_power_trigger_frames
-    // (3) it deploys and the count is reset (gameplay-notes-r2.md 2).
-    const bool tilted = in.tiltDevice ? in.tiltValue <= tu_.starTiltThreshold : in.tilt;
+    // G-21 (gameplay-guitar.md 11, measured on the tilt tapes): a kind A
+    // controller counts frames with the tilt value at -1.0 (tiltReading);
+    // any other value resets the count; on the 3rd frame in a row
+    // (star_power_trigger_frames) it deploys and the count is reset. The
+    // disc's star_tilt_threshold (16.0) is not the measured level.
+    const bool tilted = in.tiltDevice ? in.tiltValue <= kTiltDeployLevel : in.tilt;
     triggerFrames_ = tilted ? triggerFrames_ + 1 : 0;
     const bool tiltFired = tilted && triggerFrames_ >= std::max(1, tu_.starPowerTriggerFrames);
     if (tiltFired) triggerFrames_ = 0;

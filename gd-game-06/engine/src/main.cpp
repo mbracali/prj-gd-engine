@@ -30,6 +30,7 @@
 #include "tests/chartest.h"
 #include "tests/enhancedtest.h"
 #include "tests/venuetest.h"
+#include "tests/gemtest.h"
 #include "tests/stagetest.h"
 #include "video/movie_player.h"
 #include "tests/sfxtest.h"
@@ -66,6 +67,7 @@ void usage() {
         "  --venuetest          draw every venue with a song's camera cuts and light show; check they are the\n"
         "                       same at 60 and 240 fps (GD06_VENUE=<zone>, GD06_VENUETEST_SONG / _FRAMES / _SHOTS=<dir>);\n"
         "                       in a song GD06_VENUE=<zone> picks the venue, GD06_NO_VENUE=1 draws none\n"
+        "  --gemtest            gem y, scale and lane x vs time to the note against the measured tables (gameplay-guitar.md 14)\n"
         "  --stagetest          gate 7's five moments per venue (stage.md 4.3): the stage tape keys at 60 and 240 fps,\n"
         "                       against each other and the lab's stage tape when present (GD06_STAGETEST_VENUE / _OUT)\n"
         "  --enhancedtest       draw a venue with every Enhanced picture option at each value; each must change the frame\n"
@@ -159,6 +161,7 @@ int run(int argc, char** argv) {
     Options opt;
     std::string movie, replayTape, replayAll;
     bool audittest = false, formattest = false, shadertest = false, selftest = false, sfxtest = false, scripttest = false;
+    bool gemtest = false;
     bool venuetest = false, chartest = false, enhancedtest = false, stagetest = false;
     for (int i = 1; i < argc; ++i) {
         std::string a = argv[i];
@@ -178,6 +181,7 @@ int run(int argc, char** argv) {
         else if (a == "--replay-all") replayAll = value();
         else if (a == "--selftest") selftest = true;
         else if (a == "--venuetest") venuetest = true;
+        else if (a == "--gemtest") gemtest = true;
         else if (a == "--stagetest") stagetest = true;
         else if (a == "--enhancedtest") enhancedtest = true;
         else if (a == "--chartest") chartest = true;
@@ -214,6 +218,7 @@ int run(int argc, char** argv) {
     }
     if (selftest) return runSelfTest(opt.dataPath);
     if (venuetest) return runVenueTest(opt.dataPath);
+    if (gemtest) return opt.dataPath.empty() ? (usage(), 2) : runGemTest(opt.dataPath);
     if (stagetest) return runStageTest(opt.dataPath);
     if (enhancedtest) return runEnhancedTest(opt.dataPath);
     if (chartest) return runCharTest(opt.dataPath);

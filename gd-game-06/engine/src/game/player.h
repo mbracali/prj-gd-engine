@@ -2,6 +2,7 @@
 // Guitar Dream Engine, https://github.com/mbracali/prj-gd-engine. See LICENSE and LICENSE-ADDITIONAL-TERMS.md.
 #pragma once
 
+#include <algorithm>
 #include <array>
 #include <cmath>
 #include <cstdint>
@@ -20,10 +21,10 @@ struct FrameInput {
     bool fretStrum = false;  // the strum came only from a fret press (a joypad, Require Strum off): Easy Chords
     bool starPower = false;  // Select held this frame (deploys at once) [C 0x82112D7C]
     bool tilt = false;       // the guitar tilted this frame (deploys after star_power_trigger_frames frames) [C 0x82112F28]
-    // G-21 (gameplay-notes-r2.md 2): a kind A controller (index >= 4 or
-    // device type 8) and its tilt reading, 0.0 unless the device reports a
-    // tilt sensor. Counted while <= star_tilt_threshold (16.0). input/ fills
-    // these; with tiltDevice false the `tilt` flag above is used.
+    // G-21 (gameplay-guitar.md 11): a kind A controller and its tilt value
+    // (tiltReading of the raw right stick Y), 0.0 unless the device has a
+    // tilt sensor. Counted while at the deploy level -1.0. The replay and the
+    // song screen fill these; with tiltDevice false the `tilt` flag above is used.
     bool tiltDevice = false;
     float tiltValue = 0.0f;
     float whammy = 0;      // the bar position: raw axis / 32768 (-1 .. 1), 0 at rest (gameplay-guitar.md 7)
@@ -57,6 +58,20 @@ inline float stickReading(float axis) {
     const int v = stickByteV(axis);
     return v == 0 ? 0.0f : float(v > 0 ? v - 50 : v + 50) * 0.012987013f;
 }
+
+// The tilt value from the raw signed 16-bit right stick Y (gameplay-guitar.md
+// 11, measured): b1 = (32767 - RY) >> 8 (0 .. 255); b1 78 .. 178 is the dead
+// zone (0.0); below, float32((b1 - 78) / 77) clamped at -1.0; above,
+// float32((b1 - 178) / 77). Neck up (RY >= 32256, b1 0 or 1) reads -1.0.
+inline float tiltReading(int ry) {
+    ry = ry < -32768 ? -32768 : ry > 32767 ? 32767 : ry;
+    const int b1 = (32767 - ry) >> 8;
+    if (b1 <= 77) return std::max(-1.0f, float(double(b1 - 78) / 77.0));
+    if (b1 >= 179) return float(double(b1 - 178) / 77.0);
+    return 0.0f;
+}
+// The tilt deploy level: only exactly -1.0 counts (-0.987 does not).
+constexpr float kTiltDeployLevel = -1.0f;
 
 struct PlayerEvent {
     // Trigger: the Star Power trigger was pressed (Select / tilt) -- co-op's

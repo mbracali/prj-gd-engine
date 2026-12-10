@@ -49,13 +49,13 @@ constexpr const char* kBossZone = "z_hof";
 const char* const kKeys[] = {"tick",   "song_time",  "delta",      "buttons",         "strum", "whammy",
                              "random", "judged_hit_calls", "hit_note_events", "notes_hit", "score", "streak",
                              "multiplier", "star_power", "star_power_active", "meter", "total_notes",
-                             "star_power_button", "whammy_raw"};
+                             "star_power_button", "whammy_raw", "tilt"};
 constexpr size_t kKeyCount = sizeof kKeys / sizeof kKeys[0];
 // tapes.md 4: format 1 ends at total_notes, format 2 adds star_power_button,
-// format 3 adds whammy_raw after it.
+// format 3 adds whammy_raw after it, format 5 adds tilt after that.
 constexpr size_t kFormat1Keys = 17;
 
-// Reads one line; `format` gets 1, 2 or 3 from the keys present.
+// Reads one line; `format` gets 1, 2, 3 or 5 from the keys present.
 bool parseLine(const std::string& s, std::vector<std::string>& v, int& format, std::string& err) {
     v.assign(kKeyCount, std::string());
     size_t o = 0;
@@ -82,7 +82,7 @@ bool parseLine(const std::string& s, std::vector<std::string>& v, int& format, s
         v[k] = s.substr(o, e - o);
         o = e;
         if (o < s.size() && s[o] == '}' && k + 1 >= kFormat1Keys) {  // the line's last key
-            format = k + 1 == kFormat1Keys ? 1 : k + 1 == kFormat1Keys + 1 ? 2 : 3;
+            format = k + 1 == kFormat1Keys ? 1 : k + 1 == kFormat1Keys + 1 ? 2 : k + 1 == kFormat1Keys + 2 ? 3 : 5;
             ++o;
             break;
         }
@@ -107,10 +107,12 @@ bool splitP2(const std::string& s, std::string& p1, std::string& p2) {
 
 // Player 2's object, its values stored at the indices of kKeys (the same
 // names): buttons .. total_notes, then on controller tapes star_power_button
-// and whammy_raw. `controller`: those two expected.
-bool parseP2(const std::string& s, std::vector<std::string>& v, bool controller, std::string& err) {
-    static const size_t kIdx[] = {3, 4, 5, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18};
-    const size_t count = controller ? 15 : 13;
+// and whammy_raw (and on a format 5 player tilt). `controller`: those
+// expected; `tilt` (out): the object ends with tilt.
+bool parseP2(const std::string& s, std::vector<std::string>& v, bool controller, bool& tilt, std::string& err) {
+    static const size_t kIdx[] = {3, 4, 5, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19};
+    tilt = controller && s.find(",\"tilt\":") != std::string::npos;
+    const size_t count = controller ? (tilt ? 16 : 15) : 13;
     v.assign(kKeyCount, std::string());
     size_t o = 0;
     if (s.empty() || s[o++] != '{') return err = "p2: not an object", false;
@@ -390,14 +392,16 @@ bool replayTape(Context& cx, const std::string& path, std::string& group) {
     // The failed song's players, still shown on L + 2: the tapes' player
     // columns (total_notes, seed7 line 10954) reset from L + 3.
     std::unique_ptr<Match> failedMatch;
+    bool p1HasHit = false;  // two players: player 1 has had a judged hit (hit counters below)
     while (std::getline(in, line)) {
         int lineFormat = 0;
         const bool hasP2 = splitP2(line, p1Text, p2Text);
         if (hasP2 != two) return end("line " + std::to_string(n) + (two ? ": no p2 object in a two-player tape" : ": a p2 object in a one-player tape"));
-        if (!parseLine(hasP2 ? p1Text : line, v, lineFormat, err)) return end("line " + std::to_string(n) + ": not a format 1, 2, 3 or 4 line (" + err + ")");
-        if (two && lineFormat == 2) return end("line " + std::to_string(n) + ": format 4 holds a format 1 or 3 line");
+        if (!parseLine(hasP2 ? p1Text : line, v, lineFormat, err)) return end("line " + std::to_string(n) + ": not a format 1, 2, 3, 4 or 5 line (" + err + ")");
+        if (two && lineFormat == 2) return end("line " + std::to_string(n) + ": format 4 holds a format 1, 3 or 5 line");
         if (two && n == 0) mixed = lineFormat == 1 && p2Text.find("\"star_power_button\":") != std::string::npos;
-        if (two && !parseP2(p2Text, v2, lineFormat == 3 || mixed, err)) return end("line " + std::to_string(n) + ": " + err);
+        bool p2Tilt = false;
+        if (two && !parseP2(p2Text, v2, lineFormat >= 3 || mixed, p2Tilt, err)) return end("line " + std::to_string(n) + ": " + err);
         if (n == 0) format = lineFormat;
         if (lineFormat != format) return end("line " + std::to_string(n) + ": format " + std::to_string(lineFormat) + " in a format " + std::to_string(format) + " tape");
         if (std::atol(v[0].c_str()) != long(n)) return end("line " + std::to_string(n) + ": tick is " + v[0]);
@@ -456,9 +460,14 @@ bool replayTape(Context& cx, const std::string& path, std::string& group) {
         // The whammy bar position (gameplay-guitar.md 7): format 3's whammy_raw
         // / 32768. Formats 1 and 2 record on/off only, no position (tapes.md
         // 4): fed as a bar at rest, so no whammy star power (bot tapes too).
-        fi.whammy = format == 3 ? float(std::atol(v[18].c_str())) / 32768.0f : 0.0f;
-        // Format 2 and 3: the star power button (a one-frame press deploys).
+        fi.whammy = format >= 3 ? float(std::atol(v[18].c_str())) / 32768.0f : 0.0f;
+        // Format 2, 3 and 5: the star power button (a one-frame press deploys).
         fi.starPower = format >= 2 && std::atoi(v[17].c_str()) != 0;
+        // Tilt (gameplay-guitar.md 11, tapes.md 4): the lab's guitar is kind A;
+        // format 5's raw tilt axis, 0 (no tilt) on tapes without the key. The
+        // autoplay never reads the tilt.
+        fi.tiltDevice = !bot;
+        fi.tiltValue = tiltReading(format == 5 ? int(std::atol(v[19].c_str())) : 0);
         if (bot || mixed) std::swap(fi, late);
         // Format 4: player 2's input, read the same way (one frame late on bot tapes).
         FrameInput fi2;
@@ -467,9 +476,11 @@ bool replayTape(Context& cx, const std::string& path, std::string& group) {
             const bool strumHeld2 = std::atoi(v2[4].c_str()) != 0;
             fi2.strum = strumHeld2 && !prevStrum2;
             prevStrum2 = strumHeld2;
-            const bool p2Controller = format == 3 || mixed;
+            const bool p2Controller = format >= 3 || mixed;
             fi2.whammy = p2Controller ? float(std::atol(v2[18].c_str())) / 32768.0f : 0.0f;
             fi2.starPower = p2Controller && std::atoi(v2[17].c_str()) != 0;
+            fi2.tiltDevice = p2Controller;
+            fi2.tiltValue = tiltReading(p2Tilt ? int(std::atol(v2[19].c_str())) : 0);
             if (bot && !mixed) std::swap(fi2, late2);
         }
         // Revision 2 tapes (tapes.md "Random column revisions"): the battle
@@ -491,7 +502,6 @@ bool replayTape(Context& cx, const std::string& path, std::string& group) {
             if (swapPicks && attack.size() == 2) std::swap(attack[0], attack[1]);
             match->setRandomFeed(std::move(attack), std::move(string));
         }
-        // Tilt is not recorded (tapes.md 4): never tilted.
         // Won: nothing is left to judge (as the song screen's tick).
         const bool playing = !retrying && match->outcome() == Match::Outcome::None;
         if (playing && !songEnd.won()) match->frame(t * 1000.0, double(delta) * 1000.0, {fi, fi2});
@@ -516,20 +526,31 @@ bool replayTape(Context& cx, const std::string& path, std::string& group) {
             return randomInfo();
         }
         Match& shown = k == 2 && failedMatch ? *failedMatch : *match;
+        // The two hit counters: each player's judged hits of the frame.
+        int hitsOf[2] = {0, 0};
+        for (int pi = 0; pi < shown.players() && pi < 2; ++pi) {
+            for (const PlayerEvent& e : shown.player(pi).events())
+                if (e.kind == PlayerEvent::Kind::Hit) ++hitsOf[pi];
+            shown.player(pi).clearEvents();
+        }
+        // A boss tape's two hit counters count the boss's hits too (tapes.md 1, the boss form).
+        if (boss) hitsOf[0] += hitsOf[1], hitsOf[1] = 0;
+        // Two players: until player 1 has had a judged hit (its hits of this
+        // frame count, judged before player 2's), player 2's hits are in
+        // player 1's columns. Measured on every two-player tape: the
+        // early-miss pairs (coop easy lines 2366-2472, qp2p medium
+        // 1391-...: player 2 hits, player 1 not yet) and the first hit line
+        // of the others (both hit on one line: each its own). How the lab
+        // tells the players apart is not in the spec (tapes.md "Format 4").
+        if (two && !boss) {
+            if (hitsOf[0] > 0) p1HasHit = true;
+            if (!p1HasHit) hitsOf[0] += hitsOf[1], hitsOf[1] = 0;
+        }
         // A boss tape records player 1 only (the boss's columns are not taped).
         for (int pi = 0; pi < (boss ? 1 : shown.players()); ++pi) {
             const std::vector<std::string>& w = pi ? v2 : v;
             Player& p = shown.player(pi);
-            int hits = 0;
-            for (const PlayerEvent& e : p.events())
-                if (e.kind == PlayerEvent::Kind::Hit) ++hits;
-            p.clearEvents();
-            // A boss tape's two hit counters count the boss's hits too (tapes.md 1, the boss form).
-            if (boss) {
-                for (const PlayerEvent& e : shown.player(1).events())
-                    if (e.kind == PlayerEvent::Kind::Hit) ++hits;
-                shown.player(1).clearEvents();
-            }
+            const int hits = hitsOf[pi < 2 ? pi : 0];
             const PlayerStats& st = p.stats();
             struct Cmp {
                 size_t k;

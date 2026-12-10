@@ -72,6 +72,30 @@
   pressed negative as on the 360). Selftest: G-17 live-bar variant and
   "battle Whammy repair from live input: repaired" (dreampolice).
 
+## Done 12-10 (uncommitted): tilt, P-06, gem positions
+- Tilt (G-21, B-06): player.h `tiltReading(ry)` (b1 = (32767 - RY) >> 8, dead
+  zone 78..178, (b1-78)/77 clamped -1, (b1-178)/77) and `kTiltDeployLevel`
+  -1.0; player.cpp counts frames at -1.0, deploys on the 3rd. replay.cpp
+  reads format 5 (`tilt` key 19; p2 object with tilt too); controller tapes
+  are kind A (tiltDevice), bot never. Live: Input::tiltAxis (Gyro axis
+  binding, else a Joypad's right stick Y, SDL Y flipped to the 360's sign)
+  -> SongScreen::setTilt (app.cpp, 6 lines next to setWhammy). Selftest:
+  tiltGraceSpeed rewritten on raw RY (table points, 2/3 frames, near, +1.0).
+- P-06: early-miss pairs needed two things (the invincible rule itself was
+  already right): (1) replay hit counters: until player 1 has had a judged
+  hit, player 2's hits are in player 1's columns (every 2p tape fits);
+  (2) co-op (rules_.coop): a miss also sets the partner's streak to 0
+  (player.cpp miss(); overstrums not, not taped).
+- Gems (G-31, P-01): --gemtest (tests/gemtest.cpp) prints our y / scale /
+  lane x vs tau against gameplay-guitar.md 14 (lab method: interpolated
+  between frames, averaged over phases; spread = one gem's range). The old
+  whole-row depth gave means within 0.06 but a spread up to 0.95 near the
+  playline (spec: < 0.5): depthOf now interpolates between row centres
+  (accum - d/2); all three tables within 0.05 y, 0.0002 scale, x within
+  table rounding; spread <= 0.06. rowDepth (tails) unchanged; sustain hold
+  point (y 608.65) not checked.
+- Replay 140/140.
+
 ## Build and run (from the repo root, one heavy job at a time)
 - `free -g` first (8 GB+ available); S=/tmp/claude-1000/s/707650979043/scratchpad
 - Build: `$S/memguard.sh build cmake --build gd-game-06/engine/build/linux -j4`
