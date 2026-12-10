@@ -278,3 +278,41 @@ Count the movie-stop frame only when a movie is playing in slot 1.
 `UNKNOWN`, needs lab: which venues or songs have a movie in slot 1 at
 the song end. The lab log of the kingofrock run would show no KillMovie
 wait on line 19,214.
+
+### E follow-up: what is in texture slot 1
+
+**What the movie system does, resolved from code.**
+
+- `KillMovie` (no `nowait`) queues a kill command and blocks the script
+  until the command is marked done.
+- When the slot's state is idle (0), the kill marks the command done at
+  once, inside the call, so the script goes on in the same frame.
+- In any other state, the movie update completes the command on a later
+  update, so the script waits a frame. The other states are: loading,
+  preloaded / ready, playing, stopping, and the finished state that a
+  stopped preload returns to.
+
+So the extra frame needs only a slot that is not idle. That slot does
+not have to be playing anything visible.
+
+**Nothing uses slot 1 during a song, resolved from code.**
+
+- The only venue movie viewport on the disc is `Z_Video`'s, in slot 0.
+- Movie screen elements (`SubtitleMovie`) use slot 0. They are the only
+  native movie starter outside `PlayMovie`.
+- The scripts that touch slot 1 are all after a song or around one:
+  - `GuitarEvent_SongFailed_Spawned` preload;
+  - `GuitarEvent_SongWon_Spawned` preload and `wait_and_play_you_rock_movie`;
+  - `win_song`'s `PreLoadMovie`;
+  - `PlayMovie_EndCredits`;
+  - `kill_gem_scroller`'s `KillMovie`;
+  - pause / resume.
+
+**Conclusion.** On dreampolice and movinout, slot 1 was left in a
+non-idle state by an earlier song end or fail in the same session: the
+"you rock" / win-movie preload. Which state it was left in, and through which path, is not decoded (`UNKNOWN`). On kingofrock the slot was idle: no
+earlier song end or fail since boot, or one that left it idle.
+
+**Needs lab:** which earlier songs or fails preceded each tape's run in
+its Xenia session. The test case: the same song run first after boot (no
+wait, N + 602) and second (N + 603).
