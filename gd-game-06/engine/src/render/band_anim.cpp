@@ -497,6 +497,9 @@ bool Animator::init(const Setup& s, std::string& error) {
             if (const qb::Value* ss = g.field(*props->st, qbkey::key(s.chart->song)); ss && ss->st)
                 if (const qb::Value* co = ss->st->find(K("countoff")); co && co->type == qb::Type::String)
                     hihat = co->str == "hihat01" || co->str == "hihat02";
+        if (std::getenv("GD06_TAPLOG"))
+            SDL_Log("taps: drummer for %s: %s players, countoff %s, %zu drums notes", s.chart->song.c_str(), np ? std::to_string(int(np->number())).c_str() : "?",
+                    hihat ? "hihat" : "not hihat", s.chart->drums.size());
         if (!(np && np->number() == 2) && !hihat) {
             const double tapLead = qbInt(g, K("stick_tap_lead_time"), 640);
             const std::vector<ChartEvent>& d = s.chart->drums;
@@ -504,6 +507,7 @@ bool Animator::init(const Setup& s, std::string& error) {
             for (size_t i = 0; i < d.size(); ++i) {
                 if (d[i].note != 70 || d[i].time - tapLead < s.startMs) continue;
                 add(d[i].time - tapLead, Ev::CountOff, first ? 1 : 0, 0);
+                if (std::getenv("GD06_TAPLOG")) SDL_Log("taps: count-off note 70 at %d ms, due %.0f ms (lead %.0f)", d[i].time, d[i].time - tapLead, tapLead);
                 first = false;
                 if (i + 1 >= d.size() || d[i + 1].note != 70) break;  // last_countoff: the iterator returns
             }
@@ -1001,6 +1005,7 @@ void Animator::handle(const Event& e) {
             const anim::Clip* into = clip(keyOf(aa->find(K("sticktap_into_l"))));
             if (!into) break;
             playTap(into, 0.0f, t);
+            if (std::getenv("GD06_TAPLOG")) SDL_Log("taps: %.0f ms sticktap_into_l (%s, %.0f ms), blend 0", t, qbkey::name(keyOf(aa->find(K("sticktap_into_l")))).c_str(), double(into->duration) * 1000.0);
             schedule(t + double(into->duration) * 1000.0, Ev::CountOffTap, 0, 0);
         } else {
             schedule(t + 12.0 / 30.0 * 1000.0, Ev::CountOffTap, 200, 0);
@@ -1009,7 +1014,10 @@ void Animator::handle(const Event& e) {
     }
     case Ev::CountOffTap:
         if (const qb::Struct* aa = drummerArmAnims())
-            if (const anim::Clip* tap = clip(keyOf(aa->find(K("sticktap_l"))))) playTap(tap, float(e.a) / 1000.0f, t);
+            if (const anim::Clip* tap = clip(keyOf(aa->find(K("sticktap_l"))))) {
+                playTap(tap, float(e.a) / 1000.0f, t);
+                if (std::getenv("GD06_TAPLOG")) SDL_Log("taps: %.0f ms sticktap_l (%s), blend %.1f", t, qbkey::name(keyOf(aa->find(K("sticktap_l")))).c_str(), e.a / 1000.0);
+            }
         break;
     case Ev::ArmsBack:
         if (e.gen == bodyGen_) armBranch_.set(1, t, 0.25), handIk_.set(1, t, 0.25);

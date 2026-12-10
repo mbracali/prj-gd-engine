@@ -600,14 +600,19 @@ void IntroText::setup(const std::string& title, const std::string& by, const std
     // the scroller's first frame), intro -6500 (1.5 s into the 8 s intro)
     // [C data fastintro_sequence_props, intro_sequence_props].
     at_ = std::max(firstMs, startMs + titleStartMs);
+    SDL_Log("intro title: '%s' / '%s' / '%s': fades in from %.0f ms, fully drawn %.0f..%.0f ms, gone at %.0f ms (song time)",
+            title_.c_str(), by_.c_str(), artist_.c_str(), at_, at_ + 700, at_ + 3000, at_ + 3700);
 }
 
 void IntroText::draw(Canvas& c, const Hud2D::TextFn& text, double now) const {
     if (!text) return;
-    // Fade 700 ms in, 3000 ms on, 700 ms out (song_title_fade_time / on_time) [C data].
+    // intro_song_info: the fade-in morphs (song_title_fade_time 700 ms) do
+    // not block, so its Wait song_title_on_time (3000 ms) counts from the
+    // fade-in's start: in 0..700, fully drawn 700..3000, out 3000..3700
+    // [C script intro_song_info; data intro_sequence_props].
     const double t = now - at_;
-    if (t < 0 || t >= 4400) return;
-    const float a = t < 700 ? float(t / 700) : t < 3700 ? 1.0f : float(1 - (t - 3700) / 700);
+    if (t < 0 || t >= 3700) return;
+    const float a = t < 700 ? float(t / 700) : t < 3000 ? 1.0f : float(1 - (t - 3000) / 700);
     const uint32_t font = K("text_a10");
     const Hud2D::TextStyle plain;
     Hud2D::TextStyle half;

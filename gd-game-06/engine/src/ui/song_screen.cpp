@@ -180,6 +180,7 @@ bool SongScreen::start(const Disc& disc, const Globals& g, const SongInfo& song,
     // input_offset = time_input_offset (the song's input_offset; the 360's
     // default -66 ms is left out, D7) - lag_calibration [C script gem_scroller].
     ms.inputOffsetMs = float(song.inputOffset - setup.lagMs);
+    whammyRest_ = setup.whammyRest;
     ms.speed = std::clamp(setup.speed, 0.1f, 1.0f);
     ms.random = setup.random;
     drawOffsetMs_ = setup.drawOffsetMs();
@@ -250,7 +251,15 @@ bool SongScreen::start(const Disc& disc, const Globals& g, const SongInfo& song,
                     else if (const qb::Value* gs = g.find(at->key); gs && (gs->type == qb::Type::String || gs->type == qb::Type::WString))
                         by = gs->str;
                 }
-        intro_.setup(song.title, by, song.artist, startMs_, first, introFast_ ? -6700.0 : -6500.0);
+        // get_song_artist (with_year defaults to 1): artist + the songlist's
+        // year string (', 1979') [C script get_song_artist, intro_song_info].
+        std::string artist = song.artist;
+        if (const qb::Value* props = g.find(qbkey::key("gh3_songlist_props")); props && props->st)
+            if (const qb::Value* ss = g.field(*props->st, qbkey::key(song.name)); ss && ss->st)
+                if (const qb::Value* y = g.field(*ss->st, qbkey::key("year"));
+                    y && (y->type == qb::Type::String || y->type == qb::Type::WString))
+                    artist += y->str;
+        intro_.setup(song.title, by, artist, startMs_, first, introFast_ ? -6700.0 : -6500.0);
     }
     if (!highwayOk_) SDL_Log("highway: the 2D highway's tables are missing; the debug highway is drawn");
     auto stream = SongStream::open(disc, song.name, error);
@@ -390,6 +399,7 @@ void SongScreen::tick(double nowMs, Mixer& mixer) {
             in[p].starPower = star_[p];
             in[p].tilt = tilt_[p];
             in[p].whammy = whammy(int(p));
+            in[p].whammyRest = whammyRest_[p];
             strum_[p] = false;
         }
         match_->frame(stepMs_, stepDt, in);

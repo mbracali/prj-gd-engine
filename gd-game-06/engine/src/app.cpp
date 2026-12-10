@@ -1777,6 +1777,7 @@ void App::frame() {
         SongSetup setup;
         setup.mode = rq.players == 2 || rq.boss ? gameModeFromKey(rq.gameMode, rq.boss != 0) : GameMode::Solo;
         setup.coopNetworkDeploy = rq.gameMode == qbkey::key("p2_coop");
+        setup.coopCareer = rq.gameMode == qbkey::key("p2_career");
         setup.difficulty = {rq.difficulty, rq.difficulty2};
         setup.rhythm = {rq.part2Rhythm[0], rq.part2Rhythm[1]};
         setup.bossProps = rq.boss;
@@ -1787,6 +1788,22 @@ void App::frame() {
         setup.speed = rq.speed, setup.slowPitch = rq.slowPitch;
         setup.random = &front_->vm().genA();  // battle draws: the scripts' generator A (stage.md 2.2)
         setup.lefty = {rq.lefty[0], rq.lefty[1]};
+        // The whammy rest per player: get_resting_whammy_position reads
+        // user_options resting_whammy_position_device_<n> for
+        // playerN_status.controller; absent: the -0.76 default stays.
+        {
+            qs::Vm& vm = front_->vm();
+            auto uo = vm.globalTags.find(qbkey::key("user_options"));
+            for (int i = 0; i < 2 && uo != vm.globalTags.end(); ++i) {
+                const qb::Value* ps = vm.global(qbkey::key(i ? "player2_status" : "player1_status"));
+                const qb::Value* c = ps && ps->st ? qs::Vm::param(*ps->st, qbkey::key("controller")) : nullptr;
+                if (!c) continue;
+                const int dev = int(c->number());
+                if (dev < 0 || dev > 6) continue;
+                const std::string tag = "resting_whammy_position_device_" + std::to_string(dev);
+                if (const qb::Value* r = uo->second.find(qbkey::key(tag.c_str()))) setup.whammyRest[size_t(i)] = float(r->number());
+            }
+        }
         // GH3's lag_calibration plus Enhanced > Calibration's audio delay
         // (judged later by it, the highway drawn later with it, #69); the
         // video delay draws the highway ahead.

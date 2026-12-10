@@ -56,6 +56,11 @@ struct SongSetup {
     float speed = 1, slowPitch = 1;
     bool devilFinish = false;
     std::array<bool, 2> lefty{false, false};
+    // Each player's controller whammy rest: user_options
+    // resting_whammy_position_device_<playerN_status.controller> when the tag
+    // is there, else the disc default -0.76 [C script get_resting_whammy_position;
+    // gameplay-notes-r2.md G-17].
+    std::array<float, 2> whammyRest{-0.76f, -0.76f};
     // user_options.lag_calibration (ms): input_offset = the song's - this [C script gem_scroller].
     double lagMs = 0;
     // Enhanced > Audio / Video Calibration (gd01's, #69): the audio delay
@@ -250,6 +255,7 @@ private:
     // The live input between steps, per player.
     std::array<uint8_t, 2> held_{};
     std::array<bool, 2> strum_{}, star_{}, tilt_{};
+    std::array<float, 2> whammyRest_{-0.76f, -0.76f};  // SongSetup::whammyRest
     std::array<bool, 2> barStrum_{};  // the strum bar moved this step (FrameInput::fretStrum is the rest)
     InputSteps inputs_;  // frets and strums waiting for their step (W12F-16)
     std::array<float, 2> whammyBar_{};
