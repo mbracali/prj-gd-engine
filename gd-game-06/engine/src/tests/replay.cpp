@@ -338,6 +338,10 @@ bool replayTape(Context& cx, const std::string& path, std::string& group) {
                 if (kind == "@attack") attack.push_back(value);
                 else if (kind == "@string") string.push_back(value);
             }
+            // GD06_REPLAY_GEN_SWAP=1: a line's two attack values taken in the
+            // other order (which belongs to which player: UNKNOWN, tapes.md).
+            static const bool swapPicks = std::getenv("GD06_REPLAY_GEN_SWAP") != nullptr;
+            if (swapPicks && attack.size() == 2) std::swap(attack[0], attack[1]);
             match.setRandomFeed(std::move(attack), std::move(string));
         }
         // Tilt is not recorded (tapes.md 4): never tilted.

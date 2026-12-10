@@ -16,6 +16,8 @@
 #include "game/tuning.h"
 #include "game/song_db.h"
 #include "script/globals.h"
+#include "script/natives_core.h"
+#include "script/vm.h"
 #include "ui/song_screen.h"
 
 namespace {
@@ -652,6 +654,55 @@ bool inputRows(const NoteTrack& track, const Tuning& tu, std::string& why) {
     return true;
 }
 
+// Sudden death's save through the disc's own script (gameplay-notes-r2.md
+// Round 22): the hands written to current_powerups_p1 / _p2 (three slots,
+// as the front end writes them), GuitarEvent_SongWon run in p2_battle with
+// no battle_win; its `change save_current_powerups_pN = <current_powerups_pN>`
+// (a global reference, 0x1A) stores the live hands. The hands are then
+// zeroed as restart_song does; the saves must stay. Out: the saved hands.
+bool saveThroughScript(const Globals& g, const std::array<std::vector<int>, 2>& hands, std::array<std::vector<int>, 2>& saved,
+                       std::string& why) {
+    Globals gc = g;
+    qs::Vm vm(gc);
+    qs::addCoreNatives(vm);
+    vm.setGlobal(qbkey::key("game_mode"), qs::Vm::makeKey(qbkey::key("p2_battle")));
+    const char* const kHand[2] = {"current_powerups_p1", "current_powerups_p2"};
+    const char* const kSave[2] = {"save_current_powerups_p1", "save_current_powerups_p2"};
+    for (int p = 0; p < 2; ++p) {
+        qb::Value a;
+        a.type = qb::Type::Array;
+        a.arr = std::make_shared<qb::Array>();
+        for (size_t i = 0; i < 3; ++i) a.arr->values.push_back(qs::Vm::makeInt(i < hands[size_t(p)].size() ? hands[size_t(p)][i] : 0));
+        vm.setGlobal(qbkey::key(kHand[p]), a);
+    }
+    if (!vm.run(qbkey::key("GuitarEvent_SongWon"), qb::Struct{})) return why = "sudden death: GuitarEvent_SongWon is not a script", false;
+    for (int f = 0; f < 3; ++f) vm.update(1000.0 / 60.0);
+    // restart_song's `change current_powerups_pN = [0, 0, 0]`.
+    for (int p = 0; p < 2; ++p) {
+        qb::Value z;
+        z.type = qb::Type::Array;
+        z.arr = std::make_shared<qb::Array>();
+        for (int i = 0; i < 3; ++i) z.arr->values.push_back(qs::Vm::makeInt(0));
+        vm.setGlobal(qbkey::key(kHand[p]), z);
+    }
+    for (int p = 0; p < 2; ++p) {
+        const qb::Value* s = vm.global(qbkey::key(kSave[p]));
+        if (!s || s->type != qb::Type::Array || !s->arr || s->arr->values.size() != 3)
+            return why = std::string("sudden death: ") + kSave[p] + " is not a 3-slot array after GuitarEvent_SongWon", false;
+        saved[size_t(p)].clear();
+        for (size_t i = 0; i < 3; ++i) {
+            const int want = i < hands[size_t(p)].size() ? hands[size_t(p)][i] : 0;
+            const int got = int(s->arr->values[i].number());
+            if (got != want)
+                return why = std::string("sudden death: ") + kSave[p] + "[" + std::to_string(i) + "] = " + std::to_string(got) + ", the live hand had " +
+                             std::to_string(want) + " (Round 22: the 0x1A reference copies the live hand)",
+                       false;
+            if (i < hands[size_t(p)].size()) saved[size_t(p)].push_back(got);
+        }
+    }
+    return true;
+}
+
 bool playChart(const Globals& g, const SongInfo& song, const Chart& chart, PlayTotals& t, std::string& why) {
     // Face-off guitar volume (notes Rounds 7, 15). First UpdateGuitarVolume's
     // table on hit / miss writes alone. Then dreampolice's sections at 60 fps:
@@ -1028,7 +1079,18 @@ bool playChart(const Globals& g, const SongInfo& song, const Chart& chart, PlayT
             } else {
                 MatchSetup sd = ms;
                 sd.suddenDeath = true;
-                for (int i = 0; i < 2; ++i) sd.startHealth[size_t(i)] = m.player(i).stats().health, sd.savedCards[size_t(i)] = m.battle(i).cards;
+                std::array<std::vector<int>, 2> hands{m.battle(0).cards, m.battle(1).cards};
+                for (int i = 0; i < 2; ++i) sd.startHealth[size_t(i)] = m.player(i).stats().health;
+                // The save through the script (Round 22), then given back as saved.
+                std::string swhy;
+                if (!saveThroughScript(g, hands, sd.savedCards, swhy)) {
+                    if (ok) why = swhy;
+                    ok = false;
+                }
+                if (hands[0].empty() && hands[1].empty()) {
+                    if (ok) why = "sudden death: both hands empty at the song end, the save is not exercised";
+                    ok = false;
+                }
                 sd.savedCardsAtMs = -1500.0;
                 Match r;
                 if (!r.start(chart, tu, &g, sd, 0, err)) {
