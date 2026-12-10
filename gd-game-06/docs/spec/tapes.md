@@ -46,6 +46,12 @@ byte-identical.
 - **Last line**: recording stops after 180 consecutive frames in which the
   song time did not change (the timer stops when the song ends). Those 180
   frames are written, so a tape ends with 180 lines of equal `song_time`.
+- Battle (`p2_battle`) tapes: when nobody fails, the original sets the
+  song timer back to -3.0 s right after the song end and plays the song
+  again, with no frames of still song time (lab: the bot battle on
+  dreampolice restarts on line 15354, from 247.867 s). A battle tape
+  stops before the first line whose song time is more than 1 s below the
+  previous line's, so it ends on the last line of the first song.
 
 ### Song end: the "song won" transition length
 
