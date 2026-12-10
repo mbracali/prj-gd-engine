@@ -235,6 +235,10 @@ each kind byte-identical with its twin), so a battle replay feeds the
   replay feeds the `gen` values and compares every other column as
   usual. Marked tapes:
   - `dreampolice_battle-guitar-expert-guitar-expert_p1-fire` _1 and _2.
+  - `bossjoe_boss-guitar-expert_bot` _1 and _2 (boss battle, lab 2026-12-10:
+    quickplay launch of `bossjoe`, venue z_hof, p1 bot, p2 the game's own
+    boss bot set up by start_gem_scroller; the boss's attack picks are the
+    `gen:<v>@attack` values; p1 loses at 34.5 s; p2 columns not recorded).
 - Tapes marked "attack picks chosen by the lab": as above (script draws
   seeded by the lab), and in addition the first two attack picks of the
   song are values chosen by the lab instead of drawn, so that player 1's
