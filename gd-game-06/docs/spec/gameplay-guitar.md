@@ -302,9 +302,11 @@ does).
   ends. A plain real-number sum of the deltas from line 0 puts movinout's
   end 1 frame early (line 18602 instead of 18603 for the 2 s wait start):
   the 32-bit float sum and the extra frame before line 0 are both needed.
-- After the reset: the transition waits 8,000 ms the same way (game
-  time), then the game is paused (on line 15467, 480 frames after 14987):
-  from the next frame the song timer does not advance (delta 0 for the
+- After the reset: the transition's own timer (not a script wait) runs
+  8,000 ms. It counts the deltas of the frames after the first frame its
+  scripts run (14987, 18724), so 480 frames at 1/60 s. It then pauses the
+  game on line 15467 (dreampolice) and 19204 (movinout). Whether it sums
+  in 32-bit float or in ms: `UNKNOWN` (both give 480 here). From the frame after the pause the song timer does not advance (delta 0 for the
   song timer) while scripts keep running (the log shows script prints,
   waits and spawned scripts on lines 15468 to 15470 and later). The tape's
   `delta` column still shows the frame time on those lines.
