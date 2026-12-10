@@ -2226,3 +2226,82 @@ not 3645. Player 1 hits the same note on 3645.
   reaching 0) has the same one-frame delay. Its loop also ends with
   `Wait 1 gameframe`, but where the mask is cleared was not traced this
   round.
+
+## Notes round 29 (slow-speed song end: the transition's time-0 scripts can run on the song-won frame)
+
+Tapes `dreampolice_expert_bot-slow`, `-slower`, `-slowest` (_1 and _2):
+star power goes to 0 on line 18728 (0.8), 22480 (0.6666667) and 29975
+(0.5); our replay has it one line later. At 1.0 (14987) and 30 fps (7492)
+we match.
+
+### Result: the song-end waits are right; the reset frame is not fixed
+
+- Our `song_won` frame is already the original's at every speed:
+  14986 (1.0), 7491 (30 fps), 18728 (0.8), 22480 (0.6666667),
+  29975 (0.5). The Round 26 float countdowns stay as they are.
+- What differs is the star-power reset. It is not always "the frame after
+  `song_won`". It is the first frame, counting the `song_won` frame
+  itself, on which the song-won transition's clock reads 0 or more.
+
+### The rule
+
+- On the `song_won` frame the transition takes
+  t0 = f32(f32(clock s) x 1000), as in the 8,000 ms rule
+  (`gameplay-guitar.md` 8).
+- On that same frame its script-table runner (started at once, in the
+  same frame) reads time = f32(f32(clock s) x 1000 - t0) and starts each
+  entry whose `time` <= that value.
+  - The subtraction is done on the exact product, so on the start frame
+    time is the rounding error of t0: positive, 0 or negative.
+- Every entry of `Common_SongWon_Transition` has `time = 0`. One of them is
+  `play_outro`, which sets `star_power_amount` to 0 for both players at
+  once.
+  - If time >= 0 on the `song_won` frame, star power is 0 on that frame.
+  - If time < 0 (t0 rounded up), the runner waits 1 game frame. Star power
+    is then 0 on the next frame, when time is about one frame of song ms.
+- So the "next frame" seen at 1.0 is the rounding falling below 0 there.
+  It is not a fixed one-frame delay.
+
+### Numbers (clock = -8 + the f32 deltas summed in double, as on the tapes)
+
+| speed | `song_won` | clock (s) | t0 (ms) | time on that frame (ms) | star power 0 | tape |
+|---|---|---|---|---|---|---|
+| 1.0 | 14986 | 241.783346361 | 241783.34375 | -0.0033 | 14987 | 14987 |
+| 30 fps | 7491 | 241.733346358 | 241733.359375 | -0.0067 | 7492 | 7492 |
+| 0.8 | 18728 | 241.720023490 | 241720.015625 | +0.00085 | 18728 | 18728 |
+| 0.6666667 | 22480 | 241.788915874 | 241788.90625 | +0.0037 | 22480 | 22480 |
+| 0.5 | 29975 | 241.800013028 | 241800.015625 | +0.0027 | 29975 | 29975 |
+
+### Checks
+
+- An independent check on the `song_won` frame is the 8,000 ms pause (the
+  last line on which the song time still moves):
+  - 0.6666667: last moving line 23200. `song_won` on 22480 gives 23200;
+    `song_won` on 22479 would give 23199. So `song_won` is 22480, one
+    frame later than "star power line - 1".
+  - 0.8 (19328) and 0.5 (30935) agree with both candidates; the star
+    power line then decides.
+- All 82 tapes whose star power drops to 0 at the song end fit the rule
+  (star power line = `song_won` if time >= 0 on that frame, else
+  `song_won` + 1), with `song_won` taken from the 8,000 ms pause. That includes every 1.0 dreampolice and movinout tape
+  (movinout: `song_won` 18723, time < 0, star power 0 on 18724) and both
+  30 fps tapes.
+- One rule for every speed, with no speed-specific branch. The speed only
+  changes which clock value the `song_won` frame lands on.
+- Ruled out as the cause:
+  - the wait countdowns (`Wait` tick: subtract while delta <= remaining,
+    end on the next tick that finds less);
+  - the 0.001 start window: no extra wait time at any speed fits
+    1.0, 0.8, 0.6666667 and 0.5 together;
+  - `KillMovie`: it always holds the script one frame;
+  - `practicemode_init` / `end_practice_song_slomo`: training mode only.
+
+### What our engine must do
+
+- On the frame that broadcasts `song_won`, after taking t0, compute
+  time = fma(f32(clock s), 1000, -t0) as on the later frames. If
+  0 <= time, clear star power on that frame; otherwise clear it on the
+  next frame (as now).
+- The same runner starts `Common_SongLost_Transition` (its `play_outro`
+  is also at time 0, F1). So the fail frame's star power reset follows the
+  same test. Not checked on the fail tapes this round.
