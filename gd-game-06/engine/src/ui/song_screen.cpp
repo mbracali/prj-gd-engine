@@ -612,8 +612,10 @@ bool SongScreen::finish(Canvas& canvas, Mixer& mixer, const TextureCache* textur
     const double now = lastMs_;
     draw(canvas, now, textures);
     // GD06_END_AT=<song ms> / GD06_FAIL_AT=<song ms>: end (win) or fail the song then (walk tests).
-    static const double endAt = SDL_getenv("GD06_END_AT") ? std::atof(SDL_getenv("GD06_END_AT")) : walkEndMs_;
-    static const double failAt = SDL_getenv("GD06_FAIL_AT") ? std::atof(SDL_getenv("GD06_FAIL_AT")) : walkFailMs_;
+    // Per song: a walk's end / fail times change between songs (battle_sd's
+    // sudden-death retry runs with none); the env overrides stay fixed.
+    const double endAt = SDL_getenv("GD06_END_AT") ? std::atof(SDL_getenv("GD06_END_AT")) : walkEndMs_;
+    const double failAt = SDL_getenv("GD06_FAIL_AT") ? std::atof(SDL_getenv("GD06_FAIL_AT")) : walkFailMs_;
     if (failAt >= 0 && now >= failAt && finishedAt_ < 0) forcedFail_ = true, finishedAt_ = now;
     // A walk's forced end: the song's end marker and its delay at once.
     if (endAt >= 0 && now >= endAt && finishedAt_ < 0) forcedEnd_ = true;

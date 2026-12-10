@@ -1819,6 +1819,9 @@ void App::frame() {
         if (setup.mode == GameMode::Boss) setup.difficulty[1] = rq.difficulty;  // the 1P menu sets both [C selected_difficulty]
         // A walk's sudden death ends: player 2's autoplay keeps its Death Drains.
         if (walk_ && rq.suddenDeath) setup.autoplayFires[1] = false;
+        // battle_sd: the bots hold their cards in the first song, so the
+        // sudden-death retry carries some in (the walk's card check).
+        if (walk_ && options_.walk == "battle_sd" && !rq.suddenDeath) setup.autoplayFires = {false, false};
         // GD06_SONG_ERROR=<text>: every song fails to start with that error
         // (development aid; the song_error walk sets it).
         const char* forcedError = SDL_getenv("GD06_SONG_ERROR");
