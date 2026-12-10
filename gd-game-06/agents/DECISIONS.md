@@ -415,3 +415,14 @@ Room split: `research/` (git-ignored by `gd-game-06/.gitignore`), `ghidra/`,
 `docs/FINDINGS.md`, `docs/FORMATS.md`, `CONTEXT.md`, this file and the old
 PROGRESS entries are research-room reading; clean agents get `docs/spec/`,
 `docs/MATCH.md`, tapes and the TAKEOVER section of PROGRESS.md.
+
+## D18. PC note/input timing offset: 0 by default, adjustable in Enhanced Options (2026-12-10)
+
+Owner decision: the original Xbox 360 adds a fixed platform offset of -66 ms
+(`xenon_gem_offset` to the gem lead, `xenon_input_offset` to the hit check,
+notes Round 23). The live PC game keeps 0 by default. The offset must be a
+user setting in the Enhanced Options menu, built the way the other games'
+Enhanced Options are, so a player can choose -66 (exact 360 timing) or any
+value. Tape replay always uses the 360 values (-66), so the 92 tapes stay
+identical. The old code comments citing "D7" for this choice refer to this
+decision.
