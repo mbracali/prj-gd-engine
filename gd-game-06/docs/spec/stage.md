@@ -649,3 +649,105 @@ frame on which its iterator finds the note due (2.1) with the lead above.
   counter reset (L-S5).
 - Performance change rule for lights (L-S5).
 - Tempo-based clip choice, which random draws the band loop makes (L-S6).
+
+## 4. Stage tapes
+
+### 4.1 Format (proposal, stage format 1)
+
+File: `~/.local/share/gd-engine/tapes/gd06/stage/<venue>_<song>_<inputs>_<n>.jsonl`,
+n = 1 and 2 for the two identical recordings. One JSON object per line,
+one line per frame from the first frame of the song transition to the
+song's end. Keys, in this order:
+
+| Key | Type | Meaning |
+| --- | --- | --- |
+| `frame` | int | frame number from the first line (0) |
+| `song_ms` | float | song time at the start of the frame's game logic (ms) |
+| `dt` | float | the frame's delta time (s) |
+| `rng_a` | [u32, u32, u32] | generator A words (x, a, c) at the start of the frame; line 0 also has `rng_b` |
+| `draws` | array of [n, result] | every generator A draw of the frame, in order (n = range size) |
+| `notes` | array of [kind, time, note, length] | chart notes handled this frame, kind = `cam`, `light`, `anim`, `drums`, `crowd`, `event` |
+| `cam` | object | `table` (array name), `index` (in the table), `name`, `type`, `start_ms`, `len_ms`, `pos` [x,y,z], `quat` [x,y,z,w], `fov` (deg), `lock` (object name), `dof` (screen-effect name), `crowd` (0/1) — values as used to draw this frame |
+| `light` | object | `mood`, `perf`, `snap` (last played), `remembered`, `counter`, `blend_s`, `override` (colour name or `off`), `lights`: for the venue's 4 sample lights below, [r, g, b, intensity] after blending |
+| `band` | object | per member present (`Guitarist`, `Bassist`, `Rhythm`, `vocalist`, `vocalist2`, `Drummer`): `profile`, `body`, `stance`, `anim` (clip name), `anim_t` (s into the clip), `blend` (0-1 of the newest clip), `root` [x,y,z], `bones`: world positions of `head`, `chest`, `l_hand`, `r_hand` [x,y,z] |
+
+Sample lights (first 4 lights of the venue's `poor01` snapshot, disc
+order). Positions in metres, world space of the venue. Floats as the game
+holds them (32-bit), printed with 9 significant digits.
+
+Comparison: every key except `dt`, `draws` (diagnostic) must match. A
+stage replay feeds `dt` and the gameplay inputs of the matching gameplay
+tape.
+
+### 4.2 Lab requests (routed through the project manager)
+
+- **L-S1** Who is on stage. In quickplay 1 player, choose guitarist Axel,
+  play `makeit` (Aerosmith band) and `dreampolice` (default band), in each
+  of the 6 venues: record each member's profile, body and instrument on the
+  first song frame. Confirms 1.5 (guitarist replaced by JoeP outfit 1 style
+  2-6 per venue) and the missing-global comparison. Also the boss song
+  (`bossjoe`, career tier 6): members and `current_num_players` during the
+  battle; and the venue after co-op quickplay song select.
+- **L-S2** One frame's order: in one frame of dreampolice at 60,000 ms,
+  record the order in which these run: song timer advance, camera note
+  check, camera morph evaluation (the camera position written), bone
+  evaluation of the guitarist, light blend, physics step, render
+  submission. Same at 240 FPS (the frame rate must not change the order).
+- **L-S3** Cut timing: on dreampolice, for the camera notes at 3,039 ms
+  (note 36), 6,961 ms (47) and 10,418 ms (29): the frame on which the note
+  is handled, the frame on which the new shot's camera is first drawn, the
+  shot index and the draw; and whether the star power camera starts when
+  star power is deployed (1 player, default band song).
+- **L-S4** Morph and shake: during dreampolice's shot started by note 47
+  at 6,961 ms (a TwoCam move of 3,456 ms): camera pos, quat (4 values), fov
+  every frame; same for one HandCam shot; and the `motion = smooth` move of
+  a FastIntro shot (1.5 s). Gives the curve, the quaternion w and the shake
+  signal.
+- **L-S5** Lights: on catscratchfever in Hall of Fame: the 4 sample
+  lights' [r, g, b, intensity] every frame from 11,400 to 11,900 ms (note 58
+  at 11,619, handled at 11,519, blend 0.15 s unless a blend note changed
+  it); the counter at song start; the light performance and the rock meter
+  on every frame where the performance changes (play badly from 20 s to
+  40 s, then well).
+- **L-S6** Band: guitarist and drummer clip names and clip times every
+  frame from 59,000 to 61,000 ms of dreampolice, and every generator A draw
+  of the whole song with the script that made it.
+- **Gen A state**: every stage tape records the six seed words on line 0;
+  the gameplay tapes' `random` column does not show generator A today, so
+  please add a hook on it (the generator used by `GetRandomValue` and
+  `random_range`).
+
+### 4.3 Five moments per venue (gate 7)
+
+Record a full stage tape (bot inputs, expert, 60 FPS, then 240 FPS) of the
+song below in its venue (venue forced; quickplay would draw it, 1.3). The
+gate compares the tape lines at these song times (the first frame whose
+`song_ms` is at or after the value):
+
+| Venue | Song (band) | M1 forced cut + 500 | M2 mid TwoCam / move | M3 mood change + 200 | M4 snapshot blend mid | M5 |
+| --- | --- | --- | --- | --- | --- | --- |
+| Nipmuc High | dreampolice (default) | 3,539 | 8,689 | 3,627 (chorus, note at 3,527) | 31,426 (note 58 at 31,451) | 60,000 |
+| Maxs Kansas City | Movinout (Aerosmith) | 6,395 | 11,525 (MOCAP04 shot) | 23,796 (verse) | 39,241 (note 58 at 39,266) | 60,000 |
+| Orpheum | CompleteControl (default) | 4,756 | 11,345 | 25,710 (chorus) | 14,255 (note 58 at 14,280) | 60,000 |
+| Moscow | NobodysFault (Aerosmith) | 5,266 | 11,915 | 8,270 (solo) | 30,614 (note 58 at 30,639) | 60,000 |
+| Half-time show | HardToHandle (default) | 5,172 | 10,753 | 34,827 (chorus) | 14,523 (STAGE_High shot mid; no note 58 in this song) | 60,000 |
+| Hall of Fame | catscratchfever (default) | 2,819 | 6,510 | 11,009 (flare) | 11,594 (note 58 at 11,619) | 60,000 |
+
+M1 = second camera note + 500 ms (a forced-type cut: tests the filter and
+the draw); M2 = third camera note + half its length (rounded up to the ms); M3 = a mood note's
+handling time (100 ms early) + 200 ms; M4 = a note 58's handling time + 75
+ms (half of the default 0.15 s blend); M5 = 60,000 ms (band clips, crowd).
+
+## 5. Known gaps of our port (agents/AUDIT.md) and the spec items that cover them
+
+| Gap (AUDIT gate 7 / F12) | Spec item |
+| --- | --- |
+| `Singer_Bret` / `Singer_Bret_Alt`: no skeleton | 1.5: these profiles are on the disc but no band and no select screen puts them on stage; the right test checks only the profiles of 1.4-1.6 |
+| `Aero_Singer_walk`: no body animation played | 1.4 / 1.5: it is the second vocalist of walkthiswayrundmc only (Rhythm slot emptied); its animation set is `singer_StevenT_animations`; the song's vocal archive `singer_dmc_anims_wtydmc` is loaded when each vocalist is created (creating the second unloads and reloads it), and which clips it holds for this profile is `UNKNOWN`; band loop 3.3; L-S1, L-S6 |
+| BradW x4 / TomH x4: no Starpower anim in Stance_A | 1.5 table (BradW_animations, TomH_animations, stance Stance_A); the star power animation choice is band-loop data (3.3, `UNKNOWN` engine part, L-S6) |
+| `Singer_Male + Microphone_ST_*` bone 126 / 127 not in skeleton (118 bones) | 1.5 / 1.6: the Steven Tyler microphones belong to the `Aero_Singer*` profiles, whose body is `Aero_Singer` or its venue body (1.6), never `Singer_Male`; the pairing in the test does not happen in the game |
+| z_hof: 26 checkpoints lose the guitarist (STAGE_High01), z_JPPlay 20 (SINGER_CloseUp04), z_MaxsKC 5 (SINGER_Vert_Up01) | 2.4 (shot filter: `includeobjects` / `excludeobjects` copies, target node), 2.5 (control script and length), 1.6 (the right bodies), L-S3 / L-S4 (camera values per frame) and 4.3 (moments) |
+| "Right band per song": no test | 1.2-1.6 and L-S1 |
+| `--venuetest` 60/240 FPS identical | 2.1 (notes due by song time; several per frame in chart order), 2.2 (draw order), L-S2 |
+| Band leaves camera framing | same as the three venues above |
+| Lights not checked against anything | 3.1, 3.2, L-S5, 4.3 M3/M4 |
