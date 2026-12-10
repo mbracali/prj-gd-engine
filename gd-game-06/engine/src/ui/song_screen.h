@@ -214,6 +214,13 @@ public:
     // or button through handle() (held: 1). Kept apart, so a connected pad's
     // resting bar does not cancel the keyboard's Whammy key (#70, GD06-115).
     void setWhammy(int player, float value) { whammyBar_[size_t(player & 1)] = value; }
+    // The player's tilt sensor this frame (Input::tiltAxis): `has` false for
+    // a device without one (its tilt value is 0.0), else the raw right stick
+    // Y; the judge counts frames at -1.0 (gameplay-guitar.md 11).
+    void setTilt(int player, bool has, int ry) {
+        tiltHas_[size_t(player & 1)] = has;
+        tiltRy_[size_t(player & 1)] = ry;
+    }
     // A strum waiting for the next judge step (the self-test's check).
     bool strumPending(int player) const { return strum_[size_t(player & 1)]; }
     float whammy(int player) const {
@@ -281,6 +288,8 @@ private:
     std::array<uint8_t, 2> held_{};
     std::array<bool, 2> strum_{}, star_{}, tilt_{};
     std::array<float, 2> whammyRest_{-0.76f, -0.76f};  // SongSetup::whammyRest
+    std::array<bool, 2> tiltHas_{};  // setTilt
+    std::array<int, 2> tiltRy_{};
     std::array<double, 2> gemOffsetMs_{0, 0};  // each player's gem_offset (the Match's; notes Round 23)
     std::array<bool, 2> barStrum_{};  // the strum bar moved this step (FrameInput::fretStrum is the rest)
     InputSteps inputs_;  // frets and strums waiting for their step (W12F-16)

@@ -445,6 +445,11 @@ void SongScreen::tick(double nowMs, Mixer& mixer) {
             barStrum_[p] = false;
             in[p].starPower = star_[p];
             in[p].tilt = tilt_[p];
+            // A device with a tilt sensor (the guitar's tilt, a gamepad's right
+            // stick Y) feeds its raw axis; the judge's rule then decides
+            // (gameplay-guitar.md 11: 3 frames at -1.0), not the input layer's.
+            in[p].tiltDevice = tiltHas_[p];
+            in[p].tiltValue = tiltHas_[p] ? tiltReading(tiltRy_[p]) : 0.0f;
             // The judge takes the 360's raw axis, pressed = negative (the
             // lab's bar rests at 0 and goes to -32768): the live bar (0 rest
             // .. 1 pressed; key, gamepad or guitar) is fed negated, so the
