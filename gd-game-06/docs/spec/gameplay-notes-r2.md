@@ -305,25 +305,44 @@ sustain. It ends at once if star power is active when it starts.
 
 ## UI / script VM questions (from code)
 
-### U1. Bare names in script expressions
+### U1. Bare names in script expressions (corrected from the evaluator)
 
-- In the script bytecode, a global's value is read only through the
-  explicit global-value token (shown as `$ name` in our dumps). Every
-  disc test of `cheat_nofail` is written that way (`( $ cheat_nofail = 1
-  )`), so it reads the global's value. A dump that prints it without `$`
-  has dropped the token.
-- A bare name (a plain checksum token, no `$`, no `<arg>`) is a checksum
-  literal. It is not a global lookup and not a script call. Script calls
-  happen only as statements (a name at the start of a line, or after
-  `fastif` / `not` with no parentheses, as in `fastif isSinglePlayerGame`).
-- `( ( isSinglePlayerGame ) or <arg> dont_show_options = 1 )` therefore
-  does not run the script. The capture ("P1 PAUSED" in `p1_quickplay`)
-  shows that the checksum literal counted as false in `or`.
-- The interpreter's general truth rule for a checksum operand is
-  UNKNOWN from code (the evaluator was not located). Use the capture
-  rule: checksum literal = false.
-- Tapes / captures: the pause screen in `p1_quickplay` (P1 PAUSED); NO
-  FAIL box shown when `cheat_nofail` = 1.
+My first answer (bare name = checksum literal, never a global) was wrong
+for comparisons. The rule depends on the operator:
+
+- **Reading the operand.** A bare name (token 0x16) is read as a name
+  value holding the checksum. It is not looked up at that point, with one
+  exception. If the name's global is a C function (native), the native is
+  called right there, with the parameters that follow it, and its
+  true/false result becomes an integer 1/0. A script global is never
+  called inside an expression.
+- **Comparisons resolve names to global values.** `=` and `!=` (and, the
+  same way, `<`, `>`, `<=`, `>=`) look each name operand up as a global,
+  following name-to-name aliases, then compare by the global's type:
+  - int with int;
+  - int and float as numbers;
+  - floats within 1e-7;
+  - strings by text;
+  - and so on.
+  A name with no global stays a name and compares by checksum. So `(
+  cheat_nofail = 1 )` reads the global's value, which fits capture
+  ui_48.
+- **`or` / `and` / `not`-style logic does not resolve names.** For `or`
+  (and the integer path of `and`), an int operand counts as its value, a
+  float as non-zero, and every other type, names included, counts as 0.
+  So `( ( isSinglePlayerGame ) or <arg> dont_show_options = 1 )` takes
+  `isSinglePlayerGame` as false (a script name, not called, not
+  resolved), which fits "P1 PAUSED" in `p1_quickplay`.
+- **`$` (token 0x4B)** forces the global's value up front, whatever the
+  operator.
+- **VM rule for the engine:**
+  - bare name in an expression = name value;
+  - a native's name is called;
+  - comparison operators dereference name operands through globals;
+  - logical operators treat names as 0.
+- **UNKNOWN:** how a lone `( name )` with no operator is tested by
+  `fastif` / `if`. The evaluator's final truth test on a name result was
+  not read.
 
 ### U2. Screen element z (screens.md 1.2 corrected)
 
