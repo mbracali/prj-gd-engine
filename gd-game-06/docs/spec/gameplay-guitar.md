@@ -851,9 +851,10 @@ Checked once per frame per player while deploying is possible:
   first press's own frame does not deploy either (the prompt is not yet
   showing). Lab (qp2p edge tapes, MATCH P-04): 67 deploys, 68 and 70 do
   not.
-- Drain: in co-op each player's star power drains at 16.666601 per
-  measure (one player: 12.5; tutorial: 0), from the second frame after
-  the deploy;
+- Drain: in co-op quickplay (`p2_quickplay`) and `p2_coop` each
+  player's star power drains at 16.666601 per measure (one player and
+  co-op career `p2_career`: 12.5; tutorial: 0), from the second frame
+  after the deploy;
   both players drain in step. Lab: 100 lasts 626 frames (deploy on line
   3191, 99.8377457 on 3193, 0 on 3817). At 0 the amount is set to 0 and
   star power ends.

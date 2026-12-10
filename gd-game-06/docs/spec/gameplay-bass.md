@@ -48,13 +48,19 @@ Settings data and scripts (the native parts are marked `UNKNOWN`):
 - Charts: the guitar player uses the `guitarcoop` charts and the bass
   player the `rhythmcoop` charts when the song's data asks for co-op note
   tracks; otherwise the normal guitar and `rhythm` charts.
-- Star power is shared by giving: every star power gain goes to both
-  players. This covers a completed phrase and the whammy gain (the gain
-  is added to player 1 and to player 2).
+- Star power is shared by giving in co-op quickplay (`p2_quickplay`) and
+  `p2_coop`: every star power gain goes to both players. This covers a
+  completed phrase and the whammy gain (the gain is added to player 1 and
+  to player 2). In co-op career (`p2_career`) nothing is shared: each
+  gain goes only to the player who earned it (the disc's
+  `increase_star_power` lists only `p2_coop` and `p2_quickplay`).
 - Whammy gain in co-op: 2.5 x (frame delta / beat), not 3.3333 (one
   player: `gameplay-guitar.md` 7).
-- Drain while active in co-op: 16.6666 units per measure (one player:
-  12.5), applied each frame as rate x frame delta / measure time. Star
+- Drain while active in co-op quickplay (`p2_quickplay`) and `p2_coop`:
+  16.6666 units per measure (one player and co-op career `p2_career`:
+  12.5; the disc's `star_power_activate_and_drain` lists only `p2_coop`
+  and `p2_quickplay`), applied each frame as rate x frame delta / measure
+  time. Star
   power ends when the amount reaches 0 or less (set to 0).
 - Deploy: a co-op setting gives 1,000 ms (`star_power_coop_trigger_ms`).
   How it is used is `UNKNOWN`: most likely the window in which both
