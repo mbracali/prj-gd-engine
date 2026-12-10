@@ -17,8 +17,8 @@ Updated 2026-12-10. Branch feature/gd06-next-level. Runbook: "20261208 - New gam
 - Sonnet for recounts/walks/docs.
 - At most 2 working agents.
 
-## Waiting on the owner (one decision)
-Partial or prove:
+## D19 (owner 12-10)
+Partial: lab 240 FPS, bot-slow last frame. Prove: everything below except those two.
 - boss battle tape;
 - tilt;
 - gem screen positions;

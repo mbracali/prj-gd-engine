@@ -430,3 +430,7 @@ Slowed training (PM, 2026-12-10): the 360 adds `xenon_practice_mode_geminput_off
 (+53) in slowed training. It is part of the 360 platform offset, so under this
 decision it applies only when Timing Offset is not 0 (at -66 slowed practice
 gets the 360's -13; at the default 0 slowed practice stays at 0).
+
+## D19 (owner, 2026-12-10): expensive proofs
+- PARTIAL with evidence: lab 240 FPS stage tapes (our 60 vs 240 runs agree) and the bot-slow last frame at 0.8 (1 frame, 10 ms, replay 100/102).
+- PROVE (no shortcut): boss battle tape, tilt, gem screen positions, stage light colours and band bones.
