@@ -243,6 +243,14 @@ does).
 - Gain on a whammying frame: + 3.3333 x frame time / beat length, where
   the beat length is the fret-bar spacing at that time (0.1271 at 437 ms,
   0.1283 at 433 ms, 0.1292 at 430 ms per frame), added on that frame.
+  Exact arithmetic, every step a 32-bit float: beat = (beat length in ms)
+  / 1000.0; ratio = frame delta / beat; gain = K x ratio, with K the
+  stored 32-bit value 3.3333 (bits 0x405554C9, 3.33329987...), not 10/3;
+  then star power = star power + gain. Check (dreampolice whammy tape,
+  line 1144: beat 437 ms, delta 0.0166666675): beat 0.437, ratio
+  0.038138825, gain 0.12712814, star power 0 -> 0.12712814 (bits
+  0x3E022DE1). Doing the same in double precision gives 0.12712815, 1 ulp
+  too high. Co-op uses K = 2.5 (`gameplay-bass.md` 2).
 - Only while a sustain of a star phrase is held (the note struck, its
   frets held, before its finish or release: section 4), and not while
   star power is active. The amount is capped at 100 (frames at 100 gain
@@ -358,6 +366,26 @@ note is hit on line 8677: the autoplay's inputs are judged one frame later
 throughout. On line 8676 the frets judged are still yellow + blue, and
 the note is already inside the window there (song time 136.617 s, 38 ms
 before the note).
+
+Tap acceptance by time (same tape, every hammer-on candidate that the
+input strums but whose fret goes down early with no strum): a fret change
+42 to 49 ms before the note hits it in 88 of 89 cases (the one miss is
+the case below); at about 50 ms, 3 of 5; 51 to 58 ms before, 0 of 59. This is the same early edge as a strum
+(section 5).
+
+After a strum that skips a note: when a strum hits a note and also passes
+an earlier note that was not hit, that earlier note is counted missed on
+the same frame. The next note then cannot be hit by a fret change: it has
+to be strummed. Evidence (movinout expert, `hopo-rules` tapes and the lab
+research run, the same input): the blue note at 75,744 ms is not played.
+The strum on line 5029 hits the yellow note at 75,836 ms; the same line
+counts the blue note missed (total notes +2, streak 1). On line 5032 the
+frets go from yellow to red, 46 ms before the red note at 75,929 ms (a
+hammer-on candidate, 93 ms after the yellow note). Nothing is hit; the
+strum on line 5035 hits it. Elsewhere on the same tape the same yellow to
+red change, in the window and after a clean hit, is hit 3 times of 3. Only
+this one case was seen; how long the block lasts beyond the next note is
+`UNKNOWN`.
 
 `UNKNOWN`:
 
