@@ -647,6 +647,27 @@ Walk::Walk(const std::string& name) : name_(name) {
         steps_.push_back({"port_enhanced", {"check:enhanced:audio_backend=openal", "check:audio_now=openal", "check:asking=0", B}, 90000});
         steps_.push_back({"options_select_option_fs", {B}, 20000});
         steps_.push_back({"main_menu_fs", {}, 20000});
+    } else if (name == "enhanced") {
+        // Gate 9 (docs/spec/universal.md): main menu -> OPTIONS -> ENHANCED on
+        // a fresh save. The fleet defaults (spec-enhanced-menu.md "Default
+        // settings per OS", Linux): FPS counter on, full screen no border,
+        // 1080p, sharp UI, bloom none, 60 FPS; every added effect, cheat and
+        // the intro skip off (the original). A check box clicked turns on and
+        // off again; Back leads to GH3's options and the main menu.
+        steps_ = boot;
+        steps_.push_back({"main_menu_fs", {"click:menu:main_menu_options_text"}, 10000});
+        steps_.push_back({"options_select_option_fs", {"click:item"}, 20000});
+        steps_.push_back({"port_enhanced",
+                          {"check:enhanced:fps_counter=on", "check:enhanced:screen_mode=borderless", "check:enhanced:internal_res=1080",
+                           "check:enhanced:sharp_ui=on", "check:enhanced:bloom=none", "check:enhanced:max_fps=60", "check:enhanced:touch=off",
+                           "check:enhanced:skip_intro=off", "check:enhanced:no_fail=off", "check:enhanced:autoplay=off",
+                           "check:enhanced:hopo_mode=original", "check:enhanced:easy_chords=off", "check:enhanced:cut_content=off",
+                           "check:enhanced:cheat_multiplier=off", "check:enhanced:cheat_full_sp=off", "check:enhanced:timing_offset=0",
+                           "check:enhanced:no_shaky_cam=off", "click:row:no_shaky_cam", "check:enhanced:no_shaky_cam=on",
+                           "click:row:no_shaky_cam", "check:enhanced:no_shaky_cam=off", B},
+                          10000});
+        steps_.push_back({"options_select_option_fs", {B}, 20000});
+        steps_.push_back({"main_menu_fs", {}, 20000});
     } else if (name == "mouse") {
         // The mouse alone: hover OPTIONS on the main menu (focused), click it
         // -> Options -> click the help bar's ENHANCED -> In-Game Max FPS's

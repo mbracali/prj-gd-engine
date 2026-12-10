@@ -24,6 +24,7 @@
 #include "game/song_db.h"
 #include "game/tuning.h"
 #include "script/globals.h"
+#include "ui/port_settings.h"
 
 // The tape format and the replay rule: gd-game-06/docs/spec/tapes.md.
 // Fed per line: delta (the frame time), buttons, strum, whammy. The song
@@ -441,6 +442,34 @@ int runReplay(const std::string& discPath, const std::string& tape, const std::s
     if (!cx.songs.load(cx.globals) || !cx.tuning.load(cx.globals)) {
         std::fprintf(stderr, "replay: the song list or the gameplay tuning is missing\n");
         return 2;
+    }
+    // GD06_ENHANCED_ALL=0|1|cheats (gate 9, docs/spec/universal.md): replay
+    // with every Enhanced option off (0), every option on but the gameplay
+    // cheats (1), or every option on (cheats). Applied as the game applies
+    // them (applyEnhancedGlobals); nothing is saved. Unset: the statics' own
+    // defaults, as before.
+    if (const char* ea = std::getenv("GD06_ENHANCED_ALL")) {
+        const std::string mode = ea;
+        static const char* const kCheats[] = {"hopo_mode", "easy_chords", "cheat_multiplier", "cheat_full_sp",
+                                              "cheat_unlock_all", "autoplay", "no_fail"};
+        EnhancedStore st;
+        st.load("");
+        for (const EnhancedSetting& e : enhancedSettings()) {
+            if (e.values.empty()) continue;  // the offsets stay 0 (calibration, not an option)
+            const bool cheat = std::any_of(std::begin(kCheats), std::end(kCheats),
+                                           [&](const char* k) { return std::strcmp(k, e.key) == 0; });
+            std::string v = e.values.back();
+            if (mode == "0" || (mode == "1" && cheat)) {
+                v = e.values.front();  // "off" or "none" when the setting has one
+                for (const char* x : e.values)
+                    if (std::strcmp(x, "none") == 0) v = x;
+                for (const char* x : e.values)
+                    if (std::strcmp(x, "off") == 0) v = x;
+            }
+            st.set(e.key, v);
+        }
+        applyEnhancedGlobals(st);
+        std::printf("replay: Enhanced options: %s\n", mode == "0" ? "all off" : mode == "1" ? "all on but the cheats" : "all on");
     }
     std::vector<std::string> tapes;
     if (!tape.empty()) tapes.push_back(tape);
