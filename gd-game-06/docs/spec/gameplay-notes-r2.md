@@ -316,3 +316,50 @@ earlier song end or fail since boot, or one that left it idle.
 **Needs lab:** which earlier songs or fails preceded each tape's run in
 its Xenia session. The test case: the same song run first after boot (no
 wait, N + 602) and second (N + 603).
+
+## C2. Co-op: what is shared (resolved from code)
+
+On a note hit, the hitting player's own `current_run`, `notes_hit` and
+`total_notes` each go up by 1 in that player's own `player_status`.
+Nothing of these is shared; per player is right, as on the tape (end
+p1 658, p2 1,030). The run is shared only for the multiplier, below.
+
+## C3. Co-op multiplier
+
+**From code** (the note-hit scoring native):
+
+- In `p2_career`, `p2_coop` and `p2_quickplay`, with both players
+  present, the run used for a hit's multiplier is p1 `current_run` + p2
+  `current_run`. It is read after the hitting player's own run was
+  raised for this hit.
+- Multiplier: 1 when the sum is < 10, 2 when < 20, 3 when < 30, else 4.
+  It is doubled when the hitting player's `star_power_used` = 1.
+- The score added is gems x points per note x that multiplier. The
+  base is 50 per gem on expert, as in the one-player rules.
+- Sustain points use the sustain player's own `current_run` only, with
+  the same 10 / 20 / 30 steps and x2 in star power; there is no co-op
+  sum.
+
+**Check on `dreampolice_coop-guitar-expert-rhythm-expert_bot_1`:**
+
+- Line 777 (both players hit):
+  - p2's single note scores +50: p1 run 3 + p2 run 6 = 9, so x1.
+  - p1's single note (4,997, 1 gem) scores +100: 4 + 6 = 10, so x2.
+- Later lines:
+  - 895: p1 2 gems +300 (10 + 11 = 21, x3); p2 +150 (9 + 11 = 20, x3).
+  - 986: p1 1 gem +200 (14 + 16 = 30, x4).
+- p1 sustain pays on lines 902-918 are +4 per 2 points: x2 from p1's
+  own run of 10, while the co-op sum (21) would give x3.
+
+**Order inside a frame (from the tape).** p2 is judged before p1 on a
+frame where both hit; on line 777, p1-first would give p2 x2 (+100),
+not the +50 on the tape. So a hit's multiplier includes the hits
+judged earlier in the same frame. The mechanism (the order in which the
+two players' per-frame check scripts run) is not decoded: `UNKNOWN`.
+
+**The per-player `multiplier` column** is the multiplier from that
+player's own run: p2 shows 2 from line 882 (own run 10, sum 18), and p1
+shows 2 from line 895 (own run 10) while p1's hits there score x3. So
+it is not the scoring multiplier in co-op. It matches the HUD formula
+(`get_current_multiplier`: own run, 10 / 20 / 30 steps, x2 in star
+power). Which field the lab reads for it is the lab's to confirm.
