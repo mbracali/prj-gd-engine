@@ -426,3 +426,7 @@ Enhanced Options are, so a player can choose -66 (exact 360 timing) or any
 value. Tape replay always uses the 360 values (-66), so the 92 tapes stay
 identical. The old code comments citing "D7" for this choice refer to this
 decision.
+Slowed training (PM, 2026-12-10): the 360 adds `xenon_practice_mode_geminput_offset`
+(+53) in slowed training. It is part of the 360 platform offset, so under this
+decision it applies only when Timing Offset is not 0 (at -66 slowed practice
+gets the 360's -13; at the default 0 slowed practice stays at 0).

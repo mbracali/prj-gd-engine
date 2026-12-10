@@ -1767,3 +1767,79 @@ runs once per player status, and these are its rules.
     counted) x per-unit value) x multiplier).
 - An award needs 2 or more new whole units: a 1-unit gain waits for
   the next step.
+
+## Round 25 (song end at slow speed: which waits follow slow motion)
+
+### How a `Wait` counts
+
+- `Wait n Seconds` (or `second`) without `ignoreslomo` arms a countdown
+  of f32(trunc(n x 1000) x 0.001) seconds.
+  - Each frame it loses the frame's scaled delta: f32(clamped frame
+    time) x slomo.
+  - The clamped frame time is the measured frame time, replaced by
+    1/60 if it is above 100/60 or below 0, then capped at 4/60.
+  - So it follows slow motion.
+- With `ignoreslomo`, each frame it loses the unscaled clamped frame
+  time instead.
+- `gameframe(s)` / `frame(s)` waits count frames, whatever the slow
+  motion.
+- `interleavable` waits are measured against a frame counter.
+
+### The waits before `song_won`
+
+- `win_song` is spawned (later) by `gem_scroller` when the song is
+  set up. Before it broadcasts `song_won` it has exactly two timed
+  waits, and both follow slow motion (no `ignoreslomo`):
+  1. the wait to the song end: end_s = (E - starttime) / 1000
+     seconds, only if end_s > 0;
+  2. `Song_Win_Delay` (2 s), by the last player to finish.
+- `KillMovie` / `KillAllMovies` / `PreLoadMovie` (Fret_Flames, or
+  Player1_wins / Player2_wins in face-off) are calls, not waits. There
+  is no movie hold in `win_song`.
+- The other `ignoreslomo` waits on the disc (training lessons,
+  subtitles, leaderboards test) are not on this path. The song-won
+  transition and the "You Rock" text start after `song_won`.
+
+### E and starttime
+
+- E (`get_song_end_time`):
+  - the time of the last `_ENDOFSONG` entry in `<song>_markers`, if
+    the song has one;
+  - otherwise the latest of 2.0 and (last note time + its sustain
+    length) over the expert guitar and rhythm arrays (and the co-op
+    arrays if the song uses them).
+  - Chart data in ms. Nothing scales it by speed.
+- starttime in end_s is the clock's start: the song start time minus
+  the intro transition time (`Transition_GetTime`). It is the same
+  value `reset_song_time` gives the song clock.
+
+### Slow motion around the start
+
+- `start_gem_scroller`:
+  - sets slow motion to 0.001 just before it resets the song clock;
+  - spawns `gem_scroller` (which spawns `win_song`) under that slow
+    motion;
+  - only after the intro transition is started, one `gameframe` wait,
+    the net sync (online only) and `destroy_loading_screen` does it
+    set slow motion to `current_speedfactor`.
+- So both `win_song` waits are almost frozen (x 0.001) in the frames
+  between the clock reset and `setslomo current_speedfactor`. After
+  that they follow the speed.
+
+### What this gives, and what is still open
+
+- Neither the waits nor E has an unscaled part. Song_Win_Delay is
+  slow-motion time, so it cannot account for the 76.7 ms; this agrees
+  with your finding that it would give too much.
+- The one place the start differs from the rest of the song is the
+  0.001 window. If the song clock moves through that window at the
+  speed factor while the waits are frozen, then song_won lands
+  L x (1 - speed) earlier in song time, L being the window's length.
+  For 76.7 ms at 0.8, L = 383 ms (23 frames).
+- UNKNOWN: what advances the song clock each frame. `IncrementSongTimer`
+  has no script caller and no direct native caller. So whether the
+  clock follows slow motion inside that window is not shown by code.
+- Lab check: at speed 1.0 and 0.8, log song time and the slow-motion
+  value per frame from the clock reset to `setslomo
+  current_speedfactor`. Count the frames (L) and the song time that
+  passes in them.
