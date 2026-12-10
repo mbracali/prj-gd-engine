@@ -285,13 +285,18 @@ bool replayTape(Context& cx, const std::string& path, std::string& group) {
     FrameInput late, late2;
     std::vector<std::string> v2;
     std::string p1Text, p2Text;
+    // tapes.md "Format 4", mixed tapes: player 1 bot (format 1 keys), the p2
+    // object in controller form; the bot rule follows the player (p1 one
+    // frame late, p2 on its own line). Fixed by line 0.
+    bool mixed = false;
     while (std::getline(in, line)) {
         int lineFormat = 0;
         const bool hasP2 = splitP2(line, p1Text, p2Text);
         if (hasP2 != two) return end("line " + std::to_string(n) + (two ? ": no p2 object in a two-player tape" : ": a p2 object in a one-player tape"));
         if (!parseLine(hasP2 ? p1Text : line, v, lineFormat, err)) return end("line " + std::to_string(n) + ": not a format 1, 2, 3 or 4 line (" + err + ")");
         if (two && lineFormat == 2) return end("line " + std::to_string(n) + ": format 4 holds a format 1 or 3 line");
-        if (two && !parseP2(p2Text, v2, lineFormat == 3, err)) return end("line " + std::to_string(n) + ": " + err);
+        if (two && n == 0) mixed = lineFormat == 1 && p2Text.find("\"star_power_button\":") != std::string::npos;
+        if (two && !parseP2(p2Text, v2, lineFormat == 3 || mixed, err)) return end("line " + std::to_string(n) + ": " + err);
         if (n == 0) format = lineFormat;
         if (lineFormat != format) return end("line " + std::to_string(n) + ": format " + std::to_string(lineFormat) + " in a format " + std::to_string(format) + " tape");
         if (std::atol(v[0].c_str()) != long(n)) return end("line " + std::to_string(n) + ": tick is " + v[0]);
@@ -308,15 +313,16 @@ bool replayTape(Context& cx, const std::string& path, std::string& group) {
         fi.whammy = format == 3 ? float(std::atol(v[18].c_str())) / 32768.0f : 0.0f;
         // Format 2 and 3: the star power button (a one-frame press deploys).
         fi.starPower = format >= 2 && std::atoi(v[17].c_str()) != 0;
-        if (bot) std::swap(fi, late);
+        if (bot || mixed) std::swap(fi, late);
         // Format 4: player 2's input, read the same way (one frame late on bot tapes).
         FrameInput fi2;
         if (two) {
             fi2.frets = fretsOf(std::atol(v2[3].c_str()));
             fi2.strum = std::atoi(v2[4].c_str()) != 0;
-            fi2.whammy = format == 3 ? float(std::atol(v2[18].c_str())) / 32768.0f : 0.0f;
-            fi2.starPower = format == 3 && std::atoi(v2[17].c_str()) != 0;
-            if (bot) std::swap(fi2, late2);
+            const bool p2Controller = format == 3 || mixed;
+            fi2.whammy = p2Controller ? float(std::atol(v2[18].c_str())) / 32768.0f : 0.0f;
+            fi2.starPower = p2Controller && std::atoi(v2[17].c_str()) != 0;
+            if (bot && !mixed) std::swap(fi2, late2);
         }
         // Tilt is not recorded (tapes.md 4): never tilted.
         // Won: nothing is left to judge (as the song screen's tick).
