@@ -1001,6 +1001,7 @@ Walk::Walk(const std::string& name) : name_(name) {
         // meters end apart and below full: the saved health is checked on
         // real values.
         SDL_setenv_unsafe("GD06_AUTOPLAY_MISS", "3", 0);
+        SDL_setenv_unsafe("GD06_AUTOPLAY_MISS_P2", "5", 0);  // player 2's bot misses at another rate: a p1/p2 swap shows
         twoPlayers_ = true;
         const Op P2C = Op::p2(C);
         steps_ = boot;
