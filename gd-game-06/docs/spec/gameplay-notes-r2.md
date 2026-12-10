@@ -1261,3 +1261,99 @@ runs once per player status, and these are its rules.
   first, then x mult, then x gems. It is not scale x (50 x mult x gems).
 - Sustain ticks also add f32(f32(scale x n) x k) to the score, with n
   the whole new points. What k is was not resolved this round.
+
+## Round 15 (face-off guitar audio: `UpdateGuitarVolume`)
+
+### Streams
+
+- With 2 players, the song setup preloads one guitar stream instance PER
+  PLAYER: `guitar_player1_unique_id` and `guitar_player2_unique_id`.
+  - Each instance plays that player's part track (`guitar` or the
+    rhythm/extra stream).
+  - In `p2_faceoff` both are the guitar track, so the same audio runs
+    twice.
+- Each instance is driven only by its own player's `guitar_volume`.
+  Nothing takes a max or a sum.
+- The other player's state only chooses the stereo placement.
+
+### What `UpdateGuitarVolume` writes
+
+- It compares each player's `guitar_volume` with the value it applied
+  last time (kept per player).
+- A player counts as changed when:
+  - the value differs from last time; or
+  - the instance's current level contradicts it:
+    - volume 100 while the instance's left and right are both 0;
+    - p1 not 100 while p1's left or right is > 0;
+    - p2 not 100 while p2's left or right equals 1.0 exactly (asymmetric
+      in the code).
+- If neither player changed, nothing is written. Otherwise both
+  instances are written.
+- Levels are (left, right) in percent x 0.01, with a ramp time:
+  - up = `guitarvolumeramptimeup` (0.0 s);
+  - down = `guitarvolumeramptimedown` (0.02 s).
+  - full = `guitarvolumefullstereolevel` (100);
+  - partial = `guitarvolumepartialstereolevel` (85).
+- **Two players on the same part (face-off), with v = current volume,
+  o = last applied, c = changed:**
+
+| Case | p1 instance | p2 instance |
+| --- | --- | --- |
+| c1 and c2, v1 = 100 and v2 = 100 | (100, 0) up | (0, 100) up |
+| c1 and c2, v1 = 100, v2 != 100 | (85, 85) up | (0, 0) down |
+| c1 and c2, v1 != 100, v2 = 100 | (0, 0) down | (85, 85) up |
+| c1 and c2, both != 100 | (0, 0) down | (0, 0) down |
+| only c2, p2 went off (o2 = 100) | v1 = 100: (85, 85) down; else (0, 0) ramp 0 | (0, 0) down |
+| only c2, p2 went on (o2 != 100) | v1 = 100: (100, 0) up; else (0, 0) ramp 0 | v1 = 100: (0, 100) up; else (85, 85) up |
+| only c1, p1 went off (o1 = 100) | (0, 0) down | v2 = 100: (85, 85) down; else (0, 0) ramp 0 |
+| only c1, p1 went on (o1 != 100) | v2 = 100: (100, 0) up; else (85, 85) up | v2 = 100: (0, 100) up; else (0, 0) ramp 0 |
+
+- So both audible means p1 hard left and p2 hard right, at 100 each.
+  One audible means that one centred at 85 / 85. Muted means 0 / 0.
+- Other two-player modes (different parts) and one player: a changed
+  instance gets (v, v) x 0.01, ramp up if its last value was 0,
+  otherwise down.
+- `guitar_always_volume_100` = 1: both players use
+  `sfx_adjusted_guitar_volume`.
+- `debug_forcescore` not `OFF`: both are set to 100 first.
+
+### Hit / miss events vs the face-off writes
+
+- The events write the same `guitar_volume` field and then call
+  `UpdateGuitarVolume`. They have no face-off guard. Except where noted,
+  each write is skipped for player 2 in a network game.
+  - Hit (`GuitarEvent_HitNotes` → its native): 100.
+  - Miss (not `silent_miss`, and only if the volume is not already 0):
+    0. In a network game player 2's miss writes nothing.
+  - Unnecessary note (overstrum): 0.
+  - First-note window open: 100.
+- The face-off walk writes only on section edges (Round 7). Between
+  edges, the last write wins.
+- In face-off a player's notes outside their sections never enter the
+  input array, so they raise no hit and no miss. An overstrum still
+  raises the unnecessary note, which writes 0. For a player already
+  muted that is no change, so nothing is written.
+- At a section start the volume returns to 100 only if
+  `last_faceoff_note` = 100, the volume saved when the player was muted
+  by the other's section. A player who had missed (volume 0) when muted
+  stays at 0 until their next hit.
+
+### Order in a frame
+
+- The face-off volume walk first updates both players' in-section flags:
+  p1, then p2. Then it handles the edges in this fixed order, each
+  followed by `UpdateGuitarVolume`:
+  1. p1 section start;
+  2. p2 section end;
+  3. p2 section start;
+  4. p1 section end.
+- So "the other player is in a section" uses the other player's state
+  already updated for this frame.
+- The walk runs in the per-frame gameplay update right after the song
+  clock (Round 7), before this frame's input step. So hit/miss writes of
+  the same frame come after the edge writes.
+- What this means for developer 1's build:
+  - "Track audible if either volume > 0" is wrong: there are two
+    instances, one per player, panned as above.
+  - The hit/miss events are unchanged, which is right.
+  - The edge order is not simply p1 then p2: it is the order above.
