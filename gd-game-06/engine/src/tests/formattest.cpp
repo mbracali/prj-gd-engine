@@ -88,7 +88,6 @@ private:
     Disc& disc_;
     std::vector<std::string> order_;
     std::map<std::string, Row> rows_;
-    int printed_ = 0;
     FormatStats stats_;
     // compress.toc.xen: key -> (inflated size, disc size)
     std::map<uint32_t, std::pair<uint32_t, uint32_t>> toc_;
