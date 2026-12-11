@@ -372,6 +372,31 @@ bool VenueView::init(gfx::RenderDevice& dev, const Disc& disc, const venue::Venu
                 }
             }
         }
+        // GD06_MESHLOG=<sector name> (development aid): the mesh's inputs.
+        if (const char* ml = SDL_getenv("GD06_MESHLOG"); ml && qbkey::names().get(secKey) == ml) {
+            it.meshLog = true;
+            std::string sets;
+            for (int s = 0; s < 8; ++s)
+                if (!m.texcoords[s].empty()) {
+                    char b[96];
+                    std::snprintf(b, sizeof b, " uv%d(%.3f,%.3f)", s, m.texcoords[s][0][0], m.texcoords[s][0][1]);
+                    sets += b;
+                }
+            std::string keys;
+            if (mat)
+                for (uint32_t k : mat->textures) {
+                    const Tex* t = tex(k);
+                    char b[64];
+                    std::snprintf(b, sizeof b, " %08x(%s u%d)", k, t ? "ok" : "MISSING", t ? t->usage : -1);
+                    keys += b;
+                }
+            SDL_Log("meshlog %s: %zu verts, col0 %02x%02x%02x%02x (n %zu), sets%s, mat %08x shader %s, tex%s, gh3 %s, mat ps0 %.3f %.3f %.3f",
+                    ml, m.positions.size(), m.colors.empty() ? 0 : m.colors[0][0], m.colors.empty() ? 0 : m.colors[0][1],
+                    m.colors.empty() ? 0 : m.colors[0][2], m.colors.empty() ? 0 : m.colors[0][3], m.colors.size(), sets.c_str(),
+                    m.material, mat ? qbkey::names().get(mat->shader).c_str() : "-", keys.c_str(), it.gh3 ? it.gh3->name.c_str() : "-",
+                    it.mat >= 0 ? mats_[size_t(it.mat)].consts.ps[0][0] : 0.f, it.mat >= 0 ? mats_[size_t(it.mat)].consts.ps[0][1] : 0.f,
+                    it.mat >= 0 ? mats_[size_t(it.mat)].consts.ps[0][2] : 0.f);
+        }
         if (it.gh3) ++stats_.gh3Meshes;
         else ++stats_.fallbackMeshes;
         items_.push_back(it);
@@ -723,9 +748,13 @@ void VenueView::draw(const venue::CamPose& cam, const std::vector<venue::LightSt
     gfx::Mat4 viewM, viewProjM;
     cameraGlobals(cam, d.info().clipDepthZeroToOne, seconds_, globals, &viewProjM, 16.0f / 9.0f, false, &viewM);
     // The dynamic shadow's cascades (gh3shader::DynamicShadow); g_shadowLevel
-    // z, w: light = i + lit x (1 - i), i = SetDynamicShadowIntensity 0.35 [C
-    // script tod_manager_create_perm_lights; I: the register's use, the
-    // shadows as dark as the reference captures'].
+    // z, w = (i, 1 - i), i = SetDynamicShadowIntensity 0.35 [C script
+    // tod_manager_create_perm_lights; M: c142 at z_MaxsKC]. The receivers
+    // (DynamicShadowReciever) multiply the ambient, the SH and the key by
+    // min(lit x z + w, the light map); their lit term is also scaled by a
+    // smoothstep of N . g_shadowDirWorldSpace (c140) over
+    // g_lightMapOverlayScale (c134.zw), neither of which the port sets (0:
+    // the term is 0 on every venue receiver, so its light is min(1 - i, LM)).
     gh3shader::setShadowGlobals(globals, shadow_, viewM);
     const gfx::UniformData gframe = d.stageUniforms(&globals, sizeof globals);
     std::vector<gfx::UniformData> matVs(mats_.size()), matPs(mats_.size());
@@ -748,13 +777,36 @@ void VenueView::draw(const venue::CamPose& cam, const std::vector<venue::LightSt
     for (int k = 0; k < 16; ++k) gc.samplers[k] = {gfx::Filter::Trilinear, gfx::Wrap::Repeat, 0};
 
     size_t draws = 0;
+    // Development aids, song-time windows "a-b,c-d" (ms): GD06_MESHLOG_ONLY
+    // draws GD06_MESHLOG's mesh alone, GD06_NORCV no shadow receivers.
+    auto inWindows = [&](const char* env) {
+        const char* p = SDL_getenv(env);
+        while (p && *p) {
+            char* e = nullptr;
+            const double a = std::strtod(p, &e);
+            if (e == p || *e != '-') return false;
+            const double b = std::strtod(e + 1, &e);
+            if (nowMs >= a && nowMs < b) return true;
+            p = *e == ',' ? e + 1 : e;
+        }
+        return false;
+    };
+    const bool meshLogOnly = inWindows("GD06_MESHLOG_ONLY");
+    const bool noRcv = inWindows("GD06_NORCV");
+    {
+        static int lastFlags = -1;
+        const int f = int(meshLogOnly) * 2 + int(noRcv);
+        if (f != lastFlags && (SDL_getenv("GD06_MESHLOG_ONLY") || SDL_getenv("GD06_NORCV"))) SDL_Log("venue aids at %.0f ms: only %d norcv %d", nowMs, int(meshLogOnly), int(noRcv));
+        lastFlags = f;
+    }
     for (const Item* it : order) {
+        if (meshLogOnly && !it->meshLog) continue;
         c.first = int(it->first);
         c.count = int(it->count);
         if (it->gh3) {
             gc.program = it->gh3->id;
             const gh3shader::Program* rcv = nullptr;
-            if (shadow_ && it->mode == Mode::Opaque && it->housing < 0 && !it->card) {
+            if (!noRcv && shadow_ && it->mode == Mode::Opaque && it->housing < 0 && !it->card) {
                 rcv = gh3_.get(it->shaderKey, matlib::DynamicShadowReceiver);
                 if (rcv) gc.program = rcv->id;
             }
@@ -817,6 +869,23 @@ void VenueView::draw(const venue::CamPose& cam, const std::vector<venue::LightSt
                             nowMs, qbkey::names().get(it->shaderKey).c_str(), it->node >= 0 ? qbkey::names().get(v_->nodes[size_t(it->node)].name).c_str() : "-",
                             qbkey::names().get(groups_[size_t(it->group)]).c_str(), it->count / 3, cc[0], cc[1], cc[2], a[0], a[1], a[2], dc[0], dc[1],
                             dc[2], dc[3], s0[0], s0[1], s0[2], gl.size(), qbkey::names().get(gh3shader::lastKeyLight()).c_str());
+                }
+            }
+            if (it->meshLog) {
+                // GD06_MESHLOG + GD06_MESHLOG_AT=<song ms>: this mesh's draw constants once.
+                static const double at = SDL_getenv("GD06_MESHLOG_AT") ? std::atof(SDL_getenv("GD06_MESHLOG_AT")) : -1;
+                static double done = -1;
+                if (at >= 0 && nowMs >= at && (done < 0 || done == nowMs)) {
+                    done = nowMs;
+                    const float* o = logObj->reg(gh3shader::kRegAmbient);
+                    auto r = [&](int k) { return logObj->reg(k); };
+                    const float* g137 = globals.reg(gh3shader::kRegShadowLightIntensity);
+                    const float* g142 = globals.reg(gh3shader::kRegShadowLevel);
+                    SDL_Log("meshlog draw %.0f: prog %s rcv %d amb %.4f %.4f %.4f key %.4f %.4f %.4f col %.4f %.4f %.4f w %.2f sh %.4f %.4f %.4f %.4f "
+                            "c137 %.2f c142 %.3f %.3f %.3f %.3f mat ps0 %.3f %.3f %.3f",
+                            nowMs, it->gh3->name.c_str(), rcv ? 1 : 0, o[0], o[1], o[2], r(177)[0], r(177)[1], r(177)[2], r(178)[0], r(178)[1],
+                            r(178)[2], r(178)[3], r(188)[0], r(189)[0], r(190)[0], r(191)[0], g137[0], g142[0], g142[1], g142[2], g142[3],
+                            mats_[mi].consts.ps[0][0], mats_[mi].consts.ps[0][1], mats_[mi].consts.ps[0][2]);
                 }
             }
             for (int k = 0; k < 16; ++k) gc.textures[k] = mats_[mi].tex[k];
@@ -1019,14 +1088,16 @@ void VenueView::drawVolumes(const venue::CamPose& cam, const venue::LightShow& s
         // this): xyz a random base per cone, about (2.0..2.7, -0.3..0.5,
         // 2.0..2.8), plus a drift of (+0.041, -0.010, +0.041) a second shared
         // by every cone; w the running time in seconds [M: lab, round 3
-        // answers; I: the base drawn from a hash of the node]. g_UVScale 0
-        // (not measured).
+        // answers; I: the base drawn from a hash of the node]. g_UVScale
+        // (c5) 0.2 on every cone: the smoke repeats every 5 m of world space
+        // [M: lab, round 4 answers 2].
         const uint32_t hsh = n.name * 2654435761u;
         const float ts = float(seconds_);
         vs[4][0] = 2.0f + 0.7f * float(hsh & 0x3FF) / 1023.0f + 0.041f * ts;
         vs[4][1] = -0.3f + 0.8f * float(hsh >> 10 & 0x3FF) / 1023.0f - 0.010f * ts;
         vs[4][2] = 2.0f + 0.8f * float(hsh >> 20 & 0x3FF) / 1023.0f + 0.041f * ts;
         vs[4][3] = ts;
+        for (int k = 0; k < 4; ++k) vs[5][k] = 0.2f;  // g_UVScale
         vs[63][0] = -1;
         // g_SpotlightInfo = (inner, 1 - inner); g_ConeColor = volumecolor x density x the fade (alpha too) [C].
         ps[0][0] = h.innerRadius, ps[0][1] = 1.0f - h.innerRadius;

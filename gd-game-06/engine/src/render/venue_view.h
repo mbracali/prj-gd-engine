@@ -113,6 +113,7 @@ private:
         int housing = -1;         // a light housing's node: model space, drawn at the housing's live transform
         bool flare = false;       // the Flare template
         uint32_t shaderKey = 0;   // the material's template
+        bool meshLog = false;     // GD06_MESHLOG's mesh (development aid)
         venue::Vec3 center{};
         float radius = 0;
     };

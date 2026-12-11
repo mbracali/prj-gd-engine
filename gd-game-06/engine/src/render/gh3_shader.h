@@ -119,7 +119,7 @@ uint32_t lastKeyLight();
 // Direct3D clip space), g_sampShadowMap0 / 1 (s14 / s15), g_shadowMapSize
 // (c143.x / .y: cascade 0's / 1's texels), g_shadowMapConstants (c141: zw =
 // the camera distance where the shadow fades out, smoothstepped) and
-// g_shadowLevel (c142.zw: light = lit x (1 - i) + i). A pixel takes cascade
+// g_shadowLevel (c142.zw = (i, 1 - i): light = lit x i + 1 - i [M]). A pixel takes cascade
 // 0 where its coordinates are inside that map (0 < u, v < 1, depth < 1),
 // else cascade 1.
 struct DynamicShadow {

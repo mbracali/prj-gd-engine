@@ -8,6 +8,7 @@
 #include <algorithm>
 #include <cmath>
 #include <cstddef>
+#include <cstdio>
 #include <cstring>
 #include <exception>
 #include <mutex>
@@ -54,7 +55,17 @@ void setShadowGlobals(Globals& g, const DynamicShadow& s, const gfx::Mat4& view)
     g.setMatrix(kRegViewToLight0, s.vp[0] * inv, 4);
     g.setMatrix(kRegViewToLight1, s.vp[1] * inv, 4);
     g.set(kRegShadowMapConstants, s.blend[0], s.blend[1], s.fadeStart, s.fadeEnd);
-    g.set(kRegShadowLevel, 0, 0, 1.0f - s.intensity, s.intensity);
+    // g_shadowLevel z, w = (i, 1 - i): the receivers' light = lit x z + w, so
+    // a fully shadowed pixel keeps 1 - i = 0.65 of it [M: c142 = (0.19,
+    // 0.81, 0.35, 0.65) at z_MaxsKC during the song, lighting_r2_answers 2;
+    // it was (1 - i, i): shadow 0.35, and the venue receivers, whose shadow
+    // term reads 0 here (see VenueView::draw), drew the stage floor at a
+    // third of its light]. xy: not set (not read by the receivers seen).
+    g.set(kRegShadowLevel, 0, 0, s.intensity, 1.0f - s.intensity);
+    if (const char* o = SDL_getenv("GD06_SHADOWLEVEL")) {  // development aid: "z,w"
+        float z = 0, w = 0;
+        if (std::sscanf(o, "%f,%f", &z, &w) == 2) g.set(kRegShadowLevel, 0, 0, z, w);
+    }
     g.set(kRegShadowMapSize, s.size[0], s.size[1], 1.0f / s.size[0], 1.0f / s.size[1]);
 }
 
