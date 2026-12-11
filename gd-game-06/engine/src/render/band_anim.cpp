@@ -349,10 +349,12 @@ void Animator::setGemOffset(double ms) {
 
 // play_drummer_<arm>_arm_anim: last_<arm>_arm_note, the clip on the arm's
 // partial, at its end + drummer_arm_blend_out_delay the sticks down (ArmDone).
+// The arm channel is empty until its first clip, which shows at full weight
+// at once (no blend); every later clip blends (stage.md R4-1) [L][I].
 void Animator::playDrumArm(int arm, int note, const anim::Clip* c, float blend, double t) {
     if (!c) return;
     lastArmNote_[arm] = note;
-    drumArm_[arm].play(c, t, blend);
+    drumArm_[arm].play(c, t, drumArm_[arm].empty() ? 0.0f : blend);
     ++stats_.drumHits;
     schedule(t + double(c->duration) * 1000.0 + double(armBlendOutDelay_) * 1000.0, Ev::ArmDone, arm, 0, ++armGen_[arm]);
 }
@@ -564,27 +566,28 @@ bool Animator::init(const Setup& s, std::string& error) {
             for (const ChartEvent& e : s.chart->drums)
                 if (e.note == 70) add(e.time - drumLead, Ev::HiHat, e.note, 0);
         // Drum_iterator: notes 37-45 the left arm, 49-57 the right; each
-        // carries the arm's free time around it, the smaller of the times
-        // since its previous and to its next note (its hit strength; the
-        // closest fit to the lab's hands over six songs, stage.md R4-1);
-        // 36 / 48 the kick, at kickanim_lead_time.
-        int prevArm[2] = {INT32_MIN, INT32_MIN};
+        // carries the gap to the arm's next note (its hit strength, stage.md
+        // R4-1): the next entry of the arm among the next 20 entries of the
+        // whole drums array (kicks, cymbals and 70 count), equal times count;
+        // none (-1) when there is none there or it is over 2000 ms away.
+        // 48 the right foot's kick clip, kickanim_lead_time before the note
+        // (36 has no foot clip; both kicks' drumkick events are the light
+        // pulses', render/particles.cpp).
         const std::vector<ChartEvent>& dn = s.chart->drums;
         auto armOf = [](int n) { return n >= 37 && n <= 45 ? 0 : n >= 49 && n <= 57 ? 1 : -1; };
         for (size_t i = 0; i < dn.size(); ++i) {
             const ChartEvent& e = dn[i];
             const int arm = armOf(e.note);
             if (arm >= 0) {
-                int gap = prevArm[arm] == INT32_MIN ? INT32_MAX : e.time - prevArm[arm];
-                prevArm[arm] = e.time;
-                for (size_t j = i + 1; j < dn.size(); ++j)
-                    if (armOf(dn[j].note) == arm && dn[j].time > e.time) {
-                        gap = std::min(gap, dn[j].time - e.time);
+                int gap = -1;
+                for (size_t j = i + 1; j < dn.size() && j <= i + 20; ++j)
+                    if (armOf(dn[j].note) == arm) {
+                        if (dn[j].time - e.time <= 2000) gap = dn[j].time - e.time;
                         break;
                     }
                 add(e.time - drumLead, Ev::DrumArm, e.note, gap);
                 add(e.time - cymbalLead, Ev::Cymbal, e.note, 0);
-            } else if (e.note == 36 || e.note == 48) {
+            } else if (e.note == 48) {
                 add(e.time - kickLead, Ev::Kick, e.note, 0);
             }
         }
@@ -1063,13 +1066,15 @@ void Animator::handle(const Event& e) {
         break;
     case Ev::DrumArm: {
         // Drum_iterator, an arm note (stage.md R4-1): the strength from the
-        // time since the arm's previous note (< drum_med_hit_time soft, <
-        // drum_hard_hit_time med, else hard); the clip
+        // gap to the arm's next note (e.b, -1 none): over drum_hard_hit_time
+        // hard, over drum_med_hit_time med, else soft (strict); none: the
+        // left arm hard, the right med. The clip
         // arm_anims.track_<note>.<strength>.track_<last arm note> (from the
-        // sticks down: the note's own loop); the blend in by what the arm
-        // played (stickdown / same note / another drum); with
-        // use_delayed_drum_hits a soft hit starts drum_soft_delay later, a
-        // med one drum_med_delay (delay_play_drummer_<arm>_arm_anim), so the
+        // sticks down, the same note or 70: the note's own loop). Blend and
+        // delay by what the arm played: the sticks down 0.2 s / same note
+        // 0.075 s, the delay by strength with use_delayed_drum_hits (soft
+        // drum_soft_delay, med drum_med_delay, hard drum_hard_delay); any
+        // other note (70 too) 0.12 s and always drum_soft_delay. So the
         // stick lands on the note in every clip.
         if (specialOnce_) break;
         const int arm = e.a <= 45 ? 0 : 1;
@@ -1079,19 +1084,20 @@ void Animator::handle(const Event& e) {
         std::snprintf(name, sizeof name, "track_%d", e.a);
         const qb::Struct* byStrength = structOf(da->find(K(name)));
         if (!byStrength) break;
-        const int strength = e.b < medHitMs_ ? 0 : e.b < hardHitMs_ ? 1 : 2;
+        const int strength = e.b < 0 ? (arm == 0 ? 2 : 1) : e.b > hardHitMs_ ? 2 : e.b > medHitMs_ ? 1 : 0;
         const qb::Struct* from = structOf(byStrength->find(K(strength == 0 ? "soft" : strength == 1 ? "med" : "hard")));
         if (!from) break;
         const int last = lastArmNote_[arm];
-        std::snprintf(name, sizeof name, "track_%d", last ? last : e.a);
+        std::snprintf(name, sizeof name, "track_%d", last == 0 || last == 70 ? e.a : last);
         uint32_t key = keyOf(from->find(K(name)));
-        if (!key) {
+        if (!key) {  // [I] a move the tree lacks: the note's own loop
             std::snprintf(name, sizeof name, "track_%d", e.a);
             key = keyOf(from->find(K(name)));
         }
         if (!key || !clip(key)) break;
+        const bool own = last == 0 || last == e.a;
         const float blend = last == 0 ? drumBlendStickdown_ : last == e.a ? drumBlendSameNote_ : drumBlendTransition_;
-        const float delay = !delayedHits_ ? 0.0f : strength == 0 ? softDelay_ : strength == 1 ? medDelay_ : hardDelay_;
+        const float delay = !own ? softDelay_ : !delayedHits_ ? 0.0f : strength == 0 ? softDelay_ : strength == 1 ? medDelay_ : hardDelay_;
         // The arm's running play_drummer_<arm>_arm_anim stops here, not when the
         // delayed hit starts: no sticks down in between, the arm holds the
         // finished clip's last frame (the lab's hands hold still until the
@@ -1099,7 +1105,12 @@ void Animator::handle(const Event& e) {
         ++armGen_[arm];
         if (delay > 0) {
             Event d;
-            d.t = t + double(delay) * 1000.0, d.seq = ++seq_, d.kind = Ev::ArmPlay, d.a = arm, d.b = e.a, d.key = key, d.f = blend;
+            // delay_play_drummer_<arm>_arm_anim: delayed hits due on the
+            // same frame start newest first, so the oldest one's clip is
+            // the one that stays (the lab: Nobody's Fault 32.4 s, a 53 and
+            // a 56 on one time play the 53, at 40.3 s a 56 and a 53 the 56)
+            // [L; I: the script queue's order].
+            d.t = t + double(delay) * 1000.0, d.seq = (uint64_t(1) << 62) - ++seq_, d.kind = Ev::ArmPlay, d.a = arm, d.b = e.a, d.key = key, d.f = blend;
             queue_.push(d);
         } else {
             playDrumArm(arm, e.a, clip(key), blend, t);
@@ -1113,8 +1124,9 @@ void Animator::handle(const Event& e) {
         if (e.gen == armGen_[e.a]) lastArmNote_[e.a] = 0;
         break;
     case Ev::Kick: {
-        // arm_anims.track_36 / track_48 (the kick) on the right foot, blend
-        // drum_blend_time_kick, kickanim_lead_time before the note.
+        // Note 48: arm_anims.track_48 (the kick) on the right foot, blend
+        // drum_blend_time_kick, kickanim_lead_time before the note
+        // (play_delayed_right_foot_anim; no kill or restart).
         if (specialOnce_) break;
         const qb::Struct* da = drummerArmAnims();
         char name[16];
@@ -1168,13 +1180,13 @@ void Animator::handle(const Event& e) {
         // recomputed from the arm notes each frame); play_drummer_right_arm_anim
         // countoff_hihat_r, blend 0.2, no delay; at its end +
         // drummer_arm_blend_out_delay, stickdown_r cycled with drum_blend_out_time.
+        // Through play_drummer_right_arm_anim: last_right_arm_note = 70 (the
+        // next right hit's delay and blend are another note's).
         if (specialOnce_) break;
         const qb::Struct* aa = drummerArmAnims();
         const anim::Clip* c = aa ? clip(keyOf(aa->find(K("countoff_hihat_r")))) : nullptr;
         if (!c) break;
-        drumArm_[1].play(c, t, 0.2f);
-        ++stats_.drumHits;
-        schedule(t + double(c->duration) * 1000.0 + double(armBlendOutDelay_) * 1000.0, Ev::ArmDone, 1, 0, ++armGen_[1]);
+        playDrumArm(1, 70, c, 0.2f, t);
         break;
     }
     case Ev::Cymbal: {
@@ -1275,12 +1287,12 @@ void Animator::evaluate(double ms, std::vector<Mat34>& world, std::vector<Mat34>
             for (size_t b = 0; b < pose.size(); ++b) pose[b] = lerpXf(under[b], pose[b], arms);
         }
         for (const Node& n : cymbal_) evalNode(rig_, n, ms, pose, false, tmp);
-        if (twistClip_ && twist_ != 0) {
+        if (twistClip_) {
             // drummer_twist_branch: a timeonscriptglobal node, the BodyTwist
             // difference clip at the time drummer_twist_factor gives [I: the
             // factor (0-1) as the fraction of the clip].
             Node tw;
-            tw.plays.push_back({twistClip_, ms - double(twist_) * double(twistClip_->duration) * 1000.0, 0});
+            tw.plays.push_back({twistClip_, ms - double(std::clamp(twist_, 0.0f, 1.0f)) * double(twistClip_->duration) * 1000.0, 0});
             evalDelta(rig_, tw, ms, 1.0f, pose, tmp);
         }
     }

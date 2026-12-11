@@ -451,7 +451,12 @@ bool play(Ctx& cx, const Case& cs, int fps, const std::vector<double>& at, std::
             }
     }
     const double t0 = -it.ms;
-    const double endMs = at.empty() ? 0 : at.back();
+    double endMs = at.empty() ? 0 : at.back();
+    // Diagnostics: GD06_STAGETEST_TRACE_END=<ms> runs (and traces) the 60 fps
+    // pass to that song time; GD06_STAGETEST_INTRO=1 runs the intro
+    // transition's play_intro_anims 1 ms after its start, as the game does.
+    if (const char* te = SDL_getenv("GD06_STAGETEST_TRACE_END"); te && fps == 60) endMs = std::max(endMs, std::atof(te));
+    if (SDL_getenv("GD06_STAGETEST_INTRO")) st.introAnims(t0 + 1, false);
     std::unique_ptr<std::ofstream> trace;
     if (const char* trp = SDL_getenv("GD06_STAGETEST_TRACE"); trp && fps == 60)
         trace = std::make_unique<std::ofstream>(std::string(trp) + "/" + cs.zone + "_" + cs.song + "_trace.jsonl");

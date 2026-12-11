@@ -1245,38 +1245,55 @@ From the disc data (`guitar_animation_data_drummer.qb`, `guitar_hand_events.qb`,
   `<from>_2_<to>` move, 0.567 s, the same in the three strengths). From
   the sticks down (last note 0) the note's own loop. `track_36` / `track_48`
   are the kick clip (`rightfoot`).
-- Strength and delay: `use_delayed_drum_hits` with `drum_soft_delay` 0.4,
-  `drum_med_delay` 0.2, `drum_hard_delay` 0 s (`delay_play_drummer_<arm>_arm_anim`);
-  `drum_med_hit_time` 367 / `drum_hard_hit_time` 567 ms are the loops' stick
-  contact times (0.567 s into HRDLP, 0.367 into MEDLP, 0.167 into SFTLP and
-  into the moves), so with the 567 ms lead the stick lands on the note.
-  Which gap picks the strength: `UNKNOWN`. Measured: the smaller of the
-  times since the arm's previous note and to its next note (< 367 soft, <
-  567 med, else hard) fits the lab best (hand RMS over 0-60 s, six songs:
-  this 1.3-7 cm; previous-only 1.3-10 cm; next-only 1.3-9.6 cm). It still
-  misses Complete Control's lone `49` hits (14,016 / 16,853 / 19,710 /
-  22,553: the lab plays them med, start + 0.2 s) and a few in Dream Police.
-- Blend in (`drum_blend_time_*`): from the sticks down 0.2, same note
-  0.075, another drum 0.12 s; kick 0.2 s; cymbals `cymbal_blend_time` 0.2 s.
-  The lab's left hand snaps to its first hard hit after a long rest
-  (Complete Control 13.62 s) where 0.2 s is expected: `UNKNOWN`.
-- `play_drummer_<arm>_arm_anim`: `last_<arm>_arm_note` = the note at the
-  clip's start; after the clip + `drummer_arm_blend_out_delay` (0.0025 s)
-  `stickdown_<arm>` cycled over `drum_blend_out_time` (0.3 s), and
-  `drummer_clear_arm_twist_value_delay` (0.005 s) later the last note 0.
-  The lab's hands drop back over 0.3 s (Complete Control 25.93-26.27 s).
-  A new hit on the arm ends the running script at the hit's event, not
-  when a delayed hit starts: no stickdown in between, the arm holds the
-  finished clip (Complete Control 34.4-34.8 s, right hand; lab r_hand
-  RMS over 0-60 s fell 0.4-0.8 cm in 4 of 5 songs with it).
-- Kick: start at note - `kickanim_lead_time` (200 ms) [I: the lab has no
-  foot bones].
+- Strength: only the gap to the arm's NEXT note counts: the next entry
+  of the same arm among the next 20 entries of the whole drums array
+  (kicks, cymbals and 70 count; equal times count, gap 0); none when there
+  is none there or it is over 2000 ms. Gap > `drum_hard_hit_time` (567)
+  hard, > `drum_med_hit_time` (367) med, else soft (strict: 567 is med, 367
+  soft). None: the left arm hard, the right arm med (Complete Control's
+  lone `49` hits are med) [research anim_r3 1.2].
+- Clip, delay, blend by `last` = `last_<arm>_arm_note` (set when the clip
+  starts): `last` 0 or the same note: the note's own loop, the delay by
+  strength (`use_delayed_drum_hits`: soft `drum_soft_delay` 0.4, med
+  `drum_med_delay` 0.2, hard 0 s), blend 0.2 (from the sticks down) / 0.075
+  (same note); any other `last`: the `<last>_2_<note>` move, delay always
+  0.4 s, blend 0.12 s. `last` 70 (the hi-hat count-off, played through the
+  right arm's play script) picks the own loop but the other-note delay and
+  blend. The loops' stick contact (0.567 s into HRDLP, 0.367 into MEDLP,
+  0.167 into SFTLP and the moves) lands on the note.
+- The event (note - 567 ms) ends the arm's running play script; a delayed
+  hit (`delay_play_drummer_<arm>_arm_anim`) is not ended by a newer hit.
+  Delayed hits due on the same frame start newest first, so the oldest
+  one's clip stays [L: Nobody's Fault 32.4 s (53 then 56 on one time: the
+  53 plays) and 40.3 s (56 then 53: the 56); r_hand RMS 3.1 -> 1.7 cm; I:
+  the script queue's order].
+- The first clip ever on an arm channel shows at full weight at once (no
+  blend); later clips blend, also from the sticks down after a rest [L, I].
+- Timing: the lab's hit starts are 84-96 ms later than note - 567 (+ delay)
+  in its song clock; cause `UNKNOWN` (not modelled; our stage tape matches
+  the lab's bones at 1-2 cm with the 360's -66 gem offset).
+- `play_drummer_<arm>_arm_anim`: after the clip + `drummer_arm_blend_out_delay`
+  (0.0025 s) `stickdown_<arm>` cycled over `drum_blend_out_time` (0.3 s),
+  and `drummer_clear_arm_twist_value_delay` (0.005 s) later the last note 0.
+- Kicks: note 48 plays `arm_anims.track_48` on `rightfoot` (blend
+  `drum_blend_time_kick` 0.2) at note - `kickanim_lead_time` (200 ms); note
+  36 has no foot clip. Both broadcast `drumkick_left` / `_right` at note -
+  (`drum_anim_lead_time` - `kickevent_lead_time`) = note - 185 ms
+  (`Venue_PulseOnEvents`' light pulses).
 - Body twist: `drummer_autotwist` plays the anim set's `BodyTwist`
-  (`GH3_Drummer_JoeyK_BodyTwist_D`, a 0.333 s difference clip) in
-  `drummer_twist_branch`, a `timeonscriptglobal` node on
-  `drummer_twist_factor`: the twist is the clip's time, not a strength
-  [I: factor 0-1 as the fraction of the clip; the lab head RMS fell from
-  4.6-4.9 cm to 2.3-2.6 cm with it].
+  difference clip in `drummer_twist_branch`, a `timeonscriptglobal` node:
+  clip time = clamp(`drummer_twist_factor`, 0, 1) x the clip length, every
+  frame. The factor moves `drummer_twist_rate` (0.04) a frame toward the
+  mean of the arms' `drummer_<arm>_arm_twist_factors.track_<last note>`.
+- Before the song: `play_intro_anims` 1 ms after the intro transition
+  starts: `intro` no_wait (a random `<set>.intro.idle` clip, Gh3_Drum_Intro01-03
+  or the JoeyK ones), then `Stance_A` queued. Lab: Fenway Complete Control
+  matches Intro02 at 1.3 cm, Nipmuc Dream Police Intro03 at 1.1 cm (the
+  pick is random).
+- Round 2 result (stage tape vs lab bones, 0-61 s, l_hand / r_hand RMS):
+  Fenway 1.6/1.7 (was 2.3/6.1), hof 1.4/0.9 (4.5/6.5), JPPlay 1.2/0.9
+  (3.2/4.5), MaxsKC 1.3/1.2 (1.3/1.2), Nine Lives 1.7/1.7 (1.9/4.0), Nipmuc
+  1.2/1.3 (6.1/2.9) cm.
 
 ## Stage notes: Joe Perry's star power FX (2026-12-11, issue #197)
 
