@@ -366,9 +366,15 @@ void Particles::addObjectNatives() {
     // stage ped (the scripts' anim_command degenerateblend_addbranch and
     // timer_waitanimcomplete) [C scripts gameobj; I: the C anim tree].
     vm_->addNative("GameObj_PlayAnim", [this](qs::Vm&, qs::ScriptRun& run, qb::Struct& p) {
-        if (!animHook_ || !run.object) return true;
+        if (!run.object) return true;
+        // No stage peds in the zone (no hook): as an object that is not a
+        // ped (the hook's -1), the wait is one game frame. It was none, and
+        // crowd_play_adjusting_random_anims on z_Fenway's TRG_Ped_Crowd
+        // (begin ... GameObj_PlayAnim / GameObj_WaitAnimFinished ... repeat)
+        // looped the VM's whole instruction budget at every step: ~8 ms of
+        // every frame, the frame rate under 60 (GD06 #198) [I].
         const uint32_t anim = keyOf(qs::Vm::param(p, K("Anim")));
-        const double len = animHook_(run.object, anim, qs::Vm::number(qs::Vm::param(p, K("blendduration")), -1), vmTime_);
+        const double len = animHook_ ? animHook_(run.object, anim, qs::Vm::number(qs::Vm::param(p, K("blendduration")), -1), vmTime_) : -1.0;
         animEnd_[run.object] = vmTime_ + std::max(kStepMs, len);
         return true;
     });

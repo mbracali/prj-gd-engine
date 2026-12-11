@@ -6,12 +6,18 @@
 #include <SDL3/SDL_timer.h>
 
 #include <algorithm>
+#include <atomic>
+#include <condition_variable>
+#include <functional>
+#include <mutex>
+#include <thread>
 #include <cmath>
 #include <cstddef>
 #include <cstdlib>
 #include <cstring>
 
 #include "data/qbkey.h"
+#include "devaids/perf.h"
 #include "render/camera.h"
 #include "render/rmath.h"
 #include "render/venue_view.h"
@@ -43,6 +49,130 @@ constexpr uint32_t K(const char* s) { return qbkey::key(s); }
 constexpr int kMaxLights = 16;
 
 using Vtx = gh3shader::Vertex;
+
+// bandanim::xform / xformDir (band_anim.cpp) inline: the same products and
+// sums in the same order, so the same results.
+inline bandanim::Vec xf(const bandanim::Mat34& m, float x, float y, float z) {
+    return {m.m[0] * x + m.m[1] * y + m.m[2] * z + m.m[3], m.m[4] * x + m.m[5] * y + m.m[6] * z + m.m[7],
+            m.m[8] * x + m.m[9] * y + m.m[10] * z + m.m[11]};
+}
+inline bandanim::Vec xfDir(const bandanim::Mat34& m, float x, float y, float z) {
+    return {m.m[0] * x + m.m[1] * y + m.m[2] * z, m.m[4] * x + m.m[5] * y + m.m[6] * z, m.m[8] * x + m.m[9] * y + m.m[10] * z};
+}
+
+// CPU skinning of the vertices [lo, hi) into world space.
+void skinVertices(const BandView::SrcVertex* src, Vtx* out, size_t lo, size_t hi, const bandanim::Mat34* sk, size_t bones,
+                  const bandanim::Mat34& root, bool tangents) {
+    for (size_t i = lo; i < hi; ++i) {
+        const BandView::SrcVertex& s = src[i];
+        bandanim::Vec p{}, nn{}, tt{}, bb{};
+        for (int j = 0; j < s.count; ++j) {
+            const size_t b = s.bones[j];
+            if (b >= bones) continue;
+            const bandanim::Mat34& m = sk[b];
+            const bandanim::Vec pj = xf(m, s.pos[0], s.pos[1], s.pos[2]);
+            const bandanim::Vec nj = xfDir(m, s.nrm[0], s.nrm[1], s.nrm[2]);
+            const float w = s.weights[j];
+            p.x += pj.x * w, p.y += pj.y * w, p.z += pj.z * w;
+            nn.x += nj.x * w, nn.y += nj.y * w, nn.z += nj.z * w;
+            if (tangents) {
+                const bandanim::Vec tj = xfDir(m, s.tan[0], s.tan[1], s.tan[2]);
+                const bandanim::Vec bj = xfDir(m, s.bin[0], s.bin[1], s.bin[2]);
+                tt.x += tj.x * w, tt.y += tj.y * w, tt.z += tj.z * w;
+                bb.x += bj.x * w, bb.y += bj.y * w, bb.z += bj.z * w;
+            }
+        }
+        p = xf(root, p.x, p.y, p.z);
+        nn = xfDir(root, nn.x, nn.y, nn.z);
+        Vtx& o = out[i];
+        o.pos[0] = p.x, o.pos[1] = p.y, o.pos[2] = p.z;
+        o.nrm[0] = nn.x, o.nrm[1] = nn.y, o.nrm[2] = nn.z;
+        if (tangents) {
+            tt = xfDir(root, tt.x, tt.y, tt.z);
+            bb = xfDir(root, bb.x, bb.y, bb.z);
+            o.tan[0] = tt.x, o.tan[1] = tt.y, o.tan[2] = tt.z;
+            o.bin[0] = bb.x, o.bin[1] = bb.y, o.bin[2] = bb.z;
+        }
+        std::memcpy(o.col, s.col, 4);
+        std::memcpy(o.uv, s.uv, sizeof o.uv);
+    }
+}
+
+// The skinning workers: run(n, fn) calls fn over [0, n) in chunks on the
+// workers and the calling thread, and returns when all are done.
+// GD06_SKIN_THREADS=<n>: n threads in all (1: the caller only; development aid).
+class SkinPool {
+public:
+    SkinPool() {
+        const char* e = SDL_getenv("GD06_SKIN_THREADS");
+        const unsigned hw = std::max(1u, std::thread::hardware_concurrency());
+        unsigned want = e && *e ? unsigned(std::max(1, std::atoi(e))) : std::min(8u, std::max(1u, hw / 2));
+        for (unsigned i = 1; i < want; ++i) workers_.emplace_back([this] { loop(); });
+    }
+    ~SkinPool() {
+        {
+            std::lock_guard<std::mutex> lk(mu_);
+            stop_ = true;
+        }
+        cv_.notify_all();
+        for (std::thread& t : workers_) t.join();
+    }
+    void run(size_t n, const std::function<void(size_t, size_t)>& fn) {
+        if (workers_.empty() || n <= kChunk) {
+            fn(0, n);
+            return;
+        }
+        {
+            std::lock_guard<std::mutex> lk(mu_);
+            fn_ = &fn, n_ = n, next_.store(0), busy_ = workers_.size();
+            ++gen_;
+        }
+        cv_.notify_all();
+        work(fn, n);
+        std::unique_lock<std::mutex> lk(mu_);
+        doneCv_.wait(lk, [this] { return busy_ == 0; });
+        fn_ = nullptr;
+    }
+
+private:
+    static constexpr size_t kChunk = 2048;
+    void work(const std::function<void(size_t, size_t)>& fn, size_t n) {
+        for (;;) {
+            const size_t lo = next_.fetch_add(kChunk);
+            if (lo >= n) return;
+            fn(lo, std::min(n, lo + kChunk));
+        }
+    }
+    void loop() {
+        uint64_t seen = 0;
+        for (;;) {
+            const std::function<void(size_t, size_t)>* fn;
+            size_t n;
+            {
+                std::unique_lock<std::mutex> lk(mu_);
+                cv_.wait(lk, [&] { return stop_ || gen_ != seen; });
+                if (stop_) return;
+                seen = gen_, fn = fn_, n = n_;
+            }
+            work(*fn, n);
+            std::lock_guard<std::mutex> lk(mu_);
+            if (--busy_ == 0) doneCv_.notify_one();
+        }
+    }
+    std::vector<std::thread> workers_;
+    std::mutex mu_;
+    std::condition_variable cv_, doneCv_;
+    const std::function<void(size_t, size_t)>* fn_ = nullptr;
+    size_t n_ = 0, busy_ = 0;
+    std::atomic<size_t> next_{0};
+    uint64_t gen_ = 0;
+    bool stop_ = false;
+};
+
+SkinPool& skinPool() {
+    static SkinPool pool;
+    return pool;
+}
 const gfx::VertexLayout& layout() { return gh3shader::vertexLayout(); }
 
 const char* kVertex = R"(
@@ -515,40 +645,20 @@ void BandView::draw(const venue::CamPose& cam, const std::vector<Instance>& inst
         // CPU skinning into world space (once a frame: a second pass reuses it).
         const std::vector<bandanim::Mat34>& sk = *in.skin;
         if (!reuseSkin_) {
+            perf::Scope skinScope(perf::Skinning);
             scratch_.resize(m.src.size() * (sizeof(Vtx) / sizeof(float)));
             Vtx* out = reinterpret_cast<Vtx*>(scratch_.data());
-            for (size_t i = 0; i < m.src.size(); ++i) {
-                const SrcVertex& s = m.src[i];
-                bandanim::Vec p{}, nn{}, tt{}, bb{};
-                for (int j = 0; j < s.count; ++j) {
-                    const size_t b = s.bones[j];
-                    if (b >= sk.size()) continue;
-                    const bandanim::Vec pj = bandanim::xform(sk[b], {s.pos[0], s.pos[1], s.pos[2]});
-                    const bandanim::Vec nj = bandanim::xformDir(sk[b], {s.nrm[0], s.nrm[1], s.nrm[2]});
-                    const float w = s.weights[j];
-                    p.x += pj.x * w, p.y += pj.y * w, p.z += pj.z * w;
-                    nn.x += nj.x * w, nn.y += nj.y * w, nn.z += nj.z * w;
-                    if (!mats_.empty()) {
-                        const bandanim::Vec tj = bandanim::xformDir(sk[b], {s.tan[0], s.tan[1], s.tan[2]});
-                        const bandanim::Vec bj = bandanim::xformDir(sk[b], {s.bin[0], s.bin[1], s.bin[2]});
-                        tt.x += tj.x * w, tt.y += tj.y * w, tt.z += tj.z * w;
-                        bb.x += bj.x * w, bb.y += bj.y * w, bb.z += bj.z * w;
-                    }
-                }
-                p = bandanim::xform(in.root, p);
-                nn = bandanim::xformDir(in.root, nn);
-                Vtx& o = out[i];
-                o.pos[0] = p.x, o.pos[1] = p.y, o.pos[2] = p.z;
-                o.nrm[0] = nn.x, o.nrm[1] = nn.y, o.nrm[2] = nn.z;
-                if (!mats_.empty()) {
-                    tt = bandanim::xformDir(in.root, tt);
-                    bb = bandanim::xformDir(in.root, bb);
-                    o.tan[0] = tt.x, o.tan[1] = tt.y, o.tan[2] = tt.z;
-                    o.bin[0] = bb.x, o.bin[1] = bb.y, o.bin[2] = bb.z;
-                }
-                std::memcpy(o.col, s.col, 4);
-                std::memcpy(o.uv, s.uv, sizeof o.uv);
-            }
+            // Spread over the skinning workers (each vertex on its own: the
+            // same arithmetic, the same bits): ~6 ms a frame on one core
+            // held the frame rate under 60 (GD06 #198).
+            const SrcVertex* src = m.src.data();
+            const bool tangents = !mats_.empty();
+            const bandanim::Mat34 root = in.root;
+            skinPool().run(m.src.size(), [src, out, &sk, root, tangents](size_t lo, size_t hi) {
+                skinVertices(src, out, lo, hi, sk.data(), sk.size(), root, tangents);
+            });
+            skinScope.stop();
+            perf::Scope uploadScope(perf::BandUpload);
             d.updateBuffer(m.vb, 0, out, m.src.size() * sizeof(Vtx));
             if (acne_ && shadowPass_) probeAcne(m, out);
         }

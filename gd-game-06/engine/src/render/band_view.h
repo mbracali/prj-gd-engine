@@ -128,6 +128,8 @@ private:
         const gh3shader::Program* receiver = nullptr;  // its DynamicShadowReciever technique (null: none)
         int mat = -1;  // index into mats_
     };
+public:
+    // A vertex as loaded (bind pose; skinned on the CPU each frame).
     struct SrcVertex {
         float pos[3], nrm[3], tan[3], bin[3], uv[7][2];
         uint8_t col[4];
@@ -135,6 +137,8 @@ private:
         float weights[3];
         uint8_t count = 0;
     };
+
+private:
     struct Mat {
         gh3shader::MaterialConstants consts;
         gfx::TextureId tex[16];

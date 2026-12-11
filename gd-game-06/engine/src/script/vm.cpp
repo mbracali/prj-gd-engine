@@ -1009,14 +1009,45 @@ void Vm::update(double dtMs, double trueDtMs) {
     frameMs_ = dtMs, trueFrameMs_ = trueDtMs;
     ++frame_;
     // Scripts spawned during this update start next frame (the list grows).
+    // GD06_VMPROF=1: each VM's costliest runs (time stepping them, by
+    // script name) logged every 120 updates (development aid).
+    static const bool prof = [] {
+        const char* v = SDL_getenv("GD06_VMPROF");
+        return v && *v && *v != '0';
+    }();
+    struct Cost {
+        uint64_t ns = 0, steps = 0;
+    };
+    static std::unordered_map<const Vm*, std::unordered_map<uint32_t, Cost>> costs;
     const size_t n = runs_.size();
     for (size_t k = 0; k < n && k < runs_.size(); ++k) {
         ScriptRun& r = *runs_[k];
         if (r.finished || r.paused || r.busy) continue;
-        if (!ready(r)) continue;
+        const uint64_t t0 = prof ? SDL_GetTicksNS() : 0;
+        if (!ready(r)) {
+            if (prof) costs[this][r.name].ns += SDL_GetTicksNS() - t0;
+            continue;
+        }
         r.busy = true;
         if (!step(r, 100000)) r.finished = true;
         r.busy = false;
+        if (prof) {
+            Cost& c = costs[this][r.name];
+            c.ns += SDL_GetTicksNS() - t0, ++c.steps;
+        }
+    }
+    if (prof && frame_ % 120 == 0) {
+        auto& m = costs[this];
+        std::vector<std::pair<uint32_t, Cost>> v(m.begin(), m.end());
+        std::sort(v.begin(), v.end(), [](const auto& a, const auto& b) { return a.second.ns > b.second.ns; });
+        uint64_t total = 0;
+        for (const auto& e : v) total += e.second.ns;
+        std::string top;
+        for (size_t i = 0; i < v.size() && i < 8; ++i)
+            top += " " + qbkey::name(v[i].first) + " " + std::to_string(double(v[i].second.ns) / 1e6 / 120).substr(0, 5) + " ms (" +
+                   std::to_string(v[i].second.steps) + ")";
+        SDL_Log("vmprof %p: %zu runs, %.3f ms an update;%s", static_cast<const void*>(this), runs_.size(), double(total) / 1e6 / 120, top.c_str());
+        m.clear();
     }
     runs_.erase(std::remove_if(runs_.begin(), runs_.end(), [](const std::unique_ptr<ScriptRun>& r) { return r->finished; }),
                 runs_.end());

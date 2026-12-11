@@ -13,6 +13,7 @@
 #include "data/pak.h"
 #include "data/qbkey.h"
 #include "data/venue.h"
+#include "devaids/perf.h"
 #include "game/chart.h"
 #include "script/globals.h"
 
@@ -211,6 +212,7 @@ void Band::playerNote(double ms, bool hit) {
 }
 
 void Band::evaluate(double ms) {
+    perf::Scope ps(perf::BandEval);
     for (Entry& e : members_) evaluateEntry(e, ms);
 }
 
