@@ -191,6 +191,19 @@ int runEnhancedTest(const std::string& discPath) {
         const auto [noise, noiseShare] = compare(base, again);
         std::printf("enhancedtest %s at %.0f ms: %dx%d, scene %d rows; the same settings twice: mean |d| %.3f, %.2f %% changed\n", zone.c_str(), at,
                     base.w, base.h, base.sceneH, noise, noiseShare * 100);
+        // A second moment (GD06_ENHANCEDTEST_AT2, default 30 s): the camera
+        // picks the shot, and a close-up (no floor, no depth of field) can hide
+        // an option at the first moment. A picture option passes when it
+        // changes the frame at either moment.
+        const double at2 = SDL_getenv("GD06_ENHANCEDTEST_AT2") ? std::atof(SDL_getenv("GD06_ENHANCEDTEST_AT2")) : 30000.0;
+        VenueStage st2;
+        const bool st2ok = st2.start(*disc, g, zone, chart, qbkey::key(kSong), kLeadInMs, &renderer.device(), error);
+        if (st2ok) {
+            for (double step = -kLeadInMs; step + kStepMs <= at2; step += kStepMs) st2.update(step + kStepMs, 1.0f);
+            st2.advance(at2);
+        }
+        const Picture base2 = st2ok ? pictureOf(st2, at2, false) : Picture{};
+        const auto [noise2, noiseShare2] = st2ok ? compare(base2, pictureOf(st2, at2, false)) : std::pair<double, double>{0, 0};
         // Every picture option and value but the default: the frame must
         // change (more than the repeat's noise), or the scene's size for the
         // resolution rows.
@@ -285,20 +298,28 @@ int runEnhancedTest(const std::string& discPath) {
             // Particles: the particles drawn over the song (the frame may show none).
             // Dust in Light Beams: motes of about a centimetre, a few hundred pixels.
             const bool faint = std::string(c.key) == "light_dust";
-            const bool ok = particleRow ? (std::string(c.value) == "2x" ? origQuads > 0 && twoQuads >= origQuads * 3 / 2 : twoQuads == 0 && origQuads > 0)
+            bool ok = particleRow ? (std::string(c.value) == "2x" ? origQuads > 0 && twoQuads >= origQuads * 3 / 2 : twoQuads == 0 && origQuads > 0)
                             : faint     ? d > noise && share > noiseShare + 0.0001
                                         : sized || (d > noise * 2 + 0.05 && share > noiseShare + 0.001);
+            double dShown = d, shareShown = share;
+            std::string atNote;
+            if (!ok && !particleRow && !bloomRow && st2ok) {
+                const auto [d2, share2] = compare(base2, pictureOf(st2, at2, c.starPower));
+                ok = faint ? d2 > noise2 && share2 > noiseShare2 + 0.0001 : (d2 > noise2 * 2 + 0.05 && share2 > noiseShare2 + 0.001);
+                dShown = d2, shareShown = share2;
+                atNote = " (at " + std::to_string(int(at2)) + " ms; the shot at " + std::to_string(int(at)) + " ms hides it)";
+            }
             if (particleRow)
                 std::printf("enhancedtest particles          %-12s %s: %s, particles drawn over the song (every 250 ms, first at %.0f ms): %zu with "
                             "Original, %zu with %s\n",
                             c.value, ok ? "changes the particles" : "FAIL: no change", particleZone.c_str(), particleAt, origQuads, twoQuads, c.value);
             if (!particleRow)
                 std::printf("enhancedtest %-18s %-12s %s: mean |d| %.3f, %.2f %% changed, scene %d rows%s%s%s\n", c.key, c.value,
-                            ok ? "changes the picture" : "FAIL: no change", d, share * 100, p.sceneH, passes.empty() ? "" : ", passes: ",
+                            ok ? "changes the picture" : "FAIL: no change", dShown, shareShown * 100, p.sceneH, passes.empty() ? "" : ", passes: ",
                             passes.c_str(),
                             bloomRow ? (std::string(" (") + bloomZone + " at " + std::to_string(int(bloomAt)) + " ms" +
                                         (againstOriginal ? "; the default, against original)" : ")")).c_str()
-                                     : "");
+                                     : atNote.c_str());
             if (!ok) ++failures;
             store.set(c.key, before);
             if (c.with) store.set(c.with, beforeWith);
