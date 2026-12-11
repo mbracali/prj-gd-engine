@@ -715,6 +715,7 @@ Vm::Vm(Globals& globals) : g_(globals) {
     // GD06_SEED overrides it for the tests.
     const uint32_t s = seed && *seed ? uint32_t(std::strtoul(seed, nullptr, 10)) : ScriptRandom::kStartSeed;
     genA_.seed(s), genB_.seed(s);
+    if (shareGenA) genAPtr_ = shareGenA;
 }
 
 Native Vm::native(const std::string& name) const {

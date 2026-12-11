@@ -102,6 +102,8 @@ public:
     // GH3's own unlock-everything cheat once the main menu is reached.
     static inline bool unlockAllCheat = false;
     explicit Vm(Globals& globals);
+    Vm(const Vm&) = delete;  // genAPtr_ may point at its own genA_
+    Vm& operator=(const Vm&) = delete;
 
     Globals& globals() { return g_; }
     void addNative(const std::string& name, Native fn);
@@ -182,7 +184,13 @@ public:
     std::mt19937& rng() { return rng_; }
     // The script generators A and B (stage.md 2.2): A for GetRandomValue,
     // random_range and the camera filter, B for random_range2.
-    ScriptRandom& genA() { return genA_; }
+    ScriptRandom& genA() { return *genAPtr_; }
+    // The engine has one generator A (stage.md 2.2): a VM constructed while
+    // this is set on its thread draws generator A from it (the venue's zone
+    // VM from the cameras' generator, so its scripts' GetRandomValue, e.g.
+    // z_Fenway's crowd_play_adjusting_random_anims, move the camera picks
+    // as on the 360); null: its own.
+    static inline thread_local ScriptRandom* shareGenA = nullptr;
     ScriptRandom& genB() { return genB_; }
 
     // Object member calls (`<id>:DoMorph ...`, or `DoMorph ...` in a script
@@ -271,6 +279,7 @@ private:
     bool uiLog_ = false;
     std::mt19937 rng_{12345};  // non-script draws (sound picks): not generator A
     ScriptRandom genA_, genB_;
+    ScriptRandom* genAPtr_ = &genA_;
 };
 
 }  // namespace qs

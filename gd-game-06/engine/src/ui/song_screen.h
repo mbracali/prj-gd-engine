@@ -50,7 +50,11 @@ struct IntroTransition {
     std::string introProps = "fastintro_sequence_props";
 };
 
-IntroTransition introTransition(const Globals& g, uint32_t key);
+// `disc` and `zone` given: the length is the zone's own <zone>_<name>_Transition
+// time when it has one (z_hof 7500, z_JPPlay / z_MaxsKC / z_nine_lives 10000),
+// else Default_<name>_Transition's [C: stage research r3 2.2].
+class Disc;
+IntroTransition introTransition(const Globals& g, uint32_t key, const Disc* disc = nullptr, const std::string& zone = {});
 
 struct SongSetup {
     GameMode mode = GameMode::Solo;

@@ -204,7 +204,20 @@ private:
     };
     bandanim::Rig camRig_;
     std::unordered_map<uint32_t, std::vector<CamRigPlay>> camRigPlays_;  // node key -> plays, by start
-    void loadCameraRigs(const std::string& song);
+    band::ClipMap rigClips_;  // the zone pak's clips the transition plays on the rigs (Ven_<Zone>_Camera_Intro)
+    // `from`: the transition's start (song ms); `transition`: its zone table
+    // (<zone>_Intro_Transition ...; 0: none).
+    void loadCameraRigs(const Disc& disc, const Globals& g, const std::string& song, double from);
+    // Common_<name>_Transition's Transition_StopRendering .. StartRendering
+    // (song ms): no frame is drawn (the intro's first 100 ms).
+    double noRenderFrom_ = 0, noRenderTo_ = 0;
+    // The zone's gameobjects with a skinned model and an anim tree that
+    // StagePeds does not draw (z_Fenway's TRG_Ped_Crowd, 51 m under the
+    // stage): their scripts' GameObj_PlayAnim waits the clip's length.
+    std::unordered_map<uint32_t, bool> ghostPeds_;
+    const band::Library* ghostLib_ = nullptr;
+    band::ClipMap ghostZoneClips_;
+    double ghostPlay(uint32_t obj, uint32_t anim, double t) const;
     bool cameraRigPose(uint32_t object, uint32_t bone, double ms, venue::CamPose& out) const;
 public:
     const Crowd* crowd() const { return crowd_.get(); }

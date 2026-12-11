@@ -17,6 +17,8 @@
 #include "audio/song_stream.h"
 #include "data/band.h"
 #include "data/disc.h"
+#include "data/pak.h"
+#include "data/qb.h"
 #include "data/qbkey.h"
 #include "devaids/perf.h"
 #include "render/band.h"
@@ -34,7 +36,7 @@ constexpr double kStepMs = 1000.0 / 60.0;  // GH3 runs its judge once per game f
 size_t sessionLightCounter = 0;
 }  // namespace
 
-IntroTransition introTransition(const Globals& g, uint32_t key) {
+IntroTransition introTransition(const Globals& g, uint32_t key, const Disc* disc, const std::string& zone) {
     IntroTransition t;
     // debugintro plays as intro [C script Transition_SelectTransition].
     // Every Default_<name>_Transition a song starts with (gameplay-guitar.md 1's lead-in table).
@@ -51,6 +53,27 @@ IntroTransition introTransition(const Globals& g, uint32_t key) {
                                                                                          : "intro_sequence_props";
     if (const qb::Value* d = g.find(qbkey::key("Default_" + name + "_Transition")); d && d->st)
         if (const qb::Value* tm = d->st->find(qbkey::key("time"))) t.ms = tm->number();
+    // The zone's own table's time (its QBs, not in the globals) [C: stage research r3 2.2].
+    // GD06_DEFAULT_TRANSITION_TIME=1 (development aid): Default_'s, as before.
+    if (disc && !zone.empty() && !SDL_getenv("GD06_DEFAULT_TRANSITION_TIME")) try {
+            const std::string path = "DATA/COMPRESSED/ZONES/" + zone + ".pak.xen";
+            if (disc->exists(path)) {
+                const auto pak = Pak::shared(*disc, path);
+                const uint32_t want = qbkey::key(zone + "_" + name + "_Transition");
+                for (const PakEntry& e : pak->entries()) {
+                    if (e.type != qbkey::key(".qb")) continue;
+                    auto [p, size] = pak->data(e);
+                    const qb::File f = qb::decode(p, size);
+                    if (const qb::Value* zt = f.find(want); zt && zt->type == qb::Type::Struct && zt->st)
+                        if (const qb::Value* tm = zt->st->find(qbkey::key("time"))) {
+                            t.ms = tm->number();
+                            break;
+                        }
+                }
+            }
+        } catch (const std::exception& ex) {
+            SDL_Log("transition: %s: %s", zone.c_str(), ex.what());
+        }
     if (const qb::Value* c = g.find(qbkey::key("Common_" + name + "_Transition")); c && c->st)
         if (const qb::Value* tab = c->st->find(qbkey::key("ScriptTable")); tab && tab->arr)
             for (const qb::Value& e : tab->arr->values)
@@ -78,10 +101,10 @@ std::shared_ptr<VenuePreload> VenuePreload::launch(const Disc& disc, const Globa
     p->startMs = startMs;
     auto snap = std::make_shared<Globals>(live);  // copied here, on the VM's thread
     p->globals = snap;
-    const IntroTransition intro = introTransition(*snap, transition);
+    p->zone = VenueStage::chooseZone(*snap);
+    const IntroTransition intro = introTransition(*snap, transition, &disc, p->zone);
     p->leadInMs = intro.ms;
     p->cameras = intro.cameras;
-    p->zone = VenueStage::chooseZone(*snap);
     VenuePreload* raw = p.get();
     const Disc* d = &disc;
     p->work = std::async(std::launch::async, [raw, d] {
@@ -125,7 +148,7 @@ bool SongScreen::start(const Disc& disc, const Globals& g, const SongInfo& song,
     song_ = song;
     startMs_ = setup.startMs;
     devilFinish_ = setup.devilFinish;
-    const IntroTransition intro = introTransition(g, setup.transition);
+    const IntroTransition intro = introTransition(g, setup.transition, &disc, SDL_getenv("GD06_NO_VENUE") ? std::string() : VenueStage::chooseZone(g));
     leadInMs_ = intro.ms;
     introCameras_ = intro.cameras;
     introFast_ = intro.fast;

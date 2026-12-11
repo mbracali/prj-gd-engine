@@ -261,10 +261,12 @@ CamPose CameraDirector::world(double ms, const Keyed& k) const {
         p.rot = mul(base.rot, k.rot);
         return p;
     }
-    // [I] An object with no animation in this song (the intro's
-    // TRG_Geo_Camera, whose transition anim is not played yet): the
-    // guitarist's waypoint, as before.
-    const Node* n = v_->node(wp ? v_->key(wp) : targetNode_);
+    // A venue object the lookup does not animate (no rig skeleton): its
+    // node's placed frame. A missing object never gets here (hold_); the
+    // guitarist (and the stand-alone tests' objects): the guitarist's
+    // waypoint, as before.
+    const Node* n = !wp && k.lockTo != K("Guitarist") ? v_->node(k.lockTo) : nullptr;
+    if (!n) n = v_->node(wp ? v_->key(wp) : targetNode_);
     if (!n) return p;
     const Vec3 r = rotate(n->rot, k.pos);
     p.pos = {n->pos[0] + r[0], n->pos[1] + r[1], n->pos[2] + r[2]};
@@ -272,11 +274,10 @@ CamPose CameraDirector::world(double ms, const Keyed& k) const {
     return p;
 }
 
-bool CameraDirector::unresolvedMocap(const qb::Struct* params) const {
-    const Keyed k = readCam(params);
-    if (!k.valid || !k.lockTo || !k.lockToBone) return false;
-    CamPose tmp;
-    return !(objectLookup_ && objectLookup_(k.lockTo, k.lockToBone, now_, tmp));
+bool CameraDirector::objectExists(uint32_t o) const {
+    for (const char* m : {"Guitarist", "Bassist", "Drummer", "vocalist", "Rhythm", "vocalist2"})
+        if (o == K(m)) return objects_.empty() || std::find(objects_.begin(), objects_.end(), o) != objects_.end();
+    return v_->node(o) != nullptr;
 }
 
 std::vector<CameraDirector::Candidate> CameraDirector::candidates() const {
@@ -335,6 +336,7 @@ void CameraDirector::startShot(double t) {
     shot_.array = arrKey;
     ++cuts_;
     keys_.clear();
+    hold_ = false;
     ctl_ = Ctl::Static;
     zoomFov_ = 0, orbitRad_ = 0, handCam_ = false, orbit1_ = orbit2_ = true;
     handPos_ = 0.24f, handRot_ = -0.384f, driftOnly_ = false;
@@ -396,15 +398,13 @@ void CameraDirector::startShot(double t) {
             if (keyOf(entryField(structOf(&(*valsP)[i]), K("name"))) == qbkey::key(force)) index = int(i);
     // MOCAP shots lock to the venue's camera rigs (<zone>_TRG_Geo_Camera_*,
     // locktobone bone_camera) that the song's SpecialCamera_PlayAnim animates
-    // (objectLookup_). [I] An entry whose rig has no animation in this song
-    // (a song with no camera clips, or MOCAP02's z_Nine_Lives node named in
-    // another venue) would sit on the floor looking into the crowd: it is
-    // replaced by a singer / guitarist close-up, as all MOCAP shots were
-    // before (GD06_CAMERA_LEGACY: every MOCAP shot replaced, the old way).
+    // (objectLookup_). A rig never animated sits at its placed frame; an
+    // entry whose rig is not in this venue (z_MaxsKC's MOCAP02 names
+    // z_Nine_Lives' rig) holds the previous camera (hold_, below)
+    // (stage research r3 2.1). GD06_CAMERA_LEGACY: every MOCAP shot
+    // replaced by a singer / guitarist close-up, the old way.
     if (prefix_ == "cameras_mocap") {
-        const qb::Struct* me = structOf(&(*valsP)[size_t(index)]);
-        const qb::Struct* mp = me && structOf(me->find(K("params"))) ? structOf(me->find(K("params"))) : me;
-        if (camLegacy || unresolvedMocap(mp)) {
+        if (camLegacy) {
             const uint32_t altKey = findArray(random(2) ? "cameras_singer" : "cameras_guitarist", "good");
             if (const qb::Value* alt = altKey ? global(altKey) : nullptr; alt && alt->type == qb::Type::Array && alt->arr && !alt->arr->values.empty()) {
                 shot_.array = altKey;
@@ -487,6 +487,16 @@ void CameraDirector::startShot(double t) {
         keys_.push_back(k.valid ? k : readCam(params));
     }
     keys_.erase(std::remove_if(keys_.begin(), keys_.end(), [](const Keyed& k) { return !k.valid; }), keys_.end());
+    // Each frame the original evaluates the shot's cameras; a LockTo or
+    // lookat object that does not exist fails it and the camera update is
+    // skipped: the previous frame's camera (position, orientation, FOV)
+    // stays for the whole shot, which is still picked and timed as usual
+    // [C: stage research r3 2.1]. GD06_CAMERA_HOLD_LEGACY: drawn as before.
+    static const bool holdLegacy = std::getenv("GD06_CAMERA_HOLD_LEGACY") != nullptr;
+    hold_ = false;
+    if (!holdLegacy && ctl_ != Ctl::Script)
+        for (const Keyed& k : keys_) hold_ = hold_ || (k.lockTo && !objectExists(k.lockTo)) || (k.lookat && !objectExists(k.lookat));
+    if (hold_ && camLog) SDL_Log("camera: %s's object is missing: the camera holds", qbkey::names().get(shot_.name).c_str());
     camTime_ = calcTime(calcAt_);
     if (ctl_ == Ctl::HandCam && params) {
         // CameraCuts_HandCam: GetRandomValue 0..100 picks a slow zoom for
@@ -665,6 +675,7 @@ void CameraDirector::starPower(double ms, bool on) {
 }
 
 CamPose CameraDirector::pose(double ms, bool shake) const {
+    if (hold_) return lastPose_ = scriptHold_;
     if (ctl_ == Ctl::Script || keys_.empty()) return poseRaw(ms, nullptr);
     // The look-at drift (stage.md R2-6), on a 60 Hz grid from the cut so the
     // camera is the same at any frame rate: the state at the last grid frame

@@ -127,8 +127,9 @@ public:
     // pose (its position and its axes in our camera convention): the
     // venue's camera objects (<zone>_TRG_Geo_Camera_*, skeleton GH3_Camera)
     // that <song>_performance's SpecialCamera_PlayAnim animates, for the
-    // MOCAP shots' LockTo + locktobone (issue #196). False: the object has no
-    // animation in this song (`out` untouched).
+    // MOCAP and intro shots' LockTo + locktobone (issue #196): a rig not
+    // animated at `ms` gives its placed frame (bind pose). False: no such
+    // rig (`out` untouched).
     using ObjectLookup = std::function<bool(uint32_t object, uint32_t bone, double ms, CamPose& out)>;
     void setObjectLookup(ObjectLookup f) { objectLookup_ = std::move(f); }
     // The composite objects on stage (the band members' names: guitarist,
@@ -159,9 +160,9 @@ private:
     Keyed readCam(const qb::Struct* st) const;
     CamPose world(double ms, const Keyed& k) const;
     CamPose world(const Keyed& k) const { return world(now_, k); }
-    // A MOCAP entry whose LockTo object has no animation in this song (or
-    // is not in this venue): the shot cannot be drawn as authored.
-    bool unresolvedMocap(const qb::Struct* params) const;
+    // Whether a camera's LockTo / lookat object exists (a band member the
+    // band created, else a venue node).
+    bool objectExists(uint32_t object) const;
     uint32_t findArray(const std::string& prefix, const char* perf) const;
     void setDefaultCuts();
     void applyNote(const ChartEvent& e);
@@ -171,6 +172,8 @@ private:
 public:
     // The script VM's generator A for every director (App sets it; null: each director's own).
     static inline ScriptRandom* sharedGen = nullptr;
+    // The generator A this director draws from (the zone VM shares it).
+    ScriptRandom& generator() { return sharedGen ? *sharedGen : own_; }
     // The render aspect the screenoffset pitch divides by (stage.md 2.5: 16:9).
     static inline float aspect = 16.0f / 9.0f;
     // A look-at camera's rotation turned by screenoffset (x, y) at FOV `fov`
@@ -248,6 +251,11 @@ private:
     // the old lastPose_ fallback, which was whatever the previous shot drew on
     // its last rendered frame -- a different song time at 60 vs 240 fps.
     CamPose scriptHold_;
+    // A shot with a LockTo or lookat object that does not exist: the
+    // original skips the whole camera update each frame, so the camera
+    // holds the previous frame's (scriptHold_, the pose at the cut) for the
+    // shot (stage research r3 2.1).
+    bool hold_ = false;
     double calcAt_ = 0, camTime_ = 0;  // when CalcTime ran and the camera_time it returned (s)
     float zoomFov_ = 0;           // HandCam's random zoom target (0: none)
     float orbitRad_ = 0;          // total orbit angle
