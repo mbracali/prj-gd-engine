@@ -292,6 +292,8 @@ bool VenueView::init(gfx::RenderDevice& dev, const Disc& disc, const venue::Venu
         stats_.triangles += it.count / 3;
         ++stats_.meshes;
         it.center = {(lo[0] + hi[0]) * 0.5f, (lo[1] + hi[1]) * 0.5f, (lo[2] + hi[2]) * 0.5f};
+        it.sphereCenter = xf(place, {m.sphere[0], m.sphere[1], m.sphere[2]});
+        it.radius = m.sphere[3];
         it.node = ni;
         it.housing = housing;
         it.group = groupOf(node ? node->lightGroup : 0);
@@ -373,13 +375,19 @@ bool VenueView::init(gfx::RenderDevice& dev, const Disc& disc, const venue::Venu
             }
         }
         // GD06_MESHLOG=<sector name> (development aid): the mesh's inputs.
-        if (const char* ml = SDL_getenv("GD06_MESHLOG"); ml && qbkey::names().get(secKey) == ml) {
+        // "mat:<hex key>": every mesh with that material.
+        if (const char* ml = SDL_getenv("GD06_MESHLOG");
+            ml && (qbkey::names().get(secKey) == ml || (mat && !std::strncmp(ml, "mat:", 4) && std::strtoul(ml + 4, nullptr, 16) == mat->key))) {
             it.meshLog = true;
             std::string sets;
             for (int s = 0; s < 8; ++s)
                 if (!m.texcoords[s].empty()) {
                     char b[96];
-                    std::snprintf(b, sizeof b, " uv%d(%.3f,%.3f)", s, m.texcoords[s][0][0], m.texcoords[s][0][1]);
+                    float lo2[2] = {1e9f, 1e9f}, hi2[2] = {-1e9f, -1e9f};
+                    for (const auto& t : m.texcoords[s])
+                        for (int j = 0; j < 2; ++j) lo2[j] = std::min(lo2[j], t[size_t(j)]), hi2[j] = std::max(hi2[j], t[size_t(j)]);
+                    std::snprintf(b, sizeof b, " uv%d(%.3f,%.3f)[%.2f..%.2f,%.2f..%.2f]", s, m.texcoords[s][0][0], m.texcoords[s][0][1], lo2[0], hi2[0],
+                                  lo2[1], hi2[1]);
                     sets += b;
                 }
             std::string keys;
@@ -752,9 +760,9 @@ void VenueView::draw(const venue::CamPose& cam, const std::vector<venue::LightSt
     // tod_manager_create_perm_lights; M: c142 at z_MaxsKC]. The receivers
     // (DynamicShadowReciever) multiply the ambient, the SH and the key by
     // min(lit x z + w, the light map); their lit term is also scaled by a
-    // smoothstep of N . g_shadowDirWorldSpace (c140) over
-    // g_lightMapOverlayScale (c134.zw), neither of which the port sets (0:
-    // the term is 0 on every venue receiver, so its light is min(1 - i, LM)).
+    // smoothstep of N . g_shadowDirWorldSpace (c140 = -S) over
+    // g_lightMapOverlayScale (c134.zw = -0.2, 0.3): 1 on an up-facing floor,
+    // so a lit floor pixel takes the light map itself (setShadowGlobals).
     gh3shader::setShadowGlobals(globals, shadow_, viewM);
     const gfx::UniformData gframe = d.stageUniforms(&globals, sizeof globals);
     std::vector<gfx::UniformData> matVs(mats_.size()), matPs(mats_.size());
@@ -805,10 +813,24 @@ void VenueView::draw(const venue::CamPose& cam, const std::vector<venue::LightSt
         c.count = int(it->count);
         if (it->gh3) {
             gc.program = it->gh3->id;
+            // The technique, per mesh and frame [M: research/floor_r5_answers.md
+            // Q2]: DynamicShadowReciever when the material's flags (+0xcc) have
+            // bit 0x4, the mesh's view depth (its bounding sphere's centre
+            // depth minus the radius) is under 20 m and the dynamic shadow is
+            // on; ReducedLOD from 40 m; else Default. The node's rendermethod
+            // plays no part (z_MaxsKC: the floor and G_RM_Stage mesh 154,
+            // flags 0x44, receive; the cables, 0x40, and 0x94e7c506, 0x08,
+            // do not). A housing (model space) keeps its own template.
             const gh3shader::Program* rcv = nullptr;
-            if (!noRcv && shadow_ && it->mode == Mode::Opaque && it->housing < 0 && !it->card) {
-                rcv = gh3_.get(it->shaderKey, matlib::DynamicShadowReceiver);
-                if (rcv) gc.program = rcv->id;
+            if (!it->card && it->housing < 0) {
+                const venue::Vec3& sc = it->sphereCenter;
+                const float vd = (sc[0] - cam.pos[0]) * fwd[0] + (sc[1] - cam.pos[1]) * fwd[1] + (sc[2] - cam.pos[2]) * fwd[2] - it->radius;
+                if (!noRcv && shadow_ && (it->matFlags & 4) && vd < 20.0f) {
+                    rcv = gh3_.get(it->shaderKey, matlib::DynamicShadowReceiver);
+                    if (rcv) gc.program = rcv->id;
+                } else if (vd >= 40.0f) {
+                    if (const gh3shader::Program* lod = gh3_.get(it->shaderKey, matlib::ReducedLOD)) gc.program = lod->id;
+                }
             }
             gc.first = c.first, gc.count = c.count;
             const size_t mi = size_t(it->mat);
@@ -881,6 +903,9 @@ void VenueView::draw(const venue::CamPose& cam, const std::vector<venue::LightSt
                     auto r = [&](int k) { return logObj->reg(k); };
                     const float* g137 = globals.reg(gh3shader::kRegShadowLightIntensity);
                     const float* g142 = globals.reg(gh3shader::kRegShadowLevel);
+                    const venue::Vec3& sc = it->sphereCenter;
+                    SDL_Log("meshlog draw %.0f: flags %02x sphere (%.2f %.2f %.2f r %.2f) view depth %.2f", nowMs, it->matFlags, sc[0], sc[1], sc[2], it->radius,
+                            (sc[0] - cam.pos[0]) * fwd[0] + (sc[1] - cam.pos[1]) * fwd[1] + (sc[2] - cam.pos[2]) * fwd[2] - it->radius);
                     SDL_Log("meshlog draw %.0f: prog %s rcv %d amb %.4f %.4f %.4f key %.4f %.4f %.4f col %.4f %.4f %.4f w %.2f sh %.4f %.4f %.4f %.4f "
                             "c137 %.2f c142 %.3f %.3f %.3f %.3f mat ps0 %.3f %.3f %.3f",
                             nowMs, it->gh3->name.c_str(), rcv ? 1 : 0, o[0], o[1], o[2], r(177)[0], r(177)[1], r(177)[2], r(178)[0], r(178)[1],

@@ -99,7 +99,10 @@ void MenuScene::shadowPass(gfx::RenderDevice& dev) {
     for (size_t i = 0; i < v.lights.size() && i < lightState_.size(); ++i) {
         const venue::Light& l = v.lights[i];
         if (objects_->shadowLight) {
-            if (l.name == objects_->shadowLight) best = int(i);
+            if (l.name == objects_->shadowLight) {
+                best = int(i);
+                gh3shader::setShadowDirFromLight({l.dir[0], l.dir[1], l.dir[2]});  // the global S (persists into the venues)
+            }
             continue;
         }
         if (l.type != venue::LightType::Directional || l.group != K("band") || l.dir[1] > -0.2f || !l.createdAtStart) continue;

@@ -360,6 +360,18 @@ bool VenueStage::start(const Disc& disc, const Globals& g, const std::string& zo
     static const bool groupLegacy = SDL_getenv("GD06_LIGHTGROUP_LEGACY") != nullptr;
     for (const char* z : {"z_hof", "z_Fenway", "z_MaxsKC", "z_JPPlay", "z_soundcheck", "z_nine_lives", "z_Nipmuc"})
         if (!groupLegacy && venue_->zone == z) lights_.disableGroup(qbkey::key("defaultgroup"));
+    // The same script sets the global shadow direction (gh3shader::shadowDir)
+    // in three zones; the others keep whatever an earlier venue (or the
+    // startup) left [M: research/floor_r5_answers.md Q1; C scripts].
+    {
+        auto fromLight = [&](const char* name) {
+            for (const venue::Light& l : venue_->lights)
+                if (l.name == qbkey::key(name)) gh3shader::setShadowDirFromLight({l.dir[0], l.dir[1], l.dir[2]});
+        };
+        if (venue_->zone == "z_Fenway") fromLight("z_Fenway_gfx_L_Band_Center_Direct01");
+        else if (venue_->zone == "z_JPPlay") fromLight("z_JPPlay_gfx_L_Band_Center_Direct01");
+        else if (venue_->zone == "z_Nipmuc") gh3shader::setShadowDirHeadingPitch(15, 45);
+    }
     // The band (create_band, at the song's start: the gem scroller's lead-in) [C script].
     band_.reset();
     if (!SDL_getenv("GD06_NO_BAND")) {
@@ -813,7 +825,10 @@ void VenueStage::shadowPass(double ms, const venue::CamPose& cam) {
     // SetShadowDirFromLight (a zone's node script) names it outright [C scripts].
     if (particles_ && particles_->shadowLight)
         for (size_t i = 0; i < v.lights.size(); ++i)
-            if (v.lights[i].name == particles_->shadowLight) best = int(i);
+            if (v.lights[i].name == particles_->shadowLight) {
+                best = int(i);
+                gh3shader::setShadowDirFromLight({v.lights[i].dir[0], v.lights[i].dir[1], v.lights[i].dir[2]});
+            }
     if (log) SDL_Log("shadow: light %s", best >= 0 ? qbkey::names().get(v.lights[size_t(best)].name).c_str() : "none");
     if (best < 0) return;
     const venue::Vec3 d = v.lights[size_t(best)].dir;

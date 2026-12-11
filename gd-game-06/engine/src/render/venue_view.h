@@ -115,7 +115,8 @@ private:
         uint32_t shaderKey = 0;   // the material's template
         bool meshLog = false;     // GD06_MESHLOG's mesh (development aid)
         venue::Vec3 center{};
-        float radius = 0;
+        venue::Vec3 sphereCenter{};  // the mesh's bounding sphere (scene data), placed
+        float radius = 0;            // its radius (the technique rule's view depth)
     };
     gfx::RenderDevice* dev_ = nullptr;
     const venue::Venue* v_ = nullptr;

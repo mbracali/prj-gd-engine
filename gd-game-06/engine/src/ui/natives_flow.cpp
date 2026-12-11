@@ -11,6 +11,7 @@
 #include <unordered_map>
 
 #include "data/qbkey.h"
+#include "render/gh3_shader.h"
 #include "game/save.h"
 #include "ui/glitches.h"
 #include "script/globals.h"
@@ -65,8 +66,17 @@ void addFlowNatives(qs::Vm& vm, FlowState& st) {
     //    particle objects (new venue FX); SetLightMapOverlayParams (0x822755c0):
     //    feeds a venue light-map overlay parameter. Venue work is M4; no-op now.
     for (const char* n : {"RefreshXUserSigninInfo", "ClearXUserSigninInfo", "WriteSongDataToFile", "DeleteAllSongDataFromFile",
-                          "ResetScoreUpdateReady", "DeleteAllTeslaEffectObjects", "SetLightMapOverlayParams"})
+                          "ResetScoreUpdateReady", "DeleteAllTeslaEffectObjects"})
         vm.addNative(n, yes);
+    // SetLightMapOverlayParams {cutofflow cutoffhigh}: c134.z / .w, each only
+    // when given (no script calls it) [M: research/floor_r5_answers.md Q1].
+    vm.addNative("SetLightMapOverlayParams", [](Vm&, ScriptRun&, qb::Struct& p) {
+        const qb::Value* lo = Vm::param(p, K("cutofflow"));
+        const qb::Value* hi = Vm::param(p, K("cutoffhigh"));
+        const float l = lo ? float(lo->number()) : 0, h = hi ? float(hi->number()) : 0;
+        gh3shader::setLightMapOverlayParams(lo ? &l : nullptr, hi ? &h : nullptr);
+        return true;
+    });
     //  - IsStarEntry (0x8210b2f8): whether a leaderboard entry is a "star"
     //    (star-power) entry; no Live leaderboards in the port, so false.
     //  - IsUserMusicPlaying (0x82280298): whether the player's own Xbox music

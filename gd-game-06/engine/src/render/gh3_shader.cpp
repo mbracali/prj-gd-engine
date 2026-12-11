@@ -49,8 +49,51 @@ void Globals::setMatrix(int r, const gfx::Mat4& m, int rows) {
     for (int i = 0; i < rows; ++i) set(r + i, m.at(0, i), m.at(1, i), m.at(2, i), m.at(3, i));
 }
 
+namespace {
+// The engine's globals behind c134 and c140 (setShadowDir etc.) [M:
+// research/floor_r5_answers.md Q1].
+gfx::Vec3 g_shadowDir{-0.57735027f, -0.57735027f, 0.57735027f};
+float g_lightMapOverlay[4] = {2, 2, -0.2f, 0.3f};
+}  // namespace
+
+gfx::Vec3 shadowDir() { return g_shadowDir; }
+
+void setShadowDir(const gfx::Vec3& v) {
+    const float l = std::sqrt(v.x * v.x + v.y * v.y + v.z * v.z);
+    if (l < 1e-6f) return;
+    const gfx::Vec3 n{v.x / l, v.y / l, v.z / l};
+    constexpr float kEps = 1e-4f;  // "a small epsilon" [M; its value I]
+    if (std::fabs(n.x - g_shadowDir.x) <= kEps && std::fabs(n.y - g_shadowDir.y) <= kEps && std::fabs(n.z - g_shadowDir.z) <= kEps) return;
+    g_shadowDir = n;
+    if (SDL_getenv("GD06_SHADOW_LOG")) SDL_Log("shadow dir S = %.4f %.4f %.4f", n.x, n.y, n.z);
+}
+
+void setShadowDirFromLight(const gfx::Vec3& lightDir) { setShadowDir(lightDir); }
+
+void setShadowDirHeadingPitch(float headingDeg, float pitchDeg) {
+    // The direction from heading (about y, from +z towards +x) and pitch (up
+    // from the horizontal), negated: a positive pitch shines down [I: the
+    // axis convention is not measured; an up-facing receiver sees N . c140 =
+    // sin pitch whatever the heading].
+    const float h = headingDeg * 3.14159265f / 180.0f, p = pitchDeg * 3.14159265f / 180.0f;
+    const gfx::Vec3 d{std::cos(p) * std::sin(h), std::sin(p), std::cos(p) * std::cos(h)};
+    setShadowDir({-d.x, -d.y, -d.z});
+}
+
+void setLightMapOverlayParams(const float* lo, const float* hi) {
+    if (lo) g_lightMapOverlay[2] = *lo;
+    if (hi) g_lightMapOverlay[3] = *hi;
+}
+
 void setShadowGlobals(Globals& g, const DynamicShadow& s, const gfx::Mat4& view) {
+    // g_lightMapOverlayScale: uploaded every frame (c134.zw: the receivers'
+    // smoothstep of N . c140 from z to w) [M: (2, 2, -0.2, 0.3) on every draw].
+    g.set(kRegLightMapOverlay, g_lightMapOverlay[0], g_lightMapOverlay[1], g_lightMapOverlay[2], g_lightMapOverlay[3]);
     if (!s) return;
+    // g_shadowDirWorldSpace = (-S, 1), pixel and vertex [M: c140 = (0.5774,
+    // 0.5774, -0.5774, 1) at z_MaxsKC from a fresh boot]. It was 0: the
+    // receivers' overlay term divided 0 by 0 and their shadow term was 0.
+    g.set(kRegShadowDir, -g_shadowDir.x, -g_shadowDir.y, -g_shadowDir.z, 1);
     const gfx::Mat4 inv = view.inverseAffine();
     g.setMatrix(kRegViewToLight0, s.vp[0] * inv, 4);
     g.setMatrix(kRegViewToLight1, s.vp[1] * inv, 4);
@@ -60,11 +103,13 @@ void setShadowGlobals(Globals& g, const DynamicShadow& s, const gfx::Mat4& view)
     // 0.81, 0.35, 0.65) at z_MaxsKC during the song, lighting_r2_answers 2;
     // it was (1 - i, i): shadow 0.35, and the venue receivers, whose shadow
     // term reads 0 here (see VenueView::draw), drew the stage floor at a
-    // third of its light]. xy: not set (not read by the receivers seen).
-    g.set(kRegShadowLevel, 0, 0, s.intensity, 1.0f - s.intensity);
+    // third of its light]. xy = (si, 1 - si): the skin shaders' own level
+    // (0.81 + 0.19 x the term); SetDynamicShadowIntensity's `si` is never
+    // passed, so it keeps its startup (0.19, 0.81) [M].
+    g.set(kRegShadowLevel, 0.19f, 0.81f, s.intensity, 1.0f - s.intensity);
     if (const char* o = SDL_getenv("GD06_SHADOWLEVEL")) {  // development aid: "z,w"
         float z = 0, w = 0;
-        if (std::sscanf(o, "%f,%f", &z, &w) == 2) g.set(kRegShadowLevel, 0, 0, z, w);
+        if (std::sscanf(o, "%f,%f", &z, &w) == 2) g.set(kRegShadowLevel, 0.19f, 0.81f, z, w);
     }
     g.set(kRegShadowMapSize, s.size[0], s.size[1], 1.0f / s.size[0], 1.0f / s.size[1]);
 }

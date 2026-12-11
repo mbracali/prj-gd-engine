@@ -58,6 +58,7 @@ struct ObjectConstants {
 };
 
 enum : int {
+    kRegLightMapOverlay = 134,       // g_lightMapOverlayScale
     kRegShadowLightIntensity = 137,  // g_shLightShadowIntensity
     kRegDistanceLodScaler = 138,     // g_distanceLODScaler
     kRegShadowDir = 140,             // g_shadowDirWorldSpace
@@ -140,8 +141,27 @@ struct DynamicShadow {
         return s;
     }
 };
-// c141..c151 for a camera's `view` (world -> view) when `s` is on.
+// c134 (always) and c140..c151 for a camera's `view` (world -> view) when `s` is on.
 void setShadowGlobals(Globals& g, const DynamicShadow& s, const gfx::Mat4& view);
+
+// The engine's global shadow direction S (where the shadow light shines):
+// (-1, -1, 1) / sqrt 3 at startup; changed only by SetShadowDir /
+// SetShadowDirFromLight (z_Fenway, z_JPPlay, z_Nipmuc's
+// Reset_Transition_FXandLighting, the soundcheck scripts), never reset
+// between venues; the receivers read c140 = (-S, 1)
+// [M: research/floor_r5_answers.md Q1].
+gfx::Vec3 shadowDir();
+// Stored only when it differs from the current S by more than an epsilon.
+void setShadowDir(const gfx::Vec3& s);
+// SetShadowDirFromLight: the light's facing direction (a light with a
+// target: normalize(target - position); no venue light has one).
+void setShadowDirFromLight(const gfx::Vec3& lightDir);
+// SetShadowDir {heading pitch} (degrees): the direction built from heading
+// and pitch, negated.
+void setShadowDirHeadingPitch(float headingDeg, float pitchDeg);
+// SetLightMapOverlayParams {cutofflow cutoffhigh}: c134.z / .w (each only
+// when given); c134 starts at (2, 2, -0.2, 0.3) and no script calls it [M].
+void setLightMapOverlayParams(const float* cutoffLow, const float* cutoffHigh);
 
 // One translated template.
 struct Program {
