@@ -980,12 +980,19 @@ void VenueView::drawVolumes(const venue::CamPose& cam, const venue::LightShow& s
         for (int k = 0; k < 16; ++k)
             if (prog->samplers >> k & 1) c.textures[k] = smoke_;
     const double ms = seconds_ * 1000.0;
+    static const bool coneLog = SDL_getenv("GD06_CONE_LOG") != nullptr;  // development aid: each cone's state
     for (int ni : cones_) {
         const venue::Node& n = v_->nodes[size_t(ni)];
         if (!n.createdAtStart && !(n.createdOn && show.flag(n.createdOn))) continue;
         venue::HousingState h;
-        if (!show.housing(n.name, ms, h)) continue;
+        const bool have = show.housing(n.name, ms, h);
+        if (coneLog)
+            SDL_Log("cone %.0f ms %08x %s: have %d density %.3f pos (%.2f %.2f %.2f) range %.2f", ms, n.name, qbkey::names().get(n.name).c_str(), int(have), have ? h.density : 0.0f,
+                    h.pos[0], h.pos[1], h.pos[2], h.range);
+        if (!have) continue;
         if (h.density <= 0) continue;
+        static const char* coneOnly = SDL_getenv("GD06_CONE_ONLY");  // development aid: one cone (hex node key)
+        if (coneOnly && std::strtoul(coneOnly, nullptr, 16) != n.name) continue;
         // Function_823B4B68 [C]: P the lens, D the housing's +z (the beam runs
         // along -D); skipped while the camera is within endradius of the
         // axis, faded in over the next metre.
@@ -1003,14 +1010,23 @@ void VenueView::drawVolumes(const venue::CamPose& cam, const venue::LightShow& s
         venue::Vec3 side{nv[1] * z[2] - nv[2] * z[1], nv[2] * z[0] - nv[0] * z[2], nv[0] * z[1] - nv[1] * z[0]};
         float vs[64][4] = {};
         float ps[64][4] = {};
+        if (coneLog) SDL_Log("cone draw %08x: dir (%.3f %.3f %.3f) q %.2f dens %.3f", n.name, z[0], z[1], z[2], q, dens);
         vs[0][0] = h.startRadius, vs[0][1] = h.endRadius, vs[0][2] = h.range, vs[0][3] = dens;  // g_ConeSize
         vs[1][0] = z[0], vs[1][1] = z[1], vs[1][2] = z[2];                                    // g_SpotlightDir
         vs[2][0] = h.pos[0], vs[2][1] = h.pos[1], vs[2][2] = h.pos[2], vs[2][3] = 1;          // g_SpotlightPosition
         vs[3][0] = side[0], vs[3][1] = side[1], vs[3][2] = side[2];                           // g_Rotated_Vector
-        // g_UVOffset: the record's fixed random offset (rand(10000) x 0.0001);
-        // g_UVScale and the smoke velocity are 0 on the disc [C; I: the
-        // record's draw, gd06 a hash of the node].
-        for (int k = 0; k < 4; ++k) vs[4][k] = float((n.name * 2654435761u >> (k * 8)) % 10000u) * 0.0001f;
+        // g_UVOffset (the smoke's texture coordinates = world x g_UVScale +
+        // this): xyz a random base per cone, about (2.0..2.7, -0.3..0.5,
+        // 2.0..2.8), plus a drift of (+0.041, -0.010, +0.041) a second shared
+        // by every cone; w the running time in seconds [M: lab, round 3
+        // answers; I: the base drawn from a hash of the node]. g_UVScale 0
+        // (not measured).
+        const uint32_t hsh = n.name * 2654435761u;
+        const float ts = float(seconds_);
+        vs[4][0] = 2.0f + 0.7f * float(hsh & 0x3FF) / 1023.0f + 0.041f * ts;
+        vs[4][1] = -0.3f + 0.8f * float(hsh >> 10 & 0x3FF) / 1023.0f - 0.010f * ts;
+        vs[4][2] = 2.0f + 0.8f * float(hsh >> 20 & 0x3FF) / 1023.0f + 0.041f * ts;
+        vs[4][3] = ts;
         vs[63][0] = -1;
         // g_SpotlightInfo = (inner, 1 - inner); g_ConeColor = volumecolor x density x the fade (alpha too) [C].
         ps[0][0] = h.innerRadius, ps[0][1] = 1.0f - h.innerRadius;
@@ -1209,6 +1225,10 @@ void VenueView::drawProjectors(const venue::CamPose& cam, const venue::LightShow
         venue::HousingState h;
         if (!show.housing(n.name, ms, h)) continue;
         if (h.range <= 0) continue;
+        static const bool projLog = SDL_getenv("GD06_CONE_LOG") != nullptr;  // development aid
+        if (projLog)
+            SDL_Log("projector %.0f ms %s: colour (%.2f %.2f %.2f) pos (%.2f %.2f %.2f) range %.2f", ms, qbkey::names().get(n.name).c_str(),
+                    h.projectorColor[0], h.projectorColor[1], h.projectorColor[2], h.pos[0], h.pos[1], h.pos[2], h.range);
         if (h.projectorColor[0] + h.projectorColor[1] + h.projectorColor[2] <= 0) continue;
         const venue::Vec3 ax = venue::rotate(h.rot, {1, 0, 0}), ay = venue::rotate(h.rot, {0, 1, 0}), az = venue::rotate(h.rot, {0, 0, 1});
         const venue::Vec3 dir{-az[0], -az[1], -az[2]};

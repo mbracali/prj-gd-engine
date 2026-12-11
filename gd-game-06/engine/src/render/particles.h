@@ -128,13 +128,24 @@ public:
         // the particle's last `history` frames (82427E08) [C].
         bool ribbon = false;
         int history = 0;
-        // Type v (the Star Power bones / butterflies / bats): two wings
-        // hinged on align_to, flapping every params.cycleTime seconds
-        // (their updatescript's setparticlesize cycle) [C data; I: the look,
-        // from Xenia frames: red wings tumbling about Joe Perry].
+        // Type v (the Star Power bones / butterflies / bats): two quads on a
+        // world-up hinge `depth` tall (depthrange, start -> end over the
+        // life) through the particle; the tips at +-width / 2 along world x,
+        // swept back `height` along world -z (not facing the camera); u along
+        // the hinge (0 top), v 1 on the hinge, 0 at the tips [M: lab, the
+        // round 3 answers; I: width / height / depth from the fit of the
+        // measured span, opening angle and hinge height].
         bool vee = false;
-        venue::Vec3 alignTo{0, 1, 0};
-        float flapCycle = 0.5f;
+        float d0 = 0, d1 = 0;                 // depthrange (start, end)
+        // updatescript starPower_Butterflies: setparticlesize every
+        // updateTime, ping-ponging (sw, ew, sh, eh) between the params' min
+        // and max over cycleTime [C data: the script, emulated].
+        struct SizeCycle {
+            bool on = false;
+            float sMinW = 0, sMaxW = 0, eMinW = 0, eMaxW = 0;
+            float sMinH = 0, sMaxH = 0, eMinH = 0, eMaxH = 0;
+            float cycleTime = 0.5f, updateTime = 0.05f;
+        } cycle;
     };
 
 private:

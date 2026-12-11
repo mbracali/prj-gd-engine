@@ -127,13 +127,15 @@ bool Particles::start(const Disc& disc, const Globals& g, const venue::Venue& v,
     for (const ChartEvent& e : chart.lightshow)
         if (e.note == 56) pyroTimes_.push_back(double(e.time) - offsetMs_);
     std::sort(pyroTimes_.begin(), pyroTimes_.end());
-    // Drum_iterator_CFunc (0x821121D8): drum note 36 launches drumkick_left,
-    // 48 drumkick_right, as it reaches them drum_anim_lead_time early (the
-    // arms' lead, render/band_anim.cpp) [C]; the speakers' Venue_PulseDrum*
-    // then wait drum_kick_anim_delay (0.2 s) and pulse [C script].
+    // The drum iterator: drum note 36 broadcasts drumkick_left, 48
+    // drumkick_right, kickevent_lead_time (185 ms) before the note (it waits
+    // drum_anim_lead_time - kickevent_lead_time after reaching the note
+    // drum_anim_lead_time early) [M: lab, anim round 3 answers 1.4]; the
+    // speakers' Venue_PulseDrum* then wait drum_kick_anim_delay (0.2 s) and
+    // pulse [C data: the scripts].
     kicks_.clear(), kickAt_ = 0, gemOffsetMs_ = 0;
     {
-        const double lead = qbInt(g, K("drum_anim_lead_time"), 150);
+        const double lead = qbInt(g, K("kickevent_lead_time"), 185);
         for (const ChartEvent& e : chart.drums)
             if (e.note == 36 || e.note == 48) kicks_.push_back({double(e.time) - lead, K(e.note == 36 ? "drumkick_left" : "drumkick_right")});
         std::sort(kicks_.begin(), kicks_.end());
@@ -789,8 +791,18 @@ void Particles::create(const venue::Vec3& pos, const qb::Value* params, double t
     p.ribbon = keyOf(f("Type")) == K("textureribbontrail");
     if (keyOf(f("Type")) == K("v")) {
         p.vee = true;
-        p.alignTo = vec(f("align_to"), {0, 1, 0});
-        if (const qb::Struct* ps = structOf(f("params"))) p.flapCycle = std::max(0.1f, num(g_->field(*ps, K("cycleTime")), 0.5f));
+        const venue::Vec3 dr = vec(f("depthrange"), {0.1f, 0.1f, 0});
+        p.d0 = dr[0], p.d1 = dr[1];
+        const qb::Struct* ps = structOf(f("params"));
+        if (ps && keyOf(f("updatescript")) == K("starPower_Butterflies")) {
+            // The script's own defaults, then the system's params.
+            auto pn = [&](const char* n, float d) { return num(g_->field(*ps, K(n)), d); };
+            Params::SizeCycle& c = p.cycle;
+            c.on = true;
+            c.sMinW = pn("sMinW", 1.0f), c.sMaxW = pn("sMaxW", 0.4f), c.eMinW = pn("eMinW", 0.0f), c.eMaxW = pn("eMaxW", 0.0f);
+            c.sMinH = pn("sMinH", 0.05f), c.sMaxH = pn("sMaxH", 0.1f), c.eMinH = pn("eMinH", 0.2f), c.eMaxH = pn("eMaxH", 0.02f);
+            c.cycleTime = pn("cycleTime", 0.5f), c.updateTime = std::max(1.0f / 60.0f, pn("updateTime", 0.05f));
+        }
     }
     p.history = std::max(0, int(num(f("history"), 0)));
     {
@@ -961,6 +973,38 @@ void Particles::advance(double ms) {
     systems_.erase(std::remove_if(systems_.begin(), systems_.end(), [&](const System& s) { return s.end() < ms; }), systems_.end());
 }
 
+namespace {
+// starPower_Butterflies (the Type v particles' updatescript), its float
+// arithmetic step by step: the size it last set `t` seconds after it started
+// (one setparticlesize, then a wait of updateTime, repeated) [C data: the script].
+void butterflySize(const Particles::Params::SizeCycle& c, double t, float r, float& sw, float& ew, float& sh, float& eh) {
+    const float numSteps = float(int(c.cycleTime / c.updateTime));
+    const float sWStep = 2.0f * (c.sMaxW - c.sMinW) / numSteps, eWStep = 2.0f * (c.eMaxW - c.eMinW) / numSteps;
+    const float sHStep = 2.0f * (c.sMaxH - c.sMinH) / numSteps, eHStep = 2.0f * (c.eMaxH - c.eMinH) / numSteps;
+    const float f = 0.1f * (r * 10.0f) * numSteps;  // 0.1 x random_range (0, 10) x numSteps
+    float sCurW = c.sMinW + f * sHStep, eCurW = c.eMinW + f * sHStep, sCurH = c.sMinH + f * sHStep, eCurH = c.eMinH + f * sHStep;
+    float factor = 1.0f;
+    // `Wait updateTime Seconds` on 60 Hz game frames, the start frame's delta
+    // counted at once (natives_core.cpp Wait): 0.05 s resumes 2 frames later,
+    // so a step every 2 frames, the top held 4 frames, a 0.4 s cycle [M: lab,
+    // steps of 2-3 frames, the top held about 4, a 0.4-0.5 s period].
+    const float dt = 1.0f / 60.0f;
+    int frames = 0;
+    for (float sum = dt; sum < c.updateTime && frames < 600; sum += dt) ++frames;
+    const double step = double(std::max(1, frames)) / 60.0;
+    const long n = std::min<long>(long(std::max(0.0, t) / step) + 1, 100000);
+    for (long k = 0; k < n; ++k) {
+        if (sCurH < c.sMinH || eCurH < c.eMinH) {
+            sCurW = c.sMinW, eCurW = c.eMinW, sCurH = c.sMinH, eCurH = c.eMinH, factor = -factor;
+        } else if (sCurH > c.sMaxH || eCurH > c.eMaxH) {
+            sCurW = c.sMaxW, eCurW = c.eMaxW, sCurH = c.sMaxH, eCurH = c.eMaxH, factor = -factor;
+        }
+        sw = sCurW, ew = eCurW, sh = sCurH, eh = eCurH;
+        sCurW += factor * sWStep, eCurW += factor * eWStep, sCurH += factor * sHStep, eCurH += factor * eHStep;
+    }
+}
+}  // namespace
+
 void Particles::draw(const venue::CamPose& cam, double ms) {
     lastQuads = 0;
     if (!dev_ || !program_ || systems_.empty()) return;
@@ -1000,6 +1044,9 @@ void Particles::draw(const venue::CamPose& cam, double ms) {
         const Params& p = s.p;
         const double age = (ms - s.start) / 1000.0 - p.delay;
         if (age < 0) continue;
+        // The updatescript's current size, the same for every particle.
+        float cyW0 = p.w0, cyW1 = p.w1, cyH0 = p.h0, cyH1 = p.h1;
+        if (p.cycle.on) butterflySize(p.cycle, (ms - s.start) / 1000.0, rnd(s.seed, 0, 14), cyW0, cyW1, cyH0, cyH1);
         Batch b{p.texture, p.additive, p.blend, p.burn, p.alphaCut, verts.size(), 0};
         venue::Vec3 base = s.pos;
         if (s.member && !(bonePos && bonePos(s.member, s.bone, base))) continue;
@@ -1180,37 +1227,25 @@ void Particles::draw(const venue::CamPose& cam, double ms) {
                 continue;
             }
             if (p.vee) {
-                // Two wings on a hinge along align_to through the particle,
-                // each `width` long and as tall, the texture's u from the
-                // hinge (0) to the tip (1); they face the particle's
-                // horizontal heading (its random yaw while it rises) and
-                // flap 15..75 degrees from flat every flapCycle [I].
-                venue::Vec3 A = p.alignTo;
-                const float al = std::sqrt(A[0] * A[0] + A[1] * A[1] + A[2] * A[2]);
-                if (al < 1e-6f) A = {0, 1, 0};
-                else for (float& c : A) c /= al;
-                const float yaw = kTwoPi * rnd(s.seed, uint64_t(i), 12) + 1.3f * at;
-                venue::Vec3 F{std::cos(yaw), 0, std::sin(yaw)};
-                // F made perpendicular to the hinge.
-                const float fa = F[0] * A[0] + F[1] * A[1] + F[2] * A[2];
-                for (size_t k = 0; k < 3; ++k) F[k] -= A[k] * fa;
-                const float fl = std::sqrt(F[0] * F[0] + F[1] * F[1] + F[2] * F[2]);
-                if (fl < 1e-6f) continue;
-                for (float& c : F) c /= fl;
-                const venue::Vec3 Sd{A[1] * F[2] - A[2] * F[1], A[2] * F[0] - A[0] * F[2], A[0] * F[1] - A[1] * F[0]};
-                const float ph = kTwoPi * (at / p.flapCycle + rnd(s.seed, uint64_t(i), 13));
-                const float open = (45.0f + 30.0f * std::sin(ph)) * 3.14159265f / 180.0f;
-                const float wl = 2.0f * hw;
+                // The hinge: world up, `depth` tall, centred on the particle;
+                // the tips: +-width / 2 along world x, `height` back along -z
+                // (the V opens away from the stage front); white, the red
+                // from the texture [M: lab; I: the size terms, see Params].
+                const float W = cyW0 + tl * (cyW1 - cyW0);
+                const float D = cyH0 + tl * (cyH1 - cyH0);
+                const float H = p.d0 + tl * (p.d1 - p.d0);
+                static const bool veeLog = std::getenv("GD06_VEE_LOG") != nullptr;  // development aid
+                if (veeLog && i == contLo)
+                    SDL_Log("vee %.0f ms: particle %d at (%.2f %.2f %.2f) age %.2f W %.3f D %.3f H %.3f alpha %d cam (%.2f %.2f %.2f)", ms, i, pos[0], pos[1],
+                            pos[2], at, W, D, H, int(c8[3]), cam.pos[0], cam.pos[1], cam.pos[2]);
                 for (int wing = 0; wing < 2 && verts.size() / 6 < kMaxParticles; ++wing) {
-                    const float sg = wing == 0 ? 1.0f : -1.0f;
-                    venue::Vec3 W;
-                    for (size_t k = 0; k < 3; ++k) W[k] = (Sd[k] * sg * std::cos(open) + F[k] * std::sin(open)) * wl;
-                    // Corners: hinge top (u 0, v 0), tip top (1, 0), tip bottom (1, 1), hinge bottom (0, 1).
-                    const venue::Vec3 cp[4] = {{pos[0] + A[0] * hw, pos[1] + A[1] * hw, pos[2] + A[2] * hw},
-                                               {pos[0] + A[0] * hw + W[0], pos[1] + A[1] * hw + W[1], pos[2] + A[2] * hw + W[2]},
-                                               {pos[0] - A[0] * hw + W[0], pos[1] - A[1] * hw + W[1], pos[2] - A[2] * hw + W[2]},
-                                               {pos[0] - A[0] * hw, pos[1] - A[1] * hw, pos[2] - A[2] * hw}};
-                    const float qu[4] = {0, 1, 1, 0}, qv[4] = {0, 0, 1, 1};
+                    const float tx = (wing == 0 ? 0.5f : -0.5f) * W;
+                    // Corners: hinge top (u 0, v 1), tip top (0, 0), tip bottom (1, 0), hinge bottom (1, 1).
+                    const venue::Vec3 cp[4] = {{pos[0], pos[1] + 0.5f * H, pos[2]},
+                                               {pos[0] + tx, pos[1] + 0.5f * H, pos[2] - D},
+                                               {pos[0] + tx, pos[1] - 0.5f * H, pos[2] - D},
+                                               {pos[0], pos[1] - 0.5f * H, pos[2]}};
+                    const float qu[4] = {0, 0, 1, 1}, qv[4] = {1, 0, 0, 1};
                     PVtx q[4];
                     for (int k = 0; k < 4; ++k) {
                         for (size_t j = 0; j < 3; ++j) q[k].pos[j] = cp[k][j];

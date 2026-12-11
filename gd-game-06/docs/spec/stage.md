@@ -1314,3 +1314,16 @@ From the disc data (`guitar_animation_data_drummer.qb`, `guitar_hand_events.qb`,
   its sparks were made there); fixed (app.cpp). The bolt takes
   CreateTeslaEffectObject's `color`; Type `v` is drawn as two hinged
   flapping wings [I: the hinge, size and flap angles].
+- Round 4 (lab measurements, research/render_r3_answers.md Q3): each Type `v`
+  particle is two quads on a world-up hinge, the V fixed in world axes
+  opening toward -z. Fit to the measurements [I]: hinge height = depthrange
+  (0.3 -> 0.15 over the life), tips at +-width / 2 along x and `height` back
+  along -z, width / height from `starPower_Butterflies` (setparticlesize every
+  0.05 s; on 60 Hz frames a step every 2 frames): (0.4, 0.2) -> (0.5, 0.1),
+  so the opening swings 90 -> 136.4 degrees, held 4 frames, a 0.4 s cycle,
+  all wings in phase. u along the hinge (0 top), v 1 on the hinge.
+- Cone impostors (Max's KC, makeit 30 s): the six live cones and their
+  densities match the lab; the smoke offset g_UVOffset drifts (+0.041,
+  -0.010, +0.041) a second from a random base per cone, w the running time
+  [M]. g_UVScale and the bound smoke texture are not measured (ours 0 and
+  global_gfx 0xa500318e).
