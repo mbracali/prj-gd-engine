@@ -74,13 +74,14 @@ struct Play {
     const anim::Clip* clip = nullptr;
     double start = 0;  // song ms
     float blend = 0;   // s: the degenerateblend's cross-fade from what played before [I: linear]
+    bool cycle = false;  // played with `Cycle`: the clip loops
     double end() const { return start + (clip ? double(clip->duration) * 1000.0 : 0.0); }
 };
 
 // A degenerateblend node: the clips it played, the newest last.
 struct Node {
     std::vector<Play> plays;
-    void play(const anim::Clip* c, double t, float blend);
+    void play(const anim::Clip* c, double t, float blend, bool cycle = false);
     bool empty() const { return plays.empty(); }
 };
 
@@ -184,6 +185,7 @@ private:
         ClipEvent,                                                                    // ped_animevents
         CountOff, CountOffTap, ArmsBack                                               // the drummer's count-off stick taps
         , HiHat                                                                       // drums note 70, hi-hat count-off (stage.md R3-2)
+        , Kick, ArmPlay, ArmClear                                                     // the kick; a delayed arm hit; last_<arm>_arm_note = 0
     };
     struct Event {
         double t = 0;
@@ -193,6 +195,8 @@ private:
         uint32_t gen = 0;
         const qb::Struct* params = nullptr;
         bool lead = false;  // timed by a lead before a note (setGemOffset moves it)
+        uint32_t key = 0;   // ArmPlay: the clip
+        float f = 0;        // ArmPlay: the blend (s)
         bool operator>(const Event& o) const { return t != o.t ? t > o.t : seq > o.seq; }
     };
     void schedule(double t, Ev kind, int a = 0, int b = 0, uint32_t gen = 0, const qb::Struct* params = nullptr);
@@ -248,14 +252,23 @@ private:
     float slowTempo_ = 75, medTempo_ = 115, fastTempo_ = 145;
     int shortStrum_ = 150, medStrum_ = 600;
     float fingerPress_ = 0.07f, fingerRelease_ = 0.2f, fretBlend_ = 0.1f, drumBlend_ = 0.1f;
-    float armBlendOutDelay_ = 0.25f, twistRate_ = 0.05f;
+    float armBlendOutDelay_ = 0.0025f, twistRate_ = 0.04f;
+    // guitar_animation_data_drummer.qb: the hit's blend in by what the arm
+    // played before, the stickdown blend out, the kick's and the cymbals'
+    // blends, the clear delay, and the delayed hits' strengths and delays.
+    float drumBlendStickdown_ = 0.2f, drumBlendTransition_ = 0.12f, drumBlendSameNote_ = 0.075f, drumBlendKick_ = 0.2f;
+    float drumBlendOut_ = 0.3f, cymbalBlend_ = 0.2f, clearArmDelay_ = 0.005f;
+    int medHitMs_ = 367, hardHitMs_ = 567;
+    bool delayedHits_ = true;
+    float softDelay_ = 0.4f, medDelay_ = 0.2f, hardDelay_ = 0.0f;
+    void playDrumArm(int arm, int note, const anim::Clip* c, float blend, double t);
     int lastArmNote_[2] = {0, 0};
     bool missed_ = false;     // playing_missed_note
     int lastStrumLength_ = 0;  // last_strum_length: 0 short, 1 med, 2 long
     float twist_ = 0;
 
     // The tree's nodes.
-    Node body_, face_, rightArm_, leftArm_, leftHand_, drumArm_[2], cymbal_[4];
+    Node body_, face_, rightArm_, leftArm_, leftHand_, drumArm_[2], cymbal_[4], kick_;
     Ramp leftStrength_, rightStrength_;
     // The drummer's arm_branch strength and hand IK chains' strength (the
     // count-off taps disable them, gameplay-notes-r2.md S1).

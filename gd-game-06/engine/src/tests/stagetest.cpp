@@ -452,6 +452,9 @@ bool play(Ctx& cx, const Case& cs, int fps, const std::vector<double>& at, std::
     }
     const double t0 = -it.ms;
     const double endMs = at.empty() ? 0 : at.back();
+    std::unique_ptr<std::ofstream> trace;
+    if (const char* trp = SDL_getenv("GD06_STAGETEST_TRACE"); trp && fps == 60)
+        trace = std::make_unique<std::ofstream>(std::string(trp) + "/" + cs.zone + "_" + cs.song + "_trace.jsonl");
     // The frame grid at `fps`, with each sample time a frame of its own.
     std::vector<std::pair<double, bool>> frames;
     for (long f = 0;; ++f) {
@@ -482,6 +485,15 @@ bool play(Ctx& cx, const Case& cs, int fps, const std::vector<double>& at, std::
         st.advance(t);
         (void)st.camera(t);
         ++frame;
+        if (trace && !sampleFrame) {
+            // Diagnostic (GD06_STAGETEST_TRACE): every frame's band bones, for a
+            // whole-song comparison with the lab's bone log.
+            Json l = tapeLine(st, gen, t, frame, sample);
+            Json o = Json::object();
+            o.set("song_time", Json::number(t / 1000.0));
+            o.set("band", l["band"]);
+            *trace << o.dump() << "\n";
+        }
         if (sampleFrame) {
             out.push_back(tapeLine(st, gen, t, frame, sample));
             if (cands) cands->push_back(st.cameras().candidates());

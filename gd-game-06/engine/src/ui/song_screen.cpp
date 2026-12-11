@@ -8,6 +8,7 @@
 #include <SDL3/SDL_timer.h>
 
 #include <algorithm>
+#include <cmath>
 #include <cstdio>
 #include <cstdlib>
 #include <exception>
@@ -375,6 +376,41 @@ bool SongScreen::start(const Disc& disc, const Globals& g, const SongInfo& song,
         // The light show's snapshot counter carries over from the previous song (stage.md 3.2).
         if (venue_ && sessionLightCounter != 0) venue_->restartLights(g, chart_, sessionLightCounter);
         if (venue_) venue_->setGemOffset(gemOffsetMs_[0]);  // the band's and the drum kicks' iterators (notes Round 23)
+        // Diagnostic: GD06_FIXCAM="px,py,pz,lx,ly,lz,fov" holds the camera at p
+        // looking at l (frames one band member for side-by-side checks).
+        if (const char* fc = std::getenv("GD06_FIXCAM"); fc && venue_) {
+            float v[7] = {0, 0, 0, 0, 0, 1, 40};
+            if (std::sscanf(fc, "%f,%f,%f,%f,%f,%f,%f", &v[0], &v[1], &v[2], &v[3], &v[4], &v[5], &v[6]) >= 6) {
+                venue::CamPose cam;
+                cam.pos = {v[0], v[1], v[2]};
+                cam.fov = v[6];
+                float f[3] = {v[3] - v[0], v[4] - v[1], v[5] - v[2]};
+                const float l = std::sqrt(f[0] * f[0] + f[1] * f[1] + f[2] * f[2]);
+                for (float& c : f) c /= l;
+                float r[3] = {f[2], 0, -f[0]};  // the camera's +z forward, +y up, -x right (as app.cpp's backdrop)
+                const float rl = std::sqrt(r[0] * r[0] + r[2] * r[2]);
+                r[0] /= rl, r[2] /= rl;
+                const float u[3] = {f[1] * r[2] - f[2] * r[1], f[2] * r[0] - f[0] * r[2], f[0] * r[1] - f[1] * r[0]};
+                const float m00 = r[0], m11 = u[1], m22 = f[2];
+                float q[4];
+                const float tr = m00 + m11 + m22;
+                if (tr > 0) {
+                    const float sq = std::sqrt(tr + 1.0f) * 2;
+                    q[3] = 0.25f * sq, q[0] = (u[2] - f[1]) / sq, q[1] = (f[0] - r[2]) / sq, q[2] = (r[1] - u[0]) / sq;
+                } else if (m00 > m11 && m00 > m22) {
+                    const float sq = std::sqrt(1.0f + m00 - m11 - m22) * 2;
+                    q[3] = (u[2] - f[1]) / sq, q[0] = 0.25f * sq, q[1] = (u[0] + r[1]) / sq, q[2] = (f[0] + r[2]) / sq;
+                } else if (m11 > m22) {
+                    const float sq = std::sqrt(1.0f + m11 - m00 - m22) * 2;
+                    q[3] = (f[0] - r[2]) / sq, q[0] = (u[0] + r[1]) / sq, q[1] = 0.25f * sq, q[2] = (f[1] + u[2]) / sq;
+                } else {
+                    const float sq = std::sqrt(1.0f + m22 - m00 - m11) * 2;
+                    q[3] = (r[1] - u[0]) / sq, q[0] = (f[0] + r[2]) / sq, q[1] = (f[1] + u[2]) / sq, q[2] = 0.25f * sq;
+                }
+                cam.rot = {q[0], q[1], q[2], q[3]};
+                venue_->setFixedCamera(&cam);
+            }
+        }
     }
     // The song timer: (start time - transition time) / 1000 s, held there
     // through the setup (gameplay-guitar.md 1).

@@ -1211,3 +1211,51 @@ M2 are repeatable). Evidence: `research/STAGE_EVIDENCE.md`, "Round 3".
 - L-R3-1: Orpheum, guitarist: log the body clip name and its start time
   for each clip from -8 s to 8 s, and the frame on which `next_stance`
   becomes Stance_B. That settles R3-1's reading (a) or (b).
+
+## Stage notes round 4 (2026-12-11, the drummer's hits, issue #195)
+
+From the disc data (`guitar_animation_data_drummer.qb`, `guitar_hand_events.qb`,
+`guitar_character.qb`, the clip files) and the lab's whole-song bone logs
+(`runs/stage3/*.bone.jsonl`, every frame -10 s to 61 s, six songs).
+
+### R4-1. Drum hits
+
+- `arm_anims.track_<note>` for an arm note (37-45 left, 49-57 right) is a
+  tree, not a clip: `.soft` / `.med` / `.hard`, each
+  `.track_<the arm's last note>` = the clip (same note: its `_SFTLP` /
+  `_MEDLP` / `_HRDLP` loop, 0.233 / 0.467 / 0.8 s; another drum: the
+  `<from>_2_<to>` move, 0.567 s, the same in the three strengths). From
+  the sticks down (last note 0) the note's own loop. `track_36` / `track_48`
+  are the kick clip (`rightfoot`).
+- Strength and delay: `use_delayed_drum_hits` with `drum_soft_delay` 0.4,
+  `drum_med_delay` 0.2, `drum_hard_delay` 0 s (`delay_play_drummer_<arm>_arm_anim`);
+  `drum_med_hit_time` 367 / `drum_hard_hit_time` 567 ms are the loops' stick
+  contact times (0.567 s into HRDLP, 0.367 into MEDLP, 0.167 into SFTLP and
+  into the moves), so with the 567 ms lead the stick lands on the note.
+  Which gap picks the strength: `UNKNOWN`. Measured: the smaller of the
+  times since the arm's previous note and to its next note (< 367 soft, <
+  567 med, else hard) fits the lab best (hand RMS over 0-60 s, six songs:
+  this 1.3-7 cm; previous-only 1.3-10 cm; next-only 1.3-9.6 cm). It still
+  misses Complete Control's lone `49` hits (14,016 / 16,853 / 19,710 /
+  22,553: the lab plays them med, start + 0.2 s) and a few in Dream Police.
+- Blend in (`drum_blend_time_*`): from the sticks down 0.2, same note
+  0.075, another drum 0.12 s; kick 0.2 s; cymbals `cymbal_blend_time` 0.2 s.
+  The lab's left hand snaps to its first hard hit after a long rest
+  (Complete Control 13.62 s) where 0.2 s is expected: `UNKNOWN`.
+- `play_drummer_<arm>_arm_anim`: `last_<arm>_arm_note` = the note at the
+  clip's start; after the clip + `drummer_arm_blend_out_delay` (0.0025 s)
+  `stickdown_<arm>` cycled over `drum_blend_out_time` (0.3 s), and
+  `drummer_clear_arm_twist_value_delay` (0.005 s) later the last note 0.
+  The lab's hands drop back over 0.3 s (Complete Control 25.93-26.27 s).
+  A new hit on the arm ends the running script at the hit's event, not
+  when a delayed hit starts: no stickdown in between, the arm holds the
+  finished clip (Complete Control 34.4-34.8 s, right hand; lab r_hand
+  RMS over 0-60 s fell 0.4-0.8 cm in 4 of 5 songs with it).
+- Kick: start at note - `kickanim_lead_time` (200 ms) [I: the lab has no
+  foot bones].
+- Body twist: `drummer_autotwist` plays the anim set's `BodyTwist`
+  (`GH3_Drummer_JoeyK_BodyTwist_D`, a 0.333 s difference clip) in
+  `drummer_twist_branch`, a `timeonscriptglobal` node on
+  `drummer_twist_factor`: the twist is the clip's time, not a strength
+  [I: factor 0-1 as the fraction of the clip; the lab head RMS fell from
+  4.6-4.9 cm to 2.3-2.6 cm with it].
