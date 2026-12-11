@@ -440,3 +440,12 @@ The original's camera shake, shot picks and band clip picks are random (generato
 - Gate 7 compares only what the original repeats: lights, the camera path before shake, fov, and band bones where the same clip plays.
 - Random parts pass if they follow the spec's rules and agree at 60 and 240 FPS.
 - The remaining repeatable gaps (Fenway guitarist offset, drummer r_hand slave bone) get fixed, or listed with evidence.
+
+## D21. The stage follows the timing offset (2026-12-11)
+
+Owner decision: the stage's timed events (light show, camera cuts, band
+moves, `<song>_performance` entries) follow the same note/input timing offset
+as the notes (D18). At the default 0 they run 66 ms earlier than on the Xbox
+360 (measured at Nipmuc: the Chorus02 snapshot one 66 ms step early). This is
+accepted; side-by-sides against the original must allow for that 66 ms. The
+"Stage uses 360 timing regardless of the offset" option was declined.
