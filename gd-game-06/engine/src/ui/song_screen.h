@@ -243,9 +243,10 @@ private:
     void draw(Canvas& canvas, double nowMs, const TextureCache* textures);
 
     Highway2D::Effects effects(int player, double now) const;
-    // The highway texture of player `p` (0 / 1): its character's
-    // sys_<name>_1_highway material, its body pak loaded first [C script create_guitarist].
-    uint32_t highwayTexture(const Disc& disc, const Globals& g, TextureCache& tex, int p, uint32_t bossProps) const;
+    // The highway texture of player `p` (0 / 1): its guitarist's (the song's
+    // band override included) sys_<highway>_1_highway material, its body pak
+    // loaded first [C scripts create_guitarist_profile, create_guitarist].
+    uint32_t highwayTexture(const Disc& disc, const Globals& g, TextureCache& tex, int p, uint32_t bossProps, uint32_t songKey) const;
 
     SongInfo song_;
     int difficulty_ = 3;

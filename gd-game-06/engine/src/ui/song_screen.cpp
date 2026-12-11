@@ -244,9 +244,9 @@ bool SongScreen::start(const Disc& disc, const Globals& g, const SongInfo& song,
     // (player_status.highway_material, set by create_guitarist), else the
     // global fallback [C scripts create_guitarist, setup_highway].
     if (textures) {
-        if (uint32_t t = highwayTexture(disc, g, *textures, 0, setup.bossProps)) highway_.setSurfaceTexture(t);
+        if (uint32_t t = highwayTexture(disc, g, *textures, 0, setup.bossProps, qbkey::key(song.name))) highway_.setSurfaceTexture(t);
         if (twoPlayers_)
-            if (uint32_t t = highwayTexture(disc, g, *textures, 1, setup.bossProps)) highway2_.setSurfaceTexture(t);
+            if (uint32_t t = highwayTexture(disc, g, *textures, 1, setup.bossProps, qbkey::key(song.name))) highway2_.setSurfaceTexture(t);
     }
     // The intro counts from current_starttime; the scroller's first frame is
     // the transition's time (fastintro 3000 ms) before it [C start_gem_scroller].
@@ -860,12 +860,17 @@ void SongScreen::draw(Canvas& c, double now, const TextureCache* textures) {
     }
 }
 
-uint32_t SongScreen::highwayTexture(const Disc& disc, const Globals& g, TextureCache& tex, int p, uint32_t bossProps) const {
-    // player_status.character_id -> the musician profile (find_profile_by_id:
-    // the profile whose name's key is the id), outfit / style -> the body
-    // Guitarist_<name>_Outfit<o>_Style<s>, whose pak holds the material
-    // sys_<name>_1_highway; a boss's player 2 is its character_profile, outfit
-    // 1 style 1 [C scripts create_guitarist, start_gem_scroller].
+uint32_t SongScreen::highwayTexture(const Disc& disc, const Globals& g, TextureCache& tex, int p, uint32_t bossProps,
+                                    uint32_t songKey) const {
+    // The player's guitarist as create_guitarist_profile leaves it in
+    // player_status (character_id, outfit, style): a song whose band forces
+    // its guitarist (aerosmith_band: JoeP, his per-venue style) overrides the
+    // player's pick; a boss's player 2 is its character_profile, outfit 1
+    // style 1. create_guitarist then takes the profile's `highway` (when not
+    // 'standard'), else its name, as <h>: the body
+    // Guitarist_<h>_Outfit<o>_Style<s>, whose pak holds the material
+    // sys_<h>_1_highway [C scripts create_guitarist_profile, create_guitarist,
+    // start_gem_scroller] (issue #200: the player's pick was read, not JoeP).
     auto structOf = [&g](uint32_t k) -> const qb::Struct* {
         const qb::Value* v = g.find(k);
         return v && v->st ? v->st.get() : nullptr;
@@ -875,24 +880,39 @@ uint32_t SongScreen::highwayTexture(const Disc& disc, const Globals& g, TextureC
         if (v->type == qb::Type::String || v->type == qb::Type::WString) return qbkey::key(v->str);
         return v->key;
     };
-    auto numOf = [](const qb::Value* v) { return v && (v->type == qb::Type::Int || v->type == qb::Type::Float) ? v->number() : 1.0f; };
-    const qb::Struct* ps = structOf(qbkey::key(p ? "player2_status" : "player1_status"));
-    uint32_t charId = ps ? keyOf(g.field(*ps, qbkey::key("character_id"))) : 0;
-    int outfit = ps ? std::max(1, int(numOf(g.field(*ps, qbkey::key("outfit"))))) : 1;
-    int style = ps ? std::max(1, int(numOf(g.field(*ps, qbkey::key("style"))))) : 1;
-    if (p == 1 && bossProps)
-        if (const qb::Struct* b = structOf(bossProps))
-            if (const qb::Value* cp = g.field(*b, qbkey::key("character_profile"))) charId = keyOf(cp), outfit = style = 1;
+    auto strOf = [](const qb::Value* v) {
+        return v && (v->type == qb::Type::String || v->type == qb::Type::WString) ? v->str : std::string();
+    };
     const qb::Struct* prof = nullptr;
-    if (const qb::Value* a = g.find(qbkey::key("musician_profiles")); a && a->arr)
-        for (const qb::Value& e : a->arr->values)
-            if (e.st)
-                if (const qb::Value* n = e.st->find(qbkey::key("name")); n && keyOf(n) == charId) prof = e.st.get();
+    int outfit = 1, style = 1;
+    if (p == 1 && bossProps) {
+        if (const qb::Struct* b = structOf(bossProps))
+            if (const qb::Value* cp = g.field(*b, qbkey::key("character_profile"))) {
+                const uint32_t charId = keyOf(cp);
+                if (const qb::Value* a = g.find(qbkey::key("musician_profiles")); a && a->arr)
+                    for (const qb::Value& e : a->arr->values)
+                        if (e.st && keyOf(e.st->find(qbkey::key("name"))) == charId) prof = e.st.get();
+            }
+    } else {
+        // chooseBand resolves the band override; its guitarist(s): one player
+        // the Guitarist; two players the one at guitarist_player<p+1>.
+        const bool two = twoPlayers_;
+        const std::string want = two ? (p == 0 ? "guitarist_player1" : "guitarist_player2") : "";
+        for (const band::Member& m : band::chooseBand(g, VenueStage::chooseZone(g), songKey)) {
+            const bool hit = two ? m.waypoint == want : m.role == band::Role::Guitarist;
+            if (hit && m.profile) {
+                prof = m.profile, outfit = m.outfit, style = m.style;
+                break;
+            }
+        }
+    }
     if (!prof) prof = band::findProfile(g, "axel");
     if (!prof) return 0;
-    const qb::Value* nv = prof->find(qbkey::key("name"));
-    const std::string name = nv && (nv->type == qb::Type::String || nv->type == qb::Type::WString) ? nv->str : "axel";
+    std::string name = strOf(prof->find(qbkey::key("name")));
+    if (const std::string h = strOf(prof->find(qbkey::key("highway"))); !h.empty() && h != "standard") name = h;
+    if (name.empty()) name = "axel";
     const uint32_t material = qbkey::key("sys_" + name + "_1_highway_sys_" + name + "_1_highway");
+    SDL_Log("highway: player %d uses sys_%s_1_highway (outfit %d style %d)", p + 1, name.c_str(), outfit, style);
     if (uint32_t t = tex.materialTexture(material)) return t;
     char body[160];
     std::snprintf(body, sizeof body, "Guitarist_%s_Outfit%d_Style%d", name.c_str(), outfit, style);
