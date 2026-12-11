@@ -619,7 +619,7 @@ void VenueView::draw(const venue::CamPose& cam, const std::vector<venue::LightSt
         for (size_t i = 0; i < v_->lights.size() && i < lights.size(); ++i) {
             const venue::Light& l = v_->lights[i];
             if (!gh3shader::groupLights(l.group, groups_[gi])) continue;
-            if (!l.createdAtStart && !(l.createdOn && show.flag(l.createdOn))) continue;
+            if (!show.lightOn(l)) continue;
             groupIn[gi].push_back(gh3shader::lightIn(l, lights[i]));
         }
         LightUniforms lu{};
@@ -628,7 +628,7 @@ void VenueView::draw(const venue::CamPose& cam, const std::vector<venue::LightSt
             const venue::Light& l = v_->lights[i];
             const uint32_t grp = l.group ? l.group : K("none");
             if (grp != groups_[gi] || l.vertexBake) continue;
-            if (!l.createdAtStart && !(l.createdOn && show.flag(l.createdOn))) continue;
+            if (!show.lightOn(l)) continue;
             const venue::LightState& s = lights[i];
             if (s.intensity <= 0) continue;
             if (l.type == venue::LightType::Prt) continue;  // its SH terms only reach GH3's shaders

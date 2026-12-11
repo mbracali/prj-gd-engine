@@ -274,13 +274,21 @@ int checkScreenOffsetRecords() {
             const float yaw = std::asin(std::clamp(dot(rp[2], r[0]), -1.0f, 1.0f));
             const float pitch = std::asin(std::clamp(dot(rp[1], r[2]), -1.0f, 1.0f));
             const float x = applied != 0 ? yaw / h : 0, y = applied != 0 ? pitch * venue::CameraDirector::aspect / h : 0;
-            const venue::Quat q = venue::CameraDirector::applyScreenOffset(quatOf(r), fov, x, y);
+            // The lab's rows in our camera axes: r0 = -x, r1 = y, r2 = -z
+            // (render/venue_camera.cpp applyScreenOffset, issue #196).
+            float ro[3][3], rpo[3][3];
+            for (int i = 0; i < 3; ++i)
+                for (int j = 0; j < 3; ++j) {
+                    const float sg = i == 1 ? 1.0f : -1.0f;
+                    ro[i][j] = sg * r[i][j], rpo[i][j] = sg * rp[i][j];
+                }
+            const venue::Quat q = venue::CameraDirector::applyScreenOffset(quatOf(ro), fov, x, y);
             double err = 0;
             for (int i = 0; i < 3; ++i) {
                 venue::Vec3 e{0, 0, 0};
                 e[size_t(i)] = 1;
                 const venue::Vec3 row = venue::rotate(q, e);
-                for (int j = 0; j < 3; ++j) err = std::max(err, double(std::fabs(row[size_t(j)] - rp[i][j])));
+                for (int j = 0; j < 3; ++j) err = std::max(err, double(std::fabs(row[size_t(j)] - rpo[i][j])));
             }
             ++records, worst = std::max(worst, err);
             if (err > 2e-6) {

@@ -385,6 +385,11 @@ bool LightShow::housing(uint32_t node, double ms, HousingState& out) const {
     return true;
 }
 
+bool LightShow::lightOn(const Light& l) const {
+    if (!l.createdAtStart && !(l.createdOn && flag(l.createdOn))) return false;
+    return groupsOff_.empty() || !groupsOff_.count(l.group ? l.group : K("defaultgroup"));
+}
+
 void LightShow::evaluate(double ms, std::vector<LightState>& out) const {
     out.resize(lights_.size());
     for (size_t i = 0; i < lights_.size(); ++i) {

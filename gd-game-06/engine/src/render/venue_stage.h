@@ -5,6 +5,7 @@
 #include <array>
 #include <memory>
 #include <string>
+#include <unordered_map>
 #include <vector>
 
 #include "data/venue.h"
@@ -194,6 +195,17 @@ private:
     float starBlur_ = 0;
     double starBlurAt_ = 0;  // Default_TOD_Manager's screen_FX
     void shadowPass(double ms, const venue::CamPose& cam);
+    // The venue's camera rigs (<zone>_TRG_Geo_Camera_*, skeleton GH3_Camera)
+    // and the clips <song>_performance's SpecialCamera_PlayAnim plays on them
+    // (issue #196: the MOCAP shots lock to their bone_camera).
+    struct CamRigPlay {
+        double start = 0;  // song ms
+        const anim::Clip* clip = nullptr;
+    };
+    bandanim::Rig camRig_;
+    std::unordered_map<uint32_t, std::vector<CamRigPlay>> camRigPlays_;  // node key -> plays, by start
+    void loadCameraRigs(const std::string& song);
+    bool cameraRigPose(uint32_t object, uint32_t bone, double ms, venue::CamPose& out) const;
 public:
     const Crowd* crowd() const { return crowd_.get(); }
     const Particles* particles() const { return particles_.get(); }

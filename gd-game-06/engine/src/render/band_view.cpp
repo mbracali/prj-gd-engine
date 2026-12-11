@@ -447,7 +447,7 @@ void BandView::draw(const venue::CamPose& cam, const std::vector<Instance>& inst
             const venue::Light& l = v.lights[i];
             const uint32_t grp = l.group ? l.group : K("none");
             if (std::find(in.lightGroups.begin(), in.lightGroups.end(), grp) == in.lightGroups.end() || l.vertexBake) continue;
-            if (!l.createdAtStart && !(l.createdOn && show.flag(l.createdOn))) continue;
+            if (!show.lightOn(l)) continue;
             const venue::LightState& s = lights[i];
             if (s.intensity <= 0) continue;
             if (l.type == venue::LightType::Prt) continue;  // its SH terms only reach GH3's shaders
@@ -478,7 +478,7 @@ void BandView::draw(const venue::CamPose& cam, const std::vector<Instance>& inst
                 bool serves = false;
                 for (uint32_t gk : in.lightGroups) serves = serves || gh3shader::groupLights(l.group, gk);
                 if (!serves) continue;
-                if (!l.createdAtStart && !(l.createdOn && show.flag(l.createdOn))) continue;
+                if (!show.lightOn(l)) continue;
                 lin.push_back(gh3shader::lightIn(l, lights[i]));
             }
             if (lin.empty()) {
@@ -501,35 +501,6 @@ void BandView::draw(const venue::CamPose& cam, const std::vector<Instance>& inst
             // A model's query point: its origin (823E4F20: the world matrix's translation) [C].
             const bandanim::Vec centre = bandanim::xform(in.root, {0, 0, 0});
             gh3shader::lightObject(lin.data(), lin.size(), {centre.x, centre.y, centre.z}, obj);
-            // GD06: the band's L1 ambient probe (c176 + c188 + c189..191 . n) is
-            // the ONLY light a face gets when the stage rig is overhead / behind
-            // (key/rim lights never reach a front-facing normal). The L1 gradient
-            // (sh1..3, built from those same back lights) points toward them, so on
-            // a camera-facing normal it goes NEGATIVE and cancels the omnidirectional
-            // ambient -> faces/fronts render near-black while the backlit hair is lit
-            // (owner: "from the FRONT it is totally wrong"). Window the probe so the
-            // reconstructed irradiance stays >= 0 everywhere: floor the DC (sh0) to
-            // >=0 and limit the directional gradient's magnitude to the DC, per
-            // channel. The lit (back) side keeps its brightness; the dark side is
-            // lifted to the real ambient floor instead of being driven below it.
-            // Band only (venue meshes face their own light pools and are unaffected).
-            // GD06_BAND_SH_LEGACY=1 restores the raw signed GH3 probe.
-            static const bool shLegacy = SDL_getenv("GD06_BAND_SH_LEGACY") != nullptr;
-            if (!shLegacy) {
-                float* sh0 = obj.reg(gh3shader::kRegShLight0);
-                float* shx = obj.reg(gh3shader::kRegShLight0 + 1);
-                float* shy = obj.reg(gh3shader::kRegShLight0 + 2);
-                float* shz = obj.reg(gh3shader::kRegShLight0 + 3);
-                for (int ch = 0; ch < 3; ++ch) {
-                    const float dc = sh0[ch] > 0.0f ? sh0[ch] : 0.0f;
-                    sh0[ch] = dc;
-                    const float g = std::sqrt(shx[ch] * shx[ch] + shy[ch] * shy[ch] + shz[ch] * shz[ch]);
-                    if (g > dc && g > 1e-6f) {
-                        const float s = dc / g;
-                        shx[ch] *= s, shy[ch] *= s, shz[ch] *= s;
-                    }
-                }
-            }
             objData = objDouble = d.stageUniforms(&obj, sizeof obj);
             if (shadowPass_ && shadowPassDouble_) {
                 gh3shader::Globals dbl = *shadowPassDouble_;

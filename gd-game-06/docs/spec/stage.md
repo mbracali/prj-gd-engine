@@ -453,6 +453,20 @@ Control scripts (disc scripts) and what they need from the engine:
 | Orbit | orbit about the vertical axis by `orbitangle` degrees over L (pi taken as 3.141) |
 | Pan, QuickZoom, ThreePos, SpecialStepMove, OrbitAndMorphTwoCam, FastIntroHold, Encore | disc scripts, same building blocks |
 
+MOCAP shots (`cameras_mocap`) lock to a camera rig: `LockTo`
+`<zone>_TRG_Geo_Camera_*` + `locktobone` `bone_camera` (skeleton
+`GH3_Camera`: `control_root`, `bone_camera`). The rig is animated by the
+song's `<song>_performance` events `SpecialCamera_PlayAnim {obj anim}`
+(object `<zone>_<obj>`, played once, held on its last frame): e.g. Make It
+plays `GH3_Camera_Steven_MakeIt_1..3` on `TRG_Geo_Camera_Performance`
+together with the singer's `GH3_Singer_Steven_MakeIt_*` and
+`gh3_camera_joep_mocapb_01/02` on `TRG_Geo_Camera_JoeP`. The camera is the
+bone's frame (forward +z, up +y; bind pose: identity). Clips: the
+singer's song pak and JoeP's anims pak. A rig with no animation in a song
+(MaxsKC `MOCAP02` names `z_Nine_Lives_TRG_Geo_Camera_Performance02`):
+what the original shows is `UNKNOWN`; gd06 replaces that entry with a
+singer / guitarist close-up.
+
 Camera settings: `LockTo` (world or a band member), `pos`, `Quat` (3
 components), `FOV` (degrees), optional `lookat` + `lookatbone` +
 `screenoffset`, `time` (morph duration, s), `motion` (`smooth` seen).
@@ -486,7 +500,11 @@ FOV, the FOV in use, `hfov` if given) and the render aspect 16:9:
   - r2' = sin Y r0 - cos Y sin P r1 + cos Y cos P r2
 
   So x = -1 turns the forward axis h toward -r0, and y = +1 turns it
-  h / aspect toward -r1. It is an angle, not a screen projection: no tan
+  h / aspect toward -r1. Axes (issue #196, checked against the authored
+  Quat of z_MaxsKC `SINGER_Vert_Up01`): in these rows the camera looks
+  down **-r2**; r0 = -right, r1 = up. So in camera terms x = +1 turns the
+  view right and y = +1 turns it **up**: the disc's usual y = -0.75 tilts
+  the view down and puts the look-at bone in the upper part of the frame. It is an angle, not a screen projection: no tan
   and no clamp (|offset| > 1 turns the camera more than half the FOV).
   Without a look-at the offset is ignored.
 - Lab (dreampolice bot, all shots with an offset in z_hof, z_JPPlay and

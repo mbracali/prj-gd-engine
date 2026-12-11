@@ -231,6 +231,7 @@ CameraDirector::Keyed CameraDirector::readCam(const qb::Struct* st) const {
     if (const qb::Value* f = st->find(K("fov"))) k.fov = f->number();
     k.lockTo = keyOf(st->find(K("lockto")));
     if (k.lockTo == K("world")) k.lockTo = 0;
+    k.lockToBone = keyOf(st->find(K("locktobone")));
     k.lookat = keyOf(st->find(K("lookat")));
     k.lookatBone = keyOf(st->find(K("lookatbone")));
     if (const qb::Value* so = st->find(K("screenoffset")); so && (so->type == qb::Type::Pair || so->type == qb::Type::Vector))
@@ -239,23 +240,43 @@ CameraDirector::Keyed CameraDirector::readCam(const qb::Struct* st) const {
     return k;
 }
 
-CamPose CameraDirector::world(const Keyed& k) const {
+CamPose CameraDirector::world(double ms, const Keyed& k) const {
     CamPose p{k.pos, k.rot, k.fov};
     if (!k.lockTo) return p;
-    // LockTo a band member: the member's frame, its start waypoint [I: no
-    // characters yet, so no animation or bone (locktobone) on top].
+    // LockTo a band member: the member's frame, its start waypoint (the
+    // composite object stands there; its animation moves bones, not the object).
     const char* wp = k.lockTo == K("Bassist")    ? "_TRG_Waypoint_Bassist_Start"
                      : k.lockTo == K("Drummer")  ? "_TRG_Waypoint_Drummer_Start"
                      : k.lockTo == K("Vocalist") ? "_TRG_Waypoint_Vocalist_Start"
                      : k.lockTo == K("Rhythm")   ? "_TRG_Waypoint_Rhythm_Start"
                      : k.lockTo == K("vocalist2") ? "_TRG_Waypoint_vocalist2_Start"
                                                  : nullptr;
+    // LockTo an animated stage object + locktobone (the MOCAP shots' camera
+    // rigs, <zone>_TRG_Geo_Camera_*): the bone's frame at `ms`, pos / Quat
+    // on top (all MOCAP entries: 0 / identity) (issue #196).
+    CamPose base;
+    if (!wp && k.lockTo != K("Guitarist") && objectLookup_ && objectLookup_(k.lockTo, k.lockToBone, ms, base)) {
+        const Vec3 r = rotate(base.rot, k.pos);
+        p.pos = {base.pos[0] + r[0], base.pos[1] + r[1], base.pos[2] + r[2]};
+        p.rot = mul(base.rot, k.rot);
+        return p;
+    }
+    // [I] An object with no animation in this song (the intro's
+    // TRG_Geo_Camera, whose transition anim is not played yet): the
+    // guitarist's waypoint, as before.
     const Node* n = v_->node(wp ? v_->key(wp) : targetNode_);
     if (!n) return p;
     const Vec3 r = rotate(n->rot, k.pos);
     p.pos = {n->pos[0] + r[0], n->pos[1] + r[1], n->pos[2] + r[2]};
     p.rot = mul(n->rot, k.rot);
     return p;
+}
+
+bool CameraDirector::unresolvedMocap(const qb::Struct* params) const {
+    const Keyed k = readCam(params);
+    if (!k.valid || !k.lockTo || !k.lockToBone) return false;
+    CamPose tmp;
+    return !(objectLookup_ && objectLookup_(k.lockTo, k.lockToBone, now_, tmp));
 }
 
 std::vector<CameraDirector::Candidate> CameraDirector::candidates() const {
@@ -307,20 +328,7 @@ void CameraDirector::startShot(double t) {
     static const bool perfLegacy = std::getenv("GD06_CAMERA_PERF_LEGACY") != nullptr;
     const Performance perf = perfLegacy && perf_ ? perf_->at(t) : Performance::Good;
     uint32_t arrKey = perf == Performance::Poor ? poorArray_ : perf == Performance::Good ? goodArray_ : normalArray_;
-    // GD06 camera framing [GD06_CAMERA_LEGACY restores the old behaviour]: gd06
-    // cannot reproduce the venue's MOCAP cinematic cameras. They are motion-
-    // captured camera paths anchored to floor-level placeholder nodes
-    // (<zone>_TRG_Geo_Camera_*: angles 0, sitting among the performers), which
-    // gd06 has no animation for, so statically they point +z into the crowd
-    // with the band out of frame -- and MOCAP is a large share (~40 %) of a
-    // song's cuts. Substitute the venue's own working guitarist / singer close-
-    // ups, alternating, to match the real director's strong bias toward tight
-    // single-performer close-ups (refcaps/gd06/OBSERVATIONS.md sec. 1).
     static const bool camLegacy = std::getenv("GD06_CAMERA_LEGACY") != nullptr;
-    if (!camLegacy && prefix_ == "cameras_mocap") {
-        const char* pb = perf == Performance::Poor ? "poor" : perf == Performance::Good ? "good" : "normal";
-        if (uint32_t a = findArray(random(2) ? "cameras_singer" : "cameras_guitarist", pb)) arrKey = a;
-    }
     const qb::Value* arr = arrKey ? global(arrKey) : nullptr;
     shot_ = Shot{};
     shot_.start = t;
@@ -338,46 +346,75 @@ void CameraDirector::startShot(double t) {
         history_.push_back(shot_);
         return;
     }
-    const auto& vals = arr->arr->values;
-    // CameraCut_GetArraySize / CameraCut_GetCameraIndex: the entries named
-    // NextName, or of type ForceType, or not of the last type; entries with
-    // includenodes only when the guitarist's target node is listed [I: the
-    // C functions' filter, from their parameters and the data].
-    std::vector<int> pick;
-    for (size_t i = 0; i < vals.size(); ++i) {
-        const qb::Struct* e = structOf(&vals[i]);
-        if (!e) continue;
-        const uint32_t type = keyOf(entryField(e, K("type"))), name = keyOf(entryField(e, K("name")));
-        if (nextName_) {
-            if (name != nextName_) continue;
-        } else if (forceType_) {
-            if (type != forceType_) continue;
-        } else if (lastType_ && type == lastType_) {
-            continue;
+    auto pickIn = [&](const std::vector<qb::Value>& vals) {
+        // CameraCut_GetArraySize / CameraCut_GetCameraIndex: the entries named
+        // NextName, or of type ForceType, or not of the last type; entries with
+        // includenodes only when the guitarist's target node is listed [I: the
+        // C functions' filter, from their parameters and the data].
+        std::vector<int> pick;
+        for (size_t i = 0; i < vals.size(); ++i) {
+            const qb::Struct* e = structOf(&vals[i]);
+            if (!e) continue;
+            const uint32_t type = keyOf(entryField(e, K("type"))), name = keyOf(entryField(e, K("name")));
+            if (nextName_) {
+                if (name != nextName_) continue;
+            } else if (forceType_) {
+                if (type != forceType_) continue;
+            } else if (lastType_ && type == lastType_) {
+                continue;
+            }
+            if (const qb::Value* inc = entryField(e, K("includenodes")); inc && inc->type == qb::Type::Array && inc->arr) {
+                bool found = false;
+                for (const qb::Value& n : inc->arr->values) found = found || n.key == targetNode_;
+                if (!found) continue;
+            }
+            if (const qb::Value* exc = entryField(e, K("excludenodes")); exc && exc->type == qb::Type::Array && exc->arr) {
+                bool found = false;
+                for (const qb::Value& n : exc->arr->values) found = found || n.key == targetNode_;
+                if (found) continue;
+            }
+            // includeobjects: kept if one listed object exists; excludeobjects:
+            // dropped if one exists (the "with / without singer" copies) (stage.md 2.4).
+            auto exists = [&](const qb::Value* list) {
+                if (!list || list->type != qb::Type::Array || !list->arr) return false;
+                for (const qb::Value& o : list->arr->values)
+                    if (std::find(objects_.begin(), objects_.end(), o.key) != objects_.end()) return true;
+                return false;
+            };
+            if (const qb::Value* io = entryField(e, K("includeobjects")); io && !exists(io)) continue;
+            if (const qb::Value* eo = entryField(e, K("excludeobjects")); eo && exists(eo)) continue;
+            pick.push_back(int(i));
         }
-        if (const qb::Value* inc = entryField(e, K("includenodes")); inc && inc->type == qb::Type::Array && inc->arr) {
-            bool found = false;
-            for (const qb::Value& n : inc->arr->values) found = found || n.key == targetNode_;
-            if (!found) continue;
+        return pick.empty() ? 0 : pick[random(uint32_t(pick.size()))];
+    };
+    const std::vector<qb::Value>* valsP = &arr->arr->values;
+    int index = pickIn(*valsP);
+    // GD06_CAMERA_FORCE=<shot name> (development aid): that entry whenever
+    // its table plays, after the normal draw.
+    if (const char* force = std::getenv("GD06_CAMERA_FORCE"))
+        for (size_t i = 0; i < valsP->size(); ++i)
+            if (keyOf(entryField(structOf(&(*valsP)[i]), K("name"))) == qbkey::key(force)) index = int(i);
+    // MOCAP shots lock to the venue's camera rigs (<zone>_TRG_Geo_Camera_*,
+    // locktobone bone_camera) that the song's SpecialCamera_PlayAnim animates
+    // (objectLookup_). [I] An entry whose rig has no animation in this song
+    // (a song with no camera clips, or MOCAP02's z_Nine_Lives node named in
+    // another venue) would sit on the floor looking into the crowd: it is
+    // replaced by a singer / guitarist close-up, as all MOCAP shots were
+    // before (GD06_CAMERA_LEGACY: every MOCAP shot replaced, the old way).
+    if (prefix_ == "cameras_mocap") {
+        const qb::Struct* me = structOf(&(*valsP)[size_t(index)]);
+        const qb::Struct* mp = me && structOf(me->find(K("params"))) ? structOf(me->find(K("params"))) : me;
+        if (camLegacy || unresolvedMocap(mp)) {
+            const uint32_t altKey = findArray(random(2) ? "cameras_singer" : "cameras_guitarist", "good");
+            if (const qb::Value* alt = altKey ? global(altKey) : nullptr; alt && alt->type == qb::Type::Array && alt->arr && !alt->arr->values.empty()) {
+                shot_.array = altKey;
+                valsP = &alt->arr->values;
+                index = pickIn(*valsP);
+                if (camLog) SDL_Log("camera: MOCAP entry has no rig animation: replaced");
+            }
         }
-        if (const qb::Value* exc = entryField(e, K("excludenodes")); exc && exc->type == qb::Type::Array && exc->arr) {
-            bool found = false;
-            for (const qb::Value& n : exc->arr->values) found = found || n.key == targetNode_;
-            if (found) continue;
-        }
-        // includeobjects: kept if one listed object exists; excludeobjects:
-        // dropped if one exists (the "with / without singer" copies) (stage.md 2.4).
-        auto exists = [&](const qb::Value* list) {
-            if (!list || list->type != qb::Type::Array || !list->arr) return false;
-            for (const qb::Value& o : list->arr->values)
-                if (std::find(objects_.begin(), objects_.end(), o.key) != objects_.end()) return true;
-            return false;
-        };
-        if (const qb::Value* io = entryField(e, K("includeobjects")); io && !exists(io)) continue;
-        if (const qb::Value* eo = entryField(e, K("excludeobjects")); eo && exists(eo)) continue;
-        pick.push_back(int(i));
     }
-    const int index = pick.empty() ? 0 : pick[random(uint32_t(pick.size()))];
+    const auto& vals = *valsP;
     const qb::Struct* e = structOf(&vals[size_t(index)]);
     shot_.index = index;
     lastType_ = keyOf(entryField(e, K("type")));
@@ -736,7 +773,7 @@ CamPose CameraDirector::poseRaw(double ms, bool* lookedAt) const {
         // restores the old frame-rate-dependent lastPose_ fallback.
         static const bool handCamLegacy = std::getenv("GD06_HANDCAM_LEGACY") != nullptr;
         if (!haveMorph_) return handCamLegacy ? lastPose_ : scriptHold_;
-        const CamPose to = world(morphTo_);
+        const CamPose to = world(ms, morphTo_);
         const float u = morphDur_ > 0 ? float(std::clamp((ms - morphStart_) / morphDur_, 0.0, 1.0)) : 1.0f;
         lastPose_ = u >= 1.0f ? to : blend(morphFrom_, to, motionCurve(morphMotion_, u));
         return lastPose_;
@@ -750,15 +787,15 @@ CamPose CameraDirector::poseRaw(double ms, bool* lookedAt) const {
     CamPose p;
     float mix = 0;  // how much of k1's lookat framing the pose has
     switch (ctl_) {
-    case Ctl::Static: p = world(k0); break;
-    case Ctl::TwoCam: p = blend(world(k0), world(k1), mix = smooth(s)); break;
+    case Ctl::Static: p = world(ms, k0); break;
+    case Ctl::TwoCam: p = blend(world(ms, k0), world(ms, k1), mix = smooth(s)); break;
     case Ctl::HandCam:
-        p = world(k0);
+        p = world(ms, k0);
         if (zoomFov_ > 0) p.fov = k0.fov + (zoomFov_ - k0.fov) * smooth(s);
         break;
     case Ctl::HandCamZoom2: {
         // FOV 50 over 0.6 s after 2 s, wait 0.1, 53 over 0.25, wait 0.03, 51 over 0.3 [C].
-        p = world(k0);
+        p = world(ms, k0);
         auto seg = [&](double a, double len, float from, float to) {
             return from + (to - from) * smooth(float(std::clamp((since - a) / len, 0.0, 1.0)));
         };
@@ -767,8 +804,8 @@ CamPose CameraDirector::poseRaw(double ms, bool* lookedAt) const {
         else p.fov = seg(2.98, 0.3, 53, 51);
         break;
     }
-    case Ctl::QuickZoom: p = blend(world(k0), world(k1), mix = smooth(float(std::clamp((since - 2.0) / 0.75, 0.0, 1.0)))); break;
-    case Ctl::Pan: p = blend(world(k0), world(k1), mix = smooth(float(std::clamp((since - 2.0) / 1.0, 0.0, 1.0)))); break;
+    case Ctl::QuickZoom: p = blend(world(ms, k0), world(ms, k1), mix = smooth(float(std::clamp((since - 2.0) / 0.75, 0.0, 1.0)))); break;
+    case Ctl::Pan: p = blend(world(ms, k0), world(ms, k1), mix = smooth(float(std::clamp((since - 2.0) / 1.0, 0.0, 1.0)))); break;
     case Ctl::Orbit:
     case Ctl::OrbitMorph: {
         // ccam_orbit axis=(0,1,0) speed=angle/camera_time about the LockTo
@@ -781,22 +818,22 @@ CamPose CameraDirector::poseRaw(double ms, bool* lookedAt) const {
             k.rot = mul(q, k.rot);
             return k;
         };
-        if (ctl_ == Ctl::Orbit) p = world(orbit(k0, true));
-        else p = blend(world(orbit(k0, orbit1_)), world(orbit(k1, orbit2_)), mix = smooth(s));
+        if (ctl_ == Ctl::Orbit) p = world(ms, orbit(k0, true));
+        else p = blend(world(ms, orbit(k0, orbit1_)), world(ms, orbit(k1, orbit2_)), mix = smooth(s));
         break;
     }
     case Ctl::Spline: {
         // ccam_splinemorph over camera_time: Catmull-Rom through the keys [I].
         const size_t n = keys_.size();
         if (n == 1) {
-            p = world(k0);
+            p = world(ms, k0);
             break;
         }
         const float f = s * float(n - 1);
         const size_t i = std::min(n - 2, size_t(f));
         const float u = f - float(i);
-        const CamPose a = world(keys_[i > 0 ? i - 1 : 0]), b = world(keys_[i]), c = world(keys_[i + 1]),
-                      d = world(keys_[std::min(n - 1, i + 2)]);
+        const CamPose a = world(ms, keys_[i > 0 ? i - 1 : 0]), b = world(ms, keys_[i]), c = world(ms, keys_[i + 1]),
+                      d = world(ms, keys_[std::min(n - 1, i + 2)]);
         for (size_t j = 0; j < 3; ++j)
             p.pos[j] = 0.5f * ((2 * b.pos[j]) + (-a.pos[j] + c.pos[j]) * u + (2 * a.pos[j] - 5 * b.pos[j] + 4 * c.pos[j] - d.pos[j]) * u * u +
                                (-a.pos[j] + 3 * b.pos[j] - 3 * c.pos[j] + d.pos[j]) * u * u * u);
@@ -805,7 +842,7 @@ CamPose CameraDirector::poseRaw(double ms, bool* lookedAt) const {
         p = aim(p, keys_[i], keys_[i + 1], u, ms, lookedAt);
         break;
     }
-    case Ctl::Script: p = world(k0); break;  // returned above (ccam_domorph); here for the compiler
+    case Ctl::Script: p = world(ms, k0); break;  // returned above (ccam_domorph); here for the compiler
     }
     if (ctl_ != Ctl::Spline && ctl_ != Ctl::Script) p = aim(p, k0, k1, mix, ms, lookedAt);
     return p;
@@ -820,7 +857,7 @@ void CameraDirector::retryScript() {
 void CameraDirector::scriptMorph(const qb::Struct& params, double ms) {
     Keyed k = readCam(&params);
     if (!k.valid) return;
-    morphFrom_ = haveMorph_ ? pose(ms) : world(k);
+    morphFrom_ = haveMorph_ ? pose(ms) : world(ms, k);
     morphTo_ = k;
     morphStart_ = ms;
     const qb::Value* tm = params.find(K("time"));
@@ -835,11 +872,20 @@ void CameraDirector::scriptMorph(const qb::Struct& params, double ms) {
 // 5e-7): Y = h x, P = (h / aspect) y, h = FOV x pi / 360, float32; the
 // rows become r1' = cosP r1 + sinP r2, r0' = cosY r0 + sinY sinP r1 -
 // sinY cosP r2, r2' = sinY r0 - cosY sinP r1 + cosY cosP r2 (pitch about
-// r0, then yaw about the new r1): in our local axes rot x Rx(P) x Ry(Y).
-// So x = -1 turns forward h toward -r0, y = +1 h / aspect toward -r1.
+// r0, then yaw about the new r1). The lab's rows are NOT our local axes:
+// matched against the authored Quat (z_MaxsKC SINGER_Vert_Up01, line 4263)
+// r0 = -our x, r1 = our y (up), r2 = -our z (the camera looks down -r2).
+// That 180-degree yaw (D = Ry(pi)) turns the rows' Rx(P) Ry(Y) into
+// D Rx(P) Ry(Y) D = Rx(-P) Ry(Y) in our axes: rot x Rx(-P) x Ry(Y). So
+// x = +1 turns our forward h toward our +x, y = -1 (the disc's usual
+// -0.75) h / aspect DOWN, putting the look-at bone in the upper half of
+// the screen as in the original's frames (issue #196: with +P every
+// singer close-up looked up over the singer's head at the sign).
+// GD06_SCREENOFFSET_LEGACY: the old +P.
 Quat CameraDirector::applyScreenOffset(const Quat& rot, float fov, float x, float y) {
+    static const bool legacy = std::getenv("GD06_SCREENOFFSET_LEGACY") != nullptr;
     const float h = fov * 3.14159265f / 360.0f;
-    const float yaw = h * x, pitch = (h / aspect) * y;
+    const float yaw = h * x, pitch = (legacy ? 1.0f : -1.0f) * (h / aspect) * y;
     const Quat ry{0, std::sin(yaw * 0.5f), 0, std::cos(yaw * 0.5f)};
     const Quat rx{std::sin(pitch * 0.5f), 0, 0, std::cos(pitch * 0.5f)};
     return mul(rot, mul(rx, ry));
@@ -856,8 +902,22 @@ CamPose CameraDirector::aim(const CamPose& p, const Keyed& k0, const Keyed& k1, 
     const Keyed& k = mix < 0.5f || !k1.lookat ? k0 : k1;
     if (!k.lookat || !k.lookatBone) return p;
     Vec3 target;
-    if (!(past_ && pastLookup_ ? pastLookup_ : lookup_)(k.lookat, k.lookatBone, ms, target)) return p;
+    if (!(past_ && pastLookup_ ? pastLookup_ : lookup_)(k.lookat, k.lookatBone, ms, target)) {
+        static const bool camLog = std::getenv("GD06_CAMLOG") != nullptr;
+        static double lastMiss = -1e18;
+        if (camLog && ms - lastMiss > 1000) lastMiss = ms, SDL_Log("camera: %.0f ms lookat %08x bone %08x not found", ms, k.lookat, k.lookatBone);
+        return p;
+    }
     if (lookedAt) *lookedAt = true;
+    {
+        static const bool camLog = std::getenv("GD06_CAMLOG") != nullptr;
+        static double lastAim = -1e18;
+        if (camLog && !past_ && ms - lastAim > 1000) {
+            lastAim = ms;
+            SDL_Log("camera: %.0f ms aim at %08x/%08x (%.2f %.2f %.2f) from (%.2f %.2f %.2f) offset %.2f %.2f", ms, k.lookat, k.lookatBone, target[0],
+                    target[1], target[2], p.pos[0], p.pos[1], p.pos[2], k.screenOffset[0], k.screenOffset[1]);
+        }
+    }
     float so[2] = {k.screenOffset[0], k.screenOffset[1]};
     if (k0.lookat && k1.lookat && &k0 != &k1)
         for (int i = 0; i < 2; ++i) so[i] = k0.screenOffset[i] + (k1.screenOffset[i] - k0.screenOffset[i]) * mix;

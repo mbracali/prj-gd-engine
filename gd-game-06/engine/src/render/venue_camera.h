@@ -123,6 +123,14 @@ public:
     // The same for an earlier frame (the drift's 60 Hz frames), with no
     // effect on the band's evaluated state; unset: the lookup above.
     void setPastBoneLookup(BoneLookup f) { pastLookup_ = std::move(f); }
+    // Where an animated stage object's bone is at a song time, as a camera
+    // pose (its position and its axes in our camera convention): the
+    // venue's camera objects (<zone>_TRG_Geo_Camera_*, skeleton GH3_Camera)
+    // that <song>_performance's SpecialCamera_PlayAnim animates, for the
+    // MOCAP shots' LockTo + locktobone (issue #196). False: the object has no
+    // animation in this song (`out` untouched).
+    using ObjectLookup = std::function<bool(uint32_t object, uint32_t bone, double ms, CamPose& out)>;
+    void setObjectLookup(ObjectLookup f) { objectLookup_ = std::move(f); }
     // The composite objects on stage (the band members' names: guitarist,
     // vocalist, ...), for the shots' includeobjects / excludeobjects; set
     // before init (stage.md 2.4).
@@ -138,7 +146,7 @@ private:
         Vec3 pos{};
         Quat rot{0, 0, 0, 1};
         float fov = 72;
-        uint32_t lockTo = 0;
+        uint32_t lockTo = 0, lockToBone = 0;  // LockTo / locktobone (0: world / none)
         uint32_t lookat = 0, lookatBone = 0;  // lookat / lookatbone (0: none)
         float screenOffset[2] = {0, 0};       // screenoffset: where the bone sits on screen
         bool valid = false;
@@ -149,7 +157,11 @@ private:
     Quat driftTurn(const Quat& from, const Quat& to, float fov, double ms) const;
     float shakeValue(int signal, double ms) const;
     Keyed readCam(const qb::Struct* st) const;
-    CamPose world(const Keyed& k) const;
+    CamPose world(double ms, const Keyed& k) const;
+    CamPose world(const Keyed& k) const { return world(now_, k); }
+    // A MOCAP entry whose LockTo object has no animation in this song (or
+    // is not in this venue): the shot cannot be drawn as authored.
+    bool unresolvedMocap(const qb::Struct* params) const;
     uint32_t findArray(const std::string& prefix, const char* perf) const;
     void setDefaultCuts();
     void applyNote(const ChartEvent& e);
@@ -256,6 +268,7 @@ private:
     mutable Quat driftRot_{0, 0, 0, 1};
     mutable double driftAt_ = -1e18;
     BoneLookup lookup_, pastLookup_;
+    ObjectLookup objectLookup_;
     mutable bool past_ = false;  // poseRaw for a drift frame: pastLookup_
 };
 

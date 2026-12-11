@@ -10,6 +10,7 @@
 #include <cmath>
 #include <cstdio>
 #include <cstdlib>
+#include <cstring>
 #include <exception>
 
 #include "data/qbkey.h"
@@ -17,6 +18,136 @@
 #include "render/gh3_shader.h"
 #include "game/chart.h"
 #include "script/globals.h"
+
+// <song>_performance's SpecialCamera_PlayAnim {obj anim}: at its time the
+// composite object <zone>_<obj> (a camera rig: Profile_Ven_Camera_Obj,
+// SkeletonName GH3_Camera, bones control_root / bone_camera) plays the clip,
+// once (Cycle 0: held on its last frame) [C data: guitar_transitions.qb,
+// profile_ven_params]. The clips come from the loaded paks (the script
+// searches every asset context): the singer's song pak (GH3_Camera_Steven_*),
+// JoeP's anims pak (gh3_camera_joep_mocap*).
+void VenueStage::loadCameraRigs(const std::string& song) {
+    camRigPlays_.clear();
+    camRig_ = {};
+    if (!band_ || !venue_ || SDL_getenv("GD06_NO_CAMERA_RIGS")) return;
+    const anim::Skeleton* ske = band_->library().skeleton(qbkey::key("GH3_Camera"));
+    if (!ske) return;
+    camRig_.init(*ske);
+    auto findClip = [&](uint32_t key) -> const anim::Clip* {
+        for (const Band::Entry& e : band_->members())
+            if (const anim::Clip* c = e.model ? e.model->clip(key) : nullptr) return c;
+        return nullptr;
+    };
+    int plays = 0, missing = 0;
+    for (const qb::File& f : band_->songFiles()) {
+        const qb::Value* pv = f.find(qbkey::key(song + "_performance"));
+        if (!pv || pv->type != qb::Type::Array || !pv->arr) continue;
+        for (const qb::Value& e : pv->arr->values) {
+            if (e.type != qb::Type::Struct || !e.st) continue;
+            const qb::Value* scr = e.st->find(qbkey::key("scr"));
+            const qb::Value* tm = e.st->find(qbkey::key("time"));
+            const qb::Value* pr = e.st->find(qbkey::key("params"));
+            if (!scr || !tm || scr->key != qbkey::key("SpecialCamera_PlayAnim") || !pr || pr->type != qb::Type::Struct || !pr->st) continue;
+            const qb::Value* obj = pr->st->find(qbkey::key("obj"));
+            const qb::Value* an = pr->st->find(qbkey::key("anim"));
+            if (!obj || !an) continue;
+            const std::string objName = obj->type == qb::Type::String ? obj->str : std::string();
+            const uint32_t node = objName.empty() ? obj->key : venue_->key("_" + objName);
+            const anim::Clip* clip = findClip(an->key);
+            if (!clip || !venue_->node(node)) {
+                ++missing;
+                continue;
+            }
+            camRigPlays_[node].push_back({tm->number(), clip});
+            ++plays;
+        }
+    }
+    for (auto& [k, v] : camRigPlays_)
+        std::stable_sort(v.begin(), v.end(), [](const CamRigPlay& a, const CamRigPlay& b) { return a.start < b.start; });
+    SDL_Log("camera rigs: %d animations on %zu rigs (%d not found)", plays, camRigPlays_.size(), missing);
+}
+
+// The rig's bone in world space at song time `ms`: the object's node frame
+// times the bone's model matrix under the latest clip started (before the
+// first: the first clip's first frame [I]). The camera's axes are the
+// bone's: forward +z, up +y (bind pose: identity, the rig's +z) [I: checked
+// against the singer in frame, issue #196].
+bool VenueStage::cameraRigPose(uint32_t object, uint32_t bone, double ms, venue::CamPose& out) const {
+    auto it = camRigPlays_.find(object);
+    if (it == camRigPlays_.end() || it->second.empty()) return false;
+    const venue::Node* n = venue_->node(object);
+    const int b = camRig_.find(bone);
+    if (!n || b < 0) return false;
+    const CamRigPlay* p = &it->second.front();
+    for (const CamRigPlay& q : it->second)
+        if (q.start <= ms) p = &q;
+    bandanim::Node node;
+    node.play(p->clip, p->start, 0.0f);
+    bandanim::Pose pose;
+    bandanim::evalBody(camRig_, node, std::max(ms, p->start), pose);
+    std::vector<bandanim::Mat34> world;
+    bandanim::worldMatrices(camRig_, pose, world);
+    bandanim::Xf root;
+    root.t = {n->pos[0], n->pos[1], n->pos[2]};
+    root.q = {n->rot[0], n->rot[1], n->rot[2], n->rot[3]};
+    const bandanim::Mat34 m = bandanim::mmul(bandanim::matOf(root), world[size_t(b)]);
+    out.pos = {m.m[3], m.m[7], m.m[11]};
+    // Columns: the bone's axes. GD06_MOCAP_AXES=<perm> (development aid)
+    // remaps them: "xyz" (default) or e.g. "XyZ" (capital: negated).
+    static const char* axes = SDL_getenv("GD06_MOCAP_AXES");
+    float c[3][3];  // c[i]: our axis i in world
+    for (int i = 0; i < 3; ++i) {
+        int src = i;
+        float sg = 1;
+        if (axes && std::strlen(axes) == 3) {
+            const char ch = axes[i];
+            src = (ch | 32) - 'x';
+            sg = (ch >= 'A' && ch <= 'Z') ? -1.0f : 1.0f;
+            if (src < 0 || src > 2) src = i, sg = 1;
+        }
+        for (int r = 0; r < 3; ++r) c[i][r] = sg * m.m[r * 4 + src];
+    }
+    // The rotation matrix R (columns c) as a quaternion.
+    const float m00 = c[0][0], m11 = c[1][1], m22 = c[2][2];
+    auto M = [&](int r, int col) { return c[col][r]; };
+    venue::Quat q;
+    const float tr = m00 + m11 + m22;
+    if (tr > 0) {
+        const float s = std::sqrt(tr + 1.0f) * 2;
+        q = {(M(2, 1) - M(1, 2)) / s, (M(0, 2) - M(2, 0)) / s, (M(1, 0) - M(0, 1)) / s, 0.25f * s};
+    } else if (m00 > m11 && m00 > m22) {
+        const float s = std::sqrt(1.0f + m00 - m11 - m22) * 2;
+        q = {0.25f * s, (M(0, 1) + M(1, 0)) / s, (M(0, 2) + M(2, 0)) / s, (M(2, 1) - M(1, 2)) / s};
+    } else if (m11 > m22) {
+        const float s = std::sqrt(1.0f + m11 - m00 - m22) * 2;
+        q = {(M(0, 1) + M(1, 0)) / s, 0.25f * s, (M(1, 2) + M(2, 1)) / s, (M(0, 2) - M(2, 0)) / s};
+    } else {
+        const float s = std::sqrt(1.0f + m22 - m00 - m11) * 2;
+        q = {(M(0, 2) + M(2, 0)) / s, (M(1, 2) + M(2, 1)) / s, 0.25f * s, (M(1, 0) - M(0, 1)) / s};
+    }
+    const float l = std::sqrt(q[0] * q[0] + q[1] * q[1] + q[2] * q[2] + q[3] * q[3]);
+    for (float& x : q) x /= l;
+    out.rot = q;
+    // GD06_MOCAP_LOG=1: where the singer's head sits from the rig's camera
+    // (angle off each bone axis), to check the axes (development aid).
+    static const bool log = SDL_getenv("GD06_MOCAP_LOG") != nullptr;
+    if (log && band_) {
+        venue::Vec3 head;
+        static double lastLog = -1e18;
+        if (ms - lastLog > 500 && band_->bonePos(qbkey::key("vocalist"), qbkey::key("bone_head"), head)) {
+            lastLog = ms;
+            float d[3] = {head[0] - out.pos[0], head[1] - out.pos[1], head[2] - out.pos[2]};
+            const float dl = std::sqrt(d[0] * d[0] + d[1] * d[1] + d[2] * d[2]);
+            char buf[256];
+            int k = std::snprintf(buf, sizeof buf, "mocap %08x %.0f ms pos (%.2f %.2f %.2f) head dist %.2f cos to x/y/z:", object, ms, out.pos[0], out.pos[1],
+                                  out.pos[2], dl);
+            for (int i = 0; i < 3; ++i)
+                k += std::snprintf(buf + k, sizeof buf - size_t(k), " %.2f", (c[i][0] * d[0] + c[i][1] * d[1] + c[i][2] * d[2]) / std::max(dl, 1e-6f));
+            SDL_Log("%s", buf);
+        }
+    }
+    return true;
+}
 
 VenueStage::~VenueStage() {
     if (teslaFrames || (particles_ && particles_->scriptedCreated))
@@ -126,6 +257,21 @@ bool VenueStage::start(const Disc& disc, const Globals& g, const std::string& zo
     cameras_ = {};
     lights_ = {};
     lights_.init(*venue_, g, chart, lightCounter_);
+    // start_gem_scroller runs Reset_Transition_FXandLighting once the song's
+    // transition starts: for z_hof, z_Fenway, z_MaxsKC, z_JPPlay, z_soundcheck,
+    // z_nine_lives and z_Nipmuc it disables the `defaultgroup` light group
+    // (popworldlights; disablelightgroup {name = defaultgroup}) [C scripts:
+    // guitar_gems.qb start_gem_scroller, misclightutils.qb]. That group holds the zones'
+    // transition and encore FX lights (z_MaxsKC: FX_BandTrans_NegLight_01 at
+    // intensity -5 and the Encore_Lightning lights, Flash_01 at 3); only the
+    // zones' own FX scripts switch it on again for a moment (the band
+    // entrance, the encore lightning). Left on, the negative light darkened
+    // every front and floor and the lightning was every band member's key
+    // light (#199).
+    // GD06_LIGHTGROUP_LEGACY=1 (development aid): the group stays on, as before #199.
+    static const bool groupLegacy = SDL_getenv("GD06_LIGHTGROUP_LEGACY") != nullptr;
+    for (const char* z : {"z_hof", "z_Fenway", "z_MaxsKC", "z_JPPlay", "z_soundcheck", "z_nine_lives", "z_Nipmuc"})
+        if (!groupLegacy && venue_->zone == z) lights_.disableGroup(qbkey::key("defaultgroup"));
     // The band (create_band, at the song's start: the gem scroller's lead-in) [C script].
     band_.reset();
     if (!SDL_getenv("GD06_NO_BAND")) {
@@ -149,6 +295,8 @@ bool VenueStage::start(const Disc& disc, const Globals& g, const std::string& zo
             for (const Band::Entry& e : band_->members()) objects.push_back(e.model->member.object);
         cameras_.setObjects(std::move(objects));
     }
+    loadCameraRigs(chart.song);
+    cameras_.setObjectLookup([this](uint32_t object, uint32_t bone, double ms, venue::CamPose& out) { return cameraRigPose(object, bone, ms, out); });
     cameras_.init(*venue_, g, chart, songKey ^ venue_->zoneKey, leadInMs, songStartMs);
     if (band_) {
         Band* b = band_.get();
@@ -529,7 +677,7 @@ void VenueStage::shadowPass(double ms, const venue::CamPose& cam) {
         for (size_t i = 0; i < v.lights.size() && i < lightState_.size(); ++i) {
             const venue::Light& l = v.lights[i];
             if (l.type != venue::LightType::Directional || l.group != qbkey::key("band") || l.dir[1] > -0.2f) continue;
-            if (!l.createdAtStart && !(l.createdOn && lights_.flag(l.createdOn))) continue;
+            if (!lights_.lightOn(l)) continue;
             const float p = l.intensity * (l.color[0] + l.color[1] + l.color[2]);
             if (p > bestPower) bestPower = p, shadowLight_ = int(i);
         }
@@ -739,9 +887,10 @@ void VenueStage::draw(double ms) {
     if (device_ && particles_ && !particles_->teslas.empty()) {
         std::vector<gfx::EnhancedLights::Bolt> bolts;
         for (const auto& [name, t] : particles_->teslas)
-            bolts.push_back({to02(t.start, kU), to02(t.end, kU), std::min(t.width, 1.5f) * kU * 0.35f, name});
+            bolts.push_back({to02(t.start, kU), to02(t.end, kU), std::min(t.width, 1.5f) * kU * 0.2f, name, {t.color[0], t.color[1], t.color[2]}});
         if (!extras_) extras_ = std::make_unique<gfx::EnhancedLights>(*device_);
-        extras_->drawBolts(bolts, lightsView(), float(ms / 1000.0), 0.012f * kU, 0.06f * kU);
+        // About 1 cm thick in a 2.5 cm glow (the original's thin lines) [I: Xenia frames].
+        extras_->drawBolts(bolts, lightsView(), float(ms / 1000.0), 0.0045f * kU, 0.013f * kU);
         teslaFrames += 1;
     }
     if (extras.any() && band_ && device_) {
