@@ -24,25 +24,21 @@
 
 namespace {
 // GH3 draws the band into the dynamic shadow map (it CASTS: the venue floor and
-// the performers each take the band's shadow) and the character shaders can also
-// RECEIVE it (DynamicShadowReciever technique [C]). gd06 has no shadow direction
-// from the zones' scripts (SetShadowDirFromLight is never called; the XEX default
-// 822B84B0 is unknown, see VenueStage::shadowPass) and guesses "the strongest
-// band directional pointing down". That top-down guess makes a performer's own
-// head/hair occlude the FACE in the shadow map, so the camera-facing front
-// renders near-black (owner 11-18; the Max's Kansas City reference keeps faces
-// front-lit ~150-170). The real game never shadows the front of the performer
-// facing the audience. So gd06 keeps the band CASTING (floor/contact shadow is
-// intact) but by default does NOT let the band RECEIVE its own guessed-direction
-// self-shadow, which only blackened fronts. GD06_BAND_SHADOW_LEGACY=1 restores
-// the GH3 receive; GD06_NO_BAND_SHADOWS=1 also turns it off (development aid).
+// the performers each take the band's shadow) and the band RECEIVES it by the
+// venue's per-mesh rule [M: research/floor_r6_answers.md Q4]: the material's
+// flags (+0xcc) bit 0x4 and the mesh's view depth under 20 m pick the
+// DynamicShadowReciever technique. Skin keeps 0.81 + 0.19 x shadow of its
+// ambient and key light (c142.xy), hair 0.65 + 0.35 x shadow (c142.zw), as
+// the translated shaders read them. GD06_BAND_SHADOW_LEGACY=1: the band
+// receives nothing (gd06 before round 7); GD06_NO_BAND_SHADOWS=1 also turns
+// it off (development aid).
 bool noBandShadows() {
     static const bool off = SDL_getenv("GD06_NO_BAND_SHADOWS") != nullptr;
     return off;
 }
 bool bandReceivesShadow() {
     static const bool legacy = SDL_getenv("GD06_BAND_SHADOW_LEGACY") != nullptr;
-    return legacy && !noBandShadows();
+    return !legacy && !noBandShadows();
 }
 
 constexpr uint32_t K(const char* s) { return qbkey::key(s); }
@@ -570,6 +566,12 @@ void BandView::draw(const venue::CamPose& cam, const std::vector<Instance>& inst
     for (const Instance& in : instances) {
         if (in.member < 0 || size_t(in.member) >= members_.size() || !in.skin) continue;
         Member& m = members_[size_t(in.member)];
+        float viewDepth = 0;
+        {
+            const venue::Vec3 fwd = venue::rotate(cam.rot, {0, 0, 1});
+            const bandanim::Vec o = bandanim::xform(in.root, {0, 0, 0});
+            viewDepth = (o.x - cam.pos[0]) * fwd[0] + (o.y - cam.pos[1]) * fwd[1] + (o.z - cam.pos[2]) * fwd[2] - 1.0f;
+        }
         // The member's lights, packed as the venue packs a group's [I: GH3's lightgroup per model].
         LightUniforms lu{};
         int n = 0;
@@ -692,7 +694,10 @@ void BandView::draw(const venue::CamPose& cam, const std::vector<Instance>& inst
                     gc.textures[k] = mats_[mi].tex[k];
                     gc.samplers[k] = {gfx::Filter::Trilinear, gfx::Wrap::Repeat, 0};
                 }
-                if (shadow_ && !shadowPass_ && mesh.receiver && mesh.mode == Mode::Opaque && bandReceivesShadow()) {
+                // The view depth: the model's origin less 1 m for its bounds [I: the
+                // skinned meshes' spheres; a performer is always well inside 20 m].
+                if (shadow_ && !shadowPass_ && mesh.receiver && mesh.mode == Mode::Opaque && (mesh.matFlags & 4) && viewDepth < 20.0f &&
+                    bandReceivesShadow()) {
                     gc.program = mesh.receiver->id;
                     for (int k = 0; k < 14; ++k)
                         if ((mesh.receiver->samplers >> k & 1) && !gc.textures[k]) gc.textures[k] = gh3_.white();

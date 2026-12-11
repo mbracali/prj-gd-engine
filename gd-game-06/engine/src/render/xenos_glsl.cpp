@@ -4,12 +4,21 @@
 
 #include <algorithm>
 #include <cstdio>
+#include <cstdlib>
 #include <set>
 #include <stdexcept>
 #include <vector>
 
 namespace xenos {
 namespace {
+
+// GD06_TEXVIEW=<n> (development aid): pixel shaders output the raw RGB of
+// their last fetch from texture fetch constant n (black where they have none;
+// the venue and band material shaders only, gh3shader::Programs::make).
+int texView() {
+    static const int v = std::getenv("GD06_TEXVIEW") ? std::atoi(std::getenv("GD06_TEXVIEW")) : -1;
+    return v;
+}
 
 uint32_t bits(uint64_t v, int lo, int n) { return uint32_t((v >> lo) & ((uint64_t(1) << n) - 1)); }
 
@@ -433,6 +442,7 @@ void Translator::fetch(const uint32_t* w, uint32_t address) {
         else if (c == 4) stmt += d + " = 0.0; ";
         else if (c == 5) stmt += d + " = 1.0; ";
     }
+    if (pixel_ && op == 1 && int(bits(w[0], 20, 5) & 15) == texView()) stmt += "gdTexView = f; ";
     stmt += "}";
     if (predicated) stmt = std::string("if (") + (predCond ? "p0" : "!p0") + ") " + stmt;
     line(stmt);
@@ -556,6 +566,7 @@ std::string declarations(const Translator& t, const char* matBlock) {
     }
     for (int r = 0; r <= t.maxReg_; ++r) s += "vec4 r" + std::to_string(r) + " = vec4(0.0);\n";
     s += "float pv = 0.0;\nbool p0 = false;\nint a0 = 0;\n";
+    if (t.pixel_ && texView() >= 0) s += "vec4 gdTexView = vec4(0.0, 0.0, 0.0, 1.0);\n";
     return s;
 }
 

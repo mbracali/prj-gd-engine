@@ -96,7 +96,15 @@ private:
     // The blend's progress f(t) at song time `ms` of a blend that started at
     // `start` over `blend` s on `motion` (stage.md R2-2).
     static float progress(double start, double blend, uint32_t motion, double ms);
-    void cycle(double t, bool positions, bool remember);
+    // Cycle(list, pos) (stage.md 3.2, research r6 3.3): the remembered
+    // snapshot is set only with positions.
+    void cycle(double t, bool positions);
+    // The processor's event script, once a frame before the iterator: it
+    // starts the frame after its enter, its first wait consuming the
+    // processor's pending event; a waiting script consumes an event stored
+    // the frame before (research r6 3.3).
+    void runScript(double t);
+    bool cyclesOnEvents() const;
     void play(uint32_t snapshot, double t);
     const qb::Value* modeEntry() const;
     void setStateFlags();
@@ -123,6 +131,16 @@ private:
     bool strobeOn_ = false;
     bool strobeAway_ = false;  // the strobe shows its next snapshot (else its base)
     int changes_ = 0;
+    // The current processor's event script: not running (entered this frame,
+    // or blackout / flare / strobe, whose scripts never wait for snapshot
+    // events), starting next frame, or waiting.
+    enum class Script { None, Starting, Waiting } script_ = Script::None;
+    // One pending snapshotchange per processor (its usesnapshotpositions),
+    // kept across the processor's exit and replayed when it is entered again.
+    struct Pending {
+        bool set = false, positions = false;
+    };
+    std::unordered_map<uint32_t, Pending> pending_;
     std::vector<Target> lights_;
     struct HousingTarget {
         HousingState from, to;

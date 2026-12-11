@@ -154,10 +154,14 @@ void Programs::shutdown() {
 
 std::unique_ptr<Program> Programs::make(int vs, int ps, const std::string& name) {
     std::unique_ptr<Program> out;
-    const xenos::Program x = xenos::translate(lib_->shader(vs), lib_->shader(ps));
+    xenos::Program x = xenos::translate(lib_->shader(vs), lib_->shader(ps));
     if (!x.ok) {
         SDL_Log("gh3 shader %s: not translated: %s", name.c_str(), x.error.c_str());
         return out;
+    }
+    if (SDL_getenv("GD06_TEXVIEW") && name.find('.') == std::string::npos) {  // development aid (xenos_glsl.cpp texView); not the screen filters
+        const size_t at = x.fragment.find("    fragColor = e0;\n");
+        if (at != std::string::npos) x.fragment.insert(at + 20, "    fragColor = vec4(gdTexView.rgb, 1.0);\n");
     }
     if (SDL_getenv("GD06_XENOS_DUMP")) SDL_Log("gh3 shader %s\n--- vertex\n%s\n--- pixel\n%s", name.c_str(), x.vertex.c_str(), x.fragment.c_str());
     std::string err;

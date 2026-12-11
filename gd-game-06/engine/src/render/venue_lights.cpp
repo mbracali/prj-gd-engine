@@ -33,6 +33,8 @@ const char* perfName(Performance p) { return p == Performance::Poor ? "poor" : p
 void LightShow::init(const Venue& v, const Globals& g, const Chart& chart, size_t counter) {
     v_ = &v, g_ = &g;
     counter_ = counter;
+    pending_.clear();  // [I: the original keeps them across songs, like the counter; per song here, like R and L]
+    script_ = Script::None;
     notes_ = chart.lightshow;
     std::stable_sort(notes_.begin(), notes_.end(), [](const ChartEvent& a, const ChartEvent& b) { return a.time < b.time; });
     offsetMs_ = qbNumber(g, K("lightshow_offset_ms"), 100);
@@ -236,11 +238,12 @@ void LightShow::play(uint32_t snapshot, double t) {
     }
 }
 
-void LightShow::cycle(double t, bool positions, bool remember) {
+void LightShow::cycle(double t, bool positions) {
     // "Next snapshot" of the mood's list for the performance (stage.md 3.2):
     // k = counter mod n; with positions: past the remembered snapshot (n > 1),
     // then past the last played (n > 2); entry k plays, becomes the last
-    // played (and, remembering, the remembered one); k + 1. No random draw.
+    // played (and, with positions, the remembered one: blackout and flare's
+    // enter too); k + 1. No random draw [M lab r6: 96 cycles, 0-46 s].
     const qb::Struct* e = structOf(modeEntry());
     if (!e) return;
     const qb::Value* list = e->find(K("snapshots"));
@@ -254,7 +257,7 @@ void LightShow::cycle(double t, bool positions, bool remember) {
         if (n > 2 && vals[k].key == snapshot_) k = (k + 1) % n;
     }
     play(vals[k].key, t);
-    if (remember) savedSnapshot_ = vals[k].key;
+    if (positions) savedSnapshot_ = vals[k].key;
     counter_ = k + 1;
 }
 
@@ -284,11 +287,31 @@ void LightShow::enterProcessor(double t) {
         timeEnabled_ = false;
         strobeBase_ = snapshot_;
         strobeAway_ = false;
-    } else if (processor_ == K("Blackout_Generic") || processor_ == K("Flare_Generic")) {
-        cycle(t, true, false);  // positions yes, not remembered
     } else if (processor_) {
-        cycle(t, true, true);  // LightShow_GenericMood_Enter / LightShow_Poor_Enter: positions yes, remembered
+        // LightShow_GenericMood_Enter / LightShow_Poor_Enter / blackout / flare: positions yes.
+        cycle(t, true);
     }
+    // The old processor's event script is killed (its pending event kept);
+    // the new one's starts on the next frame (research r6 3.3).
+    script_ = processor_ && processor_ != K("Blackout_Generic") && processor_ != K("Flare_Generic") && processor_ != K("Strobe_Generic")
+                  ? Script::Starting
+                  : Script::None;
+}
+
+bool LightShow::cyclesOnEvents() const {
+    // GenericMood_Event cycles on a snapshotchange; Poor_Event waits but never cycles [C].
+    return processor_ && processor_ != K("Poor_Generic") && processor_ != K("Blackout_Generic") && processor_ != K("Flare_Generic") &&
+           processor_ != K("Strobe_Generic");
+}
+
+void LightShow::runScript(double t) {
+    if (script_ == Script::None) return;
+    script_ = Script::Waiting;  // a starting script's first wait, or a waiting one's next
+    auto it = pending_.find(processor_);
+    if (it == pending_.end() || !it->second.set) return;
+    const bool positions = it->second.positions;
+    it->second.set = false;
+    if (cyclesOnEvents()) cycle(t, positions);
 }
 
 void LightShow::applyNote(const ChartEvent& e, double t) {
@@ -317,12 +340,13 @@ void LightShow::applyNote(const ChartEvent& e, double t) {
             if (hasFlag(params, K("default"))) blend_ = defaultBlend_;
             else if (params) blend_ = num(params->find(K("time")), float(defaultBlend_));
         } else if (event == K("snapshotchange")) {
-            // GenericMood_Event cycles on it; Poor_Event and the others wait [C].
             // positions from the note: 58 usesnapshotpositions = true, 57 false (stage.md 3.1).
+            // Sent to the current processor: kept in its pending slot when its
+            // event script is waiting (consumed the next frame, or, if the
+            // processor exits first, when it is entered again), dropped when
+            // it is not (the frame of its enter; blackout, flare) [M lab r6 3.3].
             const bool positions = !params || keyOf(params->find(K("usesnapshotpositions"))) != K("false");
-            if (processor_ && processor_ != K("Poor_Generic") && processor_ != K("Blackout_Generic") && processor_ != K("Flare_Generic") &&
-                processor_ != K("Strobe_Generic"))
-                cycle(t, positions, true);
+            if (script_ == Script::Waiting) pending_[processor_] = Pending{true, positions};
         } else if (event == K("strobetoggle")) {
             if (processor_ == K("Strobe_Generic")) {
                 // Alternates: the next snapshot (positions no, not remembered),
@@ -330,7 +354,7 @@ void LightShow::applyNote(const ChartEvent& e, double t) {
                 // strobeAway_: showing the next snapshot; strobeOn_ (read by
                 // play()) only while the base plays again at intensity 1.0.
                 strobeAway_ = !strobeAway_;
-                if (strobeAway_) cycle(t, false, false);
+                if (strobeAway_) cycle(t, false);
                 else if (strobeBase_) {
                     strobeOn_ = true;
                     play(strobeBase_, t);
@@ -354,6 +378,7 @@ void LightShow::update(double ms, const PerfTimeline& perf) {
     // this frame's is kept (lights 98 against 97 of 104).
     const double check = ms;
     now_ = std::max(now_, ms);
+    runScript(now_);
     while (perfAt_ < perf.changes.size() && perf.changes[perfAt_].first <= ms) setParams(mood_, perf.changes[perfAt_++].second, now_);
     while (noteAt_ < notes_.size() && double(notes_[noteAt_].time) - (offsetMs_ + gemOffsetMs_) <= check) applyNote(notes_[noteAt_++], now_);
 }
