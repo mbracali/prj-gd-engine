@@ -7,6 +7,7 @@
 
 #include <algorithm>
 #include <cmath>
+#include <complex>
 #include <cstddef>
 #include <cstdlib>
 #include <cstring>
@@ -791,6 +792,7 @@ void Particles::create(const venue::Vec3& pos, const qb::Value* params, double t
     p.ribbon = keyOf(f("Type")) == K("textureribbontrail");
     if (keyOf(f("Type")) == K("v")) {
         p.vee = true;
+        p.radiate = f("elevspread") != nullptr && f("sweepspread") != nullptr;
         const venue::Vec3 dr = vec(f("depthrange"), {0.1f, 0.1f, 0});
         p.d0 = dr[0], p.d1 = dr[1];
         const qb::Struct* ps = structOf(f("params"));
@@ -1092,6 +1094,34 @@ void Particles::draw(const venue::CamPose& cam, double ms) {
             const float at = float(a);
             // The particle's place and velocity at age `at` (the ribbons walk back through it).
             auto place = [&](const float at, venue::Vec3& pos, venue::Vec3& vel) {
+                if (p.radiate) {
+                    // Type v (the Star Power wings; the hearts / bats / butterflies
+                    // share the emitter and the wind): `$radiate` with elevspread
+                    // (90, 90) is a ring around the emit target (horizontal for
+                    // up), the sweep uniform; the spawn offset lies on the
+                    // velocity's line (signed, 0.05-0.61 m), -0.43..+0.61 m
+                    // vertically. No gravity: the per-particle wind is a ~5 m/s^2
+                    // horizontal force 147 degrees from the heading, turning at
+                    // 2.1-3.5 rad/s, and a_y = 0.593 - 0.1375 v_y [M: lab, round 4
+                    // answers Q3; I: this closed form fitted to the numbers].
+                    const float sweep = 6.2831853f * rnd(s.seed, uint64_t(i), 5);
+                    const float cs = std::cos(sweep), sn = std::sin(sweep);
+                    const float spd = p.speedMin + (p.speedMax - p.speedMin) * rnd(s.seed, uint64_t(i), 6);
+                    const float off = -0.25f + 0.86f * rnd(s.seed, uint64_t(i), 7);
+                    const float up = -0.45f + 1.05f * rnd(s.seed, uint64_t(i), 8);
+                    const float om = 2.1f + 1.4f * rnd(s.seed, uint64_t(i), 11);
+                    const float amag = 4.9f + 0.4f * rnd(s.seed, uint64_t(i), 12);
+                    const std::complex<float> I(0, 1), v0(cs * spd, sn * spd);
+                    const std::complex<float> A = amag * std::polar(1.0f, sweep + 2.57f), k = A / (I * om);
+                    const std::complex<float> e = std::polar(1.0f, om * at);
+                    const std::complex<float> hv = v0 + k * (e - 1.0f);
+                    const std::complex<float> hp = std::complex<float>(cs * off, sn * off) + v0 * at + k * ((e - 1.0f) / (I * om) - at);
+                    constexpr float kC = 0.593f, kD = 0.1375f;
+                    const float ek = std::exp(-kD * at);
+                    pos = {base[0] + hp.real(), base[1] + up + (kC / kD) * (at - (1.0f - ek) / kD), base[2] + hp.imag()};
+                    vel = {hv.real(), (kC / kD) * (1.0f - ek), hv.imag()};
+                    return;
+                }
                 for (size_t k = 0; k < 3; ++k) {
                     vel[k] = vdir[k] * speed + p.force[k] * at;
                     pos[k] = p0[k] + vdir[k] * speed * at + 0.5f * p.force[k] * at * at;

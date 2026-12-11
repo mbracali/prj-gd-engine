@@ -1322,8 +1322,19 @@ From the disc data (`guitar_animation_data_drummer.qb`, `guitar_hand_events.qb`,
   0.05 s; on 60 Hz frames a step every 2 frames): (0.4, 0.2) -> (0.5, 0.1),
   so the opening swings 90 -> 136.4 degrees, held 4 frames, a 0.4 s cycle,
   all wings in phase. u along the hinge (0 top), v 1 on the hinge.
+- Round 5 (wing motion, research/floor_r4_answers.md Q3): Type v with `$radiate`
+  elevspread (90, 90) starts horizontal (uniform sweep, 0.5-1 m/s), offset along
+  that line (-0.25..+0.61 m) and -0.45..+0.6 m up; no gravity; per-particle wind
+  fitted [I]: horizontal force 4.9-5.3 m/s^2 starting 147 degrees from the
+  heading (lab-measured), turning at 2.1-3.5 rad/s; a_y = 0.593 - 0.1375 v_y
+  (closed form, Particles::draw `radiate`). Ends ~1.1 m above spawn after 2.2 s.
+  The hearts / bats / butterflies / peace flats and the swirl ribbons share the
+  same emitter fields but are NOT switched over (their wind is still the
+  EngineWind model); unmeasured.
 - Cone impostors (Max's KC, makeit 30 s): the six live cones and their
   densities match the lab; the smoke offset g_UVOffset drifts (+0.041,
   -0.010, +0.041) a second from a random base per cone, w the running time
-  [M]. g_UVScale and the bound smoke texture are not measured (ours 0 and
-  global_gfx 0xa500318e).
+  [M]. g_UVScale (c5) is 0.2 on every cone (the smoke repeats every 5 m of
+  world space); the smoke is one 128 x 128 DXT1, no mips, linear, wrap
+  (ours global_gfx 0xa500318e, same size and format), fetched with the
+  (x, y), (y, z), (z, x) pairs of the scaled position [M: round 4].

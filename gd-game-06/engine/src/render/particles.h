@@ -136,6 +136,7 @@ public:
         // round 3 answers; I: width / height / depth from the fit of the
         // measured span, opening angle and hinge height].
         bool vee = false;
+        bool radiate = false;                 // $radiate emitter + per-particle wind (the measured swirl)
         float d0 = 0, d1 = 0;                 // depthrange (start, end)
         // updatescript starPower_Butterflies: setparticlesize every
         // updateTime, ping-ponging (sw, ew, sh, eh) between the params' min
