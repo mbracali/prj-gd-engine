@@ -3,8 +3,6 @@
 #include "data/venue.h"
 
 #include <cmath>
-#include <cstdlib>
-#include <cstring>
 #include <stdexcept>
 #include <string>
 
@@ -109,13 +107,8 @@ void readNodes(Venue& v, const qb::Array& arr) {
         }
         if (const qb::Value* bc = st.find(K("boxcenter")); bc && bc->type == qb::Type::Vector) l.boxCenter = vec(bc);
         if (const qb::Value* bk = st.find(K("boxcorner")); bk && bk->type == qb::Type::Vector) l.boxHalf = vec(bk);
-        // GD06_LIGHT_EXP=nobox0 (development aid, #199): a light whose attenend
-        // is 0 gets no box (lights every object). [I] Only z_MaxsKC's
-        // GFX_Direct01 has one (a white directional key light over the stage,
-        // created at start, intensity 1, restated by INTRO01): with the rule
-        // above its box is a point and it lights nothing. Whether GH3 treats
-        // attenend 0 as unbounded is an open question for the executable.
-        if (const char* ex = std::getenv("GD06_LIGHT_EXP"); ex && std::strstr(ex, "nobox0") && l.attenEnd <= 0) l.boxHalf = {1e9f, 1e9f, 1e9f};
+        // attenend 0 (z_MaxsKC's GFX_Direct01): a zero-size box, a candidate
+        // only at its exact pos, so it lights nothing (lighting_r2_answers 1.1).
         const std::string& nm = qbkey::names().get(n.name);
         std::string lower;
         for (char c : nm) lower.push_back(char(c >= 'A' && c <= 'Z' ? c - 'A' + 'a' : c));

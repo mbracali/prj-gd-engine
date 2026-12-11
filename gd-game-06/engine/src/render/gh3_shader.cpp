@@ -164,10 +164,15 @@ LightIn lightIn(const venue::Light& l, const venue::LightState& s) {
     li.color = {s.color[0], s.color[1], s.color[2]};
     li.intensity = s.intensity, li.specular = s.specular, li.shadow = s.shadow;
     if (li.type == LightIn::Point || li.type == LightIn::Spot) {
-        // Linear in the squared distance between attenstart and attenend [C 822BE020].
-        li.attA = l.attenEnd * l.attenEnd;
-        li.attB = 1.0f / (l.attenEnd * l.attenEnd - l.attenStart * l.attenStart + 0.0001f);
+        // Linear in the squared distance between attenstart and attenend:
+        // end^2 rounded to float, then start^2 subtracted with one rounding
+        // (fused), so start == end leaves the rounding residual (possibly
+        // negative: such a light lights nothing) (lighting_r2_answers 1.3).
+        const float e2 = l.attenEnd * l.attenEnd;
+        li.attA = e2;
+        li.attB = 1.0f / (std::fmaf(-l.attenStart, l.attenStart, e2) + 0.0001f);
     }
+    li.name = l.name;
     li.dynamic = l.dynamic, li.shadowLight = l.shadowLight;
     li.boxCenter = {l.boxCenter[0], l.boxCenter[1], l.boxCenter[2]};
     li.boxHalf = {l.boxHalf[0], l.boxHalf[1], l.boxHalf[2]};
@@ -181,6 +186,12 @@ bool groupLights(uint32_t lightGroup, uint32_t objectGroup) {
     return lightGroup == objectGroup || lightGroup == kDefault || (lightGroup == kBand && objectGroup == kAlt);
 }
 
+namespace {
+thread_local uint32_t tKeyLight = 0;
+}
+
+uint32_t lastKeyLight() { return tKeyLight; }
+
 void lightObject(const LightIn* lights, size_t count, const gfx::Vec3& p, ObjectConstants& out) {
     for (int r = kRegAmbient; r < kRegAmbient + 16; ++r) out.set(r, 0, 0, 0, 0);
     struct Cand {
@@ -189,19 +200,30 @@ void lightObject(const LightIn* lights, size_t count, const gfx::Vec3& p, Object
     };
     Cand cand[32];
     int n = 0;
-    for (size_t i = 0; i < count && n < 32; ++i) {
-        const LightIn& l = lights[i];
-        if (!l.dynamic && (std::fabs(p.x - l.boxCenter.x) > l.boxHalf.x || std::fabs(p.y - l.boxCenter.y) > l.boxHalf.y ||
-                           std::fabs(p.z - l.boxCenter.z) > l.boxHalf.z))
-            continue;
-        const float a = l.groupScale;
-        const float inten = l.intensity * a;
-        const gfx::Vec3 d = l.pos - p;
-        const float att = std::clamp((l.attA - (gfx::dot(d, d) + 0.0001f)) * l.attB, 0.0f, 1.0f);
-        const float lum = l.color.x * 0.299f + l.color.y * 0.587f + l.color.z * 0.114f;
-        cand[n++] = {&l, a, inten, att, lum * inten * (l.shadowLight ? 50000.0f : 1.0f) * att};
+    // The level lights in node order, then the dynamic ones (answers 1.3).
+    for (int pass = 0; pass < 2; ++pass)
+        for (size_t i = 0; i < count && n < 32; ++i) {
+            const LightIn& l = lights[i];
+            if (l.dynamic != (pass == 1)) continue;
+            if (!l.dynamic && (std::fabs(p.x - l.boxCenter.x) > l.boxHalf.x || std::fabs(p.y - l.boxCenter.y) > l.boxHalf.y ||
+                               std::fabs(p.z - l.boxCenter.z) > l.boxHalf.z))
+                continue;
+            const float a = l.groupScale;
+            const float inten = l.intensity * a;
+            const gfx::Vec3 d = l.pos - p;
+            const float att = std::clamp((l.attA - (gfx::dot(d, d) + 0.0001f)) * l.attB, 0.0f, 1.0f);
+            const float lum = l.color.x * 0.299f + l.color.y * 0.587f + l.color.z * 0.114f;
+            cand[n++] = {&l, a, inten, att, lum * inten * (l.shadowLight ? 50000.0f : 1.0f) * att};
+        }
+    // An exchange sort: position i against every later j, swapped when j
+    // scores strictly more; one "swapped" flag for the whole sort, checked
+    // only after position 0 (answers 1.4).
+    bool swapped = false;
+    for (int i = 0; i + 1 < n; ++i) {
+        for (int j = i + 1; j < n; ++j)
+            if (cand[j].score > cand[i].score) std::swap(cand[i], cand[j]), swapped = true;
+        if (i == 0 && !swapped) break;
     }
-    std::stable_sort(cand, cand + n, [](const Cand& x, const Cand& y) { return x.score > y.score; });
     gfx::Vec3 amb{}, sh[4]{};
     const Cand* slot[4] = {};
     int ndir = 0;
@@ -244,6 +266,7 @@ void lightObject(const LightIn* lights, size_t count, const gfx::Vec3& p, Object
         }
     }
     out.set(kRegAmbient, amb.x, amb.y, amb.z, 1);
+    tKeyLight = ndir > 0 ? slot[0]->l->name : 0;
     for (int k = 0; k < ndir; ++k) {
         const LightIn& l = *slot[k]->l;
         const float a = slot[k]->scale;

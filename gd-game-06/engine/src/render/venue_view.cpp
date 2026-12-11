@@ -813,10 +813,10 @@ void VenueView::draw(const venue::CamPose& cam, const std::vector<venue::LightSt
                     const float* a = lo->reg(gh3shader::kRegAmbient);
                     const float* dc = lo->reg(gh3shader::kRegDirLight0 + 1);
                     const float* s0 = lo->reg(gh3shader::kRegShLight0);
-                    SDL_Log("lightobj %.0f %s node %s grp %s tris %u c (%.1f %.1f %.1f) amb %.2f %.2f %.2f dir0 %.2f %.2f %.2f w %.2f sh0 %.2f %.2f %.2f n %zu",
+                    SDL_Log("lightobj %.0f %s node %s grp %s tris %u c (%.1f %.1f %.1f) amb %.2f %.2f %.2f dir0 %.2f %.2f %.2f w %.2f sh0 %.2f %.2f %.2f n %zu key %s",
                             nowMs, qbkey::names().get(it->shaderKey).c_str(), it->node >= 0 ? qbkey::names().get(v_->nodes[size_t(it->node)].name).c_str() : "-",
                             qbkey::names().get(groups_[size_t(it->group)]).c_str(), it->count / 3, cc[0], cc[1], cc[2], a[0], a[1], a[2], dc[0], dc[1],
-                            dc[2], dc[3], s0[0], s0[1], s0[2], gl.size());
+                            dc[2], dc[3], s0[0], s0[1], s0[2], gl.size(), qbkey::names().get(gh3shader::lastKeyLight()).c_str());
                 }
             }
             for (int k = 0; k < 16; ++k) gc.textures[k] = mats_[mi].tex[k];
