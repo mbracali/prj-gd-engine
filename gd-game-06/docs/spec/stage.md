@@ -1277,3 +1277,23 @@ From the disc data (`guitar_animation_data_drummer.qb`, `guitar_hand_events.qb`,
   `drummer_twist_factor`: the twist is the clip's time, not a strength
   [I: factor 0-1 as the fraction of the clip; the lab head RMS fell from
   4.6-4.9 cm to 2.3-2.6 cm with it].
+
+## Stage notes: Joe Perry's star power FX (2026-12-11, issue #197)
+
+- One-player career / quickplay on a song whose `guitarist_checksum` is
+  `aerosmith`: `Do_StarPower_StageFX` takes the JoeP case,
+  `Do_StarPower_AerosmithBonesFX`: `GP_StarPower_AerosmithBones01` at
+  `bone_pelvis` (Type `v`: red wings rising and turning in an EngineWind
+  twist) and `Do_StarPower_TeslaFX` with `aerosmith`: teslaColor
+  (1, 0.4, 0.2), spark colour 16711680 (RGBA alpha 0: no sparks seen),
+  2-4 bolts from `BONE_GUITAR_FRET_POS` / `_STRUM_POS` to the zone's
+  `<zone>_GFX_TRG_TeslaNode_1..10`, re-aimed every 0.1-1 s [C scripts].
+- Xenia (Make It, Easy, Max's Kansas City): thin wavy orange lines
+  (about 1 cm, a narrow glow) up to the ceiling nodes; red wing outlines
+  about the guitarist's torso size tumbling around him [I: frames in
+  refcaps/gd06/fixes/starpower].
+- Port: `GetNode <id>` read the key with `Vm::positional`, which skips
+  keys, so no node was found and every bolt went to the world origin (and
+  its sparks were made there); fixed (app.cpp). The bolt takes
+  CreateTeslaEffectObject's `color`; Type `v` is drawn as two hinged
+  flapping wings [I: the hinge, size and flap angles].

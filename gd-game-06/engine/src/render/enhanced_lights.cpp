@@ -167,15 +167,31 @@ void EnhancedLights::drawBolts(const std::vector<Bolt>& bolts, const LightsView&
         const Vec3 d = bo.b - bo.a;
         const Vec3 mid = (bo.a + bo.b) * 0.5f;
         const Vec3 s1 = normalize(cross(d, camera.pos - mid)), s2 = normalize(cross(d, s1));
-        constexpr int kSeg = 12;
+        // A thin line that wanders smoothly (a few cosine-eased control
+        // points across it) with a little fine jitter, re-struck ~20 times a
+        // second (the original's Tesla bolts: thin wavy lines, not jagged
+        // beams) [I: Xenia frames, refcaps/gd06/fixes/starpower].
+        constexpr int kSeg = 32, kCtl = 5;
+        const uint32_t strike20 = uint32_t(timeSec * 20.0f);
+        float c1[kCtl + 1], c2[kCtl + 1];
+        for (int k = 0; k <= kCtl; ++k) {
+            const uint32_t h = bo.seed * 7919u + strike20 * 104729u + uint32_t(k) * 31u;
+            c1[k] = hash(h), c2[k] = hash(h ^ 0x5bd1e995u);
+        }
         std::vector<Vec3> pts;
         for (int i = 0; i <= kSeg; ++i) {
             const float u = float(i) / kSeg, env = std::sin(u * 3.14159265f);
+            const float x = u * kCtl;
+            const int k = std::min(int(x), kCtl - 1);
+            const float f = 0.5f - 0.5f * std::cos((x - float(k)) * 3.14159265f);
             const uint32_t h = bo.seed * 7919u + strike * 104729u + uint32_t(i) * 31u;
-            pts.push_back(bo.a + d * u + s1 * (hash(h) * bo.amp * env) + s2 * (hash(h ^ 0x5bd1e995u) * bo.amp * 0.5f * env));
+            const float w1 = c1[k] + (c1[k + 1] - c1[k]) * f + 0.2f * hash(h), w2 = c2[k] + (c2[k + 1] - c2[k]) * f + 0.2f * hash(h ^ 0x9e3779b9u);
+            pts.push_back(bo.a + d * u + s1 * (w1 * bo.amp * env) + s2 * (w2 * bo.amp * 0.5f * env));
         }
-        ribbon(pts, glowWidth, {0.35f, 0.55f, 1.0f}, 0.45f);
-        ribbon(pts, coreWidth, {0.85f, 0.92f, 1.0f}, 1.0f);
+        // The glow in the bolt's colour, the core paler [I].
+        const Vec3 c{std::clamp(bo.color.x, 0.0f, 1.0f), std::clamp(bo.color.y, 0.0f, 1.0f), std::clamp(bo.color.z, 0.0f, 1.0f)};
+        ribbon(pts, glowWidth, c, 0.6f);
+        ribbon(pts, coreWidth, c * 0.5f + Vec3{0.5f, 0.5f, 0.5f}, 1.0f);
         if (va.size() > 60000) break;
     }
     flush(va, idx, true, camera, false);

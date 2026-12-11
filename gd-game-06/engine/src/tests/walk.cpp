@@ -72,7 +72,13 @@ Walk::Walk(const std::string& name) : name_(name) {
         steps_.push_back({"main_menu_fs", {D, C}, 10000});  // CAREER, QUICKPLAY (Aerosmith drops CO-OP CAREER: menu_main.qb create_main_menu)
         // The keyboard's Enter selects in the menus (the owner's rule: Enter is Start).
         steps_.push_back({"quickplay_select_difficulty_fs", {"key:Return"}, 20000});
-        steps_.push_back({"quickplay_setlist_fs", {"clear:topscores", C}, 20000});
+        {
+            // GD06_WALK_SETLIST_DOWN=<n>: the n-th song below the first (development aid).
+            std::vector<Op> pick = {"clear:topscores"};
+            for (int i = 0, n = SDL_getenv("GD06_WALK_SETLIST_DOWN") ? std::atoi(SDL_getenv("GD06_WALK_SETLIST_DOWN")) : 0; i < n; ++i) pick.push_back(D);
+            pick.push_back(C);
+            steps_.push_back({"quickplay_setlist_fs", pick, 20000});
+        }
         // Into the song (after the 8 s intro camera and the highway rise), save
         // the highway frame (GD06_WALK_SHOTS/highway.bmp, then highway2.bmp).
         steps_.push_back({"song", {Op("shot:highway", 14000), Op("shot:highway2", 4000)}, 30000});

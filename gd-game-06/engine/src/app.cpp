@@ -737,7 +737,13 @@ void App::addVenueScriptCalls() {
     vm.addNative("GetNode", [venueSong](Vm&, ScriptRun& run, qb::Struct& p) {
         double ms = 0;
         SongScreen* s = venueSong(ms);
-        const qb::Value* id = Vm::positional(p);
+        // GetNode <teslaNodeID>: the id is a key (FormatText's checksumName),
+        // which Vm::positional skips as a flag: the first unnamed item (as
+        // IsCreated); without it no node was found and the Tesla bolts and
+        // their sparks went to the world's origin [C script Create_StarPower_TeslaFX].
+        const qb::Value* id = nullptr;
+        for (const qb::Item& it : p.items)
+            if (it.name == 0 && !id) id = &it.value;
         if (!s || !s->venue() || !id) return false;
         const venue::Node* n = s->venue()->venue().node(id->key);
         if (!n) return false;
@@ -765,6 +771,7 @@ void App::addVenueScriptCalls() {
         if (const qb::Value* a = Vm::param(p, qbkey::key("start")); a && a->type == qb::Type::Vector) t.start = {a->f[0], a->f[1], a->f[2]};
         if (const qb::Value* b = Vm::param(p, qbkey::key("end")); b && b->type == qb::Type::Vector) t.end = {b->f[0], b->f[1], b->f[2]};
         t.width = Vm::number(Vm::param(p, qbkey::key("width")), t.width);
+        if (const qb::Value* c = Vm::param(p, qbkey::key("color")); c && c->type == qb::Type::Vector) t.color = {c->f[0], c->f[1], c->f[2]};
         return true;
     };
     vm.addNative("CreateTeslaEffectObject", tesla);
@@ -1395,6 +1402,9 @@ bool App::loadData(const std::string& path) {
 
 void App::handleEvent(const SDL_Event& e) {
     if (e.type == SDL_EVENT_QUIT) running_ = false;
+    // Another display (or its mode changed): apply the frame cap again, the
+    // display's refresh decides vsync and how many refreshes a frame shows (#198).
+    if (e.type == SDL_EVENT_WINDOW_DISPLAY_CHANGED || e.type == SDL_EVENT_DISPLAY_CURRENT_MODE_CHANGED) frameCap_ = -1;
     // ENTER BAND NAME takes typed letters and space (W12F-04, #170; gd02's
     // GD02-085): FrontEnd::typeBandName. Digits stay the fret keys, Enter
     // ACCEPT, Backspace / Esc BACK (the previous letter), the arrows the picker.
@@ -2292,6 +2302,12 @@ int App::run() {
     static const double fixedFrameMs = SDL_getenv("GD06_FRAMETIME") ? std::atof(SDL_getenv("GD06_FRAMETIME")) : -1;
     while (running_) {
         const uint64_t frameStart = SDL_GetTicksNS();
+        // GD06_FRAMETIMES=<file> (development aid): every frame's start-to-start
+        // interval in ms with "song" or "menu", to measure frame pacing (#198).
+        static std::FILE* frameTimes = [] { const char* f = SDL_getenv("GD06_FRAMETIMES"); return f ? std::fopen(f, "w") : nullptr; }();
+        static uint64_t lastFrameStart = 0;
+        if (frameTimes && lastFrameStart) std::fprintf(frameTimes, "%.3f %s\n", double(frameStart - lastFrameStart) / 1e6, song_ ? "song" : "menu"), std::fflush(frameTimes);
+        lastFrameStart = frameStart;
         frameWallMs_ = fixedFrameMs > 0 ? fixedFrameMs
                        : !prevFrameStartNs_ ? -1
                        : headlessFrameMs_ > 0 ? headlessFrameMs_

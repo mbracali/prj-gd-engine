@@ -781,6 +781,11 @@ void Particles::create(const venue::Vec3& pos, const qb::Value* params, double t
     // Type: flat 82427360, textureribbontrail 82427E08 (drawn), flatribbontrail
     // 82427A00 (none on the disc's swirls; drawn flat here) [C 824283D0].
     p.ribbon = keyOf(f("Type")) == K("textureribbontrail");
+    if (keyOf(f("Type")) == K("v")) {
+        p.vee = true;
+        p.alignTo = vec(f("align_to"), {0, 1, 0});
+        if (const qb::Struct* ps = structOf(f("params"))) p.flapCycle = std::max(0.1f, num(g_->field(*ps, K("cycleTime")), 0.5f));
+    }
     p.history = std::max(0, int(num(f("history"), 0)));
     {
         const venue::Vec3 rv = vec(f("rotvel"), {});
@@ -1165,6 +1170,48 @@ void Particles::draw(const venue::CamPose& cam, double ms) {
                     for (int j : {0, 1, 2, 0, 2, 3}) verts.push_back(q[j]);
                     nearP = farP, nearX = X, vNear = vFar;
                     ++ribbonSegments;
+                }
+                continue;
+            }
+            if (p.vee) {
+                // Two wings on a hinge along align_to through the particle,
+                // each `width` long and as tall, the texture's u from the
+                // hinge (0) to the tip (1); they face the particle's
+                // horizontal heading (its random yaw while it rises) and
+                // flap 15..75 degrees from flat every flapCycle [I].
+                venue::Vec3 A = p.alignTo;
+                const float al = std::sqrt(A[0] * A[0] + A[1] * A[1] + A[2] * A[2]);
+                if (al < 1e-6f) A = {0, 1, 0};
+                else for (float& c : A) c /= al;
+                const float yaw = kTwoPi * rnd(s.seed, uint64_t(i), 12) + 1.3f * at;
+                venue::Vec3 F{std::cos(yaw), 0, std::sin(yaw)};
+                // F made perpendicular to the hinge.
+                const float fa = F[0] * A[0] + F[1] * A[1] + F[2] * A[2];
+                for (size_t k = 0; k < 3; ++k) F[k] -= A[k] * fa;
+                const float fl = std::sqrt(F[0] * F[0] + F[1] * F[1] + F[2] * F[2]);
+                if (fl < 1e-6f) continue;
+                for (float& c : F) c /= fl;
+                const venue::Vec3 Sd{A[1] * F[2] - A[2] * F[1], A[2] * F[0] - A[0] * F[2], A[0] * F[1] - A[1] * F[0]};
+                const float ph = kTwoPi * (at / p.flapCycle + rnd(s.seed, uint64_t(i), 13));
+                const float open = (45.0f + 30.0f * std::sin(ph)) * 3.14159265f / 180.0f;
+                const float wl = 2.0f * hw;
+                for (int wing = 0; wing < 2 && verts.size() / 6 < kMaxParticles; ++wing) {
+                    const float sg = wing == 0 ? 1.0f : -1.0f;
+                    venue::Vec3 W;
+                    for (size_t k = 0; k < 3; ++k) W[k] = (Sd[k] * sg * std::cos(open) + F[k] * std::sin(open)) * wl;
+                    // Corners: hinge top (u 0, v 0), tip top (1, 0), tip bottom (1, 1), hinge bottom (0, 1).
+                    const venue::Vec3 cp[4] = {{pos[0] + A[0] * hw, pos[1] + A[1] * hw, pos[2] + A[2] * hw},
+                                               {pos[0] + A[0] * hw + W[0], pos[1] + A[1] * hw + W[1], pos[2] + A[2] * hw + W[2]},
+                                               {pos[0] - A[0] * hw + W[0], pos[1] - A[1] * hw + W[1], pos[2] - A[2] * hw + W[2]},
+                                               {pos[0] - A[0] * hw, pos[1] - A[1] * hw, pos[2] - A[2] * hw}};
+                    const float qu[4] = {0, 1, 1, 0}, qv[4] = {0, 0, 1, 1};
+                    PVtx q[4];
+                    for (int k = 0; k < 4; ++k) {
+                        for (size_t j = 0; j < 3; ++j) q[k].pos[j] = cp[k][j];
+                        std::memcpy(q[k].col, c8, 4);
+                        q[k].uv[0] = qu[k], q[k].uv[1] = qv[k];
+                    }
+                    for (int k : {0, 1, 2, 0, 2, 3}) verts.push_back(q[k]);
                 }
                 continue;
             }

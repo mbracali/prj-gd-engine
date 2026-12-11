@@ -128,6 +128,13 @@ public:
         // the particle's last `history` frames (82427E08) [C].
         bool ribbon = false;
         int history = 0;
+        // Type v (the Star Power bones / butterflies / bats): two wings
+        // hinged on align_to, flapping every params.cycleTime seconds
+        // (their updatescript's setparticlesize cycle) [C data; I: the look,
+        // from Xenia frames: red wings tumbling about Joe Perry].
+        bool vee = false;
+        venue::Vec3 alignTo{0, 1, 0};
+        float flapCycle = 0.5f;
     };
 
 private:
@@ -175,6 +182,9 @@ public:
     struct Tesla {
         venue::Vec3 start{}, end{};
         float width = 0.1f;
+        // Create's color (Do_StarPower_TeslaFX's teslaColor: (0.4 0.6 1)
+        // by default, (1 0.4 0.2) for Aerosmith's guitarist) [C scripts].
+        venue::Vec3 color{0.4f, 0.6f, 1.0f};
     };
     std::unordered_map<uint32_t, Tesla> teslas;
     uint64_t scriptedCreated = 0;

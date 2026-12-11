@@ -352,6 +352,7 @@ private:
 
     // Frame pacing (as gl_device.cpp: gd01 lesson L7).
     uint64_t paceNs_ = 0, nextFrameNs_ = 0;
+    int presentRepeat_ = 1;  // vsync at a multiple of the cap: each frame shown for this many refreshes (#198)
 };
 
 CoreDevice::~CoreDevice() {
@@ -1015,7 +1016,7 @@ SDL_Surface* CoreDevice::readPixels(int x, int y, int w, int h) {
 void CoreDevice::setFrameCap(int fps) {
     if (fps <= 0) {  // Unlimited: no vsync, no pacing
         dev_->setPresentMode(core::PresentMode::Immediate);
-        paceNs_ = 0, nextFrameNs_ = 0;
+        paceNs_ = 0, nextFrameNs_ = 0, presentRepeat_ = 1;
         return;
     }
     fps = std::max(fps, 30);
@@ -1027,8 +1028,22 @@ void CoreDevice::setFrameCap(int fps) {
     const char* driver = SDL_GetCurrentVideoDriver();
     const bool headless = driver && std::strcmp(driver, "offscreen") == 0;
     dev_->setPresentMode(interval > 0 ? core::PresentMode::Vsync : core::PresentMode::Immediate);
-    paceNs_ = headless || interval == 1 ? 0 : 1000000000ull / uint64_t(fps);
+    // A display at a whole multiple of the cap (60 on 120 Hz): the display
+    // paces. Each frame is presented `interval` times with vsync (FIFO), so it
+    // stays on screen for exactly that many refreshes, as a swap interval of 2
+    // would. Software pacing on our own clock drifted against the display's
+    // real rate (119.95 Hz) and showed frames for 1, 2 or 3 refreshes: the
+    // counter's 59 / 60 / 61 and visible judder (#198). Otherwise (no whole
+    // multiple) vsync is off and the clock paces alone.
+    // GD06_PACE_LEGACY (development aid, A/B): the old software pacing at a multiple.
+    static const bool legacy = SDL_getenv("GD06_PACE_LEGACY") != nullptr;
+    presentRepeat_ = !legacy && !headless && interval > 1 ? interval : 1;
+    paceNs_ = headless || (legacy ? interval == 1 : interval >= 1) ? 0 : 1000000000ull / uint64_t(fps);
     nextFrameNs_ = 0;
+    const SDL_DisplayMode* dm = SDL_GetCurrentDisplayMode(SDL_GetDisplayForWindow(window_));
+    SDL_Log("frame cap %d on a %.2f Hz display: %s", fps, dm ? double(dm->refresh_rate) : 0.0,
+            presentRepeat_ > 1 ? (std::to_string(presentRepeat_) + " refreshes a frame (vsync)").c_str()
+            : interval == 1 ? "vsync" : paceNs_ ? "paced by the clock" : "not paced");
 }
 
 void CoreDevice::endFrame() {
@@ -1047,7 +1062,8 @@ void CoreDevice::endFrame() {
         if (gamma_) presentGamma(*f);
         const CTarget* g = gamma_ ? targets_.get(gammaTarget_.id) : nullptr;
         const CTarget* shown = g ? g : targets_.get(frameTarget_.id);
-        dev_->present(textures_.get(shown->color.id)->tex, core::Rect{0, 0, shown->w, shown->h}, core::Filter::Linear, true);
+        for (int i = 0; i < presentRepeat_; ++i)
+            dev_->present(textures_.get(shown->color.id)->tex, core::Rect{0, 0, shown->w, shown->h}, core::Filter::Linear, true);
     }
     dev_->endFrame();
     coreFrameOpen_ = false;
