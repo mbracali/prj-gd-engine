@@ -6,6 +6,9 @@
 #include <cmath>
 #include <cstdlib>
 
+#include <SDL3/SDL_log.h>
+#include <SDL3/SDL_stdinc.h>
+
 #include "data/qbkey.h"
 #include "script/globals.h"
 
@@ -167,6 +170,8 @@ void LightShow::play(uint32_t snapshot, double t) {
     if (!list || list->type != qb::Type::Array || !list->arr) return;
     snapshot_ = snapshot;
     ++changes_;
+    static const bool logPlays = SDL_getenv("GD06_LIGHTOBJ_LOG") != nullptr;
+    if (logPlays) SDL_Log("lightshow: %.0f ms play %s (%zu entries)", t, qbkey::names().get(snapshot).c_str(), list->arr->values.size());
     for (const qb::Value& ev : list->arr->values) {
         const qb::Struct* e = structOf(&ev);
         if (!e) continue;

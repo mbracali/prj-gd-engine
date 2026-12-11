@@ -779,6 +779,8 @@ void VenueView::draw(const venue::CamPose& cam, const std::vector<venue::LightSt
             }
             const auto& gl = groupIn[size_t(it->group)];
             const venue::Vec3 cc = centreOf(it);
+            gh3shader::ObjectConstants logCopy;
+            gh3shader::ObjectConstants* logObj = &obj;
             if (it->housing >= 0) {
                 gh3shader::ObjectConstants ho = obj;
                 const gfx::Mat4& w = worldOfHousing(it->housing);
@@ -787,6 +789,7 @@ void VenueView::draw(const venue::CamPose& cam, const std::vector<venue::LightSt
                 ho.setMatrix(gh3shader::kRegWorldViewProj, viewProjM * w, 4);
                 gh3shader::lightObject(gl.data(), gl.size(), {cc[0], cc[1], cc[2]}, ho);
                 gc.uniforms[3] = d.stageUniforms(&ho, sizeof ho);
+                logCopy = ho, logObj = &logCopy;
             } else if (gfx::Mat4 mw; it->node >= 0 && motion_ && motion_(v_->nodes[size_t(it->node)].name, mw)) {
                 gh3shader::ObjectConstants ho = obj;
                 ho.setMatrix(gh3shader::kRegWorld, mw, 4);
@@ -795,9 +798,26 @@ void VenueView::draw(const venue::CamPose& cam, const std::vector<venue::LightSt
                 const gfx::Vec3 mc = mw.transformPoint({cc[0], cc[1], cc[2]});
                 gh3shader::lightObject(gl.data(), gl.size(), mc, ho);
                 gc.uniforms[3] = d.stageUniforms(&ho, sizeof ho);
+                logCopy = ho, logObj = &logCopy;
             } else {
                 gh3shader::lightObject(gl.data(), gl.size(), {cc[0], cc[1], cc[2]}, obj);
                 gc.uniforms[3] = {&obj, sizeof obj, 0};
+            }
+            if (gh3shader::ObjectConstants* lo = logObj) {
+                // GD06_LIGHTOBJ_LOG=<song ms> (development aid): each static
+                // mesh's light constants once, at the first frame from then.
+                static const double logAt = SDL_getenv("GD06_LIGHTOBJ_LOG") ? std::atof(SDL_getenv("GD06_LIGHTOBJ_LOG")) : -1;
+                static double loggedAt = -1;
+                if (logAt >= 0 && nowMs >= logAt && (loggedAt < 0 || loggedAt == nowMs) && it->count > 300) {
+                    loggedAt = nowMs;
+                    const float* a = lo->reg(gh3shader::kRegAmbient);
+                    const float* dc = lo->reg(gh3shader::kRegDirLight0 + 1);
+                    const float* s0 = lo->reg(gh3shader::kRegShLight0);
+                    SDL_Log("lightobj %.0f %s node %s grp %s tris %u c (%.1f %.1f %.1f) amb %.2f %.2f %.2f dir0 %.2f %.2f %.2f w %.2f sh0 %.2f %.2f %.2f n %zu",
+                            nowMs, qbkey::names().get(it->shaderKey).c_str(), it->node >= 0 ? qbkey::names().get(v_->nodes[size_t(it->node)].name).c_str() : "-",
+                            qbkey::names().get(groups_[size_t(it->group)]).c_str(), it->count / 3, cc[0], cc[1], cc[2], a[0], a[1], a[2], dc[0], dc[1],
+                            dc[2], dc[3], s0[0], s0[1], s0[2], gl.size());
+                }
             }
             for (int k = 0; k < 16; ++k) gc.textures[k] = mats_[mi].tex[k];
             for (int k = 0; k < 14; ++k)

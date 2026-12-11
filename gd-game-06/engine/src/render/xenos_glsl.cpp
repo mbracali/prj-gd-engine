@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: LicenseRef-GDE-PolyForm-NC-1.0.0-plus-terms
 // Guitar Dream Engine, https://github.com/mbracali/prj-gd-engine. See LICENSE and LICENSE-ADDITIONAL-TERMS.md.
+#include <cstdlib>
 #include "render/xenos_glsl.h"
 
 #include <algorithm>
@@ -424,6 +425,14 @@ void Translator::fetch(const uint32_t* w, uint32_t address) {
         // LOD / gradient queries and overrides (special effects only): no-ops.
         return;
     }
+    // GD06_LM_SCALE=<k> (development aid, #199): the static light map
+    // (sampler m_sampShadowMap) read x k. [I] Open: whether GH3 fetches it
+    // with an exponent bias (the fetch constant's exp_adjust; the files' is
+    // 0); x 2 brings z_MaxsKC's floor close to the original's frames.
+    if (op == 1 && pixel_)
+        if (const char* ls = std::getenv("GD06_LM_SCALE"))
+            for (const matlib::Constant& c : s_.constants)
+                if (c.set == 3 && c.name == "m_sampShadowMap" && c.reg == bits(w[0], 20, 5)) value = "(" + value + " * " + std::string(ls) + ")";
     std::string stmt = "{ vec4 f = " + value + "; ";
     for (int k = 0; k < 4; ++k) {
         const uint32_t c = (dsw >> (3 * k)) & 7;
