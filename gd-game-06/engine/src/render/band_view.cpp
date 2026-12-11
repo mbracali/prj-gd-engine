@@ -708,6 +708,16 @@ void BandView::draw(const venue::CamPose& cam, const std::vector<Instance>& inst
                 gc.state.depthFunc = gfx::CompareFunc::LessEqual;
                 gc.state.alphaWrite = writeAlpha_;
                 gc.state.stencilTest = mesh.stencil >= 0 && !shadowPass_;
+                if (mesh.stencil == 1 && !shadowPass_) {
+                    // GD06_BLOOMLOG=1 (development aid): the band's stencil-1 (bloom source) draws, a few frames.
+                    static int bLeft = SDL_getenv("GD06_BLOOMLOG") ? 40 : 0;
+                    if (bLeft > 0) {
+                        --bLeft;
+                        const bandanim::Vec o = bandanim::xform(in.root, {0, 0, 0});
+                        SDL_Log("bloomlog band member %d mesh %d root (%.3f %.3f %.3f) %s", in.member, int(&mesh - m.meshes.data()), o.x, o.y, o.z,
+                                mesh.gh3->name.c_str());
+                    }
+                }
                 gc.state.stencilFunc = gfx::CompareFunc::Always;
                 gc.state.stencilRef = uint8_t(std::max<int>(0, mesh.stencil));
                 gc.state.stencilWriteMask = gc.state.stencilTest ? 0xFF : 0;

@@ -114,6 +114,7 @@ private:
         bool flare = false;       // the Flare template
         uint32_t shaderKey = 0;   // the material's template
         bool meshLog = false;     // GD06_MESHLOG's mesh (development aid)
+        uint32_t sector = 0;      // its sector's name (GD06_BLOOMLOG, development aid)
         venue::Vec3 center{};
         venue::Vec3 sphereCenter{};  // the mesh's bounding sphere (scene data), placed
         float radius = 0;            // its radius (the technique rule's view depth)

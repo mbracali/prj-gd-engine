@@ -334,6 +334,9 @@ bool VenueView::init(gfx::RenderDevice& dev, const Disc& disc, const venue::Venu
             it.drawOrder = mat->d4;
             it.stencil = (mat->cc & 0x80) ? -1 : int8_t(mat->dc & 1);
             if (it.stencil == 1) ++stats_.bloomMeshes;
+            if (SDL_getenv("GD06_BLOOMLOG_MAT"))  // development aid: the material words behind the stencil
+                SDL_Log("bloommat %s mat %08x cc %08x d8 %08x dc %08x e8 %08x c8 %08x d0 %08x", qbkey::names().get(secKey).c_str(), mat->key, mat->cc, mat->d8,
+                        mat->dc, mat->e8, mat->c8, mat->d0);
             // 823DC180: the blend from +0xd8 (0 opaque, 1 SRC_ALPHA / ONE, 2 its
             // reverse subtract, 3 SRC_ALPHA / ONE_MINUS_SRC_ALPHA, 7 ONE / ONE);
             // +0xcc: 8 cull none, 0x20 no z write, 0x40 no alpha test (else
@@ -352,6 +355,7 @@ bool VenueView::init(gfx::RenderDevice& dev, const Disc& disc, const venue::Venu
             it.unlit = it.mode == Mode::Add;
             it.flare = mat->shader == K("Flare");
             it.shaderKey = mat->shader;
+            it.sector = secKey;
             // GH3's template: material constants c0.. of both stages, textures in sampler order.
             if (gh3_.ready()) {
                 if (const gh3shader::Program* gp = gh3_.get(mat->shader)) {
@@ -891,6 +895,18 @@ void VenueView::draw(const venue::CamPose& cam, const std::vector<venue::LightSt
                             nowMs, qbkey::names().get(it->shaderKey).c_str(), it->node >= 0 ? qbkey::names().get(v_->nodes[size_t(it->node)].name).c_str() : "-",
                             qbkey::names().get(groups_[size_t(it->group)]).c_str(), it->count / 3, cc[0], cc[1], cc[2], a[0], a[1], a[2], dc[0], dc[1],
                             dc[2], dc[3], s0[0], s0[1], s0[2], gl.size(), qbkey::names().get(gh3shader::lastKeyLight()).c_str());
+                }
+            }
+            static const bool bloomLogAll = SDL_getenv("GD06_BLOOMLOG_ALL") != nullptr;  // GD06_BLOOMLOG for every draw
+            if (it->stencil == 1 || bloomLogAll) {
+                // GD06_BLOOMLOG=<song ms> (development aid): the stencil-1 (bloom source) draws once, at the first frame from then.
+                static const double bAt = SDL_getenv("GD06_BLOOMLOG") ? std::atof(SDL_getenv("GD06_BLOOMLOG")) : -1;
+                static double bDone = -1;
+                if (bAt >= 0 && nowMs >= bAt && (bDone < 0 || bDone == nowMs)) {
+                    bDone = nowMs;
+                    SDL_Log("bloomlog %.0f: %s stencil %d light (%.3f %.3f %.3f) sphere (%.3f %.3f %.3f r %.2f) %s tris %u", nowMs, qbkey::names().get(it->sector).c_str(), int(it->stencil),
+                            cc[0], cc[1], cc[2], it->sphereCenter[0], it->sphereCenter[1], it->sphereCenter[2], it->radius,
+                            it->gh3 ? it->gh3->name.c_str() : "-", it->count / 3);
                 }
             }
             if (it->meshLog) {

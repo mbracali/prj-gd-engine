@@ -1078,6 +1078,8 @@ void VenueStage::draw(double ms) {
         else p.dof.blurRadius *= kBokeh[std::min(post.bokeh, 4)];
         if (!post.original) p.bloom.on = false, p.brightSat[0].on = p.brightSat[1].on = false;  // Remove All Effects
         if (!post.gameBloom) p.bloom.on = false;  // Enhanced > Bloom: None
+        // GD06_BLOOM=0 (development aid): GH3's simple_bloom off, to measure its halo.
+        if (static const bool noBloom = SDL_getenv("GD06_BLOOM") && SDL_getenv("GD06_BLOOM")[0] == '0'; noBloom) p.bloom.on = false;
         VenueView::jitterX = VenueView::jitterY = 0;
         bool chained = false;
         if (chain && enh_) {
