@@ -544,32 +544,36 @@ bool VenueView::init(gfx::RenderDevice& dev, const Disc& disc, const venue::Venu
         rayIb_ = dev.createBuffer(gfx::BufferKind::Index, ri.size() * sizeof(uint32_t), ri.data(), false);
         rayCount_ = uint32_t(ri.size());
     }
-    // The pools' plane: one height for every pool of the venue, 1 cm over the
-    // stage floor [M lab r8: y 0.02841 at Max's KC, 0.01261 at Nipmuc, for
-    // every pool and frame; the floor under the band is 0.0184 and 0.0026 in
-    // the zones' scenes. I: the floor is found under the guitarist's start
-    // waypoint, the highest opaque level surface within 0.5 m of it].
-    poolY_ = 0.01f;
-    if (!projectors_.empty())
-        if (const venue::Node* g = v.node(v.key("_TRG_Waypoint_Guitarist_Start"))) {
-            const float px = g->pos[0], pz = g->pos[2];
-            float best = -1e30f;
-            for (const Item& it : items_) {
-                if (it.housing >= 0 || it.card || it.mode != Mode::Opaque) continue;
-                for (uint32_t i = it.first; i + 2 < it.first + it.count; i += 3) {
-                    const Vtx &a = verts[idx[i]], &b = verts[idx[i + 1]], &c = verts[idx[i + 2]];
-                    const float e1x = b.pos[0] - a.pos[0], e1z = b.pos[2] - a.pos[2], e2x = c.pos[0] - a.pos[0], e2z = c.pos[2] - a.pos[2];
-                    const float det = e1x * e2z - e2x * e1z;
-                    if (std::fabs(det) < 1e-9f) continue;
-                    const float qx = px - a.pos[0], qz = pz - a.pos[2];
-                    const float u = (qx * e2z - e2x * qz) / det, w = (e1x * qz - qx * e1z) / det;
-                    if (u < 0 || w < 0 || u + w > 1) continue;
-                    const float y = a.pos[1] + u * (b.pos[1] - a.pos[1]) + w * (c.pos[1] - a.pos[1]);
-                    if (std::fabs(y - g->pos[1]) <= 0.5f) best = std::max(best, y);
+    // The pools' plane (research r9 Q3): y = H + 0.01, H the bounding-sphere
+    // centre height of the first sub-mesh of the venue's last `rendermethod =
+    // $stage` node, in node-array order (Max's KC G_RM_Stage_Floor 0.01841,
+    // Nipmuc StageFloor 0.00261 [M lab r9]). [I: a venue without one keeps
+    // 0; the original keeps the previous venue's value.]
+    {
+        float stageH = 0;
+        int stageNode = -1;
+        for (size_t ni = 0; ni < v.nodes.size(); ++ni) {
+            const venue::Node& n = v.nodes[ni];
+            if (!n.st) continue;
+            const qb::Value* rm = n.st->find(K("rendermethod"));
+            if (!rm || (rm->type != qb::Type::Key && rm->type != qb::Type::KeyPtr) || rm->key != K("stage")) continue;
+            for (const venue::Part& part : v.parts) {
+                bool found = false;
+                for (size_t si = 0; si < part.scene.sectors.size() && !found; ++si) {
+                    const scene::Sector& sec = part.scene.sectors[si];
+                    if (part.sectorNode[si] != int(ni) || !sec.meshCount || sec.firstMesh >= part.scene.meshes.size()) continue;
+                    const auto& sp = part.scene.meshes[sec.firstMesh].sphere;
+                    stageH = xf(part.sectorLocal[si] ? &n : nullptr, {sp[0], sp[1], sp[2]})[1];
+                    stageNode = int(ni);
+                    found = true;
                 }
+                if (found) break;
             }
-            if (best > -1e29f) poolY_ = best + 0.01f;
         }
+        poolY_ = stageH + 0.01f;
+        if (stageNode >= 0 && !projectors_.empty())
+            SDL_Log("venue %s: pool plane from %s, H %.5f", v.zone.c_str(), qbkey::names().get(v.nodes[size_t(stageNode)].name).c_str(), stageH);
+    }
     if (!projectors_.empty()) SDL_Log("venue %s: %llu projector pools, plane y %.4f", v.zone.c_str(), (unsigned long long)projectors_.size(), poolY_);
     // The projectors' quads: 4 vertices each (position, TEXCOORD0), rewritten every frame.
     if (!projectors_.empty()) {

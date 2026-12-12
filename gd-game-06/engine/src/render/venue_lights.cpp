@@ -67,10 +67,38 @@ void LightShow::init(const Venue& v, const Globals& g, const Chart& chart, size_
         h.innerRadius = num(n.st->find(K("innerradius")), 0), h.range = num(n.st->find(K("range")), 0);
         h.density = num(n.st->find(K("volumedensity")), 0);
         HousingTarget& ht = housings_[n.name] = HousingTarget{h, h, 0, 0};
+        ht.posFrom = ht.posTo = h.pos, ht.rotFrom = ht.rotTo = h.rot;
+        ht.followPos = h.pos;
         ht.follow = keyOf(n.st->find(K("followtarget")));
+        if (ht.follow == K("none")) ht.follow = 0;
+        const uint32_t pt = keyOf(n.st->find(K("projectortype")));
+        ht.projector = pt && pt != K("none");
         for (const qb::Item& it : n.st->items)  // the bare flag $ignoresnapshotpositions
             if (it.name == 0 && it.value.type == qb::Type::Key && it.value.key == K("ignoresnapshotpositions")) ht.ignorePositions = true;
     }
+    // lightvolume_follow (global): the follow housings' allowedradius signal
+    // and driftlerpmap [(out0, out1), (in0, in1)] (research r9 Q2).
+    follow_.clear();
+    followMs_ = -1e18;
+    if (const qb::Struct* lf = structOf(g.find(K("lightvolume_follow")))) {
+        if (const qb::Struct* ar = structOf(lf->find(K("allowedradius")))) {
+            followAmp_ = num(ar->find(K("amplitude")), followAmp_);
+            followCenter_ = num(ar->find(K("center")), followCenter_);
+            followPeriod_ = num(ar->find(K("periodbase")), followPeriod_);
+            if (const qb::Value* m = ar->find(K("multiples")); m && m->type == qb::Type::Array && m->arr && !m->arr->values.empty()) {
+                followMultiples_.clear();
+                for (const qb::Value& x : m->arr->values) followMultiples_.push_back(x.number());
+            }
+        }
+        if (const qb::Value* dm = lf->find(K("driftlerpmap")); dm && dm->type == qb::Type::Array && dm->arr && dm->arr->values.size() >= 2) {
+            const qb::Value &o = dm->arr->values[0], &in = dm->arr->values[1];
+            if (o.type == qb::Type::Pair && in.type == qb::Type::Pair)
+                driftOut0_ = o.f[0], driftOut1_ = o.f[1], driftIn0_ = in.f[0], driftIn1_ = in.f[1];
+        }
+    }
+    if (SDL_getenv("GD06_FOLLOW_LOG"))
+        SDL_Log("lightshow: follow radius %.3f + %.3f, period %.4f, %zu multiples; drift %.2f..%.2f -> %.2f..%.2f", followCenter_, followAmp_,
+                followPeriod_, followMultiples_.size(), driftIn0_, driftIn1_, driftOut0_, driftOut1_);
     // Progression_SetProgressionNodeFlags outside an encore / the 3.5 tier
     // change: LS_ALWAYS, LS_3_5_PRE and LS_ENCORE_PRE on [C scripts; I: the
     // quickplay values]; LightShow_InitEventMappings: LS_SPOTLIGHT_GUITARIST on.
@@ -164,7 +192,19 @@ std::vector<size_t> LightShow::snapshotLights(uint32_t snapshot, size_t n) const
     return out;
 }
 
-void LightShow::play(uint32_t snapshot, double t) {
+Vec3 LightShow::tint(const Vec3& sc) const {
+    // c + w (o - c), scaled to |c| (r, g, b), each channel clamped to [0, 1].
+    Vec3 c;
+    for (size_t k = 0; k < 3; ++k) c[k] = sc[k] + overrideMix_ * (overrideColor_[k] - sc[k]);
+    const float ls = std::sqrt(sc[0] * sc[0] + sc[1] * sc[1] + sc[2] * sc[2]);
+    const float lc = std::sqrt(c[0] * c[0] + c[1] * c[1] + c[2] * c[2]);
+    if (lc > 0)
+        for (size_t k = 0; k < 3; ++k) c[k] *= ls / lc;
+    for (size_t k = 0; k < 3; ++k) c[k] = std::clamp(c[k], 0.0f, 1.0f);
+    return c;
+}
+
+void LightShow::play(uint32_t snapshot, double t, bool positions) {
     // LightShow_PlaySnapshot: each entry sets one light (lightchecksum) to
     // light_setparams (821B4950): r g b / 255, intensity, specularintensity,
     // shadowintensity; FarAttenStart / End are not applied (the scripts'
@@ -176,36 +216,62 @@ void LightShow::play(uint32_t snapshot, double t) {
     snapshot_ = snapshot;
     ++changes_;
     static const bool logPlays = SDL_getenv("GD06_LIGHTOBJ_LOG") != nullptr;
-    if (logPlays) SDL_Log("lightshow: %.0f ms play %s (%zu entries)", t, qbkey::names().get(snapshot).c_str(), list->arr->values.size());
+    if (logPlays)
+        SDL_Log("lightshow: %.0f ms play %s (%zu entries)%s%s", t, qbkey::names().get(snapshot).c_str(), list->arr->values.size(),
+                positions ? " positions" : "", override_ ? " override" : "");
     for (const qb::Value& ev : list->arr->values) {
         const qb::Struct* e = structOf(&ev);
         if (!e) continue;
-        // A housing entry: pos, Quat, radii, range, volume and projector
-        // colours (0..255) [C data: the zones' snapshots; I: blended like the lights].
+        // A housing entry (research r9 Q1): the seven light-volume fields
+        // always (a missing key keeps the current value), both colours
+        // tinted by the colour override; pos / Quat only when played with
+        // positions, the housing has neither $ignoresnapshotpositions nor a
+        // followtarget, and the light stays on. Each blends from its current
+        // value over the show's blend time (smoothstep).
         if (const uint32_t hs = keyOf(e->find(K("housingchecksum")))) {
             auto it = housings_.find(hs);
             if (it == housings_.end()) continue;
             HousingTarget& h = it->second;
-            h.from = housingAt(h, t);
-            if (const qb::Value* p = e->find(K("pos")); p && p->type == qb::Type::Vector && !h.ignorePositions) h.to.pos = {p->f[0], p->f[1], p->f[2]};
-            if (const qb::Value* q = e->find(K("Quat")); q && q->type == qb::Type::Vector) {
-                const float w2 = 1.0f - q->f[0] * q->f[0] - q->f[1] * q->f[1] - q->f[2] * q->f[2];
-                h.to.rot = {q->f[0], q->f[1], q->f[2], std::sqrt(std::max(0.0f, w2))};
+            const HousingState cur = housingAt(h, t);
+            h.from = cur;
+            h.to = cur;
+            h.to.startRadius = num(e->find(K("startradius")), cur.startRadius);
+            h.to.endRadius = num(e->find(K("endradius")), cur.endRadius);
+            h.to.innerRadius = num(e->find(K("innerradius")), cur.innerRadius);
+            h.to.range = num(e->find(K("range")), cur.range);
+            h.to.density = num(e->find(K("volumedensity")), cur.density);
+            auto colour = [&](const char* arr, const char* r, const char* g, const char* b, const Vec3& c) {
+                if (const qb::Value* a = e->find(K(arr)); a && a->type == qb::Type::Array && a->arr && a->arr->values.size() >= 3)
+                    return Vec3{a->arr->values[0].number() / 255.0f, a->arr->values[1].number() / 255.0f, a->arr->values[2].number() / 255.0f};
+                return Vec3{num(e->find(K(r)), c[0] * 255) / 255.0f, num(e->find(K(g)), c[1] * 255) / 255.0f, num(e->find(K(b)), c[2] * 255) / 255.0f};
+            };
+            h.to.volumeColor = colour("volumecolor", "volumecolorred", "volumecolorgreen", "volumecolorblue", cur.volumeColor);
+            h.to.projectorColor = colour("projectorcolor", "projectorcolorred", "projectorcolorgreen", "projectorcolorblue", cur.projectorColor);
+            const bool entryColours = e->find(K("volumecolor")) || e->find(K("volumecolorred")) || e->find(K("projectorcolor")) ||
+                                      e->find(K("projectorcolorred"));
+            if (entryColours && override_ && perf_ != Performance::Poor && !overrideExclude_.count(hs)) {
+                h.to.volumeColor = tint(h.to.volumeColor);
+                h.to.projectorColor = tint(h.to.projectorColor);
             }
-            h.to.startRadius = num(e->find(K("startradius")), h.to.startRadius);
-            h.to.endRadius = num(e->find(K("endradius")), h.to.endRadius);
-            h.to.innerRadius = num(e->find(K("innerradius")), h.to.innerRadius);
-            h.to.range = num(e->find(K("range")), h.to.range);
-            h.to.density = num(e->find(K("volumedensity")), h.to.density);
-            h.to.volumeColor = {num(e->find(K("volumecolorred")), h.to.volumeColor[0] * 255) / 255.0f,
-                                num(e->find(K("volumecolorgreen")), h.to.volumeColor[1] * 255) / 255.0f,
-                                num(e->find(K("volumecolorblue")), h.to.volumeColor[2] * 255) / 255.0f};
-            h.to.projectorColor = {num(e->find(K("projectorcolorred")), h.to.projectorColor[0] * 255) / 255.0f,
-                                   num(e->find(K("projectorcolorgreen")), h.to.projectorColor[1] * 255) / 255.0f,
-                                   num(e->find(K("projectorcolorblue")), h.to.projectorColor[2] * 255) / 255.0f};
             h.start = t;
             h.blend = timeEnabled_ ? blend_ : num(e->find(K("time")), 0.0f);
             h.motion = timeEnabled_ ? 0 : keyOf(e->find(K("motion")));
+            const Vec3 pc = h.to.projectorColor;
+            const bool on = h.to.density > 0 || (h.projector && (pc[0] > 0 || pc[1] > 0 || pc[2] > 0));
+            if (positions && !h.ignorePositions && !h.follow && on) {
+                const qb::Value* p = e->find(K("pos"));
+                const qb::Value* q = e->find(K("Quat"));
+                if ((p && p->type == qb::Type::Vector) || (q && q->type == qb::Type::Vector)) {
+                    h.posFrom = cur.pos, h.rotFrom = cur.rot;
+                    if (p && p->type == qb::Type::Vector) h.posTo = {p->f[0], p->f[1], p->f[2]};
+                    else h.posTo = cur.pos;
+                    if (q && q->type == qb::Type::Vector) {
+                        const float w2 = 1.0f - q->f[0] * q->f[0] - q->f[1] * q->f[1] - q->f[2] * q->f[2];
+                        h.rotTo = {q->f[0], q->f[1], q->f[2], std::sqrt(std::max(0.0f, w2))};
+                    } else h.rotTo = cur.rot;
+                    h.posStart = t, h.posBlend = h.blend, h.posMotion = h.motion;
+                }
+            }
             continue;
         }
         const uint32_t light = keyOf(e->find(K("lightchecksum")));
@@ -223,16 +289,7 @@ void LightShow::play(uint32_t snapshot, double t) {
             // The colour override (stage.md R2-3), at the play, unless the
             // light is excluded or the performance is poor: c = s + w (o - s),
             // scaled to |s| (r, g, b), each channel clamped to [0, 1].
-            if (override_ && perf_ != Performance::Poor && !overrideExclude_.count(light)) {
-                const Vec3 sc = tg.to.color;
-                Vec3 c;
-                for (size_t k = 0; k < 3; ++k) c[k] = sc[k] + overrideMix_ * (overrideColor_[k] - sc[k]);
-                const float ls = std::sqrt(sc[0] * sc[0] + sc[1] * sc[1] + sc[2] * sc[2]);
-                const float lc = std::sqrt(c[0] * c[0] + c[1] * c[1] + c[2] * c[2]);
-                if (lc > 0)
-                    for (size_t k = 0; k < 3; ++k) c[k] *= ls / lc;
-                for (size_t k = 0; k < 3; ++k) tg.to.color[k] = std::clamp(c[k], 0.0f, 1.0f);
-            }
+            if (override_ && perf_ != Performance::Poor && !overrideExclude_.count(light)) tg.to.color = tint(tg.to.color);
             tg.start = t;
             // Blend time disabled (strobe): the entry's own time (default 0) and motion (R2-2).
             tg.blend = timeEnabled_ ? blend_ : num(e->find(K("time")), 0.0f);
@@ -259,7 +316,7 @@ void LightShow::cycle(double t, bool positions) {
         if (n > 1 && vals[k].key == savedSnapshot_) k = (k + 1) % n;
         if (n > 2 && vals[k].key == snapshot_) k = (k + 1) % n;
     }
-    play(vals[k].key, t);
+    play(vals[k].key, t, positions);
     if (positions) savedSnapshot_ = vals[k].key;
     counter_ = k + 1;
 }
@@ -360,7 +417,7 @@ void LightShow::applyNote(const ChartEvent& e, double t) {
                 if (strobeAway_) cycle(t, false);
                 else if (strobeBase_) {
                     strobeOn_ = true;
-                    play(strobeBase_, t);
+                    play(strobeBase_, t, false);
                     strobeOn_ = false;
                 }
             }
@@ -381,45 +438,77 @@ void LightShow::update(double ms, const PerfTimeline& perf) {
     // this frame's is kept (lights 98 against 97 of 104).
     const double check = ms;
     now_ = std::max(now_, ms);
+    if (followMs_ > -1e17 && ms > followMs_) stepFollow(ms - followMs_);
+    followMs_ = std::max(followMs_, ms);
     runScript(now_);
     while (perfAt_ < perf.changes.size() && perf.changes[perfAt_].first <= ms) setParams(mood_, perf.changes[perfAt_++].second, now_);
     while (noteAt_ < notes_.size() && double(notes_[noteAt_].time) - (offsetMs_ + gemOffsetMs_) <= check) applyNote(notes_[noteAt_++], now_);
 }
 
 HousingState LightShow::housingAt(const HousingTarget& h, double t) const {
-    // The lights' blend (stage.md R2-2) [I: the housings blend the same way].
+    // The volume block and the position morph, each on its own blend (research r9 1.2, 1.4).
     const float s = progress(h.start, h.blend, h.motion, t);
-    if (s >= 1.0f) return h.to;
-    auto mix = [s](float a, float b) { return a + (b - a) * s; };
+    auto mixf = [](float a, float b, float f) { return a + (b - a) * f; };
     HousingState r = h.to;
-    for (size_t k = 0; k < 3; ++k) {
-        r.pos[k] = mix(h.from.pos[k], h.to.pos[k]);
-        r.volumeColor[k] = mix(h.from.volumeColor[k], h.to.volumeColor[k]);
-        r.projectorColor[k] = mix(h.from.projectorColor[k], h.to.projectorColor[k]);
+    if (s < 1.0f) {
+        for (size_t k = 0; k < 3; ++k) {
+            r.volumeColor[k] = mixf(h.from.volumeColor[k], h.to.volumeColor[k], s);
+            r.projectorColor[k] = mixf(h.from.projectorColor[k], h.to.projectorColor[k], s);
+        }
+        r.startRadius = mixf(h.from.startRadius, h.to.startRadius, s), r.endRadius = mixf(h.from.endRadius, h.to.endRadius, s);
+        r.innerRadius = mixf(h.from.innerRadius, h.to.innerRadius, s), r.range = mixf(h.from.range, h.to.range, s);
+        r.density = mixf(h.from.density, h.to.density, s);
     }
-    // nlerp of the rotation (shortest way).
-    Quat a = h.from.rot, b = h.to.rot;
+    const float m = progress(h.posStart, h.posBlend, h.posMotion, t);
+    if (m >= 1.0f) {
+        r.pos = h.posTo, r.rot = h.rotTo;
+        return r;
+    }
+    for (size_t k = 0; k < 3; ++k) r.pos[k] = mixf(h.posFrom[k], h.posTo[k], m);
+    // nlerp of the rotation (shortest way) [I].
+    Quat a = h.rotFrom, b = h.rotTo;
     const float d = a[0] * b[0] + a[1] * b[1] + a[2] * b[2] + a[3] * b[3];
     if (d < 0) b = {-b[0], -b[1], -b[2], -b[3]};
     float len = 0;
-    for (size_t k = 0; k < 4; ++k) r.rot[k] = mix(a[k], b[k]), len += r.rot[k] * r.rot[k];
+    for (size_t k = 0; k < 4; ++k) r.rot[k] = mixf(a[k], b[k], m), len += r.rot[k] * r.rot[k];
     len = std::sqrt(std::max(len, 1e-12f));
     for (float& c : r.rot) c /= len;
-    r.startRadius = mix(h.from.startRadius, h.to.startRadius), r.endRadius = mix(h.from.endRadius, h.to.endRadius);
-    r.innerRadius = mix(h.from.innerRadius, h.to.innerRadius), r.range = mix(h.from.range, h.to.range);
-    r.density = mix(h.from.density, h.to.density);
     return r;
+}
+
+void LightShow::stepFollow(double dtMs) {
+    // research r9 Q2: per game frame, the housing's x / z close on the
+    // target's pelvis: no move inside 0.2 R (R the allowedradius signal,
+    // its phase stepped first), up to 40 % of the gap from 0.7 R.
+    static const bool log = SDL_getenv("GD06_FOLLOW_LOG") != nullptr;
+    for (auto& [name, h] : housings_) {
+        if (!h.follow) continue;
+        h.phase += float(dtMs / 1000.0 * 60.0 * double(followPeriod_) * M_PI);
+        h.phase = std::fmod(h.phase, float(2 * M_PI));
+        auto f = follow_.find(h.follow);
+        if (f == follow_.end()) continue;
+        const Vec3& T = f->second;
+        const float dx = T[0] - h.followPos[0], dz = T[2] - h.followPos[2];
+        const float d = std::sqrt(dx * dx + dz * dz);
+        if (d < 1e-6f) continue;
+        float sig = 0;
+        for (float mlt : followMultiples_) sig += std::sin(h.phase * mlt) / mlt;
+        const float R = followCenter_ + followAmp_ * sig;
+        const float u = std::clamp((d / std::max(R, 1e-6f) - driftIn0_) / std::max(driftIn1_ - driftIn0_, 1e-6f), 0.0f, 1.0f);
+        const float k = driftOut0_ + (driftOut1_ - driftOut0_) * u;
+        h.followPos[0] += k * dx, h.followPos[2] += k * dz;
+        if (log && k > 0)
+            SDL_Log("follow %.0f %s: pelvis (%.3f %.3f) R %.3f d %.3f k %.3f -> (%.3f %.3f)", followMs_, qbkey::names().get(name).c_str(), T[0], T[2], R,
+                    d, k, h.followPos[0], h.followPos[2]);
+    }
 }
 
 bool LightShow::housing(uint32_t node, double ms, HousingState& out) const {
     auto it = housings_.find(node);
     if (it == housings_.end()) return false;
     out = housingAt(it->second, ms);
-    // followtarget: over the target (Guitarist_HotSpot01 at Max's KC 30 s is
-    // at x, z (-0.46, -3.72), on the guitarist, at its own height 5.09) [M lab
-    // r8; I: the point taken on the target].
-    if (it->second.follow)
-        if (auto f = follow_.find(it->second.follow); f != follow_.end()) out.pos[0] = f->second[0], out.pos[2] = f->second[2];
+    // followtarget: its chased x / z (stepFollow), its own height (research r9 Q2).
+    if (it->second.follow) out.pos[0] = it->second.followPos[0], out.pos[2] = it->second.followPos[2];
     return true;
 }
 

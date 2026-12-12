@@ -154,7 +154,7 @@ private:
     gfx::BufferId coneVb_, coneIb_, rayVb_, rayIb_;
     uint32_t rayCount_ = 0;
     gfx::BufferId projVb_, projIb_;
-    float poolY_ = 0.01f;  // the pools' plane: the stage floor under the guitarist's start + 1 cm
+    float poolY_ = 0.01f;  // the pools' plane: the last $stage node's first sub-mesh sphere centre y + 1 cm (research r9 Q3)
     gh3shader::Programs gh3_;
     std::function<bool(uint32_t, gfx::Mat4&)> motion_;
     std::function<int(uint32_t)> visible_;

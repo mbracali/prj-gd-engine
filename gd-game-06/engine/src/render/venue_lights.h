@@ -66,8 +66,8 @@ public:
     // A light housing node's state at song time `ms` (false: not a housing).
     bool housing(uint32_t node, double ms, HousingState& out) const;
     // A followtarget housing (the hotspots on Guitarist / Bassist / vocalist):
-    // the target's current position; the housing keeps its own height and
-    // aim and takes the target's x and z.
+    // the target's bone_pelvis world position this frame (its origin when it
+    // has no pelvis); the housings following it chase it in update().
     void setFollowPos(uint32_t target, const Vec3& pos) { follow_[target] = pos; }
     uint32_t mood() const { return mood_; }
     int snapshotChanges() const { return changes_; }
@@ -109,7 +109,12 @@ private:
     // the frame before (research r6 3.3).
     void runScript(double t);
     bool cyclesOnEvents() const;
-    void play(uint32_t snapshot, double t);
+    // `positions`: played with usesnapshotpositions (the housings' pos / Quat, research r9 1.4).
+    void play(uint32_t snapshot, double t, bool positions);
+    // The override tint (stage.md R2-3, research r9 1.3) of a target colour.
+    Vec3 tint(const Vec3& c) const;
+    // The follow housings' chase, one game frame of `dtMs` (research r9 Q2).
+    void stepFollow(double dtMs);
     const qb::Value* modeEntry() const;
     void setStateFlags();
     LightState at(size_t i, double t) const;
@@ -146,15 +151,31 @@ private:
     };
     std::unordered_map<uint32_t, Pending> pending_;
     std::vector<Target> lights_;
+    // A housing's two components (research r9 Q1): the light-volume block
+    // (radii, range, density, colours) set by every entry, and the position
+    // morph (pos, rot), started only by a play with positions; each blends
+    // from its own current value over its own start and time.
     struct HousingTarget {
-        HousingState from, to;
+        HousingState from, to;  // the volume block (pos / rot unused)
         double start = 0, blend = 0;
         uint32_t motion = 0;
-        uint32_t follow = 0;          // followtarget (0: none)
-        bool ignorePositions = false;  // ignoresnapshotpositions
+        Vec3 posFrom{}, posTo{};
+        Quat rotFrom{0, 0, 0, 1}, rotTo{0, 0, 0, 1};
+        double posStart = 0, posBlend = 0;
+        uint32_t posMotion = 0;
+        uint32_t follow = 0;           // followtarget (0: none)
+        bool ignorePositions = false;  // $ignoresnapshotpositions
+        bool projector = false;        // projectortype not none
+        Vec3 followPos{};              // a follow housing's chased x / z (y its own)
+        float phase = 0;               // its allowedradius signal's phase (0 at creation)
     };
     std::unordered_map<uint32_t, HousingTarget> housings_;
     std::unordered_map<uint32_t, Vec3> follow_;
+    double followMs_ = -1e18;  // the last chase's song time
+    // lightvolume_follow (global): allowedradius signal, driftlerpmap.
+    float followAmp_ = 0.2f, followCenter_ = 1.0f, followPeriod_ = 0.0065f;
+    std::vector<float> followMultiples_{1, 3, 4, 7};
+    float driftIn0_ = 0.2f, driftIn1_ = 0.7f, driftOut0_ = 0.0f, driftOut1_ = 0.4f;
     HousingState housingAt(const HousingTarget& h, double t) const;
     std::unordered_set<uint32_t> flags_;
     std::unordered_set<uint32_t> groupsOff_;
