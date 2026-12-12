@@ -141,6 +141,13 @@ public:
                std::string& error, TextureCache* textures = nullptr);
     bool start(const Disc& disc, const Globals& g, const SongInfo& song, const SongSetup& setup, bool autoplay, bool noFail, Mixer& mixer,
                std::string& error, TextureCache* textures = nullptr);
+    // The song's band as create_band makes it sets the global
+    // guitarist_asset_context to its Guitarist's body (create_band_member:
+    // load_musician_pak_file's musician_body[].asset_context); the results
+    // newspaper's Mag_Photo comes from it (one player): the character
+    // played, or the band's forced guitarist (Joe Perry) (issue #203)
+    // [C scripts create_band_member, create_newspaper_menu].
+    static void setGuitaristAssetContext(Globals& g, uint32_t songKey);
     // A fret or strum with a timestamp waits for the judge's step it
     // falls in (InputSteps, W12F-16); the rest applies at once.
     void handle(const InputEvent& e);

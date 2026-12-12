@@ -141,6 +141,52 @@ Walk::Walk(const std::string& name) : name_(name) {
         steps_.push_back({"career_select_difficulty_fs", {Op::p2(C)}, 20000});
         steps_.push_back({"career_select_character_fs", {Op::p2(C)}, 20000, true});  // first play (primary_controller only)
         steps_.push_back({"career_character_hub_fs", {"check:global:game_mode=p1_career"}, 20000});
+    } else if (name == "career_chars") {
+        // Issues #202 / #203 (development aid): the career's character select
+        // with several characters highlighted (cap:cs_<n>), the pick, its
+        // hub, then the first song and its newspaper photo (cap:newspaper).
+        // GD06_WALK_CS_DOWN=<n>: the pick n entries down (default 0).
+        const int down = SDL_getenv("GD06_WALK_CS_DOWN") ? std::atoi(SDL_getenv("GD06_WALK_CS_DOWN")) : 0;
+        steps_ = boot;
+        steps_.push_back({"main_menu_fs", {C}, 10000});
+        steps_.push_back({"career_choose_band_fs", {C}, 20000, true});
+        steps_.push_back({"career_enter_band_name_fs", {C, C, C, "key:Return"}, 20000, true});
+        steps_.push_back({"career_select_difficulty_fs", {C}, 20000});
+        std::vector<Op> cs = {Op("cap:cs_0", 4000), Op(D, 500), Op("cap:cs_1", 3000), Op(D, 500), Op("cap:cs_2", 3000), Op(D, 500), Op("cap:cs_3", 3000)};
+        for (int i = 0; i < 4; ++i) cs.push_back(Op(Action::Up, 300));
+        for (int i = 0; i < down; ++i) cs.push_back(Op(D, 600));
+        cs.push_back(Op("cap:cs_pick", 3000));
+        cs.push_back(C);
+        steps_.push_back({"career_select_character_fs", cs, 40000, true});
+        steps_.push_back({"career_character_hub_fs", {Op("cap:hub", 3000), C}, 20000});
+        steps_.push_back({"career_select_venue_fs", {C}, 20000});
+        // GD06_WALK_CHARACTER=<name>[,<outfit>,<style>]: that character plays
+        // the song (the store's locked ones: DMC, JoeP, BradW, TomH).
+        static std::string setChar;
+        if (const char* who = SDL_getenv("GD06_WALK_CHARACTER"); who && *who) {
+            setChar = std::string("set:character:") + who;
+            steps_.push_back({"career_setlist_fs", {setChar.c_str(), C}, 20000});
+        } else {
+            steps_.push_back({"career_setlist_fs", {C}, 20000});
+        }
+        steps_.push_back({"song", {Op("cap:song_highway", 14000)}, 30000});
+        steps_.push_back({"song_over", {}, 600000});
+        steps_.push_back({"career_newspaper_fs", {Op("cap:newspaper", 3000), "check:mag_photo"}, 30000});
+    } else if (name == "quickplay_paper") {
+        // Issues #203 / #204 (development aid): a quick play song (its
+        // character random, quickplay_start_song), the highway
+        // (cap:song_highway) and the newspaper photo (cap:newspaper).
+        // GD06_WALK_SETLIST_DOWN=<n>: the n-th song below the first.
+        steps_ = boot;
+        steps_.push_back({"main_menu_fs", {D, C}, 10000});
+        steps_.push_back({"quickplay_select_difficulty_fs", {C}, 20000});
+        std::vector<Op> pick;
+        for (int i = 0, n = SDL_getenv("GD06_WALK_SETLIST_DOWN") ? std::atoi(SDL_getenv("GD06_WALK_SETLIST_DOWN")) : 0; i < n; ++i) pick.push_back(D);
+        pick.push_back(C);
+        steps_.push_back({"quickplay_setlist_fs", pick, 20000});
+        steps_.push_back({"song", {Op("cap:song_highway", 14000)}, 30000});
+        steps_.push_back({"song_over", {}, 600000});
+        steps_.push_back({"quickplay_win_song_fs", {Op("cap:newspaper", 3000), "check:mag_photo"}, 30000});
     } else if (name == "career") {
         // Career: band -> difficulty -> character hub -> venue -> setlist ->
         // the first song -> won -> newspaper -> autosave -> setlist [C: the
@@ -2140,6 +2186,13 @@ bool Walk::act(const std::string& what, FrontEnd& fe, WalkHost& host) {
                 }
                 std::printf("  mag_photo: %s wants %s (%s)\n", ps, body, want.empty() ? "-" : qbkey::name(want.back()).c_str());
             }
+        }
+        // One player: create_newspaper_menu pushes guitarist_asset_context,
+        // the song band's Guitarist's body (a band forcing its guitarist:
+        // Joe Perry), set at the song's start (issue #203) [C scripts].
+        if (const qb::Value* gc = vm.global(qbkey::key("guitarist_asset_context")); gc && gc->key) {
+            want.push_back(gc->key);
+            std::printf("  mag_photo: the song's guitarist wants %s\n", qbkey::name(gc->key).c_str());
         }
         int n = 0, ok = 0;
         std::vector<const ui::Element*> stack{&fe.ui().root()};

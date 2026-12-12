@@ -883,6 +883,27 @@ void SongScreen::draw(Canvas& c, double now, const TextureCache* textures) {
     }
 }
 
+void SongScreen::setGuitaristAssetContext(Globals& g, uint32_t songKey) {
+    // create_band_member: `if (name = Guitarist) change guitarist_asset_context
+    // = <assetcontext>`, the body's musician_body entry's asset_context (0 when
+    // it has none) [C scripts create_band_member, load_musician_pak_file].
+    uint32_t ctx = 0;
+    std::string who = "-";
+    for (const band::Member& m : band::chooseBand(g, VenueStage::chooseZone(g), songKey))
+        if (m.role == band::Role::Guitarist) {
+            if (const qb::Struct* b = band::bodyDesc(g, m.body))
+                if (const qb::Value* ac = b->find(qbkey::key("asset_context")))
+                    ctx = ac->type == qb::Type::String || ac->type == qb::Type::WString ? qbkey::key(ac->str) : ac->key;
+            who = qbkey::name(m.body);
+            break;
+        }
+    qb::Value* v = g.ensure(qbkey::key("guitarist_asset_context"));
+    *v = qb::Value{};
+    v->type = qb::Type::Key;
+    v->key = ctx;
+    SDL_Log("song: guitarist_asset_context %s (%s)", ctx ? qbkey::name(ctx).c_str() : "0", who.c_str());
+}
+
 uint32_t SongScreen::highwayTexture(const Disc& disc, const Globals& g, TextureCache& tex, int p, uint32_t bossProps,
                                     uint32_t songKey) const {
     // The player's guitarist as create_guitarist_profile leaves it in

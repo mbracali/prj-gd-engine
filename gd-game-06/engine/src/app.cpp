@@ -1890,6 +1890,7 @@ void App::frame() {
         // (development aid; the song_error walk sets it).
         const char* forcedError = SDL_getenv("GD06_SONG_ERROR");
         if (forcedError && *forcedError) err = forcedError;
+        if (info) SongScreen::setGuitaristAssetContext(*globals_, qbkey::key(info->name));
         if (!info || (forcedError && *forcedError) ||
             !song_->start(*disc_, *globals_, *info, setup, autoplay, noFail, mixer_, err, textures_.get())) {
             SDL_Log("song: cannot start %s: %s", qbkey::name(front_->songRequest.song).c_str(), err.c_str());

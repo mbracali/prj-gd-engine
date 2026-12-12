@@ -275,6 +275,15 @@ void MenuScene::addNatives() {
             controlRun_ = v.spawn(cs->key, qb::Struct{});
         return true;
     });
+    // ViewportExists {id}: the background viewport is the UI's viewport
+    // element setup_bg_viewport makes (bg_viewport); setup_character_hub
+    // plays the character select / hub camera (ch_view_cam) only when it
+    // exists, so the stub's false left those screens without their room and
+    // character (issue #202) [C scripts setup_character_hub, setup_bg_viewport].
+    vm_.addNative("ViewportExists", [this](Vm&, ScriptRun&, qb::Struct& p) {
+        const qb::Value* id = Vm::param(p, K("id"));
+        return id && (id->type == qb::Type::Key || id->type == qb::Type::KeyPtr) && ui_.find(id->key) != nullptr;
+    });
     // ccam_domorph {<pose> [time] [motion]}: the camera moves to the pose
     // (at once without a time).
     vm_.addNative("ccam_domorph", [this](Vm&, ScriptRun&, qb::Struct& p) {
@@ -377,7 +386,14 @@ void MenuScene::draw(Canvas& c) {
     view_->setTime(clockMs_ / 1000.0);
     view_->draw(cam, lightState_, lights_);
     objects_->draw(dev, cam, *venue_, lightState_, lights_);
+    // The light housings as a song's venue draws them (VenueStage): the
+    // stageonly projectors' floor pools, the cone impostors, the `volume`
+    // beams (z_soundcheck's Z_SoundCheck_GFX_TRG_LH_HotSpot01: the
+    // character select's spotlight, SafeCreate'd by setup_character_hub;
+    // refcaps ui_42) [C data z_soundcheck_gfx_NodeArray; C script].
+    view_->drawProjectors(cam, lights_);
     view_->drawVolumes(cam, lights_);
+    if (fx && view_->hasRaytraced()) view_->drawRaytraced(cam, lights_, fx_.depthSnapshot());
     if (fx) {
         // Enhanced: Remove All Effects drops GH3's own; Bloom None its bloom (as the songs').
         screenfx::Params p = fxParams_;
