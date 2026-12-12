@@ -649,6 +649,38 @@ void App::addVenueScriptCalls() {
             SongScreen* s = venueSong(ms);
             if (s && s->venue() && s->venue()->band() && s->venue()->band()->setHidden(obj, method == qbkey::key("hide"))) return handled = true, true;
         }
+        // <member> : hide_extra_instrument / unhide_instrument / ... run on
+        // the member, their switchoffatomic / switchonatomic {$<part>} turn
+        // that part off / on (Sweet Emotion's super_airbag_hide at 61 s:
+        // Joe Perry's talkbox tube) [C scripts guitar_character.qb, song scripts].
+        if (band && (method == qbkey::key("switchoffatomic") || method == qbkey::key("switchonatomic"))) {
+            band::Atomic part{};
+            bool found = false;
+            // The part's name: an unnamed key, bare or in the call's struct ({$musician_extra_instrument}).
+            auto scan = [&](const qb::Struct& st, auto& self) -> void {
+                for (const qb::Item& it : st.items) {
+                    if (it.name) continue;
+                    if ((it.value.type == qb::Type::Key || it.value.type == qb::Type::KeyPtr) && band::atomicOf(it.value.key, part)) found = true;
+                    else if (it.value.type == qb::Type::Struct && it.value.st) self(*it.value.st, self);
+                }
+            };
+            scan(p, scan);
+            double ms = 0;
+            SongScreen* s = venueSong(ms);
+            if (found && s && s->venue() && s->venue()->band() &&
+                s->venue()->band()->setAtomicHidden(obj, part, method == qbkey::key("switchoffatomic")))
+                return handled = true, true;
+        }
+        if (band) {
+            static const uint32_t kPartScripts[6] = {qbkey::key("hide_instrument"),         qbkey::key("unhide_instrument"),
+                                                     qbkey::key("hide_extra_instrument"),   qbkey::key("unhide_extra_instrument"),
+                                                     qbkey::key("hide_extra_instrument2"), qbkey::key("unhide_extra_instrument2")};
+            if (std::find(std::begin(kPartScripts), std::end(kPartScripts), method) != std::end(kPartScripts)) {
+                bool result = true;
+                v.run(method, p, &result, obj);  // a script called on the member runs as the member
+                return handled = true, result;
+            }
+        }
         if (band && method == qbkey::key("obj_getboneposition")) {
             handled = true;
             double ms = 0;
@@ -1881,6 +1913,8 @@ void App::frame() {
                 if (setup.mode == GameMode::Boss) song_->walkEndMs_ = -1;
                 // Practice (an endtime): the section ends it (a mid-song start is past 20 s already).
                 if (setup.endMs > 0) song_->walkEndMs_ = -1;
+                // GD06_WALK_SONG_END_MS=<ms> (development aid): the walk's song is won at that song time instead.
+                if (const char* e = SDL_getenv("GD06_WALK_SONG_END_MS")) song_->walkEndMs_ = std::atof(e);
             }
             // The song took the mixer over: a section preview still playing
             // (end_song never stopped it) is gone (walk practice checks it).

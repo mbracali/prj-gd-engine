@@ -203,6 +203,29 @@ bool Band::attach(gfx::RenderDevice& device, std::string& error) {
 
 void Band::advance(double ms) {
     for (Entry& e : members_) e.anim.advance(ms);
+    // GD06_BANDCLIPLOG=1 (development aid): each member's body clip and
+    // stance when they change (0: no clip, the bind pose: a T-pose).
+    static const bool clipLog = SDL_getenv("GD06_BANDCLIPLOG") != nullptr;
+    if (clipLog)
+        for (Entry& e : members_) {
+            const uint32_t c = e.anim.bodyClip(), st = e.anim.stance();
+            if (c == e.loggedClip && st == e.loggedStance) continue;
+            e.loggedClip = c, e.loggedStance = st;
+            SDL_Log("bandclip: %.0f ms %s (%s): stance %s clip %s", ms, qbkey::names().get(e.model->member.object).c_str(),
+                    e.model->member.profileName.c_str(), qbkey::names().get(st).c_str(), c ? qbkey::names().get(c).c_str() : "NONE (bind pose)");
+        }
+}
+
+bool Band::setAtomicHidden(uint32_t member, band::Atomic part, bool hidden) {
+    bool found = false;
+    for (Entry& e : members_)
+        if (e.model && e.model->member.object == member) {
+            const uint8_t bit = uint8_t(1u << unsigned(part));
+            e.hiddenAtomics = hidden ? uint8_t(e.hiddenAtomics | bit) : uint8_t(e.hiddenAtomics & ~bit);
+            if (SDL_getenv("GD06_BANDCLIPLOG")) SDL_Log("bandclip: %s part %d %s", e.model->member.profileName.c_str(), int(part), hidden ? "off" : "on");
+            found = true;
+        }
+    return found;
 }
 
 void Band::playerNote(double ms, bool hit) {
@@ -271,6 +294,7 @@ void Band::drawShadow(double ms, const gh3shader::Globals& light, const venue::V
         i.skin = &e.skin;
         i.root = e.root;
         i.lightGroups = e.lightGroups;
+        i.hiddenAtomics = e.hiddenAtomics;
         inst.push_back(std::move(i));
     }
     view_->setShadowPass(&light, doubleSided);
@@ -294,6 +318,7 @@ void Band::draw(double ms, const venue::CamPose& cam, const venue::Venue& v, con
         i.skin = &e.skin;
         i.root = e.root;
         i.lightGroups = e.lightGroups;
+        i.hiddenAtomics = e.hiddenAtomics;
         inst.push_back(std::move(i));
     }
     view_->setTime(ms / 1000.0);

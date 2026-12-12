@@ -102,6 +102,7 @@ public:
         const std::vector<bandanim::Mat34>* skin = nullptr;  // skinning matrices (model space)
         bandanim::Mat34 root;                       // model -> world
         std::vector<uint32_t> lightGroups;          // the venue light groups lighting it
+        uint8_t hiddenAtomics = 0;                  // bit (1 << band::Atomic): that part switched off
     };
     // Draws into the bound target (depth tested): the instances through `cam`.
     void draw(const venue::CamPose& cam, const std::vector<Instance>& instances, const venue::Venue& v,
@@ -127,6 +128,7 @@ private:
         const gh3shader::Program* gh3 = nullptr;
         const gh3shader::Program* receiver = nullptr;  // its DynamicShadowReciever technique (null: none)
         int mat = -1;  // index into mats_
+        uint8_t atomic = 0;  // its part's band::Atomic
     };
 public:
     // A vertex as loaded (bind pose; skinned on the CPU each frame).

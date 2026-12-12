@@ -404,6 +404,7 @@ int BandView::add(gfx::RenderDevice& dev, const band::Model& model, std::string&
                 mem.src.push_back(v);
             }
             Mesh out;
+            out.atomic = uint8_t(part.atomic);
             out.firstIndex = uint32_t(idx.size());
             for (const auto& t : m.triangles())
                 for (uint32_t c : t) idx.push_back(base + c);
@@ -667,6 +668,7 @@ void BandView::draw(const venue::CamPose& cam, const std::vector<Instance>& inst
         c.vertices = m.vb;
         c.indices = m.ib;
         for (const Mesh& mesh : m.meshes) {
+            if (in.hiddenAtomics >> mesh.atomic & 1) continue;  // switchoffatomic
             c.first = int(mesh.firstIndex);
             c.count = int(mesh.indexCount);
             if (shadowPass_ && (!mesh.gh3 || mesh.mode != Mode::Opaque)) continue;

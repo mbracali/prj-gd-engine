@@ -79,6 +79,8 @@ Member makeMember(const Globals& g, Role role, uint32_t object, const qb::Struct
     m.profileName = strOf(profile->find(K("name")));
     m.body = profileField(profile, "musician_body");
     m.instrument = profileField(profile, "musician_instrument");
+    m.extra = profileField(profile, "musician_extra_instrument");
+    m.extra2 = profileField(profile, "musician_extra_instrument2");
     m.skeleton = keyOf(profile->find(K("skeleton")));
     // A uniform scale (create_guitarist / create_bassist assert uniformity) [C script].
     if (const qb::Value* s = profile->find(K("scale")); s && s->type == qb::Type::Vector) m.scale = s->f[0];
@@ -122,6 +124,15 @@ const qb::Struct* findProfile(const Globals& g, const std::string& name) {
         for (const qb::Value& e : a->values)
             if (e.type == qb::Type::Struct && e.st && lower(strOf(e.st->find(K("name")))) == want) return e.st.get();
     return nullptr;
+}
+
+bool atomicOf(uint32_t partName, Atomic& out) {
+    if (partName == K("musician_body")) out = Atomic::Body;
+    else if (partName == K("musician_instrument")) out = Atomic::Instrument;
+    else if (partName == K("musician_extra_instrument")) out = Atomic::Extra;
+    else if (partName == K("musician_extra_instrument2")) out = Atomic::Extra2;
+    else return false;
+    return true;
 }
 
 const qb::Struct* bodyDesc(const Globals& g, uint32_t id) { return findDesc(g, K("musician_body"), id); }
@@ -497,7 +508,7 @@ namespace {
 // Each part loaded took about 0.2 s (owner 1.7: character select's stutters).
 struct Cached {
     const Disc* disc;
-    uint32_t body, instrument, skeleton;
+    uint32_t body, instrument, skeleton, extra, extra2;
     int outfit, style;
     std::string song;
     std::shared_ptr<const Model> model;
@@ -505,8 +516,8 @@ struct Cached {
 std::mutex cacheMutex;
 std::list<Cached> modelCache;
 bool sameModel(const Cached& c, const Disc& disc, const Member& m, const std::string& song) {
-    return c.disc == &disc && c.body == m.body && c.instrument == m.instrument && c.skeleton == m.skeleton && c.outfit == m.outfit &&
-           c.style == m.style && c.song == song;
+    return c.disc == &disc && c.body == m.body && c.instrument == m.instrument && c.skeleton == m.skeleton && c.extra == m.extra &&
+           c.extra2 == m.extra2 && c.outfit == m.outfit && c.style == m.style && c.song == song;
 }
 }  // namespace
 
@@ -531,7 +542,8 @@ std::unique_ptr<Model> loadModel(const Disc& disc, const Globals& g, Library& li
     std::lock_guard<std::mutex> lock(cacheMutex);
     for (const Cached& c : modelCache)
         if (sameModel(c, disc, m, song)) return model;  // another thread loaded it meanwhile
-    modelCache.push_front(Cached{&disc, m.body, m.instrument, m.skeleton, m.outfit, m.style, song, std::make_shared<const Model>(*model)});
+    modelCache.push_front(Cached{&disc, m.body, m.instrument, m.skeleton, m.extra, m.extra2, m.outfit, m.style, song,
+                                 std::make_shared<const Model>(*model)});
     if (modelCache.size() > 8) modelCache.pop_back();
     return model;
 }
@@ -547,6 +559,37 @@ std::unique_ptr<Model> loadModelUncached(const Disc& disc, const Globals& g, Lib
         error = who + ": no skeleton " + qbkey::names().get(m.skeleton);
         return nullptr;
     }
+    // The body pak's skins: the body's mesh, and the extra instruments'
+    // meshes (musician_extra_instrument(2) entries name a mesh only, in the
+    // body's pak: Joe Perry's paks carry joeperry_airbag.skin, the talkbox
+    // tube, and JoeP_2 the back guitars). The ped is built from its
+    // profile's parts (create_model_from_appearance over ped_editable_list:
+    // musician_body, musician_instrument, musician_extra_instrument,
+    // musician_extra_instrument2), so an extra instrument's mesh the
+    // profile does not name is not part of the member: only
+    // JoePsweetemotion (Sweet Emotion) has the talkbox [C data
+    // musician_profiles, musician_extra_instrument, cas_parts.qb].
+    // GD06_EXTRA_INSTRUMENT_LEGACY: every skin in the pak, the old way.
+    auto meshKey = [](const std::string& mesh) -> uint32_t {
+        std::string b = mesh.substr(mesh.find_last_of("\\/") == std::string::npos ? 0 : mesh.find_last_of("\\/") + 1);
+        if (const size_t dot = b.find('.'); dot != std::string::npos) b.resize(dot);
+        return b.empty() ? 0 : qbkey::key(lower(b));
+    };
+    auto extraMesh = [&](uint32_t array, uint32_t id) -> uint32_t {
+        const qb::Struct* d = findDesc(g, array, id);
+        return d ? meshKey(strOf(d->find(K("mesh")))) : 0;
+    };
+    const uint32_t extraKey = extraMesh(K("musician_extra_instrument"), m.extra);
+    const uint32_t extra2Key = extraMesh(K("musician_extra_instrument2"), m.extra2);
+    std::vector<uint32_t> otherExtras;  // every extra instrument's mesh
+    for (const char* arr : {"musician_extra_instrument", "musician_extra_instrument2"})
+        if (const qb::Array* a = globalArray(g, K(arr)))
+            for (const qb::Value& e : a->values)
+                if (e.type == qb::Type::Struct && e.st)
+                    if (const uint32_t k = meshKey(strOf(e.st->find(K("mesh"))))) otherExtras.push_back(k);
+    const bool extraLegacy = SDL_getenv("GD06_EXTRA_INSTRUMENT_LEGACY") != nullptr;
+    Atomic loadingAtomic = Atomic::Body;
+    uint32_t bodyMeshKey = 0;
     auto loadPak = [&](const std::string& path, bool skins, bool clips) -> bool {
         if (!disc.exists(path)) {
             error = who + ": " + path + " is not on the disc";
@@ -560,6 +603,12 @@ std::unique_ptr<Model> loadModelUncached(const Disc& disc, const Globals& g, Lib
                 if (skins && e.type == K(".skin")) {
                     Part part;
                     part.pak = path;
+                    part.atomic = loadingAtomic;
+                    if (loadingAtomic == Atomic::Body && !extraLegacy && e.name != bodyMeshKey) {
+                        if (extraKey && e.name == extraKey) part.atomic = Atomic::Extra;
+                        else if (extra2Key && e.name == extra2Key) part.atomic = Atomic::Extra2;
+                        else if (std::find(otherExtras.begin(), otherExtras.end(), e.name) != otherExtras.end()) continue;
+                    }
                     part.scene = scene::parse(p, size, scene::Kind::Skin);
                     model->parts.push_back(std::move(part));
                 } else if (skins && e.type == K(".tex")) {
@@ -583,13 +632,47 @@ std::unique_ptr<Model> loadModelUncached(const Disc& disc, const Globals& g, Lib
             error = who + ": no musician_body " + qbkey::names().get(m.body);
             return nullptr;
         }
+        bodyMeshKey = meshKey(strOf(body->find(K("mesh"))));
         if (!loadPak(pakPath(strOf(body->find(K("pak")))), true, true)) return nullptr;
         if (model->parts.empty()) {
             error = who + ": the body pak has no skin";
             return nullptr;
         }
-        if (const std::string anims = strOf(body->find(K("anims_pak"))); !anims.empty() && !loadPak(pakPath(anims), false, true))
-            return nullptr;
+        const std::string anims = strOf(body->find(K("anims_pak")));
+        if (!anims.empty() && !loadPak(pakPath(anims), false, true)) return nullptr;
+        // #205: a body whose anims_pak holds none of its anim set's clips stood
+        // in the bind pose (a T-pose) until a song clip came. On the disc only
+        // Aero_Singer_Walk (Walk This Way (Run-DMC)'s vocalist2: anim_set
+        // singer_StevenT_animations, anims_pak Rhythm_anims.pak, no Steven
+        // clips; his first clip, walkidle01, at 1599 ms). It takes the anims_pak
+        // of the body desc that shares its model pak (Aero_Singer_Nine_Lives:
+        // Aero_singer_anims.pak), so its intro and idles play as in every other
+        // song [I: disc data; the original's pose here is unverified].
+        // GD06_ANIMS_PAK_LEGACY=1: the body's own anims_pak only.
+        const qb::Value* setV = m.profile ? g.find(keyOf(m.profile->find(K("anim_set")))) : nullptr;
+        if (setV && !SDL_getenv("GD06_ANIMS_PAK_LEGACY")) {
+            bool any = false;
+            auto scan = [&](const qb::Value& v, auto& self) -> void {
+                if (any) return;
+                if ((v.type == qb::Type::Key || v.type == qb::Type::KeyPtr) && model->clips.count(v.key)) any = true;
+                else if (v.type == qb::Type::Struct && v.st)
+                    for (const qb::Item& it : v.st->items) self(it.value, self);
+                else if (v.type == qb::Type::Array && v.arr)
+                    for (const qb::Value& e : v.arr->values) self(e, self);
+            };
+            scan(*setV, scan);
+            const std::string bodyPak = strOf(body->find(K("pak")));
+            if (const qb::Array* a = !any ? globalArray(g, K("musician_body")) : nullptr)
+                for (const qb::Value& e : a->values) {
+                    if (e.type != qb::Type::Struct || !e.st || e.st.get() == body) continue;
+                    const std::string other = strOf(e.st->find(K("anims_pak")));
+                    if (other.empty() || other == anims || strOf(e.st->find(K("pak"))) != bodyPak) continue;
+                    SDL_Log("band: %s: no %s clip in %s; anims from %s", who.c_str(), qbkey::names().get(keyOf(m.profile->find(K("anim_set")))).c_str(),
+                            anims.c_str(), other.c_str());
+                    if (!loadPak(pakPath(other), false, true)) return nullptr;
+                    break;
+                }
+        }
     }
     if (m.instrument) {
         const qb::Struct* inst = instrumentDesc(g, m.instrument);
@@ -597,6 +680,7 @@ std::unique_ptr<Model> loadModelUncached(const Disc& disc, const Globals& g, Lib
             error = who + ": no musician_instrument " + qbkey::names().get(m.instrument);
             return nullptr;
         }
+        loadingAtomic = Atomic::Instrument;
         if (!loadPak(pakPath(strOf(inst->find(K("pak")))), true, false)) return nullptr;
     }
     for (const auto& [k, c] : lib.permClips()) model->clips.emplace(k, c);

@@ -39,6 +39,10 @@ struct Member {
     std::string profileName;       // "Axel"
     uint32_t body = 0;             // musician_body desc_id
     uint32_t instrument = 0;       // musician_instrument desc_id (0: none)
+    // musician_extra_instrument / musician_extra_instrument2 desc_ids (0:
+    // none): Joe Perry's talkbox tube (JoePsweetemotion: Extra_Instrument_airbag),
+    // his back guitars (JoePshakinmycage) [C data musician_profiles].
+    uint32_t extra = 0, extra2 = 0;
     uint32_t skeleton = 0;         // the .ske key (Skeleton, or skeleton2 for outfit 2)
     int outfit = 1, style = 1;
     float scale = 1;               // the profile's uniform scale [C script create_guitarist]
@@ -107,10 +111,19 @@ private:
     std::mutex songsMutex_;  // songClips' cache (a shared library)
 };
 
+// The ped parts a script switches on and off (switchoffatomic /
+// switchonatomic {$musician_body / $musician_instrument /
+// $musician_extra_instrument / $musician_extra_instrument2}, cas_parts.qb's
+// ped_editable_list) [C scripts hide_instrument, hide_extra_instrument].
+enum class Atomic : uint8_t { Body, Instrument, Extra, Extra2 };
+// The atomic a part name selects (musician_body, ...), false if none.
+bool atomicOf(uint32_t partName, Atomic& out);
+
 // One part (body or instrument): its skin and where it came from.
 struct Part {
     std::string pak;
     scene::Scene scene;
+    Atomic atomic = Atomic::Body;
 };
 
 // A loaded member.

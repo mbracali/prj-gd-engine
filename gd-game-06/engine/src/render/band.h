@@ -62,6 +62,11 @@ public:
             if (e.model && e.model->member.object == member) e.hidden = hidden, found = true;
         return found;
     }
+    // `<member> : switchoffatomic / switchonatomic {$musician_extra_instrument}`
+    // (hide_extra_instrument, unhide_instrument, ...: Sweet Emotion's
+    // super_airbag_hide, Shakin' My Cage's guitars) [C scripts]: the part
+    // not drawn while off. False if there is no such member.
+    bool setAtomicHidden(uint32_t member, band::Atomic part, bool hidden);
     // play_special_anim on the member of `role` (play_win_anims / play_lose_anims).
     void playSpecial(band::Role role, uint32_t stance, uint32_t anim, double ms, float blend = 0.2f, int disableArms = 2) {
         for (Entry& e : members_)
@@ -103,6 +108,8 @@ public:
         double evaluatedAt = -1e18;
         std::unique_ptr<AccessorySim> acc;  // the accessory bones' swing (render/band_ragdoll.h)
         bandanim::Vec gravity{0, -9.8f, 0};  // in model space
+        uint32_t loggedClip = ~0u, loggedStance = ~0u;  // GD06_BANDCLIPLOG
+        uint8_t hiddenAtomics = 0;  // switchoffatomic's parts (bit 1 << band::Atomic)
     };
     const std::vector<Entry>& members() const { return members_; }
     std::vector<Entry>& members() { return members_; }
