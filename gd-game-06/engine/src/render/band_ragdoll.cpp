@@ -23,6 +23,11 @@ constexpr float kTau = 0.6f;               // solverTau [C the .rag worldCinfo; 
 constexpr float kDamp = 1.0f;              // solverDamp
 constexpr float kFixError = 0.05f, kFixPart = 0.8f;  // checkAndFixConstraint(0.05, 0.8) [C 823FFC28: 8200C360, 820079F8]
 constexpr size_t kHistory = 64;
+constexpr float kCollisionTolerance = 0.1f;  // the .rag worldCinfo collisionTolerance [C data]
+// A resting contact's overlap left alone (Havok's contact solver also keeps a
+// small penetration rather than pushing out every step [I]); without it a hair
+// piece resting on the body chattered (chartest's jump check).
+constexpr float kAllowedPenetration = 0.01f;
 
 Vec add(Vec a, Vec b) { return {a.x + b.x, a.y + b.y, a.z + b.z}; }
 Vec sub(Vec a, Vec b) { return {a.x - b.x, a.y - b.y, a.z - b.z}; }
@@ -109,6 +114,89 @@ Quat integrate(const Quat& q, Vec w, float h) {
     return qnorm(bandanim::qmul(Quat{ax.x * s, ax.y * s, ax.z * s, std::cos(a * 0.5f)}, q));
 }
 
+// A body's collision core in model space: a segment (capsule) or an oriented
+// box, and the convex radius around it (Havok's hkCapsuleShape radius,
+// hkBoxShape convex radius: the surface is the core grown by it).
+struct Core {
+    bool box = false;
+    Vec a, b;          // segment ends
+    Vec c, half;       // box centre, half extents
+    Quat q;            // box rotation
+    float r = 0;
+    Vec centre() const { return box ? c : mul(add(a, b), 0.5f); }
+    float bound() const { return (box ? len(half) : 0.5f * len(sub(b, a))) + r; }
+    Vec closest(Vec p) const {
+        if (box) {
+            const Vec l = bandanim::qrot(bandanim::qconj(q), sub(p, c));
+            const Vec k = {std::clamp(l.x, -half.x, half.x), std::clamp(l.y, -half.y, half.y), std::clamp(l.z, -half.z, half.z)};
+            return add(c, bandanim::qrot(q, k));
+        }
+        const Vec d = sub(b, a);
+        const float dd = dot(d, d);
+        const float t = dd > 1e-12f ? std::clamp(dot(sub(p, a), d) / dd, 0.0f, 1.0f) : 0.0f;
+        return add(a, mul(d, t));
+    }
+};
+
+bool coreOf(const havok::Shape& sh, const Rt& x, Core& out) {
+    const Vec tr = {sh.translation[0], sh.translation[1], sh.translation[2]};
+    out.r = sh.radius;
+    if (sh.kind == havok::Shape::Capsule) {
+        out.box = false;
+        out.a = add(x.t, bandanim::qrot(x.q, add(tr, {sh.a[0], sh.a[1], sh.a[2]})));
+        out.b = add(x.t, bandanim::qrot(x.q, add(tr, {sh.b[0], sh.b[1], sh.b[2]})));
+        return true;
+    }
+    if (sh.kind == havok::Shape::Box) {
+        out.box = true;
+        out.c = add(x.t, bandanim::qrot(x.q, tr));
+        out.q = x.q;
+        out.half = {sh.a[0], sh.a[1], sh.a[2]};
+        return true;
+    }
+    return false;
+}
+
+// The closest points of two convex cores (alternating projections: exact
+// for disjoint convex sets in the limit, a segment / box pair settles in a
+// few rounds); false when the cores themselves intersect (then pa = pb).
+bool closestPair(const Core& A, const Core& B, Vec& pa, Vec& pb) {
+    pb = B.closest(A.centre());
+    pa = A.closest(pb);
+    for (int i = 0; i < 16; ++i) {
+        const Vec nb = B.closest(pa), na = A.closest(nb);
+        const bool done = len(sub(nb, pb)) < 1e-5f && len(sub(na, pa)) < 1e-5f;
+        pb = nb, pa = na;
+        if (done) break;
+    }
+    return len(sub(pa, pb)) > 1e-6f;
+}
+
+// A contact: the separation along n (from B to A; < 0: overlap) and the
+// points on the two surfaces.
+struct Contact {
+    Vec n, pa, pb;
+    float d = 0;
+};
+bool contactOf(const Core& A, const Core& B, float tolerance, Contact& out) {
+    if (len(sub(A.centre(), B.centre())) > A.bound() + B.bound() + tolerance) return false;
+    Vec ca, cb;
+    if (closestPair(A, B, ca, cb)) {
+        const Vec dlt = sub(ca, cb);
+        const float l = len(dlt);
+        out.n = mul(dlt, 1.0f / l);
+        out.d = l - A.r - B.r;
+    } else {
+        // The cores themselves intersect: no normal to push along (a guess,
+        // the centres' line, shot thin pieces through the body at metres per
+        // second); the joints bring the piece back out.
+        return false;
+    }
+    if (out.d > tolerance) return false;
+    out.pa = sub(ca, mul(out.n, A.r));
+    out.pb = add(cb, mul(out.n, B.r));
+    return true;
+}
 }  // namespace
 
 bool AccessorySim::init(const bandanim::Rig& rig, const havok::Physics& rag, const std::vector<uint32_t>& bones) {
@@ -146,6 +234,8 @@ bool AccessorySim::init(const bandanim::Rig& rig, const havok::Physics& rag, con
         const Rt bodyBind = rtOfHavok(hb.transform);
         const Rt boneBind = rtOfMat(inverse(rig.invBind[size_t(bone)]));
         b.boneFromBody = rtMul(rtInv(bodyBind), boneBind);
+        b.shape = hb.shape;
+        b.name = hb.name;
         index[i] = int(bodies_.size());
         bodyOf_[size_t(bone)] = int(bodies_.size());
         bodies_.push_back(b);
@@ -173,6 +263,61 @@ bool AccessorySim::init(const bandanim::Rig& rig, const havok::Physics& rag, con
         c.d = hc;
         cons_.push_back(c);
     }
+    // The contact pairs (GD06-212): every accessory body against every
+    // keyframed body with a capsule / box shape, but not the body its joint
+    // hangs from (the joint holds them together: their shapes overlap at the
+    // pivot by design).
+    const size_t n = bodies_.size();
+    collides_.assign(n * n, 0);
+    auto solid = [&](const Body& b) { return b.shape.kind == havok::Shape::Capsule || b.shape.kind == havok::Shape::Box; };
+    for (size_t i = 0; i < n; ++i)
+        for (size_t j = 0; j < n; ++j)
+            if (bodies_[i].dynamic && !bodies_[j].dynamic && solid(bodies_[i]) && solid(bodies_[j])) collides_[i * n + j] = 1;
+    for (const Con& c : cons_) {
+        collides_[size_t(c.a) * n + size_t(c.b)] = 0;
+        collides_[size_t(c.b) * n + size_t(c.a)] = 0;
+    }
+    // Nor the bodies jointed to the one the accessory chain hangs from (a
+    // thigh strap against the knee and pelvis, a hair piece against the neck):
+    // they move with the anchor and squeeze a piece lying across the joint.
+    {
+        std::vector<int> up(n, -1);
+        for (const Con& c : cons_) up[size_t(c.a)] = c.b;
+        for (size_t i = 0; i < n; ++i) {
+            if (!bodies_[i].dynamic) continue;
+            int k = up[i];
+            for (int guard = 0; k >= 0 && bodies_[size_t(k)].dynamic && guard < int(n); ++guard) k = up[size_t(k)];
+            if (k < 0) continue;
+            for (const Con& c : cons_) {
+                if (bodies_[size_t(c.a)].dynamic || bodies_[size_t(c.b)].dynamic) continue;
+                if (c.a == k) collides_[i * n + size_t(c.b)] = 0;
+                if (c.b == k) collides_[i * n + size_t(c.a)] = 0;
+            }
+        }
+    }
+    // The overlap each pair has at the .rag's bind pose (the bodies' stored
+    // transforms) is the shape's rest, not a collision: the authored pieces
+    // lying on the body (a belt piece over the hip, a hair root on the scalp)
+    // overlap their neighbours' proxies by up to ~5 cm. A contact only pushes
+    // out what is beyond it, else those pieces were shot off every frame.
+    slop_.assign(n * n, kAllowedPenetration);
+    {
+        std::vector<Rt> bind(n);
+        for (size_t i = 0; i < rag.bodies.size(); ++i)
+            if (index[i] >= 0) bind[size_t(index[i])] = rtOfHavok(rag.bodies[i].transform);
+        for (size_t i = 0; i < n; ++i)
+            for (size_t j = 0; j < n; ++j) {
+                if (!collides_[i * n + j]) continue;
+                Core A, B;
+                Contact ct;
+                if (coreOf(bodies_[i].shape, bind[i], A) && coreOf(bodies_[j].shape, bind[j], B) && contactOf(A, B, 0.0f, ct) && ct.d < 0) {
+                    slop_[i * n + j] = kAllowedPenetration - ct.d;
+                    if (SDL_getenv("GD06_RAGDOLL_LOG"))
+                        SDL_Log("ragdoll bind overlap: %s into %s %.4f m", bodies_[i].name.c_str(), bodies_[j].name.c_str(), -ct.d);
+                }
+            }
+    }
+    noContacts_ = SDL_getenv("GD06_RAGDOLL_NOCONTACTS") != nullptr;
     started_ = false;
     history_.clear();
     return true;
@@ -306,6 +451,64 @@ void AccessorySim::solve(std::vector<BodyState>& s, const Con& c, float h) const
     }
 }
 
+void AccessorySim::contacts(std::vector<BodyState>& s, float h) const {
+    // Havok's contact constraint as a velocity row: the separating speed of
+    // the two surface points along the normal at least -d / h (a gap closes
+    // no further than to contact this sub-step), an overlap pushed out at
+    // tau, the impulse only pushing apart [I: hkSimpleContactConstraint].
+    const size_t n = bodies_.size();
+    const float inv = 1.0f / h;
+    // An overlap is recovered over the frame's step, not each sub-step (Havok
+    // solves the step's contacts with 4 iterations of one 60 Hz step [I]); at
+    // the sub-step's rate a deep overlap shot the piece out (chartest's jump check).
+    const float invStep = inv / float(kSubSteps);
+    std::vector<Core> cores(n);
+    std::vector<char> has(n, 0);
+    for (size_t i = 0; i < n; ++i) has[i] = coreOf(bodies_[i].shape, s[i].x, cores[i]);
+    for (size_t i = 0; i < n; ++i) {
+        if (!bodies_[i].dynamic || !has[i]) continue;
+        const Body& A = bodies_[i];
+        for (size_t j = 0; j < n; ++j) {
+            if (!collides_[i * n + j] || !has[j]) continue;
+            Contact ct;
+            if (!contactOf(cores[i], cores[j], kCollisionTolerance, ct)) continue;
+            const Body& B = bodies_[j];
+            const float slop = slop_[i * n + j];
+            BodyState& sa = s[i];
+            BodyState& sb = s[j];
+            const Vec ca = add(sa.x.t, bandanim::qrot(sa.x.q, A.com)), cb = add(sb.x.t, bandanim::qrot(sb.x.q, B.com));
+            const Vec ra = sub(ct.pa, ca), rb = sub(ct.pb, cb);
+            const Row r{ct.n, cross(ra, ct.n), mul(ct.n, -1), mul(cross(rb, ct.n), -1), ct.d < -slop ? -kTau * (ct.d + slop) * invStep
+                            : ct.d < 0     ? 0.0f
+                                           : -ct.d * inv,
+                        0.0f, 1e30f};
+            const float k = A.invMass * dot(r.linA, r.linA) + A.invInertia * dot(r.angA, r.angA) + B.invMass * dot(r.linB, r.linB) +
+                            B.invInertia * dot(r.angB, r.angB);
+            if (k < 1e-12f) continue;
+            const float jv = dot(r.linA, sa.v) + dot(r.angA, sa.w) + dot(r.linB, sb.v) + dot(r.angB, sb.w);
+            const float l = std::clamp(kDamp * (r.rhs - jv) / k, r.lo, r.hi);
+            sa.v = add(sa.v, mul(r.linA, A.invMass * l));
+            sa.w = add(sa.w, mul(r.angA, A.invInertia * l));
+            // the keyframed body (B) has no inverse mass: it keeps its keyframe
+        }
+    }
+}
+
+float AccessorySim::worstOverlap(const std::vector<BodyState>& s, int& who, int& into) const {
+    const size_t n = bodies_.size();
+    float worst = 0;
+    who = into = -1;
+    for (size_t i = 0; i < n; ++i)
+        for (size_t j = 0; j < n; ++j) {
+            if (!collides_[i * n + j]) continue;
+            Core A, B;
+            Contact ct;
+            if (coreOf(bodies_[i].shape, s[i].x, A) && coreOf(bodies_[j].shape, s[j].x, B) && contactOf(A, B, 0.0f, ct) && -ct.d - slop_[i * n + j] > worst)
+                worst = -ct.d - slop_[i * n + j], who = int(i), into = int(j);
+        }
+    return worst;
+}
+
 void AccessorySim::step(State& s, const std::vector<Mat34>& world, const Vec& gravity) const {
     const float dt = float(kStepMs / 1000.0), h = dt / float(kSubSteps);
     std::vector<Rt> tgt;
@@ -349,6 +552,11 @@ void AccessorySim::step(State& s, const std::vector<Mat34>& world, const Vec& gr
     for (int n = 0; n < kSubSteps; ++n) {
         for (size_t i = 0; i < bodies_.size(); ++i)
             if (bodies_[i].dynamic) s.b[i].v = add(s.b[i].v, mul(gravity, h));
+        // The contacts before the joints: where the two fight (a wrist
+        // fringe squeezed between the forearm it hangs from and the hip) the
+        // joint has the last word and the piece sinks a little, instead of
+        // being spun out every sub-step (chartest's jump check).
+        if (!noContacts_) contacts(s.b, h);
         for (const Con& c : cons_)
             if (c.active) solve(s.b, c, h);
         for (size_t i = 0; i < bodies_.size(); ++i) {
@@ -442,9 +650,17 @@ void AccessorySim::apply(double ms, std::vector<Mat34>& world, const std::functi
                 const float d = std::fabs(bandanim::qmul(cur_.b[i].x.q, bandanim::qconj(tgt[i].q)).w);
                 swing = std::max(swing, 2.0f * std::acos(std::min(1.0f, d)));
             }
-            SDL_Log("ragdoll step %lld: gap %.4f m, |v| %.2f m/s, |w| %.2f rad/s, swing %.1f deg", static_cast<long long>(cur_.step), gap,
-                    vmax, wmax, swing * 57.29578f);
+            int who = -1, into = -1;
+            const float ov = worstOverlap(cur_.b, who, into);
+            SDL_Log("ragdoll step %lld: gap %.4f m, |v| %.2f m/s, |w| %.2f rad/s, swing %.1f deg, overlap %.4f m (%s into %s)",
+                    static_cast<long long>(cur_.step), gap, vmax, wmax, swing * 57.29578f, ov, who >= 0 ? bodies_[size_t(who)].name.c_str() : "-",
+                    into >= 0 ? bodies_[size_t(into)].name.c_str() : "-");
         }
+        if (static const bool trace = SDL_getenv("GD06_RAGDOLL_TRACE") != nullptr; trace)
+            for (size_t i = 0; i < bodies_.size(); ++i)
+                if (bodies_[i].dynamic && len(cur_.b[i].v) > 1.0f)
+                    SDL_Log("ragdoll trace step %lld: %s |v| %.2f m/s |w| %.2f", static_cast<long long>(cur_.step), bodies_[i].name.c_str(),
+                            len(cur_.b[i].v), len(cur_.b[i].w));
         history_.push_back(cur_);
         while (history_.size() > kHistory) history_.pop_front();
     }

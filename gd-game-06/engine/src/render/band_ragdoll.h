@@ -5,6 +5,7 @@
 #include <cstdint>
 #include <deque>
 #include <functional>
+#include <string>
 #include <vector>
 
 #include "data/havok.h"
@@ -27,6 +28,12 @@
 // friction) / limited hinge / prismatic constraints as velocity rows solved
 // Gauss-Seidel in 4 sub-steps, at a fixed 60 Hz of song time (GH3's frame
 // time on the 360 [I]) so the result does not depend on the frame rate.
+// GD06-212: the accessory bodies also collide with the keyframed bodies'
+// .rag shapes (capsules, translated boxes, each grown by its convex radius),
+// all but the body their joint hangs from, as non-penetration contact rows
+// after the joints in every sub-step (the original's hair / coats / chains
+// stay outside the head and body [I: Xenia frames]); without them the hair
+// hung through the head under gravity.
 class AccessorySim {
 public:
     // False when the rig has none of `bones` with a .rag body.
@@ -56,6 +63,8 @@ private:
         bandanim::Vec com;                  // centre of mass in the body frame
         float maxLin = 0, maxAng = 0, linDamp = 0, angDamp = 0;
         Rt boneFromBody;                    // bone = body * boneFromBody (the bind poses)
+        havok::Shape shape;                 // the .rag collidable (capsule / translated box), body frame
+        std::string name;
     };
     struct Con {
         int a = -1, b = -1;  // child, parent (indices into bodies_)
@@ -75,12 +84,19 @@ private:
     void targets(const std::vector<bandanim::Mat34>& world, std::vector<Rt>& out) const;
     void step(State& s, const std::vector<bandanim::Mat34>& world, const bandanim::Vec& gravity) const;
     void solve(std::vector<BodyState>& s, const Con& c, float h) const;
+    // The contacts of the accessory bodies with the keyframed body shapes
+    // (GD06-212): non-penetration rows, solved after the joints.
+    void contacts(std::vector<BodyState>& s, float h) const;
+    float worstOverlap(const std::vector<BodyState>& s, int& who, int& into) const;
     void pose(const State& s, std::vector<bandanim::Mat34>& world) const;
 
     std::vector<Body> bodies_;
     std::vector<Con> cons_;
     std::vector<int> bodyOf_;  // bone -> body (-1)
     std::vector<int> parent_;
+    std::vector<char> collides_;  // bodies_ x bodies_: the pair has contacts
+    std::vector<float> slop_;     // bodies_ x bodies_: the overlap a contact leaves alone (its bind pose's + kAllowedPenetration)
+    bool noContacts_ = false;     // GD06_RAGDOLL_NOCONTACTS (development aid: the pre-212 joints only)
     int dynamic_ = 0;
     State cur_;
     bool started_ = false;
