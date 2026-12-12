@@ -97,6 +97,12 @@ Walk::Walk(const std::string& name) : name_(name) {
             // The autosave's overwrite shows its SAVING... popup: no black
             // frame from here to the setlist (GD06-093).
             steps_.push_back({"quickplay_toprockers_fs", {"check:focus:score_name1", "probe:black", "key:Return"}, 30000});
+            // The original (Xenia, GD06-210): SAVING... 3.0 s, then SUCCESSFUL
+            // (Overwrite successful.) 1 s, then the setlist: 4 s from Start.
+            steps_.push_back({"quickplay_autosave_fs",
+                              {Op("cap:autosave_saving", 1500), Op("check:drawntext:SAVING", 0), Op("cap:autosave_success", 2000),
+                               Op("check:drawntext:SUCCESSFUL", 0)},
+                              30000});
             steps_.push_back({"quickplay_setlist_fs", {Op("check:no_black", 1000)}, 30000});
         }
     } else if (name == "song_error") {
@@ -152,9 +158,20 @@ Walk::Walk(const std::string& name) : name_(name) {
         steps_.push_back({"career_choose_band_fs", {C}, 20000, true});
         steps_.push_back({"career_enter_band_name_fs", {C, C, C, "key:Return"}, 20000, true});
         steps_.push_back({"career_select_difficulty_fs", {C}, 20000});
-        std::vector<Op> cs = {Op("cap:cs_0", 4000), Op(D, 500), Op("cap:cs_1", 3000), Op(D, 500), Op("cap:cs_2", 3000), Op(D, 500), Op("cap:cs_3", 3000)};
-        for (int i = 0; i < 4; ++i) cs.push_back(Op(Action::Up, 300));
-        for (int i = 0; i < down; ++i) cs.push_back(Op(D, 600));
+        // GD06_WALK_CS_FRAMES=<n> (#211 / #215): the pick only (no cs_0..3), then n
+        // frames of it every GD06_WALK_CS_STEP ms (default 100) from its highlight: cs_f<k>.
+        const int frames = SDL_getenv("GD06_WALK_CS_FRAMES") ? std::atoi(SDL_getenv("GD06_WALK_CS_FRAMES")) : 0;
+        const int stepMs = SDL_getenv("GD06_WALK_CS_STEP") ? std::atoi(SDL_getenv("GD06_WALK_CS_STEP")) : 100;
+        std::vector<Op> cs;
+        if (frames > 0) {
+            cs.push_back(Op("wait", 4000));
+            for (int i = 0; i < down; ++i) cs.push_back(Op(D, 600));
+            for (int k = 0; k < frames; ++k) cs.push_back(Op("cap:cs_f" + std::to_string(k), stepMs));
+        } else {
+            cs = {Op("cap:cs_0", 4000), Op(D, 500), Op("cap:cs_1", 3000), Op(D, 500), Op("cap:cs_2", 3000), Op(D, 500), Op("cap:cs_3", 3000)};
+            for (int i = 0; i < 4; ++i) cs.push_back(Op(Action::Up, 300));
+            for (int i = 0; i < down; ++i) cs.push_back(Op(D, 600));
+        }
         cs.push_back(Op("cap:cs_pick", 3000));
         cs.push_back(C);
         steps_.push_back({"career_select_character_fs", cs, 40000, true});
@@ -209,6 +226,11 @@ Walk::Walk(const std::string& name) : name_(name) {
         steps_.push_back({"career_newspaper_fs", {"check:mag_photo", C}, 30000});
         steps_.push_back({"career_cash_reward_fs", {C}, 30000, true});  // the song's cash (Progression_AwardCash)
         steps_.push_back({"career_unlock_1_fs", {C}, 30000, true});
+        // The autosave as the original shows it (Xenia, GD06-210): SAVING... 3 s, SUCCESSFUL 1 s.
+        steps_.push_back({"career_autosave_fs",
+                          {Op("cap:career_autosave_saving", 1500), Op("check:drawntext:SAVING", 0), Op("cap:career_autosave_success", 2000),
+                           Op("check:drawntext:SUCCESSFUL", 0)},
+                          30000});
         steps_.push_back({"career_setlist_fs", {}, 30000});
     } else if (name == "career_encore" || name == "career_tier") {
         // GD06-006 (M5): Aerosmith's tier flow differs from GH3. A new band on

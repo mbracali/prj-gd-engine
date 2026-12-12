@@ -246,7 +246,7 @@ byte). Operand sizes in bytes.
 | 0x35 / 0x36 | shift left / right | - |
 | 0x39 | `not` | - |
 | 0x3A / 0x3B | second `and` / `or` form | - |
-| 0x3C / 0x3D / 0x3E / 0x3F | switch / end switch / case / default | - |
+| 0x3C / 0x3D / 0x3E / 0x3F | switch / end switch / case / default | `case`: a short jump to the next label, the value, the body, a short jump past `endswitch`; `default`: a short jump to `endswitch`. A matched case with no body (its value, then at once the closing jump) runs the next label's body (grouped labels; seen in the original: boot.md 4.8) |
 | 0x42 | `:` (call on an object) | - |
 | 0x47 | short if | u16 skip |
 | 0x48 | short else | u16 skip |

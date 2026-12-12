@@ -298,15 +298,23 @@ Exact results for the error paths (no disc, no storage, sign-in refused):
 
 ### 4.8 Overwriting a save on this console
 
-When the save already exists and the overwrite was confirmed, the save
-script removes the current warning popup (unless the sign-in-changed menu
-is up) and, on this console, shows **no** popup of its own (the PS3 shows
-"OVERWRITING..."; the other non-PS3 path would show "SAVING..."): no new
-element is created, so the screen keeps whatever the screen that started
-the save already shows (its menu and background), without a popup, while
-the save is written. Nothing in the scripts makes that time black. The
-length of that phase is set by the save itself and the script timer reset
-just before it; a fixed 3 s figure is not in this script.
+When the save already exists and the overwrite was confirmed (every
+autosave: Top Rockers' Start in Quick Play, the career's song end or NEW
+SONG), the save script resets its timer, removes the current warning popup
+and calls `create_overwrite_menu`. Its `case Xenon` has no body of its own,
+so it runs the next label's body (`default`): the **SAVING...** popup
+("Saving Content. / Please don't turn off your console.") over the screen
+that started the save. An empty case running the next case's body is the
+switch rule everywhere (`case p2_faceoff case p2_battle case p2_pro_faceoff
+<body>`; formats.md, QScript). The popup stays until the timer passes 3 s
+(`memcard_wait_for_timer`), then **SUCCESSFUL** ("Overwrite successful.")
+for `Wait 1 seconds`, then the next screen: 4 s from the press.
+
+Measured in the original (Xenia, 2026-12-12, GD06-210; frames and times in
+refcaps/gd06/fixes/210/original): Quick Play Top Rockers Start -> SAVING...
+at +0.22 s, SUCCESSFUL at +3.22 s, setlist at +4.17 s; career fail menu NEW
+SONG -> SAVING... at +0.53 s, SUCCESSFUL at +3.61 s, setlist at +4.55 s
+(the offsets before the popup include the emulator's input delay).
 
 ## 5. Open items for this file
 

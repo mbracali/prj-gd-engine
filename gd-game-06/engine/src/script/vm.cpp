@@ -1398,7 +1398,29 @@ bool Vm::step(ScriptRun& run, int budget) {
                         eq = truth(tmp.binary(kSameAs, v, c));
                     }
                     if (eq) {
-                        fr.pc = cv.i;
+                        // A case with no body of its own (its value, then at
+                        // once the jump that ends a body) runs the next case's
+                        // body: grouped labels (`case p2_faceoff case p2_battle
+                        // case p2_pro_faceoff <body>`). Seen in the original:
+                        // the autosave's create_overwrite_menu (`case Xenon`
+                        // empty, then `default`) shows SAVING... for its 3 s
+                        // (Xenia, GD06-210).
+                        size_t p = cv.i;
+                        auto skipLines = [&](size_t q) {
+                            while (q < t.size() && (t[q].op == kEndOfLine || t[q].op == kEndOfLineNumber || t[q].op == kNop)) ++q;
+                            return q;
+                        };
+                        for (;;) {
+                            const size_t j = skipLines(p);
+                            if (j >= t.size() || t[j].op != kShortJump) break;
+                            const size_t l = skipLines(j + 1);
+                            if (l >= t.size() || (t[l].op != kCase && t[l].op != kDefault)) break;
+                            p = l + 1;
+                            if (p < t.size() && t[p].op == kShortJump) ++p;
+                            if (t[l].op == kCase)  // past the label's value, to its line's end
+                                while (p < t.size() && !isEnd(t[p].op)) ++p;
+                        }
+                        fr.pc = p;
                         matched = true;
                         break;
                     }
