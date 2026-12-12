@@ -101,6 +101,12 @@ public:
         bandanim::Animator anim;
         bandanim::Mat34 root;  // model -> world: the waypoint's position and rotation, the profile's scale
         bool placed = false;   // its waypoint exists
+        // Band_MoveToNode / Band_MoveToStartNode: from each time (song ms) on
+        // the member stands at that waypoint, facing its direction (#209).
+        std::vector<std::pair<double, bandanim::Mat34>> moves;
+        size_t moveAt = 0;
+        double headingLogAt = -1e18;  // GD06_HEADINGLOG
+        double firstEvalMs = -1e18;   // GD06_BAND_FREEZE
         bool hidden = false;   // setHidden
         int view = -1;
         std::vector<uint32_t> lightGroups;

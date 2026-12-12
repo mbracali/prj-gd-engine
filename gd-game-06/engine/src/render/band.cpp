@@ -6,6 +6,8 @@
 #include <SDL3/SDL_stdinc.h>
 
 #include <algorithm>
+#include <cmath>
+#include <cstdlib>
 #include <exception>
 
 #include "data/disc.h"
@@ -20,6 +22,7 @@
 namespace {
 
 constexpr uint32_t K(const char* s) { return qbkey::key(s); }
+uint32_t keyOf(const qb::Value* v) { return v && (v->type == qb::Type::Key || v->type == qb::Type::KeyPtr) ? v->key : 0; }
 
 // get_start_node_id: <zone>_TRG_Waypoint_<member>_start (one player:
 // guitarist, bassist, drummer, vocalist) [C script].
@@ -140,6 +143,48 @@ bool Band::startWith(const Disc& disc, const Globals& g, const venue::Venue* v, 
         e.root = bandanim::matOf(root);
         for (int i = 0; i < 3; ++i)
             for (int j = 0; j < 3; ++j) e.root.m[i * 4 + j] *= m.scale;
+        // Band_MoveToNode {name node} (`<zone>_TRG_Waypoint_<node>`) and
+        // Band_MoveToStartNode {name}: obj_setposition the waypoint's position
+        // and obj_setorientation its direction, at once [C scripts
+        // guitar_midi_anim_funcs.qb]. Joe Perry goes to the singer's spot in
+        // Draw the Line, Let the Music Do the Talking, Love in an Elevator,
+        // Toys in the Attic and Train Kept A-Rollin'; DMC to Vocalist_Thrust in
+        // King of Rock. They stood at their start node, facing its way (#209).
+        // [I: the 2-player and training exits (allow_in_2player) not
+        // reproduced; the band here is one player's.] GD06_MOVETONODE_LEGACY=1: none.
+        if (v && !SDL_getenv("GD06_MOVETONODE_LEGACY"))
+            for (const qb::Struct* ev : perfEvents) {
+                const uint32_t scr = keyOf(ev->find(K("scr")));
+                if (scr != K("band_movetonode") && scr != K("band_movetostartnode")) continue;
+                const qb::Value* pv = ev->find(K("params"));
+                const qb::Struct* p = pv && pv->type == qb::Type::Struct && pv->st ? pv->st.get() : nullptr;
+                const qb::Value* tv = ev->find(K("time"));
+                if (!p || !tv || keyOf(p->find(K("name"))) != m.object) continue;
+                std::string node;
+                if (scr == K("band_movetostartnode")) {
+                    node = m.waypoint.empty() ? std::string(waypointName(m.role)) : "_TRG_Waypoint_" + m.waypoint + "_start";
+                } else {
+                    const qb::Value* nv = p->find(K("node"));
+                    if (!nv || (nv->type != qb::Type::String && nv->type != qb::Type::WString)) continue;
+                    node = "_TRG_Waypoint_" + nv->str;
+                }
+                const venue::Node* n = v->node(v->key(node));
+                if (!n) {
+                    SDL_Log("band: %s: no waypoint %s", m.profileName.c_str(), node.c_str());
+                    continue;
+                }
+                bandanim::Xf to;
+                to.t = {n->pos[0], n->pos[1], n->pos[2]};
+                to.q = {n->rot[0], n->rot[1], n->rot[2], n->rot[3]};
+                bandanim::Mat34 r = bandanim::matOf(to);
+                for (int i = 0; i < 3; ++i)
+                    for (int j = 0; j < 3; ++j) r.m[i * 4 + j] *= m.scale;
+                e.moves.push_back({double(tv->number()), r});
+            }
+        if (!e.moves.empty()) {
+            std::stable_sort(e.moves.begin(), e.moves.end(), [](const auto& a, const auto& b) { return a.first < b.first; });
+            e.moves.insert(e.moves.begin(), {-1e18, e.root});  // the start node before the first move
+        }
         // The physics world's gravity (0, -9.8, 0) [C 82253B10: 8200E4E4] in
         // model space: R^T (0, -9.8, 0). GH3 places the ragdoll with the
         // object's rotation and position at scale 1 [C 823FF100], so only the
@@ -202,7 +247,21 @@ bool Band::attach(gfx::RenderDevice& device, std::string& error) {
 }
 
 void Band::advance(double ms) {
-    for (Entry& e : members_) e.anim.advance(ms);
+    for (Entry& e : members_) {
+        e.anim.advance(ms);
+        if (e.moves.size() > 1) {  // Band_MoveToNode (startWith); monotonic, as advance
+            size_t i = e.moveAt;
+            while (i + 1 < e.moves.size() && e.moves[i + 1].first <= ms) ++i;
+            if (i != e.moveAt) {
+                e.moveAt = i;
+                e.root = e.moves[i].second;
+                e.evaluatedAt = -1e18;
+                if (SDL_getenv("GD06_BANDCLIPLOG"))
+                    SDL_Log("bandclip: %.0f ms %s moves to (%.2f %.2f %.2f)", ms, e.model->member.profileName.c_str(), double(e.root.m[3]),
+                            double(e.root.m[7]), double(e.root.m[11]));
+            }
+        }
+    }
     // GD06_BANDCLIPLOG=1 (development aid): each member's body clip and
     // stance when they change (0: no clip, the bind pose: a T-pose).
     static const bool clipLog = SDL_getenv("GD06_BANDCLIPLOG") != nullptr;
@@ -240,6 +299,13 @@ void Band::evaluate(double ms) {
 }
 
 void Band::evaluateEntry(Entry& e, double ms) {
+    // GD06_BAND_FREEZE=<ms> (development aid, #211): each member's pose held
+    // that long after its first evaluation (a still pose, frame after frame).
+    static const double freeze = SDL_getenv("GD06_BAND_FREEZE") ? std::atof(SDL_getenv("GD06_BAND_FREEZE")) : -1.0;
+    if (freeze >= 0) {
+        if (e.firstEvalMs < -1e17) e.firstEvalMs = ms;
+        ms = std::min(ms, e.firstEvalMs + freeze);
+    }
     if (e.evaluatedAt == ms) return;
     e.anim.evaluate(ms, e.world, e.skin);
     if (e.acc) {
@@ -252,6 +318,26 @@ void Band::evaluateEntry(Entry& e, double ms) {
         for (size_t b = 0; b < e.world.size() && b < rig.invBind.size(); ++b) e.skin[b] = bandanim::mmul(e.world[b], rig.invBind[b]);
     }
     e.evaluatedAt = ms;
+    // GD06_HEADINGLOG=<period ms> (development aid, #209): the guitarist's
+    // facing in the world, every period: the yaw (degrees about +y, 0 = the
+    // waypoint's facing) of the pelvis's and of the skeleton root's +z, with
+    // the body clip playing.
+    static const double headingPeriod = SDL_getenv("GD06_HEADINGLOG") ? std::atof(SDL_getenv("GD06_HEADINGLOG")) : 0.0;
+    if (headingPeriod > 0 && e.model->member.role == band::Role::Guitarist && ms >= e.headingLogAt + headingPeriod) {
+        e.headingLogAt = ms;
+        const bandanim::Rig& rig = e.anim.rig();
+        auto yaw = [&](int b) -> double {
+            if (b < 0 || size_t(b) >= e.world.size()) return 0.0;
+            const bandanim::Vec z = bandanim::xformDir(e.world[size_t(b)], {0, 0, 1});
+            return std::atan2(double(z.x), double(z.z)) * 57.29578;
+        };
+        double tS = 0;
+        float bl = 0;
+        e.anim.bodyState(ms, tS, bl);
+        const int pel = rig.find(K("bone_pelvis"));
+        SDL_Log("heading: %.0f ms %s pelvis %.1f root %.1f clip %s t %.2f pelvis_y %.3f", ms, e.model->member.profileName.c_str(), yaw(pel), yaw(0),
+                qbkey::names().get(e.anim.bodyClip()).c_str(), tS, pel >= 0 && size_t(pel) < e.world.size() ? double(e.world[size_t(pel)].m[7]) : 0.0);
+    }
 }
 
 bool Band::bonePosAt(uint32_t member, uint32_t bone, double ms, venue::Vec3& out) const {

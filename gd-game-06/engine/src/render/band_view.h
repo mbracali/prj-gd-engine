@@ -129,6 +129,7 @@ private:
         const gh3shader::Program* receiver = nullptr;  // its DynamicShadowReciever technique (null: none)
         int mat = -1;  // index into mats_
         uint8_t atomic = 0;  // its part's band::Atomic
+        uint32_t matKey = 0;  // the material's checksum (GD06_BAND_HIDEMAT)
     };
 public:
     // A vertex as loaded (bind pose; skinned on the CPU each frame).

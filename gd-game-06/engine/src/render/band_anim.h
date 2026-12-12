@@ -117,6 +117,10 @@ public:
         // The menus' members (ui/menu_objects.h): the stance of the member's
         // info struct at its creation (0: the profile's) [C script create_guitarist].
         uint32_t stance = 0;
+        // The info struct's last_anim_name (the menus' members): the tempo
+        // anim picked last, kept across the objects of that name (null: the
+        // member's own, from none) [disc qb guitarist_info; scripts never reset it].
+        uint32_t* lastAnimName = nullptr;
     };
     bool init(const Setup& s, std::string& error);
     // gem_scroller's gem_offset (ms; notes Round 23): the strum, fret, drum,
@@ -241,6 +245,7 @@ private:
 
     // The info struct (guitarist_info, drummer_info, ...) [C script guitar_character.qb].
     uint32_t stance_ = 0, nextStance_ = 0, currentAnim_ = 0, nextAnim_ = 0, lastAnim_ = 0;
+    uint32_t* lastAnimName_ = nullptr;  // Setup::lastAnimName
     bool cycle_ = true, cycleNext_ = true;
     int repeat_ = 1, nextRepeat_ = 1, disableArms_ = 0, armsDisabled_ = 0, nextDisableArms_ = 0;
     uint32_t strumStyle_ = 0;  // <style>_Strums
@@ -283,6 +288,7 @@ private:
         Vec hinge{0, 0, -1};                   // hingeaxis, in bone1's frame
         float cosMax = -1, cosMin = 1;         // cosmaxhingeangle / cosminhingeangle (Function_823F78E0's defaults)
         float gain1 = 1, gain2 = 1;            // strength (first / second joint gains)
+        float side = 1;                        // the bend's side about the hinge when straight (the rig's bend, else -1)
     };
     std::vector<Chain> chains_;
     // hero_ConstraintBones: helper bones driven from the animated ones after the IK [C data].

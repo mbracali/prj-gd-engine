@@ -223,15 +223,19 @@ void MenuObjects::load(Object& o) {
         place(o, std::move(model), m);
         return;
     }
-    // The worker reads only the musician tables (bodyDesc / instrumentDesc):
-    // those are copied, the arrays shared (the scripts never change them).
+    // The worker reads only the musician tables (bodyDesc / instrumentDesc)
+    // and the profile's anim set (the anims_pak check): those are copied, the
+    // arrays shared (the scripts never change them).
     auto snap = std::make_shared<Globals>();
-    for (uint32_t k : {K("musician_body"), K("musician_instrument")})
-        if (const qb::Value* v = globals_.find(k)) *snap->ensure(k) = *v;
+    for (uint32_t k : {K("musician_body"), K("musician_instrument"), keyOf(o.profile->find(K("anim_set")))})
+        if (k)
+            if (const qb::Value* v = globals_.find(k)) *snap->ensure(k) = *v;
     auto job = std::make_shared<ModelLoad>();
     job->member = m;
     ModelLoad* raw = job.get();
-    job->work = std::async(std::launch::async, [raw, snap, lib = lib_, d = &disc_, m] {
+    // The profile the member points into stays alive with the worker (the
+    // object can be replaced while it loads: a fast scroll).
+    job->work = std::async(std::launch::async, [raw, snap, lib = lib_, d = &disc_, m, prof = o.profile] {
         std::string error;
         auto model = band::loadModel(*d, *snap, *lib, m, "", error);
         raw->error = error;
@@ -268,6 +272,9 @@ void MenuObjects::startAnim(Object& o) {
     s.seed = o.name ^ e.model->member.body ^ uint32_t(clockMs_);
     s.startMs = o.animMs;
     if (const qb::Struct* info = structOf(vm_.global(qbkey::key(qbkey::name(o.name) + "_info")))) s.stance = keyOf(info->find(K("stance")));
+    // <name>_Info.last_anim_name: the select screen's next character does not
+    // replay the clip the last one played (#215) [disc qb guitarist_info].
+    s.lastAnimName = &lastAnimNames_[o.name];
     std::string error;
     if (!e.anim.init(s, error)) {
         SDL_Log("menu objects: %s: %s", qbkey::name(o.name).c_str(), error.c_str());

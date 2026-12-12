@@ -415,6 +415,8 @@ bool Animator::init(const Setup& s, std::string& error) {
     role_ = model_->member.role;
     rig_.init(*model_->skeleton);
     rng_ = 0x6A09E667F3BCC908ull ^ (uint64_t(s.seed) << 17) ^ s.seed;
+    lastAnimName_ = s.lastAnimName;
+    if (lastAnimName_) lastAnim_ = *lastAnimName_;
     fretbars_ = s.chart->fretbars;
     const Globals& g = *g_;
     slowTempo_ = numOf(g, "slow_tempo", 75), medTempo_ = numOf(g, "med_tempo", 115), fastTempo_ = numOf(g, "fast_tempo", 145);
@@ -480,7 +482,21 @@ bool Animator::init(const Setup& s, std::string& error) {
                 if (const qb::Value* v = st->find(K("cosmaxhingeangle"))) c.cosMax = float(v->number());
                 if (const qb::Value* v = st->find(K("cosminhingeangle"))) c.cosMin = float(v->number());
                 if (const qb::Value* v = st->find(K("strength"))) c.gain1 = c.gain2 = float(v->number());
-                if (c.b0 >= 0 && c.b1 >= 0 && c.b2 >= 0 && c.target >= 0) chains_.push_back(c);
+                if (c.b0 >= 0 && c.b1 >= 0 && c.b2 >= 0 && c.target >= 0) {
+                    // The rig's own bend about the hinge gives the side a straight limb
+                    // bends to; a rig modelled straight takes the side every bent rig
+                    // on the disc has (negative about Hero_Ik_params' hinge axes).
+                    std::vector<Mat34> bw;
+                    worldOf(rig_, rig_.bind, bw);
+                    const Vec A = posOf(bw[size_t(c.b0)]), B = posOf(bw[size_t(c.b1)]), C = posOf(bw[size_t(c.b2)]);
+                    const Vec axis = vnorm(qrot(rotOf(bw[size_t(c.b1)]), c.hinge));
+                    const Vec u = vnorm(vsub(B, A));
+                    const float bend = std::atan2(vdot(vcross(u, vsub(C, B)), axis), vdot(u, vsub(C, B)));
+                    c.side = bend > 1e-3f ? 1.0f : -1.0f;
+                    static const bool ikLog = std::getenv("GD06_IKLOG") != nullptr;  // development aid
+                    if (ikLog) SDL_Log("ik: chain target %s bind bend %.3f side %.0f", qbkey::name(tgt).c_str(), double(bend), double(c.side));
+                    chains_.push_back(c);
+                }
             }
     }
     // The twist and split helper bones (hero_ConstraintBones, the root of the
@@ -674,8 +690,11 @@ const anim::Clip* Animator::tempoAnim(uint32_t animKey, double t, uint32_t& key)
             pick = other;
         }
     }
+    // GD06_BAND_PICK=<n> (development aid, #215): always the n-th entry.
+    if (const char* f = std::getenv("GD06_BAND_PICK")) pick = std::min(v.size() - 1, size_t(std::atoi(f)));
     key = keyOf(&v[pick]);
     lastAnim_ = key;
+    if (lastAnimName_) *lastAnimName_ = key;
     return clip(key);
 }
 
@@ -1319,7 +1338,8 @@ void Animator::evaluate(double ms, std::vector<Mat34>& world, std::vector<Mat34>
                             : !guitarLike()                ? 1.0f
                             : c.right                      ? rightStrength_.at(ms)
                                                            : leftStrength_.at(ms);
-            if (s <= 0) continue;
+            static const bool noLegIk = std::getenv("GD06_NO_LEG_IK") != nullptr;  // development aid (#211)
+            if (s <= 0 || (noLegIk && c.leg)) continue;
             const Vec A = posOf(world[size_t(c.b0)]), B = posOf(world[size_t(c.b1)]), C = posOf(world[size_t(c.b2)]);
             const Vec T = posOf(world[size_t(c.target)]);
             const Vec BA = vsub(A, B), BC = vsub(C, B);
@@ -1331,14 +1351,30 @@ void Animator::evaluate(double ms, std::vector<Mat34>& world, std::vector<Mat34>
             cosWant = std::clamp(cosWant, std::max(-1.0f, c.cosMax), std::min(1.0f, c.cosMin));
             const float cosNow = std::clamp(vdot(BA, BC) / (lab * lbc), -1.0f, 1.0f);
             const Vec axis = vnorm(qrot(rotOf(world[size_t(c.b1)]), c.hinge));  // the hinge axis in model space
-            const float d = std::acos(cosWant) - std::acos(cosNow);
-            // The sign: the turn about the axis that opens / closes the angle as wanted.
-            auto angleAfter = [&](float a) {
-                const Vec bc = qrot(Quat{axis.x * std::sin(a * 0.5f), axis.y * std::sin(a * 0.5f), axis.z * std::sin(a * 0.5f), std::cos(a * 0.5f)}, BC);
-                return std::acos(std::clamp(vdot(BA, bc) / (lab * lbc), -1.0f, 1.0f));
-            };
             const float want = std::acos(cosWant);
-            const float turn = std::fabs(angleAfter(d) - want) <= std::fabs(angleAfter(-d) - want) ? d : -d;
+            float turn = 0;
+            static const bool legacySign = std::getenv("GD06_IK_SIGN_LEGACY") != nullptr;  // development aid: the old per-frame sign pick
+            if (legacySign) {
+                const float d = std::acos(cosWant) - std::acos(cosNow);
+                auto angleAfter = [&](float a) {
+                    const Vec bc = qrot(Quat{axis.x * std::sin(a * 0.5f), axis.y * std::sin(a * 0.5f), axis.z * std::sin(a * 0.5f), std::cos(a * 0.5f)}, BC);
+                    return std::acos(std::clamp(vdot(BA, bc) / (lab * lbc), -1.0f, 1.0f));
+                };
+                turn = std::fabs(angleAfter(d) - want) <= std::fabs(angleAfter(-d) - want) ? d : -d;
+            } else {
+                // The joint turns about its hinge only, so its bend keeps one
+                // side: the signed bend about the hinge axis (0 straight) goes
+                // to the wanted size on the side it is on, on the chain's own
+                // side (its bend in the rig) when
+                // nearly straight. Picking, each frame, whichever turn about the
+                // axis reached the wanted angle took either side when the limb
+                // was nearly straight: Midori's knees bent forwards and
+                // backwards on alternate frames (#211) [I: a hinge's one side].
+                const Vec u = vnorm(vsub(B, A));
+                const float bendNow = std::atan2(vdot(vcross(u, BC), axis), vdot(u, BC));
+                const float side = std::fabs(bendNow) > 0.02f ? (bendNow < 0 ? -1.0f : 1.0f) : c.side;
+                turn = side * (float(M_PI) - want) - bendNow;
+            }
             const float g1 = c.gain1 * s, g2 = c.gain2 * s;
             const float ht = turn * g2;
             const Quat hq{axis.x * std::sin(ht * 0.5f), axis.y * std::sin(ht * 0.5f), axis.z * std::sin(ht * 0.5f), std::cos(ht * 0.5f)};

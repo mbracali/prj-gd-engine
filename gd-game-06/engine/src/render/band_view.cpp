@@ -2,6 +2,7 @@
 // Guitar Dream Engine, https://github.com/mbracali/prj-gd-engine. See LICENSE and LICENSE-ADDITIONAL-TERMS.md.
 #include "render/band_view.h"
 
+#include <SDL3/SDL_log.h>
 #include <SDL3/SDL_stdinc.h>
 #include <SDL3/SDL_timer.h>
 
@@ -414,6 +415,7 @@ int BandView::add(gfx::RenderDevice& dev, const band::Model& model, std::string&
             for (const scene::Material& mm : sc.materials)
                 if (mm.key == m.material) mat = &mm;
             if (mat) {
+                out.matKey = mat->key;
                 // The colour map: the first class-0 texture (character templates put
                 // the normal map first, a class-3 map last) [C data: the class bytes].
                 bool any = false;
@@ -452,6 +454,12 @@ int BandView::add(gfx::RenderDevice& dev, const band::Model& model, std::string&
                         ++stats_.gh3Meshes;
                     }
             }
+            // GD06_BANDMESHLOG=1 (development aid): each mesh's material words.
+            static const bool meshLog = SDL_getenv("GD06_BANDMESHLOG") != nullptr;
+            if (meshLog && mat)
+                SDL_Log("bandmesh: %s mesh %zu tris %u mat %08x shader %s d8 %u cc %08x dc %08x e8 %08x c8 %08x d4 %g", model.member.profileName.c_str(),
+                        mem.meshes.size(), out.indexCount / 3, mat->key, qbkey::name(mat->shader).c_str(), mat->d8, mat->cc, mat->dc, mat->e8, mat->c8,
+                        double(mat->d4));
             stats_.triangles += out.indexCount / 3;
             ++stats_.meshes;
             mem.meshes.push_back(out);
@@ -669,6 +677,18 @@ void BandView::draw(const venue::CamPose& cam, const std::vector<Instance>& inst
         c.indices = m.ib;
         for (const Mesh& mesh : m.meshes) {
             if (in.hiddenAtomics >> mesh.atomic & 1) continue;  // switchoffatomic
+            // GD06_BAND_HIDEMAT=<hex>[,<hex>...] (development aid): those materials' meshes not drawn.
+            static const std::vector<uint32_t> hideMats = [] {
+                std::vector<uint32_t> v;
+                for (const char* p = SDL_getenv("GD06_BAND_HIDEMAT"); p && *p;) {
+                    char* e = nullptr;
+                    v.push_back(uint32_t(std::strtoul(p, &e, 16)));
+                    if (e == p) break;
+                    p = *e == ',' ? e + 1 : e;
+                }
+                return v;
+            }();
+            if (!hideMats.empty() && std::find(hideMats.begin(), hideMats.end(), mesh.matKey) != hideMats.end()) continue;
             c.first = int(mesh.firstIndex);
             c.count = int(mesh.indexCount);
             if (shadowPass_ && (!mesh.gh3 || mesh.mode != Mode::Opaque)) continue;
