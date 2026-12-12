@@ -345,21 +345,7 @@ bool VenueStage::start(const Disc& disc, const Globals& g, const std::string& zo
     cameras_ = {};
     lights_ = {};
     lights_.init(*venue_, g, chart, lightCounter_);
-    // start_gem_scroller runs Reset_Transition_FXandLighting once the song's
-    // transition starts: for z_hof, z_Fenway, z_MaxsKC, z_JPPlay, z_soundcheck,
-    // z_nine_lives and z_Nipmuc it disables the `defaultgroup` light group
-    // (popworldlights; disablelightgroup {name = defaultgroup}) [C scripts:
-    // guitar_gems.qb start_gem_scroller, misclightutils.qb]. That group holds the zones'
-    // transition and encore FX lights (z_MaxsKC: FX_BandTrans_NegLight_01 at
-    // intensity -5 and the Encore_Lightning lights, Flash_01 at 3); only the
-    // zones' own FX scripts switch it on again for a moment (the band
-    // entrance, the encore lightning). Left on, the negative light darkened
-    // every front and floor and the lightning was every band member's key
-    // light (#199).
-    // GD06_LIGHTGROUP_LEGACY=1 (development aid): the group stays on, as before #199.
-    static const bool groupLegacy = SDL_getenv("GD06_LIGHTGROUP_LEGACY") != nullptr;
-    for (const char* z : {"z_hof", "z_Fenway", "z_MaxsKC", "z_JPPlay", "z_soundcheck", "z_nine_lives", "z_Nipmuc"})
-        if (!groupLegacy && venue_->zone == z) lights_.disableGroup(qbkey::key("defaultgroup"));
+    resetTransitionLighting();
     // The same script sets the global shadow direction (gh3shader::shadowDir)
     // in three zones; the others keep whatever an earlier venue (or the
     // startup) left [M: research/floor_r5_answers.md Q1; C scripts].
@@ -658,6 +644,29 @@ void VenueStage::restartLights(const Globals& g, const Chart& chart, size_t k) {
     lightCounter_ = k;
     lights_ = {};
     lights_.init(*venue_, g, chart, k);
+    // The fresh show has every group on: the song's reset runs again (before
+    // #199 round 11 it did not, so every song after a session's first had the
+    // encore / transition lights lit: z_MaxsKC's Encore_Lightning_Flash_01 the
+    // key light of its walls and pipes, Ambient_05 cyan on the floor).
+    resetTransitionLighting();
+}
+
+void VenueStage::resetTransitionLighting() {
+    // start_gem_scroller runs Reset_Transition_FXandLighting once the song's
+    // transition starts: for z_hof, z_Fenway, z_MaxsKC, z_JPPlay, z_soundcheck,
+    // z_nine_lives and z_Nipmuc it disables the `defaultgroup` light group
+    // (popworldlights; disablelightgroup {name = defaultgroup}) [C scripts:
+    // guitar_gems.qb start_gem_scroller, misclightutils.qb]. That group holds the zones'
+    // transition and encore FX lights (z_MaxsKC: FX_BandTrans_NegLight_01 at
+    // intensity -5 and the Encore_Lightning lights, Flash_01 at 3); only the
+    // zones' own FX scripts switch it on again for a moment (the band
+    // entrance, the encore lightning). Left on, the negative light darkened
+    // every front and floor and the lightning was every band member's key
+    // light (#199).
+    // GD06_LIGHTGROUP_LEGACY=1 (development aid): the group stays on, as before #199.
+    static const bool groupLegacy = SDL_getenv("GD06_LIGHTGROUP_LEGACY") != nullptr;
+    for (const char* z : {"z_hof", "z_Fenway", "z_MaxsKC", "z_JPPlay", "z_soundcheck", "z_nine_lives", "z_Nipmuc"})
+        if (!groupLegacy && SDL_strcasecmp(venue_->zone.c_str(), z) == 0) lights_.disableGroup(qbkey::key("defaultgroup"));
 }
 
 void VenueStage::starPowerAnim(int p, double) {

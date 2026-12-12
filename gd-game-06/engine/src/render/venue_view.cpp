@@ -887,7 +887,14 @@ void VenueView::draw(const venue::CamPose& cam, const std::vector<venue::LightSt
                 }
             }
             const auto& gl = groupIn[size_t(it->group)];
-            const venue::Vec3 cc = centreOf(it);
+            // The light record's position: the mesh's bounding-sphere centre (the
+            // scene data's, placed), not its box centre [M: research/encore_r10_answers.md
+            // Q2: z_MaxsKC floor 287 / walls 47 / pipe 91 SH1..3 to 3 decimals].
+            const venue::Vec3 lc = [&]() -> venue::Vec3 {
+                if (it->housing < 0) return it->sphereCenter;
+                const gfx::Vec3 c = worldOfHousing(it->housing).transformPoint({it->sphereCenter[0], it->sphereCenter[1], it->sphereCenter[2]});
+                return {c.x, c.y, c.z};
+            }();
             gh3shader::ObjectConstants logCopy;
             gh3shader::ObjectConstants* logObj = &obj;
             if (it->housing >= 0) {
@@ -896,7 +903,7 @@ void VenueView::draw(const venue::CamPose& cam, const std::vector<venue::LightSt
                 ho.setMatrix(gh3shader::kRegWorld, w, 4);
                 ho.setMatrix(gh3shader::kRegWorldView, viewM * w, 4);
                 ho.setMatrix(gh3shader::kRegWorldViewProj, viewProjM * w, 4);
-                gh3shader::lightObject(gl.data(), gl.size(), {cc[0], cc[1], cc[2]}, ho);
+                gh3shader::lightObject(gl.data(), gl.size(), {lc[0], lc[1], lc[2]}, ho);
                 gc.uniforms[3] = d.stageUniforms(&ho, sizeof ho);
                 logCopy = ho, logObj = &logCopy;
             } else if (gfx::Mat4 mw; it->node >= 0 && motion_ && motion_(v_->nodes[size_t(it->node)].name, mw)) {
@@ -904,12 +911,12 @@ void VenueView::draw(const venue::CamPose& cam, const std::vector<venue::LightSt
                 ho.setMatrix(gh3shader::kRegWorld, mw, 4);
                 ho.setMatrix(gh3shader::kRegWorldView, viewM * mw, 4);
                 ho.setMatrix(gh3shader::kRegWorldViewProj, viewProjM * mw, 4);
-                const gfx::Vec3 mc = mw.transformPoint({cc[0], cc[1], cc[2]});
+                const gfx::Vec3 mc = mw.transformPoint({lc[0], lc[1], lc[2]});
                 gh3shader::lightObject(gl.data(), gl.size(), mc, ho);
                 gc.uniforms[3] = d.stageUniforms(&ho, sizeof ho);
                 logCopy = ho, logObj = &logCopy;
             } else {
-                gh3shader::lightObject(gl.data(), gl.size(), {cc[0], cc[1], cc[2]}, obj);
+                gh3shader::lightObject(gl.data(), gl.size(), {lc[0], lc[1], lc[2]}, obj);
                 gc.uniforms[3] = {&obj, sizeof obj, 0};
             }
             if (gh3shader::ObjectConstants* lo = logObj) {
@@ -924,7 +931,7 @@ void VenueView::draw(const venue::CamPose& cam, const std::vector<venue::LightSt
                     const float* s0 = lo->reg(gh3shader::kRegShLight0);
                     SDL_Log("lightobj %.0f %s node %s grp %s tris %u c (%.1f %.1f %.1f) amb %.2f %.2f %.2f dir0 %.2f %.2f %.2f w %.2f sh0 %.2f %.2f %.2f n %zu key %s",
                             nowMs, qbkey::names().get(it->shaderKey).c_str(), it->node >= 0 ? qbkey::names().get(v_->nodes[size_t(it->node)].name).c_str() : "-",
-                            qbkey::names().get(groups_[size_t(it->group)]).c_str(), it->count / 3, cc[0], cc[1], cc[2], a[0], a[1], a[2], dc[0], dc[1],
+                            qbkey::names().get(groups_[size_t(it->group)]).c_str(), it->count / 3, lc[0], lc[1], lc[2], a[0], a[1], a[2], dc[0], dc[1],
                             dc[2], dc[3], s0[0], s0[1], s0[2], gl.size(), qbkey::names().get(gh3shader::lastKeyLight()).c_str());
                 }
             }
@@ -936,7 +943,7 @@ void VenueView::draw(const venue::CamPose& cam, const std::vector<venue::LightSt
                 if (bAt >= 0 && nowMs >= bAt && (bDone < 0 || bDone == nowMs)) {
                     bDone = nowMs;
                     SDL_Log("bloomlog %.0f: %s stencil %d light (%.3f %.3f %.3f) sphere (%.3f %.3f %.3f r %.2f) %s tris %u", nowMs, qbkey::names().get(it->sector).c_str(), int(it->stencil),
-                            cc[0], cc[1], cc[2], it->sphereCenter[0], it->sphereCenter[1], it->sphereCenter[2], it->radius,
+                            lc[0], lc[1], lc[2], it->sphereCenter[0], it->sphereCenter[1], it->sphereCenter[2], it->radius,
                             it->gh3 ? it->gh3->name.c_str() : "-", it->count / 3);
                 }
             }
@@ -954,10 +961,11 @@ void VenueView::draw(const venue::CamPose& cam, const std::vector<venue::LightSt
                     SDL_Log("meshlog draw %.0f: flags %02x sphere (%.2f %.2f %.2f r %.2f) view depth %.2f", nowMs, it->matFlags, sc[0], sc[1], sc[2], it->radius,
                             (sc[0] - cam.pos[0]) * fwd[0] + (sc[1] - cam.pos[1]) * fwd[1] + (sc[2] - cam.pos[2]) * fwd[2] - it->radius);
                     SDL_Log("meshlog draw %.0f: prog %s rcv %d amb %.4f %.4f %.4f key %.4f %.4f %.4f col %.4f %.4f %.4f w %.2f sh %.4f %.4f %.4f %.4f "
-                            "c137 %.2f c142 %.3f %.3f %.3f %.3f mat ps0 %.3f %.3f %.3f",
+                            "c137 %.2f c142 %.3f %.3f %.3f %.3f mat ps0 %.3f %.3f %.3f key %s",
                             nowMs, it->gh3->name.c_str(), rcv ? 1 : 0, o[0], o[1], o[2], r(177)[0], r(177)[1], r(177)[2], r(178)[0], r(178)[1],
                             r(178)[2], r(178)[3], r(188)[0], r(189)[0], r(190)[0], r(191)[0], g137[0], g142[0], g142[1], g142[2], g142[3],
-                            mats_[mi].consts.ps[0][0], mats_[mi].consts.ps[0][1], mats_[mi].consts.ps[0][2]);
+                            mats_[mi].consts.ps[0][0], mats_[mi].consts.ps[0][1], mats_[mi].consts.ps[0][2],
+                            qbkey::names().get(gh3shader::lastKeyLight()).c_str());
                 }
             }
             for (int k = 0; k < 16; ++k) gc.textures[k] = mats_[mi].tex[k];

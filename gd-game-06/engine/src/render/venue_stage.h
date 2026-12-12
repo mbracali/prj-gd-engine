@@ -154,6 +154,9 @@ public:
     static venue::Performance lightPerformance(float health);
 
 private:
+    // Reset_Transition_FXandLighting's light-group half, after every light-show
+    // (re)start: the zone's `defaultgroup` disabled (venue_stage.cpp).
+    void resetTransitionLighting();
     std::unique_ptr<venue::Venue> venue_;
     venue::CameraDirector cameras_;
     venue::LightShow lights_;
