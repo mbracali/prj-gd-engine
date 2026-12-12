@@ -575,12 +575,17 @@ bool VenueView::init(gfx::RenderDevice& dev, const Disc& disc, const venue::Venu
             SDL_Log("venue %s: pool plane from %s, H %.5f", v.zone.c_str(), qbkey::names().get(v.nodes[size_t(stageNode)].name).c_str(), stageH);
     }
     if (!projectors_.empty()) SDL_Log("venue %s: %llu projector pools, plane y %.4f", v.zone.c_str(), (unsigned long long)projectors_.size(), poolY_);
-    // The projectors' quads: 4 vertices each (position, TEXCOORD0), rewritten every frame.
+    // The projectors' quads: 4 vertices each (position, TEXCOORD0), rewritten
+    // every frame. Each quad is split as the original's quad list rasterises
+    // it: (c0, c1, c3), (c1, c2, c3), the diagonal from c1 (uv (1, 1)) to c3
+    // (uv (0, 0)) [M: research pools_r12 Q1: on the trapezoid HotSpot01/02
+    // the other diagonal (0, 1, 2), (0, 2, 3) interpolated a different
+    // falloff, up to 3x the lab's light on HotSpot02 (#216)].
     if (!projectors_.empty()) {
         std::vector<float> pv(projectors_.size() * 4 * 6, 0.0f);
         std::vector<uint32_t> pi;
         for (uint32_t q = 0; q < projectors_.size(); ++q)
-            for (uint32_t k : {0u, 1u, 2u, 0u, 2u, 3u}) pi.push_back(q * 4 + k);
+            for (uint32_t k : {0u, 1u, 3u, 1u, 2u, 3u}) pi.push_back(q * 4 + k);
         projVb_ = dev.createBuffer(gfx::BufferKind::Vertex, pv.size() * sizeof(float), pv.data(), true);
         projIb_ = dev.createBuffer(gfx::BufferKind::Index, pi.size() * sizeof(uint32_t), pi.data(), false);
     }
@@ -1383,8 +1388,17 @@ void VenueView::drawProjectors(const venue::CamPose& cam, const venue::LightShow
         }
         return r;
     }();
-    for (const auto& [a, b] : poolsOff)
-        if (ms >= a && ms <= b) return;
+    // The windows are SONG times: GD06_SCREENSHOT_AT needs its 's' prefix to
+    // shoot inside them (a plain 30000 is wall-clock, ~song 19-21 s at Max's
+    // KC: the r12 "no pools after 21.26 s" was such a run, cut by its
+    // timeout). Each window logs once when it starts, to confirm the A/B.
+    static std::vector<bool> offLogged(poolsOff.size(), false);
+    for (size_t i = 0; i < poolsOff.size(); ++i)
+        if (ms >= poolsOff[i].first && ms <= poolsOff[i].second) {
+            if (!offLogged[i]) SDL_Log("pools off from song %.0f ms (GD06_POOLS_OFF %.0f-%.0f)", ms, poolsOff[i].first, poolsOff[i].second);
+            offLogged[i] = true;
+            return;
+        }
     struct Quad {
         float v[4][6];
         venue::HousingState h;
