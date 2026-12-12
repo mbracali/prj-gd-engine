@@ -143,6 +143,13 @@ public:
     // `blend`: blendduration (play_win_anims / play_lose_anims: 0) [C scripts].
     void playSpecial(uint32_t stance, uint32_t anim, double ms, float blend = 0.2f, int disableArms = 2);
     void playClip(uint32_t clip, uint32_t stance, bool cycle, double ms);
+    // play_simple_anim {Anim [Cycle] blendduration} (Band_PlaySimpleAnim from
+    // a transition table: the Aerosmith entrance's intro clips): the clip
+    // full-body over `blend`; the hand events cleared, so a change_stance
+    // launched while it plays is dropped (play_intro_anims at 1 ms); at its
+    // end Stance_A at once and the idle loop; with Cycle it loops [C script
+    // play_simple_anim, ClearEventHandlerGroup hand_events]. False: no such clip.
+    bool playSimple(uint32_t clip, bool cycle, float blend, double ms);
     // play_outro: Strum / FretPos / FretFingers / Drum / Drum_cymbal /
     // event_iterator killed: no song event from `ms` on [C script].
     void endSongEvents(double ms);
@@ -209,6 +216,7 @@ private:
     uint32_t scriptedClip_ = 0;  // playClip's clip (0: the random anims run)
     bool scriptedCycle_ = false;
     bool specialOnce_ = false;  // play_special_anim's clip playing: then Stance_A and the idle loop
+    uint32_t simpleGen_ = ~0u;  // playSimple's body generation: change_stance dropped while it is bodyGen_
     const anim::Clip* clip(uint32_t key);
     const qb::Value* animSet() const;
     const anim::Clip* tempoAnim(uint32_t anim, double t, uint32_t& key);

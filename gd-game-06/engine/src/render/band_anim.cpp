@@ -920,6 +920,36 @@ void Animator::playClip(uint32_t clipKey, uint32_t stance, bool cycle, double t)
     schedule(t + std::max(kFrameMs, double(c->duration) * 1000.0), Ev::BodyDone, 0, 0, bodyGen_);
 }
 
+bool Animator::playSimple(uint32_t clipKey, bool cycle, float blend, double t) {
+    const anim::Clip* c = clip(clipKey);
+    if (!c) return false;
+    if (cycle) {
+        // hero_play_anim ... Cycle, then Obj_SwitchScript nullscript: it loops.
+        playClip(clipKey, 0, true, t);
+        simpleGen_ = bodyGen_;
+        return true;
+    }
+    queuedStance_ = 0;
+    if (role_ == band::Role::Drummer) {
+        playTap(c, blend, t);  // the drummer's play_simple_anim (arm branch, IK, then Stance_A)
+        bodyKey_ = clipKey;
+        simpleGen_ = bodyGen_;
+        return true;
+    }
+    scriptedClip_ = 0, nextAnim_ = 0;
+    specialOnce_ = true;  // at its end: handle_change_stance Stance_A no_wait, then the idle
+    nextStance_ = stance_;
+    if (guitarLike()) disableArms_ = nextDisableArms_ = 2, setArms(2, t, blend);  // hero_disable_arms blend_time = blendduration
+    ++bodyGen_;
+    body_.play(c, t, std::max(0.0f, blend));
+    bodyKey_ = clipKey;
+    scheduleClipEvents(clipKey, t);
+    ++stats_.bodyAnims;
+    simpleGen_ = bodyGen_;
+    schedule(t + std::max(kFrameMs, double(c->duration) * 1000.0), Ev::BodyDone, 0, 0, bodyGen_);
+    return true;
+}
+
 // handle_change_stance [C script]. Without no_wait only next_stance is
 // stored: the idle loop takes it when the playing clip ends (stage.md R3-1).
 // OPEN (L-R3-1): which A idles the original plays before the Complete Control
@@ -927,6 +957,8 @@ void Animator::playClip(uint32_t clipKey, uint32_t stance, bool cycle, double t)
 // and the loop's end-of-clip check; ours picks its own idles and handles the
 // earlier time first.
 void Animator::changeStanceEvent(uint32_t stance, bool noWait, double t) {
+    // play_simple_anim cleared the hand events: the change_stance event has no handler [C script].
+    if (simpleGen_ == bodyGen_ && specialOnce_) return;
     const bool introish = stance == K("intro") || stance == K("intro_smstg") || stance == K("stance_frontend") ||
                           stance == K("stance_frontend_guitar");
     if (noWait) {

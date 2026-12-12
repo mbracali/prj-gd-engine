@@ -47,6 +47,7 @@ IntroTransition introTransition(const Globals& g, uint32_t key, const Disc* disc
         if (key == qbkey::key(n)) name = n;
     if (key == qbkey::key("debugintro")) name = "Intro";
     t.fast = name == "FastIntro";
+    t.name = name;
     t.introProps = name == "FastIntro" || name == "RestartEncore" || name == "RestartBoss" ? "fastintro_sequence_props"
                    : name == "Practice"                                                  ? "practice_sequence_props"
                    : name == "Immediate"                                                 ? ""
@@ -105,6 +106,7 @@ std::shared_ptr<VenuePreload> VenuePreload::launch(const Disc& disc, const Globa
     const IntroTransition intro = introTransition(*snap, transition, &disc, p->zone);
     p->leadInMs = intro.ms;
     p->cameras = intro.cameras;
+    p->transitionName = intro.name;
     VenuePreload* raw = p.get();
     const Disc* d = &disc;
     p->work = std::async(std::launch::async, [raw, d] {
@@ -118,6 +120,7 @@ std::shared_ptr<VenuePreload> VenuePreload::launch(const Disc& disc, const Globa
                                     notes.end());
             auto st = std::make_unique<VenueStage>();
             st->setIntroCameras(raw->cameras);
+            st->setTransitionName(raw->transitionName);
             std::string err;
             if (st->start(*d, *raw->globals, raw->zone, *raw->chart, qbkey::key(raw->song), raw->leadInMs, nullptr, err, raw->startMs))
                 raw->stage = std::move(st);
@@ -151,6 +154,7 @@ bool SongScreen::start(const Disc& disc, const Globals& g, const SongInfo& song,
     const IntroTransition intro = introTransition(g, setup.transition, &disc, SDL_getenv("GD06_NO_VENUE") ? std::string() : VenueStage::chooseZone(g));
     leadInMs_ = intro.ms;
     introCameras_ = intro.cameras;
+    transitionName_ = intro.name;
     introFast_ = intro.fast;
     introProps_ = intro.introProps;
     if (setup.transition) SDL_Log("song: transition %s, %.0f ms (%s)", introCameras_.c_str(), leadInMs_, intro.fast ? "fast" : "full");
@@ -382,7 +386,7 @@ bool SongScreen::start(const Disc& disc, const Globals& g, const SongInfo& song,
             // The preload (VenuePreload) when it is this song's, zone and intro.
             if (preload_->work.valid()) preload_->work.wait();
             if (preload_->stage && preload_->song == song.name && preload_->zone == zone && preload_->leadInMs == leadInMs_ &&
-                preload_->cameras == introCameras_ && preload_->endMs == setup.endMs && preload_->startMs == startMs_)
+                preload_->cameras == introCameras_ && preload_->transitionName == transitionName_ && preload_->endMs == setup.endMs && preload_->startMs == startMs_)
                 venue_ = std::move(preload_->stage);
             else
                 preload_.reset();
@@ -391,6 +395,7 @@ bool SongScreen::start(const Disc& disc, const Globals& g, const SongInfo& song,
             venue_ = std::make_unique<VenueStage>();
             std::string verr;
             venue_->setIntroCameras(introCameras_);
+            venue_->setTransitionName(transitionName_);
             if (!venue_->start(disc, g, zone, chart_, qbkey::key(song.name), leadInMs_, nullptr, verr, startMs_)) {
                 SDL_Log("venue: %s", verr.c_str());
                 venue_.reset();
@@ -613,9 +618,10 @@ void SongScreen::advance(Canvas& canvas, Mixer& mixer, float deltaS) {
             venue_.reset();
         }
         mixer.setPaused(false);
-        // The intro, encore and boss transitions' play_intro_anims (not the
-        // fast intro's or practice's) [C data Common_*_Transition].
-        if (venue_ && (introCameras_ == "cameras_intro" || introCameras_ == "cameras_encore" || introCameras_ == "cameras_boss"))
+        // The intro, encore, boss, Aerosmith entrance and dmcintro transitions'
+        // play_intro_anims (not the fast intro's or practice's) [C data Common_*_Transition].
+        if (venue_ && (introCameras_ == "cameras_intro" || introCameras_ == "cameras_encore" || introCameras_ == "cameras_boss" ||
+                       transitionName_ == "Aerosmith_Entrance"))
             venue_->introAnims(startMs_ - leadInMs_, twoPlayers_ && match_->mode() == GameMode::Coop);
     }
     // The mixer's clock already runs from -leadIn (Mixer::songTimeMs: the

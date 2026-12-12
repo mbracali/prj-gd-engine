@@ -188,7 +188,10 @@ bool Particles::start(const Disc& disc, const Globals& g, const venue::Venue& v,
         run.waitFor = [this] { return !camMorphDone || camMorphDone(vmTime_); };
         return true;
     });
-    for (const char* n : {"CameraCuts_SetHandCamParams", "enable_crowd_models_cfunc", "CameraCuts_CalcTime", "CameraCuts_WaitScript"})
+    // ccam_freeze: the camera stays where it is, unlocked [I: as the menus']; every
+    // venue script that calls it cuts with ccam_domorph next (the Aerosmith
+    // entrance's last shot), so nothing is drawn of the frozen pose.
+    for (const char* n : {"CameraCuts_SetHandCamParams", "enable_crowd_models_cfunc", "CameraCuts_CalcTime", "CameraCuts_WaitScript", "ccam_freeze"})
         vm_->addNative(n, [](qs::Vm&, qs::ScriptRun&, qb::Struct&) { return true; });
     // The node is the call's first unnamed value (`IsCreated <nodeName>`):
     // a key, which Vm::positional skips as a flag. With positional the
@@ -276,40 +279,63 @@ bool Particles::start(const Disc& disc, const Globals& g, const venue::Venue& v,
     });
     addLightNatives();
     vm_->addNative("ViewportExists", [](qs::Vm&, qs::ScriptRun&, qb::Struct&) { return true; });
-    vm_->addNative("Create", [this](qs::Vm&, qs::ScriptRun&, qb::Struct& p) {
-        static const bool plog = std::getenv("GD06_PARTICLES_LOG") != nullptr;
-        if (plog) {
-            const qb::Value* n = qs::Vm::param(p, K("name"));
-            SDL_Log("particles: %.0f ms Create %s (%s)", vmTime_, n ? qbkey::names().get(n->key).c_str() : "?",
-                    n && nodeEmitters_.count(n->key) ? "a particle object" : "not a particle object");
-        }
-        if (const qb::Value* n = qs::Vm::param(p, K("name"))) {
-            visibility_[n->key] = 1;
-            // A particleobject created (z_wikker's Z_Wikker_Start_DinoFlames):
-            // it emits its emit_rate [C scripts; I: from the Create].
-            if (auto it = nodeEmitters_.find(n->key); it != nodeEmitters_.end() && !it->second.system) {
-                NodeEmitter& e = it->second;
-                setEmitRate(n->key, e.ownRate, vmTime_);
-                // One with a lifetime (z_MaxsKC's encore flares, lifetime
-                // 1): it emits for that long and is gone, so the next
-                // SafeCreate creates it again [S: research cutscenes_r11 Q2
-                // "they die by their own lifetime"; I: emission = the life].
-                // GD06_NODE_LIFETIME_LEGACY=1 (development aid): emits until killed, as before.
-                static const bool legacy = SDL_getenv("GD06_NODE_LIFETIME_LEGACY") != nullptr;
-                if (!legacy && !e.atStart && e.ownLifetime > 0 && e.system) {
-                    for (System& s : systems_)
-                        if (s.seed == e.system) s.p.lifetime = e.ownLifetime;
-                    e.expires = true, e.expire = vmTime_ + double(e.ownLifetime) * 1000.0;
-                }
-                static const bool plog = std::getenv("GD06_PARTICLES_LOG") != nullptr;
-                if (plog) SDL_Log("particles: %.0f ms %s emits, lifetime %.2f s (until %.0f ms)", vmTime_, qbkey::names().get(n->key).c_str(),
-                                  double(e.ownLifetime), e.expire);
-            }
-        }
+    // CompositeObjectExists {name}: a band member of the venue's band (Band_PlaySimpleAnim's
+    // guard: the Rhythm member does not exist with one player) or a created node [C scripts].
+    vm_->addNative("CompositeObjectExists", [this](qs::Vm&, qs::ScriptRun&, qb::Struct& p) {
+        const qb::Value* n = qs::Vm::param(p, K("name"));
+        if (!n)
+            for (const qb::Item& it : p.items)
+                if (!it.name && (it.value.type == qb::Type::Key || it.value.type == qb::Type::KeyPtr)) n = &it.value;
+        if (!n) return false;
+        if (memberExists_ && memberExists_(n->key)) return true;
+        if (auto it = visibility_.find(n->key); it != visibility_.end()) return it->second != 0;
+        const venue::Node* node = v_->node(n->key);
+        return node && node->createdAtStart;
+    });
+    // CastToInteger <local> (SetLightIntensityOverTime's step count) [C script use].
+    vm_->addNative("CastToInteger", [](qs::Vm&, qs::ScriptRun& run, qb::Struct& p) {
+        const qb::Value* n = nullptr;
+        for (const qb::Item& it : p.items)
+            if (!it.name) n = &it.value;
+        if (!n || run.frames.empty() || !run.frames.back().locals) return false;
+        qb::Struct& l = *run.frames.back().locals;
+        if (const qb::Value* v = qs::Vm::param(l, n->key)) qs::Vm::set(l, n->key, qs::Vm::makeInt(int32_t(qs::Vm::number(v, 0))));
         return true;
     });
-    vm_->addNative("Kill", [this](qs::Vm&, qs::ScriptRun&, qb::Struct& p) {
-        if (const qb::Value* n = qs::Vm::param(p, K("name"))) visibility_[n->key] = 0, setEmitRate(n->key, 0, vmTime_);
+    // Create {name | prefix} / Kill {name | prefix}: the node, or every node
+    // whose name starts with the prefix (z_nipmuc_create_encorevan's
+    // `Create prefix = z_nipmuc_encorevan`: the static van and its 26
+    // speaker cones; the entrance FX's `Create prefix = FX_BandTrans`) [C
+    // scripts; S: research cutscenes_r11 Q1.2 B.1, D]. A node created later
+    // than the level's start runs its triggerscript then (the van's cones'
+    // Venue_PulseAny, the commander box's z_nipmuc_van_rumble) [C data; I: at
+    // the Create]; a killed node's scripts stop.
+    auto byPrefix = [this](const qb::Struct& p, auto&& fn) {
+        if (const qb::Value* n = qs::Vm::param(p, K("name"))) return fn(n->key);
+        const qb::Value* pre = qs::Vm::param(p, K("prefix"));
+        if (!pre) return;
+        std::string prefix = pre->type == qb::Type::String ? pre->str : qbkey::names().get(keyOf(pre));
+        std::transform(prefix.begin(), prefix.end(), prefix.begin(), [](unsigned char c) { return char(std::tolower(c)); });
+        if (prefix.empty()) return;
+        for (const venue::Node& nd : v_->nodes) {
+            std::string name = qbkey::names().get(nd.name);
+            std::transform(name.begin(), name.end(), name.begin(), [](unsigned char c) { return char(std::tolower(c)); });
+            if (name.compare(0, prefix.size(), prefix) == 0) fn(nd.name);
+        }
+    };
+    vm_->addNative("Create", [this, byPrefix](qs::Vm&, qs::ScriptRun&, qb::Struct& p) {
+        byPrefix(p, [this](uint32_t key) { createNode(key); });
+        return true;
+    });
+    vm_->addNative("Kill", [this, byPrefix](qs::Vm&, qs::ScriptRun& run, qb::Struct& p) {
+        byPrefix(p, [this, &run](uint32_t key) {
+            const bool wasCreated = visibility_.count(key) && visibility_[key] == 1;
+            visibility_[key] = 0, setEmitRate(key, 0, vmTime_);
+            const venue::Node* n = v_->node(key);
+            if (wasCreated && n && !n->createdAtStart)
+                for (auto& r : vm_->runs())
+                    if (r && r->object == key && r.get() != &run) vm_->kill(r->id);
+        });
         return true;
     });
     // The particleobject nodes (class particleobject, scriptreference = its
@@ -522,6 +548,40 @@ void Particles::addLightNatives() {
     });
 }
 
+void Particles::createNode(uint32_t key) {
+    static const bool plog = std::getenv("GD06_PARTICLES_LOG") != nullptr;
+    if (plog)
+        SDL_Log("particles: %.0f ms Create %s (%s)", vmTime_, qbkey::names().get(key).c_str(),
+                nodeEmitters_.count(key) ? "a particle object" : "not a particle object");
+    const bool already = visibility_.count(key) && visibility_[key] == 1;
+    visibility_[key] = 1;
+    // A particleobject created (z_wikker's Z_Wikker_Start_DinoFlames):
+    // it emits its emit_rate [C scripts; I: from the Create].
+    if (auto it = nodeEmitters_.find(key); it != nodeEmitters_.end() && !it->second.system) {
+        NodeEmitter& e = it->second;
+        setEmitRate(key, e.ownRate, vmTime_);
+        // One with a lifetime (z_MaxsKC's encore flares, lifetime
+        // 1): it emits for that long and is gone, so the next
+        // SafeCreate creates it again [S: research cutscenes_r11 Q2
+        // "they die by their own lifetime"; I: emission = the life].
+        // GD06_NODE_LIFETIME_LEGACY=1 (development aid): emits until killed, as before.
+        static const bool legacy = SDL_getenv("GD06_NODE_LIFETIME_LEGACY") != nullptr;
+        if (!legacy && !e.atStart && e.ownLifetime > 0 && e.system) {
+            for (System& s : systems_)
+                if (s.seed == e.system) s.p.lifetime = e.ownLifetime;
+            e.expires = true, e.expire = vmTime_ + double(e.ownLifetime) * 1000.0;
+        }
+        if (plog)
+            SDL_Log("particles: %.0f ms %s emits, lifetime %.2f s (until %.0f ms)", vmTime_, qbkey::names().get(key).c_str(), double(e.ownLifetime),
+                    e.expire);
+    }
+    // Its triggerscript, when created after the level's start.
+    const venue::Node* n = v_->node(key);
+    if (already || !n || n->createdAtStart || !n->st) return;
+    const uint32_t ts = keyOf(n->st->find(K("triggerscript")));
+    if (ts && vm_->code(ts)) vm_->spawnOn(ts, qb::Struct{}, key);
+}
+
 void Particles::addObjectNatives() {
     auto setLocal = [](qs::ScriptRun& run, uint32_t name, qb::Value v) {
         if (!run.frames.empty() && run.frames.back().locals) qs::Vm::set(*run.frames.back().locals, name, std::move(v));
@@ -617,6 +677,12 @@ void Particles::addObjectNatives() {
     // scripts' use; I: the units, the Euler order, the pivot = the node].
     vm_->objectCall = [this](qs::Vm&, qs::ScriptRun& run, uint32_t obj, uint32_t method, qb::Struct& p, bool& handled) -> bool {
         const venue::Node* node = v_->node(obj);
+        // A band member (not a node): the venue's band (setBandHooks).
+        if (!node && memberCall_ && memberExists_ && memberExists_(obj)) {
+            handled = true;
+            memberCall_(obj, method, p, vmTime_);
+            return true;
+        }
         handled = node != nullptr;
         if (!node) return false;
         const double t = vmTime_;

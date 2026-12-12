@@ -99,6 +99,15 @@ public:
     // GameObj_PlayAnim on a node (render/stage_peds.h): the clip's length in
     // ms, < 0 when not handled.
     void setAnimHook(std::function<double(uint32_t obj, uint32_t anim, float blend, double t)> f) { animHook_ = std::move(f); }
+    // The band members (Guitarist, Bassist, Drummer, vocalist) on the zone
+    // VM: a transition table's Band_PlaySimpleAnim (the Aerosmith entrance)
+    // ends in `<member> : Obj_SwitchScript play_simple_anim params = {...}`
+    // [C scripts]. `exists`: CompositeObjectExists {name}; `call`: a member
+    // call at song time `t`, true when handled.
+    void setBandHooks(std::function<bool(uint32_t member)> exists,
+                      std::function<bool(uint32_t member, uint32_t method, const qb::Struct& p, double t)> call) {
+        memberExists_ = std::move(exists), memberCall_ = std::move(call);
+    }
     size_t created() const { return created_; }
 
     // One CreateParticleSystem_fast's parameters, decoded.
@@ -285,6 +294,9 @@ private:
     std::vector<std::pair<double, uint8_t>> hits_;
     std::unordered_map<uint32_t, int> visibility_;
     std::function<double(uint32_t, uint32_t, float, double)> animHook_;
+    std::function<bool(uint32_t)> memberExists_;
+    void createNode(uint32_t key);  // Create {name}: shown, its emitter on, its triggerscript
+    std::function<bool(uint32_t, uint32_t, const qb::Struct&, double)> memberCall_;
     std::unordered_map<uint32_t, double> animEnd_;  // GameObj_WaitAnimFinished
     std::vector<int32_t> fretbars_;
     float pulse(const Motion& m, double ms) const;

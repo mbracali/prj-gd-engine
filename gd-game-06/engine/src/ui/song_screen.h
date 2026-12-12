@@ -48,6 +48,8 @@ struct IntroTransition {
     // practice_sequence_props, {} intro_sequence_props; none for Immediate [C
     // data Common_*_Transition, script play_intro].
     std::string introProps = "fastintro_sequence_props";
+    // Its name as Transition_Types' textnl (FastIntro, Aerosmith_Entrance, Encore, ...: the zone's tables).
+    std::string name = "FastIntro";
 };
 
 // `disc` and `zone` given: the length is the zone's own <zone>_<name>_Transition
@@ -116,7 +118,7 @@ struct SongSetup {
 // (load_songqpak / create_band async = 1) and destroys the loading screen
 // after [C script start_gem_scroller].
 struct VenuePreload {
-    std::string song, zone, cameras;
+    std::string song, zone, cameras, transitionName;
     double leadInMs = 0, endMs = -1, startMs = 0;
     std::shared_ptr<const Globals> globals;
     std::unique_ptr<Chart> chart;
@@ -213,6 +215,7 @@ public:
     };
     const SyncCheck& syncCheck() const { return sync_; }
     const std::string& introCameras() const { return introCameras_; }
+    const std::string& transitionName() const { return transitionName_; }
     // The intro transition's play_intro props (current_intro); empty: no play_intro.
     const std::string& introProps() const { return introProps_; }
     const Match& match() const { return *match_; }
@@ -317,6 +320,7 @@ private:
     double drawOffsetMs_ = 0;  // the highway's draw time - now (video - audio calibration)
     double leadInMs_ = 3000;  // the intro transition's time before the music
     std::string introCameras_ = "cameras_fastintro";
+    std::string transitionName_ = "FastIntro";  // IntroTransition::name
     bool introFast_ = true;
     std::string introProps_ = "fastintro_sequence_props";
     bool outro_ = false;

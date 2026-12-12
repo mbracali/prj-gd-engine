@@ -196,4 +196,6 @@ private:
     std::unique_ptr<MenuScene> scene_;  // the menus' 3D background (ui/menu_scene.h)
     bool firstFrame_ = true;
     bool glitchesDone_ = false;
+    bool careerForced_ = false;  // GD06_CAREER_FORCE applied (forceCareer)
+    void forceCareer(const char* what);
 };

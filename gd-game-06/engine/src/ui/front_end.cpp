@@ -262,6 +262,12 @@ void FrontEnd::update(double wallMs) {
             if (qs::Vm::unlockAllCheat) unlockEverything(*vm_);
         }
     }
+    // GD06_CAREER_FORCE (development aid): the career's progress set on the
+    // character hub, before the venue select is built (forceCareer).
+    if (!careerForced_ && SDL_getenv("GD06_CAREER_FORCE") && flowState() == "career_character_hub_fs") {
+        careerForced_ = true;
+        forceCareer(SDL_getenv("GD06_CAREER_FORCE"));
+    }
     // During a song GH3's scripts keep running (the attract mode's input
     // check, the end-of-song events) and their elements draw over it [C: one VM].
     scene_->setSuspended(songPlaying || songOutro);  // the menus' characters wait while the song's band plays
@@ -296,4 +302,64 @@ void FrontEnd::soundEvent(const char* event) {
     qb::Struct p;
     qs::Vm::set(p, qbkey::key("event"), qs::Vm::makeKey(qbkey::key(event)));
     vm_->run(qbkey::key("SoundEvent"), p);
+}
+
+// GD06_CAREER_FORCE=<what>[:<tier>] (development aid, #213): reaching the
+// career's Aerosmith and encore transitions takes real 3-star wins of a whole
+// tier. This writes the stars a run of wins would have written and lets the
+// disc's own progression atoms (UpdateAtoms Progression: the tier unlocks,
+// Progression_TierAerosmithUnlock, _TierEncoreUnlock ...) do the rest, on
+// the character hub, before the venue select is built [C scripts
+// guitar_progression.qb; S: research cutscenes_r11 Q1.1]:
+//   every tier before <tier> (default 1): all its songs won (5 stars);
+//   aerosmith: the tier's first opening act won, so winning the second plays
+//              PREAEROSMITH, the AEROSMITH! screen and aerosmith_entrance;
+//   encore:    both opening acts won (Aerosmith's set unlocked), so the next
+//              won song (songs[2] plays aerosmith_entrance) unlocks the
+//              encore on Medium: preencore, ENCORE! and ENCORE;
+//   encoresong: every song but the encore won: the encore is on the setlist
+//              (picked there it plays ENCORE).
+// The transition and movie flags the atoms set on the way are cleared.
+void FrontEnd::forceCareer(const char* what) {
+    using qs::Vm;
+    std::string w = what ? what : "";
+    int tier = 1;
+    if (const size_t c = w.find(':'); c != std::string::npos) tier = std::max(1, std::atoi(w.c_str() + c + 1)), w.resize(c);
+    const qb::Value* cs = vm_->global(qbkey::key("GH3_Career_Songs"));
+    if (!cs || !cs->st) return SDL_Log("career force: no GH3_Career_Songs");
+    auto songsOf = [&](int t) -> int {
+        const qb::Value* tv = vm_->globals().field(*cs->st, qbkey::key("tier" + std::to_string(t)));
+        const qb::Value* sv = tv && tv->st ? vm_->globals().field(*tv->st, qbkey::key("songs")) : nullptr;
+        return sv && sv->arr ? int(sv->arr->values.size()) : 0;
+    };
+    auto win = [&](int t, int song) {
+        qb::Struct p;
+        qb::Item tag;
+        tag.value = Vm::makeKey(qbkey::key("career_song" + std::to_string(song) + "_tier" + std::to_string(t)));
+        p.items.push_back(tag);
+        qb::Value params;
+        params.type = qb::Type::Struct;
+        params.st = std::make_shared<qb::Struct>();
+        Vm::set(*params.st, qbkey::key("stars"), Vm::makeInt(5));
+        Vm::set(*params.st, qbkey::key("unlocked"), Vm::makeInt(1));
+        Vm::set(p, qbkey::key("params"), params);
+        vm_->run(qbkey::key("SetGlobalTags"), p);
+    };
+    auto atoms = [&] {
+        qb::Struct p;
+        Vm::set(p, qbkey::key("name"), Vm::makeKey(qbkey::key("Progression")));
+        for (int i = 0; i < 8; ++i) vm_->run(qbkey::key("UpdateAtoms"), p);
+    };
+    for (int t = 1; t < tier; ++t) {
+        for (int s = 1, n = songsOf(t); s <= n; ++s) win(t, s);
+        atoms();
+    }
+    const int n = songsOf(tier);
+    const int upto = w == "aerosmith" ? 1 : w == "encore" ? 2 : w == "encoresong" ? n - 1 : 0;
+    for (int s = 1; s <= upto; ++s) win(tier, s);
+    atoms();
+    vm_->setGlobal(qbkey::key("current_transition"), Vm::makeKey(qbkey::key("none")));
+    vm_->setGlobal(qbkey::key("progression_play_completion_movie"), Vm::makeInt(0));
+    vm_->setGlobal(qbkey::key("progression_unlock_tier_last_song"), Vm::makeInt(0));
+    SDL_Log("career force: %s, tier %d (%d of %d songs won)", w.c_str(), tier, upto, n);
 }

@@ -313,6 +313,45 @@ Walk::Walk(const std::string& name) : name_(name) {
         steps_.push_back({"career_unlock_1_fs", {C}, 60000, true});
         // Tier 2's venue select: progression reached the next tier.
         steps_.push_back({"career_select_venue_fs", {Op("shot:career_tier2"), "check:tag:careertier1.complete=1"}, 60000});
+    } else if (name == "career_cutscenes") {
+        // #213: the career's Aerosmith and encore transitions from a forced
+        // career state (GD06_CAREER_FORCE, default aerosmith: the tier's first
+        // opening act already won). GD06_WALK_PICK (default the tier 1 second
+        // opening act) is the song won first: PREAEROSMITH, the AEROSMITH!
+        // screen, aerosmith_entrance (songs[2]), then on Medium that third win
+        // unlocks the encore: preencore, the ENCORE! screen, ENCORE. With
+        // GD06_CAREER_FORCE=aerosmith:2 and GD06_WALK_PICK=alldayandallofthenight
+        // the same at z_MaxsKC (tier 2).
+        SDL_setenv_unsafe("GD06_WALK_FULLSTARS", "1", 0);
+        SDL_setenv_unsafe("GD06_CAREER_FORCE", "aerosmith", 0);
+        const std::string pick = SDL_getenv("GD06_WALK_PICK") ? SDL_getenv("GD06_WALK_PICK") : "alltheyoungdudes";
+        steps_ = boot;
+        steps_.push_back({"main_menu_fs", {C}, 10000});
+        steps_.push_back({"career_choose_band_fs", {C}, 20000, true});
+        steps_.push_back({"career_enter_band_name_fs", {C, C, C, Action::Start}, 20000, true});
+        steps_.push_back({"career_select_difficulty_fs", {D, C}, 20000});  // MEDIUM
+        steps_.push_back({"career_select_character_fs", {C}, 20000, true});
+        steps_.push_back({"career_character_hub_fs", {C}, 20000});
+        steps_.push_back({"career_select_venue_fs", {Op("shot:cut_venue_select", 1500), C}, 20000});
+        steps_.push_back({"career_setlist_fs", {Op("setlist:" + pick), C}, 30000});
+        steps_.push_back({"song", {}, 60000});
+        steps_.push_back({"song_over", {}, 600000});
+        steps_.push_back({"career_aerosmith_confirmation_fs", {Op("check:global:g_encore_ready=1", 8000), Op("shot:cut_aerosmith"), C}, 60000, true});
+        steps_.push_back({"song", {}, 60000, true});
+        steps_.push_back({"song_over", {}, 600000, true});
+        // Medium's encore needs the tier's four songs: the newspaper, then
+        // the fourth (GD06_WALK_PICK2, default unclesalty) -> preencore.
+        const std::string pick2 = SDL_getenv("GD06_WALK_PICK2") ? SDL_getenv("GD06_WALK_PICK2") : "unclesalty";
+        steps_.push_back({"career_newspaper_fs", {C}, 60000, true});
+        steps_.push_back({"career_cash_reward_fs", {C}, 30000, true});
+        steps_.push_back({"career_unlock_1_fs", {C}, 30000, true});
+        steps_.push_back({"career_setlist_fs", {Op("setlist:" + pick2), C}, 60000, true});
+        steps_.push_back({"song", {}, 60000, true});
+        steps_.push_back({"song_over", {}, 600000, true});
+        steps_.push_back({"career_encore_confirmation_fs", {Op("check:global:g_encore_ready=1", 8000), Op("shot:cut_encore"), C}, 90000});
+        steps_.push_back({"song", {}, 60000});
+        steps_.push_back({"song_over", {}, 600000});
+        steps_.push_back({"career_newspaper_fs", {C}, 90000});
     } else if (name == "career_quickplay") {
         // A career song in the venue picked (career_select_venue_fs), then
         // back to the main menu and a quick play song: each song loads its own

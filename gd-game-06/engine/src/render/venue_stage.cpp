@@ -40,7 +40,10 @@ void VenueStage::loadCameraRigs(const Disc& disc, const Globals& g, const std::s
     // Transition_StartRendering at 100: no frame is drawn in between [C data
     // Common_Intro_Transition; stage research r3 2.2].
     const std::string& pre = cameras_.introPrefix_;
-    const std::string tname = pre.rfind("cameras_", 0) == 0 ? pre.substr(8) : pre.empty() ? std::string("intro") : std::string();
+    const std::string tname = !transitionName_.empty()       ? transitionName_
+                              : pre.rfind("cameras_", 0) == 0 ? pre.substr(8)
+                              : pre.empty()                   ? std::string("intro")
+                                                              : std::string();
     if (!tname.empty())
         if (const qb::Value* c = g.find(qbkey::key("Common_" + tname + "_Transition")); c && c->type == qb::Type::Struct && c->st)
             if (const qb::Value* tab = c->st->find(qbkey::key("ScriptTable")); tab && tab->type == qb::Type::Array && tab->arr) {
@@ -167,6 +170,13 @@ bool VenueStage::cameraRigPose(uint32_t object, uint32_t bone, double ms, venue:
     root.q = {n->rot[0], n->rot[1], n->rot[2], n->rot[3]};
     const bandanim::Mat34 m = bandanim::mmul(bandanim::matOf(root), world[size_t(b)]);
     out.pos = {m.m[3], m.m[7], m.m[11]};
+    // GD06_RIGLOG=1 (development aid): the rig camera's position, every 500 ms.
+    if (static const bool rlog = SDL_getenv("GD06_RIGLOG") != nullptr; rlog) {
+        static double lastLog = -1e18;
+        if (std::fabs(ms - lastLog) >= 500)
+            lastLog = ms, SDL_Log("camera rig: %.0f ms %s bone %d at (%.2f %.2f %.2f)%s", ms, qbkey::names().get(object).c_str(), b, out.pos[0], out.pos[1],
+                                 out.pos[2], node.empty() ? " (no clip)" : "");
+    }
     // Columns: the bone's axes. GD06_MOCAP_AXES=<perm> (development aid)
     // remaps them: "xyz" (default) or e.g. "XyZ" (capital: negated).
     static const char* axes = SDL_getenv("GD06_MOCAP_AXES");
@@ -449,6 +459,10 @@ bool VenueStage::start(const Disc& disc, const Globals& g, const std::string& zo
         // The camera's script shots run on the zone VM (CameraCuts_NewIntro, the encores, the boss cameras).
         particles_->camMorph = [this](const qb::Struct& p, double ms) { cameras_.scriptMorph(p, ms); };
         particles_->camMorphDone = [this](double ms) { return cameras_.scriptMorphDone(ms); };
+        // The band on the zone VM: a transition table's Band_PlaySimpleAnim
+        // (the Aerosmith entrance's intro clips) [C scripts Band_PlaySimpleAnim, play_simple_anim].
+        particles_->setBandHooks([this](uint32_t member) { return band_ && band_->animatorOf(member); },
+                                 [this](uint32_t member, uint32_t method, const qb::Struct& p, double t) { return memberCall(member, method, p, t); });
         cameras_.startScript = [this](uint32_t script, double) { return particles_ ? particles_->spawnCameraScript(script) : 0u; };
         cameras_.stopScript = [this](uint32_t run) {
             if (particles_) particles_->killRun(run);
@@ -662,33 +676,95 @@ void VenueStage::restartLights(const Globals& g, const Chart& chart, size_t k) {
 }
 
 void VenueStage::scheduleTransitionScripts(const Globals& g, double from) {
-    // The song's transition table, <zone>_<name>_Transition's ScriptTable:
-    // each entry's script runs on the zone VM at the transition's time
-    // (song time from + time) [C data zone transitions, guitar_transitions.qb
-    // Transition_Play: stage research r3 2.2]. z_MaxsKC's encore: the blue
-    // screen FX and the lightning (z_MaxsKC_Encore_FX_Combined at 0, its
-    // reset at 12 500) [S: research cutscenes_r11 Q2]. Transition_PlayAnim
-    // is loadCameraRigs' (the camera rigs). The intro tables (only
-    // Transition_PlayAnim, and z_HOF's logo) are not run [I: kept as they were].
+    // The song's transition (Transition_Play_Spawned): <zone>_<name>_TransitionSetup
+    // at its start, its table <zone>_<name>_Transition's ScriptTable (each
+    // entry's script on the zone VM at song time from + time), then
+    // <zone>_<name>_TransitionEnd at from + its time [C data zone transitions,
+    // guitar_transitions.qb Transition_Play / Transition_Play_Spawned: stage
+    // research r3 2.2]. z_MaxsKC's encore: the blue screen FX and the
+    // lightning (z_MaxsKC_Encore_FX_Combined at 0, its reset at 12 500) and
+    // the Jack; every zone's aerosmith_entrance: the band's intro clips
+    // (Band_PlaySimpleAnim) and the entrance FX [S: research cutscenes_r11
+    // Q1.2 B, D, Q2]. play_intro is the port's own (the song's title, the
+    // highway and the HUD: SongScreen), not run here; Transition_PlayAnim on
+    // a camera rig is loadCameraRigs', on any other object (the Jack, the
+    // van) it runs here. The intro tables (only Transition_PlayAnim, and
+    // z_HOF's logo) are not run [I: kept as they were].
     // GD06_TRANSITION_SCRIPTS=0 (development aid): none run, as before #214.
     const std::string& pre = cameras_.introPrefix_;
-    const std::string tname = pre.rfind("cameras_", 0) == 0 ? pre.substr(8) : std::string();
+    const std::string tname = !transitionName_.empty() ? transitionName_ : pre.rfind("cameras_", 0) == 0 ? pre.substr(8) : std::string();
     if (tname.empty() || SDL_strcasecmp(tname.c_str(), "intro") == 0 || SDL_strcasecmp(tname.c_str(), "fastintro") == 0) return;
     if (const char* e = SDL_getenv("GD06_TRANSITION_SCRIPTS"); e && e[0] == '0') return;
+    auto zoneScript = [&](const std::string& n) -> uint32_t {
+        const uint32_t k = qbkey::key(n);
+        const qb::Value* v = venue_->find(k);
+        if (!v) v = g.find(k);
+        return v && v->type == qb::Type::Script ? k : 0u;
+    };
     const qb::Value* zt = venue_->find(qbkey::key(venue_->zone + "_" + tname + "_Transition"));
     if (!zt) zt = g.find(qbkey::key(venue_->zone + "_" + tname + "_Transition"));
-    const qb::Value* tab = zt && zt->type == qb::Type::Struct && zt->st ? zt->st->find(qbkey::key("ScriptTable")) : nullptr;
-    if (!tab || tab->type != qb::Type::Array || !tab->arr) return;
+    double length = 0;
+    if (zt && zt->type == qb::Type::Struct && zt->st)
+        if (const qb::Value* tm = zt->st->find(qbkey::key("time"))) length = tm->number();
     int n = 0;
-    for (const qb::Value& e : tab->arr->values) {
-        const qb::Value* scr = e.st ? e.st->find(qbkey::key("scr")) : nullptr;
-        const qb::Value* tm = e.st ? e.st->find(qbkey::key("time")) : nullptr;
-        const qb::Value* pr = e.st ? e.st->find(qbkey::key("params")) : nullptr;
-        if (!scr || !tm || scr->key == qbkey::key("Transition_PlayAnim")) continue;
-        particles_->schedule(scr->key, pr && pr->type == qb::Type::Struct && pr->st ? *pr->st : qb::Struct{}, from + tm->number());
-        ++n;
-    }
+    if (const uint32_t setup = zoneScript(venue_->zone + "_" + tname + "_TransitionSetup")) particles_->schedule(setup, qb::Struct{}, from), ++n;
+    const qb::Value* tab = zt && zt->type == qb::Type::Struct && zt->st ? zt->st->find(qbkey::key("ScriptTable")) : nullptr;
+    if (tab && tab->type == qb::Type::Array && tab->arr)
+        for (const qb::Value& e : tab->arr->values) {
+            const qb::Value* scr = e.st ? e.st->find(qbkey::key("scr")) : nullptr;
+            const qb::Value* tm = e.st ? e.st->find(qbkey::key("time")) : nullptr;
+            const qb::Value* pr = e.st ? e.st->find(qbkey::key("params")) : nullptr;
+            if (!scr || !tm || scr->key == qbkey::key("play_intro")) continue;
+            const qb::Struct params = pr && pr->type == qb::Type::Struct && pr->st ? *pr->st : qb::Struct{};
+            if (scr->key == qbkey::key("Transition_PlayAnim")) {
+                const qb::Value* obj = params.find(qbkey::key("obj"));
+                if (obj && camRigPlays_.count(obj->key)) continue;  // a camera rig: loadCameraRigs'
+            }
+            particles_->schedule(scr->key, params, from + tm->number());
+            ++n;
+        }
+    if (const uint32_t end = zoneScript(venue_->zone + "_" + tname + "_TransitionEnd"); end && length > 0)
+        particles_->schedule(end, qb::Struct{}, from + length), ++n;
     SDL_Log("transition: %s_%s_Transition, %d script entries from %.0f ms", venue_->zone.c_str(), tname.c_str(), n, from);
+}
+
+bool VenueStage::memberCall(uint32_t member, uint32_t method, const qb::Struct& p, double t) {
+    bandanim::Animator* a = band_ ? band_->animatorOf(member) : nullptr;
+    if (!a) return false;
+    // obj_setposition (blendduration 0), obj_setorientation ...: the waypoint stays [I].
+    if (method != qbkey::key("Obj_SwitchScript")) return true;
+    const qb::Value* scr = nullptr;
+    for (const qb::Item& it : p.items)
+        if (!it.name && (it.value.type == qb::Type::Key || it.value.type == qb::Type::KeyPtr) && !scr) scr = &it.value;
+    const qb::Value* pv = qs::Vm::param(p, qbkey::key("params"));
+    const qb::Struct* params = pv && pv->type == qb::Type::Struct && pv->st ? pv->st.get() : nullptr;
+    if (!scr || !params) return true;
+    auto num = [&](const char* k, float d) {
+        const qb::Value* v = params->find(qbkey::key(k));
+        return v ? v->number() : d;
+    };
+    auto key = [&](const char* k) {
+        const qb::Value* v = params->find(qbkey::key(k));
+        return v && (v->type == qb::Type::Key || v->type == qb::Type::KeyPtr) ? v->key : 0u;
+    };
+    bool cycle = false;
+    for (const qb::Item& it : params->items) {
+        if (!it.name && it.value.key == qbkey::key("Cycle")) cycle = true;
+        if (it.name == qbkey::key("Cycle")) cycle = it.value.number() != 0;
+    }
+    static const bool log = SDL_getenv("GD06_BANDCLIPLOG") != nullptr;
+    if (scr->key == qbkey::key("play_simple_anim")) {
+        // play_simple_anim {Anim [Cycle] blendduration (0.0)} [C script].
+        const bool ok = a->playSimple(key("Anim"), cycle, num("blendduration", 0.0f), t);
+        if (log || !ok)
+            SDL_Log("band: %.0f ms %s play_simple_anim %s%s", t, qbkey::names().get(member).c_str(), qbkey::names().get(key("Anim")).c_str(),
+                    ok ? "" : " (no such clip)");
+    } else if (scr->key == qbkey::key("play_special_anim")) {
+        // play_special_anim {stance (Stance_A) Anim blendduration (0.2) disable_arms (2)} [C script].
+        const uint32_t st = key("stance");
+        a->playSpecial(st ? st : qbkey::key("Stance_A"), key("Anim"), t, num("blendduration", 0.2f), int(num("disable_arms", 2)));
+    }
+    return true;
 }
 
 void VenueStage::resetTransitionLighting() {

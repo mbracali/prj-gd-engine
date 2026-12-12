@@ -859,9 +859,14 @@ void App::addVenueScriptCalls() {
     vm.addNative("CameraCuts_SetArrayPrefix", [venueSong](Vm&, ScriptRun&, qb::Struct& p) {
         const qb::Value* pre = Vm::param(p, qbkey::key("prefix"));
         double ms = 0;
-        // Only the boss endings' prefixes: the star power, walk and transition
-        // cameras are the camera director's own (venue_camera.cpp).
-        if (!pre || (pre->str != "cameras_boss_finish" && pre->str != "cameras_boss_dead")) return true;
+        // Only the boss endings' prefixes and the end transitions' that follow a
+        // tier unlock (Transition_CameraCut in Common_PreAerosmith_Transition,
+        // Common_PreEncore_Transition, Common_PreBoss_Transition, over the won
+        // song still held: cameras_preaerosmith's TwoCam pull-back on the
+        // guitarist) [C data; S: research cutscenes_r11 Q1.2 A]: the star
+        // power, walk and intro cameras are the camera director's own (venue_camera.cpp).
+        static const char* const kOutro[] = {"cameras_boss_finish", "cameras_boss_dead", "cameras_preaerosmith", "cameras_preencore", "cameras_preboss"};
+        if (!pre || std::none_of(std::begin(kOutro), std::end(kOutro), [&](const char* k) { return pre->str == k; })) return true;
         if (SongScreen* s = venueSong(ms)) s->outroCameras(ms, pre->str);
         return true;
     });
@@ -1934,6 +1939,16 @@ void App::frame() {
                 if (zonesHeard.insert(z).second) front_->sfx.addPak(*disc_, "DATA/COMPRESSED/ZONES/" + z + ".pak.xen");
             }
             if (song_->introCameras() == "cameras_intro") front_->vm().spawn(qbkey::key("GH_SFX_Intro_WarmUp"), qb::Struct{});
+            // Transition_Play's Common_<name>_TransitionSetup at the transition's
+            // start: the Aerosmith entrance's and the encore's zone sounds
+            // (GH_SFX_Play_aerosmith_entrance_Audio_From_Zone_Memory,
+            // GH_SFX_Play_Encore_Audio_From_Zone_Memory: the zone pak's intro /
+            // encore files on buss Encore_Events, the back speakers' crowd loop),
+            // dmcintro's [C scripts guitar_transitions.qb, global_sound_logic.qb;
+            // S: research cutscenes_r11 Q1.2 B.2, D]. The zone's own
+            // <zone>_<name>_TransitionSetup runs on the zone VM (VenueStage).
+            for (const char* t : {"Aerosmith_Entrance", "Encore", "DMCIntro"})
+                if (song_->transitionName() == t) front_->vm().spawn(qbkey::key(std::string("Common_") + t + "_TransitionSetup"), qb::Struct{});
             // GD06_SP_CHARACTER=<id> (AXEL, JUDY, ...): player 1's character_id for
             // the Star Power stage FX (development aid: Do_StarPower_StageFX's switch).
             if (const char* ch = SDL_getenv("GD06_SP_CHARACTER"))
@@ -1999,8 +2014,10 @@ void App::frame() {
             if (outroSong_) {
                 const double el = double(nowNs) / 1e6 - outroWall_;
                 if (const qb::Value* t = front_ ? front_->vm().global(qbkey::key("current_transition")) : nullptr)
-                    if (t->key == qbkey::key("preencore") || t->key == qbkey::key("preboss"))
-                        outroSong_->outroCameras(outroFrom_ + el, t->key == qbkey::key("preencore") ? "cameras_preencore" : "cameras_preboss");
+                    if (t->key == qbkey::key("preencore") || t->key == qbkey::key("preboss") || t->key == qbkey::key("PREAEROSMITH"))
+                        outroSong_->outroCameras(outroFrom_ + el, t->key == qbkey::key("preencore")      ? "cameras_preencore"
+                                                                  : t->key == qbkey::key("PREAEROSMITH") ? "cameras_preaerosmith"
+                                                                                                          : "cameras_preboss");
                 if (el >= outroSong_->transitionMs() || !outroSong_->drawOutro(canvas_, outroFrom_ + el)) {
                     SDL_Log("song: end transition drawn over the venue for %lld frames", outroFrames_);
                     outroSong_.reset(), outroFrames_ = 0;

@@ -81,6 +81,12 @@ public:
         for (Entry& e : members_)
             if (e.anim.role() == role) e.anim.changeStance(stance, noWait, ms);
     }
+    // The member whose object is `member` (Guitarist, Bassist, Drummer, vocalist); null: none.
+    bandanim::Animator* animatorOf(uint32_t member) {
+        for (Entry& e : members_)
+            if (e.model && e.model->member.object == member) return &e.anim;
+        return nullptr;
+    }
     void playClip(band::Role role, uint32_t clip, uint32_t stance, bool cycle, double ms) {
         for (Entry& e : members_)
             if (e.anim.role() == role) e.anim.playClip(clip, stance, cycle, ms);

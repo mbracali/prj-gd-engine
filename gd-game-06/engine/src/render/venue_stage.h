@@ -116,6 +116,9 @@ public:
     const venue::CameraDirector& cameras() const { return cameras_; }
     // Before start: the intro transition's cameras (cameras_encore, ...).
     void setIntroCameras(const std::string& prefix) { cameras_.setIntroCameras(prefix); }
+    // The song's transition (Transition_Types' textnl: aerosmith_entrance,
+    // encore, restartencore, dmcintro ...), before start: its zone scripts.
+    void setTransitionName(const std::string& name) { transitionName_ = name; }
     // The end transition's cameras from `ms` (cameras_preencore / _preboss).
     void outroCameras(double ms, const std::string& prefix) { cameras_.outro(ms, prefix); }
     // Star Power on for player `p` (0 / 1): handle_star_power on its band
@@ -159,6 +162,9 @@ private:
     void resetTransitionLighting();
     // The song's zone transition table's scripts on the zone VM (z_MaxsKC's encore lightning).
     void scheduleTransitionScripts(const Globals& g, double from);
+    // A band member's call on the zone VM (Particles::setBandHooks).
+    bool memberCall(uint32_t member, uint32_t method, const qb::Struct& p, double t);
+    std::string transitionName_;
     std::unique_ptr<venue::Venue> venue_;
     venue::CameraDirector cameras_;
     venue::LightShow lights_;
