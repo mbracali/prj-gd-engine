@@ -45,6 +45,8 @@ void LightShow::init(const Venue& v, const Globals& g, const Chart& chart, size_
     mapping_ = structOf(v.find(v.key("_lightshow_mapping")));
     snapshots_ = structOf(v.find(v.key("_snapshots")));
     lights_.resize(v.lights.size());
+    lightIndex_.clear();
+    for (size_t i = 0; i < v.lights.size(); ++i) lightIndex_.emplace(v.lights[i].name, i);
     for (size_t i = 0; i < v.lights.size(); ++i) {
         const Light& l = v.lights[i];
         LightState s{l.color, l.intensity, l.attenStart, l.attenEnd, l.specular, l.shadow};
@@ -290,7 +292,7 @@ void LightShow::play(uint32_t snapshot, double t, bool positions) {
             // light is excluded or the performance is poor: c = s + w (o - s),
             // scaled to |s| (r, g, b), each channel clamped to [0, 1].
             if (override_ && perf_ != Performance::Poor && !overrideExclude_.count(light)) tg.to.color = tint(tg.to.color);
-            tg.start = t;
+            tg.start = t, tg.playedAt = t;
             // Blend time disabled (strobe): the entry's own time (default 0) and motion (R2-2).
             tg.blend = timeEnabled_ ? blend_ : num(e->find(K("time")), 0.0f);
             tg.motion = timeEnabled_ ? 0 : keyOf(e->find(K("motion")));
@@ -513,14 +515,65 @@ bool LightShow::housing(uint32_t node, double ms, HousingState& out) const {
 }
 
 bool LightShow::lightOn(const Light& l) const {
-    if (!l.createdAtStart && !(l.createdOn && flag(l.createdOn))) return false;
+    int enabled = -1;
+    if (!scriptLights_.empty())
+        if (const size_t* i = lightOf(l.name))
+            if (auto it = scriptLights_.find(*i); it != scriptLights_.end()) enabled = it->second.enabled;
+    if (enabled == 0) return false;
+    if (enabled < 0 && !l.createdAtStart && !(l.createdOn && flag(l.createdOn))) return false;
     return groupsOff_.empty() || !groupsOff_.count(l.group ? l.group : K("defaultgroup"));
+}
+
+bool LightShow::setLightEnabled(uint32_t name, bool on) {
+    const size_t* i = lightOf(name);
+    if (!i) return false;
+    scriptLights_[*i].enabled = on ? 1 : 0;
+    return true;
+}
+
+bool LightShow::setLightIntensity(uint32_t name, float intensity, double t) {
+    const size_t* i = lightOf(name);
+    if (!i) return false;
+    ScriptLight& s = scriptLights_[*i];
+    s.hasIntensity = true, s.intensity = intensity, s.intensityAt = t;
+    return true;
+}
+
+bool LightShow::setLightColor(uint32_t name, const Vec3& color, double t) {
+    const size_t* i = lightOf(name);
+    if (!i) return false;
+    ScriptLight& s = scriptLights_[*i];
+    s.hasColor = true, s.color = color, s.colorAt = t;
+    return true;
+}
+
+bool LightShow::lightIntensity(uint32_t name, double t, float& out) const {
+    const size_t* i = lightOf(name);
+    if (!i || *i >= lights_.size()) return false;
+    out = at(*i, t).intensity;
+    if (auto it = scriptLights_.find(*i); it != scriptLights_.end() && it->second.hasIntensity && it->second.intensityAt >= lights_[*i].playedAt)
+        out = it->second.intensity;
+    return true;
+}
+
+void LightShow::pushWorldLights() { pushed_.push_back(scriptLights_); }
+
+void LightShow::popWorldLights() {
+    if (pushed_.empty()) return;
+    scriptLights_ = std::move(pushed_.back());
+    pushed_.pop_back();
 }
 
 void LightShow::evaluate(double ms, std::vector<LightState>& out) const {
     out.resize(lights_.size());
     for (size_t i = 0; i < lights_.size(); ++i) {
         out[i] = at(i, ms);  // the colour override is in the targets (play, R2-3)
+    }
+    // The scripts' set values, until a later snapshot entry of the light.
+    for (const auto& [i, s] : scriptLights_) {
+        if (i >= out.size()) continue;
+        if (s.hasIntensity && s.intensityAt >= lights_[i].playedAt) out[i].intensity = s.intensity;
+        if (s.hasColor && s.colorAt >= lights_[i].playedAt) out[i].color = s.color;
     }
 }
 

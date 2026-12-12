@@ -20,6 +20,7 @@
 #include "data/texture.h"
 #include "data/venue.h"
 #include "render/camera.h"
+#include "render/gh3_shader.h"
 #include "render/rmath.h"
 #include "render/venue_lights.h"
 #include "script/natives_core.h"
@@ -189,8 +190,17 @@ bool Particles::start(const Disc& disc, const Globals& g, const venue::Venue& v,
     });
     for (const char* n : {"CameraCuts_SetHandCamParams", "enable_crowd_models_cfunc", "CameraCuts_CalcTime", "CameraCuts_WaitScript"})
         vm_->addNative(n, [](qs::Vm&, qs::ScriptRun&, qb::Struct&) { return true; });
-    vm_->addNative("IsCreated", [this](qs::Vm&, qs::ScriptRun&, qb::Struct& p) {
-        const qb::Value* n = qs::Vm::positional(p);
+    // The node is the call's first unnamed value (`IsCreated <nodeName>`):
+    // a key, which Vm::positional skips as a flag. With positional the
+    // SafeCreate guard never passed and SafeCreate never created anything
+    // (z_MaxsKC's encore flares, #214).
+    auto nodeArg = [](const qb::Struct& p) -> const qb::Value* {
+        for (const qb::Item& it : p.items)
+            if (it.name == 0) return &it.value;
+        return nullptr;
+    };
+    vm_->addNative("IsCreated", [this, nodeArg](qs::Vm&, qs::ScriptRun&, qb::Struct& p) {
+        const qb::Value* n = nodeArg(p);
         const venue::Node* node = n ? v_->node(keyOf(n)) : nullptr;
         if (!node) return false;
         // Create / Kill by the zone's scripts (SafeCreate / SafeKill) override createdatstart.
@@ -198,8 +208,8 @@ bool Particles::start(const Disc& disc, const Globals& g, const venue::Venue& v,
         return node->createdAtStart;
     });
     // IsInNodeArray <node> (SafeCreate's guard): the zone has that node [C scripts].
-    vm_->addNative("IsInNodeArray", [this](qs::Vm&, qs::ScriptRun&, qb::Struct& p) {
-        const qb::Value* n = qs::Vm::positional(p);
+    vm_->addNative("IsInNodeArray", [this, nodeArg](qs::Vm&, qs::ScriptRun&, qb::Struct& p) {
+        const qb::Value* n = nodeArg(p);
         return n && v_->node(keyOf(n)) != nullptr;
     });
     addObjectNatives();
@@ -225,8 +235,21 @@ bool Particles::start(const Disc& disc, const Globals& g, const venue::Venue& v,
         const qb::Value* n = qs::Vm::param(p, K("name"));
         return n && n->key == K("FlashBS");
     };
-    vm_->addNative("ScreenFX_AddFXInstance", [this, fxParams, isFlash](qs::Vm&, qs::ScriptRun&, qb::Struct& p) {
-        if (!isFlash(p)) return true;
+    // Any other instance on the venue viewport (z_MaxsKC_Encore_ScreenFX, a
+    // bright_sat with colour mixes): kept by name until removed; VenueStage
+    // runs it after the TOD's [C scripts z_MaxsKC_Encore_FX_AddBlueScreenFX].
+    auto fxName = [](const qb::Struct& p) {
+        const qb::Value* n = qs::Vm::param(p, K("name"));
+        return n ? n->key : 0u;
+    };
+    auto fxFind = [this](uint32_t name) {
+        return std::find_if(fxInstances_.begin(), fxInstances_.end(), [name](const auto& e) { return e.first == name; });
+    };
+    vm_->addNative("ScreenFX_AddFXInstance", [this, fxParams, isFlash, fxName, fxFind](qs::Vm&, qs::ScriptRun&, qb::Struct& p) {
+        if (!isFlash(p)) {
+            if (const uint32_t n = fxName(p); n && fxFind(n) == fxInstances_.end()) fxInstances_.emplace_back(n, p);
+            return true;
+        }
         double time = 0;
         fxParams(p, flash_.b1, flash_.c1, time);
         flash_.on = true, flash_.b0 = flash_.b1, flash_.c0 = flash_.c1, flash_.t0 = vmTime_, flash_.dur = 0;
@@ -243,19 +266,45 @@ bool Particles::start(const Disc& disc, const Globals& g, const venue::Venue& v,
         if (flash_.dur <= 0) flash_.b0 = b, flash_.c0 = c;
         return true;
     });
-    vm_->addNative("ScreenFX_RemoveFXInstance", [this, isFlash](qs::Vm&, qs::ScriptRun&, qb::Struct& p) {
+    vm_->addNative("ScreenFX_RemoveFXInstance", [this, isFlash, fxName, fxFind](qs::Vm&, qs::ScriptRun&, qb::Struct& p) {
         if (isFlash(p)) flash_.on = false;
+        else if (auto it = fxFind(fxName(p)); it != fxInstances_.end()) fxInstances_.erase(it);
         return true;
     });
-    vm_->addNative("ScreenFX_FXInstanceExists", [this, isFlash](qs::Vm&, qs::ScriptRun&, qb::Struct& p) { return isFlash(p) && flash_.on; });
+    vm_->addNative("ScreenFX_FXInstanceExists", [this, isFlash, fxName, fxFind](qs::Vm&, qs::ScriptRun&, qb::Struct& p) {
+        return isFlash(p) ? flash_.on : fxFind(fxName(p)) != fxInstances_.end();
+    });
+    addLightNatives();
     vm_->addNative("ViewportExists", [](qs::Vm&, qs::ScriptRun&, qb::Struct&) { return true; });
     vm_->addNative("Create", [this](qs::Vm&, qs::ScriptRun&, qb::Struct& p) {
+        static const bool plog = std::getenv("GD06_PARTICLES_LOG") != nullptr;
+        if (plog) {
+            const qb::Value* n = qs::Vm::param(p, K("name"));
+            SDL_Log("particles: %.0f ms Create %s (%s)", vmTime_, n ? qbkey::names().get(n->key).c_str() : "?",
+                    n && nodeEmitters_.count(n->key) ? "a particle object" : "not a particle object");
+        }
         if (const qb::Value* n = qs::Vm::param(p, K("name"))) {
             visibility_[n->key] = 1;
             // A particleobject created (z_wikker's Z_Wikker_Start_DinoFlames):
             // it emits its emit_rate [C scripts; I: from the Create].
-            if (auto it = nodeEmitters_.find(n->key); it != nodeEmitters_.end() && !it->second.system)
-                setEmitRate(n->key, it->second.ownRate, vmTime_);
+            if (auto it = nodeEmitters_.find(n->key); it != nodeEmitters_.end() && !it->second.system) {
+                NodeEmitter& e = it->second;
+                setEmitRate(n->key, e.ownRate, vmTime_);
+                // One with a lifetime (z_MaxsKC's encore flares, lifetime
+                // 1): it emits for that long and is gone, so the next
+                // SafeCreate creates it again [S: research cutscenes_r11 Q2
+                // "they die by their own lifetime"; I: emission = the life].
+                // GD06_NODE_LIFETIME_LEGACY=1 (development aid): emits until killed, as before.
+                static const bool legacy = SDL_getenv("GD06_NODE_LIFETIME_LEGACY") != nullptr;
+                if (!legacy && !e.atStart && e.ownLifetime > 0 && e.system) {
+                    for (System& s : systems_)
+                        if (s.seed == e.system) s.p.lifetime = e.ownLifetime;
+                    e.expires = true, e.expire = vmTime_ + double(e.ownLifetime) * 1000.0;
+                }
+                static const bool plog = std::getenv("GD06_PARTICLES_LOG") != nullptr;
+                if (plog) SDL_Log("particles: %.0f ms %s emits, lifetime %.2f s (until %.0f ms)", vmTime_, qbkey::names().get(n->key).c_str(),
+                                  double(e.ownLifetime), e.expire);
+            }
         }
         return true;
     });
@@ -284,6 +333,8 @@ bool Particles::start(const Disc& disc, const Globals& g, const venue::Venue& v,
         const qb::Value* gp = (e.params.type == qb::Type::Key || e.params.type == qb::Type::KeyPtr) ? g_->find(e.params.key) : &e.params;
         const qb::Struct* gs = structOf(gp);
         e.ownRate = gs ? num(g_->field(*gs, K("emit_rate")), 0) : 0;
+        e.ownLifetime = gs ? num(g_->field(*gs, K("lifetime")), 0) : 0;
+        e.atStart = n.createdAtStart;
         nodeEmitters_[n.name] = e;
         if (n.createdAtStart) setEmitRate(n.name, e.ownRate, startMs);
     }
@@ -359,6 +410,116 @@ venue::Vec3 Particles::Motion::pos(double t) const {
     if (mDur <= 0 || t >= m0 + mDur) return to;
     const float u = float(std::max(0.0, (t - m0) / mDur));
     return {from[0] + (to[0] - from[0]) * u, from[1] + (to[1] - from[1]) * u, from[2] + (to[2] - from[2]) * u};
+}
+
+void Particles::addLightNatives() {
+    // The zones' transition / encore FX light natives (z_MaxsKC's encore
+    // lightning, the Aerosmith entrances; misc_fx.qb SetLightIntensityOverTime)
+    // on the venue's light show [C scripts; S: research cutscenes_r11 Q1.7, Q2].
+    // GD06_LIGHT_LOG=1 (development aid): each call logged.
+    static const bool log = SDL_getenv("GD06_LIGHT_LOG") != nullptr;
+    auto nameOf = [](const qb::Struct& p) {
+        const qb::Value* n = qs::Vm::param(p, K("name"));
+        return n ? keyOf(n) : 0u;
+    };
+    auto say = [this](const char* what, uint32_t name, float v, bool ok) {
+        if (log) SDL_Log("lights: %.0f ms %s %s %.2f%s", vmTime_, what, qbkey::names().get(name).c_str(), double(v), ok ? "" : " (no such light)");
+    };
+    vm_->addNative("EnableLight", [this, nameOf, say](qs::Vm&, qs::ScriptRun&, qb::Struct& p) {
+        const uint32_t n = nameOf(p);
+        say("EnableLight", n, 1, lightCtl_ && lightCtl_->setLightEnabled(n, true));
+        return true;
+    });
+    vm_->addNative("DisableLight", [this, nameOf, say](qs::Vm&, qs::ScriptRun&, qb::Struct& p) {
+        const uint32_t n = nameOf(p);
+        say("DisableLight", n, 0, lightCtl_ && lightCtl_->setLightEnabled(n, false));
+        return true;
+    });
+    vm_->addNative("SetLightIntensity", [this, nameOf, say](qs::Vm&, qs::ScriptRun&, qb::Struct& p) {
+        const uint32_t n = nameOf(p);
+        const float i = num(qs::Vm::param(p, K("intensity")), 0);
+        say("SetLightIntensity", n, i, lightCtl_ && lightCtl_->setLightIntensity(n, i, vmTime_));
+        return true;
+    });
+    // GetLightIntensity {name}: <i> = its intensity now (SetLightIntensityOverTime reads <i>) [C script].
+    vm_->addNative("GetLightIntensity", [this, nameOf](qs::Vm&, qs::ScriptRun& run, qb::Struct& p) {
+        float i = 0;
+        if (!lightCtl_ || !lightCtl_->lightIntensity(nameOf(p), vmTime_, i)) return false;
+        if (!run.frames.empty() && run.frames.back().locals) qs::Vm::set(*run.frames.back().locals, K("i"), qs::Vm::makeFloat(i));
+        return true;
+    });
+    // SetLightColor {name r g b}: 0..255 a channel [C scripts: the entrance FX].
+    vm_->addNative("SetLightColor", [this, nameOf, say](qs::Vm&, qs::ScriptRun&, qb::Struct& p) {
+        const uint32_t n = nameOf(p);
+        const venue::Vec3 c{num(qs::Vm::param(p, K("r")), 255) / 255.0f, num(qs::Vm::param(p, K("g")), 255) / 255.0f,
+                            num(qs::Vm::param(p, K("b")), 255) / 255.0f};
+        say("SetLightColor", n, c[0], lightCtl_ && lightCtl_->setLightColor(n, c, vmTime_));
+        return true;
+    });
+    vm_->addNative("PushWorldLights", [this](qs::Vm&, qs::ScriptRun&, qb::Struct&) {
+        if (lightCtl_) lightCtl_->pushWorldLights();
+        if (log) SDL_Log("lights: %.0f ms PushWorldLights", vmTime_);
+        return true;
+    });
+    vm_->addNative("PopWorldLights", [this](qs::Vm&, qs::ScriptRun&, qb::Struct&) {
+        if (lightCtl_) lightCtl_->popWorldLights();
+        if (log) SDL_Log("lights: %.0f ms PopWorldLights", vmTime_);
+        return true;
+    });
+    vm_->addNative("EnableLightGroup", [this, nameOf, say](qs::Vm&, qs::ScriptRun&, qb::Struct& p) {
+        const uint32_t n = nameOf(p);
+        if (lightCtl_ && n) lightCtl_->enableGroup(n);
+        say("EnableLightGroup", n, 1, true);
+        return true;
+    });
+    vm_->addNative("DisableLightGroup", [this, nameOf, say](qs::Vm&, qs::ScriptRun&, qb::Struct& p) {
+        const uint32_t n = nameOf(p);
+        if (lightCtl_ && n) lightCtl_->disableGroup(n);
+        say("DisableLightGroup", n, 0, true);
+        return true;
+    });
+    // SetShadowDir {heading pitch} (degrees): the global shadow direction
+    // [M: research floor_r6 Q5; gh3shader::setShadowDirHeadingPitch].
+    vm_->addNative("SetShadowDir", [](qs::Vm&, qs::ScriptRun&, qb::Struct& p) {
+        gh3shader::setShadowDirHeadingPitch(num(qs::Vm::param(p, K("heading")), 0), num(qs::Vm::param(p, K("pitch")), 0));
+        return true;
+    });
+    // ChangeNodeFlag {<flag> <0|1>} / GetNodeFlag {<flag>} / NodeFlagExists
+    // {<flag>}: the node flags (createdonprogress / createdfromvariable) the
+    // light show and the venue's nodes are created by [C scripts z_MaxsKC_CreateJack, Load_Venue].
+    auto flagArgs = [](const qb::Struct& p, uint32_t& flag, int& value) {
+        flag = 0, value = -1;
+        for (const qb::Item& it : p.items) {
+            if (it.name) continue;
+            if (!flag && (it.value.type == qb::Type::Key || it.value.type == qb::Type::KeyPtr)) flag = it.value.key;
+            else if (it.value.type == qb::Type::Int || it.value.type == qb::Type::Float) value = it.value.number() != 0 ? 1 : 0;
+        }
+    };
+    vm_->addNative("ChangeNodeFlag", [this, flagArgs](qs::Vm&, qs::ScriptRun&, qb::Struct& p) {
+        uint32_t f = 0;
+        int v = -1;
+        flagArgs(p, f, v);
+        if (lightCtl_ && f && v >= 0) lightCtl_->setFlag(f, v != 0);
+        if (log) SDL_Log("lights: %.0f ms ChangeNodeFlag %s %d", vmTime_, qbkey::names().get(f).c_str(), v);
+        return true;
+    });
+    vm_->addNative("GetNodeFlag", [this, flagArgs](qs::Vm&, qs::ScriptRun&, qb::Struct& p) {
+        uint32_t f = 0;
+        int v = -1;
+        flagArgs(p, f, v);
+        return show_ && f && show_->flag(f);
+    });
+    vm_->addNative("NodeFlagExists", [this, flagArgs](qs::Vm&, qs::ScriptRun&, qb::Struct& p) {
+        uint32_t f = 0;
+        int v = -1;
+        flagArgs(p, f, v);
+        if (!f || !v_) return false;
+        for (const venue::Node& n : v_->nodes)
+            if (n.createdOn == f) return true;
+        for (const venue::Light& l : v_->lights)
+            if (l.createdOn == f) return true;
+        return false;
+    });
 }
 
 void Particles::addObjectNatives() {
@@ -717,6 +878,7 @@ void Particles::setEmitRate(uint32_t node, float rate, double t) {
     for (System& s : systems_)
         if (e.system && s.seed == e.system) s.p.lifetime = float(std::max(0.0, (t - s.start) / 1000.0 - double(s.p.delay)));
     e.system = 0;
+    e.expires = false;
     if (rate <= 0) return;
     create(e.pos, &e.params, t, rate);
     if (!systems_.empty()) e.system = systems_.back().seed;
@@ -932,7 +1094,33 @@ void Particles::destroyGroup(uint32_t group) {
     systems_.erase(std::remove_if(systems_.begin(), systems_.end(), [&](const System& s) { return s.group == group; }), systems_.end());
 }
 
+void Particles::schedule(uint32_t script, const qb::Struct& params, double at) {
+    Scheduled e{at, script, params};
+    auto it = std::upper_bound(scheduled_.begin(), scheduled_.end(), at, [](double a, const Scheduled& s) { return a < s.at; });
+    scheduled_.insert(it, std::move(e));
+}
+
 void Particles::step(double t) {
+    // The transition table's entries due by this step.
+    size_t due = 0;
+    while (due < scheduled_.size() && scheduled_[due].at <= t) ++due;
+    if (due) {
+        std::vector<Scheduled> now(std::make_move_iterator(scheduled_.begin()), std::make_move_iterator(scheduled_.begin() + std::ptrdiff_t(due)));
+        scheduled_.erase(scheduled_.begin(), scheduled_.begin() + std::ptrdiff_t(due));
+        static const bool log = std::getenv("GD06_TRANSITION_LOG") != nullptr;
+        for (const Scheduled& e : now) {
+            if (log) SDL_Log("transition: %.0f ms %s", t, qbkey::names().get(e.script).c_str());
+            vm_->spawn(e.script, e.params);
+        }
+    }
+    // A Create'd node's lifetime over: killed (IsCreated false again).
+    for (auto& [node, e] : nodeEmitters_)
+        if (e.expires && t >= e.expire) {
+            e.expires = false, e.system = 0, e.rate = 0;
+            visibility_[node] = 0;
+            static const bool plog = std::getenv("GD06_PARTICLES_LOG") != nullptr;
+            if (plog) SDL_Log("particles: %.0f ms %s's lifetime is over", t, qbkey::names().get(node).c_str());
+        }
     // The performance changes (LightShow_SetParams performance=...: the
     // mapping's transitions.performance scripts) and pyro notes at their times.
     while (perf_ && perfAt_ < perf_->changes.size() && perf_->changes[perfAt_].first <= t) {

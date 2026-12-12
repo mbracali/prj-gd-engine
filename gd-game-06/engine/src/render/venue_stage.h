@@ -157,6 +157,8 @@ private:
     // Reset_Transition_FXandLighting's light-group half, after every light-show
     // (re)start: the zone's `defaultgroup` disabled (venue_stage.cpp).
     void resetTransitionLighting();
+    // The song's zone transition table's scripts on the zone VM (z_MaxsKC's encore lightning).
+    void scheduleTransitionScripts(const Globals& g, double from);
     std::unique_ptr<venue::Venue> venue_;
     venue::CameraDirector cameras_;
     venue::LightShow lights_;

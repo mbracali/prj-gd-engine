@@ -79,6 +79,17 @@ public:
     bool lockedPos(uint32_t node, double ms, venue::Vec3& pos) const;
     // The venue's light show (lightvolume_getparams on a light housing).
     void setLightShow(const venue::LightShow* show) { show_ = show; }
+    // The light show the zone's light natives change (EnableLight,
+    // SetLightIntensity, PushWorldLights, EnableLightGroup, ChangeNodeFlag ...).
+    void setLightControl(venue::LightShow* show) { lightCtl_ = show; }
+    // A transition table's entry (<zone>_<name>_Transition's ScriptTable:
+    // z_MaxsKC's encore FX): `script` spawned on the zone VM with `params`
+    // at song time `at` (on the first 60 Hz step at or after it).
+    void schedule(uint32_t script, const qb::Struct& params, double at);
+    // The zone scripts' own ScreenFX instances on bg_viewport (not
+    // ScreenFlash's FlashBS): their ScreenFX_AddFXInstance params, in add
+    // order (z_MaxsKC's encore blue bright_sat).
+    const std::vector<std::pair<uint32_t, qb::Struct>>& screenFxInstances() const { return fxInstances_; }
     int drumKicks = 0, leftKicks = 0, scalePulses = 0, flashes = 0;  // drumkick events launched, obj_applyscaling calls (logged)
     // hide / Unhide on a node by the zone's scripts: 0 hidden, 1 shown, -1 never set.
     int visibility(uint32_t node) const {
@@ -221,6 +232,10 @@ private:
         uint64_t system = 0;  // the running system's seed (0: none)
         float rate = 0;
         float ownRate = 0;    // its params' emit_rate (createdatstart / Create)
+        float ownLifetime = 0;  // its params' lifetime (s; 0: none)
+        bool atStart = false;   // createdatstart
+        bool expires = false;   // a Create'd node with a lifetime: dies at `expire`
+        double expire = 0;
     };
     std::unordered_map<uint32_t, NodeEmitter> nodeEmitters_;
     struct Lock {
@@ -229,6 +244,14 @@ private:
     };
     std::unordered_map<uint32_t, Lock> locks_;
     const venue::LightShow* show_ = nullptr;
+    venue::LightShow* lightCtl_ = nullptr;
+    struct Scheduled {
+        double at = 0;
+        uint32_t script = 0;
+        qb::Struct params;
+    };
+    std::vector<Scheduled> scheduled_;  // by time
+    std::vector<std::pair<uint32_t, qb::Struct>> fxInstances_;
     struct Flash {
         bool on = false;
         float b0 = 1, c0 = 1, b1 = 1, c1 = 1;  // from / to
@@ -267,6 +290,7 @@ private:
     float pulse(const Motion& m, double ms) const;
     std::unordered_map<uint32_t, Motion> motion_;
     void addObjectNatives();
+    void addLightNatives();
     void step(double t);
 
     std::unique_ptr<Globals> g_;  // qb.pak's globals plus the zone's scripts

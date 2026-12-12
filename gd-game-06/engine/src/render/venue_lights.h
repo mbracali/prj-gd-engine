@@ -61,8 +61,33 @@ public:
     void disableGroup(uint32_t group) { groupsOff_.insert(group); }
     void enableGroup(uint32_t group) { groupsOff_.erase(group); }
     // Whether a venue light is lighting: created (createdatstart or its
-    // created-on flag) and its group not disabled.
+    // created-on flag, or an EnableLight), not DisableLight'd and its group
+    // not disabled.
     bool lightOn(const Light& l) const;
+    // The zones' transition / encore FX scripts' light natives [C scripts
+    // z_MaxsKC_FX_Encore_LightningFlashes, the Aerosmith entrance FX,
+    // misc_fx.qb SetLightIntensityOverTime; research cutscenes_r11 Q2]:
+    // EnableLight / DisableLight {name}, SetLightIntensity {name intensity},
+    // SetLightColor {name r g b} (0..255), GetLightIntensity {name}. A set
+    // value holds until a later snapshot entry of that light (song time `t`)
+    // replaces it [I: the snapshot sets the same light fields]. False: no
+    // venue light of that name.
+    bool setLightEnabled(uint32_t name, bool on);
+    bool setLightIntensity(uint32_t name, float intensity, double t);
+    bool setLightColor(uint32_t name, const Vec3& color, double t);
+    bool lightIntensity(uint32_t name, double t, float& out) const;
+    // PushWorldLights / PopWorldLights: the scripts' light state (the
+    // enables and set values above) saved and restored, a stack [C scripts
+    // z_MaxsKC encore: pushworldlights at 0.5 s, popworldlights at 12.5 s;
+    // I: what the state holds]. A pop of an empty stack does nothing.
+    void pushWorldLights();
+    void popWorldLights();
+    // ChangeNodeFlag {flag value} / NodeFlagExists (a flag the zone uses).
+    void setFlag(uint32_t f, bool on) {
+        if (on) flags_.insert(f);
+        else flags_.erase(f);
+    }
+    bool groupDisabled(uint32_t group) const { return groupsOff_.count(group) != 0; }
     // A light housing node's state at song time `ms` (false: not a housing).
     bool housing(uint32_t node, double ms, HousingState& out) const;
     // A followtarget housing (the hotspots on Guitarist / Bassist / vocalist):
@@ -91,6 +116,7 @@ private:
         LightState from, to;
         double start = 0, blend = 0;
         uint32_t motion = 0;  // the blend's curve (0: smooth, stage.md R2-2)
+        double playedAt = -1e18;  // a snapshot entry's song time (none: the data's values)
     };
     void applyNote(const ChartEvent& e, double t);
     // LightShow_SetParams: the mood and performance; acts only on a change,
@@ -179,6 +205,21 @@ private:
     HousingState housingAt(const HousingTarget& h, double t) const;
     std::unordered_set<uint32_t> flags_;
     std::unordered_set<uint32_t> groupsOff_;
+    // The scripts' per-light state (setLightEnabled ...), by venue light index.
+    struct ScriptLight {
+        int enabled = -1;  // -1 as created, 0 DisableLight, 1 EnableLight
+        bool hasIntensity = false, hasColor = false;
+        float intensity = 0;
+        Vec3 color{};
+        double intensityAt = 0, colorAt = 0;  // the song time it was set
+    };
+    std::unordered_map<size_t, ScriptLight> scriptLights_;
+    std::vector<std::unordered_map<size_t, ScriptLight>> pushed_;
+    std::unordered_map<uint32_t, size_t> lightIndex_;  // name -> venue light index
+    const size_t* lightOf(uint32_t name) const {
+        auto it = lightIndex_.find(name);
+        return it == lightIndex_.end() ? nullptr : &it->second;
+    }
     const qb::Struct* mapping_ = nullptr;
     const qb::Struct* snapshots_ = nullptr;
 };

@@ -342,7 +342,15 @@ bool VenueStage::start(const Disc& disc, const Globals& g, const std::string& zo
     }
     perf_ = {};
     lightPerf_ = {};
-    cameras_ = {};
+    {
+        // The transition's camera prefix (setIntroCameras, before start)
+        // survives the reset: it was lost here, so every transition played
+        // cameras_intro / _fastintro by its length and the zone's own table
+        // (the encore's) was never found (#214).
+        const std::string prefix = cameras_.introPrefix_;
+        cameras_ = {};
+        cameras_.setIntroCameras(prefix);
+    }
     lights_ = {};
     lights_.init(*venue_, g, chart, lightCounter_);
     resetTransitionLighting();
@@ -436,6 +444,7 @@ bool VenueStage::start(const Disc& disc, const Globals& g, const std::string& zo
         particles_ = std::make_unique<Particles>();
         std::string perr;
         particles_->setLightShow(&lights_);
+        particles_->setLightControl(&lights_);
         particles_->bonePos = [this](uint32_t member, uint32_t bone, venue::Vec3& out) { return band_ && band_->bonePos(member, bone, out); };
         // The camera's script shots run on the zone VM (CameraCuts_NewIntro, the encores, the boss cameras).
         particles_->camMorph = [this](const qb::Struct& p, double ms) { cameras_.scriptMorph(p, ms); };
@@ -457,6 +466,7 @@ bool VenueStage::start(const Disc& disc, const Globals& g, const std::string& zo
             particles_.reset();
         }
         cameras_.retryScript();  // the intro's, started before the VM was there
+        if (particles_) scheduleTransitionScripts(g, from);
     }
     // The stage peds: their trigger scripts run on the zone VM (Particles).
     peds_.reset();
@@ -651,6 +661,36 @@ void VenueStage::restartLights(const Globals& g, const Chart& chart, size_t k) {
     resetTransitionLighting();
 }
 
+void VenueStage::scheduleTransitionScripts(const Globals& g, double from) {
+    // The song's transition table, <zone>_<name>_Transition's ScriptTable:
+    // each entry's script runs on the zone VM at the transition's time
+    // (song time from + time) [C data zone transitions, guitar_transitions.qb
+    // Transition_Play: stage research r3 2.2]. z_MaxsKC's encore: the blue
+    // screen FX and the lightning (z_MaxsKC_Encore_FX_Combined at 0, its
+    // reset at 12 500) [S: research cutscenes_r11 Q2]. Transition_PlayAnim
+    // is loadCameraRigs' (the camera rigs). The intro tables (only
+    // Transition_PlayAnim, and z_HOF's logo) are not run [I: kept as they were].
+    // GD06_TRANSITION_SCRIPTS=0 (development aid): none run, as before #214.
+    const std::string& pre = cameras_.introPrefix_;
+    const std::string tname = pre.rfind("cameras_", 0) == 0 ? pre.substr(8) : std::string();
+    if (tname.empty() || SDL_strcasecmp(tname.c_str(), "intro") == 0 || SDL_strcasecmp(tname.c_str(), "fastintro") == 0) return;
+    if (const char* e = SDL_getenv("GD06_TRANSITION_SCRIPTS"); e && e[0] == '0') return;
+    const qb::Value* zt = venue_->find(qbkey::key(venue_->zone + "_" + tname + "_Transition"));
+    if (!zt) zt = g.find(qbkey::key(venue_->zone + "_" + tname + "_Transition"));
+    const qb::Value* tab = zt && zt->type == qb::Type::Struct && zt->st ? zt->st->find(qbkey::key("ScriptTable")) : nullptr;
+    if (!tab || tab->type != qb::Type::Array || !tab->arr) return;
+    int n = 0;
+    for (const qb::Value& e : tab->arr->values) {
+        const qb::Value* scr = e.st ? e.st->find(qbkey::key("scr")) : nullptr;
+        const qb::Value* tm = e.st ? e.st->find(qbkey::key("time")) : nullptr;
+        const qb::Value* pr = e.st ? e.st->find(qbkey::key("params")) : nullptr;
+        if (!scr || !tm || scr->key == qbkey::key("Transition_PlayAnim")) continue;
+        particles_->schedule(scr->key, pr && pr->type == qb::Type::Struct && pr->st ? *pr->st : qb::Struct{}, from + tm->number());
+        ++n;
+    }
+    SDL_Log("transition: %s_%s_Transition, %d script entries from %.0f ms", venue_->zone.c_str(), tname.c_str(), n, from);
+}
+
 void VenueStage::resetTransitionLighting() {
     // start_gem_scroller runs Reset_Transition_FXandLighting once the song's
     // transition starts: for z_hof, z_Fenway, z_MaxsKC, z_JPPlay, z_soundcheck,
@@ -839,8 +879,24 @@ void VenueStage::shadowPass(double ms, const venue::CamPose& cam) {
                 gh3shader::setShadowDirFromLight({v.lights[i].dir[0], v.lights[i].dir[1], v.lights[i].dir[2]});
             }
     if (log) SDL_Log("shadow: light %s", best >= 0 ? qbkey::names().get(v.lights[size_t(best)].name).c_str() : "none");
-    if (best < 0) return;
-    const venue::Vec3 d = v.lights[size_t(best)].dir;
+    // The maps are drawn along the engine's global shadow direction S, the
+    // one the receivers' c140 = -S reads (startup (-1, -1, 1) / sqrt 3, kept
+    // at Max's KC; SetShadowDir / SetShadowDirFromLight change it) [M:
+    // research floor_r5 Q1: "the shadow-map setup uploads c140 = -S"; I:
+    // the maps' direction is that S]. It was the strongest band light's, so
+    // the maps and the receivers' c140 disagreed (#216: the band's shadows
+    // and the stageonly pools they cut). GD06_SHADOW_DIR_LEGACY=1
+    // (development aid): the band light's, as before.
+    static const bool dirLegacy = SDL_getenv("GD06_SHADOW_DIR_LEGACY") != nullptr;
+    venue::Vec3 d{};
+    if (!dirLegacy) {
+        const gfx::Vec3 sv = gh3shader::shadowDir();
+        d = {sv.x, sv.y, sv.z};
+        if (log) SDL_Log("shadow: direction S (%.4f %.4f %.4f)", d[0], d[1], d[2]);
+    } else {
+        if (best < 0) return;
+        d = v.lights[size_t(best)].dir;
+    }
     const float dl = std::sqrt(d[0] * d[0] + d[1] * d[1] + d[2] * d[2]);
     if (dl < 1e-6f) return;
     const gfx::Vec3 dir{d[0] / dl, d[1] / dl, d[2] / dl};
@@ -1089,13 +1145,24 @@ void VenueStage::draw(double ms) {
             bs.on = true, bs.brightness = b, bs.contrast = c;
             ++flashFrames;
         }
+        // A zone script's own bright_sat instance (z_MaxsKC's encore blue
+        // filter, z_MaxsKC_Encore_ScreenFX), after the TOD's [C scripts; I: the order].
+        if (particles_)
+            for (const auto& [name, fxp] : particles_->screenFxInstances()) {
+                const qb::Value* type = fxp.find(qbkey::key("Type"));
+                if (!type || type->key != qbkey::key("bright_sat")) continue;
+                screenfx::Params one;
+                int slot = 0;
+                screenfx::readEntry(fxp, one, slot);
+                p.brightSat[2] = one.brightSat[0];
+            }
         p.nearZ = 0.05f, p.farZ = 4000.0f;  // VenueView::globals' projection
         // Enhanced > Bokeh Effect: GH3's depth of field off, as is, or twice as strong [I].
         // None / Light / Medium (as is) / Strong / Stronger [I: the scale].
         static constexpr float kBokeh[5] = {0, 0.6f, 1, 1.5f, 2};
         if (post.bokeh <= 0) p.dof.on = false;
         else p.dof.blurRadius *= kBokeh[std::min(post.bokeh, 4)];
-        if (!post.original) p.bloom.on = false, p.brightSat[0].on = p.brightSat[1].on = false;  // Remove All Effects
+        if (!post.original) p.bloom.on = false, p.brightSat[0].on = p.brightSat[1].on = p.brightSat[2].on = false;  // Remove All Effects
         if (!post.gameBloom) p.bloom.on = false;  // Enhanced > Bloom: None
         // GD06_BLOOM=0 (development aid): GH3's simple_bloom off, to measure its halo.
         if (static const bool noBloom = SDL_getenv("GD06_BLOOM") && SDL_getenv("GD06_BLOOM")[0] == '0'; noBloom) p.bloom.on = false;
