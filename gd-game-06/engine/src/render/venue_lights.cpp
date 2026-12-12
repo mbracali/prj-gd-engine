@@ -66,7 +66,10 @@ void LightShow::init(const Venue& v, const Globals& g, const Chart& chart, size_
         h.startRadius = num(n.st->find(K("startradius")), 0), h.endRadius = num(n.st->find(K("endradius")), 0);
         h.innerRadius = num(n.st->find(K("innerradius")), 0), h.range = num(n.st->find(K("range")), 0);
         h.density = num(n.st->find(K("volumedensity")), 0);
-        housings_[n.name] = HousingTarget{h, h, 0, 0};
+        HousingTarget& ht = housings_[n.name] = HousingTarget{h, h, 0, 0};
+        ht.follow = keyOf(n.st->find(K("followtarget")));
+        for (const qb::Item& it : n.st->items)  // the bare flag $ignoresnapshotpositions
+            if (it.name == 0 && it.value.type == qb::Type::Key && it.value.key == K("ignoresnapshotpositions")) ht.ignorePositions = true;
     }
     // Progression_SetProgressionNodeFlags outside an encore / the 3.5 tier
     // change: LS_ALWAYS, LS_3_5_PRE and LS_ENCORE_PRE on [C scripts; I: the
@@ -184,7 +187,7 @@ void LightShow::play(uint32_t snapshot, double t) {
             if (it == housings_.end()) continue;
             HousingTarget& h = it->second;
             h.from = housingAt(h, t);
-            if (const qb::Value* p = e->find(K("pos")); p && p->type == qb::Type::Vector) h.to.pos = {p->f[0], p->f[1], p->f[2]};
+            if (const qb::Value* p = e->find(K("pos")); p && p->type == qb::Type::Vector && !h.ignorePositions) h.to.pos = {p->f[0], p->f[1], p->f[2]};
             if (const qb::Value* q = e->find(K("Quat")); q && q->type == qb::Type::Vector) {
                 const float w2 = 1.0f - q->f[0] * q->f[0] - q->f[1] * q->f[1] - q->f[2] * q->f[2];
                 h.to.rot = {q->f[0], q->f[1], q->f[2], std::sqrt(std::max(0.0f, w2))};
@@ -412,6 +415,11 @@ bool LightShow::housing(uint32_t node, double ms, HousingState& out) const {
     auto it = housings_.find(node);
     if (it == housings_.end()) return false;
     out = housingAt(it->second, ms);
+    // followtarget: over the target (Guitarist_HotSpot01 at Max's KC 30 s is
+    // at x, z (-0.46, -3.72), on the guitarist, at its own height 5.09) [M lab
+    // r8; I: the point taken on the target].
+    if (it->second.follow)
+        if (auto f = follow_.find(it->second.follow); f != follow_.end()) out.pos[0] = f->second[0], out.pos[2] = f->second[2];
     return true;
 }
 

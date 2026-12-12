@@ -65,6 +65,10 @@ public:
     bool lightOn(const Light& l) const;
     // A light housing node's state at song time `ms` (false: not a housing).
     bool housing(uint32_t node, double ms, HousingState& out) const;
+    // A followtarget housing (the hotspots on Guitarist / Bassist / vocalist):
+    // the target's current position; the housing keeps its own height and
+    // aim and takes the target's x and z.
+    void setFollowPos(uint32_t target, const Vec3& pos) { follow_[target] = pos; }
     uint32_t mood() const { return mood_; }
     int snapshotChanges() const { return changes_; }
     uint32_t snapshot() const { return snapshot_; }
@@ -146,8 +150,11 @@ private:
         HousingState from, to;
         double start = 0, blend = 0;
         uint32_t motion = 0;
+        uint32_t follow = 0;          // followtarget (0: none)
+        bool ignorePositions = false;  // ignoresnapshotpositions
     };
     std::unordered_map<uint32_t, HousingTarget> housings_;
+    std::unordered_map<uint32_t, Vec3> follow_;
     HousingState housingAt(const HousingTarget& h, double t) const;
     std::unordered_set<uint32_t> flags_;
     std::unordered_set<uint32_t> groupsOff_;

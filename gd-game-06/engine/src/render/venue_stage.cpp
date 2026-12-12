@@ -986,6 +986,15 @@ void VenueStage::draw(double ms) {
     if (band_) {
         perf::Scope ps(perf::Band);
         band_->draw(ms, cam, *venue_, lightState_, lights_);
+        // The followtarget housings (the hotspots over Guitarist, Bassist,
+        // vocalist): over the member's pelvis, as this frame poses it [I].
+        static const uint32_t kPelvis = qbkey::key("Bone_Pelvis");
+        for (const Band::Entry& e : band_->members()) {
+            if (!e.placed || !e.model) continue;
+            venue::Vec3 p{e.root.m[3], e.root.m[7], e.root.m[11]};
+            band_->bonePos(e.model->member.object, kPelvis, p);
+            lights_.setFollowPos(e.model->member.object, p);
+        }
     }
     if (peds_) {
         perf::Scope ps(perf::Peds);

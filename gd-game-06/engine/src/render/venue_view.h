@@ -56,9 +56,10 @@ public:
     // empty texture: not drawn.
     void drawRaytraced(const venue::CamPose& cam, const venue::LightShow& show, gfx::TextureId depth);
     bool hasRaytraced() const { return !rays_.empty(); }
-    // The projectortype stageonly housings: GH3's _Projector_StageOnly on the
-    // quad where the beam's frustum meets the stage plane (y 0), shadowed by
-    // the band's dynamic shadow map.
+    // The projectortype stageonly housings' light pools: GH3's
+    // _Projector_StageOnly on the quad where the beam's frustum meets the
+    // pools' plane (1 cm over the stage floor), shadowed by the band's
+    // dynamic shadow map.
     void drawProjectors(const venue::CamPose& cam, const venue::LightShow& show);
     // A viewport texture override (CreateViewportTextureOverride: the crowd's
     // renders on the cards); an empty id removes it.
@@ -153,6 +154,7 @@ private:
     gfx::BufferId coneVb_, coneIb_, rayVb_, rayIb_;
     uint32_t rayCount_ = 0;
     gfx::BufferId projVb_, projIb_;
+    float poolY_ = 0.01f;  // the pools' plane: the stage floor under the guitarist's start + 1 cm
     gh3shader::Programs gh3_;
     std::function<bool(uint32_t, gfx::Mat4&)> motion_;
     std::function<int(uint32_t)> visible_;

@@ -544,6 +544,33 @@ bool VenueView::init(gfx::RenderDevice& dev, const Disc& disc, const venue::Venu
         rayIb_ = dev.createBuffer(gfx::BufferKind::Index, ri.size() * sizeof(uint32_t), ri.data(), false);
         rayCount_ = uint32_t(ri.size());
     }
+    // The pools' plane: one height for every pool of the venue, 1 cm over the
+    // stage floor [M lab r8: y 0.02841 at Max's KC, 0.01261 at Nipmuc, for
+    // every pool and frame; the floor under the band is 0.0184 and 0.0026 in
+    // the zones' scenes. I: the floor is found under the guitarist's start
+    // waypoint, the highest opaque level surface within 0.5 m of it].
+    poolY_ = 0.01f;
+    if (!projectors_.empty())
+        if (const venue::Node* g = v.node(v.key("_TRG_Waypoint_Guitarist_Start"))) {
+            const float px = g->pos[0], pz = g->pos[2];
+            float best = -1e30f;
+            for (const Item& it : items_) {
+                if (it.housing >= 0 || it.card || it.mode != Mode::Opaque) continue;
+                for (uint32_t i = it.first; i + 2 < it.first + it.count; i += 3) {
+                    const Vtx &a = verts[idx[i]], &b = verts[idx[i + 1]], &c = verts[idx[i + 2]];
+                    const float e1x = b.pos[0] - a.pos[0], e1z = b.pos[2] - a.pos[2], e2x = c.pos[0] - a.pos[0], e2z = c.pos[2] - a.pos[2];
+                    const float det = e1x * e2z - e2x * e1z;
+                    if (std::fabs(det) < 1e-9f) continue;
+                    const float qx = px - a.pos[0], qz = pz - a.pos[2];
+                    const float u = (qx * e2z - e2x * qz) / det, w = (e1x * qz - qx * e1z) / det;
+                    if (u < 0 || w < 0 || u + w > 1) continue;
+                    const float y = a.pos[1] + u * (b.pos[1] - a.pos[1]) + w * (c.pos[1] - a.pos[1]);
+                    if (std::fabs(y - g->pos[1]) <= 0.5f) best = std::max(best, y);
+                }
+            }
+            if (best > -1e29f) poolY_ = best + 0.01f;
+        }
+    if (!projectors_.empty()) SDL_Log("venue %s: %llu projector pools, plane y %.4f", v.zone.c_str(), (unsigned long long)projectors_.size(), poolY_);
     // The projectors' quads: 4 vertices each (position, TEXCOORD0), rewritten every frame.
     if (!projectors_.empty()) {
         std::vector<float> pv(projectors_.size() * 4 * 6, 0.0f);
@@ -1308,24 +1335,44 @@ void VenueView::drawRaytraced(const venue::CamPose& cam, const venue::LightShow&
     }
 }
 
-// The stageonly projectors [C: Function_823B4B68 823B6D74..823B7354 and
-// _Projector_StageOnly's shaders]: for projectortype stageonly with a range,
-// the beam's frustum runs from a quad at the housing (start radius, along the
-// housing's x and y) to one at `range` along the beam (end radius); each of
-// its 4 edges meets the stage plane y = DAT_82a74a64 (0: EngineConfig never
-// sets it on the disc), and that quad (a D3D quad list, 4 vertices with the
-// unit square's UVs: the shader's round pool, uv x 2 - 1) is drawn with
-// g_SpotlightColor c11 = projectorcolor and g_SpotlightInfo c12 = (inner,
-// 1 - inner) (the record's fields as the impostor's), shadowed through
-// g_ViewToLightProjection0/1 and g_sampShadowMap0/1 (the band's dynamic shadow,
-// as the venue's receivers). An edge too flat to meet the plane skips the
-// projector [C]. Additive, depth tested, no depth write [I: the states].
+// The stageonly projectors' light pools (gd06 #199 round 9) [M lab r8: the
+// pool draws' vertices and constants at Max's KC 30 s and Nipmuc 40 s; G: the
+// lab rendered on a GPU, each pool adds +10..+32 to the floor under it]: for
+// every projectortype stageonly housing, one additive (ONE, ONE) quad in the
+// pools' plane (poolY_), depth tested, no depth write, drawn with
+// _Projector_StageOnly: g_SpotlightColor c11 = the housing's current
+// projector colour (not the cone colour), g_SpotlightInfo c12 = (inner,
+// 1 - inner) (Max's KC (0, 1), Nipmuc (0.7, 0.3)); the shader's round pool
+// (uv x 2 - 1, falling to 0 at radius 1) is cut by the venue's shadow maps
+// (the band's shadows take it to 0). The quad's corners: in the housing's
+// frame (x, y across the beam, -z along it; see below), corner (sx, sy) in {-1, 1}^2 is
+// the plane hit of the line whose lateral offset at axial distance a is
+// (sx, sy) (a tan - startradius), tan = (endradius - startradius) / range;
+// uv = ((1 + sx) / 2, (1 - sy) / 2) [M: the six lab pools' corners within
+// 2.4 cm; Guitarist_HotSpot01's square has half side 0.919 = 5.063 x 0.2245
+// - 0.22]. A corner line that never comes down to the plane skips the
+// pool; the range does not gate it (the pools lie ~5 m under lights of range
+// ~2) [M].
 void VenueView::drawProjectors(const venue::CamPose& cam, const venue::LightShow& show) {
     if (!dev_ || projectors_.empty() || !projVb_ || !gh3_.ready()) return;
     const gh3shader::Program* prog = gh3_.get(K("_Projector_StageOnly"));
     if (!prog) return;
     gfx::RenderDevice& d = *dev_;
     const double ms = seconds_ * 1000.0;
+    // GD06_POOLS_OFF=<a>-<b>[,<c>-<d>...]: no pools between those song times
+    // in ms (development aid: with/without frames of the same shot in one run).
+    static const std::vector<std::pair<double, double>> poolsOff = [] {
+        std::vector<std::pair<double, double>> r;
+        for (const char* e = SDL_getenv("GD06_POOLS_OFF"); e && *e;) {
+            double a = 0, b = 0;
+            if (std::sscanf(e, "%lf-%lf", &a, &b) == 2) r.push_back({a, b});
+            e = std::strchr(e, ',');
+            if (e) ++e;
+        }
+        return r;
+    }();
+    for (const auto& [a, b] : poolsOff)
+        if (ms >= a && ms <= b) return;
     struct Quad {
         float v[4][6];
         venue::HousingState h;
@@ -1342,43 +1389,47 @@ void VenueView::drawProjectors(const venue::CamPose& cam, const venue::LightShow
             SDL_Log("projector %.0f ms %s: colour (%.2f %.2f %.2f) pos (%.2f %.2f %.2f) range %.2f", ms, qbkey::names().get(n.name).c_str(),
                     h.projectorColor[0], h.projectorColor[1], h.projectorColor[2], h.pos[0], h.pos[1], h.pos[2], h.range);
         if (h.projectorColor[0] + h.projectorColor[1] + h.projectorColor[2] <= 0) continue;
-        const venue::Vec3 ax = venue::rotate(h.rot, {1, 0, 0}), ay = venue::rotate(h.rot, {0, 1, 0}), az = venue::rotate(h.rot, {0, 0, 1});
+        const venue::Vec3 az = venue::rotate(h.rot, {0, 0, 1});
         const venue::Vec3 dir{-az[0], -az[1], -az[2]};
-        const venue::Vec3 farC{h.pos[0] + dir[0] * h.range, h.pos[1] + dir[1] * h.range, h.pos[2] + dir[2] * h.range};
-        // Corners in GH3's order: -x -y, -x +y, +x +y, +x -y.
-        static const float kSx[4] = {-1, -1, 1, 1}, kSy[4] = {-1, 1, 1, -1};
-        static const float kU[4] = {0, 0, 1, 1}, kV[4] = {0, 1, 1, 0};
+        // The pool's frame across the beam: the shortest-arc rotation taking
+        // -z to the aim, applied to x and y (the housing's own roll is not
+        // used) [M: all six lab pools' corners within 2.4 cm].
+        venue::Vec3 ax = venue::rotate(h.rot, {1, 0, 0}), ay = venue::rotate(h.rot, {0, 1, 0});
+        if (dir[2] < 0.9999f) {
+            const float k = 1.0f / (1.0f - dir[2]);
+            ax = {1 - k * dir[0] * dir[0], -k * dir[0] * dir[1], dir[0]};
+            ay = {-k * dir[0] * dir[1], 1 - k * dir[1] * dir[1], dir[1]};
+        }
+        const float tanA = (h.endRadius - h.startRadius) / h.range;
+        // Corners in the original's order: (+x +y), (+x -y), (-x -y), (-x +y).
+        static const float kSx[4] = {1, 1, -1, -1}, kSy[4] = {1, -1, -1, 1};
         Quad q;
         q.h = h;
         bool ok = true;
         for (int i = 0; i < 4 && ok; ++i) {
-            venue::Vec3 nearP, farP;
-            for (int k = 0; k < 3; ++k) {
-                nearP[size_t(k)] = h.pos[size_t(k)] + (ax[size_t(k)] * kSx[i] + ay[size_t(k)] * kSy[i]) * h.startRadius;
-                farP[size_t(k)] = farC[size_t(k)] + (ax[size_t(k)] * kSx[i] + ay[size_t(k)] * kSy[i]) * h.endRadius;
+            venue::Vec3 s, e;  // the corner line: s + a e
+            for (size_t k = 0; k < 3; ++k) {
+                const float lat = ax[k] * kSx[i] + ay[k] * kSy[i];
+                s[k] = h.pos[k] - lat * h.startRadius;
+                e[k] = dir[k] + lat * tanA;
             }
-            venue::Vec3 e{farP[0] - nearP[0], farP[1] - nearP[1], farP[2] - nearP[2]};
-            const float len = std::sqrt(e[0] * e[0] + e[1] * e[1] + e[2] * e[2]);
-            if (len < 1e-6f) {
+            if (e[1] > -1e-6f) {
                 ok = false;
                 break;
             }
-            for (float& c : e) c /= len;
-            if (std::fabs(e[1]) < 1e-6f) {
+            const float a = (poolY_ - s[1]) / e[1];
+            if (a <= 0) {
                 ok = false;
                 break;
             }
-            const float t = (0.0f - nearP[1]) / e[1];
-            q.v[i][0] = nearP[0] + e[0] * t, q.v[i][1] = nearP[1] + e[1] * t, q.v[i][2] = nearP[2] + e[2] * t;
-            // The pool lies in the stage floor's own plane: drawn LESSEQUAL over it,
-            // the two surfaces' rounding fought pixel by pixel and the light under
-            // the band flickered every frame (owner 11-05). Pulled 0.1 % of the way
-            // to the camera along its own sight line (the same pixels, a hair
-            // nearer) it always wins [I: GH3 draws it with no depth bias
-            // (823DC180 sets 0); its depth buffer's rounding is not reproduced].
-            for (int k = 0; k < 3; ++k) q.v[i][k] = cam.pos[size_t(k)] + (q.v[i][k] - cam.pos[size_t(k)]) * 0.999f;
-            q.v[i][3] = 1, q.v[i][4] = kU[i], q.v[i][5] = kV[i];
+            q.v[i][0] = s[0] + e[0] * a, q.v[i][1] = poolY_, q.v[i][2] = s[2] + e[2] * a;
+            q.v[i][3] = 1, q.v[i][4] = (1 + kSx[i]) * 0.5f, q.v[i][5] = (1 - kSy[i]) * 0.5f;
         }
+        static const bool poolLog = SDL_getenv("GD06_POOL_LOG") != nullptr;  // development aid: the pools' corners
+        if (poolLog && ok)
+            SDL_Log("pool %.0f ms %s: colour (%.3f %.3f %.3f) c12 (%.2f %.2f) corners (%.3f %.3f) (%.3f %.3f) (%.3f %.3f) (%.3f %.3f) y %.4f", ms,
+                    qbkey::names().get(n.name).c_str(), h.projectorColor[0], h.projectorColor[1], h.projectorColor[2], h.innerRadius,
+                    1 - h.innerRadius, q.v[0][0], q.v[0][2], q.v[1][0], q.v[1][2], q.v[2][0], q.v[2][2], q.v[3][0], q.v[3][2], poolY_);
         if (ok) quads.push_back(q);
     }
     if (quads.empty()) return;
