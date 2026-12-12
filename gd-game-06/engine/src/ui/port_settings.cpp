@@ -139,13 +139,14 @@ std::vector<std::pair<std::string, std::string>> enhancedProfile(bool deck) {
     for (const EnhancedSetting& e : enhancedSettings())
         if (!e.values.empty()) d[e.key] = e.values.front();
     // Fleet defaults, every OS: FPS counter on, full-screen no border, 1080p,
-    // sharp UI on, bloom off. Controls: mouse on (list front), touch and
+    // sharp UI on. Bloom: the original game's own (owner 12-11, gd06 #199:
+    // the 360 always runs it; the fleet's "bloom off" does not apply here). Controls: mouse on (list front), touch and
     // shake=whammy off on desktop.
     d["fps_counter"] = "on";
     d["screen_mode"] = "borderless";  // Full Screen (No Border)
     d["internal_res"] = "1080";
     d["sharp_ui"] = "on";
-    d["bloom"] = "none";
+    d["bloom"] = "original";
     d["touch"] = "off";
     d["shake_whammy"] = "off";
     // Max FPS: 120 on Windows and macOS, 60 on Linux, Steam Deck and Android.

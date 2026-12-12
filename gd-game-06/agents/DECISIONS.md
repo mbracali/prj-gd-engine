@@ -449,3 +449,9 @@ as the notes (D18). At the default 0 they run 66 ms earlier than on the Xbox
 360 (measured at Nipmuc: the Chorus02 snapshot one 66 ms step early). This is
 accepted; side-by-sides against the original must allow for that 66 ms. The
 "Stage uses 360 timing regardless of the offset" option was declined.
+
+## D22. gd06 runs the original bloom by default (2026-12-11)
+
+Owner decision: gd06's Enhanced default for Bloom is Original (GH3's own
+simple_bloom, as the Xbox 360 always runs it), not the fleet's "bloom off"
+(GDALL-066). Players can still pick None. The Steam Deck preset keeps None.
