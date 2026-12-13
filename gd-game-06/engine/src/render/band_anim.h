@@ -165,6 +165,9 @@ public:
         int missingClips = 0;
     };
     const Stats& stats() const { return stats_; }
+    // The times of ragdoll_markforreset (play_simple_anim, play_special_anim,
+    // handle_change_stance, handle_play_anim [research r14 3]), the newest last.
+    const std::vector<double>& ragdollResets() const { return ragdollResets_; }
     // The clip names a member asked for and did not have (chartest).
     const std::vector<uint32_t>& missing() const { return missing_; }
     uint32_t stance() const { return stance_; }
@@ -190,6 +193,11 @@ public:
     std::vector<ClipEvent>& clipEvents() { return clipEvents_; }
 
 private:
+    std::vector<double> ragdollResets_;
+    void markRagdollReset(double t) {
+        ragdollResets_.push_back(t);
+        if (ragdollResets_.size() > 64) ragdollResets_.erase(ragdollResets_.begin());
+    }
     enum class Ev : uint8_t {
         Strum, Fret, Chord, Perf, DrumArm, Cymbal,                                       // from the song
         BodyDone, TransitionDone, StrumDone, FaceDone, ChordRelease, ArmDone, Twist,  // scheduled

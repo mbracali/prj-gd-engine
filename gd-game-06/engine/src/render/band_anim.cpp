@@ -864,6 +864,7 @@ void Animator::afterStanceBody(double t, bool stanceChanged) {
 
 // handle_play_anim [C script].
 void Animator::playAnimEvent(const qb::Struct& p, double t) {
+    markRagdollReset(t);
     const uint32_t a = keyOf(p.find(K("anim")));
     const qb::Value* rc = p.find(K("repeat_count"));
     const int repeat = rc ? int(rc->number()) : 1;
@@ -891,6 +892,7 @@ void Animator::playAnimEvent(const qb::Struct& p, double t) {
 // tempo anim `anim` now (hero_play_tempo_anim_cfunc) and again when it ends
 // [C script; I: the loop is the body loop with cycle].
 void Animator::playSpecial(uint32_t stance, uint32_t anim, double t, float blend, int disableArms) {
+    markRagdollReset(t);
     scriptedClip_ = 0;
     stance_ = nextStance_ = stance;
     currentAnim_ = anim ? anim : K("idle");
@@ -929,6 +931,7 @@ void Animator::playClip(uint32_t clipKey, uint32_t stance, bool cycle, double t)
 bool Animator::playSimple(uint32_t clipKey, bool cycle, float blend, double t) {
     const anim::Clip* c = clip(clipKey);
     if (!c) return false;
+    markRagdollReset(t);
     if (cycle) {
         // hero_play_anim ... Cycle, then Obj_SwitchScript nullscript: it loops.
         playClip(clipKey, 0, true, t);
@@ -965,6 +968,7 @@ bool Animator::playSimple(uint32_t clipKey, bool cycle, float blend, double t) {
 void Animator::changeStanceEvent(uint32_t stance, bool noWait, double t) {
     // play_simple_anim cleared the hand events: the change_stance event has no handler [C script].
     if (simpleGen_ == bodyGen_ && specialOnce_) return;
+    markRagdollReset(t);
     const bool introish = stance == K("intro") || stance == K("intro_smstg") || stance == K("stance_frontend") ||
                           stance == K("stance_frontend_guitar");
     if (noWait) {

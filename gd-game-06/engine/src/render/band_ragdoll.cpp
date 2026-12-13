@@ -354,6 +354,36 @@ bool AccessorySim::init(const bandanim::Rig& rig, const havok::Physics& rag, con
                 if (SDL_getenv("GD06_RAGDOLL_LOG")) SDL_Log("ragdoll pair: %s / %s", bodies_[i].name.c_str(), bodies_[j].name.c_str());
             }
         }
+    if (SDL_getenv("GD06_RAGDOLL_LOG")) {
+        // Development aid (r14's check): each accessory joint's cone and
+        // planes angles at the .rag rest pose, and the planes angle with the
+        // child tilted 10 degrees away from the parent body's centre.
+        std::vector<Rt> bind(bodies_.size());
+        for (size_t i = 0; i < rag.bodies.size(); ++i)
+            if (index[i] >= 0) bind[size_t(index[i])] = rtOfHavok(rag.bodies[i].transform);
+        for (const Con& c : cons_) {
+            if (!c.active || c.kind != Con::Ragdoll || !c.d.planesOn) continue;
+            auto angles = [&](const Rt& xa, float& cone, float& planes) {
+                const Quat qa = bandanim::qmul(xa.q, c.fa.q), qb = bandanim::qmul(bind[size_t(c.b)].q, c.fb.q);
+                cone = std::acos(std::clamp(dot(axisOf(qa, c.d.coneAxisA), axisOf(qb, c.d.coneAxisB)), -1.0f, 1.0f)) * 57.29578f;
+                planes = std::asin(std::clamp(dot(axisOf(qa, c.d.planesAxisA), axisOf(qb, c.d.planesAxisB)), -1.0f, 1.0f)) * 57.29578f;
+            };
+            float cone = 0, planes = 0, coneT = 0, planesT = 0;
+            const Rt& xa = bind[size_t(c.a)];
+            angles(xa, cone, planes);
+            // the tilt: about the axis (twist x outward), outward = from the parent's centre to the pivot
+            const Vec pivot = add(xa.t, bandanim::qrot(xa.q, c.fa.t));
+            const Vec out = norm(sub(pivot, add(bind[size_t(c.b)].t, bandanim::qrot(bind[size_t(c.b)].q, bodies_[size_t(c.b)].com))));
+            const Vec tw = axisOf(bandanim::qmul(xa.q, c.fa.q), c.d.coneAxisA);
+            const Vec ax = norm(cross(tw, out));
+            const float hs = std::sin(0.5f * 0.1745f);
+            const Quat r = {ax.x * hs, ax.y * hs, ax.z * hs, std::cos(0.5f * 0.1745f)};
+            const Rt tilted = {qnorm(bandanim::qmul(r, xa.q)), add(pivot, bandanim::qrot(r, sub(xa.t, pivot)))};
+            angles(tilted, coneT, planesT);
+            SDL_Log("ragdoll rest %s: cone %.1f (max %.1f), planes %.1f in [%.1f, %.1f], tilted out 10 deg: planes %.1f", bodies_[size_t(c.a)].name.c_str(),
+                    cone, c.d.coneMax * 57.29578f, planes, c.d.planesMin * 57.29578f, c.d.planesMax * 57.29578f, planesT);
+        }
+    }
     noContacts_ = SDL_getenv("GD06_RAGDOLL_NOCONTACTS") != nullptr;
     started_ = false;
     history_.clear();
@@ -642,8 +672,23 @@ void AccessorySim::pose(const State& s, std::vector<Mat34>& world) const {
     }
 }
 
+// ragdoll_markforreset [research r14 3]: a reset counter of 2 frames
+// (interleave_animations = 0 [data]); while it runs, each frame snaps every
+// body, accessories included, to the animated pose with zero velocity in
+// place of the keyframing. The frames of a reset at r: the first frame at or
+// after r, and the next.
+bool AccessorySim::resetting(int64_t step, const std::vector<double>* resets) {
+    if (!resets) return false;
+    for (auto it = resets->rbegin(); it != resets->rend(); ++it) {
+        const int64_t first = int64_t(std::ceil(*it / kStepMs - 1e-9));
+        if (step >= first && step < first + 2) return true;
+        if (first + 2 <= step - 240) break;  // older resets are long over
+    }
+    return false;
+}
+
 void AccessorySim::apply(double ms, std::vector<Mat34>& world, const std::function<void(double, std::vector<Mat34>&)>& animate,
-                         const Vec& gravity) {
+                         const Vec& gravity, const std::vector<double>* resets) {
     if (!dynamic_) return;
     // The pose read at a frame is the one before that frame's step [C 823FE140:
     // keyframe, read, then the world steps]: the state after step k - 1 at
@@ -675,6 +720,14 @@ void AccessorySim::apply(double ms, std::vector<Mat34>& world, const std::functi
         ++cur_.step;
         w.clear();
         animate(double(cur_.step) * kStepMs, w);
+        static const bool noReset = SDL_getenv("GD06_RAGDOLL_NORESET") != nullptr;  // development aid
+        if (!noReset && resetting(cur_.step, resets)) {
+            // The snap, then the frame's step from it [I: our state after step
+            // k is shown at frame k + 1, so the snapped pose shows one step on].
+            std::vector<Rt> tgt;
+            targets(w, tgt);
+            for (size_t i = 0; i < bodies_.size(); ++i) cur_.b[i] = {tgt[i], {0, 0, 0}, {0, 0, 0}};
+        }
         step(cur_, w, gravity);
         if (cur_.step % 60 == 0 && SDL_getenv("GD06_RAGDOLL_LOG")) {
             // Development aid: the worst pivot gap of the constraints in the world,

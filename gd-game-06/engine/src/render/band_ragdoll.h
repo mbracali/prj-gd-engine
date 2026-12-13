@@ -51,7 +51,7 @@ public:
     // the simulated ones; `animate(t, world)` gives the animated matrices at
     // a step time. `gravity`: the world's (0, -9.8, 0) in model space.
     void apply(double ms, std::vector<bandanim::Mat34>& world, const std::function<void(double, std::vector<bandanim::Mat34>&)>& animate,
-               const bandanim::Vec& gravity);
+               const bandanim::Vec& gravity, const std::vector<double>* resets = nullptr);
 
     struct Rt {  // a rigid transform: rotation then translation
         bandanim::Quat q;
@@ -87,6 +87,8 @@ private:
     };
     void targets(const std::vector<bandanim::Mat34>& world, std::vector<Rt>& out) const;
     void step(State& s, const std::vector<bandanim::Mat34>& world, const bandanim::Vec& gravity) const;
+    // ragdoll_markforreset: the step's frame is one of the 2 after a reset time.
+    static bool resetting(int64_t step, const std::vector<double>* resets);
     void solve(std::vector<BodyState>& s, const Con& c, float h) const;
     // The contacts of the accessory bodies with the shapes their layer
     // meets: non-penetration rows, solved before the joints.
