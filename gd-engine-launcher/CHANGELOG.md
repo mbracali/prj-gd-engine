@@ -1,5 +1,15 @@
 # Guitar Dream Universal Launcher: changes
 
+## 1.1.19
+
+- Guitar Hero: Aerosmith is a real preview now: the band performs with proper ragdoll physics (hair, coats, chains and accessories stay off the body), the venues light the way the original did (light-show snapshots, projector pools, star-power Tesla bolts and butterfly wings), career cutscenes and crowd/encore moments play from the game's own scripts, autosave popups show instead of a frozen screen, and it runs smoothly on 120 Hz displays (#195–#218).
+- Universal Gamepads: a new setup screen lets you see and rebind any controller across every game, with correct defaults for Xbox 360, PS3 and clone/Santroller guitars and drum kits; Lefty Flip now also works on a gamepad (#190).
+- Screen Fit (Enhanced Options): choose Fit or Stretch so the picture fills wide phones correctly, with the touch and mouse lanes following it — in Guitar Hero, Guitar Hero II, Rocks the 80s, Rock Band and World Tour (#150).
+- Guitar Hero World Tour looks right: the amps no longer wash out white, the band's self-shadows are softened without bleeding onto the note highway, and attract/demo mode shows a clean band-cam instead of the full gameplay HUD (#167, #169, #186).
+- Guitar Hero: Metallica and the other games get another round of fidelity and stability fixes — hair, lighting, menus and saves (#165, #171, #174).
+- More Enhanced Options reach more games: Audio/Video Offset rows and a Hyperspeed level setting (#162, #166, #173).
+- Tutorial pause no longer freezes the controller (#123), plus many smaller menu, render and crash fixes across every game.
+
 ## 1.1.18
 
 - Custom Songs: play songs from your other installed games across the library — Guitar Hero, Guitar Hero II, Guitar Hero Encore: Rocks the 80s, Guitar Hero III and Rock Band can each play tracks from the others, chosen from a Custom Songs list on the quick-play setlist and previewed as you browse (set the shared discs up in the launcher's Additive Music tool). In Guitar Hero III the song runs through the normal quick-play flow, in a real venue with the full band.
