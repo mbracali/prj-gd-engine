@@ -11,8 +11,8 @@
 #include "data/havok.h"
 #include "render/band_anim.h"
 
-// The band's accessory bones (hair, coat tails, chains: Bone_ACC_01..15 of
-// Guitarist_accessory_bones) as GH3's Havok ragdoll moves them
+// The band's accessory bones (hair, coat tails, chains: the profile's
+// accessory_bones, else Guitarist_accessory_bones, Bone_ACC_01..15) as GH3's Havok ragdoll moves them
 // (docs/band.md "Accessory bones"). GH3 [C 821AFC08, 823FE8C8, 823FFC28]:
 // the member's .rag bodies in a world with gravity (0, -9.8, 0) and the
 // 4-iteration solver (tau 0.6, damping 1); the accessory bodies
@@ -28,18 +28,19 @@
 // friction) / limited hinge / prismatic constraints as velocity rows solved
 // Gauss-Seidel in 4 sub-steps, at a fixed 60 Hz of song time (GH3's frame
 // time on the 360 [I]) so the result does not depend on the frame rate.
-// GD06-212: the accessory bodies also collide with the keyframed bodies'
-// .rag shapes (capsules, translated boxes, each grown by its convex radius),
-// all but the body their joint hangs from, as non-penetration contact rows
-// after the joints in every sub-step (the original's hair / coats / chains
-// stay outside the head and body [I: Xenia frames]); without them the hair
-// hung through the head under gravity. GD06-218: the accessory bodies also
-// collide with each other (the .rag sets no collision filter: Havok's null
-// filter, every pair but keyframed / keyframed), the impulse shared by both.
+// The accessory bodies collide with the keyframed body shapes (capsules,
+// translated boxes, each grown by its convex radius) as the game's layer
+// filter allows [research r13 a]: the profile's ragdoll_collision_group
+// gives each body a layer (group i: 16 + i; none: 31), accessories (group
+// 6) only meet the group-0 bones, never a body a constraint joins them to;
+// non-penetration contact rows before the joints in every sub-step. The
+// .rag inertias are raised up the constraint tree (factor 1.5) at load.
 class AccessorySim {
 public:
     // False when the rig has none of `bones` with a .rag body.
-    bool init(const bandanim::Rig& rig, const havok::Physics& rag, const std::vector<uint32_t>& bones);
+    // `groups`: the profile's ragdoll_collision_group, 8 bone-key lists (none: nothing collides).
+    bool init(const bandanim::Rig& rig, const havok::Physics& rag, const std::vector<uint32_t>& bones,
+              const std::vector<std::vector<uint32_t>>& groups);
     bool empty() const { return dynamic_ == 0; }
     // True when the bone is an accessory (a simulated body).
     bool isDynamic(int bone) const {
@@ -67,6 +68,7 @@ private:
         Rt boneFromBody;                    // bone = body * boneFromBody (the bind poses)
         havok::Shape shape;                 // the .rag collidable (capsule / translated box), body frame
         std::string name;
+        int layer = 31;                     // the collision layer (16 + group, 31: none)
     };
     struct Con {
         int a = -1, b = -1;  // child, parent (indices into bodies_)
@@ -86,9 +88,8 @@ private:
     void targets(const std::vector<bandanim::Mat34>& world, std::vector<Rt>& out) const;
     void step(State& s, const std::vector<bandanim::Mat34>& world, const bandanim::Vec& gravity) const;
     void solve(std::vector<BodyState>& s, const Con& c, float h) const;
-    // The contacts of the accessory bodies with the keyframed body shapes
-    // (GD06-212) and with each other (GD06-218): non-penetration rows,
-    // solved before the joints.
+    // The contacts of the accessory bodies with the shapes their layer
+    // meets: non-penetration rows, solved before the joints.
     void contacts(std::vector<BodyState>& s, float h) const;
     float worstOverlap(const std::vector<BodyState>& s, int& who, int& into) const;
     void pose(const State& s, std::vector<bandanim::Mat34>& world) const;
@@ -98,7 +99,6 @@ private:
     std::vector<int> bodyOf_;  // bone -> body (-1)
     std::vector<int> parent_;
     std::vector<char> collides_;  // bodies_ x bodies_: the pair has contacts
-    std::vector<float> slop_;     // bodies_ x bodies_: the overlap a contact leaves alone (its bind pose's + kAllowedPenetration)
     bool noContacts_ = false;     // GD06_RAGDOLL_NOCONTACTS (development aid: the pre-212 joints only)
     int dynamic_ = 0;
     State cur_;

@@ -204,7 +204,7 @@ bool Band::startWith(const Disc& disc, const Globals& g, const venue::Venue* v, 
 
 // The ragdoll: the profile's ragdoll (ragdoll2 for outfit 2) from
 // global.pak, its accessory bodies simulated (ragdoll_setaccessorybones
-// accessory_bones = $Guitarist_accessory_bones) [C scripts].
+// with the profile's accessory bones) [C scripts].
 std::unique_ptr<AccessorySim> Band::accessorySim(const Disc& disc, const Globals& g, const band::Member& m, const bandanim::Rig& rig,
                                                  std::shared_ptr<const Pak>& globalPak) {
     if (!m.profile || SDL_getenv("GD06_NO_RAGDOLL")) return nullptr;
@@ -213,9 +213,27 @@ std::unique_ptr<AccessorySim> Band::accessorySim(const Disc& disc, const Globals
         if (const qb::Value* r2 = m.profile->find(K("ragdoll2")); r2 && (r2->type == qb::Type::Key || r2->type == qb::Type::KeyPtr)) ragKey = r2->key;
     if (!ragKey)
         if (const qb::Value* r = m.profile->find(K("ragdoll")); r && (r->type == qb::Type::Key || r->type == qb::Type::KeyPtr)) ragKey = r->key;
+    // The profile's accessory_bones, else Guitarist_accessory_bones (Steven
+    // Tyler ACC_01..13, Joey Kramer ACC_01..10, DMC ACC_01..05) [research r13 d].
+    auto global = [&](const qb::Value* v) -> const qb::Value* {
+        return v && (v->type == qb::Type::KeyPtr || v->type == qb::Type::Key) ? g.find(v->key) : v;
+    };
     std::vector<uint32_t> accBones;
-    if (const qb::Value* ab = g.find(K("Guitarist_accessory_bones")); ab && ab->type == qb::Type::Array && ab->arr)
+    const qb::Value* ab = global(m.profile->find(K("accessory_bones")));
+    if (!ab || ab->type != qb::Type::Array || !ab->arr) ab = g.find(K("Guitarist_accessory_bones"));
+    if (ab && ab->type == qb::Type::Array && ab->arr)
         for (const qb::Value& b : ab->arr->values) accBones.push_back(b.key);
+    // ragdollcollisiongroup: the profile's ragdoll_collision_group
+    // (ragdoll_collision_group2 for outfit 2), 8 bone lists [research r13 a].
+    std::vector<std::vector<uint32_t>> groups;
+    const qb::Value* cg = m.outfit == 2 ? global(m.profile->find(K("ragdoll_collision_group2"))) : nullptr;
+    if (!cg) cg = global(m.profile->find(K("ragdoll_collision_group")));
+    if (cg && cg->type == qb::Type::Array && cg->arr)
+        for (const qb::Value& list : cg->arr->values) {
+            groups.emplace_back();
+            if (list.type == qb::Type::Array && list.arr)
+                for (const qb::Value& b : list.arr->values) groups.back().push_back(b.key);
+        }
     if (ragKey && !accBones.empty()) {
         try {
             if (!globalPak) globalPak = Pak::shared(disc, "DATA/COMPRESSED/ZONES/global.pak.xen");
@@ -223,7 +241,7 @@ std::unique_ptr<AccessorySim> Band::accessorySim(const Disc& disc, const Globals
                 auto [rp, rs] = globalPak->data(*re);
                 const havok::Physics phys = havok::parse(rp, rs);
                 auto acc = std::make_unique<AccessorySim>();
-                if (acc->init(rig, phys, accBones)) return acc;
+                if (acc->init(rig, phys, accBones, groups)) return acc;
             }
         } catch (const std::exception& ex) {
             SDL_Log("band: ragdoll %s: %s", qbkey::names().get(ragKey).c_str(), ex.what());
