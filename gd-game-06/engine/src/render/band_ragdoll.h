@@ -33,7 +33,9 @@
 // all but the body their joint hangs from, as non-penetration contact rows
 // after the joints in every sub-step (the original's hair / coats / chains
 // stay outside the head and body [I: Xenia frames]); without them the hair
-// hung through the head under gravity.
+// hung through the head under gravity. GD06-218: the accessory bodies also
+// collide with each other (the .rag sets no collision filter: Havok's null
+// filter, every pair but keyframed / keyframed), the impulse shared by both.
 class AccessorySim {
 public:
     // False when the rig has none of `bones` with a .rag body.
@@ -85,7 +87,8 @@ private:
     void step(State& s, const std::vector<bandanim::Mat34>& world, const bandanim::Vec& gravity) const;
     void solve(std::vector<BodyState>& s, const Con& c, float h) const;
     // The contacts of the accessory bodies with the keyframed body shapes
-    // (GD06-212): non-penetration rows, solved after the joints.
+    // (GD06-212) and with each other (GD06-218): non-penetration rows,
+    // solved before the joints.
     void contacts(std::vector<BodyState>& s, float h) const;
     float worstOverlap(const std::vector<BodyState>& s, int& who, int& into) const;
     void pose(const State& s, std::vector<bandanim::Mat34>& world) const;

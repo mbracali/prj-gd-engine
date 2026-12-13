@@ -277,6 +277,19 @@ bool AccessorySim::init(const bandanim::Rig& rig, const havok::Physics& rag, con
         collides_[size_t(c.a) * n + size_t(c.b)] = 0;
         collides_[size_t(c.b) * n + size_t(c.a)] = 0;
     }
+    // GD06-218: the accessory bodies against each other too (hair strands,
+    // coat flaps, chain links), each pair once (i < j). The .rag sets no
+    // collision filter (worldCinfo collisionFilter null, every body's
+    // collisionFilterInfo 0 [data: every .rag on the disc]), so Havok's null
+    // filter lets every pair of bodies collide; the pairs of keyframed bodies
+    // never do (neither moves). Jointed neighbours included: their bind
+    // overlap at the pivot is their rest (slop_ below), and two chain
+    // segments meeting at the pivot have touching cores, no contact.
+    // GD06_RAGDOLL_NOACCPAIRS: the #212 pairs only (development aid).
+    if (!SDL_getenv("GD06_RAGDOLL_NOACCPAIRS"))
+        for (size_t i = 0; i < n; ++i)
+            for (size_t j = i + 1; j < n; ++j)
+                if (bodies_[i].dynamic && bodies_[j].dynamic && solid(bodies_[i]) && solid(bodies_[j])) collides_[i * n + j] = 1;
     // Nor the bodies jointed to the one the accessory chain hangs from (a
     // thigh strap against the knee and pelvis, a hair piece against the neck):
     // they move with the anchor and squeeze a piece lying across the joint.
@@ -474,6 +487,12 @@ void AccessorySim::contacts(std::vector<BodyState>& s, float h) const {
             if (!contactOf(cores[i], cores[j], kCollisionTolerance, ct)) continue;
             const Body& B = bodies_[j];
             const float slop = slop_[i * n + j];
+            // Two accessory pieces sunk into each other past half their
+            // radii (GD06-218): the cores are nearly crossing and the normal
+            // flips as they pass (no contact history here); pushing along it
+            // kicked thin pieces at metres per second (chartest's jump check).
+            // Left alone like intersecting cores: the joints part them.
+            if (B.dynamic && -(ct.d + slop) > 0.5f * (cores[i].r + cores[j].r)) continue;
             BodyState& sa = s[i];
             BodyState& sb = s[j];
             const Vec ca = add(sa.x.t, bandanim::qrot(sa.x.q, A.com)), cb = add(sb.x.t, bandanim::qrot(sb.x.q, B.com));
@@ -482,14 +501,20 @@ void AccessorySim::contacts(std::vector<BodyState>& s, float h) const {
                             : ct.d < 0     ? 0.0f
                                            : -ct.d * inv,
                         0.0f, 1e30f};
-            const float k = A.invMass * dot(r.linA, r.linA) + A.invInertia * dot(r.angA, r.angA) + B.invMass * dot(r.linB, r.linB) +
-                            B.invInertia * dot(r.angB, r.angB);
+            // A keyframed body (B) has no inverse mass: it keeps its keyframe;
+            // an accessory body (GD06-218) takes its share of the impulse.
+            const float imB = B.dynamic ? B.invMass : 0.0f, iiB = B.dynamic ? B.invInertia : 0.0f;
+            const float k = A.invMass * dot(r.linA, r.linA) + A.invInertia * dot(r.angA, r.angA) + imB * dot(r.linB, r.linB) +
+                            iiB * dot(r.angB, r.angB);
             if (k < 1e-12f) continue;
             const float jv = dot(r.linA, sa.v) + dot(r.angA, sa.w) + dot(r.linB, sb.v) + dot(r.angB, sb.w);
             const float l = std::clamp(kDamp * (r.rhs - jv) / k, r.lo, r.hi);
             sa.v = add(sa.v, mul(r.linA, A.invMass * l));
             sa.w = add(sa.w, mul(r.angA, A.invInertia * l));
-            // the keyframed body (B) has no inverse mass: it keeps its keyframe
+            if (B.dynamic) {
+                sb.v = add(sb.v, mul(r.linB, imB * l));
+                sb.w = add(sb.w, mul(r.angB, iiB * l));
+            }
         }
     }
 }
