@@ -897,6 +897,16 @@ std::string Input::gh2Type(const std::string& id) const {
     return "";
 }
 
+bool Input::guitarDevice(const std::string& id) const {
+    const Pad* p = padById(id);
+    if (!p) return false;
+    switch (p->profile) {
+    case Profile::XboxGuitar: case Profile::XboxGuitarOld: case Profile::RockBand: case Profile::Ps2Guitar: return true;
+    case Profile::Joypad: case Profile::Keyboard: case Profile::Midi: break;
+    }
+    return false;
+}
+
 bool Input::writeReport() const {
     std::ofstream out(reportPath());
     if (!out) return false;
@@ -1239,6 +1249,25 @@ bool Input::analogWhammy(int player) const {
         if (player >= 0 && m.slot != player) continue;
         for (const Source& s : bindingsFor(m.guid, Profile::Midi)[size_t(C::Whammy)])
             if (s.kind == Kind::MidiCc) return true;
+    }
+    return false;
+}
+
+bool Input::tiltAxis(int player, int& ry) const {
+    ry = 0;
+    for (const auto& [id, p] : pads_) {
+        if ((player >= 0 && p.slot != player) || p.settleNs > SDL_GetTicksNS()) continue;
+        for (const Source& s : bindingsFor(p.guid, p.profile)[size_t(C::Gyro)]) {
+            if (s.kind != Kind::AxisPos && s.kind != Kind::AxisNeg && s.kind != Kind::AxisAny) continue;
+            if (s.index < 0 || s.index >= SDL_GAMEPAD_AXIS_COUNT) continue;
+            const int v = p.axes[size_t(s.index)];
+            ry = s.kind == Kind::AxisPos ? v : -1 - v;  // the bound direction is "neck up"
+            return true;
+        }
+        if (p.profile == Profile::Joypad) {
+            ry = -1 - int(p.axes[size_t(SDL_GAMEPAD_AXIS_RIGHTY)]);  // stick up = neck up
+            return true;
+        }
     }
     return false;
 }

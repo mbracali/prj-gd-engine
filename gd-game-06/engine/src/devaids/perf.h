@@ -36,6 +36,9 @@ enum Slot : int {
     Highway,        // the 2D highway and HUD
     Scripts,        // GH3's scripts and screen elements over the song
     Present,        // Canvas::end: the 2D flush, the present, pacing
+    BandEval,       // of the band's draws: its animation / accessories evaluated at the frame's time
+    Skinning,       // of the band's draws: the CPU skinning
+    BandUpload,     // of the band's draws: the skinned vertices' upload
     Count
 };
 

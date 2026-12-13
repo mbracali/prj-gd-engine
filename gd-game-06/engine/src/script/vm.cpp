@@ -6,8 +6,10 @@
 
 #include <SDL3/SDL_log.h>
 #include <SDL3/SDL_stdinc.h>
+#include <SDL3/SDL_timer.h>
 
 #include <algorithm>
+#include <cstring>
 #include <cmath>
 #include <stdexcept>
 
@@ -162,8 +164,14 @@ struct Exec {
         case kName: {
             // A call inside an expression (`( StructureContains structure = s boss )`):
             // a native or script name followed by its parameters [C data].
+            // A bare name in an expression (gameplay-notes-r2.md U1): a name
+            // value (checksum); a native's name is called in place with the
+            // parameters that follow (int 1 / 0); a script's name is never
+            // called, except as the whole condition of `fastif ( name )` /
+            // `if ( name )` (open, kept).
             const uint32_t n = k.u;
-            const bool callable = vm.hasNative(n) || (vm.globals().find(n) && vm.globals().find(n)->type == qb::Type::Script);
+            const bool native = vm.hasNative(n);
+            const bool script = !native && vm.globals().find(n) && vm.globals().find(n)->type == qb::Type::Script;
             const Op next = i + 1 < t.size() ? t[i + 1].op : kEndOfLine;
             const bool operandFollows = next == kName || next == kArg || next == kStartStruct || next == kInlineStruct ||
                                         next == kInlineStruct2 || next == kAllArgs;
@@ -177,13 +185,18 @@ struct Exec {
                 ++i;
                 return Vm::makeKey(n);
             }
-            if (parens > 0 && callable && operandFollows) {
+            if (parens > 0 && native && operandFollows) {
                 ++i;
                 qb::Struct p = params();
                 return Vm::makeInt(vm.callForValue(run, n, p) ? 1 : 0);
             }
-            if (parens > 0 && callable && (next == kCloseParen || next == kOr || next == kAnd)) {
-                // A call without parameters (`( IsXenon )`).
+            if (parens > 0 && native && (next == kCloseParen || next == kOr || next == kAnd)) {
+                // A native call without parameters (`( IsXenon )`).
+                ++i;
+                qb::Struct p;
+                return Vm::makeInt(vm.callForValue(run, n, p) ? 1 : 0);
+            }
+            if (script && wholeIfCondition(i)) {
                 ++i;
                 qb::Struct p;
                 return Vm::makeInt(vm.callForValue(run, n, p) ? 1 : 0);
@@ -260,6 +273,8 @@ struct Exec {
         case kRandomPermute: return randomChoice();
         case kRandomRange:
         case kRandomRange2: {
+            // random_range draws from generator A, random_range2 from B (stage.md 2.2).
+            ScriptRandom& gen = k.op == kRandomRange ? vm.genA() : vm.genB();
             // random_range pair:(a, b): whole-number ends give an integer in
             // [min, max]; otherwise a float in [min, max) [C 0x82190940].
             ++i;
@@ -270,9 +285,9 @@ struct Exec {
             const float lo = std::min(a, b), hi = std::max(a, b);
             if (std::fabs(lo - std::round(lo)) <= 1e-5f && std::fabs(hi - std::round(hi)) <= 1e-5f) {
                 const int32_t il = int32_t(std::lround(lo)), ih = int32_t(std::lround(hi));
-                return Vm::makeInt(il + int32_t(vm.rng()() % uint32_t(ih - il + 1)));
+                return Vm::makeInt(il + gen.draw(ih - il + 1));
             }
-            return Vm::makeFloat(lo + float(vm.rng()() % 0x7ff9u) * (hi - lo) * 3.0525032e-05f);
+            return Vm::makeFloat(lo + float(gen.draw(32761)) * (hi - lo) * 3.0525032e-05f);
         }
         default:
             ++i;
@@ -425,6 +440,51 @@ struct Exec {
         }
     }
 
+    // `fastif ( name )` / `if ( name )` with nothing else on the line: the
+    // name at `at` is the condition's only operand (U1 leaves its rule open).
+    bool wholeIfCondition(size_t at) const {
+        size_t a = at;
+        while (a > 0 && t[a - 1].op == kNop) --a;
+        if (a == 0 || t[a - 1].op != kOpenParen) return false;
+        size_t b = a - 1;
+        while (b > 0 && t[b - 1].op == kNop) --b;
+        if (b == 0 || (t[b - 1].op != kFastIf && t[b - 1].op != kIf)) return false;
+        size_t c = at + 1;
+        while (c < t.size() && t[c].op == kNop) ++c;
+        if (c >= t.size() || t[c].op != kCloseParen) return false;
+        ++c;
+        while (c < t.size() && t[c].op == kNop) ++c;
+        return c >= t.size() || isEnd(t[c].op);
+    }
+
+    // A comparison operand: a name reads the global it names, following
+    // alias chains (a global holding a name), down to a value; a name with
+    // no global, or naming a script / struct / array, stays the name (U1).
+    qb::Value compareOperand(const qb::Value& v0) const {
+        qb::Value v = v0;
+        for (int depth = 0; depth < 8 && (v.type == qb::Type::Key || v.type == qb::Type::KeyPtr); ++depth) {
+            const qb::Value* g = vm.global(v.key);
+            if (!g) break;
+            if (g->type == qb::Type::Key || g->type == qb::Type::KeyPtr) {
+                v = *g;
+                continue;
+            }
+            if (g->type == qb::Type::Int || g->type == qb::Type::Float || g->type == qb::Type::String || g->type == qb::Type::WString ||
+                g->type == qb::Type::Pair || g->type == qb::Type::Vector)
+                v = *g;
+            break;
+        }
+        return v;
+    }
+
+    // or / and (U1): an int by its value, a float when non-zero; anything
+    // else (names included) is 0.
+    static bool logical(const qb::Value& v) {
+        if (v.type == qb::Type::Int) return v.i != 0;
+        if (v.type == qb::Type::Float) return v.f[0] != 0;
+        return false;
+    }
+
     qb::Value binary(Op op, const qb::Value& a0, const qb::Value& b0) {
         // A key naming a global number / pair / vector stands for its value
         // (`pair:(1.0, 0.0) * <arg> column_x`, column_x = FormatText's
@@ -437,8 +497,11 @@ struct Exec {
             return v;
         };
         const bool arith = op == kAdd || op == kMinus || op == kMultiply || op == kDivide;
-        const qb::Value& a = arith ? deref(a0) : a0;
-        const qb::Value& b = arith ? deref(b0) : b0;
+        const bool compare = op == kLessThan || op == kLessThanEqual || op == kGreaterThan || op == kGreaterThanEqual || op == kSameAs ||
+                             op == kEquals || op == kNotEqual;
+        const qb::Value ca = compare ? compareOperand(a0) : qb::Value{}, cb = compare ? compareOperand(b0) : qb::Value{};
+        const qb::Value& a = arith ? deref(a0) : compare ? ca : a0;
+        const qb::Value& b = arith ? deref(b0) : compare ? cb : b0;
         const bool anyFloat = a.type == qb::Type::Float || b.type == qb::Type::Float;
         auto numeric = [](const qb::Value& v) { return v.type == qb::Type::Int || v.type == qb::Type::Float; };
         switch (op) {
@@ -489,18 +552,23 @@ struct Exec {
         case kEquals:
         case kNotEqual: {
             bool eq;
+            const bool aText = a.type == qb::Type::String || a.type == qb::Type::WString;
+            const bool bText = b.type == qb::Type::String || b.type == qb::Type::WString;
             if (numeric(a) && numeric(b)) eq = a.number() == b.number();
+            // String vs WString (either order) compares the characters, so
+            // '' = WString '' (notes round 27, Q1). Both kinds hold UTF-8 in
+            // .str here; the non-ASCII order differences never occur on disc.
+            else if (aText && bText) eq = a.str == b.str;
             else if (a.type != b.type) eq = false;
-            else if (a.type == qb::Type::String || a.type == qb::Type::WString) eq = a.str == b.str;
             else if (a.type == qb::Type::Key || a.type == qb::Type::KeyPtr) eq = a.key == b.key;
             else if (a.type == qb::Type::Vector || a.type == qb::Type::Pair) eq = a.f[0] == b.f[0] && a.f[1] == b.f[1] && a.f[2] == b.f[2];
             else eq = false;
             return Vm::makeInt(op != kNotEqual ? eq : !eq);
         }
         case kAnd:
-        case kAnd2: return Vm::makeInt(Vm::truth(a) && Vm::truth(b));
+        case kAnd2: return Vm::makeInt(logical(a) && logical(b));
         case kOr:
-        case kOr2: return Vm::makeInt(Vm::truth(a) || Vm::truth(b));
+        case kOr2: return Vm::makeInt(logical(a) || logical(b));
         case kXor: return Vm::makeInt(Vm::truth(a) != Vm::truth(b));
         default: return none();
         }
@@ -643,6 +711,11 @@ Vm::Vm(Globals& globals) : g_(globals) {
     // for the tests (main.cpp sets 12345 for every test mode).
     const char* seed = SDL_getenv("GD06_SEED");
     rng_.seed(seed && *seed ? uint32_t(std::strtoul(seed, nullptr, 10)) : std::random_device{}());
+    // Generators A and B: seeded with 107,482,099 at start-up (stage.md 2.2);
+    // GD06_SEED overrides it for the tests.
+    const uint32_t s = seed && *seed ? uint32_t(std::strtoul(seed, nullptr, 10)) : ScriptRandom::kStartSeed;
+    genA_.seed(s), genB_.seed(s);
+    if (shareGenA) genAPtr_ = shareGenA;
 }
 
 Native Vm::native(const std::string& name) const {
@@ -737,7 +810,35 @@ const qb::Value* Vm::global(uint32_t name) const {
     return v;
 }
 
-void Vm::setGlobal(uint32_t name, qb::Value v) { *g_.ensure(name) = std::move(v); }
+void Vm::setGlobal(uint32_t name, qb::Value v) {
+    // GD06_FLOWLOG=1: each flow state player 1 enters, as the flow manager
+    // writes ui_flow_manager_state[0], with its frame and times: a state
+    // entered and left within one frame shows too.
+    static const bool flowLog = [] {
+        const char* f = SDL_getenv("GD06_FLOWLOG");
+        return f && *f && *f != '0';
+    }();
+    static constexpr uint32_t kFlowState = qbkey::key("ui_flow_manager_state");
+    if (flowLog && name == kFlowState) {
+        auto first = [](const qb::Value* a) { return a && a->arr && !a->arr->values.empty() ? a->arr->values[0].key : 0u; };
+        const uint32_t from = first(g_.find(name)), to = first(&v);
+        if (from != to)
+            SDL_Log("flow: %s (frame %llu, game %.3f s, real %.3f s; left %s)", qbkey::name(to).c_str(), (unsigned long long)frame_,
+                    clockMs_ / 1000.0, realMs() / 1000.0, from ? qbkey::name(from).c_str() : "-");
+    }
+    *g_.ensure(name) = std::move(v);
+}
+
+double Vm::realMs() { return double(SDL_GetTicksNS()) / 1e6; }
+
+bool Vm::spawnLimited(uint32_t name) const {
+    auto it = spawnLimit_.find(name);
+    if (it == spawnLimit_.end()) return false;
+    int n = 0;
+    for (const auto& r : runs_)
+        if (r->name == name && !r->finished) ++n;
+    return n >= it->second;
+}
 
 std::shared_ptr<const CodeCache> Vm::code(uint32_t name) {
     auto it = codes_.find(name);
@@ -768,6 +869,7 @@ bool Vm::callName(ScriptRun& run, uint32_t name, qb::Struct& params, bool& resul
     if (nat != natives_.end()) {
         ++stats_.nativeCalls;
         result = nat->second(*this, run, params);
+        if (onNative) onNative();
         return true;
     }
     if (auto c = code(name)) {
@@ -870,6 +972,7 @@ uint32_t Vm::spawn(uint32_t name, const qb::Struct& params, uint32_t spawnedBy) 
         if (unhandledNames_.insert(name).second) logOnce("UNHANDLED spawn " + qbkey::name(name));
         return 0;
     }
+    if (spawnLimited(name)) return 0;  // SetSpawnInstanceLimits ... ignore_spawn_request
     if (onScriptEnter) onScriptEnter(name, params);
     auto r = std::make_unique<ScriptRun>();
     r->id = nextId_++;
@@ -901,18 +1004,51 @@ void Vm::runNow(uint32_t id) {
     }
 }
 
-void Vm::update(double dtMs) {
-    clockMs_ += dtMs;
-    if (dtMs > 0) frameMs_ = dtMs;
+void Vm::update(double dtMs, double trueDtMs) {
+    if (trueDtMs < 0) trueDtMs = dtMs;
+    clockMs_ += dtMs, trueClockMs_ += trueDtMs;
+    frameMs_ = dtMs, trueFrameMs_ = trueDtMs;
+    ++frame_;
     // Scripts spawned during this update start next frame (the list grows).
+    // GD06_VMPROF=1: each VM's costliest runs (time stepping them, by
+    // script name) logged every 120 updates (development aid).
+    static const bool prof = [] {
+        const char* v = SDL_getenv("GD06_VMPROF");
+        return v && *v && *v != '0';
+    }();
+    struct Cost {
+        uint64_t ns = 0, steps = 0;
+    };
+    static std::unordered_map<const Vm*, std::unordered_map<uint32_t, Cost>> costs;
     const size_t n = runs_.size();
     for (size_t k = 0; k < n && k < runs_.size(); ++k) {
         ScriptRun& r = *runs_[k];
         if (r.finished || r.paused || r.busy) continue;
-        if (!ready(r)) continue;
+        const uint64_t t0 = prof ? SDL_GetTicksNS() : 0;
+        if (!ready(r)) {
+            if (prof) costs[this][r.name].ns += SDL_GetTicksNS() - t0;
+            continue;
+        }
         r.busy = true;
         if (!step(r, 100000)) r.finished = true;
         r.busy = false;
+        if (prof) {
+            Cost& c = costs[this][r.name];
+            c.ns += SDL_GetTicksNS() - t0, ++c.steps;
+        }
+    }
+    if (prof && frame_ % 120 == 0) {
+        auto& m = costs[this];
+        std::vector<std::pair<uint32_t, Cost>> v(m.begin(), m.end());
+        std::sort(v.begin(), v.end(), [](const auto& a, const auto& b) { return a.second.ns > b.second.ns; });
+        uint64_t total = 0;
+        for (const auto& e : v) total += e.second.ns;
+        std::string top;
+        for (size_t i = 0; i < v.size() && i < 8; ++i)
+            top += " " + qbkey::name(v[i].first) + " " + std::to_string(double(v[i].second.ns) / 1e6 / 120).substr(0, 5) + " ms (" +
+                   std::to_string(v[i].second.steps) + ")";
+        SDL_Log("vmprof %p: %zu runs, %.3f ms an update;%s", static_cast<const void*>(this), runs_.size(), double(total) / 1e6 / 120, top.c_str());
+        m.clear();
     }
     runs_.erase(std::remove_if(runs_.begin(), runs_.end(), [](const std::unique_ptr<ScriptRun>& r) { return r->finished; }),
                 runs_.end());
@@ -923,9 +1059,20 @@ bool Vm::ready(ScriptRun& r) {
         --r.waitFrames;
         if (r.waitFrames > 0) return false;
     }
+    if (r.waitLenS >= 0) {
+        // Ends on the first frame the summed deltas reach the length (4.7).
+        if (r.waitSumS < r.waitLenS) {
+            r.waitSumS += float((r.waitTrue ? trueFrameMs_ : frameMs_) / 1000.0);
+            if (r.waitSumS < r.waitLenS) return false;
+        }
+        r.waitLenS = -1, r.waitSumS = 0, r.waitTrue = false;
+    }
     if (r.waitUntilMs >= 0) {
-        if (clockMs_ < r.waitUntilMs) return false;
-        r.waitUntilMs = -1;
+        // Over once the clock has reached the time: compared at a millionth
+        // of a ms, as the delta times' sum carries rounding (60 frames of
+        // 1/60 s are one second: Wait 1 second resumes on the 60th frame).
+        if ((r.waitTrue ? trueClockMs_ : clockMs_) + 1e-6 < r.waitUntilMs) return false;
+        r.waitUntilMs = -1, r.waitTrue = false;
     }
     if (r.waitFor) {
         if (!r.waitFor()) return false;
@@ -935,7 +1082,7 @@ bool Vm::ready(ScriptRun& r) {
 }
 
 void Vm::pump(double dtMs, uint32_t fromId) {
-    clockMs_ += dtMs;
+    clockMs_ += dtMs, trueClockMs_ += dtMs;
     const size_t n = runs_.size();
     for (size_t k = 0; k < n && k < runs_.size(); ++k) {
         ScriptRun& r = *runs_[k];
@@ -1066,7 +1213,16 @@ bool Vm::evalCondition(Exec& ex) {
         ++stats_.calls;
         value = callForValue(ex.run, ex.t[at].u, p);
     } else {
-        value = truth(ex.expression());
+        // A condition's value (U1): true iff its raw 32-bit value is not 0
+        // (-0.0 counts true); a name (no global, not a script / native) is true.
+        const qb::Value c = ex.expression();
+        if (c.type == qb::Type::Float) {
+            uint32_t bits;
+            std::memcpy(&bits, &c.f[0], sizeof bits);
+            value = bits != 0;
+        } else {
+            value = truth(c);
+        }
     }
     // The rest of the line belongs to the condition.
     while (ex.i < ex.t.size() && !isEnd(ex.t[ex.i].op)) ++ex.i;
@@ -1078,7 +1234,7 @@ bool Vm::step(ScriptRun& run, int budget) {
     while (budget-- > 0) {
         if (run.finished) return false;
         if (run.frames.empty()) return false;
-        if (run.waitFrames > 0 || run.waitUntilMs >= 0 || run.waitFor) return true;
+        if (run.waitFrames > 0 || run.waitUntilMs >= 0 || run.waitLenS >= 0 || run.waitFor) return true;
         Frame& fr = run.frames.back();
         const auto& t = fr.code->tokens;
         if (fr.pc >= t.size()) {
@@ -1229,13 +1385,42 @@ bool Vm::step(ScriptRun& run, int budget) {
                     cv.i = vpos;
                     qb::Value c = cv.expression();
                     bool eq = false;
-                    if (c.type == v.type || ((c.type == qb::Type::Int || c.type == qb::Type::Float) &&
+                    const bool isName = c.type == qb::Type::Key || c.type == qb::Type::KeyPtr;
+                    const bool vName = v.type == qb::Type::Key || v.type == qb::Type::KeyPtr;
+                    if (isName || vName) {
+                        // A case value that is a name is compared as a name
+                        // (checksum) with the switch value: no global lookup
+                        // (`switch <arg> platform` ... `case Xenon`).
+                        eq = isName && vName && c.key == v.key;
+                    } else if (c.type == v.type || ((c.type == qb::Type::Int || c.type == qb::Type::Float) &&
                                              (v.type == qb::Type::Int || v.type == qb::Type::Float))) {
                         Exec tmp(*this, run);
                         eq = truth(tmp.binary(kSameAs, v, c));
                     }
                     if (eq) {
-                        fr.pc = cv.i;
+                        // A case with no body of its own (its value, then at
+                        // once the jump that ends a body) runs the next case's
+                        // body: grouped labels (`case p2_faceoff case p2_battle
+                        // case p2_pro_faceoff <body>`). Seen in the original:
+                        // the autosave's create_overwrite_menu (`case Xenon`
+                        // empty, then `default`) shows SAVING... for its 3 s
+                        // (Xenia, GD06-210).
+                        size_t p = cv.i;
+                        auto skipLines = [&](size_t q) {
+                            while (q < t.size() && (t[q].op == kEndOfLine || t[q].op == kEndOfLineNumber || t[q].op == kNop)) ++q;
+                            return q;
+                        };
+                        for (;;) {
+                            const size_t j = skipLines(p);
+                            if (j >= t.size() || t[j].op != kShortJump) break;
+                            const size_t l = skipLines(j + 1);
+                            if (l >= t.size() || (t[l].op != kCase && t[l].op != kDefault)) break;
+                            p = l + 1;
+                            if (p < t.size() && t[p].op == kShortJump) ++p;
+                            if (t[l].op == kCase)  // past the label's value, to its line's end
+                                while (p < t.size() && !isEnd(t[p].op)) ++p;
+                        }
+                        fr.pc = p;
                         matched = true;
                         break;
                     }

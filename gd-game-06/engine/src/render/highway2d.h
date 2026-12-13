@@ -9,6 +9,7 @@
 #include <vector>
 
 #include "render/canvas.h"
+#include "render/hud2d.h"
 
 class Globals;
 class TextureCache;
@@ -47,6 +48,7 @@ public:
     // The song's start (current_starttime): the intro's times count from it.
     // `firstMs`: the song time of the scroller's first frame.
     void setStart(double startMs, double firstMs);
+    void setIntro(const IntroTimes& t) { intro_ = t; }
     // The gem container's x offset (2P: -/+ x_offset_p2; devil_finish moves
     // player 2's to 1000) [C script setup_highway].
     void setContainerX(float x);
@@ -220,6 +222,8 @@ private:
     double gemOffsetMs_ = 0;
     // The intro (move_highway_2d, intro_buttonup_ripple) [C scripts].
     double startMs_ = 0;
+    IntroTimes intro_;
+    double riseAcc_ = 0;  // time not yet stepped by the rise's 60 Hz game frames
     float containerY_ = 720, riseV_ = -720, riseK_ = 1;
     bool rising_ = false;
     int rippled_ = 0;

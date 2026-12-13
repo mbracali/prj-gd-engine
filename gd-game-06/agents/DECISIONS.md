@@ -402,3 +402,56 @@ the player's own character on the guitar even on an Aerosmith song.
 
 Undo: restore the previous `chooseBand` tail (generic drummer/bassist/singer +
 player guitarist) and the `if (!e.model) return false;` in startWith.
+
+## D17. Takeover under runbook "New game from ISO V1" (2026-12-09)
+
+Owner answers before phase 0: the full agent fleet may run when files allow
+(builds still one at a time at -j4, Ghidra never during a build); the cards go
+on the existing board "gd-engine issue tracker" (project #1) with the column map
+in PROGRESS.md; the project manager reports at each gate and keeps going; the
+research agent may build the ReXGlue lab in `~/gd-lab/gd06/`. Existing code:
+keep and verify; a copied system that fails is rewritten in the clean room.
+Room split: `research/` (git-ignored by `gd-game-06/.gitignore`), `ghidra/`,
+`docs/FINDINGS.md`, `docs/FORMATS.md`, `CONTEXT.md`, this file and the old
+PROGRESS entries are research-room reading; clean agents get `docs/spec/`,
+`docs/MATCH.md`, tapes and the TAKEOVER section of PROGRESS.md.
+
+## D18. PC note/input timing offset: 0 by default, adjustable in Enhanced Options (2026-12-10)
+
+Owner decision: the original Xbox 360 adds a fixed platform offset of -66 ms
+(`xenon_gem_offset` to the gem lead, `xenon_input_offset` to the hit check,
+notes Round 23). The live PC game keeps 0 by default. The offset must be a
+user setting in the Enhanced Options menu, built the way the other games'
+Enhanced Options are, so a player can choose -66 (exact 360 timing) or any
+value. Tape replay always uses the 360 values (-66), so the 92 tapes stay
+identical. The old code comments citing "D7" for this choice refer to this
+decision.
+Slowed training (PM, 2026-12-10): the 360 adds `xenon_practice_mode_geminput_offset`
+(+53) in slowed training. It is part of the 360 platform offset, so under this
+decision it applies only when Timing Offset is not 0 (at -66 slowed practice
+gets the 360's -13; at the default 0 slowed practice stays at 0).
+
+## D19 (owner, 2026-12-10): expensive proofs
+- PARTIAL with evidence: lab 240 FPS stage tapes (our 60 vs 240 runs agree) and the bot-slow last frame at 0.8 (1 frame, 10 ms, replay 100/102).
+- PROVE (no shortcut): boss battle tape, tilt, gem screen positions, stage light colours and band bones.
+
+## D20 (owner, 2026-12-10): Gate 7 compares the repeatable parts
+The original's camera shake, shot picks and band clip picks are random (generator A with worker-thread draws), so two original runs split within seconds.
+- Gate 7 compares only what the original repeats: lights, the camera path before shake, fov, and band bones where the same clip plays.
+- Random parts pass if they follow the spec's rules and agree at 60 and 240 FPS.
+- The remaining repeatable gaps (Fenway guitarist offset, drummer r_hand slave bone) get fixed, or listed with evidence.
+
+## D21. The stage follows the timing offset (2026-12-11)
+
+Owner decision: the stage's timed events (light show, camera cuts, band
+moves, `<song>_performance` entries) follow the same note/input timing offset
+as the notes (D18). At the default 0 they run 66 ms earlier than on the Xbox
+360 (measured at Nipmuc: the Chorus02 snapshot one 66 ms step early). This is
+accepted; side-by-sides against the original must allow for that 66 ms. The
+"Stage uses 360 timing regardless of the offset" option was declined.
+
+## D22. gd06 runs the original bloom by default (2026-12-11)
+
+Owner decision: gd06's Enhanced default for Bloom is Original (GH3's own
+simple_bloom, as the Xbox 360 always runs it), not the fleet's "bloom off"
+(GDALL-066). Players can still pick None. The Steam Deck preset keeps None.

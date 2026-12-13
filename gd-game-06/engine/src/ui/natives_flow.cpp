@@ -11,6 +11,7 @@
 #include <unordered_map>
 
 #include "data/qbkey.h"
+#include "render/gh3_shader.h"
 #include "game/save.h"
 #include "ui/glitches.h"
 #include "script/globals.h"
@@ -65,8 +66,17 @@ void addFlowNatives(qs::Vm& vm, FlowState& st) {
     //    particle objects (new venue FX); SetLightMapOverlayParams (0x822755c0):
     //    feeds a venue light-map overlay parameter. Venue work is M4; no-op now.
     for (const char* n : {"RefreshXUserSigninInfo", "ClearXUserSigninInfo", "WriteSongDataToFile", "DeleteAllSongDataFromFile",
-                          "ResetScoreUpdateReady", "DeleteAllTeslaEffectObjects", "SetLightMapOverlayParams"})
+                          "ResetScoreUpdateReady", "DeleteAllTeslaEffectObjects"})
         vm.addNative(n, yes);
+    // SetLightMapOverlayParams {cutofflow cutoffhigh}: c134.z / .w, each only
+    // when given (no script calls it) [M: research/floor_r5_answers.md Q1].
+    vm.addNative("SetLightMapOverlayParams", [](Vm&, ScriptRun&, qb::Struct& p) {
+        const qb::Value* lo = Vm::param(p, K("cutofflow"));
+        const qb::Value* hi = Vm::param(p, K("cutoffhigh"));
+        const float l = lo ? float(lo->number()) : 0, h = hi ? float(hi->number()) : 0;
+        gh3shader::setLightMapOverlayParams(lo ? &l : nullptr, hi ? &h : nullptr);
+        return true;
+    });
     //  - IsStarEntry (0x8210b2f8): whether a leaderboard entry is a "star"
     //    (star-power) entry; no Live leaderboards in the port, so false.
     //  - IsUserMusicPlaying (0x82280298): whether the player's own Xbox music
@@ -76,17 +86,15 @@ void addFlowNatives(qs::Vm& vm, FlowState& st) {
     for (const char* n : {"GameProfileSettingsFinished", "StartGameProfileSettingsRead", "RefreshSigninStatus", "ReAcquireControllers",
                           "ResumeControllerChecking", "UnBindGuitarControllerStatus", "SetInput", "SetMenuAutoRepeatTimes",
                           "StartRendering_C", "StopRendering_C", "SetScreen",
-                          "PrintScriptInfo", "UnPauseSpawnedScript", "OnExitRun", "SetSpawnInstanceLimits", "ClearEventHandlerGroup",
+                          "PrintScriptInfo", "UnPauseSpawnedScript", "OnExitRun", "ClearEventHandlerGroup",
                           "ResetEventHandlersFromTable", "RequireParams", "EnableUserMusic", "MassiveInit", "English",
-                          "ClearDataBuffer", "SetRandomSeeds", "SetSlomo", "LockDSP", "UnLockDSP", "KillCamAnim", "PlayIGCCam",
+                          "SetRandomSeeds", "LockDSP", "UnLockDSP", "KillCamAnim", "PlayIGCCam",
                           "SetViewportProperties", "ScreenFX_ClearFXInstances", "ScreenFX_UpdateFXInstanceParams",
                           "ScreenFX_AddFXInstance", "ScreenFX_RemoveFXInstance", "HideObjectByType", "SetProgressionMaxDifficulty", "Init2DParticles",
                           "AddToMaterialLibrary", "SetFontProperties", "SetFontNonProportionalNumbers", "EnableRemoveSoundEntry",
                           "SetScenePermanent", "ParseNodeArray", "startup", "CreateBussSystem", "SetSoundBussParams", "SoundBussLock",
                           "SoundBussUnLock", "createsoundbusseffects", "SetSoundBussEffects", "createnodeflag", "LightShow_Init",
                           "LightShow_SetProcessors", "CreatePakManMap", "UnloadPak", "WaitUnloadPak",
-                          // guitar_startup's LoadFSB streams/streamall: audio/fsb reads the banks when played [C script]
-                          "LoadFSB",
                           // The song's streams are the native core's (D10, GD06-021): it starts,
                           // pauses and stops them itself, with the guitar volume it tracks
                           // [C scripts startpreloadpaused_song, begin_song, preload_song];
@@ -101,6 +109,18 @@ void addFlowNatives(qs::Vm& vm, FlowState& st) {
                           "IsInNodeArray", "IsMovieInBuffer", "IsMoviePreLoaded", "GetGameProfileSetting"})
         vm.addNative(n, no);
     vm.addNative("EnumContentFilesFinished", yes);
+    // LoadFSB filename = <bank> numstreams [nowait] -> fsb_index (boot.md
+    // 4.7; guitar_startup keeps it as streamall_fsb_index). The banks are
+    // read by audio/fsb when played; the index counts the banks opened
+    // from 0 [I: its value is not in boot.md].
+    vm.addNative("LoadFSB", [](Vm&, ScriptRun& run, qb::Struct&) {
+        static int next = 0;
+        if (qb::Struct* l = locals(run)) Vm::set(*l, K("fsb_index"), Vm::makeInt(next++));
+        return true;
+    });
+    // StartKeyboardHandler (guitar_startup, NotCD builds only): a debug
+    // native, nothing to do (boot.md 4.7).
+    vm.addNative("StartKeyboardHandler", yes);
     // NetSessionFunc: no Xbox LIVE in the port, false. func = showsigninui /
     // showmarketplaceui open the system's sign-in / marketplace blade; the
     // scripts then wait for it to close (wait_for_blade_complete ->
@@ -122,9 +142,10 @@ void addFlowNatives(qs::Vm& vm, FlowState& st) {
     // sysnotify_wait_until_safe; I].
     vm.addNative("ShouldGameBePausedDueToSysNotification", [](Vm&, ScriptRun&, qb::Struct&) { return false; });
     vm.addNative("SystemUIDelayed", [](Vm&, ScriptRun&, qb::Struct&) { return false; });
-    // GetDisplaySettings: a 16:9 frame (widescreen = 1) [I].
+    // GetDisplaySettings -> widescreen = true / false (boot.md 4.7; the
+    // scripts test `<widescreen> = true`): the port draws a 16:9 frame.
     vm.addNative("GetDisplaySettings", [](Vm&, ScriptRun& run, qb::Struct&) {
-        if (qb::Struct* l = locals(run)) Vm::set(*l, K("widescreen"), Vm::makeInt(1));
+        if (qb::Struct* l = locals(run)) Vm::set(*l, K("widescreen"), Vm::makeKey(K("true")));
         return true;
     });
     // The save device: always present (the save folder); the folder and

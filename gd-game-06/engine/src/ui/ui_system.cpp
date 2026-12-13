@@ -5,6 +5,7 @@
 #include <SDL3/SDL_log.h>
 
 #include <algorithm>
+#include <iterator>
 #include <cctype>
 #include <cmath>
 #include <exception>
@@ -80,6 +81,7 @@ float ease(int motion, float t) {
     case 1: return t * t * (3 - 2 * t);  // smooth
     case 2: return t * t;                // ease_in
     case 3: return 2 * t - t * t;        // ease_out
+    case 4: return t;                    // linear
     default: return t;
     }
 }
@@ -144,6 +146,8 @@ void UiSystem::loadFonts(const std::string& pakPath) {
             std::string err;
             auto lv = t.texLevels();
             fe.tex = dev_.createTexture(t.desc(), lv.data(), err);
+            if (SDL_getenv("GD06_FONTLOG"))  // development aid: each font's header metrics
+                SDL_Log("font %s: bearing %d tracking %d", qbkey::name(e.fullName).c_str(), int(fe.f.bearing), int(fe.f.tracking));
             fonts_[e.fullName] = std::move(fe);  // by the font's name (text_a6) [C data]
         }
     } catch (const std::exception& ex) {
@@ -154,6 +158,7 @@ void UiSystem::loadFonts(const std::string& pakPath) {
 const UiSystem::FontEntry* UiSystem::fontFor(uint32_t key) const {
     auto it = fonts_.find(key);
     if (it != fonts_.end()) return &it->second;
+    if (key) ++missingFontKeys_[key];  // --uitest counts them
     // `dialog` / `small` have no .fnt on the disc [C data]: text_a1 stands in [I].
     it = fonts_.find(K("text_a1"));
     if (it != fonts_.end()) return &it->second;
@@ -264,6 +269,11 @@ void UiSystem::applyProps(Element& e, const qb::Struct& p, bool create) {
             else if (f == K("dont_allow_wrap")) e.dontWrap = true;
             else if (f == K("preserve_local_orientation")) e.preserveOrientation = true;
             else if (f == K("shadow")) e.shadow = true;
+            // PhysicsElement switches [C scripts do_exploding_text_physics,
+            // create_ui_physics_test].
+            else if (f == K("apply_gravity")) e.phys.gravity = true;
+            else if (f == K("apply_drag")) e.phys.drag = true;
+            else if (f == K("check_screen_collision")) e.phys.screen = true;
             else if (f == K("no_shadow") || f == K("noshadow")) e.shadow = false;
             // A scrolling menu's window back to its menu's top [C 0x82317348].
             else if (f == K("reset_window_top")) e.scroll = 0, e.scrollDirty = true;
@@ -282,6 +292,24 @@ void UiSystem::applyProps(Element& e, const qb::Struct& p, bool create) {
             } else {
                 readPair(v, e.x, e.y);
             }
+        } else if (e.phys.on && n == K("mass")) {
+            // m = 0 is stored as -1 (1 / m too): it never moves (screens.md 7.1).
+            e.phys.mass = v.number();
+            if (e.phys.mass == 0) e.phys.mass = -1, e.phys.invMass = -1;
+            else e.phys.invMass = 1.0f / e.phys.mass;
+        } else if (e.phys.on && n == K("linear_momentum")) {
+            readPair(v, e.phys.px, e.phys.py);
+        } else if (e.phys.on && n == K("linear_velocity")) {
+            readPair(v, e.phys.vx, e.phys.vy);
+        } else if (e.phys.on && n == K("center")) {
+            readPair(v, e.phys.cx, e.phys.cy);
+        } else if (e.phys.on && n == K("radius")) {
+            e.phys.radius = v.number();
+        } else if (e.phys.on && n == K("elasticity")) {
+            e.phys.elasticity = v.number();
+        } else if (e.phys.on && n == K("initial_force")) {
+            float a = 0, b = 0;
+            if (readPair(v, a, b)) e.phys.fx += a, e.phys.fy += b;
         } else if (n == K("dims")) {
             if (v.type == qb::Type::Pair) newDimsW = v.f[0], newDimsH = v.f[1];
         } else if (n == K("scale")) {
@@ -324,7 +352,12 @@ void UiSystem::applyProps(Element& e, const qb::Struct& p, bool create) {
                 e.exclusiveDevice = int(v.number());
             }
         }
-        else if (n == K("font_spacing")) e.fontSpacing = v.number(), e.fontSpacingGiven = true;
+        // An integer >= 0; a negative one is ignored (screens.md 1.4).
+        // font_spacing: a whole number >= 0 (screens.md 1.4); a float one
+        // (the set list's footnote, 0.8) is not taken: the font's own bearing
+        // and tracking stay (text_a11: -1 / +1, 2 font units a glyph wider,
+        // as the original's footnote measures, refcaps ui_06) [I].
+        else if (n == K("font_spacing") && v.type == qb::Type::Int && v.number() >= 0) e.fontSpacing = v.number(), e.fontSpacingGiven = true;
         else if (n == K("space_spacing")) e.spaceSpacing = v.number();
         else if (n == K("line_spacing")) e.lineSpacing = v.number();
         else if (n == K("regular_space_amount")) e.regularSpace = v.number();
@@ -856,12 +889,18 @@ void UiSystem::scrollMenu(Element& s) {
 void UiSystem::startMorph(Element& e, const qb::Struct& p) {
     Element::Morph m;
     m.active = true;
-    m.duration = double(qs::Vm::number(qs::Vm::param(p, K("time")), 0)) * 1000.0;
+    // time x 1000 truncated to whole ms; 0 jumps to the end (screens.md 1.3).
+    m.duration = std::trunc(double(qs::Vm::number(qs::Vm::param(p, K("time")), 0)) * 1000.0);
+    // The element's motion: linear from its creation; a recognised name
+    // (linear, smooth, ease_in, ease_out) sets it for this and later morphs;
+    // no motion, gentle or another name keeps the current one (screens.md 1.3).
     if (const qb::Value* mo = qs::Vm::param(p, K("motion"))) {
-        if (mo->key == K("smooth")) m.motion = 1;
-        else if (mo->key == K("ease_in")) m.motion = 2;
-        else if (mo->key == K("ease_out")) m.motion = 3;
+        if (mo->key == K("linear")) e.motion = 4;
+        else if (mo->key == K("smooth")) e.motion = 1;
+        else if (mo->key == K("ease_in")) e.motion = 2;
+        else if (mo->key == K("ease_out")) e.motion = 3;
     }
+    m.motion = e.motion;
     m.x0 = m.x1 = e.x, m.y0 = m.y1 = e.y, m.sx0 = m.sx1 = e.sx, m.sy0 = m.sy1 = e.sy;
     m.a0 = m.a1 = e.alpha, m.r0 = m.r1 = e.rot;
     for (int k = 0; k < 4; ++k) m.c0[size_t(k)] = m.c1[size_t(k)] = e.rgba[size_t(k)];
@@ -919,6 +958,73 @@ void UiSystem::startMorph(Element& e, const qb::Struct& p) {
         if (m.rgba)
             for (int k = 0; k < 4; ++k) e.rgba[size_t(k)] = uint8_t(std::clamp(m.c1[size_t(k)], 0.0f, 255.0f));
         e.morph.active = false;
+    }
+}
+
+bool UiSystem::drawsType(uint32_t type) {
+    // viewportelement (setup_bg_viewport's bg_viewport, texture viewport0) is
+    // the 3D view: MenuScene and the song's venue draw it. physicselement
+    // draws as a container (its children: the letters, the spark sprites)
+    // at the pos its body moves (stepPhysics).
+    static const uint32_t kKnown[] = {K("containerelement"), K("windowelement"), kSprite, kText, kTextBlock, kVMenu, kHMenu, kVScrollingMenu,
+                                      K("viewportelement"), K("physicselement")};
+    return std::find(std::begin(kKnown), std::end(kKnown), type) != std::end(kKnown);
+}
+
+int UiSystem::collideBox(Element& e, float l, float t, float r, float b) {
+    // screens.md 7.3: the circle (pos + center, radius) against the box's
+    // edges top, right, bottom, left in that order, the first hit only:
+    // pushed out to touch it, then, moving into it, the impulse
+    // J = (1 + (e + 1) x 0.5) x m x u along the edge's normal.
+    Element::Physics& ph = e.phys;
+    const float cx = e.x + ph.cx, cy = e.y + ph.cy, rad = ph.radius;
+    const float ax[4] = {l, r, r, l}, ay[4] = {t, t, b, b};
+    for (int k = 0; k < 4; ++k) {
+        const float x0 = ax[k], y0 = ay[k], x1 = ax[(k + 1) % 4], y1 = ay[(k + 1) % 4];
+        const float ex = x1 - x0, ey = y1 - y0, len2 = ex * ex + ey * ey;
+        if (len2 <= 0) continue;
+        const float tt = ((cx - x0) * ex + (cy - y0) * ey) / len2;
+        const float qx = x0 + tt * ex, qy = y0 + tt * ey;
+        const float d = std::sqrt((cx - qx) * (cx - qx) + (cy - qy) * (cy - qy));
+        if (tt < -0.000001f || tt > 1.000001f || d + 0.000001f > rad) continue;
+        if (d <= 0) return k + 1;  // [I] the centre on the edge: no normal
+        const float nx = (cx - qx) / d, ny = (cy - qy) / d;
+        e.x += nx * (rad - d), e.y += ny * (rad - d);
+        const float u = -(ph.vx * nx + ph.vy * ny);
+        if (u >= 0 && ph.mass > 0) {
+            const float j = (1.0f + (ph.elasticity + 1.0f) * 0.5f) * ph.mass * u;
+            ph.px += j * nx, ph.py += j * ny;
+        }
+        return k + 1;
+    }
+    return 0;
+}
+
+void UiSystem::stepPhysics(double dtMs) {
+    // screens.md 7.2, per element in order: check_screen_collision against
+    // (0, 0)-(1279, 719); gravity F.y += m x $g_gravity; drag F +=
+    // $g_drag_force x v; then (m > 0) dt = the frame's delta after the slow
+    // motion, at most 0.02 s: p += F dt, v = p / m, pos += v dt, and F = v
+    // (the executable's own carry-over, kept).
+    if (dtMs <= 0) return;
+    const float dt = std::min(float(dtMs / 1000.0), 0.02f);
+    const float g = qs::Vm::number(vm_.global(K("g_gravity")), 1000.0f);
+    const float drag = qs::Vm::number(vm_.global(K("g_drag_force")), -20.0f);
+    std::vector<Element*> stack{root_.get()};
+    while (!stack.empty()) {
+        Element* e = stack.back();
+        stack.pop_back();
+        for (auto& c : e->children) stack.push_back(c.get());
+        Element::Physics& ph = e->phys;
+        if (!ph.on) continue;
+        if (ph.screen) collideBox(*e, 0, 0, 1279, 719);
+        if (ph.gravity) ph.fy += ph.mass * g;
+        if (ph.drag) ph.fx += drag * ph.vx, ph.fy += drag * ph.vy;
+        if (ph.mass <= 0) continue;
+        ph.px += ph.fx * dt, ph.py += ph.fy * dt;
+        ph.vx = ph.px * ph.invMass, ph.vy = ph.py * ph.invMass;
+        e->x += ph.vx * dt, e->y += ph.vy * dt;
+        ph.fx = ph.vx, ph.fy = ph.vy;
     }
 }
 
@@ -1035,11 +1141,16 @@ void UiSystem::draw(Canvas& c) {
         const float wposX = n.cx + offX * std::cos(pr) - offY * std::sin(pr), wposY = n.cy + offX * std::sin(pr) + offY * std::cos(pr);
         const float wsx = n.wsx * e.sx, wsy = n.wsy * e.sy, wa = n.wa * e.alpha;
         const float wrot = e.preserveOrientation ? e.rot : n.wrot + e.rot;
-        const float jx = (e.justX + 1) / 2 * e.w * wsx, jy = (e.justY + 1) / 2 * e.h * wsy;
+        // A text takes only the sign of its horizontal just (screens.md 1.2).
+        const float jh = (e.type == kText || e.type == kTextBlock) ? float((e.justX > 0) - (e.justX < 0)) : e.justX;
+        const float jx = (jh + 1) / 2 * e.w * wsx, jy = (e.justY + 1) / 2 * e.h * wsy;
         const float r = wrot * kDeg;
         const float cx = wposX - (jx * std::cos(r) - jy * std::sin(r)), cy = wposY - (jx * std::sin(r) + jy * std::cos(r));
         // z: the explicit z_priority (it sticks), else the parent's z + 1, 0
         // without a parent [C SetParent 0x8221D5F0 -> SetZTree 0x8221C160].
+        // Not the parent's z + its own (screens.md 1.2): the pause menu's
+        // frame (container 9990, sprite 9991) would then cover the menu's
+        // texts (10003), which the original shows on it (refcaps ui_10_pause).
         const float z = e.zGiven ? e.z : (e.parent ? n.z + 1.0f : 0.0f);
         items.push_back({&e, cx, cy, wsx, wsy, wa, wrot, z, n.depth, n.clip});
         // A text's shadow: pos + shadow_offs (screen px), z - 0.005 [C 0x8231A8C0].
@@ -1076,8 +1187,10 @@ void UiSystem::draw(Canvas& c) {
     });
     for (const Item& it : items) {
         const Element& e = *it.e;
+        // rgba alpha x own alpha x the parents' alphas (not their rgba
+        // alphas); under 0.0001 not drawn (screens.md 1.2).
+        if (float(e.rgba[3]) / 255.0f * it.wa < 0.0001f) continue;
         const uint8_t alpha = uint8_t(std::clamp(float(e.rgba[3]) * it.wa, 0.0f, 255.0f));
-        if (alpha == 0) continue;
         if (it.clip.on) c.setClip(it.clip.x0, it.clip.y0, it.clip.x1, it.clip.y1);
         else c.clearClip();
         const float r = it.wrot * kDeg, cs = std::cos(r), sn = std::sin(r);
@@ -1125,6 +1238,11 @@ void UiSystem::draw(Canvas& c) {
         }
     }
     c.clearClip();
+    drawLoadingScreen(c);
+    c.clearClip();
+}
+
+void UiSystem::drawLoadingScreen(Canvas& c) {
     // The loading screen: its image stretched over the screen, the wheel
     // (96 x 96 at spin_x, spin_y) turning [C 00a_boot_legal capture; I speed].
     if (const gfx::TextureId lt = loadingTex_ ? tex_.find(loadingTex_) : gfx::TextureId{}) {
@@ -1353,6 +1471,44 @@ bool UiSystem::drawnBounds(uint32_t id, float& x0, float& y0, float& x1, float& 
     return e && unionBounds(*e, x0, y0, x1, y1);
 }
 
+bool UiSystem::isMenuElement(const Element& e) { return isMenu(e); }
+
+bool UiSystem::itemBounds(const Element& m, size_t i, float& x0, float& y0, float& x1, float& y1) const {
+    if (i >= m.children.size()) return false;
+    const Element& ch = *m.children[i];
+    bool got = unionBounds(ch, x0, y0, x1, y1);
+    // An item that draws nothing itself: the element its focus handler
+    // highlights (the main menu's empty items name their texts:
+    // {focus retail_menu_focus params = {id = ...}}) [C data; I use]. An
+    // element every item's focus names (manage band's moving highlight bar,
+    // mb_hlBarID) is not the item's own: an element only this item names wins.
+    auto focusIds = [](const Element& e, std::vector<uint32_t>& out) {
+        for (const Element::Handler& h : e.handlers) {
+            if (h.event != K("focus")) continue;
+            for (const char* name : {"id", "text_id"})
+                if (const qb::Value* v = qs::Vm::param(h.params, K(name)); v && v->type == qb::Type::Key) out.push_back(v->key);
+        }
+    };
+    if (!got) {
+        std::vector<uint32_t> mine, others;
+        focusIds(ch, mine);
+        for (size_t j = 0; j < m.children.size(); ++j)
+            if (j != i && !m.children[j]->notFocusable) focusIds(*m.children[j], others);
+        const Element* shared = nullptr;
+        for (uint32_t k : mine) {
+            const Element* t = find(k);
+            if (!t || t == &ch) continue;
+            if (std::find(others.begin(), others.end(), k) != others.end()) {
+                if (!shared) shared = t;
+                continue;
+            }
+            if ((got = unionBounds(*t, x0, y0, x1, y1))) break;
+        }
+        if (!got && shared) got = unionBounds(*shared, x0, y0, x1, y1);
+    }
+    return got;
+}
+
 bool UiSystem::menuAt(float x, float y, bool focus, bool* isList) {
     Element* bestMenu = nullptr;
     int best = -1;
@@ -1363,17 +1519,7 @@ bool UiSystem::menuAt(float x, float y, bool focus, bool* isList) {
             const Element& ch = *m->children[i];
             if (ch.notFocusable || ch.hidden) continue;
             float x0, y0, x1, y1;
-            bool got = unionBounds(ch, x0, y0, x1, y1);
-            // An item that draws nothing itself: the element its focus
-            // handler highlights (the main menu's empty items name their
-            // texts: {focus retail_menu_focus params = {id = ...}}) [C data; I use].
-            for (const Element::Handler& h : ch.handlers) {
-                if (got) break;
-                if (h.event != K("focus")) continue;
-                for (const char* name : {"id", "text_id"})
-                    if (const qb::Value* v = qs::Vm::param(h.params, K(name)); v && v->type == qb::Type::Key && !got)
-                        if (const Element* t = find(v->key); t && t != &ch) got = unionBounds(*t, x0, y0, x1, y1);
-            }
+            const bool got = itemBounds(*m, i, x0, y0, x1, y1);
             if (!got || x < x0 - 4 || x > x1 + 4 || y < y0 - 4 || y > y1 + 4) continue;
             // Overlapping entries: the one whose centre is nearest wins.
             const float dx = x - (x0 + x1) * 0.5f, dy = y - (y0 + y1) * 0.5f, d = dx * dx + dy * dy;
@@ -1494,6 +1640,20 @@ bool UiSystem::member(qs::ScriptRun& run, uint32_t obj, uint32_t method, qb::Str
             };
         }
         return true;
+    }
+    // PhysicsElement members [C scripts ui_exploding_text.qb, ui_physics.qb].
+    if (method == K("applyforce")) {
+        float a = 0, b = 0;
+        if (const qb::Value* f = qs::Vm::param(p, K("force")); e && e->phys.on && f && readPair(*f, a, b)) e->phys.fx += a, e->phys.fy += b;
+        return e != nullptr;
+    }
+    if (method == K("circleaabbcollisioncheck")) {
+        float l = 0, t = 0, r = 1280, b = 720;
+        if (const qb::Value* tl = qs::Vm::param(p, K("tl"))) readPair(*tl, l, t);
+        if (const qb::Value* br = qs::Vm::param(p, K("br"))) readPair(*br, r, b);
+        const int edge = e && e->phys.on ? collideBox(*e, l, t, r, b) : 0;
+        if (qb::Struct* lc = locals(run)) qs::Vm::set(*lc, K("collision"), qs::Vm::makeInt(edge));
+        return e != nullptr;
     }
     if (method == K("Die")) {
         destroy(e);
@@ -1640,11 +1800,40 @@ void UiSystem::addNatives() {
         if (!assetContexts_.empty()) assetContexts_.pop_back();
         return true;
     });
-    vm_.addNative("CreateScreenElement", [this](Vm&, ScriptRun& run, qb::Struct& p) {
+    vm_.addNative("CreateScreenElement", [this](Vm&, ScriptRun& run, qb::Struct& args) {
+        // A struct given as a value (`CreateScreenElement <arg>
+        // completion_text_params scale = 1 Text = ...`, the fail menu's
+        // "COMPLETED 17% ON MEDIUM"): its fields are the element's, the
+        // named ones after it replacing them [C script
+        // fill_song_title_and_completion_details; refcaps ui_16_fail_song].
+        qb::Struct merged;
+        bool spread = false;
+        for (const qb::Item& it : args.items) spread = spread || (it.name == 0 && it.value.type == qb::Type::Struct && it.value.st);
+        if (spread)
+            for (const qb::Item& it : args.items) {
+                if (it.name == 0 && it.value.type == qb::Type::Struct && it.value.st) {
+                    for (const qb::Item& sub : it.value.st->items)
+                        if (sub.name) Vm::set(merged, sub.name, sub.value);
+                        else merged.items.push_back(sub);
+                } else if (it.name) {
+                    Vm::set(merged, it.name, it.value);
+                } else {
+                    merged.items.push_back(it);
+                }
+            }
+        qb::Struct& p = spread ? merged : args;
         auto e = std::make_unique<Element>();
         static uint32_t anonymous = 0x80000000u;
         const qb::Value* type = Vm::param(p, K("type"));
         e->type = type ? type->key : K("containerelement");
+        // The types this UI lays out and draws; any other is counted (--uitest,
+        // gate 6).
+        if (!drawsType(e->type)) {
+            ++unsupportedTypes_[e->type];
+            const qb::Value* uid = Vm::param(p, K("id"));
+            SDL_Log("ui: element type %s not drawn by this UI (id %s)", qbkey::name(e->type).c_str(), uid ? qbkey::name(uid->key).c_str() : "-");
+        }
+        e->phys.on = e->type == K("physicselement");
         // A window starts at just [left top], the screen's size [C ctor 0x82315138].
         if (e->type == K("windowelement")) e->justX = e->justY = -1, e->w = 1280, e->h = 720;
         const qb::Value* id = Vm::param(p, K("id"));
@@ -1665,6 +1854,7 @@ void UiSystem::addNatives() {
         for (const Element::Handler& h : raw->handlers) online = online || h.script == K("main_menu_select_xbox_live");
         if (online) raw->rgba = {128, 128, 128, 255}, raw->notFocusable = true;
         ++stats_.created;
+        raw->made = stats_.created;
         // new_menu focuses its menu before the items exist: the first
         // focusable item added to a focused menu takes the focus, once the
         // script has made its siblings too (the pause menu's items recolour
@@ -1770,6 +1960,13 @@ void UiSystem::addNatives() {
             for (uint8_t b : e->rgba) rgba.arr->values.push_back(Vm::makeInt(b));
             Vm::set(*l, K("rgba"), rgba);
             if (e->texture) Vm::set(*l, K("texture"), Vm::makeKey(e->texture));
+            if (e->phys.on) {  // apply_positional_force reads center [C script]
+                qb::Value c;
+                c.type = qb::Type::Pair;
+                c.f[0] = e->phys.cx, c.f[1] = e->phys.cy;
+                Vm::set(*l, K("center"), c);
+                Vm::set(*l, K("mass"), Vm::makeFloat(e->phys.mass));
+            }
         }
         return true;
     });

@@ -204,6 +204,13 @@ public:
     float whammyValue(int player = -1) const;
     // A pad of that player (-1: any) has its whammy on an axis.
     bool analogWhammy(int player = -1) const;
+    // The tilt sensor of player `player`'s pad (-1: any) as the 360 reads it: the raw
+    // signed 16-bit right stick Y, neck up / stick up = +32767 (SDL's Y is
+    // the other way round, so it is flipped). The pad's axis-bound Gyro
+    // (the guitar's tilt), else a gamepad's right stick Y. False (ry 0) when
+    // no pad of that player has one. The judge maps it with tiltReading
+    // (gameplay-guitar.md 11).
+    bool tiltAxis(int player, int& ry) const;
     // Player slots like console pad ports: the first pad takes slot 0, the
     // second slot 1 (a removed pad frees its slot) unless the Gamepads screen
     // gave the device a player. The keyboard plays for slot 0 when no pad
@@ -310,6 +317,10 @@ public:
     // GH2's beatmatch controller type for the device (hx_guitar_xbox_new,
     // joypad_guitar, ...; see the top of this file).
     std::string gh2Type(const std::string& id) const;
+    // A guitar controller (the scripts' IsGuitarController: the pad's type is
+    // a guitar): Xbox 360 / old-layout Xbox / Rock Band / PS2-adapter guitars;
+    // not the keyboard, MIDI or a joypad.
+    bool guitarDevice(const std::string& id) const;
     // controllers-report.txt in the save folder: the system, every
     // controller (name, USB id, SDL mapping, type, player, bindings) and the
     // last raw button / axis / hat events, for bug reports.

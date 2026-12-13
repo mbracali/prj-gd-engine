@@ -38,6 +38,10 @@ public:
                    const venue::PerfTimeline* perf, double startMs, std::string& error);
     bool attach(gfx::RenderDevice& device, std::string& error);
     void advance(double ms);
+    // gem_scroller's gem_offset (ms) for every member's iterators (notes Round 23).
+    void setGemOffset(double ms) {
+        for (Entry& e : members_) e.anim.setGemOffset(ms);
+    }
     // The player's note judged at `ms` (a 60 Hz step): the player's band member's missed-note strum.
     void playerNote(double ms, bool hit);
     void draw(double ms, const venue::CamPose& cam, const venue::Venue& v, const std::vector<venue::LightState>& lights,
@@ -47,6 +51,10 @@ public:
     // (Guitarist, Bassist, Drummer, vocalist) at the last advance; false if
     // there is no such member or bone.
     bool bonePos(uint32_t member, uint32_t bone, venue::Vec3& out) const;
+    // The same at song time `ms` without changing the band's evaluated state
+    // (the last evaluate's when it was at `ms`; else the member's animation
+    // alone, no accessory physics): the camera drift's earlier frames.
+    bool bonePosAt(uint32_t member, uint32_t bone, double ms, venue::Vec3& out) const;
     // `<member> : hide` / `: Unhide` (Hide_Band: practicemode_init) [C scripts]: not drawn while hidden.
     bool setHidden(uint32_t member, bool hidden) {
         bool found = false;
@@ -54,6 +62,11 @@ public:
             if (e.model && e.model->member.object == member) e.hidden = hidden, found = true;
         return found;
     }
+    // `<member> : switchoffatomic / switchonatomic {$musician_extra_instrument}`
+    // (hide_extra_instrument, unhide_instrument, ...: Sweet Emotion's
+    // super_airbag_hide, Shakin' My Cage's guitars) [C scripts]: the part
+    // not drawn while off. False if there is no such member.
+    bool setAtomicHidden(uint32_t member, band::Atomic part, bool hidden);
     // play_special_anim on the member of `role` (play_win_anims / play_lose_anims).
     void playSpecial(band::Role role, uint32_t stance, uint32_t anim, double ms, float blend = 0.2f, int disableArms = 2) {
         for (Entry& e : members_)
@@ -67,6 +80,12 @@ public:
     void changeStance(band::Role role, uint32_t stance, bool noWait, double ms) {
         for (Entry& e : members_)
             if (e.anim.role() == role) e.anim.changeStance(stance, noWait, ms);
+    }
+    // The member whose object is `member` (Guitarist, Bassist, Drummer, vocalist); null: none.
+    bandanim::Animator* animatorOf(uint32_t member) {
+        for (Entry& e : members_)
+            if (e.model && e.model->member.object == member) return &e.anim;
+        return nullptr;
     }
     void playClip(band::Role role, uint32_t clip, uint32_t stance, bool cycle, double ms) {
         for (Entry& e : members_)
@@ -88,6 +107,12 @@ public:
         bandanim::Animator anim;
         bandanim::Mat34 root;  // model -> world: the waypoint's position and rotation, the profile's scale
         bool placed = false;   // its waypoint exists
+        // Band_MoveToNode / Band_MoveToStartNode: from each time (song ms) on
+        // the member stands at that waypoint, facing its direction (#209).
+        std::vector<std::pair<double, bandanim::Mat34>> moves;
+        size_t moveAt = 0;
+        double headingLogAt = -1e18;  // GD06_HEADINGLOG
+        double firstEvalMs = -1e18;   // GD06_BAND_FREEZE
         bool hidden = false;   // setHidden
         int view = -1;
         std::vector<uint32_t> lightGroups;
@@ -95,6 +120,8 @@ public:
         double evaluatedAt = -1e18;
         std::unique_ptr<AccessorySim> acc;  // the accessory bones' swing (render/band_ragdoll.h)
         bandanim::Vec gravity{0, -9.8f, 0};  // in model space
+        uint32_t loggedClip = ~0u, loggedStance = ~0u;  // GD06_BANDCLIPLOG
+        uint8_t hiddenAtomics = 0;  // switchoffatomic's parts (bit 1 << band::Atomic)
     };
     const std::vector<Entry>& members() const { return members_; }
     std::vector<Entry>& members() { return members_; }

@@ -5,6 +5,7 @@
 #include <array>
 #include <memory>
 #include <string>
+#include <unordered_map>
 #include <vector>
 
 #include "data/venue.h"
@@ -87,6 +88,14 @@ public:
     void advance(double ms);
     // The player's judged note at step time `ms` (after update(ms)): the band's guitarist reacts.
     // `frets`: the hit note's frets (bit 0 green; the speakers' pulses).
+    // gem_scroller's gem_offset (ms, notes Round 23): the band's and the drum
+    // kicks' iterators (their lead + it); call before the song plays.
+    void setGemOffset(double ms) {
+        if (band_) band_->setGemOffset(ms);
+        if (particles_) particles_->setGemOffset(ms);
+        lights_.setGemOffset(ms);
+        cameras_.setGemOffset(ms);
+    }
     void playerNote(double ms, bool hit, uint8_t frets = 0) {
         if (band_) band_->playerNote(ms, hit);
         if (particles_ && hit) particles_->playerHit(ms, frets);
@@ -107,6 +116,9 @@ public:
     const venue::CameraDirector& cameras() const { return cameras_; }
     // Before start: the intro transition's cameras (cameras_encore, ...).
     void setIntroCameras(const std::string& prefix) { cameras_.setIntroCameras(prefix); }
+    // The song's transition (Transition_Types' textnl: aerosmith_entrance,
+    // encore, restartencore, dmcintro ...), before start: its zone scripts.
+    void setTransitionName(const std::string& name) { transitionName_ = name; }
     // The end transition's cameras from `ms` (cameras_preencore / _preboss).
     void outroCameras(double ms, const std::string& prefix) { cameras_.outro(ms, prefix); }
     // Star Power on for player `p` (0 / 1): handle_star_power on its band
@@ -118,6 +130,12 @@ public:
     // A band member's Obj_SwitchScript Transition_PlayAnim_Spawned (role 0 guitarist, 1 bassist).
     void playClip(int role, uint32_t clip, uint32_t stance, bool cycle, double ms);
     const venue::LightShow& lights() const { return lights_; }
+    // The light show's snapshot counter at song start (stage.md 3.2: it carries
+    // over from the previous song); call before start().
+    void setLightCounter(size_t k) { lightCounter_ = k; }
+    // Restarts the light show (before the song plays) with counter `k`: a
+    // preloaded stage started before the previous song's counter was known.
+    void restartLights(const Globals& g, const Chart& chart, size_t k);
     const venue::Venue& venue() const { return *venue_; }
     const VenueView* view() const { return view_.get(); }
     // The band on the stage (render/band.h; GD06_NO_BAND=1: none); null if it could not load.
@@ -134,17 +152,30 @@ public:
     };
     static inline Acne acne{0, 0, 0};
     static venue::Performance performance(float health);
+    // The light show's performance for a health (stage.md R2-4): < 0.6666
+    // poor, < 1.3333 medium, else good.
+    static venue::Performance lightPerformance(float health);
 
 private:
+    // Reset_Transition_FXandLighting's light-group half, after every light-show
+    // (re)start: the zone's `defaultgroup` disabled (venue_stage.cpp).
+    void resetTransitionLighting();
+    // The song's zone transition table's scripts on the zone VM (z_MaxsKC's encore lightning).
+    void scheduleTransitionScripts(const Globals& g, double from);
+    // A band member's call on the zone VM (Particles::setBandHooks).
+    bool memberCall(uint32_t member, uint32_t method, const qb::Struct& p, double t);
+    std::string transitionName_;
     std::unique_ptr<venue::Venue> venue_;
     venue::CameraDirector cameras_;
     venue::LightShow lights_;
+    size_t lightCounter_ = 0;
     std::unique_ptr<VenueView> view_;
     static constexpr int kAttachSteps = 6;
     int attachStep_ = 0;
     std::vector<venue::LightState> lightState_;
     std::vector<uint32_t> hide_;  // the crowd cards' textures
     venue::PerfTimeline perf_;
+    venue::PerfTimeline lightPerf_;  // the light show's performance (stage.md R2-4)
     std::unique_ptr<Band> band_;
     std::unique_ptr<Crowd> crowd_;  // the crowd's peds and their card renders (GD06_NO_CROWD=1: none)
     std::unique_ptr<StagePeds> peds_;  // the stage peds and animated venue objects (GD06_NO_STAGEPEDS=1: none)
@@ -175,6 +206,30 @@ private:
     float starBlur_ = 0;
     double starBlurAt_ = 0;  // Default_TOD_Manager's screen_FX
     void shadowPass(double ms, const venue::CamPose& cam);
+    // The venue's camera rigs (<zone>_TRG_Geo_Camera_*, skeleton GH3_Camera)
+    // and the clips <song>_performance's SpecialCamera_PlayAnim plays on them
+    // (issue #196: the MOCAP shots lock to their bone_camera).
+    struct CamRigPlay {
+        double start = 0;  // song ms
+        const anim::Clip* clip = nullptr;
+    };
+    bandanim::Rig camRig_;
+    std::unordered_map<uint32_t, std::vector<CamRigPlay>> camRigPlays_;  // node key -> plays, by start
+    band::ClipMap rigClips_;  // the zone pak's clips the transition plays on the rigs (Ven_<Zone>_Camera_Intro)
+    // `from`: the transition's start (song ms); `transition`: its zone table
+    // (<zone>_Intro_Transition ...; 0: none).
+    void loadCameraRigs(const Disc& disc, const Globals& g, const std::string& song, double from);
+    // Common_<name>_Transition's Transition_StopRendering .. StartRendering
+    // (song ms): no frame is drawn (the intro's first 100 ms).
+    double noRenderFrom_ = 0, noRenderTo_ = 0;
+    // The zone's gameobjects with a skinned model and an anim tree that
+    // StagePeds does not draw (z_Fenway's TRG_Ped_Crowd, 51 m under the
+    // stage): their scripts' GameObj_PlayAnim waits the clip's length.
+    std::unordered_map<uint32_t, bool> ghostPeds_;
+    const band::Library* ghostLib_ = nullptr;
+    band::ClipMap ghostZoneClips_;
+    double ghostPlay(uint32_t obj, uint32_t anim, double t) const;
+    bool cameraRigPose(uint32_t object, uint32_t bone, double ms, venue::CamPose& out) const;
 public:
     const Crowd* crowd() const { return crowd_.get(); }
     const Particles* particles() const { return particles_.get(); }

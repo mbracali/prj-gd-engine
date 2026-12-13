@@ -56,7 +56,10 @@ bool StagePeds::start(const Disc& disc, const Globals& g, const venue::Venue& v,
         const Pak& zone = *zonePak;
         band::ClipMap zoneClips = band::readPakClips(zone);
         for (const venue::Node& n : v.nodes) {
-            if (n.cls != K("gameobject") || !n.createdAtStart || !n.st) continue;
+            // Those created later too (z_MaxsKC's encore Jack, CS_Jack_skin:
+            // z_MaxsKC_CreateJack's Create, then Transition_PlayAnim) [S:
+            // research cutscenes_r11 Q1.2 D]: drawn only once created.
+            if (n.cls != K("gameobject") || !n.st) continue;
             const qb::Value* mv = n.st->find(K("Model"));
             if (!mv || mv->type != qb::Type::String || mv->str.size() < 5) continue;
             std::string lower = mv->str;
@@ -87,6 +90,7 @@ bool StagePeds::start(const Disc& disc, const Globals& g, const venue::Venue& v,
             }
             Ped p;
             p.node = n.name;
+            p.atStart = n.createdAtStart;
             p.model = std::make_unique<band::Model>();
             p.model->skeleton = ske;
             auto [data, size] = zone.data(*e);
@@ -146,7 +150,7 @@ double StagePeds::play(uint32_t obj, uint32_t anim, float blend, double t) {
         if (log) SDL_Log("stage peds: %s: no clip %s", qbkey::names().get(obj).c_str(), qbkey::names().get(anim).c_str());
         return -1;
     }
-    if (log && p.body.empty()) SDL_Log("stage peds: %s plays %s", qbkey::names().get(obj).c_str(), qbkey::names().get(anim).c_str());
+    if (log) SDL_Log("stage peds: %.0f ms %s plays %s", t, qbkey::names().get(obj).c_str(), qbkey::names().get(anim).c_str());
     // blendduration -1: the anim tree's default [I: 0.3 s].
     p.body.play(c, t, blend < 0 ? 0.3f : blend);
     if (p.body.plays.size() > 3) p.body.plays.erase(p.body.plays.begin(), p.body.plays.end() - 3);
@@ -163,6 +167,7 @@ void StagePeds::draw(double ms, const venue::CamPose& cam, const venue::Venue& v
         // is never seen in the original) [I].
         if (p.view < 0 || p.body.empty()) continue;
         if (scripts && scripts->visibility(p.node) == 0) continue;
+        if (!p.atStart && (!scripts || scripts->visibility(p.node) != 1)) continue;  // not created yet (or killed)
         bandanim::Pose pose = p.rig.bind;
         bandanim::evalBody(p.rig, p.body, ms, pose);
         bandanim::worldMatrices(p.rig, pose, p.world);

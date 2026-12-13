@@ -7,16 +7,241 @@
 #include <SDL3/SDL_timer.h>
 
 #include <algorithm>
+#include <cctype>
 #include <cmath>
 #include <cstdio>
 #include <cstdlib>
+#include <cstring>
 #include <exception>
 
+#include "data/disc.h"
+#include "data/pak.h"
 #include "data/qbkey.h"
 #include "devaids/perf.h"
 #include "render/gh3_shader.h"
 #include "game/chart.h"
 #include "script/globals.h"
+#include "script/vm.h"
+
+// <song>_performance's SpecialCamera_PlayAnim {obj anim}: at its time the
+// composite object <zone>_<obj> (a camera rig: Profile_Ven_Camera_Obj,
+// SkeletonName GH3_Camera, bones control_root / bone_camera) plays the clip,
+// once (Cycle 0: held on its last frame) [C data: guitar_transitions.qb,
+// profile_ven_params]. The clips come from the loaded paks (the script
+// searches every asset context): the singer's song pak (GH3_Camera_Steven_*),
+// JoeP's anims pak (gh3_camera_joep_mocap*).
+void VenueStage::loadCameraRigs(const Disc& disc, const Globals& g, const std::string& song, double from) {
+    camRigPlays_.clear();
+    rigClips_.clear();
+    camRig_ = {};
+    noRenderFrom_ = noRenderTo_ = 0;
+    // The song's transition (Transition_CameraCut prefix cameras_<name>):
+    // Common_<name>_Transition's Transition_StopRendering at its time 0 and
+    // Transition_StartRendering at 100: no frame is drawn in between [C data
+    // Common_Intro_Transition; stage research r3 2.2].
+    const std::string& pre = cameras_.introPrefix_;
+    const std::string tname = !transitionName_.empty()       ? transitionName_
+                              : pre.rfind("cameras_", 0) == 0 ? pre.substr(8)
+                              : pre.empty()                   ? std::string("intro")
+                                                              : std::string();
+    if (!tname.empty())
+        if (const qb::Value* c = g.find(qbkey::key("Common_" + tname + "_Transition")); c && c->type == qb::Type::Struct && c->st)
+            if (const qb::Value* tab = c->st->find(qbkey::key("ScriptTable")); tab && tab->type == qb::Type::Array && tab->arr) {
+                double stop = -1, startR = -1;
+                for (const qb::Value& e : tab->arr->values) {
+                    const qb::Value* scr = e.st ? e.st->find(qbkey::key("scr")) : nullptr;
+                    const qb::Value* tm = e.st ? e.st->find(qbkey::key("time")) : nullptr;
+                    if (!scr || !tm) continue;
+                    if (scr->key == qbkey::key("Transition_StopRendering") && stop < 0) stop = tm->number();
+                    if (scr->key == qbkey::key("Transition_StartRendering") && stop >= 0 && startR < 0) startR = tm->number();
+                }
+                if (stop >= 0 && startR > stop && !SDL_getenv("GD06_INTRO_RENDER_ALL")) noRenderFrom_ = from + stop, noRenderTo_ = from + startR;
+            }
+    if (!band_ || !venue_ || SDL_getenv("GD06_NO_CAMERA_RIGS")) return;
+    const anim::Skeleton* ske = band_->library().skeleton(qbkey::key("GH3_Camera"));
+    if (!ske) return;
+    camRig_.init(*ske);
+    auto findClip = [&](uint32_t key) -> const anim::Clip* {
+        for (const Band::Entry& e : band_->members())
+            if (const anim::Clip* c = e.model ? e.model->clip(key) : nullptr) return c;
+        return nullptr;
+    };
+    int plays = 0, missing = 0;
+    for (const qb::File& f : band_->songFiles()) {
+        const qb::Value* pv = f.find(qbkey::key(song + "_performance"));
+        if (!pv || pv->type != qb::Type::Array || !pv->arr) continue;
+        for (const qb::Value& e : pv->arr->values) {
+            if (e.type != qb::Type::Struct || !e.st) continue;
+            const qb::Value* scr = e.st->find(qbkey::key("scr"));
+            const qb::Value* tm = e.st->find(qbkey::key("time"));
+            const qb::Value* pr = e.st->find(qbkey::key("params"));
+            if (!scr || !tm || scr->key != qbkey::key("SpecialCamera_PlayAnim") || !pr || pr->type != qb::Type::Struct || !pr->st) continue;
+            const qb::Value* obj = pr->st->find(qbkey::key("obj"));
+            const qb::Value* an = pr->st->find(qbkey::key("anim"));
+            if (!obj || !an) continue;
+            const std::string objName = obj->type == qb::Type::String ? obj->str : std::string();
+            const uint32_t node = objName.empty() ? obj->key : venue_->key("_" + objName);
+            const anim::Clip* clip = findClip(an->key);
+            if (!clip || !venue_->node(node)) {
+                ++missing;
+                continue;
+            }
+            camRigPlays_[node].push_back({tm->number(), clip});
+            ++plays;
+        }
+    }
+    // The transition's own table, <zone>_<name>_Transition: at its time,
+    // Transition_PlayAnim {obj anim} switches a camera rig to
+    // Transition_PlayAnim_Spawned (GameObj_PlayAnim, wait, Cycle 0: once,
+    // held on the last frame). The intro's Ven_<Zone>_Camera_Intro on
+    // <zone>_TRG_Geo_Camera, which <zone>_cameras_intro locks to (bone_camera)
+    // [C data zone transitions, guitar_transitions.qb; stage research r3 2.2].
+    // The clips are the zone pak's.
+    if (!tname.empty()) {
+        const qb::Value* zt = venue_->find(qbkey::key(venue_->zone + "_" + tname + "_Transition"));
+        if (!zt) zt = g.find(qbkey::key(venue_->zone + "_" + tname + "_Transition"));
+        const qb::Value* tab = zt && zt->type == qb::Type::Struct && zt->st ? zt->st->find(qbkey::key("ScriptTable")) : nullptr;
+        if (tab && tab->type == qb::Type::Array && tab->arr)
+            for (const qb::Value& e : tab->arr->values) {
+                const qb::Value* scr = e.st ? e.st->find(qbkey::key("scr")) : nullptr;
+                const qb::Value* tm = e.st ? e.st->find(qbkey::key("time")) : nullptr;
+                const qb::Value* pr = e.st ? e.st->find(qbkey::key("params")) : nullptr;
+                if (!scr || !tm || !pr || !pr->st) continue;
+                // SpecialCamera_PlayAnim {obj = 'TRG_Geo_Camera' Anim blendduration = 0}
+                // in a zone table (Nine Lives' DMCIntro: GH3_CAMERA_DMC_Singi_intro_thrust,
+                // which cameras_dmcintro's MOCAP01 locks to): the song performance's
+                // call, the object named without the zone prefix [C data].
+                const bool special = scr->key == qbkey::key("SpecialCamera_PlayAnim");
+                if (scr->key != qbkey::key("Transition_PlayAnim") && !special) continue;
+                const qb::Value* objv = pr->st->find(qbkey::key("obj"));
+                const qb::Value* an = pr->st->find(qbkey::key("Anim"));
+                qb::Value objk;
+                if (objv && objv->type == qb::Type::String) objk.type = qb::Type::Key, objk.key = venue_->key("_" + objv->str), objv = &objk;
+                const qb::Value* obj = objv;
+                const venue::Node* n = obj ? venue_->node(obj->key) : nullptr;
+                const qb::Value* prof = n && n->st ? n->st->find(qbkey::key("profile")) : nullptr;
+                if (!an || !n || !prof || (prof->key != qbkey::key("Profile_Ven_Camera_Obj") && prof->key != qbkey::key("Profile_Ven_CameraJoeP_Obj"))) {
+                    if (std::getenv("GD06_CAMLOG"))
+                        SDL_Log("camera rigs: transition PlayAnim on %s skipped (node %d, profile %08x)", obj ? qbkey::names().get(obj->key).c_str() : "?",
+                                int(n != nullptr), prof ? prof->key : 0u);
+                    continue;
+                }
+                if (rigClips_.empty()) try {
+                        rigClips_ = band::readPakClips(*Pak::shared(disc, "DATA/COMPRESSED/ZONES/" + venue_->zone + ".pak.xen"));
+                    } catch (const std::exception& ex) {
+                        SDL_Log("camera rigs: %s", ex.what());
+                    }
+                const anim::Clip* clip = nullptr;
+                if (auto it = rigClips_.find(an->key); it != rigClips_.end()) clip = it->second.get();
+                if (!clip) clip = findClip(an->key);
+                if (!clip) {
+                    ++missing;
+                    continue;
+                }
+                camRigPlays_[obj->key].push_back({from + tm->number(), clip});
+                ++plays;
+                if (std::getenv("GD06_CAMLOG"))
+                    SDL_Log("camera rigs: %s plays %s at %.0f ms (%.0f ms long)", qbkey::names().get(obj->key).c_str(), qbkey::names().get(an->key).c_str(),
+                            from + tm->number(), clip->duration * 1000.0);
+            }
+    }
+    for (auto& [k, v] : camRigPlays_)
+        std::stable_sort(v.begin(), v.end(), [](const CamRigPlay& a, const CamRigPlay& b) { return a.start < b.start; });
+    SDL_Log("camera rigs: %d animations on %zu rigs (%d not found)", plays, camRigPlays_.size(), missing);
+}
+
+// The rig's bone in world space at song time `ms`: the object's node frame
+// times the bone's model matrix under the latest clip started. A rig with
+// no clip playing (never animated in this song, or before its first clip):
+// the bone's bind pose, i.e. the node's placed frame [C: the camera's
+// object x bone frame; stage research r3 2.1]. The camera's axes are the
+// bone's: forward +z, up +y (bind pose: identity, the rig's +z) [I: checked
+// against the singer in frame, issue #196]. False: no such object in the
+// venue (the camera holds, CameraDirector::startShot).
+bool VenueStage::cameraRigPose(uint32_t object, uint32_t bone, double ms, venue::CamPose& out) const {
+    const venue::Node* n = venue_->node(object);
+    const int b = camRig_.find(bone);
+    if (!n || b < 0) return false;
+    bandanim::Node node;
+    double at = ms;
+    if (auto it = camRigPlays_.find(object); it != camRigPlays_.end()) {
+        const CamRigPlay* p = nullptr;
+        for (const CamRigPlay& q : it->second)
+            if (q.start <= ms) p = &q;
+        if (p) node.play(p->clip, p->start, 0.0f);
+    }
+    bandanim::Pose pose = camRig_.bind;
+    if (!node.empty()) bandanim::evalBody(camRig_, node, at, pose);
+    std::vector<bandanim::Mat34> world;
+    bandanim::worldMatrices(camRig_, pose, world);
+    bandanim::Xf root;
+    root.t = {n->pos[0], n->pos[1], n->pos[2]};
+    root.q = {n->rot[0], n->rot[1], n->rot[2], n->rot[3]};
+    const bandanim::Mat34 m = bandanim::mmul(bandanim::matOf(root), world[size_t(b)]);
+    out.pos = {m.m[3], m.m[7], m.m[11]};
+    // GD06_RIGLOG=1 (development aid): the rig camera's position, every 500 ms.
+    if (static const bool rlog = SDL_getenv("GD06_RIGLOG") != nullptr; rlog) {
+        static double lastLog = -1e18;
+        if (std::fabs(ms - lastLog) >= 500)
+            lastLog = ms, SDL_Log("camera rig: %.0f ms %s bone %d at (%.2f %.2f %.2f)%s", ms, qbkey::names().get(object).c_str(), b, out.pos[0], out.pos[1],
+                                 out.pos[2], node.empty() ? " (no clip)" : "");
+    }
+    // Columns: the bone's axes. GD06_MOCAP_AXES=<perm> (development aid)
+    // remaps them: "xyz" (default) or e.g. "XyZ" (capital: negated).
+    static const char* axes = SDL_getenv("GD06_MOCAP_AXES");
+    float c[3][3];  // c[i]: our axis i in world
+    for (int i = 0; i < 3; ++i) {
+        int src = i;
+        float sg = 1;
+        if (axes && std::strlen(axes) == 3) {
+            const char ch = axes[i];
+            src = (ch | 32) - 'x';
+            sg = (ch >= 'A' && ch <= 'Z') ? -1.0f : 1.0f;
+            if (src < 0 || src > 2) src = i, sg = 1;
+        }
+        for (int r = 0; r < 3; ++r) c[i][r] = sg * m.m[r * 4 + src];
+    }
+    // The rotation matrix R (columns c) as a quaternion.
+    const float m00 = c[0][0], m11 = c[1][1], m22 = c[2][2];
+    auto M = [&](int r, int col) { return c[col][r]; };
+    venue::Quat q;
+    const float tr = m00 + m11 + m22;
+    if (tr > 0) {
+        const float s = std::sqrt(tr + 1.0f) * 2;
+        q = {(M(2, 1) - M(1, 2)) / s, (M(0, 2) - M(2, 0)) / s, (M(1, 0) - M(0, 1)) / s, 0.25f * s};
+    } else if (m00 > m11 && m00 > m22) {
+        const float s = std::sqrt(1.0f + m00 - m11 - m22) * 2;
+        q = {0.25f * s, (M(0, 1) + M(1, 0)) / s, (M(0, 2) + M(2, 0)) / s, (M(2, 1) - M(1, 2)) / s};
+    } else if (m11 > m22) {
+        const float s = std::sqrt(1.0f + m11 - m00 - m22) * 2;
+        q = {(M(0, 1) + M(1, 0)) / s, 0.25f * s, (M(1, 2) + M(2, 1)) / s, (M(0, 2) - M(2, 0)) / s};
+    } else {
+        const float s = std::sqrt(1.0f + m22 - m00 - m11) * 2;
+        q = {(M(0, 2) + M(2, 0)) / s, (M(1, 2) + M(2, 1)) / s, 0.25f * s, (M(1, 0) - M(0, 1)) / s};
+    }
+    const float l = std::sqrt(q[0] * q[0] + q[1] * q[1] + q[2] * q[2] + q[3] * q[3]);
+    for (float& x : q) x /= l;
+    out.rot = q;
+    // GD06_MOCAP_LOG=1: where the singer's head sits from the rig's camera
+    // (angle off each bone axis), to check the axes (development aid).
+    static const bool log = SDL_getenv("GD06_MOCAP_LOG") != nullptr;
+    if (log && band_) {
+        venue::Vec3 head;
+        static double lastLog = -1e18;
+        if (ms - lastLog > 500 && band_->bonePos(qbkey::key("vocalist"), qbkey::key("bone_head"), head)) {
+            lastLog = ms;
+            float d[3] = {head[0] - out.pos[0], head[1] - out.pos[1], head[2] - out.pos[2]};
+            const float dl = std::sqrt(d[0] * d[0] + d[1] * d[1] + d[2] * d[2]);
+            char buf[256];
+            int k = std::snprintf(buf, sizeof buf, "mocap %08x %.0f ms pos (%.2f %.2f %.2f) head dist %.2f cos to x/y/z:", object, ms, out.pos[0], out.pos[1],
+                                  out.pos[2], dl);
+            for (int i = 0; i < 3; ++i)
+                k += std::snprintf(buf + k, sizeof buf - size_t(k), " %.2f", (c[i][0] * d[0] + c[i][1] * d[1] + c[i][2] * d[2]) / std::max(dl, 1e-6f));
+            SDL_Log("%s", buf);
+        }
+    }
+    return true;
+}
 
 VenueStage::~VenueStage() {
     if (teslaFrames || (particles_ && particles_->scriptedCreated))
@@ -106,6 +331,24 @@ venue::Performance VenueStage::performance(float health) {
     return health < 0.66f ? venue::Performance::Poor : health > 1.33f ? venue::Performance::Good : venue::Performance::Medium;
 }
 
+venue::Performance VenueStage::lightPerformance(float health) {
+    // crowd_poor_medium / crowd_medium_good (stage.md R2-4).
+    return health < 0.6666f ? venue::Performance::Poor : health < 1.3333f ? venue::Performance::Medium : venue::Performance::Good;
+}
+
+// GameObj_PlayAnim on a ghost gameobject (ghostPeds_): the clip's length
+// (ms) from the disc anims (perm_anims, then the zone pak), < 0: not one of
+// them or no such clip (the wait is then one game frame).
+double VenueStage::ghostPlay(uint32_t obj, uint32_t anim, double t) const {
+    if (!ghostLib_ || !ghostPeds_.count(obj)) return -1;
+    const anim::Clip* c = nullptr;
+    if (auto it = ghostLib_->permClips().find(anim); it != ghostLib_->permClips().end()) c = it->second.get();
+    if (auto it = ghostZoneClips_.find(anim); !c && it != ghostZoneClips_.end()) c = it->second.get();
+    static const bool log = SDL_getenv("GD06_STAGEPEDS_LOG") != nullptr;
+    if (log) SDL_Log("stage objects: %.0f ms %s plays %s (%.0f ms)", t, qbkey::names().get(obj).c_str(), qbkey::names().get(anim).c_str(), c ? c->duration * 1000.0 : -1.0);
+    return c ? double(c->duration) * 1000.0 : -1.0;
+}
+
 bool VenueStage::start(const Disc& disc, const Globals& g, const std::string& zone, const Chart& chart, uint32_t songKey, double leadInMs,
                        gfx::RenderDevice* device, std::string& error, double songStartMs) {
     const double from = songStartMs - leadInMs;  // the venue's first ms
@@ -117,10 +360,31 @@ bool VenueStage::start(const Disc& disc, const Globals& g, const std::string& zo
         return false;
     }
     perf_ = {};
-    cameras_ = {};
+    lightPerf_ = {};
+    {
+        // The transition's camera prefix (setIntroCameras, before start)
+        // survives the reset: it was lost here, so every transition played
+        // cameras_intro / _fastintro by its length and the zone's own table
+        // (the encore's) was never found (#214).
+        const std::string prefix = cameras_.introPrefix_;
+        cameras_ = {};
+        cameras_.setIntroCameras(prefix);
+    }
     lights_ = {};
-    cameras_.init(*venue_, g, chart, songKey ^ venue_->zoneKey, leadInMs, songStartMs);
-    lights_.init(*venue_, g, chart);
+    lights_.init(*venue_, g, chart, lightCounter_);
+    resetTransitionLighting();
+    // The same script sets the global shadow direction (gh3shader::shadowDir)
+    // in three zones; the others keep whatever an earlier venue (or the
+    // startup) left [M: research/floor_r5_answers.md Q1; C scripts].
+    {
+        auto fromLight = [&](const char* name) {
+            for (const venue::Light& l : venue_->lights)
+                if (l.name == qbkey::key(name)) gh3shader::setShadowDirFromLight({l.dir[0], l.dir[1], l.dir[2]});
+        };
+        if (venue_->zone == "z_Fenway") fromLight("z_Fenway_gfx_L_Band_Center_Direct01");
+        else if (venue_->zone == "z_JPPlay") fromLight("z_JPPlay_gfx_L_Band_Center_Direct01");
+        else if (venue_->zone == "z_Nipmuc") gh3shader::setShadowDirHeadingPitch(15, 45);
+    }
     // The band (create_band, at the song's start: the gem scroller's lead-in) [C script].
     band_.reset();
     if (!SDL_getenv("GD06_NO_BAND")) {
@@ -136,12 +400,24 @@ bool VenueStage::start(const Disc& disc, const Globals& g, const std::string& zo
             SDL_Log("band: %s (%llu ms)", who.c_str(), static_cast<unsigned long long>(SDL_GetTicks() - t0));
         }
     }
+    // The cameras after the band: the shots' includeobjects / excludeobjects
+    // read which members exist (stage.md 2.4).
+    {
+        std::vector<uint32_t> objects;
+        if (band_)
+            for (const Band::Entry& e : band_->members()) objects.push_back(e.model->member.object);
+        cameras_.setObjects(std::move(objects));
+    }
+    loadCameraRigs(disc, g, chart.song, from);
+    cameras_.setObjectLookup([this](uint32_t object, uint32_t bone, double ms, venue::CamPose& out) { return cameraRigPose(object, bone, ms, out); });
+    cameras_.init(*venue_, g, chart, songKey ^ venue_->zoneKey, leadInMs, songStartMs);
     if (band_) {
         Band* b = band_.get();
         cameras_.setBoneLookup([b](uint32_t member, uint32_t bone, double ms, venue::Vec3& out) {
             b->evaluate(ms);
             return b->bonePos(member, bone, out);
         });
+        cameras_.setPastBoneLookup([b](uint32_t member, uint32_t bone, double ms, venue::Vec3& out) { return b->bonePosAt(member, bone, ms, out); });
     }
     // The crowd (create_crowd_models) and its cards: textures the crowd
     // cameras' renders replace (<zone>_crowd_models[].textureasset,
@@ -187,19 +463,35 @@ bool VenueStage::start(const Disc& disc, const Globals& g, const std::string& zo
         particles_ = std::make_unique<Particles>();
         std::string perr;
         particles_->setLightShow(&lights_);
+        particles_->setLightControl(&lights_);
         particles_->bonePos = [this](uint32_t member, uint32_t bone, venue::Vec3& out) { return band_ && band_->bonePos(member, bone, out); };
         // The camera's script shots run on the zone VM (CameraCuts_NewIntro, the encores, the boss cameras).
         particles_->camMorph = [this](const qb::Struct& p, double ms) { cameras_.scriptMorph(p, ms); };
         particles_->camMorphDone = [this](double ms) { return cameras_.scriptMorphDone(ms); };
+        particles_->camHandCam = [this](bool shake, bool drift, double ms) { cameras_.scriptHandCam(shake, drift, ms); };
+        particles_->camHandCamParams = [this](float position, float rotation) { cameras_.scriptHandCamParams(position, rotation); };
+        // The band on the zone VM: a transition table's Band_PlaySimpleAnim
+        // (the Aerosmith entrance's intro clips) [C scripts Band_PlaySimpleAnim, play_simple_anim].
+        particles_->setBandHooks([this](uint32_t member) { return band_ && band_->animatorOf(member); },
+                                 [this](uint32_t member, uint32_t method, const qb::Struct& p, double t) { return memberCall(member, method, p, t); });
         cameras_.startScript = [this](uint32_t script, double) { return particles_ ? particles_->spawnCameraScript(script) : 0u; };
         cameras_.stopScript = [this](uint32_t run) {
             if (particles_) particles_->killRun(run);
         };
+        // The zone VM draws generator A from the cameras' generator (one
+        // generator A, stage.md 2.2; stage research r3 3). GD06_ZONE_OWN_GEN=1
+        // (development aid): its own, as before.
+        struct GenScope {
+            ScriptRandom* old = qs::Vm::shareGenA;
+            explicit GenScope(ScriptRandom* g) { qs::Vm::shareGenA = g; }
+            ~GenScope() { qs::Vm::shareGenA = old; }
+        } genScope(SDL_getenv("GD06_ZONE_OWN_GEN") ? nullptr : &cameras_.generator());
         if (!particles_->start(disc, g, *venue_, chart, &perf_, from, perr)) {
             if (!perr.empty()) SDL_Log("particles: %s", perr.c_str());
             particles_.reset();
         }
         cameras_.retryScript();  // the intro's, started before the VM was there
+        if (particles_) scheduleTransitionScripts(g, from);
     }
     // The stage peds: their trigger scripts run on the zone VM (Particles).
     peds_.reset();
@@ -220,10 +512,39 @@ bool VenueStage::start(const Disc& disc, const Globals& g, const std::string& zo
             SDL_Log("stage peds: %s", ex.what());
             peds_.reset();
         }
-        if (peds_) {
-            StagePeds* sp = peds_.get();
-            particles_->setAnimHook([sp](uint32_t obj, uint32_t anim, float blend, double t) { return sp->play(obj, anim, blend, t); });
-        }
+        // The gameobjects the original creates with an anim tree that no
+        // stage ped draws: a skinned Model and a profile whose skeleton
+        // exists (z_Fenway's TRG_Ped_Crowd, Real_Crowd\Crowd_Ped_01.skin on
+        // GH3_ped, 51 m under the stage). Their GameObj_WaitAnimFinished
+        // waits the clip's length (timer_waitanimcomplete), so
+        // crowd_play_adjusting_random_anims draws generator A once a clip,
+        // ~1.4 per second, not once a frame (stage research r3 3) [C][L].
+        ghostPeds_.clear();
+        ghostZoneClips_.clear();
+        ghostLib_ = lib;
+        if (lib)
+            for (const venue::Node& n : venue_->nodes) {
+                if (n.cls != qbkey::key("gameobject") || !n.createdAtStart || !n.st) continue;
+                const qb::Value* mv = n.st->find(qbkey::key("Model"));
+                const qb::Value* pv = n.st->find(qbkey::key("profile"));
+                if (!mv || mv->type != qb::Type::String || !pv) continue;
+                std::string lower = mv->str;
+                std::transform(lower.begin(), lower.end(), lower.begin(), [](unsigned char c) { return char(std::tolower(c)); });
+                if (lower.size() < 5 || lower.compare(lower.size() - 5, 5, ".skin") != 0) continue;
+                const qb::Value* prof = pv->type == qb::Type::Key || pv->type == qb::Type::KeyPtr ? g.find(pv->key) : pv;
+                if (!prof || prof->type != qb::Type::Struct || !prof->st) continue;
+                ghostPeds_[n.name] = true;
+            }
+        if (!ghostPeds_.empty()) try {
+                ghostZoneClips_ = band::readPakClips(*Pak::shared(disc, "DATA/COMPRESSED/ZONES/" + venue_->zone + ".pak.xen"));
+            } catch (const std::exception& ex) {
+                SDL_Log("stage objects: %s", ex.what());
+            }
+        StagePeds* sp = peds_.get();
+        particles_->setAnimHook([this, sp](uint32_t obj, uint32_t anim, float blend, double t) {
+            const double len = sp ? sp->play(obj, anim, blend, t) : -1.0;
+            return len >= 0 ? len : ghostPlay(obj, anim, t);
+        });
     }
     // The venue viewport's screen effects: enable_bg_viewport_properties ->
     // TOD_Proxim_Update_LightFX_Viewport fxParam = Default_TOD_Manager (its
@@ -306,7 +627,8 @@ bool VenueStage::attachStep(gfx::RenderDevice& device, const Disc& disc, std::st
             if (!peds_->attach(device, gh3shader::library(disc), perr)) {
                 SDL_Log("stage peds: %s", perr.c_str());
                 peds_.reset();
-                if (particles_) particles_->setAnimHook(nullptr);
+                if (particles_)
+                    particles_->setAnimHook([this](uint32_t obj, uint32_t anim, float, double t) { return ghostPlay(obj, anim, t); });
             }
         }
         break;
@@ -333,11 +655,155 @@ bool VenueStage::lightersOn(double ms) const {
 void VenueStage::update(double ms, float health, bool starPower) {
     if (!venue_) return;
     perf_.record(ms, performance(health));
+    // The rock meter's code sets the light show's performance on every
+    // health change; skipped when the crowd value is 0 or less (stage.md
+    // R2-4). Tutorial, crowd_debug_mode and end_credits are not seen here.
+    if (health > 0) lightPerf_.record(ms, lightPerformance(health));
+    // The camera notes: checked once per game frame (stage.md 2.1, R2-1);
+    // before advance, so a note whose cut is due on this frame runs in it.
+    cameras_.step(ms);
     advance(ms);
+    {
+        // The light show: once per game frame (its notes are handled on frames, stage.md 2.1).
+        perf::Scope perfShow(perf::AdvShow);
+        lights_.update(ms, lightPerf_);
+    }
     if (starPower != starPower_) {
         starPower_ = starPower;
         cameras_.starPower(ms, starPower);
     }
+}
+
+void VenueStage::restartLights(const Globals& g, const Chart& chart, size_t k) {
+    if (!venue_) return;
+    lightCounter_ = k;
+    lights_ = {};
+    lights_.init(*venue_, g, chart, k);
+    // The fresh show has every group on: the song's reset runs again (before
+    // #199 round 11 it did not, so every song after a session's first had the
+    // encore / transition lights lit: z_MaxsKC's Encore_Lightning_Flash_01 the
+    // key light of its walls and pipes, Ambient_05 cyan on the floor).
+    resetTransitionLighting();
+}
+
+void VenueStage::scheduleTransitionScripts(const Globals& g, double from) {
+    // The song's transition (Transition_Play_Spawned): <zone>_<name>_TransitionSetup
+    // at its start, its table <zone>_<name>_Transition's ScriptTable (each
+    // entry's script on the zone VM at song time from + time), then
+    // <zone>_<name>_TransitionEnd at from + its time [C data zone transitions,
+    // guitar_transitions.qb Transition_Play / Transition_Play_Spawned: stage
+    // research r3 2.2]. z_MaxsKC's encore: the blue screen FX and the
+    // lightning (z_MaxsKC_Encore_FX_Combined at 0, its reset at 12 500) and
+    // the Jack; every zone's aerosmith_entrance: the band's intro clips
+    // (Band_PlaySimpleAnim) and the entrance FX [S: research cutscenes_r11
+    // Q1.2 B, D, Q2]. play_intro is the port's own (the song's title, the
+    // highway and the HUD: SongScreen), not run here; Transition_PlayAnim on
+    // a camera rig is loadCameraRigs', on any other object (the Jack, the
+    // van) it runs here. The intro tables (only Transition_PlayAnim, and
+    // z_HOF's logo) are not run [I: kept as they were].
+    // GD06_TRANSITION_SCRIPTS=0 (development aid): none run, as before #214.
+    const std::string& pre = cameras_.introPrefix_;
+    const std::string tname = !transitionName_.empty() ? transitionName_ : pre.rfind("cameras_", 0) == 0 ? pre.substr(8) : std::string();
+    if (tname.empty() || SDL_strcasecmp(tname.c_str(), "intro") == 0 || SDL_strcasecmp(tname.c_str(), "fastintro") == 0) return;
+    if (const char* e = SDL_getenv("GD06_TRANSITION_SCRIPTS"); e && e[0] == '0') return;
+    auto zoneScript = [&](const std::string& n) -> uint32_t {
+        const uint32_t k = qbkey::key(n);
+        const qb::Value* v = venue_->find(k);
+        if (!v) v = g.find(k);
+        return v && v->type == qb::Type::Script ? k : 0u;
+    };
+    const qb::Value* zt = venue_->find(qbkey::key(venue_->zone + "_" + tname + "_Transition"));
+    if (!zt) zt = g.find(qbkey::key(venue_->zone + "_" + tname + "_Transition"));
+    double length = 0;
+    if (zt && zt->type == qb::Type::Struct && zt->st)
+        if (const qb::Value* tm = zt->st->find(qbkey::key("time"))) length = tm->number();
+    int n = 0;
+    if (const uint32_t setup = zoneScript(venue_->zone + "_" + tname + "_TransitionSetup")) particles_->schedule(setup, qb::Struct{}, from), ++n;
+    const qb::Value* tab = zt && zt->type == qb::Type::Struct && zt->st ? zt->st->find(qbkey::key("ScriptTable")) : nullptr;
+    if (tab && tab->type == qb::Type::Array && tab->arr)
+        for (const qb::Value& e : tab->arr->values) {
+            const qb::Value* scr = e.st ? e.st->find(qbkey::key("scr")) : nullptr;
+            const qb::Value* tm = e.st ? e.st->find(qbkey::key("time")) : nullptr;
+            const qb::Value* pr = e.st ? e.st->find(qbkey::key("params")) : nullptr;
+            // SpecialCamera_PlayAnim: the camera rig's clip, scheduled by loadCameraRigs;
+            // CameraCuts_SetArrayPrefix at the start: the director's (introTransition) [C data].
+            if (!scr || !tm || scr->key == qbkey::key("play_intro") || scr->key == qbkey::key("SpecialCamera_PlayAnim")) continue;
+            if (scr->key == qbkey::key("CameraCuts_SetArrayPrefix") && tm->number() <= 1) continue;
+            const qb::Struct params = pr && pr->type == qb::Type::Struct && pr->st ? *pr->st : qb::Struct{};
+            if (scr->key == qbkey::key("Transition_PlayAnim")) {
+                const qb::Value* obj = params.find(qbkey::key("obj"));
+                if (obj && camRigPlays_.count(obj->key)) continue;  // a camera rig: loadCameraRigs'
+            }
+            particles_->schedule(scr->key, params, from + tm->number());
+            ++n;
+        }
+    if (const uint32_t end = zoneScript(venue_->zone + "_" + tname + "_TransitionEnd"); end && length > 0)
+        particles_->schedule(end, qb::Struct{}, from + length), ++n;
+    SDL_Log("transition: %s_%s_Transition, %d script entries from %.0f ms", venue_->zone.c_str(), tname.c_str(), n, from);
+}
+
+bool VenueStage::memberCall(uint32_t member, uint32_t method, const qb::Struct& p, double t) {
+    bandanim::Animator* a = band_ ? band_->animatorOf(member) : nullptr;
+    if (!a) return false;
+    // obj_setposition (blendduration 0), obj_setorientation ...: the waypoint stays [I].
+    if (method != qbkey::key("Obj_SwitchScript")) return true;
+    const qb::Value* scr = nullptr;
+    for (const qb::Item& it : p.items)
+        if (!it.name && (it.value.type == qb::Type::Key || it.value.type == qb::Type::KeyPtr) && !scr) scr = &it.value;
+    const qb::Value* pv = qs::Vm::param(p, qbkey::key("params"));
+    const qb::Struct* params = pv && pv->type == qb::Type::Struct && pv->st ? pv->st.get() : nullptr;
+    if (!scr || !params) return true;
+    auto num = [&](const char* k, float d) {
+        const qb::Value* v = params->find(qbkey::key(k));
+        return v ? v->number() : d;
+    };
+    auto key = [&](const char* k) {
+        const qb::Value* v = params->find(qbkey::key(k));
+        return v && (v->type == qb::Type::Key || v->type == qb::Type::KeyPtr) ? v->key : 0u;
+    };
+    bool cycle = false;
+    for (const qb::Item& it : params->items) {
+        if (!it.name && it.value.key == qbkey::key("Cycle")) cycle = true;
+        if (it.name == qbkey::key("Cycle")) cycle = it.value.number() != 0;
+    }
+    static const bool log = SDL_getenv("GD06_BANDCLIPLOG") != nullptr;
+    if (scr->key == qbkey::key("play_simple_anim")) {
+        // play_simple_anim {Anim [Cycle] blendduration (0.0)} [C script].
+        const bool ok = a->playSimple(key("Anim"), cycle, num("blendduration", 0.0f), t);
+        if (log || !ok)
+            SDL_Log("band: %.0f ms %s play_simple_anim %s%s", t, qbkey::names().get(member).c_str(), qbkey::names().get(key("Anim")).c_str(),
+                    ok ? "" : " (no such clip)");
+    } else if (scr->key == qbkey::key("Transition_PlayAnim_Spawned")) {
+        // A zone table's Transition_PlayAnim on a band member (Nine Lives' DMCIntro:
+        // vocalist GH3_Singer_DMC_Singi_intro_thrust, with the camera rig's
+        // GH3_CAMERA_DMC_Singi_intro_thrust): GameObj_PlayAnim, wait, Cycle 0:
+        // once, the last frame held [C scripts guitar_transitions.qb].
+        a->playClip(key("Anim"), key("stance"), cycle, t);
+        if (log) SDL_Log("band: %.0f ms %s Transition_PlayAnim %s", t, qbkey::names().get(member).c_str(), qbkey::names().get(key("Anim")).c_str());
+    } else if (scr->key == qbkey::key("play_special_anim")) {
+        // play_special_anim {stance (Stance_A) Anim blendduration (0.2) disable_arms (2)} [C script].
+        const uint32_t st = key("stance");
+        a->playSpecial(st ? st : qbkey::key("Stance_A"), key("Anim"), t, num("blendduration", 0.2f), int(num("disable_arms", 2)));
+    }
+    return true;
+}
+
+void VenueStage::resetTransitionLighting() {
+    // start_gem_scroller runs Reset_Transition_FXandLighting once the song's
+    // transition starts: for z_hof, z_Fenway, z_MaxsKC, z_JPPlay, z_soundcheck,
+    // z_nine_lives and z_Nipmuc it disables the `defaultgroup` light group
+    // (popworldlights; disablelightgroup {name = defaultgroup}) [C scripts:
+    // guitar_gems.qb start_gem_scroller, misclightutils.qb]. That group holds the zones'
+    // transition and encore FX lights (z_MaxsKC: FX_BandTrans_NegLight_01 at
+    // intensity -5 and the Encore_Lightning lights, Flash_01 at 3); only the
+    // zones' own FX scripts switch it on again for a moment (the band
+    // entrance, the encore lightning). Left on, the negative light darkened
+    // every front and floor and the lightning was every band member's key
+    // light (#199).
+    // GD06_LIGHTGROUP_LEGACY=1 (development aid): the group stays on, as before #199.
+    static const bool groupLegacy = SDL_getenv("GD06_LIGHTGROUP_LEGACY") != nullptr;
+    for (const char* z : {"z_hof", "z_Fenway", "z_MaxsKC", "z_JPPlay", "z_soundcheck", "z_nine_lives", "z_Nipmuc"})
+        if (!groupLegacy && SDL_strcasecmp(venue_->zone.c_str(), z) == 0) lights_.disableGroup(qbkey::key("defaultgroup"));
 }
 
 void VenueStage::starPowerAnim(int p, double) {
@@ -363,14 +829,16 @@ void VenueStage::advance(double ms) {
     // handle_star_power: at the next camera cut (CameraCuts_StartCallback),
     // the Starpower anim once, cut in, the arms on; then Stance_A's idle
     // [C scripts handle_star_power, play_special_anim; I: player 1's band
-    // member the guitarist, player 2's the bassist].
+    // member the guitarist, player 2's the bassist]. [I: UNKNOWN in the spec]
+    // it starts at the cut's own time, not this frame's, so it is the same at
+    // any frame rate (--stagetest); the original may use the callback's game frame.
     for (int p = 0; p < 2; ++p)
         if (spAnimCuts_[size_t(p)] >= 0 && cameras_.cuts() != spAnimCuts_[size_t(p)] && band_) {
             spAnimCuts_[size_t(p)] = -1;
-            band_->playSpecial(p == 0 ? band::Role::Guitarist : band::Role::Bassist, qbkey::key("Stance_A"), qbkey::key("Starpower"), ms,
+            const double at = std::min(ms, cameras_.shot().start);
+            band_->playSpecial(p == 0 ? band::Role::Guitarist : band::Role::Bassist, qbkey::key("Stance_A"), qbkey::key("Starpower"), at,
                                0.0f, 0);
         }
-    lights_.update(ms, perf_);
 }
 
 namespace {
@@ -493,7 +961,7 @@ void VenueStage::shadowPass(double ms, const venue::CamPose& cam) {
         for (size_t i = 0; i < v.lights.size() && i < lightState_.size(); ++i) {
             const venue::Light& l = v.lights[i];
             if (l.type != venue::LightType::Directional || l.group != qbkey::key("band") || l.dir[1] > -0.2f) continue;
-            if (!l.createdAtStart && !(l.createdOn && lights_.flag(l.createdOn))) continue;
+            if (!lights_.lightOn(l)) continue;
             const float p = l.intensity * (l.color[0] + l.color[1] + l.color[2]);
             if (p > bestPower) bestPower = p, shadowLight_ = int(i);
         }
@@ -503,10 +971,29 @@ void VenueStage::shadowPass(double ms, const venue::CamPose& cam) {
     // SetShadowDirFromLight (a zone's node script) names it outright [C scripts].
     if (particles_ && particles_->shadowLight)
         for (size_t i = 0; i < v.lights.size(); ++i)
-            if (v.lights[i].name == particles_->shadowLight) best = int(i);
+            if (v.lights[i].name == particles_->shadowLight) {
+                best = int(i);
+                gh3shader::setShadowDirFromLight({v.lights[i].dir[0], v.lights[i].dir[1], v.lights[i].dir[2]});
+            }
     if (log) SDL_Log("shadow: light %s", best >= 0 ? qbkey::names().get(v.lights[size_t(best)].name).c_str() : "none");
-    if (best < 0) return;
-    const venue::Vec3 d = v.lights[size_t(best)].dir;
+    // The maps are drawn along the engine's global shadow direction S, the
+    // one the receivers' c140 = -S reads (startup (-1, -1, 1) / sqrt 3, kept
+    // at Max's KC; SetShadowDir / SetShadowDirFromLight change it) [M:
+    // research floor_r5 Q1: "the shadow-map setup uploads c140 = -S"; I:
+    // the maps' direction is that S]. It was the strongest band light's, so
+    // the maps and the receivers' c140 disagreed (#216: the band's shadows
+    // and the stageonly pools they cut). GD06_SHADOW_DIR_LEGACY=1
+    // (development aid): the band light's, as before.
+    static const bool dirLegacy = SDL_getenv("GD06_SHADOW_DIR_LEGACY") != nullptr;
+    venue::Vec3 d{};
+    if (!dirLegacy) {
+        const gfx::Vec3 sv = gh3shader::shadowDir();
+        d = {sv.x, sv.y, sv.z};
+        if (log) SDL_Log("shadow: direction S (%.4f %.4f %.4f)", d[0], d[1], d[2]);
+    } else {
+        if (best < 0) return;
+        d = v.lights[size_t(best)].dir;
+    }
     const float dl = std::sqrt(d[0] * d[0] + d[1] * d[1] + d[2] * d[2]);
     if (dl < 1e-6f) return;
     const gfx::Vec3 dir{d[0] / dl, d[1] / dl, d[2] / dl};
@@ -605,6 +1092,8 @@ void VenueStage::shadowPass(double ms, const venue::CamPose& cam) {
 
 void VenueStage::draw(double ms) {
     if (!view_) return;
+    // Transition_StopRendering .. StartRendering: nothing drawn (the intro's first 100 ms).
+    if (ms >= noRenderFrom_ && ms < noRenderTo_) return;
     perf::Scope perfAll(perf::Venue);
     // This stage's lens shift for every pass of the frame, none after it.
     struct ShiftScope {
@@ -659,6 +1148,16 @@ void VenueStage::draw(double ms) {
     if (band_) {
         perf::Scope ps(perf::Band);
         band_->draw(ms, cam, *venue_, lightState_, lights_);
+        // The followtarget housings (the hotspots over Guitarist, Bassist,
+        // vocalist): the member's bone_pelvis world position, as this frame
+        // poses it; the housings chase it in x / z (research r9 Q2).
+        static const uint32_t kPelvis = qbkey::key("Bone_Pelvis");
+        for (const Band::Entry& e : band_->members()) {
+            if (!e.placed || !e.model) continue;
+            venue::Vec3 p{e.root.m[3], e.root.m[7], e.root.m[11]};
+            band_->bonePos(e.model->member.object, kPelvis, p);
+            lights_.setFollowPos(e.model->member.object, p);
+        }
     }
     if (peds_) {
         perf::Scope ps(perf::Peds);
@@ -703,9 +1202,10 @@ void VenueStage::draw(double ms) {
     if (device_ && particles_ && !particles_->teslas.empty()) {
         std::vector<gfx::EnhancedLights::Bolt> bolts;
         for (const auto& [name, t] : particles_->teslas)
-            bolts.push_back({to02(t.start, kU), to02(t.end, kU), std::min(t.width, 1.5f) * kU * 0.35f, name});
+            bolts.push_back({to02(t.start, kU), to02(t.end, kU), std::min(t.width, 1.5f) * kU * 0.2f, name, {t.color[0], t.color[1], t.color[2]}});
         if (!extras_) extras_ = std::make_unique<gfx::EnhancedLights>(*device_);
-        extras_->drawBolts(bolts, lightsView(), float(ms / 1000.0), 0.012f * kU, 0.06f * kU);
+        // About 1 cm thick in a 2.5 cm glow (the original's thin lines) [I: Xenia frames].
+        extras_->drawBolts(bolts, lightsView(), float(ms / 1000.0), 0.0045f * kU, 0.013f * kU);
         teslaFrames += 1;
     }
     if (extras.any() && band_ && device_) {
@@ -742,14 +1242,27 @@ void VenueStage::draw(double ms) {
             bs.on = true, bs.brightness = b, bs.contrast = c;
             ++flashFrames;
         }
+        // A zone script's own bright_sat instance (z_MaxsKC's encore blue
+        // filter, z_MaxsKC_Encore_ScreenFX), after the TOD's [C scripts; I: the order].
+        if (particles_)
+            for (const auto& [name, fxp] : particles_->screenFxInstances()) {
+                const qb::Value* type = fxp.find(qbkey::key("Type"));
+                if (!type || type->key != qbkey::key("bright_sat")) continue;
+                screenfx::Params one;
+                int slot = 0;
+                screenfx::readEntry(fxp, one, slot);
+                p.brightSat[2] = one.brightSat[0];
+            }
         p.nearZ = 0.05f, p.farZ = 4000.0f;  // VenueView::globals' projection
         // Enhanced > Bokeh Effect: GH3's depth of field off, as is, or twice as strong [I].
         // None / Light / Medium (as is) / Strong / Stronger [I: the scale].
         static constexpr float kBokeh[5] = {0, 0.6f, 1, 1.5f, 2};
         if (post.bokeh <= 0) p.dof.on = false;
         else p.dof.blurRadius *= kBokeh[std::min(post.bokeh, 4)];
-        if (!post.original) p.bloom.on = false, p.brightSat[0].on = p.brightSat[1].on = false;  // Remove All Effects
+        if (!post.original) p.bloom.on = false, p.brightSat[0].on = p.brightSat[1].on = p.brightSat[2].on = false;  // Remove All Effects
         if (!post.gameBloom) p.bloom.on = false;  // Enhanced > Bloom: None
+        // GD06_BLOOM=0 (development aid): GH3's simple_bloom off, to measure its halo.
+        if (static const bool noBloom = SDL_getenv("GD06_BLOOM") && SDL_getenv("GD06_BLOOM")[0] == '0'; noBloom) p.bloom.on = false;
         VenueView::jitterX = VenueView::jitterY = 0;
         bool chained = false;
         if (chain && enh_) {

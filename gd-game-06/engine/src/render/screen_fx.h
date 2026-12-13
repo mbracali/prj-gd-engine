@@ -50,7 +50,9 @@ struct BrightSat {  // bright_sat
 struct Params {
     Bloom bloom;
     Dof dof;
-    BrightSat brightSat[2];  // the TOD's BnS and global_brightness (ScreenFlash's FlashBS replaces [1]'s values while on)
+    // The TOD's BnS and global_brightness (ScreenFlash's FlashBS replaces
+    // [1]'s values while on); [2] a zone script's own instance (z_MaxsKC's encore filter).
+    BrightSat brightSat[3];
     float nearZ = 0.05f, farZ = 4000.0f;  // the projection's clip planes (the depth buffer's)
     // GH3's camera far clip, DOF's backdist / frontdist scale: the render's
     // far plane (0x82c18acc, from the camera component's +0xe0: 823A8DB8),

@@ -8,6 +8,7 @@
 #include <SDL3/SDL_timer.h>
 
 #include <algorithm>
+#include <cmath>
 #include <cstdio>
 #include <cstdlib>
 #include <exception>
@@ -16,6 +17,8 @@
 #include "audio/song_stream.h"
 #include "data/band.h"
 #include "data/disc.h"
+#include "data/pak.h"
+#include "data/qb.h"
 #include "data/qbkey.h"
 #include "devaids/perf.h"
 #include "render/band.h"
@@ -27,35 +30,65 @@
 namespace {
 
 constexpr double kStepMs = 1000.0 / 60.0;  // GH3 runs its judge once per game frame [I: 60 Hz]
-// The intro before the music: the transition's time (fastintro 3000 ms,
-// intro / boss 8000, encore 5000), its cameras the Transition_CameraCut
-// prefix in its Common_ table [C script start_gem_scroller: starttime -=
-// Transition_GetTime; data Default_ / Common_<t>_Transition].
-struct IntroTransition {
-    double ms = 3000;
-    std::string cameras = "cameras_fastintro";
-    bool fast = true;
-    // The transition's play_intro: {fast} fastintro_sequence_props, {practice}
-    // practice_sequence_props, {} intro_sequence_props; none for Immediate [C
-    // data Common_*_Transition, script play_intro].
-    std::string introProps = "fastintro_sequence_props";
-};
 
-IntroTransition introTransition(const Globals& g, uint32_t key) {
+// The light show's "next snapshot" counter for the power-on session (stage.md
+// 3.2: 0 at boot, carried from song to song).
+size_t sessionLightCounter = 0;
+}  // namespace
+
+IntroTransition introTransition(const Globals& g, uint32_t key, const Disc* disc, const std::string& zone) {
     IntroTransition t;
     // debugintro plays as intro [C script Transition_SelectTransition].
-    static const char* const kNames[] = {"FastIntro", "Intro", "Encore", "Boss", "Practice", "Immediate", "RestartEncore", "RestartBoss"};
+    // Every Default_<name>_Transition a song starts with (gameplay-guitar.md 1's lead-in table).
+    static const char* const kNames[] = {"FastIntro", "Intro",      "Encore",       "Boss",     "Practice",           "Immediate",
+                                         "RestartEncore", "RestartBoss", "PreEncore", "PreBoss", "PreAerosmith", "Aerosmith_Entrance", "DMCIntro"};
     std::string name = "FastIntro";
     for (const char* n : kNames)
         if (key == qbkey::key(n)) name = n;
     if (key == qbkey::key("debugintro")) name = "Intro";
     t.fast = name == "FastIntro";
+    t.name = name;
     t.introProps = name == "FastIntro" || name == "RestartEncore" || name == "RestartBoss" ? "fastintro_sequence_props"
                    : name == "Practice"                                                  ? "practice_sequence_props"
                    : name == "Immediate"                                                 ? ""
                                                                                          : "intro_sequence_props";
     if (const qb::Value* d = g.find(qbkey::key("Default_" + name + "_Transition")); d && d->st)
         if (const qb::Value* tm = d->st->find(qbkey::key("time"))) t.ms = tm->number();
+    // The zone's own table's time (its QBs, not in the globals) [C: stage research r3 2.2].
+    // GD06_DEFAULT_TRANSITION_TIME=1 (development aid): Default_'s, as before.
+    if (disc && !zone.empty() && !SDL_getenv("GD06_DEFAULT_TRANSITION_TIME")) try {
+            const std::string path = "DATA/COMPRESSED/ZONES/" + zone + ".pak.xen";
+            if (disc->exists(path)) {
+                const auto pak = Pak::shared(*disc, path);
+                const uint32_t want = qbkey::key(zone + "_" + name + "_Transition");
+                for (const PakEntry& e : pak->entries()) {
+                    if (e.type != qbkey::key(".qb")) continue;
+                    auto [p, size] = pak->data(e);
+                    const qb::File f = qb::decode(p, size);
+                    if (const qb::Value* zt = f.find(want); zt && zt->type == qb::Type::Struct && zt->st)
+                        if (const qb::Value* tm = zt->st->find(qbkey::key("time"))) {
+                            t.ms = tm->number();
+                            // A camera prefix the zone's table sets at its start
+                            // (CameraCuts_SetArrayPrefix changenow at 1 ms: Nine Lives'
+                            // DMCIntro, 'cameras_dmcintro', its MOCAP01 shot on the
+                            // TRG_Geo_Camera rig) replaces the common table's
+                            // Transition_CameraCut of 0 ms [C data].
+                            if (const qb::Value* tab = zt->st->find(qbkey::key("ScriptTable")); tab && tab->type == qb::Type::Array && tab->arr)
+                                for (const qb::Value& e : tab->arr->values) {
+                                    const qb::Value* scr = e.st ? e.st->find(qbkey::key("scr")) : nullptr;
+                                    const qb::Value* at = e.st ? e.st->find(qbkey::key("time")) : nullptr;
+                                    const qb::Value* ps = e.st ? e.st->find(qbkey::key("params")) : nullptr;
+                                    if (!scr || scr->key != qbkey::key("CameraCuts_SetArrayPrefix") || !at || at->number() > 1 || !ps || !ps->st) continue;
+                                    if (const qb::Value* pre = ps->st->find(qbkey::key("prefix")); pre && pre->type == qb::Type::String && !pre->str.empty())
+                                        t.zoneCameras = pre->str;
+                                }
+                            break;
+                        }
+                }
+            }
+        } catch (const std::exception& ex) {
+            SDL_Log("transition: %s: %s", zone.c_str(), ex.what());
+        }
     if (const qb::Value* c = g.find(qbkey::key("Common_" + name + "_Transition")); c && c->st)
         if (const qb::Value* tab = c->st->find(qbkey::key("ScriptTable")); tab && tab->arr)
             for (const qb::Value& e : tab->arr->values)
@@ -63,8 +96,11 @@ IntroTransition introTransition(const Globals& g, uint32_t key) {
                     if (const qb::Value* scr = e.st->find(qbkey::key("scr")); scr && scr->key == qbkey::key("Transition_CameraCut"))
                         if (const qb::Value* ps = e.st->find(qbkey::key("params")); ps && ps->st)
                             if (const qb::Value* pre = ps->st->find(qbkey::key("prefix")); pre && !pre->str.empty()) t.cameras = pre->str;
+    if (!t.zoneCameras.empty()) t.cameras = t.zoneCameras;
     return t;
 }
+
+namespace {
 const SDL_Color kFretColors[5] = {{40, 200, 60, 255}, {220, 40, 40, 255}, {230, 210, 40, 255}, {40, 100, 230, 255}, {240, 130, 30, 255}};
 
 }  // namespace
@@ -81,10 +117,11 @@ std::shared_ptr<VenuePreload> VenuePreload::launch(const Disc& disc, const Globa
     p->startMs = startMs;
     auto snap = std::make_shared<Globals>(live);  // copied here, on the VM's thread
     p->globals = snap;
-    const IntroTransition intro = introTransition(*snap, transition);
+    p->zone = VenueStage::chooseZone(*snap);
+    const IntroTransition intro = introTransition(*snap, transition, &disc, p->zone);
     p->leadInMs = intro.ms;
     p->cameras = intro.cameras;
-    p->zone = VenueStage::chooseZone(*snap);
+    p->transitionName = intro.name;
     VenuePreload* raw = p.get();
     const Disc* d = &disc;
     p->work = std::async(std::launch::async, [raw, d] {
@@ -98,6 +135,7 @@ std::shared_ptr<VenuePreload> VenuePreload::launch(const Disc& disc, const Globa
                                     notes.end());
             auto st = std::make_unique<VenueStage>();
             st->setIntroCameras(raw->cameras);
+            st->setTransitionName(raw->transitionName);
             std::string err;
             if (st->start(*d, *raw->globals, raw->zone, *raw->chart, qbkey::key(raw->song), raw->leadInMs, nullptr, err, raw->startMs))
                 raw->stage = std::move(st);
@@ -128,9 +166,10 @@ bool SongScreen::start(const Disc& disc, const Globals& g, const SongInfo& song,
     song_ = song;
     startMs_ = setup.startMs;
     devilFinish_ = setup.devilFinish;
-    const IntroTransition intro = introTransition(g, setup.transition);
+    const IntroTransition intro = introTransition(g, setup.transition, &disc, SDL_getenv("GD06_NO_VENUE") ? std::string() : VenueStage::chooseZone(g));
     leadInMs_ = intro.ms;
     introCameras_ = intro.cameras;
+    transitionName_ = intro.name;
     introFast_ = intro.fast;
     introProps_ = intro.introProps;
     if (setup.transition) SDL_Log("song: transition %s, %.0f ms (%s)", introCameras_.c_str(), leadInMs_, intro.fast ? "fast" : "full");
@@ -147,9 +186,8 @@ bool SongScreen::start(const Disc& disc, const Globals& g, const SongInfo& song,
         error = e.what();
         return false;
     }
-    for (const char* t : {"Default_SongWon_Transition"})
-        if (const qb::Value* tr = g.find(qbkey::key(t)); tr && tr->st)
-            if (const qb::Value* tm = tr->st->find(qbkey::key("time"))) transitionMs_ = tm->number();
+    transitionMs_ = SongEnd::wonTransitionMs(g);
+    lostMs_ = SongEnd::lostTransitionMs(g);
     if (!tuning_.load(g)) {
         error = "the gameplay tuning is incomplete";
         return false;
@@ -161,6 +199,9 @@ bool SongScreen::start(const Disc& disc, const Globals& g, const SongInfo& song,
     // The players and the rules between them (game/match.h).
     MatchSetup ms;
     ms.mode = setup.mode;
+    ms.coopNetworkDeploy = setup.coopNetworkDeploy;
+    ms.coopCareer = setup.coopCareer;
+    ms.training = setup.training;
     ms.players = players;
     ms.difficulty = setup.difficulty;
     for (int i = 0; i < 2; ++i) ms.part[size_t(i)] = setup.rhythm[size_t(i)] ? Part::Rhythm : Part::Guitar;
@@ -171,15 +212,59 @@ bool SongScreen::start(const Disc& disc, const Globals& g, const SongInfo& song,
     ms.useCoopTracks = song.useCoopNotetracks;
     ms.endCredits = setup.endCredits;
     ms.suddenDeath = setup.suddenDeath;
+    if (setup.suddenDeath) {
+        // The saved hands (save_current_powerups_pN, save_num_powerups of
+        // playerN_status), given back at the intro's HUD move: current_starttime
+        // + current_intro.hud_move_time (restore_saved_powerups, notes Round 16).
+        for (int p = 0; p < 2; ++p) {
+            const qb::Value* arr = g.find(qbkey::key(p ? "save_current_powerups_p2" : "save_current_powerups_p1"));
+            const qb::Value* ps = g.find(qbkey::key(p ? "player2_status" : "player1_status"));
+            const qb::Value* num = ps && ps->st ? g.field(*ps->st, qbkey::key("save_num_powerups")) : nullptr;
+            const int count = num ? int(num->number()) : 0;
+            for (int i = 0; arr && arr->arr && i < count && size_t(i) < arr->arr->values.size(); ++i)
+                ms.savedCards[size_t(p)].push_back(int(arr->arr->values[size_t(i)].number()));
+        }
+        const qb::Value* ci = g.find(qbkey::key("current_intro"));
+        const qb::Value* hud = ci && ci->st ? g.field(*ci->st, qbkey::key("hud_move_time")) : nullptr;
+        ms.savedCardsAtMs = setup.startMs + (hud ? double(hud->number()) : 0.0);
+    }
     ms.startHealth = setup.startHealth;
     ms.autoplayFires = setup.autoplayFires;
     ms.startMs = startMs_;
-    // input_offset = time_input_offset (the song's input_offset; the 360's
-    // default -66 ms is left out, D7) - lag_calibration [C script gem_scroller].
-    ms.inputOffsetMs = float(song.inputOffset - setup.lagMs);
+    // input_offset = time_input_offset (default_input_offset, Enhanced >
+    // Timing Offset: 0 by default, the 360's -66 there, D18; + the song's
+    // input_offset) - lag_calibration; gem_offset = default_gem_offset (the
+    // same setting) + the song's gem_offset [C scripts call_startup_scripts,
+    // gem_scroller; notes Round 23].
+    double timing = setup.timingOffsetMs;
+    if (timing != 0 && setup.slowedTraining) {
+        const qb::Value* v = g.find(qbkey::key("xenon_practice_mode_geminput_offset"));
+        timing += v && (v->type == qb::Type::Float || v->type == qb::Type::Int) ? double(v->number()) : 53.0;
+    }
+    SDL_Log("song: timing offset %.1f ms (Enhanced %.1f%s)", timing, setup.timingOffsetMs,
+            setup.slowedTraining ? (setup.timingOffsetMs != 0 ? ", slowed training + practice offset" : ", slowed training, none at 0") : "");
+    ms.inputOffsetMs = float(timing + song.inputOffset - setup.lagMs);
+    ms.gemOffsetMs = timing + song.gemOffset;
+    ms.lagCalibration = setup.lagMs - setup.audioOffsetMs;  // the stored lag_calibration (the app adds the audio delay)
+    whammyRest_ = setup.whammyRest;
+    ms.speed = std::clamp(setup.speed, 0.1f, 1.0f);
+    ms.random = setup.random;
     drawOffsetMs_ = setup.drawOffsetMs();
     match_ = std::make_unique<Match>();
     if (!match_->start(chart_, tuning_, &g, ms, setup.bossProps, error)) return false;
+    // gem_scroller's gem_offset, as the Match leads its gems with it (notes
+    // Round 23): the gem lead's offset part, so the highway's gems and fret
+    // bars and the band's iterators use the very same value.
+    for (size_t p = 0; p < 2; ++p) {
+        const int d = std::clamp(ms.difficulty[p], 0, 3);
+        gemOffsetMs_[p] = gemLeadMs(&g, d, twoPlayers_, ms.lagCalibration, ms.gemOffsetMs) - gemLeadMs(&g, d, twoPlayers_, 0, 0.0);
+    }
+    SDL_Log("song: gem_offset %.1f / %.1f ms (gems, fret bars, band iterators)", gemOffsetMs_[0], gemOffsetMs_[1]);
+    // p2_faceoff only (faceoff_volumes_init): the guitar volume walk over
+    // each player's sections at check_time_early x 1000 + the input offset.
+    faceOffVolumeOn_ = ms.mode == GameMode::FaceOff;
+    faceOffVolume_ = faceOffVolumeOn_ ? FaceOffVolume(chart_.faceOffP1, chart_.faceOffP2, double(tuning_.checkTimeEarly) * 1000.0 + ms.inputOffsetMs)
+                                      : FaceOffVolume();
     player_ = &match_->player(0);
     if (match_->lastNoteEndMs() <= 0) {
         error = song.name + " has no " + difficultyName(difficulty_) + " chart for this mode";
@@ -191,38 +276,45 @@ bool SongScreen::start(const Disc& disc, const Globals& g, const SongInfo& song,
     // scroller's starttime is the transition's start), then Song_Win_Delay
     // seconds, then song_won [C scripts win_song, get_song_end_time,
     // get_song_end_time_for_array, start_gem_scroller; data Song_Win_Delay = 2].
-    songEndMs_ = 2.0;
-    for (Part p : {Part::Guitar, Part::Rhythm, Part::GuitarCoop, Part::RhythmCoop}) {
-        if ((p == Part::GuitarCoop || p == Part::RhythmCoop) && !song.useCoopNotetracks) continue;
-        const std::vector<ChartNote>& n = chart_.notes(p, 3);
-        if (!n.empty()) songEndMs_ = std::max(songEndMs_, double(n.back().time) + double(n.back().length));
-    }
-    // A chart without expert arrays: the port's own notes' end [I: GH3's are all there].
-    songEndMs_ = std::max(songEndMs_, match_->lastNoteEndMs());
-    {
-        const qb::Value* d = g.find(qbkey::key("Song_Win_Delay"));
-        winDelayMs_ = (d && (d->type == qb::Type::Int || d->type == qb::Type::Float) ? double(d->number()) : 2.0) * 1000.0;
-    }
+    // The end time E (gameplay-guitar.md 8; SongEnd, shared with --replay).
+    songEndMs_ = SongEnd::endTimeMs(chart_, song.useCoopNotetracks);
+    // A chart without expert arrays (E 2 ms): the port's own notes' end [I: GH3's are all there].
+    if (songEndMs_ <= 2.0) songEndMs_ = std::max(songEndMs_, match_->lastNoteEndMs());
+    winDelayMs_ = SongEnd::winDelayMs(g);
     if (twoPlayers_) hud2pOk_ = hud2p_.init(g, *match_);
     // Each player's highway: its character's sys_<name>_1_highway material
     // (player_status.highway_material, set by create_guitarist), else the
     // global fallback [C scripts create_guitarist, setup_highway].
     if (textures) {
-        if (uint32_t t = highwayTexture(disc, g, *textures, 0, setup.bossProps)) highway_.setSurfaceTexture(t);
+        if (uint32_t t = highwayTexture(disc, g, *textures, 0, setup.bossProps, qbkey::key(song.name))) highway_.setSurfaceTexture(t);
         if (twoPlayers_)
-            if (uint32_t t = highwayTexture(disc, g, *textures, 1, setup.bossProps)) highway2_.setSurfaceTexture(t);
+            if (uint32_t t = highwayTexture(disc, g, *textures, 1, setup.bossProps, qbkey::key(song.name))) highway2_.setSurfaceTexture(t);
     }
     // The intro counts from current_starttime; the scroller's first frame is
     // the transition's time (fastintro 3000 ms) before it [C start_gem_scroller].
     const double first = startMs_ - leadInMs_;
     hud_.setStart(startMs_);
     hud2p_.setStart(startMs_);
+    {
+        // current_intro's times (screens.md 4: intro / fastintro / practice / immediate sequence props).
+        IntroTimes it;
+        if (const qb::Value* ip = g.find(qbkey::key(introProps_.c_str())); ip && ip->st) {
+            auto num = [&](const char* k, double d) {
+                const qb::Value* v = ip->st->find(qbkey::key(k));
+                return v && (v->type == qb::Type::Int || v->type == qb::Type::Float) ? double(v->number()) : d;
+            };
+            it.highwayStart = num("highway_start_time", it.highwayStart), it.rippleStart = num("button_ripple_start_time", it.rippleStart);
+            it.ripplePer = num("button_ripple_per_button_time", it.ripplePer), it.hudStart = num("hud_start_time", it.hudStart);
+            it.hudMove = num("hud_move_time", it.hudMove);
+        }
+        hud_.setIntro(it), hud2p_.setIntro(it), highway_.setIntro(it), highway2_.setIntro(it);
+    }
     for (int p = 0; p < players; ++p) {
         Highway2D& hw = p == 0 ? highway_ : highway2_;
         hw.setStart(startMs_, first);
         hw.setLefty(setup.lefty[size_t(p)] && !(setup.mode == GameMode::Boss && p == 1));
         hud2p_.setLefty(p, setup.lefty[size_t(p)]);
-        hw.setGemOffset(song.gemOffset);  // gem_offset = default (0 on PC, D7) + the song's [C script gem_scroller]
+        hw.setGemOffset(gemOffsetMs_[size_t(p)]);  // the Match's gem_offset (notes Round 23) [C script gem_scroller]
     }
     // devil_finish: player 2's gem container at x 1000 (off screen) [C script setup_highway].
     if (devilFinish_ && twoPlayers_) highway2_.setContainerX(1000);
@@ -238,7 +330,15 @@ bool SongScreen::start(const Disc& disc, const Globals& g, const SongInfo& song,
                     else if (const qb::Value* gs = g.find(at->key); gs && (gs->type == qb::Type::String || gs->type == qb::Type::WString))
                         by = gs->str;
                 }
-        intro_.setup(song.title, by, song.artist, startMs_, first, introFast_ ? -6700.0 : -6500.0);
+        // get_song_artist (with_year defaults to 1): artist + the songlist's
+        // year string (', 1979') [C script get_song_artist, intro_song_info].
+        std::string artist = song.artist;
+        if (const qb::Value* props = g.find(qbkey::key("gh3_songlist_props")); props && props->st)
+            if (const qb::Value* ss = g.field(*props->st, qbkey::key(song.name)); ss && ss->st)
+                if (const qb::Value* y = g.field(*ss->st, qbkey::key("year"));
+                    y && (y->type == qb::Type::String || y->type == qb::Type::WString))
+                    artist += y->str;
+        intro_.setup(song.title, by, artist, startMs_, first, introFast_ ? -6700.0 : -6500.0);
     }
     if (!highwayOk_) SDL_Log("highway: the 2D highway's tables are missing; the debug highway is drawn");
     auto stream = SongStream::open(disc, song.name, error);
@@ -273,6 +373,13 @@ bool SongScreen::start(const Disc& disc, const Globals& g, const SongInfo& song,
         tracks[size_t(4 + c)].buss = bandBuss;
     }
     mixer.play(std::move(stream), std::move(tracks), leadInMs_);
+    // Face-off: one guitar instance per player (notes Round 15), both at
+    // volume 100 to start (faceoff_volumes_init).
+    if (faceOffVolumeOn_) {
+        mixer.setGuitarDuet(true);
+        faceOffVolume_.init();
+        applyFaceOffVolume(mixer);
+    }
     // Practice's speed: the streams and the song clock (so the gems, the
     // venue and the intro) run at it [C script start_gem_scroller: setslomo].
     speed_ = std::clamp(setup.speed, 0.1f, 1.0f);
@@ -294,7 +401,7 @@ bool SongScreen::start(const Disc& disc, const Globals& g, const SongInfo& song,
             // The preload (VenuePreload) when it is this song's, zone and intro.
             if (preload_->work.valid()) preload_->work.wait();
             if (preload_->stage && preload_->song == song.name && preload_->zone == zone && preload_->leadInMs == leadInMs_ &&
-                preload_->cameras == introCameras_ && preload_->endMs == setup.endMs && preload_->startMs == startMs_)
+                preload_->cameras == introCameras_ && preload_->transitionName == transitionName_ && preload_->endMs == setup.endMs && preload_->startMs == startMs_)
                 venue_ = std::move(preload_->stage);
             else
                 preload_.reset();
@@ -303,13 +410,58 @@ bool SongScreen::start(const Disc& disc, const Globals& g, const SongInfo& song,
             venue_ = std::make_unique<VenueStage>();
             std::string verr;
             venue_->setIntroCameras(introCameras_);
+            venue_->setTransitionName(transitionName_);
             if (!venue_->start(disc, g, zone, chart_, qbkey::key(song.name), leadInMs_, nullptr, verr, startMs_)) {
                 SDL_Log("venue: %s", verr.c_str());
                 venue_.reset();
             }
         }
+        // The light show's snapshot counter carries over from the previous song (stage.md 3.2).
+        if (venue_ && sessionLightCounter != 0) venue_->restartLights(g, chart_, sessionLightCounter);
+        if (venue_) venue_->setGemOffset(gemOffsetMs_[0]);  // the band's and the drum kicks' iterators (notes Round 23)
+        // Diagnostic: GD06_FIXCAM="px,py,pz,lx,ly,lz,fov" holds the camera at p
+        // looking at l (frames one band member for side-by-side checks).
+        if (const char* fc = std::getenv("GD06_FIXCAM"); fc && venue_) {
+            float v[7] = {0, 0, 0, 0, 0, 1, 40};
+            if (std::sscanf(fc, "%f,%f,%f,%f,%f,%f,%f", &v[0], &v[1], &v[2], &v[3], &v[4], &v[5], &v[6]) >= 6) {
+                venue::CamPose cam;
+                cam.pos = {v[0], v[1], v[2]};
+                cam.fov = v[6];
+                float f[3] = {v[3] - v[0], v[4] - v[1], v[5] - v[2]};
+                const float l = std::sqrt(f[0] * f[0] + f[1] * f[1] + f[2] * f[2]);
+                for (float& c : f) c /= l;
+                float r[3] = {f[2], 0, -f[0]};  // the camera's +z forward, +y up, -x right (as app.cpp's backdrop)
+                const float rl = std::sqrt(r[0] * r[0] + r[2] * r[2]);
+                r[0] /= rl, r[2] /= rl;
+                const float u[3] = {f[1] * r[2] - f[2] * r[1], f[2] * r[0] - f[0] * r[2], f[0] * r[1] - f[1] * r[0]};
+                const float m00 = r[0], m11 = u[1], m22 = f[2];
+                float q[4];
+                const float tr = m00 + m11 + m22;
+                if (tr > 0) {
+                    const float sq = std::sqrt(tr + 1.0f) * 2;
+                    q[3] = 0.25f * sq, q[0] = (u[2] - f[1]) / sq, q[1] = (f[0] - r[2]) / sq, q[2] = (r[1] - u[0]) / sq;
+                } else if (m00 > m11 && m00 > m22) {
+                    const float sq = std::sqrt(1.0f + m00 - m11 - m22) * 2;
+                    q[3] = (u[2] - f[1]) / sq, q[0] = 0.25f * sq, q[1] = (u[0] + r[1]) / sq, q[2] = (f[0] + r[2]) / sq;
+                } else if (m11 > m22) {
+                    const float sq = std::sqrt(1.0f + m11 - m00 - m22) * 2;
+                    q[3] = (f[0] - r[2]) / sq, q[0] = (u[0] + r[1]) / sq, q[1] = 0.25f * sq, q[2] = (f[1] + u[2]) / sq;
+                } else {
+                    const float sq = std::sqrt(1.0f + m22 - m00 - m11) * 2;
+                    q[3] = (r[1] - u[0]) / sq, q[0] = (f[0] + r[2]) / sq, q[1] = (f[1] + u[2]) / sq, q[2] = 0.25f * sq;
+                }
+                cam.rot = {q[0], q[1], q[2], q[3]};
+                venue_->setFixedCamera(&cam);
+            }
+        }
     }
-    stepMs_ = startMs_ - leadInMs_;
+    // The song timer: (start time - transition time) / 1000 s, held there
+    // through the setup (gameplay-guitar.md 1).
+    timerS_ = (startMs_ - leadInMs_) / 1000.0;
+    stepMs_ = timerS_ * 1000.0;
+    // The song's end chain (SongEnd, shared with --replay), from the timer's start.
+    songEnd_.start(songEndMs_, startMs_ - leadInMs_, winDelayMs_, transitionMs_);
+    songEnd_.setBattle(match_ && match_->mode() == GameMode::Battle);  // the sudden-death song end (notes Round 17)
     if (twoPlayers_)
         SDL_Log("song %s (%s): %s, %s / %s%s", song.name.c_str(), song.title.c_str(), gameModeName(setup.mode), difficultyName(difficulty_),
                 difficultyName(setup.difficulty[1]), setup.suddenDeath ? ", sudden death" : "");
@@ -350,17 +502,20 @@ void SongScreen::apply(const InputEvent& e) {
 }
 
 void SongScreen::tick(double nowMs, Mixer& mixer) {
-    // The judge runs on its own fixed 60 Hz steps up to the song clock, so
-    // any frame rate plays the same (guidelines: frame-rate independence).
-    // The steps' wall clock, for the frets and strums each one takes (W12F-16).
-    const uint64_t tickNs = SDL_GetTicksNS();
-    while (stepMs_ + kStepMs <= nowMs) {
-        stepMs_ += kStepMs;
-        inputs_.drain(InputSteps::stepWallNs(tickNs, nowMs, stepMs_, speed_), [&](const InputEvent& e) { apply(e); });
+    // One input-logic and judge pass per frame, at this frame's song time
+    // (gameplay-guitar.md 1, MATCH G-34): the controller as read this frame
+    // (every fret / strum event up to now), the step the timer just took.
+    lastTickSteps_ = 0;
+    const double stepDt = nowMs - stepMs_;
+    if (stepDt <= 0) return;  // paused: the timer did not move
+    {
+        stepMs_ = nowMs;
+        ++lastTickSteps_;
+        inputs_.drain(SDL_GetTicksNS(), [&](const InputEvent& e) { apply(e); });
         // Decided (a fail, a KO, a boss beaten): the gem scroller stops [C
         // kill_gem_scroller]. Won: nothing is left to judge (a walk's forced
         // end stops the judge too); play_outro kills the song's iterators [C].
-        if (match_->outcome() != Match::Outcome::None || won_) continue;
+        if (match_->outcome() != Match::Outcome::None || won_) return;
         std::array<FrameInput, 2> in{};
         for (size_t p = 0; p < 2; ++p) {
             in[p].frets = held_[p];
@@ -369,15 +524,28 @@ void SongScreen::tick(double nowMs, Mixer& mixer) {
             barStrum_[p] = false;
             in[p].starPower = star_[p];
             in[p].tilt = tilt_[p];
-            in[p].whammy = whammy(int(p));
+            // A device with a tilt sensor (the guitar's tilt, a gamepad's right
+            // stick Y) feeds its raw axis; the judge's rule then decides
+            // (gameplay-guitar.md 11: 3 frames at -1.0), not the input layer's.
+            in[p].tiltDevice = tiltHas_[p];
+            in[p].tiltValue = tiltHas_[p] ? tiltReading(tiltRy_[p]) : 0.0f;
+            // The judge takes the 360's raw axis, pressed = negative (the
+            // lab's bar rests at 0 and goes to -32768): the live bar (0 rest
+            // .. 1 pressed; key, gamepad or guitar) is fed negated, so the
+            // dead zone leaves the rest "pushed" for the battle Whammy repair
+            // and a press moves rightx down (Round 28 1).
+            in[p].whammy = liveWhammyAxis(whammy(int(p)));
+            in[p].whammyRest = whammyRest_[p];
             strum_[p] = false;
         }
-        match_->frame(stepMs_, kStepMs, in);
+        match_->frame(stepMs_, stepDt, in);
+        // The face-off volume walk runs in the per-frame update, before this
+        // frame's hit / miss writes (notes Round 15).
+        if (faceOffVolumeOn_) faceOffVolume_.step(stepMs_);
         for (int p = 0; p < match_->players(); ++p) shownHeld_[size_t(p)] = match_->shownInput(p).frets;
-        if (venue_) {
-            perf::Scope ps(perf::VenueUpdate);
-            venue_->update(stepMs_, player_->stats().health, match_->players() == 1 && player_->stats().starPowerActive);
-        }
+        // The venue's update (the band's animation and physics) waits for
+        // the frame's physics step, after the scripts (boot.md 4.5 steps 3, 4: physics()).
+        if (venue_) venueSteps_.push_back({stepMs_, player_->stats().health, match_->players() == 1 && player_->stats().starPowerActive});
         // star_power_on<p>: the player's band member's guitarist_idle handler
         // (handle_star_power) [C scripts guitarist_idle, handle_star_power].
         for (int p = 0; p < match_->players() && p < 2; ++p) {
@@ -393,7 +561,7 @@ void SongScreen::tick(double nowMs, Mixer& mixer) {
         for (int p = 0; p < match_->players(); ++p) {
             Player& pl = match_->player(p);
             Highway2D& hw = p == 0 ? highway_ : highway2_;
-            hw.step(pl.stats(), stepMs_, kStepMs, match_->battleMode(), twoModes);
+            hw.step(pl.stats(), stepMs_, stepDt, match_->battleMode(), twoModes);
             hw.stepTails(pl, match_->track(p), stepMs_, whammy(p), !match_->battleMode());
             const bool other = match_->mode() == GameMode::Coop || match_->mode() == GameMode::Boss;
             for (const PlayerEvent& ev : pl.events()) {
@@ -401,7 +569,12 @@ void SongScreen::tick(double nowMs, Mixer& mixer) {
                     venue_->playerNote(stepMs_, ev.kind == PlayerEvent::Kind::Hit,
                                        size_t(ev.note) < match_->track(0).notes.size() ? uint8_t(match_->track(0).notes[size_t(ev.note)].frets) : 0);
                 const bool hit = ev.kind == PlayerEvent::Kind::Hit;
-                if (hit || ev.kind == PlayerEvent::Kind::Miss || ev.kind == PlayerEvent::Kind::Overstrum) {
+                if (faceOffVolumeOn_) {
+                    // The same per-player guitar_volume as the section walk; last write wins.
+                    if (hit) faceOffVolume_.hit(p);
+                    else if (ev.kind == PlayerEvent::Kind::Miss) faceOffVolume_.miss(p);
+                    else if (ev.kind == PlayerEvent::Kind::Overstrum) faceOffVolume_.overstrum(p);
+                } else if (hit || ev.kind == PlayerEvent::Kind::Miss || ev.kind == PlayerEvent::Kind::Overstrum) {
                     if (p == 1 && other) mixer.setGuitar2Audible(hit);
                     else mixer.setGuitarAudible(hit);
                 }
@@ -414,6 +587,7 @@ void SongScreen::tick(double nowMs, Mixer& mixer) {
                     hw.noteHit(match_->track(p).notes[size_t(ev.note)].frets, shownHeld_[size_t(p)], stepMs_, pl.stats().starPowerActive);
             }
         }
+        if (faceOffVolumeOn_) applyFaceOffVolume(mixer);
         // Battle / boss: the scripts that move gem_container<p>: shake_highway
         // (Amp Overload), then hammer_highway for an attack's hit on that
         // player (-/+70, 50; 0.1 s) and Death Drain's bites (0, 30; 0.01 s)
@@ -436,6 +610,21 @@ void SongScreen::tick(double nowMs, Mixer& mixer) {
 }
 
 bool SongScreen::frame(Canvas& canvas, Mixer& mixer, const TextureCache* textures) {
+    advance(canvas, mixer, float(kStepMs / 1000.0));
+    physics();
+    return finish(canvas, mixer, textures);
+}
+
+void SongScreen::physics() {
+    lastPhysicsSteps_ = int(venueSteps_.size());
+    if (!venue_) return venueSteps_.clear();
+    perf::Scope ps(perf::VenueUpdate);
+    for (const VenueStep& v : venueSteps_) venue_->update(v.ms, v.health, v.starPower);
+    venueSteps_.clear();
+    sessionLightCounter = venue_->lights().counter();
+}
+
+void SongScreen::advance(Canvas& canvas, Mixer& mixer, float deltaS) {
     if (holdClock_) {
         holdClock_ = false;
         std::string verr;
@@ -444,16 +633,41 @@ bool SongScreen::frame(Canvas& canvas, Mixer& mixer, const TextureCache* texture
             venue_.reset();
         }
         mixer.setPaused(false);
-        // The intro, encore and boss transitions' play_intro_anims (not the
-        // fast intro's or practice's) [C data Common_*_Transition].
-        if (venue_ && (introCameras_ == "cameras_intro" || introCameras_ == "cameras_encore" || introCameras_ == "cameras_boss"))
+        // The intro, encore, boss, Aerosmith entrance and dmcintro transitions'
+        // play_intro_anims (not the fast intro's or practice's) [C data Common_*_Transition].
+        if (venue_ && (introCameras_ == "cameras_intro" || introCameras_ == "cameras_encore" || introCameras_ == "cameras_boss" ||
+                       transitionName_ == "Aerosmith_Entrance" || transitionName_ == "DMCIntro"))
             venue_->introAnims(startMs_ - leadInMs_, twoPlayers_ && match_->mode() == GameMode::Coop);
     }
     // The mixer's clock already runs from -leadIn (Mixer::songTimeMs: the
     // lead-in's silent frames before the song's first sample): the song's
     // time is it plus the start. It subtracted the lead-in a second time,
     // so the music played 3 s (then, with the 8 s intro, 8 s) ahead of the gems.
-    const double now = mixer.frameTimeMs() + startMs_;
+    // The song timer: + the frame's delta, once per frame, nothing else
+    // (no audio clock). [Assumed (UNKNOWN in gameplay-guitar.md 1): the step
+    // is the delta times the slow motion (practice's speed), and the first
+    // step is taken on the song's first frame after the loading screen's removal.]
+    // (The song-won transition over, the original's scripts pause the game
+    // and the timer stops, gameplay-guitar.md 8: here the app's pause gives
+    // the 0 delta; SongEnd::timerRuns models it for --replay, which has no
+    // scripts. Stopping it here stalls our won flow's scripts, which run on
+    // this timer.)
+    timerS_ += double(deltaS);
+    const double now = timerS_ * 1000.0;
+    // The audio follows the timer: ahead by more than 20 ms (a long frame,
+    // its delta capped), it waits until the timer reaches it.
+    // (Not while the song is paused: deltaS 0, the pause menu owns the mixer.)
+    if (deltaS > 0) {
+        const double audio = mixer.songTimeMs() + startMs_;
+        if (audio - now > 20.0) {
+            if (!audioHeld_) ++audioHolds_;
+            mixer.setPaused(true), audioHeld_ = true;
+        } else if (audioHeld_ && audio <= now) {
+            mixer.setPaused(false), audioHeld_ = false;
+        } else if (audioHeld_) {
+            mixer.setPaused(true);  // a resume from the pause menu let it go on
+        }
+    }
     // The first gem's arrival against the clocks (walk practice's sync check):
     // the frame clock where it reaches its time, the wall clock since the
     // first frame scaled by the speed, and the audio's own clock.
@@ -486,10 +700,32 @@ bool SongScreen::frame(Canvas& canvas, Mixer& mixer, const TextureCache* texture
         perf::Scope ps(perf::SongTick);
         tick(now, mixer);
     }
+    // The song end's script waits: one step a game frame, after the judge
+    // (gameplay-guitar.md 8). Not in practice (its section end ends it) nor
+    // once the song is decided (failed, a KO).
+    // A failed song: the song-lost transition from the next frame, as --replay
+    // runs it (SongEnd::failed, MATCH G-28). Here the timer stop stays with the
+    // scripts (GuitarEvent_SongFailed_Spawned's pausegame after Transition_Wait,
+    // which waits on the song time itself), so SongEnd only keeps the count.
+    if (!practiceEnd_) {
+        // A boss KO: pause, the 0.2 s wait, then the song-lost transition (notes Round 30 5).
+        if (match_->outcome() == Match::Outcome::Failed && !lostStarted_ && match_->mode() == GameMode::Boss) lostStarted_ = true, songEnd_.bossKo(lostMs_, deltaS);
+        else if (match_->outcome() == Match::Outcome::Failed && !lostStarted_) lostStarted_ = true, songEnd_.failed(lostMs_, now / 1000.0);
+        // A battle KO: the song-won transition from this frame (notes Round 19).
+        else if (match_->mode() == GameMode::Battle && match_->outcome() != Match::Outcome::None && match_->outcome() != Match::Outcome::Failed && !lostStarted_) lostStarted_ = true, songEnd_.battleKo(now / 1000.0);
+        else if (match_->outcome() == Match::Outcome::None || lostStarted_) songEnd_.frame(deltaS, *match_, now / 1000.0);
+    }
+}
+
+bool SongScreen::finish(Canvas& canvas, Mixer& mixer, const TextureCache* textures) {
+    (void)mixer;
+    const double now = lastMs_;
     draw(canvas, now, textures);
     // GD06_END_AT=<song ms> / GD06_FAIL_AT=<song ms>: end (win) or fail the song then (walk tests).
-    static const double endAt = SDL_getenv("GD06_END_AT") ? std::atof(SDL_getenv("GD06_END_AT")) : walkEndMs_;
-    static const double failAt = SDL_getenv("GD06_FAIL_AT") ? std::atof(SDL_getenv("GD06_FAIL_AT")) : walkFailMs_;
+    // Per song: a walk's end / fail times change between songs (battle_sd's
+    // sudden-death retry runs with none); the env overrides stay fixed.
+    const double endAt = SDL_getenv("GD06_END_AT") ? std::atof(SDL_getenv("GD06_END_AT")) : walkEndMs_;
+    const double failAt = SDL_getenv("GD06_FAIL_AT") ? std::atof(SDL_getenv("GD06_FAIL_AT")) : walkFailMs_;
     if (failAt >= 0 && now >= failAt && finishedAt_ < 0) forcedFail_ = true, finishedAt_ = now;
     // A walk's forced end: the song's end marker and its delay at once.
     if (endAt >= 0 && now >= endAt && finishedAt_ < 0) forcedEnd_ = true;
@@ -498,7 +734,11 @@ bool SongScreen::frame(Canvas& canvas, Mixer& mixer, const TextureCache* texture
     // win_song]; practice: the section's end, then the screen's end 2 s later.
     bool justWon = false;
     if (finishedAt_ < 0 && practiceEnd_ && now >= songEndMs_) finishedAt_ = now;
-    if (finishedAt_ < 0 && (forcedEnd_ || now >= songEndMs_ + winDelayMs_)) won_ = justWon = true, finishedAt_ = now;
+    // (SongEnd: song_won, and the song-won transition's star power reset.)
+    if (finishedAt_ < 0 && !practiceEnd_) {
+        if (forcedEnd_) songEnd_.forceWon();
+        if (songEnd_.won()) won_ = justWon = true, finishedAt_ = now;
+    }
     // The song's end: GH3 plays the SongWon / SongLost transition over the
     // venue (play_outro: the HUD and the gems gone; the band's win / lose
     // stance, cameras_win / cameras_lose) for its time, then the results [C
@@ -664,12 +904,38 @@ void SongScreen::draw(Canvas& c, double now, const TextureCache* textures) {
     }
 }
 
-uint32_t SongScreen::highwayTexture(const Disc& disc, const Globals& g, TextureCache& tex, int p, uint32_t bossProps) const {
-    // player_status.character_id -> the musician profile (find_profile_by_id:
-    // the profile whose name's key is the id), outfit / style -> the body
-    // Guitarist_<name>_Outfit<o>_Style<s>, whose pak holds the material
-    // sys_<name>_1_highway; a boss's player 2 is its character_profile, outfit
-    // 1 style 1 [C scripts create_guitarist, start_gem_scroller].
+void SongScreen::setGuitaristAssetContext(Globals& g, uint32_t songKey) {
+    // create_band_member: `if (name = Guitarist) change guitarist_asset_context
+    // = <assetcontext>`, the body's musician_body entry's asset_context (0 when
+    // it has none) [C scripts create_band_member, load_musician_pak_file].
+    uint32_t ctx = 0;
+    std::string who = "-";
+    for (const band::Member& m : band::chooseBand(g, VenueStage::chooseZone(g), songKey))
+        if (m.role == band::Role::Guitarist) {
+            if (const qb::Struct* b = band::bodyDesc(g, m.body))
+                if (const qb::Value* ac = b->find(qbkey::key("asset_context")))
+                    ctx = ac->type == qb::Type::String || ac->type == qb::Type::WString ? qbkey::key(ac->str) : ac->key;
+            who = qbkey::name(m.body);
+            break;
+        }
+    qb::Value* v = g.ensure(qbkey::key("guitarist_asset_context"));
+    *v = qb::Value{};
+    v->type = qb::Type::Key;
+    v->key = ctx;
+    SDL_Log("song: guitarist_asset_context %s (%s)", ctx ? qbkey::name(ctx).c_str() : "0", who.c_str());
+}
+
+uint32_t SongScreen::highwayTexture(const Disc& disc, const Globals& g, TextureCache& tex, int p, uint32_t bossProps,
+                                    uint32_t songKey) const {
+    // The player's guitarist as create_guitarist_profile leaves it in
+    // player_status (character_id, outfit, style): a song whose band forces
+    // its guitarist (aerosmith_band: JoeP, his per-venue style) overrides the
+    // player's pick; a boss's player 2 is its character_profile, outfit 1
+    // style 1. create_guitarist then takes the profile's `highway` (when not
+    // 'standard'), else its name, as <h>: the body
+    // Guitarist_<h>_Outfit<o>_Style<s>, whose pak holds the material
+    // sys_<h>_1_highway [C scripts create_guitarist_profile, create_guitarist,
+    // start_gem_scroller] (issue #200: the player's pick was read, not JoeP).
     auto structOf = [&g](uint32_t k) -> const qb::Struct* {
         const qb::Value* v = g.find(k);
         return v && v->st ? v->st.get() : nullptr;
@@ -679,24 +945,39 @@ uint32_t SongScreen::highwayTexture(const Disc& disc, const Globals& g, TextureC
         if (v->type == qb::Type::String || v->type == qb::Type::WString) return qbkey::key(v->str);
         return v->key;
     };
-    auto numOf = [](const qb::Value* v) { return v && (v->type == qb::Type::Int || v->type == qb::Type::Float) ? v->number() : 1.0f; };
-    const qb::Struct* ps = structOf(qbkey::key(p ? "player2_status" : "player1_status"));
-    uint32_t charId = ps ? keyOf(g.field(*ps, qbkey::key("character_id"))) : 0;
-    int outfit = ps ? std::max(1, int(numOf(g.field(*ps, qbkey::key("outfit"))))) : 1;
-    int style = ps ? std::max(1, int(numOf(g.field(*ps, qbkey::key("style"))))) : 1;
-    if (p == 1 && bossProps)
-        if (const qb::Struct* b = structOf(bossProps))
-            if (const qb::Value* cp = g.field(*b, qbkey::key("character_profile"))) charId = keyOf(cp), outfit = style = 1;
+    auto strOf = [](const qb::Value* v) {
+        return v && (v->type == qb::Type::String || v->type == qb::Type::WString) ? v->str : std::string();
+    };
     const qb::Struct* prof = nullptr;
-    if (const qb::Value* a = g.find(qbkey::key("musician_profiles")); a && a->arr)
-        for (const qb::Value& e : a->arr->values)
-            if (e.st)
-                if (const qb::Value* n = e.st->find(qbkey::key("name")); n && keyOf(n) == charId) prof = e.st.get();
+    int outfit = 1, style = 1;
+    if (p == 1 && bossProps) {
+        if (const qb::Struct* b = structOf(bossProps))
+            if (const qb::Value* cp = g.field(*b, qbkey::key("character_profile"))) {
+                const uint32_t charId = keyOf(cp);
+                if (const qb::Value* a = g.find(qbkey::key("musician_profiles")); a && a->arr)
+                    for (const qb::Value& e : a->arr->values)
+                        if (e.st && keyOf(e.st->find(qbkey::key("name"))) == charId) prof = e.st.get();
+            }
+    } else {
+        // chooseBand resolves the band override; its guitarist(s): one player
+        // the Guitarist; two players the one at guitarist_player<p+1>.
+        const bool two = twoPlayers_;
+        const std::string want = two ? (p == 0 ? "guitarist_player1" : "guitarist_player2") : "";
+        for (const band::Member& m : band::chooseBand(g, VenueStage::chooseZone(g), songKey)) {
+            const bool hit = two ? m.waypoint == want : m.role == band::Role::Guitarist;
+            if (hit && m.profile) {
+                prof = m.profile, outfit = m.outfit, style = m.style;
+                break;
+            }
+        }
+    }
     if (!prof) prof = band::findProfile(g, "axel");
     if (!prof) return 0;
-    const qb::Value* nv = prof->find(qbkey::key("name"));
-    const std::string name = nv && (nv->type == qb::Type::String || nv->type == qb::Type::WString) ? nv->str : "axel";
+    std::string name = strOf(prof->find(qbkey::key("name")));
+    if (const std::string h = strOf(prof->find(qbkey::key("highway"))); !h.empty() && h != "standard") name = h;
+    if (name.empty()) name = "axel";
     const uint32_t material = qbkey::key("sys_" + name + "_1_highway_sys_" + name + "_1_highway");
+    SDL_Log("highway: player %d uses sys_%s_1_highway (outfit %d style %d)", p + 1, name.c_str(), outfit, style);
     if (uint32_t t = tex.materialTexture(material)) return t;
     char body[160];
     std::snprintf(body, sizeof body, "Guitarist_%s_Outfit%d_Style%d", name.c_str(), outfit, style);
@@ -738,4 +1019,14 @@ bool SongScreen::memberPlayAnim(uint32_t object, const qb::Struct& params, doubl
 
 void SongScreen::playClip(int role, uint32_t clip, uint32_t stance, bool cycle, double ms) {
     if (venue_) venue_->playClip(role, clip, stance, cycle, ms);
+}
+
+void SongScreen::applyFaceOffVolume(Mixer& mixer) {
+    // The frame's instance writes (UpdateGuitarVolume) to the mixer.
+    for (int p = 0; p < 2; ++p)
+        if (faceOffVolume_.written(p)) {
+            const FaceOffVolume::Level& l = faceOffVolume_.level(p);
+            mixer.setGuitarLevel(p, l.left, l.right, l.ramp);
+        }
+    faceOffVolume_.clearWritten();
 }

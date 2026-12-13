@@ -17,6 +17,7 @@
 class Canvas;
 class Disc;
 class MoviePlayer;
+class Mixer;
 class TextureCache;
 namespace qs {
 class Vm;
@@ -91,6 +92,8 @@ struct Element {
     // (UiSystem::drawCount): the mouse hit-tests what was drawn last.
     mutable float bx0 = 0, by0 = 0, bx1 = 0, by1 = 0;
     mutable uint64_t drawnIn = 0;
+    int motion = 4;  // DoMorph motion kept per element: linear at creation (screens.md 1.3; Morph::motion numbers)
+    uint64_t made = 0;  // the UI's creation count when it was made (stats().created after it)
     // Its place in GH3's one draw list: (re)inserted when it becomes
     // visible or its z changes, in front of the older equals there, i.e.
     // drawn behind them [C 0x8238D7D0, 0x8238F6F8].
@@ -99,11 +102,24 @@ struct Element {
     struct Morph {
         bool active = false;
         double t = 0, duration = 0;
-        int motion = 0;  // 0 linear, 1 smooth, 2 ease_in, 3 ease_out [C 0x822A6B28]
+        int motion = 4;  // 1 smooth, 2 ease_in, 3 ease_out, 4 linear [C 0x822A6B28]
         float x0 = 0, y0 = 0, sx0 = 1, sy0 = 1, a0 = 1, r0 = 0, x1 = 0, y1 = 0, sx1 = 1, sy1 = 1, a1 = 1, r1 = 0;
         std::array<float, 4> c0{}, c1{};
         bool pos = false, scale = false, alpha = false, rot = false, rgba = false;
     } morph;
+    // A PhysicsElement (Type = physicselement: the song won's "You Rock!"
+    // letters and sparks, ui_exploding_text.qb; ui_physics.qb's test): a
+    // container whose pos a 2D body moves. mass, center (the circle's middle,
+    // element-local), radius and elasticity are its create params [C data];
+    // apply_gravity / apply_drag switch $g_gravity / $g_drag_force on;
+    // applyforce adds to the force sum; circleaabbcollisioncheck keeps the
+    // circle inside a box (screens.md 7.1-7.3, UiSystem::stepPhysics).
+    struct Physics {
+        bool on = false;
+        float mass = 1, invMass = 1, cx = 0, cy = 0, radius = 0, elasticity = 0;
+        float px = 0, py = 0, vx = 0, vy = 0, fx = 0, fy = 0;  // momentum, velocity, force sum
+        bool gravity = false, drag = false, screen = false;     // screen: check_screen_collision
+    } phys;
 };
 
 class UiSystem {
@@ -114,6 +130,12 @@ public:
     // The texture-slot movies' natives (ui_movies.cpp), after the game's stubs.
     void addMovieNatives();
     void update(double dtMs);
+    // The PhysicsElements' bodies one step on: dtMs is the frame's delta
+    // after the slow motion (FrontEnd::update calls it, screens.md 7.2).
+    void stepPhysics(double dtMs);
+    // circleaabbcollisioncheck: the edge hit (1 top, 2 right, 3 bottom,
+    // 4 left) or 0 (screens.md 7.3).
+    static int collideBox(Element& e, float l, float t, float r, float b);
     void draw(Canvas& c);
     // A pad event (pad_choose, pad_back, pad_up ...) to every focused element.
     void padEvent(uint32_t event, int device);
@@ -170,6 +192,11 @@ public:
     // the element its focus handler names, as the main menu's do). `focus`
     // moves the selection there (a hover). Returns whether one was hit.
     bool menuAt(float x, float y, bool focus, bool* isList = nullptr);
+    // A focused menu's item i: the screen box menuAt takes for it (its own
+    // drawn elements, else the element its focus handler names). False:
+    // nothing of it drawn in the last frame.
+    bool itemBounds(const Element& menu, size_t i, float& x0, float& y0, float& x1, float& y1) const;
+    static bool isMenuElement(const Element& e);
     // The help bar's item (user_control_container) at (x, y): its text, upper
     // case ("SELECT", "BACK"), or "". `button`: its button ("green", "red",
     // "yellow", "blue", "orange", "strumbar", "start" or ""), `midY` the
@@ -191,11 +218,42 @@ public:
         uint64_t missingTextures = 0, missingFonts = 0, memberCalls = 0;
     };
     const Stats& stats() const { return stats_; }
+    // --uitest (gate 6): the element types CreateScreenElement was asked for
+    // that this UI does not draw or lay out (type -> elements made), and the
+    // fonts a text asked for that are not on the disc (font -> texts drawn
+    // with the stand-in).
+    const std::unordered_map<uint32_t, uint64_t>& unsupportedTypes() const { return unsupportedTypes_; }
+    // The element types this UI lays out and draws (CreateScreenElement's Type).
+    static bool drawsType(uint32_t type);
+    const std::unordered_map<uint32_t, uint64_t>& missingFontKeys() const { return missingFontKeys_; }
 
     // Enhanced > Skip Intro (W12F-15, #169): set by the app; true for a
     // movie PlayMovie must not play (the boot's logos and intro).
     std::function<bool(const std::string& movie)> skipMovie;
     std::vector<std::string> skippedMovies;  // the movies skipMovie kept from playing (walk skip_intro)
+    // PlayMovie's movies (the boot's, PlayMovieAndWait) play in their
+    // texture slot with their sound on this mixer (set by the app; nullptr:
+    // without sound), the scripts going on (boot.md 3.1).
+    Mixer* movieMixer = nullptr;
+    struct MovieSlot;  // ui_movies.h
+    // Set by the app: false for a movie PlayMovie does not play (walks
+    // without GD06_WALK_MOVIES, GD06_NO_MOVIES, GD06_MOVIES); the scripts
+    // then see it ended at once.
+    std::function<bool(const std::string& movie)> moviePlays;
+    // The movie playing in texture slot 0 ("" none), for walk checks.
+    std::string movieInSlot0() const;
+    std::string movieInSlot(int slot) const;  // the same for any texture slot (walk checks)
+    std::vector<std::string> slotMovieEvents;  // "preload <movie>" / "start <movie>" (PreLoadMovie, StartPreLoadedMovie; walk checks)
+    std::vector<std::string> startedMovies;  // PlayMovie's (not noblack) movies started, in order
+    // Draws the loading screen alone (the legal screen while guitar_startup
+    // loads, boot.md 2.1-2.12); advanceLoading turns its wheel.
+    void drawLoadingScreen(Canvas& c);
+    void advanceLoading(double ms) { loadingMs_ += ms; }
+    // The texture-slot movies' clocks, by a frame's delta time (FrontEnd, before the scripts).
+    void advanceMovies(double dtMs);
+    // Nothing loaded, preloaded, playing or finished in a movie slot
+    // (gameplay-notes-r2.md E: win_song's KillMovie waits a frame unless slot 1 is idle).
+    bool movieSlotIdle(int slot) const { return movies_.count(slot) == 0; }
 
 private:
     struct FontEntry {
@@ -236,6 +294,8 @@ private:
     std::unordered_map<uint32_t, FontEntry> fonts_;
     std::vector<std::array<uint8_t, 4>> colorTab_;  // Default_Font_Colors
     Stats stats_;
+    std::unordered_map<uint32_t, uint64_t> unsupportedTypes_;
+    mutable std::unordered_map<uint32_t, uint64_t> missingFontKeys_;
     uint64_t drawCount_ = 0;
     uint64_t listSeq_ = 0;
     // DisplayLoadingScreen's image (full screen) and spinning wheel, over
@@ -251,10 +311,11 @@ private:
     // Texture-slot movies (PlayMovieFromBuffer, PreLoadMovie +
     // StartPreLoadedMovie): drawn full screen at their texturepri in the
     // elements' z order [C scripts create_loading_screen, win_song].
-    struct MovieSlot;
     std::unordered_map<int, std::unique_ptr<MovieSlot>> movies_;
     std::unordered_map<int, std::string> movieBuffers_;  // buffer_slot -> movie (LoadMovieIntoBuffer)
     void updateMovies(double dtMs);
+    std::string lastMovieName_;                // slot 0's last movie and the frame of its last picture
+    uint64_t lastMoviePictureFrame_ = 0;
     void moviesToDraw(std::vector<const Element*>& out);  // decodes due pictures; the slots to draw
     gfx::TextureId movieTexture(uint32_t key) const;
     std::vector<uint32_t> pendingFocus_;  // menus whose first item takes the focus at their next update

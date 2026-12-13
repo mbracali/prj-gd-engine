@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: LicenseRef-GDE-PolyForm-NC-1.0.0-plus-terms
 // Guitar Dream Engine, https://github.com/mbracali/prj-gd-engine. See LICENSE and LICENSE-ADDITIONAL-TERMS.md.
 #include "render/hud2d.h"
+#include "render/hud_probe.h"
 
 #include <SDL3/SDL_log.h>
 
@@ -55,6 +56,7 @@ struct Item {
     std::array<uint8_t, 4> rgba{255, 255, 255, 255};
     float alpha = 1;
     float z = 0;
+    uint32_t probe = 0;  // the element's own texture for the HUD probe (0: tex)
 };
 
 }  // namespace
@@ -133,9 +135,10 @@ void Hud2D::update(const PlayerStats& st, double now) {
         for (auto& t : bigTube_) t.rest = V2{0, 0};
         // move_2d_elements_to_default, then the settle [C script intro_hud_move].
         // (current_intro times count from current_starttime.)
-        const double t0 = startMs_;
-        rock_.add(t0 + kHudIn, kHudMove, V2{kRockX, kRockY}, 0, 1, 0, now);
-        score_.add(t0 + kHudIn, kHudMove, V2{kScoreX, kScoreY}, 0, 1, 0, now);
+        // hud_start_time / hud_move_time (screens.md 4); the settle follows the move in.
+        const double t0 = startMs_ + (intro_.hudStart - kHudIn) + (intro_.hudMove - kHudMove);
+        rock_.add(startMs_ + intro_.hudStart, intro_.hudMove, V2{kRockX, kRockY}, 0, 1, 0, now);
+        score_.add(startMs_ + intro_.hudStart, intro_.hudMove, V2{kScoreX, kScoreY}, 0, 1, 0, now);
         rock_.add(t0 - 200, 100, V2{kRockX - 50, kRockY}, -5, 1, 0, now);
         score_.add(t0 - 200, 100, V2{kScoreX + 50, kScoreY}, 0, 1, 0, now);
         rock_.add(t0 - 100, 125, V2{kRockX + 25, kRockY}, 5, 1, 0, now);
@@ -266,7 +269,7 @@ void Hud2D::update(const PlayerStats& st, double now) {
         digits_ = {run % 10, run / 10 % 10, run / 100 % 10, run / 1000};
         if (m != lastMult_ || sp != multSp_) ++n_.multiplierChanges;
         mult_ = m, multSp_ = sp, lastMult_ = m;
-        lights_ = run > 30 ? 10 : run > 20 ? run - 20 : run > 10 ? run - 10 : run;
+        lights_ = scoreBulbs(run).m;
         lastRun_ = run;
     }
 }
@@ -367,20 +370,21 @@ void Hud2D::draw(Canvas& c, const TextureCache& tex, double now) const {
     {
         // Light textures: _blue in Star Power, else by multiplier [C jump table 0x821172D8].
         const char* suffix = multSp_ ? "_blue" : mult_ == 3 ? "_green" : mult_ == 4 ? "_purple" : "";
-        const int full = lights_ / 2;
+        const ScoreBulbs bulbs = scoreBulbs(lastRun_);
         for (int i = 0; i < 5; ++i) {
             const float y = 200.0f - 30.0f * float(i);
             char n0[48], n1[48], n2[48];
             std::snprintf(n0, sizeof n0, "hud_score_light_0%s", suffix);
             std::snprintf(n1, sizeof n1, "hud_score_light_1%s", suffix);
             std::snprintf(n2, sizeof n2, "hud_score_light_2%s", suffix);
-            const bool any = lights_ > 1;
             items.push_back(Item{K(n0), score.child(0, y), 0, 0, -1, -1});
-            items.back().z = 5;
+            items.back().z = 5, items.back().probe = K("hud_score_light_0");
             items.push_back(Item{K(n1), score.child(0, y), 0, 0, -1, -1});
-            items.back().z = 5.1f, items.back().alpha = any && (lights_ & 1) && i == full ? 1.0f : 0.0f;
+            items.back().z = 5.1f, items.back().alpha = (bulbs.half >> i) & 1 ? 1.0f : 0.0f;
+            items.back().probe = K("hud_score_light_1");
             items.push_back(Item{K(n2), score.child(0, y), 0, 0, -1, -1});
-            items.back().z = 5.2f, items.back().alpha = any && i < full ? 1.0f : 0.0f;
+            items.back().z = 5.2f, items.back().alpha = (bulbs.all >> i) & 1 ? 1.0f : 0.0f;
+            items.back().probe = K("hud_score_light_2");
         }
         char nixie[32];
         std::snprintf(nixie, sizeof nixie, "HUD_score_nixie_%d%c", mult_, multSp_ ? 'b' : 'a');
@@ -432,6 +436,7 @@ void Hud2D::draw(Canvas& c, const TextureCache& tex, double now) const {
             const_cast<Hud2D*>(this)->n_.missingTextures++;
             continue;
         }
+        if (HudProbe::get().active) HudProbe::get().texture(0, it.probe ? it.probe : it.tex);
         float w = it.w, h = it.h;
         if (w <= 0 || h <= 0) {
             int tw = 0, th = 0;
@@ -450,6 +455,7 @@ void Hud2D::draw(Canvas& c, const TextureCache& tex, double now) const {
         c.draw(q, 6, int(id.id), Blend::Alpha);
     }
 
+    if (HudProbe::get().active) HudProbe::get().endFrame();
     if (!text_) return;
     // Score text: num_a9, (222,70) in the score body, scale 1.1, right bottom, z 20,
     // font_spacing 5, shadow (3,3) black; past 5 digits the scale becomes
@@ -484,7 +490,10 @@ void Hud2D::draw(Canvas& c, const TextureCache& tex, double now) const {
         std::snprintf(b, sizeof b, "%d Note Streak!", combo_);
         drawAlert(c, comboText_, K("text_a6"), b, now, 0x12);
     }
-    if (readyText_.running(now) && ready_) drawAlert(c, readyText_, K("text_a6"), "Star Power Ready", now, 0x12);
+    if (readyText_.running(now) && ready_) {
+        drawAlert(c, readyText_, K("text_a6"), "Star Power Ready", now, 0x12);
+        if (HudProbe::get().active && readyText_.at(now).alpha > 0.002f) HudProbe::get().texts.insert({0, "Star Power Ready"});
+    }
 }
 
 void Hud2D::drawAlert(Canvas& c, const HudAnim& a, uint32_t font, const std::string& s, double now, uint32_t align) const {
@@ -590,14 +599,19 @@ void IntroText::setup(const std::string& title, const std::string& by, const std
     // the scroller's first frame), intro -6500 (1.5 s into the 8 s intro)
     // [C data fastintro_sequence_props, intro_sequence_props].
     at_ = std::max(firstMs, startMs + titleStartMs);
+    SDL_Log("intro title: '%s' / '%s' / '%s': fades in from %.0f ms, fully drawn %.0f..%.0f ms, gone at %.0f ms (song time)",
+            title_.c_str(), by_.c_str(), artist_.c_str(), at_, at_ + 700, at_ + 3000, at_ + 3700);
 }
 
 void IntroText::draw(Canvas& c, const Hud2D::TextFn& text, double now) const {
     if (!text) return;
-    // Fade 700 ms in, 3000 ms on, 700 ms out (song_title_fade_time / on_time) [C data].
+    // intro_song_info: the fade-in morphs (song_title_fade_time 700 ms) do
+    // not block, so its Wait song_title_on_time (3000 ms) counts from the
+    // fade-in's start: in 0..700, fully drawn 700..3000, out 3000..3700
+    // [C script intro_song_info; data intro_sequence_props].
     const double t = now - at_;
-    if (t < 0 || t >= 4400) return;
-    const float a = t < 700 ? float(t / 700) : t < 3700 ? 1.0f : float(1 - (t - 3700) / 700);
+    if (t < 0 || t >= 3700) return;
+    const float a = t < 700 ? float(t / 700) : t < 3000 ? 1.0f : float(1 - (t - 3000) / 700);
     const uint32_t font = K("text_a10");
     const Hud2D::TextStyle plain;
     Hud2D::TextStyle half;

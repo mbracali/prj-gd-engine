@@ -19,9 +19,13 @@ struct FormatStats {
     size_t volumes = 0, volumeSlices = 0;      // volume textures decoded slice by slice
     uint32_t volumeHash = 0x811C9DC5u;         // FNV-1a of their PC-order blocks (img.py check prints the same)
     size_t havokBodies = 0, havokAccessoryBodies = 0, havokConstraints = 0, havokTriangles = 0;
+    size_t textures = 0, singleColour = 0;      // level 0 of every texture (fonts' pages too) decoded to RGBA8
+    std::map<std::string, size_t> singleColourByType;
     std::map<std::string, size_t> decoded;     // per type: decoded to the end
     std::map<std::string, size_t> notDecoded;  // per type: no decoder yet
 };
 
+// .wav as spec/formats.md 9.3 lays it out (three chunks, to the last byte).
+bool checkWavSpec(const uint8_t* d, size_t n, std::string& what);
 bool checkPakFile(const Pak& pak, const PakEntry& e, FormatStats& stats, std::string& what);
 void printFormatStats(const FormatStats& stats);

@@ -167,6 +167,12 @@ std::vector<Item> buildItems(qs::Vm& vm) {
          "the music. The calibration measures it; here you set it by hand. Raise it if the notes reach the line after you hear "
          "them, lower it if before. Left / Right change it by 1 ms; Select switches to 10 ms steps (double arrows) and back. "
          "With the mouse or touch, click an arrow; the middle switches the step. From -300 to 500 ms."},
+        // D18: the original's gem / input offset (xenon_gem_offset / xenon_input_offset -66 ms) as a setting.
+        {Kind::Offset, "timing_offset", "Timing Offset", true,
+         "Moves the notes and their judging together, in milliseconds: 0 is this port's timing; -66 is the Xbox 360's "
+         "exact timing (the notes reach the strike line and are judged 66 ms later). Left / Right change it by 1 ms; "
+         "Select switches to 10 ms steps (double arrows) and back. With the mouse or touch, click an arrow; the middle "
+         "switches the step. From -300 to 500 ms."},
         {Kind::Separator, "", "", true, ""},
         {Kind::Section, "graphics", "PERFORMANCE & GRAPHICS", true, "Window, frame rate, image quality and the venue's effects."},
         // engine-backend-guidelines.md 4 (GDCORE-010): the gd-engine-core
@@ -622,13 +628,16 @@ private:
         if (!it.ready) return ctx_.sound("error");
         for (const Option& o : it.options)
             if (v == o.value && !o.ok) return ctx_.sound("error");
-        const std::string before = ctx_.store.get(it.key);
         store(it.key, v);
         rebuild();  // a choice may show or hide its dependent row
         ctx_.sound("select");
         // A backend other than the one running: ask to restart now or later
         // (the value is saved already: Later keeps it for the next start).
-        if ((it.key == "graphics_backend" || it.key == "audio_backend") && v != before && ctx_.backendNow && v != ctx_.backendNow(it.key))
+        // Whatever was saved before: a saved choice that is not running yet
+        // (Later, or a backend that fell back) asks again (universal-menus.md
+        // "Backends": "choosing a backend other than the one running opens a
+        // pop-up"; the one running asks nothing).
+        if ((it.key == "graphics_backend" || it.key == "audio_backend") && ctx_.backendNow && v != ctx_.backendNow(it.key))
             ask_ = 0;
     }
     void activate() {

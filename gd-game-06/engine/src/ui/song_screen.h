@@ -11,6 +11,7 @@
 #include "data/qb.h"
 #include "game/autoplay.h"
 #include "game/chart.h"
+#include "game/faceoff_volume.h"
 #include "game/match.h"
 #include "game/note_track.h"
 #include "game/player.h"
@@ -35,12 +36,41 @@ class VenueStage;
 // debug highway until GH3's own 2D highway and HUD (highway_2d.qb, M4) are
 // reimplemented: a labelled development aid, not GH3's look.
 // Two players (GH3's modes, game/match.h): the start's setup.
+// The intro before the music: the transition's time (fastintro 3000 ms,
+// intro / boss 8000, encore 5000), its cameras the Transition_CameraCut
+// prefix in its Common_ table [C script start_gem_scroller: starttime -=
+// Transition_GetTime; data Default_ / Common_<t>_Transition].
+struct IntroTransition {
+    double ms = 3000;
+    std::string cameras = "cameras_fastintro";
+    bool fast = true;
+    // The transition's play_intro: {fast} fastintro_sequence_props, {practice}
+    // practice_sequence_props, {} intro_sequence_props; none for Immediate [C
+    // data Common_*_Transition, script play_intro].
+    std::string introProps = "fastintro_sequence_props";
+    // Its name as Transition_Types' textnl (FastIntro, Aerosmith_Entrance, Encore, ...: the zone's tables).
+    std::string name = "FastIntro";
+    std::string zoneCameras;  // the zone table's own starting prefix (empty: none)
+};
+
+// `disc` and `zone` given: the length is the zone's own <zone>_<name>_Transition
+// time when it has one (z_hof 7500, z_JPPlay / z_MaxsKC / z_nine_lives 10000),
+// else Default_<name>_Transition's [C: stage research r3 2.2].
+class Disc;
+IntroTransition introTransition(const Globals& g, uint32_t key, const Disc* disc = nullptr, const std::string& zone = {});
+
 struct SongSetup {
     GameMode mode = GameMode::Solo;
     std::array<bool, 2> rhythm{false, false};  // playerN_status.part = rhythm
     std::array<int, 2> difficulty{3, 3};
     uint32_t bossProps = 0;
     bool suddenDeath = false;
+    bool coopNetworkDeploy = false;  // game_mode = p2_coop (MatchSetup::coopNetworkDeploy)
+    bool coopCareer = false;         // game_mode = p2_career (MatchSetup::coopCareer)
+    bool training = false;           // game_mode = training / p1_training / tutorial (MatchSetup::training)
+    // The VM's script generator A, shared by every draw (stage.md 2.2); the
+    // battle choice draws from it. Null: the match's own.
+    ScriptRandom* random = nullptr;
     std::array<float, 2> startHealth{1.0f, 1.0f};
     std::array<bool, 2> autoplayFires{true, true};
     // starttime (ms): a mid-song start; Lou's finish (devil_finish: player 2's
@@ -51,6 +81,11 @@ struct SongSetup {
     float speed = 1, slowPitch = 1;
     bool devilFinish = false;
     std::array<bool, 2> lefty{false, false};
+    // Each player's controller whammy rest: user_options
+    // resting_whammy_position_device_<playerN_status.controller> when the tag
+    // is there, else the disc default -0.76 [C script get_resting_whammy_position;
+    // gameplay-notes-r2.md G-17].
+    std::array<float, 2> whammyRest{-0.76f, -0.76f};
     // user_options.lag_calibration (ms): input_offset = the song's - this [C script gem_scroller].
     double lagMs = 0;
     // Enhanced > Audio / Video Calibration (gd01's, #69): the audio delay
@@ -59,6 +94,14 @@ struct SongSetup {
     // it that much ahead. GH3's lag_calibration moves the judging only.
     double audioOffsetMs = 0;
     double videoOffsetMs = 0;
+    // Enhanced > Timing Offset (D18): default_gem_offset / default_input_offset
+    // (the 360's -66; 0 on PC by default), into the gem lead, the input offset,
+    // the highway, the fret bars and the band's iterators alike.
+    double timingOffsetMs = 0;
+    // Training / practice at a speed other than 1.0: with a Timing Offset
+    // other than 0, both offsets get + xenon_practice_mode_geminput_offset
+    // (53: -66 gives the 360's -13); at 0 nothing (D18; notes Round 23).
+    bool slowedTraining = false;
     // The highway's draw time less the song time.
     double drawOffsetMs() const { return videoOffsetMs - audioOffsetMs; }
     bool endCredits = false;  // end_credits = 1 (the credits song) [C script start_gem_scroller]
@@ -76,7 +119,7 @@ struct SongSetup {
 // (load_songqpak / create_band async = 1) and destroys the loading screen
 // after [C script start_gem_scroller].
 struct VenuePreload {
-    std::string song, zone, cameras;
+    std::string song, zone, cameras, transitionName;
     double leadInMs = 0, endMs = -1, startMs = 0;
     std::shared_ptr<const Globals> globals;
     std::unique_ptr<Chart> chart;
@@ -101,12 +144,31 @@ public:
                std::string& error, TextureCache* textures = nullptr);
     bool start(const Disc& disc, const Globals& g, const SongInfo& song, const SongSetup& setup, bool autoplay, bool noFail, Mixer& mixer,
                std::string& error, TextureCache* textures = nullptr);
+    // The song's band as create_band makes it sets the global
+    // guitarist_asset_context to its Guitarist's body (create_band_member:
+    // load_musician_pak_file's musician_body[].asset_context); the results
+    // newspaper's Mag_Photo comes from it (one player): the character
+    // played, or the band's forced guitarist (Joe Perry) (issue #203)
+    // [C scripts create_band_member, create_newspaper_menu].
+    static void setGuitaristAssetContext(Globals& g, uint32_t songKey);
     // A fret or strum with a timestamp waits for the judge's step it
     // falls in (InputSteps, W12F-16); the rest applies at once.
     void handle(const InputEvent& e);
     // Advances and draws one frame; false once the song is over (a won
     // song with holdAfterWin goes on until the caller ends it).
     bool frame(Canvas& canvas, Mixer& mixer, const TextureCache* textures);
+    // frame() in the parts boot.md 4.5 orders: advance (the song timer, the
+    // input logic and the judge's steps), then the app runs the scripts,
+    // physics (the venue's updates: the band's animation and physics),
+    // finish (the drawing, the song's end).
+    // The song timer (gameplay-guitar.md 1): held at the lead-in through the
+    // setup, then + `deltaS` (the frame's 32-bit delta, boot.md 4.6, times
+    // the slow motion; 0 while paused) once per frame, summed in double;
+    // then one input-logic and judge pass at that time. The audio follows it.
+    void advance(Canvas& canvas, Mixer& mixer, float deltaS);
+    void physics();
+    bool finish(Canvas& canvas, Mixer& mixer, const TextureCache* textures);
+    int lastPhysicsSteps() const { return lastPhysicsSteps_; }
     // The song played to its end: song_won was due (end marker + Song_Win_Delay) [C script win_song].
     bool won() const { return won_; }
     // The end marker reached (win_song's first wait over; a walk's forced end too).
@@ -126,6 +188,11 @@ public:
     bool highwayHidden() const { return highwayHidden_; }
     const PlayerStats& stats() const { return player_->stats(); }
     double songMs() const { return lastMs_; }
+    // The judge's 60 Hz steps the last frame ran (GD06_FRAMEPROBE), its clock.
+    int lastTickSteps() const { return lastTickSteps_; }
+    double judgeMs() const { return stepMs_; }
+    double timerS() const { return timerS_; }  // the song timer (s, double)
+    int audioHolds() const { return audioHolds_; }  // times the audio waited for the timer
     Hud2D& hud() { return hud_; }
     // The HUD texts' font functions (both HUDs).
     void setHudText(Hud2D::TextFn text, Hud2D::WidthFn width) {
@@ -149,6 +216,7 @@ public:
     };
     const SyncCheck& syncCheck() const { return sync_; }
     const std::string& introCameras() const { return introCameras_; }
+    const std::string& transitionName() const { return transitionName_; }
     // The intro transition's play_intro props (current_intro); empty: no play_intro.
     const std::string& introProps() const { return introProps_; }
     const Match& match() const { return *match_; }
@@ -161,6 +229,13 @@ public:
     // or button through handle() (held: 1). Kept apart, so a connected pad's
     // resting bar does not cancel the keyboard's Whammy key (#70, GD06-115).
     void setWhammy(int player, float value) { whammyBar_[size_t(player & 1)] = value; }
+    // The player's tilt sensor this frame (Input::tiltAxis): `has` false for
+    // a device without one (its tilt value is 0.0), else the raw right stick
+    // Y; the judge counts frames at -1.0 (gameplay-guitar.md 11).
+    void setTilt(int player, bool has, int ry) {
+        tiltHas_[size_t(player & 1)] = has;
+        tiltRy_[size_t(player & 1)] = ry;
+    }
     // A strum waiting for the next judge step (the self-test's check).
     bool strumPending(int player) const { return strum_[size_t(player & 1)]; }
     float whammy(int player) const {
@@ -183,9 +258,10 @@ private:
     void draw(Canvas& canvas, double nowMs, const TextureCache* textures);
 
     Highway2D::Effects effects(int player, double now) const;
-    // The highway texture of player `p` (0 / 1): its character's
-    // sys_<name>_1_highway material, its body pak loaded first [C script create_guitarist].
-    uint32_t highwayTexture(const Disc& disc, const Globals& g, TextureCache& tex, int p, uint32_t bossProps) const;
+    // The highway texture of player `p` (0 / 1): its guitarist's (the song's
+    // band override included) sys_<highway>_1_highway material, its body pak
+    // loaded first [C scripts create_guitarist_profile, create_guitarist].
+    uint32_t highwayTexture(const Disc& disc, const Globals& g, TextureCache& tex, int p, uint32_t bossProps, uint32_t songKey) const;
 
     SongInfo song_;
     int difficulty_ = 3;
@@ -202,6 +278,9 @@ private:
     float speed_ = 1;         // setslomo's speed (practice)
     SyncCheck sync_;
     bool devilFinish_ = false;
+    FaceOffVolume faceOffVolume_;  // p2_faceoff's guitar volumes (notes Rounds 7, 15)
+    void applyFaceOffVolume(Mixer& mixer);
+    bool faceOffVolumeOn_ = false;
     std::array<bool, 2> muted_{true, true};  // guitar_volume = 0 (a miss then pulses the highway)
     bool twoPlayers_ = false, hud2pOk_ = false;
     bool highwayOk_ = false;
@@ -209,11 +288,25 @@ private:
     std::array<uint8_t, 2> shownHeld_{};
     std::array<double, 2> lastHammer_{-1e9, -1e9};  // Match::BattleSide::highwayPushAt last seen
     std::array<bool, 2> spSeen_{};  // Star Power on at the last step (handle_star_power's edge)
-    double stepMs_ = 0;      // the judge's own clock (60 Hz steps)
+    double stepMs_ = 0;      // the judge's last pass (song ms)
+    double timerS_ = 0;      // the song timer (gameplay-guitar.md 1)
+    bool audioHeld_ = false;  // the mixer paused: the audio ahead of the timer
+    int audioHolds_ = 0;
+    int lastTickSteps_ = 0, lastPhysicsSteps_ = 0;
+    struct VenueStep {
+        double ms;
+        float health;
+        bool starPower;
+    };
+    std::vector<VenueStep> venueSteps_;  // the judge's steps the venue has not updated for yet
     double lastMs_ = -1e9;
     // The live input between steps, per player.
     std::array<uint8_t, 2> held_{};
     std::array<bool, 2> strum_{}, star_{}, tilt_{};
+    std::array<float, 2> whammyRest_{-0.76f, -0.76f};  // SongSetup::whammyRest
+    std::array<bool, 2> tiltHas_{};  // setTilt
+    std::array<int, 2> tiltRy_{};
+    std::array<double, 2> gemOffsetMs_{0, 0};  // each player's gem_offset (the Match's; notes Round 23)
     std::array<bool, 2> barStrum_{};  // the strum bar moved this step (FrameInput::fretStrum is the rest)
     InputSteps inputs_;  // frets and strums waiting for their step (W12F-16)
     std::array<float, 2> whammyBar_{};
@@ -222,10 +315,13 @@ private:
     // The SongWon / SongLost transition's length (Default_SongWon_Transition
     // time 8000 [C data]); the outro started (the venue told).
     double transitionMs_ = 8000;
+    double lostMs_ = 8000;     // Default_SongLost_Transition's time (SongEnd::failed)
+    bool lostStarted_ = false;  // SongEnd::failed called
     bool holdClock_ = false;  // the mixer paused until the venue is up (frame)
     double drawOffsetMs_ = 0;  // the highway's draw time - now (video - audio calibration)
     double leadInMs_ = 3000;  // the intro transition's time before the music
     std::string introCameras_ = "cameras_fastintro";
+    std::string transitionName_ = "FastIntro";  // IntroTransition::name
     bool introFast_ = true;
     std::string introProps_ = "fastintro_sequence_props";
     bool outro_ = false;
@@ -250,6 +346,7 @@ public:
 private:
     bool forcedFail_ = false, forcedEnd_ = false, practiceEnd_ = false;
     double songEndMs_ = 0, winDelayMs_ = 2000;  // get_song_end_time, Song_Win_Delay (ms)
+    SongEnd songEnd_;  // song_won, the transition's star power reset, the timer's stop
     bool won_ = false, holdAfterWin_ = false, reported_ = false;
     bool highwayHidden_ = false, hudHidden_ = false;
     // The venue behind the highway (render/venue_stage.h; GD06_NO_VENUE=1: none).
