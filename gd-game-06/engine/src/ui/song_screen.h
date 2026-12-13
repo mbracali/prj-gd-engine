@@ -50,6 +50,7 @@ struct IntroTransition {
     std::string introProps = "fastintro_sequence_props";
     // Its name as Transition_Types' textnl (FastIntro, Aerosmith_Entrance, Encore, ...: the zone's tables).
     std::string name = "FastIntro";
+    std::string zoneCameras;  // the zone table's own starting prefix (empty: none)
 };
 
 // `disc` and `zone` given: the length is the zone's own <zone>_<name>_Transition

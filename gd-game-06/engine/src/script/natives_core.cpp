@@ -8,6 +8,10 @@
 #include <algorithm>
 #include <cmath>
 #include <cstdio>
+#include <cstring>
+#include <memory>
+#include <unordered_map>
+#include <vector>
 #include <string>
 
 #include "data/qbkey.h"
@@ -476,12 +480,135 @@ void addCoreNatives(Vm& vm) {
         };
         return true;
     });
+    // The data buffers (the replay recorder: guitar_startup's AllocateDataBuffer
+    // name = replay; gem_scroller's ClearDataBuffer and DataBufferPut*; the
+    // replay menu's restart_gem_scroller {replay = <file>}: ReadDataBuffer, then
+    // DataBufferGet* in the order they were put; playback_timer's
+    // DataBufferGetFloat) [C scripts]. A named byte buffer with one write and
+    // one read cursor: a put appends, a get reads the next value into the
+    // caller's <int> / <float> / <checksum> and fails past the end [I: the
+    // layout is the port's, 4 big-endian bytes per value; `bytes = n` (the
+    // difficulty checksums, 16) takes n bytes, the key in the first 4].
+    // ReadDataBuffer loads a file of that layout (none is written: the console
+    // build's replays never left the dev kit) and fails when there is none.
+    struct DataBuffer {
+        std::vector<uint8_t> data;
+        size_t read = 0;
+    };
+    auto buffers = std::make_shared<std::unordered_map<uint32_t, DataBuffer>>();
+    auto bufName = [](const qb::Struct& p) {
+        const qb::Value* n = Vm::param(p, K("name"));
+        return n && (n->type == qb::Type::Key || n->type == qb::Type::KeyPtr) ? n->key : 0u;
+    };
+    auto slot = [](const qb::Struct& p) {
+        const qb::Value* b = Vm::param(p, K("bytes"));
+        return b ? std::max<size_t>(4, size_t(std::max(0.0f, b->number()))) : size_t(4);
+    };
+    vm.addNative("AllocateDataBuffer", [buffers, bufName](Vm&, ScriptRun&, qb::Struct& p) {
+        (*buffers)[bufName(p)] = DataBuffer{};
+        return true;
+    });
+    vm.addNative("ClearDataBuffer", [buffers, bufName](Vm&, ScriptRun&, qb::Struct& p) {
+        (*buffers)[bufName(p)] = DataBuffer{};
+        return true;
+    });
+    auto put = [buffers, bufName, slot](qb::Struct& p, uint32_t bits) {
+        DataBuffer& b = (*buffers)[bufName(p)];
+        const size_t n = slot(p);
+        for (int i = 3; i >= 0; --i) b.data.push_back(uint8_t(bits >> (8 * i)));
+        b.data.resize(b.data.size() + (n - 4), 0);
+    };
+    auto value = [](const qb::Struct& p) { return Vm::param(p, K("value")); };
+    vm.addNative("DataBufferPutInt", [put, value](Vm&, ScriptRun&, qb::Struct& p) {
+        const qb::Value* v = value(p);
+        put(p, uint32_t(int32_t(v ? v->number() : 0)));
+        return true;
+    });
+    vm.addNative("DataBufferPutFloat", [put, value](Vm&, ScriptRun&, qb::Struct& p) {
+        const qb::Value* v = value(p);
+        const float f = v ? v->number() : 0.0f;
+        uint32_t bits = 0;
+        std::memcpy(&bits, &f, 4);
+        put(p, bits);
+        return true;
+    });
+    vm.addNative("DataBufferPutChecksum", [put, value](Vm&, ScriptRun&, qb::Struct& p) {
+        const qb::Value* v = value(p);
+        put(p, v && (v->type == qb::Type::Key || v->type == qb::Type::KeyPtr) ? v->key : 0u);
+        return true;
+    });
+    auto get = [buffers, bufName, slot](qb::Struct& p, uint32_t& bits) {
+        auto it = buffers->find(bufName(p));
+        if (it == buffers->end()) return false;
+        DataBuffer& b = it->second;
+        const size_t n = slot(p);
+        if (b.read + n > b.data.size()) return false;
+        bits = 0;
+        for (size_t i = 0; i < 4; ++i) bits = (bits << 8) | b.data[b.read + i];
+        b.read += n;
+        return true;
+    };
+    auto out = [](ScriptRun& run, uint32_t name, qb::Value v) {
+        if (run.frames.empty()) return;
+        if (!run.frames.back().locals) run.frames.back().locals = std::make_shared<qb::Struct>();
+        Vm::set(*run.frames.back().locals, name, std::move(v));
+    };
+    vm.addNative("DataBufferGetInt", [get, out](Vm&, ScriptRun& run, qb::Struct& p) {
+        uint32_t bits = 0;
+        if (!get(p, bits)) return false;
+        out(run, K("int"), Vm::makeInt(int32_t(bits)));
+        return true;
+    });
+    vm.addNative("DataBufferGetFloat", [get, out](Vm&, ScriptRun& run, qb::Struct& p) {
+        uint32_t bits = 0;
+        if (!get(p, bits)) return false;
+        float f = 0;
+        std::memcpy(&f, &bits, 4);
+        out(run, K("float"), Vm::makeFloat(f));
+        return true;
+    });
+    vm.addNative("DataBufferGetChecksum", [get, out](Vm&, ScriptRun& run, qb::Struct& p) {
+        uint32_t bits = 0;
+        if (!get(p, bits)) return false;
+        out(run, K("checksum"), Vm::makeKey(bits));
+        return true;
+    });
+    vm.addNative("ReadDataBuffer", [buffers, bufName](Vm&, ScriptRun&, qb::Struct& p) {
+        const qb::Value* f = Vm::param(p, K("filename"));
+        if (!f || f->type != qb::Type::String || f->str.empty()) return false;
+        std::FILE* fp = std::fopen(f->str.c_str(), "rb");
+        if (!fp) return false;
+        DataBuffer b;
+        uint8_t chunk[4096];
+        for (size_t n; (n = std::fread(chunk, 1, sizeof chunk, fp)) > 0;) b.data.insert(b.data.end(), chunk, chunk + n);
+        std::fclose(fp);
+        (*buffers)[bufName(p)] = std::move(b);
+        return true;
+    });
+    // The cutscene destroy list (CreateParticleSystem_WithScript without a pos,
+    // DestroyFlexibleParticleSystem, DestroyParticleSystem_Editor): while a
+    // cutscene plays, the systems it makes are listed to be destroyed when
+    // it ends. Cutscenes are the engine's .cut player (CutsceneFinished,
+    // cutscene_infos.pak), which no script of this game starts: every career
+    // "cutscene" is a transition table (research cutscenes_r11 Q1) [C
+    // scripts]. So the list is never active and the systems live as made;
+    // Add / Remove keep it should one ever be [I].
+    auto destroyList = std::make_shared<std::vector<uint32_t>>();
+    vm.addNative("CutsceneDestroyListActive", [](Vm&, ScriptRun&, qb::Struct&) { return false; });
+    vm.addNative("AddToCutsceneDestroyList", [destroyList, bufName](Vm&, ScriptRun&, qb::Struct& p) {
+        if (const uint32_t n = bufName(p)) destroyList->push_back(n);
+        return true;
+    });
+    vm.addNative("RemoveFromCutsceneDestroyList", [destroyList, bufName](Vm&, ScriptRun&, qb::Struct& p) {
+        destroyList->erase(std::remove(destroyList->begin(), destroyList->end(), bufName(p)), destroyList->end());
+        return true;
+    });
     // Memory and profiling calls of the console build: nothing to do on PC.
     for (const char* n : {"MemInitHeap", "PushMemProfile", "PopMemProfile", "StopRendering", "StartRendering",
                           "MemPushContext", "MemPopContext", "AddToStringLookup", "DisplayLoadingScreen", "hideloadingscreen",
                           "SetButtonEventMappings", "ToggleMetrics", "SetScreenMode", "InitCOIM", "ProcessorMgr_Init", "PassMgr_Init",
                           "RegisterProcessorGroupDesc", "RegisterPassGroupDesc", "RegisterCompositeObjectDesc", "InitAnimCompressTable",
-                          "InitAnimSystem", "InitLightManager", "engineconfig", "LaunchViewer", "AllocateDataBuffer", "InitAtoms",
+                          "InitAnimSystem", "InitLightManager", "engineconfig", "LaunchViewer", "InitAtoms",
                           "ScreenElementSystemInit", "SetShadowRenderingFlags", "SetShadowMapParams", "SetShadowProjectionTexture",
                           "SetDynamicShadowIntensity", "SetModelLightsFadeTime", "MemCardSystemInitialize", "AddEditableList"})
         vm.addNative(n, [](Vm&, ScriptRun&, qb::Struct&) { return true; });

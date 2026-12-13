@@ -68,6 +68,20 @@ IntroTransition introTransition(const Globals& g, uint32_t key, const Disc* disc
                     if (const qb::Value* zt = f.find(want); zt && zt->type == qb::Type::Struct && zt->st)
                         if (const qb::Value* tm = zt->st->find(qbkey::key("time"))) {
                             t.ms = tm->number();
+                            // A camera prefix the zone's table sets at its start
+                            // (CameraCuts_SetArrayPrefix changenow at 1 ms: Nine Lives'
+                            // DMCIntro, 'cameras_dmcintro', its MOCAP01 shot on the
+                            // TRG_Geo_Camera rig) replaces the common table's
+                            // Transition_CameraCut of 0 ms [C data].
+                            if (const qb::Value* tab = zt->st->find(qbkey::key("ScriptTable")); tab && tab->type == qb::Type::Array && tab->arr)
+                                for (const qb::Value& e : tab->arr->values) {
+                                    const qb::Value* scr = e.st ? e.st->find(qbkey::key("scr")) : nullptr;
+                                    const qb::Value* at = e.st ? e.st->find(qbkey::key("time")) : nullptr;
+                                    const qb::Value* ps = e.st ? e.st->find(qbkey::key("params")) : nullptr;
+                                    if (!scr || scr->key != qbkey::key("CameraCuts_SetArrayPrefix") || !at || at->number() > 1 || !ps || !ps->st) continue;
+                                    if (const qb::Value* pre = ps->st->find(qbkey::key("prefix")); pre && pre->type == qb::Type::String && !pre->str.empty())
+                                        t.zoneCameras = pre->str;
+                                }
                             break;
                         }
                 }
@@ -82,6 +96,7 @@ IntroTransition introTransition(const Globals& g, uint32_t key, const Disc* disc
                     if (const qb::Value* scr = e.st->find(qbkey::key("scr")); scr && scr->key == qbkey::key("Transition_CameraCut"))
                         if (const qb::Value* ps = e.st->find(qbkey::key("params")); ps && ps->st)
                             if (const qb::Value* pre = ps->st->find(qbkey::key("prefix")); pre && !pre->str.empty()) t.cameras = pre->str;
+    if (!t.zoneCameras.empty()) t.cameras = t.zoneCameras;
     return t;
 }
 
@@ -621,7 +636,7 @@ void SongScreen::advance(Canvas& canvas, Mixer& mixer, float deltaS) {
         // The intro, encore, boss, Aerosmith entrance and dmcintro transitions'
         // play_intro_anims (not the fast intro's or practice's) [C data Common_*_Transition].
         if (venue_ && (introCameras_ == "cameras_intro" || introCameras_ == "cameras_encore" || introCameras_ == "cameras_boss" ||
-                       transitionName_ == "Aerosmith_Entrance"))
+                       transitionName_ == "Aerosmith_Entrance" || transitionName_ == "DMCIntro"))
             venue_->introAnims(startMs_ - leadInMs_, twoPlayers_ && match_->mode() == GameMode::Coop);
     }
     // The mixer's clock already runs from -leadIn (Mixer::songTimeMs: the

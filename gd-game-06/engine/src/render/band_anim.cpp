@@ -109,7 +109,12 @@ Vec posOf(const Mat34& m) { return {m.m[3], m.m[7], m.m[11]}; }
 // absolute (file convention, conjugated here); translations are absolute in
 // single-pose clips (the rig defaults hold the bind values) and offsets from
 // the bind translation in key-compressed ones [C data: bone lengths are 0 in
-// every compressed track, e.g. bone_neck 0.0 vs bind 0.311]. Difference
+// every compressed track, e.g. bone_neck 0.0 vs bind 0.311]. The multi-key
+// float clips (flags 0x10000000 with 0x4000: the venue cameras, Max's KC's
+// Jack, Nipmuc's van) are offsets too [C data: GH3_Ven_MaxsKC_Jack_Intro's
+// first key + the bind = GH3_Ven_MaxsKC_Jack_default's pose to 1e-3 on every
+// bone; read as absolute, the Jack sank into the floor and the van's bones
+// collapsed onto one point; the camera rig's bind translations are 0]. Difference
 // clips (flags 0x200, the hands' "_D" anims) hold a rotation and a
 // translation to compose onto the pose below [C data: finger bones' deltas
 // with zero translation; I: the composition order].
@@ -130,7 +135,8 @@ void overrideInto(const Rig& rig, const anim::Clip& c, float sec, Pose& pose, st
         if (tmp[b].hasRot) pose[b].q = qconj(quatOf(tmp[b].rot));
         if (tmp[b].hasPos) {
             const anim::Vec3& v = tmp[b].pos;
-            pose[b].t = c.singlePose ? Vec{v[0], v[1], v[2]} : Vec{rig.bind[b].t.x + v[0], rig.bind[b].t.y + v[1], rig.bind[b].t.z + v[2]};
+            const bool absolute = c.singlePose && !(c.flags & 0x4000u);
+            pose[b].t = absolute ? Vec{v[0], v[1], v[2]} : Vec{rig.bind[b].t.x + v[0], rig.bind[b].t.y + v[1], rig.bind[b].t.z + v[2]};
         }
     }
 }

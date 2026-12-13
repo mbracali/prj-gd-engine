@@ -85,6 +85,9 @@ public:
     std::function<void(uint32_t run)> stopScript;
     void scriptMorph(const qb::Struct& params, double ms);
     bool scriptMorphDone(double ms) const { return ms >= morphStart_ + morphDur_; }
+    // The script shot's ccam_enablehandcam / ccam_sethandcamparams (zone VM).
+    void scriptHandCam(bool shake, bool drift, double ms);
+    void scriptHandCamParams(float position, float rotation) { handPos_ = position, handRot_ = rotation; }
     // The current shot's control script again, once startScript can run it
     // (the first shot starts in init, before the zone VM exists).
     void retryScript();

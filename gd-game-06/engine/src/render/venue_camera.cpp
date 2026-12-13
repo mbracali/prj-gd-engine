@@ -676,12 +676,15 @@ void CameraDirector::starPower(double ms, bool on) {
 
 CamPose CameraDirector::pose(double ms, bool shake) const {
     if (hold_) return lastPose_ = scriptHold_;
-    if (ctl_ == Ctl::Script || keys_.empty()) return poseRaw(ms, nullptr);
+    if (keys_.empty() && ctl_ != Ctl::Script) return poseRaw(ms, nullptr);
+    // A script shot (the zone VM's ccam_domorph): world-locked, no look-at to
+    // drift; its hand cam's shake when the script enabled it (ccam_enablehandcam).
+    if (ctl_ == Ctl::Script && !(shake && handCam_ && !driftOnly_ && !noShake)) return poseRaw(ms, nullptr);
     // The look-at drift (stage.md R2-6), on a 60 Hz grid from the cut so the
     // camera is the same at any frame rate: the state at the last grid frame
     // before `ms`, then one more slerp to `ms`.
     bool looked = false;
-    CamPose p = poseRaw(ms, &looked);
+    CamPose p = poseRaw(ms, ctl_ == Ctl::Script ? nullptr : &looked);
     const bool drift = (handCam_ || driftOnly_) && looked;
     if (drift) {
         constexpr double kFrame = 1000.0 / 60.0;
@@ -865,10 +868,20 @@ void CameraDirector::retryScript() {
     if ((scriptRun_ = startScript(shot_.script, shot_.start)) != 0) ctl_ = Ctl::Script, keys_.clear();
 }
 
+void CameraDirector::scriptHandCam(bool shake, bool drift, double ms) {
+    // Shake and drift on: the hand cam; drift alone: CameraCuts_SetHandCamDriftOnly.
+    // No reset of the shake's phases here (UNKNOWN when the original resets
+    // them, stage.md R2-5): its 5 draws on the shared generator moved every
+    // later random shot pick (chartest z_MaxsKC framing), so the phases run on.
+    (void)ms;
+    handCam_ = shake || drift;
+    driftOnly_ = drift && !shake;
+}
+
 void CameraDirector::scriptMorph(const qb::Struct& params, double ms) {
     Keyed k = readCam(&params);
     if (!k.valid) return;
-    morphFrom_ = haveMorph_ ? pose(ms) : world(ms, k);
+    morphFrom_ = haveMorph_ ? poseRaw(ms, nullptr) : world(ms, k);  // the shot's camera, without its hand-cam shake
     morphTo_ = k;
     morphStart_ = ms;
     const qb::Value* tm = params.find(K("time"));

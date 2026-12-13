@@ -1938,7 +1938,9 @@ void App::frame() {
                 const std::string& z = song_->venue()->venue().zone;
                 if (zonesHeard.insert(z).second) front_->sfx.addPak(*disc_, "DATA/COMPRESSED/ZONES/" + z + ".pak.xen");
             }
-            if (song_->introCameras() == "cameras_intro") front_->vm().spawn(qbkey::key("GH_SFX_Intro_WarmUp"), qb::Struct{});
+            // (DMCIntro's common table has it too; its cameras are the zone's cameras_dmcintro.)
+            if (song_->introCameras() == "cameras_intro" || song_->transitionName() == "DMCIntro")
+                front_->vm().spawn(qbkey::key("GH_SFX_Intro_WarmUp"), qb::Struct{});
             // Transition_Play's Common_<name>_TransitionSetup at the transition's
             // start: the Aerosmith entrance's and the encore's zone sounds
             // (GH_SFX_Play_aerosmith_entrance_Audio_From_Zone_Memory,

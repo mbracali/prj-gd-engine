@@ -106,9 +106,18 @@ void VenueStage::loadCameraRigs(const Disc& disc, const Globals& g, const std::s
                 const qb::Value* scr = e.st ? e.st->find(qbkey::key("scr")) : nullptr;
                 const qb::Value* tm = e.st ? e.st->find(qbkey::key("time")) : nullptr;
                 const qb::Value* pr = e.st ? e.st->find(qbkey::key("params")) : nullptr;
-                if (!scr || !tm || scr->key != qbkey::key("Transition_PlayAnim") || !pr || !pr->st) continue;
-                const qb::Value* obj = pr->st->find(qbkey::key("obj"));
+                if (!scr || !tm || !pr || !pr->st) continue;
+                // SpecialCamera_PlayAnim {obj = 'TRG_Geo_Camera' Anim blendduration = 0}
+                // in a zone table (Nine Lives' DMCIntro: GH3_CAMERA_DMC_Singi_intro_thrust,
+                // which cameras_dmcintro's MOCAP01 locks to): the song performance's
+                // call, the object named without the zone prefix [C data].
+                const bool special = scr->key == qbkey::key("SpecialCamera_PlayAnim");
+                if (scr->key != qbkey::key("Transition_PlayAnim") && !special) continue;
+                const qb::Value* objv = pr->st->find(qbkey::key("obj"));
                 const qb::Value* an = pr->st->find(qbkey::key("Anim"));
+                qb::Value objk;
+                if (objv && objv->type == qb::Type::String) objk.type = qb::Type::Key, objk.key = venue_->key("_" + objv->str), objv = &objk;
+                const qb::Value* obj = objv;
                 const venue::Node* n = obj ? venue_->node(obj->key) : nullptr;
                 const qb::Value* prof = n && n->st ? n->st->find(qbkey::key("profile")) : nullptr;
                 if (!an || !n || !prof || (prof->key != qbkey::key("Profile_Ven_Camera_Obj") && prof->key != qbkey::key("Profile_Ven_CameraJoeP_Obj"))) {
@@ -459,6 +468,8 @@ bool VenueStage::start(const Disc& disc, const Globals& g, const std::string& zo
         // The camera's script shots run on the zone VM (CameraCuts_NewIntro, the encores, the boss cameras).
         particles_->camMorph = [this](const qb::Struct& p, double ms) { cameras_.scriptMorph(p, ms); };
         particles_->camMorphDone = [this](double ms) { return cameras_.scriptMorphDone(ms); };
+        particles_->camHandCam = [this](bool shake, bool drift, double ms) { cameras_.scriptHandCam(shake, drift, ms); };
+        particles_->camHandCamParams = [this](float position, float rotation) { cameras_.scriptHandCamParams(position, rotation); };
         // The band on the zone VM: a transition table's Band_PlaySimpleAnim
         // (the Aerosmith entrance's intro clips) [C scripts Band_PlaySimpleAnim, play_simple_anim].
         particles_->setBandHooks([this](uint32_t member) { return band_ && band_->animatorOf(member); },
@@ -714,7 +725,10 @@ void VenueStage::scheduleTransitionScripts(const Globals& g, double from) {
             const qb::Value* scr = e.st ? e.st->find(qbkey::key("scr")) : nullptr;
             const qb::Value* tm = e.st ? e.st->find(qbkey::key("time")) : nullptr;
             const qb::Value* pr = e.st ? e.st->find(qbkey::key("params")) : nullptr;
-            if (!scr || !tm || scr->key == qbkey::key("play_intro")) continue;
+            // SpecialCamera_PlayAnim: the camera rig's clip, scheduled by loadCameraRigs;
+            // CameraCuts_SetArrayPrefix at the start: the director's (introTransition) [C data].
+            if (!scr || !tm || scr->key == qbkey::key("play_intro") || scr->key == qbkey::key("SpecialCamera_PlayAnim")) continue;
+            if (scr->key == qbkey::key("CameraCuts_SetArrayPrefix") && tm->number() <= 1) continue;
             const qb::Struct params = pr && pr->type == qb::Type::Struct && pr->st ? *pr->st : qb::Struct{};
             if (scr->key == qbkey::key("Transition_PlayAnim")) {
                 const qb::Value* obj = params.find(qbkey::key("obj"));
@@ -759,6 +773,13 @@ bool VenueStage::memberCall(uint32_t member, uint32_t method, const qb::Struct& 
         if (log || !ok)
             SDL_Log("band: %.0f ms %s play_simple_anim %s%s", t, qbkey::names().get(member).c_str(), qbkey::names().get(key("Anim")).c_str(),
                     ok ? "" : " (no such clip)");
+    } else if (scr->key == qbkey::key("Transition_PlayAnim_Spawned")) {
+        // A zone table's Transition_PlayAnim on a band member (Nine Lives' DMCIntro:
+        // vocalist GH3_Singer_DMC_Singi_intro_thrust, with the camera rig's
+        // GH3_CAMERA_DMC_Singi_intro_thrust): GameObj_PlayAnim, wait, Cycle 0:
+        // once, the last frame held [C scripts guitar_transitions.qb].
+        a->playClip(key("Anim"), key("stance"), cycle, t);
+        if (log) SDL_Log("band: %.0f ms %s Transition_PlayAnim %s", t, qbkey::names().get(member).c_str(), qbkey::names().get(key("Anim")).c_str());
     } else if (scr->key == qbkey::key("play_special_anim")) {
         // play_special_anim {stance (Stance_A) Anim blendduration (0.2) disable_arms (2)} [C script].
         const uint32_t st = key("stance");

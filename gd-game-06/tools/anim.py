@@ -239,10 +239,10 @@ def parse_ska(d):
     rot, pos = [], []
     flt = bool(flags & 0x10000000)
     # Aerosmith (GH3_xp1) float keyframe track: flags & 0x10000000 AND 0x4000,
-    # duration > 0, > 1 key per bone. Each 16-byte entry is (0, x, y, z): Q xyz
-    # (w derived, |xyz| <= 1 over the whole disc), T xyz the translation; the
-    # leading float is always 0 [C: all 7 clips, in perm_anims]. GH3's single
-    # pose is (x, y, z, w) / (x, y, z, 1). Frames by index (M3/M4). FORMATS.md.
+    # duration > 0, > 1 key per bone. Each 16-byte entry is (t, x, y, z): Q xyz
+    # (w derived, |xyz| <= 1 over the whole disc), T xyz the translation; t is
+    # u16 frame + u16 0 [C: all 10 clips, perm_anims cameras + Max's KC Jack +
+    # Nipmuc van; last key = duration]. GH3's single pose is (x, y, z, w) / (x, y, z, 1).
     floatanim = flt and bool(flags & 0x4000)
     o = oq
     for b in range(nb):
@@ -250,10 +250,11 @@ def parse_ska(d):
             need(qs[b] % 16 == 0, "ska: float q size")
             ks = []
             for i in range(qs[b] // 16):
-                _, x, y, z = struct.unpack_from(">4f", d, o + 16 * i)
-                need(all(math.isfinite(c) for c in (x, y, z)), "ska: float quaternion")
+                fr, lo = struct.unpack_from(">2H", d, o + 16 * i)
+                x, y, z = struct.unpack_from(">3f", d, o + 16 * i + 4)
+                need(lo == 0 and all(math.isfinite(c) for c in (x, y, z)), "ska: float quaternion")
                 n2 = x * x + y * y + z * z
-                ks.append((i, (x, y, z, math.sqrt(max(0.0, 1.0 - n2)))))
+                ks.append((fr, (x, y, z, math.sqrt(max(0.0, 1.0 - n2)))))
         elif flt:
             need(qs[b] % 16 == 0, "ska: float q size")
             ks = [(0, struct.unpack_from(">4f", d, o + 16 * i)) for i in range(qs[b] // 16)]
@@ -270,9 +271,10 @@ def parse_ska(d):
             need(ts[b] % 16 == 0, "ska: float t size")
             ks = []
             for i in range(ts[b] // 16):
-                _, x, y, z = struct.unpack_from(">4f", d, o + 16 * i)
-                need(all(math.isfinite(c) for c in (x, y, z)), "ska: float translation")
-                ks.append((i, (x, y, z)))
+                fr, lo = struct.unpack_from(">2H", d, o + 16 * i)
+                x, y, z = struct.unpack_from(">3f", d, o + 16 * i + 4)
+                need(lo == 0 and all(math.isfinite(c) for c in (x, y, z)), "ska: float translation")
+                ks.append((fr, (x, y, z)))
         elif flt:
             need(ts[b] % 16 == 0, "ska: float t size")
             ks = [(0, struct.unpack_from(">4f", d, o + 16 * i)) for i in range(ts[b] // 16)]
@@ -309,7 +311,7 @@ def parse_ska(d):
         tms = [k[0] for k in ks]
         need(tms[0] == 0, "ska: first key time %d" % tms[0])
         need(all(b > a for a, b in zip(tms, tms[1:])), "ska: key times not increasing")
-        if not flt and len(ks) > 1:
+        if (not flt or floatanim) and len(ks) > 1:
             need(tms[-1] == frames, "ska: last key %d, duration %d frames" % (tms[-1], frames))
     return dict(flags=flags, duration=dur, bones=nb, rot=rot, pos=pos, mask=mask, va=va, vb=vb,
                 qkeys=nq, tkeys=nt)

@@ -162,8 +162,32 @@ bool Particles::start(const Disc& disc, const Globals& g, const venue::Venue& v,
     // CreateParticleSystem name = id pos = ... params_script = ... groupid =
     // (Z_Party_Pyro's lantern sparks): the same emitter, named [C script; I:
     // the name and group only matter to its destroy calls, none in a song].
+    // Named and grouped (DestroyParticlesByGroupID below); with ObjID = a
+    // zone node and no pos, at that node and moving with it (z_HOF's
+    // firework rockets on z_HOF_GFX_FX_Fireworks_LaunchBox_01, which
+    // obj_movetopos lifts 17 m in 1 s) [C scripts z_HOF_Encore_FireworkLaunch01..04].
     vm_->addNative("CreateParticleSystem", [this](qs::Vm&, qs::ScriptRun&, qb::Struct& p) {
-        create(vec(qs::Vm::param(p, K("pos")), {}), qs::Vm::param(p, K("params_script")), vmTime_);
+        const qb::Value* pv = qs::Vm::param(p, K("pos"));
+        const uint32_t obj = keyOf(qs::Vm::param(p, K("ObjID")));
+        const venue::Node* node = !pv && obj ? v_->node(obj) : nullptr;
+        const size_t before = systems_.size();
+        create(node ? node->pos : vec(pv, {}), qs::Vm::param(p, K("params_script")), vmTime_);
+        if (systems_.size() == before) return true;
+        System& s = systems_.back();
+        s.name = keyOf(qs::Vm::param(p, K("name"))), s.group = keyOf(qs::Vm::param(p, K("groupID")));
+        if (node) s.node = obj;
+        return true;
+    });
+    vm_->addNative("DestroyParticlesByGroupID", [this](qs::Vm&, qs::ScriptRun&, qb::Struct& p) {
+        const uint32_t g = keyOf(qs::Vm::param(p, K("groupID")));
+        if (!g) return true;
+        // ifEmpty = 1: no new particles, gone when the last one is (as `destroy ifempty`) [I].
+        if (qs::Vm::number(qs::Vm::param(p, K("ifEmpty")), 0) != 0) {
+            for (System& s : systems_)
+                if (s.group == g) s.p.lifetime = std::max(0.0f, std::min(s.p.lifetime, float((vmTime_ - s.start) / 1000.0 - s.p.delay)));
+        } else {
+            destroyGroup(g);
+        }
         return true;
     });
     // SetShadowDirFromLight name = <light> (z_soundcheck's node scripts, the
@@ -191,7 +215,32 @@ bool Particles::start(const Disc& disc, const Globals& g, const venue::Venue& v,
     // ccam_freeze: the camera stays where it is, unlocked [I: as the menus']; every
     // venue script that calls it cuts with ccam_domorph next (the Aerosmith
     // entrance's last shot), so nothing is drawn of the frozen pose.
-    for (const char* n : {"CameraCuts_SetHandCamParams", "enable_crowd_models_cfunc", "CameraCuts_CalcTime", "CameraCuts_WaitScript", "ccam_freeze"})
+    // The hand cam: CameraCuts_SetHandCamParams {amplitudeposition
+    // amplituderotation} runs as the script it is (guitar_cameras.qb):
+    // ccam_enablehandcam {shakeenabled driftenabled}, then
+    // ccam_sethandcamparams with the motion / drift signals the director
+    // already holds (stage.md R2-5) and the two amplitudes, which differ by
+    // caller (z_MaxsKC_Camera_Encore 0.05 / -0.08 from its first shot on,
+    // CameraCuts_HandCamSmooth 0.05 / -0.08 or 0.01 / -0.01 while zooming)
+    // [C scripts].
+    vm_->addNative("ccam_enablehandcam", [this](qs::Vm&, qs::ScriptRun&, qb::Struct& p) {
+        auto flag = [&](const char* n) {
+            const qb::Value* v = qs::Vm::param(p, K(n));
+            return v && (v->type == qb::Type::Key || v->type == qb::Type::KeyPtr) ? v->key == K("true") : v && v->number() != 0;
+        };
+        if (camHandCam) camHandCam(flag("shakeenabled"), flag("driftenabled"), vmTime_);
+        return true;
+    });
+    vm_->addNative("ccam_sethandcamparams", [this](qs::Vm&, qs::ScriptRun&, qb::Struct& p) {
+        auto amp = [&](const char* n, float d) {
+            const qb::Value* v = qs::Vm::param(p, K(n));
+            const qb::Value* a = v && v->type == qb::Type::Struct && v->st ? v->st->find(K("amplitude")) : nullptr;
+            return a ? a->number() : d;
+        };
+        if (camHandCamParams) camHandCamParams(amp("amplitudeposition", 0.24f), amp("amplituderotation", -0.384f));
+        return true;
+    });
+    for (const char* n : {"enable_crowd_models_cfunc", "CameraCuts_CalcTime", "CameraCuts_WaitScript", "ccam_freeze"})
         vm_->addNative(n, [](qs::Vm&, qs::ScriptRun&, qb::Struct&) { return true; });
     // The node is the call's first unnamed value (`IsCreated <nodeName>`):
     // a key, which Vm::positional skips as a flag. With positional the
@@ -1306,6 +1355,11 @@ void Particles::draw(const venue::CamPose& cam, double ms) {
         Batch b{p.texture, p.additive, p.blend, p.burn, p.alphaCut, verts.size(), 0};
         venue::Vec3 base = s.pos;
         if (s.member && !(bonePos && bonePos(s.member, s.bone, base))) continue;
+        if (s.node && v_)
+            if (gfx::Mat4 d; nodeMotion(s.node, ms, d)) {
+                const venue::Vec3 w = base;
+                for (int r = 0; r < 3; ++r) base[size_t(r)] = d.at(r, 0) * w[0] + d.at(r, 1) * w[1] + d.at(r, 2) * w[2] + d.at(r, 3);
+            }
         // The burst at the start, then emit_rate a second for `lifetime` [I];
         // Enhanced > Particles 2x: twice as many of both.
         const int burst = int(float(p.burst) * density);

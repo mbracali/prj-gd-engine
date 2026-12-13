@@ -175,6 +175,7 @@ private:
         venue::Vec3 pos{};
         uint32_t name = 0, group = 0;     // CreateParticleSystem's name / groupid (the song scripts')
         uint32_t member = 0, bone = 0;    // ObjID / bone: follows that band member's bone
+        uint32_t node = 0;                // the zone VM's ObjID = a node: moves with it (nodeMotion)
         double start = 0;
         uint64_t seed = 1;
         double end() const;
@@ -227,6 +228,11 @@ public:
     // reach the director through these.
     std::function<void(const qb::Struct& params, double ms)> camMorph;
     std::function<bool(double ms)> camMorphDone;
+    // ccam_enablehandcam {shakeenabled driftenabled} / ccam_sethandcamparams
+    // {amplitudeposition {amplitude} amplituderotation {amplitude}}: the hand
+    // cam of the script shot (CameraCuts_SetHandCamParams / _DriftOnly).
+    std::function<void(bool shake, bool drift, double ms)> camHandCam;
+    std::function<void(float position, float rotation)> camHandCamParams;
     uint32_t spawnCameraScript(uint32_t script);
     void killRun(uint32_t run);
 private:

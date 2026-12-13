@@ -88,7 +88,7 @@ void addFlowNatives(qs::Vm& vm, FlowState& st) {
                           "StartRendering_C", "StopRendering_C", "SetScreen",
                           "PrintScriptInfo", "UnPauseSpawnedScript", "OnExitRun", "ClearEventHandlerGroup",
                           "ResetEventHandlersFromTable", "RequireParams", "EnableUserMusic", "MassiveInit", "English",
-                          "ClearDataBuffer", "SetRandomSeeds", "LockDSP", "UnLockDSP", "KillCamAnim", "PlayIGCCam",
+                          "SetRandomSeeds", "LockDSP", "UnLockDSP", "KillCamAnim", "PlayIGCCam",
                           "SetViewportProperties", "ScreenFX_ClearFXInstances", "ScreenFX_UpdateFXInstanceParams",
                           "ScreenFX_AddFXInstance", "ScreenFX_RemoveFXInstance", "HideObjectByType", "SetProgressionMaxDifficulty", "Init2DParticles",
                           "AddToMaterialLibrary", "SetFontProperties", "SetFontNonProportionalNumbers", "EnableRemoveSoundEntry",
