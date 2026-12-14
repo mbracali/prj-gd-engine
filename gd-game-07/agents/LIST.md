@@ -18,3 +18,5 @@ Original only captured up to the instrument screen (no guitar/drum/mic device in
 | GD07-010/011/012/014 | Not seen in screens driven this pass | - | - | - |
 | Create-a-Rocker screens black (wave 13) | Gender/genre/customize: right half black, no rocker, no soundcheck room; brief black frame genre->customize | orig_career_select_rocker / tester2/shots/f_52000..60000 | 3 (every new player) | M |
 | Hub band too dark (wave 13) | Character hub (VIP lounge): band drawn near-silhouette vs the lit original | orig_* / tester2/shots2/k_70000 | 2 | M |
+| Controller natives follow-up (wave 13) | Card 8 overrides the disc scripts is_regular_controller / controller_has_headset / get_num_mics_plugged_in with natives (should run the scripts + their low-level natives); IsGuitarController still true for every slot incl. keyboard | card8/evidence.txt | 1 | S |
+| --walktest keyboard fails at uistate_select_controller (pre-existing, before and after card 8) | keyboard-only player flow through Select Controller | card8 logs | 2 | S |
