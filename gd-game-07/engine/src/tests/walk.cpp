@@ -166,7 +166,11 @@ Walk::Walk(const std::string& name) : name_(name) {
             steps_.push_back({"song_over", {}, 600000});
             steps_.push_back({"uistate_song_breakdown", {"wait", "wait", "wait", "wait", "wait", "wait", C}, 30000});
             steps_.push_back({"uistate_cash_rewards_3", {"wait", "wait", "wait", "wait", "wait", "wait", C}, 30000, true});
-            steps_.push_back({"uistate_setlist", {Op("wait", 2500), "check:song_quiet"}, 30000});
+            // A won song leaves its crowd's SpawnedOneShotBeginRepeatLoop
+            // waiting; it ends on its own without a sound: no crowd sound in
+            // 15 s of the set list, then quiet again.
+            steps_.push_back({"uistate_setlist", {Op("wait", 2500), "check:song_quiet", "mark:crowd", Op("wait", 15000), "check:crowd_rate<=0",
+                                                  "check:song_quiet"}, 30000});
         }
     } else if (name == "setlist_preview") {
         // The set list plays the focused song's preview (its <song>_preview
@@ -2024,8 +2028,11 @@ bool Walk::act(const std::string& what, FrontEnd& fe, WalkHost& host) {
         // mixer, no crowd voice (a voice under User_Crowd, or a crowd sample
         // on another buss), no loading-screen swell or song script still
         // running [C scripts GH_SFX_Intro_WarmUp*, GH3_SFX_fail_song_stop_sounds,
-        // kill_gem_scroller]. SpawnedOneShotBeginRepeatLoop may still wait
-        // (it breaks on crowd_in_Front_End_state = 1, set by kill_gem_scroller).
+        // kill_gem_scroller]. gh4: no script sets crowd_in_Front_End_state
+        // back (start_gem_scroller's 0 stays); the set list kills the
+        // between-songs one-shots and surges itself, and the gameplay
+        // teardown the zone and song-event script groups [C scripts
+        // ui_create_setlist, kill_gem_scroller; docs/spec/gd07_song_exit_audio.md].
         int bad = 0;
         if (fe.songPlaying) std::printf("  song_quiet: the song still plays\n"), ++bad;
         if (host.walkSongAudio()) std::printf("  song_quiet: the song (its streams) still alive\n"), ++bad;
@@ -2039,34 +2046,56 @@ bool Walk::act(const std::string& what, FrontEnd& fe, WalkHost& host) {
         const qb::Value* bed = fe.vm().global(qbkey::key("SFX_Background_Current_Checksum"));
         const bool menuArea = area && (area->key == qbkey::key("FrontEnd_Menu_Music") || area->key == qbkey::key("frontend"));
         const std::string bedName = bed ? qbkey::name(bed->key) : std::string();
+        // The menus' bed plays at 10% (vol_percent 10 on Crowd_Beds) [C
+        // data Skate8_SFX_Background_Areas_And_States; spec]; the set list's
+        // (FrontEnd_Menu_Music) is there except in practice / training.
+        const qb::Value* gm = fe.vm().global(qbkey::key("game_mode"));
+        const bool practice = gm && (gm->key == qbkey::key("training") || gm->key == qbkey::key("practice"));
+        const bool wantBed = area && area->key == qbkey::key("FrontEnd_Menu_Music") && !practice;
+        int beds = 0;
         for (const Sfx::Active& a : fe.sfx.active()) {
             std::string n = qbkey::name(a.sample);
             std::string low = n;
             for (char& ch : low) ch = char(std::tolower((unsigned char)ch));
             const bool crowd = soundBusses().under(a.buss, userCrowd) || low.find("crowd") != std::string::npos;
-            const bool menuBed = crowd && menuArea && !bedName.empty() && a.loops < 0 && (n == bedName + "_FT" || n == bedName + "_BK");
-            std::printf("  song_quiet: voice %s on %s%s%s%s\n", n.c_str(), qbkey::name(a.buss).c_str(), a.loops < 0 ? " (looping)" : "",
-                        a.paused ? " (paused)" : "", menuBed ? " (the menus' crowd bed)" : crowd ? " <- crowd" : "");
+            const bool menuBed = crowd && menuArea && !bedName.empty() && a.loops < 0 && !a.fadingOut && (n == bedName + "_FT" || n == bedName + "_BK") &&
+                                 a.buss == qbkey::key("Crowd_Beds");
+            const bool bedLevel = std::fabs(a.volume - 0.10f) < 0.005f;
+            std::printf("  song_quiet: voice %s on %s at %.1f%%%s%s%s%s\n", n.c_str(), qbkey::name(a.buss).c_str(), double(a.volume) * 100.0,
+                        a.loops < 0 ? " (looping)" : "", a.paused ? " (paused)" : "", a.fadingOut ? " (fading out)" : "",
+                        menuBed ? (bedLevel ? " (the menus' crowd bed, 10%)" : " (the menus' crowd bed, NOT at 10%)") : crowd ? " <- crowd" : "");
             if (crowd && !menuBed) ++bad;
+            if (menuBed && !bedLevel) ++bad;
+            if (menuBed) ++beds;
             if (a.paused) ++bad;  // paused by the pause menu and never stopped or resumed: a leak
         }
+        std::printf("  song_quiet: crowd area %s, bed %s\n", area ? qbkey::name(area->key).c_str() : "none", bedName.c_str());
+        if (wantBed && beds != 2) std::printf("  song_quiet: the set list's crowd bed: %d of its 2 voices\n", beds), ++bad;
         static const char* const kSongScripts[] = {"Loading_Screen_Crowd_Swell", "Crowd_Loading_Whistle", "OneShotsBetweenSongs",
                                                    "SurgeBetweenSongs", "Crowd_Anticipation", "GuitarEvent_SongWon_Spawned",
-                                                   "GuitarEvent_SongFailed_Spawned", "star_power_activate_and_drain"};
+                                                   "GuitarEvent_SongFailed_Spawned", "star_power_activate_and_drain",
+                                                   "Cheer_Before_Explosion", "You_Rock_Waiting_Crowd_SFX", "Failed_Song_Pitch_Down"};
         for (const auto& r : fe.vm().runs()) {
             if (r->finished) continue;
-            bool songScript = r->type == qbkey::key("song_event_scripts");
+            bool songScript = r->type == qbkey::key("song_event_scripts") || r->type == qbkey::key("zone_scripts");
             for (const char* n : kSongScripts) songScript = songScript || r->name == qbkey::key(n);
             if (songScript) std::printf("  song_quiet: script %s still running\n", qbkey::name(r->name).c_str()), ++bad;
         }
         {
             std::string alive;
             for (const auto& r : fe.vm().runs())
-                if (!r->finished) alive += " " + qbkey::name(r->name);
+                if (!r->finished) {
+                    alive += " " + qbkey::name(r->name) + (r->type ? "(" + qbkey::name(r->type) + ")" : std::string());
+                    if (r->paused) alive += "[paused]";
+                    if (r->waitUntilMs >= 0) alive += "[wait " + std::to_string(int(r->waitUntilMs - fe.vm().clockMs())) + " ms]";
+                    if (r->waitFor) alive += "[waitFor]";
+                    if (r->waitFrames) alive += "[wait " + std::to_string(r->waitFrames) + " frames]";
+                    if (r->frames.size() > 1) alive += "[in " + qbkey::name(r->frames.back().code->name) + "]";
+                }
             std::printf("  song_quiet: scripts running:%s\n", alive.c_str());
         }
         const qb::Value* fes = fe.vm().global(qbkey::key("crowd_in_Front_End_state"));
-        if (fes && fes->number() != 1) std::printf("  song_quiet: crowd_in_Front_End_state %g (the one-shots go on)\n", double(fes->number())), ++bad;
+        if (fes) std::printf("  song_quiet: crowd_in_Front_End_state %g\n", double(fes->number()));
         std::printf("  song_quiet: %d problem(s)\n", bad);
         return bad ? fail("song_quiet: the song left " + std::to_string(bad) + " thing(s) running") : true;
     }
