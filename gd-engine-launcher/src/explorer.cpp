@@ -775,7 +775,7 @@ void Launcher::exploreCapture() {
     for (size_t i = 0; i + 3 < rgba.size(); i += 4)
         if (rgba[i + 3] > 200) lumaSum += 0.2126 * rgba[i] + 0.7152 * rgba[i + 1] + 0.0722 * rgba[i + 2], ++solid;
     char luma[96];
-    SDL_snprintf(luma, sizeof luma, ", model luma %.1f over %zu pixels", solid ? lumaSum / double(solid) : 0.0, solid);
+    SDL_snprintf(luma, sizeof luma, ", model luma %.1f over %llu pixels", solid ? lumaSum / double(solid) : 0.0, (unsigned long long)solid);
     // Crop tight to the model (a small margin), for wiki use.
     int cx = 0, cy = 0, cw = w, ch = h;
     if (maxX >= minX && maxY >= minY) {
