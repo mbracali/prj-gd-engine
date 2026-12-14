@@ -2,6 +2,7 @@
 // Guitar Dream Engine, https://github.com/mbracali/prj-gd-engine. See LICENSE and LICENSE-ADDITIONAL-TERMS.md.
 #include "ui/natives_gh4.h"
 
+#include <SDL3/SDL_log.h>
 #include <SDL3/SDL_stdinc.h>
 
 #include <algorithm>
@@ -120,6 +121,10 @@ void addGh4Natives(qs::Vm& vm) {
         if (!st) return false;
         for (const qb::Item& it : p.items)
             if (it.name) Vm::set(*st, it.name, it.value);
+        // GD07_VMTRACE=2: each player's part as it is set (development aid).
+        static const bool nTrace = [] { const char* e = SDL_getenv("GD07_VMTRACE"); return e && *e == '2'; }();
+        if (const qb::Value* part = Vm::param(p, K("part")); nTrace && part)
+            SDL_Log("qscript: SetPlayerInfo player %d part = %s", player, qbkey::name(part->key).c_str());
         return true;
     });
     // The game mode (game_mode = p1_quickplay ...): <mode>_props over

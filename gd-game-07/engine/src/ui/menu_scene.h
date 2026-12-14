@@ -106,6 +106,8 @@ private:
     bool playing_ = false;
     uint32_t controlRun_ = 0;  // the control script's run
     uint32_t camName_ = 0;  // the PlayIGCCam camera's name (KillCamAnim)
+    bool camAlive_ = false;  // started and not killed (CamAnimFinished)
+    std::unordered_map<uint32_t, double> otherCams_;  // other viewports' cameras: name -> end (clockMs_)
     Pose from_, to_;
     double t_ = 0, duration_ = 0, clockMs_ = 0;
     int motion_ = 0;

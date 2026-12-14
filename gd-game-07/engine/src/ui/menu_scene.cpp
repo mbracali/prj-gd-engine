@@ -450,7 +450,13 @@ void MenuScene::addNatives() {
     // in-game cameras) are not drawn here.
     vm_.addNative("PlayIGCCam", [this](Vm& v, ScriptRun&, qb::Struct& p) {
         const qb::Value* vp = Vm::param(p, K("viewport"));
-        if (!vp || vp->key != K("bg_viewport")) return true;
+        if (!vp || vp->key != K("bg_viewport")) {
+            // Another viewport's camera (a song's cut): played for its time
+            // (CamAnimFinished), not drawn here [I].
+            if (const qb::Value* nm = Vm::param(p, K("name")))
+                otherCams_[nm->key] = clockMs_ + Vm::number(Vm::param(p, K("time")), 0) * 1000.0;
+            return true;
+        }
         // guitar_startup's dummy_cam_bg only gives the boot's empty viewport
         // a camera: nothing of the zone shows before a menu asks [I].
         if (const qb::Value* nm = Vm::param(p, K("name")); nm && nm->key == K("dummy_cam_bg")) return true;
@@ -469,6 +475,7 @@ void MenuScene::addNatives() {
         playing_ = true;
         static const bool camLegacy = SDL_getenv("GD07_IGCCAM_LEGACY") != nullptr;
         camName_ = Vm::param(p, K("name")) ? Vm::param(p, K("name"))->key : 0;
+        camAlive_ = true;
         if (const qb::Value* cs = Vm::param(p, K("controlscript")); cs && (cs->type == qb::Type::Key || cs->type == qb::Type::KeyPtr)) {
             controlRun_ = v.spawn(cs->key, qb::Struct{});
             // The control script's first pose at once (the music studio's
@@ -514,9 +521,29 @@ void MenuScene::addNatives() {
         // {name = <cam>}: only that camera's (another name leaves the current
         // one running) [I] (GD07 bug pass). GD07_IGCCAM_LEGACY=1: any.
         static const bool camLegacy = SDL_getenv("GD07_IGCCAM_LEGACY") != nullptr;
-        if (const qb::Value* nm = Vm::param(p, K("name")); !camLegacy && nm && camName_ && nm->key != camName_) return true;
+        const qb::Value* nm = Vm::param(p, K("name"));
+        if (nm) otherCams_.erase(nm->key);
+        else otherCams_.clear();
+        if (!camLegacy && nm && camName_ && nm->key != camName_) return true;
         if (SDL_getenv("GD07_SCENELOG")) SDL_Log("menu scene: KillCamAnim");
         if (controlRun_) v.kill(controlRun_), controlRun_ = 0;
+        camAlive_ = false;
+        return true;
+    });
+    // CamAnimFinished {name}: no camera animation of that name is playing,
+    // also when none was started (spec gd07_missing_natives 7). The menu
+    // camera plays while its control script runs or its move is under way,
+    // until KillCamAnim or the next PlayIGCCam; another viewport's for its
+    // time [I].
+    vm_.addNative("CamAnimFinished", [this](Vm& v, ScriptRun&, qb::Struct& p) {
+        const qb::Value* nm = Vm::param(p, K("name"));
+        const uint32_t name = nm ? nm->key : camName_;
+        if (camAlive_ && name && name == camName_) {
+            if (t_ < duration_) return false;
+            for (const auto& r : v.runs())
+                if (r->id == controlRun_ && controlRun_ && !r->finished) return false;
+        }
+        if (auto it = otherCams_.find(name); it != otherCams_.end() && clockMs_ < it->second) return false;
         return true;
     });
 }

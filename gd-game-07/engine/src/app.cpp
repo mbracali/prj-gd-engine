@@ -2303,6 +2303,21 @@ int App::run() {
             for (int i = 1; i < 4; ++i)
                 if (input_.padConnected(i)) m |= 1u << i;
             front_->activeControllers = m;
+            // Their kinds (isDrumController, is_regular_controller; spec
+            // gd07_missing_natives 2, 8): a drum kit by its gdcore_inputs
+            // instrument; a regular controller is the keyboard or a gamepad
+            // (not a guitar, a drum kit or a MIDI instrument).
+            uint32_t drums = 0, regular = 0;
+            for (int i = 0; i < 4; ++i) {
+                if (!((m >> i) & 1)) continue;
+                const std::string id = input_.playerDevice(i);
+                const Input::Instrument in = id.empty() ? Input::Instrument::Guitar : input_.instrument(id);
+                const bool pad = id.rfind("pad:", 0) == 0, midi = id.rfind("midi:", 0) == 0;
+                if (in == Input::Instrument::Drums) drums |= 1u << i;
+                else if (in == Input::Instrument::Gamepad || in == Input::Instrument::Vocals || (in == Input::Instrument::Guitar && !pad && !midi))
+                    regular |= 1u << i;
+            }
+            front_->drumControllers = drums, front_->regularControllers = regular;
         }
         if (restartNav_) restartToEnhanced();
         frame();

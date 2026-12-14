@@ -46,6 +46,9 @@ public:
     // (GetActiveControllers, a bit each; the app keeps it current) and
     // those that are guitars (IsGuitarController).
     uint32_t activeControllers = 1, guitarControllers = 0xF;
+    // Of those, the drum kits (isDrumController) and the regular ones, the
+    // keyboard or a gamepad (is_regular_controller); the app keeps them current.
+    uint32_t drumControllers = 0, regularControllers = 0;
     // A song the scripts started (start_gem_scroller): the app plays it
     // with the native game core, then calls songEnded.
     struct SongRequest {

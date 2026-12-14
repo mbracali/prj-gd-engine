@@ -7,6 +7,7 @@
 #include <algorithm>
 #include <cmath>
 #include <random>
+#include <memory>
 #include <cstdio>
 #include <cstring>
 #include <string>
@@ -680,8 +681,15 @@ void addCoreNatives(Vm& vm) {
         };
         return true;
     });
+    // StopRendering / StartRendering clear / set the engine's rendering-on
+    // flag, RenderingEnabled reads it (spec gd07_missing_natives 5; on at
+    // boot). The port keeps drawing; only the scripts see the flag.
+    auto rendering = std::make_shared<bool>(true);
+    vm.addNative("StopRendering", [rendering](Vm&, ScriptRun&, qb::Struct&) { return !(*rendering = false); });
+    vm.addNative("StartRendering", [rendering](Vm&, ScriptRun&, qb::Struct&) { return *rendering = true; });
+    vm.addNative("RenderingEnabled", [rendering](Vm&, ScriptRun&, qb::Struct&) { return *rendering; });
     // Memory and profiling calls of the console build: nothing to do on PC.
-    for (const char* n : {"MemInitHeap", "PushMemProfile", "PopMemProfile", "StopRendering", "StartRendering",
+    for (const char* n : {"MemInitHeap", "PushMemProfile", "PopMemProfile",
                           "MemPushContext", "MemPopContext", "AddToStringLookup", "DisplayLoadingScreen", "hideloadingscreen",
                           "ToggleMetrics", "SetScreenMode", "InitCOIM", "ProcessorMgr_Init", "PassMgr_Init",
                           "RegisterProcessorGroupDesc", "RegisterPassGroupDesc", "RegisterCompositeObjectDesc", "InitAnimCompressTable",

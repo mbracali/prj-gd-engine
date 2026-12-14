@@ -699,6 +699,36 @@ void addGameNatives(FrontEnd& fe, const Disc& disc, TextureCache& textures) {
         const int i = int(c->number());
         return i > 3 || (i >= 0 && ((fe.guitarControllers >> i) & 1));
     });
+    // isDrumController {controller = n} (default 0): true only for a drum kit
+    // on controller n < 4 (spec gd07_missing_natives 2). The port: the slot's
+    // gdcore_inputs instrument is Drums; keyboard, gamepad, guitar are not.
+    // GD07_CTRL_NATIVES_LEGACY=1: the four controller natives below are not
+    // registered (their bare names read true, as before Card 8).
+    static const bool ctrlLegacy = SDL_getenv("GD07_CTRL_NATIVES_LEGACY") != nullptr;
+    if (!ctrlLegacy) {
+        vm.addNative("isDrumController", [&fe](Vm&, ScriptRun&, qb::Struct& p) {
+            const int i = int(Vm::number(Vm::param(p, K("controller")), 0));
+            return i >= 0 && i < 4 && ((fe.drumControllers >> i) & 1);
+        });
+        // is_regular_controller {controller}: neither a guitar nor a drum kit
+        // (spec 8): the keyboard or a gamepad; a guitar, a drum kit, a bot, no.
+        vm.addNative("is_regular_controller", [&fe](Vm&, ScriptRun&, qb::Struct& p) {
+            const int i = int(Vm::number(Vm::param(p, K("controller")), 0));
+            return i >= 0 && i < 4 && ((fe.regularControllers >> i) & 1);
+        });
+        // controller_has_headset {controller}: false for n > 3, else whether it
+        // has a usable headset (spec 9). The PC has no Xbox headset: false.
+        vm.addNative("controller_has_headset", [](Vm&, ScriptRun&, qb::Struct&) { return false; });
+        // get_num_mics_plugged_in -> num_mics_plugged_in, headsets on 0-3 + USB
+        // mics (0-6) (spec 10). The port has no microphone input path: 0.
+        vm.addNative("get_num_mics_plugged_in", [](Vm&, ScriptRun& run, qb::Struct&) {
+            if (qb::Struct* l = locals(run)) Vm::set(*l, K("num_mics_plugged_in"), Vm::makeInt(0));
+            return true;
+        });
+    }
+    // IsSigninFinished: no sign-in UI or change pending on any controller
+    // (spec 4). Offline with one local profile: always finished.
+    vm.addNative("IsSigninFinished", [](Vm&, ScriptRun&, qb::Struct&) { return true; });
     // GetButtonsPressed: makes = buttons pressed since the last call, device_num [I].
     vm.addNative("GetButtonsPressed", [&fe](Vm&, ScriptRun& run, qb::Struct&) {
         if (qb::Struct* l = locals(run)) {
