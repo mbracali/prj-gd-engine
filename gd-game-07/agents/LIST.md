@@ -16,3 +16,5 @@ Original only captured up to the instrument screen (no guitar/drum/mic device in
 | Missing loading-screen images | log: `LOADINGSCREENS/*.img.xen not on the disc` for every state (mainmenu, play_song, gameplay, etc.) | ours logs | 2 (loading backdrops likely blank) | M |
 | GD07-015 main menu background | Seen: stage, speakers, crowd, fire, band backs all draw in ours (matches original layout); only light colour/phase differs | orig_t80 / ours_menu_33800 | 1 (looks resolved) | S |
 | GD07-010/011/012/014 | Not seen in screens driven this pass | - | - | - |
+| Create-a-Rocker screens black (wave 13) | Gender/genre/customize: right half black, no rocker, no soundcheck room; brief black frame genre->customize | orig_career_select_rocker / tester2/shots/f_52000..60000 | 3 (every new player) | M |
+| Hub band too dark (wave 13) | Character hub (VIP lounge): band drawn near-silhouette vs the lit original | orig_* / tester2/shots2/k_70000 | 2 | M |
