@@ -168,7 +168,7 @@
   "games": [
     {
       "id": "gd01",
-      "name": "Guitar Hero",
+      "name": "Guitar Hero (98% playable)",
       "args": [
         "--play",
         "gd01",
@@ -188,7 +188,7 @@
     },
     {
       "id": "gd02",
-      "name": "Guitar Hero II",
+      "name": "Guitar Hero II (92% playable)",
       "args": [
         "--play",
         "gd02",
@@ -209,7 +209,7 @@
     },
     {
       "id": "gd03",
-      "name": "Guitar Hero Encore: Rocks the 80s",
+      "name": "Guitar Hero Encore: Rocks the 80s (93% playable)",
       "args": [
         "--play",
         "gd03",
@@ -229,7 +229,7 @@
     },
     {
       "id": "gd04",
-      "name": "Guitar Hero III: Legends of Rock",
+      "name": "Guitar Hero III: Legends of Rock (87% playable)",
       "args": [
         "--play",
         "gd04",
@@ -250,7 +250,7 @@
     },
     {
       "id": "gd05",
-      "name": "Rock Band",
+      "name": "Rock Band (78% playable)",
       "args": [
         "--play",
         "gd05",
@@ -271,7 +271,7 @@
     },
     {
       "id": "gd06",
-      "name": "Guitar Hero: Aerosmith",
+      "name": "Guitar Hero: Aerosmith (34% playable)",
       "args": [
         "--play",
         "gd06",
@@ -292,7 +292,7 @@
     },
     {
       "id": "gd07",
-      "name": "Guitar Hero World Tour",
+      "name": "Guitar Hero World Tour (30% playable)",
       "args": [
         "--play",
         "gd07",
@@ -313,7 +313,7 @@
     },
     {
       "id": "gd10",
-      "name": "Guitar Hero: Metallica",
+      "name": "Guitar Hero: Metallica (69% playable)",
       "args": [
         "--play",
         "gd10",
