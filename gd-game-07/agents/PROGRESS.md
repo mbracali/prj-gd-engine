@@ -1,12 +1,19 @@
 # gd-game-07 progress log
 
-## Wave 13 (2026-12-14): MODE = game in progress (bug hunt)
+## Wave 13 (2026-12-14): MODE = game in progress (bug hunt) — closed 18:30
 
-- Run: Game-from-ISO V3, branch feature/wave-13-world-tour, budget 10 h (started 2026-12-14).
-- Build: `ninja -C gd-game-07/engine/build/devv -j4 gd07` (Vulkan, Release, ~1m20s incremental).
-- Headless walk: `SDL_VIDEO_DRIVER=offscreen SDL_AUDIO_DRIVER=dummy gd-game-07/engine/build/devv/gd07 --walktest quickplay "<WT iso>"`
-  passes to results (one 123 ms load hitch fails the no-stutter check). Open: #219 (quickplay freeze / career static screen), #207 (career softlock).
-- RAM watchdog: `tools/memguard.sh watch` (STOP flag at ~/gd-scratch/memguard.STOP); scratch ~/gd-scratch/gd07/.
+- Done (12 cards, all committed, CHANGES.md): Career plays end to end from a fresh profile (gig starts its song #207,
+  win -> breakdown/cash/magazine/sponsor/posters or next gig song, real breakdown stats, one sponsor screen);
+  Create-a-Rocker shows and lights the rocker; gender tags; Quickplay with 2 controllers no longer loops (likely #219);
+  8 missing natives; loading screens / boot globe; song-exit crowd fades. Tester batches 1-2: PASS.
+- Next: owner test from the launcher; #219 reporter's gd07.log; GD07-023 leftovers (jamsession selftest, keyboard fret
+  hits, IsGuitarController, menu bloom/DOF, keep-profile hub band dark); original results/career-win captures in Xenia
+  (owner plays one Easy song with ~/gd-scratch/gd07/runw_wt_guitar.sh).
+- Commands: build `tools/gdrun.sh build ninja -C gd-game-07/engine/build/devv -j4 gd07`;
+  gate `tools/check.sh gd07` (~2 min; known selftest jamsession FAIL + no-stutter WARN);
+  walks `tools/gdrun.sh game gd-game-07/engine/build/devv/gd07 <iso> --walktest quickplay|career_single|keyboard|qp_quit`.
+- Machine: ALL games/builds through tools/gdrun.sh (capped scope, one at a time); `tools/memguard.sh watch` running.
+  The session was OOM-killed once (13:20) before gdrun existed.
 
 ## 2026-11-17: GD07-001 discovery (done)
 
