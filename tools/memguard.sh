@@ -29,6 +29,12 @@ case "${1:-check}" in
     trap 'rm -f "$FLAG" "$SCRATCH/memguard.pid"; exit 0' INT TERM
     while :; do
       a=$(avail_gb)
+      if [ "$a" -lt "${MEMGUARD_KILL_GB:-5}" ]; then
+        # last line of defence: stop every capped game/build (tools/gdrun.sh), never anything else
+        for u in $(systemctl --user list-units --type=scope --no-legend --plain 'gdrun-*' 2>/dev/null | awk '{print $1}'); do
+          echo "$(date +%T) ${a} GB free: stopping $u" >&2; systemctl --user stop "$u"
+        done
+      fi
       if [ "$a" -lt "$MIN_GB" ]; then
         [ -e "$FLAG" ] || echo "$(date +%T) ${a} GB free: STOP" | tee "$FLAG" >&2
       else

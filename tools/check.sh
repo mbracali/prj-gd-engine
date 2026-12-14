@@ -13,6 +13,7 @@
 #   CHECK_WALK_SECS=<n>          the walk's time limit (default 180)
 #   GD_SCRATCH=<dir>             logs go to $GD_SCRATCH/gdNN/check (default ~/gd-scratch)
 # Exit: 0 when every row is PASS, WARN or SKIP; 1 on any FAIL; 2 game not wired / bad usage.
+repo_tools="$(cd "$(dirname "$0")" && pwd)"
 set -uo pipefail
 root="$(cd "$(dirname "$0")/.." && pwd)"
 
@@ -48,7 +49,7 @@ fi
 
 # 2. build
 t0=$SECONDS
-if timeout 240 ninja -C "$engine/$build" -j4 "$target" >"$logs/build.log" 2>&1; then
+if "$repo_tools/gdrun.sh" build timeout 240 ninja -C "$engine/$build" -j4 "$target" >"$logs/build.log" 2>&1; then
   row build PASS $((SECONDS - t0)) "ninja -j4 $target"
 else
   row build FAIL $((SECONDS - t0)) "see $logs/build.log"
@@ -60,7 +61,7 @@ headless() {  # <secs> <log> <save dir> args...: runs the game headless in its e
   local secs=$1 log=$2 save=$3; shift 3
   mkdir -p "$save"
   (cd "$engine" && XDG_DATA_HOME="$save" SDL_VIDEO_DRIVER=offscreen SDL_AUDIO_DRIVER=dummy \
-     timeout -k 5 "$secs" "$bin" "$iso" "$@") >"$log" 2>&1
+     "$repo_tools/gdrun.sh" game timeout -k 5 "$secs" "$bin" "$iso" "$@") >"$log" 2>&1
 }
 
 # 3. selftest (skipped when slower than the limit)
