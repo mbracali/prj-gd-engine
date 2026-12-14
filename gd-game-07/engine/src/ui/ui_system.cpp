@@ -1799,7 +1799,7 @@ void UiSystem::draw(Canvas& c) {
                 // like the 360's (whose globe reaches ~1.7x the flat map on the
                 // lit side), via a base pass then an additive over-bright pass.
                 const float cx = spinX_, cy = spinY_, r = spinR_;
-                const double lon0 = loadingMs_ / 1000.0 * 2 * M_PI * 0.12;  // ~0.12 rev/s
+                const double lon0 = loadingMs_ / 1000.0 * spinDegPerSec_ * M_PI / 180.0;
                 const int NLAT = 20, NLON = 20;
                 const float lx = -0.41f, ly = 0.41f, lz = 0.82f;  // key light, front-upper-left
                 auto vert = [&](int i, int j, bool over) {
@@ -2755,25 +2755,30 @@ void UiSystem::addNatives() {
         if (qb::Struct* l = locals(run)) Vm::set(*l, K("id"), Vm::makeKey(raw->id));
         return true;
     });
-    // DisplayLoadingScreen '<name>' [spin_texture = '<img>' spin_x spin_y]
-    // [localized]: IMAGES/LOADINGSCREENS/<name>.img.xen over everything
-    // (the English disc's own names) [C 0x8218DDE8]; HideLoadingScreen
+    // DisplayLoadingScreen '<name>' [localized] [if_not_visible]
+    // [spin_texture | spin3d_texture = '<img>' spin_x spin_y scale speed]:
+    // IMAGES/LOADINGSCREENS/<name><lang>.img.xen over everything, the
+    // language suffix only with `localized` (English: none). The only callers
+    // are the boot script (boot_legal, a load_wheel globe at 454,554, scale
+    // 0.055, speed -2) and the page-flip helper (boot_copyright_BG_1)
+    // [docs/spec/gd07_loading_screens.md; C 0x8218DDE8]. HideLoadingScreen
     // takes it away [C 0x8218E0A0].
     vm_.addNative("DisplayLoadingScreen", [this](Vm&, ScriptRun&, qb::Struct& p) {
         const qb::Value* name = nullptr;
         for (const qb::Item& it : p.items)
             if (it.name == 0 && (it.value.type == qb::Type::String || it.value.type == qb::Type::WString)) name = &it.value;
         if (!name) return false;
-        std::string spin;
-        float sx = 0, sy = 0;
-        if (const qb::Value* sp = Vm::param(p, K("spin_texture")); sp && !sp->str.empty()) {
-            spin = sp->str;
-            sx = Vm::number(Vm::param(p, K("spin_x")), 0), sy = Vm::number(Vm::param(p, K("spin_y")), 0);
-        }
-        return showLoadingImage(name->str, spin, sx, sy);
+        if (Vm::flag(p, K("if_not_visible")) && loadingTex_) return true;
+        if (!showLoadingImage(name->str)) return false;
+        const float sx = Vm::number(Vm::param(p, K("spin_x")), 0), sy = Vm::number(Vm::param(p, K("spin_y")), 0);
+        if (const qb::Value* sp = Vm::param(p, K("spin3d_texture")); sp && !sp->str.empty())
+            setLoadingGlobe(sp->str, sx, sy, Vm::number(Vm::param(p, K("scale")), 0.055f), Vm::number(Vm::param(p, K("speed")), -2));
+        else if (const qb::Value* sp2 = Vm::param(p, K("spin_texture")); sp2 && !sp2->str.empty())
+            setLoadingSpinner(sp2->str, sx, sy);
+        return true;
     });
     vm_.addNative("HideLoadingScreen", [this](Vm&, ScriptRun&, qb::Struct&) {
-        loadingTex_ = 0;
+        clearLoadingScreen();
         return true;
     });
     vm_.addNative("DestroyScreenElement", [this](Vm&, ScriptRun&, qb::Struct& p) {
@@ -3084,26 +3089,36 @@ void UiSystem::addNatives() {
     });
 }
 
-bool UiSystem::showLoadingImage(const std::string& name, const std::string& spin, float sx, float sy) {
+namespace {
+std::string loadingScreenPath(const std::string& n) { return "DATA/COMPRESSED/IMAGES/LOADINGSCREENS/" + n + ".img.xen"; }
+}  // namespace
+
+bool UiSystem::showLoadingImage(const std::string& name) {
     if (name.empty()) return false;
-    auto path = [](const std::string& n) { return "DATA/COMPRESSED/IMAGES/LOADINGSCREENS/" + n + ".img.xen"; };
     const uint32_t key = qbkey::key("loadingscreen:" + name);
-    // The image may not exist (every other boot state's base_name has none):
-    // leave any current loading screen untouched and report nothing shown.
-    if (!tex_.loadImage(disc_, path(name), key)) return false;
+    // A missing picture leaves any current loading screen untouched (the
+    // original's behaviour here is unknown: it never asks for a missing one).
+    if (!tex_.loadImage(disc_, loadingScreenPath(name), key)) return false;
     loadingTex_ = key, loadingSpin_ = 0, loadingMs_ = 0, spinGlobe_ = false;
-    if (!spin.empty()) {
-        const uint32_t sk = qbkey::key("loadingscreen:" + spin);
-        if (tex_.loadImage(disc_, path(spin), sk)) loadingSpin_ = sk;
-        spinX_ = sx, spinY_ = sy;
-    }
     return true;
 }
 
-void UiSystem::setLoadingGlobe(const std::string& tex, float cx, float cy, float r) {
+void UiSystem::setLoadingSpinner(const std::string& tex, float x, float y) {
     const uint32_t sk = qbkey::key("loadingscreen:" + tex);
-    if (!tex_.loadImage(disc_, "DATA/COMPRESSED/IMAGES/LOADINGSCREENS/" + tex + ".img.xen", sk)) return;
-    loadingSpin_ = sk, spinGlobe_ = true, spinX_ = cx, spinY_ = cy, spinR_ = r;
+    if (!tex_.loadImage(disc_, loadingScreenPath(tex), sk)) return;
+    loadingSpin_ = sk, spinGlobe_ = false, spinX_ = x, spinY_ = y;
+}
+
+void UiSystem::setLoadingGlobe(const std::string& tex, float cx, float cy, float scale, float speed) {
+    const uint32_t sk = qbkey::key("loadingscreen:" + tex);
+    if (!tex_.loadImage(disc_, loadingScreenPath(tex), sk)) return;
+    // Measured on the original's boot_legal (Xenia, 1280x720): the globe's
+    // disc spans x 416..493, y 516..594 (centre 454.5,555 = spin_x,spin_y;
+    // radius 39 at scale 0.055), and it turns ~57-60 deg/s with the land
+    // moving to the right (Asia, Africa, the Americas, the Pacific, in
+    // 1.09 s steps) at speed -2: 30 deg/s per unit of speed [I: the 3D
+    // model's own size and the speed's unit are not known].
+    loadingSpin_ = sk, spinGlobe_ = true, spinX_ = cx, spinY_ = cy, spinR_ = 39.0f * scale / 0.055f, spinDegPerSec_ = 30.0f * speed;
 }
 
 bool UiSystem::drawSprite(Canvas& c, uint32_t texture, float x0, float y0, float x1, float y1, const std::array<uint8_t, 4>& rgba, bool flipU) const {

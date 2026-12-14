@@ -179,14 +179,14 @@ public:
     // DisplayLoadingScreen's picture is up (over everything).
     bool loadingScreenUp() const { return loadingTex_ != 0; }
     // Puts up LOADINGSCREENS/<name>.img as the full-screen loading picture
-    // (optionally with a spinning <spin> image at sx,sy), returning true when
-    // the image existed; the DisplayLoadingScreen native and the state
-    // machine's task_menu (the boot copyright screen) both go through it.
-    bool showLoadingImage(const std::string& name, const std::string& spin = {}, float sx = 0, float sy = 0);
+    // (DisplayLoadingScreen), returning true when the image existed.
+    bool showLoadingImage(const std::string& name);
+    // A flat spinning <tex> (96 x 96, top-left x,y) over the loading picture (spin_texture).
+    void setLoadingSpinner(const std::string& tex, float x, float y);
     // Spins GHWT's world globe (the `tex` world map on a sphere) centred at
-    // (cx, cy), radius r, over the current loading picture -- the boot
-    // copyright screen's flaming Earth.
-    void setLoadingGlobe(const std::string& tex, float cx, float cy, float r);
+    // (cx, cy) over the current loading picture (spin3d_texture with its
+    // scale and speed) -- the boot copyright screen's flaming Earth.
+    void setLoadingGlobe(const std::string& tex, float cx, float cy, float scale, float speed);
     // Takes the loading picture away (HideLoadingScreen).
     void clearLoadingScreen() { loadingTex_ = 0, loadingSpin_ = 0, spinGlobe_ = false; }
     // World Tour's UI viewports (CreateViewport style = viewport_ui_texture,
@@ -390,6 +390,7 @@ private:
     // (spinX_, spinY_) with radius spinR_, instead of the flat turning quad.
     bool spinGlobe_ = false;
     float spinR_ = 48;
+    float spinDegPerSec_ = -60;  // the globe's turn (negative: the land moves right)
     double loadingMs_ = 0;
     // Texture-slot movies (PlayMovieFromBuffer, PreLoadMovie +
     // StartPreLoadedMovie): drawn full screen at their texturepri in the
