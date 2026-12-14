@@ -1400,9 +1400,18 @@ bool Vm::step(ScriptRun& run, int budget) {
                             while (k < t.size() && (t[k].op == kEndOfLine || t[k].op == kEndOfLineNumber)) ++k;
                             return k;
                         };
+                        // The last empty case can share the default's body too:
+                        // `case p2_battle case p1_career default start_song`
+                        // (ui_create_play_song_spawned: career and every other
+                        // mode run start_song, docs/spec/gd07_career_start.md step 4).
                         size_t at = cv.i;
                         for (;;) {
                             const size_t j = nl(at);
+                            if (j + 1 < t.size() && t[j].op == kShortJump && t[nl(j + 1)].op == kDefault) {
+                                at = nl(j + 1) + 1;
+                                if (at < t.size() && t[at].op == kShortJump) ++at;
+                                break;
+                            }
                             if (!(j + 1 < t.size() && t[j].op == kShortJump && t[nl(j + 1)].op == kCase)) break;
                             at = nl(j + 1);
                             size_t h = at + 1;

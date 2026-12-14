@@ -250,8 +250,38 @@ Walk::Walk(const std::string& name) : name_(name) {
         steps_.push_back({"song", {setChar.c_str()}, 30000});
         steps_.push_back({"song_over", {}, 600000});
         steps_.push_back({"quickplay_win_song_fs", {"check:mag_photo"}, 30000});
+    } else if (name == "career" && SDL_getenv("GD07_WALK_GH3_CAREER") == nullptr) {
+        // World Tour career (#207): main menu CAREER -> single player -> guitar ->
+        // difficulty -> a rocker -> hub -> gig posters -> the first gig
+        // (tier 1: load_z_frathouse) -> its song plays -> results
+        // [C scripts menu_gig_posters.qb, ui_play_song.qb, docs/spec/gd07_career_start.md].
+        const Op W = "wait";
+        steps_ = boot;
+        steps_.push_back({"main_menu_fs", {W, W, W, W, W, W, W, C}, 10000});
+        steps_.push_back({"uistate_game_mode", {W, W, C}, 20000});
+        steps_.push_back({"uistate_select_instrument", {W, W, C}, 20000});
+        // The first career start plays guitarist_intro (32 s), skipped with A (the
+        // rocker steps are optional: that A can already pick on the next screen).
+        steps_.push_back({"uistate_select_difficulty", {W, W, W, C, Op("wait", 3000), C}, 20000});
+        // A new rocker (Create-A-Rocker). Without a saved band the boot's band
+        // logo leaves CASWaitForComposite waiting (no CAS compositing in the
+        // port yet) and cas_queue_wait never returns: run it with a save that has
+        // a band (GD07_WALK_KEEP_SAVE=1 and <prefdir>/walktest/save.json).
+        steps_.push_back({"uistate_character_selection", {W, W, W, C}, 30000, true});
+        steps_.push_back({"UIstate_create_character_gender", {W, W, W, C}, 30000, true});
+        steps_.push_back({"UIstate_create_character_genre", {W, W, W, C}, 30000, true});
+        steps_.push_back({"UIstate_customize_character", {W, W, W, C, W, W, C, W, W, C, W, W, C}, 30000, true});
+        steps_.push_back({"uistate_memcard", {W, W, C}, 30000, true});
+        steps_.push_back({"UIstate_singleplayer_character_hub", {W, W, W, C}, 30000});
+        steps_.push_back({"UIstate_tutorial_prompt", {W, W, C}, 30000, true});
+        // The first poster zooms (menu_gp_stage 2), the second pick plays its first song.
+        steps_.push_back({"uistate_gig_posters", {W, W, W, W, W, C, W, W, W, W, W, C}, 30000});
+        steps_.push_back({"song", {"check:global:current_level=load_z_frathouse"}, 60000});
+        // Play entire gig: the win sets current_song = the gig's next song and sends
+        // ui_event menu_back (GuitarEvent_SongWon_Spawned); what follows is not ported yet.
+        steps_.push_back({"song_over", {}, 600000});
     } else if (name == "career") {
-        // Career: band -> difficulty -> character hub -> venue -> setlist ->
+        // Career (GH3, GD07_WALK_GH3_CAREER=1): band -> difficulty -> character hub -> venue -> setlist ->
         // the first song -> won -> newspaper -> autosave -> setlist [C: the
         // flow states GH3's own scripts walk, GD07_FLOWLOG].
         steps_ = boot;

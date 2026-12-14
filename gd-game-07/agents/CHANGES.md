@@ -1,0 +1,3 @@
+# gd07 changes (one line per card: what changed for the player | before/after captures | time taken)
+
+- Career gig starts its song (#207): picking a tier 1 gig now loads z_frathouse under the loading flipbook and plays the song (was an endless empty cork-board screen); the VM's empty `case p1_career` now shares the `default` body (start_song) like stacked cases do; new `--walktest career` | before ~/gd-scratch/gd07/card2/before_gigposters_86000.bmp, before_stuck_100000.bmp; after ~/gd-scratch/gd07/card2/after_68000.bmp (loading), after_100000.bmp (song in z_frathouse), after_360000.bmp (song end, 730 streak); results_160000.bmp = black screen after the win (gig continuation via menu_back not ported, next card) | ~2.7 h

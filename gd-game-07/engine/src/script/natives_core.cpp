@@ -264,7 +264,17 @@ void addCoreNatives(Vm& vm) {
             if (it.name) v.setGlobal(it.name, it.value);
         return true;
     });
-    vm.addNative("printf", [](Vm&, ScriptRun&, qb::Struct&) { return true; });
+    // GD07_PRINTF=1: the scripts' own printf lines, in the log (development aid).
+    vm.addNative("printf", [](Vm& v, ScriptRun&, qb::Struct& p) {
+        static const bool on = SDL_getenv("GD07_PRINTF") != nullptr;
+        if (on)
+            for (const qb::Item& it : p.items)
+                if (it.name == 0 && (it.value.type == qb::Type::String || it.value.type == qb::Type::WString)) {
+                    SDL_Log("qprintf: %s", format(it.value.str, p, v).c_str());
+                    break;
+                }
+        return true;
+    });
     vm.addNative("printstruct", [](Vm&, ScriptRun&, qb::Struct&) { return true; });
     vm.addNative("ScriptAssert", [](Vm& v, ScriptRun& run, qb::Struct& p) {
         const qb::Value* s = first(p);
