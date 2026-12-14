@@ -101,14 +101,24 @@ void MenuScene::releaseGpu() {
 
 // The characters' dynamic shadow: as VenueStage::shadowPass (the same
 // light-space box, 1024 x 1024 depth map, bias and intensity [I there]),
-// from SetShadowDirFromLight's light, else the strongest band-group
-// directional light pointing down [I].
+// from SetShadowDirFromLight's light, else the characters' key light: the
+// band-group directional light lightObject puts in their key slot (its box
+// holds them; the highest luminance x intensity), the light whose
+// contribution the receivers' shadow darkens [I: the receivers' key light
+// carries the shadow term (c162.w, gh3shader::lightObject)]. The menus'
+// zone (z_soundcheck) never calls SetShadowDirFromLight, and the old pick
+// (the strongest band directional pointing down anywhere in the zone) was
+// the drum kit's backlight GFX_FX_CADBackLIght_01 at x 12 m, nearly straight
+// down: the rocker's head and hair shadowed his own front, lit by
+// Char_Select_Direct_Front_01 / Char_Edit_Direct_Front_01, to about half of
+// the original's brightness (card 11). GD07_MENU_SHADOW_LEGACY=1: the old pick.
 void MenuScene::shadowPass(gfx::RenderDevice& dev) {
-    view_->setShadow({}, gfx::Mat4{}, 1024, 0.35f);
-    objects_->setShadow({}, gfx::Mat4{}, 1024, 0.35f);
+    view_->setShadow(gh3shader::DynamicShadow{});
+    objects_->setShadow(gh3shader::DynamicShadow{});
     venue::Vec3 centre;
     if (!shadow_ || !objects_->centre(centre)) return;
     const venue::Venue& v = *venue_;
+    static const bool legacy = SDL_getenv("GD07_MENU_SHADOW_LEGACY") != nullptr;
     int best = -1;
     float bestPower = 0;
     for (size_t i = 0; i < v.lights.size() && i < lightState_.size(); ++i) {
@@ -117,9 +127,21 @@ void MenuScene::shadowPass(gfx::RenderDevice& dev) {
             if (l.name == objects_->shadowLight) best = int(i);
             continue;
         }
-        if (l.type != venue::LightType::Directional || l.group != K("band") || l.dir[1] > -0.2f || !l.createdAtStart) continue;
+        if (l.type != venue::LightType::Directional || !gh3shader::groupLights(l.group, K("band"))) continue;
+        if (!l.createdAtStart && !(l.createdOn && lights_.flag(l.createdOn))) continue;
         const venue::LightState& st = lightState_[i];
-        const float pw = st.intensity * (st.color[0] + st.color[1] + st.color[2]);
+        if (st.intensity <= 0) continue;
+        float pw;
+        if (legacy) {
+            if (l.group != K("band") || l.dir[1] > -0.2f || !l.createdAtStart) continue;
+            pw = st.intensity * (st.color[0] + st.color[1] + st.color[2]);
+        } else {
+            // lightObject's candidate rule (the box holds the point, or dynamic) and rank.
+            if (!l.dynamic && (std::fabs(centre[0] - l.boxCenter[0]) > l.boxHalf[0] || std::fabs(centre[1] - l.boxCenter[1]) > l.boxHalf[1] ||
+                               std::fabs(centre[2] - l.boxCenter[2]) > l.boxHalf[2]))
+                continue;
+            pw = (st.color[0] * 0.299f + st.color[1] * 0.587f + st.color[2] * 0.114f) * st.intensity * (l.shadowLight ? 50000.0f : 1.0f);
+        }
         if (pw > bestPower) bestPower = pw, best = int(i);
     }
     static const bool log = SDL_getenv("GD07_SHADOW_LOG") != nullptr;  // development aid
@@ -168,8 +190,11 @@ void MenuScene::shadowPass(gfx::RenderDevice& dev) {
     gfx::Mat4 bias;
     bias.at(2, 3) = -0.04f / depth;
     const gfx::Mat4 recv = bias * vp;
-    view_->setShadow(dev.targetDepth(shadow_), recv, 1024, 0.35f);
-    objects_->setShadow(dev.targetDepth(shadow_), recv, 1024, 0.35f);
+    gh3shader::DynamicShadow s = gh3shader::DynamicShadow::single(dev.targetDepth(shadow_), recv, 1024, 0.35f);
+    // c140 g_shadowDirWorldSpace: towards the shadow's light (as VenueStage::shadowPass).
+    if (!legacy) s.dirToLight[0] = -f[0], s.dirToLight[1] = -f[1], s.dirToLight[2] = -f[2];
+    view_->setShadow(s);
+    objects_->setShadow(s);
 }
 
 // A camera pose: pos, Quat (x, y, z; w >= 0) and FOV, LockTo world

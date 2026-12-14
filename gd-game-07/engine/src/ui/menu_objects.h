@@ -68,7 +68,7 @@ public:
     void drawShadow(const gh3shader::Globals& light, const venue::Venue& v, const std::vector<venue::LightState>& lights,
                     const venue::LightShow& show);
     // The dynamic shadow map the objects receive (BandView::setShadow).
-    void setShadow(gfx::TextureId depth, const gfx::Mat4& lightViewProj, int size, float intensity);
+    void setShadow(const gh3shader::DynamicShadow& s);
     // Draws the shown objects into the bound target, after the zone.
     void draw(gfx::RenderDevice& dev, const venue::CamPose& cam, const venue::Venue& v, const std::vector<venue::LightState>& lights,
               const venue::LightShow& show);

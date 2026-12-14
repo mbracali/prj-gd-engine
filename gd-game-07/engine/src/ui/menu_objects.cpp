@@ -451,8 +451,8 @@ void MenuObjects::drawShadow(const gh3shader::Globals& light, const venue::Venue
     view_->setShadowPass(nullptr);
 }
 
-void MenuObjects::setShadow(gfx::TextureId depth, const gfx::Mat4& lightViewProj, int size, float intensity) {
-    if (view_) view_->setShadow(depth, lightViewProj, size, intensity);
+void MenuObjects::setShadow(const gh3shader::DynamicShadow& s) {
+    if (view_) view_->setShadow(s);
 }
 
 void MenuObjects::draw(gfx::RenderDevice& dev, const venue::CamPose& cam, const venue::Venue& v, const std::vector<venue::LightState>& lights,
