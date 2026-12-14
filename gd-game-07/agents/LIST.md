@@ -1,0 +1,18 @@
+# gd07 play-and-list (Step 1) - ours vs original
+
+Original only captured up to the instrument screen (no guitar/drum/mic device in Xenia); rows marked "ours only" could not be compared.
+
+| Item | What the player sees | Capture original / ours | Visibility (3/2/1) | Cost (S/M/L) |
+|---|---|---|---|---|
+| #219 Career song pick -> static screen | After choosing a gig, an empty cork-board/poster (brick wall, red + blue pins) stays forever; no loading, no venue, no song. Audio keeps going. flow stays `uistate_gameplay` (91.6 s), no "venue preload"/"song request" log line, render 60 fps (not a hang) | orig: not capturable (no instrument) / ours_c2_86000..135000, career2.log | 3 | M |
+| #207 Career softlock on logo screen before first song | Same career path: gig_posters -> loading_flipbook -> play_song -> gameplay shows the empty poster board; soft-lock, Start returns to menu | orig: not capturable / ours_c2_* | 3 | M (same cause as #219 career) |
+| #219 Quickplay image freezes while audio continues | NOT reproduced on Vulkan+venue here: About a Girl loads z_Frathouse, venue+band+highway render, 59.7-60 fps, fail screen and restart work (qp.log) | orig: n/a / ours_qp_56000..105000 | 3 | S (needs reporter's GPU/log; ask for GD07_LOG) |
+| Main menu bottom prompt | Extra "GAMEPADS" button (yellow) next to SELECT; original shows SELECT only | orig_t80 / ours_menu_33800 | 1 | S |
+| Main menu item 4 | Ours "ONLINE", original "Xbox LIVE" | same | 1 | S |
+| Main menu lighting | Original stage lights are blue/white/purple cycling, ours red; crowd/fire similar (probably time phase) | same | 1 | S |
+| Band Career (Single/Band/Training > Band) | Selecting BAND loops uistate_group_play <-> generic_alert_popup every 2.5 s, no way forward (fresh profile) | ours_qp.log (first attempt) / orig: not captured | 2 | M |
+| Instrument screen | Original greys out unavailable instruments and warns for guitar/mic; ours selectable (keyboard) - behaviour w/o controller differs | orig_qpA2/qpB4 / ours: setlist reached with keyboard | 1 | S |
+| Load times | Boot to main menu ~34 s (movies not skippable except by key); career "create rocker" 3-4 s screens with 26 fps dips (flow switches) | ours logs | 1 | M |
+| Missing loading-screen images | log: `LOADINGSCREENS/*.img.xen not on the disc` for every state (mainmenu, play_song, gameplay, etc.) | ours logs | 2 (loading backdrops likely blank) | M |
+| GD07-015 main menu background | Seen: stage, speakers, crowd, fire, band backs all draw in ours (matches original layout); only light colour/phase differs | orig_t80 / ours_menu_33800 | 1 (looks resolved) | S |
+| GD07-010/011/012/014 | Not seen in screens driven this pass | - | - | - |

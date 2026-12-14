@@ -1,5 +1,13 @@
 # gd-game-07 progress log
 
+## Wave 13 (2026-12-14): MODE = game in progress (bug hunt)
+
+- Run: Game-from-ISO V3, branch feature/wave-13-world-tour, budget 10 h (started 2026-12-14).
+- Build: `ninja -C gd-game-07/engine/build/devv -j4 gd07` (Vulkan, Release, ~1m20s incremental).
+- Headless walk: `SDL_VIDEO_DRIVER=offscreen SDL_AUDIO_DRIVER=dummy gd-game-07/engine/build/devv/gd07 --walktest quickplay "<WT iso>"`
+  passes to results (one 123 ms load hitch fails the no-stutter check). Open: #219 (quickplay freeze / career static screen), #207 (career softlock).
+- RAM watchdog: `tools/memguard.sh watch` (STOP flag at ~/gd-scratch/memguard.STOP); scratch ~/gd-scratch/gd07/.
+
 ## 2026-11-17: GD07-001 discovery (done)
 
 - Disc extracted into `gd-game-07/extracted/` (6,635 files, 6.30 GB, 13 s)
