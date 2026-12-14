@@ -267,10 +267,10 @@ Walk::Walk(const std::string& name) : name_(name) {
         // The first career start plays guitarist_intro (32 s), skipped with A (the
         // rocker steps are optional: that A can already pick on the next screen).
         steps_.push_back({"uistate_select_difficulty", {W, W, W, C, Op("wait", 3000), C}, 20000});
-        // A new rocker (Create-A-Rocker). Without a saved band the boot's band
-        // logo leaves CASWaitForComposite waiting (no CAS compositing in the
-        // port yet) and cas_queue_wait never returns: run it with a save that has
-        // a band (GD07_WALK_KEEP_SAVE=1 and <prefdir>/walktest/save.json).
+        // A new rocker (Create-A-Rocker). From a fresh profile (the default) the
+        // boot made the band name/logo; GD07_WALK_KEEP_SAVE=1 runs it on the last
+        // walk's save instead (the band and rocker steps are optional)
+        // [docs/spec/gd07_fresh_profile_cas.md].
         steps_.push_back({"uistate_character_selection", {W, W, W, C}, 30000, true});
         steps_.push_back({"UIstate_create_character_gender", {W, W, W, C}, 30000, true});
         steps_.push_back({"UIstate_create_character_genre", {W, W, W, C}, 30000, true});

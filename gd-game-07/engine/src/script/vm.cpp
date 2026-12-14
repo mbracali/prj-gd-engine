@@ -1102,7 +1102,11 @@ bool Vm::callForValue(ScriptRun& run, uint32_t name, qb::Struct& params) {
     auto nat = natives_.find(name);
     if (nat != natives_.end()) {
         ++stats_.nativeCalls;
-        return nat->second(*this, run, params);
+        const bool value = nat->second(*this, run, params);
+        // GD07_VMTRACE=2: natives used as a condition too (development aid).
+        static const bool nTrace = [] { const char* e = SDL_getenv("GD07_VMTRACE"); return e && *e == '2'; }();
+        if (nTrace) SDL_Log("qscript: native %s (condition) -> %d", qbkey::name(name).c_str(), value ? 1 : 0);
+        return value;
     }
     if (auto c = code(name)) {
         // A script in a condition runs to its end at once [I]; a wait inside
@@ -1219,6 +1223,9 @@ bool Vm::evalCondition(Exec& ex) {
         value = callForValue(ex.run, ex.t[at].u, p);
     } else {
         value = truth(ex.expression());
+        static const bool nTrace = [] { const char* e = SDL_getenv("GD07_VMTRACE"); return e && *e == '2'; }();
+        if (nTrace && at < ex.t.size() && ex.t[at].op == kName)
+            SDL_Log("qscript: condition name %s (expression) -> %d", qbkey::name(ex.t[at].u).c_str(), value ? 1 : 0);
     }
     // The rest of the line belongs to the condition.
     while (ex.i < ex.t.size() && !isEnd(ex.t[ex.i].op)) ++ex.i;

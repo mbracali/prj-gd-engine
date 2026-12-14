@@ -316,6 +316,16 @@ void addGh4Natives(qs::Vm& vm) {
     vm.addNative("CasCancelLoading", [](Vm&, ScriptRun&, qb::Struct&) { return true; });
     vm.addNative("CASBlockForLoading", [](Vm&, ScriptRun&, qb::Struct&) { return true; });
     vm.addNative("CasBlockForComposite", [](Vm&, ScriptRun&, qb::Struct&) { return true; });
+    // ModelBuilderIsCompositingActive: true only while composite jobs are
+    // still running (a counter each finished job takes 1 off); the block
+    // loops until it is 0 and returns true. The port composites
+    // synchronously (the counter is back to 0 before the build call
+    // returns), so it is always false and CASWaitForComposite ends at once.
+    // Unregistered, the bare name read as true in the condition and the band
+    // logo's CASWaitForComposite polled for ever, so on a fresh profile the
+    // CAS queue never emptied (cas_queue_wait after the rocker's genre)
+    // [docs/spec/gd07_fresh_profile_cas.md].
+    vm.addNative("ModelBuilderIsCompositingActive", [](Vm&, ScriptRun&, qb::Struct&) { return false; });
     // obj_getid: the element (object) the script runs on, as objid [C scripts].
     vm.addNative("obj_getid", [setLocal](Vm&, ScriptRun& run, qb::Struct&) {
         if (!run.object) return false;
