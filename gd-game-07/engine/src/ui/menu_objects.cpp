@@ -10,6 +10,7 @@
 #include <chrono>
 #include <cmath>
 #include <exception>
+#include <functional>
 
 #include "data/disc.h"
 #include "data/pak.h"
@@ -111,8 +112,8 @@ bool noOp(uint32_t m) {
     static const uint32_t keys[] = {K("hero_toggle_arms"),        K("hero_play_strum_anim"), K("hero_play_fret_anim"), K("hero_play_finger_anim"),
                                     K("hero_pause_anim"),         K("hero_unpause_anim"),    K("ragdoll_setaccessorybones"),
                                     K("ragdoll_markforreset"),    K("Obj_ForceUpdate"),      K("Obj_WaitRotate"),      K("Obj_WaitMove"),
-                                    K("obj_stoprotating"),        K("obj_stopmoving"),       K("Obj_PlaySound"),       K("SetTags"),
-                                    K("removetags"),              K("obj_enablescaling"),    K("seteventhandler"),     K("ClearEventHandlerGroup"),
+                                    K("obj_stoprotating"),        K("obj_stopmoving"),       K("Obj_PlaySound"),
+                                    K("obj_enablescaling"),    K("seteventhandler"),     K("ClearEventHandlerGroup"),
                                     K("ResetEventHandlersFromTable"),
                                     // LightShow_CreatePermModels parks the zone's light models
                                     // (Suspend: no updates); the port's venue lights do not update them [C script].
@@ -621,6 +622,49 @@ bool MenuObjects::member(qs::ScriptRun& run, Object& o, uint32_t method, qb::Str
         const uint32_t nm = keyOf(Vm::param(p, K("name")));
         for (auto& r : vm_.runs())
             if (r && r->object == id && r->name == nm && r.get() != &run) vm_.kill(r->id);
+        return true;
+    }
+    // Tags of the object (docs/spec/gd07_tags.md): settags merges per key
+    // (None kept as a value), removetags deletes keys, gettags copies all
+    // into the caller's locals, getsingletag copies one and returns true, or
+    // false with nothing copied when the tag is missing.
+    if (method == K("SetTags")) {
+        for (const qb::Item& it : p.items)
+            if (it.name) Vm::set(o.tags, it.name, it.value);
+        return true;
+    }
+    if (method == K("RemoveTags")) {
+        std::function<void(const qb::Struct&)> scan = [&](const qb::Struct& s) {
+            for (const qb::Item& it : s.items) {
+                if (it.value.type == qb::Type::Struct && it.value.st) scan(*it.value.st);
+                if (it.value.type != qb::Type::Array || !it.value.arr) continue;
+                for (const qb::Value& k : it.value.arr->values) {
+                    if (k.type != qb::Type::Key && k.type != qb::Type::KeyPtr) continue;
+                    auto& tags = o.tags.items;
+                    tags.erase(std::remove_if(tags.begin(), tags.end(), [&](const qb::Item& t) { return t.name == k.key; }), tags.end());
+                }
+            }
+        };
+        scan(p);
+        return true;
+    }
+    if (method == K("GetTags") || method == K("GetSingleTag")) {
+        auto own = [&run]() -> qb::Struct* {
+            if (run.frames.empty()) return nullptr;
+            if (!run.frames.back().locals) run.frames.back().locals = std::make_shared<qb::Struct>();
+            return run.frames.back().locals.get();
+        };
+        if (method == K("GetTags")) {
+            if (qb::Struct* l = own())
+                for (const qb::Item& it : o.tags.items) Vm::set(*l, it.name, it.value);
+            return true;
+        }
+        uint32_t key = 0;
+        for (const qb::Item& it : p.items)
+            if (!it.name && (it.value.type == qb::Type::Key || it.value.type == qb::Type::KeyPtr) && !key) key = it.value.key;
+        const qb::Value* v = key ? Vm::param(o.tags, key) : nullptr;
+        if (!v) return false;
+        if (qb::Struct* l = own()) Vm::set(*l, key, *v);
         return true;
     }
     if (noOp(method)) return true;

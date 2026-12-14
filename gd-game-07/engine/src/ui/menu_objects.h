@@ -101,6 +101,10 @@ private:
         std::shared_ptr<ModelLoad> pending;  // its model loading on a worker
         double ghostMs = 0;  // a ghost: how long it has stood in
         std::unordered_map<uint32_t, gfx::TextureId> made;  // BandView::prepare's textures, before add
+        // The object's own tags (settags/gettags/getsingletag/removetags),
+        // as a screen element's; a rebuilt object starts with none
+        // (docs/spec/gd07_tags.md).
+        qb::Struct tags;
     };
     bool member(qs::ScriptRun& run, Object& o, uint32_t method, qb::Struct& p, bool& handled);
     void load(Object& o);

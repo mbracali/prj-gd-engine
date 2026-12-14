@@ -272,7 +272,15 @@ Walk::Walk(const std::string& name) : name_(name) {
         // walk's save instead (the band and rocker steps are optional)
         // [docs/spec/gd07_fresh_profile_cas.md].
         steps_.push_back({"uistate_character_selection", {W, W, W, C}, 30000, true});
-        steps_.push_back({"UIstate_create_character_gender", {W, W, W, C}, 30000, true});
+        // GD07_WALK_GENDER_FLIP=1: on the gender screen, female, male, female
+        // again (each a rebuild of the rocker, shot), then pick it
+        // [docs/spec/gd07_tags.md, Card 10].
+        if (SDL_getenv("GD07_WALK_GENDER_FLIP"))
+            steps_.push_back({"UIstate_create_character_gender",
+                              {W, W, W, Op("wait", 3000), "shot:gender_0@", D, Op("wait", 4000), "shot:gender_1@", Action::Up, Op("wait", 4000),
+                               "shot:gender_2@", D, Op("wait", 4000), "shot:gender_3@", C},
+                              60000, true});
+        else steps_.push_back({"UIstate_create_character_gender", {W, W, W, C}, 30000, true});
         steps_.push_back({"UIstate_create_character_genre", {W, W, W, C}, 30000, true});
         steps_.push_back({"UIstate_customize_character", {W, W, W, C, W, W, C, W, W, C, W, W, C}, 30000, true});
         steps_.push_back({"uistate_memcard", {W, W, C}, 30000, true});
