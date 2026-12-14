@@ -469,14 +469,14 @@ Havok parseHavok(const uint8_t* data, size_t size) {
         Sec s;
         s.start = v.u32(o + 20);
         for (int j = 0; j < 6; ++j) s.off[j] = v.u32(o + 24 + 4 * j);  // data (= local fixups), global, virtual, exports, imports, end
-        need(s.start >= pos && v.allBytes(pos, s.start, 0xFF), "hkc: padding before a section");
+        need(s.start == pos, "hkc: a section does not start where the previous one ends");  // spec 8.7: back to back
         for (int j = 0; j < 5; ++j) need(s.off[j] <= s.off[j + 1], "hkc: section offsets");
         need(size_t(s.start) + s.off[5] <= size, "hkc: section past the end");
         secs.push_back(s);
         hk.sections.push_back({names[k], s.start, s.off[0], s.off[5]});
         pos = size_t(s.start) + s.off[5];
     }
-    need(v.allBytes(pos, size, 0xFF), "hkc: file tail");
+    need(pos == size, "hkc: bytes after the last section");  // spec 8.7: the file ends at the last section's last table
     // Class names: u32 signature, 0x09, name, NUL.
     std::vector<std::pair<uint32_t, std::string>> classes;
     {

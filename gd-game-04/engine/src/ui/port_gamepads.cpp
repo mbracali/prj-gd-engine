@@ -379,7 +379,7 @@ private:
         v.push_back({RKind::RequireStrum, "Require Strum"});
         // A pad's controller type (the guitar layouts: Xbox 360, old Xbox, PS2
         // adapter, Rock Band, gamepad), gd03's.
-        if (editDevice_.rfind("pad:", 0) == 0) v.push_back({RKind::Type, "Controller Type"});
+        if (editDevice_.rfind("pad:", 0) == 0) v.push_back({RKind::Type, "Profile"});
         v.push_back({RKind::Reset, "Reset to Defaults"});
         if (editPlayer_ == 0 && input_->touch()) {  // the touch screen plays as player 1
             v.push_back({RKind::Heading, "TOUCH SCREEN (PLAYER 1)"});
@@ -461,7 +461,7 @@ private:
             if (!quiet) sound("button_select");
         } else {
             // The controller type chosen during the edit goes back too (Auto + 5 types).
-            for (int k = 0; k < 6 && editDevice_.rfind("pad:", 0) == 0 && input_->deviceType(editDevice_) != editType_; ++k)
+            for (int k = 0; k < 9 && editDevice_.rfind("pad:", 0) == 0 && input_->deviceType(editDevice_) != editType_; ++k)
                 input_->cycleDeviceType(editDevice_, 1);
             input_->discardEdit();
             if (!quiet) sound("button_back");

@@ -95,6 +95,8 @@ void load(const Disc& disc) {
     }
 }
 
+void add(const uint8_t* data, size_t size) { parse(data, size); }
+
 const std::string* find(uint32_t key) {
     auto it = table().find(key);
     return it == table().end() ? nullptr : &it->second;

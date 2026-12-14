@@ -6,6 +6,8 @@
 #include <functional>
 #include <map>
 #include <memory>
+#include <set>
+#include <string>
 #include <vector>
 
 #include "render/camera.h"
@@ -63,6 +65,8 @@ public:
 
 private:
     void drawMesh(gfx::MaterialRenderer& mr, chr::Character& c, const scene::Mesh& m);
+    void logMaterial(const chr::Character& c, const scene::Mat& mat, const gfx::Material& gm, const gfx::DrawContext& ctx,
+                     const gfx::MaterialRenderer& mr);
     scene::Xfm flattened(scene::Xfm x) const;
     bool flatten_ = false;  // drawShadow: bones pushed onto z = flatZ_ along flatDir_
     std::array<float, 3> flatDir_{};
@@ -86,6 +90,7 @@ private:
     std::unique_ptr<gfx::DynamicMesh> dynamic_;
     bool hdr_ = false;
     int meshes_ = 0;
+    std::set<std::string> logged_;  // character materials logged (W12F-07)
 };
 
 // The screen size GH2 compares with a LOD's screen_size (0x8214FCD0 /

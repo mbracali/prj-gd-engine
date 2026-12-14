@@ -75,7 +75,8 @@ public:
     void resetDynamic() { dynamicUsed_ = 0; }
     // Menu and font scenes: their textures follow Renderer::uiEnhance.
     void setUiTextures(bool on) { uiTextures_ = on; }
-    // Replaces a Tex object's picture (e.g. the endgame winner photo) for every mesh using it.
+    // Replaces a Tex object's picture (e.g. the endgame winner photo) for every mesh using it;
+    // the picture it replaces is freed (W12F-10: each character change left two textures).
     void replaceTexture(const std::string& tex, const Image& image);
     // Texture handle for a Tex object of this scene (0 when missing).
     int textureHandle(const std::string& tex) { return texture(tex, false); }
@@ -122,6 +123,7 @@ private:
     // The GPU mesh for `mesh` drawn with material `mat` (cached), or nullptr.
     const DrawMesh* build(const std::string& mesh, const std::string& mat, bool forceRepeat = false);
     int texture(const std::string& name, bool repeat);
+    int texture(const std::string& name, bool repeat, bool enhance);
     void drawObject(const SceneObject& o, const Mat4& viewProj, const Mat4& model, int depth);
     void drawChildren(const Drawable& d, const Mat4& viewProj, const Mat4& model, int depth);
     // The 4 bone matrices (offset x bone world) of a skinned mesh, column-major.
@@ -187,6 +189,7 @@ private:
     Renderer& renderer_;
     const Scene& scene_;
     std::map<std::string, int> textures_;
+    std::map<std::string, Image> replaced_;  // replaceTexture's pictures, by Tex name
     std::map<std::string, DrawMesh> meshes_;  // key: mesh name + '|' + material
     Lookup lookup_;
     CustomDraw custom_;

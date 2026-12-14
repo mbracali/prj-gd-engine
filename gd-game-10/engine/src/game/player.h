@@ -4,6 +4,7 @@
 
 #include <array>
 #include <cstdint>
+#include <utility>
 #include <vector>
 
 #include "game/note_track.h"
@@ -20,6 +21,31 @@ struct FrameInput {
     bool starPower = false;  // Select held this frame (deploys at once) [C 0x82112D7C]
     bool tilt = false;       // the guitar tilted this frame (deploys after star_power_trigger_frames frames) [C 0x82112F28]
     float whammy = 0;      // 0 rest .. 1
+    // Drums (wave 12): the pads struck this frame, in the drum track's lane
+    // bits (bit 0 red .. 4 green, 5 kick; note_track.h buildDrumTrack).
+    uint8_t pads = 0;
+    // Drums: the pads of `pads` struck at or above
+    // drum_accent_hit_velocity_threshold (80) [C 0x821201F8: the kit's six
+    // velocity bytes, read only when the pad reports velocity]. The port's
+    // inputs (SDL) carry no velocity, so a person's strikes leave it 0.
+    uint8_t accentPads = 0;
+};
+
+// GHWT's band Star Power (band_ids[n]: star_power_amount and its HUD copy
+// star_power_display_amount). In band scoring a member's Star Power gain goes
+// to the band, / 3, capped at 100 [C 0x8213BC80, 0x8213A4E0]; a member can
+// deploy once the band has 100 / 6 [C 0x82181D60], which the deploy takes at
+// once; the member's Star Power then lasts as long as 50 would drain alone
+// (playline_song_measure_time x 50 / star_power_drain_rate) while the display
+// drains the 100 / 6 over it [C script star_power_activate_and_drain].
+struct BandStarPower {
+    static constexpr float kUsage = 100.0f / 6.0f;  // star_usage
+    float amount = 0, display = 0;
+    void add(float a) {
+        amount = amount + a / 3.0f > 100.0f ? 100.0f : amount + a / 3.0f;
+        display = display + a / 3.0f > 100.0f ? 100.0f : display + a / 3.0f;
+    }
+    bool ready() const { return amount >= kUsage; }
 };
 
 struct PlayerEvent {
@@ -45,6 +71,7 @@ struct PlayerStats {
     float starPower = 0;          // 0 .. 100 [C 0x8210C5B8]
     bool starPowerActive = false;
     bool failed = false;
+    int accentsHit = 0;  // drums: accented pads scored x drum_accent_score_mult
     // The run the multiplier is read from: current_run, in co-op both
     // players' runs added [C 0x8210A748].
     int multiplierRun = 0;
@@ -68,6 +95,22 @@ struct PlayerRules {
     // end_credits = 1 (the credits song after Through the Fire and Flames):
     // CrowdDecrease takes no health [C 0x8210FD18, globals cached by 0x821062A8].
     bool endCredits = false;
+    // Metallica's band (GameMode::Band; the game's cooperative p2-p4 modes):
+    // with more than one player a hit's gain (good / star) is x
+    // health_band_multiplier[base multiplier - 1], the base multiplier the
+    // player's own run / 10 + 1 capped at 4 [C 0x821253F0 at
+    // 0x82125790-0x82125814]; a miss at 0 still counts (its change goes to
+    // the band meter) but the member's meter stays at 0 [C 0x82125A20 at
+    // 0x82125da4, 0x82125ed4]. Each change is logged for the band meter
+    // (Match) [C 0x82124900].
+    bool band = false;
+    std::array<float, 4> bandMultiplier{1.0f, 1.0f, 1.0f, 1.0f};
+};
+
+// One change of a member's meter, for Metallica's band meter: the change
+// before the meter's clamps and the meter before it [C 0x821253F0 / 0x82125A20 -> 0x82124900].
+struct HealthChange {
+    float delta = 0, before = 0;
 };
 
 class Player {
@@ -116,6 +159,16 @@ public:
     // Song length for the invincibility window (health_invincible_time).
     void setSongLengthMs(double ms) { songLengthMs_ = ms; }
     void setRules(const PlayerRules& r) { rules_ = r; }
+    // GHWT drums (wave 12): each pad of a gem is struck on its own inside the
+    // hit window (FrameInput::pads); the gem counts once all its pads are hit.
+    // No strum, sustain or HOPO; scoring, the multiplier, Star Power and the
+    // rock meter are the guitar's. Star Power deploys from both cymbals
+    // (yellow + orange) struck together [I: GHWT's manual; the judge's own
+    // drum rules are not read from the binary yet, docs/FINDINGS.md "Drums"].
+    void setDrums(bool on) { drums_ = on; }
+    bool drums() const { return drums_; }
+    // The pads of note `i` struck so far (drums).
+    uint8_t padsHit(size_t i) const { return i < padsHit_.size() ? padsHit_[i] : 0; }
     const PlayerRules& rules() const { return rules_; }
     // Co-op: the other player (shared run for the multiplier, shared Star Power).
     void setPartner(Player* p) { partner_ = p; }
@@ -126,10 +179,21 @@ public:
     // One miss's worth of health loss (CrowdDecrease: Death Drain) [C 0x8210FD18].
     void damage(double now) { changeHealth(false, now); }
     void setHealth(float h) { st_.health = h; }
+    // The band: the meter's changes since the last call (Match).
+    std::vector<HealthChange> takeHealthChanges() { return std::exchange(healthChanges_, {}); }
     // Co-op: Star Power switched on by both players' triggers (Match).
     void activateStarPower(double now);
     // Sets the shared Star Power amount (co-op).
     void setStarPowerAmount(float a) { st_.starPower = a; }
+    // The band's Star Power pool (BandStarPower; Match, band scoring): the
+    // member's gains go there and its deploys take from it. stats().starPower
+    // then shows the band's display amount.
+    void setBandStarPower(BandStarPower* p) { bandSp_ = p; }
+    // Star Power can be deployed now (>= 50; the band: the pool >= 100 / 6).
+    bool starPowerReady() const { return !st_.starPowerActive && (bandSp_ ? bandSp_->ready() : st_.starPower >= 50.0f); }
+    // A bot (autoplay; bot_play or not the local client): a drum accent
+    // counts without velocity [C 0x8213A720, 0x82122BCC].
+    void setBot(bool b) { bot_ = b; }
 
 private:
     void hit(size_t i, double now, bool tap);
@@ -184,6 +248,15 @@ private:
         int awarded = 0;
         double lastMs = 0;
     } sus_;
+    bool drums_ = false;
+    bool bot_ = false;
+    std::vector<uint8_t> padsHit_;
+    std::vector<uint8_t> padsAccent_;  // the accented pads struck hard enough (or by a bot)
+    BandStarPower* bandSp_ = nullptr;
+    double bandSpLeftMs_ = 0, bandSpTotalMs_ = 0;  // the band deploy's power_time / initial_power_time
+    std::vector<HealthChange> healthChanges_;  // the band (rules_.band)
+    double cymbalsAt_[2] = {-1e18, -1e18};  // the last yellow / orange cymbal strike
+    void drumFrame(double now, double dt, const FrameInput& in);
     // Base (1x) sustain points of ended hit-sustains that could not be
     // awarded (the next note forced the release) -- left out of the
     // projected-stars base (sustainUnawarded()) so a cut-short hold never

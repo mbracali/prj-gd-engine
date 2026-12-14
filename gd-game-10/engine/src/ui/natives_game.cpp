@@ -295,6 +295,18 @@ void addGameNatives(FrontEnd& fe, const Disc& disc, TextureCache& textures) {
                 if (const qb::Value* l = it->second.find(K(i ? "lefty_flip_p2" : "lefty_flip_p1"))) r.lefty[i] = l->number() != 0;
         if (auto it = v.globalTags.find(K("user_options")); it != v.globalTags.end())
             if (const qb::Value* l = it->second.find(K("lag_calibration"))) r.lagMs = l->number();
+        // The Cheats menu's Hyperspeed: cheat_set_globals writes the
+        // user_options tag (the global when the tag is missing) [C scripts
+        // cheat_set_globals, start_gem_scroller] (W12F-38).
+        {
+            static const char* const kTag[3] = {"Hyperspeed_Guitar", "Hyperspeed_Bass", "Hyperspeed_Drum"};
+            const auto it = v.globalTags.find(K("user_options"));
+            for (int i = 0; i < 3; ++i) {
+                const qb::Value* h = it != v.globalTags.end() ? it->second.find(K(kTag[i])) : nullptr;
+                if (!h) h = v.global(K(kTag[i]));
+                r.hyperspeed[i] = h && (h->type == qb::Type::Float || h->type == qb::Type::Int) ? h->number() : 1.0f;
+            }
+        }
         r.song = song ? song->key : 0;
         r.difficulty = diffOf(diff);
         r.difficulty2 = diffOf(diff2);
@@ -350,6 +362,25 @@ void addGameNatives(FrontEnd& fe, const Disc& disc, TextureCache& textures) {
             r.part2Rhythm[i] = part && part->key == K("rhythm");
         }
         if (r.boss) r.part2Rhythm[1] = true;
+        // GHWT's band (wave 12): the band game modes with the members' parts.
+        {
+            const uint32_t gm = r.gameMode;
+            r.band = gm == K("p2_quickplay") || gm == K("p3_quickplay") || gm == K("p4_quickplay") || gm == K("p3_career") ||
+                     gm == K("p4_career") || gm == K("p2_career_band");
+            r.bandPlayers = r.band ? std::clamp(int(Vm::number(v.global(K("current_num_players")), 1)), 1, 4) : 0;
+            static const char* const kDiffs[4] = {"easy", "medium", "hard", "expert"};
+            for (int i = 0; i < r.bandPlayers; ++i) {
+                const std::string name = "player" + std::to_string(i + 1) + "_status";
+                const qb::Value* ps = v.global(K(name.c_str()));
+                const qb::Value* part = ps && ps->st ? v.globals().field(*ps->st, K("part")) : nullptr;
+                const uint32_t pk = part ? part->key : 0;
+                r.bandPart[i] = pk == K("bass") || pk == K("rhythm") ? 1 : pk == K("drum") ? 2 : pk == K("vocals") ? 3 : 0;
+                const qb::Value* d = ps && ps->st ? v.globals().field(*ps->st, K("difficulty")) : nullptr;
+                r.bandDifficulty[i] = i == 0 ? r.difficulty : i == 1 ? r.difficulty2 : r.difficulty;
+                for (int k = 0; d && k < 4; ++k)
+                    if (d->key == K(kDiffs[k])) r.bandDifficulty[i] = k;
+            }
+        }
         // The boss after the song that leads to it (GuitarEvent_SongWon_Spawned's
         // preboss: show_boss_helper_screen = 1): the boss song is set up, then
         // its intro shown when the venue has one (should_play_boss_intro:

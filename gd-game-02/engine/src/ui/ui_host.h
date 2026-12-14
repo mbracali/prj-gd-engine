@@ -60,6 +60,9 @@ public:
         // skip_intro (practice: GamePanel sends intro_skip, not the intro).
         std::string songBlock;
         bool skipIntro = false;
+        // The mode's crowd_rating_active (modes.dta: FALSE in practice and
+        // the tutorials): FALSE, the player cannot fail (docs/FINDINGS.md "No fail") [C].
+        bool crowdRatingActive = true;
         // Practice (PS2 0x00106840) [C]: the speed (the song's
         // practice_speeds entry / 100, the chart's clock against the
         // audio's) and the chosen sections' ticks, start of the first and
@@ -198,6 +201,12 @@ public:
     // The last frame drawn as a .bmp (the walk test's shots); false if none.
     virtual bool saveScreenshot(const std::string& /*path*/) { return false; }
     virtual void setEnhancedValue(const std::string& /*key*/, const std::string& /*value*/) {}
+    // The screen_fit walk (W12F-20): the window made w x h points
+    // (windowed), and Enhanced > Screen Fit checked in `mode` ("fit" /
+    // "stretch"): the picture's rect, the mouse / touch mapping and the
+    // frame's sides. "" when it holds, else what does not.
+    virtual void walkWindowSize(int /*w*/, int /*h*/) {}
+    virtual std::string screenFitCheck(const std::string& /*mode*/) { return "no screen fit probe in this build"; }
     // An Enhanced Options button: steam_deck (the Steam Deck profile, once),
     // export (a folder dialog), load_settings / load_progress (a file
     // dialog). enhancedStatus: the last one's result ("" none), shown a few

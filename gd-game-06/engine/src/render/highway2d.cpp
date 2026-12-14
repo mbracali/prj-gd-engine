@@ -4,6 +4,9 @@
 
 #include <algorithm>
 #include <cmath>
+#include <cstdlib>
+
+#include <SDL3/SDL_log.h>
 #include <string>
 
 #include "data/qbkey.h"
@@ -55,6 +58,14 @@ SDL_Color mix(SDL_Color a, SDL_Color b, float f) {
 constexpr SDL_Color kNormal{255, 255, 255, 255}, kStarTint{64, 255, 255, 255}, kPulse{0, 0, 0, 255};  // highway_normal / _starpower / _pulse [C data]
 
 }  // namespace
+
+float Highway2D::cheatHyperspeedScale(const Globals& g) {
+    // switch $Cheat_Hyperspeed: case 1 .. 5 [C script difficulty_setup].
+    static constexpr float kScale[5] = {0.88f, 0.83f, 0.78f, 0.73f, 0.68f};
+    const int level = int(num(g, "Cheat_Hyperspeed", -1));
+    if (level < 1 || level > 5) return 1.0f;
+    return kScale[level - 1];
+}
 
 bool Highway2D::init(const Globals& g, int difficulty, int players, int player) {
     // One player: the "...1" tweaks; two players: the "...2" ones, each
@@ -110,6 +121,8 @@ bool Highway2D::init(const Globals& g, int difficulty, int players, int player) 
             if (const qb::Value* s = d->st->find(qbkey::key("scroll_time"))) scroll = s->number();
     // Two players: scroll_time x p2_scroll_time_factor [C script difficulty_setup].
     if (two) scroll *= num(g, "p2_scroll_time_factor", 0.8f);
+    // GH3's own Cheats > Hyperspeed level [C script difficulty_setup] (W12F-38).
+    scroll *= cheatHyperspeedScale(g);
     // Enhanced > CHEATS > Hyperspeed (issue #94): shorten the gems' top-to-play-
     // line travel time so they scroll faster (GH3's Hyperspeed cheat). Scaling
     // travelMs_ keeps all the gem geometry proportional; ~1.67x at 0.6.
@@ -137,7 +150,7 @@ void Highway2D::setStart(double startMs, double firstMs) {
     startMs_ = startMs;
     // The container waits at y 720 for the intro's highway_start_time
     // (fastintro -2000 ms); a start already past it begins raised [C scripts].
-    containerY_ = 720, riseV_ = -720, riseK_ = 1, rising_ = false, rippled_ = 0;
+    containerY_ = 720, riseV_ = -720, riseK_ = 1, rising_ = false, rippled_ = 0, riseAcc_ = 0;
     pixels_ = {};
     if (firstMs > startMs + 1000) containerY_ = 0, rippled_ = 6;
 }
@@ -154,18 +167,29 @@ float Highway2D::rowDepth(float r) const {
 
 float Highway2D::depthOf(double noteMs, double nowMs) const {
     // e = (now - (note - gem_offset)) + T; row = e / T x 1024 [C 0x821190B8,
-    // 0x8210E750]. The 360's default gem offset (xenon_gem_offset -66 ms) is
-    // left out on PC (D7); the song's gem_offset is kept.
-    const double r = ((nowMs - noteMs - gemOffsetMs_) + travelMs_) / travelMs_ * kRealRows;
+    // 0x8210E750]: with gem_offset -66 (notes Round 23) the gem reaches the
+    // line 66 ms after its note, as create_gem's lead (T + gem_offset) and the
+    // fret bars. gem_offset: the Match's (song_screen sets it: Enhanced >
+    // Timing Offset + the song's, 0 on PC by default, D18).
+    const double r = ((nowMs - (noteMs - gemOffsetMs_)) + travelMs_) / travelMs_ * kRealRows;
     if (r < 0) return -1;
     if (r >= kRows - 1) return accum_.back() + 1;
     const int i = int(r);
     const float f = float(r - i);
-    return accum_[size_t(i)] + (d_[size_t(i + 1)] - d_[size_t(i)]) * f;
+    // Smooth between row centres (accum - d / 2), not one row at a time:
+    // gameplay-guitar.md 14's tables (one player expert / easy, two players
+    // expert) give every gem's y at a tau within 0.5 unit of the others; a
+    // gem that steps whole rows spreads up to 0.95 near the playline (a row
+    // there is ~0.9 unit), and its mean is the row-centre curve. --gemtest:
+    // within 0.07 of every table row, spread under 0.5. The exact formula is
+    // not in the spec (UNKNOWN); this is the measured curve.
+    const float c0 = accum_[size_t(i)] - d_[size_t(i)] * 0.5f;
+    const float c1 = accum_[size_t(i + 1)] - d_[size_t(i + 1)] * 0.5f;
+    return std::max(0.0f, c0 + (c1 - c0) * f);
 }
 
 double Highway2D::rowOf(double noteMs, double nowMs) const {
-    return ((nowMs - noteMs - gemOffsetMs_) + travelMs_) / travelMs_ * kRealRows;
+    return ((nowMs - (noteMs - gemOffsetMs_)) + travelMs_) / travelMs_ * kRealRows;
 }
 
 void Highway2D::setNewWhammyValue(float value, float remainingMs, int speed) {
@@ -304,8 +328,7 @@ void Highway2D::stepTails(const Player& player, const NoteTrack& track, double n
     // (star_power_whammy_material, z 4), 5 frames without MakeNormalWhammy
     // them; not in battle / boss (do_blue_whammys) [C script, 0x8210E5C8 / 0x8210E6B8].
     if (held >= 0 && size_t(held) < track.notes.size()) {
-        const TrackNote& n = track.notes[size_t(held)];
-        if (n.phrase >= 0 && !player.phraseLost(n.phrase) && !player.stats().starPowerActive) {
+        if (player.starGem(size_t(held)) && !player.stats().starPowerActive) {
             if (whammyFirst_) lastWhammy_ = whammy, whammyFirst_ = false;
             if (std::fabs(whammy - lastWhammy_) > 0.03f) whammyOn_ = 5;
             Tail* t = tail(held);
@@ -342,16 +365,27 @@ SDL_Color Highway2D::surfaceTint(double now) const {
 void Highway2D::step(const PlayerStats& st, double now, double dt, bool battleRules, bool twoPlayerModes) {
     // move_highway_2d: from highway_start_time (fastintro -2000), each game
     // frame y += v dt, v *= k, k -= 0.00044, until y <= 0 [C script].
-    if (!rising_ && containerY_ > 0 && now > startMs_ - 2000) rising_ = true;
-    if (rising_ && containerY_ > 0) {
-        containerY_ += riseV_ * float(dt / 1000.0);
+    // The script steps once a game frame (1/60 s on the original); stepped
+    // the same way here at any frame rate (at 240 fps a step a frame left
+    // the highway stuck half way: k goes negative before y reaches 0).
+    if (!rising_ && containerY_ > 0 && now > startMs_ + intro_.highwayStart) rising_ = true, riseAcc_ = 1000.0 / 60.0;
+    else if (rising_) riseAcc_ += dt;
+    while (rising_ && containerY_ > 0 && riseAcc_ >= 1000.0 / 60.0 - 1e-6) {
+        riseAcc_ -= 1000.0 / 60.0;
+        containerY_ += riseV_ * float(1.0 / 60.0);
         riseV_ *= riseK_;
         riseK_ -= 0.00044f;
-        if (containerY_ <= 0) containerY_ = 0, rising_ = false;
+        if (containerY_ <= 0) {
+            containerY_ = 0, rising_ = false;
+            if (std::getenv("GD06_INTROLOG")) SDL_Log("intro: highway in place at %.0f ms", now - startMs_);
+        }
     }
     // intro_buttonup_ripple: from button_ripple_start_time (-800), one button
     // a button_ripple_per_button_time (100 ms) [C script].
-    while (rippled_ < 6 && now >= startMs_ - 800 + 100.0 * (rippled_ + 1)) {
+    // button_ripple_per_button_time 0: no ripple (intro_buttonup_ripple returns).
+    while (intro_.ripplePer > 0 && rippled_ < 6 && now >= startMs_ + intro_.rippleStart + intro_.ripplePer * (rippled_ + 1)) {
+        if (std::getenv("GD06_INTROLOG") && (rippled_ == 0 || rippled_ == 5))
+            SDL_Log("intro: ripple step %d at %.0f ms", rippled_ + 1, now - startMs_);
         if (rippled_ < 5) pixels_[size_t(rippled_)] = buttonUpPixels_;
         ++rippled_;
     }
@@ -778,8 +812,10 @@ void Highway2D::drawAll(Canvas& c, const TextureCache& tex, const NoteTrack& tra
                     // star / normal, hammer variants for HOPOs; star sprites are
                     // flip-books (Star2D 4x4, BattleGEM 2x4, 30 fps) [C data; frame order I].
                     // A lost phrase's gems are normal gems again (star_miss_note,
-                    // owner 11-04 doc 1.8: they kept rolling as stars) [C 0x8211F56C].
-                    const bool star = n.phrase >= 0 && !player.phraseLost(n.phrase);
+                    // owner 11-04 doc 1.8: they kept rolling as stars) [C 0x8211F56C],
+                    // and so are gems change_stars_to_gems made plain (notes G-23):
+                    // Player::starGem.
+                    const bool star = player.starGem(i);
                     uint32_t key;
                     float u1 = 1, v1 = 1, u0 = 0, v0 = 0, scale = gemStart_ + (gemEnd_ - gemStart_) * v, just = gemJust_;
                     const int frame = int(now / 1000.0 * 30) % 16;

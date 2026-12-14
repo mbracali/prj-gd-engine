@@ -22,6 +22,10 @@ struct EnhancedSetting {
 const std::vector<EnhancedSetting>& enhancedSettings();
 const EnhancedSetting* enhancedSetting(const std::string& key);
 bool enhancedValid(const EnhancedSetting& s, const std::string& value);
+// The graphics backends a build offers, its default first: 'm' macOS, 'a'
+// Android, 'd' the desktop (Windows, Linux, Steam Deck). enhancedSettings()
+// uses this build's (kBuildOs), the selftest checks every OS's.
+std::vector<const char*> graphicsBackendsFor(char os);
 // gd01's profileValues: desktop (Linux, Windows, macOS) or a handheld (the
 // Steam Deck: `deck`; Android). Only the profile's keys.
 std::vector<std::pair<std::string, std::string>> enhancedProfile(bool deck);

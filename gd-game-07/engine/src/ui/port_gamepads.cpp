@@ -14,6 +14,8 @@
 #include <string>
 #include <vector>
 
+#include "gd/core/audio/input.h"
+#include "gd/core/inputs/controls.h"
 #include "input/input.h"
 #include "ui/port_draw.h"
 #include "render/canvas.h"
@@ -347,6 +349,9 @@ private:
             if (dev.empty()) return sound("button_error");
             input_->beginEdit(dev);
             editPlayer_ = it.player, editDevice_ = dev, editType_ = input_->deviceType(dev);
+            editMic_ = input_->micDevice(it.player);
+            mics_ = {{"", "Default microphone"}};  // every recording device (Mic selection)
+            for (const gd::core::audio::InputDevice& d : gd::core::audio::inputDevices("sdl3")) mics_.push_back({d.id, d.name});
             rfocus_ = 1, slot_ = 0, scroll_ = 0;
             return sound("button_select");
         }
@@ -359,7 +364,7 @@ private:
     }
 
     // -- the right side (Customize inputs)
-    enum class RKind { Heading, Binding, RequireStrum, Type, Reset, Touch, Save, Discard };
+    enum class RKind { Heading, Binding, Mic, RequireStrum, Type, Reset, Touch, Save, Discard };
     struct RRow {
         RKind kind;
         std::string text;
@@ -367,19 +372,23 @@ private:
     };
     std::vector<RRow> rightRows() const {
         std::vector<RRow> v;
-        using C = Input::Control;
-        v.push_back({RKind::Heading, "GENERAL CONTROL BINDINGS"});
-        for (C c : {C::Start, C::Select, C::MenuUp, C::MenuDown}) v.push_back({RKind::Binding, Input::controlName(c), int(c)});
-        // 5 fret guitar: every GH3 instrument plays the guitar part (a gamepad too).
-        v.push_back({RKind::Heading, "5 FRET GUITAR BINDINGS"});
-        for (C c : {C::GuitarStart, C::GuitarSelect, C::StrumUp, C::StrumDown, C::Green, C::Red, C::Yellow, C::Blue, C::Orange,
-                    C::Whammy, C::Gyro})
-            v.push_back({RKind::Binding, Input::controlName(c), int(c)});
+        // The spec's sections for the device's instrument (gdcore_inputs,
+        // universal-menus.md 1.2.1.2): a drum kit shows General + Drums.
+        namespace in = gd::core::inputs;
+        static const in::GameCaps kCaps{2, true, true, false, false};
+        static const in::InstrumentType kType[5] = {in::InstrumentType::Guitar5, in::InstrumentType::Gamepad,
+                                                    in::InstrumentType::Midi, in::InstrumentType::Drums,
+                                                    in::InstrumentType::Vocals};  // Input::Instrument order
+        for (const in::Row& r : in::mappingRows(kType[size_t(input_->instrument(editDevice_))], kCaps)) {
+            if (r.kind == in::Row::Kind::Heading) v.push_back({RKind::Heading, in::sectionTitle(r.section)});
+            else if (r.kind == in::Row::Kind::MicSelect) v.push_back({RKind::Mic, "Mic Selection"});
+            else v.push_back({RKind::Binding, Input::controlName(r.control), int(r.control)});
+        }
         v.push_back({RKind::Heading, "OPTIONS"});
         v.push_back({RKind::RequireStrum, "Require Strum"});
         // A pad's controller type (the guitar layouts: Xbox 360, old Xbox, PS2
         // adapter, Rock Band, gamepad), gd03's.
-        if (editDevice_.rfind("pad:", 0) == 0) v.push_back({RKind::Type, "Controller Type"});
+        if (editDevice_.rfind("pad:", 0) == 0) v.push_back({RKind::Type, "Profile"});
         v.push_back({RKind::Reset, "Reset to Defaults"});
         if (editPlayer_ == 0 && input_->touch()) {  // the touch screen plays as player 1
             v.push_back({RKind::Heading, "TOUCH SCREEN (PLAYER 1)"});
@@ -433,6 +442,7 @@ private:
             else if (row.kind == RKind::Touch) input_->cycleTouchOption(row.index, button == kRight ? 1 : -1), sound("button_select");
             else if (row.kind == RKind::RequireStrum) input_->setRequireStrum(editDevice_, button == kRight), sound("button_select");
             else if (row.kind == RKind::Type) input_->cycleDeviceType(editDevice_, button == kRight ? 1 : -1), sound("button_select");
+            else if (row.kind == RKind::Mic) cycleMic(button == kRight ? 1 : -1);
             else if (row.kind == RKind::Save || row.kind == RKind::Discard) rfocus_ = button == kRight ? n - 1 : n - 2, sound("button_toggle");
             return;
         }
@@ -449,19 +459,37 @@ private:
             input_->setRequireStrum(editDevice_, !input_->requireStrum(editDevice_));
             return sound("button_select");
         case RKind::Type: input_->cycleDeviceType(editDevice_, 1); return sound("button_select");
+        case RKind::Mic: return cycleMic(1);
         case RKind::Reset: input_->resetBindings(editDevice_); return sound("button_select");
         case RKind::Touch: input_->cycleTouchOption(row.index, 1); return sound("button_select");
         case RKind::Save: return finishEdit(true);
         case RKind::Discard: return finishEdit(false);
         }
     }
+    // Mic selection: Default, then every recording device (12-07 spec).
+    void cycleMic(int dir) {
+        if (mics_.empty()) return sound("button_error");
+        const std::string cur = input_->micDevice(editPlayer_);
+        int i = 0;
+        for (size_t k = 0; k < mics_.size(); ++k)
+            if (mics_[k].first == cur) i = int(k);
+        const int n = int(mics_.size());
+        input_->setMicDevice(editPlayer_, mics_[size_t((i + dir + n) % n)].first);
+        sound("button_select");
+    }
+    std::string micName(const std::string& id) const {
+        for (const auto& [mid, name] : mics_)
+            if (mid == id) return name;
+        return id.empty() ? "Default microphone" : id + " (not connected)";
+    }
     void finishEdit(bool save, bool quiet = false) {
+        if (!save && editPlayer_ >= 0) input_->setMicDevice(editPlayer_, editMic_);
         if (save) {
             input_->commitEdit();
             if (!quiet) sound("button_select");
         } else {
             // The controller type chosen during the edit goes back too (Auto + 5 types).
-            for (int k = 0; k < 6 && editDevice_.rfind("pad:", 0) == 0 && input_->deviceType(editDevice_) != editType_; ++k)
+            for (int k = 0; k < 9 && editDevice_.rfind("pad:", 0) == 0 && input_->deviceType(editDevice_) != editType_; ++k)
                 input_->cycleDeviceType(editDevice_, 1);
             input_->discardEdit();
             if (!quiet) sound("button_back");
@@ -586,6 +614,13 @@ private:
                 text("impactor.font", "Off: a fret press also strums", kSlot1X0 + 34 + o, cy, 15, kDim, 0x21);
                 break;
             }
+            case RKind::Mic: {
+                if (f) quad(x0 + o, y0, x1 + o, y1, {1, 0.86f, 0.2f, 0.14f});
+                text("impactor.font", row.text, kNameX + o, cy, 18, f ? kFocused : kNormal, 0x21);
+                const std::string t = micName(input_->micDevice(editPlayer_));
+                text("impactor.font", fit(f ? "< " + t + " >" : t, 15, kSlotW * 2), kSlot1X0 + o, cy, 15, f ? kFocused : kOn, 0x21);
+                break;
+            }
             case RKind::Type: {
                 if (f) quad(x0 + o, y0, x1 + o, y1, {1, 0.86f, 0.2f, 0.14f});
                 text("impactor.font", row.text, kNameX + o, cy, 18, f ? kFocused : kNormal, 0x21);
@@ -685,6 +720,8 @@ private:
     int focus_ = 0, rfocus_ = 0, slot_ = 0, dropdown_ = -1, ddFocus_ = 0, editPlayer_ = -1;
     Item dropItem_{Field::Toggle};
     std::string editDevice_, editType_, status_;
+    std::string editMic_;
+    std::vector<std::pair<std::string, std::string>> mics_;  // Mic selection: id, name
     float ddX0_ = 0, ddX1_ = 0, ddY_ = 0, scroll_ = 0;
     float captureMs_ = 0, statusMs_ = 0, offset_ = 0;
     size_t reportedDevices_ = 0;

@@ -19,6 +19,8 @@ struct WalkHost {
     virtual ~WalkHost() = default;
     // The mouse in menu units: button 0 a move (hover), 1 a left click, 3 a right click.
     virtual void walkMouse(float x, float y, int button) = 0;
+    // A mouse wheel step (-1 up, +1 down), as App's SDL_EVENT_MOUSE_WHEEL.
+    virtual void walkWheel(int dir) = 0;
     // A real key (an SDL_Keycode), pressed and released through the input layer.
     virtual void walkKey(int keycode) = 0;
     virtual PortScreens* walkPorts() = 0;
@@ -26,6 +28,12 @@ struct WalkHost {
     virtual std::string walkSaveDir() = 0;
     virtual std::string walkEnhanced(const std::string& key) = 0;
     virtual void walkSetEnhanced(const std::string& key, const std::string& value) = 0;
+    // screen_fit (W12F-20): the window made w x h points (windowed), and
+    // Enhanced > Screen Fit checked in `mode` ("fit" / "stretch"): the
+    // picture's rect, the mouse / touch mapping and the last frame's sides.
+    // "" when it holds, else what does not.
+    virtual void walkWindowSize(int, int) {}
+    virtual std::string walkScreenFit(const std::string&) { return "no screen fit probe in this build"; }
 };
 
 // --walktest <walk>: plays through GH3's own menus with scripted buttons
@@ -71,6 +79,11 @@ public:
     int finish(FrontEnd& fe) const;
     // Song counters the walk checks (set by the app).
     int songsStarted = 0, songsEnded = 0;
+    // custom_preview (W12F-11): the Custom Songs previews asked for and
+    // played, and the longest the UI thread spent in one preview call (ms:
+    // asking for it, taking the opened one and starting it).
+    int previewAsks = 0, previewPlays = 0;
+    double previewUiMs = 0;
     // The keyboard walk (#70, GD04-115): the app plays the song on the
     // keyboard's keys (App::walkKeyBot), not autoplay, and counts here: the
     // notes pressed (200 ms ago or more) and hit, the frames a sustain was held (with the Whammy
@@ -140,6 +153,7 @@ private:
     bool act(const std::string& what, FrontEnd& fe, WalkHost& host);
     std::array<int, size_t(Action::Start) + 1> presses_{};
     int sideBase_ = 0, rightBase_ = 0;
+    int greenBase_ = 0, orangeBase_ = 0;  // lefty: Fret0 / Fret4 presses before the pad's A
     int seek_ = 0;  // setlist:<song> presses so far
     unsigned adapter_ = 0;  // stickyaxis: the virtual adapter (SDL_JoystickID)
     bool expectQuit_ = false, quitSeen_ = false;

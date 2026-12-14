@@ -16,6 +16,7 @@
 #include <cstring>
 #include <fstream>
 #include <iterator>
+#include <map>
 #include <memory>
 #include <mutex>
 #include <set>
@@ -23,6 +24,7 @@
 #include <vector>
 
 #include "app_ids.h"
+#include "gd/core/render/screen_fit.h"
 #include "audio/audio_device.h"
 #include "audio/mixer.h"
 #include "data/disc.h"
@@ -30,6 +32,8 @@
 #include "devaids/perf.h"
 #include "game/song_db.h"
 #include "script/globals.h"
+#include "render/hud_probe.h"
+#include "script/vm.h"
 #include "tests/walk.h"
 #include "ui/front_end.h"
 #include "ui/glitches.h"
@@ -115,6 +119,10 @@ public:
     std::string walkSaveDir() override { return saveDir_; }
     std::string walkEnhanced(const std::string& key) override { return enhanced_.get(key); }
     void walkSetEnhanced(const std::string& key, const std::string& value) override { enhanced_.set(key, value), applyEnhanced(key); }
+    void walkWindowSize(int w, int h) override;
+    std::string walkScreenFit(const std::string& mode) override;
+    int walkSongError() override { return songError_.stage; }
+    std::vector<HudElement> walkHudElements(bool& probed) override;
 
 private:
     bool loadData(const std::string& path);
@@ -168,6 +176,13 @@ private:
     int backdropPose_ = 0;            // then its unseen draws, one a frame
     void drawTouchButtons();
     bool windowToMenu(float wx, float wy, float& mx, float& my) const;
+    // The screen_fit walk (W12F-20): the last menu frame's whole drawable
+    // read back, the share of drawn pixels in its outer 3% each side.
+    void sampleScreenFit();
+    struct {
+        int w = 0, h = 0;
+        float left = -1, right = -1;
+    } fitSample_;
 
     Options options_;
     SDL_Window* window_ = nullptr;
@@ -199,11 +214,38 @@ private:
         double firedAt = -1e9;
     } keyBot_;
     void walkKeyBot();
-    uint64_t lastFrameNs_ = 0;
+    // This displayed frame's measured time in ms (-1: the first frame), the
+    // frame clock of boot.md 4.6: the time since the last frame's start; a
+    // headless run (no display to pace it) counts its pace's period, so its
+    // game time does not depend on the machine's speed. GD06_FRAMETIME=<ms>
+    // fixes it (development aid).
+    double frameWallMs_ = -1, headlessFrameMs_ = -1;
+    uint64_t prevFrameStartNs_ = 0;
+    void frameProbe();  // GD06_TICKLOG=1: one line per frame
+    // The parts this frame ran, in the order they ran (frameProbe).
+    std::vector<std::string> tickOrder_;
+    void tickMark(const std::string& what) { tickOrder_.push_back(what); }
+    static std::string fmtMs(double ms) {
+        char b[32];
+        std::snprintf(b, sizeof b, "%.3f s", ms / 1000.0);
+        return b;
+    }
     bool pauseSeen_ = false;  // GH3's PauseGame came after Start
     uint64_t pausedAtNs_ = 0;
     uint64_t outroAtNs_ = 0;  // when a won song's end (songOutro) began
     std::string message_;
+    // A song that cannot start (its audio cannot be decoded, a chart
+    // missing): a clear error over the menus instead of GH3's FAIL SONG
+    // screen (audit F1). stage 1: shown, waiting for a button; 2: the flow
+    // is sent to the mode's fail state (fail_song); 3: on to its setlist
+    // (select_new_song). The panel stays until the flow left the song.
+    struct SongError {
+        int stage = 0, frames = 0;
+        std::string title, reason;
+    } songError_;
+    void songErrorStep();
+    void drawSongError();
+    bool songErrorInput(const InputEvent& ev);
     bool running_ = true;
     bool restart_ = false;  // Enhanced's Restart Now: runApp starts the game again
     int exitCode_ = 0;
@@ -281,8 +323,11 @@ void App::walkKeyBot() {
         b.frets = 0, b.whammy = b.sustain = false;
     };
     // Read before this frame's keys reach it: what the last frame (its pad
-    // poll included) left on the held sustain.
-    if (m.player(0).sustaining() >= 0) {
+    // poll included) left on the held sustain. Only while the song is played:
+    // after the walk's forced win the song takes no input (its outro) and the
+    // held sustain is never closed (judging has stopped).
+    const bool played = !(song_->walkEndMs_ > 0 && now >= song_->walkEndMs_);
+    if (played && m.player(0).sustaining() >= 0) {
         ++walk_->keyHoldFrames;
         if (b.whammy) ++walk_->keyWhammyFrames, walk_->keyWhammy = std::min(walk_->keyWhammy, song_->whammy(0));
         else walk_->keyRest = std::max(walk_->keyRest, song_->whammy(0));
@@ -344,6 +389,70 @@ void App::walkKey(int keycode) {
     }
 }
 
+void App::walkWindowSize(int w, int h) {
+    if (!window_) return;
+    SDL_SetWindowFullscreen(window_, false);
+    SDL_SetWindowSize(window_, w, h);
+    SDL_SyncWindow(window_);
+}
+
+void App::sampleScreenFit() {
+    canvas_.flush();
+    auto& device = canvas_.renderer().device();
+    int ww = 0, wh = 0;
+    device.drawableSize(ww, wh);
+    SDL_Surface* raw = device.readPixels(0, 0, ww, wh);
+    if (!raw) return;
+    SDL_Surface* px = SDL_ConvertSurface(raw, SDL_PIXELFORMAT_RGBA32);
+    SDL_DestroySurface(raw);
+    if (!px) return;
+    const int band = std::max(1, px->w * 3 / 100);
+    auto drawn = [&](int x0) {
+        int n = 0, all = 0;
+        for (int y = 0; y < px->h; y += 2)
+            for (int x = x0; x < x0 + band; x += 2) {
+                const Uint8* c = static_cast<const Uint8*>(px->pixels) + size_t(y) * size_t(px->pitch) + size_t(x) * 4;
+                ++all, n += std::max({c[0], c[1], c[2]}) > 12;
+            }
+        return all ? float(n) / float(all) : 0.0f;
+    };
+    fitSample_.w = px->w, fitSample_.h = px->h, fitSample_.left = drawn(0), fitSample_.right = drawn(px->w - band);
+    SDL_DestroySurface(px);
+}
+
+std::string App::walkScreenFit(const std::string& mode) {
+    namespace cr = gd::core::render;
+    const bool stretch = mode == "stretch";
+    std::string bad;
+    if (enhanced_.get("screen_fit") != mode || cr::screenFit() != cr::screenFitFromString(mode)) bad += " the setting is not applied;";
+    int winW = 0, winH = 0;
+    SDL_GetWindowSize(window_, &winW, &winH);
+    if (winW * 9 <= winH * 16) bad += " the window " + std::to_string(winW) + "x" + std::to_string(winH) + " is not wider than 16:9;";
+    int ww = 0, wh = 0, x = 0, y = 0, w = 0, h = 0;
+    canvas_.renderer().device().drawableSize(ww, wh);
+    canvas_.renderer().pictureRect(x, y, w, h);
+    const cr::FitRect want = cr::fitRect(ww, wh, kScreenW, kScreenH, stretch ? cr::ScreenFit::Stretch : cr::ScreenFit::Fit);
+    if (x != want.x || y != want.y || w != want.w || h != want.h) bad += " the picture is not where it should be;";
+    if (stretch && (x != 0 || y != 0 || w != ww || h != wh)) bad += " the picture is not the whole window;";
+    if (!stretch && (w * 9 != h * 16 && std::abs(w * 9 - h * 16) > 16)) bad += " the picture is not 16:9;";
+    // The pointer (mouse; touch goes through the same windowToMenu): stretch,
+    // the window's corners at the menu's; fit, the bar's inner edge at x 0.
+    float ax = 0, ay = 0, bx = 0, by = 0;
+    const float edge = stretch ? 0.0f : (float(winW) - float(winH) * kScreenW / kScreenH) * 0.5f;
+    windowToMenu(edge, 0, ax, ay);
+    windowToMenu(float(winW) - edge, float(winH), bx, by);
+    if (std::fabs(ax) > 1 || std::fabs(ay) > 1 || std::fabs(bx - kScreenW) > 1 || std::fabs(by - kScreenH) > 1) bad += " the pointer does not follow the picture;";
+    // The frame read back: black bars (fit) or drawn sides (stretch).
+    const bool sides = fitSample_.left > 0.05f && fitSample_.right > 0.05f, bars = fitSample_.left == 0 && fitSample_.right == 0;
+    if (fitSample_.w != ww || fitSample_.h != wh) bad += " no frame of this window read back;";
+    else if (stretch ? !sides : !bars) bad += stretch ? " the frame's sides are black;" : " the frame has no black side bars;";
+    std::printf("  screen fit %s: window %dx%d, drawable %dx%d, picture %d,%d %dx%d, pointer (%.1f,%.1f)..(%.1f,%.1f) from x %.0f, "
+                "frame %dx%d sides drawn %.2f / %.2f%s\n",
+                mode.c_str(), winW, winH, ww, wh, x, y, w, h, double(ax), double(ay), double(bx), double(by), double(edge), fitSample_.w,
+                fitSample_.h, double(fitSample_.left), double(fitSample_.right), bad.empty() ? "" : (" -" + bad).c_str());
+    return bad;
+}
+
 bool App::windowToMenu(float wx, float wy, float& mx, float& my) const {
     int x, y, w, h;
     const_cast<Canvas&>(canvas_).renderer().pictureRect(x, y, w, h);
@@ -363,6 +472,10 @@ bool App::menuMouseAllowed() const {
 
 void App::menuMouse(float x, float y, int button) {
     if (!menuMouseAllowed()) return;
+    if (songError_.stage) {  // a click is a button on the song error screen
+        if (button == 1) songErrorInput(InputEvent{Action::Confirm, true, SDL_GetTicksNS(), ControllerMode::Guitar, 0});
+        return;
+    }
     if (ports_ && ports_->isOpen()) return ports_->mouse(x, y, button);
     const std::string state = front_->flowState();
     if (button == 3) return menuAction(InputEvent{Action::Back, true, SDL_GetTicksNS(), ControllerMode::Guitar, 0});
@@ -403,6 +516,7 @@ void App::menuMouse(float x, float y, int button) {
 }
 
 void App::menuAction(const InputEvent& ev) {
+    if (songErrorInput(ev)) return;  // the song error screen takes every button
     if (ports_ && ports_->isOpen()) return ports_->handle(ev);
     // Esc / Back three times in a row on the main menu quits (back to the
     // launcher), as every game (docs/guidelines/universal-behaviors.md; gd03's rule).
@@ -481,7 +595,7 @@ void App::addVenueScriptCalls() {
     // current anim [C scripts Band_PlayAttackAnim, Band_PlayResponseAnim,
     // battle_trigger_on; owner 11-04 doc 2: the band never reacted].
     if (auto prevExists = vm.native(qbkey::key("CompositeObjectExists")))
-        vm.addNative("CompositeObjectExists", [this, venueSong, prevExists](Vm& v, ScriptRun& r, qb::Struct& p) {
+        vm.addNative("CompositeObjectExists", [venueSong, prevExists](Vm& v, ScriptRun& r, qb::Struct& p) {
             const qb::Value* n = Vm::param(p, qbkey::key("name"));
             // `CompositeObjectExists {$Guitarist}`: the name as a bare key (Hide_Band) [C scripts].
             for (const qb::Item& it : p.items)
@@ -534,6 +648,38 @@ void App::addVenueScriptCalls() {
             double ms = 0;
             SongScreen* s = venueSong(ms);
             if (s && s->venue() && s->venue()->band() && s->venue()->band()->setHidden(obj, method == qbkey::key("hide"))) return handled = true, true;
+        }
+        // <member> : hide_extra_instrument / unhide_instrument / ... run on
+        // the member, their switchoffatomic / switchonatomic {$<part>} turn
+        // that part off / on (Sweet Emotion's super_airbag_hide at 61 s:
+        // Joe Perry's talkbox tube) [C scripts guitar_character.qb, song scripts].
+        if (band && (method == qbkey::key("switchoffatomic") || method == qbkey::key("switchonatomic"))) {
+            band::Atomic part{};
+            bool found = false;
+            // The part's name: an unnamed key, bare or in the call's struct ({$musician_extra_instrument}).
+            auto scan = [&](const qb::Struct& st, auto& self) -> void {
+                for (const qb::Item& it : st.items) {
+                    if (it.name) continue;
+                    if ((it.value.type == qb::Type::Key || it.value.type == qb::Type::KeyPtr) && band::atomicOf(it.value.key, part)) found = true;
+                    else if (it.value.type == qb::Type::Struct && it.value.st) self(*it.value.st, self);
+                }
+            };
+            scan(p, scan);
+            double ms = 0;
+            SongScreen* s = venueSong(ms);
+            if (found && s && s->venue() && s->venue()->band() &&
+                s->venue()->band()->setAtomicHidden(obj, part, method == qbkey::key("switchoffatomic")))
+                return handled = true, true;
+        }
+        if (band) {
+            static const uint32_t kPartScripts[6] = {qbkey::key("hide_instrument"),         qbkey::key("unhide_instrument"),
+                                                     qbkey::key("hide_extra_instrument"),   qbkey::key("unhide_extra_instrument"),
+                                                     qbkey::key("hide_extra_instrument2"), qbkey::key("unhide_extra_instrument2")};
+            if (std::find(std::begin(kPartScripts), std::end(kPartScripts), method) != std::end(kPartScripts)) {
+                bool result = true;
+                v.run(method, p, &result, obj);  // a script called on the member runs as the member
+                return handled = true, result;
+            }
         }
         if (band && method == qbkey::key("obj_getboneposition")) {
             handled = true;
@@ -623,7 +769,13 @@ void App::addVenueScriptCalls() {
     vm.addNative("GetNode", [venueSong](Vm&, ScriptRun& run, qb::Struct& p) {
         double ms = 0;
         SongScreen* s = venueSong(ms);
-        const qb::Value* id = Vm::positional(p);
+        // GetNode <teslaNodeID>: the id is a key (FormatText's checksumName),
+        // which Vm::positional skips as a flag: the first unnamed item (as
+        // IsCreated); without it no node was found and the Tesla bolts and
+        // their sparks went to the world's origin [C script Create_StarPower_TeslaFX].
+        const qb::Value* id = nullptr;
+        for (const qb::Item& it : p.items)
+            if (it.name == 0 && !id) id = &it.value;
         if (!s || !s->venue() || !id) return false;
         const venue::Node* n = s->venue()->venue().node(id->key);
         if (!n) return false;
@@ -651,6 +803,7 @@ void App::addVenueScriptCalls() {
         if (const qb::Value* a = Vm::param(p, qbkey::key("start")); a && a->type == qb::Type::Vector) t.start = {a->f[0], a->f[1], a->f[2]};
         if (const qb::Value* b = Vm::param(p, qbkey::key("end")); b && b->type == qb::Type::Vector) t.end = {b->f[0], b->f[1], b->f[2]};
         t.width = Vm::number(Vm::param(p, qbkey::key("width")), t.width);
+        if (const qb::Value* c = Vm::param(p, qbkey::key("color")); c && c->type == qb::Type::Vector) t.color = {c->f[0], c->f[1], c->f[2]};
         return true;
     };
     vm.addNative("CreateTeslaEffectObject", tesla);
@@ -706,9 +859,14 @@ void App::addVenueScriptCalls() {
     vm.addNative("CameraCuts_SetArrayPrefix", [venueSong](Vm&, ScriptRun&, qb::Struct& p) {
         const qb::Value* pre = Vm::param(p, qbkey::key("prefix"));
         double ms = 0;
-        // Only the boss endings' prefixes: the star power, walk and transition
-        // cameras are the camera director's own (venue_camera.cpp).
-        if (!pre || (pre->str != "cameras_boss_finish" && pre->str != "cameras_boss_dead")) return true;
+        // Only the boss endings' prefixes and the end transitions' that follow a
+        // tier unlock (Transition_CameraCut in Common_PreAerosmith_Transition,
+        // Common_PreEncore_Transition, Common_PreBoss_Transition, over the won
+        // song still held: cameras_preaerosmith's TwoCam pull-back on the
+        // guitarist) [C data; S: research cutscenes_r11 Q1.2 A]: the star
+        // power, walk and intro cameras are the camera director's own (venue_camera.cpp).
+        static const char* const kOutro[] = {"cameras_boss_finish", "cameras_boss_dead", "cameras_preaerosmith", "cameras_preencore", "cameras_preboss"};
+        if (!pre || std::none_of(std::begin(kOutro), std::end(kOutro), [&](const char* k) { return pre->str == k; })) return true;
         if (SongScreen* s = venueSong(ms)) s->outroCameras(ms, pre->str);
         return true;
     });
@@ -873,6 +1031,9 @@ void App::applyEnhanced(const std::string& key) {
     // Rock Band guitars and XInput pads always play (universal_mechanisms.md 1.2.2: everything on by default).
     input_.setRockBand(true), input_.setGamepadPlay(true);
     if (is("touch")) input_.setTouch(enhanced_.on("touch"));
+    // Enhanced > Screen Fit (W12F-20, #150): the picture letterboxed or the
+    // whole window; Renderer::pictureRect and windowToMenu (mouse, touch) follow it.
+    if (is("screen_fit")) gd::core::render::screenFit() = gd::core::render::screenFitFromString(enhanced_.get("screen_fit"));
     if (is("mouse")) mouseMovedMs_ = -1e9;
     // Enhanced > CHEATS > Unlock Everything (issue #94): a live toggle to on
     // runs the unlock at once (the save is already loaded by now); at boot the
@@ -1085,6 +1246,59 @@ void App::finishMenuBackdrop(bool wait) {
     SDL_Log("menu backdrop: %s, ready in %.0f ms", backdrop_->venue().zone.c_str(), double(SDL_GetTicksNS() - t0) / 1e6);
 }
 
+bool App::songErrorInput(const InputEvent& ev) {
+    if (!songError_.stage) return false;
+    // Any button (a press, not a release or the whammy) closes the message;
+    // until the flow is back at the setlist the menus get nothing.
+    if (songError_.stage == 1 && ev.down && !ev.analog && ev.action != Action::Whammy) {
+        songError_.stage = 2, songError_.frames = 0;
+        front_->soundEvent("ui_sfx_select");
+        qb::Struct p;
+        p.items.push_back({qbkey::key("action"), qs::Vm::makeKey(qbkey::key("fail_song"))});
+        p.items.push_back({qbkey::key("play_sound"), qs::Vm::makeInt(0)});
+        front_->vm().spawn(qbkey::key("ui_flow_manager_respond_to_action"), p);
+    }
+    return true;
+}
+
+void App::songErrorStep() {
+    if (songError_.stage < 2) return;
+    const std::string st = front_->flowState();
+    auto ends = [&](const char* tail) {
+        const size_t n = std::strlen(tail);
+        return st.size() >= n && st.compare(st.size() - n, n, tail) == 0;
+    };
+    ++songError_.frames;
+    if (songError_.stage == 2 && ends("fail_song_fs")) {
+        // Every mode's fail state but online's has NEW SONG: to its setlist.
+        songError_.stage = 3, songError_.frames = 0;
+        qb::Struct p;
+        p.items.push_back({qbkey::key("action"), qs::Vm::makeKey(qbkey::key("select_new_song"))});
+        p.items.push_back({qbkey::key("play_sound"), qs::Vm::makeInt(0)});
+        front_->vm().spawn(qbkey::key("ui_flow_manager_respond_to_action"), p);
+        return;
+    }
+    // Done when the flow left the song's states (or did not move in 3 s of
+    // frames: the panel never stays up for good).
+    if ((songError_.stage == 3 && !ends("fail_song_fs") && !ends("play_song_fs")) || songError_.frames > 180) {
+        SDL_Log("song: error closed, flow at %s", st.c_str());
+        songError_ = {};
+    }
+}
+
+void App::drawSongError() {
+    if (!songError_.stage) return;
+    canvas_.flush();
+    canvas_.fillRect(0, 0, kScreenW, kScreenH, SDL_Color{0, 0, 0, 235});
+    const uint32_t font = qbkey::key("text_a5");  // the options' font
+    const std::array<uint8_t, 4> title{255, 210, 60, 255}, text{235, 235, 235, 255}, dim{170, 170, 170, 255};
+    ui::UiSystem& ui = front_->ui();
+    ui.drawText(canvas_, font, "THIS SONG CANNOT PLAY", 640, 250, 40, title, 0x22);
+    ui.drawText(canvas_, font, songError_.title, 640, 320, 30, text, 0x22);
+    ui.drawText(canvas_, font, songError_.reason, 640, 380, 20, dim, 0x22);
+    if (songError_.stage == 1) ui.drawText(canvas_, font, "Press any button to choose another song", 640, 470, 24, text, 0x22);
+}
+
 void App::overlay() {
     // Touch: the lanes of this frame's highways for the fingers, menu taps as clicks, the buttons.
     if (input_.touch()) {
@@ -1225,6 +1439,18 @@ bool App::loadData(const std::string& path) {
 
 void App::handleEvent(const SDL_Event& e) {
     if (e.type == SDL_EVENT_QUIT) running_ = false;
+    // Another display (or its mode changed): apply the frame cap again, the
+    // display's refresh decides vsync and how many refreshes a frame shows (#198).
+    if (e.type == SDL_EVENT_WINDOW_DISPLAY_CHANGED || e.type == SDL_EVENT_DISPLAY_CURRENT_MODE_CHANGED) frameCap_ = -1;
+    // ENTER BAND NAME takes typed letters and space (W12F-04, #170; gd02's
+    // GD02-085): FrontEnd::typeBandName. Digits stay the fret keys, Enter
+    // ACCEPT, Backspace / Esc BACK (the previous letter), the arrows the picker.
+    if (front_ && !song_ && e.type == SDL_EVENT_KEY_DOWN && !e.key.repeat && !(ports_ && ports_->isOpen()) && !input_.capturing() &&
+        !input_.detecting() && !(e.key.mod & (SDL_KMOD_CTRL | SDL_KMOD_ALT | SDL_KMOD_GUI))) {
+        const SDL_Keycode k = e.key.key;
+        const char c = k >= SDLK_A && k <= SDLK_Z ? char('A' + (k - SDLK_A)) : k == SDLK_SPACE ? ' ' : 0;
+        if (c && front_->typeBandName(c)) return;
+    }
     // The mouse in the menus (gd01's): hovering focuses (only while the window
     // has focus), a left click selects, a right click is Back, the wheel moves.
     if (front_ && (e.type == SDL_EVENT_MOUSE_MOTION || e.type == SDL_EVENT_MOUSE_BUTTON_DOWN) &&
@@ -1345,14 +1571,49 @@ void App::songEvent(const InputEvent& ev) {
     if (front_ && ev.action == Action::Start && ev.down) {
         mixer_.setPaused(true);
         front_->songPaused = true, pauseSeen_ = false, pausedAtNs_ = SDL_GetTicksNS();
-        front_->startPressed();
+        // The pressing player's controller (playerN_status.controller): the
+        // pause menu is that controller's [C script gh3_start_pressed device_num].
+        int device = -1;
+        if (const qb::Value* ps = front_->vm().global(qbkey::key(ev.player == 1 ? "player2_status" : "player1_status")); ps && ps->st)
+            if (const qb::Value* c = qs::Vm::param(*ps->st, qbkey::key("controller"))) device = int(c->number());
+        front_->startPressed(device);
         return;
     }
     song_->handle(ev);
 }
 
+// GD06_TICKLOG=1 (test aid): one line per displayed frame ("tick:"): its
+// times (boot.md 4.6) and the parts it ran, in the order they ran (tickMark
+// at each call: input, song timer + input logic + judge steps, song hooks,
+// scripts, physics steps, render).
+void App::frameProbe() {
+    static const bool on = [] {
+        const char* v = SDL_getenv("GD06_TICKLOG");
+        return v && *v && *v != '0';
+    }();
+    if (!on || !front_) return;
+    const FrontEnd::FrameProbe& f = front_->lastFrame;
+    std::string order;
+    for (const std::string& o : tickOrder_) order += (order.empty() ? "" : " > ") + o;
+    SDL_Log("tick: frame %llu, wall dt %.3f ms, delta %.3f ms (unscaled %.3f, slomo %.3f), game %.3f s%s; order: %s; flow %s",
+            (unsigned long long)front_->vm().frame(), f.wallMs, f.deltaMs, f.trueDeltaMs, double(f.slomo), front_->vm().clockMs() / 1000.0,
+            front_->songPaused ? " (song paused)" : "", order.c_str(), front_->flowState().c_str());
+}
+
 void App::frame() {
     pollUserFiles();
+    // Lefty Flip (Options > Game Settings, user_options lefty_flip_p1 / _p2),
+    // per player, while a song plays (W12F-34): the highway and HUD already
+    // mirror from setup.lefty (song_screen.cpp), but the INPUT must flip too,
+    // or a gamepad's frets stay in hand order under mirrored lanes. Input maps
+    // a joypad to lefty_joypad_guitar; a guitar's and the keyboard's frets
+    // stay put [C]. Set before this frame's events are mapped; off in the
+    // menus, the pause menu and the attract mode, as gd07's app.cpp (the flip
+    // is a song-time mapping only).
+    if (front_ && song_ && !front_->songPaused && !front_->attractMode())
+        input_.setLefty(front_->songRequest.lefty[0], front_->songRequest.lefty[1]);
+    else
+        input_.setLefty(false, false);
     {
         std::vector<InputEvent> polled;  // touch chords, shake-to-whammy, MIDI notes
         input_.poll(SDL_GetTicksNS(), polled);
@@ -1395,23 +1656,49 @@ void App::frame() {
         } else if (input_.analogWhammy() || input_.shakeWhammyActive()) {
             song_->setWhammy(0, std::max(input_.whammyValue(), input_.whammyValue(0)));
         }
-        const bool more = song_->frame(canvas_, mixer_, textures_.get());
+        // The tilt sensor's raw axis (gameplay-guitar.md 11; the judge decides).
+        for (int p = 0; p < (song_->twoPlayers() ? 2 : 1); ++p) {
+            int ry = 0;
+            const bool has = input_.tiltAxis(song_->twoPlayers() ? p : -1, ry);
+            song_->setTilt(p, has, ry);
+        }
+        // One frame in boot.md 4.5's order: the song timer, the input logic
+        // and the judge (step 3), the scripts (step 3's spawned scripts),
+        // then the physics (step 4: the venue's update, the band), then the
+        // drawing (step 5).
+        // The frame's delta (boot.md 4.6: a 32-bit float, then x the slow
+        // motion); 0 while the song is paused (its timer stops).
+        {
+            const float slomo = front_ ? front_->vm().slomo() : 1.0f;
+            // A won song's end: the scripts' PauseGame after the song-won
+            // transition stops the song timer (delta 0) while the scripts
+            // keep running (gameplay-guitar.md 8).
+            const bool outroPaused = front_ && front_->songOutro && front_->flow.paused;
+            const float deltaS = front_ && (front_->songPaused || outroPaused) ? 0.0f : float(FrontEnd::deltaMs(frameWallMs_) / 1000.0) * slomo;
+            song_->advance(canvas_, mixer_, deltaS);
+        }
+        tickMark("song timer " + fmtMs(song_->songMs()) + ", input logic + judge x" + std::to_string(song_->lastTickSteps()));
         if (front_) front_->songClockMs = song_->songMs();
         if (front_ && song_->syncCheck().measured) {
             const SongScreen::SyncCheck& sc = song_->syncCheck();
             front_->songSync = {true, sc.speed, sc.noteMs, sc.lateMs, sc.clockErrMs, sc.audioErrMs};
         }
-        if (hooks_) hooks_->setPaused(front_->songPaused), hooks_->frame(*song_, song_->songMs());
+        if (hooks_) hooks_->setPaused(front_->songPaused), hooks_->frame(*song_, song_->songMs()), tickMark("song hooks");
         if (front_) {
-            // GH3's scripts and elements over the song (the pause menu over the frozen song).
-            const uint64_t nowNs = SDL_GetTicksNS();
-            const double dt = lastFrameNs_ ? double(nowNs - lastFrameNs_) / 1e6 : 0;
-            lastFrameNs_ = nowNs;
             perf::Scope ps(perf::Scripts);
-            front_->frame(canvas_, dt);
+            front_->update(frameWallMs_);
+            tickMark("scripts");
+        }
+        song_->physics();
+        tickMark("physics x" + std::to_string(song_->lastPhysicsSteps()));
+        const bool more = song_->finish(canvas_, mixer_, textures_.get());
+        if (front_) {
+            // GH3's elements over the song (the pause menu over the frozen song).
+            front_->draw(canvas_);
             if (hooks_) hooks_->draw(canvas_, song_->songMs());
             if (front_->songPaused) pauseSeen_ = pauseSeen_ || front_->flow.paused;
         }
+        tickMark("render");
         overlay();
         captureMenuScreenshot(canvas_, double(SDL_GetTicksNS() - startNs_) / 1e6, song_->songMs());
         {
@@ -1523,6 +1810,9 @@ void App::frame() {
         front_->songRequest.pending = false;
         // The loading screen goes with the song's start (GH3: after its async loads) [C script start_gem_scroller].
         front_->vm().spawn(qbkey::key("destroy_loading_screen"), qb::Struct{});
+        // Then the slow motion back to the practice speed (current_speedfactor;
+        // 1.0 outside practice), before the song proper (gameplay-guitar.md 1, 6).
+        front_->vm().setSlomo(qs::Vm::number(front_->vm().global(qbkey::key("current_speedfactor")), 1.0f));
         const SongInfo* info = nullptr;
         for (const SongInfo& s : songs_.songs())
             if (s.checksum == front_->songRequest.song) info = &s;
@@ -1539,6 +1829,17 @@ void App::frame() {
         const FrontEnd::SongRequest& rq = front_->songRequest;
         SongSetup setup;
         setup.mode = rq.players == 2 || rq.boss ? gameModeFromKey(rq.gameMode, rq.boss != 0) : GameMode::Solo;
+        setup.coopNetworkDeploy = rq.gameMode == qbkey::key("p2_coop");
+        setup.coopCareer = rq.gameMode == qbkey::key("p2_career");
+        // No start invincible time (MatchSetup::training) unless game_mode is
+        // one Round 21 gives time: p1_quickplay, p1_career, p2_coop,
+        // p2_quickplay (training, practice, tutorial, improv, p2_career,
+        // battle, face-off: none; a boss battle is GameMode::Boss: none).
+        {
+            const uint32_t gm = rq.gameMode;
+            setup.training = !(gm == qbkey::key("p1_quickplay") || gm == qbkey::key("p1_career") ||
+                               gm == qbkey::key("p2_coop") || gm == qbkey::key("p2_quickplay"));
+        }
         setup.difficulty = {rq.difficulty, rq.difficulty2};
         setup.rhythm = {rq.part2Rhythm[0], rq.part2Rhythm[1]};
         setup.bossProps = rq.boss;
@@ -1547,13 +1848,37 @@ void App::frame() {
         setup.startMs = rq.startMs, setup.devilFinish = rq.devilFinish;
         setup.endMs = rq.endMs;
         setup.speed = rq.speed, setup.slowPitch = rq.slowPitch;
+        setup.random = &front_->vm().genA();  // battle draws: the scripts' generator A (stage.md 2.2)
         setup.lefty = {rq.lefty[0], rq.lefty[1]};
+        // The whammy rest per player: get_resting_whammy_position reads
+        // user_options resting_whammy_position_device_<n> for
+        // playerN_status.controller; absent: the -0.76 default stays.
+        {
+            qs::Vm& vm = front_->vm();
+            auto uo = vm.globalTags.find(qbkey::key("user_options"));
+            for (int i = 0; i < 2 && uo != vm.globalTags.end(); ++i) {
+                const qb::Value* ps = vm.global(qbkey::key(i ? "player2_status" : "player1_status"));
+                const qb::Value* c = ps && ps->st ? qs::Vm::param(*ps->st, qbkey::key("controller")) : nullptr;
+                if (!c) continue;
+                const int dev = int(c->number());
+                if (dev < 0 || dev > 6) continue;
+                const std::string tag = "resting_whammy_position_device_" + std::to_string(dev);
+                if (const qb::Value* r = uo->second.find(qbkey::key(tag.c_str()))) setup.whammyRest[size_t(i)] = float(r->number());
+            }
+        }
         // GH3's lag_calibration plus Enhanced > Calibration's audio delay
         // (judged later by it, the highway drawn later with it, #69); the
         // video delay draws the highway ahead.
         setup.audioOffsetMs = std::atof(enhanced_.get("audio_offset").c_str());
         setup.lagMs = rq.lagMs + setup.audioOffsetMs;
         setup.videoOffsetMs = std::atof(enhanced_.get("video_offset").c_str());
+        // Enhanced > Timing Offset (D18): 0 by default; -66 the 360's timing.
+        setup.timingOffsetMs = std::atof(enhanced_.get("timing_offset").c_str());
+        // GD06_TIMING_OFFSET=<ms>: overrides it (development aid: walks start with fresh settings).
+        if (const char* to = SDL_getenv("GD06_TIMING_OFFSET")) setup.timingOffsetMs = std::atof(to);
+        setup.slowedTraining = (rq.gameMode == qbkey::key("training") || rq.gameMode == qbkey::key("practice") ||
+                                rq.gameMode == qbkey::key("p1_training")) &&
+                               rq.speed != 1.0f;  // D18: + the practice offset only with a Timing Offset
         setup.endCredits = rq.endCredits;
         setup.transition = rq.transition;
         // GD06_TRANSITION=<name>: every song starts with that transition (encore, boss, intro...; development aid).
@@ -1563,10 +1888,27 @@ void App::frame() {
         if (setup.mode == GameMode::Boss) setup.difficulty[1] = rq.difficulty;  // the 1P menu sets both [C selected_difficulty]
         // A walk's sudden death ends: player 2's autoplay keeps its Death Drains.
         if (walk_ && rq.suddenDeath) setup.autoplayFires[1] = false;
-        if (!info || !song_->start(*disc_, *globals_, *info, setup, autoplay, noFail, mixer_, err, textures_.get())) {
+        // battle_sd: the bots hold their cards in the first song, so the
+        // sudden-death retry carries some in (the walk's card check).
+        if (walk_ && options_.walk == "battle_sd" && !rq.suddenDeath) setup.autoplayFires = {false, false};
+        // GD06_SONG_ERROR=<text>: every song fails to start with that error
+        // (development aid; the song_error walk sets it).
+        const char* forcedError = SDL_getenv("GD06_SONG_ERROR");
+        if (forcedError && *forcedError) err = forcedError;
+        if (info) SongScreen::setGuitaristAssetContext(*globals_, qbkey::key(info->name));
+        if (!info || (forcedError && *forcedError) ||
+            !song_->start(*disc_, *globals_, *info, setup, autoplay, noFail, mixer_, err, textures_.get())) {
             SDL_Log("song: cannot start %s: %s", qbkey::name(front_->songRequest.song).c_str(), err.c_str());
             song_.reset();
-            front_->songEnded(FrontEnd::SongResult{});
+            // Not GH3's FAIL SONG (the player did not fail it): the error,
+            // then back to the setlist (songErrorStep).
+            songError_ = {};
+            songError_.stage = 1;
+            songError_.title = info ? info->title : qbkey::name(front_->songRequest.song);
+            songError_.reason = !info ? "The song is not on this disc."
+                                : err.find("no XMA decoder") != std::string::npos
+                                    ? "This build cannot decode the song's audio (built without FFmpeg: no XMA decoder)."
+                                    : err;
         } else {
             if (walk_) {
                 song_->walkEndMs_ = options_.walk == "lose" ? -1 : 20000.0;
@@ -1577,6 +1919,8 @@ void App::frame() {
                 if (setup.mode == GameMode::Boss) song_->walkEndMs_ = -1;
                 // Practice (an endtime): the section ends it (a mid-song start is past 20 s already).
                 if (setup.endMs > 0) song_->walkEndMs_ = -1;
+                // GD06_WALK_SONG_END_MS=<ms> (development aid): the walk's song is won at that song time instead.
+                if (const char* e = SDL_getenv("GD06_WALK_SONG_END_MS")) song_->walkEndMs_ = std::atof(e);
             }
             // The song took the mixer over: a section preview still playing
             // (end_song never stopped it) is gone (walk practice checks it).
@@ -1594,7 +1938,19 @@ void App::frame() {
                 const std::string& z = song_->venue()->venue().zone;
                 if (zonesHeard.insert(z).second) front_->sfx.addPak(*disc_, "DATA/COMPRESSED/ZONES/" + z + ".pak.xen");
             }
-            if (song_->introCameras() == "cameras_intro") front_->vm().spawn(qbkey::key("GH_SFX_Intro_WarmUp"), qb::Struct{});
+            // (DMCIntro's common table has it too; its cameras are the zone's cameras_dmcintro.)
+            if (song_->introCameras() == "cameras_intro" || song_->transitionName() == "DMCIntro")
+                front_->vm().spawn(qbkey::key("GH_SFX_Intro_WarmUp"), qb::Struct{});
+            // Transition_Play's Common_<name>_TransitionSetup at the transition's
+            // start: the Aerosmith entrance's and the encore's zone sounds
+            // (GH_SFX_Play_aerosmith_entrance_Audio_From_Zone_Memory,
+            // GH_SFX_Play_Encore_Audio_From_Zone_Memory: the zone pak's intro /
+            // encore files on buss Encore_Events, the back speakers' crowd loop),
+            // dmcintro's [C scripts guitar_transitions.qb, global_sound_logic.qb;
+            // S: research cutscenes_r11 Q1.2 B.2, D]. The zone's own
+            // <zone>_<name>_TransitionSetup runs on the zone VM (VenueStage).
+            for (const char* t : {"Aerosmith_Entrance", "Encore", "DMCIntro"})
+                if (song_->transitionName() == t) front_->vm().spawn(qbkey::key(std::string("Common_") + t + "_TransitionSetup"), qb::Struct{});
             // GD06_SP_CHARACTER=<id> (AXEL, JUDY, ...): player 1's character_id for
             // the Star Power stage FX (development aid: Do_StarPower_StageFX's switch).
             if (const char* ch = SDL_getenv("GD06_SP_CHARACTER"))
@@ -1636,14 +1992,13 @@ void App::frame() {
         const bool listed = !only || ("," + std::string(only) + ",").find("," + movie + ",") != std::string::npos;
         if (((!walk_ && !restartNav_ && !SDL_getenv("GD06_NO_MOVIES")) || SDL_getenv("GD06_WALK_MOVIES")) && listed)
             if (playMovie(*disc_, movie, canvas_, mixer_, input_) == MoviePlayer::Result::Quit) running_ = false;
-        lastFrameNs_ = SDL_GetTicksNS();
         return;
     }
     if (front_ && !front_->songPlaying) {
         const uint64_t nowNs = SDL_GetTicksNS();
-        const double dt = lastFrameNs_ ? double(nowNs - lastFrameNs_) / 1e6 : 0;
-        lastFrameNs_ = nowNs;
+        const double dt = std::max(0.0, frameWallMs_);
         canvas_.begin(SDL_Color{0, 0, 0, 255});
+        const uint64_t dcBegin = canvas_.renderer().device().drawCalls();
         // The Enhanced backdrop, made once while the menus run (drawn unseen
         // under the first screen, which covers it).
         if (!backdrop_ && !backdropTried_ && front_->flowState() == "bootup_press_any_button_fs") prepareMenuBackdrop();
@@ -1661,8 +2016,10 @@ void App::frame() {
             if (outroSong_) {
                 const double el = double(nowNs) / 1e6 - outroWall_;
                 if (const qb::Value* t = front_ ? front_->vm().global(qbkey::key("current_transition")) : nullptr)
-                    if (t->key == qbkey::key("preencore") || t->key == qbkey::key("preboss"))
-                        outroSong_->outroCameras(outroFrom_ + el, t->key == qbkey::key("preencore") ? "cameras_preencore" : "cameras_preboss");
+                    if (t->key == qbkey::key("preencore") || t->key == qbkey::key("preboss") || t->key == qbkey::key("PREAEROSMITH"))
+                        outroSong_->outroCameras(outroFrom_ + el, t->key == qbkey::key("preencore")      ? "cameras_preencore"
+                                                                  : t->key == qbkey::key("PREAEROSMITH") ? "cameras_preaerosmith"
+                                                                                                          : "cameras_preboss");
                 if (el >= outroSong_->transitionMs() || !outroSong_->drawOutro(canvas_, outroFrom_ + el)) {
                     SDL_Log("song: end transition drawn over the venue for %lld frames", outroFrames_);
                     outroSong_.reset(), outroFrames_ = 0;
@@ -1670,15 +2027,30 @@ void App::frame() {
                     ++outroFrames_;
                 }
             }
-            front_->frame(canvas_, dt);
+            front_->update(frameWallMs_);
+            tickMark("scripts");
+            front_->draw(canvas_);
+            tickMark("render");
             if (ports_) ports_->drawItems(canvas_, front_->flowState());
+            songErrorStep();
+            drawSongError();
             if (restartNav_) canvas_.flush(), canvas_.fillRect(0, 0, kScreenW, kScreenH, SDL_Color{0, 0, 0, 255});  // the boot screens unseen
         }
-        overlay();
+        // A save (a flow state made by memcard_sequence_begin_*): on this
+        // console no popup of its own, the screen behind kept as it was for
+        // as long as the save runs (boot.md 4.8): a frame that drew nothing
+        // is not presented, the overlay (FPS counter) not drawn over it.
+        bool saving = false;
+        if (const qb::Value* fs = front_->vm().global(qbkey::key(front_->flowState())); fs && fs->st)
+            if (const qb::Value* cr = fs->st->find(qbkey::key("Create")))
+                saving = cr->key == qbkey::key("memcard_sequence_begin_autosave") || cr->key == qbkey::key("memcard_sequence_begin_save");
+        canvas_.flush();
+        if (!saving || canvas_.renderer().device().drawCalls() != dcBegin) overlay();
         captureMenuScreenshot(canvas_, double(nowNs - startNs_) / 1e6, -1e9);  // no song
+        if (options_.walk == "screen_fit") sampleScreenFit();
         // A frame that drew nothing (a screen gone, the next not drawn yet:
         // the song's end before the results) keeps the last picture (Canvas::end).
-        canvas_.end(true);
+        canvas_.end(true, saving ? -1.0 : Canvas::kMaxHoldMs);
         return;
     }
     canvas_.begin(SDL_Color{0, 0, 0, 255});
@@ -1694,6 +2066,78 @@ void App::frame() {
     const double wallMs = double(SDL_GetTicksNS() - startNs_) / 1e6;
     captureMenuScreenshot(canvas_, wallMs, -1e9);  // no song
     canvas_.end();
+}
+
+// Gate 6's HUD probe (tests/walk.h): the disc's HUD elements of the song
+// playing or last played, mapped to what Hud2D / Hud2P drew (render/hud_probe.h).
+// Two players: Hud2P's element instances. One player: Hud2D draws by
+// texture, so the n-th element with a texture counts as drawn when that
+// texture was drawn at least n times in one frame; a container counts as
+// drawn when something in it was. The hud_screen_elements texts by their
+// Text; reset_hud_text sets each to alpha 0 at the song's start [C script],
+// so a text never drawn was kept invisible by the scripts.
+std::vector<WalkHost::HudElement> App::walkHudElements(bool& probed) {
+    probed = false;
+    const HudProbe& pr = HudProbe::get();
+    if (!pr.active || !front_ || !globals_) return {};
+    probed = true;
+    const qs::Vm& vm = front_->vm();
+    auto keyOf = [](const qb::Value* v) { return v && (v->type == qb::Type::Key || v->type == qb::Type::KeyPtr) ? v->key : 0u; };
+    const uint32_t mode = keyOf(vm.global(qbkey::key("game_mode")));
+    const bool boss = qs::Vm::number(vm.global(qbkey::key("boss_battle")), 0) != 0;
+    const char* set = "career_hud_2d_elements";  // setup_hud's choice [C script]
+    if (mode == qbkey::key("p2_coop") || mode == qbkey::key("p2_quickplay")) set = "coop_career_hud_2d_elements";
+    else if (mode == qbkey::key("p2_faceoff") || mode == qbkey::key("p2_pro_faceoff")) set = "faceoff_hud_2d_elements";
+    else if (mode == qbkey::key("p2_battle") || boss) set = "battle_hud_2d_elements";
+    const int players = pr.twoPlayer ? 2 : 1;
+    auto extend = [](uint32_t c, const std::string& suffix) {  // ExtendCRC
+        for (char ch : suffix) c = qbkey::detail::kTable[(c ^ uint8_t(qbkey::detail::lower(ch))) & 0xFF] ^ (c >> 8);
+        return c;
+    };
+    std::vector<HudElement> out;
+    const qb::Value* hs = vm.global(qbkey::key(set));
+    const qb::Value* els = hs && hs->st ? hs->st->find(qbkey::key("elements")) : nullptr;
+    if (els && els->arr) {
+        std::vector<const qb::Struct*> list;
+        for (const qb::Value& e : els->arr->values)
+            if (e.st) list.push_back(e.st.get());
+        for (int p = 0; p < players; ++p) {
+            std::vector<bool> drawn(list.size(), false);
+            std::map<uint32_t, int> seenTex;
+            for (size_t i = 0; i < list.size(); ++i) {
+                const uint32_t id = keyOf(list[i]->find(qbkey::key("element_id")));
+                if (pr.twoPlayer) drawn[i] = pr.instances.count({p, id}) > 0;
+                else if (const uint32_t t = keyOf(list[i]->find(qbkey::key("texture")))) {
+                    const int n = ++seenTex[t];
+                    auto it = pr.textureMax.find({0, t});
+                    drawn[i] = it != pr.textureMax.end() && it->second >= n;
+                }
+            }
+            if (!pr.twoPlayer)  // containers: drawn when a child is (children follow their parents in the list)
+                for (size_t i = list.size(); i-- > 0;)
+                    if (drawn[i])
+                        if (const uint32_t par = keyOf(list[i]->find(qbkey::key("element_parent"))))
+                            for (size_t j = 0; j < i; ++j)
+                                if (keyOf(list[j]->find(qbkey::key("element_id"))) == par) drawn[j] = true;
+            for (size_t i = 0; i < list.size(); ++i) {
+                const uint32_t id = keyOf(list[i]->find(qbkey::key("element_id")));
+                if (!id) continue;
+                const qb::Value* a = list[i]->find(qbkey::key("alpha"));
+                out.push_back({extend(id, "p" + std::to_string(p + 1)), bool(drawn[i]), a && a->number() <= 0.0f});
+            }
+        }
+    }
+    if (const qb::Value* scr = vm.global(qbkey::key("hud_screen_elements")); scr && scr->arr)
+        for (int p = 0; p < players; ++p)
+            for (const qb::Value& e : scr->arr->values) {
+                if (!e.st) continue;
+                const uint32_t id = keyOf(e.st->find(qbkey::key("id")));
+                const qb::Value* tx = e.st->find(qbkey::key("Text"));
+                if (!id) continue;
+                const bool d = tx && pr.texts.count({p, tx->str}) > 0;
+                out.push_back({extend(id, "p" + std::to_string(p + 1)), d, true});
+            }
+    return out;
 }
 
 int App::run() {
@@ -1780,6 +2224,7 @@ int App::run() {
         save::setFolder(saveDir_);
     }
     enhanced_.load(saveDir_.empty() ? prefDir() : saveDir_);
+    if (options_.walk == "skip_intro") enhanced_.set("skip_intro", "on");  // the walk: Enhanced > Skip Intro on from the start
     applyEnhanced("");
 
     const std::string path = options_.dataPath.empty() ? loadRememberedPath() : options_.dataPath;
@@ -1812,6 +2257,7 @@ int App::run() {
                    one.startMs = SDL_getenv("GD06_START_AT") ? std::max(0.0, std::atof(SDL_getenv("GD06_START_AT"))) : 0.0,
                    // The intro quickplay plays (GD06_TRANSITION overrides; fastintro for the 3 s one).
                    one.transition = qbkey::key(SDL_getenv("GD06_TRANSITION") ? SDL_getenv("GD06_TRANSITION") : "intro"),
+                   one.timingOffsetMs = std::atof(enhanced_.get("timing_offset").c_str()),  // Enhanced > Timing Offset (D18)
                    !song_->start(*disc_, *globals_, *s, one, options_.autoplay, options_.noFail, mixer_, err, textures_.get())) {
             std::fprintf(stderr, "%s: %s\n", app::kProgram, err.c_str());
             running_ = false, exitCode_ = 2;
@@ -1822,8 +2268,54 @@ int App::run() {
     } else if (disc_ && textures_ && !SDL_getenv("GD06_NO_FRONTEND")) {
         // GH3's own front end, from its boot script.
         front_ = std::make_unique<FrontEnd>(*disc_, *globals_, *textures_, canvas_.renderer().device());
-        if (!front_->start()) {
+        venue::CameraDirector::sharedGen = &front_->vm().genA();  // the stage's draws: generator A (stage.md 2.2)
+        // Enhanced > Skip Intro (W12F-15, #169), read once at the start: the
+        // movies of GH3's bootup_sequence (bootup_sequence_fs: atvi, ro_logo, ns_logo, intro)
+        // are not played; the legal screen and the rest of the boot stay.
+        if (enhanced_.on("skip_intro")) {
+            SDL_Log("skip intro: on");
+            FrontEnd* front = front_.get();
+            front_->ui().skipMovie = [front](const std::string&) {
+                return front->flowState() == "bootup_sequence_fs";
+            };
+        }
+        // PlayMovie's movies play in their texture slot, with their sound
+        // (ui_movies.cpp); walks keep them off unless GD06_WALK_MOVIES=1,
+        // GD06_NO_MOVIES=1 too, GD06_MOVIES=<name>,... plays only those.
+        front_->ui().movieMixer = &mixer_;
+        {
+            const bool walkMovies = envOn("GD06_WALK_MOVIES") || options_.walk == "boot_movies" || options_.walk == "boot_movies_skip";
+            const bool off = (walk_ && !walkMovies) || options_.startScreen == "port_enhanced" || envOn("GD06_NO_MOVIES");
+            const std::string only = SDL_getenv("GD06_MOVIES") ? "," + std::string(SDL_getenv("GD06_MOVIES")) + "," : std::string();
+            front_->ui().moviePlays = [off, only](const std::string& m) {
+                return !off && (only.empty() || only.find("," + m + ",") != std::string::npos);
+            };
+        }
+        // guitar_startup runs to its end here, its legal-screen wait without
+        // yielding (boot.md 2.12): its loading screen (step 1) is put on the
+        // screen after every native call, at most every 16 ms, as the
+        // console draws it meanwhile (boot.md 2: shown while steps 3-11 run).
+        if (options_.startScreen != "port_enhanced") {
+            FrontEnd* fe = front_.get();
+            auto lastNs = std::make_shared<uint64_t>(0);
+            front_->vm().onNative = [this, fe, lastNs] {
+                if (!fe->ui().loadingScreenUp()) return;
+                const uint64_t now = SDL_GetTicksNS();
+                if (*lastNs && now - *lastNs < 16'000'000ull) return;
+                if (*lastNs) fe->ui().advanceLoading(double(now - *lastNs) / 1e6);
+                if (!*lastNs) SDL_Log("legal screen: first picture at real %.3f s", double(now) / 1e9);
+                *lastNs = now;
+                canvas_.begin(SDL_Color{0, 0, 0, 255});
+                fe->ui().drawLoadingScreen(canvas_);
+                canvas_.end();
+            };
+        }
+        const bool started = front_->start();
+        front_->vm().onNative = nullptr;
+        SDL_Log("guitar_startup: %s at real %.3f s", started ? "done" : "failed", double(SDL_GetTicksNS()) / 1e9);
+        if (!started) {
             SDL_Log("front end: guitar_startup did not start");
+            venue::CameraDirector::sharedGen = nullptr;
             front_.reset();
         } else {
             ports_ = std::make_unique<PortScreens>(input_, *front_, enhanced_, [this](const std::string& k) { applyEnhanced(k); });
@@ -1861,10 +2353,24 @@ int App::run() {
     // GD06_QUIT_AFTER=<ms>: quits by itself (headless smoke runs).
     const char* quitAfter = SDL_getenv("GD06_QUIT_AFTER");
     startNs_ = SDL_GetTicksNS();
+    static const double fixedFrameMs = SDL_getenv("GD06_FRAMETIME") ? std::atof(SDL_getenv("GD06_FRAMETIME")) : -1;
     while (running_) {
         const uint64_t frameStart = SDL_GetTicksNS();
+        // GD06_FRAMETIMES=<file> (development aid): every frame's start-to-start
+        // interval in ms with "song" or "menu", to measure frame pacing (#198).
+        static std::FILE* frameTimes = [] { const char* f = SDL_getenv("GD06_FRAMETIMES"); return f ? std::fopen(f, "w") : nullptr; }();
+        static uint64_t lastFrameStart = 0;
+        if (frameTimes && lastFrameStart) std::fprintf(frameTimes, "%.3f %s\n", double(frameStart - lastFrameStart) / 1e6, song_ ? "song" : "menu"), std::fflush(frameTimes);
+        lastFrameStart = frameStart;
+        frameWallMs_ = fixedFrameMs > 0 ? fixedFrameMs
+                       : !prevFrameStartNs_ ? -1
+                       : headlessFrameMs_ > 0 ? headlessFrameMs_
+                                              : double(frameStart - prevFrameStartNs_) / 1e6;
+        prevFrameStartNs_ = frameStart;
+        tickOrder_.clear();
         SDL_Event e;
         while (SDL_PollEvent(&e)) handleEvent(e);
+        tickMark("input");
         if (keys_) {
             for (const MenuKeys::Key& k : keys_->due(double(frameStart - startNs_) / 1e6)) {
                 // GD06_KEYS: a scripted button as the input layer would report it.
@@ -1923,6 +2429,12 @@ int App::run() {
             for (int i = 1; i < 4; ++i)
                 if (input_.padConnected(i)) m |= 1u << i;
             front_->activeControllers = m;
+            // IsGuitarController: the slot's device is a guitar (the training
+            // menu's tutorials need one) [C 0x82100D00].
+            uint32_t gm = 0;
+            for (int i = 0; i < Input::kPlayers; ++i)
+                if (input_.guitarDevice(input_.playerDevice(i))) gm |= 1u << i;
+            front_->guitarControllers = gm;
         }
         if (restartNav_) restartToEnhanced();
         frame();
@@ -1953,6 +2465,8 @@ int App::run() {
         static const int devFps = SDL_getenv("GD06_FPS") ? std::max(0, std::atoi(SDL_getenv("GD06_FPS"))) : -1;
         const int pace = devFps >= 0 ? devFps : cap;
         const uint64_t minNs = !headless ? 0 : pace == 0 ? kMinFrameNs : uint64_t(1e9 / pace);
+        headlessFrameMs_ = headless && pace > 0 ? 1000.0 / pace : -1;
+        frameProbe();
         const uint64_t spent = SDL_GetTicksNS() - frameStart;
         perf::frameDone(spent, song_ ? "song" : front_ ? front_->flowState() : "-");
         // GD06_FRAMELOG: every frame over 25 ms, with the screen (owner 1.7).
@@ -1980,6 +2494,7 @@ int App::run() {
     backdrop_.reset(), backdropPending_.reset(), backdropChart_.reset();  // the menu backdrop's too
     ports_.reset();
     hooks_.reset();
+    venue::CameraDirector::sharedGen = nullptr;
     front_.reset();
     textures_.reset();
     mixer_.stop();

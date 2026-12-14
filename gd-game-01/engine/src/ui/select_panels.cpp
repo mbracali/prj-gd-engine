@@ -6,6 +6,7 @@
 
 #include <algorithm>
 #include <cmath>
+#include <cstdlib>
 #include <random>
 
 #include "data/dta.h"
@@ -882,6 +883,7 @@ public:
             setValue(it, it.options[size_t(i)].value);
             return true;
         }
+        if ((button == kLeft || button == kRight) && it.kind == Kind::Offset) return stepOffset(it, button == kRight ? 1 : -1), true;
         if ((button == kLeft || button == kRight) && it.kind == Kind::Slider) {
             if (!editable(it)) return sound("button_error"), true;
             setSlider(it, sliderValue(it) + (button == kRight ? it.sstep : -it.sstep));
@@ -941,7 +943,8 @@ public:
             if (int(r) != focus_) focus_ = int(r), sound("button_toggle");
             if (click) {
                 const Item& it = item(int(r));
-                if (it.kind == Kind::Slider && editable(it)) sliderClick(it, x);
+                if (it.kind == Kind::Offset && editable(it)) offsetClick(it, x);
+                else if (it.kind == Kind::Slider && editable(it)) sliderClick(it, x);
                 else activate();
             }
             return true;
@@ -1025,7 +1028,8 @@ public:
     }
 
 private:
-    enum class Kind { Section, Separator, Check, Choice, Button, Slider };
+    // Offset (W12F-37): a number of ms set by hand, Left / Right in 1 or 10 ms steps.
+    enum class Kind { Section, Separator, Check, Choice, Button, Slider, Offset };
     struct Option {
         const char* value;
         const char* label;
@@ -1101,6 +1105,17 @@ private:
             {Kind::Button, "calibrate_reset", "Reset Calibration", true,
              "Removes the calibration: the audio and video delays go back to 0 ms, as before calibrating.",
              {{"", "Reset"}}},
+            // W12F-37: the calibration's two results, set by hand (enhanced.json, -300 .. 500 ms).
+            {Kind::Offset, "audio_offset", "Audio Offset", true,
+             "Your setup's sound and input delay, in milliseconds: notes are judged this much later. The calibration measures it; "
+             "here you set it by hand. Raise it if your hits count as late, lower it if they count as early. Left / Right change "
+             "it by 1 ms; Select switches to 10 ms steps (double arrows) and back. With the mouse or touch, click an arrow; the "
+             "middle switches the step. From -300 to 500 ms."},
+            {Kind::Offset, "video_offset", "Video Offset", true,
+             "Your screen's delay, in milliseconds: the notes are drawn this much ahead, so they reach the strike line in time with "
+             "the music. The calibration measures it; here you set it by hand. Raise it if the notes reach the line after you hear "
+             "them, lower it if before. Left / Right change it by 1 ms; Select switches to 10 ms steps (double arrows) and back. "
+             "With the mouse or touch, click an arrow; the middle switches the step. From -300 to 500 ms."},
             {Kind::Separator, "", "", true, ""},
             {Kind::Section, "graphics", "PERFORMANCE & GRAPHICS", true, "Window, frame rate and image quality."},
             // engine-backend-guidelines.md 4 (GDCORE-006): the gd-engine-core
@@ -1128,6 +1143,12 @@ private:
              "Windowed; full screen at the desktop's resolution; or full screen without a border (a window covering "
              "the screen, the quickest to switch away from).",
              {{"windowed", "Windowed"}, {"fullscreen", "Full Screen"}, {"borderless", "Full Screen (No Border)"}}},
+            // W12F-20 (#150): wide phones' side bars.
+            {Kind::Choice, "screen_fit", "Screen Fit", true,
+             "Fit: the picture keeps its 16:9 shape, with black bars where the screen is wider or taller. Stretch: "
+             "the picture fills the whole screen (no side bars on a wide phone), widened to fit; the touch lanes and "
+             "the mouse follow it. Takes effect at once.",
+             {{"fit", "Fit (16:9)"}, {"stretch", "Stretch"}}},
             {Kind::Choice, "internal_res", "Resolution", true,
              "The resolution the game draws at before it is scaled to the window. Higher is sharper and costs more; "
              "above the window's own size it also smooths the edges (supersampling). The PS2 drew 640 x 448. "
@@ -1256,6 +1277,9 @@ private:
              {{"", "Browse..."}}},
             {Kind::Check, "cut_content", "Enable Cut Content", false,
              "Loads content left unused on the original disc into the game."},
+            {Kind::Check, "skip_intro", "Skip Intro", true,
+             "Starts the game at the title screen: the company logos and the intro movie are skipped. Off, as the "
+             "original. Takes effect the next time the game starts."},
             {Kind::Check, "no_fail", "No Fail Mode", true, "The rock meter cannot fail you: every song plays to the end."},
             {Kind::Check, "autoplay", "Autoplay", true, "The game plays every note of a song by itself, without a miss."},
             {Kind::Choice, "song_speed", "Song Speed", true,
@@ -1437,6 +1461,25 @@ private:
         const float frac = std::clamp((x - x0) / std::max(1.0f, x1 - x0), 0.0f, 1.0f);
         setSlider(it, it.smin + frac * (it.smax - it.smin));
     }
+    // -- Audio / Video Offset (W12F-37): enhanced.json's ms as a string, -300 .. 500 (App's range).
+    static constexpr float kOffW = 190;  // the control's width, right-aligned
+    static constexpr int kOffMin = -300, kOffMax = 500;
+    int offsetValue(const Item& it) { return std::clamp(std::atoi(host_.enhancedValue(it.key).c_str()), kOffMin, kOffMax); }
+    static std::string offsetLabel(int v) { return (v > 0 ? "+" : "") + std::to_string(v) + " ms"; }
+    void stepOffset(const Item& it, int dir) {
+        if (!editable(it)) return sound("button_error");
+        const int before = offsetValue(it), v = std::clamp(before + dir * (coarse_ ? 10 : 1), kOffMin, kOffMax);
+        if (v == before) return sound("button_error");  // at the end of the range
+        host_.setEnhancedValue(it.key, std::to_string(v));
+        sound("button_toggle");
+    }
+    // A click (or a tap; x in menu units): the left arrow lowers, the right one raises, the middle switches the step.
+    void offsetClick(const Item& it, float x) {
+        const float x1 = kCtrlX1, x0 = x1 - kOffW;
+        if (x >= x0 - 4 && x <= x0 + 44) return stepOffset(it, -1);
+        if (x >= x1 - 44 && x <= x1 + 16) return stepOffset(it, 1);
+        activate();
+    }
     void sound(const char* seq) { host_.sendTo("synth", "play_sequence", {Value::symbol(seq)}); }
     void activate() {
         const Item& it = item(focus_);
@@ -1468,6 +1511,11 @@ private:
         }
         case Kind::Slider:
             return;  // adjusted with Left / Right or by clicking the track
+        case Kind::Offset:  // Select switches the step: 1 ms, 10 ms
+            if (!editable(it)) return sound("button_error");
+            coarse_ = !coarse_;
+            sound("button_toggle");
+            return;
         case Kind::Button:
             if (!it.ready) return sound("button_error");
             sound("button_select");
@@ -1559,7 +1607,7 @@ private:
         const std::array<float, 4> nameC = f ? kFocused : locked ? kDim : kNormal;
         // A long name next to a dropdown is drawn smaller to fit before it.
         float nameH = 23;
-        if ((it.kind == Kind::Choice && !isToggle(it)) || it.kind == Kind::Slider)
+        if ((it.kind == Kind::Choice && !isToggle(it)) || it.kind == Kind::Slider || it.kind == Kind::Offset)
             if (float w = host_.textWidth("impactor.font", it.name, 23), room = kDdX0 - kNameX - 14; w > room) nameH = 23 * room / w;
         text("impactor.font", it.name, kNameX + o, cy + 1, nameH, nameC, 0x21);
         if (!it.ready) warning(kNameX + o + host_.textWidth("impactor.font", it.name, 23) + 10, cy);
@@ -1588,6 +1636,17 @@ private:
             const float x1 = kCtrlX1 + o, x0 = x1 - 120;
             frame(x0, cy - 13, x1, cy + 13, 2, ctrl);
             text("impactor.font", it.options.empty() ? "" : it.options[0].label, (x0 + x1) * 0.5f, cy + 1, 20, ctrl, 0x22);
+            break;
+        }
+        case Kind::Offset: {  // < value >, double arrows in 10 ms steps
+            const float x1 = kCtrlX1 + o, x0 = x1 - kOffW;
+            frame(x0, cy - 13, x1, cy + 13, 2, locked ? kDim : std::array<float, 4>{0.5f, 0.5f, 0.55f, 1});
+            for (int k = 0; k < (coarse_ ? 2 : 1); ++k) {
+                const float dx = float(k) * 9;
+                triangle(x0 + 21 + dx, cy + 7, x0 + 21 + dx, cy - 7, x0 + 10 + dx, cy, ctrl);
+                triangle(x1 - 21 - dx, cy - 7, x1 - 21 - dx, cy + 7, x1 - 10 - dx, cy, ctrl);
+            }
+            text("impactor.font", offsetLabel(offsetValue(it)), (x0 + x1) * 0.5f, cy + 1, 20, ctrl, 0x22);
             break;
         }
         case Kind::Slider: {
@@ -1857,6 +1916,7 @@ private:
     std::vector<int> rows_;  // items() shown
     std::map<std::string, bool> collapsed_;
     int focus_ = 0, dropdown_ = -1, ddFocus_ = 0;
+    bool coarse_ = false;  // the Offset rows' step: 1 ms, or 10 ms (W12F-37)
     float scroll_ = 0, scrollTarget_ = 0, ddTop_ = 0, offset_ = 0, fade_ = 1, statusMs_ = 0;
     std::string status_;
     Calib cal_;

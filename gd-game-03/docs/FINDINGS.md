@@ -382,3 +382,14 @@ documentation only, which the brief states is a success.
 - Whether any real PS2-guitar USB adapter in the wild reports a name containing
   "guitar" is unknown without hardware; that is what makes gap #1 a PROPOSAL
   rather than a confident fix.
+
+## Mat cull: the PS2 never culls (W12F-09, #146)
+- `cull` is loaded into Mat +0xb4 (Load 0x001bfc40; SyncProperty 0x001c13c8,
+  copy 0x001c0768) but the PS2 Mat select (0x003d66c8: GS ALPHA_1 / TEST_1 /
+  FBA / CLAMP_1 / ZBUF_1 and the VU1 header bits 0x08 / 0x10 / 0x20 / 0x40)
+  never reads it, and no draw path reads +0xb4: both sides of every face draw
+  [C]. `sponsorship<n>.milo`'s `letter3.mesh` (the paper under the blurb) is
+  wound the other way (normals -z) on `letter.mat` (cull TRUE); the port culled
+  it, so the blurb ran onto the wall. `SceneCache::material` now ignores the
+  flag (`GD03_MAT_CULL=1` restores it to compare); the `career` walk measures
+  the paper in letter3's projected rectangle (47% paper drawn, 6% culled).

@@ -8,6 +8,7 @@
 #include <memory>
 #include <string>
 #include <unordered_map>
+#include <unordered_set>
 #include <vector>
 
 #include "data/venue.h"
@@ -52,6 +53,36 @@ public:
     // here, after drawVolumes2D / drawRaytraced [C 8238CE38, 8242AB78, 82431B38].
     void drawPushback(const venue::CamPose& cam, const std::vector<venue::LightState>& lights, const venue::LightShow& show) {
         if (hasPushback_) drawPass(cam, lights, show, 1);
+    }
+    // The `rendermethod = $godrayonly` nodes (z_soundcheck's GodrayObj, a
+    // pre-baked god-ray beam): the original replaces their main pass with pass
+    // 16 only [C 8242AB78], a late pass with the light volumes. draw() skips
+    // them and the caller draws them here, with the beams [C 82431B38].
+    void drawGodray(const venue::CamPose& cam, const std::vector<venue::LightState>& lights, const venue::LightShow& show) {
+        if (hasGodray_) drawPass(cam, lights, show, 3);
+    }
+    // The `rendermethod = $spotlightreceiver` nodes (z_soundcheck's drum riser,
+    // mic riser floor and tent floor — the stage dressing): the original adds
+    // pass 14 [C 8242AB78: mask |= 0x4000], drawn after the scene and the light
+    // volumes, so the dressing is re-drawn over the raytraced beams (the 360's
+    // beams "sit behind the dressing"). draw() draws them normally in the main
+    // pass; the caller draws them again here, after drawRaytraced [C 82431B38].
+    void drawSpotlight(const venue::CamPose& cam, const std::vector<venue::LightState>& lights, const venue::LightShow& show) {
+        if (hasSpotlight_) drawPass(cam, lights, show, 4);
+    }
+    // The `rendermethod = $godray` nodes: adds pass 15 [C 8242AB78: mask |= 0x8000],
+    // drawn again with the beams. Same shape as spotlightreceiver (main pass and
+    // this extra pass). z_soundcheck has none; z_cathedral / z_credits do.
+    void drawGodrayExtra(const venue::CamPose& cam, const std::vector<venue::LightState>& lights, const venue::LightShow& show) {
+        if (hasGodrayExtra_) drawPass(cam, lights, show, 5);
+    }
+    // Menu-only (gd07 World Tour): re-draw the amp/speaker-cone meshes (z_soundcheck's
+    // Z_SoundCheck_G_RE_GeoSpeakerCone_*) opaque, once more, AFTER the volumetric passes, so the 2D
+    // haze and the beams sit behind the amps instead of washing over them [owner 2026-12-01]. Same
+    // shape as drawSpotlight (the node stays in the main pass and is drawn once more, late); the set
+    // is name-matched at load (ampNodes_), so gameplay — which never calls this — is unaffected.
+    void drawAmps(const venue::CamPose& cam, const std::vector<venue::LightState>& lights, const venue::LightShow& show) {
+        if (hasAmps_) drawPass(cam, lights, show, 6);
     }
     // The bloom's material filter (gh4's bloom2 with materialfilter = 1): the
     // meshes whose material carries +0xac & 0x80 are also queued in pass 19
@@ -170,7 +201,11 @@ private:
     gfx::BufferId vb_, ib_;
     std::vector<Item> items_;
     bool hasPushback_ = false;  // any item of a `rendermethod = $pushback` node
+    bool hasGodray_ = false;    // any item of a `rendermethod = $godrayonly` node
+    bool hasSpotlight_ = false; // any item of a `rendermethod = $spotlightreceiver` node
+    bool hasGodrayExtra_ = false;  // any item of a `rendermethod = $godray` node
     bool hasGlow_ = false;      // any item in the bloom's pass 19 (Item::glow)
+    bool hasAmps_ = false;      // any node name-matched into ampNodes_ (menu amp re-draw, drawAmps)
     std::vector<uint32_t> groups_;  // light group keys (a node's lightgroup)
     // The node's further groups (lightgroup2..4, 0: none), one per groups_
     // entry: a light serves the object when it serves any of them [C 823C9FD8].
@@ -187,6 +222,7 @@ private:
     std::vector<int> rays_;   // nodes of the `volume` housings (raytraced)
     std::vector<int> projectors_;  // nodes of the projectortype stageonly housings
     std::vector<int> vol2d_;       // nodes of the 2D light volume housings (gh4)
+    std::unordered_set<int> ampNodes_;  // nodes re-drawn over the volumetrics by drawAmps (menu)
     gfx::TextureId lvFalloff_, lvPattern_;  // sys_lightvolume2d's textures s0, s1
     gfx::BufferId vol2dVb_, vol2dIb_;
     gfx::TextureId smoke_;    // the beams' smoke texture

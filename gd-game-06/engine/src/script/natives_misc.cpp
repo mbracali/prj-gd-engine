@@ -47,9 +47,11 @@ bool truthy(const qb::Value* v) {
 }  // namespace
 
 void addMiscNatives(qs::Vm& vm) {
-    // A pad's confirm is always A here, never the Japanese circle [C 0x820EBE00].
+    // assignment = x or circle (boot.md 4.7): the enter button is A, x in
+    // the scripts' names (button2 = x on the using-guitar screen); circle
+    // only where the console swaps them, which the Xbox 360 does not.
     vm.addNative("GetEnterButtonAssignment", [](Vm&, ScriptRun& run, qb::Struct&) {
-        if (qb::Struct* l = locals(run)) Vm::set(*l, qbkey::key("assignment"), Vm::makeKey(qbkey::key("none")));
+        if (qb::Struct* l = locals(run)) Vm::set(*l, qbkey::key("assignment"), Vm::makeKey(qbkey::key("x")));
         return true;
     });
     // The career's difficulty for its progression atoms [C 0x82270C90, 0x82270CD0].
@@ -114,9 +116,11 @@ void addMiscNatives(qs::Vm& vm) {
         if (qb::Struct* l = locals(run)) Vm::set(*l, K("mangled_id"), Vm::makeKey(m));
         return true;
     });
-    // GetDeltaTime -> delta_time (the frame's seconds; the VM runs at the frame rate).
-    vm.addNative("GetDeltaTime", [](Vm& v, ScriptRun& run, qb::Struct&) {
-        if (qb::Struct* l = locals(run)) Vm::set(*l, K("delta_time"), Vm::makeFloat(float(v.frameMs() / 1000.0)));
+    // GetDeltaTime [ignore_slomo] -> delta_time: this frame's delta time in
+    // seconds, with ignore_slomo before the slow-motion factor (boot.md 4.6).
+    vm.addNative("GetDeltaTime", [](Vm& v, ScriptRun& run, qb::Struct& p) {
+        const double ms = Vm::flag(p, K("ignore_slomo")) ? v.trueFrameMs() : v.frameMs();
+        if (qb::Struct* l = locals(run)) Vm::set(*l, K("delta_time"), Vm::makeFloat(float(ms / 1000.0)));
         return true;
     });
     // The single-player Xbox 360 answers [C data: the port plays offline, NTSC].

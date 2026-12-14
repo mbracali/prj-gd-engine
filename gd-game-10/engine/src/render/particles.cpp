@@ -213,6 +213,13 @@ bool Particles::start(const Disc& disc, const Globals& g, const venue::Venue& v,
     // ccam_domorph {LockTo pos Quat FOV time}; ccam_waitmorph waits for it;
     // the hand-cam amplitudes, the crowd-model switch and CameraCuts_CalcTime /
     // WaitScript are the director's (its shot length) [I].
+    // setslomo <factor>: the game clock's rate [C script setslomo_intro, z_Forum_camera_CareerIntro].
+    vm_->addNative("setslomo", [this](qs::Vm& v, qs::ScriptRun&, qb::Struct& p) {
+        const float f = qs::Vm::number(qs::Vm::positional(p), 1.0f);
+        v.setSlomo(f);
+        if (onSlomo) onSlomo(f);
+        return true;
+    });
     vm_->addNative("ccam_domorph", [this](qs::Vm&, qs::ScriptRun&, qb::Struct& p) {
         if (camMorph) camMorph(p, vmTime_);
         return true;
@@ -999,7 +1006,11 @@ void Particles::destroyGroup(uint32_t group) {
     systems_.erase(std::remove_if(systems_.begin(), systems_.end(), [&](const System& s) { return s.group == group; }), systems_.end());
 }
 
-void Particles::step(double t) {
+void Particles::setSlomo(float s) {
+    if (vm_) vm_->setSlomo(s);
+}
+
+void Particles::step(double t, double dtMs) {
     // The performance changes (LightShow_SetParams performance=...: the
     // mapping's transitions.performance scripts) and pyro notes at their times.
     while (perf_ && perfAt_ < perf_->changes.size() && perf_->changes[perfAt_].first <= t) {
@@ -1023,14 +1034,16 @@ void Particles::step(double t) {
                     qs::Vm::makeKey(K(lastPerf_ == venue::Performance::Poor ? "poor" : lastPerf_ == venue::Performance::Good ? "good" : "medium")));
         vm_->run(scr, params);
     }
-    vm_->update(kStepMs);
+    vm_->update(dtMs);
 }
 
 void Particles::advance(double ms) {
     if (!vm_) return;
-    while (vmTime_ + kStepMs <= ms) {
-        vmTime_ += kStepMs;
-        step(vmTime_);
+    // A frame of game time: kStepMs, x setslomo's factor (careerintro) [I].
+    const double st = kStepMs * vm_->slomo();
+    while (vmTime_ + st <= ms) {
+        vmTime_ += st;
+        step(vmTime_, st);
     }
     systems_.erase(std::remove_if(systems_.begin(), systems_.end(), [&](const System& s) { return s.end() < ms; }), systems_.end());
 }

@@ -87,7 +87,7 @@ void Canvas::begin(SDL_Color clear) {
     bufferUsed_ = 0;
 }
 
-bool Canvas::end(bool holdIfEmpty) {
+bool Canvas::end(bool holdIfEmpty, double maxHoldMs) {
     flush();
     drawNs += SDL_GetTicksNS() - beginNs_;
     ++drawnFrames;
@@ -95,7 +95,7 @@ bool Canvas::end(bool holdIfEmpty) {
     if (empty && holdIfEmpty && presentedContent_) {
         const uint64_t now = SDL_GetTicksNS();
         if (!heldSinceNs_) heldSinceNs_ = now;
-        if (double(now - heldSinceNs_) / 1e6 < kMaxHoldMs) {
+        if (maxHoldMs < 0 || double(now - heldSinceNs_) / 1e6 < maxHoldMs) {
             ++heldFrames;
             return false;
         }

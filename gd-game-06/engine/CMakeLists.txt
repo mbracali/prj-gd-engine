@@ -1,7 +1,7 @@
 # SPDX-License-Identifier: LicenseRef-GDE-PolyForm-NC-1.0.0-plus-terms
 # Guitar Dream Engine, https://github.com/mbracali/prj-gd-engine. See LICENSE and LICENSE-ADDITIONAL-TERMS.md.
 cmake_minimum_required(VERSION 3.24)
-project(gd06 VERSION 0.0.1 LANGUAGES C CXX)
+project(gd06 VERSION 0.0.2 LANGUAGES C CXX)
 
 set(CMAKE_CXX_STANDARD 20)  # as gd-game-02 (agents/DECISIONS.md D2)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
@@ -118,6 +118,8 @@ target_sources(gd06 PRIVATE
   src/tests/selftest_play.cpp
   src/tests/sfxtest.cpp
   src/tests/venuetest.cpp
+  src/tests/gemtest.cpp
+  src/tests/stagetest.cpp
   src/tests/enhancedtest.cpp
   src/ui/song_screen.cpp
   src/ui/song_hooks.cpp
@@ -139,6 +141,7 @@ target_sources(gd06 PRIVATE
   src/ui/port_settings.cpp
   src/video/movie_player.cpp
   src/tests/formattest.cpp
+  src/tests/replay.cpp
 )
 target_include_directories(gd06 PRIVATE src)
 target_link_libraries(gd06 PRIVATE SDL3::SDL3)
@@ -219,7 +222,14 @@ target_compile_definitions(gd06 PRIVATE GD06_VERSION="${PROJECT_VERSION}")
 # puts them in the .app, and the Android Gradle plugin into the APK. Without
 # FFmpeg (GD06_VIDEO OFF) the videos are skipped with a log line and the
 # sound effects are silent.
-set(GD06_FFMPEG_DIR "" CACHE PATH "FFmpeg install prefix (include/, lib/) for the video player")
+# A Linux build configured with no prefix takes build.sh's own FFmpeg when it
+# is built (build/ffmpeg/linux): the songs' audio is XMA, so a build without
+# FFmpeg cannot play a song (audit F1: the dev build/linux had been set up OFF).
+set(gd06_ffmpeg_default "")
+if(CMAKE_SYSTEM_NAME STREQUAL "Linux" AND NOT ANDROID AND EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/build/ffmpeg/linux/ffmpeg-prefix/lib/libavcodec.so")
+  set(gd06_ffmpeg_default "${CMAKE_CURRENT_SOURCE_DIR}/build/ffmpeg/linux/ffmpeg-prefix")
+endif()
+set(GD06_FFMPEG_DIR "${gd06_ffmpeg_default}" CACHE PATH "FFmpeg install prefix (include/, lib/) for the video player")
 if(GD06_FFMPEG_DIR)
   option(GD06_VIDEO "Play GH3's videos and sounds with FFmpeg" ON)
 else()
@@ -265,7 +275,8 @@ if(GD06_VIDEO)
   message(STATUS "gd06: videos with FFmpeg (${ffmpeg_dir})")
 else()
   target_compile_definitions(gd06 PRIVATE GD06_VIDEO=0)
-  message(STATUS "gd06: no FFmpeg (GD06_VIDEO OFF): videos are skipped")
+  message(STATUS "gd06: no FFmpeg (GD06_VIDEO OFF): videos are skipped and no song can play (no XMA decoder); "
+                 "run ./build.sh once, or configure with -DGD06_FFMPEG_DIR=<prefix>")
 endif()
 
 # The Steam Deck download (build_linux_steamdeck.sh): the Linux program with

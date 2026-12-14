@@ -38,9 +38,11 @@ class Renderer;
 class HudView {
 public:
     ~HudView();
-    // Loads hud/<hudFile> (e.g. "hud_sp.milo") and its proxies; throws
-    // std::runtime_error.
-    void load(const GameData& data, scene::MiloLibrary& library, const std::string& hudFile = "hud_sp.milo");
+    // Loads hud/<hudFile> (e.g. "hud_sp.milo"), its proxies and its
+    // ObjectDir subdirectories (../textures/og/eng/you_rock.milo: youwin.tex,
+    // in `language`'s folder); throws std::runtime_error.
+    void load(const GameData& data, scene::MiloLibrary& library, const std::string& hudFile = "hud_sp.milo",
+              const std::string& language = "eng");
     bool loaded() const { return hud_ != nullptr; }
     // A new song. `introStartMs`: when the game's intro (extend_track)
     // starts; the meters slide in 1.8 s later (game.dta). None: shown at once.
@@ -49,6 +51,11 @@ public:
     // FALSE WIN_MESSAGE_SECS (3) later; the flag is youwin.mesh's showing,
     // 0x8268EBD8) [C].
     void won(float nowMs) { wonMs_ = nowMs; }
+    // The walks (W12F-08, #183): youwin.mesh's material finds its decoded
+    // texture (youwin.tex, from the linked you_rock.milo); how many times
+    // youwin.mesh was drawn (shown) since load.
+    bool youWinTextured() const;
+    int youWinDraws() const { return youWinDraws_; }
     // Player `player`'s events of this frame (-1: the co-op band's).
     void onEvents(const std::vector<PlayerEvent>& events, int player, float nowMs);
     // Draws the HUD over the bound 16:9 picture (its own camera, depth
@@ -120,4 +127,5 @@ private:
     float wonMs_ = -1e9f;
     float meterShakeMs_ = -1e9f, scoreShakeMs_ = -1e9f;
     bool sharedStar_ = false;
+    int youWinDraws_ = 0;
 };

@@ -3,6 +3,7 @@
 #include "tests/selftest_play.h"
 
 #include <algorithm>
+#include <bit>
 #include <cmath>
 #include <cstdio>
 #include <cstdlib>
@@ -13,6 +14,7 @@
 #include "game/note_track.h"
 #include "game/player.h"
 #include "game/tuning.h"
+#include "input/input_steps.h"
 #include "game/song_db.h"
 #include "script/globals.h"
 #include "ui/song_screen.h"
@@ -172,16 +174,20 @@ bool strumBeforeFirst(const NoteTrack& track, const Tuning& tu, std::string& why
 // original) one fret of the chord misses; on, any part of it hits and scores
 // as the whole chord, a fret outside it misses, and the chord's sustain lasts
 // on one of its frets. True when the chart has no such chord or every case holds.
-bool easyChords(const NoteTrack& track, const Tuning& tu, PlayTotals& t, std::string& why) {
-    int target = -1;
+// The first strummed chord with 400 ms around it (and 200 ms after its sustain), or -1.
+int roomyChord(const NoteTrack& track) {
     for (size_t i = 1; i + 1 < track.notes.size(); ++i) {
         const TrackNote& n = track.notes[i];
         if (!n.chord() || n.hopo || n.frets == 0x1f || n.time - track.notes[i - 1].time < 400 || track.notes[i + 1].time - n.time < 400 ||
             (n.sustain && track.notes[i + 1].time - (n.time + n.holdMs) < 200))
             continue;
-        target = int(i);
-        break;
+        return int(i);
     }
+    return -1;
+}
+
+bool easyChords(const NoteTrack& track, const Tuning& tu, PlayTotals& t, std::string& why) {
+    const int target = roomyChord(track);
     if (target < 0) return true;
     const TrackNote& n = track.notes[size_t(target)];
     const double frame = 1000.0 / 60.0, at = n.time;
@@ -258,6 +264,106 @@ bool easyChords(const NoteTrack& track, const Tuning& tu, PlayTotals& t, std::st
     return false;
 }
 
+// W12F-16 (#145): a chord played fret by fret, Easy Chords off.
+// (a) Frets that strum (a joypad, Require Strum off): the chord's frets
+// pressed one or two 60 Hz frames apart are each a strum; GH3 reads
+// disallow_tolerance_strums for a guitar only [C 0x8211FF80, bVar5], so the
+// second press completes the chord (the port missed it). (b) A strum, then
+// the rest of the chord 25 ms later (inside strum_before_forming, 34 ms),
+// drawn at 20 fps (a heavy venue): each event applied at the 60 Hz step its
+// timestamp falls in (InputSteps, as GH3's once-per-frame poll) hits at
+// every frame phase; a drawn frame's events all at its first step (the port
+// before) is counted for the log. True when the chart has no such chord or
+// every case hits.
+bool chordTiming(const NoteTrack& track, const Tuning& tu, PlayTotals& t, std::string& why) {
+    const int target = roomyChord(track);
+    if (target < 0) return true;
+    const TrackNote& n = track.notes[size_t(target)];
+    const double frame = 1000.0 / 60.0, at = n.time;
+    uint8_t low = 0;
+    for (int b = 0; b < 5 && !low; ++b)
+        if (n.frets & (1u << b)) low = uint8_t(1u << b);
+    const uint8_t rest = uint8_t(n.frets & ~low);
+    const bool keep = Player::easyChords;
+    Player::easyChords = false;
+    auto result = [&](const Player& p) {
+        bool hit = false, missed = false;
+        for (const PlayerEvent& e : p.events()) {
+            hit = hit || (e.kind == PlayerEvent::Kind::Hit && e.note == target);
+            missed = missed || (e.kind == PlayerEvent::Kind::Miss && e.note == target);
+        }
+        return hit && !missed && p.stats().overstrums == 0;
+    };
+    std::string bad;
+    // (a) Frets that strum, the rest of the chord `gap` frames after its first fret.
+    for (int gap = 1; gap <= 2; ++gap) {
+        Player p(track, tu, 3, true);
+        p.setSongLengthMs(at + 4000);
+        p.startAt(at - 300);
+        uint8_t held = 0;
+        int step = -1;
+        for (double now = at - 600; now < at + 300; now += frame) {
+            FrameInput in;
+            bool press = false;
+            if (step < 0 && now >= at - 10) held |= low, press = true, step = 0;
+            else if (step >= 0 && ++step == gap) held |= rest, press = true;
+            in.frets = held, in.strum = press, in.fretStrum = press;
+            p.frame(now, frame, in);
+        }
+        if (!result(p)) bad += "frets that strum, " + std::to_string(gap) + " frame(s) apart: the chord missed; ";
+    }
+    // (b) The strum bar, the chord's first fret held, the rest 25 ms after the strum, drawn at 20 fps.
+    const double drawn = 1000.0 / 20.0;
+    int batchedMisses = 0, timedMisses = 0, phases = 0;
+    for (int phase = 0; phase < int(drawn); ++phase) {
+        ++phases;
+        for (bool timed : {true, false}) {
+            Player p(track, tu, 3, true);
+            p.setSongLengthMs(at + 4000);
+            p.startAt(at - 300);
+            struct Ev { double ms; Action a; };
+            std::vector<Ev> evs = {{at - 60, Action(int(Action::Fret0) + std::countr_zero(unsigned(low)))}, {at - 5, Action::Strum}};
+            for (int b = 0; b < 5; ++b)
+                if (rest & (1u << b)) evs.push_back({at + 20, Action(int(Action::Fret0) + b)});
+            const auto ns = [](double ms) { return uint64_t((ms + 1e6) * 1e6); };  // wall = song time (speed 1), kept positive
+            InputSteps q;
+            size_t polled = 0;
+            uint8_t held = 0;
+            bool strum = false;
+            double step = at - 600;
+            auto apply = [&](const InputEvent& e) {
+                if (isFret(e.action)) held |= uint8_t(1u << fretOf(e.action));
+                else strum = true;
+            };
+            for (double now = at - 600 + phase; now < at + 300; now += drawn) {
+                for (; polled < evs.size() && evs[polled].ms <= now; ++polled) {
+                    const InputEvent e{evs[polled].a, true, ns(evs[polled].ms), ControllerMode::Guitar, 0};
+                    if (timed) q.push(e);
+                    else apply(e);
+                }
+                while (step + frame <= now) {
+                    step += frame;
+                    q.drain(InputSteps::stepWallNs(ns(now), now, step, 1.0f), apply);
+                    FrameInput in;
+                    in.frets = held, in.strum = strum;
+                    strum = false;
+                    p.frame(step, frame, in);
+                }
+            }
+            if (!result(p)) ++(timed ? timedMisses : batchedMisses);
+        }
+    }
+    std::printf("chord timing (W12F-16): note %d, strum then the rest +25 ms at 20 fps: %d/%d frame phases missed by step, %d/%d by drawn frame (before)\n",
+                target, timedMisses, phases, batchedMisses, phases);
+    if (timedMisses) bad += "strum then the 2nd fret 25 ms later: missed at " + std::to_string(timedMisses) + " of " + std::to_string(phases) + " frame phases; ";
+    Player::easyChords = keep;
+    ++t.chordTimingRuns;
+    if (bad.empty()) return true;
+    ++t.chordTimingFails;
+    why = "chord timing (note " + std::to_string(target) + "): " + bad;
+    return false;
+}
+
 }  // namespace
 
 bool playChart(const Globals& g, const SongInfo& song, const Chart& chart, PlayTotals& t, std::string& why) {
@@ -319,6 +425,13 @@ bool playChart(const Globals& g, const SongInfo& song, const Chart& chart, PlayT
     if (!chart.notes(Part::Guitar, 3).empty()) {
         std::string w;
         if (!easyChords(buildTrack(chart, Part::Guitar, 3, tu, scale), tu, t, w)) {
+            if (ok) why = "guitar expert: " + w;
+            ok = false;
+        }
+    }
+    if (!chart.notes(Part::Guitar, 3).empty()) {
+        std::string w;
+        if (!chordTiming(buildTrack(chart, Part::Guitar, 3, tu, scale), tu, t, w)) {
             if (ok) why = "guitar expert: " + w;
             ok = false;
         }
@@ -410,6 +523,7 @@ void printPlayTotals(const PlayTotals& t) {
     std::printf("overstrum during a sustain: %zu sustains cut, %zu not ended\n", t.overstrumCuts, t.overstrumCutFails);
     std::printf("calibration (#69): %zu guitar expert runs played when heard, %zu failed\n", t.calibrationRuns, t.calibrationFails);
     std::printf("easy chords (GDALL-039): %zu guitar expert chords checked off and on, %zu failed\n", t.easyChordRuns, t.easyChordFails);
+    std::printf("chord timing (W12F-16): %zu guitar expert chords played fret by fret, %zu failed\n", t.chordTimingRuns, t.chordTimingFails);
     std::printf("autoplay: score (strummed) %lld, HOPO landings %zu, phrases captured %zu, charts failing %zu\n",
                 static_cast<long long>(t.score), t.hopos, t.phrasesCaptured, t.failedCharts);
 }

@@ -12,6 +12,7 @@
 #include <fstream>
 #include <functional>
 #include <memory>
+#include <set>
 #include <string>
 
 #include "audio/fast_pitch.h"
@@ -19,6 +20,9 @@
 #include "data/disc.h"
 #include "data/qbkey.h"
 #include "game/chart.h"
+#include "game/match.h"
+#include "game/note_track.h"
+#include "game/tuning.h"
 #include "game/song_db.h"
 #include "render/highway2d.h"
 #include "script/globals.h"
@@ -46,6 +50,36 @@ static void checkWibble(const std::function<void(const std::string&)>& fail) {
     h.setAllWhammyValues(1.0f);
     for (float v : w)
         if (v != 1.0f) return fail("SetAllWhammyValues left an entry");
+}
+
+// W12F-38: GH3's own Cheats > Hyperspeed. Cheat_Hyperspeed 1 .. 5 scales
+// scroll_time by difficulty_setup's 0.88 / 0.83 / 0.78 / 0.73 / 0.68 before
+// destroy_time is taken off; -1 (locked) and 0 (off) leave it [C script
+// difficulty_setup]. Expected from the data: expert's scroll_time, destroy_time.
+static void checkCheatHyperspeed(Globals& g, const std::function<void(const std::string&)>& fail) {
+    const qb::Value* props = g.find(qbkey::key("difficulty_list_props"));
+    const qb::Value* ex = props && props->st ? g.field(*props->st, qbkey::key("expert")) : nullptr;
+    const qb::Value* st = ex && ex->st ? ex->st->find(qbkey::key("scroll_time")) : nullptr;
+    if (!st) return fail("hyperspeed: difficulty_list_props.expert.scroll_time missing");
+    const double scroll = st->number(), destroy = qbNumber(g, qbkey::key("destroy_time"), 1.0f);
+    qb::Value* var = g.ensure(qbkey::key("Cheat_Hyperspeed"));
+    const qb::Value saved = *var;
+    const bool enhanced = Highway2D::hyperspeed;
+    Highway2D::hyperspeed = false;
+    static constexpr double kScale[7] = {1, 1, 0.88, 0.83, 0.78, 0.73, 0.68};  // -1 .. 5
+    std::printf("hyperspeed (Cheats) travel ms, levels -1..5:");
+    for (int level = -1; level <= 5; ++level) {
+        var->type = qb::Type::Int, var->i = level;
+        Highway2D h;
+        h.init(g, 3, 1, 0);
+        const double want = (scroll * kScale[level + 1] - destroy) * 1000.0;
+        std::printf(" %.0f", double(h.travelMs()));
+        if (std::abs(double(h.travelMs()) - want) > 1.0)
+            fail("hyperspeed level " + std::to_string(level) + ": travel " + std::to_string(h.travelMs()) + " ms, want " + std::to_string(want));
+    }
+    std::printf("\n");
+    *var = saved;
+    Highway2D::hyperspeed = enhanced;
 }
 
 // #70 (GD06-115): the song's input from the keyboard. With Require Strum
@@ -134,16 +168,28 @@ static void checkGuitarFx(const std::function<void(const std::string&)>& fail) {
 }
 
 // Wave 20261118 §4 (supersedes GDALL-050): the shared core backend is the
-// default everywhere — Vulkan on Windows / Linux / Steam Deck / Android, sdl3
-// on macOS; audio is miniaudio everywhere. An enhanced.json older than version
-// 4 takes the new defaults of the policy keys once (its "local" graphics /
+// default — Vulkan on Windows / Linux / Steam Deck, sdl3 on macOS; Android is
+// back on local (W12F-19a, #186, #138: GH3 / Metallica crashed loading into
+// the main menu on Vulkan phones); audio is miniaudio everywhere. An
+// enhanced.json older than version 4 takes the new defaults of the policy keys once (its "local" graphics /
 // audio become the new defaults); local picked by this version stays.
 static void checkBackendDefault(const std::function<void(const std::string&)>& fail) {
 #if defined(__APPLE__)
     const std::string wantGfx = "sdl3";
+#elif defined(__ANDROID__)
+    const std::string wantGfx = "local";
 #else
-    const std::string wantGfx = "vulkan";  // Windows, Linux, Steam Deck, Android
+    const std::string wantGfx = "vulkan";  // Windows, Linux, Steam Deck
 #endif
+    // Every OS's list (each build compiles only its own into enhancedSettings):
+    // the default first, no value twice, macOS without OpenGL (rule 7).
+    for (const auto& [os, want] : {std::pair<char, std::string>{'d', "vulkan"}, {'m', "sdl3"}, {'a', "local"}}) {
+        const std::vector<const char*> l = graphicsBackendsFor(os);
+        std::set<std::string> seen(l.begin(), l.end());
+        if (l.empty() || l.front() != want || seen.size() != l.size() || !seen.count("local") || !seen.count("vulkan") ||
+            (os == 'm') == bool(seen.count("opengl3")))
+            fail(std::string("graphics backends for '") + os + "': default " + (l.empty() ? "none" : l.front()) + ", want " + want);
+    }
     const std::string wantAudio = "miniaudio";
     if (enhancedDefault("graphics_backend") != wantGfx || enhancedDefault("graphics_backend", true) != wantGfx || enhancedDefault("audio_backend") != wantAudio)
         fail("backend defaults: graphics " + enhancedDefault("graphics_backend") + " audio " + enhancedDefault("audio_backend") + ", want " + wantGfx + " / " + wantAudio);
@@ -166,6 +212,59 @@ static void checkBackendDefault(const std::function<void(const std::string&)>& f
 // --selftest <disc>: the data checks (globals, song list, every chart), then
 // every chart auto-played at every difficulty and part (selftest_play.cpp).
 // Prints "selftest: all charts fully hit" when everything passed.
+// G-30 base score (lab: dreampolice expert 55,869) and G-29 stars (score
+// 217,905 on that base gives 5; both compares >=, factor float 2.79999995).
+static void checkBaseScoreAndStars(Disc& disc, const Globals& g, const SongDb& db, const std::function<void(const std::string&)>& fail) {
+    Tuning tu;
+    if (!tu.load(g)) return fail("base score: the gameplay tuning is incomplete");
+    auto base = [&](const std::string& song, Part part, int d) {
+        for (const SongInfo& s : db.songs())
+            if (s.name == song) {
+                const Chart c = loadChart(disc, song);
+                const float scale = s.hammerOnMeasureScale > 0 ? s.hammerOnMeasureScale : tu.defaultHammerOnMeasureScale;
+                return Match::baseScore(buildTrack(c, part, d, tu, scale));
+            }
+        return -1.0;
+    };
+    // Co-op settings (gameplay-bass.md 2): whammy K 2.5, drain 16.6666 a
+    // measure, star_power_coop_trigger_ms 1,000.
+    std::printf("co-op settings: whammy K %.4f (one player %.4f), drain %.4f (%.4f), trigger %d ms\n", double(tu.starPowerWhammyAddCoop),
+                double(tu.starPowerWhammyAdd), double(tu.starPowerDrainRateCoop), double(tu.starPowerDrainRate), tu.starPowerCoopTriggerMs);
+    if (tu.starPowerWhammyAddCoop != 2.5f || std::fabs(tu.starPowerDrainRateCoop - 16.6666f) > 1e-4f || tu.starPowerCoopTriggerMs != 1000)
+        fail("co-op settings differ from gameplay-bass.md 2");
+    // Battle attack table (gameplay-2p.md 3), as loaded from the disc.
+    {
+        BattleData bd;
+        struct Row { int w, lo, losing, drain; };
+        static const Row want[8] = {{10, 0, 0, 7500}, {10, 0, 0, 5000}, {10, 0, 0, 5000}, {10, 0, 10, 5000},
+                                    {10, 0, 10, 5000}, {10, 0, 0, 5000}, {10, 0, 10, 5000}, {0, 0, 0, 10000}};
+        bool okTable = bd.load(g) && bd.powerups.size() >= 8 && bd.maxCards == 3 && bd.drainOffset == std::array<int, 4>{0, 1500, 3000, 4500};
+        for (size_t i = 0; okTable && i < 8; ++i) {
+            const BattlePowerup& p = bd.powerups[i];
+            okTable = p.weight == want[i].w && p.weightLow == want[i].lo && p.weightLosing == want[i].losing && p.drainMs == want[i].drain;
+        }
+        if (okTable) {
+            okTable = bd.powerups[0].flicker == std::array<int, 4>{2, 2, 3, 3} && bd.powerups[5].repair == std::array<int, 4>{6, 8, 10, 12} &&
+                      bd.powerups[6].repair == std::array<int, 4>{3, 4, 5, 6} && bd.powerups[7].killRate == std::array<float, 4>{0.4f, 0.3f, 0.25f, 0.2f};
+        }
+        std::printf("battle attack table (gameplay-2p.md 3): %s\n", okTable ? "as spec" : "DIFFERS");
+        if (!okTable) fail("battle attack table differs from gameplay-2p.md 3");
+    }
+    const double dp = base("dreampolice", Part::Guitar, 3);
+    std::printf("base score (G-30): dreampolice expert %.0f (lab 55869); predicted, not yet measured: easy %.0f (19984), medium %.0f (27202), "
+                "hard %.0f (42652), rhythm expert %.0f (54885), movinout expert %.0f (74893)\n",
+                dp, base("dreampolice", Part::Guitar, 0), base("dreampolice", Part::Guitar, 1), base("dreampolice", Part::Guitar, 2),
+                base("dreampolice", Part::Rhythm, 3), base("movinout", Part::Guitar, 3));
+    if (dp != 55869) fail("base score: dreampolice expert " + std::to_string(dp) + ", lab 55869");
+    const float b = 55869.0f, five = 2.79999995f * b;
+    struct Case { double score; int want; };
+    for (const Case& c : {Case{217905, 5}, Case{double(five), 5}, Case{double(std::nextafter(five, 0.0f)), 4}, Case{2.0 * b, 4},
+                          Case{2.0 * b - 1, 3}, Case{0, 3}})
+        if (Match::stars(c.score, b) != c.want)
+            fail("stars (G-29): score " + std::to_string(c.score) + " on base 55869 gave " + std::to_string(Match::stars(c.score, b)) + ", want " +
+                 std::to_string(c.want));
+}
+
 int runSelfTest(const std::string& discPath) {
     std::string error;
     auto disc = Disc::open(discPath, error);
@@ -192,6 +291,7 @@ int runSelfTest(const std::string& discPath) {
         return 1;
     }
     std::printf("globals: %zu from %zu files\n", globals.size(), globals.files());
+    checkCheatHyperspeed(globals, fail);
     SongDb db;
     if (!db.load(globals)) {
         std::printf("FAIL song list: gh3_songlist / gh3_songlist_props missing\n");
@@ -199,6 +299,7 @@ int runSelfTest(const std::string& discPath) {
     }
     std::printf("songs: %zu\n", db.songs().size());
 
+    checkBaseScoreAndStars(*disc, globals, db, fail);
     PlayTotals totals;
     for (const SongInfo& s : db.songs()) {
         Chart c;

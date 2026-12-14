@@ -92,7 +92,12 @@ std::vector<scene::Milo*> UiView::linkSubdirs(scene::Milo& milo, int depth) {
     std::vector<scene::Milo*> out;
     const auto* own = milo.root().self ? milo.root().self->as<scene::DirObj>() : nullptr;
     if (!own || depth > 4) return out;
-    for (const std::string& sub : own->objectDir.subdirs) {
+    for (std::string sub : own->objectDir.subdirs) {
+        // The file layer puts the language in a path's /eng/ (endgame's
+        // ../image/og/eng/newspaper_logo.milo; gd02 0x82276048) [C on gd02].
+        if (const size_t at = sub.find("/eng/"); at != std::string::npos && !locale_.language().empty() &&
+                                                 data_.exists(scene::findMiloRelative(data_, milo.path(), std::string(sub).replace(at + 1, 3, locale_.language()))))
+            sub.replace(at + 1, 3, locale_.language());
         const std::string p = scene::findMiloRelative(data_, milo.path(), sub);
         if (!data_.exists(p)) {
             problem("missing subdirectory " + p);
@@ -212,6 +217,15 @@ LightEnv UiView::environment() {
     if (own && own->hasRnd)
         if (const scene::Object* e = find(own->rnd.environment); e && e->as<scene::Environ>())
             return cache_.lightEnv(*e->as<scene::Environ>(), &pose_);
+    // A panel that names no environ (endgame.milo, endgame_stats.milo) draws
+    // with the one selected before it: GH2 selects an environ only when a
+    // directory has one (RndEnviron's current stays), and in the menus that
+    // is metacam.milo's ui.env, which the other panels and the help bar
+    // select. Before, the port's default (ambient 0.3) lit their
+    // use_environ materials: the post-song panels drew dark (W12F-08, #183;
+    // gd02 4bfd93b, GD02-163) [C: the dirs name no environ; I: the current
+    // environ there is ui.env].
+    if (const scene::Object* e = find("ui.env"); e && e->as<scene::Environ>()) return cache_.lightEnv(*e->as<scene::Environ>(), &pose_);
     return LightEnv{};
 }
 

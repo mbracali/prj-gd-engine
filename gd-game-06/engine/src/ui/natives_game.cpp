@@ -13,6 +13,7 @@
 #include <SDL3/SDL_stdinc.h>
 
 #include <algorithm>
+#include <bit>
 #include <cctype>
 #include <deque>
 #include <exception>
@@ -220,6 +221,9 @@ void addGameNatives(FrontEnd& fe, const Disc& disc, TextureCache& textures) {
         if (!diff) diff = v.global(K("current_difficulty"));
         const qb::Value* diff2 = Vm::param(p, K("difficulty2"));
         if (!diff2) diff2 = v.global(K("current_difficulty2"));
+        // The timer set to the lead-in and, in the same step, the slow motion
+        // to 0.001 through the setup (gameplay-guitar.md 1, 6).
+        v.setSlomo(0.001f);
         FrontEnd::SongRequest& r = fe.songRequest;
         r = FrontEnd::SongRequest{};
         fe.songSync = {};
@@ -338,6 +342,10 @@ void addGameNatives(FrontEnd& fe, const Disc& disc, TextureCache& textures) {
         // flag cleared [C script start_gem_scroller's end; battlemode_container's
         // alpha: the port's battle HUD is native].
         if (r.boss && Vm::number(v.global(K("show_boss_helper_screen")), 0) == 1) {
+            // The set-up's end comes first: setslomo <current_speedfactor>,
+            // then the helper's spawn; the song is dropped before it starts,
+            // so the App's reset at the song's start never runs [C script start_gem_scroller].
+            v.setSlomo(std::clamp(Vm::number(v.global(K("current_speedfactor")), 1), 0.1f, 1.0f));
             qb::Struct q;
             if (v.condition(run, K("should_play_boss_intro"), q)) {
                 if (const uint32_t id = v.spawn(K("wait_and_show_boss_helper_after_intro"), qb::Struct{})) v.runNow(id);
@@ -377,6 +385,34 @@ void addGameNatives(FrontEnd& fe, const Disc& disc, TextureCache& textures) {
             // starttime, as startScroller reads it (bossdevil without devil_finish_restart: 0).
             pr.startMs = std::max(0.0, double(Vm::number(Vm::param(p, K("starttime")), 0)));
             if (song && song->key == K("bossdevil") && Vm::number(Vm::param(p, K("devil_finish_restart")), 0) != 1) pr.startMs = 0;
+            // create_bassist's draw for a band whose bassist_instrument is
+            // random_tom_guitar: GetRandomValue a = 0 b = (size of TomH_Guitars
+            // - 1) integer, made here (the venue and its band load on a worker,
+            // data/band.cpp chooseBand reads port_tom_guitar_index) [stage.md
+            // 1.4; C script create_bassist]. One player only (two players: the
+            // bassist slot is a player's character).
+            v.setGlobal(K("port_tom_guitar_index"), Vm::makeInt(-1));
+            if (song && Vm::number(v.global(K("current_num_players")), 1) == 1 && Vm::number(v.global(K("disable_band")), 0) != 1)
+                if (const qb::Value* props = v.global(K("gh3_songlist_props")); props && props->st)
+                    if (const qb::Value* ss = v.globals().field(*props->st, song->key); ss && ss->type == qb::Type::Struct && ss->st)
+                        if (const qb::Value* bk = ss->st->find(K("band")))
+                            if (const qb::Value* band = v.global(bk->key); band && band->type == qb::Type::Struct && band->st)
+                                if (const qb::Value* bi = band->st->find(K("bassist_instrument")); bi && bi->key == K("random_tom_guitar") &&
+                                                                                                   band->st->find(K("Bassist")))
+                                    if (const qb::Value* tg = v.global(K("TomH_Guitars")); tg && tg->type == qb::Type::Array && tg->arr &&
+                                                                                       !tg->arr->values.empty() && !run.frames.empty() &&
+                                                                                       run.frames.back().locals) {
+                                        qb::Struct q;
+                                        Vm::set(q, K("a"), Vm::makeInt(0));
+                                        Vm::set(q, K("b"), Vm::makeInt(int32_t(tg->arr->values.size()) - 1));
+                                        Vm::set(q, K("name"), Vm::makeKey(K("port_tom_guitar_index")));
+                                        qb::Item flag;
+                                        flag.value = Vm::makeKey(K("integer"));
+                                        q.items.push_back(flag);
+                                        if (v.callNative(K("GetRandomValue"), run, q))
+                                            if (const qb::Value* r = run.frames.back().locals->find(K("port_tom_guitar_index")))
+                                                v.setGlobal(K("port_tom_guitar_index"), *r);
+                                    }
             ++pr.serial;
         }
         // The script goes on once the song has started (App: its venue
@@ -530,19 +566,13 @@ void addGameNatives(FrontEnd& fe, const Disc& disc, TextureCache& textures) {
         if (qb::Struct* l = locals(run)) Vm::set(*l, K("controller"), Vm::makeInt(player - 1 + 4));
         return true;
     });
-    // IsStandardGuitarControllerPluggedIn: a genuine (GH-branded) guitar
-    // controller is physically attached [C 0x8210aa28, cfunc 0x828ecc68].
-    // Aerosmith is the first GH3-engine game whose press-any-button flow gates
-    // on it: check_for_any_input (new vs GH3's, which never called it) branches
-    // on it before continuing, and GH3's own boot path (gd04) never registered
-    // it (GD06-003). The port has no such hardware -- the player's keyboard or
-    // pad is mapped as their instrument -- so the literal answer is false, and
-    // with it the boot proceeds straight to the main menu exactly as the
-    // console does for a valid player, with the "using your guitar controller"
-    // intro (bootup_using_guitar_controller_fs) correctly skipped [C walktest
-    // boot: false reaches main_menu_fs cleanly; true wedges the flow].
-    // GD06_STD_GUITAR_LEGACY=1 forces the on-disc "has a standard guitar"
-    // answer (true) for anyone comparing against console hardware.
+    // IsStandardGuitarControllerPluggedIn: whether an UNSUPPORTED guitar
+    // peripheral is attached (the name as on the disc; boot.md 4.7, 3.3):
+    // true puts up the "unsupported guitar peripheral" box over the press-
+    // any-button and using-guitar screens and holds their input until it
+    // is unplugged (check_for_any_input). The port's controllers are all
+    // supported: false. GD06_STD_GUITAR_LEGACY=1 answers true (development
+    // aid: the box).
     vm.addNative("IsStandardGuitarControllerPluggedIn", [](Vm&, ScriptRun&, qb::Struct&) {
         static const bool legacy = [] {
             const char* v = SDL_getenv("GD06_STD_GUITAR_LEGACY");
@@ -558,13 +588,42 @@ void addGameNatives(FrontEnd& fe, const Disc& disc, TextureCache& textures) {
         const int i = int(c->number());
         return i > 3 || (i >= 0 && ((fe.guitarControllers >> i) & 1));
     });
-    // GetButtonsPressed: makes = buttons pressed since the last call, device_num [I].
-    vm.addNative("GetButtonsPressed", [&fe](Vm&, ScriptRun& run, qb::Struct&) {
-        if (qb::Struct* l = locals(run)) {
-            Vm::set(*l, K("makes"), Vm::makeInt(fe.pad.makes));
-            Vm::set(*l, K("device_num"), Vm::makeInt(fe.pad.device));
+    // GetButtonsPressed [startanda] -> makes (0: no new press this game
+    // frame), device_num (boot.md 4.7). With startanda only START and A
+    // count (the movies' skip, boot.md 3.1). makes is the number of new
+    // presses [I: the scripts only compare it with 0].
+    vm.addNative("GetButtonsPressed", [&fe](Vm&, ScriptRun& run, qb::Struct& p) {
+        const bool startA = Vm::flag(p, K("startanda"));
+        int makes = 0, device = fe.pad.device;
+        for (int d = 0; d < 8; ++d) {
+            const uint32_t m = fe.pad.makes[d] & (startA ? (FrontEnd::Pad::kStart | FrontEnd::Pad::kX) : ~0u);
+            if (m) makes += std::popcount(m), device = d;
         }
-        fe.pad.makes = 0;
+        if (!startA && makes) makes = std::max(makes, fe.pad.count);
+        if (qb::Struct* l = locals(run)) {
+            Vm::set(*l, K("makes"), Vm::makeInt(makes));
+            Vm::set(*l, K("device_num"), Vm::makeInt(device));
+        }
         return true;
+    });
+    // GuitarControllerMake <button> <controller>: whether that button was
+    // newly pressed this game frame on that controller (boot.md 4.7; the
+    // using-guitar screen: start, x or circle on $primary_controller).
+    vm.addNative("GuitarControllerMake", [&fe](Vm&, ScriptRun&, qb::Struct& p) {
+        uint32_t button = 0;
+        int device = -1;
+        for (const qb::Item& it : p.items) {
+            if (it.name) continue;
+            if ((it.value.type == qb::Type::Key || it.value.type == qb::Type::KeyPtr) && !button) button = it.value.key;
+            else if (it.value.type == qb::Type::Int || it.value.type == qb::Type::Float) device = int(it.value.number());
+        }
+        uint32_t bit = 0;
+        if (button == K("start")) bit = FrontEnd::Pad::kStart;
+        else if (button == K("x")) bit = FrontEnd::Pad::kX;
+        else if (button == K("circle")) bit = FrontEnd::Pad::kCircle;
+        else if (button == K("triangle")) bit = FrontEnd::Pad::kTriangle;
+        else if (button == K("square")) bit = FrontEnd::Pad::kSquare;
+        if (!bit || device < 0 || device > 7) return false;
+        return (fe.pad.makes[device] & bit) != 0;
     });
 }

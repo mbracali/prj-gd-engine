@@ -2,47 +2,174 @@
 // Guitar Dream Engine, https://github.com/mbracali/prj-gd-engine. See LICENSE and LICENSE-ADDITIONAL-TERMS.md.
 #include "render/band_view.h"
 
+#include <SDL3/SDL_log.h>
 #include <SDL3/SDL_stdinc.h>
 #include <SDL3/SDL_timer.h>
 
 #include <algorithm>
+#include <atomic>
+#include <condition_variable>
+#include <functional>
+#include <mutex>
+#include <thread>
 #include <cmath>
 #include <cstddef>
 #include <cstdlib>
 #include <cstring>
 
 #include "data/qbkey.h"
+#include "devaids/perf.h"
 #include "render/camera.h"
 #include "render/rmath.h"
 #include "render/venue_view.h"
 
 namespace {
 // GH3 draws the band into the dynamic shadow map (it CASTS: the venue floor and
-// the performers each take the band's shadow) and the character shaders can also
-// RECEIVE it (DynamicShadowReciever technique [C]). gd06 has no shadow direction
-// from the zones' scripts (SetShadowDirFromLight is never called; the XEX default
-// 822B84B0 is unknown, see VenueStage::shadowPass) and guesses "the strongest
-// band directional pointing down". That top-down guess makes a performer's own
-// head/hair occlude the FACE in the shadow map, so the camera-facing front
-// renders near-black (owner 11-18; the Max's Kansas City reference keeps faces
-// front-lit ~150-170). The real game never shadows the front of the performer
-// facing the audience. So gd06 keeps the band CASTING (floor/contact shadow is
-// intact) but by default does NOT let the band RECEIVE its own guessed-direction
-// self-shadow, which only blackened fronts. GD06_BAND_SHADOW_LEGACY=1 restores
-// the GH3 receive; GD06_NO_BAND_SHADOWS=1 also turns it off (development aid).
+// the performers each take the band's shadow) and the band RECEIVES it by the
+// venue's per-mesh rule [M: research/floor_r6_answers.md Q4]: the material's
+// flags (+0xcc) bit 0x4 and the mesh's view depth under 20 m pick the
+// DynamicShadowReciever technique. Skin keeps 0.81 + 0.19 x shadow of its
+// ambient and key light (c142.xy), hair 0.65 + 0.35 x shadow (c142.zw), as
+// the translated shaders read them. GD06_BAND_SHADOW_LEGACY=1: the band
+// receives nothing (gd06 before round 7); GD06_NO_BAND_SHADOWS=1 also turns
+// it off (development aid).
 bool noBandShadows() {
     static const bool off = SDL_getenv("GD06_NO_BAND_SHADOWS") != nullptr;
     return off;
 }
 bool bandReceivesShadow() {
     static const bool legacy = SDL_getenv("GD06_BAND_SHADOW_LEGACY") != nullptr;
-    return legacy && !noBandShadows();
+    return !legacy && !noBandShadows();
 }
 
 constexpr uint32_t K(const char* s) { return qbkey::key(s); }
 constexpr int kMaxLights = 16;
 
 using Vtx = gh3shader::Vertex;
+
+// bandanim::xform / xformDir (band_anim.cpp) inline: the same products and
+// sums in the same order, so the same results.
+inline bandanim::Vec xf(const bandanim::Mat34& m, float x, float y, float z) {
+    return {m.m[0] * x + m.m[1] * y + m.m[2] * z + m.m[3], m.m[4] * x + m.m[5] * y + m.m[6] * z + m.m[7],
+            m.m[8] * x + m.m[9] * y + m.m[10] * z + m.m[11]};
+}
+inline bandanim::Vec xfDir(const bandanim::Mat34& m, float x, float y, float z) {
+    return {m.m[0] * x + m.m[1] * y + m.m[2] * z, m.m[4] * x + m.m[5] * y + m.m[6] * z, m.m[8] * x + m.m[9] * y + m.m[10] * z};
+}
+
+// CPU skinning of the vertices [lo, hi) into world space.
+void skinVertices(const BandView::SrcVertex* src, Vtx* out, size_t lo, size_t hi, const bandanim::Mat34* sk, size_t bones,
+                  const bandanim::Mat34& root, bool tangents) {
+    for (size_t i = lo; i < hi; ++i) {
+        const BandView::SrcVertex& s = src[i];
+        bandanim::Vec p{}, nn{}, tt{}, bb{};
+        for (int j = 0; j < s.count; ++j) {
+            const size_t b = s.bones[j];
+            if (b >= bones) continue;
+            const bandanim::Mat34& m = sk[b];
+            const bandanim::Vec pj = xf(m, s.pos[0], s.pos[1], s.pos[2]);
+            const bandanim::Vec nj = xfDir(m, s.nrm[0], s.nrm[1], s.nrm[2]);
+            const float w = s.weights[j];
+            p.x += pj.x * w, p.y += pj.y * w, p.z += pj.z * w;
+            nn.x += nj.x * w, nn.y += nj.y * w, nn.z += nj.z * w;
+            if (tangents) {
+                const bandanim::Vec tj = xfDir(m, s.tan[0], s.tan[1], s.tan[2]);
+                const bandanim::Vec bj = xfDir(m, s.bin[0], s.bin[1], s.bin[2]);
+                tt.x += tj.x * w, tt.y += tj.y * w, tt.z += tj.z * w;
+                bb.x += bj.x * w, bb.y += bj.y * w, bb.z += bj.z * w;
+            }
+        }
+        p = xf(root, p.x, p.y, p.z);
+        nn = xfDir(root, nn.x, nn.y, nn.z);
+        Vtx& o = out[i];
+        o.pos[0] = p.x, o.pos[1] = p.y, o.pos[2] = p.z;
+        o.nrm[0] = nn.x, o.nrm[1] = nn.y, o.nrm[2] = nn.z;
+        if (tangents) {
+            tt = xfDir(root, tt.x, tt.y, tt.z);
+            bb = xfDir(root, bb.x, bb.y, bb.z);
+            o.tan[0] = tt.x, o.tan[1] = tt.y, o.tan[2] = tt.z;
+            o.bin[0] = bb.x, o.bin[1] = bb.y, o.bin[2] = bb.z;
+        }
+        std::memcpy(o.col, s.col, 4);
+        std::memcpy(o.uv, s.uv, sizeof o.uv);
+    }
+}
+
+// The skinning workers: run(n, fn) calls fn over [0, n) in chunks on the
+// workers and the calling thread, and returns when all are done.
+// GD06_SKIN_THREADS=<n>: n threads in all (1: the caller only; development aid).
+class SkinPool {
+public:
+    SkinPool() {
+        const char* e = SDL_getenv("GD06_SKIN_THREADS");
+        const unsigned hw = std::max(1u, std::thread::hardware_concurrency());
+        unsigned want = e && *e ? unsigned(std::max(1, std::atoi(e))) : std::min(8u, std::max(1u, hw / 2));
+        for (unsigned i = 1; i < want; ++i) workers_.emplace_back([this] { loop(); });
+    }
+    ~SkinPool() {
+        {
+            std::lock_guard<std::mutex> lk(mu_);
+            stop_ = true;
+        }
+        cv_.notify_all();
+        for (std::thread& t : workers_) t.join();
+    }
+    void run(size_t n, const std::function<void(size_t, size_t)>& fn) {
+        if (workers_.empty() || n <= kChunk) {
+            fn(0, n);
+            return;
+        }
+        {
+            std::lock_guard<std::mutex> lk(mu_);
+            fn_ = &fn, n_ = n, next_.store(0), busy_ = workers_.size();
+            ++gen_;
+        }
+        cv_.notify_all();
+        work(fn, n);
+        std::unique_lock<std::mutex> lk(mu_);
+        doneCv_.wait(lk, [this] { return busy_ == 0; });
+        fn_ = nullptr;
+    }
+
+private:
+    static constexpr size_t kChunk = 2048;
+    void work(const std::function<void(size_t, size_t)>& fn, size_t n) {
+        for (;;) {
+            const size_t lo = next_.fetch_add(kChunk);
+            if (lo >= n) return;
+            fn(lo, std::min(n, lo + kChunk));
+        }
+    }
+    void loop() {
+        uint64_t seen = 0;
+        for (;;) {
+            const std::function<void(size_t, size_t)>* fn;
+            size_t n;
+            {
+                std::unique_lock<std::mutex> lk(mu_);
+                cv_.wait(lk, [&] { return stop_ || gen_ != seen; });
+                if (stop_) return;
+                seen = gen_, fn = fn_, n = n_;
+            }
+            work(*fn, n);
+            std::lock_guard<std::mutex> lk(mu_);
+            if (--busy_ == 0) doneCv_.notify_one();
+        }
+    }
+    std::vector<std::thread> workers_;
+    std::mutex mu_;
+    std::condition_variable cv_, doneCv_;
+    const std::function<void(size_t, size_t)>* fn_ = nullptr;
+    size_t n_ = 0, busy_ = 0;
+    std::atomic<size_t> next_{0};
+    uint64_t gen_ = 0;
+    bool stop_ = false;
+};
+
+SkinPool& skinPool() {
+    static SkinPool pool;
+    return pool;
+}
 const gfx::VertexLayout& layout() { return gh3shader::vertexLayout(); }
 
 const char* kVertex = R"(
@@ -140,6 +267,14 @@ float envFloat(const char* name, float fallback) {
 }
 
 }  // namespace
+
+BandView::Look BandView::defaultLook() {
+    Look l;
+    l.exposure = envFloat("GD06_BAND_EXPOSURE", l.exposure);
+    l.dyn = envFloat("GD06_BAND_DYN", l.dyn);
+    l.fill = envFloat("GD06_BAND_FILL", l.fill);
+    return l;
+}
 
 BandView::~BandView() { shutdown(); }
 
@@ -270,6 +405,7 @@ int BandView::add(gfx::RenderDevice& dev, const band::Model& model, std::string&
                 mem.src.push_back(v);
             }
             Mesh out;
+            out.atomic = uint8_t(part.atomic);
             out.firstIndex = uint32_t(idx.size());
             for (const auto& t : m.triangles())
                 for (uint32_t c : t) idx.push_back(base + c);
@@ -279,6 +415,7 @@ int BandView::add(gfx::RenderDevice& dev, const band::Model& model, std::string&
             for (const scene::Material& mm : sc.materials)
                 if (mm.key == m.material) mat = &mm;
             if (mat) {
+                out.matKey = mat->key;
                 // The colour map: the first class-0 texture (character templates put
                 // the normal map first, a class-3 map last) [C data: the class bytes].
                 bool any = false;
@@ -317,6 +454,12 @@ int BandView::add(gfx::RenderDevice& dev, const band::Model& model, std::string&
                         ++stats_.gh3Meshes;
                     }
             }
+            // GD06_BANDMESHLOG=1 (development aid): each mesh's material words.
+            static const bool meshLog = SDL_getenv("GD06_BANDMESHLOG") != nullptr;
+            if (meshLog && mat)
+                SDL_Log("bandmesh: %s mesh %zu tris %u mat %08x shader %s d8 %u cc %08x dc %08x e8 %08x c8 %08x d4 %g", model.member.profileName.c_str(),
+                        mem.meshes.size(), out.indexCount / 3, mat->key, qbkey::name(mat->shader).c_str(), mat->d8, mat->cc, mat->dc, mat->e8, mat->c8,
+                        double(mat->d4));
             stats_.triangles += out.indexCount / 3;
             ++stats_.meshes;
             mem.meshes.push_back(out);
@@ -398,10 +541,7 @@ void BandView::draw(const venue::CamPose& cam, const std::vector<Instance>& inst
     FrameUniforms fu{};
     std::memcpy(fu.viewProj, vp.m, sizeof fu.viewProj);
     fu.eye[0] = cam.pos[0], fu.eye[1] = cam.pos[1], fu.eye[2] = cam.pos[2];
-    static const float exposure = envFloat("GD06_BAND_EXPOSURE", 1.0f);
-    static const float dyn = envFloat("GD06_BAND_DYN", 0.6f);
-    static const float fill = envFloat("GD06_BAND_FILL", 0.25f);
-    fu.params[0] = exposure, fu.params[1] = dyn, fu.params[2] = fill;
+    fu.params[0] = look_.exposure, fu.params[1] = look_.dyn, fu.params[2] = look_.fill;
     const gfx::UniformData frame = d.stageUniforms(&fu, sizeof fu);
     // GH3's shaders: the camera's engine constants (world = identity: the
     // vertices are skinned into world space).
@@ -435,6 +575,12 @@ void BandView::draw(const venue::CamPose& cam, const std::vector<Instance>& inst
     for (const Instance& in : instances) {
         if (in.member < 0 || size_t(in.member) >= members_.size() || !in.skin) continue;
         Member& m = members_[size_t(in.member)];
+        float viewDepth = 0;
+        {
+            const venue::Vec3 fwd = venue::rotate(cam.rot, {0, 0, 1});
+            const bandanim::Vec o = bandanim::xform(in.root, {0, 0, 0});
+            viewDepth = (o.x - cam.pos[0]) * fwd[0] + (o.y - cam.pos[1]) * fwd[1] + (o.z - cam.pos[2]) * fwd[2] - 1.0f;
+        }
         // The member's lights, packed as the venue packs a group's [I: GH3's lightgroup per model].
         LightUniforms lu{};
         int n = 0;
@@ -442,7 +588,7 @@ void BandView::draw(const venue::CamPose& cam, const std::vector<Instance>& inst
             const venue::Light& l = v.lights[i];
             const uint32_t grp = l.group ? l.group : K("none");
             if (std::find(in.lightGroups.begin(), in.lightGroups.end(), grp) == in.lightGroups.end() || l.vertexBake) continue;
-            if (!l.createdAtStart && !(l.createdOn && show.flag(l.createdOn))) continue;
+            if (!show.lightOn(l)) continue;
             const venue::LightState& s = lights[i];
             if (s.intensity <= 0) continue;
             if (l.type == venue::LightType::Prt) continue;  // its SH terms only reach GH3's shaders
@@ -473,18 +619,18 @@ void BandView::draw(const venue::CamPose& cam, const std::vector<Instance>& inst
                 bool serves = false;
                 for (uint32_t gk : in.lightGroups) serves = serves || gh3shader::groupLights(l.group, gk);
                 if (!serves) continue;
-                if (!l.createdAtStart && !(l.createdOn && show.flag(l.createdOn))) continue;
+                if (!show.lightOn(l)) continue;
                 lin.push_back(gh3shader::lightIn(l, lights[i]));
             }
             if (lin.empty()) {
                 // No venue (portraits): a neutral key light from the camera and an ambient fill.
                 gh3shader::LightIn amb;
                 amb.type = gh3shader::LightIn::Ambient;
-                amb.color = {0.35f, 0.35f, 0.35f};
+                amb.color = {look_.portraitAmbient, look_.portraitAmbient, look_.portraitAmbient};
                 gh3shader::LightIn keyl;
                 keyl.type = gh3shader::LightIn::Directional;
                 keyl.dir = gfx::normalize(gfx::Vec3{fwd[0], fwd[1] - 0.5f, fwd[2]});
-                keyl.color = {0.8f, 0.8f, 0.8f};
+                keyl.color = {look_.portraitKey, look_.portraitKey, look_.portraitKey};
                 lin = {amb, keyl};
             }
             gh3shader::ObjectConstants obj;
@@ -496,35 +642,6 @@ void BandView::draw(const venue::CamPose& cam, const std::vector<Instance>& inst
             // A model's query point: its origin (823E4F20: the world matrix's translation) [C].
             const bandanim::Vec centre = bandanim::xform(in.root, {0, 0, 0});
             gh3shader::lightObject(lin.data(), lin.size(), {centre.x, centre.y, centre.z}, obj);
-            // GD06: the band's L1 ambient probe (c176 + c188 + c189..191 . n) is
-            // the ONLY light a face gets when the stage rig is overhead / behind
-            // (key/rim lights never reach a front-facing normal). The L1 gradient
-            // (sh1..3, built from those same back lights) points toward them, so on
-            // a camera-facing normal it goes NEGATIVE and cancels the omnidirectional
-            // ambient -> faces/fronts render near-black while the backlit hair is lit
-            // (owner: "from the FRONT it is totally wrong"). Window the probe so the
-            // reconstructed irradiance stays >= 0 everywhere: floor the DC (sh0) to
-            // >=0 and limit the directional gradient's magnitude to the DC, per
-            // channel. The lit (back) side keeps its brightness; the dark side is
-            // lifted to the real ambient floor instead of being driven below it.
-            // Band only (venue meshes face their own light pools and are unaffected).
-            // GD06_BAND_SH_LEGACY=1 restores the raw signed GH3 probe.
-            static const bool shLegacy = SDL_getenv("GD06_BAND_SH_LEGACY") != nullptr;
-            if (!shLegacy) {
-                float* sh0 = obj.reg(gh3shader::kRegShLight0);
-                float* shx = obj.reg(gh3shader::kRegShLight0 + 1);
-                float* shy = obj.reg(gh3shader::kRegShLight0 + 2);
-                float* shz = obj.reg(gh3shader::kRegShLight0 + 3);
-                for (int ch = 0; ch < 3; ++ch) {
-                    const float dc = sh0[ch] > 0.0f ? sh0[ch] : 0.0f;
-                    sh0[ch] = dc;
-                    const float g = std::sqrt(shx[ch] * shx[ch] + shy[ch] * shy[ch] + shz[ch] * shz[ch]);
-                    if (g > dc && g > 1e-6f) {
-                        const float s = dc / g;
-                        shx[ch] *= s, shy[ch] *= s, shz[ch] *= s;
-                    }
-                }
-            }
             objData = objDouble = d.stageUniforms(&obj, sizeof obj);
             if (shadowPass_ && shadowPassDouble_) {
                 gh3shader::Globals dbl = *shadowPassDouble_;
@@ -539,46 +656,39 @@ void BandView::draw(const venue::CamPose& cam, const std::vector<Instance>& inst
         // CPU skinning into world space (once a frame: a second pass reuses it).
         const std::vector<bandanim::Mat34>& sk = *in.skin;
         if (!reuseSkin_) {
+            perf::Scope skinScope(perf::Skinning);
             scratch_.resize(m.src.size() * (sizeof(Vtx) / sizeof(float)));
             Vtx* out = reinterpret_cast<Vtx*>(scratch_.data());
-            for (size_t i = 0; i < m.src.size(); ++i) {
-                const SrcVertex& s = m.src[i];
-                bandanim::Vec p{}, nn{}, tt{}, bb{};
-                for (int j = 0; j < s.count; ++j) {
-                    const size_t b = s.bones[j];
-                    if (b >= sk.size()) continue;
-                    const bandanim::Vec pj = bandanim::xform(sk[b], {s.pos[0], s.pos[1], s.pos[2]});
-                    const bandanim::Vec nj = bandanim::xformDir(sk[b], {s.nrm[0], s.nrm[1], s.nrm[2]});
-                    const float w = s.weights[j];
-                    p.x += pj.x * w, p.y += pj.y * w, p.z += pj.z * w;
-                    nn.x += nj.x * w, nn.y += nj.y * w, nn.z += nj.z * w;
-                    if (!mats_.empty()) {
-                        const bandanim::Vec tj = bandanim::xformDir(sk[b], {s.tan[0], s.tan[1], s.tan[2]});
-                        const bandanim::Vec bj = bandanim::xformDir(sk[b], {s.bin[0], s.bin[1], s.bin[2]});
-                        tt.x += tj.x * w, tt.y += tj.y * w, tt.z += tj.z * w;
-                        bb.x += bj.x * w, bb.y += bj.y * w, bb.z += bj.z * w;
-                    }
-                }
-                p = bandanim::xform(in.root, p);
-                nn = bandanim::xformDir(in.root, nn);
-                Vtx& o = out[i];
-                o.pos[0] = p.x, o.pos[1] = p.y, o.pos[2] = p.z;
-                o.nrm[0] = nn.x, o.nrm[1] = nn.y, o.nrm[2] = nn.z;
-                if (!mats_.empty()) {
-                    tt = bandanim::xformDir(in.root, tt);
-                    bb = bandanim::xformDir(in.root, bb);
-                    o.tan[0] = tt.x, o.tan[1] = tt.y, o.tan[2] = tt.z;
-                    o.bin[0] = bb.x, o.bin[1] = bb.y, o.bin[2] = bb.z;
-                }
-                std::memcpy(o.col, s.col, 4);
-                std::memcpy(o.uv, s.uv, sizeof o.uv);
-            }
+            // Spread over the skinning workers (each vertex on its own: the
+            // same arithmetic, the same bits): ~6 ms a frame on one core
+            // held the frame rate under 60 (GD06 #198).
+            const SrcVertex* src = m.src.data();
+            const bool tangents = !mats_.empty();
+            const bandanim::Mat34 root = in.root;
+            skinPool().run(m.src.size(), [src, out, &sk, root, tangents](size_t lo, size_t hi) {
+                skinVertices(src, out, lo, hi, sk.data(), sk.size(), root, tangents);
+            });
+            skinScope.stop();
+            perf::Scope uploadScope(perf::BandUpload);
             d.updateBuffer(m.vb, 0, out, m.src.size() * sizeof(Vtx));
             if (acne_ && shadowPass_) probeAcne(m, out);
         }
         c.vertices = m.vb;
         c.indices = m.ib;
         for (const Mesh& mesh : m.meshes) {
+            if (in.hiddenAtomics >> mesh.atomic & 1) continue;  // switchoffatomic
+            // GD06_BAND_HIDEMAT=<hex>[,<hex>...] (development aid): those materials' meshes not drawn.
+            static const std::vector<uint32_t> hideMats = [] {
+                std::vector<uint32_t> v;
+                for (const char* p = SDL_getenv("GD06_BAND_HIDEMAT"); p && *p;) {
+                    char* e = nullptr;
+                    v.push_back(uint32_t(std::strtoul(p, &e, 16)));
+                    if (e == p) break;
+                    p = *e == ',' ? e + 1 : e;
+                }
+                return v;
+            }();
+            if (!hideMats.empty() && std::find(hideMats.begin(), hideMats.end(), mesh.matKey) != hideMats.end()) continue;
             c.first = int(mesh.firstIndex);
             c.count = int(mesh.indexCount);
             if (shadowPass_ && (!mesh.gh3 || mesh.mode != Mode::Opaque)) continue;
@@ -606,7 +716,10 @@ void BandView::draw(const venue::CamPose& cam, const std::vector<Instance>& inst
                     gc.textures[k] = mats_[mi].tex[k];
                     gc.samplers[k] = {gfx::Filter::Trilinear, gfx::Wrap::Repeat, 0};
                 }
-                if (shadow_ && !shadowPass_ && mesh.receiver && mesh.mode == Mode::Opaque && bandReceivesShadow()) {
+                // The view depth: the model's origin less 1 m for its bounds [I: the
+                // skinned meshes' spheres; a performer is always well inside 20 m].
+                if (shadow_ && !shadowPass_ && mesh.receiver && mesh.mode == Mode::Opaque && (mesh.matFlags & 4) && viewDepth < 20.0f &&
+                    bandReceivesShadow()) {
                     gc.program = mesh.receiver->id;
                     for (int k = 0; k < 14; ++k)
                         if ((mesh.receiver->samplers >> k & 1) && !gc.textures[k]) gc.textures[k] = gh3_.white();
@@ -617,6 +730,16 @@ void BandView::draw(const venue::CamPose& cam, const std::vector<Instance>& inst
                 gc.state.depthFunc = gfx::CompareFunc::LessEqual;
                 gc.state.alphaWrite = writeAlpha_;
                 gc.state.stencilTest = mesh.stencil >= 0 && !shadowPass_;
+                if (mesh.stencil == 1 && !shadowPass_) {
+                    // GD06_BLOOMLOG=1 (development aid): the band's stencil-1 (bloom source) draws, a few frames.
+                    static int bLeft = SDL_getenv("GD06_BLOOMLOG") ? 40 : 0;
+                    if (bLeft > 0) {
+                        --bLeft;
+                        const bandanim::Vec o = bandanim::xform(in.root, {0, 0, 0});
+                        SDL_Log("bloomlog band member %d mesh %d root (%.3f %.3f %.3f) %s", in.member, int(&mesh - m.meshes.data()), o.x, o.y, o.z,
+                                mesh.gh3->name.c_str());
+                    }
+                }
                 gc.state.stencilFunc = gfx::CompareFunc::Always;
                 gc.state.stencilRef = uint8_t(std::max<int>(0, mesh.stencil));
                 gc.state.stencilWriteMask = gc.state.stencilTest ? 0xFF : 0;

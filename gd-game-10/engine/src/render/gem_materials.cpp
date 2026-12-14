@@ -72,7 +72,7 @@ void applyProps(const Globals& g, const Colors& set, const qb::Array& props, Mat
 }  // namespace
 
 bool Library::load(const Globals& g) {
-    materials_.clear(), byName_.clear(), lanes_ = {};
+    materials_.clear(), byName_.clear(), lanes_ = {}, kick_ = {};
     Colors set;
     for (const char* s : {"standard_gems", "standard_stars", "standard_fx"})
         if (const qb::Array* a = arrayOf(g.find(K(s))))
@@ -116,10 +116,27 @@ bool Library::load(const Globals& g) {
     const qb::Struct* models = bm && !bm->values.empty() ? structOf(&bm->values[0]) : nullptr;
     if (!models || materials_.empty()) return false;
     static const char* const kLanes[5] = {"green", "red", "yellow", "blue", "orange"};
+    auto drumOf = [&](const qb::Struct* s, Lane& ln) {
+        ln.drumGem = keyOf(s->find(K("gem_material_drum")));
+        ln.drumStar = keyOf(s->find(K("star_material_drum")));
+        ln.drumSp = keyOf(s->find(K("star_power_material_drum")));
+        ln.drumSpStar = keyOf(s->find(K("star_power_star_material_drum")));
+        ln.drumGemAccent = keyOf(s->find(K("gem_material_drum_accent")));
+        ln.drumStarAccent = keyOf(s->find(K("star_material_drum_accent")));
+        ln.drumSpAccent = keyOf(s->find(K("star_power_material_drum_accent")));
+    };
+    if (const qb::Struct* w = structOf(models->find(K("white")))) {
+        kick_.gem = keyOf(w->find(K("gem_material")));
+        kick_.star = keyOf(w->find(K("star_material")));
+        kick_.spGem = keyOf(w->find(K("star_power_material")));
+        kick_.spStar = keyOf(w->find(K("star_power_star_material")));
+        drumOf(w, kick_);
+    }
     for (int l = 0; l < 5; ++l) {
         const qb::Struct* s = structOf(models->find(K(kLanes[l])));
         if (!s) return false;
         Lane& ln = lanes_[size_t(l)];
+        drumOf(s, ln);
         ln.gem = keyOf(s->find(K("gem_material")));
         ln.hammer = keyOf(s->find(K("gem_hammer_material")));
         ln.star = keyOf(s->find(K("star_material")));
@@ -142,6 +159,14 @@ bool Library::load(const Globals& g) {
         ln.neck = keyOf(s->find(K("material_neck")));
         ln.down = keyOf(s->find(K("material_down")));
         if (const qb::Value* sc = s->find(K("scale"))) ln.scale = sc->number();
+        ln.lip5 = keyOf(s->find(K("material_5d_lip")));
+        ln.mid5 = keyOf(s->find(K("material_5d_mid")));
+        ln.head5 = keyOf(s->find(K("material_5d_head")));
+        ln.headLit5 = keyOf(s->find(K("material_5d_head_lit")));
+        ln.neck5 = keyOf(s->find(K("material_5d_neck")));
+        ln.down5 = keyOf(s->find(K("material_5d_down")));
+        ln.scale5 = ln.scale;
+        if (const qb::Value* sc = s->find(K("scale_5d"))) ln.scale5 = sc->number();
     }
     return find(lanes_[0].gem) != nullptr;
 }

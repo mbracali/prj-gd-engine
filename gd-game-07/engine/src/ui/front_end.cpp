@@ -167,6 +167,15 @@ bool FrontEnd::attractMode() const {
     return a && a->type == qb::Type::Int && a->i == 1;
 }
 
+// Hide (or show) the whole gameplay HUD: every gauge, the ROCK tube, streak, multipliers and the
+// gamertag banners live under the `hud_root` window (layout hud_3g1v). The attract/demo mode shows a
+// clean band-cam with no HUD (ref WT in Xenia, owner 2026-12-01), so it hides this. No-op until the
+// HUD is spawned (it is created a frame or two into the song), so the caller re-asserts each frame.
+void FrontEnd::setHudRootHidden(bool hide) {
+    if (ui_)
+        if (ui::Element* e = ui_->find(qbkey::key("hud_root"))) e->hidden = hide;
+}
+
 void FrontEnd::startPressed() {
     // Start in a song: gh4's gameplay state gives root_window the pad_start
     // handler handle_pause_event, which spawns gh3_start_pressed with

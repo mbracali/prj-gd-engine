@@ -191,6 +191,12 @@ public:
     // reach the director through these.
     std::function<void(const qb::Struct& params, double ms)> camMorph;
     std::function<bool(double ms)> camMorphDone;
+    // setslomo from a zone script (z_Forum_camera_CareerIntro's 0.25 / 1):
+    // the song clock's rate (VenueStage -> SongScreen -> Mixer) [C script].
+    std::function<void(float)> onSlomo;
+    // The game clock's rate (setslomo): the zone VM steps a real frame
+    // (kStepMs x slomo of game time) and counts its ignoreslomo waits in real time.
+    void setSlomo(float s);
     uint32_t spawnCameraScript(uint32_t script);
     void killRun(uint32_t run);
 private:
@@ -254,7 +260,7 @@ private:
     float pulse(const Motion& m, double ms) const;
     std::unordered_map<uint32_t, Motion> motion_;
     void addObjectNatives();
-    void step(double t);
+    void step(double t, double dtMs);
 
     std::unique_ptr<Globals> g_;  // qb.pak's globals plus the zone's scripts
     std::unique_ptr<qs::Vm> vm_;

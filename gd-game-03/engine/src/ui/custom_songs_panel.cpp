@@ -10,6 +10,7 @@
 #include <vector>
 
 #include "game/song_db.h"
+#include "ui/list_scroll.h"
 #include "ui/natives.h"
 #include "ui/port_draw.h"
 #include "ui/ui_host.h"
@@ -55,7 +56,7 @@ public:
         view_ = View::Games;
         build();
         cursor_ = 0;
-        scroll_ = scrollTarget_ = 0;
+        scroll_.reset();
         ui.host().menuBackdrop(true);
         PanelObj::enter();
     }
@@ -69,6 +70,7 @@ public:
     bool buttonDown(int button, int player) override {
         (void)player;
         if (rows_.empty() && button != kPad_L1) return false;
+        if (button != kPad_Tri) scroll_.follow();  // a button brings the view back to the cursor
         switch (button) {
         case kPad_DUp: move(-1); return true;
         case kPad_DDown: move(1); return true;
@@ -81,6 +83,14 @@ public:
     }
 
     bool mouse(float x, float y, bool click) override {
+        const float view = listBottom_ - listTop_;
+        // The scrollbar (W12F-12): a press takes the thumb (on the track it
+        // jumps there), moves drag it until the left button is let go.
+        if (scroll_.dragging) {
+            if (click) scroll_.release();  // a press without its release seen (the window lost it)
+            else return scroll_.drag(y, listTop_, kRowH, int(rows_.size()), view), true;
+        }
+        if (click && scroll_.press(x, y, scrollX_, scrollX_ + 8, listTop_, kRowH, int(rows_.size()), view)) return true;
         // View tabs.
         for (int v = 0; v < 3; ++v) {
             if (x >= tabX_[v] && x < tabX_[v + 1] - 8 && y >= tabsY_ && y < tabsY_ + 28) {
@@ -90,9 +100,9 @@ public:
         }
         // Rows.
         for (int r = 0; r < int(rows_.size()); ++r) {
-            const float ry = listTop_ + float(r) * kRowH - scroll_;
+            const float ry = listTop_ + float(r) * kRowH - scroll_.pos;
             if (ry < listTop_ - kRowH || ry > listBottom_) continue;
-            if (y >= ry && y < ry + kRowH && x >= boxX0_ && x <= scrollX_ - 6) {
+            if (y >= std::max(ry, listTop_) && y < std::min(ry + kRowH, listBottom_) && x >= boxX0_ && x <= scrollX_ - 6) {
                 cursor_ = r;
                 if (click) activate();
                 return true;
@@ -100,13 +110,24 @@ public:
         }
         return false;
     }
+    // The wheel scrolls the list ListScroll::kWheelRows rows; the cursor (and
+    // so the song preview) stays where it is (W12F-12).
+    bool wheel(int dir) override {
+        scroll_.wheel(dir, kRowH, int(rows_.size()), listBottom_ - listTop_);
+        return true;
+    }
+    void mouseUp() override { scroll_.release(); }
+    bool mouseCaptured() const override { return scroll_.dragging; }
+    bool listScroll(float& offset, float& most, int& cursor) const override {
+        offset = scroll_.target, most = ListScroll::maxOf(float(rows_.size()) * kRowH, listBottom_ - listTop_), cursor = cursor_;
+        return true;
+    }
 
     void poll(double dtMs) override {
         PanelObj::poll(dtMs);
         d_.updateTransition();
-        keepVisible();
+        scroll_.update(cursor_, kRowH, int(rows_.size()), listBottom_ - listTop_, float(dtMs));
         previewHovered();  // loop the hovered song's preview, like the native list
-        scroll_ += (scrollTarget_ - scroll_) * std::min(1.0f, float(dtMs) / 60.f);
     }
 
     // Plays the hovered song's preview section, exactly as the native song list
@@ -145,7 +166,7 @@ private:
     void setView(View v) {
         view_ = v;
         cursor_ = 0;
-        scroll_ = scrollTarget_ = 0;
+        scroll_.reset();
         build();
         ui.playSfx("button_select");
     }
@@ -235,15 +256,6 @@ private:
         ui.gotoScreen("qp_diff_screen");
     }
 
-    void keepVisible() {
-        const float view = listBottom_ - listTop_;
-        const float cy = float(cursor_) * kRowH;
-        if (cy < scrollTarget_) scrollTarget_ = cy;
-        if (cy + kRowH > scrollTarget_ + view) scrollTarget_ = cy + kRowH - view;
-        const float content = float(rows_.size()) * kRowH;
-        scrollTarget_ = std::clamp(scrollTarget_, 0.f, std::max(0.f, content - view));
-    }
-
     int folderCount(const std::string& label) const {
         int n = 0;
         for (const SongInfo& s : ui.host().songs())
@@ -282,7 +294,7 @@ private:
         const float nameX = boxX0_ + 54 + o;         // songs
         const float markRight = scrollX_ - 16 + o;   // instrument markers' right edge
         for (int r = 0; r < int(rows_.size()); ++r) {
-            const float ry = listTop_ + float(r) * kRowH - scroll_;
+            const float ry = listTop_ + float(r) * kRowH - scroll_.pos;
             if (ry + kRowH < listTop_ || ry > listBottom_) continue;
             const Row& row = rows_[size_t(r)];
             const bool cur = r == cursor_;
@@ -325,8 +337,8 @@ private:
         if (d_.pass() == 0) {
             d_.quad(tx, listTop_, tx + 8, listBottom_, {1, 1, 1, 0.06f});
             if (content > view) {
-                const float th = std::max(30.f, view * view / content);
-                const float ty = listTop_ + (view - th) * (scroll_ / (content - view));
+                const float th = ListScroll::thumbH(content, view);
+                const float ty = scroll_.thumbY(listTop_, content, view);
                 d_.quad(tx, ty, tx + 8, ty + th, {0.8f, 0.72f, 0.5f, 0.6f});
             }
         }
@@ -337,7 +349,7 @@ private:
     std::vector<Row> rows_;
     std::map<std::string, bool> expanded_;
     int cursor_ = 0;
-    float scroll_ = 0, scrollTarget_ = 0;
+    ListScroll scroll_;  // the list's offset: the cursor's, the wheel's or the dragged bar's
     // Layout (menu units).
     static constexpr float boxX0_ = 180, boxX1_ = 1100, boxY0_ = 70, boxY1_ = 660;
     static constexpr float searchY_ = 118;

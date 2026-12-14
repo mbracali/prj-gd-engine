@@ -56,9 +56,10 @@ public:
     // empty texture: not drawn.
     void drawRaytraced(const venue::CamPose& cam, const venue::LightShow& show, gfx::TextureId depth);
     bool hasRaytraced() const { return !rays_.empty(); }
-    // The projectortype stageonly housings: GH3's _Projector_StageOnly on the
-    // quad where the beam's frustum meets the stage plane (y 0), shadowed by
-    // the band's dynamic shadow map.
+    // The projectortype stageonly housings' light pools: GH3's
+    // _Projector_StageOnly on the quad where the beam's frustum meets the
+    // pools' plane (1 cm over the stage floor), shadowed by the band's
+    // dynamic shadow map.
     void drawProjectors(const venue::CamPose& cam, const venue::LightShow& show);
     // A viewport texture override (CreateViewportTextureOverride: the crowd's
     // renders on the cards); an empty id removes it.
@@ -87,6 +88,7 @@ public:
         size_t drawsLastFrame = 0;
         size_t gh3Meshes = 0, fallbackMeshes = 0;  // drawn with GH3's shaders / the approximation
         size_t housings = 0;
+        size_t bloomMeshes = 0;  // meshes whose material writes stencil 1 (simple_bloom's materialfilter reads them)
         size_t raytraced = 0;  // `volume` beam draws (all frames)
         size_t projected = 0;  // projector pool draws (all frames)
     };
@@ -112,8 +114,11 @@ private:
         int housing = -1;         // a light housing's node: model space, drawn at the housing's live transform
         bool flare = false;       // the Flare template
         uint32_t shaderKey = 0;   // the material's template
+        bool meshLog = false;     // GD06_MESHLOG's mesh (development aid)
+        uint32_t sector = 0;      // its sector's name (GD06_BLOOMLOG, development aid)
         venue::Vec3 center{};
-        float radius = 0;
+        venue::Vec3 sphereCenter{};  // the mesh's bounding sphere (scene data), placed
+        float radius = 0;            // its radius (the technique rule's view depth)
     };
     gfx::RenderDevice* dev_ = nullptr;
     const venue::Venue* v_ = nullptr;
@@ -149,6 +154,7 @@ private:
     gfx::BufferId coneVb_, coneIb_, rayVb_, rayIb_;
     uint32_t rayCount_ = 0;
     gfx::BufferId projVb_, projIb_;
+    float poolY_ = 0.01f;  // the pools' plane: the last $stage node's first sub-mesh sphere centre y + 1 cm (research r9 Q3)
     gh3shader::Programs gh3_;
     std::function<bool(uint32_t, gfx::Mat4&)> motion_;
     std::function<int(uint32_t)> visible_;

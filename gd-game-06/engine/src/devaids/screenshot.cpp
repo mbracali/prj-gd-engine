@@ -4,6 +4,8 @@
 
 #include <SDL3/SDL.h>
 
+#include <algorithm>
+#include <cstdio>
 #include <cstdlib>
 #include <string>
 #include <vector>
@@ -63,6 +65,43 @@ bool saveScreenshot(Canvas& canvas, const std::string& path) {
 }
 
 bool captureMenuScreenshot(Canvas& canvas, double wallMs, double songMs) {
+    // GD06_SHOT_EVERY=<ms> with GD06_SHOT_DIR=<dir> (development aid, #213):
+    // a half-size frame every <ms> of wall time, <dir>/<wall ms>_<song ms or
+    // menu>.bmp, for contact sheets of whole flows (walks); with
+    // GD06_SHOT_SONG_WINDOWS=<from>:<to>[,...] (song ms) only song frames in
+    // those windows, and menu frames always.
+    if (const char* every = SDL_getenv("GD06_SHOT_EVERY"); every && SDL_getenv("GD06_SHOT_DIR")) {
+        static double last = -1e18;
+        static const double step = std::max(16.0, std::atof(every));
+        static const std::vector<std::pair<double, double>> windows = [] {
+            std::vector<std::pair<double, double>> w;
+            for (const char* p = SDL_getenv("GD06_SHOT_SONG_WINDOWS"); p && *p;) {
+                char* end = nullptr;
+                const double a = std::strtod(p, &end);
+                if (end == p || *end != ':') break;
+                const double b = std::strtod(end + 1, &end);
+                w.push_back({a, b});
+                p = *end == ',' ? end + 1 : end;
+                if (!*end) break;
+            }
+            return w;
+        }();
+        const bool inSong = songMs > -1e8;
+        bool want = !inSong || windows.empty();
+        for (const auto& [a, b] : windows) want = want || (songMs >= a && songMs <= b);
+        if (wallMs - last >= step && want) {
+            last = wallMs;
+            if (SDL_Surface* shot = canvas.readPixels()) {
+                SDL_Surface* half = SDL_ScaleSurface(shot, shot->w / 2, shot->h / 2, SDL_SCALEMODE_LINEAR);
+                char name[96];
+                if (inSong) std::snprintf(name, sizeof name, "/%08ld_s%ld.bmp", long(wallMs), long(songMs));
+                else std::snprintf(name, sizeof name, "/%08ld_menu.bmp", long(wallMs));
+                SDL_SaveBMP(half ? half : shot, (std::string(SDL_getenv("GD06_SHOT_DIR")) + name).c_str());
+                if (half) SDL_DestroySurface(half);
+                SDL_DestroySurface(shot);
+            }
+        }
+    }
     const char* file = SDL_getenv("GD06_SCREENSHOT");
     if (!file) return false;
     struct Shot {

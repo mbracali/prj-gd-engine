@@ -5,6 +5,7 @@
 #include <SDL3/SDL.h>
 
 #include <algorithm>
+#include <cctype>
 #include <cmath>
 #include <cstdint>
 #include <cstdio>
@@ -173,12 +174,15 @@ struct BodyResult {
 
 // Guitarist / bassist bodies whose handle_star_power anim (play_special_anim
 // Stance_A Starpower) played, and those without one (GD06-097).
+int g_stanceTrees = 0;
+std::vector<std::string> g_stanceTreeBad;
 int g_spAnims = 0;
 std::vector<std::string> g_spMissing;
 
 // Loads, checks, animates (and draws) one member.
 BodyResult testMember(const Disc& disc, const Globals& g, band::Library& lib, const Chart& chart, const band::Member& m, int frames,
-                      gfx::Renderer* r, Grid* grid, int& missingTex, int& missingClips, size_t& verts) {
+                      gfx::Renderer* r, Grid* grid, int& missingTex, int& missingClips, size_t& verts,
+                      const std::vector<const qb::Struct*>* performance = nullptr, double t0 = 20000.0) {
     BodyResult res;
     std::string err;
     auto model = band::loadModel(disc, g, lib, m, chart.song, err);
@@ -209,11 +213,11 @@ BodyResult testMember(const Disc& disc, const Globals& g, band::Library& lib, co
     s.chart = &chart;
     s.seed = m.body ^ m.instrument;
     s.startMs = -kLeadInMs;
+    if (performance) s.performance = *performance;
     if (!a.init(s, err)) return {false, err};
     const float be = bindError(a.rig());
     if (be > 1e-3f) return {false, "bind pose x inverse bind is off by " + std::to_string(be)};
     std::vector<bandanim::Mat34> world, skin;
-    const double t0 = 20000.0;
     float lo[3], hi[3];
     // The accessory bones as the band gets them (render/band_ragdoll.h), so
     // the portraits show the hair / chains hanging after `frames` steps.
@@ -274,13 +278,46 @@ BodyResult testMember(const Disc& disc, const Globals& g, band::Library& lib, co
     // handle_star_power: play_special_anim stance = Stance_A Anim = Starpower
     // on the player's member, the same for every character: each playable
     // body's anim set has the clip (the band's own bassist plays no Star
-    // Power; the debug_only BoneMan bodies have none) [C script].
+    // Power; the debug_only BoneMan bodies have none) [C script]. Only where
+    // the anim set names it: BradW_animations and TomH_animations have no
+    // Stance_A.Starpower, so hero_play_tempo_anim_cfunc finds nothing and
+    // play_special_anim goes back to guitarist_idle [C data, C script play_special_anim].
     const qb::Value* debugOnly = m.profile ? m.profile->find(K("debug_only")) : nullptr;
-    if (m.role == band::Role::Guitarist && !(debugOnly && debugOnly->number() == 1)) {
+    auto hasStarpower = [&g, &m] {
+        const qb::Value* set = m.profile ? m.profile->find(K("anim_set")) : nullptr;
+        const qb::Value* sv = set ? g.find(set->key) : nullptr;
+        const qb::Value* stance = sv && sv->type == qb::Type::Struct && sv->st ? sv->st->find(K("Stance_A")) : nullptr;
+        return stance && stance->type == qb::Type::Struct && stance->st && stance->st->find(K("Starpower"));
+    };
+    if (m.role == band::Role::Guitarist && !(debugOnly && debugOnly->number() == 1) && hasStarpower()) {
         const int before = a.stats().bodyAnims;
         a.playSpecial(K("Stance_A"), K("Starpower"), t0 + double(frames) * kStepMs, 0.0f, 0);
         if (a.stats().bodyAnims > before) ++g_spAnims;
         else g_spMissing.push_back(label(m));
+    }
+    // C10-03 (stage.md R3-1): the female singer's Stance_A -> Stance_B transition is a
+    // tree (<performance>.<tempo>); Band_ChangeStance waits for the end of the idle, then the
+    // transition clip must play (a clip whose name has "Trans").
+    if (m.role == band::Role::Vocalist) {
+        const qb::Value* set = m.profile ? m.profile->find(K("anim_set")) : nullptr;
+        if (set && set->key == K("singer_female_animations")) {
+            bandanim::Animator b;
+            bandanim::Animator::Setup bs = s;
+            bs.stance = K("Stance_A");
+            bs.performance.clear();  // only the stance change below
+            bs.startMs = t0;
+            std::string e2;
+            bool played = false;
+            if (b.init(bs, e2)) {
+                b.changeStance(K("Stance_B"), false, t0);
+                for (double t = t0; t < t0 + 60000 && !played; t += kStepMs) {
+                    b.advance(t);
+                    if (b.bodyClip() && nameOf(b.bodyClip()).find("Trans") != std::string::npos) played = true;
+                }
+            }
+            if (played) ++g_stanceTrees;
+            else g_stanceTreeBad.push_back(label(m));
+        }
     }
     // A body stands between 0.4 and 3.5 m tall (Lou's wings, the drum kit) [I].
     if (!(height > 0.4f && height < 3.5f)) res = {false, "skinned height " + std::to_string(height) + " m"};
@@ -318,7 +355,14 @@ struct Sample {
 };
 
 // The stage played from the lead-in to `endMs` at `fps` (as ui/song_screen.cpp does), sampled every kCheckMs.
-std::vector<Sample> simulate(VenueStage& st, double endMs, int fps, int& offScreen, int& framed, std::string& offWhat) {
+// Shots the original frames with their member off screen (stage.md 2.5:
+// z_hof STAGE_High01's screenoffset -1.311 at FOV 37 turns the chest 24.3
+// degrees off centre, half the FOV being 18.5; lab-confirmed): their
+// checkpoints must be off screen, counted apart.
+bool expectedOffScreen(const std::string& zone, const std::string& shot) { return zone == "z_hof" && shot == "STAGE_High01"; }
+
+std::vector<Sample> simulate(VenueStage& st, double endMs, int fps, int& offScreen, int& framed, std::string& offWhat,
+                             const std::string& zone, int& expectedOff, int& expectedOn) {
     std::vector<Sample> out;
     const double t0 = -kLeadInMs;
     const int perCheck = int(std::lround(kCheckMs * fps / 1000.0));
@@ -355,7 +399,9 @@ std::vector<Sample> simulate(VenueStage& st, double endMs, int fps, int& offScre
                 const float th = std::tan(c.fov * 0.5f * 3.14159265f / 180.0f), tv = th / (16.0f / 9.0f);
                 on = z > 0.05f && std::fabs(x / z / th) <= 1.0f && std::fabs(y / z / tv) <= 1.0f;
             }
-            if (!on) {
+            if (expectedOffScreen(zone, nameOf(st.cameras().shot().name))) {
+                ++(on ? expectedOn : expectedOff);
+            } else if (!on) {
                 if (!offScreen) offWhat = nameOf(who) + " at " + std::to_string(int(t)) + " ms (" + nameOf(st.cameras().shot().name) + ")";
                 ++offScreen;
             }
@@ -363,6 +409,51 @@ std::vector<Sample> simulate(VenueStage& st, double endMs, int fps, int& offScre
         out.push_back(std::move(s));
     }
     return out;
+}
+
+// The song's <song>_performance entries (as render/band.cpp reads them);
+// `files` keeps the decoded qb alive.
+std::vector<const qb::Struct*> performanceOf(const Disc& disc, const std::string& song, std::vector<qb::File>& files) {
+    std::vector<const qb::Struct*> perf;
+    const std::string songPak = "DATA/COMPRESSED/SONGS/" + song + "_song.pak.xen";
+    if (!disc.exists(songPak)) return perf;
+    try {
+        const auto pakShared = Pak::shared(disc, songPak);
+        for (const PakEntry& e : pakShared->entries()) {
+            if (e.type != K(".qb")) continue;
+            auto [p, size] = pakShared->data(e);
+            files.push_back(qb::decode(p, size));
+        }
+    } catch (const std::exception&) {
+    }
+    for (const qb::File& f : files)
+        if (const qb::Value* pv = f.find(qbkey::key(song + "_performance")); pv && pv->type == qb::Type::Array && pv->arr)
+            for (const qb::Value& e : pv->arr->values)
+                if (e.type == qb::Type::Struct && e.st) perf.push_back(e.st.get());
+    return perf;
+}
+
+// The song whose band names `profileName` as its vocalist2 (create_band: the
+// second vocalist takes the rhythm slot), else "" [C script create_band; data
+// aerosmith_band_walkthiswayDMC.vocalist2 = 'Aero_Singer_walk'].
+std::string vocalist2Song(const Globals& g, const std::string& profileName) {
+    auto lower = [](std::string x) {
+        for (char& c : x) c = char(std::tolower(static_cast<unsigned char>(c)));
+        return x;
+    };
+    const qb::Value* props = g.find(K("gh3_songlist_props"));
+    if (!props || props->type != qb::Type::Struct || !props->st) return "";
+    for (const qb::Item& it : g.expand(*props->st)) {
+        if (it.value.type != qb::Type::Struct || !it.value.st) continue;
+        const qb::Value* b = it.value.st->find(K("band"));
+        const qb::Value* bv = b && (b->type == qb::Type::Key || b->type == qb::Type::KeyPtr) ? g.find(b->key) : nullptr;
+        const qb::Value* v2 = bv && bv->type == qb::Type::Struct && bv->st ? bv->st->find(K("vocalist2")) : nullptr;
+        if (v2 && v2->type == qb::Type::String && lower(v2->str) == lower(profileName)) {
+            const qb::Value* name = it.value.st->find(K("name"));
+            if (name && name->type == qb::Type::String) return lower(name->str);
+        }
+    }
+    return "";
 }
 
 // GD06-GA-007: the vocalist's per-song animation coverage. For a few Aerosmith
@@ -391,25 +482,8 @@ int singerAnimReport(const Disc& disc, const Globals& g, band::Library& lib) {
             std::printf("  %s: no chart: %s\n", song.c_str(), e.what());
             continue;
         }
-        // The song's performance events (<song>_performance), as render/band.cpp reads them.
         std::vector<qb::File> songFiles;
-        std::vector<const qb::Struct*> perf;
-        const std::string songPak = "DATA/COMPRESSED/SONGS/" + song + "_song.pak.xen";
-        if (disc.exists(songPak)) {
-            try {
-                const auto pakShared = Pak::shared(disc, songPak);
-                for (const PakEntry& e : pakShared->entries()) {
-                    if (e.type != K(".qb")) continue;
-                    auto [p, size] = pakShared->data(e);
-                    songFiles.push_back(qb::decode(p, size));
-                }
-            } catch (const std::exception&) {
-            }
-            for (const qb::File& f : songFiles)
-                if (const qb::Value* pv = f.find(qbkey::key(song + "_performance")); pv && pv->type == qb::Type::Array && pv->arr)
-                    for (const qb::Value& e : pv->arr->values)
-                        if (e.type == qb::Type::Struct && e.st) perf.push_back(e.st.get());
-        }
+        const std::vector<const qb::Struct*> perf = performanceOf(disc, song, songFiles);
         const std::vector<band::Member> chosen = band::chooseBand(g, "", qbkey::key(song));
         const band::Member* vm = nullptr;
         for (const band::Member& m : chosen)
@@ -486,6 +560,14 @@ int singerAnimReport(const Disc& disc, const Globals& g, band::Library& lib) {
     return fail;
 }
 
+// stage.md 1.5: the profiles on the disc that no band and no select screen
+// uses during a song (BoneMan_Axel is debug_only and stays in the sweep).
+bool neverOnStage(const std::string& profile) {
+    std::string p = profile;
+    for (char& c : p) c = char(std::tolower(static_cast<unsigned char>(c)));
+    return p == "singer_bret" || p == "singer_bret_alt" || p == "singer_alt" || p == "singer_female_alt";
+}
+
 uint64_t hashPose(const std::vector<float>& p) {
     uint64_t h = 1469598103934665603ull;
     for (float v : p) {
@@ -493,6 +575,115 @@ uint64_t hashPose(const std::vector<float>& p) {
         for (int i = 0; i < 8; ++i) h = (h ^ uint64_t((q >> (8 * i)) & 0xFF)) * 1099511628211ull;
     }
     return h;
+}
+
+// Card 6: the band on stage for every song of the disc in each of the six
+// venues, one player, against stage.md 1.4-1.6 written out here on its own
+// (the expected profile per slot from the song's band struct, the Aerosmith
+// bodies per venue from the 1.6 table) and the waypoints in the venue.
+int lineupReport(const Disc& disc, const Globals& g) {
+    auto lower = [](std::string x) {
+        for (char& c : x) c = char(std::tolower(static_cast<unsigned char>(c)));
+        return x;
+    };
+    auto keyOf = [](const qb::Value* v) -> uint32_t { return v && (v->type == qb::Type::Key || v->type == qb::Type::KeyPtr) ? v->key : 0; };
+    auto strOf = [&](const qb::Value* v) -> std::string {
+        if (!v) return "";
+        if (v->type == qb::Type::String) return v->str;
+        return keyOf(v) ? qbkey::names().get(v->key) : "";
+    };
+    const qb::Value* props = g.find(K("gh3_songlist_props"));
+    if (!props || props->type != qb::Type::Struct || !props->st) return 1;
+    // stage.md 1.1: the six selectable venues; 1.6: the style / venue name.
+    struct V {
+        const char* zone;
+        int style;
+        const char* suffix;
+    };
+    const V venues[6] = {{"z_hof", 1, nullptr},       {"z_nine_lives", 5, "Nine_Lives"}, {"z_JPPlay", 6, "JPPlay"},
+                         {"z_Nipmuc", 2, "Nipmuc"}, {"z_MaxsKC", 3, "MaxKC"},           {"z_Fenway", 4, "Orpheum"}};
+    std::map<std::string, std::unique_ptr<venue::Venue>> loaded;
+    for (const V& v : venues) {
+        try {
+            loaded[v.zone] = venue::load(disc, v.zone);
+        } catch (const std::exception& e) {
+            std::printf("chartest lineup: %s: %s\n", v.zone, e.what());
+        }
+    }
+    int songs = 0, checked = 0, bad = 0;
+    for (const qb::Item& it : g.expand(*props->st)) {
+        if (it.value.type != qb::Type::Struct || !it.value.st) continue;
+        const qb::Struct& ss = *it.value.st;
+        const std::string song = strOf(ss.find(K("name")));
+        if (song.empty()) continue;
+        ++songs;
+        // 1.4: the song's band, else default_band; the player keeps the
+        // guitarist with default_band / dmc_band (or allow_player_selected_guitarist).
+        const uint32_t bandKey = keyOf(ss.find(K("band")));
+        const qb::Value* bv = g.find(bandKey ? bandKey : K("default_band"));
+        if (!bv || bv->type != qb::Type::Struct || !bv->st) bv = g.find(K("default_band"));
+        const qb::Struct& band = *bv->st;
+        const bool keeps = !bandKey || bandKey == K("default_band") || bandKey == K("dmc_band") || band.find(K("allow_player_selected_guitarist"));
+        const uint32_t singer = keyOf(ss.find(K("singer")));
+        // object -> expected profile (lower case); "" = nobody.
+        std::map<std::string, std::string> want;
+        want["guitarist"] = keeps ? "axel" : lower(strOf(band.find(K("Guitarist"))));
+        want["drummer"] = lower(strOf(band.find(K("Drummer"))));
+        want["bassist"] = lower(strOf(band.find(K("Bassist"))));
+        want["vocalist"] = singer == K("none") ? "" : lower(strOf(band.find(K(singer == K("female") ? "vocalist_female" : "vocalist_male"))));
+        const std::string v2 = lower(strOf(band.find(K("vocalist2"))));
+        want["vocalist2"] = singer == K("none") ? "" : v2;
+        want["rhythm"] = v2.empty() ? lower(strOf(band.find(K("Rhythm")))) : "";
+        for (const V& v : venues) {
+            ++checked;
+            std::string why;
+            const std::vector<band::Member> got = band::chooseBand(g, v.zone, it.name ? it.name : qbkey::key(song));
+            std::map<std::string, const band::Member*> by;
+            for (const band::Member& m : got) by[lower(qbkey::names().get(m.object))] = &m;
+            for (const auto& [obj, prof] : want) {
+                auto f = by.find(obj);
+                const std::string have = f == by.end() ? "" : lower(f->second->profileName);
+                if (have != prof) why += " " + obj + " " + (have.empty() ? "-" : have) + " (want " + (prof.empty() ? "-" : prof) + ")";
+            }
+            for (const auto& [obj, m] : by)
+                if (!want.count(obj)) why += " unexpected " + obj;
+            // 1.6: the Aerosmith bodies of this venue.
+            for (const band::Member& m : got) {
+                const std::string prof = lower(m.profileName), body = qbkey::names().get(m.body);
+                std::string expect;
+                char b[96];
+                if ((prof == "joep" || prof == "joepragdoll" || prof == "joepsweetemotion") && m.object == K("guitarist")) {
+                    std::snprintf(b, sizeof b, "Guitarist_JoeP_Outfit1_Style%d", v.style);
+                    expect = b;
+                } else if (prof == "joepproject") {
+                    expect = "Guitarist_JoeP_Outfit1_Style1";
+                } else if (prof == "joepshakinmycage") {
+                    expect = "Guitarist_JoeP_Outfit2_Style1";
+                } else if (prof == "aero_tomh" && v.suffix) {
+                    std::snprintf(b, sizeof b, "Guitarist_TomH_Outfit1_Style%d", v.style), expect = b;
+                } else if (prof == "aero_bradw" && v.suffix) {
+                    std::snprintf(b, sizeof b, "Guitarist_BradW_Outfit1_Style%d", v.style), expect = b;
+                } else if (prof.rfind("aero_singer", 0) == 0 && prof != "aero_singer_walk" && v.suffix) {
+                    expect = std::string("Aero_Singer_") + v.suffix;
+                } else if (prof == "aero_drummer" && v.suffix) {
+                    expect = std::string("Aero_Drummer_") + v.suffix;
+                }
+                if (!expect.empty() && lower(body) != lower(expect) && qbkey::key(expect) != m.body)
+                    why += " " + qbkey::names().get(m.object) + " body " + body + " (want " + expect + ")";
+                // get_start_node_id: the member's waypoint is in the venue.
+                if (auto lv = loaded.find(v.zone); lv != loaded.end() && lv->second) {
+                    const std::string wp = m.waypoint.empty() ? lower(qbkey::names().get(m.object)) : m.waypoint;
+                    if (!lv->second->node(lv->second->key("_TRG_Waypoint_" + wp + "_start"))) why += " no waypoint " + wp;
+                }
+            }
+            if (!why.empty()) {
+                if (bad < 40) std::printf("chartest lineup: FAIL %s in %s:%s\n", song.c_str(), v.zone, why.c_str());
+                ++bad;
+            }
+        }
+    }
+    std::printf("chartest lineup: %d songs x 6 venues = %d lineups, %d differ from stage.md 1.4-1.6\n", songs, checked, bad);
+    return bad;
 }
 
 }  // namespace
@@ -558,7 +749,14 @@ int runCharTest(const std::string& discPath) {
     }
     // GD06-GA-007: the vocalist's per-song singer_anim_pak coverage. On its own
     // with GD06_CHARTEST_SINGER=1 (fast; skips the full body / venue sweep).
-    const int singerFail = singerAnimReport(*disc, g, lib);
+    const int lineupFail = lineupReport(*disc, g);
+    if (SDL_getenv("GD06_CHARTEST_LINEUP")) {
+        renderer.shutdown();
+        SDL_DestroyWindow(window);
+        SDL_Quit();
+        return lineupFail ? 1 : 0;
+    }
+    const int singerFail = singerAnimReport(*disc, g, lib) + (lineupFail ? 1 : 0);
     if (SDL_getenv("GD06_CHARTEST_SINGER")) {
         if (singerFail) std::printf("chartest: %d singer-anim checks FAILED\n", singerFail);
         else std::printf("chartest: singer anim coverage OK\n");
@@ -567,16 +765,54 @@ int runCharTest(const std::string& discPath) {
         SDL_Quit();
         return singerFail ? 1 : 0;
     }
-    int loaded = 0, notOnDisc = 0, missingTex = 0, missingClips = 0;
+    int loaded = 0, notOnDisc = 0, notOnStage = 0, missingTex = 0, missingClips = 0;
     size_t verts = 0;
     {
         Grid bodies{shots ? shots : "", "bodies"};
         const std::vector<band::Member> all = band::everyBody(g);
         for (const band::Member& m : all) {
             if (only && label(m).find(onlyText) == std::string::npos) continue;
-            const BodyResult r = testMember(*disc, g, lib, chart, m, frames, &renderer, &bodies, missingTex, missingClips, verts);
+            // Only the pairings that occur in the game: the profiles no band and
+            // no select screen puts on stage are left out (Singer_Bret /
+            // Singer_Bret_Alt also lack their skeleton GH3_Singer_BretMichaels)
+            // [stage.md 1.5 "Profiles on the disc that no band and no select screen uses", 5].
+            if (neverOnStage(m.profileName)) {
+                std::printf("chartest: %s: never on stage (stage.md 1.5), not tested\n", label(m).c_str());
+                ++notOnStage;
+                continue;
+            }
+            BodyResult r = testMember(*disc, g, lib, chart, m, frames, &renderer, &bodies, missingTex, missingClips, verts);
+            // A second vocalist (Aero_Singer_walk: Steven Tyler in Walk This Way
+            // (Run DMC)) moves only by its song's performance: its anims_pak
+            // (Rhythm_anims) has none of singer_StevenT_animations' idles; the
+            // song's Band_PlaySimpleAnim name = vocalist2 events play its clips
+            // [C data: musician_body Aero_Singer_Walk, walkthiswayrundmc_performance].
+            if (!r.ok && r.why == "no body animation played")
+                if (const std::string v2 = vocalist2Song(g, m.profileName); !v2.empty()) {
+                    try {
+                        const Chart c2 = loadChart(*disc, v2);
+                        std::vector<qb::File> files;
+                        const std::vector<const qb::Struct*> perf = performanceOf(*disc, v2, files);
+                        double first = -1;
+                        for (const qb::Struct* e : perf) {
+                            const qb::Value* params = e->find(K("params"));
+                            const qb::Value* nm = params && params->type == qb::Type::Struct && params->st ? params->st->find(K("name")) : nullptr;
+                            const qb::Value* tv = e->find(K("time"));
+                            if (nm && nm->key == K("vocalist2") && tv && (first < 0 || tv->number() < first)) first = tv->number();
+                        }
+                        band::Member m2 = m;
+                        m2.object = K("vocalist2");
+                        int tex2 = 0, clips2 = 0;
+                        size_t verts2 = 0;
+                        r = testMember(*disc, g, lib, c2, m2, frames, nullptr, nullptr, tex2, clips2, verts2, &perf, std::max(0.0, first) + 100.0);
+                        std::printf("chartest: %s: animated by %s's performance (vocalist2, from %.0f ms): %s\n", label(m).c_str(), v2.c_str(),
+                                    first, r.ok ? "ok" : r.why.c_str());
+                    } catch (const std::exception& e) {
+                        r.why += std::string(" (") + v2 + ": " + e.what() + ")";
+                    }
+                }
+            // A desc whose pak the disc does not carry (debug-only profiles) [C data].
             if (!r.ok && r.why.find("is not on the disc") != std::string::npos) {
-                // A desc whose pak the disc does not carry (debug-only profiles) [C data].
                 std::printf("chartest: %s: %s\n", label(m).c_str(), r.why.c_str());
                 ++notOnDisc;
                 continue;
@@ -591,8 +827,11 @@ int runCharTest(const std::string& discPath) {
             if (!r.ok) fail(label(m) + ": " + r.why);
             else ++loaded;
         }
-        std::printf("chartest: %zu bodies: %d loaded, skinned and animated, %d not on the disc\n", all.size(), loaded, notOnDisc);
+        std::printf("chartest: %zu bodies: %d loaded, skinned and animated, %d not on the disc, %d never on stage\n", all.size(), loaded, notOnDisc,
+                    notOnStage);
         std::printf("chartest: %d playable guitarist bodies play the Star Power anim (handle_star_power)\n", g_spAnims);
+        std::printf("chartest: %d female singers play the Stance_A -> B transition tree (C10-03)\n", g_stanceTrees);
+        for (const std::string& who : g_stanceTreeBad) fail(who + ": the Stance_A -> B transition tree played no clip (C10-03)");
         for (const std::string& who : g_spMissing) fail(who + ": no Starpower anim in Stance_A (handle_star_power)");
     }
     int instLoaded = 0, instMissing = 0;
@@ -648,8 +887,9 @@ int runCharTest(const std::string& discPath) {
         if (placed != a.band()->members().size()) fail(zone + ": " + std::to_string(a.band()->members().size() - placed) + " members without a waypoint");
         int offA = 0, framedA = 0, offB = 0, framedB = 0;
         std::string offWhat, offWhatB;
-        const std::vector<Sample> sa = simulate(a, songEnd, 60, offA, framedA, offWhat);
-        const std::vector<Sample> sb = simulate(b, songEnd, 240, offB, framedB, offWhatB);
+        int expOffA = 0, expOnA = 0, expOffB = 0, expOnB = 0;
+        const std::vector<Sample> sa = simulate(a, songEnd, 60, offA, framedA, offWhat, zone, expOffA, expOnA);
+        const std::vector<Sample> sb = simulate(b, songEnd, 240, offB, framedB, offWhatB, zone, expOffB, expOnB);
         size_t agree = 0;
         bool differ = sa.size() != sb.size();
         for (size_t i = 0; !differ && i < sa.size(); ++i) {
@@ -663,6 +903,9 @@ int runCharTest(const std::string& discPath) {
             }
             ++agree;
         }
+        if (expOffA || expOnA)
+            std::printf("chartest %s: %d checkpoints off screen as the original (STAGE_High01, stage.md 2.5)\n", zone.c_str(), expOffA);
+        if (expOnA) fail(zone + ": " + std::to_string(expOnA) + " checkpoints framed in STAGE_High01, which the original leaves off screen (stage.md 2.5)");
         if (offA) fail(zone + ": " + std::to_string(offA) + " of " + std::to_string(framedA) + " framed checkpoints lose their member, first " + offWhat);
         // Golden: the poses at 5, 30 and 60 s of song time.
         std::vector<float> all;

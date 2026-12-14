@@ -820,6 +820,73 @@ WalkDriver::WalkDriver(const std::string& scenario) : scenario_(scenario) {
         press(kX);  // yes
         at("main_screen", 40000);
         check("counter_max:song_loads:1");
+    } else if (scenario == "rb_pause_devices") {
+        // W12F-03 (#166): the pause menu's options act, with a guitar (player
+        // 1) and the keyboard (player 2) taking turns. QUIT's confirm screen
+        // comes over the paused game (RB's GotoScreen keeps the pushed
+        // screens): its NO goes back to the pause menu and RESUME to the same
+        // song, still loaded; RESTART > yes plays the song again from the
+        // start ({session end_game kRestart} -> game_restart); QUIT > yes
+        // goes to the main menu. Before: the confirm screen ended the song,
+        // RESUME had nothing to pop to, the keyboard's presses came as player
+        // 2 (not the pausing player) and RESTART did nothing.
+        auto checkS = [&](const std::string& what, double timeout = 0) { steps_.push_back({S::Check, what, 0, timeout}); };
+        auto dev = [&](const std::string& what) { checkS("dev_set " + what + " 1"), wait(90), checkS("dev_set " + what + " 0"), wait(220); };
+        checkS("dev_attach 1bad:0002:rbguitar", 10000);
+        rbQuickplay();
+        check("song_clock_running", 30000);
+        wait(1500);
+        key(SDLK_ESCAPE);  // the keyboard pauses
+        at("pause_screen", 10000);
+        wait(800);
+        for (int i = 0; i < 4; ++i) dev("hat4");  // the guitar: resume, restart, lefty, new song, QUIT
+        check("print_focus");
+        dev("b0");  // green: QUIT
+        at("confirm_quit_screen", 10000);
+        wait(800);
+        check("pause_game_kept");  // the song still loaded under the dialog
+        key(SDLK_RETURN);  // the keyboard: no (the focus)
+        at("pause_screen", 10000);
+        wait(800);
+        check("print_focus");  // QUIT still (pause_panel stayed up under the dialog: not entered again)
+        for (int i = 0; i < 4; ++i) key(SDLK_UP), wait(250);  // back up to RESUME
+        check("print_focus");
+        key(SDLK_RETURN);  // RESUME
+        at("game_screen", 10000);
+        wait(1500);
+        check("pause_game_kept");
+        check("counter_max:song_loads:1");  // the same song goes on
+        dev("b7");  // the guitar's Start pauses
+        at("pause_screen", 10000);
+        wait(800);
+        key(SDLK_DOWN), wait(300);  // the keyboard: RESTART
+        check("print_focus");
+        key(SDLK_RETURN);
+        at("confirm_quit_screen", 10000);
+        wait(800);
+        key(SDLK_UP), wait(300);  // no.btn -> yes.btn
+        dev("b0");  // the guitar's green: yes
+        at("game_screen", 40000);
+        check("counter:song_loads:2");  // loaded again: the restart
+        check("counter_max:song_loads:2");
+        check("song_restarted", 10000);  // from the start (the intro's clock)
+        check("song_clock_running", 30000);
+        wait(1500);
+        key(SDLK_ESCAPE);
+        at("pause_screen", 10000);
+        wait(800);
+        for (int i = 0; i < 4; ++i) key(SDLK_DOWN), wait(250);  // QUIT
+        key(SDLK_RETURN);
+        at("confirm_quit_screen", 10000);
+        wait(800);
+        key(SDLK_UP), wait(300);
+        key(SDLK_RETURN);  // yes
+        at("main_screen", 40000);
+        check("pause_game_gone");
+        check("counter_max:song_loads:2");
+        expect_ = {"main_screen", "main_solomode_screen", "qp_selsong_screen", "qp_seldiff_solo_screen", "game_screen", "pause_screen",
+                   "confirm_quit_screen", "pause_screen", "game_screen", "pause_screen", "confirm_quit_screen", "game_screen", "pause_screen",
+                   "confirm_quit_screen", "meta_loading_quit_early_screen", "main_screen"};
     } else if (scenario == "rb_lose_quit") {
         // RB's lose screen's QUIT (lose.dta: confirm_goto meta_loading_main_screen) back to the main menu.
         failMs_ = 8000;
@@ -2776,6 +2843,78 @@ WalkDriver::WalkDriver(const std::string& scenario) : scenario_(scenario) {
         press(kX);  // the focused choice: pick another song
         at("qp_selsong_screen", 30000);  // through meta_loading_continue_screen
         wait(1000);
+    } else if (scenario == "screen_fit") {
+        // W12F-20 (#150): a 20:9 phone's window (2400 x 1080) on the main
+        // menu. Screen Fit "fit": the 16:9 picture between black side bars,
+        // the bar's inner edge at menu x 0; "stretch": the picture is the
+        // whole window, its sides drawn, the window's corners at the menu's
+        // corners; back to "fit" as before.
+        endMs_ = 30000;
+        at("splash_screen", 30000);
+        press(kX);
+        at("main_screen");
+        wait(600);
+        check("set_enhanced:screen_mode=windowed");
+        check("window:2400x1080");
+        for (const char* mode : {"fit", "stretch", "fit"}) {
+            check((std::string("set_enhanced:screen_fit=") + mode).c_str());
+            wait(1000);
+            check((std::string("screen_fit:") + mode).c_str());
+        }
+    } else if (scenario == "skip_intro") {
+        // W12F-15 (#169): Enhanced > Skip Intro on (the walk's enhanced.json),
+        // the videos not skipped by the walk (GD05_WALK_MOVIES): no boot
+        // splash shows and the intro movie (rb_cinematic.bik, modal) is not played, so
+        // the title is up within 8 s.
+        if (!SDL_getenv("GD05_WALK_ENHANCED_SEED")) SDL_setenv_unsafe("GD05_WALK_ENHANCED_SEED", "{\"format\": \"gd05-enhanced\", \"skip_intro\": \"on\"}", 1);
+        SDL_setenv_unsafe("GD05_WALK_MOVIES", "1", 1);
+        check("no_splashes");
+        at("splash_screen", 8000);
+        check("title_within:8000");  // a modal movie holds the polls: measured, not only timed out
+        expect_ = {"intro_movie_screen", "intro_to_splash_screen", "splash_screen"};
+    } else if (scenario == "custom_scroll") {
+        // W12F-12 (#174): the Custom songs list scrolls with the mouse wheel
+        // and a dragged scrollbar, the cursor staying where it is (so no song
+        // preview starts), and a button brings the view back to the cursor.
+        // With no other disc the first folder is this game's own songs. The
+        // list: listTop 206, listBottom 622 (416 units), rows 32, the bar at
+        // x 1066..1074; a wheel step is 3 rows (96 units).
+        endMs_ = 30000;
+        at("splash_screen", 30000);
+        press(kX);
+        at("main_screen");
+        press(kX);  // SOLO
+        at("main_solomode_screen");
+        press(kX);  // QUICKPLAY
+        at("qp_selsong_screen", 30000);
+        wait(800);
+        press(kBlue);  // the BLUE fret opens the Custom Songs overlay (gd05's binding)
+        at("custom_songs_screen", 20000);
+        wait(600);
+        press(kX);  // open the first folder
+        wait(600);
+        check("cs_scroll:0:0");
+        for (int i = 0; i < 2; ++i) mouseAt(600, 400, 5), wait(150);
+        check("cs_scroll:192:0");  // two wheel steps, the cursor still on the folder
+        mouseAt(1070, 621, 1);     // the track's bottom: the thumb jumps there, held
+        wait(100);
+        check("cs_scroll:most:0");
+        mouseAt(1070, 414, 0);  // dragged to the track's middle (206 + 416 / 2)
+        wait(100);
+        check("cs_scroll:mid:0");
+        mouseAt(600, 150, 0);  // past the top, over the view tabs: still the bar's
+        wait(100);
+        check("cs_scroll:0:0");
+        mouseAt(600, 150, 6);  // let go
+        mouseAt(600, 300, 0);  // a hover focuses the row under it again (the third)
+        wait(100);
+        check("cs_scroll:0:2");
+        for (int i = 0; i < 3; ++i) mouseAt(600, 300, 5), wait(150);
+        check("cs_scroll:288:2");  // the hovered row scrolled out of view, still the cursor
+        press(kDown);              // a button: the view goes back to the cursor (the fourth row)
+        wait(150);
+        check("cs_scroll:96:3");
+        expect_ = {"custom_songs_screen"};
     } else if (scenario == "customsongs") {
         // Additive songs (docs/guidelines/additive-wave2-fixes.md): the full
         // select->difficulty->play chain THROUGH the Custom Songs overlay, which
@@ -3631,6 +3770,41 @@ WalkDriver::WalkDriver(const std::string& scenario) : scenario_(scenario) {
         press(kTri);
         at("main_screen");
         expect_ = {"main_screen", "options_screen", "audio_settings_screen", "options_screen", "main_screen", "options_screen", "main_screen"};
+    } else if (scenario == "av_offsets") {
+        // W12F-37: Options -> Enhanced Options -> CONTROLS' Audio Offset (the
+        // 13th row down: past the modes, Gamepads ... Touch, Calibrate, Reset
+        // Calibration) and Video Offset set by hand: right / left 1 ms, select
+        // 10 ms steps (double arrows) and back, the range's ends kept
+        // (-300 .. 500), Reset Calibration back to 0.
+        at("main_screen");
+        wait(1500);
+        for (int i = 0; i < 3; ++i) press(kDown), wait(300);  // OPTIONS
+        press(kX);
+        at("options_screen");
+        wait(1000);
+        for (int i = 0; i < 4; ++i) press(kDown), wait(300);  // Audio, Gameplay, Character Data, Calibrate -> Enhanced Options
+        press(kX);
+        at("enhanced_options_screen");
+        for (int i = 0; i < 13; ++i) press(kDown), wait(120);
+        press(kRight), wait(120), press(kRight), wait(150);
+        check("enhanced_value:audio_offset=2");
+        press(kLeft), wait(150);
+        check("enhanced_value:audio_offset=1");
+        press(kX), wait(120), press(kRight), wait(150);
+        check("enhanced_value:audio_offset=11");
+        check("shot_enhanced_offsets");
+        for (int i = 0; i < 50; ++i) press(kRight), wait(60);  // 10 ms steps: 500 at most
+        check("enhanced_value:audio_offset=500");
+        press(kDown), wait(120), press(kLeft), wait(150);
+        check("enhanced_value:video_offset=-10");
+        press(kX), wait(120), press(kRight), wait(150);
+        check("enhanced_value:video_offset=-9");
+        for (int i = 0; i < 300; ++i) press(kLeft), wait(20);  // 1 ms steps: -300 at least
+        check("enhanced_value:video_offset=-300");
+        press(kUp), wait(120), press(kUp), wait(120), press(kX), wait(300);
+        check("enhanced_calibration_reset");
+        press(kTri);
+        at("options_screen");
     } else if (scenario == "enhanced") {
         at("main_screen");
         for (int i = 0; i < 4; ++i) press(kDown), wait(150);  // OPTIONS (past MULTIPLAYER)
@@ -3679,10 +3853,26 @@ WalkDriver::WalkDriver(const std::string& scenario) : scenario_(scenario) {
         press(kDown), wait(120);
         press(kX), wait(300);
         check("enhanced_calibration_reset");
+        // Audio Offset and Video Offset, the next rows, set by hand (W12F-37):
+        // right / left 1 ms, select 10 ms steps (and back), Reset again.
+        press(kDown), wait(120);
+        press(kRight), wait(120), press(kRight), wait(150);
+        check("enhanced_value:audio_offset=2");
+        press(kLeft), wait(150);
+        check("enhanced_value:audio_offset=1");
+        press(kX), wait(120), press(kRight), wait(150);
+        check("enhanced_value:audio_offset=11");
+        press(kDown), wait(120), press(kLeft), wait(150);
+        check("enhanced_value:video_offset=-10");
+        press(kX), wait(120), press(kRight), wait(150);
+        check("enhanced_value:video_offset=-9");
+        press(kUp), wait(120), press(kUp), wait(120), press(kX), wait(300);
+        check("enhanced_calibration_reset");
+        press(kDown), wait(120), press(kDown), wait(120);  // Video Offset, the section's last row
         // PERFORMANCE & GRAPHICS -> Graphics Backend -> Audio Backend (the
-        // section's first rows, kept at their defaults) -> Screen Mode -> Resolution;
+        // section's first rows, kept at their defaults) -> Screen Mode -> Screen Fit (W12F-20) -> Resolution;
         // select opens its dropdown, down and select pick the next option.
-        for (int i = 0; i < 5; ++i) press(kDown), wait(120);
+        for (int i = 0; i < 6; ++i) press(kDown), wait(120);
         press(kX);
         wait(200);
         press(kDown), wait(120);
@@ -3823,8 +4013,8 @@ WalkDriver::WalkDriver(const std::string& scenario) : scenario_(scenario) {
         wait(300);
         check("enhanced_mode_clean");
         // MODES collapsed (a click on its title): Graphics Backend is the
-        // list's 11th row, hovered; the wheel moves past Audio Backend and
-        // Screen Mode to Resolution, scrolled into its place, and the small
+        // list's 11th row, hovered; the wheel moves past Audio Backend,
+        // Screen Mode and Screen Fit to Resolution, scrolled into its place, and the small
         // nudge after it keeps that focus (#51), so select opens its
         // dropdown, upward: 720p 180 units above the row.
         mouseAt(300, 190, 0);
@@ -3832,7 +4022,7 @@ WalkDriver::WalkDriver(const std::string& scenario) : scenario_(scenario) {
         wait(300);
         mouseAt(480, 523, 0);
         wait(200);
-        for (int i = 0; i < 3; ++i) mouseAt(480, 523, 5), wait(200);
+        for (int i = 0; i < 4; ++i) mouseAt(480, 523, 5), wait(200);
         wait(400);
         mouseAt(483, 525, 0);
         press(kX);  // the focused row's dropdown: Resolution's only if the nudge kept the focus
@@ -4489,7 +4679,7 @@ WalkDriver::WalkDriver(const std::string& scenario) : scenario_(scenario) {
 }
 
 std::string WalkDriver::startScreen() const {
-    if (scenario_ == "lose" || scenario_ == "pause" || scenario_ == "back" || scenario_ == "enhanced" || scenario_ == "cheats" ||
+    if (scenario_ == "lose" || scenario_ == "pause" || scenario_ == "back" || scenario_ == "enhanced" || scenario_ == "av_offsets" || scenario_ == "cheats" ||
         scenario_ == "mouse" || scenario_ == "gamepads" || scenario_ == "gamepads_pad" || scenario_ == "stickyaxis" ||
         scenario_ == "whammy_tail" || scenario_ == "practice" || scenario_ == "practice_menus" || scenario_ == "tutorial" || scenario_ == "tutorial1" || scenario_ == "tutorial2" ||
         scenario_ == "tutorial3" || scenario_ == "options" || scenario_ == "flaming_head" || scenario_ == "pad_unplugged" ||
@@ -4590,6 +4780,7 @@ void WalkDriver::poll(ui::UiManager& ui, double nowMs) {
             }
         }
         if (s.button == 3) ui.buttonDown(ui::kPad_Tri, 0), ui.buttonUp(ui::kPad_Tri, 0);
+        else if (s.button == 6) ui.mouseUp();  // the left button let go
         else if (s.button >= 4) ui.wheel(s.button == 4 ? -1 : 1);
         else ui.mouse(x, y, s.button == 1);
         ++step_, stepStart_ = -1;
@@ -4965,6 +5156,22 @@ void WalkDriver::runCheck(ui::UiManager& ui, const Step& s, double nowMs) {
         if (keepGoing) return (void)std::printf("  FAIL (kept going) %s\n", e.c_str()), pass();
         error_ = e, failed_ = done_ = true;
     };
+    if (s.screen.rfind("cs_scroll:", 0) == 0) {
+        // cs_scroll:<offset | most | mid>:<cursor row>: the Custom songs list (W12F-12).
+        ui::PanelObj* fp = ui.focusPanel();
+        float off = 0, most = 0;
+        int cur = -1;
+        if (!fp || !fp->listScroll(off, most, cur)) return fail("custom_scroll: no scrolling list on " + ui.currentScreen());
+        const std::string want = s.screen.substr(10);
+        const size_t colon = want.find(':');
+        const std::string w = want.substr(0, colon);
+        const int wantCur = std::atoi(want.c_str() + colon + 1);
+        const float wantOff = w == "most" ? most : w == "mid" ? most * 0.5f : float(std::atof(w.c_str()));
+        std::printf("  custom songs list: offset %.1f of %.1f, cursor %d (expected %.1f, %d)\n", off, most, cur, wantOff, wantCur);
+        if (most < 300) return fail("custom_scroll: too few rows to scroll (most " + std::to_string(int(most)) + ")");
+        if (std::fabs(off - wantOff) > 1 || cur != wantCur) return fail("custom_scroll: " + s.screen + " not met");
+        return pass();
+    }
     // The career rundown's checks (GD05-118 / 119: tests/walktest_career.cpp).
     {
         std::string err;
@@ -8105,6 +8312,39 @@ void WalkDriver::runCheck(ui::UiManager& ui, const Step& s, double nowMs) {
         if (SDL_Joystick* j = SDL_GetJoystickFromID(adapter_)) SDL_SetJoystickVirtualAxis(j, 6, -32768);
         return r == 1 ? pass() : fail("the moved adapter did not press right once");
     }
+    if (s.screen.rfind("title_within:", 0) == 0) {  // skip_intro: the title this soon after the start
+        const double most = std::atof(s.screen.c_str() + 13);
+        SDL_Log("walk: the title %.1f s after the start", nowMs / 1000);
+        if (nowMs > most) return fail("the title came after " + std::to_string(int(nowMs)) + " ms (the intro played?)");
+        ++step_, stepStart_ = -1;
+        return;
+    }
+    if (s.screen.rfind("set_enhanced:", 0) == 0) {  // set_enhanced:<key>=<value>: an Enhanced option set
+        const std::string kv = s.screen.substr(13);
+        const size_t eq = kv.find('=');
+        ui.host().setEnhancedValue(kv.substr(0, eq), eq == std::string::npos ? "" : kv.substr(eq + 1));
+        ++step_, stepStart_ = -1;
+        return;
+    }
+    if (s.screen.rfind("window:", 0) == 0) {  // window:<w>x<h>: the window made that size (points, windowed)
+        int w = 0, h = 0;
+        if (std::sscanf(s.screen.c_str() + 7, "%dx%d", &w, &h) != 2) return fail("bad " + s.screen);
+        ui.host().walkWindowSize(w, h);
+        ++step_, stepStart_ = -1;
+        return;
+    }
+    if (s.screen.rfind("screen_fit:", 0) == 0) {  // screen_fit:<fit|stretch>: the picture, the pointer mapping and the frame (W12F-20)
+        const std::string mode = s.screen.substr(11), bad = ui.host().screenFitCheck(mode);
+        if (!bad.empty()) return fail("screen fit " + mode + ":" + bad);
+        ++step_, stepStart_ = -1;
+        return;
+    }
+    if (s.screen == "no_splashes") {  // skip_intro: the menus start with no splash up
+        SDL_Log("walk: %s at the start (%.1f s)", ui.inSplashes() ? "a splash is up" : "no splash", nowMs / 1000);
+        if (ui.inSplashes()) return fail("a boot splash is up with Skip Intro on");
+        ++step_, stepStart_ = -1;
+        return;
+    }
     if (s.screen == "splashes_skipped") {
         if (!ui.inSplashes()) {
             SDL_Log("walk: splashes skipped (%.1f s)", nowMs / 1000);
@@ -8293,6 +8533,26 @@ void WalkDriver::runCheck(ui::UiManager& ui, const Step& s, double nowMs) {
         ++step_, stepStart_ = -1;
         return;
     }
+    if (s.screen == "pause_game_kept" || s.screen == "pause_game_gone") {
+        // W12F-03: the song loaded and game_screen up (current or pushed
+        // below the pause / confirm screens), or neither once quit.
+        std::string below;
+        bool game = ui.currentScreen() == "game_screen";
+        for (const ui::ScreenObj* b : ui.pushedScreens()) below += " " + b->name(), game = game || b->name() == "game_screen";
+        std::printf("  %s: screen %s, pushed:%s, song %s\n", s.screen.c_str(), ui.currentScreen().c_str(), below.empty() ? " none" : below.c_str(),
+                    ui.host().gameLoaded() ? "loaded" : "not loaded");
+        if (s.screen == "pause_game_kept")
+            return game && ui.host().gameLoaded() ? pass() : fail("the paused song is gone (" + ui.currentScreen() + ")");
+        return !game && !ui.host().gameLoaded() ? pass() : fail("the song is still up after QUIT");
+    }
+    if (s.screen == "song_restarted") {
+        // Held until the reloaded song's clock is back before its start (the intro).
+        if (ui.host().gameLoaded() && ui.host().gameTimeMs() < 0) {
+            std::printf("  song restarted: clock %.0f ms\n", ui.host().gameTimeMs());
+            return pass();
+        }
+        return nowMs - stepStart_ > s.ms ? fail("the song did not start again") : void();
+    }
     if (s.screen == "song_clock_running") {
         // Held until the song's clock reaches 0 (the intro shot over).
         if (ui.host().gameLoaded() && ui.host().gameTimeMs() >= 0) ++step_, stepStart_ = -1;
@@ -8400,6 +8660,9 @@ void WalkDriver::runCheck(ui::UiManager& ui, const Step& s, double nowMs) {
                 std::printf("  enhanced: reset %s %s\n", key, v.c_str());
                 if (v != "0") problems += std::string(problems.empty() ? "" : "; ") + key + " not reset (" + v + ")";
             }
+        } else if (w.rfind("enhanced_value:", 0) == 0) {  // enhanced_value:<key>=<value> (W12F-37)
+            const std::string kv = w.substr(15), key = kv.substr(0, kv.find('='));
+            want(key.c_str(), kv.substr(kv.find('=') + 1));
         } else if (w == "enhanced_changed") {
             want("internal_res", "480");
         } else if (w == "enhanced_graphics") {

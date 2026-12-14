@@ -3,9 +3,15 @@
 #include "script/natives_core.h"
 
 #include <SDL3/SDL_log.h>
+#include <SDL3/SDL_timer.h>
 
 #include <algorithm>
+#include <cmath>
 #include <cstdio>
+#include <cstring>
+#include <memory>
+#include <unordered_map>
+#include <vector>
 #include <string>
 
 #include "data/qbkey.h"
@@ -88,8 +94,33 @@ void addCoreNatives(Vm& vm) {
     vm.addNative("Wait", [](Vm& v, ScriptRun& run, qb::Struct& p) {
         const qb::Value* n = Vm::positional(p);
         float amount = Vm::number(n, 1);
-        if (Vm::flag(p, K("seconds")) || Vm::flag(p, K("second"))) run.waitUntilMs = v.clockMs() + double(amount) * 1000.0;
-        else run.waitFrames = std::max(1, int(amount + 0.5f));
+        if (Vm::flag(p, K("seconds")) || Vm::flag(p, K("second"))) {
+            // ignoreslomo: on the unscaled clock (boot.md 4.4). The duration
+            // truncated to whole ms first (seconds x 1000 toward zero, 4.7).
+            run.waitTrue = Vm::flag(p, K("ignoreslomo"));
+            // Our one script pass runs after the frame's clock step, so the
+            // start frame's delta counts at once (4.7, waits after the step).
+            const double ms = std::trunc(double(amount) * 1000.0);
+            run.waitLenS = float(ms * 0.001);
+            run.waitSumS = float((run.waitTrue ? v.trueFrameMs() : v.frameMs()) / 1000.0);
+        } else {
+            run.waitFrames = std::max(1, int(amount + 0.5f));
+        }
+        return true;
+    });
+    // SetSlomo <factor>: the slow-motion factor of the frames' delta time
+    // (boot.md 4.6; tutorials pause with 0.0 and wait ignoreslomo).
+    vm.addNative("SetSlomo", [](Vm& v, ScriptRun&, qb::Struct& p) {
+        if (const qb::Value* f = Vm::positional(p); f && (f->type == qb::Type::Float || f->type == qb::Type::Int)) v.setSlomo(f->number());
+        return true;
+    });
+    // SetSpawnInstanceLimits max = n management = ignore_spawn_request: a
+    // second start of the calling script does nothing (boot.md 4.4;
+    // Menu_Music_On's first line). Other management values: none on the disc.
+    vm.addNative("SetSpawnInstanceLimits", [](Vm& v, ScriptRun& run, qb::Struct& p) {
+        const qb::Value* m = Vm::param(p, K("management"));
+        if (!m || m->key != K("ignore_spawn_request") || run.frames.empty() || !run.frames.back().code) return true;
+        v.setSpawnLimit(run.frames.back().code->name, int(Vm::number(Vm::param(p, K("max")), 1)));
         return true;
     });
     // change <global> = value [C: the scripts' `change name = value`].
@@ -122,20 +153,10 @@ void addCoreNatives(Vm& vm) {
         v.logOnce("ScriptAssert in " + qbkey::name(run.name) + ": " + (s ? format(s->str, p, v) : std::string()));
         return true;
     });
-    // GetPlatform: platform = Xenon (the version this port follows).
-    // Except in create_overwrite_menu, whose Xenon case is empty [C script
-    // menu_memcard_messages.qb: case PS3 'OVERWRITING...', case Xenon nothing,
-    // default 'SAVING...' "Saving Content. Please don't turn off your
-    // console." (Xenon's create_save_menu text)]: every autosave after the
-    // first overwrites, and memcard_save_file's 3 s (memcard_wait_for_timer)
-    // showed no screen at all, black after each song (GD06-093). There the
-    // other platforms' default case answers (GH3 PC's) [I].
+    // GetPlatform -> platform = Xenon (boot.md 4.7), in every script
+    // (create_overwrite_menu's empty Xenon case: boot.md 4.8).
     vm.addNative("GetPlatform", [](Vm&, ScriptRun& run, qb::Struct&) {
-        if (!run.frames.empty() && run.frames.back().locals) {
-            const Frame& f = run.frames.back();
-            const bool overwrite = f.code && f.code->name == K("create_overwrite_menu");
-            Vm::set(*f.locals, K("platform"), Vm::makeKey(overwrite ? K("PC") : K("Xenon")));
-        }
+        if (!run.frames.empty() && run.frames.back().locals) Vm::set(*run.frames.back().locals, K("platform"), Vm::makeKey(K("Xenon")));
         return true;
     });
     vm.addNative("IsXenon", [](Vm&, ScriptRun&, qb::Struct&) { return true; });
@@ -252,10 +273,10 @@ void addCoreNatives(Vm& vm) {
         }
         return true;
     });
-    // GetTrueStartTime -> starttime (ms since boot) [I].
-    vm.addNative("GetTrueStartTime", [](Vm& v, ScriptRun& run, qb::Struct&) {
+    // GetTrueStartTime -> starttime: the real time in ms, not slowed (boot.md 4.7).
+    vm.addNative("GetTrueStartTime", [](Vm&, ScriptRun& run, qb::Struct&) {
         if (!run.frames.empty() && run.frames.back().locals)
-            Vm::set(*run.frames.back().locals, K("starttime"), Vm::makeInt(int32_t(v.clockMs())));
+            Vm::set(*run.frames.back().locals, K("starttime"), Vm::makeInt(int32_t(Vm::realMs())));
         return true;
     });
     vm.addNative("GetStartTime", [](Vm& v, ScriptRun& run, qb::Struct&) {
@@ -263,17 +284,16 @@ void addCoreNatives(Vm& vm) {
             Vm::set(*run.frames.back().locals, K("starttime"), Vm::makeInt(int32_t(v.clockMs())));
         return true;
     });
-    // GetTrueElapsedTime's one caller is guitar_startup's legal-screen wait,
-    // a loop without a Wait until 6000 ms (the 360 draws the loading screen
-    // from another thread meanwhile) [C script guitar_startup]. Here the VM
-    // clock stands still within a frame, so the loop spun to the step's
-    // budget every frame (~70 ms: the legal screen ran at ~12 fps): the
-    // call yields the script to the next frame [I].
-    vm.addNative("GetTrueElapsedTime", [](Vm& v, ScriptRun& run, qb::Struct& p) {
-        const float start = Vm::number(Vm::param(p, K("starttime")), 0);
+    // GetTrueElapsedTime starttime = t -> elapsedtime: real ms since t
+    // (boot.md 4.7). Its one caller is guitar_startup's legal-screen wait, a
+    // loop without a Wait: it runs to its end within the call, as on the
+    // console (boot.md 2.12, 4.4), the legal screen kept on the screen
+    // meanwhile (Vm::onNative). A 0.5 ms sleep per call spares the CPU.
+    vm.addNative("GetTrueElapsedTime", [](Vm&, ScriptRun& run, qb::Struct& p) {
+        const double start = Vm::number(Vm::param(p, K("starttime")), 0);
+        SDL_DelayNS(500000);
         if (!run.frames.empty() && run.frames.back().locals)
-            Vm::set(*run.frames.back().locals, K("elapsedtime"), Vm::makeInt(int32_t(v.clockMs() - start)));
-        run.waitFrames = 1;
+            Vm::set(*run.frames.back().locals, K("elapsedtime"), Vm::makeInt(int32_t(int64_t(Vm::realMs()) - int64_t(start))));
         return true;
     });
     vm.addNative("GetElapsedTime", [](Vm& v, ScriptRun& run, qb::Struct& p) {
@@ -282,13 +302,27 @@ void addCoreNatives(Vm& vm) {
             Vm::set(*run.frames.back().locals, K("elapsedtime"), Vm::makeInt(int32_t(v.clockMs() - start)));
         return true;
     });
-    // Random numbers: GetRandomValue name = n a = lo b = hi [integer].
+    // GetRandomValue name = n a = lo b = hi [integer] (boot.md 4.7, stage.md
+    // 2.2): integer: a, b swapped when a > b, a + a generator A draw over
+    // b - a + 1 values. Else k = a draw over R values, R the
+    // resolution (default 1000; its parameter's name is not in boot.md:
+    // `resolution` [I], unused on the disc), n = a + (b - a) k / (R - 1), a float.
     vm.addNative("GetRandomValue", [](Vm& v, ScriptRun& run, qb::Struct& p) {
         const qb::Value* n = Vm::param(p, K("name"));
-        const float a = Vm::number(Vm::param(p, K("a")), 0), b = Vm::number(Vm::param(p, K("b")), 1);
         if (!n || run.frames.empty() || !run.frames.back().locals) return false;
-        const float r = a + (b - a) * float(v.rng()() % 100000) / 100000.0f;
-        Vm::set(*run.frames.back().locals, n->key, Vm::flag(p, K("integer")) ? Vm::makeInt(int32_t(r + 0.5f)) : Vm::makeFloat(r));
+        if (Vm::flag(p, K("integer"))) {
+            // a + one draw of generator A with n = b - a + 1 (stage.md 2.2).
+            int64_t a = int64_t(Vm::number(Vm::param(p, K("a")), 0)), b = int64_t(Vm::number(Vm::param(p, K("b")), 1));
+            if (a > b) std::swap(a, b);
+            Vm::set(*run.frames.back().locals, n->key, Vm::makeInt(int32_t(a + v.genA().draw(int32_t(b - a + 1)))));
+        } else {
+            // The float form's draw: one draw of generator A with n = R
+            // (the count of steps; how the console draws it: UNKNOWN).
+            const float a = Vm::number(Vm::param(p, K("a")), 0), b = Vm::number(Vm::param(p, K("b")), 1);
+            const int64_t r = std::max<int64_t>(2, int64_t(Vm::number(Vm::param(p, K("resolution")), 1000)));
+            const int64_t k = v.genA().draw(int32_t(r));
+            Vm::set(*run.frames.back().locals, n->key, Vm::makeFloat(a + (b - a) * float(k) / float(r - 1)));
+        }
         return true;
     });
     // PermuteArray array = a newarrayname = n: a shuffled copy of a as the
@@ -446,12 +480,135 @@ void addCoreNatives(Vm& vm) {
         };
         return true;
     });
+    // The data buffers (the replay recorder: guitar_startup's AllocateDataBuffer
+    // name = replay; gem_scroller's ClearDataBuffer and DataBufferPut*; the
+    // replay menu's restart_gem_scroller {replay = <file>}: ReadDataBuffer, then
+    // DataBufferGet* in the order they were put; playback_timer's
+    // DataBufferGetFloat) [C scripts]. A named byte buffer with one write and
+    // one read cursor: a put appends, a get reads the next value into the
+    // caller's <int> / <float> / <checksum> and fails past the end [I: the
+    // layout is the port's, 4 big-endian bytes per value; `bytes = n` (the
+    // difficulty checksums, 16) takes n bytes, the key in the first 4].
+    // ReadDataBuffer loads a file of that layout (none is written: the console
+    // build's replays never left the dev kit) and fails when there is none.
+    struct DataBuffer {
+        std::vector<uint8_t> data;
+        size_t read = 0;
+    };
+    auto buffers = std::make_shared<std::unordered_map<uint32_t, DataBuffer>>();
+    auto bufName = [](const qb::Struct& p) {
+        const qb::Value* n = Vm::param(p, K("name"));
+        return n && (n->type == qb::Type::Key || n->type == qb::Type::KeyPtr) ? n->key : 0u;
+    };
+    auto slot = [](const qb::Struct& p) {
+        const qb::Value* b = Vm::param(p, K("bytes"));
+        return b ? std::max<size_t>(4, size_t(std::max(0.0f, b->number()))) : size_t(4);
+    };
+    vm.addNative("AllocateDataBuffer", [buffers, bufName](Vm&, ScriptRun&, qb::Struct& p) {
+        (*buffers)[bufName(p)] = DataBuffer{};
+        return true;
+    });
+    vm.addNative("ClearDataBuffer", [buffers, bufName](Vm&, ScriptRun&, qb::Struct& p) {
+        (*buffers)[bufName(p)] = DataBuffer{};
+        return true;
+    });
+    auto put = [buffers, bufName, slot](qb::Struct& p, uint32_t bits) {
+        DataBuffer& b = (*buffers)[bufName(p)];
+        const size_t n = slot(p);
+        for (int i = 3; i >= 0; --i) b.data.push_back(uint8_t(bits >> (8 * i)));
+        b.data.resize(b.data.size() + (n - 4), 0);
+    };
+    auto value = [](const qb::Struct& p) { return Vm::param(p, K("value")); };
+    vm.addNative("DataBufferPutInt", [put, value](Vm&, ScriptRun&, qb::Struct& p) {
+        const qb::Value* v = value(p);
+        put(p, uint32_t(int32_t(v ? v->number() : 0)));
+        return true;
+    });
+    vm.addNative("DataBufferPutFloat", [put, value](Vm&, ScriptRun&, qb::Struct& p) {
+        const qb::Value* v = value(p);
+        const float f = v ? v->number() : 0.0f;
+        uint32_t bits = 0;
+        std::memcpy(&bits, &f, 4);
+        put(p, bits);
+        return true;
+    });
+    vm.addNative("DataBufferPutChecksum", [put, value](Vm&, ScriptRun&, qb::Struct& p) {
+        const qb::Value* v = value(p);
+        put(p, v && (v->type == qb::Type::Key || v->type == qb::Type::KeyPtr) ? v->key : 0u);
+        return true;
+    });
+    auto get = [buffers, bufName, slot](qb::Struct& p, uint32_t& bits) {
+        auto it = buffers->find(bufName(p));
+        if (it == buffers->end()) return false;
+        DataBuffer& b = it->second;
+        const size_t n = slot(p);
+        if (b.read + n > b.data.size()) return false;
+        bits = 0;
+        for (size_t i = 0; i < 4; ++i) bits = (bits << 8) | b.data[b.read + i];
+        b.read += n;
+        return true;
+    };
+    auto out = [](ScriptRun& run, uint32_t name, qb::Value v) {
+        if (run.frames.empty()) return;
+        if (!run.frames.back().locals) run.frames.back().locals = std::make_shared<qb::Struct>();
+        Vm::set(*run.frames.back().locals, name, std::move(v));
+    };
+    vm.addNative("DataBufferGetInt", [get, out](Vm&, ScriptRun& run, qb::Struct& p) {
+        uint32_t bits = 0;
+        if (!get(p, bits)) return false;
+        out(run, K("int"), Vm::makeInt(int32_t(bits)));
+        return true;
+    });
+    vm.addNative("DataBufferGetFloat", [get, out](Vm&, ScriptRun& run, qb::Struct& p) {
+        uint32_t bits = 0;
+        if (!get(p, bits)) return false;
+        float f = 0;
+        std::memcpy(&f, &bits, 4);
+        out(run, K("float"), Vm::makeFloat(f));
+        return true;
+    });
+    vm.addNative("DataBufferGetChecksum", [get, out](Vm&, ScriptRun& run, qb::Struct& p) {
+        uint32_t bits = 0;
+        if (!get(p, bits)) return false;
+        out(run, K("checksum"), Vm::makeKey(bits));
+        return true;
+    });
+    vm.addNative("ReadDataBuffer", [buffers, bufName](Vm&, ScriptRun&, qb::Struct& p) {
+        const qb::Value* f = Vm::param(p, K("filename"));
+        if (!f || f->type != qb::Type::String || f->str.empty()) return false;
+        std::FILE* fp = std::fopen(f->str.c_str(), "rb");
+        if (!fp) return false;
+        DataBuffer b;
+        uint8_t chunk[4096];
+        for (size_t n; (n = std::fread(chunk, 1, sizeof chunk, fp)) > 0;) b.data.insert(b.data.end(), chunk, chunk + n);
+        std::fclose(fp);
+        (*buffers)[bufName(p)] = std::move(b);
+        return true;
+    });
+    // The cutscene destroy list (CreateParticleSystem_WithScript without a pos,
+    // DestroyFlexibleParticleSystem, DestroyParticleSystem_Editor): while a
+    // cutscene plays, the systems it makes are listed to be destroyed when
+    // it ends. Cutscenes are the engine's .cut player (CutsceneFinished,
+    // cutscene_infos.pak), which no script of this game starts: every career
+    // "cutscene" is a transition table (research cutscenes_r11 Q1) [C
+    // scripts]. So the list is never active and the systems live as made;
+    // Add / Remove keep it should one ever be [I].
+    auto destroyList = std::make_shared<std::vector<uint32_t>>();
+    vm.addNative("CutsceneDestroyListActive", [](Vm&, ScriptRun&, qb::Struct&) { return false; });
+    vm.addNative("AddToCutsceneDestroyList", [destroyList, bufName](Vm&, ScriptRun&, qb::Struct& p) {
+        if (const uint32_t n = bufName(p)) destroyList->push_back(n);
+        return true;
+    });
+    vm.addNative("RemoveFromCutsceneDestroyList", [destroyList, bufName](Vm&, ScriptRun&, qb::Struct& p) {
+        destroyList->erase(std::remove(destroyList->begin(), destroyList->end(), bufName(p)), destroyList->end());
+        return true;
+    });
     // Memory and profiling calls of the console build: nothing to do on PC.
     for (const char* n : {"MemInitHeap", "PushMemProfile", "PopMemProfile", "StopRendering", "StartRendering",
                           "MemPushContext", "MemPopContext", "AddToStringLookup", "DisplayLoadingScreen", "hideloadingscreen",
                           "SetButtonEventMappings", "ToggleMetrics", "SetScreenMode", "InitCOIM", "ProcessorMgr_Init", "PassMgr_Init",
                           "RegisterProcessorGroupDesc", "RegisterPassGroupDesc", "RegisterCompositeObjectDesc", "InitAnimCompressTable",
-                          "InitAnimSystem", "InitLightManager", "engineconfig", "LaunchViewer", "AllocateDataBuffer", "InitAtoms",
+                          "InitAnimSystem", "InitLightManager", "engineconfig", "LaunchViewer", "InitAtoms",
                           "ScreenElementSystemInit", "SetShadowRenderingFlags", "SetShadowMapParams", "SetShadowProjectionTexture",
                           "SetDynamicShadowIntensity", "SetModelLightsFadeTime", "MemCardSystemInitialize", "AddEditableList"})
         vm.addNative(n, [](Vm&, ScriptRun&, qb::Struct&) { return true; });

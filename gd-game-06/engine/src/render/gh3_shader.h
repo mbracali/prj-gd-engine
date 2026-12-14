@@ -58,6 +58,7 @@ struct ObjectConstants {
 };
 
 enum : int {
+    kRegLightMapOverlay = 134,       // g_lightMapOverlayScale
     kRegShadowLightIntensity = 137,  // g_shLightShadowIntensity
     kRegDistanceLodScaler = 138,     // g_distanceLODScaler
     kRegShadowDir = 140,             // g_shadowDirWorldSpace
@@ -78,7 +79,11 @@ struct LightIn {
     gfx::Vec3 pos, dir{0, -1, 0};  // dir: where the light shines
     gfx::Vec3 color{1, 1, 1};      // lightcolor (0..1), not scaled
     float intensity = 1, specular = 1, shadow = 1;
-    float attA = 0, attB = -2000;  // point / spot: attenend^2, 1 / (attenend^2 - attenstart^2 + 0.0001)
+    // Directional / ambient: A 0, B -2000 (a factor of 1 beyond ~1.8 cm);
+    // point / spot: attenend^2, 1 / (fl(attenend^2) - attenstart^2 + 0.0001)
+    // with the subtraction fused (negative when start == end: lights nothing).
+    float attA = 0, attB = -2000;
+    uint32_t name = 0;             // the light's node name (dev logs)
     bool dynamic = false;          // a candidate everywhere (no box)
     bool shadowLight = false;      // ranked x 50000
     gfx::Vec3 boxCenter, boxHalf{1e9f, 1e9f, 1e9f};
@@ -94,8 +99,11 @@ bool groupLights(uint32_t lightGroup, uint32_t objectGroup);
 // The light registers (c176..c191) of an object at `p` (a mesh: its
 // bounding sphere's centre; a model: its origin): 823DA990's light set and
 // 823DB168's upload [C]. The candidates are the lights whose box holds `p`
-// (and the dynamic ones), at most 32 in order, ranked by luminance x
-// intensity x attenuation (x 50000 for shadow lights); the first
+// (and the dynamic ones after them), at most 32, in the given (node) order,
+// scored by luminance x intensity x attenuation (x 50000 for shadow
+// lights) and ranked by an exchange sort that stops after position 0 when
+// nothing was swapped (so a list led by its top score stays in node
+// order: research/lighting_r2_answers.md 1.3-1.4); the first
 // directional / point light is the key light (c177..c179, not in the SH),
 // the next three take the specular slots (c180..c185) and go into the L1
 // spherical harmonics (4/17, 8/17 l) with every other directional, point
@@ -103,6 +111,8 @@ bool groupLights(uint32_t lightGroup, uint32_t objectGroup);
 // lights sum into c176; a prt light adds its own coeff0..3 x intensity to
 // the SH (no slot).
 void lightObject(const LightIn* lights, size_t count, const gfx::Vec3& p, ObjectConstants& out);
+// The key light's name of this thread's last lightObject (0: none; dev logs).
+uint32_t lastKeyLight();
 
 // The band's dynamic shadow for one frame (VenueStage::shadowPass), as the
 // DynamicShadowReciever shaders read it [C: the microcode, 822B6E08]:
@@ -110,7 +120,7 @@ void lightObject(const LightIn* lights, size_t count, const gfx::Vec3& p, Object
 // Direct3D clip space), g_sampShadowMap0 / 1 (s14 / s15), g_shadowMapSize
 // (c143.x / .y: cascade 0's / 1's texels), g_shadowMapConstants (c141: zw =
 // the camera distance where the shadow fades out, smoothstepped) and
-// g_shadowLevel (c142.zw: light = lit x (1 - i) + i). A pixel takes cascade
+// g_shadowLevel (c142.zw = (i, 1 - i): light = lit x i + 1 - i [M]). A pixel takes cascade
 // 0 where its coordinates are inside that map (0 < u, v < 1, depth < 1),
 // else cascade 1.
 struct DynamicShadow {
@@ -131,8 +141,27 @@ struct DynamicShadow {
         return s;
     }
 };
-// c141..c151 for a camera's `view` (world -> view) when `s` is on.
+// c134 (always) and c140..c151 for a camera's `view` (world -> view) when `s` is on.
 void setShadowGlobals(Globals& g, const DynamicShadow& s, const gfx::Mat4& view);
+
+// The engine's global shadow direction S (where the shadow light shines):
+// (-1, -1, 1) / sqrt 3 at startup; changed only by SetShadowDir /
+// SetShadowDirFromLight (z_Fenway, z_JPPlay, z_Nipmuc's
+// Reset_Transition_FXandLighting, the soundcheck scripts), never reset
+// between venues; the receivers read c140 = (-S, 1)
+// [M: research/floor_r5_answers.md Q1].
+gfx::Vec3 shadowDir();
+// Stored only when it differs from the current S by more than an epsilon.
+void setShadowDir(const gfx::Vec3& s);
+// SetShadowDirFromLight: the light's facing direction (a light with a
+// target: normalize(target - position); no venue light has one).
+void setShadowDirFromLight(const gfx::Vec3& lightDir);
+// SetShadowDir {heading pitch} (degrees): the direction built from heading
+// and pitch, negated.
+void setShadowDirHeadingPitch(float headingDeg, float pitchDeg);
+// SetLightMapOverlayParams {cutofflow cutoffhigh}: c134.z / .w (each only
+// when given); c134 starts at (2, 2, -0.2, 0.3) and no script calls it [M].
+void setLightMapOverlayParams(const float* cutoffLow, const float* cutoffHigh);
 
 // One translated template.
 struct Program {

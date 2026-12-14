@@ -3,19 +3,26 @@
 #include "ui/ui_system.h"
 
 #include <SDL3/SDL_log.h>
+#include <SDL3/SDL_surface.h>
 
 #include <algorithm>
+#include <cstddef>
+#include <cstdio>
+#include <filesystem>
+#include <fstream>
 #include <functional>
 #include <iterator>
 #include <cctype>
 #include <cmath>
 #include <exception>
+#include <system_error>
 #include <unordered_set>
 
 #include "data/disc.h"
 #include "data/pak.h"
 #include "data/qbkey.h"
 #include "render/canvas.h"
+#include "render/rmath.h"
 #include "render/texture_cache.h"
 #include "script/vm.h"
 #include "ui/ui_movies.h"
@@ -41,7 +48,7 @@ uint32_t K(const char* s) { return qbkey::key(s); }
 // mode in World Tour's front end. The port ships no online, so any menu item
 // whose handler tree reaches one of these is greyed + not_focusable (the
 // original's demo_mode_disable pattern), matching gd01..gd03/gd10. Grounded in
-// the disc scripts (scripts\guitar\guitar_main_menu.qb, scripts\guitar\menu\
+// the disc scripts (scripts\guitar\guitar_main_menu.qb, scripts\guitar\menu/
 // menu_jam.qb): ONLINE = main_menu_select_online (-> uistate_net_setup,
 // require_live = 1); DOWNLOADS/DLC store = main_menu_select_downloads
 // (-> uistate_downloads); GHTunes upload/download = jam_picked_ghtunes
@@ -1421,6 +1428,110 @@ bool UiSystem::drawViewport(Canvas& c, uint32_t viewport) {
     return true;
 }
 
+// GD07_MENU_SPRITE_DUMP=<dir>: when a menu screen settles, writes each of its
+// sprites to <dir> as <NNN>__<id>__<texture>.bmp in render order (000 is drawn
+// first, i.e. at the bottom; the highest number is on top), with a manifest.txt.
+// A development aid for re-ordering a screen's sprites: look at the files, rename
+// them into the wanted order, and the new numbers say the wanted draw order.
+// Each sprite is rendered on its own into a native-size target (the sampler
+// decodes any texture format, so compressed sprites work) over a grey backing
+// and read back. Text and plain-colour fills have no texture: manifest only.
+struct DumpEntry {
+    const Element* e;
+    float z, x0, y0, x1, y1;
+};
+static std::string sanitizeName(const std::string& s) {
+    std::string o;
+    o.reserve(s.size());
+    for (char ch : s) o += (std::isalnum(static_cast<unsigned char>(ch)) || ch == '_' || ch == '-') ? ch : '_';
+    return o.empty() ? std::string("unnamed") : o;
+}
+static void dumpMenuSprites(const std::string& parentDir, Canvas& c, gfx::RenderDevice& dev, TextureCache& tex, const std::vector<DumpEntry>& order) {
+    namespace fs = std::filesystem;
+    std::error_code ec;
+    // Each settled screen goes in its own subfolder so screens never overwrite
+    // one another; the subfolder is named by the sprite count (the main menu is
+    // the busy one) and a running sequence.
+    static int seq = 0;
+    char sub[48];
+    std::snprintf(sub, sizeof sub, "screen_%02d_%03zu_sprites", seq++, order.size());
+    const std::string dir = parentDir + "/" + sub;
+    fs::create_directories(dir, ec);
+    const gfx::TargetId savedTarget = dev.currentTarget();
+    int vx = 0, vy = 0, vw = 0, vh = 0;
+    dev.currentViewport(vx, vy, vw, vh);
+    const gfx::ProgramId prog = c.renderer().canvasProgram();
+    gfx::VertexLayout layout;
+    layout.stride = uint16_t(sizeof(Vertex));
+    layout.attribs[0] = {gfx::kAttribPos, 3, gfx::AttribType::Float, uint16_t(offsetof(Vertex, x))};
+    layout.attribs[1] = {gfx::kAttribUv, 2, gfx::AttribType::Float, uint16_t(offsetof(Vertex, u))};
+    layout.attribs[2] = {gfx::kAttribColor, 4, gfx::AttribType::UNorm8, uint16_t(offsetof(Vertex, r))};
+    const gfx::BufferId buf = dev.createBuffer(gfx::BufferKind::Vertex, 6 * sizeof(Vertex), nullptr, true);
+    std::string manifest = "# GD07 menu sprite render order. NNN = order drawn, 000 first (bottom), highest on top.\n";
+    size_t n = 0, images = 0;
+    for (const DumpEntry& de : order) {
+        const Element& e = *de.e;
+        const std::string name = e.id ? qbkey::name(e.id) : std::string("unnamed");
+        const std::string type = qbkey::name(e.type);
+        const std::string texname = e.texture ? qbkey::name(e.texture) : std::string("-");
+        char idx[8];
+        std::snprintf(idx, sizeof idx, "%03zu", n);
+        gfx::TextureId tid;
+        int tw = 0, th = 0;
+        if (e.type == kSprite && e.texture) {
+            tid = tex.find(e.texContext, e.texture);
+            tex.size(e.texContext, e.texture, tw, th);
+        }
+        bool dumped = false;
+        if (tid && tw > 0 && th > 0) {
+            std::string err;
+            if (const gfx::TargetId tgt = dev.createTarget(tw, th, false, err)) {
+                dev.setTarget(tgt);
+                dev.setViewport(0, 0, tw, th);
+                const float grey[4] = {0.5f, 0.5f, 0.5f, 1.0f};
+                dev.clear(grey, false);
+                const float W = float(tw), H = float(th);
+                const Vertex q[6] = {
+                    {0, 0, 0, 0, 0, 255, 255, 255, 255}, {W, 0, 0, 1, 0, 255, 255, 255, 255}, {W, H, 0, 1, 1, 255, 255, 255, 255},
+                    {0, 0, 0, 0, 0, 255, 255, 255, 255}, {W, H, 0, 1, 1, 255, 255, 255, 255}, {0, H, 0, 0, 1, 255, 255, 255, 255},
+                };
+                dev.updateBuffer(buf, 0, q, sizeof q);
+                const gfx::Mat4 proj = gfx::Mat4::ortho2D(0, W, 0, H);
+                gfx::DrawCall call;
+                call.program = prog;
+                call.layout = &layout;
+                call.vertices = buf;
+                call.count = 6;
+                call.state.blend = true;
+                call.state.src = gfx::BlendFactor::SrcAlpha;
+                call.state.dst = gfx::BlendFactor::InvSrcAlpha;
+                call.textures[0] = tid;
+                call.samplers[0] = {gfx::Filter::Linear, gfx::Wrap::Clamp, 0.0f};
+                call.uniforms[0] = {proj.m, sizeof proj.m, 0};
+                dev.draw(call);
+                if (SDL_Surface* s = dev.readTarget(tgt, tw, th)) {
+                    const std::string path = dir + "/" + idx + "__" + sanitizeName(name) + "__" + sanitizeName(texname) + ".bmp";
+                    SDL_SaveBMP(s, path.c_str());
+                    SDL_DestroySurface(s);
+                    dumped = true, ++images;
+                }
+                dev.destroyTarget(tgt);
+            }
+        }
+        char line[640];
+        std::snprintf(line, sizeof line, "%s  z=%.3f  %-16s id=%-28s texture=%-24s rect=(%.0f,%.0f,%.0f,%.0f)%s\n", idx, double(de.z),
+                      type.c_str(), name.c_str(), texname.c_str(), double(de.x0), double(de.y0), double(de.x1), double(de.y1),
+                      dumped ? "" : "  [no image: text or plain fill]");
+        manifest += line;
+        ++n;
+    }
+    dev.destroyBuffer(buf);
+    dev.setTarget(savedTarget);
+    dev.setViewport(vx, vy, vw, vh);
+    std::ofstream(dir + "/manifest.txt") << manifest;
+    SDL_Log("GD07_MENU_SPRITE_DUMP: %zu items (%zu images) -> %s", n, images, dir.c_str());
+}
+
 void UiSystem::draw(Canvas& c) {
     // Menus lay out their children first (unless locked).
     if (!drawOnly_) {
@@ -1554,6 +1665,51 @@ void UiSystem::draw(Canvas& c) {
     std::stable_sort(items.begin(), items.end(), [](const Item& l, const Item& r) {
         return l.z < r.z || (l.z == r.z && l.e->listSeq > r.e->listSeq);
     });
+    // GD07_MENU_SPRITE_DUMP: when the screen's sprite set settles, dump it in
+    // this (final, on-screen) render order. Done before drawing, so the dump's
+    // own scratch targets never touch the frame that reaches the window.
+    static const char* const kDumpDir = SDL_getenv("GD07_MENU_SPRITE_DUMP");
+    if (kDumpDir && !drawOnly_) {
+        std::vector<DumpEntry> dumpOrder;
+        dumpOrder.reserve(items.size());
+        size_t sig = 1469598103934665603ull;  // FNV-1a over id/type/z, to detect a settled screen
+        for (const Item& it : items) {
+            if (it.shadowPass) continue;
+            const Element& e = *it.e;
+            const bool visual = e.type == kSprite || ((e.type == kText || e.type == kTextBlock) && !e.text.empty());
+            if (!visual) continue;
+            dumpOrder.push_back({&e, it.z, it.cx, it.cy, it.cx + e.w * it.wsx, it.cy + e.h * it.wsy});
+            for (uint32_t v : {e.id, e.type, uint32_t(std::max(0.0f, it.z) * 1000.0f)}) sig = (sig ^ v) * 1099511628211ull;
+        }
+        static size_t stableSig = 0, lastDumpedSig = 0;
+        static int stableCount = 0;
+        if (sig == stableSig) ++stableCount;
+        else stableSig = sig, stableCount = 1;
+        if (stableCount == 2 && sig != lastDumpedSig && !dumpOrder.empty()) {
+            lastDumpedSig = sig;
+            dumpMenuSprites(kDumpDir, c, dev_, tex_, dumpOrder);
+        }
+    }
+    static const bool uitree = SDL_getenv("GD07_UITREE") != nullptr;  // dev aid: dump visible elements + parent chain
+    if (uitree && !drawOnly_) {
+        static int dumped = 0;
+        size_t visN = 0;
+        for (const Item& it : items) if (!it.shadowPass) ++visN;
+        if (dumped < 4 && visN > 15) {
+            ++dumped;
+            SDL_Log("=== ui tree dump %d: %zu visible ===", dumped, visN);
+            for (const Item& it : items) {
+                if (it.shadowPass) continue;
+                const Element& el = *it.e;
+                const bool visual = el.type == kSprite || ((el.type == kText || el.type == kTextBlock) && !el.text.empty());
+                if (!visual) continue;
+                std::string chain;
+                for (const Element* p = el.parent; p; p = p->parent) chain += " < " + qbkey::name(p->id);
+                SDL_Log("  z=%.1f id=%s type=%u tex=%s%s%s", double(it.z), qbkey::name(el.id).c_str(), el.type, qbkey::name(el.texture).c_str(),
+                        el.text.empty() ? "" : (" text='" + el.text + "'").c_str(), chain.c_str());
+            }
+        }
+    }
     for (const Item& it : items) {
         const Element& e = *it.e;
         const uint8_t alpha = uint8_t(std::clamp(float(e.rgba[3]) * it.wa, 0.0f, 255.0f));

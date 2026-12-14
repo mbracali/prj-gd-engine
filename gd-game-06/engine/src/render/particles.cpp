@@ -7,6 +7,7 @@
 
 #include <algorithm>
 #include <cmath>
+#include <complex>
 #include <cstddef>
 #include <cstdlib>
 #include <cstring>
@@ -19,6 +20,7 @@
 #include "data/texture.h"
 #include "data/venue.h"
 #include "render/camera.h"
+#include "render/gh3_shader.h"
 #include "render/rmath.h"
 #include "render/venue_lights.h"
 #include "script/natives_core.h"
@@ -127,13 +129,15 @@ bool Particles::start(const Disc& disc, const Globals& g, const venue::Venue& v,
     for (const ChartEvent& e : chart.lightshow)
         if (e.note == 56) pyroTimes_.push_back(double(e.time) - offsetMs_);
     std::sort(pyroTimes_.begin(), pyroTimes_.end());
-    // Drum_iterator_CFunc (0x821121D8): drum note 36 launches drumkick_left,
-    // 48 drumkick_right, as it reaches them drum_anim_lead_time early (the
-    // arms' lead, render/band_anim.cpp) [C]; the speakers' Venue_PulseDrum*
-    // then wait drum_kick_anim_delay (0.2 s) and pulse [C script].
-    kicks_.clear(), kickAt_ = 0;
+    // The drum iterator: drum note 36 broadcasts drumkick_left, 48
+    // drumkick_right, kickevent_lead_time (185 ms) before the note (it waits
+    // drum_anim_lead_time - kickevent_lead_time after reaching the note
+    // drum_anim_lead_time early) [M: lab, anim round 3 answers 1.4]; the
+    // speakers' Venue_PulseDrum* then wait drum_kick_anim_delay (0.2 s) and
+    // pulse [C data: the scripts].
+    kicks_.clear(), kickAt_ = 0, gemOffsetMs_ = 0;
     {
-        const double lead = qbInt(g, K("drum_anim_lead_time"), 150);
+        const double lead = qbInt(g, K("kickevent_lead_time"), 185);
         for (const ChartEvent& e : chart.drums)
             if (e.note == 36 || e.note == 48) kicks_.push_back({double(e.time) - lead, K(e.note == 36 ? "drumkick_left" : "drumkick_right")});
         std::sort(kicks_.begin(), kicks_.end());
@@ -158,8 +162,32 @@ bool Particles::start(const Disc& disc, const Globals& g, const venue::Venue& v,
     // CreateParticleSystem name = id pos = ... params_script = ... groupid =
     // (Z_Party_Pyro's lantern sparks): the same emitter, named [C script; I:
     // the name and group only matter to its destroy calls, none in a song].
+    // Named and grouped (DestroyParticlesByGroupID below); with ObjID = a
+    // zone node and no pos, at that node and moving with it (z_HOF's
+    // firework rockets on z_HOF_GFX_FX_Fireworks_LaunchBox_01, which
+    // obj_movetopos lifts 17 m in 1 s) [C scripts z_HOF_Encore_FireworkLaunch01..04].
     vm_->addNative("CreateParticleSystem", [this](qs::Vm&, qs::ScriptRun&, qb::Struct& p) {
-        create(vec(qs::Vm::param(p, K("pos")), {}), qs::Vm::param(p, K("params_script")), vmTime_);
+        const qb::Value* pv = qs::Vm::param(p, K("pos"));
+        const uint32_t obj = keyOf(qs::Vm::param(p, K("ObjID")));
+        const venue::Node* node = !pv && obj ? v_->node(obj) : nullptr;
+        const size_t before = systems_.size();
+        create(node ? node->pos : vec(pv, {}), qs::Vm::param(p, K("params_script")), vmTime_);
+        if (systems_.size() == before) return true;
+        System& s = systems_.back();
+        s.name = keyOf(qs::Vm::param(p, K("name"))), s.group = keyOf(qs::Vm::param(p, K("groupID")));
+        if (node) s.node = obj;
+        return true;
+    });
+    vm_->addNative("DestroyParticlesByGroupID", [this](qs::Vm&, qs::ScriptRun&, qb::Struct& p) {
+        const uint32_t g = keyOf(qs::Vm::param(p, K("groupID")));
+        if (!g) return true;
+        // ifEmpty = 1: no new particles, gone when the last one is (as `destroy ifempty`) [I].
+        if (qs::Vm::number(qs::Vm::param(p, K("ifEmpty")), 0) != 0) {
+            for (System& s : systems_)
+                if (s.group == g) s.p.lifetime = std::max(0.0f, std::min(s.p.lifetime, float((vmTime_ - s.start) / 1000.0 - s.p.delay)));
+        } else {
+            destroyGroup(g);
+        }
         return true;
     });
     // SetShadowDirFromLight name = <light> (z_soundcheck's node scripts, the
@@ -184,10 +212,47 @@ bool Particles::start(const Disc& disc, const Globals& g, const venue::Venue& v,
         run.waitFor = [this] { return !camMorphDone || camMorphDone(vmTime_); };
         return true;
     });
-    for (const char* n : {"CameraCuts_SetHandCamParams", "enable_crowd_models_cfunc", "CameraCuts_CalcTime", "CameraCuts_WaitScript"})
+    // ccam_freeze: the camera stays where it is, unlocked [I: as the menus']; every
+    // venue script that calls it cuts with ccam_domorph next (the Aerosmith
+    // entrance's last shot), so nothing is drawn of the frozen pose.
+    // The hand cam: CameraCuts_SetHandCamParams {amplitudeposition
+    // amplituderotation} runs as the script it is (guitar_cameras.qb):
+    // ccam_enablehandcam {shakeenabled driftenabled}, then
+    // ccam_sethandcamparams with the motion / drift signals the director
+    // already holds (stage.md R2-5) and the two amplitudes, which differ by
+    // caller (z_MaxsKC_Camera_Encore 0.05 / -0.08 from its first shot on,
+    // CameraCuts_HandCamSmooth 0.05 / -0.08 or 0.01 / -0.01 while zooming)
+    // [C scripts].
+    vm_->addNative("ccam_enablehandcam", [this](qs::Vm&, qs::ScriptRun&, qb::Struct& p) {
+        auto flag = [&](const char* n) {
+            const qb::Value* v = qs::Vm::param(p, K(n));
+            return v && (v->type == qb::Type::Key || v->type == qb::Type::KeyPtr) ? v->key == K("true") : v && v->number() != 0;
+        };
+        if (camHandCam) camHandCam(flag("shakeenabled"), flag("driftenabled"), vmTime_);
+        return true;
+    });
+    vm_->addNative("ccam_sethandcamparams", [this](qs::Vm&, qs::ScriptRun&, qb::Struct& p) {
+        auto amp = [&](const char* n, float d) {
+            const qb::Value* v = qs::Vm::param(p, K(n));
+            const qb::Value* a = v && v->type == qb::Type::Struct && v->st ? v->st->find(K("amplitude")) : nullptr;
+            return a ? a->number() : d;
+        };
+        if (camHandCamParams) camHandCamParams(amp("amplitudeposition", 0.24f), amp("amplituderotation", -0.384f));
+        return true;
+    });
+    for (const char* n : {"enable_crowd_models_cfunc", "CameraCuts_CalcTime", "CameraCuts_WaitScript", "ccam_freeze"})
         vm_->addNative(n, [](qs::Vm&, qs::ScriptRun&, qb::Struct&) { return true; });
-    vm_->addNative("IsCreated", [this](qs::Vm&, qs::ScriptRun&, qb::Struct& p) {
-        const qb::Value* n = qs::Vm::positional(p);
+    // The node is the call's first unnamed value (`IsCreated <nodeName>`):
+    // a key, which Vm::positional skips as a flag. With positional the
+    // SafeCreate guard never passed and SafeCreate never created anything
+    // (z_MaxsKC's encore flares, #214).
+    auto nodeArg = [](const qb::Struct& p) -> const qb::Value* {
+        for (const qb::Item& it : p.items)
+            if (it.name == 0) return &it.value;
+        return nullptr;
+    };
+    vm_->addNative("IsCreated", [this, nodeArg](qs::Vm&, qs::ScriptRun&, qb::Struct& p) {
+        const qb::Value* n = nodeArg(p);
         const venue::Node* node = n ? v_->node(keyOf(n)) : nullptr;
         if (!node) return false;
         // Create / Kill by the zone's scripts (SafeCreate / SafeKill) override createdatstart.
@@ -195,8 +260,8 @@ bool Particles::start(const Disc& disc, const Globals& g, const venue::Venue& v,
         return node->createdAtStart;
     });
     // IsInNodeArray <node> (SafeCreate's guard): the zone has that node [C scripts].
-    vm_->addNative("IsInNodeArray", [this](qs::Vm&, qs::ScriptRun&, qb::Struct& p) {
-        const qb::Value* n = qs::Vm::positional(p);
+    vm_->addNative("IsInNodeArray", [this, nodeArg](qs::Vm&, qs::ScriptRun&, qb::Struct& p) {
+        const qb::Value* n = nodeArg(p);
         return n && v_->node(keyOf(n)) != nullptr;
     });
     addObjectNatives();
@@ -222,8 +287,21 @@ bool Particles::start(const Disc& disc, const Globals& g, const venue::Venue& v,
         const qb::Value* n = qs::Vm::param(p, K("name"));
         return n && n->key == K("FlashBS");
     };
-    vm_->addNative("ScreenFX_AddFXInstance", [this, fxParams, isFlash](qs::Vm&, qs::ScriptRun&, qb::Struct& p) {
-        if (!isFlash(p)) return true;
+    // Any other instance on the venue viewport (z_MaxsKC_Encore_ScreenFX, a
+    // bright_sat with colour mixes): kept by name until removed; VenueStage
+    // runs it after the TOD's [C scripts z_MaxsKC_Encore_FX_AddBlueScreenFX].
+    auto fxName = [](const qb::Struct& p) {
+        const qb::Value* n = qs::Vm::param(p, K("name"));
+        return n ? n->key : 0u;
+    };
+    auto fxFind = [this](uint32_t name) {
+        return std::find_if(fxInstances_.begin(), fxInstances_.end(), [name](const auto& e) { return e.first == name; });
+    };
+    vm_->addNative("ScreenFX_AddFXInstance", [this, fxParams, isFlash, fxName, fxFind](qs::Vm&, qs::ScriptRun&, qb::Struct& p) {
+        if (!isFlash(p)) {
+            if (const uint32_t n = fxName(p); n && fxFind(n) == fxInstances_.end()) fxInstances_.emplace_back(n, p);
+            return true;
+        }
         double time = 0;
         fxParams(p, flash_.b1, flash_.c1, time);
         flash_.on = true, flash_.b0 = flash_.b1, flash_.c0 = flash_.c1, flash_.t0 = vmTime_, flash_.dur = 0;
@@ -240,24 +318,73 @@ bool Particles::start(const Disc& disc, const Globals& g, const venue::Venue& v,
         if (flash_.dur <= 0) flash_.b0 = b, flash_.c0 = c;
         return true;
     });
-    vm_->addNative("ScreenFX_RemoveFXInstance", [this, isFlash](qs::Vm&, qs::ScriptRun&, qb::Struct& p) {
+    vm_->addNative("ScreenFX_RemoveFXInstance", [this, isFlash, fxName, fxFind](qs::Vm&, qs::ScriptRun&, qb::Struct& p) {
         if (isFlash(p)) flash_.on = false;
+        else if (auto it = fxFind(fxName(p)); it != fxInstances_.end()) fxInstances_.erase(it);
         return true;
     });
-    vm_->addNative("ScreenFX_FXInstanceExists", [this, isFlash](qs::Vm&, qs::ScriptRun&, qb::Struct& p) { return isFlash(p) && flash_.on; });
+    vm_->addNative("ScreenFX_FXInstanceExists", [this, isFlash, fxName, fxFind](qs::Vm&, qs::ScriptRun&, qb::Struct& p) {
+        return isFlash(p) ? flash_.on : fxFind(fxName(p)) != fxInstances_.end();
+    });
+    addLightNatives();
     vm_->addNative("ViewportExists", [](qs::Vm&, qs::ScriptRun&, qb::Struct&) { return true; });
-    vm_->addNative("Create", [this](qs::Vm&, qs::ScriptRun&, qb::Struct& p) {
-        if (const qb::Value* n = qs::Vm::param(p, K("name"))) {
-            visibility_[n->key] = 1;
-            // A particleobject created (z_wikker's Z_Wikker_Start_DinoFlames):
-            // it emits its emit_rate [C scripts; I: from the Create].
-            if (auto it = nodeEmitters_.find(n->key); it != nodeEmitters_.end() && !it->second.system)
-                setEmitRate(n->key, it->second.ownRate, vmTime_);
-        }
+    // CompositeObjectExists {name}: a band member of the venue's band (Band_PlaySimpleAnim's
+    // guard: the Rhythm member does not exist with one player) or a created node [C scripts].
+    vm_->addNative("CompositeObjectExists", [this](qs::Vm&, qs::ScriptRun&, qb::Struct& p) {
+        const qb::Value* n = qs::Vm::param(p, K("name"));
+        if (!n)
+            for (const qb::Item& it : p.items)
+                if (!it.name && (it.value.type == qb::Type::Key || it.value.type == qb::Type::KeyPtr)) n = &it.value;
+        if (!n) return false;
+        if (memberExists_ && memberExists_(n->key)) return true;
+        if (auto it = visibility_.find(n->key); it != visibility_.end()) return it->second != 0;
+        const venue::Node* node = v_->node(n->key);
+        return node && node->createdAtStart;
+    });
+    // CastToInteger <local> (SetLightIntensityOverTime's step count) [C script use].
+    vm_->addNative("CastToInteger", [](qs::Vm&, qs::ScriptRun& run, qb::Struct& p) {
+        const qb::Value* n = nullptr;
+        for (const qb::Item& it : p.items)
+            if (!it.name) n = &it.value;
+        if (!n || run.frames.empty() || !run.frames.back().locals) return false;
+        qb::Struct& l = *run.frames.back().locals;
+        if (const qb::Value* v = qs::Vm::param(l, n->key)) qs::Vm::set(l, n->key, qs::Vm::makeInt(int32_t(qs::Vm::number(v, 0))));
         return true;
     });
-    vm_->addNative("Kill", [this](qs::Vm&, qs::ScriptRun&, qb::Struct& p) {
-        if (const qb::Value* n = qs::Vm::param(p, K("name"))) visibility_[n->key] = 0, setEmitRate(n->key, 0, vmTime_);
+    // Create {name | prefix} / Kill {name | prefix}: the node, or every node
+    // whose name starts with the prefix (z_nipmuc_create_encorevan's
+    // `Create prefix = z_nipmuc_encorevan`: the static van and its 26
+    // speaker cones; the entrance FX's `Create prefix = FX_BandTrans`) [C
+    // scripts; S: research cutscenes_r11 Q1.2 B.1, D]. A node created later
+    // than the level's start runs its triggerscript then (the van's cones'
+    // Venue_PulseAny, the commander box's z_nipmuc_van_rumble) [C data; I: at
+    // the Create]; a killed node's scripts stop.
+    auto byPrefix = [this](const qb::Struct& p, auto&& fn) {
+        if (const qb::Value* n = qs::Vm::param(p, K("name"))) return fn(n->key);
+        const qb::Value* pre = qs::Vm::param(p, K("prefix"));
+        if (!pre) return;
+        std::string prefix = pre->type == qb::Type::String ? pre->str : qbkey::names().get(keyOf(pre));
+        std::transform(prefix.begin(), prefix.end(), prefix.begin(), [](unsigned char c) { return char(std::tolower(c)); });
+        if (prefix.empty()) return;
+        for (const venue::Node& nd : v_->nodes) {
+            std::string name = qbkey::names().get(nd.name);
+            std::transform(name.begin(), name.end(), name.begin(), [](unsigned char c) { return char(std::tolower(c)); });
+            if (name.compare(0, prefix.size(), prefix) == 0) fn(nd.name);
+        }
+    };
+    vm_->addNative("Create", [this, byPrefix](qs::Vm&, qs::ScriptRun&, qb::Struct& p) {
+        byPrefix(p, [this](uint32_t key) { createNode(key); });
+        return true;
+    });
+    vm_->addNative("Kill", [this, byPrefix](qs::Vm&, qs::ScriptRun& run, qb::Struct& p) {
+        byPrefix(p, [this, &run](uint32_t key) {
+            const bool wasCreated = visibility_.count(key) && visibility_[key] == 1;
+            visibility_[key] = 0, setEmitRate(key, 0, vmTime_);
+            const venue::Node* n = v_->node(key);
+            if (wasCreated && n && !n->createdAtStart)
+                for (auto& r : vm_->runs())
+                    if (r && r->object == key && r.get() != &run) vm_->kill(r->id);
+        });
         return true;
     });
     // The particleobject nodes (class particleobject, scriptreference = its
@@ -281,6 +408,8 @@ bool Particles::start(const Disc& disc, const Globals& g, const venue::Venue& v,
         const qb::Value* gp = (e.params.type == qb::Type::Key || e.params.type == qb::Type::KeyPtr) ? g_->find(e.params.key) : &e.params;
         const qb::Struct* gs = structOf(gp);
         e.ownRate = gs ? num(g_->field(*gs, K("emit_rate")), 0) : 0;
+        e.ownLifetime = gs ? num(g_->field(*gs, K("lifetime")), 0) : 0;
+        e.atStart = n.createdAtStart;
         nodeEmitters_[n.name] = e;
         if (n.createdAtStart) setEmitRate(n.name, e.ownRate, startMs);
     }
@@ -358,6 +487,150 @@ venue::Vec3 Particles::Motion::pos(double t) const {
     return {from[0] + (to[0] - from[0]) * u, from[1] + (to[1] - from[1]) * u, from[2] + (to[2] - from[2]) * u};
 }
 
+void Particles::addLightNatives() {
+    // The zones' transition / encore FX light natives (z_MaxsKC's encore
+    // lightning, the Aerosmith entrances; misc_fx.qb SetLightIntensityOverTime)
+    // on the venue's light show [C scripts; S: research cutscenes_r11 Q1.7, Q2].
+    // GD06_LIGHT_LOG=1 (development aid): each call logged.
+    static const bool log = SDL_getenv("GD06_LIGHT_LOG") != nullptr;
+    auto nameOf = [](const qb::Struct& p) {
+        const qb::Value* n = qs::Vm::param(p, K("name"));
+        return n ? keyOf(n) : 0u;
+    };
+    auto say = [this](const char* what, uint32_t name, float v, bool ok) {
+        if (log) SDL_Log("lights: %.0f ms %s %s %.2f%s", vmTime_, what, qbkey::names().get(name).c_str(), double(v), ok ? "" : " (no such light)");
+    };
+    vm_->addNative("EnableLight", [this, nameOf, say](qs::Vm&, qs::ScriptRun&, qb::Struct& p) {
+        const uint32_t n = nameOf(p);
+        say("EnableLight", n, 1, lightCtl_ && lightCtl_->setLightEnabled(n, true));
+        return true;
+    });
+    vm_->addNative("DisableLight", [this, nameOf, say](qs::Vm&, qs::ScriptRun&, qb::Struct& p) {
+        const uint32_t n = nameOf(p);
+        say("DisableLight", n, 0, lightCtl_ && lightCtl_->setLightEnabled(n, false));
+        return true;
+    });
+    vm_->addNative("SetLightIntensity", [this, nameOf, say](qs::Vm&, qs::ScriptRun&, qb::Struct& p) {
+        const uint32_t n = nameOf(p);
+        const float i = num(qs::Vm::param(p, K("intensity")), 0);
+        say("SetLightIntensity", n, i, lightCtl_ && lightCtl_->setLightIntensity(n, i, vmTime_));
+        return true;
+    });
+    // GetLightIntensity {name}: <i> = its intensity now (SetLightIntensityOverTime reads <i>) [C script].
+    vm_->addNative("GetLightIntensity", [this, nameOf](qs::Vm&, qs::ScriptRun& run, qb::Struct& p) {
+        float i = 0;
+        if (!lightCtl_ || !lightCtl_->lightIntensity(nameOf(p), vmTime_, i)) return false;
+        if (!run.frames.empty() && run.frames.back().locals) qs::Vm::set(*run.frames.back().locals, K("i"), qs::Vm::makeFloat(i));
+        return true;
+    });
+    // SetLightColor {name r g b}: 0..255 a channel [C scripts: the entrance FX].
+    vm_->addNative("SetLightColor", [this, nameOf, say](qs::Vm&, qs::ScriptRun&, qb::Struct& p) {
+        const uint32_t n = nameOf(p);
+        const venue::Vec3 c{num(qs::Vm::param(p, K("r")), 255) / 255.0f, num(qs::Vm::param(p, K("g")), 255) / 255.0f,
+                            num(qs::Vm::param(p, K("b")), 255) / 255.0f};
+        say("SetLightColor", n, c[0], lightCtl_ && lightCtl_->setLightColor(n, c, vmTime_));
+        return true;
+    });
+    vm_->addNative("PushWorldLights", [this](qs::Vm&, qs::ScriptRun&, qb::Struct&) {
+        if (lightCtl_) lightCtl_->pushWorldLights();
+        if (log) SDL_Log("lights: %.0f ms PushWorldLights", vmTime_);
+        return true;
+    });
+    vm_->addNative("PopWorldLights", [this](qs::Vm&, qs::ScriptRun&, qb::Struct&) {
+        if (lightCtl_) lightCtl_->popWorldLights();
+        if (log) SDL_Log("lights: %.0f ms PopWorldLights", vmTime_);
+        return true;
+    });
+    vm_->addNative("EnableLightGroup", [this, nameOf, say](qs::Vm&, qs::ScriptRun&, qb::Struct& p) {
+        const uint32_t n = nameOf(p);
+        if (lightCtl_ && n) lightCtl_->enableGroup(n);
+        say("EnableLightGroup", n, 1, true);
+        return true;
+    });
+    vm_->addNative("DisableLightGroup", [this, nameOf, say](qs::Vm&, qs::ScriptRun&, qb::Struct& p) {
+        const uint32_t n = nameOf(p);
+        if (lightCtl_ && n) lightCtl_->disableGroup(n);
+        say("DisableLightGroup", n, 0, true);
+        return true;
+    });
+    // SetShadowDir {heading pitch} (degrees): the global shadow direction
+    // [M: research floor_r6 Q5; gh3shader::setShadowDirHeadingPitch].
+    vm_->addNative("SetShadowDir", [](qs::Vm&, qs::ScriptRun&, qb::Struct& p) {
+        gh3shader::setShadowDirHeadingPitch(num(qs::Vm::param(p, K("heading")), 0), num(qs::Vm::param(p, K("pitch")), 0));
+        return true;
+    });
+    // ChangeNodeFlag {<flag> <0|1>} / GetNodeFlag {<flag>} / NodeFlagExists
+    // {<flag>}: the node flags (createdonprogress / createdfromvariable) the
+    // light show and the venue's nodes are created by [C scripts z_MaxsKC_CreateJack, Load_Venue].
+    auto flagArgs = [](const qb::Struct& p, uint32_t& flag, int& value) {
+        flag = 0, value = -1;
+        for (const qb::Item& it : p.items) {
+            if (it.name) continue;
+            if (!flag && (it.value.type == qb::Type::Key || it.value.type == qb::Type::KeyPtr)) flag = it.value.key;
+            else if (it.value.type == qb::Type::Int || it.value.type == qb::Type::Float) value = it.value.number() != 0 ? 1 : 0;
+        }
+    };
+    vm_->addNative("ChangeNodeFlag", [this, flagArgs](qs::Vm&, qs::ScriptRun&, qb::Struct& p) {
+        uint32_t f = 0;
+        int v = -1;
+        flagArgs(p, f, v);
+        if (lightCtl_ && f && v >= 0) lightCtl_->setFlag(f, v != 0);
+        if (log) SDL_Log("lights: %.0f ms ChangeNodeFlag %s %d", vmTime_, qbkey::names().get(f).c_str(), v);
+        return true;
+    });
+    vm_->addNative("GetNodeFlag", [this, flagArgs](qs::Vm&, qs::ScriptRun&, qb::Struct& p) {
+        uint32_t f = 0;
+        int v = -1;
+        flagArgs(p, f, v);
+        return show_ && f && show_->flag(f);
+    });
+    vm_->addNative("NodeFlagExists", [this, flagArgs](qs::Vm&, qs::ScriptRun&, qb::Struct& p) {
+        uint32_t f = 0;
+        int v = -1;
+        flagArgs(p, f, v);
+        if (!f || !v_) return false;
+        for (const venue::Node& n : v_->nodes)
+            if (n.createdOn == f) return true;
+        for (const venue::Light& l : v_->lights)
+            if (l.createdOn == f) return true;
+        return false;
+    });
+}
+
+void Particles::createNode(uint32_t key) {
+    static const bool plog = std::getenv("GD06_PARTICLES_LOG") != nullptr;
+    if (plog)
+        SDL_Log("particles: %.0f ms Create %s (%s)", vmTime_, qbkey::names().get(key).c_str(),
+                nodeEmitters_.count(key) ? "a particle object" : "not a particle object");
+    const bool already = visibility_.count(key) && visibility_[key] == 1;
+    visibility_[key] = 1;
+    // A particleobject created (z_wikker's Z_Wikker_Start_DinoFlames):
+    // it emits its emit_rate [C scripts; I: from the Create].
+    if (auto it = nodeEmitters_.find(key); it != nodeEmitters_.end() && !it->second.system) {
+        NodeEmitter& e = it->second;
+        setEmitRate(key, e.ownRate, vmTime_);
+        // One with a lifetime (z_MaxsKC's encore flares, lifetime
+        // 1): it emits for that long and is gone, so the next
+        // SafeCreate creates it again [S: research cutscenes_r11 Q2
+        // "they die by their own lifetime"; I: emission = the life].
+        // GD06_NODE_LIFETIME_LEGACY=1 (development aid): emits until killed, as before.
+        static const bool legacy = SDL_getenv("GD06_NODE_LIFETIME_LEGACY") != nullptr;
+        if (!legacy && !e.atStart && e.ownLifetime > 0 && e.system) {
+            for (System& s : systems_)
+                if (s.seed == e.system) s.p.lifetime = e.ownLifetime;
+            e.expires = true, e.expire = vmTime_ + double(e.ownLifetime) * 1000.0;
+        }
+        if (plog)
+            SDL_Log("particles: %.0f ms %s emits, lifetime %.2f s (until %.0f ms)", vmTime_, qbkey::names().get(key).c_str(), double(e.ownLifetime),
+                    e.expire);
+    }
+    // Its triggerscript, when created after the level's start.
+    const venue::Node* n = v_->node(key);
+    if (already || !n || n->createdAtStart || !n->st) return;
+    const uint32_t ts = keyOf(n->st->find(K("triggerscript")));
+    if (ts && vm_->code(ts)) vm_->spawnOn(ts, qb::Struct{}, key);
+}
+
 void Particles::addObjectNatives() {
     auto setLocal = [](qs::ScriptRun& run, uint32_t name, qb::Value v) {
         if (!run.frames.empty() && run.frames.back().locals) qs::Vm::set(*run.frames.back().locals, name, std::move(v));
@@ -366,9 +639,15 @@ void Particles::addObjectNatives() {
     // stage ped (the scripts' anim_command degenerateblend_addbranch and
     // timer_waitanimcomplete) [C scripts gameobj; I: the C anim tree].
     vm_->addNative("GameObj_PlayAnim", [this](qs::Vm&, qs::ScriptRun& run, qb::Struct& p) {
-        if (!animHook_ || !run.object) return true;
+        if (!run.object) return true;
+        // No stage peds in the zone (no hook): as an object that is not a
+        // ped (the hook's -1), the wait is one game frame. It was none, and
+        // crowd_play_adjusting_random_anims on z_Fenway's TRG_Ped_Crowd
+        // (begin ... GameObj_PlayAnim / GameObj_WaitAnimFinished ... repeat)
+        // looped the VM's whole instruction budget at every step: ~8 ms of
+        // every frame, the frame rate under 60 (GD06 #198) [I].
         const uint32_t anim = keyOf(qs::Vm::param(p, K("Anim")));
-        const double len = animHook_(run.object, anim, qs::Vm::number(qs::Vm::param(p, K("blendduration")), -1), vmTime_);
+        const double len = animHook_ ? animHook_(run.object, anim, qs::Vm::number(qs::Vm::param(p, K("blendduration")), -1), vmTime_) : -1.0;
         animEnd_[run.object] = vmTime_ + std::max(kStepMs, len);
         return true;
     });
@@ -447,6 +726,12 @@ void Particles::addObjectNatives() {
     // scripts' use; I: the units, the Euler order, the pivot = the node].
     vm_->objectCall = [this](qs::Vm&, qs::ScriptRun& run, uint32_t obj, uint32_t method, qb::Struct& p, bool& handled) -> bool {
         const venue::Node* node = v_->node(obj);
+        // A band member (not a node): the venue's band (setBandHooks).
+        if (!node && memberCall_ && memberExists_ && memberExists_(obj)) {
+            handled = true;
+            memberCall_(obj, method, p, vmTime_);
+            return true;
+        }
         handled = node != nullptr;
         if (!node) return false;
         const double t = vmTime_;
@@ -708,6 +993,7 @@ void Particles::setEmitRate(uint32_t node, float rate, double t) {
     for (System& s : systems_)
         if (e.system && s.seed == e.system) s.p.lifetime = float(std::max(0.0, (t - s.start) / 1000.0 - double(s.p.delay)));
     e.system = 0;
+    e.expires = false;
     if (rate <= 0) return;
     create(e.pos, &e.params, t, rate);
     if (!systems_.empty()) e.system = systems_.back().seed;
@@ -781,6 +1067,22 @@ void Particles::create(const venue::Vec3& pos, const qb::Value* params, double t
     // Type: flat 82427360, textureribbontrail 82427E08 (drawn), flatribbontrail
     // 82427A00 (none on the disc's swirls; drawn flat here) [C 824283D0].
     p.ribbon = keyOf(f("Type")) == K("textureribbontrail");
+    if (keyOf(f("Type")) == K("v")) {
+        p.vee = true;
+        p.radiate = f("elevspread") != nullptr && f("sweepspread") != nullptr;
+        const venue::Vec3 dr = vec(f("depthrange"), {0.1f, 0.1f, 0});
+        p.d0 = dr[0], p.d1 = dr[1];
+        const qb::Struct* ps = structOf(f("params"));
+        if (ps && keyOf(f("updatescript")) == K("starPower_Butterflies")) {
+            // The script's own defaults, then the system's params.
+            auto pn = [&](const char* n, float d) { return num(g_->field(*ps, K(n)), d); };
+            Params::SizeCycle& c = p.cycle;
+            c.on = true;
+            c.sMinW = pn("sMinW", 1.0f), c.sMaxW = pn("sMaxW", 0.4f), c.eMinW = pn("eMinW", 0.0f), c.eMaxW = pn("eMaxW", 0.0f);
+            c.sMinH = pn("sMinH", 0.05f), c.sMaxH = pn("sMaxH", 0.1f), c.eMinH = pn("eMinH", 0.2f), c.eMaxH = pn("eMaxH", 0.02f);
+            c.cycleTime = pn("cycleTime", 0.5f), c.updateTime = std::max(1.0f / 60.0f, pn("updateTime", 0.05f));
+        }
+    }
     p.history = std::max(0, int(num(f("history"), 0)));
     {
         const venue::Vec3 rv = vec(f("rotvel"), {});
@@ -907,7 +1209,33 @@ void Particles::destroyGroup(uint32_t group) {
     systems_.erase(std::remove_if(systems_.begin(), systems_.end(), [&](const System& s) { return s.group == group; }), systems_.end());
 }
 
+void Particles::schedule(uint32_t script, const qb::Struct& params, double at) {
+    Scheduled e{at, script, params};
+    auto it = std::upper_bound(scheduled_.begin(), scheduled_.end(), at, [](double a, const Scheduled& s) { return a < s.at; });
+    scheduled_.insert(it, std::move(e));
+}
+
 void Particles::step(double t) {
+    // The transition table's entries due by this step.
+    size_t due = 0;
+    while (due < scheduled_.size() && scheduled_[due].at <= t) ++due;
+    if (due) {
+        std::vector<Scheduled> now(std::make_move_iterator(scheduled_.begin()), std::make_move_iterator(scheduled_.begin() + std::ptrdiff_t(due)));
+        scheduled_.erase(scheduled_.begin(), scheduled_.begin() + std::ptrdiff_t(due));
+        static const bool log = std::getenv("GD06_TRANSITION_LOG") != nullptr;
+        for (const Scheduled& e : now) {
+            if (log) SDL_Log("transition: %.0f ms %s", t, qbkey::names().get(e.script).c_str());
+            vm_->spawn(e.script, e.params);
+        }
+    }
+    // A Create'd node's lifetime over: killed (IsCreated false again).
+    for (auto& [node, e] : nodeEmitters_)
+        if (e.expires && t >= e.expire) {
+            e.expires = false, e.system = 0, e.rate = 0;
+            visibility_[node] = 0;
+            static const bool plog = std::getenv("GD06_PARTICLES_LOG") != nullptr;
+            if (plog) SDL_Log("particles: %.0f ms %s's lifetime is over", t, qbkey::names().get(node).c_str());
+        }
     // The performance changes (LightShow_SetParams performance=...: the
     // mapping's transitions.performance scripts) and pyro notes at their times.
     while (perf_ && perfAt_ < perf_->changes.size() && perf_->changes[perfAt_].first <= t) {
@@ -935,6 +1263,12 @@ void Particles::step(double t) {
     vm_->update(kStepMs);
 }
 
+void Particles::setGemOffset(double ms) {
+    const double delta = ms - gemOffsetMs_;
+    gemOffsetMs_ = ms;
+    for (size_t i = kickAt_; i < kicks_.size(); ++i) kicks_[i].first -= delta;
+}
+
 void Particles::advance(double ms) {
     if (!vm_) return;
     while (vmTime_ + kStepMs <= ms) {
@@ -943,6 +1277,38 @@ void Particles::advance(double ms) {
     }
     systems_.erase(std::remove_if(systems_.begin(), systems_.end(), [&](const System& s) { return s.end() < ms; }), systems_.end());
 }
+
+namespace {
+// starPower_Butterflies (the Type v particles' updatescript), its float
+// arithmetic step by step: the size it last set `t` seconds after it started
+// (one setparticlesize, then a wait of updateTime, repeated) [C data: the script].
+void butterflySize(const Particles::Params::SizeCycle& c, double t, float r, float& sw, float& ew, float& sh, float& eh) {
+    const float numSteps = float(int(c.cycleTime / c.updateTime));
+    const float sWStep = 2.0f * (c.sMaxW - c.sMinW) / numSteps, eWStep = 2.0f * (c.eMaxW - c.eMinW) / numSteps;
+    const float sHStep = 2.0f * (c.sMaxH - c.sMinH) / numSteps, eHStep = 2.0f * (c.eMaxH - c.eMinH) / numSteps;
+    const float f = 0.1f * (r * 10.0f) * numSteps;  // 0.1 x random_range (0, 10) x numSteps
+    float sCurW = c.sMinW + f * sHStep, eCurW = c.eMinW + f * sHStep, sCurH = c.sMinH + f * sHStep, eCurH = c.eMinH + f * sHStep;
+    float factor = 1.0f;
+    // `Wait updateTime Seconds` on 60 Hz game frames, the start frame's delta
+    // counted at once (natives_core.cpp Wait): 0.05 s resumes 2 frames later,
+    // so a step every 2 frames, the top held 4 frames, a 0.4 s cycle [M: lab,
+    // steps of 2-3 frames, the top held about 4, a 0.4-0.5 s period].
+    const float dt = 1.0f / 60.0f;
+    int frames = 0;
+    for (float sum = dt; sum < c.updateTime && frames < 600; sum += dt) ++frames;
+    const double step = double(std::max(1, frames)) / 60.0;
+    const long n = std::min<long>(long(std::max(0.0, t) / step) + 1, 100000);
+    for (long k = 0; k < n; ++k) {
+        if (sCurH < c.sMinH || eCurH < c.eMinH) {
+            sCurW = c.sMinW, eCurW = c.eMinW, sCurH = c.sMinH, eCurH = c.eMinH, factor = -factor;
+        } else if (sCurH > c.sMaxH || eCurH > c.eMaxH) {
+            sCurW = c.sMaxW, eCurW = c.eMaxW, sCurH = c.sMaxH, eCurH = c.eMaxH, factor = -factor;
+        }
+        sw = sCurW, ew = eCurW, sh = sCurH, eh = eCurH;
+        sCurW += factor * sWStep, eCurW += factor * eWStep, sCurH += factor * sHStep, eCurH += factor * eHStep;
+    }
+}
+}  // namespace
 
 void Particles::draw(const venue::CamPose& cam, double ms) {
     lastQuads = 0;
@@ -983,9 +1349,17 @@ void Particles::draw(const venue::CamPose& cam, double ms) {
         const Params& p = s.p;
         const double age = (ms - s.start) / 1000.0 - p.delay;
         if (age < 0) continue;
+        // The updatescript's current size, the same for every particle.
+        float cyW0 = p.w0, cyW1 = p.w1, cyH0 = p.h0, cyH1 = p.h1;
+        if (p.cycle.on) butterflySize(p.cycle, (ms - s.start) / 1000.0, rnd(s.seed, 0, 14), cyW0, cyW1, cyH0, cyH1);
         Batch b{p.texture, p.additive, p.blend, p.burn, p.alphaCut, verts.size(), 0};
         venue::Vec3 base = s.pos;
         if (s.member && !(bonePos && bonePos(s.member, s.bone, base))) continue;
+        if (s.node && v_)
+            if (gfx::Mat4 d; nodeMotion(s.node, ms, d)) {
+                const venue::Vec3 w = base;
+                for (int r = 0; r < 3; ++r) base[size_t(r)] = d.at(r, 0) * w[0] + d.at(r, 1) * w[1] + d.at(r, 2) * w[2] + d.at(r, 3);
+            }
         // The burst at the start, then emit_rate a second for `lifetime` [I];
         // Enhanced > Particles 2x: twice as many of both.
         const int burst = int(float(p.burst) * density);
@@ -1028,6 +1402,34 @@ void Particles::draw(const venue::CamPose& cam, double ms) {
             const float at = float(a);
             // The particle's place and velocity at age `at` (the ribbons walk back through it).
             auto place = [&](const float at, venue::Vec3& pos, venue::Vec3& vel) {
+                if (p.radiate) {
+                    // Type v (the Star Power wings; the hearts / bats / butterflies
+                    // share the emitter and the wind): `$radiate` with elevspread
+                    // (90, 90) is a ring around the emit target (horizontal for
+                    // up), the sweep uniform; the spawn offset lies on the
+                    // velocity's line (signed, 0.05-0.61 m), -0.43..+0.61 m
+                    // vertically. No gravity: the per-particle wind is a ~5 m/s^2
+                    // horizontal force 147 degrees from the heading, turning at
+                    // 2.1-3.5 rad/s, and a_y = 0.593 - 0.1375 v_y [M: lab, round 4
+                    // answers Q3; I: this closed form fitted to the numbers].
+                    const float sweep = 6.2831853f * rnd(s.seed, uint64_t(i), 5);
+                    const float cs = std::cos(sweep), sn = std::sin(sweep);
+                    const float spd = p.speedMin + (p.speedMax - p.speedMin) * rnd(s.seed, uint64_t(i), 6);
+                    const float off = -0.25f + 0.86f * rnd(s.seed, uint64_t(i), 7);
+                    const float up = -0.45f + 1.05f * rnd(s.seed, uint64_t(i), 8);
+                    const float om = 2.1f + 1.4f * rnd(s.seed, uint64_t(i), 11);
+                    const float amag = 4.9f + 0.4f * rnd(s.seed, uint64_t(i), 12);
+                    const std::complex<float> I(0, 1), v0(cs * spd, sn * spd);
+                    const std::complex<float> A = amag * std::polar(1.0f, sweep + 2.57f), k = A / (I * om);
+                    const std::complex<float> e = std::polar(1.0f, om * at);
+                    const std::complex<float> hv = v0 + k * (e - 1.0f);
+                    const std::complex<float> hp = std::complex<float>(cs * off, sn * off) + v0 * at + k * ((e - 1.0f) / (I * om) - at);
+                    constexpr float kC = 0.593f, kD = 0.1375f;
+                    const float ek = std::exp(-kD * at);
+                    pos = {base[0] + hp.real(), base[1] + up + (kC / kD) * (at - (1.0f - ek) / kD), base[2] + hp.imag()};
+                    vel = {hv.real(), (kC / kD) * (1.0f - ek), hv.imag()};
+                    return;
+                }
                 for (size_t k = 0; k < 3; ++k) {
                     vel[k] = vdir[k] * speed + p.force[k] * at;
                     pos[k] = p0[k] + vdir[k] * speed * at + 0.5f * p.force[k] * at * at;
@@ -1159,6 +1561,36 @@ void Particles::draw(const venue::CamPose& cam, double ms) {
                     for (int j : {0, 1, 2, 0, 2, 3}) verts.push_back(q[j]);
                     nearP = farP, nearX = X, vNear = vFar;
                     ++ribbonSegments;
+                }
+                continue;
+            }
+            if (p.vee) {
+                // The hinge: world up, `depth` tall, centred on the particle;
+                // the tips: +-width / 2 along world x, `height` back along -z
+                // (the V opens away from the stage front); white, the red
+                // from the texture [M: lab; I: the size terms, see Params].
+                const float W = cyW0 + tl * (cyW1 - cyW0);
+                const float D = cyH0 + tl * (cyH1 - cyH0);
+                const float H = p.d0 + tl * (p.d1 - p.d0);
+                static const bool veeLog = std::getenv("GD06_VEE_LOG") != nullptr;  // development aid
+                if (veeLog && i == contLo)
+                    SDL_Log("vee %.0f ms: particle %d at (%.2f %.2f %.2f) age %.2f W %.3f D %.3f H %.3f alpha %d cam (%.2f %.2f %.2f)", ms, i, pos[0], pos[1],
+                            pos[2], at, W, D, H, int(c8[3]), cam.pos[0], cam.pos[1], cam.pos[2]);
+                for (int wing = 0; wing < 2 && verts.size() / 6 < kMaxParticles; ++wing) {
+                    const float tx = (wing == 0 ? 0.5f : -0.5f) * W;
+                    // Corners: hinge top (u 0, v 1), tip top (0, 0), tip bottom (1, 0), hinge bottom (1, 1).
+                    const venue::Vec3 cp[4] = {{pos[0], pos[1] + 0.5f * H, pos[2]},
+                                               {pos[0] + tx, pos[1] + 0.5f * H, pos[2] - D},
+                                               {pos[0] + tx, pos[1] - 0.5f * H, pos[2] - D},
+                                               {pos[0], pos[1] - 0.5f * H, pos[2]}};
+                    const float qu[4] = {0, 0, 1, 1}, qv[4] = {1, 0, 0, 1};
+                    PVtx q[4];
+                    for (int k = 0; k < 4; ++k) {
+                        for (size_t j = 0; j < 3; ++j) q[k].pos[j] = cp[k][j];
+                        std::memcpy(q[k].col, c8, 4);
+                        q[k].uv[0] = qu[k], q[k].uv[1] = qv[k];
+                    }
+                    for (int k : {0, 1, 2, 0, 2, 3}) verts.push_back(q[k]);
                 }
                 continue;
             }

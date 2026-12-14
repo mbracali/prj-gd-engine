@@ -8,16 +8,21 @@
 #include <cmath>
 #include <cstdio>
 #include <cstdlib>
+#include <cstring>
 #include <exception>
+#include <fstream>
 #include <memory>
 #include <string>
+#include <utility>
 #include <vector>
 
 #include "data/disc.h"
 #include "data/qbkey.h"
 #include "data/venue.h"
 #include "game/chart.h"
+#include "render/hud2d.h"
 #include "render/renderer.h"
+#include "render/venue_camera.h"
 #include "render/venue_stage.h"
 #include "script/globals.h"
 
@@ -151,9 +156,169 @@ bool same(const Sample& a, const Sample& b, std::string& why) {
     return true;
 }
 
+// Every venue of the disc: LevelZoneArray in its order, each entry's
+// LevelZones.<entry>.name (6 selectable, then viewer, credits, soundcheck --
+// debug only, still loaded: the credits song, the menus) [stage.md 1.1].
+std::vector<std::string> discVenues(const Globals& g) {
+    std::vector<std::string> out;
+    const qb::Value* arr = g.find(qbkey::key("LevelZoneArray"));
+    const qb::Value* zones = g.find(qbkey::key("LevelZones"));
+    if (!arr || arr->type != qb::Type::Array || !arr->arr || !zones || zones->type != qb::Type::Struct || !zones->st) return out;
+    for (const qb::Value& e : arr->arr->values) {
+        const qb::Value* entry = g.field(*zones->st, e.key);
+        const qb::Value* name = entry && entry->type == qb::Type::Struct && entry->st ? g.field(*entry->st, qbkey::key("name")) : nullptr;
+        if (name && name->type == qb::Type::String && std::find(out.begin(), out.end(), name->str) == out.end()) out.push_back(name->str);
+    }
+    return out;
+}
+
 }  // namespace
 
+// The HUD score bulbs at known runs (notes L-U3; co-op passes p1 + p2):
+// "A" = allwaylit_1..k, "H<i>" = halflit_i, "-" = none lit.
+int checkScoreBulbs() {
+    struct Case {
+        int run;
+        const char* want;
+    };
+    const Case cases[] = {{0, "-"},      {1, "H1"},      {2, "A1"},     {5, "A2 H3"},   {7, "A3 H4"},
+                          {9, "A4 H5"},  {10, "A5"},     {11, "H1"},    {19, "A4 H5"},  {20, "A5"},
+                          {21, "H1"},    {27, "A3 H4"},  {30, "A5"},    {31, "A5"},     {57, "A5"}};
+    int bad = 0;
+    for (const Case& c : cases) {
+        const ScoreBulbs b = scoreBulbs(c.run);
+        std::string got;
+        int k = 0;
+        while (k < 5 && (b.all >> k) & 1) ++k;
+        if (k) got = "A" + std::to_string(k);
+        for (int i = 0; i < 5; ++i)
+            if ((b.half >> i) & 1) got += (got.empty() ? "H" : " H") + std::to_string(i + 1);
+        if (got.empty()) got = "-";
+        if (got != c.want) ++bad, std::printf("venuetest: score bulbs: run %d: %s, want %s\n", c.run, got.c_str(), c.want);
+    }
+    std::printf("venuetest: score bulbs: %d of %zu runs as L-U3\n", int(std::size(cases)) - bad, std::size(cases));
+    std::fflush(stdout);
+    return bad;
+}
+
+// stage.md 2.5's lab camera records (<venue>_dreampolice_bot.jsonl: fov,
+// the rows before / after the screen offset): each record's offset is read
+// back from two components (sin Y = r2'.r0, sin P = r1'.r2), our
+// applyScreenOffset turns the pre rows by it, and all nine row components
+// must match the post rows (the lab fit: 5e-7; checked within 2e-6, as
+// the offset read back carries the records' rounding). The three V1 shots
+// (their first tape line, `tick`) must read back the disc's offsets to 3
+// decimals. No records: skipped.
+int checkScreenOffsetRecords() {
+    const char* home = SDL_getenv("HOME");
+    if (!home) return 0;
+    const std::string dir = std::string(home) + "/.local/share/gd-engine/tapes/gd06/stage/cam/";
+    struct V1Shot {
+        const char* venue;
+        int line;
+        float x, y;
+    };
+    const V1Shot v1[] = {{"z_hof", 873, -1.311f, 0.275f}, {"z_JPPlay", 7728, -0.382f, -0.462f}, {"z_MaxsKC", 4263, 0.000f, -0.922f}};
+    auto quatOf = [](const float r[3][3]) {
+        // R's columns are the rows r0, r1, r2 (rotate(q, e_i) = r_i).
+        const float m00 = r[0][0], m11 = r[1][1], m22 = r[2][2];
+        auto M = [&](int i, int j) { return r[j][i]; };  // M(i, j): row i, column j
+        venue::Quat q;
+        const float tr = m00 + m11 + m22;
+        if (tr > 0) {
+            const float s = std::sqrt(tr + 1.0f) * 2;
+            q = {(M(2, 1) - M(1, 2)) / s, (M(0, 2) - M(2, 0)) / s, (M(1, 0) - M(0, 1)) / s, 0.25f * s};
+        } else if (m00 > m11 && m00 > m22) {
+            const float s = std::sqrt(1.0f + m00 - m11 - m22) * 2;
+            q = {0.25f * s, (M(0, 1) + M(1, 0)) / s, (M(0, 2) + M(2, 0)) / s, (M(2, 1) - M(1, 2)) / s};
+        } else if (m11 > m22) {
+            const float s = std::sqrt(1.0f + m11 - m00 - m22) * 2;
+            q = {(M(0, 1) + M(1, 0)) / s, 0.25f * s, (M(1, 2) + M(2, 1)) / s, (M(0, 2) - M(2, 0)) / s};
+        } else {
+            const float s = std::sqrt(1.0f + m22 - m00 - m11) * 2;
+            q = {(M(0, 2) + M(2, 0)) / s, (M(1, 2) + M(2, 1)) / s, 0.25f * s, (M(1, 0) - M(0, 1)) / s};
+        }
+        return q;
+    };
+    auto floatsAfter = [](const std::string& l, const char* key, float* out, int n) {
+        size_t at = l.find(std::string("\"") + key + "\":");
+        if (at == std::string::npos) return false;
+        at = l.find_first_of("-0123456789", at + std::strlen(key) + 3);
+        for (int i = 0; i < n; ++i) {
+            if (at == std::string::npos) return false;
+            char* end = nullptr;
+            out[i] = std::strtof(l.c_str() + at, &end);
+            at = l.find_first_of("-0123456789", size_t(end - l.c_str()));
+        }
+        return true;
+    };
+    int bad = 0, records = 0, venues = 0;
+    bool v1Found[3] = {false, false, false};  // a record of that gameplay tick reads back the disc's offset
+    double worst = 0;
+    for (const char* venueName : {"z_hof", "z_JPPlay", "z_MaxsKC"}) {
+        std::ifstream f(dir + venueName + "_dreampolice_bot.jsonl");
+        if (!f) continue;
+        ++venues;
+        std::string l;
+        int lineNo = 0;
+        while (std::getline(f, l)) {
+            ++lineNo;
+            float fov = 0, pre[16], post[16], applied = 1;
+            if (!floatsAfter(l, "fov", &fov, 1) || !floatsAfter(l, "pre", pre, 16) || !floatsAfter(l, "post", post, 16)) continue;
+            floatsAfter(l, "offset_applied", &applied, 1);
+            float r[3][3], rp[3][3];
+            for (int i = 0; i < 3; ++i)
+                for (int j = 0; j < 3; ++j) r[i][j] = pre[i * 4 + j], rp[i][j] = post[i * 4 + j];
+            auto dot = [](const float* a, const float* b) { return a[0] * b[0] + a[1] * b[1] + a[2] * b[2]; };
+            const float h = fov * 3.14159265f / 360.0f;
+            const float yaw = std::asin(std::clamp(dot(rp[2], r[0]), -1.0f, 1.0f));
+            const float pitch = std::asin(std::clamp(dot(rp[1], r[2]), -1.0f, 1.0f));
+            const float x = applied != 0 ? yaw / h : 0, y = applied != 0 ? pitch * venue::CameraDirector::aspect / h : 0;
+            // The lab's rows in our camera axes: r0 = -x, r1 = y, r2 = -z
+            // (render/venue_camera.cpp applyScreenOffset, issue #196).
+            float ro[3][3], rpo[3][3];
+            for (int i = 0; i < 3; ++i)
+                for (int j = 0; j < 3; ++j) {
+                    const float sg = i == 1 ? 1.0f : -1.0f;
+                    ro[i][j] = sg * r[i][j], rpo[i][j] = sg * rp[i][j];
+                }
+            const venue::Quat q = venue::CameraDirector::applyScreenOffset(quatOf(ro), fov, x, y);
+            double err = 0;
+            for (int i = 0; i < 3; ++i) {
+                venue::Vec3 e{0, 0, 0};
+                e[size_t(i)] = 1;
+                const venue::Vec3 row = venue::rotate(q, e);
+                for (int j = 0; j < 3; ++j) err = std::max(err, double(std::fabs(row[size_t(j)] - rpo[i][j])));
+            }
+            ++records, worst = std::max(worst, err);
+            if (err > 2e-6) {
+                if (++bad <= 5) std::printf("venuetest: screenoffset %s line %d: rows differ by %.2g (fov %.1f, offset %.4f, %.4f)\n", venueName, lineNo, err, fov, x, y);
+            }
+            float tick = -1;
+            floatsAfter(l, "tick", &tick, 1);
+            for (size_t k = 0; k < std::size(v1); ++k)
+                if (v1[k].venue == std::string(venueName) && int(tick) == v1[k].line && std::fabs(x - v1[k].x) <= 5e-4f &&
+                    std::fabs(y - v1[k].y) <= 5e-4f)
+                    v1Found[k] = true;
+        }
+    }
+    if (!venues) {
+        std::printf("venuetest: screenoffset: no lab camera records in %s (skipped)\n", dir.c_str());
+        return 0;
+    }
+    for (size_t k = 0; k < std::size(v1); ++k)
+        if (!v1Found[k]) {
+            ++bad;
+            std::printf("venuetest: screenoffset %s tick %d: no record reads back the disc's offset %.3f, %.3f\n", v1[k].venue, v1[k].line, v1[k].x, v1[k].y);
+        }
+    std::printf("venuetest: screenoffset: %d of %d lab camera records (%d venues) match stage.md 2.5 (worst %.2g)\n", records - bad, records, venues, worst);
+    std::fflush(stdout);
+    return bad;
+}
+
 int runVenueTest(const std::string& discPath) {
+    if (checkScoreBulbs()) return 1;
+    if (checkScreenOffsetRecords()) return 1;
     std::string error;
     auto disc = Disc::open(discPath, error);
     if (!disc) {
@@ -189,7 +354,8 @@ int runVenueTest(const std::string& discPath) {
 
     std::vector<std::string> zones;
     if (const char* z = SDL_getenv("GD06_VENUE")) zones.push_back(z);
-    else zones = venue::venueZones(g);
+    else zones = discVenues(g);
+    if (zones.empty()) zones = venue::venueZones(g);
 
     if (!SDL_Init(SDL_INIT_VIDEO)) {
         std::printf("venuetest: cannot start video: %s\n", SDL_GetError());
@@ -208,7 +374,24 @@ int runVenueTest(const std::string& discPath) {
     std::printf("venuetest: %s, %zu venues, %d frames at 60 and at 240 fps from %.0f ms\n", song.c_str(), zones.size(), frames, drawAt);
     // The most of the band's lit texels allowed to be acne-prone (GD06-119).
     constexpr double kAcneMaxPct = 10.0;
+    std::vector<std::pair<std::string, int>> perVenue;  // each venue's failures (card 4: pass/fail per venue)
+    std::vector<std::string> skipped;                   // debug-only zones without a scene
     for (const std::string& zone : zones) {
+        const int failuresBefore = failures;
+        struct Verdict {
+            const std::string& zone;
+            const int& failures;
+            int before;
+            std::vector<std::pair<std::string, int>>& out;
+            const std::vector<std::string>& skip;
+            ~Verdict() {
+                if (std::find(skip.begin(), skip.end(), zone) != skip.end()) return;
+                const int n = failures - before;
+                out.emplace_back(zone, n);
+                if (n) std::printf("venuetest %s: FAIL (%d)\n", zone.c_str(), n);
+                else std::printf("venuetest %s: PASS (60 and 240 fps)\n", zone.c_str());
+            }
+        } verdict{zone, failures, failuresBefore, perVenue, skipped};
         auto fail = [&](const std::string& why) {
             std::printf("venuetest %s: FAIL %s\n", zone.c_str(), why.c_str());
             ++failures;
@@ -217,6 +400,14 @@ int runVenueTest(const std::string& discPath) {
         VenueStage a, b;
         if (!a.start(*disc, g, zone, chart, songKey, kLeadInMs, nullptr, error) ||
             !b.start(*disc, g, zone, chart, songKey, kLeadInMs, nullptr, error)) {
+            // z_viewer (debug only, stage.md 1.1: no menu offers it, a new save
+            // never unlocks it): its zone pak carries no scene on the disc.
+            const std::vector<std::string> playable = venue::venueZones(g);
+            if (error.find("no scene") != std::string::npos && std::find(playable.begin(), playable.end(), zone) == playable.end()) {
+                std::printf("venuetest %s: not drawable: %s (a debug-only zone)\n", zone.c_str(), error.c_str());
+                skipped.push_back(zone);
+                continue;
+            }
             fail(error);
             continue;
         }
@@ -403,14 +594,24 @@ int runVenueTest(const std::string& discPath) {
         const VenueView::Stats& vs = d.view()->stats();
         const std::string shotText = shots ? ", " + std::to_string(saved) + " screenshots" : std::string();
         std::printf("venuetest %s: %zu meshes, %zu triangles, %zu textures (%zu missing), %zu lights; %zu cuts, %d snapshot changes; "
-                    "60/240 fps: %zu checkpoints identical; %ld frames drawn (%zu..%zu draws)%s\n",
+                    "60/240 fps: %zu checkpoints identical; %ld frames drawn (%zu..%zu draws); %zu bloom-filter meshes%s\n",
                     zone.c_str(), vs.meshes, vs.triangles, vs.textures, vs.missingTextures, d.venue().lights.size(), ha.size(),
-                    a.lights().snapshotChanges(), agree, drawn, drawsMin, drawsMax,
+                    a.lights().snapshotChanges(), agree, drawn, drawsMin, drawsMax, vs.bloomMeshes,
                     shotText.c_str());
     }
     renderer.shutdown();
     SDL_DestroyWindow(window);
     SDL_Quit();
+    {
+        std::string list;
+        int passed = 0;
+        for (const auto& [z, n] : perVenue) {
+            list += (list.empty() ? "" : ", ") + z + (n ? " FAIL" : " pass");
+            passed += n == 0;
+        }
+        for (const std::string& z : skipped) list += (list.empty() ? "" : ", ") + z + " not drawable (no scene)";
+        std::printf("venuetest: %d of %zu venues pass at 60 and 240 fps: %s\n", passed, perVenue.size(), list.c_str());
+    }
     if (failures) {
         std::printf("venuetest: %d failures\n", failures);
         return 1;

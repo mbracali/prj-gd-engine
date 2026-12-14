@@ -124,6 +124,15 @@ public:
     // (menu units) from its view's last draw: hovering focuses, a click
     // selects; the port's own panels test their rows. True when hit.
     virtual bool mouse(float x, float y, bool click);
+    // The port's lists (the Custom songs overlay, W12F-12): the wheel scrolls
+    // the panel's own list (false: an Up / Down press, UiManager::wheel), the
+    // left button's release lets a dragged scrollbar go, and while it is held
+    // the pointer goes to the panel first. listScroll: the list's offset, its
+    // most and the cursor row, for the walks.
+    virtual bool wheel(int /*dir*/) { return false; }
+    virtual void mouseUp() {}
+    virtual bool mouseCaptured() const { return false; }
+    virtual bool listScroll(float& /*offset*/, float& /*most*/, int& /*cursor*/) const { return false; }
     // The help bar's items (HelpBarPanel); false for the others.
     virtual bool helpMouse(float /*x*/, float /*y*/, bool /*click*/) { return false; }
     // Joypad repeat overrides ((joypad (hold_ms) (repeat_ms))).

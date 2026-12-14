@@ -13,6 +13,8 @@
 #include "launcher.h"
 #include "module_host.h"
 #include "platform.h"
+#include "game_settings.h"
+#include "play_time.h"
 #include "shortcut.h"
 #include "updater.h"
 
@@ -76,6 +78,16 @@ int list() {
         std::printf("%-12s %-36s %-8s %-6s %-7s %s\n", g.id.c_str(), g.name.c_str(), g.version.c_str(), g.ready ? "yes" : "no",
                     g.hasModule ? "yes" : g.moduleMissing ? "MISSING" : "-", disc.c_str());
     }
+    // Play time and last played (W12F-21, #142), as the game cards show them.
+    SDL_Time now = 0;
+    SDL_GetCurrentTime(&now);
+    bool header = false;
+    for (const Game& g : catalog.games()) {
+        const std::string played = play_time::cardText(g.played, int64_t(now / SDL_NS_PER_SECOND));
+        if (played.empty()) continue;
+        if (!header) std::printf("Played:\n"), header = true;
+        std::printf("  %-12s %s (%lld s)\n", g.id.c_str(), played.c_str(), static_cast<long long>(g.played.seconds));
+    }
     std::printf("Discs are looked for in:\n");
     for (const Catalog::DiscDir& d : catalog.discDirInfo())
         std::printf("  %s (%s)%s\n", d.path.c_str(), d.what.c_str(), d.problem.empty() ? "" : (": " + d.problem).c_str());
@@ -116,6 +128,12 @@ int main(int argc, char** argv) {
         } else if (a == "--shortcut-selftest") {
             attachConsole();
             return shortcut::selfTest();
+        } else if (a == "--graphics-selftest") {
+            attachConsole();
+            return game_settings::selfTest();
+        } else if (a == "--playtime-selftest") {
+            attachConsole();
+            return play_time::selfTest();
         } else if (a == "--list") {
             listOnly = true;
         } else if (a == "--version" || a == "-v") {

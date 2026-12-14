@@ -1,5 +1,64 @@
 # gd-game-06 progress log
 
+## TAKEOVER (runbook "20261208 - New game from ISO V1"), started 2026-12-09
+
+Resume rule: this table is the takeover table of that runbook. A new session
+continues from the first open gate below.
+
+### Starting point (frozen)
+
+| Field | Value |
+|---|---|
+| Commit | `2455c88` (develop, "Merge pull request #192 ... wave-12-feedbacks") |
+| Branch | `feature/gd06-next-level` (from develop 2455c88) |
+| completeness | 0.34 (game-info.yaml, README.md) |
+| guitar_dream_version | 0.0.1 |
+| ready_to_play | true (players use it: it MUST keep working in every launcher build) |
+| Play (launcher) | `gd-engine-launcher/local_builds/gdul-1.1.18-linux-x86_64/` launcher > Guitar Hero: Aerosmith > Play (or `--play gd-game-06`) with the ISO above |
+| Play (dev) | `gd-game-06/engine/build/linux/gd06` (reads `gd-game-06/extracted/`); in the launcher: Guitar Hero: Aerosmith row > Play with the ISO `original_isos/X360 - Guitar Hero - Aerosmith (USA, Europe).iso` |
+| Run inputs | ISO above; branch auto; existing code: keep and verify; REA refuses: continue with Ghidra; install research tools: yes; compare: auto |
+| Owner answers (12-09) | full fleet when files allow (builds one at a time, -j4); reuse board "gd-engine issue tracker" (#1); report at each gate and keep going; research may build the ReXGlue lab |
+| Board column map | Research=Backlog, Ready=Ready, In progress=In progress, In test=In review, passed=Ready to merge, Done=Done (after merge), Blocked=Backlog + `[Blocked]` title prefix |
+| Untracked at start | `scratchpad/refs/*.png` at repo root (Nov 27, an older session's); not ours, never committed |
+
+### Gates
+
+| Gate | Status | Evidence | Commit |
+|---|---|---|---|
+| 0. Identify | pass | title ID 41560819 (default.xex exec info), README row gd-game-06 | |
+| T. Takeover audit | done 12-09 | agents/AUDIT.md: 2 fail, 3 partial, 4 fail, 5 not tested, 6 fail, 7 fail, 8 fail, 9 fail, 10 not tested, 11 partial. Real completeness 0 at audit; 0.10 after gate 2, 0.25 after gate 4 (12-09). Public stays 0.34 (owner 12-09: keep until gates pass) | |
+| 1. Study | pass 12-09 | specs README/formats/boot, MATCH.md 46 rows, REA refuses (6.7.0 and 7.0.0: unsupported format) -> Ghidra; ReXGlue lab in ~/gd-lab/gd06 plays to the first song; 2 identical tapes dreampolice expert bot (sha 451c9c43...) | see git log |
+| 2. Data | pass 12-09 | clean rebuild 0 warnings; --formattest 40176 of 40178 files read, 0 problems (not covered: default.xex, $SYSTEMUPDATE); tester speccheck2.py agrees, 4 of 4 corruptions caught; 5 random files per type (seeds 101584, 271828, 90210) OK; single-colour textures 1,055 = research | e9505ca |
+| 3. Boot | pass 12-09 | boot.md: legal 6.17 s, 4 movies at nominal length (start-to-start within the capture's error), 72 +-1 black frames after the intro with a 0.39 s sound fade, screen 6, attract 110.000 s, --nativetest 88/0, frame order 4.5; bundle gdul-1.1.18-linux (verify complete, 8 modules): disc recognised, Play to main menu 0 black frames, Explore 46 models | 5b35c7e |
+| 4. First song | pass 12-09 | --walktest quickplay PASS (0 black frames, audio clock -18.9 ms headless, +12.2 ms real time, no dropouts); song timer G-34 PASS (13 lead-ins); Explore plays and seeks songs on the bundle; 2 identical original tapes; --replay identical through line 10415 of 15648 | 5b35c7e / c2d3b15 |
+| 5. Gameplay | pass 12-10 | MATCH 50/50 (100%), no DIFFERS; replay 140 of 140 identical (guitar 82, bass 14, coop 8, qp2p 14, faceoff 6, battle 14, boss 2); --gemtest all 7 lab gem tables + face-off per-player gems; selftest pass. D19: lab 240 FPS partial (60=240 self-consistency), bot-slow frame now solved (round 29) | 7856f3cc |
+| 6. Screens | pass 12-10 | --uitest: 0 unsupported elements, 0 missing fonts, 226 flow states; mouseall 0 failures (177/177 on-screen menu items, 2805/2805 help pills, pause/quit screens); fuzz seeds 1-10 pass; HUD walks hud_1p/hud_coop/hud_faceoff/hud_battle 0 missing, 0 never drawn; 4-player HUD n/a (disc has 2 players max) | 7c0a861.. |
+| 7. Stage | pass 12-10 (D20) | venuetest 8/8 at 60 and 240; chartest 103/108 bodies, 186/186 instruments, 390 lineups 0 differ; --stagetest vs lab on repeatable parts: lights 98/104, camera before shake exact at comparable moments, drummer r_hand equal to the lab, 60 = 240 at all 30 moments. Listed (D20): Orpheum guitarist first A idle at M1 (lab request L-R3-1), right-arm stickdown blend 0.6 vs 0.3 s, random shake/shot/clip picks not comparable moment by moment | 096fb8e3..HEAD |
+| 8. Modes | pass 12-10 | walks: career_gate (tier 1, reward, cash) + career_gate_reopen (progress kept), quickplay, coop, faceoff, proface, battle, practice, tutorial, online (visible, not selectable: GD06-101). Open: Q1 String vs WString (new save opens band choice), cash screen after LEAVE | d7497b59 |
+| 9. Universal | pass 12-10 | universal.md 36 rules: 32 pass, 4 exceptions with reasons (Android backend, True HDR, Cut Content GD06-110, Xbox LIVE GD06-101); walks gamepads, mouse, glitches, enhanced (new) pass; GD06_ENHANCED_ALL=0 and =1 give the same replay result as default (no Enhanced-caused difference); remaining replay differences are Gate 5 items (bot-slow D19 partial; seed7 pair new) | c2e7d336 |
+| 10. Compare | pass 12-10 | vs gd04: 66 rows (16 different originals, 3 we are wrong fixed C10-01..03, 29 other game is wrong, 18 not proven); COMPARE.md | 4908170b |
+| 11. Bundles | pass 12-10 | verify_bundle pass Linux, AppImage, Deck, Windows, Android (APK); special-character ISO paths pass; Wine not installed, CHD not run (chdman needs ~20 GB RAM; OOM-killed the session twice); bundle.md | 394dd9e4 |
+
+### Provenance (where the code came from)
+
+`engine/src` (116 .cpp, 232 files) was created in one step by commit `1a052dd`
+(11-17) as a copy of gd-game-04's engine (GH3). Every Aerosmith change since
+is an edit on that copy. Under the blind rule the copy is not opened again
+before phase 10. So **every system is `copied from gd04`, not verified**:
+
+| System | Folder | Origin | gd06 edits on the copy |
+|---|---|---|---|
+| Disc / file readers (pak, qb, img, scn, skin, havok, matlib, fsb, font) | `data/` | copied from gd04 | `.ska` rotation keys (anim), song band struct (band) |
+| Script VM and natives | `script/`, `ui/natives_*` | copied from gd04 | Aerosmith's new natives answered offline; band-name entry |
+| Boot, menus, UI system, fonts | `ui/`, `video/` | copied from gd04 | Skip Intro, Screen Fit, offsets rows, store downloads |
+| Chart, judge, score, star power, meter | `game/` | copied from gd04 | two-fret chord timing (W12F-16), lefty (W12F-34), cheats |
+| Audio (FSB/XMA, mixer, whammy fx, sfx) | `audio/` | copied from gd04 | none known |
+| Render: highway, venue, band, light, shadow, ragdoll, camera | `render/` | copied from gd04 | band shadow self-receive, hyperspeed |
+| Input | `input/` | copied from gd04 | profiles, PS3 guitar, CRKD (cross-game waves) |
+| Launcher module, explore, songs | `platform/` | copied from gd04 | explore groups, songs seek |
+| Tests and walks | `tests/` | copied from gd04 | Aerosmith walk names |
+
+
 ## 2026-11-17: BAND lane — Aerosmith (the title band) now takes the stage (uncommitted)
 
 Bug (owner, high priority): "the main band is not even appearing." Root cause

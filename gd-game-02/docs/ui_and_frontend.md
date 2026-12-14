@@ -570,7 +570,17 @@ next to it to start.
 - `options set_mute_fx`: get_fx_volume then answers -96 dB (0x822B0F08) [C];
   UILabel set_wrap_width sets the Text's wrap [C]; kTaskTutorialSeconds runs
   while the panel is not paused.
-- `--walktest tutorial` (pause and quit), `tutorial1` (the 6 lessons of the
+- The lessons pause the beatmatch (`beatmatch set_paused`, 0x822CECC0 ->
+  0x822E1F30) around their voice-overs: that turns each player's controller
+  off, so a strum there is no overstrum (the port took it as one and muted the
+  guitar track until the next hit, #123) [C]; the frets held meanwhile reach
+  the player when it is on again [I]. modes.dta's `(tutorial
+  (crowd_rating_active FALSE))`: a tutorial cannot fail (it went to
+  lose_screen) [C]. `{x animate (loop a b)}` (0x821E8EC8) plays its range over
+  and over (the lessons' pulsing `t1_highlights.view`) [C].
+- `--walktest tutorial` (pause and quit; lesson 2 timed out with nothing
+  played: no fail, three strums with the beatmatch paused dropped, the
+  highlights looping), `tutorial1` (the 6 lessons of the
   first, charts 102..105), `tutorial2` (202..204: Star Power, whammy, wail),
   `tutorial3` (205, 206: hammer-ons and pull-offs).
 

@@ -1145,9 +1145,21 @@ bool ScreenObj::nativeButtonDown(int button, int player) {
 bool ScreenObj::handleNative(Interp&, const std::string& msg, std::vector<Value>& args, Value& r) {
     r = Value::integer(0);
     if (msg == "backwards_anim") return ui.setBackwardsAnim(), true;
-    // RB's reenter_screen (ui/lose.dta, pause.dta: restart the song): the
-    // screen entered again, the game panel reloading its song [I].
-    if (msg == "reenter_screen") return ui.gotoScreen(name()), true;
+    // RB's reenter_screen (UIScreen 0x8225ACB0; global.dta game_restart:
+    // lose / pause RESTART): every panel of the screen exits, then every one
+    // enters again, in place (the game panel reloading its song), with the
+    // screen up or pushed below the current one [C: the two passes; I: they
+    // are Exit and Enter]. The port's lose / win screens replace the game
+    // screen (UiManager::syncScreen): there it is gone to again [I].
+    if (msg == "reenter_screen") {
+        const auto& below = ui.pushedScreens();
+        if (ui.current() != this && std::find(below.begin(), below.end(), this) == below.end()) return ui.gotoScreen(name()), true;
+        for (PanelObj* p : panels())
+            if (p->up) p->exit();
+        for (PanelObj* p : panels())
+            if (!p->up) p->enter();
+        return true;
+    }
     if (msg == "reset_ambient" || msg == "turn_off_ambient" || msg == "wait_for_sfx") return true;
     if (msg == "enable" || msg == "disable") {
         if (!args.empty() && args[0].type == Value::Type::Object)

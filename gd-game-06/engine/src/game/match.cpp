@@ -46,7 +46,13 @@ const char* gameModeName(GameMode m) {
 
 GameMode gameModeFromKey(uint32_t m, bool boss) {
     if (boss) return GameMode::Boss;
-    if (m == K("p2_career") || m == K("p2_coop")) return GameMode::Coop;
+    // Co-op (gameplay-notes-r2.md B3): p2_quickplay = the local multiplayer
+    // menu's co-op (setup_coop_quickplay), p2_career = co-op career, p2_coop =
+    // online / debug only (MatchSetup::coopNetworkDeploy). The disc's game_mode_names:
+    // p1_career, p1_quickplay, p2_quickplay, p2_faceoff, p2_pro_faceoff,
+    // p2_battle, p2_coop; besides p2_career, p1_training, training and
+    // tutorial are compared in the scripts. p1_* / training / tutorial: one player.
+    if (m == K("p2_career") || m == K("p2_coop") || m == K("p2_quickplay")) return GameMode::Coop;
     if (m == K("p2_faceoff")) return GameMode::FaceOff;
     if (m == K("p2_pro_faceoff")) return GameMode::ProFaceOff;
     if (m == K("p2_battle")) return GameMode::Battle;
@@ -105,11 +111,91 @@ bool BattleData::loadBoss(const Globals& g, uint32_t key, BossProps& out) const 
 }
 
 Match::Match() = default;
+
+float invinciblePercent(const MatchSetup& setup, const Tuning& tuning, int diffP1, int diffP2, int player) {
+    // 0 first, for every player in every mode; then only these get time.
+    switch (setup.mode) {
+    case GameMode::Solo: {
+        // p1_quickplay / p1_career: the player's own difficulty; none in
+        // training, tutorial or sudden death.
+        if (setup.training || setup.suddenDeath) return 0;
+        const int d = player == 0 ? diffP1 : diffP2;
+        return d == 0 ? tuning.healthInvincibleEasy : d == 1 ? tuning.healthInvincibleMedium : 0;
+    }
+    case GameMode::Coop:
+        // p2_coop / p2_quickplay: one shared value from both difficulties
+        // (both easy 20 %, both at most medium 10 %); p2_career: none.
+        if (setup.coopCareer) return 0;
+        return (diffP1 == 0 && diffP2 == 0) ? tuning.healthInvincibleEasy
+               : (diffP1 <= 1 && diffP2 <= 1) ? tuning.healthInvincibleMedium
+                                              : 0;
+    case GameMode::FaceOff:
+    case GameMode::ProFaceOff:
+    case GameMode::Battle:
+    case GameMode::Boss: return 0;  // face-off, pro face-off, battle, a boss battle: none
+    }
+    return 0;
+}
 Match::~Match() = default;
+
+double gemLeadMs(const Globals* g, int difficulty, bool twoPlayers, double lagCalibration, std::optional<double> gemOffsetMs) {
+    // A note's gems are made when song time + T reaches its time (gameplay-
+    // notes-r2.md G-23 follow-up 2): T = (scroll_time - destroy_time) x 1000
+    // + the gem offset. scroll_time: the difficulty's, x p2_scroll_time_factor
+    // with two players, x the Hyperspeed cheat's scale.
+    static const char* const kDiff[4] = {"easy", "medium", "hard", "expert"};
+    static constexpr float kDefault[4] = {3.5f, 3.0f, 2.75f, 2.5f};
+    static constexpr float kHyper[5] = {0.88f, 0.83f, 0.78f, 0.73f, 0.68f};
+    const int d = std::clamp(difficulty, 0, 3);
+    auto num = [&](const char* name, float def) {
+        const qb::Value* v = g ? g->find(qbkey::key(name)) : nullptr;
+        return v && (v->type == qb::Type::Float || v->type == qb::Type::Int) ? v->number() : def;
+    };
+    float scroll = kDefault[d];
+    if (const qb::Value* props = g ? g->find(qbkey::key("difficulty_list_props")) : nullptr; props && props->st)
+        if (const qb::Value* dv = g->field(*props->st, qbkey::key(kDiff[d])); dv && dv->st)
+            if (const qb::Value* sv = dv->st->find(qbkey::key("scroll_time"))) scroll = sv->number();
+    if (twoPlayers) scroll *= num("p2_scroll_time_factor", 0.8f);
+    if (const int level = int(num("Cheat_Hyperspeed", -1)); level >= 1 && level <= 5) scroll *= kHyper[level - 1];
+    // gem_scroller's gem_offset (Round 23): time_gem_offset (on the 360
+    // default_gem_offset = xenon_gem_offset -66 + the song's), plus, with a
+    // calibration value c > 999, video - audio (video = c mod 1000, at most
+    // 250 - audio; audio = trunc(c / 1000) - 1); otherwise unchanged.
+    double offset = gemOffsetMs ? *gemOffsetMs : double(num("time_gem_offset", 0.0f));
+    if (lagCalibration > 999) {
+        const int c = int(lagCalibration);
+        const int audio = c / 1000 - 1;
+        const int video = std::min(c % 1000, 250 - audio);
+        offset += video - audio;
+    }
+    return double((scroll - num("destroy_time", 1.0f)) * 1000.0f) + offset;
+}
+
+double platformGemOffset(const Globals* g, const Tuning& tuning, int songGemOffset, bool slowedTraining) {
+    double off = double(tuning.xenonGemOffset) + songGemOffset;
+    if (slowedTraining) {
+        const qb::Value* v = g ? g->find(qbkey::key("xenon_practice_mode_geminput_offset")) : nullptr;
+        off += v && (v->type == qb::Type::Float || v->type == qb::Type::Int) ? double(v->number()) : 53.0;
+    }
+    return off;
+}
 
 bool Match::start(const Chart& chart, const Tuning& tuning, const Globals* g, const MatchSetup& setup, uint32_t bossProps, std::string& err) {
     setup_ = setup;
     tuning_ = &tuning;
+    // points_per_note / points_per_note_per_beat for the global
+    // current_difficulty (player 1's): CalcSongScoreInfo reads them so
+    // (gameplay-notes-r2.md Round 14).
+    {
+        static const char* const kDiff[4] = {"easy", "medium", "hard", "expert"};
+        const uint32_t dk = qbkey::key(kDiff[std::clamp(setup.difficulty[0], 0, 3)]);
+        auto byDiff = [&](const char* name, float def) {
+            const qb::Value* v = g ? g->find(qbkey::key(name)) : nullptr;
+            const qb::Value* f = v && v->st ? g->field(*v->st, dk) : nullptr;
+            return f && (f->type == qb::Type::Float || f->type == qb::Type::Int) ? f->number() : def;
+        };
+        simPpn_ = byDiff("points_per_note", 50.0f), simPpnpb_ = byDiff("points_per_note_per_beat", 25.0f);
+    }
     rng_.seed(setup.seed);
     n_ = setup.mode == GameMode::Solo ? 1 : 2;
     const bool battle = setup.mode == GameMode::Battle || setup.mode == GameMode::Boss;
@@ -165,6 +251,10 @@ bool Match::start(const Chart& chart, const Tuning& tuning, const Globals* g, co
         }
         s.player = std::make_unique<Player>(s.live, tuning, s.diff, setup.noFail && !(setup.mode == GameMode::Boss && i == 1),
                                             setup.inputOffsetMs);
+        // scroll_time x p2_scroll_time_factor with 2 players (boss included)
+        // or during end credits (difficulty_setup, Round 24 (c)).
+        s.player->setGemLeadMs(gemLeadMs(g, s.diff, n_ > 1 || setup.endCredits, setup.lagCalibration, setup.gemOffsetMs));
+        if (s.incremental) s.player->setPhraseRange(size_t(s.phraseOffset[size_t(s.diff)]), s.src[size_t(s.diff)].phrases.size());
     }
     // The rules per mode.
     for (int i = 0; i < n_; ++i) {
@@ -174,9 +264,7 @@ bool Match::start(const Chart& chart, const Tuning& tuning, const Globals* g, co
         case GameMode::Solo: break;
         case GameMode::Coop: {
             r.coop = true, r.negativeHealth = true, r.canFail = false;  // the Match fails on the average
-            // Invincibility by both difficulties: both easy 20 %, easy / medium 10 % [C calc_health_invincible_time].
-            const int a = sides_[0].diff, b = sides_[1].diff;
-            r.invinciblePct = (a == 0 && b == 0) ? tuning.healthInvincibleEasy : (a <= 1 && b <= 1) ? tuning.healthInvincibleMedium : 0;
+            r.coopWhammyAdd = !setup.coopCareer;
             break;
         }
         case GameMode::FaceOff:
@@ -185,7 +273,6 @@ bool Match::start(const Chart& chart, const Tuning& tuning, const Globals* g, co
             break;
         case GameMode::Battle:
             r.health = HealthMode::Battle, r.starPower = false;
-            if (setup.suddenDeath) r.invinciblePct = 0;
             break;
         case GameMode::Boss:
             r.starPower = false;
@@ -199,17 +286,26 @@ bool Match::start(const Chart& chart, const Tuning& tuning, const Globals* g, co
             }
             break;
         }
-        // Face-off's score scale: (base_p1 + base_p2) x 0.5 / base_p [C 0x8210B9A0].
-        if (setup.mode == GameMode::FaceOff && s.simBotScore > 0)
-            r.scoreScale = float((sides_[0].simBotScore + sides_[1].simBotScore) * 0.5 / s.simBotScore);
+        // Face-off's score scale (gameplay-notes-r2.md Round 14): h =
+        // f32(f32(s2 + s1) x 0.5), scale = f32(h / s_own), each sim_bot_score
+        // a float32; p2_faceoff and p2_pro_faceoff.
+        if ((setup.mode == GameMode::FaceOff || setup.mode == GameMode::ProFaceOff) && s.simBotScore > 0) {
+            const float h = float(float(float(sides_[1].simBotScore) + float(sides_[0].simBotScore)) * 0.5f);
+            r.scoreScale = h / float(s.simBotScore);
+        }
         r.endCredits = setup.endCredits;
+        // The invincible time (calc_health_invincible_time, Round 21).
+        r.invinciblePct = invinciblePercent(setup, tuning, sides_[0].diff, n_ > 1 ? sides_[1].diff : sides_[0].diff, i);
         s.player->setRules(r);
-        s.player->setSongLengthMs(lastNoteEnd_ + 3000.0);
+        s.player->setSongLengthMs(SongEnd::endTimeMs(chart, setup.useCoopTracks));
         if (setup.mode == GameMode::Battle) s.player->setHealth(setup.startHealth[size_t(i)]);
         if (setup.mode == GameMode::Coop) s.player->setPartner(sides_[size_t(1 - i)].player.get());
-        if (setup.autoplay[size_t(i)] && !s.bot) s.autoplay = std::make_unique<Autoplay>(s.live, true);
+        if (setup.autoplay[size_t(i)] && !s.bot) {
+            s.autoplay = std::make_unique<Autoplay>(s.live, true);
+            if (i == 1 && Autoplay::missEveryP2() >= 0) s.autoplay->setMissEvery(Autoplay::missEveryP2());
+        }
     }
-    for (int i = 0; i < n_; ++i) sides_[size_t(i)].player->setSongLengthMs(lastNoteEnd_ + 3000.0);
+    for (int i = 0; i < n_; ++i) sides_[size_t(i)].player->setSongLengthMs(SongEnd::endTimeMs(chart, setup.useCoopTracks)), sides_[size_t(i)].player->setSpeed(setup.speed);
     if (setup.mode == GameMode::Boss)
         for (const Chart::TimedScript& t : chart.scripts)
             if (t.script == K("boss_battle_begin_deathlick") && t.time >= setup.startMs) deathLickAt_ = t.time;
@@ -225,19 +321,61 @@ bool Match::start(const Chart& chart, const Tuning& tuning, const Globals* g, co
     return true;
 }
 
-void Match::scoreInfo(Side& s, const NoteTrack& t) {
-    // CalcSongScoreInfo: base_score = 50 x frets a note plus its sustain's
-    // points (25 a beat); sim_bot_score the same at a perfect run's
-    // multiplier (x1 / x2 / x3 / x4 at 10 / 20 / 30); max_notes the notes
-    // [C 0x8210AF70, 0x8210B9A0].
-    int run = 0;
+void Match::scoreInfo(Side& s, const NoteTrack& t) const {
+    // CalcSongScoreInfo (gameplay-notes-r2.md Round 14). base_score as
+    // measured (G-30, MATCH.md): 50 x gems + each note's baseSustainPoints.
+    s.baseScore = baseScore(t);
+    // sim_bot_score, float32 throughout: the notes counted (face-off: the
+    // player's own sections, the track already filtered; time >= the start
+    // time), the multiplier by the counted note's number (1-9 x1, 10-19 x2,
+    // 20-29 x3, then x4); each gem f32(ppn x mult + sim); a sustain (L > 0.5
+    // x the first spacing and L > that x whammy_shorten) its fractional
+    // beats of the full length over the fret-bar grid, each piece
+    // f32(f32(piece / spacing) x ppnpb + acc), rounded half up once, then
+    // f32(points x mult + sim).
+    const float first = float(t.firstBeatMs);
+    const float shorten = tuning_ ? tuning_->whammyShorten : 0.25f;
+    const auto& fb = t.fretbars;
+    float sim = 0;
+    int c = 0;
     for (const TrackNote& n : t.notes) {
-        const double pts = 50.0 * n.fretCount() + (n.sustain ? n.maxSustainPoints : 0);
-        s.baseScore += pts;
-        ++run;
-        s.simBotScore += pts * (run < 10 ? 1 : run < 20 ? 2 : run < 30 ? 3 : 4);
+        if (double(n.time) < setup_.startMs) continue;
+        ++c;
+        const float mult = c < 10 ? 1.0f : c < 20 ? 2.0f : c < 30 ? 3.0f : 4.0f;
+        for (int g = 0; g < n.fretCount(); ++g) sim = std::fma(simPpn_, mult, sim);
+        const float L = float(n.length);
+        if (L > 0.5f * first && L - first * shorten > 0 && fb.size() >= 2) {
+            size_t i = 0;
+            while (i + 1 < fb.size() && fb[i + 1] <= n.time) ++i;
+            float acc = 0;
+            double rem = n.length, pos = n.time;
+            while (rem > 0 && i + 1 < fb.size()) {
+                const double piece = std::min(double(fb[i + 1]) - pos, rem);
+                const float q = float(piece) / float(fb[i + 1] - fb[i]);
+                acc = std::fma(q, simPpnpb_, acc);
+                rem -= piece, pos = fb[i + 1], ++i;
+            }
+            const int points = int(acc + 0.5f);
+            sim = std::fma(float(points), mult, sim);
+        }
     }
+    s.simBotScore = sim;
     s.maxNotes = int(t.notes.size());
+}
+
+double Match::baseScore(const NoteTrack& t) {
+    long long b = 0;
+    for (const TrackNote& n : t.notes) b += 50LL * n.fretCount() + n.baseSustainPoints;
+    return double(b);
+}
+
+int Match::stars(double score, double baseScore) {
+    // G-29, the disc's song-won script: both compares >=, the 2.8 factor the
+    // float32 2.79999995; score and base_score as the script's floats.
+    const float sc = float(score), base = float(baseScore);
+    if (sc >= 2.79999995f * base) return 5;
+    if (sc >= 2.0f * base) return 4;
+    return 3;
 }
 
 uint8_t Match::doubled(uint8_t f, int diff) const {
@@ -263,12 +401,14 @@ uint8_t Match::doubled(uint8_t f, int diff) const {
     }
 }
 
-void Match::fill(Side& s, int idx, double now) {
+void Match::fill(Side& s, double now) {
     if (!s.incremental) return;
-    // GH3's fill_input_array: a note enters the input array (L + 1000) ms
-    // before its time, from the chart of the difficulty in force [C
-    // 0x821044C8; gem_scroller params].
-    const double horizon = now + setup_.travelMs[size_t(idx)] + 1000.0;
+    // fill_input_array: a note enters the input array (T + 1000) ms before
+    // its time, T the gem lead ((scroll_time - destroy_time) x 1000 + gem
+    // offset), from the chart of the difficulty in force (gameplay-notes-r2.md
+    // G-23 follow-up 2 and the face-off notes: the same offset as the
+    // section iterator).
+    const double horizon = now + s.player->gemLeadMs() + 1000.0;
     BattleSide& b = s.battle;
     for (;;) {
         const NoteTrack& src = s.src[size_t(s.curDiff)];
@@ -276,20 +416,7 @@ void Match::fill(Side& s, int idx, double now) {
         if (p >= src.notes.size() || src.notes[p].time > horizon) break;
         TrackNote n = src.notes[p++];
         if (n.time <= s.filledTo) continue;  // passed while another difficulty was read
-        if (n.phrase >= 0) {
-            n.phrase += s.phraseOffset[size_t(s.curDiff)];
-            // battlemode_creation_selection: a phrase gem made while it is -1
-            // rolls it (battlemode_select / bossbattle_select); every phrase
-            // gem carries it as battle_gem, and the hit of the last one awards
-            // the last one's. A gem outside the phrases and a completed phrase
-            // set it back to -1, so a phrase made before the one ahead of it
-            // completes keeps that one's card [C 0x821217A0-0x82121A98,
-            // 0x82121B40, 0x8211E870, 0x8211F074].
-            if (b.selection < 0) b.selection = select(idx);
-            b.phraseCard[size_t(n.phrase)] = b.selection;
-        } else {
-            b.selection = -1;
-        }
+        if (n.phrase >= 0) n.phrase += s.phraseOffset[size_t(s.curDiff)];
         if (b.doubleUntil >= 0) {
             // Double Notes: HOPOs off, a fret added [C 0x821044C8].
             n.frets = doubled(n.frets, s.diff);
@@ -320,9 +447,12 @@ int Match::select(int who) {
         else w[size_t(i)] = p.weightLosing;
         total += w[size_t(i)];
     }
-    if (setup_.suddenDeath && setup_.mode == GameMode::Battle) return kDeathLick;
     if (total <= 0) return 0;
-    int r = std::uniform_int_distribution<int>(0, total - 1)(rng_);
+    // One random integer in [0, total - 1] (gameplay-2p.md 3: battlemode_select's draw, generator A).
+    int r = random().pick(ScriptRandom::Pick::Attack, total);
+    // Sudden death: the draw is still made (generator A stays in step), then
+    // the first loop step picks entry 7, DeathLick (gameplay-notes-r2.md Round 16).
+    if (setup_.suddenDeath && setup_.mode == GameMode::Battle) return kDeathLick;
     for (int i = 0; i < kAttacks; ++i) {
         r -= w[size_t(i)];
         if (r < 0) {
@@ -333,7 +463,7 @@ int Match::select(int who) {
     return 0;
 }
 
-void Match::award(int who, int card, double now, bool steal) {
+void Match::award(int who, int card, double now, bool steal, bool text) {
     // battlemode_ready: a stack of max_num_powerups, a full hand loses its top [C script].
     if (card < 0 || card >= int(data_.powerups.size())) return;
     BattleSide& b = sides_[size_t(who)].battle;
@@ -348,6 +478,7 @@ void Match::award(int who, int card, double now, bool steal) {
     // are) [C script; I: the player's own lefty option left out].
     const BattleSide& v = sides_[size_t(other(who))].battle;
     const bool flipped = (v.leftyUntil >= 0 || v.leftyEnd >= 0) ? !v.leftyButtons : v.leftyButtons;
+    if (!text) return;
     b.text = (card == kLefty && flipped && !p.altText.empty()) ? p.altText : p.text;
     b.textAt = now + 300;
 }
@@ -373,6 +504,7 @@ void Match::fire(int who, double now) {
 }
 
 void Match::startAttack(int v, int card, int drain, double now) {
+    now = std::floor(now);  // attack times on the integer ms song clock (gameplay-2p.md 3)
     Side& s = sides_[size_t(v)];
     BattleSide& b = s.battle;
     const int d = s.diff;
@@ -418,7 +550,12 @@ void Match::startAttack(int v, int card, int drain, double now) {
             if (b.broken[size_t(k)] == 0) free.push_back(k);
         if (free.empty())
             for (int k = 0; k < lanes; ++k) free.push_back(k);
-        const int k = free[size_t(std::uniform_int_distribution<int>(0, int(free.size()) - 1)(rng_))];
+        // A revision 2 tape's `gen:<value>@string`: taken as the index into
+        // the unbroken frets (how the script forms the fret from the value:
+        // UNKNOWN, tapes.md "Random column revisions"); else the old draw.
+        const int k = random().fed(ScriptRandom::Pick::String)
+                          ? free[size_t(std::clamp(int(random().pick(ScriptRandom::Pick::String, int(free.size()))), 0, int(free.size()) - 1))]
+                          : free[size_t(std::uniform_int_distribution<int>(0, int(free.size()) - 1)(rng_))];
         b.broken[size_t(k)] += p.repair[size_t(d)];
         break;
     }
@@ -493,13 +630,20 @@ void Match::bossInput(Side& s, double now, double dtMs, FrameInput& in) {
     // CheckButtonsBoss: each planned note as it reaches the early edge of
     // the window; HOPO runs tapped 4 times, strummed on the 5th; the frets
     // held for the length + 1 s (CheckBossCutoff) [C 0x821096E8, 0x82109A78].
-    const double early = tuning_->checkTimeEarly * 1000.0;
+    // The early edge is check_time_early x 1000 + input_offset, as for every
+    // button checker (gameplay-notes-r2.md Round 23, "Which iterators use them").
+    const double early = tuning_->checkTimeEarly * 1000.0 + double(setup_.inputOffsetMs);
     if (s.botNext < s.live.notes.size() && s.live.notes[s.botNext].time <= now + early) {
         const TrackNote& n = s.live.notes[s.botNext];
         s.lastResponse = s.botNext;
         s.botPattern = uint8_t(n.frets & ~s.botMiss[s.botNext]);
         if (n.hopo && s.botHammer < 4) ++s.botHammer, s.botStrum = false;
         else s.botStrum = true, s.botHammer = 0;
+        // A note with any response entry at -2 is not strummed (Round 30 2).
+        // UNKNOWN: what writes -2 (probably the forced misses of
+        // ApplyBossBattleGemMisses); we mark those as botMiss, so they count
+        // here; no other source is modelled.
+        if (s.botMiss[s.botNext] != 0) s.botStrum = false;
         s.botHold = n.length > 60 ? n.length / 1000.0 + 1.0 : 1.0;
         ++s.botNext;
     } else {
@@ -507,25 +651,33 @@ void Match::bossInput(Side& s, double now, double dtMs, FrameInput& in) {
         if (s.botHold <= 0) s.botPattern = 0;
     }
     in = FrameInput{};
-    in.frets = s.botPattern;
-    in.strum = s.botStrum;
+    in.frets = s.botLateFrets;
+    in.strum = s.botLateStrum;
+    s.botLateFrets = s.botPattern, s.botLateStrum = s.botStrum;
     s.botStrum = false;
     // The boss's repairs (battle_whammy_attack / battle_broken_string, boss branches) [C].
     BattleSide& b = s.battle;
     const size_t d = size_t(sides_[0].diff);
     if (b.whammyLeft > 0) {
-        if (now - s.botWhammyAt >= boss_.whammySpeed[d]) s.botWhammyAt = now, in.whammy = 1;
-    } else if (b.brokenMask && now - s.botBrokenAt >= boss_.brokenSpeed[d]) {
+        // The bar down between the boss's repairs, at rest (pushed, the dead
+        // zone, Round 28 1) on each one: one rising edge per repair.
+        in.whammy = -1.0f;
+        if (now - s.botWhammyAt > boss_.whammySpeed[d]) s.botWhammyAt = now, in.whammy = 0.0f;
+    } else if (b.brokenMask && now - s.botBrokenAt > boss_.brokenSpeed[d]) {
         s.botBrokenAt = now;
         in.frets = b.brokenMask;  // each broken fret pressed once
         b.lastRaw = 0;
     }
-    // Boss firing: a first card after 100 frames, a second at once [C 0x82108948].
+    // Boss firing (Round 30 1): the boss's check counts 100 frames from the
+    // frame after its card is given and fires on the next one, before player
+    // 1's input step. Our fires are applied after both input steps, so a
+    // card given on frame A fires here on A + 100 (the counter at 1), which
+    // player 1's judge sees from A + 101. A second card: at once.
     in.starPower = false;
     const size_t cards = b.cards.size();
     if (cards == 0) s.botDelay = 100;
     else if (cards == 1) {
-        if (s.botDelay > 0) --s.botDelay;
+        if (s.botDelay > 1) --s.botDelay;
         else in.starPower = true;
     } else if (cards == 2) {
         in.starPower = true;
@@ -541,6 +693,8 @@ bool Match::gemHidden(int side, size_t note) const {
 
 void Match::battleFrame(double now, double dt, std::array<FrameInput, 2>& in) {
     (void)dt;
+    // An attack ends on the first frame whose integer ms song time is past its end (gameplay-2p.md 3).
+    now = std::floor(now);
     for (int i = 0; i < n_; ++i) {
         Side& s = sides_[size_t(i)];
         BattleSide& b = s.battle;
@@ -602,16 +756,29 @@ void Match::battleFrame(double now, double dt, std::array<FrameInput, 2>& in) {
         const uint8_t raw = in[size_t(i)].frets;
         const uint8_t pressed = uint8_t(raw & ~b.lastRaw);
         b.lastRaw = raw;
+        // The fret's last press calls repair_string, then the loop waits one
+        // game frame before clearing its bit in the mask (gameplay-notes-r2.md
+        // Round 28 4): dead for the rest of this frame, live from the next
+        // (this loop runs before the input steps). The clear also needs no
+        // Whammy attack active (whammy_attack < 1); with one active every fret
+        // is dead anyway, and what happens to the bit when that attack ends is
+        // UNKNOWN, so it is cleared here as before.
+        b.brokenMending = 0;
         for (int k = 0; k < 5; ++k)
             if (b.broken[size_t(k)] > 0 && ((pressed >> k) & 1))
-                if (--b.broken[size_t(k)] == 0) ++counters_.repaired[size_t(i)];
+                if (--b.broken[size_t(k)] == 0) ++counters_.repaired[size_t(i)], b.brokenMending |= uint8_t(1u << k);
         // Whammy: all frets dead until whammied past half N times [C battle_whammy_attack].
-        const bool up = in[size_t(i)].whammy >= 0.5f;
+        // Its own repair end (whammy_attack reaching 0) also ends with a
+        // one-frame wait; whether the frets come back a frame later too is
+        // UNKNOWN (Round 28 4), so they come back on the frame of the last push.
+        // The bar reads as pushed when len = (rightx + 1) / 2 >= 0.5, rightx
+        // after the 50-step dead zone (Round 28 1): the whole dead zone counts.
+        const bool up = (stickReading(in[size_t(i)].whammy) + 1.0f) / 2.0f >= 0.5f;
         if (b.whammyLeft > 0 && up && b.whammyUp) {
             if (--b.whammyLeft == 0) b.whammyLeft = -1, ++counters_.repaired[size_t(i)];
         }
         b.whammyUp = !up;
-        b.brokenMask = 0;
+        b.brokenMask = b.brokenMending;
         for (int k = 0; k < 5; ++k)
             if (b.broken[size_t(k)] > 0) b.brokenMask |= uint8_t(1u << k);
         s.player->setDeadFrets(uint8_t(b.brokenMask | (b.whammyLeft > 0 ? 0x1F : 0)));
@@ -635,7 +802,7 @@ void Match::battleFrame(double now, double dt, std::array<FrameInput, 2>& in) {
 
 void Match::frame(double now, double dt, const std::array<FrameInput, 2>& live) {
     std::array<FrameInput, 2> in = live;
-    for (int i = 0; i < n_; ++i) fill(sides_[size_t(i)], i, now);
+    for (int i = 0; i < n_; ++i) fill(sides_[size_t(i)], now);
     for (int i = 0; i < n_; ++i) {
         Side& s = sides_[size_t(i)];
         if (s.bot) bossInput(s, now, dt, in[size_t(i)]);
@@ -648,37 +815,124 @@ void Match::frame(double now, double dt, const std::array<FrameInput, 2>& live) 
                 in[size_t(i)].starPower = setup_.autoplayFires[size_t(i)] && !s.battle.cards.empty() && !s.lastIn.starPower;
                 const bool odd = (s.battle.flickerFrame++ & 1) != 0;
                 if (s.battle.brokenMask && odd) in[size_t(i)].frets |= s.battle.brokenMask;
-                if (s.battle.whammyLeft > 0) in[size_t(i)].whammy = odd ? 1.0f : 0.0f;
+                if (s.battle.whammyLeft > 0) in[size_t(i)].whammy = odd ? 0.0f : -1.0f;  // rest (pushed) / full down
             } else if (setup_.mode == GameMode::Coop) {
                 // Co-op autoplay: raise the axe when both can (the prompt's rule).
                 in[size_t(i)].starPower = s.player->stats().starPower >= 50.0f && !s.player->stats().starPowerActive && !s.lastIn.starPower;
             }
         }
     }
+    // Sudden death: restore_saved_powerups at the intro's HUD move, the saved
+    // cards in saved order, no "attack ready" text (Round 16).
+    if (setup_.mode == GameMode::Battle && setup_.suddenDeath && !savedCardsGiven_ && now >= setup_.savedCardsAtMs) {
+        savedCardsGiven_ = true;
+        for (int i = 0; i < n_; ++i)
+            for (int card : setup_.savedCards[size_t(i)]) award(i, card, now, false, false);
+    }
     if (battleMode()) battleFrame(now, dt, in);
-    for (int i = 0; i < n_; ++i) {
+    // Player 2's input step runs before player 1's every frame, in every
+    // two-player mode (gameplay-notes-r2.md C3, Round 7; the co-op tape,
+    // line 777: a hit's multiplier includes the hits judged earlier in the
+    // frame).
+    // Before them, every player's hold step (check_note_hold /
+    // star_power_whammy are newer than both input steps), the most recently
+    // started sustain first; two started on the same frame: player 1's first
+    // (its input step, which spawned it, runs after player 2's)
+    // (gameplay-notes-r2.md G-33 follow-up 2).
+    // The gem iterator (per-frame update, before the scripts): the attack a
+    // phrase awards is chosen when its gems are created (gameplay-notes-r2.md
+    // G-23 follow-up 2 and the battle choice: battlemode_select at gem
+    // creation). battlemode_creation_selection: a phrase gem made while it
+    // is -1 rolls it (battlemode_select / bossbattle_select); every phrase
+    // gem carries it as battle_gem, and the hit of the last one awards the
+    // last one's. A gem outside the phrases and a completed phrase set it
+    // back to -1, so a phrase made before the one ahead of it completes
+    // keeps that one's card. Player 1, then player 2 (order: UNKNOWN).
+    if (battleMode())
+        for (int i = 0; i < n_; ++i) {
+            Side& s = sides_[size_t(i)];
+            s.player->makeGems(now);
+            BattleSide& b = s.battle;
+            for (; b.gemsSeen < s.player->gemsMade(); ++b.gemsSeen) {
+                const TrackNote& n = s.live.notes[b.gemsSeen];
+                if (n.phrase >= 0) {
+                    if (b.selection < 0) b.selection = select(i);
+                    if (size_t(n.phrase) < b.phraseCard.size()) b.phraseCard[size_t(n.phrase)] = b.selection;
+                } else {
+                    b.selection = -1;
+                }
+            }
+        }
+    if (n_ > 1) {
+        std::array<int, 2> order{0, 1};
+        if (sides_[1].player->holdSpawnFrame() > sides_[0].player->holdSpawnFrame()) order = {1, 0};
+        for (int i : order) sides_[size_t(i)].player->holdStep(now, dt, in[size_t(i)]);
+    }
+    for (int k = 0; k < n_; ++k) {
+        const int i = n_ - 1 - k;
         Side& s = sides_[size_t(i)];
         s.player->frame(now, dt, in[size_t(i)]);
         s.lastIn = in[size_t(i)];
     }
-    // Co-op Star Power: a trigger readies its player and shows the raise-axe
-    // prompt; both ready while it shows: Star Power for both [C 0x82112850, 0x821131E4].
+    // Co-op star power deploy (gameplay-notes-r2.md B).
     if (setup_.mode == GameMode::Coop) {
-        // The ready flags drop when the prompt ends [C 0x82112C30].
-        if (raiseAxeStart_ >= 0 && !raiseAxeShowing(now)) starReady_ = {false, false}, raiseAxeStart_ = -1;
-        for (int i = 0; i < 2; ++i)
-            for (const PlayerEvent& e : sides_[size_t(i)].player->events())
-                if (e.kind == PlayerEvent::Kind::Trigger && sides_[size_t(i)].player->stats().starPower >= 50.0f &&
-                    !sides_[size_t(i)].player->stats().starPowerActive) {
-                    starReady_[size_t(i)] = true;
-                    if (raiseAxeStart_ < 0) raiseAxeStart_ = now, raiseAxeBy_ = i, ++counters_.raiseAxe;
+        // The prompt script show_coop_raise_axe_for_starpower (gameplay-notes-
+        // r2.md Round 13): queued by the first press, it first runs on the
+        // next frame, before the checks (newest script first): showing_raise_
+        // axe = 1, then waits 0.2 s and 8 x 0.13 s (each wait counts its start
+        // frame's delta and ends on the frame its sum reaches the length; the
+        // next starts on that frame), then showing_raise_axe = 0 at once. At
+        // 60 fps: 1 on frames P+1 .. P+67, 0 from P+68.
+        {
+            const float step = float(dt / 1000.0);
+            if (raiseAxeQueued_) {
+                raiseAxeQueued_ = false;
+                raiseAxeShowing_ = true, raiseAxeStart_ = now, ++counters_.raiseAxe;
+                raiseAxeWait_ = 0, raiseAxeAcc_ = step;
+            } else if (raiseAxeShowing_) {
+                raiseAxeAcc_ += step;
+            }
+            static constexpr float kWaits[9] = {0.2f, 0.13f, 0.13f, 0.13f, 0.13f, 0.13f, 0.13f, 0.13f, 0.13f};
+            while (raiseAxeShowing_ && raiseAxeAcc_ >= kWaits[raiseAxeWait_]) {
+                if (++raiseAxeWait_ == 9) {
+                    raiseAxeShowing_ = false, raiseAxeStart_ = -1;
+                    break;
                 }
-        if (starReady_[0] && starReady_[1] && raiseAxeStart_ >= 0) {
-            sides_[0].player->activateStarPower(now);
-            sides_[1].player->activateStarPower(now);
+                raiseAxeAcc_ = step;  // the next wait starts on this frame, its delta counted
+            }
+        }
+        // star_power_coop_trigger_ms (1,000): both flags cleared when a frame
+        // step is over it (a stall guard, not the window).
+        if ((starReady_[0] || starReady_[1]) && dt > double(tuning_->starPowerCoopTriggerMs)) starReady_ = {false, false};
+        // Each player's check (gameplay-guitar.md 11, two players): with
+        // showing_raise_axe 0 the player's own ready flag is cleared; then an
+        // accepted press (>= 50 of the presser's own amount) marks the player
+        // ready and queues the prompt unless the presser's star power is in
+        // use or the prompt is already running (a second press does not
+        // restart it).
+        bool anyPress = false;
+        for (int k = 0; k < 2; ++k) {
+            const Player& pl = *sides_[size_t(k)].player;
+            if (!raiseAxeShowing_) starReady_[size_t(k)] = false;
+            bool pressed = false;
+            for (const PlayerEvent& e : pl.events())
+                if (e.kind == PlayerEvent::Kind::Trigger && pl.stats().starPower >= 50.0f) pressed = true;
+            if (!pressed) continue;
+            anyPress = true;
+            starReady_[size_t(k)] = true;
+            if (!raiseAxeShowing_ && !raiseAxeQueued_ && !pl.stats().starPowerActive) raiseAxeQueued_ = true, raiseAxeBy_ = k;
+        }
+        // After both checks: both ready while the prompt shows deploys for
+        // both on this frame, whichever player pressed second. p2_coop
+        // (online / debug) never deploys here (gameplay-notes-r2.md B3).
+        if (anyPress && !setup_.coopNetworkDeploy && starReady_[0] && starReady_[1] && raiseAxeShowing_ &&
+            !sides_[0].player->stats().starPowerActive && !sides_[1].player->stats().starPowerActive) {
+            // After both players' frame steps: the drain starts 2 frames
+            // after the deploy frame (MATCH G-22), as in one player.
+            sides_[0].player->activateStarPower(now, true);
+            sides_[1].player->activateStarPower(now, true);
             ++counters_.coopActivations;
             starReady_ = {false, false};
-            raiseAxeStart_ = -1;
         }
     }
     if (battleMode()) {
@@ -728,4 +982,143 @@ int Match::winnerAtEnd() const {
     if (setup_.mode == GameMode::Battle || setup_.mode == GameMode::Boss)
         return sides_[1].player->stats().health > sides_[0].player->stats().health ? 1 : 0;
     return 0;
+}
+
+double SongEnd::endTimeMs(const Chart& chart, bool useCoopNotetracks) {
+    if (!chart.markers.empty() && chart.markers.back().text == qbkey::key("_ENDOFSONG")) return double(chart.markers.back().time);
+    double e = 2.0;
+    for (Part p : {Part::Guitar, Part::Rhythm, Part::GuitarCoop, Part::RhythmCoop}) {
+        if ((p == Part::GuitarCoop || p == Part::RhythmCoop) && !useCoopNotetracks) continue;
+        const std::vector<ChartNote>& n = chart.notes(p, 3);
+        if (!n.empty()) e = std::max(e, double(n.back().time) + double(n.back().length));
+    }
+    return e;
+}
+
+double SongEnd::winDelayMs(const Globals& g) {
+    const qb::Value* d = g.find(qbkey::key("Song_Win_Delay"));
+    return (d && (d->type == qb::Type::Int || d->type == qb::Type::Float) ? double(d->number()) : 2.0) * 1000.0;
+}
+
+double SongEnd::wonTransitionMs(const Globals& g) {
+    if (const qb::Value* tr = g.find(qbkey::key("Default_SongWon_Transition")); tr && tr->st)
+        if (const qb::Value* tm = tr->st->find(qbkey::key("time"))) return tm->number();
+    return 8000.0;
+}
+
+double SongEnd::lostTransitionMs(const Globals& g) {
+    if (const qb::Value* tr = g.find(qbkey::key("Default_SongLost_Transition")); tr && tr->st)
+        if (const qb::Value* tm = tr->st->find(qbkey::key("time"))) return tm->number();
+    return 8000.0;
+}
+
+bool SongEnd::frame(float deltaS, Match& m, double clockS) {
+    switch (stage_) {
+    case Stage::Start:
+        // win_song's wait to E (E - lead-in start) as a float32 countdown
+        // (gameplay-notes-r2.md Round 26): it ticks twice on the song's first
+        // replay frame (the fit to every tape at 1.0), then once a frame; the
+        // song-win delay ticks once on its start frame. At speed 0.8 this is
+        // one frame late against bot-slow (song_won 18728, tape 18727): open.
+        countdown(Stage::ToEnd, endMs_ - leadInStartMs_);
+        if (tick(deltaS) || tick(deltaS)) return longWaitEnded();
+        return false;
+    case Stage::ToEnd:
+        if (tick(deltaS)) return longWaitEnded();
+        return false;
+    case Stage::MovieStop:  // the win movie preloaded; the song-win delay counts this frame
+        countdown(Stage::WinDelay, winDelayMs_);
+        tick(deltaS);
+        return false;
+    case Stage::WinDelay:
+        if (!tick(deltaS)) return false;
+        stage_ = Stage::Transition;  // song_won; the transition's scripts run next frame
+        // The song-won transition's 8,000 ms wait reads the song clock
+        // (gameplay-notes-r2.md E4): t0 = float32(float32(clock s) x 1000) on
+        // the song-won frame.
+        wonT0_ = float(clockS) * 1000.0f, wonTimed_ = true;
+        // Round 29: the transition's time-0 scripts start on this same frame.
+        // Its runner reads time = float32(float32(clock s) x 1000 - t0); if
+        // that is >= 0, play_outro clears star power now, else one frame later
+        // (the Transition stage below). The sudden-death branch has no outro.
+        if (!(battle_ && !lostOutro_) && std::fma(float(clockS), 1000.0f, -wonT0_) >= 0.0f) {
+            for (int i = 0; i < m.players(); ++i) m.player(i).clearStarPower();
+            stage_ = Stage::TransitionWait;
+        }
+        return true;
+    case Stage::Transition:
+        if (battle_ && !lostOutro_) {
+            // The sudden-death branch (Round 17): Wait 0.1 s skips its start
+            // frame (the song-won frame) and counts from this one.
+            wait(Stage::BattleShort, 100);
+            if (add(deltaS)) {
+                wait(Stage::BattleLong, 6000);
+                if (add(deltaS)) stage_ = Stage::Paused;
+            }
+            return false;
+        }
+        // The song-won transition's scripts: star power 0 for both players.
+        for (int i = 0; i < m.players(); ++i) m.player(i).clearStarPower();
+        if (!wonTimed_) wonT0_ = float(clockS) * 1000.0f, wonTimed_ = true;  // a walk's forced end
+        stage_ = Stage::TransitionWait;
+        [[fallthrough]];
+    case Stage::TransitionWait:
+        if (lostOutro_) {
+            // play_outro (F1): star power 0 for both players. Round 29 notes the
+            // song_lost runner follows the same time >= 0 test, but no fail tape
+            // checks it, so the fail frame is left unchanged.
+            for (int i = 0; i < m.players(); ++i) m.player(i).clearStarPower();
+            lostOutro_ = false;
+        }
+        if (wonTimed_) {
+            // Each frame after the start: time = float32(float32(clock s) x
+            // 1000 - t0), one fused single-precision multiply-add; the game
+            // pauses on the first frame with 8,000 <= time (E4: 481 frames on
+            // dreampolice and movinout, 480 on kingofrock).
+            const float time = std::fma(float(clockS), 1000.0f, -wonT0_);
+            if (float(transitionMs_) <= time) stage_ = Stage::Paused;
+            return false;
+        }
+        return false;
+    case Stage::BattleShort:
+        if (add(deltaS)) {
+            wait(Stage::BattleLong, 6000);  // its start frame counted
+            if (add(deltaS)) stage_ = Stage::Paused;
+        }
+        return false;
+    case Stage::BattleLong:
+        if (add(deltaS)) stage_ = Stage::Paused;  // pausegame: the timer holds from the next frame
+        return false;
+    case Stage::Paused: return false;
+    case Stage::BossKoWait:
+        // The 0.2 s wait ends: UnPauseGame, then Transition_Play songlost.
+        if (tick(deltaS)) {
+            stage_ = Stage::TransitionWait, lostOutro_ = true;
+            wonT0_ = float(clockS) * 1000.0f, wonTimed_ = true;
+        }
+        return false;
+    }
+    return false;
+}
+
+bool SongEnd::tick(float deltaS) {
+    // Round 26: the countdown loses the frame's delta (float32) while at
+    // least one delta is left; the tick that finds less ends the wait (the
+    // fit to every tape with the start-frame rules above: the E wait ticks
+    // twice on its first frame, the song-win delay once on its start frame).
+    if (remainS_ < deltaS) return true;
+    remainS_ = remainS_ - deltaS;
+    return false;
+}
+
+bool SongEnd::longWaitEnded() {
+    // win_song's KillMovie (texture slot 1) holds the script one frame: it
+    // goes on on the next frame, which preloads the win movie and starts
+    // the song-win delay (gameplay-guitar.md 8).
+    stage_ = Stage::MovieStop;
+    return false;
+}
+
+void SongEnd::forceWon() {
+    if (stage_ < Stage::Transition) stage_ = Stage::Transition;
 }

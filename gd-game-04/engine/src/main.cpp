@@ -18,6 +18,7 @@
 #include <string>
 
 #include "app.h"
+#include "gd/core/inputs/devices.h"
 #include "app_ids.h"
 #include "platform/paths.h"
 #include "render/shadertest.h"
@@ -47,8 +48,8 @@ void usage() {
         "  --selftest           check the data (song list, every chart), auto-play every chart\n"
         "  --uitest             boot through the menus, then start every flow state's screen in turn (headless)\n"
         "  --walktest <walk>    play through GH3's own menus: quickplay, lose, back, boot, mouse, gamepads,\n"
-        "                       stickyaxis, touch, options, practice, store, hub, venues, career, career_quickplay, pause, pausequit, coop, faceoff, proface, boss_keys,\n"
-        "                       battle, boss, boss_devil, boss_helper, vault, cheats, touchcheat, glitches, customsongs, attract (headless:\n"
+        "                       stickyaxis, lefty, touch, options, practice, store, hub, venues, career, career_quickplay, pause, pausequit, coop, faceoff, proface, boss_keys,\n"
+        "                       battle, boss, boss_devil, boss_helper, vault, cheats, touchcheat, glitches, customsongs, custom_preview, custom_scroll, attract (headless:\n"
         "                       SDL_VIDEO_DRIVER=offscreen SDL_AUDIO_DRIVER=dummy)\n"
         "  --audittest [--out f] the asset / reference audit: names the scripts call and pak types the engine lacks\n"
         "  --scripttest         tokenize every script; run the boot script against the natives (GD04_UILOG=1 logs\n"
@@ -186,6 +187,8 @@ int run(int argc, char** argv) {
         else if (!a.empty() && a[0] == '-' && a.rfind("-psn_", 0) != 0) { usage(); return 2; }  // -psn_: macOS Finder
         else if (a.rfind("-psn_", 0) != 0) opt.dataPath = a;
     }
+    // GDALL-083: a test sees only the virtual pads it attaches, never the real ones.
+    gd::core::inputs::hidePhysicalControllersIfTestRun(argc, argv, "GD04_KEYS");
     if (shadertest || !movie.empty() || audittest || formattest || selftest || sfxtest || scripttest || venuetest || enhancedtest || chartest ||
         !opt.walk.empty())
         SDL_setenv_unsafe("GD04_SEED", "12345", 0);  // the tests' scripts pick the same randoms every run

@@ -23,6 +23,12 @@ struct UiSystem::MovieSlot {
     int w = 0, h = 0;
     double ms = 0;          // its clock (game time, paused with PauseMovie)
     bool started = false, rendered = false, paused = false, loop = true, hold = true;
+    bool boot = false;      // PlayMovie's (logged: start, first and last picture, end)
+    uint64_t startFrame = 0, firstPictureFrame = 0, lastPictureFrame = 0;
+    // The boot intro's end (boot.md 3.1): after its last picture, pure black
+    // (nothing drawn) while it still counts as playing, its sound faded out.
+    bool tail = false;
+    double tailUntilMs = 0;  // `ms` at which the black ends
     std::vector<uint8_t> rgba;
     ~MovieSlot() {
         if (dev && tex) dev->destroyTexture(tex);

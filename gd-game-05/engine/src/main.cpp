@@ -18,6 +18,7 @@
 #include <string>
 
 #include "app.h"
+#include "gd/core/inputs/devices.h"
 #include "app_ids.h"
 #include "platform/paths.h"
 #include "render/scene_view.h"
@@ -211,6 +212,8 @@ int run(int argc, char** argv) {
         else if (!a.empty() && a[0] == '-' && a.rfind("-psn_", 0) != 0) { usage(); return 2; }  // -psn_: macOS Finder
         else if (a.rfind("-psn_", 0) != 0) opt.dataPath = a;
     }
+    // GDALL-083: a test sees only the virtual pads it attaches, never the real ones.
+    gd::core::inputs::hidePhysicalControllersIfTestRun(argc, argv, "GD05_KEYS");
     if (shadertest) return runShaderTest();
     if ((videotest || selftest || scenetest || scripttest || uitest || venuetest || sfxtest || facefxtest || chartest || !opt.walk.empty() || !viewPath.empty() || !movie.empty()) && opt.dataPath.empty()) {
         usage();

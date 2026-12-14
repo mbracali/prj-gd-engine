@@ -190,6 +190,9 @@ void VenueView::shutdown() {
     textures_.clear();
     items_.clear();
     hasPushback_ = false;
+    hasGodray_ = false;
+    hasSpotlight_ = false;
+    hasGodrayExtra_ = false;
     hasGlow_ = false;
     groups_.clear();
     groupsMore_.clear();
@@ -678,6 +681,9 @@ VenueView::InitStep VenueView::build(gfx::RenderDevice& dev, const venue::Venue&
         }
         items_.push_back(it);
         if (it.node >= 0 && v.nodes[size_t(it.node)].pushback) hasPushback_ = true;
+        if (it.node >= 0 && v.nodes[size_t(it.node)].godrayOnly) hasGodray_ = true;
+        if (it.node >= 0 && v.nodes[size_t(it.node)].spotlightReceiver) hasSpotlight_ = true;
+        if (it.node >= 0 && v.nodes[size_t(it.node)].godray) hasGodrayExtra_ = true;
         if (it.glow) hasGlow_ = true;
     };
     if (pr.phase >= 2) {
@@ -742,8 +748,14 @@ VenueView::InitStep VenueView::build(gfx::RenderDevice& dev, const venue::Venue&
     // GO_LightHousing02.mdl, in ZONES/global.pak with its .tex) [C data].
     {
         std::unordered_map<uint32_t, std::unique_ptr<scene::Scene>>& models = pr.models;
+        // Menu amp re-draw set (drawAmps): nodes whose name contains GD07_AMP_MATCH (default
+        // "speakercone" — z_soundcheck's Z_SoundCheck_G_RE_GeoSpeakerCone_*). Matched case-insensitively
+        // over all nodes; only the menu scene calls drawAmps, so gameplay is untouched.
+        const auto lower = [](std::string s) { for (char& ch : s) if (ch >= 'A' && ch <= 'Z') ch = char(ch + 32); return s; };
+        static const std::string ampMatch = [&] { const char* e = SDL_getenv("GD07_AMP_MATCH"); return lower(e ? e : "speaker"); }();
         for (size_t ni = 0; ni < v.nodes.size(); ++ni) {
             const venue::Node& n = v.nodes[ni];
+            if (!ampMatch.empty() && lower(qbkey::names().get(n.name)).find(ampMatch) != std::string::npos) ampNodes_.insert(int(ni)), hasAmps_ = true;
             const uint32_t key = housingModelKey(n);
             if (!key) continue;
             auto it = models.find(key);
@@ -960,7 +972,8 @@ void VenueView::lightAt(const std::vector<venue::LightState>& lights, const venu
 
 void VenueView::drawPass(const venue::CamPose& cam, const std::vector<venue::LightState>& lights, const venue::LightShow& show, int pass) {
     if (!dev_ || !program_) return;
-    const bool pushbackPass = pass == 1, glowPass = pass == 2;
+    const bool pushbackPass = pass == 1, glowPass = pass == 2, godrayPass = pass == 3;
+    const bool spotlightPass = pass == 4, godrayExtraPass = pass == 5, ampPass = pass == 6;
     // development aid: the pushback nodes in the main pass, as before the pass split
     static const bool noPushback = SDL_getenv("GD07_NO_PUSHBACK") != nullptr;
     if (pushbackPass && noPushback) return;
@@ -1093,7 +1106,25 @@ void VenueView::drawPass(const venue::CamPose& cam, const std::vector<venue::Lig
         // volumes' pass 10 [C 82431B38]. So they are drawn by drawPushback, with
         // their own materials' states, not here.
         // The bloom's pass 19 holds the tagged meshes of either pass [C 8242AB78].
-        if (glowPass ? !it.glow : (!noPushback && (it.node >= 0 && v_->nodes[size_t(it.node)].pushback) != pushbackPass)) continue;
+        // `rendermethod = $godrayonly`: pass 16 only (never the main pass or
+        // pushback), a late god-ray pass [C 8242AB78: mask & ~1 | 0x10000].
+        const bool isGodrayOnly = it.node >= 0 && v_->nodes[size_t(it.node)].godrayOnly;
+        const bool isPushback = it.node >= 0 && v_->nodes[size_t(it.node)].pushback;
+        const bool isSpotlight = it.node >= 0 && v_->nodes[size_t(it.node)].spotlightReceiver;
+        const bool isGodray = it.node >= 0 && v_->nodes[size_t(it.node)].godray;
+        // Menu amp re-draw (pass 6): the name-matched speaker-cone meshes, drawn once more over the
+        // volumetrics. Like spotlightreceiver, they also draw in the main pass, so no exclusion there.
+        const bool isAmp = it.node >= 0 && !ampNodes_.empty() && ampNodes_.count(it.node) != 0;
+        // The "only" passes (pushback 20, godrayonly 16) keep the node out of the
+        // main pass; the "extra" passes (spotlightreceiver 14, godray 15) keep the
+        // node in the main pass and draw it once more, late. [C 8242AB78]
+        if (spotlightPass ? !isSpotlight
+            : godrayExtraPass ? !isGodray
+            : ampPass ? !isAmp
+            : godrayPass ? !isGodrayOnly
+            : isGodrayOnly ? true
+            : glowPass ? !it.glow
+            : (!noPushback && isPushback) != pushbackPass) continue;
         // A crowd card without its picture (a CrowdOff shot, the peds not
         // drawn yet) is not drawn: no texture would draw it black.
         if (it.card) {
@@ -1186,6 +1217,22 @@ void VenueView::drawPass(const venue::CamPose& cam, const std::vector<venue::Lig
                     it->node >= 0 ? qbkey::names().get(v_->nodes[size_t(it->node)].name).c_str() : "(no node)", int(it->mode), it->blendMode, it->matFlags,
                     it->alphaRef, int(it->count / 3), it->gh3 ? mats_[size_t(it->mat)].consts.ps[0][0] : 0.0f, it->gh3 ? mats_[size_t(it->mat)].consts.ps[0][1] : 0.0f,
                     it->gh3 ? mats_[size_t(it->mat)].consts.ps[0][2] : 0.0f, it->gh3 ? mats_[size_t(it->mat)].consts.ps[0][3] : 0.0f, it->gh3 ? "" : " (fallback shader)");
+    }
+    static const bool godrayLog = SDL_getenv("GD07_GODRAY_LOG") != nullptr;  // development aid: the god-ray pass's items, once
+    static bool godrayLogged = false;
+    if (godrayPass && godrayLog && !godrayLogged) {
+        godrayLogged = true;
+        for (const Item* it : order)
+            SDL_Log("godray pass: %s mode %d blend %u flags 0x%x alpharef %.3f tris %d%s", qbkey::names().get(v_->nodes[size_t(it->node)].name).c_str(),
+                    int(it->mode), it->blendMode, it->matFlags, it->alphaRef, int(it->count / 3), it->gh3 ? "" : " (fallback shader)");
+    }
+    static const bool spotlightLog = SDL_getenv("GD07_SPOTLIGHT_LOG") != nullptr;  // development aid: the spotlightreceiver pass's items, once
+    static bool spotlightLogged = false;
+    if (spotlightPass && spotlightLog && !spotlightLogged) {
+        spotlightLogged = true;
+        for (const Item* it : order)
+            SDL_Log("spotlight pass: %s mode %d blend %u flags 0x%x alpharef %.3f tris %d%s", qbkey::names().get(v_->nodes[size_t(it->node)].name).c_str(),
+                    int(it->mode), it->blendMode, it->matFlags, it->alphaRef, int(it->count / 3), it->gh3 ? "" : " (fallback shader)");
     }
     for (const Item* it : order) {
         c.first = int(it->first);

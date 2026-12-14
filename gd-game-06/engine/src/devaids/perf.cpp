@@ -22,7 +22,7 @@ int level() {
 }
 
 constexpr const char* kNames[Count] = {"tick", "venue-update", "adv-band", "adv-crowd", "adv-particles", "adv-show", "venue", "shadow", "crowd", "venue-meshes", "band", "peds", "lights",
-                                       "particles", "screen-fx", "highway+hud", "scripts", "present"};
+                                       "particles", "screen-fx", "highway+hud", "scripts", "present", "band-eval", "skinning", "band-upload"};
 uint64_t gSlot[Count] = {};
 gfx::RenderDevice* gDevice = nullptr;
 uint64_t gStart = 0, gFrameNs = 0, gFrameMax = 0;

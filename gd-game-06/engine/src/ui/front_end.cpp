@@ -8,6 +8,8 @@
 
 #include "data/qbkey.h"
 
+#include <algorithm>
+#include <iterator>
 #include <string>
 #include "render/canvas.h"
 #include "script/globals.h"
@@ -76,8 +78,25 @@ void FrontEnd::handle(const InputEvent& e) {
         heldPattern = e.down ? (heldPattern | bit) : (heldPattern & ~bit);
     }
     if (!e.down) return;
-    ++pad.makes;
-    pad.device = e.player;
+    {
+        // The button's name in the scripts (start, x = A, circle = B,
+        // triangle = Y, square = X): the guitar's green is A, red B, yellow
+        // Y, blue X; the keyboard's Enter (Confirm) is A [I: the port's mapping].
+        uint32_t bit = Pad::kOther;
+        switch (e.action) {
+        case Action::Start: bit = Pad::kStart; break;
+        case Action::Confirm:
+        case Action::Fret0: bit = Pad::kX; break;
+        case Action::Back:
+        case Action::Fret1: bit = Pad::kCircle; break;
+        case Action::Fret2: bit = Pad::kTriangle; break;
+        case Action::Fret3: bit = Pad::kSquare; break;
+        default: break;
+        }
+        const int d = std::clamp(e.player, 0, 7);
+        pad.pendingMakes[d] |= bit;
+        ++pad.pendingCount, pad.pendingDevice = d;
+    }
     const char* ev = nullptr;
     switch (e.action) {
     case Action::Up: ev = "pad_up"; break;
@@ -107,18 +126,59 @@ void FrontEnd::handle(const InputEvent& e) {
     if (ev) ui_->padEvent(qbkey::key(ev), e.player);
 }
 
+bool FrontEnd::typeBandName(char c) {
+    // GH2 (gd02, GD02-085) takes typed letters on its text entry; GH3's
+    // console band name only knows the letter picker: up / down walk
+    // default_band_characters (change_character_up / _down set
+    // new_band_flashing_index and new_band_flashing_char), green commits
+    // the flashing one and moves on (band_advance_pointer) [C scripts
+    // menu_enter_band_name.qb]. A typed key does exactly that with the
+    // key's letter, so the name, its sounds, the 18-letter limit and the
+    // BACK / ACCEPT that follow are the game's own (W12F-04, #170).
+    if (songPlaying || songOutro) return false;
+    const uint32_t marker = qbkey::key("ebn_marker");
+    const ui::Element* m = ui_->find(marker);
+    if (!m || !m->focused) return false;
+    const qb::Value* full = vm_->global(qbkey::key("ebn_reached_max_chars"));
+    if (full && full->number() != 0) return true;  // as the picker: the name is full
+    const qb::Value* chars = vm_->global(qbkey::key("default_band_characters"));
+    if (!chars || !chars->arr) return false;
+    for (size_t i = 0; i < chars->arr->values.size(); ++i) {
+        const qb::Value& v = chars->arr->values[i];
+        if (v.str.size() != 1 || v.str[0] != c) continue;
+        vm_->setGlobal(qbkey::key("new_band_flashing_index"), qs::Vm::makeInt(int(i)));
+        vm_->setGlobal(qbkey::key("new_band_flashing_char"), v);
+        const qb::Value* pc = vm_->global(qbkey::key("primary_controller"));
+        ui_->padEvent(qbkey::key("pad_choose"), pc ? int(pc->number()) : 0);
+        return true;
+    }
+    return true;  // a key the name has no letter for: nothing, as on GH2
+}
+
 bool FrontEnd::attractMode() const {
     const qb::Value* a = vm_->global(qbkey::key("is_attract_mode"));
     return a && a->type == qb::Type::Int && a->i == 1;
 }
 
-void FrontEnd::startPressed() {
-    // Start in a song: GH3's gh3_start_pressed (the pause menu's flow action) [C script guitar_pause.qb].
-    vm_->spawn(qbkey::key("gh3_start_pressed"), qb::Struct{});
+void FrontEnd::startPressed(int device) {
+    // Start in a song: GH3's gh3_start_pressed (the pause menu's flow action)
+    // with the controller that pressed it, as the start key binding passes
+    // it: device_num -1 makes the pause menu's device -1, which is no
+    // player's, so create_pause_menu hid OPTIONS (dont_show_options) [C
+    // scripts guitar_pause.qb gh3_start_pressed, menu_pause.qb create_pause_menu].
+    if (device < 0) {
+        const qb::Value* p1 = vm_->global(qbkey::key("player1_status"));
+        const qb::Value* c = p1 && p1->st ? qs::Vm::param(*p1->st, qbkey::key("controller")) : nullptr;
+        device = c ? int(c->number()) : 0;
+    }
+    qb::Struct p;
+    qs::Vm::set(p, qbkey::key("device_num"), qs::Vm::makeInt(device));
+    vm_->spawn(qbkey::key("gh3_start_pressed"), p);
 }
 
 void FrontEnd::songEnded(const SongResult& r) {
     songPlaying = false;
+    lastSongResult = r;
     using qs::Vm;
     // playerN_status as GH3's gem scroller leaves it [C data: the fields
     // GuitarEvent_SongWon_Spawned, Progression_SongWon and the newspaper
@@ -170,18 +230,27 @@ void FrontEnd::songEnded(const SongResult& r) {
     vm_->spawn(qbkey::key(r.won && !r.battleKo ? "GuitarEvent_SongWon" : "GuitarEvent_SongFailed"), qb::Struct{});
 }
 
-void FrontEnd::frame(Canvas& c, double dtMs) {
-    soundBusses().update(dtMs);  // the busses' fades (SetSoundBussParams time = s)
-    sfx.update();
-    if (!songPlaying && !songOutro && !flow.paused) songClockMs += dtMs;
+double FrontEnd::deltaMs(double wallMs) {
+    if (wallMs < 0 || wallMs > 100 * kStepMs) wallMs = kStepMs;
+    return std::min(wallMs, 4 * kStepMs);
+}
 
-    // GD06_FLOWLOG=1: each flow state player 1 enters (ui_flow_manager_state[0]).
-    static const bool flowLog = SDL_getenv("GD06_FLOWLOG") != nullptr;
-    if (flowLog) {
-        const qb::Value* a = vm_->global(qbkey::key("ui_flow_manager_state"));
-        const uint32_t st = a && a->arr && !a->arr->values.empty() ? a->arr->values[0].key : 0;
-        if (st != lastFlowState_) lastFlowState_ = st, SDL_Log("flow: %s", qbkey::name(st).c_str());
-    }
+void FrontEnd::frame(Canvas& c, double wallMs) {
+    update(wallMs);
+    draw(c);
+}
+
+void FrontEnd::draw(Canvas& c) {
+    if (!songPlaying && !songOutro) scene_->draw(c);
+    ui_->draw(c);
+}
+
+void FrontEnd::update(double wallMs) {
+    const double busDt = wallMs < 0 ? 0 : wallMs;
+    soundBusses().update(busDt);  // the busses' fades (SetSoundBussParams time = s)
+    sfx.update();
+    if (!songPlaying && !songOutro && !flow.paused) songClockMs += busDt;
+
     // The Glitches, once the boot has loaded or created the save (the first main menu).
     if (!glitchesDone_) {
         const qb::Value* a = vm_->global(qbkey::key("ui_flow_manager_state"));
@@ -193,25 +262,34 @@ void FrontEnd::frame(Canvas& c, double dtMs) {
             if (qs::Vm::unlockAllCheat) unlockEverything(*vm_);
         }
     }
+    // GD06_CAREER_FORCE (development aid): the career's progress set on the
+    // character hub, before the venue select is built (forceCareer).
+    if (!careerForced_ && SDL_getenv("GD06_CAREER_FORCE") && flowState() == "career_character_hub_fs") {
+        careerForced_ = true;
+        forceCareer(SDL_getenv("GD06_CAREER_FORCE"));
+    }
     // During a song GH3's scripts keep running (the attract mode's input
     // check, the end-of-song events) and their elements draw over it [C: one VM].
     scene_->setSuspended(songPlaying || songOutro);  // the menus' characters wait while the song's band plays
-    accum_ += dtMs;
-    int steps = 0;
-    // Practice's setslomo: the scripts' clock (Wait n seconds: the intro's
-    // sound waits, the song's events) runs at the song's speed while it
-    // plays [C script start_gem_scroller; I: GH3's script waits on game time].
-    const double vmStep = songPlaying && !songPaused ? kStepMs * double(songRequest.speed) : kStepMs;
-    while (accum_ >= kStepMs && steps < 8) {
-        accum_ -= kStepMs;
-        vm_->update(vmStep);
-        ui_->update(kStepMs);
-        scene_->update(kStepMs);
-        ++steps;
-    }
-    if (accum_ > kStepMs * 8) accum_ = 0;
-    if (!songPlaying && !songOutro) scene_->draw(c);
-    ui_->draw(c);
+    // One pass per displayed frame (boot.md 4.5): this frame's new presses,
+    // then the scripts with the delta time (4.6) x the slow-motion factor.
+    // The slow motion is the scripts' SetSlomo alone: the song start's 0.001
+    // then current_speedfactor (natives_game, App), and the practice end's
+    // 1.0 (gameplay-guitar.md 6).
+    std::copy(std::begin(pad.pendingMakes), std::end(pad.pendingMakes), std::begin(pad.makes));
+    std::fill(std::begin(pad.pendingMakes), std::end(pad.pendingMakes), 0u);
+    pad.count = pad.pendingCount, pad.pendingCount = 0;
+    if (pad.pendingDevice >= 0) pad.device = pad.pendingDevice, pad.pendingDevice = -1;
+    const double trueDt = firstFrame_ ? kStepMs : deltaMs(wallMs);
+    firstFrame_ = false;
+    const float slomo = vm_->slomo();
+    const double dt = trueDt * double(slomo);
+    lastFrame = {wallMs, dt, trueDt, slomo};
+    ui_->advanceMovies(trueDt);
+    vm_->update(dt, trueDt);
+    ui_->stepPhysics(dt);  // the You Rock! bodies: the delta after the slow motion (screens.md 7.2)
+    ui_->update(trueDt);
+    scene_->update(trueDt);
 }
 
 std::string FrontEnd::flowState() const {
@@ -224,4 +302,64 @@ void FrontEnd::soundEvent(const char* event) {
     qb::Struct p;
     qs::Vm::set(p, qbkey::key("event"), qs::Vm::makeKey(qbkey::key(event)));
     vm_->run(qbkey::key("SoundEvent"), p);
+}
+
+// GD06_CAREER_FORCE=<what>[:<tier>] (development aid, #213): reaching the
+// career's Aerosmith and encore transitions takes real 3-star wins of a whole
+// tier. This writes the stars a run of wins would have written and lets the
+// disc's own progression atoms (UpdateAtoms Progression: the tier unlocks,
+// Progression_TierAerosmithUnlock, _TierEncoreUnlock ...) do the rest, on
+// the character hub, before the venue select is built [C scripts
+// guitar_progression.qb; S: research cutscenes_r11 Q1.1]:
+//   every tier before <tier> (default 1): all its songs won (5 stars);
+//   aerosmith: the tier's first opening act won, so winning the second plays
+//              PREAEROSMITH, the AEROSMITH! screen and aerosmith_entrance;
+//   encore:    both opening acts won (Aerosmith's set unlocked), so the next
+//              won song (songs[2] plays aerosmith_entrance) unlocks the
+//              encore on Medium: preencore, ENCORE! and ENCORE;
+//   encoresong: every song but the encore won: the encore is on the setlist
+//              (picked there it plays ENCORE).
+// The transition and movie flags the atoms set on the way are cleared.
+void FrontEnd::forceCareer(const char* what) {
+    using qs::Vm;
+    std::string w = what ? what : "";
+    int tier = 1;
+    if (const size_t c = w.find(':'); c != std::string::npos) tier = std::max(1, std::atoi(w.c_str() + c + 1)), w.resize(c);
+    const qb::Value* cs = vm_->global(qbkey::key("GH3_Career_Songs"));
+    if (!cs || !cs->st) return SDL_Log("career force: no GH3_Career_Songs");
+    auto songsOf = [&](int t) -> int {
+        const qb::Value* tv = vm_->globals().field(*cs->st, qbkey::key("tier" + std::to_string(t)));
+        const qb::Value* sv = tv && tv->st ? vm_->globals().field(*tv->st, qbkey::key("songs")) : nullptr;
+        return sv && sv->arr ? int(sv->arr->values.size()) : 0;
+    };
+    auto win = [&](int t, int song) {
+        qb::Struct p;
+        qb::Item tag;
+        tag.value = Vm::makeKey(qbkey::key("career_song" + std::to_string(song) + "_tier" + std::to_string(t)));
+        p.items.push_back(tag);
+        qb::Value params;
+        params.type = qb::Type::Struct;
+        params.st = std::make_shared<qb::Struct>();
+        Vm::set(*params.st, qbkey::key("stars"), Vm::makeInt(5));
+        Vm::set(*params.st, qbkey::key("unlocked"), Vm::makeInt(1));
+        Vm::set(p, qbkey::key("params"), params);
+        vm_->run(qbkey::key("SetGlobalTags"), p);
+    };
+    auto atoms = [&] {
+        qb::Struct p;
+        Vm::set(p, qbkey::key("name"), Vm::makeKey(qbkey::key("Progression")));
+        for (int i = 0; i < 8; ++i) vm_->run(qbkey::key("UpdateAtoms"), p);
+    };
+    for (int t = 1; t < tier; ++t) {
+        for (int s = 1, n = songsOf(t); s <= n; ++s) win(t, s);
+        atoms();
+    }
+    const int n = songsOf(tier);
+    const int upto = w == "aerosmith" ? 1 : w == "encore" ? 2 : w == "encoresong" ? n - 1 : 0;
+    for (int s = 1; s <= upto; ++s) win(tier, s);
+    atoms();
+    vm_->setGlobal(qbkey::key("current_transition"), Vm::makeKey(qbkey::key("none")));
+    vm_->setGlobal(qbkey::key("progression_play_completion_movie"), Vm::makeInt(0));
+    vm_->setGlobal(qbkey::key("progression_unlock_tier_last_song"), Vm::makeInt(0));
+    SDL_Log("career force: %s, tier %d (%d of %d songs won)", w.c_str(), tier, upto, n);
 }

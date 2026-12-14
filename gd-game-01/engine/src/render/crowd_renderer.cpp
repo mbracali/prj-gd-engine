@@ -174,6 +174,11 @@ CrowdRenderer::CrowdRenderer(Renderer& renderer, const GameData& data, AnimPlaye
     animate({0, 0.9f, 0.1f, 0});
 }
 
+CrowdRenderer::~CrowdRenderer() {
+    for (const Member& m : members_) renderer_.deleteTexture(m.target);
+    renderer_.deleteMesh(quad_);
+}
+
 void CrowdRenderer::setCheatCrowd(int mode) { gCheatCrowd = mode; }
 
 void CrowdRenderer::tempoEvent(const std::string& event) {

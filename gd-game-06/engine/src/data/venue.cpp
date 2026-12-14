@@ -107,6 +107,8 @@ void readNodes(Venue& v, const qb::Array& arr) {
         }
         if (const qb::Value* bc = st.find(K("boxcenter")); bc && bc->type == qb::Type::Vector) l.boxCenter = vec(bc);
         if (const qb::Value* bk = st.find(K("boxcorner")); bk && bk->type == qb::Type::Vector) l.boxHalf = vec(bk);
+        // attenend 0 (z_MaxsKC's GFX_Direct01): a zero-size box, a candidate
+        // only at its exact pos, so it lights nothing (lighting_r2_answers 1.1).
         const std::string& nm = qbkey::names().get(n.name);
         std::string lower;
         for (char c : nm) lower.push_back(char(c >= 'A' && c <= 'Z' ? c - 'A' + 'a' : c));

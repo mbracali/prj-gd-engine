@@ -12,6 +12,31 @@
 
 #include "data/json.h"
 
+namespace {
+#if defined(__APPLE__)
+constexpr char kBuildOs = 'm';
+#elif defined(__ANDROID__)
+constexpr char kBuildOs = 'a';
+#else
+constexpr char kBuildOs = 'd';
+#endif
+}  // namespace
+
+std::vector<const char*> graphicsBackendsFor(char os) {
+    // Wave 20261118 §4: the shared core backend is the default on the desktop
+    // (Vulkan) and macOS (sdl3, no OpenGL there, rule 7). W12F-19a (#186,
+    // #138): on Android the core Vulkan path started (so no fallback) but GH3
+    // and Metallica then crashed loading into the main menu on phones, so
+    // Android's default is "local" again (its GLES renderer, the default up
+    // to 1.1.16); Vulkan stays a choice (Enhanced menu, the launcher's
+    // GRAPHICS dialog). The fleet's Android Vulkan stays unproven (GDALL-066).
+    switch (os) {
+        case 'm': return {"sdl3", "vulkan", "local"};
+        case 'a': return {"local", "vulkan", "sdl3", "opengl3"};
+        default: return {"vulkan", "local", "sdl3", "opengl3"};
+    }
+}
+
 const std::vector<EnhancedSetting>& enhancedSettings() {
     // The doc's ranges (universal_mechanisms.md 1.2.2, gd03's): the first
     // value is a setting's base, but the actual start-up defaults are the
@@ -24,6 +49,7 @@ const std::vector<EnhancedSetting>& enhancedSettings() {
         {"touch", {"off", "on"}},
         {"shake_whammy", {"on", "off"}},
         {"screen_mode", {"windowed", "fullscreen", "borderless"}},
+        {"screen_fit", {"fit", "stretch"}},  // W12F-20 (#150): fit (letterboxed, as before) or stretch
         {"max_fps", {"60", "120", "144", "240", "unlimited"}},
         {"fps_counter", {"off", "on"}},
         {"hdr", {"none", "emulated", "true"}},
@@ -33,17 +59,12 @@ const std::vector<EnhancedSetting>& enhancedSettings() {
         // changes them. Only what this build offers (no OpenGL on macOS, rule
         // 7): another saved value is dropped on load, a set refused.
         // The first value is the default. Wave 20261118 §4 (owner): the shared
-        // core backend everywhere — Vulkan on Windows, Linux, Steam Deck and
-        // Android; sdl3 on macOS. "local" stays as a selectable option for now
-        // (it is removed outright in the later per-game step), just no longer
-        // the default. (Supersedes GDALL-050's macOS/Android = local.)
-#if defined(__APPLE__)
-        {"graphics_backend", {"sdl3", "vulkan", "local"}},
-#elif defined(__ANDROID__)
-        {"graphics_backend", {"vulkan", "sdl3", "local", "opengl3"}},
-#else
-        {"graphics_backend", {"vulkan", "local", "sdl3", "opengl3"}},
-#endif
+        // core backend — Vulkan on Windows, Linux and Steam Deck; sdl3 on
+        // macOS. "local" stays as a selectable option for now (it is removed
+        // outright in the later per-game step), and is Android's default again
+        // (W12F-19a, #186, #138: its GLES renderer, the default up to 1.1.16;
+        // see graphicsBackendsFor).
+        {"graphics_backend", graphicsBackendsFor(kBuildOs)},
         // Audio: miniaudio everywhere (wave 20261118 §4). "local" kept as an
         // option for now, removed in the per-game step.
         {"audio_backend", {"miniaudio", "local", "openal", "faudio"}},
@@ -67,6 +88,7 @@ const std::vector<EnhancedSetting>& enhancedSettings() {
         {"light_dust", {"none", "1.5x", "2x", "2.5x"}},
         {"no_shaky_cam", {"off", "on"}},
         {"no_effects", {"off", "on"}},
+        {"skip_intro", {"off", "on"}},  // W12F-15 (#169): off, as the original
         {"no_fail", {"off", "on"}},
         {"autoplay", {"off", "on"}},
         // Enhanced > CHEATS (issue #94): the port's extra cheats, off at the

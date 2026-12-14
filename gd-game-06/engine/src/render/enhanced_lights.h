@@ -56,12 +56,13 @@ public:
     };
     void drawPools(const std::vector<Pool>& pools, const LightsView& camera);
     // gd06: the Tesla Star Power's bolts (a jagged line from a to b, its
-    // zigzag `amp` wide; a white core in a blue glow, re-struck ~30 times a
-    // second) [I: GH3's TeslaEffectObject look].
+    // zigzag `amp` wide; a whitened core in a glow of the bolt's colour,
+    // re-struck ~30 times a second) [I: GH3's TeslaEffectObject look].
     struct Bolt {
         Vec3 a, b;
         float amp;
         uint32_t seed;
+        Vec3 color{0.4f, 0.6f, 1.0f};  // CreateTeslaEffectObject's color [C scripts]
     };
     void drawBolts(const std::vector<Bolt>& bolts, const LightsView& camera, float timeSec, float coreWidth, float glowWidth);
     // What the last frame drew (the walk tests' checks).

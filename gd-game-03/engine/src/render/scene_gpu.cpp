@@ -529,7 +529,15 @@ Material SceneCache::material(const scene::Mat& mat, const ScenePose* pose) {
     g.color[0] = mat.color[0], g.color[1] = mat.color[1], g.color[2] = mat.color[2], g.alpha = mat.color[3];
     g.useEnviron = mat.useEnviron, g.prelit = mat.prelit;
     g.alphaCut = mat.alphaCut, g.alphaWrite = mat.alphaWrite;
-    g.intensify = mat.intensify, g.cull = mat.cull;
+    // cull: read from the file (+0xb4; Load 0x001bfc40, SyncProperty
+    // 0x001c13c8) but never drawn with on the PS2: its Mat select
+    // (0x003d66c8: the GS ALPHA / TEST / CLAMP / ZBUF registers and the VU1
+    // header bits 0x08 / 0x10 / 0x20 / 0x40) does not read it, so both sides
+    // of every face draw [C]. sponsorship<n>.milo's letter3.mesh is wound
+    // the other way round; culled, the paper under the blurb was missing
+    // (W12F-09, #146). GD03_MAT_CULL=1 culls as the file says (to compare).
+    static const bool fileCull = SDL_getenv("GD03_MAT_CULL") != nullptr;
+    g.intensify = mat.intensify, g.cull = fileCull && mat.cull;
     g.perPixelLit = mat.perPixelLit, g.normalize = mat.normalize;
     g.zMode = ZMode(std::clamp(mat.zMode, 0, 4));
     g.texGen = TexGen(std::clamp(mat.texGen, 0, 5));

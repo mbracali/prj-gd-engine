@@ -92,6 +92,9 @@ void CameraDirector::init(const Venue& v, const Globals& g, const Chart& chart, 
     qb::Value s;
     s.type = qb::Type::String;
     s.str = !introPrefix_.empty() ? introPrefix_ : leadInMs > 3000.5 ? "cameras_intro" : "cameras_fastintro";
+    // Transition_CameraCut without a prefix: '<zone>_cameras_<t>' or
+    // 'default_cameras_<t>' when either exists, else 'cameras_intro' [C script].
+    if (s.str == "cameras_careerintro" && !findArray(s.str, "good") && !findArray(s.str, "normal") && !findArray(s.str, "poor")) s.str = "cameras_intro";
     introUsed_ = s.str;
     p.items.push_back({K("prefix"), s});
     qb::Value cn;

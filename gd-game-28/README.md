@@ -12,7 +12,7 @@ id = `gd-game-28`
 **This folder contains the re implementation of**:
 - **Game**: Guitar Hero (iOS)
 - **Version**: iOS (iPhone / iPod touch)
-- **Launched**: 2010 (date to confirm during Discovery)
+- **Launched**: June 7, 2010
 - **Musics**: --
 - **Venues**: --
 - **Chars**: --

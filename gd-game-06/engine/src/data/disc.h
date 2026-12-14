@@ -2,9 +2,12 @@
 // Guitar Dream Engine, https://github.com/mbracali/prj-gd-engine. See LICENSE and LICENSE-ADDITIONAL-TERMS.md.
 #pragma once
 
+#include <cstdint>
 #include <memory>
+#include <mutex>
 #include <optional>
 #include <string>
+#include <unordered_set>
 #include <vector>
 
 #include "data/bytes.h"
@@ -38,6 +41,11 @@ public:
     void loadNames() const;
     const std::string& path() const { return path_; }
 
+    // A file stored as a raw deflate stream: under DATA/COMPRESSED and listed
+    // in compress.toc.xen (spec/formats.md 3.1, 12); the TOC and its .lst
+    // listing are stored as they are.
+    bool compressed(const std::string& path) const;
+
     // Reads part of a stored file (streams: the song audio).
     void readRange(const std::string& path, uint64_t offset, void* dst, size_t size) const;
 
@@ -47,4 +55,6 @@ private:
     std::unique_ptr<RandomFile> image_;
     std::optional<Xdvdfs> fs_;
     std::string resolve(const std::string& path) const;  // folder: the real path ("" if missing)
+    mutable std::once_flag tocOnce_;
+    mutable std::unordered_set<uint32_t> toc_;  // compress.toc.xen's path keys
 };

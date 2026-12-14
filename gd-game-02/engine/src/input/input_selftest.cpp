@@ -283,9 +283,9 @@ int runInputChecks() {
             return check.failures;
         }
         const std::string g = "pad:" + std::to_string(guitarId), p = "pad:" + std::to_string(padId);
-        check(in.deviceType(g) == "Auto (Xbox 360 guitar)", "the XInput guitar is an Xbox 360 guitar");
+        check(in.deviceType(g) == "Auto (XInput Guitar (Harmonix 1))", "the XInput guitar is an Xbox 360 guitar");
         check(in.gh2Type(g) == "hx_guitar_xbox_new", "... GH2's hx_guitar_xbox_new");
-        check(in.deviceType(p) == "Auto (Gamepad)" && in.gh2Type(p) == "joypad_guitar", "the Xbox 360 pad is GH2's joypad_guitar");
+        check(in.deviceType(p) == "Auto (XInput Gamepad)" && in.gh2Type(p) == "joypad_guitar", "the Xbox 360 pad is GH2's joypad_guitar");
         check(in.devices().size() == 4, "devices(): keyboard, touch and the two pads");
 
         // The whammy bar rests at -32768: read as the rest during the 300 ms settle.
@@ -369,17 +369,17 @@ int runInputChecks() {
 
         // Type cycling: Auto -> Xbox 360 guitar -> Gamepad, saved per model.
         in.cycleDeviceType(g, 1);
-        check(in.deviceType(g) == "Xbox 360 guitar", "Type cycles to a chosen Xbox 360 guitar");
+        check(in.deviceType(g) == "XInput Guitar (Harmonix 1)", "Type cycles to a chosen Xbox 360 guitar");
         in.cycleDeviceType(g, 1);
-        check(in.deviceType(g) == "Gamepad" && in.gh2Type(g) == "joypad_guitar", "... then to Gamepad");
+        check(in.deviceType(g) == "XInput Gamepad" && in.gh2Type(g) == "joypad_guitar", "... then to Gamepad");
         check(readFile(dir + "controllers.json").find("\"gamepad\"") != std::string::npos, "... saved in controllers.json");
         in.setInGame(true);
         SDL_SetJoystickVirtualAxis(guitar, SDL_GAMEPAD_AXIS_LEFT_TRIGGER, 32767);
         pump(in, evs);
         check(has(evs, Action::Fret0, true, ControllerMode::Joypad), "... and plays as a joypad");
         in.setInGame(false);
-        for (int k = 0; k < 4; ++k) in.cycleDeviceType(g, 1);
-        check(in.deviceType(g) == "Auto (Xbox 360 guitar)", "... and back to Auto");
+        for (int k = 0; k < 6; ++k) in.cycleDeviceType(g, 1);
+        check(in.deviceType(g) == "Auto (XInput Guitar (Harmonix 1))", "... and back to Auto");
 
         // A D-pad SDL's mapping reads from an axis resting off centre (an
         // adapter's): nothing at rest, a press from that rest, and no chatter
@@ -432,6 +432,43 @@ int runInputChecks() {
                   report.find("Xbox 360 Controller (virtual)") != std::string::npos &&
                   report.find("GH2 type hx_guitar_xbox_new") != std::string::npos,
               "the report lists both controllers with their GH2 types");
+
+        // W12F-35: a PS3 Guitar Hero guitar (12ba:0100) through SDL's PS3
+        // driver sends yellow (report bit 0) as West and blue (bit 3) as
+        // North; its mapping is swapped as it connects, so it plays as an
+        // Xbox guitar: West yellow, North blue (it takes the Xbox guitar's player).
+        SDL_DetachVirtualJoystick(guitarId);
+        pump(in, evs);
+        evs.clear();
+        const SDL_JoystickID ghId = Input::attachVirtualPad("12ba:0100:guitar");
+        SDL_Joystick* gh = nullptr;
+        for (int k = 0; k < 100 && !gh; ++k) {
+            pump(in, evs);
+            gh = in.devices().size() == 4 ? SDL_GetJoystickFromID(ghId) : nullptr;
+            if (!gh) SDL_Delay(10);
+        }
+        check(gh != nullptr, "a PS3 Guitar Hero guitar opens as a gamepad");
+        if (gh) {
+            SDL_Delay(350);
+            pump(in, evs);
+            evs.clear();
+            SDL_SetJoystickVirtualButton(gh, SDL_GAMEPAD_BUTTON_WEST, true);  // its yellow fret
+            pump(in, evs);
+            check(has(evs, Action::Fret2, true, ControllerMode::Guitar) && !has(evs, Action::Fret3, true, ControllerMode::Guitar),
+                  "PS3 Guitar Hero guitar: yellow (West from SDL's PS3 driver) is the yellow fret");
+            SDL_SetJoystickVirtualButton(gh, SDL_GAMEPAD_BUTTON_WEST, false);
+            pump(in, evs);
+            evs.clear();
+            SDL_SetJoystickVirtualButton(gh, SDL_GAMEPAD_BUTTON_NORTH, true);  // its blue fret
+            pump(in, evs);
+            check(has(evs, Action::Fret3, true, ControllerMode::Guitar) && !has(evs, Action::Fret2, true, ControllerMode::Guitar),
+                  "... and blue (North) the blue fret");
+            SDL_SetJoystickVirtualButton(gh, SDL_GAMEPAD_BUTTON_NORTH, false);
+            pump(in, evs);
+            evs.clear();
+        }
+        SDL_DetachVirtualJoystick(ghId);
+        pump(in, evs);
         in.close();
         SDL_DetachVirtualJoystick(guitarId);
         SDL_DetachVirtualJoystick(padId);

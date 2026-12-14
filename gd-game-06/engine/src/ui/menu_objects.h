@@ -124,6 +124,7 @@ private:
     std::function<bool(qs::Vm&, qs::ScriptRun&, uint32_t, uint32_t, qb::Struct&, bool&)> next_;  // the screen elements'
     std::unordered_map<uint32_t, std::unique_ptr<Object>> objects_;
     std::unordered_map<uint32_t, std::unique_ptr<Object>> ghosts_;
+    std::unordered_map<uint32_t, uint32_t> lastAnimNames_;  // <name>_Info.last_anim_name (bandanim::Animator::Setup)
     std::vector<std::shared_ptr<ModelLoad>> inflight_;  // worker loads (kept to their end: a future's destructor waits)
     std::shared_ptr<band::Library> lib_;  // band::Library::shared
     bool libLoaded_ = false, libFailed_ = false;

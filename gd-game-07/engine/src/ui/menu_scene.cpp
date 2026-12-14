@@ -738,53 +738,30 @@ void MenuScene::draw(Canvas& c) {
     view_->setTime(clockMs_ / 1000.0);
     view_->draw(cam, lightState_, lights_);
     objects_->draw(dev, cam, *venue_, lightState_, lights_);
-    // The venue's volumetric lighting, as the song stage draws it
-    // (render/venue_stage.cpp): the projector wash, the 3D cones, the soft 2D
-    // light volumes and the raytraced beams. The menu used to draw only the 3D
-    // cones, so z_soundcheck's big purple stage-light haze behind the band and
-    // logo (ref 01_main_menu.png: a bright magenta wash washing out the fire)
-    // never came up and the main menu read dark / backdrop-less (GW-003). The
-    // 2D volumes and the raytraced beams need the scene's depth once (they, and
-    // the projectors, write none); depthSnapshot is valid only inside the
-    // screen-fx pass (its scene target bound), so this all sits before fx_.end.
-    static const bool noProjectors = SDL_getenv("GD07_NO_PROJECTORS") != nullptr;  // development aid: compare without them
+    // The venue's volumetric lighting, after the scene so it reads the real depth: projector wash,
+    // 3D cones, then (needing the depth snapshot) the raytraced beams and the 2D haze, then the
+    // godray/spotlight re-draws. The 2D haze is z_soundcheck's big coloured stage wash and the white
+    // projector rays over the logo; at full density it blows the centre to white (additive, no
+    // tonemap), so the menu draws it at 0.60. GD07_MENU_VOL2D_SCALE / _RAYTRACE_SCALE tune.
+    static const bool noProjectors = SDL_getenv("GD07_NO_PROJECTORS") != nullptr;  // dev aid
+    static const bool noRays = SDL_getenv("GD07_NO_RAYTRACE") != nullptr;
+    static const float rayScale = SDL_getenv("GD07_MENU_RAYTRACE_SCALE") ? float(std::atof(SDL_getenv("GD07_MENU_RAYTRACE_SCALE"))) : 0.12f;
+    static const float vol2dScale = SDL_getenv("GD07_MENU_VOL2D_SCALE") ? float(std::atof(SDL_getenv("GD07_MENU_VOL2D_SCALE"))) : 0.6f;
     if (!noProjectors) view_->drawProjectors(cam, lights_);
     view_->drawVolumes(cam, lights_);
     const gfx::TextureId sceneDepth = fx ? fx_.depthSnapshot() : gfx::TextureId{};
-    // z_soundcheck's 2D light volumes are the menu's big coloured stage haze.
-    // The logo banner (venue node Z_SoundCheck_Plane02), its projection light
-    // and the viewport planes carry `rendermethod = $pushback`: the original
-    // draws them in a late pass after the scene and the volumes [C 82431B38],
-    // so the haze, whose beams cross in front of the banner, never washes over
-    // them (see drawPushback below).
-    //
-    // At full density (as the song stage draws them) the additive ONE+ONE haze
-    // blows the menu's centre to white: measured against the reference frame
-    // the beam band read luma 150 / 26% of pixels clipped, vs the 360's 96 /
-    // 6%, washing out the logo and the left menu items. The 360 tonemaps those
-    // highlights back down; our menu fx pass does not, so we draw the haze at a
-    // lower density to land in the same place without a tonemap. 0.60 matches
-    // the reference centre (luma 92 / 7% clipped) and keeps the logo and menu
-    // legible; raytraced beams and projector wash contribute ~nothing to the
-    // blow-out (isolation-tested) and are left at full. Menu-only: the song
-    // stage calls drawVolumes2D at the default 1.0. GD07_MENU_VOL2D_SCALE tunes.
-    static const float vol2dScale = SDL_getenv("GD07_MENU_VOL2D_SCALE") ? float(std::atof(SDL_getenv("GD07_MENU_VOL2D_SCALE"))) : 0.6f;
-    view_->drawVolumes2D(cam, lights_, sceneDepth, vol2dScale);
-    static const bool noRays = SDL_getenv("GD07_NO_RAYTRACE") != nullptr;  // development aid: compare without the `volume` beams
-    // The raytraced god-ray beams (z_soundcheck's `volume` cones) are additive
-    // ONE+ONE and, at full density, clip the same way the 2D haze did: they come
-    // up as hard, saturated blue-white shafts that cross IN FRONT of the side
-    // speaker stacks, where the 360's are soft, desaturated and sit behind the
-    // dressing (ref frame at 217 s of the onboarding video: the speakers stay
-    // clearly readable through a faint haze) [owner 2026-11-27: "a set of white
-    // beams of light rendered in front of the speakers"]. The menu fx pass does
-    // not tonemap the highlight back down, so — as with drawVolumes2D above — we
-    // draw the beams at a lower intensity to land in the same soft place without
-    // a tonemap. Menu-only: the song stage calls drawRaytraced at the default
-    // 1.0. GD07_MENU_RAYTRACE_SCALE tunes it (0 = off, as GD07_NO_RAYTRACE).
-    static const float rayScale = SDL_getenv("GD07_MENU_RAYTRACE_SCALE") ? float(std::atof(SDL_getenv("GD07_MENU_RAYTRACE_SCALE"))) : 0.25f;
     if (fx && !noRays && rayScale > 0 && view_->hasRaytraced()) view_->drawRaytraced(cam, lights_, sceneDepth, rayScale);
-    view_->drawPushback(cam, lightState_, lights_);  // the pushback pass: after the volumes [C 82431B38]
+    view_->drawVolumes2D(cam, lights_, sceneDepth, vol2dScale);
+    view_->drawGodrayExtra(cam, lightState_, lights_);
+    view_->drawGodray(cam, lightState_, lights_);
+    view_->drawSpotlight(cam, lightState_, lights_);
+    // Owner 2026-12-01: the 2D haze (drawVolumes2D) washed over the amps — it sits geometrically in
+    // front of them, so depth can't reject it. Re-draw the amp/speaker-cone meshes opaque once more,
+    // over all the volumetrics, so the haze and beams sit behind the amps. The logo banner (pushback)
+    // still draws on top next, so the rays keep reading around the logo. GD07_NO_AMP_OCCLUDE=1 off.
+    static const bool noAmpOcclude = SDL_getenv("GD07_NO_AMP_OCCLUDE") != nullptr;
+    if (!noAmpOcclude) view_->drawAmps(cam, lightState_, lights_);
+    view_->drawPushback(cam, lightState_, lights_);  // logo banner / viewport planes, on top
     if (fx) {
         // Enhanced: Remove All Effects drops GH3's own; Bloom None its bloom (as the songs').
         screenfx::Params p = fxParams_;

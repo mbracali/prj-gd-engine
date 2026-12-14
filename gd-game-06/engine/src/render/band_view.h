@@ -83,6 +83,18 @@ public:
     void setReuseSkinning(bool on) { reuseSkin_ = on; }
     // `flipY`: drawn upside down (a target sampled as a texture).
     void setView(float aspect, bool writeAlpha, bool flipY = false) { aspect_ = aspect, writeAlpha_ = writeAlpha, flipY_ = flipY; }
+    // How bright it draws: the approximation's exposure, dynamic light
+    // scale and fill (GD06_BAND_EXPOSURE / _DYN / _FILL, read per view, not
+    // once a process), and a portrait's light (no venue light reaches the
+    // model: the model explorer, the chartest): an ambient fill and a key
+    // light from the camera. The model explorer sets its own (W12F-23).
+    struct Look {
+        float exposure = 1, dyn = 0.6f, fill = 0.25f;
+        float portraitAmbient = 0.35f, portraitKey = 0.8f;
+    };
+    static Look defaultLook();
+    void setLook(const Look& l) { look_ = l; }
+    const Look& look() const { return look_; }
     void shutdown();
 
     struct Instance {
@@ -90,6 +102,7 @@ public:
         const std::vector<bandanim::Mat34>* skin = nullptr;  // skinning matrices (model space)
         bandanim::Mat34 root;                       // model -> world
         std::vector<uint32_t> lightGroups;          // the venue light groups lighting it
+        uint8_t hiddenAtomics = 0;                  // bit (1 << band::Atomic): that part switched off
     };
     // Draws into the bound target (depth tested): the instances through `cam`.
     void draw(const venue::CamPose& cam, const std::vector<Instance>& instances, const venue::Venue& v,
@@ -115,7 +128,11 @@ private:
         const gh3shader::Program* gh3 = nullptr;
         const gh3shader::Program* receiver = nullptr;  // its DynamicShadowReciever technique (null: none)
         int mat = -1;  // index into mats_
+        uint8_t atomic = 0;  // its part's band::Atomic
+        uint32_t matKey = 0;  // the material's checksum (GD06_BAND_HIDEMAT)
     };
+public:
+    // A vertex as loaded (bind pose; skinned on the CPU each frame).
     struct SrcVertex {
         float pos[3], nrm[3], tan[3], bin[3], uv[7][2];
         uint8_t col[4];
@@ -123,6 +140,8 @@ private:
         float weights[3];
         uint8_t count = 0;
     };
+
+private:
     struct Mat {
         gh3shader::MaterialConstants consts;
         gfx::TextureId tex[16];
@@ -137,6 +156,7 @@ private:
     void probeAcne(const Member& m, const void* skinned);
     gfx::RenderDevice* dev_ = nullptr;
     gfx::ProgramId program_;
+    Look look_ = defaultLook();
     std::shared_ptr<const matlib::Library> lib_;
     gh3shader::Programs gh3_;
     gh3shader::DynamicShadow shadow_;

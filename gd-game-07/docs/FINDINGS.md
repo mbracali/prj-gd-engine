@@ -437,6 +437,247 @@ pads (the active mis-detection error).
   into it, no Overdrive/fill deploy). Wiring it in is the remaining increment;
   it must keep the guitar path untouched for a guitar seat.
 
+## Wave 12 — drums and vocals played (2026-12-07)
+
+The owner's 12-07 gamepad spec asked for World Tour's drums and vocals in
+the menus and in gameplay. What was found on the disc and in the scripts,
+and what the port does with it.
+
+### Drums
+- **The real drum part** is `<song>_song_drum_<Diff>` in each song's
+  `.mid.qb` (the port only read the drummer's animation track,
+  `_drums_notes`, before): (time, packed) pairs, packed = flags << 16 |
+  length. The pad bits, matched against the animation track's kit-piece
+  notes at the same times on four songs: **0x01 green (floor tom), 0x02 red
+  (snare), 0x04 yellow (hi-hat cymbal), 0x08 blue (toms), 0x10 orange
+  (crash cymbal), 0x20 kick**. Star Power phrases: `<song>_drum_<Diff>_Star`
+  (as the guitar's); drum fills `<song>_<Diff>_DrumFill` ([start, end]).
+  Bits 0x0f80 are per-pad **accents** (bit 7 + k for pad bit k); 0x1000 is
+  not read. See "Drum accents" below.
+- **Tuning** [C data]: `guitar_tweaks.qb` drum_time_early 0.1 s,
+  drum_time_late 0.08 s, drum_accent_hit_velocity_threshold 80;
+  `drum_tweaks.qb` drum_kick_score_mult 1.5, drum_orange_cymbal_score_mult
+  1.2, drum_accent_score_mult 1.5, drum_star_power_grace_period 250,
+  drum_fill_score_per_hit 1, drum_sustain_max_gap 250.
+- **The port** (`Player::setDrums`, `buildDrumTrack`): each pad of a gem is
+  struck on its own inside drum_time_early / _late; the gem counts once all
+  its pads are hit; the guitar's scoring (x kick / orange multipliers),
+  multiplier, Star Power phrases, rock meter and fail. Star Power deploys
+  from both cymbals struck within the grace period [I: GHWT's manual; the
+  binary's drum judge is not read]. Extra hits are not punished [I]. The
+  highway: the kit's lanes (red, yellow, blue, orange, green) with the
+  gem colours, the kick a bar in standard_gems' col_purple [I: its shape].
+  A device set to Drums (a detected kit, or the Instrument dropdown) plays
+  the drums; `GD07_INSTRUMENT=drums` forces it. Self-test: every drum chart
+  autoplayed to 100 %.
+
+### Vocals
+- **Chart** [C data]: `<song>_song_vocals` (time, length, pitch) triples
+  (pitch 2: a slide note filling the gap between two notes, judged as a
+  glide from the note before to the note after [C 0x8216B378]; 26: a
+  talkie [C 0x82164F80, 0x8216BE88: easy_rhythm turns every note into 26]),
+  `<song>_vocals_phrases` (time, kind), `<song>_vocals_note_range`,
+  `<song>_vocals_freeform` [time, length, scale] (scale: a pitch-class
+  mask, bit pc + 1, e.g. 2774 = seven classes; 0 = a noise section)
+  [C 0x8216ACF8, 0x8216AD20], `<song>_lyrics` {time, text key}; the lyric
+  strings are in the song pak's `<song>.mid.qs`. The songlist props'
+  `vocals_pitch_score_shift.cents` (4 .. 36 on 9 songs) moves every target
+  [C 0x8216BF90, 0x82164F80].
+- **Where the judge is**: the vocal player object (vtable 0x82003A50;
+  per frame 0x82164F80, set up 0x82164390, the song's tables 0x8216BF90 /
+  0x8216AE88), the score keeper's handlers 0x821129F0 (vocals_end_phrase)
+  / 0x821128C0 (vocals_freeform_points), the crowd's 0x8211EB70 ->
+  0x8211DCD8 / 0x8211E2F0 (rock meter). Decompiled with headless Ghidra
+  (the export's pseudocode stops at some calls; the functions were
+  re-decompiled with the flow overrides cleared, and DumpAsm / ReadF /
+  FindConst for the call arguments and constants).
+- **A frame** [C 0x82164F80]: song time - input_offset (the script
+  vocals_get_lag_calibration: time_input_offset + vocal_pitch_detection_lag)
+  [C 0x82164390]; the phrases due are rated [C 0x821641C8]; then in a
+  freeform section the freeform judge [C 0x821642B8], else inside a note
+  the note judge: a talkie is hit by any voice at or above the mic's
+  noise_gate [C 0x82162EB0]; a note (or a slide, aiming at the glide
+  rounded to a semitone) is hit when the sung pitch class is within the
+  leniency, as cents in one octave: pitch_class x 100 + cents (< 0: +
+  1200), e.g. expert 75, easy 225 (slides slide_leniency) [C 0x82162C10,
+  0x8216A8F8, 0x8216A7B8, 0x8216A6A8]. Every frame inside a note counts,
+  every hit frame counts as sung [C 0x82162C10, 0x821625D0].
+- **Phrases** [C 0x821641C8, 0x8216C3C8, 0x8216B618, 0x82163960]: the
+  marks' times only cut the song; the kind is not read by the judge (the
+  highway uses it). The frames since the last rating are rated when a mark
+  passes, or as soon as no note and no freeform section is left before the
+  next mark; with no frame inside a note nothing is rated. Notes after the
+  last mark are never rated.
+- **The rating** [C 0x82163960]: share = hit frames / note frames; the
+  quality is the last `vocal_phrase_qualities` entry whose min is below the
+  share (0.6 exactly is quality 2); its `round_to` (only quality 0: 0)
+  replaces the share; with `vocal_score_inflation` (1) the share becomes
+  0.9 + 0.1 x (share - top min) / (1 - top min) at or above the top min
+  (0.8), else above 0: 0.6 + 0.3 x clamp((share - min[1]) / (top min -
+  min[1])) (constants 0.9, 0.1, 0.6, 0.3 at 0x82001138, 0x82003A84,
+  0x820011A0, 0x82003A80). Star Power += the quality's sp_boost while the
+  meter is <= sp_max_health (2) and Star Power is off [C 0x821629E0,
+  0x8213BC80]; points = int(phrase_score x the inflated share) (x the
+  player's 0xCC factor, 1 outside a vs-bot simulation); the event
+  vocals_end_phrase carries the points, the quality index and int(health).
+- **The score** [C 0x821129F0, 0x82111F60, 0x82112088, 0x8216B210]:
+  score += points x the multiplier taken before this phrase (1 + phrases in
+  a row rated quality 3 or better, up to 4; x2 while star_power_used); a
+  quality below 3 then ends the run. (The run grows by 10 / 15 / 20 a
+  phrase and is divided by the same number, so the difficulty does not
+  change it.)
+- **The meter** [C 0x8211EB70, 0x8211DCD8, 0x8211E2F0]: the quality's
+  health h (-4 .. 3): h >= 0 adds h x health_change_good.Vocals[diff]
+  (in Star Power _star), h < 0 adds |h| x health_change_bad.Vocals (in
+  Star Power _star_bad), x health_change_red_multi (1.35) at or below
+  health_poor_medium, x _green_multi (0.85) at or above health_medium_good.
+- **Freeform** [C 0x821642B8, 0x82162180, 0x82163070, 0x821634A0,
+  0x82164AD8, 0x821128C0]: a section starting ends the last one; a section
+  is scored when its phrase is (above), or when another section begins.
+  Noise (scale 0): r = frames at or above the noise gate / frames; if r > 0:
+  health += ff_health_boost[int(clamp((r - 0.25) x 4/3, 0, 1) x 3)] (in Star
+  Power the star row instead), and r >= vocal_sp_threshold_noise (0.1) adds
+  vocal_sp_boost_noise (10) Star Power, also during Star Power. Melodic: a
+  frame at or above the mic's star_power_hertz (100) with a clear pitch,
+  within 50 cents of a scale class (+ the song's shift), earns
+  int(ff_sustain_pts x normalisation x the frame's seconds) (the frame time
+  is the engine's DAT_8282BC18 [C 0x822C4798]) and that class's held time;
+  a class held vocal_min_pitch_duration (550 ms) in all adds 1 to the
+  section multiplier (from 1); a change of the sung class (no voice is a
+  class too) one, two or half a beat (current_song_beat_time, +/-
+  ff_beat_slop x beat) after the previous change earns ff_beat_pts. At the
+  end points = multiplier x base > 0: score += points x the score
+  multiplier (the run untouched), and points >= vocal_sp_threshold_melodic
+  (50) add vocal_sp_boost_melodic (10) Star Power, also during Star Power.
+  The normalisation (0xC934): 1, or (phrase_score x phrases with notes) /
+  (sum over noteless phrases of their first freeform section's scale
+  classes x length x 0.001 x ff_sustain_pts) when smaller. Bots do not sing
+  freeform [C 0x821642B8, 0x8213A720].
+- **Star Power** [C 0x82164060, 0x82162B10, 0x82163EE8, script
+  vocals_activate_starpower -> star_power_activate_and_drain]: the
+  guitar's meter (0 .. 100, deploy at >= 50, drain star_power_drain_rate
+  per measure); deployed by Select or a tap on the mic: star_power_frames
+  frames in a row at or above star_power_peak and at or below
+  star_power_hertz, with the player option vocals_sp_clap (default 1).
+- **Read by nothing in the judge** [C: FindConst over the whole code, no
+  reads of the difficulty struct's fields]: `hit_credit`,
+  `vocal_base_sustain_score`, `vocal_base_beat_score`,
+  `vocal_starpower_increase` (the scripts only define them);
+  `jam_score` is the jam session's; `vocal_pitch_detection_lag` is read by
+  the script vocals_get_lag_calibration only.
+- **The port** (`game/vocal_player`, both games identical): all of the
+  above, from the data. [I] where it differs: frames are weighed by their
+  length (the same at the original's steady 60 fps; the sustain points
+  are still truncated per frame, so a fast frame rate earns less); the
+  detector's "clear pitch" (clarity >= 0.1) is any pitched voice above the
+  noise gate; the sung pitch class is the nearest semitone; only the "mic"
+  props are used (not headset / USB mic types); the meter's invincibility
+  (easy / medium start), its band rules and the band Star Power path are
+  not applied to the singer; the training mode's practice range is not
+  checked. The highway's colours and sizes are the scripts' vocal_*
+  values; its placement, arrow and lyric layout are [I] until compared
+  with the original in Xenia.
+- **Self-test**: the bot singer on every target (99 songs, 3699 / 3699
+  phrases at the top quality); a singer moving between two scale notes on
+  each beat (or loud through noise sections) gets every freeform section
+  that has a closing mark scored (263 / 263); a made-up chart checks a
+  perfect phrase (top quality, phrase_score points, its sp_boost), a
+  half-sung one (quality 2, the inflated points x2 from the run), a
+  melodic section (the 550 ms multiplier) and a noise section (health up)
+  and the score's sum.
+
+### The band (four players)
+- [C scripts] `get_highway_pos_and_scale`: one non-vocal highway centred
+  (alias_g1); two at -/+ `x_offset_p2` (230; alias_g1 / g2); three with the
+  drums centred (alias_g2), the lowest-numbered guitar / bass at
+  -`x_offset_p3` (225) x 1.8 (alias_g1), the other at + (alias_g3); the
+  sizes from `highway_guitar<n>` (`get_highway_struct`), scroll_time x
+  `p2_scroll_time_factor` from two highways up (`difficulty_setup`);
+  `generate_pos_table` puts the drum lanes red, yellow, blue, orange, green
+  with the kick (purple) centred. The HUD: `update_hud_layout` picks
+  `hud_1g1v` / `hud_2g1v` / `hud_3g1v` ... by game_mode and the parts.
+- [C data] `health_change_good / _bad / _star` have guitar, Bass, drum and
+  Vocals rows (the port now uses the drum and Vocals ones);
+  band_dead_players_tweak 1.0, band_dead_vocals_tweak 2.5,
+  health_band_multiplier [1 1.167 1.333 1.5], band_max_star_power_health_boost 0.25.
+- **The port**: GameMode::Band (the menus' p2 / p3 / p4_quickplay with each
+  playerN_status.part, or `GD07_BAND=guitar,drums,bass,vocals`): up to three
+  Match sides (guitar / bass / drums) placed as above plus the singer on
+  the vocal highway; four input player slots (players 3 and 4 play only in
+  a band); the gh4 HUD built by the game's own `setup_band_hud` with each
+  member's part and hud_parent; the band meter below decides the fail.
+  Self-test: 97 songs with guitar + drums + bass at once, every note hit.
+
+### The band meter
+Read from the C (`ghidra/analysis` plus headless DumpAsm / FindConst runs;
+the functions' pseudocode is truncated) and the scripts:
+- **A member's meter** [C 0x8211DCD8 hit, 0x8211E2F0 miss]: the part's
+  `health_change_*` row (guitar / Bass / drum / Vocals, by difficulty) x
+  `health_change_red_multi` at or below `crowd_poor_medium` /
+  `_green_multi` at or above `crowd_medium_good` (Vocals and drum also x a
+  caller's factor). With more than one player (`current_num_players` > 1;
+  not boss_battle) a **hit's** gain (good or star) is also x
+  `health_band_multiplier[m - 1]`, m the player's own base multiplier:
+  run / 10 + 1 capped at 4, no Star Power doubling (the singer's step is
+  per difficulty) [C 0x8211e08c-0x8211e0f8, 0x82112088, 0x82111F60]. The
+  meter is capped at `health_scale` (2) and has **no floor**: only one
+  player alone stops at 0 [C 0x8211e674-0x8211e684, 0x8211dfbc]. A member
+  at or below 0 is out ("dead"): it keeps playing, its hits bring it back,
+  its misses push it further down; the HUD flashes its highway
+  (`highway_flash_dying`) [C 0x82192C78]. No stem muting tied to it was
+  found [I].
+- **The band meter** [C 0x821533F8, used by the HUD 0x82155C08 and the
+  crowd 0x8211D7F0]: the members' meters averaged over n (the mode's
+  num_players, the singer included); a member below 0 adds meter x n x
+  `band_dead_vocals_tweak` (2.5, part Vocals) or `band_dead_players_tweak`
+  (1.0). So one dead guitarist at -0.1 in a band of four costs the band
+  0.1, a dead singer 0.25.
+- **The fail** [C 0x8211e8f4-0x8211ea88]: after each miss, in a
+  `cooperative` mode (p2-p4 quickplay / career, p2_coop;
+  GameMode_IsBandScoring = cooperative or a band face-off), the song fails
+  (`song_failedp<n>`) when the band meter is at or below 0. A member never
+  fails alone.
+- **Star Power saves** [C script star_power_boost_other_band_members,
+  called by star_power_activate_and_drain in band scoring]: when a member
+  deploys, every other member of the band under 1.0 gets
+  `band_max_star_power_health_boost` (0.25) x (1 - meter): a dead member at
+  -0.2 comes back to 0.1.
+- Band scoring also shares a band Star Power pool (`band_ids[n].
+  star_power_amount`): see "The band Star Power pool" below (ported).
+- **Drums**: the two cymbals (yellow, orange; blue with four_lane_highway)
+  deploy Star Power when both are struck less than **100 ms** apart, a
+  constant (+0xca18 = 100.0f) [C 0x8211F250, 0x82120328].
+  `drum_star_power_grace_period` (250 ms) starts at that deploy (+0xca94),
+  counts down per frame (0x82123978), and while it runs a pad struck with
+  no gem is not punished (0x8211F4F0, 0x82122E08) [C]. The game punishes
+  extra pad strikes after a per-lane count (2, 8 on easy) and holds a lone
+  cymbal's penalty for the 100 ms so a second cymbal can turn it into Star
+  Power [C 0x8211F4F0, 0x8211F698]; the port does not punish extra strikes
+  yet [I], so the grace period has no effect there.
+- **The port**: `Match` (GameMode::Band) sets the band multiplier and the
+  no-floor rule on its sides (`PlayerRules::band`), computes `bandMeter()`
+  and lifts the others on a member's StarPowerOn (`bandStarPower`);
+  `SongScreen` adds the singer (lifting the highway members on the singer's
+  deploy), keeps `bandMeter()` / `memberDead()` for the HUD and fails the
+  song at 0 (checked every step: the meter only falls on a miss, so it
+  fails on the same step [I]); `Player::drumFrame` uses the 100 ms window.
+  Self-test: every drum hit's gain in the band runs recomputed from the
+  disc's tables x health_band_multiplier; an idle drummer goes below 0 and
+  the band meter matches the dead-weighted average every frame; a Star
+  Power deploy lifts a member at -0.2 to 0.1.
+- **[I] / open**: the singer's meter (game/vocal_player) still stops at 0
+  and is not lifted by a band mate's Star Power, and its gains are not x
+  health_band_multiplier (needs VocalPlayer hooks); p2_coop in the original
+  follows these same rules, but the port's two-player co-op keeps its own
+  (GH3) rules.
+
+### Not done yet
+- The band Star Power pool and the singer's part of the band meter rules (above).
+- The vocal highway's placement and the band HUD next to it, to compare
+  with the original in Xenia.
+- The binary's own drum judge (drum_multi_hit) is not read; the drum [I]
+  items above come from that. The vocal judge is read (Vocals, above).
+
 ## Onboarding Step 2 — encoders + model explorer (2026-11-24)
 
 Aggregate-first verification of the onboarding spec's Step 2 (gate 16%): can the
@@ -2524,3 +2765,157 @@ Not done here: the banner's letters are still greyer than the 360's (its
 material is alpha-blended, about 0.8 opaque in our frames, and
 `z_soundcheck_G_RE_ProjectionLight_01` is not drawn on the menu) and
 `godray` / `godrayonly` / `spotlightreceiver` are not honoured as passes.
+
+### Drum accents (wave 12, 12-08)
+
+- **The chart bits** [C 0x82187FB8, the gem builder]: of a drum gem's flags
+  (packed >> 16) bits 0..5 are the pads, bit 6 the hammer word, and bits
+  7..11 go to the gem's words 9..13 (x the length, so non-zero = set): bit
+  7 + k is the accent of pad bit k (green, red, yellow, blue, orange). Bit 12
+  (0x1000) is not read. On the disc an accented gem carries 0x1f80 (all five
+  plus 0x1000) or 0x1e80 (no red): Expert has 4,337 accented pads in 71 songs
+  (self-test count); ~3 % of gems.
+- **IsAccent** [C 0x821213A0, the drum player's vtable 0x82002BC0 slot 1;
+  the guitar classes' slot returns 0]: a gem's pad is an accent when its word
+  9 + lane is set, lane < 5 (never the kick), the difficulty is not easy (nor
+  easy_rhythm), and the player is a bot (0x8213A720: bot_play or not the
+  local client) or has a controller that is not a Rock Band kit (type 11).
+- **Judged** [C 0x82122A48 at 0x82122BC0-0x82122C3C]: a pad struck on an
+  accented gem pad counts as an accent when the pad's accent flag is set or
+  the player is a bot. The flags (+0xc86c..0xc871, one a pad) are set each
+  frame by 0x821201F8 from the kit's six velocity bytes (+0x43..+0x48) >=
+  `drum_accent_hit_velocity_threshold` (80), only when the controller reports
+  velocity (+0x49).
+- **Scored** [C 0x8213C638, called per pad by 0x82143FF0]: a pad is 1 (the
+  kick x `drum_kick_score_mult`, the orange cymbal x
+  `drum_orange_cymbal_score_mult`), then x `drum_accent_score_mult` (1.5)
+  for an accent, x the points and the multiplier. The hit event gets a
+  `drum_accent` param (0x82143FF0 at 0x821445A8), which spawns
+  `Drum_Accent_Hit_particle_FX` [C script GuitarEvent_HitNote_Spawned].
+- **Drawn** [C 0x821338B0-0x821339B4, Create2DGem 0x82137B60 at
+  0x82137F84-0x82138188]: the gem table loads button_models'
+  `gem_material_drum_accent`, `star_material_drum_accent`,
+  `star_power_material_drum_accent`, `star_power_star_material_drum_accent`
+  (Mat_Drum_Accent_*, Mat_Cym_Accent_*, ..) and Create2DGem picks the accent
+  row for a pad IsAccent says is one. [I: which accent row goes with which
+  plain row; the port pairs them by name.]
+- **The port**: `DrumChartNote::accents` / `TrackNote::accents` (none on
+  Easy); `Player` marks an accented pad struck with `FrameInput::accentPads`
+  (velocity >= the threshold) or by a bot (`setBot`, Match: autoplay) and
+  scores it x the mult; `Highway2D` draws the accent materials. Our inputs
+  (SDL) report no velocity, so a person's strikes never count as accents,
+  as on the original with a kit that sends none [I: a real kit's velocity is
+  not read; `accentPads` is ready for it]. The hit particle is not drawn [I].
+- **Self-test** (`--selftest`): `drum accents: 218 charts, 4337 accented pads
+  on Expert in 71 songs (bot / hard / soft / mult checked), 2710 marked on
+  Easy (none count), 0 failed` — on Expert and Easy every chart is played by a
+  bot, a hard hitter (velocity on every strike) and a soft one (none): the bot
+  and the hard hitter score every accented pad of the chart and the same
+  score, the soft one none and the bot's score at mult 1, and the score is
+  linear in the mult.
+
+### The band Star Power pool (wave 12, 12-08)
+
+- **Gain** [C 0x8213BC80]: in band scoring (GameMode_IsBandScoring,
+  0x82129880) a member's Star Power gain goes to its band
+  (`band_ids[n]`): star_power_amount and star_power_display_amount + gain / 3,
+  each capped at 100; the member's own amount is not touched. The "ready"
+  message fires when the band's amount crosses 100 / 6 (single player: 50);
+  show_star_power_ready then shows the band message [C script].
+- **Gate** [C 0x82181D60, used by check_for_star_power and the cymbals'
+  0x82120328]: band scoring needs the band's star_power_amount >= 100 / 6
+  (16.67), single player its own >= 50.
+- **Deploy** [C script star_power_activate_and_drain, band branch]: the
+  band's amount - 100 / 6 at once (return when short), star_power_activate,
+  the band-mates' boost, then power_time = initial_power_time =
+  playline_song_measure_time x 50 / star_power_drain_rate (as long as 50
+  would drain alone); each frame (after a first Wait) power_time - frame and
+  star_power_display_amount - (frame / initial_power_time) x 100 / 6, not
+  below 0; the Star Power ends at power_time <= 0.
+- **The port**: `BandStarPower` (game/player.h) owned by `Match`
+  (`bandStarPowerPool()`), handed to every side (`Player::setBandStarPower`,
+  band with two or more members) and to the singer
+  (`VocalPlayer::setBandStarPower`, SongScreen); a member's
+  `stats().starPower` shows the band's display amount (the HUD's
+  band1_starpower); the autoplay deploys at `starPowerReady()`. Co-op
+  (GameMode::Coop, GH3's raise-axe rules) is unchanged [I: GHWT's p2_coop is
+  band scoring too].
+- **Self-test**: `band Star Power pool: 2993 frames checked (2190 phrases,
+  1076 deploys), 0 differed; deploy gate / length 4 checked, 0 failed` — in the
+  three-member autoplay every frame with a phrase or a deploy changes the
+  pool by + star_power_sequence_bonus / 3 per phrase and - 100 / 6 per deploy;
+  with one deploy in the pool two members pressing get one deploy, lasting the
+  measure x 50 / drain rate (within a frame) and draining the display to 0.
+
+## Wave 12 look — drum highway, kick, vocal highway (2026-12-07)
+
+Compared with the original in Xenia (1280x720 guest frames; drums: Are You
+Gonna Go My Way, Expert, practice from Verse 1A; vocals: same song, practice).
+Xenia needs help for both parts on the keyboard pad: drums by writing the pad's
+device type 10 (GH drum kit) into the controller record (`*(*(0x82A7FB9C)+0x20)
++0x1C -> +8`, guest memory at host 0x200000000) plus a patch making
+`FUN_8217D198` / `IsDrumController` return 1; vocals by patching the mic checks
+(`IsMicrophonePluggedIn` 8217E9D0, `Vocals_ControllerHasUsableHeadset`
+821A1268, `IsMicAttachedForController` 823DD1E8, helpers 822ABD40 / 8212DF90)
+to return 1. Band mode could not be captured (one emulated pad).
+
+- **Drum gems [C data button_models]:** each lane's `gem_material_drum` /
+  `star_material_drum` / `star_power_material_drum` (pads; `Mat_Cym_*`
+  cymbals on yellow and orange), no hammer-ons. Lanes are drawn red, yellow,
+  blue, orange, green by chart bit 1, 2, 3, 4, 0 (generate_pos_table's drum
+  branch); our frame at song 35 s matches Xenia's Verse 1A pattern (hi-hat in
+  the yellow lane, snare red, kicks).
+- **Kick [C data, script]:** button_models' `white` gem (`Mat_Drum_Kickdrum`:
+  Button_Drum_Kick_Base01 in col_purple + collar in col_white; `_Star`,
+  `_Star_Power`) at the highway centre (psx / pex = 640), the gems' scale
+  (gem_start_scale / gem_end_scale [5] = 0.325 .. 1.04) and gem_y_just.
+  Purple core width, Xenia vs ours at the same y: 265 vs 261 (y 420), 361 vs
+  356 (y 517), 481-489 vs ~475 (playline); centre 640 both (within ~1.5 %).
+- **Kick in a star phrase / Star Power (12-08) [C 0x821330F8, data]:**
+  measured in our frames (Beat It drums, autoplay; a temporary log of the
+  material picked): the kick's three materials resolve and load all their
+  textures (`Mat_Drum_Kickdrum` 411b4e5c Base01 col_purple + Collar01 +
+  highlight01; `_Star` 88acef0e Kick_SP01 col_purple, highlight in
+  col_kick_star (0,1,1); `_Star_Power` Base01 in col_kick_star), so no
+  flat-bar fallback. Missing: the gem table builder (0x821330F8) also keeps
+  each lane's `star_power_star_material(_drum)` (kick:
+  `Mat_Drum_Kickdrum_Star_Power_Star`, Kick_SP01 in col_kick_star with a
+  col_kick_star highlight); a star-phrase kick in Star Power drew the plain
+  `_Star_Power`. Fixed: it takes `_Star_Power_Star`. Measured at the bar
+  centre: plain SP kick body (73,162,162) with a white collar edge
+  (220,215,220); star SP kick body (2..56,253,254) with a cyan edge
+  (0,234,234). Open [I]: the pads' and the guitar's gems have the same
+  `star_power_star_material` rows (Mat_Drum_Star_Star, Mat_Star_Star) and
+  still draw the plain Star Power gem for a star phrase in Star Power
+  (`Lane::spStar` / `drumSpStar` are loaded for that). `m_velocityU` 0.5 on
+  the `_Star` / `_Star_Power_Star` kicks (template
+  ImmediateMode_AlphaFade_UI_Wibble_3Pass, a vertex-shader UV scroll with
+  g_Time and m_psPass0Tiling) is not drawn: scrolling pass 0 alone moved the
+  bar's own silhouette off the collar in our frames, so the shader's real
+  UV use needs the microcode or a Xenia capture of a star kick (Xenia's
+  practice mode has no star phrases).
+- **Now bar / strings [C script setup_highway]:** drums use the
+  `material_5d_*` buttons and `scale_5d`, no strings, no lefty mirror.
+- **Vocal highway [C data uidesc_vocals_highway, script vocals_create_highway]:**
+  placed at (0, 430) with one player on screen, (0, 0) otherwise (read from
+  `current_num_players`). bg 1280 x 104 at y H+34 in black alpha 0.3 (Xenia:
+  band y 465..567, white behind -> 170 = alpha 0.33); outlines at H+35 / H+137
+  (x 67..1168, sides fading; red when failing, measured 144,0,0); lyric strip
+  H+138..H+168 (Xenia 568..597, black ~0.68). Time: now bar x 400, 3000 ms
+  (vocal_scrolling_highway_timespan) to x 1280: 0.293 px/ms (Xenia 0.289-0.293).
+  Pitch: the note scale centre (H+85.5) at the middle of the song range,
+  75 px / (range + 12) a semitone [I: fit]: Xenia vs ours tube rows — pitch 67
+  495..511 vs 495..510, 64 504..519 vs 503..519, 62 (slanted slide) 509..533
+  vs 509..533, x 503..630 vs 500..636. Tubes 17 px with 2 px edges, 9 px gap
+  between back-to-back notes (measured), slides bend with no gap, phrase
+  markers 7 px [110,110,110,160]. Lyrics at their note's x, just left top,
+  x-height 580..593 in Xenia (ours 580..593 after the y fix), sung words
+  magenta, later words (200,200,200), fade left of the now bar
+  (vocals_scrolling_fade_*).
+- **Still [I] / different:** the past side (left of the now bar) in Xenia does
+  not line up with a linear time scale for every note (unexplained); the
+  fireball is drawn as discs (no texture access from VocalHighway); the phrase
+  rating text's place; the original's pitch trail (paint). Not ours (HUD
+  files): with vocals solo our gh4 rock meter sits over the band (Xenia: above
+  it, around (185, 330)); in band mode the data puts the band meter at the
+  top-left over the vocal highway's past side (x < 275, now bar at 400).

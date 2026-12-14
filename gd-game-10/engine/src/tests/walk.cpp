@@ -38,6 +38,10 @@ std::string flowState(FrontEnd& fe) { return fe.flowState(); }  // gh4: the UI s
 }  // namespace
 
 Walk::Walk(const std::string& name) : name_(name) {
+    // The career intro gig and the gig board's first movies (W12F-18) play
+    // once for a new band; the walks start from an empty save, so all but
+    // career_intro mark them seen (front_end.cpp, the original's SkipCareerIntros).
+    if (name != "career_intro") SDL_setenv_unsafe("GD10_SKIP_CAREER_INTROS", "1", 0);
     const Action C = Action::Confirm, D = Action::Down, B = Action::Back;
     // Boot -> press any button -> save -> main menu -> Quickplay ->
     // game mode -> instrument -> setlist -> difficulty -> song -> results.
@@ -334,6 +338,37 @@ Walk::Walk(const std::string& name) : name_(name) {
         // [C scripts select_venue, start_gem_scroller].
         steps_.push_back({"UIstate_select_venue", {Op("wait", 2000), C}, 40000, true});
         steps_.push_back({"song", {}, 90000});
+    } else if (name == "career_intro") {
+        // W12F-18 (#171): a new band's first career pick plays the intro gig
+        // (career_intro_guitar_complete = 0: gh4_1_intro_tier's first song at
+        // z_Forum with the careerintro transition) instead of the hub [C
+        // scripts career_select_difficulty_flow_state_func,
+        // Transition_SelectTransition].
+        steps_ = boot;
+        steps_.push_back({"main_menu_fs", {C}, 10000});  // CAREER
+        steps_.push_back({"uistate_game_mode", {C}, 20000});  // SINGLE career
+        steps_.push_back({"uistate_select_instrument", {C}, 20000});
+        steps_.push_back({"uistate_select_difficulty", {"wait", "wait", "wait", "wait", D, D, D, D, "wait", C}, 20000});  // Expert
+        // The transition (real time): setslomo_intro 0.1 from 5.8 s, the title
+        // card from ~11 s, the camera script's setslomo 0.25 / 1 at ~37 / ~46 s,
+        // the song from ~53 s [C data Common_CareerIntro_Transition, script
+        // z_Forum_camera_CareerIntro].
+        steps_.push_back({"song", {Op("wait", 3000), "shot:careerintro_1@", Op("wait", 11000), "check:careerintro:slomo", "shot:careerintro_2@",
+                                   Op("wait", 3000), "check:careerintro:rate", Op("wait", 25000), "shot:careerintro_3@", Op("wait", 20000),
+                                   "check:careerintro:done", "shot:careerintro_4@"},
+                          120000});
+        // The intro gig won: its encore (The Unforgiven, gh4_1_intro_tier's
+        // last song: Progression_SongWon's preencore) -> won: the intro done
+        // (progression_set_intro_complete) -> GHM_Movie1 (movies_played 1,
+        // walks skip the movie itself), the autosave, back to the hub
+        // [C scripts Progression_SongWon, ui_win_song_career_continue_spawned].
+        steps_.push_back({"song_over", {}, 120000});
+        steps_.push_back({"uistate_song_breakdown", {"check:tag:band_info.career_intro_guitar_complete=0", Op("wait", 3000), C}, 30000});
+        steps_.push_back({"song", {"check:global:current_song=TheUnforgiven"}, 60000});
+        steps_.push_back({"song_over", {}, 120000});
+        steps_.push_back({"uistate_song_breakdown", {"check:tag:band_info.career_intro_guitar_complete=1", Op("wait", 3000), C}, 30000});
+        steps_.push_back({"uistate_cash_rewards_3", {Op("wait", 3000), C}, 30000, true});
+        steps_.push_back({"UIstate_singleplayer_character_hub", {"check:tag:band_info.career_guitar_movies_played=1"}, 90000});
     } else if (name == "career_encore") {
         // #84 (GD10-116): a new band on Medium wins three of tier 1's songs
         // (GH3_Career_NumSongToProgress medium = 3); the third win's
@@ -448,6 +483,51 @@ Walk::Walk(const std::string& name) : name_(name) {
             steps_.push_back({"quickplay_song_ended_fs", {Op(D, 4000), C}, 20000});
             steps_.push_back({"quickplay_setlist_fs", {}, 30000});
         }
+    } else if (name == "lefty") {
+        // W12F-34: Lefty Flip on for player 1 (user_options lefty_flip_p1, as
+        // Options > Game Settings sets it) with a virtual Xbox 360 pad as
+        // player 1. In the song the pad's A is the GREEN fret
+        // (lefty_joypad_guitar: A RT RB LB LT), not the orange one
+        // (joypad_guitar: LT LB RB RT A) [C: beatmatch_controller.dta]; in the
+        // menus and the pause menu the flip is off.
+        // The gh4 flow (as qp_pause): Quickplay -> mode -> instrument ->
+        // setlist -> difficulty -> the song; Esc -> uistate_pausemenu, Back
+        // resumes.
+        steps_ = boot;
+        steps_.push_back({"main_menu_fs", {"xpad_attach", Op("keyboard_p2", 600), "set:tag:user_options.lefty_flip_p1=1", "check:lefty:0",
+                                           "wait", "wait", "wait", "wait", "wait", "wait", "wait", D, C}, 10000});
+        steps_.push_back({"uistate_game_mode", {"wait", "wait", C}, 20000});
+        steps_.push_back({"uistate_select_instrument", {"wait", "wait", C}, 20000});
+        steps_.push_back({"UIstate_setlist_prompt", {"wait", "wait", "wait", C}, 20000, true});
+        steps_.push_back({"UIstate_double_bass_popup", {"wait", "wait", "wait", C}, 20000, true});
+        steps_.push_back({"uistate_setlist", {"wait", "wait", "wait", "wait", "wait", "wait", "wait", "wait", D, "wait", C, "wait", "wait", "key:Return"}, 20000});
+        steps_.push_back({"UIstate_setlist_prompt", {"wait", "wait", "wait", C}, 20000, true});
+        steps_.push_back({"UIstate_double_bass_popup", {"wait", "wait", "wait", C}, 20000, true});
+        steps_.push_back({"uistate_setlist", {"wait", "wait", "wait", "wait", "wait", "wait", "wait", "wait", D, "wait", C, "wait", "wait", "key:Return"}, 20000, true});
+        steps_.push_back({"uistate_select_difficulty", {"wait", "wait", "wait", "wait", D, D, D, D, "wait", C}, 20000});
+        steps_.push_back({"song", {Op("check:lefty:1", 3000), "lefty_press", Op("lefty_release", 300), Op("check:lefty_frets", 300), "key:Escape"}, 30000});
+        steps_.push_back({"uistate_pausemenu", {"wait", "wait", "wait", "check:lefty:0", B}, 20000});
+        steps_.push_back({"song", {Op("check:lefty:1", 2000)}, 20000});
+    } else if (name == "screen_fit") {
+        // W12F-20 (#150): a 20:9 phone's window (2400 x 1080). Screen Fit
+        // "fit": the 16:9 picture between black side bars, a touch on the
+        // bar's inner edge at menu x 0; "stretch": the picture is the whole
+        // window, its sides drawn, the window's corners at the menu's corners.
+        steps_ = boot;
+        steps_.push_back({"main_menu_fs",
+                          {"set:enhanced:screen_mode=windowed", "window:2400x1080", "set:enhanced:screen_fit=fit",
+                           Op("check:screen_fit=fit", 1000), "set:enhanced:screen_fit=stretch", Op("check:screen_fit=stretch", 1000),
+                           "set:enhanced:screen_fit=fit", Op("check:screen_fit=fit", 1000)},
+                          10000});
+    } else if (name == "skip_intro") {
+        // W12F-15 (#169): Enhanced > Skip Intro on from the start (the app
+        // sets it for this walk): the boot's logo and intro movies are kept
+        // from playing (PlayMovie), the rest of the boot goes on (the legal
+        // screen, press start). It stops on press start: the
+        // walks' press there does not reach the main menu yet (every boot
+        // walk, Skip Intro or not, waits on uistate_boot_iis).
+        steps_ = {{"uistate_boot_iis", {"check:skipped_movies=atvi,ro_logo,ns_logo,GHM_Movie_Intro", Op("wait", 3000),
+                                        "check:skipped_movies=atvi,ro_logo,ns_logo,GHM_Movie_Intro"}, 30000}};
     } else if (name == "attract") {
         // Idle on "press any button": after 110 s the attract mode plays a
         // song by itself; a button ends it [C scripts attract_mode_spawner,
@@ -654,6 +734,28 @@ Walk::Walk(const std::string& name) : name_(name) {
         steps_ = boot;
         steps_.push_back({"main_menu_fs", {D, D, C}, 10000});
         steps_.push_back({"quickplay_select_difficulty_fs", {B}, 20000});
+        steps_.push_back({"main_menu_fs", {}, 20000});
+    } else if (name == "av_offsets") {
+        // W12F-37: main menu -> OPTIONS -> ENHANCED: the Audio / Video Offset
+        // rows set by hand: Right / Left 1 ms, Select 10 ms steps (and back),
+        // the arrows clicked (row- / row+), the range's ends (-300 .. 500)
+        // kept, Reset Calibration back to 0.
+        steps_ = boot;
+        // gh4's SETTINGS: the main menu's fifth item, four downs (ONLINE is skipped).
+        steps_.push_back({"main_menu_fs", {"wait", "wait", "wait", "wait", "wait", "wait", "wait", D, D, D, D, C}, 10000});
+        steps_.push_back({"options_select_option_fs", {"click:item"}, 20000});
+        steps_.push_back({"port_enhanced",
+                          {"check:enhanced:audio_offset=0", "check:enhanced:video_offset=0",
+                           "hover:row:audio_offset", Action::Right, Action::Right, "check:enhanced:audio_offset=2", Action::Left,
+                           "check:enhanced:audio_offset=1", C, Action::Right, "check:enhanced:audio_offset=11", "shot:enhanced_offsets", "click:row:audio_offset-",
+                           "check:enhanced:audio_offset=1", "click:row:audio_offset", "click:row:video_offset+", "check:enhanced:video_offset=1",
+                           "click:row:video_offset-", "click:row:video_offset-", "check:enhanced:video_offset=-1", "set:enhanced:audio_offset=499",
+                           "click:row:audio_offset+", "click:row:audio_offset+", "check:enhanced:audio_offset=500", "set:enhanced:video_offset=-299",
+                           "hover:row:video_offset", Action::Left, Action::Left, "check:enhanced:video_offset=-300", "click:row:calibrate_reset",
+                           "check:enhanced:audio_offset=0", "check:enhanced:video_offset=0",
+                           "rclick"},
+                          10000});
+        steps_.push_back({"options_select_option_fs", {B}, 20000});
         steps_.push_back({"main_menu_fs", {}, 20000});
     } else if (name == "enhanced_backends") {
         // GDCORE-010 (universal-menus.md "Backends"): main menu -> OPTIONS ->
@@ -1435,6 +1537,12 @@ bool Walk::act(const std::string& what, FrontEnd& fe, WalkHost& host) {
             }
         return bad.empty() ? true : fail("help bar:" + bad);
     }
+    if (starts("check:skipped_movies=")) {  // check:skipped_movies=<a,b,...>: the movies Skip Intro kept from playing, in order
+        std::string got;
+        for (const std::string& m : fe.ui().skippedMovies) got += (got.empty() ? "" : ",") + m;
+        std::printf("  skipped movies: %s (want %s)\n", got.c_str(), rest("check:skipped_movies=").c_str());
+        return got == rest("check:skipped_movies=") ? true : fail("Skip Intro skipped the movies '" + got + "'");
+    }
     if (starts("check:text:")) {  // check:text:<element id>!=<text>: the element's text is not that
         const std::string kv = rest("check:text:");
         const size_t ne = kv.find("!=");
@@ -1741,6 +1849,16 @@ bool Walk::act(const std::string& what, FrontEnd& fe, WalkHost& host) {
         std::printf("  save: %s.%s = %d\n", tag.c_str(), field.c_str(), got);
         return got == std::atoi(kv.c_str() + eq + 1) ? true : fail("saved tag " + kv + " is " + std::to_string(got));
     }
+    if (starts("window:")) {  // window:<w>x<h>: the window made that size (points, windowed)
+        int w = 0, h = 0;
+        if (std::sscanf(rest("window:").c_str(), "%dx%d", &w, &h) != 2) return fail("bad " + what);
+        host.walkWindowSize(w, h);
+        return true;
+    }
+    if (starts("check:screen_fit=")) {  // check:screen_fit=<fit|stretch>: the picture, the pointer mapping and the frame (W12F-20)
+        const std::string bad = host.walkScreenFit(rest("check:screen_fit="));
+        return bad.empty() ? true : fail("screen fit " + rest("check:screen_fit=") + ": " + bad);
+    }
     if (starts("set:enhanced:")) {  // set:enhanced:<key>=<value>: an Enhanced option set
         const std::string kv = rest("set:enhanced:");
         const size_t eq = kv.find('=');
@@ -1933,6 +2051,68 @@ bool Walk::act(const std::string& what, FrontEnd& fe, WalkHost& host) {
         if (std::fabs(pv.speed - 1.0f) > 0.001f) return fail("preview: not at full speed");
         if (pos < pv.startMs || pos > pv.startMs + 15000.0) return fail("preview: the stream is not where it started");
         return true;
+    }
+    if (starts("check:careerintro:")) {
+        // W12F-18 (#171): the careerintro transition, from the data
+        // (Common_CareerIntro_Transition, Metallica_Intro_Slomo_Clip):
+        // slomo: setslomo_intro's factor in force, every member on the slomo
+        //   clip's anim, the title card (careerintro) up;
+        // rate: the song clock ran at that factor since slomo (wall clock);
+        // done: past the transition (song ms >= 0) and the slomo back at 1.
+        const std::string phase = rest("check:careerintro:");
+        VenueStage* venue = host.walkVenue();
+        Band* band = venue ? venue->band() : nullptr;
+        if (!venue || !band || band->members().empty()) return fail("careerintro: no venue / band in the song");
+        if (venue->introCameras() != "cameras_careerintro") return fail("careerintro: the song started with " + venue->introCameras());
+        const double ms = band->members().front().evaluatedAt;
+        const uint64_t now = SDL_GetTicksNS();
+        const Globals& g = fe.vm().globals();
+        float factor = 1;
+        if (const qb::Value* tv = g.find(qbkey::key("Common_CareerIntro_Transition")); tv && tv->st)
+            if (const qb::Value* tab = tv->st->find(qbkey::key("ScriptTable")); tab && tab->arr)
+                for (const qb::Value& e : tab->arr->values)
+                    if (const qb::Value* scr = e.st ? e.st->find(qbkey::key("scr")) : nullptr; scr && scr->key == qbkey::key("setslomo_intro"))
+                        if (const qb::Value* ps = e.st->find(qbkey::key("params")); ps && ps->st)
+                            if (const qb::Value* f = ps->st->find(qbkey::key("slomo_factor"))) factor = f->number();
+        if (phase == "slomo") {
+            if (std::fabs(venue->slomo() - factor) > 1e-3f)
+                return fail("careerintro: slomo " + std::to_string(venue->slomo()) + " at " + std::to_string(int(ms)) + " ms, the data's " + std::to_string(factor));
+            const qb::Value* cv = g.find(qbkey::key("Metallica_Intro_Slomo_Clip"));
+            const qb::Value* anims = cv && cv->st ? cv->st->find(qbkey::key("anims")) : nullptr;
+            if (!anims || !anims->st) return fail("careerintro: no Metallica_Intro_Slomo_Clip");
+            int on = 0;
+            for (const Band::Entry& e : band->members()) {
+                uint32_t key = 0;
+                double start = 0;
+                float offset = 0;
+                const qb::Value* want = anims->st->find(e.model->member.object);
+                const bool ok = e.anim.bodyAt(ms, key, start, offset) && want && key == want->key;
+                std::printf("  careerintro: %s on %s (the clip's %s)\n", e.model->member.profileName.c_str(), qbkey::name(key).c_str(),
+                            want ? qbkey::name(want->key).c_str() : "-");
+                on += ok;
+            }
+            if (on != int(band->members().size())) return fail("careerintro: " + std::to_string(on) + " of " + std::to_string(band->members().size()) + " members on the slomo clip");
+            if (!fe.ui().find(qbkey::key("careerintro"))) return fail("careerintro: no title card (careerintro) up");
+            introWallNs_ = now, introSongMs_ = ms;
+            std::printf("  careerintro: slomo %.2f at %.0f ms, %zu members on the slomo clip, the title card up\n", double(venue->slomo()), ms,
+                        band->members().size());
+            return true;
+        }
+        if (phase == "rate") {
+            if (!introWallNs_) return fail("careerintro: rate without a slomo sample");
+            const double wall = double(now - introWallNs_) / 1e6, rate = wall > 0 ? (ms - introSongMs_) / wall : 0;
+            std::printf("  careerintro: song clock %.0f ms over %.0f ms of wall clock: x%.3f (the data's %.2f)\n", ms - introSongMs_, wall, rate,
+                        double(factor));
+            if (wall < 1000 || std::fabs(rate - factor) > factor * 0.25) return fail("careerintro: the song clock ran x" + std::to_string(rate));
+            return true;
+        }
+        if (phase == "done") {
+            std::printf("  careerintro: at %.0f ms, slomo %.2f\n", ms, double(venue->slomo()));
+            if (ms < 0) return fail("careerintro: still in the transition at " + std::to_string(int(ms)) + " ms");
+            if (venue->slomo() != 1.0f) return fail("careerintro: slomo still " + std::to_string(venue->slomo()));
+            return true;
+        }
+        return fail("careerintro: unknown phase " + phase);
     }
     if (what == "check:band_motion") {
         VenueStage* venue = host.walkVenue();
@@ -2150,6 +2330,23 @@ bool Walk::act(const std::string& what, FrontEnd& fe, WalkHost& host) {
         std::printf("  stickyaxis: %d right press(es) once moved\n", r);
         if (SDL_Joystick* j = SDL_GetJoystickFromID(SDL_JoystickID(adapter_))) SDL_SetJoystickVirtualAxis(j, 6, -32768);
         return r == 1 ? true : fail("the moved adapter did not press right once");
+    }
+    if (starts("check:lefty:")) {  // check:lefty:<0|1>: player 1's input lefty flip now (W12F-34)
+        const bool want = rest("check:lefty:") == "1", got = host.walkInput().lefty(0);
+        std::printf("  lefty: player 1's input flip %s (want %s)\n", got ? "on" : "off", want ? "on" : "off");
+        return got == want ? true : fail(std::string("player 1's input lefty flip is ") + (got ? "on" : "off"));
+    }
+    if (what == "lefty_press" || what == "lefty_release") {  // the virtual pad's A (SDL_GAMEPAD_BUTTON_SOUTH)
+        if (what == "lefty_press") greenBase_ = presses_[size_t(Action::Fret0)], orangeBase_ = presses_[size_t(Action::Fret4)];
+        SDL_Joystick* j = SDL_GetJoystickFromID(SDL_JoystickID(adapter_));
+        if (!j) return fail("no virtual pad to press");
+        SDL_SetJoystickVirtualButton(j, SDL_GAMEPAD_BUTTON_SOUTH, what == "lefty_press");
+        return true;
+    }
+    if (what == "check:lefty_frets") {  // the lefty pad's A pressed a green fret, no orange one
+        const int green = presses_[size_t(Action::Fret0)] - greenBase_, orange = presses_[size_t(Action::Fret4)] - orangeBase_;
+        std::printf("  lefty: the pad's A pressed green %d, orange %d\n", green, orange);
+        return green >= 1 && orange == 0 ? true : fail("under Lefty Flip the pad's A is not the green fret (lefty_joypad_guitar)");
     }
     return fail("unknown act " + what);
 }

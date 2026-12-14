@@ -248,6 +248,18 @@ int songFrames(void* self) {
     return int(static_cast<SongsImpl*>(self)->pb.len);
 }
 
+// The progress bar's seek (W12F-22): VgsStream seeks to any frame (its
+// PS-ADPCM blocks restart from zero history, as the mixer's own seek).
+int seekSong(void* self, int frame) {
+    Playback& pb = static_cast<SongsImpl*>(self)->pb;
+    if (!pb.stream) return 1;
+    uint64_t f = uint64_t(std::max(0, frame));
+    if (pb.len) f = std::min(f, pb.len);
+    pb.stream->seek(f);
+    pb.pos = f;
+    return 0;
+}
+
 void closeSongs(void* self) {
     delete static_cast<SongsImpl*>(self);
 }
@@ -293,6 +305,7 @@ extern "C" GD_MODULE_EXPORT const GdSongs* gd_game_songs(const GdHost* host) {
     g_songs.set_part = setPart;
     g_songs.stop_song = stopSong;
     g_songs.song_frames = songFrames;
+    g_songs.seek_song = seekSong;
     if (host->log) host->log(host->log_user, "gd01: song previews ready");
     return &g_songs;
 }

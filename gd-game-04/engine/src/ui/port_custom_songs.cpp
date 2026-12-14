@@ -15,6 +15,7 @@
 #include "game/song_db.h"
 #include "render/canvas.h"  // kScreenW / kScreenH
 #include "ui/front_end.h"
+#include "ui/list_scroll.h"
 #include "ui/port_draw.h"
 #include "ui/port_screens.h"
 
@@ -29,7 +30,7 @@ public:
     void enter() override {
         build();
         focus_ = 0;  // every folder starts collapsed, so land on the first folder header
-        scroll_ = 0;
+        scroll_.reset();
         // Stop GH3's set-list song preview (setlist_songpreview_monitor plays
         // <song>_preview on the Music_Setlist buss). The overlay pauses GH3's
         // scripts but not the audio, so the hovered GH3 song's preview keeps
@@ -52,6 +53,9 @@ public:
     // debounce so arrowing through the list does not thrash the mixer); a
     // folder header stops any preview.
     void update(double dtMs) override {
+        // The focus row in view (unless the wheel or the bar moved the view),
+        // at once as before (no easing).
+        scroll_.update(focus_, kRow, int(rows_.size()), kListBottom - kListTop, 1e9f);
         uint32_t want = 0;
         if (!rows_.empty()) {
             const Row& r = rows_[size_t(focus_)];
@@ -74,6 +78,7 @@ public:
             if (b == PortButton::Back) return false;
             return true;
         }
+        if (b != PortButton::Back) scroll_.follow();  // a button brings the view back to the focus
         switch (b) {
         case PortButton::Up: move(-1); return true;
         case PortButton::Down: move(1); return true;
@@ -95,10 +100,18 @@ public:
     }
 
     bool mouse(float x, float y, bool click) override {
-        (void)x;
+        const float view = kListBottom - kListTop;
+        // The scrollbar (W12F-12): a press takes the thumb (on the track it
+        // jumps there), moves drag it until the left button is let go.
+        if (scroll_.dragging) {
+            if (click) scroll_.release();  // a press without its release seen (the window lost it)
+            else return scroll_.drag(y, kListTop, kRow, int(rows_.size()), view), true;
+        }
+        if (click && scroll_.press(x, y, kBarX, kBarX + 8, kListTop, kRow, int(rows_.size()), view)) return true;
+        if (x > kBarX - 4 || y < kListTop || y >= kListBottom) return false;
         for (size_t i = 0; i < rows_.size(); ++i) {
             const float cy = rowY(int(i));
-            if (cy < kListTop - kRow || cy > kListBottom) continue;
+            if (cy - kRow * 0.5f < kListTop - 1 || cy + kRow * 0.5f > kListBottom + 1) continue;  // drawn rows only
             if (y >= cy - kRow * 0.5f && y < cy + kRow * 0.5f) {
                 if (int(i) != focus_) focus_ = int(i), ctx_.sound("toggle");
                 if (click) select();
@@ -106,6 +119,18 @@ public:
             }
         }
         return false;
+    }
+    // The wheel scrolls the list ListScroll::kWheelRows rows; the focus (and
+    // so the song preview) stays where it is (W12F-12).
+    bool wheel(int dir) override {
+        if (!rows_.empty()) scroll_.wheel(dir, kRow, int(rows_.size()), kListBottom - kListTop);
+        return true;
+    }
+    void mouseUp() override { scroll_.release(); }
+    bool mouseCaptured() const override { return scroll_.dragging; }
+    bool listScroll(float& offset, float& most, int& focus) const override {
+        offset = scroll_.target, most = ListScroll::maxOf(float(rows_.size()) * kRow, kListBottom - kListTop), focus = focus_;
+        return true;
     }
 
     void draw(PortDraw& d) override {
@@ -122,7 +147,9 @@ public:
         }
         for (size_t i = 0; i < rows_.size(); ++i) {
             const float cy = rowY(int(i));
-            if (cy < kListTop - kRow || cy > kListBottom + kRow) continue;
+            // Whole rows only: a row scrolled part way out (the wheel, the
+            // bar) would draw over the subtitle or past the box.
+            if (cy - kRow * 0.5f < kListTop - 1 || cy + kRow * 0.5f > kListBottom + 1) continue;
             const Row& r = rows_[size_t(i)];
             const bool focused = int(i) == focus_;
             if (focused) d.quad(kListX0 - 8, cy - kRow * 0.5f, kBoxX1 - 24, cy + kRow * 0.5f, PortDraw::kFocusBar);
@@ -140,10 +167,18 @@ public:
                     d.text(d.fit(s->artist, 18, 300), kBoxX1 - 320, cy + 1, 18, PortDraw::kDim, 0x21);
             }
         }
+        // The scrollbar (W12F-12; gd01-gd03's): its track, and its thumb when the list is longer than the view.
+        const float view = kListBottom - kListTop, content = float(rows_.size()) * kRow;
+        d.quad(kBarX, kListTop, kBarX + 8, kListBottom, {1, 1, 1, 0.06f});
+        if (content > view) {
+            const float th = ListScroll::thumbH(content, view), ty = scroll_.thumbY(kListTop, content, view);
+            d.quad(kBarX, ty, kBarX + 8, ty + th, {0.8f, 0.72f, 0.5f, 0.6f});
+        }
     }
 
 private:
     static constexpr float kListX0 = 96, kListTop = 150, kListBottom = 640, kRow = 34;
+    static constexpr float kBarX = 1206;  // the scrollbar (8 wide), right of the focus bar
     static constexpr float kBoxX0 = 56, kBoxY0 = 22, kBoxX1 = 1224, kBoxY1 = 672;
 
     struct Folder {
@@ -196,12 +231,10 @@ private:
             for (size_t i = 0; i < rows_.size(); ++i)
                 if (rows_[i].isFolder && rows_[i].folder == keepFolder) { focus_ = int(i); break; }
         focus_ = std::clamp(focus_, 0, int(rows_.size()) - 1);
-        keepVisible();
     }
 
     void move(int dir) {
         focus_ = std::clamp(focus_ + dir, 0, int(rows_.size()) - 1);
-        keepVisible();
         ctx_.sound("toggle");
     }
 
@@ -218,21 +251,13 @@ private:
         if (ctx_.startForeign) ctx_.startForeign(s->checksum);  // App plays it and closes the overlay
     }
 
-    float rowY(int i) const { return kListTop + (float(i) + 0.5f) * kRow - scroll_; }
-
-    void keepVisible() {
-        const float y = kListTop + (float(focus_) + 0.5f) * kRow - scroll_;
-        if (y < kListTop + kRow * 0.5f) scroll_ -= (kListTop + kRow * 0.5f) - y;
-        if (y > kListBottom - kRow * 0.5f) scroll_ += y - (kListBottom - kRow * 0.5f);
-        const float maxScroll = std::max(0.f, float(rows_.size()) * kRow - (kListBottom - kListTop));
-        scroll_ = std::clamp(scroll_, 0.f, maxScroll);
-    }
+    float rowY(int i) const { return kListTop + (float(i) + 0.5f) * kRow - scroll_.pos; }
 
     PortContext& ctx_;
     std::vector<Folder> folders_;
     std::vector<Row> rows_;
     int focus_ = 0;
-    float scroll_ = 0;
+    ListScroll scroll_;  // the list's offset: the focus row's, the wheel's or the dragged bar's
     uint32_t hovered_ = 0;    // the focused song's checksum for the preview debounce (0: a folder header)
     double hoverMs_ = 0;      // how long the focus has rested on `hovered_`
     bool previewing_ = false; // the preview for `hovered_` has been asked for

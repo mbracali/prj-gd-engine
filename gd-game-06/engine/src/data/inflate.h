@@ -6,4 +6,6 @@
 
 // Decodes a raw deflate stream (RFC 1951, no zlib header).
 // Throws std::runtime_error on malformed input.
-Bytes inflateRaw(const uint8_t* data, size_t size);
+// `consumed`: the input bytes the stream used (its last block's last byte;
+// the bits after the end-of-block code in that byte are padding).
+Bytes inflateRaw(const uint8_t* data, size_t size, size_t* consumed = nullptr);

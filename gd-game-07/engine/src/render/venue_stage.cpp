@@ -703,6 +703,14 @@ void VenueStage::shadowPass(double ms, const venue::CamPose& cam) {
             band_->view()->setShadow(s);
         } else {
             gh3shader::DynamicShadow sBand = s;
+            // The band self-shadow is softened independently of the world/highway shadow: the global
+            // g_shadowLevel.xy is shared (the note highway reads it too, so raising it there washes
+            // the highway white), but the band draws with its OWN shadow globals (band_->view()), so
+            // a softer intensity here lifts the characters' shadowed side out of black without
+            // touching anything else. 0.35 (= world) crushed them; 0.65 reads naturally [owner
+            // 2026-12-01]. GD07_CHAR_SHADOW_INTENSITY tunes; set it = s.intensity for the old look.
+            static const float charShadow = SDL_getenv("GD07_CHAR_SHADOW_INTENSITY") ? float(std::atof(SDL_getenv("GD07_CHAR_SHADOW_INTENSITY"))) : 0.65f;
+            sBand.intensity = charShadow;
             for (int i = 0; i < 2; ++i) {
                 gfx::Mat4 biasBand;
                 biasBand.at(2, 3) = -kBiasDouble[i] * biasScale;
@@ -799,7 +807,10 @@ void VenueStage::draw(double ms) {
     view_->drawVolumes2D(cam, lights_, sceneDepth);
     static const bool noRays = SDL_getenv("GD07_NO_RAYTRACE") != nullptr;  // development aid: compare without the `volume` beams
     if (fx && !noRays && view_->hasRaytraced()) view_->drawRaytraced(cam, lights_, sceneDepth);
-    view_->drawPushback(cam, lightState_, lights_);  // the pushback pass: after the volumes [C 82431B38]
+    view_->drawSpotlight(cam, lightState_, lights_);   // spotlightreceiver: pass 14, over the beams [C 8242AB78]
+    view_->drawGodrayExtra(cam, lightState_, lights_); // godray: pass 15, with the beams [C 8242AB78]
+    view_->drawGodray(cam, lightState_, lights_);      // the godrayonly meshes: pass 16, with the beams [C 8242AB78]
+    view_->drawPushback(cam, lightState_, lights_);    // the pushback pass: after the volumes [C 82431B38]
     if (particles_) {
         VenueView* vv = view_.get();
         const auto* ls = &lightState_;

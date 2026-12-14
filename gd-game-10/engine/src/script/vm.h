@@ -62,6 +62,7 @@ struct ScriptRun {
     uint32_t name = 0;
     std::vector<Frame> frames;
     double waitUntilMs = -1;  // Wait in seconds (the VM clock)
+    double waitUntilRealMs = -1;  // Wait in seconds ignoreslomo (realClockMs)
     int waitFrames = 0;       // Wait n frames
     std::function<bool()> waitFor;  // a native's own wait condition (true: go on)
     bool finished = false;
@@ -134,6 +135,14 @@ public:
     // Advances every spawned script by one game frame of `dtMs`.
     void update(double dtMs);
     double clockMs() const { return clockMs_; }
+    uint32_t nextRunId() const { return nextId_; }  // the id the next run / spawn gets
+    // setslomo's factor for a VM stepped in game time (the zone's): its
+    // `Wait n seconds ignoreslomo` count the real time, dtMs / slomo a step
+    // [C scripts z_Forum_camera_CareerIntro, CareerIntro_Transition_TitleCard;
+    // I: GH's slomo scales the game clock, ignoreslomo waits read the frame's].
+    void setSlomo(double s) { slomo_ = s > 0.001 ? s : 0.001; }
+    double slomo() const { return slomo_; }
+    double realClockMs() const { return realClockMs_; }
     void kill(uint32_t id);
     void killByName(uint32_t name);
     bool running(uint32_t name) const;
@@ -216,6 +225,7 @@ private:
     std::unordered_set<std::string> logged_;
     uint32_t nextId_ = 1;
     double clockMs_ = 0;
+    double realClockMs_ = 0, slomo_ = 1;  // setSlomo
     std::unordered_map<uint32_t, uint64_t> eventSeq_;  // launchEvent counts
     double loadingShownMs_ = -1, heldLoadingMs_ = 0, minLoadingShownMs_ = -1;  // the loading screen's hold (GD10-040)
     static constexpr uint32_t kCreateLoading = qbkey::key("create_loading_screen");

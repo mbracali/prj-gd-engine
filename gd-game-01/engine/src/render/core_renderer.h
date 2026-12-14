@@ -44,6 +44,19 @@ public:
     void endFrame();
     int createTexture(const Image& image, bool repeat);
     void updateTexture(int texture, const Image& image);
+    // Frees a texture (a render target with its depth) / a mesh (Renderer::deleteTexture /
+    // deleteMesh): before W12F-10 (#172) the core backends kept every venue's
+    // textures and meshes until the game quit, so on Vulkan each song added its
+    // venue to the GPU's memory until creations failed (a song drawn with no
+    // venue, no HUD, a white track fade).
+    void deleteTexture(int texture);
+    void deleteMesh(int mesh);
+    int liveTextures() const;
+    int liveMeshes() const;
+    // Bytes held by the live textures (level 0 and mips) and meshes: the walks' growth check.
+    size_t liveBytes() const;
+    // Since the start: passes begun, mesh / texture updates (GD01_FRAMELOG).
+    void counters(uint64_t& passes, uint64_t& uploads) const { passes = passCount_, uploads = uploadCount_; }
     void setTextureNearest(int texture);  // the debug font
     void draw(const Vertex* v, size_t count, int texture, Blend blend, const float* mvp, bool depthTest, bool depthWrite);
     void clearDepth();
@@ -103,6 +116,7 @@ private:
         Sampler sampler;
         int w = 0, h = 0;
         bool repeat = false;
+        bool mips = false;
     };
     struct Mesh {
         Buffer vb, ib;
@@ -175,4 +189,5 @@ private:
     unsigned nextProbe_ = 1;
     uint64_t paceNs_ = 0, nextFrameNs_ = 0;
     bool toldPost_ = false, toldHdr_ = false;
+    uint64_t passCount_ = 0, uploadCount_ = 0;
 };

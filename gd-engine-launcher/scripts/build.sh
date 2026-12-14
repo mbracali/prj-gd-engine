@@ -1214,6 +1214,9 @@ build_steamdeck_in_container() {
   [ "$force" = 1 ] && args+=(--force)
   [ -n "$only_games" ] && args+=(--only "${only_games// /,}")
   if [ -n "$previous" ]; then vols+=(-v "$previous":/previous:ro,Z); args+=(--previous /previous); fi
+  # A git worktree's .git is a file naming the main checkout's git folder:
+  # mount that folder at the same path so git works in the container.
+  if [ -f "$repo/.git" ]; then local common; common="$(git -C "$repo" rev-parse --path-format=absolute --git-common-dir)"; vols+=(-v "$common":"$common":z); fi
   echo "${B}${C}=== gdul-$version-steamdeck-x86_64 (in Valve's Steam Runtime 3 'sniper' SDK, $runner) ===${N}"
   "$runner" run --rm "${vols[@]}" -w /src "$image" gd-engine-launcher/scripts/build_steamdeck.sh "${args[@]}"
 }

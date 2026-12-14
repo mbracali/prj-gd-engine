@@ -302,6 +302,7 @@ public:
         // / 100 of the song, else sound.dta's default_speeds) [C].
         setup.songBlock = gameCfgValue(ui, "song_block").str();
         setup.skipIntro = gameCfgValue(ui, "skip_intro").truthy();
+        setup.crowdRatingActive = gameCfgValue(ui, "crowd_rating_active").truthy();
         if (setup.mode == "practice") {
             const int i = songInfoIndex(ui, s.song);
             std::vector<int> speeds = i >= 0 ? ui.host().songs()[size_t(i)].practiceSpeeds : std::vector<int>{};

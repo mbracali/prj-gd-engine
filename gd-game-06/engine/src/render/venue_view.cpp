@@ -292,6 +292,8 @@ bool VenueView::init(gfx::RenderDevice& dev, const Disc& disc, const venue::Venu
         stats_.triangles += it.count / 3;
         ++stats_.meshes;
         it.center = {(lo[0] + hi[0]) * 0.5f, (lo[1] + hi[1]) * 0.5f, (lo[2] + hi[2]) * 0.5f};
+        it.sphereCenter = xf(place, {m.sphere[0], m.sphere[1], m.sphere[2]});
+        it.radius = m.sphere[3];
         it.node = ni;
         it.housing = housing;
         it.group = groupOf(node ? node->lightGroup : 0);
@@ -331,6 +333,10 @@ bool VenueView::init(gfx::RenderDevice& dev, const Disc& disc, const venue::Venu
             it.alphaRef = float(mat->e8 >> 24) / 255.0f;
             it.drawOrder = mat->d4;
             it.stencil = (mat->cc & 0x80) ? -1 : int8_t(mat->dc & 1);
+            if (it.stencil == 1) ++stats_.bloomMeshes;
+            if (SDL_getenv("GD06_BLOOMLOG_MAT"))  // development aid: the material words behind the stencil
+                SDL_Log("bloommat %s mat %08x cc %08x d8 %08x dc %08x e8 %08x c8 %08x d0 %08x", qbkey::names().get(secKey).c_str(), mat->key, mat->cc, mat->d8,
+                        mat->dc, mat->e8, mat->c8, mat->d0);
             // 823DC180: the blend from +0xd8 (0 opaque, 1 SRC_ALPHA / ONE, 2 its
             // reverse subtract, 3 SRC_ALPHA / ONE_MINUS_SRC_ALPHA, 7 ONE / ONE);
             // +0xcc: 8 cull none, 0x20 no z write, 0x40 no alpha test (else
@@ -349,6 +355,7 @@ bool VenueView::init(gfx::RenderDevice& dev, const Disc& disc, const venue::Venu
             it.unlit = it.mode == Mode::Add;
             it.flare = mat->shader == K("Flare");
             it.shaderKey = mat->shader;
+            it.sector = secKey;
             // GH3's template: material constants c0.. of both stages, textures in sampler order.
             if (gh3_.ready()) {
                 if (const gh3shader::Program* gp = gh3_.get(mat->shader)) {
@@ -370,6 +377,37 @@ bool VenueView::init(gfx::RenderDevice& dev, const Disc& disc, const venue::Venu
                     mats_.push_back(mm);
                 }
             }
+        }
+        // GD06_MESHLOG=<sector name> (development aid): the mesh's inputs.
+        // "mat:<hex key>": every mesh with that material.
+        if (const char* ml = SDL_getenv("GD06_MESHLOG");
+            ml && (qbkey::names().get(secKey) == ml || (mat && !std::strncmp(ml, "mat:", 4) && std::strtoul(ml + 4, nullptr, 16) == mat->key))) {
+            it.meshLog = true;
+            std::string sets;
+            for (int s = 0; s < 8; ++s)
+                if (!m.texcoords[s].empty()) {
+                    char b[96];
+                    float lo2[2] = {1e9f, 1e9f}, hi2[2] = {-1e9f, -1e9f};
+                    for (const auto& t : m.texcoords[s])
+                        for (int j = 0; j < 2; ++j) lo2[j] = std::min(lo2[j], t[size_t(j)]), hi2[j] = std::max(hi2[j], t[size_t(j)]);
+                    std::snprintf(b, sizeof b, " uv%d(%.3f,%.3f)[%.2f..%.2f,%.2f..%.2f]", s, m.texcoords[s][0][0], m.texcoords[s][0][1], lo2[0], hi2[0],
+                                  lo2[1], hi2[1]);
+                    sets += b;
+                }
+            std::string keys;
+            if (mat)
+                for (uint32_t k : mat->textures) {
+                    const Tex* t = tex(k);
+                    char b[64];
+                    std::snprintf(b, sizeof b, " %08x(%s u%d)", k, t ? "ok" : "MISSING", t ? t->usage : -1);
+                    keys += b;
+                }
+            SDL_Log("meshlog %s: %zu verts, col0 %02x%02x%02x%02x (n %zu), sets%s, mat %08x shader %s, tex%s, gh3 %s, mat ps0 %.3f %.3f %.3f",
+                    ml, m.positions.size(), m.colors.empty() ? 0 : m.colors[0][0], m.colors.empty() ? 0 : m.colors[0][1],
+                    m.colors.empty() ? 0 : m.colors[0][2], m.colors.empty() ? 0 : m.colors[0][3], m.colors.size(), sets.c_str(),
+                    m.material, mat ? qbkey::names().get(mat->shader).c_str() : "-", keys.c_str(), it.gh3 ? it.gh3->name.c_str() : "-",
+                    it.mat >= 0 ? mats_[size_t(it.mat)].consts.ps[0][0] : 0.f, it.mat >= 0 ? mats_[size_t(it.mat)].consts.ps[0][1] : 0.f,
+                    it.mat >= 0 ? mats_[size_t(it.mat)].consts.ps[0][2] : 0.f);
         }
         if (it.gh3) ++stats_.gh3Meshes;
         else ++stats_.fallbackMeshes;
@@ -506,12 +544,48 @@ bool VenueView::init(gfx::RenderDevice& dev, const Disc& disc, const venue::Venu
         rayIb_ = dev.createBuffer(gfx::BufferKind::Index, ri.size() * sizeof(uint32_t), ri.data(), false);
         rayCount_ = uint32_t(ri.size());
     }
-    // The projectors' quads: 4 vertices each (position, TEXCOORD0), rewritten every frame.
+    // The pools' plane (research r9 Q3): y = H + 0.01, H the bounding-sphere
+    // centre height of the first sub-mesh of the venue's last `rendermethod =
+    // $stage` node, in node-array order (Max's KC G_RM_Stage_Floor 0.01841,
+    // Nipmuc StageFloor 0.00261 [M lab r9]). [I: a venue without one keeps
+    // 0; the original keeps the previous venue's value.]
+    {
+        float stageH = 0;
+        int stageNode = -1;
+        for (size_t ni = 0; ni < v.nodes.size(); ++ni) {
+            const venue::Node& n = v.nodes[ni];
+            if (!n.st) continue;
+            const qb::Value* rm = n.st->find(K("rendermethod"));
+            if (!rm || (rm->type != qb::Type::Key && rm->type != qb::Type::KeyPtr) || rm->key != K("stage")) continue;
+            for (const venue::Part& part : v.parts) {
+                bool found = false;
+                for (size_t si = 0; si < part.scene.sectors.size() && !found; ++si) {
+                    const scene::Sector& sec = part.scene.sectors[si];
+                    if (part.sectorNode[si] != int(ni) || !sec.meshCount || sec.firstMesh >= part.scene.meshes.size()) continue;
+                    const auto& sp = part.scene.meshes[sec.firstMesh].sphere;
+                    stageH = xf(part.sectorLocal[si] ? &n : nullptr, {sp[0], sp[1], sp[2]})[1];
+                    stageNode = int(ni);
+                    found = true;
+                }
+                if (found) break;
+            }
+        }
+        poolY_ = stageH + 0.01f;
+        if (stageNode >= 0 && !projectors_.empty())
+            SDL_Log("venue %s: pool plane from %s, H %.5f", v.zone.c_str(), qbkey::names().get(v.nodes[size_t(stageNode)].name).c_str(), stageH);
+    }
+    if (!projectors_.empty()) SDL_Log("venue %s: %llu projector pools, plane y %.4f", v.zone.c_str(), (unsigned long long)projectors_.size(), poolY_);
+    // The projectors' quads: 4 vertices each (position, TEXCOORD0), rewritten
+    // every frame. Each quad is split as the original's quad list rasterises
+    // it: (c0, c1, c3), (c1, c2, c3), the diagonal from c1 (uv (1, 1)) to c3
+    // (uv (0, 0)) [M: research pools_r12 Q1: on the trapezoid HotSpot01/02
+    // the other diagonal (0, 1, 2), (0, 2, 3) interpolated a different
+    // falloff, up to 3x the lab's light on HotSpot02 (#216)].
     if (!projectors_.empty()) {
         std::vector<float> pv(projectors_.size() * 4 * 6, 0.0f);
         std::vector<uint32_t> pi;
         for (uint32_t q = 0; q < projectors_.size(); ++q)
-            for (uint32_t k : {0u, 1u, 2u, 0u, 2u, 3u}) pi.push_back(q * 4 + k);
+            for (uint32_t k : {0u, 1u, 3u, 1u, 2u, 3u}) pi.push_back(q * 4 + k);
         projVb_ = dev.createBuffer(gfx::BufferKind::Vertex, pv.size() * sizeof(float), pv.data(), true);
         projIb_ = dev.createBuffer(gfx::BufferKind::Index, pi.size() * sizeof(uint32_t), pi.data(), false);
     }
@@ -618,7 +692,7 @@ void VenueView::draw(const venue::CamPose& cam, const std::vector<venue::LightSt
         for (size_t i = 0; i < v_->lights.size() && i < lights.size(); ++i) {
             const venue::Light& l = v_->lights[i];
             if (!gh3shader::groupLights(l.group, groups_[gi])) continue;
-            if (!l.createdAtStart && !(l.createdOn && show.flag(l.createdOn))) continue;
+            if (!show.lightOn(l)) continue;
             groupIn[gi].push_back(gh3shader::lightIn(l, lights[i]));
         }
         LightUniforms lu{};
@@ -627,7 +701,7 @@ void VenueView::draw(const venue::CamPose& cam, const std::vector<venue::LightSt
             const venue::Light& l = v_->lights[i];
             const uint32_t grp = l.group ? l.group : K("none");
             if (grp != groups_[gi] || l.vertexBake) continue;
-            if (!l.createdAtStart && !(l.createdOn && show.flag(l.createdOn))) continue;
+            if (!show.lightOn(l)) continue;
             const venue::LightState& s = lights[i];
             if (s.intensity <= 0) continue;
             if (l.type == venue::LightType::Prt) continue;  // its SH terms only reach GH3's shaders
@@ -722,9 +796,13 @@ void VenueView::draw(const venue::CamPose& cam, const std::vector<venue::LightSt
     gfx::Mat4 viewM, viewProjM;
     cameraGlobals(cam, d.info().clipDepthZeroToOne, seconds_, globals, &viewProjM, 16.0f / 9.0f, false, &viewM);
     // The dynamic shadow's cascades (gh3shader::DynamicShadow); g_shadowLevel
-    // z, w: light = i + lit x (1 - i), i = SetDynamicShadowIntensity 0.35 [C
-    // script tod_manager_create_perm_lights; I: the register's use, the
-    // shadows as dark as the reference captures'].
+    // z, w = (i, 1 - i), i = SetDynamicShadowIntensity 0.35 [C script
+    // tod_manager_create_perm_lights; M: c142 at z_MaxsKC]. The receivers
+    // (DynamicShadowReciever) multiply the ambient, the SH and the key by
+    // min(lit x z + w, the light map); their lit term is also scaled by a
+    // smoothstep of N . g_shadowDirWorldSpace (c140 = -S) over
+    // g_lightMapOverlayScale (c134.zw = -0.2, 0.3): 1 on an up-facing floor,
+    // so a lit floor pixel takes the light map itself (setShadowGlobals).
     gh3shader::setShadowGlobals(globals, shadow_, viewM);
     const gfx::UniformData gframe = d.stageUniforms(&globals, sizeof globals);
     std::vector<gfx::UniformData> matVs(mats_.size()), matPs(mats_.size());
@@ -747,15 +825,52 @@ void VenueView::draw(const venue::CamPose& cam, const std::vector<venue::LightSt
     for (int k = 0; k < 16; ++k) gc.samplers[k] = {gfx::Filter::Trilinear, gfx::Wrap::Repeat, 0};
 
     size_t draws = 0;
+    // Development aids, song-time windows "a-b,c-d" (ms): GD06_MESHLOG_ONLY
+    // draws GD06_MESHLOG's mesh alone, GD06_NORCV no shadow receivers.
+    auto inWindows = [&](const char* env) {
+        const char* p = SDL_getenv(env);
+        while (p && *p) {
+            char* e = nullptr;
+            const double a = std::strtod(p, &e);
+            if (e == p || *e != '-') return false;
+            const double b = std::strtod(e + 1, &e);
+            if (nowMs >= a && nowMs < b) return true;
+            p = *e == ',' ? e + 1 : e;
+        }
+        return false;
+    };
+    const bool meshLogOnly = inWindows("GD06_MESHLOG_ONLY");
+    const bool noRcv = inWindows("GD06_NORCV");
+    {
+        static int lastFlags = -1;
+        const int f = int(meshLogOnly) * 2 + int(noRcv);
+        if (f != lastFlags && (SDL_getenv("GD06_MESHLOG_ONLY") || SDL_getenv("GD06_NORCV"))) SDL_Log("venue aids at %.0f ms: only %d norcv %d", nowMs, int(meshLogOnly), int(noRcv));
+        lastFlags = f;
+    }
     for (const Item* it : order) {
+        if (meshLogOnly && !it->meshLog) continue;
         c.first = int(it->first);
         c.count = int(it->count);
         if (it->gh3) {
             gc.program = it->gh3->id;
+            // The technique, per mesh and frame [M: research/floor_r5_answers.md
+            // Q2]: DynamicShadowReciever when the material's flags (+0xcc) have
+            // bit 0x4, the mesh's view depth (its bounding sphere's centre
+            // depth minus the radius) is under 20 m and the dynamic shadow is
+            // on; ReducedLOD from 40 m; else Default. The node's rendermethod
+            // plays no part (z_MaxsKC: the floor and G_RM_Stage mesh 154,
+            // flags 0x44, receive; the cables, 0x40, and 0x94e7c506, 0x08,
+            // do not). A housing (model space) keeps its own template.
             const gh3shader::Program* rcv = nullptr;
-            if (shadow_ && it->mode == Mode::Opaque && it->housing < 0 && !it->card) {
-                rcv = gh3_.get(it->shaderKey, matlib::DynamicShadowReceiver);
-                if (rcv) gc.program = rcv->id;
+            if (!it->card && it->housing < 0) {
+                const venue::Vec3& sc = it->sphereCenter;
+                const float vd = (sc[0] - cam.pos[0]) * fwd[0] + (sc[1] - cam.pos[1]) * fwd[1] + (sc[2] - cam.pos[2]) * fwd[2] - it->radius;
+                if (!noRcv && shadow_ && (it->matFlags & 4) && vd < 20.0f) {
+                    rcv = gh3_.get(it->shaderKey, matlib::DynamicShadowReceiver);
+                    if (rcv) gc.program = rcv->id;
+                } else if (vd >= 40.0f) {
+                    if (const gh3shader::Program* lod = gh3_.get(it->shaderKey, matlib::ReducedLOD)) gc.program = lod->id;
+                }
             }
             gc.first = c.first, gc.count = c.count;
             const size_t mi = size_t(it->mat);
@@ -777,26 +892,86 @@ void VenueView::draw(const venue::CamPose& cam, const std::vector<venue::LightSt
                 }
             }
             const auto& gl = groupIn[size_t(it->group)];
-            const venue::Vec3 cc = centreOf(it);
+            // The light record's position: the mesh's bounding-sphere centre (the
+            // scene data's, placed), not its box centre [M: research/encore_r10_answers.md
+            // Q2: z_MaxsKC floor 287 / walls 47 / pipe 91 SH1..3 to 3 decimals].
+            const venue::Vec3 lc = [&]() -> venue::Vec3 {
+                if (it->housing < 0) return it->sphereCenter;
+                const gfx::Vec3 c = worldOfHousing(it->housing).transformPoint({it->sphereCenter[0], it->sphereCenter[1], it->sphereCenter[2]});
+                return {c.x, c.y, c.z};
+            }();
+            gh3shader::ObjectConstants logCopy;
+            gh3shader::ObjectConstants* logObj = &obj;
             if (it->housing >= 0) {
                 gh3shader::ObjectConstants ho = obj;
                 const gfx::Mat4& w = worldOfHousing(it->housing);
                 ho.setMatrix(gh3shader::kRegWorld, w, 4);
                 ho.setMatrix(gh3shader::kRegWorldView, viewM * w, 4);
                 ho.setMatrix(gh3shader::kRegWorldViewProj, viewProjM * w, 4);
-                gh3shader::lightObject(gl.data(), gl.size(), {cc[0], cc[1], cc[2]}, ho);
+                gh3shader::lightObject(gl.data(), gl.size(), {lc[0], lc[1], lc[2]}, ho);
                 gc.uniforms[3] = d.stageUniforms(&ho, sizeof ho);
+                logCopy = ho, logObj = &logCopy;
             } else if (gfx::Mat4 mw; it->node >= 0 && motion_ && motion_(v_->nodes[size_t(it->node)].name, mw)) {
                 gh3shader::ObjectConstants ho = obj;
                 ho.setMatrix(gh3shader::kRegWorld, mw, 4);
                 ho.setMatrix(gh3shader::kRegWorldView, viewM * mw, 4);
                 ho.setMatrix(gh3shader::kRegWorldViewProj, viewProjM * mw, 4);
-                const gfx::Vec3 mc = mw.transformPoint({cc[0], cc[1], cc[2]});
+                const gfx::Vec3 mc = mw.transformPoint({lc[0], lc[1], lc[2]});
                 gh3shader::lightObject(gl.data(), gl.size(), mc, ho);
                 gc.uniforms[3] = d.stageUniforms(&ho, sizeof ho);
+                logCopy = ho, logObj = &logCopy;
             } else {
-                gh3shader::lightObject(gl.data(), gl.size(), {cc[0], cc[1], cc[2]}, obj);
+                gh3shader::lightObject(gl.data(), gl.size(), {lc[0], lc[1], lc[2]}, obj);
                 gc.uniforms[3] = {&obj, sizeof obj, 0};
+            }
+            if (gh3shader::ObjectConstants* lo = logObj) {
+                // GD06_LIGHTOBJ_LOG=<song ms> (development aid): each static
+                // mesh's light constants once, at the first frame from then.
+                static const double logAt = SDL_getenv("GD06_LIGHTOBJ_LOG") ? std::atof(SDL_getenv("GD06_LIGHTOBJ_LOG")) : -1;
+                static double loggedAt = -1;
+                if (logAt >= 0 && nowMs >= logAt && (loggedAt < 0 || loggedAt == nowMs) && it->count > 300) {
+                    loggedAt = nowMs;
+                    const float* a = lo->reg(gh3shader::kRegAmbient);
+                    const float* dc = lo->reg(gh3shader::kRegDirLight0 + 1);
+                    const float* s0 = lo->reg(gh3shader::kRegShLight0);
+                    SDL_Log("lightobj %.0f %s node %s grp %s tris %u c (%.1f %.1f %.1f) amb %.2f %.2f %.2f dir0 %.2f %.2f %.2f w %.2f sh0 %.2f %.2f %.2f n %zu key %s",
+                            nowMs, qbkey::names().get(it->shaderKey).c_str(), it->node >= 0 ? qbkey::names().get(v_->nodes[size_t(it->node)].name).c_str() : "-",
+                            qbkey::names().get(groups_[size_t(it->group)]).c_str(), it->count / 3, lc[0], lc[1], lc[2], a[0], a[1], a[2], dc[0], dc[1],
+                            dc[2], dc[3], s0[0], s0[1], s0[2], gl.size(), qbkey::names().get(gh3shader::lastKeyLight()).c_str());
+                }
+            }
+            static const bool bloomLogAll = SDL_getenv("GD06_BLOOMLOG_ALL") != nullptr;  // GD06_BLOOMLOG for every draw
+            if (it->stencil == 1 || bloomLogAll) {
+                // GD06_BLOOMLOG=<song ms> (development aid): the stencil-1 (bloom source) draws once, at the first frame from then.
+                static const double bAt = SDL_getenv("GD06_BLOOMLOG") ? std::atof(SDL_getenv("GD06_BLOOMLOG")) : -1;
+                static double bDone = -1;
+                if (bAt >= 0 && nowMs >= bAt && (bDone < 0 || bDone == nowMs)) {
+                    bDone = nowMs;
+                    SDL_Log("bloomlog %.0f: %s stencil %d light (%.3f %.3f %.3f) sphere (%.3f %.3f %.3f r %.2f) %s tris %u", nowMs, qbkey::names().get(it->sector).c_str(), int(it->stencil),
+                            lc[0], lc[1], lc[2], it->sphereCenter[0], it->sphereCenter[1], it->sphereCenter[2], it->radius,
+                            it->gh3 ? it->gh3->name.c_str() : "-", it->count / 3);
+                }
+            }
+            if (it->meshLog) {
+                // GD06_MESHLOG + GD06_MESHLOG_AT=<song ms>: this mesh's draw constants once.
+                static const double at = SDL_getenv("GD06_MESHLOG_AT") ? std::atof(SDL_getenv("GD06_MESHLOG_AT")) : -1;
+                static double done = -1;
+                if (at >= 0 && nowMs >= at && (done < 0 || done == nowMs)) {
+                    done = nowMs;
+                    const float* o = logObj->reg(gh3shader::kRegAmbient);
+                    auto r = [&](int k) { return logObj->reg(k); };
+                    const float* g137 = globals.reg(gh3shader::kRegShadowLightIntensity);
+                    const float* g142 = globals.reg(gh3shader::kRegShadowLevel);
+                    const venue::Vec3& sc = it->sphereCenter;
+                    SDL_Log("meshlog draw %.0f: flags %02x sphere (%.2f %.2f %.2f r %.2f) view depth %.2f", nowMs, it->matFlags, sc[0], sc[1], sc[2], it->radius,
+                            (sc[0] - cam.pos[0]) * fwd[0] + (sc[1] - cam.pos[1]) * fwd[1] + (sc[2] - cam.pos[2]) * fwd[2] - it->radius);
+                    SDL_Log("meshlog draw %.0f: prog %s rcv %d amb %.4f %.4f %.4f key %.4f %.4f %.4f col %.4f %.4f %.4f w %.2f sh %.4f %.4f %.4f %.4f "
+                            "c137 %.2f c142 %.3f %.3f %.3f %.3f mat ps0 %.3f %.3f %.3f key %s",
+                            nowMs, it->gh3->name.c_str(), rcv ? 1 : 0, o[0], o[1], o[2], r(177)[0], r(177)[1], r(177)[2], r(178)[0], r(178)[1],
+                            r(178)[2], r(178)[3], r(188)[0], r(189)[0], r(190)[0], r(191)[0], g137[0], g142[0], g142[1], g142[2], g142[3],
+                            mats_[mi].consts.ps[0][0], mats_[mi].consts.ps[0][1], mats_[mi].consts.ps[0][2],
+                            qbkey::names().get(gh3shader::lastKeyLight()).c_str());
+                }
             }
             for (int k = 0; k < 16; ++k) gc.textures[k] = mats_[mi].tex[k];
             for (int k = 0; k < 14; ++k)
@@ -959,12 +1134,19 @@ void VenueView::drawVolumes(const venue::CamPose& cam, const venue::LightShow& s
         for (int k = 0; k < 16; ++k)
             if (prog->samplers >> k & 1) c.textures[k] = smoke_;
     const double ms = seconds_ * 1000.0;
+    static const bool coneLog = SDL_getenv("GD06_CONE_LOG") != nullptr;  // development aid: each cone's state
     for (int ni : cones_) {
         const venue::Node& n = v_->nodes[size_t(ni)];
         if (!n.createdAtStart && !(n.createdOn && show.flag(n.createdOn))) continue;
         venue::HousingState h;
-        if (!show.housing(n.name, ms, h)) continue;
+        const bool have = show.housing(n.name, ms, h);
+        if (coneLog)
+            SDL_Log("cone %.0f ms %08x %s: have %d density %.3f pos (%.2f %.2f %.2f) range %.2f", ms, n.name, qbkey::names().get(n.name).c_str(), int(have), have ? h.density : 0.0f,
+                    h.pos[0], h.pos[1], h.pos[2], h.range);
+        if (!have) continue;
         if (h.density <= 0) continue;
+        static const char* coneOnly = SDL_getenv("GD06_CONE_ONLY");  // development aid: one cone (hex node key)
+        if (coneOnly && std::strtoul(coneOnly, nullptr, 16) != n.name) continue;
         // Function_823B4B68 [C]: P the lens, D the housing's +z (the beam runs
         // along -D); skipped while the camera is within endradius of the
         // axis, faded in over the next metre.
@@ -982,14 +1164,25 @@ void VenueView::drawVolumes(const venue::CamPose& cam, const venue::LightShow& s
         venue::Vec3 side{nv[1] * z[2] - nv[2] * z[1], nv[2] * z[0] - nv[0] * z[2], nv[0] * z[1] - nv[1] * z[0]};
         float vs[64][4] = {};
         float ps[64][4] = {};
+        if (coneLog) SDL_Log("cone draw %08x: dir (%.3f %.3f %.3f) q %.2f dens %.3f", n.name, z[0], z[1], z[2], q, dens);
         vs[0][0] = h.startRadius, vs[0][1] = h.endRadius, vs[0][2] = h.range, vs[0][3] = dens;  // g_ConeSize
         vs[1][0] = z[0], vs[1][1] = z[1], vs[1][2] = z[2];                                    // g_SpotlightDir
         vs[2][0] = h.pos[0], vs[2][1] = h.pos[1], vs[2][2] = h.pos[2], vs[2][3] = 1;          // g_SpotlightPosition
         vs[3][0] = side[0], vs[3][1] = side[1], vs[3][2] = side[2];                           // g_Rotated_Vector
-        // g_UVOffset: the record's fixed random offset (rand(10000) x 0.0001);
-        // g_UVScale and the smoke velocity are 0 on the disc [C; I: the
-        // record's draw, gd06 a hash of the node].
-        for (int k = 0; k < 4; ++k) vs[4][k] = float((n.name * 2654435761u >> (k * 8)) % 10000u) * 0.0001f;
+        // g_UVOffset (the smoke's texture coordinates = world x g_UVScale +
+        // this): xyz a random base per cone, about (2.0..2.7, -0.3..0.5,
+        // 2.0..2.8), plus a drift of (+0.041, -0.010, +0.041) a second shared
+        // by every cone; w the running time in seconds [M: lab, round 3
+        // answers; I: the base drawn from a hash of the node]. g_UVScale
+        // (c5) 0.2 on every cone: the smoke repeats every 5 m of world space
+        // [M: lab, round 4 answers 2].
+        const uint32_t hsh = n.name * 2654435761u;
+        const float ts = float(seconds_);
+        vs[4][0] = 2.0f + 0.7f * float(hsh & 0x3FF) / 1023.0f + 0.041f * ts;
+        vs[4][1] = -0.3f + 0.8f * float(hsh >> 10 & 0x3FF) / 1023.0f - 0.010f * ts;
+        vs[4][2] = 2.0f + 0.8f * float(hsh >> 20 & 0x3FF) / 1023.0f + 0.041f * ts;
+        vs[4][3] = ts;
+        for (int k = 0; k < 4; ++k) vs[5][k] = 0.2f;  // g_UVScale
         vs[63][0] = -1;
         // g_SpotlightInfo = (inner, 1 - inner); g_ConeColor = volumecolor x density x the fade (alpha too) [C].
         ps[0][0] = h.innerRadius, ps[0][1] = 1.0f - h.innerRadius;
@@ -1159,24 +1352,53 @@ void VenueView::drawRaytraced(const venue::CamPose& cam, const venue::LightShow&
     }
 }
 
-// The stageonly projectors [C: Function_823B4B68 823B6D74..823B7354 and
-// _Projector_StageOnly's shaders]: for projectortype stageonly with a range,
-// the beam's frustum runs from a quad at the housing (start radius, along the
-// housing's x and y) to one at `range` along the beam (end radius); each of
-// its 4 edges meets the stage plane y = DAT_82a74a64 (0: EngineConfig never
-// sets it on the disc), and that quad (a D3D quad list, 4 vertices with the
-// unit square's UVs: the shader's round pool, uv x 2 - 1) is drawn with
-// g_SpotlightColor c11 = projectorcolor and g_SpotlightInfo c12 = (inner,
-// 1 - inner) (the record's fields as the impostor's), shadowed through
-// g_ViewToLightProjection0/1 and g_sampShadowMap0/1 (the band's dynamic shadow,
-// as the venue's receivers). An edge too flat to meet the plane skips the
-// projector [C]. Additive, depth tested, no depth write [I: the states].
+// The stageonly projectors' light pools (gd06 #199 round 9) [M lab r8: the
+// pool draws' vertices and constants at Max's KC 30 s and Nipmuc 40 s; G: the
+// lab rendered on a GPU, each pool adds +10..+32 to the floor under it]: for
+// every projectortype stageonly housing, one additive (ONE, ONE) quad in the
+// pools' plane (poolY_), depth tested, no depth write, drawn with
+// _Projector_StageOnly: g_SpotlightColor c11 = the housing's current
+// projector colour (not the cone colour), g_SpotlightInfo c12 = (inner,
+// 1 - inner) (Max's KC (0, 1), Nipmuc (0.7, 0.3)); the shader's round pool
+// (uv x 2 - 1, falling to 0 at radius 1) is cut by the venue's shadow maps
+// (the band's shadows take it to 0). The quad's corners: in the housing's
+// frame (x, y across the beam, -z along it; see below), corner (sx, sy) in {-1, 1}^2 is
+// the plane hit of the line whose lateral offset at axial distance a is
+// (sx, sy) (a tan - startradius), tan = (endradius - startradius) / range;
+// uv = ((1 + sx) / 2, (1 - sy) / 2) [M: the six lab pools' corners within
+// 2.4 cm; Guitarist_HotSpot01's square has half side 0.919 = 5.063 x 0.2245
+// - 0.22]. A corner line that never comes down to the plane skips the
+// pool; the range does not gate it (the pools lie ~5 m under lights of range
+// ~2) [M].
 void VenueView::drawProjectors(const venue::CamPose& cam, const venue::LightShow& show) {
     if (!dev_ || projectors_.empty() || !projVb_ || !gh3_.ready()) return;
     const gh3shader::Program* prog = gh3_.get(K("_Projector_StageOnly"));
     if (!prog) return;
     gfx::RenderDevice& d = *dev_;
     const double ms = seconds_ * 1000.0;
+    // GD06_POOLS_OFF=<a>-<b>[,<c>-<d>...]: no pools between those song times
+    // in ms (development aid: with/without frames of the same shot in one run).
+    static const std::vector<std::pair<double, double>> poolsOff = [] {
+        std::vector<std::pair<double, double>> r;
+        for (const char* e = SDL_getenv("GD06_POOLS_OFF"); e && *e;) {
+            double a = 0, b = 0;
+            if (std::sscanf(e, "%lf-%lf", &a, &b) == 2) r.push_back({a, b});
+            e = std::strchr(e, ',');
+            if (e) ++e;
+        }
+        return r;
+    }();
+    // The windows are SONG times: GD06_SCREENSHOT_AT needs its 's' prefix to
+    // shoot inside them (a plain 30000 is wall-clock, ~song 19-21 s at Max's
+    // KC: the r12 "no pools after 21.26 s" was such a run, cut by its
+    // timeout). Each window logs once when it starts, to confirm the A/B.
+    static std::vector<bool> offLogged(poolsOff.size(), false);
+    for (size_t i = 0; i < poolsOff.size(); ++i)
+        if (ms >= poolsOff[i].first && ms <= poolsOff[i].second) {
+            if (!offLogged[i]) SDL_Log("pools off from song %.0f ms (GD06_POOLS_OFF %.0f-%.0f)", ms, poolsOff[i].first, poolsOff[i].second);
+            offLogged[i] = true;
+            return;
+        }
     struct Quad {
         float v[4][6];
         venue::HousingState h;
@@ -1188,44 +1410,52 @@ void VenueView::drawProjectors(const venue::CamPose& cam, const venue::LightShow
         venue::HousingState h;
         if (!show.housing(n.name, ms, h)) continue;
         if (h.range <= 0) continue;
+        static const bool projLog = SDL_getenv("GD06_CONE_LOG") != nullptr;  // development aid
+        if (projLog)
+            SDL_Log("projector %.0f ms %s: colour (%.2f %.2f %.2f) pos (%.2f %.2f %.2f) range %.2f", ms, qbkey::names().get(n.name).c_str(),
+                    h.projectorColor[0], h.projectorColor[1], h.projectorColor[2], h.pos[0], h.pos[1], h.pos[2], h.range);
         if (h.projectorColor[0] + h.projectorColor[1] + h.projectorColor[2] <= 0) continue;
-        const venue::Vec3 ax = venue::rotate(h.rot, {1, 0, 0}), ay = venue::rotate(h.rot, {0, 1, 0}), az = venue::rotate(h.rot, {0, 0, 1});
+        const venue::Vec3 az = venue::rotate(h.rot, {0, 0, 1});
         const venue::Vec3 dir{-az[0], -az[1], -az[2]};
-        const venue::Vec3 farC{h.pos[0] + dir[0] * h.range, h.pos[1] + dir[1] * h.range, h.pos[2] + dir[2] * h.range};
-        // Corners in GH3's order: -x -y, -x +y, +x +y, +x -y.
-        static const float kSx[4] = {-1, -1, 1, 1}, kSy[4] = {-1, 1, 1, -1};
-        static const float kU[4] = {0, 0, 1, 1}, kV[4] = {0, 1, 1, 0};
+        // The pool's frame across the beam: the shortest-arc rotation taking
+        // -z to the aim, applied to x and y (the housing's own roll is not
+        // used) [M: all six lab pools' corners within 2.4 cm].
+        venue::Vec3 ax = venue::rotate(h.rot, {1, 0, 0}), ay = venue::rotate(h.rot, {0, 1, 0});
+        if (dir[2] < 0.9999f) {
+            const float k = 1.0f / (1.0f - dir[2]);
+            ax = {1 - k * dir[0] * dir[0], -k * dir[0] * dir[1], dir[0]};
+            ay = {-k * dir[0] * dir[1], 1 - k * dir[1] * dir[1], dir[1]};
+        }
+        const float tanA = (h.endRadius - h.startRadius) / h.range;
+        // Corners in the original's order: (+x +y), (+x -y), (-x -y), (-x +y).
+        static const float kSx[4] = {1, 1, -1, -1}, kSy[4] = {1, -1, -1, 1};
         Quad q;
         q.h = h;
         bool ok = true;
         for (int i = 0; i < 4 && ok; ++i) {
-            venue::Vec3 nearP, farP;
-            for (int k = 0; k < 3; ++k) {
-                nearP[size_t(k)] = h.pos[size_t(k)] + (ax[size_t(k)] * kSx[i] + ay[size_t(k)] * kSy[i]) * h.startRadius;
-                farP[size_t(k)] = farC[size_t(k)] + (ax[size_t(k)] * kSx[i] + ay[size_t(k)] * kSy[i]) * h.endRadius;
+            venue::Vec3 s, e;  // the corner line: s + a e
+            for (size_t k = 0; k < 3; ++k) {
+                const float lat = ax[k] * kSx[i] + ay[k] * kSy[i];
+                s[k] = h.pos[k] - lat * h.startRadius;
+                e[k] = dir[k] + lat * tanA;
             }
-            venue::Vec3 e{farP[0] - nearP[0], farP[1] - nearP[1], farP[2] - nearP[2]};
-            const float len = std::sqrt(e[0] * e[0] + e[1] * e[1] + e[2] * e[2]);
-            if (len < 1e-6f) {
+            if (e[1] > -1e-6f) {
                 ok = false;
                 break;
             }
-            for (float& c : e) c /= len;
-            if (std::fabs(e[1]) < 1e-6f) {
+            const float a = (poolY_ - s[1]) / e[1];
+            if (a <= 0) {
                 ok = false;
                 break;
             }
-            const float t = (0.0f - nearP[1]) / e[1];
-            q.v[i][0] = nearP[0] + e[0] * t, q.v[i][1] = nearP[1] + e[1] * t, q.v[i][2] = nearP[2] + e[2] * t;
-            // The pool lies in the stage floor's own plane: drawn LESSEQUAL over it,
-            // the two surfaces' rounding fought pixel by pixel and the light under
-            // the band flickered every frame (owner 11-05). Pulled 0.1 % of the way
-            // to the camera along its own sight line (the same pixels, a hair
-            // nearer) it always wins [I: GH3 draws it with no depth bias
-            // (823DC180 sets 0); its depth buffer's rounding is not reproduced].
-            for (int k = 0; k < 3; ++k) q.v[i][k] = cam.pos[size_t(k)] + (q.v[i][k] - cam.pos[size_t(k)]) * 0.999f;
-            q.v[i][3] = 1, q.v[i][4] = kU[i], q.v[i][5] = kV[i];
+            q.v[i][0] = s[0] + e[0] * a, q.v[i][1] = poolY_, q.v[i][2] = s[2] + e[2] * a;
+            q.v[i][3] = 1, q.v[i][4] = (1 + kSx[i]) * 0.5f, q.v[i][5] = (1 - kSy[i]) * 0.5f;
         }
+        static const bool poolLog = SDL_getenv("GD06_POOL_LOG") != nullptr;  // development aid: the pools' corners
+        if (poolLog && ok)
+            SDL_Log("pool %.0f ms %s: colour (%.3f %.3f %.3f) c12 (%.2f %.2f) corners (%.3f %.3f) (%.3f %.3f) (%.3f %.3f) (%.3f %.3f) y %.4f", ms,
+                    qbkey::names().get(n.name).c_str(), h.projectorColor[0], h.projectorColor[1], h.projectorColor[2], h.innerRadius,
+                    1 - h.innerRadius, q.v[0][0], q.v[0][2], q.v[1][0], q.v[1][2], q.v[2][0], q.v[2][2], q.v[3][0], q.v[3][2], poolY_);
         if (ok) quads.push_back(q);
     }
     if (quads.empty()) return;

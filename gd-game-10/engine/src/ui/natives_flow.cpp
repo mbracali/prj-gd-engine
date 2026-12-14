@@ -103,19 +103,28 @@ void addFlowNatives(qs::Vm& vm, FlowState& st) {
         if (Vm::flag(p, K("unblock_menu_input"))) st.menuInputBlocked = false;
         return true;
     });
-    // NetSessionFunc: no Xbox LIVE in the port, false. func = showsigninui
-    // opens the system's sign-in blade; ui_signin_check then waits for it to
-    // close (wait_for_blade_complete: the flag sysnotify_handle_unpause sets
-    // as the system unpauses). The port has no blade: it closes at once with
-    // no one signed in to LIVE, so the warning comes back with its Back (Music
-    // Studio > GHTunes' Sign In kept the screen empty and without focus,
-    // GD10-020) [C scripts ui_signin_check, wait_for_sysnotify_unpause,
-    // sysnotify_handle_unpause_console; I].
+    // NetSessionFunc: no Xbox LIVE in the port, false. func = showsigninui(4pane)
+    // / showmarketplaceui open the system's sign-in / marketplace blade; the
+    // scripts then wait for it to close (wait_for_blade_complete: the flag
+    // sysnotify_handle_unpause sets as the system unpauses). The port has no
+    // blade: it closes at once with no one signed in to LIVE, so the warning
+    // comes back with its Back (Music Studio > GHTunes' Sign In kept the
+    // screen empty and without focus, GD10-020) and the store's DOWNLOADS
+    // goes on to the content scan (before, a softlock, W12F-02 #165) [C
+    // scripts ui_signin_check, store_select_downloads, online_select_downloads,
+    // wait_for_sysnotify_unpause, sysnotify_handle_unpause_console; I].
     vm.addNative("NetSessionFunc", [](Vm& v, ScriptRun&, qb::Struct& p) {
-        if (const qb::Value* f = Vm::param(p, K("func")); f && f->key == K("showsigninui"))
+        if (const qb::Value* f = Vm::param(p, K("func")); f && (f->key == K("showsigninui") || f->key == K("showsigninui4pane") || f->key == K("showmarketplaceui")))
             v.spawn(K("sysnotify_handle_unpause_console"), qb::Struct{});
         return false;
     });
+    // No system UI (guide, blades, notifications) ever pauses the port, so
+    // sysnotify_handle_unpause goes on and sysnotify_wait_until_safe does not
+    // wait (unregistered, their bare names read as true: the unpause returned
+    // before its flag, or waited for ever) [C scripts sysnotify_handle_unpause,
+    // sysnotify_wait_until_safe; I].
+    vm.addNative("ShouldGameBePausedDueToSysNotification", [](Vm&, ScriptRun&, qb::Struct&) { return false; });
+    vm.addNative("SystemUIDelayed", [](Vm&, ScriptRun&, qb::Struct&) { return false; });
 
     // GetDisplaySettings: a 16:9 frame (widescreen = 1) [I].
     vm.addNative("GetDisplaySettings", [](Vm&, ScriptRun& run, qb::Struct&) {

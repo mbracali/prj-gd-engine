@@ -125,3 +125,39 @@ NoteTrack faceOffTrack(const NoteTrack& full, const std::vector<ChartPhrase>& se
     // completes on this side.
     return t;
 }
+
+uint8_t drumLanes(uint8_t p) {
+    uint8_t l = 0;
+    if (p & kPadRed) l |= 0x01;
+    if (p & kPadYellow) l |= 0x02;
+    if (p & kPadBlue) l |= 0x04;
+    if (p & kPadOrange) l |= 0x08;
+    if (p & kPadGreen) l |= 0x10;
+    if (p & kPadKick) l |= kDrumKick;
+    return l;
+}
+
+NoteTrack buildDrumTrack(const Chart& chart, int difficulty) {
+    NoteTrack tr;
+    tr.fretbars = chart.fretbars;
+    tr.timesig = chart.timesig;
+    if (chart.fretbars.size() >= 2) tr.firstBeatMs = chart.fretbars[1] - chart.fretbars[0];
+    tr.phrases = chart.drumStar[size_t(difficulty)];
+    for (const DrumChartNote& d : chart.drumNotes[size_t(difficulty)]) {
+        TrackNote n;
+        n.time = d.time;
+        n.frets = drumLanes(d.pads);
+        // IsAccent: no accents on easy (nor easy_rhythm) [C 0x821213A0].
+        n.accents = difficulty == 0 ? 0 : drumLanes(d.accents);
+        tr.notes.push_back(n);
+    }
+    // Star Power phrases as the guitar's (buildTrack) [I: drum_<Diff>_Star read the same way].
+    for (size_t p = 0; p < tr.phrases.size(); ++p) {
+        const ChartPhrase& ph = tr.phrases[p];
+        int last = -1;
+        for (size_t i = 0; i < tr.notes.size(); ++i)
+            if (tr.notes[i].time >= ph.time && tr.notes[i].time < ph.time + ph.length) tr.notes[i].phrase = int(p), last = int(i);
+        if (last >= 0) tr.notes[size_t(last)].phraseLast = true;
+    }
+    return tr;
+}

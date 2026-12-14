@@ -186,7 +186,7 @@ private:
             text("impactor.font", fit(status_, 16, 300), kLeftX1 + o, 34, 16, c, 0x31);
         }
         const auto items = leftItems();
-        for (int p = 0; p < kBoxes; ++p) drawBox(p, items);
+        for (size_t box = 0; box < kPlayerColors.size(); ++box) drawBox(box, items);
         for (size_t i = 0; i < items.size(); ++i)
             if (items[i].kind == Field::Back || items[i].kind == Field::Export || items[i].kind == Field::Import) drawBottom(items[i], int(i) == focus_);
         drawRight();
@@ -379,7 +379,7 @@ private:
         v.push_back({RKind::RequireStrum, "Require Strum"});
         // A pad's controller type (the guitar layouts: Xbox 360, old Xbox, PS2
         // adapter, Rock Band, gamepad), gd03's.
-        if (editDevice_.rfind("pad:", 0) == 0) v.push_back({RKind::Type, "Controller Type"});
+        if (editDevice_.rfind("pad:", 0) == 0) v.push_back({RKind::Type, "Profile"});
         v.push_back({RKind::Reset, "Reset to Defaults"});
         if (editPlayer_ == 0 && input_->touch()) {  // the touch screen plays as player 1
             v.push_back({RKind::Heading, "TOUCH SCREEN (PLAYER 1)"});
@@ -461,7 +461,7 @@ private:
             if (!quiet) sound("button_select");
         } else {
             // The controller type chosen during the edit goes back too (Auto + 5 types).
-            for (int k = 0; k < 6 && editDevice_.rfind("pad:", 0) == 0 && input_->deviceType(editDevice_) != editType_; ++k)
+            for (int k = 0; k < 9 && editDevice_.rfind("pad:", 0) == 0 && input_->deviceType(editDevice_) != editType_; ++k)
                 input_->cycleDeviceType(editDevice_, 1);
             input_->discardEdit();
             if (!quiet) sound("button_back");
@@ -470,12 +470,14 @@ private:
     }
 
     // -- drawing
-    void drawBox(int p, const std::vector<Item>& items) {
+    // box: 0..3 (kPlayerColors' rows; one box a player).
+    void drawBox(size_t box, const std::vector<Item>& items) {
+        const int p = int(box);
         const float o = offset_;
         float x0, y0, x1, y1;
         boxRect(p, x0, y0, x1, y1);
         const bool available = p < kGamePlayers, on = available && input_->playerEnabled(p), locked = editPlayer_ >= 0 && editPlayer_ != p;
-        auto pc = kPlayerColors[size_t(p)];
+        auto pc = kPlayerColors[box];
         if (!on) pc[3] = 0.35f;
         if (editPlayer_ == p) quad(x0 + o, y0, x1 + o, y1, {pc[0], pc[1], pc[2], 0.1f});
         frame(x0 + o, y0, x1 + o, y1, 2, pc);

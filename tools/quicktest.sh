@@ -113,6 +113,10 @@ fi
 
 out="$HOME/.cache/gd-quicktest"
 rm -rf "$out" && mkdir -p "$out"
+# Every game's own names (window title, .desktop, bundle, Android) carry its
+# own number (W12F-01, #167). Seconds; a FAIL counts in the exit status.
+names_ok=1
+python3 "$root/tools/check_app_names.py" || { names_ok=0; echo "quicktest: FAIL app names (tools/check_app_names.py)"; }
 declare -A buildres
 mem_ok() { [ "$(awk '/MemAvailable/ {print int($2 / 1048576)}' /proc/meminfo)" -ge 6 ]; }
 
@@ -175,5 +179,6 @@ for g in "${games[@]}"; do
   [ "${buildres[$g]}" = FAIL ] || [ "${buildres[$g]}" = NOMEM ] && bad=1
   fails=$((fails + bad))
 done
+[ "$names_ok" = 1 ] || { echo "app names: FAIL (tools/check_app_names.py)"; fails=$((fails + 1)); }
 echo "logs: $out"
 exit "$fails"

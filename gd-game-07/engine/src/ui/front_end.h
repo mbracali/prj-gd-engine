@@ -61,6 +61,13 @@ public:
         int players = 1;
         int difficulty2 = 3;
         bool part2Rhythm[2] = {false, false};
+        // GHWT's band (wave 12): p2 / p3 / p4_quickplay or a band career, each
+        // member's playerN_status.part (0 guitar, 1 bass, 2 drum, 3 vocals) and
+        // difficulty [C scripts].
+        bool band = false;
+        int bandPlayers = 0;
+        int bandPart[4] = {0, 1, 2, 3};
+        int bandDifficulty[4] = {3, 3, 3, 3};
         uint32_t boss = 0;  // the boss props struct's name (boss_tom_props ...), 0: none
         // Battle's sudden death: battle_sudden_death and the saved health
         // (GuitarEvent_SongWon) [C script].
@@ -82,6 +89,9 @@ public:
         bool lefty[2] = {false, false};
         // user_options.lag_calibration (ms; CALIBRATE LAG) [C script gem_scroller].
         double lagMs = 0;
+        // user_options.Hyperspeed_Guitar / _Bass / _Drum (the Cheats menu's
+        // Hyperspeed; 1.0 off) -> player_status.hyperspeed [C script start_gem_scroller].
+        float hyperspeed[3] = {1.0f, 1.0f, 1.0f};
         // end_credits: kept by an end_credits_restart or for
         // thrufireandflames, else cleared [C script start_gem_scroller].
         bool endCredits = false;
@@ -132,6 +142,8 @@ public:
     void startPressed();
     // is_attract_mode = 1 (the demo after 110 s on "press any button").
     bool attractMode() const;
+    // Hide/show the gameplay HUD root (all gauges + gamertag banners); the attract demo hides it.
+    void setHudRootHidden(bool hide);
     // A movie the scripts asked for (PlayMovie movie = 'atvi'): the app plays
     // it modally (video/movie_player.h).
     std::string movieRequest;

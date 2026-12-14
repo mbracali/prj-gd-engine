@@ -751,12 +751,16 @@ void SongHooks::step(SongScreen& s, double now) {
         }
         // Star Power ready: show_star_power_ready {player_status} when the
         // amount reaches 50 [C 0x8210C7A0].
-        if (pp.lastStar < 50.0f && st.starPower >= 50.0f && pl.rules().starPower) {
+        // Band scoring: when the band's pool reaches 100 / 6 [C 0x8213BC80];
+        // show_star_power_ready then shows the band message itself [C script].
+        const bool bandSp = s.band() && pl.rules().band;
+        const float spNow = bandSp ? m.bandStarPowerPool().amount : st.starPower, spNeed = bandSp ? BandStarPower::kUsage : 50.0f;
+        if (pp.lastStar < spNeed && spNow >= spNeed && pl.rules().starPower && (!bandSp || p == 0)) {  // the band: once
             qb::Struct sp;
             Vm::set(sp, K("player_status"), Vm::makeKey(ps));
             spawnTracked(K("show_star_power_ready"), sp, "show_star_power_ready", k_.spawned);
         }
-        pp.lastStar = st.starPower;
+        pp.lastStar = spNow;
         // The first gem: first_gem {player_status gem_id} as Create2DGem makes
         // it, scroll_time - destroy_time before its time; firstnote_window_open
         // {song player_status} check_time_early before it [C 0x82121C28, 0x82120300].
@@ -1047,19 +1051,51 @@ void SongHooks::beginHud(SongScreen& s) {
     static const bool legacy2p = SDL_getenv("GD07_HUD2P_LEGACY") != nullptr;
     if (legacy) return;
     const GameMode mode = s.match().mode();
-    if (players_ == 2 && (legacy2p || s.match().battleMode() || mode == GameMode::Coop)) return;
-    if (players_ < 1 || players_ > 2) return;
-    hudPlayers_ = players_;
+    const bool band = s.band();
+    if (!band && players_ == 2 && (legacy2p || s.match().battleMode() || mode == GameMode::Coop)) return;
+    if (!band && (players_ < 1 || players_ > 2)) return;
+    hudPlayers_ = band ? s.bandPlayers() : players_;
     Vm& vm = fe_.vm();
-    for (int p = 1; p <= players_; ++p) {
-        const std::string ps = "player" + std::to_string(p) + "_status";
-        if (const qb::Value* cur = vm.global(K(ps.c_str())); cur && cur->st) {
+    if (band) {
+        // GHWT's band (wave 12): game_mode p<n>_quickplay, each member's part
+        // and hud_parent as get_highway_pos_and_scale gives them (the singer
+        // alias_v1); update_hud_layout then picks hud_1g1v / hud_2g1v /
+        // hud_3g1v ... [C scripts get_highway_pos_and_scale, update_hud_layout].
+        const std::string gm = "p" + std::to_string(hudPlayers_) + "_quickplay";
+        vm.setGlobal(K("game_mode"), Vm::makeKey(K(gm.c_str())));
+        vm.setGlobal(K("current_num_players"), Vm::makeInt(hudPlayers_));
+        const int highways = s.match().players();
+        for (int p = 1; p <= hudPlayers_; ++p) {
+            const std::string ps = "player" + std::to_string(p) + "_status";
+            const qb::Value* cur = vm.global(K(ps.c_str()));
+            if (!cur || !cur->st) continue;
             qb::Value v = *cur;
             v.st = std::make_shared<qb::Struct>(*cur->st);
-            Vm::set(*v.st, K("hud_parent"), Vm::makeKey(K(p == 1 ? "alias_g1" : "alias_g2")));
+            const int side = s.sideOfSlot(p - 1), place = s.placeOfSide(side);
+            const char* part = side < 0 ? "vocals" : s.slotDrums(p - 1) ? "drum" : s.slotBass(p - 1) ? "bass" : "guitar";
+            const char* alias = side < 0 ? "alias_v1"
+                                : highways == 1 ? "alias_g1"
+                                : highways == 2 ? (place < 0 ? "alias_g1" : "alias_g2")
+                                                : (place < 0 ? "alias_g1" : place == 0 ? "alias_g2" : "alias_g3");
+            Vm::set(*v.st, K("part"), Vm::makeKey(K(part)));
+            Vm::set(*v.st, K("hud_parent"), Vm::makeKey(K(alias)));
             vm.setGlobal(K(ps.c_str()), v);
         }
-    }
+    } else
+        for (int p = 1; p <= players_; ++p) {
+            const std::string ps = "player" + std::to_string(p) + "_status";
+            if (const qb::Value* cur = vm.global(K(ps.c_str())); cur && cur->st) {
+                qb::Value v = *cur;
+                v.st = std::make_shared<qb::Struct>(*cur->st);
+                // One singer (wave 12): part vocals, hud_parent alias_v1, so
+                // update_hud_layout picks hud_1v (its meter above the vocal
+                // highway, as GHWT in Xenia) [C script update_hud_layout].
+                const bool singer = p == 1 && s.soloSinger();
+                if (singer) Vm::set(*v.st, K("part"), Vm::makeKey(K("vocals")));
+                Vm::set(*v.st, K("hud_parent"), Vm::makeKey(K(singer ? "alias_v1" : p == 1 ? "alias_g1" : "alias_g2")));
+                vm.setGlobal(K(ps.c_str()), v);
+            }
+        }
     if (fe_.ui().find(K("hud_root"))) {
         qb::Struct d;
         Vm::set(d, K("id"), Vm::makeKey(K("hud_root")));
@@ -1068,16 +1104,17 @@ void SongHooks::beginHud(SongScreen& s) {
     vm.run(K("setup_band_hud"), qb::Struct{});
     gh4Hud_ = fe_.ui().find(K("hud_root")) != nullptr;
     // projected_song_stars: the base score of the notes judged so far [I].
-    for (int p = 0; p < 2; ++p) {
+    for (int p = 0; p < 4; ++p) {
         basePrefix_[size_t(p)].clear();
-        if (p >= players_) continue;
-        const NoteTrack& t = s.match().track(p);
+        const int side = band ? s.sideOfSlot(p) : (p < players_ ? p : -1);
+        if (p >= hudPlayers_ || side < 0) continue;
+        const NoteTrack& t = s.match().track(side);
         std::vector<double>& b = basePrefix_[size_t(p)];
         b.assign(t.notes.size() + 1, 0.0);
         for (size_t i = 0; i < t.notes.size(); ++i)
             b[i + 1] = b[i] + 50.0 * t.notes[i].fretCount() + (t.notes[i].sustain ? t.notes[i].maxSustainPoints : 0);
     }
-    if (players_ == 1) s.hud().setAlertsOnly(gh4Hud_);
+    if (players_ == 1 || band) s.hud().setAlertsOnly(gh4Hud_);
     else s.setHud2pAlertsOnly(gh4Hud_);
     // gh4's messages (GD10-068) replace GH3's alerts ("<n> Note Streak!",
     // "Star Power Ready") under its HUD. GD07_HUD_MESSAGES_LEGACY=1: GH3's alerts as before.
@@ -1096,11 +1133,13 @@ void SongHooks::frameHud(SongScreen& s, double now) {
     Vm& vm = fe_.vm();
     std::array<HudWidgets::Values, 4> v{};
     for (int p = 0; p < hudPlayers_; ++p) {
-        const Player& pl = s.match().player(p);
-        const PlayerStats& st = pl.stats();
+        // GHWT's band (wave 12): member p's side, or the singer's stats.
+        const int side = s.band() ? s.sideOfSlot(p) : p;
+        const Player& pl = s.match().player(side >= 0 ? side : 0);
+        const PlayerStats& st = s.band() ? s.memberStats(p) : pl.stats();
         HudWidgets::Values& a = v[size_t(p)];
         a.score = st.score, a.streak = st.currentRun, a.multiplier = st.multiplier(), a.spActive = st.starPowerActive;
-        a.starPower = st.starPower, a.health = st.health, a.missedNote = st.misses > 0;
+        a.starPower = st.starPower, a.health = std::max(0.0f, st.health), a.missedNote = st.misses > 0;  // a dead band member (below 0) shows empty [I]
         // projected_song_stars: score / the judged notes' base score x
         // star_count_projection_base_mult, then 3 + to star4's cutoff, 4 + to
         // star5's, under the base 3 x the ratio [C 0x82118C30; I: the ratio's
@@ -1126,7 +1165,25 @@ void SongHooks::frameHud(SongScreen& s, double now) {
     // score2), player 1 ahead > 0 (its needle's value_range [1 -1] -> [-51.5
     // 51.5]: player 1's side the left; amber, team 1's colour, lit 0 .. 0.1).
     HudWidgets::Band band;
-    if (hudPlayers_ == 2) {
+    if (s.band() && hudPlayers_ > 1) {
+        // GHWT's band (wave 12): band1_* the members' together [I: as the
+        // two-player rule below: score summed, health the average, the lowest
+        // streak / multiplier / Star Power].
+        band.on = true;
+        HudWidgets::Values& t = band.team[0];
+        t = v[0];
+        t.health = 0;
+        for (int p = 0; p < hudPlayers_; ++p) {
+            const HudWidgets::Values& a = v[size_t(p)];
+            if (p) {
+                t.score += a.score, t.streak = std::min(t.streak, a.streak), t.multiplier = std::min(t.multiplier, a.multiplier);
+                t.starPower = std::min(t.starPower, a.starPower), t.spActive = t.spActive && a.spActive;
+                t.missedNote = t.missedNote || a.missedNote, t.stars = std::min(t.stars, a.stars);
+            }
+            t.health += a.health / float(hudPlayers_);
+        }
+        t.health = s.bandMeter();  // the real band meter (game/match.h) [C 0x821533F8 / 0x82124900]
+    } else if (hudPlayers_ == 2) {
         band.on = true;
         HudWidgets::Values& t = band.team[0];
         t.score = v[0].score + v[1].score;

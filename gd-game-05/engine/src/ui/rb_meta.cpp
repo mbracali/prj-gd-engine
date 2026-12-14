@@ -3866,7 +3866,8 @@ void installRbMeta(UiManager& ui, Interp& in, std::vector<std::unique_ptr<Script
         const std::string screen = next.type == Value::Type::Object && next.object ? next.object->name() : next.str();
         m.save();
         if (SDL_getenv("GD05_UILOG")) SDL_Log("ui: autosave type %d -> '%s'", type, screen.c_str());
-        if ((type == 1 || type == 3 || type == 4) && !screen.empty()) ui.gotoScreen(screen);
+        if (type == 4 && !screen.empty()) ui.resetScreen(screen);  // the pop takes a pushed screen off
+        else if ((type == 1 || type == 3) && !screen.empty()) ui.gotoScreen(screen);
         else if (type == 2) ui.popScreen("");
         return Value::integer(0);
     });

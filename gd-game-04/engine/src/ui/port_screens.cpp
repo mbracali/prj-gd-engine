@@ -170,6 +170,9 @@ void PortScreens::handle(const InputEvent& e) {
 
 void PortScreens::mouse(float x, float y, int button) {
     if (stack_.empty()) return;
+    if (button == 6) return mouseUp();
+    // A dragged scrollbar keeps the pointer wherever it goes (W12F-12).
+    if (screen(stack_.back())->mouseCaptured()) return (void)screen(stack_.back())->mouse(x, y, button == 1);
     if (button == 3) {  // a right click is Back
         handle(InputEvent{Action::Back, true, 0, ControllerMode::Guitar, 0});
         return;
@@ -186,6 +189,14 @@ void PortScreens::mouse(float x, float y, int button) {
         return;
     }
     screen(stack_.back())->mouse(x, y, button == 1);
+}
+
+bool PortScreens::wheel(int dir) {
+    return !stack_.empty() && transMs_ >= kTransitionMs && screen(stack_.back())->wheel(dir);
+}
+
+void PortScreens::mouseUp() {
+    if (!stack_.empty()) screen(stack_.back())->mouseUp();
 }
 
 void PortScreens::update(double dtMs) {

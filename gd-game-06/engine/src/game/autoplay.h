@@ -35,7 +35,7 @@ public:
             if (!taken && !(tap_ && tappable)) in.strum = true;
             // GD06_AUTOPLAY_MISS=<n> (development aid, the song hooks' checks):
             // every n-th note is strummed with no fret held (a bum note, then a miss).
-            if (missEvery() > 0 && next_ % size_t(missEvery()) == size_t(missEvery() - 1)) held_ = 0, holdUntil_ = 0, in.strum = true;
+            if (miss_ > 0 && next_ % size_t(miss_) == size_t(miss_ - 1)) held_ = 0, holdUntil_ = 0, in.strum = true;
             ++next_;
             break;  // one note per frame (the judge hits one per frame)
         }
@@ -47,6 +47,19 @@ public:
         return in;
     }
     bool done() const { return next_ >= t_.notes.size(); }
+    // This bot's miss rate (every n-th note missed; 0 = none). Starts at
+    // GD06_AUTOPLAY_MISS; the song screen / Match may set another (player
+    // 2's bot: GD06_AUTOPLAY_MISS_P2, missEveryP2).
+    void setMissEvery(int n) { miss_ = n > 0 ? n : 0; }
+    int missRate() const { return miss_; }
+    // GD06_AUTOPLAY_MISS_P2=<n>: player 2's bot rate; -1 when not set.
+    static int missEveryP2() {
+        static const int n = [] {
+            const char* v = std::getenv("GD06_AUTOPLAY_MISS_P2");
+            return v ? std::atoi(v) : -1;
+        }();
+        return n;
+    }
     static int missEvery() {
         static const int n = [] {
             const char* v = std::getenv("GD06_AUTOPLAY_MISS");
@@ -65,4 +78,5 @@ private:
     size_t next_ = 0;
     uint8_t held_ = 0;
     double holdUntil_ = -1;
+    int miss_ = missEvery();
 };

@@ -23,8 +23,10 @@
 #include <vector>
 
 #include "app_ids.h"
+#include "gd/core/render/screen_fit.h"
 #include "audio/audio_device.h"
 #include "audio/mixer.h"
+#include "audio/preview_loader.h"
 #include "audio/sound_buss.h"
 #include "data/disc.h"
 #include "data/qbkey.h"
@@ -111,12 +113,15 @@ public:
 
     // WalkHost (the port's walks).
     void walkMouse(float x, float y, int button) override { menuMouse(x, y, button); }
+    void walkWheel(int dir) override { menuWheel(dir); }
     void walkKey(int keycode) override;
     PortScreens* walkPorts() override { return ports_.get(); }
     Input& walkInput() override { return input_; }
     std::string walkSaveDir() override { return saveDir_; }
     std::string walkEnhanced(const std::string& key) override { return enhanced_.get(key); }
     void walkSetEnhanced(const std::string& key, const std::string& value) override { enhanced_.set(key, value), applyEnhanced(key); }
+    void walkWindowSize(int w, int h) override;
+    std::string walkScreenFit(const std::string& mode) override;
 
 private:
     bool loadData(const std::string& path);
@@ -139,8 +144,26 @@ private:
     // song's <prefix>_preview), and stop it (focus change / overlay close).
     void previewForeignSong(uint32_t checksum);
     void stopForeignPreview();
+    // W12F-11 (#173, #189): the foreign song's audio is opened (and sought to
+    // its slice) on a worker; pollForeignPreview plays it once ready.
+    struct OpenedPreview {
+        std::unique_ptr<AudioSource> stream;
+        double atMs = 0;
+    };
+    PreviewLoader<OpenedPreview> previewLoader_;
+    uint32_t previewWant_ = 0;  // the foreign song being opened (0: none)
+    void pollForeignPreview();
+    // Walks: the UI thread's time in a preview call, the longest kept (Walk::previewUiMs).
+    struct PreviewUiTimer {
+        Walk* walk;
+        uint64_t t0 = SDL_GetTicksNS();
+        ~PreviewUiTimer() {
+            if (walk) walk->previewUiMs = std::max(walk->previewUiMs, double(SDL_GetTicksNS() - t0) / 1e6);
+        }
+    };
     // The mouse in menu units: button 0 a move, 1 a left click, 3 a right click.
     void menuMouse(float x, float y, int button);
+    void menuWheel(int dir);  // -1 up, +1 down
     bool menuMouseAllowed() const;
     void updatePointer();
     void menuRepeat();
@@ -179,6 +202,13 @@ private:
     int backdropPose_ = 0;            // then its unseen draws, one a frame
     void drawTouchButtons();
     bool windowToMenu(float wx, float wy, float& mx, float& my) const;
+    // The screen_fit walk (W12F-20): the last menu frame's whole drawable
+    // read back, the share of drawn pixels in its outer 3% each side.
+    void sampleScreenFit();
+    struct {
+        int w = 0, h = 0;
+        float left = -1, right = -1;
+    } fitSample_;
 
     Options options_;
     SDL_Window* window_ = nullptr;
@@ -356,6 +386,70 @@ void App::walkKey(int keycode) {
     }
 }
 
+void App::walkWindowSize(int w, int h) {
+    if (!window_) return;
+    SDL_SetWindowFullscreen(window_, false);
+    SDL_SetWindowSize(window_, w, h);
+    SDL_SyncWindow(window_);
+}
+
+void App::sampleScreenFit() {
+    canvas_.flush();
+    auto& device = canvas_.renderer().device();
+    int ww = 0, wh = 0;
+    device.drawableSize(ww, wh);
+    SDL_Surface* raw = device.readPixels(0, 0, ww, wh);
+    if (!raw) return;
+    SDL_Surface* px = SDL_ConvertSurface(raw, SDL_PIXELFORMAT_RGBA32);
+    SDL_DestroySurface(raw);
+    if (!px) return;
+    const int band = std::max(1, px->w * 3 / 100);
+    auto drawn = [&](int x0) {
+        int n = 0, all = 0;
+        for (int y = 0; y < px->h; y += 2)
+            for (int x = x0; x < x0 + band; x += 2) {
+                const Uint8* c = static_cast<const Uint8*>(px->pixels) + size_t(y) * size_t(px->pitch) + size_t(x) * 4;
+                ++all, n += std::max({c[0], c[1], c[2]}) > 12;
+            }
+        return all ? float(n) / float(all) : 0.0f;
+    };
+    fitSample_.w = px->w, fitSample_.h = px->h, fitSample_.left = drawn(0), fitSample_.right = drawn(px->w - band);
+    SDL_DestroySurface(px);
+}
+
+std::string App::walkScreenFit(const std::string& mode) {
+    namespace cr = gd::core::render;
+    const bool stretch = mode == "stretch";
+    std::string bad;
+    if (enhanced_.get("screen_fit") != mode || cr::screenFit() != cr::screenFitFromString(mode)) bad += " the setting is not applied;";
+    int winW = 0, winH = 0;
+    SDL_GetWindowSize(window_, &winW, &winH);
+    if (winW * 9 <= winH * 16) bad += " the window " + std::to_string(winW) + "x" + std::to_string(winH) + " is not wider than 16:9;";
+    int ww = 0, wh = 0, x = 0, y = 0, w = 0, h = 0;
+    canvas_.renderer().device().drawableSize(ww, wh);
+    canvas_.renderer().pictureRect(x, y, w, h);
+    const cr::FitRect want = cr::fitRect(ww, wh, kScreenW, kScreenH, stretch ? cr::ScreenFit::Stretch : cr::ScreenFit::Fit);
+    if (x != want.x || y != want.y || w != want.w || h != want.h) bad += " the picture is not where it should be;";
+    if (stretch && (x != 0 || y != 0 || w != ww || h != wh)) bad += " the picture is not the whole window;";
+    if (!stretch && (w * 9 != h * 16 && std::abs(w * 9 - h * 16) > 16)) bad += " the picture is not 16:9;";
+    // The pointer (mouse; touch goes through the same windowToMenu): stretch,
+    // the window's corners at the menu's; fit, the bar's inner edge at x 0.
+    float ax = 0, ay = 0, bx = 0, by = 0;
+    const float edge = stretch ? 0.0f : (float(winW) - float(winH) * kScreenW / kScreenH) * 0.5f;
+    windowToMenu(edge, 0, ax, ay);
+    windowToMenu(float(winW) - edge, float(winH), bx, by);
+    if (std::fabs(ax) > 1 || std::fabs(ay) > 1 || std::fabs(bx - kScreenW) > 1 || std::fabs(by - kScreenH) > 1) bad += " the pointer does not follow the picture;";
+    // The frame read back: black bars (fit) or drawn sides (stretch).
+    const bool sides = fitSample_.left > 0.05f && fitSample_.right > 0.05f, bars = fitSample_.left == 0 && fitSample_.right == 0;
+    if (fitSample_.w != ww || fitSample_.h != wh) bad += " no frame of this window read back;";
+    else if (stretch ? !sides : !bars) bad += stretch ? " the frame's sides are black;" : " the frame has no black side bars;";
+    std::printf("  screen fit %s: window %dx%d, drawable %dx%d, picture %d,%d %dx%d, pointer (%.1f,%.1f)..(%.1f,%.1f) from x %.0f, "
+                "frame %dx%d sides drawn %.2f / %.2f%s\n",
+                mode.c_str(), winW, winH, ww, wh, x, y, w, h, double(ax), double(ay), double(bx), double(by), double(edge), fitSample_.w,
+                fitSample_.h, double(fitSample_.left), double(fitSample_.right), bad.empty() ? "" : (" -" + bad).c_str());
+    return bad;
+}
+
 bool App::windowToMenu(float wx, float wy, float& mx, float& my) const {
     int x, y, w, h;
     const_cast<Canvas&>(canvas_).renderer().pictureRect(x, y, w, h);
@@ -371,6 +465,13 @@ bool App::menuMouseAllowed() const {
     // song being played.
     if (!front_ || enhanced_.get("mouse") == "off") return false;
     return song_ ? front_->songPaused : !front_->songPlaying;
+}
+
+void App::menuWheel(int dir) {
+    if (!menuMouseAllowed()) return;
+    // A port page with its own list scrolls it (the Custom Songs overlay, W12F-12).
+    if (ports_ && ports_->isOpen() && ports_->wheel(dir)) return;
+    menuAction(InputEvent{dir < 0 ? Action::Up : Action::Down, true, SDL_GetTicksNS(), ControllerMode::Guitar, 0});
 }
 
 void App::menuMouse(float x, float y, int button) {
@@ -430,6 +531,7 @@ bool App::hasForeignSongs() const {
 void App::startForeignSong(uint32_t checksum) {
     if (!front_ || !globals_) return;
     stopForeignPreview();  // the preview was on the mixer; the song takes it over
+    previewLoader_.cancel();  // and a preview still being opened reads the discs the song loads from
     qs::Vm& vm = front_->vm();
     // The overlay opens from the quick-play set list (after the difficulty
     // screen, so current_difficulty is the player's pick). A native pick runs
@@ -459,20 +561,48 @@ void App::startForeignSong(uint32_t checksum) {
 }
 
 void App::previewForeignSong(uint32_t checksum) {
-    if (!front_ || song_ || checksum == 0 || previewChecksum_ == checksum) return;
+    if (!front_ || song_ || checksum == 0 || previewChecksum_ == checksum || previewWant_ == checksum) return;
+    PreviewUiTimer timer{walk_.get()};
     stopForeignPreview();
     const SongInfo* info = nullptr;
     for (const SongInfo& s : songs_.songs())
         if (s.foreign() && s.checksum == checksum) { info = &s; break; }
     if (!info) return;
-    std::unique_ptr<AudioSource> stream = loadForeignAudio(foreignLibrary(), *info);
-    if (!stream) return;
-    // Start a quarter of the way in, past the quiet intro (Rock Band's own
-    // previews do the same); fall back to the start for a very short song.
-    const double dur = stream->durationMs();
-    const double at = dur > 8000 ? dur * 0.25 : 0;
-    if (at > 0 && !stream->seek(at)) stream->seek(0);
-    const int ch = stream->channels();
+    // W12F-11 (#173, #189): opening it (a Rock Band mogg read and
+    // AES-decrypted whole, a GH2 / GH1 stream sought a quarter in) ran in the
+    // UI frame and stalled the overlay; a worker opens it now.
+    previewWant_ = checksum;
+    if (walk_) ++walk_->previewAsks;
+    const SongInfo copy = *info;
+    previewLoader_.request(std::to_string(checksum), [copy](const std::atomic<bool>&) {
+        OpenedPreview p;
+        const uint64_t t0 = SDL_GetTicksNS();
+        p.stream = loadForeignAudio(foreignLibrary(), copy);
+        if (!p.stream) return p;
+        // Start a quarter of the way in, past the quiet intro (Rock Band's own
+        // previews do the same); fall back to the start for a very short song.
+        const double dur = p.stream->durationMs();
+        p.atMs = dur > 8000 ? dur * 0.25 : 0;
+        if (p.atMs > 0 && !p.stream->seek(p.atMs)) p.stream->seek(0), p.atMs = 0;
+        SDL_Log("custom songs: preview %s opened in %.0f ms (worker)", qbkey::name(copy.checksum).c_str(), double(SDL_GetTicksNS() - t0) / 1e6);
+        return p;
+    });
+}
+
+// Once a frame: the preview the worker opened plays if it is still the one
+// wanted (the focus still on it, no song started).
+void App::pollForeignPreview() {
+    std::string key;
+    OpenedPreview p;
+    PreviewUiTimer timer{walk_.get()};
+    if (!previewLoader_.poll(key, p) || !p.stream || previewWant_ == 0 || key != std::to_string(previewWant_) || song_ || !front_) return;
+    const uint32_t checksum = previewWant_;
+    previewWant_ = 0;
+    const SongInfo* info = nullptr;
+    for (const SongInfo& s : songs_.songs())
+        if (s.foreign() && s.checksum == checksum) { info = &s; break; }
+    if (!info) return;
+    const int ch = p.stream->channels();
     const SoundBusses& sb = soundBusses();
     const int band = sb.index(qbkey::key("Band_Playback"));
     std::vector<Mixer::Track> tracks(size_t(ch < 1 ? 1 : ch));
@@ -483,12 +613,15 @@ void App::previewForeignSong(uint32_t checksum) {
         t.volume = info->foreignVolsDb ? std::pow(10.0f, v / 20.0f) : v;
         t.buss = band;  // the whole mix on the band buss (no per-miss muting in a preview)
     }
-    mixer_.play(std::move(stream), std::move(tracks), 0);
+    mixer_.play(std::move(p.stream), std::move(tracks), 0);
     previewChecksum_ = checksum;
-    SDL_Log("custom songs: preview %s from %.0f ms", qbkey::name(checksum).c_str(), at);
+    if (walk_) ++walk_->previewPlays;
+    SDL_Log("custom songs: preview %s from %.0f ms", qbkey::name(checksum).c_str(), p.atMs);
 }
 
 void App::stopForeignPreview() {
+    previewWant_ = 0;
+    previewLoader_.drop();
     if (previewChecksum_ == 0) return;
     if (!song_) mixer_.stop();  // in the overlay the mixer holds only the preview
     previewChecksum_ = 0;
@@ -971,6 +1104,9 @@ void App::applyEnhanced(const std::string& key) {
     // Rock Band guitars and XInput pads always play (universal_mechanisms.md 1.2.2: everything on by default).
     input_.setRockBand(true), input_.setGamepadPlay(true);
     if (is("touch")) input_.setTouch(enhanced_.on("touch"));
+    // Enhanced > Screen Fit (W12F-20, #150): the picture letterboxed or the
+    // whole window; Renderer::pictureRect and windowToMenu (mouse, touch) follow it.
+    if (is("screen_fit")) gd::core::render::screenFit() = gd::core::render::screenFitFromString(enhanced_.get("screen_fit"));
     if (is("mouse")) mouseMovedMs_ = -1e9;
     // Enhanced > CHEATS > Unlock Everything (issue #94): a live toggle to on
     // runs the unlock at once (the save is already loaded by now); at boot the
@@ -1340,7 +1476,9 @@ void App::handleEvent(const SDL_Event& e) {
     } else if (front_ && e.type == SDL_EVENT_MOUSE_WHEEL && e.wheel.which != SDL_TOUCH_MOUSEID && e.wheel.y != 0 && menuMouseAllowed()) {
         mouseMovedMs_ = double(SDL_GetTicksNS()) / 1e6;
         wheelHold_ = true, wheelX_ = mouseX_, wheelY_ = mouseY_;
-        menuAction(InputEvent{e.wheel.y > 0 ? Action::Up : Action::Down, true, SDL_GetTicksNS(), ControllerMode::Guitar, 0});
+        menuWheel(e.wheel.y > 0 ? -1 : 1);
+    } else if (ports_ && e.type == SDL_EVENT_MOUSE_BUTTON_UP && e.button.button == SDL_BUTTON_LEFT && e.button.which != SDL_TOUCH_MOUSEID) {
+        ports_->mouseUp();  // a dragged scrollbar lets go (W12F-12)
     } else if (e.type == SDL_EVENT_KEY_DOWN || e.type == SDL_EVENT_GAMEPAD_BUTTON_DOWN) {
         mouseMovedMs_ = -1e9;  // a key or a button hides the pointer
     }
@@ -1438,6 +1576,18 @@ void App::songEvent(const InputEvent& ev) {
 
 void App::frame() {
     pollUserFiles();
+    // Lefty Flip (Options > Game Settings, user_options lefty_flip_p1 / _p2),
+    // per player, while a song plays (W12F-34): the highway and HUD already
+    // mirror from setup.lefty (song_screen.cpp), but the INPUT must flip too,
+    // or a gamepad's frets stay in hand order under mirrored lanes. Input maps
+    // a joypad to lefty_joypad_guitar; a guitar's and the keyboard's frets
+    // stay put [C]. Set before this frame's events are mapped; off in the
+    // menus, the pause menu and the attract mode, as gd07's app.cpp (the flip
+    // is a song-time mapping only).
+    if (front_ && song_ && !front_->songPaused && !front_->attractMode())
+        input_.setLefty(front_->songRequest.lefty[0], front_->songRequest.lefty[1]);
+    else
+        input_.setLefty(false, false);
     {
         std::vector<InputEvent> polled;  // touch chords, shake-to-whammy, MIDI notes
         input_.poll(SDL_GetTicksNS(), polled);
@@ -1761,6 +1911,7 @@ void App::frame() {
         }
         overlay();
         captureMenuScreenshot(canvas_, double(nowNs - startNs_) / 1e6, -1e9);  // no song
+        if (options_.walk == "screen_fit") sampleScreenFit();
         // A frame that drew nothing (a screen gone, the next not drawn yet:
         // the song's end before the results) keeps the last picture (Canvas::end).
         canvas_.end(true);
@@ -1865,6 +2016,7 @@ int App::run() {
         save::setFolder(saveDir_);
     }
     enhanced_.load(saveDir_.empty() ? prefDir() : saveDir_);
+    if (options_.walk == "skip_intro") enhanced_.set("skip_intro", "on");  // the walk: Enhanced > Skip Intro on from the start
     applyEnhanced("");
 
     const std::string path = options_.dataPath.empty() ? loadRememberedPath() : options_.dataPath;
@@ -1910,6 +2062,16 @@ int App::run() {
     } else if (disc_ && textures_ && !SDL_getenv("GD04_NO_FRONTEND")) {
         // GH3's own front end, from its boot script.
         front_ = std::make_unique<FrontEnd>(*disc_, *globals_, *textures_, canvas_.renderer().device());
+        // Enhanced > Skip Intro (W12F-15, #169), read once at the start: the
+        // movies of GH3's bootup_sequence (bootup_sequence_fs: atvi, ro_logo, ns_logo, intro)
+        // are not played; the legal screen and the rest of the boot stay.
+        if (enhanced_.on("skip_intro")) {
+            SDL_Log("skip intro: on");
+            FrontEnd* front = front_.get();
+            front_->ui().skipMovie = [front](const std::string&) {
+                return front->flowState() == "bootup_sequence_fs";
+            };
+        }
         if (!front_->start()) {
             SDL_Log("front end: guitar_startup did not start");
             front_.reset();
@@ -2001,6 +2163,7 @@ int App::run() {
         }
         if (!disc_)
             if (std::string picked = picker_.takePicked(); !picked.empty()) loadData(picked);
+        pollForeignPreview();
         if (walk_ && front_) {
             for (const Walk::Press& p : walk_->update(*front_, front_->songPlaying, double(frameStart - startNs_) / 1e6, this,
                                                      ports_ ? ports_->current() : std::string()))

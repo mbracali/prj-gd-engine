@@ -96,7 +96,9 @@ GHScreen also tracks `back_screen`, plus the global flags `going_back` and `forw
      So shared panels (meta, helpbar, sel_song, the GAME_PANELS) stay up and do not re-run `enter`.
   5. If `animate_transition`, start the out-anim.
 - **Enter(prev)** (UIScreen_v6 0x208878, GHScreen_v6 0x143170):
-  1. Unload prev's panels (refcounted).
+  1. Unload prev's panels (refcounted). A freed panel's RndDir is read again at its next load, so its components are back to
+     their file state (kNormal). The port keeps the scene and clears the component states instead (#181): `init_pic_state`
+     and MultiCharSelPanel Enter only ever disable locked characters and rely on it.
   2. `Enter()` every own panel that is not already up, in list order.
   3. Store the enter time, run the screen's `enter` script, then do one Poll.
   4. GH: if not going back and prev has `allow_back`, set `back_screen = prev`.

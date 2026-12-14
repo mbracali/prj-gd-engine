@@ -8,6 +8,7 @@
 
 #include <string>
 
+#include "audio/mixer.h"
 #include "data/qbkey.h"
 #include "script/vm.h"
 #include "ui/ui_movies.h"
@@ -28,20 +29,82 @@ gfx::TextureId UiSystem::movieTexture(uint32_t key) const {
     return {};
 }
 
-void UiSystem::updateMovies(double dtMs) {
+std::string UiSystem::movieInSlot0() const { return movieInSlot(0); }
+
+std::string UiSystem::movieInSlot(int slot) const {
+    auto it = movies_.find(slot);
+    return it != movies_.end() && it->second->started ? it->second->name : std::string();
+}
+
+namespace {
+
+// Played to its stated length: every picture shown and the last one's time over.
+bool pictureEnded(UiSystem::MovieSlot& s) {
+    if (!s.player->streamEnded()) return false;
+    const double end = s.player->endMs();
+    return end < 0 || s.ms >= end - 1e-6;
+}
+
+// After the boot's `intro` (boot.md 3.1): its last picture, then pure black
+// for 72 frames (1.20 s at 60 a second) before the title screen. The
+// scripts' own 2 frames after the movie (PlayMovieAndWait) are part of it,
+// so the movie counts as playing for the other 70 (by game time), nothing
+// drawn; its sound fades out over the first 0.39 s, then silence.
+// [UNKNOWN in boot.md: what the game does during the black; here the
+// movie's end is held, the scripts' order unchanged.]
+constexpr double kIntroBlackMs = (72 - 2) * 1000.0 / 60.0;
+constexpr float kIntroSoundFadeS = 0.39f;
+
+bool ended(UiSystem::MovieSlot& s) {
+    if (!pictureEnded(s)) return false;
+    return !s.tail || s.ms >= s.tailUntilMs - 1e-6;
+}
+
+void logMovieEnd(const UiSystem::MovieSlot& s, const char* how, const qs::Vm& vm) {
+    if (!s.boot) return;
+    SDL_Log("movie %s: %s at frame %llu (game %.3f s, real %.3f s); pictures on frames %llu..%llu", s.name.c_str(), how,
+            (unsigned long long)vm.frame(), vm.clockMs() / 1000.0, qs::Vm::realMs() / 1000.0, (unsigned long long)s.firstPictureFrame,
+            (unsigned long long)s.lastPictureFrame);
+}
+
+}  // namespace
+
+void UiSystem::advanceMovies(double dtMs) {
+    // Their clocks: game time (the frames' delta times; the sound plays
+    // along), before the scripts' pass, so PlayMovieAndWait sees a movie
+    // ended in the frame its stated length is over. OPEN: whether the
+    // console paces Bink pictures by their sound.
+    for (auto& [n, sp] : movies_) {
+        MovieSlot& s = *sp;
+        if (s.started && !s.paused) s.ms += dtMs;
+        if (s.started && s.boot && !s.tail && s.name == "intro" && pictureEnded(s)) {
+            s.tail = true, s.tailUntilMs = s.ms + kIntroBlackMs;
+            if (movieMixer && s.player->hasSound()) movieMixer->fadeOut(kIntroSoundFadeS);
+            SDL_Log("movie %s: last picture over at frame %llu (game %.3f s): black for %.0f ms, its sound faded over %.2f s", s.name.c_str(),
+                    (unsigned long long)vm_.frame(), vm_.clockMs() / 1000.0, kIntroBlackMs, double(kIntroSoundFadeS));
+        }
+    }
+}
+
+void UiSystem::updateMovies(double) {
     for (auto it = movies_.begin(); it != movies_.end();) {
         MovieSlot& s = *it->second;
-        if (s.started && !s.paused) s.ms += dtMs;
-        // no_hold: gone at its end; else its last picture stays [I: the names].
-        if (s.started && !s.loop && !s.hold && s.player->streamEnded()) it = movies_.erase(it);
-        else ++it;
+        // no_hold: gone at its end, its stated length (the last picture
+        // shown for its time); else its last picture stays [I: the names].
+        if (s.started && !s.loop && !s.hold && ended(s)) {
+            logMovieEnd(s, "ended", vm_);
+            if (it->first == 0) lastMovieName_ = s.name, lastMoviePictureFrame_ = s.lastPictureFrame;
+            it = movies_.erase(it);
+        } else {
+            ++it;
+        }
     }
 }
 
 void UiSystem::moviesToDraw(std::vector<const Element*>& out) {
     for (auto& [n, sp] : movies_) {
         MovieSlot& s = *sp;
-        if (!s.started) continue;
+        if (!s.started || s.tail) continue;  // the intro's black (boot.md 3.1)
         int w = 0, h = 0;
         if (s.player->takeFrame(s.ms, s.rgba, w, h)) {
             if (!s.tex || w != s.w || h != s.h) {
@@ -59,6 +122,16 @@ void UiSystem::moviesToDraw(std::vector<const Element*>& out) {
         }
         if (!s.tex) continue;
         s.rendered = true;
+        if (s.boot) {
+            if (!s.firstPictureFrame) {
+                s.firstPictureFrame = vm_.frame();
+                SDL_Log("movie %s: first picture at frame %llu%s", s.name.c_str(), (unsigned long long)s.firstPictureFrame,
+                        n == 0 && !lastMovieName_.empty()
+                            ? (", " + std::to_string(s.firstPictureFrame - lastMoviePictureFrame_ - 1) + " frames without a movie after " + lastMovieName_ + "'s last picture").c_str()
+                            : "");
+            }
+            s.lastPictureFrame = vm_.frame();
+        }
         out.push_back(&s.el);
     }
 }
@@ -120,8 +193,9 @@ void UiSystem::addMovieNatives() {
         }
         return true;
     });
-    vm_.addNative("PreLoadMovie", [open](Vm&, ScriptRun&, qb::Struct& p) {
+    vm_.addNative("PreLoadMovie", [this, open](Vm&, ScriptRun&, qb::Struct& p) {
         const qb::Value* m = Vm::param(p, K("movie"));
+        if (m) slotMovieEvents.push_back("preload " + m->str);
         return m && open(m->str, slotOf(p), p) != nullptr;
     });
     vm_.addNative("IsMoviePreLoaded", [this](Vm&, ScriptRun&, qb::Struct& p) { return movies_.count(slotOf(p)) != 0; });
@@ -129,41 +203,69 @@ void UiSystem::addMovieNatives() {
         auto it = movies_.find(slotOf(p));
         if (it == movies_.end() || it->second->started) return false;
         it->second->started = it->second->player->startStream(it->second->loop);
+        slotMovieEvents.push_back((it->second->started ? "start " : "start failed ") + it->second->name);
         return it->second->started;
     });
-    // PlayMovie from PlayMovieAndWait {noblack} (create_main_menu's
-    // GH3_Intro, the hands flipping the card over the main menu): no black
-    // under it, the scripts go on (two frames in, fadetoblack OFF uncovers
-    // the menu built just before), so it plays in its texture slot (0,
-    // texturepri 1000) with its own alpha over the screen, and the wait loop
-    // polls IsMoviePlaying (Start + A kills it) [C scripts PlayMovieAndWait,
-    // create_main_menu; data: GH3_Intro is yuva420p, its first frame and
-    // last five transparent]. Played modally and opaque, its transparent
-    // frames had shown as black between the card and the menu. The other
-    // movies stay the app's modal ones (ui/natives_game.cpp).
-    {
-        const qs::Native modal = vm_.native(K("PlayMovie"));
-        vm_.addNative("PlayMovie", [this, open, modal](Vm& v, ScriptRun& run, qb::Struct& p) {
-            const qb::Value* m = Vm::param(p, K("movie"));
-            if (m && Vm::flag(p, K("noblack")) && MoviePlayer::available() && !SDL_getenv("GD06_NO_MOVIES")) {
-                const int slot = int(Vm::number(Vm::param(p, K("textureslot")), 0));
-                MovieSlot* s = open(m->str, slot, p);
-                if (s && s->player->startStream(s->loop)) {
-                    s->started = true;
-                    return true;
-                }
-                movies_.erase(slot);
-            }
-            return modal ? modal(v, run, p) : false;
-        });
-    }
-    // Slot 0 is otherwise PlayMovie's (modal, over by now): not playing here.
+    // PlayMovie {textureslot texturepri no_looping no_hold [noblack] movie}
+    // (PlayMovieAndWait: the boot's four movies, the bonus and tier videos,
+    // create_main_menu's intro with noblack): played in its texture slot at
+    // texturepri, the scripts going on, so PlayMovieAndWait's own loop does
+    // the rest: the black under it (fadetoblack), the 2 frames after, the
+    // skip (START or A after a frame without one; Back does not), and
+    // IsMoviePlaying (boot.md 3.1). With its sound (the mixer, its clock),
+    // but for noblack's (GH3_Intro: the hands flipping the card, no sound
+    // [I]). Its first picture is decoded before PlayMovie returns, so it is
+    // on the screen the frame it starts [I].
+    vm_.addNative("PlayMovie", [this, open](Vm&, ScriptRun&, qb::Struct& p) {
+        const qb::Value* m = Vm::param(p, K("movie"));
+        if (!m) return false;
+        // Enhanced > Skip Intro: the boot's movies are not played;
+        // PlayMovieAndWait sees no movie playing and goes on.
+        if (skipMovie && skipMovie(m->str)) {
+            SDL_Log("skip intro: movie %s skipped", m->str.c_str());
+            skippedMovies.push_back(m->str);
+            return true;
+        }
+        if ((moviePlays && !moviePlays(m->str)) || !MoviePlayer::available()) {
+            SDL_Log("movie %s: not played (%s)", m->str.c_str(), MoviePlayer::available() ? "walk / development switch" : "no video support");
+            return true;
+        }
+        const int slot = int(Vm::number(Vm::param(p, K("textureslot")), 0));
+        const bool noblack = Vm::flag(p, K("noblack"));
+        MovieSlot* s = open(m->str, slot, p);
+        if (!s || !s->player->startStream(s->loop, noblack ? nullptr : movieMixer)) {
+            movies_.erase(slot);
+            return true;
+        }
+        s->started = true;
+        s->boot = !noblack;
+        s->startFrame = vm_.frame();
+        if (s->boot) startedMovies.push_back(m->str);
+        s->player->waitFirstPicture(2000);
+        if (s->boot)
+            SDL_Log("movie %s: start at frame %llu (game %.3f s, real %.3f s)%s", m->str.c_str(), (unsigned long long)s->startFrame,
+                    vm_.clockMs() / 1000.0, Vm::realMs() / 1000.0, s->player->hasSound() ? ", with its sound" : "");
+        return true;
+    });
     vm_.addNative("IsMoviePlaying", [this](Vm&, ScriptRun&, qb::Struct& p) {
         auto it = movies_.find(slotOf(p));
-        return it != movies_.end() && it->second->started && (it->second->loop || !it->second->player->streamEnded());
+        return it != movies_.end() && it->second->started && (it->second->loop || !ended(*it->second));
     });
     vm_.addNative("KillMovie", [this](Vm&, ScriptRun&, qb::Struct& p) {
-        movies_.erase(slotOf(p));
+        const int slot = slotOf(p);
+        if (auto it = movies_.find(slot); it != movies_.end()) {
+            logMovieEnd(*it->second, "killed", vm_);
+            if (slot == 0) lastMovieName_ = it->second->name, lastMoviePictureFrame_ = it->second->lastPictureFrame;
+            movies_.erase(it);
+        }
+        return true;
+    });
+    vm_.addNative("KillAllMovies", [this](Vm&, ScriptRun&, qb::Struct&) {  // every slot (GuitarEvent_SongWon_Spawned)
+        for (auto& [slot, m] : movies_) {
+            logMovieEnd(*m, "killed", vm_);
+            if (slot == 0) lastMovieName_ = m->name, lastMoviePictureFrame_ = m->lastPictureFrame;
+        }
+        movies_.clear();
         return true;
     });
     for (const char* n : {"PauseMovie", "ResumeMovie"}) {

@@ -223,6 +223,12 @@ public:
     // The last frame drawn as a .bmp (the walk test's shots); false if none.
     virtual bool saveScreenshot(const std::string& /*path*/) { return false; }
     virtual void setEnhancedValue(const std::string& /*key*/, const std::string& /*value*/) {}
+    // The screen_fit walk (W12F-20): the window made w x h points
+    // (windowed), and Enhanced > Screen Fit checked in `mode` ("fit" /
+    // "stretch"): the picture's rect, the mouse / touch mapping and the
+    // frame's sides. "" when it holds, else what does not.
+    virtual void walkWindowSize(int /*w*/, int /*h*/) {}
+    virtual std::string screenFitCheck(const std::string& /*mode*/) { return "no screen fit probe in this build"; }
     // An Enhanced Options button: steam_deck (the Steam Deck profile, once),
     // export (a folder dialog), load_settings / load_progress (a file
     // dialog). enhancedStatus: the last one's result ("" none), shown a few

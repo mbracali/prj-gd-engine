@@ -11,6 +11,7 @@
 #include <vector>
 
 #include "iso_probe.h"
+#include "play_time.h"
 
 struct Game {
     std::string id;           // gd-game-02
@@ -32,6 +33,8 @@ struct Game {
     std::string iso;        // the disc image to play, or ""
     std::string isoName;    // its name to show (platform::displayName)
     enum class IsoSource { None, Saved, Found } isoSource = IsoSource::None;
+
+    play_time::Stats played;  // play time and last played (config.txt, W12F-21)
 
     std::string title() const { return nick.empty() ? name : nick; }
     bool playable() const { return ready && hasModule && !iso.empty(); }
@@ -59,6 +62,9 @@ public:
     // it kept across restarts, GdulActivity.java): read where it is, never
     // copied (module_host.cpp hands the game /proc/self/fd/<n>).
     void saveIso(const std::string& id, const std::string& path);
+    // One run of a game that started: adds `seconds` to its play time, sets
+    // now as its last played time and saves config.txt (W12F-21, #142).
+    void recordPlay(const std::string& id, double seconds);
     const std::vector<std::string>& discDirs() const { return discDirs_; }
     // Where disc images are looked for, and what was there at the last scan.
     struct DiscDir {

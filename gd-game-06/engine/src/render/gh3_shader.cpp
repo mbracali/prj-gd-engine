@@ -8,6 +8,7 @@
 #include <algorithm>
 #include <cmath>
 #include <cstddef>
+#include <cstdio>
 #include <cstring>
 #include <exception>
 #include <mutex>
@@ -48,13 +49,68 @@ void Globals::setMatrix(int r, const gfx::Mat4& m, int rows) {
     for (int i = 0; i < rows; ++i) set(r + i, m.at(0, i), m.at(1, i), m.at(2, i), m.at(3, i));
 }
 
+namespace {
+// The engine's globals behind c134 and c140 (setShadowDir etc.) [M:
+// research/floor_r5_answers.md Q1].
+gfx::Vec3 g_shadowDir{-0.57735027f, -0.57735027f, 0.57735027f};
+float g_lightMapOverlay[4] = {2, 2, -0.2f, 0.3f};
+}  // namespace
+
+gfx::Vec3 shadowDir() { return g_shadowDir; }
+
+void setShadowDir(const gfx::Vec3& v) {
+    const float l = std::sqrt(v.x * v.x + v.y * v.y + v.z * v.z);
+    if (l < 1e-6f) return;
+    const gfx::Vec3 n{v.x / l, v.y / l, v.z / l};
+    constexpr float kEps = 1e-4f;  // "a small epsilon" [M; its value I]
+    if (std::fabs(n.x - g_shadowDir.x) <= kEps && std::fabs(n.y - g_shadowDir.y) <= kEps && std::fabs(n.z - g_shadowDir.z) <= kEps) return;
+    g_shadowDir = n;
+    if (SDL_getenv("GD06_SHADOW_LOG")) SDL_Log("shadow dir S = %.4f %.4f %.4f", n.x, n.y, n.z);
+}
+
+void setShadowDirFromLight(const gfx::Vec3& lightDir) { setShadowDir(lightDir); }
+
+void setShadowDirHeadingPitch(float headingDeg, float pitchDeg) {
+    // The direction from heading (about y, from +z towards +x) and pitch (up
+    // from the horizontal), negated: a positive pitch shines down [I: the
+    // axis convention is not measured; an up-facing receiver sees N . c140 =
+    // sin pitch whatever the heading].
+    const float h = headingDeg * 3.14159265f / 180.0f, p = pitchDeg * 3.14159265f / 180.0f;
+    const gfx::Vec3 d{std::cos(p) * std::sin(h), std::sin(p), std::cos(p) * std::cos(h)};
+    setShadowDir({-d.x, -d.y, -d.z});
+}
+
+void setLightMapOverlayParams(const float* lo, const float* hi) {
+    if (lo) g_lightMapOverlay[2] = *lo;
+    if (hi) g_lightMapOverlay[3] = *hi;
+}
+
 void setShadowGlobals(Globals& g, const DynamicShadow& s, const gfx::Mat4& view) {
+    // g_lightMapOverlayScale: uploaded every frame (c134.zw: the receivers'
+    // smoothstep of N . c140 from z to w) [M: (2, 2, -0.2, 0.3) on every draw].
+    g.set(kRegLightMapOverlay, g_lightMapOverlay[0], g_lightMapOverlay[1], g_lightMapOverlay[2], g_lightMapOverlay[3]);
     if (!s) return;
+    // g_shadowDirWorldSpace = (-S, 1), pixel and vertex [M: c140 = (0.5774,
+    // 0.5774, -0.5774, 1) at z_MaxsKC from a fresh boot]. It was 0: the
+    // receivers' overlay term divided 0 by 0 and their shadow term was 0.
+    g.set(kRegShadowDir, -g_shadowDir.x, -g_shadowDir.y, -g_shadowDir.z, 1);
     const gfx::Mat4 inv = view.inverseAffine();
     g.setMatrix(kRegViewToLight0, s.vp[0] * inv, 4);
     g.setMatrix(kRegViewToLight1, s.vp[1] * inv, 4);
     g.set(kRegShadowMapConstants, s.blend[0], s.blend[1], s.fadeStart, s.fadeEnd);
-    g.set(kRegShadowLevel, 0, 0, 1.0f - s.intensity, s.intensity);
+    // g_shadowLevel z, w = (i, 1 - i): the receivers' light = lit x z + w, so
+    // a fully shadowed pixel keeps 1 - i = 0.65 of it [M: c142 = (0.19,
+    // 0.81, 0.35, 0.65) at z_MaxsKC during the song, lighting_r2_answers 2;
+    // it was (1 - i, i): shadow 0.35, and the venue receivers, whose shadow
+    // term reads 0 here (see VenueView::draw), drew the stage floor at a
+    // third of its light]. xy = (si, 1 - si): the skin shaders' own level
+    // (0.81 + 0.19 x the term); SetDynamicShadowIntensity's `si` is never
+    // passed, so it keeps its startup (0.19, 0.81) [M].
+    g.set(kRegShadowLevel, 0.19f, 0.81f, s.intensity, 1.0f - s.intensity);
+    if (const char* o = SDL_getenv("GD06_SHADOWLEVEL")) {  // development aid: "z,w"
+        float z = 0, w = 0;
+        if (std::sscanf(o, "%f,%f", &z, &w) == 2) g.set(kRegShadowLevel, 0.19f, 0.81f, z, w);
+    }
     g.set(kRegShadowMapSize, s.size[0], s.size[1], 1.0f / s.size[0], 1.0f / s.size[1]);
 }
 
@@ -98,10 +154,14 @@ void Programs::shutdown() {
 
 std::unique_ptr<Program> Programs::make(int vs, int ps, const std::string& name) {
     std::unique_ptr<Program> out;
-    const xenos::Program x = xenos::translate(lib_->shader(vs), lib_->shader(ps));
+    xenos::Program x = xenos::translate(lib_->shader(vs), lib_->shader(ps));
     if (!x.ok) {
         SDL_Log("gh3 shader %s: not translated: %s", name.c_str(), x.error.c_str());
         return out;
+    }
+    if (SDL_getenv("GD06_TEXVIEW") && name.find('.') == std::string::npos) {  // development aid (xenos_glsl.cpp texView); not the screen filters
+        const size_t at = x.fragment.find("    fragColor = e0;\n");
+        if (at != std::string::npos) x.fragment.insert(at + 20, "    fragColor = vec4(gdTexView.rgb, 1.0);\n");
     }
     if (SDL_getenv("GD06_XENOS_DUMP")) SDL_Log("gh3 shader %s\n--- vertex\n%s\n--- pixel\n%s", name.c_str(), x.vertex.c_str(), x.fragment.c_str());
     std::string err;
@@ -164,10 +224,15 @@ LightIn lightIn(const venue::Light& l, const venue::LightState& s) {
     li.color = {s.color[0], s.color[1], s.color[2]};
     li.intensity = s.intensity, li.specular = s.specular, li.shadow = s.shadow;
     if (li.type == LightIn::Point || li.type == LightIn::Spot) {
-        // Linear in the squared distance between attenstart and attenend [C 822BE020].
-        li.attA = l.attenEnd * l.attenEnd;
-        li.attB = 1.0f / (l.attenEnd * l.attenEnd - l.attenStart * l.attenStart + 0.0001f);
+        // Linear in the squared distance between attenstart and attenend:
+        // end^2 rounded to float, then start^2 subtracted with one rounding
+        // (fused), so start == end leaves the rounding residual (possibly
+        // negative: such a light lights nothing) (lighting_r2_answers 1.3).
+        const float e2 = l.attenEnd * l.attenEnd;
+        li.attA = e2;
+        li.attB = 1.0f / (std::fmaf(-l.attenStart, l.attenStart, e2) + 0.0001f);
     }
+    li.name = l.name;
     li.dynamic = l.dynamic, li.shadowLight = l.shadowLight;
     li.boxCenter = {l.boxCenter[0], l.boxCenter[1], l.boxCenter[2]};
     li.boxHalf = {l.boxHalf[0], l.boxHalf[1], l.boxHalf[2]};
@@ -181,6 +246,12 @@ bool groupLights(uint32_t lightGroup, uint32_t objectGroup) {
     return lightGroup == objectGroup || lightGroup == kDefault || (lightGroup == kBand && objectGroup == kAlt);
 }
 
+namespace {
+thread_local uint32_t tKeyLight = 0;
+}
+
+uint32_t lastKeyLight() { return tKeyLight; }
+
 void lightObject(const LightIn* lights, size_t count, const gfx::Vec3& p, ObjectConstants& out) {
     for (int r = kRegAmbient; r < kRegAmbient + 16; ++r) out.set(r, 0, 0, 0, 0);
     struct Cand {
@@ -189,19 +260,30 @@ void lightObject(const LightIn* lights, size_t count, const gfx::Vec3& p, Object
     };
     Cand cand[32];
     int n = 0;
-    for (size_t i = 0; i < count && n < 32; ++i) {
-        const LightIn& l = lights[i];
-        if (!l.dynamic && (std::fabs(p.x - l.boxCenter.x) > l.boxHalf.x || std::fabs(p.y - l.boxCenter.y) > l.boxHalf.y ||
-                           std::fabs(p.z - l.boxCenter.z) > l.boxHalf.z))
-            continue;
-        const float a = l.groupScale;
-        const float inten = l.intensity * a;
-        const gfx::Vec3 d = l.pos - p;
-        const float att = std::clamp((l.attA - (gfx::dot(d, d) + 0.0001f)) * l.attB, 0.0f, 1.0f);
-        const float lum = l.color.x * 0.299f + l.color.y * 0.587f + l.color.z * 0.114f;
-        cand[n++] = {&l, a, inten, att, lum * inten * (l.shadowLight ? 50000.0f : 1.0f) * att};
+    // The level lights in node order, then the dynamic ones (answers 1.3).
+    for (int pass = 0; pass < 2; ++pass)
+        for (size_t i = 0; i < count && n < 32; ++i) {
+            const LightIn& l = lights[i];
+            if (l.dynamic != (pass == 1)) continue;
+            if (!l.dynamic && (std::fabs(p.x - l.boxCenter.x) > l.boxHalf.x || std::fabs(p.y - l.boxCenter.y) > l.boxHalf.y ||
+                               std::fabs(p.z - l.boxCenter.z) > l.boxHalf.z))
+                continue;
+            const float a = l.groupScale;
+            const float inten = l.intensity * a;
+            const gfx::Vec3 d = l.pos - p;
+            const float att = std::clamp((l.attA - (gfx::dot(d, d) + 0.0001f)) * l.attB, 0.0f, 1.0f);
+            const float lum = l.color.x * 0.299f + l.color.y * 0.587f + l.color.z * 0.114f;
+            cand[n++] = {&l, a, inten, att, lum * inten * (l.shadowLight ? 50000.0f : 1.0f) * att};
+        }
+    // An exchange sort: position i against every later j, swapped when j
+    // scores strictly more; one "swapped" flag for the whole sort, checked
+    // only after position 0 (answers 1.4).
+    bool swapped = false;
+    for (int i = 0; i + 1 < n; ++i) {
+        for (int j = i + 1; j < n; ++j)
+            if (cand[j].score > cand[i].score) std::swap(cand[i], cand[j]), swapped = true;
+        if (i == 0 && !swapped) break;
     }
-    std::stable_sort(cand, cand + n, [](const Cand& x, const Cand& y) { return x.score > y.score; });
     gfx::Vec3 amb{}, sh[4]{};
     const Cand* slot[4] = {};
     int ndir = 0;
@@ -244,6 +326,7 @@ void lightObject(const LightIn* lights, size_t count, const gfx::Vec3& p, Object
         }
     }
     out.set(kRegAmbient, amb.x, amb.y, amb.z, 1);
+    tKeyLight = ndir > 0 ? slot[0]->l->name : 0;
     for (int k = 0; k < ndir; ++k) {
         const LightIn& l = *slot[k]->l;
         const float a = slot[k]->scale;

@@ -72,6 +72,17 @@ public:
         host_.voiceStop();
         requested_ = false;
     }
+    // TutorialPanel Unload (0x153c90) deletes the VoiceMgr and its stream.
+    // The PS2 freed the panel only once the next screen had loaded from disc
+    // (UIManager goto_screen, state 1), so the wrap-ups' last line
+    // (wrapup1_1 ends 19.3 s in, the script leaves at 19 s) played to its
+    // end; the port loads at once, so a line still playing is left to end
+    // [I]; a paused one (quit from tut_pause) stops now.
+    void release() {
+        if (paused_) host_.voicePause(false);  // a paused stream never reaches its stop
+        if (paused_ || !host_.voicePlaying()) host_.voiceStop();
+        requested_ = paused_ = false;
+    }
     void setPaused(bool p) {
         paused_ = p;
         host_.voicePause(p);
@@ -341,11 +352,13 @@ public:
         tune_.enter();
         train_.enter();
     }
-    void exit() override {  // TutorialPanel_v4
+    // TutorialPanel_v4: the voice-over goes on (#123: the port stopped it
+    // here, cutting the wrap-up's last words); Unload (v14) ends it.
+    void exit() override {
         tuning_ = hopo_ = false;
         train_.stop();
-        vo_.reset();
     }
+    void unload() override { vo_.release(); }
     void setPaused(bool paused) override { vo_.setPaused(paused); }
     // TutorialPanel_v10 (not called while the panel is paused).
     void poll(float dtMs) override {

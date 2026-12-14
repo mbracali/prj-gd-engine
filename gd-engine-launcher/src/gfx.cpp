@@ -195,7 +195,7 @@ const int kIconCps[] = {int(icon::kPercent),      int(icon::kCircle),    int(ico
                         int(icon::kPlayCircle),   int(icon::kAlbum),     int(icon::kDiscFull),
                         int(icon::kMusicNoteAdd), int(icon::kAddShoppingCart), int(icon::kDatabaseSearch),
                         int(icon::kHandyman),     int(icon::kStrokeFull),
-                        int(icon::kPauseCircle),  int(icon::kStopCircle)};
+                        int(icon::kPauseCircle),  int(icon::kStopCircle), int(icon::kDisplaySettings)};
 const int kIconCount = int(sizeof kIconCps / sizeof kIconCps[0]);
 
 }  // namespace

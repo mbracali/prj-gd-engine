@@ -12,6 +12,7 @@
 #include <fstream>
 #include <functional>
 #include <memory>
+#include <set>
 #include <string>
 
 #include "audio/fast_pitch.h"
@@ -46,6 +47,53 @@ static void checkWibble(const std::function<void(const std::string&)>& fail) {
     h.setAllWhammyValues(1.0f);
     for (float v : w)
         if (v != 1.0f) return fail("SetAllWhammyValues left an entry");
+}
+
+// W12F-38: the game's own Options > Cheats > Hyperspeed. Each of its
+// options (guitar_hero_cheats, set Hyperspeed_Guitar) becomes the player's
+// player_status.hyperspeed (start_gem_scroller), which scales scroll_time
+// before destroy_time is taken off, raised to Hyperspeed_Fastest [C script
+// difficulty_setup]. Expected from the data: the options' values, expert's
+// scroll_time, destroy_time; SongSetup picks the tag by the player's part.
+static void checkCheatHyperspeed(const Globals& g, const std::function<void(const std::string&)>& fail) {
+    const qb::Value* props = g.find(qbkey::key("difficulty_list_props"));
+    const qb::Value* ex = props && props->st ? g.field(*props->st, qbkey::key("expert")) : nullptr;
+    const qb::Value* st = ex && ex->st ? ex->st->find(qbkey::key("scroll_time")) : nullptr;
+    if (!st) return fail("hyperspeed: difficulty_list_props.expert.scroll_time missing");
+    const double scroll = st->number(), destroy = qbNumber(g, qbkey::key("destroy_time"), 1.0f);
+    const double fastest = qbNumber(g, qbkey::key("Hyperspeed_Fastest"), 0.68f);
+    std::vector<double> levels;
+    if (const qb::Value* list = g.find(qbkey::key("guitar_hero_cheats")); list && list->arr)
+        for (const qb::Value& c : list->arr->values) {
+            const qb::Value* var = c.st ? c.st->find(qbkey::key("var")) : nullptr;
+            const qb::Value* opts = c.st ? c.st->find(qbkey::key("options")) : nullptr;
+            if (!var || var->key != qbkey::key("Cheat_Hyperspeed") || !opts || !opts->arr || !levels.empty()) continue;
+            for (const qb::Value& o : opts->arr->values)
+                if (const qb::Value* gl = o.st ? o.st->find(qbkey::key("globals")) : nullptr; gl && gl->arr)
+                    for (const qb::Value& e : gl->arr->values)
+                        if (const qb::Value* set = e.st ? e.st->find(qbkey::key("set")) : nullptr; set && set->key == qbkey::key("Hyperspeed_Guitar"))
+                            if (const qb::Value* val = e.st->find(qbkey::key("value"))) levels.push_back(val->number());
+        }
+    if (levels.size() < 2) return fail("hyperspeed: guitar_hero_cheats has no Hyperspeed_Guitar options");
+    const bool enhanced = Highway2D::hyperspeed;
+    Highway2D::hyperspeed = false;
+    std::printf("hyperspeed (Cheats) travel ms by option:");
+    for (double lv : levels) {
+        Highway2D h;
+        h.init(g, 3, 1, 0, float(lv));
+        const double want = (scroll * std::max(lv, fastest) - destroy) * 1000.0;
+        std::printf(" %.2f=%.0f", lv, double(h.travelMs()));
+        if (std::abs(double(h.travelMs()) - want) > 1.0)
+            fail("hyperspeed " + std::to_string(lv) + ": travel " + std::to_string(h.travelMs()) + " ms, want " + std::to_string(want));
+    }
+    std::printf("\n");
+    if (levels.back() >= 1.0) fail("hyperspeed: the fastest option is not faster than off");
+    Highway2D::hyperspeed = enhanced;
+    SongSetup ss;
+    ss.hyperspeed = {0.88f, 0.83f, 0.78f};
+    ss.rhythm[1] = true, ss.drums[2] = true, ss.vocals[3] = true;
+    if (ss.hyperspeedOf(0) != 0.88f || ss.hyperspeedOf(1) != 0.83f || ss.hyperspeedOf(2) != 0.78f || ss.hyperspeedOf(3) != 1.0f)
+        fail("hyperspeed: a player's part did not pick Hyperspeed_Guitar / _Bass / _Drum (vocals 1.0)");
 }
 
 // #70 (GD10-115): the song's input from the keyboard. With Require Strum
@@ -134,16 +182,28 @@ static void checkGuitarFx(const std::function<void(const std::string&)>& fail) {
 }
 
 // Wave 20261118 §4 (supersedes GDALL-050): the shared core backend is the
-// default everywhere — Vulkan on Windows / Linux / Steam Deck / Android, sdl3
-// on macOS; audio is miniaudio everywhere. An enhanced.json older than version
-// 4 takes the new defaults of the policy keys once (its "local" graphics /
+// default — Vulkan on Windows / Linux / Steam Deck, sdl3 on macOS; Android is
+// back on local (W12F-19a, #186, #138: GH3 / Metallica crashed loading into
+// the main menu on Vulkan phones); audio is miniaudio everywhere. An
+// enhanced.json older than version 4 takes the new defaults of the policy keys once (its "local" graphics /
 // audio become the new defaults); local picked by this version stays.
 static void checkBackendDefault(const std::function<void(const std::string&)>& fail) {
 #if defined(__APPLE__)
     const std::string wantGfx = "sdl3";
+#elif defined(__ANDROID__)
+    const std::string wantGfx = "local";
 #else
-    const std::string wantGfx = "vulkan";  // Windows, Linux, Steam Deck, Android
+    const std::string wantGfx = "vulkan";  // Windows, Linux, Steam Deck
 #endif
+    // Every OS's list (each build compiles only its own into enhancedSettings):
+    // the default first, no value twice, macOS without OpenGL (rule 7).
+    for (const auto& [os, want] : {std::pair<char, std::string>{'d', "vulkan"}, {'m', "sdl3"}, {'a', "local"}}) {
+        const std::vector<const char*> l = graphicsBackendsFor(os);
+        std::set<std::string> seen(l.begin(), l.end());
+        if (l.empty() || l.front() != want || seen.size() != l.size() || !seen.count("local") || !seen.count("vulkan") ||
+            (os == 'm') == bool(seen.count("opengl3")))
+            fail(std::string("graphics backends for '") + os + "': default " + (l.empty() ? "none" : l.front()) + ", want " + want);
+    }
     const std::string wantAudio = "miniaudio";
     if (enhancedDefault("graphics_backend") != wantGfx || enhancedDefault("graphics_backend", true) != wantGfx || enhancedDefault("audio_backend") != wantAudio)
         fail("backend defaults: graphics " + enhancedDefault("graphics_backend") + " audio " + enhancedDefault("audio_backend") + ", want " + wantGfx + " / " + wantAudio);
@@ -192,6 +252,7 @@ int runSelfTest(const std::string& discPath) {
         return 1;
     }
     std::printf("globals: %zu from %zu files\n", globals.size(), globals.files());
+    checkCheatHyperspeed(globals, fail);
     SongDb db;
     if (!db.load(globals)) {
         std::printf("FAIL song list: gh3_songlist / gh3_songlist_props missing\n");

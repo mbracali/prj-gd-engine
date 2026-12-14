@@ -1,7 +1,7 @@
 # SPDX-License-Identifier: LicenseRef-GDE-PolyForm-NC-1.0.0-plus-terms
 # Guitar Dream Engine, https://github.com/mbracali/prj-gd-engine. See LICENSE and LICENSE-ADDITIONAL-TERMS.md.
 cmake_minimum_required(VERSION 3.24)
-project(gd04 VERSION 1.1.10 LANGUAGES C CXX)
+project(gd04 VERSION 1.1.11 LANGUAGES C CXX)
 
 set(CMAKE_CXX_STANDARD 20)  # as gd-game-02 (agents/DECISIONS.md D2)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
@@ -337,7 +337,7 @@ endif()
 
 set_target_properties(gd04 PROPERTIES
   MACOSX_BUNDLE_ICON_FILE gd04.icns
-  MACOSX_BUNDLE_BUNDLE_NAME "GD Engine 02"
+  MACOSX_BUNDLE_BUNDLE_NAME "GD Engine 04"
   MACOSX_BUNDLE_GUI_IDENTIFIER "io.github.mbracali.gd04"
   MACOSX_BUNDLE_SHORT_VERSION_STRING "${PROJECT_VERSION}")
 

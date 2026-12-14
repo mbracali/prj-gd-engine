@@ -50,6 +50,8 @@ public:
     // Component state, as the scripts and the navigator set it.
     void setState(const std::string& component, UiResources::State state) { states_[component] = state; }
     UiResources::State state(const std::string& component) const;
+    // Every component back to its file state (kNormal), as a fresh load of the panel.
+    void resetStates() { states_.clear(); }
     // [I] Port (#76): while the mouse points at a help bar button, focused
     // components draw as normal ones, so only one thing is highlighted.
     void setFocusMuted(bool muted) { focusMuted_ = muted; }

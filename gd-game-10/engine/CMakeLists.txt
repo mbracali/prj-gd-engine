@@ -1,7 +1,7 @@
 # SPDX-License-Identifier: LicenseRef-GDE-PolyForm-NC-1.0.0-plus-terms
 # Guitar Dream Engine, https://github.com/mbracali/prj-gd-engine. See LICENSE and LICENSE-ADDITIONAL-TERMS.md.
 cmake_minimum_required(VERSION 3.24)
-project(gd10 VERSION 0.0.3 LANGUAGES C CXX)
+project(gd10 VERSION 0.0.4 LANGUAGES C CXX)
 
 set(CMAKE_CXX_STANDARD 20)  # as gd-game-02 (agents/DECISIONS.md D2)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
@@ -37,6 +37,8 @@ target_sources(gd10 PRIVATE
   src/audio/sfx.cpp
   src/audio/sound_buss.cpp
   src/audio/song_stream.cpp
+  src/audio/pitch_detector.cpp
+  src/audio/vocal_input.cpp
   src/audio/xma_decoder.cpp
   src/audio/xma_stream.cpp
   src/data/anim.cpp
@@ -79,6 +81,7 @@ target_sources(gd10 PRIVATE
   src/render/gem_materials.cpp
   src/render/hitch.cpp
   src/render/highway2d.cpp
+  src/render/vocal_highway.cpp
   src/render/hud2d.cpp
   src/render/hud2p.cpp
   src/render/particles.cpp
@@ -100,6 +103,7 @@ target_sources(gd10 PRIVATE
   src/render/xenos_glsl.cpp
   src/game/chart.cpp
   src/game/drum_player.cpp
+  src/game/vocal_player.cpp
   src/game/note_track.cpp
   src/game/player.cpp
   src/game/match.cpp
@@ -330,7 +334,7 @@ endif()
 
 set_target_properties(gd10 PROPERTIES
   MACOSX_BUNDLE_ICON_FILE gd10.icns
-  MACOSX_BUNDLE_BUNDLE_NAME "GD Engine 02"
+  MACOSX_BUNDLE_BUNDLE_NAME "GD Engine 10"
   MACOSX_BUNDLE_GUI_IDENTIFIER "io.github.mbracali.gd10"
   MACOSX_BUNDLE_SHORT_VERSION_STRING "${PROJECT_VERSION}")
 

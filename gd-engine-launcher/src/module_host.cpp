@@ -464,7 +464,9 @@ bool SongSession::open(SDL_Window* window, SDL_GLContext context, const Game& ga
     state_->setup->captureLog(game.id + "-songs.log");
     const GdSongs* api = entry(&state_->setup->host);
     SDL_GL_MakeCurrent(window, context);
-    if (!api || api->size < sizeof(GdSongs) || !api->song_count || !api->song || !api->decode_preview || !api->close) {
+    // The fields up to close() are required; later ones are optional (GD_SONGS_HAS),
+    // so a module built before a field was appended still opens.
+    if (!api || api->size < offsetof(GdSongs, close) + sizeof(api->close) ||!api->song_count || !api->song || !api->decode_preview || !api->close) {
         error = "the " + game.id + " song previews did not open (see logs/" + game.id + "-songs.log in the save folder)";
         close();
         return false;

@@ -272,6 +272,16 @@ int songFrames(void* self) {
     return pb.stream ? int(pb.stream->lengthFrames()) : 0;
 }
 
+// The progress bar's seek (W12F-22): VgsStream seeks to any frame (its PS-ADPCM blocks restart from zero history);
+// the part mask stays.
+int seekSong(void* self, int frame) {
+    Playback& pb = static_cast<SongsImpl*>(self)->pb;
+    if (!pb.stream) return 1;
+    uint64_t f = uint64_t(std::max(0, frame));
+    if (pb.stream->lengthFrames()) f = std::min<uint64_t>(f, pb.stream->lengthFrames());
+    return pb.stream->seek(f) ? 0 : 2;
+}
+
 void closeSongs(void* self) {
     delete static_cast<SongsImpl*>(self);
 }
@@ -317,6 +327,7 @@ extern "C" GD_MODULE_EXPORT const GdSongs* gd_game_songs(const GdHost* host) {
     g_songs.set_part = setPart;
     g_songs.stop_song = stopSong;
     g_songs.song_frames = songFrames;
+    g_songs.seek_song = seekSong;
     if (host->log) host->log(host->log_user, "gd03: song previews ready");
     return &g_songs;
 }

@@ -56,6 +56,7 @@ private:
         std::vector<bandanim::Mat34> world, skin;
         std::vector<uint32_t> lightGroups;
         int view = -1;
+        bool atStart = true;  // createdAtStart; else drawn once the scripts Create it
     };
     std::vector<Ped> peds_;
     std::unordered_map<uint32_t, size_t> byNode_;

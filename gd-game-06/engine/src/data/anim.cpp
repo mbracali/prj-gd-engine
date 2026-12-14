@@ -231,10 +231,12 @@ Clip parseClip(const uint8_t* d, size_t size) {
     // the float bit 0x10000000 AND 0x4000, duration > 0 and > 1 key per bone (GH3
     // only ever had one, a true pose). Each 16-byte entry is (0, x, y, z): the Q
     // xyz with w derived (|xyz| <= 1 over the whole disc, max exactly 1.0), the T
-    // xyz as the translation; the leading float is always 0 [C: all 7 clips, all
-    // in perm_anims]. GH3's pose layout is (x, y, z, w) / (x, y, z, 1). Frame times
-    // are assigned by index here (provisional) -> real timing/w-sign is M3/M4
-    // (gd-game-06/docs/FORMATS.md). This path exists so --formattest parses them.
+    // xyz as the translation. The leading word is the key's time: u16 frame (60
+    // per second) then u16 0 [C: all 10 clips (the venue cameras in perm_anims,
+    // Max's KC's Jack, Nipmuc's van): times rise from 0 to the clip's last frame
+    // = duration x 60, e.g. Ven_Nipmuc_Camera_Encore 0, 180, 182, 360 .. 460;
+    // read by index, its 54 keys ran in 0.9 s instead of 7.7 s]. GH3's pose
+    // layout is (x, y, z, w) / (x, y, z, 1).
     const bool floatAnim = c.singlePose && (c.flags & 0x4000u);
     c.bones.resize(nb);
     size_t nq = 0, nt = 0;
@@ -245,14 +247,14 @@ Clip parseClip(const uint8_t* d, size_t size) {
         auto& keys = c.bones[b].rot;
         if (c.singlePose) {
             need((end - o) % 16 == 0, "ska: pose q size");
-            size_t idx = 0;
-            for (size_t p = o; p < end; p += 16, ++idx) {
+            for (size_t p = o; p < end; p += 16) {
                 RotKey k;
-                if (floatAnim) {  // (0, x, y, z): xyz, w derived; frame by index (M4)
+                if (floatAnim) {  // (frame, x, y, z): xyz, w derived
+                    need(be16(d, size, p + 2) == 0, "ska: float key time");
                     const float x = bef(d, size, p + 4), y = bef(d, size, p + 8), z = bef(d, size, p + 12);
                     const float n2 = x * x + y * y + z * z;
                     k.q = {x, y, z, std::sqrt(std::max(0.0f, 1.0f - n2))};
-                    k.frame = float(idx);
+                    k.frame = float(be16(d, size, p));
                 } else {
                     for (int i = 0; i < 4; ++i) k.q[size_t(i)] = bef(d, size, p + 4 * size_t(i));
                 }
@@ -276,12 +278,12 @@ Clip parseClip(const uint8_t* d, size_t size) {
         auto& keys = c.bones[b].pos;
         if (c.singlePose) {
             need((end - o) % 16 == 0, "ska: pose t size");
-            size_t idx = 0;
-            for (size_t p = o; p < end; p += 16, ++idx) {
+            for (size_t p = o; p < end; p += 16) {
                 PosKey k;
-                if (floatAnim) {  // (0, x, y, z): translation; frame by index (M4)
+                if (floatAnim) {  // (frame, x, y, z): translation
+                    need(be16(d, size, p + 2) == 0, "ska: float key time");
                     for (int i = 0; i < 3; ++i) k.v[size_t(i)] = bef(d, size, p + 4 + 4 * size_t(i));
-                    k.frame = float(idx);
+                    k.frame = float(be16(d, size, p));
                 } else {
                     for (int i = 0; i < 3; ++i) k.v[size_t(i)] = bef(d, size, p + 4 * size_t(i));
                     need(bef(d, size, p + 12) == 1.0f, "ska: pose translation w");
@@ -316,12 +318,13 @@ Clip parseClip(const uint8_t* d, size_t size) {
         zeros(d, size, tail, size, "ska: tail");
     }
     const float frames = std::round(c.duration * Clip::kFps);
+    const bool floatAnimClip = c.singlePose && (c.flags & 0x4000u);
     for (const auto& tr : c.bones) {
         auto check = [&](const auto& keys) {
             if (keys.empty()) return;
             need(keys.front().frame == 0.0f, "ska: first key not at 0");
             for (size_t i = 1; i < keys.size(); ++i) need(keys[i].frame > keys[i - 1].frame, "ska: key order");
-            if (!c.singlePose && keys.size() > 1) need(keys.back().frame == frames, "ska: last key != duration");
+            if ((!c.singlePose || floatAnimClip) && keys.size() > 1) need(keys.back().frame == frames, "ska: last key != duration");
         };
         check(tr.rot);
         check(tr.pos);
