@@ -36,6 +36,12 @@ public:
     uint32_t top() const { return stack_.empty() ? 0 : stack_.back().state; }
     std::string topBase() const;
     size_t depth() const { return stack_.size(); }
+    // How many times that state is on the stack (walk checks: one sponsor screen).
+    size_t count(uint32_t state) const {
+        size_t n = 0;
+        for (const Entry& e : stack_) n += e.state == state;
+        return n;
+    }
     // Focuses a screen element (UiSystem::focusElement), set by the front end.
     std::function<bool(uint32_t id)> focus;
 

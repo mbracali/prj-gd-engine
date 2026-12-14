@@ -1833,6 +1833,9 @@ void App::frame() {
             if (walk_) {
                 song_->walkEndMs_ = options_.walk == "lose" ? -1 : 20000.0;
                 song_->walkFailMs_ = options_.walk == "lose" ? 10000.0 : -1;
+                // The career walks' song (Livin' On A Prayer) has no guitar note in
+                // its first 20 s: 45 s, so the breakdown has real stats (check:gig_score).
+                if (options_.walk == "career" || options_.walk == "career_single") song_->walkEndMs_ = 45000.0;
                 // Battle and boss walks play long enough for cards and attacks;
                 // sudden death (and a boss) plays on to the KO.
                 if (setup.mode == GameMode::Battle) song_->walkEndMs_ = setup.suddenDeath ? -1 : 60000.0;

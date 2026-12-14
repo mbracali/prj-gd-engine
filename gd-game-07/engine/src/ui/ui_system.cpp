@@ -2693,7 +2693,15 @@ void UiSystem::addNatives() {
                 // make_menu_frontend's just = [center center] moves nothing;
                 // with dims (the helper pills, 1024 x 36) the call's just
                 // places it (D14 [I]).
-                descSetProps(*raw, p);
+                // Its event_handlers are already on it (applyProps above): set
+                // again here, each handler ran twice per event (the magazine
+                // cover's one pad_choose binding pushed uistate_sponsor_new
+                // twice) [docs/spec/gd07_breakdown_stats.md 6].
+                qb::Struct descProps = p;
+                descProps.items.erase(std::remove_if(descProps.items.begin(), descProps.items.end(),
+                                                     [](const qb::Item& it) { return it.name == K("event_handlers"); }),
+                                      descProps.items.end());
+                descSetProps(*raw, descProps);
                 if (descAutoSize(*raw, p)) {
                 } else if (!Vm::param(p, K("dims"))) {
                     // A scaled, centre/edge-justified descinterface with no

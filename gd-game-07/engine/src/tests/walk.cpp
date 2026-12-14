@@ -210,7 +210,7 @@ Walk::Walk(const std::string& name) : name_(name) {
         steps_.push_back({"song", {Op("wait", 22000), "check:hud", "shot:hud@"}, 40000});
         steps_.push_back({"song_over", {}, 600000});
         // The results (song breakdown), then on.
-        steps_.push_back({"uistate_song_breakdown", {"wait", "wait", "wait", "wait", "wait", "wait", C}, 30000});
+        steps_.push_back({"uistate_song_breakdown", {"check:gig_score", "wait", "wait", "wait", "wait", "wait", "wait", C}, 30000});
         steps_.push_back({"uistate_cash_rewards_3", {"wait", "wait", "wait", "wait", "wait", "wait", C}, 30000, true});
         steps_.push_back({"uistate_setlist", {"wait"}, 30000});
     } else if (name == "quickplay" || name == "lose") {
@@ -288,15 +288,15 @@ Walk::Walk(const std::string& name) : name_(name) {
         // gameplay (restart_song with the loading transition): the breakdown is the
         // in-venue loading screen, held at 9900 ms until Continue, then the next song.
         if (!single) {
-            steps_.push_back({"uistate_song_breakdown", {Op("wait", 14000), "shot:career_breakdown@", C}, 60000});
+            steps_.push_back({"uistate_song_breakdown", {"check:gig_score", Op("wait", 14000), "shot:career_breakdown@", C}, 60000});
             steps_.push_back({"song", {Op("wait", 6000), "shot:career_song2@"}, 60000});
         } else {
             // Single song: breakdown -> cash rewards -> magazine cover -> the gig posters again.
-            steps_.push_back({"uistate_song_breakdown", {Op("wait", 4000), "shot:career_breakdown@", C}, 60000});
+            steps_.push_back({"uistate_song_breakdown", {"check:gig_score", Op("wait", 4000), "shot:career_breakdown@", C}, 60000});
             steps_.push_back({"uistate_cash_rewards_3", {Op("wait", 4000), "shot:career_cash@", C}, 60000});
             steps_.push_back({"uistate_magazine_cover", {Op("wait", 4000), "shot:career_magazine@", C}, 60000, true});
             // Sponsored (a tier's first win): uistate_sponsor_new, then the memcard autosave.
-            steps_.push_back({"uistate_sponsor_new", {Op("wait", 4000), "shot:career_sponsor@", C, Op("wait", 4000), "shot:career_after_sponsor@"}, 60000, true});
+            steps_.push_back({"uistate_sponsor_new", {Op("wait", 4000), "check:stack_once:uistate_sponsor_new", "shot:career_sponsor@", C, Op("wait", 4000), "shot:career_after_sponsor@"}, 60000, true});
             steps_.push_back({"uistate_memcard", {W, W, C}, 60000, true});
             steps_.push_back({"uistate_gig_posters", {Op("wait", 4000), "shot:career_posters_again@"}, 60000});
         }
@@ -2106,6 +2106,22 @@ bool Walk::act(const std::string& what, FrontEnd& fe, WalkHost& host) {
         if (!sp.active) return fail("setlist preview: not playing");
         if (ck != tk || tk == qbkey::key("none")) return fail("setlist preview: not the focused song's");
         return true;
+    }
+    if (what == "check:gig_score") {  // the song breakdown's stats snapshot: player 1's entry [0] has a score
+        // [docs/spec/gd07_breakdown_stats.md 1-2: gig_detailed_stats, written at the win].
+        const qb::Value* g = fe.vm().global(qbkey::key("gig_detailed_stats"));
+        const qb::Value* p1 = g && g->arr && !g->arr->values.empty() ? &g->arr->values[0] : nullptr;
+        const qb::Value* e0 = p1 && p1->arr && !p1->arr->values.empty() ? &p1->arr->values[0] : nullptr;
+        const qb::Value* sc = e0 && e0->st ? e0->st->find(qbkey::key("Score")) : nullptr;
+        const qb::Value* nh = e0 && e0->st ? e0->st->find(qbkey::key("notes_hit")) : nullptr;
+        std::printf("  gig stats: score %g, notes hit %g\n", sc ? double(sc->number()) : -1.0, nh ? double(nh->number()) : -1.0);
+        return sc && sc->number() > 0 ? true : fail("the breakdown's score is 0 (gig_detailed_stats)");
+    }
+    if (starts("check:stack_once:")) {  // check:stack_once:<state>: that UI state on the stack once
+        const std::string st = rest("check:stack_once:");
+        const size_t n = fe.states ? fe.states->count(qbkey::key(st.c_str())) : 0;
+        std::printf("  ui stack: %s x%zu\n", st.c_str(), n);
+        return n == 1 ? true : fail("ui stack has " + st + " x" + std::to_string(n));
     }
     if (starts("check:global:")) {  // check:global:<name>=<number>: a GH3 global's value
         const std::string kv = rest("check:global:");
