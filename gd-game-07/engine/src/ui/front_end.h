@@ -174,6 +174,9 @@ public:
     // GetSongTimeMs: the song's time while it plays (set by the app), then
     // running on with the game unless paused (the end-of-song transitions wait on it).
     double songClockMs = 0;
+    // A script's change of current_time (reset_song_time, s) sets songClockMs
+    // between songs; called each frame and by GetSongTimeMs / start_gem_scroller.
+    void syncSongClock();
     // The flow state player 1 is in (ui_flow_manager_state[0]), e.g.
     // main_menu_fs; "" before the flow manager starts.
     std::string flowState() const;
@@ -191,4 +194,8 @@ private:
     double accum_ = 0;
     uint32_t lastFlowState_ = 0;
     bool glitchesDone_ = false;
+    // current_time (s) as last seen: a script's change (reset_song_time)
+    // sets the song clock [docs/spec/gd07_career_win_flow.md 6].
+    float lastCurrentTime_ = 0;
+    bool currentTimeSeen_ = false;
 };

@@ -134,6 +134,24 @@ void UiStates::handle(uint32_t event, const qb::Struct& data) {
         stack_.push_back(make(state, &data));
         enter(stack_.back(), true);
     } else if (event == K("menu_back")) {
+        // A menu_back naming the CURRENT top pops nothing but re-creates it:
+        // the event data and old_base_name go to its params, ui_destroy_<top>
+        // runs (not ui_deinit_), then ui_create_<top> again. The win's
+        // "play entire gig" sends menu_back state = uistate_gameplay with
+        // gameplay_restart_song = 1 so ui_create_gameplay restarts the song
+        // [docs/spec/gd07_career_win_flow.md 4-6].
+        if (state && !stack_.empty() && stack_.back().state == state) {
+            Entry& t = stack_.back();
+            const std::string oldBase = text(t.params.find(K("base_name")));
+            leave(t, false);
+            qb::Struct d = data;
+            d.items.erase(std::remove_if(d.items.begin(), d.items.end(), [](const qb::Item& it) { return it.name == K("num_states") || it.name == K("state"); }),
+                          d.items.end());
+            merge(t.params, qb::Struct{vm_.globals().expand(d)});
+            if (!oldBase.empty()) qs::Vm::set(t.params, K("old_base_name"), qs::Vm::makeKey(qbkey::key(oldBase)));
+            enter(t, false);
+            return;
+        }
         if (stack_.size() <= 1) return;
         // Back to `state` when given (popping every state above it), else
         // num_states states (default one) [C scripts: band_name_logo's
@@ -143,15 +161,10 @@ void UiStates::handle(uint32_t event, const qb::Struct& data) {
         bool inStack = false;
         for (const Entry& e : stack_) inStack = inStack || e.state == state;
         if (state && inStack) {
-            // Back to that state: the ones above it go (none when it is the
-            // top: GuitarEvent_SongWon_Spawned's menu_back to uistate_gameplay) [I].
-            if (stack_.back().state == state) {
-                return;  // already there: nothing changes [I]
-            } else {
-                while (stack_.size() > 1 && stack_.back().state != state) {
-                    leave(stack_.back(), true);
-                    stack_.pop_back();
-                }
+            // Back to that state: the ones above it go.
+            while (stack_.size() > 1 && stack_.back().state != state) {
+                leave(stack_.back(), true);
+                stack_.pop_back();
             }
         } else {
             do {

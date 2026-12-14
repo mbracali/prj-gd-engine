@@ -239,10 +239,29 @@ void FrontEnd::songEnded(const SongResult& r) {
     vm_->spawn(qbkey::key(r.won && !r.battleKo ? "GuitarEvent_SongWon" : "GuitarEvent_SongFailed"), qb::Struct{});
 }
 
+void FrontEnd::syncSongClock() {
+    if (const qb::Value* ct = vm_->global(qbkey::key("current_time")); ct && (ct->type == qb::Type::Float || ct->type == qb::Type::Int)) {
+        const float v = ct->number();
+        if (currentTimeSeen_ && v != lastCurrentTime_ && !songPlaying) {
+            songClockMs = double(v) * 1000.0;
+            SDL_Log("song clock: current_time %.3f s", double(v));
+        }
+        lastCurrentTime_ = v, currentTimeSeen_ = true;
+    }
+}
+
 void FrontEnd::frame(Canvas& c, double dtMs) {
     soundBusses().update(dtMs);  // the busses' fades (SetSoundBussParams time = s)
     sfx.update();
-    if (!songPlaying && !songOutro && !flow.paused) songClockMs += dtMs;
+    // reset_song_time's `change current_time = -(loading + intro)` (s) puts
+    // the clock there between songs: the next song's loading transition
+    // (CreateInVenueLoadingScreen at its 0, PauseInVenueLoadingScreen at
+    // 9900 ms) runs on it. songtime_paused = 1 (PauseInVenueLoadingScreen
+    // until Continue) holds it [docs/spec/gd07_career_win_flow.md 6-7].
+    syncSongClock();
+    const qb::Value* stp = vm_->global(qbkey::key("songtime_paused"));
+    const bool songtimePaused = stp && stp->number() != 0;
+    if (!songPlaying && !songOutro && !flow.paused && !songtimePaused) songClockMs += dtMs;
 
     // GD07_FLOWLOG=1: each flow state player 1 enters (ui_flow_manager_state[0]).
     // Always: "load: flow <state>" with its wall / CPU time (GD10-034's load times).

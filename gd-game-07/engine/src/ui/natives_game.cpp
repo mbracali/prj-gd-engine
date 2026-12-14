@@ -437,7 +437,20 @@ void addGameNatives(FrontEnd& fe, const Disc& disc, TextureCache& textures) {
         // boss intro's) reach the new song [C script start_gem_scroller].
         const double until = v.loadingHoldUntil();
         FrontEnd* fp = &fe;
-        if (v.clockMs() >= until) {
+        // Between a gig's songs (restart_song loading_transition = 1) the
+        // loading transition plays first on the song clock, from
+        // -(loading + intro): its song breakdown, held at 9900 ms by
+        // songtime_paused until Continue. The scroller (its intro) starts as
+        // it ends [docs/spec/gd07_career_win_flow.md 6-7; I: the port's
+        // native scroller waits here].
+        fe.syncSongClock();
+        auto loadingPlays = [](Vm& vm) {
+            const qb::Value* cpt = vm.global(K("current_playing_transition"));
+            const qb::Value* tp = vm.global(K("transition_playing"));
+            return cpt && cpt->key == K("loading") && tp && tp->key == K("true");
+        };
+        if (loadingPlays(v)) SDL_Log("song: waits for the loading transition (song clock %.0f ms)", fe.songClockMs);
+        if (v.clockMs() >= until && !loadingPlays(v)) {
             if (!startScroller(v, run, p)) return false;
             if (fe.songRequest.pending) run.waitFor = [fp] { return !fp->songRequest.pending; };
             return true;
@@ -446,9 +459,9 @@ void addGameNatives(FrontEnd& fe, const Disc& disc, TextureCache& textures) {
         Vm* vp = &v;
         ScriptRun* rp = &run;
         auto started = std::make_shared<bool>(false);
-        run.waitFor = [startScroller, vp, rp, params, until, fp, started] {
+        run.waitFor = [startScroller, vp, rp, params, until, fp, started, loadingPlays] {
             if (!*started) {
-                if (vp->clockMs() < until) return false;
+                if (vp->clockMs() < until || loadingPlays(*vp)) return false;
                 startScroller(*vp, *rp, *params);
                 *started = true;
             }
@@ -481,6 +494,7 @@ void addGameNatives(FrontEnd& fe, const Disc& disc, TextureCache& textures) {
     });
     // GetSongTimeMs [time_offset = n]: time = the song clock + the offset (ms) [C use: Transition_Play_Spawned].
     vm.addNative("GetSongTimeMs", [&fe](Vm&, ScriptRun& run, qb::Struct& p) {
+        fe.syncSongClock();  // reset_song_time's current_time, before Transition_Play reads it
         const double t = fe.songClockMs + Vm::number(Vm::param(p, K("time_offset")), 0);
         if (!run.frames.empty()) {
             if (!run.frames.back().locals) run.frames.back().locals = std::make_shared<qb::Struct>();

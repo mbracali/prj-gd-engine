@@ -250,7 +250,7 @@ Walk::Walk(const std::string& name) : name_(name) {
         steps_.push_back({"song", {setChar.c_str()}, 30000});
         steps_.push_back({"song_over", {}, 600000});
         steps_.push_back({"quickplay_win_song_fs", {"check:mag_photo"}, 30000});
-    } else if (name == "career" && SDL_getenv("GD07_WALK_GH3_CAREER") == nullptr) {
+    } else if ((name == "career" && SDL_getenv("GD07_WALK_GH3_CAREER") == nullptr) || name == "career_single") {
         // World Tour career (#207): main menu CAREER -> single player -> guitar ->
         // difficulty -> a rocker -> hub -> gig posters -> the first gig
         // (tier 1: load_z_frathouse) -> its song plays -> results
@@ -275,11 +275,31 @@ Walk::Walk(const std::string& name) : name_(name) {
         steps_.push_back({"UIstate_singleplayer_character_hub", {W, W, W, C}, 30000});
         steps_.push_back({"UIstate_tutorial_prompt", {W, W, C}, 30000, true});
         // The first poster zooms (menu_gp_stage 2), the second pick plays its first song.
+        // career: "play entire gig"; career_single: one song and end, as a
+        // completed gig's song replayed (Progression tag career_play_song_and_end = 1,
+        // set in the song: a test's shortcut) [docs/spec/gd07_career_start.md 1].
+        const bool single = name == "career_single";
         steps_.push_back({"uistate_gig_posters", {W, W, W, W, W, C, W, W, W, W, W, C}, 30000});
-        steps_.push_back({"song", {"check:global:current_level=load_z_frathouse"}, 60000});
-        // Play entire gig: the win sets current_song = the gig's next song and sends
-        // ui_event menu_back (GuitarEvent_SongWon_Spawned); what follows is not ported yet.
+        if (single) steps_.push_back({"song", {"check:global:current_level=load_z_frathouse", "set:tag:Progression.career_play_song_and_end=1"}, 60000});
+        else steps_.push_back({"song", {"check:global:current_level=load_z_frathouse"}, 60000});
         steps_.push_back({"song_over", {}, 600000});
+        // The win (Song_Win_Delay 2 s, the songwon transition) -> progression_set_new_song_in_gig_list
+        // [docs/spec/gd07_career_win_flow.md]. Entire gig: menu_back uistate_gameplay re-creates
+        // gameplay (restart_song with the loading transition): the breakdown is the
+        // in-venue loading screen, held at 9900 ms until Continue, then the next song.
+        if (!single) {
+            steps_.push_back({"uistate_song_breakdown", {Op("wait", 14000), "shot:career_breakdown@", C}, 60000});
+            steps_.push_back({"song", {Op("wait", 6000), "shot:career_song2@"}, 60000});
+        } else {
+            // Single song: breakdown -> cash rewards -> magazine cover -> the gig posters again.
+            steps_.push_back({"uistate_song_breakdown", {Op("wait", 4000), "shot:career_breakdown@", C}, 60000});
+            steps_.push_back({"uistate_cash_rewards_3", {Op("wait", 4000), "shot:career_cash@", C}, 60000});
+            steps_.push_back({"uistate_magazine_cover", {Op("wait", 4000), "shot:career_magazine@", C}, 60000, true});
+            // Sponsored (a tier's first win): uistate_sponsor_new, then the memcard autosave.
+            steps_.push_back({"uistate_sponsor_new", {Op("wait", 4000), "shot:career_sponsor@", C, Op("wait", 4000), "shot:career_after_sponsor@"}, 60000, true});
+            steps_.push_back({"uistate_memcard", {W, W, C}, 60000, true});
+            steps_.push_back({"uistate_gig_posters", {Op("wait", 4000), "shot:career_posters_again@"}, 60000});
+        }
     } else if (name == "career") {
         // Career (GH3, GD07_WALK_GH3_CAREER=1): band -> difficulty -> character hub -> venue -> setlist ->
         // the first song -> won -> newspaper -> autosave -> setlist [C: the
@@ -1149,6 +1169,9 @@ std::vector<Walk::Press> Walk::update(FrontEnd& fe, bool songPlaying, double now
     // loading_screen_container with its desc) [C scripts].
     if (!songPlaying && (fe.ui().find(qbkey::key("loading_tip_text")) || fe.ui().find(qbkey::key("loading_screen_container"))))
         loadingSeen_ = true;
+    // A gig's next song loads under the last song's breakdown (World Tour's
+    // in-venue loading screen, CreateInVenueLoadingScreen) [docs/spec/gd07_career_win_flow.md 7].
+    if (!songPlaying && same(flowState(fe), "uistate_song_breakdown")) loadingSeen_ = true;
     if (songPlaying && songSeenAt_ < 0) {
         songSeenAt_ = now;
         if (!loadingSeen_ && !fe.attractMode()) ++songsWithoutLoading_;
@@ -2294,7 +2317,7 @@ int Walk::finish(FrontEnd& fe) const {
     }
     // Quick play and career put the loading screen up before every song (create_loading_screen) [C scripts].
     if (songsWithoutLoading_ > 0) std::printf("walk: %d song(s) started without a loading screen\n", songsWithoutLoading_);
-    if (songsWithoutLoading_ > 0 && (name_ == "quickplay" || name_ == "career" || name_ == "career_quickplay")) {
+    if (songsWithoutLoading_ > 0 && (name_ == "quickplay" || name_ == "career" || name_ == "career_single" || name_ == "career_quickplay")) {
         std::printf("walktest %s: FAILED (a song started without its loading screen); reached: %s\n", name_.c_str(), path.c_str());
         return 1;
     }
