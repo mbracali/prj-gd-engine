@@ -66,3 +66,6 @@ gd-engine-launcher/logs/*
 # ---- Store screenshots: they show original game art. Local only. ----
 docs/res/screenshots/*
 !docs/res/screenshots/HOWTO.md
+
+# research-room evidence (Game-from-ISO V3): never committed
+gd-game-*/research/
