@@ -24,7 +24,12 @@
             "chd"
           ]
         }
-      ]
+      ],
+      "check": {
+        "ids": [
+          "SLUS-21224"
+        ]
+      }
     },
     {
       "id": "gd02",
@@ -38,7 +43,12 @@
             "chd"
           ]
         }
-      ]
+      ],
+      "check": {
+        "ids": [
+          "415607E7"
+        ]
+      }
     },
     {
       "id": "gd03",
@@ -52,7 +62,12 @@
             "chd"
           ]
         }
-      ]
+      ],
+      "check": {
+        "ids": [
+          "SLUS-21586"
+        ]
+      }
     },
     {
       "id": "gd04",
@@ -66,7 +81,12 @@
             "chd"
           ]
         }
-      ]
+      ],
+      "check": {
+        "ids": [
+          "415607F7"
+        ]
+      }
     },
     {
       "id": "gd05",
@@ -80,7 +100,12 @@
             "chd"
           ]
         }
-      ]
+      ],
+      "check": {
+        "ids": [
+          "45410829"
+        ]
+      }
     },
     {
       "id": "gd06",
@@ -94,7 +119,12 @@
             "chd"
           ]
         }
-      ]
+      ],
+      "check": {
+        "ids": [
+          "41560819"
+        ]
+      }
     },
     {
       "id": "gd07",
@@ -108,7 +138,12 @@
             "chd"
           ]
         }
-      ]
+      ],
+      "check": {
+        "ids": [
+          "4156081A"
+        ]
+      }
     },
     {
       "id": "gd10",
@@ -122,7 +157,12 @@
             "chd"
           ]
         }
-      ]
+      ],
+      "check": {
+        "ids": [
+          "41560830"
+        ]
+      }
     }
   ],
   "games": [
@@ -143,7 +183,8 @@
         "{config}/gd-engine/gd01/*.json",
         "{local}/gd-engine/gd01/*.json",
         "{home}/Library/Application Support/gd-engine/gd01/*.json"
-      ]
+      ],
+      "console": "ps2"
     },
     {
       "id": "gd02",
@@ -163,7 +204,8 @@
         "{config}/gd-engine/gd02/*.json",
         "{local}/gd-engine/gd02/*.json",
         "{home}/Library/Application Support/gd-engine/gd02/*.json"
-      ]
+      ],
+      "console": "x360"
     },
     {
       "id": "gd03",
@@ -182,7 +224,8 @@
         "{config}/gd-engine/gd03/*.json",
         "{local}/gd-engine/gd03/*.json",
         "{home}/Library/Application Support/gd-engine/gd03/*.json"
-      ]
+      ],
+      "console": "ps2"
     },
     {
       "id": "gd04",
@@ -202,7 +245,8 @@
         "{config}/gd-engine/gd04/*.json",
         "{local}/gd-engine/gd04/*.json",
         "{home}/Library/Application Support/gd-engine/gd04/*.json"
-      ]
+      ],
+      "console": "x360"
     },
     {
       "id": "gd05",
@@ -222,7 +266,8 @@
         "{config}/gd-engine/gd05/*.json",
         "{local}/gd-engine/gd05/*.json",
         "{home}/Library/Application Support/gd-engine/gd05/*.json"
-      ]
+      ],
+      "console": "x360"
     },
     {
       "id": "gd06",
@@ -242,7 +287,8 @@
         "{config}/gd-engine/gd06/*.json",
         "{local}/gd-engine/gd06/*.json",
         "{home}/Library/Application Support/gd-engine/gd06/*.json"
-      ]
+      ],
+      "console": "x360"
     },
     {
       "id": "gd07",
@@ -262,7 +308,8 @@
         "{config}/gd-engine/gd07/*.json",
         "{local}/gd-engine/gd07/*.json",
         "{home}/Library/Application Support/gd-engine/gd07/*.json"
-      ]
+      ],
+      "console": "x360"
     },
     {
       "id": "gd10",
@@ -282,7 +329,8 @@
         "{config}/gd-engine/gd10/*.json",
         "{local}/gd-engine/gd10/*.json",
         "{home}/Library/Application Support/gd-engine/gd10/*.json"
-      ]
+      ],
+      "console": "x360"
     }
   ],
   "saves": [
@@ -337,6 +385,19 @@
       {
         "path": "{local}/gd-engine/gdul/logs"
       }
+    ],
+    "mods": [
+      {
+        "path": "{config}/gd-engine/gdul/custom_songs",
+        "if": "{config}/gd-engine/gdul/custom_songs"
+      },
+      {
+        "path": "{home}/Library/Application Support/gd-engine/gdul/custom_songs",
+        "if": "{home}/Library/Application Support/gd-engine/gdul/custom_songs"
+      },
+      {
+        "path": "{local}/gd-engine/gdul/custom_songs"
+      }
     ]
   },
   "actions": [
@@ -351,6 +412,12 @@
       "label": "Logs",
       "help": "One log per game from its last run, to send with a bug report.",
       "open": "logs"
+    },
+    {
+      "id": "mods",
+      "label": "Custom songs",
+      "help": "Songs you added for cross-game play (the Additive Music tool). Each game has its own subfolder.",
+      "open": "mods"
     }
   ],
   "exit_codes": {
@@ -362,11 +429,25 @@
     "allowed": false,
     "reason": "Each game has its own picture options (Enhanced Options: sharpening, film grain, colour, bloom, AI upscaling), and its graphics API can change between games in the same window, which ReShade doesn't follow."
   },
-  "requires": [
-    "start",
-    "start.linux",
-    "start.macos",
-    "exit_codes"
-  ],
-  "min": "0.90.0-beta.36"
+  "system": {
+    "windows": {
+      "graphics": {
+        "opengl": "3.3",
+        "vulkan": "1.1"
+      }
+    },
+    "linux": {
+      "glibc": "2.35",
+      "graphics": {
+        "opengl": "3.3",
+        "vulkan": "1.1"
+      }
+    },
+    "macos": {
+      "graphics": {
+        "opengl": "3.3",
+        "vulkan": "1.1"
+      }
+    }
+  }
 }
