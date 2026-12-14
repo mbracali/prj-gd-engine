@@ -573,7 +573,25 @@ void addGameNatives(FrontEnd& fe, const Disc& disc, TextureCache& textures) {
         if (!map || (!pak && !pakname)) return false;
         const uint32_t pk = pak ? pak->key : qbkey::key(pakname->str);
         (*current)[map->key] = pk;
-        if (map->key == K("zones")) fe.setZone(pk);
+        if (map->key == K("zones")) {
+            // A links-only zone has no pak of its own: z_soundcheck_cas (the
+            // Create-a-Rocker screens) is the Z_Soundcheck scene, linked only
+            // to z_soundcheck, so the room stays loaded and drawn [spec
+            // gd07_cas_scene.md: Room]. The scene is its first linked zone
+            // with a pak; asking for the missing pak had left the CAS screens
+            // with no room, no rocker (GD07_CAS_ZONE_LEGACY=1 keeps that).
+            uint32_t scene = pk;
+            if (pk != K("none") && !disc.exists("DATA/COMPRESSED/ZONES/" + qbkey::name(pk) + ".pak.xen") && !SDL_getenv("GD07_CAS_ZONE_LEGACY"))
+                if (const qb::Value* gz = v.global(K("GHZones")); gz && gz->st)
+                    if (const qb::Value* z = gz->st->find(pk); z && z->st)
+                        if (const qb::Value* links = z->st->find(K("zones")); links && links->arr)
+                            for (const qb::Value& l : links->arr->values)
+                                if (disc.exists("DATA/COMPRESSED/ZONES/" + qbkey::name(l.key) + ".pak.xen")) {
+                                    scene = l.key;
+                                    break;
+                                }
+            fe.setZone(scene);
+        }
         if (pk == K("none")) return true;
         auto load = [&](const std::string& path) {
             static const bool log = SDL_getenv("GD07_FLOWLOG") != nullptr;

@@ -217,8 +217,33 @@ void MenuObjects::load(Object& o) {
             return;
         }
     }
-    band::Member m = band::memberOf(globals_, o.name, *o.profile);
-    if (o.skeleton) m.skeleton = o.skeleton;
+    // A CAS appearance (build_band_member_from_appearance): a gh4 member,
+    // no instrument part, the frontend anims [I: as the songs' members].
+    band::Member m;
+    if (structOf(o.profile->find(K("appearance")))) {
+        if (!band::memberGh4(globals_, *o.profile, o.name, 0, 0, m)) {
+            SDL_Log("menu objects: %s: no model in the appearance", qbkey::name(o.name).c_str());
+            o.loadFailed = true;
+            return;
+        }
+    } else {
+        m = band::memberOf(globals_, o.name, *o.profile);
+    }
+    if (o.skeleton && !m.gh4) m.skeleton = o.skeleton;
+    // The frontend anim struct's pak (car_<gender>_generic_fe_anims) is no
+    // file of the disc: in the front end its clips are in the anim paks the
+    // front end keeps current (SetPakManCurrent: frontend_perm_anims and
+    // frontend_anims_guit1/guit2/sing/drum) [I: the rocker stood in its
+    // bind pose without them].
+    if (m.gh4) {
+        bool missing = false;
+        for (const std::string& path : m.animPaks) missing = missing || !disc_.exists(path);
+        if (missing) {
+            m.animPaks.clear();
+            for (const char* n : {"frontend_perm_anims", "frontend_anims_guit1", "frontend_anims_guit2", "frontend_anims_sing", "frontend_anims_drum"})
+                m.animPaks.push_back(std::string("DATA/COMPRESSED/PAK/") + n + ".pak.xen");
+        }
+    }
     if (auto model = band::cachedModel(disc_, m, "")) {
         place(o, std::move(model), m);
         return;
@@ -231,7 +256,8 @@ void MenuObjects::load(Object& o) {
     auto job = std::make_shared<ModelLoad>();
     job->member = m;
     ModelLoad* raw = job.get();
-    job->work = std::async(std::launch::async, [raw, snap, lib = lib_, d = &disc_, m] {
+    job->work = std::async(std::launch::async, [raw, snap, lib = lib_, d = &disc_, m, keep = o.profile] {
+        (void)keep;  // m.profile points into it (a gh4 member)
         std::string error;
         auto model = band::loadModel(*d, *snap, *lib, m, "", error);
         raw->error = error;
@@ -513,6 +539,31 @@ bool MenuObjects::member(qs::ScriptRun& run, Object& o, uint32_t method, qb::Str
         load(o);
         return true;
     }
+    // build_band_member_from_appearance {appearance lightgroup async ...}: the
+    // Create-a-Rocker character (cas_queue_build_new_character's frontend
+    // musician) from a CAS appearance, not a profile name [spec
+    // gd07_cas_scene.md: Character object]. The script's own body
+    // (BuildCASModel: modelbuilder_*) builds nothing here, so the rocker was
+    // never drawn; the port loads the appearance's model as the songs' gh4
+    // members (band::memberGh4) and then runs the script for its waits and
+    // tags. GD07_CAS_BUILD_LEGACY=1: the script alone.
+    static const bool casBuildLegacy = SDL_getenv("GD07_CAS_BUILD_LEGACY") != nullptr;
+    if (method == K("build_band_member_from_appearance") && !casBuildLegacy)
+        if (const qb::Struct* app = structOf(Vm::param(p, K("appearance")))) {
+            auto prof = std::make_shared<qb::Struct>();
+            auto flat = std::make_shared<qb::Struct>();
+            flatten(*app, *flat);
+            qb::Value av;
+            av.type = qb::Type::Struct;
+            av.st = flat;
+            Vm::set(*prof, K("appearance"), av);
+            if (const uint32_t lg = keyOf(Vm::param(p, K("lightgroup")))) o.lightGroup = lg;
+            retire(o);
+            o.profile = std::move(prof);
+            o.loadFailed = false;
+            load(o);
+            // (falls through: the script runs on the object below)
+        }
     if (method == K("anim_inittree")) {
         o.treeWanted = true;
         startAnim(o);

@@ -486,7 +486,19 @@ void MenuScene::addNatives() {
     });
     // ccam_domorph {<pose> [time] [motion]}: the camera moves to the pose
     // (at once without a time).
-    vm_.addNative("ccam_domorph", [this](Vm&, ScriptRun&, qb::Struct& p) {
+    vm_.addNative("ccam_domorph", [this](Vm&, ScriptRun& run, qb::Struct& args) {
+        // A bare `ccam_domorph` (no parameters) morphs to the calling script's
+        // own parameters: CameraCuts_HandCam_MenuTransition is called with the
+        // menu camera's pose (Pos Quat FOV time motion LockTo) and passes none
+        // on. Without it every hand-cam menu camera (the Create-a-Rocker
+        // screens' ui_customize_character_body_camera, the rocker select)
+        // never moved and the CAS screens kept the main-menu framing [I: the
+        // locals hold exactly the pose the standard control script passes as
+        // `{<...>}`]. GD07_DOMORPH_ARGS_LEGACY=1: no pose.
+        static const bool argsLegacy = SDL_getenv("GD07_DOMORPH_ARGS_LEGACY") != nullptr;
+        qb::Struct own;
+        if (args.items.empty() && !argsLegacy && !run.frames.empty() && run.frames.back().locals) own = *run.frames.back().locals;
+        qb::Struct& p = args.items.empty() && !argsLegacy ? own : args;
         Pose target;
         const bool ok = readPose(&p, target);
         if (SDL_getenv("GD07_SCENELOG")) {
