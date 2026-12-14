@@ -10,7 +10,7 @@ Original only captured up to the instrument screen (no guitar/drum/mic device in
 | Main menu bottom prompt | Extra "GAMEPADS" button (yellow) next to SELECT; original shows SELECT only | orig_t80 / ours_menu_33800 | 1 | S |
 | Main menu item 4 | Ours "ONLINE", original "Xbox LIVE" | same | 1 | S |
 | Main menu lighting | Original stage lights are blue/white/purple cycling, ours red; crowd/fire similar (probably time phase) | same | 1 | S |
-| Band Career (Single/Band/Training > Band) | Selecting BAND loops uistate_group_play <-> generic_alert_popup every 2.5 s, no way forward (fresh profile) | ours_qp.log (first attempt) / orig: not captured | 2 | M |
+| Band Career (Single/Band/Training > Band) — NOT A BUG (card 4 research: original also refuses 1 player; the 2.5 s loop was our bot pressing confirm). Left: 3 missing controller/mic natives pick the popup text (S) | Selecting BAND loops uistate_group_play <-> generic_alert_popup every 2.5 s, no way forward (fresh profile) | ours_qp.log (first attempt) / orig: not captured | 2 | M |
 | Instrument screen | Original greys out unavailable instruments and warns for guitar/mic; ours selectable (keyboard) - behaviour w/o controller differs | orig_qpA2/qpB4 / ours: setlist reached with keyboard | 1 | S |
 | Load times | Boot to main menu ~34 s (movies not skippable except by key); career "create rocker" 3-4 s screens with 26 fps dips (flow switches) | ours logs | 1 | M |
 | Missing loading-screen images | log: `LOADINGSCREENS/*.img.xen not on the disc` for every state (mainmenu, play_song, gameplay, etc.) | ours logs | 2 (loading backdrops likely blank) | M |
