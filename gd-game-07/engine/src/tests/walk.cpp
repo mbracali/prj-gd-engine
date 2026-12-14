@@ -1029,10 +1029,22 @@ Walk::Walk(const std::string& name) : name_(name) {
         // Require Strum off and a virtual Xbox pad plugged in (its sticks:
         // an analog whammy at rest). The frets alone hit the notes and the
         // Whammy key bends a held sustain (App::walkKeyBot plays it).
+        // World Tour's flow (the qp4 walk's): the main menu's QUICKPLAY is the
+        // second item (Down twice was GH3's order and reached MULTIPLAYER's
+        // Select Controller), then game mode, instrument, set list, difficulty.
+        // The menus are driven with the keyboard's own keys (Down, Enter).
         steps_ = boot;
-        steps_.push_back({"main_menu_fs", {"xpad_attach", "keyboard_p1", "keyboard_nostrum", D, D, C}, 10000});
-        steps_.push_back({"quickplay_select_difficulty_fs", {C}, 20000});
-        steps_.push_back({"quickplay_setlist_fs", {C}, 20000});
+        steps_.push_back({"main_menu_fs", {"xpad_attach", "keyboard_p1", "keyboard_nostrum", "wait", "wait", "wait", "wait", "wait",
+                                           "key:Down", "wait", "key:Return"}, 10000});
+        steps_.push_back({"uistate_game_mode", {"wait", "wait", "key:Return"}, 20000});
+        steps_.push_back({"uistate_select_instrument", {"wait", "wait", "shot:kb_instrument@", "wait", "key:Return"}, 20000});
+        steps_.push_back({"UIstate_setlist_prompt", {"wait", "wait", "wait", "key:Return"}, 20000, true});
+        steps_.push_back({"UIstate_double_bass_popup", {"wait", "wait", "wait", "key:Return"}, 20000, true});
+        steps_.push_back({"uistate_setlist", {"wait", "wait", "wait", "wait", "wait", "wait", "wait", "wait", D, "wait", C, "wait", "wait", "key:Return"}, 20000});
+        steps_.push_back({"UIstate_setlist_prompt", {"wait", "wait", "wait", C}, 20000, true});
+        steps_.push_back({"UIstate_double_bass_popup", {"wait", "wait", "wait", C}, 20000, true});
+        steps_.push_back({"uistate_setlist", {"wait", "wait", "wait", "wait", "wait", "wait", "wait", "wait", D, "wait", C, "wait", "wait", "key:Return"}, 20000, true});
+        steps_.push_back({"uistate_select_difficulty", {"wait", "wait", "wait", "wait", "key:Return"}, 20000});
         steps_.push_back({"song", {}, 30000});
         steps_.push_back({"song_over", {"check:keyplay"}, 600000});
     } else if (name == "stickyaxis") {

@@ -301,6 +301,23 @@ Element* UiSystem::resolve(const qb::Value* v) const {
     return nullptr;
 }
 
+// [I] obj_spawnscript of a script already running on that object: the second
+// request is ignored, the first copy keeps running (docs/spec/gd07_spawnscript_dup.md;
+// binary UNKNOWN, inferred from the game-mode screen's double band-mode poll).
+// GD07_SPAWN_DUP_LEGACY=1: every request spawns a new copy (the old behaviour).
+static bool spawnDupLegacy() {
+    static const bool on = [] { const char* v = SDL_getenv("GD07_SPAWN_DUP_LEGACY"); return v && *v && *v != '0'; }();
+    return on;
+}
+
+// Whether `script` already runs on element `obj` (not counting the asking run itself).
+static bool spawnedOn(qs::Vm& vm, const qs::ScriptRun& self, uint32_t script, uint32_t obj) {
+    if (spawnDupLegacy()) return false;
+    for (const auto& r : vm.runs())
+        if (r && r.get() != &self && !r->finished && !r->handler && r->object == obj && r->name == script) return true;
+    return false;
+}
+
 static bool materialLegacy() {
     static const bool on = SDL_getenv("GD07_UI_MATERIAL_LEGACY") != nullptr;
     return on;
@@ -2413,6 +2430,7 @@ bool UiSystem::member(qs::ScriptRun& run, uint32_t obj, uint32_t method, qb::Str
             if (it.name == 0 && (it.value.type == qb::Type::Key || it.value.type == qb::Type::KeyPtr)) scr = it.value.key;
         if (!scr) return false;
         qb::Struct args;
+        if (spawnedOn(vm_, run, scr, e->id)) return true;  // [I] first copy wins
         if (const qb::Value* ps = qs::Vm::param(p, K("params")); ps && ps->st) args = *ps->st;
         const uint32_t id = vm_.spawnOn(scr, args, e->id);
         if (id && method == K("obj_spawnscriptnow")) vm_.runNow(id);
@@ -2545,6 +2563,7 @@ bool UiSystem::member(qs::ScriptRun& run, uint32_t obj, uint32_t method, qb::Str
             if (!it.name && (it.value.type == qb::Type::Key || it.value.type == qb::Type::KeyPtr) && !script) script = it.value.key;
         if (!e || !script) return false;
         qb::Struct params;
+        if (spawnedOn(vm_, run, script, e->id)) return true;  // [I] first copy wins
         if (const qb::Value* ps = qs::Vm::param(*in, K("params")); ps && ps->st) params = *ps->st;
         const uint32_t id = vm_.spawnOn(script, params, e->id);
         if (id && method == K("Obj_SpawnScriptNow")) vm_.runNow(id);
