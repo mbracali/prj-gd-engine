@@ -6,7 +6,35 @@ body:
     id: game
     attributes:
       label: Game
-      options: [Guitar Hero 1, Guitar Hero 2, Guitar Hero 80s, Rock Band 1, Game Launcher]
+      options:
+        - "Guitar Hero"
+        - "Guitar Hero II"
+        - "Guitar Hero Encore: Rocks the 80s"
+        - "Guitar Hero III: Legends of Rock"
+        - "Rock Band"
+        - "Guitar Hero: Aerosmith"
+        - "Guitar Hero World Tour"
+        - "Rock Band 2"
+        - "The Beatles: Rock Band"
+        - "Guitar Hero: Metallica"
+        - "Guitar Hero: Smash Hits"
+        - "Guitar Hero 5"
+        - "Lego Rock Band"
+        - "Band Hero"
+        - "Guitar Hero: Van Halen"
+        - "Green Day: Rock Band"
+        - "Guitar Hero: Warriors of Rock"
+        - "Rock Band 3"
+        - "Rock Band 4"
+        - "Guitar Hero: On Tour"
+        - "Guitar Hero On Tour: Decades"
+        - "Guitar Hero On Tour: Modern Hits"
+        - "Band Hero (DS)"
+        - "Rock Band Unplugged"
+        - "DJ Hero"
+        - "DJ Hero 2"
+        - "Guitar Hero Live"
+        - "Guitar Dream Universal Launcher"
     validations:
       required: true
   - type: textarea
