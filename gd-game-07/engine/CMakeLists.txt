@@ -43,6 +43,7 @@ target_sources(gd07 PRIVATE
   src/audio/xma_stream.cpp
   src/data/anim.cpp
   src/data/band.cpp
+  src/data/cas_composite.cpp
   src/data/disc.cpp
   src/data/font.cpp
   src/data/fsb.cpp

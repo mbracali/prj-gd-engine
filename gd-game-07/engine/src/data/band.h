@@ -84,6 +84,27 @@ struct Member {
         int count = 0;  // components written (x.. ; 3: w keeps the material's)
     };
     std::vector<MatValue> matValues;
+    // Cap composites (spec 8, 10-13), the build's last step: a new image for
+    // `material`'s `baseTex` texture of `part`, the layers drawn over it in
+    // order (base, pre_layer, layers, post_layer).
+    struct CapLayer {
+        std::string texture;      // .img path ("" with text: a font layer, not drawn [I])
+        uint32_t textureKey = 0;  // the data's checksum of it (the descs hold keys)
+        bool text = false;
+        uint8_t r = 250, g = 250, b = 250, a = 255;  // color_lookup_table diffuse RGB, a% x 2.55
+        int flags = 0;                                // 4 colour through texture alpha, 8/16 mirror X/Y
+        float xTrans = 0, yTrans = 0;                 // percent x 0.01
+        float xScale = 1, yScale = 1;                 // 1 / (percent x 0.01)
+        float rot = 0, xSkew = 0, ySkew = 0;          // x 0.001, x 0.01, x 0.01
+        bool transform = false;                       // `layers` entries (pre/post layers: none)
+    };
+    struct Cap {
+        uint32_t part = 0, material = 0;
+        std::string baseTex;
+        uint32_t baseKey = 0;  // the data's checksum of base_tex
+        std::vector<CapLayer> layers;
+    };
+    std::vector<Cap> caps;
 };
 
 // The band of a one-player song in `zone` (create_band with

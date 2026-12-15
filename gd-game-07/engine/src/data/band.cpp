@@ -14,6 +14,7 @@
 #include <exception>
 #include <stdexcept>
 
+#include "data/cas_composite.h"
 #include "data/disc.h"
 #include "data/inflate.h"
 #include "data/pak.h"
@@ -35,6 +36,17 @@ uint32_t keyOf(const qb::Value* v) {
 
 std::string strOf(const qb::Value* v) {
     return v && (v->type == qb::Type::String || v->type == qb::Type::WString) ? v->str : std::string();
+}
+
+// A path the data holds as a string or as a checksum key (its name when known).
+std::string pathOf(const qb::Value* v) {
+    if (const uint32_t k = keyOf(v)) return qbkey::names().get(k);
+    return strOf(v);
+}
+uint32_t pathKeyOf(const qb::Value* v) {
+    if (const uint32_t k = keyOf(v)) return k;
+    const std::string s = strOf(v);
+    return s.empty() ? 0 : qbkey::key(s);
 }
 
 const qb::Struct* structOf(const qb::Value* v) { return v && v->type == qb::Type::Struct && v->st ? v->st.get() : nullptr; }
@@ -313,7 +325,7 @@ std::string qbText(const qb::Value& v, int depth = 0) {
 // material2, ...). Integer channels / 255, floats as they are.
 void casMaterials(const Globals& g, const qb::Struct& app, Member& m) {
     static const bool log = std::getenv("GD07_CASMATLOG") != nullptr;
-    m.texSwaps.clear(), m.matValues.clear();
+    m.texSwaps.clear(), m.matValues.clear(), m.caps.clear();
     if (std::getenv("GD07_CHAR_MAT_LEGACY")) return;
     struct PartDesc {
         uint32_t part;
@@ -344,6 +356,10 @@ void casMaterials(const Globals& g, const qb::Struct& app, Member& m) {
         if (!pd.desc) continue;
         const qb::Value* sh = g.field(*pd.desc, K("shader"));
         const qb::Struct* shader = sh ? structOf(sh->type == qb::Type::KeyPtr ? g.find(sh->key) : sh) : nullptr;
+        // No `shader`: the default mapping, the skin shader's (spec 9;
+        // clothing and instruments). GD07_CAS_CAPS_LEGACY=1: none (card 25b).
+        static const bool noDefault = std::getenv("GD07_CAS_CAPS_LEGACY") != nullptr;
+        if (!sh && !noDefault) shader = globalStruct(g, K("cas_shader_skin"));
         const qb::Struct* maps = shader ? structOf(g.field(*shader, K("variable_mappings"))) : nullptr;
         // The groups: material_groups (by desc_id, else material1, ...), else each of `materials`.
         std::vector<std::pair<uint32_t, std::vector<uint32_t>>> groups;
@@ -403,6 +419,61 @@ void casMaterials(const Globals& g, const qb::Struct& app, Member& m) {
         apply(structOf(g.field(*pd.desc, K("set_materials"))), false, "desc set_materials");
         apply(structOf(pd.inst->find(K("set_materials"))), false, "set_materials");
         apply(structOf(pd.inst->find(K("chosen_materials"))), true, "chosen_materials");
+    }
+    // Cap composites (spec 8, 10-13): the part instance's cap entries.
+    if (std::getenv("GD07_CAS_CAPS_LEGACY")) return;
+    auto num = [&](const qb::Struct& st, const char* k, float def) {
+        const qb::Value* v = g.field(st, K(k));
+        return v && (v->type == qb::Type::Int || v->type == qb::Type::Float) ? v->number() : def;
+    };
+    for (const PartDesc& pd : parts) {
+        const qb::Value* cv = pd.inst->find(K("cap"));
+        if (!cv || cv->type != qb::Type::Array || !cv->arr) continue;
+        for (const qb::Value& ce : cv->arr->values) {
+            const qb::Struct* c = structOf(&ce);
+            if (!c) continue;
+            Member::Cap cap;
+            cap.part = pd.part, cap.material = keyOf(g.field(*c, K("material"))), cap.baseTex = pathOf(g.field(*c, K("base_tex")));
+            cap.baseKey = pathKeyOf(g.field(*c, K("base_tex")));
+            if (!cap.material || cap.baseTex.empty()) continue;
+            Member::CapLayer base;  // white 255,255,255,255, no transform (spec 10)
+            base.texture = cap.baseTex, base.textureKey = cap.baseKey, base.r = base.g = base.b = 255, base.flags = 32;
+            cap.layers.push_back(base);
+            for (const char* list : {"pre_layer", "layers", "post_layer"}) {
+                const qb::Value* lv = g.field(*c, K(list));
+                if (!lv || lv->type != qb::Type::Array || !lv->arr) continue;
+                for (const qb::Value& le : lv->arr->values) {
+                    const qb::Struct* l = structOf(&le);
+                    if (!l) continue;
+                    Member::CapLayer L;
+                    L.texture = pathOf(g.field(*l, K("texture")));
+                    L.textureKey = pathKeyOf(g.field(*l, K("texture")));
+                    L.text = g.field(*l, K("font")) || g.field(*l, K("text"));
+                    if (const qb::Value* col = g.field(*l, K("color")); col && lookup) {
+                        const qb::Struct* cs = structOf(g.field(*lookup, keyOf(col)));
+                        const qb::Value* d = cs ? g.field(*cs, K("diffuse")) : nullptr;
+                        if (d && d->type == qb::Type::Array && d->arr && d->arr->values.size() >= 3) {
+                            uint8_t* rgb[3] = {&L.r, &L.g, &L.b};
+                            for (int k = 0; k < 3; ++k) *rgb[k] = uint8_t(std::clamp(int(d->arr->values[size_t(k)].number()), 0, 255));
+                        } else
+                            SDL_Log("band: %s: cap layer colour %s: no diffuse", m.profileName.c_str(), qbkey::names().get(keyOf(col)).c_str());
+                    }
+                    L.a = uint8_t(std::clamp(int(num(*l, "a", 100) * 2.55f), 0, 255));
+                    L.flags = int(num(*l, "flags", 0));
+                    L.transform = std::strcmp(list, "layers") == 0;
+                    L.xTrans = num(*l, "x_trans", 0) * 0.01f, L.yTrans = num(*l, "y_trans", 0) * 0.01f;
+                    const float xs = num(*l, "x_scale", 100), ys = num(*l, "y_scale", 100);
+                    L.xScale = xs != 0 ? 1.0f / (xs * 0.01f) : 0, L.yScale = ys != 0 ? 1.0f / (ys * 0.01f) : 0;
+                    L.rot = num(*l, "rot", 0) * 0.001f, L.xSkew = num(*l, "x_skew", 0) * 0.01f, L.ySkew = num(*l, "y_skew", 0) * 0.01f;
+                    if (L.texture.empty() && !L.text) continue;
+                    cap.layers.push_back(std::move(L));
+                }
+            }
+            if (log)
+                SDL_Log("casmat %s: %s cap %s on %s: %zu layers", m.profileName.c_str(), qbkey::names().get(pd.part).c_str(), cap.baseTex.c_str(),
+                        qbkey::names().get(cap.material).c_str(), cap.layers.size());
+            m.caps.push_back(std::move(cap));
+        }
     }
 }
 
@@ -1061,6 +1132,106 @@ std::shared_ptr<const std::unordered_map<uint32_t, gh3tex::Texture>> globalModel
     return cache;
 }
 
+// Cap composites (docs/spec/gd07_cas_materials.md 8, 10-13), after the
+// texture swaps: per cap, its base texture (as the material holds it) and
+// its layers' .img files from the CAS paks composited into a new RGBA8
+// image, which replaces the base texture in that material of that part.
+void applyCasCaps(const Disc& disc, const CasArchive& cas, Model& model, const std::string& who) {
+    static const bool log = std::getenv("GD07_CASMATLOG") != nullptr;
+    auto slashed = [](std::string s) {
+        std::replace(s.begin(), s.end(), '/', '\\');
+        return s;
+    };
+    std::unordered_map<uint32_t, gh3tex::Texture> imgs;  // layer images by the path's key
+    auto layerTex = [&](const std::string& path, uint32_t rawKey) -> const gh3tex::Texture* {
+        if (rawKey)
+            if (auto it = imgs.find(rawKey); it != imgs.end()) return &it->second;
+        std::string img = slashed(path);
+        if (const size_t dot = img.find_last_of('.'); dot != std::string::npos && img.find('\\', dot) == std::string::npos) img.resize(dot);
+        img += ".img";
+        const uint32_t k = qbkey::key(img);
+        if (auto it = imgs.find(k); it != imgs.end()) return &it->second;
+        const CasEntry* e = rawKey ? cas.byFull(rawKey) : nullptr;
+        if (!e) e = cas.byFull(k);
+        if (!e) {
+            const std::string base = img.substr(img.find_last_of('\\') == std::string::npos ? 0 : img.find_last_of('\\') + 1);
+            e = cas.img(qbkey::key(base.substr(0, base.find('.'))));
+        }
+        if (!e) return nullptr;
+        try {
+            gh3tex::Texture t = gh3tex::decodeImg(CasArchive::read(disc, *e));
+            if (!t.supported || t.levels.empty()) return nullptr;
+            return &imgs.emplace(rawKey ? rawKey : k, std::move(t)).first->second;
+        } catch (const std::exception& ex) {
+            SDL_Log("band: %s: cap layer %s: %s", who.c_str(), path.c_str(), ex.what());
+            return nullptr;
+        }
+    };
+    int capNo = 0;
+    for (const Member::Cap& cap : model.member.caps) {
+        ++capNo;
+        // The base texture: the path's key as the material holds it ('\' or '/').
+        uint32_t baseKey = 0;
+        for (uint32_t k : {cap.baseKey, qbkey::key(cap.baseTex), qbkey::key(slashed(cap.baseTex))}) {
+            for (const Part& p : model.parts)
+                if (p.casPart == cap.part)
+                    for (const scene::Material& mat : p.scene.materials)
+                        if (mat.key == cap.material && std::find(mat.textures.begin(), mat.textures.end(), k) != mat.textures.end()) baseKey = k;
+            if (baseKey) break;
+        }
+        const gh3tex::Texture* base = nullptr;
+        if (baseKey)
+            if (auto it = model.textures.find(baseKey); it != model.textures.end()) base = &it->second;
+        if (!base) {
+            std::string have;
+            for (const Part& p : model.parts)
+                if (p.casPart == cap.part)
+                    for (const scene::Material& mat : p.scene.materials) {
+                        have += " " + qbkey::names().get(mat.key) + (mat.key == cap.material ? "*[" : "[");
+                        for (uint32_t t : mat.textures) have += " " + qbkey::names().get(t);
+                        have += "]";
+                    }
+            SDL_Log("band: %s: cap %s on %s: %s (part has%s)", who.c_str(), cap.baseTex.c_str(), qbkey::names().get(cap.material).c_str(),
+                    !baseKey ? "the material does not use that texture" : "the texture is not loaded", have.c_str());
+            continue;
+        }
+        std::vector<cascomp::Layer> layers;
+        for (size_t i = 0; i < cap.layers.size(); ++i) {
+            const Member::CapLayer& cl = cap.layers[i];
+            cascomp::Layer L;
+            L.tex = i == 0 ? base : cl.text ? nullptr : layerTex(cl.texture, cl.textureKey);
+            if (!L.tex) {
+                SDL_Log("band: %s: cap layer %s: %s", who.c_str(), cl.texture.c_str(), cl.text ? "a font layer (not drawn)" : "no such image in the CAS paks");
+                continue;
+            }
+            L.r = cl.r, L.g = cl.g, L.b = cl.b, L.a = cl.a, L.flags = cl.flags, L.transform = cl.transform;
+            L.xTrans = cl.xTrans, L.yTrans = cl.yTrans, L.xScale = cl.xScale, L.yScale = cl.yScale;
+            L.rot = cl.rot, L.xSkew = cl.xSkew, L.ySkew = cl.ySkew;
+            layers.push_back(L);
+        }
+        gh3tex::Texture out;
+        std::string error;
+        if (!cascomp::composite(*base, layers, out, error)) {
+            SDL_Log("band: %s: cap %s: %s", who.c_str(), cap.baseTex.c_str(), error.c_str());
+            continue;
+        }
+        const uint32_t newKey = qbkey::key("cap:" + who + ":" + std::to_string(capNo) + ":" + cap.baseTex);
+        out.key = newKey;
+        const int w = out.width, h = out.height;
+        model.textures.insert_or_assign(newKey, std::move(out));
+        int slots = 0;
+        for (Part& p : model.parts)
+            if (p.casPart == cap.part)
+                for (scene::Material& mat : p.scene.materials)
+                    if (mat.key == cap.material)
+                        for (uint32_t& tk : mat.textures)
+                            if (tk == baseKey) tk = newKey, ++slots;
+        if (log)
+            SDL_Log("casmat %s: cap %s on %s: %zu layers -> %dx%d (%d slots)", who.c_str(), cap.baseTex.c_str(), qbkey::names().get(cap.material).c_str(),
+                    layers.size(), w, h, slots);
+    }
+}
+
 // The CAS material steps of a gh4 rocker's build, once, after its meshes
 // (docs/spec/gd07_cas_materials.md 1-5; Member::texSwaps, matValues).
 // Texture swap: the `replace` path's key in the target part's meshes'
@@ -1127,6 +1298,7 @@ void applyCasMaterials(const Disc& disc, const CasArchive& cas, Model& model, co
             SDL_Log("band: %s: texture swap %s: %s", who.c_str(), sw.with.c_str(), ex.what());
         }
     }
+    applyCasCaps(disc, cas, model, who);
     if (m.matValues.empty()) return;
     const std::shared_ptr<const matlib::Library> lib = gh3shader::library(disc);
     // A constant's register: the template's Default pixel shader, else its vertex shader.
@@ -1165,7 +1337,16 @@ void applyCasMaterials(const Disc& disc, const CasArchive& cas, Model& model, co
                     SDL_Log("casmat %s: %s %s -> %c%d", who.c_str(), qbkey::names().get(mat.key).c_str(), qbkey::names().get(mv.var).c_str(), pixel ? 'B' : 'A', r);
             }
         }
-        if (!done) SDL_Log("band: %s: %s: no material of %s takes it", who.c_str(), qbkey::names().get(mv.var).c_str(), qbkey::names().get(mv.part).c_str());
+        if (!done) {
+            std::string have;
+            for (const Part& p : model.parts)
+                if (p.casPart == mv.part)
+                    for (const scene::Material& mat : p.scene.materials) have += " " + qbkey::names().get(mat.key);
+            std::string want;
+            for (uint32_t k : mv.materials) want += " " + qbkey::names().get(k);
+            SDL_Log("band: %s: %s: no material of %s takes it (wants%s; has%s)", who.c_str(), qbkey::names().get(mv.var).c_str(),
+                    qbkey::names().get(mv.part).c_str(), want.c_str(), have.c_str());
+        }
     }
 }
 
