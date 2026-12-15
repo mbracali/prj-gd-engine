@@ -19,6 +19,7 @@
 #include "render/gh3_shader.h"
 #include "render/hitch.h"
 #include "render/renderer.h"
+#include "render/texture_cache.h"
 #include "render/venue_stage.h"
 #include "render/venue_view.h"
 #include "script/globals.h"
@@ -459,6 +460,25 @@ void MenuScene::addNatives() {
             return true;
         });
     }
+    // ReplaceTexture {src = <.img> dest_tex_dict_assetname dest_tex_dict_assetcontext
+    // dest_tex_dict_texturename}: the zone's texture shows the picture instead.
+    // The gig board's posters (z_board_room's Gig_poster_small_NN.dds) get each
+    // tier's poster art this way, else they drew as their blank placeholder
+    // cards [C script replace_texture_on_gig_posters; card 13]. The other form
+    // (src_tex_dict_*: the band logo onto a venue dictionary) is not done here.
+    // GD07_POSTER_LEGACY=1: no replacement (the blank cards).
+    static const bool posterLegacy = [] { const char* v = SDL_getenv("GD07_POSTER_LEGACY"); return v && *v && *v != '0'; }();
+    if (!posterLegacy)
+        vm_.addNative("ReplaceTexture", [this](Vm&, ScriptRun&, qb::Struct& p) {
+            const qb::Value* src = Vm::param(p, K("src"));
+            const qb::Value* dst = Vm::param(p, K("dest_tex_dict_texturename"));
+            if (!src || !dst || !src->key || !dst->key) return true;
+            replaced_[dst->key] = src->key;
+            if (SDL_getenv("GD07_SCENELOG"))
+                SDL_Log("menu scene: ReplaceTexture %s <- %s%s", qbkey::name(dst->key).c_str(), qbkey::name(src->key).c_str(),
+                        ui_.textures().find(src->key) ? "" : " (picture not loaded)");
+            return true;
+        });
     // EnableLightGroup / DisableLightGroup {name = group}: the store's
     // Guitar_Center_Band lights on the shadow character (monitor_store_shadow_character) [C scripts].
     vm_.addNative("EnableLightGroup", [this](Vm&, ScriptRun&, qb::Struct& p) {
@@ -663,6 +683,13 @@ void MenuScene::drawUiViewports(Canvas& c, gfx::RenderDevice& dev) {
         if (!live.count(tex)) view_->setOverride(tex, gfx::TextureId{});
 }
 
+void MenuScene::applyReplacedTextures() {
+    // Each frame (a new view of the zone starts without them); a picture not
+    // loaded yet (its pak still on its way) keeps the zone's own texture.
+    for (const auto& [dest, src] : replaced_)
+        if (!uiTargets_.count(dest)) view_->setOverride(dest, ui_.textures().find(src));
+}
+
 void MenuScene::update(double dtMs) {
     clockMs_ += dtMs;
     if (t_ < duration_) t_ = std::min(duration_, t_ + dtMs);
@@ -788,6 +815,7 @@ void MenuScene::draw(Canvas& c) {
     gfx::RenderDevice& dev = c.renderer().device();
     objects_->prepareFrame(dev);
     drawUiViewports(c, dev);
+    applyReplacedTextures();
     shadowPass(dev);
     const bool fx = fxReady_ && fx_.begin();
     VenueView::jitterX = VenueView::jitterY = 0;  // a song's Enhanced TAA jitter (statics)

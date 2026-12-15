@@ -151,6 +151,8 @@ public:
     UiSystem(qs::Vm& vm, const Disc& disc, TextureCache& textures, gfx::RenderDevice& device);
     ~UiSystem();
     void addNatives();
+    // The UI's texture cache (the menus' .img pictures by key).
+    TextureCache& textures() const { return tex_; }
     // The texture-slot movies' natives (ui_movies.cpp), after the game's stubs.
     void addMovieNatives();
     void update(double dtMs);

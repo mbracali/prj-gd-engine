@@ -132,6 +132,11 @@ private:
     // target per overridden zone texture, drawn each frame before the zone.
     std::unordered_map<uint32_t, gfx::TargetId> uiTargets_;  // zone texture -> target
     void drawUiViewports(Canvas& c, gfx::RenderDevice& dev);
+    // ReplaceTexture {src = <.img> dest_tex_dict_texturename = <zone texture>}:
+    // the zone's texture drawn with the UI picture instead (the gig board's
+    // poster art on Gig_poster_small_NN.dds) [C script replace_texture_on_gig_posters].
+    std::unordered_map<uint32_t, uint32_t> replaced_;  // zone texture -> .img key
+    void applyReplacedTextures();
     void shadowPass(gfx::RenderDevice& dev);
     void releaseGpu();
 };
