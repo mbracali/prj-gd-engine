@@ -9,6 +9,7 @@
 #include <atomic>
 #include <cmath>
 #include <cstddef>
+#include <cstdio>
 #include <cstdlib>
 #include <cstring>
 #include <exception>
@@ -94,6 +95,13 @@ void setShadowGlobals(Globals& g, const DynamicShadow& s, const gfx::Mat4& view)
     else g.set(kRegShadowLevel, 1.0f - s.intensity, s.intensity, 1.0f - s.intensity, s.intensity);
     if (!levelLegacy) g.set(kRegShadowDir, s.dirToLight[0], s.dirToLight[1], s.dirToLight[2], 0);
     g.set(kRegShadowMapSize, s.size[0], s.size[1], 1.0f / s.size[0], 1.0f / s.size[1]);
+    // Development aid (card 24c): the WT character receivers also gate the shadow by a smoothstep of
+    // dot(normal, g_shadowDirWorldSpace) over c117.z..w (g_lightMapOverlayScale in the constant
+    // table); the port never sets c117, so with z = w = 0 that becomes a hard step. Value UNKNOWN.
+    if (const char* nl = SDL_getenv("GD07_SHADOW_NL")) {
+        float z = 0, w = 0;
+        if (std::sscanf(nl, "%f,%f", &z, &w) == 2) g.set(117, 0, 0, z, w);
+    }
 }
 
 gfx::ProgramDesc programDesc(const xenos::Program& p, const std::string& name, bool clipZeroToOne) {
