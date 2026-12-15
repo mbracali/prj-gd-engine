@@ -9,6 +9,7 @@
 #include <cmath>
 #include <cstddef>
 #include <cstdlib>
+#include <cstdio>
 #include <cstring>
 #include <set>
 
@@ -238,6 +239,19 @@ int BandView::add(gfx::RenderDevice& dev, const band::Model& model, std::string&
         }
     }
     stats_.textures += tex.size();
+    // Development aid: GD07_TEXDUMP=<hex key> writes that texture's top level
+    // (PC blocks / texels as stored) to GD07_TEXDUMP_DIR/<key>_<w>x<h>_<fmt>.bin.
+    if (const char* want = SDL_getenv("GD07_TEXDUMP"))
+        for (const auto& [key, t] : model.textures)
+            if (key == uint32_t(std::strtoul(want, nullptr, 16)) && !t.levels.empty()) {
+                const char* dir = SDL_getenv("GD07_TEXDUMP_DIR");
+                char path[512];
+                std::snprintf(path, sizeof path, "%s/%08x_%dx%d_%s.bin", dir ? dir : ".", key, t.width, t.height, t.sourceFormat.c_str());
+                if (std::FILE* f = std::fopen(path, "wb")) {
+                    std::fwrite(t.levels[0].data(), 1, t.levels[0].size(), f);
+                    std::fclose(f);
+                }
+            }
     std::vector<uint32_t> idx;
     for (const band::Part& part : model.parts) {
         const scene::Scene& sc = part.scene;
@@ -292,10 +306,23 @@ int BandView::add(gfx::RenderDevice& dev, const band::Model& model, std::string&
                 out.stencil = (mat->cc & 0x80) ? -1 : int8_t(mat->dc & 1);
                 if (std::getenv("GD07_BANDMATLOG")) {
                     static std::set<uint32_t> seenM;
-                    if (seenM.insert(mat->key).second)
-                        SDL_Log("bandmat: %s shader %s d8 %u cc 0x%x dc %u d0 0x%x d4 %.4f e8 0x%x ec 0x%x f0 0x%x c8 0x%x", qbkey::name(mat->key).c_str(),
+                    if (seenM.insert(mat->key).second) {
+                        std::string tl;
+                        for (uint32_t k : mat->textures) {
+                            auto t = model.textures.find(k);
+                            tl += " " + qbkey::name(k) + (t == model.textures.end() ? std::string("(missing)")
+                                                                                     : "(" + t->second.sourceFormat + " u" + std::to_string(t->second.usage) + " " +
+                                                                                           std::to_string(t->second.width) + "x" + std::to_string(t->second.height) + ")");
+                        }
+                        SDL_Log("bandmat: [%s] %s shader %s d8 %u cc 0x%x dc %u d0 0x%x d4 %.4f e8 0x%x ec 0x%x f0 0x%x c8 0x%x verts %zu tex%s",
+                                model.member.profileName.c_str(), qbkey::name(mat->key).c_str(),
                                 lib_ && lib_->find(mat->shader) ? lib_->find(mat->shader)->name.c_str() : "?", mat->d8, mat->cc, mat->dc, mat->d0, mat->d4, mat->e8,
-                                mat->ec, mat->f0, mat->c8);
+                                mat->ec, mat->f0, mat->c8, m.positions.size(), tl.c_str());
+                        for (size_t ci = 0; ci < mat->constsA.size(); ++ci)
+                            SDL_Log("bandmat:   A%zu (%.3f %.3f %.3f %.3f)", ci, mat->constsA[ci][0], mat->constsA[ci][1], mat->constsA[ci][2], mat->constsA[ci][3]);
+                        for (size_t ci = 0; ci < mat->constsB.size(); ++ci)
+                            SDL_Log("bandmat:   B%zu (%.3f %.3f %.3f %.3f)", ci, mat->constsB[ci][0], mat->constsB[ci][1], mat->constsB[ci][2], mat->constsB[ci][3]);
+                    }
                 }
                 // 823DC180: the blend from +0xd8 alone (+0xcc & 8 is cull none, which
                 // the band always is); +0xcc & 0x40 turns the alpha test off [C].
