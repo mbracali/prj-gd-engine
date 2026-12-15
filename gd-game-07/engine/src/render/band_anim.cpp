@@ -590,6 +590,9 @@ bool Animator::init(const Setup& s, std::string& error) {
                 continue;
             }
             const uint32_t key = anims ? keyOf(anims->find(model_->member.object)) : 0;
+            if (std::getenv("GD07_ANIMLOG"))  // development aid: each clip's entry for this member
+                SDL_Log("anim: role %d playclip %s at %.0f ms: %s%s", int(role_), qbkey::name(clipKey).c_str(), tv->number(),
+                        key ? qbkey::name(key).c_str() : "(no entry)", key && key != K("none") && !model_->clip(key) ? " (clip not loaded)" : "");
             if (!key || key == K("none")) continue;
             Mocap mc;
             mc.key = key;
@@ -663,8 +666,30 @@ bool Animator::init(const Setup& s, std::string& error) {
     if (std::getenv("GD07_ANIMLOG"))
         SDL_Log("anim: role %d: %zu mocap clips, facial_anims %s, anim_set %s", int(role_), mocaps_.size(), qbkey::name(facialAnims_).c_str(),
                 qbkey::name(keyOf(animProfile() ? animProfile()->find(K("anim_set")) : nullptr)).c_str());
-    if (drumLoop) playClip(drumKey, 0, true, t0);
-    else bodyIteration(t0);
+    // Card 23 (owner: the drummer's arms do not move in Dammit): a song that
+    // gives the drummer no mocap clip (Dammit: none of its 12 Band_PlayClip
+    // clips has a drummer entry) left him on the NoTempo loop for the whole
+    // song (14-19 cm/s of hand motion against 60-155 cm/s on his tempo
+    // loops). Such a drummer now plays his anim_set's tempo idle loops
+    // (l_drum_loops_standard_anims_set: Drum_Andy_StandardLP_<stance>_<075|100|120>_01,
+    // picked by the song tempo like the other members' idles), the NoTempo
+    // loop only when the set has no clip for him [I: a guess, the start
+    // script's handover to the idle loops was not read].
+    // GD07_DRUM_ARMS_LEGACY=1: the NoTempo loop all song, as before.
+    static const bool drumArmsLegacy = std::getenv("GD07_DRUM_ARMS_LEGACY") != nullptr;
+    bool started = false;
+    if (drumLoop && !drumArmsLegacy && mocaps_.empty()) {
+        const int played = stats_.bodyAnims;
+        bodyIteration(t0);
+        started = stats_.bodyAnims != played;
+        if (!started) ++bodyGen_;  // drop the iteration's one-frame retry: the NoTempo loop instead
+    }
+    if (started) {
+    } else if (drumLoop) {
+        playClip(drumKey, 0, true, t0);
+    } else {
+        bodyIteration(t0);
+    }
     facial(t0);
     return true;
 }
@@ -1042,6 +1067,7 @@ void Animator::handle(const Event& e) {
         ++stats_.perfEvents;
         const uint32_t scr = keyOf(e.params->find(K("scr")));
         const qb::Struct* p = structOf(e.params->find(K("params")));
+        if (std::getenv("GD07_ANIMLOG")) SDL_Log("anim: %.0f ms role %d perf %s", t, int(role_), qbkey::name(scr).c_str());  // development aid
         if (!p) break;
         if (scr == K("band_changestance")) {
             uint32_t st = keyOf(p->find(K("stance")));
