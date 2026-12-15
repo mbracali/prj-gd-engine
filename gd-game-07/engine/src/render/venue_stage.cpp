@@ -616,6 +616,12 @@ void VenueStage::shadowPass(double ms, const venue::CamPose& cam) {
         // venues and looks pasted onto the stage. [GD07: owner 11-24.]
         dir = gfx::normalize(gfx::Vec3{0.0f, -0.92f, -0.40f});
     }
+    // Development aid (card 24f): GD07_SHADOW_DIR="x,y,z" overrides the shadow direction
+    // (the original's default direction, 822B84B0, is UNKNOWN; see docs/spec/gd07_self_shadows.md).
+    if (const char* sd = SDL_getenv("GD07_SHADOW_DIR")) {
+        float x = 0, y = -1, z = 0;
+        if (std::sscanf(sd, "%f,%f,%f", &x, &y, &z) == 3 && x * x + y * y + z * z > 1e-6f) dir = gfx::normalize(gfx::Vec3{x, y, z});
+    }
     // GH3's two cascades along the camera's view (the constants above). The
     // camera's near plane is the port's (0.05, VenueView::cameraGlobals) [I].
     const gfx::Vec3 fwd = toG(venue::rotate(cam.rot, {0, 0, 1}));
