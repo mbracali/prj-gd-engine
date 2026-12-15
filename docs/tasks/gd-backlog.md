@@ -1195,11 +1195,11 @@ universal launcher, not released on its own.
 
 
 ## gd-game-08: Rock Band | GD07-027 | Perf | ❌ | gd-engine-core Vulkan staging ring never frees its 4 MB chunks (gd07 works around it by flushing every 64 MB); fix in the core helps every game; also DXT3 textures decode to RGBA8 (no BC2 path, ~1.6 GB) | gd-game-07/agents/CHANGES.md card 21 | Wave 13 12-15 |
-| GD07-028 | Bugfix | ❌ | Drummer arms not moving (song Dammit) (owner 12-15) | gd-game-07/agents/LIST.md | Wave 13 12-15 |
-| GD07-029 | Bugfix | ❌ | Character self-shadows look very low resolution (owner 12-15) | gd-game-07/agents/LIST.md | Wave 13 12-15 |
-| GD07-030 | Bugfix | ❌ | Select-rocker material glitches: Pandora's pants, Lars's face paint missing (owner 12-15) | gd-game-07/agents/LIST.md | Wave 13 12-15 |
-| GD07-031 | Bugfix | ❌ | Career gig poster close-up: poster vanishes, songs on a whitish rectangle (owner 12-15) | gd-game-07/agents/LIST.md | Wave 13 12-15 |
-| GD07-032 | Bugfix | ❌ | Main menu: empty background for a few seconds after boot; zoomed-in options after a song (owner 12-15) | gd-game-07/agents/LIST.md | Wave 13 12-15 |
+| GD07-028 | Bugfix | ✅ | Drummer arms not moving (Dammit): drummer plays his tempo idle loops when a song has no drummer mocap [I] | gd-game-07/agents/LIST.md | Wave 13 12-15 |
+| GD07-029 | Bugfix | 🟡 | Character self-shadows: filter/range/border match the original; patches come from our made-up shadow light direction. Spec's session-global direction made menus darker, not kept. Next: how menus get their shadow direction | gd-game-07/agents/LIST.md | Wave 13 12-15 |
+| GD07-030 | Bugfix | ✅ | Select-rocker materials: CAS texture swaps, skin + clothing colours, cap layers (makeup), poly removal (Pandora's tights). Small tint differences left | gd-game-07/agents/LIST.md | Wave 13 12-15 |
+| GD07-031 | Bugfix | ✅ | Career gig poster close-up shows its art (viewport texture key '/' vs '\\') | gd-game-07/agents/LIST.md | Wave 13 12-15 |
+| GD07-032 | Bugfix | 🟡 | Main menu: boot reveal and every tested return match the original; zoomed menu not reproduced (needs the owner's path/screenshot) | gd-game-07/agents/LIST.md | Wave 13 12-15 |
 | GD07-033 | Bugfix | ❌ | gh3_shader blend table uses GH3 meanings for modes 9-12 and lacks 13-14 (WT spec docs/spec/gd07_blend_modes.md). No disc material uses 9-14, so nothing visible today; fix when a code path (light volumes 10, bloom/noise 11) moves to the table | docs/spec/gd07_blend_modes.md | Wave 13 12-15 |
 2 (Xbox 360)
 
