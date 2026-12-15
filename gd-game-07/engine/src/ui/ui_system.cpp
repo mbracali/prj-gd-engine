@@ -2869,6 +2869,21 @@ void UiSystem::addNatives() {
         TextureOverride o;
         o.viewport = vpKey(Vm::param(p, K("viewportid"))), o.texture = vpKey(Vm::param(p, K("texture")));
         if (!id || !o.viewport || !o.texture) return false;
+        // The game's checksum reads '/' as '\': the disc's checksum names print
+        // zone textures with '/' (tex/zones/Sound_stage/Alpha_texture_guitarist.dds)
+        // under the key of the '\' spelling [C data: names list vs the zone
+        // .tex keys]. create_gig_posters_window names the gig poster's close-up
+        // texture 'tex/zones/Z_Board_Room/Gig_Tex_Board_Room_Large_%d_.dds'
+        // (FormatText checksumname), the zone's texture is the '\' key: with the
+        // '/' key the poster close-up (its art and song list, drawn into the
+        // viewport) never reached the poster mesh, a blank card showed [card 26].
+        // GD07_POSTER_CLOSEUP_LEGACY=1: the key as given.
+        static const bool closeupLegacy = [] { const char* v = SDL_getenv("GD07_POSTER_CLOSEUP_LEGACY"); return v && *v && *v != '0'; }();
+        if (!closeupLegacy)
+            if (std::string n = qbkey::name(o.texture); n.find('/') != std::string::npos) {
+                std::replace(n.begin(), n.end(), '/', '\\');
+                o.texture = qbkey::key(n);
+            }
         overrides_[id] = o;
         return true;
     });
