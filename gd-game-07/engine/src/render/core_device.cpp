@@ -724,6 +724,18 @@ void CoreDevice::destroyTarget(TargetId id) {
     }
 }
 
+// The original sets the border colour of pixel samplers 12-15 to white (1.0) once
+// at device reset and binds the shadow maps there clamp-to-border with point
+// filtering (spec gd07_self_shadows.md, Card 24d). So a receiver pixel outside the
+// cascade fetches depth 1.0 and is fully lit, not the stretched edge texel.
+// The shadow binds ask for {Nearest, Clamp} on these slots; give them the white
+// border here. GD07_SELFSHADOW_LEGACY=1 keeps clamp-to-edge.
+static SamplerState shadowSlotState(int slot, SamplerState s) {
+    static const bool legacy = [] { const char* v = std::getenv("GD07_SELFSHADOW_LEGACY"); return v && *v && *v != '0'; }();
+    if (!legacy && slot >= 12 && slot <= 15 && s.filter == Filter::Nearest && s.wrap == Wrap::Clamp) s.wrap = Wrap::BorderWhite;
+    return s;
+}
+
 core::Sampler CoreDevice::sampler(const SamplerState& s) {
     for (auto& [state, smp] : samplers_)
         if (state == s) return smp;
@@ -1022,7 +1034,7 @@ void CoreDevice::draw(const DrawCall& c) {
     int count = 0;
     for (int i = 0; i < kMaxTextureSlots; ++i) {
         const CTexture* tex = textures_.get(c.textures[i].id);
-        if (tex && tex->cube == prog->samplerCube[i]) tb[i] = {tex->tex, sampler(c.samplers[i])}, count = i + 1;
+        if (tex && tex->cube == prog->samplerCube[i]) tb[i] = {tex->tex, sampler(shadowSlotState(i, c.samplers[i]))}, count = i + 1;
         else if (prog->samplerUsed[i])  // local binds white
             tb[i] = {textures_.get((prog->samplerCube[i] ? whiteCube_ : white_).id)->tex, whiteSampler_}, count = i + 1;
     }
