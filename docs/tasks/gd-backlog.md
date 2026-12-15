@@ -1200,6 +1200,7 @@ universal launcher, not released on its own.
 | GD07-030 | Bugfix | ❌ | Select-rocker material glitches: Pandora's pants, Lars's face paint missing (owner 12-15) | gd-game-07/agents/LIST.md | Wave 13 12-15 |
 | GD07-031 | Bugfix | ❌ | Career gig poster close-up: poster vanishes, songs on a whitish rectangle (owner 12-15) | gd-game-07/agents/LIST.md | Wave 13 12-15 |
 | GD07-032 | Bugfix | ❌ | Main menu: empty background for a few seconds after boot; zoomed-in options after a song (owner 12-15) | gd-game-07/agents/LIST.md | Wave 13 12-15 |
+| GD07-033 | Bugfix | ❌ | gh3_shader blend table uses GH3 meanings for modes 9-12 and lacks 13-14 (WT spec docs/spec/gd07_blend_modes.md). No disc material uses 9-14, so nothing visible today; fix when a code path (light volumes 10, bloom/noise 11) moves to the table | docs/spec/gd07_blend_modes.md | Wave 13 12-15 |
 2 (Xbox 360)
 
 | ID | Class | Status | Item | Notes | From |
