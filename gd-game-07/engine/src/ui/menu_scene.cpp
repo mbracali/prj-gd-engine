@@ -883,7 +883,16 @@ void MenuScene::draw(Canvas& c) {
             }
             if (!base.empty() && base != "none" && base != "null") {
                 const std::string cam = "ui_" + base + "_camera";
-                if (const qb::Value* cs = globals_.find(qbkey::key(cam.c_str())); cs && cs->st)
+                const qb::Value* cs = globals_.find(qbkey::key(cam.c_str()));
+                // A camera given as another's (ui_singleplayer_character_hub_camera =
+                // <ui_character_selection_camera>, VIP lounge) [C data]: follow it.
+                static const bool dofLegacy = [] {
+                    const char* v = SDL_getenv("GD07_MENU_DOF_LEGACY");
+                    return v && *v && *v != '0';
+                }();
+                for (int hop = 0; !dofLegacy && hop < 4 && cs && !cs->st && (cs->type == qb::Type::Key || cs->type == qb::Type::KeyPtr) && cs->key; ++hop)
+                    cs = globals_.find(cs->key);
+                if (cs && cs->st)
                     if (const qb::Value* dof = globals_.field(*cs->st, K("dof")); dof && (dof->type == qb::Type::Key || dof->type == qb::Type::KeyPtr) && dof->key) {
                         screenfx::readDof(globals_, dof->key, p);
                         if (SDL_getenv("GD07_SCENELOG")) SDL_Log("menu scene: dof %s from %s (strength %.2f)", qbkey::name(dof->key).c_str(), cam.c_str(), p.dof.strength);

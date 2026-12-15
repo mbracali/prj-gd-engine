@@ -684,6 +684,19 @@ void ScreenFx::endUber(const Params& p, gfx::TextureId& cur, const Target*& curT
         ps[9][2] = d.frontDist, ps[9][3] = std::fabs(fr) > 1e-4f ? fr : 1e-4f;
         if (d.nearEnd <= d.nearBegin) ps[9][0] = -1e6f;  // no near blur
         ps[10][0] = d.strength;
+        // World Tour's dof1 variants (_Uber_ScreenFX[_bloom1]_dof1[_noise1])
+        // declare one constant, g_DOF at c0 [C: the disc's shader constant
+        // tables], read as near = (c0.x - z) / c0.x, far = (z - c0.y) / c0.z,
+        // a = saturate(max(near, far)) x c0.w; out = a x blur + picture x (1 -
+        // a) x g_Color.w [C: the shader]. With only c9 / c10 written c0 stayed
+        // 0, so a was 0 and no camera's depth of field ever showed (the menus'
+        // UI blur, Select Your Rocker's DOF_CAR_SelChar).
+        // GD07_MENU_DOF_LEGACY=1: c0 left 0 (no blur), as before.
+        static const bool dofLegacy = [] {
+            const char* v = SDL_getenv("GD07_MENU_DOF_LEGACY");
+            return v && *v && *v != '0';
+        }();
+        if (dof && !dofLegacy) ps[0][0] = d.nearEnd, ps[0][1] = d.frontDist, ps[0][2] = ps[9][3], ps[0][3] = d.strength;
     }
     for (int k = 0; k < 4; ++k) ps[11][k] = p.ink.scratch[k], ps[12][k] = p.ink.blotch[k];
     gh3shader::Globals g;
