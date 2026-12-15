@@ -736,6 +736,12 @@ void VenueStage::draw(double ms) {
         device_->currentViewport(vx, vy, vw, vh);
         if (vh > 0) internalScale = float(internalHeight) / float(vh);
     }
+    // GD07_GPUPROF: each part's GPU time, named by the venue (render/device.h gpuMark).
+    static const bool gpuProf = SDL_getenv("GD07_GPUPROF") != nullptr;
+    auto mark = [&](const char* part) {
+        if (gpuProf && device_) device_->gpuMark((venue_ ? venue_->zone + ": " : std::string("venue: ")).append(part).c_str());
+    };
+    mark("fx begin");
     const bool fx = fxReady_ && fx_.begin(std::clamp(internalScale * (chain ? post.renderScale() : 1.0f), 0.25f, 4.0f));
     if (fx && chain) {
         if (!enh_) enh_ = std::make_unique<gfx::EnhancedFx>(*device_);
@@ -775,7 +781,9 @@ void VenueStage::draw(double ms) {
             }
         }
     }
+    mark("shadow maps");
     shadowPass(ms, cam);
+    mark("crowd cards");
     if (crowd_) {
         crowd_->render(ms, cam, *venue_, lightState_, lights_);
         // A CrowdOff shot: the crowd models off (their cards not drawn) [C script CameraCuts_StartCallback].
@@ -796,21 +804,31 @@ void VenueStage::draw(double ms) {
         Particles* pt = particles_.get();
         view_->setNodeMotion([pt, ms](uint32_t node, gfx::Mat4& d) { return pt->nodeMotion(node, ms, d); });
     }
+    mark("scene");
     view_->draw(cam, lightState_, lights_);
+    mark("band");
     if (band_) band_->draw(ms, cam, *venue_, lightState_, lights_);
+    mark("peds");
     if (peds_) peds_->draw(ms, cam, *venue_, lightState_, lights_, particles_.get());
     static const bool noProjectors = SDL_getenv("GD07_NO_PROJECTORS") != nullptr;  // development aid: compare without them
+    mark("projectors");
     if (!noProjectors) view_->drawProjectors(cam, lights_);
+    mark("volumes 3D");
     view_->drawVolumes(cam, lights_);
+    mark("depth snapshot");
     // The scene's depth once (the volumes and particles write none).
     const gfx::TextureId sceneDepth = fx ? fx_.depthSnapshot() : gfx::TextureId{};
+    mark("volumes 2D");
     view_->drawVolumes2D(cam, lights_, sceneDepth);
+    mark("raytraced beams");
     static const bool noRays = SDL_getenv("GD07_NO_RAYTRACE") != nullptr;  // development aid: compare without the `volume` beams
     if (fx && !noRays && view_->hasRaytraced()) view_->drawRaytraced(cam, lights_, sceneDepth);
+    mark("spotlight/godray/pushback");
     view_->drawSpotlight(cam, lightState_, lights_);   // spotlightreceiver: pass 14, over the beams [C 8242AB78]
     view_->drawGodrayExtra(cam, lightState_, lights_); // godray: pass 15, with the beams [C 8242AB78]
     view_->drawGodray(cam, lightState_, lights_);      // the godrayonly meshes: pass 16, with the beams [C 8242AB78]
     view_->drawPushback(cam, lightState_, lights_);    // the pushback pass: after the volumes [C 82431B38]
+    mark("particles");
     if (particles_) {
         VenueView* vv = view_.get();
         const auto* ls = &lightState_;
@@ -822,6 +840,7 @@ void VenueStage::draw(double ms) {
     }
     // gd02's extras (EnhancedLights) work in GH2's space (z up, ~44 units a
     // metre): the band's feet and the camera mapped there, and back by the matrix [I].
+    mark("bolts/extras");
     constexpr float kU = 44.0f;
     auto to02 = [](const venue::Vec3& p, float k) { return gfx::Vec3{p[0] * k, p[2] * k, p[1] * k}; };
     auto lightsView = [&] {
@@ -855,6 +874,7 @@ void VenueStage::draw(double ms) {
         if (!extras_) extras_ = std::make_unique<gfx::EnhancedLights>(*device_);
         extras_->draw(extras, feet, lv, false, float(ms / 1000.0));
     }
+    mark("screen fx (fx end)");
     if (fx) {
         // venue_DOF: the shot's dof (a DOF_*_tod_manager's screen_FX[0]), else
         // DOF_Off_TOD_Manager's, set when the cut starts [C CameraCuts_StartCallback].
@@ -925,4 +945,5 @@ void VenueStage::draw(double ms) {
         }
         if (!chained) fx_.end(p, {}, glow);
     }
+    mark("after the venue (highway, HUD, UI)");
 }

@@ -273,6 +273,12 @@ public:
     virtual bool queryResult(QueryId q, uint64_t& samples) = 0;
     // The counters since the last call, then cleared.
     virtual DevicePerf takePerf() = 0;
+    // GD07_GPUPROF=1 (development aid): the GPU time of the work recorded
+    // since the previous mark is booked to `name` (the core device sends the
+    // work and waits for it: a fence per mark, so the frame is slower while
+    // it is on); a log line per second averages each name per frame.
+    // GD07_GPUPROF=2 also splits at every target change. Off: nothing.
+    virtual void gpuMark(const char* name) { (void)name; }
     // Draw calls since the device was made (never cleared): whether a frame drew anything.
     virtual uint64_t drawCalls() const = 0;
 };
