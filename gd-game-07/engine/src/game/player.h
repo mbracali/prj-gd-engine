@@ -232,6 +232,7 @@ private:
     } sus_;
     bool drums_ = false;
     bool bot_ = false;
+    uint8_t logFrets_ = 0;  // GD07_JUDGELOG: the last step's frets
     std::vector<uint8_t> padsHit_;
     std::vector<uint8_t> padsAccent_;  // the accented pads struck hard enough (or by a bot)
     BandStarPower* bandSp_ = nullptr;
