@@ -6,6 +6,7 @@
 
 #include <algorithm>
 #include <set>
+#include <unordered_map>
 #include <cmath>
 #include <cstdio>
 #include <string_view>
@@ -15,6 +16,15 @@
 
 namespace bandanim {
 namespace {
+
+// The way a two-bone chain's middle joint opens about its hinge axis (card 14):
+// +1 = a positive turn about the axis opens the elbow / knee. The spec leaves
+// the sign open; measured from the rigs (GD07_ELBOWLOG): every bind pose arm with
+// a bend has it on the + side about (0,0,-1) (Lars / Eddie / Clive at +176.7 deg;
+// Casey's is dead straight, 180), and the songs' clips leave the arms at bind, so
+// the IK alone bends them. Checked against the original's song captures.
+constexpr float kBendSign = 1.0f;
+
 
 constexpr uint32_t K(const char* s) { return qbkey::key(s); }
 constexpr double kFrameMs = 1000.0 / 60.0;  // a game frame [I: 60 Hz]
@@ -1285,6 +1295,39 @@ void Animator::advance(double ms) {
     now_ = std::max(now_, ms);
 }
 
+namespace {
+// Development aid, GD07_ELBOWLOG=1 (card 14): per arm chain, the elbow's signed
+// angle about its hinge, before and after the IK. Counts the animation's sides,
+// the IK's side flips (frame to frame) and angles outside the spec's
+// 14.07-165.93 degrees; prints the totals at exit.
+struct ElbowStats {
+    long animPos = 0, animNeg = 0, kneePos = 0, kneeNeg = 0, bindPos = 0, bindNeg = 0;
+    long frames = 0, inverted = 0, flips = 0, outOfRange = 0, handMiss = 0;
+    float worstMiss = 0;
+    std::unordered_map<const void*, std::pair<double, float>> last;
+    std::unordered_map<const void*, long> invByChain;  // (animator, chain) -> (ms, signed angle)
+    ~ElbowStats() {
+        if (frames || animPos || animNeg)
+            std::fprintf(stderr,
+                         "elbowlog total: arm-frames %ld inverted %ld flips %ld out-of-range %ld | anim side +%ld -%ld | knee anim +%ld -%ld | "
+                         "bind arms +%ld -%ld | hand over 5 cm off target %ld (worst %.3f m)\n",
+                         frames, inverted, flips, outOfRange, animPos, animNeg, kneePos, kneeNeg, bindPos, bindNeg, handMiss, double(worstMiss));
+    }
+};
+// The signed angle at B from BA to BC about the (unit) axis, both projected onto
+// the hinge plane: positive = counter-clockwise about the axis.
+float hingeSigned(const Vec& BA, const Vec& BC, const Vec& axis) {
+    const Vec ba = vsub(BA, Vec{axis.x * vdot(BA, axis), axis.y * vdot(BA, axis), axis.z * vdot(BA, axis)});
+    const Vec bp = vsub(BC, Vec{axis.x * vdot(BC, axis), axis.y * vdot(BC, axis), axis.z * vdot(BC, axis)});
+    const Vec cr{ba.y * bp.z - ba.z * bp.y, ba.z * bp.x - ba.x * bp.z, ba.x * bp.y - ba.y * bp.x};
+    return std::atan2(vdot(axis, cr), vdot(ba, bp));
+}
+ElbowStats& elbowStats() {
+    static ElbowStats s;
+    return s;
+}
+}  // namespace
+
 void Animator::evaluate(double ms, std::vector<Mat34>& world, std::vector<Mat34>& skin) const {
     std::vector<anim::BonePose> tmp;
     Pose pose = rig_.bind;
@@ -1355,6 +1398,21 @@ void Animator::evaluate(double ms, std::vector<Mat34>& world, std::vector<Mat34>
             cosWant = std::clamp(cosWant, std::max(-1.0f, c.cosMax), std::min(1.0f, c.cosMin));
             const float cosNow = std::clamp(vdot(BA, BC) / (lab * lbc), -1.0f, 1.0f);
             const Vec axis = vnorm(qrot(rotOf(world[size_t(c.b1)]), c.hinge));  // the hinge axis in model space
+            static const bool elbowLog = std::getenv("GD07_ELBOWLOG") != nullptr;
+            if (elbowLog && lab > 0 && lbc > 0) {
+                ElbowStats& es = elbowStats();
+                const float th = hingeSigned(BA, BC, axis);
+                if (std::fabs(th) > 0.25f && std::fabs(th) < 2.9f) (c.leg ? (th > 0 ? es.kneePos : es.kneeNeg) : (th > 0 ? es.animPos : es.animNeg))++;
+                if (!c.leg && !es.last.count(&c)) {
+                    if (bindWorld_.size() != rig_.size()) worldOf(rig_, rig_.bind, bindWorld_);
+                    const Vec bB = posOf(bindWorld_[size_t(c.b1)]);
+                    const float bt = hingeSigned(vsub(posOf(bindWorld_[size_t(c.b0)]), bB), vsub(posOf(bindWorld_[size_t(c.b2)]), bB),
+                                                 vnorm(qrot(rotOf(bindWorld_[size_t(c.b1)]), c.hinge)));
+                    (bt > 0 ? es.bindPos : es.bindNeg)++;
+                    SDL_Log("elbowlog: %s %s arm bind angle %.1f deg (hinge %.0f %.0f %.0f)", model_->member.profileName.c_str(), c.right ? "right" : "left",
+                            double(bt) * 57.29578, double(c.hinge.x), double(c.hinge.y), double(c.hinge.z));
+                }
+            }
             const float d = std::acos(cosWant) - std::acos(cosNow);
             // The sign: the turn about the axis that opens / closes the angle as wanted.
             auto angleAfter = [&](float a) {
@@ -1370,7 +1428,21 @@ void Animator::evaluate(double ms, std::vector<Mat34>& world, std::vector<Mat34>
             // guitarist / drummer forearms, 0.1-0.2 m jumps in 17 ms)
             // [I: a two-joint solver bends one way]. GD07_IK_SIDE_LEGACY=1: as before.
             static const bool sideLegacy = std::getenv("GD07_IK_SIDE_LEGACY") != nullptr;
-            if (!sideLegacy) {
+            // Card 14 (docs/spec/gd07_arm_ik.md): the elbow / knee turns about its
+            // one fixed hinge axis, always the same way: opening the joint is a turn
+            // of +kBendSign about the axis, for every chain (the arms' (0,0,-1) and
+            // the knees' (0,0,1) put every rig's natural bend on that side). No
+            // per-frame side pick, so the bend can never jump to the other side.
+            // GD07_ARM_LEGACY=1: the scored side pick below (it turned the elbows
+            // inside out whenever the animation left the arm nearly straight).
+            static const bool armLegacy = std::getenv("GD07_ARM_LEGACY") != nullptr;
+            static const float bendSign = [] {
+                const char* e = std::getenv("GD07_ARM_BENDSIGN");  // development aid: +1 / -1
+                return e ? (std::atof(e) < 0 ? -1.0f : 1.0f) : kBendSign;
+            }();
+            if (!armLegacy && !sideLegacy) {
+                turn = bendSign * d;
+            } else if (!sideLegacy) {
                 auto signedAngle = [&](const Vec& bc) {
                     const Vec ba = vsub(BA, Vec{axis.x * vdot(BA, axis), axis.y * vdot(BA, axis), axis.z * vdot(BA, axis)});
                     const Vec bp = vsub(bc, Vec{axis.x * vdot(bc, axis), axis.y * vdot(bc, axis), axis.z * vdot(bc, axis)});
@@ -1432,6 +1504,42 @@ void Animator::evaluate(double ms, std::vector<Mat34>& world, std::vector<Mat34>
             changed = true;
         }
         if (changed) worldOf(rig_, pose, world);
+        static const bool elbowLog = std::getenv("GD07_ELBOWLOG") != nullptr;
+        if (elbowLog) {
+            const float miss = ikMiss(ms, world);
+            if (miss > 0.05f) ++elbowStats().handMiss;
+            elbowStats().worstMiss = std::max(elbowStats().worstMiss, miss);
+        }
+        if (elbowLog)
+            for (const Chain& c : chains_) {
+                if (c.leg) continue;
+                const float s = !guitarLike() ? 1.0f : c.right ? rightStrength_.at(ms) : leftStrength_.at(ms);
+                ElbowStats& es = elbowStats();
+                if (s <= 0) {
+                    es.last.erase(&c);
+                    continue;
+                }
+                const Vec B = posOf(world[size_t(c.b1)]);
+                const Vec BA = vsub(posOf(world[size_t(c.b0)]), B), BC = vsub(posOf(world[size_t(c.b2)]), B);
+                const Vec axis = vnorm(qrot(rotOf(world[size_t(c.b1)]), c.hinge));
+                const float th = hingeSigned(BA, BC, axis);
+                const float deg = std::acos(std::clamp(vdot(BA, BC) / std::max(1e-9f, vlen(BA) * vlen(BC)), -1.0f, 1.0f)) * 57.29578f;
+                auto it = es.last.find(&c);
+                if (it != es.last.end() && ms <= it->second.first) continue;  // the same frame again (reflections, shadows)
+                ++es.frames;
+                const bool inv = th * kBendSign < 0 && std::fabs(th) < 2.9f;
+                if (inv && ++es.invByChain[&c] % 600 == 1)
+                    SDL_Log("elbowlog: %s %s elbow inverted at %.0f ms (%.1f deg about the hinge)", model_->member.profileName.c_str(), c.right ? "right" : "left",
+                            ms, double(th) * 57.29578);
+                if (inv) ++es.inverted;
+                if (deg < 14.07f - 0.5f || deg > 165.93f + 0.5f) ++es.outOfRange;
+                if (it != es.last.end() && (it->second.second > 0) != (th > 0) && std::fabs(it->second.second) < 2.9f && std::fabs(th) < 2.9f) {
+                    ++es.flips;
+                    SDL_Log("elbowlog: %s %s elbow flipped at %.0f ms: %.1f -> %.1f deg", model_->member.profileName.c_str(), c.right ? "right" : "left", ms,
+                            double(it->second.second) * 57.29578, double(th) * 57.29578);
+                }
+                es.last[&c] = {ms, th};
+            }
     }
     static const bool noConstraints = std::getenv("GD07_NO_CONSTRAINTS") != nullptr;  // development aid: compare without them
     if (!constraints_.empty() && !noConstraints) {
