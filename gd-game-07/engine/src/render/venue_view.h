@@ -232,6 +232,7 @@ private:
         float scale = 1;     // the visible share, a frame late
     };
     std::unordered_map<const Item*, Flare> flares_;
+    std::array<float, 3> flareLogColor_{};  // GD07_FLARE_LOG: the last flare's c0 (development aid)
     void drawFlare(const Item& it, gfx::DrawCall gc, const venue::Vec3& centre, const venue::CamPose& cam);
     gh3shader::DynamicShadow shadow_;
     gfx::BufferId coneVb_, coneIb_, rayVb_, rayIb_;

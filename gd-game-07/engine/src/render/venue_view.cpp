@@ -654,7 +654,7 @@ VenueView::InitStep VenueView::build(gfx::RenderDevice& dev, const venue::Venue&
                     std::snprintf(b, sizeof b, " vcol %.0f %.0f %.0f %.0f", cs[0] / m.colors.size(), cs[1] / m.colors.size(), cs[2] / m.colors.size(), cs[3] / m.colors.size());
                     tl += b;
                 }
-                SDL_Log("venue mesh: %s blend %u flags 0x%x tris %u textures %u%s:%s [sector %s node %s]", tn.c_str(), mat->d8, mat->cc, it.count / 3,
+                SDL_Log("venue mesh: %s blend %u flags 0x%x dc 0x%x tris %u textures %u%s:%s [sector %s node %s]", tn.c_str(), mat->d8, mat->cc, mat->dc, it.count / 3,
                         unsigned(mat->textures.size()), it.gh3 ? "" : " (approximated)", tl.c_str(), qbkey::name(secKey).c_str(),
                         ni >= 0 ? qbkey::name(v.nodes[size_t(ni)].name).c_str() : "-");
             }
@@ -1259,7 +1259,9 @@ void VenueView::drawPass(const venue::CamPose& cam, const std::vector<venue::Lig
                 if (show.housing(v_->nodes[size_t(it->housing)].name, nowMs, h)) {
                     float ps[64][4];
                     std::memcpy(ps, mats_[mi].consts.ps, sizeof ps);
-                    for (int k = 0; k < 3; ++k) ps[0][k] *= h.volumeColor[size_t(k)];
+                    static const float flareGain = SDL_getenv("GD07_FLARE_GAIN") ? float(std::atof(SDL_getenv("GD07_FLARE_GAIN"))) : 1.0f;  // development aid
+                    for (int k = 0; k < 3; ++k) ps[0][k] *= h.volumeColor[size_t(k)] * flareGain;
+                    flareLogColor_ = {ps[0][0], ps[0][1], ps[0][2]};
                     gc.uniforms[2] = d.stageUniforms(ps, sizeof ps);
                 }
             }
@@ -1437,6 +1439,14 @@ void VenueView::drawFlare(const Item& it, gfx::DrawCall gc, const venue::Vec3& c
     const float n = 0.1f, far = 500.0f;
     const float zn = ze > 1e-4f ? far / (far - n) * (1.0f - n / ze) : -1.0f;
     float scale = f.scale;
+    // GD07_FLARE_LOG=<frame>: each flare's state once, at that draw (development aid).
+    static const long flareLogAt = SDL_getenv("GD07_FLARE_LOG") ? std::atol(SDL_getenv("GD07_FLARE_LOG")) : -1;
+    static long flareCalls = 0;
+    static const bool flareForce = SDL_getenv("GD07_FLARE_FORCE") != nullptr;  // development aid: every flare at full size
+    if (flareForce) scale = 1;
+    if (flareLogAt > 0 && (flareCalls++ / long(std::max<size_t>(1, flares_.size()))) % flareLogAt == 0)
+        SDL_Log("flare: %s centre %.2f %.2f %.2f ze %.2f zn %.4f scale %.3f c0 %.3f %.3f %.3f", it.node >= 0 ? qbkey::names().get(v_->nodes[size_t(it.node)].name).c_str() : "?",
+                centre[0], centre[1], centre[2], ze, zn, scale, flareLogColor_[0], flareLogColor_[1], flareLogColor_[2]);
     if (zn > 1 || zn <= 0.91f) return;
     if (zn < 0.93f) scale *= std::sqrt((zn - 0.91f) * 50.0f);
     if (scale <= 0) return;
