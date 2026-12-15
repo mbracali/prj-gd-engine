@@ -289,6 +289,8 @@ int BandView::add(gfx::RenderDevice& dev, const band::Model& model, std::string&
             const scene::Material* mat = nullptr;
             for (const scene::Material& mm : sc.materials)
                 if (mm.key == m.material) mat = &mm;
+            if (const char* hide = SDL_getenv("GD07_HIDEMAT"); hide && mat && qbkey::name(mat->key).find(hide) != std::string::npos)
+                continue;  // development aid: GD07_HIDEMAT=<name part> drops those meshes (card 25d)
             if (mat) {
                 // The colour map: the first class-0 texture (character templates put
                 // the normal map first, a class-3 map last) [C data: the class bytes].
