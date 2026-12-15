@@ -595,6 +595,9 @@ void MenuScene::addNatives() {
     vm_.addNative("CamAnimFinished", [this](Vm& v, ScriptRun&, qb::Struct& p) {
         const qb::Value* nm = Vm::param(p, K("name"));
         const uint32_t name = nm ? nm->key : camName_;
+        if (SDL_getenv("GD07_SCENELOG"))
+            SDL_Log("menu scene: CamAnimFinished %s (current %s alive %d t %.0f/%.0f control %u)", name ? qbkey::name(name).c_str() : "-",
+                    camName_ ? qbkey::name(camName_).c_str() : "-", int(camAlive_), t_, duration_, controlRun_);
         if (camAlive_ && name && name == camName_) {
             if (t_ < duration_) return false;
             for (const auto& r : v.runs())
