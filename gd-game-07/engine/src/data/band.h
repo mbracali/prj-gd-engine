@@ -48,6 +48,7 @@ struct Member {
     bool gh4 = false;
     uint32_t part = 0;                     // guitar, rhythm, bass, drum, vocals (band_builder part)
     std::vector<std::string> meshes;       // the parts' 'models/...skin' paths (body first)
+    std::vector<uint32_t> meshParts;       // each mesh's CAS part array (cas_body, CAS_Full_Body, CAS_Guitar_Body, ...)
     const qb::Struct* animPart = nullptr;  // the anim struct's member: anim_set, strum_anims, finger_anims, ...
     std::vector<std::string> animPaks;     // disc paths of the paks with its clips
     bool female = false;                   // Band_IsFemale: is_female of the full body / FemalePhysique
@@ -65,6 +66,24 @@ struct Member {
         std::vector<uint32_t> bones;         // acc_bones
     };
     std::vector<AccPart> accParts;
+    // gh4 CAS materials, resolved from the appearance when the member is
+    // chosen and applied once when its model is built, in this order
+    // (docs/spec/gd07_cas_materials.md): texture swaps (replace / with /
+    // in), then material colours (material_groups, set_materials,
+    // chosen_materials through the desc's shader variable_mappings).
+    struct TexSwap {
+        uint32_t target = 0;     // the part whose meshes' textures change (in, else the holder)
+        std::string from, with;  // the paths as the desc spells them
+    };
+    std::vector<TexSwap> texSwaps;
+    struct MatValue {
+        uint32_t part = 0;                // the part whose materials take it
+        std::vector<uint32_t> materials;  // the group's material names
+        uint32_t var = 0;                 // the shader constant's name key (m_psPass0MaterialColor, ...)
+        float v[4] = {0, 0, 0, 0};
+        int count = 0;  // components written (x.. ; 3: w keeps the material's)
+    };
+    std::vector<MatValue> matValues;
 };
 
 // The band of a one-player song in `zone` (create_band with
@@ -152,6 +171,7 @@ private:
 // One part (body or instrument): its skin and where it came from.
 struct Part {
     std::string pak;
+    uint32_t casPart = 0;  // gh4: the CAS part array it came from (Member::meshParts)
     scene::Scene scene;
 };
 

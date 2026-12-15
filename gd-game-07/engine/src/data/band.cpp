@@ -17,7 +17,9 @@
 #include "data/disc.h"
 #include "data/inflate.h"
 #include "data/pak.h"
+#include "data/matlib.h"
 #include "data/qbkey.h"
+#include "render/gh3_shader.h"
 #include "script/globals.h"
 
 #include <SDL3/SDL_log.h>
@@ -271,6 +273,139 @@ std::string pakOfName(const Disc* disc, const std::string& name) {
     return "DATA/COMPRESSED/PAK/" + name + ".pak.xen";
 }
 
+// Development aid (GD07_CASMATLOG): a QB value as text.
+std::string qbText(const qb::Value& v, int depth = 0) {
+    char buf[96];
+    switch (v.type) {
+    case qb::Type::Int: return std::to_string(v.i);
+    case qb::Type::Float: std::snprintf(buf, sizeof buf, "%g", double(v.f[0])); return buf;
+    case qb::Type::Pair: std::snprintf(buf, sizeof buf, "(%g,%g)", double(v.f[0]), double(v.f[1])); return buf;
+    case qb::Type::Vector: std::snprintf(buf, sizeof buf, "(%g,%g,%g)", double(v.f[0]), double(v.f[1]), double(v.f[2])); return buf;
+    case qb::Type::String:
+    case qb::Type::WString: return "'" + v.str + "'";
+    case qb::Type::Key: return qbkey::names().get(v.key);
+    case qb::Type::KeyPtr: return "$" + qbkey::names().get(v.key);
+    case qb::Type::Struct: {
+        if (!v.st) return "{}";
+        if (depth > 4) return "{...}";
+        std::string out = "{";
+        for (const qb::Item& it : v.st->items) out += (it.name ? qbkey::names().get(it.name) + "=" : std::string()) + qbText(it.value, depth + 1) + " ";
+        return out + "}";
+    }
+    case qb::Type::Array: {
+        if (!v.arr) return "[]";
+        if (depth > 4) return "[...]";
+        std::string out = "[";
+        for (const qb::Value& e : v.arr->values) out += qbText(e, depth + 1) + " ";
+        return out + "]";
+    }
+    default: std::snprintf(buf, sizeof buf, "<type %d>", int(v.type)); return buf;
+    }
+}
+
+
+// The CAS materials of an appearance (docs/spec/gd07_cas_materials.md 2-7):
+// every part's texture swaps (its desc's, then the part instance's), then
+// the material values of the parts whose desc names a shader with
+// variable_mappings ($cas_shader_skin): the desc's set_materials, the
+// instance's set_materials, its chosen_materials (a color_lookup_table
+// name), each key matching a material group's desc_id (or material1,
+// material2, ...). Integer channels / 255, floats as they are.
+void casMaterials(const Globals& g, const qb::Struct& app, Member& m) {
+    static const bool log = std::getenv("GD07_CASMATLOG") != nullptr;
+    m.texSwaps.clear(), m.matValues.clear();
+    if (std::getenv("GD07_CHAR_MAT_LEGACY")) return;
+    struct PartDesc {
+        uint32_t part;
+        const qb::Struct *inst, *desc;
+    };
+    std::vector<PartDesc> parts;
+    for (const qb::Item& it : app.items)
+        if (it.name && it.value.type == qb::Type::Struct && it.value.st)
+            parts.push_back({it.name, it.value.st.get(), casDesc(g, it.name, keyOf(it.value.st->find(K("desc_id"))))});
+    auto swapsOf = [&](uint32_t holder, const qb::Struct& st) {
+        for (int i = 0; i < 7; ++i) {
+            const std::string n = i == 0 ? std::string() : std::to_string(i);
+            Member::TexSwap sw;
+            sw.from = strOf(g.field(st, qbkey::key("replace" + n)));
+            sw.with = strOf(g.field(st, qbkey::key("with" + n)));
+            if (sw.from.empty() || sw.with.empty()) continue;
+            sw.target = keyOf(g.field(st, qbkey::key("in" + n)));
+            if (!sw.target) sw.target = holder;
+            m.texSwaps.push_back(std::move(sw));
+        }
+    };
+    for (const PartDesc& pd : parts) {
+        if (pd.desc) swapsOf(pd.part, *pd.desc);
+        swapsOf(pd.part, *pd.inst);
+    }
+    const qb::Struct* lookup = globalStruct(g, K("color_lookup_table"));
+    for (const PartDesc& pd : parts) {
+        if (!pd.desc) continue;
+        const qb::Value* sh = g.field(*pd.desc, K("shader"));
+        const qb::Struct* shader = sh ? structOf(sh->type == qb::Type::KeyPtr ? g.find(sh->key) : sh) : nullptr;
+        const qb::Struct* maps = shader ? structOf(g.field(*shader, K("variable_mappings"))) : nullptr;
+        // The groups: material_groups (by desc_id, else material1, ...), else each of `materials`.
+        std::vector<std::pair<uint32_t, std::vector<uint32_t>>> groups;
+        if (const qb::Value* mg = g.field(*pd.desc, K("material_groups")); mg && mg->type == qb::Type::Array && mg->arr) {
+            for (const qb::Value& e : mg->arr->values) {
+                if (e.type != qb::Type::Struct || !e.st) continue;
+                uint32_t id = keyOf(e.st->find(K("desc_id")));
+                if (!id) id = qbkey::key("material" + std::to_string(groups.size() + 1));
+                std::vector<uint32_t> mats;
+                if (const qb::Value* ms = e.st->find(K("materials")); ms && ms->type == qb::Type::Array && ms->arr)
+                    for (const qb::Value& mv : ms->arr->values)
+                        if (keyOf(&mv)) mats.push_back(keyOf(&mv));
+                groups.emplace_back(id, std::move(mats));
+            }
+        } else if (const qb::Value* ms = g.field(*pd.desc, K("materials")); ms && ms->type == qb::Type::Array && ms->arr) {
+            for (const qb::Value& mv : ms->arr->values)
+                if (keyOf(&mv)) groups.push_back({qbkey::key("material" + std::to_string(groups.size() + 1)), {keyOf(&mv)}});
+        }
+        auto apply = [&](const qb::Struct* set, bool byName, const char* from) {
+            if (!set) return;
+            for (const qb::Item& it : set->items) {
+                const qb::Struct* colour = byName ? (lookup ? structOf(g.field(*lookup, keyOf(&it.value))) : nullptr) : structOf(&it.value);
+                auto grp = std::find_if(groups.begin(), groups.end(), [&](const auto& gr) { return gr.first == it.name; });
+                if (!colour || grp == groups.end() || !maps) {
+                    SDL_Log("band: %s: %s %s.%s: %s", m.profileName.c_str(), qbkey::names().get(pd.part).c_str(), from,
+                            qbkey::names().get(it.name).c_str(), !colour ? "no such colour" : grp == groups.end() ? "no such material group" : "the desc's shader maps no variables");
+                    continue;
+                }
+                for (const qb::Item& f : colour->items) {
+                    const qb::Struct* map = structOf(g.field(*maps, f.name));
+                    const qb::Value* sv = map ? map->find(K("shader_var")) : nullptr;
+                    const uint32_t varKey = sv && (sv->type == qb::Type::String) ? qbkey::key(sv->str) : keyOf(sv);
+                    if (!varKey) continue;
+                    const std::string varName = qbkey::names().get(varKey);
+                    Member::MatValue mv;
+                    mv.part = pd.part, mv.materials = grp->second, mv.var = varKey;
+                    const qb::Value& v = f.value;
+                    if (v.type == qb::Type::Array && v.arr) {
+                        for (const qb::Value& c : v.arr->values) {
+                            if (mv.count >= 4) break;
+                            mv.v[mv.count++] = c.type == qb::Type::Int ? float(c.i) * 0.003921569f : c.number();
+                        }
+                    } else if (v.type == qb::Type::Int || v.type == qb::Type::Float) {
+                        mv.v[0] = v.number(), mv.count = 1;
+                    } else if (v.type == qb::Type::Vector) {
+                        mv.v[0] = v.f[0], mv.v[1] = v.f[1], mv.v[2] = v.f[2], mv.count = 3;
+                    }
+                    if (!mv.count) continue;
+                    if (log)
+                        SDL_Log("casmat %s: %s %s.%s %s -> %s (%.4f %.4f %.4f %.4f)/%d on %zu materials", m.profileName.c_str(),
+                                qbkey::names().get(pd.part).c_str(), from, qbkey::names().get(it.name).c_str(), qbkey::names().get(f.name).c_str(),
+                                varName.c_str(), double(mv.v[0]), double(mv.v[1]), double(mv.v[2]), double(mv.v[3]), mv.count, mv.materials.size());
+                    m.matValues.push_back(std::move(mv));
+                }
+            }
+        };
+        apply(structOf(g.field(*pd.desc, K("set_materials"))), false, "desc set_materials");
+        apply(structOf(pd.inst->find(K("set_materials"))), false, "set_materials");
+        apply(structOf(pd.inst->find(K("chosen_materials"))), true, "chosen_materials");
+    }
+}
+
 }  // namespace
 
 const qb::Struct* findProfileGh4(const Globals& g, uint32_t id) {
@@ -305,6 +440,7 @@ bool memberGh4(const Globals& g, const qb::Struct& profile, uint32_t object, uin
     std::string skeleton;
     if (body) {
         m.meshes.push_back(meshOf(g, *body));
+        m.meshParts.push_back(K("CAS_Full_Body"));
         m.fullBody = body;
         skeleton = qbkey::names().get(keyOf(body->find(K("skeleton"))));
         female = intOf(body->find(K("is_female")), 0) == 1;
@@ -314,7 +450,7 @@ bool memberGh4(const Globals& g, const qb::Struct& profile, uint32_t object, uin
         for (const qb::Item& it : app->items) {
             if (!it.name || isInstrumentPart(it.name) || it.value.type != qb::Type::Struct || !it.value.st) continue;
             if (const qb::Struct* d = casDesc(g, it.name, keyOf(it.value.st->find(K("desc_id"))))) {
-                if (std::string mesh = meshOf(g, *d); !mesh.empty()) m.meshes.push_back(mesh);
+                if (std::string mesh = meshOf(g, *d); !mesh.empty()) m.meshes.push_back(mesh), m.meshParts.push_back(it.name);
                 // cas_process_accessory_part: a part with acc_bones.
                 const qb::Value* ab = g.field(*d, K("acc_bones"));
                 const qb::Value *as = d->find(K("acc_skeleton")), *ar = d->find(K("acc_ragdoll"));
@@ -330,6 +466,7 @@ bool memberGh4(const Globals& g, const qb::Struct& profile, uint32_t object, uin
         }
         m.casBody = globalStruct(g, female ? K("cas_create_a_rocker_female") : K("cas_create_a_rocker_male"));
     }
+    casMaterials(g, *app, m);
     if (m.meshes.empty() || m.meshes.front().empty()) return false;
     m.female = female;
     // The skeleton: the body's, as the global pak keeps it (`<name>_original`;
@@ -353,7 +490,7 @@ bool memberGh4(const Globals& g, const qb::Struct& profile, uint32_t object, uin
         auto it = parts.find(K(n));
         if (it == parts.end()) continue;
         if (const qb::Struct* d = casDesc(g, K(n), keyOf(it->second->find(K("desc_id")))))
-            if (std::string mesh = meshOf(g, *d); !mesh.empty()) m.meshes.push_back(mesh);
+            if (std::string mesh = meshOf(g, *d); !mesh.empty()) m.meshes.push_back(mesh), m.meshParts.push_back(K(n));
     }
     // The anims: the body's anim_struct, the song's version of it
     // (<struct>_<song name>, its _alt when the song uses alt anim structs)
@@ -800,6 +937,11 @@ public:
         auto it = skins_.find(qbkey::key(base));
         return it == skins_.end() ? nullptr : &it->second;
     }
+    // A lone .img by its short name (cas_preset_texswaps' swap images).
+    const CasEntry* img(uint32_t shortName) const {
+        auto it = imgs_.find(shortName);
+        return it == imgs_.end() ? nullptr : &it->second;
+    }
     const CasEntry* byFull(uint32_t full) const {
         auto it = full_.find(full);
         return it == full_.end() ? nullptr : &it->second;
@@ -849,6 +991,7 @@ private:
                         e.loaded = pk, e.index = i;
                         full_.emplace(es[i].fullName, e);
                         if (es[i].type == K(".skin")) skins_.emplace(es[i].name, e);
+                        if (es[i].type == K(".img")) imgs_.emplace(es[i].name, e);
                     }
                 } catch (const std::exception& ex) {
                     SDL_Log("band: %s: %s", cp.c_str(), ex.what());
@@ -883,12 +1026,13 @@ private:
                 if (e.at + e.size <= fileSize) {
                     full_.emplace(full, e);
                     if (type == K(".skin")) skins_.emplace(shortName, e);
+                    if (type == K(".img")) imgs_.emplace(shortName, e);
                 }
                 pos += 32;
             }
         }
     }
-    std::unordered_map<uint32_t, CasEntry> skins_, full_;
+    std::unordered_map<uint32_t, CasEntry> skins_, full_, imgs_;
 };
 
 // PAK/global_model_tex's dictionary, decoded once per disc.
@@ -915,6 +1059,114 @@ std::shared_ptr<const std::unordered_map<uint32_t, gh3tex::Texture>> globalModel
     }
     forDisc = &disc, cache = out;
     return cache;
+}
+
+// The CAS material steps of a gh4 rocker's build, once, after its meshes
+// (docs/spec/gd07_cas_materials.md 1-5; Member::texSwaps, matValues).
+// Texture swap: the `replace` path's key in the target part's meshes'
+// materials takes the `with` image (its .img in the CAS paks), every slot
+// that uses it. Material values: the shader constant by name in the
+// material template's pixel (else vertex) shader constant table.
+void applyCasMaterials(const Disc& disc, const CasArchive& cas, Model& model, const std::string& who) {
+    static const bool log = std::getenv("GD07_CASMATLOG") != nullptr;
+    const Member& m = model.member;
+    for (const Member::TexSwap& sw : m.texSwaps) {
+        auto slashed = [](std::string s) {
+            std::replace(s.begin(), s.end(), '/', '\\');
+            return s;
+        };
+        // The image: the `with` path with its extension changed to .img.
+        std::string img = slashed(sw.with);
+        if (const size_t dot = img.find_last_of('.'); dot != std::string::npos && img.find('\\', dot) == std::string::npos) img.resize(dot);
+        img += ".img";
+        const CasEntry* e = cas.byFull(qbkey::key(img));
+        if (!e) e = cas.byFull(qbkey::key(sw.with.substr(0, sw.with.find_last_of('.')) + ".img"));
+        if (!e) {
+            std::string base = img.substr(img.find_last_of('\\') == std::string::npos ? 0 : img.find_last_of('\\') + 1);
+            e = cas.img(qbkey::key(base.substr(0, base.find('.'))));
+        }
+        // The replaced texture: the path's key as the materials hold it
+        // (their keys are of the '\' spelling; the descs mix both).
+        uint32_t fromKey = 0;
+        int slots = 0;
+        for (uint32_t fk : {qbkey::key(sw.from), qbkey::key(slashed(sw.from))}) {
+            for (const Part& p : model.parts)
+                if (p.casPart == sw.target)
+                    for (const scene::Material& mat : p.scene.materials)
+                        for (uint32_t t : mat.textures) slots += t == fk;
+            if (slots) {
+                fromKey = fk;
+                break;
+            }
+        }
+        if (!e || !slots) {
+            SDL_Log("band: %s: texture swap %s -> %s in %s: %s", who.c_str(), sw.from.c_str(), sw.with.c_str(), qbkey::names().get(sw.target).c_str(),
+                    !e ? "no such image in the CAS paks" : "no material of the part uses it");
+            continue;
+        }
+        try {
+            gh3tex::Texture t = gh3tex::decodeImg(CasArchive::read(disc, *e));
+            if (!t.supported || t.levels.empty()) {
+                SDL_Log("band: %s: texture swap %s: unsupported image", who.c_str(), sw.with.c_str());
+                continue;
+            }
+            // Its own key: only the target part's materials change.
+            const uint32_t newKey = qbkey::key(img);
+            t.key = newKey;
+            const int w = t.width, h = t.height;
+            model.textures.insert_or_assign(newKey, std::move(t));
+            for (Part& p : model.parts)
+                if (p.casPart == sw.target)
+                    for (scene::Material& mat : p.scene.materials)
+                        for (uint32_t& tk : mat.textures)
+                            if (tk == fromKey) tk = newKey;
+            if (log)
+                SDL_Log("casmat %s: swapped %s -> %s in %s (%d slots, %dx%d)", who.c_str(), sw.from.c_str(), sw.with.c_str(),
+                        qbkey::names().get(sw.target).c_str(), slots, w, h);
+        } catch (const std::exception& ex) {
+            SDL_Log("band: %s: texture swap %s: %s", who.c_str(), sw.with.c_str(), ex.what());
+        }
+    }
+    if (m.matValues.empty()) return;
+    const std::shared_ptr<const matlib::Library> lib = gh3shader::library(disc);
+    // A constant's register: the template's Default pixel shader, else its vertex shader.
+    auto reg = [&](uint32_t shader, uint32_t var, bool& pixel) -> int {
+        const matlib::Template* tp = lib ? lib->find(shader) : nullptr;
+        if (!tp) return -1;
+        for (bool ps : {true, false}) {
+            const int si = ps ? tp->ps[matlib::Default] : tp->vs[matlib::Default];
+            if (si < 0) continue;
+            for (const matlib::Constant& c : lib->shader(si).constants)
+                if (c.set == 2 && qbkey::key(c.name) == var) {
+                    pixel = ps;
+                    return c.reg;
+                }
+        }
+        return -1;
+    };
+    for (const Member::MatValue& mv : m.matValues) {
+        int done = 0;
+        for (Part& p : model.parts) {
+            if (p.casPart != mv.part) continue;
+            for (scene::Material& mat : p.scene.materials) {
+                if (std::find(mv.materials.begin(), mv.materials.end(), mat.key) == mv.materials.end()) continue;
+                bool pixel = true;
+                const int r = reg(mat.shader, mv.var, pixel);
+                if (r < 0 || r >= 63) {
+                    SDL_Log("band: %s: material %s: its shader %s has no constant %s", who.c_str(), qbkey::names().get(mat.key).c_str(),
+                            qbkey::names().get(mat.shader).c_str(), qbkey::names().get(mv.var).c_str());
+                    continue;
+                }
+                auto& consts = pixel ? mat.constsB : mat.constsA;
+                if (consts.size() <= size_t(r)) consts.resize(size_t(r) + 1, {0, 0, 0, 0});
+                for (int k = 0; k < mv.count; ++k) consts[size_t(r)][size_t(k)] = mv.v[k];
+                ++done;
+                if (log)
+                    SDL_Log("casmat %s: %s %s -> %c%d", who.c_str(), qbkey::names().get(mat.key).c_str(), qbkey::names().get(mv.var).c_str(), pixel ? 'B' : 'A', r);
+            }
+        }
+        if (!done) SDL_Log("band: %s: %s: no material of %s takes it", who.c_str(), qbkey::names().get(mv.var).c_str(), qbkey::names().get(mv.part).c_str());
+    }
 }
 
 std::unique_ptr<Model> loadModelGh4(const Disc& disc, Library& lib, const Member& m, std::string& error) {
@@ -976,7 +1228,8 @@ std::unique_ptr<Model> loadModelGh4(const Disc& disc, Library& lib, const Member
         model->skeleton = sk.get();
     }
     std::vector<uint32_t> texDone;
-    for (const std::string& mesh : m.meshes) {
+    for (size_t mi = 0; mi < m.meshes.size(); ++mi) {
+        const std::string& mesh = m.meshes[mi];
         const CasEntry* e = cas.skin(mesh);
         if (!e) {
             if (mesh == m.meshes.front()) {
@@ -990,6 +1243,7 @@ std::unique_ptr<Model> loadModelGh4(const Disc& disc, Library& lib, const Member
             const Bytes b = CasArchive::read(disc, *e);
             Part part;
             part.pak = e->pak;
+            part.casPart = mi < m.meshParts.size() ? m.meshParts[mi] : 0;
             part.scene = scene::parse(b.data(), b.size(), scene::Kind::Skin);
             if (std::getenv("GD07_SKINLOG"))  // development aid: the CAS skins' mesh records
                 for (const scene::Mesh& sm : part.scene.meshes) {
@@ -1026,6 +1280,7 @@ std::unique_ptr<Model> loadModelGh4(const Disc& disc, Library& lib, const Member
         if (const auto global = globalModelTextures(disc))
             for (uint32_t t : want)
                 if (auto it = global->find(t); it != global->end()) model->textures.emplace(t, it->second);
+    applyCasMaterials(disc, cas, *model, who);
     for (const std::string& path : m.animPaks) {
         if (!disc.exists(path)) {
             SDL_Log("band: %s: %s is not on the disc", who.c_str(), path.c_str());
@@ -1062,12 +1317,18 @@ struct Cached {
     std::string song;
     std::shared_ptr<const Model> model;
     std::vector<std::string> meshes, animPaks;  // gh4
+    std::string look;  // gh4: its appearance (texture swaps, material colours)
 };
+std::string lookOf(const Member& m) {
+    if (!m.gh4 || !m.profile) return {};
+    const qb::Value* app = m.profile->find(K("appearance"));
+    return app ? qbText(*app, -8) : std::string();
+}
 std::mutex cacheMutex;
 std::list<Cached> modelCache;
 bool sameModel(const Cached& c, const Disc& disc, const Member& m, const std::string& song) {
     return c.disc == &disc && c.body == m.body && c.instrument == m.instrument && c.skeleton == m.skeleton && c.outfit == m.outfit &&
-           c.style == m.style && c.song == song && c.meshes == m.meshes && c.animPaks == m.animPaks;
+           c.style == m.style && c.song == song && c.meshes == m.meshes && c.animPaks == m.animPaks && c.look == lookOf(m);
 }
 }  // namespace
 
@@ -1093,7 +1354,7 @@ std::unique_ptr<Model> loadModel(const Disc& disc, const Globals& g, Library& li
     for (const Cached& c : modelCache)
         if (sameModel(c, disc, m, song)) return model;  // another thread loaded it meanwhile
     modelCache.push_front(Cached{&disc, m.body, m.instrument, m.skeleton, m.outfit, m.style, song, std::make_shared<const Model>(*model), m.meshes,
-                                 m.animPaks});
+                                 m.animPaks, lookOf(m)});
     if (modelCache.size() > 8) modelCache.pop_back();
     return model;
 }
