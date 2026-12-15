@@ -3,6 +3,7 @@
 ## Wave 13 (2026-12-14): MODE = game in progress (bug hunt) — closed 18:30
 
 - 12-15 follow-up (owner items): career gig board posters show their art (GD07_POSTER_LEGACY); band elbows never bend inside out (GD07_ARM_LEGACY, GD07_ELBOWLOG); bloom values match the original in code but glow measures weaker -> GD07-026 next.
+- 12-15 round 2: gameplay ~60 fps at 1080p (was 6-9, VRAM); controller kinds from the Gamepads menu; menu DOF blur; screen-space light flares; selftest PASS. Next: GD07-026 lamp halos (Blocked), rocker skin, core staging fix GD07-027, walk key bot timing.
 
 - Done (12 cards, all committed, CHANGES.md): Career plays end to end from a fresh profile (gig starts its song #207,
   win -> breakdown/cash/magazine/sponsor/posters or next gig song, real breakdown stats, one sponsor screen);
