@@ -71,6 +71,7 @@ target_sources(gd07 PRIVATE
   src/platform/paths.cpp
   src/render/band.cpp
   src/render/band_anim.cpp
+  src/render/band_notes.cpp
   src/render/band_ragdoll.cpp
   src/render/band_view.cpp
   src/render/canvas.cpp

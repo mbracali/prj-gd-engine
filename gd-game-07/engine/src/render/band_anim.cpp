@@ -186,7 +186,7 @@ float weightAt(const Play& p, double t) {
 }
 
 float clipTime(const Play& p, double t) {
-    return float(std::clamp((t - p.start) / 1000.0 + double(p.offset), 0.0, double(p.clip ? p.clip->duration : 0.0f)));
+    return float(std::clamp((t - p.start) / 1000.0 * double(p.speed) + double(p.offset), 0.0, double(p.clip ? p.clip->duration : 0.0f)));
 }
 
 // The newest play fully blended in at t (what lies before it is hidden).
@@ -337,8 +337,8 @@ void Rig::init(const anim::Skeleton& s) {
     }
 }
 
-void Node::play(const anim::Clip* c, double t, float blend, float offset) {
-    plays.push_back({c, t, blend, offset});
+void Node::play(const anim::Clip* c, double t, float blend, float offset, float speed) {
+    plays.push_back({c, t, blend, offset, speed > 0 ? speed : 1.0f});
     // Drop what a clip fully blended in for a second hides (a pose may be
     // evaluated up to a frame or so behind the newest play: the ragdoll).
     for (size_t i = plays.size() - 1; i > 0; --i)
@@ -424,6 +424,15 @@ bool Animator::init(const Setup& s, std::string& error) {
     nodeHist_.clear();
     mocapPlaying_ = false;
     strumMod_ = fretMod_ = chordMod_ = Ramp{};
+    momentW_ = Ramp{};
+    momentW_.set(0, -1e9, 0);
+    drumBody_ = Node{};
+    drumPlan_.clear();
+    drumGen_ = 0, drumLoopClip_ = 0, drumLooping_ = false;
+    // Card 30: the note-driven hands and drummer (GD07_NOTE_ANIMS_LEGACY=1: before).
+    static const bool noteLegacy = std::getenv("GD07_NOTE_ANIMS_LEGACY") != nullptr;
+    const bool noteAnims = model_->member.gh4 && !noteLegacy;
+    drumNotes_ = noteAnims && role_ == band::Role::Drummer;
     rig_.init(*model_->skeleton);
     rng_ = 0x6A09E667F3BCC908ull ^ (uint64_t(s.seed) << 17) ^ s.seed;
     fretbars_ = s.chart->fretbars;
@@ -435,6 +444,9 @@ bool Animator::init(const Setup& s, std::string& error) {
     drumKitBlend_ = numOf(g, "drum_kit_blend_time", 0.05f);
     armBlendOutDelay_ = numOf(g, "drummer_arm_blend_out_delay", 0.25f), twistRate_ = numOf(g, "drummer_twist_rate", 0.05f);
     const double strumLead = qbInt(g, K("strum_anim_lead_time"), 250), drumLead = qbInt(g, K("drum_anim_lead_time"), 150);
+    // Card 30: the script blend times (the spec leaves script vs executable
+    // open): press 0.07 s, release 0.2 s, strum 0.1 s; fret_blend_time 0.2 s [I].
+    if (noteAnims) fingerPress_ = 0.07f, fingerRelease_ = 0.2f, fretBlend_ = numOf(g, "fret_blend_time", 0.2f);
 
     const qb::Struct* prof = animProfile();
     stance_ = nextStance_ = prof ? keyOf(prof->find(K("stance"))) : K("stance_a");
@@ -527,12 +539,17 @@ bool Animator::init(const Setup& s, std::string& error) {
         // James (the vocalist on rhythm) strums the guitar part [I].
         const bool guitar = !bassLike() || s.guitarPart;
         const std::vector<ChartNote>& notes = s.chart->notes(guitar ? Part::Guitar : Part::Rhythm, 3);
+        // Card 30: one strum per gem of the expert chart (by its length:
+        // < short_strum_max_gem_length short, < med_ med, else long); the
+        // fret arm from <song>_anim_notes 109-126 (guitar) / 85-102 (bass)
+        // [spec]. strum_anim_lead_time (66 ms) kept [I: the spec leaves it open].
         for (const ChartNote& n : notes) {
-            if (n.length > 0) add(n.time - strumLead, Ev::Strum, n.length, 0);
+            if (n.length > 0 || noteAnims) add(n.time - strumLead, Ev::Strum, n.length, 0);
             add(n.time - strumLead, Ev::Chord, n.frets & 0x1F, n.length);
         }
+        const int fretLo = noteAnims ? (guitar ? 109 : 85) : (guitar ? 118 : 101), fretHi = noteAnims ? (guitar ? 126 : 102) : (guitar ? 127 : 110);
         for (const ChartEvent& e : s.chart->anim)
-            if (guitar ? (e.note >= 118 && e.note <= 127) : (e.note >= 101 && e.note <= 110)) add(e.time - strumLead, Ev::Fret, e.note, 0);
+            if (e.note >= fretLo && e.note <= fretHi) add(e.time - strumLead, Ev::Fret, e.note, 0);
     }
     // gh4's drummer_static_tree has no arm nodes and the XEX no
     // Drum_iterator: the drummer's arms are his body / mocap clips [C data
@@ -559,6 +576,25 @@ bool Animator::init(const Setup& s, std::string& error) {
         for (const ChartEvent& e : s.chart->drums) {
             const int idx = drumKitIndex(e.note);
             if (idx >= 0 && (idx != 13 || metallica)) add(e.time, Ev::DrumKit, idx, 0);
+        }
+    }
+    noteLogHits_.clear();
+    if (std::getenv("GD07_NOTELOG")) {
+        if (role_ == band::Role::Drummer)
+            for (const ChartEvent& e : s.chart->drums)
+                if (bandnotes::drumCountIndex(e.note) >= 0) noteLogHits_.push_back(e.time);
+        if (guitarLike())
+            for (const ChartNote& n : s.chart->notes(!bassLike() || s.guitarPart ? Part::Guitar : Part::Rhythm, 3)) noteLogHits_.push_back(n.time);
+    }
+    // Card 30: the drummer's arm clips from his chart (render/band_notes.cpp).
+    if (drumNotes_) {
+        drumPlan_ = bandnotes::planDrummer(g, *s.chart, s.startMs, [this](uint32_t n) { return random(n); });
+        for (size_t i = 0; i < drumPlan_.size(); ++i) add(std::max(drumPlan_[i].t, s.startMs), Ev::DrumStep, int(i), 0);
+        if (std::getenv("GD07_ANIMLOG")) {
+            int n[4] = {0, 0, 0, 0};
+            for (const auto& st : drumPlan_) ++n[st.kind];
+            SDL_Log("anim: drummer plan for %s: %zu steps (stance %d special %d trans %d stick %d)", s.chart->song.c_str(), drumPlan_.size(), n[0], n[1], n[2],
+                    n[3]);
         }
     }
     // gh4: Band_PlayClip {clip startframe}: the clip struct's anims.<member>
@@ -678,7 +714,9 @@ bool Animator::init(const Setup& s, std::string& error) {
     // GD07_DRUM_ARMS_LEGACY=1: the NoTempo loop all song, as before.
     static const bool drumArmsLegacy = std::getenv("GD07_DRUM_ARMS_LEGACY") != nullptr;
     bool started = false;
-    if (drumLoop && !drumArmsLegacy && mocaps_.empty()) {
+    if (drumNotes_) {
+        started = true;  // the plan's first step (stance_g, the NoTempo loop) at t0
+    } else if (drumLoop && !drumArmsLegacy && mocaps_.empty()) {
         const int played = stats_.bodyAnims;
         bodyIteration(t0);
         started = stats_.bodyAnims != played;
@@ -1125,6 +1163,9 @@ void Animator::handle(const Event& e) {
             SDL_Log("anim: %.0f ms role %d mocap %s from %.2f s (%.2f s long)", t, int(role_), qbkey::name(mc.key).c_str(), double(offset),
                     double(mc.clip->duration));
         const bool gh4 = model_->member.gh4;
+        // Card 30: the drummer's moments go on a full-body switch over his
+        // arm clips, on over 0.1 s [spec].
+        if (drumNotes_) momentW_.set(1, t, 0.1);
         body_.play(mc.clip, t, gh4 ? 0.0f : 0.3f, offset);
         bodyKey_ = mc.key; bodyHist_.push_back({mc.key, body_.plays.back().start, body_.plays.back().offset});
         ++bodyGen_;
@@ -1178,10 +1219,43 @@ void Animator::handle(const Event& e) {
         break;
     }
     case Ev::BodyDone:
-        if (e.gen == bodyGen_) {
+        if (e.gen == bodyGen_ && drumNotes_) {  // the moment ends: the switch off over 0.1 s, the arm clips again [spec]
+            if (mocapPlaying_) endMoment(t);
+            mocapPlaying_ = false;
+            momentW_.set(0, t, 0.1);
+        } else if (e.gen == bodyGen_) {
             if (mocapPlaying_ && model_->member.gh4) endMoment(t);
             mocapPlaying_ = false;
             bodyFinished(t);
+        }
+        break;
+    case Ev::DrumStep: {
+        const bandnotes::DrumStep& st = drumPlan_[size_t(e.a)];
+        // A one-shot whose clip is still playing (the count-in's stick-hits,
+        // one step per fretbar) plays on [I].
+        if (!st.loop && !drumLooping_ && !drumBody_.empty() && drumBody_.plays.back().clip == model_->clip(st.clip) &&
+            t < drumBody_.plays.back().end())
+            break;
+        drumPlay(st.clip, t, st.blend, st.speed, st.loop, e.a);
+        break;
+    }
+    case Ev::DrumDone:
+        if (e.gen != drumGen_) break;
+        if (drumLooping_) {
+            drumPlay(drumLoopClip_, t, 0, drumLoopSpeed_, true, e.a);  // the loop again
+        } else {
+            // A one-shot ended: the NoTempo loop when the next decision is
+            // 600 ms or more away, else the stance's loop [spec; I: the else].
+            const size_t i = size_t(e.a);
+            double next = 1e18;
+            for (size_t k = i + 1; k < drumPlan_.size(); ++k)
+                if (drumPlan_[k].t > t) {
+                    next = drumPlan_[k].t;
+                    break;
+                }
+            const bandnotes::DrumStep& st = drumPlan_[i];
+            if (next - t >= 600.0) drumPlay(drumPlan_[0].clip, t, numOf(*g_, "drum_blend_time", 0.3f), 1.0f, true, e.a);
+            else drumPlay(st.loopClip, t, numOf(*g_, "drum_blend_time", 0.3f), st.loopSpeed, true, e.a);
         }
         break;
     case Ev::ClipIdle:
@@ -1355,12 +1429,71 @@ ElbowStats& elbowStats() {
 }  // namespace
 
 void Animator::evaluate(double ms, std::vector<Mat34>& world, std::vector<Mat34>& skin) const {
+    evaluateImpl(ms, world, skin, true);
+    // Development aid, GD07_NOTELOG=1 (card 30): per member and song second,
+    // the note anims' share of the palms' motion (the final palms with vs
+    // without the strum / fret / finger nodes: mean offset and its path, cm),
+    // the palms' path (cm/s, model space) and the chart's hits that second.
+    static const bool noteLog = std::getenv("GD07_NOTELOG") != nullptr;
+    if (!noteLog || !model_) return;
+    struct NL {
+        double sec = -1e9;
+        Vec lastOff[2], lastPalm[2];
+        bool have = false;
+        double off[2] = {0, 0}, offPath[2] = {0, 0}, palmPath[2] = {0, 0};
+        int frames = 0;
+        Stats st;
+    };
+    static std::unordered_map<const Animator*, NL> logs;
+    NL& L = logs[this];
+    const int pl = rig_.find(K("Bone_Palm_L")), pr = rig_.find(K("Bone_Palm_R"));
+    if (pl < 0 || pr < 0 || world.size() <= size_t(std::max(pl, pr))) return;
+    Vec off[2]{}, palm[2]{posOf(world[size_t(pl)]), posOf(world[size_t(pr)])};
+    if (guitarLike()) {
+        std::vector<Mat34> w2, s2;
+        evaluateImpl(ms, w2, s2, false);
+        off[0] = vsub(palm[0], posOf(w2[size_t(pl)])), off[1] = vsub(palm[1], posOf(w2[size_t(pr)]));
+    }
+    const double sec = std::floor(ms / 1000.0);
+    if (sec != L.sec) {
+        if (L.frames > 0) {
+            int hits = 0;
+            for (const double h : noteLogHits_)
+                if (h >= L.sec * 1000.0 && h < (L.sec + 1) * 1000.0) ++hits;
+            SDL_Log("notelog: %s role %d s %.0f hits %d strums %d frets %d chords %d drumclips %d | note-offset L %.1f R %.1f cm, path L %.1f R %.1f cm/s | palm path L %.1f R %.1f cm/s",
+                    model_->member.profileName.c_str(), int(role_), L.sec, hits, stats_.strums - L.st.strums, stats_.frets - L.st.frets, stats_.chords - L.st.chords,
+                    stats_.bodyAnims - L.st.bodyAnims, 100 * L.off[0] / L.frames, 100 * L.off[1] / L.frames, 100 * L.offPath[0], 100 * L.offPath[1],
+                    100 * L.palmPath[0], 100 * L.palmPath[1]);
+        }
+        L.sec = sec, L.frames = 0, L.st = stats_;
+        for (int i = 0; i < 2; ++i) L.off[i] = L.offPath[i] = L.palmPath[i] = 0;
+    }
+    for (int i = 0; i < 2; ++i) {
+        L.off[i] += vlen(off[i]);
+        if (L.have) L.offPath[i] += vlen(vsub(off[i], L.lastOff[i])), L.palmPath[i] += vlen(vsub(palm[i], L.lastPalm[i]));
+        L.lastOff[i] = off[i], L.lastPalm[i] = palm[i];
+    }
+    L.have = true;
+    ++L.frames;
+}
+
+void Animator::evaluateImpl(double ms, std::vector<Mat34>& world, std::vector<Mat34>& skin, bool noteNodes) const {
     std::vector<anim::BonePose> tmp;
     Pose pose = rig_.bind;
-    evalNode(rig_, body_, ms, pose, true, tmp);
+    if (drumNotes_) {
+        // Card 30: the arm clips, the moment switch over them.
+        evalNode(rig_, drumBody_, ms, pose, true, tmp);
+        if (const float w = momentW_.at(ms); w > 0 && !body_.empty()) {
+            Pose m = rig_.bind;
+            evalNode(rig_, body_, ms, m, true, tmp);
+            for (size_t b = 0; b < pose.size(); ++b) pose[b] = lerpXf(pose[b], m[b], w);
+        }
+    } else {
+        evalNode(rig_, body_, ms, pose, true, tmp);
+    }
     static const bool noFace = std::getenv("GD07_NO_FACE") != nullptr;  // development aid: the bind face
     if (!noFace) evalNode(rig_, face_, ms, pose, false, tmp);
-    if (guitarLike()) {
+    if (guitarLike() && noteNodes) {
         if (model_->member.gh4) {
             evalDelta(rig_, leftArm_, ms, fretMod_.at(ms), pose, tmp);
             evalDelta(rig_, leftHand_, ms, chordMod_.at(ms), pose, tmp);
@@ -1646,12 +1779,40 @@ float Animator::ikMiss(double ms, const std::vector<Mat34>& world) const {
 // end_moment_anim: the moment_blend switch off and the body timer unpaused
 // at once (blendduration 0); band_setikchain guitar for a guitar / bass /
 // rhythm part, else slave; a game frame later band_movetostartnode [C scripts].
+// Card 30: a drummer arm clip from `t` on his arm-clip node; a loop plays
+// again when it ends, a one-shot hands over to a loop (Ev::DrumDone).
+void Animator::drumPlay(uint32_t clipKey, double t, float blend, float speed, bool loop, int step) {
+    const anim::Clip* c = clip(clipKey);
+    if (!c) return;  // a missing clip: what plays keeps playing
+    ++drumGen_;
+    drumBody_.play(c, t, blend, 0, speed);
+    drumLooping_ = loop;
+    if (loop) drumLoopClip_ = clipKey, drumLoopSpeed_ = speed;
+    ++stats_.bodyAnims;
+    static const bool animLog = std::getenv("GD07_ANIMLOG") != nullptr;
+    if (animLog && blend > 0)
+        SDL_Log("anim: %.0f ms drummer %s %s x%.2f (%.2f s)", t, qbkey::name(clipKey).c_str(), loop ? "loop" : "once", double(speed), double(c->duration));
+    schedule(t + std::max(kFrameMs, double(c->duration) * 1000.0 / double(speed)), Ev::DrumDone, step, 0, drumGen_);
+}
+
 void Animator::endMoment(double t) {
     bodyBlend_ = 0.0f;
     ragdollResets_.push_back(t);
     moveToNode(t + kFrameMs, std::string());
     const bool guitarChain = guitarLike();
     setIkTargets(t, guitarChain ? 0 : 1, guitarChain ? 0 : 1);
+    // Card 30: the clip's arms.<member> strum / fret / chord "off" ends with
+    // the clip: the hand modulators back on (their tree default, strength 1),
+    // over the same enable_*_blend_time as an "on". Before, a clip with the
+    // hands off (About a Girl's GSB_NoTempo_Begin_BOTR) froze the guitarist's
+    // and bassist's hands for the rest of the song [I: end_moment_anim's
+    // reset is not in the spec]. GD07_NOTE_ANIMS_LEGACY=1: as before.
+    static const bool noteLegacy = std::getenv("GD07_NOTE_ANIMS_LEGACY") != nullptr;
+    if (guitarChain && model_->member.gh4 && !noteLegacy) {
+        if (strumMod_.at(t) < 1) strumMod_.set(1, t, numOf(*g_, "enable_strum_blend_time", 0.2f));
+        if (fretMod_.at(t) < 1) fretMod_.set(1, t, numOf(*g_, "enable_fret_blend_time", 0.0f));
+        if (chordMod_.at(t) < 1) chordMod_.set(1, t, 0.0f);
+    }
 }
 
 void Animator::setIkTargets(double t, int left, int right) {

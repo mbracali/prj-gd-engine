@@ -12,6 +12,7 @@
 #include "data/band.h"
 #include "data/qbkey.h"
 #include "game/chart.h"
+#include "render/band_notes.h"
 #include "render/venue_camera.h"
 
 class Globals;
@@ -74,13 +75,14 @@ struct Play {
     double start = 0;  // song ms
     float blend = 0;   // s: the degenerateblend's cross-fade from what played before [I: linear]
     float offset = 0;  // s into the clip at `start` (gh4 Band_PlayClip's startframe)
-    double end() const { return start + (clip ? (double(clip->duration) - offset) * 1000.0 : 0.0); }
+    float speed = 1;   // clip seconds per second (the drummer's tempo factor)
+    double end() const { return start + (clip ? (double(clip->duration) - offset) * 1000.0 / double(speed) : 0.0); }
 };
 
 // A degenerateblend node: the clips it played, the newest last.
 struct Node {
     std::vector<Play> plays;
-    void play(const anim::Clip* c, double t, float blend, float offset = 0);
+    void play(const anim::Clip* c, double t, float blend, float offset = 0, float speed = 1);
     bool empty() const { return plays.empty(); }
 };
 
@@ -202,7 +204,8 @@ private:
         Mocap,                                                                         // gh4 Band_PlayClip
         BodyDone, TransitionDone, StrumDone, FaceDone, ChordRelease, ArmDone, Twist,  // scheduled
         ClipEvent,                                                                    // ped_animevents
-        ClipIdle                                                                      // gh4 Band_PlayClip without this member
+        ClipIdle,                                                                     // gh4 Band_PlayClip without this member
+        DrumStep, DrumDone                                                            // card 30: the drummer's note-driven arm clips
     };
     struct Event {
         double t = 0;
@@ -349,6 +352,21 @@ private:
     };
     std::vector<Constraint> constraints_;
     void applyConstraints(Pose& pose) const;
+
+    // Card 30 (docs/spec/gd07_band_note_anims.md): the gh4 drummer's arm
+    // clips from his drum chart (bandnotes::planDrummer) on their own node;
+    // the mocap moments go over it on a full-body switch (0.1 s on / off).
+    // GD07_NOTE_ANIMS_LEGACY=1: off (card 23's tempo loops).
+    bool drumNotes_ = false;
+    std::vector<bandnotes::DrumStep> drumPlan_;
+    Node drumBody_;
+    Ramp momentW_;
+    uint32_t drumGen_ = 0, drumLoopClip_ = 0;
+    float drumLoopSpeed_ = 1;
+    bool drumLooping_ = false;
+    void drumPlay(uint32_t clip, double t, float blend, float speed, bool loop, int step);
+    std::vector<double> noteLogHits_;  // GD07_NOTELOG: the chart's hits
+    void evaluateImpl(double ms, std::vector<Mat34>& world, std::vector<Mat34>& skin, bool noteNodes) const;
 };
 
 }  // namespace bandanim
