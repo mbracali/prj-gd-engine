@@ -693,6 +693,32 @@ void VenueStage::shadowPass(double ms, const venue::CamPose& cam) {
                 std::snprintf(buf, sizeof buf, " c%d u %.3f v %.3f z %.5f", i, 0.5f + 0.5f * q[0] / q[3], 0.5f - 0.5f * q[1] / q[3], q[2] / q[3]);
                 where += buf;
             }
+            // Texel density on the member's chest in cascade 0 (the only map the
+            // character receivers read): texels per metre along world x / y / z.
+            venue::Vec3 chest;
+            if (band_->bonePos(e.model->member.object, qbkey::key("bone_chest"), chest)) {
+                auto uv = [&](float x, float y, float z, float& u, float& vv) {
+                    const gfx::Mat4& m = vpCascade[0];
+                    const float p[4] = {x, y, z, 1};
+                    float q[4];
+                    for (int r = 0; r < 4; ++r) q[r] = m.at(r, 0) * p[0] + m.at(r, 1) * p[1] + m.at(r, 2) * p[2] + m.at(r, 3) * p[3];
+                    u = 0.5f + 0.5f * q[0] / q[3], vv = 0.5f - 0.5f * q[1] / q[3];
+                };
+                float u0, v0, tpm[3];
+                uv(chest[0], chest[1], chest[2], u0, v0);
+                for (int a = 0; a < 3; ++a) {
+                    float d[3] = {chest[0], chest[1], chest[2]}, u1, v1;
+                    d[a] += 0.1f;
+                    uv(d[0], d[1], d[2], u1, v1);
+                    tpm[a] = std::sqrt((u1 - u0) * (u1 - u0) + (v1 - v0) * (v1 - v0)) * float(kCascadeSize[0]) / 0.1f;
+                }
+                const float camDist = std::sqrt((chest[0] - cam.pos[0]) * (chest[0] - cam.pos[0]) + (chest[1] - cam.pos[1]) * (chest[1] - cam.pos[1]) +
+                                                (chest[2] - cam.pos[2]) * (chest[2] - cam.pos[2]));
+                char buf[192];
+                std::snprintf(buf, sizeof buf, " | chest c0 uv %.3f %.3f texels/m x %.1f y %.1f z %.1f cam %.2f m fov %.1f", u0, v0, tpm[0], tpm[1], tpm[2],
+                              camDist, cam.fov);
+                where += buf;
+            }
             SDL_Log("shadow: slices %.2f %.2f %.2f, member at%s", slice[0], slice[1], slice[2], where.c_str());
         }
     view_->setShadow(s);
