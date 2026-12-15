@@ -9,6 +9,7 @@
 
 #include <algorithm>
 #include <cctype>
+#include <cmath>
 #include <cstdio>
 #include <cstdlib>
 #include <exception>
@@ -477,6 +478,160 @@ void casMaterials(const Globals& g, const qb::Struct& app, Member& m) {
     }
 }
 
+
+// A flag of a QB struct: an unnamed key item (no_propagate) or a named one.
+bool hasFlag(const qb::Struct& st, uint32_t flag) {
+    for (const qb::Item& it : st.items)
+        if ((!it.name && keyOf(&it.value) == flag) || it.name == flag) return true;
+    return false;
+}
+float numOf(const qb::Value* v, float fallback) {
+    if (!v) return fallback;
+    if (v->type == qb::Type::Float) return v->f[0];
+    if (v->type == qb::Type::Int) return float(v->i);
+    return fallback;
+}
+// A scalar or vector QB value as xyz (a scalar applies to x, y and z; spec 3).
+bool vec3Of(const qb::Value* v, float out[3]) {
+    if (!v) return false;
+    if (v->type == qb::Type::Vector) {
+        for (int k = 0; k < 3; ++k) out[k] = v->f[k];
+        return true;
+    }
+    if (v->type == qb::Type::Float || v->type == qb::Type::Int) {
+        out[0] = out[1] = out[2] = numOf(v, 0);
+        return true;
+    }
+    return false;
+}
+
+// CAS face shape (docs/spec/gd07_face_deform.md 1-9): every group of the
+// body desc's deform_bones that the preset's cas_body.bones names (spec 4),
+// its slider clamped to the group's [min, max] (default 0..1), t = (s -
+// min) / (max - min), each bone transform's value = from + t (to - from) per
+// component (spec 3; a transform's own min / max override the group's).
+// Then the physique's additional_bone_transforms, `value` as is (spec 7).
+void faceDeform(const Globals& g, const qb::Struct& app, Member& m) {
+    static const bool log = std::getenv("GD07_FACEDEFORM_LOG") != nullptr;
+    m.boneTweaks.clear(), m.deformMeshes.clear(), m.deformSkel = 0;
+    if (std::getenv("GD07_FACEDEFORM_LEGACY")) return;
+    const qb::Struct* bodyInst = structOf(app.find(K("cas_body")));
+    const qb::Struct* body = bodyInst ? casDesc(g, K("cas_body"), keyOf(bodyInst->find(K("desc_id")))) : nullptr;
+    const std::string who = m.profileName.empty() ? "?" : m.profileName;
+    if (body) {
+        m.deformSkel = keyOf(g.field(*body, K("deform_skel")));
+        const std::string defMesh = strOf(g.field(*body, K("deform_mesh")));
+        // The parts that follow the head (deform_child_parts: their part
+        // arrays as body_specific_parts names them) and their deform skins.
+        std::vector<uint32_t> childArrays;
+        if (const qb::Value* dc = g.field(*body, K("deform_child_parts")); dc && dc->type == qb::Type::Array && dc->arr)
+            for (const qb::Value& e : dc->arr->values)
+                if (keyOf(&e)) childArrays.push_back(keyOf(&e));
+        const qb::Struct* specific = structOf(g.field(*body, K("body_specific_parts")));
+        m.deformMeshes.assign(m.meshes.size(), std::string());
+        for (size_t i = 0; i < m.meshes.size(); ++i) {
+            const uint32_t arr = i < m.meshParts.size() ? m.meshParts[i] : 0;
+            if (arr == K("cas_body")) {
+                m.deformMeshes[i] = defMesh;
+                continue;
+            }
+            uint32_t real = arr;
+            if (specific)
+                if (const uint32_t k = keyOf(g.field(*specific, arr))) real = k;
+            if (std::find(childArrays.begin(), childArrays.end(), real) == childArrays.end() &&
+                std::find(childArrays.begin(), childArrays.end(), arr) == childArrays.end())
+                continue;
+            const qb::Struct* inst = structOf(app.find(arr));
+            const qb::Struct* d = inst ? casDesc(g, arr, keyOf(inst->find(K("desc_id")))) : nullptr;
+            if (d) m.deformMeshes[i] = strOf(g.field(*d, K("deform_mesh")));
+            if (log)
+                SDL_Log("facedeform %s: child part %s (%s): deform mesh '%s'", who.c_str(), qbkey::names().get(arr).c_str(),
+                        qbkey::names().get(real).c_str(), m.deformMeshes[i].c_str());
+        }
+        const qb::Struct* sliders = bodyInst ? structOf(bodyInst->find(K("bones"))) : nullptr;
+        const qb::Value* tv = g.field(*body, K("deform_bones"));
+        if (tv && tv->type == qb::Type::KeyPtr) tv = g.find(tv->key);
+        if (tv && tv->type == qb::Type::Key) tv = g.find(tv->key);
+        const qb::Array* table = tv && tv->type == qb::Type::Array && tv->arr ? tv->arr.get() : nullptr;
+        if (log)
+            SDL_Log("facedeform %s: body %s, deform_skel %s, deform_mesh '%s', %zu groups, %zu sliders", who.c_str(),
+                    qbkey::names().get(keyOf(bodyInst->find(K("desc_id")))).c_str(), qbkey::names().get(m.deformSkel).c_str(), defMesh.c_str(),
+                    table ? table->values.size() : size_t(0), sliders ? sliders->items.size() : size_t(0));
+        if (sliders && table)
+            for (const qb::Value& ge : table->values) {
+                const qb::Struct* grp = structOf(&ge);
+                if (!grp) continue;
+                const uint32_t gname = keyOf(grp->find(K("group_name")));
+                const qb::Value* sv = sliders->find(gname);
+                if (!gname || !sv) continue;  // only the groups the preset names (spec 4)
+                const float slider = numOf(sv, 0);
+                const float gmin = numOf(grp->find(K("min")), 0), gmax = numOf(grp->find(K("max")), 1);
+                const qb::Value* bl = grp->find(K("bones"));
+                if (!bl || bl->type != qb::Type::Array || !bl->arr) continue;
+                for (const qb::Value& be : bl->arr->values) {
+                    const qb::Struct* bs = structOf(&be);
+                    if (!bs) continue;
+                    Member::BoneTweak tw;
+                    tw.bone = keyOf(bs->find(K("bone")));
+                    tw.group = gname;
+                    tw.noPropagate = hasFlag(*bs, K("no_propagate"));
+                    tw.stopPropagate = hasFlag(*bs, K("stop_propagate"));
+                    for (int kind = 0; kind < 3; ++kind) {
+                        const qb::Struct* x = structOf(bs->find(K(kind == 0 ? "scaling" : kind == 1 ? "translation" : "rotation")));
+                        if (!x) continue;
+                        float from[3] = {0, 0, 0}, to[3] = {0, 0, 0};
+                        vec3Of(x->find(K("from")), from);
+                        if (!vec3Of(x->find(K("to")), to)) std::copy(from, from + 3, to);
+                        const float lo = numOf(x->find(K("min")), gmin), hi = numOf(x->find(K("max")), gmax);
+                        const float s = std::clamp(slider, std::min(lo, hi), std::max(lo, hi));
+                        const float t = hi != lo ? (s - lo) / (hi - lo) : 0.0f;
+                        float* out = kind == 0 ? tw.scale : kind == 1 ? tw.trans : tw.rot;
+                        for (int c = 0; c < 3; ++c) out[c] = from[c] + t * (to[c] - from[c]);
+                        (kind == 0 ? tw.hasScale : kind == 1 ? tw.hasTrans : tw.hasRot) = true;
+                        if (hasFlag(*x, K("no_propagate"))) tw.noPropagate = true;
+                        if (hasFlag(*x, K("stop_propagate"))) tw.stopPropagate = true;
+                        if (log)
+                            SDL_Log("facedeform %s: %s=%g t=%.4f %s %s (%.5f %.5f %.5f)%s%s", who.c_str(), qbkey::names().get(gname).c_str(), double(slider),
+                                    double(t), qbkey::names().get(tw.bone).c_str(), kind == 0 ? "scale" : kind == 1 ? "trans" : "rot", double(out[0]),
+                                    double(out[1]), double(out[2]), tw.noPropagate ? " no_propagate" : "", tw.stopPropagate ? " stop_propagate" : "");
+                    }
+                    if (tw.bone && (tw.hasScale || tw.hasTrans || tw.hasRot)) m.boneTweaks.push_back(tw);
+                }
+            }
+    } else if (log)
+        SDL_Log("facedeform %s: no cas_body desc", who.c_str());
+    // The physique's additional_bone_transforms (the preset's, else its desc's).
+    // GD07_FACEDEFORM_NOPHYSIQUE=1 (development aid): the face groups alone.
+    if (std::getenv("GD07_FACEDEFORM_NOPHYSIQUE")) return;
+    if (const qb::Struct* ph = structOf(app.find(K("cas_physique")))) {
+        const qb::Value* abt = ph->find(K("additional_bone_transforms"));
+        if (!abt)
+            if (const qb::Struct* pd = casDesc(g, K("cas_physique"), keyOf(ph->find(K("desc_id"))))) abt = g.field(*pd, K("additional_bone_transforms"));
+        if (abt && abt->type == qb::Type::Array && abt->arr)
+            for (const qb::Value& e : abt->arr->values) {
+                const qb::Struct* bs = structOf(&e);
+                if (!bs) continue;
+                Member::BoneTweak tw;
+                tw.bone = keyOf(bs->find(K("bone")));
+                for (int kind = 0; kind < 3; ++kind) {
+                    const qb::Struct* x = structOf(bs->find(K(kind == 0 ? "scaling" : kind == 1 ? "translation" : "rotation")));
+                    if (!x) continue;
+                    float* out = kind == 0 ? tw.scale : kind == 1 ? tw.trans : tw.rot;
+                    vec3Of(x->find(K("value")), out);
+                    (kind == 0 ? tw.hasScale : kind == 1 ? tw.hasTrans : tw.hasRot) = true;
+                    // The flags sit in each transform; no_propagate is about the scale.
+                    if (kind == 0 && hasFlag(*x, K("no_propagate"))) tw.noPropagate = true;
+                    if (kind == 0 && hasFlag(*x, K("stop_propagate"))) tw.stopPropagate = true;
+                }
+                if (log)
+                    SDL_Log("facedeform %s: physique %s scale (%g %g %g) trans (%g %g %g)%s%s", who.c_str(), qbkey::names().get(tw.bone).c_str(),
+                            double(tw.scale[0]), double(tw.scale[1]), double(tw.scale[2]), double(tw.trans[0]), double(tw.trans[1]), double(tw.trans[2]),
+                            tw.noPropagate ? " no_propagate" : "", tw.stopPropagate ? " stop_propagate" : "");
+                if (tw.bone && (tw.hasScale || tw.hasTrans || tw.hasRot)) m.boneTweaks.push_back(tw);
+            }
+    }
+}
+
 }  // namespace
 
 const qb::Struct* findProfileGh4(const Globals& g, uint32_t id) {
@@ -538,6 +693,7 @@ bool memberGh4(const Globals& g, const qb::Struct& profile, uint32_t object, uin
         m.casBody = globalStruct(g, female ? K("cas_create_a_rocker_female") : K("cas_create_a_rocker_male"));
     }
     casMaterials(g, *app, m);
+    faceDeform(g, *app, m);
     if (m.meshes.empty() || m.meshes.front().empty()) return false;
     m.female = female;
     // The skeleton: the body's, as the global pak keeps it (`<name>_original`;
@@ -1013,6 +1169,11 @@ public:
         auto it = imgs_.find(shortName);
         return it == imgs_.end() ? nullptr : &it->second;
     }
+    // A .ske by its short name (the body desc's deform_skel, GH_Male_Deform).
+    const CasEntry* ske(uint32_t shortName) const {
+        auto it = skes_.find(shortName);
+        return it == skes_.end() ? nullptr : &it->second;
+    }
     const CasEntry* byFull(uint32_t full) const {
         auto it = full_.find(full);
         return it == full_.end() ? nullptr : &it->second;
@@ -1063,6 +1224,8 @@ private:
                         full_.emplace(es[i].fullName, e);
                         if (es[i].type == K(".skin")) skins_.emplace(es[i].name, e);
                         if (es[i].type == K(".img")) imgs_.emplace(es[i].name, e);
+                        if (es[i].type == K(".ske")) skes_.emplace(es[i].name, e);
+                        if (es[i].type == K(".ska")) skes_.emplace(es[i].name, e);
                     }
                 } catch (const std::exception& ex) {
                     SDL_Log("band: %s: %s", cp.c_str(), ex.what());
@@ -1098,12 +1261,14 @@ private:
                     full_.emplace(full, e);
                     if (type == K(".skin")) skins_.emplace(shortName, e);
                     if (type == K(".img")) imgs_.emplace(shortName, e);
+                    if (type == K(".ske")) skes_.emplace(shortName, e);
+                    if (type == K(".ska")) skes_.emplace(shortName, e);
                 }
                 pos += 32;
             }
         }
     }
-    std::unordered_map<uint32_t, CasEntry> skins_, full_, imgs_;
+    std::unordered_map<uint32_t, CasEntry> skins_, full_, imgs_, skes_;
 };
 
 // PAK/global_model_tex's dictionary, decoded once per disc.
@@ -1389,6 +1554,330 @@ void applyPolyRemoval(Model& model, const std::string& who) {
     }
 }
 
+// CAS bone deforms (docs/spec/gd07_face_deform.md 5-7). Column-vector
+// affine matrices (p' = M p), rows of 4.
+struct M4 {
+    double m[16] = {1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1};
+};
+M4 mul(const M4& a, const M4& b) {
+    M4 r;
+    for (int i = 0; i < 4; ++i)
+        for (int j = 0; j < 4; ++j) {
+            double v = 0;
+            for (int k = 0; k < 4; ++k) v += a.m[i * 4 + k] * b.m[k * 4 + j];
+            r.m[i * 4 + j] = v;
+        }
+    return r;
+}
+// The inverse of a rigid transform [R t].
+M4 rigidInverse(const M4& a) {
+    M4 r;
+    for (int i = 0; i < 3; ++i) {
+        for (int j = 0; j < 3; ++j) r.m[i * 4 + j] = a.m[j * 4 + i];
+        r.m[i * 4 + 3] = -(a.m[0 * 4 + i] * a.m[3] + a.m[1 * 4 + i] * a.m[7] + a.m[2 * 4 + i] * a.m[11]);
+    }
+    return r;
+}
+// A bone's bind local transform as the rig uses it: rotation conj(file q)
+// then the file position (render/band_anim.cpp Rig::init).
+M4 rotOf(double x, double y, double z, double w) {
+    M4 r;
+    r.m[0] = 1 - 2 * (y * y + z * z), r.m[1] = 2 * (x * y - z * w), r.m[2] = 2 * (x * z + y * w);
+    r.m[4] = 2 * (x * y + z * w), r.m[5] = 1 - 2 * (x * x + z * z), r.m[6] = 2 * (y * z - x * w);
+    r.m[8] = 2 * (x * z - y * w), r.m[9] = 2 * (y * z + x * w), r.m[10] = 1 - 2 * (x * x + y * y);
+    return r;
+}
+M4 eulerDeg(const float r[3]) {  // x, then y, then z [I: the order; the face values are a few degrees]
+    const double k = 3.14159265358979323846 / 180.0;
+    const double cx = std::cos(r[0] * k), sx = std::sin(r[0] * k), cy = std::cos(r[1] * k), sy = std::sin(r[1] * k), cz = std::cos(r[2] * k),
+                 sz = std::sin(r[2] * k);
+    M4 X, Y, Z;
+    X.m[5] = cx, X.m[6] = -sx, X.m[9] = sx, X.m[10] = cx;
+    Y.m[0] = cy, Y.m[2] = sy, Y.m[8] = -sy, Y.m[10] = cy;
+    Z.m[0] = cz, Z.m[1] = -sz, Z.m[4] = sz, Z.m[5] = cz;
+    return mul(Z, mul(Y, X));
+}
+
+// The tweaks on a skeleton: per bone, the skin matrix K = R' diag(A) W^-1
+// that takes a bind-space vertex to the deformed bind pose (W the bind
+// world, R' the rigid deformed world, A the bone's accumulated scale) and
+// the deformed local positions. Scaling is added to the bone's scale
+// (1 + value) and passes to the children (their offsets and their own
+// vertices) unless no_propagate; stop_propagate ends what the bone inherits
+// [I: stop_propagate's exact meaning]. Translation moves the bone in its
+// parent's space; rotation (degrees [I]) turns the bone and its children.
+struct Deformed {
+    std::vector<M4> skin, rigid;
+    std::vector<std::array<float, 3>> pos;
+    std::vector<bool> touched;
+};
+Deformed deformSkeleton(const anim::Skeleton& sk, const std::vector<const Member::BoneTweak*>& tweaks, const anim::Clip* base = nullptr) {
+    const size_t n = sk.bones.size();
+    Deformed d;
+    d.skin.resize(n), d.rigid.resize(n), d.pos.resize(n), d.touched.assign(n, false);
+    std::vector<M4> bindW(n);
+    std::vector<std::array<double, 3>> pass(n);  // the scale the children inherit
+    // The pose the tweaks go on: the bind pose, else `base`'s first frame
+    // (the deform skeleton's _default anim, spec 6).
+    std::vector<anim::BonePose> basePose;
+    if (base) anim::sample(*base, 0, basePose);
+    for (size_t i = 0; i < n; ++i) {
+        const anim::Bone& b = sk.bones[i];
+        const int p = b.parent;
+        // The bind local transform (Rig::init): conj(q), pos.
+        M4 L = rotOf(-b.rot[0], -b.rot[1], -b.rot[2], b.rot[3]);
+        L.m[3] = b.pos[0], L.m[7] = b.pos[1], L.m[11] = b.pos[2];
+        bindW[i] = p >= 0 && size_t(p) < i ? mul(bindW[size_t(p)], L) : L;
+        M4 P = L;  // the posed local
+        if (i < basePose.size()) {
+            const anim::BonePose& bp = basePose[i];
+            if (bp.hasRot) {
+                const double x = bp.rot[0], y = bp.rot[1], z = bp.rot[2], w = bp.rot[3];
+                const double l = std::sqrt(x * x + y * y + z * z + w * w);
+                if (l > 1e-9) {
+                    const M4 R = rotOf(-x / l, -y / l, -z / l, w / l);
+                    for (int r = 0; r < 3; ++r)
+                        for (int c = 0; c < 3; ++c) P.m[r * 4 + c] = R.m[r * 4 + c];
+                }
+            }
+            if (bp.hasPos)
+                for (int c = 0; c < 3; ++c) P.m[c * 4 + 3] = base->singlePose ? bp.pos[size_t(c)] : b.pos[size_t(c)] + bp.pos[size_t(c)];
+        }
+        const double posed[3] = {P.m[3], P.m[7], P.m[11]};
+        std::array<double, 3> inherited = {1, 1, 1};
+        if (p >= 0 && size_t(p) < i) inherited = pass[size_t(p)];
+        std::array<double, 3> own = {1, 1, 1};
+        float trans[3] = {0, 0, 0};
+        M4 rot;
+        bool noProp = false, stop = false, hasRot = false;
+        for (const Member::BoneTweak* t : tweaks)
+            if (t->bone == b.name) {
+                d.touched[i] = true;
+                if (t->hasScale)
+                    for (int c = 0; c < 3; ++c) own[size_t(c)] += t->scale[c];
+                if (t->hasTrans)
+                    for (int c = 0; c < 3; ++c) trans[c] += t->trans[c];
+                if (t->hasRot) rot = mul(rot, eulerDeg(t->rot)), hasRot = true;
+                noProp = noProp || (t->hasScale && t->noPropagate);
+                stop = stop || t->stopPropagate;
+            }
+        std::array<double, 3> acc;
+        for (int c = 0; c < 3; ++c) acc[size_t(c)] = (stop ? 1.0 : inherited[size_t(c)]) * own[size_t(c)];
+        pass[i] = stop ? std::array<double, 3>{1, 1, 1} : noProp ? inherited : acc;
+        if (stop && noProp) pass[i] = {1, 1, 1};
+        // The deformed local: the offset scaled by what the parent passes, plus the translation.
+        M4 Ld = hasRot ? mul(P, rot) : P;
+        // GD07_FACEDEFORM_TSPACE=bone (development aid): the translation in the bone's own axes.
+        static const bool boneSpace = [] {
+            const char* e = std::getenv("GD07_FACEDEFORM_TSPACE");
+            return e && std::strcmp(e, "bone") == 0;
+        }();
+        double tr[3] = {trans[0], trans[1], trans[2]};
+        if (boneSpace)
+            for (int r = 0; r < 3; ++r) tr[r] = P.m[r * 4] * trans[0] + P.m[r * 4 + 1] * trans[1] + P.m[r * 4 + 2] * trans[2];
+        for (int c = 0; c < 3; ++c) d.pos[i][size_t(c)] = float(inherited[size_t(c)] * posed[c] + tr[c]);
+        Ld.m[3] = d.pos[i][0], Ld.m[7] = d.pos[i][1], Ld.m[11] = d.pos[i][2];
+        d.rigid[i] = p >= 0 && size_t(p) < i ? mul(d.rigid[size_t(p)], Ld) : Ld;
+        M4 A;
+        A.m[0] = acc[0], A.m[5] = acc[1], A.m[10] = acc[2];
+        d.skin[i] = mul(d.rigid[i], mul(A, rigidInverse(bindW[i])));
+    }
+    return d;
+}
+
+// One vertex through the deformed skin matrices (its 3 weights).
+void deformVertex(const Deformed& d, const scene::Mesh& mesh, size_t k, std::array<float, 3>& p, std::array<float, 3>* nrm) {
+    const auto bi = k < mesh.blendIndices.size() ? mesh.blendIndices[k] : std::array<uint8_t, 4>{0, 0, 0, 0};
+    const auto bw = k < mesh.blendWeights.size() ? mesh.blendWeights[k] : std::array<float, 4>{1, 0, 0, 0};
+    double out[3] = {0, 0, 0}, on[3] = {0, 0, 0}, wsum = 0;
+    for (int j = 0; j < 3; ++j) {
+        const double w = bw[size_t(j)];
+        if (w <= 0 || bi[size_t(j)] >= d.skin.size()) continue;
+        const M4& M = d.skin[bi[size_t(j)]];
+        for (int r = 0; r < 3; ++r) {
+            out[r] += w * (M.m[r * 4] * p[0] + M.m[r * 4 + 1] * p[1] + M.m[r * 4 + 2] * p[2] + M.m[r * 4 + 3]);
+            if (nrm) on[r] += w * (M.m[r * 4] * (*nrm)[0] + M.m[r * 4 + 1] * (*nrm)[1] + M.m[r * 4 + 2] * (*nrm)[2]);
+        }
+        wsum += w;
+    }
+    if (wsum <= 0) return;
+    for (int r = 0; r < 3; ++r) p[size_t(r)] = float(out[r] / wsum);
+    if (nrm) {
+        const double l = std::sqrt(on[0] * on[0] + on[1] * on[1] + on[2] * on[2]);
+        if (l > 1e-9)
+            for (int r = 0; r < 3; ++r) (*nrm)[size_t(r)] = float(on[r] / l);
+    }
+}
+
+// Spec 6: the face groups posed on the deform skeleton, the deform skins
+// re-skinned from that pose and the change copied onto the parts' own
+// vertices (the same vertex order; meshes matched by material and count);
+// then the physique transforms on the main rig: its bones moved (the
+// children's offsets) and the vertices baked with each bone's scale.
+void applyBoneTweaks(const Disc& disc, const CasArchive& cas, Library& lib, Model& model, const std::string& who) {
+    const Member& m = model.member;
+    if (m.boneTweaks.empty()) return;
+    static const bool log = std::getenv("GD07_FACEDEFORM_LOG") != nullptr;
+    std::vector<const Member::BoneTweak*> face, physique;
+    for (const Member::BoneTweak& t : m.boneTweaks) (t.group ? face : physique).push_back(&t);
+    if (!face.empty() && m.deformSkel) {
+        anim::Skeleton defSk;
+        if (const anim::Skeleton* s = lib.skeleton(m.deformSkel)) defSk = *s;
+        else if (const CasEntry* e = cas.ske(m.deformSkel)) {
+            try {
+                const Bytes b = CasArchive::read(disc, *e);
+                defSk = anim::parseSkeleton(b.data(), b.size());
+            } catch (const std::exception& ex) {
+                SDL_Log("band: %s: deform skeleton: %s", who.c_str(), ex.what());
+            }
+        }
+        if (defSk.bones.empty()) SDL_Log("band: %s: no deform skeleton %s", who.c_str(), qbkey::names().get(m.deformSkel).c_str());
+        else {
+            // Its _default anim (perm_anims, else the CAS paks).
+            std::shared_ptr<const anim::Clip> defClip;
+            const uint32_t dk = qbkey::key(qbkey::names().get(m.deformSkel) + "_default");
+            if (auto it = lib.permClips().find(dk); it != lib.permClips().end()) defClip = it->second;
+            else if (const CasEntry* ce = cas.ske(dk)) {
+                try {
+                    const Bytes b = CasArchive::read(disc, *ce);
+                    defClip = std::make_shared<anim::Clip>(anim::parseClip(b.data(), b.size()));
+                } catch (const std::exception& ex) {
+                    SDL_Log("band: %s: deform default anim: %s", who.c_str(), ex.what());
+                }
+            }
+            static const bool noDefault = std::getenv("GD07_FACEDEFORM_NODEFAULT") != nullptr;  // development aid
+            if (noDefault) defClip.reset();
+            if (log)
+                SDL_Log("facedeform %s: deform skeleton %s (%zu bones), default anim %s", who.c_str(), qbkey::names().get(m.deformSkel).c_str(),
+                        defSk.bones.size(), defClip ? "found" : "none");
+            const Deformed d = deformSkeleton(defSk, face, defClip.get());
+            if (log)
+                for (size_t i = 0; i < defSk.bones.size(); ++i)
+                    if (d.touched[i]) {
+                        const M4& k = d.skin[i];
+                        SDL_Log("facedeform %s: deform bone %s: scale (%.4f %.4f %.4f) pos (%.4f %.4f %.4f) -> (%.4f %.4f %.4f)", who.c_str(),
+                                qbkey::names().get(defSk.bones[i].name).c_str(), std::sqrt(k.m[0] * k.m[0] + k.m[4] * k.m[4] + k.m[8] * k.m[8]),
+                                std::sqrt(k.m[1] * k.m[1] + k.m[5] * k.m[5] + k.m[9] * k.m[9]), std::sqrt(k.m[2] * k.m[2] + k.m[6] * k.m[6] + k.m[10] * k.m[10]),
+                                double(defSk.bones[i].pos[0]), double(defSk.bones[i].pos[1]), double(defSk.bones[i].pos[2]), double(d.pos[i][0]),
+                                double(d.pos[i][1]), double(d.pos[i][2]));
+                    }
+            for (Part& part : model.parts) {
+                size_t mi = 0;
+                for (; mi < m.meshes.size(); ++mi)
+                    if (mi < m.meshParts.size() && m.meshParts[mi] == part.casPart) break;
+                if (mi >= m.deformMeshes.size() || m.deformMeshes[mi].empty()) continue;
+                const CasEntry* e = cas.skin(m.deformMeshes[mi]);
+                if (!e) {
+                    SDL_Log("band: %s: deform mesh %s is not in the CAS paks", who.c_str(), m.deformMeshes[mi].c_str());
+                    continue;
+                }
+                scene::Scene def;
+                try {
+                    const Bytes b = CasArchive::read(disc, *e);
+                    def = scene::parse(b.data(), b.size(), scene::Kind::Skin);
+                } catch (const std::exception& ex) {
+                    SDL_Log("band: %s: %s: %s", who.c_str(), m.deformMeshes[mi].c_str(), ex.what());
+                    continue;
+                }
+                std::vector<bool> used(def.meshes.size(), false);
+                int matched = 0;
+                double maxMove = 0, maxOff = 0;
+                for (size_t j = 0; j < part.scene.meshes.size(); ++j) {
+                    scene::Mesh& tm = part.scene.meshes[j];
+                    const size_t nv = tm.positions.size();
+                    size_t dj = def.meshes.size();
+                    for (size_t c = 0; c < def.meshes.size() && dj == def.meshes.size(); ++c)
+                        if (!used[c] && def.meshes[c].material == tm.material && def.meshes[c].positions.size() == nv) dj = c;
+                    if (dj == def.meshes.size() && j < def.meshes.size() && !used[j] && def.meshes[j].positions.size() == nv) dj = j;
+                    if (dj == def.meshes.size()) {
+                        if (log) SDL_Log("facedeform %s: %s mesh %zu (%zu verts): no deform mesh", who.c_str(), m.deformMeshes[mi].c_str(), j, nv);
+                        continue;
+                    }
+                    used[dj] = true, ++matched;
+                    const scene::Mesh& dm = def.meshes[dj];
+                    // The deform skin's vertex for each of ours: the same
+                    // index when it sits at the same place, else the one
+                    // at our vertex's position [I: the files keep the order
+                    // for most meshes].
+                    std::unordered_map<uint64_t, size_t> at;
+                    auto keyAt = [](const std::array<float, 3>& p) {
+                        auto q = [](float v) { return uint64_t(int64_t(std::lround(double(v) * 2000.0)) & 0x1fffff); };
+                        return q(p[0]) << 42 | q(p[1]) << 21 | q(p[2]);
+                    };
+                    int moved = 0, unmatched = 0;
+                    for (size_t k = 0; k < nv; ++k) {
+                        size_t src = k;
+                        double off = 0;
+                        for (int c = 0; c < 3; ++c) off = std::max(off, double(std::fabs(tm.positions[k][size_t(c)] - dm.positions[k][size_t(c)])));
+                        if (off > 1e-3) {
+                            if (at.empty())
+                                for (size_t q = 0; q < dm.positions.size(); ++q) at.emplace(keyAt(dm.positions[q]), q);
+                            auto it = at.find(keyAt(tm.positions[k]));
+                            if (it == at.end()) {
+                                ++unmatched;
+                                continue;
+                            }
+                            src = it->second, ++moved;
+                        }
+                        maxOff = std::max(maxOff, off);
+                        std::array<float, 3> p = dm.positions[src], n1 = src < dm.normals.size() ? dm.normals[src] : std::array<float, 3>{0, 0, 0};
+                        const std::array<float, 3> n0 = n1;
+                        deformVertex(d, dm, src, p, src < dm.normals.size() ? &n1 : nullptr);
+                        double mv = 0;
+                        for (int c = 0; c < 3; ++c) {
+                            const float delta = p[size_t(c)] - dm.positions[src][size_t(c)];
+                            tm.positions[k][size_t(c)] += delta;
+                            mv = std::max(mv, double(std::fabs(delta)));
+                        }
+                        maxMove = std::max(maxMove, mv);
+                        if (k < tm.normals.size() && src < dm.normals.size()) {
+                            std::array<float, 3>& tn = tm.normals[k];
+                            double l = 0;
+                            for (int c = 0; c < 3; ++c) tn[size_t(c)] += n1[size_t(c)] - n0[size_t(c)], l += double(tn[size_t(c)]) * tn[size_t(c)];
+                            if (l > 1e-12)
+                                for (int c = 0; c < 3; ++c) tn[size_t(c)] = float(tn[size_t(c)] / std::sqrt(l));
+                        }
+                    }
+                    if (log && (moved || unmatched))
+                        SDL_Log("facedeform %s: %s mesh %zu (%s, %zu verts): %d by position, %d unmatched", who.c_str(), m.deformMeshes[mi].c_str(), j,
+                                qbkey::names().get(tm.material).c_str(), nv, moved, unmatched);
+                }
+                if (log)
+                    SDL_Log("facedeform %s: %s: %d/%zu meshes re-skinned (deform skin %zu meshes), max move %.4f, max part-vs-deform offset %.5f", who.c_str(),
+                            m.deformMeshes[mi].c_str(), matched, part.scene.meshes.size(), def.meshes.size(), maxMove, maxOff);
+            }
+        }
+    }
+    if (!physique.empty() && model.skeleton) {
+        const Deformed d = deformSkeleton(*model.skeleton, physique);
+        auto sk = std::make_shared<anim::Skeleton>(*model.skeleton);
+        for (size_t i = 0; i < sk->bones.size(); ++i) {
+            anim::Bone& b = sk->bones[i];
+            b.pos = {d.pos[i][0], d.pos[i][1], d.pos[i][2]};
+            const M4 inv = rigidInverse(d.rigid[i]);
+            // Back to the file's row-vector layout (Rig::init transposes it).
+            b.invBind.fill(0);
+            for (int r = 0; r < 3; ++r) {
+                for (int c = 0; c < 3; ++c) b.invBind[size_t(c * 4 + r)] = float(inv.m[r * 4 + c]);
+                b.invBind[size_t(12 + r)] = float(inv.m[r * 4 + 3]);
+            }
+            b.invBind[15] = 1;
+        }
+        for (Part& part : model.parts) {
+            if (part.casPart && isInstrumentPart(part.casPart)) continue;
+            for (scene::Mesh& tm : part.scene.meshes)
+                for (size_t k = 0; k < tm.positions.size(); ++k) deformVertex(d, tm, k, tm.positions[k], k < tm.normals.size() ? &tm.normals[k] : nullptr);
+        }
+        if (log)
+            for (const Member::BoneTweak* t : physique) {
+                const int i = sk->find(t->bone);
+                if (i < 0) SDL_Log("facedeform %s: physique bone %s is not in the skeleton", who.c_str(), qbkey::names().get(t->bone).c_str());
+            }
+        model.mergedSkeleton = sk;
+        model.skeleton = sk.get();
+    }
+}
+
 std::unique_ptr<Model> loadModelGh4(const Disc& disc, Library& lib, const Member& m, std::string& error) {
     auto model = std::make_unique<Model>();
     model->member = m;
@@ -1500,6 +1989,7 @@ std::unique_ptr<Model> loadModelGh4(const Disc& disc, Library& lib, const Member
         if (const auto global = globalModelTextures(disc))
             for (uint32_t t : want)
                 if (auto it = global->find(t); it != global->end()) model->textures.emplace(t, it->second);
+    applyBoneTweaks(disc, cas, lib, *model, who);
     applyPolyRemoval(*model, who);
     applyCasMaterials(disc, cas, *model, who);
     for (const std::string& path : m.animPaks) {

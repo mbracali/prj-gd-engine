@@ -105,6 +105,20 @@ struct Member {
         std::vector<CapLayer> layers;
     };
     std::vector<Cap> caps;
+    // gh4 CAS face shape (docs/spec/gd07_face_deform.md): the preset's
+    // cas_body.bones sliders mapped through the body desc's deform_bones
+    // groups (spec 2-4), then the physique's additional_bone_transforms
+    // (spec 7). Baked once into the parts' vertices when the model is built
+    // (spec 6), before poly removal. Empty with GD07_FACEDEFORM_LEGACY=1.
+    struct BoneTweak {
+        uint32_t bone = 0, group = 0;  // group 0: a physique transform
+        bool hasScale = false, hasTrans = false, hasRot = false;
+        float scale[3] = {0, 0, 0}, trans[3] = {0, 0, 0}, rot[3] = {0, 0, 0};  // scale is added to 1
+        bool noPropagate = false, stopPropagate = false;
+    };
+    std::vector<BoneTweak> boneTweaks;
+    uint32_t deformSkel = 0;                  // the body desc's deform_skel (GH_Male_Deform)
+    std::vector<std::string> deformMeshes;    // per `meshes` entry: its deform .skin ("": not deformed)
 };
 
 // The band of a one-player song in `zone` (create_band with
