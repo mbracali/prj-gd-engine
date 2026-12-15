@@ -1350,6 +1350,45 @@ void applyCasMaterials(const Disc& disc, const CasArchive& cas, Model& model, co
     }
 }
 
+// CAS poly removal (docs/spec/gd07_poly_removal.md): OR every part's trailer
+// "removes" mask; a part's triangle whose record mask shares a bit with it
+// gets the indices 0x7FFF (a degenerate triangle, so every pass, shadows
+// included, skips it). Once per rocker build, after the reskin and before
+// the material colours. GD07_POLYREMOVE_LEGACY=1 keeps every triangle.
+void applyPolyRemoval(Model& model, const std::string& who) {
+    if (std::getenv("GD07_POLYREMOVE_LEGACY")) return;
+    uint64_t combined = 0;
+    for (const Part& p : model.parts) combined |= p.scene.removesMask;
+    const bool log = std::getenv("GD07_POLYREMOVE_LOG") != nullptr;
+    if (log) SDL_Log("polyremove %s: combined mask 0x%016llx", who.c_str(), (unsigned long long)combined);
+    for (Part& p : model.parts) {
+        scene::Scene& sc = p.scene;
+        if (log && sc.removesMask) SDL_Log("polyremove %s: part %zu removes 0x%016llx", who.c_str(), size_t(&p - model.parts.data()),
+                                           (unsigned long long)sc.removesMask);
+        std::vector<uint32_t> removed(sc.meshes.size(), 0);
+        size_t bad = 0;
+        for (const scene::PolyRemoval& r : sc.removals) {
+            if (!(r.mask & combined)) continue;
+            if (r.mesh >= sc.meshes.size()) { ++bad; continue; }
+            std::vector<uint16_t>& ix = sc.meshes[r.mesh].indices;
+            if (size_t(r.start) + 3 > ix.size()) { ++bad; continue; }
+            if (ix[r.start] != r.a || ix[r.start + 1] != r.b || ix[r.start + 2] != r.c) ++bad;  // not the recorded triangle
+            if (!sc.meshes[r.mesh].triangleList) {  // strips (none on the disc): repeat the middle index
+                ix[r.start] = ix[r.start + 2] = ix[r.start + 1];
+            } else {
+                ix[r.start] = ix[r.start + 1] = ix[r.start + 2] = 0x7FFF;
+            }
+            ++removed[r.mesh];
+        }
+        if (log)
+            for (size_t i = 0; i < sc.meshes.size(); ++i)
+                if (removed[i] || bad)
+                    SDL_Log("polyremove %s: part %zu mesh %zu %s: %u/%zu triangles removed%s", who.c_str(), size_t(&p - model.parts.data()), i,
+                            qbkey::name(sc.meshes[i].material).c_str(), removed[i], sc.meshes[i].indices.size() / 3,
+                            bad ? " (records not matching their triangle!)" : "");
+    }
+}
+
 std::unique_ptr<Model> loadModelGh4(const Disc& disc, Library& lib, const Member& m, std::string& error) {
     auto model = std::make_unique<Model>();
     model->member = m;
@@ -1461,6 +1500,7 @@ std::unique_ptr<Model> loadModelGh4(const Disc& disc, Library& lib, const Member
         if (const auto global = globalModelTextures(disc))
             for (uint32_t t : want)
                 if (auto it = global->find(t); it != global->end()) model->textures.emplace(t, it->second);
+    applyPolyRemoval(*model, who);
     applyCasMaterials(disc, cas, *model, who);
     for (const std::string& path : m.animPaks) {
         if (!disc.exists(path)) {
