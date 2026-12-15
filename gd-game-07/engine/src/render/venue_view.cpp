@@ -178,6 +178,8 @@ void VenueView::shutdown() {
         if (f.b) dev_->destroyQuery(f.b);
     }
     flares_.clear();
+    lightFlares_.shutdown();
+    flareDepth_ = {};
     program_ = {}, vb_ = {}, ib_ = {}, coneVb_ = {}, coneIb_ = {}, rayVb_ = {}, rayIb_ = {}, projVb_ = {}, projIb_ = {};
     rayCount_ = 0;
     cones_.clear();
@@ -380,6 +382,7 @@ VenueView::InitStep VenueView::initStep(gfx::RenderDevice& dev, const Disc& disc
             prep_.reset();
             return InitStep::Failed;
         }
+        if (!SDL_getenv("GD07_FLARES_LEGACY")) lightFlares_.init(dev);
         // GH3's own shaders (GD07_GH3_SHADERS=0: the approximation only, a development aid).
         if (!(SDL_getenv("GD07_GH3_SHADERS") && SDL_getenv("GD07_GH3_SHADERS")[0] == '0')) gh3_.init(dev, gh3shader::library(disc));
         stats_ = Stats{};
@@ -1841,6 +1844,7 @@ void VenueView::drawProjectors(const venue::CamPose& cam, const venue::LightShow
 // Drawn here as a camera-facing trapezoid along the beam (2 startradius at
 // the lens, 2 endradius at range, q the half-width so u stays straight).
 void VenueView::drawVolumes2D(const venue::CamPose& cam, const venue::LightShow& show, gfx::TextureId depth, float intensity) {
+    flareDepth_ = depth;  // the light flares' visibility (drawLightFlares, later this frame)
     if (!dev_ || vol2d_.empty() || !vol2dVb_ || !gh3_.ready()) return;
     static const bool off = SDL_getenv("GD07_NO_VOLUMES2D") != nullptr;  // development aid: compare without them
     if (off) return;
@@ -1975,4 +1979,51 @@ void VenueView::drawVolumes2D(const venue::CamPose& cam, const venue::LightShow&
         c.first = uint32_t(bi * 6), c.count = 6;
         d.draw(c);
     }
+}
+
+void VenueView::drawLightFlares(const venue::CamPose& cam, const venue::LightShow& show) {
+    // docs/spec/gd07_flares_dof.md: the lights with a light-volume material
+    // (here the housings: cone impostors, raytraced and 2D volumes), their
+    // colour the volume colour the snapshots set this frame, no extra gain.
+    if (!dev_ || !v_) return;
+    const double ms = seconds_ * 1000.0;
+    std::vector<LightFlares::Light> list;
+    std::unordered_set<int> seen;
+    for (const std::vector<int>* set : {&cones_, &rays_, &vol2d_})
+        for (int ni : *set) {
+            if (!seen.insert(ni).second) continue;  // a housing in two of the sets: one light
+            const venue::Node& n = v_->nodes[size_t(ni)];
+            if (!n.createdAtStart && !(n.createdOn && show.flag(n.createdOn))) continue;
+            venue::HousingState h;
+            if (!show.housing(n.name, ms, h)) continue;
+            LightFlares::Light l;
+            l.pos = h.pos;
+            for (int k = 0; k < 3; ++k) l.colour[k] = h.volumeColor[size_t(k)];
+            // The light's radius: the scene light of the housing's name, its
+            // attenuation end; none: the housing's range [I: the mapping].
+            l.radius = h.range;
+            for (const venue::Light& vl : v_->lights)
+                if (vl.name == n.name) {
+                    l.radius = vl.attenEnd;
+                    break;
+                }
+            l.index = uint32_t(ni);
+            list.push_back(l);
+        }
+    gh3shader::Globals g;
+    gfx::Mat4 viewM, viewProjM;
+    cameraGlobals(cam, dev_->info().clipDepthZeroToOne, seconds_, g, &viewProjM, 16.0f / 9.0f, false, &viewM);
+    static const bool noDepth = SDL_getenv("GD07_LFLARE_NODEPTH") != nullptr;  // development aid: every flare visible
+    dev_->gpuMark("light flares");  // GD07_GPUPROF: the pass's GPU time
+    lightFlares_.draw(list, viewProjM, viewM, noDepth ? gfx::TextureId{} : flareDepth_, gh3_.white());
+    dev_->gpuMark("venue: after light flares");
+    static const bool flog = SDL_getenv("GD07_LFLARE_LOG") != nullptr;  // development aid
+    static int frame = 0;
+    if (flog && ++frame % 120 == 0) {
+        SDL_Log("light flares: %d of %zu candidates drawn", lightFlares_.lastCount(), list.size());
+        for (const LightFlares::Light& l : list)
+            SDL_Log("  %s pos %.2f %.2f %.2f col %.3f %.3f %.3f radius %.2f", qbkey::names().get(v_->nodes[l.index].name).c_str(), l.pos[0], l.pos[1], l.pos[2],
+                    l.colour[0], l.colour[1], l.colour[2], l.radius);
+    }
+    flareDepth_ = {};
 }

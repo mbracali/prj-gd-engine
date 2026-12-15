@@ -85,6 +85,7 @@ target_sources(gd07 PRIVATE
   src/render/vocal_highway.cpp
   src/render/hud2d.cpp
   src/render/hud2p.cpp
+  src/render/light_flares.cpp
   src/render/particles.cpp
   src/render/renderer.cpp
   src/render/screen_fx.cpp

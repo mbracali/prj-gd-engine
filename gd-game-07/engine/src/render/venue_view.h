@@ -14,6 +14,7 @@
 #include "data/venue.h"
 #include "render/device.h"
 #include "render/gh3_shader.h"
+#include "render/light_flares.h"
 #include "render/venue_camera.h"
 #include "render/venue_lights.h"
 
@@ -51,7 +52,11 @@ public:
     // of the main pass and draws them in a pass of their own after the scene
     // and the light volumes, so draw() skips them and the caller draws them
     // here, after drawVolumes2D / drawRaytraced [C 8238CE38, 8242AB78, 82431B38].
+    // The screen-space light flares (render/light_flares.h) are drawn here
+    // first, after the scene and the light volumes [I: the pass's place in
+    // the frame]; GD07_FLARES_LEGACY=1: none, as before.
     void drawPushback(const venue::CamPose& cam, const std::vector<venue::LightState>& lights, const venue::LightShow& show) {
+        drawLightFlares(cam, show);
         if (hasPushback_) drawPass(cam, lights, show, 1);
     }
     // The `rendermethod = $godrayonly` nodes (z_soundcheck's GodrayObj, a
@@ -232,6 +237,9 @@ private:
         float scale = 1;     // the visible share, a frame late
     };
     std::unordered_map<const Item*, Flare> flares_;
+    LightFlares lightFlares_;          // the screen-space flares over the light volumes' lights
+    gfx::TextureId flareDepth_;        // this frame's scene depth copy (drawVolumes2D's)
+    void drawLightFlares(const venue::CamPose& cam, const venue::LightShow& show);
     std::array<float, 3> flareLogColor_{};  // GD07_FLARE_LOG: the last flare's c0 (development aid)
     void drawFlare(const Item& it, gfx::DrawCall gc, const venue::Vec3& centre, const venue::CamPose& cam);
     gh3shader::DynamicShadow shadow_;
