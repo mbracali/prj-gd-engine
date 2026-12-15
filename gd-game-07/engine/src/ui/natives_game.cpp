@@ -734,15 +734,58 @@ void addGameNatives(FrontEnd& fe, const Disc& disc, TextureCache& textures) {
             const int i = int(Vm::number(Vm::param(p, K("controller")), 0));
             return i >= 0 && i < 4 && ((fe.regularControllers >> i) & 1);
         });
+        // Card 19 (gd07_controller_kinds.md; owner rule: the Gamepads menu's
+        // instrument decides). A slot set to Vocals is a regular controller
+        // with a mic; Guitar / Bass a guitar (8), Drums a kit (10); a slot
+        // with no device is not connected. GD07_CTRL_KIND_LEGACY=1: the
+        // Card 8 answers (no headset, no mic, IsRBDrum false).
+        static const bool kindLegacy = SDL_getenv("GD07_CTRL_KIND_LEGACY") != nullptr;
+        auto micSlot = [&fe](int i) { return !kindLegacy && i >= 0 && i < 4 && ((fe.regularControllers >> i) & 1); };
+        auto mics = [&fe]() { return kindLegacy ? 0 : __builtin_popcount(fe.regularControllers & fe.activeControllers & 0xFu); };
         // controller_has_headset {controller}: false for n > 3, else whether it
-        // has a usable headset (spec 9). The PC has no Xbox headset: false.
-        vm.addNative("controller_has_headset", [](Vm&, ScriptRun&, qb::Struct&) { return false; });
-        // get_num_mics_plugged_in -> num_mics_plugged_in, headsets on 0-3 + USB
-        // mics (0-6) (spec 10). The port has no microphone input path: 0.
-        vm.addNative("get_num_mics_plugged_in", [](Vm&, ScriptRun& run, qb::Struct&) {
-            if (qb::Struct* l = locals(run)) Vm::set(*l, K("num_mics_plugged_in"), Vm::makeInt(0));
+        // has a usable headset (spec 6): the slot set to Vocals.
+        vm.addNative("controller_has_headset", [micSlot](Vm&, ScriptRun&, qb::Struct& p) {
+            return micSlot(int(Vm::number(Vm::param(p, K("controller")), 0)));
+        });
+        vm.addNative("Vocals_ControllerHasUsableHeadset", [micSlot](Vm&, ScriptRun&, qb::Struct& p) {
+            return micSlot(int(Vm::number(Vm::param(p, K("controller")), 0)));
+        });
+        // IsMicrophonePluggedIn [number = 0..1]: the two USB mics (spec 6); no
+        // number: any. The port: one per slot set to Vocals.
+        if (!kindLegacy)
+            vm.addNative("IsMicrophonePluggedIn", [mics](Vm&, ScriptRun&, qb::Struct& p) {
+                const qb::Value* n = Vm::param(p, K("number"));
+                return n ? mics() > int(n->number()) : mics() > 0;
+            });
+        // get_num_mics_plugged_in -> num_mics_plugged_in (spec 6): the slots
+        // set to Vocals (each one mic).
+        vm.addNative("get_num_mics_plugged_in", [mics](Vm&, ScriptRun& run, qb::Struct&) {
+            if (qb::Struct* l = locals(run)) Vm::set(*l, K("num_mics_plugged_in"), Vm::makeInt(mics()));
             return true;
         });
+        if (!kindLegacy) {
+            // IsRBDrum {controller = n} (spec 4): n > 3 false; the port's kits
+            // are type 10 (false); any other type: not roland_drumkit.
+            vm.addNative("IsRBDrum", [&fe](Vm& v, ScriptRun&, qb::Struct& p) {
+                const int i = int(Vm::number(Vm::param(p, K("controller")), 0));
+                if (i > 3) return false;
+                if (i >= 0 && ((fe.drumControllers >> i) & 1)) return false;
+                return qbInt(v.globals(), K("roland_drumkit"), 0) == 0;
+            });
+            // GetControllerType {controller = n} -> controller_type (spec 5):
+            // guitar, drum, Vocals (a slot with a mic) or controller.
+            vm.addNative("GetControllerType", [&fe, mics](Vm&, ScriptRun& run, qb::Struct& p) {
+                const int i = int(Vm::number(Vm::param(p, K("controller")), 0));
+                uint32_t t = K("controller");
+                if (i >= 0 && i < 4 && ((fe.activeControllers >> i) & 1)) {
+                    if ((fe.guitarControllers >> i) & 1) t = K("guitar");
+                    else if ((fe.drumControllers >> i) & 1) t = K("drum");
+                    else if (mics() > 0) t = K("Vocals");
+                }
+                if (qb::Struct* l = locals(run)) Vm::set(*l, K("controller_type"), Vm::makeKey(t));
+                return true;
+            });
+        }
     }
     // IsSigninFinished: no sign-in UI or change pending on any controller
     // (spec 4). Offline with one local profile: always finished.

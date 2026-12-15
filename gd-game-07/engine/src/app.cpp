@@ -2120,7 +2120,8 @@ int App::run() {
         std::error_code ec;
         // A restart (Restart Now) keeps the walk's settings and save.
         if (!restarted) std::filesystem::remove(saveDir_ + "enhanced.json", ec);
-        if (!restarted) std::filesystem::remove(saveDir_ + "controllers.json", ec);
+        // GD07_WALK_KEEP_CONTROLLERS=1 keeps a seeded controllers.json (Card 19: a keyboard set to Drums).
+        if (!restarted && !SDL_getenv("GD07_WALK_KEEP_CONTROLLERS")) std::filesystem::remove(saveDir_ + "controllers.json", ec);
         // The game's save too (GD07_WALK_KEEP_SAVE=1 keeps it from the last walk).
         if (!restarted && !SDL_getenv("GD07_WALK_KEEP_SAVE")) {
             std::filesystem::remove(saveDir_ + "save.json", ec);
@@ -2307,17 +2308,31 @@ int App::run() {
             // gd07_missing_natives 2, 8): a drum kit by its gdcore_inputs
             // instrument; a regular controller is the keyboard or a gamepad
             // (not a guitar, a drum kit or a MIDI instrument).
-            uint32_t drums = 0, regular = 0;
+            // Card 19 (gd07_controller_kinds.md; owner rule): the Gamepads
+            // menu's instrument decides: Guitar / Gamepad / MIDI play the
+            // guitar part (types 8/9), Drums a kit (10), Vocals a regular
+            // controller with a mic; no device, not connected.
+            // GD07_CTRL_KIND_LEGACY=1: every slot a guitar, as before.
+            static const bool kindLegacy = SDL_getenv("GD07_CTRL_KIND_LEGACY") != nullptr;
+            uint32_t guitars = kindLegacy ? 0xFu : 0u, drums = 0, regular = 0;
             for (int i = 0; i < 4; ++i) {
                 if (!((m >> i) & 1)) continue;
-                const std::string id = input_.playerDevice(i);
+                std::string id = input_.playerDevice(i);
+                if (id.empty() && i == 0 && !kindLegacy) id = "keyboard";  // the keyboard plays slot 0 when no pad holds it
+                if (id.empty() && !kindLegacy) continue;
                 const Input::Instrument in = id.empty() ? Input::Instrument::Guitar : input_.instrument(id);
+                if (!kindLegacy) {
+                    if (in == Input::Instrument::Drums) drums |= 1u << i;
+                    else if (in == Input::Instrument::Vocals) regular |= 1u << i;
+                    else guitars |= 1u << i;
+                    continue;
+                }
                 const bool pad = id.rfind("pad:", 0) == 0, midi = id.rfind("midi:", 0) == 0;
                 if (in == Input::Instrument::Drums) drums |= 1u << i;
                 else if (in == Input::Instrument::Gamepad || in == Input::Instrument::Vocals || (in == Input::Instrument::Guitar && !pad && !midi))
                     regular |= 1u << i;
             }
-            front_->drumControllers = drums, front_->regularControllers = regular;
+            front_->guitarControllers = guitars, front_->drumControllers = drums, front_->regularControllers = regular;
         }
         if (restartNav_) restartToEnhanced();
         frame();

@@ -260,7 +260,10 @@ void addGh4Natives(qs::Vm& vm) {
     // isRBDrum {controller}: a Rock Band drum kit on that controller (the
     // boot's "optimal drumming" tip, boot_download_scan) [C script]; the port
     // reads no such kit as one [I].
-    vm.addNative("isRBDrum", [](Vm&, ScriptRun&, qb::Struct&) { return false; });
+    // Card 19: natives_game's IsRBDrum answers by the slot's instrument;
+    // this stub only with GD07_CTRL_KIND_LEGACY=1 (or the ctrl natives' legacy).
+    if (SDL_getenv("GD07_CTRL_KIND_LEGACY") || SDL_getenv("GD07_CTRL_NATIVES_LEGACY"))
+        vm.addNative("isRBDrum", [](Vm&, ScriptRun&, qb::Struct&) { return false; });
     // CAS build queue (cas_build_queue.qb, GD10-020): GetLogicFrame ->
     // logicframe (the 60 Hz game frame; cas_queue_update waits
     // cas_queue_min_frames_between_jobs between jobs: without it the wait
