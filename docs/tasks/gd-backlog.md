@@ -1201,9 +1201,9 @@ universal launcher, not released on its own.
 | GD07-031 | Bugfix | ✅ | Career gig poster close-up shows its art (viewport texture key '/' vs '\\') | gd-game-07/agents/LIST.md | Wave 13 12-15 |
 | GD07-032 | Bugfix | 🟡 | Main menu: boot reveal and every tested return match the original; zoomed menu not reproduced (needs the owner's path/screenshot) | gd-game-07/agents/LIST.md | Wave 13 12-15 |
 | GD07-033 | Bugfix | ❌ | gh3_shader blend table uses GH3 meanings for modes 9-12 and lacks 13-14 (WT spec docs/spec/gd07_blend_modes.md). No disc material uses 9-14, so nothing visible today; fix when a code path (light volumes 10, bloom/noise 11) moves to the table | docs/spec/gd07_blend_modes.md | Wave 13 12-15 |
-| GD07-034 | Bugfix | ❌ | Male rockers all share the same face (CAS face deforms) (owner 12-15 r4) | gd-game-07/agents/LIST.md | Wave 13 12-15 |
-| GD07-035 | Bugfix | ❌ | Guitarist's hands not moving (owner 12-15 r4) | gd-game-07/agents/LIST.md | Wave 13 12-15 |
-| GD07-036 | Bugfix | ❌ | Drummer drums when no song plays / doesn't follow the song (owner 12-15 r4) | gd-game-07/agents/LIST.md | Wave 13 12-15 |
+| GD07-034 | Bugfix | ✅ | Male rockers all share the same face (CAS face deforms) (owner 12-15 r4) | gd-game-07/agents/LIST.md | Wave 13 12-15 |
+| GD07-035 | Bugfix | ✅ | Guitarist's hands not moving (owner 12-15 r4) | gd-game-07/agents/LIST.md | Wave 13 12-15 |
+| GD07-036 | Bugfix | ✅ | Drummer drums when no song plays / doesn't follow the song (owner 12-15 r4) | gd-game-07/agents/LIST.md | Wave 13 12-15 |
 2 (Xbox 360)
 
 | ID | Class | Status | Item | Notes | From |
