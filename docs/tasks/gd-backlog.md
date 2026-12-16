@@ -174,6 +174,7 @@ The project's own game, not a re-implementation: no disc of its own, songs and c
 | GD00-013 | Enhancement | ✅ | Main menu: the parent column fades almost away (to 3.5 %) while its submenu slides in | ui/main_menu.cpp parentFade_ | Owner 12-16 |
 | GD00-014 | Enhancement | ✅ | Enhanced menu: changes go to a draft; an orange APPLY (legend) and an "Unapplied changes" badge appear when it differs, APPLY makes it real (one save, everything re-applied); BACK with unapplied changes warns once, BACK again discards | ui/enhanced_screen.cpp, Settings::detach / adopt / sameValues; self-test "a draft changes nothing until adopted"; walks graphics_change / graphics_apply | Owner 12-16 |
 | GD00-015 | Bugfix | ✅ | The Jam! closed when a mouse click opened a screen (a submenu page, the Enhanced menu): the screen stack grew inside its own update loop. Pushes / pops now wait; screens under a panel ignore the mouse | app/app.cpp applyScreenChanges; walk click_career | Owner 12-16 |
+| GD00-016 | Bugfix | ✅ | The Jam! only saw discs saved per game in the launcher, not discs found in a disc folder: the launcher now hands it every known disc of the games with a song reader (GH, GH II, Encore, GH III, Rock Band) | gd-engine-launcher/src/launcher.cpp play() | Owner 12-16 |
 
 ## gd-game-01: Guitar Hero (PlayStation 2)
 

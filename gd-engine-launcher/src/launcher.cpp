@@ -1129,7 +1129,17 @@ void Launcher::play(Game& g) {
     closeGamepads();
     rememberWindow();
     // Hand the game the discs of other games the player exposed (additive songs).
-    const auto shared = exposedDiscsFor(g);
+    auto shared = exposedDiscsFor(g);
+    if (g.id == "gd-game-00") {
+        // The Jam! plays the songs of every disc the launcher knows (saved or
+        // found in a disc folder), of the games gd-engine-core can read songs
+        // from: Guitar Hero, II, Encore, III and Rock Band (owner 12-16).
+        shared.clear();
+        for (const Game& o : catalog_.games())
+            if (!o.iso.empty() && (o.id == "gd-game-01" || o.id == "gd-game-02" || o.id == "gd-game-03" ||
+                                   o.id == "gd-game-04" || o.id == "gd-game-05"))
+                shared.emplace_back(o.id, o.iso);
+    }
     setExtraDiscs(shared);
     if (!shared.empty()) {
         std::string names;
