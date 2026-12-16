@@ -266,6 +266,7 @@ public:
     void drawableSize(int& w, int& h) const override;
     SDL_Surface* readPixels(int x, int y, int w, int h) override;
     SDL_Surface* readTarget(TargetId t, int w, int h) override;
+    void capturePresent(const std::string& path) override { presentCapture_ = path; }
     void endFrame() override;
     void setFrameCap(int fps) override;
     void setInternalHeight(int height) override { internalH_ = std::max(0, height); }
@@ -354,6 +355,9 @@ private:
     float clearRgba_[4] = {0, 0, 0, 0};
     int vp_[4] = {};
     std::vector<uint8_t> staged_;  // stageUniforms' copies, this frame
+
+    std::string presentCapture_;  // capturePresent: the file for the next present
+    void savePresentCapture();
 
     // Frame pacing (as gl_device.cpp: gd01 lesson L7).
     uint64_t paceNs_ = 0, nextFrameNs_ = 0;
@@ -1070,6 +1074,49 @@ SDL_Surface* CoreDevice::readPixels(int x, int y, int w, int h) {
     return s;
 }
 
+// capturePresent: the swapchain image the core copied at this present, as
+// RGBA32 (8-bit BGRA / RGBA, or 10-bit packed reduced to 8 bits).
+void CoreDevice::savePresentCapture() {
+    const std::string path = presentCapture_;
+    presentCapture_.clear();
+    int w = 0, h = 0;
+    std::string format;
+    const core::Readback r = dev_->takePresentCapture(w, h, format);
+    if (!r || w <= 0 || h <= 0) {
+        SDL_Log("present capture: none (headless, or the swapchain images cannot be read): %s", path.c_str());
+        return;
+    }
+    std::vector<uint8_t> px(size_t(w) * size_t(h) * 4);
+    if (!dev_->readbackData(r, px.data(), px.size())) return;
+    const bool bgra = format.rfind("B8G8R8A8", 0) == 0;
+    const bool a2b10 = format.rfind("A2B10G10R10", 0) == 0, a2r10 = format.rfind("A2R10G10B10", 0) == 0;
+    SDL_Surface* s = SDL_CreateSurface(w, h, SDL_PIXELFORMAT_RGBA32);
+    if (!s) return;
+    for (int y = 0; y < h; ++y) {
+        uint8_t* out = static_cast<uint8_t*>(s->pixels) + size_t(y) * size_t(s->pitch);
+        const uint8_t* in = &px[size_t(y) * size_t(w) * 4];
+        for (int x = 0; x < w; ++x, in += 4, out += 4) {
+            if (a2b10 || a2r10) {
+                uint32_t v;
+                std::memcpy(&v, in, 4);
+                const uint32_t lo = v & 1023, mid = (v >> 10) & 1023, hi = (v >> 20) & 1023;
+                const uint32_t rr = a2b10 ? lo : hi, bb = a2b10 ? hi : lo;
+                out[0] = uint8_t((rr * 255 + 511) / 1023), out[1] = uint8_t((mid * 255 + 511) / 1023), out[2] = uint8_t((bb * 255 + 511) / 1023);
+            } else {
+                out[0] = in[bgra ? 2 : 0], out[1] = in[1], out[2] = in[bgra ? 0 : 2];
+            }
+            out[3] = 255;
+        }
+    }
+    int fw = 0, fh = 0;
+    if (const CTarget* f = targets_.get(frameTarget_.id)) fw = f->w, fh = f->h;
+    if (!SDL_SaveBMP(s, path.c_str())) SDL_Log("present capture: cannot save %s: %s", path.c_str(), SDL_GetError());
+    else
+        SDL_Log("present capture: saved %s (%dx%d %s; frame %dx%d, display gamma %s)", path.c_str(), w, h, format.c_str(), fw, fh,
+                gamma_ ? "on" : "off");
+    SDL_DestroySurface(s);
+}
+
 SDL_Surface* CoreDevice::readTarget(TargetId t, int w, int h) {
     const CTarget* tg = targets_.get(t.id);
     if (w <= 0 || h <= 0 || !tg) return nullptr;
@@ -1125,7 +1172,9 @@ void CoreDevice::endFrame() {
         const CTarget* g = gamma_ ? targets_.get(gammaTarget_.id) : nullptr;
         const CTarget* shown = g ? g : targets_.get(frameTarget_.id);
         if (gpuProf_) gpuSync(gpuSection_), gpuSection_ = "(present)";
+        if (!presentCapture_.empty()) dev_->requestPresentCapture();
         dev_->present(textures_.get(shown->color.id)->tex, core::Rect{0, 0, shown->w, shown->h}, core::Filter::Linear, true);
+        if (!presentCapture_.empty()) savePresentCapture();
     }
     if (gpuProf_) {
         gpuCpuNs_ += SDL_GetTicksNS() - gpuFrameStartNs_;

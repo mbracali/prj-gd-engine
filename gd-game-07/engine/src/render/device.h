@@ -254,6 +254,11 @@ public:
         (void)t, (void)w, (void)h;
         return nullptr;
     }
+    // GD07_PRESENT_CAPTURE (development aid): the next endFrame also saves
+    // what it hands to the window (the swapchain image, after the display
+    // gamma and the scaling blit) to `path` as a BMP. Back ends without it
+    // log that they cannot.
+    virtual void capturePresent(const std::string& path) { SDL_Log("present capture: not on this graphics backend (%s)", path.c_str()); }
     // Presents, keeping to the frame cap (vsync where the display's rate
     // matches it, otherwise paced in software; headless is not paced).
     virtual void endFrame() = 0;
