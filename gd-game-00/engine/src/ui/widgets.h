@@ -64,4 +64,8 @@ public:
 // Options > Graphics (the Enhanced menu), ui/enhanced_screen.cpp.
 std::unique_ptr<class Screen> makeEnhancedScreen(App& app);
 
+// Gamepads > Configure / Test (ui/gamepads_screen.cpp): the player slots,
+// INPUTS MAPPING and the live test view, on the instrument pictures.
+std::unique_ptr<class Screen> makeGamepadsScreen(App& app, bool test);
+
 }  // namespace gd00

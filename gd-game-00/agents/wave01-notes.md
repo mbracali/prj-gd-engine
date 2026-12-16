@@ -63,3 +63,16 @@ chips bottom-left. Accent orange from `engine/res/logo/gd00_logo.png`.
 - Never `pkill -f "MacOS/gd00 --windowed"`: it kills agent shells too; kill by PID.
 - Open: GH3 audio needs GD00_FFMPEG_DIR; music widget has its own sleeve (could use
   ui/sleeve.h); no menu sounds; launcher row (GD00-009); calibration (GD00-010).
+
+## Gamepads (2026-12-16, GD00-019)
+- input/pads.* is the only keyboard / pad entry: App::handleEvent hands every key
+  and pad event to pads().handle(), which emits menu Action edges (helpers + a
+  guitar / drum kit's bound frets and strum, merged per device; a gamepad's frets
+  are not menu inputs). controllers.json: SDL pref dir gd-engine/gd00/.
+- ui/gamepads_screen.cpp: configure + test. Picture hotspots are in the PNGs'
+  1600x900 space (guitarSpots / drumSpots); the gamepad is drawn (padButtonPoint).
+- Walks pads, pads_bindto, pads_customize, pads_capture, pads_test (raw keys go
+  through SDL_PushEvent; no walk saves controllers.json except via Instrument /
+  Bind to changes). GD00_FAKE_PAD=<profile key> adds a pretend controller;
+  GD00_PADS_DEMO=detect | customize[:n] | capture[:n] for screenshots.
+

@@ -226,6 +226,11 @@ public:
             app.push(makeEnhancedScreen(app));
             return;
         }
+        if (k.id == "pads.configure" || k.id == "pads.test") {
+            sfx(Sfx::Important);
+            app.push(makeGamepadsScreen(app, k.id == "pads.test"));
+            return;
+        }
         sfx(Sfx::Select);
         app.push(std::make_unique<ComingSoon>(k.label, breadcrumb(nullptr),
                                               "Coming in a later wave of The Jam!"));

@@ -16,6 +16,8 @@ struct Step {
     float delay;
     Action action;
     float x = -1, y = -1;  // action None: a mouse click at this canvas point
+    SDL_Keycode key = 0;   // a raw key (as a keyboard would send it, through Pads)
+    bool keyUp = false;
 };
 using A = Action;
 const std::map<std::string, std::vector<Step>>& walks() {
@@ -40,6 +42,20 @@ const std::map<std::string, std::vector<Step>>& walks() {
                              {0.8f, A::Down}, {0.2f, A::Confirm}, {0.9f, A::Down}, {0.15f, A::Down}, {0.15f, A::Down}, {0.15f, A::Down}, {0.15f, A::Down}, {0.15f, A::Down}, {0.15f, A::Down}, {0.15f, A::Down}, {0.15f, A::Down}, {0.15f, A::Down}, {0.15f, A::Down}, {0.15f, A::Down}, {0.15f, A::Down}, {0.3f, A::Right}}},
         {"graphics_apply", {{1.0f, A::Down}, {0.2f, A::Down}, {0.2f, A::Down}, {0.2f, A::Down}, {0.3f, A::Confirm},
                             {0.8f, A::Down}, {0.2f, A::Confirm}, {0.9f, A::Down}, {0.15f, A::Down}, {0.15f, A::Down}, {0.15f, A::Down}, {0.15f, A::Down}, {0.15f, A::Down}, {0.15f, A::Down}, {0.15f, A::Down}, {0.15f, A::Down}, {0.15f, A::Down}, {0.15f, A::Down}, {0.15f, A::Down}, {0.15f, A::Down}, {0.3f, A::Right}, {0.6f, A::Orange}}},
+        // Gamepads (yellow) > Configure / Test. The pads_* walks never save
+        // controllers.json: captures stay in the edit copy.
+        {"pads", {{1.0f, A::Gamepads}, {0.6f, A::Confirm}}},
+        {"pads_bindto", {{1.0f, A::Gamepads}, {0.6f, A::Confirm}, {0.8f, A::Down}, {0.25f, A::Down}}},
+        {"pads_customize", {{1.0f, A::Gamepads}, {0.6f, A::Confirm}, {0.8f, A::Down}, {0.2f, A::Down}, {0.2f, A::Down},
+                            {0.3f, A::Confirm}, {0.8f, A::Down}, {0.15f, A::Down}, {0.15f, A::Down}, {0.15f, A::Down},
+                            {0.15f, A::Down}, {0.15f, A::Down}, {0.15f, A::Down}, {0.15f, A::Down}}},
+        {"pads_capture", {{1.0f, A::Gamepads}, {0.6f, A::Confirm}, {0.8f, A::Down}, {0.2f, A::Down}, {0.2f, A::Down},
+                          {0.3f, A::Confirm}, {0.8f, A::Down}, {0.15f, A::Down}, {0.15f, A::Down}, {0.15f, A::Down},
+                          {0.15f, A::Down}, {0.15f, A::Down}, {0.15f, A::Down}, {0.15f, A::Down}, {0.4f, A::Right},
+                          {0.3f, A::Confirm}, {0.6f, A::None, -1, -1, SDLK_G}, {0.1f, A::None, -1, -1, SDLK_G, true},
+                          {0.4f, A::Down}, {0.3f, A::Confirm}}},
+        {"pads_test", {{1.0f, A::Gamepads}, {0.6f, A::Down}, {0.3f, A::Confirm}, {0.8f, A::None, -1, -1, SDLK_1},
+                       {0.05f, A::None, -1, -1, SDLK_3}, {0.05f, A::None, -1, -1, SDLK_DOWN}}},
         {"graphics_mode", {{1.0f, A::Down}, {0.2f, A::Down}, {0.2f, A::Down}, {0.2f, A::Down}, {0.3f, A::Confirm},
                            {0.8f, A::Down}, {0.2f, A::Confirm}, {0.9f, A::Down}, {0.3f, A::Confirm}}},
     };
@@ -66,7 +82,12 @@ void updateWalk(App& app, float dt) {
     if (g_timer >= g_steps[g_next].delay) {
         g_timer = 0;
         const Step& s = g_steps[g_next++];
-        if (s.action == A::None) app.injectClick(s.x, s.y);
+        if (s.key != 0) {
+            SDL_Event e{};
+            e.type = s.keyUp ? SDL_EVENT_KEY_UP : SDL_EVENT_KEY_DOWN;
+            e.key.key = s.key, e.key.down = !s.keyUp, e.key.timestamp = SDL_GetTicksNS();
+            SDL_PushEvent(&e);
+        } else if (s.action == A::None) app.injectClick(s.x, s.y);
         else app.send(s.action);
     }
 }

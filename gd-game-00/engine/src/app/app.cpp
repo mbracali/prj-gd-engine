@@ -8,6 +8,7 @@
 #include <cstdio>
 
 #include "app/registry.h"
+#include "input/pads.h"
 #include "render/font.h"
 #include "settings/settings.h"
 
@@ -163,13 +164,6 @@ void App::rootBack() {
 
 // ---------------------------------------------------------------- input
 
-void App::openGamepad(SDL_JoystickID id) {
-    if (SDL_Gamepad* p = SDL_OpenGamepad(id)) {
-        pads_.push_back(p);
-        SDL_Log("gd00: gamepad %s", SDL_GetGamepadName(p));
-    }
-}
-
 void App::handleEvent(const SDL_Event& e) {
     auto press = [&](Action a) {
         pointer_.visible = false;
@@ -187,74 +181,16 @@ void App::handleEvent(const SDL_Event& e) {
     switch (e.type) {
         case SDL_EVENT_QUIT: running_ = false; break;
         case SDL_EVENT_KEY_DOWN:
-        case SDL_EVENT_KEY_UP: {
-            if (e.type == SDL_EVENT_KEY_DOWN && e.key.repeat) break;  // own repeat
-            Action a = Action::None;
-            switch (e.key.key) {
-                case SDLK_UP: case SDLK_W: a = Action::Up; break;
-                case SDLK_DOWN: case SDLK_S: a = Action::Down; break;
-                case SDLK_LEFT: case SDLK_A: a = Action::Left; break;
-                case SDLK_RIGHT: case SDLK_D: a = Action::Right; break;
-                case SDLK_RETURN: case SDLK_KP_ENTER: case SDLK_SPACE: a = Action::Confirm; break;
-                case SDLK_ESCAPE: case SDLK_BACKSPACE: case SDLK_AC_BACK: a = Action::Back; break;
-                case SDLK_F2: case SDLK_Y: a = Action::Gamepads; break;
-                case SDLK_TAB: case SDLK_X: a = Action::Blue; break;
-                case SDLK_Q: a = Action::Orange; break;
-                default: break;
-            }
-            if (a != Action::None) (e.type == SDL_EVENT_KEY_DOWN) ? press(a) : release(a);
-            break;
-        }
-        case SDL_EVENT_GAMEPAD_ADDED: openGamepad(e.gdevice.which); break;
+        case SDL_EVENT_KEY_UP:
+        case SDL_EVENT_GAMEPAD_ADDED:
         case SDL_EVENT_GAMEPAD_REMOVED:
-            for (size_t i = 0; i < pads_.size(); ++i)
-                if (SDL_GetGamepadID(pads_[i]) == e.gdevice.which) {
-                    SDL_CloseGamepad(pads_[i]);
-                    pads_.erase(pads_.begin() + long(i));
-                    break;
-                }
-            break;
         case SDL_EVENT_GAMEPAD_BUTTON_DOWN:
-        case SDL_EVENT_GAMEPAD_BUTTON_UP: {
-            Action a = Action::None;
-            switch (e.gbutton.button) {
-                case SDL_GAMEPAD_BUTTON_DPAD_UP: a = Action::Up; break;
-                case SDL_GAMEPAD_BUTTON_DPAD_DOWN: a = Action::Down; break;
-                case SDL_GAMEPAD_BUTTON_DPAD_LEFT: a = Action::Left; break;
-                case SDL_GAMEPAD_BUTTON_DPAD_RIGHT: a = Action::Right; break;
-                case SDL_GAMEPAD_BUTTON_SOUTH: a = Action::Confirm; break;
-                case SDL_GAMEPAD_BUTTON_EAST: a = Action::Back; break;
-                case SDL_GAMEPAD_BUTTON_NORTH: a = Action::Gamepads; break;
-                case SDL_GAMEPAD_BUTTON_WEST: a = Action::Blue; break;
-                case SDL_GAMEPAD_BUTTON_LEFT_SHOULDER: a = Action::Orange; break;
-                case SDL_GAMEPAD_BUTTON_START: a = Action::Start; break;
-                case SDL_GAMEPAD_BUTTON_BACK: a = Action::Back; break;
-                default: break;
-            }
-            if (a != Action::None) (e.type == SDL_EVENT_GAMEPAD_BUTTON_DOWN) ? press(a) : release(a);
-            break;
-        }
+        case SDL_EVENT_GAMEPAD_BUTTON_UP:
         case SDL_EVENT_GAMEPAD_AXIS_MOTION: {
-            // Left stick as a d-pad: press past half range, release below a third.
-            static Action stickY = Action::None, stickX = Action::None;
-            float v = e.gaxis.value / 32767.f;
-            if (e.gaxis.axis == SDL_GAMEPAD_AXIS_LEFTY) {
-                Action want = v < -0.5f ? Action::Up : v > 0.5f ? Action::Down : stickY;
-                if (std::fabs(v) < 0.33f) want = Action::None;
-                if (want != stickY) {
-                    if (stickY != Action::None) release(stickY);
-                    stickY = want;
-                    if (want != Action::None) press(want);
-                }
-            } else if (e.gaxis.axis == SDL_GAMEPAD_AXIS_LEFTX) {
-                Action want = v < -0.5f ? Action::Left : v > 0.5f ? Action::Right : stickX;
-                if (std::fabs(v) < 0.33f) want = Action::None;
-                if (want != stickX) {
-                    if (stickX != Action::None) release(stickX);
-                    stickX = want;
-                    if (want != Action::None) press(want);
-                }
-            }
+            // The keyboard and every pad: helpers and bindings merged (input/pads.h).
+            std::vector<Pads::Edge> edges;
+            pads().handle(e, edges);
+            for (const Pads::Edge& ed : edges) ed.down ? press(ed.action) : release(ed.action);
             break;
         }
         case SDL_EVENT_MOUSE_MOTION:
@@ -407,6 +343,13 @@ void App::frame(float dt) {
 
     if (escTimer_ > 0) escTimer_ -= dt;
     // held-direction repeat
+    {
+        // Pads' timed inputs (a drum hit settling into a capture, the test view's hold-to-leave).
+        std::vector<Pads::Edge> edges;
+        pads().update(dt, edges);
+        for (const Pads::Edge& ed : edges)
+            if (ed.down) send(ed.action);
+    }
     if (held_ != Action::None) {
         heldTime_ += dt;
         if (heldTime_ > kRepeatDelay) {
@@ -499,6 +442,7 @@ int App::run(const LaunchOptions& opt) {
         SDL_free(pref);
     }
     settings().load(saveDir_);
+    pads().start(saveDir_);
 
     std::string err;
     if (!initWindowAndDevice(err) || !gfx_.init(device_.get(), err) || !frame_.init(device_.get(), &gfx_, err) ||
@@ -549,8 +493,7 @@ int App::run(const LaunchOptions& opt) {
     frame_.shutdown();
     gfx_.shutdown();
     device_.reset();
-    for (SDL_Gamepad* p : pads_) SDL_CloseGamepad(p);
-    pads_.clear();
+    pads().stop();
     if (window_) SDL_DestroyWindow(window_);
     window_ = nullptr;
     SDL_DestroyMutex(postMutex_);

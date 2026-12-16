@@ -85,7 +85,6 @@ private:
     void applyWindowMode();
     void applyRenderSettings();
     void handleEvent(const SDL_Event& e);
-    void openGamepad(SDL_JoystickID id);
     void frame(float dt);
     void drawOverlay(Gfx& g);
     PostParams postParams() const;
@@ -108,7 +107,6 @@ private:
     float time_ = 0;
     bool running_ = true;
     std::string resDir_, saveDir_;
-    std::vector<SDL_Gamepad*> pads_;
     // held-direction repeat
     Action held_ = Action::None;
     float heldTime_ = 0, repeatTime_ = 0;
