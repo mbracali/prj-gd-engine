@@ -218,8 +218,23 @@ void Catalog::applyDiscFolder() {
 void Catalog::setDiscFolder(const std::string& dir) {
     if (dir.empty()) config_.erase("discdir");
     else config_["discdir"] = dir;
-    writeConfig();
     applyDiscFolder();
+    // The folder you choose wins: every game whose disc is in it now uses
+    // that disc, replacing a disc saved earlier (owner 12-16).
+    if (!dir.empty()) {
+        std::string problem;
+        for (const std::string& f : platform::listFiles(dir, problem)) {
+            if (lowerExt(f) != ".iso" && lowerExt(f) != ".chd") continue;
+            if (Game* g = identify(probeDisc(f))) {
+                auto it = config_.find("iso." + g->id);
+                if (it == config_.end() || it->second != f) {
+                    SDL_Log("gdul: %s now uses %s (your folder)", g->id.c_str(), f.c_str());
+                    config_["iso." + g->id] = f;
+                }
+            }
+        }
+    }
+    writeConfig();
     rescanDiscs();
 }
 

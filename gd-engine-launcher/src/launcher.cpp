@@ -683,6 +683,9 @@ void Launcher::runScript() {
         auto& games = catalog_.games();
         for (size_t i = 0; i < games.size(); ++i)
             if (games[i].id == st.arg) focusRow_ = int(i), focusCol_ = kPlay, activate(int(i), kPlay);
+    } else if (st.cmd == "discdir") {  // as if this folder was chosen in the disc folders dialog
+        std::lock_guard<std::mutex> g(pickedLock_);
+        picked_.emplace_back(kFolderPick, st.arg);
     } else if (st.cmd == "thejam") {  // the header's "Access the preview!" button
         playTheJam();
     } else if (st.cmd == "songs") {  // dev aid: open the song player for a game (no explorer needed)
@@ -1780,8 +1783,9 @@ void Launcher::drawRow(int index, float y) {
     // Load ISO — album when a disc is set (grey), disc_full when not (yellow for
     // every not-found game).
     const Rect loadR = R(lColCx_[kLoad] + dx - 23, cy - 23, 46, 46);
-    drawIconButton(loadR, hasIso ? gfx::icon::kAlbum : gfx::icon::kDiscFull, fretColor(Fret::Yellow),
-                   focused && focusCol_ == kLoad, !hasIso /* coloured when no disc */, index, kLoad);
+    // Always looks usable (it always is, owner 12-16): yellow with no disc, sand with one.
+    drawIconButton(loadR, hasIso ? gfx::icon::kAlbum : gfx::icon::kDiscFull, hasIso ? kSand : fretColor(Fret::Yellow),
+                   focused && focusCol_ == kLoad, true, index, kLoad);
 }
 
 // An icon-only button for a row column. `tint` is its colour when enabled.
