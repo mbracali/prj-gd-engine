@@ -1,0 +1,16 @@
+// SPDX-License-Identifier: LicenseRef-GDE-PolyForm-NC-1.0.0-plus-terms
+// Guitar Dream Engine, https://github.com/mbracali/prj-gd-engine. See LICENSE and LICENSE-ADDITIONAL-TERMS.md.
+// gd-game-00 as a Guitar Dream Universal Launcher module
+// (gd-engine-launcher/sdk/gd_host.h): runs the program's main in the
+// launcher's process and window, through the SDL shims.
+#include "gd_host.h"
+#include "gd_module_shim.h"
+
+int gd00Main(int argc, char** argv);
+
+extern "C" GD_MODULE_EXPORT int gd_game_run(const GdHost* host) {
+    gdshim_begin(host);
+    int rc = gd00Main(host->argc, const_cast<char**>(host->argv));
+    gdshim_end();
+    return rc;
+}

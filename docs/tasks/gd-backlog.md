@@ -35,6 +35,7 @@ notes and links).
 [Universal launcher](#universal-launcher) ·
 [Releases & packaging](#releases--packaging) · [Site](#site) ·
 [All games](#all-games) · [gd-engine-core](#gd-engine-core) ·
+[gd-game-00](#gd-game-00-the-jam-our-own-engine) ·
 [gd-game-01](#gd-game-01-guitar-hero-playstation-2) ·
 [gd-game-02](#gd-game-02-guitar-hero-ii-xbox-360) · gd-game-03 … gd-game-26
 (one Discovery task each)
@@ -148,6 +149,23 @@ Items every game module shares. Each game tracks its own work in its section.
 | GDALL-031 | Enhancement | ✅ | Rule: universal menus open on the next frame (heavy work preloaded or async, fade-in only for a part still loading); Ground Fog and Light Streaks removed from every Enhanced menu, not to be added to future games | Done: ../knowledge/universal_mechanisms.md 1.2 and "Removed from every game's Enhanced menu"; docs/guidelines/universal_launcher.md (Enhanced menu background and transition, parity rows removed) | Owner 10-30 |
 | GDALL-033 | Enhancement | ➖ dropped | DLSS in every game: no new DLSS work (DLSS 5, MSVC build for DLSS on Windows, DLSS in gd02-gd04). gd01 keeps its working DLSS 4 / DLAA as is; FSR stays | Owner 11-02: "We are dropping DLSS for all the games. Lets go with what we have" | Owner 11-02 |
 
+
+## gd-game-00: The Jam! (our own engine)
+
+The project's own game, not a re-implementation: no disc of its own, songs and covers come from the player's other discs (and, later, `gd-game-00/engine/songs/`). Paths in Notes are relative to `gd-game-00/`. Working notes for agents: `agents/wave01-notes.md`. Wave 01 (branch `feature/the-jam-wave01`, from 2026-12-16): look & feel, background, main menu, widgets, Enhanced menu.
+
+| ID | Class | Status | Item | Notes | From |
+|---|---|---|---|---|---|
+| GD00-001 | Enhancement | 🟡 | Engine foundation: CMake (`gd00` program, `GD00_MODULE`), gd-engine-core render Device with the backend chain Vulkan, SDL3 GPU, OpenGL3 (never a black screen), canvas Gfx batcher, SDF fonts (Russo One, Barlow Condensed, Material Icons), post chain (bokeh, bloom, anamorphic streaks, grain, chromatic, vignette, sepia, cinematic, FXAA), FPS counter, `--shot` / `--walk` / `--selftest` | `engine/src/{app,render}`. macOS: SDL3 GPU has no SPIR-V path without MoltenVK, so the Mac runs OpenGL3 (fallback logged) | Wave 01 §0 |
+| GD00-002 | Enhancement | 🟡 | Enhanced settings: the owner's table (Modes, Controls, Performance & graphics) with its defaults, the seven Modes presets, `enhanced.json` in the save folder | `engine/src/settings/`; self-tests cover defaults, presets, validation. Anamorphic Light Streaks kept because the owner's table lists it | Wave 01 §0 |
+| GD00-003 | Enhancement | 🟡 | Enhanced menu screen (Options > Graphics): sections, dropdowns, check boxes, preset buttons, explanation pop-up, not-built rows greyed | Modelled on gd01 `EnhancedPanel` | Wave 01 §0 |
+| GD00-004 | Enhancement | 🟡 | Background: slow-scrolling, dimmed grid of every song's album cover, 3+ sizes, no gaps, a cover at most 5 times, empty cells when songs are few | | Wave 01 §1 |
+| GD00-005 | Enhancement | 🟡 | Main menu: tilted 3D menu, the full option tree, submenus revealed with a horizontal slide, back slides left, the last option remembered per level | | Wave 01 §2 |
+| GD00-006 | Enhancement | 🟡 | News & Updates widget: the 3 latest posts of the discussions category "the-jam" | Public Atom feed `discussions/categories/the-jam.atom` (no token needed), fetched with curl like the launcher updater | Wave 01 §2 |
+| GD00-007 | Enhancement | 🟡 | Music widget: random game songs, all stems mixed, play / pause / next / previous, "Go to Quickplay" with the song selected | | Wave 01 §2 |
+| GD00-008 | Enhancement | — | Song and cover sources for GH World Tour (gd-game-07) and GH Metallica (gd-game-10): gd-engine-core has no reader for them yet; Wave 01 uses Rock Band 1 discs and `engine/songs/` | | Wave 01 §2 |
+| GD00-009 | Enhancement | — | Launcher: a row layout fit for gd-game-00 (no disc), `games.yaml` entry, `build_module_00` in `scripts/build.sh` | Deferred by the owner ("there is some overhaul we need to do on the launcher") | Wave 01 |
+| GD00-010 | Enhancement | — | Audio / video lag calibration tool (Controls > Audio / Video Calibration, Options > Lag calibration) | Menu entries exist; the tool is a later wave | Wave 01 §0 |
 
 ## gd-game-01: Guitar Hero (PlayStation 2)
 

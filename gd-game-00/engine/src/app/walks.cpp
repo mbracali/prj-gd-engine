@@ -1,0 +1,57 @@
+// SPDX-License-Identifier: LicenseRef-GDE-PolyForm-NC-1.0.0-plus-terms
+// Guitar Dream Engine, https://github.com/mbracali/prj-gd-engine. See LICENSE and LICENSE-ADDITIONAL-TERMS.md.
+// Scripted menu drives for screenshots and tests: --walk <name> [--shot x.png].
+#include <SDL3/SDL.h>
+
+#include <map>
+#include <vector>
+
+#include "app/app.h"
+#include "app/registry.h"
+
+namespace gd00 {
+
+namespace {
+struct Step {
+    float delay;
+    Action action;
+};
+using A = Action;
+const std::map<std::string, std::vector<Step>>& walks() {
+    static const std::map<std::string, std::vector<Step>> w = {
+        // Career > Select a band (the submenu reveal)
+        {"career", {{1.0f, A::Confirm}}},
+        {"career_band", {{1.0f, A::Confirm}, {0.9f, A::Confirm}}},
+        {"quickplay", {{1.0f, A::Down}, {0.3f, A::Confirm}}},
+        {"options", {{1.0f, A::Down}, {0.2f, A::Down}, {0.2f, A::Down}, {0.2f, A::Down}, {0.3f, A::Confirm}}},
+        {"graphics", {{1.0f, A::Down}, {0.2f, A::Down}, {0.2f, A::Down}, {0.2f, A::Down}, {0.3f, A::Confirm},
+                      {0.8f, A::Down}, {0.2f, A::Confirm}}},
+        {"back", {{1.0f, A::Confirm}, {0.9f, A::Back}}},
+    };
+    return w;
+}
+std::vector<Step> g_steps;
+size_t g_next = 0;
+float g_timer = 0;
+}  // namespace
+
+void startWalk(App&, const std::string& name) {
+    auto it = walks().find(name);
+    if (it == walks().end()) {
+        SDL_Log("gd00: unknown walk '%s'", name.c_str());
+        return;
+    }
+    g_steps = it->second;
+    g_next = 0, g_timer = 0;
+}
+
+void updateWalk(App& app, float dt) {
+    if (g_next >= g_steps.size()) return;
+    g_timer += dt;
+    if (g_timer >= g_steps[g_next].delay) {
+        g_timer = 0;
+        app.send(g_steps[g_next++].action);
+    }
+}
+
+}  // namespace gd00
