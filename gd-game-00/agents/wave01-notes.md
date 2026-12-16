@@ -76,3 +76,15 @@ chips bottom-left. Accent orange from `engine/res/logo/gd00_logo.png`.
   Bind to changes). GD00_FAKE_PAD=<profile key> adds a pretend controller;
   GD00_PADS_DEMO=detect | customize[:n] | capture[:n] for screenshots.
 
+
+## Wave 02 (2026-12-16, GD00-021..024)
+- Song list: ui/song_list.cpp (makeSongListScreen + SongListOptions in ui/widgets.h).
+- Charts: SongLibrary::chart() builds game/chart.h's Chart: guitar from the readers'
+  loadChart, bass / drums from rawMidi (game/midi.*, game/chart_build.*). GH1 / GH3 have
+  guitar only. GD00_CHART_DUMP=<key|game|all> gd00 --selftest dumps and checks them.
+- Stems: SongLibrary::openStems() (per-part gain, 30 ms ramps). GH3 needs FFmpeg (none here).
+- Rules: game/rules.* (pure, self-tested). Clock: audio/song_player.* (frames handed to the
+  device, minus lead-in and latency). Screens: ui/play_setup.cpp then ui/gameplay_screen.cpp
+  (PlaySession in ui/gameplay.h). Pads menu input is off while playing; Start / Esc pause.
+- Screenshots: GD00_PLAY_AUTOSTART=1 GD00_AUTOPLAY=1 gd00 --walk songs_pick (guitar),
+  GD00_AUTOPLAY=1 --walk play_drums (a Rock Band song on drums).

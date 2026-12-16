@@ -1,0 +1,245 @@
+// SPDX-License-Identifier: LicenseRef-GDE-PolyForm-NC-1.0.0-plus-terms
+// Guitar Dream Engine, https://github.com/mbracali/prj-gd-engine. See LICENSE and LICENSE-ADDITIONAL-TERMS.md.
+// Gameplay audio and the song clock (see song_player.h).
+#include "audio/song_player.h"
+
+#include <SDL3/SDL.h>
+
+#include <algorithm>
+#include <atomic>
+#include <mutex>
+#include <thread>
+#include <vector>
+
+#include "gd/core/audio/output.h"
+#include "settings/settings.h"
+
+namespace gd00 {
+
+namespace {
+uint64_t nowNs() { return SDL_GetTicksNS(); }
+}  // namespace
+
+struct SongPlayer::Impl {
+    std::unique_ptr<SongStems> stems;
+    std::unique_ptr<gd::core::audio::Output> out;
+    int devRate = 48000;
+    double latency = 0;  // seconds
+    double leadIn = 0;
+    double dur = 0;
+
+    // The ring: stereo frames; the decode thread writes, the callback reads.
+    std::vector<float> ring;
+    size_t cap = 0;  // frames
+    std::atomic<uint64_t> wpos{0}, rpos{0};
+    std::atomic<bool> srcEnded{false}, running{false}, paused{false};
+    std::atomic<float> volume{1.f};
+    std::thread decoder;
+
+    // The clock: the frames handed out at the last callback and when.
+    std::atomic<uint64_t> cbFrames{0}, cbTime{0}, cbLen{1024};
+    // Without an output: the wall clock.
+    uint64_t wallStart = 0, wallPausedAt = 0, wallPausedTotal = 0;
+
+    void pull(float* p, int frames) {
+        if (paused.load()) {
+            std::fill_n(p, size_t(frames) * 2, 0.f);
+            cbTime = nowNs();
+            cbLen = 0;
+            return;
+        }
+        const uint64_t r = rpos.load(), w = wpos.load();
+        const int n = int(std::min<uint64_t>(uint64_t(frames), w - r));
+        const float vol = volume.load();
+        for (int i = 0; i < n; ++i) {
+            const size_t k = size_t((r + uint64_t(i)) % cap) * 2;
+            p[2 * i] = ring[k] * vol, p[2 * i + 1] = ring[k + 1] * vol;
+        }
+        std::fill(p + size_t(n) * 2, p + size_t(frames) * 2, 0.f);
+        rpos = r + uint64_t(n);
+        cbFrames = r + uint64_t(n);
+        cbTime = nowNs();
+        cbLen = uint64_t(n);
+    }
+
+    void decodeLoop() {
+        const int srcRate = stems ? stems->sampleRate() : devRate;
+        const double step = double(srcRate) / devRate;
+        std::vector<float> src(4096 * 2);
+        int srcN = 0, srcAt = 0;  // frames in src, the read index
+        double frac = 0;
+        float prevL = 0, prevR = 0;
+        // The lead-in: silence.
+        uint64_t silence = uint64_t(leadIn * devRate);
+        while (running.load()) {
+            const uint64_t w = wpos.load(), r = rpos.load();
+            const uint64_t room = cap - (w - r);
+            if (room < 1024) {
+                SDL_Delay(4);
+                continue;
+            }
+            uint64_t n = std::min<uint64_t>(room, 2048);
+            if (silence > 0) {
+                n = std::min(n, silence);
+                for (uint64_t i = 0; i < n; ++i) {
+                    const size_t k = size_t((w + i) % cap) * 2;
+                    ring[k] = ring[k + 1] = 0;
+                }
+                silence -= n;
+                wpos = w + n;
+                continue;
+            }
+            if (!stems || srcEnded.load()) {
+                if (stems) {
+                    SDL_Delay(4);
+                    continue;
+                }
+                // A silent song: the clock still runs on the output.
+                for (uint64_t i = 0; i < n; ++i) {
+                    const size_t k = size_t((w + i) % cap) * 2;
+                    ring[k] = ring[k + 1] = 0;
+                }
+                wpos = w + n;
+                continue;
+            }
+            // Linear resampling from the stems.
+            uint64_t made = 0;
+            while (made < n) {
+                if (srcAt + 1 >= srcN) {
+                    // Keep the last frame as the interpolation start.
+                    if (srcN > 0) prevL = src[size_t(srcN - 1) * 2], prevR = src[size_t(srcN - 1) * 2 + 1];
+                    srcN = stems->read(src.data(), 4096);
+                    srcAt = -1;
+                    if (srcN <= 0) {
+                        srcEnded = true;
+                        break;
+                    }
+                }
+                const float l0 = srcAt < 0 ? prevL : src[size_t(srcAt) * 2], r0 = srcAt < 0 ? prevR : src[size_t(srcAt) * 2 + 1];
+                const float l1 = src[size_t(srcAt + 1) * 2], r1 = src[size_t(srcAt + 1) * 2 + 1];
+                const float f = float(frac);
+                const size_t k = size_t((w + made) % cap) * 2;
+                ring[k] = l0 + (l1 - l0) * f, ring[k + 1] = r0 + (r1 - r0) * f;
+                ++made;
+                frac += step;
+                while (frac >= 1.0) frac -= 1.0, ++srcAt;
+            }
+            wpos = w + made;
+        }
+    }
+
+    double frames() const {
+        if (!out) {
+            const uint64_t t = paused.load() ? wallPausedAt : nowNs();
+            return double(t - wallStart - wallPausedTotal) * 1e-9 * devRate;
+        }
+        // Smoothed between callbacks, never past what the callback handed out.
+        const double base = double(cbFrames.load());
+        if (paused.load()) return base;
+        const double since = double(nowNs() - cbTime.load()) * 1e-9 * devRate;
+        return base + std::clamp(since, 0.0, double(cbLen.load()));
+    }
+};
+
+SongPlayer::SongPlayer() : impl_(std::make_shared<Impl>()) {}
+SongPlayer::~SongPlayer() { stop(); }
+
+bool SongPlayer::start(std::unique_ptr<SongStems> stems, double leadIn, std::string& error) {
+    stop();
+    impl_->stems = std::move(stems);
+    return restart(leadIn, error);
+}
+
+bool SongPlayer::restart(double leadIn, std::string& error) {
+    Impl& im = *impl_;
+    if (im.out) im.out->close();
+    im.out.reset();
+    im.running = false;
+    if (im.decoder.joinable()) im.decoder.join();
+    if (im.stems) im.stems->seek(0);
+    im.leadIn = leadIn;
+    im.dur = im.stems ? im.stems->duration() : 0;
+    im.wpos = 0, im.rpos = 0, im.cbFrames = 0, im.cbLen = 0;
+    im.srcEnded = false, im.paused = false;
+
+    std::vector<std::string> ids;
+    const std::string want = settings().get("audio_backend");
+    if (!want.empty()) ids.push_back(want);
+    for (const auto& id : gd::core::audio::available())
+        if (id != want) ids.push_back(id);
+    for (const auto& id : ids) {
+        std::string err;
+        auto o = gd::core::audio::create(id, err);
+        if (!o) continue;
+        gd::core::audio::Spec spec;
+        spec.sampleRate = 48000, spec.channels = 2, spec.framesHint = 512;
+        if (!o->open(spec, [p = impl_.get()](float* b, int f) { p->pull(b, f); }, err)) continue;
+        if (o->spec().channels != 2) {
+            o->close();
+            continue;
+        }
+        im.devRate = o->spec().sampleRate;
+        im.latency = o->latencyMs() / 1000.0;
+        im.out = std::move(o);
+        break;
+    }
+    im.cap = size_t(im.devRate);  // one second
+    im.ring.assign(im.cap * 2, 0.f);
+    im.running = true;
+    im.decoder = std::thread([p = impl_.get()] { p->decodeLoop(); });
+    im.cbTime = nowNs();
+    im.wallStart = nowNs(), im.wallPausedTotal = 0;
+    if (im.out) {
+        if (!im.out->start(error)) {
+            SDL_Log("gd00: song: the output does not start (%s); the clock runs without sound", error.c_str());
+            im.out.reset();
+        } else {
+            SDL_Log("gd00: song: output %s, %d Hz, latency %.1f ms", im.out->name().c_str(), im.devRate, im.latency * 1000);
+        }
+    } else {
+        SDL_Log("gd00: song: no audio output; the clock runs without sound");
+    }
+    return true;
+}
+
+void SongPlayer::stop() {
+    Impl& im = *impl_;
+    if (im.out) im.out->close();
+    im.out.reset();
+    im.running = false;
+    if (im.decoder.joinable()) im.decoder.join();
+    im.stems.reset();
+}
+
+void SongPlayer::setPaused(bool p) {
+    Impl& im = *impl_;
+    if (im.paused.load() == p) return;
+    if (!im.out) {
+        if (p) im.wallPausedAt = nowNs();
+        else im.wallPausedTotal += nowNs() - im.wallPausedAt;
+    }
+    im.paused = p;
+}
+
+bool SongPlayer::paused() const { return impl_->paused.load(); }
+
+double SongPlayer::time() const {
+    const Impl& im = *impl_;
+    return im.frames() / im.devRate - im.leadIn - (im.out ? im.latency : 0.0);
+}
+
+double SongPlayer::duration() const { return impl_->dur; }
+
+bool SongPlayer::ended() const {
+    const Impl& im = *impl_;
+    if (!im.stems) return false;
+    return im.srcEnded.load() && im.rpos.load() >= im.wpos.load();
+}
+
+void SongPlayer::setPartGain(Part p, float gain) {
+    if (impl_->stems) impl_->stems->setPartGain(p, gain);
+}
+
+void SongPlayer::setVolume(float v) { impl_->volume = std::clamp(v, 0.f, 1.f); }
+
+}  // namespace gd00

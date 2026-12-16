@@ -25,6 +25,8 @@
 
 namespace gd00 {
 
+struct ChartCheck;  // game/chart_build.h
+
 struct SongInfo {
     std::string key;      // unique: "<game id>/<song id>"
     std::string gameId;   // "gd-game-05" ...
@@ -33,8 +35,11 @@ struct SongInfo {
     int discIndex = -1;   // into the library's disc list
     int songIndex = -1;   // into that disc's reader song list
     bool hasDiscArt = false;
-    // The parts the song has audio / a chart for: bit (1 << Part). Guitar is
-    // always set; bass / drums when the disc's song lists that instrument.
+    // The parts the song has a chart for: bit (1 << Part). Guitar is always
+    // set; bass / drums when the song's MIDI charts them (GH2 / Rocks the 80s
+    // bass = PART BASS or PART RHYTHM; Rock Band bass and drums; GH1 and GH3:
+    // guitar only). A listed part may still have no stem of its own (GH2's
+    // bonus songs: SongStems::hasStem() false, the bass is in the song mix).
     uint8_t parts = 1u << unsigned(Part::Guitar);
 };
 
@@ -94,6 +99,8 @@ public:
     // The song's playable chart (slow: call from a worker). False with a
     // reason when the disc's chart cannot be read.
     bool chart(const std::string& key, Chart& out, std::string* error = nullptr);
+    // The same, plus a self-check of the build (game/chart_build.h; dev aid).
+    bool chart(const std::string& key, Chart& out, std::string* error, ChartCheck* check);
 
 private:
     struct Impl;

@@ -56,6 +56,22 @@ const std::map<std::string, std::vector<Step>>& walks() {
                           {0.4f, A::Down}, {0.3f, A::Confirm}}},
         {"pads_test", {{1.0f, A::Gamepads}, {0.6f, A::Down}, {0.3f, A::Confirm}, {0.8f, A::None, -1, -1, SDLK_1},
                        {0.05f, A::None, -1, -1, SDLK_3}, {0.05f, A::None, -1, -1, SDLK_DOWN}}},
+        // Quickplay > Single player: the song list / scrolled down and a group jump (Right)
+        {"songs", {{1.0f, A::Down}, {0.3f, A::Confirm}, {0.6f, A::Confirm}}},
+        {"songs_scroll", {{1.0f, A::Down}, {0.3f, A::Confirm}, {0.6f, A::Confirm}, {0.9f, A::Down}, {0.15f, A::Down},
+                          {0.15f, A::Down}, {0.15f, A::Down}, {0.3f, A::Right}, {0.5f, A::Down}, {0.2f, A::Down}}},
+        // four group jumps (Right): the last game's songs (Rock Band's album art)
+        {"songs_groups", {{1.0f, A::Down}, {0.3f, A::Confirm}, {0.6f, A::Confirm}, {0.9f, A::Right}, {0.3f, A::Right},
+                          {0.3f, A::Right}, {0.3f, A::Right}, {0.4f, A::Down}}},
+        // a song picked (CONFIRM): the play setup opens over the list
+        {"songs_pick", {{1.0f, A::Down}, {0.3f, A::Confirm}, {0.6f, A::Confirm}, {1.6f, A::Confirm}}},
+        // a Rock Band song on drums: the play setup's PART to DRUMS, then PLAY (GD00_AUTOPLAY=1 for a bot)
+        {"play_drums", {{1.0f, A::Down}, {0.3f, A::Confirm}, {0.6f, A::Confirm}, {0.9f, A::Right}, {0.3f, A::Right},
+                        {0.3f, A::Right}, {0.3f, A::Right}, {0.6f, A::Down}, {0.4f, A::Confirm}, {2.0f, A::Up},
+                        {0.3f, A::Up}, {0.3f, A::Left}, {0.4f, A::Down}, {0.3f, A::Down}, {0.3f, A::Confirm}}},
+        // the list sorted by artist (BLUE)
+        {"songs_sort", {{1.0f, A::Down}, {0.3f, A::Confirm}, {0.6f, A::Confirm}, {0.9f, A::Blue}, {0.4f, A::Blue},
+                        {0.6f, A::Down}, {0.2f, A::Down}}},
         {"graphics_mode", {{1.0f, A::Down}, {0.2f, A::Down}, {0.2f, A::Down}, {0.2f, A::Down}, {0.3f, A::Confirm},
                            {0.8f, A::Down}, {0.2f, A::Confirm}, {0.9f, A::Down}, {0.3f, A::Confirm}}},
     };

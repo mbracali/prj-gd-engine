@@ -226,6 +226,10 @@ public:
             app.push(makeEnhancedScreen(app));
             return;
         }
+        if (k.id == "quickplay.single") {
+            openQuickplay(app, "");
+            return;
+        }
         if (k.id == "pads.configure" || k.id == "pads.test") {
             sfx(Sfx::Important);
             app.push(makeGamepadsScreen(app, k.id == "pads.test"));
@@ -236,14 +240,18 @@ public:
                                               "Coming in a later wave of The Jam!"));
     }
 
-    void goToQuickplay(App& app, const std::string& key) {
-        std::string title = "a song";
-        for (const auto& s : SongLibrary::get().songs())
-            if (s.key == key) title = s.title + " - " + s.artist;
-        sfx(Sfx::GameStart);
-        app.push(std::make_unique<ComingSoon>("QUICKPLAY", "QUICKPLAY  \xE2\x80\xBA  SONG SELECTED",
-                                              "Selected: " + title));
+    // Quickplay's song list (ui/song_list.cpp); a song picked goes to the play setup.
+    void openQuickplay(App& app, const std::string& selectKey) {
+        sfx(Sfx::Important);
+        SongListOptions o;
+        o.title = "QUICKPLAY";
+        o.selectKey = selectKey;
+        o.onPick = [](App& a, const SongInfo& s) { a.push(makePlaySetupScreen(a, s)); };
+        app.push(makeSongListScreen(app, std::move(o)));
     }
+
+    // The jukebox's "Go to Quickplay!": the list with that song selected.
+    void goToQuickplay(App& app, const std::string& key) { openQuickplay(app, key); }
 
     // ------------------------------------------------------------ update
 

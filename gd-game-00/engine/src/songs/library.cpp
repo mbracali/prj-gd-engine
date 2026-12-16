@@ -8,6 +8,7 @@
 #include <SDL3/SDL.h>
 
 #include <algorithm>
+#include <array>
 #include <atomic>
 #include <cctype>
 #include <cmath>
@@ -16,9 +17,12 @@
 #include <map>
 #include <set>
 #include <sstream>
+#include <stdexcept>
 #include <thread>
 
 #include "app/registry.h"
+#include "game/chart_build.h"
+#include "game/midi.h"
 #include "gd/core/gh1/reader.h"
 #include "gd/core/gh1enc/reader.h"
 #include "gd/core/gh2/reader.h"
@@ -166,6 +170,250 @@ std::unique_ptr<SongAudio> mixOf(const std::shared_ptr<DiscSrc>& src, const Disc
     return std::make_unique<MixedAudio>(src, std::move(s), std::move(gl), std::move(gr));
 }
 
+// Gameplay audio: MixedAudio's mix, each part's channels scaled by that
+// part's gain. The gain glides linearly to its target over kRampSec (no
+// clicks); targets are atomics, so setPartGain() may come from any thread.
+class StemsAudio : public SongStems {
+public:
+    static constexpr double kRampSec = 0.03;
+    StemsAudio(std::shared_ptr<DiscSrc> disc, std::unique_ptr<CoreStream> s, std::vector<float> gl, std::vector<float> gr,
+               std::vector<int> partOf)
+        : disc_(std::move(disc)), s_(std::move(s)), gl_(std::move(gl)), gr_(std::move(gr)), part_(std::move(partOf)) {
+        nch_ = s_->channels();
+        rate_ = s_->sampleRate();
+        len_ = s_->lengthFrames();
+        part_.resize(size_t(nch_), -1);
+        bufs_.assign(size_t(nch_), std::vector<float>(kChunk));
+        ptrs_.resize(size_t(nch_));
+        for (auto& g : ramp_) g.assign(kChunk, 1.f);
+        for (int c = 0; c < nch_; ++c)
+            if (part_[size_t(c)] >= 0 && part_[size_t(c)] < int(kParts)) has_[size_t(part_[size_t(c)])] = true;
+        step_ = float(1.0 / (std::max(1, rate_) * kRampSec));
+    }
+    ~StemsAudio() override {
+        std::lock_guard<std::mutex> lk(disc_->m);
+        s_.reset();
+    }
+    int sampleRate() const override { return rate_; }
+    double duration() const override { return rate_ > 0 ? double(len_) / rate_ : 0; }
+    void setPartGain(Part p, float gain) override {
+        if (size_t(p) < kParts) target_[size_t(p)].store(std::isfinite(gain) ? std::clamp(gain, 0.f, 1.f) : 1.f);
+    }
+    bool hasStem(Part p) const override { return size_t(p) < kParts && has_[size_t(p)]; }
+    int read(float* stereo, int frames) override {
+        int done = 0;
+        std::lock_guard<std::mutex> lk(disc_->m);
+        while (done < frames) {
+            if (len_ && pos_ >= len_) break;
+            int n = std::min(frames - done, kChunk);
+            if (len_) n = int(std::min<uint64_t>(uint64_t(n), len_ - pos_));
+            for (int c = 0; c < nch_; ++c) {
+                std::fill_n(bufs_[size_t(c)].begin(), n, 0.f);
+                ptrs_[size_t(c)] = bufs_[size_t(c)].data();
+            }
+            s_->decode(ptrs_.data(), n);
+            for (size_t p = 0; p < kParts; ++p) {  // this chunk's per-sample gains
+                const float t = target_[p].load();
+                float g = cur_[p];
+                float* r = ramp_[p].data();
+                for (int i = 0; i < n; ++i) {
+                    g = g < t ? std::min(t, g + step_) : std::max(t, g - step_);
+                    r[i] = g;
+                }
+                cur_[p] = g;
+            }
+            float* o = stereo + size_t(done) * 2;
+            std::fill_n(o, size_t(n) * 2, 0.f);
+            for (int c = 0; c < nch_; ++c) {
+                const float l = gl_[size_t(c)], r = gr_[size_t(c)];
+                if (l == 0 && r == 0) continue;
+                const float* x = bufs_[size_t(c)].data();
+                const int p = part_[size_t(c)];
+                if (p < 0 || p >= int(kParts)) {
+                    for (int i = 0; i < n; ++i) o[2 * i] += x[i] * l, o[2 * i + 1] += x[i] * r;
+                } else {
+                    const float* g = ramp_[size_t(p)].data();
+                    for (int i = 0; i < n; ++i) o[2 * i] += x[i] * g[i] * l, o[2 * i + 1] += x[i] * g[i] * r;
+                }
+            }
+            pos_ += uint64_t(n);
+            done += n;
+        }
+        return done;
+    }
+    bool seek(double seconds) override {
+        std::lock_guard<std::mutex> lk(disc_->m);
+        uint64_t f = uint64_t(std::max(0.0, seconds) * rate_);
+        if (len_) f = std::min(f, len_);
+        s_->seek(f);
+        pos_ = f;
+        return true;
+    }
+
+private:
+    static constexpr int kChunk = 4096;
+    std::shared_ptr<DiscSrc> disc_;
+    std::unique_ptr<CoreStream> s_;
+    std::vector<float> gl_, gr_;
+    std::vector<int> part_;  // per channel: the Part it belongs to, -1 always plays
+    std::vector<std::vector<float>> bufs_;
+    std::vector<float*> ptrs_;
+    std::array<std::vector<float>, kParts> ramp_;
+    std::array<std::atomic<float>, kParts> target_{1.f, 1.f, 1.f};
+    std::array<float, kParts> cur_{1.f, 1.f, 1.f};
+    std::array<bool, kParts> has_{};
+    float step_ = 0;
+    int nch_ = 0, rate_ = 0;
+    uint64_t len_ = 0, pos_ = 0;
+};
+
+// Which part each audio channel belongs to (-1: none, always plays), from the
+// song's tracks map: guitar; bass, else rhythm; drum(s). GH1 has no tracks map:
+// its guitar is the cores == 1 channels.
+template <class Meta>
+std::vector<int> stemParts(const Meta& m, int nch) {
+    std::vector<int> part(size_t(std::max(0, nch)), -1);
+    auto claim = [&](const std::vector<int>& chans, Part p) {
+        for (int c : chans)
+            if (c >= 0 && c < nch && part[size_t(c)] < 0) part[size_t(c)] = int(p);
+    };
+    if constexpr (requires { m.tracks; }) {
+        auto get = [&](const char* k) -> const std::vector<int>* {
+            auto it = m.tracks.find(k);
+            return it == m.tracks.end() || it->second.empty() ? nullptr : &it->second;
+        };
+        if (auto* g = get("guitar")) claim(*g, Part::Guitar);
+        if (auto* b = get("bass")) claim(*b, Part::Bass);
+        else if (auto* r = get("rhythm")) claim(*r, Part::Bass);
+        if (auto* d = get("drum")) claim(*d, Part::Drums);
+        else if (auto* d2 = get("drums")) claim(*d2, Part::Drums);
+    } else {
+        for (int c = 0; c < nch && c < int(m.cores.size()); ++c)
+            if (m.cores[size_t(c)] == 1) part[size_t(c)] = int(Part::Guitar);
+    }
+    return part;
+}
+
+template <class Disc>
+std::unique_ptr<SongStems> stemsOf(const std::shared_ptr<DiscSrc>& src, const Disc& disc, int index, bool linearVols) {
+    std::unique_ptr<CoreStream> s;
+    std::vector<float> gl, gr;
+    std::vector<int> parts;
+    {
+        std::lock_guard<std::mutex> lk(src->m);
+        if (index < 0 || index >= int(disc.songs().size())) return nullptr;
+        s = wrap(disc.openAudio(index));
+        if (!s || s->channels() <= 0 || s->sampleRate() <= 0) return nullptr;
+        gainsFor(disc.songs()[size_t(index)], s->channels(), linearVols, gl, gr);
+        parts = stemParts(disc.songs()[size_t(index)], s->channels());
+    }
+    return std::make_unique<StemsAudio>(src, std::move(s), std::move(gl), std::move(gr), std::move(parts));
+}
+
+// The parts a song lists (SongInfo::parts): guitar always; bass when the
+// song has a bass / rhythm stem and its reader's MIDI carries the part
+// (GH2, Rocks the 80s, Rock Band); drums on Rock Band.
+template <class Meta>
+uint8_t partsOf(const Meta& m, const std::string& gameId) {
+    uint8_t parts = 1u << unsigned(Part::Guitar);
+    if constexpr (requires { m.tracks; }) {
+        auto has = [&](const char* k) {
+            auto it = m.tracks.find(k);
+            return it != m.tracks.end() && !it->second.empty();
+        };
+        const bool midiBass = gameId == "gd-game-02" || gameId == "gd-game-03" || gameId == "gd-game-05";
+        if (midiBass && (has("bass") || has("rhythm"))) parts |= 1u << unsigned(Part::Bass);
+        if (gameId == "gd-game-05" && (has("drum") || has("drums"))) parts |= 1u << unsigned(Part::Drums);
+    }
+    return parts;
+}
+
+// The parts a song's MIDI really charts (exact SongInfo::parts): bass from
+// PART BASS / PART RHYTHM (GH2, Rocks the 80s) or PART BASS (Rock Band), drums
+// from PART DRUMS (Rock Band); a part counts when it has a gem (pitches 60..100).
+// False when the MIDI is unreadable (partsOf's guess then stands).
+bool midiParts(const std::vector<uint8_t>& bytes, const std::string& gameId, uint8_t& parts) {
+    midi::File f;
+    if (bytes.empty() || !midi::parse(bytes.data(), bytes.size(), f)) return false;
+    auto charted = [&](const char* name) {
+        const midi::Track* t = f.track(name);
+        if (!t) return false;
+        for (const midi::Event& e : t->events)
+            if (e.noteOn() && e.d1 >= 60 && e.d1 <= 100 && (e.d1 - 60) % 12 < 5) return true;
+        return false;
+    };
+    const bool rb = gameId == "gd-game-05";
+    parts = 1u << unsigned(Part::Guitar);
+    if (charted("PART BASS") || (!rb && charted("PART RHYTHM"))) parts |= 1u << unsigned(Part::Bass);
+    if (rb && charted("PART DRUMS")) parts |= 1u << unsigned(Part::Drums);
+    return true;
+}
+
+// A song's chart: the reader's guitar, bass / drums from its MIDI (game/chart_build.h).
+template <class Disc>
+bool chartOf(DiscSrc& src, const Disc& disc, int index, Chart& out, std::string* error, ChartCheck* check) {
+    auto fail = [&](const std::string& why) {
+        if (error) *error = why;
+        return false;
+    };
+    decltype(disc.loadChart(0)) nc;
+    std::vector<uint8_t> bytes;
+    std::string bassPref = "PART BASS";
+    {
+        std::lock_guard<std::mutex> lk(src.m);
+        if (index < 0 || index >= int(disc.songs().size())) return fail("no such song");
+        nc = disc.loadChart(index);
+        bytes = disc.rawMidi(index);
+        if constexpr (requires { disc.songs()[0].tracks; }) {
+            const auto& tr = disc.songs()[size_t(index)].tracks;
+            if (!tr.count("bass") && tr.count("rhythm")) bassPref = "PART RHYTHM";
+        }
+    }
+    if (!nc.ok) return fail("the disc's chart could not be read");
+    out = {};
+    guitarFromNeutral(nc, out);
+    const bool rb = src.gameId == "gd-game-05";
+    const bool midiBass = rb || src.gameId == "gd-game-02" || src.gameId == "gd-game-03";
+    int lo = 0, hi = 0;
+    const int hopo = inferHopoThreshold(hopoGaps(nc), &lo, &hi);
+    if (check) *check = {}, check->hopoThreshold = hopo, check->hopoLo = lo, check->hopoHi = hi;
+    out.source = gameDisplayName(src.gameId) + " chart";
+    if (!bytes.empty()) {
+        midi::File f;
+        std::string why;
+        if (midi::parse(bytes.data(), bytes.size(), f, &why)) {
+            midi::TempoMap tempo;
+            tempo.build(f);
+            if (check) checkGuitar(nc, f, tempo, hopo, *check);
+            const MidiFlavor flavor = rb ? MidiFlavor::RockBand : MidiFlavor::GuitarHero;
+            if (midiBass) {
+                const std::string other = bassPref == "PART BASS" ? "PART RHYTHM" : "PART BASS";
+                for (const std::string& name : {bassPref, other}) {
+                    if (rb && name == "PART RHYTHM") continue;
+                    const midi::Track* t = f.track(name);
+                    if (!t) continue;
+                    buildMidiPart(*t, tempo, flavor, false, hopo, out.tracks[size_t(Part::Bass)]);
+                    if (out.has(Part::Bass)) break;
+                }
+            }
+            if (rb)  // the reader drops Rock Band's guitar solos (103): add them from the MIDI
+                if (const midi::Track* t = f.track("PART GUITAR")) {
+                    std::array<Track, kDifficulties> g;
+                    buildMidiPart(*t, tempo, flavor, false, hopo, g);
+                    for (size_t d = 0; d < kDifficulties; ++d) out.tracks[size_t(Part::Guitar)][d].solos = g[d].solos;
+                }
+            if (rb)
+                if (const midi::Track* t = f.track("PART DRUMS"))
+                    buildMidiPart(*t, tempo, flavor, true, hopo, out.tracks[size_t(Part::Drums)], codaTick(f));
+            out.source += " + MIDI";
+        } else {
+            SDL_Log("gd00: chart: %s: MIDI unreadable (%s): guitar only", src.gameId.c_str(), why.c_str());
+        }
+    }
+    out.length = chartLength(out);
+    return true;
+}
+
 std::string canonical(const std::string& p) {
     std::error_code ec;
     auto c = std::filesystem::weakly_canonical(std::filesystem::path(p), ec);
@@ -249,6 +497,18 @@ struct SongLibrary::Impl {
         return nullptr;
     }
 
+    // The disc and song index of a key (nullptr when unknown).
+    std::shared_ptr<DiscSrc> find(const std::string& key, int& index) {
+        std::lock_guard<std::mutex> lk(m);
+        for (const auto& s : songs)
+            if (s.key == key) {
+                index = s.songIndex;
+                if (s.discIndex >= 0 && s.discIndex < int(discs.size())) return discs[size_t(s.discIndex)];
+                return nullptr;
+            }
+        return nullptr;
+    }
+
     template <class Disc>
     void list(const std::shared_ptr<DiscSrc>& d, int discIndex, const Disc& disc, std::vector<SongInfo>& out) {
         const auto& ss = disc.songs();
@@ -264,6 +524,9 @@ struct SongLibrary::Impl {
             if constexpr (requires { ss[i].album; ss[i].year; }) s.album = ss[i].album, s.year = ss[i].year;
             // A disc's own album art (SongLibrary::cover), when the reader has some.
             if constexpr (requires { disc.hasAlbumArt(int(i)); }) s.hasDiscArt = disc.hasAlbumArt(int(i));
+            s.parts = partsOf(ss[i], d->gameId);
+            if (d->gameId == "gd-game-02" || d->gameId == "gd-game-03" || d->gameId == "gd-game-05")
+                if constexpr (requires { disc.rawMidi(int(i)); }) midiParts(disc.rawMidi(int(i)), d->gameId, s.parts);
             s.discIndex = discIndex;
             s.songIndex = int(i);
             out.push_back(std::move(s));
@@ -448,7 +711,79 @@ std::unique_ptr<SongAudio> SongLibrary::openAudio(const std::string& key) {
     return nullptr;
 }
 
+std::unique_ptr<SongStems> SongLibrary::openStems(const std::string& key) {
+    int index = -1;
+    auto d = impl()->find(key, index);
+    if (!d) return nullptr;
+    try {
+        if (d->gh1) return stemsOf(d, *d->gh1, index, true);
+        if (d->gh1enc) return stemsOf(d, *d->gh1enc, index, false);
+        if (d->gh2) return stemsOf(d, *d->gh2, index, false);
+        if (d->gh3) return stemsOf(d, *d->gh3, index, false);
+        if (d->rb1) return stemsOf(d, *d->rb1, index, false);
+    } catch (...) {
+    }
+    return nullptr;
+}
+
+bool SongLibrary::chart(const std::string& key, Chart& out, std::string* error) { return chart(key, out, error, nullptr); }
+
+bool SongLibrary::chart(const std::string& key, Chart& out, std::string* error, ChartCheck* check) {
+    int index = -1;
+    auto d = impl()->find(key, index);
+    if (!d) {
+        if (error) *error = "unknown song " + key;
+        return false;
+    }
+    try {
+        if (d->gh1) return chartOf(*d, *d->gh1, index, out, error, check);
+        if (d->gh1enc) return chartOf(*d, *d->gh1enc, index, out, error, check);
+        if (d->gh2) return chartOf(*d, *d->gh2, index, out, error, check);
+        if (d->gh3) return chartOf(*d, *d->gh3, index, out, error, check);
+        if (d->rb1) return chartOf(*d, *d->rb1, index, out, error, check);
+    } catch (const std::exception& e) {
+        if (error) *error = e.what();
+        return false;
+    } catch (...) {
+    }
+    if (error) *error = "the disc's chart could not be read";
+    return false;
+}
+
 namespace {
+// Stems: a part's gain glides (no step larger than one ramp step), the
+// unclaimed channel keeps playing, and the target is reached in ~30 ms.
+SelfTest tStemsRamp("songs: stems gain ramps without clicks", [] {
+    struct Ones : CoreStream {  // 2 channels of constant 1.0
+        int channels() const override { return 2; }
+        int sampleRate() const override { return 1000; }
+        uint64_t lengthFrames() const override { return 0; }
+        void decode(float* const* out, int frames) override {
+            for (int c = 0; c < 2; ++c) std::fill_n(out[c], frames, 1.f);
+        }
+        void seek(uint64_t) override {}
+    };
+    // ch 0 = guitar, panned left; ch 1 = the song, panned right.
+    StemsAudio a(std::make_shared<DiscSrc>(), std::make_unique<Ones>(), {1.f, 0.f}, {0.f, 1.f}, {int(Part::Guitar), -1});
+    if (!a.hasStem(Part::Guitar) || a.hasStem(Part::Drums)) return false;
+    std::vector<float> buf(2 * 100);
+    a.read(buf.data(), 10);
+    bool ok = buf[0] == 1.f && buf[1] == 1.f;
+    a.setPartGain(Part::Guitar, 0.f);
+    a.read(buf.data(), 100);  // 100 ms at 1 kHz: the ramp is 30 samples
+    float prev = 1.f;
+    const float step = 1.f / 30.f + 1e-4f;
+    for (int i = 0; i < 100; ++i) {
+        const float l = buf[size_t(2 * i)];
+        ok = ok && l <= prev && prev - l <= step && buf[size_t(2 * i + 1)] == 1.f;
+        prev = l;
+    }
+    ok = ok && buf[2 * 28] > 0.f && buf[2 * 31] == 0.f && buf[2 * 99] == 0.f;
+    a.setPartGain(Part::Guitar, 1.f);
+    a.read(buf.data(), 100);
+    return ok && buf[0] > 0.f && buf[0] < 0.1f && buf[2 * 99] == 1.f;
+});
+
 SelfTest tLauncherCfg("songs: launcher config parser", [] {
     auto v = parseLauncherConfig(
         "# Guitar Dream Universal Launcher settings\n"
