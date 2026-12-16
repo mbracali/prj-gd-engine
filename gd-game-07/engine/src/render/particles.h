@@ -7,6 +7,7 @@
 #include <memory>
 #include <string>
 #include <unordered_map>
+#include <unordered_set>
 #include <vector>
 
 #include "data/qb.h"
@@ -92,6 +93,10 @@ public:
     struct Params {
         venue::Vec3 box{}, target{0, 1, 0}, force{};
         float spread = 0;  // anglespread (or elevspread's range), degrees
+        // Card 66: elevspread (e0, e1) / sweepspread (s0, s1), degrees: each particle's direction at an
+        // elevation e0..e1 from the emit target and a sweep s0..s1 around it (0: +z, 90: +x).
+        bool elevSweep = false;
+        float elev0 = 0, elev1 = 0, sweep0 = 0, sweep1 = 360;
         float lifeMin = 1, lifeMax = 1, rate = 0, lifetime = 0, delay = 0;
         int burst = 0;
         // sizerange [(start width, start height), (end width, end height)],
@@ -280,6 +285,13 @@ private:
     gfx::RenderDevice* dev_ = nullptr;
     gfx::ProgramId program_;
     gfx::BufferId vb_;
+    // Card 58: the 320x180 smoke pass (lowResReady).
+    static constexpr int kLowW = 320, kLowH = 180;
+    gfx::TargetId lowA_, lowB_;
+    gfx::ProgramId blurProg_;
+    gfx::BufferId quadVb_;
+    bool lowFailed_ = false;
+    bool lowResReady();
     size_t vbSize_ = 0;
     std::unordered_map<uint32_t, gfx::TextureId> textures_;
     gfx::TextureId white_;

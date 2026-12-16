@@ -545,6 +545,32 @@ void BandView::draw(const venue::CamPose& cam, const std::vector<Instance>& inst
                     for (int i = 0; i < 5; ++i) obj.set(gh3shader::kRegSpotLight + 4 * i + 2, 0, 0, 0, 0);
                 }
             }
+            // Development aid (card 66): GD07_BANDSPOT_LOG=1, each member's light registers next to the
+            // spec's table (ambient c160, SH c172..175, key c162, point colours c177+4i, spot rows c192..c211), every ~1 s.
+            if (static const bool lg = SDL_getenv("GD07_BANDSPOT_LOG") != nullptr; lg) {
+                static uint64_t last = 0;
+                static std::set<int> seen;
+                const uint64_t now = SDL_GetTicks();
+                if (now - last > 1000) last = now, seen.clear();
+                if (seen.insert(in.member).second) {
+                    auto f = [&](int r) { return obj.reg(r); };
+                    std::string t;
+                    char b[160];
+                    std::snprintf(b, sizeof b, "amb %.3f %.3f %.3f sh0 %.3f %.3f %.3f sh1-3 %.3f %.3f %.3f key %.3f %.3f %.3f", f(160)[0], f(160)[1], f(160)[2],
+                                  f(172)[0], f(172)[1], f(172)[2], f(173)[0] + f(173)[1] + f(173)[2], f(174)[0] + f(174)[1] + f(174)[2],
+                                  f(175)[0] + f(175)[1] + f(175)[2], f(162)[0], f(162)[1], f(162)[2]);
+                    t += b;
+                    for (int i = 0; i < 4; ++i)
+                        if (const float* c = f(177 + 4 * i); c[0] || c[1] || c[2]) std::snprintf(b, sizeof b, " PT%d(%.3f %.3f %.3f)", i, c[0], c[1], c[2]), t += b;
+                    for (int i = 0; i < 5; ++i) {
+                        const float *p = f(193 + 4 * i), *c = f(194 + 4 * i), *a = f(195 + 4 * i);
+                        if (!c[0] && !c[1] && !c[2]) continue;
+                        std::snprintf(b, sizeof b, " S%d pos(%.2f %.2f %.2f) col(%.3f %.3f %.3f) p(%.1f %.4f %.3f %.1f)", i, p[0], p[1], p[2], c[0], c[1], c[2], a[0], a[1], a[2], a[3]);
+                        t += b;
+                    }
+                    SDL_Log("bandspot: %u ms member %d at (%.2f %.2f %.2f) %s", unsigned(now), in.member, centre.x, centre.y, centre.z, t.c_str());
+                }
+            }
             // Development aid: GD07_BANDLIGHTLOG=1, each member's lights (every ~2 s).
             if (static const bool lg = SDL_getenv("GD07_BANDLIGHTLOG") != nullptr; lg) {
                 static int frame = 0;

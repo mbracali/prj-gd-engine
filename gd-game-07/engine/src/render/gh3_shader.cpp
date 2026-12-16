@@ -371,9 +371,17 @@ LightIn lightIn(const venue::Light& l, const venue::LightState& s, const venue::
         // hotspot / field: the full cone angles in degrees [I: half of each
         // against the cosine the shaders compute].
         const float kDeg = 3.14159265f / 360.0f;
-        const float field = std::max(l.field, l.hotspot), hot = std::min(l.hotspot, field);
+        // Card 66: the live cone (the snapshot's hotspot / field), and w up to 10000 (equal angles: the
+        // GPU trace's Intro side spots, cos 0.707, w 10000) [spec gd07_goth_frame card 65].
+        // GD07_BAND_SPOT_LEGACY=1: the node's cone, w up to 1000.
+        static const bool legacy = [] {
+            const char* x = SDL_getenv("GD07_BAND_SPOT_LEGACY");
+            return x && *x && *x != '0';
+        }();
+        const float lf = !legacy && s.field > 0 ? s.field : l.field, lh = !legacy && s.hotspot > 0 ? s.hotspot : l.hotspot;
+        const float field = std::max(lf, lh), hot = std::min(lh, field);
         li.coneX = std::cos(field * kDeg);
-        li.coneY = 1.0f / std::max(std::cos(hot * kDeg) - li.coneX, 0.001f);
+        li.coneY = 1.0f / std::max(std::cos(hot * kDeg) - li.coneX, legacy ? 0.001f : 0.0001f);
     }
     li.dynamic = l.dynamic, li.shadowLight = l.shadowLight;
     li.boxCenter = {l.boxCenter[0], l.boxCenter[1], l.boxCenter[2]};
