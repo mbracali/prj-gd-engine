@@ -238,6 +238,30 @@ struct Model {
         float acc[3] = {1, 1, 1};  // the bone's vertex scale (GD07_FACE_RIG_NOBAKE only)
     };
     std::vector<RigTweak> rigTweaks;  // face first, then the physique
+    // Card 57 (docs/spec/gd07_face_deform.md, Card 55 items 4, 5, 7): the
+    // spec's per-frame rig. Per main-rig bone: a translation ADDED to the
+    // clip's local translation, a rotation composed after the clip's, and
+    // its bone scale (1 = none) applied when local turns into model space
+    // (children's offsets scaled by what it passes). Skinning keeps the
+    // file's inverse binds; the baked vertices were stored so that the
+    // neutral (bind) pose skins them to the baked shape, the bone's own
+    // `scale` folded in (every skinning path shows it, the ragdolls' too).
+    // Empty with GD07_FACE_SYNC_LEGACY=1 (card 45's rigTweaks instead).
+    struct BoneShape {
+        uint32_t bone = 0;
+        float trans[3] = {0, 0, 0};
+        float rot[4] = {0, 0, 0, 1};    // x y z w, column-vector convention of render/band_anim
+        float scale[3] = {1, 1, 1};     // the bone's own vertex scale (in its frame; in the stored vertices)
+        float pass[3] = {1, 1, 1};      // the scale its children's offsets get
+    };
+    std::vector<BoneShape> boneShapes;
+    // GD07_FACE_SYNC_LOG=1 only: the body parts' vertices before the shape
+    // (`orig`) and the baked shape (`target`), for the animator's checks.
+    struct FaceRef {
+        size_t part = 0, mesh = 0;
+        std::vector<std::array<float, 3>> orig, target;
+    };
+    std::vector<FaceRef> faceRefs;
     ClipMap clips;  // the body pak's and anims pak's, then perm_anims and the song's
     const anim::Clip* clip(uint32_t key) const {
         auto it = clips.find(key);

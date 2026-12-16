@@ -435,6 +435,14 @@ bool Animator::init(const Setup& s, std::string& error) {
     const bool noteAnims = model_->member.gh4 && !noteLegacy;
     drumNotes_ = noteAnims && role_ == band::Role::Drummer;
     rig_.init(*model_->skeleton);
+    shapes_.clear(), shapePass_.clear(), shapeScale_.clear();
+    for (const band::Model::BoneShape& sh : model_->boneShapes)
+        if (const int b = rig_.find(sh.bone); b >= 0) {
+            if (shapePass_.empty()) shapePass_.assign(rig_.size(), Vec{1, 1, 1}), shapeScale_.assign(rig_.size(), Vec{1, 1, 1});
+            shapes_.emplace_back(b, &sh);
+            shapePass_[size_t(b)] = {sh.pass[0], sh.pass[1], sh.pass[2]};
+            shapeScale_[size_t(b)] = {sh.scale[0], sh.scale[1], sh.scale[2]};
+        }
     rigTweaks_.clear();
     for (const band::Model::RigTweak& t : model_->rigTweaks)
         if (const int b = rig_.find(t.bone); b >= 0) rigTweaks_.emplace_back(b, &t);
@@ -466,6 +474,7 @@ bool Animator::init(const Setup& s, std::string& error) {
             rig_.invBind[b] = mmul(rig_.invBind[b], mmul(w0[b], inv));
         }
     }
+    if (std::getenv("GD07_FACE_SYNC_LOG")) faceSyncCheck();
     rng_ = 0x6A09E667F3BCC908ull ^ (uint64_t(s.seed) << 17) ^ s.seed;
     fretbars_ = s.chart->fretbars;
     const Globals& g = *g_;
@@ -1578,6 +1587,7 @@ void Animator::evaluateImpl(double ms, std::vector<Mat34>& world, std::vector<Ma
     // tweakbones: the CAS face / physique tweaks on top of the face and body
     // clips (card 40 item 4), before the female difference, IK and constraints.
     applyRigTweaks(pose);
+    applyShapes(pose);
     if (guitarLike() && noteNodes) {
         if (model_->member.gh4) {
             evalDelta(rig_, leftArm_, ms, fretMod_.at(ms), pose, tmp);
@@ -1790,8 +1800,113 @@ void Animator::evaluateImpl(double ms, std::vector<Mat34>& world, std::vector<Ma
         applyConstraints(pose);
         worldOf(rig_, pose, world);
     }
+    skinOf(world, skin);
+}
+
+void Animator::skinOf(const std::vector<Mat34>& world, std::vector<Mat34>& skin) const {
+    // Card 57: the file's inverse binds. Each bone's own scale (Card 55 item 7)
+    // is folded into the stored vertices (band::Model::boneShapes), so every
+    // path that skins world x invBind (the accessory ragdolls) shows the same.
     skin.resize(world.size());
     for (size_t b = 0; b < world.size(); ++b) skin[b] = mmul(world[b], rig_.invBind[b]);
+}
+
+void Animator::applyShapes(Pose& pose) const {
+    if (shapes_.empty()) return;
+    // Card 55 item 5: translation = clip + tweak, rotation = clip then tweak.
+    for (const auto& [b, sh] : shapes_) {
+        Xf& x = pose[size_t(b)];
+        x.t = vadd(x.t, Vec{sh->trans[0], sh->trans[1], sh->trans[2]});
+        x.q = qnorm(qmul(x.q, Quat{sh->rot[0], sh->rot[1], sh->rot[2], sh->rot[3]}));
+    }
+    // Item 7: local -> model, each offset scaled by the scale its parent passes.
+    for (size_t b = 0; b < pose.size(); ++b) {
+        const int p = rig_.parent[b];
+        if (p < 0) continue;
+        const Vec& s = shapePass_[size_t(p)];
+        pose[b].t = {pose[b].t.x * s.x, pose[b].t.y * s.y, pose[b].t.z * s.z};
+    }
+}
+
+// Card 57 objective checks (GD07_FACE_SYNC_LOG=1, needs band::Model::faceRefs):
+// (1) the neutral pose (bind, no clip) skins the stored vertices onto the
+// baked shape: max vertex delta; (2) each face bone keeps its place on the
+// features it drives: the centroid of the vertices it drives most (weight
+// >= 0.6) relative to the bone, baked vs before the shape (cm).
+void Animator::faceSyncCheck() const {
+    if (!model_ || model_->faceRefs.empty()) return;
+    const std::string who = model_->member.profileName.empty() ? "?" : model_->member.profileName;
+    Pose neutral = rig_.bind;
+    applyRigTweaks(neutral);
+    applyShapes(neutral);
+    std::vector<Mat34> w0, w1, sk;
+    worldOf(rig_, rig_.bind, w0);
+    worldOf(rig_, neutral, w1);
+    skinOf(w1, sk);
+    double maxD = 0, sumD = 0;
+    size_t nD = 0;
+    int worstBone = -1;
+    struct Acc {
+        double c0[3] = {0, 0, 0}, c1[3] = {0, 0, 0};
+        int n = 0;
+    };
+    std::vector<Acc> acc(rig_.size());
+    for (const band::Model::FaceRef& r : model_->faceRefs) {
+        if (r.part >= model_->parts.size() || r.mesh >= model_->parts[r.part].scene.meshes.size()) continue;
+        const scene::Mesh& m = model_->parts[r.part].scene.meshes[r.mesh];
+        for (size_t k = 0; k < m.positions.size() && k < r.target.size() && k < r.orig.size(); ++k) {
+            const auto bi = k < m.blendIndices.size() ? m.blendIndices[k] : std::array<uint8_t, 4>{0, 0, 0, 0};
+            const auto bw = k < m.blendWeights.size() ? m.blendWeights[k] : std::array<float, 4>{1, 0, 0, 0};
+            const Vec p{m.positions[k][0], m.positions[k][1], m.positions[k][2]};
+            Vec o{0, 0, 0};
+            float ws = 0;
+            int top = -1;
+            float topW = 0;
+            for (int j = 0; j < 3; ++j) {
+                if (bw[size_t(j)] <= 0 || bi[size_t(j)] >= sk.size()) continue;
+                o = vadd(o, vmul(xform(sk[bi[size_t(j)]], p), bw[size_t(j)]));
+                ws += bw[size_t(j)];
+                if (bw[size_t(j)] > topW) topW = bw[size_t(j)], top = bi[size_t(j)];
+            }
+            if (ws <= 0) continue;
+            o = vmul(o, 1.0f / ws);
+            const double d = vlen(vsub(o, Vec{r.target[k][0], r.target[k][1], r.target[k][2]}));
+            sumD += d, ++nD;
+            if (d > maxD) maxD = d, worstBone = top;
+            if (top >= 0 && topW >= 0.6f) {
+                Acc& a = acc[size_t(top)];
+                for (int c = 0; c < 3; ++c) a.c0[c] += r.orig[k][size_t(c)], a.c1[c] += r.target[k][size_t(c)];
+                ++a.n;
+            }
+        }
+    }
+    SDL_Log("facesync %s: check1 neutral skin vs baked: max %.3f mm (bone %s), mean %.4f mm over %zu verts", who.c_str(), maxD * 1000.0,
+            worstBone >= 0 ? qbkey::names().get(model_->skeleton->bones[size_t(worstBone)].name).c_str() : "-", nD ? sumD / double(nD) * 1000.0 : 0.0, nD);
+    double worst = 0;
+    std::string worstName;
+    for (size_t b = 0; b < rig_.size(); ++b) {
+        const Acc& a = acc[b];
+        if (a.n < 4) continue;
+        const std::string name = qbkey::names().get(model_->skeleton->bones[b].name);
+        static const char* kw[] = {"Eye", "Lip", "Jaw", "Brow", "Mouth", "Cheek", "Nose", "Tongue", "Teeth", "Ear", "Chin", "Head"};
+        bool face = false;
+        for (const char* k : kw) face = face || name.find(k) != std::string::npos;
+        if (!face) continue;
+        const Vec p0 = posOf(w0[b]), p1 = posOf(w1[b]);
+        const Vec c0{float(a.c0[0] / a.n), float(a.c0[1] / a.n), float(a.c0[2] / a.n)}, c1{float(a.c1[0] / a.n), float(a.c1[1] / a.n), float(a.c1[2] / a.n)};
+        const float moved = vlen(vsub(c1, c0)), boneMoved = vlen(vsub(p1, p0));
+        // Where the bone carries its feature: the feature's bind place in the
+        // bone's bind frame, through the bone's neutral frame and own scale.
+        const Vec dl = vsub(c0, p0);
+        const Mat34& R = w0[b];
+        Vec l{R.m[0] * dl.x + R.m[4] * dl.y + R.m[8] * dl.z, R.m[1] * dl.x + R.m[5] * dl.y + R.m[9] * dl.z, R.m[2] * dl.x + R.m[6] * dl.y + R.m[10] * dl.z};
+        if (b < shapeScale_.size()) l = {l.x * shapeScale_[b].x, l.y * shapeScale_[b].y, l.z * shapeScale_[b].z};
+        const float off = vlen(vsub(xform(w1[b], l), c1));
+        SDL_Log("facesync %s: check2 %s: %d verts, feature moved %.3f cm, bone moved %.3f cm, off-feature %.3f cm", who.c_str(), name.c_str(), a.n,
+                double(moved) * 100.0, double(boneMoved) * 100.0, double(off) * 100.0);
+        if (off > worst) worst = off, worstName = name;
+    }
+    SDL_Log("facesync %s: check2 worst off-feature %.3f cm (%s)", who.c_str(), worst * 100.0, worstName.c_str());
 }
 
 void Animator::applyRigTweaks(Pose& pose) const {

@@ -372,6 +372,14 @@ private:
     // from the tweaked bind pose, so the baked mesh shows as baked at bind.
     std::vector<std::pair<int, const band::Model::RigTweak*>> rigTweaks_;
     void applyRigTweaks(Pose& pose) const;
+    // Card 57 (band::Model::boneShapes): per rig bone the shape's added
+    // translation / composed rotation, and the scale its children's offsets
+    // get when local turns into model space (its own scale: the check only).
+    std::vector<std::pair<int, const band::Model::BoneShape*>> shapes_;
+    std::vector<Vec> shapePass_, shapeScale_;  // per rig bone (empty: none)
+    void applyShapes(Pose& pose) const;        // tweaks + offsets scaled by the parent's pass
+    void skinOf(const std::vector<Mat34>& world, std::vector<Mat34>& skin) const;
+    void faceSyncCheck() const;                // GD07_FACE_SYNC_LOG=1
 };
 
 }  // namespace bandanim
