@@ -98,6 +98,15 @@ struct Params {
     // gh4: an uberscreenfx entry composes bloom2, dof3, noise2, the first
     // bright_sat, vignette and inkblotch in one pass (Function_8251EC80) [C].
     bool uber = false;
+    // bloom2's material filter pass into a colour + depth of its own, cleared, not over the
+    // scene's depth: a flagged mesh behind venue geometry still feeds the bloom (z_soundcheck's
+    // colour-scroll plane behind the glass-block window: Select Your Rocker's top-left glow)
+    // [I: 8250F158 draws pass 19 into its own surface; fitted to the 360 captures, card 37].
+    // The glow callback may draw occluders first (the menu: the characters, colour cleared).
+    // The late pushback meshes (the main menu's logo and projector beam, behind the band's
+    // viewport planes) keep the scene's depth and tag (glowPhase 1), as the captures show.
+    // Set by the menu scene; GD07_MENU_GLOW_LEGACY=1 off.
+    bool glowOwnDepth = false;
     Noise noise;
     Vignette vignette;
     InkBlotch ink;
@@ -134,6 +143,10 @@ void cameraNoteFx(uint32_t script, double sinceMs, double lengthMs, double flash
 
 class ScreenFx {
 public:
+    // Params::glowOwnDepth: which part end()'s glow callback draws this call: 1 the late
+    // (pushback) flagged meshes over the scene's depth and tag, 2 the others into the own
+    // colour + depth; 0 everything (one call, the scene's depth, as before).
+    static inline int glowPhase = 0;
     ~ScreenFx() { shutdown(); }
     bool init(gfx::RenderDevice& dev, std::shared_ptr<const matlib::Library> lib);
     // Its passes' programs compiled (init only asks for them: no-stutter
@@ -194,7 +207,7 @@ private:
     // sys_noise / sys_vignettemask / sys_inkblot (global_gfx.scn's materials), decoded on a worker.
     void startSysTextures();
     bool pollSysTextures();
-    Target bloomA_, bloomB_;
+    Target bloomA_, bloomB_, glowT_;  // glowT_: the material filter pass's own colour + depth (Params::glowOwnDepth)
     gfx::TextureId noiseTex_, vignetteTex_, inkTex_, black_;
     struct SysTextures;
     std::shared_ptr<SysTextures> sys_;

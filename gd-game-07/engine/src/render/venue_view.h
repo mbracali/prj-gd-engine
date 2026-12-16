@@ -154,6 +154,10 @@ public:
     // A lens shift in NDC x (the picture moved sideways, the camera not):
     // the Enhanced menu's backdrop (VenueStage::setLensShift; 0 otherwise).
     static inline float lensShiftX = 0;
+    // drawGlow's part (ScreenFx Params::glowOwnDepth, card 37): 0 every flagged mesh over the
+    // scene's depth and tag; 1 the pushback ones only (the same); 2 the others only, into
+    // ScreenFx's own colour + depth, no tag test.
+    static inline int glowSubset = 0;
     static void cameraGlobals(const venue::CamPose& cam, bool clipZeroToOne, double seconds, gh3shader::Globals& g,
                               gfx::Mat4* viewProj = nullptr, float aspect = 16.0f / 9.0f, bool flipY = false,
                               gfx::Mat4* viewOut = nullptr);

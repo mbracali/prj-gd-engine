@@ -830,9 +830,72 @@ void MenuScene::draw(Canvas& c) {
     // (GW-002 / GW-003). GD07_MENU_FRAMING_LEGACY=1 keeps the old (dropped) path.
     static const bool framingLegacy = SDL_getenv("GD07_MENU_FRAMING_LEGACY") && SDL_getenv("GD07_MENU_FRAMING_LEGACY")[0] == '1';
     VenueView::lensShiftX = framingLegacy ? 0.0f : p.screenOffset[0];
+    // Development aid (card 37): GD07_MENU_PROBE_SHIFT=<ndc> slides the venue picture sideways
+    // (lens shift), to see what the menu panels cover.
+    if (const char* ps = SDL_getenv("GD07_MENU_PROBE_SHIFT")) VenueView::lensShiftX += float(std::atof(ps));
+    // Development aid (card 37): GD07_MENU_PROBE=1 logs, every ~2 s, the camera and every venue
+    // light / housing that projects into the frame (screen 0..1, distance, this frame's colour).
+    if (static const bool probe = SDL_getenv("GD07_MENU_PROBE") != nullptr; probe) {
+        static double lastProbe = -1e9;
+        if (clockMs_ - lastProbe > 2000) {
+            lastProbe = clockMs_;
+            const venue::Vec3 fwd = venue::rotate(cam.rot, {0, 0, 1}), up = venue::rotate(cam.rot, {0, 1, 0}), right = venue::rotate(cam.rot, {-1, 0, 0});
+            const float sx = 1.0f / std::tan(cam.fov * 3.14159265f / 360.0f), sy = sx * 16.0f / 9.0f;
+            SDL_Log("probe: cam pos %.2f %.2f %.2f fwd %.2f %.2f %.2f fov %.1f shift %.2f mood %s snapshot %s changes %d", cam.pos[0], cam.pos[1], cam.pos[2], fwd[0], fwd[1], fwd[2], cam.fov,
+                    p.screenOffset[0], qbkey::name(lights_.mood()).c_str(), qbkey::name(lights_.snapshot()).c_str(), lights_.snapshotChanges());
+            auto proj = [&](const venue::Vec3& w, float& u, float& v, float& z) {
+                const venue::Vec3 d{w[0] - cam.pos[0], w[1] - cam.pos[1], w[2] - cam.pos[2]};
+                z = d[0] * fwd[0] + d[1] * fwd[1] + d[2] * fwd[2];
+                if (z <= 0.05f) return false;
+                u = 0.5f + 0.5f * (sx * (d[0] * right[0] + d[1] * right[1] + d[2] * right[2]) / z + p.screenOffset[0]);
+                v = 0.5f - 0.5f * sy * (d[0] * up[0] + d[1] * up[1] + d[2] * up[2]) / z;
+                return u > -0.2f && u < 1.2f && v > -0.2f && v < 1.2f;
+            };
+            for (size_t i = 0; i < venue_->lights.size() && i < lightState_.size(); ++i) {
+                const venue::Light& l = venue_->lights[i];
+                float u, v, z;
+                if (!proj(l.pos, u, v, z)) continue;
+                const venue::LightState& s = lightState_[i];
+                SDL_Log("probe: light %-40s grp %-10s t%d uv %.2f %.2f z %.1f col %.2f %.2f %.2f i %.2f atten %.1f-%.1f on %d", qbkey::name(l.name).c_str(),
+                        qbkey::name(l.group).c_str(), int(l.type), u, v, z, s.color[0], s.color[1], s.color[2], s.intensity, s.attenStart, s.attenEnd,
+                        int(l.createdAtStart || (l.createdOn && lights_.flag(l.createdOn))));
+            }
+            static const std::string probeNode = SDL_getenv("GD07_MENU_PROBE_NODE") ? SDL_getenv("GD07_MENU_PROBE_NODE") : "ColorScroll";
+            for (const venue::Node& n : venue_->nodes) {
+                const std::string nn = qbkey::name(n.name);
+                if (nn.find(probeNode) == std::string::npos) continue;
+                float u = 0, v = 0, z = 0;
+                const bool in = proj(n.pos, u, v, z);
+                SDL_Log("probe: node %s pos %.2f %.2f %.2f uv %.2f %.2f z %.1f in %d", nn.c_str(), n.pos[0], n.pos[1], n.pos[2], u, v, z, int(in));
+            }
+            for (const venue::Node& n : venue_->nodes) {
+                if (!n.st || !n.st->find(K("lightvolumetype"))) continue;
+                venue::HousingState h;
+                if (!lights_.housing(n.name, clockMs_, h)) continue;
+                float u, v, z;
+                if (!proj(h.pos, u, v, z)) continue;
+                const qb::Value* lvt = n.st->find(K("lightvolumetype"));
+                const qb::Value* pjt = n.st->find(K("projectortype"));
+                const qb::Value* mdl = n.st->find(K("Model"));
+                const venue::Vec3 az = venue::rotate(h.rot, {0, 0, 1});
+                float eu = 0, ev = 0, ez = 0;
+                const bool endIn = proj({h.pos[0] - az[0] * h.range, h.pos[1] - az[1] * h.range, h.pos[2] - az[2] * h.range}, eu, ev, ez);
+                SDL_Log("probe: housing type %s proj %s model %d beam end uv %.2f %.2f z %.1f (%d) radii %.2f %.2f", lvt ? qbkey::name(lvt->key).c_str() : "-",
+                        pjt ? qbkey::name(pjt->key).c_str() : "-", mdl ? 1 : 0, eu, ev, ez, int(endIn), h.startRadius, h.endRadius);
+                SDL_Log("probe: housing %-40s uv %.2f %.2f z %.1f vol %.2f %.2f %.2f proj %.2f %.2f %.2f density %.2f range %.1f on %d", qbkey::name(n.name).c_str(), u, v, z,
+                        h.volumeColor[0], h.volumeColor[1], h.volumeColor[2], h.projectorColor[0], h.projectorColor[1], h.projectorColor[2], h.density, h.range,
+                        int(n.createdAtStart || (n.createdOn && lights_.flag(n.createdOn))));
+            }
+        }
+    }
     view_->setTime(clockMs_ / 1000.0);
+    // GD07_MENU_GLOW_LEGACY=1: the bloom's material filter pass over the scene's depth, as before card 37.
+    static const bool glowLegacy = [] {
+        const char* v = SDL_getenv("GD07_MENU_GLOW_LEGACY");
+        return v && *v && *v != '0';
+    }();
     view_->draw(cam, lightState_, lights_);
-    objects_->draw(dev, cam, *venue_, lightState_, lights_);
+    objects_->draw(dev, cam, *venue_, lightState_, lights_, /*keep*/ fx && !glowLegacy);  // drawn again into the glow pass's depth
     // The venue's volumetric lighting, after the scene so it reads the real depth: projector wash,
     // 3D cones, then (needing the depth snapshot) the raytraced beams and the 2D haze, then the
     // godray/spotlight re-draws. The 2D haze is z_soundcheck's big coloured stage wash and the white
@@ -903,7 +966,23 @@ void MenuScene::draw(Canvas& c) {
             }
         }
         // bloom2's material filter: the scene's pass 19 [C 8250F158, 8242AB78].
-        fx_.end(p, {}, [&] { view_->drawGlow(cam, lightState_, lights_); });
+        // The flagged meshes into a colour + depth of their own (ScreenFx Params::glowOwnDepth),
+        // the characters' depth first (drawn, then their colour cleared) so the band still hides
+        // the stage lamps: the colour-scroll plane behind the glass-block window blooms around
+        // the Select Your Rocker panel as on the 360 (card 37).
+        p.glowOwnDepth = !glowLegacy;
+        fx_.end(p, {}, [&] {
+            const int phase = screenfx::ScreenFx::glowPhase;
+            if (phase == 2) {
+                objects_->draw(dev, cam, *venue_, lightState_, lights_, /*keep*/ true);
+                const float zero[4] = {0, 0, 0, 0};
+                dev.clear(zero, false);
+            }
+            VenueView::glowSubset = phase;
+            view_->drawGlow(cam, lightState_, lights_);
+            VenueView::glowSubset = 0;
+        });
     }
+    objects_->endFrame();  // the frame kept for the glow pass (draw's keep)
     VenueView::lensShiftX = 0;  // leave the static clear for other viewports
 }

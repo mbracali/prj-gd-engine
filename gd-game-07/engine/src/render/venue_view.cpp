@@ -1126,7 +1126,7 @@ void VenueView::drawPass(const venue::CamPose& cam, const std::vector<venue::Lig
             : ampPass ? !isAmp
             : godrayPass ? !isGodrayOnly
             : isGodrayOnly ? true
-            : glowPass ? !it.glow
+            : glowPass ? (!it.glow || (glowSubset == 1 && !isPushback) || (glowSubset == 2 && isPushback))
             : (!noPushback && isPushback) != pushbackPass) continue;
         // A crowd card without its picture (a CrowdOff shot, the peds not
         // drawn yet) is not drawn: no texture would draw it black.
@@ -1367,7 +1367,7 @@ void VenueView::drawPass(const venue::CamPose& cam, const std::vector<venue::Lig
                 // otherwise]. GD07_GLOW_NOSTENCIL=1: no such test.
                 static const bool noGate = SDL_getenv("GD07_GLOW_NOSTENCIL") != nullptr;
                 gc.state.depthWrite = false;
-                gc.state.stencilTest = !noGate && it->stencil > 0;
+                gc.state.stencilTest = !noGate && glowSubset != 2 && it->stencil > 0;
                 gc.state.stencilFunc = gfx::CompareFunc::Equal;
                 gc.state.stencilRef = uint8_t(std::max<int>(0, it->stencil));
                 gc.state.stencilWriteMask = 0, gc.state.stencilReplace = false;

@@ -70,8 +70,10 @@ public:
     // The dynamic shadow map the objects receive (BandView::setShadow).
     void setShadow(const gh3shader::DynamicShadow& s);
     // Draws the shown objects into the bound target, after the zone.
+    // keep: the frame's objects stay for a second draw (the menu's glow pass) until endFrame().
     void draw(gfx::RenderDevice& dev, const venue::CamPose& cam, const venue::Venue& v, const std::vector<venue::LightState>& lights,
-              const venue::LightShow& show);
+              const venue::LightShow& show, bool keep = false);
+    void endFrame() { frame_.clear(); }
     // SetShadowDirFromLight {name}: the dynamic shadow's light (0: none) [C scripts setup_character_hub].
     uint32_t shadowLight = 0;
     // An object's frame (its bone's when `bone` is set: ccam LockTo /

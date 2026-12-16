@@ -158,7 +158,7 @@ void ScreenFx::shutdown() {
     }
     sys_.reset(), sysDone_ = false, sysVignette_ = false;
     vignetteFor_[0] = -1;
-    for (Target* t : {&scene_, &quarterA_, &quarterB_, &copyA_, &copyB_, &depthCopy_, &sceneQ_, &halves_[0], &halves_[1], &halves_[2], &halves_[3], &sixteenA_, &sixteenB_, &bloomA_, &bloomB_}) {
+    for (Target* t : {&scene_, &quarterA_, &quarterB_, &copyA_, &copyB_, &depthCopy_, &sceneQ_, &halves_[0], &halves_[1], &halves_[2], &halves_[3], &sixteenA_, &sixteenB_, &bloomA_, &bloomB_, &glowT_}) {
         if (t->id) dev_->destroyTarget(t->id);
         *t = {};
     }
@@ -548,16 +548,34 @@ void ScreenFx::endUber(const Params& p, gfx::TextureId& cur, const Target*& curT
                 pass(nullptr, &out, cur, {}, none, nullptr, 0, Blend::Replace);
                 cur = dev_->targetTexture(out.id), curT = &out;
             }
-            dev_->setTarget(scene_.id);
-            dev_->setViewport(0, 0, scene_.w, scene_.h);
             const float zero[4] = {0, 0, 0, 0};
-            dev_->clear(zero, false);
-            // Pass 19 over the scene's depth, at the scene's size, then box
-            // filtered to the quarter [I: the original rasterises it at the
-            // quarter size, against a depth buffer of that size].
-            if (glowPass && !legacy) glowPass();
-            else pass(gh3_.get(immediate_, "_2D_Tex_NoViewport"), &scene_, cur, {}, none, nullptr, 0, Blend::Replace, false, true);
-            src = dev_->targetTexture(scene_.id);
+            if (p.glowOwnDepth && glowPass && !legacy && ensure(glowT_, scene_.w, scene_.h, true)) {
+                // Params::glowOwnDepth: the pushback part over the scene's depth and tag, then
+                // the rest into the own cleared colour + depth, added to it.
+                dev_->setTarget(scene_.id);
+                dev_->setViewport(0, 0, scene_.w, scene_.h);
+                dev_->clear(zero, false);
+                glowPhase = 1;
+                glowPass();
+                dev_->setTarget(glowT_.id);
+                dev_->setViewport(0, 0, glowT_.w, glowT_.h);
+                dev_->clear(zero, true);
+                glowPhase = 2;
+                glowPass();
+                glowPhase = 0;
+                pass(nullptr, &scene_, dev_->targetTexture(glowT_.id), {}, none, nullptr, 0, Blend::AddOne);
+                src = dev_->targetTexture(scene_.id);
+            } else {
+                dev_->setTarget(scene_.id);
+                dev_->setViewport(0, 0, scene_.w, scene_.h);
+                dev_->clear(zero, false);
+                // Pass 19 over the scene's depth, at the scene's size, then box
+                // filtered to the quarter [I: the original rasterises it at the
+                // quarter size, against a depth buffer of that size].
+                if (glowPass && !legacy) glowPass();
+                else pass(gh3_.get(immediate_, "_2D_Tex_NoViewport"), &scene_, cur, {}, none, nullptr, 0, Blend::Replace, false, true);
+                src = dev_->targetTexture(scene_.id);
+            }
         }
         if (view == 1) viewTex = src;
         toQuarter(src);

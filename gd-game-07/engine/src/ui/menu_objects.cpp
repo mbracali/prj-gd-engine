@@ -456,13 +456,13 @@ void MenuObjects::setShadow(const gh3shader::DynamicShadow& s) {
 }
 
 void MenuObjects::draw(gfx::RenderDevice& dev, const venue::CamPose& cam, const venue::Venue& v, const std::vector<venue::LightState>& lights,
-                       const venue::LightShow& show) {
+                       const venue::LightShow& show, bool keep) {
     if (frame_.empty()) prepareFrame(dev);
     if (!frame_.empty() && view_) {
         view_->setTime(clockMs_ / 1000.0);
         view_->draw(cam, frame_, v, lights, show);
     }
-    frame_.clear();  // it points into the objects: one frame's only
+    if (!keep) frame_.clear();  // it points into the objects: one frame's only (keep: until endFrame)
 }
 
 bool MenuObjects::member(qs::ScriptRun& run, Object& o, uint32_t method, qb::Struct& p, bool& handled) {
