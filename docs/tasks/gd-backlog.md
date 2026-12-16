@@ -1196,7 +1196,7 @@ universal launcher, not released on its own.
 
 ## gd-game-08: Rock Band | GD07-027 | Perf | ❌ | gd-engine-core Vulkan staging ring never frees its 4 MB chunks (gd07 works around it by flushing every 64 MB); fix in the core helps every game; also DXT3 textures decode to RGBA8 (no BC2 path, ~1.6 GB) | gd-game-07/agents/CHANGES.md card 21 | Wave 13 12-15 |
 | GD07-028 | Bugfix | ✅ | Drummer arms not moving (Dammit): drummer plays his tempo idle loops when a song has no drummer mocap [I] | gd-game-07/agents/LIST.md | Wave 13 12-15 |
-| GD07-029 | Bugfix | 🟡 | Character self-shadows: filter/range/border match the original; patches come from our made-up shadow light direction. Spec's session-global direction made menus darker, not kept. Next: how menus get their shadow direction | gd-game-07/agents/LIST.md | Wave 13 12-15 |
+| GD07-029 | Bugfix | ✅ | Character self-shadows: filter/range/border match the original; patches come from our made-up shadow light direction. Spec's session-global direction made menus darker, not kept. Next: how menus get their shadow direction | gd-game-07/agents/LIST.md | Wave 13 12-15 |
 | GD07-030 | Bugfix | ✅ | Select-rocker materials: CAS texture swaps, skin + clothing colours, cap layers (makeup), poly removal (Pandora's tights). Small tint differences left | gd-game-07/agents/LIST.md | Wave 13 12-15 |
 | GD07-031 | Bugfix | ✅ | Career gig poster close-up shows its art (viewport texture key '/' vs '\\') | gd-game-07/agents/LIST.md | Wave 13 12-15 |
 | GD07-032 | Bugfix | 🟡 | Main menu: boot reveal and every tested return match the original; zoomed menu not reproduced (needs the owner's path/screenshot) | gd-game-07/agents/LIST.md | Wave 13 12-15 |
@@ -1207,7 +1207,7 @@ universal launcher, not released on its own.
 | GD07-037 | Bugfix | ✅ | Create-a-Rocker: gender rows, part lists, live part swaps, genre preview, head camera, skin wheel, tattoo pose, labels (audit A01-A04, A10-A12, A18, A20, A21) (owner 12-16 r5) | gd-game-07/agents/LIST.md | Wave 13 12-16 |
 | GD07-038 | Bugfix | ✅ | Premade rockers: hair colours (Izzy, Johnny), Matty's shirt blotches (back-face cull), extra locked rockers hidden rule found (our Glitches unlock all) (owner 12-16 r5) | gd-game-07/agents/LIST.md | Wave 13 12-16 |
 | GD07-039 | Bugfix | 🟡 | Rockers' mouths show teeth: Johnny/Matty/Clive fixed (face tweaks on the rig); Lars and Eddie still open some frames (owner 12-16 r5) | gd-game-07/agents/LIST.md | Wave 13 12-16 |
-| GD07-040 | Bugfix | 🟡 | Rocker brightness 28-31% dark in lit areas: every input matches the original's rules; needs ground truth (Xenia build with GPU trace) (owner 12-16 r5) | gd-game-07/agents/LIST.md | Wave 13 12-16 |
+| GD07-040 | Bugfix | 🟡 | Rocker brightness: GPU-trace ground truth showed skin matches; the missing Select Your Rocker light beam restored (gap -30% -> -11..-23%); beam shadow + shape left (owner 12-16 r5) | gd-game-07/agents/LIST.md | Wave 13 12-16 |
 | GD07-041 | Bugfix | ❌ | Create-a-Rocker leftovers: Axe Smith shows no rocker/guitar (A05), Shape list layout (A19), skin wheel position/rotation (owner 12-16 r5) | gd-game-07/agents/LIST.md | Wave 13 12-16 |
 2 (Xbox 360)
 
