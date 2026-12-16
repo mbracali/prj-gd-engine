@@ -35,6 +35,11 @@ const std::map<std::string, std::vector<Step>>& walks() {
                                {0.8f, A::Down}, {0.2f, A::Confirm}, {0.9f, A::Down}, {0.1f, A::Down}, {0.1f, A::Down},
                                {0.1f, A::Down}, {0.1f, A::Down}, {0.1f, A::Down}, {0.1f, A::Down}, {0.1f, A::Down},
                                {0.1f, A::Down}, {0.1f, A::Down}, {0.1f, A::Down}, {0.1f, A::Down}, {0.5f, A::Confirm}}},
+        // Enhanced: change Resolution (APPLY appears) / change it and APPLY it
+        {"graphics_change", {{1.0f, A::Down}, {0.2f, A::Down}, {0.2f, A::Down}, {0.2f, A::Down}, {0.3f, A::Confirm},
+                             {0.8f, A::Down}, {0.2f, A::Confirm}, {0.9f, A::Down}, {0.15f, A::Down}, {0.15f, A::Down}, {0.15f, A::Down}, {0.15f, A::Down}, {0.15f, A::Down}, {0.15f, A::Down}, {0.15f, A::Down}, {0.15f, A::Down}, {0.15f, A::Down}, {0.15f, A::Down}, {0.15f, A::Down}, {0.15f, A::Down}, {0.3f, A::Right}}},
+        {"graphics_apply", {{1.0f, A::Down}, {0.2f, A::Down}, {0.2f, A::Down}, {0.2f, A::Down}, {0.3f, A::Confirm},
+                            {0.8f, A::Down}, {0.2f, A::Confirm}, {0.9f, A::Down}, {0.15f, A::Down}, {0.15f, A::Down}, {0.15f, A::Down}, {0.15f, A::Down}, {0.15f, A::Down}, {0.15f, A::Down}, {0.15f, A::Down}, {0.15f, A::Down}, {0.15f, A::Down}, {0.15f, A::Down}, {0.15f, A::Down}, {0.15f, A::Down}, {0.3f, A::Right}, {0.6f, A::Orange}}},
         {"graphics_mode", {{1.0f, A::Down}, {0.2f, A::Down}, {0.2f, A::Down}, {0.2f, A::Down}, {0.3f, A::Confirm},
                            {0.8f, A::Down}, {0.2f, A::Confirm}, {0.9f, A::Down}, {0.3f, A::Confirm}}},
     };

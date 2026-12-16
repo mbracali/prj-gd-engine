@@ -101,8 +101,11 @@ public:
             g_startGraphics = settings().get("graphics_backend");
             g_startAudio = settings().get("audio_backend");
         }
+        // Changes go to a draft; APPLY (orange) makes them real (owner 12-16).
+        draft_ = settings();
+        draft_.detach();
         float y = 0;
-        const auto& opts = settings().options();
+        const auto& opts = draft_.options();
         for (size_t i = 0; i < opts.size(); ++i) {
             Row r;
             r.opt = int(i);
@@ -117,7 +120,7 @@ public:
         sel_ = firstSelectable();
         for (size_t i = 0; i < rows_.size(); ++i)
             if (!rows_[i].header && opt(int(i)).key == g_lastKey) sel_ = int(i);
-        for (auto& r : rows_) r.knob = r.header ? 0.f : (settings().on(optOf(r).key) ? 1.f : 0.f);
+        for (auto& r : rows_) r.knob = r.header ? 0.f : (draft_.on(optOf(r).key) ? 1.f : 0.f);
         rows_[size_t(sel_)].hl = 0.6f;
         jumpScroll_ = true;
 
@@ -126,7 +129,7 @@ public:
             if (demo_ == "dropdown") selectKey("ai_upscaling");
             else if (demo_ == "bottom") selectKey("light_dust");
             else if (demo_ == "calib") selectKey("calibrate");
-            else if (demo_ == "restart") selectKey("graphics_backend"), settings().step("graphics_backend", 1);
+            else if (demo_ == "restart") selectKey("graphics_backend"), draft_.step("graphics_backend", 1);
         }
         (void)app;
     }
@@ -153,12 +156,14 @@ public:
             Row& r = rows_[i];
             if (r.header) continue;
             r.hl = approach(r.hl, int(i) == sel_ ? 1.f : 0.f, dt, 0.045f);
-            r.knob = approach(r.knob, settings().on(optOf(r).key) ? 1.f : 0.f, dt, 0.04f);
+            r.knob = approach(r.knob, draft_.on(optOf(r).key) ? 1.f : 0.f, dt, 0.04f);
             r.flash = std::max(0.f, r.flash - dt / 0.7f);
             r.shake = std::max(0.f, r.shake - dt / 0.35f);
         }
         panelFlash_ = std::max(0.f, panelFlash_ - dt / 0.6f);
         toastT_ = std::max(0.f, toastT_ - dt);
+        if (toastT_ <= 0) discardWarned_ = false;
+        applyFlash_ = std::max(0.f, applyFlash_ - dt * 2.5f);
         ddAnim_ = approach(ddAnim_, dd_ ? 1.f : 0.f, dt, 0.035f);
         calibAnim_ = approach(calibAnim_, calib_ ? 1.f : 0.f, dt, 0.045f);
 
@@ -211,8 +216,9 @@ public:
             case Action::Left:
             case Action::Right: change(a == Action::Right ? 1 : -1); break;
             case Action::Confirm: activate(app); break;
-            case Action::Back: close(); break;
+            case Action::Back: requestClose(); break;
             case Action::Blue: restoreDefault(); break;
+            case Action::Orange: apply(); break;
             default: break;
         }
     }
@@ -227,11 +233,12 @@ public:
         switch (o.kind) {
             case OptKind::Check: l.push_back({Action::Confirm, "TOGGLE"}); break;
             case OptKind::Choice: l.push_back({Action::Confirm, "SELECT"}); break;
-            case OptKind::Button: l.push_back({Action::Confirm, o.key == "calibrate" ? "OPEN" : "APPLY"}); break;
+            case OptKind::Button: l.push_back({Action::Confirm, o.key == "calibrate" ? "OPEN" : "CHOOSE"}); break;
             default: break;
         }
         l.push_back({Action::Back, "BACK"});
         if (o.kind == OptKind::Check || o.kind == OptKind::Choice) l.push_back({Action::Blue, "DEFAULT"});
+        if (dirty()) l.push_back({Action::Orange, "APPLY"});
         return l;
     }
 
@@ -262,7 +269,22 @@ public:
         f.title.draw(g, "ENHANCED", px + 84, py + 38, st);
         st = TextStyle{};
         st.size = 27, st.color = Color::hex(kCream, 0.55f * e), st.align = kLeft | kTop;
-        f.body.draw(g, "Graphics, controls and performance. Every change applies at once.", px + 86, py + 108, st);
+        f.body.draw(g, "Graphics, controls and performance. Changes take effect when you APPLY them.", px + 86, py + 108, st);
+        // Unapplied changes: a pulsing orange badge after the title (the
+        // legend shows the orange APPLY); a warm flash when applied.
+        const float tw = f.title.measure("ENHANCED", 64, 0.04f);
+        if (dirty()) {
+            const float pulse = 0.65f + 0.35f * std::sin(t_ * 4.f);
+            const std::string b = "UNAPPLIED CHANGES";
+            const float bw = f.bold.measure(b, 22, 0.08f) + 28;
+            const float bx = px + 84 + tw + 26, by = py + 56;
+            g.glow(bx, by, bw, 34, 17, 14, Color::hex(kOrange, 0.35f * pulse * e));
+            g.roundRect(bx, by, bw, 34, 17, Color::hex(kOrange, 0.9f * e));
+            TextStyle bs;
+            bs.size = 22, bs.tracking = 0.08f, bs.align = kCenter | kMiddle, bs.color = Color(0.08f, 0.06f, 0.05f, e);
+            f.bold.draw(g, b, bx + bw * 0.5f, by + 18, bs);
+        }
+        if (applyFlash_ > 0) g.glow(px, py, pw, ph, 18, 40, Color::hex(kOrange, 0.45f * applyFlash_ * e));
 
         drawToast(g, px + pw - 48, py + 60);
 
@@ -323,8 +345,8 @@ private:
         return l;
     }
 
-    const Option& opt(int row) const { return settings().options()[size_t(rows_[size_t(row)].opt)]; }
-    const Option& optOf(const Row& r) const { return settings().options()[size_t(r.opt)]; }
+    const Option& opt(int row) const { return draft_.options()[size_t(rows_[size_t(row)].opt)]; }
+    const Option& optOf(const Row& r) const { return draft_.options()[size_t(r.opt)]; }
     float maxScroll() const { return std::max(0.f, contentH_ - L_.lh); }
 
     int firstSelectable() const {
@@ -355,9 +377,9 @@ private:
         const Option& o = opt(sel_);
         if (o.kind != OptKind::Check && o.kind != OptKind::Choice) return;
         if (!editable(o)) return refuse();
-        std::string before = settings().get(o.key);
-        settings().step(o.key, dir);
-        if (o.kind == OptKind::Choice && settings().get(o.key) == before) refuse();  // at the end
+        std::string before = draft_.get(o.key);
+        draft_.step(o.key, dir);
+        if (o.kind == OptKind::Choice && draft_.get(o.key) == before) refuse();  // at the end
     }
 
     void activate(App& app) {
@@ -366,15 +388,15 @@ private:
         if (!editable(o)) return refuse();
         Row& r = rows_[size_t(sel_)];
         switch (o.kind) {
-            case OptKind::Check: settings().step(o.key, 1); break;
+            case OptKind::Check: draft_.step(o.key, 1); break;
             case OptKind::Choice: openDropdown(); break;
             case OptKind::Button:
                 if (o.key == "calibrate") {
                     calib_ = true;
-                } else if (settings().applyMode(o.key)) {
+                } else if (draft_.applyMode(o.key)) {
                     r.flash = 1;
                     panelFlash_ = 1;
-                    toast("Mode applied: " + o.label);
+                    toast("Mode chosen: " + o.label + ". Press APPLY to use it.");
                 }
                 break;
             default: break;
@@ -385,9 +407,9 @@ private:
         const Option& o = opt(sel_);
         if (o.kind != OptKind::Check && o.kind != OptKind::Choice) return;
         if (!editable(o)) return refuse();
-        const std::string& d = settings().defaultOf(o.key);
+        const std::string& d = draft_.defaultOf(o.key);
         if (d.empty()) return;
-        settings().set(o.key, d);
+        draft_.set(o.key, d);
         rows_[size_t(sel_)].flash = 0.7f;
         toast("Default restored: " + o.label);
     }
@@ -396,13 +418,13 @@ private:
         const Option& o = opt(sel_);
         if (o.kind != OptKind::Choice || o.choices.empty()) return;
         dd_ = true;
-        ddFocus_ = settings().level(o.key);
+        ddFocus_ = draft_.level(o.key);
         ddAnim_ = 0;
     }
     void pickDropdown(int i) {
         const Option& o = opt(sel_);
         if (i < 0 || i >= int(o.choices.size()) || !o.choices[size_t(i)].built) return;
-        settings().set(o.key, o.choices[size_t(i)].id);
+        draft_.set(o.key, o.choices[size_t(i)].id);
         dd_ = false;
         rows_[size_t(sel_)].flash = 0.5f;
     }
@@ -410,6 +432,27 @@ private:
     void close() {
         dd_ = calib_ = false;
         closing_ = true;
+    }
+
+    // Unapplied changes since the draft was taken (or last applied).
+    bool dirty() const { return !draft_.sameValues(settings()); }
+
+    void apply() {
+        if (!dirty()) return;
+        settings().adopt(draft_);
+        discardWarned_ = false;
+        applyFlash_ = 1.f;
+        toast("Settings applied");
+    }
+
+    // BACK with unapplied changes warns once; BACK again leaves without them.
+    void requestClose() {
+        if (dirty() && !discardWarned_) {
+            discardWarned_ = true;
+            toast("Changes not applied: APPLY to keep them, BACK again to discard");
+            return;
+        }
+        close();
     }
 
     void toast(const std::string& s) {
@@ -463,7 +506,7 @@ private:
             }
             return;
         }
-        if (p.clicked && !inPanel) return close();
+        if (p.clicked && !inPanel) return requestClose();
         // The list.
         if (p.x < L_.lx || p.x > rowRight() || p.y < L_.ly || p.y > L_.ly + L_.lh) return;
         int hit = -1;
@@ -564,11 +607,11 @@ private:
             TextStyle vs;
             vs.size = 22, vs.align = kRight | kMiddle, vs.tracking = 0.08f;
             vs.color = C(Color::hex(kCream, (0.45f + 0.4f * r.hl) * dim));
-            f.bold.draw(g, settings().on(o.key) ? "ON" : "OFF", tx - 14, cy + 1, vs);
+            f.bold.draw(g, draft_.on(o.key) ? "ON" : "OFF", tx - 14, cy + 1, vs);
             tagRight = tx - 70;
         } else if (o.kind == OptKind::Choice) {
             const float vx = rx - kValueW;
-            const int lvl = settings().level(o.key);
+            const int lvl = draft_.level(o.key);
             bool canL = false, canR = false;
             for (int k = 0; k < int(o.choices.size()); ++k)
                 if (o.choices[size_t(k)].built) (k < lvl ? canL : canR) |= (k != lvl);
@@ -580,11 +623,11 @@ private:
             f.icons.draw(g, f.icon("chevron_left"), vx + 24, cy, as);
             as.color = C(ac.alpha((canR ? 1.f : 0.25f) * dim));
             f.icons.draw(g, f.icon("chevron_right"), vx + kValueW - 24, cy, as);
-            const Choice* c = findChoice(o, settings().get(o.key));
+            const Choice* c = findChoice(o, draft_.get(o.key));
             TextStyle vs;
             vs.size = 28, vs.align = kCenter | kMiddle, vs.tracking = 0.02f;
             vs.color = C(Color::hex(kCream, dim));
-            std::string v = c ? c->label : settings().get(o.key);
+            std::string v = c ? c->label : draft_.get(o.key);
             float maxW = kValueW - 2 * kArrowW - 8;
             if (f.bold.measure(v, vs.size) > maxW) vs.size *= maxW / f.bold.measure(v, vs.size);
             f.bold.draw(g, v, vx + kValueW * 0.5f, cy + 1, vs);
@@ -620,7 +663,7 @@ private:
         // Changed since the game started (and, for graphics, not the backend
         // already running: the start value may have fallen back to it).
         if (!needsRestart(key)) return false;
-        const std::string& v = settings().get(key);
+        const std::string& v = draft_.get(key);
         if (key == "graphics_backend") return v != g_startGraphics && v != app.backendName();
         return v != g_startAudio;
     }
@@ -665,8 +708,8 @@ private:
                 const Choice* c = findChoice(o, id);
                 return c ? c->label : id;
             };
-            facts.push_back({"Current", label(settings().get(o.key))});
-            facts.push_back({"Default", label(settings().defaultOf(o.key))});
+            facts.push_back({"Current", label(draft_.get(o.key))});
+            facts.push_back({"Default", label(draft_.defaultOf(o.key))});
             if (o.key == "graphics_backend") {
                 const Choice* c = findChoice(o, app.backendName());
                 facts.push_back({"Running now", c ? c->label : app.backendName()});
@@ -725,7 +768,7 @@ private:
         g.glow(b.x, b.y, b.w, b.h, 14, 40, C(Color(0, 0, 0, 0.75f * k)));
         g.roundRect(b.x, b.y, b.w, b.h, 14, C(bgc.alpha(k)));
         g.roundRectOutline(b.x, b.y, b.w, b.h, 14, 2, C(kOrange, 0.6f * k));
-        const std::string& cur = settings().get(o.key);
+        const std::string& cur = draft_.get(o.key);
         for (size_t i = 0; i < o.choices.size(); ++i) {
             const Choice& c = o.choices[i];
             float ry = b.y + 8 + float(i) * kDdRowH;
@@ -799,6 +842,9 @@ private:
     float panelFlash_ = 0;
     std::string toast_;
     float toastT_ = 0;
+    Settings draft_;            // what the menu shows and changes
+    bool discardWarned_ = false;  // BACK pressed once with unapplied changes
+    float applyFlash_ = 0;
     Layout L_{};
     std::string demo_;
     bool demoDone_ = false;

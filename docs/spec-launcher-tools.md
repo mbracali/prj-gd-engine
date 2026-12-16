@@ -118,7 +118,7 @@ updater) and **The Jam!**'s button (its logo and "Access the preview!",
 owner 12-16; it replaced the disabled Dream Forge engine placeholder): a click
 runs The Jam!'s preview module (gd-game-00, no disc, not a row of the list).
 There is a desktop full-screen /
-windowed toggle (also F11).
+windowed toggle (also F11). The disc folders dialog ("where we looked") has Choose folder: the player's own disc folder, saved in config.txt (`discdir=`) and looked at first.
 
 **In-launcher updater** (`src/update_ui.cpp`, `src/updater.cpp`,
 `src/updater.h`; #114). At start-up (unless under RecompLauncher, `--play`/

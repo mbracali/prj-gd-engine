@@ -206,7 +206,8 @@ private:
     void computeLayout();  // fills the column geometry below (design units), once per frame
     void drawScrollbars(float top, float bottom, float view, float content);
     void drawTheJam();      // the header's "Access the preview!" button: The Jam! (gd-game-00)
-    void playTheJam();      // runs The Jam!'s preview module (not a row of the list)
+    void playTheJam();
+    void pickDiscFolder();  // the disc folders dialog's Choose folder (desktop)      // runs The Jam!'s preview module (not a row of the list)
     void drawTooltip();     // a "Coming soon" hint over a disabled control
     bool hovering(const gfx::Rect& rPx) const;  // the mouse is over rPx (window pixels), window focused, no modal
     void drawFooter();

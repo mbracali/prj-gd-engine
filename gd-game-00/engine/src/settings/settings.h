@@ -61,6 +61,13 @@ public:
     void onChange(Listener l) { listeners_.push_back(std::move(l)); }
     void clearListeners() { listeners_.clear(); }
 
+    // A draft (the Enhanced menu edits one, owner 12-16): a copy that never
+    // saves nor calls listeners; adopt() makes its values the real ones.
+    void detach() { path_.clear(), listeners_.clear(); }
+    bool sameValues(const Settings& o) const { return values_ == o.values_; }
+    // Takes every value of `draft`, saves once and notifies "*".
+    void adopt(const Settings& draft);
+
     // Platform facts used for the defaults.
     static bool handheldOrMobile();  // Steam Deck / Android: touch on by default
 

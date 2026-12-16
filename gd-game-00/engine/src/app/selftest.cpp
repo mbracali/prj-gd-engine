@@ -70,6 +70,18 @@ SelfTest tStep("settings: step clamps and skips not-built choices", [] {
     s.step("fps_counter", +1);
     return s.get("ai_upscaling") == "none" && s.get("bloom") == "stronger" && !s.on("fps_counter");
 });
+SelfTest tDraft("settings: a draft changes nothing until adopted", [] {
+    Settings real;
+    int calls = 0;
+    real.onChange([&](const std::string& k) { calls += k == "*"; });
+    Settings draft = real;
+    draft.detach();
+    draft.set("bloom", "none");
+    draft.applyMode("mode_max_4k");
+    bool untouched = real.get("bloom") == "medium" && real.get("resolution") == "1080" && calls == 0 && !draft.sameValues(real);
+    real.adopt(draft);
+    return untouched && real.get("resolution") == "2160" && calls == 1 && draft.sameValues(real);
+});
 }  // namespace
 
 }  // namespace gd00

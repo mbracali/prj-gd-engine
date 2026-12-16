@@ -307,6 +307,13 @@ void Settings::load(const std::string& dir) {
     }
 }
 
+void Settings::adopt(const Settings& draft) {
+    for (const auto& [k, v] : draft.values_)
+        if (valid(k, v)) values_[k] = v;
+    save();
+    notify("*");
+}
+
 bool Settings::save() const {
     if (path_.empty()) return false;
     std::string out = "{\n  \"version\": 1,\n  \"settings\": {\n";

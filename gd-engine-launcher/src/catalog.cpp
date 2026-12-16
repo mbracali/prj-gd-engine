@@ -181,7 +181,45 @@ void Catalog::load() {
 #endif
     if (!repo.empty()) addDiscDir(platform::join(repo, "original_isos"), "in the repository");
     readConfig();
+    applyDiscFolder();
     for (Game& g : games_) g.played = play_time::read(config_, g.id);
+    rescanDiscs();
+}
+
+namespace {
+const char* kYourFolder = "your folder";
+}  // namespace
+
+std::string Catalog::discFolder() const {
+    auto it = config_.find("discdir");
+    return it == config_.end() ? std::string() : it->second;
+}
+
+void Catalog::applyDiscFolder() {
+    for (size_t i = discDirInfo_.size(); i-- > 0;)
+        if (discDirInfo_[i].what == kYourFolder) {
+            discDirInfo_.erase(discDirInfo_.begin() + long(i));
+            discDirs_.erase(discDirs_.begin() + long(i));
+        }
+    const std::string dir = discFolder();
+    if (dir.empty()) return;
+    // First, even when it is one of the usual folders too (then listed once, as yours).
+    for (size_t i = discDirs_.size(); i-- > 0;) {
+        std::error_code ec;
+        if (discDirs_[i] == dir || std::filesystem::equivalent(std::filesystem::u8path(discDirs_[i]), std::filesystem::u8path(dir), ec)) {
+            discDirInfo_.erase(discDirInfo_.begin() + long(i));
+            discDirs_.erase(discDirs_.begin() + long(i));
+        }
+    }
+    discDirs_.insert(discDirs_.begin(), dir);
+    discDirInfo_.insert(discDirInfo_.begin(), {dir, kYourFolder, "", 0, 0});
+}
+
+void Catalog::setDiscFolder(const std::string& dir) {
+    if (dir.empty()) config_.erase("discdir");
+    else config_["discdir"] = dir;
+    writeConfig();
+    applyDiscFolder();
     rescanDiscs();
 }
 
@@ -270,7 +308,7 @@ void Catalog::readConfig() {
 
 void Catalog::writeConfig() {
     std::string text = "# Guitar Dream Universal Launcher settings (iso.<game id>=<disc image>, playtime.<game id>=<seconds>, "
-                       "lastplayed.<game id>=<Unix time>)\n";
+                       "lastplayed.<game id>=<Unix time>, discdir=<your disc folder>)\n";
     for (const auto& [k, v] : config_) text += k + "=" + v + "\n";
     SDL_SaveFile(configPath().c_str(), text.data(), text.size());
 }

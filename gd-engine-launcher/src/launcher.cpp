@@ -30,6 +30,8 @@ namespace {
 constexpr const char* kTitle = "Guitar Dream Universal Launcher";
 constexpr const char* kWebsite = "https://guitardreamengine.com";
 // Hits that are not a row's buttons or a dialog's.
+// The folder dialog's answer travels with the file dialog's (picked_), under this id.
+const char* const kFolderPick = "\x02folder";
 constexpr int kHitWebsite = -10, kHitDiscs = -11, kHitUpdates = -12, kHitFullscreen = -13, kHitTheJam = -14;
 const std::string kDot = " \xC2\xB7 ";  // " · "
 
@@ -578,6 +580,14 @@ void Launcher::frame() {
         picked.swap(picked_);
     }
     for (auto& [id, path] : picked) {
+        if (id == kFolderPick && !path.empty() && path[0] != '\x01') {
+            catalog_.setDiscFolder(path);
+            log_.add("disc folder chosen: " + path + " (" + std::to_string(catalog_.discsFound()) + " disc images found)");
+            discsChanged();
+            toast(std::to_string(catalog_.discsFound()) + (catalog_.discsFound() == 1 ? " disc image found in " : " disc images found in ") +
+                  platform::displayName(path) + ".");
+            continue;
+        }
         if (path.empty()) {
             log_.add("load disc for " + id + ": cancelled");
         } else if (path[0] == '\x01') {
@@ -1186,6 +1196,13 @@ void SDLCALL onPicked(void* user, const char* const* files, int) {
 }
 }  // namespace
 
+void Launcher::pickDiscFolder() {
+    log_.add("disc folder: folder dialog opened");
+    const std::string current = catalog_.discFolder();
+    auto* req = new PickRequest{&pickedLock_, &picked_, kFolderPick};
+    SDL_ShowOpenFolderDialog(&onPicked, req, window_, current.empty() ? nullptr : current.c_str(), false);
+}
+
 void Launcher::pickDisc(Game& g) {
     log_.add("load disc for " + g.id + ": file dialog opened");
     static const SDL_DialogFileFilter kFilters[] = {{"Disc images (*.iso, *.chd)", "iso;ISO;chd;CHD"}, {"All files", "*"}};
@@ -1304,8 +1321,9 @@ void Launcher::showDiscFolders(const std::string& title) {
                            if (focusRow_ >= 0 && focusRow_ < int(catalog_.games().size())) pickDisc(catalog_.games()[size_t(focusRow_)]);
                        }});
 #else
-    body += "\nPut your .iso files in one of these folders, use Load ISO, or drop one on this window.";
+    body += "\nPut your .iso files in one of these folders, choose your own folder, use Load ISO, or drop one on this window.";
     std::vector<Button> buttons;
+    buttons.push_back({"Choose folder", Fret::Orange, [this] { pickDiscFolder(); }});
     const std::string mine = platform::join(platform::saveDir(), "original_isos");
     buttons.push_back({"Open folder", Fret::Yellow, [this, mine] {
                            SDL_CreateDirectory(mine.c_str());
@@ -1325,7 +1343,7 @@ void Launcher::showDiscFolders(const std::string& title) {
                        }});
     buttons.push_back({"OK", Fret::Green, nullptr});
     showDialog(title, body, buttons);
-    dialog_.focus = 2;
+    dialog_.focus = int(buttons.size()) - 1;  // OK
 }
 
 // The menu sounds: the first game whose module gives them (Guitar Hero's,
@@ -1546,16 +1564,16 @@ void Launcher::drawTheJam() {
     const std::string label = "Access the preview!";
     const gfx::Color orange = rgb(0xf27a1a);
     const gfx::Texture logo = gfx_.theJam();
-    const float px = 16, lw = measure(FontId::SemiBold, px, label, 0.6f);
-    const float h = 38, lh = 32, lgw = logo.h > 0 ? lh * float(logo.w) / float(logo.h) : 0;
-    const float w = 10 + lgw + 10 + lw + 16, x = W_ - kMargin - w, y = 116;
+    const float px = 15, lw = measure(FontId::SemiBold, px, label, 0.6f);
+    const float h = 28, lh = 16, lgw = logo.h > 0 ? lh * float(logo.w) / float(logo.h) : 0;  // logo at half size (owner 12-16)
+    const float w = 10 + lgw + 8 + lw + 14, x = W_ - kMargin - w, y = 120;
     const Rect r = R(x, y, w, h);
     const bool hov = hovering(r);
-    if (hov) gfx_.glow(r, withAlpha(orange, 0.35f), 10 * s_, 14 * s_);
-    gfx_.rect(r, rgb(0x241c18, 0.95f), rgb(0x161210, 0.95f), 10 * s_);
-    gfx_.ring(r, withAlpha(orange, hov ? 0.95f : 0.55f), 10 * s_, (hov ? 1.6f : 1.2f) * s_);
+    if (hov) gfx_.glow(r, withAlpha(orange, 0.35f), 8 * s_, 12 * s_);
+    gfx_.rect(r, rgb(0x241c18, 0.95f), rgb(0x161210, 0.95f), 8 * s_);
+    gfx_.ring(r, withAlpha(orange, hov ? 0.95f : 0.55f), 8 * s_, (hov ? 1.6f : 1.2f) * s_);
     if (logo.id) gfx_.image(logo, R(x + 10, y + (h - lh) / 2, lgw, lh));
-    text(FontId::SemiBold, px, x + 10 + lgw + 10, y + (h - gfx_.lineHeight(FontId::SemiBold, px * s_) / s_) / 2, label,
+    text(FontId::SemiBold, px, x + 10 + lgw + 8, y + (h - gfx_.lineHeight(FontId::SemiBold, px * s_) / s_) / 2, label,
          hov ? kCream : withAlpha(kCream, 0.85f), 0.6f);
     hits_.push_back({r, kHitTheJam, -1});
 }
