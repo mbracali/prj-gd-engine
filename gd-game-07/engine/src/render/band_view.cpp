@@ -302,6 +302,16 @@ int BandView::add(gfx::RenderDevice& dev, const band::Model& model, std::string&
                 if (mm.key == m.material) mat = &mm;
             if (const char* hide = SDL_getenv("GD07_HIDEMAT"); hide && mat && qbkey::name(mat->key).find(hide) != std::string::npos)
                 continue;  // development aid: GD07_HIDEMAT=<name part> drops those meshes (card 25d)
+            // Development aid (card 43): GD07_CHARLIGHT_DUMP=1, each mesh's vertex-colour range.
+            if (static const bool dumpc = SDL_getenv("GD07_CHARLIGHT_DUMP") != nullptr; dumpc) {
+                int lo[4] = {255, 255, 255, 255}, hi[4] = {0, 0, 0, 0};
+                double sum[4] = {};
+                for (size_t k = base; k < mem.src.size(); ++k)
+                    for (int j = 0; j < 4; ++j) lo[j] = std::min<int>(lo[j], mem.src[k].col[j]), hi[j] = std::max<int>(hi[j], mem.src[k].col[j]), sum[j] += mem.src[k].col[j];
+                const double nv = double(mem.src.size() - base);
+                SDL_Log("charlight: vcol %-28s has %d verts %.0f r %d-%d/%.0f g %d-%d/%.0f b %d-%d/%.0f a %d-%d/%.0f", mat ? qbkey::name(mat->key).c_str() : "?", int(!m.colors.empty()), nv,
+                        lo[0], hi[0], sum[0] / nv, lo[1], hi[1], sum[1] / nv, lo[2], hi[2], sum[2] / nv, lo[3], hi[3], sum[3] / nv);
+            }
             if (mat) {
                 // The colour map: the first class-0 texture (character templates put
                 // the normal map first, a class-3 map last) [C data: the class bytes].
@@ -485,6 +495,17 @@ void BandView::draw(const venue::CamPose& cam, const std::vector<Instance>& inst
                 if (!serves) continue;
                 if (!l.createdAtStart && !(l.createdOn && show.flag(l.createdOn))) continue;
                 lin.push_back(gh3shader::lightIn(l, lights[i], &v));
+                // Development aid (card 43): GD07_CHARLIGHT_FORCE=<name part>[,...] or "*" makes those lights candidates everywhere.
+                if (static const char* force = SDL_getenv("GD07_CHARLIGHT_FORCE"); force) {
+                    const std::string nm = qbkey::names().get(l.name), f = force;
+                    size_t a = 0;
+                    while (a <= f.size()) {
+                        const size_t b = std::min(f.find(',', a), f.size());
+                        const std::string part = f.substr(a, b - a);
+                        if (part == "*" || (!part.empty() && nm.find(part) != std::string::npos)) lin.back().dynamic = true;
+                        a = b + 1;
+                    }
+                }
             }
             if (lin.empty()) {
                 // No venue (portraits): a neutral key light from the camera and an ambient fill.
@@ -553,10 +574,12 @@ void BandView::draw(const venue::CamPose& cam, const std::vector<Instance>& inst
                         for (uint32_t gk : in.lightGroups) serves = serves || gh3shader::groupLights(l.group, gk);
                         if (!serves || (!l.createdAtStart && !(l.createdOn && show.flag(l.createdOn)))) continue;
                         const gh3shader::LightIn& x = lin[li++];
-                        SDL_Log("charlight:   %-36s grp %-10s t%d i %.3f col %.3f %.3f %.3f dir %.2f %.2f %.2f pos %.2f %.2f %.2f vl %d nosh %d dyn %d",
+                        const bool inBox = x.dynamic || (std::fabs(centre.x - x.boxCenter.x) <= x.boxHalf.x && std::fabs(centre.y - x.boxCenter.y) <= x.boxHalf.y &&
+                                                         std::fabs(centre.z - x.boxCenter.z) <= x.boxHalf.z);
+                        SDL_Log("charlight:   %-36s grp %-10s t%d i %.3f col %.3f %.3f %.3f dir %.2f %.2f %.2f pos %.2f %.2f %.2f vl %d nosh %d dyn %d box (%.2f %.2f %.2f)+-(%.2f %.2f %.2f) in %d",
                                 qbkey::names().get(l.name).c_str(), qbkey::names().get(l.group).c_str(), int(x.type), x.intensity, x.color.x,
                                 x.color.y, x.color.z, x.dir.x, x.dir.y, x.dir.z, x.pos.x, x.pos.y, x.pos.z, int(x.vertexLight), int(x.noSh),
-                                int(x.dynamic));
+                                int(x.dynamic), x.boxCenter.x, x.boxCenter.y, x.boxCenter.z, x.boxHalf.x, x.boxHalf.y, x.boxHalf.z, int(inBox));
                     }
                     std::set<std::string> progs;
                     for (const Mesh& mesh : m.meshes)
