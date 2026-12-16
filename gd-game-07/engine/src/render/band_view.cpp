@@ -581,10 +581,10 @@ void BandView::draw(const venue::CamPose& cam, const std::vector<Instance>& inst
                         const gh3shader::LightIn& x = lin[li++];
                         const bool inBox = x.dynamic || (std::fabs(centre.x - x.boxCenter.x) <= x.boxHalf.x && std::fabs(centre.y - x.boxCenter.y) <= x.boxHalf.y &&
                                                          std::fabs(centre.z - x.boxCenter.z) <= x.boxHalf.z);
-                        SDL_Log("charlight:   %-36s grp %-10s t%d i %.3f col %.3f %.3f %.3f dir %.2f %.2f %.2f pos %.2f %.2f %.2f vl %d nosh %d dyn %d box (%.2f %.2f %.2f)+-(%.2f %.2f %.2f) in %d",
-                                qbkey::names().get(l.name).c_str(), qbkey::names().get(l.group).c_str(), int(x.type), x.intensity, x.color.x,
+                        SDL_Log("charlight:   %-36s grp %-10s t%d i %.3f sp %.3f shd %.3f gs %.3f col %.3f %.3f %.3f dir %.2f %.2f %.2f pos %.2f %.2f %.2f vl %d nosh %d dyn %d sl %d box (%.2f %.2f %.2f)+-(%.2f %.2f %.2f) in %d",
+                                qbkey::names().get(l.name).c_str(), qbkey::names().get(l.group).c_str(), int(x.type), x.intensity, x.specular, x.shadow, x.groupScale, x.color.x,
                                 x.color.y, x.color.z, x.dir.x, x.dir.y, x.dir.z, x.pos.x, x.pos.y, x.pos.z, int(x.vertexLight), int(x.noSh),
-                                int(x.dynamic), x.boxCenter.x, x.boxCenter.y, x.boxCenter.z, x.boxHalf.x, x.boxHalf.y, x.boxHalf.z, int(inBox));
+                                int(x.dynamic), int(x.shadowLight), x.boxCenter.x, x.boxCenter.y, x.boxCenter.z, x.boxHalf.x, x.boxHalf.y, x.boxHalf.z, int(inBox));
                     }
                     std::set<std::string> progs;
                     for (const Mesh& mesh : m.meshes)
@@ -596,7 +596,7 @@ void BandView::draw(const venue::CamPose& cam, const std::vector<Instance>& inst
                         const float(*ps)[4] = mats_[size_t(mesh.mat)].consts.ps;
                         std::string t;
                         char b[64];
-                        for (int k = 0; k < 11; ++k) {
+                        for (int k = 0; k < 16; ++k) {
                             std::snprintf(b, sizeof b, " c%d(%.2f %.2f %.2f %.2f)", k, ps[k][0], ps[k][1], ps[k][2], ps[k][3]);
                             t += b;
                         }

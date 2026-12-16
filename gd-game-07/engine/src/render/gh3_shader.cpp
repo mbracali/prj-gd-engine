@@ -392,6 +392,16 @@ bool gh4LightsLegacy() {
     }();
     return on;
 }
+// GD07_TRACE_CONST_LEGACY=1: the light rows' w components and the point
+// lights' third row as before card 48 (w 1 on the colours, 0 on the
+// attenuation row, no second colour).
+bool traceConstLegacy() {
+    static const bool on = [] {
+        const char* v = SDL_getenv("GD07_TRACE_CONST_LEGACY");
+        return v && *v && *v != '0';
+    }();
+    return on;
+}
 }  // namespace
 
 void lightObject(const LightIn* lights, size_t count, const gfx::Vec3& p, ObjectConstants& out) {
@@ -448,13 +458,21 @@ void lightObject(const LightIn* lights, size_t count, const gfx::Vec3& p, Object
                 // The vertex shaders light by distance and N.L themselves [C microcode].
                 const gfx::Vec3 col = l.color * c.inten;
                 out.set(kRegPointLight + 4 * npoint, l.pos.x, l.pos.y, l.pos.z, 1);
-                out.set(kRegPointLight + 4 * npoint + 1, col.x, col.y, col.z, 1);
+                if (traceConstLegacy()) {
+                    out.set(kRegPointLight + 4 * npoint + 1, col.x, col.y, col.z, 1);
+                } else {
+                    // Colour (w 0) and its specular colour, colour x specularintensity
+                    // x the group's scale (w 0) [card 47 GPU trace: c177 / c178, c181 / c182].
+                    const gfx::Vec3 spec = l.color * (l.specular * c.scale);
+                    out.set(kRegPointLight + 4 * npoint + 1, col.x, col.y, col.z, 0);
+                    out.set(kRegPointLight + 4 * npoint + 2, spec.x, spec.y, spec.z, 0);
+                }
                 out.reg(kRegPointAtten)[npoint] = l.attA;
                 out.reg(kRegPointAtten + 1)[npoint] = l.attB;
                 // gh4's vertex shaders read a point light's attenuation from its
                 // fourth row (c179, c183, c187, c191: x - d^2, x y) [C microcode:
                 // World Tour's D_3ChkBox_Pass0]; GH3's from c248 / c249.
-                if (!gh4LightsLegacy()) out.set(kRegPointLight + 4 * npoint + 3, l.attA, l.attB, 0, 0);
+                if (!gh4LightsLegacy()) out.set(kRegPointLight + 4 * npoint + 3, l.attA, l.attB, 0, traceConstLegacy() ? 0.0f : 1.0f);
                 ++npoint;
             } else if (!(l.vertexLight && l.noSh)) {
                 asDirectional(l.color * (c.inten * c.att), norm(p - l.pos));
@@ -492,7 +510,7 @@ void lightObject(const LightIn* lights, size_t count, const gfx::Vec3& p, Object
             break;
         }
     }
-    out.set(kRegAmbient, amb.x, amb.y, amb.z, 1);
+    out.set(kRegAmbient, amb.x, amb.y, amb.z, traceConstLegacy() ? 1.0f : 0.0f);  // w 0 [card 47 trace]
     sh[0] = sh[0] + amb;
     for (int k = 0; k < ndir; ++k) {
         const LightIn& l = *slot[k]->l;
@@ -502,7 +520,9 @@ void lightObject(const LightIn* lights, size_t count, const gfx::Vec3& p, Object
         if (k == 0) {
             const gfx::Vec3 col = l.color * (l.intensity * a);
             out.set(kRegDirLight0, dir.x, dir.y, dir.z, 0);
-            out.set(kRegDirLight0 + 1, col.x, col.y, col.z, l.shadow);
+            // w: the key light's shadowintensity when it casts the shadow (node flag
+            // 0x8), else 0 [card 47 trace: Select Your Rocker's key light, no shadow flag, w 0].
+            out.set(kRegDirLight0 + 1, col.x, col.y, col.z, traceConstLegacy() || l.shadowLight ? l.shadow : 0.0f);
             out.set(kRegDirLight0 + 2, spec.x, spec.y, spec.z, 0);
         } else {
             out.set(kRegDirLight0 + 1 + 2 * k, dir.x, dir.y, dir.z, 0);
