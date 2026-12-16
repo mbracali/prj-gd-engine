@@ -568,6 +568,8 @@ void VenueStage::shadowPass(double ms, const venue::CamPose& cam) {
     view_->setShadow(gh3shader::DynamicShadow{});
     if (band_ && band_->view()) band_->view()->setShadow(gh3shader::DynamicShadow{});
     shadowDraws_ = {};
+    // WT never draws the cascade shadow (shadow algorithm None at boot; spec card 52). GD07_CASCADE_SHADOW_LEGACY=1: on.
+    if (!gh3shader::cascadeShadowEnabled()) return;
     if (!shadow_[0] || !shadow_[1] || !band_ || !device_) return;
     // The shadow light: the strongest of the band group's directional lights
     // pointing down, by their own colour and intensity, chosen once and kept

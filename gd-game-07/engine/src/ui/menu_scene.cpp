@@ -116,6 +116,9 @@ void MenuScene::releaseGpu() {
 void MenuScene::shadowPass(gfx::RenderDevice& dev) {
     view_->setShadow(gh3shader::DynamicShadow{});
     objects_->setShadow(gh3shader::DynamicShadow{});
+    // WT never draws a directional/cascade shadow (shadow algorithm None at boot; spec card 52). Select Your
+    // Rocker's only shadow is a light-housing projector, near-invisible (+0.5/255). GD07_CASCADE_SHADOW_LEGACY=1: on.
+    if (!gh3shader::cascadeShadowEnabled()) return;
     venue::Vec3 centre;
     if (!shadow_ || !objects_->centre(centre)) return;
     const venue::Venue& v = *venue_;

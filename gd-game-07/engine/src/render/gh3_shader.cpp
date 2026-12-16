@@ -72,6 +72,11 @@ void Globals::setMatrix(int r, const gfx::Mat4& m, int rows) {
     for (int i = 0; i < rows; ++i) set(r + i, m.at(0, i), m.at(1, i), m.at(2, i), m.at(3, i));
 }
 
+bool cascadeShadowEnabled() {
+    static const bool on = SDL_getenv("GD07_CASCADE_SHADOW_LEGACY") != nullptr;
+    return on;
+}
+
 void setShadowGlobals(Globals& g, const DynamicShadow& s, const gfx::Mat4& view) {
     if (!s) return;
     const gfx::Mat4 inv = view.inverseAffine();
