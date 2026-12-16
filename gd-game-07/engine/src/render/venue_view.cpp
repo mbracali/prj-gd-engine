@@ -203,6 +203,42 @@ void main() {
 }
 )";
 
+// Card 53: the projector shadow mask's blur passes, a full-screen quad. uStep.xy: one texel along
+// this pass's axis; uStep.z 1: the source is the casters' depth map (cleared to 1), read as the mask
+// (0 under a caster, 1 elsewhere: no depth compare), else the H pass's mask. Taps at 0, +-1.2,
+// +-3.0, +-5.0 texels weighing 0.399, 0.296, 0.0046, 0 [spec card 52 / card 51 trace: the H and V
+// blur, lightprojectorshadowblurradius 3.0].
+const char* kProjMaskVertex = R"(
+layout(location = 0) in vec2 aPos;
+layout(location = 3) in vec2 aUv;
+out vec2 vUv;
+void main() {
+    vUv = aUv;
+    gl_Position = vec4(aPos, 0.0, 1.0);
+}
+)";
+
+const char* kProjMaskFragment = R"(
+in vec2 vUv;
+layout(std140) uniform GdProjMask {
+    vec4 uStep;
+};
+uniform sampler2D sSrc;
+out vec4 fragColor;
+float tap(vec2 o) {
+    float v = texture(sSrc, vUv + uStep.xy * o.x).r;
+    return uStep.z > 0.5 ? (v < 1.0 ? 0.0 : 1.0) : v;
+}
+void main() {
+    float m = 0.399 * tap(vec2(0.0));
+    m += 0.296 * (tap(vec2(1.2)) + tap(vec2(-1.2)));
+    m += 0.0046 * (tap(vec2(3.0)) + tap(vec2(-3.0)));
+    // (the +-5.0 taps weigh 0)
+    fragColor = vec4(m, m, m, 1.0);
+}
+)";
+
+
 struct Vol3dUniforms {
     float viewProj[16], viewProjInv[16], world[16], worldInv[16];
     float eye[4], cone[4], colour[4];
@@ -243,6 +279,16 @@ gfx::ProgramDesc VenueView::vol3dProgramDesc() {
     return d;
 }
 
+gfx::ProgramDesc VenueView::projMaskProgramDesc() {
+    gfx::ProgramDesc d;
+    d.name = "venue_projmask";
+    d.vertex = kProjMaskVertex;
+    d.fragment = kProjMaskFragment;
+    d.uniformBlocks = {"GdProjMask"};
+    d.samplers = {"sSrc"};
+    return d;
+}
+
 gfx::ProgramDesc VenueView::programDesc() {
     gfx::ProgramDesc d;
     d.name = "venue";
@@ -271,6 +317,8 @@ void VenueView::shutdown() {
     if (coneIb_) dev_->destroyBuffer(coneIb_);
     if (smoke_) dev_->destroyTexture(smoke_);
     smoke_ = {};
+    if (spotEffect_) dev_->destroyTexture(spotEffect_);
+    spotEffect_ = {};
     if (lvFalloff_) dev_->destroyTexture(lvFalloff_);
     if (lvPattern_) dev_->destroyTexture(lvPattern_);
     if (vol2dVb_) dev_->destroyBuffer(vol2dVb_);
@@ -284,6 +332,18 @@ void VenueView::shutdown() {
     lightFlares_.shutdown();
     flareDepth_ = {};
     vol3dProg_ = {};
+    for (ProjTargets& pt : projTargets_) {
+        for (gfx::TargetId t : {pt.caster, pt.blurH})
+            if (t) dev_->destroyTarget(t);
+        for (gfx::TargetId t : pt.masks)
+            if (t) dev_->destroyTarget(t);
+        pt = ProjTargets{};
+    }
+    if (projMaskProg_) dev_->destroyProgram(projMaskProg_);
+    if (projQuad_) dev_->destroyBuffer(projQuad_);
+    projMaskProg_ = {}, projQuad_ = {}, projMaskFailed_ = false;
+    projShadowSize_.clear();
+    projMaskOf_.clear();
     program_ = {}, vb_ = {}, ib_ = {}, coneVb_ = {}, coneIb_ = {}, rayVb_ = {}, rayIb_ = {}, projVb_ = {}, projIb_ = {};
     rayCount_ = 0;
     cones_.clear();
@@ -312,6 +372,7 @@ struct VenueView::Prepared {
     std::vector<gh3tex::Texture> textures;  // the zone's, global_ad_tex's, then the housings' (upload order)
     std::unordered_map<uint32_t, std::unique_ptr<scene::Scene>> models;  // the housings' models by path key
     std::vector<gh3tex::Texture> smoke;     // global_gfx.tex's 0xa500318e
+    std::vector<gh3tex::Texture> spotEffect;  // global_gfx.tex's 0x064b9ba8 (the projectors' pool)
     std::vector<gh3tex::Texture> lv2d;      // sys_lightvolume2d's falloff and pattern (global_gfx.tex)
     size_t zoneTextures = 0;                // of `textures`, the zone's and global_ad_tex's
     std::string error;
@@ -332,6 +393,10 @@ namespace {
 // (SRC_ALPHA + ONE), no depth write (+0xcc 0x20); textures s0 0x94191135 (the
 // falloff), s1 0x49263059 (the pattern), s2 0xa500318e (the smoke) [C data].
 constexpr uint32_t kLvFalloff = 0x94191135u, kLvPattern = 0x49263059u;
+// Card 53: the stageonly projectors' m_SpotLightEffectSamp (s0): global_gfx.tex's 0x064b9ba8, a
+// 256 x 256 DXT1 radial falloff [I: the dictionary's only 256 x 256 DXT1, as the card-51 trace's s0
+// (DXT1 256 x 256, the same texture in both traced zones)].
+constexpr uint32_t kSpotEffect = 0x064b9ba8u;
 
 // A 2D light volume's template: _LightVolume2D + _smoke0 (smokeeffect false)
 // + _softedge1 (volume2dsoftedge) + _pattern0 (no volume2dpatterntexture), in
@@ -470,6 +535,7 @@ void VenueView::prepare(const Disc& disc, const venue::Venue& v) {
             for (gh3tex::Texture& t : gh3tex::decodeTexDict(tp, ts))
                 if (t.key == 0xa500318eu && t.supported && !t.levels.empty()) pr->smoke.push_back(std::move(t));
                 else if ((t.key == kLvFalloff || t.key == kLvPattern) && t.supported && !t.levels.empty()) pr->lv2d.push_back(std::move(t));
+                else if (t.key == kSpotEffect && t.supported && !t.levels.empty()) pr->spotEffect.push_back(std::move(t));
         }
     } catch (const std::exception& ex) {
         SDL_Log("venue: the beams' smoke: %s", ex.what());
@@ -899,7 +965,17 @@ VenueView::InitStep VenueView::build(gfx::RenderDevice& dev, const venue::Venue&
                 vol3dProg_ = dev.beginProgram(vol3dProgramDesc(), perr);
                 if (!vol3dProg_) SDL_Log("venue: volume3d program: %s", perr.c_str());
             }
-            if (pt && pt->key == K("stageonly")) projectors_.push_back(int(ni));
+            if (pt && pt->key == K("stageonly")) {
+                projectors_.push_back(int(ni));
+                // Card 53: projectorshadow on: a mask, 480 x 480 when shadowquality > 0.75, else
+                // 256 x 256 (unset = 0.0) [spec card 52].
+                const qb::Value* ps = n.st->find(K("projectorshadow"));
+                const bool on = ps && ((ps->type == qb::Type::Key && ps->key == K("true")) || ((ps->type == qb::Type::Int || ps->type == qb::Type::Float) && ps->number() != 0));
+                const qb::Value* q = n.st->find(K("shadowquality"));
+                const float quality = q && (q->type == qb::Type::Int || q->type == qb::Type::Float) ? q->number() : 0.0f;
+                if (on) projShadowSize_[int(ni)] = quality > 0.75f ? 480 : 256;
+                if (gh3_.ready()) gh3_.request(K(on ? "_Projector_StageOnly2008_shadow1" : "_Projector_StageOnly2008"));  // no-stutter rule
+            }
             if (!it->second) continue;
             ++stats_.housings;
             for (const scene::Mesh& m : it->second->meshes) addMesh(*it->second, m, nullptr, int(ni), &n, n.name, int(ni));
@@ -918,6 +994,12 @@ VenueView::InitStep VenueView::build(gfx::RenderDevice& dev, const venue::Venue&
         }
         if (!smoke_) SDL_Log("venue: the beams' smoke (global_gfx.tex 0xa500318e) not found; drawn with white");
     }
+    if (!projectors_.empty() && !spotEffect_)
+        for (const gh3tex::Texture& t : pr.spotEffect) {
+            std::string err;
+            auto levels = t.texLevels();
+            spotEffect_ = dev.createTexture(t.desc(), levels.data(), err);
+        }
     if (!vol2d_.empty() && !smoke_)
         for (const gh3tex::Texture& t : pr.smoke) {
             std::string err;
@@ -984,6 +1066,16 @@ VenueView::InitStep VenueView::build(gfx::RenderDevice& dev, const venue::Venue&
             for (uint32_t k : {0u, 1u, 2u, 0u, 2u, 3u}) pi.push_back(q * 4 + k);
         projVb_ = dev.createBuffer(gfx::BufferKind::Vertex, pv.size() * sizeof(float), pv.data(), true);
         projIb_ = dev.createBuffer(gfx::BufferKind::Index, pi.size() * sizeof(uint32_t), pi.data(), false);
+        SDL_Log("venue: %zu stageonly projectors, %zu with a shadow mask", projectors_.size(), projShadowSize_.size());
+        // Card 53: the masks' blur program and full-screen quad, made with the venue (no-stutter rule).
+        static const bool legacy = SDL_getenv("GD07_PROJ_SHADOW_LEGACY") != nullptr;
+        if (!projShadowSize_.empty() && !legacy) {
+            std::string perr;
+            projMaskProg_ = dev.beginProgram(projMaskProgramDesc(), perr);
+            const float quad[6][4] = {{-1, -1, 0, 0}, {1, -1, 1, 0}, {1, 1, 1, 1}, {-1, -1, 0, 0}, {1, 1, 1, 1}, {-1, 1, 0, 1}};
+            projQuad_ = dev.createBuffer(gfx::BufferKind::Vertex, sizeof quad, quad, false);
+            if (!projMaskProg_ || !projQuad_) SDL_Log("venue: projector shadow masks off: %s", perr.c_str()), projMaskFailed_ = true;
+        }
     }
     vb_ = dev.createBuffer(gfx::BufferKind::Vertex, verts.size() * sizeof(Vtx), nullptr, false);
     pr.phase = 2;  // its contents and the index buffer from the next frame
@@ -1874,74 +1966,56 @@ void VenueView::drawRaytraced(const venue::CamPose& cam, const venue::LightShow&
     }
 }
 
-// The stageonly projectors [C: Function_823B4B68 823B6D74..823B7354 and
-// _Projector_StageOnly's shaders]: for projectortype stageonly with a range,
-// the beam's frustum runs from a quad at the housing (start radius, along the
-// housing's x and y) to one at `range` along the beam (end radius); each of
-// its 4 edges meets the stage plane y = DAT_82a74a64 (0: EngineConfig never
-// sets it on the disc), and that quad (a D3D quad list, 4 vertices with the
-// unit square's UVs: the shader's round pool, uv x 2 - 1) is drawn with
-// g_SpotlightColor c11 = projectorcolor and g_SpotlightInfo c12 = (inner,
-// 1 - inner) (the record's fields as the impostor's), shadowed through
-// g_ViewToLightProjection0/1 and g_sampShadowMap0/1 (the band's dynamic shadow,
-// as the venue's receivers). An edge too flat to meet the plane skips the
-// projector [C]. Additive, depth tested, no depth write [I: the states].
+// The stageonly projectors [C: Function_823B4B68 823B6D74..823B7354 (GH3)]: for projectortype
+// stageonly with a range, the beam's frustum runs from the housing to `range` along the beam; each of
+// its 4 edges meets the stage plane y = 0, and that quad (4 vertices, a D3D quad list) is drawn with
+// World Tour's _Projector_StageOnly2008 (+ _shadow1 with projectorshadow; the GH3 _Projector_StageOnly
+// is not in WT's library, so before card 53 no pool drew at all). Its constants [C data: the
+// templates' constant tables]: VS g_ProjectorViewProj c0..c3 (world -> the projector's clip, for the
+// mask), g_ProjectorUVViewProj c4..c7 (for the pool's texture), g_WorldViewProj c224; PS
+// g_SpotlightColor c0 = projectorcolor, m_SpotLightEffectSamp s0 (the pool's falloff, kSpotEffect),
+// g_ProjectionShadowSamp s2 (the blurred mask, renderProjectorMasks; white without one). Additive
+// ONE+ONE, depth tested, no depth write [spec card 52; card 51 trace d457/d485/d537: PS c0 the
+// colour, s2 the mask copy, both matrices the same fov]. The quad's edges run from the housing
+// itself (the frustum of the projector's matrix), so the pool is never cut. UNKNOWN: _mainshadow1
+// (projectormainshadow) needs the cascade map, which WT never draws: not used.
+static bool projectorQuad(const venue::HousingState& h, float out[4][3]);
 void VenueView::drawProjectors(const venue::CamPose& cam, const venue::LightShow& show) {
     if (!dev_ || projectors_.empty() || !projVb_ || !gh3_.ready()) return;
-    const gh3shader::Program* prog = gh3_.get(K("_Projector_StageOnly"));
-    if (!prog) return;
     gfx::RenderDevice& d = *dev_;
     const double ms = seconds_ * 1000.0;
+    static const bool legacy = SDL_getenv("GD07_PROJ_SHADOW_LEGACY") != nullptr;  // the pools unshadowed
     struct Quad {
         float v[4][6];
         venue::HousingState h;
+        int node = -1;
+        const gh3shader::Program* prog = nullptr;
     };
     std::vector<Quad> quads;
     for (int ni : projectors_) {
-        const venue::Node& n = v_->nodes[size_t(ni)];
-        if (!n.createdAtStart && !(n.createdOn && show.flag(n.createdOn))) continue;
         venue::HousingState h;
-        if (!show.housing(n.name, ms, h)) continue;
-        if (h.range <= 0) continue;
-        if (h.projectorColor[0] + h.projectorColor[1] + h.projectorColor[2] <= 0) continue;
-        const venue::Vec3 ax = venue::rotate(h.rot, {1, 0, 0}), ay = venue::rotate(h.rot, {0, 1, 0}), az = venue::rotate(h.rot, {0, 0, 1});
-        const venue::Vec3 dir{-az[0], -az[1], -az[2]};
-        const venue::Vec3 farC{h.pos[0] + dir[0] * h.range, h.pos[1] + dir[1] * h.range, h.pos[2] + dir[2] * h.range};
-        // Corners in GH3's order: -x -y, -x +y, +x +y, +x -y.
-        static const float kSx[4] = {-1, -1, 1, 1}, kSy[4] = {-1, 1, 1, -1};
+        if (!projectorFrame(ni, ms, show, h)) continue;
+        const bool shadowed = projShadowSize_.count(ni) != 0;
+        const gh3shader::Program* prog = gh3_.get(K(shadowed ? "_Projector_StageOnly2008_shadow1" : "_Projector_StageOnly2008"));
+        if (!prog) continue;
         static const float kU[4] = {0, 0, 1, 1}, kV[4] = {0, 1, 1, 0};
         Quad q;
         q.h = h;
-        bool ok = true;
-        for (int i = 0; i < 4 && ok; ++i) {
-            venue::Vec3 nearP, farP;
-            for (int k = 0; k < 3; ++k) {
-                nearP[size_t(k)] = h.pos[size_t(k)] + (ax[size_t(k)] * kSx[i] + ay[size_t(k)] * kSy[i]) * h.startRadius;
-                farP[size_t(k)] = farC[size_t(k)] + (ax[size_t(k)] * kSx[i] + ay[size_t(k)] * kSy[i]) * h.endRadius;
-            }
-            venue::Vec3 e{farP[0] - nearP[0], farP[1] - nearP[1], farP[2] - nearP[2]};
-            const float len = std::sqrt(e[0] * e[0] + e[1] * e[1] + e[2] * e[2]);
-            if (len < 1e-6f) {
-                ok = false;
-                break;
-            }
-            for (float& c : e) c /= len;
-            if (std::fabs(e[1]) < 1e-6f) {
-                ok = false;
-                break;
-            }
-            const float t = (0.0f - nearP[1]) / e[1];
-            q.v[i][0] = nearP[0] + e[0] * t, q.v[i][1] = nearP[1] + e[1] * t, q.v[i][2] = nearP[2] + e[2] * t;
+        q.node = ni;
+        q.prog = prog;
+        float corners[4][3];
+        if (!projectorQuad(h, corners)) continue;
+        for (int i = 0; i < 4; ++i) {
             // The pool lies in the stage floor's own plane: drawn LESSEQUAL over it,
             // the two surfaces' rounding fought pixel by pixel and the light under
             // the band flickered every frame (owner 11-05). Pulled 0.1 % of the way
             // to the camera along its own sight line (the same pixels, a hair
             // nearer) it always wins [I: GH3 draws it with no depth bias
             // (823DC180 sets 0); its depth buffer's rounding is not reproduced].
-            for (int k = 0; k < 3; ++k) q.v[i][k] = cam.pos[size_t(k)] + (q.v[i][k] - cam.pos[size_t(k)]) * 0.999f;
+            for (int k = 0; k < 3; ++k) q.v[i][k] = cam.pos[size_t(k)] + (corners[i][k] - cam.pos[size_t(k)]) * 0.999f;
             q.v[i][3] = 1, q.v[i][4] = kU[i], q.v[i][5] = kV[i];
         }
-        if (ok) quads.push_back(q);
+        quads.push_back(q);
     }
     if (quads.empty()) return;
     std::vector<float> data;
@@ -1953,7 +2027,6 @@ void VenueView::drawProjectors(const venue::CamPose& cam, const venue::LightShow
     gh3shader::Globals globals;
     gfx::Mat4 viewM, viewProjM;
     cameraGlobals(cam, d.info().clipDepthZeroToOne, seconds_, globals, &viewProjM, 16.0f / 9.0f, false, &viewM);
-    gh3shader::setShadowGlobals(globals, shadow_, viewM);  // as the venue's receivers (draw)
     gh3shader::ObjectConstants obj;
     obj.setMatrix(gh3shader::kRegWorld, gfx::Mat4::identity(), 4);
     obj.setMatrix(gh3shader::kRegWorldView, viewM, 4);
@@ -1966,33 +2039,37 @@ void VenueView::drawProjectors(const venue::CamPose& cam, const venue::LightShow
         return l;
     }();
     gfx::DrawCall c;
-    c.program = prog->id;
     c.layout = &layout;
     c.vertices = projVb_;
     c.indices = projIb_;
     c.indices32 = true;
     c.uniforms[0] = d.stageUniforms(&globals, sizeof globals);
     c.uniforms[3] = d.stageUniforms(&obj, sizeof obj);
-    for (int k = 0; k < 16; ++k) {
-        c.textures[k] = (prog->samplers >> k & 1) ? gh3_.white() : gfx::TextureId{};
-        c.samplers[k] = {gfx::Filter::Linear, gfx::Wrap::Clamp, 0};
-    }
-    c.textures[14] = shadow_ ? shadow_.tex[0] : gh3_.white();  // g_sampShadowMap0 / 1
-    c.textures[15] = shadow_ ? shadow_.tex[1] : gh3_.white();
-    c.samplers[14] = c.samplers[15] = {gfx::Filter::Nearest, gfx::Wrap::Clamp, 0};
     c.state.blend = true;
     c.state.src = gfx::BlendFactor::One, c.state.dst = gfx::BlendFactor::One, c.state.op = gfx::BlendOp::Add;
     c.state.depthTest = true, c.state.depthWrite = false;
     c.state.depthFunc = gfx::CompareFunc::LessEqual;
     c.state.cull = gfx::Cull::None;
     for (size_t qi = 0; qi < quads.size(); ++qi) {
-        const venue::HousingState& h = quads[qi].h;
+        const Quad& q = quads[qi];
+        const venue::HousingState& h = q.h;
+        c.program = q.prog->id;
+        for (int k = 0; k < 16; ++k) {
+            c.textures[k] = (q.prog->samplers >> k & 1) ? gh3_.white() : gfx::TextureId{};
+            c.samplers[k] = {gfx::Filter::Linear, gfx::Wrap::Clamp, 0};
+        }
+        if (spotEffect_) c.textures[0] = spotEffect_;  // m_SpotLightEffectSamp
+        auto mi = projMaskOf_.find(q.node);
+        const bool masked = !legacy && mi != projMaskOf_.end();
+        if (masked && (q.prog->samplers >> 2 & 1)) c.textures[2] = mi->second.tex;  // g_ProjectionShadowSamp
+        const gfx::Mat4 vp = masked ? mi->second.vp : projectorShadowMatrix(h);
         float vs[64][4] = {};
         float ps[64][4] = {};
+        for (int r = 0; r < 4; ++r)
+            for (int k = 0; k < 4; ++k) vs[r][k] = vs[4 + r][k] = vp.at(k, r);  // g_ProjectorViewProj, g_ProjectorUVViewProj
         vs[63][0] = -1;
-        for (int k = 0; k < 3; ++k) ps[11][k] = h.projectorColor[size_t(k)];  // g_SpotlightColor
-        ps[11][3] = 1;
-        ps[12][0] = h.innerRadius, ps[12][1] = 1.0f - h.innerRadius;  // g_SpotlightInfo
+        for (int k = 0; k < 3; ++k) ps[0][k] = h.projectorColor[size_t(k)];  // g_SpotlightColor
+        ps[0][3] = 1;
         ps[63][0] = -1;
         c.uniforms[1] = d.stageUniforms(vs, sizeof vs);
         c.uniforms[2] = d.stageUniforms(ps, sizeof ps);
@@ -2000,6 +2077,167 @@ void VenueView::drawProjectors(const venue::CamPose& cam, const venue::LightShow
         d.draw(c);
         ++stats_.projected;
     }
+}
+
+// A stageonly projector's housing this frame, when its pool draws (created, a range, a colour).
+bool VenueView::projectorFrame(int ni, double ms, const venue::LightShow& show, venue::HousingState& h) const {
+    const venue::Node& n = v_->nodes[size_t(ni)];
+    if (!n.createdAtStart && !(n.createdOn && show.flag(n.createdOn))) return false;
+    if (!show.housing(n.name, ms, h)) return false;
+    if (h.range <= 0) return false;
+    return h.projectorColor[0] + h.projectorColor[1] + h.projectorColor[2] > 0;
+}
+
+// The stage-plane quad of a projector's frustum (corners -x -y, -x +y, +x +y, +x -y; false: an
+// edge never meets the plane y = 0).
+static bool projectorQuad(const venue::HousingState& h, float out[4][3]) {
+    const venue::Vec3 ax = venue::rotate(h.rot, {1, 0, 0}), ay = venue::rotate(h.rot, {0, 1, 0}), az = venue::rotate(h.rot, {0, 0, 1});
+    const venue::Vec3 farC{h.pos[0] - az[0] * h.range, h.pos[1] - az[1] * h.range, h.pos[2] - az[2] * h.range};
+    static const float kSx[4] = {-1, -1, 1, 1}, kSy[4] = {-1, 1, 1, -1};
+    for (int i = 0; i < 4; ++i) {
+        float e[3];
+        for (int k = 0; k < 3; ++k) e[k] = farC[size_t(k)] + (ax[size_t(k)] * kSx[i] + ay[size_t(k)] * kSy[i]) * h.endRadius - h.pos[size_t(k)];
+        if (e[1] > -1e-6f) return false;  // level with (or rising from) the stage: never meets it
+        const float t = (0.0f - h.pos[1]) / e[1];
+        for (int k = 0; k < 3; ++k) out[i][k] = h.pos[size_t(k)] + e[k] * t;
+    }
+    return true;
+}
+
+// Card 53: world -> the projector's mask, Direct3D clip (depth 0..1): the eye at the housing, looking
+// along the beam (-z of the housing), up its +y; perspective, square, full cone 2 atan(endradius /
+// range), near 0.2, far 50 [spec card 52: the SYR projector's fov = 2 atan(0.675 / 2.455) = 30.75
+// deg; card 51 trace: near 0.2, far 50]. UNKNOWN: HoB's traced fovs (31.65 / 41.09 deg) do not match
+// this rule (spec card 52); the rule is kept.
+gfx::Mat4 VenueView::projectorShadowMatrix(const venue::HousingState& h) {
+    const venue::Vec3 ax = venue::rotate(h.rot, {1, 0, 0}), ay = venue::rotate(h.rot, {0, 1, 0}), az = venue::rotate(h.rot, {0, 0, 1});
+    const float rows[3][3] = {{ax[0], ax[1], ax[2]}, {ay[0], ay[1], ay[2]}, {az[0], az[1], az[2]}};  // view z = back (the beam is -z)
+    gfx::Mat4 view;
+    for (int r = 0; r < 3; ++r) {
+        for (int k = 0; k < 3; ++k) view.at(r, k) = rows[r][k];
+        view.at(r, 3) = -(rows[r][0] * h.pos[0] + rows[r][1] * h.pos[1] + rows[r][2] * h.pos[2]);
+    }
+    const float n = 0.2f, f = 50.0f;
+    const float t = h.endRadius / h.range;  // tan(fov / 2)
+    const float s = t > 1e-4f ? 1.0f / t : 1e4f;
+    gfx::Mat4 proj;
+    proj.at(0, 0) = s, proj.at(1, 1) = s;
+    proj.at(2, 2) = f / (n - f), proj.at(2, 3) = n * f / (n - f);
+    proj.at(3, 2) = -1, proj.at(3, 3) = 0;
+    return proj * view;
+}
+
+void VenueView::renderProjectorMasks(const venue::CamPose& cam, double ms, const venue::LightShow& show, const std::function<void(const gh3shader::Globals&)>& drawCasters) {
+    projMaskOf_.clear();
+    static const bool legacy = SDL_getenv("GD07_PROJ_SHADOW_LEGACY") != nullptr;
+    if (legacy || !dev_ || projShadowSize_.empty() || projMaskFailed_ || !projMaskProg_ || !projQuad_ || !drawCasters) return;
+    gfx::RenderDevice& d = *dev_;
+    {
+        std::string err;
+        const int st = d.programStatus(projMaskProg_, err);
+        if (st == 0) return;  // still compiling: unshadowed this frame
+        if (st < 0) {
+            SDL_Log("venue: projector shadow masks off: %s", err.c_str());
+            projMaskProg_ = {}, projMaskFailed_ = true;
+            return;
+        }
+    }
+    const gfx::TargetId oldTarget = d.currentTarget();
+    int vx, vy, vw, vh;
+    d.currentViewport(vx, vy, vw, vh);
+    static const gfx::VertexLayout quadLayout = [] {
+        gfx::VertexLayout l;
+        l.stride = 16;
+        l.attribs[0] = {0, 2, gfx::AttribType::Float, 0};
+        l.attribs[1] = {3, 2, gfx::AttribType::Float, 8};
+        return l;
+    }();
+    // A pool the camera cannot see needs no mask (the same frame either way).
+    gfx::Mat4 camVp;
+    {
+        gh3shader::Globals cg;
+        cameraGlobals(cam, d.info().clipDepthZeroToOne, ms / 1000.0, cg, &camVp, 16.0f / 9.0f, false, nullptr);
+    }
+    auto onScreen = [&](const float c[4][3]) {
+        int out[6] = {};  // corners outside each clip plane
+        for (int i = 0; i < 4; ++i) {
+            float p[4];
+            for (int r = 0; r < 4; ++r) p[r] = camVp.at(r, 0) * c[i][0] + camVp.at(r, 1) * c[i][1] + camVp.at(r, 2) * c[i][2] + camVp.at(r, 3);
+            out[0] += p[0] < -p[3], out[1] += p[0] > p[3], out[2] += p[1] < -p[3], out[3] += p[1] > p[3], out[4] += p[3] <= 0;
+        }
+        for (int k = 0; k < 5; ++k)
+            if (out[k] == 4) return false;
+        return true;
+    };
+    size_t used[2] = {0, 0};
+    for (int ni : projectors_) {
+        auto si = projShadowSize_.find(ni);
+        if (si == projShadowSize_.end()) continue;
+        venue::HousingState h;
+        if (!projectorFrame(ni, ms, show, h)) continue;
+        float corners[4][3];
+        if (!projectorQuad(h, corners) || !onScreen(corners)) continue;
+        const int size = si->second, set = size > 256 ? 1 : 0;
+        ProjTargets& pt = projTargets_[set];
+        std::string err;
+        if (!pt.caster) {
+            gfx::TargetDesc td;
+            td.width = td.height = size;
+            td.depth = true;
+            pt.caster = d.createTarget(td, err);
+            td.depth = false;
+            pt.blurH = d.createTarget(td, err);
+        }
+        if (pt.masks.size() <= used[set]) {
+            gfx::TargetDesc td;
+            td.width = td.height = size;
+            pt.masks.push_back(d.createTarget(td, err));
+        }
+        const gfx::TargetId mask = pt.masks[used[set]];
+        if (!pt.caster || !pt.blurH || !mask) {
+            SDL_Log("venue: projector shadow masks off: %s", err.c_str());
+            projMaskFailed_ = true;
+            break;
+        }
+        ++used[set];
+        const gfx::Mat4 vp = projectorShadowMatrix(h);
+        // The casters, upside down as the cascades' (the receivers' v = 0.5 - 0.5 y reads the
+        // target's rows bottom up).
+        gfx::Mat4 flip;
+        flip.at(1, 1) = -1;
+        const gfx::Mat4 casterVp = flip * vp;
+        gh3shader::Globals g;
+        g.setMatrix(gh3shader::kRegView, gfx::Mat4::identity(), 4);
+        g.setMatrix(gh3shader::kRegProjection, casterVp, 4);
+        g.setMatrix(gh3shader::kRegViewProj, casterVp, 4);
+        g.setMatrix(gh3shader::kRegInvView, gfx::Mat4::identity(), 4);
+        g.set(gh3shader::kRegDistanceLodScaler, 1, 0, 0, 0);
+        d.setTarget(pt.caster);
+        d.setViewport(0, 0, size, size);
+        const float white[4] = {1, 1, 1, 1};
+        d.clear(white, true);
+        drawCasters(g);
+        // H (from the casters' depth), then V into this projector's mask.
+        for (int pass = 0; pass < 2; ++pass) {
+            d.setTarget(pass ? mask : pt.blurH);
+            d.setViewport(0, 0, size, size);
+            const float step[4] = {pass ? 0.0f : 1.0f / float(size), pass ? 1.0f / float(size) : 0.0f, pass ? 0.0f : 1.0f, 0};
+            gfx::DrawCall c;
+            c.program = projMaskProg_;
+            c.layout = &quadLayout;
+            c.vertices = projQuad_;
+            c.count = 6;
+            c.textures[0] = pass ? d.targetTexture(pt.blurH) : d.targetDepth(pt.caster);
+            c.samplers[0] = {pass ? gfx::Filter::Linear : gfx::Filter::Nearest, gfx::Wrap::Clamp, 0};
+            c.uniforms[0] = {step, sizeof step, 0};
+            d.draw(c);
+        }
+        projMaskOf_[ni] = ProjMask{d.targetTexture(mask), vp, size};
+    }
+    d.setTarget(oldTarget);
+    d.setViewport(vx, vy, vw, vh);
+    static const bool log = SDL_getenv("GD07_SHADOW_LOG") != nullptr;
+    if (log) SDL_Log("shadow: %zu projector masks", projMaskOf_.size());
 }
 
 // gh4's 2D light volumes [C: the _LightVolume2D shaders' maths and constant

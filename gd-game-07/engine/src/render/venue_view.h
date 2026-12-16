@@ -131,6 +131,16 @@ public:
     // quad where the beam's frustum meets the stage plane (y 0), shadowed by
     // the band's dynamic shadow map.
     void drawProjectors(const venue::CamPose& cam, const venue::LightShow& show);
+    // Card 53: the stageonly projectors' shadows (docs/spec/gd07_self_shadows.md, "Card 52 (GPU-trace
+    // correction)"). Each shadowed one (projectorshadow) this frame renders the casters
+    // (`drawCasters`, with the light's engine constants, into the bound target) as a 256 x 256 mask
+    // (480 x 480 when shadowquality > 0.75) from the housing along its beam (perspective, full cone
+    // 2 atan(endradius / range), near 0.2, far 50), no depth compare: 0 under a caster, 1 elsewhere;
+    // blurred H then V (taps 0 / 0.0046 / 0.296 / 0.399 at 0 / 1.2 / 3.0 / 5.0 texels). drawProjectors
+    // then reads it in its pool's shadow slots: the pool's light missing where the band stands.
+    // Call before draw (it binds its own targets, then the one bound before).
+    // GD07_PROJ_SHADOW_LEGACY=1: none (the pools unshadowed).
+    void renderProjectorMasks(const venue::CamPose& cam, double ms, const venue::LightShow& show, const std::function<void(const gh3shader::Globals&)>& drawCasters);
     // The light at `at` for lit particles (every created light, any group):
     // gh3shader::spriteLight of its light set; rgb 1 when the venue has none.
     void lightAt(const std::vector<venue::LightState>& lights, const venue::LightShow& show, const venue::Vec3& at, float rgb[3]) const;
@@ -231,11 +241,31 @@ private:
     std::vector<int> cones_;  // nodes of the ConeImpostor housings
     std::vector<int> rays_;   // nodes of the `volume` housings (raytraced)
     std::vector<int> projectors_;  // nodes of the projectortype stageonly housings
+    // Card 53: the projector shadow masks.
+    std::unordered_map<int, int> projShadowSize_;  // node -> its mask's size (projectorshadow on)
+    bool projectorFrame(int ni, double ms, const venue::LightShow& show, venue::HousingState& h) const;
+    static gfx::Mat4 projectorShadowMatrix(const venue::HousingState& h);  // world -> the mask's D3D clip
+    static gfx::ProgramDesc projMaskProgramDesc();
+    struct ProjMask {
+        gfx::TextureId tex;
+        gfx::Mat4 vp;
+        int size = 256;
+    };
+    std::unordered_map<int, ProjMask> projMaskOf_;  // this frame's masks, by node
+    struct ProjTargets {
+        gfx::TargetId caster, blurH;
+        std::vector<gfx::TargetId> masks;
+    };
+    ProjTargets projTargets_[2];  // 256, 480
+    gfx::ProgramId projMaskProg_;
+    gfx::BufferId projQuad_;
+    bool projMaskFailed_ = false;
     std::vector<int> vol2d_;       // nodes of the 2D light volume housings (gh4)
     std::unordered_set<int> ampNodes_;  // nodes re-drawn over the volumetrics by drawAmps (menu)
     gfx::TextureId lvFalloff_, lvPattern_;  // sys_lightvolume2d's textures s0, s1
     gfx::BufferId vol2dVb_, vol2dIb_;
     gfx::TextureId smoke_;    // the beams' smoke texture
+    gfx::TextureId spotEffect_;  // card 53: the stageonly projectors' pool falloff (global_gfx.tex 0x064b9ba8)
     gfx::ProgramId vol3dProg_;  // card 50: the volume3d cones' chord program (drawRaytraced)
     static gfx::ProgramDesc vol3dProgramDesc();
     struct Flare {

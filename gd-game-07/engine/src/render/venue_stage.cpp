@@ -815,8 +815,29 @@ void VenueStage::draw(double ms) {
             }
         }
     }
+    // Development aid (card 53): GD07_CAM_FIXED=<x>,<y>,<z>,<yaw deg>,<pitch deg down>[,<fov>]: a fixed
+    // camera (yaw 180 looks along -z), for before/after captures of the same frame.
+    if (static const char* cf = SDL_getenv("GD07_CAM_FIXED"); cf) {
+        float x = 0, y = 0, z = 0, yaw = 0, pitch = 0, fov = 0;
+        if (std::sscanf(cf, "%f,%f,%f,%f,%f,%f", &x, &y, &z, &yaw, &pitch, &fov) >= 5) {
+            const float ya = yaw * 0.01745329f, pa = pitch * 0.01745329f;
+            const float cy = std::cos(ya * 0.5f), sy = std::sin(ya * 0.5f), cp = std::cos(pa * 0.5f), sp = std::sin(pa * 0.5f);
+            cam.pos = {x, y, z};
+            cam.rot = {cy * sp, sy * cp, -sy * sp, cy * cp};
+            if (fov > 0) cam.fov = fov;
+        }
+    }
     mark("shadow maps");
     shadowPass(ms, cam);
+    // Card 53: the stageonly projectors' shadow masks (the band from each shadowed projector),
+    // read by their pools on the stage floor (VenueView::drawProjectors).
+    mark("projector masks");
+    if (band_ && view_) {
+        Band* band = band_.get();
+        view_->renderProjectorMasks(cam, ms, lights_, [&, band](const gh3shader::Globals& g) {
+            if (!SDL_getenv("GD07_SHADOW_NOCASTERS")) band->drawShadow(ms, g, *venue_, lightState_, lights_);  // development aid
+        });
+    }
     mark("crowd cards");
     if (crowd_) {
         crowd_->render(ms, cam, *venue_, lightState_, lights_);
