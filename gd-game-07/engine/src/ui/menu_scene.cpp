@@ -225,6 +225,17 @@ bool MenuScene::readPose(const void* params, Pose& out) {
     if (const qb::Value* l = field(p, K("lockto")); l && (l->type == qb::Type::Key || l->type == qb::Type::KeyPtr) && l->key != K("world"))
         out.lockTo = l->key;
     if (const qb::Value* b = field(p, K("locktobone")); b && (b->type == qb::Type::Key || b->type == qb::Type::KeyPtr)) out.bone = b->key;
+    // lookat <object> [lookatbone <bone>]: the camera turns to that point
+    // (the Create-a-Rocker head cameras: the rocker's Bone_Neck), its
+    // screenoffset placing it off-centre [C data: menu_cameras.qb
+    // ui_customize_character_head_camera; auditA car_head0: the neck at
+    // (0.6, 0.83) of the screen]. GD07_CAS_UI_LEGACY=1: ignored.
+    out.lookAt = out.lookBone = 0;
+    if (!SDL_getenv("GD07_CAS_UI_LEGACY")) {
+        if (const qb::Value* l = field(p, K("lookat")); l && (l->type == qb::Type::Key || l->type == qb::Type::KeyPtr) && l->key != K("world"))
+            out.lookAt = l->key;
+        if (const qb::Value* b = field(p, K("lookatbone")); b && (b->type == qb::Type::Key || b->type == qb::Type::KeyPtr)) out.lookBone = b->key;
+    }
     // screenoffset: an asymmetric-frustum lens shift (x right, y down, in
     // half-screens) that pushes the look-at off-centre so the band sits
     // low-left and the menu list upper-right (ref 01_main_menu.png). The port
@@ -246,16 +257,62 @@ void MenuScene::setSuspended(bool on) { objects_->setSuspended(on); }
 // A pose in the world: one locked to an object follows its (bone's) frame
 // [I: as the songs' LockTo, render/venue_camera.cpp].
 MenuScene::Pose MenuScene::world(const Pose& p) {
-    if (!p.lockTo) return p;
+    if (!p.lockTo && !p.lookAt) return p;
+    Pose w = p;
+    w.lockTo = w.bone = w.lookAt = w.lookBone = 0;
     venue::Vec3 fp;
     venue::Quat fr;
-    if (!objects_->frame(p.lockTo, p.bone, fp, fr)) return p;
-    Pose w = p;
-    w.lockTo = w.bone = 0;
-    const venue::Vec3 r = venue::rotate(fr, p.pos);
-    w.pos = {fp[0] + r[0], fp[1] + r[1], fp[2] + r[2]};
-    w.rot = venue::mul(fr, p.rot);
+    if (p.lockTo) {
+        if (!objects_->frame(objectOf(p.lockTo), p.bone, fp, fr)) return p;
+        const venue::Vec3 r = venue::rotate(fr, p.pos);
+        w.pos = {fp[0] + r[0], fp[1] + r[1], fp[2] + r[2]};
+        w.rot = venue::mul(fr, p.rot);
+    }
+    // lookat: the camera turns (the least turn from its authored rotation)
+    // so the bone lands at screenoffset (x right, y down, half-screens; the
+    // FOV horizontal, 16:9), as the songs' cameras frame a member
+    // (render/venue_camera.cpp CameraDirector::aim) [I]; the offset is then
+    // spent, not also a lens shift.
+    if (p.lookAt && objects_->frame(objectOf(p.lookAt), p.lookBone, fp, fr)) {
+        const float th = std::tan(w.fov * 0.5f * 3.14159265f / 180.0f), tv = th / (16.0f / 9.0f);
+        auto norm = [](venue::Vec3 v) {
+            const float l = std::sqrt(v[0] * v[0] + v[1] * v[1] + v[2] * v[2]);
+            return l > 1e-9f ? venue::Vec3{v[0] / l, v[1] / l, v[2] / l} : v;
+        };
+        const venue::Vec3 a = norm(venue::rotate(w.rot, {-p.screenOffset[0] * th, -p.screenOffset[1] * tv, 1.0f}));
+        const venue::Vec3 b = norm({fp[0] - w.pos[0], fp[1] - w.pos[1], fp[2] - w.pos[2]});
+        const float d = a[0] * b[0] + a[1] * b[1] + a[2] * b[2];
+        if (d > -0.99f) {
+            venue::Quat r{a[1] * b[2] - a[2] * b[1], a[2] * b[0] - a[0] * b[2], a[0] * b[1] - a[1] * b[0], 1 + d};
+            const float n = std::sqrt(r[0] * r[0] + r[1] * r[1] + r[2] * r[2] + r[3] * r[3]);
+            for (float& x : r) x /= n;
+            w.rot = venue::mul(r, w.rot);
+            w.screenOffset[0] = w.screenOffset[1] = 0;
+        }
+    }
     return w;
+}
+
+// A camera's LockTo / lookat name: an object, or a global naming one
+// (`LockTo = <cas_current_player_name>`, whose value cas_player1 is an
+// AssignAlias of the rocker's object) [C scripts cas_gh.qb,
+// cas_build_queue.qb]. GD07_CAS_UI_LEGACY=1: the name as given.
+uint32_t MenuScene::objectOf(uint32_t name) {
+    static const bool legacy = SDL_getenv("GD07_CAS_UI_LEGACY") != nullptr;
+    if (legacy) return name;
+    venue::Vec3 p;
+    venue::Quat r;
+    for (int i = 0; i < 4; ++i) {
+        if (objects_->frame(name, 0, p, r)) return name;
+        if (const qb::Value* g = vm_.global(name); g && (g->type == qb::Type::Key || g->type == qb::Type::KeyPtr) && g->key != name) {
+            name = g->key;
+            continue;
+        }
+        const uint32_t a = ui_.aliasOf(name);
+        if (a == name) break;
+        name = a;
+    }
+    return name;
 }
 
 bool MenuScene::ensureVenue(bool wait) {

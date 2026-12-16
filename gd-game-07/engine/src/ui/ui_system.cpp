@@ -369,6 +369,7 @@ void UiSystem::applyProps(Element& e, const qb::Struct& p, bool create) {
     // 0x4000000] (the setlist's first page, flipped by displaySprite, is
     // unflipped by its later z_priority call).
     if (!qs::Vm::flag(p, K("preserve_flip"))) e.flipH = e.flipV = false;
+    bool caseGiven = false;  // text_case in this call
     for (const qb::Item& it : p.items) {
         const qb::Value& v = it.value;
         const uint32_t n = it.name;
@@ -378,6 +379,14 @@ void UiSystem::applyProps(Element& e, const qb::Struct& p, bool create) {
         if (n != 0 && v.type == qb::Type::None) continue;
         // A desc's `flip_h = true` / `flip_v = true` (the left set list
         // highlight, the right inner shadow, the set list's fade) [C data].
+        // ignore_parent_alpha = true: drawn at its own alpha, not the
+        // parent's (make_list_menu: the part popout stays opaque over the
+        // menu it dims to 0.5, audit A02) [C script listmenu.qb].
+        // GD07_CAS_UI_LEGACY=1: ignored.
+        if (n == K("ignore_parent_alpha") && !casUiLegacy()) {
+            e.ignoreParentAlpha = v.type == qb::Type::Key ? v.key == K("true") : v.number() != 0;
+            continue;
+        }
         if (n == K("flip_h") || n == K("flip_v")) {
             const bool on = v.type == qb::Type::Key ? v.key == K("true") : v.number() != 0;
             (n == K("flip_h") ? e.flipH : e.flipV) = on;
@@ -397,6 +406,7 @@ void UiSystem::applyProps(Element& e, const qb::Struct& p, bool create) {
             else if (f == K("allow_expansion")) e.allowExpansion = true;
             else if (f == K("dont_allow_wrap")) e.dontWrap = true;
             else if (f == K("preserve_local_orientation")) e.preserveOrientation = true;
+            else if (f == K("ignore_parent_alpha") && !casUiLegacy()) e.ignoreParentAlpha = true;
             else if (f == K("shadow")) e.shadow = true;
             else if (f == K("no_shadow") || f == K("noshadow")) e.shadow = false;
             // A scrolling menu's window back to its menu's top [C 0x82317348].
@@ -480,6 +490,7 @@ void UiSystem::applyProps(Element& e, const qb::Struct& p, bool create) {
             // auditA sbs/car_edit0]. GD07_CAS_UI_LEGACY=1: stays upper.
             if (e.upperCase && !up && !casUiLegacy() && !e.caseText.empty()) e.text = e.caseText;
             e.upperCase = up;
+            caseGiven = true;
         } else if (n == K("text")) e.text = e.caseText = setText(v.str);
         // use_shadow = $true/$false: the setlist listing (uidesc_setlist_b_listing_desc)
         // turns on the light-grey drop shadow this way, as a named property rather than the
@@ -584,7 +595,13 @@ void UiSystem::applyProps(Element& e, const qb::Struct& p, bool create) {
     // has no such data, so the port greys it from the handler [C script]).
     if (e.parent && e.parent->onlineEntry && (e.type == kText || e.type == kTextBlock))
         e.onlineEntry = true, e.rgba = {128, 128, 128, 255}, e.notFocusable = true;
-    if (e.upperCase && !e.text.empty()) e.text = upperText(e.text);
+    // text_case = upper changes the text it is given with, once: a text
+    // set later (the desc's alias property, add_generic_menu_icon_item's
+    // generic_menu_smenu_iconitem_text_text) shows as written, as the
+    // original's "Torso" / "Right Arm" tattoo items and part names
+    // (the screens' capitals are capitals in the string tables) [I: auditA
+    // sbs/car_tat0, car_torso0]. GD07_CAS_UI_LEGACY=1: every text upper.
+    if (e.upperCase && !e.text.empty() && (caseGiven || casUiLegacy())) e.text = upperText(e.text);
     if (e.type == kText || e.type == kTextBlock) measureText(e);
 }
 
@@ -1691,7 +1708,7 @@ void UiSystem::draw(Canvas& c) {
         const float offX = ax + e.x * n.wsx, offY = ay + e.y * n.wsy;
         const float pr = n.wrot * kDeg;
         const float wposX = n.cx + offX * std::cos(pr) - offY * std::sin(pr), wposY = n.cy + offX * std::sin(pr) + offY * std::cos(pr);
-        const float wsx = n.wsx * e.sx * e.fitScale, wsy = n.wsy * e.sy * e.fitScale, wa = n.wa * e.alpha;
+        const float wsx = n.wsx * e.sx * e.fitScale, wsy = n.wsy * e.sy * e.fitScale, wa = (e.ignoreParentAlpha ? 1.0f : n.wa) * e.alpha;
         const float wrot = e.preserveOrientation ? e.rot : n.wrot + e.rot;
         const float jx = (e.justX + 1) / 2 * e.w * wsx, jy = (e.justY + 1) / 2 * e.h * wsy;
         const float r = wrot * kDeg;
@@ -2893,7 +2910,16 @@ void UiSystem::addNatives() {
     vm_.addNative("AssignAlias", [this](Vm&, ScriptRun&, qb::Struct& p) {
         Element* e = resolve(Vm::param(p, K("id")));
         const qb::Value* a = Vm::param(p, K("alias"));
-        if (!e || !a || !a->key) return false;
+        if (!a || !a->key) return false;
+        // An object's alias (cas_queue_build_new_character: the rocker as
+        // cas_player1, the CAS cameras' LockTo) [C script]. GD07_CAS_UI_LEGACY=1: elements only.
+        static const bool legacy = SDL_getenv("GD07_CAS_UI_LEGACY") != nullptr;
+        const qb::Value* id = Vm::param(p, K("id"));
+        if (!e && !legacy && id && (id->type == qb::Type::Key || id->type == qb::Type::KeyPtr) && id->key) {
+            aliases_[a->key] = id->key;
+            return true;
+        }
+        if (!e) return false;
         aliases_[a->key] = e->id;
         return true;
     });
@@ -3026,6 +3052,23 @@ void UiSystem::addNatives() {
         }
         return true;
     });
+    // GetScreenElementZPriority {id}: z_priority = the element's z (its own,
+    // else its parent's + 1, as the draw's SetZTree). The colour wheel's
+    // slices are made at that z + 2 over their container (colorwheel.qb
+    // add_screen_elements); unhandled, they got z 2 and sat under the
+    // wheel's backing (z 90): a blank white disc (audit A04) [C script].
+    // GD07_CAS_UI_LEGACY=1: unhandled.
+    if (!casUiLegacy())
+        vm_.addNative("GetScreenElementZPriority", [this](Vm&, ScriptRun& run, qb::Struct& p) {
+            const Element* e = resolve(Vm::param(p, K("id")));
+            if (!e) return false;
+            float z = 0;
+            std::vector<const Element*> chain;
+            for (const Element* x = e; x; x = x->parent) chain.push_back(x);
+            for (size_t i = chain.size(); i-- > 0;) z = chain[i]->zGiven ? chain[i]->z : (i + 1 < chain.size() ? z + 1.0f : 0.0f);
+            if (qb::Struct* l = locals(run)) Vm::set(*l, K("z_priority"), Vm::makeFloat(z));
+            return true;
+        });
     vm_.addNative("GetScreenElementProps", [this](Vm&, ScriptRun& run, qb::Struct& p) {
         auto pair = [](float a, float b) {
             qb::Value v;

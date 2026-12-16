@@ -66,6 +66,7 @@ struct Element {
     bool hidden = false, flipH = false, flipV = false, notFocusable = false, blockEvents = false;
     bool onlineEntry = false;  // a menu item that would lead to an online mode: greyed + not_focusable (7.8; no online in the port)
     bool allowExpansion = false, locked = false, preserveOrientation = false;
+    bool ignoreParentAlpha = false;  // ignore_parent_alpha: its alpha not times the parent's
     bool layoutOnce = false;  // SetScreenElementLock on: one more layout first [C 0x8221A588]
     // A VMenu's width is set by its first-update event only (made, a child
     // added or gone, SetScreenElementLock), not when a child's text changes
@@ -181,6 +182,11 @@ public:
     bool descAutoSize(Element& e, const qb::Struct& props);
     Element* descPath(Element& e, const qb::Value* path);
     Element* descAlias(Element& e, uint32_t alias);
+    // gh4 AssignAlias: the id an alias names (itself when none).
+    uint32_t aliasOf(uint32_t alias) const {
+        auto a = aliases_.find(alias);
+        return a == aliases_.end() ? alias : a->second;
+    }
     void descSetProps(Element& e, const qb::Struct& p);
     bool descGetProp(Element& e, uint32_t name, qb::Value& out);
     void morphFromSetProps(Element& e, const qb::Struct& p);

@@ -95,6 +95,8 @@ private:
         uint32_t lightGroup = 0;   // the Model component's / obj_initmodelfromprofile's lightgroup
         std::shared_ptr<qb::Struct> profile;  // obj_initmodelfromprofile's struct (flattened)
         bool treeWanted = false;   // anim_inittree
+        uint32_t stance = 0;       // the last handle_change_stance (kept over a rebuild)
+        uint32_t instrument = 0;   // modelbuilder_build's buildscriptparams Instrument (the CAS rocker's guitar)
         bool loadFailed = false;
         float bodySpeed = 1;       // bodytimer's timer_setspeed
         double animMs = 0;         // the object's animation clock

@@ -61,7 +61,9 @@ private:
         float fov = 72;
         float screenOffset[2] = {0, 0};  // screenoffset: the frustum's lens shift (x right, y down, half-screens)
         uint32_t lockTo = 0, bone = 0;  // LockTo an object (its bone): pos / rot in its frame
+        uint32_t lookAt = 0, lookBone = 0;  // lookat an object (its bone): the camera aims at it
     };
+    uint32_t objectOf(uint32_t name);
     static bool readPose(const void* params, Pose& out);
     const Disc& disc_;
     Globals& globals_;

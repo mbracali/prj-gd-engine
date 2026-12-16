@@ -52,6 +52,32 @@ void flatten(const qb::Struct& in, qb::Struct& out) {
     }
 }
 
+// Two script values alike (an appearance struct before and after an edit).
+bool same(const qb::Value& a, const qb::Value& b);
+bool same(const qb::Struct& a, const qb::Struct& b) {
+    if (a.items.size() != b.items.size()) return false;
+    for (size_t i = 0; i < a.items.size(); ++i)
+        if (a.items[i].name != b.items[i].name || !same(a.items[i].value, b.items[i].value)) return false;
+    return true;
+}
+bool same(const qb::Value& a, const qb::Value& b) {
+    if (a.type != b.type) return false;
+    switch (a.type) {
+    case qb::Type::Int: return a.i == b.i;
+    case qb::Type::Float: case qb::Type::Pair: case qb::Type::Vector: return a.f[0] == b.f[0] && a.f[1] == b.f[1] && a.f[2] == b.f[2];
+    case qb::Type::String: case qb::Type::WString: return a.str == b.str;
+    case qb::Type::Struct: return a.st == b.st || (a.st && b.st && same(*a.st, *b.st));
+    case qb::Type::Array:
+        if (a.arr == b.arr) return true;
+        if (!a.arr || !b.arr || a.arr->values.size() != b.arr->values.size()) return false;
+        for (size_t i = 0; i < a.arr->values.size(); ++i)
+            if (!same(a.arr->values[i], b.arr->values[i])) return false;
+        return true;
+    case qb::Type::Script: return a.script == b.script;
+    default: return a.key == b.key;
+    }
+}
+
 venue::Quat axis(int a, float deg) {
     venue::Quat q{0, 0, 0, std::cos(deg * 3.14159265f / 360.0f)};
     q[size_t(a)] = std::sin(deg * 3.14159265f / 360.0f);
@@ -227,6 +253,12 @@ void MenuObjects::load(Object& o) {
             o.loadFailed = true;
             return;
         }
+        // The instrument's parts beside the body (the anims stay the front end's).
+        band::Member mi;
+        if (o.instrument && band::memberGh4(globals_, *o.profile, o.name, o.instrument, 0, mi))
+            for (size_t i = 0; i < mi.meshes.size() && i < mi.meshParts.size(); ++i)
+                if (std::find(m.meshParts.begin(), m.meshParts.end(), mi.meshParts[i]) == m.meshParts.end())
+                    m.meshes.push_back(mi.meshes[i]), m.meshParts.push_back(mi.meshParts[i]);
     } else {
         m = band::memberOf(globals_, o.name, *o.profile);
     }
@@ -295,6 +327,11 @@ void MenuObjects::startAnim(Object& o) {
     s.seed = o.name ^ e.model->member.body ^ uint32_t(clockMs_);
     s.startMs = o.animMs;
     if (const qb::Struct* info = structOf(vm_.global(qbkey::key(qbkey::name(o.name) + "_info")))) s.stance = keyOf(info->find(K("stance")));
+    // A stance asked while the model was being rebuilt (ui_init_cap_main:
+    // the body-art strip's RebuildCurrentCASModel, then
+    // BandManager_ChangeStance Stance_Select_Tat_Chest) holds for the new
+    // model [C script; auditA car_tat2: the T-pose]. GD07_CAS_UI_LEGACY=1: lost.
+    if (o.stance && !SDL_getenv("GD07_CAS_UI_LEGACY")) s.stance = o.stance;
     std::string error;
     if (!e.anim.init(s, error)) {
         SDL_Log("menu objects: %s: %s", qbkey::name(o.name).c_str(), error.c_str());
@@ -565,6 +602,42 @@ bool MenuObjects::member(qs::ScriptRun& run, Object& o, uint32_t method, qb::Str
             load(o);
             // (falls through: the script runs on the object below)
         }
+    // modelbuilder_build {appearance buildscriptparams}: the rocker rebuilt
+    // from an edited appearance on the existing object (BuildCASModel, from
+    // UpdateCurrentCASModelSpawned and cas_queue_fast_update: a part
+    // scrolled in a list, a genre highlighted, the body-art strip)
+    // [C scripts cas_appearance.qb, cas_build_queue.qb]. Nothing handled it,
+    // so the worn part never changed (audit A03/A10/A12). The reload of
+    // build_band_member_from_appearance; the same appearance again (that
+    // script's own BuildCASModel) keeps the model. GD07_CAS_UI_LEGACY=1: ignored.
+    if (method == K("modelbuilder_build") && !casBuildLegacy && !SDL_getenv("GD07_CAS_UI_LEGACY")) {
+        const qb::Struct* app = structOf(Vm::param(p, K("appearance")));
+        if (!app) return true;
+        auto flat = std::make_shared<qb::Struct>();
+        flatten(*app, *flat);
+        // buildscriptparams Instrument: the instrument the rocker shows with
+        // (change_cas_instrument_if_necessary: Axe Smith's guitar, audit A05).
+        uint32_t inst = 0;
+        if (const qb::Struct* bp = structOf(Vm::param(p, K("buildscriptparams")))) inst = keyOf(bp->find(K("Instrument")));
+        if (inst == K("None")) inst = 0;
+        const qb::Struct* cur = o.profile ? structOf(o.profile->find(K("appearance"))) : nullptr;
+        if (cur && same(*cur, *flat) && inst == o.instrument && (o.entry || o.pending)) return true;
+        o.instrument = inst;
+        auto prof = std::make_shared<qb::Struct>();
+        qb::Value av;
+        av.type = qb::Type::Struct;
+        av.st = flat;
+        Vm::set(*prof, K("appearance"), av);
+        if (const qb::Struct* bp = structOf(Vm::param(p, K("buildscriptparams"))))
+            if (const uint32_t lg = keyOf(bp->find(K("lightgroup")))) o.lightGroup = lg;
+        const bool wanted = o.treeWanted;
+        retire(o);
+        o.profile = std::move(prof);
+        o.loadFailed = false;
+        o.treeWanted = wanted;
+        load(o);
+        return true;
+    }
     if (method == K("anim_inittree")) {
         o.treeWanted = true;
         startAnim(o);
@@ -586,6 +659,7 @@ bool MenuObjects::member(qs::ScriptRun& run, Object& o, uint32_t method, qb::Str
     if (method == K("handle_change_stance") || method == K("Band_ChangeStance")) {
         const uint32_t st = keyOf(Vm::param(p, K("stance")));
         if (!st) return true;
+        o.stance = st;
         if (o.animated && o.entry) o.entry->anim.changeStance(st, Vm::flag(p, K("no_wait")), o.animMs);
         // The info struct's stance as the scripts test it (`if not ($guitarist_info.stance = stance_frontend)`) [I: at once].
         const uint32_t infoKey = qbkey::key(qbkey::name(id) + "_info");
@@ -696,6 +770,18 @@ void MenuObjects::addNatives() {
     // CreateCompositeObject {Components = [...] params = {name pos ...}}: the
     // object (an existing one of that name is replaced) [C scripts
     // create_band_member, store_do_guitar_load].
+    // BandManager_ChangeStance {name stance [no_wait]}: that member's stance
+    // (ui_init_cap_main: the Create-a-Rocker body-art Stance_Select_Tat_*,
+    // the instrument screens' stance_select_guitar / _Drum) [C scripts]; was
+    // unhandled, so the rocker kept his idle (audit A12). As the object's
+    // handle_change_stance. GD07_CAS_UI_LEGACY=1: nothing.
+    if (!SDL_getenv("GD07_CAS_UI_LEGACY"))
+        vm_.addNative("BandManager_ChangeStance", [this](Vm&, ScriptRun& run, qb::Struct& p) {
+            auto it = objects_.find(keyOf(Vm::param(p, K("name"))));
+            if (it == objects_.end()) return false;
+            bool handled = true;
+            return member(run, *it->second, K("handle_change_stance"), p, handled);
+        });
     vm_.addNative("CreateCompositeObject", [this](Vm&, ScriptRun&, qb::Struct& p) {
         const qb::Struct* ps = structOf(Vm::param(p, K("params")));
         if (!ps) return false;
