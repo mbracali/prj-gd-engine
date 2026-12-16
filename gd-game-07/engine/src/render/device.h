@@ -295,8 +295,11 @@ public:
 SDL_WindowFlags prepareWindow();
 // Creates the OpenGL device for a window made with prepareWindow's flags.
 std::unique_ptr<RenderDevice> createGlDevice(SDL_Window* window, std::string& error);
-// The 360's display gamma as a 256-entry ramp (gl_device.cpp): every device
-// presents the frame through it (render/core_device.cpp too).
+// The 360's display gamma is the identity (spec gd07_output_stage.md, cards
+// 36/60): the frame goes to the display as drawn, so no device applies a
+// ramp. GD07_GAMMA_LEGACY=1 restores the old sRGB-to-BT.709 ramp below
+// (displayGammaRamp), which every device then presents the frame through.
+bool displayGammaLegacy();
 void displayGammaRamp(uint8_t out[256]);
 
 }  // namespace gfx

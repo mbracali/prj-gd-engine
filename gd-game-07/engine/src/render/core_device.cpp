@@ -332,7 +332,7 @@ private:
     bool coreFrameOpen_ = false;
     // The 360's display gamma (gl_device.cpp displayGammaRamp), applied as
     // the frame is presented and to readPixels, as local's.
-    bool gamma_ = true;
+    bool gamma_ = false;  // GD07_GAMMA_LEGACY=1 only (displayGammaLegacy)
     uint8_t gammaRamp_[256] = {};
     TextureId gammaLut_;
     TargetId gammaTarget_;
@@ -460,8 +460,8 @@ bool CoreDevice::init(std::string& error) {
     setFrameCap(60);
     if (const char* g = SDL_getenv("GD07_GPUPROF")) gpuProf_ = std::atoi(g);
     legacyUploads_ = SDL_getenv("GD07_PERF_LEGACY") != nullptr;
-    // GD07_GAMMA=0: no display gamma (development aid, the frame as drawn).
-    if (const char* g = SDL_getenv("GD07_GAMMA")) gamma_ = std::strcmp(g, "0") != 0;
+    // The display gamma is the identity (no pass); GD07_GAMMA_LEGACY=1 restores the old ramp.
+    gamma_ = displayGammaLegacy();
     if (gamma_) {
         displayGammaRamp(gammaRamp_);
         uint8_t lut[256 * 4];

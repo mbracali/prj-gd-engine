@@ -12,6 +12,7 @@
 #include <cstring>
 #include <exception>
 #include <functional>
+#include <unordered_set>
 
 #include "data/disc.h"
 #include "data/pak.h"
@@ -312,6 +313,7 @@ bool Particles::start(const Disc& disc, const Globals& g, const venue::Venue& v,
     vm_->addNative("ViewportExists", [](qs::Vm&, qs::ScriptRun&, qb::Struct&) { return true; });
     vm_->addNative("Create", [this](qs::Vm&, qs::ScriptRun&, qb::Struct& p) {
         if (const qb::Value* n = qs::Vm::param(p, K("name"))) {
+            if (std::getenv("GD07_HAZE_LOG")) SDL_Log("hazenode: Create %s at %.0f ms", qbkey::names().get(n->key).c_str(), vmTime_);
             visibility_[n->key] = 1;
             // A particleobject created (z_wikker's Z_Wikker_Start_DinoFlames):
             // it emits its emit_rate [C scripts; I: from the Create].
@@ -323,7 +325,10 @@ bool Particles::start(const Disc& disc, const Globals& g, const venue::Venue& v,
         return true;
     });
     vm_->addNative("Kill", [this](qs::Vm&, qs::ScriptRun&, qb::Struct& p) {
-        if (const qb::Value* n = qs::Vm::param(p, K("name"))) visibility_[n->key] = 0, setEmitRate(n->key, 0, vmTime_);
+        if (const qb::Value* n = qs::Vm::param(p, K("name"))) {
+            if (std::getenv("GD07_HAZE_LOG")) SDL_Log("hazenode: Kill %s at %.0f ms", qbkey::names().get(n->key).c_str(), vmTime_);
+            visibility_[n->key] = 0, setEmitRate(n->key, 0, vmTime_);
+        }
         return true;
     });
     // The particleobject nodes (class particleobject, scriptreference = its
@@ -353,6 +358,21 @@ bool Particles::start(const Disc& disc, const Globals& g, const venue::Venue& v,
         // screen [C data; I: the emitter's lifetime, not the particles'].
         e.ownLife = gs ? num(g_->field(*gs, K("lifetime")), 0) : 0;
         nodeEmitters_[n.name] = e;
+        if (std::getenv("GD07_HAZE_LOG"))
+            SDL_Log("hazenode: %s createdatstart %d params %s rate %.1f life %.2f at (%.2f %.2f %.2f)", qbkey::names().get(n.name).c_str(), int(n.createdAtStart),
+                    (e.params.type == qb::Type::Key || e.params.type == qb::Type::KeyPtr) ? qbkey::names().get(e.params.key).c_str() : "(own keys)",
+                    double(e.ownRate), double(e.ownLife), n.pos[0], n.pos[1], n.pos[2]);
+        if (std::getenv("GD07_HAZE_LOG")) {
+            std::string items;
+            for (const qb::Item& it : n.st->items) {
+                items += " " + (it.name ? qbkey::names().get(it.name) : std::string("-")) + "=";
+                if (it.value.type == qb::Type::Key || it.value.type == qb::Type::KeyPtr) items += qbkey::names().get(it.value.key);
+                else if (it.value.type == qb::Type::Int) items += std::to_string(it.value.i);
+                else if (it.value.type == qb::Type::Float) items += std::to_string(it.value.number());
+                else items += "t" + std::to_string(int(it.value.type));
+            }
+            SDL_Log("hazenode:   items%s", items.c_str());
+        }
         if (n.createdAtStart && e.ownLife > 0) nodeEmitters_[n.name].endsAt = startMs;
         else if (n.createdAtStart) setEmitRate(n.name, e.ownRate, startMs);
     }
@@ -596,6 +616,8 @@ void Particles::addObjectNatives() {
                 if (it.name == 0 && it.value.type == qb::Type::Vector) lk.offset = {it.value.f[0], it.value.f[1], it.value.f[2]};
             if (lk.target) locks_[obj] = lk;
         } else if (method == K("emitrate")) {
+            if (std::getenv("GD07_HAZE_LOG"))
+                SDL_Log("hazenode: %s emitrate %.1f at %.0f ms", qbkey::names().get(obj).c_str(), qs::Vm::number(qs::Vm::param(p, K("rate")), 0), t);
             setEmitRate(obj, qs::Vm::number(qs::Vm::param(p, K("rate")), 0), t);
         } else if (method == K("AddPulseEvent")) {
             static const char* const kEv[5] = {"hitnote_green", "hitnote_red", "hitnote_yellow", "hitnote_blue", "hitnote_orange"};
@@ -710,6 +732,38 @@ void Particles::prepare(const Disc& disc) {
         }
     } catch (const std::exception& ex) {
         SDL_Log("particles: global.pak: %s", ex.what());
+    }
+    // Card 64: the venue's own pak's .img entries too (z_goth's LowFog_01 smoke, JOW_SteamFill01, is
+    // only in z_goth.pak: with the white fallback it drew ~700 flat grey-white quads). global.pak's
+    // copy wins a name both paks hold. GD07_PARTICLE_TEX_LEGACY=1: global.pak only.
+    static const bool texLegacy = [] {
+        const char* x = SDL_getenv("GD07_PARTICLE_TEX_LEGACY");
+        return x && *x && *x != '0';
+    }();
+    if (v_ && !texLegacy && !v_->zone.empty()) {
+        const std::string zp = "DATA/COMPRESSED/ZONES/" + v_->zone + ".pak.xen";
+        try {
+            if (disc.exists(zp)) {
+                std::unordered_set<uint32_t> have;
+                for (const auto& t : pr->textures) have.insert(t.first);
+                const auto pakPtr = Pak::shared(disc, zp);
+                int added = 0;
+                for (const PakEntry& e : pakPtr->entries()) {
+                    if (e.type != K(".img")) continue;
+                    const uint32_t key = e.name ? e.name : e.fullName;
+                    if (have.count(key)) continue;
+                    auto [p, size] = pakPtr->data(e);
+                    gh3tex::Texture t = gh3tex::decodeImg(p, size);
+                    if (!t.supported || t.levels.empty() || t.kind != gfx::TexKind::Tex2D) continue;
+                    have.insert(key);
+                    pr->textures.emplace_back(key, std::move(t));
+                    ++added;
+                }
+                SDL_Log("particles: %s: %d textures besides global.pak's", zp.c_str(), added);
+            }
+        } catch (const std::exception& ex) {
+            SDL_Log("particles: %s: %s", zp.c_str(), ex.what());
+        }
     }
     prepared_ = std::move(pr);
 }
@@ -951,6 +1005,19 @@ void Particles::create(const venue::Vec3& pos, const qb::Value* params, double t
         SDL_Log("particles: %.0f ms system at (%.2f %.2f %.2f): burst %d, rate %.0f for %.2f s, texture %s, size %.2f..%.2f, "
                 "colour %08x, blend %d%s", t, pos[0], pos[1], pos[2], s.p.burst, double(s.p.rate), double(s.p.lifetime),
                 qbkey::names().get(s.p.texture).c_str(), double(s.p.w0), double(s.p.w1), s.p.color, s.p.blend, s.p.lit ? ", lit" : "");
+    // Development aid (card 62): GD07_HAZE_LOG=1, the system's motion and colour keys.
+    if (static const bool hz = std::getenv("GD07_HAZE_LOG") != nullptr; hz) {
+        std::string keys;
+        for (const Params::Key& k : s.p.keys)
+            keys += " t" + std::to_string(k.t).substr(0, 4) + " a" + std::to_string(k.a[3]).substr(0, 4) + "/" + std::to_string(k.b[3]).substr(0, 4) + " rgb" +
+                    std::to_string(k.a[0]).substr(0, 4);
+        SDL_Log("hazesys: %s at (%.2f %.2f %.2f) box (%.2f %.2f %.2f) target (%.2f %.2f %.2f) spread %.1f speed %.2f..%.2f force (%.2f %.2f %.2f) "
+                "life %.2f..%.2f rate %.1f size %.2fx%.2f..%.2fx%.2f burn %.2f soft %.2f bounce %d %.2f keys%s",
+                qbkey::names().get(s.p.texture).c_str(), pos[0], pos[1], pos[2], s.p.box[0], s.p.box[1], s.p.box[2], s.p.target[0], s.p.target[1],
+                s.p.target[2], double(s.p.spread), double(s.p.speedMin), double(s.p.speedMax), s.p.force[0], s.p.force[1], s.p.force[2], double(s.p.lifeMin),
+                double(s.p.lifeMax), double(s.p.rate), double(s.p.w0), double(s.p.h0), double(s.p.w1), double(s.p.h1), double(s.p.burn), double(s.p.softEdge),
+                int(s.p.bounce), double(s.p.bounceHeight), keys.c_str());
+    }
     // GD07_PARTICLES_SKIP=<texture>,...: leaves those systems out (development aid).
     if (const char* skip = std::getenv("GD07_PARTICLES_SKIP");
         skip && ("," + std::string(skip) + ",").find("," + qbkey::names().get(s.p.texture) + ",") != std::string::npos)
@@ -1245,6 +1312,19 @@ void Particles::draw(const venue::CamPose& cam, double ms) {
                     const float v = float((p.color >> (24 - 8 * k)) & 0xFF) * col[k] * (k < 3 ? lit[k] : 1.0f);
                     c8[k] = uint8_t(std::clamp(v, 0.0f, 255.0f));
                 }
+                // Development aid (card 62): GD07_HAZE_LOG=1, each system's first live particle's vertex colour, ~every 2 s.
+                if (static const bool hz = std::getenv("GD07_HAZE_LOG") != nullptr; hz) {
+                    static uint64_t lastT = 0;
+                    static const System* logged = nullptr;
+                    const uint64_t now = SDL_GetTicks();
+                    if (now - lastT > 2000) lastT = now, logged = nullptr;
+                    if (now - lastT < 20 && logged != &s && (logged == nullptr || &s > logged)) {
+                        logged = &s;
+                        SDL_Log("haze: %s blend %d burn %.2f lit %d light (%.3f %.3f %.3f) colour %08x tl %.2f vtx %02x%02x%02x%02x soft %.2f",
+                                qbkey::names().get(p.texture).c_str(), p.blend, double(p.burn), int(p.lit), double(lit[0]), double(lit[1]), double(lit[2]),
+                                p.color, double(tl), c8[0], c8[1], c8[2], c8[3], double(p.softEdge));
+                    }
+                }
             }
             if (p.ribbon && p.history > 0) {
                 // textureribbontrail (82427E08) [C]: the history ring holds the
@@ -1417,6 +1497,12 @@ void Particles::draw(const venue::CamPose& cam, double ms) {
         c.uniforms[0] = {&u, sizeof u, 0};
         auto it = textures_.find(b.texture);
         c.textures[0] = it != textures_.end() ? it->second : white_;
+        // Card 64: each particle texture drawn with the white fallback (not in global.pak nor the venue's pak), once.
+        if (it == textures_.end() && b.texture) {
+            static std::unordered_set<uint32_t> told;
+            if (told.insert(b.texture).second)
+                SDL_Log("particles: texture %s missing, drawn white (%s)", qbkey::names().get(b.texture).c_str(), v_ ? v_->zone.c_str() : "?");
+        }
         // The material blend table (823DC180) by the system's blendmode; burn:
         // mode 9, ONE / ONE_MINUS_SRC_ALPHA [C].
         c.state.blend = true, c.state.op = gfx::BlendOp::Add;

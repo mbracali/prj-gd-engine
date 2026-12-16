@@ -275,7 +275,7 @@ private:
     int vp_[4] = {};
     // The 360's display gamma (displayGammaRamp): the frame is drawn into
     // frame_ and endFrame maps it to the window through the ramp.
-    bool gamma_ = true;
+    bool gamma_ = false;  // GD07_GAMMA_LEGACY=1 only (displayGammaLegacy)
     GLuint gammaProg_ = 0;
     TextureId gammaLut_;
     uint8_t gammaRamp_[256] = {};
@@ -370,8 +370,8 @@ bool GlDevice::init(std::string& error) {
     applyState(state_, true);
     gl::glEnable(GL_SCISSOR_TEST);
     setFrameCap(60);
-    // GD07_GAMMA=0: no display gamma (development aid, the frame as drawn).
-    if (const char* g = SDL_getenv("GD07_GAMMA")) gamma_ = std::strcmp(g, "0") != 0;
+    // The display gamma is the identity (no pass); GD07_GAMMA_LEGACY=1 restores the old ramp.
+    gamma_ = displayGammaLegacy();
     if (gamma_) {
         std::string gammaError;
         if (!initGamma(gammaError)) SDL_Log("render: display gamma off: %s", gammaError.c_str()), gamma_ = false;
@@ -590,6 +590,14 @@ void GlDevice::destroyBuffer(BufferId id) {
 // the press-any-button screen against 01_press_any_button.png: port 16 / 56
 // / 104 / 153 / 200 -> 6 / 43 / 92 / 145 / 193 on the 360, the ramp gives
 // 5.9 / 40.3 / 89.9 / 142.2 / 193.7.]
+bool displayGammaLegacy() {
+    const char* g = SDL_getenv("GD07_GAMMA_LEGACY");
+    return g && std::strcmp(g, "0") != 0;
+}
+
+// GD07_GAMMA_LEGACY=1 only. Superseded by the spec (gd07_output_stage.md,
+// cards 36/60): WT's ramp is the identity and the front buffer is sent as
+// drawn. The old reading below was:
 void displayGammaRamp(uint8_t out[256]) {
     for (int i = 0; i < 256; ++i) {
         const double x = double(4 * i) / 1023.0;
