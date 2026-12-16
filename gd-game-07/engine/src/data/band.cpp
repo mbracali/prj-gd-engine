@@ -1636,6 +1636,8 @@ M4 eulerDeg(const float r[3]) {  // x, then y, then z [I: the order; the face va
 struct Deformed {
     std::vector<M4> skin, rigid;
     std::vector<std::array<float, 3>> pos;
+    std::vector<std::array<double, 3>> pass;  // the scale each bone passes to its children
+    std::vector<std::array<double, 3>> acc;   // each bone's own vertex scale (in its frame)
     std::vector<bool> touched;
 };
 Deformed deformSkeleton(const anim::Skeleton& sk, const std::vector<const Member::BoneTweak*>& tweaks, const anim::Clip* base = nullptr) {
@@ -1644,6 +1646,7 @@ Deformed deformSkeleton(const anim::Skeleton& sk, const std::vector<const Member
     d.skin.resize(n), d.rigid.resize(n), d.pos.resize(n), d.touched.assign(n, false);
     std::vector<M4> bindW(n);
     std::vector<std::array<double, 3>> pass(n);  // the scale the children inherit
+    std::vector<std::array<double, 3>> accs(n, {1, 1, 1});
     // The pose the tweaks go on: the bind pose, else `base`'s first frame
     // (the deform skeleton's _default anim, spec 6).
     std::vector<anim::BonePose> basePose;
@@ -1690,6 +1693,7 @@ Deformed deformSkeleton(const anim::Skeleton& sk, const std::vector<const Member
             }
         std::array<double, 3> acc;
         for (int c = 0; c < 3; ++c) acc[size_t(c)] = (stop ? 1.0 : inherited[size_t(c)]) * own[size_t(c)];
+        accs[i] = acc;
         pass[i] = stop ? std::array<double, 3>{1, 1, 1} : noProp ? inherited : acc;
         if (stop && noProp) pass[i] = {1, 1, 1};
         // The deformed local: the offset scaled by what the parent passes, plus the translation.
@@ -1709,6 +1713,8 @@ Deformed deformSkeleton(const anim::Skeleton& sk, const std::vector<const Member
         A.m[0] = acc[0], A.m[5] = acc[1], A.m[10] = acc[2];
         d.skin[i] = mul(d.rigid[i], mul(A, rigidInverse(bindW[i])));
     }
+    d.pass = std::move(pass);
+    d.acc = std::move(accs);
     return d;
 }
 
@@ -1736,6 +1742,59 @@ void deformVertex(const Deformed& d, const scene::Mesh& mesh, size_t k, std::arr
     }
 }
 
+// Card 45: the tweaks on the main rig (Model::rigTweaks). `sk` is the
+// skeleton the tweaks were posed on (the deform skeleton, or the main rig
+// for the physique), d0 / d its pose without / with them. Every main bone
+// that `sk` also has gets its deform parent's frame relative to its main
+// parent's (the tweak bones between them that the main rig lacks: spec 6
+// "translations and rotations also to the children of each bone in the
+// deform skeleton"), the scale that parent passes (spec 5) and its own
+// translation / rotation, applied after the clips (card 40 item 4).
+void addRigTweaks(Model& model, const anim::Skeleton& sk, const Deformed& d0, const Deformed& d, const std::vector<const Member::BoneTweak*>& tweaks,
+                  bool log, const std::string& who) {
+    const anim::Skeleton& main = *model.skeleton;
+    for (size_t i = 0; i < sk.bones.size(); ++i) {
+        const anim::Bone& b = sk.bones[i];
+        const int mi = main.find(b.name);
+        const int dp = b.parent;
+        if (mi < 0 || dp < 0 || size_t(dp) >= i) continue;
+        const int pd = sk.find(main.bones[size_t(mi)].parentName);
+        if (pd < 0) continue;
+        int a = dp;  // the main parent must be a deform ancestor
+        while (a >= 0 && a != pd) a = sk.bones[size_t(a)].parent;
+        if (a != pd) {
+            if (log) SDL_Log("facerig %s: %s: main parent is not a deform ancestor, left alone", who.c_str(), qbkey::names().get(b.name).c_str());
+            continue;
+        }
+        Model::RigTweak rt;
+        rt.bone = b.name;
+        const M4 G0 = mul(rigidInverse(d0.rigid[size_t(pd)]), d0.rigid[size_t(dp)]);
+        const M4 G1 = mul(rigidInverse(d.rigid[size_t(pd)]), d.rigid[size_t(dp)]);
+        const M4 G0i = rigidInverse(G0);
+        double change = 0;
+        for (int k = 0; k < 12; ++k) rt.g0inv[k] = float(G0i.m[k]), rt.g1[k] = float(G1.m[k]), change = std::max(change, std::fabs(G1.m[k] - G0.m[k]));
+        for (int c = 0; c < 3; ++c) rt.s[c] = float(d.pass[size_t(dp)][size_t(c)]), change = std::max(change, std::fabs(d.pass[size_t(dp)][size_t(c)] - 1.0));
+        for (int c = 0; c < 3; ++c) rt.acc[c] = float(d.acc[i][size_t(c)]), change = std::max(change, std::fabs(d.acc[i][size_t(c)] - 1.0));
+        M4 rot;
+        for (const Member::BoneTweak* t : tweaks)
+            if (t->bone == b.name) {
+                if (t->hasTrans)
+                    for (int c = 0; c < 3; ++c) rt.trans[c] += t->trans[c];
+                if (t->hasRot) rot = mul(rot, eulerDeg(t->rot));
+            }
+        for (int r = 0; r < 3; ++r) {
+            change = std::max(change, double(std::fabs(rt.trans[r])));
+            for (int c = 0; c < 3; ++c) rt.rot[r * 3 + c] = float(rot.m[r * 4 + c]), change = std::max(change, std::fabs(rot.m[r * 4 + c] - (r == c ? 1.0 : 0.0)));
+        }
+        if (change < 1e-6) continue;
+        if (log)
+            SDL_Log("facerig %s: %s (deform parent %s): parent frame moved, scale (%.4f %.4f %.4f), trans (%.5f %.5f %.5f), change %.5f", who.c_str(),
+                    qbkey::names().get(b.name).c_str(), qbkey::names().get(sk.bones[size_t(dp)].name).c_str(), double(rt.s[0]), double(rt.s[1]),
+                    double(rt.s[2]), double(rt.trans[0]), double(rt.trans[1]), double(rt.trans[2]), change);
+        model.rigTweaks.push_back(rt);
+    }
+}
+
 // Spec 6: the face groups posed on the deform skeleton, the deform skins
 // re-skinned from that pose and the change copied onto the parts' own
 // vertices (the same vertex order; meshes matched by material and count);
@@ -1743,8 +1802,14 @@ void deformVertex(const Deformed& d, const scene::Mesh& mesh, size_t k, std::arr
 // children's offsets) and the vertices baked with each bone's scale.
 void applyBoneTweaks(const Disc& disc, const CasArchive& cas, Library& lib, Model& model, const std::string& who) {
     const Member& m = model.member;
+    model.rigTweaks.clear();
     if (m.boneTweaks.empty()) return;
     static const bool log = std::getenv("GD07_FACEDEFORM_LOG") != nullptr;
+    // Card 45: the tweaks also go on the main rig, after the clips (spec 6's
+    // last step; card 40 item 4). GD07_FACE_RIG_LEGACY=1: the bake alone.
+    static const bool rigLegacy = std::getenv("GD07_FACE_RIG_LEGACY") != nullptr;
+    // GD07_FACE_RIG_NOBAKE=1 (development aid): no vertex bake; the rig carries the scale too.
+    static const bool noBake = !rigLegacy && std::getenv("GD07_FACE_RIG_NOBAKE") != nullptr;
     std::vector<const Member::BoneTweak*> face, physique;
     // GD07_FACEDEFORM_DROP=<group>,<group> (development aid, card 35): those face groups left out.
     static const std::string drop = [] {
@@ -1786,6 +1851,38 @@ void applyBoneTweaks(const Disc& disc, const CasArchive& cas, Library& lib, Mode
                 SDL_Log("facedeform %s: deform skeleton %s (%zu bones), default anim %s", who.c_str(), qbkey::names().get(m.deformSkel).c_str(),
                         defSk.bones.size(), defClip ? "found" : "none");
             const Deformed d = deformSkeleton(defSk, face, defClip.get());
+            if (!rigLegacy && model.skeleton) {
+                // The tweak bones the main rig lacks pass on their translations,
+                // rotations and the scale of their children's offsets (card 45:
+                // dropping that scale opened more mouths). GD07_FACE_RIG_NOSCALE=1
+                // (development aid): without their scale.
+                static const bool allScale = std::getenv("GD07_FACE_RIG_NOSCALE") == nullptr;
+                std::vector<Member::BoneTweak> own;
+                own.reserve(face.size());
+                for (const Member::BoneTweak* t : face) {
+                    own.push_back(*t);
+                    if (!allScale && model.skeleton->find(t->bone) < 0) own.back().hasScale = false;
+                }
+                std::vector<const Member::BoneTweak*> rigFace;
+                for (const Member::BoneTweak& t : own) rigFace.push_back(&t);
+                addRigTweaks(model, defSk, deformSkeleton(defSk, {}, defClip.get()), deformSkeleton(defSk, rigFace, defClip.get()), rigFace, log, who);
+            }
+            if (std::getenv("GD07_FACERIG_PROBE") && model.skeleton) {
+                std::vector<int> wc(model.skeleton->bones.size(), 0);
+                for (const Part& part : model.parts)
+                    for (const scene::Mesh& tm : part.scene.meshes)
+                        for (size_t k = 0; k < tm.blendIndices.size(); ++k)
+                            for (int j = 0; j < 3; ++j)
+                                if (k < tm.blendWeights.size() && tm.blendWeights[k][size_t(j)] > 0 && tm.blendIndices[k][size_t(j)] < wc.size())
+                                    ++wc[tm.blendIndices[k][size_t(j)]];
+                for (size_t i = 0; i < defSk.bones.size(); ++i) {
+                    const anim::Bone& b = defSk.bones[i];
+                    const int mi = model.skeleton->find(b.name);
+                    SDL_Log("facerigprobe %s: def %s parent %s | main %s parent %s weights %d", who.c_str(), qbkey::names().get(b.name).c_str(),
+                            qbkey::names().get(b.parentName).c_str(), mi >= 0 ? "yes" : "NO",
+                            mi >= 0 ? qbkey::names().get(model.skeleton->bones[size_t(mi)].parentName).c_str() : "-", mi >= 0 ? wc[size_t(mi)] : -1);
+                }
+            }
             if (log)
                 for (size_t i = 0; i < defSk.bones.size(); ++i)
                     if (d.touched[i]) {
@@ -1797,6 +1894,7 @@ void applyBoneTweaks(const Disc& disc, const CasArchive& cas, Library& lib, Mode
                                 double(d.pos[i][1]), double(d.pos[i][2]));
                     }
             for (Part& part : model.parts) {
+                if (noBake) break;
                 size_t mi = 0;
                 for (; mi < m.meshes.size(); ++mi)
                     if (mi < m.meshParts.size() && m.meshParts[mi] == part.casPart) break;
@@ -1885,6 +1983,7 @@ void applyBoneTweaks(const Disc& disc, const CasArchive& cas, Library& lib, Mode
     }
     if (!physique.empty() && model.skeleton) {
         const Deformed d = deformSkeleton(*model.skeleton, physique);
+        if (!rigLegacy) addRigTweaks(model, *model.skeleton, deformSkeleton(*model.skeleton, {}), d, physique, log, who);
         auto sk = std::make_shared<anim::Skeleton>(*model.skeleton);
         for (size_t i = 0; i < sk->bones.size(); ++i) {
             anim::Bone& b = sk->bones[i];
@@ -1899,6 +1998,7 @@ void applyBoneTweaks(const Disc& disc, const CasArchive& cas, Library& lib, Mode
             b.invBind[15] = 1;
         }
         for (Part& part : model.parts) {
+            if (noBake) break;
             if (part.casPart && isInstrumentPart(part.casPart)) continue;
             for (scene::Mesh& tm : part.scene.meshes)
                 for (size_t k = 0; k < tm.positions.size(); ++k) deformVertex(d, tm, k, tm.positions[k], k < tm.normals.size() ? &tm.normals[k] : nullptr);
@@ -1908,8 +2008,11 @@ void applyBoneTweaks(const Disc& disc, const CasArchive& cas, Library& lib, Mode
                 const int i = sk->find(t->bone);
                 if (i < 0) SDL_Log("facedeform %s: physique bone %s is not in the skeleton", who.c_str(), qbkey::names().get(t->bone).c_str());
             }
-        model.mergedSkeleton = sk;
-        model.skeleton = sk.get();
+        // Card 45: the bind stays; the animator moves the bones (rigTweaks).
+        if (rigLegacy) {
+            model.mergedSkeleton = sk;
+            model.skeleton = sk.get();
+        }
     }
 }
 

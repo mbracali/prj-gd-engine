@@ -5,6 +5,7 @@
 #include <cstdlib>
 
 #include <algorithm>
+#include <map>
 #include <set>
 #include <unordered_map>
 #include <cmath>
@@ -434,6 +435,37 @@ bool Animator::init(const Setup& s, std::string& error) {
     const bool noteAnims = model_->member.gh4 && !noteLegacy;
     drumNotes_ = noteAnims && role_ == band::Role::Drummer;
     rig_.init(*model_->skeleton);
+    rigTweaks_.clear();
+    for (const band::Model::RigTweak& t : model_->rigTweaks)
+        if (const int b = rig_.find(t.bone); b >= 0) rigTweaks_.emplace_back(b, &t);
+    static const bool keepBind = std::getenv("GD07_FACE_RIG_KEEPBIND") != nullptr;  // development aid: the file's inverse binds
+    static const bool noBake = std::getenv("GD07_FACE_RIG_NOBAKE") != nullptr;  // development aid: the rig scales the vertices
+    if (!rigTweaks_.empty() && noBake) {
+        for (const auto& [b, t] : rigTweaks_)
+            for (int r = 0; r < 3; ++r)
+                for (int c = 0; c < 4; ++c) rig_.invBind[size_t(b)].m[r * 4 + c] *= t->acc[r];
+    } else if (!rigTweaks_.empty() && !keepBind) {
+        // invBind' = invBind x W(bind) x W(tweaked bind)^-1: identity skin at the tweaked bind.
+        Pose tb = rig_.bind;
+        applyRigTweaks(tb);
+        std::vector<Mat34> w0, w1;
+        worldOf(rig_, rig_.bind, w0);
+        worldOf(rig_, tb, w1);
+        for (size_t b = 0; b < rig_.size(); ++b) {
+            const float* a = w1[b].m;
+            const float c00 = a[5] * a[10] - a[6] * a[9], c01 = a[2] * a[9] - a[1] * a[10], c02 = a[1] * a[6] - a[2] * a[5];
+            const float det = a[0] * c00 + a[4] * c01 + a[8] * c02;
+            if (std::fabs(det) < 1e-12f) continue;
+            const float k = 1.0f / det;
+            Mat34 inv;
+            float* r = inv.m;
+            r[0] = c00 * k, r[1] = c01 * k, r[2] = c02 * k;
+            r[4] = (a[6] * a[8] - a[4] * a[10]) * k, r[5] = (a[0] * a[10] - a[2] * a[8]) * k, r[6] = (a[2] * a[4] - a[0] * a[6]) * k;
+            r[8] = (a[4] * a[9] - a[5] * a[8]) * k, r[9] = (a[1] * a[8] - a[0] * a[9]) * k, r[10] = (a[0] * a[5] - a[1] * a[4]) * k;
+            for (int i = 0; i < 3; ++i) r[i * 4 + 3] = -(r[i * 4] * a[3] + r[i * 4 + 1] * a[7] + r[i * 4 + 2] * a[11]);
+            rig_.invBind[b] = mmul(rig_.invBind[b], mmul(w0[b], inv));
+        }
+    }
     rng_ = 0x6A09E667F3BCC908ull ^ (uint64_t(s.seed) << 17) ^ s.seed;
     fretbars_ = s.chart->fretbars;
     const Globals& g = *g_;
@@ -1430,6 +1462,56 @@ ElbowStats& elbowStats() {
 
 void Animator::evaluate(double ms, std::vector<Mat34>& world, std::vector<Mat34>& skin) const {
     evaluateImpl(ms, world, skin, true);
+    // Development aid, GD07_MOUTHLOG=1 (card 45): the mouth's opening, mm:
+    // the upper lip's lowest vertex (most weight on Bone_Lip_Upper_Mid) over
+    // the lower lip's highest (Bone_Lip_Lower_Mid), skinned, in the head's
+    // frame (+z up); and the same at the bind (the mesh as built).
+    static const bool mouthLog = std::getenv("GD07_MOUTHLOG") != nullptr;
+    if (mouthLog && model_ && model_->member.gh4) {
+        struct ML {
+            int head = -1, up = -1, lo = -1;
+            Vec pu, pl;
+            double last = -1e18;
+            bool init = false;
+        };
+        static std::map<std::pair<const Animator*, const band::Model*>, ML> mls;
+        ML& L = mls[{this, model_}];
+        if (!L.init) {
+            L.init = true;
+            L.head = rig_.find(K("Bone_Head"));
+            const int bu = rig_.find(K("Bone_Lip_Upper_Mid")), bl = rig_.find(K("Bone_Lip_Lower_Mid"));
+            float zu = 1e9f, zl = -1e9f;
+            if (L.head >= 0 && bu >= 0 && bl >= 0 && !model_->parts.empty()) {
+                std::vector<Mat34> bw;
+                worldOf(rig_, rig_.bind, bw);
+                const Mat34& H = bw[size_t(L.head)];
+                for (const scene::Mesh& m : model_->parts.front().scene.meshes)
+                    for (size_t k = 0; k < m.positions.size() && k < m.blendIndices.size() && k < m.blendWeights.size(); ++k) {
+                        const int b = m.blendIndices[k][0];
+                        if (m.blendWeights[k][0] < 0.6f || (b != bu && b != bl)) continue;
+                        const Vec p{m.positions[k][0], m.positions[k][1], m.positions[k][2]};
+                        // In the head's frame (the bind world is rigid).
+                        const Vec d = vsub(p, posOf(H));
+                        const float hz = H.m[2] * d.x + H.m[6] * d.y + H.m[10] * d.z, hx = H.m[0] * d.x + H.m[4] * d.y + H.m[8] * d.z;
+                        if (std::fabs(hx) > 0.006f) continue;
+                        if (b == bu && hz < zu) zu = hz, L.pu = p, L.up = b;
+                        if (b == bl && hz > zl) zl = hz, L.pl = p, L.lo = b;
+                    }
+                if (L.up >= 0 && L.lo >= 0)
+                    SDL_Log("mouthlog %p: bind gap %.2f mm", static_cast<const void*>(model_), double(zu - zl) * 1000.0);
+            }
+        }
+        if (L.up >= 0 && L.lo >= 0 && size_t(L.head) < world.size() && std::fabs(ms - L.last) >= 100) {
+            L.last = ms;
+            const Mat34& H = world[size_t(L.head)];
+            auto hz = [&](const Vec& p) {
+                const Vec d = vsub(p, posOf(H));
+                return H.m[2] * d.x + H.m[6] * d.y + H.m[10] * d.z;
+            };
+            const float g = hz(xform(skin[size_t(L.up)], L.pu)) - hz(xform(skin[size_t(L.lo)], L.pl));
+            SDL_Log("mouthlog %p: t %.0f gap %.2f mm", static_cast<const void*>(model_), ms, double(g) * 1000.0);
+        }
+    }
     // Development aid, GD07_NOTELOG=1 (card 30): per member and song second,
     // the note anims' share of the palms' motion (the final palms with vs
     // without the strum / fret / finger nodes: mean offset and its path, cm),
@@ -1493,6 +1575,9 @@ void Animator::evaluateImpl(double ms, std::vector<Mat34>& world, std::vector<Ma
     }
     static const bool noFace = std::getenv("GD07_NO_FACE") != nullptr;  // development aid: the bind face
     if (!noFace) evalNode(rig_, face_, ms, pose, false, tmp);
+    // tweakbones: the CAS face / physique tweaks on top of the face and body
+    // clips (card 40 item 4), before the female difference, IK and constraints.
+    applyRigTweaks(pose);
     if (guitarLike() && noteNodes) {
         if (model_->member.gh4) {
             evalDelta(rig_, leftArm_, ms, fretMod_.at(ms), pose, tmp);
@@ -1707,6 +1792,25 @@ void Animator::evaluateImpl(double ms, std::vector<Mat34>& world, std::vector<Ma
     }
     skin.resize(world.size());
     for (size_t b = 0; b < world.size(); ++b) skin[b] = mmul(world[b], rig_.invBind[b]);
+}
+
+void Animator::applyRigTweaks(Pose& pose) const {
+    for (const auto& [b, t] : rigTweaks_) {
+        Mat34 g0i, g1;
+        std::copy(t->g0inv, t->g0inv + 12, g0i.m);
+        std::copy(t->g1, t->g1 + 12, g1.m);
+        // The bone in its deform parent's frame, tweaked: the offset scaled
+        // by what the parent passes plus the translation, the rotation turned.
+        Mat34 L = mmul(g0i, matOf(pose[size_t(b)]));
+        Mat34 T = L;
+        for (int r = 0; r < 3; ++r) {
+            for (int c = 0; c < 3; ++c) T.m[r * 4 + c] = L.m[r * 4] * t->rot[c] + L.m[r * 4 + 1] * t->rot[3 + c] + L.m[r * 4 + 2] * t->rot[6 + c];
+            T.m[r * 4 + 3] = t->s[r] * L.m[r * 4 + 3] + t->trans[r];
+        }
+        const Mat34 X = mmul(g1, T);
+        pose[size_t(b)].q = rotOf(X);
+        pose[size_t(b)].t = posOf(X);
+    }
 }
 
 // hero_ConstraintBones [C data: the types, bones, targets and amounts; I: the

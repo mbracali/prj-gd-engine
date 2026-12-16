@@ -367,6 +367,11 @@ private:
     void drumPlay(uint32_t clip, double t, float blend, float speed, bool loop, int step);
     std::vector<double> noteLogHits_;  // GD07_NOTELOG: the chart's hits
     void evaluateImpl(double ms, std::vector<Mat34>& world, std::vector<Mat34>& skin, bool noteNodes) const;
+    // Card 45: the CAS bone tweaks (band::Model::rigTweaks) on the posed
+    // bones, after the face / body clips; the inverse binds were rebuilt
+    // from the tweaked bind pose, so the baked mesh shows as baked at bind.
+    std::vector<std::pair<int, const band::Model::RigTweak*>> rigTweaks_;
+    void applyRigTweaks(Pose& pose) const;
 };
 
 }  // namespace bandanim

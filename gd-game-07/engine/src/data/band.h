@@ -220,6 +220,24 @@ struct Model {
     std::shared_ptr<const anim::Skeleton> mergedSkeleton;
     std::vector<Part> parts;  // body first, then the instrument
     std::unordered_map<uint32_t, gh3tex::Texture> textures;
+    // gh4 CAS bone tweaks on the main rig (docs/spec/gd07_face_deform.md 5-7,
+    // docs/spec/gd07_cas_hair_mouth.md card 40 item 4): applied to the posed
+    // bones every frame after the face / body clips (render/band_anim.cpp).
+    // A main bone b's local L (to its main parent) becomes
+    // G1 * tweak(G0^-1 * L): G0 / G1 its deform-skeleton parent's frame,
+    // relative to b's main parent's, before / after the tweaks (the tweak
+    // bones the main rig lacks: Bone_Scale_*, Bone_Trans_*, Bone_Rot_*);
+    // tweak: the offset scaled by `s` (the scale the parent passes) plus
+    // `trans`, the rotation times `rot`. Column-vector 3x4 rows.
+    // Empty with GD07_FACE_RIG_LEGACY=1 (card 29's bake alone).
+    struct RigTweak {
+        uint32_t bone = 0;
+        float g0inv[12] = {1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0}, g1[12] = {1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0};
+        float s[3] = {1, 1, 1}, trans[3] = {0, 0, 0};
+        float rot[9] = {1, 0, 0, 0, 1, 0, 0, 0, 1};
+        float acc[3] = {1, 1, 1};  // the bone's vertex scale (GD07_FACE_RIG_NOBAKE only)
+    };
+    std::vector<RigTweak> rigTweaks;  // face first, then the physique
     ClipMap clips;  // the body pak's and anims pak's, then perm_anims and the song's
     const anim::Clip* clip(uint32_t key) const {
         auto it = clips.find(key);
