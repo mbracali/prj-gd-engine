@@ -261,6 +261,9 @@ struct SongLibrary::Impl {
             s.key = d->gameId + "/" + ss[i].id;
             s.title = ss[i].name.empty() ? ss[i].id : ss[i].name;
             s.artist = ss[i].artist;
+            if constexpr (requires { ss[i].album; ss[i].year; }) s.album = ss[i].album, s.year = ss[i].year;
+            // A disc's own album art (SongLibrary::cover), when the reader has some.
+            if constexpr (requires { disc.hasAlbumArt(int(i)); }) s.hasDiscArt = disc.hasAlbumArt(int(i));
             s.discIndex = discIndex;
             s.songIndex = int(i);
             out.push_back(std::move(s));
@@ -369,8 +372,56 @@ std::vector<SongInfo> SongLibrary::songs() const {
 int SongLibrary::revision() const { return const_cast<SongLibrary*>(this)->impl()->rev; }
 bool SongLibrary::scanning() const { return const_cast<SongLibrary*>(this)->impl()->scanning; }
 
-// No reader exposes album art yet: the UI draws a generated sleeve.
-bool SongLibrary::cover(const std::string&, int, CoverPixels&) { return false; }
+// A song's album art from its disc (Rock Band's reader: songs/<x>/gen/<x>_keep.png_xbox;
+// Rock Band 1's own disc has none, its downloads and later discs do),
+// scaled to `size` x `size`. False when its disc has none: the UI then draws a
+// generated sleeve. Called off the UI thread (the cover wall's loader).
+bool SongLibrary::cover(const std::string& key, int size, CoverPixels& out) {
+    auto im = impl();
+    std::shared_ptr<DiscSrc> d;
+    int index = -1;
+    {
+        std::lock_guard<std::mutex> lk(im->m);
+        for (const auto& s : im->songs)
+            if (s.key == key) {
+                if (!s.hasDiscArt) return false;
+                if (s.discIndex >= 0 && s.discIndex < int(im->discs.size())) d = im->discs[size_t(s.discIndex)];
+                index = s.songIndex;
+                break;
+            }
+    }
+    if (!d) return false;
+    int w = 0, h = 0;
+    std::vector<uint8_t> rgba;
+    {
+        std::lock_guard<std::mutex> lk(d->m);
+        if (!d->rb1 || !d->rb1->albumArt(index, w, h, rgba)) return false;
+    }
+    if (size <= 0 || (w == size && h == size)) {
+        out.w = w, out.h = h, out.rgba = std::move(rgba);
+        return true;
+    }
+    // Bilinear to size x size (the art is square, 256 px on Rock Band's disc).
+    out.w = out.h = size;
+    out.rgba.assign(size_t(size) * size_t(size) * 4, 0);
+    for (int y = 0; y < size; ++y) {
+        const float fy = std::max(0.f, (float(y) + 0.5f) * float(h) / float(size) - 0.5f);
+        const int y0 = std::min(h - 1, int(fy)), y1 = std::min(h - 1, y0 + 1);
+        const float ty = fy - float(y0);
+        for (int x = 0; x < size; ++x) {
+            const float fx = std::max(0.f, (float(x) + 0.5f) * float(w) / float(size) - 0.5f);
+            const int x0 = std::min(w - 1, int(fx)), x1 = std::min(w - 1, x0 + 1);
+            const float tx = fx - float(x0);
+            for (int k = 0; k < 4; ++k) {
+                auto at = [&](int xx, int yy) { return float(rgba[(size_t(yy) * size_t(w) + size_t(xx)) * 4 + size_t(k)]); };
+                const float top = at(x0, y0) + (at(x1, y0) - at(x0, y0)) * tx;
+                const float bot = at(x0, y1) + (at(x1, y1) - at(x0, y1)) * tx;
+                out.rgba[(size_t(y) * size_t(size) + size_t(x)) * 4 + size_t(k)] = uint8_t(top + (bot - top) * ty + 0.5f);
+            }
+        }
+    }
+    return true;
+}
 
 std::unique_ptr<SongAudio> SongLibrary::openAudio(const std::string& key) {
     auto im = impl();

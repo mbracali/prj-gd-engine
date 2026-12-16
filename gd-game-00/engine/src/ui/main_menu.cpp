@@ -299,6 +299,7 @@ public:
                 if (!pointInQuad(m, a, b, c, d)) continue;
                 if (lv < active) {
                     if (p.clicked) {
+                        sfx(Sfx::Back);
                         while (int(path_.size()) - 1 > lv) path_.pop_back();
                         n->sel = int(i);
                         kick_ = -1;
@@ -306,6 +307,7 @@ public:
                     return;
                 }
                 if (n->sel != int(i)) {
+                    sfx(int(i) < n->sel ? Sfx::Up : Sfx::Down);  // hovering an option (owner 12-16)
                     n->sel = int(i);
                     tick_ = 1;
                 }

@@ -38,6 +38,8 @@ struct SongInfo {
     std::string id;  // e.g. "yyz"
     std::string name;
     std::string artist;
+    std::string album;  // (album_name ...), may be empty
+    int year = 0;       // (year_released ...), 0 when unknown
     SongAudio audio;                     // (song ...)
     std::optional<SongAudio> coopAudio;  // (song_coop ...), 17 songs
     // Practice (songs.dta): (practice_speeds (100 85 65 50)) [C data]; empty

@@ -6,7 +6,7 @@ comes from a game. 44.1 kHz, 16-bit stereo WAV, loaded at start by
 
 | File (`gd00_sfx_*.wav`) | Played when |
 |---|---|
-| menu_up / menu_down | moving up (left) / down (right); changing a value |
+| menu_up / menu_down | moving up (left) / down (right), the mouse onto another option; changing a value |
 | menu_select_1 | opening a submenu or a panel, choosing, toggling |
 | menu_select_2 | back, close, cancel |
 | menu_confirm_1 | APPLY in the Enhanced menu |

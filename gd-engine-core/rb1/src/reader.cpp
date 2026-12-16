@@ -7,11 +7,13 @@
 #include "gd/core/rb1/reader.h"
 
 #include <algorithm>
+#include <cctype>
 #include <string>
 
 #include "audio/vorbis_stream.h"
 #include "data/game_data.h"
 #include "data/midi.h"
+#include "data/xbox_bitmap.h"
 #include "game/chart.h"
 #include "game/song_db.h"
 
@@ -49,7 +51,35 @@ struct Disc::Impl {
     std::unique_ptr<GameData> data;
     std::vector<SongInfo> infos;
     std::vector<SongMeta> meta;
+    std::vector<std::string> art;  // per song: its album art's archive path, "" for none
 };
+
+namespace {
+
+// Each song's album art, found once at open: a texture in the song's folder
+// (songs/<x>/gen/<x>_keep.png_xbox), a "_keep" one first. Rock Band 1's own
+// disc has none (album art came with Rock Band 2 and the downloadable songs):
+// then every entry stays empty.
+std::vector<std::string> findAlbumArt(const GameData& data, const std::vector<SongInfo>& infos) {
+    std::vector<std::string> dirs(infos.size()), art(infos.size());
+    for (size_t i = 0; i < infos.size(); ++i) {
+        std::string d = infos[i].audio.midiPath;
+        d = d.substr(0, d.rfind('/') == std::string::npos ? 0 : d.rfind('/') + 1);
+        for (char& c : d) c = char(std::tolower((unsigned char)c));
+        dirs[i] = d;  // "songs/<x>/", "" when unknown
+    }
+    for (const std::string& p : data.paths()) {
+        if (p.size() < 10 || (p.compare(p.size() - 9, 9, ".png_xbox") != 0 && p.compare(p.size() - 9, 9, ".bmp_xbox") != 0))
+            continue;
+        for (size_t i = 0; i < dirs.size(); ++i)
+            if (!dirs[i].empty() && p.compare(0, dirs[i].size(), dirs[i]) == 0 &&
+                (art[i].empty() || p.find("_keep") != std::string::npos))
+                art[i] = p;
+    }
+    return art;
+}
+
+}  // namespace
 
 Disc::Disc(std::unique_ptr<Impl> impl) : impl_(std::move(impl)) {}
 Disc::~Disc() = default;
@@ -64,6 +94,8 @@ std::unique_ptr<Disc> Disc::open(const std::string& discPath) {
             m.id = s.id;
             m.name = s.name;
             m.artist = s.artist;
+            m.album = s.album;
+            m.year = s.year;
             m.venue = s.venue;
             m.animTempo = s.animTempo;
             m.pans = s.audio.pans;
@@ -79,6 +111,11 @@ std::unique_ptr<Disc> Disc::open(const std::string& discPath) {
         return nullptr;  // not a readable Rock Band 1 disc
     }
     if (impl->infos.empty()) return nullptr;
+    try {
+        impl->art = findAlbumArt(*impl->data, impl->infos);
+    } catch (...) {
+        impl->art.assign(impl->infos.size(), std::string());
+    }
     return std::unique_ptr<Disc>(new Disc(std::move(impl)));
 }
 
@@ -126,6 +163,19 @@ std::unique_ptr<AudioStream> Disc::openAudio(int index) const {
         return std::make_unique<VorbisAudioStream>(impl_->data->read(impl_->infos[size_t(index)].audio.moggPath));
     } catch (...) {
         return nullptr;
+    }
+}
+
+bool Disc::hasAlbumArt(int index) const {
+    return index >= 0 && index < int(impl_->art.size()) && !impl_->art[size_t(index)].empty();
+}
+
+bool Disc::albumArt(int index, int& width, int& height, std::vector<uint8_t>& rgba) const {
+    if (!hasAlbumArt(index)) return false;
+    try {
+        return decodeXboxBitmap(impl_->data->read(impl_->art[size_t(index)]), width, height, rgba);
+    } catch (...) {
+        return false;
     }
 }
 

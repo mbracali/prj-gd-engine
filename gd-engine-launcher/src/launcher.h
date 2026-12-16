@@ -56,6 +56,10 @@ private:
         int focus = 0;
         bool open = false;
     };
+    // The option under the pointer (the hover sound); kNoHover: none.
+    static constexpr int kNoHover = -1000;
+    int hoverRow_ = kNoHover, hoverCol_ = kNoHover;
+    float hoverY_ = 0;
     struct Hit {
         gfx::Rect r;
         int row, col;  // a row's button (col >= 0) or the row (col -1); row -1: a dialog button (col)

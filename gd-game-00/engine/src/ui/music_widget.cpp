@@ -6,6 +6,7 @@
 #include <cmath>
 #include <cstdint>
 #include <cstdio>
+#include <future>
 #include <vector>
 
 #include "app/app.h"
@@ -99,6 +100,7 @@ public:
     ~Jukebox() override {
         // Leaving the main menu: fade the music out (it resumes with the next menu).
         MusicPlayer::get().setPaused(true);
+        if (gfx_ && art_.valid()) gfx_->destroyImage(art_);
     }
 
     void update(App& app, float dt, const Rect& r) override {
@@ -125,6 +127,14 @@ public:
                 if (s.key == key) info_ = s;
             marquee_ = 0;
             songChange_ = 0;
+            // The disc's own album art (Rock Band), loaded off the UI thread.
+            artWanted_ = info_.hasDiscArt;
+            if (artWanted_)
+                artJob_ = std::async(std::launch::async, [key] {
+                    CoverPixels p;
+                    SongLibrary::get().cover(key, 256, p);
+                    return p;
+                });
         }
         songChange_ = std::min(1.f, songChange_ + dt * 2.5f);
         playing_ = !key.empty() && !mp.paused();
@@ -149,7 +159,17 @@ public:
         }
     }
 
-    void prepare(App&) override {}
+    void prepare(App& app) override {
+        Gfx& g = app.gfx();
+        gfx_ = &g;
+        if (!artWanted_ && art_.valid()) g.destroyImage(art_);
+        if (artJob_.valid() && artJob_.wait_for(std::chrono::seconds(0)) == std::future_status::ready) {
+            CoverPixels p = artJob_.get();
+            if (art_.valid()) g.destroyImage(art_);
+            if (artWanted_ && p.w > 0 && p.rgba.size() >= size_t(p.w) * size_t(p.h) * 4)
+                art_ = g.createImage(p.w, p.h, p.rgba.data(), true);
+        }
+    }
 
     void draw(Gfx& g, const Rect& r, float a) override {
         if (a <= 0.001f) return;
@@ -297,6 +317,11 @@ private:
         // the sleeve
         g.glow(x, y, s, s, 4, 12, Color(0, 0, 0, 0.6f * a));
         g.rectGradient(x, y, s, s, mul(lerp(base, kCream, 0.08f), a), mul(lerp(base, kInk, 0.25f), a));
+        if (art_.valid()) {  // the disc's own album art (Rock Band)
+            g.image(art_, x, y, s, s, Color(1, 1, 1, a));
+            g.rect(x, y, s, 1, Color(1, 1, 1, 0.12f * a));
+            return;
+        }
         g.rect(x + 8, y + 8, 3, s - 16, Color(1, 1, 1, 0.10f * a));  // a printed stripe
         g.pushClip(x, y, s, s);
         // title: bold caps, as large as fits in 3 lines
@@ -406,6 +431,10 @@ private:
     int rev_ = -1, count_ = 0;
     bool autoStart_ = true, playing_ = false, resumeOnShow_ = true;
     std::string shownKey_;
+    Image art_;  // the shown song's album art, when its disc has some
+    std::future<CoverPixels> artJob_;
+    bool artWanted_ = false;
+    Gfx* gfx_ = nullptr;
     SongInfo info_;
     float sleeve_ = 164, sleeveX_ = 0, sleeveY_ = 0, textX_ = 0;
     Button prev_, play_, next_, go_;

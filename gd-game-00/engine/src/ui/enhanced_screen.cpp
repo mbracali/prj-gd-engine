@@ -513,7 +513,8 @@ private:
             if (p.x >= b.x && p.x <= b.x + b.w && p.y >= b.y + 8 && p.y < b.y + b.h - 8)
                 hit = int((p.y - b.y - 8) / kDdRowH);
             if (hit >= int(o.choices.size())) hit = -1;
-            if (hit >= 0 && p.moved && o.choices[size_t(hit)].built) ddFocus_ = hit;
+            if (hit >= 0 && p.moved && o.choices[size_t(hit)].built && hit != ddFocus_)
+                sfx(hit < ddFocus_ ? Sfx::Up : Sfx::Down), ddFocus_ = hit;
             if (p.clicked) {
                 if (hit >= 0) pickDropdown(hit);
                 else if (!(p.x >= b.x && p.x <= b.x + b.w && p.y >= b.y && p.y <= b.y + b.h)) dd_ = false;
@@ -529,6 +530,7 @@ private:
             if (!rows_[i].header && p.y >= y && p.y <= y + rows_[i].h) hit = int(i);
         }
         if (hit < 0) return;
+        if ((p.moved || p.clicked) && hit != sel_) sfx(hit < sel_ ? Sfx::Up : Sfx::Down);  // hovering an option (owner 12-16)
         if (p.moved || p.clicked) setSel(hit);
         if (!p.clicked) return;
         const Option& o = opt(hit);

@@ -683,6 +683,15 @@ void Launcher::runScript() {
         auto& games = catalog_.games();
         for (size_t i = 0; i < games.size(); ++i)
             if (games[i].id == st.arg) focusRow_ = int(i), focusCol_ = kPlay, activate(int(i), kPlay);
+    } else if (st.cmd == "mouse") {  // the pointer moves to x,y (window points): hover
+        float x = 0, y = 0;
+        if (std::sscanf(st.arg.c_str(), "%f,%f", &x, &y) == 2) {
+            SDL_Event ev{};
+            ev.type = SDL_EVENT_MOUSE_MOTION;
+            ev.motion.windowID = SDL_GetWindowID(window_);
+            ev.motion.x = x, ev.motion.y = y;
+            SDL_PushEvent(&ev);
+        }
     } else if (st.cmd == "discdir") {  // as if this folder was chosen in the disc folders dialog
         std::lock_guard<std::mutex> g(pickedLock_);
         picked_.emplace_back(kFolderPick, st.arg);
@@ -843,6 +852,17 @@ void Launcher::handle(const SDL_Event& e) {
                 mouseUsed_ = true;
             }
             break;
+        }
+        if (e.type == SDL_EVENT_MOUSE_MOTION) {
+            // The menu sound when the pointer comes onto another option or
+            // button (owner 12-16): up / down by where it is.
+            const Hit* over = nullptr;
+            for (auto it = hits_.rbegin(); it != hits_.rend() && !over; ++it)
+                if (it->r.contains(mx, my)) over = &*it;
+            if (over && (over->row != hoverRow_ || over->col != hoverCol_))
+                sounds_.play(hoverRow_ != kNoHover && over->r.y + over->r.h / 2 < hoverY_ ? UiSound::Up : UiSound::Down);
+            if (over) hoverRow_ = over->row, hoverCol_ = over->col, hoverY_ = over->r.y + over->r.h / 2;
+            else hoverRow_ = hoverCol_ = kNoHover;
         }
         if (click && !dialog_.open) {
             if (vThumb_.w > 0 && vThumb_.contains(mx, my)) {
