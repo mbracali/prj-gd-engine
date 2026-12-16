@@ -1204,6 +1204,11 @@ universal launcher, not released on its own.
 | GD07-034 | Bugfix | ✅ | Male rockers all share the same face (CAS face deforms) (owner 12-15 r4) | gd-game-07/agents/LIST.md | Wave 13 12-15 |
 | GD07-035 | Bugfix | ✅ | Guitarist's hands not moving (owner 12-15 r4) | gd-game-07/agents/LIST.md | Wave 13 12-15 |
 | GD07-036 | Bugfix | ✅ | Drummer drums when no song plays / doesn't follow the song (owner 12-15 r4) | gd-game-07/agents/LIST.md | Wave 13 12-15 |
+| GD07-037 | Bugfix | ✅ | Create-a-Rocker: gender rows, part lists, live part swaps, genre preview, head camera, skin wheel, tattoo pose, labels (audit A01-A04, A10-A12, A18, A20, A21) (owner 12-16 r5) | gd-game-07/agents/LIST.md | Wave 13 12-16 |
+| GD07-038 | Bugfix | ✅ | Premade rockers: hair colours (Izzy, Johnny), Matty's shirt blotches (back-face cull), extra locked rockers hidden rule found (our Glitches unlock all) (owner 12-16 r5) | gd-game-07/agents/LIST.md | Wave 13 12-16 |
+| GD07-039 | Bugfix | 🟡 | Rockers' mouths show teeth: Johnny/Matty/Clive fixed (face tweaks on the rig); Lars and Eddie still open some frames (owner 12-16 r5) | gd-game-07/agents/LIST.md | Wave 13 12-16 |
+| GD07-040 | Bugfix | 🟡 | Rocker brightness 28-31% dark in lit areas: every input matches the original's rules; needs ground truth (Xenia build with GPU trace) (owner 12-16 r5) | gd-game-07/agents/LIST.md | Wave 13 12-16 |
+| GD07-041 | Bugfix | ❌ | Create-a-Rocker leftovers: Axe Smith shows no rocker/guitar (A05), Shape list layout (A19), skin wheel position/rotation (owner 12-16 r5) | gd-game-07/agents/LIST.md | Wave 13 12-16 |
 2 (Xbox 360)
 
 | ID | Class | Status | Item | Notes | From |

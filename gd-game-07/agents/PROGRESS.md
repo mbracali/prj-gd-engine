@@ -6,6 +6,7 @@
 - 12-15 round 2: gameplay ~60 fps at 1080p (was 6-9, VRAM); controller kinds from the Gamepads menu; menu DOF blur; screen-space light flares; selftest PASS. Next: GD07-026 lamp halos (Blocked), rocker skin, core staging fix GD07-027, walk key bot timing.
 - 12-15 round 3: drummer drums (Dammit); gig poster close-up art; premade rockers' face paint/tattoos/faces/skin+clothing colours/makeup; Pandora's tights (poly removal). Blocked: self-shadow direction (menus), zoomed menu not reproduced.
 - 12-15 round 4: each premade rocker has his own face shape; drummer plays from the drum chart (idle before the first note); guitarist/bassist hands fret and strum with the notes. Blocked: self-shadows (rocker lighting ~30% darker than the original).
+- 12-16 round 5 (characters + lights runs): Create-a-Rocker works (head camera, live part swaps, genre preview, lists, skin wheel, tattoo pose); hair colours; Matty's shirt; most mouths closed; Select Your Rocker colour glow back; career cash pays the right difficulty. Blocked: rocker brightness (needs GPU-trace ground truth), self-shadow direction.
 
 - Done (12 cards, all committed, CHANGES.md): Career plays end to end from a fresh profile (gig starts its song #207,
   win -> breakdown/cash/magazine/sponsor/posters or next gig song, real breakdown stats, one sponsor screen);
