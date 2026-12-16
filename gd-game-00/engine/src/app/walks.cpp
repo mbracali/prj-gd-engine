@@ -15,6 +15,7 @@ namespace {
 struct Step {
     float delay;
     Action action;
+    float x = -1, y = -1;  // action None: a mouse click at this canvas point
 };
 using A = Action;
 const std::map<std::string, std::vector<Step>>& walks() {
@@ -27,6 +28,8 @@ const std::map<std::string, std::vector<Step>>& walks() {
         {"graphics", {{1.0f, A::Down}, {0.2f, A::Down}, {0.2f, A::Down}, {0.2f, A::Down}, {0.3f, A::Confirm},
                       {0.8f, A::Down}, {0.2f, A::Confirm}}},
         {"back", {{1.0f, A::Confirm}, {0.9f, A::Back}}},
+        // mouse: Career, then Select a band, then Jam session (a panel opened from a click)
+        {"click_career", {{1.5f, A::None, 300, 375}, {1.0f, A::None, 700, 370}, {1.0f, A::None, 700, 380}}},
         // Options > Graphics, then AI Upscaling's dropdown / the first mode applied
         {"graphics_dropdown", {{1.0f, A::Down}, {0.2f, A::Down}, {0.2f, A::Down}, {0.2f, A::Down}, {0.3f, A::Confirm},
                                {0.8f, A::Down}, {0.2f, A::Confirm}, {0.9f, A::Down}, {0.1f, A::Down}, {0.1f, A::Down},
@@ -57,7 +60,9 @@ void updateWalk(App& app, float dt) {
     g_timer += dt;
     if (g_timer >= g_steps[g_next].delay) {
         g_timer = 0;
-        app.send(g_steps[g_next++].action);
+        const Step& s = g_steps[g_next++];
+        if (s.action == A::None) app.injectClick(s.x, s.y);
+        else app.send(s.action);
     }
 }
 

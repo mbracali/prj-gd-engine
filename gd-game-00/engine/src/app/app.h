@@ -58,6 +58,13 @@ public:
     // Sends an action as if a button was pressed (legend clicks, walks).
     void send(Action a);
     const LaunchOptions& options() const { return opt_; }
+    // Walks / tests: a mouse click at a canvas point (as SDL's events would make it).
+    void injectClick(float x, float y) {
+        pointer_.x = x, pointer_.y = y;
+        pointer_.visible = pointer_.moved = pointer_.clicked = true;
+        pointer_.touch = false;
+        pointerIdle_ = 0;
+    }
     void quit() { running_ = false; }
     // Back pressed on the main menu's root: three presses within 1.6 s quit.
     void rootBack();
@@ -91,6 +98,11 @@ private:
     Gfx gfx_;
     Frame frame_;
     std::vector<std::unique_ptr<Screen>> screens_;
+    // push / pop from inside a screen (a click handled in update, an action)
+    // wait here until no loop runs over screens_ (applyScreenChanges).
+    std::vector<std::unique_ptr<Screen>> pendingPush_;
+    int pendingPops_ = 0;
+    void applyScreenChanges();
     Pointer pointer_;
     float pointerIdle_ = 0;
     float time_ = 0;

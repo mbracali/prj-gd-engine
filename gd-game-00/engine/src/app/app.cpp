@@ -128,10 +128,18 @@ PostParams App::postParams() const {
 
 // ---------------------------------------------------------------- screens
 
-void App::push(std::unique_ptr<Screen> s) { screens_.push_back(std::move(s)); }
+// Deferred: a screen may push or pop from its own update / onAction, while a
+// loop runs over screens_ (changing the vector there crashed on mouse clicks).
+void App::push(std::unique_ptr<Screen> s) { pendingPush_.push_back(std::move(s)); }
 
-void App::pop() {
-    if (screens_.size() > 1) screens_.pop_back();
+void App::pop() { ++pendingPops_; }
+
+void App::applyScreenChanges() {
+    for (; pendingPops_ > 0; --pendingPops_)
+        if (screens_.size() > 1) screens_.pop_back();
+    for (auto& s : pendingPush_) screens_.push_back(std::move(s));
+    pendingPush_.clear();
+    while (screens_.size() > 1 && screens_.back()->finished()) screens_.pop_back();
 }
 
 void App::post(std::function<void()> fn) {
@@ -436,9 +444,10 @@ void App::frame(float dt) {
         for (int i = 0; i < std::abs(pointer_.wheel); ++i) send(a);
     }
 
-    for (auto& s : screens_) s->update(*this, dt);
-    while (screens_.size() > 1 && screens_.back()->finished()) screens_.pop_back();
-    for (auto& s : screens_) s->prepare(*this);
+    applyScreenChanges();
+    for (size_t i = 0; i < screens_.size(); ++i) screens_[i]->update(*this, dt);
+    applyScreenChanges();
+    for (size_t i = 0; i < screens_.size(); ++i) screens_[i]->prepare(*this);
     fonts().upload(gfx_);
 
     // the FPS counter, every 0.5 s
@@ -529,6 +538,7 @@ int App::run(const LaunchOptions& opt) {
         }
     }
 
+    pendingPush_.clear();
     screens_.clear();
     drawBackground = nullptr;
     settings().clearListeners();

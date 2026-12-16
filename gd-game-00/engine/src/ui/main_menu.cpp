@@ -252,15 +252,19 @@ public:
         }
         barY_.resize(path_.size());
         for (auto& r : rowAnim_) r = approach(r, 0, dt, 0.08f);
-        pointer(app);
+        // The mouse belongs to the screen on top: under a panel (the Enhanced
+        // menu, a coming-soon page) the menu and its widgets ignore it.
+        const bool front = app.top() == this;
+        if (front) pointer(app);
         float W = app.gfx().canvasW(), H = app.gfx().canvasH();
         newsRect_ = {W - 720, 330, 640, 420};
         musicRect_ = {W - 720, H - 300, 640, 200};
         float wIn = easeOutCubic(clampf((intro_ - 0.35f) / 0.65f, 0, 1));
         newsRect_.x += (1 - wIn) * 120;
         musicRect_.x += (1 - wIn) * 120;
-        news_->update(app, dt, newsRect_);
-        music_->update(app, dt, musicRect_);
+        const Rect away{-100000, -100000, 0, 0};  // no hover, no clicks
+        news_->update(app, dt, front ? newsRect_ : away);
+        music_->update(app, dt, front ? musicRect_ : away);
     }
 
     void prepare(App& app) override {
