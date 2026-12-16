@@ -57,6 +57,17 @@ void main() {
 // The approximation of GH3's character templates (docs/band.md "Drawing"):
 // colour map x (the group's ambient + its lights with N.L and the venue's
 // fall-off and cones + a small fill).
+// The material's cull: back faces culled unless its flags hold 8 or 256
+// (docs/spec/gd07_hose_material.md 3, gd07_cas_hair_mouth.md 7-8), D3D's
+// counter-clockwise back faces as the venue draws them. Drawn two-sided, the
+// alpha-cut holes of a cut-out (Matty's ripped shirt, the hair cards) showed
+// the dark inside faces (card 39). GD07_CUTOUT_LEGACY=1: both sides, always.
+gfx::Cull cutoutCull(uint32_t matFlags) {
+    static const bool legacy = SDL_getenv("GD07_CUTOUT_LEGACY") != nullptr;
+    if (legacy || (matFlags & 0x108)) return gfx::Cull::None;
+    return gfx::Cull::CounterClockwise;
+}
+
 const char* kFragment = R"(
 in vec3 vPos;
 in vec3 vNormal;
@@ -663,6 +674,7 @@ void BandView::draw(const venue::CamPose& cam, const std::vector<Instance>& inst
                     gc.state.blend = ms.blend, gc.state.src = ms.src, gc.state.dst = ms.dst, gc.state.op = ms.op;
                     gc.state.depthWrite = ms.depthWrite;
                     gc.state.depthFunc = ms.depthFunc;
+                    gc.state.cull = shadowPass_ ? gfx::Cull::None : cutoutCull(mesh.matFlags);
                 }
                 d.draw(gc);
                 ++draws;
@@ -677,6 +689,7 @@ void BandView::draw(const venue::CamPose& cam, const std::vector<Instance>& inst
                 gh3shader::materialState(mesh.blendMode, mesh.matFlags, ms);
                 c.state.blend = ms.blend, c.state.src = ms.src, c.state.dst = ms.dst, c.state.op = ms.op;
                 c.state.depthWrite = ms.depthWrite, c.state.depthFunc = ms.depthFunc;
+                c.state.cull = shadowPass_ ? gfx::Cull::None : cutoutCull(mesh.matFlags);
             }
             d.draw(c);
             ++draws;
