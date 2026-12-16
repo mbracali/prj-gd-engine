@@ -354,6 +354,15 @@ public:
         music_->draw(g, musicRect_, wIn);
     }
 
+    // 0..1: two quick bumps (0.6 then 0.35 high) every 7 s; 0 before t = 0.
+    static float logoBeat(float t) {
+        if (t < 0) return 0;
+        const float p = std::fmod(t, 7.f);
+        auto bump = [](float x, float len) { return x > 0 && x < len ? std::sin(3.14159f * x / len) : 0.f; };
+        const float b = bump(p, 0.22f) + 0.6f * bump(p - 0.3f, 0.26f);
+        return b * b;
+    }
+
     void drawLogo(Gfx& g) {
         if (!logo_.valid()) return;
         float e = clampf(intro_ / 0.6f, 0, 1);
@@ -362,8 +371,11 @@ public:
         float w = 620 * s, h = 248 * s;
         float cx = g.canvasW() - 400, cy = 150;
         float breath = 0.5f + 0.5f * std::sin(t_ * 1.6f);
+        // Every few seconds a small double beat (a kick and its echo), once the intro has settled.
+        const float beat = logoBeat(t_ - 1.5f);
+        w *= 1 + 0.045f * beat, h *= 1 + 0.045f * beat;
         g.glow(cx - w * 0.36f, cy - h * 0.18f, w * 0.72f, h * 0.36f, 40, 90,
-               kOrange.alpha((0.10f + 0.08f * breath) * e), 1.f);
+               kOrange.alpha((0.10f + 0.08f * breath + 0.22f * beat) * e), 1.f);
         g.image(logo_, cx - w * 0.5f, cy - h * 0.5f, w, h, Color(1, 1, 1, e));
     }
 

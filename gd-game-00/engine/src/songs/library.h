@@ -21,6 +21,8 @@
 #include <utility>
 #include <vector>
 
+#include "game/chart.h"
+
 namespace gd00 {
 
 struct SongInfo {
@@ -31,6 +33,9 @@ struct SongInfo {
     int discIndex = -1;   // into the library's disc list
     int songIndex = -1;   // into that disc's reader song list
     bool hasDiscArt = false;
+    // The parts the song has audio / a chart for: bit (1 << Part). Guitar is
+    // always set; bass / drums when the disc's song lists that instrument.
+    uint8_t parts = 1u << unsigned(Part::Guitar);
 };
 
 struct CoverPixels {
@@ -49,6 +54,17 @@ public:
     // frames written, 0 at the end.
     virtual int read(float* stereo, int frames) = 0;
     virtual bool seek(double seconds) = 0;
+};
+
+// A song's audio for gameplay: the same mix as SongAudio, but each part's
+// stem has its own gain (the player's part goes quiet on a miss). Channels no
+// part claims (the band, the song stem) always play.
+class SongStems : public SongAudio {
+public:
+    // 0..1, applied smoothly by the implementation (no clicks). Thread-safe.
+    virtual void setPartGain(Part p, float gain) = 0;
+    // True when the song has a separate stem for this part.
+    virtual bool hasStem(Part p) const = 0;
 };
 
 class SongLibrary {
@@ -73,6 +89,11 @@ public:
     // Opens a song's audio for playback (thread-safe). nullptr when the
     // disc cannot be read.
     std::unique_ptr<SongAudio> openAudio(const std::string& key);
+    // Gameplay audio: per-part stems (thread-safe). nullptr when unreadable.
+    std::unique_ptr<SongStems> openStems(const std::string& key);
+    // The song's playable chart (slow: call from a worker). False with a
+    // reason when the disc's chart cannot be read.
+    bool chart(const std::string& key, Chart& out, std::string* error = nullptr);
 
 private:
     struct Impl;

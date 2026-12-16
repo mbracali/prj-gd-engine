@@ -68,4 +68,22 @@ std::unique_ptr<class Screen> makeEnhancedScreen(App& app);
 // INPUTS MAPPING and the live test view, on the instrument pictures.
 std::unique_ptr<class Screen> makeGamepadsScreen(App& app, bool test);
 
+// The song list (ui/song_list.cpp): the library's songs grouped by the disc
+// they come from, used wherever the game asks for a song (Quickplay now;
+// career, setlists later), each with its own filter and title.
+struct SongInfo;
+struct SongListOptions {
+    std::string title = "QUICKPLAY";
+    std::string subtitle;                          // a line under the title
+    std::function<bool(const SongInfo&)> filter;  // empty: every song
+    std::string selectKey;                         // the song selected first (SongInfo::key)
+    // The player picked a song (CONFIRM): usually pushes the next screen.
+    std::function<void(App&, const SongInfo&)> onPick;
+};
+std::unique_ptr<class Screen> makeSongListScreen(App& app, SongListOptions opt);
+
+// Before a song (ui/play_setup.cpp): the player's part and difficulty, then
+// the song itself (ui/gameplay_screen.cpp).
+std::unique_ptr<class Screen> makePlaySetupScreen(App& app, const SongInfo& song);
+
 }  // namespace gd00

@@ -45,7 +45,7 @@ const std::map<std::string, std::vector<Step>>& walks() {
         // Gamepads (yellow) > Configure / Test. The pads_* walks never save
         // controllers.json: captures stay in the edit copy.
         {"pads", {{1.0f, A::Gamepads}, {0.6f, A::Confirm}}},
-        {"pads_bindto", {{1.0f, A::Gamepads}, {0.6f, A::Confirm}, {0.8f, A::Down}, {0.25f, A::Down}}},
+        {"pads_bindto", {{1.0f, A::Gamepads}, {0.6f, A::Confirm}, {0.8f, A::Down}}},
         {"pads_customize", {{1.0f, A::Gamepads}, {0.6f, A::Confirm}, {0.8f, A::Down}, {0.2f, A::Down}, {0.2f, A::Down},
                             {0.3f, A::Confirm}, {0.8f, A::Down}, {0.15f, A::Down}, {0.15f, A::Down}, {0.15f, A::Down},
                             {0.15f, A::Down}, {0.15f, A::Down}, {0.15f, A::Down}, {0.15f, A::Down}}},

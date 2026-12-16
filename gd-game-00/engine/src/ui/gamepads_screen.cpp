@@ -9,7 +9,7 @@
 // CONFIGURE: left, the four players as cards (the focused one opens: on / off,
 // Instrument, Bind to with Detect..., Customize inputs). Right, the player's
 // instrument picture (a guitar tinted in the player's colour, the drum kit, a
-// drawn gamepad, a microphone) with what is pressed lit live, and the main
+// gamepad, a microphone) with what is pressed lit live, and the main
 // bindings as chips. Customize inputs slides the cards away: the picture
 // moves left and INPUTS MAPPING comes in on the right (two slots per
 // control, Require Strum, Reset to Defaults, Save / Discard); the focused
@@ -93,38 +93,38 @@ const std::vector<Spot>& drumSpots() {
     return s;
 }
 
-// The drawn gamepad: where each SDL button / axis sits (1600 x 900 space).
+// The gamepad picture: where each SDL button / axis sits (1600 x 900 space).
 struct PadPoint {
     float x, y, r;
 };
 PadPoint padButtonPoint(int b) {
     switch (b) {
-        case SDL_GAMEPAD_BUTTON_SOUTH: return {1040, 467, 28};
-        case SDL_GAMEPAD_BUTTON_EAST: return {1097, 410, 28};
-        case SDL_GAMEPAD_BUTTON_WEST: return {983, 410, 28};
-        case SDL_GAMEPAD_BUTTON_NORTH: return {1040, 353, 28};
-        case SDL_GAMEPAD_BUTTON_BACK: return {740, 410, 18};
-        case SDL_GAMEPAD_BUTTON_GUIDE: return {800, 348, 24};
-        case SDL_GAMEPAD_BUTTON_START: return {860, 410, 18};
-        case SDL_GAMEPAD_BUTTON_LEFT_STICK: return {560, 410, 56};
-        case SDL_GAMEPAD_BUTTON_RIGHT_STICK: return {920, 530, 52};
-        case SDL_GAMEPAD_BUTTON_LEFT_SHOULDER: return {575, 282, 30};
-        case SDL_GAMEPAD_BUTTON_RIGHT_SHOULDER: return {1025, 282, 30};
-        case SDL_GAMEPAD_BUTTON_DPAD_UP: return {680, 490, 20};
-        case SDL_GAMEPAD_BUTTON_DPAD_DOWN: return {680, 570, 20};
-        case SDL_GAMEPAD_BUTTON_DPAD_LEFT: return {640, 530, 20};
-        case SDL_GAMEPAD_BUTTON_DPAD_RIGHT: return {720, 530, 20};
+        case SDL_GAMEPAD_BUTTON_SOUTH: return {1107, 341, 38};
+        case SDL_GAMEPAD_BUTTON_EAST: return {1189, 259, 38};
+        case SDL_GAMEPAD_BUTTON_WEST: return {1026, 259, 38};
+        case SDL_GAMEPAD_BUTTON_NORTH: return {1107, 178, 38};
+        case SDL_GAMEPAD_BUTTON_BACK: return {690, 322, 24};
+        case SDL_GAMEPAD_BUTTON_GUIDE: return {800, 198, 46};
+        case SDL_GAMEPAD_BUTTON_START: return {910, 322, 24};
+        case SDL_GAMEPAD_BUTTON_LEFT_STICK: return {493, 257, 72};
+        case SDL_GAMEPAD_BUTTON_RIGHT_STICK: return {985, 479, 72};
+        case SDL_GAMEPAD_BUTTON_LEFT_SHOULDER: return {513, 95, 34};
+        case SDL_GAMEPAD_BUTTON_RIGHT_SHOULDER: return {1087, 95, 34};
+        case SDL_GAMEPAD_BUTTON_DPAD_UP: return {615, 426, 26};
+        case SDL_GAMEPAD_BUTTON_DPAD_DOWN: return {615, 531, 26};
+        case SDL_GAMEPAD_BUTTON_DPAD_LEFT: return {562, 479, 26};
+        case SDL_GAMEPAD_BUTTON_DPAD_RIGHT: return {667, 479, 26};
         default: return {-1, -1, 0};
     }
 }
 PadPoint padAxisPoint(int a) {
     switch (a) {
         case SDL_GAMEPAD_AXIS_LEFTX:
-        case SDL_GAMEPAD_AXIS_LEFTY: return {560, 410, 56};
+        case SDL_GAMEPAD_AXIS_LEFTY: return {493, 257, 72};
         case SDL_GAMEPAD_AXIS_RIGHTX:
-        case SDL_GAMEPAD_AXIS_RIGHTY: return {920, 530, 52};
-        case SDL_GAMEPAD_AXIS_LEFT_TRIGGER: return {575, 212, 32};
-        case SDL_GAMEPAD_AXIS_RIGHT_TRIGGER: return {1025, 212, 32};
+        case SDL_GAMEPAD_AXIS_RIGHTY: return {985, 479, 72};
+        case SDL_GAMEPAD_AXIS_LEFT_TRIGGER: return {538, 52, 36};
+        case SDL_GAMEPAD_AXIS_RIGHT_TRIGGER: return {1062, 52, 36};
         default: return {-1, -1, 0};
     }
 }
@@ -138,8 +138,8 @@ Crop cropOf(Art a) {
         case Art::Guitar: return {30, 190, 1590, 750};
         case Art::Drums:
         case Art::ProDrums: return {200, 90, 1480, 895};
-        case Art::Gamepad: return {390, 160, 1210, 730};
-        case Art::Mic: return {500, 150, 1100, 750};
+        case Art::Gamepad: return {160, 0, 1440, 850};
+        case Art::Mic: return {430, 70, 1170, 830};
     }
     return {0, 0, 1600, 900};
 }
@@ -185,7 +185,7 @@ public:
         if (pads().editing()) pads().discardEdit();
         pads().cancelDetect();
         Gfx& g = app_.gfx();
-        for (Image* i : {&guitarBase_, &guitarOverlay_, &drums_, &proDrums_}) g.destroyImage(*i);
+        for (Image* i : {&guitarBase_, &guitarOverlay_, &drums_, &proDrums_, &padBase_, &padOverlay_, &micBase_, &micOverlay_}) g.destroyImage(*i);
     }
 
     void prepare(App& app) override {
@@ -197,6 +197,10 @@ public:
         guitarOverlay_ = g.loadImage(r + "/instruments/gd00_instrument_guitar_overlay.png");
         drums_ = g.loadImage(r + "/controllers/gd00_controller_drums.png");
         proDrums_ = g.loadImage(r + "/controllers/gd00_controller_pro_drums.png");
+        padBase_ = g.loadImage(r + "/controllers/gd00_controller_gamepad_base.png");
+        padOverlay_ = g.loadImage(r + "/controllers/gd00_controller_gamepad_overlay.png");
+        micBase_ = g.loadImage(r + "/controllers/gd00_controller_microphone_base.png");
+        micOverlay_ = g.loadImage(r + "/controllers/gd00_controller_microphone_overlay.png");
     }
 
     bool finished() const override { return closing_ && anim_ <= 0.f; }
@@ -344,8 +348,8 @@ private:
         for (int p = 0; p < Pads::kPlayers; ++p) {
             v.push_back({Field::Header, p});
             if (p == open && pads().playerOn(p)) {
-                v.push_back({Field::Instrument, p});
                 v.push_back({Field::BindTo, p});
+                v.push_back({Field::Instrument, p});
                 v.push_back({Field::Customize, p});
             }
         }
@@ -755,7 +759,7 @@ private:
 
             if (isOpen) {
                 float fy = y + kCardH + 4;
-                for (Field::Kind kd : {Field::Instrument, Field::BindTo, Field::Customize}) {
+                for (Field::Kind kd : {Field::BindTo, Field::Instrument, Field::Customize}) {
                     drawField(g, x0 + 16, fy, w - 32, {kd, p}, alpha);
                     hits_.push_back({x0 + 16, fy, w - 32, kCardFieldH, 0, index({kd, p}), 0});
                     fy += kCardFieldH + 8;
@@ -989,7 +993,7 @@ private:
         switch (pads().instrument(id)) {
             case IT::Drums: return pads().profile(id) == gi::ProfileId::XInputDrums ? Art::Drums : Art::ProDrums;
             case IT::Vocals: return Art::Mic;
-            case IT::Gamepad: return id == Pads::kKeyboard ? Art::Guitar : Art::Gamepad;
+            case IT::Gamepad: return Art::Gamepad;
             default: return Art::Guitar;
         }
     }
@@ -1017,22 +1021,14 @@ private:
             if (!img.valid()) return;
             g.image(img, ox, oy, cw * s, ch * s, C(tint), cr.x0 / 1600.f, cr.y0 / 900.f, cr.x1 / 1600.f, cr.y1 / 900.f);
         };
+        // The guitar, gamepad and microphone take the player's colour (their base layers are white masks).
+        const Color tint(pc.r * 0.85f + 0.05f, pc.g * 0.85f + 0.05f, pc.b * 0.85f + 0.05f, 1);
         switch (art) {
-            case Art::Guitar:
-                // The body takes the player's colour (the base layer is a white mask).
-                uv(guitarBase_, Color(pc.r * 0.85f + 0.05f, pc.g * 0.85f + 0.05f, pc.b * 0.85f + 0.05f, 1));
-                uv(guitarOverlay_, Color(1, 1, 1, 1));
-                break;
+            case Art::Guitar: uv(guitarBase_, tint), uv(guitarOverlay_, Color(1, 1, 1, 1)); break;
             case Art::Drums: uv(drums_, Color(1, 1, 1, 1)); break;
             case Art::ProDrums: uv(proDrums_, Color(1, 1, 1, 1)); break;
-            case Art::Gamepad: drawGamepad(g, map, s, pc); break;
-            case Art::Mic: {
-                TextStyle is;
-                is.size = 300 * s * 1.6f, is.align = kCenter | kMiddle, is.color = C(pc.alpha(0.9f));
-                auto [mx, my] = map(800, 450);
-                f.icons.draw(g, f.icon("mic"), mx, my, is);
-                break;
-            }
+            case Art::Gamepad: uv(padBase_, tint), uv(padOverlay_, Color(1, 1, 1, 1)); break;
+            case Art::Mic: uv(micBase_, tint), uv(micOverlay_, Color(1, 1, 1, 1)); break;
         }
 
         // Lit controls and the focus ring.
@@ -1112,34 +1108,6 @@ private:
     }
     static bool rawButtonHeld(const std::string& id, int b) { return pads().rawButton(id, b); }
     static float rawAxis(const std::string& id, int a) { return pads().rawAxis(id, a); }
-
-    template <class Map>
-    void drawGamepad(Gfx& g, Map map, float s, Color pc) {
-        auto rr = [&](float x, float y, float w, float h, float r, Color c) {
-            auto [mx, my] = map(x, y);
-            g.roundRect(mx, my, w * s, h * s, r * s, C(c));
-        };
-        auto circle = [&](float x, float y, float r, Color c) { rr(x - r, y - r, 2 * r, 2 * r, r, c); };
-        const Color body(0.17f, 0.165f, 0.16f, 1), edge(0.3f, 0.29f, 0.28f, 1), dark(0.075f, 0.075f, 0.075f, 1);
-        // Triggers, then shoulders, behind the body.
-        rr(510, 182, 130, 70, 28, Color(0.24f, 0.23f, 0.22f, 1)), rr(960, 182, 130, 70, 28, Color(0.24f, 0.23f, 0.22f, 1));
-        rr(475, 258, 200, 52, 24, edge), rr(925, 258, 200, 52, 24, edge);
-        // Grips and body, one silhouette.
-        rr(452, 420, 210, 250, 105, body), rr(938, 420, 210, 250, 105, body);
-        rr(440, 298, 720, 304, 150, body);
-        {
-            auto [mx, my] = map(440, 298);
-            g.roundRectOutline(mx, my, 720 * s, 304 * s, 150 * s, 2, C(pc.alpha(0.55f)));
-        }
-        // Sticks, d-pad, face buttons, the middle buttons.
-        circle(560, 410, 60, dark), circle(560, 410, 42, edge);
-        circle(920, 530, 56, dark), circle(920, 530, 38, edge);
-        rr(660, 470, 40, 120, 9, dark), rr(620, 510, 120, 40, 9, dark);
-        circle(1040, 467, 28, Color::hex(kFretGreen, 0.9f)), circle(1097, 410, 28, Color::hex(kFretRed, 0.9f));
-        circle(983, 410, 28, Color::hex(kFretBlue, 0.9f)), circle(1040, 353, 28, Color::hex(kFretYellow, 0.9f));
-        rr(717, 399, 46, 22, 11, dark), rr(837, 399, 46, 22, 11, dark);
-        circle(800, 348, 24, dark), circle(800, 348, 15, pc.alpha(0.9f));
-    }
 
     // -------------------------------------------------------- test view
 
@@ -1249,7 +1217,7 @@ private:
     bool test_ = false;
     std::string demo_;
     bool loaded_ = false;
-    Image guitarBase_, guitarOverlay_, drums_, proDrums_;
+    Image guitarBase_, guitarOverlay_, drums_, proDrums_, padBase_, padOverlay_, micBase_, micOverlay_;
 
     float t_ = 0, anim_ = 0, a_ = 1, editAnim_ = 0;
     bool closing_ = false;

@@ -54,7 +54,7 @@ bool App::initWindowAndDevice(std::string& error) {
         if (!rd::parseBackend(id.c_str(), b) || !rd::backendCompiled(b)) continue;
         rd::prepareWindow(b, false);
         SDL_WindowFlags flags = rd::windowFlags(b) | SDL_WINDOW_RESIZABLE | SDL_WINDOW_HIGH_PIXEL_DENSITY | SDL_WINDOW_HIDDEN;
-        window_ = SDL_CreateWindow("The Jam!", 1600, 900, flags);
+        window_ = SDL_CreateWindow("The Jam! v" GD00_VERSION, 1600, 900, flags);
         if (!window_) {
             SDL_Log("gd00: window for %s failed: %s", id.c_str(), SDL_GetError());
             continue;
@@ -316,10 +316,11 @@ void App::drawOverlay(Gfx& g) {
         char buf[32];
         std::snprintf(buf, sizeof buf, "%.0f FPS", double(fps_));
         TextStyle st;
-        st.size = 22, st.align = kLeft | kBaseline, st.color = Color(0, 0, 0, 0.75f);
-        f.body.draw(g, buf, 13, g.canvasH() - 11, st);
+        // Bottom right (the other games keep theirs bottom left).
+        st.size = 22, st.align = kRight | kBaseline, st.color = Color(0, 0, 0, 0.75f);
+        f.body.draw(g, buf, g.canvasW() - 11, g.canvasH() - 11, st);
         st.color = Color(1, 1, 1, 0.92f);
-        f.body.draw(g, buf, 12, g.canvasH() - 12, st);
+        f.body.draw(g, buf, g.canvasW() - 12, g.canvasH() - 12, st);
     }
     if (escTimer_ > 0 && escCount_ > 0 && escCount_ < 3) {
         char buf[64];
