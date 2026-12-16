@@ -205,7 +205,6 @@ public:
         if (!k.kids.empty()) {
             path_.push_back(&k);
             kick_ = +1;
-            parentFade_ = 0;
             return;
         }
         open(app, k);
@@ -240,13 +239,13 @@ public:
         t_ += dt;
         intro_ = std::min(1.f, intro_ + dt / 1.4f);
         bg_->update(app, dt);
-        // camera: the active column sits next to its parent
+        // camera: the active column takes exactly the place of the one that
+        // opened it (owner 12-16); the parent slides off to the left
         float depth = float(path_.size() - 1);
-        float camTarget = depth > 0 ? depth * kColPitch - 400 : 0;
+        float camTarget = depth * kColPitch;
         cam_ = approach(cam_, camTarget, dt, 0.07f);
         tick_ = approach(tick_, 0, dt, 0.05f);
         kick_ = approach(kick_, 0, dt, 0.09f);
-        parentFade_ = approach(parentFade_, 1.f, dt, 0.08f);
         // the selection bar of each visible level
         for (size_t lv = 0; lv < path_.size(); ++lv) {
             if (barY_.size() <= lv) barY_.push_back(float(path_[lv]->sel));
@@ -365,15 +364,14 @@ public:
             Node* n = path_[size_t(lv)];
             bool isActive = lv == active;
             float x = colX(lv) - (1 - menuIn) * 700;
-            // The parent column fades almost away while its child slides in (owner 12-16).
-            float dim = isActive ? 1.f : lerpf(1.f, 0.035f, easeOutCubic(parentFade_));
+            float dim = isActive ? 1.f : 0.45f;
             int count = int(n->kids.size());
             float kRowH = rowH(count);
             float top = rowY(0, count), bottom = rowY(count - 1, count) + kRowH;
 
             // column card with the GH-style cream bars
             g.roundRect(x - 26, top - 92, kColW + 52, bottom - top + 132, 14,
-                        Color(0.05f, 0.046f, 0.042f, 0.78f * menuIn * (isActive ? 1.f : 0.25f + 0.75f * dim)));
+                        Color(0.05f, 0.046f, 0.042f, 0.78f * menuIn));
             g.rect(x - 26, top - 92, kColW + 52, 9, kCreamBar.alpha(0.95f * dim * menuIn));
             g.rect(x - 26, bottom + 31, kColW + 52, 9, kCreamBar.alpha(0.95f * dim * menuIn));
             TextStyle hs;
@@ -396,7 +394,7 @@ public:
                     g.setAdditive(false);
                 }
             } else {
-                g.roundRect(x - 10, by, kColW + 20, kRowH, 8, Color::hex(0x5a4a3a, 0.8f * menuIn * dim));
+                g.roundRect(x - 10, by, kColW + 20, kRowH, 8, Color::hex(0x5a4a3a, 0.8f * menuIn));
             }
 
             for (int i = 0; i < count; ++i) {
@@ -451,7 +449,7 @@ private:
     std::vector<Node*> path_;
     std::vector<float> barY_;
     std::vector<float> rowAnim_;
-    float t_ = 0, intro_ = 0, cam_ = 0, tick_ = 0, kick_ = 0, parentFade_ = 1;
+    float t_ = 0, intro_ = 0, cam_ = 0, tick_ = 0, kick_ = 0;
     std::unique_ptr<Background> bg_;
     std::unique_ptr<NewsWidget> news_;
     std::unique_ptr<MusicWidget> music_;
