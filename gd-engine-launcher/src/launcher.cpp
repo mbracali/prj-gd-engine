@@ -922,7 +922,8 @@ void Launcher::move(int dRow, int dCol) {
         const int n = int(dialog_.buttons.size());
         const int was = dialog_.focus;
         if (n && dCol) dialog_.focus = std::clamp(dialog_.focus + dCol, 0, n - 1);
-        if (dialog_.focus != was) sounds_.play(UiSound::Move);
+        if (dialog_.focus != was) sounds_.play(dCol > 0 ? UiSound::Down : UiSound::Up);
+        else if (dCol) sounds_.play(UiSound::Oops);
         return;
     }
     mouseUsed_ = false;
@@ -934,7 +935,9 @@ void Launcher::move(int dRow, int dCol) {
         focusCol_ = std::clamp(focusCol_ + dCol, 0, kColumns - 1);
         if (focusCol_ == kMod) focusCol_ = kMod + (dCol > 0 ? 1 : -1);  // skip the disabled Mod column (interior)
     }
-    if (focusRow_ != wasRow || focusCol_ != wasCol) sounds_.play(UiSound::Move);
+    if (focusRow_ != wasRow) sounds_.play(focusRow_ < wasRow ? UiSound::Up : UiSound::Down);
+    else if (focusCol_ != wasCol) sounds_.play(focusCol_ < wasCol ? UiSound::Up : UiSound::Down);
+    else sounds_.play(UiSound::Oops);  // the end of the list
 }
 
 void Launcher::press(Fret f) {
@@ -942,7 +945,7 @@ void Launcher::press(Fret f) {
         if (f == Fret::Green) {
             Button b = dialog_.buttons.empty() ? Button{} : dialog_.buttons[size_t(dialog_.focus)];
             dialog_.open = false;
-            sounds_.play(b.fret == Fret::Red ? UiSound::Back : UiSound::Select);
+            sounds_.play(b.fret == Fret::Red ? UiSound::Back : UiSound::Confirm);
             if (b.action) b.action();
         } else if (f == Fret::Red) {
             // Red: the dialog's red button if it has one, else close it.
@@ -1120,7 +1123,7 @@ void Launcher::addInstantIcon(int row) {
 void Launcher::play(Game& g) {
     log_.add("play " + g.id + " (" + g.title() + " " + g.version + ") with " + g.iso);
     const Uint64 t0 = SDL_GetTicks();
-    sounds_.play(UiSound::Play);
+    sounds_.play(g.id == "gd-game-00" ? UiSound::Important : UiSound::Play);  // The Jam! (preview) / a game
     drawLoading(g);
     // The game's own audio device: the launcher's is released first (after
     // its "play" sound had a moment to ring).
@@ -1172,7 +1175,7 @@ void Launcher::play(Game& g) {
     lastExit_ = r.started ? r.exitCode : 1;
     if (!r.started) {
         std::fprintf(stderr, "Guitar Dream Universal Launcher: %s did not start: %s\n", g.id.c_str(), r.error.c_str());
-        sounds_.play(UiSound::Error);
+        sounds_.play(UiSound::Bug);
         log_.add("play " + g.id + " failed: " + r.error);
         showDialog("We can't rock this! Sorry...", g.title() + " did not start: " + r.error, {{"OK", Fret::Green, nullptr}});
         return;
@@ -1363,38 +1366,13 @@ void Launcher::showDiscFolders(const std::string& title) {
 // from its disc). Silent while no such disc is known.
 void Launcher::loadSounds() {
     soundsTried_ = true;
-    if (sounds_.count() > 0 && !sounds_.builtIn()) return;
-    sounds_.clear();
-    struct Sink {
-        UiSounds* sounds;
-    } sink{&sounds_};
-    auto add = [](void* user, const char* role, const float* stereo, int frames, int rate) {
-        if (role) static_cast<Sink*>(user)->sounds->add(role, stereo, frames, rate);
-    };
-    // Development aid: GDUL_BUILTIN_SOUNDS=1 uses the built-in ones even with a disc.
-    const bool builtInOnly = SDL_getenv("GDUL_BUILTIN_SOUNDS") != nullptr;
-    for (const Game& g : catalog_.games()) {
-        if (builtInOnly || !g.hasModule || g.iso.empty()) continue;
-        std::string error;
-        const Uint64 t0 = SDL_GetTicks();
-        const int n = fetchUiSounds(window_, context_, g, catalog_.launcherVersion(), log_, add, &sink, error);
-        if (n > 0) {
-            log_.add("menu sounds: " + std::to_string(sounds_.count()) + " from " + g.id + " (" + g.title() + ", " +
-                     g.isoName + ", " + std::to_string(SDL_GetTicks() - t0) + " ms)");
-            sounds_.open();
-            return;
-        }
-        SDL_Log("gdul: menu sounds from %s: %s", g.id.c_str(), error.c_str());
-    }
-    // No such disc: the launcher's own (synthesized, nothing from a game).
-    sounds_.addBuiltIn();
+    // The project's own sound pack, built in: no game disc needed (owner 12-16).
+    log_.add("menu sounds: " + std::to_string(sounds_.load()) + " built in");
     sounds_.open();
-    log_.add("menu sounds: " + std::to_string(sounds_.count()) + " built-in" +
-             (builtInOnly ? " (GDUL_BUILTIN_SOUNDS)" : " (no disc of a game that has them, such as Guitar Hero)"));
 }
 
 void Launcher::discsChanged() {
-    if (sounds_.count() == 0 || sounds_.builtIn()) soundsTried_ = false;
+    sounds_.play(UiSound::LoadData);  // a disc or a disc folder was taken
 }
 
 void Launcher::askQuit() {

@@ -11,6 +11,7 @@
 #include <string>
 #include <vector>
 
+#include "audio/sfx.h"
 #include "app/app.h"
 #include "app/registry.h"
 #include "core/math.h"
@@ -105,7 +106,7 @@ public:
         if (closing_ && show_ < 0.02f) done_ = true;
     }
     void onAction(App&, Action a) override {
-        if (a == Action::Back || a == Action::Confirm) closing_ = true;
+        if ((a == Action::Back || a == Action::Confirm) && !closing_) closing_ = true, sfx(Sfx::Back);
     }
     void draw(App& app, Gfx& g) override {
         Fonts& f = fonts();
@@ -174,6 +175,7 @@ public:
                 if (path_.size() > 1) {
                     path_.pop_back();
                     kick_ = -1;
+                    sfx(Sfx::Back);
                 } else if (a == Action::Back) {
                     app.rootBack();
                 }
@@ -185,8 +187,8 @@ public:
                 enter(app);
                 break;
             }
-            case Action::Orange: music_->togglePlay(); break;
-            case Action::Blue: music_->next(); break;
+            case Action::Orange: music_->togglePlay(), sfx(Sfx::Select); break;
+            case Action::Blue: music_->next(), sfx(Sfx::Down); break;
             default: break;
         }
     }
@@ -196,6 +198,7 @@ public:
         Node* n = path_.back();
         n->sel = (n->sel + d + count) % count;
         tick_ = 1;
+        sfx(d < 0 ? Sfx::Up : Sfx::Down);
     }
 
     void enter(App& app) {
@@ -205,6 +208,7 @@ public:
         if (!k.kids.empty()) {
             path_.push_back(&k);
             kick_ = +1;
+            sfx(Sfx::Select);
             return;
         }
         open(app, k);
@@ -218,9 +222,11 @@ public:
 
     void open(App& app, const Node& k) {
         if (k.id == "options.graphics") {
+            sfx(Sfx::Important);  // a big screen
             app.push(makeEnhancedScreen(app));
             return;
         }
+        sfx(Sfx::Select);
         app.push(std::make_unique<ComingSoon>(k.label, breadcrumb(nullptr),
                                               "Coming in a later wave of The Jam!"));
     }
@@ -229,6 +235,7 @@ public:
         std::string title = "a song";
         for (const auto& s : SongLibrary::get().songs())
             if (s.key == key) title = s.title + " - " + s.artist;
+        sfx(Sfx::GameStart);
         app.push(std::make_unique<ComingSoon>("QUICKPLAY", "QUICKPLAY  \xE2\x80\xBA  SONG SELECTED",
                                               "Selected: " + title));
     }
@@ -475,6 +482,10 @@ SelfTest tTree("main menu: the owner's option tree", [] {
 
 }  // namespace
 
-std::unique_ptr<Screen> makeMainMenu(App& app) { return std::make_unique<MainMenu>(app); }
+std::unique_ptr<Screen> makeMainMenu(App& app) {
+    sfxStart(app.resDir());  // the sound pack (res/audio_effects)
+    onShutdown([] { sfxStop(); });
+    return std::make_unique<MainMenu>(app);
+}
 
 }  // namespace gd00

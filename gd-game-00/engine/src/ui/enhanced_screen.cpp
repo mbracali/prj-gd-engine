@@ -24,6 +24,7 @@
 #include <string>
 #include <vector>
 
+#include "audio/sfx.h"
 #include "app/app.h"
 #include "render/font.h"
 #include "settings/settings.h"
@@ -188,7 +189,7 @@ public:
     void onAction(App& app, Action a) override {
         if (closing_ || anim_ < 0.15f) return;
         if (calib_) {
-            if (a == Action::Confirm || a == Action::Back) calib_ = false;
+            if (a == Action::Confirm || a == Action::Back) calib_ = false, sfx(Sfx::Back);
             return;
         }
         if (dd_) {
@@ -200,6 +201,7 @@ public:
                     int i = ((ddFocus_ + d * k) % n + n) % n;
                     if (o.choices[size_t(i)].built) {
                         ddFocus_ = i;
+                        sfx(d < 0 ? Sfx::Up : Sfx::Down);
                         break;
                     }
                 }
@@ -207,6 +209,7 @@ public:
                 pickDropdown(ddFocus_);
             } else if (a == Action::Back) {
                 dd_ = false;
+                sfx(Sfx::Back);
             }
             return;
         }
@@ -367,11 +370,13 @@ private:
             if (!rows_[size_t(i)].header) {
                 setSel(i);
                 ensureVisible_ = true;
+                sfx(d < 0 ? Sfx::Up : Sfx::Down);
                 return;
             }
+        sfx(Sfx::Oops);  // the end of the list
     }
     bool editable(const Option& o) const { return o.built; }
-    void refuse() { rows_[size_t(sel_)].shake = 1; }
+    void refuse() { rows_[size_t(sel_)].shake = 1, sfx(Sfx::BadChoice); }
 
     void change(int dir) {
         const Option& o = opt(sel_);
@@ -380,6 +385,7 @@ private:
         std::string before = draft_.get(o.key);
         draft_.step(o.key, dir);
         if (o.kind == OptKind::Choice && draft_.get(o.key) == before) refuse();  // at the end
+        else sfx(dir < 0 ? Sfx::Up : Sfx::Down);
     }
 
     void activate(App& app) {
@@ -388,14 +394,16 @@ private:
         if (!editable(o)) return refuse();
         Row& r = rows_[size_t(sel_)];
         switch (o.kind) {
-            case OptKind::Check: draft_.step(o.key, 1); break;
+            case OptKind::Check: draft_.step(o.key, 1), sfx(Sfx::Select); break;
             case OptKind::Choice: openDropdown(); break;
             case OptKind::Button:
                 if (o.key == "calibrate") {
                     calib_ = true;
+                    sfx(Sfx::Select);
                 } else if (draft_.applyMode(o.key)) {
                     r.flash = 1;
                     panelFlash_ = 1;
+                    sfx(Sfx::Confirm2);
                     toast("Mode chosen: " + o.label + ". Press APPLY to use it.");
                 }
                 break;
@@ -411,6 +419,7 @@ private:
         if (d.empty()) return;
         draft_.set(o.key, d);
         rows_[size_t(sel_)].flash = 0.7f;
+        sfx(Sfx::Confirm2);
         toast("Default restored: " + o.label);
     }
 
@@ -418,6 +427,7 @@ private:
         const Option& o = opt(sel_);
         if (o.kind != OptKind::Choice || o.choices.empty()) return;
         dd_ = true;
+        sfx(Sfx::Select);
         ddFocus_ = draft_.level(o.key);
         ddAnim_ = 0;
     }
@@ -427,9 +437,11 @@ private:
         draft_.set(o.key, o.choices[size_t(i)].id);
         dd_ = false;
         rows_[size_t(sel_)].flash = 0.5f;
+        sfx(Sfx::Select);
     }
 
     void close() {
+        if (!closing_) sfx(Sfx::Back);
         dd_ = calib_ = false;
         closing_ = true;
     }
@@ -440,6 +452,7 @@ private:
     void apply() {
         if (!dirty()) return;
         settings().adopt(draft_);
+        sfx(Sfx::Confirm);
         discardWarned_ = false;
         applyFlash_ = 1.f;
         toast("Settings applied");
@@ -449,6 +462,7 @@ private:
     void requestClose() {
         if (dirty() && !discardWarned_) {
             discardWarned_ = true;
+            sfx(Sfx::Oops);
             toast("Changes not applied: APPLY to keep them, BACK again to discard");
             return;
         }

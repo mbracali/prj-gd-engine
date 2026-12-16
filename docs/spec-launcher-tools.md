@@ -338,8 +338,9 @@ window code of their own) should implement:
   `song` / `decode_preview`; for the full stem player also `part_count` /
   `part` / `play_song` / `read_song` / `set_part` / `stop_song` /
   `song_frames`.
-- **Menu sounds (optional):** export `gd_game_ui_sounds` so the launcher plays
-  the disc's own menu sounds.
+- **Menu sounds:** not needed: the launcher plays its own sound pack
+  (`gd-engine-launcher/res/sounds`, the owner's, shared with The Jam!) since
+  12-16; `gd_game_ui_sounds` is kept in the ABI but no longer called.
 - **Additive music:** read `GdHost.extra_discs` to offer the other games'
   songs, and expose the game as a source (it only needs a song reader in the
   core, not a finished port). Follow the play/mix stem matrix for the game.

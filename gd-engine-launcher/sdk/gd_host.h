@@ -21,8 +21,8 @@
 // it; the module lists the disc's models and draws the chosen one with its
 // own loaders and renderer (GdExplorer below).
 //
-// And (optional) the game's menu sounds, read from the disc, which the
-// launcher plays in its own menus:
+// And (optional, no longer asked for: since 12-16 the launcher plays its own
+// sound pack) the game's menu sounds, read from the disc:
 //
 //     extern "C" int gd_game_ui_sounds(const GdHost* host, GdUiSoundFn sound, void* user);
 //

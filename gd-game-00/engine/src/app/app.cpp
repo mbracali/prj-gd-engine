@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: LicenseRef-GDE-PolyForm-NC-1.0.0-plus-terms
 // Guitar Dream Engine, https://github.com/mbracali/prj-gd-engine. See LICENSE and LICENSE-ADDITIONAL-TERMS.md.
+#include "audio/sfx.h"
 #include "app/app.h"
 
 #include <algorithm>
@@ -156,7 +157,8 @@ void App::send(Action a) {
 void App::rootBack() {
     escCount_ = (escTimer_ > 0) ? escCount_ + 1 : 1;
     escTimer_ = 1.6f;
-    if (escCount_ >= 3) quit();
+    if (escCount_ >= 3) sfx(Sfx::Back), quit();
+    else sfx(Sfx::Oops);  // press BACK again to quit
 }
 
 // ---------------------------------------------------------------- input
