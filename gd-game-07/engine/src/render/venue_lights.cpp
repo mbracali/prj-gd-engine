@@ -51,6 +51,20 @@ void LightShow::init(const Venue& v, const Globals& g, const Chart& chart) {
         if (!n.st || !n.st->find(K("lightvolumetype"))) continue;
         HousingState h;
         h.pos = n.pos, h.rot = n.rot;
+        // Card 50: WT's newer housings (z_soundcheck's GFX_Tent_NH_* volume3d cones, the pink
+        // one over the rocker on Select Your Rocker) give their aim as `Orientation`, a unit
+        // quaternion's x, y, z (w >= 0, as a snapshot's Quat), with no `angles`: read as
+        // identity, those beams ran level along -z, off the frame, so the screen drew no
+        // volume there [C data: the zone's _gfx nodes; GPU trace card49: the cone comes down
+        // over the rocker's head]. GD07_SEL_VOLUME_LEGACY=1 keeps the identity.
+        static const bool orientLegacy = [] {
+            const char* e = SDL_getenv("GD07_SEL_VOLUME_LEGACY");
+            return e && *e && *e != '0';
+        }();
+        if (const qb::Value* q = n.st->find(K("Orientation")); !orientLegacy && q && q->type == qb::Type::Vector && !n.st->find(K("angles"))) {
+            const float w2 = 1.0f - q->f[0] * q->f[0] - q->f[1] * q->f[1] - q->f[2] * q->f[2];
+            h.rot = {q->f[0], q->f[1], q->f[2], std::sqrt(std::max(0.0f, w2))};
+        }
         auto rgb = [&](uint32_t key, Vec3 fallback) {
             const qb::Value* c = n.st->find(key);
             if (!c || c->type != qb::Type::Array || !c->arr || c->arr->values.size() < 3) return fallback;

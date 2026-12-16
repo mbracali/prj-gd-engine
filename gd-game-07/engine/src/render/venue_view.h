@@ -116,7 +116,8 @@ public:
     // The `volume` housings: GH3's _Raytrace_cone_volume over a closed
     // 20-segment cone, ray-cast against the scene's depth (a copy). An
     // empty texture: not drawn.
-    void drawRaytraced(const venue::CamPose& cam, const venue::LightShow& show, gfx::TextureId depth, float intensity = 1.0f);
+    // intensity3d: the volume3d cones' scale (< 0: as intensity).
+    void drawRaytraced(const venue::CamPose& cam, const venue::LightShow& show, gfx::TextureId depth, float intensity = 1.0f, float intensity3d = -1.0f);
     bool hasRaytraced() const { return !rays_.empty(); }
     // gh4's 2D light volumes (lightvolumetype volume2dsoftedge / volume2d, and
     // for now volume3d): the _LightVolume2D templates (sys_lightvolume2d's
@@ -235,6 +236,8 @@ private:
     gfx::TextureId lvFalloff_, lvPattern_;  // sys_lightvolume2d's textures s0, s1
     gfx::BufferId vol2dVb_, vol2dIb_;
     gfx::TextureId smoke_;    // the beams' smoke texture
+    gfx::ProgramId vol3dProg_;  // card 50: the volume3d cones' chord program (drawRaytraced)
+    static gfx::ProgramDesc vol3dProgramDesc();
     struct Flare {
         gfx::QueryId a, b;   // all pixels / depth-tested pixels of the occlusion quad
         bool issued = false;

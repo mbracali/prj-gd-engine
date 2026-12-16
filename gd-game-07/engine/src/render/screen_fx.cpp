@@ -747,6 +747,15 @@ void ScreenFx::endUber(const Params& p, gfx::TextureId& cur, const Target*& curT
     if (additive && !legacy) {
         for (int k = 0; k < 3; ++k) ps[3][k] = noise ? p.noise.color[k] * p.noise.intensity : 0.0f;
         ps[3][3] = noise ? 1.0f - p.noise.intensity : 1.0f;
+        // Card 50: the blur weight carries the same 1 - noise as the picture: the original's
+        // uber on Select Your Rocker has g_DOF c0 = (0, 2.5, 3.0, 0.92) for DOF_CAR_SelChar's
+        // strength 1.0 with the noise intensity 0.08 (c3.w 0.92) [C: the GPU trace, card49].
+        // Without it the blurred part sat 8% brighter than the sharp. GD07_SEL_VOLUME_LEGACY=1: as before.
+        static const bool selLegacy = [] {
+            const char* v = SDL_getenv("GD07_SEL_VOLUME_LEGACY");
+            return v && *v && *v != '0';
+        }();
+        if (noise && !selLegacy) ps[0][3] *= 1.0f - p.noise.intensity;
     }
     if (additive) pass(nullptr, dst, cur, {}, none, nullptr, 0, Blend::Replace);
     passN(uber, dst, tex, 7, g, vs, 17, ps, 13, 1u << 1, additive ? (legacy ? 1 : 2) : 0);

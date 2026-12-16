@@ -928,7 +928,24 @@ void MenuScene::draw(Canvas& c) {
             for (const venue::Node& n : venue_->nodes) {
                 if (!n.st || !n.st->find(K("lightvolumetype"))) continue;
                 venue::HousingState h;
-                if (!lights_.housing(n.name, clockMs_, h)) continue;
+                const bool hs = lights_.housing(n.name, clockMs_, h);
+                const venue::Vec3 np = hs ? h.pos : n.pos;
+                const float dc = std::sqrt((np[0] - cam.pos[0]) * (np[0] - cam.pos[0]) + (np[1] - cam.pos[1]) * (np[1] - cam.pos[1]) + (np[2] - cam.pos[2]) * (np[2] - cam.pos[2]));
+                if (dc < 12.0f) {  // card 50: every housing near the camera, in frame or not
+                    const qb::Value* lvt = n.st->find(K("lightvolumetype"));
+                    SDL_Log("probe: near housing %-40s type %s state %d dist %.1f pos %.2f %.2f %.2f vol %.2f %.2f %.2f dens %.2f range %.1f r %.2f %.2f on %d createdOn %s",
+                            qbkey::name(n.name).c_str(), lvt ? qbkey::name(lvt->key).c_str() : "-", int(hs), dc, np[0], np[1], np[2], h.volumeColor[0], h.volumeColor[1],
+                            h.volumeColor[2], h.density, h.range, h.startRadius, h.endRadius, int(n.createdAtStart || (n.createdOn && lights_.flag(n.createdOn))),
+                            n.createdOn ? qbkey::name(n.createdOn).c_str() : "-");
+                    if (hs) {
+                        const venue::Vec3 az = venue::rotate(h.rot, {0, 0, 1});
+                        float su = 0, sv = 0, sz = 0, eu = 0, ev = 0, ez = 0;
+                        proj(h.pos, su, sv, sz);
+                        proj({h.pos[0] - az[0] * h.range, h.pos[1] - az[1] * h.range, h.pos[2] - az[2] * h.range}, eu, ev, ez);
+                        SDL_Log("probe:   dir %.2f %.2f %.2f start uv %.2f %.2f z %.2f end uv %.2f %.2f z %.2f", -az[0], -az[1], -az[2], su, sv, sz, eu, ev, ez);
+                    }
+                }
+                if (!hs) continue;
                 float u, v, z;
                 if (!proj(h.pos, u, v, z)) continue;
                 const qb::Value* lvt = n.st->find(K("lightvolumetype"));
@@ -965,7 +982,10 @@ void MenuScene::draw(Canvas& c) {
     if (!noProjectors) view_->drawProjectors(cam, lights_);
     view_->drawVolumes(cam, lights_);
     const gfx::TextureId sceneDepth = fx ? fx_.depthSnapshot() : gfx::TextureId{};
-    if (fx && !noRays && rayScale > 0 && view_->hasRaytraced()) view_->drawRaytraced(cam, lights_, sceneDepth, rayScale);
+    // The volume3d cones (card 50: the pink one over the rocker on Select Your Rocker) at their
+    // own scale, not the main menu's `volume` beam scale. GD07_MENU_VOL3D_SCALE tunes.
+    static const float vol3dScale = SDL_getenv("GD07_MENU_VOL3D_SCALE") ? float(std::atof(SDL_getenv("GD07_MENU_VOL3D_SCALE"))) : 1.0f;
+    if (fx && !noRays && (rayScale > 0 || vol3dScale > 0) && view_->hasRaytraced()) view_->drawRaytraced(cam, lights_, sceneDepth, rayScale, vol3dScale);
     view_->drawVolumes2D(cam, lights_, sceneDepth, vol2dScale);
     view_->drawGodrayExtra(cam, lightState_, lights_);
     view_->drawGodray(cam, lightState_, lights_);

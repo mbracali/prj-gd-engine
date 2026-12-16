@@ -25,6 +25,10 @@ namespace {
 
 constexpr uint32_t K(const char* s) { return qbkey::key(s); }
 constexpr int kMaxLights = 16;
+// Card 50: the volume3d cones' gain over colour x density x chord (metres) [I: fitted to the
+// card49 trace's added light on Select Your Rocker; GD07_VOL3D_GAIN tunes].
+constexpr float kVol3dGain = 0.27f;
+constexpr float kVol3dFadePow = 2.0f;  // the fade along the beam: 1 - (z / range)^2 [I: fitted, as the gain]
 
 using Vtx = gh3shader::Vertex;
 const gfx::VertexLayout& layout() { return gh3shader::vertexLayout(); }
@@ -115,6 +119,95 @@ void main() {
 }
 )";
 
+// Card 50: the volume3d cones (WT's _LightVolume3D housings). The original draws each as its
+// cone's front / back depth, then a pass through the scene's depth, ONE + ONE, into the volumetric
+// buffer added over the scene [C: the GPU trace, card49]. Here, in one pass over the cone's near
+// faces: the chord from the entry (this fragment) to the cone's exit or the scene, whichever is
+// nearer, x the volume colour x the density, fading along the beam (1 - (z / range)^2) [I: the
+// fade and the gain, fitted to the trace's added light on Select Your Rocker]. No volume shadow.
+const char* kVol3dVertex = R"(
+layout(location = 0) in vec4 aPos;  // cx, cy, t (0 lens .. 1 range), 1
+layout(std140) uniform GdVol3d {
+    mat4 uViewProj;
+    mat4 uViewProjInv;
+    mat4 uWorld;     // the cone's frame: +z along the beam
+    mat4 uWorldInv;
+    vec4 uEye;
+    vec4 uCone;      // start radius, slope (end - start) / range, range, density
+    vec4 uColour;    // volume colour x gain
+};
+out vec3 vWorld;
+void main() {
+    float r = uCone.x + uCone.y * uCone.z * aPos.z;
+    vec4 w = uWorld * vec4(aPos.x * r, aPos.y * r, aPos.z * uCone.z, 1.0);
+    vWorld = w.xyz;
+    gl_Position = uViewProj * w;
+}
+)";
+
+const char* kVol3dFragment = R"(
+in vec3 vWorld;
+layout(std140) uniform GdVol3d {
+    mat4 uViewProj;
+    mat4 uViewProjInv;
+    mat4 uWorld;
+    mat4 uWorldInv;
+    vec4 uEye;
+    vec4 uCone;
+    vec4 uColour;
+};
+uniform sampler2D sDepth;
+out vec4 fragColor;
+void main() {
+    vec3 rd = vWorld - uEye.xyz;
+    float tIn = length(rd);
+    rd /= tIn;
+    vec3 o = (uWorldInv * vec4(uEye.xyz, 1.0)).xyz;
+    vec3 d = (uWorldInv * vec4(rd, 0.0)).xyz;
+    float a = uCone.x, k = uCone.y, R = uCone.z;
+    float tOut = 1e30;
+    // The side: x^2 + y^2 = (a + k z)^2, the root past the entry inside 0..range.
+    float ra = a + k * o.z;
+    float A = d.x * d.x + d.y * d.y - k * k * d.z * d.z;
+    float B = 2.0 * (o.x * d.x + o.y * d.y - k * d.z * ra);
+    float C = o.x * o.x + o.y * o.y - ra * ra;
+    float disc = B * B - 4.0 * A * C;
+    if (disc >= 0.0 && abs(A) > 1e-6) {
+        float s = sqrt(disc);
+        for (int i = 0; i < 2; ++i) {
+            float t = (-B + (i == 0 ? -s : s)) / (2.0 * A);
+            float z = o.z + t * d.z;
+            if (t > tIn + 1e-3 && z >= 0.0 && z <= R && a + k * z >= 0.0) tOut = min(tOut, t);
+        }
+    }
+    // The caps.
+    if (abs(d.z) > 1e-6)
+        for (int i = 0; i < 2; ++i) {
+            float zc = i == 0 ? 0.0 : R;
+            float t = (zc - o.z) / d.z;
+            vec2 p = o.xy + t * d.xy;
+            if (t > tIn + 1e-3 && length(p) <= a + k * zc + 1e-4) tOut = min(tOut, t);
+        }
+    if (tOut > 1e29) discard;
+    // The scene's depth (rows top-down, GL's -1..1 depth).
+    vec4 c = uViewProj * vec4(vWorld, 1.0);
+    vec2 ndc = c.xy / c.w;
+    float dd = texture(sDepth, vec2(0.5 + 0.5 * ndc.x, 0.5 - 0.5 * ndc.y)).r;
+    vec4 ps = uViewProjInv * vec4(ndc, dd * 2.0 - 1.0, 1.0);
+    float tScene = length(ps.xyz / ps.w - uEye.xyz);
+    float t1 = min(tOut, tScene);
+    float chord = max(0.0, t1 - tIn);
+    float zm = o.z + d.z * 0.5 * (tIn + t1);
+    float fade = clamp(1.0 - pow(clamp(zm / max(R, 1e-4), 0.0, 1.0), uColour.w), 0.0, 1.0);
+    fragColor = vec4(uColour.rgb * (uCone.w * chord * fade), 0.0);
+}
+)";
+
+struct Vol3dUniforms {
+    float viewProj[16], viewProjInv[16], world[16], worldInv[16];
+    float eye[4], cone[4], colour[4];
+};
+
 struct FrameUniforms {
     float viewProj[16];
     float eye[4];
@@ -139,6 +232,16 @@ venue::Vec3 xf(const venue::Node* n, const venue::Vec3& p) {
 
 VenueView::VenueView() = default;
 VenueView::~VenueView() { shutdown(); }
+
+gfx::ProgramDesc VenueView::vol3dProgramDesc() {
+    gfx::ProgramDesc d;
+    d.name = "venue_vol3d";
+    d.vertex = kVol3dVertex;
+    d.fragment = kVol3dFragment;
+    d.uniformBlocks = {"GdVol3d"};
+    d.samplers = {"sDepth"};
+    return d;
+}
 
 gfx::ProgramDesc VenueView::programDesc() {
     gfx::ProgramDesc d;
@@ -180,6 +283,7 @@ void VenueView::shutdown() {
     flares_.clear();
     lightFlares_.shutdown();
     flareDepth_ = {};
+    vol3dProg_ = {};
     program_ = {}, vb_ = {}, ib_ = {}, coneVb_ = {}, coneIb_ = {}, rayVb_ = {}, rayIb_ = {}, projVb_ = {}, projIb_ = {};
     rayCount_ = 0;
     cones_.clear();
@@ -233,13 +337,14 @@ constexpr uint32_t kLvFalloff = 0x94191135u, kLvPattern = 0x49263059u;
 // + _softedge1 (volume2dsoftedge) + _pattern0 (no volume2dpatterntexture), in
 // the library's name order [C data: the template names; I: which node field
 // picks which part, 824496D0 does not decompile]. Empty: not a 2D volume.
+bool volume3dRaytraced(const venue::Node& n);
 std::string lightVolume2DTemplate(const venue::Node& n) {
     if (!n.st) return {};
     const qb::Value* lt = n.st->find(K("lightvolumetype"));
     if (!lt) return {};
     const bool soft = lt->key == K("volume2dsoftedge"), plain = lt->key == K("volume2d");
     // volume3d (_LightVolume3D's ray-marched cone) drawn as a soft 2D volume [I: approximation].
-    const bool v3 = lt->key == K("volume3d");
+    const bool v3 = lt->key == K("volume3d") && !volume3dRaytraced(n);
     if (!soft && !plain && !v3) return {};
     std::string name = "_LightVolume2D";
     const qb::Value* smoke = n.st->find(K("smokeeffect"));
@@ -248,6 +353,22 @@ std::string lightVolume2DTemplate(const venue::Node& n) {
     const qb::Value* pat = n.st->find(K("volume2dpatterntexture"));
     if (!pat || pat->key == 0 || pat->key == K("none")) name += "_pattern0";
     return name;
+}
+
+// Card 50: a `volume3d` housing (WT's z_soundcheck GFX_Tent_NH_* cones) is drawn as a raytraced
+// cone, as the original does: its GPU trace (card49, Select Your Rocker) draws each such light as
+// the cone's front / back depth then a raytrace pass through the scene's depth, ONE + ONE, into
+// the volumetric buffer added over the scene [C: the trace]. Our raytraced cone is GH3's
+// _Raytrace_cone_volume (the same chord through the cone, in front of the scene's depth).
+// GD07_SEL_VOLUME_LEGACY=1: the old soft 2D trapezoid.
+bool volume3dRaytraced(const venue::Node& n) {
+    static const bool legacy = [] {
+        const char* e = SDL_getenv("GD07_SEL_VOLUME_LEGACY");
+        return e && *e && *e != '0';
+    }();
+    if (legacy || !n.st) return false;
+    const qb::Value* lt = n.st->find(K("lightvolumetype"));
+    return lt && lt->key == K("volume3d");
 }
 
 // A light housing's model path key (lightvolumetype nodes with a Model), or 0.
@@ -421,8 +542,9 @@ VenueView::InitStep VenueView::initStep(gfx::RenderDevice& dev, const Disc& disc
             for (const venue::Part& part : v.parts) want(part.scene);
             for (const auto& [k, sc] : pr.models)
                 if (sc) want(*sc);
-            for (const venue::Node& n : v.nodes)
+            for (const venue::Node& n : v.nodes) {
                 if (const std::string t = lightVolume2DTemplate(n); !t.empty()) pr.programs.emplace_back(K(t.c_str()), matlib::Default);
+            }
         }
         std::sort(pr.programs.begin(), pr.programs.end());
         pr.programs.erase(std::unique(pr.programs.begin(), pr.programs.end()), pr.programs.end());
@@ -771,7 +893,12 @@ VenueView::InitStep VenueView::build(gfx::RenderDevice& dev, const venue::Venue&
             if (!lightVolume2DTemplate(n).empty()) vol2d_.push_back(int(ni));
             // Raytraced: the `volume` beams, and the `everything` projectors (light on
             // whatever the cone meets, through the depth buffer).
-            if ((lt && lt->key == K("volume")) || everything) rays_.push_back(int(ni));
+            if ((lt && lt->key == K("volume")) || everything || volume3dRaytraced(n)) rays_.push_back(int(ni));
+            if (volume3dRaytraced(n) && !vol3dProg_) {
+                std::string perr;
+                vol3dProg_ = dev.beginProgram(vol3dProgramDesc(), perr);
+                if (!vol3dProg_) SDL_Log("venue: volume3d program: %s", perr.c_str());
+            }
             if (pt && pt->key == K("stageonly")) projectors_.push_back(int(ni));
             if (!it->second) continue;
             ++stats_.housings;
@@ -1587,8 +1714,9 @@ gfx::Mat4 inverse4(const gfx::Mat4& m) {
 // smoke, g_DepthBufferTexture s1. The chord through the cone in front of the
 // scene's depth x the colour x the smoke. The near faces, ONE + ONE, depth
 // tested against the scene's depth buffer (the states below).
-void VenueView::drawRaytraced(const venue::CamPose& cam, const venue::LightShow& show, gfx::TextureId depth, float intensity) {
-    if (!dev_ || rays_.empty() || !rayCount_ || !depth || !gh3_.ready() || intensity <= 0) return;
+void VenueView::drawRaytraced(const venue::CamPose& cam, const venue::LightShow& show, gfx::TextureId depth, float intensity, float intensity3d) {
+    if (intensity3d < 0) intensity3d = intensity;
+    if (!dev_ || rays_.empty() || !rayCount_ || !depth || !gh3_.ready() || (intensity <= 0 && intensity3d <= 0)) return;
     gfx::RenderDevice& d = *dev_;
     gh3shader::Globals globals;
     gfx::Mat4 viewM, viewProjM;
@@ -1625,6 +1753,8 @@ void VenueView::drawRaytraced(const venue::CamPose& cam, const venue::LightShow&
     c.state.depthFunc = gfx::CompareFunc::LessEqual;
     c.state.cull = gfx::Cull::CounterClockwise;  // keeps the near faces of the outward-wound cone
     const double ms = seconds_ * 1000.0;
+    static const bool rayLog0 = SDL_getenv("GD07_RAY_LOG") != nullptr;
+    if (rayLog0) SDL_Log("rays: %zu housings, intensity %.2f / %.2f", rays_.size(), intensity, intensity3d);
     for (int ni : rays_) {
         const venue::Node& n = v_->nodes[size_t(ni)];
         if (!n.createdAtStart && !(n.createdOn && show.flag(n.createdOn))) continue;
@@ -1636,13 +1766,53 @@ void VenueView::drawRaytraced(const venue::CamPose& cam, const venue::LightShow&
         // _Raytrace_cone_projector_volume [C: the templates' constants].
         const qb::Value* lt = n.st->find(K("lightvolumetype"));
         const qb::Value* pt = n.st->find(K("projectortype"));
-        const bool volume = lt && lt->key == K("volume") && h.density > 0;
+        const bool v3 = volume3dRaytraced(n);
+        const bool volume = lt && (lt->key == K("volume") || v3) && h.density > 0;
         const bool projector = pt && pt->key == K("everything") && h.projectorColor[0] + h.projectorColor[1] + h.projectorColor[2] > 0;
         if (!volume && !projector) continue;
+        if (v3) {
+            if (!vol3dProg_ || intensity3d <= 0) continue;
+            const venue::Vec3 ax = venue::rotate(h.rot, {1, 0, 0}), ay = venue::rotate(h.rot, {0, 1, 0}), az = venue::rotate(h.rot, {0, 0, 1});
+            gfx::Mat4 w;
+            for (int r = 0; r < 3; ++r) {
+                w.at(r, 0) = -ax[size_t(r)], w.at(r, 1) = ay[size_t(r)], w.at(r, 2) = -az[size_t(r)];
+                w.at(r, 3) = h.pos[size_t(r)];
+            }
+            gh3shader::Globals g;
+            gfx::Mat4 vpGl;
+            cameraGlobals(cam, false, seconds_, g, &vpGl, 16.0f / 9.0f, false, nullptr);  // the venue program's GL-style clip
+            Vol3dUniforms u{};
+            std::memcpy(u.viewProj, vpGl.m, sizeof u.viewProj);
+            const gfx::Mat4 vpGlInv = inverse4(vpGl);
+            std::memcpy(u.viewProjInv, vpGlInv.m, sizeof u.viewProjInv);
+            std::memcpy(u.world, w.m, sizeof u.world);
+            const gfx::Mat4 wi = w.inverseAffine();
+            std::memcpy(u.worldInv, wi.m, sizeof u.worldInv);
+            u.eye[0] = cam.pos[0], u.eye[1] = cam.pos[1], u.eye[2] = cam.pos[2], u.eye[3] = 1;
+            u.cone[0] = h.startRadius, u.cone[1] = (h.endRadius - h.startRadius) / h.range, u.cone[2] = h.range, u.cone[3] = h.density;
+            static const float gain = SDL_getenv("GD07_VOL3D_GAIN") ? float(std::atof(SDL_getenv("GD07_VOL3D_GAIN"))) : kVol3dGain;
+            for (int q = 0; q < 3; ++q) u.colour[q] = h.volumeColor[size_t(q)] * gain * intensity3d;
+            static const float fadePow = SDL_getenv("GD07_VOL3D_FADEPOW") ? float(std::atof(SDL_getenv("GD07_VOL3D_FADEPOW"))) : kVol3dFadePow;
+            u.colour[3] = fadePow;
+            gfx::DrawCall vc = c;
+            vc.program = vol3dProg_;
+            for (int k = 0; k < 16; ++k) vc.textures[k] = {};
+            vc.textures[0] = depth;
+            vc.samplers[0] = {gfx::Filter::Nearest, gfx::Wrap::Clamp, 0};
+            for (auto& un : vc.uniforms) un = {};
+            vc.uniforms[0] = d.stageUniforms(&u, sizeof u);
+            d.draw(vc);
+            ++stats_.raytraced;
+            continue;
+        }
         const gh3shader::Program* prog = gh3_.get(K(volume && projector ? "_Raytrace_cone_projector_volume"
                                                    : volume            ? "_Raytrace_cone_volume"
                                                                        : "_Raytrace_cone_projector"));
-        if (!prog) continue;
+        if (!prog) {
+            static bool once = false;
+            if (!once) once = true, SDL_Log("venue: raytraced cone template missing (%s)", qbkey::names().get(n.name).c_str());
+            continue;
+        }
         c.program = prog->id;
         for (int k = 0; k < 16; ++k) c.textures[k] = (prog->samplers >> k & 1) ? (smoke_ ? smoke_ : gh3_.white()) : gfx::TextureId{};
         c.textures[1] = depth;
@@ -1674,7 +1844,7 @@ void VenueView::drawRaytraced(const venue::CamPose& cam, const venue::LightShow&
         // g_ConeColor: the record's volume colour as is (823B6314: c2 = record +0x18;
         // the impostor's is that x density, 823B5E44) [C]; the shader weighs it by
         // g_ConeSize.w (the density) itself. Alpha 1 [I: the colour's fourth lane].
-        for (int q = 0; q < 3; ++q) ps[2][q] = h.volumeColor[size_t(q)] * intensity;
+        for (int q = 0; q < 3; ++q) ps[2][q] = h.volumeColor[size_t(q)] * (v3 ? intensity3d : intensity);
         ps[2][3] = 1;
         for (int i = 0; i < 4; ++i)  // g_ViewProjInv, rows as the shaders read them
             for (int q = 0; q < 4; ++q) ps[3 + i][q] = vpInv.at(q, i);
