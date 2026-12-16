@@ -52,6 +52,9 @@ FrontEnd::FrontEnd(const Disc& disc, Globals& globals, TextureCache& textures, g
     vm_->songAvailable = [this](const std::string& name) { return disc_.exists("DATA/MUSIC/" + name + "_1.fsb.xen"); };
     states = std::make_unique<UiStates>(*vm_);
     states->focus = [this](uint32_t id) { return ui_->focusElement(id); };
+    states->dropFocus = [this] { ui_->dropFocus(); };
+    states->menuSelected = [this](uint32_t id) { return ui_->menuSelected(id); };
+    states->focusAt = [this](uint32_t id, int index) { return ui_->focusElementAt(id, index); };
     states->addNatives();  // last: the `ui` object's members before the composite objects'
 }
 

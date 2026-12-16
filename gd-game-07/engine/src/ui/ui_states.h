@@ -44,6 +44,9 @@ public:
     }
     // Focuses a screen element (UiSystem::focusElement), set by the front end.
     std::function<bool(uint32_t id)> focus;
+    std::function<void()> dropFocus;  // a pop-up takes the input from the screen under it
+    std::function<int(uint32_t id)> menuSelected;
+    std::function<bool(uint32_t id, int index)> focusAt;
 
 private:
     struct State {
@@ -53,6 +56,9 @@ private:
     struct Entry {
         uint32_t state = 0;
         qb::Struct params;    // task params + the event's data
+        bool popup = false;   // entered with the `is_popup` flag: the state under it stays
+        bool kept = false;    // left drawn under a pop-up (no ui_destroy_ yet)
+        int keptIndex = -1;   // its current_menu's focused item when the pop-up came
     };
     void enter(Entry& e, bool first);
     void leave(Entry& e, bool remove);

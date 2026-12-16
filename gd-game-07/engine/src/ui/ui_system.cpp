@@ -99,6 +99,15 @@ const uint32_t kSprite = K("spriteelement"), kText = K("textelement"), kTextBloc
 const uint32_t kDescInterface = K("descinterface");
 constexpr float kDeg = 3.14159265f / 180.0f;
 
+// GD07_CAS_UI_LEGACY=1: the Create-a-Rocker UI fixes of card 34 off.
+bool casUiLegacy() {
+    static const bool on = [] {
+        const char* v = SDL_getenv("GD07_CAS_UI_LEGACY");
+        return v && *v && *v != '0';
+    }();
+    return on;
+}
+
 bool isMenu(const Element& e) { return e.type == kVMenu || e.type == kHMenu; }
 
 float justValue(const qb::Value& v) {
@@ -463,8 +472,15 @@ void UiSystem::applyProps(Element& e, const qb::Struct& p, bool create) {
                                                              : v.key == K("fit content")              ? (fitLegacy() ? 1 : 3)
                                                              : v.key == K("fit content if larger")    ? (fitLegacy() ? 2 : 4)
                                                                                                       : 0;
-        else if (n == K("text_case") && (v.type == qb::Type::Key || v.type == qb::Type::KeyPtr)) e.upperCase = v.key == K("upper");
-        else if (n == K("text")) e.text = setText(v.str);
+        else if (n == K("text_case") && (v.type == qb::Type::Key || v.type == qb::Type::KeyPtr)) {
+            const bool up = v.key == K("upper");
+            // Back to the text as given: add_generic_menu_icon_item's name item
+            // sets text_case = Original after the desc's upper (the rocker's
+            // name read CHLOE, the original Stella) [C scripts; capture
+            // auditA sbs/car_edit0]. GD07_CAS_UI_LEGACY=1: stays upper.
+            if (e.upperCase && !up && !casUiLegacy() && !e.caseText.empty()) e.text = e.caseText;
+            e.upperCase = up;
+        } else if (n == K("text")) e.text = e.caseText = setText(v.str);
         // use_shadow = $true/$false: the setlist listing (uidesc_setlist_b_listing_desc)
         // turns on the light-grey drop shadow this way, as a named property rather than the
         // bare `shadow` flag, so without it the authored dark-red [120,0,0] title had no
@@ -869,6 +885,21 @@ std::vector<Element*> UiSystem::focusedElements() const {
 }
 
 void UiSystem::focusMenu(Element* m, const qb::Struct& data) {
+    // `Data = {child_index = n}`: that item takes the focus (the CAS lists
+    // open on the worn part, ui_create_popout_select_part_spawned /
+    // ui_create_create_character_gender) [C scripts; I: index in creation
+    // order]. GD07_CAS_UI_LEGACY=1: ignored.
+    const qb::Value* ci = casUiLegacy() ? nullptr : qs::Vm::param(data, K("child_index"));
+    if (ci && (ci->type == qb::Type::Int || ci->type == qb::Type::Float)) {
+        const int want = int(ci->number());
+        if (want >= 0 && size_t(want) < m->children.size() && want != m->selected) {
+            if (m->selected >= 0 && size_t(m->selected) < m->children.size() && m->children[size_t(m->selected)]->focused) {
+                m->children[size_t(m->selected)]->focused = false;
+                launch(m->children[size_t(m->selected)].get(), K("unfocus"), qb::Struct{});
+            }
+            m->selected = want;
+        }
+    }
     if (m->focused && m->selected >= 0 && size_t(m->selected) < m->children.size() && m->children[size_t(m->selected)]->focused) return;
     if (const qb::Value* c = qs::Vm::param(data, K("controller"))) m->controller = int(c->number());
     if (const qb::Value* cid = qs::Vm::param(data, K("child_id")))
@@ -961,7 +992,16 @@ bool UiSystem::launch(Element* target, uint32_t event, const qb::Struct& data) {
     // Menus [C 0x823164E0].
     if (find(id) && isMenu(*target)) {
         const bool vert = target->type == kVMenu;
-        if (event == K("focus")) focusMenu(target, data);
+        if (event == K("focus")) {
+            // A menu the desc keeps hidden (hiddenlocal: generic_list_menu's
+            // smenu and vmenu, the CAS part pop-outs) shows once it takes the
+            // focus: the hair / torso lists were empty [C data
+            // uidesc_generic_list_menu, script make_list_menu; I: the rule].
+            // GD07_CAS_UI_LEGACY=1: stays hidden.
+            if (!casUiLegacy())
+                for (Element* a = target; a && a->hidden && (isMenu(*a) || a->type == kVScrollingMenu); a = a->parent) a->hidden = false;
+            focusMenu(target, data);
+        }
         else if (event == K("unfocus")) {
             target->focused = false;
             if (target->selected >= 0 && size_t(target->selected) < target->children.size())
@@ -1021,6 +1061,26 @@ void UiSystem::padEvent(uint32_t event, int device) {
     }
     for (uint32_t id : ids)
         if (Element* e = find(id)) launch(e, event, data);
+}
+
+int UiSystem::menuSelected(uint32_t id) {
+    Element* e = find(id);
+    if (e && e->type == kVScrollingMenu && !e->children.empty()) e = e->children.front().get();
+    return e && isMenu(*e) ? e->selected : -1;
+}
+
+bool UiSystem::focusElementAt(uint32_t id, int index) {
+    Element* e = find(id);
+    if (!e) return false;
+    qb::Struct d;
+    qs::Vm::set(d, K("child_index"), qs::Vm::makeInt(index));
+    launch(e, K("focus"), d);
+    return true;
+}
+
+void UiSystem::dropFocus() {
+    for (Element* e : focusedElements())
+        if (e->id != kRootWindow) e->focused = false;
 }
 
 bool UiSystem::focusElement(uint32_t id) {
@@ -2688,6 +2748,12 @@ void UiSystem::addNatives() {
         e->type = type ? type->key : K("containerelement");
         // A window starts at just [left top], the screen's size [C ctor 0x82315138].
         if (e->type == K("windowelement")) e->justX = e->justY = -1, e->w = 1280, e->h = 720;
+        // A script's text block with no internal_just sets its lines from the
+        // top left: the CAS helper box's text (ui_create_helper_dialogue) and
+        // Select Your Rocker's "0 of 20 Rockstars / Created" (two lines,
+        // left-aligned) [C scripts; original captures auditA sbs/car_out0,
+        // full_04]. GD07_CAS_UI_LEGACY=1: centred.
+        if (e->type == K("textblockelement") && !casUiLegacy() && !Vm::param(p, K("internal_just"))) e->ijustX = e->ijustY = -1;
         const qb::Value* id = Vm::param(p, K("id"));
         e->id = id && (id->type == qb::Type::Key || id->type == qb::Type::KeyPtr) ? id->key : anonymous++;
         Element* parent = resolve(Vm::param(p, K("parent")));

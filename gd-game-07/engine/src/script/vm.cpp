@@ -22,6 +22,15 @@ bool isEnd(Op op) { return op == kEndOfLine || op == kEndOfLineNumber || op == k
 
 qb::Value none() { return qb::Value{}; }
 
+// GD07_CAS_UI_LEGACY=1: the Create-a-Rocker UI fixes of card 34 off.
+bool casUiLegacy() {
+    static const bool on = [] {
+        const char* v = SDL_getenv("GD07_CAS_UI_LEGACY");
+        return v && *v && *v != '0';
+    }();
+    return on;
+}
+
 bool structMergeLegacy() {
     static const bool on = [] {
         const char* v = SDL_getenv("GD07_STRUCT_MERGE_LEGACY");
@@ -664,6 +673,14 @@ struct Exec {
             const size_t start = i;
             qb::Value v = paramValue();
             if (onlyMissingArg(start)) return;
+            // A value that reads as nothing (a field the struct does not
+            // have) adds no component either: the colour wheel's slices set
+            // `rgba = (... . diffuse)` then `rgba = (... . rgb)`, and the
+            // lookup entries have no rgb, so the diffuse colour stays (the
+            // skin-tone wheel was blank white) [C scripts colorwheel.qb
+            // add_screen_elements, data colorwheel_lookup.qb; I: the rule
+            // above]. GD07_CAS_UI_LEGACY=1: set to nothing.
+            if (v.type == qb::Type::None && !casUiLegacy()) return;
             Vm::set(out, k.u, std::move(v));
             return;
         }
@@ -688,8 +705,20 @@ struct Exec {
                         const char* e = SDL_getenv("GD07_KEYPTR_LEGACY");
                         return e && *e && *e != '0';
                     }();
-                    if (it.value.type == qb::Type::KeyPtr && (inlineConst || kptrLegacy))
+                    if (it.value.type == qb::Type::KeyPtr && (inlineConst || kptrLegacy)) {
                         if (const qb::Value* gv = vm.global(it.value.key)) it.value = *gv;
+                        // A nameless `<name>` that is no global is the
+                        // script's parameter of that name, and nothing when
+                        // the script has none (cas_item_is_visible's
+                        // `IsTrue { <worst_case_cas_debug> }` read true, so
+                        // the $hidden cas_body rows showed as PLACEHOLDER
+                        // items on Select Gender) [C scripts cas_utils.qb;
+                        // I: the unset-argument rule above].
+                        else if (!it.name && inlineConst && !casUiLegacy()) {
+                            if (const qb::Value* lv = local(it.value.key)) it.value = *lv;
+                            else continue;
+                        }
+                    }
                     if (it.name) Vm::set(out, it.name, std::move(it.value));
                     else out.items.push_back(std::move(it));
                 }
@@ -1527,6 +1556,20 @@ bool Vm::step(ScriptRun& run, int budget) {
                 qb::Value v = ex.expression();
                 if (!fr.locals) fr.locals = std::make_shared<qb::Struct>();
                 set(*fr.locals, name, std::move(v));
+                // More `name = value` on the same line set those too:
+                // ui_create_cas_color_edit's `Title = ... controller = ( $
+                // primary_controller )` (without the controller the skin-tone
+                // helpers read LB/RB ROTATE, RT ZOOM on a guitar) [C script;
+                // I: one statement after another]. GD07_CAS_UI_LEGACY=1: the
+                // first only.
+                while (!casUiLegacy()) {
+                    ex.skipNops();
+                    if (!(ex.i + 1 < t.size() && t[ex.i].op == kName && t[ex.i + 1].op == kEquals)) break;
+                    const uint32_t more = t[ex.i].u;
+                    ex.i += 2;
+                    qb::Value mv = ex.expression();
+                    set(*fr.locals, more, std::move(mv));
+                }
             } else if (first.op == kArg) {
                 // `<arg> f params...`: calls the script / native the local names
                 // [C data: start_flow_manager's `<arg> create_func player = ...`].

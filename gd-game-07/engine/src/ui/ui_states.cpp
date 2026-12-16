@@ -26,6 +26,23 @@ std::string text(const qb::Value* v) {
     return {};
 }
 
+// GD07_CAS_UI_LEGACY=1: a pop-up state destroys the one under it (before card 34).
+bool casUiLegacy() {
+    static const bool on = [] {
+        const char* v = SDL_getenv("GD07_CAS_UI_LEGACY");
+        return v && *v && *v != '0';
+    }();
+    return on;
+}
+
+// The event data's `is_popup` flag (a nameless key) [C scripts: the CAS
+// pop-outs' generic_event_choose / ui_event data, ui_event_get_top].
+bool isPopup(const qb::Struct& d) {
+    for (const qb::Item& it : d.items)
+        if (!it.name && (it.value.type == qb::Type::Key || it.value.type == qb::Type::KeyPtr) && it.value.key == K("is_popup")) return true;
+    return false;
+}
+
 // `dst` gets `src`'s items, replacing those of the same name.
 void merge(qb::Struct& dst, const qb::Struct& src) {
     for (const qb::Item& it : src.items) qs::Vm::set(dst, it.name, it.value);
@@ -76,6 +93,7 @@ void UiStates::enter(Entry& e, bool first) {
         vm_.run(K("ui_state_pak_load"), p);
     }
     call(e, "ui_create_");
+    e.kept = false;
     // The task menu focuses its menu: the state's focus_id, else
     // ui_task_menu_default_focus_id (current_menu) [C data uistatemachine.qb;
     // I: when the C does it].
@@ -92,6 +110,7 @@ void UiStates::enter(Entry& e, bool first) {
 
 void UiStates::leave(Entry& e, bool remove) {
     call(e, "ui_destroy_");
+    e.kept = false;
     if (remove) call(e, "ui_deinit_");
 }
 
@@ -111,8 +130,23 @@ void UiStates::handle(uint32_t event, const qb::Struct& data) {
     if (event == K("menu_change") || event == K("menu_add")) {
         if (!state) return;
         // menu_add keeps the state under it drawn (a pop-up) [I].
-        if (!stack_.empty() && event == K("menu_change")) leave(stack_.back(), false);
+        // A pop-up (`is_popup` in the data: the CAS part pop-outs, the
+        // helper / save dialogues) keeps the screen under it drawn: the
+        // Edit Character list stays beside the hair list (make_list_menu
+        // dims current_menu to alpha 0.5 and parents the list to the
+        // focused item's container_id) [C scripts listmenu.qb,
+        // ui_popout_select_part.qb; I: the state machine's rule].
+        const bool popup = isPopup(data) && !casUiLegacy();
+        if (!stack_.empty() && event == K("menu_change")) {
+            if (popup) {
+                stack_.back().kept = true;
+                stack_.back().keptIndex = menuSelected ? menuSelected(K("current_menu")) : -1;
+                if (dropFocus) dropFocus();
+            }
+            else leave(stack_.back(), false);
+        }
         stack_.push_back(make(state, &data));
+        stack_.back().popup = popup;
         enter(stack_.back(), true);
     } else if (event == K("menu_replace")) {
         if (!state) return;
@@ -120,7 +154,11 @@ void UiStates::handle(uint32_t event, const qb::Struct& data) {
             leave(stack_.back(), true);
             stack_.pop_back();
         }
+        // A full screen replacing a pop-up: the screen kept under it goes now.
+        const bool popup = isPopup(data) && !casUiLegacy();
+        if (!popup && !stack_.empty() && stack_.back().kept) leave(stack_.back(), false);
         stack_.push_back(make(state, &data));
+        stack_.back().popup = popup;
         enter(stack_.back(), true);
     } else if (event == K("menu_back")) {
         // A menu_back naming the CURRENT top pops nothing but re-creates it:
@@ -166,7 +204,15 @@ void UiStates::handle(uint32_t event, const qb::Struct& data) {
         d.items.erase(std::remove_if(d.items.begin(), d.items.end(), [](const qb::Item& it) { return it.name == K("num_states") || it.name == K("state"); }),
                       d.items.end());
         merge(t.params, qb::Struct{vm_.globals().expand(d)});
+        // Back from a pop-up: the screen kept under it is destroyed and made
+        // again, as after any other screen (its helpers and focus come back
+        // as before) [I].
+        const bool wasKept = t.kept;
+        const int keptIndex = t.keptIndex;
+        if (wasKept) leave(t, false);
         enter(t, false);
+        // ... and its menu's focus goes back to the item that opened the pop-up.
+        if (wasKept && keptIndex > 0 && focusAt) focusAt(K("current_menu"), keptIndex);
     } else if (event == K("menu_refresh")) {
         if (stack_.empty()) return;
         leave(stack_.back(), false);

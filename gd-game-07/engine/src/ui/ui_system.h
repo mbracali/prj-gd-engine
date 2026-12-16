@@ -62,6 +62,7 @@ struct Element {
     uint32_t missingMaterial = 0;  // a material with no texture loaded: not drawn (GD10-068)
     uint32_t texContext = 0;  // the asset context the texture was set under (PushAssetContext), 0: global
     std::string text;
+    std::string caseText;  // the text before text_case = upper (a later Original gives it back)
     bool hidden = false, flipH = false, flipV = false, notFocusable = false, blockEvents = false;
     bool onlineEntry = false;  // a menu item that would lead to an online mode: greyed + not_focusable (7.8; no online in the port)
     bool allowExpansion = false, locked = false, preserveOrientation = false;
@@ -166,6 +167,11 @@ public:
     // gh4's task menus focus their menu after ui_create_ (ui/ui_states.cpp):
     // the `focus` event to element `id`, if it exists; false if not.
     bool focusElement(uint32_t id);
+    // A pop-up state takes the input: every element loses its focus flag
+    // (no unfocus handlers run, the screen under it keeps its look).
+    void dropFocus();
+    int menuSelected(uint32_t id);                 // a menu's focused item index, or -1
+    bool focusElementAt(uint32_t id, int index);   // focus with Data = {child_index = index}
     // gh4 descinterface (ui_desc.cpp): builds the uidesc_<desc> tree under
     // `e`; the element named by a desc alias / prop path; se_setprops on a desc.
     bool buildDesc(Element& e, const std::string& desc);
