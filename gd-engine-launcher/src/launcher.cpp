@@ -30,7 +30,7 @@ namespace {
 constexpr const char* kTitle = "Guitar Dream Universal Launcher";
 constexpr const char* kWebsite = "https://guitardreamengine.com";
 // Hits that are not a row's buttons or a dialog's.
-constexpr int kHitWebsite = -10, kHitDiscs = -11, kHitUpdates = -12, kHitFullscreen = -13, kHitDreamForge = -14;
+constexpr int kHitWebsite = -10, kHitDiscs = -11, kHitUpdates = -12, kHitFullscreen = -13, kHitTheJam = -14;
 const std::string kDot = " \xC2\xB7 ";  // " · "
 
 using namespace palette;
@@ -198,7 +198,7 @@ bool Launcher::init() {
 
     // Development aid: GDUL_SCRIPT="<ms>:<command>[=<argument>];..." runs
     // commands at those times (ms since start): up down left right green red
-    // yellow blue orange, drop=<file> (as if dropped on the window), play=<game id>,
+    // yellow blue orange, drop=<file> (as if dropped on the window), play=<game id>, thejam,
     // shot=<file.bmp> (saves the frame), drag=1|0 (the drop overlay),
     // toast=<text>, updates (the Updates menu), updatecheck (Check for updates), quit.
     if (const char* sc = SDL_getenv("GDUL_SCRIPT")) {
@@ -673,6 +673,8 @@ void Launcher::runScript() {
         auto& games = catalog_.games();
         for (size_t i = 0; i < games.size(); ++i)
             if (games[i].id == st.arg) focusRow_ = int(i), focusCol_ = kPlay, activate(int(i), kPlay);
+    } else if (st.cmd == "thejam") {  // the header's "Access the preview!" button
+        playTheJam();
     } else if (st.cmd == "songs") {  // dev aid: open the song player for a game (no explorer needed)
         for (Game& g : catalog_.games())
             if (g.id == st.arg) { songsOpen(g); break; }
@@ -843,13 +845,13 @@ void Launcher::handle(const SDL_Event& e) {
             if (!it->r.contains(mx, my)) continue;
             mouseUsed_ = true;
             if (it->row == kHitWebsite || it->row == kHitDiscs || it->row == kHitUpdates || it->row == kHitFullscreen ||
-                it->row == kHitDreamForge) {
+                it->row == kHitTheJam) {
                 if (click && !dialog_.open) {
                     if (it->row == kHitWebsite) openWebsite();
                     else if (it->row == kHitUpdates) updateMenu();
                     else if (it->row == kHitFullscreen) toggleFullscreen();
                     else if (it->row == kHitDiscs) showDiscFolders("Where we look for discs");
-                    // kHitDreamForge: disabled, no action (tooltip "Coming soon!")
+                    else if (it->row == kHitTheJam) playTheJam();
                 }
             } else if (it->row < 0) {
                 dialog_.focus = it->col;
@@ -1533,26 +1535,51 @@ void Launcher::drawHeader() {
     gfx_.rect(R(lx + fw, 110, ww, 1.2f), withAlpha(hl ? kCream : kSand, hl ? 0.9f : 0.5f));
     hits_.push_back({link, kHitDiscs, -1});
 
-    drawDreamForge();
+    drawTheJam();
     drawColumnHeaders();
 }
 
-// The disabled "Dream forge engine" button (header, right-aligned). Hovering it
-// shows a "Coming soon!" tooltip; it is never selectable.
-void Launcher::drawDreamForge() {
-    const std::string label = "DREAM FORGE ENGINE";
-    const float px = 14, lw = measure(FontId::SemiBold, px, label, 1.5f);
-    const float w = 18 + 22 + 10 + lw + 18, x = W_ - kMargin - w, y = 118, h = 34;
+// The Jam! (gd-game-00, the project's own game): its logo and "Access the
+// preview!" (header, right-aligned, owner 12-16). It is not a row of the list:
+// a click runs its module straight away, with no disc.
+void Launcher::drawTheJam() {
+    const std::string label = "Access the preview!";
+    const gfx::Color orange = rgb(0xf27a1a);
+    const gfx::Texture logo = gfx_.theJam();
+    const float px = 16, lw = measure(FontId::SemiBold, px, label, 0.6f);
+    const float h = 38, lh = 32, lgw = logo.h > 0 ? lh * float(logo.w) / float(logo.h) : 0;
+    const float w = 10 + lgw + 10 + lw + 16, x = W_ - kMargin - w, y = 116;
     const Rect r = R(x, y, w, h);
     const bool hov = hovering(r);
-    gfx_.rect(r, rgb(0x1c1a20, 0.9f), rgb(0x161418, 0.9f), 10 * s_);
-    gfx_.ring(r, withAlpha(kMuted, hov ? 0.6f : 0.4f), 10 * s_, 1.2f * s_);
-    const Color ic = withAlpha(fretColor(Fret::Yellow), hov ? 0.75f : 0.5f);  // yellow(handyman), dimmed (disabled)
-    icon(gfx::icon::kHandyman, x + 18 + 11, y + h / 2, 22, ic);
-    text(FontId::SemiBold, px, x + 18 + 22 + 10, y + (h - gfx_.lineHeight(FontId::SemiBold, px * s_) / s_) / 2, label,
-         withAlpha(kSand, hov ? 0.8f : 0.55f), 1.5f);
-    if (hov) tooltip_ = "Coming soon!", tooltipAt_ = r;
-    hits_.push_back({r, kHitDreamForge, -1});
+    if (hov) gfx_.glow(r, withAlpha(orange, 0.35f), 10 * s_, 14 * s_);
+    gfx_.rect(r, rgb(0x241c18, 0.95f), rgb(0x161210, 0.95f), 10 * s_);
+    gfx_.ring(r, withAlpha(orange, hov ? 0.95f : 0.55f), 10 * s_, (hov ? 1.6f : 1.2f) * s_);
+    if (logo.id) gfx_.image(logo, R(x + 10, y + (h - lh) / 2, lgw, lh));
+    text(FontId::SemiBold, px, x + 10 + lgw + 10, y + (h - gfx_.lineHeight(FontId::SemiBold, px * s_) / s_) / 2, label,
+         hov ? kCream : withAlpha(kCream, 0.85f), 0.6f);
+    hits_.push_back({r, kHitTheJam, -1});
+}
+
+void Launcher::playTheJam() {
+    Game g;
+    g.id = "gd-game-00";
+    g.name = "The Jam!";
+    g.nick = "The Jam";  // "Welcome back from The Jam!" (the toast adds the "!")
+    g.version = "preview";
+    g.ready = true;
+#ifdef __ANDROID__
+    g.modulePath = platform::nativeLibDir() + "libgd-game-00" + platform::kModuleExt;
+#else
+    g.modulePath = platform::join(catalog_.modulesDir(), "gd-game-00/gd-game-00" + std::string(platform::kModuleExt));
+#endif
+    g.hasModule = platform::isFile(g.modulePath);
+    if (!g.hasModule) {
+        log_.add("the-jam: no module at " + g.modulePath);
+        sounds_.play(UiSound::Error);
+        showDialog("The Jam! preview", "This launcher build does not carry The Jam! preview yet.", {{"OK", Fret::Green, nullptr}});
+        return;
+    }
+    play(g);
 }
 
 // The table's column headers and the rule under the header (owner 11-22 §2).

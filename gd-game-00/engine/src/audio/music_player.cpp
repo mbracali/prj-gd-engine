@@ -414,6 +414,12 @@ void MusicPlayer::stop() {
     im.out.reset();
     im.running = false;
     im.song.reset();
+    // Ready for another start(): the launcher may run The Jam! again in the
+    // same process (the module can stay loaded).
+    std::lock_guard<std::mutex> lk(im.m);
+    im.curKey.clear();
+    im.quit = false;
+    im.started = false;
 }
 
 void MusicPlayer::play(const std::string& key) { impl().post(Impl::Req::Play, key); }

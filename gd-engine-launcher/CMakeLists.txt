@@ -120,6 +120,7 @@ function(gdul_embed file symbol)
 endfunction()
 gdul_embed(res/gdul_icon.png kGdulIconPng)
 gdul_embed(res/gdul_backdrop.jpg kGdulBackdropJpg)
+gdul_embed(res/the_jam_logo.png kTheJamLogoPng)  # the header's "Access the preview!" button
 gdul_embed(res/fonts/MetalMania-Regular.ttf kFontMetalMania)
 gdul_embed(res/fonts/BarlowCondensed-Regular.ttf kFontBarlowRegular)
 gdul_embed(res/fonts/BarlowCondensed-SemiBold.ttf kFontBarlowSemiBold)

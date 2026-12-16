@@ -59,6 +59,7 @@ public:
 
     using Listener = std::function<void(const std::string& key)>;
     void onChange(Listener l) { listeners_.push_back(std::move(l)); }
+    void clearListeners() { listeners_.clear(); }
 
     // Platform facts used for the defaults.
     static bool handheldOrMobile();  // Steam Deck / Android: touch on by default

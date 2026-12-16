@@ -79,6 +79,8 @@ public:
     const std::string& runningApp() const { return runningApp_; }
     const std::string& originalApp() const { return originalApp_; }
     std::string launcherVersion() const { return launcherVersion_; }
+    // Where the games' modules are (gd-engine-games/<id>/<id>.<ext>).
+    const std::string& modulesDir() const { return modulesDir_; }
     std::string gamesYaml() const { return gamesYaml_; }
     std::string configPath() const;
     int discsFound() const { return discsFound_; }

@@ -64,6 +64,12 @@ Fonts& fonts() {
 Font::~Font() { delete (stbtt_fontinfo*)info_; }
 
 bool Font::load(Atlas* atlas, const std::string& path, std::string& error) {
+    // A fresh start: the launcher may run The Jam! again in the same process,
+    // with a new atlas; glyphs baked into the old one are gone.
+    delete (stbtt_fontinfo*)info_;
+    info_ = nullptr;
+    glyphs_.clear();
+    pending_.clear();
     atlas_ = atlas;
     if (!readFile(path, data_)) {
         error = "cannot read font " + path;

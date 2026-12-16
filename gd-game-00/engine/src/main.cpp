@@ -28,11 +28,20 @@ std::vector<std::string>& gd00HostDiscs() {
     static std::vector<std::string> d;
     return d;
 }
+// The module's folder (GdHost::game_dir), empty when run as a program.
+std::string& gd00HostGameDir() {
+    static std::string d;
+    return d;
+}
 
 // The program and the launcher module share this entry (module_entry.cpp).
 int gd00Main(int argc, char** argv) {
     gd00::LaunchOptions opt;
     opt.discs = gd00HostDiscs();
+    if (!gd00HostGameDir().empty()) {
+        opt.hosted = true;
+        opt.resDir = gd00HostGameDir() + "/res";
+    }
     for (int i = 1; i < argc; ++i) {
         std::string a = argv[i];
         auto next = [&]() -> std::string { return i + 1 < argc ? argv[++i] : ""; };

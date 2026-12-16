@@ -32,6 +32,10 @@ struct LaunchOptions {
     // Disc images to read songs from: --disc <path> and the launcher's
     // extra discs (module mode). The song library adds the launcher's saved discs.
     std::vector<std::string> discs;
+    // Run by the Universal Launcher (module): its window and window mode are
+    // the launcher's; res/ sits next to the module (resDir).
+    bool hosted = false;
+    std::string resDir;
 };
 
 class App {

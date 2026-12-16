@@ -79,6 +79,7 @@ if(GD00_MODULE)
     endif()
   endforeach()
   target_include_directories(gd00_module PRIVATE ${GD00_HOST_SDK} ${CMAKE_BINARY_DIR}/gdcore_shaders/gd00)
+  target_include_directories(gd00_module SYSTEM PRIVATE third_party/stb)  # copied above without SYSTEM
   target_compile_definitions(gd00_module PRIVATE GD00_MODULE=1)
   if(MSVC)
     target_compile_options(gd00_module PRIVATE "/FI${GD00_HOST_SDK}/gd_module_shim.h")

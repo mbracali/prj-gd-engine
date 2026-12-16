@@ -12,10 +12,12 @@
 
 int gd00Main(int argc, char** argv);
 std::vector<std::string>& gd00HostDiscs();
+std::string& gd00HostGameDir();
 
 extern "C" GD_MODULE_EXPORT int gd_game_run(const GdHost* host) {
     gdshim_begin(host);
     gd00HostDiscs().clear();
+    gd00HostGameDir() = host->game_dir ? host->game_dir : ".";
     if (host->size >= offsetof(GdHost, extra_disc_count) + sizeof(host->extra_disc_count))
         for (uint32_t i = 0; i < host->extra_disc_count; ++i)
             if (host->extra_discs[i].path) gd00HostDiscs().push_back(host->extra_discs[i].path);

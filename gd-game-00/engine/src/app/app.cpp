@@ -79,7 +79,7 @@ bool App::initWindowAndDevice(std::string& error) {
 }
 
 void App::applyWindowMode() {
-    if (!window_) return;
+    if (!window_ || opt_.hosted) return;  // the launcher owns its window's mode
     std::string mode = opt_.windowed ? "windowed" : settings().get("screen_mode");
     if (mode == "windowed") {
         SDL_SetWindowFullscreen(window_, false);
@@ -482,7 +482,7 @@ int App::run(const LaunchOptions& opt) {
         return 1;
     }
     postMutex_ = SDL_CreateMutex();
-    resDir_ = joinPath(SDL_GetBasePath(), "res");
+    resDir_ = opt.resDir.empty() ? joinPath(SDL_GetBasePath(), "res") : opt.resDir;
     if (char* pref = SDL_GetPrefPath("gd-engine", "gd00")) {
         saveDir_ = pref;
         SDL_free(pref);
@@ -531,6 +531,7 @@ int App::run(const LaunchOptions& opt) {
 
     screens_.clear();
     drawBackground = nullptr;
+    settings().clearListeners();
     shutdownServices(*this);
     fonts().shutdown(gfx_);
     frame_.shutdown();

@@ -114,8 +114,10 @@ hover focuses, left-click selects, right-click is Back; wheel scrolls; touch
 taps are clicks.
 
 **Header.** Shows the launcher version badge (also the entry to the in-launcher
-updater) and a disabled `yellow(handyman) DREAM FORGE ENGINE` button (never
-selectable, hover tip "Coming soon!"). There is a desktop full-screen /
+updater) and **The Jam!**'s button (its logo and "Access the preview!",
+owner 12-16; it replaced the disabled Dream Forge engine placeholder): a click
+runs The Jam!'s preview module (gd-game-00, no disc, not a row of the list).
+There is a desktop full-screen /
 windowed toggle (also F11).
 
 **In-launcher updater** (`src/update_ui.cpp`, `src/updater.cpp`,
@@ -314,7 +316,7 @@ no-stem song just plays its mix with no notes.
   the host's venue/band/camera, and keep scores in a separate versioned JSON
   (`shared_songs.json`) that never counts toward career totals.
 - The main list's **Mod** button is a disabled "coming soon" placeholder, and
-  the header's **Dream Forge engine** button is not selectable.
+  the header's button opens The Jam! preview (gd-game-00).
 
 ## Onboarding notes
 
