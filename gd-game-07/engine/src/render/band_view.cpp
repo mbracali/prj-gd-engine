@@ -527,15 +527,20 @@ void BandView::draw(const venue::CamPose& cam, const std::vector<Instance>& inst
             // A model's query point: its origin (823E4F20: the world matrix's translation) [C].
             const bandanim::Vec centre = bandanim::xform(in.root, {0, 0, 0});
             gh3shader::lightObject(lin.data(), lin.size(), {centre.x, centre.y, centre.z}, obj);
-            // Development aid (card 32): GD07_CHARLIGHT_ONLY=key|sh|vert keeps one term of the rockers' light.
+            // Development aid (cards 32, 44): GD07_CHARLIGHT_ONLY=<term>[,<term>...] keeps those terms of the
+            // rockers' light (key = key diffuse, sh, vert, spec = the 4 specular colours); "nospec" = all but spec.
             if (const char* only = SDL_getenv("GD07_CHARLIGHT_ONLY")) {
                 const std::string o = only;
+                const bool all = o == "nospec";
+                auto keep = [&](const char* t) { return all ? std::strcmp(t, "spec") != 0 : ("," + o + ",").find(std::string(",") + t + ",") != std::string::npos; };
                 auto zero = [&](int from, int to) {
                     for (int r = from; r < to; ++r) obj.set(r, 0, 0, 0, 0);
                 };
-                if (o != "key") zero(gh3shader::kRegDirLight0 + 1, gh3shader::kRegDirLight0 + 2);
-                if (o != "sh") zero(gh3shader::kRegShLight0, gh3shader::kRegShLight0 + 4);
-                if (o != "vert") {
+                if (!keep("spec"))
+                    for (int k = 0; k < 4; ++k) zero(gh3shader::kRegDirLight0 + 2 + 2 * k, gh3shader::kRegDirLight0 + 3 + 2 * k);
+                if (!keep("key")) zero(gh3shader::kRegDirLight0 + 1, gh3shader::kRegDirLight0 + 2);
+                if (!keep("sh")) zero(gh3shader::kRegShLight0, gh3shader::kRegShLight0 + 4);
+                if (!keep("vert")) {
                     for (int i = 0; i < 4; ++i) obj.set(gh3shader::kRegPointLight + 4 * i + 1, 0, 0, 0, 0);
                     for (int i = 0; i < 5; ++i) obj.set(gh3shader::kRegSpotLight + 4 * i + 2, 0, 0, 0, 0);
                 }
