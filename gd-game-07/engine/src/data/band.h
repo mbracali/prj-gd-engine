@@ -79,6 +79,7 @@ struct Member {
     struct MatValue {
         uint32_t part = 0;                // the part whose materials take it
         std::vector<uint32_t> materials;  // the group's material names
+        bool allMaterials = false;        // modify_all_materials: every material of the part (up to 32)
         uint32_t var = 0;                 // the shader constant's name key (m_psPass0MaterialColor, ...)
         float v[4] = {0, 0, 0, 0};
         int count = 0;  // components written (x.. ; 3: w keeps the material's)

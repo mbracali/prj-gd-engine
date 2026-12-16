@@ -324,6 +324,25 @@ std::string qbText(const qb::Value& v, int depth = 0) {
 // instance's set_materials, its chosen_materials (a color_lookup_table
 // name), each key matching a material group's desc_id (or material1,
 // material2, ...). Integer channels / 255, floats as they are.
+// A bare flag (an unnamed key item) or a named item, also inside the
+// struct's includes (an unnamed global reference / struct value).
+bool qbFlag(const Globals& g, const qb::Struct& st, uint32_t flag, int depth = 0) {
+    for (const qb::Item& it : st.items) {
+        if (it.name == flag) return true;
+        if (it.name) continue;
+        if (it.value.type == qb::Type::Key && it.value.key == flag) return true;
+        if (depth > 6) continue;
+        if (it.value.type == qb::Type::KeyPtr) {
+            if (it.value.key == flag) return true;
+            const qb::Value* inc = g.find(it.value.key);
+            if (inc && inc->type == qb::Type::Struct && inc->st && qbFlag(g, *inc->st, flag, depth + 1)) return true;
+        } else if (it.value.type == qb::Type::Struct && it.value.st && qbFlag(g, *it.value.st, flag, depth + 1)) {
+            return true;
+        }
+    }
+    return false;
+}
+
 void casMaterials(const Globals& g, const qb::Struct& app, Member& m) {
     static const bool log = std::getenv("GD07_CASMATLOG") != nullptr;
     m.texSwaps.clear(), m.matValues.clear(), m.caps.clear();
@@ -364,6 +383,11 @@ void casMaterials(const Globals& g, const qb::Struct& app, Member& m) {
         const qb::Struct* maps = shader ? structOf(g.field(*shader, K("variable_mappings"))) : nullptr;
         // The groups: material_groups (by desc_id, else material1, ...), else each of `materials`.
         std::vector<std::pair<uint32_t, std::vector<uint32_t>>> groups;
+        // Hair (docs/spec/gd07_cas_hair_mouth.md 1): only modify_all_materials
+        // -> ONE group, material1, over every material of the part's meshes.
+        // GD07_HAIR_COLOR_LEGACY=1: no group (card 35).
+        static const bool hairLegacy = std::getenv("GD07_HAIR_COLOR_LEGACY") != nullptr;
+        bool allMats = false;
         if (const qb::Value* mg = g.field(*pd.desc, K("material_groups")); mg && mg->type == qb::Type::Array && mg->arr) {
             for (const qb::Value& e : mg->arr->values) {
                 if (e.type != qb::Type::Struct || !e.st) continue;
@@ -378,6 +402,8 @@ void casMaterials(const Globals& g, const qb::Struct& app, Member& m) {
         } else if (const qb::Value* ms = g.field(*pd.desc, K("materials")); ms && ms->type == qb::Type::Array && ms->arr) {
             for (const qb::Value& mv : ms->arr->values)
                 if (keyOf(&mv)) groups.push_back({qbkey::key("material" + std::to_string(groups.size() + 1)), {keyOf(&mv)}});
+        } else if (!hairLegacy && qbFlag(g, *pd.desc, K("modify_all_materials"))) {
+            groups.push_back({K("material1"), {}}), allMats = true;
         }
         auto apply = [&](const qb::Struct* set, bool byName, const char* from) {
             if (!set) return;
@@ -396,7 +422,7 @@ void casMaterials(const Globals& g, const qb::Struct& app, Member& m) {
                     if (!varKey) continue;
                     const std::string varName = qbkey::names().get(varKey);
                     Member::MatValue mv;
-                    mv.part = pd.part, mv.materials = grp->second, mv.var = varKey;
+                    mv.part = pd.part, mv.materials = grp->second, mv.var = varKey, mv.allMaterials = allMats;
                     const qb::Value& v = f.value;
                     if (v.type == qb::Type::Array && v.arr) {
                         for (const qb::Value& c : v.arr->values) {
@@ -1483,10 +1509,11 @@ void applyCasMaterials(const Disc& disc, const CasArchive& cas, Model& model, co
     };
     for (const Member::MatValue& mv : m.matValues) {
         int done = 0;
+        int allCount = 0;  // modify_all_materials: the first 32 materials of the part's meshes
         for (Part& p : model.parts) {
             if (p.casPart != mv.part) continue;
             for (scene::Material& mat : p.scene.materials) {
-                if (std::find(mv.materials.begin(), mv.materials.end(), mat.key) == mv.materials.end()) continue;
+                if (mv.allMaterials ? allCount++ >= 32 : std::find(mv.materials.begin(), mv.materials.end(), mat.key) == mv.materials.end()) continue;
                 bool pixel = true;
                 const int r = reg(mat.shader, mv.var, pixel);
                 if (r < 0 || r >= 63) {
@@ -1719,7 +1746,15 @@ void applyBoneTweaks(const Disc& disc, const CasArchive& cas, Library& lib, Mode
     if (m.boneTweaks.empty()) return;
     static const bool log = std::getenv("GD07_FACEDEFORM_LOG") != nullptr;
     std::vector<const Member::BoneTweak*> face, physique;
-    for (const Member::BoneTweak& t : m.boneTweaks) (t.group ? face : physique).push_back(&t);
+    // GD07_FACEDEFORM_DROP=<group>,<group> (development aid, card 35): those face groups left out.
+    static const std::string drop = [] {
+        const char* e = std::getenv("GD07_FACEDEFORM_DROP");
+        return e ? "," + std::string(e) + "," : std::string();
+    }();
+    for (const Member::BoneTweak& t : m.boneTweaks) {
+        if (t.group && !drop.empty() && drop.find("," + qbkey::names().get(t.group) + ",") != std::string::npos) continue;
+        (t.group ? face : physique).push_back(&t);
+    }
     if (!face.empty() && m.deformSkel) {
         anim::Skeleton defSk;
         if (const anim::Skeleton* s = lib.skeleton(m.deformSkel)) defSk = *s;
