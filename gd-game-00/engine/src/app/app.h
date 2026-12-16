@@ -29,6 +29,9 @@ struct LaunchOptions {
     bool selftest = false;
     bool windowed = false;
     std::string backend;  // overrides the setting ("vulkan", "sdl3", "opengl3")
+    // Disc images to read songs from: --disc <path> and the launcher's
+    // extra discs (module mode). The song library adds the launcher's saved discs.
+    std::vector<std::string> discs;
 };
 
 class App {
@@ -50,6 +53,7 @@ public:
 
     // Sends an action as if a button was pressed (legend clicks, walks).
     void send(Action a);
+    const LaunchOptions& options() const { return opt_; }
     void quit() { running_ = false; }
     // Back pressed on the main menu's root: three presses within 1.6 s quit.
     void rootBack();
@@ -102,6 +106,10 @@ private:
         Action a;
     };
     std::vector<LegendHit> legendHits_;
+    // Touch controls (Enhanced > Controls): a virtual d-pad, bottom centre.
+    bool touchPadVisible() const;
+    void touchPadRects(LegendHit out[4]) const;
+    float lastTouch_ = -100;
     std::vector<std::function<void()>> posted_;
     SDL_Mutex* postMutex_ = nullptr;
     int escCount_ = 0;

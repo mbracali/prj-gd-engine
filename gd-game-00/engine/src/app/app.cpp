@@ -329,10 +329,43 @@ void App::drawLegend(Gfx& g, const std::vector<LegendItem>& items, float x, floa
     }
 }
 
+// ---------------------------------------------------------------- touch pad
+
+// Shown when touch controls are on and the player is on a handheld or has
+// touched the screen in the last 30 s; the legend pills stay touchable too.
+bool App::touchPadVisible() const {
+    if (!settings().on("touch")) return false;
+    return Settings::handheldOrMobile() || time_ - lastTouch_ < 30;
+}
+
+void App::touchPadRects(LegendHit out[4]) const {
+    const float b = 74, cx = gfx_.canvasW() * 0.5f + 90, cy = Gfx::kCanvasH - 170;
+    out[0] = {cx - b * 0.5f, cy - b * 1.5f, b, b, Action::Up};
+    out[1] = {cx - b * 0.5f, cy + b * 0.5f, b, b, Action::Down};
+    out[2] = {cx - b * 1.5f, cy - b * 0.5f, b, b, Action::Left};
+    out[3] = {cx + b * 0.5f, cy - b * 0.5f, b, b, Action::Right};
+}
+
 // ---------------------------------------------------------------- frame
 
 void App::drawOverlay(Gfx& g) {
     Fonts& f = fonts();
+    if (touchPadVisible()) {
+        LegendHit r[4];
+        touchPadRects(r);
+        static const char* icons[4] = {"keyboard_arrow_up", "keyboard_arrow_down", "keyboard_arrow_left",
+                                       "keyboard_arrow_right"};
+        for (int i = 0; i < 4; ++i) {
+            bool down = pointer_.down && pointer_.touch && pointer_.x >= r[i].x && pointer_.x <= r[i].x + r[i].w &&
+                        pointer_.y >= r[i].y && pointer_.y <= r[i].y + r[i].h;
+            g.roundRect(r[i].x + 4, r[i].y + 4, r[i].w - 8, r[i].h - 8, 18,
+                        down ? Color::hex(0xf27a1a, 0.85f) : Color(0.06f, 0.055f, 0.05f, 0.55f));
+            g.roundRectOutline(r[i].x + 4, r[i].y + 4, r[i].w - 8, r[i].h - 8, 18, 2, Color(1, 1, 1, 0.25f));
+            TextStyle st;
+            st.size = 56, st.align = kCenter | kMiddle, st.color = Color(1, 1, 1, 0.85f);
+            f.icons.draw(g, f.icon(icons[i]), r[i].x + r[i].w * 0.5f, r[i].y + r[i].h * 0.5f, st);
+        }
+    }
     if (settings().on("fps_counter")) {
         char buf[32];
         std::snprintf(buf, sizeof buf, "%.0f FPS", double(fps_));
@@ -379,7 +412,17 @@ void App::frame(float dt) {
     if (pointerIdle_ > 3 && !pointer_.touch) pointer_.visible = false;
     SDL_SetWindowRelativeMouseMode(window_, false);
     if (pointer_.visible) SDL_ShowCursor(); else SDL_HideCursor();
-    // legend clicks first (they belong to the top screen)
+    if (pointer_.touch && (pointer_.clicked || pointer_.down)) lastTouch_ = time_;
+    // the touch pad, then legend clicks (they belong to the top screen)
+    if (pointer_.clicked && pointer_.touch && touchPadVisible()) {
+        LegendHit r[4];
+        touchPadRects(r);
+        for (const auto& h : r)
+            if (pointer_.x >= h.x && pointer_.x <= h.x + h.w && pointer_.y >= h.y && pointer_.y <= h.y + h.h) {
+                pointer_.clicked = false;
+                send(h.a);
+            }
+    }
     if (pointer_.clicked)
         for (const auto& h : legendHits_)
             if (pointer_.x >= h.x && pointer_.x <= h.x + h.w && pointer_.y >= h.y && pointer_.y <= h.y + h.h) {

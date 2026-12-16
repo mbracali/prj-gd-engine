@@ -52,3 +52,14 @@ chips bottom-left. Accent orange from `engine/res/logo/gd00_logo.png`.
   Icons by name), frame (targets + post chain), shaders.cpp (gd dialect).
 - settings/: the owner's Enhanced table, presets, enhanced.json.
 - Canvas: y down, 1080 tall, width = 1080 * aspect. Textures only outside layers (Screen::prepare).
+
+## Wave 01 state (2026-12-16)
+- Done: foundation, settings, Enhanced menu (ui/enhanced_screen.cpp), cover wall
+  (ui/background.cpp + ui/sleeve.*; GD00_FAKE_SONGS=N), news (ui/news_widget.cpp,
+  net/*; GD00_NEWS_FIXTURE, GD00_NEWS_URL), jukebox (songs/library.cpp,
+  audio/music_player.*, ui/music_widget.cpp), main menu (ui/main_menu.cpp), touch pad.
+- Walks: career, career_band, quickplay, options, graphics, graphics_dropdown,
+  graphics_mode (applies Potato mode: saves enhanced.json!), back.
+- Never `pkill -f "MacOS/gd00 --windowed"`: it kills agent shells too; kill by PID.
+- Open: GH3 audio needs GD00_FFMPEG_DIR; music widget has its own sleeve (could use
+  ui/sleeve.h); no menu sounds; launcher row (GD00-009); calibration (GD00-010).

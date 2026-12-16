@@ -27,6 +27,13 @@ const std::map<std::string, std::vector<Step>>& walks() {
         {"graphics", {{1.0f, A::Down}, {0.2f, A::Down}, {0.2f, A::Down}, {0.2f, A::Down}, {0.3f, A::Confirm},
                       {0.8f, A::Down}, {0.2f, A::Confirm}}},
         {"back", {{1.0f, A::Confirm}, {0.9f, A::Back}}},
+        // Options > Graphics, then AI Upscaling's dropdown / the first mode applied
+        {"graphics_dropdown", {{1.0f, A::Down}, {0.2f, A::Down}, {0.2f, A::Down}, {0.2f, A::Down}, {0.3f, A::Confirm},
+                               {0.8f, A::Down}, {0.2f, A::Confirm}, {0.9f, A::Down}, {0.1f, A::Down}, {0.1f, A::Down},
+                               {0.1f, A::Down}, {0.1f, A::Down}, {0.1f, A::Down}, {0.1f, A::Down}, {0.1f, A::Down},
+                               {0.1f, A::Down}, {0.1f, A::Down}, {0.1f, A::Down}, {0.1f, A::Down}, {0.5f, A::Confirm}}},
+        {"graphics_mode", {{1.0f, A::Down}, {0.2f, A::Down}, {0.2f, A::Down}, {0.2f, A::Down}, {0.3f, A::Confirm},
+                           {0.8f, A::Down}, {0.2f, A::Confirm}, {0.9f, A::Down}, {0.3f, A::Confirm}}},
     };
     return w;
 }

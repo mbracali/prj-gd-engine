@@ -6,6 +6,7 @@
 #include <cstdlib>
 #include <cstring>
 #include <string>
+#include <vector>
 
 #include "app/app.h"
 
@@ -17,13 +18,21 @@ void usage() {
         "  --backend <id>        vulkan | sdl3 | opengl3 (this run only)\n"
         "  --shot <file.png>     save a frame and quit (--shot-delay <s>, default 2.5)\n"
         "  --walk <name>         drive the menus by script (see app/walks.cpp)\n"
+        "  --disc <image>        read songs from this disc (repeatable)\n"
         "  --selftest            headless checks; exit 0 on success\n");
 }
 }  // namespace
 
+// The launcher's shared discs (module_entry.cpp fills it before gd00Main).
+std::vector<std::string>& gd00HostDiscs() {
+    static std::vector<std::string> d;
+    return d;
+}
+
 // The program and the launcher module share this entry (module_entry.cpp).
 int gd00Main(int argc, char** argv) {
     gd00::LaunchOptions opt;
+    opt.discs = gd00HostDiscs();
     for (int i = 1; i < argc; ++i) {
         std::string a = argv[i];
         auto next = [&]() -> std::string { return i + 1 < argc ? argv[++i] : ""; };
@@ -33,6 +42,7 @@ int gd00Main(int argc, char** argv) {
         else if (a == "--shot-delay") opt.shotDelay = float(std::atof(next().c_str()));
         else if (a == "--walk") opt.walk = next();
         else if (a == "--selftest") opt.selftest = true;
+        else if (a == "--disc") opt.discs.push_back(next());
         else if (a == "--help" || a == "-h") { usage(); return 0; }
         // anything else (a disc path from the launcher) is ignored: gd00 needs no disc
     }

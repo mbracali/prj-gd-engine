@@ -6,10 +6,19 @@
 #include "gd_host.h"
 #include "gd_module_shim.h"
 
+#include <cstddef>
+#include <string>
+#include <vector>
+
 int gd00Main(int argc, char** argv);
+std::vector<std::string>& gd00HostDiscs();
 
 extern "C" GD_MODULE_EXPORT int gd_game_run(const GdHost* host) {
     gdshim_begin(host);
+    gd00HostDiscs().clear();
+    if (host->size >= offsetof(GdHost, extra_disc_count) + sizeof(host->extra_disc_count))
+        for (uint32_t i = 0; i < host->extra_disc_count; ++i)
+            if (host->extra_discs[i].path) gd00HostDiscs().push_back(host->extra_discs[i].path);
     int rc = gd00Main(host->argc, const_cast<char**>(host->argv));
     gdshim_end();
     return rc;

@@ -40,6 +40,23 @@ add_subdirectory(${CMAKE_CURRENT_SOURCE_DIR}/../../gd-engine-core ${CMAKE_CURREN
 target_link_libraries(gd00 PRIVATE gdcore)
 gdcore_spirv_shaders(gd00 OUTPUT gd00_spirv.h SOURCES src/render/shaders.cpp)
 
+# Guitar Hero III songs (FSB3 / XMA1 stems) need FFmpeg in gd-engine-core's gh3
+# reader, as in gd-game-04: give an FFmpeg install prefix (gd-game-04's
+# local_build.sh builds one) to enable them. Without it the jukebox leaves
+# GH3's songs out (logged).
+set(GD00_FFMPEG_DIR "" CACHE PATH "FFmpeg install prefix (include/, lib/) for Guitar Hero III audio")
+if(GD00_FFMPEG_DIR AND TARGET gdcore_gh3)
+  target_compile_definitions(gdcore_gh3 PRIVATE GDCORE_GH3_FFMPEG=1)
+  target_include_directories(gdcore_gh3 SYSTEM PRIVATE "${GD00_FFMPEG_DIR}/include")
+  foreach(lib avcodec avutil)
+    find_library(GD00_FFMPEG_${lib} NAMES ${lib} PATHS "${GD00_FFMPEG_DIR}/lib" NO_DEFAULT_PATH NO_CMAKE_FIND_ROOT_PATH)
+    if(NOT GD00_FFMPEG_${lib})
+      message(FATAL_ERROR "GD00_FFMPEG_DIR: no ${lib} library in ${GD00_FFMPEG_DIR}/lib")
+    endif()
+    target_link_libraries(gdcore_gh3 PRIVATE "${GD00_FFMPEG_${lib}}")
+  endforeach()
+endif()
+
 # Resources next to the program (res/ at run time; the .app's Resources on macOS).
 set(gd00_res ${CMAKE_CURRENT_SOURCE_DIR}/res)
 if(APPLE)

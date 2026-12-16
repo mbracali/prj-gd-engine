@@ -1,4 +1,4 @@
-# Agent instructions: gd-game-NN
+# Agent instructions: gd-game-00 (The Jam!)
 
 Read this before working in this folder. It applies to every AI coding agent (Claude Code, Cursor, others).
 
@@ -10,9 +10,7 @@ Read this before working in this folder. It applies to every AI coding agent (Cl
 - Read the guidelines in `docs/guidelines/` before working (`general_guidelines.md`, `universal_launcher.md`: the GAMEPADS screen, Enhanced menu, mouse / Enter / touch and packaging, the same in every game, modelled on gd-game-01; `universal-behaviors.md`), and the single backlog `docs/tasks/gd-backlog.md` (section of this game). Update the backlog at the start and at the end of every task.
 
 ## This folder
-Template for a new game folder: copy it to `gd-game-NN/`, fill in `game-info.yaml` and replace this paragraph with the game's state.
-
-Model the folder on `gd-game-02` (the reference layout) and `docs/platform/adding-a-game.md`.
+The project's own game (C++20, SDL3, gd-engine-core's render Device: Vulkan / SDL3 GPU / OpenGL3). It is not a re-implementation, so there is no Ghidra project and no original behaviour to match: the owner's specs are the reference. Read `agents/wave01-notes.md` first (build commands, code map, decisions). Code lives in `engine/src` inside `namespace gd00`; build with `engine/tools/dev_build.sh` (serialised for parallel agents). No disc of its own: songs come from the player's other discs (never copied).
 
 ## Guardrails
 - Never commit game data, ISOs, rips (`extracted/`), decoded assets, decompiler output or Ghidra files. Run `python3 .github/scripts/repo_guard.py` (0 problems) before every commit.
