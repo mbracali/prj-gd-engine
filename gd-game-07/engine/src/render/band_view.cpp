@@ -495,6 +495,19 @@ void BandView::draw(const venue::CamPose& cam, const std::vector<Instance>& inst
             // A model's query point: its origin (823E4F20: the world matrix's translation) [C].
             const bandanim::Vec centre = bandanim::xform(in.root, {0, 0, 0});
             gh3shader::lightObject(lin.data(), lin.size(), {centre.x, centre.y, centre.z}, obj);
+            // Development aid (card 32): GD07_CHARLIGHT_ONLY=key|sh|vert keeps one term of the rockers' light.
+            if (const char* only = SDL_getenv("GD07_CHARLIGHT_ONLY")) {
+                const std::string o = only;
+                auto zero = [&](int from, int to) {
+                    for (int r = from; r < to; ++r) obj.set(r, 0, 0, 0, 0);
+                };
+                if (o != "key") zero(gh3shader::kRegDirLight0 + 1, gh3shader::kRegDirLight0 + 2);
+                if (o != "sh") zero(gh3shader::kRegShLight0, gh3shader::kRegShLight0 + 4);
+                if (o != "vert") {
+                    for (int i = 0; i < 4; ++i) obj.set(gh3shader::kRegPointLight + 4 * i + 1, 0, 0, 0, 0);
+                    for (int i = 0; i < 5; ++i) obj.set(gh3shader::kRegSpotLight + 4 * i + 2, 0, 0, 0, 0);
+                }
+            }
             // Development aid: GD07_BANDLIGHTLOG=1, each member's lights (every ~2 s).
             if (static const bool lg = SDL_getenv("GD07_BANDLIGHTLOG") != nullptr; lg) {
                 static int frame = 0;
@@ -509,6 +522,52 @@ void BandView::draw(const venue::CamPose& cam, const std::vector<Instance>& inst
                     std::memcpy(pl, obj.reg(gh3shader::kRegAmbient + 1), 16);
                     SDL_Log("bandlight: member %d at (%.1f %.1f %.1f) lights %zu ambient reg (%.2f %.2f %.2f) next (%.2f %.2f %.2f):%s", in.member, centre.x,
                             centre.y, centre.z, lin.size(), amb[0], amb[1], amb[2], pl[0], pl[1], pl[2], sline.c_str());
+                }
+            }
+            // Development aid (card 32): GD07_CHARLIGHT_DUMP=1, every member's light inputs
+            // and the registers lightObject filled (key c161..163, specular slots, SH
+            // c172..175, point / spot slots), every ~2 s.
+            if (static const bool dump = SDL_getenv("GD07_CHARLIGHT_DUMP") != nullptr; dump) {
+                static uint64_t last = 0;
+                static int memberSeen = -1;
+                const uint64_t now = SDL_GetTicks();
+                if (now - last > 2000 || (memberSeen != in.member && now - last < 50)) {
+                    if (now - last > 2000) last = now;
+                    memberSeen = in.member;
+                    SDL_Log("charlight: member %d at (%.2f %.2f %.2f), %zu lights, camera (%.2f %.2f %.2f) fwd (%.2f %.2f %.2f), root z (%.2f %.2f %.2f)", in.member, centre.x, centre.y, centre.z, lin.size(), cam.pos[0], cam.pos[1], cam.pos[2], fwd[0], fwd[1], fwd[2], in.root.m[2], in.root.m[6], in.root.m[10]);
+                    size_t li = 0;
+                    for (size_t i = 0; i < v.lights.size() && i < lights.size(); ++i) {
+                        const venue::Light& l = v.lights[i];
+                        bool serves = false;
+                        for (uint32_t gk : in.lightGroups) serves = serves || gh3shader::groupLights(l.group, gk);
+                        if (!serves || (!l.createdAtStart && !(l.createdOn && show.flag(l.createdOn)))) continue;
+                        const gh3shader::LightIn& x = lin[li++];
+                        SDL_Log("charlight:   %-36s grp %-10s t%d i %.3f col %.3f %.3f %.3f dir %.2f %.2f %.2f pos %.2f %.2f %.2f vl %d nosh %d dyn %d",
+                                qbkey::names().get(l.name).c_str(), qbkey::names().get(l.group).c_str(), int(x.type), x.intensity, x.color.x,
+                                x.color.y, x.color.z, x.dir.x, x.dir.y, x.dir.z, x.pos.x, x.pos.y, x.pos.z, int(x.vertexLight), int(x.noSh),
+                                int(x.dynamic));
+                    }
+                    std::set<std::string> progs;
+                    for (const Mesh& mesh : m.meshes)
+                        if (mesh.gh3) progs.insert(mesh.gh3->name + (mesh.receiver ? " / " + mesh.receiver->name : std::string()));
+                    for (const std::string& pn : progs) SDL_Log("charlight:   program %s", pn.c_str());
+                    std::set<int> matsSeen;
+                    for (const Mesh& mesh : m.meshes) {
+                        if (!mesh.gh3 || mesh.mat < 0 || !matsSeen.insert(mesh.mat).second) continue;
+                        const float(*ps)[4] = mats_[size_t(mesh.mat)].consts.ps;
+                        std::string t;
+                        char b[64];
+                        for (int k = 0; k < 11; ++k) {
+                            std::snprintf(b, sizeof b, " c%d(%.2f %.2f %.2f %.2f)", k, ps[k][0], ps[k][1], ps[k][2], ps[k][3]);
+                            t += b;
+                        }
+                        for (int k = 0; k < 3; ++k) t += mats_[size_t(mesh.mat)].tex[k].id == gh3_.white().id ? " s" + std::to_string(k) + "=WHITE" : "";
+                        SDL_Log("charlight:   mat %d %s:%s", mesh.mat, mesh.gh3->name.c_str(), t.c_str());
+                    }
+                    for (int r = gh3shader::kRegAmbient; r < gh3shader::kRegSpotLight + 20; ++r) {
+                        const float* f = obj.reg(r);
+                        if (f[0] != 0 || f[1] != 0 || f[2] != 0 || f[3] != 0) SDL_Log("charlight:   c%d %.3f %.3f %.3f %.3f", r, f[0], f[1], f[2], f[3]);
+                    }
                 }
             }
             objData = d.stageUniforms(&obj, sizeof obj);
