@@ -418,10 +418,21 @@ void MenuScene::addNatives() {
                 const venue::Vec3 c = cur();
                 moves_[obj] = NodeMove{c, c, t, 0};
             } else if (method == K("Obj_WaitMove")) {
-                run.waitFor = [this, obj] {
+                auto done = [this, obj] {
                     auto it = moves_.find(obj);
                     return it == moves_.end() || it->second.dur <= 0 || clockMs_ >= it->second.m0 + it->second.dur;
                 };
+                // A move already over (z_soundcheck_Move_restart's untimed
+                // obj_movetorelpos: at once) does not hold the script a frame:
+                // the restart's ten moves land together, so the crowd boards
+                // and the band cut-outs are already down when the intro's
+                // fader opens (#267) [I]. GD07_MENU_INTRO_FIRSTFRAME_LEGACY=1:
+                // a frame each.
+                static const bool waitLegacy = [] {
+                    const char* e = SDL_getenv("GD07_MENU_INTRO_FIRSTFRAME_LEGACY");
+                    return e && *e == '1';
+                }();
+                if (waitLegacy || !done()) run.waitFor = done;
             } else if (method == K("obj_locktoobject")) {
                 if (const qb::Value* o = Vm::param(p, K("objectname")); o && (o->type == qb::Type::Key || o->type == qb::Type::KeyPtr))
                     locks_[obj] = o->key;

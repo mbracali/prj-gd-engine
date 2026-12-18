@@ -1842,7 +1842,23 @@ void UiSystem::draw(Canvas& c) {
             for (const Vertex& v : q) e.bx0 = std::min(e.bx0, v.x), e.bx1 = std::max(e.bx1, v.x), e.by0 = std::min(e.by0, v.y), e.by1 = std::max(e.by1, v.y);
             e.drawnIn = drawCount_;
         }
-        if (e.type == kSprite && e.texture == K("white")) {
+        // `black` likewise (#267): fadetoblack's `screenfader` (texture black,
+        // rgba [0 0 0 255]) sampled an unrelated soft-edged entry, so at alpha 1
+        // it only dimmed a blob and the main-menu intro's reset showed through
+        // [C script fadetoblack]. A black sprite is drawn as a flat black fill
+        // at its alpha (any texture times black rgba is black) [I].
+        // GD07_MENU_INTRO_FIRSTFRAME_LEGACY=1: sampled as before.
+        static const bool blackLegacy = [] {
+            const char* v = SDL_getenv("GD07_MENU_INTRO_FIRSTFRAME_LEGACY");
+            return v && *v == '1';
+        }();
+        if (!blackLegacy && e.type == kSprite && e.texture == K("black") && e.rgba[0] == 0 && e.rgba[1] == 0 && e.rgba[2] == 0) {
+            const float w = e.w * it.wsx, h = e.h * it.wsy;
+            const Vertex a = P(0, 0, 0, 0, e.rgba), b = P(w, 0, 0, 0, e.rgba), cc = P(w, h, 0, 0, e.rgba), d = P(0, h, 0, 0, e.rgba);
+            const Vertex q[6] = {a, b, cc, a, cc, d};
+            c.draw(q, 6, 0, e.blend == 1 ? Blend::Add : e.blend == 2 ? Blend::Sub : Blend::Alpha);
+            ++stats_.spritesDrawn;
+        } else if (e.type == kSprite && e.texture == K("white")) {
             // `white` is GH3's built-in flat texture: a solid fill the element's
             // rgba colours, NOT a pak asset. Our texture cache resolves `white`
             // to an unrelated atlas entry, so the set list's opaque backing core
@@ -3017,6 +3033,30 @@ void UiSystem::addNatives() {
         startMorph(*e, p);
         return true;
     });
+    // LegacyDoScreenElementMorph from fadetoblack: the screen fader's alpha.
+    // fadetoblack {on} makes `screenfader` at alpha 0 and only this morph
+    // takes it to <alpha>; the native was missing, so the fader stayed
+    // invisible all boot [C script fadetoblack, igc_utils.qb]. The main menu
+    // intro needs it: ui_band_name_logo_continue / ui_create_boot_guitar put
+    // the fader on (alpha 1, z 0), ui_create_mainmenu_intro_spawned resets
+    // z_soundcheck (z_soundcheck_UIResetPos, a frame a step) under it, then
+    // fadetoblack {Off no_wait} fades it out over 0.5 s onto the closed amp
+    // wall. Without it the reset frames showed the scene left in its end
+    // state (#267). Other call sites (menu focus highlights, online panes)
+    // are not taken over here [I: scoped to the fader].
+    // GD07_MENU_INTRO_FIRSTFRAME_LEGACY=1: not registered (no fader).
+    static const bool faderLegacy = [] {
+        const char* v = SDL_getenv("GD07_MENU_INTRO_FIRSTFRAME_LEGACY");
+        return v && *v == '1';
+    }();
+    if (!faderLegacy)
+        vm_.addNative("LegacyDoScreenElementMorph", [this](Vm&, ScriptRun& run, qb::Struct& p) {
+            if (run.frames.empty() || !run.frames.back().code || run.frames.back().code->name != K("fadetoblack")) return true;
+            Element* e = resolve(Vm::param(p, K("id")));
+            if (!e) return false;
+            startMorph(*e, p);
+            return true;
+        });
     vm_.addNative("GetScreenElementDims", [this](Vm&, ScriptRun& run, qb::Struct& p) {
         // A text block's line (ui_options_cheats_focus sizes the highlight by it).
         if (const qb::Value* idv = Vm::param(p, K("id")); idv && (idv->type == qb::Type::Key || idv->type == qb::Type::KeyPtr)) {
