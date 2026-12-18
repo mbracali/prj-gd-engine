@@ -3,7 +3,10 @@
 // Playing a song: the tilted, see-through highway (res/highway), the notes
 // (res/notes, res/drums) standing on it, the rules (game/rules.*: Guitar Hero
 // III guitar / bass, Rock Band 1 drums), the HUD (score, multiplier, Star
-// Power / Overdrive, rock meter), the pause menu and the results.
+// Power / Overdrive, rock meter), the pause menu (OPTIONS, VOLUME and
+// GAMEPADS open over the paused song) and the song-complete screen (the
+// crowd's verdict, the results, then CONTINUE / RETRY / BACK TO SONG LIST or
+// CAREER / MAIN MENU: PlayExit).
 //
 // Star Power / Overdrive on: every note turns the accent orange and the
 // highway turns electric blue (lightning and sparks along the rails, a
@@ -20,14 +23,16 @@
 // Hits: the strike button jumps a little and the gem breaks into a few
 // shards (Rock Band like); a held sustain's button stays up until it ends or
 // is let go. Sustains: a raised tube; the whammy (Guitar Hero 1) swells it
-// with the bar, sends waves up it and bends the part's stem down
+// with the bar's depth (up to kWhamFat x; a key ramps it), sends waves up it and bends the part's stem down
 // (SongPlayer::setPartBend). Toasts sit beside the highway. HOPOs: the white-topped gem. Drums: the kick is an
 // orange bar across the highway, with its own target on the strike line.
 //
-// Dev aids: GD00_AUTOPLAY=1 plays perfectly (screenshots).
+// Dev aids: GD00_AUTOPLAY=1 plays perfectly (screenshots);
+// GD00_AUTOPLAY_WHAMMY=1 also whammies every held sustain.
 #include <SDL3/SDL.h>
 
 #include <algorithm>
+#include <cctype>
 #include <cmath>
 #include <cstdlib>
 
@@ -67,10 +72,15 @@ constexpr float kWaveSpeed = 4200;          // a whammy wave up a sustain, flat 
 constexpr int kWhamHist = 96;               // the whammy bar's recent positions...
 constexpr float kWhamRate = 120;            // ...sampled this often (0.8 s)
 constexpr float kBendSemis = 1.0f;          // the whammy's pitch bend, bar fully down
+constexpr float kWhamFat = 2.5f;            // a held sustain's width, bar fully down
+constexpr float kWhamRampUp = 1.8f, kWhamRampDown = 3.f;  // a whammy key's depth, per second
 
 // The pause menu's rows.
-enum PauseRow { kResume, kRestart, kOptions, kGamepads, kQuit, kPauseRows };
-const char* const kPauseLabels[kPauseRows] = {"RESUME", "RESTART", "OPTIONS", "GAMEPADS", "QUIT"};
+enum PauseRow { kResume, kRestart, kOptions, kVolume, kGamepads, kQuit, kPauseRows };
+const char* const kPauseLabels[kPauseRows] = {"RESUME", "RESTART", "OPTIONS", "VOLUME", "GAMEPADS", "QUIT"};
+
+// The song-complete screen's options (only some show: resultRows()).
+enum ResultRow { kResNext, kResRetry, kResBack, kResMain };
 
 // The jump of a strike button: up and back down as `k` goes 1 -> 0.
 float jumpCurve(float k) { return k <= 0 ? 0.f : std::sin(kPi * std::sqrt(1 - k)); }
@@ -161,7 +171,10 @@ public:
                 // The stem's gain lands within a few ms (audio/song_player.cpp).
                 player_.setPartGain(s_.part, rules_->stemOn() ? 1.f : 0.12f);
                 const double end = std::max(s_.chart->length, 0.0) + 1.5;
-                if (now_ > end && (player_.ended() || player_.duration() <= 0 || now_ > player_.duration() + 0.5)) showResults(false);
+                // The song's over once its audio has played out (the clock runs on
+                // past it: audio/song_player.cpp), or a long outro after the last note.
+                if (now_ > end && (player_.ended() || player_.duration() <= 0 || now_ > player_.duration() + 0.5 || now_ > end + 10))
+                    showResults(false);
                 if (band_->failed()) failT_ += dt;
                 if (failT_ > 0) {
                     player_.setVolume(std::max(0.f, 1 - failT_));
@@ -169,7 +182,7 @@ public:
                 }
             }
         }
-        if (phase_ == Phase::Results) resultsT_ += dt;
+        if (phase_ == Phase::Results) resultsT_ += dt, updateConfetti(dt);
         pointerMenus(app);
 
         // Animations.
@@ -191,14 +204,20 @@ public:
         for (int l = 0; l < 5; ++l)
             if (susLanes_ & (1u << l)) bump_[l] = std::max(bump_[l], kJumpPeak);
         whammyAmt_ = approach(whammyAmt_, sustaining && rules_->whammying() ? 1.f : 0.f, dt, 0.05f);
+        // How far down the bar is (Guitar Hero 1: the held line gets fatter
+        // the further it is pushed, and stays fat while it is held there): an
+        // axis gives it; a key (Shift) ramps it up while held, down when let go.
+        if (whamDigital_) whamDepth_ = whamKey_ ? std::min(1.f, whamDepth_ + dt * kWhamRampUp) : std::max(0.f, whamDepth_ - dt * kWhamRampDown);
+        else whamDepth_ = drums_ ? 0.f : whammyIn_;
         // The whammy on a held sustain: the line swells, and the stem bends down.
-        whammyPos_ = approach(whammyPos_, sustaining ? whammyIn_ : 0.f, dt, 0.03f);
+        whammyPos_ = approach(whammyPos_, sustaining ? whamDepth_ : 0.f, dt, 0.04f);
         for (whamAcc_ += dt; whamAcc_ >= 1.f / kWhamRate; whamAcc_ -= 1.f / kWhamRate) {
             whamHead_ = (whamHead_ + 1) % kWhamHist;
             whamHist_[whamHead_] = whammyPos_;
         }
         whamAcc_ = std::min(whamAcc_, 1.f);
-        player_.setPartBend(s_.part, sustaining && !drums_ ? -kBendSemis * whammyIn_ : 0.f);
+        const float bend = whamDigital_ ? whamDepth_ * (0.65f + 0.35f * whammyIn_) : whammyIn_;
+        player_.setPartBend(s_.part, sustaining && !drums_ ? -kBendSemis * bend : 0.f);
         updateShards(dt, sustaining);
         missFlash_ = std::max(0.f, missFlash_ - dt * 3.f);
         spBurst_ = std::max(0.f, spBurst_ - dt * 1.6f);
@@ -227,12 +246,13 @@ public:
             case Phase::Results:
                 if (resultsT_ < 1.2f) break;
                 if (a == Action::Up || a == Action::Down) {
-                    menuSel_ ^= 1;
+                    const int n = int(resultRows().size());
+                    menuSel_ = (menuSel_ + (a == Action::Up ? n - 1 : 1)) % n;
                     sfx(a == Action::Up ? Sfx::Up : Sfx::Down);
                 } else if (a == Action::Confirm) {
                     resultsChoice(menuSel_);
                 } else if (a == Action::Back) {
-                    quit();
+                    quit(PlayExit::Quit);  // back to the play setup
                 }
                 break;
         }
@@ -244,14 +264,35 @@ public:
             case kRestart: restart(); break;
             // The game's own screens on top of the paused song: whatever changes
             // there is the game's (Settings, Pads), and applies here at once.
+            case kVolume: sfx(Sfx::Select), app.push(makeVolumeMixScreen(app)); break;
             case kOptions: sfx(Sfx::Select), app.push(makeEnhancedScreen(app)); break;
             case kGamepads: sfx(Sfx::Select), app.push(makeGamepadsScreen(app, false)); break;
             default: quit(); break;
         }
     }
+    // The song-complete options, in order: a passed song offers CONTINUE /
+    // NEXT SONG first; a failed one starts at RETRY.
+    std::vector<ResultRow> resultRows() const {
+        if (failed_) return {kResRetry, kResBack, kResMain};
+        return {kResNext, kResRetry, kResBack, kResMain};
+    }
+    std::string resultLabel(ResultRow r) const {
+        switch (r) {
+            case kResNext: return s_.hasNext ? "NEXT SONG" : "CONTINUE";
+            case kResRetry: return "RETRY";
+            case kResBack: return s_.fromCareer ? "BACK TO CAREER" : "BACK TO SONG LIST";
+            default: return "MAIN MENU";
+        }
+    }
     void resultsChoice(int row) {
-        if (row == 0) restart();
-        else quit(true);
+        const auto rows = resultRows();
+        if (row < 0 || row >= int(rows.size())) return;
+        switch (rows[size_t(row)]) {
+            case kResNext: quit(PlayExit::Next); break;
+            case kResRetry: restart(); break;
+            case kResBack: quit(PlayExit::SongList); break;
+            default: quit(PlayExit::MainMenu); break;
+        }
     }
 
     // The mouse on the pause / results menus (only while this screen is on
@@ -328,19 +369,23 @@ public:
         failT_ = 0, shownScore_ = 0, toastT_ = 0, resultsT_ = 0;
         sfx(Sfx::GameStart);
     }
-    // next: CONTINUE on the results (the setlist goes on); false for QUIT / Back.
-    void quit(bool next = false) {
-        sfx(next ? Sfx::Select : Sfx::Back);
+    // How it closes (PlayExit): QUIT from the pause menu, or a song-complete option.
+    void quit(PlayExit how = PlayExit::Quit) {
+        if (how == PlayExit::Next && failed_) how = PlayExit::Quit;
+        sfx(how == PlayExit::Quit ? Sfx::Back : Sfx::Select);
         player_.stop();
         closing_ = true;
-        if (s_.onDone) s_.onDone(app_, next && !failed_);
+        if (s_.onDone) s_.onDone(app_, how);
     }
     void showResults(bool failed) {
         if (phase_ == Phase::Results) return;
         phase_ = Phase::Results;
         failed_ = failed;
+        SDL_Log("gd00: play: song %s at %.1f s (chart %.1f s, audio %.1f s)", failed ? "failed" : "complete", now_, s_.chart->length,
+                player_.duration());
         resultsT_ = 0;
-        menuSel_ = failed ? 0 : 1;
+        menuSel_ = 0;
+        confetti_.clear();
         player_.stop();
         pads().setMenuInput(true);
         sfx(failed ? Sfx::Fail : Sfx::Win);
@@ -389,6 +434,7 @@ public:
                 analog = true;
         const float w = p.controlValue(id, Ctl::Whammy);
         in.whammy = analog ? w : (w > 0.5f ? 0.5f + 0.5f * std::sin(t_ * 22.f) : 0.f);
+        whamDigital_ = !analog, whamKey_ = w > 0.5f;
         return in;
     }
 
@@ -419,6 +465,13 @@ public:
             for (size_t i = botNext_; i-- > 0 && i + 8 > botNext_;) {
                 const Note& n = notes[i];
                 if (n.length > 0 && n.phrase >= 0 && n.time + n.length > now_) in.whammy = 0.5f + 0.5f * std::sin(float(now_) * 18);
+            }
+            // Like the keyboard's Shift: held down while it whammies.
+            whamDigital_ = true, whamKey_ = in.whammy > 0;
+            if (const char* e = std::getenv("GD00_AUTOPLAY_WHAMMY"); e && *e == '1') {
+                // Screenshot aid: whammy every held sustain, not just Star Power ones.
+                for (size_t i = botNext_; i-- > 0 && i + 8 > botNext_;)
+                    if (notes[i].length > 0 && notes[i].time + notes[i].length > now_) in.whammy = 0.5f + 0.5f * std::sin(float(now_) * 18), whamKey_ = true;
             }
         }
         in.sp = rules_->stats().energy >= 0.5f && !rules_->stats().active;
@@ -607,8 +660,10 @@ public:
                     const float dist = std::max(0.f, kStrikeY - mid);
                     const float pos = whammyAt(dist / kWaveSpeed);
                     const float attach = std::clamp(dist / 140.f + 0.15f, 0.f, 1.f);  // stays on its button
-                    w = w0 * (1 + 0.9f * pos * attach);
-                    off = (5 + 16 * pos) * whammyAmt_ * attach * std::sin(dist * 0.016f - t_ * 18.f);
+                    // Fat with the bar's depth (up to kWhamFat x), a ripple of the wave on top.
+                    const float ripple = 1 + 0.10f * whammyAmt_ * std::sin(dist * 0.03f - t_ * 22.f);
+                    w = w0 * (1 + (kWhamFat - 1) * pos * attach) * ripple;
+                    off = (5 + 14 * pos) * whammyAmt_ * attach * std::sin(dist * 0.016f - t_ * 18.f);
                 }
                 if (pass == 0) piece(x + off, t, y, w, al);
                 else halo(x + off, t, y, w, al);
@@ -1160,29 +1215,30 @@ public:
         g.roundRectOutline(x, y, w, h, 18, 2, Color(1, 1, 1, 0.06f * a));
     }
 
-    void menuRows(Gfx& g, const std::vector<std::string>& rows, float x, float y, float w, float a) {
+    void menuRows(Gfx& g, const std::vector<std::string>& rows, float x, float y, float w, float a, float text = 30, float rowH = 60,
+                  float gap = 14) {
         Fonts& f = fonts();
         for (size_t i = 0; i < rows.size(); ++i) {
             const bool sel = int(i) == menuSel_;
-            const float ry = y + float(i) * 74;
-            rowRects_.push_back({x, ry, w, 60});
+            const float ry = y + float(i) * (rowH + gap);
+            rowRects_.push_back({x, ry, w, rowH});
             if (sel) {
-                g.glow(x, ry, w, 60, 12, 26, Color::hex(kOrange, 0.35f * a));
-                g.roundRect(x, ry, w, 60, 12, Color::hex(kOrange, a));
+                g.glow(x, ry, w, rowH, 12, 26, Color::hex(kOrange, 0.35f * a));
+                g.roundRect(x, ry, w, rowH, 12, Color::hex(kOrange, a));
             } else {
-                g.roundRect(x, ry, w, 60, 12, Color(1, 1, 1, 0.05f * a));
+                g.roundRect(x, ry, w, rowH, 12, Color(1, 1, 1, 0.05f * a));
             }
             TextStyle st;
-            st.align = kCenter | kMiddle, st.size = 30, st.tracking = 0.12f;
+            st.align = kCenter | kMiddle, st.size = text, st.tracking = 0.12f;
             st.color = sel ? Color(0.08f, 0.06f, 0.05f, a) : Color::hex(kCream, 0.8f * a);
-            f.bold.draw(g, rows[i], x + w * 0.5f, ry + 31, st);
+            f.bold.draw(g, rows[i], x + w * 0.5f, ry + rowH * 0.5f + 1, st);
         }
     }
 
     void drawPause(Gfx& g, float a) {
         const float W = g.canvasW(), H = g.canvasH();
         g.rect(0, 0, W, H, Color(0, 0, 0, 0.55f * a));
-        const float pw = 520, ph = 160 + kPauseRows * 74, px = (W - pw) * 0.5f, py = (H - ph) * 0.5f - 20;
+        const float pw = 520, ph = 160 + kPauseRows * 74, px = (W - pw) * 0.5f, py = (H - ph) * 0.5f - 10;
         panelRect_ = {px, py, pw, ph};
         panel(g, px, py, pw, ph, a);
         Fonts& f = fonts();
@@ -1192,40 +1248,135 @@ public:
         menuRows(g, std::vector<std::string>(kPauseLabels, kPauseLabels + kPauseRows), px + 50, py + 130, pw - 100, a);
     }
 
+    // The big line over the song-complete screen: how the crowd took it.
+    std::string verdict(int stars, int pct) const {
+        if (failed_) return "SONG FAILED";
+        if (stars >= 5 && pct >= 95) return "LEGENDARY!";
+        if (stars >= 4) return "YOU ROCK!";
+        return "THEY LOVE YOU!";
+    }
+    std::string verdictSub(int stars, int pct) const {
+        if (failed_) return "THE CROWD BOOED YOU OFF";
+        if (pct >= 100) return "FULL COMBO  ·  SONG COMPLETE";
+        return stars >= 4 ? "THE CROWD GOES WILD  ·  SONG COMPLETE" : "SONG COMPLETE";
+    }
+
+    // Confetti over a passed song's screen: bits of paper in the lane colours, falling and turning.
+    struct Bit {
+        float x, y, vx, vy, rot, vr, size, flip;
+        Color c;
+    };
+    void updateConfetti(float dt) {
+        if (failed_) return;
+        const float W = app_.gfx().canvasW();
+        // A burst at the start, then a light, steady fall.
+        const int want = resultsT_ < 0.1f ? 140 : (rnd(0, 1) < dt * 30 ? 1 : 0);
+        for (int i = 0; i < want && confetti_.size() < 260; ++i) {
+            Bit b;
+            b.x = rnd(0, W), b.y = resultsT_ < 0.1f ? rnd(-700, -20) : -20;
+            b.vx = rnd(-60, 60), b.vy = rnd(140, 300);
+            b.rot = rnd(0, 6.28f), b.vr = rnd(-7, 7), b.size = rnd(9, 16), b.flip = rnd(0, 6.28f);
+            const unsigned pal[6] = {kOrange, kOrangeHi, kCream, kGuitarLane[0], kGuitarLane[2], kGuitarLane[3]};
+            b.c = Color::hex(pal[int(rnd(0, 5.99f))]);
+            confetti_.push_back(b);
+        }
+        const float H = app_.gfx().canvasH();
+        for (Bit& b : confetti_) {
+            b.x += (b.vx + 40 * std::sin(b.flip)) * dt, b.y += b.vy * dt;
+            b.rot += b.vr * dt, b.flip += dt * 3;
+        }
+        confetti_.erase(std::remove_if(confetti_.begin(), confetti_.end(), [H](const Bit& b) { return b.y > H + 40; }), confetti_.end());
+    }
+    void drawConfetti(Gfx& g, float a) {
+        for (const Bit& b : confetti_) {
+            const float w = b.size * (0.25f + 0.75f * std::fabs(std::cos(b.flip)));  // turning over
+            const float dx = std::cos(b.rot) * w * 0.5f, dy = std::sin(b.rot) * w * 0.5f;
+            g.line(b.x - dx, b.y - dy, b.x + dx, b.y + dy, b.size * 0.55f, b.c.alpha(0.85f * a));
+        }
+    }
+
+    // The song-complete screen: the crowd's verdict across the top, the
+    // player's results on the left of a wide panel, what next on the right.
     void drawResults(Gfx& g, float a) {
         const float W = g.canvasW(), H = g.canvasH();
         const float k = easeOutCubic(std::clamp(resultsT_ / 0.6f, 0.f, 1.f));
-        g.rect(0, 0, W, H, Color(0, 0, 0, 0.6f * a * k));
-        const float pw = 900, ph = 640, px = (W - pw) * 0.5f, py = (H - ph) * 0.5f - 20 + 40 * (1 - k);
-        const float pa = a * k;
-        panel(g, px, py, pw, ph, pa);
+        const Color hue = failed_ ? Color::hex(0xe0332e) : Color::hex(kOrange);
+        g.rect(0, 0, W, H, Color(0, 0, 0, 0.72f * a * k));
+        g.setAdditive(true);
+        g.glow(W * 0.5f - 520, 120, 1040, 180, 90, 260, hue.alpha(0.16f * a * k), 1.f);
+        g.setAdditive(false);
+        if (!failed_) drawConfetti(g, a * k);
         Fonts& f = fonts();
         const PlayStats& st = rules_->stats();
-        TextStyle hs;
-        hs.align = kLeft | kBaseline, hs.size = 26, hs.tracking = 0.25f, hs.color = Color::hex(failed_ ? 0xe0332e : kOrange, pa);
-        f.bold.draw(g, failed_ ? "SONG FAILED" : "SONG COMPLETE", px + 56, py + 70, hs);
-        hs.size = 46, hs.tracking = 0, hs.color = Color::hex(kCream, pa);
-        f.title.draw(g, s_.song.title, px + 56, py + 124, hs);
-        hs.size = 26, hs.color = Color::hex(kCream, 0.55f * pa);
-        f.body.draw(g, s_.song.artist + "  ·  " + partName(s_.part) + " " + difficultyName(s_.difficulty), px + 56, py + 162, hs);
+        const int stars = starsOf(st);
+        const int pct = st.total > 0 ? int(std::lround(100.0 * st.hit / st.total)) : 0;
 
-        // Score, count-up.
+        // The verdict: punches in, then breathes.
+        const float pop = std::clamp(resultsT_ / 0.35f, 0.f, 1.f);
+        const float vs = 132 * (1 + 0.35f * (1 - easeOutCubic(pop))) * (1 + 0.015f * std::sin(t_ * 4));
+        const std::string head = verdict(stars, pct);
+        TextStyle vt;
+        vt.align = kCenter | kBaseline, vt.size = vs, vt.tracking = 0.02f;
+        vt.glow = 0.4f, vt.color = hue.alpha(0.75f * a * pop);
+        f.title.draw(g, head, W * 0.5f, 236, vt);
+        vt.glow = 0, vt.color = Color::hex(kCream, a * pop);
+        f.title.draw(g, head, W * 0.5f, 236, vt);
+        TextStyle sub;
+        sub.align = kCenter | kBaseline, sub.size = 24, sub.tracking = 0.3f;
+        sub.color = (failed_ ? Color::hex(0xf07a6a) : Color::hex(kOrangeHi)).alpha(a * std::clamp((resultsT_ - 0.25f) / 0.3f, 0.f, 1.f));
+        f.bold.draw(g, verdictSub(stars, pct), W * 0.5f, 290, sub);
+
+        // The panel.
+        const float pw = 1400, ph = 520, px = (W - pw) * 0.5f, py = 340 + 40 * (1 - k);
+        const float pa = a * k;
+        panel(g, px, py, pw, ph, pa);
+        g.rect(px + 18, py + 24, 5, 104, hue.alpha(pa));
+        const float lx = px + 56, leftW = 784;
+        TextStyle hs;
+        hs.align = kLeft | kBaseline, hs.size = 46, hs.color = Color::hex(kCream, pa);
+        f.title.draw(g, s_.song.title, lx, py + 72, hs);
+        hs.size = 24, hs.color = Color::hex(kCream, 0.55f * pa);
+        f.body.draw(g, s_.song.artist, lx, py + 108, hs);
+        // The player: who played what.
+        {
+            char who[96];
+            std::snprintf(who, sizeof who, "P%d  ·  %s  ·  %s", s_.player + 1, partName(s_.part), difficultyName(s_.difficulty));
+            TextStyle cs;
+            cs.align = kLeft | kMiddle, cs.size = 18, cs.tracking = 0.18f;
+            std::string label = who;
+            for (char& ch : label) ch = char(std::toupper(static_cast<unsigned char>(ch)));
+            const float cw = f.bold.measure(label, cs.size, cs.tracking) + 36;
+            g.roundRect(lx, py + 130, cw, 36, 18, hue.alpha(0.16f * pa));
+            g.roundRectOutline(lx, py + 130, cw, 36, 18, 1.5f, hue.alpha(0.6f * pa));
+            cs.color = Color::hex(kCream, 0.9f * pa);
+            f.bold.draw(g, label, lx + 18, py + 149, cs);
+        }
+
+        // Score, counting up; the stars light one by one.
         const float c = std::clamp((resultsT_ - 0.3f) / 0.9f, 0.f, 1.f);
         char buf[64];
         std::snprintf(buf, sizeof buf, "%lld", (long long)std::llround(double(st.score) * easeOutCubic(c)));
         TextStyle ss;
         ss.align = kLeft | kBaseline, ss.size = 96, ss.color = Color::hex(kCream, pa);
-        f.title.draw(g, buf, px + 56, py + 290, ss);
-        // Stars from the score against the chart's base score.
-        const int stars = starsOf(st);
+        f.title.draw(g, buf, lx, py + 290, ss);
+        TextStyle sl;
+        sl.align = kLeft | kBaseline, sl.size = 16, sl.tracking = 0.2f, sl.color = Color::hex(kCream, 0.45f * pa);
+        f.bold.draw(g, "SCORE", lx + 4, py + 212, sl);
         for (int s = 0; s < 5; ++s) {
-            const bool on = s < stars && !failed_;
-            const float sx = px + pw - 56 - float(5 - s) * 62, sy = py + 220;
+            const float at = 0.6f + 0.16f * float(s);
+            const bool on = s < stars && !failed_ && resultsT_ > at;
+            const float bump = on ? 1 + 0.4f * std::max(0.f, 1 - (resultsT_ - at) / 0.25f) : 1;
+            const float sx = lx + leftW - float(5 - s) * 64 + 32, sy = py + 258;
             TextStyle is;
-            is.align = kCenter | kMiddle, is.size = 56, is.color = (on ? Color::hex(kOrange) : Color(1, 1, 1, 0.12f)).alpha(pa);
-            f.icons.draw(g, f.icon("star"), sx + 28, sy + 30, is);
+            is.align = kCenter | kMiddle, is.size = 58 * bump;
+            if (on) {
+                is.glow = 0.4f, is.color = Color::hex(kOrange, 0.6f * pa);
+                f.icons.draw(g, f.icon("star"), sx, sy, is);
+                is.glow = 0;
+            }
+            is.color = (on ? Color::hex(kOrangeHi) : Color(1, 1, 1, 0.12f)).alpha(pa);
+            f.icons.draw(g, f.icon("star"), sx, sy, is);
         }
-        const int pct = st.total > 0 ? int(std::lround(100.0 * st.hit / st.total)) : 0;
         struct Fact {
             const char* label;
             std::string value;
@@ -1235,17 +1386,31 @@ public:
                                {drums_ ? "OVERDRIVE PHRASES" : "STAR POWER PHRASES", std::to_string(st.phrasesHit) + " / " + std::to_string(track_->phrases.size())},
                                {"MISSED", std::to_string(st.missed + st.overstrums)}};
         for (int i = 0; i < 4; ++i) {
-            const float fx = px + 56 + float(i) * 200, fy = py + 340;
-            g.roundRect(fx, fy, 184, 96, 12, Color(1, 1, 1, 0.045f * pa));
+            const float fx = lx + float(i) * 200, fy = py + 334;
+            g.roundRect(fx, fy, 184, 100, 12, Color(1, 1, 1, 0.045f * pa));
             TextStyle l;
-            l.align = kLeft | kBaseline, l.size = 16, l.tracking = 0.15f, l.color = Color::hex(kCream, 0.5f * pa);
+            l.align = kLeft | kBaseline, l.size = 15, l.tracking = 0.14f, l.color = Color::hex(kCream, 0.5f * pa);
             f.bold.draw(g, facts[i].label, fx + 16, fy + 32, l);
             l.size = 40, l.tracking = 0, l.color = Color::hex(kCream, pa);
-            f.title.draw(g, facts[i].value, fx + 16, fy + 80, l);
+            f.title.draw(g, facts[i].value, fx + 16, fy + 82, l);
         }
+        // Notes hit, as a bar under the tiles.
+        const float bx = lx, by = py + 458, bw = leftW - 16;
+        g.roundRect(bx, by, bw, 10, 5, Color(1, 1, 1, 0.07f * pa));
+        g.roundRect(bx, by, bw * float(pct) / 100.f * easeOutCubic(c), 10, 5, hue.alpha(0.9f * pa));
+
+        // What next.
+        const float mx = px + 56 + leftW + 64;
+        g.rect(mx - 32, py + 40, 2, ph - 80, Color(1, 1, 1, 0.06f * pa));
+        const float mw = px + pw - 56 - mx;
+        TextStyle wn;
+        wn.align = kLeft | kBaseline, wn.size = 16, wn.tracking = 0.2f, wn.color = Color::hex(kCream, 0.45f * pa);
+        f.bold.draw(g, "WHAT NEXT?", mx, py + 72, wn);
         if (resultsT_ > 1.2f) {
             const float ma = pa * std::clamp((resultsT_ - 1.2f) / 0.3f, 0.f, 1.f);
-            menuRows(g, {"RETRY", "CONTINUE"}, px + 56, py + 470, 380, ma);
+            std::vector<std::string> labels;
+            for (ResultRow r : resultRows()) labels.push_back(resultLabel(r));
+            menuRows(g, labels, mx, py + 100, mw, ma, 26, 66, 16);
         }
     }
 
@@ -1290,12 +1455,15 @@ public:
     float kickBump_ = 0, whammyAmt_ = 0, sparkT_ = 0;
     Mat4 fogTilt_;
     float fogFarY_ = 0, fogStrikeY_ = 1, fogLen_ = 1500;  // setupFog()
-    float whammyIn_ = 0, whammyPos_ = 0;  // the bar now (input), smoothed while sustaining
+    float whammyIn_ = 0, whammyPos_ = 0;  // the bar now (input); its depth, smoothed while sustaining
+    float whamDepth_ = 0;                  // how far down the bar is, 0..1 (a key: ramped)
+    bool whamDigital_ = false, whamKey_ = false;  // the whammy is a key / button; it is held
     float whamHist_[kWhamHist] = {};
     int whamHead_ = 0;
     float whamAcc_ = 0;
     uint8_t susLanes_ = 0;  // lanes of the sustains held now (their buttons stay up)
     std::vector<Shard> shards_;
+    std::vector<Bit> confetti_;
     uint32_t rng_ = 0x9e3779b9u;
     std::vector<Rect> rowRects_;  // the menu rows drawn this frame (the mouse)
     Rect panelRect_;

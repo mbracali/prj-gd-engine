@@ -15,6 +15,7 @@
 #include <vector>
 
 #include "app/registry.h"
+#include "audio/master_volume.h"
 #include "gd/core/audio/output.h"
 #include "settings/settings.h"
 #include "songs/library.h"
@@ -66,6 +67,7 @@ struct MusicPlayer::Impl {
     std::atomic<bool> running{false};
     int devRate = 48000;
     float gain = 0;                    // callback only
+    MasterFader master;                // callback only: the MASTER volume, gliding
     std::atomic<float> target{0};
     std::atomic<bool> silent{true};    // the callback's gain is 0
     // the first second of device output of each song, for the log
@@ -120,7 +122,7 @@ struct MusicPlayer::Impl {
         for (int i = 0; i < frames; ++i) {
             if (gain < tgt) gain = std::min(tgt, gain + stepG);
             else if (gain > tgt) gain = std::max(tgt, gain - stepG);
-            const float g = gain * gain * vol;  // a squared ramp sounds smoother
+            const float g = gain * gain * vol * master.next();  // a squared ramp sounds smoother
             o[2 * i] = softClip(o[2 * i] * g);
             o[2 * i + 1] = softClip(o[2 * i + 1] * g);
             sum += double(o[2 * i]) * o[2 * i] + double(o[2 * i + 1]) * o[2 * i + 1];

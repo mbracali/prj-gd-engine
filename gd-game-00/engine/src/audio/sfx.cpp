@@ -7,6 +7,8 @@
 #include <array>
 #include <vector>
 
+#include "audio/master_volume.h"
+
 namespace gd00 {
 
 namespace {
@@ -84,7 +86,7 @@ void sfxStart(const std::string& resDir) {
     // instead of queueing up.
     for (SDL_AudioStream*& v : s.voices) {
         v = SDL_CreateAudioStream(&spec, nullptr);
-        if (v) SDL_SetAudioStreamGain(v, s.volume), SDL_BindAudioStream(s.device, v);
+        if (v) SDL_SetAudioStreamGain(v, s.volume * masterVolume()), SDL_BindAudioStream(s.device, v);
     }
     SDL_Log("gd00: sfx: %d of %zu sounds loaded", loaded, s.clips.size());
 }
@@ -121,6 +123,7 @@ void sfx(Sfx which) {
     if (!v) return;
     const SDL_AudioSpec src{SDL_AUDIO_F32, 2, c.rate};
     SDL_SetAudioStreamFormat(v, &src, nullptr);
+    SDL_SetAudioStreamGain(v, s.volume * masterVolume());  // the MASTER volume as it is now
     SDL_PutAudioStreamData(v, c.pcm.data(), int(c.pcm.size() * sizeof(float)));
 }
 
@@ -128,7 +131,7 @@ void sfxSetVolume(float v) {
     State& s = st();
     s.volume = v < 0 ? 0 : v > 1 ? 1 : v;
     for (SDL_AudioStream* t : s.voices)
-        if (t) SDL_SetAudioStreamGain(t, s.volume);
+        if (t) SDL_SetAudioStreamGain(t, s.volume * masterVolume());
 }
 
 }  // namespace gd00

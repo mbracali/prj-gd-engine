@@ -52,6 +52,8 @@ public:
     // Screen stack.
     void push(std::unique_ptr<Screen> s);
     void pop();
+    // Pops every screen above the main menu ("MAIN MENU" from deep inside).
+    void popToRoot() { pendingPops_ = int(screens_.size()); }
     Screen* top() const { return screens_.empty() ? nullptr : screens_.back().get(); }
     size_t depth() const { return screens_.size(); }
 
@@ -63,6 +65,12 @@ public:
     // coordinates, to test the whole pointer path (scaling included).
     void injectClick(float x, float y);
     void quit() { running_ = false; }
+    // The player closed the window (the OS close button): the whole game
+    // closes, and in the launcher the launcher too (main.cpp, module_entry.cpp).
+    bool windowClosed() const { return windowClosed_; }
+    // A widget under the pointer uses this frame's wheel (the jukebox's
+    // volume): it is not turned into Up / Down for the top screen.
+    void claimWheel() { wheelClaimed_ = true; }
     // Back pressed on the main menu's root: three presses within 1.6 s quit.
     void rootBack();
     // Runs `fn` on the main thread before the next frame (from worker threads).
@@ -133,6 +141,8 @@ private:
     float escTimer_ = 0;
     bool settingsDirty_ = false;
     bool shotDone_ = false;
+    bool windowClosed_ = false;
+    bool wheelClaimed_ = false;
 };
 
 }  // namespace gd00

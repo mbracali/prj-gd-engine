@@ -73,6 +73,11 @@ public:
     virtual void draw(Gfx& g, const Rect& r, float alpha) = 0;
 };
 
+// The Volume Mix panel (ui/volume_mix.cpp): a compact modal with the
+// settings' Volume Mix rows (MASTER and the not-yet-built mix rows), opened
+// from the pause menu; the same values as Options > Volume Mix.
+std::unique_ptr<class Screen> makeVolumeMixScreen(App& app);
+
 // Options > Graphics (the Enhanced menu), ui/enhanced_screen.cpp.
 std::unique_ptr<class Screen> makeEnhancedScreen(App& app);
 

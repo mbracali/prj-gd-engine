@@ -1206,6 +1206,12 @@ void Launcher::play(Game& g) {
     SDL_snprintf(secs, sizeof secs, "%.1f", r.seconds);
     log_.add("back from " + g.id + ": exit code " + std::to_string(r.exitCode) + " after " + secs + " s" +
              (r.unloaded ? " (module unloaded)" : " (module stayed loaded)"));
+    if (r.exitCode == GD_GAME_EXIT_QUIT) {  // the game's window closed (the OS close button): the launcher closes too
+        log_.add(g.id + " closed the window: the launcher closes too");
+        lastExit_ = 0;  // a normal end
+        running_ = false;
+        return;
+    }
     if (r.exitCode == GD_GAME_EXIT_RESTART) {  // Restart Now (GDUL-028): a new Play of the same game
         log_.add("restart " + g.id + " (Restart Now)");
         play(g);

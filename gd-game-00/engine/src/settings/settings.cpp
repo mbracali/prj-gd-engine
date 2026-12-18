@@ -5,8 +5,11 @@
 #include <SDL3/SDL.h>
 
 #include <algorithm>
+#include <cmath>
 #include <cstdio>
 #include <cstdlib>
+#include <iterator>
+#include <string>
 
 #include "gd/core/audio/output.h"
 
@@ -75,6 +78,28 @@ void Settings::buildTable() {
     check("mouse", "Enable Mouse Selection", true, "Hover to focus, left click selects, right click goes back.");
     check("touch", "Enable Touch Controls", handheldOrMobile(), "Touch the screen to select; shows virtual buttons.");
     button("calibrate", "Audio / Video Calibration", "Opens the lag calibration tool.");
+
+    section("VOLUME MIX");
+    {
+        std::vector<Choice> pct;
+        for (int v = 0; v <= 100; v += 5) pct.push_back({std::to_string(v), std::to_string(v) + "%"});
+        auto slider = [&](const char* key, const char* label, const char* def, const char* help, bool built) {
+            options_.push_back({key, label, OptKind::Slider, pct, help, built});
+            defaults_[key] = def;
+        };
+        slider("vol_master", "Master", "80",
+               "The volume of everything The Jam! plays: the menus' sounds, the jukebox, the song previews and the "
+               "songs you play. Applies at once, also from the pause menu and the jukebox.",
+               true);
+        slider("vol_sfx", "Sound Effects", "100", "The menus' and the game's sound effects.", false);
+        slider("vol_guitar", "Guitar", "100", "The guitar part of the songs.", false);
+        slider("vol_bass", "Bass", "100", "The bass part of the songs.", false);
+        slider("vol_drums", "Drums", "100", "The drums part of the songs.", false);
+        slider("vol_vocals", "Vocals", "100", "The vocals of the songs.", false);
+        slider("vol_crowd", "Crowd", "100", "The crowd: cheers, boos and singing along.", false);
+        slider("vol_jokes", "Jokes", "100", "The band's and the crowd's jokes between songs.", false);
+        slider("vol_narration", "Narration", "100", "The narrator of the career.", false);
+    }
 
     section("GAMEPLAY");
     choice("highway_size", "Highway Size",
@@ -172,7 +197,7 @@ int Settings::intValue(const std::string& key, int fallback) const {
 bool Settings::valid(const std::string& key, const std::string& value) const {
     if (key == "color_grade") return value == "off" || value == "sepia";
     const Option* o = option(key);
-    if (!o || (o->kind != OptKind::Check && o->kind != OptKind::Choice)) return false;
+    if (!o || (o->kind != OptKind::Check && o->kind != OptKind::Choice && o->kind != OptKind::Slider)) return false;
     for (const auto& c : o->choices)
         if (c.id == value) return c.built;
     return false;
@@ -235,6 +260,7 @@ bool Settings::applyMode(const std::string& id) {
         // keep the player's backends, window and controls
         for (const char* k : {"graphics_backend", "audio_backend", "screen_mode", "mouse", "touch", "fps_counter", "highway_size"})
             v.erase(k);
+        for (auto it = v.begin(); it != v.end();) it = isVolume(it->first) ? v.erase(it) : std::next(it);
         v["max_fps"] = "60";
     } else if (id == "mode_comfort_plus") {
         allFx("strong", "strong", "medium", "1.5x");
@@ -334,4 +360,47 @@ bool Settings::save() const {
     return SDL_RenamePath(tmp.c_str(), path_.c_str());
 }
 
+}  // namespace gd00
+
+// ---- self-tests ------------------------------------------------------------------
+
+#include "app/registry.h"
+#include "audio/master_volume.h"
+
+namespace gd00 {
+namespace {
+SelfTest tVolumeMix("settings: Volume Mix (MASTER 80 %, 5 % steps, kept by the Modes)", [] {
+    Settings s;
+    const Option* m = s.option("vol_master");
+    const Option* g = s.option("vol_guitar");
+    bool ok = m && m->kind == OptKind::Slider && m->built && g && !g->built && s.get("vol_master") == "80";
+    ok = ok && !s.set("vol_master", "83") && s.set("vol_master", "35") && s.intValue("vol_master") == 35;
+    s.step("vol_master", +1);
+    ok = ok && s.get("vol_master") == "40";
+    s.set("vol_master", "100");
+    s.step("vol_master", +1);  // clamps
+    ok = ok && s.get("vol_master") == "100";
+    s.applyMode("mode_comfort");
+    s.applyMode("mode_potato");
+    ok = ok && s.get("vol_master") == "100" && Settings::isVolume("vol_sfx") && !Settings::isVolume("bloom");
+    return ok;
+});
+SelfTest tMasterGain("audio: the MASTER volume's taper and glide", [] {
+    const float was = masterVolume();
+    bool ok = volumeGain(0) == 0.f && volumeGain(100) == 1.f && std::fabs(volumeGain(80) - 0.64f) < 1e-5f &&
+              volumeGain(50) < 0.5f;
+    setMasterVolume(1.f);
+    MasterFader f;
+    ok = ok && f.next() == 1.f;
+    setMasterVolume(0.25f);
+    float v = 1, maxStep = 0;
+    for (int i = 0; i < 48000; ++i) {  // one second at 48 kHz
+        const float n = f.next();
+        maxStep = std::max(maxStep, std::fabs(n - v));
+        v = n;
+    }
+    setMasterVolume(was);
+    return ok && v == 0.25f && maxStep < 0.01f;  // there, without a jump
+});
+}  // namespace
 }  // namespace gd00

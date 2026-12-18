@@ -7,6 +7,7 @@
 // (background), the logo top-right, News & Updates center-right, the jukebox
 // bottom-right, the legend bottom-left (drawn by App).
 #include <algorithm>
+#include <cctype>
 #include <cmath>
 #include <string>
 #include <vector>
@@ -79,9 +80,10 @@ bool isBandNode(const Node& n) { return n.id.rfind(kBandPrefix, 0) == 0; }
 
 // Select a band's column: the saved bands (oldest first), then CREATE NEW BAND.
 std::vector<Node> bandListKids(const std::vector<CareerBand>& bands) {
+    // CREATE NEW BAND first, then the bands (sorted by name by refreshBands).
     std::vector<Node> kids;
-    for (const CareerBand& b : bands) kids.push_back({b.name, kBandPrefix + b.id, bandMenuKids(), 0});
     kids.push_back(leaf("CREATE NEW BAND", kNewBand));
+    for (const CareerBand& b : bands) kids.push_back({b.name, kBandPrefix + b.id, bandMenuKids(), 0});
     return kids;
 }
 
@@ -108,6 +110,7 @@ Node buildTree() {
         branch("OPTIONS", {
             leaf("LAG CALIBRATION", "options.lag"),
             leaf("GRAPHICS", "options.graphics"),
+            leaf("VOLUME MIX", "options.volume"),
             leaf("MANAGE BANDS", "options.bands"),
             leaf("MANAGE CHARACTERS", "options.characters"),
             leaf("MANAGE SONGS", "options.songs"),
@@ -254,10 +257,17 @@ public:
     // nodes are rebuilt).
     void refreshBands(App& app, Node& select, const std::string& selectId) {
         bands_ = loadBands(bandsDir(app.saveDir()));
+        std::stable_sort(bands_.begin(), bands_.end(), [](const CareerBand& a, const CareerBand& b) {
+            auto lower = [](std::string s) {
+                for (char& c : s) c = char(std::tolower(static_cast<unsigned char>(c)));
+                return s;
+            };
+            return lower(a.name) < lower(b.name);
+        });
         select.kids = bandListKids(bands_);
         select.sel = 0;
         for (size_t i = 0; i < bands_.size(); ++i)
-            if (bands_[i].id == selectId) select.sel = int(i);
+            if (bands_[i].id == selectId) select.sel = int(i) + 1;  // after CREATE NEW BAND
     }
 
     // Entering a band's menu: that band is the career context.
@@ -321,6 +331,11 @@ public:
         if (k.id == "options.graphics") {
             sfx(Sfx::Important);  // a big screen
             app.push(makeEnhancedScreen(app));
+            return;
+        }
+        if (k.id == "options.volume") {
+            sfx(Sfx::Select);
+            app.push(makeVolumeMixScreen(app));
             return;
         }
         if (k.id == "quickplay.single") {
@@ -612,7 +627,7 @@ SelfTest tTree("main menu: the owner's option tree", [] {
     };
     const Node* careerNode = find(r, "CAREER");
     const Node* select = careerNode ? find(*careerNode, "SELECT A BAND") : nullptr;
-    // Select a band: the saved bands, then CREATE NEW BAND; each band opens its menu
+    // Select a band: CREATE NEW BAND, then the saved bands; each band opens its menu
     CareerBand b;
     b.id = "the-jam", b.name = "The Jam";
     Node band{b.name, "band:the-jam", bandMenuKids(), 0};
@@ -621,9 +636,9 @@ SelfTest tTree("main menu: the owner's option tree", [] {
     const Node* hire = manage ? find(*manage, "HIRE A ROCKSTAR") : nullptr;
     const Node* options = find(r, "OPTIONS");
     return r.kids.size() == 5 && select && select->id == kSelectBand && select->kids.size() == 1 &&
-           select->kids[0].id == kNewBand && list.size() == 2 && isBandNode(list[0]) && list[0].kids.size() == 9 &&
-           list[1].id == kNewBand && band.kids.size() == 9 && hire && hire->kids.size() == 2 && options &&
-           options->kids.size() == 5 && find(*options, "GRAPHICS");
+           select->kids[0].id == kNewBand && list.size() == 2 && isBandNode(list[1]) && list[1].kids.size() == 9 &&
+           list[0].id == kNewBand && band.kids.size() == 9 && hire && hire->kids.size() == 2 && options &&
+           options->kids.size() == 6 && find(*options, "GRAPHICS");
 });
 
 }  // namespace

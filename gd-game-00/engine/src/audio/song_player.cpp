@@ -13,6 +13,7 @@
 #include <vector>
 
 #include "app/registry.h"
+#include "audio/master_volume.h"
 #include "audio/pitch_bend.h"
 #include "gd/core/audio/output.h"
 #include "settings/settings.h"
@@ -37,12 +38,16 @@ struct SongPlayer::Impl {
     size_t cap = 0;  // frames
     std::atomic<uint64_t> wpos{0}, rpos{0};
     std::atomic<bool> srcEnded{false}, running{false}, paused{false};
+    // Where the song's last frame is in the ring's count (after it: silence,
+    // so the clock keeps running past the audio's end).
+    std::atomic<uint64_t> endPos{UINT64_MAX};
     // How far ahead the decoder fills (frames). Short, so a part's gain change
     // (SongStems::setPartGain, applied as the stems are decoded) is heard
     // within a few tens of ms rather than a whole ring later; it grows a step
     // each time the callback runs dry (a slow disc / machine).
     std::atomic<uint64_t> ahead{0}, underruns{0};
     std::atomic<float> volume{1.f};
+    MasterFader master;  // the MASTER volume, glided (the callback's own)
     std::thread decoder;
 
     // The clock: the frames handed out at the last callback and when.
@@ -62,7 +67,8 @@ struct SongPlayer::Impl {
         const float vol = volume.load();
         for (int i = 0; i < n; ++i) {
             const size_t k = size_t((r + uint64_t(i)) % cap) * 2;
-            p[2 * i] = ring[k] * vol, p[2 * i + 1] = ring[k + 1] * vol;
+            const float g = vol * master.next();
+            p[2 * i] = ring[k] * g, p[2 * i + 1] = ring[k + 1] * g;
         }
         std::fill(p + size_t(n) * 2, p + size_t(frames) * 2, 0.f);
         if (n < frames && !srcEnded.load()) underruns.fetch_add(1);
@@ -109,11 +115,8 @@ struct SongPlayer::Impl {
                 continue;
             }
             if (!stems || srcEnded.load()) {
-                if (stems) {
-                    SDL_Delay(4);
-                    continue;
-                }
-                // A silent song: the clock still runs on the output.
+                // A silent song, or past the song's end: the clock still runs
+                // on the output (the results wait for the chart's end).
                 for (uint64_t i = 0; i < n; ++i) {
                     const size_t k = size_t((w + i) % cap) * 2;
                     ring[k] = ring[k + 1] = 0;
@@ -123,6 +126,7 @@ struct SongPlayer::Impl {
             }
             // Linear resampling from the stems.
             uint64_t made = 0;
+            bool done = false;
             while (made < n) {
                 if (srcAt + 1 >= srcN) {
                     // Keep the last frame as the interpolation start.
@@ -130,7 +134,7 @@ struct SongPlayer::Impl {
                     srcN = stems->read(src.data(), kSrcChunk);
                     srcAt = -1;
                     if (srcN <= 0) {
-                        srcEnded = true;
+                        done = true;
                         break;
                     }
                 }
@@ -144,6 +148,7 @@ struct SongPlayer::Impl {
                 while (frac >= 1.0) frac -= 1.0, ++srcAt;
             }
             wpos = w + made;
+            if (done) endPos = w + made, srcEnded = true;
         }
     }
 
@@ -180,6 +185,7 @@ bool SongPlayer::restart(double leadIn, std::string& error) {
     im.dur = im.stems ? im.stems->duration() : 0;
     im.wpos = 0, im.rpos = 0, im.cbFrames = 0, im.cbLen = 0;
     im.srcEnded = false, im.paused = false;
+    im.endPos = UINT64_MAX;
 
     std::vector<std::string> ids;
     const std::string want = settings().get("audio_backend");
@@ -256,7 +262,7 @@ double SongPlayer::duration() const { return impl_->dur; }
 bool SongPlayer::ended() const {
     const Impl& im = *impl_;
     if (!im.stems) return false;
-    return im.srcEnded.load() && im.rpos.load() >= im.wpos.load();
+    return im.srcEnded.load() && im.rpos.load() >= im.endPos.load();
 }
 
 void SongPlayer::setStartOffset(double s) { impl_->offset = std::max(0.0, s); }

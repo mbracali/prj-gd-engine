@@ -7,9 +7,13 @@
 // row, sepia art) and Rock Band 3's list (dense rows, group headers, a big
 // detail panel, quick group jumps, the preview after a short idle).
 //
-// LEFT: the rows (sleeve, title, artist, year, G / B / D parts with the
-// origin game's difficulty dots under each), the current group's header pinned on top. RIGHT: the selected song's big cover with its
-// record sliding out, the facts and the instrument tiles.
+// LEFT: the rows (sleeve, title, artist, year, G / B / D / V parts with the
+// origin game's difficulty dots under each), the current group's header
+// pinned on top. RIGHT: the selected song's big cover with its record sliding
+// out, the facts, and the song's statistics: length, tempo, solos, the band's
+// rating, and per part the game's rating with the EXPERT chart's notes,
+// density, chords and phrases (the chart read on a worker once the selection
+// settles: songs/song_stats.h).
 // Up / Down move, Left / Right jump between groups, ORANGE picks at random,
 // CONFIRM calls SongListOptions::onPick, YELLOW opens the Gamepads. GREEN
 // held (half a second; a long press or the row's + with the mouse) adds the
@@ -20,8 +24,8 @@
 // (ui/text_entry.h: the keyboard, or letters picked with the frets): one box
 // for a band, a song or a game, case and accents ignored; BACK clears it.
 // The list follows the library while it scans (the selection is kept by key).
-// The right panel shows the origin game's own difficulty (SongInfo::rbTier /
-// careerTier). The mouse: every row, header, the sort, the search, the
+// The ratings are the origin game's own (SongInfo::rbTier / careerTier;
+// vocals: Rock Band's songs only). The mouse: every row, header, the sort, the search, the
 // panel's cover, game and preview are hovered and clicked.
 //
 // Dev aids: GD00_FAKE_SONGS=N lists N made-up songs spread over the games;
@@ -50,6 +54,7 @@
 #include "render/font.h"
 #include "render/gfx.h"
 #include "songs/library.h"
+#include "songs/song_stats.h"
 #include "ui/preview.h"
 #include "ui/sleeve.h"
 #include "ui/text_entry.h"
@@ -278,12 +283,19 @@ std::vector<SongInfo> fakeSongs(int n) {
 
 // ------------------------------------------------------------ difficulty dots
 
+// A row's parts: 0 guitar, 1 bass, 2 drums (SongInfo::parts), 3 vocals (a
+// Rock Band song: songs.dtb rates its vocals; the Guitar Hero games have none).
+bool hasPart(const SongInfo& s, int part) {
+    if (part == 3) return s.rbTier[SongInfo::DiffVocals] >= 0;
+    return s.parts & (1u << unsigned(part));
+}
+
 // A row's dots for a part (0..5; -1: not rated or no such part): Rock Band's
-// tier per instrument (IMPOSSIBLE: five, `devil`), a Guitar Hero song's
+// tier per instrument (vocals too; IMPOSSIBLE: five, `devil`), a Guitar Hero song's
 // guitar: its career tier spread over the five.
 int partDots(const SongInfo& s, int part, bool& devil) {
     devil = false;
-    if (!(s.parts & (1u << unsigned(part)))) return -1;
+    if (!hasPart(s, part)) return -1;
     const int t = s.rbTier[part];
     if (t >= 0) {
         devil = t >= 6;
@@ -305,7 +317,9 @@ SelfTest tDots("song list: a row's difficulty dots (Rock Band tiers, Guitar Hero
     gh.careerTier = 1;
     const int low = partDots(gh, 0, d3);
     gh.careerTier = 8;
-    return ok && low == 1 && partDots(gh, 0, d3) == 5 && partDots(gh, 1, d3) == -1 && partDots(gh, 2, d3) == -1;
+    rb.rbTier[SongInfo::DiffVocals] = 2;
+    const bool vox = partDots(rb, 3, d0) == 2 && partDots(gh, 3, d3) == -1;
+    return ok && vox && low == 1 && partDots(gh, 0, d3) == 5 && partDots(gh, 1, d3) == -1 && partDots(gh, 2, d3) == -1;
 });
 
 // ------------------------------------------------------------ covers
@@ -385,7 +399,6 @@ public:
         Gfx& g = app_.gfx();
         for (auto& kv : art_)
             if (kv.second.img.valid()) g.destroyImage(kv.second.img);
-        for (Image* i : {&guitarPic_, &drumsPic_}) g.destroyImage(*i);
     }
 
     bool opaque() const override { return true; }
@@ -492,6 +505,7 @@ public:
         level_ = approach(level_, std::min(1.f, lvl * 3.f), dt, lvl * 3.f > level_ ? 0.03f : 0.12f);
         // The preview: the selected song starts after a short idle (Rock Band)
         // and loops (never a random song of the jukebox).
+        if (fake_ < 0 && sel_ >= 0 && idle_ > 0.3f && app.top() == this) stats_.request(selKey());
         if (fake_ < 0 && sel_ >= 0 && idle_ > 1.1f && app.top() == this && !closing_) {
             previewed_ = selKey();
             preview_.update(dt, {previewed_}, true);
@@ -502,11 +516,6 @@ public:
 
     void prepare(App& app) override {
         Gfx& g = app.gfx();
-        if (!picsLoaded_) {
-            picsLoaded_ = true;
-            guitarPic_ = g.loadImage(app.resDir() + "/instruments/gd00_instrument_guitar.png");
-            drumsPic_ = g.loadImage(app.resDir() + "/controllers/gd00_controller_drums.png");
-        }
         ++frame_;
         // Request what is on screen: the rows' small covers and the big one.
         auto want = [&](int song, int size, bool urgent) {
@@ -595,8 +604,8 @@ private:
     };
     static constexpr float kHoldSecs = 0.5f;
     static constexpr size_t kSetlistMax = 20;
-    static constexpr float kPartW = 46, kPartGap = 6;  // a row's G / B / D with their dots
-    static constexpr float kTileH = 140;  // the instrument tiles
+    static constexpr float kPartW = 46, kPartGap = 6;  // a row's G / B / D / V with their dots
+    static constexpr float kStatsH = 232;  // the statistics panel
 
     // -------------------------------------------------------- data
 
@@ -1241,7 +1250,7 @@ private:
             g.rect(x - 6, y + kSongH - 6, (w + 12) * k, 6, sel ? C(Color::hex(kInk, 0.55f * alpha)) : C(kOrange, 0.8f * alpha));
         }
         // parts (with the origin game's difficulty) + year on the right
-        const float partsW = 3 * kPartW + 2 * kPartGap;
+        const float partsW = 4 * kPartW + 3 * kPartGap;
         const float px = x + w - 14 - partsW;
         drawParts(g, s, px, cy, sel, alpha);
         float yearRight = px - 18;
@@ -1282,9 +1291,9 @@ private:
     // career tier spread over the five.
     void drawParts(Gfx& g, const SongInfo& s, float x, float cy, bool sel, float alpha) {
         Fonts& f = fonts();
-        static const char* letters[3] = {"G", "B", "D"};
-        for (int p = 0; p < 3; ++p) {
-            const bool has = s.parts & (1u << unsigned(p));
+        static const char* letters[4] = {"G", "B", "D", "V"};
+        for (int p = 0; p < 4; ++p) {
+            const bool has = hasPart(s, p);
             const float px = x + float(p) * (kPartW + kPartGap), mid = px + kPartW * 0.5f;
             const float d = 24, py = cy - 24;
             Color fill, text;
@@ -1379,14 +1388,12 @@ private:
         const SongInfo* s = selSong();
         const float slide = (1 - a_) * 120;
         const float x = detailX_ + slide, w = detailW_;
-        // The bottom: the instrument tiles (with the game's difficulty) and,
-        // for Rock Band's vocals / band or a Guitar Hero career tier, a line
-        // over them. The cover gives way when the facts need the room.
-        const bool line = s && hasDiffLine(*s);
-        const float tilesY = kListBottom - kTileH, lineY = tilesY - 46;
+        // The bottom: the song's statistics (drawStats). The cover gives way
+        // when the facts need the room.
+        const float statsY = kListBottom - kStatsH;
         float factsH = 30 + 54 * 1.12f + 4 + 48 + 48;  // gap, title, artist, game pill
         if (s && (!s->album.empty() || s->year > 0)) factsH += 40;
-        const float roomTop = (line ? lineY : tilesY) - 14 - kStripY - factsH;
+        const float roomTop = statsY - 14 - kStripY - factsH;
         const float cs = std::clamp(roomTop, 220.f, std::min(384.f, w * 0.58f));
         const float cx = x, cy = kStripY;
         coverRect_ = Rect{cx, cy, cs, cs};
@@ -1475,8 +1482,7 @@ private:
         f.bold.draw(g, fit(f.bold, game, 24, gw - 56, 0.1f), x + 44, ty + 25, gs);
         hits_.push_back({x, ty + 4, gw, 40, kGame});
         drawPreview(g, x + gw + 22, ty + 24, *s);
-        if (line) drawDiffLine(g, x, lineY, w, *s);
-        drawInstruments(g, x, tilesY, w, *s);
+        drawStats(g, x, statsY, w, *s);
     }
 
     // PREVIEW: a little equaliser while the selected song plays; a click
@@ -1516,11 +1522,6 @@ private:
 
     // -------------------------------------------------------- difficulty
 
-    // Rock Band: VOCALS and BAND; Guitar Hero: the career tier.
-    static bool hasDiffLine(const SongInfo& s) {
-        return s.careerTier > 0 || s.rbTier[SongInfo::DiffVocals] >= 0 || s.rbTier[SongInfo::DiffBand] >= 0;
-    }
-
     // Rock Band's dots (Material "fiber_manual_record" / "radio_button_unchecked"):
     // tiers 1..5 fill the dots, WARMUP none, IMPOSSIBLE five red ones.
     // Returns the width drawn.
@@ -1537,92 +1538,123 @@ private:
         return float(count) * step;
     }
 
-    void drawRbDots(Gfx& g, float x, float cy, float size, int tier, float alpha) {
-        drawDots(g, x, cy, size, std::min(tier, 5), 5, tier >= 6, alpha);
+    // -------------------------------------------------------- the statistics
+
+    // "3:45"
+    static std::string clockOf(double secs) {
+        const int s = int(secs + 0.5);
+        return std::to_string(s / 60) + ":" + (s % 60 < 10 ? "0" : "") + std::to_string(s % 60);
     }
 
-    // The line over the tiles.
-    void drawDiffLine(Gfx& g, float x, float y, float w, const SongInfo& s) {
+    // The bottom of the panel: the song's numbers. Tiles (LENGTH, TEMPO,
+    // SOLOS, the band's rating or the career tier), then a row per part: the
+    // origin game's rating, and at EXPERT the notes, notes a second, chords
+    // and Star Power / Overdrive phrases (read from the chart on a worker:
+    // songs/song_stats.h).
+    void drawStats(Gfx& g, float x, float y, float w, const SongInfo& s) {
         Fonts& f = fonts();
-        const float cy = y + 17;
-        TextStyle is;
-        is.size = 26, is.align = kLeft | kMiddle, is.color = C(kOrange);
-        TextStyle ls;
-        ls.size = 20, ls.tracking = 0.16f, ls.align = kLeft | kMiddle, ls.color = C(kCream, 0.85f);
-        TextStyle ns;
-        ns.size = 18, ns.tracking = 0.12f, ns.align = kLeft | kMiddle, ns.color = C(kCream, 0.5f);
-        if (s.careerTier > 0) {
-            // Guitar Hero: where the song sits in the game's career
-            f.icons.draw(g, f.icon("stairs"), x, cy, is);
-            float lx = x + 36 + f.bold.draw(g, "CAREER TIER", x + 36, cy + 1, ls) + 14;
-            TextStyle bs = ls;
-            bs.color = C(kCream);
-            lx += f.bold.draw(g, std::to_string(s.careerTier) + " OF " + std::to_string(s.careerTiers), lx, cy + 1, bs) + 18;
-            if (s.careerTiers <= 12) drawDots(g, lx, cy, 20, s.careerTier, s.careerTiers, false, 1.f);
-            return;
-        }
-        float lx = x;
-        const struct {
-            int slot;
+        SongStats st;
+        bool failed = false;
+        const bool have = fake_ < 0 && songStatsCached(s.key, st, &failed);
+        const bool busy = fake_ < 0 && !have && !failed;
+        const std::string none = "\xE2\x80\x94";
+        const float pulse = 0.45f + 0.3f * std::sin(t_ * 5);
+        g.roundRect(x, y, w, kStatsH, 14, C(Color(1, 1, 1, 0.035f)));
+        g.roundRectOutline(x, y, w, kStatsH, 14, 1.5f, C(kCreamBar, 0.1f));
+        // the tiles
+        int solos = 0;
+        if (have)
+            for (size_t p = 0; p < kParts; ++p) solos = std::max(solos, st.part[p][size_t(Difficulty::Expert)].solos);
+        struct Tile {
             const char* icon;
-            const char* name;
-        } items[2] = {{SongInfo::DiffVocals, "mic", "VOCALS"}, {SongInfo::DiffBand, "groups", "BAND"}};
-        for (const auto& it : items) {
-            const int t = s.rbTier[it.slot];
-            if (t < 0) continue;
-            f.icons.draw(g, f.icon(it.icon), lx, cy, is);
-            lx += 34 + f.bold.draw(g, it.name, lx + 34, cy + 1, ls) + 12;
-            drawRbDots(g, lx, cy, 20, t, 1.f);
-            lx += 5 * 20 * 0.86f + 8;
-            lx += f.bold.draw(g, rbTierName(t), lx, cy + 1, ns) + 34;
-            if (lx > x + w) break;
+            const char* label;
+            std::string value;
+        };
+        std::vector<Tile> tiles = {
+            {"schedule", "LENGTH", have && st.length > 0 ? clockOf(st.length) : none},
+            {"speed", "TEMPO", have && st.bpm > 0 ? std::to_string(int(st.bpm + 0.5)) + " BPM" : none},
+            solos > 0 ? Tile{"star", "SOLOS", std::to_string(solos)}
+                      : Tile{"straighten", "MEASURES", have && st.bars > 0 ? std::to_string(st.bars) : none},
+        };
+        if (s.rbTier[SongInfo::DiffBand] >= 0) tiles.push_back({"groups", "BAND", rbTierName(s.rbTier[SongInfo::DiffBand])});
+        else if (s.careerTier > 0)
+            tiles.push_back({"stairs", "CAREER TIER", std::to_string(s.careerTier) + " OF " + std::to_string(s.careerTiers)});
+        else tiles.push_back({"album", "YEAR", s.year > 0 ? std::to_string(s.year) : none});
+        const float pad = 16, tg = 10, th = 58, tw = (w - 2 * pad - tg * float(tiles.size() - 1)) / float(tiles.size());
+        for (size_t i = 0; i < tiles.size(); ++i) {
+            const float tx = x + pad + float(i) * (tw + tg), ty = y + 14;
+            g.roundRect(tx, ty, tw, th, 10, C(Color(0, 0, 0, 0.25f)));
+            TextStyle is;
+            is.size = 26, is.align = kLeft | kMiddle, is.color = C(kOrange, 0.9f);
+            f.icons.draw(g, f.icon(tiles[i].icon), tx + 10, ty + th * 0.5f, is);
+            TextStyle ls;
+            ls.size = 14, ls.tracking = 0.16f, ls.align = kLeft | kMiddle, ls.color = C(kCream, 0.45f);
+            f.bold.draw(g, tiles[i].label, tx + 44, ty + 17, ls);
+            TextStyle vs;
+            vs.size = 22, vs.tracking = 0.04f, vs.align = kLeft | kMiddle;
+            vs.color = busy && tiles[i].value == none ? C(kCream, pulse) : C(kCream, 0.95f);
+            f.bold.draw(g, fit(f.bold, busy && tiles[i].value == none ? "..." : tiles[i].value, 22, tw - 52, 0.04f), tx + 44, ty + 40, vs);
         }
-    }
-
-    // GUITAR / BASS / DRUMS tiles with the instrument pictures and, under
-    // the name, the game's difficulty for that part (Rock Band's dots and
-    // tier; a Guitar Hero song's guitar: its career tier).
-    void drawInstruments(Gfx& g, float x, float y, float w, const SongInfo& s) {
-        Fonts& f = fonts();
-        static const char* names[3] = {"GUITAR", "BASS", "DRUMS"};
-        const float gap = 14, tw = (w - 2 * gap) / 3, th = kTileH;
-        for (int p = 0; p < 3; ++p) {
-            const bool has = s.parts & (1u << unsigned(p));
-            const float tx = x + float(p) * (tw + gap);
-            g.roundRect(tx, y, tw, th, 12, C(Color(1, 1, 1, has ? 0.06f : 0.025f)));
-            g.roundRectOutline(tx, y, tw, th, 12, 1.5f, has ? C(kOrange, 0.55f) : C(kCream, 0.08f));
-            const Image& pic = p == 2 ? drumsPic_ : guitarPic_;
-            const float picH = th - 66;
-            if (pic.valid()) {
-                // crop to the instrument (the pictures are 1600 x 900)
-                const float u0 = p == 2 ? 0.13f : 0.02f, u1 = p == 2 ? 0.92f : 0.99f;
-                const float v0 = p == 2 ? 0.1f : 0.21f, v1 = p == 2 ? 0.99f : 0.83f;
-                const float ar = (u1 - u0) * 1600.f / ((v1 - v0) * 900.f);
-                float ph = picH, pw = ph * ar;
-                if (pw > tw - 20) pw = tw - 20, ph = pw / ar;
-                const float k = has ? 1.f : 0.25f;
-                Color tint = p == 1 ? Color(0.75f * k, 0.85f * k, 1.f * k, has ? 1.f : 0.5f) : Color(k, k, k, has ? 1.f : 0.5f);
-                g.image(pic, tx + (tw - pw) * 0.5f, y + 8 + (picH - ph) * 0.5f, pw, ph, C(tint), u0, v0, u1, v1);
-            }
-            TextStyle st;
-            st.size = 20, st.tracking = 0.16f, st.align = kCenter | kMiddle;
-            st.color = has ? C(kCream, 0.9f) : C(kCream, 0.25f);
-            f.bold.draw(g, names[p], tx + tw * 0.5f, y + th - 50, st);
-            // the difficulty
+        // the parts
+        const float c0 = x + pad + 4, c1 = x + w * 0.22f, c3 = x + w * 0.64f, c4 = x + w * 0.79f, c5 = x + w - pad - 4;
+        float ry = y + 14 + th + 20;
+        TextStyle hs;
+        hs.size = 14, hs.tracking = 0.14f, hs.align = kLeft | kMiddle, hs.color = C(kCream, 0.4f);
+        f.bold.draw(g, "PART", c0, ry, hs);
+        f.bold.draw(g, "THE GAME'S RATING", c1, ry, hs);
+        hs.align = kRight | kMiddle;
+        f.bold.draw(g, "NOTES (EXPERT)", c3 - 14, ry, hs);
+        f.bold.draw(g, "PER SEC", c4 - 14, ry, hs);
+        f.bold.draw(g, "CHORDS  \xC2\xB7  SP", c5, ry, hs);
+        ry += 11;
+        static const char* names[4] = {"GUITAR", "BASS", "DRUMS", "VOCALS"};
+        static const char* icons[4] = {"music_note", "graphic_eq", "album", "mic"};
+        const float rh = 29;
+        for (int p = 0; p < 4; ++p) {
+            const bool on = hasPart(s, p);
+            const float cy = ry + rh * 0.5f;
+            if (p & 1) g.rect(x + 8, ry, w - 16, rh, C(Color(1, 1, 1, 0.025f)));
+            TextStyle is;
+            is.size = 20, is.align = kLeft | kMiddle, is.color = C(kOrange, on ? 0.9f : 0.25f);
+            f.icons.draw(g, f.icon(icons[p]), c0, cy, is);
+            TextStyle ns;
+            ns.size = 19, ns.tracking = 0.1f, ns.align = kLeft | kMiddle, ns.color = C(kCream, on ? 0.9f : 0.25f);
+            f.bold.draw(g, names[p], c0 + 28, cy + 1, ns);
+            // the rating
+            TextStyle ts;
+            ts.size = 15, ts.tracking = 0.1f, ts.align = kLeft | kMiddle, ts.color = C(kCream, 0.5f);
             const int t = s.rbTier[p];
-            const float dy = y + th - 22;
-            if (has && t >= 0) {
-                const float dw = 5 * 18 * 0.86f;
-                drawRbDots(g, tx + (tw - dw) * 0.5f, dy, 18, t, 1.f);
-            } else if (has && p == 0 && s.careerTier > 0) {
-                TextStyle cs;
-                cs.size = 17, cs.tracking = 0.12f, cs.align = kCenter | kMiddle, cs.color = C(kOrange, 0.9f);
-                f.bold.draw(g, "TIER " + std::to_string(s.careerTier) + " / " + std::to_string(s.careerTiers), tx + tw * 0.5f, dy, cs);
+            if (on && t >= 0) {
+                const float dw = drawDots(g, c1, cy, 15, std::min(t, 5), 5, t >= 6, 1.f);
+                f.bold.draw(g, rbTierName(t), c1 + dw + 8, cy + 1, ts);
+            } else if (on && p == 0 && s.careerTier > 0) {
+                ts.color = C(kOrange, 0.9f);
+                f.bold.draw(g, "CAREER TIER " + std::to_string(s.careerTier) + " / " + std::to_string(s.careerTiers), c1, cy + 1, ts);
             } else {
-                TextStyle cs;
-                cs.size = 16, cs.tracking = 0.12f, cs.align = kCenter | kMiddle, cs.color = C(kCream, has ? 0.3f : 0.15f);
-                f.bold.draw(g, has ? "NOT RATED" : "\xE2\x80\x94", tx + tw * 0.5f, dy, cs);
+                ts.color = C(kCream, on ? 0.35f : 0.2f);
+                f.bold.draw(g, on ? "NOT RATED" : (p == 3 ? "NO VOCALS" : "NOT IN THIS SONG"), c1, cy + 1, ts);
             }
+            // the chart's numbers (vocals: none yet)
+            TextStyle vs;
+            vs.size = 21, vs.align = kRight | kMiddle, vs.color = C(kCream, 0.85f);
+            std::string n = none, nps = none, more = none;
+            if (busy && on && p < 3) {
+                n = nps = more = "...";
+                vs.color = C(kCream, pulse);
+            } else if (have && on && p < 3) {
+                const TrackStats& e = st.at(Part(p), Difficulty::Expert);
+                if (!e.empty()) {
+                    char b[16];
+                    std::snprintf(b, sizeof b, "%.1f", e.nps);
+                    n = std::to_string(e.notes), nps = b;
+                    more = std::to_string(e.chordPct()) + "%  \xC2\xB7  " + std::to_string(e.phrases);
+                }
+            }
+            if (!on || p == 3) vs.color = C(kCream, 0.2f);
+            f.body.draw(g, n, c3 - 14, cy + 1, vs);
+            f.body.draw(g, nps, c4 - 14, cy + 1, vs);
+            f.body.draw(g, more, c5, cy + 1, vs);
+            ry += rh;
         }
     }
 
@@ -1737,6 +1769,7 @@ private:
     int sel_ = -1, games_ = 0, revision_ = -1;
     bool scanning_ = false;
     std::string selKey_, previewed_;
+    SongStatsLoader stats_;  // the selected song's numbers (the panel's bottom)
     SortBy sort_ = SortBy::Game;
     float t_ = 0, anim_ = 0, a_ = 0, scroll_ = 0, scrollTarget_ = 0, barY_ = 0, tick_ = 0;
     float idle_ = 0, coverIn_ = 0, vinyl_ = 0, spin_ = 0, level_ = 0;
@@ -1748,8 +1781,6 @@ private:
     std::map<std::string, Art> art_;
     CoverLoader loader_;
     long frame_ = 0;
-    bool picsLoaded_ = false;
-    Image guitarPic_, drumsPic_;
     // search (BLUE held) and the pointer
     std::string query_;
     size_t total_ = 0;  // songs before the search

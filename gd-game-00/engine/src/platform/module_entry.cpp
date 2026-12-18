@@ -13,6 +13,14 @@
 int gd00Main(int argc, char** argv);
 std::vector<std::string>& gd00HostDiscs();
 std::string& gd00HostGameDir();
+bool& gd00WindowClosed();
+
+// The player closed the window (the OS close button): the launcher closes
+// too, as closing any app's window would (sdk/gd_host.h; an older launcher
+// shows "ended with code 76" and stays).
+#ifndef GD_GAME_EXIT_QUIT
+#define GD_GAME_EXIT_QUIT 76
+#endif
 
 extern "C" GD_MODULE_EXPORT int gd_game_run(const GdHost* host) {
     gdshim_begin(host);
@@ -23,5 +31,5 @@ extern "C" GD_MODULE_EXPORT int gd_game_run(const GdHost* host) {
             if (host->extra_discs[i].path) gd00HostDiscs().push_back(host->extra_discs[i].path);
     int rc = gd00Main(host->argc, const_cast<char**>(host->argv));
     gdshim_end();
-    return rc;
+    return rc == 0 && gd00WindowClosed() ? GD_GAME_EXIT_QUIT : rc;
 }

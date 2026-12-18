@@ -6,7 +6,9 @@
 // (MODES, CONTROLS, PERFORMANCE & GRAPHICS) are non-selectable headers; Modes
 // are buttons that apply a preset; checks are pill toggles; choices step with
 // Left / Right and open a dropdown on Confirm (choices not built yet are greyed
-// and cannot be picked). The selected option's help shows in the right pane.
+// and cannot be picked); sliders (VOLUME MIX) are bars set with Left / Right
+// or a click / drag, applied at once (not part of the APPLY draft). The
+// selected option's help shows in the right pane.
 // "Audio / Video Calibration" opens a small "coming soon" panel for now.
 //
 // Input: Up/Down (and the wheel) move, Left/Right change, Confirm selects /
@@ -28,6 +30,7 @@
 #include "app/app.h"
 #include "render/font.h"
 #include "settings/settings.h"
+#include "ui/volume_slider.h"
 #include "ui/widgets.h"
 
 namespace gd00 {
@@ -130,6 +133,7 @@ public:
             if (demo_ == "dropdown") selectKey("ai_upscaling");
             else if (demo_ == "bottom") selectKey("light_dust");
             else if (demo_ == "calib") selectKey("calibrate");
+            else if (demo_ == "volume") selectKey("vol_master");
             else if (demo_ == "restart") selectKey("graphics_backend"), draft_.step("graphics_backend", 1);
         }
         (void)app;
@@ -236,11 +240,13 @@ public:
         switch (o.kind) {
             case OptKind::Check: l.push_back({Action::Confirm, "TOGGLE"}); break;
             case OptKind::Choice: l.push_back({Action::Confirm, "SELECT"}); break;
+            case OptKind::Slider: break;  // Left / Right
             case OptKind::Button: l.push_back({Action::Confirm, o.key == "calibrate" ? "OPEN" : "CHOOSE"}); break;
             default: break;
         }
         l.push_back({Action::Back, "BACK"});
-        if (o.kind == OptKind::Check || o.kind == OptKind::Choice) l.push_back({Action::Blue, "DEFAULT"});
+        if (o.kind == OptKind::Check || o.kind == OptKind::Choice || o.kind == OptKind::Slider)
+            l.push_back({Action::Blue, "DEFAULT"});
         if (dirty()) l.push_back({Action::Orange, "APPLY"});
         return l;
     }
@@ -272,7 +278,7 @@ public:
         f.title.draw(g, "ENHANCED", px + 84, py + 38, st);
         st = TextStyle{};
         st.size = 27, st.color = Color::hex(kCream, 0.55f * e), st.align = kLeft | kTop;
-        f.body.draw(g, "Graphics, controls and performance. Changes take effect when you APPLY them.", px + 86, py + 108, st);
+        f.body.draw(g, "Graphics, sound, controls and performance. Changes take effect when you APPLY them.", px + 86, py + 108, st);
         // Unapplied changes: a pulsing orange badge after the title (the
         // legend shows the orange APPLY); a warm flash when applied.
         const float tw = f.title.measure("ENHANCED", 64, 0.04f);
@@ -380,13 +386,29 @@ private:
 
     void change(int dir) {
         const Option& o = opt(sel_);
-        if (o.kind != OptKind::Check && o.kind != OptKind::Choice) return;
+        if (o.kind != OptKind::Check && o.kind != OptKind::Choice && o.kind != OptKind::Slider) return;
         if (!editable(o)) return refuse();
         std::string before = draft_.get(o.key);
         draft_.step(o.key, dir);
-        if (o.kind == OptKind::Choice && draft_.get(o.key) == before) refuse();  // at the end
-        else sfx(dir < 0 ? Sfx::Up : Sfx::Down);
+        live(o.key);
+        if (o.kind != OptKind::Check && draft_.get(o.key) == before) refuse();  // at the end
+        else sfx(dir < 0 ? Sfx::Up : Sfx::Down);  // (a volume: heard at the new level)
     }
+
+    // The Volume Mix applies at once (heard while it changes), outside the draft.
+    void live(const std::string& key) {
+        if (Settings::isVolume(key)) settings().set(key, draft_.get(key));
+    }
+    void setSlider(int row, int pct) {
+        const Option& o = opt(row);
+        if (!editable(o)) return;
+        const std::string before = draft_.get(o.key);
+        draft_.set(o.key, std::to_string(pct));
+        live(o.key);
+        if (draft_.get(o.key) != before) sfx(pct < std::atoi(before.c_str()) ? Sfx::Up : Sfx::Down);
+    }
+    float sliderBarX() const { return rowRight() - 20 - kValueW + 10; }
+    float sliderBarW() const { return kValueW - 100; }
 
     void activate(App& app) {
         (void)app;
@@ -396,6 +418,7 @@ private:
         switch (o.kind) {
             case OptKind::Check: draft_.step(o.key, 1), sfx(Sfx::Select); break;
             case OptKind::Choice: openDropdown(); break;
+            case OptKind::Slider: break;  // Left / Right, or the bar
             case OptKind::Button:
                 if (o.key == "calibrate") {
                     calib_ = true;
@@ -413,11 +436,12 @@ private:
 
     void restoreDefault() {
         const Option& o = opt(sel_);
-        if (o.kind != OptKind::Check && o.kind != OptKind::Choice) return;
+        if (o.kind != OptKind::Check && o.kind != OptKind::Choice && o.kind != OptKind::Slider) return;
         if (!editable(o)) return refuse();
         const std::string& d = draft_.defaultOf(o.key);
         if (d.empty()) return;
         draft_.set(o.key, d);
+        live(o.key);
         rows_[size_t(sel_)].flash = 0.7f;
         sfx(Sfx::Confirm2);
         toast("Default restored: " + o.label);
@@ -522,6 +546,15 @@ private:
             }
             return;
         }
+        // A slider's bar: a press drags it until released.
+        if (!p.down) dragRow_ = -1;
+        if (dragRow_ >= 0) {
+            setSlider(dragRow_, volumeBarPercent(p.x, sliderBarX(), sliderBarW()));
+            wasDown_ = p.down;
+            return;
+        }
+        const bool pressed = p.down && !wasDown_;
+        wasDown_ = p.down;
         if (p.clicked && !inPanel) return requestClose();
         // The list.
         if (p.x < L_.lx || p.x > rowRight() || p.y < L_.ly || p.y > L_.ly + L_.lh) return;
@@ -532,9 +565,17 @@ private:
         }
         if (hit < 0) return;
         if ((p.moved || p.clicked) && hit != sel_) sfx(hit < sel_ ? Sfx::Up : Sfx::Down);  // hovering an option (owner 12-16)
-        if (p.moved || p.clicked) setSel(hit);
-        if (!p.clicked) return;
+        if (p.moved || p.clicked || pressed) setSel(hit);
         const Option& o = opt(hit);
+        if (o.kind == OptKind::Slider && p.x >= sliderBarX() - 20 && p.x <= sliderBarX() + sliderBarW() + 20) {
+            if (pressed && editable(o)) dragRow_ = hit, setSlider(hit, volumeBarPercent(p.x, sliderBarX(), sliderBarW()));
+            if (p.clicked) {
+                if (!editable(o)) return refuse();
+                setSlider(hit, volumeBarPercent(p.x, sliderBarX(), sliderBarW()));
+            }
+            return;
+        }
+        if (!p.clicked) return;
         if (o.kind == OptKind::Choice) {
             float vx = rowRight() - 20 - kValueW;
             if (p.x >= vx - 6 && p.x <= vx + kArrowW) return change(-1);
@@ -649,6 +690,17 @@ private:
             if (f.bold.measure(v, vs.size) > maxW) vs.size *= maxW / f.bold.measure(v, vs.size);
             f.bold.draw(g, v, vx + kValueW * 0.5f, cy + 1, vs);
             tagRight = vx - 14;
+        } else if (o.kind == OptKind::Slider) {
+            const float vx = rx - kValueW;
+            const int pct = draft_.intValue(o.key, 0);
+            VolumeBarStyle bs;
+            bs.hl = r.hl, bs.dim = dim, bs.alpha = a_, bs.knob = built ? 24 : 0;
+            drawVolumeBar(g, vx + 10, cy, kValueW - 100, float(pct) / 100.f, bs);
+            TextStyle vs;
+            vs.size = 28, vs.align = kRight | kMiddle, vs.tracking = 0.02f;
+            vs.color = C(Color::hex(kCream, dim));
+            f.bold.draw(g, volumePercentText(pct), rx, cy + 1, vs);
+            tagRight = vx - 14;
         } else if (o.kind == OptKind::Button) {
             const bool calib = o.key == "calibrate";
             std::string text = calib ? "OPEN" : "APPLY";
@@ -720,7 +772,7 @@ private:
 
         // Facts at the bottom.
         std::vector<std::pair<std::string, std::string>> facts;
-        if (o.kind == OptKind::Check || o.kind == OptKind::Choice) {
+        if (o.kind == OptKind::Check || o.kind == OptKind::Choice || o.kind == OptKind::Slider) {
             auto label = [&](const std::string& id) {
                 const Choice* c = findChoice(o, id);
                 return c ? c->label : id;
@@ -865,6 +917,8 @@ private:
     Layout L_{};
     std::string demo_;
     bool demoDone_ = false;
+    int dragRow_ = -1;      // a slider's bar held down
+    bool wasDown_ = false;  // the pointer's button, last frame
 };
 
 }  // namespace

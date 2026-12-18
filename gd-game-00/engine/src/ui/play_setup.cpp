@@ -7,20 +7,27 @@
 // then the song's parts: the origin game's difficulty dots, the notes and
 // Star Power / Overdrive phrases of the difficulty chosen, and the rules.
 // RIGHT two thirds: the song and band on top, then one column per player
-// (Pads::kPlayers) in the player's colour: ON / OFF (join, drop out), the
-// INSTRUMENT (the parts the chart has), the CONTROLLER (bind to), the
-// DIFFICULTY, GAMEPADS (the gamepads menu over this screen) and READY. When
-// every player in is READY, PLAY! starts the song.
+// (Pads::kPlayers) in the player's colour, in steps like Rock Band's:
+//   1 INSTRUMENT: the parts (the ones the chart has) and the CONTROLLER;
+//   2 DIFFICULTY: EASY .. EXPERT, each with how hard it is for that part
+//     (notes, notes a second, the busiest two seconds, chords, phrases);
+//   3 READY.
+// GREEN picks and goes on, BACK steps back (on the first step: a bound
+// controller leaves, else the screen closes). START skips to READY with the
+// choices shown. When every player in is READY, PLAY! starts the song. The
+// card's ON / OFF joins or drops a player.
 //
 // Input: a controller bound to a player drives that player's column; the
 // keyboard, the legend and unbound devices drive the focused column (BLUE /
 // ORANGE move it; the mouse hovers it). GREEN on an unbound controller joins
-// it as the next free player. START: READY, then PLAY!
+// it as the next free player. The mouse: every item, the step dots (back to
+// a step), ON / OFF and PLAY! are hovered and clicked.
 //
 // Gameplay plays one highway for now: the first ready player (in slot order)
-// plays. A setlist plays its songs in turn: PlaySession::onDone(next) brings
+// plays. A setlist plays its songs in turn: PlaySession::onDone(Next) brings
 // the next song's chart and stems here and starts it; a song left or failed
-// comes back here; the end of the setlist goes back to the list.
+// (Quit) comes back here; the end of the setlist and SongList go back to
+// whatever opened this screen (the song list); MainMenu: App::popToRoot.
 //
 // The chart and the stems are read on a worker thread (the cover first);
 // the menu jukebox keeps looping the song's preview (a setlist: its songs in
@@ -46,6 +53,7 @@
 #include "input/pads.h"
 #include "render/font.h"
 #include "songs/library.h"
+#include "songs/song_stats.h"
 #include "ui/gameplay.h"
 #include "ui/preview.h"
 #include "ui/sleeve.h"
@@ -119,7 +127,6 @@ public:
             Player& pl = pl_[p];
             const std::string dev = pads().playerDevice(p);
             pl.in = p == 0 || (pads().playerOn(p) && !dev.empty() && pads().connected(dev)) || p < extra;
-            pl.row = kRowReady;
             const Choice& c = gChoice[p];
             if (c.chosen) {
                 pl.part = c.part, pl.diff = c.diff;
@@ -130,6 +137,7 @@ public:
                           : p == 2                                           ? Part::Drums
                                                                              : Part::Guitar;
             }
+            pl.cursor = int(pl.part);
         }
         if (!list_.empty() && gHandoff.key == list_[0].key && gHandoff.from.w > 0) {
             fly_ = true, flyFrom_ = gHandoff.from;
@@ -223,7 +231,8 @@ public:
                     const std::string v = e;
                     pl_[0].diff = v == "easy" ? Difficulty::Easy : v == "medium" ? Difficulty::Medium : v == "hard" ? Difficulty::Hard : Difficulty::Expert;
                 }
-                for (int p = 0; p < Pads::kPlayers; ++p) fixDifficulty(p);
+                for (int p = 0; p < Pads::kPlayers; ++p) fixDifficulty(p), fixCursor(p);
+                stats_ = songStats(*ld_->chart);
                 sfx(Sfx::LoadData);
             } else {
                 sfx(Sfx::BadChoice);
@@ -239,12 +248,12 @@ public:
     std::vector<LegendItem> legend() const override {
         if (!ready_ || !ld_->ok) return {{Action::Back, "BACK"}};
         std::vector<LegendItem> l;
-        l.push_back({Action::Confirm, "SELECT"});
+        l.push_back({Action::Confirm, "PICK"});
         l.push_back({Action::Back, "BACK"});
         l.push_back({Action::Blue, "PREV PLAYER"});
         l.push_back({Action::Orange, "NEXT PLAYER"});
         l.push_back({Action::Gamepads, "GAMEPADS"});
-        if (allReady()) l.push_back({Action::Start, "PLAY!"});
+        l.push_back({Action::Start, allReady() ? "PLAY!" : "READY"});
         return l;
     }
 
@@ -253,14 +262,19 @@ public:
         anim_ = closing_ ? std::max(0.f, anim_ - dt * 4) : std::min(1.f, anim_ + dt * 3.2f);
         if (fly_) flyT_ = std::min(1.f, flyT_ + dt / 0.55f);
         toastT_ = std::max(0.f, toastT_ - dt);
-        for (Player& pl : pl_) pl.pulse = std::max(0.f, pl.pulse - dt * 3), pl.shake = std::max(0.f, pl.shake - dt * 3);
+        for (Player& pl : pl_) {
+            pl.pulse = std::max(0.f, pl.pulse - dt * 3), pl.shake = std::max(0.f, pl.shake - dt * 3);
+            pl.stageT = std::min(1.f, pl.stageT + dt / 0.28f);
+        }
         playPulse_ = std::max(0.f, playPulse_ - dt * 2);
 
         // Back from a song.
         if (doneWaiting_ && app.top() == this) {
             doneWaiting_ = false, started_ = false;
             preview_.reset();
-            for (Player& pl : pl_) pl.ready = false;
+            // back to the difficulty step (START: straight to READY again)
+            for (int p = 0; p < Pads::kPlayers; ++p)
+                if (pl_[p].in) goStage(p, kStageDiff);
             if (doneNext_ && cur_ + 1 < list_.size()) {
                 load(cur_ + 1);
                 autoNext_ = true, nextT_ = 0;
@@ -280,7 +294,7 @@ public:
             } else if (nextT_ > 2.2f) {
                 autoNext_ = false;
                 for (Player& pl : pl_)
-                    if (pl.in) pl.ready = true;
+                    if (pl.in) pl.stage = kStageReady;
                 start(app);
                 return;
             }
@@ -288,7 +302,7 @@ public:
         if (autostart_ && ready_ && ld_->ok && t_ > 0.8f && !started_) {
             autostart_ = false;
             for (Player& pl : pl_)
-                if (pl.in) pl.ready = true;
+                if (pl.in) pl.stage = kStageReady;
             start(app);
             return;
         }
@@ -343,40 +357,52 @@ public:
             return;
         }
         switch (a) {
-            case Action::Up: moveRow(p, -1); break;
-            case Action::Down: moveRow(p, 1); break;
-            case Action::Left: stepRow(p, pl.row, -1); break;
-            case Action::Right: stepRow(p, pl.row, 1); break;
-            case Action::Confirm: confirmRow(app, p, pl.row); break;
+            case Action::Up: moveCursor(p, -1); break;
+            case Action::Down: moveCursor(p, 1); break;
+            case Action::Left:
+            case Action::Right: {
+                const int dir = a == Action::Left ? -1 : 1;
+                if (pl.stage == kStagePart && pl.cursor == kCurDevice) cycleDevice(p, dir);
+                else if (pl.stage == kStagePart && pl.cursor == kCurCard) setIn(p, false);
+                break;
+            }
+            case Action::Blue:
+            case Action::Orange:  // a bound guitar's frets: its controller
+                if (pl.stage == kStagePart && pl.cursor == kCurDevice) cycleDevice(p, a == Action::Blue ? -1 : 1);
+                break;
+            case Action::Confirm: pickItem(app, p, pl.cursor); break;
             case Action::Start:
                 if (allReady()) start(app);
-                else if (!pl.ready) setReady(p, true);
+                else if (!pl.ready()) sfx(Sfx::Confirm2), goStage(p, kStageReady);
                 else refuse(p, "WAITING FOR THE OTHER PLAYERS");
                 break;
-            case Action::Back:
-                if (pl.ready) setReady(p, false);
-                else if (!keyboardLike && p > 0) setIn(p, false);
-                else close();
-                break;
+            case Action::Back: stepBack(p, keyboardLike); break;
             default: break;
         }
     }
 
 private:
-    enum Row { kRowJoin, kRowPart, kRowDevice, kRowDiff, kRowPads, kRowReady, kRows };
+    // A column's steps (Rock Band's): the instrument and the controller, the
+    // difficulty, ready.
+    enum Stage { kStagePart, kStageDiff, kStageReady, kStages };
+    // The cursor on the instrument step: the card (ON / OFF), a part, the controller.
+    static constexpr int kCurCard = -1, kCurDevice = 3;
     struct Player {
-        bool in = false, ready = false;
-        int row = kRowReady;
+        bool in = false;
+        int stage = kStagePart;
+        int cursor = 0;  // the instrument step: kCurCard, a Part, kCurDevice; the difficulty step: a Difficulty
         Part part = Part::Guitar;
         Difficulty diff = Difficulty::Medium;
-        float pulse = 0, shake = 0;
+        float pulse = 0, shake = 0, stageT = 1;
+        bool ready() const { return stage == kStageReady; }
     };
     // Click boxes.
-    enum Kind { kHitRow, kHitJoin, kHitPlay };
+    enum Kind { kHitItem, kHitJoin, kHitPlay, kHitToggle, kHitStep };
     struct Hit {
         Rect r;
         Kind kind;
-        int player = 0, row = 0;
+        int player = 0, index = 0;  // kHitItem: the cursor value; kHitStep: the stage
+        int stage = 0;
     };
 
     bool has(Part p) const { return ld_->chart && ld_->chart->has(p); }
@@ -409,7 +435,7 @@ private:
     bool allReady() const {
         if (!ready_ || !ld_->ok || playersIn() == 0) return false;
         for (const Player& pl : pl_)
-            if (pl.in && !pl.ready) return false;
+            if (pl.in && !pl.ready()) return false;
         return true;
     }
 
@@ -423,9 +449,9 @@ private:
         Player& pl = pl_[p];
         if (pl.in == in) return;
         if (!in && playersIn() <= 1) return refuse(p, "ONE PLAYER AT LEAST");
-        pl.in = in, pl.ready = false, pl.row = in ? kRowReady : kRowJoin, pl.pulse = 1;
+        pl.in = in, pl.pulse = 1;
         if (p > 0) pads().setPlayerOn(p, in);
-        if (in) fixPart(p), fixDifficulty(p);
+        if (in) fixPart(p), fixDifficulty(p), goStage(p, kStagePart);
         sfx(in ? Sfx::Important : Sfx::Back);
     }
 
@@ -442,26 +468,56 @@ private:
             pads().setPlayerDevice(p, dev);
             if (!pl_[p].in) setIn(p, true);
             else sfx(Sfx::Important), pl_[p].pulse = 1;
-            if (pads().instrument(dev) == IT::Drums && has(Part::Drums)) pl_[p].part = Part::Drums, fixDifficulty(p);
+            if (pads().instrument(dev) == IT::Drums && has(Part::Drums)) pl_[p].part = Part::Drums, fixDifficulty(p), fixCursor(p);
             focus_ = p;
             return;
         }
         refuse(-1, "EVERY PLAYER HAS A CONTROLLER");
     }
 
-    void setReady(int p, bool r) {
+    // A column to a step; its cursor on the choice made there.
+    void goStage(int p, int st) {
         Player& pl = pl_[p];
-        pl.ready = r, pl.pulse = 1;
-        sfx(r ? Sfx::Confirm2 : Sfx::Back);
-        if (r && allReady()) playPulse_ = 1;
+        if (pl.stage != st) pl.stageT = 0;
+        pl.stage = st, pl.pulse = 1;
+        fixCursor(p);
+        if (st == kStageReady && allReady()) playPulse_ = 1;
+    }
+    void fixCursor(int p) {
+        Player& pl = pl_[p];
+        if (pl.stage == kStagePart && pl.cursor != kCurCard && pl.cursor != kCurDevice) pl.cursor = int(pl.part);
+        if (pl.stage == kStageDiff) pl.cursor = int(pl.diff);
+    }
+    // Back: READY -> DIFFICULTY -> INSTRUMENT -> (a bound controller leaves; else the screen closes).
+    void stepBack(int p, bool keyboardLike) {
+        Player& pl = pl_[p];
+        if (pl.stage > kStagePart) {
+            sfx(Sfx::Back);
+            goStage(p, pl.stage - 1);
+            if (pl.stage == kStagePart) pl.cursor = int(pl.part);
+            return;
+        }
+        if (!keyboardLike && p > 0) setIn(p, false);
+        else close();
     }
 
-    void moveRow(int p, int d) {
+    // Can the cursor stand on `c` in the column's step?
+    bool selectable(int p, int c) const {
+        const Player& pl = pl_[p];
+        if (pl.stage == kStagePart) return c == kCurCard || c == kCurDevice || (c >= 0 && c < 3 && has(Part(c)));
+        if (pl.stage == kStageDiff) return c >= 0 && c < 4 && hasDiff(pl.part, Difficulty(c));
+        return false;
+    }
+    void moveCursor(int p, int d) {
         Player& pl = pl_[p];
-        const int to = pl.row + d;
-        if (to < 0 || to >= kRows) return sfx(Sfx::Oops);
-        pl.row = to;
-        sfx(d < 0 ? Sfx::Up : Sfx::Down);
+        if (pl.stage == kStageReady) return sfx(Sfx::Oops);
+        const int lo = pl.stage == kStagePart ? kCurCard : 0, hi = pl.stage == kStagePart ? kCurDevice : 3;
+        for (int c = pl.cursor + d; c >= lo && c <= hi; c += d)
+            if (selectable(p, c)) {
+                pl.cursor = c;
+                return sfx(d < 0 ? Sfx::Up : Sfx::Down);
+            }
+        sfx(Sfx::Oops);
     }
 
     std::vector<std::string> bindOptions(int p) const {
@@ -471,58 +527,38 @@ private:
         if (p > 0) v.push_back("");
         return v;
     }
-
-    void stepRow(int p, int row, int dir) {
-        Player& pl = pl_[p];
-        if (row == kRowPart) {
-            int q = int(pl.part);
-            for (int k = 0; k < 3; ++k) {
-                q = (q + dir + 3) % 3;
-                if (has(Part(q))) break;
-            }
-            if (Part(q) == pl.part) return refuse(p, "THE SONG HAS NO OTHER PART");
-            pl.part = Part(q);
-            fixDifficulty(p);
-        } else if (row == kRowDiff) {
-            int d = int(pl.diff);
-            for (int k = 0; k < 4; ++k) {
-                d = std::clamp(d + dir, 0, 3);
-                if (hasDiff(pl.part, Difficulty(d))) break;
-            }
-            if (Difficulty(d) == pl.diff || !hasDiff(pl.part, Difficulty(d))) return sfx(Sfx::Oops);
-            pl.diff = Difficulty(d);
-        } else if (row == kRowDevice) {
-            const auto v = bindOptions(p);
-            auto it = std::find(v.begin(), v.end(), pads().playerDevice(p));
-            int k = it == v.end() ? 0 : int(it - v.begin());
-            k = (k + dir + int(v.size())) % int(v.size());
-            pads().setPlayerDevice(p, v[size_t(k)]);
-        } else if (row == kRowJoin) {
-            return setIn(p, !pl.in);
-        } else {
-            return;
-        }
-        pl.ready = false, pl.pulse = 1;
+    void cycleDevice(int p, int dir) {
+        const auto v = bindOptions(p);
+        if (v.size() < 2) return refuse(p, "NO OTHER CONTROLLER");
+        auto it = std::find(v.begin(), v.end(), pads().playerDevice(p));
+        int k = it == v.end() ? 0 : int(it - v.begin());
+        k = (k + dir + int(v.size())) % int(v.size());
+        pads().setPlayerDevice(p, v[size_t(k)]);
+        pl_[p].pulse = 1;
         sfx(dir < 0 ? Sfx::Up : Sfx::Down);
     }
 
-    void confirmRow(App& app, int p, int row) {
+    // GREEN (or a click) on an item of the column's step.
+    void pickItem(App& app, int p, int item) {
         Player& pl = pl_[p];
-        switch (row) {
-            case kRowJoin: setIn(p, !pl.in); break;
-            case kRowPart:
-            case kRowDevice:
-            case kRowDiff: stepRow(p, row, 1); break;
-            case kRowPads:
-                sfx(Sfx::Important);
-                app.push(makeGamepadsScreen(app, false));
-                break;
-            case kRowReady:
-                if (pl.ready && allReady()) start(app);
-                else setReady(p, !pl.ready);
-                break;
-            default: break;
+        pl.cursor = item;
+        if (pl.stage == kStagePart) {
+            if (item == kCurCard) return setIn(p, !pl.in);
+            if (item == kCurDevice) return cycleDevice(p, 1);
+            if (!has(Part(item))) return refuse(p, "NOT IN THIS SONG");
+            pl.part = Part(item);
+            fixDifficulty(p);
+            sfx(Sfx::Confirm);
+            return goStage(p, kStageDiff);
         }
+        if (pl.stage == kStageDiff) {
+            if (!hasDiff(pl.part, Difficulty(item))) return refuse(p, "NOT CHARTED");
+            pl.diff = Difficulty(item);
+            sfx(Sfx::Confirm2);
+            return goStage(p, kStageReady);
+        }
+        if (allReady()) start(app);
+        else refuse(p, "WAITING FOR THE OTHER PLAYERS");
     }
 
     void close() {
@@ -548,14 +584,25 @@ private:
         PlaySession s;
         s.song = list_[cur_];
         s.part = pl_[who].part, s.difficulty = pl_[who].diff, s.player = who;
+        s.hasNext = cur_ + 1 < list_.size();  // a setlist song after this one (NEXT SONG)
+        s.fromCareer = false;                 // Quickplay for now
         {
             std::lock_guard<std::mutex> lk(ld_->m);
             s.chart = ld_->chart;
             s.stems = std::move(ld_->stems);
         }
-        s.onDone = [this](App&, bool next) {
-            doneWaiting_ = true;
-            doneNext_ = next;
+        s.onDone = [this](App& a, PlayExit e) {
+            switch (e) {
+                case PlayExit::MainMenu: a.popToRoot(); break;  // this screen goes too
+                case PlayExit::SongList:
+                    // back to whatever opened this screen: gone as the song's screen closes
+                    closing_ = true, anim_ = 0, started_ = false;
+                    break;
+                default:
+                    doneWaiting_ = true;
+                    doneNext_ = e == PlayExit::Next;
+                    break;
+            }
         };
         SDL_Log("gd00: play setup: song %d of %d, %s, player %d on %s %s", int(cur_) + 1, int(list_.size()),
                 s.song.key.c_str(), who + 1, partName(s.part), difficultyName(s.difficulty));
@@ -577,23 +624,39 @@ private:
             if (p.clicked) start(app);
             return;
         }
-        const int pl = hit->player;
-        if (p.moved && focus_ != pl) focus_ = pl;
-        if (hit->kind == kHitJoin) {
-            if (p.clicked) focus_ = pl, setIn(pl, true);
-            return;
+        const int who = hit->player;
+        Player& pl = pl_[who];
+        if (p.moved && focus_ != who) focus_ = who;
+        if (p.clicked) focus_ = who, autoNext_ = false;
+        switch (hit->kind) {
+            case kHitJoin:
+                if (p.clicked) setIn(who, true);
+                break;
+            case kHitToggle:
+                if (p.clicked) setIn(who, !pl.in);
+                break;
+            case kHitStep:
+                if (p.clicked && hit->index < pl.stage) {
+                    sfx(Sfx::Back);
+                    goStage(who, hit->index);
+                }
+                break;
+            case kHitItem:
+                if (hit->stage != pl.stage) break;
+                if (p.moved && pl.cursor != hit->index && selectable(who, hit->index)) {
+                    sfx(hit->index < pl.cursor ? Sfx::Up : Sfx::Down);
+                    pl.cursor = hit->index;
+                }
+                if (!p.clicked) break;
+                if (pl.stage == kStagePart && hit->index == kCurDevice) {
+                    pl.cursor = kCurDevice;
+                    cycleDevice(who, p.x > hit->r.x + hit->r.w * 0.5f ? 1 : -1);
+                } else {
+                    pickItem(app, who, hit->index);
+                }
+                break;
+            default: break;
         }
-        if (p.moved && pl_[pl].row != hit->row) {
-            sfx(hit->row < pl_[pl].row ? Sfx::Up : Sfx::Down);
-            pl_[pl].row = hit->row;
-        }
-        if (!p.clicked) return;
-        focus_ = pl, pl_[pl].row = hit->row;
-        autoNext_ = false;
-        if (hit->row == kRowPart || hit->row == kRowDiff || hit->row == kRowDevice)
-            stepRow(pl, hit->row, p.x > hit->r.x + hit->r.w * 0.5f ? 1 : -1);
-        else
-            confirmRow(app, pl, hit->row);
     }
 
     // -------------------------------------------------------- drawing
@@ -733,18 +796,8 @@ private:
                 }
             g.roundRectOutline(x, ry, w, rh, 12, 1.5f, taken ? C(kOrange, 0.5f) : C(kCream, on ? 0.1f : 0.05f));
             // the picture
-            const Image& pic = p == 2 ? drumsPic_ : guitarPic_;
-            const float picW = 140, picH = rh - 20;
-            if (pic.valid()) {
-                const float u0 = p == 2 ? 0.13f : 0.02f, u1 = p == 2 ? 0.92f : 0.99f;
-                const float v0 = p == 2 ? 0.1f : 0.21f, v1 = p == 2 ? 0.99f : 0.83f;
-                const float ar = (u1 - u0) * 1600.f / ((v1 - v0) * 900.f);
-                float ph = picH, pw = ph * ar;
-                if (pw > picW) pw = picW, ph = pw / ar;
-                const float k = on ? 1.f : 0.25f;
-                const Color tint = p == 1 ? Color(0.75f * k, 0.85f * k, 1.f * k, on ? 1.f : 0.5f) : Color(k, k, k, on ? 1.f : 0.5f);
-                g.image(pic, x + 12 + (picW - pw) * 0.5f, ry + (rh - ph) * 0.5f, pw, ph, C(tint), u0, v0, u1, v1);
-            }
+            const float picW = 140;
+            drawPic(g, p, x + 12, ry + 10, picW, rh - 20, on, 1.f);
             const float tx = x + 12 + picW + 16;
             TextStyle ns;
             ns.size = 26, ns.tracking = 0.12f, ns.align = kLeft | kMiddle, ns.color = C(kCream, on ? 1.f : 0.3f);
@@ -855,14 +908,9 @@ private:
         }
     }
 
-    static constexpr float kColTop = 262, kCardH = 104, kRowH = 84, kRowGap = 10, kPadsH = 58, kReadyH = 74;
-
-    float rowY(int row) const {
-        float y = kColTop + kCardH + 14;
-        for (int r = kRowPart; r < row; ++r) y += (r == kRowPads ? kPadsH : kRowH) + kRowGap;
-        return y;
-    }
-    float rowH(int row) const { return row == kRowPads ? kPadsH : row == kRowReady ? kReadyH : kRowH; }
+    // The columns: the card (P1, ON / OFF), the step dots, the step's items.
+    static constexpr float kColTop = 262, kColBottom = 846, kCardH = 96, kStepsH = 56;
+    static constexpr float kItemTop = kColTop + kCardH + kStepsH + 4, kItemBottom = kColBottom - 14;
 
     void drawPlayers(Gfx& g) {
         const float x0 = kRightX, w = g.canvasW() - 72 - x0, gap = 20;
@@ -892,11 +940,10 @@ private:
         const Player& pl = pl_[p];
         const Color pc = Color::hex(kPlayerColor[p]);
         const bool focus = focus_ == p;
-        const float colH = rowY(kRowReady) + kReadyH - kColTop;
-        const float dy = y - kColTop;
+        const float colH = kColBottom - kColTop, dy = y - kColTop;
         // the column
         if (pl.in) {
-            g.glow(x, y, w, colH, 16, 26 + 10 * pl.pulse, C(pc.alpha((pl.ready ? 0.32f : 0.14f) * alpha)));
+            g.glow(x, y, w, colH, 16, 26 + 10 * pl.pulse, C(pc.alpha((pl.ready() ? 0.32f : 0.14f) * alpha)));
             g.roundRect(x, y, w, colH, 16, C(Color(1, 1, 1, 0.045f * alpha)));
             g.rectGradient(x, y, w, 160, C(pc.alpha(0.16f * alpha)), Color(0, 0, 0, 0));
         } else {
@@ -904,32 +951,35 @@ private:
         }
         g.roundRectOutline(x, y, w, colH, 16, focus ? 2.5f : 1.5f, C(pc.alpha((pl.in ? (focus ? 0.85f : 0.4f) : (focus ? 0.5f : 0.15f)) * alpha)));
         g.roundRect(x + 18, y, w - 36, 5, 2.5f, C(pc.alpha((pl.in ? 1.f : 0.35f) * alpha)));
-        // the card: PLAYER N, the controller's instrument, ON / OFF
-        const bool cardSel = pl.in && pl.row == kRowJoin;
+        // the card: PLAYER N, the step, ON / OFF
+        const bool cardSel = pl.in && pl.stage == kStagePart && pl.cursor == kCurCard;
         if (cardSel) {
             g.roundRect(x + 6, y + 10, w - 12, kCardH - 14, 12, C(Color(0.2f, 0.16f, 0.13f, 0.9f * alpha)));
             g.roundRectOutline(x + 6, y + 10, w - 12, kCardH - 14, 12, 2, C(pc.alpha(0.95f * alpha)));
         }
         TextStyle ts;
         ts.size = 34, ts.tracking = 0.04f, ts.align = kLeft | kMiddle, ts.color = C(Color::hex(kCream, (pl.in ? 1.f : 0.5f) * alpha));
-        f.title.draw(g, "P" + std::to_string(p + 1), x + 22, y + 44, ts);
+        f.title.draw(g, "P" + std::to_string(p + 1), x + 22, y + 42, ts);
         TextStyle ss;
-        ss.size = 19, ss.tracking = 0.14f, ss.align = kLeft | kMiddle;
-        const char* state = !pl.in ? "OFF" : pl.ready ? "READY!" : "GETTING READY";
-        ss.color = pl.ready ? C(pc.alpha(alpha)) : C(Color::hex(kCream, (pl.in ? 0.55f : 0.35f) * alpha));
-        f.bold.draw(g, state, x + 22, y + 78, ss);
+        ss.size = 18, ss.tracking = 0.14f, ss.align = kLeft | kMiddle;
+        const std::string state = !pl.in ? "OFF" : pl.ready() ? std::string("READY!") : std::string("GETTING READY");
+        ss.color = pl.ready() ? C(pc.alpha(alpha)) : C(Color::hex(kCream, (pl.in ? 0.55f : 0.35f) * alpha));
+        f.bold.draw(g, state, x + 22, y + 74, ss);
         {
-            const float tw = 66, th = 30, tx = x + w - tw - 16, ty = y + 44 - th * 0.5f;
+            const float tw = 66, th = 30, tx = x + w - tw - 16, ty = y + 42 - th * 0.5f;
+            const bool hov = hoverIs(kHitToggle, p);
             g.roundRect(tx, ty, tw, th, th * 0.5f, pl.in ? C(pc.alpha(alpha)) : C(Color(0.24f, 0.22f, 0.2f, alpha)));
+            if (hov) g.roundRectOutline(tx - 2, ty - 2, tw + 4, th + 4, th * 0.5f + 2, 2, C(Color::hex(kCream, 0.9f * alpha)));
             TextStyle ps;
             ps.size = 17, ps.align = kCenter | kMiddle, ps.tracking = 0.1f;
             ps.color = pl.in ? C(Color(0.06f, 0.05f, 0.04f, alpha)) : C(Color::hex(kCream, 0.6f * alpha));
-            f.bold.draw(g, pl.in ? "ON" : "OFF", tx + tw * 0.5f, y + 45, ps);
+            f.bold.draw(g, pl.in ? "ON" : "OFF", tx + tw * 0.5f, y + 43, ps);
+            if (pl.in) hits_.push_back({Rect{tx - 6, ty - 6, tw + 12, th + 12}, kHitToggle, p});
         }
         if (focus && (pads().lastDevice() == Pads::kKeyboard || pads().lastDevice().empty() || app_.pointer().visible)) {
             TextStyle ks;
             ks.size = 24, ks.align = kRight | kMiddle, ks.color = C(Color::hex(kCream, 0.5f * alpha));
-            f.icons.draw(g, f.icon(app_.pointer().visible ? "mouse" : "keyboard"), x + w - 16, y + 78, ks);
+            f.icons.draw(g, f.icon(app_.pointer().visible ? "mouse" : "keyboard"), x + w - 16, y + 74, ks);
         }
         if (!pl.in) {
             // JOIN
@@ -948,129 +998,303 @@ private:
             hs.size = 20, hs.align = kCenter | kMiddle, hs.color = C(Color::hex(kCream, 0.45f * alpha));
             f.body.draw(g, "Press GREEN on a controller", x + w * 0.5f, cy + r + 70, hs);
             f.body.draw(g, "or click here", x + w * 0.5f, cy + r + 96, hs);
-            hits_.push_back({Rect{x, y, w, colH}, kHitJoin, p, kRowJoin});
+            hits_.push_back({Rect{x, y + kCardH, w, colH - kCardH}, kHitJoin, p});
             return;
         }
-        hits_.push_back({Rect{x, y, w, kCardH}, kHitRow, p, kRowJoin});
-        for (int r = kRowPart; r < kRows; ++r) {
-            const float ry = rowY(r) + dy, rh = rowH(r);
-            drawRow(g, p, r, x + 12, ry, w - 24, rh, alpha);
-            hits_.push_back({Rect{x + 12, ry, w - 24, rh}, kHitRow, p, r});
+        drawSteps(g, p, x, y + kCardH, w, alpha);
+        // the step's items slide in from the right
+        const float k = easeOutCubic(pl.stageT);
+        const float ox = (1 - k) * 28, ca = alpha * (0.15f + 0.85f * k);
+        const float ix = x + 12 + ox, iw = w - 24;
+        if (pl.stage == kStagePart) {
+            float iy = kItemTop + dy;
+            const float ih = 78;
+            for (int q = 0; q < 3; ++q) {
+                drawPartItem(g, p, q, ix, iy, iw, ih, ca);
+                hits_.push_back({Rect{ix, iy, iw, ih}, kHitItem, p, q, kStagePart});
+                iy += ih + 8;
+            }
+            iy += 10;
+            drawDeviceItem(g, p, ix, iy, iw, 70, ca);
+            hits_.push_back({Rect{ix, iy, iw, 70}, kHitItem, p, kCurDevice, kStagePart});
+            TextStyle hs;
+            hs.size = 17, hs.tracking = 0.12f, hs.align = kCenter | kMiddle, hs.color = C(Color::hex(kCream, 0.38f * ca));
+            f.bold.draw(g, "PICK YOUR INSTRUMENT", x + w * 0.5f + ox, kItemBottom + dy - 16, hs);
+        } else if (pl.stage == kStageDiff) {
+            float iy = kItemTop + dy;
+            const float ih = 96;
+            for (int d = 0; d < 4; ++d) {
+                drawDiffItem(g, p, d, ix, iy, iw, ih, ca);
+                hits_.push_back({Rect{ix, iy, iw, ih}, kHitItem, p, d, kStageDiff});
+                iy += ih + 8;
+            }
+        } else {
+            drawReadyStep(g, p, x + ox, y, w, ca);
         }
     }
 
-    bool hoverIs(Kind k, int p, int row = -1) const {
-        if (hover_ < 0 || hover_ >= int(hits_.size())) return false;
-        const Hit& h = hits_[size_t(hover_)];
-        return h.kind == k && h.player == p && (row < 0 || h.row == row);
-    }
-
-    void drawRow(Gfx& g, int p, int r, float x, float y, float w, float h, float alpha) {
+    // 1 - 2 - 3: done steps are ticked (a click goes back to one), the
+    // current one named.
+    void drawSteps(Gfx& g, int p, float x, float y, float w, float alpha) {
         Fonts& f = fonts();
         const Player& pl = pl_[p];
         const Color pc = Color::hex(kPlayerColor[p]);
-        const bool sel = pl.row == r;
-        const float cy = y + h * 0.5f;
-        if (r == kRowReady) {
-            const bool all = allReady();
-            const Color fill = pl.ready ? pc : Color(1, 1, 1, 0.06f);
-            if (sel || pl.ready) g.glow(x, y, w, h, 14, sel ? 26 : 14, C(pc.alpha((sel ? 0.45f : 0.25f) * alpha)));
-            g.roundRect(x, y, w, h, 14, C(fill.alpha(alpha)));
-            g.roundRectOutline(x, y, w, h, 14, sel ? 3 : 1.5f, C(pc.alpha((sel ? 1.f : 0.5f) * alpha)));
-            TextStyle st;
-            st.size = 30, st.tracking = 0.16f, st.align = kCenter | kMiddle;
-            st.color = pl.ready ? C(Color::hex(kInk, alpha)) : C(Color::hex(kCream, alpha));
-            const char* label = pl.ready ? (all && sel ? "PLAY!" : "READY!") : "READY?";
-            TextStyle is;
-            is.size = 30, is.align = kRight | kMiddle, is.color = st.color;
-            const float lw = f.bold.measure(label, 30, 0.16f);
-            f.icons.draw(g, f.icon(pl.ready ? "check_circle" : "radio_button_unchecked"), x + w * 0.5f - lw * 0.5f - 8, cy, is);
-            f.bold.draw(g, label, x + w * 0.5f + 17, cy + 1, st);
-            return;
+        const float cy = y + 22, r = 13, step = 40;
+        for (int i = 0; i < kStages; ++i) {
+            const float cx = x + 32 + float(i) * step;
+            const bool done = i < pl.stage, cur = i == pl.stage;
+            if (i + 1 < kStages) g.rect(cx + r + 2, cy - 1, step - 2 * r - 4, 2, C(Color::hex(kCream, (done ? 0.5f : 0.14f) * alpha)));
+            const bool hov = done && hoverIs(kHitStep, p, i);
+            if (done) {
+                g.roundRect(cx - r, cy - r, 2 * r, 2 * r, r, C(pc.alpha(alpha)));
+                if (hov) g.roundRectOutline(cx - r - 3, cy - r - 3, 2 * r + 6, 2 * r + 6, r + 3, 2, C(Color::hex(kCream, 0.9f * alpha)));
+                TextStyle is;
+                is.size = 20, is.align = kCenter | kMiddle, is.color = C(Color::hex(kInk, alpha));
+                f.icons.draw(g, f.icon(hov ? "undo" : "check"), cx, cy, is);
+                hits_.push_back({Rect{cx - r - 6, cy - r - 6, 2 * r + 12, 2 * r + 12}, kHitStep, p, i});
+            } else {
+                if (cur) g.roundRect(cx - r, cy - r, 2 * r, 2 * r, r, C(pc.alpha(0.25f * alpha)));
+                g.roundRectOutline(cx - r, cy - r, 2 * r, 2 * r, r, cur ? 2.f : 1.5f, C(cur ? pc.alpha(alpha) : Color::hex(kCream, 0.2f * alpha)));
+                TextStyle ns;
+                ns.size = 16, ns.align = kCenter | kMiddle, ns.color = C(Color::hex(kCream, (cur ? 1.f : 0.35f) * alpha));
+                f.bold.draw(g, std::to_string(i + 1), cx, cy + 1, ns);
+            }
         }
+        static const char* names[kStages] = {"INSTRUMENT", "DIFFICULTY", "READY!"};
+        TextStyle ls;
+        ls.size = 18, ls.tracking = 0.14f, ls.align = kLeft | kMiddle, ls.color = C(pc.alpha(alpha));
+        const float lx = x + 32 + float(kStages - 1) * step + r + 14;
+        f.bold.draw(g, fit(f.bold, names[pl.stage], 18, x + w - 14 - lx, 0.14f), lx, cy + 1, ls);
+        g.rect(x + 16, y + kStepsH - 6, w - 32, 1, C(Color::hex(kCream, 0.08f * alpha)));
+    }
+
+    bool hoverIs(Kind k, int p, int index = -99) const {
+        if (hover_ < 0 || hover_ >= int(hits_.size())) return false;
+        const Hit& h = hits_[size_t(hover_)];
+        return h.kind == k && h.player == p && (index == -99 || h.index == index);
+    }
+
+    // An item's box: the cursor's in the player's colour.
+    void itemBox(Gfx& g, int p, bool sel, float x, float y, float w, float h, float alpha) {
+        const Color pc = Color::hex(kPlayerColor[p]);
         if (sel) {
-            g.glow(x, y, w, h, 12, 20, C(pc.alpha(0.3f * alpha)));
+            g.glow(x, y, w, h, 12, 18, C(pc.alpha(0.3f * alpha)));
             g.roundRect(x, y, w, h, 12, C(Color(0.19f, 0.16f, 0.13f, 0.98f * alpha)));
             g.roundRectOutline(x, y, w, h, 12, 2, C(pc.alpha(0.95f * alpha)));
         } else {
             g.roundRect(x, y, w, h, 12, C(Color(0, 0, 0, 0.25f * alpha)));
         }
-        if (r == kRowPads) {
-            TextStyle is;
-            is.size = 28, is.align = kLeft | kMiddle, is.color = C(Color::hex(sel ? kOrangeHi : kCream, (sel ? 1.f : 0.6f) * alpha));
-            f.icons.draw(g, f.icon("sports_esports"), x + 16, cy, is);
-            TextStyle st;
-            st.size = 22, st.tracking = 0.16f, st.align = kLeft | kMiddle, st.color = C(Color::hex(kCream, (sel ? 1.f : 0.6f) * alpha));
-            f.bold.draw(g, "GAMEPADS", x + 56, cy + 1, st);
-            return;
-        }
-        TextStyle ls;
-        ls.size = 16, ls.tracking = 0.2f, ls.align = kLeft | kMiddle, ls.color = C(Color::hex(sel ? kOrangeHi : kCream, (sel ? 0.95f : 0.45f) * alpha));
-        const char* label = r == kRowPart ? "INSTRUMENT" : r == kRowDevice ? "CONTROLLER" : "DIFFICULTY";
-        f.bold.draw(g, label, x + 16, y + 20, ls);
-        std::string value;
-        const char* icon = nullptr;
-        if (r == kRowPart) {
-            value = partName(pl.part);
-            icon = pl.part == Part::Drums ? "album" : pl.part == Part::Bass ? "graphic_eq" : "music_note";
-        } else if (r == kRowDevice) {
-            const std::string dev = pads().playerDevice(p);
-            value = dev.empty() ? "NONE" : upperOf(pads().name(dev));
-            if (!dev.empty() && !pads().connected(dev)) value += " (OFF)";
-            if (!dev.empty()) icon = dev == Pads::kKeyboard ? "keyboard" : instrumentIcon(pads().instrument(dev));
+    }
+
+    // GUITAR / BASS / DRUMS with the picture and the origin game's rating.
+    void drawPartItem(Gfx& g, int p, int q, float x, float y, float w, float h, float alpha) {
+        Fonts& f = fonts();
+        const Player& pl = pl_[p];
+        const Part part = Part(q);
+        const bool on = has(part), sel = pl.cursor == q;
+        itemBox(g, p, sel, x, y, w, h, alpha);
+        drawPic(g, q, x + 6, y + 6, 84, h - 12, on, alpha);
+        static const char* names[3] = {"GUITAR", "BASS", "DRUMS"};
+        const float tx = x + 98;
+        TextStyle ns;
+        ns.size = 23, ns.tracking = 0.1f, ns.align = kLeft | kMiddle, ns.color = C(Color::hex(kCream, (on ? 1.f : 0.3f) * alpha));
+        f.bold.draw(g, names[q], tx, y + 27, ns);
+        const SongInfo& s = list_[cur_];
+        const int t = s.rbTier[q];
+        TextStyle ts;
+        ts.size = 14, ts.tracking = 0.1f, ts.align = kLeft | kMiddle;
+        if (!on) {
+            ts.color = C(Color::hex(kCream, 0.3f * alpha));
+            f.bold.draw(g, "NOT IN THIS SONG", tx, y + 55, ts);
+        } else if (t >= 0) {
+            const float dw = drawDots(g, tx, y + 55, 14, std::min(t, 5), 5, t >= 6);
+            ts.color = C(Color::hex(kCream, 0.5f * alpha));
+            f.bold.draw(g, fit(f.bold, rbTierName(t), 14, x + w - 10 - (tx + dw + 6), 0.1f), tx + dw + 6, y + 56, ts);
+        } else if (q == 0 && s.careerTier > 0) {
+            ts.color = C(kOrange, 0.9f * alpha);
+            f.bold.draw(g, "TIER " + std::to_string(s.careerTier) + " / " + std::to_string(s.careerTiers), tx, y + 56, ts);
         } else {
-            value = difficultyName(pl.diff);
+            ts.color = C(Color::hex(kCream, 0.3f * alpha));
+            f.bold.draw(g, "NOT RATED", tx, y + 56, ts);
         }
-        const float vy = y + h - 30;
+        // the other players on this part (their colours)
+        float dx = x + w - 14;
+        for (int o = Pads::kPlayers - 1; o >= 0; --o)
+            if (o != p && pl_[o].in && pl_[o].part == part && pl_[o].stage > kStagePart) {
+                g.roundRect(dx - 10, y + 10, 10, 10, 5, C(Color::hex(kPlayerColor[o], alpha)));
+                dx -= 14;
+            }
+        if (sel && on) {
+            TextStyle cs;
+            cs.size = 26, cs.align = kRight | kMiddle, cs.color = C(Color::hex(kPlayerColor[p], alpha));
+            f.icons.draw(g, f.icon("chevron_right"), x + w - 6, y + h * 0.5f + 6, cs);
+        }
+    }
+
+    void drawDeviceItem(Gfx& g, int p, float x, float y, float w, float h, float alpha) {
+        Fonts& f = fonts();
+        const bool sel = pl_[p].cursor == kCurDevice;
+        const Color pc = Color::hex(kPlayerColor[p]);
+        itemBox(g, p, sel, x, y, w, h, alpha);
+        TextStyle ls;
+        ls.size = 15, ls.tracking = 0.2f, ls.align = kLeft | kMiddle;
+        ls.color = C(Color::hex(sel ? kOrangeHi : kCream, (sel ? 0.95f : 0.45f) * alpha));
+        f.bold.draw(g, "CONTROLLER", x + 16, y + 19, ls);
+        const std::string dev = pads().playerDevice(p);
+        std::string value = dev.empty() ? "NONE" : upperOf(pads().name(dev));
+        if (!dev.empty() && !pads().connected(dev)) value += " (OFF)";
+        const float vy = y + h - 24;
         float vx = x + 16;
-        if (icon) {
+        if (!dev.empty()) {
             TextStyle is;
-            is.size = 26, is.align = kLeft | kMiddle, is.color = C(pc.alpha(alpha));
-            f.icons.draw(g, f.icon(icon), vx - 2, vy, is);
-            vx += 32;
+            is.size = 24, is.align = kLeft | kMiddle, is.color = C(pc.alpha(alpha));
+            f.icons.draw(g, f.icon(dev == Pads::kKeyboard ? "keyboard" : instrumentIcon(pads().instrument(dev))), vx - 2, vy, is);
+            vx += 30;
         }
         TextStyle vs;
-        vs.size = r == kRowDevice ? 22 : 28, vs.tracking = 0.06f, vs.align = kLeft | kMiddle, vs.color = C(Color::hex(kCream, alpha));
-        const float room = x + w - 44 - vx;
-        f.bold.draw(g, fit(f.bold, value, vs.size, room, 0.06f), vx, vy + 1, vs);
-        if (r == kRowDiff) {
-            // four pips: the level, and which levels the chart has
-            for (int d = 0; d < 4; ++d) {
-                const float bx = x + w - 16 - float(4 - d) * 12, bh = 8 + float(d) * 5;
-                const bool there = hasDiff(pl.part, Difficulty(d));
-                const bool lit = d <= int(pl.diff);
-                g.roundRect(bx, y + 26 - bh, 8, bh, 2,
-                            lit ? C(pc.alpha(alpha)) : C(Color::hex(kCream, (there ? 0.25f : 0.08f) * alpha)));
-            }
-        }
+        vs.size = 21, vs.tracking = 0.06f, vs.align = kLeft | kMiddle, vs.color = C(Color::hex(kCream, alpha));
+        f.bold.draw(g, fit(f.bold, value, 21, x + w - 58 - vx, 0.06f), vx, vy + 1, vs);
         if (sel) {
             TextStyle cs;
-            cs.size = 30, cs.align = kRight | kMiddle, cs.color = C(pc.alpha(alpha));
+            cs.size = 28, cs.align = kRight | kMiddle, cs.color = C(pc.alpha(alpha));
             f.icons.draw(g, f.icon("chevron_left"), x + w - 26, vy, cs);
             f.icons.draw(g, f.icon("chevron_right"), x + w - 2, vy, cs);
         }
+    }
+
+    // A difficulty with how hard it is for the player's part: a density bar
+    // (notes a second; full at 8), the notes, the busiest two seconds, the
+    // chords and the phrases.
+    void drawDiffItem(Gfx& g, int p, int d, float x, float y, float w, float h, float alpha) {
+        Fonts& f = fonts();
+        const Player& pl = pl_[p];
+        const Color pc = Color::hex(kPlayerColor[p]);
+        const bool there = hasDiff(pl.part, Difficulty(d)), sel = pl.cursor == d;
+        itemBox(g, p, sel, x, y, w, h, alpha);
+        TextStyle ns;
+        ns.size = 24, ns.tracking = 0.1f, ns.align = kLeft | kMiddle, ns.color = C(Color::hex(kCream, (there ? 1.f : 0.3f) * alpha));
+        f.bold.draw(g, difficultyName(Difficulty(d)), x + 16, y + 22, ns);
+        // four pips: the level
+        for (int k = 0; k < 4; ++k) {
+            const float bx = x + w - 16 - float(4 - k) * 11, bh = 7 + float(k) * 4.5f;
+            g.roundRect(bx, y + 30 - bh, 7, bh, 2, k <= d ? C(pc.alpha((there ? 1.f : 0.3f) * alpha)) : C(Color::hex(kCream, 0.12f * alpha)));
+        }
+        TextStyle ls;
+        ls.size = 17, ls.align = kLeft | kMiddle, ls.color = C(Color::hex(kCream, (sel ? 0.9f : 0.7f) * alpha));
+        if (!there) {
+            ls.color = C(Color::hex(kCream, 0.3f * alpha));
+            f.body.draw(g, "Not charted", x + 16, y + 60, ls);
+            return;
+        }
+        const TrackStats& st = stats_.at(pl.part, Difficulty(d));
+        const float bx = x + 16, by = y + 41, bw = w - 32, bh = 6;
+        g.roundRect(bx, by, bw, bh, 3, C(Color::hex(kCream, 0.08f * alpha)));
+        const float kd = clampf(float(st.nps / 8.0), 0.02f, 1.f), kp = clampf(float(st.peakNps / 8.0), 0.f, 1.f);
+        g.roundRect(bx, by, bw * kd, bh, 3, C(pc.alpha(alpha)));
+        if (kp > kd) g.rect(bx + bw * kp - 1, by - 3, 2, bh + 6, C(Color::hex(kCream, 0.6f * alpha)));
+        char nps[32];
+        std::snprintf(nps, sizeof nps, "%.1f", st.nps);
+        const std::string line1 = std::to_string(st.notes) + (pl.part == Part::Drums ? " HITS" : " NOTES") + "  \xC2\xB7  " + nps + " / SEC";
+        f.body.draw(g, fit(f.body, line1, 17, w - 32), x + 16, y + 62, ls);
+        char peak[32];
+        std::snprintf(peak, sizeof peak, "%.1f", st.peakNps);
+        const std::string line2 = std::to_string(st.chordPct()) + "% CHORDS  \xC2\xB7  " + std::to_string(st.phrases) +
+                                  (pl.part == Part::Drums ? " OD" : " SP") + "  \xC2\xB7  PEAK " + peak;
+        TextStyle l2 = ls;
+        l2.size = 15, l2.color = C(Color::hex(kCream, 0.45f * alpha));
+        f.body.draw(g, fit(f.body, line2, 15, w - 32), x + 16, y + 82, l2);
+    }
+
+    // READY: what the player picked (a click goes back to the difficulty)
+    // and the READY badge (PLAY! when the whole band is).
+    void drawReadyStep(Gfx& g, int p, float x, float y, float w, float alpha) {
+        Fonts& f = fonts();
+        const Player& pl = pl_[p];
+        const Color pc = Color::hex(kPlayerColor[p]);
+        const float dy = y - kColTop;
+        const float ix = x + 12, iw = w - 24, iy = kItemTop + dy, ih = 236;
+        const bool hov = hoverIs(kHitStep, p, kStageDiff) && hits_[size_t(hover_)].r.h > 100;
+        g.roundRect(ix, iy, iw, ih, 12, C(Color(0, 0, 0, (hov ? 0.4f : 0.25f) * alpha)));
+        if (hov) g.roundRectOutline(ix, iy, iw, ih, 12, 1.5f, C(pc.alpha(0.6f * alpha)));
+        drawPic(g, int(pl.part), ix + (iw - 200) * 0.5f, iy + 12, 200, 100, true, alpha);
+        TextStyle ns;
+        ns.size = 28, ns.tracking = 0.12f, ns.align = kCenter | kMiddle, ns.color = C(Color::hex(kCream, alpha));
+        f.bold.draw(g, partName(pl.part), ix + iw * 0.5f, iy + 134, ns);
+        // the difficulty with its pips
+        TextStyle ds = ns;
+        ds.size = 22, ds.color = C(pc.alpha(alpha));
+        const std::string dn = difficultyName(pl.diff);
+        const float dw = f.bold.measure(dn, 22, 0.12f), pw = 4 * 11;
+        const float dx = ix + (iw - dw - pw - 10) * 0.5f;
+        ds.align = kLeft | kMiddle;
+        f.bold.draw(g, dn, dx, iy + 170, ds);
+        for (int k = 0; k < 4; ++k) {
+            const float bx = dx + dw + 12 + float(k) * 11, bh = 7 + float(k) * 4.5f;
+            g.roundRect(bx, iy + 178 - bh, 7, bh, 2, k <= int(pl.diff) ? C(pc.alpha(alpha)) : C(Color::hex(kCream, 0.12f * alpha)));
+        }
+        const std::string dev = pads().playerDevice(p);
+        TextStyle cs;
+        cs.size = 17, cs.align = kCenter | kMiddle, cs.color = C(Color::hex(kCream, 0.5f * alpha));
+        f.body.draw(g, fit(f.body, dev.empty() ? "No controller" : pads().name(dev), 17, iw - 20), ix + iw * 0.5f, iy + 208, cs);
+        hits_.push_back({Rect{ix, iy, iw, ih}, kHitStep, p, kStageDiff});
+        // the badge
+        const bool all = allReady(), focus = focus_ == p;
+        const float bh = 76, by = kItemBottom + dy - bh;
+        const bool bhov = hoverIs(kHitItem, p, 0);
+        const float pulse = 0.5f + 0.5f * std::sin(t_ * 4.5f);
+        g.glow(ix, by, iw, bh, 14, 12 + (all ? 8 * pulse : 0) + 10 * pl.pulse, C(pc.alpha(0.45f * alpha)));
+        g.roundRect(ix, by, iw, bh, 14, C(pc.alpha(alpha)));
+        if (bhov || focus) g.roundRectOutline(ix + 3, by + 3, iw - 6, bh - 6, 11, 2, C(Color::hex(kInk, 0.5f * alpha)));
+        const char* label = all && (focus || bhov) ? "PLAY!" : "READY!";
+        TextStyle st;
+        st.size = 30, st.tracking = 0.16f, st.align = kCenter | kMiddle, st.color = C(Color::hex(kInk, alpha));
+        const float lw = f.bold.measure(label, 30, 0.16f);
+        TextStyle is;
+        is.size = 30, is.align = kRight | kMiddle, is.color = st.color;
+        f.icons.draw(g, f.icon(all && (focus || bhov) ? "play_arrow" : "check_circle"), ix + iw * 0.5f - lw * 0.5f - 6, by + bh * 0.5f, is);
+        f.bold.draw(g, label, ix + iw * 0.5f + 17, by + bh * 0.5f + 1, st);
+        hits_.push_back({Rect{ix, by, iw, bh}, kHitItem, p, 0, kStageReady});
+        TextStyle hs;
+        hs.size = 16, hs.tracking = 0.12f, hs.align = kCenter | kMiddle;
+        hs.color = C(Color::hex(kCream, (all ? 0.45f : 0.3f + 0.25f * pulse) * alpha));
+        f.bold.draw(g, all ? "BACK: CHANGE" : "WAITING FOR THE BAND", ix + iw * 0.5f, by - 22, hs);
+    }
+
+    // An instrument's picture, cropped to the instrument (the pictures are
+    // 1600 x 900), centred in the box; dark when the song lacks the part.
+    void drawPic(Gfx& g, int q, float x, float y, float maxW, float maxH, bool on, float alpha) {
+        const Image& pic = q == 2 ? drumsPic_ : guitarPic_;
+        if (!pic.valid()) return;
+        const float u0 = q == 2 ? 0.13f : 0.02f, u1 = q == 2 ? 0.92f : 0.99f;
+        const float v0 = q == 2 ? 0.1f : 0.21f, v1 = q == 2 ? 0.99f : 0.83f;
+        const float ar = (u1 - u0) * 1600.f / ((v1 - v0) * 900.f);
+        float ph = maxH, pw = ph * ar;
+        if (pw > maxW) pw = maxW, ph = pw / ar;
+        const float k = on ? 1.f : 0.25f;
+        const Color tint = q == 1 ? Color(0.75f * k, 0.85f * k, 1.f * k, (on ? 1.f : 0.5f) * alpha) : Color(k, k, k, (on ? 1.f : 0.5f) * alpha);
+        g.image(pic, x + (maxW - pw) * 0.5f, y + (maxH - ph) * 0.5f, pw, ph, C(tint), u0, v0, u1, v1);
     }
 
     void drawPlay(Gfx& g) {
         if (!ready_ || !ld_->ok) return;
         Fonts& f = fonts();
         const float x = kRightX, w = g.canvasW() - 72 - x;
-        const float y = rowY(kRowReady) + kReadyH + 30, h = 80;
+        const float y = kColBottom + 18, h = 72;
         const bool all = allReady();
         const bool hov = hover_ >= 0 && hover_ < int(hits_.size()) && hits_[size_t(hover_)].kind == kHitPlay;
         const float pulse = 0.5f + 0.5f * std::sin(t_ * 4.5f);
         if (all) {
-            g.glow(x, y, w, h, 16, 30 + 14 * pulse + 30 * playPulse_, C(kOrange, 0.5f));
+            g.glow(x, y, w, h, 16, 24 + 12 * pulse + 30 * playPulse_, C(kOrange, 0.5f));
             g.roundRect(x, y, w, h, 16, C(hov ? kOrangeHi : kOrange));
         } else {
             g.roundRect(x, y, w, h, 16, C(Color(1, 1, 1, 0.04f)));
             g.roundRectOutline(x, y, w, h, 16, 1.5f, C(kOrange, 0.25f));
         }
         TextStyle st;
-        st.size = 40, st.tracking = 0.24f, st.align = kCenter | kMiddle;
+        st.size = 38, st.tracking = 0.24f, st.align = kCenter | kMiddle;
         st.color = all ? C(Color::hex(kInk)) : C(kCream, 0.35f);
         int waiting = 0;
-        for (const Player& pl : pl_) waiting += pl.in && !pl.ready ? 1 : 0;
+        for (const Player& pl : pl_) waiting += pl.in && !pl.ready() ? 1 : 0;
         const std::string label = all ? (list_.size() > 1 ? "PLAY THE SETLIST!" : "PLAY!")
                                       : "WAITING FOR " + std::to_string(waiting) + (waiting == 1 ? " PLAYER" : " PLAYERS");
         if (!all) st.size = 28;
@@ -1112,6 +1336,7 @@ private:
     bool doneWaiting_ = false, doneNext_ = false, autoNext_ = false;
     float t_ = 0, anim_ = 0, a_ = 0, nextT_ = 0, playPulse_ = 0;
     Player pl_[Pads::kPlayers];
+    SongStats stats_;  // the chart's, per part and difficulty
     int focus_ = 0, hover_ = -1;
     std::vector<Hit> hits_;
     std::string toast_;

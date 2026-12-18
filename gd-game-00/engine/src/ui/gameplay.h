@@ -15,6 +15,14 @@ namespace gd00 {
 class App;
 class Screen;
 
+// How a song's gameplay ended (PlaySession::onDone).
+enum class PlayExit {
+    Quit,      // QUIT / Back / a failed song: back to the play setup
+    Next,      // CONTINUE after a passed song: a setlist plays its next song
+    SongList,  // BACK TO SONG LIST (or the career menu it came from)
+    MainMenu,  // MAIN MENU: the whole stack down to the main menu (App::popToRoot)
+};
+
 struct PlaySession {
     SongInfo song;
     Part part = Part::Guitar;
@@ -22,10 +30,14 @@ struct PlaySession {
     std::shared_ptr<const Chart> chart;
     std::unique_ptr<SongStems> stems;  // may be null (a silent song)
     int player = 0;                    // the Pads player slot playing
-    // Called once as the gameplay closes: next = true after CONTINUE on a
-    // passed song's results (a setlist plays its next song), false on QUIT /
-    // Back / a failed song. Optional.
-    std::function<void(App&, bool next)> onDone;
+    // The song-complete screen's labels: BACK TO CAREER (else BACK TO SONG
+    // LIST) for PlayExit::SongList, and NEXT SONG (else CONTINUE) for
+    // PlayExit::Next when a setlist has another song after this one.
+    bool fromCareer = false;
+    bool hasNext = false;
+    // Called once as the gameplay closes, with how it ended (see PlayExit).
+    // Optional.
+    std::function<void(App&, PlayExit)> onDone;
 };
 
 std::unique_ptr<Screen> makeGameplayScreen(App& app, PlaySession session);

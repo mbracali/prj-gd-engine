@@ -34,6 +34,13 @@ std::string& gd00HostGameDir() {
     return d;
 }
 
+// The player closed the window with the OS close button (App::windowClosed):
+// the launcher closes too (module_entry.cpp).
+bool& gd00WindowClosed() {
+    static bool c = false;
+    return c;
+}
+
 // The program and the launcher module share this entry (module_entry.cpp).
 int gd00Main(int argc, char** argv) {
     gd00::LaunchOptions opt;
@@ -57,7 +64,10 @@ int gd00Main(int argc, char** argv) {
     }
     if (const char* s = std::getenv("GD00_SCREENSHOT")) opt.shotPath = s;
     gd00::App app;
-    return app.run(opt);
+    gd00WindowClosed() = false;
+    const int rc = app.run(opt);
+    gd00WindowClosed() = app.windowClosed();
+    return rc;
 }
 
 #ifndef GD00_MODULE

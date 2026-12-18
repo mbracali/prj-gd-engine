@@ -6,11 +6,14 @@
 #include <algorithm>
 #include <cmath>
 #include <cstdio>
+#include <cstdlib>
 
 #include "app/registry.h"
+#include "audio/master_volume.h"
 #include "input/pads.h"
 #include "render/font.h"
 #include "settings/settings.h"
+#include "ui/widgets.h"
 
 namespace gd00 {
 
@@ -181,6 +184,11 @@ void App::handleEvent(const SDL_Event& e) {
     bool mouseOn = settings().on("mouse");
     switch (e.type) {
         case SDL_EVENT_QUIT: running_ = false; break;
+        case SDL_EVENT_WINDOW_CLOSE_REQUESTED:
+            // The OS close button (SDL sends SDL_EVENT_QUIT only when no other
+            // window is open): quit at once, whatever screen is up.
+            if (window_ && e.window.windowID == SDL_GetWindowID(window_)) windowClosed_ = true, running_ = false;
+            break;
         case SDL_EVENT_KEY_DOWN:
         case SDL_EVENT_KEY_UP:
         case SDL_EVENT_GAMEPAD_ADDED:
@@ -427,13 +435,16 @@ void App::frame(float dt) {
                 break;
             }
     if (pointer_.rightClicked) send(Action::Back);
-    if (pointer_.wheel) {
+
+    applyScreenChanges();
+    wheelClaimed_ = false;
+    for (size_t i = 0; i < screens_.size(); ++i) screens_[i]->update(*this, dt);
+    // The wheel scrolls the top screen (Up / Down), unless a widget under the
+    // pointer used it during the update (claimWheel).
+    if (pointer_.wheel && !wheelClaimed_) {
         Action a = pointer_.wheel > 0 ? Action::Up : Action::Down;
         for (int i = 0; i < std::abs(pointer_.wheel); ++i) send(a);
     }
-
-    applyScreenChanges();
-    for (size_t i = 0; i < screens_.size(); ++i) screens_[i]->update(*this, dt);
     applyScreenChanges();
     for (size_t i = 0; i < screens_.size(); ++i) screens_[i]->prepare(*this);
     fonts().upload(gfx_);
@@ -446,6 +457,19 @@ void App::frame(float dt) {
         fpsAccum_ = 0, fpsFrames_ = 0;
     }
 
+    // Dev aid: GD00_CLOSE_AFTER=<s> closes the window that long after the start
+    // (as the OS close button would), to time the way out.
+    static const float closeAfter = [] {
+        const char* v = SDL_getenv("GD00_CLOSE_AFTER");
+        return v ? float(std::atof(v)) : -1.f;
+    }();
+    if (closeAfter > 0 && time_ >= closeAfter && time_ - dt < closeAfter) {
+        SDL_Log("gd00: GD00_CLOSE_AFTER: closing the window");
+        SDL_Event ce{};
+        ce.type = SDL_EVENT_WINDOW_CLOSE_REQUESTED;
+        ce.window.windowID = SDL_GetWindowID(window_);
+        SDL_PushEvent(&ce);
+    }
     if (!opt_.shotPath.empty() && !shotDone_ && time_ >= opt_.shotDelay) {
         frame_.requestShot(opt_.shotPath);
         shotDone_ = true;
@@ -487,6 +511,7 @@ int App::run(const LaunchOptions& opt) {
         SDL_free(pref);
     }
     settings().load(saveDir_);
+    setMasterVolume(volumeGain(settings().intValue("vol_master", 80)));
     pads().start(saveDir_);
 
     std::string err;
@@ -500,12 +525,15 @@ int App::run(const LaunchOptions& opt) {
     applyWindowMode();
     SDL_ShowWindow(window_);
     settings().onChange([this](const std::string& key) {
+        if (key == "*" || key == "vol_master") setMasterVolume(volumeGain(settings().intValue("vol_master", 80)));
         if (key == "*" || key == "resolution" || key == "antialiasing" || key == "max_fps") applyRenderSettings();
         if (key == "*" || key == "screen_mode" || key == "resolution") applyWindowMode();
     });
 
     // The main menu (with the background and the widgets) is the root screen.
     push(makeMainMenu(*this));
+    // Dev aid (screenshots): GD00_VOLUME_PANEL=1 opens the Volume Mix panel over it.
+    if (const char* v = SDL_getenv("GD00_VOLUME_PANEL"); v && *v == '1') push(makeVolumeMixScreen(*this));
     if (!opt.walk.empty()) startWalk(*this, opt.walk);
 
     uint64_t last = SDL_GetPerformanceCounter();
@@ -543,6 +571,7 @@ int App::run(const LaunchOptions& opt) {
     window_ = nullptr;
     SDL_DestroyMutex(postMutex_);
     SDL_Quit();
+    if (windowClosed_) SDL_Log("gd00: the window was closed: quitting");
     return 0;
 }
 

@@ -5,7 +5,8 @@
 // one table of options drives the Enhanced menu, the defaults, the Modes
 // presets and the saved file <save dir>/enhanced.json
 // ({"version": 1, "settings": {key: value}}; written to .tmp then renamed).
-// Every value is a string id; Check options use "on" / "off".
+// Every value is a string id; Check options use "on" / "off"; Slider options
+// are a Choice drawn as a bar (the Volume Mix: "0".."100" percent).
 #include <functional>
 #include <map>
 #include <string>
@@ -13,7 +14,7 @@
 
 namespace gd00 {
 
-enum class OptKind { Section, Button, Check, Choice };
+enum class OptKind { Section, Button, Check, Choice, Slider };
 
 struct Choice {
     std::string id;
@@ -47,6 +48,9 @@ public:
     // 0..1 strength of a level option (none = 0, the last choice = 1).
     float strength(const std::string& key) const;
     int intValue(const std::string& key, int fallback = 0) const;
+    // Volume Mix keys ("vol_master", "vol_guitar"...): they apply at once,
+    // outside the Enhanced menu's draft, and the Modes presets leave them alone.
+    static bool isVolume(const std::string& key) { return key.rfind("vol_", 0) == 0; }
 
     // Sets a value (validated), saves, and calls the change listeners.
     bool set(const std::string& key, const std::string& value);

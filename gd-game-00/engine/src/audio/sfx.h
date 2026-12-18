@@ -33,6 +33,6 @@ enum class Sfx {
 void sfxStart(const std::string& resDir);  // loads the pack, opens the device
 void sfxStop();
 void sfx(Sfx s);
-void sfxSetVolume(float v);  // 0..1 (default 0.7)
+void sfxSetVolume(float v);  // 0..1 (default 0.7), times the MASTER volume (audio/master_volume.h)
 
 }  // namespace gd00

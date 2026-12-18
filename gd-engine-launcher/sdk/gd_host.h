@@ -163,6 +163,11 @@ typedef int (*GdGameRunFn)(const GdHost* host);
 // for the API the game asks). A launcher older than this shows it as an exit
 // code.
 #define GD_GAME_EXIT_RESTART 75
+// gd_game_run's result when the player closed the window with the system's
+// close button (SDL_EVENT_WINDOW_CLOSE_REQUESTED): the launcher closes too,
+// as closing any app's window would. A launcher older than this shows it as
+// an exit code.
+#define GD_GAME_EXIT_QUIT 76
 
 #define GD_GAME_RUN_SYMBOL "gd_game_run"
 

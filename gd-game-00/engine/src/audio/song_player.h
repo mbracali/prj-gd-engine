@@ -8,7 +8,10 @@
 // ring; the audio callback only copies from it and counts the frames it
 // hands out. time() is that count (minus the lead-in and the output's
 // latency) smoothed with the wall clock between callbacks, so it never jumps
-// and it stops when the audio stops (an underrun or a pause).
+// and it stops when the audio stops (an underrun or a pause). Past the
+// song's last frame the output plays silence, so the clock runs on (the
+// chart may end after the audio). The output follows the MASTER volume
+// (audio/master_volume.h).
 #include <memory>
 #include <string>
 

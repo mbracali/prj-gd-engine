@@ -9,7 +9,7 @@ nick_name: "The Jam!"
 launch: 2000-01-01
 platforms: [Linux, Steam Deck, Windows, macOS, Android]
 based_on: Guitar Dream Engine
-guitar_dream_version: "0.0.0"
+guitar_dream_version: "0.0.1"
 ready_to_play: false
 completeness: 0
 # How the launcher recognises the game's disc image by its content (see

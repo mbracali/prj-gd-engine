@@ -2,11 +2,16 @@
 // Guitar Dream Engine, https://github.com/mbracali/prj-gd-engine. See LICENSE and LICENSE-ADDITIONAL-TERMS.md.
 // The main menu's jukebox card: a generated record sleeve (with its vinyl
 // peeking out), the song, a progress bar, transport buttons and "GO TO
-// QUICKPLAY!". The music itself is audio/music_player.cpp.
+// QUICKPLAY!", and the MASTER volume (top right, in the header's row: the
+// speaker mutes / unmutes, a click or a drag on the bar sets it, the wheel
+// over it steps 5 %; the same "vol_master" as Options > Volume Mix). The
+// music itself is audio/music_player.cpp.
+#include <algorithm>
 #include <cmath>
 #include <cstdint>
 #include <cstdio>
 #include <future>
+#include <string>
 #include <vector>
 
 #include "app/app.h"
@@ -14,7 +19,9 @@
 #include "audio/music_player.h"
 #include "audio/sfx.h"
 #include "render/font.h"
+#include "settings/settings.h"
 #include "songs/library.h"
+#include "ui/volume_slider.h"
 #include "ui/widgets.h"
 
 namespace gd00 {
@@ -154,6 +161,7 @@ public:
             if (b->hot && !was && !p.touch) sfx(Sfx::Down);  // the hover sound (as on the menus)
             b->hover = approach(b->hover, b->hot ? 1.f : 0.f, dt, 0.05f);
         }
+        updateVolume(app, dt, p);
         if (p.clicked && (prev_.hot || play_.hot || next_.hot || go_.hot)) sfx(Sfx::Select);
         if (p.clicked) {
             if (prev_.hot) previous();
@@ -192,6 +200,7 @@ public:
         const bool none = shownKey_.empty();
         if (none) {
             drawEmpty(g, r, a, lib.scanning() || count_ > 0);
+            drawVolume(g, a);
             return;
         }
 
@@ -204,6 +213,7 @@ public:
         const float hw =
             f.bold.draw(g, playing_ ? "NOW PLAYING" : (MusicPlayer::get().loading() ? "LOADING" : "PAUSED"), tx, r.y + 16, hs);
         drawEqualiser(g, tx + hw + 10, r.y + 16 + f.bold.capHeight(17) + 3, a);
+        drawVolume(g, a);
 
         // title + artist line, marquee when too long
         const float slide = 1 - easeOutCubic(songChange_);
@@ -261,6 +271,65 @@ private:
         next_.r = {x + 104, rowY, 44, 44};
         const float pw = 228, ph = 40;
         go_.r = {r.x + r.w - 22 - pw, rowY + 2, pw, ph};
+        // The volume: the header's row, right; the title's row starts below it.
+        volBarW_ = 112;
+        volBarX_ = r.x + r.w - 22 - volBarW_ - 6;
+        volCy_ = r.y + 24;
+        volIcon_ = {volBarX_ - 34, volCy_ - 15, 30, 30};
+        volRect_ = {volIcon_.x - 6, r.y + 6, r.x + r.w - 10 - (volIcon_.x - 6), 34};
+    }
+
+    void updateVolume(App& app, float dt, const Pointer& p) {
+        const bool over = (p.visible || p.touch) && volRect_.contains(p.x, p.y);
+        const bool onBar = over && p.x >= volBarX_ - 8;
+        if (p.down && !volWasDown_ && onBar) volDrag_ = true;
+        if (!p.down) volDrag_ = false;
+        volWasDown_ = p.down;
+        volHot_ = approach(volHot_, over || volDrag_ ? 1.f : 0.f, dt, 0.05f);
+        volFlash_ = std::max(0.f, volFlash_ - dt * 2.f);
+        int pct = settings().intValue("vol_master", 80);
+        auto setPct = [&](int v) {
+            v = std::clamp(v, 0, 100);
+            if (v == pct) return;
+            if (v > 0) unmuteTo_ = 0;
+            settings().set("vol_master", std::to_string(v));
+            sfx(v < pct ? Sfx::Up : Sfx::Down);  // heard at the new volume
+            pct = v, volFlash_ = 1;
+        };
+        if (volDrag_ || (p.clicked && onBar)) setPct(volumeBarPercent(p.x, volBarX_, volBarW_));
+        else if (p.clicked && over && p.x < volBarX_ - 8) {  // the speaker: mute / unmute
+            if (pct > 0) {
+                const int was = pct;
+                setPct(0);
+                unmuteTo_ = was;
+            } else {
+                setPct(unmuteTo_ > 0 ? unmuteTo_ : 80);
+            }
+        }
+        if (over && p.wheel) {
+            app.claimWheel();  // not Up / Down for the menu
+            setPct((pct / 5 + (p.wheel > 0 ? 1 : -1)) * 5);
+        }
+    }
+
+    void drawVolume(Gfx& g, float a) {
+        Fonts& f = fonts();
+        const int pct = settings().intValue("vol_master", 80);
+        const float h = volHot_;
+        const Color ic = lerp(mul(kDim, 0.9f), kGlow, h);
+        if (h > 0.01f) {
+            g.roundRect(volRect_.x, volRect_.y, volRect_.w, volRect_.h, volRect_.h * 0.5f, Color(1, 1, 1, 0.05f * h * a));
+            // the percent, left of the speaker, while hovered
+            TextStyle ps;
+            ps.size = 18, ps.tracking = 0.04f, ps.align = kRight | kMiddle, ps.color = mul(kCream, h * a);
+            f.bold.draw(g, volumePercentText(pct), volIcon_.x - 10, volCy_ + 1, ps);
+        }
+        const char* icon = pct <= 0 ? "volume_off" : pct < 34 ? "volume_mute" : pct < 67 ? "volume_down" : "volume_up";
+        f.icons.draw(g, f.icon(icon), volIcon_.x + volIcon_.w * 0.5f, volCy_ + 12,
+                     TextStyle{24, mul(ic, a), uint8_t(kCenter | kBaseline)});
+        VolumeBarStyle bs;
+        bs.trackH = 5, bs.knob = 8 + 6 * h, bs.hl = std::max(h, volFlash_), bs.alpha = a;
+        drawVolumeBar(g, volBarX_, volCy_, volBarW_, float(pct) / 100.f, bs);
     }
 
     void drawEmpty(Gfx& g, const Rect& r, float a, bool scanning) {
@@ -442,6 +511,11 @@ private:
     SongInfo info_;
     float sleeve_ = 164, sleeveX_ = 0, sleeveY_ = 0, textX_ = 0;
     Button prev_, play_, next_, go_;
+    // the volume (layout(): the header's row, right)
+    Rect volRect_, volIcon_;
+    float volBarX_ = 0, volBarW_ = 112, volCy_ = 0, volHot_ = 0, volFlash_ = 0;
+    bool volDrag_ = false, volWasDown_ = false;
+    int unmuteTo_ = 0;  // the volume before the speaker muted it
 };
 
 }  // namespace
