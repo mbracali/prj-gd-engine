@@ -10,6 +10,8 @@
 #include <unordered_map>
 #include <cmath>
 #include <cstdio>
+#include <cstring>
+#include <cctype>
 #include <string_view>
 
 #include "data/qbkey.h"
@@ -187,6 +189,16 @@ float weightAt(const Play& p, double t) {
 }
 
 float clipTime(const Play& p, double t) {
+    if (p.knots && !p.knots->empty()) {
+        const auto& k = *p.knots;
+        if (t <= k.front().first) return k.front().second;
+        if (t >= k.back().first) return k.back().second;
+        const auto it = std::upper_bound(k.begin(), k.end(), t, [](double v, const std::pair<double, float>& e) { return v < e.first; });
+        const auto& b = *it;
+        const auto& a = *(it - 1);
+        const double f = b.first > a.first ? (t - a.first) / (b.first - a.first) : 1.0;
+        return float(double(a.second) + f * double(b.second - a.second));
+    }
     return float(std::clamp((t - p.start) / 1000.0 * double(p.speed) + double(p.offset), 0.0, double(p.clip ? p.clip->duration : 0.0f)));
 }
 
@@ -338,8 +350,9 @@ void Rig::init(const anim::Skeleton& s) {
     }
 }
 
-void Node::play(const anim::Clip* c, double t, float blend, float offset, float speed) {
-    plays.push_back({c, t, blend, offset, speed > 0 ? speed : 1.0f});
+void Node::play(const anim::Clip* c, double t, float blend, float offset, float speed,
+                std::shared_ptr<const std::vector<std::pair<double, float>>> knots) {
+    plays.push_back({c, t, blend, offset, speed > 0 ? speed : 1.0f, std::move(knots)});
     // Drop what a clip fully blended in for a second hides (a pose may be
     // evaluated up to a frame or so behind the newest play: the ragdoll).
     for (size_t i = plays.size() - 1; i > 0; --i)
@@ -429,7 +442,7 @@ bool Animator::init(const Setup& s, std::string& error) {
     momentW_.set(0, -1e9, 0);
     drumBody_ = Node{};
     drumPlan_.clear();
-    drumGen_ = 0, drumLoopClip_ = 0, drumLooping_ = false;
+    drumGen_ = 0, drumLoopClip_ = 0, drumLooping_ = false, drumCurClip_ = 0, drumCurKind_ = 0;
     // Card 30: the note-driven hands and drummer (GD07_NOTE_ANIMS_LEGACY=1: before).
     static const bool noteLegacy = std::getenv("GD07_NOTE_ANIMS_LEGACY") != nullptr;
     const bool noteAnims = model_->member.gh4 && !noteLegacy;
@@ -631,6 +644,41 @@ bool Animator::init(const Setup& s, std::string& error) {
     if (drumNotes_) {
         drumPlan_ = bandnotes::planDrummer(g, *s.chart, s.startMs, [this](uint32_t n) { return random(n); });
         for (size_t i = 0; i < drumPlan_.size(); ++i) add(std::max(drumPlan_[i].t, s.startMs), Ev::DrumStep, int(i), 0);
+        sync_ = DrumSync{};
+        sync_.on = std::getenv("GD07_DRUM_SYNCLOG") != nullptr;
+        if (sync_.on) {
+            for (const ChartEvent& e : s.chart->drums)
+                if (e.note >= 74 && e.note <= 82 && e.time < 30000) sync_.notes.push_back({e.time, e.note});
+            sync_.palm[0] = rig_.find(K("Bone_Palm_L")), sync_.palm[1] = rig_.find(K("Bone_Palm_R"));
+            {
+                std::string cands;
+                for (const auto& [key, idx] : rig_.index) {
+                    std::string nm = qbkey::name(key), lo = nm;
+                    for (char& ch : lo) ch = char(std::tolower(uint8_t(ch)));
+                    if (lo.find("stick") != std::string::npos || lo.find("hand") != std::string::npos || lo.find("palm") != std::string::npos ||
+                        lo.find("index") != std::string::npos || lo.find("wrist") != std::string::npos)
+                        cands += nm + " ";
+                }
+                SDL_Log("drumsync: hand bones: %s", cands.c_str());
+            }
+            // GD07_DRUM_SYNCLOG=<left bone>,<right bone>: the contact bones (default the palms).
+            if (const char* v = std::getenv("GD07_DRUM_SYNCLOG"); v && std::strchr(v, ',')) {
+                const std::string str(v);
+                const size_t c = str.find(',');
+                const int l = rig_.find(qbkey::key(str.substr(0, c))), r = rig_.find(qbkey::key(str.substr(c + 1)));
+                if (l >= 0 && r >= 0) sync_.palm[0] = l, sync_.palm[1] = r;
+            }
+            // Up: the bind pose's axis from the root to the head.
+            std::vector<Mat34> w;
+            worldMatrices(rig_, rig_.bind, w);
+            if (const int hd = rig_.find(K("Bone_Head")); hd >= 0) {
+                const Vec h = posOf(w[size_t(hd)]);
+                const float ax[3] = {std::fabs(h.x), std::fabs(h.y), std::fabs(h.z)};
+                sync_.up = ax[0] > ax[1] && ax[0] > ax[2] ? 0 : ax[1] > ax[2] ? 1 : 2;
+            }
+            SDL_Log("drumsync: %s, %zu hits (74-82) in the first 30 s, palms %d %d, up axis %d, %s timing", s.chart->song.c_str(), sync_.notes.size(),
+                    sync_.palm[0], sync_.palm[1], sync_.up, bandnotes::drumSyncLegacy() ? "legacy" : "card 257");
+        }
         if (std::getenv("GD07_ANIMLOG")) {
             int n[4] = {0, 0, 0, 0};
             for (const auto& st : drumPlan_) ++n[st.kind];
@@ -1272,12 +1320,21 @@ void Animator::handle(const Event& e) {
         break;
     case Ev::DrumStep: {
         const bandnotes::DrumStep& st = drumPlan_[size_t(e.a)];
-        // A one-shot whose clip is still playing (the count-in's stick-hits,
-        // one step per fretbar) plays on [I].
-        if (!st.loop && !drumLooping_ && !drumBody_.empty() && drumBody_.plays.back().clip == model_->clip(st.clip) &&
-            t < drumBody_.plays.back().end())
-            break;
-        drumPlay(st.clip, t, st.blend, st.speed, st.loop, e.a);
+        if (bandnotes::drumSyncLegacy()) {
+            // A one-shot whose clip is still playing (the count-in's stick-hits,
+            // one step per fretbar) plays on [I].
+            if (!st.loop && !drumLooping_ && !drumBody_.empty() && drumBody_.plays.back().clip == model_->clip(st.clip) &&
+                t < drumBody_.plays.back().end())
+                break;
+        } else if (st.clip == drumCurClip_ && drumCurKind_ != bandnotes::DrumStep::Trans && drumCurKind_ != bandnotes::DrumStep::Stick) {
+            break;  // card 257: the same clip keeps playing (cycling on its markers) [spec]
+        }
+        // Card 257: a stance loop from 1 - k / (2 n) of its clip [spec].
+        float phase = 0;
+        if (st.kind == bandnotes::DrumStep::Stance && st.hitSlots > 0)
+            if (const int n = drumClipCount(st.clip); n > 0) phase = std::clamp(1.0f - float(st.hitSlots) / (2.0f * float(n)), 0.0f, 0.999f);
+        drumPlay(st.clip, t, st.blend, st.speed, st.loop, e.a, phase);
+        drumCurKind_ = st.kind;
         break;
     }
     case Ev::DrumDone:
@@ -1297,6 +1354,7 @@ void Animator::handle(const Event& e) {
             const bandnotes::DrumStep& st = drumPlan_[i];
             if (next - t >= 600.0) drumPlay(drumPlan_[0].clip, t, numOf(*g_, "drum_blend_time", 0.3f), 1.0f, true, e.a);
             else drumPlay(st.loopClip, t, numOf(*g_, "drum_blend_time", 0.3f), st.loopSpeed, true, e.a);
+            drumCurKind_ = bandnotes::DrumStep::Stance;
         }
         break;
     case Ev::ClipIdle:
@@ -1434,6 +1492,98 @@ void Animator::advance(double ms) {
         handle(e);
     }
     now_ = std::max(now_, ms);
+    if (sync_.on && !sync_.done) drumSyncSample(ms);
+}
+
+void Animator::drumSyncSample(double ms) {
+    if (sync_.palm[0] < 0 || sync_.palm[1] < 0) return (void)(sync_.done = true);
+    constexpr double kStep = 2.0;  // ms
+    constexpr float kDepth = 0.015f;  // m: a lowest point at least this far below the stroke's top
+    if (sync_.last < 0) sync_.last = ms;
+    std::vector<anim::BonePose> tmp;
+    std::vector<Mat34> w;
+    for (double t = sync_.last + kStep; t <= ms && t <= 30200.0; t += kStep) {
+        sync_.last = t;
+        if (drumBody_.empty()) continue;
+        // The newest started clip's marker crossings.
+        for (size_t pi = drumBody_.plays.size(); pi-- > 0;) {
+            const Play& p = drumBody_.plays[pi];
+            if (!p.clip || p.start > t) continue;
+            const float ct = clipTime(p, t);
+            if (p.clip == sync_.lastClip && sync_.lastClipT >= 0 && model_->tempoMarkers) {
+                for (const auto& [key, ms2] : *model_->tempoMarkers) {
+                    if (model_->clip(key) != p.clip) continue;
+                    for (float m : ms2)
+                        if ((ct >= sync_.lastClipT && m > sync_.lastClipT && m <= ct) || (ct < sync_.lastClipT && (m > sync_.lastClipT || m <= ct)))
+                            sync_.markers.push_back(t);
+                    break;
+                }
+            } else if (p.clip != sync_.lastClip && p.start > t - kStep - 1e-6 && ct <= 1e-4f && model_->tempoMarkers) {
+                sync_.markers.push_back(t);  // a clip starting at 0 (marker 0) [I: every clip has one at 0]
+            }
+            sync_.lastClip = p.clip, sync_.lastClipT = ct;
+            break;
+        }
+        Pose pose = rig_.bind;
+        evalNode(rig_, drumBody_, t, pose, true, tmp);
+        worldMatrices(rig_, pose, w);
+        for (int i = 0; i < 2; ++i) {
+            const Vec p = posOf(w[size_t(sync_.palm[i])]);
+            const float y = sync_.up == 0 ? p.x : sync_.up == 1 ? p.y : p.z;
+            float* h = sync_.h[i];
+            h[0] = h[1], h[1] = h[2], h[2] = y;
+            if (sync_.have < 3) {
+                sync_.peak[i] = std::max(sync_.peak[i], y);
+                continue;
+            }
+            if (h[1] < h[0] && h[1] <= h[2] && sync_.peak[i] - h[1] >= kDepth) {
+                sync_.contacts.push_back(t - kStep);
+                sync_.peak[i] = h[1];
+            }
+            sync_.peak[i] = std::max(sync_.peak[i], y);
+        }
+        sync_.have = std::min(sync_.have + 1, 3);
+    }
+    if (ms < 30200.0) return;
+    sync_.done = true;
+    std::sort(sync_.contacts.begin(), sync_.contacts.end());
+    double sum = 0, sumAbs = 0, maxAbs = 0, hhSum = 0;
+    int matched = 0, miss = 0, hh = 0;
+    for (const auto& [nt, note] : sync_.notes) {
+        double best = 1e18;
+        for (double c : sync_.contacts)
+            if (std::fabs(c - nt) < std::fabs(best)) best = c - nt;
+        if (std::fabs(best) > 150.0) {
+            ++miss;
+            SDL_Log("drumsync: note %d at %d ms: no contact within 150 ms", note, nt);
+            continue;
+        }
+        SDL_Log("drumsync: note %d at %d ms: contact %.0f ms (%+.0f)", note, nt, nt + best, best);
+        sum += best, sumAbs += std::fabs(best), maxAbs = std::max(maxAbs, std::fabs(best)), ++matched;
+        if (note == 78 || note == 79) hhSum += best, ++hh;  // closed, open
+    }
+    // Beat markers against the fretbars from the first hit to 30 s (the
+    // spec's sync rule: marker i on fretbar i).
+    {
+        double mSum = 0, mAbs = 0, mMax = 0;
+        int mN = 0;
+        const double from = sync_.notes.empty() ? 0.0 : double(sync_.notes.front().first);
+        for (int32_t fb : fretbars_) {
+            if (fb < from || fb >= 30000) continue;
+            double best = 1e18;
+            for (double m : sync_.markers)
+                if (std::fabs(m - fb) < std::fabs(best)) best = m - fb;
+            if (std::fabs(best) > 1e17) continue;
+            SDL_Log("drumsync: fretbar %d ms: marker %+.0f", fb, best);
+            mSum += best, mAbs += std::fabs(best), mMax = std::max(mMax, std::fabs(best)), ++mN;
+        }
+        SDL_Log("drumsync: MARKERS %d fretbars: marker offset mean %+.1f ms, mean |off| %.1f ms, max |off| %.0f ms (%zu crossings)", mN, mN ? mSum / mN : 0.0,
+                mN ? mAbs / mN : 0.0, mMax, sync_.markers.size());
+    }
+    SDL_Log("drumsync: SUMMARY %zu hits, %d matched, %d without a contact; offset mean %+.1f ms, mean |off| %.1f ms, max |off| %.0f ms; hi-hats (78-79) mean %+.1f "
+            "ms over %d; %zu contacts",
+            sync_.notes.size(), matched, miss, matched ? sum / matched : 0.0, matched ? sumAbs / matched : 0.0, maxAbs, hh ? hhSum / hh : 0.0, hh,
+            sync_.contacts.size());
 }
 
 namespace {
@@ -1607,7 +1757,7 @@ void Animator::evaluateImpl(double ms, std::vector<Mat34>& world, std::vector<Ma
         for (const Node& n : drumKit_) evalDelta(rig_, n, ms, 1.0f, pose, tmp);
         if (twistClip_ && twist_ != 0) {
             Node tw;
-            tw.plays.push_back({twistClip_, 0, 0});
+            tw.plays.push_back({twistClip_, 0, 0, 0, 1, nullptr});
             evalDelta(rig_, tw, ms, twist_, pose, tmp);
         }
     }
@@ -2000,18 +2150,73 @@ float Animator::ikMiss(double ms, const std::vector<Mat34>& world) const {
 // rhythm part, else slave; a game frame later band_movetostartnode [C scripts].
 // Card 30: a drummer arm clip from `t` on his arm-clip node; a loop plays
 // again when it ends, a one-shot hands over to a loop (Ev::DrumDone).
-void Animator::drumPlay(uint32_t clipKey, double t, float blend, float speed, bool loop, int step) {
+void Animator::drumPlay(uint32_t clipKey, double t, float blend, float speed, bool loop, int step, float phase) {
     const anim::Clip* c = clip(clipKey);
     if (!c) return;  // a missing clip: what plays keeps playing
     ++drumGen_;
-    drumBody_.play(c, t, blend, 0, speed);
+    const float offset = phase * c->duration;
+    // Card 257: the clip from rate 1, its markers' spans stretched to the
+    // song's beats [spec]; no markers: rate 1. Legacy: the name-tempo rate.
+    std::shared_ptr<const std::vector<std::pair<double, float>>> knots;
+    if (!bandnotes::drumSyncLegacy()) {
+        knots = tempoKnots(clipKey, *c, t, offset);
+        speed = 1.0f;
+    }
+    drumBody_.play(c, t, blend, offset, speed, knots);
+    drumCurClip_ = clipKey;
     drumLooping_ = loop;
     if (loop) drumLoopClip_ = clipKey, drumLoopSpeed_ = speed;
     ++stats_.bodyAnims;
     static const bool animLog = std::getenv("GD07_ANIMLOG") != nullptr;
-    if (animLog && blend > 0)
-        SDL_Log("anim: %.0f ms drummer %s %s x%.2f (%.2f s)", t, qbkey::name(clipKey).c_str(), loop ? "loop" : "once", double(speed), double(c->duration));
-    schedule(t + std::max(kFrameMs, double(c->duration) * 1000.0 / double(speed)), Ev::DrumDone, step, 0, drumGen_);
+    if ((animLog || sync_.on) && blend > 0)
+        SDL_Log("anim: %.0f ms drummer %s %s x%.2f (%.2f s) phase %.3f n %d", t, qbkey::name(clipKey).c_str(), loop ? "loop" : "once", double(speed),
+                double(c->duration), double(phase), drumClipCount(clipKey));
+    const double len = knots ? knots->back().first - t : (double(c->duration) - double(offset)) * 1000.0 / double(speed);
+    schedule(t + std::max(kFrameMs, len), Ev::DrumDone, step, 0, drumGen_);
+}
+
+int Animator::drumClipCount(uint32_t clipKey) const {
+    if (!model_->tempoMarkers) return 0;
+    const auto it = model_->tempoMarkers->find(clipKey);
+    return it == model_->tempoMarkers->end() ? 0 : int(it->second.size());
+}
+
+std::shared_ptr<const std::vector<std::pair<double, float>>> Animator::tempoKnots(uint32_t clipKey, const anim::Clip& c, double t, float c0) const {
+    if (!model_->tempoMarkers || fretbars_.size() < 2) return nullptr;
+    const auto it = model_->tempoMarkers->find(clipKey);
+    if (it == model_->tempoMarkers->end() || it->second.empty()) return nullptr;
+    // The spans: 0 (when the first marker is later), the markers, the clip's end.
+    std::vector<float> b;
+    if (it->second.front() > 0) b.push_back(0);
+    for (float m : it->second)
+        if (m < c.duration && (b.empty() || m > b.back())) b.push_back(m);
+    if (b.empty() || c.duration > b.back()) b.push_back(c.duration);
+    if (b.size() < 2) return nullptr;
+    const double lo = numOf(*g_, "drummer_tempo_min_time_factor", 0.5f), hi = numOf(*g_, "drummer_tempo_max_time_factor", 2.0f);
+    auto k = std::make_shared<std::vector<std::pair<double, float>>>();
+    double clipT = std::clamp(double(c0), 0.0, double(c.duration));
+    k->push_back({t, float(clipT)});
+    for (int guard = 0; clipT < double(c.duration) - 1e-6 && guard < 100000; ++guard) {
+        size_t j = size_t(std::upper_bound(b.begin(), b.end(), float(clipT)) - b.begin());
+        j = std::clamp<size_t>(j, 1, b.size() - 1) - 1;
+        const double gap = double(b[j + 1] - b[j]);
+        // The beat: this fretbar to the next (current_song_beat_time) [spec].
+        size_t f = size_t(std::upper_bound(fretbars_.begin(), fretbars_.end(), int32_t(std::floor(t))) - fretbars_.begin());
+        double nextFb = 1e18, beat;
+        if (f == 0) beat = double(fretbars_[1] - fretbars_[0]), nextFb = double(fretbars_[0]);
+        else if (f >= fretbars_.size()) beat = double(fretbars_.back() - fretbars_[fretbars_.size() - 2]);
+        else beat = double(fretbars_[f] - fretbars_[f - 1]), nextFb = double(fretbars_[f]);
+        if (nextFb <= t) nextFb = 1e18;
+        const double rate = beat > 0 ? std::clamp(gap * 1000.0 / beat, lo, hi) : 1.0;  // clip s per song s
+        const double toMarker = (double(b[j + 1]) - clipT) / rate * 1000.0;
+        if (nextFb - t < toMarker) {
+            clipT += rate * (nextFb - t) / 1000.0, t = nextFb;
+        } else {
+            t += toMarker, clipT = double(b[j + 1]);
+        }
+        k->push_back({t, float(clipT)});
+    }
+    return k;
 }
 
 void Animator::endMoment(double t) {

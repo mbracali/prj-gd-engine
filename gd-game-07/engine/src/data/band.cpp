@@ -2239,6 +2239,50 @@ void applyBoneTweaks(const Disc& disc, const CasArchive& cas, Library& lib, Mode
     if (spec55 && (haveFace || havePhys) && model.skeleton) buildBoneShapes(model, shapeDefSk, haveFace, faceD0, faceD1, havePhys, physD0, physD1, log, who);
 }
 
+namespace {
+// Card 257: AnimEvents_TempoMatching = [{anim = <clip> events = [{time = <s>} ...]} ...]
+// from PAK/animq.pak.xen, read once [spec].
+std::shared_ptr<const std::unordered_map<uint32_t, std::vector<float>>> tempoMarkers(const Disc& disc) {
+    static std::mutex mu;
+    static std::shared_ptr<const std::unordered_map<uint32_t, std::vector<float>>> cached;
+    static bool tried = false;
+    std::lock_guard<std::mutex> lock(mu);
+    if (tried) return cached;
+    tried = true;
+    auto out = std::make_shared<std::unordered_map<uint32_t, std::vector<float>>>();
+    const std::string path = "DATA/COMPRESSED/PAK/animq.pak.xen";
+    try {
+        if (!disc.exists(path)) throw std::runtime_error("not on the disc");
+        const auto pak = Pak::shared(disc, path);
+        constexpr uint32_t kQb = qbkey::key(".qb");
+        for (const PakEntry& e : pak->entries()) {
+            if (e.type != kQb) continue;
+            const auto span = pak->data(e);
+            const qb::File f = qb::decode(span.first, span.second);
+            const qb::Value* v = f.find(qbkey::key("AnimEvents_TempoMatching"));
+            if (!v || v->type != qb::Type::Array || !v->arr) continue;
+            for (const qb::Value& ent : v->arr->values) {
+                if (ent.type != qb::Type::Struct || !ent.st) continue;
+                const qb::Value* anim = ent.st->find(qbkey::key("anim"));
+                const qb::Value* evs = ent.st->find(qbkey::key("events"));
+                if (!anim || !evs || evs->type != qb::Type::Array || !evs->arr) continue;
+                std::vector<float> times;
+                for (const qb::Value& ev : evs->arr->values)
+                    if (ev.type == qb::Type::Struct && ev.st)
+                        if (const qb::Value* t = ev.st->find(qbkey::key("time"))) times.push_back(t->number());
+                std::sort(times.begin(), times.end());
+                (*out)[anim->key] = std::move(times);
+            }
+        }
+        SDL_Log("band: AnimEvents_TempoMatching: %zu clips", out->size());
+    } catch (const std::exception& ex) {
+        SDL_Log("band: %s: %s", path.c_str(), ex.what());
+    }
+    cached = out;
+    return cached;
+}
+}  // namespace
+
 std::unique_ptr<Model> loadModelGh4(const Disc& disc, Library& lib, const Member& m, std::string& error) {
     auto model = std::make_unique<Model>();
     model->member = m;
@@ -2365,6 +2409,7 @@ std::unique_ptr<Model> loadModelGh4(const Disc& disc, Library& lib, const Member
         }
     }
     for (const auto& [k, c] : lib.permClips()) model->clips.emplace(k, c);
+    model->tempoMarkers = tempoMarkers(disc);
     return model;
 }
 

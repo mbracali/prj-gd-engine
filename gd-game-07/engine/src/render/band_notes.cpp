@@ -37,6 +37,14 @@ struct Match {
 
 }  // namespace
 
+bool drumSyncLegacy() {
+    static const bool legacy = [] {
+        const char* e = std::getenv("GD07_DRUM_SYNC_LEGACY");
+        return e && *e && *e != '0';
+    }();
+    return legacy;
+}
+
 std::vector<DrumStep> planDrummer(const Globals& g, const Chart& chart, double startMs, const std::function<uint32_t(uint32_t)>& random) {
     std::vector<DrumStep> out;
     // The arm clip set is always l_drum_loops_standard_anims_set [spec].
@@ -132,6 +140,7 @@ std::vector<DrumStep> planDrummer(const Globals& g, const Chart& chart, double s
     struct At {
         double t;
         Match m;
+        int32_t a = 0, b = 0;  // the window [a, b)
     };
     std::vector<At> hits;
     for (size_t i = 0; i + 1 < fb.size();) {
@@ -145,9 +154,29 @@ std::vector<DrumStep> planDrummer(const Globals& g, const Chart& chart, double s
             m = match(countSpan(fb[i], fb[i + 1]));
             span = 1;
         }
-        if (m.kind != Match::None && fb[i] >= startMs) hits.push_back({double(fb[i]), m});
+        if (m.kind != Match::None && fb[i] >= startMs) hits.push_back({double(fb[i]), m, fb[i], fb[i + span]});
         i += span;
     }
+
+    // Card 257 [spec]: the window's first hit among notes lo..hi (-1: none),
+    // and its distinct hit times k (2 when it counts 4 and one slot holds 8).
+    const bool legacy = drumSyncLegacy();
+    auto firstHit = [&](int32_t a, int32_t b, int lo, int hi) {
+        int32_t t = -1;
+        for (const ChartEvent& e : chart.drums)
+            if (e.time >= a && e.time < b && e.note >= lo && e.note <= hi && (t < 0 || e.time < t)) t = e.time;
+        return t;
+    };
+    auto hitSlots = [&](int32_t a, int32_t b) {
+        std::vector<int32_t> times;
+        for (const ChartEvent& e : chart.drums)
+            if (e.time >= a && e.time < b && drumCountIndex(e.note) >= 0) times.push_back(e.time);
+        std::sort(times.begin(), times.end());
+        const int k = int(std::unique(times.begin(), times.end()) - times.begin());
+        const Counts c = countSpan(a, b);
+        return k == 4 && std::find(c.begin(), c.end(), 8) != c.end() ? 2 : k;
+    };
+    const double frameMs = 1000.0 / 60.0;  // a game frame at 60 Hz [spec]
 
     // Pass 2: the clips. The drummer starts in stance_g (the NoTempo loop).
     uint32_t stance = K("stance_g");
@@ -182,6 +211,11 @@ std::vector<DrumStep> planDrummer(const Globals& g, const Chart& chart, double s
             if (a.m.key == stance && playing) continue;
             stance = a.m.key;
             s.kind = DrumStep::Stance, s.clip = clipKey, s.stance = stance, s.loop = true, s.speed = sp;
+            if (!legacy) {
+                // From the window's first non-kick hit (74-83), at 1 - k / (2 n) [spec].
+                if (const int32_t h0 = firstHit(a.a, a.b, 74, 83); h0 >= 0) s.t = double(h0);
+                s.hitSlots = hitSlots(a.a, a.b);
+            }
             break;
         }
         case Match::Trans: {
@@ -199,6 +233,12 @@ std::vector<DrumStep> planDrummer(const Globals& g, const Chart& chart, double s
             s.clip = tr ? keyOf(tr->find(next)) : 0;
             if (!s.clip) continue;
             s.kind = DrumStep::Trans, s.speed = speedOf(s.clip, a.t);
+            if (!legacy) {
+                // 15 frames (250 ms) before the window's first cymbal 1 / 2
+                // hit (81 / 82), else its midpoint [spec].
+                const int32_t c = firstHit(a.a, a.b, 81, 82);
+                s.t = std::max(startMs, (c >= 0 ? double(c) : 0.5 * (double(a.a) + double(a.b))) - 15.0 * frameMs);
+            }
             stance = next, s.stance = next;
             break;
         }

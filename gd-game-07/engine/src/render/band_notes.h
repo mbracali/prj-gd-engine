@@ -28,7 +28,15 @@ struct DrumStep {
     uint32_t loopClip = 0;
     float loopSpeed = 1.0f;
     enum Kind : uint8_t { Stance, Special, Trans, Stick } kind = Stance;
+    // Card 257: a stance loop starts at the fraction 1 - k / (2 n) of its
+    // clip, k = `hitSlots` (the window's distinct hit times; 0: from the
+    // start), n the clip's own count (Animator, which has the clip) [spec].
+    int hitSlots = 0;
 };
+
+// GD07_DRUM_SYNC_LEGACY=1: card 30's timing (every clip at phase 0 on its
+// window's first fretbar; no crash lead).
+bool drumSyncLegacy();
 
 // The drummer's clips over the song: <song>_drums_notes 73..83 counted over
 // 2 fretbars (1 when 2 give no match) against drum_anim_special /

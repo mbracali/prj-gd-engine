@@ -76,13 +76,20 @@ struct Play {
     float blend = 0;   // s: the degenerateblend's cross-fade from what played before [I: linear]
     float offset = 0;  // s into the clip at `start` (gh4 Band_PlayClip's startframe)
     float speed = 1;   // clip seconds per second (the drummer's tempo factor)
-    double end() const { return start + (clip ? (double(clip->duration) - offset) * 1000.0 / double(speed) : 0.0); }
+    // Card 257: tempo matching, (song ms, clip s) knots, linear between them
+    // (overrides offset / speed; empty: none).
+    std::shared_ptr<const std::vector<std::pair<double, float>>> knots;
+    double end() const {
+        if (knots && !knots->empty()) return knots->back().first;
+        return start + (clip ? (double(clip->duration) - offset) * 1000.0 / double(speed) : 0.0);
+    }
 };
 
 // A degenerateblend node: the clips it played, the newest last.
 struct Node {
     std::vector<Play> plays;
-    void play(const anim::Clip* c, double t, float blend, float offset = 0, float speed = 1);
+    void play(const anim::Clip* c, double t, float blend, float offset = 0, float speed = 1,
+              std::shared_ptr<const std::vector<std::pair<double, float>>> knots = nullptr);
     bool empty() const { return plays.empty(); }
 };
 
@@ -362,9 +369,31 @@ private:
     Node drumBody_;
     Ramp momentW_;
     uint32_t drumGen_ = 0, drumLoopClip_ = 0;
+    // Card 257: what plays (its clip key, its step kind) for the re-match rule.
+    uint32_t drumCurClip_ = 0;
+    uint8_t drumCurKind_ = 0;
+    // The clip's tempo-matching knots from (t, clip time c0) (null: no markers).
+    std::shared_ptr<const std::vector<std::pair<double, float>>> tempoKnots(uint32_t clipKey, const anim::Clip& c, double t, float c0) const;
+    int drumClipCount(uint32_t clipKey) const;  // n: the clip's marker count [spec I]
     float drumLoopSpeed_ = 1;
     bool drumLooping_ = false;
-    void drumPlay(uint32_t clip, double t, float blend, float speed, bool loop, int step);
+    // `phase`: the fraction of the clip it starts at (card 257's stance loops).
+    void drumPlay(uint32_t clip, double t, float blend, float speed, bool loop, int step, float phase = 0);
+    // Development aid, GD07_DRUM_SYNCLOG=1 (card 257): the arm clips' contact
+    // times (a palm's lowest point) against the chart's drum hits, first 30 s.
+    struct DrumSync {
+        bool on = false, done = false;
+        double last = -1;
+        int up = 1, palm[2] = {-1, -1};
+        float h[2][3]{}, peak[2]{};
+        int have = 0;
+        std::vector<std::pair<int32_t, int>> notes;  // (time, note) 74..82
+        std::vector<double> contacts;
+        std::vector<double> markers;  // song times the newest clip crossed one of its beat markers
+        float lastClipT = -1;
+        const anim::Clip* lastClip = nullptr;
+    } sync_;
+    void drumSyncSample(double ms);
     std::vector<double> noteLogHits_;  // GD07_NOTELOG: the chart's hits
     void evaluateImpl(double ms, std::vector<Mat34>& world, std::vector<Mat34>& skin, bool noteNodes) const;
     // Card 45: the CAS bone tweaks (band::Model::rigTweaks) on the posed

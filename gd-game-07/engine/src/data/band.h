@@ -263,6 +263,10 @@ struct Model {
     };
     std::vector<FaceRef> faceRefs;
     ClipMap clips;  // the body pak's and anims pak's, then perm_anims and the song's
+    // Card 257: AnimEvents_TempoMatching (PAK/animq.pak.xen,
+    // scripts\game\anim\animevents_tempomatching.qb): per clip key its
+    // beat-marker times (s), the `tempo_matching` anim-event track (gh4 only).
+    std::shared_ptr<const std::unordered_map<uint32_t, std::vector<float>>> tempoMarkers;
     const anim::Clip* clip(uint32_t key) const {
         auto it = clips.find(key);
         return it == clips.end() ? nullptr : it->second.get();
