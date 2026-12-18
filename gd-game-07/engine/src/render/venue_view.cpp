@@ -2401,7 +2401,17 @@ void VenueView::drawLightFlares(const venue::CamPose& cam, const venue::LightSho
         for (int ni : *set) {
             if (!seen.insert(ni).second) continue;  // a housing in two of the sets: one light
             const venue::Node& n = v_->nodes[size_t(ni)];
-            if (!n.createdAtStart && !(n.createdOn && show.flag(n.createdOn))) continue;
+            // The scripts' Kill / Create (setNodeVisibility) as the meshes': a killed
+            // housing has no light. The main menu's intro kills z_soundcheck_LFX_Projector_light
+            // until the menu comes in; its flare sat 0.5 m in front of the closed amp wall, so
+            // depth could not hide it (issue #258). GD07_FLARE_VIS_LEGACY=1: as before.
+            static const bool visLegacy = [] {
+                const char* e = SDL_getenv("GD07_FLARE_VIS_LEGACY");
+                return e && *e && *e != '0';
+            }();
+            const int vis = visible_ && !visLegacy ? visible_(n.name) : -1;
+            if (vis == 0) continue;
+            if (vis < 0 && !n.createdAtStart && !(n.createdOn && show.flag(n.createdOn))) continue;
             venue::HousingState h;
             if (!show.housing(n.name, ms, h)) continue;
             LightFlares::Light l;

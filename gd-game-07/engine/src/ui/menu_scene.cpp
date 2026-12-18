@@ -925,8 +925,10 @@ void MenuScene::draw(Canvas& c) {
                 const std::string nn = qbkey::name(n.name);
                 if (nn.find(probeNode) == std::string::npos) continue;
                 float u = 0, v = 0, z = 0;
-                const bool in = proj(n.pos, u, v, z);
-                SDL_Log("probe: node %s pos %.2f %.2f %.2f uv %.2f %.2f z %.1f in %d", nn.c_str(), n.pos[0], n.pos[1], n.pos[2], u, v, z, int(in));
+                venue::Vec3 np = n.pos, dm{};
+                if (nodeDelta(n.name, dm)) np = {np[0] + dm[0], np[1] + dm[1], np[2] + dm[2]};  // moved (obj_movetopos ...)
+                const bool in = proj(np, u, v, z);
+                SDL_Log("probe: node %s pos %.2f %.2f %.2f uv %.2f %.2f z %.1f in %d", nn.c_str(), np[0], np[1], np[2], u, v, z, int(in));
             }
             for (const venue::Node& n : venue_->nodes) {
                 if (!n.st || !n.st->find(K("lightvolumetype"))) continue;
