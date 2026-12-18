@@ -20,8 +20,18 @@
 #include "render/rmath.h"
 #include "data/pak.h"
 #include "data/texture.h"
+#include "render/particles.h"
 
 namespace {
+// Issue #258: GD07_INTRO_RAY_LEGACY=1 restores the main-menu intro as before round 3 (no
+// script-created particle burst; the 2D light volumes drawn whatever Kill / Create say).
+bool introFxLegacy() {
+    static const bool v = [] {
+        const char* e = SDL_getenv("GD07_INTRO_RAY_LEGACY");
+        return e && *e && *e != '0';
+    }();
+    return v;
+}
 
 constexpr uint32_t K(const char* s) { return qbkey::key(s); }
 constexpr int kMaxLights = 16;
@@ -362,6 +372,9 @@ void VenueView::shutdown() {
     hasGlow_ = false;
     groups_.clear();
     groupsMore_.clear();
+    if (introFx_) introFx_->shutdown();
+    introFx_.reset(), introFxNodes_.clear(), introFxSeen_.clear();
+    introFxPrimed_ = introFxFailed_ = introFxAttached_ = false;
     dev_ = nullptr;
 }
 
@@ -376,6 +389,8 @@ struct VenueView::Prepared {
     std::vector<gh3tex::Texture> lv2d;      // sys_lightvolume2d's falloff and pattern (global_gfx.tex)
     size_t zoneTextures = 0;                // of `textures`, the zone's and global_ad_tex's
     std::string error;
+    std::unique_ptr<Particles> introFx;  // the script-created particle nodes (#258), prepared
+    std::vector<uint32_t> introFxNodes;
     int step = 0;
     size_t next = 0;  // the step's next texture / program
     std::vector<std::pair<uint32_t, matlib::Technique>> programs;
@@ -540,6 +555,16 @@ void VenueView::prepare(const Disc& disc, const venue::Venue& v) {
     } catch (const std::exception& ex) {
         SDL_Log("venue: the beams' smoke: %s", ex.what());
     }
+    // #258: the particleobject nodes not created at start (made by the zone's scripts), their textures.
+    if (!introFxLegacy()) {
+        for (const venue::Node& n : v.nodes)
+            if (n.cls == K("particleobject") && n.st && !n.createdAtStart) pr->introFxNodes.push_back(n.name);
+        if (!pr->introFxNodes.empty()) {
+            pr->introFx = std::make_unique<Particles>();
+            pr->introFx->startNodes(v, pr->introFxNodes);
+            pr->introFx->prepare(disc);
+        }
+    }
     prep_ = std::move(pr);
 }
 
@@ -559,6 +584,8 @@ VenueView::InitStep VenueView::initStep(gfx::RenderDevice& dev, const Disc& disc
         shutdown();
         dev_ = &dev;
         v_ = &v;
+        disc_ = &disc;
+        introFx_ = std::move(prep_->introFx), introFxNodes_ = std::move(prep_->introFxNodes);
         if (!prep_->error.empty()) {
             error = prep_->error;
             prep_.reset();
@@ -1680,7 +1707,40 @@ void VenueView::drawFlare(const Item& it, gfx::DrawCall gc, const venue::Vec3& c
     d.draw(gc);
 }
 
+void VenueView::drawIntroFx(const venue::CamPose& cam, bool glow) {
+    if (!menuView_ || !introFx_ || introFxFailed_ || !dev_ || !disc_) return;
+    const double ms = seconds_ * 1000.0;
+    if (!glow) {
+        // A node turned to created this frame (Kill then Create in one script step reads as created):
+        // its system starts now. The first frame only records (a view made after the Create: none).
+        static const bool log = SDL_getenv("GD07_INTRO_RAY_LOG") != nullptr;  // development aid
+        for (uint32_t n : introFxNodes_) {
+            const int vis = visible_ ? visible_(n) : -1;
+            int& seen = introFxSeen_.try_emplace(n, vis).first->second;
+            if (introFxPrimed_ && vis == 1 && seen != 1) {
+                introFx_->createNode(n, ms);
+                if (log) SDL_Log("intro fx: %.0f ms Create %s", ms, qbkey::names().get(n).c_str());
+            }
+            seen = vis;
+        }
+        introFxPrimed_ = true;
+        introFx_->advance(ms);
+    }
+    if (introFx_->systems() == 0) return;
+    if (!introFxAttached_) {  // the program and the prepared textures, on first use
+        std::string err;
+        if (!introFx_->attach(*dev_, *disc_, err)) {
+            SDL_Log("intro fx: %s", err.c_str());
+            introFxFailed_ = true;
+            return;
+        }
+        introFxAttached_ = true;
+    }
+    introFx_->draw(cam, ms, glow);
+}
+
 void VenueView::drawVolumes(const venue::CamPose& cam, const venue::LightShow& show) {
+    drawIntroFx(cam, false);  // #258: the script-created particles, before the beams (spec round 2)
     if (!dev_ || cones_.empty() || !gh3_.ready()) return;
     const gh3shader::Program* prog = gh3_.get(K("_Cone_Impostor"));
     if (!prog) return;
@@ -2268,6 +2328,11 @@ void VenueView::drawVolumes2D(const venue::CamPose& cam, const venue::LightShow&
     for (int ni : vol2d_) {
         const venue::Node& n = v_->nodes[size_t(ni)];
         if (!n.createdAtStart && !(n.createdOn && show.flag(n.createdOn))) continue;
+        // #258: in the menu a housing the scripts killed draws no volume: the intro kills
+        // z_soundcheck_LFX_Projector_light until Z_soundCheck_GHBoard_GH4logoMove's SafeCreate,
+        // and the original draws its white diagonal beam only from about +1.8 s after CONTINUE
+        // (spec gd07_menu_intro_flare round 2). GD07_INTRO_RAY_LEGACY=1: drawn as before.
+        if (menuView_ && !introFxLegacy() && visible_ && visible_(n.name) == 0) continue;
         venue::HousingState h;
         if (!show.housing(n.name, ms, h)) continue;
         if (h.density <= 0 || h.range <= 1e-4f) continue;
@@ -2297,6 +2362,15 @@ void VenueView::drawVolumes2D(const venue::CamPose& cam, const venue::LightShow&
             data.push_back(kU[i] * q[k]), data.push_back(float(k)), data.push_back(q[k]);
         }
         beams.push_back({ni, h, fade});
+        // GD07_INTRO_RAY_LOG=1 (development aid, #258): the menu projector's beam, about twice a second.
+        if (static const bool rlog = SDL_getenv("GD07_INTRO_RAY_LOG") != nullptr; rlog && menuView_) {
+            static double lastLog = -1e9;
+            if (ms - lastLog > 500 && qbkey::names().get(n.name).find("Projector_light") != std::string::npos) {
+                lastLog = ms;
+                SDL_Log("intro ray: %.0f ms pos %.2f %.2f %.2f dir %.3f %.3f %.3f range %.2f r %.2f..%.2f dens %.2f col %.2f %.2f %.2f", ms, h.pos[0], h.pos[1], h.pos[2],
+                        dir[0], dir[1], dir[2], h.range, h.startRadius, h.endRadius, h.density, h.volumeColor[0], h.volumeColor[1], h.volumeColor[2]);
+            }
+        }
     }
     static const bool vlog = SDL_getenv("GD07_VOL2D_LOG") != nullptr;  // development aid
     if (vlog) {

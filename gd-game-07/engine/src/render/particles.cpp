@@ -756,6 +756,7 @@ void Particles::prepare(const Disc& disc) {
         const Pak& pak = *pakPtr;
         for (const PakEntry& e : pak.entries()) {
             if (e.type != K(".img")) continue;
+            if (!texOnly_.empty() && !texOnly_.count(e.name ? e.name : e.fullName)) continue;  // startNodes (#258)
             auto [p, size] = pak.data(e);
             gh3tex::Texture t = gh3tex::decodeImg(p, size);
             if (!t.supported || t.levels.empty() || t.kind != gfx::TexKind::Tex2D) continue;
@@ -782,7 +783,7 @@ void Particles::prepare(const Disc& disc) {
                 for (const PakEntry& e : pakPtr->entries()) {
                     if (e.type != K(".img")) continue;
                     const uint32_t key = e.name ? e.name : e.fullName;
-                    if (have.count(key)) continue;
+                    if (have.count(key) || (!texOnly_.empty() && !texOnly_.count(key))) continue;
                     auto [p, size] = pakPtr->data(e);
                     gh3tex::Texture t = gh3tex::decodeImg(p, size);
                     if (!t.supported || t.levels.empty() || t.kind != gfx::TexKind::Tex2D) continue;
@@ -893,6 +894,46 @@ bool Particles::flash(double ms, float& brightness, float& contrast) const {
     brightness = flash_.b0 + (flash_.b1 - flash_.b0) * float(k);
     contrast = flash_.c0 + (flash_.c1 - flash_.c0) * float(k);
     return true;
+}
+
+void Particles::startNodes(const venue::Venue& v, const std::vector<uint32_t>& nodes) {
+    v_ = &v;
+    systems_.clear();
+    nodeEmitters_.clear();
+    g_ = std::make_unique<Globals>();
+    for (const qb::File& f : v.files) g_->add(f);
+    // The nodes' params as the node emitters' (start): the scriptreference struct, else the node's own keys.
+    texOnly_.clear();
+    for (uint32_t name : nodes) {
+        const venue::Node* n = v.node(name);
+        if (!n || !n->st) continue;
+        NodeEmitter e;
+        e.pos = n->pos;
+        if (const qb::Value* ref = n->st->find(K("scriptreference"))) {
+            e.params = *ref;
+        } else {
+            e.params.type = qb::Type::Struct;
+            e.params.st = std::make_shared<qb::Struct>(*n->st);
+        }
+        const qb::Value* gp = (e.params.type == qb::Type::Key || e.params.type == qb::Type::KeyPtr) ? g_->find(e.params.key) : &e.params;
+        if (const qb::Struct* gs = structOf(gp))
+            if (const qb::Struct* qm = structOf(g_->field(*gs, K("quickmaterial"))))
+                if (const uint32_t tex = keyOf(g_->field(*qm, K("diffusetexture")))) texOnly_.insert(tex);
+        nodeEmitters_[name] = std::move(e);
+    }
+    if (texOnly_.empty()) texOnly_.insert(0);  // nothing to read (an empty set would read every texture)
+}
+
+void Particles::createNode(uint32_t node, double t) {
+    auto it = nodeEmitters_.find(node);
+    if (it == nodeEmitters_.end()) return;
+    create(it->second.pos, &it->second.params, t);
+    static const bool log = std::getenv("GD07_INTRO_RAY_LOG") != nullptr;  // development aid
+    if (log && !systems_.empty())
+        SDL_Log("intro fx: %.0f ms %s: burst %d rate %.0f for %.2f s, delay %.2f, life %.2f..%.2f, size %.2f..%.2f, bloom %d", t,
+                qbkey::names().get(node).c_str(), systems_.back().p.burst, double(systems_.back().p.rate), double(systems_.back().p.lifetime),
+                double(systems_.back().p.delay), double(systems_.back().p.lifeMin), double(systems_.back().p.lifeMax), double(systems_.back().p.w0),
+                double(systems_.back().p.w1), int(systems_.back().p.bloom));
 }
 
 void Particles::setEmitRate(uint32_t node, float rate, double t) {
@@ -1063,6 +1104,7 @@ void Particles::create(const venue::Vec3& pos, const qb::Value* params, double t
             if (it.name == 0 && it.value.type == qb::Type::Key && it.value.key == K("burn"))
                 p.burn = std::max(0.0f, num(g_->field(*qm, K("burnvalue")), 0.0f));
             if (it.name == 0 && it.value.type == qb::Type::Key && it.value.key == K("lighting")) p.lit = true;
+            if (it.name == 0 && it.value.type == qb::Type::Key && it.value.key == K("bloom")) p.bloom = true;
             if (it.name == 0 && it.value.type == qb::Type::Key && it.value.key == K("softedge"))
                 p.softEdge = std::max(0.01f, num(g_->field(*qm, K("softedgescale")), 1.0f));
         }
@@ -1193,8 +1235,8 @@ void Particles::step(double t) {
 }
 
 void Particles::advance(double ms) {
-    if (!vm_) return;
-    while (vmTime_ + kStepMs <= ms) {
+    // startNodes (#258): no zone scripts; the systems are only pruned.
+    while (vm_ && vmTime_ + kStepMs <= ms) {
         vmTime_ += kStepMs;
         step(vmTime_);
     }
@@ -1230,7 +1272,7 @@ void Particles::advance(double ms) {
     }
 }
 
-void Particles::draw(const venue::CamPose& cam, double ms) {
+void Particles::draw(const venue::CamPose& cam, double ms, bool bloomOnly) {
     if (!dev_ || !program_ || systems_.empty()) return;
     gfx::RenderDevice& d = *dev_;
     const venue::Vec3 fwd = venue::rotate(cam.rot, {0, 0, 1});
@@ -1288,6 +1330,7 @@ void Particles::draw(const venue::CamPose& cam, double ms) {
     constexpr float kTwoPi = 6.2831853f;
     for (const System& s : systems_) {
         const Params& p = s.p;
+        if (bloomOnly && !p.bloom) continue;
         const double age = (ms - s.start) / 1000.0 - p.delay;
         if (age < 0) continue;
         Batch b{p.texture, p.additive, p.blend, p.burn, p.alphaCut, verts.size(), 0, p.softEdge};
@@ -1646,6 +1689,13 @@ void Particles::draw(const venue::CamPose& cam, double ms) {
                 SDL_Log("lowfog: %.0f ms %zu particles (%d visible verts), y %.2f..%.2f, alpha max %02x, rgb %d..%d mean %.1f, lowres %d", ms, b.count / 6, int(n),
                         double(y0), double(y1), amx, mn, mx, n > 0 ? sum / n : 0.0, int(b.lowres));
             }
+        }
+        // Development aid (#258): GD07_INTRO_RAY_LOG=1, each drawn system's quads (startNodes' only).
+        if (static const bool il = SDL_getenv("GD07_INTRO_RAY_LOG") != nullptr; il && !vm_ && b.count) {
+            int amx = 0;
+            for (size_t k = b.first; k < verts.size(); ++k) amx = std::max<int>(amx, verts[k].col[3]);
+            SDL_Log("intro fx draw: %.0f ms%s %s: %zu quads, alpha max %02x, blend %d burn %.2f soft %.2f", ms, bloomOnly ? " (glow)" : "",
+                    qbkey::names().get(p.texture).c_str(), b.count / 6, amx, b.blend, double(b.burn), double(b.softEdge));
         }
         if (b.count) batches.push_back(b);
     }

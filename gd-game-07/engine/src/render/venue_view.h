@@ -19,6 +19,7 @@
 #include "render/venue_lights.h"
 
 class Disc;
+class Particles;
 
 // Draws a venue (data/venue.h) in 3D: every visible sector of its scenes,
 // textured, lit by its lights as the light show sets them, through a
@@ -87,6 +88,7 @@ public:
     // shape as drawSpotlight (the node stays in the main pass and is drawn once more, late); the set
     // is name-matched at load (ampNodes_), so gameplay — which never calls this — is unaffected.
     void drawAmps(const venue::CamPose& cam, const std::vector<venue::LightState>& lights, const venue::LightShow& show) {
+        menuView_ = true;  // only the menu scene calls this: its view draws the script-created particle nodes (drawIntroFx)
         if (hasAmps_) drawPass(cam, lights, show, 6);
     }
     // The bloom's material filter (gh4's bloom2 with materialfilter = 1): the
@@ -97,6 +99,7 @@ public:
     // bound target against the depth already there (no depth write).
     void drawGlow(const venue::CamPose& cam, const std::vector<venue::LightState>& lights, const venue::LightShow& show) {
         if (hasGlow_) drawPass(cam, lights, show, 2);
+        if (glowSubset != 2) drawIntroFx(cam, true);  // the `bloom` particles over the scene's depth (#258)
     }
     bool hasGlow() const { return hasGlow_; }
 
@@ -297,6 +300,19 @@ private:
     };
     std::vector<PickMesh> pick_;
     std::function<int(uint32_t)> visible_;
+    // Issue #258 (spec gd07_menu_intro_flare round 2): the menu's particleobject nodes a script
+    // creates (not createdatstart): z_soundcheck_FrontDragons' Kill / Create {prefix} at the end of
+    // Z_soundCheck_GHBoard_GH4logoMove, about +2.1 s after CONTINUE, a short warm-white burst at
+    // (-26.8, 2.7, -1.2). Each node's system starts when setNodeVisibility turns it to 1; drawn
+    // before the beams (drawVolumes) and, the `bloom` ones, again into the bloom's glow buffer
+    // (drawGlow), so the blurred glow sits over the rays and under the UI. The menu's view only
+    // (menuView_: drawAmps). GD07_INTRO_RAY_LEGACY=1: none (and drawVolumes2D ignores Kill).
+    std::unique_ptr<Particles> introFx_;
+    std::vector<uint32_t> introFxNodes_;
+    std::unordered_map<uint32_t, int> introFxSeen_;  // each node's visibility last frame
+    bool introFxPrimed_ = false, introFxFailed_ = false, introFxAttached_ = false, menuView_ = false;
+    const Disc* disc_ = nullptr;
+    void drawIntroFx(const venue::CamPose& cam, bool glow);
     double seconds_ = 0;
     Stats stats_;
 public:

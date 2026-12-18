@@ -53,7 +53,17 @@ public:
     // Runs the zone's scripts and creates systems up to song time `ms`.
     void advance(double ms);
     // Draws the live particles (blended, depth tested, no depth writes).
-    void draw(const venue::CamPose& cam, double ms);
+    // `bloomOnly`: only the systems whose quick material has `bloom` (the
+    // bloom's glow buffer, VenueView::drawGlow; issue #258).
+    void draw(const venue::CamPose& cam, double ms, bool bloomOnly = false);
+    // Issue #258: the particleobject nodes a frontend script creates, without the
+    // zone's scripts or a chart (VenueView, the main menu's z_soundcheck_FrontDragons
+    // burst). startNodes takes the zone's globals (the params' references) and keeps
+    // only `nodes`' quick-material textures for prepare; createNode starts the
+    // node's system at `t` ms with its own params (burst emitnum, emit_rate for
+    // `lifetime`, emitdelaystart) [C data; spec gd07_menu_intro_flare round 2].
+    void startNodes(const venue::Venue& v, const std::vector<uint32_t>& nodes);
+    void createNode(uint32_t node, double t);
     static gfx::ProgramDesc programDesc();
     size_t systems() const { return systems_.size(); }
     // The zone's moving level objects: the node trigger scripts (a node's
@@ -126,6 +136,7 @@ public:
         float burn = 0;         // `burn`: burnvalue (premultiplied blend, the burn shader) [C]
         bool lit = false;       // the quick material's `lighting`: lit by the venue's lights (gh4) [C data]
         float softEdge = 0;     // `softedge`: softedgescale (metres; 0 none) [C data]
+        bool bloom = false;     // the quick material's `bloom`: also drawn into the bloom's glow buffer (#258) [C data; spec gd07_menu_intro_flare r2]
         int layout = 0;         // texturelayout: 0 1x1, 1 2x2, 2 1x2, 3 2x1
         float animFps = 0;      // quadanimationfps
         float alphaCut = 0;
@@ -298,4 +309,5 @@ private:
     struct Prepared;
     std::shared_ptr<Prepared> prepared_;  // prepare's textures until attachStep has uploaded them
     std::vector<float> scratch_;
+    std::unordered_set<uint32_t> texOnly_;  // startNodes: prepare reads only these textures (empty: all)
 };
