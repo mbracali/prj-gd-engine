@@ -1693,13 +1693,33 @@ void UiSystem::draw(Canvas& c) {
         e.updated = true;
         if (e.hidden) continue;
         // A texture viewport's window: drawn by drawViewport, not on the screen.
-        // Not drawn there this frame (the zone not up yet): on the screen, as before.
         if (!drawOnly_ && e.type == K("windowelement") && e.viewport && textureViewport(e.viewport)) {
             auto d = viewportDrawn_.find(e.viewport);
-            if (d != viewportDrawn_.end() && d->second == drawCount_) continue;
+            if (d != viewportDrawn_.end() && d->second == drawCount_) {
+                viewportWait_.erase(e.viewport);
+                continue;
+            }
             // Such a window is never the screen's (the band name was drawn
             // over the music studio's menus) [I].
             if (uiOnlyViewports_.count(e.viewport)) continue;
+            // #259: nor is it while its zone comes up. The original draws a
+            // viewport_ui_texture window only into its texture; drawn flat on
+            // the screen, its 1280 x 720 layout showed the main menu's items
+            // huge over black for the frames before the soundcheck zone was
+            // up (back from a song, the save in between). It waits for its
+            // texture; only one never drawn there for 3 s and 90 frames (a
+            // load's long frame is not a wait) falls back to the screen (a
+            // port without that zone). GD07_UI_FIRSTFRAME_LEGACY=1:
+            // on the screen at once, as before.
+            static const bool firstFrameLegacy = SDL_getenv("GD07_UI_FIRSTFRAME_LEGACY") != nullptr;
+            if (!firstFrameLegacy) {
+                ViewportWait& w = viewportWait_[e.viewport];
+                const uint64_t now = SDL_GetTicks();
+                if (w.lastFrame + 1 < drawCount_) w.sinceMs = now, w.frames = 0;  // not met last frame: a new wait
+                if (w.lastFrame != drawCount_) ++w.frames;
+                w.lastFrame = drawCount_;
+                if (now - w.sinceMs < 3000 || w.frames < 90) continue;
+            }
         }
         const Element& p = e.parent ? *e.parent : *root_;
         // Composition [C 0x8221BF88]: the parent's child_anchor, pos scaled by the parent.

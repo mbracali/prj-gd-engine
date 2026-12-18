@@ -379,6 +379,12 @@ private:
     std::unordered_set<uint32_t> uiOnlyViewports_;  // CreateViewport has_ui_only of a non-UI-texture style
     uint32_t drawOnly_ = 0;  // drawViewport's viewport (0: the screen pass)
     std::unordered_map<uint32_t, uint64_t> viewportDrawn_;  // viewport -> the frame drawViewport drew it in
+    // #259: a texture viewport's window waiting for its texture (the zone not
+    // up yet): since when (ms) and the last screen frame it was met in.
+    struct ViewportWait {
+        uint64_t sinceMs = 0, lastFrame = 0, frames = 0;
+    };
+    std::unordered_map<uint32_t, ViewportWait> viewportWait_;
     // GD07_ALIAS_LEGACY=1: aliases outlive their element (resolved by id).
     bool aliasLegacy_ = [] {
         const char* v = SDL_getenv("GD07_ALIAS_LEGACY");
