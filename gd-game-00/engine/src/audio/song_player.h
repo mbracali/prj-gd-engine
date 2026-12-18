@@ -42,6 +42,8 @@ public:
     void setStartOffset(double seconds);
 
     void setPartGain(Part p, float gain);
+    // The whammy: the part's stem bent by `semitones` (<= 0; 0 = none), gliding.
+    void setPartBend(Part p, float semitones);
     void setVolume(float v);  // 0..1
 
     struct Impl;

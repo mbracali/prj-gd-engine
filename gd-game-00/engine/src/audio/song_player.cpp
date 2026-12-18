@@ -7,10 +7,13 @@
 
 #include <algorithm>
 #include <atomic>
+#include <cmath>
 #include <mutex>
 #include <thread>
 #include <vector>
 
+#include "app/registry.h"
+#include "audio/pitch_bend.h"
 #include "gd/core/audio/output.h"
 #include "settings/settings.h"
 
@@ -262,6 +265,50 @@ void SongPlayer::setPartGain(Part p, float gain) {
     if (impl_->stems) impl_->stems->setPartGain(p, gain);
 }
 
+void SongPlayer::setPartBend(Part p, float semitones) {
+    if (impl_->stems) impl_->stems->setPartBend(p, semitones);
+}
+
 void SongPlayer::setVolume(float v) { impl_->volume = std::clamp(v, 0.f, 1.f); }
+
+namespace {
+// The whammy's bend: a 440 Hz tone bent a semitone down plays at ~415 Hz,
+// without clicks, and back at 0 it is the dry signal again, sample for sample.
+SelfTest tPitchBend("audio: whammy pitch bend (delay-line shifter)", [] {
+    constexpr int kRate = 48000;
+    PitchBend b;
+    b.setRate(kRate);
+    std::vector<float> buf(2 * 256);
+    long long t = 0;
+    auto block = [&](float semis, std::vector<float>& out) {
+        for (int i = 0; i < 256; ++i) {
+            const float x = std::sin(2 * 3.14159265f * 440.f * float(t + i) / kRate);
+            buf[size_t(2 * i)] = buf[size_t(2 * i + 1)] = x;
+        }
+        b.process(buf.data(), 256, semis);
+        for (int i = 0; i < 256; ++i) out.push_back(buf[size_t(2 * i)]);
+        t += 256;
+    };
+    std::vector<float> out;
+    for (int k = 0; k < 40; ++k) block(0, out);
+    bool ok = !b.busy();
+    out.clear();
+    for (int k = 0; k < 200; ++k) block(-1.f, out);  // ~1 s bent
+    ok = ok && b.busy();
+    // The pitch: upward zero crossings over the last 0.5 s.
+    int cross = 0;
+    for (size_t i = out.size() - kRate / 2; i < out.size(); ++i) cross += out[i - 1] < 0 && out[i] >= 0;
+    const float hz = float(cross) * 2;
+    ok = ok && hz > 405 && hz < 425;
+    float jump = 0;
+    for (size_t i = 1; i < out.size(); ++i) jump = std::max(jump, std::fabs(out[i] - out[i - 1]));
+    out.clear();
+    for (int k = 0; k < 40; ++k) block(0, out);  // back
+    for (size_t i = 1; i < out.size(); ++i) jump = std::max(jump, std::fabs(out[i] - out[i - 1]));
+    ok = ok && jump < 0.15f && !b.busy();
+    const float x = std::sin(2 * 3.14159265f * 440.f * float(t - 1) / kRate);
+    return ok && std::fabs(out.back() - x) < 1e-4f;
+});
+}  // namespace
 
 }  // namespace gd00

@@ -90,6 +90,9 @@ class SongStems : public SongAudio {
 public:
     // 0..1, applied smoothly by the implementation (no clicks). Thread-safe.
     virtual void setPartGain(Part p, float gain) = 0;
+    // The whammy: bends the part's stem by `semitones` (<= 0), gliding, in
+    // time with the song (audio/pitch_bend.h). Thread-safe. 0: no bend.
+    virtual void setPartBend(Part p, float semitones) { (void)p, (void)semitones; }
     // True when the song has a separate stem for this part.
     virtual bool hasStem(Part p) const = 0;
 };

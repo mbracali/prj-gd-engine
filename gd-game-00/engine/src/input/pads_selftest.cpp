@@ -101,6 +101,24 @@ SelfTest tGamepadFrets("pads: a gamepad's bound frets drive the menus, helpers w
     return ok;
 });
 
+// Five frets held at once on the keyboard (1..5, the Shift whammy too): all down.
+SelfTest tFiveKeys("pads: five keyboard frets held at once", [] {
+    Pads& p = pads();
+    p.reset();
+    std::vector<Pads::Edge> out;
+    p.setMenuInput(false);
+    const C frets[5] = {C::Green, C::Red, C::Yellow, C::Blue, C::Orange};
+    for (SDL_Keycode k : {SDLK_1, SDLK_2, SDLK_3, SDLK_4, SDLK_5, SDLK_LSHIFT}) p.handle(key(k, true), out);
+    bool ok = true;
+    for (C c : frets) ok = ok && p.controlDown(Pads::kKeyboard, c);
+    ok = ok && p.controlValue(Pads::kKeyboard, C::Whammy) > 0.5f;
+    p.handle(key(SDLK_3, false), out);
+    ok = ok && !p.controlDown(Pads::kKeyboard, C::Yellow) && p.controlDown(Pads::kKeyboard, C::Orange);
+    p.setMenuInput(true);
+    p.reset();
+    return ok;
+});
+
 SelfTest tCapture("pads: capture a key into a slot, Esc cancels, it then drives the menu", [] {
     Pads& p = pads();
     p.reset();

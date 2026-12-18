@@ -65,10 +65,11 @@ const std::map<std::string, std::vector<Step>>& walks() {
                           {0.3f, A::Right}, {0.3f, A::Right}, {0.4f, A::Down}}},
         // a song picked (CONFIRM): the play setup opens over the list
         {"songs_pick", {{2.5f, A::Down}, {0.3f, A::Confirm}, {0.6f, A::Confirm}, {1.6f, A::Confirm}}},
-        // a Rock Band song on drums: the play setup's PART to DRUMS, then PLAY (GD00_AUTOPLAY=1 for a bot)
+        // a Rock Band song on drums: the play setup's INSTRUMENT to DRUMS, READY, then PLAY! (GD00_AUTOPLAY=1 for a bot)
         {"play_drums", {{2.5f, A::Down}, {0.3f, A::Confirm}, {0.6f, A::Confirm}, {0.9f, A::Right}, {0.3f, A::Right},
                         {0.3f, A::Right}, {0.3f, A::Right}, {0.6f, A::Down}, {0.4f, A::Confirm}, {2.0f, A::Up},
-                        {0.3f, A::Up}, {0.3f, A::Left}, {0.4f, A::Down}, {0.3f, A::Down}, {0.3f, A::Confirm}}},
+                        {0.3f, A::Up}, {0.3f, A::Up}, {0.3f, A::Up}, {0.3f, A::Left}, {0.4f, A::Down}, {0.3f, A::Down},
+                        {0.3f, A::Down}, {0.3f, A::Down}, {0.3f, A::Confirm}, {0.3f, A::Confirm}}},
         // the list sorted by artist (BLUE)
         {"songs_sort", {{1.0f, A::Down}, {0.3f, A::Confirm}, {0.6f, A::Confirm}, {0.9f, A::Blue}, {0.4f, A::Blue},
                         {0.6f, A::Down}, {0.2f, A::Down}}},
@@ -119,6 +120,38 @@ const std::map<std::string, std::vector<Step>>& walks() {
         // the pause menu's OPTIONS clicked with the mouse
         {"play_pause_click", {{2.5f, A::Down}, {0.3f, A::Confirm}, {0.6f, A::Confirm}, {1.6f, A::Confirm}, {7.0f, A::Back},
                               {0.6f, A::None, 960, 560}}},
+        // the setlist: GREEN (the keyboard's 1) held on three songs (a GH3 song, then two Rock Band
+        // songs), the tray top right / then picked (GREEN tapped): the play setup with the setlist
+        {"setlist_add", {{2.5f, A::Down}, {0.3f, A::Confirm}, {0.6f, A::Confirm}, {0.9f, A::Right}, {0.3f, A::Right},
+                         {0.3f, A::Right}, {0.4f, A::Down}, {0.4f, A::None, -1, -1, SDLK_1}, {0.7f, A::None, -1, -1, SDLK_1, true},
+                         {0.3f, A::Right}, {0.4f, A::Down}, {0.4f, A::None, -1, -1, SDLK_1}, {0.7f, A::None, -1, -1, SDLK_1, true},
+                         {0.3f, A::Down}, {0.4f, A::None, -1, -1, SDLK_1}, {0.7f, A::None, -1, -1, SDLK_1, true}}},
+        {"setlist_play", {{2.5f, A::Down}, {0.3f, A::Confirm}, {0.6f, A::Confirm}, {0.9f, A::Right}, {0.3f, A::Right},
+                          {0.3f, A::Right}, {0.4f, A::Down}, {0.4f, A::None, -1, -1, SDLK_1}, {0.7f, A::None, -1, -1, SDLK_1, true},
+                          {0.3f, A::Right}, {0.4f, A::Down}, {0.4f, A::None, -1, -1, SDLK_1}, {0.7f, A::None, -1, -1, SDLK_1, true},
+                          {0.3f, A::Down}, {0.4f, A::None, -1, -1, SDLK_1}, {0.7f, A::None, -1, -1, SDLK_1, true},
+                          {0.6f, A::Confirm}}},
+        // a Rock Band song picked: the play setup (the cover flies in; GD00_SETUP_PLAYERS=2 for two players)
+        {"setup_players", {{2.5f, A::Down}, {0.3f, A::Confirm}, {0.6f, A::Confirm}, {0.9f, A::Right}, {0.3f, A::Right},
+                           {0.3f, A::Right}, {0.3f, A::Right}, {0.6f, A::Down}, {0.4f, A::Confirm}}},
+        // ... then player 1 READY, ORANGE to player 2's column, up to its INSTRUMENT, changed (Right)
+        {"setup_ready", {{2.5f, A::Down}, {0.3f, A::Confirm}, {0.6f, A::Confirm}, {0.9f, A::Right}, {0.3f, A::Right},
+                         {0.3f, A::Right}, {0.3f, A::Right}, {0.6f, A::Down}, {0.4f, A::Confirm}, {2.0f, A::Confirm},
+                         {0.4f, A::Orange}, {0.3f, A::Up}, {0.2f, A::Up}, {0.2f, A::Up}, {0.2f, A::Up}, {0.3f, A::Right}}},
+        // mouse: player 3's JOIN clicked, then everyone READY (Start per column via the keyboard focus) and PLAY! hovered
+        {"setup_mouse", {{2.5f, A::Down}, {0.3f, A::Confirm}, {0.6f, A::Confirm}, {0.9f, A::Right}, {0.3f, A::Right},
+                         {0.3f, A::Right}, {0.3f, A::Right}, {0.6f, A::Down}, {0.4f, A::Confirm}, {2.0f, A::None, 1450, 560},
+                         {0.6f, A::Start}, {0.3f, A::Orange}, {0.3f, A::Start}, {0.3f, A::Orange}, {0.3f, A::Start}}},
+        // a two-song setlist played through (GD00_PLAY_AUTOSTART=1 GD00_AUTOPLAY=1 GD00_PLAY_SEEK=205):
+        // GREEN tapped every 2 s from the first song's end on (CONTINUE, then UP NEXT starts at once)
+        {"setlist_next", {{2.5f, A::Down}, {0.3f, A::Confirm}, {0.6f, A::Confirm}, {0.9f, A::Right}, {0.3f, A::Right},
+                          {0.3f, A::Right}, {0.3f, A::Right}, {0.6f, A::Down}, {0.4f, A::None, -1, -1, SDLK_1},
+                          {0.7f, A::None, -1, -1, SDLK_1, true}, {0.3f, A::Down}, {0.4f, A::None, -1, -1, SDLK_1},
+                          {0.7f, A::None, -1, -1, SDLK_1, true}, {0.6f, A::Confirm}, {16.0f, A::Confirm}, {2.0f, A::Confirm},
+                          {2.0f, A::Confirm}, {2.0f, A::Confirm}, {2.0f, A::Confirm}, {2.0f, A::Confirm}, {2.0f, A::Confirm}}},
+        // mouse: a row clicked (selected; its + shows), then its + clicked: the song joins the setlist
+        {"setlist_mouse", {{2.5f, A::Down}, {0.3f, A::Confirm}, {0.6f, A::Confirm}, {1.2f, A::None, 600, 481},
+                           {0.5f, A::None, 925, 481}, {0.6f, A::None, 600, 633}, {0.5f, A::None, 925, 633}}},
         {"graphics_mode", {{1.0f, A::Down}, {0.2f, A::Down}, {0.2f, A::Down}, {0.2f, A::Down}, {0.3f, A::Confirm},
                            {0.8f, A::Down}, {0.2f, A::Confirm}, {0.9f, A::Down}, {0.3f, A::Confirm}}},
     };

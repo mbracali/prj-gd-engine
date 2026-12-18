@@ -494,9 +494,9 @@ private:
         leanX_ += leanVX_ * dt, leanY_ += leanVY_ * dt;
     }
 
-    static constexpr float kPush = 0.9f;      // wall speed (units/s) per unit of pointer motion
-    static constexpr float kMaxPush = 240.f;  // the strongest push (units/s); the drift is ~13
-    static constexpr float kLean = 26.f;      // the lean at a screen edge (units)
+    static constexpr float kPush = 0.25f;     // wall speed (units/s) per unit of pointer motion
+    static constexpr float kMaxPush = 60.f;   // the strongest push (units/s); the drift is ~13
+    static constexpr float kLean = 8.f;       // the lean at a screen edge (units)
 
     static Color scale(Color c, float k) { return {c.r * k, c.g * k, c.b * k, c.a}; }
     // warm, sepia-ish dimming

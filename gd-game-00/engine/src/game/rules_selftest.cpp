@@ -62,6 +62,29 @@ SelfTest tStrumHopo("rules: guitar strum, HOPO tap, no double strum", [] {
            check(r->stemOn(), "stem on");
 });
 
+// All five frets at once: a five-note chord (bits 0..4) is hit with all five
+// held, sustained, and missed with four; held as a sustain it keeps scoring.
+SelfTest tFiveChord("rules: a five-note chord (all lanes) hits and sustains", [] {
+    Track t;
+    const uint8_t all = G | R | Y | B | O;
+    t.notes = {note(1.0, all, false, -1, 1.0), note(3.0, all), note(4.0, all)};
+    std::vector<Beat> beats;
+    auto r = PlayRules::make(Part::Guitar, t, beats);
+    run(*r, 0.9, 1.0, all);
+    strum(*r, 1.0, all);
+    run(*r, 1.01, 1.5, all);
+    bool ok = check(r->notes()[0].hitLanes == all, "chord hit") && check(r->notes()[0].sustaining, "sustaining");
+    const int64_t mid = r->stats().score;
+    run(*r, 1.5, 2.1, all);
+    ok = ok && check(r->stats().score > mid, "sustain scores") && check(r->notes()[0].sustainCut < 0, "not cut");
+    strum(*r, 3.0, all);
+    run(*r, 3.01, 3.9, all);
+    strum(*r, 4.0, all & ~O);  // four of five: wrong
+    run(*r, 4.01, 4.3, 0);
+    const PlayStats& s = r->stats();
+    return ok && check(s.hit == 2, "2 hits") && check(r->notes()[2].missed, "4 of 5 frets misses");
+});
+
 SelfTest tOverstrumMiss("rules: guitar overstrum and miss", [] {
     Track t;
     t.notes = {note(1.0, G), note(4.0, B)};

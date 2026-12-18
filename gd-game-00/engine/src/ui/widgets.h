@@ -13,6 +13,7 @@
 #include <functional>
 #include <memory>
 #include <string>
+#include <vector>
 
 #include "app/input.h"
 #include "render/gfx.h"
@@ -90,11 +91,19 @@ struct SongListOptions {
     std::string selectKey;                         // the song selected first (SongInfo::key)
     // The player picked a song (CONFIRM): usually pushes the next screen.
     std::function<void(App&, const SongInfo&)> onPick;
+    // The player built a setlist (GREEN held on songs) and picked it. Empty:
+    // the play setup opens with the setlist (makePlaySetupScreen).
+    std::function<void(App&, const std::vector<SongInfo>&)> onPickSetlist;
 };
 std::unique_ptr<class Screen> makeSongListScreen(App& app, SongListOptions opt);
 
-// Before a song (ui/play_setup.cpp): the player's part and difficulty, then
-// the song itself (ui/gameplay_screen.cpp).
+// Before a song (ui/play_setup.cpp): every player's part, controller and
+// difficulty, READY, then the song itself (ui/gameplay_screen.cpp). A
+// setlist plays its songs in turn (PlaySession::onDone).
 std::unique_ptr<class Screen> makePlaySetupScreen(App& app, const SongInfo& song);
+std::unique_ptr<class Screen> makePlaySetupScreen(App& app, std::vector<SongInfo> setlist);
+// The song list's big cover as a song is picked (canvas rect): the play
+// setup flies that cover from there into its own place (once, for that song).
+void setPickedCover(const std::string& songKey, const Rect& from);
 
 }  // namespace gd00

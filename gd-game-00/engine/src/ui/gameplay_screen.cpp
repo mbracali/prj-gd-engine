@@ -5,8 +5,12 @@
 // III guitar / bass, Rock Band 1 drums), the HUD (score, multiplier, Star
 // Power / Overdrive, rock meter), the pause menu and the results.
 //
-// Star Power / Overdrive on: every note turns the accent orange. At the top
-// multiplier (4x, 6x on bass) the highway takes an orange tint, still see-through.
+// Star Power / Overdrive on: every note turns the accent orange and the
+// highway turns electric blue (lightning and sparks along the rails, a
+// shockwave up the highway as it starts, a doubled blue multiplier badge).
+// At the top multiplier (4x, 6x on bass), the flow state, the highway takes
+// an orange tint instead, still see-through. The far end dissolves into a
+// dark haze (fog()): the notes come out of it.
 //
 // Everything a player sees is attached to their highway (the HUD sits at the
 // strike line's ends), so several highways can share the screen; the
@@ -14,8 +18,10 @@
 // Band (game/band.h: per-player Star Power, saving a failed teammate).
 //
 // Hits: the strike button jumps a little and the gem breaks into a few
-// shards (Rock Band like). Sustains: a straight raised tube that bends only
-// while the whammy moves. HOPOs: the white-topped gem. Drums: the kick is an
+// shards (Rock Band like); a held sustain's button stays up until it ends or
+// is let go. Sustains: a raised tube; the whammy (Guitar Hero 1) swells it
+// with the bar, sends waves up it and bends the part's stem down
+// (SongPlayer::setPartBend). Toasts sit beside the highway. HOPOs: the white-topped gem. Drums: the kick is an
 // orange bar across the highway, with its own target on the strike line.
 //
 // Dev aids: GD00_AUTOPLAY=1 plays perfectly (screenshots).
@@ -56,6 +62,11 @@ constexpr float kStrikeY = 930;  // the strike line (flat highway space)
 constexpr float kLength = 3600;  // the highway's flat length
 constexpr float kHighwayW = 640;
 constexpr float kPi = 3.14159265f;
+constexpr float kFogScreen = 0.30f;  // the far end's fade into the void: this much of the highway's height on screen
+constexpr float kWaveSpeed = 4200;          // a whammy wave up a sustain, flat units / s
+constexpr int kWhamHist = 96;               // the whammy bar's recent positions...
+constexpr float kWhamRate = 120;            // ...sampled this often (0.8 s)
+constexpr float kBendSemis = 1.0f;          // the whammy's pitch bend, bar fully down
 
 // The pause menu's rows.
 enum PauseRow { kResume, kRestart, kOptions, kGamepads, kQuit, kPauseRows };
@@ -63,6 +74,7 @@ const char* const kPauseLabels[kPauseRows] = {"RESUME", "RESTART", "OPTIONS", "G
 
 // The jump of a strike button: up and back down as `k` goes 1 -> 0.
 float jumpCurve(float k) { return k <= 0 ? 0.f : std::sin(kPi * std::sqrt(1 - k)); }
+constexpr float kJumpPeak = 0.75f;  // jumpCurve's top (a held sustain's button stays there)
 
 double aheadFor(Difficulty d) {
     switch (d) {
@@ -141,6 +153,7 @@ public:
             if (phase_ == Phase::Playing) {
                 band_->update(now_, {in});
                 held_ = drums_ ? 0 : in.frets;
+                whammyIn_ = drums_ ? 0 : std::clamp(in.whammy, 0.f, 1.f);
                 if (drums_) drumHits(in.hits);
                 for (const PlayEvent& e : band_->takeEvents(0)) onEvent(e);
                 for (const BandEvent& e : band_->takeBandEvents())
@@ -170,9 +183,22 @@ public:
         kickFlash_ = std::max(0.f, kickFlash_ - dt * 6.f);
         kickBump_ = std::max(0.f, kickBump_ - dt * 5.5f);
         bool sustaining = false;
+        susLanes_ = 0;
         for (size_t i = firstVisible(); i < track_->notes.size() && track_->notes[i].time <= now_ + 0.2; ++i)
-            sustaining = sustaining || rules_->notes()[i].sustaining;
+            if (rules_->notes()[i].sustaining) sustaining = true, susLanes_ |= track_->notes[i].lanes;
+        if (phase_ != Phase::Playing) sustaining = false, susLanes_ = 0;
+        // A held sustain's button jumps and stays up until it ends or is let go.
+        for (int l = 0; l < 5; ++l)
+            if (susLanes_ & (1u << l)) bump_[l] = std::max(bump_[l], kJumpPeak);
         whammyAmt_ = approach(whammyAmt_, sustaining && rules_->whammying() ? 1.f : 0.f, dt, 0.05f);
+        // The whammy on a held sustain: the line swells, and the stem bends down.
+        whammyPos_ = approach(whammyPos_, sustaining ? whammyIn_ : 0.f, dt, 0.03f);
+        for (whamAcc_ += dt; whamAcc_ >= 1.f / kWhamRate; whamAcc_ -= 1.f / kWhamRate) {
+            whamHead_ = (whamHead_ + 1) % kWhamHist;
+            whamHist_[whamHead_] = whammyPos_;
+        }
+        whamAcc_ = std::min(whamAcc_, 1.f);
+        player_.setPartBend(s_.part, sustaining && !drums_ ? -kBendSemis * whammyIn_ : 0.f);
         updateShards(dt, sustaining);
         missFlash_ = std::max(0.f, missFlash_ - dt * 3.f);
         spBurst_ = std::max(0.f, spBurst_ - dt * 1.6f);
@@ -225,7 +251,7 @@ public:
     }
     void resultsChoice(int row) {
         if (row == 0) restart();
-        else quit();
+        else quit(true);
     }
 
     // The mouse on the pause / results menus (only while this screen is on
@@ -302,10 +328,12 @@ public:
         failT_ = 0, shownScore_ = 0, toastT_ = 0, resultsT_ = 0;
         sfx(Sfx::GameStart);
     }
-    void quit() {
-        sfx(Sfx::Back);
+    // next: CONTINUE on the results (the setlist goes on); false for QUIT / Back.
+    void quit(bool next = false) {
+        sfx(next ? Sfx::Select : Sfx::Back);
         player_.stop();
         closing_ = true;
+        if (s_.onDone) s_.onDone(app_, next && !failed_);
     }
     void showResults(bool failed) {
         if (phase_ == Phase::Results) return;
@@ -430,7 +458,7 @@ public:
             case PlayEvent::SpReady: toast(drums_ ? "OVERDRIVE READY!" : "STAR POWER READY!", 1.6f); break;
             case PlayEvent::SpOn:
                 spBurst_ = 1;
-                toast(drums_ ? "OVERDRIVE!" : "STAR POWER!", 1.4f);
+                toast(drums_ ? "OVERDRIVE!" : "STAR POWER!", 1.4f, true);
                 sfx(Sfx::Confirm2);
                 break;
             case PlayEvent::MultUp: multBump_ = 1; break;
@@ -442,7 +470,7 @@ public:
         const int s = rules_->stats().streak;
         if (s > 0 && (s == 50 || (s % 100 == 0))) toast(std::to_string(s) + " NOTE STREAK!", 1.4f);
     }
-    void toast(std::string s, float secs) { toast_ = std::move(s), toastT_ = secs, toastLen_ = secs; }
+    void toast(std::string s, float secs, bool sp = false) { toast_ = std::move(s), toastT_ = secs, toastLen_ = secs, toastSp_ = sp; }
 
     // ------------------------------------------------------------ geometry
 
@@ -452,9 +480,11 @@ public:
     double ahead() const { return aheadFor(s_.difficulty); }
     float yOf(double t) const { return kStrikeY - float((t - now_) / ahead()) * kLength; }
     // The tilted highway, scaled (Highway Size) around its near end's centre.
+    // Its depth is flattened after the perspective (z only made w): the far
+    // end, deep in z, would otherwise fall out of the clip volume and cut hard.
     Mat4 tilt() const {
         const float ax = cx(), ay = kStrikeY + 150;
-        return Mat4::translate(ax, ay, 0) * Mat4::scale(scale_, scale_, 1) * Mat4::translate(-ax, -ay, 0) *
+        return Mat4::scale(1, 1, 0) * Mat4::translate(ax, ay, 0) * Mat4::scale(scale_, scale_, 1) * Mat4::translate(-ax, -ay, 0) *
                tiltTransform(cx(), kStrikeY, 0, -1.0f, 1650);
     }
     Vec2 proj(float x, float y) const { return projectPoint(tilt(), x, y); }
@@ -526,6 +556,7 @@ public:
         g.rect(0, 0, W, H, Color(0.025f, 0.022f, 0.02f, 0.86f * a));
         g.glow(W * 0.5f - 500, H * 0.35f, 1000, 400, 200, 300, Color::hex(kOrange, 0.05f * a + 0.10f * accent_ * a), 1.f);
 
+        setupFog();
         drawHighway(g, a);
         drawStrike(g, a);
         drawNotes(g, a);
@@ -537,28 +568,138 @@ public:
         if (phase_ == Phase::Results) drawResults(g, a);
     }
 
-    // A sustain: a straight raised tube lying on the highway (flat units, in
-    // the tilted transform), shaded at its edges with a highlight along it.
-    // `bend` > 0: it waves (the whammy).
-    void tube(Gfx& g, float x, float yt, float yb, float w, Color c, float alpha, float bend) {
-        const Color dark = mix(c, Color(0, 0, 0, 1), 0.55f).alpha(alpha), body = c.alpha(alpha);
-        const Color hi = mix(c, Color(1, 1, 1, 1), 0.65f).alpha(alpha);
-        auto piece = [&](float px, float t, float b) {
-            g.rect(px - w * 0.5f - 3, t, w + 6, b - t, Color(0, 0, 0, 0.35f * alpha));  // its shadow on the highway
+    // A sustain: a raised tube lying on the highway (flat units, in the tilted
+    // transform), shaded at its edges with a highlight along it, fading into
+    // the far end's void. `live` (being held): the whammy swells it with the
+    // bar's position and sends waves up it (Guitar Hero 1), the bar's recent
+    // travel running up the line.
+    void tube(Gfx& g, float x, float yt, float yb, float w0, Color c, float alpha, bool live) {
+        auto piece = [&](float px, float t, float b, float w, float al) {
+            const Color dark = mix(c, Color(0, 0, 0, 1), 0.55f).alpha(al), body = c.alpha(al);
+            const Color hi = mix(c, Color(1, 1, 1, 1), 0.65f).alpha(al);
+            g.rect(px - w * 0.5f - 3, t, w + 6, b - t, Color(0, 0, 0, 0.35f * al));  // its shadow on the highway
             g.rectGradientH(px - w * 0.5f, t, w * 0.3f, b - t, dark, hi);
-            g.rectGradientH(px - w * 0.2f, t, w * 0.7f, b - t, hi, body);
+            g.rectGradientH(px - w * 0.2f, t, w * 0.45f, b - t, hi, body);
             g.rectGradientH(px + w * 0.25f, t, w * 0.25f, b - t, body, dark);
-            g.rect(px - w * 0.24f, t, w * 0.1f, b - t, Color(1, 1, 1, 0.55f * alpha));  // the shine
+            g.rect(px - w * 0.24f, t, w * 0.1f, b - t, Color(1, 1, 1, 0.55f * al));  // the shine
         };
-        if (bend <= 0.01f) {
-            piece(x, yt, yb);
+        // Held: it glows (more as the whammy swells it); soft bands, so it fades with the fog.
+        auto halo = [&](float px, float t, float b, float w, float al) {
+            const float hw = 10 + w * 0.5f;
+            const Color gc = c.alpha((0.3f + 0.25f * whammyPos_) * al), z = c.alpha(0);
+            g.rectGradientH(px - w * 0.5f - hw, t, hw, b - t, z, gc);
+            g.rectGradientH(px + w * 0.5f, t, hw, b - t, gc, z);
+        };
+        const bool bending = live && (whammyAmt_ > 0.01f || whammyPos_ > 0.01f);
+        const float step = bending ? 10.f : 60.f;
+        const float far = kStrikeY - kLength;
+        for (int pass = 0; pass < (live ? 2 : 1); ++pass) {  // the tube, then its glow (one additive batch)
+            if (pass == 1) g.setAdditive(true);
+            for (float y = yb; y > yt; y -= step) {
+                const float t = std::max(yt, y - step);
+                const float mid = (y + t) * 0.5f;
+                float al = alpha;
+                if (mid < far + fogLen_) al *= fog(mid);
+                if (al <= 0.003f) continue;
+                float off = 0, w = w0;
+                if (bending) {
+                    // The wave starts at the button and runs up (kWaveSpeed flat units / s).
+                    const float dist = std::max(0.f, kStrikeY - mid);
+                    const float pos = whammyAt(dist / kWaveSpeed);
+                    const float attach = std::clamp(dist / 140.f + 0.15f, 0.f, 1.f);  // stays on its button
+                    w = w0 * (1 + 0.9f * pos * attach);
+                    off = (5 + 16 * pos) * whammyAmt_ * attach * std::sin(dist * 0.016f - t_ * 18.f);
+                }
+                if (pass == 0) piece(x + off, t, y, w, al);
+                else halo(x + off, t, y, w, al);
+            }
+        }
+        g.setAdditive(false);
+    }
+
+    // The whammy bar's position `ago` seconds back (the recent history, 0..1).
+    float whammyAt(float ago) const {
+        const float k = ago * kWhamRate;
+        const int i0 = int(k);
+        if (i0 >= kWhamHist - 1) return 0;
+        const float f = k - float(i0);
+        auto at = [&](int i) { return whamHist_[size_t((whamHead_ - i + kWhamHist) % kWhamHist)]; };
+        return at(i0) + (at(i0 + 1) - at(i0)) * f;
+    }
+
+    // The far end: everything on the highway dissolves into the dark over its
+    // upper kFogScreen on screen (no hard edge); notes emerge out of it.
+    // 0 at the far end .. 1. On screen, not flat: the perspective packs the
+    // far half of the highway into a few rows.
+    float fog(float y) const {
+        const float k = std::clamp(screenFrac(y) / kFogScreen, 0.f, 1.f);
+        return k * k * (3 - 2 * k);
+    }
+    // Where flat `y` shows between the far end (0) and the strike line (1) on screen.
+    float screenFrac(float y) const { return (projectPoint(fogTilt_, cx(), y).y - fogFarY_) / (fogStrikeY_ - fogFarY_); }
+    // Once a frame: the projection, and where (flat) the fade ends (fogLen_).
+    void setupFog() {
+        fogTilt_ = tilt();
+        fogFarY_ = projectPoint(fogTilt_, cx(), kStrikeY - kLength).y;
+        fogStrikeY_ = projectPoint(fogTilt_, cx(), kStrikeY).y;
+        float lo = kStrikeY - kLength, hi = kStrikeY;  // fog(lo) = 0, fog(hi) = 1
+        for (int i = 0; i < 24; ++i) {
+            const float m = (lo + hi) * 0.5f;
+            (screenFrac(m) < kFogScreen ? lo : hi) = m;
+        }
+        fogLen_ = hi - (kStrikeY - kLength);
+    }
+
+    // The highway's scrolling surface (see-through tiles) between flat `top` and `bot`.
+    void surface(Gfx& g, float top, float bot, Color tint) {
+        const float x0 = cx() - kHighwayW * 0.5f;
+        if (!highway_.valid()) {
+            g.rect(x0, top, kHighwayW, bot - top, tint);
             return;
         }
-        const float step = 12;
-        for (float y = yb; y > yt; y -= step) {
-            const float t = std::max(yt, y - step);
-            const float off = bend * 6.f * std::sin((y - kStrikeY) * 0.018f + t_ * 22.f) * std::clamp((kStrikeY - y) / 120.f + 0.3f, 0.f, 1.f);
-            piece(x + off, t, y);
+        const float near = kStrikeY + 150;
+        const float tileH = kHighwayW * float(highway_.h) / float(highway_.w);
+        // Scrolls with the song: a tile's phase from the song time.
+        const float scroll = std::fmod(float(now_ / ahead()) * kLength, tileH);
+        const float u1 = drums_ ? 0.8f : 1.f;  // drums: four of its five lanes, stretched
+        // The first tile edge at or below `bot`.
+        float yb = near + scroll;
+        if (yb > bot) yb -= std::floor((yb - bot) / tileH) * tileH;
+        for (; yb > top; yb -= tileH) {
+            const float yt = yb - tileH;
+            const float t0 = std::max(yt, top), b0 = std::min(yb, bot);
+            if (b0 <= t0) continue;
+            g.image(highway_, x0, t0, kHighwayW, b0 - t0, tint, 0, (t0 - yt) / tileH, u1, (b0 - yt) / tileH);
+        }
+    }
+
+    // Star Power / Overdrive: 0..1 (the flow state's orange gives way to it).
+    float sp() const { return spGlow_; }
+    float flow() const { return accent_ * (1 - spGlow_); }
+
+    static float hash01(uint32_t v) {
+        v ^= v >> 16, v *= 0x7feb352du, v ^= v >> 15, v *= 0x846ca68bu, v ^= v >> 16;
+        return float(v >> 8) / float(1u << 24);
+    }
+
+    // The rails' light between flat `top` and `bot` (soft bands; draw additive):
+    // orange in the flow state; Star Power: wider, pulsing electric blue,
+    // with the highway's sides lit inwards.
+    void railGlow(Gfx& g, float top, float bot, float a) {
+        const float fl = flow(), spk = sp();
+        if (fl < 0.01f && spk < 0.01f) return;
+        const float x0 = cx() - kHighwayW * 0.5f, x1 = x0 + kHighwayW, h = bot - top;
+        auto bands = [&](Color c, float wOut, float wIn, float inA) {
+            const Color z = c.alpha(0);
+            g.rectGradientH(x0 - 10 - wOut, top, wOut, h, z, c);
+            g.rectGradientH(x1 + 10, top, wOut, h, c, z);
+            g.rectGradientH(x0, top, wIn, h, c.alpha(c.a * inA), z);
+            g.rectGradientH(x1 - wIn, top, wIn, h, z, c.alpha(c.a * inA));
+        };
+        if (fl > 0.01f) bands(Color::hex(kOrange, 0.32f * fl * a), 36, 24, 0.6f);
+        if (spk > 0.01f) {
+            const float pulse = 0.75f + 0.25f * std::sin(t_ * 7);
+            bands(Color(0.25f, 0.6f, 1.f, 0.5f * spk * pulse * a), 60, 110, 0.5f);
         }
     }
 
@@ -566,38 +707,48 @@ public:
         g.setTransform(tilt());
         const float x0 = cx() - kHighwayW * 0.5f;
         const float near = kStrikeY + 150, far = kStrikeY - kLength;
-        // See-through, with an orange tint at the top multiplier.
-        Color tint = mix(Color(0.50f, 0.50f, 0.55f, 0.62f), Color(0.95f, 0.50f, 0.16f, 0.62f), accent_);
-        tint = mix(tint, Color(0.85f, 0.55f, 0.25f, 0.62f), spGlow_ * 0.4f);
+        const float fl = flow(), spk = sp();
+        // See-through: orange at the top multiplier, electric blue in Star Power.
+        Color tint = mix(Color(0.50f, 0.50f, 0.55f, 0.62f), Color(0.95f, 0.50f, 0.16f, 0.62f), fl);
+        tint = mix(tint, Color(0.30f, 0.62f, 1.0f, 0.70f), spk);
         tint.a *= a;
-        // A faint backing under the see-through highway: orange at the top multiplier, red on a miss.
-        Color back = mix(Color(0.10f, 0.10f, 0.115f, 0.50f), Color(0.55f, 0.24f, 0.05f, 0.42f), accent_);
+        // A faint backing under it: orange / deep blue, red on a miss.
+        Color back = mix(Color(0.10f, 0.10f, 0.115f, 0.50f), Color(0.55f, 0.24f, 0.05f, 0.42f), fl);
+        back = mix(back, Color(0.04f, 0.13f, 0.34f, 0.62f), spk);
         back = mix(back, Color(0.55f, 0.06f, 0.05f, 0.55f), missFlash_ * 0.6f);
-        g.rect(x0, far, kHighwayW, near - far, back.alpha(a));
-        if (highway_.valid()) {
-            const float tileH = kHighwayW * float(highway_.h) / float(highway_.w);
-            // Scrolls with the song: a tile's phase from the song time.
-            const float scroll = std::fmod(float(now_ / ahead()) * kLength, tileH);
-            const float u1 = drums_ ? 0.8f : 1.f;  // drums: four of its five lanes, stretched
-            for (float yb = near + scroll; yb > far;) {
-                float yt = yb - tileH;
-                float v0 = 0, v1 = 1;
-                float top = std::max(yt, far), bot = std::min(yb, near + 0.f);
-                if (bot > top) {
-                    v0 = (top - yt) / tileH, v1 = (bot - yt) / tileH;
-                    g.image(highway_, x0, top, kHighwayW, bot - top, tint, 0, v0, u1, v1);
-                }
-                yb = yt;
-            }
-        } else {
-            g.rect(x0, far, kHighwayW, near - far, tint);
+        Color rail = mix(Color::hex(kCream, 0.55f), Color::hex(kOrangeHi, 0.95f), fl);
+        rail = mix(rail, Color(0.75f, 0.95f, 1.0f, 0.95f + 0.05f * std::sin(t_ * 9)), spk);
+        // The solid part, then the far end in strips fading into the void.
+        const float fogEnd = far + fogLen_;
+        g.rect(x0, fogEnd, kHighwayW, near - fogEnd, back.alpha(back.a * a));
+        surface(g, fogEnd, near, tint);
+        g.rect(x0 - 10, fogEnd, 10, near - fogEnd, rail.alpha(rail.a * a));
+        g.rect(x0 + kHighwayW, fogEnd, 10, near - fogEnd, rail.alpha(rail.a * a));
+        constexpr int kStrips = 48;
+        for (int k = 0; k < kStrips; ++k) {
+            const float top = far + fogLen_ * float(k) / kStrips, bot = far + fogLen_ * float(k + 1) / kStrips;
+            const float f = fog((top + bot) * 0.5f);
+            if (f <= 0.002f) continue;
+            g.rect(x0, top, kHighwayW, bot - top, back.alpha(back.a * a * f));
+            surface(g, top, bot, tint.alpha(tint.a * f));
+            g.rect(x0 - 10, top, 10, bot - top, rail.alpha(rail.a * a * f));
+            g.rect(x0 + kHighwayW, top, 10, bot - top, rail.alpha(rail.a * a * f));
         }
+        // The rails' light (additive, one batch), fading with the far end too.
+        g.setAdditive(true);
+        railGlow(g, fogEnd, near, a);
+        for (int k = 0; k < kStrips; ++k) {
+            const float top = far + fogLen_ * float(k) / kStrips, bot = far + fogLen_ * float(k + 1) / kStrips;
+            if (const float f = fog((top + bot) * 0.5f); f > 0.002f) railGlow(g, top, bot, a * f);
+        }
+        g.setAdditive(false);
         // Beat lines.
         for (const Beat& b : s_.chart->beats) {
             const float y = yOf(b.time);
             if (y > near) continue;
             if (y < far) break;
-            g.rect(x0, y - (b.bar ? 4 : 2), kHighwayW, b.bar ? 8 : 4, Color::hex(kCream, (b.bar ? 0.30f : 0.12f) * a));
+            Color bc = mix(Color::hex(kCream), Color(0.7f, 0.9f, 1.f, 1), spk);
+            g.rect(x0, y - (b.bar ? 4 : 2), kHighwayW, b.bar ? 8 : 4, bc.alpha((b.bar ? 0.30f : 0.12f) * a * fog(y)));
         }
         // Drum fills asking for Overdrive.
         if (drums_)
@@ -606,21 +757,28 @@ public:
                 const Span& s = track_->fills[f];
                 const float yt = yOf(s.end), yb = yOf(s.start);
                 if (yb < far || yt > near) continue;
-                g.rect(x0, std::max(yt, far), kHighwayW, std::min(yb, near) - std::max(yt, far), Color::hex(kOrange, 0.16f * a));
-                g.rect(x0, yt - 5, kHighwayW, 10, Color::hex(kOrangeHi, 0.8f * a));
+                const float fa = fog(std::max(yt, far + fogLen_ * 0.5f));
+                g.rect(x0, std::max(yt, far), kHighwayW, std::min(yb, near) - std::max(yt, far), Color::hex(kOrange, 0.16f * a * fa));
+                g.rect(x0, yt - 5, kHighwayW, 10, Color::hex(kOrangeHi, 0.8f * a * fog(yt)));
             }
-        // Rails, glowing orange at the top multiplier.
-        const Color rail = mix(Color::hex(kCream, 0.55f), Color::hex(kOrangeHi, 0.95f), std::max(accent_, spGlow_)).alpha(a);
-        g.rect(x0 - 10, far, 10, near - far, rail);
-        g.rect(x0 + kHighwayW, far, 10, near - far, rail);
-        if (accent_ > 0.01f || spGlow_ > 0.01f) {
-            g.setAdditive(true);
-            const Color gl = Color::hex(kOrange, 0.35f * std::max(accent_, spGlow_) * a);
-            g.glow(x0 - 10, far, 10, near - far, 5, 40, gl);
-            g.glow(x0 + kHighwayW, far, 10, near - far, 5, 40, gl);
-            g.setAdditive(false);
+        // The rails' glow: orange in the flow state; Star Power: a brighter,
+        // pulsing electric blue with lightning running along them.
+        g.setAdditive(true);
+        if (spk > 0.01f) {
+            lightning(g, x0 - 5, near, far, spk * a);
+            lightning(g, x0 + kHighwayW + 5, near, far, spk * a);
         }
-        // Sustains: straight raised tubes; they wave only while the whammy moves.
+        // Star Power just on: a shockwave runs up the highway.
+        if (spBurst_ > 0) {
+            const float k = 1 - spBurst_;
+            const float y = kStrikeY - easeOutCubic(k) * (kLength - fogLen_ * 0.5f);
+            const float h = 220 + 400 * k;
+            const Color c = Color(0.55f, 0.85f, 1.f, 0.55f * spBurst_ * a * fog(y));
+            g.rectGradient(x0 - 10, y - h, kHighwayW + 20, h, Color(0.55f, 0.85f, 1.f, 0), c);
+            g.rectGradient(x0 - 10, y, kHighwayW + 20, 60, c, Color(0.55f, 0.85f, 1.f, 0));
+        }
+        g.setAdditive(false);
+        // Sustains: raised tubes; while whammied they swell and wave (Guitar Hero 1).
         for (size_t i = firstVisible(); i < track_->notes.size(); ++i) {
             const Note& n = track_->notes[i];
             if (yOf(n.time) < far) break;
@@ -636,17 +794,44 @@ public:
                 Color c = noteColor(l, n.phrase >= 0, false);
                 if (dead) c = Color(0.35f, 0.33f, 0.31f, 1);
                 const float w = live ? 24 : dead ? 16 : 20;
-                tube(g, laneX(l), yt, yb, w, c, a * (dead ? 0.55f : live ? 1.f : 0.9f), live ? whammyAmt_ : 0.f);
-                if (live) {
-                    g.setAdditive(true);
-                    g.glow(laneX(l) - w * 0.5f, yt, w, yb - yt, 8, 18 + 10 * whammyAmt_, c.alpha(0.35f * a));
-                    g.setAdditive(false);
-                }
+                tube(g, laneX(l), yt, yb, w, c, a * (dead ? 0.55f : live ? 1.f : 0.9f), live);
             }
         }
-        // The far end fades into the dark.
-        g.rectGradient(x0 - 12, far, kHighwayW + 24, 520, Color(0.025f, 0.022f, 0.02f, a), Color(0.025f, 0.022f, 0.02f, 0));
         g.resetTransform();
+        // The void at the far end: a faint haze of light where the highway
+        // dissolves (blue in Star Power), so the notes come out of something.
+        const Vec2 fl0 = proj(x0, far + fogLen_ * 0.25f), fr0 = proj(x0 + kHighwayW, far + fogLen_ * 0.25f);
+        const float hw = (fr0.x - fl0.x) * 0.5f, mx = (fl0.x + fr0.x) * 0.5f;
+        Color haze = mix(mix(Color(0.95f, 0.85f, 0.7f, 1), Color(1.f, 0.55f, 0.2f, 1), fl), Color(0.4f, 0.7f, 1.f, 1), spk);
+        g.setAdditive(true);
+        g.glow(mx - hw * 0.8f, fl0.y - 6, hw * 1.6f, 12, 6, 90 * scale_, haze.alpha((0.07f + 0.06f * spk) * a), 1.f);
+        g.setAdditive(false);
+    }
+
+    // Star Power: a flickering bolt along a rail (flat x), and sparks streaming down it.
+    void lightning(Gfx& g, float x, float near, float far, float a) {
+        const uint32_t seed = uint32_t(t_ * 16) * 2654435761u + uint32_t(x);
+        const float top = far + fogLen_ * 0.3f;
+        constexpr float kSeg = 110;
+        for (int bolt = 0; bolt < 2; ++bolt) {
+            float px = x, py = near - 20;
+            for (int k = 1; py > top; ++k) {
+                const float ny = py - kSeg * (0.7f + 0.6f * hash01(seed + uint32_t(k * 7 + bolt * 977)));
+                const float nx = x + (hash01(seed + uint32_t(k * 13 + bolt * 331)) - 0.5f) * 34;
+                const float f = fog(ny) * a;
+                g.line(px, py, nx, ny, 5, Color(0.35f, 0.7f, 1.f, 0.35f * f));
+                g.line(px, py, nx, ny, 2, Color(0.9f, 0.97f, 1.f, 0.7f * f));
+                px = nx, py = ny;
+            }
+        }
+        // Sparks: running towards the player, faster than the notes.
+        for (int k = 0; k < 9; ++k) {
+            const float len = near - top;
+            const float y = near - std::fmod(float(k) / 9.f * len + (1 - std::fmod(t_ * 0.9f, 1.f)) * len, len);
+            const float f = fog(y) * a;
+            g.rect(x - 4, y - 50, 8, 100, Color(0.6f, 0.88f, 1.f, 0.55f * f));
+            g.rect(x - 2, y - 20, 4, 40, Color(1, 1, 1, 0.8f * f));
+        }
     }
 
     size_t firstVisible() const {
@@ -729,7 +914,10 @@ public:
             if (v.hidden) continue;
             const float y = yOf(n.time);
             if (y > kStrikeY + 140) continue;
-            const float fadeIn = std::clamp((y - far - 120) / 480.f, 0.f, 1.f);
+            // Out of the void: fading in, a little bright as they come.
+            const float fadeIn = fog(y);
+            if (fadeIn <= 0.003f) continue;
+            const float emerge = (1 - fadeIn) * 0.45f;
             const bool phrase = n.phrase >= 0;
             const float na = a * fadeIn * (v.missed ? 0.6f : 1.f);
             if (drums_) {
@@ -756,7 +944,7 @@ public:
             if (v.hitLanes) continue;
             for (int l = 0; l < 5; ++l) {
                 if (!(n.lanes & (1u << l))) continue;
-                Color c = noteColor(l, phrase, false);
+                Color c = mix(noteColor(l, phrase, false), Color(1, 1, 1, 1), emerge);
                 if (v.missed) c = Color(0.3f, 0.28f, 0.27f, 1);
                 if (n.hopo) {
                     // A HOPO (Guitar Hero III): a smaller gem with a white top.
@@ -808,15 +996,16 @@ public:
                 float sw;
                 billboard(laneX(l), kStrikeY, laneW(), at, sw);
                 const Color c = spGlow_ > 0.5f ? Color::hex(kOrangeHi) : laneColor(l);
-                g.glow(at.x - sw * 0.3f, at.y - sw * 0.14f, sw * 0.6f, sw * 0.12f, sw * 0.06f, sw * (0.16f + 0.04f * std::sin(t_ * 30)), c.alpha(0.4f * a), 1.f);
+                const float lift = jumpCurve(bump_[l]) * sw * 0.14f;
+                g.glow(at.x - sw * 0.3f, at.y - sw * 0.14f - lift, sw * 0.6f, sw * 0.12f, sw * 0.06f, sw * (0.16f + 0.04f * std::sin(t_ * 30)), c.alpha(0.4f * a), 1.f);
             }
         }
         if (spBurst_ > 0) {
-            // Star Power on: a ring over the strike line, inside the highway.
+            // Star Power on: an electric ring over the strike line, inside the highway.
             const Vec2 l = proj(cx() - kHighwayW * 0.5f, kStrikeY), r = proj(cx() + kHighwayW * 0.5f, kStrikeY);
             const float hw = (r.x - l.x) * 0.5f * (0.4f + 0.7f * (1 - spBurst_));
             const float mx = (l.x + r.x) * 0.5f;
-            g.glow(mx - hw, l.y - hw * 0.12f, 2 * hw, hw * 0.24f, hw * 0.1f, 50 * scale_, Color::hex(kOrange, 0.45f * spBurst_ * a));
+            g.glow(mx - hw, l.y - hw * 0.12f, 2 * hw, hw * 0.24f, hw * 0.1f, 50 * scale_, Color(0.45f, 0.8f, 1.f, 0.6f * spBurst_ * a));
         }
         g.setAdditive(false);
         // The shards.
@@ -845,7 +1034,8 @@ public:
         const float mr = 30 * hs * (1 + 0.12f * multBump_);
         const float mx = xr - 32 * hs, my = sl.y - 36 * hs;
         const bool top = st.baseMultiplier() >= st.maxMultiplier;
-        const Color ring = st.active ? Color::hex(kOrange) : top ? Color::hex(kOrangeHi) : Color::hex(kCream);
+        const Color kSpBlue(0.45f, 0.82f, 1.f, 1);
+        const Color ring = st.active ? kSpBlue : top ? Color::hex(kOrangeHi) : Color::hex(kCream);
         g.glow(xr - 170 * hs, sl.y - 110 * hs, 160 * hs, 100 * hs, 40 * hs, 40 * hs, Color(0, 0, 0, 0.3f * a), 1.f);
         g.roundRect(mx - mr, my - mr, 2 * mr, 2 * mr, mr, Color(0.05f, 0.045f, 0.04f, 0.92f * a));
         const int segs = 10;
@@ -856,7 +1046,14 @@ public:
             g.roundRect(rx - 3 * hs, ry - 3 * hs, 6 * hs, 6 * hs, 3 * hs, (on ? ring : Color(1, 1, 1, 0.15f)).alpha(a));
         }
         g.roundRectOutline(mx - mr, my - mr, 2 * mr, 2 * mr, mr, 2.5f * hs, ring.alpha(0.8f * a));
-        if (st.active || top) {
+        if (st.active) {
+            // Star Power: doubled, a second ring and an electric glow.
+            const float r2 = mr + 14 * hs;
+            g.roundRectOutline(mx - r2, my - r2, 2 * r2, 2 * r2, r2, 2 * hs, kSpBlue.alpha((0.6f + 0.3f * std::sin(t_ * 8)) * a));
+            g.setAdditive(true);
+            g.glow(mx - mr, my - mr, 2 * mr, 2 * mr, mr, 26 * hs, Color(0.3f, 0.65f, 1.f, 0.5f * a));
+            g.setAdditive(false);
+        } else if (top) {
             g.setAdditive(true);
             g.glow(mx - mr, my - mr, 2 * mr, 2 * mr, mr, 18 * hs, Color::hex(kOrange, 0.35f * a));
             g.setAdditive(false);
@@ -871,7 +1068,7 @@ public:
         std::snprintf(buf, sizeof buf, "%lld", (long long)std::llround(shownScore_));
         f.title.draw(g, buf, xr, sl.y - 84 * hs, ts);
         // The streak, left of the badge.
-        const float sx = mx - mr - 14 * hs;
+        const float sx = mx - mr - 26 * hs;  // clear of the badge's rings
         ts.size = 24 * hs, ts.tracking = 0.02f, ts.color = Color::hex(kCream, 0.9f * a);
         std::snprintf(buf, sizeof buf, "%d", st.streak);
         f.bold.draw(g, buf, sx, my + 4 * hs, ts);
@@ -883,7 +1080,7 @@ public:
         const float ex = sr.x + 16 * hs, qx = ex + bw + 16 * hs;
         g.glow(ex - 8 * hs, by - 8 * hs, qx + bw - ex + 16 * hs, bh + 16 * hs, 10 * hs, 24 * hs, Color(0, 0, 0, 0.45f * a));
         const float e = std::clamp(st.energy, 0.f, 1.f);
-        const Color ec = st.active ? Color::hex(kOrangeHi) : e >= 0.5f ? Color::hex(kOrange) : Color::hex(kOrange, 0.7f);
+        const Color ec = st.active ? kSpBlue : e >= 0.5f ? Color::hex(kOrange) : Color::hex(kOrange, 0.7f);
         for (int k = 0; k < 4; ++k) {
             const float qh = (bh - 3 * 3 * hs) / 4, qy = by + bh - float(k + 1) * qh - float(k) * 3 * hs;
             g.roundRect(ex, qy, bw, qh, 3 * hs, Color(0.05f, 0.045f, 0.04f, 0.92f * a));
@@ -892,7 +1089,7 @@ public:
         }
         if (e >= 0.5f || st.active) {
             g.setAdditive(true);
-            g.glow(ex, by + bh * (1 - e), bw, bh * e, 4 * hs, (12 + 5 * std::sin(t_ * 6)) * hs, Color::hex(kOrange, 0.4f * a));
+            g.glow(ex, by + bh * (1 - e), bw, bh * e, 4 * hs, (12 + 5 * std::sin(t_ * 6)) * hs, st.active ? Color(0.3f, 0.65f, 1.f, 0.5f * a) : Color::hex(kOrange, 0.4f * a));
             g.setAdditive(false);
         }
         g.roundRect(qx, by, bw, bh, 4 * hs, Color(0.05f, 0.045f, 0.04f, 0.92f * a));
@@ -936,16 +1133,19 @@ public:
             }
         }
         if (toastT_ > 0) {
+            // Beside the highway (left of its rail, above the score), never over the notes.
+            const Vec2 at = proj(cx() - kHighwayW * 0.5f - 60, kStrikeY - kLength * 0.12f);
             const float k = std::clamp(toastT_ / 0.25f, 0.f, 1.f) * std::clamp((toastLen_ - toastT_) / 0.12f, 0.f, 1.f);
             TextStyle os;
-            os.align = kCenter | kMiddle, os.size = 40 * hs, os.tracking = 0.04f;
-            const float y = mid.y - 10 * (1 - k);
+            os.align = kRight | kMiddle, os.size = 34 * hs, os.tracking = 0.04f;
+            const float x = std::min(at.x, xr), y = std::min(at.y, sl.y - 150 * hs) - 10 * (1 - k);
+            const bool spToast = toastSp_;
             os.glow = 0.35f;
-            os.color = Color::hex(kOrange, 0.6f * a * k);
-            f.title.draw(g, toast_, mid.x, y, os);
+            os.color = (spToast ? Color(0.3f, 0.65f, 1.f, 1) : Color::hex(kOrange)).alpha(0.6f * a * k);
+            f.title.draw(g, toast_, x, y, os);
             os.glow = 0;
             os.color = Color::hex(kCream, a * k);
-            f.title.draw(g, toast_, mid.x, y, os);
+            f.title.draw(g, toast_, x, y, os);
         }
         if (autoplay_) {
             TextStyle bs;
@@ -1088,6 +1288,13 @@ public:
     // effects
     float flash_[5] = {}, bump_[5] = {};
     float kickBump_ = 0, whammyAmt_ = 0, sparkT_ = 0;
+    Mat4 fogTilt_;
+    float fogFarY_ = 0, fogStrikeY_ = 1, fogLen_ = 1500;  // setupFog()
+    float whammyIn_ = 0, whammyPos_ = 0;  // the bar now (input), smoothed while sustaining
+    float whamHist_[kWhamHist] = {};
+    int whamHead_ = 0;
+    float whamAcc_ = 0;
+    uint8_t susLanes_ = 0;  // lanes of the sustains held now (their buttons stay up)
     std::vector<Shard> shards_;
     uint32_t rng_ = 0x9e3779b9u;
     std::vector<Rect> rowRects_;  // the menu rows drawn this frame (the mouse)
@@ -1097,6 +1304,7 @@ public:
     double shownScore_ = 0;
     std::string toast_;
     float toastT_ = 0, toastLen_ = 1;
+    bool toastSp_ = false;
     int lastCount_ = 0;
 };
 

@@ -21,6 +21,7 @@
 #include <thread>
 
 #include "app/registry.h"
+#include "audio/pitch_bend.h"
 #include "game/chart_build.h"
 #include "game/midi.h"
 #include "gd/core/gh1/reader.h"
@@ -189,6 +190,8 @@ public:
         for (int c = 0; c < nch_; ++c)
             if (part_[size_t(c)] >= 0 && part_[size_t(c)] < int(kParts)) has_[size_t(part_[size_t(c)])] = true;
         step_ = float(1.0 / (std::max(1, rate_) * kRampSec));
+        for (auto& b : bend_) b.setRate(rate_);
+        for (auto& b : bus_) b.assign(size_t(kChunk) * 2, 0.f);
     }
     ~StemsAudio() override {
         std::lock_guard<std::mutex> lk(disc_->m);
@@ -198,6 +201,9 @@ public:
     double duration() const override { return rate_ > 0 ? double(len_) / rate_ : 0; }
     void setPartGain(Part p, float gain) override {
         if (size_t(p) < kParts) target_[size_t(p)].store(std::isfinite(gain) ? std::clamp(gain, 0.f, 1.f) : 1.f);
+    }
+    void setPartBend(Part p, float semitones) override {
+        if (size_t(p) < kParts) bendTo_[size_t(p)].store(std::isfinite(semitones) ? std::clamp(semitones, -12.f, 0.f) : 0.f);
     }
     bool hasStem(Part p) const override { return size_t(p) < kParts && has_[size_t(p)]; }
     int read(float* stereo, int frames) override {
@@ -224,6 +230,9 @@ public:
             }
             float* o = stereo + size_t(done) * 2;
             std::fill_n(o, size_t(n) * 2, 0.f);
+            // A part's stem goes through its own bus (the whammy's bend), then joins the mix.
+            for (size_t p = 0; p < kParts; ++p)
+                if (has_[p]) std::fill_n(bus_[p].begin(), size_t(n) * 2, 0.f);
             for (int c = 0; c < nch_; ++c) {
                 const float l = gl_[size_t(c)], r = gr_[size_t(c)];
                 if (l == 0 && r == 0) continue;
@@ -233,8 +242,15 @@ public:
                     for (int i = 0; i < n; ++i) o[2 * i] += x[i] * l, o[2 * i + 1] += x[i] * r;
                 } else {
                     const float* g = ramp_[size_t(p)].data();
-                    for (int i = 0; i < n; ++i) o[2 * i] += x[i] * g[i] * l, o[2 * i + 1] += x[i] * g[i] * r;
+                    float* b = bus_[size_t(p)].data();
+                    for (int i = 0; i < n; ++i) b[2 * i] += x[i] * g[i] * l, b[2 * i + 1] += x[i] * g[i] * r;
                 }
+            }
+            for (size_t p = 0; p < kParts; ++p) {
+                if (!has_[p]) continue;
+                float* b = bus_[p].data();
+                bend_[p].process(b, n, bendTo_[p].load());
+                for (int i = 0; i < 2 * n; ++i) o[i] += b[i];
             }
             pos_ += uint64_t(n);
             done += n;
@@ -262,6 +278,9 @@ private:
     std::array<std::atomic<float>, kParts> target_{1.f, 1.f, 1.f};
     std::array<float, kParts> cur_{1.f, 1.f, 1.f};
     std::array<bool, kParts> has_{};
+    std::array<std::vector<float>, kParts> bus_;  // a part's stereo, this chunk
+    std::array<PitchBend, kParts> bend_;
+    std::array<std::atomic<float>, kParts> bendTo_{0.f, 0.f, 0.f};
     float step_ = 0;
     int nch_ = 0, rate_ = 0;
     uint64_t len_ = 0, pos_ = 0;
