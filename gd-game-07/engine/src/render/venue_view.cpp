@@ -21,6 +21,7 @@
 #include "data/pak.h"
 #include "data/texture.h"
 #include "render/particles.h"
+#include "render/texture_codec.h"
 
 namespace {
 // Issue #258: GD07_INTRO_RAY_LEGACY=1 restores the main-menu intro as before round 3 (no
@@ -614,6 +615,31 @@ VenueView::InitStep VenueView::initStep(gfx::RenderDevice& dev, const Disc& disc
             if (textures_.count(t.key)) continue;
             std::string err;
             auto levels = t.texLevels();
+            // GD07_VENUE_TEXDUMP=<key hex>:<file.ppm> (development aid, card 256): that texture's level 0 as a
+            // PPM (rgb) and <file>.a.pgm (alpha), with its size, format and means logged.
+            if (const char* td = SDL_getenv("GD07_VENUE_TEXDUMP"); td && !t.levels.empty() && std::strtoul(td, nullptr, 16) == t.key) {
+                std::vector<uint8_t> px;
+                if (gfx::decodeToRgba8(t.format, t.levels[0].data(), t.levels[0].size(), t.width, t.height, px)) {
+                    double m[4] = {0, 0, 0, 0};
+                    for (size_t i = 0; i < px.size(); ++i) m[i & 3] += px[i];
+                    const double n = double(px.size() / 4);
+                    SDL_Log("venue tex %08x %dx%d %s usage %u: mean rgba %.1f %.1f %.1f %.1f", t.key, t.width, t.height, t.sourceFormat.c_str(), unsigned(t.usage),
+                            m[0] / n, m[1] / n, m[2] / n, m[3] / n);
+                    if (const char* c = std::strchr(td, ':')) {
+                        const std::string fn = c + 1;
+                        if (FILE* fp = std::fopen(fn.c_str(), "wb")) {
+                            std::fprintf(fp, "P6\n%d %d\n255\n", t.width, t.height);
+                            for (size_t i = 0; i < px.size(); i += 4) std::fwrite(&px[i], 1, 3, fp);
+                            std::fclose(fp);
+                        }
+                        if (FILE* fp = std::fopen((fn + ".a.pgm").c_str(), "wb")) {
+                            std::fprintf(fp, "P5\n%d %d\n255\n", t.width, t.height);
+                            for (size_t i = 3; i < px.size(); i += 4) std::fwrite(&px[i], 1, 1, fp);
+                            std::fclose(fp);
+                        }
+                    }
+                }
+            }
             const gfx::TextureId id = dev.createTexture(t.desc(), levels.data(), err);
             if (id) textures_[t.key] = Tex{id, t.usage, t.kind == gfx::TexKind::Cube};
         }
@@ -870,6 +896,18 @@ VenueView::InitStep VenueView::build(gfx::RenderDevice& dev, const venue::Venue&
                         for (int q = 0; q < 4; ++q) cs[q] += c4[size_t(q)];
                     char b[64];
                     std::snprintf(b, sizeof b, " vcol %.0f %.0f %.0f %.0f", cs[0] / m.colors.size(), cs[1] / m.colors.size(), cs[2] / m.colors.size(), cs[3] / m.colors.size());
+                    tl += b;
+                }
+                if (!mat->constsA.empty()) {  // card 256: the vertex stage's c0..c3
+                    char b[160];
+                    std::snprintf(b, sizeof b, " vs0-3 %.3f %.3f %.3f %.3f", double(mat->constsA[0][0]), mat->constsA.size() > 1 ? double(mat->constsA[1][0]) : -1.0,
+                                  mat->constsA.size() > 2 ? double(mat->constsA[2][0]) : -1.0, mat->constsA.size() > 3 ? double(mat->constsA[3][0]) : -1.0);
+                    tl += b;
+                }
+                if (!mat->constsB.empty()) {  // card 256: the pixel stage's c0 (the material colour in most templates)
+                    char b[80];
+                    std::snprintf(b, sizeof b, " ps0 %.3f %.3f %.3f %.3f", double(mat->constsB[0][0]), double(mat->constsB[0][1]), double(mat->constsB[0][2]),
+                                  double(mat->constsB[0][3]));
                     tl += b;
                 }
                 SDL_Log("venue mesh: %s blend %u flags 0x%x dc 0x%x tris %u textures %u%s:%s [sector %s node %s]", tn.c_str(), mat->d8, mat->cc, mat->dc, it.count / 3,

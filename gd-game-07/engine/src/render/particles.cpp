@@ -1302,6 +1302,7 @@ void Particles::draw(const venue::CamPose& cam, double ms, bool bloomOnly) {
         float C[4] = {1, 1, 1, 1};  // card 58: the smoke's constant colour (uColor)
         bool premul = false, lowres = false;
         bool vcol = false;  // card 58c: the smoke as texture x vertex colour (round 3)
+        bool glow = false;  // card 256: a candle glow ($add) into the 320x180 buffer
     };
     // Cards 58 / 66 (spec gd07_goth_frame rounds 2-3, card 65): the `blend` smoke (z_goth's BackFog,
     // CrowdFog and LowFog) as the original's smoke shaders into the 320x180 buffer.
@@ -1350,6 +1351,20 @@ void Particles::draw(const venue::CamPose& cam, double ms, bool bloomOnly) {
             b.softEdge = 0.3f;  // depthFade = clamp((scene - particle) x 3.333) [spec round 2]
             b.lowres = sceneDepth && std::max({p.w0, p.w1, p.h0, p.h1}) >= lowresMin;
         }
+        // Card 256 (spec gd07_light_flicker_glow): the large $add glows without a soft edge (z_goth's
+        // Sconce / Small candle glows, 5 x 3 / 3 x 3 m) go into the 320x180 buffer (trace 8, draws
+        // 389-396: SRC_ALPHA + ONE there), coloured texture x vertex colour (the emitter colour and the
+        // colour keys' fade), no gain, burn or light. Same size rule as the smoke (>= GD07_SMOKE_LOWRES
+        // metres). GD07_CANDLE_GLOW_LEGACY=1: as before card 256 (full res, as any $add emitter).
+        static const bool glowLegacy = [] {
+            const char* v = SDL_getenv("GD07_CANDLE_GLOW_LEGACY");
+            return v && *v && *v != '0';
+        }();
+        if (!glowLegacy && !fxLegacy && sceneDepth && p.blend == 1 && p.softEdge <= 0 &&
+            std::max({p.w0, p.w1, p.h0, p.h1}) >= lowresMin) {
+            static const bool fullRes = SDL_getenv("GD07_SMOKE_FULLRES") != nullptr;  // development aid: no 320x180 pass
+            b.glow = true, b.softEdge = 0, b.burn = 0, b.lowres = !fullRes;
+        }
         if (b.vcol) {
             // No depth fade; every $blend emitter to the 320x180 buffer, $add ones stay at full res
             // [spec round 3, 1 and 5].
@@ -1357,7 +1372,7 @@ void Particles::draw(const venue::CamPose& cam, double ms, bool bloomOnly) {
             static const bool fullRes = SDL_getenv("GD07_SMOKE_FULLRES") != nullptr;  // development aid: no 320x180 pass
             b.lowres = bool(sceneDepth) && !fullRes;
         }
-        if (p.lit && lightAt) {
+        if (p.lit && lightAt && !b.glow) {
             lightAt(base, lit);
             if (b.premul) {
                 // C: the light at the emitter (unclamped) x the emitter's `color`; w the largest
@@ -1515,7 +1530,11 @@ void Particles::draw(const venue::CamPose& cam, double ms, bool bloomOnly) {
                 }
                 for (int k = 0; k < 4; ++k) {
                     float v = float((p.color >> (24 - 8 * k)) & 0xFF) * col[k] * (k < 3 ? lit[k] : 1.0f);
-                    if (b.vcol && p.softEdge > 0) {
+                    if (b.glow) {
+                        // Card 256: rgb the emitter colour (x the keys' rgb), alpha the keys' fade alone
+                        // (0 -> 255 -> 255 -> 0; trace 8: 0x34, 0x62, 0xAE, 0xFF).
+                        v = k < 3 ? float((p.color >> (24 - 8 * k)) & 0xFF) * col[k] : 255.0f * col[3];
+                    } else if (b.vcol && p.softEdge > 0) {
                         // Card 58c (BackFog, CrowdFog: the soft-edged puffs): the vertex alpha is the
                         // particlecolor fade alone (0x00 .. 0xFF), the emitter colour's alpha is not in it,
                         // and the rgb is not x the fade [spec round 3, 3].
@@ -1735,7 +1754,7 @@ void Particles::draw(const venue::CamPose& cam, double ms, bool bloomOnly) {
         } u{};
         std::memcpy(u.vp, vp.m, sizeof u.vp);
         u.params[0] = b.alphaCut, u.params[1] = b.burn, u.params[2] = b.blend == 5 ? 1.0f : 0.0f;
-        u.params[3] = b.vcol ? 2.0f : b.premul ? 1.0f : 0.0f;
+        u.params[3] = (b.vcol || b.glow) ? 2.0f : b.premul ? 1.0f : 0.0f;
         std::memcpy(u.color, b.C, sizeof u.color);
         // GD07_SOFT_DEPTH_LEGACY=1: the depth copy read unmirrored (before GD10-066).
         static const bool softLegacy = SDL_getenv("GD07_SOFT_DEPTH_LEGACY") != nullptr;
@@ -1743,7 +1762,7 @@ void Particles::draw(const venue::CamPose& cam, double ms, bool bloomOnly) {
         if (sceneDepth && depthW > 0 && depthH > 0 && b.softEdge > 0 && (!noSoft || low)) {
             u.soft[0] = b.softEdge, u.soft[3] = softLegacy ? 0.0f : 1.0f;
             u.soft[1] = 1.0f / float(low ? kLowW : depthW), u.soft[2] = 1.0f / float(low ? kLowH : depthH);
-        } else if (sceneDepth && low && b.vcol && !SDL_getenv("GD07_SMOKE_NO_LOWTEST")) {  // env: development aid
+        } else if (sceneDepth && low && (b.vcol || b.glow) && !SDL_getenv("GD07_SMOKE_NO_LOWTEST")) {  // env: development aid
             // The 320x180 buffer's depth test against the max-downsampled scene depth [spec round 3, 5].
             u.soft[0] = -1, u.soft[3] = softLegacy ? 0.0f : 1.0f;
             u.soft[1] = 1.0f / float(kLowW), u.soft[2] = 1.0f / float(kLowH);
@@ -1785,7 +1804,10 @@ void Particles::draw(const venue::CamPose& cam, double ms, bool bloomOnly) {
         if (b.lowres) anyLow = true;
         else drawBatch(b, false);
     }
-    if (anyLow && lowResReady()) {
+    // glowPass: card 256 round 2 [spec gd07_light_flicker_glow, glow buffer]: the candle glows in their
+    // own 320x180 buffer (cleared to 0, after the smoke's composite; the same targets reused), the
+    // same blur, composited ONE + ONE: the glow only adds light, its alpha occludes nothing.
+    auto lowPass = [&](const bool glowPass) {
         // Card 58, the 320x180 pass [spec gd07_goth_frame round 2, 3-5]: those emitters drawn into a
         // cleared 320x180 8888 buffer, blurred 7 taps across then down, and blended onto the scene
         // with SRC_ALPHA, 1 - SRC_ALPHA (the buffer's rgb is premultiplied: colour x alpha again).
@@ -1797,7 +1819,7 @@ void Particles::draw(const venue::CamPose& cam, double ms, bool bloomOnly) {
         d.setViewport(0, 0, kLowW, kLowH);
         d.clear(zero, false);
         for (const Batch& b : batches)
-            if (b.lowres) drawBatch(b, true);
+            if (b.lowres && b.glow == glowPass) drawBatch(b, true);
         // 7 taps: offsets 0, +-1.3, +-3.1, +-5.1 texels; weights 0.2821, 0.3235, 0.0349, 0.0006.
         auto blur = [&](gfx::TargetId from, gfx::TargetId to, float dx, float dy) {
             d.setTarget(to);
@@ -1825,6 +1847,7 @@ void Particles::draw(const venue::CamPose& cam, double ms, bool bloomOnly) {
         q.layout = &layout;
         q.vertices = quadVb_;
         q.state.blend = true, q.state.src = gfx::BlendFactor::SrcAlpha, q.state.dst = gfx::BlendFactor::InvSrcAlpha;
+        if (glowPass) q.state.src = gfx::BlendFactor::One, q.state.dst = gfx::BlendFactor::One;
         if (SDL_getenv("GD07_SMOKE_LOWDEBUG")) q.state.src = gfx::BlendFactor::One, q.state.dst = gfx::BlendFactor::Zero;  // development aid: the buffer alone
         q.state.depthTest = false, q.state.depthWrite = false;
         q.textures[0] = d.targetTexture(lowA_);
@@ -1832,6 +1855,13 @@ void Particles::draw(const venue::CamPose& cam, double ms, bool bloomOnly) {
         q.uniforms[0] = {&bu, sizeof bu, 0};
         q.first = 0, q.count = 6;
         d.draw(q);
+    };
+    if (anyLow && lowResReady()) {
+        bool smoke = false, glow = false;
+        for (const Batch& b : batches)
+            if (b.lowres) (b.glow ? glow : smoke) = true;
+        if (smoke) lowPass(false);
+        if (glow) lowPass(true);
     }
 }
 
