@@ -11,6 +11,7 @@
 #include "audio/sound_buss.h"
 
 #include <SDL3/SDL_log.h>
+#include <SDL3/SDL_timer.h>
 
 #include "data/qbkey.h"
 
@@ -90,6 +91,16 @@ void FrontEnd::handle(const InputEvent& e) {
         heldPattern = e.down ? (heldPattern | bit) : (heldPattern & ~bit);
     }
     if (!e.down) return;
+    // The gig board's pointer (#265): a choose while the selection still walks
+    // to the poster under the pointer waits for it (else it chose the poster
+    // focused before); any other press takes the board back from the pointer.
+    if (!gigStepping_ && ui_->gigPosterTarget) {
+        if ((e.action == Action::Confirm || e.action == Action::Fret0) && ui_->gigBoardMenu()) {
+            ui_->gigPosterChoose = true, gigChooseDevice_ = e.player;
+            return;
+        }
+        ui_->gigPosterTarget = 0, ui_->gigPosterChoose = false;
+    }
     ++pad.makes;
     pad.device = e.player;
     // block_menu_input: no menu events until unblock_menu_input (a choose
@@ -289,12 +300,54 @@ void FrontEnd::frame(Canvas& c, double dtMs) {
         states->update();
         vm_->update(vmStep);
         ui_->update(kStepMs);
+        stepGigPoster(kStepMs);
         scene_->update(kStepMs);
         ++steps;
     }
     if (accum_ > kStepMs * 8) accum_ = 0;
     if (!songPlaying && !songOutro && !songVenueBackground) scene_->draw(c);
     ui_->draw(c);
+}
+
+void FrontEnd::stepGigPoster(double dtMs) {
+    // The selection walks to the pointed poster with the board's own presses
+    // (pad_down / pad_up through handle, as the keyboard's), one at a time:
+    // the next when the last has moved menu_gp_current_selection and settled
+    // [I: 100 ms], none when a press moved nothing for 600 ms (a slot the
+    // board's up / down do not reach). Then a waiting choose (port addition, #265).
+    ui::UiSystem& ui = *ui_;
+    if (!ui.gigPosterTarget) return gigSentFrom_ = -1, void();
+    if (!ui.gigBoardMenu()) {
+        ui.gigPosterTarget = 0, ui.gigPosterChoose = false, gigSentFrom_ = -1;
+        return;
+    }
+    const int cur = ui.gigPosterSelection();
+    gigWaitMs_ += dtMs;
+    if (gigSentFrom_ >= 0 && cur == gigSentFrom_) {  // the last press not landed yet
+        if (gigWaitMs_ > 600) {
+            SDL_Log("mouse: gig board slot %d not reached (at %d)", ui.gigPosterTarget, cur);
+            ui.gigPosterTarget = 0, ui.gigPosterChoose = false, gigSentFrom_ = -1;
+        }
+        return;
+    }
+    if (gigSentFrom_ >= 0) gigSentFrom_ = -1, gigWaitMs_ = 0;  // landed: settle first
+    if (gigWaitMs_ < 100) return;
+    gigStepping_ = true;
+    if (cur == ui.gigPosterTarget) {
+        const bool choose = ui.gigPosterChoose;
+        ui.gigPosterTarget = 0, ui.gigPosterChoose = false;
+        if (choose) {
+            SDL_Log("mouse: gig board choose slot %d", cur);
+            handle(InputEvent{Action::Confirm, true, SDL_GetTicksNS(), ControllerMode::Guitar, gigChooseDevice_});
+        }
+    } else {
+        gigSentFrom_ = cur, gigWaitMs_ = 0;
+        const Action a = ui.gigPosterTarget > cur ? Action::Down : Action::Up;
+        SDL_Log("mouse: gig board slot %d -> %d (%s)", cur, ui.gigPosterTarget, a == Action::Down ? "down" : "up");
+        handle(InputEvent{a, true, SDL_GetTicksNS(), ControllerMode::Guitar, 0});
+        handle(InputEvent{a, false, SDL_GetTicksNS(), ControllerMode::Guitar, 0});
+    }
+    gigStepping_ = false;
 }
 
 std::string FrontEnd::flowState() const {

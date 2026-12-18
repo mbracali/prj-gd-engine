@@ -2218,12 +2218,40 @@ bool UiSystem::drawnTextBounds(const std::string& text, float& x0, float& y0, fl
     return false;
 }
 
+Element* UiSystem::gigBoardMenu() const {
+    Element* gp = find(K("gp_selection_menu"));
+    if (!gp || !gp->focused) return nullptr;
+    for (const Element* a = gp; a; a = a->parent)
+        if (a->hidden) return nullptr;
+    // Stage 1 is the board; 2 the zoomed poster with its set list [C script
+    // gig_posters_choose_next: menu_gp_stage 1 -> 2].
+    const qb::Value* st = vm_.global(K("menu_gp_stage"));
+    return st && qs::Vm::number(st, 0) == 1 ? gp : nullptr;
+}
+
+int UiSystem::gigPosterSelection() const {
+    const qb::Value* v = vm_.global(K("menu_gp_current_selection"));
+    return v ? int(qs::Vm::number(v, 0)) : 0;
+}
+
 bool UiSystem::menuAt(float x, float y, bool focus, bool* isList) {
     Element* bestMenu = nullptr;
     int best = -1;
     float bestD = 1e30f;
     const float sx = x, sy = y;
     static const bool pickLegacy = SDL_getenv("GD07_POINTER_BOARD_LEGACY") != nullptr;
+    // The career gig board: the poster mesh under the pointer (#265). A hover
+    // moves the selection there (FrontEnd steps it); a click's choose waits
+    // until it is there. GD07_GIGBOARD_MOUSE_LEGACY=1: no poster hits.
+    static const bool boardLegacy = SDL_getenv("GD07_GIGBOARD_MOUSE_LEGACY") != nullptr;
+    if (!boardLegacy && pointerToPoster && gigBoardMenu()) {
+        const int slot = pointerToPoster(sx, sy);
+        if (slot > 0) {
+            if (isList) *isList = false;
+            if (focus) gigPosterTarget = slot == gigPosterSelection() ? 0 : slot, gigPosterChoose = false;
+            return true;
+        }
+    }
     for (Element* m : focusedElements()) {
         if (!isMenu(*m) || m->hidden) continue;
         // A menu drawn into a texture on a board in the 3D scene: the

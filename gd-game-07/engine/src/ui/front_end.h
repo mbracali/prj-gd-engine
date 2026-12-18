@@ -31,6 +31,8 @@ public:
     ~FrontEnd();
     bool start();
     void handle(const InputEvent& e);
+    // The gig board's pointer: walks the selection to ui().gigPosterTarget (#265).
+    void stepGigPoster(double dtMs);
     void frame(Canvas& c, double dtMs);
     qs::Vm& vm() { return *vm_; }
     ui::UiSystem& ui() { return *ui_; }
@@ -196,6 +198,10 @@ private:
     std::unique_ptr<MenuScene> scene_;  // the menus' 3D background (ui/menu_scene.h)
     double accum_ = 0;
     uint32_t lastFlowState_ = 0;
+    // The gig board pointer's walk (stepGigPoster): the selection a press was sent from (-1: none), ms since, the choosing device.
+    int gigSentFrom_ = -1, gigChooseDevice_ = 0;
+    double gigWaitMs_ = 0;
+    bool gigStepping_ = false;
     bool glitchesDone_ = false;
     // current_time (s) as last seen: a script's change (reset_song_time)
     // sets the song clock [docs/spec/gd07_career_win_flow.md 6].

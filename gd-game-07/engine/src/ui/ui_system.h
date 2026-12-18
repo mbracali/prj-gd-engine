@@ -265,6 +265,23 @@ public:
     // A screen point (1280 x 720) -> the point of a UI-texture viewport's
     // window under it (the menu boards in the 3D scene; MenuScene sets it).
     std::function<bool(uint32_t viewport, float x, float y, float& vx, float& vy)> pointerToViewport;
+    // The career gig board (uistate_gig_posters, #265): its "menu" is
+    // gp_selection_menu, a container with only pad handlers, the posters
+    // being meshes of z_board_room (Gig_poster_small_NN, NN = the slot of
+    // menu_gp_current_selection) [C data: its pad_up / pad_down / pad_choose
+    // handlers; gigposter_creation_numbers]. MenuScene picks the poster
+    // mesh under a screen point (1-based slot, 0: none).
+    std::function<int(float x, float y)> pointerToPoster;
+    // The board while it takes the mouse: gp_selection_menu focused, the
+    // board stage (menu_gp_stage 1), else null.
+    Element* gigBoardMenu() const;
+    // menu_gp_current_selection (0 if unset).
+    int gigPosterSelection() const;
+    // The slot the pointer chose (0: none) and a choose waiting for it:
+    // FrontEnd walks the selection there with the board's own pad_up /
+    // pad_down, one press at a time, then sends the choose (port addition).
+    int gigPosterTarget = 0;
+    bool gigPosterChoose = false;
     // The help bar's item (user_control_container) at (x, y): its text, upper
     // case ("SELECT", "BACK"), or "". `button`: its button ("green", "red",
     // "yellow", "blue", "orange", "strumbar", "start" or ""), `midY` the

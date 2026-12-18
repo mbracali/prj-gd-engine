@@ -45,6 +45,8 @@ public:
     ~MenuScene();
     void addNatives();
     bool pointerToViewport(uint32_t viewport, float x, float y, float& vx, float& vy);
+    // The gig board's poster slot under a screen point (1280 x 720), 0: none (#265).
+    int posterAt(float x, float y);
     // The zones map's current zone (SetPakManCurrentBlock map = zones).
     void setZone(uint32_t zone) { zone_ = zone; }
     // A song plays (its band is the song's; the menus' objects wait).

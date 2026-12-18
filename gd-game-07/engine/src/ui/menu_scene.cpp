@@ -5,6 +5,7 @@
 #include <SDL3/SDL_log.h>
 
 #include <algorithm>
+#include <cctype>
 #include <cstdio>
 #include <cstdlib>
 #include <chrono>
@@ -74,6 +75,7 @@ const qb::Value* field(const qb::Struct& p, uint32_t name) {
 
 MenuScene::MenuScene(const Disc& disc, Globals& globals, qs::Vm& vm, ui::UiSystem& ui) : disc_(disc), globals_(globals), vm_(vm), ui_(ui) {
     ui_.pointerToViewport = [this](uint32_t vp, float x, float y, float& vx, float& vy) { return pointerToViewport(vp, x, y, vx, vy); };
+    ui_.pointerToPoster = [this](float x, float y) { return posterAt(x, y); };
     objects_ = std::make_unique<MenuObjects>(disc_, globals_, vm_, [this](uint32_t name, venue::Vec3& pos, venue::Quat& rot) {
         const venue::Node* n = ensureVenue() ? venue_->node(name) : nullptr;
         if (!n) return false;
@@ -84,6 +86,7 @@ MenuScene::MenuScene(const Disc& disc, Globals& globals, qs::Vm& vm, ui::UiSyste
 
 MenuScene::~MenuScene() {
     ui_.pointerToViewport = nullptr;
+    ui_.pointerToPoster = nullptr;
     dropPending();
     for (auto& [f, v] : discard_) f.wait();
     releaseGpu();
@@ -714,6 +717,37 @@ bool MenuScene::pointerToViewport(uint32_t viewport, float x, float y, float& vx
         return true;
     }
     return false;
+}
+
+int MenuScene::posterAt(float x, float y) {
+    // The gig board's posters (#265): each poster mesh draws its slot's
+    // texture, Gig_poster_small_NN (the ones replace_texture_on_gig_posters
+    // gave art), NN the slot menu_gp_current_selection counts in; a slot is
+    // on the board when gigposter_creation_numbers[NN - 1] names a gig
+    // [C scripts replace_texture_on_gig_posters, gig_posters_choose_next].
+    // The pick is the mesh itself under the current camera (its drawn rect).
+    if (!view_ || !playing_) return 0;
+    const Pose p = pose();
+    const venue::CamPose cam{p.pos, p.rot, p.fov};
+    const qb::Value* gigs = vm_.global(K("gigposter_creation_numbers"));
+    int best = 0;
+    float bestD = 1e30f;
+    for (const auto& [dest, src] : replaced_) {
+        (void)src;
+        std::string n = qbkey::name(dest);
+        for (char& ch : n) ch = char(std::tolower(static_cast<unsigned char>(ch)));
+        const size_t at = n.find("gig_poster_small_");
+        if (at == std::string::npos) continue;
+        const int slot = std::atoi(n.c_str() + at + 17);
+        if (slot <= 0) continue;
+        if (gigs && gigs->arr && (size_t(slot) > gigs->arr->values.size() || qs::Vm::number(&gigs->arr->values[size_t(slot - 1)], 0) == 0)) continue;
+        float u = 0, v = 0;
+        if (!view_->pickTexture(dest, cam, x, y, u, v)) continue;
+        // Overlapping posters: the one hit nearer its middle.
+        const float d = (u - 0.5f) * (u - 0.5f) + (v - 0.5f) * (v - 0.5f);
+        if (d < bestD) bestD = d, best = slot;
+    }
+    return best;
 }
 
 void MenuScene::drawUiViewports(Canvas& c, gfx::RenderDevice& dev) {
