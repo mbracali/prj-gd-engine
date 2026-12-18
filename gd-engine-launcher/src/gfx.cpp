@@ -15,6 +15,8 @@ extern const unsigned char kGdulIconPng[];
 extern const std::size_t kGdulIconPngSize;
 extern const unsigned char kGdulBackdropJpg[];
 extern const std::size_t kGdulBackdropJpgSize;
+extern const unsigned char kTheJamLogoPng[];
+extern const std::size_t kTheJamLogoPngSize;
 extern const unsigned char kFontMetalMania[];
 extern const std::size_t kFontMetalManiaSize;
 extern const unsigned char kFontBarlowRegular[];
@@ -274,6 +276,7 @@ bool Renderer::init(std::string& error) {
 
     icon_ = loadImage(kGdulIconPng, kGdulIconPngSize);
     backdrop_ = loadImage(kGdulBackdropJpg, kGdulBackdropJpgSize);
+    theJam_ = loadImage(kTheJamLogoPng, kTheJamLogoPngSize);
     return true;
 }
 
@@ -281,7 +284,7 @@ void Renderer::shutdown() {
     if (!program_) return;
     for (auto& [key, a] : atlases_) gl.glDeleteTextures(1, &a->tex);
     atlases_.clear();
-    for (Texture* t : {&icon_, &backdrop_})
+    for (Texture* t : {&icon_, &backdrop_, &theJam_})
         if (t->id) gl.glDeleteTextures(1, &t->id), t->id = 0;
     gl.glDeleteTextures(1, &white_);
     gl.glDeleteBuffers(1, &vbo_);

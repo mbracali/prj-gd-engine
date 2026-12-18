@@ -30,7 +30,9 @@ namespace {
 constexpr const char* kTitle = "Guitar Dream Universal Launcher";
 constexpr const char* kWebsite = "https://guitardreamengine.com";
 // Hits that are not a row's buttons or a dialog's.
-constexpr int kHitWebsite = -10, kHitDiscs = -11, kHitUpdates = -12, kHitFullscreen = -13, kHitDreamForge = -14;
+// The folder dialog's answer travels with the file dialog's (picked_), under this id.
+const char* const kFolderPick = "\x02folder";
+constexpr int kHitWebsite = -10, kHitDiscs = -11, kHitUpdates = -12, kHitFullscreen = -13, kHitTheJam = -14;
 const std::string kDot = " \xC2\xB7 ";  // " · "
 
 using namespace palette;
@@ -198,7 +200,7 @@ bool Launcher::init() {
 
     // Development aid: GDUL_SCRIPT="<ms>:<command>[=<argument>];..." runs
     // commands at those times (ms since start): up down left right green red
-    // yellow blue orange, drop=<file> (as if dropped on the window), play=<game id>,
+    // yellow blue orange, drop=<file> (as if dropped on the window), play=<game id>, thejam,
     // shot=<file.bmp> (saves the frame), drag=1|0 (the drop overlay),
     // toast=<text>, updates (the Updates menu), updatecheck (Check for updates), quit.
     if (const char* sc = SDL_getenv("GDUL_SCRIPT")) {
@@ -578,6 +580,14 @@ void Launcher::frame() {
         picked.swap(picked_);
     }
     for (auto& [id, path] : picked) {
+        if (id == kFolderPick && !path.empty() && path[0] != '\x01') {
+            catalog_.setDiscFolder(path);
+            log_.add("disc folder chosen: " + path + " (" + std::to_string(catalog_.discsFound()) + " disc images found)");
+            discsChanged();
+            toast(std::to_string(catalog_.discsFound()) + (catalog_.discsFound() == 1 ? " disc image found in " : " disc images found in ") +
+                  platform::displayName(path) + ".");
+            continue;
+        }
         if (path.empty()) {
             log_.add("load disc for " + id + ": cancelled");
         } else if (path[0] == '\x01') {
@@ -673,6 +683,20 @@ void Launcher::runScript() {
         auto& games = catalog_.games();
         for (size_t i = 0; i < games.size(); ++i)
             if (games[i].id == st.arg) focusRow_ = int(i), focusCol_ = kPlay, activate(int(i), kPlay);
+    } else if (st.cmd == "mouse") {  // the pointer moves to x,y (window points): hover
+        float x = 0, y = 0;
+        if (std::sscanf(st.arg.c_str(), "%f,%f", &x, &y) == 2) {
+            SDL_Event ev{};
+            ev.type = SDL_EVENT_MOUSE_MOTION;
+            ev.motion.windowID = SDL_GetWindowID(window_);
+            ev.motion.x = x, ev.motion.y = y;
+            SDL_PushEvent(&ev);
+        }
+    } else if (st.cmd == "discdir") {  // as if this folder was chosen in the disc folders dialog
+        std::lock_guard<std::mutex> g(pickedLock_);
+        picked_.emplace_back(kFolderPick, st.arg);
+    } else if (st.cmd == "thejam") {  // the header's "Access the preview!" button
+        playTheJam();
     } else if (st.cmd == "songs") {  // dev aid: open the song player for a game (no explorer needed)
         for (Game& g : catalog_.games())
             if (g.id == st.arg) { songsOpen(g); break; }
@@ -829,6 +853,17 @@ void Launcher::handle(const SDL_Event& e) {
             }
             break;
         }
+        if (e.type == SDL_EVENT_MOUSE_MOTION) {
+            // The menu sound when the pointer comes onto another option or
+            // button (owner 12-16): up / down by where it is.
+            const Hit* over = nullptr;
+            for (auto it = hits_.rbegin(); it != hits_.rend() && !over; ++it)
+                if (it->r.contains(mx, my)) over = &*it;
+            if (over && (over->row != hoverRow_ || over->col != hoverCol_))
+                sounds_.play(hoverRow_ != kNoHover && over->r.y + over->r.h / 2 < hoverY_ ? UiSound::Up : UiSound::Down);
+            if (over) hoverRow_ = over->row, hoverCol_ = over->col, hoverY_ = over->r.y + over->r.h / 2;
+            else hoverRow_ = hoverCol_ = kNoHover;
+        }
         if (click && !dialog_.open) {
             if (vThumb_.w > 0 && vThumb_.contains(mx, my)) {
                 vbarDrag_ = true, barDragOff_ = my - vThumb_.y, mouseUsed_ = true;
@@ -843,13 +878,13 @@ void Launcher::handle(const SDL_Event& e) {
             if (!it->r.contains(mx, my)) continue;
             mouseUsed_ = true;
             if (it->row == kHitWebsite || it->row == kHitDiscs || it->row == kHitUpdates || it->row == kHitFullscreen ||
-                it->row == kHitDreamForge) {
+                it->row == kHitTheJam) {
                 if (click && !dialog_.open) {
                     if (it->row == kHitWebsite) openWebsite();
                     else if (it->row == kHitUpdates) updateMenu();
                     else if (it->row == kHitFullscreen) toggleFullscreen();
                     else if (it->row == kHitDiscs) showDiscFolders("Where we look for discs");
-                    // kHitDreamForge: disabled, no action (tooltip "Coming soon!")
+                    else if (it->row == kHitTheJam) playTheJam();
                 }
             } else if (it->row < 0) {
                 dialog_.focus = it->col;
@@ -907,7 +942,8 @@ void Launcher::move(int dRow, int dCol) {
         const int n = int(dialog_.buttons.size());
         const int was = dialog_.focus;
         if (n && dCol) dialog_.focus = std::clamp(dialog_.focus + dCol, 0, n - 1);
-        if (dialog_.focus != was) sounds_.play(UiSound::Move);
+        if (dialog_.focus != was) sounds_.play(dCol > 0 ? UiSound::Down : UiSound::Up);
+        else if (dCol) sounds_.play(UiSound::Oops);
         return;
     }
     mouseUsed_ = false;
@@ -919,7 +955,9 @@ void Launcher::move(int dRow, int dCol) {
         focusCol_ = std::clamp(focusCol_ + dCol, 0, kColumns - 1);
         if (focusCol_ == kMod) focusCol_ = kMod + (dCol > 0 ? 1 : -1);  // skip the disabled Mod column (interior)
     }
-    if (focusRow_ != wasRow || focusCol_ != wasCol) sounds_.play(UiSound::Move);
+    if (focusRow_ != wasRow) sounds_.play(focusRow_ < wasRow ? UiSound::Up : UiSound::Down);
+    else if (focusCol_ != wasCol) sounds_.play(focusCol_ < wasCol ? UiSound::Up : UiSound::Down);
+    else sounds_.play(UiSound::Oops);  // the end of the list
 }
 
 void Launcher::press(Fret f) {
@@ -927,7 +965,7 @@ void Launcher::press(Fret f) {
         if (f == Fret::Green) {
             Button b = dialog_.buttons.empty() ? Button{} : dialog_.buttons[size_t(dialog_.focus)];
             dialog_.open = false;
-            sounds_.play(b.fret == Fret::Red ? UiSound::Back : UiSound::Select);
+            sounds_.play(b.fret == Fret::Red ? UiSound::Back : UiSound::Confirm);
             if (b.action) b.action();
         } else if (f == Fret::Red) {
             // Red: the dialog's red button if it has one, else close it.
@@ -1105,7 +1143,7 @@ void Launcher::addInstantIcon(int row) {
 void Launcher::play(Game& g) {
     log_.add("play " + g.id + " (" + g.title() + " " + g.version + ") with " + g.iso);
     const Uint64 t0 = SDL_GetTicks();
-    sounds_.play(UiSound::Play);
+    sounds_.play(g.id == "gd-game-00" ? UiSound::Important : UiSound::Play);  // The Jam! (preview) / a game
     drawLoading(g);
     // The game's own audio device: the launcher's is released first (after
     // its "play" sound had a moment to ring).
@@ -1117,7 +1155,17 @@ void Launcher::play(Game& g) {
     closeGamepads();
     rememberWindow();
     // Hand the game the discs of other games the player exposed (additive songs).
-    const auto shared = exposedDiscsFor(g);
+    auto shared = exposedDiscsFor(g);
+    if (g.id == "gd-game-00") {
+        // The Jam! plays the songs of every disc the launcher knows (saved or
+        // found in a disc folder), of the games gd-engine-core can read songs
+        // from: Guitar Hero, II, Encore, III and Rock Band (owner 12-16).
+        shared.clear();
+        for (const Game& o : catalog_.games())
+            if (!o.iso.empty() && (o.id == "gd-game-01" || o.id == "gd-game-02" || o.id == "gd-game-03" ||
+                                   o.id == "gd-game-04" || o.id == "gd-game-05"))
+                shared.emplace_back(o.id, o.iso);
+    }
     setExtraDiscs(shared);
     if (!shared.empty()) {
         std::string names;
@@ -1147,7 +1195,7 @@ void Launcher::play(Game& g) {
     lastExit_ = r.started ? r.exitCode : 1;
     if (!r.started) {
         std::fprintf(stderr, "Guitar Dream Universal Launcher: %s did not start: %s\n", g.id.c_str(), r.error.c_str());
-        sounds_.play(UiSound::Error);
+        sounds_.play(UiSound::Bug);
         log_.add("play " + g.id + " failed: " + r.error);
         showDialog("We can't rock this! Sorry...", g.title() + " did not start: " + r.error, {{"OK", Fret::Green, nullptr}});
         return;
@@ -1158,6 +1206,12 @@ void Launcher::play(Game& g) {
     SDL_snprintf(secs, sizeof secs, "%.1f", r.seconds);
     log_.add("back from " + g.id + ": exit code " + std::to_string(r.exitCode) + " after " + secs + " s" +
              (r.unloaded ? " (module unloaded)" : " (module stayed loaded)"));
+    if (r.exitCode == GD_GAME_EXIT_QUIT) {  // the game's window closed (the OS close button): the launcher closes too
+        log_.add(g.id + " closed the window: the launcher closes too");
+        lastExit_ = 0;  // a normal end
+        running_ = false;
+        return;
+    }
     if (r.exitCode == GD_GAME_EXIT_RESTART) {  // Restart Now (GDUL-028): a new Play of the same game
         log_.add("restart " + g.id + " (Restart Now)");
         play(g);
@@ -1183,6 +1237,13 @@ void SDLCALL onPicked(void* user, const char* const* files, int) {
     delete req;
 }
 }  // namespace
+
+void Launcher::pickDiscFolder() {
+    log_.add("disc folder: folder dialog opened");
+    const std::string current = catalog_.discFolder();
+    auto* req = new PickRequest{&pickedLock_, &picked_, kFolderPick};
+    SDL_ShowOpenFolderDialog(&onPicked, req, window_, current.empty() ? nullptr : current.c_str(), false);
+}
 
 void Launcher::pickDisc(Game& g) {
     log_.add("load disc for " + g.id + ": file dialog opened");
@@ -1302,8 +1363,9 @@ void Launcher::showDiscFolders(const std::string& title) {
                            if (focusRow_ >= 0 && focusRow_ < int(catalog_.games().size())) pickDisc(catalog_.games()[size_t(focusRow_)]);
                        }});
 #else
-    body += "\nPut your .iso files in one of these folders, use Load ISO, or drop one on this window.";
+    body += "\nPut your .iso files in one of these folders, choose your own folder, use Load ISO, or drop one on this window.";
     std::vector<Button> buttons;
+    buttons.push_back({"Choose folder", Fret::Orange, [this] { pickDiscFolder(); }});
     const std::string mine = platform::join(platform::saveDir(), "original_isos");
     buttons.push_back({"Open folder", Fret::Yellow, [this, mine] {
                            SDL_CreateDirectory(mine.c_str());
@@ -1323,45 +1385,20 @@ void Launcher::showDiscFolders(const std::string& title) {
                        }});
     buttons.push_back({"OK", Fret::Green, nullptr});
     showDialog(title, body, buttons);
-    dialog_.focus = 2;
+    dialog_.focus = int(buttons.size()) - 1;  // OK
 }
 
 // The menu sounds: the first game whose module gives them (Guitar Hero's,
 // from its disc). Silent while no such disc is known.
 void Launcher::loadSounds() {
     soundsTried_ = true;
-    if (sounds_.count() > 0 && !sounds_.builtIn()) return;
-    sounds_.clear();
-    struct Sink {
-        UiSounds* sounds;
-    } sink{&sounds_};
-    auto add = [](void* user, const char* role, const float* stereo, int frames, int rate) {
-        if (role) static_cast<Sink*>(user)->sounds->add(role, stereo, frames, rate);
-    };
-    // Development aid: GDUL_BUILTIN_SOUNDS=1 uses the built-in ones even with a disc.
-    const bool builtInOnly = SDL_getenv("GDUL_BUILTIN_SOUNDS") != nullptr;
-    for (const Game& g : catalog_.games()) {
-        if (builtInOnly || !g.hasModule || g.iso.empty()) continue;
-        std::string error;
-        const Uint64 t0 = SDL_GetTicks();
-        const int n = fetchUiSounds(window_, context_, g, catalog_.launcherVersion(), log_, add, &sink, error);
-        if (n > 0) {
-            log_.add("menu sounds: " + std::to_string(sounds_.count()) + " from " + g.id + " (" + g.title() + ", " +
-                     g.isoName + ", " + std::to_string(SDL_GetTicks() - t0) + " ms)");
-            sounds_.open();
-            return;
-        }
-        SDL_Log("gdul: menu sounds from %s: %s", g.id.c_str(), error.c_str());
-    }
-    // No such disc: the launcher's own (synthesized, nothing from a game).
-    sounds_.addBuiltIn();
+    // The project's own sound pack, built in: no game disc needed (owner 12-16).
+    log_.add("menu sounds: " + std::to_string(sounds_.load()) + " built in");
     sounds_.open();
-    log_.add("menu sounds: " + std::to_string(sounds_.count()) + " built-in" +
-             (builtInOnly ? " (GDUL_BUILTIN_SOUNDS)" : " (no disc of a game that has them, such as Guitar Hero)"));
 }
 
 void Launcher::discsChanged() {
-    if (sounds_.count() == 0 || sounds_.builtIn()) soundsTried_ = false;
+    sounds_.play(UiSound::LoadData);  // a disc or a disc folder was taken
 }
 
 void Launcher::askQuit() {
@@ -1533,26 +1570,51 @@ void Launcher::drawHeader() {
     gfx_.rect(R(lx + fw, 110, ww, 1.2f), withAlpha(hl ? kCream : kSand, hl ? 0.9f : 0.5f));
     hits_.push_back({link, kHitDiscs, -1});
 
-    drawDreamForge();
+    drawTheJam();
     drawColumnHeaders();
 }
 
-// The disabled "Dream forge engine" button (header, right-aligned). Hovering it
-// shows a "Coming soon!" tooltip; it is never selectable.
-void Launcher::drawDreamForge() {
-    const std::string label = "DREAM FORGE ENGINE";
-    const float px = 14, lw = measure(FontId::SemiBold, px, label, 1.5f);
-    const float w = 18 + 22 + 10 + lw + 18, x = W_ - kMargin - w, y = 118, h = 34;
+// The Jam! (gd-game-00, the project's own game): its logo and "Access the
+// preview!" (header, right-aligned, owner 12-16). It is not a row of the list:
+// a click runs its module straight away, with no disc.
+void Launcher::drawTheJam() {
+    const std::string label = "Access the preview!";
+    const gfx::Color orange = rgb(0xf27a1a);
+    const gfx::Texture logo = gfx_.theJam();
+    const float px = 15, lw = measure(FontId::SemiBold, px, label, 0.6f);
+    const float h = 28, lh = 16, lgw = logo.h > 0 ? lh * float(logo.w) / float(logo.h) : 0;  // logo at half size (owner 12-16)
+    const float w = 10 + lgw + 8 + lw + 14, x = W_ - kMargin - w, y = 120;
     const Rect r = R(x, y, w, h);
     const bool hov = hovering(r);
-    gfx_.rect(r, rgb(0x1c1a20, 0.9f), rgb(0x161418, 0.9f), 10 * s_);
-    gfx_.ring(r, withAlpha(kMuted, hov ? 0.6f : 0.4f), 10 * s_, 1.2f * s_);
-    const Color ic = withAlpha(fretColor(Fret::Yellow), hov ? 0.75f : 0.5f);  // yellow(handyman), dimmed (disabled)
-    icon(gfx::icon::kHandyman, x + 18 + 11, y + h / 2, 22, ic);
-    text(FontId::SemiBold, px, x + 18 + 22 + 10, y + (h - gfx_.lineHeight(FontId::SemiBold, px * s_) / s_) / 2, label,
-         withAlpha(kSand, hov ? 0.8f : 0.55f), 1.5f);
-    if (hov) tooltip_ = "Coming soon!", tooltipAt_ = r;
-    hits_.push_back({r, kHitDreamForge, -1});
+    if (hov) gfx_.glow(r, withAlpha(orange, 0.35f), 8 * s_, 12 * s_);
+    gfx_.rect(r, rgb(0x241c18, 0.95f), rgb(0x161210, 0.95f), 8 * s_);
+    gfx_.ring(r, withAlpha(orange, hov ? 0.95f : 0.55f), 8 * s_, (hov ? 1.6f : 1.2f) * s_);
+    if (logo.id) gfx_.image(logo, R(x + 10, y + (h - lh) / 2, lgw, lh));
+    text(FontId::SemiBold, px, x + 10 + lgw + 8, y + (h - gfx_.lineHeight(FontId::SemiBold, px * s_) / s_) / 2, label,
+         hov ? kCream : withAlpha(kCream, 0.85f), 0.6f);
+    hits_.push_back({r, kHitTheJam, -1});
+}
+
+void Launcher::playTheJam() {
+    Game g;
+    g.id = "gd-game-00";
+    g.name = "The Jam!";
+    g.nick = "The Jam";  // "Welcome back from The Jam!" (the toast adds the "!")
+    g.version = "preview";
+    g.ready = true;
+#ifdef __ANDROID__
+    g.modulePath = platform::nativeLibDir() + "libgd-game-00" + platform::kModuleExt;
+#else
+    g.modulePath = platform::join(catalog_.modulesDir(), "gd-game-00/gd-game-00" + std::string(platform::kModuleExt));
+#endif
+    g.hasModule = platform::isFile(g.modulePath);
+    if (!g.hasModule) {
+        log_.add("the-jam: no module at " + g.modulePath);
+        sounds_.play(UiSound::Error);
+        showDialog("The Jam! preview", "This launcher build does not carry The Jam! preview yet.", {{"OK", Fret::Green, nullptr}});
+        return;
+    }
+    play(g);
 }
 
 // The table's column headers and the rule under the header (owner 11-22 §2).
@@ -1725,8 +1787,9 @@ void Launcher::drawRow(int index, float y) {
     // Load ISO — album when a disc is set (grey), disc_full when not (yellow for
     // every not-found game).
     const Rect loadR = R(lColCx_[kLoad] + dx - 23, cy - 23, 46, 46);
-    drawIconButton(loadR, hasIso ? gfx::icon::kAlbum : gfx::icon::kDiscFull, fretColor(Fret::Yellow),
-                   focused && focusCol_ == kLoad, !hasIso /* coloured when no disc */, index, kLoad);
+    // Always looks usable (it always is, owner 12-16): yellow with no disc, sand with one.
+    drawIconButton(loadR, hasIso ? gfx::icon::kAlbum : gfx::icon::kDiscFull, hasIso ? kSand : fretColor(Fret::Yellow),
+                   focused && focusCol_ == kLoad, true, index, kLoad);
 }
 
 // An icon-only button for a row column. `tint` is its colour when enabled.

@@ -50,6 +50,10 @@ public:
     // the saved settings, and looks for disc images.
     void load();
     void rescanDiscs();
+    // The player's own disc folder (config.txt discdir=, Choose folder in the
+    // disc folders dialog): looked at first. "" forgets it.
+    void setDiscFolder(const std::string& dir);
+    std::string discFolder() const;
 
     std::vector<Game>& games() { return games_; }
     const std::vector<Game>& games() const { return games_; }
@@ -79,6 +83,8 @@ public:
     const std::string& runningApp() const { return runningApp_; }
     const std::string& originalApp() const { return originalApp_; }
     std::string launcherVersion() const { return launcherVersion_; }
+    // Where the games' modules are (gd-engine-games/<id>/<id>.<ext>).
+    const std::string& modulesDir() const { return modulesDir_; }
     std::string gamesYaml() const { return gamesYaml_; }
     std::string configPath() const;
     int discsFound() const { return discsFound_; }
@@ -86,6 +92,7 @@ public:
 private:
     void readConfig();
     void writeConfig();
+    void applyDiscFolder();  // puts discdir= first in discDirs_ (or removes it)
     std::vector<Game> games_;
     std::vector<std::string> discDirs_;
     std::vector<DiscDir> discDirInfo_;

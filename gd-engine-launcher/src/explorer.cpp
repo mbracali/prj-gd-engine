@@ -359,7 +359,7 @@ void Launcher::exploreSongTogglePause() {
     ex.songPaused = !ex.songPaused;
     if (ex.songPaused) SDL_PauseAudioStreamDevice(ex.songStream);
     else SDL_ResumeAudioStreamDevice(ex.songStream);
-    sounds_.play(UiSound::Move);
+    sounds_.play(UiSound::Select);
 }
 
 void Launcher::exploreSongTogglePart(int part) {
@@ -370,7 +370,7 @@ void Launcher::exploreSongTogglePart(int part) {
         const GdSongs* api = ex.songSession.api();
         if (api && GD_SONGS_HAS(api, set_part)) api->set_part(api->self, part, ex.songParts[size_t(part)].on ? 1 : 0);
     }
-    sounds_.play(UiSound::Move);
+    sounds_.play(UiSound::Select);
 }
 
 // Seek the song to `frame` (W12F-22: the progress bar, Left / Right, the
@@ -438,7 +438,7 @@ void Launcher::exploreSongSeekBy(double seconds) {
     ex.seekPendingFrame = std::clamp(from + seconds * rate, 0.0, double(std::max(0, ex.songTotalFrames)));
     ex.seekPending = true;
     ex.seekPendingAt = now_;
-    sounds_.play(UiSound::Move);
+    sounds_.play(seconds < 0 ? UiSound::Up : UiSound::Down);
 }
 
 void Launcher::exploreSongSeekCommit(bool now) {
@@ -524,7 +524,7 @@ void Launcher::exploreFilter() {
 void Launcher::exploreCursor(int row) {
     Explore& ex = *explore_;
     if (row < 0 || row >= int(ex.rows.size())) return;
-    if (row != ex.cursor) sounds_.play(UiSound::Move);
+    if (row != ex.cursor) sounds_.play(row < ex.cursor ? UiSound::Up : UiSound::Down);
     ex.cursor = row;
     ex.mouseScrolled = false;
     const int item = ex.rows[size_t(row)];
@@ -660,7 +660,7 @@ void Launcher::exploreSetLight(float light, bool step) {
         return;
     }
     if (std::fabs(light - exploreLight_) < 0.001f) {
-        if (step) sounds_.play(UiSound::Error);  // at the end of the range
+        if (step) sounds_.play(UiSound::Oops);  // at the end of the range
         return;
     }
     exploreLight_ = light;
@@ -668,7 +668,7 @@ void Launcher::exploreSetLight(float light, bool step) {
         const GdExplorer* api = ex->session.api();
         if (api && GD_EXPLORER_HAS(api, set_brightness)) api->set_brightness(api->self, exploreLight_);
         if (step) {
-            sounds_.play(UiSound::Move);
+            sounds_.play(UiSound::Select);
             toast("Light " + std::to_string(int(std::lround(exploreLight_ * 100))) + "%");
         }
         log_.add("explore " + ex->gameId + ": light " + std::to_string(int(std::lround(exploreLight_ * 100))) + "%");

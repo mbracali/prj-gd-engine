@@ -80,6 +80,8 @@ std::vector<SongInfo> loadSongs(const GameData& data) {
         s.id = entry.children[0].s;
         if (const DataNode* n = entry.find("name")) s.name = n->textAt(1);
         if (const DataNode* a = entry.find("artist")) s.artist = a->textAt(1);
+        if (const DataNode* a = entry.find("album_name"); a && a->children.size() >= 2) s.album = a->textAt(1);
+        if (const DataNode* y = entry.find("year_released"); y && y->children.size() >= 2) s.year = y->intAt(1);
         s.audio = std::move(*audio);
         s.coopAudio = readAudio(entry.find("song_coop"));
         if (const DataNode* sp = valueList(entry.find("practice_speeds")))

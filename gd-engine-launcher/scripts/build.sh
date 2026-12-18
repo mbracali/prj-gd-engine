@@ -165,6 +165,11 @@ module_systems_05="linux steamdeck windows macos android"
 module_systems_06="linux steamdeck windows macos android"
 module_systems_07="linux steamdeck windows macos android"
 module_systems_10="linux steamdeck windows macos android"
+# gd-game-00 (The Jam!): a preview opened by the header's "Access the
+# preview!" button, not a row of the list (not ready_to_play). No Android yet:
+# its res/ would have to go into the APK's assets (the button then says the
+# build does not carry it).
+module_systems_00="linux steamdeck windows macos"
 
 # module_inputs_hash <NN>: what a module takes from the launcher besides its
 # game's sources (the module SDK, modules/gdNN/); a module is reused only when
@@ -573,6 +578,28 @@ build_module_05() {
 
 # gd-game-03 (Guitar Hero Encore: Rocks the 80s, PS2): gd02's engine with
 # the PS2 decoders; no FFmpeg (its own MPEG-2 / ADPCM decoders).
+# gd-game-00 (The Jam!, the project's own game): the module and its res/
+# (fonts, logo) next to it; it reads GdHost::game_dir/res.
+build_module_00() {
+  local os="$1" work="$2" dest="$3" engine="$repo/gd-game-00/engine"
+  # shellcheck disable=SC2046
+  cmake -S "$engine" -B "$work" -G Ninja -DCMAKE_BUILD_TYPE=Release -DGD00_MODULE=ON $(cmake_args "$os")
+  cmake --build "$work" --target gd00_module
+  mkdir -p "$dest/licenses"
+  case "$os" in
+    windows)
+      cp "$work/gd-game-00.dll" "$dest/"
+      (. "$repo/gd-game-03/engine/build_common.sh"; ship_winpthread "$dest" "$dest/licenses") ;;
+    macos) cp "$work/gd-game-00.dylib" "$dest/" && macos_fix_module "$dest" ;;
+    *) cp "$work/gd-game-00.so" "$dest/" ;;
+  esac
+  ship_core_runtime "$os" "$work" "$dest"
+  rm -rf "$dest/res" && cp -R "$engine/res" "$dest/res"
+  cp "$engine/res/fonts/"OFL-*.txt "$engine/res/fonts/LICENSE-MaterialIcons.txt" "$dest/licenses/"
+  cp "$engine/third_party/stb/README.md" "$dest/licenses/stb_truetype-README.md"
+  cp "$repo/gd-game-00/README.md" "$dest/README.md"
+}
+
 build_module_03() {
   local os="$1" work="$2" dest="$3" engine="$repo/gd-game-03/engine" sdl_arg="" deck=""
   [ "$os" = steamdeck ] && deck="-DGD03_STEAM_DECK=ON"
@@ -1083,6 +1110,19 @@ build_os() {
     fi
     entries+=("$id|$ver|$mod|$built_at|$reused|$ihash")
   done
+
+  # The Jam! (gd-game-00): the header button's preview, built on every system
+  # that has it (not ready_to_play, so not in the loop above nor the manifest).
+  case " $module_systems_00 " in
+    *" $os "*)
+      if [ -z "$only_games" ] || case " $only_games " in *" 00 "*) true ;; *) false ;; esac; then
+        step "$os-gd-game-00" "gd-game-00 (The Jam! preview): building the module" \
+          build_module_00 "$os" "$work/gd-game-00" "$stage/gd-engine-games/gd-game-00" || return 1
+        say "${G}gd-game-00: The Jam! preview built ($(warnings_in "$logs/$os-gd-game-00.log") compiler warnings)${N}"
+      else
+        say "${Y}gd-game-00: --only skipped The Jam! preview (the button will say it is missing)${N}"
+      fi ;;
+  esac
 
   # Root: platform libraries, licences, manual, README.
   case "$os" in

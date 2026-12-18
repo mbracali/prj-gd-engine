@@ -93,6 +93,7 @@ public:
 
     Texture icon() const { return icon_; }
     Texture backdrop() const { return backdrop_; }
+    Texture theJam() const { return theJam_; }  // The Jam!'s logo (gd-game-00)
 
     // Development aid: the frame as RGBA rows, top row first.
     std::vector<uint8_t> readPixels(int w, int h);
@@ -116,7 +117,7 @@ private:
     int w_ = 0, h_ = 0;
     std::vector<Vertex> verts_;
     std::map<std::pair<int, int>, std::unique_ptr<Atlas>> atlases_;
-    Texture icon_, backdrop_;
+    Texture icon_, backdrop_, theJam_;
 };
 
 // Reads [x, y, w, h] (GL coordinates, origin bottom-left) of the default
