@@ -158,8 +158,7 @@ std::vector<DrumStep> planDrummer(const Globals& g, const Chart& chart, double s
         i += span;
     }
 
-    // Card 257 [spec]: the window's first hit among notes lo..hi (-1: none),
-    // and its distinct hit times k (2 when it counts 4 and one slot holds 8).
+    // Card 257 [spec]: the window's first hit among notes lo..hi (-1: none).
     const bool legacy = drumSyncLegacy();
     auto firstHit = [&](int32_t a, int32_t b, int lo, int hi) {
         int32_t t = -1;
@@ -167,14 +166,30 @@ std::vector<DrumStep> planDrummer(const Globals& g, const Chart& chart, double s
             if (e.time >= a && e.time < b && e.note >= lo && e.note <= hi && (t < 0 || e.time < t)) t = e.time;
         return t;
     };
+    // k [spec]: from the window's first non-kick hit (74-83), +1 for each
+    // later non-kick hit at a strictly later time, stopping at the first one
+    // sharing the current time (a chord) or at the window's end; a window
+    // opening on a chord gives 0. k = 4 with one pad (73-83) on exactly 8
+    // hits gives 2.
     auto hitSlots = [&](int32_t a, int32_t b) {
         std::vector<int32_t> times;
         for (const ChartEvent& e : chart.drums)
-            if (e.time >= a && e.time < b && drumCountIndex(e.note) >= 0) times.push_back(e.time);
+            if (e.time >= a && e.time < b && e.note >= 74 && e.note <= 83) times.push_back(e.time);
         std::sort(times.begin(), times.end());
-        const int k = int(std::unique(times.begin(), times.end()) - times.begin());
+        int k = 0;
+        for (size_t i = 1; i < times.size(); ++i) {
+            if (times[i] == times[i - 1]) break;  // a chord
+            ++k;
+        }
         const Counts c = countSpan(a, b);
         return k == 4 && std::find(c.begin(), c.end(), 8) != c.end() ? 2 : k;
+    };
+    // The ms from the hit at `t` to the next later drum note (73-83) (0: none).
+    auto noteGap = [&](int32_t t) {
+        int32_t n = -1;
+        for (const ChartEvent& e : chart.drums)
+            if (e.time > t && drumCountIndex(e.note) >= 0 && (n < 0 || e.time < n)) n = e.time;
+        return n < 0 ? 0.0 : double(n - t);
     };
     const double frameMs = 1000.0 / 60.0;  // a game frame at 60 Hz [spec]
 
@@ -213,7 +228,7 @@ std::vector<DrumStep> planDrummer(const Globals& g, const Chart& chart, double s
             s.kind = DrumStep::Stance, s.clip = clipKey, s.stance = stance, s.loop = true, s.speed = sp;
             if (!legacy) {
                 // From the window's first non-kick hit (74-83), at 1 - k / (2 n) [spec].
-                if (const int32_t h0 = firstHit(a.a, a.b, 74, 83); h0 >= 0) s.t = double(h0);
+                if (const int32_t h0 = firstHit(a.a, a.b, 74, 83); h0 >= 0) s.t = double(h0), s.noteGapMs = noteGap(h0);
                 s.hitSlots = hitSlots(a.a, a.b);
             }
             break;

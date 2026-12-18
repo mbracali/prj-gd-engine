@@ -1326,13 +1326,26 @@ void Animator::handle(const Event& e) {
             if (!st.loop && !drumLooping_ && !drumBody_.empty() && drumBody_.plays.back().clip == model_->clip(st.clip) &&
                 t < drumBody_.plays.back().end())
                 break;
+        } else if (e.b == 1 && e.gen != drumGen_) {
+            break;  // an early stance start overtaken by another clip
         } else if (st.clip == drumCurClip_ && drumCurKind_ != bandnotes::DrumStep::Trans && drumCurKind_ != bandnotes::DrumStep::Stick) {
             break;  // card 257: the same clip keeps playing (cycling on its markers) [spec]
         }
-        // Card 257: a stance loop from 1 - k / (2 n) of its clip [spec].
+        // Card 257: a stance loop from 1 - k / (2 n) of its clip when k > 0;
+        // started early after a one-shot (e.b 1): moved back by k' / (2 n),
+        // k' = (event time - now) / (the event's note to the next drum note) [spec].
         float phase = 0;
-        if (st.kind == bandnotes::DrumStep::Stance && st.hitSlots > 0)
-            if (const int n = drumClipCount(st.clip); n > 0) phase = std::clamp(1.0f - float(st.hitSlots) / (2.0f * float(n)), 0.0f, 0.999f);
+        double kp = 0;
+        const int n = st.kind == bandnotes::DrumStep::Stance ? drumClipCount(st.clip) : 0;
+        if (!bandnotes::drumSyncLegacy() && n > 0) {
+            double ph = st.hitSlots > 0 ? 1.0 - double(st.hitSlots) / (2.0 * n) : 0.0;
+            if (e.b == 1 && st.noteGapMs > 0) kp = std::max(0.0, st.t - t) / st.noteGapMs, ph -= kp / (2.0 * n);
+            ph -= std::floor(ph);  // a loop: wraps [I]
+            phase = std::clamp(float(ph), 0.0f, 0.999f);
+        }
+        if (sync_.on && st.kind == bandnotes::DrumStep::Stance)
+            SDL_Log("drumstep: %.0f ms (event %.0f) stance %s k %d n %d k' %.2f phase %.3f%s", t, st.t, qbkey::name(st.clip).c_str(), st.hitSlots, n, kp,
+                    double(phase), e.b == 1 ? " early" : "");
         drumPlay(st.clip, t, st.blend, st.speed, st.loop, e.a, phase);
         drumCurKind_ = st.kind;
         break;
@@ -1342,18 +1355,28 @@ void Animator::handle(const Event& e) {
         if (drumLooping_) {
             drumPlay(drumLoopClip_, t, 0, drumLoopSpeed_, true, e.a);  // the loop again
         } else {
-            // A one-shot ended: the NoTempo loop when the next decision is
-            // 600 ms or more away, else the stance's loop [spec; I: the else].
             const size_t i = size_t(e.a);
-            double next = 1e18;
+            size_t ni = drumPlan_.size();
             for (size_t k = i + 1; k < drumPlan_.size(); ++k)
                 if (drumPlan_[k].t > t) {
-                    next = drumPlan_[k].t;
+                    ni = k;
                     break;
                 }
-            const bandnotes::DrumStep& st = drumPlan_[i];
-            if (next - t >= 600.0) drumPlay(drumPlan_[0].clip, t, numOf(*g_, "drum_blend_time", 0.3f), 1.0f, true, e.a);
-            else drumPlay(st.loopClip, t, numOf(*g_, "drum_blend_time", 0.3f), st.loopSpeed, true, e.a);
+            const double next = ni < drumPlan_.size() ? drumPlan_[ni].t : 1e18;
+            const float blendIn = numOf(*g_, "drum_blend_time", 0.3f);
+            if (bandnotes::drumSyncLegacy()) {
+                const bandnotes::DrumStep& st = drumPlan_[i];
+                if (next - t >= 600.0) drumPlay(drumPlan_[0].clip, t, blendIn, 1.0f, true, e.a);
+                else drumPlay(st.loopClip, t, blendIn, st.loopSpeed, true, e.a);
+            } else if (next - t >= 600.0 || drumPlan_[ni].kind != bandnotes::DrumStep::Stance) {
+                // A one-shot ended: the NoTempo stance_g loop when the next
+                // event is 600 ms or more away, or not a stance [spec].
+                drumPlay(drumPlan_[0].clip, t, blendIn, 1.0f, true, e.a);
+            } else {
+                // A stance under 600 ms away starts on the next frame, re-phased [spec].
+                schedule(t + kFrameMs, Ev::DrumStep, int(ni), 1, drumGen_);
+                break;
+            }
             drumCurKind_ = bandnotes::DrumStep::Stance;
         }
         break;
@@ -1510,16 +1533,16 @@ void Animator::drumSyncSample(double ms) {
             const Play& p = drumBody_.plays[pi];
             if (!p.clip || p.start > t) continue;
             const float ct = clipTime(p, t);
-            if (p.clip == sync_.lastClip && sync_.lastClipT >= 0 && model_->tempoMarkers) {
+            // A newly started clip: its crossings from its start offset on
+            // (a marker at that offset included).
+            const float prev = p.clip == sync_.lastClip && sync_.lastClipT >= 0 ? sync_.lastClipT : clipTime(p, p.start) - 1e-5f;
+            if (model_->tempoMarkers) {
                 for (const auto& [key, ms2] : *model_->tempoMarkers) {
                     if (model_->clip(key) != p.clip) continue;
                     for (float m : ms2)
-                        if ((ct >= sync_.lastClipT && m > sync_.lastClipT && m <= ct) || (ct < sync_.lastClipT && (m > sync_.lastClipT || m <= ct)))
-                            sync_.markers.push_back(t);
+                        if ((ct >= prev && m > prev && m <= ct) || (ct < prev && (m > prev || m <= ct))) sync_.markers.push_back(t);
                     break;
                 }
-            } else if (p.clip != sync_.lastClip && p.start > t - kStep - 1e-6 && ct <= 1e-4f && model_->tempoMarkers) {
-                sync_.markers.push_back(t);  // a clip starting at 0 (marker 0) [I: every clip has one at 0]
             }
             sync_.lastClip = p.clip, sync_.lastClipT = ct;
             break;

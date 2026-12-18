@@ -23,15 +23,18 @@ struct DrumStep {
     bool loop = false;
     float blend = 0.3f;   // s, the cross-fade in
     float speed = 1.0f;   // clip rate (the tempo factor)
-    // The stance loop to go back to after a one-shot (when the next step is
-    // under 600 ms away) and its rate.
+    // The stance loop of this step's stance and its rate (legacy only).
     uint32_t loopClip = 0;
     float loopSpeed = 1.0f;
     enum Kind : uint8_t { Stance, Special, Trans, Stick } kind = Stance;
     // Card 257: a stance loop starts at the fraction 1 - k / (2 n) of its
-    // clip, k = `hitSlots` (the window's distinct hit times; 0: from the
-    // start), n the clip's own count (Animator, which has the clip) [spec].
+    // clip, k = `hitSlots` (the window's non-kick hits at rising times up to
+    // its first chord; 0: from the start), n the clip's own marker count
+    // (Animator, which has the clip) [spec].
     int hitSlots = 0;
+    // Card 257: ms from the stance's note to the next later drum note (the
+    // k' divisor when a one-shot ends under 600 ms before it; 0: none) [spec].
+    double noteGapMs = 0;
 };
 
 // GD07_DRUM_SYNC_LEGACY=1: card 30's timing (every clip at phase 0 on its
