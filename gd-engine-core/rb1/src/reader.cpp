@@ -104,6 +104,8 @@ std::unique_ptr<Disc> Disc::open(const std::string& discPath) {
             m.tracks = s.audio.tracks;
             m.previewStartMs = s.previewStartMs;
             m.previewEndMs = s.previewEndMs;
+            m.rank = s.rank;
+            m.unlockable = s.unlockable;
             impl->meta.push_back(std::move(m));
             impl->infos.push_back(std::move(s));
         }

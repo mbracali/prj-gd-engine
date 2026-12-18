@@ -13,7 +13,7 @@
 // Enter, Esc, the d-pad, A / B ...) always work and win over a binding of the
 // same source; a guitar or drum kit's bound frets and strum add the rest
 // (green Confirm, red Back, yellow Gamepads, blue, orange, strum Up / Down).
-// A gamepad's frets are not menu inputs (they sit on its triggers and A).
+// A gamepad's bound frets drive the menus too (owner 12-17), except on a helper button.
 //
 // Binding: beginEdit() copies a device's bindings; beginCapture() takes the
 // next key / button / axis / drum hit of that device into a slot (Esc

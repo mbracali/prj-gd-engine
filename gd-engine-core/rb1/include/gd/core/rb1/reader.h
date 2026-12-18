@@ -46,6 +46,11 @@ struct SongMeta {
     std::vector<int> cores;   // 1 = the player's guitar channel (muted on a miss)
     std::map<std::string, std::vector<int>> tracks;  // instrument -> channels (guitar/bass/drum/vocals/...)
     float previewStartMs = 0, previewEndMs = 0;
+    // songs.dtb (rank (drum 300) (guitar 285) (bass 0) (vocals 260) (band 287)):
+    // the song's difficulty rank per instrument ("guitar", "bass", "drum",
+    // "vocals", "band"); 0 or absent = no such part [C data].
+    std::map<std::string, int> rank;
+    bool unlockable = false;  // (unlockable TRUE): a bonus song the tours unlock [C data]
 };
 
 // A gem, fields identical to each game's own Gem (the host copies them). HOPO

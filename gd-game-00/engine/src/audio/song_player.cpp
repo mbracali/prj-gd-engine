@@ -26,6 +26,7 @@ struct SongPlayer::Impl {
     int devRate = 48000;
     double latency = 0;  // seconds
     double leadIn = 0;
+    double offset = 0;  // the song second the audio starts at
     double dur = 0;
 
     // The ring: stereo frames; the decode thread writes, the callback reads.
@@ -33,6 +34,11 @@ struct SongPlayer::Impl {
     size_t cap = 0;  // frames
     std::atomic<uint64_t> wpos{0}, rpos{0};
     std::atomic<bool> srcEnded{false}, running{false}, paused{false};
+    // How far ahead the decoder fills (frames). Short, so a part's gain change
+    // (SongStems::setPartGain, applied as the stems are decoded) is heard
+    // within a few tens of ms rather than a whole ring later; it grows a step
+    // each time the callback runs dry (a slow disc / machine).
+    std::atomic<uint64_t> ahead{0}, underruns{0};
     std::atomic<float> volume{1.f};
     std::thread decoder;
 
@@ -56,6 +62,7 @@ struct SongPlayer::Impl {
             p[2 * i] = ring[k] * vol, p[2 * i + 1] = ring[k + 1] * vol;
         }
         std::fill(p + size_t(n) * 2, p + size_t(frames) * 2, 0.f);
+        if (n < frames && !srcEnded.load()) underruns.fetch_add(1);
         rpos = r + uint64_t(n);
         cbFrames = r + uint64_t(n);
         cbTime = nowNs();
@@ -63,22 +70,31 @@ struct SongPlayer::Impl {
     }
 
     void decodeLoop() {
+        SDL_SetCurrentThreadPriority(SDL_THREAD_PRIORITY_HIGH);
         const int srcRate = stems ? stems->sampleRate() : devRate;
         const double step = double(srcRate) / devRate;
-        std::vector<float> src(4096 * 2);
+        // Small source reads: the stems' gains are sampled per read.
+        constexpr int kSrcChunk = 256;
+        std::vector<float> src(kSrcChunk * 2);
+        uint64_t seenUnderruns = underruns.load();
         int srcN = 0, srcAt = 0;  // frames in src, the read index
         double frac = 0;
         float prevL = 0, prevR = 0;
         // The lead-in: silence.
         uint64_t silence = uint64_t(leadIn * devRate);
         while (running.load()) {
+            if (const uint64_t u = underruns.load(); u != seenUnderruns) {
+                seenUnderruns = u;
+                ahead = std::min<uint64_t>(ahead.load() + uint64_t(devRate) / 50, cap * 3 / 4);
+                SDL_Log("gd00: song: the output ran dry; decoding %.0f ms ahead", double(ahead.load()) * 1000.0 / devRate);
+            }
             const uint64_t w = wpos.load(), r = rpos.load();
-            const uint64_t room = cap - (w - r);
-            if (room < 1024) {
-                SDL_Delay(4);
+            const uint64_t buffered = w - r, want = ahead.load();
+            if (buffered + 128 > want) {
+                SDL_Delay(1);
                 continue;
             }
-            uint64_t n = std::min<uint64_t>(room, 2048);
+            uint64_t n = std::min<uint64_t>(want - buffered, 512);
             if (silence > 0) {
                 n = std::min(n, silence);
                 for (uint64_t i = 0; i < n; ++i) {
@@ -108,7 +124,7 @@ struct SongPlayer::Impl {
                 if (srcAt + 1 >= srcN) {
                     // Keep the last frame as the interpolation start.
                     if (srcN > 0) prevL = src[size_t(srcN - 1) * 2], prevR = src[size_t(srcN - 1) * 2 + 1];
-                    srcN = stems->read(src.data(), 4096);
+                    srcN = stems->read(src.data(), kSrcChunk);
                     srcAt = -1;
                     if (srcN <= 0) {
                         srcEnded = true;
@@ -156,7 +172,7 @@ bool SongPlayer::restart(double leadIn, std::string& error) {
     im.out.reset();
     im.running = false;
     if (im.decoder.joinable()) im.decoder.join();
-    if (im.stems) im.stems->seek(0);
+    if (im.stems) im.stems->seek(im.offset);
     im.leadIn = leadIn;
     im.dur = im.stems ? im.stems->duration() : 0;
     im.wpos = 0, im.rpos = 0, im.cbFrames = 0, im.cbLen = 0;
@@ -183,8 +199,12 @@ bool SongPlayer::restart(double leadIn, std::string& error) {
         im.out = std::move(o);
         break;
     }
-    im.cap = size_t(im.devRate);  // one second
+    im.cap = size_t(im.devRate);  // one second at most
     im.ring.assign(im.cap * 2, 0.f);
+    // ~40 ms ahead of the output (at least four 512-frame periods).
+    im.ahead = std::max<uint64_t>(uint64_t(im.devRate) / 25, 2048);
+    im.ahead = std::min<uint64_t>(im.ahead.load(), im.cap / 2);
+    im.underruns = 0;
     im.running = true;
     im.decoder = std::thread([p = impl_.get()] { p->decodeLoop(); });
     im.cbTime = nowNs();
@@ -225,7 +245,7 @@ bool SongPlayer::paused() const { return impl_->paused.load(); }
 
 double SongPlayer::time() const {
     const Impl& im = *impl_;
-    return im.frames() / im.devRate - im.leadIn - (im.out ? im.latency : 0.0);
+    return im.frames() / im.devRate - im.leadIn - (im.out ? im.latency : 0.0) + im.offset;
 }
 
 double SongPlayer::duration() const { return impl_->dur; }
@@ -235,6 +255,8 @@ bool SongPlayer::ended() const {
     if (!im.stems) return false;
     return im.srcEnded.load() && im.rpos.load() >= im.wpos.load();
 }
+
+void SongPlayer::setStartOffset(double s) { impl_->offset = std::max(0.0, s); }
 
 void SongPlayer::setPartGain(Part p, float gain) {
     if (impl_->stems) impl_->stems->setPartGain(p, gain);

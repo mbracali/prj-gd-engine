@@ -177,6 +177,7 @@ void App::handleEvent(const SDL_Event& e) {
     auto release = [&](Action a) {
         if (a == held_) held_ = Action::None;
     };
+    if (textInput && (e.type == SDL_EVENT_KEY_DOWN || e.type == SDL_EVENT_TEXT_INPUT) && textInput(e)) return;
     bool mouseOn = settings().on("mouse");
     switch (e.type) {
         case SDL_EVENT_QUIT: running_ = false; break;
@@ -194,60 +195,101 @@ void App::handleEvent(const SDL_Event& e) {
             break;
         }
         case SDL_EVENT_MOUSE_MOTION:
-            if (!mouseOn || e.motion.which == SDL_TOUCH_MOUSEID) break;
-            {
-                int ww, wh;
-                SDL_GetWindowSize(window_, &ww, &wh);
-                float k = Gfx::kCanvasH / float(std::max(1, wh));
-                pointer_.x = e.motion.x * k, pointer_.y = e.motion.y * k;
-                pointer_.moved = pointer_.visible = true;
-                pointer_.touch = false;
-                pointerIdle_ = 0;
-            }
+            if (!mouseOn || e.motion.which == SDL_TOUCH_MOUSEID || e.motion.which == SDL_PEN_MOUSEID) break;
+            toCanvas(e.motion.x, e.motion.y);
+            pointer_.moved = pointer_.visible = true;
+            pointer_.touch = false;
+            pointerIdle_ = 0;
             break;
         case SDL_EVENT_MOUSE_BUTTON_DOWN:
         case SDL_EVENT_MOUSE_BUTTON_UP:
-            if (!mouseOn || e.button.which == SDL_TOUCH_MOUSEID) break;
-            {
-                int ww, wh;
-                SDL_GetWindowSize(window_, &ww, &wh);
-                float k = Gfx::kCanvasH / float(std::max(1, wh));
-                pointer_.x = e.button.x * k, pointer_.y = e.button.y * k;
-                pointer_.visible = true;
-                pointerIdle_ = 0;
-                if (e.button.button == SDL_BUTTON_LEFT) {
-                    pointer_.down = e.type == SDL_EVENT_MOUSE_BUTTON_DOWN;
-                    if (!pointer_.down) pointer_.clicked = true;  // click on release
-                } else if (e.button.button == SDL_BUTTON_RIGHT && e.type == SDL_EVENT_MOUSE_BUTTON_UP) {
-                    pointer_.rightClicked = true;
-                }
+            if (!mouseOn || e.button.which == SDL_TOUCH_MOUSEID || e.button.which == SDL_PEN_MOUSEID) break;
+            toCanvas(e.button.x, e.button.y);
+            pointer_.visible = true;
+            pointer_.touch = false;
+            pointerIdle_ = 0;
+            if (e.button.button == SDL_BUTTON_LEFT) {
+                const bool wasDown = pointer_.down;
+                pointer_.down = e.type == SDL_EVENT_MOUSE_BUTTON_DOWN;
+                // A click on release, of a press made in this window (not the focus click).
+                if (!pointer_.down && wasDown) pointer_.clicked = true;
+            } else if (e.button.button == SDL_BUTTON_RIGHT && e.type == SDL_EVENT_MOUSE_BUTTON_UP) {
+                pointer_.rightClicked = true;
             }
             break;
-        case SDL_EVENT_MOUSE_WHEEL:
+        case SDL_EVENT_MOUSE_WHEEL: {
             if (!mouseOn) break;
-            pointer_.wheel += e.wheel.y > 0 ? 1 : e.wheel.y < 0 ? -1 : 0;
+            // A trackpad sends many small deltas: whole notches only, so one
+            // swipe moves a few rows and not the whole list.
+            // (y as the OS gives it: natural scrolling stays the player's choice.)
+            // A wheel notch is about 1; a trackpad sends fractions, many per swipe (counted at a quarter).
+            const float y = std::fabs(e.wheel.y) < 1.f ? e.wheel.y * 0.25f : e.wheel.y;
+            if ((y > 0) != (wheelAccum_ > 0)) wheelAccum_ = 0;
+            wheelAccum_ += y;
+            while (wheelAccum_ >= 1.f) pointer_.wheel += 1, wheelAccum_ -= 1.f;
+            while (wheelAccum_ <= -1.f) pointer_.wheel -= 1, wheelAccum_ += 1.f;
+            break;
+        }
+        case SDL_EVENT_WINDOW_MOUSE_LEAVE:
+            pointer_.down = false;
             break;
         case SDL_EVENT_FINGER_DOWN:
         case SDL_EVENT_FINGER_UP:
+        case SDL_EVENT_FINGER_CANCELED:
         case SDL_EVENT_FINGER_MOTION:
             if (!settings().on("touch")) break;
-            {
-                int ww, wh;
-                SDL_GetWindowSize(window_, &ww, &wh);
-                pointer_.x = e.tfinger.x * float(ww) * Gfx::kCanvasH / float(std::max(1, wh));
-                pointer_.y = e.tfinger.y * Gfx::kCanvasH;
-                pointer_.touch = true;
-                pointer_.visible = true;
-                pointer_.moved = true;
-                pointerIdle_ = 0;
-                if (e.type == SDL_EVENT_FINGER_DOWN) pointer_.down = true;
-                if (e.type == SDL_EVENT_FINGER_UP) {
-                    pointer_.down = false;
-                    pointer_.clicked = true;
-                }
+            // Only a touch screen: a Mac trackpad's fingers (indirect touch) are the mouse's job.
+            if (SDL_GetTouchDeviceType(e.tfinger.touchID) != SDL_TOUCH_DEVICE_DIRECT) break;
+            pointer_.x = e.tfinger.x * gfx_.canvasW();
+            pointer_.y = e.tfinger.y * Gfx::kCanvasH;
+            pointer_.touch = true;
+            pointer_.visible = true;
+            pointer_.moved = true;
+            pointerIdle_ = 0;
+            if (e.type == SDL_EVENT_FINGER_DOWN) pointer_.down = true;
+            if (e.type == SDL_EVENT_FINGER_CANCELED) pointer_.down = false;
+            if (e.type == SDL_EVENT_FINGER_UP) {
+                pointer_.down = false;
+                pointer_.clicked = true;
             }
             break;
         default: break;
+    }
+}
+
+// Window coordinates (SDL's mouse events: points, not pixels) to canvas
+// units. The canvas fills the window (no letterbox; its width follows the
+// window's aspect), so this is a plain scale on each axis.
+void App::toCanvas(float wx, float wy) {
+    int ww = 0, wh = 0;
+    SDL_GetWindowSize(window_, &ww, &wh);
+    pointer_.x = wx / float(std::max(1, ww)) * gfx_.canvasW();
+    pointer_.y = wy / float(std::max(1, wh)) * Gfx::kCanvasH;
+}
+
+void App::injectClick(float x, float y) {
+    const char* real = SDL_getenv("GD00_SDL_MOUSE");
+    if (!real || !*real || *real == '0' || !window_) {
+        pointer_.x = x, pointer_.y = y;
+        pointer_.visible = pointer_.moved = pointer_.clicked = true;
+        pointer_.touch = false;
+        pointerIdle_ = 0;
+        return;
+    }
+    int ww = 0, wh = 0;
+    SDL_GetWindowSize(window_, &ww, &wh);
+    const float wx = x / gfx_.canvasW() * float(ww), wy = y / Gfx::kCanvasH * float(wh);
+    const SDL_WindowID id = SDL_GetWindowID(window_);
+    SDL_Event e{};
+    e.motion.type = SDL_EVENT_MOUSE_MOTION;
+    e.motion.windowID = id, e.motion.which = 1, e.motion.x = wx, e.motion.y = wy;
+    SDL_PushEvent(&e);
+    for (bool down : {true, false}) {
+        e = SDL_Event{};
+        e.button.type = down ? SDL_EVENT_MOUSE_BUTTON_DOWN : SDL_EVENT_MOUSE_BUTTON_UP;
+        e.button.windowID = id, e.button.which = 1, e.button.button = SDL_BUTTON_LEFT, e.button.down = down;
+        e.button.clicks = 1, e.button.x = wx, e.button.y = wy;
+        SDL_PushEvent(&e);
     }
 }
 
@@ -432,6 +474,8 @@ int App::run(const LaunchOptions& opt) {
     opt_ = opt;
     if (opt.selftest) return runSelfTests() ? 0 : 1;
 
+    // The click that brings the window to the front also clicks (a menu row, a pill).
+    SDL_SetHint(SDL_HINT_MOUSE_FOCUS_CLICKTHROUGH, "1");
     if (!SDL_Init(SDL_INIT_VIDEO | SDL_INIT_GAMEPAD | SDL_INIT_EVENTS)) {
         SDL_Log("gd00: SDL_Init failed: %s", SDL_GetError());
         return 1;

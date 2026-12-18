@@ -1,9 +1,11 @@
 // SPDX-License-Identifier: LicenseRef-GDE-PolyForm-NC-1.0.0-plus-terms
 // Guitar Dream Engine, https://github.com/mbracali/prj-gd-engine. See LICENSE and LICENSE-ADDITIONAL-TERMS.md.
 // Self-tests of the play rules (game/rules.*) on small made-up tracks.
+#include <cmath>
 #include <cstdio>
 
 #include "app/registry.h"
+#include "game/band.h"
 #include "game/rules.h"
 
 namespace gd00 {
@@ -138,6 +140,81 @@ SelfTest tDrums("rules: drums gems, free overhits, fill activation", [] {
     const PlayStats& s = r->stats();
     return check(s.hit == 3, "3 gems hit") && check(shown, "fill shown, its notes free") && check(s.phrasesHit == 2, "2 phrases") &&
            check(s.active, "Overdrive from the fill") && check(s.missed == 1, "the last red missed");
+});
+
+SelfTest tWhammy("rules: whammy moves fill Star Power on a phrase sustain, a still bar does not", [] {
+    Track t;
+    t.notes = {note(1.0, G, false, 0, 4.0), note(6.0, G, false, -1, 4.0)};
+    t.phrases = {{1.0, 5.0}};
+    std::vector<Beat> beats;
+    auto still = PlayRules::make(Part::Guitar, t, beats);
+    auto moved = PlayRules::make(Part::Guitar, t, beats);
+    for (PlayRules* r : {still.get(), moved.get()}) {
+        PlayInput in;
+        in.frets = G, in.strum = true;
+        r->update(1.0, in);
+    }
+    bool sawWhammy = false;
+    for (double x = 1.0 + 1.0 / 240; x < 4.9; x += 1.0 / 240) {  // a slow push at 240 FPS: under 0.004 a frame
+        PlayInput in;
+        in.frets = G, in.whammy = 1.0f;  // held all the way down: no move
+        still->update(x, in);
+        in.whammy = 0.5f + 0.5f * float(std::sin(x * 3.0));
+        moved->update(x, in);
+        sawWhammy = sawWhammy || moved->whammying();
+    }
+    return check(sawWhammy, "a slow whammy counts as moving") && check(!still->whammying(), "a still bar is not whammying") &&
+           check(moved->stats().energy > still->stats().energy + 0.2f, "whammy fills the meter") &&
+           check(still->stats().energy < 0.26f, "no whammy: the phrase's quarter only");
+});
+
+// Player 0 misses everything and fails; player 1 completes two phrases, then
+// their Star Power saves player 0. Saves run out after kMaxSaves; alone, a fail
+// is the band's.
+SelfTest tBandSave("rules: band, a failed player saved by a teammate's Star Power", [] {
+    Track ta, tb;
+    for (int i = 0; i < 40; ++i) ta.notes.push_back(note(1.0 + i * 0.2, G));
+    tb.notes = {note(1.0, G, false, 0), note(1.5, G, false, 1)};
+    tb.phrases = {{1.0, 1.0}, {1.5, 1.5}};
+    std::vector<Beat> beats;
+    Band band;
+    band.add(PlayRules::make(Part::Guitar, ta, beats));
+    band.add(PlayRules::make(Part::Guitar, tb, beats));
+    std::vector<PlayInput> in(2);
+    bool wentOut = false;
+    for (double x = 0.9; x < 6.0; x += 1.0 / 120) {
+        in[1] = {};
+        in[1].frets = G;
+        in[1].strum = std::fabs(x - 1.0) < 0.004 || std::fabs(x - 1.5) < 0.004;
+        in[1].sp = std::fabs(x - 5.5) < 0.004;
+        band.update(x, in);
+        wentOut = wentOut || band.out(0);
+    }
+    bool saved = false;
+    for (const BandEvent& e : band.takeBandEvents()) saved = saved || (e.kind == BandEvent::Saved && e.player == 0 && e.by == 1);
+    const bool ok = check(wentOut, "player 0 went out") && check(saved && !band.out(0), "saved by player 1") &&
+                    check(!band.player(0).stats().failed, "player 0 back in") && check(band.savesLeft() == 1, "one save left") &&
+                    check(!band.failed(), "the band plays on");
+
+    // Nobody saves: the band fails after the window.
+    Band late;
+    late.add(PlayRules::make(Part::Guitar, ta, beats));
+    late.add(PlayRules::make(Part::Guitar, tb, beats));
+    std::vector<PlayInput> none(2);
+    double outAt = -1;
+    for (double x = 0.9; x < 30 && !late.failed(); x += 1.0 / 60) {
+        late.update(x, none);
+        if (outAt < 0 && late.out(0)) outAt = x;
+    }
+    // Alone: failing is the band failing, at once.
+    Band solo;
+    solo.add(PlayRules::make(Part::Guitar, ta, beats));
+    double soloFail = -1;
+    for (double x = 0.9; x < 10 && soloFail < 0; x += 1.0 / 60) {
+        solo.update(x, none);
+        if (solo.failed()) soloFail = x;
+    }
+    return ok && check(late.failed() && outAt > 0, "unsaved: the band fails") && check(soloFail > 0 && soloFail < 4.5, "solo fail = band fail");
 });
 
 }  // namespace

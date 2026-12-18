@@ -84,6 +84,16 @@ public:
                             part_ = p;
                             break;
                         }
+                // Dev aids (screenshots): GD00_PLAY_PART=guitar|bass|drums, GD00_PLAY_DIFF=easy..expert.
+                if (const char* e = std::getenv("GD00_PLAY_PART"); e && *e) {
+                    const std::string v = e;
+                    const Part want = v == "drums" ? Part::Drums : v == "bass" ? Part::Bass : Part::Guitar;
+                    if (has(want)) part_ = want;
+                }
+                if (const char* e = std::getenv("GD00_PLAY_DIFF"); e && *e) {
+                    const std::string v = e;
+                    diff_ = v == "easy" ? Difficulty::Easy : v == "medium" ? Difficulty::Medium : v == "hard" ? Difficulty::Hard : Difficulty::Expert;
+                }
                 fixDifficulty();
                 sfx(Sfx::LoadData);
             } else {
@@ -103,17 +113,28 @@ public:
         t_ += dt;
         anim_ = closing_ ? std::max(0.f, anim_ - dt * 4) : std::min(1.f, anim_ + dt * 3.5f);
         if (autostart_ && ready_ && ld_->ok && t_ > 0.8f && !started_) start(app);
-        // The mouse: hover picks a row, click acts.
+        // The mouse (only while on top): hover picks a row, click acts; a click
+        // outside the panel goes back (also while the song is loading).
         const Pointer& p = app.pointer();
-        if (!closing_ && ready_ && ld_->ok && p.visible)
-            for (int r = 0; r < 3; ++r) {
-                if (!rows_[r].contains(p.x, p.y)) continue;
-                if (p.moved && sel_ != r) sel_ = r, sfx(Sfx::Down);
-                if (p.clicked) {
-                    if (r == 2) start(app);
-                    else step(p.x > rows_[r].x + rows_[r].w * 0.5f ? 1 : -1);
-                }
+        if (closing_ || started_ || app.top() != this || !p.visible) return;
+        if (p.clicked && !panel_.contains(p.x, p.y)) {
+            onAction(app, Action::Back);
+            return;
+        }
+        if (!ready_ || !ld_->ok) return;
+        for (int r = 0; r < 3; ++r) {
+            if (!rows_[r].contains(p.x, p.y)) continue;
+            if (p.moved && sel_ != r) {
+                sfx(r < sel_ ? Sfx::Up : Sfx::Down);
+                sel_ = r;
             }
+            if (p.clicked) {
+                sel_ = r;
+                if (r == 2) start(app);
+                else step(p.x > rows_[r].x + rows_[r].w * 0.5f ? 1 : -1);
+            }
+            break;
+        }
     }
 
     void onAction(App& app, Action a) override {
@@ -195,6 +216,7 @@ public:
         const float W = g.canvasW(), H = g.canvasH();
         g.rect(0, 0, W, H, Color(0, 0, 0, 0.55f * a));
         const float pw = 1240, ph = 600, px = (W - pw) * 0.5f, py = (H - ph) * 0.5f - 30 + 30 * (1 - a);
+        panel_ = Rect{px, py, pw, ph};
         g.glow(px, py, pw, ph, 20, 70, Color(0, 0, 0, 0.6f * a));
         g.roundRect(px, py, pw, ph, 20, Color(0.075f, 0.07f, 0.065f, 0.985f * a));
         g.roundRectOutline(px, py, pw, ph, 20, 2, Color(1, 1, 1, 0.06f * a));
@@ -292,6 +314,7 @@ public:
     Part part_ = Part::Guitar;
     Difficulty diff_ = Difficulty::Medium;
     Rect rows_[3];
+    Rect panel_{-1e6f, -1e6f, 2e6f, 2e6f};  // until drawn: everywhere (no click is "outside")
 };
 
 }  // namespace

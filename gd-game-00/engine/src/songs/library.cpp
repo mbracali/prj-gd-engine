@@ -464,6 +464,35 @@ std::string gameDisplayName(const std::string& id) {
     return it == names.end() ? id : it->second;
 }
 
+// Rock Band's difficulty tiers: the lowest songs.dtb rank of each tier above
+// Warmup, per instrument (Rock Band's published table, the one its song lists
+// and the authoring tools use: guitar 139 176 221 267 333 409 ...).
+int rbTierOf(int slot, int rank) {
+    static const int kTops[SongInfo::DiffSlots][6] = {
+        {139, 176, 221, 267, 333, 409},  // guitar
+        {135, 181, 228, 293, 364, 436},  // bass
+        {124, 151, 178, 242, 345, 448},  // drums
+        {132, 175, 218, 279, 353, 427},  // vocals
+        {163, 215, 243, 267, 292, 345},  // band
+    };
+    if (rank <= 0 || slot < 0 || slot >= SongInfo::DiffSlots) return -1;
+    int t = 0;
+    while (t < 6 && rank >= kTops[slot][t]) ++t;
+    return t;
+}
+
+const char* rbTierName(int tier) {
+    static const char* kNames[7] = {"WARMUP", "APPRENTICE", "SOLID", "MODERATE", "CHALLENGING", "NIGHTMARE", "IMPOSSIBLE"};
+    return tier >= 0 && tier < 7 ? kNames[tier] : "";
+}
+
+SelfTest tRbTier("songs: Rock Band ranks to tiers", [] {
+    return rbTierOf(SongInfo::DiffGuitar, 0) == -1 && rbTierOf(SongInfo::DiffGuitar, 1) == 0 &&
+           rbTierOf(SongInfo::DiffGuitar, 139) == 1 && rbTierOf(SongInfo::DiffGuitar, 408) == 5 &&
+           rbTierOf(SongInfo::DiffGuitar, 409) == 6 && rbTierOf(SongInfo::DiffDrums, 300) == 4 &&
+           std::string(rbTierName(6)) == "IMPOSSIBLE" && std::string(rbTierName(7)).empty();
+});
+
 struct SongLibrary::Impl {
     mutable std::mutex m;
     std::vector<SongInfo> songs;
@@ -527,6 +556,13 @@ struct SongLibrary::Impl {
             s.parts = partsOf(ss[i], d->gameId);
             if (d->gameId == "gd-game-02" || d->gameId == "gd-game-03" || d->gameId == "gd-game-05")
                 if constexpr (requires { disc.rawMidi(int(i)); }) midiParts(disc.rawMidi(int(i)), d->gameId, s.parts);
+            // The game's own difficulty (SongInfo::rbTier / careerTier).
+            if constexpr (requires { ss[i].rank; }) {
+                static const char* kInst[SongInfo::DiffSlots] = {"guitar", "bass", "drum", "vocals", "band"};
+                for (int k = 0; k < SongInfo::DiffSlots; ++k)
+                    if (auto r = ss[i].rank.find(kInst[k]); r != ss[i].rank.end()) s.rbTier[k] = int8_t(rbTierOf(k, r->second));
+            }
+            if constexpr (requires { ss[i].careerTier; }) s.careerTier = ss[i].careerTier, s.careerTiers = ss[i].careerTiers;
             s.discIndex = discIndex;
             s.songIndex = int(i);
             out.push_back(std::move(s));
@@ -561,7 +597,8 @@ struct SongLibrary::Impl {
                 if (d->gh3) list(d, idx, *d->gh3, found);
                 if (d->rb1) list(d, idx, *d->rb1, found);
             }
-            size_t added = 0;
+            size_t added = 0, rated = 0;
+            for (const auto& s : found) rated += s.hasDifficulty() ? 1 : 0;
             {
                 std::lock_guard<std::mutex> lk(m);
                 discs.push_back(d);
@@ -571,8 +608,8 @@ struct SongLibrary::Impl {
                     if (have.insert(s.key).second) songs.push_back(std::move(s)), ++added;
             }
             ++rev;
-            SDL_Log("gd00: songs: %s (%s): %zu songs in %llu ms", gameDisplayName(d->gameId).c_str(), path.c_str(), added,
-                    (unsigned long long)(SDL_GetTicks() - t0));
+            SDL_Log("gd00: songs: %s (%s): %zu songs (%zu with the game's difficulty) in %llu ms", gameDisplayName(d->gameId).c_str(),
+                    path.c_str(), added, rated, (unsigned long long)(SDL_GetTicks() - t0));
         }
         scanning = false;
         ++rev;

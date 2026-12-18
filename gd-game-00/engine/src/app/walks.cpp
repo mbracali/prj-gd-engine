@@ -64,14 +64,61 @@ const std::map<std::string, std::vector<Step>>& walks() {
         {"songs_groups", {{1.0f, A::Down}, {0.3f, A::Confirm}, {0.6f, A::Confirm}, {0.9f, A::Right}, {0.3f, A::Right},
                           {0.3f, A::Right}, {0.3f, A::Right}, {0.4f, A::Down}}},
         // a song picked (CONFIRM): the play setup opens over the list
-        {"songs_pick", {{1.0f, A::Down}, {0.3f, A::Confirm}, {0.6f, A::Confirm}, {1.6f, A::Confirm}}},
+        {"songs_pick", {{2.5f, A::Down}, {0.3f, A::Confirm}, {0.6f, A::Confirm}, {1.6f, A::Confirm}}},
         // a Rock Band song on drums: the play setup's PART to DRUMS, then PLAY (GD00_AUTOPLAY=1 for a bot)
-        {"play_drums", {{1.0f, A::Down}, {0.3f, A::Confirm}, {0.6f, A::Confirm}, {0.9f, A::Right}, {0.3f, A::Right},
+        {"play_drums", {{2.5f, A::Down}, {0.3f, A::Confirm}, {0.6f, A::Confirm}, {0.9f, A::Right}, {0.3f, A::Right},
                         {0.3f, A::Right}, {0.3f, A::Right}, {0.6f, A::Down}, {0.4f, A::Confirm}, {2.0f, A::Up},
                         {0.3f, A::Up}, {0.3f, A::Left}, {0.4f, A::Down}, {0.3f, A::Down}, {0.3f, A::Confirm}}},
         // the list sorted by artist (BLUE)
         {"songs_sort", {{1.0f, A::Down}, {0.3f, A::Confirm}, {0.6f, A::Confirm}, {0.9f, A::Blue}, {0.4f, A::Blue},
                         {0.6f, A::Down}, {0.2f, A::Down}}},
+        // mouse (GD00_SDL_MOUSE=1 sends them as real SDL events): Options > Graphics, then a row click
+        {"mouse_options", {{1.5f, A::None, 220, 708}, {1.0f, A::None, 240, 458}, {1.2f, A::None, 600, 420}}},
+        // mouse: Gamepads > Configure, then PLAYER 2's card
+        {"mouse_pads", {{1.5f, A::None, 240, 625}, {1.0f, A::None, 300, 375}, {1.2f, A::None, 300, 560}}},
+        // mouse: Gamepads > Configure, the TEST pill, then a click on the test view (must not reach the cards)
+        {"mouse_pads_test", {{1.5f, A::None, 240, 625}, {1.0f, A::None, 300, 375}, {1.2f, A::None, 420, 1010},
+                             {1.0f, A::None, 300, 560}}},
+        // mouse: pointer moves over empty space (the wall's parallax push and lean), corner to corner
+        {"mouse_parallax", {{1.2f, A::None, 900, 1000}, {0.05f, A::None, 900, 880}, {0.05f, A::None, 900, 760},
+                            {0.05f, A::None, 900, 640}, {0.05f, A::None, 900, 520}, {0.05f, A::None, 900, 400},
+                            {0.05f, A::None, 900, 280}, {0.05f, A::None, 900, 160}, {0.05f, A::None, 900, 40}}},
+        // Career > Select a band (the saved bands + CREATE NEW BAND). Set
+        // GD00_BANDS_DIR to a scratch folder: the career_new_band* walks save a band.
+        {"career_bands", {{1.0f, A::Confirm}, {0.9f, A::Confirm}}},
+        // CREATE NEW BAND: the NAME YOUR BAND dialog / "Jam2" typed on the letter wheel
+        {"career_name", {{1.0f, A::Confirm}, {0.9f, A::Confirm}, {0.9f, A::Up}, {0.4f, A::Confirm}}},
+        {"career_name_typed", {{1.0f, A::Confirm}, {0.9f, A::Confirm}, {0.9f, A::Up}, {0.4f, A::Confirm}, {0.9f, A::Down}, {0.06f, A::Down}, {0.06f, A::Down}, {0.06f, A::Down}, {0.06f, A::Down}, {0.06f, A::Down}, {0.06f, A::Down}, {0.06f, A::Down}, {0.06f, A::Down}, {0.2f, A::Confirm}, {0.2f, A::Up}, {0.06f, A::Up}, {0.06f, A::Up}, {0.06f, A::Up}, {0.06f, A::Up}, {0.06f, A::Up}, {0.06f, A::Up}, {0.06f, A::Up}, {0.06f, A::Up}, {0.2f, A::Confirm}, {0.2f, A::Down}, {0.06f, A::Down}, {0.06f, A::Down}, {0.06f, A::Down}, {0.06f, A::Down}, {0.06f, A::Down}, {0.06f, A::Down}, {0.06f, A::Down}, {0.06f, A::Down}, {0.06f, A::Down}, {0.06f, A::Down}, {0.06f, A::Down}, {0.2f, A::Confirm}, {0.2f, A::Gamepads}, {0.2f, A::Gamepads}, {0.2f, A::Down}, {0.2f, A::Down}, {0.2f, A::Confirm}}},
+        // ... CREATE (orange): the band's menu, its card in News & Updates' place / then BACK (the news returns)
+        {"career_new_band", {{1.0f, A::Confirm}, {0.9f, A::Confirm}, {0.9f, A::Up}, {0.4f, A::Confirm}, {0.9f, A::Down}, {0.06f, A::Down}, {0.06f, A::Down}, {0.06f, A::Down}, {0.06f, A::Down}, {0.06f, A::Down}, {0.06f, A::Down}, {0.06f, A::Down}, {0.06f, A::Down}, {0.2f, A::Confirm}, {0.2f, A::Up}, {0.06f, A::Up}, {0.06f, A::Up}, {0.06f, A::Up}, {0.06f, A::Up}, {0.06f, A::Up}, {0.06f, A::Up}, {0.06f, A::Up}, {0.06f, A::Up}, {0.2f, A::Confirm}, {0.2f, A::Down}, {0.06f, A::Down}, {0.06f, A::Down}, {0.06f, A::Down}, {0.06f, A::Down}, {0.06f, A::Down}, {0.06f, A::Down}, {0.06f, A::Down}, {0.06f, A::Down}, {0.06f, A::Down}, {0.06f, A::Down}, {0.06f, A::Down}, {0.2f, A::Confirm}, {0.2f, A::Gamepads}, {0.2f, A::Gamepads}, {0.2f, A::Down}, {0.2f, A::Down}, {0.2f, A::Confirm}, {0.4f, A::Orange}}},
+        {"career_new_band_back", {{1.0f, A::Confirm}, {0.9f, A::Confirm}, {0.9f, A::Up}, {0.4f, A::Confirm}, {0.9f, A::Down}, {0.06f, A::Down}, {0.06f, A::Down}, {0.06f, A::Down}, {0.06f, A::Down}, {0.06f, A::Down}, {0.06f, A::Down}, {0.06f, A::Down}, {0.06f, A::Down}, {0.2f, A::Confirm}, {0.2f, A::Up}, {0.06f, A::Up}, {0.06f, A::Up}, {0.06f, A::Up}, {0.06f, A::Up}, {0.06f, A::Up}, {0.06f, A::Up}, {0.06f, A::Up}, {0.06f, A::Up}, {0.2f, A::Confirm}, {0.2f, A::Down}, {0.06f, A::Down}, {0.06f, A::Down}, {0.06f, A::Down}, {0.06f, A::Down}, {0.06f, A::Down}, {0.06f, A::Down}, {0.06f, A::Down}, {0.06f, A::Down}, {0.06f, A::Down}, {0.06f, A::Down}, {0.06f, A::Down}, {0.2f, A::Confirm}, {0.2f, A::Gamepads}, {0.2f, A::Gamepads}, {0.2f, A::Down}, {0.2f, A::Down}, {0.2f, A::Confirm}, {0.4f, A::Orange}, {1.5f, A::Back}}},
+        // mouse (canvas 1920 wide): OK clicked with an empty name (refused, the box shakes) / CANCEL clicked
+        {"career_name_mouse", {{1.0f, A::Confirm}, {0.9f, A::Confirm}, {0.9f, A::Up}, {0.4f, A::Confirm}, {0.8f, A::None, 1300, 680}}},
+        {"career_name_cancel", {{1.0f, A::Confirm}, {0.9f, A::Confirm}, {0.9f, A::Up}, {0.4f, A::Confirm}, {0.8f, A::None, 1060, 676}}},
+        // the song list's search: the SEARCH chip clicked (the box opens; GD00_SONG_SEARCH=<text> starts
+        // the list with a search) / BLUE tapped twice (two sorts) then the search chip's clear (X) clicked
+        {"songs_search", {{1.6f, A::Down}, {0.3f, A::Confirm}, {0.6f, A::Confirm}, {1.2f, A::None, 420, 205}}},
+        {"songs_search_clear", {{1.6f, A::Down}, {0.3f, A::Confirm}, {0.6f, A::Confirm}, {1.2f, A::Blue}, {0.4f, A::Blue},
+                                {0.6f, A::None, 520, 205}}},
+        // the right panel: a Rock Band song (four group jumps), then its game pill clicked
+        {"songs_rb", {{1.6f, A::Down}, {0.3f, A::Confirm}, {0.6f, A::Confirm}, {0.9f, A::Right}, {0.3f, A::Right},
+                      {0.3f, A::Right}, {0.3f, A::Right}, {0.4f, A::Down}}},
+        {"songs_gh3", {{1.6f, A::Down}, {0.3f, A::Confirm}, {0.6f, A::Confirm}, {0.9f, A::Right}, {0.3f, A::Right},
+                       {0.3f, A::Right}, {0.4f, A::Down}, {0.2f, A::Down}}},
+        // Quickplay's first song played (GD00_PLAY_AUTOSTART=1; GD00_PLAY_PART / _DIFF / _SEEK, GD00_AUTOPLAY=1),
+        // then paused (Back) / the pause menu's OPTIONS / GAMEPADS opened over the song
+        {"play", {{2.5f, A::Down}, {0.3f, A::Confirm}, {0.6f, A::Confirm}, {1.6f, A::Confirm}}},
+        // a Rock Band song played (four group jumps; GD00_PLAY_PART=drums for the drums)
+        {"play_rb", {{2.5f, A::Down}, {0.3f, A::Confirm}, {0.6f, A::Confirm}, {0.9f, A::Right}, {0.3f, A::Right},
+                     {0.3f, A::Right}, {0.3f, A::Right}, {0.4f, A::Down}, {0.6f, A::Confirm}}},
+        {"play_pause", {{2.5f, A::Down}, {0.3f, A::Confirm}, {0.6f, A::Confirm}, {1.6f, A::Confirm}, {7.0f, A::Back}}},
+        {"play_pause_options", {{2.5f, A::Down}, {0.3f, A::Confirm}, {0.6f, A::Confirm}, {1.6f, A::Confirm}, {7.0f, A::Back},
+                                {0.5f, A::Down}, {0.2f, A::Down}, {0.3f, A::Confirm}}},
+        {"play_pause_gamepads", {{2.5f, A::Down}, {0.3f, A::Confirm}, {0.6f, A::Confirm}, {1.6f, A::Confirm}, {7.0f, A::Back},
+                                 {0.5f, A::Up}, {0.2f, A::Up}, {0.3f, A::Confirm}}},
+        // the pause menu's OPTIONS clicked with the mouse
+        {"play_pause_click", {{2.5f, A::Down}, {0.3f, A::Confirm}, {0.6f, A::Confirm}, {1.6f, A::Confirm}, {7.0f, A::Back},
+                              {0.6f, A::None, 960, 560}}},
         {"graphics_mode", {{1.0f, A::Down}, {0.2f, A::Down}, {0.2f, A::Down}, {0.2f, A::Down}, {0.3f, A::Confirm},
                            {0.8f, A::Down}, {0.2f, A::Confirm}, {0.9f, A::Down}, {0.3f, A::Confirm}}},
     };

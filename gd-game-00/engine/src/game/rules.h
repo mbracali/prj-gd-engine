@@ -31,7 +31,7 @@ namespace gd00 {
 struct PlayInput {
     uint8_t frets = 0;   // guitar / bass: frets held (bit 0 green .. bit 4 orange)
     bool strum = false;  // guitar / bass: a strum edge since the last update
-    float whammy = 0;    // 0..1
+    float whammy = 0;    // 0..1 (a digital Whammy key: the gameplay sends a wave while it is held)
     bool sp = false;     // Star Power / Overdrive button edge (Select, tilt)
     uint8_t hits = 0;    // drums: lanes hit since the last update (bit 0 kick)
 };
@@ -86,10 +86,19 @@ public:
     bool fillShown(int i) const { return i >= 0 && i < int(fillShown_.size()) && fillShown_[size_t(i)] == 1; }
     // Seconds of one beat at `t` (from the chart's beats; 0.5 without).
     double beatLength(double t) const;
+    // Guitar / bass: the whammy bar is being moved (it moved within the last
+    // kWhammyHold seconds). Sustains bend and Star Power sustains fill only then.
+    bool whammying() const { return whammying_; }
+    // The band saved this failed player (Band, another player's Star Power /
+    // Overdrive): back in with some rock meter.
+    void revive();
 
     // Hit windows (seconds before / after the note).
     static constexpr double kGuitarEarly = 0.100, kGuitarLate = 0.090;
     static constexpr double kDrumEarly = 0.095, kDrumLate = 0.095;
+    static constexpr double kWhammyHold = 0.15;     // seconds a whammy move counts
+    static constexpr float kWhammyMove = 0.02f;     // the bar's travel that counts as a move
+    static constexpr float kReviveRock = 0.4f;
 
     bool noFail = false;
 
@@ -111,6 +120,7 @@ protected:
     std::vector<PlayEvent> events_;
     std::vector<bool> phraseBroken_;
     bool stemOn_ = true;
+    bool whammying_ = false;
     std::vector<int8_t> fillShown_;  // -1 not decided yet, 0 hidden, 1 shown
     double last_ = -1e9;
     int gemsPerStep_ = 10;  // multiplier step

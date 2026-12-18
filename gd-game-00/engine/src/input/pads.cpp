@@ -75,7 +75,6 @@ Action controlAction(C c, gi::InstrumentType t) {
         case C::MenuDown: return Action::Down;
         default: break;
     }
-    if (t == gi::InstrumentType::Gamepad) return Action::None;  // its frets sit on the triggers and A
     switch (c) {
         case C::GuitarStart: return Action::Start;
         case C::StrumUp: return Action::Up;

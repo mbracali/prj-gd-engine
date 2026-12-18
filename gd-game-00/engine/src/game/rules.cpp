@@ -54,6 +54,12 @@ void PlayRules::setRock(float v) {
     }
 }
 
+void PlayRules::revive() {
+    if (!stats_.failed) return;
+    stats_.failed = false;
+    stats_.rock = kReviveRock;
+}
+
 void PlayRules::scoreHit(int note, uint8_t lanes, int gems) {
     const int before = stats_.baseMultiplier();
     stats_.streak += part_ == Part::Drums ? gems : 1;
@@ -166,9 +172,12 @@ public:
                 tapTime_ = now;
             }
 
+        // The whammy moves: from where it was when it last moved, not frame to
+        // frame (a slow push at a high frame rate still counts).
+        if (std::fabs(in.whammy - whammyRef_) > kWhammyMove) whammyRef_ = in.whammy, whammyUntil_ = now + kWhammyHold;
+        whammying_ = now < whammyUntil_;
         holdSustain(now, in);
         updateEnergy(now, dt);
-        whammy_ = in.whammy;
         last_ = now;
     }
 
@@ -242,7 +251,7 @@ private:
             stats_.score += whole;
             susPoints_ -= double(whole);
             // Whammy on a Star Power sustain fills the meter.
-            if (n.phrase >= 0 && std::fabs(in.whammy - whammy_) > 0.004f) {
+            if (n.phrase >= 0 && whammying_) {
                 const bool wasReady = stats_.energy >= 0.5f;
                 stats_.energy = std::min(1.f, stats_.energy + float((upTo - sustainFrom_) / (kWhammyBeats * beatLength(upTo)) * 0.25));
                 if (!wasReady && stats_.energy >= 0.5f && !stats_.active) addEvent(PlayEvent::SpReady);
@@ -271,7 +280,8 @@ private:
     double pendingStrum_ = -1, tapTime_ = -100;
     int sustain_ = -1;
     double sustainFrom_ = 0, susPoints_ = 0;
-    float whammy_ = 0;
+    float whammyRef_ = 0;
+    double whammyUntil_ = -1e9;
 };
 
 // ------------------------------------------------------------ Rock Band 1 drums

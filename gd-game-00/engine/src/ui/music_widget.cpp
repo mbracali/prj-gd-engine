@@ -12,6 +12,7 @@
 #include "app/app.h"
 #include "app/registry.h"
 #include "audio/music_player.h"
+#include "audio/sfx.h"
 #include "render/font.h"
 #include "songs/library.h"
 #include "ui/widgets.h"
@@ -148,9 +149,12 @@ public:
         const Pointer& p = app.pointer();
         Button* bs[] = {&prev_, &play_, &next_, &go_};
         for (Button* b : bs) {
-            b->hot = p.visible && b->r.contains(p.x, p.y);
+            const bool was = b->hot;
+            b->hot = (p.visible || p.touch) && b->r.contains(p.x, p.y);
+            if (b->hot && !was && !p.touch) sfx(Sfx::Down);  // the hover sound (as on the menus)
             b->hover = approach(b->hover, b->hot ? 1.f : 0.f, dt, 0.05f);
         }
+        if (p.clicked && (prev_.hot || play_.hot || next_.hot || go_.hot)) sfx(Sfx::Select);
         if (p.clicked) {
             if (prev_.hot) previous();
             else if (play_.hot) togglePlay();

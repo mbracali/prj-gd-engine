@@ -499,7 +499,8 @@ private:
 
     void handlePointer(App& app) {
         const Pointer& p = app.pointer();
-        if (anim_ < 0.6f) return;  // not the click that opened the screen
+        if (app.top() != this) return;  // the mouse belongs to the screen on top
+        if (anim_ < 0.6f) return;       // not the click that opened the screen
         if (!p.visible && !p.touch && !p.clicked) return;
         const bool inPanel = p.x >= L_.px && p.x <= L_.px + L_.pw && p.y >= L_.py && p.y <= L_.py + L_.ph;
         if (calib_) {

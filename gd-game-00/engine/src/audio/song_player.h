@@ -37,6 +37,10 @@ public:
     double duration() const;  // the audio's length, 0 when unknown
     bool ended() const;       // every frame of the song played
 
+    // Dev aid (GD00_PLAY_SEEK): the next start / restart begins this many
+    // seconds into the song (after the lead-in).
+    void setStartOffset(double seconds);
+
     void setPartGain(Part p, float gain);
     void setVolume(float v);  // 0..1
 

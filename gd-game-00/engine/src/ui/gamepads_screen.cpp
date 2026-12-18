@@ -608,16 +608,22 @@ private:
 
     void pointer(App& app) {
         const Pointer& p = app.pointer();
+        // The mouse belongs to the screen on top (the test view over this one).
+        if (app.top() != this) return;
         if (!p.visible || closing_ || anim_ < 0.6f || test_ || pads().capturing() || pads().detecting() >= 0) return;
-        if (p.wheel != 0 && pads().editing()) {
-            listScrollTarget_ = std::clamp(listScrollTarget_ - p.wheel * 90.f, 0.f, std::max(0.f, listH_ - listViewH_));
-        }
+        if (!p.moved && !p.clicked) return;
+        // (The wheel arrives as Up / Down actions, like the d-pad.)
         const Hit* hit = nullptr;
         for (const Hit& h : hits_)
             if (p.x >= h.x && p.x <= h.x + h.w && p.y >= h.y && p.y <= h.y + h.h) hit = &h;
-        if (!hit) return;
+        if (!hit) {
+            // A click outside the panel leaves (as BACK does), not while editing a mapping.
+            const bool inPanel = p.x >= px_ && p.x <= px_ + pw_ && p.y >= py_ && p.y <= py_ + ph_;
+            if (p.clicked && !inPanel && !pads().editing()) close();
+            return;
+        }
         if (hit->kind == 0 && !pads().editing()) {
-            if (p.moved && hit->index != lsel_) {
+            if (hit->index != lsel_) {
                 sfx(hit->index < lsel_ ? Sfx::Up : Sfx::Down);
                 lsel_ = hit->index;
             }
@@ -630,7 +636,7 @@ private:
                 } else confirmField(f);
             }
         } else if (hit->kind >= 1 && pads().editing()) {
-            if (p.moved && (hit->index != rsel_ || (hit->kind == 2 && size_t(hit->slot) != slot_))) {
+            if (hit->index != rsel_ || (hit->kind == 2 && size_t(hit->slot) != slot_)) {
                 sfx(hit->index < rsel_ || (hit->index == rsel_ && hit->slot == 0) ? Sfx::Up : Sfx::Down);
                 rsel_ = hit->index;
                 if (hit->kind == 2) slot_ = size_t(hit->slot);
@@ -882,6 +888,12 @@ private:
         }
     }
 
+    // A click box in the scrolled mapping list, cut to the visible part of the list.
+    void listHit(float x, float top, float w, float h, float listY, int kind, int index, int slot) {
+        const float a = std::max(top, listY), b = std::min(top + h, listY + listViewH_);
+        if (b > a) hits_.push_back({x, a, w, b - a, kind, index, slot});
+    }
+
     void drawMapping(Gfx& g, float x, float y, float w, float h, const std::string& id, float alpha) {
         Fonts& f = fonts();
         if (items_.empty() && pads().editing()) {
@@ -943,9 +955,9 @@ private:
                     std::string v = cap ? "PRESS..." : s < list.size() ? pads().sourceName(id, list[s]) : "-";
                     vs.color = C(cap ? Color(0.08f, 0.06f, 0.05f, alpha) : Color::hex(kCream, (s < list.size() ? 0.95f : 0.3f) * alpha));
                     (cap ? f.bold : f.body).draw(g, fit(v, 21, sw - 16), sx + sw * 0.5f, cy + 1, vs);
-                    hits_.push_back({sx, std::max(y, cy - 19), sw, 38, 2, int(i), int(s)});
+                    listHit(sx, cy - 19, sw, 38, y, 2, int(i), int(s));
                 }
-                hits_.push_back({x, std::max(y, ry), nameW, it.h, 1, int(i), int(slot_)});
+                listHit(x, ry, nameW, it.h, y, 1, int(i), int(slot_));
             } else {
                 const bool strum = it.kind == Item::Strum;
                 TextStyle is;
@@ -959,7 +971,7 @@ private:
                     const float kx = on ? tx + tw - th + 4 : tx + 4;
                     g.roundRect(kx, ty + 4, th - 8, th - 8, (th - 8) * 0.5f, C(Color::hex(kCream, alpha)));
                 }
-                hits_.push_back({x, std::max(y, ry), w, it.h, 1, int(i), 0});
+                listHit(x, ry, w, it.h, y, 1, int(i), 0);
             }
         }
         g.popClip();

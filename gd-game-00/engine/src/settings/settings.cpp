@@ -76,6 +76,12 @@ void Settings::buildTable() {
     check("touch", "Enable Touch Controls", handheldOrMobile(), "Touch the screen to select; shows virtual buttons.");
     button("calibrate", "Audio / Video Calibration", "Opens the lag calibration tool.");
 
+    section("GAMEPLAY");
+    choice("highway_size", "Highway Size",
+           {{"80", "80%"}, {"85", "85%"}, {"90", "90%"}, {"95", "95%"}, {"100", "100%"}, {"105", "105%"},
+            {"110", "110%"}, {"115", "115%"}, {"120", "120%"}},
+           "90", "How big the note highway is on screen. Applies at once, also from the pause menu.");
+
     section("PERFORMANCE & GRAPHICS");
     {
         std::vector<Choice> gfx = {{"vulkan", "Vulkan", !isApple()}, {"sdl3", "SDL3"}, {"opengl3", "OpenGL3"}};
@@ -227,7 +233,7 @@ bool Settings::applyMode(const std::string& id) {
     } else if (id == "mode_comfort") {
         for (const auto& [k, d] : defaults_) v[k] = d;
         // keep the player's backends, window and controls
-        for (const char* k : {"graphics_backend", "audio_backend", "screen_mode", "mouse", "touch", "fps_counter"})
+        for (const char* k : {"graphics_backend", "audio_backend", "screen_mode", "mouse", "touch", "fps_counter", "highway_size"})
             v.erase(k);
         v["max_fps"] = "60";
     } else if (id == "mode_comfort_plus") {

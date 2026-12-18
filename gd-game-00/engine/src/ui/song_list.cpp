@@ -11,10 +11,19 @@
 // group's header pinned on top. RIGHT: the selected song's big cover with its
 // record sliding out, the facts and the instrument tiles.
 // Up / Down move, Left / Right jump between groups, ORANGE picks at random,
-// CONFIRM calls SongListOptions::onPick. The list follows the library while
-// it scans (the selection is kept by key).
+// CONFIRM calls SongListOptions::onPick, YELLOW opens the Gamepads. BLUE
+// tapped changes the order; BLUE held (half a second) opens the search box
+// (ui/text_entry.h: the keyboard, or letters picked with the frets): one box
+// for a band, a song or a game, case and accents ignored; BACK clears it.
+// The list follows the library while it scans (the selection is kept by key).
+// The right panel shows the origin game's own difficulty (SongInfo::rbTier /
+// careerTier). The mouse: every row, header, the sort, the search, the
+// panel's cover, game and preview are hovered and clicked.
 //
-// Dev aid: GD00_FAKE_SONGS=N lists N made-up songs spread over the games.
+// Dev aids: GD00_FAKE_SONGS=N lists N made-up songs spread over the games;
+// GD00_SONG_SEARCH=<text> opens the list with that search.
+#include <SDL3/SDL.h>
+
 #include <algorithm>
 #include <cctype>
 #include <cmath>
@@ -33,10 +42,12 @@
 #include "audio/music_player.h"
 #include "audio/sfx.h"
 #include "core/math.h"
+#include "input/pads.h"
 #include "render/font.h"
 #include "render/gfx.h"
 #include "songs/library.h"
 #include "ui/sleeve.h"
+#include "ui/text_entry.h"
 #include "ui/widgets.h"
 
 namespace gd00 {
@@ -96,6 +107,64 @@ std::string groupOf(const SongInfo& s, SortBy by) {
         default: return "";
     }
 }
+
+// ------------------------------------------------------------ search
+
+// Lower case, accents dropped (Latin-1 letters, UTF-8 or raw), punctuation
+// dropped, spaces kept: "Motörhead" -> "motorhead", "Guns N' Roses" -> "guns n
+// roses", "AC/DC" -> "acdc".
+std::string fold(const std::string& s) {
+    // U+00C0 .. U+00FF folded to ASCII ('*' and '/' are x and the division sign: dropped)
+    static const char kLatin[65] = "aaaaaaaceeeeiiiidnooooo*ouuuuytsaaaaaaaceeeeiiiidnooooo/ouuuuyty";
+    std::string out;
+    out.reserve(s.size());
+    auto put = [&](char c) {
+        if ((c >= 'a' && c <= 'z') || (c >= '0' && c <= '9')) out += c;
+        else if (c == ' ' && !out.empty() && out.back() != ' ') out += c;
+    };
+    for (size_t i = 0; i < s.size(); ++i) {
+        const auto c = static_cast<unsigned char>(s[i]);
+        if (c < 0x80) {
+            put(c >= 'A' && c <= 'Z' ? char(c - 'A' + 'a') : c == '\t' ? ' ' : char(c));
+        } else if (c == 0xC3 && i + 1 < s.size() && (static_cast<unsigned char>(s[i + 1]) & 0xC0) == 0x80) {
+            put(kLatin[static_cast<unsigned char>(s[++i]) - 0x80]);  // UTF-8 U+00C0 .. U+00FF
+        } else if (c >= 0xC0 && (i + 1 >= s.size() || (static_cast<unsigned char>(s[i + 1]) & 0xC0) != 0x80)) {
+            put(kLatin[c - 0xC0]);  // a raw Latin-1 letter
+        } else if (c >= 0xC0) {
+            out += char(c);  // another UTF-8 letter: kept as is (its continuation bytes follow)
+        } else if ((c & 0xC0) == 0x80) {
+            out += char(c);
+        }
+    }
+    while (!out.empty() && out.back() == ' ') out.pop_back();
+    return out;
+}
+
+// True when every word of the (folded) query is in the song's title, artist
+// or game name.
+bool matches(const SongInfo& s, const std::string& foldedQuery) {
+    if (foldedQuery.empty()) return true;
+    const std::string hay = fold(s.title) + " | " + fold(s.artist) + " | " + fold(gameDisplayName(s.gameId));
+    size_t i = 0;
+    while (i < foldedQuery.size()) {
+        size_t j = foldedQuery.find(' ', i);
+        if (j == std::string::npos) j = foldedQuery.size();
+        if (j > i && hay.find(foldedQuery.substr(i, j - i)) == std::string::npos) return false;
+        i = j + 1;
+    }
+    return true;
+}
+
+SelfTest tSearch("song list: search by band, song or game, accents ignored", [] {
+    SongInfo s;
+    s.gameId = "gd-game-01", s.title = "Ace of Spades", s.artist = "Mot\xC3\xB6rhead";
+    SongInfo t;
+    t.gameId = "gd-game-05", t.title = "Don't Fear the Reaper", t.artist = "Blue \xD6yster Cult";  // raw Latin-1
+    return fold("  Guns N' Roses ") == "guns n roses" && fold("AC/DC") == "acdc" && matches(s, fold("MOTORHEAD")) &&
+           matches(s, fold("spades motor")) && matches(s, fold("guitar hero")) && !matches(s, fold("rock band")) &&
+           matches(t, fold("dont fear")) && matches(t, fold("oyster")) && matches(t, fold("Rock Band")) &&
+           !matches(t, fold("spades")) && matches(t, "");
+});
 
 // One line of the list: a group header or a song (index into the songs).
 struct Row {
@@ -271,6 +340,7 @@ class SongList : public Screen {
 public:
     SongList(App& app, SongListOptions opt) : app_(app), opt_(std::move(opt)) {
         if (const char* e = std::getenv("GD00_FAKE_SONGS"); e && *e) fake_ = std::max(0, std::atoi(e));
+        if (const char* e = std::getenv("GD00_SONG_SEARCH"); e && *e) query_ = e;
         selKey_ = opt_.selectKey;
         refresh(true);
     }
@@ -287,9 +357,10 @@ public:
     std::vector<LegendItem> legend() const override {
         std::vector<LegendItem> l;
         if (sel_ >= 0) l.push_back({Action::Confirm, "PLAY"});
-        l.push_back({Action::Back, "BACK"});
-        if (!songs_.empty()) l.push_back({Action::Blue, std::string("SORT: ") + sortName(sort_)});
+        l.push_back({Action::Back, query_.empty() ? "BACK" : "CLEAR SEARCH"});
+        if (total_ > 0) l.push_back({Action::Blue, std::string("SORT: ") + sortName(sort_) + "  \xC2\xB7  HOLD: SEARCH"});
         if (songs_.size() > 1) l.push_back({Action::Orange, "RANDOM"});
+        l.push_back({Action::Gamepads, "GAMEPADS"});
         return l;
     }
 
@@ -304,17 +375,19 @@ public:
             case Action::Right: jumpGroup(+1); break;
             case Action::Confirm:
             case Action::Start: pick(app); break;
-            case Action::Back: close(); break;
-            case Action::Blue: {
-                if (songs_.empty()) return sfx(Sfx::BadChoice);
-                sort_ = SortBy((int(sort_) + 1) % int(SortBy::Count));
-                sfx(Sfx::Confirm2);
-                refresh(false);
-                scroll_ = scrollTarget_;  // a new order: no long glide
-                barY_ = rowTop(sel_);
-                flash(std::string("SORTED BY ") + sortName(sort_));
+            case Action::Back:
+                if (!query_.empty()) setQuery("", true);  // a search first: BACK clears it
+                else close();
                 break;
-            }
+            case Action::Blue:
+                // Tap or hold: decided in update() when the button is let go
+                // or has been held long enough (blueHeld()).
+                blueDown_ = true, blueT_ = 0;
+                break;
+            case Action::Gamepads:
+                sfx(Sfx::Select);
+                app.push(makeGamepadsScreen(app, false));
+                break;
             case Action::Orange:
                 if (songs_.size() > 1) {
                     int r;
@@ -333,6 +406,18 @@ public:
 
     void update(App& app, float dt) override {
         t_ += dt;
+        // BLUE: a tap changes the order, a hold opens the search.
+        if (blueDown_) {
+            if (app.top() != this || closing_) {
+                blueDown_ = false;
+            } else if (!blueHeld()) {
+                blueDown_ = false;
+                cycleSort();
+            } else if ((blueT_ += dt) >= kHoldSecs) {
+                blueDown_ = false;
+                openSearch(app);
+            }
+        }
         anim_ = closing_ ? std::max(0.f, anim_ - dt / 0.24f) : std::min(1.f, anim_ + dt / 0.42f);
         // Follow the library while it scans.
         const auto& lib = SongLibrary::get();
@@ -354,6 +439,7 @@ public:
             if (MusicPlayer::get().currentSong() != previewed_ || MusicPlayer::get().paused()) MusicPlayer::get().play(previewed_);
         }
         if (app.top() == this) pointer(app);
+        else hover_ = kNoHit;
     }
 
     void prepare(App& app) override {
@@ -430,10 +516,22 @@ private:
         long lastUsed = 0;
         bool done = false;
     };
+    // Click boxes: a row index (>= 0) or one of these.
+    enum : int {
+        kNoHit = -1000,
+        kCover = -2,
+        kSort = -3,
+        kSearch = -4,
+        kClear = -5,
+        kGame = -6,
+        kPreview = -7,
+    };
     struct Hit {
         float x, y, w, h;
         int row;
     };
+    static constexpr float kHoldSecs = 0.5f;
+    static constexpr float kTileH = 140;  // the instrument tiles
 
     // -------------------------------------------------------- data
 
@@ -446,8 +544,13 @@ private:
         const std::string keep = sel_ >= 0 ? selKey() : selKey_;
         std::vector<SongInfo> all = fake_ >= 0 ? fakeSongs(fake_) : lib.songs();
         songs_.clear();
+        total_ = 0;
+        const std::string q = fold(query_);
         for (auto& s : all)
-            if (!opt_.filter || opt_.filter(s)) songs_.push_back(std::move(s));
+            if (!opt_.filter || opt_.filter(s)) {
+                ++total_;
+                if (matches(s, q)) songs_.push_back(std::move(s));
+            }
         std::map<std::string, bool> games;
         for (const auto& s : songs_) games[s.gameId] = true;
         games_ = int(games.size());
@@ -557,28 +660,129 @@ private:
         flashT_ = 1.1f;
     }
 
+    // BLUE still held on the device that pressed it: a bound blue fret
+    // (Pads::controlDown), the pad's X, or the keyboard's Tab / X helpers.
+    // The App sends presses only; a click on the legend is a tap.
+    bool blueHeld() const {
+        Pads& p = pads();
+        const std::string& id = p.lastDevice();
+        if (id.empty()) return false;
+        if (p.controlDown(id, gi::Control::Blue)) return true;
+        if (id == Pads::kKeyboard) {
+            const bool* k = SDL_GetKeyboardState(nullptr);
+            return k && (k[SDL_SCANCODE_TAB] || k[SDL_SCANCODE_X]);
+        }
+        return p.rawButton(id, SDL_GAMEPAD_BUTTON_WEST);
+    }
+
+    void cycleSort() {
+        if (songs_.empty()) return sfx(Sfx::BadChoice);
+        sort_ = SortBy((int(sort_) + 1) % int(SortBy::Count));
+        sfx(Sfx::Confirm2);
+        refresh(false);
+        scroll_ = scrollTarget_;  // a new order: no long glide
+        barY_ = rowTop(sel_);
+        flash(std::string("SORTED BY ") + sortName(sort_));
+    }
+
+    // The search box (ui/text_entry.h): filters as the player types; OK keeps
+    // the search, CANCEL clears it.
+    void openSearch(App& app) {
+        if (total_ == 0) return sfx(Sfx::BadChoice);
+        sfx(Sfx::Select);
+        TextEntryOptions o;
+        o.title = "SEARCH SONGS";
+        o.subtitle = "A band, a song or a game";
+        o.initial = query_;
+        o.placeholder = "Type a band, a song or a game";
+        o.okLabel = "SEARCH";
+        o.maxLength = 32;
+        o.allowEmpty = true;
+        o.onChange = [this](App&, const std::string& t) { setQuery(t, false); };
+        o.onOk = [this](App&, const std::string& t) { setQuery(t, false); };
+        o.onCancel = [this](App&) { setQuery("", false); };
+        app.push(makeTextEntryScreen(app, std::move(o)));
+    }
+
+    void setQuery(const std::string& q, bool withSound) {
+        std::string t = q;
+        while (!t.empty() && t.back() == ' ') t.pop_back();
+        while (!t.empty() && t.front() == ' ') t.erase(t.begin());
+        if (t == query_) return;
+        const bool cleared = t.empty();
+        query_ = t;
+        refresh(false);
+        if (sel_ >= 0) {
+            scrollTarget_ = clampScroll(rowTop(sel_) - (kListBottom - kListTop) * 0.35f);
+            scroll_ = scrollTarget_;
+            barY_ = rowTop(sel_);
+        }
+        if (withSound) sfx(Sfx::Back), flash(cleared ? "SEARCH CLEARED" : query_);
+    }
+
     void pointer(App& app) {
         const Pointer& p = app.pointer();
-        if (!p.visible || closing_ || anim_ < 0.6f || (!p.moved && !p.clicked)) return;
+        hover_ = kNoHit;
+        if (!p.visible || closing_ || anim_ < 0.6f || app.top() != this) return;
         const Hit* hit = nullptr;
-        for (const Hit& h : hits_)
+        for (const Hit& h : hits_)  // the last box drawn is on top
             if (p.x >= h.x && p.x <= h.x + h.w && p.y >= h.y && p.y <= h.y + h.h) hit = &h;
         if (!hit) return;
-        if (hit->row == -2) {  // the big cover: play it
-            if (p.clicked) pick(app);
+        hover_ = hit->row;
+        if (!p.clicked) {
+            // Hovering a song focuses it (input.h); the rest only lights up.
+            if (p.moved && hit->row >= 0 && !rows_[size_t(hit->row)].header && hit->row != sel_) {
+                sfx(hit->row < sel_ ? Sfx::Up : Sfx::Down);
+                select(hit->row);
+            }
             return;
         }
-        int row = hit->row;
-        if (rows_[size_t(row)].header) {
-            if (!p.clicked) return;
-            row += 1;  // a header: its first song
+        switch (hit->row) {
+            case kCover: return pick(app);
+            case kSort: return cycleSort();
+            case kSearch: return openSearch(app);
+            case kClear: return setQuery("", true);
+            case kGame: return jumpToGame();
+            case kPreview: return togglePreview();
+            default: break;
         }
+        int row = hit->row;
+        if (row < 0) return;
+        if (rows_[size_t(row)].header) row += 1;  // a header: its first song
+        if (row >= int(rows_.size())) return;
         if (row != sel_) {
             sfx(row < sel_ ? Sfx::Up : Sfx::Down);
             select(row);
-        } else if (p.clicked) {
+        } else {
             pick(app);
         }
+    }
+
+    // The panel's game: the list grouped by game, at this game's songs.
+    void jumpToGame() {
+        const SongInfo* s = selSong();
+        if (!s) return;
+        if (sort_ != SortBy::Game) {
+            sort_ = SortBy::Game;
+            refresh(false);
+            scroll_ = scrollTarget_;
+            barY_ = rowTop(sel_);
+        }
+        int head = sel_;
+        while (head > 0 && !rows_[size_t(head)].header) --head;
+        if (head + 1 < int(rows_.size()) && head + 1 != sel_) select(head + 1);
+        sfx(Sfx::Select);
+        flash(groupLabel(sel_));
+    }
+
+    // The panel's PREVIEW: play the selected song now, or pause it.
+    void togglePreview() {
+        if (fake_ >= 0 || sel_ < 0) return;
+        auto& mp = MusicPlayer::get();
+        if (mp.currentSong() == selKey()) mp.togglePause();
+        else mp.play(selKey());
+        previewed_ = selKey();
+        sfx(Sfx::Select);
     }
 
     // -------------------------------------------------------- drawing helpers
@@ -633,7 +837,8 @@ private:
         // counts next to the title
         std::string sub = opt_.subtitle;
         if (sub.empty()) {
-            if (songs_.empty()) sub = scanning_ ? "Reading your discs..." : "No songs yet";
+            if (songs_.empty() && !query_.empty() && total_ > 0) sub = "No song matches the search.";
+            else if (songs_.empty()) sub = scanning_ ? "Reading your discs..." : "No songs yet";
             else if (sort_ == SortBy::Game) sub = "Every song of your discs, grouped by the game it comes from.";
             else sub = std::string("Every song of your discs, by ") + (sort_ == SortBy::Year ? "decade." : sort_ == SortBy::Title ? "title." : "artist.");
         }
@@ -654,28 +859,77 @@ private:
         }
     }
 
-    // GH7's strip over the list: SORTING BY (BLUE changes it) and the count.
+    // GH7's strip over the list: SORTING BY (BLUE tapped, or a click), the
+    // search (BLUE held, or a click; its X clears it) and the count.
     void drawStrip(Gfx& g) {
         Fonts& f = fonts();
         const float x = listX_ - 6, w = listW_ + 12, y = kStripY, cy = y + kStripH * 0.5f + 1;
         const float in = easeOutCubic(clampf(anim_ * 1.2f, 0, 1));
         g.rect(x, y, w * in, kStripH, C(Color(0.11f, 0.1f, 0.095f, 0.95f)));
         g.rect(x, y + kStripH - 2, w * in, 2, C(Color(0, 0, 0, 0.5f)));
-        g.roundRect(x + 16, cy - 8, 16, 16, 8, C(Color::hex(0x2f7fe0, in)));
+        const Color blue = Color::hex(0x2f7fe0);
         TextStyle st;
         st.size = 26, st.tracking = 0.1f, st.align = kLeft | kMiddle, st.color = C(kCream, in);
-        const float lw = f.bold.draw(g, "SORTING BY", x + 44, cy, st);
-        st.color = C(kCream, 0.6f * in), st.tracking = 0.08f;
+        // SORTING BY <order>: a button
+        const float lw = f.bold.measure("SORTING BY", 26, 0.1f), sw0 = f.bold.measure(sortName(sort_), 26, 0.08f);
+        const float sortW = 44 + lw + 14 + sw0 + 16;
+        if (hover_ == kSort) g.roundRect(x + 4, y + 5, sortW, kStripH - 10, 8, C(Color(1, 1, 1, 0.07f * in)));
+        g.roundRect(x + 16, cy - 8, 16, 16, 8, C(blue.alpha(in)));
+        f.bold.draw(g, "SORTING BY", x + 44, cy, st);
+        st.color = C(kCream, (hover_ == kSort ? 0.95f : 0.6f) * in), st.tracking = 0.08f;
         f.bold.draw(g, sortName(sort_), x + 44 + lw + 14, cy, st);
-        const std::string n = std::to_string(songs_.size());
+        hits_.push_back({x + 4, y + 4, sortW, kStripH - 8, kSort});
+
+        // the count on the right
+        st.tracking = 0.08f;
+        const std::string n = query_.empty() ? std::to_string(songs_.size())
+                                             : std::to_string(songs_.size()) + " OF " + std::to_string(total_);
+        const char* unit = (query_.empty() ? songs_.size() : total_) == 1 ? "SONG" : "SONGS";
         st.align = kRight | kMiddle, st.color = C(kCream, 0.6f * in);
-        const float sw = f.bold.draw(g, songs_.size() == 1 ? "SONG" : "SONGS", x + w - 18, cy, st);
+        const float uw = f.bold.draw(g, unit, x + w - 18, cy, st);
         st.color = C(kCream, in);
-        const float nw = f.bold.draw(g, n, x + w - 18 - sw - 10, cy, st);
-        if (games_ > 1) {
+        const float nw = f.bold.draw(g, n, x + w - 18 - uw - 10, cy, st);
+        float countX = x + w - 18 - uw - 10 - nw;
+        if (games_ > 1 && query_.empty()) {
             st.color = C(kCream, 0.6f * in);
             const std::string gm = std::to_string(games_) + " GAMES   \xC2\xB7";
-            f.bold.draw(g, gm, x + w - 18 - sw - 10 - nw - 14, cy, st);
+            countX -= 14 + f.bold.draw(g, gm, countX - 14, cy, st);
+        }
+
+        // the search chip between them
+        const float sx = x + 4 + sortW + 14, room = countX - 24 - sx;
+        if (room < 120) return;
+        const bool on = !query_.empty();
+        const float ch = 34, chy = cy - ch * 0.5f;
+        TextStyle qs;
+        qs.size = 24, qs.tracking = on ? 0.02f : 0.12f, qs.align = kLeft | kMiddle;
+        const std::string label = on ? fit(f.bold, "\xE2\x80\x9C" + query_ + "\xE2\x80\x9D", 24, room - 90, 0.02f) : "SEARCH";
+        const float tw = f.bold.measure(label, 24, qs.tracking);
+        const float cw = std::min(room, 44 + tw + (on ? 48 : 18));
+        const bool hov = hover_ == kSearch;
+        g.roundRect(sx, chy, cw, ch, ch * 0.5f, C(on ? Color::hex(kOrange, 0.16f * in) : Color(1, 1, 1, (hov ? 0.1f : 0.04f) * in)));
+        g.roundRectOutline(sx, chy, cw, ch, ch * 0.5f, 1.5f,
+                           on ? C(kOrange, (hov ? 0.9f : 0.55f) * in) : C(kCream, (hov ? 0.5f : 0.16f) * in));
+        // BLUE held: the chip fills up until the box opens
+        if (blueDown_ && blueT_ > 0.08f) {
+            const float k = clampf(blueT_ / kHoldSecs, 0, 1);
+            g.pushClip(sx, chy, cw * k, ch);
+            g.roundRect(sx, chy, cw, ch, ch * 0.5f, C(blue.alpha(0.45f * in)));
+            g.popClip();
+        }
+        TextStyle is;
+        is.size = 24, is.align = kLeft | kMiddle, is.color = on ? C(kOrangeHi, in) : C(kCream, (hov ? 0.9f : 0.55f) * in);
+        f.icons.draw(g, f.icon("search"), sx + 12, cy, is);
+        qs.color = on ? C(kCream, in) : C(kCream, (hov ? 0.9f : 0.55f) * in);
+        f.bold.draw(g, label, sx + 42, cy, qs);
+        hits_.push_back({sx, chy, on ? cw - 40 : cw, ch, kSearch});
+        if (on) {
+            const float bx = sx + cw - 34;
+            const bool hc = hover_ == kClear;
+            if (hc) g.roundRect(bx, chy + 3, 28, 28, 14, C(kOrange, 0.5f * in));
+            is.align = kCenter | kMiddle, is.size = 22, is.color = C(kCream, (hc ? 1.f : 0.7f) * in);
+            f.icons.draw(g, f.icon("close"), bx + 14, cy, is);
+            hits_.push_back({bx - 4, chy, 36, ch, kClear});
         }
     }
 
@@ -735,9 +989,11 @@ private:
             const float in = easeOutCubic(k);
             const float rx = x - (1 - in) * 160;
             const float alpha = in;
-            if (r.header) drawHeaderRow(g, r, rx, kListTop + ry, w, alpha);
+            if (r.header) drawHeaderRow(g, r, rx, kListTop + ry, w, alpha, hover_ == i);
             else drawSongRow(g, i, rx, kListTop + ry, w, alpha);
-            hits_.push_back({x, std::max(kListTop, kListTop + ry), w, rowH(i), i});
+            // the click box: only the part inside the list's view
+            const float top = std::max(kListTop, kListTop + ry), bottom = std::min(kListBottom, kListTop + ry + rowH(i));
+            if (bottom - top > 4) hits_.push_back({x, top, w, bottom - top, i});
         }
         // the pinned header (Rock Band): the current group's name stays on top
         if (first >= 0 && !(rows_[size_t(first)].header && rowTop(first) >= scroll_ - 1)) {
@@ -754,7 +1010,7 @@ private:
                 if (rows_[size_t(i)].header) py = std::min(py, kListTop + rowTop(i) - scroll_ - kHeadH - kGap);
             g.rect(x - 40, py - 4, w + 80, kHeadH + 6, C(Color(0.045f, 0.041f, 0.038f, 0.98f)));
             g.rectGradient(x - 40, py + kHeadH + 2, w + 80, 16, C(Color(0, 0, 0, 0.5f)), Color(0, 0, 0, 0));
-            drawHeaderRow(g, rows_[size_t(pinned)], x, py, w, easeOutCubic(anim_));
+            drawHeaderRow(g, rows_[size_t(pinned)], x, py, w, easeOutCubic(anim_), hover_ == pinned);
             hits_.push_back({x, py, w, kHeadH, pinned});
         }
         g.popClip();
@@ -764,10 +1020,13 @@ private:
     }
 
     // A group header: GH7's grey band, the game's name, its song count.
-    void drawHeaderRow(Gfx& g, const Row& r, float x, float y, float w, float alpha) {
+    void drawHeaderRow(Gfx& g, const Row& r, float x, float y, float w, float alpha, bool hov = false) {
         Fonts& f = fonts();
         const float by = y + 6, bh = kHeadH - 8, cy = by + bh * 0.5f + 1;
-        g.rectGradientH(x, by, w, bh, C(Color(0.24f, 0.225f, 0.21f, 0.92f * alpha)), C(Color(0.16f, 0.15f, 0.14f, 0.85f * alpha)));
+        const float lift = hov ? 0.06f : 0.f;  // hovered: a little lighter (a click goes to its first song)
+        g.rectGradientH(x, by, w, bh, C(Color(0.24f + lift, 0.225f + lift, 0.21f + lift, 0.92f * alpha)),
+                        C(Color(0.16f + lift, 0.15f + lift, 0.14f + lift, 0.85f * alpha)));
+        if (hov) g.roundRectOutline(x, by, w, bh, 2, 1.5f, C(kOrange, 0.5f * alpha));
         g.rect(x, by, w, 1.5f, C(Color(1, 1, 1, 0.12f * alpha)));
         g.rect(x, by, 6, bh, C(kOrange, alpha));
         TextStyle is;
@@ -874,7 +1133,8 @@ private:
         }
         TextStyle st;
         st.size = 52, st.align = kCenter | kTop, st.tracking = 0.04f, st.color = C(kCream);
-        const char* title = busy ? "READING YOUR DISCS" : (opt_.filter ? "NO SONGS HERE" : "NO SONGS YET");
+        const bool search = !query_.empty() && total_ > 0;
+        const char* title = search ? "NO MATCHES" : busy ? "READING YOUR DISCS" : (opt_.filter ? "NO SONGS HERE" : "NO SONGS YET");
         f.title.draw(g, title, cx, cy + 10, st);
         st = TextStyle{};
         st.size = 28, st.align = kCenter | kTop, st.color = C(kCream, 0.55f);
@@ -883,6 +1143,11 @@ private:
                                        : "Add your game discs in the Universal Launcher:";
         const char* line2 = busy ? "Nothing is copied: The Jam! plays them in place."
                                  : opt_.filter ? "" : "The Jam! finds their songs and plays them in place.";
+        if (search) {
+            f.body.draw(g, fit(f.body, "Nothing on your discs matches \xE2\x80\x9C" + query_ + "\xE2\x80\x9D.", 28, w - 40), cx, cy + 82, st);
+            f.body.draw(g, "Hold BLUE to search again, or BACK to clear the search.", cx, cy + 118, st);
+            return;
+        }
         f.body.draw(g, line1, cx, cy + 82, st);
         f.body.draw(g, line2, cx, cy + 118, st);
     }
@@ -894,7 +1159,15 @@ private:
         const SongInfo* s = selSong();
         const float slide = (1 - a_) * 120;
         const float x = detailX_ + slide, w = detailW_;
-        const float cs = std::min(384.f, w * 0.58f);
+        // The bottom: the instrument tiles (with the game's difficulty) and,
+        // for Rock Band's vocals / band or a Guitar Hero career tier, a line
+        // over them. The cover gives way when the facts need the room.
+        const bool line = s && hasDiffLine(*s);
+        const float tilesY = kListBottom - kTileH, lineY = tilesY - 46;
+        float factsH = 30 + 54 * 1.12f + 4 + 48 + 48;  // gap, title, artist, game pill
+        if (s && (!s->album.empty() || s->year > 0)) factsH += 40;
+        const float roomTop = (line ? lineY : tilesY) - 14 - kStripY - factsH;
+        const float cs = std::clamp(roomTop, 220.f, std::min(384.f, w * 0.58f));
         const float cx = x, cy = kStripY;
         if (!s) {
             // an empty sleeve
@@ -936,7 +1209,15 @@ private:
         drawCover(g, *s, cx - pop * 0.5f, cy - pop * 0.5f, cs + pop, 0.f, 0.f, a_ * (0.25f + 0.75f * in));
         g.popClip();
         g.roundRectOutline(cx, cy, cs, cs, 2, 1.5f, C(Color(1, 1, 1, 0.1f)));
-        hits_.push_back({cx, cy, cs, cs, -2});
+        if (hover_ == kCover) {  // hovered: PLAY
+            g.rect(cx, cy, cs, cs, C(Color(0, 0, 0, 0.35f)));
+            g.roundRectOutline(cx, cy, cs, cs, 2, 3, C(kOrange, 0.9f));
+            g.roundRect(cx + cs * 0.5f - 48, cy + cs * 0.5f - 48, 96, 96, 48, C(kOrange, 0.92f));
+            TextStyle ps;
+            ps.size = 72, ps.align = kCenter | kMiddle, ps.color = C(Color::hex(kInk));
+            f.icons.draw(g, f.icon("play_arrow"), cx + cs * 0.5f + 2, cy + cs * 0.5f, ps);
+        }
+        hits_.push_back({cx, cy, cs, cs, kCover});
 
         // the facts
         float ty = cy + cs + 30;
@@ -959,66 +1240,168 @@ private:
         TextStyle fs;
         fs.size = 28, fs.color = C(kCream, 0.6f);
         if (!facts.empty()) f.body.draw(g, fit(f.body, facts, 28, w), x, ty, fs), ty += 40;
-        // the game it comes from
+        // the game it comes from (a click: the list at that game's songs)
+        const bool gh = hover_ == kGame;
         TextStyle gs;
-        gs.size = 24, gs.tracking = 0.1f, gs.align = kLeft | kMiddle, gs.color = C(kCream, 0.85f);
+        gs.size = 24, gs.tracking = 0.1f, gs.align = kLeft | kMiddle, gs.color = C(kCream, gh ? 1.f : 0.85f);
         const std::string game = upper(gameDisplayName(s->gameId));
-        const float gw = std::min(w, f.bold.measure(game, 24, 0.1f) + 64);
-        g.roundRect(x, ty + 4, gw, 40, 20, C(Color(1, 1, 1, 0.06f)));
-        g.roundRectOutline(x, ty + 4, gw, 40, 20, 1.5f, C(kCreamBar, 0.2f));
+        const float gw = std::min(w * 0.7f, f.bold.measure(game, 24, 0.1f) + 64);
+        g.roundRect(x, ty + 4, gw, 40, 20, C(Color(1, 1, 1, gh ? 0.12f : 0.06f)));
+        g.roundRectOutline(x, ty + 4, gw, 40, 20, 1.5f, gh ? C(kOrange, 0.8f) : C(kCreamBar, 0.2f));
         TextStyle gi;
         gi.size = 24, gi.align = kLeft | kMiddle, gi.color = C(kOrange);
         f.icons.draw(g, f.icon("album"), x + 12, ty + 24, gi);
         f.bold.draw(g, fit(f.bold, game, 24, gw - 56, 0.1f), x + 44, ty + 25, gs);
+        hits_.push_back({x, ty + 4, gw, 40, kGame});
         drawPreview(g, x + gw + 22, ty + 24, *s);
-        drawInstruments(g, x, kListBottom - 96, w, s->parts);
+        if (line) drawDiffLine(g, x, lineY, w, *s);
+        drawInstruments(g, x, tilesY, w, *s);
     }
 
-    // PREVIEW: a little equaliser while the selected song plays.
+    // PREVIEW: a little equaliser while the selected song plays; a click
+    // plays it now or pauses it.
     void drawPreview(Gfx& g, float x, float cy, const SongInfo& s) {
         if (fake_ >= 0) return;
         Fonts& f = fonts();
         const auto& mp = MusicPlayer::get();
-        const bool playing = mp.currentSong() == s.key && !mp.paused();
+        const bool current = mp.currentSong() == s.key;
+        const bool playing = current && !mp.paused();
         const bool loading = playing && mp.loading();
-        const bool waiting = !playing && previewed_ != s.key;
-        if (!playing && !waiting) return;
-        for (int b = 0; b < 4; ++b) {
-            float h = 6;
-            if (playing && !loading) h = 6 + 20 * level_ * (0.5f + 0.5f * std::sin(t_ * (7.f + float(b) * 2.3f) + float(b)));
-            g.roundRect(x + float(b) * 9, cy + 13 - h, 6, h, 2, C(kOrange, playing ? 1.f : 0.4f));
-        }
+        const bool hov = hover_ == kPreview;
+        const char* label = loading ? "LOADING" : playing ? "PREVIEW" : hov || (current && mp.paused()) ? "PLAY PREVIEW" : "";
         TextStyle st;
-        st.size = 22, st.tracking = 0.14f, st.align = kLeft | kMiddle, st.color = C(kCream, playing ? 0.8f : 0.4f);
-        f.bold.draw(g, loading ? "LOADING" : playing ? "PREVIEW" : "", x + 46, cy + 1, st);
+        st.size = 22, st.tracking = 0.14f, st.align = kLeft | kMiddle;
+        const float lw = f.bold.measure(label, 22, 0.14f);
+        const float bw = 46 + lw + 14, by = cy - 20;
+        if (hov) {
+            g.roundRect(x - 10, by, bw + 10, 40, 20, C(Color(1, 1, 1, 0.08f)));
+            g.roundRectOutline(x - 10, by, bw + 10, 40, 20, 1.5f, C(kOrange, 0.7f));
+        }
+        if (playing) {
+            for (int b = 0; b < 4; ++b) {
+                float h = 6;
+                if (!loading) h = 6 + 20 * level_ * (0.5f + 0.5f * std::sin(t_ * (7.f + float(b) * 2.3f) + float(b)));
+                g.roundRect(x + float(b) * 9, cy + 13 - h, 6, h, 2, C(kOrange));
+            }
+        } else {
+            TextStyle is;
+            is.size = 30, is.align = kLeft | kMiddle, is.color = C(kOrange, hov ? 1.f : 0.6f);
+            f.icons.draw(g, f.icon("play_arrow"), x - 2, cy, is);
+        }
+        st.color = C(kCream, playing || hov ? 0.85f : 0.45f);
+        f.bold.draw(g, label, x + 46, cy + 1, st);
+        hits_.push_back({x - 10, by, std::max(bw + 10, 60.f), 40, kPreview});
     }
 
-    // GUITAR / BASS / DRUMS tiles with the instrument pictures.
-    void drawInstruments(Gfx& g, float x, float y, float w, uint8_t parts) {
+    // -------------------------------------------------------- difficulty
+
+    // Rock Band: VOCALS and BAND; Guitar Hero: the career tier.
+    static bool hasDiffLine(const SongInfo& s) {
+        return s.careerTier > 0 || s.rbTier[SongInfo::DiffVocals] >= 0 || s.rbTier[SongInfo::DiffBand] >= 0;
+    }
+
+    // Rock Band's dots (Material "fiber_manual_record" / "radio_button_unchecked"):
+    // tiers 1..5 fill the dots, WARMUP none, IMPOSSIBLE five red ones.
+    // Returns the width drawn.
+    float drawDots(Gfx& g, float x, float cy, float size, int filled, int count, bool devil, float alpha) {
+        Fonts& f = fonts();
+        TextStyle st;
+        st.size = size, st.align = kLeft | kMiddle;
+        const float step = size * 0.86f;
+        for (int i = 0; i < count; ++i) {
+            const bool on = i < filled;
+            st.color = on ? (devil ? C(Color::hex(0xe0332e, alpha)) : C(kOrange, alpha)) : C(kCream, 0.28f * alpha);
+            f.icons.draw(g, f.icon(on ? "fiber_manual_record" : "radio_button_unchecked"), x + float(i) * step, cy, st);
+        }
+        return float(count) * step;
+    }
+
+    void drawRbDots(Gfx& g, float x, float cy, float size, int tier, float alpha) {
+        drawDots(g, x, cy, size, std::min(tier, 5), 5, tier >= 6, alpha);
+    }
+
+    // The line over the tiles.
+    void drawDiffLine(Gfx& g, float x, float y, float w, const SongInfo& s) {
+        Fonts& f = fonts();
+        const float cy = y + 17;
+        TextStyle is;
+        is.size = 26, is.align = kLeft | kMiddle, is.color = C(kOrange);
+        TextStyle ls;
+        ls.size = 20, ls.tracking = 0.16f, ls.align = kLeft | kMiddle, ls.color = C(kCream, 0.85f);
+        TextStyle ns;
+        ns.size = 18, ns.tracking = 0.12f, ns.align = kLeft | kMiddle, ns.color = C(kCream, 0.5f);
+        if (s.careerTier > 0) {
+            // Guitar Hero: where the song sits in the game's career
+            f.icons.draw(g, f.icon("stairs"), x, cy, is);
+            float lx = x + 36 + f.bold.draw(g, "CAREER TIER", x + 36, cy + 1, ls) + 14;
+            TextStyle bs = ls;
+            bs.color = C(kCream);
+            lx += f.bold.draw(g, std::to_string(s.careerTier) + " OF " + std::to_string(s.careerTiers), lx, cy + 1, bs) + 18;
+            if (s.careerTiers <= 12) drawDots(g, lx, cy, 20, s.careerTier, s.careerTiers, false, 1.f);
+            return;
+        }
+        float lx = x;
+        const struct {
+            int slot;
+            const char* icon;
+            const char* name;
+        } items[2] = {{SongInfo::DiffVocals, "mic", "VOCALS"}, {SongInfo::DiffBand, "groups", "BAND"}};
+        for (const auto& it : items) {
+            const int t = s.rbTier[it.slot];
+            if (t < 0) continue;
+            f.icons.draw(g, f.icon(it.icon), lx, cy, is);
+            lx += 34 + f.bold.draw(g, it.name, lx + 34, cy + 1, ls) + 12;
+            drawRbDots(g, lx, cy, 20, t, 1.f);
+            lx += 5 * 20 * 0.86f + 8;
+            lx += f.bold.draw(g, rbTierName(t), lx, cy + 1, ns) + 34;
+            if (lx > x + w) break;
+        }
+    }
+
+    // GUITAR / BASS / DRUMS tiles with the instrument pictures and, under
+    // the name, the game's difficulty for that part (Rock Band's dots and
+    // tier; a Guitar Hero song's guitar: its career tier).
+    void drawInstruments(Gfx& g, float x, float y, float w, const SongInfo& s) {
         Fonts& f = fonts();
         static const char* names[3] = {"GUITAR", "BASS", "DRUMS"};
-        const float gap = 14, tw = (w - 2 * gap) / 3, th = 96;
+        const float gap = 14, tw = (w - 2 * gap) / 3, th = kTileH;
         for (int p = 0; p < 3; ++p) {
-            const bool has = parts & (1u << unsigned(p));
+            const bool has = s.parts & (1u << unsigned(p));
             const float tx = x + float(p) * (tw + gap);
             g.roundRect(tx, y, tw, th, 12, C(Color(1, 1, 1, has ? 0.06f : 0.025f)));
             g.roundRectOutline(tx, y, tw, th, 12, 1.5f, has ? C(kOrange, 0.55f) : C(kCream, 0.08f));
             const Image& pic = p == 2 ? drumsPic_ : guitarPic_;
+            const float picH = th - 66;
             if (pic.valid()) {
                 // crop to the instrument (the pictures are 1600 x 900)
                 const float u0 = p == 2 ? 0.13f : 0.02f, u1 = p == 2 ? 0.92f : 0.99f;
                 const float v0 = p == 2 ? 0.1f : 0.21f, v1 = p == 2 ? 0.99f : 0.83f;
                 const float ar = (u1 - u0) * 1600.f / ((v1 - v0) * 900.f);
-                float ph = th - 30, pw = ph * ar;
+                float ph = picH, pw = ph * ar;
                 if (pw > tw - 20) pw = tw - 20, ph = pw / ar;
                 const float k = has ? 1.f : 0.25f;
                 Color tint = p == 1 ? Color(0.75f * k, 0.85f * k, 1.f * k, has ? 1.f : 0.5f) : Color(k, k, k, has ? 1.f : 0.5f);
-                g.image(pic, tx + (tw - pw) * 0.5f, y + 8 + (th - 30 - ph) * 0.5f, pw, ph, C(tint), u0, v0, u1, v1);
+                g.image(pic, tx + (tw - pw) * 0.5f, y + 8 + (picH - ph) * 0.5f, pw, ph, C(tint), u0, v0, u1, v1);
             }
             TextStyle st;
             st.size = 20, st.tracking = 0.16f, st.align = kCenter | kMiddle;
             st.color = has ? C(kCream, 0.9f) : C(kCream, 0.25f);
-            f.bold.draw(g, names[p], tx + tw * 0.5f, y + th - 14, st);
+            f.bold.draw(g, names[p], tx + tw * 0.5f, y + th - 50, st);
+            // the difficulty
+            const int t = s.rbTier[p];
+            const float dy = y + th - 22;
+            if (has && t >= 0) {
+                const float dw = 5 * 18 * 0.86f;
+                drawRbDots(g, tx + (tw - dw) * 0.5f, dy, 18, t, 1.f);
+            } else if (has && p == 0 && s.careerTier > 0) {
+                TextStyle cs;
+                cs.size = 17, cs.tracking = 0.12f, cs.align = kCenter | kMiddle, cs.color = C(kOrange, 0.9f);
+                f.bold.draw(g, "TIER " + std::to_string(s.careerTier) + " / " + std::to_string(s.careerTiers), tx + tw * 0.5f, dy, cs);
+            } else {
+                TextStyle cs;
+                cs.size = 16, cs.tracking = 0.12f, cs.align = kCenter | kMiddle, cs.color = C(kCream, has ? 0.3f : 0.15f);
+                f.bold.draw(g, has ? "NOT RATED" : "\xE2\x80\x94", tx + tw * 0.5f, dy, cs);
+            }
         }
     }
 
@@ -1067,6 +1450,12 @@ private:
     long frame_ = 0;
     bool picsLoaded_ = false;
     Image guitarPic_, drumsPic_;
+    // search (BLUE held) and the pointer
+    std::string query_;
+    size_t total_ = 0;  // songs before the search
+    bool blueDown_ = false;
+    float blueT_ = 0;
+    int hover_ = kNoHit;
 };
 
 }  // namespace

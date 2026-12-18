@@ -41,7 +41,29 @@ struct SongInfo {
     // guitar only). A listed part may still have no stem of its own (GH2's
     // bonus songs: SongStems::hasStem() false, the bass is in the song mix).
     uint8_t parts = 1u << unsigned(Part::Guitar);
+    // The origin game's own difficulty, read from the disc (the song list's
+    // right panel). Rock Band: songs.dtb's rank per instrument as Rock Band's
+    // tiers, 0 Warmup .. 6 Impossible (rbTierOf), -1 when the song has no
+    // such part. The Guitar Hero games have no per-song rating: their career
+    // tier stands in (careerTier 1.. of careerTiers; 0 = not in the career,
+    // e.g. bonus songs).
+    enum DiffSlot { DiffGuitar, DiffBass, DiffDrums, DiffVocals, DiffBand, DiffSlots };
+    int8_t rbTier[DiffSlots] = {-1, -1, -1, -1, -1};
+    int careerTier = 0, careerTiers = 0;
+    bool hasDifficulty() const {
+        if (careerTier > 0) return true;
+        for (int8_t t : rbTier)
+            if (t >= 0) return true;
+        return false;
+    }
 };
+
+// Rock Band's tier (0 Warmup, 1 Apprentice, 2 Solid, 3 Moderate,
+// 4 Challenging, 5 Nightmare, 6 Impossible) of a songs.dtb rank for an
+// instrument slot (SongInfo::DiffSlot); -1 for rank 0 (no part).
+int rbTierOf(int slot, int rank);
+// "WARMUP" .. "IMPOSSIBLE" ("" out of range).
+const char* rbTierName(int tier);
 
 struct CoverPixels {
     int w = 0, h = 0;

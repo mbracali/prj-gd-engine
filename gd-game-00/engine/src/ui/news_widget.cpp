@@ -26,6 +26,7 @@
 
 #include "app/app.h"
 #include "app/registry.h"
+#include "audio/sfx.h"
 #include "net/atom.h"
 #include "net/http.h"
 #include "render/font.h"
@@ -246,12 +247,18 @@ public:
         const Pointer& p = app.pointer();
         bool pointerIn = p.visible || p.touch;
         int rows = showRows() ? int(m.posts.size()) : 0;
+        int hot = -1;
         for (int i = 0; i < 3; ++i) {
             bool over = i < rows && pointerIn && L.rows[i].contains(p.x, p.y);
+            if (over) hot = i;
             hover_[i] = approach(hover_[i], over ? 1.f : 0.f, dt, 0.05f);
-            if (over && p.clicked && !m.posts[i].link.empty()) SDL_OpenURL(m.posts[i].link.c_str());
+            if (over && p.clicked && !m.posts[i].link.empty()) sfx(Sfx::Select), SDL_OpenURL(m.posts[i].link.c_str());
         }
         bool overLink = pointerIn && L.viewAll.contains(p.x, p.y);
+        if (overLink) hot = 3;
+        // a hover sound when the pointer reaches a post or VIEW ALL (as on the menus)
+        if (hot != hot_ && hot >= 0) sfx(hot < hot_ || hot_ < 0 ? Sfx::Up : Sfx::Down);
+        hot_ = hot;
         linkHover_ = approach(linkHover_, overLink ? 1.f : 0.f, dt, 0.05f);
         if (overLink && p.clicked) SDL_OpenURL(kCategoryUrl);
     }
@@ -492,6 +499,7 @@ private:
     float t_ = 0, appear_ = 0, a_ = 1;
     int seenGeneration_ = -1, seenView_ = -1;
     float hover_[3] = {0, 0, 0};
+    int hot_ = -1;  // the post (0..2) or VIEW ALL (3) under the pointer
     float linkHover_ = 0;
 };
 

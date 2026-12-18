@@ -14,9 +14,11 @@
 #include "audio/sfx.h"
 #include "app/app.h"
 #include "app/registry.h"
+#include "career/band.h"
 #include "core/math.h"
 #include "render/font.h"
 #include "songs/library.h"
+#include "ui/text_entry.h"
 #include "ui/widgets.h"
 
 namespace gd00 {
@@ -41,35 +43,55 @@ struct Node {
 Node leaf(const char* label, const char* id) { return {label, id, {}, 0}; }
 Node branch(const char* label, std::vector<Node> kids) { return {label, "", std::move(kids), 0}; }
 
+// A band's own menu (Career > Select a band > the band): its node's id is
+// "band:<the band's id>", its label the band's name.
+std::vector<Node> bandMenuKids() {
+    return {
+        leaf("JAM SESSION", "career.jam"),
+        leaf("BOOK A SHOW", "career.book"),
+        leaf("GO ON TOUR", "career.tour"),
+        leaf("RECORD A CLIP", "career.clip"),
+        leaf("MANAGE MONEY", "career.money"),
+        branch("MANAGE BAND", {
+            leaf("CREATE A ROCKSTAR", "career.band.create"),
+            branch("HIRE A ROCKSTAR", {
+                leaf("HIRE A KNOWN ROCKSTAR", "career.band.hire_known"),
+                leaf("AUDITION A ROCKSTAR", "career.band.audition"),
+            }),
+            leaf("BAND BEHAVIOR", "career.band.behavior"),
+        }),
+        branch("SET THE CREW", {
+            leaf("AGENT & CONTACTS", "career.crew.agent"),
+            leaf("MARKET & MERCHANDISING", "career.crew.market"),
+            leaf("ROADIES & TRANSPORT", "career.crew.roadies"),
+            leaf("RECORD LABEL", "career.crew.label"),
+        }),
+        branch("INSTRUMENTS & GIGS", {
+            leaf("BUY NEW", "career.gear.buy"),
+        }),
+        leaf("BAND LOG", "career.log"),
+    };
+}
+constexpr const char* kBandPrefix = "band:";
+constexpr const char* kSelectBand = "career.select";
+constexpr const char* kNewBand = "career.new_band";
+bool isBandNode(const Node& n) { return n.id.rfind(kBandPrefix, 0) == 0; }
+
+// Select a band's column: the saved bands (oldest first), then CREATE NEW BAND.
+std::vector<Node> bandListKids(const std::vector<CareerBand>& bands) {
+    std::vector<Node> kids;
+    for (const CareerBand& b : bands) kids.push_back({b.name, kBandPrefix + b.id, bandMenuKids(), 0});
+    kids.push_back(leaf("CREATE NEW BAND", kNewBand));
+    return kids;
+}
+
 Node buildTree() {
+    Node select = branch("SELECT A BAND", bandListKids({}));
+    select.id = kSelectBand;
     return branch("THE JAM!", {
         branch("CAREER", {
-            branch("SELECT A BAND", {
-                leaf("JAM SESSION", "career.jam"),
-                leaf("BOOK A SHOW", "career.book"),
-                leaf("GO ON TOUR", "career.tour"),
-                leaf("RECORD A CLIP", "career.clip"),
-                leaf("MANAGE MONEY", "career.money"),
-                branch("MANAGE BAND", {
-                    leaf("CREATE A ROCKSTAR", "career.band.create"),
-                    branch("HIRE A ROCKSTAR", {
-                        leaf("HIRE A KNOWN ROCKSTAR", "career.band.hire_known"),
-                        leaf("AUDITION A ROCKSTAR", "career.band.audition"),
-                    }),
-                    leaf("BAND BEHAVIOR", "career.band.behavior"),
-                }),
-                branch("SET THE CREW", {
-                    leaf("AGENT & CONTACTS", "career.crew.agent"),
-                    leaf("MARKET & MERCHANDISING", "career.crew.market"),
-                    leaf("ROADIES & TRANSPORT", "career.crew.roadies"),
-                    leaf("RECORD LABEL", "career.crew.label"),
-                }),
-                branch("INSTRUMENTS & GIGS", {
-                    leaf("BUY NEW", "career.gear.buy"),
-                }),
-                leaf("BAND LOG", "career.log"),
-            }),
-            leaf("CREATE A NEW BAND", "career.new_band"),
+            select,
+            leaf("CREATE A NEW BAND", kNewBand),
         }),
         branch("QUICKPLAY", {
             leaf("SINGLE PLAYER", "quickplay.single"),
@@ -100,8 +122,10 @@ class ComingSoon : public Screen {
 public:
     ComingSoon(std::string title, std::string path, std::string note)
         : title_(std::move(title)), path_(std::move(path)), note_(std::move(note)) {}
-    void update(App&, float dt) override {
+    void update(App& app, float dt) override {
         t_ += dt;
+        // a click anywhere closes the page (as BACK)
+        if (app.top() == this && app.pointer().clicked && !closing_) closing_ = true, sfx(Sfx::Back);
         show_ = approach(show_, closing_ ? 0.f : 1.f, dt, 0.06f);
         if (closing_ && show_ < 0.02f) done_ = true;
     }
@@ -151,6 +175,7 @@ public:
         bg_ = Background::create(app);
         news_ = NewsWidget::create(app);
         music_ = MusicWidget::create(app);
+        band_ = BandPanel::create(app);
         music_->onGoToQuickplay = [this, &app](const std::string& key) { goToQuickplay(app, key); };
         logo_ = app.gfx().loadImage(app.resDir() + "/logo/gd00_logo.png");
         Background* bg = bg_.get();
@@ -205,6 +230,8 @@ public:
         Node* n = path_.back();
         if (n->kids.empty()) return;
         Node& k = n->kids[size_t(n->sel)];
+        if (k.id == kSelectBand) refreshBands(app, k, career().band ? career().band->id : std::string());
+        if (isBandNode(k)) chooseBand(k);
         if (!k.kids.empty()) {
             path_.push_back(&k);
             kick_ = +1;
@@ -220,7 +247,77 @@ public:
         return s + (last ? last->label : "");
     }
 
+    // ------------------------------------------------------------ career bands
+
+    // Reads the bands folder into Select a band's column; `selectId` keeps
+    // that band selected. Only while no band level is on path_ (the band
+    // nodes are rebuilt).
+    void refreshBands(App& app, Node& select, const std::string& selectId) {
+        bands_ = loadBands(bandsDir(app.saveDir()));
+        select.kids = bandListKids(bands_);
+        select.sel = 0;
+        for (size_t i = 0; i < bands_.size(); ++i)
+            if (bands_[i].id == selectId) select.sel = int(i);
+    }
+
+    // Entering a band's menu: that band is the career context.
+    void chooseBand(const Node& k) {
+        const std::string id = k.id.substr(std::string(kBandPrefix).size());
+        for (const CareerBand& b : bands_)
+            if (b.id == id) career().band = b;
+    }
+
+    bool inBand() const {
+        for (const Node* n : path_)
+            if (isBandNode(*n)) return true;
+        return false;
+    }
+
+    // CREATE NEW BAND: name it (the text entry dialog), save it, open its menu.
+    void newBand(App& app) {
+        sfx(Sfx::Select);
+        TextEntryOptions o;
+        o.title = "NAME YOUR BAND";
+        o.subtitle = "Every legend starts with a name.";
+        o.placeholder = "The band's name";
+        o.okLabel = "CREATE";
+        o.maxLength = 24;
+        o.onOk = [this](App& a, const std::string& name) { createAndEnter(a, name); };
+        app.push(makeTextEntryScreen(app, std::move(o)));
+    }
+
+    void createAndEnter(App& app, const std::string& name) {
+        CareerBand b;
+        std::string err;
+        if (!createBand(bandsDir(app.saveDir()), name, b, &err)) {
+            SDL_Log("gd00: can't create the band: %s", err.c_str());
+            sfx(Sfx::Bug);
+            app.push(std::make_unique<ComingSoon>("CAN'T SAVE THE BAND", "CAREER", err));
+            return;
+        }
+        // Career > Select a band > the new band
+        Node* careerNode = nullptr;
+        for (size_t i = 0; i < root_.kids.size(); ++i)
+            if (root_.kids[i].label == "CAREER") careerNode = &root_.kids[i], root_.sel = int(i);
+        if (!careerNode) return;
+        Node* select = nullptr;
+        for (size_t i = 0; i < careerNode->kids.size(); ++i)
+            if (careerNode->kids[i].id == kSelectBand) select = &careerNode->kids[i], careerNode->sel = int(i);
+        if (!select) return;
+        path_ = {&root_, careerNode, select};
+        refreshBands(app, *select, b.id);
+        Node& k = select->kids[size_t(select->sel)];
+        chooseBand(k);
+        path_.push_back(&k);
+        kick_ = +1;
+        sfx(Sfx::Important);
+    }
+
     void open(App& app, const Node& k) {
+        if (k.id == kNewBand) {
+            newBand(app);
+            return;
+        }
         if (k.id == "options.graphics") {
             sfx(Sfx::Important);  // a big screen
             app.push(makeEnhancedScreen(app));
@@ -283,8 +380,19 @@ public:
         float wIn = easeOutCubic(clampf((intro_ - 0.35f) / 0.65f, 0, 1));
         newsRect_.x += (1 - wIn) * 120;
         musicRect_.x += (1 - wIn) * 120;
+        // A band chosen: News & Updates scrolls away to the right and the band's
+        // card comes in its place; back out of the band, the other way round
+        // (the camera's glide, then an ease on each half).
+        const bool band = inBand();
+        if (!band && career().band) career().band.reset();
+        bandShow_ = approach(bandShow_, band ? 1.f : 0.f, dt, 0.07f);
+        const float off = W - newsRect_.x + 80;
+        bandRect_ = newsRect_;
+        newsRect_.x += easeInOutCubic(clampf(bandShow_ / 0.55f, 0, 1)) * off;
+        bandRect_.x += (1 - easeOutCubic(clampf((bandShow_ - 0.45f) / 0.55f, 0, 1))) * off;
         const Rect away{-100000, -100000, 0, 0};  // no hover, no clicks
-        news_->update(app, dt, front ? newsRect_ : away);
+        news_->update(app, dt, front && bandShow_ < 0.3f ? newsRect_ : away);
+        band_->update(app, dt, front && bandShow_ > 0.7f ? bandRect_ : away, career().band ? &*career().band : nullptr);
         music_->update(app, dt, front ? musicRect_ : away);
     }
 
@@ -303,7 +411,7 @@ public:
         int active = int(path_.size()) - 1;
         for (int lv = std::max(0, active - 1); lv <= active; ++lv) {
             Node* n = path_[size_t(lv)];
-            float cx = colX(lv);
+            float cx = colX(lv) - (1 - easeOutCubic(clampf(intro_ / 0.9f, 0, 1))) * 700;  // as drawn
             int count = int(n->kids.size());
             for (size_t i = 0; i < n->kids.size(); ++i) {
                 float y = rowY(int(i), count), h = rowH(count);
@@ -358,7 +466,8 @@ public:
         drawMenu(app, g);
 
         float wIn = easeOutCubic(clampf((intro_ - 0.35f) / 0.65f, 0, 1));
-        news_->draw(g, newsRect_, wIn);
+        if (newsRect_.x < W) news_->draw(g, newsRect_, wIn);
+        if (bandRect_.x < W) band_->draw(g, bandRect_, wIn);
         music_->draw(g, musicRect_, wIn);
     }
 
@@ -487,7 +596,10 @@ private:
     std::unique_ptr<Background> bg_;
     std::unique_ptr<NewsWidget> news_;
     std::unique_ptr<MusicWidget> music_;
-    Rect newsRect_, musicRect_;
+    std::unique_ptr<BandPanel> band_;
+    std::vector<CareerBand> bands_;
+    float bandShow_ = 0;
+    Rect newsRect_, musicRect_, bandRect_;
     Image logo_;
 };
 
@@ -498,12 +610,19 @@ SelfTest tTree("main menu: the owner's option tree", [] {
             if (k.label == label) return &k;
         return nullptr;
     };
-    const Node* career = find(r, "CAREER");
-    const Node* band = career ? find(*career, "SELECT A BAND") : nullptr;
-    const Node* manage = band ? find(*band, "MANAGE BAND") : nullptr;
+    const Node* careerNode = find(r, "CAREER");
+    const Node* select = careerNode ? find(*careerNode, "SELECT A BAND") : nullptr;
+    // Select a band: the saved bands, then CREATE NEW BAND; each band opens its menu
+    CareerBand b;
+    b.id = "the-jam", b.name = "The Jam";
+    Node band{b.name, "band:the-jam", bandMenuKids(), 0};
+    std::vector<Node> list = bandListKids({b});
+    const Node* manage = find(band, "MANAGE BAND");
     const Node* hire = manage ? find(*manage, "HIRE A ROCKSTAR") : nullptr;
     const Node* options = find(r, "OPTIONS");
-    return r.kids.size() == 5 && band && band->kids.size() == 9 && hire && hire->kids.size() == 2 && options &&
+    return r.kids.size() == 5 && select && select->id == kSelectBand && select->kids.size() == 1 &&
+           select->kids[0].id == kNewBand && list.size() == 2 && isBandNode(list[0]) && list[0].kids.size() == 9 &&
+           list[1].id == kNewBand && band.kids.size() == 9 && hire && hire->kids.size() == 2 && options &&
            options->kids.size() == 5 && find(*options, "GRAPHICS");
 });
 

@@ -23,6 +23,12 @@
 // long unseen); without art (the normal case) a generated sleeve is drawn
 // (ui/sleeve.h).
 //
+// PARALLAX: the pointer (mouse or a finger) pushes the wall. Moving it gives
+// the wall a push the other way (pointer up -> a downward force) on top of
+// the slow drift; the push decays with friction, so the wall coasts a little
+// and settles back to its drift. The wall also leans a few units away from
+// the pointer's position (relative to the screen centre) on a damped spring.
+//
 // GD00_FAKE_SONGS=N (environment) replaces the library with N made-up songs,
 // to look at the wall without discs (N = 0: an empty library).
 #include <algorithm>
@@ -342,15 +348,21 @@ public:
             else s.fade = std::min(1.f, s.fade + dt / 1.4f);
         }
 
-        // drift: left and slightly up, wrapped to the torus
+        parallax(app, dt, canvasW);
+
+        // drift: left and slightly up, plus the pointer's push; wrapped to the torus
         const float tw = float(layout_.W) * kPitch, th = float(layout_.H) * kPitch;
-        scrollX_ = std::fmod(scrollX_ - 12.f * dt + tw, tw);
-        scrollY_ = std::fmod(scrollY_ - 4.f * dt + th, th);
+        scrollX_ = std::fmod(scrollX_ + (-12.f + pushVX_) * dt + tw, tw);
+        scrollY_ = std::fmod(scrollY_ + (-4.f + pushVY_) * dt + th, th);
+        if (scrollX_ < 0) scrollX_ += tw;
+        if (scrollY_ < 0) scrollY_ += th;
+        const float ox = std::fmod(scrollX_ + leanX_ + 3 * kPitch + tw, tw);
+        const float oy = std::fmod(scrollY_ + leanY_ + 3 * kPitch + th, th);
         for (size_t i = 0; i < layout_.tiles.size(); ++i) {
             const Tile& tl = layout_.tiles[i];
             TileState& s = state_[i];
-            float px = std::fmod(float(tl.col) * kPitch + scrollX_ + 3 * kPitch, tw) - 3 * kPitch;
-            float py = std::fmod(float(tl.row) * kPitch + scrollY_ + 3 * kPitch, th) - 3 * kPitch;
+            float px = std::fmod(float(tl.col) * kPitch + ox, tw) - 3 * kPitch;
+            float py = std::fmod(float(tl.row) * kPitch + oy, th) - 3 * kPitch;
             s.x = px + kGap * 0.5f, s.y = py + kGap * 0.5f;
             s.sz = float(tl.size) * kCell + float(tl.size - 1) * kGap;
             s.visible = s.x < canvasW && s.x + s.sz > 0 && s.y < 1080.f && s.y + s.sz > 0;
@@ -450,6 +462,42 @@ private:
         uint64_t lastUsed = 0;
     };
 
+    // The pointer's force on the wall (see PARALLAX in the header comment).
+    void parallax(App& app, float dt, float canvasW) {
+        const Pointer& p = app.pointer();
+        const bool live = p.visible && p.x >= 0 && p.y >= 0;
+        // A touch that starts somewhere else (or the mouse coming back) is a jump, not a motion.
+        const bool fresh = live && (!hadPointer_ || (p.touch && p.down && !wasDown_));
+        if (live && !fresh && p.moved) {
+            float dx = p.x - lastPX_, dy = p.y - lastPY_;
+            const float d = std::sqrt(dx * dx + dy * dy), cap = 160.f;  // one frame's motion counts up to this
+            if (d > cap) dx *= cap / d, dy *= cap / d;
+            pushVX_ -= dx * kPush, pushVY_ -= dy * kPush;
+            const float v = std::sqrt(pushVX_ * pushVX_ + pushVY_ * pushVY_);
+            if (v > kMaxPush) pushVX_ *= kMaxPush / v, pushVY_ *= kMaxPush / v;
+        }
+        if (live) lastPX_ = p.x, lastPY_ = p.y;
+        hadPointer_ = live;
+        wasDown_ = p.down;
+        // Friction: the push fades in about a second.
+        const float fr = std::exp(-dt / 0.38f);
+        pushVX_ *= fr, pushVY_ *= fr;
+        if (std::fabs(pushVX_) < 0.01f) pushVX_ = 0;
+        if (std::fabs(pushVY_) < 0.01f) pushVY_ = 0;
+        // Lean away from where the pointer is (a damped spring, no overshoot to speak of).
+        // (It stays where the pointer was last seen: a hidden mouse does not pull it back.)
+        if (live) leanTX_ = -(p.x / canvasW - 0.5f) * 2.f * kLean, leanTY_ = -(p.y / 1080.f - 0.5f) * 2.f * kLean * 0.6f;
+        const float tx = std::clamp(leanTX_, -kLean, kLean), ty = std::clamp(leanTY_, -kLean, kLean);
+        const float k = 38.f, c = 2.f * std::sqrt(k) * 0.95f;
+        leanVX_ += ((tx - leanX_) * k - leanVX_ * c) * dt;
+        leanVY_ += ((ty - leanY_) * k - leanVY_ * c) * dt;
+        leanX_ += leanVX_ * dt, leanY_ += leanVY_ * dt;
+    }
+
+    static constexpr float kPush = 0.9f;      // wall speed (units/s) per unit of pointer motion
+    static constexpr float kMaxPush = 240.f;  // the strongest push (units/s); the drift is ~13
+    static constexpr float kLean = 26.f;      // the lean at a screen edge (units)
+
     static Color scale(Color c, float k) { return {c.r * k, c.g * k, c.b * k, c.a}; }
     // warm, sepia-ish dimming
     static Color grade(float lum, float a) { return {lum * 1.0f, lum * 0.86f, lum * 0.68f, a}; }
@@ -525,6 +573,9 @@ private:
     std::vector<int> active_;     // pool ids of the current song list
     int revision_ = -1, assignCount_ = 0;
     float sinceAssign_ = 100.f, t_ = 0, scrollX_ = 0, scrollY_ = 0;
+    // parallax
+    float pushVX_ = 0, pushVY_ = 0, leanX_ = 0, leanY_ = 0, leanVX_ = 0, leanVY_ = 0, leanTX_ = 0, leanTY_ = 0, lastPX_ = 0, lastPY_ = 0;
+    bool hadPointer_ = false, wasDown_ = false;
     std::unordered_map<int, Art> art_;
     uint64_t frame_ = 0;
     ArtLoader loader_;

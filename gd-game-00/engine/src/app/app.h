@@ -59,12 +59,9 @@ public:
     void send(Action a);
     const LaunchOptions& options() const { return opt_; }
     // Walks / tests: a mouse click at a canvas point (as SDL's events would make it).
-    void injectClick(float x, float y) {
-        pointer_.x = x, pointer_.y = y;
-        pointer_.visible = pointer_.moved = pointer_.clicked = true;
-        pointer_.touch = false;
-        pointerIdle_ = 0;
-    }
+    // GD00_SDL_MOUSE=1: pushed as real SDL motion / button events in window
+    // coordinates, to test the whole pointer path (scaling included).
+    void injectClick(float x, float y);
     void quit() { running_ = false; }
     // Back pressed on the main menu's root: three presses within 1.6 s quit.
     void rootBack();
@@ -73,6 +70,10 @@ public:
 
     // Shared per-frame hooks the main menu registers (background, widgets).
     std::function<void(Gfx&)> drawBackground;
+    // A text field with keyboard focus (ui/text_entry.cpp): SDL key-down and
+    // text-input events go here first; true = consumed (no menu Action).
+    std::function<bool(const SDL_Event&)> textInput;
+    SDL_Window* window() const { return window_; }
 
     // The legend (help bar) drawn bottom-left from the top screen's items;
     // returns the hit boxes for clicks.
@@ -85,6 +86,7 @@ private:
     void applyWindowMode();
     void applyRenderSettings();
     void handleEvent(const SDL_Event& e);
+    void toCanvas(float wx, float wy);  // window point -> pointer_.x / y
     void frame(float dt);
     void drawOverlay(Gfx& g);
     PostParams postParams() const;
@@ -104,6 +106,7 @@ private:
     void applyScreenChanges();
     Pointer pointer_;
     float pointerIdle_ = 0;
+    float wheelAccum_ = 0;  // trackpad scrolling, to whole notches
     float time_ = 0;
     bool running_ = true;
     std::string resDir_, saveDir_;

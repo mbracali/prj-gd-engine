@@ -61,6 +61,17 @@ public:
     std::function<void(const std::string& songKey)> onGoToQuickplay;
 };
 
+// Career: the chosen band's card (ui/band_panel.cpp), in the News & Updates
+// place while the band's menu is open (same size). Basic info for now.
+struct CareerBand;
+class BandPanel {
+public:
+    static std::unique_ptr<BandPanel> create(App& app);
+    virtual ~BandPanel() = default;
+    virtual void update(App& app, float dt, const Rect& r, const CareerBand* band) = 0;
+    virtual void draw(Gfx& g, const Rect& r, float alpha) = 0;
+};
+
 // Options > Graphics (the Enhanced menu), ui/enhanced_screen.cpp.
 std::unique_ptr<class Screen> makeEnhancedScreen(App& app);
 

@@ -86,13 +86,15 @@ SelfTest tMerge("pads: a guitar's frets and the helpers merge (no double input)"
     return ok;
 });
 
-SelfTest tGamepadFrets("pads: a gamepad's frets do not drive the menus", [] {
+SelfTest tGamepadFrets("pads: a gamepad's bound frets drive the menus, helpers win on shared buttons", [] {
     Pads& p = pads();
     p.reset();
     p.addFakeDevice("pad", gi::ProfileId::XInputGamepad);
     std::vector<Pads::Edge> out;
     p.handle(axis(kPad1, SDL_GAMEPAD_AXIS_LEFT_TRIGGER, 32000), out);  // green fret
-    bool ok = out.empty() && p.controlDown("pad", C::Green);
+    bool ok = count(out, Action::Confirm, true) == 1 && p.controlDown("pad", C::Green);
+    p.handle(axis(kPad1, SDL_GAMEPAD_AXIS_LEFT_TRIGGER, 0), out);
+    out.clear();
     p.handle(button(kPad1, SDL_GAMEPAD_BUTTON_SOUTH, true), out);  // orange fret, and the Confirm helper
     ok = ok && count(out, Action::Confirm, true) == 1 && count(out, Action::Orange, true) == 0;
     p.reset();
