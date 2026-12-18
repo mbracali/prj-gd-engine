@@ -40,3 +40,15 @@ Original only captured up to the instrument screen (no guitar/drum/mic device in
 | Audit A (12-15 r5): 22 character/CAR defects A01-A22 | Full list with side-by-sides: ~/gd-scratch/gd07/auditA/defects.md. Cards: 33 research (hair colour, mouths, Matty shirt, extra rockers), 34 CAS UI (A01-A05, A10-A12, A18-A21), 32 lighting (A13, A14, A17) | ~/gd-scratch/gd07/auditA/sbs/ | 3 | L |
 | Rocker brightness (audit A14/A17, owner lights r5) — Blocked after cards 32, 37, 43, 44 | Rockers 28-31% darker than the original in lit areas only. Verified equal to the original's rules: shader, key/SH/specular registers, light set, vertex factor, output ramp, bloom sources (card 37 restored the top-left glow). Specular adds 1-9 lumas vs the 19-21 gap. Next: ground truth from the original — Xenia GPU trace of the rocker draw (shader constants) — and research whether specular uses a half vector. Self-shadow direction waits on this. | ~/gd-scratch/gd07/card44/orig_before_after_4rockers.png | 3 | M |
 | Gameplay smoke/haze + band light at Wilted Orchid (owner r6, Dammit) — Blocked after card 58 rounds 1-3 | Original: soft low purple floor haze, band lit. Ours: 3 tries (HoB/Asian values, then z_goth trace values) gave grey clouds, invisible smoke, then opaque white clouds + black band. Unknown: the CPU light that tints the smoke (warm 1:0.84:0.465), when the fill emitter starts, and what lights the band beyond ambient 0.258 (trace showed nothing else). Code reverted; diff kept at ~/gd-scratch/gd07/card58c/card58_r1-3.diff. Spec docs/spec/gd07_goth_frame.md | ours: card58c/sbs_*.png / orig: research card56 r3 frame | 3 | L |
+| #255 Highway fully white (owner r7) | Note highway draws all white in songs | ours: owner's run 12-17 / orig: trace frames | 3 | S |
+| #256 Lights flicker too fast, glow too opaque (owner r7) | Light show speed and glow transparency wrong | owner's run | 3 | M |
+| #257 Drummer out of sync (owner r7, Dammit QP) | Drum hits don't follow the song | owner's run | 3 | M |
+| #258 Main menu light on top of the amp wall at start (owner r7, regression) | Light drawn over the amps before the intro animation | owner's run | 3 | S |
+| #259 Main menu items flash zoomed after a song (owner r7) | Items draw zoomed for a frame, then jump | owner's run | 3 | S |
+| #260 Enhanced/gamepad menu band shot (owner r7) | Camera misses the singer, drummer hard to see | owner's run | 2 | S |
+| #261 Career: stray option flickers after Single / difficulty (owner r7) | One-frame stray menu item | owner's run | 3 | S |
+| #262 SYR identical idles + rainbow hue behind rockers (owner r7) | Same idle for all, rainbow artefact | owner's run | 3 | M |
+| #263 CAS overlaps, failed anims, twisted bones (owner r7) — later | Big card | owner's run | 3 | L |
+| #264 Career single-song play + gig board message misplaced (owner r7) | Only "entire gig"; message jumps into place | owner's run | 3 | M |
+| #265 Career: mouse can't pick venues (owner r7) | Mouse ignored on the gig board | owner's run | 2 | S |
+| #266 Additive music menu for WT (owner r7) — later | Share WT songs with other games and back | — | 2 | L |
