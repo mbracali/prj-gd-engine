@@ -106,6 +106,10 @@ void Settings::buildTable() {
            {{"80", "80%"}, {"85", "85%"}, {"90", "90%"}, {"95", "95%"}, {"100", "100%"}, {"105", "105%"},
             {"110", "110%"}, {"115", "115%"}, {"120", "120%"}},
            "90", "How big the note highway is on screen. Applies at once, also from the pause menu.");
+    choice("note_size", "Note Size",
+           {{"100", "100%"}, {"105", "105%"}, {"110", "110%"}, {"115", "115%"}, {"120", "120% (max)"}}, "115",
+           "How big the notes and the strike buttons are, on a highway of the same size: bigger notes sit closer "
+           "to each other, never touching. Applies at once, also from the pause menu.");
 
     section("PERFORMANCE & GRAPHICS");
     {

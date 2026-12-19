@@ -154,6 +154,8 @@ public:
         fade_ = closing_ ? std::max(0.f, fade_ - dt * 3) : std::min(1.f, fade_ + dt * 2.5f);
         // The Options' Highway Size, live (also changed from the pause menu).
         scale_ = approach(scale_, float(std::clamp(settings().intValue("highway_size", 90), 50, 150)) / 100.f, dt, 0.06f);
+        // The Options' Note Size, live too.
+        noteK_ = approach(noteK_, float(std::clamp(settings().intValue("note_size", 115), 80, 120)) / 100.f, dt, 0.06f);
         if (closing_) return;
 
         now_ = player_.time();
@@ -530,6 +532,14 @@ public:
     float cx() const { return app_.gfx().canvasW() * 0.5f; }
     float laneW() const { return kHighwayW / float(lanes_); }
     float laneX(int lane) const { return cx() - kHighwayW * 0.5f + (float(lane) + 0.5f) * laneW(); }
+    // A gem's width (its image's, flat units): `base` of the lane at 100% Note
+    // Size, grown by the Note Size but never so wide that two side by side
+    // touch. The gem images are 256 wide with the gem itself 228 of it, so
+    // the gem shows at most kGemFill of the lane.
+    float gemW(float base) const {
+        constexpr float kGemFill = 0.96f, kImageOverGem = 256.f / 228.f;
+        return laneW() * std::min(base * noteK_, kGemFill * kImageOverGem);
+    }
     double ahead() const { return aheadFor(s_.difficulty); }
     float yOf(double t) const { return kStrikeY - float((t - now_) / ahead()) * kLength; }
     // The tilted highway, scaled (Highway Size) around its near end's centre.
@@ -559,7 +569,7 @@ public:
     void spawnShards(float laneXFlat, Color c, int n, float power) {
         Vec2 at;
         float sw;
-        billboard(laneXFlat, kStrikeY, laneW(), at, sw);
+        billboard(laneXFlat, kStrikeY, gemW(1.f), at, sw);
         const float k = sw / 128.f;  // the lane's size on screen
         for (int i = 0; i < n; ++i) {
             const float side = (float(i) + 0.5f) / float(n) * 2 - 1;  // -1..1, spread evenly
@@ -949,10 +959,10 @@ public:
             Color body = held ? c : mix(Color(0.08f, 0.08f, 0.09f, 1), c, 0.28f);
             Vec2 at;
             float sw;
-            billboard(laneX(l), kStrikeY, laneW(), at, sw);
+            billboard(laneX(l), kStrikeY, gemW(1.f), at, sw);
             const float lift = jumpCurve(std::max(bump_[l], drums_ ? kickBump_ * 0.6f : 0.f)) * sw * 0.14f;
-            if (drums_) sprite(g, padBase_, padOver_, laneX(l), kStrikeY, laneW() * 0.86f, body, a * 0.95f, lift);
-            else sprite(g, noteBase_, noteOver_, laneX(l), kStrikeY, laneW() * 0.86f, body, a * 0.95f, lift);
+            if (drums_) sprite(g, padBase_, padOver_, laneX(l), kStrikeY, gemW(0.86f), body, a * 0.95f, lift);
+            else sprite(g, noteBase_, noteOver_, laneX(l), kStrikeY, gemW(0.86f), body, a * 0.95f, lift);
         }
     }
 
@@ -992,7 +1002,7 @@ public:
                     if (!(n.lanes & (1u << l)) || (v.hitLanes & (1u << l))) continue;
                     Color c = noteColor(l, phrase, true);
                     if (v.missed) c = Color(0.3f, 0.28f, 0.27f, 1);
-                    sprite(g, padBase_, padOver_, laneX(l - 1), y, laneW() * 0.9f, c, na);
+                    sprite(g, padBase_, padOver_, laneX(l - 1), y, gemW(0.9f), c, na);
                 }
                 continue;
             }
@@ -1003,7 +1013,7 @@ public:
                 if (v.missed) c = Color(0.3f, 0.28f, 0.27f, 1);
                 if (n.hopo) {
                     // A HOPO (Guitar Hero III): a smaller gem with a white top.
-                    const Rect r = sprite(g, hopoBase_, hopoOver_, laneX(l), y, laneW() * 0.80f, c, na);
+                    const Rect r = sprite(g, hopoBase_, hopoOver_, laneX(l), y, gemW(0.80f), c, na);
                     const float cw = r.w * 0.78f, ch = r.h * 0.42f;
                     const float capX = r.x + (r.w - cw) * 0.5f, capY = r.y + r.h * 0.14f;
                     g.roundRect(capX, capY, cw, ch, ch * 0.5f, mix(Color(1, 1, 1, 1), c, v.missed ? 0.6f : 0.1f).alpha(na));
@@ -1014,12 +1024,12 @@ public:
                         g.setAdditive(false);
                     }
                 } else {
-                    sprite(g, noteBase_, noteOver_, laneX(l), y, laneW() * 0.92f, c, na);
+                    sprite(g, noteBase_, noteOver_, laneX(l), y, gemW(0.92f), c, na);
                 }
                 if (phrase && spGlow_ < 0.5f && !v.missed) {
                     Vec2 at;
                     float sw;
-                    billboard(laneX(l), y, laneW() * 0.9f, at, sw);
+                    billboard(laneX(l), y, gemW(0.9f), at, sw);
                     g.setAdditive(true);
                     g.glow(at.x - sw * 0.4f, at.y - sw * 0.2f, sw * 0.8f, sw * 0.3f, sw * 0.15f, sw * 0.3f, Color::hex(kCream, 0.25f * na));
                     g.setAdditive(false);
@@ -1036,7 +1046,7 @@ public:
             if (f <= 0) continue;
             Vec2 at;
             float sw;
-            billboard(laneX(l), kStrikeY, laneW(), at, sw);
+            billboard(laneX(l), kStrikeY, gemW(1.f), at, sw);
             const Color c = spGlow_ > 0.5f ? Color::hex(kOrangeHi) : laneColor(drums_ ? l + 1 : l);
             const float lift = jumpCurve(bump_[l]) * sw * 0.14f;
             g.glow(at.x - sw * 0.32f, at.y - sw * 0.16f - lift, sw * 0.64f, sw * 0.16f, sw * 0.08f, sw * 0.22f, c.alpha(0.5f * f * a), 1.f);
@@ -1049,7 +1059,7 @@ public:
                 if (!(track_->notes[i].lanes & (1u << l))) continue;
                 Vec2 at;
                 float sw;
-                billboard(laneX(l), kStrikeY, laneW(), at, sw);
+                billboard(laneX(l), kStrikeY, gemW(1.f), at, sw);
                 const Color c = spGlow_ > 0.5f ? Color::hex(kOrangeHi) : laneColor(l);
                 const float lift = jumpCurve(bump_[l]) * sw * 0.14f;
                 g.glow(at.x - sw * 0.3f, at.y - sw * 0.14f - lift, sw * 0.6f, sw * 0.12f, sw * 0.06f, sw * (0.16f + 0.04f * std::sin(t_ * 30)), c.alpha(0.4f * a), 1.f);
@@ -1437,6 +1447,7 @@ public:
     std::unique_ptr<Band> band_;
     PlayRules* rules_ = nullptr;  // the band's player 0 (this screen's player)
     float scale_ = 0.9f;          // Highway Size
+    float noteK_ = 1.15f;         // Note Size
     Phase phase_ = Phase::Playing;
     double now_ = -kLeadIn;
     float t_ = 0, fade_ = 0;
