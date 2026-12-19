@@ -307,7 +307,9 @@ public:
             const int p0 = in.send("player0", "percent_hit", {}).integerValue();
             const int p1 = in.send("player1", "percent_hit", {}).integerValue();
             if (ss.noSave) ss.guitarAwards.clear(), SDL_Log("campaign: finish_coop_song: autoplay, not saved");  // GD02-168
-            else if (ss.mirrorGuest) ss.guitarAwards.clear(), SDL_Log("campaign: finish_coop_song: the guest's career is the host's copy, not saved");
+            // The guest's rewards come from the host's career (App::mirrorPump adds them when it arrives, maybe before this runs),
+            // so its list is left alone; App::gameLoad empties it for each new song.
+            else if (ss.mirrorGuest) SDL_Log("campaign: finish_coop_song: the guest's career is the host's copy, not saved");
             else if (ss.careerCoop) {
                 // The career co-op online (host only): the song counts in the band's career as played solo, with the
                 // band's score and stars, the weaker player's accuracy and the easier player's difficulty, and in

@@ -492,6 +492,9 @@ private:
     std::string mirrorNote_;
     void careerPickOpen();
     void careerCoopStart(int slot);            // host: the band is picked
+    // The career co-op's menus are live (mirrored) when no song is loaded, and also once the song is over: GH2 keeps the
+    // song's players alive under the result screens (the newspaper, the bass reward, New Song / Replay / Exit).
+    bool mirrorMenusLive() const { return !player_ || wonSent_ || lostSent_; }
     void mirrorBegin(uint32_t seed, int slot, bool host);
     void mirrorEnd(const std::string& why);
     void mirrorPump();
@@ -1798,11 +1801,12 @@ void App::updateCursor() {
 void App::handleAction(const InputEvent& a) {
     if (ui_) {
         // The career co-op's menus: a press goes to the host's order, not to the screen (Back on the main menu leaves).
-        if (mirror_ && !player_) {
+        if (mirror_ && mirrorMenusLive()) {
             if (a.down && a.action == Action::Back && ui_->currentScreen() == "main_screen") mirrorEnd("");
             else mirrorLocalInput(a);
             return;
         }
+        if (mirror_ && a.down) SDL_Log("mirror: press NOT mirrored (a song object is alive) action %d on '%s'", int(a.action), ui_->currentScreen().c_str());
         // gd01's: Escape (Back) three times in a row on the main menu quits.
         if (a.down) escapes_ = a.action == Action::Back && ui_->currentScreen() == "main_screen" ? escapes_ + 1 : 0;
         if (escapes_ >= 3) {
@@ -2611,6 +2615,7 @@ bool App::gameLoad(const GameSetup& setup, std::string& error) {
         lastWhammySent_ = 0;
         settingsApplied_ = starting_ = onlineAborted_ = resultPending_ = mirrorBeginAsked_ = false;
     }
+    if (mirror_ && !mirrorHost_ && ui_) ui_->session().guitarAwards.clear();  // the guest's rewards are the host's, per song (mirrorPump)
     if (!loadSong(*it, setup.difficulty, autoplay && !mirrorSong, setup.bandVolume, setup.guitarVolume, setup.fastIntro)) {
         netPlay_ = netCoop_ = false;
         if (mirrorSong) {
@@ -4538,6 +4543,7 @@ void App::mirrorLocalInput(const InputEvent& a) {
     e.action = uint8_t(a.action);
     e.down = a.down;
     e.player = mirrorHost_ ? 0 : 1;
+    if (a.down) SDL_Log("mirror: %s press action %d on '%s'", mirrorHost_ ? "host" : "guest", int(a.action), ui_ ? ui_->currentScreen().c_str() : "-");
     if (mirrorHost_) mirrorQ_.push_back(e);
     else net_.sendMenuInput(e);
 }
@@ -4572,10 +4578,19 @@ void App::mirrorPump() {
     // guest's lists and the two machines' screens stay the same (checked four times a second, outside the song).
     if (!mirrorHost_) {
         if (auto b = net_.takeBlob(); b && b->first == online::kBlobCareer) {
-            if (ui_->career().fromText(b->second)) SDL_Log("career co-op: the host's updated career arrived (%zu bytes)", b->second.size());
-            else SDL_Log("career co-op: the host's updated career could not be read");
+            const std::map<std::string, bool> had = ui_->career().coopAwards;
+            if (ui_->career().fromText(b->second)) {
+                SDL_Log("career co-op: the host's updated career arrived (%zu bytes)", b->second.size());
+                // A co-op reward (a bass) the song just earned: the guest does not run the award itself, so its result screens
+                // would skip the "Congratulations" screen the host shows, and the host's presses on it would wait for nothing.
+                for (const auto& [guitar, on] : ui_->career().coopAwards)
+                    if (on && !(had.count(guitar) && had.at(guitar))) {
+                        s.guitarAwards.push_back(guitar);
+                        SDL_Log("career co-op: the host earned the reward '%s', shown here too", guitar.c_str());
+                    }
+            } else SDL_Log("career co-op: the host's updated career could not be read");
         }
-    } else if (!player_ && net::nowNs() - mirrorCareerNs_ > 250000000ull) {
+    } else if (mirrorMenusLive() && net::nowNs() - mirrorCareerNs_ > 250000000ull) {
         mirrorCareerNs_ = net::nowNs();
         const std::string text = ui_->career().toText();
         const uint32_t h = online::hashBytes(text.data(), text.size());
@@ -4584,7 +4599,10 @@ void App::mirrorPump() {
             mirrorCareerHash_ = h;
         }
     }
-    if (player_) return onlineSongPump();  // the song (the menus' game screen)
+    if (player_) {
+        onlineSongPump();  // the song (the menus' game screen)
+        if (!mirrorMenusLive()) return;  // still playing; once it is over the result screens are mirrored like any menu
+    }
     const std::string screen = ui_->currentScreen();
     const uint64_t now = net::nowNs();
     if (mirrorHost_) {
@@ -4594,6 +4612,7 @@ void App::mirrorPump() {
             mirrorQ_.pop_front();
             e.seq = ++mirrorSeq_;
             e.screen = screen;
+            if (e.down) SDL_Log("mirror: host log #%u action %d player %d on '%s'", e.seq, int(e.action), int(e.player), screen.c_str());
             net_.sendMenuLog(e);
             mirrorApply(e);
             if (e.down && !ui_->interactive()) break;
@@ -4609,6 +4628,7 @@ void App::mirrorPump() {
             const online::MenuEvent e = mirrorQ_.front();
             mirrorQ_.pop_front();
             mirrorSeq_ = e.seq;
+            if (e.down) SDL_Log("mirror: guest applies #%u action %d player %d on '%s'", e.seq, int(e.action), int(e.player), screen.c_str());
             mirrorApply(e);
             mirrorWaitNs_ = 0;
             if (e.down && !ui_->interactive()) break;
@@ -4616,7 +4636,11 @@ void App::mirrorPump() {
         if (mirrorQ_.empty()) {
             mirrorWaitNs_ = 0;
         } else {
-            if (!mirrorWaitNs_) mirrorWaitNs_ = now;
+            if (!mirrorWaitNs_) {
+                mirrorWaitNs_ = now;
+                SDL_Log("mirror: guest waits: head #%u is for '%s', here '%s', interactive %d, song object %d", mirrorQ_.front().seq,
+                        mirrorQ_.front().screen.c_str(), screen.c_str(), int(ui_->interactive()), int(player_ != nullptr));
+            }
             if (now - mirrorWaitNs_ > 8000000000ull) {  // the host's screen never came up here: drop the press, say so
                 SDL_Log("career co-op: out of step: the host pressed on '%s', this machine is on '%s'", mirrorQ_.front().screen.c_str(), screen.c_str());
                 mirrorNote_ = "Menus fora de sincronia (" + mirrorQ_.front().screen + " / " + screen + ")";
