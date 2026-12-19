@@ -166,7 +166,11 @@ Walk::Walk(const std::string& name) : name_(name) {
             steps_.push_back({"song_over", {}, 600000});
             steps_.push_back({"uistate_song_breakdown", {"wait", "wait", "wait", "wait", "wait", "wait", C}, 30000});
             steps_.push_back({"uistate_cash_rewards_3", {"wait", "wait", "wait", "wait", "wait", "wait", C}, 30000, true});
-            steps_.push_back({"uistate_setlist", {Op("wait", 2500), "check:song_quiet"}, 30000});
+            // A won song leaves its crowd's SpawnedOneShotBeginRepeatLoop
+            // waiting; it ends on its own without a sound: no crowd sound in
+            // 15 s of the set list, then quiet again.
+            steps_.push_back({"uistate_setlist", {Op("wait", 2500), "check:song_quiet", "mark:crowd", Op("wait", 15000), "check:crowd_rate<=0",
+                                                  "check:song_quiet"}, 30000});
         }
     } else if (name == "setlist_preview") {
         // The set list plays the focused song's preview (its <song>_preview
@@ -210,7 +214,7 @@ Walk::Walk(const std::string& name) : name_(name) {
         steps_.push_back({"song", {Op("wait", 22000), "check:hud", "shot:hud@"}, 40000});
         steps_.push_back({"song_over", {}, 600000});
         // The results (song breakdown), then on.
-        steps_.push_back({"uistate_song_breakdown", {"wait", "wait", "wait", "wait", "wait", "wait", C}, 30000});
+        steps_.push_back({"uistate_song_breakdown", {"check:gig_score", "wait", "wait", "wait", "wait", "wait", "wait", C}, 30000});
         steps_.push_back({"uistate_cash_rewards_3", {"wait", "wait", "wait", "wait", "wait", "wait", C}, 30000, true});
         steps_.push_back({"uistate_setlist", {"wait"}, 30000});
     } else if (name == "quickplay" || name == "lose") {
@@ -250,8 +254,66 @@ Walk::Walk(const std::string& name) : name_(name) {
         steps_.push_back({"song", {setChar.c_str()}, 30000});
         steps_.push_back({"song_over", {}, 600000});
         steps_.push_back({"quickplay_win_song_fs", {"check:mag_photo"}, 30000});
+    } else if ((name == "career" && SDL_getenv("GD07_WALK_GH3_CAREER") == nullptr) || name == "career_single") {
+        // World Tour career (#207): main menu CAREER -> single player -> guitar ->
+        // difficulty -> a rocker -> hub -> gig posters -> the first gig
+        // (tier 1: load_z_frathouse) -> its song plays -> results
+        // [C scripts menu_gig_posters.qb, ui_play_song.qb, docs/spec/gd07_career_start.md].
+        const Op W = "wait";
+        steps_ = boot;
+        steps_.push_back({"main_menu_fs", {W, W, W, W, W, W, W, C}, 10000});
+        steps_.push_back({"uistate_game_mode", {W, W, C}, 20000});
+        steps_.push_back({"uistate_select_instrument", {W, W, C}, 20000});
+        // The first career start plays guitarist_intro (32 s), skipped with A (the
+        // rocker steps are optional: that A can already pick on the next screen).
+        steps_.push_back({"uistate_select_difficulty", {W, W, W, C, Op("wait", 3000), C}, 20000});
+        // A new rocker (Create-A-Rocker). From a fresh profile (the default) the
+        // boot made the band name/logo; GD07_WALK_KEEP_SAVE=1 runs it on the last
+        // walk's save instead (the band and rocker steps are optional)
+        // [docs/spec/gd07_fresh_profile_cas.md].
+        steps_.push_back({"uistate_character_selection", {W, W, W, C}, 30000, true});
+        // GD07_WALK_GENDER_FLIP=1: on the gender screen, female, male, female
+        // again (each a rebuild of the rocker, shot), then pick it
+        // [docs/spec/gd07_tags.md, Card 10].
+        if (SDL_getenv("GD07_WALK_GENDER_FLIP"))
+            steps_.push_back({"UIstate_create_character_gender",
+                              {W, W, W, Op("wait", 3000), "shot:gender_0@", D, Op("wait", 4000), "shot:gender_1@", Action::Up, Op("wait", 4000),
+                               "shot:gender_2@", D, Op("wait", 4000), "shot:gender_3@", C},
+                              60000, true});
+        else steps_.push_back({"UIstate_create_character_gender", {W, W, W, C}, 30000, true});
+        steps_.push_back({"UIstate_create_character_genre", {W, W, W, C}, 30000, true});
+        steps_.push_back({"UIstate_customize_character", {W, W, W, C, W, W, C, W, W, C, W, W, C}, 30000, true});
+        steps_.push_back({"uistate_memcard", {W, W, C}, 30000, true});
+        steps_.push_back({"UIstate_singleplayer_character_hub", {W, W, W, C}, 30000});
+        steps_.push_back({"UIstate_tutorial_prompt", {W, W, C}, 30000, true});
+        // The first poster zooms (menu_gp_stage 2), the second pick plays its first song.
+        // career: "play entire gig"; career_single: one song and end, as a
+        // completed gig's song replayed (Progression tag career_play_song_and_end = 1,
+        // set in the song: a test's shortcut) [docs/spec/gd07_career_start.md 1].
+        const bool single = name == "career_single";
+        steps_.push_back({"uistate_gig_posters", {W, W, W, W, W, C, W, W, W, W, W, C}, 30000});
+        if (single) steps_.push_back({"song", {"check:global:current_level=load_z_frathouse", "set:tag:Progression.career_play_song_and_end=1"}, 60000});
+        else steps_.push_back({"song", {"check:global:current_level=load_z_frathouse"}, 60000});
+        steps_.push_back({"song_over", {}, 600000});
+        // The win (Song_Win_Delay 2 s, the songwon transition) -> progression_set_new_song_in_gig_list
+        // [docs/spec/gd07_career_win_flow.md]. Entire gig: menu_back uistate_gameplay re-creates
+        // gameplay (restart_song with the loading transition): the breakdown is the
+        // in-venue loading screen, held at 9900 ms until Continue, then the next song.
+        if (!single) {
+            steps_.push_back({"uistate_song_breakdown", {"check:gig_score", Op("wait", 14000), "shot:career_breakdown@", C}, 60000});
+            steps_.push_back({"song", {Op("wait", 6000), "shot:career_song2@"}, 60000});
+        } else {
+            // Single song: breakdown -> cash rewards -> magazine cover -> the gig posters again.
+            steps_.push_back({"uistate_song_breakdown", {"check:gig_score", Op("wait", 4000), "shot:career_breakdown@", C}, 60000});
+            steps_.push_back({"uistate_cash_rewards_3", {Op("wait", 4000), "shot:career_cash@", C}, 60000});
+            steps_.push_back({"uistate_magazine_cover", {Op("wait", 4000), "shot:career_magazine@", C}, 60000, true});
+            // Sponsored (a tier's first win): uistate_sponsor_new, then the memcard autosave.
+            steps_.push_back({"uistate_sponsor_new", {Op("wait", 4000), "check:stack_once:uistate_sponsor_new", "shot:career_sponsor@", C, Op("wait", 4000), "shot:career_after_sponsor@"}, 60000, true});
+            steps_.push_back({"uistate_memcard", {W, W, C}, 60000, true});
+            steps_.push_back({"uistate_gig_posters", {Op("wait", 4000), "shot:career_posters_again@"}, 60000});
+        }
     } else if (name == "career") {
-        // Career: band -> difficulty -> character hub -> venue -> setlist ->
+        // Career (GH3, GD07_WALK_GH3_CAREER=1): band -> difficulty -> character hub -> venue -> setlist ->
         // the first song -> won -> newspaper -> autosave -> setlist [C: the
         // flow states GH3's own scripts walk, GD07_FLOWLOG].
         steps_ = boot;
@@ -967,10 +1029,22 @@ Walk::Walk(const std::string& name) : name_(name) {
         // Require Strum off and a virtual Xbox pad plugged in (its sticks:
         // an analog whammy at rest). The frets alone hit the notes and the
         // Whammy key bends a held sustain (App::walkKeyBot plays it).
+        // World Tour's flow (the qp4 walk's): the main menu's QUICKPLAY is the
+        // second item (Down twice was GH3's order and reached MULTIPLAYER's
+        // Select Controller), then game mode, instrument, set list, difficulty.
+        // The menus are driven with the keyboard's own keys (Down, Enter).
         steps_ = boot;
-        steps_.push_back({"main_menu_fs", {"xpad_attach", "keyboard_p1", "keyboard_nostrum", D, D, C}, 10000});
-        steps_.push_back({"quickplay_select_difficulty_fs", {C}, 20000});
-        steps_.push_back({"quickplay_setlist_fs", {C}, 20000});
+        steps_.push_back({"main_menu_fs", {"xpad_attach", "keyboard_p1", "keyboard_nostrum", "wait", "wait", "wait", "wait", "wait",
+                                           "key:Down", "wait", "key:Return"}, 10000});
+        steps_.push_back({"uistate_game_mode", {"wait", "wait", "key:Return"}, 20000});
+        steps_.push_back({"uistate_select_instrument", {"wait", "wait", "shot:kb_instrument@", "wait", "key:Return"}, 20000});
+        steps_.push_back({"UIstate_setlist_prompt", {"wait", "wait", "wait", "key:Return"}, 20000, true});
+        steps_.push_back({"UIstate_double_bass_popup", {"wait", "wait", "wait", "key:Return"}, 20000, true});
+        steps_.push_back({"uistate_setlist", {"wait", "wait", "wait", "wait", "wait", "wait", "wait", "wait", D, "wait", C, "wait", "wait", "key:Return"}, 20000});
+        steps_.push_back({"UIstate_setlist_prompt", {"wait", "wait", "wait", C}, 20000, true});
+        steps_.push_back({"UIstate_double_bass_popup", {"wait", "wait", "wait", C}, 20000, true});
+        steps_.push_back({"uistate_setlist", {"wait", "wait", "wait", "wait", "wait", "wait", "wait", "wait", D, "wait", C, "wait", "wait", "key:Return"}, 20000, true});
+        steps_.push_back({"uistate_select_difficulty", {"wait", "wait", "wait", "wait", "key:Return"}, 20000});
         steps_.push_back({"song", {}, 30000});
         steps_.push_back({"song_over", {"check:keyplay"}, 600000});
     } else if (name == "stickyaxis") {
@@ -1119,6 +1193,9 @@ std::vector<Walk::Press> Walk::update(FrontEnd& fe, bool songPlaying, double now
     // loading_screen_container with its desc) [C scripts].
     if (!songPlaying && (fe.ui().find(qbkey::key("loading_tip_text")) || fe.ui().find(qbkey::key("loading_screen_container"))))
         loadingSeen_ = true;
+    // A gig's next song loads under the last song's breakdown (World Tour's
+    // in-venue loading screen, CreateInVenueLoadingScreen) [docs/spec/gd07_career_win_flow.md 7].
+    if (!songPlaying && same(flowState(fe), "uistate_song_breakdown")) loadingSeen_ = true;
     if (songPlaying && songSeenAt_ < 0) {
         songSeenAt_ = now;
         if (!loadingSeen_ && !fe.attractMode()) ++songsWithoutLoading_;
@@ -1971,8 +2048,11 @@ bool Walk::act(const std::string& what, FrontEnd& fe, WalkHost& host) {
         // mixer, no crowd voice (a voice under User_Crowd, or a crowd sample
         // on another buss), no loading-screen swell or song script still
         // running [C scripts GH_SFX_Intro_WarmUp*, GH3_SFX_fail_song_stop_sounds,
-        // kill_gem_scroller]. SpawnedOneShotBeginRepeatLoop may still wait
-        // (it breaks on crowd_in_Front_End_state = 1, set by kill_gem_scroller).
+        // kill_gem_scroller]. gh4: no script sets crowd_in_Front_End_state
+        // back (start_gem_scroller's 0 stays); the set list kills the
+        // between-songs one-shots and surges itself, and the gameplay
+        // teardown the zone and song-event script groups [C scripts
+        // ui_create_setlist, kill_gem_scroller; docs/spec/gd07_song_exit_audio.md].
         int bad = 0;
         if (fe.songPlaying) std::printf("  song_quiet: the song still plays\n"), ++bad;
         if (host.walkSongAudio()) std::printf("  song_quiet: the song (its streams) still alive\n"), ++bad;
@@ -1986,34 +2066,56 @@ bool Walk::act(const std::string& what, FrontEnd& fe, WalkHost& host) {
         const qb::Value* bed = fe.vm().global(qbkey::key("SFX_Background_Current_Checksum"));
         const bool menuArea = area && (area->key == qbkey::key("FrontEnd_Menu_Music") || area->key == qbkey::key("frontend"));
         const std::string bedName = bed ? qbkey::name(bed->key) : std::string();
+        // The menus' bed plays at 10% (vol_percent 10 on Crowd_Beds) [C
+        // data Skate8_SFX_Background_Areas_And_States; spec]; the set list's
+        // (FrontEnd_Menu_Music) is there except in practice / training.
+        const qb::Value* gm = fe.vm().global(qbkey::key("game_mode"));
+        const bool practice = gm && (gm->key == qbkey::key("training") || gm->key == qbkey::key("practice"));
+        const bool wantBed = area && area->key == qbkey::key("FrontEnd_Menu_Music") && !practice;
+        int beds = 0;
         for (const Sfx::Active& a : fe.sfx.active()) {
             std::string n = qbkey::name(a.sample);
             std::string low = n;
             for (char& ch : low) ch = char(std::tolower((unsigned char)ch));
             const bool crowd = soundBusses().under(a.buss, userCrowd) || low.find("crowd") != std::string::npos;
-            const bool menuBed = crowd && menuArea && !bedName.empty() && a.loops < 0 && (n == bedName + "_FT" || n == bedName + "_BK");
-            std::printf("  song_quiet: voice %s on %s%s%s%s\n", n.c_str(), qbkey::name(a.buss).c_str(), a.loops < 0 ? " (looping)" : "",
-                        a.paused ? " (paused)" : "", menuBed ? " (the menus' crowd bed)" : crowd ? " <- crowd" : "");
+            const bool menuBed = crowd && menuArea && !bedName.empty() && a.loops < 0 && !a.fadingOut && (n == bedName + "_FT" || n == bedName + "_BK") &&
+                                 a.buss == qbkey::key("Crowd_Beds");
+            const bool bedLevel = std::fabs(a.volume - 0.10f) < 0.005f;
+            std::printf("  song_quiet: voice %s on %s at %.1f%%%s%s%s%s\n", n.c_str(), qbkey::name(a.buss).c_str(), double(a.volume) * 100.0,
+                        a.loops < 0 ? " (looping)" : "", a.paused ? " (paused)" : "", a.fadingOut ? " (fading out)" : "",
+                        menuBed ? (bedLevel ? " (the menus' crowd bed, 10%)" : " (the menus' crowd bed, NOT at 10%)") : crowd ? " <- crowd" : "");
             if (crowd && !menuBed) ++bad;
+            if (menuBed && !bedLevel) ++bad;
+            if (menuBed) ++beds;
             if (a.paused) ++bad;  // paused by the pause menu and never stopped or resumed: a leak
         }
+        std::printf("  song_quiet: crowd area %s, bed %s\n", area ? qbkey::name(area->key).c_str() : "none", bedName.c_str());
+        if (wantBed && beds != 2) std::printf("  song_quiet: the set list's crowd bed: %d of its 2 voices\n", beds), ++bad;
         static const char* const kSongScripts[] = {"Loading_Screen_Crowd_Swell", "Crowd_Loading_Whistle", "OneShotsBetweenSongs",
                                                    "SurgeBetweenSongs", "Crowd_Anticipation", "GuitarEvent_SongWon_Spawned",
-                                                   "GuitarEvent_SongFailed_Spawned", "star_power_activate_and_drain"};
+                                                   "GuitarEvent_SongFailed_Spawned", "star_power_activate_and_drain",
+                                                   "Cheer_Before_Explosion", "You_Rock_Waiting_Crowd_SFX", "Failed_Song_Pitch_Down"};
         for (const auto& r : fe.vm().runs()) {
             if (r->finished) continue;
-            bool songScript = r->type == qbkey::key("song_event_scripts");
+            bool songScript = r->type == qbkey::key("song_event_scripts") || r->type == qbkey::key("zone_scripts");
             for (const char* n : kSongScripts) songScript = songScript || r->name == qbkey::key(n);
             if (songScript) std::printf("  song_quiet: script %s still running\n", qbkey::name(r->name).c_str()), ++bad;
         }
         {
             std::string alive;
             for (const auto& r : fe.vm().runs())
-                if (!r->finished) alive += " " + qbkey::name(r->name);
+                if (!r->finished) {
+                    alive += " " + qbkey::name(r->name) + (r->type ? "(" + qbkey::name(r->type) + ")" : std::string());
+                    if (r->paused) alive += "[paused]";
+                    if (r->waitUntilMs >= 0) alive += "[wait " + std::to_string(int(r->waitUntilMs - fe.vm().clockMs())) + " ms]";
+                    if (r->waitFor) alive += "[waitFor]";
+                    if (r->waitFrames) alive += "[wait " + std::to_string(r->waitFrames) + " frames]";
+                    if (r->frames.size() > 1) alive += "[in " + qbkey::name(r->frames.back().code->name) + "]";
+                }
             std::printf("  song_quiet: scripts running:%s\n", alive.c_str());
         }
         const qb::Value* fes = fe.vm().global(qbkey::key("crowd_in_Front_End_state"));
-        if (fes && fes->number() != 1) std::printf("  song_quiet: crowd_in_Front_End_state %g (the one-shots go on)\n", double(fes->number())), ++bad;
+        if (fes) std::printf("  song_quiet: crowd_in_Front_End_state %g\n", double(fes->number()));
         std::printf("  song_quiet: %d problem(s)\n", bad);
         return bad ? fail("song_quiet: the song left " + std::to_string(bad) + " thing(s) running") : true;
     }
@@ -2053,6 +2155,22 @@ bool Walk::act(const std::string& what, FrontEnd& fe, WalkHost& host) {
         if (!sp.active) return fail("setlist preview: not playing");
         if (ck != tk || tk == qbkey::key("none")) return fail("setlist preview: not the focused song's");
         return true;
+    }
+    if (what == "check:gig_score") {  // the song breakdown's stats snapshot: player 1's entry [0] has a score
+        // [docs/spec/gd07_breakdown_stats.md 1-2: gig_detailed_stats, written at the win].
+        const qb::Value* g = fe.vm().global(qbkey::key("gig_detailed_stats"));
+        const qb::Value* p1 = g && g->arr && !g->arr->values.empty() ? &g->arr->values[0] : nullptr;
+        const qb::Value* e0 = p1 && p1->arr && !p1->arr->values.empty() ? &p1->arr->values[0] : nullptr;
+        const qb::Value* sc = e0 && e0->st ? e0->st->find(qbkey::key("Score")) : nullptr;
+        const qb::Value* nh = e0 && e0->st ? e0->st->find(qbkey::key("notes_hit")) : nullptr;
+        std::printf("  gig stats: score %g, notes hit %g\n", sc ? double(sc->number()) : -1.0, nh ? double(nh->number()) : -1.0);
+        return sc && sc->number() > 0 ? true : fail("the breakdown's score is 0 (gig_detailed_stats)");
+    }
+    if (starts("check:stack_once:")) {  // check:stack_once:<state>: that UI state on the stack once
+        const std::string st = rest("check:stack_once:");
+        const size_t n = fe.states ? fe.states->count(qbkey::key(st.c_str())) : 0;
+        std::printf("  ui stack: %s x%zu\n", st.c_str(), n);
+        return n == 1 ? true : fail("ui stack has " + st + " x" + std::to_string(n));
     }
     if (starts("check:global:")) {  // check:global:<name>=<number>: a GH3 global's value
         const std::string kv = rest("check:global:");
@@ -2264,7 +2382,7 @@ int Walk::finish(FrontEnd& fe) const {
     }
     // Quick play and career put the loading screen up before every song (create_loading_screen) [C scripts].
     if (songsWithoutLoading_ > 0) std::printf("walk: %d song(s) started without a loading screen\n", songsWithoutLoading_);
-    if (songsWithoutLoading_ > 0 && (name_ == "quickplay" || name_ == "career" || name_ == "career_quickplay")) {
+    if (songsWithoutLoading_ > 0 && (name_ == "quickplay" || name_ == "career" || name_ == "career_single" || name_ == "career_quickplay")) {
         std::printf("walktest %s: FAILED (a song started without its loading screen); reached: %s\n", name_.c_str(), path.c_str());
         return 1;
     }

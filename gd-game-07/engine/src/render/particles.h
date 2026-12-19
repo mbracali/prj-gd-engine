@@ -7,6 +7,7 @@
 #include <memory>
 #include <string>
 #include <unordered_map>
+#include <unordered_set>
 #include <vector>
 
 #include "data/qb.h"
@@ -52,7 +53,17 @@ public:
     // Runs the zone's scripts and creates systems up to song time `ms`.
     void advance(double ms);
     // Draws the live particles (blended, depth tested, no depth writes).
-    void draw(const venue::CamPose& cam, double ms);
+    // `bloomOnly`: only the systems whose quick material has `bloom` (the
+    // bloom's glow buffer, VenueView::drawGlow; issue #258).
+    void draw(const venue::CamPose& cam, double ms, bool bloomOnly = false);
+    // Issue #258: the particleobject nodes a frontend script creates, without the
+    // zone's scripts or a chart (VenueView, the main menu's z_soundcheck_FrontDragons
+    // burst). startNodes takes the zone's globals (the params' references) and keeps
+    // only `nodes`' quick-material textures for prepare; createNode starts the
+    // node's system at `t` ms with its own params (burst emitnum, emit_rate for
+    // `lifetime`, emitdelaystart) [C data; spec gd07_menu_intro_flare round 2].
+    void startNodes(const venue::Venue& v, const std::vector<uint32_t>& nodes);
+    void createNode(uint32_t node, double t);
     static gfx::ProgramDesc programDesc();
     size_t systems() const { return systems_.size(); }
     // The zone's moving level objects: the node trigger scripts (a node's
@@ -92,6 +103,10 @@ public:
     struct Params {
         venue::Vec3 box{}, target{0, 1, 0}, force{};
         float spread = 0;  // anglespread (or elevspread's range), degrees
+        // Card 66: elevspread (e0, e1) / sweepspread (s0, s1), degrees: each particle's direction at an
+        // elevation e0..e1 from the emit target and a sweep s0..s1 around it (0: +z, 90: +x).
+        bool elevSweep = false;
+        float elev0 = 0, elev1 = 0, sweep0 = 0, sweep1 = 360;
         float lifeMin = 1, lifeMax = 1, rate = 0, lifetime = 0, delay = 0;
         int burst = 0;
         // sizerange [(start width, start height), (end width, end height)],
@@ -121,6 +136,7 @@ public:
         float burn = 0;         // `burn`: burnvalue (premultiplied blend, the burn shader) [C]
         bool lit = false;       // the quick material's `lighting`: lit by the venue's lights (gh4) [C data]
         float softEdge = 0;     // `softedge`: softedgescale (metres; 0 none) [C data]
+        bool bloom = false;     // the quick material's `bloom`: also drawn into the bloom's glow buffer (#258) [C data; spec gd07_menu_intro_flare r2]
         int layout = 0;         // texturelayout: 0 1x1, 1 2x2, 2 1x2, 3 2x1
         float animFps = 0;      // quadanimationfps
         float alphaCut = 0;
@@ -280,10 +296,18 @@ private:
     gfx::RenderDevice* dev_ = nullptr;
     gfx::ProgramId program_;
     gfx::BufferId vb_;
+    // Card 58: the 320x180 smoke pass (lowResReady).
+    static constexpr int kLowW = 320, kLowH = 180;
+    gfx::TargetId lowA_, lowB_;
+    gfx::ProgramId blurProg_;
+    gfx::BufferId quadVb_;
+    bool lowFailed_ = false;
+    bool lowResReady();
     size_t vbSize_ = 0;
     std::unordered_map<uint32_t, gfx::TextureId> textures_;
     gfx::TextureId white_;
     struct Prepared;
     std::shared_ptr<Prepared> prepared_;  // prepare's textures until attachStep has uploaded them
     std::vector<float> scratch_;
+    std::unordered_set<uint32_t> texOnly_;  // startNodes: prepare reads only these textures (empty: all)
 };

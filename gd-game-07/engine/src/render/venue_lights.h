@@ -27,6 +27,10 @@ struct LightState {
     float intensity = 0, attenStart = 0, attenEnd = 1;
     float specular = 1;   // specularintensity
     float shadow = 1;     // shadowintensity
+    // hotspot / field (full cone angles, degrees): the node's, then each snapshot's (card 66: the
+    // GPU trace's side spots have cos 0.695 / w 79.7 in Silhouette01 (field 92) and 0.707 / 10000 in
+    // Intro (field 90) [spec gd07_goth_frame card 65, 2]). 0: the node's.
+    float hotspot = 0, field = 0;
 };
 
 // A light housing (a _gfx game object with lightvolumetype): where it

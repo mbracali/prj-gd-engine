@@ -1612,6 +1612,7 @@ void SongHooks::addNatives() {
     });
     // GetSongTime -> songtime (s) [C 0x822710F0].
     vm.addNative("GetSongTime", [this](Vm&, ScriptRun& run, qb::Struct&) {
+        fe_.syncSongClock();
         if (qb::Struct* l = locals(run)) Vm::set(*l, K("songtime"), Vm::makeFloat(float(fe_.songClockMs / 1000.0)));
         return true;
     });

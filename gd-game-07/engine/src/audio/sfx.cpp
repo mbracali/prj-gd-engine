@@ -290,14 +290,36 @@ void Sfx::stop(uint32_t voice) {
         for (const Voice& v : voices_)
             if (v.id == voice) SDL_Log("sfx: stop %s", qbkey::name(v.sample).c_str());
     for (Voice& v : voices_)
-        if (v.id == voice) SDL_ClearAudioStream(v.stream), v.job.reset(), v.loops = 0, v.paused = false;
+        if (v.id == voice) SDL_ClearAudioStream(v.stream), v.job.reset(), v.loops = 0, v.paused = false, v.stopAtEnd = false;
 }
 
-void Sfx::stopSample(uint32_t sample) {
+void Sfx::stopSample(uint32_t sample, double fadeMs, Curve c) {
     static const bool log = SDL_getenv("GD07_SFXLOG") != nullptr;
-    if (log) SDL_Log("sfx: stop sample %s", qbkey::name(sample).c_str());
+    if (log) SDL_Log("sfx: stop sample %s (fade %.0f ms)", qbkey::name(sample).c_str(), fadeMs);
+    for (Voice& v : voices_) {
+        if (v.sample != sample) continue;
+        if (fadeMs > 0 && !v.paused) {
+            if (v.stopAtEnd) continue;  // already fading out
+            v.fadeFrom = v.fade, v.fadeTo = 0, v.fadeMs = v.fadeLeft = fadeMs, v.fadeCurve = c, v.stopAtEnd = true;
+            continue;
+        }
+        SDL_ClearAudioStream(v.stream), v.job.reset(), v.loops = 0, v.paused = false, v.stopAtEnd = false;
+    }
+}
+
+Sfx::Curve Sfx::curve(uint32_t key) {
+    if (key == qbkey::key("log_fast")) return Curve::LogFast;
+    if (key == qbkey::key("log_slow")) return Curve::LogSlow;
+    return Curve::Linear;
+}
+
+void Sfx::fadeIn(uint32_t voice, double ms, Curve c) {
+    if (ms <= 0) return;
     for (Voice& v : voices_)
-        if (v.sample == sample) SDL_ClearAudioStream(v.stream), v.job.reset(), v.loops = 0, v.paused = false;
+        if (v.id == voice) {
+            v.fade = v.fadeFrom = 0, v.fadeTo = 1, v.fadeMs = v.fadeLeft = ms, v.fadeCurve = c, v.stopAtEnd = false;
+            applyBuss(v);
+        }
 }
 
 bool Sfx::samplePlaying(uint32_t sample) const {
@@ -309,13 +331,13 @@ bool Sfx::samplePlaying(uint32_t sample) const {
 std::vector<Sfx::Active> Sfx::active() const {
     std::vector<Active> out;
     for (const Voice& v : voices_)
-        if (v.paused || v.job || v.loops != 0 || SDL_GetAudioStreamAvailable(v.stream) > 0) out.push_back({v.sample, v.buss, v.loops, v.paused});
+        if (v.paused || v.job || v.loops != 0 || SDL_GetAudioStreamAvailable(v.stream) > 0) out.push_back({v.sample, v.buss, v.loops, v.paused, v.volume * v.fade, v.stopAtEnd});
     return out;
 }
 
 void Sfx::stopBuss(uint32_t buss) {
     for (Voice& v : voices_)
-        if (buss && soundBusses().under(v.buss, buss)) SDL_ClearAudioStream(v.stream), v.job.reset(), v.loops = 0, v.paused = false;
+        if (buss && soundBusses().under(v.buss, buss)) SDL_ClearAudioStream(v.stream), v.job.reset(), v.loops = 0, v.paused = false, v.stopAtEnd = false;
 }
 
 void Sfx::pauseBuss(uint32_t buss, bool paused) {
@@ -334,7 +356,7 @@ void Sfx::stopAll() {
 
 void Sfx::applyBuss(Voice& v) {
     const SoundBusses& sb = soundBusses();
-    const float gain = std::max(0.0f, v.volume * sb.gainAt(v.bussIndex));
+    const float gain = std::max(0.0f, v.volume * v.fade * sb.gainAt(v.bussIndex));
     const float pr = sb.pitchAt(v.bussIndex);
     const float ratio = std::clamp(v.pitch * (pr > 0 ? pr : 0.01f), 0.01f, 100.0f);
     if (gain != v.gainSet) SDL_SetAudioStreamGain(v.stream, gain), v.gainSet = gain;
@@ -342,6 +364,19 @@ void Sfx::applyBuss(Voice& v) {
 }
 
 void Sfx::update() {
+    // The voices' own fades (attack_time, fade_time), by the wall clock [I].
+    const uint64_t now = SDL_GetTicksNS();
+    const double dt = lastUpdateNs_ ? double(now - lastUpdateNs_) / 1e6 : 0;
+    lastUpdateNs_ = now;
+    for (Voice& v : voices_) {
+        if (v.fadeLeft <= 0 || v.paused) continue;
+        v.fadeLeft = std::max(0.0, v.fadeLeft - dt);
+        const double t = 1.0 - v.fadeLeft / v.fadeMs;
+        // log_fast: most of the change at the start; log_slow: at the end [I].
+        const double k = v.fadeCurve == Curve::LogFast ? 1.0 - (1.0 - t) * (1.0 - t) : v.fadeCurve == Curve::LogSlow ? t * t : t;
+        v.fade = float(v.fadeFrom + (v.fadeTo - v.fadeFrom) * k);
+        if (v.fadeLeft <= 0 && v.stopAtEnd) SDL_ClearAudioStream(v.stream), v.job.reset(), v.loops = 0, v.stopAtEnd = false;
+    }
     for (Voice& v : voices_) applyBuss(v), feed(v);  // the busses' fades; the streamed decodes
     // A looping voice gets its sample again while under 0.25 s is left.
     for (Voice& v : voices_) {

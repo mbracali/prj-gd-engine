@@ -62,9 +62,11 @@ struct Element {
     uint32_t missingMaterial = 0;  // a material with no texture loaded: not drawn (GD10-068)
     uint32_t texContext = 0;  // the asset context the texture was set under (PushAssetContext), 0: global
     std::string text;
+    std::string caseText;  // the text before text_case = upper (a later Original gives it back)
     bool hidden = false, flipH = false, flipV = false, notFocusable = false, blockEvents = false;
     bool onlineEntry = false;  // a menu item that would lead to an online mode: greyed + not_focusable (7.8; no online in the port)
     bool allowExpansion = false, locked = false, preserveOrientation = false;
+    bool ignoreParentAlpha = false;  // ignore_parent_alpha: its alpha not times the parent's
     bool layoutOnce = false;  // SetScreenElementLock on: one more layout first [C 0x8221A588]
     // A VMenu's width is set by its first-update event only (made, a child
     // added or gone, SetScreenElementLock), not when a child's text changes
@@ -151,6 +153,8 @@ public:
     UiSystem(qs::Vm& vm, const Disc& disc, TextureCache& textures, gfx::RenderDevice& device);
     ~UiSystem();
     void addNatives();
+    // The UI's texture cache (the menus' .img pictures by key).
+    TextureCache& textures() const { return tex_; }
     // The texture-slot movies' natives (ui_movies.cpp), after the game's stubs.
     void addMovieNatives();
     void update(double dtMs);
@@ -164,6 +168,11 @@ public:
     // gh4's task menus focus their menu after ui_create_ (ui/ui_states.cpp):
     // the `focus` event to element `id`, if it exists; false if not.
     bool focusElement(uint32_t id);
+    // A pop-up state takes the input: every element loses its focus flag
+    // (no unfocus handlers run, the screen under it keeps its look).
+    void dropFocus();
+    int menuSelected(uint32_t id);                 // a menu's focused item index, or -1
+    bool focusElementAt(uint32_t id, int index);   // focus with Data = {child_index = index}
     // gh4 descinterface (ui_desc.cpp): builds the uidesc_<desc> tree under
     // `e`; the element named by a desc alias / prop path; se_setprops on a desc.
     bool buildDesc(Element& e, const std::string& desc);
@@ -173,20 +182,25 @@ public:
     bool descAutoSize(Element& e, const qb::Struct& props);
     Element* descPath(Element& e, const qb::Value* path);
     Element* descAlias(Element& e, uint32_t alias);
+    // gh4 AssignAlias: the id an alias names (itself when none).
+    uint32_t aliasOf(uint32_t alias) const {
+        auto a = aliases_.find(alias);
+        return a == aliases_.end() ? alias : a->second;
+    }
     void descSetProps(Element& e, const qb::Struct& p);
     bool descGetProp(Element& e, uint32_t name, qb::Value& out);
     void morphFromSetProps(Element& e, const qb::Struct& p);
     // DisplayLoadingScreen's picture is up (over everything).
     bool loadingScreenUp() const { return loadingTex_ != 0; }
     // Puts up LOADINGSCREENS/<name>.img as the full-screen loading picture
-    // (optionally with a spinning <spin> image at sx,sy), returning true when
-    // the image existed; the DisplayLoadingScreen native and the state
-    // machine's task_menu (the boot copyright screen) both go through it.
-    bool showLoadingImage(const std::string& name, const std::string& spin = {}, float sx = 0, float sy = 0);
+    // (DisplayLoadingScreen), returning true when the image existed.
+    bool showLoadingImage(const std::string& name);
+    // A flat spinning <tex> (96 x 96, top-left x,y) over the loading picture (spin_texture).
+    void setLoadingSpinner(const std::string& tex, float x, float y);
     // Spins GHWT's world globe (the `tex` world map on a sphere) centred at
-    // (cx, cy), radius r, over the current loading picture -- the boot
-    // copyright screen's flaming Earth.
-    void setLoadingGlobe(const std::string& tex, float cx, float cy, float r);
+    // (cx, cy) over the current loading picture (spin3d_texture with its
+    // scale and speed) -- the boot copyright screen's flaming Earth.
+    void setLoadingGlobe(const std::string& tex, float cx, float cy, float scale, float speed);
     // Takes the loading picture away (HideLoadingScreen).
     void clearLoadingScreen() { loadingTex_ = 0, loadingSpin_ = 0, spinGlobe_ = false; }
     // World Tour's UI viewports (CreateViewport style = viewport_ui_texture,
@@ -251,6 +265,23 @@ public:
     // A screen point (1280 x 720) -> the point of a UI-texture viewport's
     // window under it (the menu boards in the 3D scene; MenuScene sets it).
     std::function<bool(uint32_t viewport, float x, float y, float& vx, float& vy)> pointerToViewport;
+    // The career gig board (uistate_gig_posters, #265): its "menu" is
+    // gp_selection_menu, a container with only pad handlers, the posters
+    // being meshes of z_board_room (Gig_poster_small_NN, NN = the slot of
+    // menu_gp_current_selection) [C data: its pad_up / pad_down / pad_choose
+    // handlers; gigposter_creation_numbers]. MenuScene picks the poster
+    // mesh under a screen point (1-based slot, 0: none).
+    std::function<int(float x, float y)> pointerToPoster;
+    // The board while it takes the mouse: gp_selection_menu focused, the
+    // board stage (menu_gp_stage 1), else null.
+    Element* gigBoardMenu() const;
+    // menu_gp_current_selection (0 if unset).
+    int gigPosterSelection() const;
+    // The slot the pointer chose (0: none) and a choose waiting for it:
+    // FrontEnd walks the selection there with the board's own pad_up /
+    // pad_down, one press at a time, then sends the choose (port addition).
+    int gigPosterTarget = 0;
+    bool gigPosterChoose = false;
     // The help bar's item (user_control_container) at (x, y): its text, upper
     // case ("SELECT", "BACK"), or "". `button`: its button ("green", "red",
     // "yellow", "blue", "orange", "strumbar", "start" or ""), `midY` the
@@ -365,6 +396,12 @@ private:
     std::unordered_set<uint32_t> uiOnlyViewports_;  // CreateViewport has_ui_only of a non-UI-texture style
     uint32_t drawOnly_ = 0;  // drawViewport's viewport (0: the screen pass)
     std::unordered_map<uint32_t, uint64_t> viewportDrawn_;  // viewport -> the frame drawViewport drew it in
+    // #259: a texture viewport's window waiting for its texture (the zone not
+    // up yet): since when (ms) and the last screen frame it was met in.
+    struct ViewportWait {
+        uint64_t sinceMs = 0, lastFrame = 0, frames = 0;
+    };
+    std::unordered_map<uint32_t, ViewportWait> viewportWait_;
     // GD07_ALIAS_LEGACY=1: aliases outlive their element (resolved by id).
     bool aliasLegacy_ = [] {
         const char* v = SDL_getenv("GD07_ALIAS_LEGACY");
@@ -390,6 +427,7 @@ private:
     // (spinX_, spinY_) with radius spinR_, instead of the flat turning quad.
     bool spinGlobe_ = false;
     float spinR_ = 48;
+    float spinDegPerSec_ = -60;  // the globe's turn (negative: the land moves right)
     double loadingMs_ = 0;
     // Texture-slot movies (PlayMovieFromBuffer, PreLoadMovie +
     // StartPreLoadedMovie): drawn full screen at their texturepri in the

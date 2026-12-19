@@ -172,6 +172,12 @@ struct DynamicShadow {
         return s;
     }
 };
+// The directional/cascade dynamic shadow (VenueStage::shadowPass, MenuScene::shadowPass) is OFF:
+// World Tour never draws it, on any screen or zone - the boot script sets the shadow algorithm to
+// None before any zone loads and nothing else writes it (docs/spec/gd07_self_shadows.md, "Card 52
+// (GPU-trace correction)"; the card-51 traces: no cascade depth target, nothing samples t14/t15).
+// Its only shadows are the light-housing projectors. GD07_CASCADE_SHADOW_LEGACY=1: the old cascades.
+bool cascadeShadowEnabled();
 // c141..c151 for a camera's `view` (world -> view) when `s` is on.
 void setShadowGlobals(Globals& g, const DynamicShadow& s, const gfx::Mat4& view);
 

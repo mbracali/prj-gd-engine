@@ -1,0 +1,12 @@
+# gd07 Pandora's hose material (card 25h)
+
+Clock: none (per-draw render state). Evidence: gd-game-07/research/card25h/evidence.md (material dump, state setter listing, per-mip alpha tables).
+
+1. Her legs part has two hose materials, hose01 and hose02, both the skin shader, both with the same three textures (the grey DXT5 lace atlas first). Their meshes sit on the same vertices (median distance 0, 90% within 1.8 mm): two coincident layers, each with its own UVs into the atlas (legs_mats.txt, overlap.cpp).
+2. Material data, both layers: blend mode 0 (opaque, no blending), flags 6, alpha reference byte 128, stencil and depth-bias words 0 (legs_mats.txt).
+3. What the executable sets from that: alpha test ON (flag 64 clear), reference 128 / 255 = 0.50196, compare GREATER (a fragment survives only if alpha > 0.50196; the device sets GREATER once and never changes it). Back faces culled (flags 8 and 256 clear). Depth test LESSEQUAL, depth write ON (flags 16 and 32 clear). No blending. No second pass. Flags 2 and 4, and the byte after the alpha reference (2), are not read by the render-state code.
+4. Alpha-to-coverage: the original only turns it on for a multisampled pass when a global switch is set; that switch is 0 in the executable and nothing writes it. So the hose draws with a plain alpha test, no alpha-to-coverage.
+5. Mips: the atlas has 9 disc mips (512 to 2). They keep the cut-out: over hose01's UVs, 83% of texels pass at levels 0-4 (82-89% to level 6); hose02 81% (uvstat.txt). Nothing in the original picks a mip or LOD that fills the lace at distance.
+6. Both layers together (the one drawn second wins where both pass; equal depth passes LESSEQUAL; draw order not traced): 82% both pass, 3.6% hose01 only, 2.1% hose02 only, 12.7% neither, the same at levels 0-4 (combo.txt). So about 1 in 8 samples shows what is under the hose, in the original too.
+7. UNKNOWN: why the original capture shows no skin there. I did not check the body's leg geometry under the hose (is it removed, or dark?) or the skin shader's alpha output. A Xenia frame capture of the hose draw would settle it.
+8. Side finding: this game has 15 blend modes, not GH3's 13. Modes 0-8 match the port's table. 9 = SRC_ALPHA / INV_SRC_ALPHA with alpha ONE + ONE, 10 = ONE / INV_SRC_ALPHA (colour and alpha), 11 = ONE + SRC_ALPHA × dst (colour and alpha), 12 = DST_COLOR + ONE, 13 = INV_DST_COLOR reverse subtract with ONE, 14 = ONE reverse subtract (colour and alpha).

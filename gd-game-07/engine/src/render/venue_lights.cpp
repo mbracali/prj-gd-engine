@@ -24,6 +24,14 @@ bool hasFlag(const qb::Struct* st, uint32_t flag) {
         if (it.name == 0 && it.value.type == qb::Type::Key && it.value.key == flag) return true;
     return false;
 }
+// GD07_BAND_SPOT_LEGACY=1: the lights as before card 66 (no snapshot cone, w capped at 1000).
+bool bandSpotLegacy() {
+    static const bool on = [] {
+        const char* x = SDL_getenv("GD07_BAND_SPOT_LEGACY");
+        return x && *x && *x != '0';
+    }();
+    return on;
+}
 const char* perfName(Performance p) { return p == Performance::Poor ? "poor" : p == Performance::Good ? "good" : "medium"; }
 
 }  // namespace
@@ -42,7 +50,7 @@ void LightShow::init(const Venue& v, const Globals& g, const Chart& chart) {
     lights_.resize(v.lights.size());
     for (size_t i = 0; i < v.lights.size(); ++i) {
         const Light& l = v.lights[i];
-        LightState s{l.color, l.intensity, l.attenStart, l.attenEnd, l.specular, l.shadow};
+        LightState s{l.color, l.intensity, l.attenStart, l.attenEnd, l.specular, l.shadow, l.hotspot, l.field};
         lights_[i].from = lights_[i].to = s;
     }
     // The light housings: game objects with a lightvolumetype [C data: the _gfx node arrays].
@@ -51,6 +59,20 @@ void LightShow::init(const Venue& v, const Globals& g, const Chart& chart) {
         if (!n.st || !n.st->find(K("lightvolumetype"))) continue;
         HousingState h;
         h.pos = n.pos, h.rot = n.rot;
+        // Card 50: WT's newer housings (z_soundcheck's GFX_Tent_NH_* volume3d cones, the pink
+        // one over the rocker on Select Your Rocker) give their aim as `Orientation`, a unit
+        // quaternion's x, y, z (w >= 0, as a snapshot's Quat), with no `angles`: read as
+        // identity, those beams ran level along -z, off the frame, so the screen drew no
+        // volume there [C data: the zone's _gfx nodes; GPU trace card49: the cone comes down
+        // over the rocker's head]. GD07_SEL_VOLUME_LEGACY=1 keeps the identity.
+        static const bool orientLegacy = [] {
+            const char* e = SDL_getenv("GD07_SEL_VOLUME_LEGACY");
+            return e && *e && *e != '0';
+        }();
+        if (const qb::Value* q = n.st->find(K("Orientation")); !orientLegacy && q && q->type == qb::Type::Vector && !n.st->find(K("angles"))) {
+            const float w2 = 1.0f - q->f[0] * q->f[0] - q->f[1] * q->f[1] - q->f[2] * q->f[2];
+            h.rot = {q->f[0], q->f[1], q->f[2], std::sqrt(std::max(0.0f, w2))};
+        }
         auto rgb = [&](uint32_t key, Vec3 fallback) {
             const qb::Value* c = n.st->find(key);
             if (!c || c->type != qb::Type::Array || !c->arr || c->arr->values.size() < 3) return fallback;
@@ -116,6 +138,8 @@ LightState LightShow::at(size_t i, double t) const {
     r.attenEnd = tg.from.attenEnd + (tg.to.attenEnd - tg.from.attenEnd) * s;
     r.specular = tg.from.specular + (tg.to.specular - tg.from.specular) * s;
     r.shadow = tg.from.shadow + (tg.to.shadow - tg.from.shadow) * s;
+    r.hotspot = tg.from.hotspot + (tg.to.hotspot - tg.from.hotspot) * s;
+    r.field = tg.from.field + (tg.to.field - tg.from.field) * s;
     return r;
 }
 
@@ -126,10 +150,16 @@ void LightShow::play(uint32_t snapshot, double t) {
     // ApplyLightFarAtten*Change are empty) [C]; blended over the current time
     // (LightShow_SetTime; 0 while disabled) [I: the blend].
     if (!snapshots_) return;
+    // GD07_SNAPSHOT_FORCE=<snapshot> (development aid, card 66): every snapshot change plays that one
+    // (the GPU traces' frames 3-8 were in Intro: the crowd's `poor` performance plays [intro] for every mood).
+    if (static const char* force = SDL_getenv("GD07_SNAPSHOT_FORCE"); force && *force) snapshot = qbkey::key(force);
     const qb::Value* list = snapshots_->find(snapshot);
     if (!list || list->type != qb::Type::Array || !list->arr) return;
     snapshot_ = snapshot;
     ++changes_;
+    // GD07_SNAPSHOT_LOG=1 (development aid, card 66): each snapshot as it plays.
+    if (static const bool lg = SDL_getenv("GD07_SNAPSHOT_LOG") != nullptr; lg)
+        SDL_Log("lightshow: %.0f ms snapshot %s (mood %s)", t, qbkey::names().get(snapshot).c_str(), qbkey::names().get(mood_).c_str());
     for (const qb::Value& ev : list->arr->values) {
         const qb::Struct* e = structOf(&ev);
         if (!e) continue;
@@ -171,6 +201,12 @@ void LightShow::play(uint32_t snapshot, double t) {
             tg.to.intensity = num(e->find(K("intensity")), tg.to.intensity);
             tg.to.specular = num(e->find(K("specularintensity")), tg.to.specular);
             tg.to.shadow = num(e->find(K("shadowintensity")), tg.to.shadow);
+            // The snapshot's cone (hotspot / field) [spec gd07_goth_frame card 65, 2: the cone changes
+            // with the snapshot]. GD07_BAND_SPOT_LEGACY=1: the node's cone only.
+            if (!bandSpotLegacy()) {
+                tg.to.hotspot = num(e->find(K("hotspot")), tg.to.hotspot);
+                tg.to.field = num(e->find(K("field")), tg.to.field);
+            }
             if (strobeOn_ && mood_ == K("strobe")) tg.to.intensity = 1.0f;  // LightShow_AppendSnapshotParams intensity=1.0
             tg.start = t;
             tg.blend = timeEnabled_ ? blend_ : 0.0;

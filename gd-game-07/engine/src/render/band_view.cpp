@@ -9,6 +9,7 @@
 #include <cmath>
 #include <cstddef>
 #include <cstdlib>
+#include <cstdio>
 #include <cstring>
 #include <set>
 
@@ -56,6 +57,17 @@ void main() {
 // The approximation of GH3's character templates (docs/band.md "Drawing"):
 // colour map x (the group's ambient + its lights with N.L and the venue's
 // fall-off and cones + a small fill).
+// The material's cull: back faces culled unless its flags hold 8 or 256
+// (docs/spec/gd07_hose_material.md 3, gd07_cas_hair_mouth.md 7-8), D3D's
+// counter-clockwise back faces as the venue draws them. Drawn two-sided, the
+// alpha-cut holes of a cut-out (Matty's ripped shirt, the hair cards) showed
+// the dark inside faces (card 39). GD07_CUTOUT_LEGACY=1: both sides, always.
+gfx::Cull cutoutCull(uint32_t matFlags) {
+    static const bool legacy = SDL_getenv("GD07_CUTOUT_LEGACY") != nullptr;
+    if (legacy || (matFlags & 0x108)) return gfx::Cull::None;
+    return gfx::Cull::CounterClockwise;
+}
+
 const char* kFragment = R"(
 in vec3 vPos;
 in vec3 vNormal;
@@ -238,6 +250,19 @@ int BandView::add(gfx::RenderDevice& dev, const band::Model& model, std::string&
         }
     }
     stats_.textures += tex.size();
+    // Development aid: GD07_TEXDUMP=<hex key> writes that texture's top level
+    // (PC blocks / texels as stored) to GD07_TEXDUMP_DIR/<key>_<w>x<h>_<fmt>.bin.
+    if (const char* want = SDL_getenv("GD07_TEXDUMP"))
+        for (const auto& [key, t] : model.textures)
+            if (key == uint32_t(std::strtoul(want, nullptr, 16)) && !t.levels.empty()) {
+                const char* dir = SDL_getenv("GD07_TEXDUMP_DIR");
+                char path[512];
+                std::snprintf(path, sizeof path, "%s/%08x_%dx%d_%s.bin", dir ? dir : ".", key, t.width, t.height, t.sourceFormat.c_str());
+                if (std::FILE* f = std::fopen(path, "wb")) {
+                    std::fwrite(t.levels[0].data(), 1, t.levels[0].size(), f);
+                    std::fclose(f);
+                }
+            }
     std::vector<uint32_t> idx;
     for (const band::Part& part : model.parts) {
         const scene::Scene& sc = part.scene;
@@ -275,6 +300,18 @@ int BandView::add(gfx::RenderDevice& dev, const band::Model& model, std::string&
             const scene::Material* mat = nullptr;
             for (const scene::Material& mm : sc.materials)
                 if (mm.key == m.material) mat = &mm;
+            if (const char* hide = SDL_getenv("GD07_HIDEMAT"); hide && mat && qbkey::name(mat->key).find(hide) != std::string::npos)
+                continue;  // development aid: GD07_HIDEMAT=<name part> drops those meshes (card 25d)
+            // Development aid (card 43): GD07_CHARLIGHT_DUMP=1, each mesh's vertex-colour range.
+            if (static const bool dumpc = SDL_getenv("GD07_CHARLIGHT_DUMP") != nullptr; dumpc) {
+                int lo[4] = {255, 255, 255, 255}, hi[4] = {0, 0, 0, 0};
+                double sum[4] = {};
+                for (size_t k = base; k < mem.src.size(); ++k)
+                    for (int j = 0; j < 4; ++j) lo[j] = std::min<int>(lo[j], mem.src[k].col[j]), hi[j] = std::max<int>(hi[j], mem.src[k].col[j]), sum[j] += mem.src[k].col[j];
+                const double nv = double(mem.src.size() - base);
+                SDL_Log("charlight: vcol %-28s has %d verts %.0f r %d-%d/%.0f g %d-%d/%.0f b %d-%d/%.0f a %d-%d/%.0f", mat ? qbkey::name(mat->key).c_str() : "?", int(!m.colors.empty()), nv,
+                        lo[0], hi[0], sum[0] / nv, lo[1], hi[1], sum[1] / nv, lo[2], hi[2], sum[2] / nv, lo[3], hi[3], sum[3] / nv);
+            }
             if (mat) {
                 // The colour map: the first class-0 texture (character templates put
                 // the normal map first, a class-3 map last) [C data: the class bytes].
@@ -292,10 +329,23 @@ int BandView::add(gfx::RenderDevice& dev, const band::Model& model, std::string&
                 out.stencil = (mat->cc & 0x80) ? -1 : int8_t(mat->dc & 1);
                 if (std::getenv("GD07_BANDMATLOG")) {
                     static std::set<uint32_t> seenM;
-                    if (seenM.insert(mat->key).second)
-                        SDL_Log("bandmat: %s shader %s d8 %u cc 0x%x dc %u d0 0x%x d4 %.4f e8 0x%x ec 0x%x f0 0x%x c8 0x%x", qbkey::name(mat->key).c_str(),
+                    if (seenM.insert(mat->key).second) {
+                        std::string tl;
+                        for (uint32_t k : mat->textures) {
+                            auto t = model.textures.find(k);
+                            tl += " " + qbkey::name(k) + (t == model.textures.end() ? std::string("(missing)")
+                                                                                     : "(" + t->second.sourceFormat + " u" + std::to_string(t->second.usage) + " " +
+                                                                                           std::to_string(t->second.width) + "x" + std::to_string(t->second.height) + ")");
+                        }
+                        SDL_Log("bandmat: [%s] %s shader %s d8 %u cc 0x%x dc %u d0 0x%x d4 %.4f e8 0x%x ec 0x%x f0 0x%x c8 0x%x verts %zu tex%s",
+                                model.member.profileName.c_str(), qbkey::name(mat->key).c_str(),
                                 lib_ && lib_->find(mat->shader) ? lib_->find(mat->shader)->name.c_str() : "?", mat->d8, mat->cc, mat->dc, mat->d0, mat->d4, mat->e8,
-                                mat->ec, mat->f0, mat->c8);
+                                mat->ec, mat->f0, mat->c8, m.positions.size(), tl.c_str());
+                        for (size_t ci = 0; ci < mat->constsA.size(); ++ci)
+                            SDL_Log("bandmat:   A%zu (%.3f %.3f %.3f %.3f)", ci, mat->constsA[ci][0], mat->constsA[ci][1], mat->constsA[ci][2], mat->constsA[ci][3]);
+                        for (size_t ci = 0; ci < mat->constsB.size(); ++ci)
+                            SDL_Log("bandmat:   B%zu (%.3f %.3f %.3f %.3f)", ci, mat->constsB[ci][0], mat->constsB[ci][1], mat->constsB[ci][2], mat->constsB[ci][3]);
+                    }
                 }
                 // 823DC180: the blend from +0xd8 alone (+0xcc & 8 is cull none, which
                 // the band always is); +0xcc & 0x40 turns the alpha test off [C].
@@ -445,6 +495,17 @@ void BandView::draw(const venue::CamPose& cam, const std::vector<Instance>& inst
                 if (!serves) continue;
                 if (!l.createdAtStart && !(l.createdOn && show.flag(l.createdOn))) continue;
                 lin.push_back(gh3shader::lightIn(l, lights[i], &v));
+                // Development aid (card 43): GD07_CHARLIGHT_FORCE=<name part>[,...] or "*" makes those lights candidates everywhere.
+                if (static const char* force = SDL_getenv("GD07_CHARLIGHT_FORCE"); force) {
+                    const std::string nm = qbkey::names().get(l.name), f = force;
+                    size_t a = 0;
+                    while (a <= f.size()) {
+                        const size_t b = std::min(f.find(',', a), f.size());
+                        const std::string part = f.substr(a, b - a);
+                        if (part == "*" || (!part.empty() && nm.find(part) != std::string::npos)) lin.back().dynamic = true;
+                        a = b + 1;
+                    }
+                }
             }
             if (lin.empty()) {
                 // No venue (portraits): a neutral key light from the camera and an ambient fill.
@@ -466,6 +527,50 @@ void BandView::draw(const venue::CamPose& cam, const std::vector<Instance>& inst
             // A model's query point: its origin (823E4F20: the world matrix's translation) [C].
             const bandanim::Vec centre = bandanim::xform(in.root, {0, 0, 0});
             gh3shader::lightObject(lin.data(), lin.size(), {centre.x, centre.y, centre.z}, obj);
+            // Development aid (cards 32, 44): GD07_CHARLIGHT_ONLY=<term>[,<term>...] keeps those terms of the
+            // rockers' light (key = key diffuse, sh, vert, spec = the 4 specular colours); "nospec" = all but spec.
+            if (const char* only = SDL_getenv("GD07_CHARLIGHT_ONLY")) {
+                const std::string o = only;
+                const bool all = o == "nospec";
+                auto keep = [&](const char* t) { return all ? std::strcmp(t, "spec") != 0 : ("," + o + ",").find(std::string(",") + t + ",") != std::string::npos; };
+                auto zero = [&](int from, int to) {
+                    for (int r = from; r < to; ++r) obj.set(r, 0, 0, 0, 0);
+                };
+                if (!keep("spec"))
+                    for (int k = 0; k < 4; ++k) zero(gh3shader::kRegDirLight0 + 2 + 2 * k, gh3shader::kRegDirLight0 + 3 + 2 * k);
+                if (!keep("key")) zero(gh3shader::kRegDirLight0 + 1, gh3shader::kRegDirLight0 + 2);
+                if (!keep("sh")) zero(gh3shader::kRegShLight0, gh3shader::kRegShLight0 + 4);
+                if (!keep("vert")) {
+                    for (int i = 0; i < 4; ++i) obj.set(gh3shader::kRegPointLight + 4 * i + 1, 0, 0, 0, 0);
+                    for (int i = 0; i < 5; ++i) obj.set(gh3shader::kRegSpotLight + 4 * i + 2, 0, 0, 0, 0);
+                }
+            }
+            // Development aid (card 66): GD07_BANDSPOT_LOG=1, each member's light registers next to the
+            // spec's table (ambient c160, SH c172..175, key c162, point colours c177+4i, spot rows c192..c211), every ~1 s.
+            if (static const bool lg = SDL_getenv("GD07_BANDSPOT_LOG") != nullptr; lg) {
+                static uint64_t last = 0;
+                static std::set<int> seen;
+                const uint64_t now = SDL_GetTicks();
+                if (now - last > 1000) last = now, seen.clear();
+                if (seen.insert(in.member).second) {
+                    auto f = [&](int r) { return obj.reg(r); };
+                    std::string t;
+                    char b[160];
+                    std::snprintf(b, sizeof b, "amb %.3f %.3f %.3f sh0 %.3f %.3f %.3f sh1-3 %.3f %.3f %.3f key %.3f %.3f %.3f", f(160)[0], f(160)[1], f(160)[2],
+                                  f(172)[0], f(172)[1], f(172)[2], f(173)[0] + f(173)[1] + f(173)[2], f(174)[0] + f(174)[1] + f(174)[2],
+                                  f(175)[0] + f(175)[1] + f(175)[2], f(162)[0], f(162)[1], f(162)[2]);
+                    t += b;
+                    for (int i = 0; i < 4; ++i)
+                        if (const float* c = f(177 + 4 * i); c[0] || c[1] || c[2]) std::snprintf(b, sizeof b, " PT%d(%.3f %.3f %.3f)", i, c[0], c[1], c[2]), t += b;
+                    for (int i = 0; i < 5; ++i) {
+                        const float *p = f(193 + 4 * i), *c = f(194 + 4 * i), *a = f(195 + 4 * i);
+                        if (!c[0] && !c[1] && !c[2]) continue;
+                        std::snprintf(b, sizeof b, " S%d pos(%.2f %.2f %.2f) col(%.3f %.3f %.3f) p(%.1f %.4f %.3f %.1f)", i, p[0], p[1], p[2], c[0], c[1], c[2], a[0], a[1], a[2], a[3]);
+                        t += b;
+                    }
+                    SDL_Log("bandspot: %u ms member %d at (%.2f %.2f %.2f) %s", unsigned(now), in.member, centre.x, centre.y, centre.z, t.c_str());
+                }
+            }
             // Development aid: GD07_BANDLIGHTLOG=1, each member's lights (every ~2 s).
             if (static const bool lg = SDL_getenv("GD07_BANDLIGHTLOG") != nullptr; lg) {
                 static int frame = 0;
@@ -480,6 +585,54 @@ void BandView::draw(const venue::CamPose& cam, const std::vector<Instance>& inst
                     std::memcpy(pl, obj.reg(gh3shader::kRegAmbient + 1), 16);
                     SDL_Log("bandlight: member %d at (%.1f %.1f %.1f) lights %zu ambient reg (%.2f %.2f %.2f) next (%.2f %.2f %.2f):%s", in.member, centre.x,
                             centre.y, centre.z, lin.size(), amb[0], amb[1], amb[2], pl[0], pl[1], pl[2], sline.c_str());
+                }
+            }
+            // Development aid (card 32): GD07_CHARLIGHT_DUMP=1, every member's light inputs
+            // and the registers lightObject filled (key c161..163, specular slots, SH
+            // c172..175, point / spot slots), every ~2 s.
+            if (static const bool dump = SDL_getenv("GD07_CHARLIGHT_DUMP") != nullptr; dump) {
+                static uint64_t last = 0;
+                static int memberSeen = -1;
+                const uint64_t now = SDL_GetTicks();
+                if (now - last > 2000 || (memberSeen != in.member && now - last < 50)) {
+                    if (now - last > 2000) last = now;
+                    memberSeen = in.member;
+                    SDL_Log("charlight: member %d at (%.2f %.2f %.2f), %zu lights, camera (%.2f %.2f %.2f) fwd (%.2f %.2f %.2f), root z (%.2f %.2f %.2f)", in.member, centre.x, centre.y, centre.z, lin.size(), cam.pos[0], cam.pos[1], cam.pos[2], fwd[0], fwd[1], fwd[2], in.root.m[2], in.root.m[6], in.root.m[10]);
+                    size_t li = 0;
+                    for (size_t i = 0; i < v.lights.size() && i < lights.size(); ++i) {
+                        const venue::Light& l = v.lights[i];
+                        bool serves = false;
+                        for (uint32_t gk : in.lightGroups) serves = serves || gh3shader::groupLights(l.group, gk);
+                        if (!serves || (!l.createdAtStart && !(l.createdOn && show.flag(l.createdOn)))) continue;
+                        const gh3shader::LightIn& x = lin[li++];
+                        const bool inBox = x.dynamic || (std::fabs(centre.x - x.boxCenter.x) <= x.boxHalf.x && std::fabs(centre.y - x.boxCenter.y) <= x.boxHalf.y &&
+                                                         std::fabs(centre.z - x.boxCenter.z) <= x.boxHalf.z);
+                        SDL_Log("charlight:   %-36s grp %-10s t%d i %.3f sp %.3f shd %.3f gs %.3f col %.3f %.3f %.3f dir %.2f %.2f %.2f pos %.2f %.2f %.2f vl %d nosh %d dyn %d sl %d box (%.2f %.2f %.2f)+-(%.2f %.2f %.2f) in %d",
+                                qbkey::names().get(l.name).c_str(), qbkey::names().get(l.group).c_str(), int(x.type), x.intensity, x.specular, x.shadow, x.groupScale, x.color.x,
+                                x.color.y, x.color.z, x.dir.x, x.dir.y, x.dir.z, x.pos.x, x.pos.y, x.pos.z, int(x.vertexLight), int(x.noSh),
+                                int(x.dynamic), int(x.shadowLight), x.boxCenter.x, x.boxCenter.y, x.boxCenter.z, x.boxHalf.x, x.boxHalf.y, x.boxHalf.z, int(inBox));
+                    }
+                    std::set<std::string> progs;
+                    for (const Mesh& mesh : m.meshes)
+                        if (mesh.gh3) progs.insert(mesh.gh3->name + (mesh.receiver ? " / " + mesh.receiver->name : std::string()));
+                    for (const std::string& pn : progs) SDL_Log("charlight:   program %s", pn.c_str());
+                    std::set<int> matsSeen;
+                    for (const Mesh& mesh : m.meshes) {
+                        if (!mesh.gh3 || mesh.mat < 0 || !matsSeen.insert(mesh.mat).second) continue;
+                        const float(*ps)[4] = mats_[size_t(mesh.mat)].consts.ps;
+                        std::string t;
+                        char b[64];
+                        for (int k = 0; k < 16; ++k) {
+                            std::snprintf(b, sizeof b, " c%d(%.2f %.2f %.2f %.2f)", k, ps[k][0], ps[k][1], ps[k][2], ps[k][3]);
+                            t += b;
+                        }
+                        for (int k = 0; k < 3; ++k) t += mats_[size_t(mesh.mat)].tex[k].id == gh3_.white().id ? " s" + std::to_string(k) + "=WHITE" : "";
+                        SDL_Log("charlight:   mat %d %s:%s", mesh.mat, mesh.gh3->name.c_str(), t.c_str());
+                    }
+                    for (int r = gh3shader::kRegAmbient; r < gh3shader::kRegSpotLight + 20; ++r) {
+                        const float* f = obj.reg(r);
+                        if (f[0] != 0 || f[1] != 0 || f[2] != 0 || f[3] != 0) SDL_Log("charlight:   c%d %.3f %.3f %.3f %.3f", r, f[0], f[1], f[2], f[3]);
+                    }
                 }
             }
             objData = d.stageUniforms(&obj, sizeof obj);
@@ -575,6 +728,7 @@ void BandView::draw(const venue::CamPose& cam, const std::vector<Instance>& inst
                     gc.state.blend = ms.blend, gc.state.src = ms.src, gc.state.dst = ms.dst, gc.state.op = ms.op;
                     gc.state.depthWrite = ms.depthWrite;
                     gc.state.depthFunc = ms.depthFunc;
+                    gc.state.cull = shadowPass_ ? gfx::Cull::None : cutoutCull(mesh.matFlags);
                 }
                 d.draw(gc);
                 ++draws;
@@ -589,6 +743,7 @@ void BandView::draw(const venue::CamPose& cam, const std::vector<Instance>& inst
                 gh3shader::materialState(mesh.blendMode, mesh.matFlags, ms);
                 c.state.blend = ms.blend, c.state.src = ms.src, c.state.dst = ms.dst, c.state.op = ms.op;
                 c.state.depthWrite = ms.depthWrite, c.state.depthFunc = ms.depthFunc;
+                c.state.cull = shadowPass_ ? gfx::Cull::None : cutoutCull(mesh.matFlags);
             }
             d.draw(c);
             ++draws;

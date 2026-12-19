@@ -43,6 +43,7 @@ target_sources(gd07 PRIVATE
   src/audio/xma_stream.cpp
   src/data/anim.cpp
   src/data/band.cpp
+  src/data/cas_composite.cpp
   src/data/disc.cpp
   src/data/font.cpp
   src/data/fsb.cpp
@@ -70,6 +71,7 @@ target_sources(gd07 PRIVATE
   src/platform/paths.cpp
   src/render/band.cpp
   src/render/band_anim.cpp
+  src/render/band_notes.cpp
   src/render/band_ragdoll.cpp
   src/render/band_view.cpp
   src/render/canvas.cpp
@@ -85,6 +87,7 @@ target_sources(gd07 PRIVATE
   src/render/vocal_highway.cpp
   src/render/hud2d.cpp
   src/render/hud2p.cpp
+  src/render/light_flares.cpp
   src/render/particles.cpp
   src/render/renderer.cpp
   src/render/screen_fx.cpp

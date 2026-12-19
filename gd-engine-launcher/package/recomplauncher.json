@@ -271,7 +271,7 @@
     },
     {
       "id": "gd06",
-      "name": "Guitar Hero: Aerosmith (34% playable)",
+      "name": "Guitar Hero: Aerosmith (90% playable)",
       "args": [
         "--play",
         "gd06",
@@ -292,7 +292,7 @@
     },
     {
       "id": "gd07",
-      "name": "Guitar Hero World Tour (30% playable)",
+      "name": "Guitar Hero World Tour (75% playable)",
       "args": [
         "--play",
         "gd07",

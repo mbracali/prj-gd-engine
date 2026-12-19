@@ -303,12 +303,21 @@ void Crowd::render(double ms, const venue::CamPose& cam, const venue::Venue& v, 
     const gfx::TargetId oldTarget = d.currentTarget();
     int vx, vy, vw, vh;
     d.currentViewport(vx, vy, vw, vh);
-    // update_crowd_model_cam: the venue camera's direction turned about y by
-    // 25 x its x component, the crowd camera 3.5 m from the ped's chest
-    // height (model_pos + (0, 1, 0)) [C script; I: the camera stands on the
-    // venue camera's side of the ped, looking along that direction].
+    // update_crowd_model_cam [C script]: the crowd camera 3.5 m from the
+    // ped, on the venue camera's side, looking along the turned direction.
+    // Card 268 [spec gd07_crowd_facing]: the ped camera copies the venue
+    // camera's whole orientation (left, up and back axes, roll and pitch kept)
+    // and turns it about world y by back.x x 25 deg, i.e. the view by
+    // -view.x x 25 deg; it stands 1.07 m above the ped and 3.5 m back along
+    // the turned back axis. GD07_CROWD_FACING_LEGACY=1: the old upright
+    // camera turned by +view.x x 25 deg at 1.0 m.
+    static const bool legacy = [] {
+        const char* e = std::getenv("GD07_CROWD_FACING_LEGACY");
+        return e && e[0] == '1';
+    }();
     const venue::Vec3 f = venue::rotate(cam.rot, {0, 0, 1});
-    const float ang = f[0] * 25.0f * 3.14159265f / 180.0f;
+    const float ang = (legacy ? f[0] : -f[0]) * 25.0f * 0.017453292f;
+    const float height = legacy ? 1.0f : 1.07f;
     venue::Vec3 at{f[0] * std::cos(ang) + f[2] * std::sin(ang), f[1], -f[0] * std::sin(ang) + f[2] * std::cos(ang)};
     const float len = std::sqrt(at[0] * at[0] + at[1] * at[1] + at[2] * at[2]);
     for (float& c : at) c /= std::max(len, 1e-6f);
@@ -333,6 +342,11 @@ void Crowd::render(double ms, const venue::CamPose& cam, const venue::Venue& v, 
     } else {
         const float s = std::sqrt(1.0f + m22 - m00 - m11) * 2;
         q = {(at[0] + x[2]) / s, (at[1] + y[2]) / s, 0.25f * s, (x[1] - y[0]) / s};
+    }
+    if (!legacy) {
+        // x' = x cos a + z sin a, z' = -x sin a + z cos a on all three axes.
+        q = venue::mul({0, std::sin(ang * 0.5f), 0, std::cos(ang * 0.5f)}, cam.rot);
+        at = venue::rotate(q, {0, 0, 1});
     }
     view_.setTime(ms / 1000.0);
     // The atlas cleared once (alpha 0: render_to_texture_with_alpha), then
@@ -359,7 +373,7 @@ void Crowd::render(double ms, const venue::CamPose& cam, const venue::Venue& v, 
         p.skin.resize(p.world.size());
         for (size_t b = 0; b < p.world.size(); ++b) p.skin[b] = bandanim::mmul(p.world[b], p.rig.invBind[b]);
         venue::CamPose pc;
-        pc.pos = {p.pos[0] - at[0] * 3.5f, p.pos[1] + 1.0f - at[1] * 3.5f, p.pos[2] - at[2] * 3.5f};
+        pc.pos = {p.pos[0] - at[0] * 3.5f, p.pos[1] + height - at[1] * 3.5f, p.pos[2] - at[2] * 3.5f};
         pc.rot = q;
         pc.fov = fov_;  // sethfov hfov = $crowd_ped_camera_fov [C]
         view_.setView(float(p.cell[2]) / float(p.cell[3]), true, true);

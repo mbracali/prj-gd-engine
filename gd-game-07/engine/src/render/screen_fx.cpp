@@ -158,7 +158,7 @@ void ScreenFx::shutdown() {
     }
     sys_.reset(), sysDone_ = false, sysVignette_ = false;
     vignetteFor_[0] = -1;
-    for (Target* t : {&scene_, &quarterA_, &quarterB_, &copyA_, &copyB_, &depthCopy_, &sceneQ_, &halves_[0], &halves_[1], &halves_[2], &halves_[3], &sixteenA_, &sixteenB_, &bloomA_, &bloomB_}) {
+    for (Target* t : {&scene_, &quarterA_, &quarterB_, &copyA_, &copyB_, &depthCopy_, &sceneQ_, &halves_[0], &halves_[1], &halves_[2], &halves_[3], &sixteenA_, &sixteenB_, &bloomA_, &bloomB_, &glowT_}) {
         if (t->id) dev_->destroyTarget(t->id);
         *t = {};
     }
@@ -548,16 +548,34 @@ void ScreenFx::endUber(const Params& p, gfx::TextureId& cur, const Target*& curT
                 pass(nullptr, &out, cur, {}, none, nullptr, 0, Blend::Replace);
                 cur = dev_->targetTexture(out.id), curT = &out;
             }
-            dev_->setTarget(scene_.id);
-            dev_->setViewport(0, 0, scene_.w, scene_.h);
             const float zero[4] = {0, 0, 0, 0};
-            dev_->clear(zero, false);
-            // Pass 19 over the scene's depth, at the scene's size, then box
-            // filtered to the quarter [I: the original rasterises it at the
-            // quarter size, against a depth buffer of that size].
-            if (glowPass && !legacy) glowPass();
-            else pass(gh3_.get(immediate_, "_2D_Tex_NoViewport"), &scene_, cur, {}, none, nullptr, 0, Blend::Replace, false, true);
-            src = dev_->targetTexture(scene_.id);
+            if (p.glowOwnDepth && glowPass && !legacy && ensure(glowT_, scene_.w, scene_.h, true)) {
+                // Params::glowOwnDepth: the pushback part over the scene's depth and tag, then
+                // the rest into the own cleared colour + depth, added to it.
+                dev_->setTarget(scene_.id);
+                dev_->setViewport(0, 0, scene_.w, scene_.h);
+                dev_->clear(zero, false);
+                glowPhase = 1;
+                glowPass();
+                dev_->setTarget(glowT_.id);
+                dev_->setViewport(0, 0, glowT_.w, glowT_.h);
+                dev_->clear(zero, true);
+                glowPhase = 2;
+                glowPass();
+                glowPhase = 0;
+                pass(nullptr, &scene_, dev_->targetTexture(glowT_.id), {}, none, nullptr, 0, Blend::AddOne);
+                src = dev_->targetTexture(scene_.id);
+            } else {
+                dev_->setTarget(scene_.id);
+                dev_->setViewport(0, 0, scene_.w, scene_.h);
+                dev_->clear(zero, false);
+                // Pass 19 over the scene's depth, at the scene's size, then box
+                // filtered to the quarter [I: the original rasterises it at the
+                // quarter size, against a depth buffer of that size].
+                if (glowPass && !legacy) glowPass();
+                else pass(gh3_.get(immediate_, "_2D_Tex_NoViewport"), &scene_, cur, {}, none, nullptr, 0, Blend::Replace, false, true);
+                src = dev_->targetTexture(scene_.id);
+            }
         }
         if (view == 1) viewTex = src;
         toQuarter(src);
@@ -684,6 +702,19 @@ void ScreenFx::endUber(const Params& p, gfx::TextureId& cur, const Target*& curT
         ps[9][2] = d.frontDist, ps[9][3] = std::fabs(fr) > 1e-4f ? fr : 1e-4f;
         if (d.nearEnd <= d.nearBegin) ps[9][0] = -1e6f;  // no near blur
         ps[10][0] = d.strength;
+        // World Tour's dof1 variants (_Uber_ScreenFX[_bloom1]_dof1[_noise1])
+        // declare one constant, g_DOF at c0 [C: the disc's shader constant
+        // tables], read as near = (c0.x - z) / c0.x, far = (z - c0.y) / c0.z,
+        // a = saturate(max(near, far)) x c0.w; out = a x blur + picture x (1 -
+        // a) x g_Color.w [C: the shader]. With only c9 / c10 written c0 stayed
+        // 0, so a was 0 and no camera's depth of field ever showed (the menus'
+        // UI blur, Select Your Rocker's DOF_CAR_SelChar).
+        // GD07_MENU_DOF_LEGACY=1: c0 left 0 (no blur), as before.
+        static const bool dofLegacy = [] {
+            const char* v = SDL_getenv("GD07_MENU_DOF_LEGACY");
+            return v && *v && *v != '0';
+        }();
+        if (dof && !dofLegacy) ps[0][0] = d.nearEnd, ps[0][1] = d.frontDist, ps[0][2] = ps[9][3], ps[0][3] = d.strength;
     }
     for (int k = 0; k < 4; ++k) ps[11][k] = p.ink.scratch[k], ps[12][k] = p.ink.blotch[k];
     gh3shader::Globals g;
@@ -716,6 +747,15 @@ void ScreenFx::endUber(const Params& p, gfx::TextureId& cur, const Target*& curT
     if (additive && !legacy) {
         for (int k = 0; k < 3; ++k) ps[3][k] = noise ? p.noise.color[k] * p.noise.intensity : 0.0f;
         ps[3][3] = noise ? 1.0f - p.noise.intensity : 1.0f;
+        // Card 50: the blur weight carries the same 1 - noise as the picture: the original's
+        // uber on Select Your Rocker has g_DOF c0 = (0, 2.5, 3.0, 0.92) for DOF_CAR_SelChar's
+        // strength 1.0 with the noise intensity 0.08 (c3.w 0.92) [C: the GPU trace, card49].
+        // Without it the blurred part sat 8% brighter than the sharp. GD07_SEL_VOLUME_LEGACY=1: as before.
+        static const bool selLegacy = [] {
+            const char* v = SDL_getenv("GD07_SEL_VOLUME_LEGACY");
+            return v && *v && *v != '0';
+        }();
+        if (noise && !selLegacy) ps[0][3] *= 1.0f - p.noise.intensity;
     }
     if (additive) pass(nullptr, dst, cur, {}, none, nullptr, 0, Blend::Replace);
     passN(uber, dst, tex, 7, g, vs, 17, ps, 13, 1u << 1, additive ? (legacy ? 1 : 2) : 0);

@@ -124,6 +124,11 @@ void addMiscNatives(qs::Vm& vm) {
     for (const char* n : {"IsPal", "InNetGame", "InSplitScreenGame", "IsObserving", "GMan_HasActiveGoals", "gotextramemory",
                           "ViewportExists", "ScreenFX_FXInstanceExists", "DoesWayPointExist"})
         vm.addNative(n, [](Vm&, ScriptRun&, qb::Struct&) { return false; });
+    // PrepassViewportExists {viewport}: the viewport exists and has a prepass
+    // attached (spec gd07_missing_natives 6). No script on the port's paths
+    // attaches one (GD07_VMTRACE=2 shows only the teardown's
+    // RemovePrepassViewport), so none exists: false.
+    vm.addNative("PrepassViewportExists", [](Vm&, ScriptRun&, qb::Struct&) { return false; });
     // GameModeEquals { $is_classic }: the skate engine's game types; none apply [I].
     vm.addNative("GameModeEquals", [](Vm&, ScriptRun&, qb::Struct&) { return false; });
     // DeBounce { $x time = t }: ignores the button for t [I: the dialogs' double presses]; the menus already debounce.

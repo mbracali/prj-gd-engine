@@ -37,10 +37,18 @@ public:
     // `loops`: times it plays again at its end (-1: until stopped; the
     // scripts' num_loops).
     uint32_t play(uint32_t sample, float volume, float pitch, uint32_t buss = 0, int loops = 0);
+    // A voice's fade curves (the scripts' attack_function / fade_type):
+    // log_fast, log_slow, else linear [C scripts Skate8_SFX_Background_Play;
+    // I: the shapes].
+    enum class Curve { Linear, LogFast, LogSlow };
+    static Curve curve(uint32_t key);
+    // PlaySound attack_time: the voice rises from silence to its volume over `ms`.
+    void fadeIn(uint32_t voice, double ms, Curve c);
     bool playing(uint32_t voice) const;
     void stop(uint32_t voice);
-    // StopSound <sample>: every voice of that sample.
-    void stopSample(uint32_t sample);
+    // StopSound <sample>: every voice of that sample; fade_time > 0: they
+    // fade out over `fadeMs` and stop then [C script Skate8_SFX_Background_Play].
+    void stopSample(uint32_t sample, double fadeMs = 0, Curve c = Curve::Linear);
     bool samplePlaying(uint32_t sample) const;
     // The voices still sounding (or paused): sample and buss keys (the walks'
     // check:song_quiet, the lifecycle's leak check).
@@ -48,6 +56,8 @@ public:
         uint32_t sample = 0, buss = 0;
         int loops = 0;
         bool paused = false;
+        float volume = 1;  // the voice's own level (vol_percent / 100) times its fade now
+        bool fadingOut = false;
     };
     std::vector<Active> active() const;
     // StopSoundsByBuss / PauseSoundsByBuss / UnPauseSoundsByBuss.
@@ -119,7 +129,14 @@ private:
         std::shared_ptr<Job> job;  // still being fed from a streamed decode
         size_t fed = 0;            // floats of job->pcm put so far
         int loops = 0;             // plays left after this one (-1: until stopped)
+        // A fade of the voice's own level: fade = from..to over fadeMs (ms
+        // left fadeLeft), then stopped if stopAtEnd.
+        float fade = 1, fadeFrom = 1, fadeTo = 1;
+        double fadeMs = 0, fadeLeft = 0;
+        Curve fadeCurve = Curve::Linear;
+        bool stopAtEnd = false;
     };
+    uint64_t lastUpdateNs_ = 0;
     void applyBuss(Voice& v);
     void feed(Voice& v);
     std::vector<Voice> voices_;

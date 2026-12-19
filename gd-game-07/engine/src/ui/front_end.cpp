@@ -11,6 +11,7 @@
 #include "audio/sound_buss.h"
 
 #include <SDL3/SDL_log.h>
+#include <SDL3/SDL_timer.h>
 
 #include "data/qbkey.h"
 
@@ -52,16 +53,9 @@ FrontEnd::FrontEnd(const Disc& disc, Globals& globals, TextureCache& textures, g
     vm_->songAvailable = [this](const std::string& name) { return disc_.exists("DATA/MUSIC/" + name + "_1.fsb.xen"); };
     states = std::make_unique<UiStates>(*vm_);
     states->focus = [this](uint32_t id) { return ui_->focusElement(id); };
-    // The task_menu's loading screen (the boot copyright/legal screen): the
-    // 360's C task puts up LOADINGSCREENS/<base_name> for a state that has one.
-    states->showLoadingScreen = [this](const std::string& base) {
-        const bool up = ui_->showLoadingImage(base);
-        // boot_legal is the copyright screen: spin the world globe over its
-        // flaming glow (load_wheel is the world map), under the logo.
-        if (up && base == "boot_legal") ui_->setLoadingGlobe("load_wheel", 456, 552, 42);
-        return up;
-    };
-    states->hideLoadingScreen = [this] { ui_->clearLoadingScreen(); };
+    states->dropFocus = [this] { ui_->dropFocus(); };
+    states->menuSelected = [this](uint32_t id) { return ui_->menuSelected(id); };
+    states->focusAt = [this](uint32_t id, int index) { return ui_->focusElementAt(id, index); };
     states->addNatives();  // last: the `ui` object's members before the composite objects'
 }
 
@@ -97,6 +91,16 @@ void FrontEnd::handle(const InputEvent& e) {
         heldPattern = e.down ? (heldPattern | bit) : (heldPattern & ~bit);
     }
     if (!e.down) return;
+    // The gig board's pointer (#265): a choose while the selection still walks
+    // to the poster under the pointer waits for it (else it chose the poster
+    // focused before); any other press takes the board back from the pointer.
+    if (!gigStepping_ && ui_->gigPosterTarget) {
+        if ((e.action == Action::Confirm || e.action == Action::Fret0) && ui_->gigBoardMenu()) {
+            ui_->gigPosterChoose = true, gigChooseDevice_ = e.player;
+            return;
+        }
+        ui_->gigPosterTarget = 0, ui_->gigPosterChoose = false;
+    }
     ++pad.makes;
     pad.device = e.player;
     // block_menu_input: no menu events until unblock_menu_input (a choose
@@ -239,10 +243,29 @@ void FrontEnd::songEnded(const SongResult& r) {
     vm_->spawn(qbkey::key(r.won && !r.battleKo ? "GuitarEvent_SongWon" : "GuitarEvent_SongFailed"), qb::Struct{});
 }
 
+void FrontEnd::syncSongClock() {
+    if (const qb::Value* ct = vm_->global(qbkey::key("current_time")); ct && (ct->type == qb::Type::Float || ct->type == qb::Type::Int)) {
+        const float v = ct->number();
+        if (currentTimeSeen_ && v != lastCurrentTime_ && !songPlaying) {
+            songClockMs = double(v) * 1000.0;
+            SDL_Log("song clock: current_time %.3f s", double(v));
+        }
+        lastCurrentTime_ = v, currentTimeSeen_ = true;
+    }
+}
+
 void FrontEnd::frame(Canvas& c, double dtMs) {
     soundBusses().update(dtMs);  // the busses' fades (SetSoundBussParams time = s)
     sfx.update();
-    if (!songPlaying && !songOutro && !flow.paused) songClockMs += dtMs;
+    // reset_song_time's `change current_time = -(loading + intro)` (s) puts
+    // the clock there between songs: the next song's loading transition
+    // (CreateInVenueLoadingScreen at its 0, PauseInVenueLoadingScreen at
+    // 9900 ms) runs on it. songtime_paused = 1 (PauseInVenueLoadingScreen
+    // until Continue) holds it [docs/spec/gd07_career_win_flow.md 6-7].
+    syncSongClock();
+    const qb::Value* stp = vm_->global(qbkey::key("songtime_paused"));
+    const bool songtimePaused = stp && stp->number() != 0;
+    if (!songPlaying && !songOutro && !flow.paused && !songtimePaused) songClockMs += dtMs;
 
     // GD07_FLOWLOG=1: each flow state player 1 enters (ui_flow_manager_state[0]).
     // Always: "load: flow <state>" with its wall / CPU time (GD10-034's load times).
@@ -277,12 +300,54 @@ void FrontEnd::frame(Canvas& c, double dtMs) {
         states->update();
         vm_->update(vmStep);
         ui_->update(kStepMs);
+        stepGigPoster(kStepMs);
         scene_->update(kStepMs);
         ++steps;
     }
     if (accum_ > kStepMs * 8) accum_ = 0;
     if (!songPlaying && !songOutro && !songVenueBackground) scene_->draw(c);
     ui_->draw(c);
+}
+
+void FrontEnd::stepGigPoster(double dtMs) {
+    // The selection walks to the pointed poster with the board's own presses
+    // (pad_down / pad_up through handle, as the keyboard's), one at a time:
+    // the next when the last has moved menu_gp_current_selection and settled
+    // [I: 100 ms], none when a press moved nothing for 600 ms (a slot the
+    // board's up / down do not reach). Then a waiting choose (port addition, #265).
+    ui::UiSystem& ui = *ui_;
+    if (!ui.gigPosterTarget) return gigSentFrom_ = -1, void();
+    if (!ui.gigBoardMenu()) {
+        ui.gigPosterTarget = 0, ui.gigPosterChoose = false, gigSentFrom_ = -1;
+        return;
+    }
+    const int cur = ui.gigPosterSelection();
+    gigWaitMs_ += dtMs;
+    if (gigSentFrom_ >= 0 && cur == gigSentFrom_) {  // the last press not landed yet
+        if (gigWaitMs_ > 600) {
+            SDL_Log("mouse: gig board slot %d not reached (at %d)", ui.gigPosterTarget, cur);
+            ui.gigPosterTarget = 0, ui.gigPosterChoose = false, gigSentFrom_ = -1;
+        }
+        return;
+    }
+    if (gigSentFrom_ >= 0) gigSentFrom_ = -1, gigWaitMs_ = 0;  // landed: settle first
+    if (gigWaitMs_ < 100) return;
+    gigStepping_ = true;
+    if (cur == ui.gigPosterTarget) {
+        const bool choose = ui.gigPosterChoose;
+        ui.gigPosterTarget = 0, ui.gigPosterChoose = false;
+        if (choose) {
+            SDL_Log("mouse: gig board choose slot %d", cur);
+            handle(InputEvent{Action::Confirm, true, SDL_GetTicksNS(), ControllerMode::Guitar, gigChooseDevice_});
+        }
+    } else {
+        gigSentFrom_ = cur, gigWaitMs_ = 0;
+        const Action a = ui.gigPosterTarget > cur ? Action::Down : Action::Up;
+        SDL_Log("mouse: gig board slot %d -> %d (%s)", cur, ui.gigPosterTarget, a == Action::Down ? "down" : "up");
+        handle(InputEvent{a, true, SDL_GetTicksNS(), ControllerMode::Guitar, 0});
+        handle(InputEvent{a, false, SDL_GetTicksNS(), ControllerMode::Guitar, 0});
+    }
+    gigStepping_ = false;
 }
 
 std::string FrontEnd::flowState() const {
