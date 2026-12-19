@@ -114,6 +114,68 @@ fall back to the engine's debug font, which holds ASCII only: `net/lobby_text.*`
 draws an accented letter as its plain letter plus a few pixels for the accent
 (UTF-8 or the game's one-byte Latin-1).
 
+## Career co-op (GH2's own menus, protocol 9)
+
+The Career played as if solo, but in co-op with a friend, in GH2's **original menus** (the
+controller screen, character and guitar select for Player 1 and 2, the venue poster, the Setlist,
+"The Daily Dose" result), and with the progress counting. **Only the host saves.**
+
+How to start: both connect as usual (Create / Join). On the song pick screen the **host presses C**,
+picks the band of its own career and presses Enter. GH2's main menu comes up on both machines; both
+walk MULTIPLAYER > co-op as in a local two-player game (the host's pad is player 1, the guest's pad is
+player 2; both press green on the controller screen, as two pads would). Back on the main menu leaves.
+
+What is shared:
+- **The menus are mirrored, the host is the referee.** Each machine runs the real menu scripts. A press
+  on the guest goes to the host, which puts every press (its own and the guest's) in one order, applies it and
+  sends that log back; the guest applies the log only. Each logged press carries the host's screen name:
+  the guest applies it only when it is on that screen and the screen is not changing (the menus run on
+  each machine's own clock, so the order of presses, tied to the screen, is what is shared, not time). There
+  is no auto-repeat, mouse or touch in these menus (a held direction repeats on each machine's own clock). A
+  press the guest's screen never reaches in 8 s is dropped with a warning; the host also sends a health check
+  every 2 s (screen and a hash of venue, song, difficulties, band) and the guest warns on a difference.
+- **No store, so no locked looks:** every character, outfit and guitar finish the store sells is unlocked in this
+  mode (`campaign::isUnlocked`; not the store's songs, nor the co-op bass rewards, which the co-op awards). The cash
+  is still earned and kept in the band's career, to be spent in the solo Career.
+- **Autoplay saves here:** the career co-op saves an autoplayed song too (Enhanced Options > Autoplay or `--autoplay`),\n  unlike the rest of the game (GD02-168), so it can be tried alone with two instances; a song not at 100 % Song Speed\n  still saves nothing.\n- **After a song the host sends its changed career again** (checked four times a second outside the song), so the
+  guest's lists (records, unlocked songs and venues) follow.
+- **The scripts' random seed** is the host's, set before the first screen.
+- **The career is the host's.** The host's `career.json` crosses the wire as a blob (protocol 9, chunked) and
+  the guest holds it in memory only: its `career.json` is never read for this nor written (`Session::mirrorGuest`
+  blocks the save, the load and the finish natives). The lists of venues and songs follow the chosen band at the
+  difficulty it last played (`Session::careerCoop`, `campaign::isUnlocked` / `venueOpen` / `difficulty`). The
+  co-op Setlist is the band's career list, not Quick Play's (`SongProviderObj::eff()` in `ui/natives_meta.cpp`: with
+  the career co-op, mode "quick play" on a `multi_coop` screen lists and shows the career): only the songs the band
+  has unlocked, with its career scores, stars and checks; finishing a venue's songs unlocks the next venue and
+  songs. The difficulty the list follows is the one the band last played; each finished song sets it to the
+  easier of the two players' difficulties.
+- **The song** is the online co-op of the lobby (both machines simulate both players on one grid, see below),
+  started from the menus' own `gameLoad`: the loading screen of each machine tells the other it is ready
+  (`Ready`, with the chart hash); the host sets the start (`Start`, 3 s ahead); `gameBegin` waits for it.
+  No pause, and Start / Back do nothing in the song. The result screens read the synchronised simulation, so
+  both show the same band score; they wait up to 4 s for its end.
+- **Progress, host only**: `finish_coop_song` on the host also runs the Career's own rules (`finishSong`) with
+  the band's score and stars, the weaker player's accuracy and the easier player's difficulty (record, stars,
+  cash, venue completed, next venue and songs unlocked, guitars), plus co-op's own record and awards
+  (`finishCoopSong`), and writes `career.json` at once (the song counts even if the connection drops later).
+  On the guest the same script runs and nothing is saved ("not saved" in its log).
+
+Both machines need the same build and the same disc. If one leaves (or the connection drops) the other returns
+to the main menu with a message, its own career again.
+
+Development aids: `GD02_COOP_CAREER=<slot>` on the host starts the career co-op with that band as soon as the
+lobby is up; with `GD02_KEYS` (kReturn, kUp, kDown, with the guest's own list) and `--autoplay` /
+`GD02_AUTOPLAY=1` on both, the whole walk runs alone (`GD02_END_AT=<song ms>` ends the song early). Use a
+separate `GD02_SAVE_DIR` for each instance: with the same one the guest would see the host's file.
+
+Checked (two instances on the same PC, Windows): the walk MULTIPLAYER > co-op > venue > setlist > parts >
+difficulties > characters > guitars > loading > the song played by the autoplay of both > "You Rock" > The Daily
+Dose (the same stats on both) > the co-op bass award > New Song / Replay / Exit, with the screens identical on
+both; the host's `career.json` kept its data and gained the co-op record and award; the guest wrote nothing.
+Not checked: two real machines, a drop in the middle of the walk, guitars as controllers on the controller
+screen (only keyboard pads were used), the cash and unlock of a song that raises a record (the test song was
+already at 3 stars), a whole song (the test ended it at 25 s).
+
 ## How it works
 
 Nothing about the game's state crosses the wire. Each machine judges its own

@@ -258,7 +258,8 @@ public:
         setup.difficulty = s.players[0].difficulty;
         setup.autoplay = gameCfgValue(ui, "force_autoplay").truthy() || SDL_getenv("GD02_AUTOPLAY") != nullptr;
         // GD02-168; a song not at 100 % Song Speed is practice (GDALL-053).
-        s.noSave = ui.host().enhancedValue("autoplay") == "on" ||
+        // The career co-op saves an autoplayed song too (two instances played alone, to test it, are the way to try it).
+        s.noSave = (ui.host().enhancedValue("autoplay") == "on" && !s.careerCoop) ||
                    !gd::core::speed::savesRecords(gd::core::speed::songSpeed(ui.host().enhancedValue("song_speed")));
         const Career::Options& o = ui.career().options;
         setup.lefty = o.lefty[0];

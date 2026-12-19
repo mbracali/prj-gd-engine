@@ -930,6 +930,7 @@ void UiManager::update() {
 }
 
 void UiManager::updateRepeat(double dtMs) {
+    if (mirror_) return;  // the career co-op's mirrored menus: no auto-repeat (see interactive())
     // JoypadClient: a held direction repeats after hold_ms, then every
     // repeat_ms (the focus panel's (joypad ...) overrides gh2.dta's).
     float hold = holdMs_, rep = repeatMs_;
@@ -1290,6 +1291,7 @@ void UiManager::draw() {
 }
 
 bool UiManager::loadSave(int& result) {
+    if (session_->mirrorGuest) return result = 0, true;  // the career co-op's guest keeps the host's career, in memory
     bool corrupt = false;
     if (save_->read(career_, corrupt)) {
         campaign::unlockGlitches(*this);  // an older Glitches band (or one just added) gets everything

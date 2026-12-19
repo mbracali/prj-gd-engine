@@ -234,6 +234,16 @@ bool Career::fromJson(const Json& j) {
     return true;
 }
 
+std::string Career::toText() const { return toJson().dump(1); }
+
+bool Career::fromText(const std::string& text) {
+    try {
+        return fromJson(Json::parse(text));
+    } catch (const std::exception&) {
+        return false;
+    }
+}
+
 SaveFile::SaveFile(std::string dir) : dir_(dir.empty() ? prefDir() : std::move(dir)) { path_ = dir_ + "career.json"; }
 
 bool SaveFile::exists() const {

@@ -556,6 +556,42 @@ int runOnlineChecks() {
     check(pump(host, guest, [&] { return (list = guest.takeSetlist()).has_value(); }) && list && list->size() == online::kMaxSetlist,
           "a setlist is cut to ten songs");
 
+    // The career co-op's menus: a big blob in chunks, the start, and the ordered events.
+    {
+        std::string big;
+        for (int i = 0; i < 5000; ++i) big += char('a' + i % 26);  // five chunks of 900 bytes
+        host.sendBlob(online::kBlobCareer, big);
+        std::optional<std::pair<uint8_t, std::string>> blob;
+        check(pump(host, guest, [&] { return (blob = guest.takeBlob()).has_value(); }) && blob && blob->first == online::kBlobCareer && blob->second == big,
+              "a blob bigger than a frame arrives whole");
+        host.sendBlob(online::kBlobCareer, "");
+        check(pump(host, guest, [&] { return (blob = guest.takeBlob()).has_value(); }) && blob && blob->second.empty(), "an empty blob arrives as empty");
+        host.sendMenuStart({0xabcdef01u, 2});
+        std::optional<online::MenuStart> ms;
+        check(pump(host, guest, [&] { return (ms = guest.takeMenuStart()).has_value(); }) && ms && ms->seed == 0xabcdef01u && ms->slot == 2,
+              "the menus' start carries the seed and the profile");
+        guest.sendMenuInput({0, 11, true, 1, ""});
+        guest.sendMenuInput({0, 11, false, 1, ""});
+        std::vector<online::MenuEvent> got;
+        pump(host, guest, [&] {
+            for (auto& e : host.takeMenuInputs()) got.push_back(e);
+            return got.size() >= 2;
+        });
+        check(got.size() == 2 && got[0].action == 11 && got[0].down && !got[1].down && got[0].player == 1, "the guest's presses reach the host in order");
+        host.sendMenuLog({7, 12, true, 0, "main_screen"});
+        host.sendMenuLog({8, 12, false, 1, "main_screen"});
+        got.clear();
+        pump(host, guest, [&] {
+            for (auto& e : guest.takeMenuLog()) got.push_back(e);
+            return got.size() >= 2;
+        });
+        check(got.size() == 2 && got[0].seq == 7 && got[1].seq == 8 && got[1].player == 1 && got[0].screen == "main_screen", "the host's log reaches the guest in order, with the screen");
+        host.sendMenuSync("selpart_screen", 0x1234u);
+        std::optional<online::Session::MenuSync> sy;
+        check(pump(host, guest, [&] { return (sy = guest.takeMenuSync()).has_value(); }) && sy && sy->screen == "selpart_screen" && sy->hash == 0x1234u,
+              "the host's health check reaches the guest");
+    }
+
     guest.sendReady({0xdeadbeef, true, "", 1, true, -12.5f});
     std::optional<online::Ready> ready;
     pump(host, guest, [&] { return (ready = host.takeReady()).has_value(); });

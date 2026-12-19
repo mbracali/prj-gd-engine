@@ -36,7 +36,12 @@ public:
         Pick,      // connected: the host picks a song; both pick their settings
         Busy,      // loading or counting down
         Result,    // the song's result
+        CareerPick,  // the host picks the career band for the career co-op (GH2's own menus follow)
     };
+    // CareerPick: the host's bands (their names, with the cash), the slots they are in, and the marked one.
+    std::vector<std::string> careerNames;
+    std::vector<int> careerSlots;
+    int careerCursor = 0;
 
     // The settings of the Pick screen. The host has all eight, the guest the
     // last six (what is his own: the co-op part, the character, the guitar and

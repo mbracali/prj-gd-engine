@@ -26,7 +26,7 @@
 namespace online {
 
 constexpr uint16_t kDefaultPort = 28772;
-constexpr uint16_t kProtocol = 8;  // 2: the setup carries the mode; the look (character) message. 3: the look also names the guitar and its skin. 4: the setlist. 5: co-op (mode 2) and the start message carries the shared input delay. 6: the song-clock watermark (kClock) that keeps the co-op simulations equal. 7: the look also carries the co-op part each player picked (guitar or bass / rhythm). 8: co-op Star Power waits 5 s for the partner's press (both simulations must apply the same rule)
+constexpr uint16_t kProtocol = 9;  // 9: the career co-op's mirrored menus: a blob (the host's career), the menus' start (seed, profile) and the menu events (the guest's presses, the host's ordered log, a health check). 2: the setup carries the mode; the look (character) message. 3: the look also names the guitar and its skin. 4: the setlist. 5: co-op (mode 2) and the start message carries the shared input delay. 6: the song-clock watermark (kClock) that keeps the co-op simulations equal. 7: the look also carries the co-op part each player picked (guitar or bass / rhythm). 8: co-op Star Power waits 5 s for the partner's press (both simulations must apply the same rule)
 constexpr size_t kMaxSetlist = 10;
 
 enum class Role { Host, Guest };
@@ -102,6 +102,23 @@ struct Result {
     int32_t longestStreak = 0;
 };
 
+// The career co-op (docs/online.md): both machines run GH2's own menus. The host decides the order of every menu
+// press (its own as player 0, the guest's as player 1), applies them and sends the log; the guest applies the log
+// only, each event when it is on the screen the host was on (`screen`) and the menus are not changing screens.
+struct MenuEvent {
+    uint32_t seq = 0;   // the host's order (0 in the guest's own presses)
+    uint8_t action = 0; // Action (input/input.h)
+    bool down = false;
+    uint8_t player = 0; // 0 the host's pad, 1 the guest's
+    std::string screen; // the host's current screen when it applied the event (log only)
+};
+// How the menus start on both machines: the interpreter's random seed and the career profile the host picked.
+struct MenuStart {
+    uint32_t seed = 0;
+    uint8_t slot = 0;
+};
+constexpr uint8_t kBlobCareer = 1;  // sendBlob's `kind`: the host's career (Career::toJson), as text
+
 class Session {
 public:
     Session() = default;
@@ -172,6 +189,25 @@ public:
     void sendSetlistReq(const SetlistReq& req);
     std::optional<SetlistReq> takeSetlistReq();
 
+    // ---- the career co-op's mirrored menus
+    // A block of data of any size (cut into frames, put together by the receiver).
+    void sendBlob(uint8_t kind, const std::string& data);
+    std::optional<std::pair<uint8_t, std::string>> takeBlob();
+    void sendMenuStart(const MenuStart& s);
+    std::optional<MenuStart> takeMenuStart();
+    // The guest's presses to the host (action, down), the host's ordered log to the guest, and the host's health check
+    // (its screen and a hash of the screen's state) for the guest to compare.
+    void sendMenuInput(const MenuEvent& e);
+    std::vector<MenuEvent> takeMenuInputs();
+    void sendMenuLog(const MenuEvent& e);
+    std::vector<MenuEvent> takeMenuLog();
+    void sendMenuSync(const std::string& screen, uint32_t hash);
+    struct MenuSync {
+        std::string screen;
+        uint32_t hash = 0;
+    };
+    std::optional<MenuSync> takeMenuSync();
+
     // ---- in the song
     void sendInput(const Input& in);
     std::vector<Input> takeInputs();
@@ -190,6 +226,7 @@ public:
 private:
     enum Type : uint8_t {
         kHello = 1, kPing = 2, kPong = 3, kSetup = 4, kReady = 5, kStart = 6, kInput = 7, kEnd = 8, kAbort = 9, kBye = 10, kLook = 11, kSetlist = 12, kSetlistReq = 13, kClock = 14,
+        kBlob = 15, kMenuStart = 16, kMenuInput = 17, kMenuLog = 18, kMenuSync = 19,
     };
     struct Sample {
         double rttMs;
@@ -231,6 +268,14 @@ private:
     Look remoteLook_;
     std::optional<std::vector<SetlistItem>> setlist_;
     std::deque<SetlistReq> setlistReq_;  // none lost when two arrive between two polls
+    // The career co-op's menus.
+    std::string blobBuf_;
+    uint8_t blobKind_ = 0;
+    uint32_t blobTotal_ = 0;
+    std::optional<std::pair<uint8_t, std::string>> blob_;
+    std::optional<MenuStart> menuStart_;
+    std::vector<MenuEvent> menuInputs_, menuLog_;
+    std::optional<MenuSync> menuSync_;
 };
 
 // FNV-1a over a buffer, for the chart hashes.

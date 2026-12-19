@@ -30,6 +30,8 @@ public:
         u8(uint8_t(n));
         return raw(s.data(), n);
     }
+    // The rest of the frame, as it is (a blob chunk).
+    Writer& rest(const char* p, size_t n) { return raw(p, n); }
     std::vector<uint8_t>& bytes() { return buf_; }
 
 private:
@@ -56,6 +58,11 @@ public:
         std::string s;
         if (ok_ && pos_ + n <= n_) s.assign(reinterpret_cast<const char*>(d_ + pos_), n), pos_ += n;
         else ok_ = false;
+        return s;
+    }
+    std::string rest() {
+        std::string s;
+        if (ok_) s.assign(reinterpret_cast<const char*>(d_ + pos_), n_ - pos_), pos_ = n_;
         return s;
     }
 
@@ -389,6 +396,45 @@ void Session::handle(const uint8_t* data, size_t size) {
         if (r.ok() && !std::isnan(t) && t > remoteClock_) remoteClock_ = t;
         break;
     }
+    case kBlob: {
+        // kind, total size, offset, then the chunk. A chunk at offset 0 starts a new blob.
+        const uint8_t kind = r.u8();
+        const uint32_t total = r.u32(), off = r.u32();
+        std::string chunk = r.rest();
+        if (!r.ok() || total > (1u << 20)) break;
+        if (off == 0) blobBuf_.clear(), blobKind_ = kind, blobTotal_ = total;
+        if (kind != blobKind_ || total != blobTotal_ || off != blobBuf_.size() || off + chunk.size() > total) break;
+        blobBuf_ += chunk;
+        if (blobBuf_.size() == total) blob_ = std::make_pair(kind, std::move(blobBuf_)), blobBuf_.clear();
+        break;
+    }
+    case kMenuStart: {
+        MenuStart s;
+        s.seed = r.u32();
+        s.slot = r.u8();
+        if (r.ok()) menuStart_ = s;
+        break;
+    }
+    case kMenuInput:
+    case kMenuLog: {
+        MenuEvent e;
+        e.seq = r.u32();
+        e.action = r.u8();
+        e.down = r.u8() != 0;
+        e.player = r.u8();
+        e.screen = r.str();
+        if (!r.ok() || e.player > 1) break;
+        auto& q = data[0] == kMenuInput ? menuInputs_ : menuLog_;
+        if (q.size() < 4096) q.push_back(e);
+        break;
+    }
+    case kMenuSync: {
+        MenuSync s;
+        s.screen = r.str();
+        s.hash = r.u32();
+        if (r.ok()) menuSync_ = s;
+        break;
+    }
     case kEnd: {
         Result x;
         x.score = int32_t(r.u32());
@@ -567,6 +613,84 @@ void Session::sendInput(const Input& in) {
 std::vector<Input> Session::takeInputs() {
     std::vector<Input> v;
     v.swap(inputs_);
+    return v;
+}
+
+void Session::sendBlob(uint8_t kind, const std::string& data) {
+    constexpr size_t kChunk = 900;
+    const uint32_t total = uint32_t(std::min<size_t>(data.size(), 1u << 20));
+    size_t off = 0;
+    do {
+        const size_t n = std::min<size_t>(kChunk, total - off);
+        Writer w(kBlob);
+        w.u8(kind).u32(total).u32(uint32_t(off)).rest(data.data() + off, n);
+        send(w.bytes());
+        off += n;
+    } while (off < total);
+    flush();
+}
+
+std::optional<std::pair<uint8_t, std::string>> Session::takeBlob() {
+    auto v = std::move(blob_);
+    blob_.reset();
+    return v;
+}
+
+void Session::sendMenuStart(const MenuStart& s) {
+    Writer w(kMenuStart);
+    w.u32(s.seed).u8(s.slot);
+    send(w.bytes());
+    flush();
+}
+
+std::optional<MenuStart> Session::takeMenuStart() {
+    auto v = menuStart_;
+    menuStart_.reset();
+    return v;
+}
+
+namespace {
+void writeEvent(Writer& w, const MenuEvent& e) {
+    w.u32(e.seq).u8(e.action).u8(e.down ? 1 : 0).u8(e.player).str(e.screen);
+}
+}  // namespace
+
+void Session::sendMenuInput(const MenuEvent& e) {
+    Writer w(kMenuInput);
+    writeEvent(w, e);
+    send(w.bytes());
+    flush();
+}
+
+std::vector<MenuEvent> Session::takeMenuInputs() {
+    std::vector<MenuEvent> v;
+    v.swap(menuInputs_);
+    return v;
+}
+
+void Session::sendMenuLog(const MenuEvent& e) {
+    Writer w(kMenuLog);
+    writeEvent(w, e);
+    send(w.bytes());
+    flush();
+}
+
+std::vector<MenuEvent> Session::takeMenuLog() {
+    std::vector<MenuEvent> v;
+    v.swap(menuLog_);
+    return v;
+}
+
+void Session::sendMenuSync(const std::string& screen, uint32_t hash) {
+    Writer w(kMenuSync);
+    w.str(screen).u32(hash);
+    send(w.bytes());
+    flush();
+}
+
+std::optional<Session::MenuSync> Session::takeMenuSync() {
+    auto v = std::move(menuSync_);
+    menuSync_.reset();
     return v;
 }
 

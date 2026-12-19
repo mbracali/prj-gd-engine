@@ -480,9 +480,18 @@ bool OnlineLobby::drawGh2(Canvas& c, PortDraw& d, const online::Session& net, co
                        i == 0 ? PortDraw::kOn : PortDraw::kNormal);
             }
             put(d,
-                host ? "Cima / Baixo: música   A: pôr na setlist   D: tirar a sua última   Tab: próxima opção   Enter: jogar   Esc: sair"
+                host ? "Cima/Baixo: música   A: pôr na setlist   D: tirar   Tab: próxima opção   Enter: jogar   C: carreira co-op   Esc: sair"
                      : "Cima / Baixo: música   A: pôr na setlist   D: tirar a sua última   Tab: próxima opção   Esq. / Dir.: mudar   Esc: sair",
                 kCx, 704, 16, PortDraw::kDim);
+            break;
+        }
+        case Screen::CareerPick: {
+            panel(d, 340, 170, 940, 560);
+            put(d, "CARREIRA EM CO-OP", kCx, 205, 32, PortDraw::kGold);
+            paragraph(d, "Escolha a banda da carreira do anfitrião. O progresso conta e é salvo só no anfitrião.", kCx, 240, 18, 560, PortDraw::kDim);
+            for (size_t i = 0; i < careerNames.size() && i < 4; ++i) menuItem(d, 350, 930, 320 + float(i) * 60, toLatin1(careerNames[i]), int(i) == careerCursor);
+            if (careerNames.empty()) put(d, "Nenhuma banda na carreira. Crie uma no modo Carreira.", kCx, 340, 22, kBadCol);
+            put(d, "Cima / Baixo: escolher     Enter: começar     Esc: voltar", kCx, 530, 18, PortDraw::kDim);
             break;
         }
         }
@@ -651,6 +660,11 @@ void OnlineLobby::draw(Canvas& c, const online::Session& net, const std::vector<
         lobbyTextCentered(c, kScreenW * 0.5f, 600, 1.5f, kDim,
                           host ? (setlist.empty() ? "Enter: escolher outra música    Esc: sair" : "Enter: começar já a próxima    Esc: sair")
                                : "Enter: voltar ao lobby    Esc: sair");
+        break;
+    case Screen::CareerPick:
+        lobbyTextCentered(c, kScreenW * 0.5f, 170, 3, kAccent, "CARREIRA EM CO-OP");
+        for (size_t i = 0; i < careerNames.size() && i < 4; ++i) menuRow(c, 260 + float(i) * 60, careerNames[i].c_str(), int(i) == careerCursor);
+        lobbyTextCentered(c, kScreenW * 0.5f, 600, 1.5f, kDim, "Cima / Baixo: escolher    Enter: começar    Esc: voltar");
         break;
     }
     if (!message.empty()) lobbyTextCentered(c, kScreenW * 0.5f, 650, 1.8f, kBad, message);

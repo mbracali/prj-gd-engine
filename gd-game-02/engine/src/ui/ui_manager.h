@@ -102,6 +102,14 @@ public:
 
     std::string currentScreen() const;
     bool inTransition() const;
+    // The career co-op's mirrored menus (docs/online.md): a screen takes presses only when it is up and still
+    // (no transition in or out, none queued, no splash), and a held direction does not auto-repeat (the repeat
+    // runs on each machine's own clock, so it would desynchronise the two).
+    bool interactive() const { return phase_ == Phase::Idle && pending_.empty() && splash_ < 0 && current_ != nullptr; }
+    void setMirror(bool on) { mirror_ = on; }
+    bool mirror() const { return mirror_; }
+    // The scripts' random seed (the host's, so both machines draw the same).
+    void reseed(uint32_t seed) { interp_.seed(seed); }
     static constexpr double kLoadScreenHoldMs = 2000;  // GD02-155
     bool holdingLoadScreen() const;
     bool inSplashes() const { return splash_ >= 0; }
@@ -302,6 +310,7 @@ private:
     ScreenObj* previous_ = nullptr;
     bool back_ = false;
     std::string pending_;
+    bool mirror_ = false;
     bool pendingBack_ = false;
     enum class Phase { Idle, Out, In, Complete } phase_ = Phase::Idle;
     double phaseMs_ = 0, phaseLen_ = 500;

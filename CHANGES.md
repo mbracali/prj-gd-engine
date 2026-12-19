@@ -8,6 +8,16 @@ Noncommercial 1.0.0 plus the project's additional terms, unchanged
 
 Based on Guitar Dream Engine, https://github.com/mbracali/prj-gd-engine
 
+## 2026-12-18: career co-op online in GH2's original menus (protocol 9)
+
+The Career in co-op over the network, in the original menus, mirrored on both machines, with the progress
+counting and saved only on the host. Description and what was checked: `gd-game-02/docs/online.md`
+("Career co-op"). Changes:
+- `net/online.{h,cpp}`: protocol 9: `sendBlob` (chunked), `MenuStart` (seed, band), `MenuEvent` (the guest's presses, the host's ordered log) and a menu health check; `tests/onlinetest.cpp` checks them.
+- `ui/ui_manager.{h,cpp}`: `interactive()`, a mirror flag (no auto-repeat), `reseed()`; `ui/natives.h`: `Session::careerCoop`, `mirrorGuest`; `ui/career.{h,cpp}`: `toText` / `fromText`; `ui/campaign.cpp`: venues and songs of the chosen band; `ui/natives_meta.cpp`: the host's career progress in `finish_coop_song`, the guest never saves or loads.
+- `app.cpp`: the mirror (`mirrorBegin`, `mirrorPump`, `mirrorLocalInput`, `mirrorEnd`), the song's online hooks in `gameLoad` / `gameBegin`, `onlineSongPump` shared with the lobby, the co-op result waits for the band's simulation, the lobby's C key and band pick (`net/online_lobby.*`).
+- Fix found on the way: back from the online lobby the menus started on the main menu without loading the save, so a later save would have replaced the player's career with an empty one; the career is now read when the boot splashes are skipped.
+
 ## 2026-11-01: online face-off for Guitar Hero II (gd02), by YOUR NAME
 
 Two players on two machines play GH2's face-off over the network (for example

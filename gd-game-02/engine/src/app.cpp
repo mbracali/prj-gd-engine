@@ -70,7 +70,9 @@
 #include "scene/ui_styles.h"
 #include "script/script.h"
 #include "tests/walktest.h"
+#include "ui/career.h"
 #include "ui/enhanced_panel.h"
+#include "ui/natives.h"
 #include "ui/port_draw.h"
 #include "ui/screen_text.h"
 #include "ui/ui_host.h"
@@ -452,6 +454,9 @@ private:
     void setlistLocal(bool add);                                     // this player's key: add the marked song / take off his last
     void onlineStartFromLobby();                                     // host: the setlist's first song, else the marked one
     void onlineCheckReady();
+    void onlineSongPump();  // the song's part of the pump: ready, start, the other's inputs, the end (lobby and career co-op)
+    void gameBeginNow();
+    bool mirrorBeginAsked_ = false;  // career co-op: the script asked to begin; the song waits for the Start
     void onlineSongEnded();
     void onlineResult();
     void netInput(online::Input::Kind kind, float t, float value);
@@ -474,6 +479,26 @@ private:
     bool pendingOnline_ = false, menuOnline_ = false;
     void enterOnlineFromMenu();
     void leaveOnlineToMenu();
+    // The career co-op (docs/online.md): both machines run GH2's own menus, mirrored. The host orders every menu press
+    // (its own as player 0, the guest's as player 1), applies them and logs them; the guest applies the log, each event
+    // on the screen it was made on. The host's career is the guest's, in memory; only the host saves.
+    bool mirror_ = false, mirrorHost_ = false;
+    uint32_t mirrorSeed_ = 0, mirrorSeq_ = 0;
+    int mirrorSlot_ = -1;
+    std::string mirrorCareer_;                 // the guest's copy of the host's career, as it arrived
+    std::deque<online::MenuEvent> mirrorQ_;    // host: presses waiting for a still screen; guest: the log waiting for its screen
+    uint64_t mirrorWaitNs_ = 0, mirrorSyncNs_ = 0, mirrorNoteUntilMs_ = 0, mirrorCareerNs_ = 0;
+    uint32_t mirrorCareerHash_ = 0;  // host: the career as last sent to the guest
+    std::string mirrorNote_;
+    void careerPickOpen();
+    void careerCoopStart(int slot);            // host: the band is picked
+    void mirrorBegin(uint32_t seed, int slot, bool host);
+    void mirrorEnd(const std::string& why);
+    void mirrorPump();
+    void mirrorLocalInput(const InputEvent& a);
+    void mirrorApply(const online::MenuEvent& e);
+    uint32_t mirrorHash();
+    void drawMirrorNote();
     bool netPlay_ = false;      // the loaded song is an online face-off
     bool onlineAutoDone_ = false;
     int localSlot_ = 0;         // 0: the host's player (left track), 1: the guest's
@@ -967,6 +992,7 @@ int App::run() {
         pollUserFiles();  // Enhanced Options > Export / Load User Files' dialogs
         if (pendingOnline_) enterOnlineFromMenu();
         if (onlineMode_) onlinePump();
+        if (mirror_) mirrorPump();
         if (ui_) frameUi();
         else if (player_ && (begun_ || !onlineMode_)) frameSong();
         else if (!data_) frameNeedData();
@@ -1086,6 +1112,21 @@ void App::startUi() {
         return;
     }
     ui_ = std::move(ui);
+    if (mirror_) {
+        // The career co-op: the host's seed (both machines draw the same), no auto-repeat, the band's career.
+        ui_->reseed(mirrorSeed_);
+        ui_->setMirror(true);
+        ui::Session& s = ui_->session();
+        s.careerCoop = true, s.mirrorGuest = !mirrorHost_, s.profileSlot = mirrorSlot_;
+        // The menus start past the boot (which loads the save): the host's career is read from its file here (a save of
+        // an empty career over it would lose everything), the guest's is the host's copy.
+        if (mirrorHost_) {
+            int code = 0;
+            if (!ui_->loadSave(code)) SDL_Log("career co-op: the host's career could not be loaded (%d)", code);
+        } else if (!ui_->career().fromText(mirrorCareer_)) {
+            SDL_Log("career co-op: the host's career could not be read");
+        }
+    }
     applyEnhanced();  // the menus' own (Sharper Text and Sprites) now that they exist
     ui_->applyOptions();
     makeGameParsers();
@@ -1102,6 +1143,12 @@ void App::startUi() {
     // screen goes on to the title at once.
     skipBootIntro_ = enhancedValue("skip_intro") == "on";
     if (skipBootIntro_ && !skip) SDL_Log("skip intro: the boot splashes skipped");
+    // Past the boot splashes (which load the save) the career must be read here: back from the online lobby the menus start
+    // on the main menu, and a later save of an empty career would replace the player's own.
+    if ((skip || skipBootIntro_) && !walk_ && !mirror_) {
+        int code = 0;
+        ui_->loadSave(code);
+    }
     ui_->start(skip || skipBootIntro_, screen);
     loadBackdrop();  // Enhanced Options' backdrop, ready before the menus show
     uiStartMs_ = double(SDL_GetTicksNS()) / 1e6;
@@ -1716,7 +1763,7 @@ void App::handleEvent(const SDL_Event& e) {
 
 bool App::menuMouseAllowed() const {
     // Not while a song is being played (the pause menu takes it again).
-    return ui_ && !ui_->inSplashes() && !input_.inGame();
+    return ui_ && !mirror_ && !ui_->inSplashes() && !input_.inGame();  // the career co-op's mirrored menus take no mouse / touch
 }
 
 void App::menuMouse(float x, float y, int button) {
@@ -1750,6 +1797,12 @@ void App::updateCursor() {
 // plays, Back quits.
 void App::handleAction(const InputEvent& a) {
     if (ui_) {
+        // The career co-op's menus: a press goes to the host's order, not to the screen (Back on the main menu leaves).
+        if (mirror_ && !player_) {
+            if (a.down && a.action == Action::Back && ui_->currentScreen() == "main_screen") mirrorEnd("");
+            else mirrorLocalInput(a);
+            return;
+        }
         // gd01's: Escape (Back) three times in a row on the main menu quits.
         if (a.down) escapes_ = a.action == Action::Back && ui_->currentScreen() == "main_screen" ? escapes_ + 1 : 0;
         if (escapes_ >= 3) {
@@ -1757,6 +1810,8 @@ void App::handleAction(const InputEvent& a) {
             return;
         }
         if (player_ && begun_ && !paused_) playerAction(a);
+        // The career co-op's song: no pause and no leaving (the other player cannot wait); a closed window ends it.
+        if (mirror_ && player_ && netPlay_ && (a.action == Action::Start || a.action == Action::Back)) return;
         if (a.player >= 0 && a.player < 2) {
             unsigned& f = padFrets_[size_t(a.player)];
             if (isFret(a.action)) f = a.down ? f | (1u << fretOf(a.action)) : f & ~(1u << fretOf(a.action));
@@ -2354,6 +2409,7 @@ void App::updateSong(float t) {
                 if (Player* pl = p == 0 ? player_.get() : player2_.get()) pl->setCrowdRating(1.0f);
         ui_->gameEvent("game_won_msg", {Value::integer(encoreCheck_ ? 1 : 0)});
         ui_->gameEvent("game_over");
+        if (coopOnline()) net_.sendClock(1e9f);  // no more input from this machine: the other's simulation may finish
     }
     if (!wonSent_ && !lostSent_ && songLost()) {
         lostSent_ = true, overNs_ = now, overT_ = t, outroAtNs_ = now + uint64_t(kLoseOutroMs * 1e6);
@@ -2361,8 +2417,11 @@ void App::updateSong(float t) {
         ui_->gameEvent("game_lost");
         if (encoreCheck_) ui_->gameEvent("encore_lost");
         ui_->gameEvent("game_over");
+        if (coopOnline()) net_.sendClock(1e9f);
     }
-    if ((wonSent_ || lostSent_) && !outroSent_ && !paused_ && now >= outroAtNs_) {
+    // Online co-op: the result screens read the band's simulation, which runs a little behind: wait (up to 4 s) for its end.
+    const bool simBehind = coopOnline() && coopSim_ && !coopSim_->finished() && now < outroAtNs_ + 4'000'000'000ull;
+    if ((wonSent_ || lostSent_) && !outroSent_ && !paused_ && !simBehind && now >= outroAtNs_) {
         outroSent_ = true;
         ui_->gameEvent("game_outro_complete");
     }
@@ -2482,6 +2541,7 @@ void App::frameUi() {
     drawTouchButtons();
     drawFpsCounter();
     drawBackendLabel();
+    drawMirrorNote();
     shootScreens();
     // GD02_SCREENSHOT_AT: wall-clock ms in the menus, "s<ms>" song times.
     if (captureMenuScreenshot(canvas_, now, player_ && begun_ ? double(lastT_) : -1e9)) running_ = false;
@@ -2534,9 +2594,37 @@ bool App::gameLoad(const GameSetup& setup, std::string& error) {
     parts_ = setup.parts;
     pads_ = setup.pads;
     input_.setLefty(setup.leftys[0] || setup.lefty, setup.leftys[1]);
-    if (!loadSong(*it, setup.difficulty, autoplay, setup.bandVolume, setup.guitarVolume, setup.fastIntro)) {
+    // The career co-op: this co-op song is played online (the other machine plays player 2 / 1), by the menus' own setup.
+    const bool mirrorSong = mirror_ && mode_ == DevMode::Coop;
+    if (mirrorSong) {
+        netPlay_ = true, netMode_ = DevMode::Coop, netCoop_ = true;
+        localSlot_ = mirrorHost_ ? 0 : 1;
+        coopSim_.reset();
+        coopDelay_ = 0;
+        onlineHyper_ = false, onlineMissSound_ = true;
+        peerReady_.reset(), remoteEnd_.reset();
+        remoteQ_.clear();
+        remoteClock_ = -1e9f;
+        coopRemoteWm_ = -5000.0f, coopSentWm_ = -1e9f;
+        net_.resetRemoteClock();
+        lateInputs_ = 0;
+        lastWhammySent_ = 0;
+        settingsApplied_ = starting_ = onlineAborted_ = resultPending_ = mirrorBeginAsked_ = false;
+    }
+    if (!loadSong(*it, setup.difficulty, autoplay && !mirrorSong, setup.bandVolume, setup.guitarVolume, setup.fastIntro)) {
+        netPlay_ = netCoop_ = false;
+        if (mirrorSong) {
+            online::Ready bad;
+            bad.ok = false;
+            bad.note = message_.empty() ? "não foi possível carregar a música" : message_;
+            net_.sendReady(bad);
+        }
         error = message_;
         return false;
+    }
+    if (mirrorSong) {
+        if (player_ && player2_ && coopBand_) coopSim_ = std::make_unique<CoopSim>(*player_, *player2_, *coopBand_, song_->endMs, localSlot_);
+        myHash_ = chartHash();
     }
     if (track_) track_->setLefty(setup.lefty || setup.leftys[0]);
     if (track2_) track2_->setLefty(setup.leftys[1]);
@@ -2545,6 +2633,22 @@ bool App::gameLoad(const GameSetup& setup, std::string& error) {
 }
 
 void App::gameBegin() {
+    if (netPlay_ && mirror_) {
+        // The career co-op: the song starts when both machines are ready, at the time the host sets (onlineSongPump).
+        if (mirrorBeginAsked_) return;
+        mirrorBeginAsked_ = true;
+        online::Ready me;
+        me.hash = myHash_;
+        me.controller = input_.lastMode() == ControllerMode::Joypad ? 1 : 0;
+        me.forgiving = enhancedValue("hopo_mode") == "forgiving";
+        me.calibrationMs = calibrationMs();
+        net_.sendReady(me);
+        return;
+    }
+    gameBeginNow();
+}
+
+void App::gameBeginNow() {
     for (int s = 0; s < 2; ++s) hadDevice_[s] = input_.padConnected(s);
     overNs_ = 0;
     // GamePanel's start (0x822CCA60): an encore begins with every crowd full.
@@ -4334,12 +4438,226 @@ void App::leaveOnlineToMenu() {
     if (!ui_) SDL_Log("online: the menus could not start again; showing the song list");
 }
 
+// ---- the career co-op's mirrored menus
+
+namespace {
+SaveFile hostSaveFile() {
+    const char* d = SDL_getenv("GD02_SAVE_DIR");
+    return SaveFile(d ? std::string(d) : std::string());
+}
+}  // namespace
+
+// The host's key C on the song pick: the bands of its career.
+void App::careerPickOpen() {
+    lobby_.careerNames.clear();
+    lobby_.careerSlots.clear();
+    lobby_.careerCursor = 0;
+    Career c;
+    bool corrupt = false;
+    if (hostSaveFile().read(c, corrupt)) {
+        for (int i = 0; i < Career::kProfiles; ++i) {
+            const Career::Profile& p = c.profiles[size_t(i)];
+            if (!p.inUse) continue;
+            lobby_.careerNames.push_back(p.name + "   $" + std::to_string(p.cash));
+            lobby_.careerSlots.push_back(i);
+        }
+    } else if (corrupt) {
+        lobby_.message = "A carreira deste computador está corrompida.";
+    }
+    lobby_.screen = OnlineLobby::Screen::CareerPick;
+    if (!corrupt) lobby_.message.clear();
+}
+
+// The host picked a band: the career goes to the guest, then the menus start on both machines.
+void App::careerCoopStart(int slot) {
+    Career c;
+    bool corrupt = false;
+    if (!hostSaveFile().read(c, corrupt)) {
+        lobby_.message = "Não foi possível ler a carreira.";
+        lobby_.screen = OnlineLobby::Screen::Pick;
+        return;
+    }
+    const uint32_t seed = uint32_t(std::time(nullptr)) * 2654435761u ^ uint32_t(SDL_GetTicksNS());
+    net_.sendBlob(online::kBlobCareer, c.toText());
+    net_.sendMenuStart({seed, uint8_t(slot)});
+    mirrorBegin(seed, slot, true);
+}
+
+// GH2's menus come up on this machine with the net session kept alive.
+void App::mirrorBegin(uint32_t seed, int slot, bool host) {
+    SDL_Log("career co-op: the menus start (%s, band %d)", host ? "host" : "guest", slot);
+    if (SDL_TextInputActive(window_)) SDL_StopTextInput(window_);
+    songPreview("");
+    previewSong_.clear();
+    lobbyPreview_.reset();
+    lobbyFont_.reset(), lobbyCache_.reset(), lobbyMilos_.reset();
+    stopMusic();
+    mirror_ = true, mirrorHost_ = host, mirrorSeed_ = seed, mirrorSlot_ = slot, mirrorSeq_ = 0;
+    mirrorQ_.clear();
+    mirrorWaitNs_ = 0, mirrorSyncNs_ = mirrorCareerNs_ = net::nowNs();
+    mirrorCareerHash_ = 0;
+    onlineMode_ = menuOnline_ = false;
+    lobby_.fromMenu = false;
+    onlineAutoDone_ = false;
+    options_.startScreen = "main_screen";
+    startUi();
+    options_.startScreen.clear();
+    if (!ui_) mirrorEnd("Os menus não puderam começar.");
+}
+
+// Back to the plain menus (or a wrong turn: the other player left, the connection dropped).
+void App::mirrorEnd(const std::string& why) {
+    SDL_Log("career co-op: ended (%s)", why.empty() ? "left" : why.c_str());
+    if (net_.state() == online::State::Lobby) net_.sendAbort(why.empty() ? "O outro jogador saiu" : why);
+    netPlay_ = false, netCoop_ = false, starting_ = resultPending_ = false;
+    if (player_) endSong();
+    mirror_ = false;
+    mirrorQ_.clear();
+    net_.close();
+    stopMusic();
+    unloadVenue();
+    dropGameParsers();
+    ui_.reset();
+    hud_.reset(), track_.reset(), track2_.reset();
+    sceneCache_.reset(), milos_.reset();
+    trackTried_ = false;
+    options_.startScreen = "main_screen";
+    startUi();  // its own career again (a guest's copy of the host's was in memory only)
+    options_.startScreen.clear();
+    if (!why.empty()) mirrorNote_ = why, mirrorNoteUntilMs_ = SDL_GetTicks() + 8000;
+}
+
+// A press on this machine: the host puts it in its own order, the guest asks the host.
+void App::mirrorLocalInput(const InputEvent& a) {
+    switch (a.action) {
+    case Action::Up: case Action::Down: case Action::Left: case Action::Right: case Action::Confirm: case Action::Back:
+    case Action::Start: case Action::Fret0: case Action::Fret1: break;
+    default: return;  // the yellow, blue and orange frets open other menus on one machine (gamepads, custom songs)
+    }
+    online::MenuEvent e;
+    e.action = uint8_t(a.action);
+    e.down = a.down;
+    e.player = mirrorHost_ ? 0 : 1;
+    if (mirrorHost_) mirrorQ_.push_back(e);
+    else net_.sendMenuInput(e);
+}
+
+void App::mirrorApply(const online::MenuEvent& e) {
+    InputEvent a{};
+    a.action = Action(e.action);
+    a.down = e.down;
+    a.player = e.player;  // the pad: the host's is 0, the guest's 1 (the controller screen maps them to players 1 and 2)
+    a.timestampNs = SDL_GetTicksNS();
+    ui_->action(a);
+}
+
+// What the two machines must agree on at a still screen.
+uint32_t App::mirrorHash() {
+    const ui::Session& s = ui_->session();
+    std::string t = ui_->currentScreen() + "|" + s.venue + "|" + s.song + "|" + std::to_string(s.players[0].difficulty) + "|" +
+                    std::to_string(s.players[1].difficulty) + "|" + std::to_string(s.profileSlot);
+    return online::hashBytes(t.data(), t.size());
+}
+
+void App::mirrorPump() {
+    net_.poll();
+    const online::State st = net_.state();
+    if (st == online::State::Failed) return mirrorEnd(net_.error());
+    if (st == online::State::Closed) return mirrorEnd("O outro jogador saiu.");
+    if (auto why = net_.takeAbort()) return mirrorEnd(*why);
+    if (!ui_) return;
+    ui::Session& s = ui_->session();
+    s.careerCoop = true, s.mirrorGuest = !mirrorHost_, s.profileSlot = mirrorSlot_;  // the scripts must not drop the band
+    // The host's career is the guest's: when a song changed it (records, cash, unlocks) the host sends it again, so the
+    // guest's lists and the two machines' screens stay the same (checked four times a second, outside the song).
+    if (!mirrorHost_) {
+        if (auto b = net_.takeBlob(); b && b->first == online::kBlobCareer) {
+            if (ui_->career().fromText(b->second)) SDL_Log("career co-op: the host's updated career arrived (%zu bytes)", b->second.size());
+            else SDL_Log("career co-op: the host's updated career could not be read");
+        }
+    } else if (!player_ && net::nowNs() - mirrorCareerNs_ > 250000000ull) {
+        mirrorCareerNs_ = net::nowNs();
+        const std::string text = ui_->career().toText();
+        const uint32_t h = online::hashBytes(text.data(), text.size());
+        if (h != mirrorCareerHash_) {
+            if (mirrorCareerHash_ != 0) net_.sendBlob(online::kBlobCareer, text), SDL_Log("career co-op: the career changed, sent to the guest (%zu bytes)", text.size());
+            mirrorCareerHash_ = h;
+        }
+    }
+    if (player_) return onlineSongPump();  // the song (the menus' game screen)
+    const std::string screen = ui_->currentScreen();
+    const uint64_t now = net::nowNs();
+    if (mirrorHost_) {
+        for (online::MenuEvent e : net_.takeMenuInputs()) e.player = 1, mirrorQ_.push_back(e);
+        while (!mirrorQ_.empty() && ui_->interactive()) {
+            online::MenuEvent e = mirrorQ_.front();
+            mirrorQ_.pop_front();
+            e.seq = ++mirrorSeq_;
+            e.screen = screen;
+            net_.sendMenuLog(e);
+            mirrorApply(e);
+            if (e.down && !ui_->interactive()) break;
+        }
+        // A health check on a still screen when nothing is waiting.
+        if (mirrorQ_.empty() && ui_->interactive() && now - mirrorSyncNs_ > 2000000000ull) {
+            mirrorSyncNs_ = now;
+            net_.sendMenuSync(screen + "|" + std::to_string(mirrorSeq_), mirrorHash());
+        }
+    } else {
+        for (const online::MenuEvent& e : net_.takeMenuLog()) mirrorQ_.push_back(e);
+        while (!mirrorQ_.empty() && ui_->interactive() && mirrorQ_.front().screen == screen) {
+            const online::MenuEvent e = mirrorQ_.front();
+            mirrorQ_.pop_front();
+            mirrorSeq_ = e.seq;
+            mirrorApply(e);
+            mirrorWaitNs_ = 0;
+            if (e.down && !ui_->interactive()) break;
+        }
+        if (mirrorQ_.empty()) {
+            mirrorWaitNs_ = 0;
+        } else {
+            if (!mirrorWaitNs_) mirrorWaitNs_ = now;
+            if (now - mirrorWaitNs_ > 8000000000ull) {  // the host's screen never came up here: drop the press, say so
+                SDL_Log("career co-op: out of step: the host pressed on '%s', this machine is on '%s'", mirrorQ_.front().screen.c_str(), screen.c_str());
+                mirrorNote_ = "Menus fora de sincronia (" + mirrorQ_.front().screen + " / " + screen + ")";
+                mirrorNoteUntilMs_ = SDL_GetTicks() + 6000;
+                mirrorQ_.pop_front();
+                mirrorWaitNs_ = 0;
+            }
+        }
+        if (auto sy = net_.takeMenuSync()) {
+            const size_t bar = sy->screen.rfind('|');
+            const uint32_t seq = bar == std::string::npos ? 0 : uint32_t(std::strtoul(sy->screen.c_str() + bar + 1, nullptr, 10));
+            const std::string hostScreen = sy->screen.substr(0, bar);
+            if (mirrorQ_.empty() && ui_->interactive() && seq == mirrorSeq_ && (hostScreen != screen || sy->hash != mirrorHash())) {
+                SDL_Log("career co-op: out of step at press %u: host '%s' hash %08x, here '%s' %08x", seq, hostScreen.c_str(), sy->hash, screen.c_str(), mirrorHash());
+                mirrorNote_ = "Menus diferentes do anfitrião (" + hostScreen + " / " + screen + ")";
+                mirrorNoteUntilMs_ = SDL_GetTicks() + 6000;
+            }
+        }
+    }
+}
+
+void App::drawMirrorNote() {
+    if (mirrorNote_.empty() || SDL_GetTicks() > mirrorNoteUntilMs_ || !ui_ || ui_->headless()) return;
+    canvas_.flush();
+    ui::ScreenText& t = ui_->screenText();
+    t.begin(canvas_.renderer());
+    t.draw(canvas_.renderer().materials(), "helveticablack.font", mirrorNote_, 42, 62, 20, {0, 0, 0, 0.8f}, 0x41);
+    t.draw(canvas_.renderer().materials(), "helveticablack.font", mirrorNote_, 40, 60, 20, {1, 0.8f, 0.2f, 1}, 0x41);
+}
+
 // Typing the address: the keyboard, the paste and the text box.
 bool App::onlineText(const SDL_Event& e) {
     if (lobby_.screen == OnlineLobby::Screen::Pick) {
         // Tab: the next setting (a guitar's red button does the same, see onlineAction).
         if (e.type == SDL_EVENT_KEY_DOWN && e.key.key == SDLK_TAB && !e.key.repeat) {
             lobby_.nextRow(net_.role() == online::Role::Host);
+            return true;
+        }
+        // C (host): the career co-op, in GH2's own menus (docs/online.md).
+        if (e.type == SDL_EVENT_KEY_DOWN && !e.key.repeat && e.key.key == SDLK_C && net_.role() == online::Role::Host) {
+            careerPickOpen();
             return true;
         }
         // A: the marked song onto the setlist; D: take off the last one this player added.
@@ -4423,6 +4741,17 @@ void App::onlineAction(const InputEvent& a) {
             if (a.action == Action::Up) lobby_.cursor = (lobby_.cursor + n - 1) % n;
             else if (a.action == Action::Down) lobby_.cursor = (lobby_.cursor + 1) % n;
             else if (confirm && isHost) onlineStartFromLobby();
+        }
+        break;
+    }
+    case Sc::CareerPick: {
+        const int n = int(lobby_.careerNames.size());
+        if (a.action == Action::Back) lobby_.screen = Sc::Pick;
+        else if (n > 0 && a.action == Action::Up) lobby_.careerCursor = (lobby_.careerCursor + n - 1) % n;
+        else if (n > 0 && a.action == Action::Down) lobby_.careerCursor = (lobby_.careerCursor + 1) % n;
+        else if (n > 0 && confirm) {
+            if (!net_.clockReady()) lobby_.message = "Medindo a conexão: tente de novo em um segundo.";
+            else careerCoopStart(lobby_.careerSlots[size_t(std::min(lobby_.careerCursor, n - 1))]);
         }
         break;
     }
@@ -4598,6 +4927,7 @@ void App::onlineCheckReady() {
         problem = "Os dois discos dão charts diferentes para esta música: os dois jogadores precisam da mesma versão do jogo.";
         net_.sendAbort(problem);
     }
+    if (!problem.empty() && mirror_) return mirrorEnd(problem);  // the career co-op: back to the plain menus, with the reason
     if (!problem.empty()) {
         netPlay_ = false;
         endSong();
@@ -4621,6 +4951,12 @@ void App::onlineCheckReady() {
 // endSong() is closing an online song: the final scores go to the other
 // machine, and the result waits for theirs.
 void App::onlineSongEnded() {
+    if (mirror_) {
+        // The career co-op: the menus' own result screens read the synchronised simulation; nothing more is awaited.
+        if (netCoop_ && begun_) net_.sendClock(1e9f);
+        netPlay_ = netCoop_ = starting_ = mirrorBeginAsked_ = false;
+        return;
+    }
     const bool aborted = onlineAborted_ || !begun_;
     onlineAborted_ = false;
     netPlay_ = false;
@@ -4722,10 +5058,21 @@ void App::onlinePump() {
         net_.sendLook(lobby_.myLook());  // the other side shows it on stage
         if (net_.role() == online::Role::Host) net_.sendSetlist(lobby_.setlist);
     }
+    // Development aid: GD02_COOP_CAREER=<slot>: the host starts the career co-op with that band as soon as the lobby is up.
+    if (net_.role() == online::Role::Host && lobby_.screen == Sc::Pick && net_.clockReady())
+        if (const char* e = SDL_getenv("GD02_COOP_CAREER"); e && *e) return careerCoopStart(std::atoi(e));
     if (net_.role() == online::Role::Host) {
         while (auto rq = net_.takeSetlistReq()) setlistApply(1, *rq);
     } else if (auto sl = net_.takeSetlist()) {
         lobby_.setlist = *sl;
+    }
+    // The career co-op: the host's career, then the start of the menus.
+    if (net_.role() == online::Role::Guest) {
+        if (auto b = net_.takeBlob(); b && b->first == online::kBlobCareer) mirrorCareer_ = std::move(b->second);
+        if (auto ms = net_.takeMenuStart()) {
+            if (mirrorCareer_.empty()) lobby_.message = "O anfitrião não mandou a carreira.";
+            else return mirrorBegin(ms->seed, ms->slot, false);
+        }
     }
     if (auto why = net_.takeAbort()) {
         netPlay_ = false;  // cut short: no result
@@ -4747,6 +5094,10 @@ void App::onlinePump() {
             onlineLoad(size_t(it - songs_.begin()), setup->difficulty, setup->mode);
         }
     }
+    onlineSongPump();
+}
+
+void App::onlineSongPump() {
     if (auto r = net_.takeReady()) peerReady_ = *r;
     onlineCheckReady();
     if (auto at = net_.takeStart(); at && netPlay_ && settingsApplied_) {
@@ -4755,7 +5106,8 @@ void App::onlinePump() {
     }
     if (starting_ && netPlay_ && player_ && !begun_ && net::nowNs() >= startAtNs_) {
         starting_ = false;
-        beginSong();
+        if (mirror_) gameBeginNow();  // the menus' own start of the song (encore, devices)
+        else beginSong();
     }
     for (const online::Input& in : net_.takeInputs()) {
         if (!netPlay_) continue;
