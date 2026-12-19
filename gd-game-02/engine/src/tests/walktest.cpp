@@ -2410,7 +2410,10 @@ void WalkDriver::runCheck(ui::UiManager& ui, const Step& s, double nowMs) {
         if (!over) {
             if (hidden == 1) return fail("the HUD's displays hidden before the song ended");
             // issue #125: while the song runs the drop shadow is part of the HUD.
-            if (shadow == 0) return fail("the rock-meter drop shadow was gone before the song ended");
+            // hud_coop.milo has no meter_extras.grp / spraypaint.mesh (checked
+            // against the disc: only hud_sp and hud_vs carry the shadow), so
+            // the co-op HUD has no drop shadow to show.
+            if (shadow == 0 && scenario_ != "coop") return fail("the rock-meter drop shadow was gone before the song ended");
             if (nowMs - stepStart_ > s.ms) return fail("the song did not end");
             return;
         }
