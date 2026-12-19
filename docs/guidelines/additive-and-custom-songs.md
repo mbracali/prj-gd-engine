@@ -47,8 +47,9 @@ Refresh the game-row UI. Use **Material icons** throughout.
   - Mod → `neon_purple(add_shopping_cart)` — **disabled for now**; hover tip
     "Coming soon".
   - Explore files → `blue(database_search)`
-- **Dream Forge engine** button in the header: `yellow(handyman) Dream forge
-  engine`; **not selectable**; hover tip "Coming soon!".
+- **The Jam!** button in the header (owner 12-16, replaces the Dream Forge
+  engine placeholder): The Jam!'s logo and "Access the preview!"; a click runs
+  the gd-game-00 preview module.
 - **Layout**: a table with a header row of column names
   (`GAME NAME | % Play | Load iso | Additive musics | Mod menu | Explore files`).
   The **Play button comes before the game name**. Sticky **horizontal and

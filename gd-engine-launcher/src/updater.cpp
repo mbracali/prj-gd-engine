@@ -616,8 +616,13 @@ void Updater::init(const std::string& launcherVersion) {
     version_ = launcherVersion;
     // Development aid: GDUL_UPDATE_AS_VERSION=<x.y.z> checks as if this were that version.
     if (const char* as = SDL_getenv("GDUL_UPDATE_AS_VERSION"); as && *as) version_ = as;
-    const char* rl = SDL_getenv("RECOMPLAUNCHER_MODE");
-    recomp_ = rl && *rl;
+    // RecompLauncher keeps the launcher up to date itself, so we never check
+    // under it. It always sets RECOMPLAUNCHER=1; RECOMPLAUNCHER_MODE (bigpicture
+    // or desktop) is the older signal. Honour either so the check stays off even
+    // if only one is present.
+    const char* rl = SDL_getenv("RECOMPLAUNCHER");
+    const char* rlMode = SDL_getenv("RECOMPLAUNCHER_MODE");
+    recomp_ = (rl && *rl) || (rlMode && *rlMode);
     const std::string settings = readFile(platform::join(platform::saveDir(), "update.txt"));
     checkAtStart_ = field(settings, "check_at_start") != "0";
     skip_ = field(settings, "skip");

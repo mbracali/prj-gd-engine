@@ -37,6 +37,10 @@ struct SongMeta {
     std::vector<int> cores;   // 1 = the player's guitar channel (muted on a miss)
     std::map<std::string, std::vector<int>> tracks;  // instrument -> audio channels
     float previewStartMs = 0, previewEndMs = 0;
+    // The song's career tier (1 = the first), the game's own setlist order
+    // (config/campaign.dta (order (<tier> <song> ...) ...)); 0 for a song
+    // outside the career (bonus songs). careerTiers: the career's tier count.
+    int careerTier = 0, careerTiers = 0;
 };
 
 // A gem, with the same fields every game's own Gem has (so a host copies them

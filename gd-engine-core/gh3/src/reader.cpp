@@ -10,6 +10,7 @@
 
 #include "audio/song_stream.h"
 #include "data/disc.h"
+#include "data/qbkey.h"
 #include "game/chart.h"
 #include "game/note_track.h"
 #include "game/song_db.h"
@@ -50,6 +51,35 @@ struct SongAudioStream : AudioStream {
         s->seek(double(frame) * 1000.0 / double(rate ? rate : 44100));
     }
 };
+
+// The career's tiers (GH3_General_Songs: num_tiers, tier1..tierN = {songs
+// = [<song> ...]}, the setlist's order [C data]): each song's tier, 1-based,
+// and the tier count. A song is matched by its checksum (gh3_songlist's key).
+void readCareerTiers(const g3::Globals& g, const g3::SongDb& db, std::vector<SongMeta>& meta) {
+    namespace qb = g3::qb;
+    namespace qbkey = g3::qbkey;
+    const qb::Value* root = g.find(qbkey::key("GH3_General_Songs"));
+    if (!root || root->type != qb::Type::Struct || !root->st) return;
+    int tiers = 0;
+    if (const qb::Value* n = g.field(*root->st, qbkey::key("num_tiers")); n && n->type == qb::Type::Int) tiers = n->i;
+    if (tiers <= 0 || tiers > 32) return;
+    for (int t = 1; t <= tiers; ++t) {
+        const qb::Value* tier = g.field(*root->st, qbkey::key("tier" + std::to_string(t)));
+        if (tier && tier->type == qb::Type::KeyPtr) tier = g.resolve(*tier);
+        if (!tier || tier->type != qb::Type::Struct || !tier->st) continue;
+        const qb::Value* songs = g.field(*tier->st, qbkey::key("songs"));
+        if (songs && songs->type == qb::Type::KeyPtr) songs = g.resolve(*songs);
+        if (!songs || songs->type != qb::Type::Array || !songs->arr) continue;
+        for (const qb::Value& k : songs->arr->values) {
+            if (k.type != qb::Type::Key) continue;
+            for (SongMeta& m : meta) {
+                const g3::SongInfo* s = db.find(m.id);
+                if (m.careerTier == 0 && (s ? s->checksum : qbkey::key(m.id)) == k.key) m.careerTier = t;
+            }
+        }
+    }
+    for (SongMeta& m : meta) m.careerTiers = tiers;
+}
 
 }  // namespace
 
@@ -95,6 +125,10 @@ std::unique_ptr<Disc> Disc::open(const std::string& discPath) {
         return nullptr;
     }
     if (impl->meta.empty()) return nullptr;
+    try {
+        readCareerTiers(*impl->globals, impl->db, impl->meta);
+    } catch (...) {
+    }
     return std::unique_ptr<Disc>(new Disc(std::move(impl)));
 }
 

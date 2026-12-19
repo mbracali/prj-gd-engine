@@ -90,12 +90,12 @@ Controls (keyboard, mouse, gamepad or guitar; the colours are the frets):
 The mouse points and clicks every button; the wheel scrolls. (The list has no
 legend of these keys: its buttons say what they do.)
 
-**Menu sounds**: Guitar Hero's own (move, select, play, back, error), read at
-run time from the player's Guitar Hero disc by the gd-game-01 module
-(`gd_game_ui_sounds`, below) when that disc is known. Never shipped: they
-live in memory only. Without that disc, the launcher's own built-in sounds
-(`ui_sounds.cpp`: plucked strings and a power-chord sting, synthesized at
-start, nothing taken from a game), at the same loudness. The launcher's audio
+**Menu sounds**: the project's own sound pack (the owner's, shared with The
+Jam!: `res/sounds/`, built into the program with `gdul_embed`; no game disc
+needed, owner 12-16). `ui_sounds.h` lists what each one is for: up, down,
+select, back, play (a game starts; The Jam! plays its "important" sound),
+error, confirm (a dialog's yes / OK), load data (a disc or a disc folder
+taken), oops (the end of a list) and bug (a game did not start). The launcher's audio
 device is released before a game runs and opened again after. Quitting a
 game returns to the list in the same window (closing the window while a game
 runs also returns to the list). The launcher is always a window: after a game
@@ -247,7 +247,7 @@ module_host.*   loads a game module and runs it in the window, or opens its
                 model explorer (below)
 explorer.cpp    the Explore models screen (list, groups, search, viewer, camera)
 game_settings.* a game's graphics API / internal resolution in its enhanced.json (Graphics)
-ui_sounds.*     the menu sounds (a game's, from its disc, or built-in) on SDL's audio device
+ui_sounds.*     the menu sounds (the built-in sound pack, res/sounds) on SDL's audio device
 palette.h       the launcher's colours
 action_log.*    the action log
 platform.*      folders, user name, time, shared libraries per system
@@ -381,17 +381,11 @@ launcher's context: whatever it allocates is freed with its context, and no
 GL state leaks either way. Anything left behind (a window, a context, a
 subsystem) is cleaned up by `gdshim_end()` when `gd_game_run` returns.
 
-**Menu sounds** (optional) are a third export, `gd_game_ui_sounds(host,
-sound, user)`: the module reads the disc and gives each sound (`"move"`,
-`"select"`, `"play"`, `"back"`, `"error"`; variations allowed) as stereo
-float samples. The launcher asks, after its first frames, each game with a
-module and a disc in `games.yaml` order until one gives some (gd-game-01:
-`modules/gd01/gd01_module_sounds.cpp`, Guitar Hero's `sfx/metagame` bank
-rendered through gd01's software SPU2: button_toggle, button_select,
-button_play, button_back, button_error, as GH1's `ghui/sfx.dta` plays them),
-keeps them (`ui_sounds.*`) and logs where they came from. `fetchUiSounds`
-in `module_host.cpp` loads and unloads the module; its log lines go to
-`logs/<id>-sounds.log`.
+**Menu sounds** (`gd_game_ui_sounds(host, sound, user)`, a third, optional
+export) are no longer asked for: since 12-16 the launcher plays its own sound
+pack (above) and needs no game disc for its menus. Modules that export it
+(gd-game-01's `modules/gd01/gd01_module_sounds.cpp`, gd-game-04, 07, 10) keep
+it; the ABI is unchanged.
 
 **gd-game-02** has its own entry point: `src/platform/module_entry.cpp`
 (`gd_game_run` -> `gd02Main`, the former `main`), and its CMakeLists.txt option
@@ -502,7 +496,6 @@ A new game needs a recipe in `scripts/build.sh` (`build_module_NN`): see
 | `GDUL_VIRTUAL_PAD=<vendor>:<product>` | plugs in a virtual gamepad (hex, e.g. `045e:028e`) |
 | `GDUL_GAMES_YAML=<file>` | another games.yaml |
 | `GDUL_SOUND_LOG=1` | logs each menu sound played (always on with `GDUL_SCRIPT`) |
-| `GDUL_BUILTIN_SOUNDS=1` | the launcher's built-in menu sounds even with a Guitar Hero disc |
 
 Tests: configure with `-DGDUL_BUILD_TESTS=ON` (never in a package) and run
 `ctest -R gdul_handover`: the test module `tests/handover/` (gd-test-handover)

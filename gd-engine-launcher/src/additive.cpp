@@ -459,7 +459,7 @@ bool Launcher::additiveHandle(const SDL_Event& e) {
                 do r = std::max(0, r - 1); while (r > 0 && !a.tree[size_t(r)].visible);
                 a.treeSel = r;
             } else if (a.focus == 0) additiveSelect(std::max(0, a.gameSel - 1));
-            sounds_.play(UiSound::Move);
+            sounds_.play(UiSound::Up);
             return true;
         case SDLK_DOWN: case SDLK_S:
             if (a.focus == 1 && !a.tree.empty()) {
@@ -467,11 +467,11 @@ bool Launcher::additiveHandle(const SDL_Event& e) {
                 do r = std::min(int(a.tree.size()) - 1, r + 1); while (r < int(a.tree.size()) - 1 && !a.tree[size_t(r)].visible);
                 a.treeSel = r;
             } else if (a.focus == 0) additiveSelect(std::min(int(a.rows.size()) - 1, a.gameSel + 1));
-            sounds_.play(UiSound::Move);
+            sounds_.play(UiSound::Down);
             return true;
         case SDLK_TAB:
             a.focus = (a.focus + 1) % 2;  // games <-> tree
-            sounds_.play(UiSound::Move);
+            sounds_.play(UiSound::Down);
             return true;
         case SDLK_RETURN: case SDLK_KP_ENTER: case SDLK_SPACE:
             if (a.focus == 1 && a.treeSel < int(a.tree.size())) {

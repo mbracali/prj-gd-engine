@@ -37,6 +37,8 @@ namespace gd::core::rb1 {
 // One Rock Band song, enough to list it and set up its audio in a host.
 struct SongMeta {
     std::string id, name, artist, venue;
+    std::string album;  // songs.dtb album_name (may be empty)
+    int year = 0;       // songs.dtb year_released (0 when unknown)
     std::string character, guitar;  // Rock Band has no per-song character/guitar (the player's band is CAS); left empty.
     int animTempo = 1;
     std::vector<float> pans;  // per audio channel, -1 (left) .. 1 (right)
@@ -44,6 +46,11 @@ struct SongMeta {
     std::vector<int> cores;   // 1 = the player's guitar channel (muted on a miss)
     std::map<std::string, std::vector<int>> tracks;  // instrument -> channels (guitar/bass/drum/vocals/...)
     float previewStartMs = 0, previewEndMs = 0;
+    // songs.dtb (rank (drum 300) (guitar 285) (bass 0) (vocals 260) (band 287)):
+    // the song's difficulty rank per instrument ("guitar", "bass", "drum",
+    // "vocals", "band"); 0 or absent = no such part [C data].
+    std::map<std::string, int> rank;
+    bool unlockable = false;  // (unlockable TRUE): a bonus song the tours unlock [C data]
 };
 
 // A gem, fields identical to each game's own Gem (the host copies them). HOPO
@@ -104,6 +111,11 @@ public:
     std::vector<uint8_t> rawMidi(int index) const;  // the song's MIDI bytes (host tempo map + band/venue)
     NeutralChart loadChart(int index) const;         // the guitar part, every difficulty
     std::unique_ptr<AudioStream> openAudio(int index) const;
+    // The song's album art (songs/<x>/gen/<x>_keep.png_xbox) as RGBA8,
+    // straight alpha, top-down. False when the song has none: Rock Band 1's
+    // own disc has none (album art came with Rock Band 2 and the downloads).
+    bool hasAlbumArt(int index) const;
+    bool albumArt(int index, int& width, int& height, std::vector<uint8_t>& rgba) const;
 
 private:
     struct Impl;

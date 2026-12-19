@@ -2,7 +2,7 @@
 # Guitar Dream Engine
 
 [![Quiver Launcher](https://img.shields.io/badge/Quiver_Launcher-Get_it_here-7C3AED?style=for-the-badge)](https://quiverlauncher.com/apps/guitar-hero-guitar-dream-engine)
-[![Recomp Launcher](https://img.shields.io/badge/Recomp_Launcher-Get_it_here-0EA5E9?style=for-the-badge)](https://recomplauncher.com/game/prj-gd-engine)
+[![Get it on RecompLauncher](https://recomplauncher.com/assets/press/launcher/badge-dark.svg)](https://recomplauncher.com/game/prj-gd-engine)
 
 ![C++](https://img.shields.io/badge/C%2B%2B-00599C?style=flat-square&logo=cplusplus&logoColor=white)
 ![GLSL](https://img.shields.io/badge/GLSL-5586A4?style=flat-square&logo=opengl&logoColor=white)

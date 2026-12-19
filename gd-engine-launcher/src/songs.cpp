@@ -94,7 +94,7 @@ void Launcher::songsTogglePart(int part) {
     so.parts[size_t(part)].on = !so.parts[size_t(part)].on;
     const GdSongs* api = so.session.api();
     if (api && GD_SONGS_HAS(api, set_part)) api->set_part(api->self, part, so.parts[size_t(part)].on ? 1 : 0);
-    sounds_.play(UiSound::Move);
+    sounds_.play(UiSound::Select);
 }
 
 void Launcher::songsTogglePause() {
@@ -104,7 +104,7 @@ void Launcher::songsTogglePause() {
     so.paused = !so.paused;
     if (so.paused) SDL_PauseAudioStreamDevice(so.stream);
     else SDL_ResumeAudioStreamDevice(so.stream);
-    sounds_.play(UiSound::Move);
+    sounds_.play(UiSound::Select);
 }
 
 void Launcher::songsClose() {
@@ -238,8 +238,8 @@ bool Launcher::songsHandle(const SDL_Event& e) {
         return true;
     case SDL_EVENT_KEY_DOWN: {
         switch (e.key.key) {
-        case SDLK_UP: case SDLK_W: so.cursor = std::max(0, so.cursor - 1); sounds_.play(UiSound::Move); return true;
-        case SDLK_DOWN: case SDLK_S: so.cursor = std::min(int(so.items.size()) - 1, so.cursor + 1); sounds_.play(UiSound::Move); return true;
+        case SDLK_UP: case SDLK_W: so.cursor = std::max(0, so.cursor - 1); sounds_.play(UiSound::Select); return true;
+        case SDLK_DOWN: case SDLK_S: so.cursor = std::min(int(so.items.size()) - 1, so.cursor + 1); sounds_.play(UiSound::Select); return true;
         case SDLK_PAGEUP: so.cursor = std::max(0, so.cursor - 6); return true;
         case SDLK_PAGEDOWN: so.cursor = std::min(int(so.items.size()) - 1, so.cursor + 6); return true;
         case SDLK_HOME: so.cursor = 0; return true;
@@ -256,8 +256,8 @@ bool Launcher::songsHandle(const SDL_Event& e) {
     }
     case SDL_EVENT_GAMEPAD_BUTTON_DOWN:
         switch (e.gbutton.button) {
-        case SDL_GAMEPAD_BUTTON_DPAD_UP: so.cursor = std::max(0, so.cursor - 1); sounds_.play(UiSound::Move); return true;
-        case SDL_GAMEPAD_BUTTON_DPAD_DOWN: so.cursor = std::min(int(so.items.size()) - 1, so.cursor + 1); sounds_.play(UiSound::Move); return true;
+        case SDL_GAMEPAD_BUTTON_DPAD_UP: so.cursor = std::max(0, so.cursor - 1); sounds_.play(UiSound::Select); return true;
+        case SDL_GAMEPAD_BUTTON_DPAD_DOWN: so.cursor = std::min(int(so.items.size()) - 1, so.cursor + 1); sounds_.play(UiSound::Select); return true;
         case SDL_GAMEPAD_BUTTON_SOUTH: case SDL_GAMEPAD_BUTTON_START: songsPlay(so.cursor); return true;
         case SDL_GAMEPAD_BUTTON_NORTH: songsTogglePause(); return true;
         case SDL_GAMEPAD_BUTTON_EAST: case SDL_GAMEPAD_BUTTON_BACK: sounds_.play(UiSound::Back); songsClose(); return true;

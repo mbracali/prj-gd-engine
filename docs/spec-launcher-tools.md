@@ -114,9 +114,11 @@ hover focuses, left-click selects, right-click is Back; wheel scrolls; touch
 taps are clicks.
 
 **Header.** Shows the launcher version badge (also the entry to the in-launcher
-updater) and a disabled `yellow(handyman) DREAM FORGE ENGINE` button (never
-selectable, hover tip "Coming soon!"). There is a desktop full-screen /
-windowed toggle (also F11).
+updater) and **The Jam!**'s button (its logo and "Access the preview!",
+owner 12-16; it replaced the disabled Dream Forge engine placeholder): a click
+runs The Jam!'s preview module (gd-game-00, no disc, not a row of the list).
+There is a desktop full-screen /
+windowed toggle (also F11). The disc folders dialog ("where we looked") has Choose folder: the player's own disc folder, saved in config.txt (`discdir=`) and looked at first.
 
 **In-launcher updater** (`src/update_ui.cpp`, `src/updater.cpp`,
 `src/updater.h`; #114). At start-up (unless under RecompLauncher, `--play`/
@@ -314,7 +316,7 @@ no-stem song just plays its mix with no notes.
   the host's venue/band/camera, and keep scores in a separate versioned JSON
   (`shared_songs.json`) that never counts toward career totals.
 - The main list's **Mod** button is a disabled "coming soon" placeholder, and
-  the header's **Dream Forge engine** button is not selectable.
+  the header's button opens The Jam! preview (gd-game-00).
 
 ## Onboarding notes
 
@@ -336,8 +338,9 @@ window code of their own) should implement:
   `song` / `decode_preview`; for the full stem player also `part_count` /
   `part` / `play_song` / `read_song` / `set_part` / `stop_song` /
   `song_frames`.
-- **Menu sounds (optional):** export `gd_game_ui_sounds` so the launcher plays
-  the disc's own menu sounds.
+- **Menu sounds:** not needed: the launcher plays its own sound pack
+  (`gd-engine-launcher/res/sounds`, the owner's, shared with The Jam!) since
+  12-16; `gd_game_ui_sounds` is kept in the ABI but no longer called.
 - **Additive music:** read `GdHost.extra_discs` to offer the other games'
   songs, and expose the game as a source (it only needs a song reader in the
   core, not a finished port). Follow the play/mix stem matrix for the game.

@@ -14,6 +14,7 @@ gdcore_area_library(rb1
   src/data/aes128.cpp
   src/data/mogg.cpp
   src/data/dta.cpp
+  src/data/xbox_bitmap.cpp
   src/data/midi.cpp
   src/game/song_db.cpp
   src/game/chart.cpp

@@ -5,8 +5,10 @@
 // on the GH1 readers promoted into this area (data/*, game/*).
 #include "gd/core/gh1/reader.h"
 
+#include <cctype>
 #include <string>
 
+#include "data/dta.h"
 #include "data/game_data.h"
 #include "data/midi.h"
 #include "data/vgs.h"
@@ -33,6 +35,43 @@ struct VgsAudioStream : AudioStream {
     void decode(float* const* out, int frames) override { vgs.decode(out, frames); }
     void seek(uint64_t frame) override { vgs.seek(frame); }
 };
+// The career's tiers (config/campaign.dta: (order (<tier> <song> ...) ...),
+// on its own or under (campaign ...)) [C data]: each song's tier, 1-based,
+// and the tier count. A disc without the file keeps every song at 0.
+void readCareerTiers(const GameData& data, std::vector<SongMeta>& meta) {
+    DataNode root;
+    bool ok = false;
+    for (const std::string& p : {dtbPath("config/campaign.dta"), std::string("config/gen/campaign.dtb")}) {
+        try {
+            if (!data.exists(p)) continue;
+            root = parseDtb(data.read(p));
+            ok = true;
+            break;
+        } catch (...) {
+        }
+    }
+    if (!ok) return;
+    const DataNode* order = root.find("order");
+    if (!order)
+        if (const DataNode* c = root.find("campaign")) order = c->find("order");
+    if (!order) return;
+    auto lower = [](std::string s) {
+        for (char& c : s) c = char(std::tolower(static_cast<unsigned char>(c)));
+        return s;
+    };
+    int tiers = 0;
+    for (size_t k = 1; k < order->children.size(); ++k) {
+        const DataNode& t = order->children[k];
+        if (!t.isList() || t.children.empty() || !t.children[0].isText()) continue;
+        ++tiers;
+        for (size_t n = 1; n < t.children.size(); ++n)
+            if (t.children[n].isText())
+                for (SongMeta& m : meta)
+                    if (m.careerTier == 0 && lower(m.id) == lower(t.children[n].s)) m.careerTier = tiers;
+    }
+    for (SongMeta& m : meta) m.careerTiers = tiers;
+}
+
 }  // namespace
 
 struct Disc::Impl {
@@ -70,6 +109,10 @@ std::unique_ptr<Disc> Disc::open(const std::string& discPath) {
         return nullptr;
     }
     if (impl->infos.empty()) return nullptr;
+    try {
+        readCareerTiers(*impl->data, impl->meta);
+    } catch (...) {
+    }
     return std::unique_ptr<Disc>(new Disc(std::move(impl)));
 }
 

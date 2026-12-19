@@ -143,7 +143,10 @@ cannot change, `gd-engine-launcher/modules/gd01/gd01_module_explore.cpp`.
 `gd-engine-launcher/sdk/gd_explore_helpers.h` has helpers that know no
 format (e.g. `uprightRows`, which stands a guitar up for the camera).
 
-### Menu sounds (optional)
+### Menu sounds (optional; not used since 12-16)
+
+The launcher now plays its own sound pack in its menus and no longer asks
+modules for theirs; the export below is kept for compatibility only.
 
 A module may give the launcher its game's menu sounds, read from the disc,
 for the launcher's own menus (only one game's are used: the first in
