@@ -94,6 +94,7 @@ void UiManager::logOnce(const std::string& what) {
 std::string UiManager::localize(const std::string& token) const {
     if (token == "port_gamepads") return "GAMEPADS";  // the port's main-menu help item
     if (token == "port_custom_songs") return "CUSTOM SONGS";  // the Quick Play additive-songs overlay (§7)
+    if (token == "port_online") return "ONLINE";      // the online mod's main-menu help item
     if (token == "gd_uab_start") return "START";      // the help bar's START access button (universal_mechanisms.md 1.1.3)
     return locale_ ? locale_->text(token) : token;
 }
@@ -787,6 +788,10 @@ void UiManager::updateHelpbar() {
             return e.type == Value::Type::Array && e.array && !e.array->empty() && (*e.array)[0].str() == "strum";
         });
         items.insert(strum, Value::list({Value::symbol("fret3"), Value::symbol("port_gamepads")}));
+        strum = std::find_if(items.begin(), items.end(), [](const Value& e) {
+            return e.type == Value::Type::Array && e.array && !e.array->empty() && (*e.array)[0].str() == "strum";
+        });
+        items.insert(strum, Value::list({Value::symbol("fret5"), Value::symbol("port_online")}));  // the orange fret: the online mod
         display = Value::list(std::move(items));
     }
     // The Quick Play song screen offers the "Custom songs" overlay on the
@@ -892,6 +897,7 @@ void UiManager::update() {
     // paused and stop under tut_pause_screen (tutorial set_paused) [C].
     if (PanelObj* t = panel("tutorial"); !t || !t->paused) tutorialMs_ += frameDt_;
     if (gamepadsAtMs_ > 0 && wall >= gamepadsAtMs_) openGamepads();
+    if (onlineAtMs_ > 0 && wall >= onlineAtMs_) openOnline();
     if (splash_ >= 0) {
         splashMs_ += frameDt_;
         if (splashMs_ >= 3000) {
@@ -949,6 +955,7 @@ void UiManager::action(const InputEvent& e) {
     // Quick Play "Custom songs" overlay is opened in buttonDown (so it works
     // for the keyboard/guitar yellow and the walk tests alike).
     if (e.action == Action::Fret2 && e.down) yellowButton();
+    if (e.action == Action::Fret4 && e.down && !e.joypad) orangeButton();  // a joypad's orange is its A, which selects
     int pad = -1;
     switch (e.action) {
     case Action::Up: pad = kPad_DUp; break;
@@ -1028,6 +1035,7 @@ void UiManager::buttonDown(int button, int player) {
 void UiManager::feedCheats(int button) {
     const double now = double(SDL_GetTicksNS()) / 1e6;
     if (button != kPad_Circle) gamepadsAtMs_ = -1;  // another button: a cheat's code, not GAMEPADS
+    if (button != kPad_L1) onlineAtMs_ = -1;        // likewise not ONLINE
     bool fresh = false;
     if (!cheatButtons_.empty() && now - cheatLastMs_ > 750) cheatButtons_.clear(), fresh = true;
     cheatLastMs_ = now;
@@ -1038,7 +1046,7 @@ void UiManager::feedCheats(int button) {
         if (c.buttons.size() > cheatButtons_.size()) continue;
         if (!std::equal(c.buttons.begin(), c.buttons.end(), cheatButtons_.end() - std::ptrdiff_t(c.buttons.size()))) continue;
         cheatButtons_.clear();
-        gamepadsAtMs_ = -1;
+        gamepadsAtMs_ = -1, onlineAtMs_ = -1;
         try {
             interp_.eval(*c.script);
         } catch (const std::exception& e) {
@@ -1089,6 +1097,20 @@ void UiManager::setCheat(const std::string& id, bool on) {
 void UiManager::yellowButton() {
     if (splash_ >= 0 || phase_ != Phase::Idle || currentScreen() != "main_screen") return;
     gamepadsAtMs_ = double(SDL_GetTicksNS()) / 1e6 + 750;
+}
+
+// The online mod's ONLINE on the main menu's orange fret, as GAMEPADS is on the yellow one: it opens once no other
+// button follows within the cheat codes' 750 ms.
+void UiManager::orangeButton() {
+    if (splash_ >= 0 || phase_ != Phase::Idle || currentScreen() != "main_screen") return;
+    onlineAtMs_ = double(SDL_GetTicksNS()) / 1e6 + 750;
+}
+
+void UiManager::openOnline() {
+    onlineAtMs_ = -1;
+    if (splash_ >= 0 || phase_ != Phase::Idle || !pending_.empty() || currentScreen() != "main_screen") return;
+    playSfx("button_select");
+    host_.openOnline();  // the app takes the menus down on its next frame
 }
 
 void UiManager::openGamepads() {

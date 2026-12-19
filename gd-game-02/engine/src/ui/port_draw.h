@@ -7,9 +7,12 @@
 #include <string>
 #include <vector>
 
+class Canvas;
+
 namespace ui {
 
 class UiManager;
+class ScreenText;
 
 // Drawing for the port's own screens (GAMEPADS and Enhanced Options), the
 // widgets of gd01's (gd-game-01/engine/src/ui/select_panels.cpp and
@@ -23,7 +26,11 @@ class UiManager;
 class PortDraw {
 public:
     using Color = std::array<float, 4>;
-    explicit PortDraw(UiManager& ui) : ui_(ui) {}
+    explicit PortDraw(UiManager& ui) : ui_(&ui) {}
+    // Modified for the online lobby (not part of the original project): the same drawing without a
+    // UiManager (the menus are down while the lobby is up), over the app's canvas and a ScreenText of
+    // its own. No screen transition: offset 0, no fade.
+    PortDraw(Canvas& canvas, ScreenText& text) : canvas_(&canvas), text_(&text) {}
 
     // The transition's slide (offset) and fade, from the UI manager.
     void updateTransition();
@@ -55,7 +62,12 @@ public:
 
 private:
     Color faded(Color c) const { return c[3] *= fade_, c; }
-    UiManager& ui_;
+    Canvas& cv() const;
+    ScreenText& st() const;
+    bool headless() const;
+    UiManager* ui_ = nullptr;
+    Canvas* canvas_ = nullptr;
+    ScreenText* text_ = nullptr;
     int pass_ = 0;
     float offset_ = 0, fade_ = 1;
 };

@@ -201,6 +201,10 @@ private:
     int animTempo_ = 1;
     std::vector<std::string> bandList_;
     std::unique_ptr<chr::ClipLibrary> clips_;
+    // Modified by YOUR NAME on 2026-11-07: filter_clips' first guitarist's clip set (the game's global
+    // _DAT_8280DA7C) was a function-local static, so a set left over from one song (two guitarists that
+    // share one clip set filter it once) was a dangling pointer in the next song's Band::enter. One per band now.
+    chr::ClipSet* firstShared_ = nullptr;
     std::vector<std::unique_ptr<Member>> members_;
     std::map<Member*, std::unique_ptr<GuitarState>> guitar_;
     std::unique_ptr<MidiParserSet> parsers_;

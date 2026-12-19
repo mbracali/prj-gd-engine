@@ -790,7 +790,8 @@ void Band::filterClips(Member& m) {
         set->deleteDomainAny(tempo, kTempoMask, true);
         return;
     }
-    static chr::ClipSet* firstShared = nullptr;  // _DAT_8280DA7C
+    // Modified by YOUR NAME on 2026-11-07: a member of the band, not a static (see band.h).
+    chr::ClipSet*& firstShared = firstShared_;  // _DAT_8280DA7C
     set->shuffleGroups(rng_);  // 0x821663A0
     const bool mp = config_.players > 1;
     set->deleteGroupClips(venueName_ + (mp ? "_multi_exclude" : "_exclude"));
