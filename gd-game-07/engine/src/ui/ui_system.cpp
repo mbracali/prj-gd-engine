@@ -1627,8 +1627,25 @@ static void dumpMenuSprites(const std::string& parentDir, Canvas& c, gfx::Render
 }
 
 void UiSystem::draw(Canvas& c) {
-    // Menus lay out their children first (unless locked).
-    if (!drawOnly_) {
+    // Menus lay out their children first (unless locked), once a frame,
+    // before the frame's first pass. #261 / #264: MenuScene draws the
+    // texture viewports (the career jacket's menus, the gig board's note)
+    // before the screen pass, so a screen built this frame went into its
+    // texture un-laid-out: the instrument / career jacket's list showed
+    // VOCALS / TRAINING above the first item, the items half an item low and
+    // no title, and the gig note's text off its paper, until the next frame
+    // (a load's long frame: seen for a moment). The layout now runs in the
+    // first pass of the frame, the viewport one when there is one [I: the
+    // original lays out on the elements' update, before any drawing].
+    // GD07_CAREER_FIRSTFRAME_LEGACY=1: in the screen pass only, as before.
+    static const bool firstFrameLegacy = [] {
+        const char* v = SDL_getenv("GD07_CAREER_FIRSTFRAME_LEGACY");
+        return v && *v == '1';
+    }();
+    // drawViewport has already taken the screen pass's frame number.
+    const uint64_t layoutFor = drawOnly_ ? drawCount_ : drawCount_ + 1;
+    if (firstFrameLegacy ? !drawOnly_ : layoutFrame_ != layoutFor) {
+        layoutFrame_ = layoutFor;
         std::vector<Element*> stack{root_.get()};
         while (!stack.empty()) {
             Element* e = stack.back();
@@ -1646,6 +1663,13 @@ void UiSystem::draw(Canvas& c) {
             }
             for (auto& ch : e->children) stack.push_back(ch.get());
         }
+        // #264: a menu laid out above took its child menus' dims of the
+        // last frame (parents first): the gig note's vmenu, its song list
+        // just filled, centred on the old height put GUITARIST WANTED /
+        // the flag / the gig name 138 px high for a frame each time the
+        // list was (re)built. The menus again, innermost first, with this
+        // frame's dims (the scrolling windows keep their one step) [I].
+        if (!firstFrameLegacy) layoutTree(*root_);
     }
     struct Clip {
         bool on = false;

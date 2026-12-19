@@ -411,6 +411,7 @@ private:
     std::vector<std::array<uint8_t, 4>> colorTab_;  // Default_Font_Colors
     Stats stats_;
     uint64_t drawCount_ = 0;
+    uint64_t layoutFrame_ = 0;  // the frame (drawCount_ of its screen pass) the menus were last laid out for
     uint64_t listSeq_ = 0;
     // DisplayLoadingScreen's image (full screen) and spinning wheel, over
     // everything until HideLoadingScreen [C 0x8218DDE8 / 0x8218E0A0].
