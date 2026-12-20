@@ -20,6 +20,9 @@ public:
         float colour[3] = {};  // the light volume material's pass-0 colour, this frame
         float radius = 0;      // the light's radius (metres), for the blur's sample count
         uint32_t index = 0;    // the light's index in the scene (its fixed rotation)
+        // #256: the facing strength m + |cos a| (1 - m) (spec gd07_light_flicker_glow), recomputed
+        // every frame; < 0: the legacy flare (the depth visibility as the strength).
+        float strength = -1;
     };
     ~LightFlares() { shutdown(); }
     // Begins the program (compiled in the driver's background where it can).

@@ -36,6 +36,7 @@ layout(location = 2) in vec4 aColour;  // rgb, samples
 layout(std140) uniform GdFlareFrame {
     vec4 uScreen;  // viewport w, h, 1/w, 1/h
     vec4 uParams;  // burn, blur radius, has depth, min visibility
+    vec4 uMode;    // x: 1 = #256's facing strength (aLight.z = strength x the depth part; occlusion dims, not shrinks)
 };
 out vec2 vLocal;          // in source radii, from the centre
 flat out vec4 vCentre;    // centre uv (rows top-down), depth z/w, depth strength
@@ -62,6 +63,7 @@ flat in float vRadiusPx;
 layout(std140) uniform GdFlareFrame {
     vec4 uScreen;
     vec4 uParams;
+    vec4 uMode;
 };
 uniform sampler2D sDepth;
 out vec4 fragColor;
@@ -81,8 +83,12 @@ void main() {
             }
         vis = n / all;
     }
-    float strength = vis * vCentre.w;
-    if (vis <= uParams.w || strength <= 0.0) discard;
+    // #256 (uMode.x): the strength is the CPU's facing x depth part (the size); the depth
+    // test only takes light away (the original counts its occluded samples per pixel).
+    bool facing = uMode.x > 0.5;
+    float strength = facing ? vCentre.w : vis * vCentre.w;
+    if ((facing ? vis <= 0.0 : vis <= uParams.w) || strength <= 0.0) discard;
+    float gain = facing ? vis : 1.0;
     // The radial blur of the light's disc: `samples` copies scaled from 1 to
     // the blur radius, each weighted 1 / samples; the disc shrinks with the strength.
     float rad = vRadiusPx * strength;
@@ -98,13 +104,14 @@ void main() {
     }
     acc /= float(n);
     // The burn (0..1 colour units): added where the light's own disc is [I: its use].
-    fragColor = vec4(vColour.rgb * acc + vec3(uParams.x * core), 0.0);
+    fragColor = vec4((vColour.rgb * acc + vec3(uParams.x * core)) * gain, 0.0);
 }
 )";
 
 struct FrameUniforms {
     float screen[4];
     float params[4];
+    float mode[4];
 };
 
 }  // namespace
@@ -162,9 +169,18 @@ void LightFlares::draw(const std::vector<Light>& lights, const gfx::Mat4& viewPr
     std::vector<float> data;
     data.reserve(kMaxFlares * 4 * 12);
     int count = 0;
+    bool facing = false;
     for (const Light& l : lights) {
         if (count >= kMaxFlares) break;
-        if (std::max({l.colour[0], l.colour[1], l.colour[2]}) <= kMinColour) continue;
+        // #256: a candidate when (r² + g² + b²) x a² > 0.01 (a = 1: the volume colour has no alpha
+        // [I]); drawn when the facing strength > 0.01. Legacy: the brightest channel > 0.01.
+        const bool fs = l.strength >= 0;
+        if (fs) {
+            facing = true;
+            if (l.colour[0] * l.colour[0] + l.colour[1] * l.colour[1] + l.colour[2] * l.colour[2] <= kMinColour) continue;
+            if (l.strength <= kMinVisibility) continue;
+        } else if (std::max({l.colour[0], l.colour[1], l.colour[2]}) <= kMinColour)
+            continue;
         const float* p = l.pos.data();
         float clip[4];
         for (int r = 0; r < 4; ++r) clip[r] = viewProj.at(r, 0) * p[0] + viewProj.at(r, 1) * p[1] + viewProj.at(r, 2) * p[2] + viewProj.at(r, 3);
@@ -173,8 +189,9 @@ void LightFlares::draw(const std::vector<Light>& lights, const gfx::Mat4& viewPr
         const float nx = clip[0] / clip[3], ny = clip[1] / clip[3], nz = clip[2] / clip[3];
         if (nz < 0 || nz > 1) continue;
         // Strength's depth part: min(depth / 6 m, 1) (the visibility is the shader's).
-        const float depthStrength = std::min(ze / kShrinkDepth, 1.0f);
+        float depthStrength = std::min(ze / kShrinkDepth, 1.0f);
         if (depthStrength <= 0) continue;
+        if (fs) depthStrength *= l.strength;  // size x strength x min(depth / 6 m, 1)
         const float rNdc = size * 2.0f;  // the source radius, ndc y (2 = the viewport height)
         // Off screen by more than the blurred flare's reach: skipped.
         const float reachY = rNdc * kBlurRadius, reachX = reachY * float(vh) / float(vw);
@@ -187,7 +204,8 @@ void LightFlares::draw(const std::vector<Light>& lights, const gfx::Mat4& viewPr
         const float rot = float((l.index * 2654435761u) >> 24) / 256.0f * 6.28318531f;
         static const float kCorner[4][2] = {{-1, -1}, {1, -1}, {1, 1}, {-1, 1}};
         for (const auto& c : kCorner) {
-            const float v[12] = {c[0], c[1], nx, ny, nz, rNdc, depthStrength, rot, l.colour[0], l.colour[1], l.colour[2], samples};
+            const float cs = fs ? l.strength : 1.0f;  // colour x strength (x the colour alpha, 1)
+            const float v[12] = {c[0], c[1], nx, ny, nz, rNdc, depthStrength, rot, l.colour[0] * cs, l.colour[1] * cs, l.colour[2] * cs, samples};
             data.insert(data.end(), v, v + 12);
         }
         ++count;
@@ -202,7 +220,7 @@ void LightFlares::draw(const std::vector<Light>& lights, const gfx::Mat4& viewPr
         lo.attribs[2] = {2, 4, gfx::AttribType::Float, 32};
         return lo;
     }();
-    FrameUniforms fu{{float(vw), float(vh), 1.0f / float(vw), 1.0f / float(vh)}, {kBurn, kBlurRadius, depth ? 1.0f : 0.0f, kMinVisibility}};
+    FrameUniforms fu{{float(vw), float(vh), 1.0f / float(vw), 1.0f / float(vh)}, {kBurn, kBlurRadius, depth ? 1.0f : 0.0f, kMinVisibility}, {facing ? 1.0f : 0.0f, 0, 0, 0}};
     gfx::DrawCall c;
     c.program = program_;
     c.layout = &layout;

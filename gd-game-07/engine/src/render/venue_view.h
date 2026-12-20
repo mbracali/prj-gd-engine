@@ -266,6 +266,7 @@ private:
     std::vector<int> vol2d_;       // nodes of the 2D light volume housings (gh4)
     std::unordered_set<int> ampNodes_;  // nodes re-drawn over the volumetrics by drawAmps (menu)
     gfx::TextureId lvFalloff_, lvPattern_;  // sys_lightvolume2d's textures s0, s1
+    std::unordered_map<uint32_t, gfx::TextureId> lvNodePatterns_;  // #258 r4: the nodes' own volume2dpatterntexture (zone .img)
     gfx::BufferId vol2dVb_, vol2dIb_;
     gfx::TextureId smoke_;    // the beams' smoke texture
     gfx::TextureId spotEffect_;  // card 53: the stageonly projectors' pool falloff (global_gfx.tex 0x064b9ba8)

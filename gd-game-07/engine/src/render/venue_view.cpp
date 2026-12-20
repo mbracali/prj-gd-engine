@@ -34,6 +34,16 @@ bool introFxLegacy() {
     return v;
 }
 
+// #258 round 4: GD07_INTRO_RAY4_LEGACY=1 draws the menu's 2D light volumes as before round 4
+// (global pattern, density fade, source alpha + one, no burn, smoke in three planes at 0.25 a metre).
+bool introRay4Legacy() {
+    static const bool v = [] {
+        const char* e = SDL_getenv("GD07_INTRO_RAY4_LEGACY");
+        return e && *e && *e != '0';
+    }();
+    return v;
+}
+
 constexpr uint32_t K(const char* s) { return qbkey::key(s); }
 constexpr int kMaxLights = 16;
 // Card 50: the volume3d cones' gain over colour x density x chord (metres) [I: fitted to the
@@ -334,6 +344,9 @@ void VenueView::shutdown() {
     if (lvPattern_) dev_->destroyTexture(lvPattern_);
     if (vol2dVb_) dev_->destroyBuffer(vol2dVb_);
     if (vol2dIb_) dev_->destroyBuffer(vol2dIb_);
+    for (auto& [k, t] : lvNodePatterns_)
+        if (t) dev_->destroyTexture(t);
+    lvNodePatterns_.clear();
     lvFalloff_ = {}, lvPattern_ = {}, vol2dVb_ = {}, vol2dIb_ = {};
     for (auto& [k, f] : flares_) {
         if (f.a) dev_->destroyQuery(f.a);
@@ -388,6 +401,7 @@ struct VenueView::Prepared {
     std::vector<gh3tex::Texture> smoke;     // global_gfx.tex's 0xa500318e
     std::vector<gh3tex::Texture> spotEffect;  // global_gfx.tex's 0x064b9ba8 (the projectors' pool)
     std::vector<gh3tex::Texture> lv2d;      // sys_lightvolume2d's falloff and pattern (global_gfx.tex)
+    std::vector<gh3tex::Texture> lv2dNode;  // #258 r4: the nodes' own volume2dpatterntexture (the zone pak's .img)
     size_t zoneTextures = 0;                // of `textures`, the zone's and global_ad_tex's
     std::string error;
     std::unique_ptr<Particles> introFx;  // the script-created particle nodes (#258), prepared
@@ -434,6 +448,13 @@ std::string lightVolume2DTemplate(const venue::Node& n) {
     const qb::Value* pat = n.st->find(K("volume2dpatterntexture"));
     if (!pat || pat->key == 0 || pat->key == K("none")) name += "_pattern0";
     return name;
+}
+
+// A 2D light volume with its own volume2dpatterntexture (#258 round 4: the menu projector's).
+bool hasOwnPattern(const venue::Node& n) {
+    if (!n.st) return false;
+    const qb::Value* pat = n.st->find(K("volume2dpatterntexture"));
+    return pat && pat->key && pat->key != K("none");
 }
 
 // Card 50: a `volume3d` housing (WT's z_soundcheck GFX_Tent_NH_* cones) is drawn as a raytraced
@@ -555,6 +576,32 @@ void VenueView::prepare(const Disc& disc, const venue::Venue& v) {
         }
     } catch (const std::exception& ex) {
         SDL_Log("venue: the beams' smoke: %s", ex.what());
+    }
+    // #258 round 4: a 2D light volume's own volume2dpatterntexture (z_soundcheck's projector:
+    // Pattern_HardEdge01, a .img entry of the zone pak) [C data].
+    if (!introRay4Legacy()) {
+        std::unordered_set<uint32_t> want;
+        for (const venue::Node& n : v.nodes)
+            if (n.st && !lightVolume2DTemplate(n).empty())
+                if (const qb::Value* pat = n.st->find(K("volume2dpatterntexture")); pat && pat->key && pat->key != K("none")) want.insert(pat->key);
+        const std::string zp = "DATA/COMPRESSED/ZONES/" + v.zone + ".pak.xen";
+        if (!want.empty() && disc.exists(zp)) {
+            try {
+                const auto pakPtr = Pak::shared(disc, zp);
+                for (const PakEntry& e : pakPtr->entries()) {
+                    const uint32_t key = e.name ? e.name : e.fullName;
+                    if (e.type != K(".img") || !want.count(key)) continue;
+                    auto [p, size] = pakPtr->data(e);
+                    gh3tex::Texture t = gh3tex::decodeImg(p, size);
+                    if (!t.supported || t.levels.empty() || t.kind != gfx::TexKind::Tex2D) continue;
+                    t.key = key;
+                    want.erase(key);
+                    pr->lv2dNode.push_back(std::move(t));
+                }
+            } catch (const std::exception& ex) {
+                SDL_Log("venue: %s: %s", zp.c_str(), ex.what());
+            }
+        }
     }
     // #258: the particleobject nodes not created at start (made by the zone's scripts), their textures.
     if (!introFxLegacy()) {
@@ -1078,6 +1125,11 @@ VenueView::InitStep VenueView::build(gfx::RenderDevice& dev, const venue::Venue&
             (t.key == kLvFalloff ? lvFalloff_ : lvPattern_) = dev.createTexture(t.desc(), levels.data(), err);
         }
         if (!lvFalloff_ || !lvPattern_) SDL_Log("venue: sys_lightvolume2d's falloff / pattern textures not found; drawn with white");
+        for (const gh3tex::Texture& t : pr.lv2dNode) {
+            std::string err;
+            auto levels = t.texLevels();
+            if (gfx::TextureId id = dev.createTexture(t.desc(), levels.data(), err)) lvNodePatterns_[t.key] = id;
+        }
         // A trapezoid per volume (position, TEXCOORD0 xyz), rewritten every frame.
         std::vector<float> vv(vol2d_.size() * 4 * 7, 0.0f);
         std::vector<uint32_t> vi;
@@ -2386,10 +2438,15 @@ void VenueView::drawVolumes2D(const venue::CamPose& cam, const venue::LightShow&
         for (float& c : side) c /= sl;
         // Seen down its axis the flat volume thins to nothing: faded out as the
         // sight line turns onto the beam [I].
-        const float fade = std::min(1.0f, sl / ml * 2.0f);
+        float fade = std::min(1.0f, sl / ml * 2.0f);
+        float widthScale = 1.0f;
+        // #258 round 4 (spec gd07_menu_intro_flare): in the menu the quad's width is the radii x the
+        // sine between the beam and the sight line to its middle (0.63 x in trace g4), with no
+        // density fade [I: inferred from the trace's corners]. GD07_INTRO_RAY4_LEGACY=1: as before.
+        if (menuView_ && !introRay4Legacy() && hasOwnPattern(n)) widthScale = sl / ml, fade = 1.0f;
         const float qs = std::max(h.startRadius, 1e-3f), qe = std::max(h.endRadius, 1e-3f);
         const venue::Vec3 ends[2] = {h.pos, e};
-        const float rad[2] = {h.startRadius, h.endRadius}, q[2] = {qs, qe};
+        const float rad[2] = {h.startRadius * widthScale, h.endRadius * widthScale}, q[2] = {qs, qe};
         // Corners: lens -side, lens +side, end +side, end -side.
         static const int kEnd[4] = {0, 0, 1, 1};
         static const float kS[4] = {-1, 1, 1, -1}, kU[4] = {0, 1, 1, 0};
@@ -2446,12 +2503,21 @@ void VenueView::drawVolumes2D(const venue::CamPose& cam, const venue::LightShow&
     // sys_lightvolume2d's blend 1: SRC_ALPHA + ONE; no depth write, depth tested [C data].
     c.state.blend = true;
     c.state.src = gfx::BlendFactor::SrcAlpha, c.state.dst = gfx::BlendFactor::One, c.state.op = gfx::BlendOp::Add;
+    // The smoke plane facing the view axis: yz (0), zx (1) or xy (2), by the axis's largest component.
+    int smokePlane = 0;
+    for (int k = 1; k < 3; ++k)
+        if (std::fabs(viewM.at(2, k)) > std::fabs(viewM.at(2, smokePlane))) smokePlane = k;
     c.state.depthTest = true, c.state.depthWrite = false;
     c.state.depthFunc = gfx::CompareFunc::LessEqual;
     c.state.cull = gfx::Cull::None;
     const gfx::TextureId white = gh3_.white();
     for (size_t bi = 0; bi < beams.size(); ++bi) {
         const venue::Node& n = v_->nodes[size_t(beams[bi].node)];
+        // #258 round 4: the menu's patterned beam (the projector; the housings' beams have no
+        // pattern) takes trace g4 draw 246's state: one + (1 - source alpha).
+        const bool round4 = menuView_ && !introRay4Legacy() && hasOwnPattern(n);
+        c.state.src = round4 ? gfx::BlendFactor::One : gfx::BlendFactor::SrcAlpha;
+        c.state.dst = round4 ? gfx::BlendFactor::InvSrcAlpha : gfx::BlendFactor::One;
         std::string tn = lightVolume2DTemplate(n);
         if (!depth) {  // no scene depth: the hard-edged variant
             const size_t at = tn.find("_softedge1");
@@ -2468,6 +2534,14 @@ void VenueView::drawVolumes2D(const venue::CamPose& cam, const venue::LightShow&
         c.textures[0] = lvFalloff_ ? lvFalloff_ : white;  // m_FalloffSampler
         c.samplers[0] = {gfx::Filter::Linear, gfx::Wrap::Clamp, 0};
         c.textures[1] = lvPattern_ ? lvPattern_ : white;  // m_PatternSampler
+        // #258 round 4: the node's own volume2dpatterntexture (the menu projector's
+        // Pattern_HardEdge01, z_soundcheck.pak), not the global flat pattern.
+        if (!introRay4Legacy() && n.st)
+            if (const qb::Value* pat = n.st->find(K("volume2dpatterntexture")); pat && pat->key && pat->key != K("none")) {
+                auto it = lvNodePatterns_.find(pat->key);
+                if (it != lvNodePatterns_.end()) c.textures[1] = it->second;
+                else if (static bool once = false; !once) once = true, SDL_Log("venue: volume2dpatterntexture %s not loaded; the global pattern used", qbkey::name(pat->key).c_str());
+            }
         c.textures[2] = smoke_ ? smoke_ : white;          // m_SmokeTextureSamp
         if (depth) {
             c.textures[4] = depth;  // g_DepthBufferSamp
@@ -2491,6 +2565,17 @@ void VenueView::drawVolumes2D(const venue::CamPose& cam, const venue::LightShow&
         static const float plane = SDL_getenv("GD07_VOL2D_PLANE") ? float(std::atof(SDL_getenv("GD07_VOL2D_PLANE"))) : 1.0f;  // development aid
         ps[2][0] = ps[2][1] = ps[2][2] = plane;  // g_TexturePlainWeight [I]
         ps[3][0] = 0;                                   // g_Burn [I]
+        if (round4) {
+            // #258 round 4 (trace g4 draw 246, card47 draw 355): g_ConeColor = 2 x density in all four
+            // channels (x volumecolor, white here), burn 0.7, the smoke in ONE world plane, the one
+            // facing the camera's view axis, weight 1; smoke UV scale 0.2 a metre.
+            const float cc = 2.0f * h.density * intensity;
+            for (int k = 0; k < 3; ++k) ps[1][k] = h.volumeColor[size_t(k)] * cc;
+            ps[1][3] = cc;
+            for (int k = 0; k < 3; ++k) ps[2][k] = k == smokePlane ? 1.0f : 0.0f;
+            ps[3][0] = 0.7f;
+            for (int k = 0; k < 3; ++k) vs[3][k] = 0.2f;
+        }
         ps[4][0] = 0, ps[4][1] = 0;                     // g_VolumeUVOffset: lightvolumepatternuvoffset (0, 0) [C data snapshots]
         ps[5][0] = 1, ps[5][1] = 1;                     // g_VolumeUVScale: lightvolumepatternuvscale (1, 1)
         ps[63][0] = -1;
@@ -2509,6 +2594,18 @@ void VenueView::drawLightFlares(const venue::CamPose& cam, const venue::LightSho
     const double ms = seconds_ * 1000.0;
     std::vector<LightFlares::Light> list;
     std::unordered_set<int> seen;
+    static const bool strengthLegacy = [] {
+        const char* e = SDL_getenv("GD07_FLARE_STRENGTH_LEGACY");
+        return e && *e && *e != '0';
+    }();
+    static const bool slog = SDL_getenv("GD07_FLARE_STRENGTH_LOG") != nullptr;  // development aid (#256): every flare's strength, every frame
+    static const bool flog = SDL_getenv("GD07_LFLARE_LOG") != nullptr;  // development aid
+    static int frame = 0;
+    gh3shader::Globals g;
+    gfx::Mat4 viewM, viewProjM;
+    cameraGlobals(cam, dev_->info().clipDepthZeroToOne, seconds_, g, &viewProjM, 16.0f / 9.0f, false, &viewM);
+    // The camera's view vector (world): the view matrix's depth row.
+    const float viewFwd[3] = {viewM.at(2, 0), viewM.at(2, 1), viewM.at(2, 2)};
     for (const std::vector<int>* set : {&cones_, &rays_, &vol2d_})
         for (int ni : *set) {
             if (!seen.insert(ni).second) continue;  // a housing in two of the sets: one light
@@ -2538,17 +2635,25 @@ void VenueView::drawLightFlares(const venue::CamPose& cam, const venue::LightSho
                     break;
                 }
             l.index = uint32_t(ni);
+            // #256 (spec gd07_light_flicker_glow): strength = m + |cos a| (1 - m), a the angle between
+            // the light's own forward axis (its z; point lights: world (0, 0, 1), the identity's) and
+            // the camera's view vector, m = 0. Recomputed every frame. GD07_FLARE_STRENGTH_LEGACY=1:
+            // the depth visibility as the strength, as before.
+            if (!strengthLegacy) {
+                const venue::Vec3 az = venue::rotate(h.rot, {0, 0, 1});
+                const float al = std::sqrt(az[0] * az[0] + az[1] * az[1] + az[2] * az[2]);
+                const float d = viewFwd[0] * az[0] + viewFwd[1] * az[1] + viewFwd[2] * az[2];
+                l.strength = al > 1e-6f ? std::min(1.0f, std::fabs(d) / al) : 1.0f;
+            }
             list.push_back(l);
         }
-    gh3shader::Globals g;
-    gfx::Mat4 viewM, viewProjM;
-    cameraGlobals(cam, dev_->info().clipDepthZeroToOne, seconds_, g, &viewProjM, 16.0f / 9.0f, false, &viewM);
+    if (slog)
+        for (const LightFlares::Light& l : list)
+            SDL_Log("flare strength t=%.3f %s %.4f col %.3f %.3f %.3f", seconds_, qbkey::names().get(v_->nodes[l.index].name).c_str(), l.strength, l.colour[0], l.colour[1], l.colour[2]);
     static const bool noDepth = SDL_getenv("GD07_LFLARE_NODEPTH") != nullptr;  // development aid: every flare visible
     dev_->gpuMark("light flares");  // GD07_GPUPROF: the pass's GPU time
     lightFlares_.draw(list, viewProjM, viewM, noDepth ? gfx::TextureId{} : flareDepth_, gh3_.white());
     dev_->gpuMark("venue: after light flares");
-    static const bool flog = SDL_getenv("GD07_LFLARE_LOG") != nullptr;  // development aid
-    static int frame = 0;
     if (flog && ++frame % 120 == 0) {
         SDL_Log("light flares: %d of %zu candidates drawn", lightFlares_.lastCount(), list.size());
         for (const LightFlares::Light& l : list)
