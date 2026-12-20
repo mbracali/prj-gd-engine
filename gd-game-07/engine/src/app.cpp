@@ -201,6 +201,17 @@ private:
     static constexpr float kBackdropFlank = -1.3f;  // metres to one side of the singer (the other side from the box)
     static constexpr float kBackdropDist = 3.6f;   // metres in front of the singer
     static constexpr float kBackdropTurn = -1.4f;  // the aim moved across the stage (the singer right of centre)
+    // The whole-band wide shot (card #260) [I: tuned on the captures]: the NDC
+    // span the faces fill (the Enhanced options cover x < 0), the faces' height
+    // range (its description box covers y < -0.1), the most the camera turns off
+    // the stage's front (radians), its rise over the tallest head per 6 m back,
+    // the half width kept around each head, and the drummer's head's clearance.
+    static constexpr float kBandX0 = 0.02f, kBandX1 = 0.97f;
+    static constexpr float kBandFaceTop = 0.92f, kBandFaceBottom = -0.05f;
+    static constexpr float kBandMaxYaw = 0.9f;
+    static constexpr float kBandRise = 0.9f;
+    static constexpr float kBandHalfWidth = 0.45f;
+    static constexpr float kBandDrummerClear = 0.15f;
     std::unique_ptr<VenueStage> backdrop_;
     std::unique_ptr<VenueStage> backdropPending_;          // loading on a worker (prepareMenuBackdrop)
     std::shared_ptr<const Globals> backdropGlobals_;       // its snapshot of the globals (kept with it)
@@ -1206,6 +1217,117 @@ void App::finishMenuBackdrop(bool wait) {
         // singer right of centre, the band beside and behind.
         venue::Vec3 look{mid[0] * 0.65f + head[0] * 0.35f, mid[1] * 0.65f + (head[1] - 0.2f) * 0.35f, mid[2] * 0.65f + head[2] * 0.35f};
         for (size_t k : {size_t(0), size_t(2)}) look[k] += side[k] * kBackdropTurn;  // the singer to the picture's right
+        // Card #260 (owner: "pull the camera back and frame the whole band"):
+        // a wide shot from the stage's front, raised so the drummer shows over
+        // the front line, pulled back until every member (head to knees, arms
+        // and necks wide) fits the part of the picture the page leaves open.
+        // GD07_MENU_BANDSHOT_LEGACY=1: the old singer close-up.
+        const bool legacyShot = SDL_getenv("GD07_MENU_BANDSHOT_LEGACY") != nullptr;
+        float bandShift = 0;
+        bool haveBandShift = false;
+        std::vector<venue::Vec3> heads;
+        for (uint32_t m : {qbkey::key("Guitarist"), qbkey::key("Bassist"), qbkey::key("Drummer"), qbkey::key("vocalist")})
+            if (venue::Vec3 p{}; backdrop_->bonePos(m, qbkey::key("Bone_Head"), p)) heads.push_back(p);
+        if (!legacyShot && heads.size() >= 2) {
+            venue::Vec3 c{0, 0, 0};
+            float top = -1e9f;
+            for (const venue::Vec3& p : heads) c[0] += p[0], c[1] += p[1], c[2] += p[2], top = std::max(top, p[1]);
+            for (float& v : c) v /= float(heads.size());
+            for (const venue::Vec3& p : heads) SDL_Log("menu backdrop: member head (%.2f %.2f %.2f)", p[0], p[1], p[2]);
+            // The front: from the drummer towards the rest of the band (else the singer's).
+            venue::Vec3 fr = front;
+            if (haveDrums) {
+                venue::Vec3 o{0, 0, 0};
+                int no = 0;
+                for (const venue::Vec3& p : heads)
+                    if (std::fabs(p[0] - drums[0]) + std::fabs(p[2] - drums[2]) > 1e-3f) o[0] += p[0], o[2] += p[2], ++no;
+                if (no) {
+                    venue::Vec3 d{o[0] / float(no) - drums[0], 0, o[2] / float(no) - drums[2]};
+                    const float dl = std::sqrt(d[0] * d[0] + d[2] * d[2]);
+                    if (dl > 0.2f) fr = {d[0] / dl, 0, d[2] / dl};
+                }
+            }
+            // The shot searched over the turn off the stage's front, the aim's
+            // height and the distance: the closest camera with every face in the
+            // part of the picture the page leaves open (right of the options,
+            // above the description box), knees in the picture, and the
+            // drummer's head clear of everyone in front of the kit.
+            const int drummerIdx = [&] {
+                for (size_t i = 0; i < heads.size(); ++i)
+                    if (haveDrums && std::fabs(heads[i][0] - drums[0]) + std::fabs(heads[i][2] - drums[2]) < 1e-3f) return int(i);
+                return -1;
+            }();
+            const float tx = std::tan(cam.fov * 3.14159265f / 360.0f), aspect = 1280.0f / 720.0f;  // the logical picture (render/camera.h kLogicalW / kLogicalH)
+            float best = 1e9f;
+            // Turned towards the guitarist's side (he is nearest the camera and
+            // lit from the front; from the bassist's side the near members were
+            // dark silhouettes and the drummer lost in the haze).
+            float toward = 1;
+            if (venue::Vec3 g{}; backdrop_->bonePos(qbkey::key("Guitarist"), qbkey::key("Bone_Head"), g)) {
+                const float sy0 = std::sin(0.5f), cy0 = std::cos(0.5f);
+                const venue::Vec3 dp{fr[0] * cy0 - fr[2] * sy0 - fr[0], 0, fr[0] * sy0 + fr[2] * cy0 - fr[2]};
+                toward = (dp[0] * (g[0] - c[0]) + dp[2] * (g[2] - c[2])) >= 0 ? 1.0f : -1.0f;
+            }
+            for (float t = 0; t <= kBandMaxYaw + 1e-4f; t += 0.05f) {
+                const float yaw = t * toward;
+                const float cy = std::cos(yaw), sy = std::sin(yaw);
+                const venue::Vec3 dir{fr[0] * cy - fr[2] * sy, 0, fr[0] * sy + fr[2] * cy};
+                const venue::Vec3 acr{dir[2], 0, -dir[0]};
+                for (float drop = 0.0f; drop <= 1.51f; drop += 0.25f) {
+                    const venue::Vec3 aim{c[0], c[1] - drop, c[2]};
+                    for (float dist = 2.5f; dist < best && dist <= 30.0f; dist += 0.1f) {
+                        const venue::Vec3 pos{aim[0] + dir[0] * dist, top + kBandRise * dist / 6.0f, aim[2] + dir[2] * dist};
+                        venue::Vec3 fw{aim[0] - pos[0], aim[1] - pos[1], aim[2] - pos[2]};
+                        const float fl2 = std::sqrt(fw[0] * fw[0] + fw[1] * fw[1] + fw[2] * fw[2]);
+                        for (float& v : fw) v /= fl2;
+                        venue::Vec3 rt{-fw[2], 0, fw[0]};  // the picture's right (-x of the camera)
+                        const float rl2 = std::sqrt(rt[0] * rt[0] + rt[2] * rt[2]);
+                        rt[0] /= rl2, rt[2] /= rl2;
+                        const venue::Vec3 up{rt[1] * fw[2] - rt[2] * fw[1], rt[2] * fw[0] - rt[0] * fw[2], rt[0] * fw[1] - rt[1] * fw[0]};
+                        bool ok = true;
+                        auto project = [&](const venue::Vec3& p, float& x, float& y) {
+                            const venue::Vec3 v{p[0] - pos[0], p[1] - pos[1], p[2] - pos[2]};
+                            const float z = fw[0] * v[0] + fw[1] * v[1] + fw[2] * v[2];
+                            if (z < 0.5f) return false;
+                            x = (rt[0] * v[0] + rt[1] * v[1] + rt[2] * v[2]) / z / tx;
+                            y = (up[0] * v[0] + up[1] * v[1] + up[2] * v[2]) / z / tx * aspect;
+                            return true;
+                        };
+                        // Faces (head top to chin, a shoulder either side), then knees.
+                        float x0 = 1e9f, x1 = -1e9f, hx[8], hy[8];
+                        for (size_t i = 0; i < heads.size() && ok; ++i) {
+                            const venue::Vec3& p = heads[i];
+                            for (float s : {-kBandHalfWidth, kBandHalfWidth}) {
+                                float x, y;
+                                for (float dy : {0.3f, -0.3f}) {
+                                    ok = ok && project({p[0] + acr[0] * s, p[1] + dy, p[2] + acr[2] * s}, x, y);
+                                    if (!ok) break;
+                                    x0 = std::min(x0, x), x1 = std::max(x1, x);
+                                    if (dy > 0 ? y > kBandFaceTop : y < kBandFaceBottom) ok = false;
+                                }
+                                if (ok && !(project({p[0] + acr[0] * s, p[1] - 1.3f, p[2] + acr[2] * s}, x, y) && y >= -0.95f)) ok = false;
+                            }
+                            if (ok && !project(p, hx[i], hy[i])) ok = false;
+                        }
+                        if (!ok || x1 - x0 > kBandX1 - kBandX0) continue;
+                        // The drummer seen: his head clear of every other head.
+                        if (drummerIdx >= 0)
+                            for (size_t i = 0; i < heads.size() && ok; ++i)
+                                if (int(i) != drummerIdx && std::fabs(hx[i] - hx[drummerIdx]) < kBandDrummerClear &&
+                                    hy[drummerIdx] - hy[i] < kBandDrummerClear * aspect)
+                                    ok = false;
+                        if (!ok) continue;
+                        best = dist;
+                        cam.pos = pos, look = aim;
+                        bandShift = std::clamp((kBandX0 + kBandX1) * 0.5f - (x0 + x1) * 0.5f, -1.25f, 1.25f);
+                        haveBandShift = true;
+                        SDL_Log("menu backdrop: whole band at %.1f m, turn %.2f, aim -%.2f m, faces NDC x %.2f..%.2f, lens shift %.2f", dist, yaw, drop, x0,
+                                x1, bandShift);
+                        break;
+                    }
+                }
+            }
+        }
         venue::Vec3 f{look[0] - cam.pos[0], look[1] - cam.pos[1], look[2] - cam.pos[2]};
         const float l = std::sqrt(f[0] * f[0] + f[1] * f[1] + f[2] * f[2]);
         for (float& c : f) c /= l;
@@ -1241,7 +1363,9 @@ void App::finishMenuBackdrop(bool wait) {
         // Enhanced page leaves open, the singer still in view. Art Deco's
         // shot had him just off the right edge (NDC 1.58): a shift of -0.83
         // (owner: "a little"; -1.08 to x 960 lost the singer behind the page).
-        if (venue::Vec3 g{}; backdrop_->bonePos(qbkey::key("Guitarist"), qbkey::key("Bone_Head"), g)) {
+        if (haveBandShift) {
+            backdrop_->setLensShift(bandShift);
+        } else if (venue::Vec3 g{}; backdrop_->bonePos(qbkey::key("Guitarist"), qbkey::key("Bone_Head"), g)) {
             const venue::Vec3 fw = venue::rotate(cam.rot, {0, 0, 1}), rt = venue::rotate(cam.rot, {-1, 0, 0});
             const venue::Vec3 v{g[0] - cam.pos[0], g[1] - cam.pos[1], g[2] - cam.pos[2]};
             const float z = fw[0] * v[0] + fw[1] * v[1] + fw[2] * v[2];
