@@ -176,3 +176,18 @@ walktest fixed (boot-movie skip, correct flow states
 
 Open for the owner: whether to ratchet `game-info.yaml` completeness above
 0.70 after this batch.
+
+## 2026-12-21 — Wave 13 round 7 wrap-up, version 0.0.3
+
+Owner-tested in the launcher, card by card (issues #255-#274, PR #234):
+career menus and gig board (#261, #264, #265), menu flashes (#259, #267),
+arrow keys (#271), drummer timing (#257), candle glows, flares and the intro
+beam (#256, #258), whole-band menu shot (#260), highway fx (#272), HUD
+messages (#273), crowd facing and lighting (#268, #274). Every card was
+checked with tools/check.sh gd07 and its `GD07_*_LEGACY` switch. Owner
+bumped the module to 0.0.3 (launcher not bumped).
+
+Open: #263 Create-a-Rocker (to split into 3), #266 / #270 additive music,
+#273 Fire2D_Noise2 fire behind HUD messages, #272 explode_gem trigger and
+an original Star Power capture, #274 crowd shader c11/c12, #257 the 13.5 s
+drum spot, #256 lilac wall.

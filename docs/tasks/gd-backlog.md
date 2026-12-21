@@ -1209,6 +1209,7 @@ universal launcher, not released on its own.
 | GD07-039 | Bugfix | 🟡 | Rockers' mouths show teeth: Johnny/Matty/Clive fixed (face tweaks on the rig); Lars and Eddie still open some frames (owner 12-16 r5) | gd-game-07/agents/LIST.md | Wave 13 12-16 |
 | GD07-040 | Bugfix | 🟡 | Rocker brightness: GPU-trace ground truth showed skin matches; the missing Select Your Rocker light beam restored (gap -30% -> -11..-23%); beam shadow + shape left (owner 12-16 r5) | gd-game-07/agents/LIST.md | Wave 13 12-16 |
 | GD07-041 | Bugfix | ❌ | Create-a-Rocker leftovers: Axe Smith shows no rocker/guitar (A05), Shape list layout (A19), skin wheel position/rotation (owner 12-16 r5) | gd-game-07/agents/LIST.md | Wave 13 12-16 |
+| GD07-042 | Bugfix | ✅ 12-21 (owner-tested) | Wave 13 round 7 owner bug batch (#255-#274): career menus/gig board, menu flashes, arrow-key repeat, drummer tempo sync, candle glows/flares/intro beam, band menu shot, highway fx, HUD messages, crowd facing + lighting; module bumped to 0.0.3 by the owner | Open: #263 CAS (split into 3), #266/#270 additive music, #273 fire shader, #272 explode_gem + SP capture, #274 c11/c12, #257 13.5 s spot, #256 lilac wall. gd-game-07/agents/PROGRESS.md 12-21 | Owner 12-21, PR #234 |
 2 (Xbox 360)
 
 | ID | Class | Status | Item | Notes | From |
