@@ -22,6 +22,15 @@ bool isEnd(Op op) { return op == kEndOfLine || op == kEndOfLineNumber || op == k
 
 qb::Value none() { return qb::Value{}; }
 
+// GD07_CAS_UI_LEGACY=1: the Create-a-Rocker UI fixes of card 34 off.
+bool casUiLegacy() {
+    static const bool on = [] {
+        const char* v = SDL_getenv("GD07_CAS_UI_LEGACY");
+        return v && *v && *v != '0';
+    }();
+    return on;
+}
+
 bool structMergeLegacy() {
     static const bool on = [] {
         const char* v = SDL_getenv("GD07_STRUCT_MERGE_LEGACY");
@@ -40,6 +49,7 @@ struct Exec {
     const std::vector<Token>& t;
     size_t i;
     int parens = 0;  // inside ( ): a name may be a call
+    int brackets = 0;  // inside an index [ ]: "x -1" is a subtraction too (#272)
     size_t missingArgEnd_ = size_t(-1);  // the token after the last unset <name> read
 
     Exec(Vm& v, ScriptRun& r) : vm(v), run(r), fr(&r.frames.back()), t(fr->code->tokens), i(fr->pc) {}
@@ -451,7 +461,15 @@ struct Exec {
                 if (const qb::Value* g = vm.global(v.key); g && g->type == qb::Type::Array) v = *g;
             if (i < t.size() && t[i].op == kStartArray && (v.type == qb::Type::Array || v.type == qb::Type::Pair || v.type == qb::Type::Vector)) {
                 ++i;
+                // GuitarEvent_Kick_Drum_Hit_Note's "$highway_pos_table [ <arg>
+                // player -1 ]": the compiler's "player - 1", as in ( ) below [I] (#272).
+                static const bool legacy = [] {
+                    const char* e = SDL_getenv("GD07_HWFX_LEGACY");
+                    return e && *e && *e != '0';
+                }();
+                if (!legacy) ++brackets;
                 qb::Value idx = expression();
+                if (!legacy) --brackets;
                 skipNops();
                 if (i < t.size() && t[i].op == kEndArray) ++i;
                 v = index(v, idx);
@@ -631,7 +649,7 @@ struct Exec {
             // ("( <arg> old_height -24.0 )" in create_main_menu, GH3's
             // compiler's "x - 24.0") is a subtraction [I: only so do the main
             // menu's XBOX LIVE and OPTIONS sit under TRAINING].
-            if (p == 0 && parens > 0 && minPrec <= prec(kAdd) &&
+            if (p == 0 && (parens > 0 || brackets > 0) && minPrec <= prec(kAdd) &&
                 ((op == kInteger && t[i].i() < 0) || (op == kFloat && t[i].f[0] < 0))) {
                 qb::Value right = expression(prec(kAdd) + 1);
                 left = binary(kAdd, left, right);
@@ -664,6 +682,14 @@ struct Exec {
             const size_t start = i;
             qb::Value v = paramValue();
             if (onlyMissingArg(start)) return;
+            // A value that reads as nothing (a field the struct does not
+            // have) adds no component either: the colour wheel's slices set
+            // `rgba = (... . diffuse)` then `rgba = (... . rgb)`, and the
+            // lookup entries have no rgb, so the diffuse colour stays (the
+            // skin-tone wheel was blank white) [C scripts colorwheel.qb
+            // add_screen_elements, data colorwheel_lookup.qb; I: the rule
+            // above]. GD07_CAS_UI_LEGACY=1: set to nothing.
+            if (v.type == qb::Type::None && !casUiLegacy()) return;
             Vm::set(out, k.u, std::move(v));
             return;
         }
@@ -688,8 +714,20 @@ struct Exec {
                         const char* e = SDL_getenv("GD07_KEYPTR_LEGACY");
                         return e && *e && *e != '0';
                     }();
-                    if (it.value.type == qb::Type::KeyPtr && (inlineConst || kptrLegacy))
+                    if (it.value.type == qb::Type::KeyPtr && (inlineConst || kptrLegacy)) {
                         if (const qb::Value* gv = vm.global(it.value.key)) it.value = *gv;
+                        // A nameless `<name>` that is no global is the
+                        // script's parameter of that name, and nothing when
+                        // the script has none (cas_item_is_visible's
+                        // `IsTrue { <worst_case_cas_debug> }` read true, so
+                        // the $hidden cas_body rows showed as PLACEHOLDER
+                        // items on Select Gender) [C scripts cas_utils.qb;
+                        // I: the unset-argument rule above].
+                        else if (!it.name && inlineConst && !casUiLegacy()) {
+                            if (const qb::Value* lv = local(it.value.key)) it.value = *lv;
+                            else continue;
+                        }
+                    }
                     if (it.name) Vm::set(out, it.name, std::move(it.value));
                     else out.items.push_back(std::move(it));
                 }
@@ -1102,7 +1140,11 @@ bool Vm::callForValue(ScriptRun& run, uint32_t name, qb::Struct& params) {
     auto nat = natives_.find(name);
     if (nat != natives_.end()) {
         ++stats_.nativeCalls;
-        return nat->second(*this, run, params);
+        const bool value = nat->second(*this, run, params);
+        // GD07_VMTRACE=2: natives used as a condition too (development aid).
+        static const bool nTrace = [] { const char* e = SDL_getenv("GD07_VMTRACE"); return e && *e == '2'; }();
+        if (nTrace) SDL_Log("qscript: native %s (condition) -> %d", qbkey::name(name).c_str(), value ? 1 : 0);
+        return value;
     }
     if (auto c = code(name)) {
         // A script in a condition runs to its end at once [I]; a wait inside
@@ -1219,6 +1261,9 @@ bool Vm::evalCondition(Exec& ex) {
         value = callForValue(ex.run, ex.t[at].u, p);
     } else {
         value = truth(ex.expression());
+        static const bool nTrace = [] { const char* e = SDL_getenv("GD07_VMTRACE"); return e && *e == '2'; }();
+        if (nTrace && at < ex.t.size() && ex.t[at].op == kName)
+            SDL_Log("qscript: condition name %s (expression) -> %d", qbkey::name(ex.t[at].u).c_str(), value ? 1 : 0);
     }
     // The rest of the line belongs to the condition.
     while (ex.i < ex.t.size() && !isEnd(ex.t[ex.i].op)) ++ex.i;
@@ -1400,9 +1445,18 @@ bool Vm::step(ScriptRun& run, int budget) {
                             while (k < t.size() && (t[k].op == kEndOfLine || t[k].op == kEndOfLineNumber)) ++k;
                             return k;
                         };
+                        // The last empty case can share the default's body too:
+                        // `case p2_battle case p1_career default start_song`
+                        // (ui_create_play_song_spawned: career and every other
+                        // mode run start_song, docs/spec/gd07_career_start.md step 4).
                         size_t at = cv.i;
                         for (;;) {
                             const size_t j = nl(at);
+                            if (j + 1 < t.size() && t[j].op == kShortJump && t[nl(j + 1)].op == kDefault) {
+                                at = nl(j + 1) + 1;
+                                if (at < t.size() && t[at].op == kShortJump) ++at;
+                                break;
+                            }
                             if (!(j + 1 < t.size() && t[j].op == kShortJump && t[nl(j + 1)].op == kCase)) break;
                             at = nl(j + 1);
                             size_t h = at + 1;
@@ -1511,6 +1565,20 @@ bool Vm::step(ScriptRun& run, int budget) {
                 qb::Value v = ex.expression();
                 if (!fr.locals) fr.locals = std::make_shared<qb::Struct>();
                 set(*fr.locals, name, std::move(v));
+                // More `name = value` on the same line set those too:
+                // ui_create_cas_color_edit's `Title = ... controller = ( $
+                // primary_controller )` (without the controller the skin-tone
+                // helpers read LB/RB ROTATE, RT ZOOM on a guitar) [C script;
+                // I: one statement after another]. GD07_CAS_UI_LEGACY=1: the
+                // first only.
+                while (!casUiLegacy()) {
+                    ex.skipNops();
+                    if (!(ex.i + 1 < t.size() && t[ex.i].op == kName && t[ex.i + 1].op == kEquals)) break;
+                    const uint32_t more = t[ex.i].u;
+                    ex.i += 2;
+                    qb::Value mv = ex.expression();
+                    set(*fr.locals, more, std::move(mv));
+                }
             } else if (first.op == kArg) {
                 // `<arg> f params...`: calls the script / native the local names
                 // [C data: start_flow_manager's `<arg> create_func player = ...`].

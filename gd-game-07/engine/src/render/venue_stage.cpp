@@ -568,6 +568,8 @@ void VenueStage::shadowPass(double ms, const venue::CamPose& cam) {
     view_->setShadow(gh3shader::DynamicShadow{});
     if (band_ && band_->view()) band_->view()->setShadow(gh3shader::DynamicShadow{});
     shadowDraws_ = {};
+    // WT never draws the cascade shadow (shadow algorithm None at boot; spec card 52). GD07_CASCADE_SHADOW_LEGACY=1: on.
+    if (!gh3shader::cascadeShadowEnabled()) return;
     if (!shadow_[0] || !shadow_[1] || !band_ || !device_) return;
     // The shadow light: the strongest of the band group's directional lights
     // pointing down, by their own colour and intensity, chosen once and kept
@@ -615,6 +617,12 @@ void VenueStage::shadowPass(double ms, const venue::CamPose& cam) {
         // direction]. Without this the band casts no shadow at all in the real
         // venues and looks pasted onto the stage. [GD07: owner 11-24.]
         dir = gfx::normalize(gfx::Vec3{0.0f, -0.92f, -0.40f});
+    }
+    // Development aid (card 24f): GD07_SHADOW_DIR="x,y,z" overrides the shadow direction
+    // (the original's default direction, 822B84B0, is UNKNOWN; see docs/spec/gd07_self_shadows.md).
+    if (const char* sd = SDL_getenv("GD07_SHADOW_DIR")) {
+        float x = 0, y = -1, z = 0;
+        if (std::sscanf(sd, "%f,%f,%f", &x, &y, &z) == 3 && x * x + y * y + z * z > 1e-6f) dir = gfx::normalize(gfx::Vec3{x, y, z});
     }
     // GH3's two cascades along the camera's view (the constants above). The
     // camera's near plane is the port's (0.05, VenueView::cameraGlobals) [I].
@@ -693,6 +701,32 @@ void VenueStage::shadowPass(double ms, const venue::CamPose& cam) {
                 std::snprintf(buf, sizeof buf, " c%d u %.3f v %.3f z %.5f", i, 0.5f + 0.5f * q[0] / q[3], 0.5f - 0.5f * q[1] / q[3], q[2] / q[3]);
                 where += buf;
             }
+            // Texel density on the member's chest in cascade 0 (the only map the
+            // character receivers read): texels per metre along world x / y / z.
+            venue::Vec3 chest;
+            if (band_->bonePos(e.model->member.object, qbkey::key("bone_chest"), chest)) {
+                auto uv = [&](float x, float y, float z, float& u, float& vv) {
+                    const gfx::Mat4& m = vpCascade[0];
+                    const float p[4] = {x, y, z, 1};
+                    float q[4];
+                    for (int r = 0; r < 4; ++r) q[r] = m.at(r, 0) * p[0] + m.at(r, 1) * p[1] + m.at(r, 2) * p[2] + m.at(r, 3) * p[3];
+                    u = 0.5f + 0.5f * q[0] / q[3], vv = 0.5f - 0.5f * q[1] / q[3];
+                };
+                float u0, v0, tpm[3];
+                uv(chest[0], chest[1], chest[2], u0, v0);
+                for (int a = 0; a < 3; ++a) {
+                    float d[3] = {chest[0], chest[1], chest[2]}, u1, v1;
+                    d[a] += 0.1f;
+                    uv(d[0], d[1], d[2], u1, v1);
+                    tpm[a] = std::sqrt((u1 - u0) * (u1 - u0) + (v1 - v0) * (v1 - v0)) * float(kCascadeSize[0]) / 0.1f;
+                }
+                const float camDist = std::sqrt((chest[0] - cam.pos[0]) * (chest[0] - cam.pos[0]) + (chest[1] - cam.pos[1]) * (chest[1] - cam.pos[1]) +
+                                                (chest[2] - cam.pos[2]) * (chest[2] - cam.pos[2]));
+                char buf[192];
+                std::snprintf(buf, sizeof buf, " | chest c0 uv %.3f %.3f texels/m x %.1f y %.1f z %.1f cam %.2f m fov %.1f", u0, v0, tpm[0], tpm[1], tpm[2],
+                              camDist, cam.fov);
+                where += buf;
+            }
             SDL_Log("shadow: slices %.2f %.2f %.2f, member at%s", slice[0], slice[1], slice[2], where.c_str());
         }
     view_->setShadow(s);
@@ -736,6 +770,12 @@ void VenueStage::draw(double ms) {
         device_->currentViewport(vx, vy, vw, vh);
         if (vh > 0) internalScale = float(internalHeight) / float(vh);
     }
+    // GD07_GPUPROF: each part's GPU time, named by the venue (render/device.h gpuMark).
+    static const bool gpuProf = SDL_getenv("GD07_GPUPROF") != nullptr;
+    auto mark = [&](const char* part) {
+        if (gpuProf && device_) device_->gpuMark((venue_ ? venue_->zone + ": " : std::string("venue: ")).append(part).c_str());
+    };
+    mark("fx begin");
     const bool fx = fxReady_ && fx_.begin(std::clamp(internalScale * (chain ? post.renderScale() : 1.0f), 0.25f, 4.0f));
     if (fx && chain) {
         if (!enh_) enh_ = std::make_unique<gfx::EnhancedFx>(*device_);
@@ -775,7 +815,30 @@ void VenueStage::draw(double ms) {
             }
         }
     }
+    // Development aid (card 53): GD07_CAM_FIXED=<x>,<y>,<z>,<yaw deg>,<pitch deg down>[,<fov>]: a fixed
+    // camera (yaw 180 looks along -z), for before/after captures of the same frame.
+    if (static const char* cf = SDL_getenv("GD07_CAM_FIXED"); cf) {
+        float x = 0, y = 0, z = 0, yaw = 0, pitch = 0, fov = 0;
+        if (std::sscanf(cf, "%f,%f,%f,%f,%f,%f", &x, &y, &z, &yaw, &pitch, &fov) >= 5) {
+            const float ya = yaw * 0.01745329f, pa = pitch * 0.01745329f;
+            const float cy = std::cos(ya * 0.5f), sy = std::sin(ya * 0.5f), cp = std::cos(pa * 0.5f), sp = std::sin(pa * 0.5f);
+            cam.pos = {x, y, z};
+            cam.rot = {cy * sp, sy * cp, -sy * sp, cy * cp};
+            if (fov > 0) cam.fov = fov;
+        }
+    }
+    mark("shadow maps");
     shadowPass(ms, cam);
+    // Card 53: the stageonly projectors' shadow masks (the band from each shadowed projector),
+    // read by their pools on the stage floor (VenueView::drawProjectors).
+    mark("projector masks");
+    if (band_ && view_) {
+        Band* band = band_.get();
+        view_->renderProjectorMasks(cam, ms, lights_, [&, band](const gh3shader::Globals& g) {
+            if (!SDL_getenv("GD07_SHADOW_NOCASTERS")) band->drawShadow(ms, g, *venue_, lightState_, lights_);  // development aid
+        });
+    }
+    mark("crowd cards");
     if (crowd_) {
         crowd_->render(ms, cam, *venue_, lightState_, lights_);
         // A CrowdOff shot: the crowd models off (their cards not drawn) [C script CameraCuts_StartCallback].
@@ -796,21 +859,31 @@ void VenueStage::draw(double ms) {
         Particles* pt = particles_.get();
         view_->setNodeMotion([pt, ms](uint32_t node, gfx::Mat4& d) { return pt->nodeMotion(node, ms, d); });
     }
+    mark("scene");
     view_->draw(cam, lightState_, lights_);
+    mark("band");
     if (band_) band_->draw(ms, cam, *venue_, lightState_, lights_);
+    mark("peds");
     if (peds_) peds_->draw(ms, cam, *venue_, lightState_, lights_, particles_.get());
     static const bool noProjectors = SDL_getenv("GD07_NO_PROJECTORS") != nullptr;  // development aid: compare without them
+    mark("projectors");
     if (!noProjectors) view_->drawProjectors(cam, lights_);
+    mark("volumes 3D");
     view_->drawVolumes(cam, lights_);
+    mark("depth snapshot");
     // The scene's depth once (the volumes and particles write none).
     const gfx::TextureId sceneDepth = fx ? fx_.depthSnapshot() : gfx::TextureId{};
+    mark("volumes 2D");
     view_->drawVolumes2D(cam, lights_, sceneDepth);
+    mark("raytraced beams");
     static const bool noRays = SDL_getenv("GD07_NO_RAYTRACE") != nullptr;  // development aid: compare without the `volume` beams
     if (fx && !noRays && view_->hasRaytraced()) view_->drawRaytraced(cam, lights_, sceneDepth);
+    mark("spotlight/godray/pushback");
     view_->drawSpotlight(cam, lightState_, lights_);   // spotlightreceiver: pass 14, over the beams [C 8242AB78]
     view_->drawGodrayExtra(cam, lightState_, lights_); // godray: pass 15, with the beams [C 8242AB78]
     view_->drawGodray(cam, lightState_, lights_);      // the godrayonly meshes: pass 16, with the beams [C 8242AB78]
     view_->drawPushback(cam, lightState_, lights_);    // the pushback pass: after the volumes [C 82431B38]
+    mark("particles");
     if (particles_) {
         VenueView* vv = view_.get();
         const auto* ls = &lightState_;
@@ -822,6 +895,7 @@ void VenueStage::draw(double ms) {
     }
     // gd02's extras (EnhancedLights) work in GH2's space (z up, ~44 units a
     // metre): the band's feet and the camera mapped there, and back by the matrix [I].
+    mark("bolts/extras");
     constexpr float kU = 44.0f;
     auto to02 = [](const venue::Vec3& p, float k) { return gfx::Vec3{p[0] * k, p[2] * k, p[1] * k}; };
     auto lightsView = [&] {
@@ -855,6 +929,7 @@ void VenueStage::draw(double ms) {
         if (!extras_) extras_ = std::make_unique<gfx::EnhancedLights>(*device_);
         extras_->draw(extras, feet, lv, false, float(ms / 1000.0));
     }
+    mark("screen fx (fx end)");
     if (fx) {
         // venue_DOF: the shot's dof (a DOF_*_tod_manager's screen_FX[0]), else
         // DOF_Off_TOD_Manager's, set when the cut starts [C CameraCuts_StartCallback].
@@ -925,4 +1000,5 @@ void VenueStage::draw(double ms) {
         }
         if (!chained) fx_.end(p, {}, glow);
     }
+    mark("after the venue (highway, HUD, UI)");
 }

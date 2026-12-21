@@ -73,6 +73,8 @@ public:
 
     // The last frame drawn, before end() presents it; for screenshots.
     SDL_Surface* readPixels();
+    // GD07_PRESENT_CAPTURE: the next present saved as the window gets it.
+    void capturePresent(const std::string& path);
 
     gfx::Renderer& renderer() { return renderer_; }
     // Draws what is batched so far (call before drawing 3D in between).

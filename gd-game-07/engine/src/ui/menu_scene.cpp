@@ -5,6 +5,7 @@
 #include <SDL3/SDL_log.h>
 
 #include <algorithm>
+#include <cctype>
 #include <cstdio>
 #include <cstdlib>
 #include <chrono>
@@ -19,6 +20,7 @@
 #include "render/gh3_shader.h"
 #include "render/hitch.h"
 #include "render/renderer.h"
+#include "render/texture_cache.h"
 #include "render/venue_stage.h"
 #include "render/venue_view.h"
 #include "script/globals.h"
@@ -73,6 +75,7 @@ const qb::Value* field(const qb::Struct& p, uint32_t name) {
 
 MenuScene::MenuScene(const Disc& disc, Globals& globals, qs::Vm& vm, ui::UiSystem& ui) : disc_(disc), globals_(globals), vm_(vm), ui_(ui) {
     ui_.pointerToViewport = [this](uint32_t vp, float x, float y, float& vx, float& vy) { return pointerToViewport(vp, x, y, vx, vy); };
+    ui_.pointerToPoster = [this](float x, float y) { return posterAt(x, y); };
     objects_ = std::make_unique<MenuObjects>(disc_, globals_, vm_, [this](uint32_t name, venue::Vec3& pos, venue::Quat& rot) {
         const venue::Node* n = ensureVenue() ? venue_->node(name) : nullptr;
         if (!n) return false;
@@ -83,6 +86,7 @@ MenuScene::MenuScene(const Disc& disc, Globals& globals, qs::Vm& vm, ui::UiSyste
 
 MenuScene::~MenuScene() {
     ui_.pointerToViewport = nullptr;
+    ui_.pointerToPoster = nullptr;
     dropPending();
     for (auto& [f, v] : discard_) f.wait();
     releaseGpu();
@@ -101,14 +105,27 @@ void MenuScene::releaseGpu() {
 
 // The characters' dynamic shadow: as VenueStage::shadowPass (the same
 // light-space box, 1024 x 1024 depth map, bias and intensity [I there]),
-// from SetShadowDirFromLight's light, else the strongest band-group
-// directional light pointing down [I].
+// from SetShadowDirFromLight's light, else the characters' key light: the
+// band-group directional light lightObject puts in their key slot (its box
+// holds them; the highest luminance x intensity), the light whose
+// contribution the receivers' shadow darkens [I: the receivers' key light
+// carries the shadow term (c162.w, gh3shader::lightObject)]. The menus'
+// zone (z_soundcheck) never calls SetShadowDirFromLight, and the old pick
+// (the strongest band directional pointing down anywhere in the zone) was
+// the drum kit's backlight GFX_FX_CADBackLIght_01 at x 12 m, nearly straight
+// down: the rocker's head and hair shadowed his own front, lit by
+// Char_Select_Direct_Front_01 / Char_Edit_Direct_Front_01, to about half of
+// the original's brightness (card 11). GD07_MENU_SHADOW_LEGACY=1: the old pick.
 void MenuScene::shadowPass(gfx::RenderDevice& dev) {
-    view_->setShadow({}, gfx::Mat4{}, 1024, 0.35f);
-    objects_->setShadow({}, gfx::Mat4{}, 1024, 0.35f);
+    view_->setShadow(gh3shader::DynamicShadow{});
+    objects_->setShadow(gh3shader::DynamicShadow{});
+    // WT never draws a directional/cascade shadow (shadow algorithm None at boot; spec card 52). Select Your
+    // Rocker's only shadow is a light-housing projector, near-invisible (+0.5/255). GD07_CASCADE_SHADOW_LEGACY=1: on.
+    if (!gh3shader::cascadeShadowEnabled()) return;
     venue::Vec3 centre;
     if (!shadow_ || !objects_->centre(centre)) return;
     const venue::Venue& v = *venue_;
+    static const bool legacy = SDL_getenv("GD07_MENU_SHADOW_LEGACY") != nullptr;
     int best = -1;
     float bestPower = 0;
     for (size_t i = 0; i < v.lights.size() && i < lightState_.size(); ++i) {
@@ -117,9 +134,21 @@ void MenuScene::shadowPass(gfx::RenderDevice& dev) {
             if (l.name == objects_->shadowLight) best = int(i);
             continue;
         }
-        if (l.type != venue::LightType::Directional || l.group != K("band") || l.dir[1] > -0.2f || !l.createdAtStart) continue;
+        if (l.type != venue::LightType::Directional || !gh3shader::groupLights(l.group, K("band"))) continue;
+        if (!l.createdAtStart && !(l.createdOn && lights_.flag(l.createdOn))) continue;
         const venue::LightState& st = lightState_[i];
-        const float pw = st.intensity * (st.color[0] + st.color[1] + st.color[2]);
+        if (st.intensity <= 0) continue;
+        float pw;
+        if (legacy) {
+            if (l.group != K("band") || l.dir[1] > -0.2f || !l.createdAtStart) continue;
+            pw = st.intensity * (st.color[0] + st.color[1] + st.color[2]);
+        } else {
+            // lightObject's candidate rule (the box holds the point, or dynamic) and rank.
+            if (!l.dynamic && (std::fabs(centre[0] - l.boxCenter[0]) > l.boxHalf[0] || std::fabs(centre[1] - l.boxCenter[1]) > l.boxHalf[1] ||
+                               std::fabs(centre[2] - l.boxCenter[2]) > l.boxHalf[2]))
+                continue;
+            pw = (st.color[0] * 0.299f + st.color[1] * 0.587f + st.color[2] * 0.114f) * st.intensity * (l.shadowLight ? 50000.0f : 1.0f);
+        }
         if (pw > bestPower) bestPower = pw, best = int(i);
     }
     static const bool log = SDL_getenv("GD07_SHADOW_LOG") != nullptr;  // development aid
@@ -168,8 +197,11 @@ void MenuScene::shadowPass(gfx::RenderDevice& dev) {
     gfx::Mat4 bias;
     bias.at(2, 3) = -0.04f / depth;
     const gfx::Mat4 recv = bias * vp;
-    view_->setShadow(dev.targetDepth(shadow_), recv, 1024, 0.35f);
-    objects_->setShadow(dev.targetDepth(shadow_), recv, 1024, 0.35f);
+    gh3shader::DynamicShadow s = gh3shader::DynamicShadow::single(dev.targetDepth(shadow_), recv, 1024, 0.35f);
+    // c140 g_shadowDirWorldSpace: towards the shadow's light (as VenueStage::shadowPass).
+    if (!legacy) s.dirToLight[0] = -f[0], s.dirToLight[1] = -f[1], s.dirToLight[2] = -f[2];
+    view_->setShadow(s);
+    objects_->setShadow(s);
 }
 
 // A camera pose: pos, Quat (x, y, z; w >= 0) and FOV, LockTo world
@@ -199,6 +231,17 @@ bool MenuScene::readPose(const void* params, Pose& out) {
     if (const qb::Value* l = field(p, K("lockto")); l && (l->type == qb::Type::Key || l->type == qb::Type::KeyPtr) && l->key != K("world"))
         out.lockTo = l->key;
     if (const qb::Value* b = field(p, K("locktobone")); b && (b->type == qb::Type::Key || b->type == qb::Type::KeyPtr)) out.bone = b->key;
+    // lookat <object> [lookatbone <bone>]: the camera turns to that point
+    // (the Create-a-Rocker head cameras: the rocker's Bone_Neck), its
+    // screenoffset placing it off-centre [C data: menu_cameras.qb
+    // ui_customize_character_head_camera; auditA car_head0: the neck at
+    // (0.6, 0.83) of the screen]. GD07_CAS_UI_LEGACY=1: ignored.
+    out.lookAt = out.lookBone = 0;
+    if (!SDL_getenv("GD07_CAS_UI_LEGACY")) {
+        if (const qb::Value* l = field(p, K("lookat")); l && (l->type == qb::Type::Key || l->type == qb::Type::KeyPtr) && l->key != K("world"))
+            out.lookAt = l->key;
+        if (const qb::Value* b = field(p, K("lookatbone")); b && (b->type == qb::Type::Key || b->type == qb::Type::KeyPtr)) out.lookBone = b->key;
+    }
     // screenoffset: an asymmetric-frustum lens shift (x right, y down, in
     // half-screens) that pushes the look-at off-centre so the band sits
     // low-left and the menu list upper-right (ref 01_main_menu.png). The port
@@ -220,16 +263,62 @@ void MenuScene::setSuspended(bool on) { objects_->setSuspended(on); }
 // A pose in the world: one locked to an object follows its (bone's) frame
 // [I: as the songs' LockTo, render/venue_camera.cpp].
 MenuScene::Pose MenuScene::world(const Pose& p) {
-    if (!p.lockTo) return p;
+    if (!p.lockTo && !p.lookAt) return p;
+    Pose w = p;
+    w.lockTo = w.bone = w.lookAt = w.lookBone = 0;
     venue::Vec3 fp;
     venue::Quat fr;
-    if (!objects_->frame(p.lockTo, p.bone, fp, fr)) return p;
-    Pose w = p;
-    w.lockTo = w.bone = 0;
-    const venue::Vec3 r = venue::rotate(fr, p.pos);
-    w.pos = {fp[0] + r[0], fp[1] + r[1], fp[2] + r[2]};
-    w.rot = venue::mul(fr, p.rot);
+    if (p.lockTo) {
+        if (!objects_->frame(objectOf(p.lockTo), p.bone, fp, fr)) return p;
+        const venue::Vec3 r = venue::rotate(fr, p.pos);
+        w.pos = {fp[0] + r[0], fp[1] + r[1], fp[2] + r[2]};
+        w.rot = venue::mul(fr, p.rot);
+    }
+    // lookat: the camera turns (the least turn from its authored rotation)
+    // so the bone lands at screenoffset (x right, y down, half-screens; the
+    // FOV horizontal, 16:9), as the songs' cameras frame a member
+    // (render/venue_camera.cpp CameraDirector::aim) [I]; the offset is then
+    // spent, not also a lens shift.
+    if (p.lookAt && objects_->frame(objectOf(p.lookAt), p.lookBone, fp, fr)) {
+        const float th = std::tan(w.fov * 0.5f * 3.14159265f / 180.0f), tv = th / (16.0f / 9.0f);
+        auto norm = [](venue::Vec3 v) {
+            const float l = std::sqrt(v[0] * v[0] + v[1] * v[1] + v[2] * v[2]);
+            return l > 1e-9f ? venue::Vec3{v[0] / l, v[1] / l, v[2] / l} : v;
+        };
+        const venue::Vec3 a = norm(venue::rotate(w.rot, {-p.screenOffset[0] * th, -p.screenOffset[1] * tv, 1.0f}));
+        const venue::Vec3 b = norm({fp[0] - w.pos[0], fp[1] - w.pos[1], fp[2] - w.pos[2]});
+        const float d = a[0] * b[0] + a[1] * b[1] + a[2] * b[2];
+        if (d > -0.99f) {
+            venue::Quat r{a[1] * b[2] - a[2] * b[1], a[2] * b[0] - a[0] * b[2], a[0] * b[1] - a[1] * b[0], 1 + d};
+            const float n = std::sqrt(r[0] * r[0] + r[1] * r[1] + r[2] * r[2] + r[3] * r[3]);
+            for (float& x : r) x /= n;
+            w.rot = venue::mul(r, w.rot);
+            w.screenOffset[0] = w.screenOffset[1] = 0;
+        }
+    }
     return w;
+}
+
+// A camera's LockTo / lookat name: an object, or a global naming one
+// (`LockTo = <cas_current_player_name>`, whose value cas_player1 is an
+// AssignAlias of the rocker's object) [C scripts cas_gh.qb,
+// cas_build_queue.qb]. GD07_CAS_UI_LEGACY=1: the name as given.
+uint32_t MenuScene::objectOf(uint32_t name) {
+    static const bool legacy = SDL_getenv("GD07_CAS_UI_LEGACY") != nullptr;
+    if (legacy) return name;
+    venue::Vec3 p;
+    venue::Quat r;
+    for (int i = 0; i < 4; ++i) {
+        if (objects_->frame(name, 0, p, r)) return name;
+        if (const qb::Value* g = vm_.global(name); g && (g->type == qb::Type::Key || g->type == qb::Type::KeyPtr) && g->key != name) {
+            name = g->key;
+            continue;
+        }
+        const uint32_t a = ui_.aliasOf(name);
+        if (a == name) break;
+        name = a;
+    }
+    return name;
 }
 
 bool MenuScene::ensureVenue(bool wait) {
@@ -332,10 +421,21 @@ void MenuScene::addNatives() {
                 const venue::Vec3 c = cur();
                 moves_[obj] = NodeMove{c, c, t, 0};
             } else if (method == K("Obj_WaitMove")) {
-                run.waitFor = [this, obj] {
+                auto done = [this, obj] {
                     auto it = moves_.find(obj);
                     return it == moves_.end() || it->second.dur <= 0 || clockMs_ >= it->second.m0 + it->second.dur;
                 };
+                // A move already over (z_soundcheck_Move_restart's untimed
+                // obj_movetorelpos: at once) does not hold the script a frame:
+                // the restart's ten moves land together, so the crowd boards
+                // and the band cut-outs are already down when the intro's
+                // fader opens (#267) [I]. GD07_MENU_INTRO_FIRSTFRAME_LEGACY=1:
+                // a frame each.
+                static const bool waitLegacy = [] {
+                    const char* e = SDL_getenv("GD07_MENU_INTRO_FIRSTFRAME_LEGACY");
+                    return e && *e == '1';
+                }();
+                if (waitLegacy || !done()) run.waitFor = done;
             } else if (method == K("obj_locktoobject")) {
                 if (const qb::Value* o = Vm::param(p, K("objectname")); o && (o->type == qb::Type::Key || o->type == qb::Type::KeyPtr))
                     locks_[obj] = o->key;
@@ -434,6 +534,25 @@ void MenuScene::addNatives() {
             return true;
         });
     }
+    // ReplaceTexture {src = <.img> dest_tex_dict_assetname dest_tex_dict_assetcontext
+    // dest_tex_dict_texturename}: the zone's texture shows the picture instead.
+    // The gig board's posters (z_board_room's Gig_poster_small_NN.dds) get each
+    // tier's poster art this way, else they drew as their blank placeholder
+    // cards [C script replace_texture_on_gig_posters; card 13]. The other form
+    // (src_tex_dict_*: the band logo onto a venue dictionary) is not done here.
+    // GD07_POSTER_LEGACY=1: no replacement (the blank cards).
+    static const bool posterLegacy = [] { const char* v = SDL_getenv("GD07_POSTER_LEGACY"); return v && *v && *v != '0'; }();
+    if (!posterLegacy)
+        vm_.addNative("ReplaceTexture", [this](Vm&, ScriptRun&, qb::Struct& p) {
+            const qb::Value* src = Vm::param(p, K("src"));
+            const qb::Value* dst = Vm::param(p, K("dest_tex_dict_texturename"));
+            if (!src || !dst || !src->key || !dst->key) return true;
+            replaced_[dst->key] = src->key;
+            if (SDL_getenv("GD07_SCENELOG"))
+                SDL_Log("menu scene: ReplaceTexture %s <- %s%s", qbkey::name(dst->key).c_str(), qbkey::name(src->key).c_str(),
+                        ui_.textures().find(src->key) ? "" : " (picture not loaded)");
+            return true;
+        });
     // EnableLightGroup / DisableLightGroup {name = group}: the store's
     // Guitar_Center_Band lights on the shadow character (monitor_store_shadow_character) [C scripts].
     vm_.addNative("EnableLightGroup", [this](Vm&, ScriptRun&, qb::Struct& p) {
@@ -450,7 +569,13 @@ void MenuScene::addNatives() {
     // in-game cameras) are not drawn here.
     vm_.addNative("PlayIGCCam", [this](Vm& v, ScriptRun&, qb::Struct& p) {
         const qb::Value* vp = Vm::param(p, K("viewport"));
-        if (!vp || vp->key != K("bg_viewport")) return true;
+        if (!vp || vp->key != K("bg_viewport")) {
+            // Another viewport's camera (a song's cut): played for its time
+            // (CamAnimFinished), not drawn here [I].
+            if (const qb::Value* nm = Vm::param(p, K("name")))
+                otherCams_[nm->key] = clockMs_ + Vm::number(Vm::param(p, K("time")), 0) * 1000.0;
+            return true;
+        }
         // guitar_startup's dummy_cam_bg only gives the boot's empty viewport
         // a camera: nothing of the zone shows before a menu asks [I].
         if (const qb::Value* nm = Vm::param(p, K("name")); nm && nm->key == K("dummy_cam_bg")) return true;
@@ -469,6 +594,7 @@ void MenuScene::addNatives() {
         playing_ = true;
         static const bool camLegacy = SDL_getenv("GD07_IGCCAM_LEGACY") != nullptr;
         camName_ = Vm::param(p, K("name")) ? Vm::param(p, K("name"))->key : 0;
+        camAlive_ = true;
         if (const qb::Value* cs = Vm::param(p, K("controlscript")); cs && (cs->type == qb::Type::Key || cs->type == qb::Type::KeyPtr)) {
             controlRun_ = v.spawn(cs->key, qb::Struct{});
             // The control script's first pose at once (the music studio's
@@ -479,7 +605,19 @@ void MenuScene::addNatives() {
     });
     // ccam_domorph {<pose> [time] [motion]}: the camera moves to the pose
     // (at once without a time).
-    vm_.addNative("ccam_domorph", [this](Vm&, ScriptRun&, qb::Struct& p) {
+    vm_.addNative("ccam_domorph", [this](Vm&, ScriptRun& run, qb::Struct& args) {
+        // A bare `ccam_domorph` (no parameters) morphs to the calling script's
+        // own parameters: CameraCuts_HandCam_MenuTransition is called with the
+        // menu camera's pose (Pos Quat FOV time motion LockTo) and passes none
+        // on. Without it every hand-cam menu camera (the Create-a-Rocker
+        // screens' ui_customize_character_body_camera, the rocker select)
+        // never moved and the CAS screens kept the main-menu framing [I: the
+        // locals hold exactly the pose the standard control script passes as
+        // `{<...>}`]. GD07_DOMORPH_ARGS_LEGACY=1: no pose.
+        static const bool argsLegacy = SDL_getenv("GD07_DOMORPH_ARGS_LEGACY") != nullptr;
+        qb::Struct own;
+        if (args.items.empty() && !argsLegacy && !run.frames.empty() && run.frames.back().locals) own = *run.frames.back().locals;
+        qb::Struct& p = args.items.empty() && !argsLegacy ? own : args;
         Pose target;
         const bool ok = readPose(&p, target);
         if (SDL_getenv("GD07_SCENELOG")) {
@@ -514,9 +652,32 @@ void MenuScene::addNatives() {
         // {name = <cam>}: only that camera's (another name leaves the current
         // one running) [I] (GD07 bug pass). GD07_IGCCAM_LEGACY=1: any.
         static const bool camLegacy = SDL_getenv("GD07_IGCCAM_LEGACY") != nullptr;
-        if (const qb::Value* nm = Vm::param(p, K("name")); !camLegacy && nm && camName_ && nm->key != camName_) return true;
+        const qb::Value* nm = Vm::param(p, K("name"));
+        if (nm) otherCams_.erase(nm->key);
+        else otherCams_.clear();
+        if (!camLegacy && nm && camName_ && nm->key != camName_) return true;
         if (SDL_getenv("GD07_SCENELOG")) SDL_Log("menu scene: KillCamAnim");
         if (controlRun_) v.kill(controlRun_), controlRun_ = 0;
+        camAlive_ = false;
+        return true;
+    });
+    // CamAnimFinished {name}: no camera animation of that name is playing,
+    // also when none was started (spec gd07_missing_natives 7). The menu
+    // camera plays while its control script runs or its move is under way,
+    // until KillCamAnim or the next PlayIGCCam; another viewport's for its
+    // time [I].
+    vm_.addNative("CamAnimFinished", [this](Vm& v, ScriptRun&, qb::Struct& p) {
+        const qb::Value* nm = Vm::param(p, K("name"));
+        const uint32_t name = nm ? nm->key : camName_;
+        if (SDL_getenv("GD07_SCENELOG"))
+            SDL_Log("menu scene: CamAnimFinished %s (current %s alive %d t %.0f/%.0f control %u)", name ? qbkey::name(name).c_str() : "-",
+                    camName_ ? qbkey::name(camName_).c_str() : "-", int(camAlive_), t_, duration_, controlRun_);
+        if (camAlive_ && name && name == camName_) {
+            if (t_ < duration_) return false;
+            for (const auto& r : v.runs())
+                if (r->id == controlRun_ && controlRun_ && !r->finished) return false;
+        }
+        if (auto it = otherCams_.find(name); it != otherCams_.end() && clockMs_ < it->second) return false;
         return true;
     });
 }
@@ -558,6 +719,37 @@ bool MenuScene::pointerToViewport(uint32_t viewport, float x, float y, float& vx
     return false;
 }
 
+int MenuScene::posterAt(float x, float y) {
+    // The gig board's posters (#265): each poster mesh draws its slot's
+    // texture, Gig_poster_small_NN (the ones replace_texture_on_gig_posters
+    // gave art), NN the slot menu_gp_current_selection counts in; a slot is
+    // on the board when gigposter_creation_numbers[NN - 1] names a gig
+    // [C scripts replace_texture_on_gig_posters, gig_posters_choose_next].
+    // The pick is the mesh itself under the current camera (its drawn rect).
+    if (!view_ || !playing_) return 0;
+    const Pose p = pose();
+    const venue::CamPose cam{p.pos, p.rot, p.fov};
+    const qb::Value* gigs = vm_.global(K("gigposter_creation_numbers"));
+    int best = 0;
+    float bestD = 1e30f;
+    for (const auto& [dest, src] : replaced_) {
+        (void)src;
+        std::string n = qbkey::name(dest);
+        for (char& ch : n) ch = char(std::tolower(static_cast<unsigned char>(ch)));
+        const size_t at = n.find("gig_poster_small_");
+        if (at == std::string::npos) continue;
+        const int slot = std::atoi(n.c_str() + at + 17);
+        if (slot <= 0) continue;
+        if (gigs && gigs->arr && (size_t(slot) > gigs->arr->values.size() || qs::Vm::number(&gigs->arr->values[size_t(slot - 1)], 0) == 0)) continue;
+        float u = 0, v = 0;
+        if (!view_->pickTexture(dest, cam, x, y, u, v)) continue;
+        // Overlapping posters: the one hit nearer its middle.
+        const float d = (u - 0.5f) * (u - 0.5f) + (v - 0.5f) * (v - 0.5f);
+        if (d < bestD) bestD = d, best = slot;
+    }
+    return best;
+}
+
 void MenuScene::drawUiViewports(Canvas& c, gfx::RenderDevice& dev) {
     // Each texture override: its viewport's windows drawn into a 1280 x 720
     // target (transparent where nothing is drawn [I: the viewport's clear]),
@@ -597,6 +789,13 @@ void MenuScene::drawUiViewports(Canvas& c, gfx::RenderDevice& dev) {
     }
     for (auto& [tex, t] : uiTargets_)
         if (!live.count(tex)) view_->setOverride(tex, gfx::TextureId{});
+}
+
+void MenuScene::applyReplacedTextures() {
+    // Each frame (a new view of the zone starts without them); a picture not
+    // loaded yet (its pak still on its way) keeps the zone's own texture.
+    for (const auto& [dest, src] : replaced_)
+        if (!uiTargets_.count(dest)) view_->setOverride(dest, ui_.textures().find(src));
 }
 
 void MenuScene::update(double dtMs) {
@@ -724,6 +923,7 @@ void MenuScene::draw(Canvas& c) {
     gfx::RenderDevice& dev = c.renderer().device();
     objects_->prepareFrame(dev);
     drawUiViewports(c, dev);
+    applyReplacedTextures();
     shadowPass(dev);
     const bool fx = fxReady_ && fx_.begin();
     VenueView::jitterX = VenueView::jitterY = 0;  // a song's Enhanced TAA jitter (statics)
@@ -735,9 +935,91 @@ void MenuScene::draw(Canvas& c) {
     // (GW-002 / GW-003). GD07_MENU_FRAMING_LEGACY=1 keeps the old (dropped) path.
     static const bool framingLegacy = SDL_getenv("GD07_MENU_FRAMING_LEGACY") && SDL_getenv("GD07_MENU_FRAMING_LEGACY")[0] == '1';
     VenueView::lensShiftX = framingLegacy ? 0.0f : p.screenOffset[0];
+    // Development aid (card 37): GD07_MENU_PROBE_SHIFT=<ndc> slides the venue picture sideways
+    // (lens shift), to see what the menu panels cover.
+    if (const char* ps = SDL_getenv("GD07_MENU_PROBE_SHIFT")) VenueView::lensShiftX += float(std::atof(ps));
+    // Development aid (card 37): GD07_MENU_PROBE=1 logs, every ~2 s, the camera and every venue
+    // light / housing that projects into the frame (screen 0..1, distance, this frame's colour).
+    if (static const bool probe = SDL_getenv("GD07_MENU_PROBE") != nullptr; probe) {
+        static double lastProbe = -1e9;
+        if (clockMs_ - lastProbe > 2000) {
+            lastProbe = clockMs_;
+            const venue::Vec3 fwd = venue::rotate(cam.rot, {0, 0, 1}), up = venue::rotate(cam.rot, {0, 1, 0}), right = venue::rotate(cam.rot, {-1, 0, 0});
+            const float sx = 1.0f / std::tan(cam.fov * 3.14159265f / 360.0f), sy = sx * 16.0f / 9.0f;
+            SDL_Log("probe: cam pos %.2f %.2f %.2f fwd %.2f %.2f %.2f fov %.1f shift %.2f mood %s snapshot %s changes %d", cam.pos[0], cam.pos[1], cam.pos[2], fwd[0], fwd[1], fwd[2], cam.fov,
+                    p.screenOffset[0], qbkey::name(lights_.mood()).c_str(), qbkey::name(lights_.snapshot()).c_str(), lights_.snapshotChanges());
+            auto proj = [&](const venue::Vec3& w, float& u, float& v, float& z) {
+                const venue::Vec3 d{w[0] - cam.pos[0], w[1] - cam.pos[1], w[2] - cam.pos[2]};
+                z = d[0] * fwd[0] + d[1] * fwd[1] + d[2] * fwd[2];
+                if (z <= 0.05f) return false;
+                u = 0.5f + 0.5f * (sx * (d[0] * right[0] + d[1] * right[1] + d[2] * right[2]) / z + p.screenOffset[0]);
+                v = 0.5f - 0.5f * sy * (d[0] * up[0] + d[1] * up[1] + d[2] * up[2]) / z;
+                return u > -0.2f && u < 1.2f && v > -0.2f && v < 1.2f;
+            };
+            for (size_t i = 0; i < venue_->lights.size() && i < lightState_.size(); ++i) {
+                const venue::Light& l = venue_->lights[i];
+                float u, v, z;
+                if (!proj(l.pos, u, v, z)) continue;
+                const venue::LightState& s = lightState_[i];
+                SDL_Log("probe: light %-40s grp %-10s t%d uv %.2f %.2f z %.1f col %.2f %.2f %.2f i %.2f atten %.1f-%.1f on %d", qbkey::name(l.name).c_str(),
+                        qbkey::name(l.group).c_str(), int(l.type), u, v, z, s.color[0], s.color[1], s.color[2], s.intensity, s.attenStart, s.attenEnd,
+                        int(l.createdAtStart || (l.createdOn && lights_.flag(l.createdOn))));
+            }
+            static const std::string probeNode = SDL_getenv("GD07_MENU_PROBE_NODE") ? SDL_getenv("GD07_MENU_PROBE_NODE") : "ColorScroll";
+            for (const venue::Node& n : venue_->nodes) {
+                const std::string nn = qbkey::name(n.name);
+                if (nn.find(probeNode) == std::string::npos) continue;
+                float u = 0, v = 0, z = 0;
+                venue::Vec3 np = n.pos, dm{};
+                if (nodeDelta(n.name, dm)) np = {np[0] + dm[0], np[1] + dm[1], np[2] + dm[2]};  // moved (obj_movetopos ...)
+                const bool in = proj(np, u, v, z);
+                SDL_Log("probe: node %s pos %.2f %.2f %.2f uv %.2f %.2f z %.1f in %d", nn.c_str(), np[0], np[1], np[2], u, v, z, int(in));
+            }
+            for (const venue::Node& n : venue_->nodes) {
+                if (!n.st || !n.st->find(K("lightvolumetype"))) continue;
+                venue::HousingState h;
+                const bool hs = lights_.housing(n.name, clockMs_, h);
+                const venue::Vec3 np = hs ? h.pos : n.pos;
+                const float dc = std::sqrt((np[0] - cam.pos[0]) * (np[0] - cam.pos[0]) + (np[1] - cam.pos[1]) * (np[1] - cam.pos[1]) + (np[2] - cam.pos[2]) * (np[2] - cam.pos[2]));
+                if (dc < 12.0f) {  // card 50: every housing near the camera, in frame or not
+                    const qb::Value* lvt = n.st->find(K("lightvolumetype"));
+                    SDL_Log("probe: near housing %-40s type %s state %d dist %.1f pos %.2f %.2f %.2f vol %.2f %.2f %.2f dens %.2f range %.1f r %.2f %.2f on %d createdOn %s",
+                            qbkey::name(n.name).c_str(), lvt ? qbkey::name(lvt->key).c_str() : "-", int(hs), dc, np[0], np[1], np[2], h.volumeColor[0], h.volumeColor[1],
+                            h.volumeColor[2], h.density, h.range, h.startRadius, h.endRadius, int(n.createdAtStart || (n.createdOn && lights_.flag(n.createdOn))),
+                            n.createdOn ? qbkey::name(n.createdOn).c_str() : "-");
+                    if (hs) {
+                        const venue::Vec3 az = venue::rotate(h.rot, {0, 0, 1});
+                        float su = 0, sv = 0, sz = 0, eu = 0, ev = 0, ez = 0;
+                        proj(h.pos, su, sv, sz);
+                        proj({h.pos[0] - az[0] * h.range, h.pos[1] - az[1] * h.range, h.pos[2] - az[2] * h.range}, eu, ev, ez);
+                        SDL_Log("probe:   dir %.2f %.2f %.2f start uv %.2f %.2f z %.2f end uv %.2f %.2f z %.2f", -az[0], -az[1], -az[2], su, sv, sz, eu, ev, ez);
+                    }
+                }
+                if (!hs) continue;
+                float u, v, z;
+                if (!proj(h.pos, u, v, z)) continue;
+                const qb::Value* lvt = n.st->find(K("lightvolumetype"));
+                const qb::Value* pjt = n.st->find(K("projectortype"));
+                const qb::Value* mdl = n.st->find(K("Model"));
+                const venue::Vec3 az = venue::rotate(h.rot, {0, 0, 1});
+                float eu = 0, ev = 0, ez = 0;
+                const bool endIn = proj({h.pos[0] - az[0] * h.range, h.pos[1] - az[1] * h.range, h.pos[2] - az[2] * h.range}, eu, ev, ez);
+                SDL_Log("probe: housing type %s proj %s model %d beam end uv %.2f %.2f z %.1f (%d) radii %.2f %.2f", lvt ? qbkey::name(lvt->key).c_str() : "-",
+                        pjt ? qbkey::name(pjt->key).c_str() : "-", mdl ? 1 : 0, eu, ev, ez, int(endIn), h.startRadius, h.endRadius);
+                SDL_Log("probe: housing %-40s uv %.2f %.2f z %.1f vol %.2f %.2f %.2f proj %.2f %.2f %.2f density %.2f range %.1f on %d", qbkey::name(n.name).c_str(), u, v, z,
+                        h.volumeColor[0], h.volumeColor[1], h.volumeColor[2], h.projectorColor[0], h.projectorColor[1], h.projectorColor[2], h.density, h.range,
+                        int(n.createdAtStart || (n.createdOn && lights_.flag(n.createdOn))));
+            }
+        }
+    }
     view_->setTime(clockMs_ / 1000.0);
+    // GD07_MENU_GLOW_LEGACY=1: the bloom's material filter pass over the scene's depth, as before card 37.
+    static const bool glowLegacy = [] {
+        const char* v = SDL_getenv("GD07_MENU_GLOW_LEGACY");
+        return v && *v && *v != '0';
+    }();
     view_->draw(cam, lightState_, lights_);
-    objects_->draw(dev, cam, *venue_, lightState_, lights_);
+    objects_->draw(dev, cam, *venue_, lightState_, lights_, /*keep*/ fx && !glowLegacy);  // drawn again into the glow pass's depth
     // The venue's volumetric lighting, after the scene so it reads the real depth: projector wash,
     // 3D cones, then (needing the depth snapshot) the raytraced beams and the 2D haze, then the
     // godray/spotlight re-draws. The 2D haze is z_soundcheck's big coloured stage wash and the white
@@ -750,7 +1032,10 @@ void MenuScene::draw(Canvas& c) {
     if (!noProjectors) view_->drawProjectors(cam, lights_);
     view_->drawVolumes(cam, lights_);
     const gfx::TextureId sceneDepth = fx ? fx_.depthSnapshot() : gfx::TextureId{};
-    if (fx && !noRays && rayScale > 0 && view_->hasRaytraced()) view_->drawRaytraced(cam, lights_, sceneDepth, rayScale);
+    // The volume3d cones (card 50: the pink one over the rocker on Select Your Rocker) at their
+    // own scale, not the main menu's `volume` beam scale. GD07_MENU_VOL3D_SCALE tunes.
+    static const float vol3dScale = SDL_getenv("GD07_MENU_VOL3D_SCALE") ? float(std::atof(SDL_getenv("GD07_MENU_VOL3D_SCALE"))) : 1.0f;
+    if (fx && !noRays && (rayScale > 0 || vol3dScale > 0) && view_->hasRaytraced()) view_->drawRaytraced(cam, lights_, sceneDepth, rayScale, vol3dScale);
     view_->drawVolumes2D(cam, lights_, sceneDepth, vol2dScale);
     view_->drawGodrayExtra(cam, lightState_, lights_);
     view_->drawGodray(cam, lightState_, lights_);
@@ -791,7 +1076,16 @@ void MenuScene::draw(Canvas& c) {
             }
             if (!base.empty() && base != "none" && base != "null") {
                 const std::string cam = "ui_" + base + "_camera";
-                if (const qb::Value* cs = globals_.find(qbkey::key(cam.c_str())); cs && cs->st)
+                const qb::Value* cs = globals_.find(qbkey::key(cam.c_str()));
+                // A camera given as another's (ui_singleplayer_character_hub_camera =
+                // <ui_character_selection_camera>, VIP lounge) [C data]: follow it.
+                static const bool dofLegacy = [] {
+                    const char* v = SDL_getenv("GD07_MENU_DOF_LEGACY");
+                    return v && *v && *v != '0';
+                }();
+                for (int hop = 0; !dofLegacy && hop < 4 && cs && !cs->st && (cs->type == qb::Type::Key || cs->type == qb::Type::KeyPtr) && cs->key; ++hop)
+                    cs = globals_.find(cs->key);
+                if (cs && cs->st)
                     if (const qb::Value* dof = globals_.field(*cs->st, K("dof")); dof && (dof->type == qb::Type::Key || dof->type == qb::Type::KeyPtr) && dof->key) {
                         screenfx::readDof(globals_, dof->key, p);
                         if (SDL_getenv("GD07_SCENELOG")) SDL_Log("menu scene: dof %s from %s (strength %.2f)", qbkey::name(dof->key).c_str(), cam.c_str(), p.dof.strength);
@@ -799,7 +1093,23 @@ void MenuScene::draw(Canvas& c) {
             }
         }
         // bloom2's material filter: the scene's pass 19 [C 8250F158, 8242AB78].
-        fx_.end(p, {}, [&] { view_->drawGlow(cam, lightState_, lights_); });
+        // The flagged meshes into a colour + depth of their own (ScreenFx Params::glowOwnDepth),
+        // the characters' depth first (drawn, then their colour cleared) so the band still hides
+        // the stage lamps: the colour-scroll plane behind the glass-block window blooms around
+        // the Select Your Rocker panel as on the 360 (card 37).
+        p.glowOwnDepth = !glowLegacy;
+        fx_.end(p, {}, [&] {
+            const int phase = screenfx::ScreenFx::glowPhase;
+            if (phase == 2) {
+                objects_->draw(dev, cam, *venue_, lightState_, lights_, /*keep*/ true);
+                const float zero[4] = {0, 0, 0, 0};
+                dev.clear(zero, false);
+            }
+            VenueView::glowSubset = phase;
+            view_->drawGlow(cam, lightState_, lights_);
+            VenueView::glowSubset = 0;
+        });
     }
+    objects_->endFrame();  // the frame kept for the glow pass (draw's keep)
     VenueView::lensShiftX = 0;  // leave the static clear for other viewports
 }

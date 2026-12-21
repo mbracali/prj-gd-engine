@@ -320,6 +320,13 @@ public:
     void present(Texture src, const Rect& srcRect, Filter filter, bool flipVertical) override;
     void setPresentMode(PresentMode mode) override;
     int hdrSurface() const override { return hdrSurface_; }
+    void requestPresentCapture() override { captureWanted_ = true; }
+    Readback takePresentCapture(int& w, int& h, std::string& format) override {
+        const Readback r = capture_;
+        capture_ = {};
+        w = int(captureExtent_.width), h = int(captureExtent_.height), format = captureFormat_;
+        return r;
+    }
     std::string hdrReason() const override { return hdrReason_; }
     void endFrame() override;
 
@@ -436,6 +443,12 @@ private:
     bool hdrLogged_ = false;
     int hdrSurface_ = 0;
     std::string hdrReason_;
+    // requestPresentCapture: the swapchain images can be read (TRANSFER_SRC), a
+    // capture is wanted at the next present, the last one taken.
+    bool swapReadable_ = false, captureWanted_ = false;
+    Readback capture_{};
+    VkExtent2D captureExtent_{0, 0};
+    std::string captureFormat_, swapFormatName_;
 
     VkPipelineCache pipelineCache_ = VK_NULL_HANDLE;
     VkDescriptorSetLayout texLayout_ = VK_NULL_HANDLE, uboLayout_ = VK_NULL_HANDLE;
@@ -1087,6 +1100,9 @@ bool VulkanDevice::createSwapchain() {
     ci.imageExtent = extent;
     ci.imageArrayLayers = 1;
     ci.imageUsage = VK_IMAGE_USAGE_TRANSFER_DST_BIT;
+    // Readable too where the surface allows it (requestPresentCapture, a development aid).
+    swapReadable_ = (sc.supportedUsageFlags & VK_IMAGE_USAGE_TRANSFER_SRC_BIT) != 0;
+    if (swapReadable_) ci.imageUsage |= VK_IMAGE_USAGE_TRANSFER_SRC_BIT;
     ci.imageSharingMode = VK_SHARING_MODE_EXCLUSIVE;
     ci.preTransform = (sc.supportedTransforms & VK_SURFACE_TRANSFORM_IDENTITY_BIT_KHR) ? VK_SURFACE_TRANSFORM_IDENTITY_BIT_KHR : sc.currentTransform;
     ci.compositeAlpha = VK_COMPOSITE_ALPHA_OPAQUE_BIT_KHR;
@@ -1106,6 +1122,36 @@ bool VulkanDevice::createSwapchain() {
     swapchain_ = sw;
     swapFormat_ = chosen.format;
     hdrSurface_ = hdr;
+    {
+        auto fmtName = [](VkFormat f) -> std::string {
+            switch (f) {
+            case VK_FORMAT_B8G8R8A8_UNORM: return "B8G8R8A8_UNORM";
+            case VK_FORMAT_B8G8R8A8_SRGB: return "B8G8R8A8_SRGB";
+            case VK_FORMAT_R8G8B8A8_UNORM: return "R8G8B8A8_UNORM";
+            case VK_FORMAT_R8G8B8A8_SRGB: return "R8G8B8A8_SRGB";
+            case VK_FORMAT_A2B10G10R10_UNORM_PACK32: return "A2B10G10R10_UNORM";
+            case VK_FORMAT_A2R10G10B10_UNORM_PACK32: return "A2R10G10B10_UNORM";
+            case VK_FORMAT_R16G16B16A16_SFLOAT: return "R16G16B16A16_SFLOAT";
+            default: return "VkFormat " + std::to_string(int(f));
+            }
+        };
+        auto spaceName = [](VkColorSpaceKHR c) -> std::string {
+            switch (c) {
+            case VK_COLOR_SPACE_SRGB_NONLINEAR_KHR: return "SRGB_NONLINEAR";
+            case VK_COLOR_SPACE_EXTENDED_SRGB_LINEAR_EXT: return "EXTENDED_SRGB_LINEAR";
+            case VK_COLOR_SPACE_HDR10_ST2084_EXT: return "HDR10_ST2084";
+            case VK_COLOR_SPACE_PASS_THROUGH_EXT: return "PASS_THROUGH";
+            default: return "colour space " + std::to_string(int(c));
+            }
+        };
+        swapFormatName_ = fmtName(chosen.format) + " " + spaceName(chosen.colorSpace);
+        // GDCORE_VK_SWAPLOG=1 (development aid): every format the surface offers and the one chosen.
+        if (const char* v = SDL_getenv("GDCORE_VK_SWAPLOG"); v && *v && *v != '0') {
+            std::string all;
+            for (auto& f : formats) all += (all.empty() ? "" : ", ") + fmtName(f.format) + " " + spaceName(f.colorSpace);
+            SDL_Log("gdcore render (vulkan): swapchain %ux%u %s (offered: %s)", extent.width, extent.height, swapFormatName_.c_str(), all.c_str());
+        }
+    }
     if (hdr == 2 && hdrMetadataExt_ && vkSetHdrMetadataEXT) {
         // The image's mastering display, as the OpenGL path's EGL metadata: BT.709 primaries (what the
         // game draws), D65, 1000 nits.
@@ -2463,9 +2509,46 @@ void VulkanDevice::present(Texture src, const Rect& r, Filter filter, bool flipV
                        linear ? VK_FILTER_LINEAR : VK_FILTER_NEAREST);
         transition(cmd_, *t, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL, t->rest, 0, 1, 0, 1);
     }
+    VkImageLayout swapLayout = VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL;
+    if (captureWanted_ && swapReadable_) {
+        // requestPresentCapture: the swapchain image as it goes to the window.
+        captureWanted_ = false;
+        VReadback rb;
+        rb.size = size_t(swapExtent_.width) * size_t(swapExtent_.height) * 4;
+        VkBufferCreateInfo bi{VK_STRUCTURE_TYPE_BUFFER_CREATE_INFO};
+        bi.size = rb.size;
+        bi.usage = VK_BUFFER_USAGE_TRANSFER_DST_BIT;
+        VmaAllocationCreateInfo ai{};
+        ai.usage = VMA_MEMORY_USAGE_AUTO;
+        ai.flags = VMA_ALLOCATION_CREATE_HOST_ACCESS_RANDOM_BIT;
+        if (swapFormat_ != VK_FORMAT_R16G16B16A16_SFLOAT && vmaCreateBuffer(vma_, &bi, &ai, &rb.buffer, &rb.alloc, nullptr) == VK_SUCCESS) {
+            b.srcAccessMask = VK_ACCESS_TRANSFER_WRITE_BIT;
+            b.dstAccessMask = VK_ACCESS_TRANSFER_READ_BIT;
+            b.oldLayout = VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL;
+            b.newLayout = VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL;
+            vkCmdPipelineBarrier(cmd_, VK_PIPELINE_STAGE_TRANSFER_BIT, VK_PIPELINE_STAGE_TRANSFER_BIT, 0, 0, nullptr, 0, nullptr, 1, &b);
+            VkBufferImageCopy c{};
+            c.imageSubresource = {VK_IMAGE_ASPECT_COLOR_BIT, 0, 0, 1};
+            c.imageExtent = {swapExtent_.width, swapExtent_.height, 1};
+            vkCmdCopyImageToBuffer(cmd_, image, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL, rb.buffer, 1, &c);
+            VkMemoryBarrier hb{VK_STRUCTURE_TYPE_MEMORY_BARRIER};
+            hb.srcAccessMask = VK_ACCESS_TRANSFER_WRITE_BIT;
+            hb.dstAccessMask = VK_ACCESS_HOST_READ_BIT;
+            vkCmdPipelineBarrier(cmd_, VK_PIPELINE_STAGE_TRANSFER_BIT, VK_PIPELINE_STAGE_HOST_BIT, 0, 1, &hb, 0, nullptr, 0, nullptr);
+            rb.serial = serial_;
+            if (capture_) {
+                VReadback* old = readbacks_.get(capture_.id);
+                if (old) vmaDestroyBuffer(vma_, old->buffer, old->alloc), readbacks_.remove(capture_.id);
+            }
+            capture_ = Readback{readbacks_.add(rb)};
+            captureExtent_ = swapExtent_;
+            captureFormat_ = swapFormatName_;
+            swapLayout = VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL;
+        }
+    }
     b.srcAccessMask = VK_ACCESS_TRANSFER_WRITE_BIT;
     b.dstAccessMask = 0;
-    b.oldLayout = VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL;
+    b.oldLayout = swapLayout;
     b.newLayout = VK_IMAGE_LAYOUT_PRESENT_SRC_KHR;
     vkCmdPipelineBarrier(cmd_, VK_PIPELINE_STAGE_TRANSFER_BIT, VK_PIPELINE_STAGE_BOTTOM_OF_PIPE_BIT, 0, 0, nullptr, 0, nullptr, 1, &b);
     usedSemaphores_.push_back({serial_, acquired});

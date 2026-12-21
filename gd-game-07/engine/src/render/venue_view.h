@@ -14,10 +14,12 @@
 #include "data/venue.h"
 #include "render/device.h"
 #include "render/gh3_shader.h"
+#include "render/light_flares.h"
 #include "render/venue_camera.h"
 #include "render/venue_lights.h"
 
 class Disc;
+class Particles;
 
 // Draws a venue (data/venue.h) in 3D: every visible sector of its scenes,
 // textured, lit by its lights as the light show sets them, through a
@@ -51,7 +53,11 @@ public:
     // of the main pass and draws them in a pass of their own after the scene
     // and the light volumes, so draw() skips them and the caller draws them
     // here, after drawVolumes2D / drawRaytraced [C 8238CE38, 8242AB78, 82431B38].
+    // The screen-space light flares (render/light_flares.h) are drawn here
+    // first, after the scene and the light volumes [I: the pass's place in
+    // the frame]; GD07_FLARES_LEGACY=1: none, as before.
     void drawPushback(const venue::CamPose& cam, const std::vector<venue::LightState>& lights, const venue::LightShow& show) {
+        drawLightFlares(cam, show);
         if (hasPushback_) drawPass(cam, lights, show, 1);
     }
     // The `rendermethod = $godrayonly` nodes (z_soundcheck's GodrayObj, a
@@ -82,6 +88,7 @@ public:
     // shape as drawSpotlight (the node stays in the main pass and is drawn once more, late); the set
     // is name-matched at load (ampNodes_), so gameplay — which never calls this — is unaffected.
     void drawAmps(const venue::CamPose& cam, const std::vector<venue::LightState>& lights, const venue::LightShow& show) {
+        menuView_ = true;  // only the menu scene calls this: its view draws the script-created particle nodes (drawIntroFx)
         if (hasAmps_) drawPass(cam, lights, show, 6);
     }
     // The bloom's material filter (gh4's bloom2 with materialfilter = 1): the
@@ -92,6 +99,7 @@ public:
     // bound target against the depth already there (no depth write).
     void drawGlow(const venue::CamPose& cam, const std::vector<venue::LightState>& lights, const venue::LightShow& show) {
         if (hasGlow_) drawPass(cam, lights, show, 2);
+        if (glowSubset != 2) drawIntroFx(cam, true);  // the `bloom` particles over the scene's depth (#258)
     }
     bool hasGlow() const { return hasGlow_; }
 
@@ -111,7 +119,8 @@ public:
     // The `volume` housings: GH3's _Raytrace_cone_volume over a closed
     // 20-segment cone, ray-cast against the scene's depth (a copy). An
     // empty texture: not drawn.
-    void drawRaytraced(const venue::CamPose& cam, const venue::LightShow& show, gfx::TextureId depth, float intensity = 1.0f);
+    // intensity3d: the volume3d cones' scale (< 0: as intensity).
+    void drawRaytraced(const venue::CamPose& cam, const venue::LightShow& show, gfx::TextureId depth, float intensity = 1.0f, float intensity3d = -1.0f);
     bool hasRaytraced() const { return !rays_.empty(); }
     // gh4's 2D light volumes (lightvolumetype volume2dsoftedge / volume2d, and
     // for now volume3d): the _LightVolume2D templates (sys_lightvolume2d's
@@ -125,6 +134,16 @@ public:
     // quad where the beam's frustum meets the stage plane (y 0), shadowed by
     // the band's dynamic shadow map.
     void drawProjectors(const venue::CamPose& cam, const venue::LightShow& show);
+    // Card 53: the stageonly projectors' shadows (docs/spec/gd07_self_shadows.md, "Card 52 (GPU-trace
+    // correction)"). Each shadowed one (projectorshadow) this frame renders the casters
+    // (`drawCasters`, with the light's engine constants, into the bound target) as a 256 x 256 mask
+    // (480 x 480 when shadowquality > 0.75) from the housing along its beam (perspective, full cone
+    // 2 atan(endradius / range), near 0.2, far 50), no depth compare: 0 under a caster, 1 elsewhere;
+    // blurred H then V (taps 0 / 0.0046 / 0.296 / 0.399 at 0 / 1.2 / 3.0 / 5.0 texels). drawProjectors
+    // then reads it in its pool's shadow slots: the pool's light missing where the band stands.
+    // Call before draw (it binds its own targets, then the one bound before).
+    // GD07_PROJ_SHADOW_LEGACY=1: none (the pools unshadowed).
+    void renderProjectorMasks(const venue::CamPose& cam, double ms, const venue::LightShow& show, const std::function<void(const gh3shader::Globals&)>& drawCasters);
     // The light at `at` for lit particles (every created light, any group):
     // gh3shader::spriteLight of its light set; rgb 1 when the venue has none.
     void lightAt(const std::vector<venue::LightState>& lights, const venue::LightShow& show, const venue::Vec3& at, float rgb[3]) const;
@@ -149,6 +168,10 @@ public:
     // A lens shift in NDC x (the picture moved sideways, the camera not):
     // the Enhanced menu's backdrop (VenueStage::setLensShift; 0 otherwise).
     static inline float lensShiftX = 0;
+    // drawGlow's part (ScreenFx Params::glowOwnDepth, card 37): 0 every flagged mesh over the
+    // scene's depth and tag; 1 the pushback ones only (the same); 2 the others only, into
+    // ScreenFx's own colour + depth, no tag test.
+    static inline int glowSubset = 0;
     static void cameraGlobals(const venue::CamPose& cam, bool clipZeroToOne, double seconds, gh3shader::Globals& g,
                               gfx::Mat4* viewProj = nullptr, float aspect = 16.0f / 9.0f, bool flipY = false,
                               gfx::Mat4* viewOut = nullptr);
@@ -221,17 +244,44 @@ private:
     std::vector<int> cones_;  // nodes of the ConeImpostor housings
     std::vector<int> rays_;   // nodes of the `volume` housings (raytraced)
     std::vector<int> projectors_;  // nodes of the projectortype stageonly housings
+    // Card 53: the projector shadow masks.
+    std::unordered_map<int, int> projShadowSize_;  // node -> its mask's size (projectorshadow on)
+    bool projectorFrame(int ni, double ms, const venue::LightShow& show, venue::HousingState& h) const;
+    static gfx::Mat4 projectorShadowMatrix(const venue::HousingState& h);  // world -> the mask's D3D clip
+    static gfx::ProgramDesc projMaskProgramDesc();
+    struct ProjMask {
+        gfx::TextureId tex;
+        gfx::Mat4 vp;
+        int size = 256;
+    };
+    std::unordered_map<int, ProjMask> projMaskOf_;  // this frame's masks, by node
+    struct ProjTargets {
+        gfx::TargetId caster, blurH;
+        std::vector<gfx::TargetId> masks;
+    };
+    ProjTargets projTargets_[2];  // 256, 480
+    gfx::ProgramId projMaskProg_;
+    gfx::BufferId projQuad_;
+    bool projMaskFailed_ = false;
     std::vector<int> vol2d_;       // nodes of the 2D light volume housings (gh4)
     std::unordered_set<int> ampNodes_;  // nodes re-drawn over the volumetrics by drawAmps (menu)
     gfx::TextureId lvFalloff_, lvPattern_;  // sys_lightvolume2d's textures s0, s1
+    std::unordered_map<uint32_t, gfx::TextureId> lvNodePatterns_;  // #258 r4: the nodes' own volume2dpatterntexture (zone .img)
     gfx::BufferId vol2dVb_, vol2dIb_;
     gfx::TextureId smoke_;    // the beams' smoke texture
+    gfx::TextureId spotEffect_;  // card 53: the stageonly projectors' pool falloff (global_gfx.tex 0x064b9ba8)
+    gfx::ProgramId vol3dProg_;  // card 50: the volume3d cones' chord program (drawRaytraced)
+    static gfx::ProgramDesc vol3dProgramDesc();
     struct Flare {
         gfx::QueryId a, b;   // all pixels / depth-tested pixels of the occlusion quad
         bool issued = false;
         float scale = 1;     // the visible share, a frame late
     };
     std::unordered_map<const Item*, Flare> flares_;
+    LightFlares lightFlares_;          // the screen-space flares over the light volumes' lights
+    gfx::TextureId flareDepth_;        // this frame's scene depth copy (drawVolumes2D's)
+    void drawLightFlares(const venue::CamPose& cam, const venue::LightShow& show);
+    std::array<float, 3> flareLogColor_{};  // GD07_FLARE_LOG: the last flare's c0 (development aid)
     void drawFlare(const Item& it, gfx::DrawCall gc, const venue::Vec3& centre, const venue::CamPose& cam);
     gh3shader::DynamicShadow shadow_;
     gfx::BufferId coneVb_, coneIb_, rayVb_, rayIb_;
@@ -251,6 +301,19 @@ private:
     };
     std::vector<PickMesh> pick_;
     std::function<int(uint32_t)> visible_;
+    // Issue #258 (spec gd07_menu_intro_flare round 2): the menu's particleobject nodes a script
+    // creates (not createdatstart): z_soundcheck_FrontDragons' Kill / Create {prefix} at the end of
+    // Z_soundCheck_GHBoard_GH4logoMove, about +2.1 s after CONTINUE, a short warm-white burst at
+    // (-26.8, 2.7, -1.2). Each node's system starts when setNodeVisibility turns it to 1; drawn
+    // before the beams (drawVolumes) and, the `bloom` ones, again into the bloom's glow buffer
+    // (drawGlow), so the blurred glow sits over the rays and under the UI. The menu's view only
+    // (menuView_: drawAmps). GD07_INTRO_RAY_LEGACY=1: none (and drawVolumes2D ignores Kill).
+    std::unique_ptr<Particles> introFx_;
+    std::vector<uint32_t> introFxNodes_;
+    std::unordered_map<uint32_t, int> introFxSeen_;  // each node's visibility last frame
+    bool introFxPrimed_ = false, introFxFailed_ = false, introFxAttached_ = false, menuView_ = false;
+    const Disc* disc_ = nullptr;
+    void drawIntroFx(const venue::CamPose& cam, bool glow);
     double seconds_ = 0;
     Stats stats_;
 public:

@@ -1,7 +1,7 @@
 # SPDX-License-Identifier: LicenseRef-GDE-PolyForm-NC-1.0.0-plus-terms
 # Guitar Dream Engine, https://github.com/mbracali/prj-gd-engine. See LICENSE and LICENSE-ADDITIONAL-TERMS.md.
 cmake_minimum_required(VERSION 3.24)
-project(gd07 VERSION 0.0.2 LANGUAGES C CXX)
+project(gd07 VERSION 0.0.3 LANGUAGES C CXX)
 
 set(CMAKE_CXX_STANDARD 20)  # as gd-game-02 (agents/DECISIONS.md D2)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
@@ -43,6 +43,7 @@ target_sources(gd07 PRIVATE
   src/audio/xma_stream.cpp
   src/data/anim.cpp
   src/data/band.cpp
+  src/data/cas_composite.cpp
   src/data/disc.cpp
   src/data/font.cpp
   src/data/fsb.cpp
@@ -70,6 +71,7 @@ target_sources(gd07 PRIVATE
   src/platform/paths.cpp
   src/render/band.cpp
   src/render/band_anim.cpp
+  src/render/band_notes.cpp
   src/render/band_ragdoll.cpp
   src/render/band_view.cpp
   src/render/canvas.cpp
@@ -85,6 +87,7 @@ target_sources(gd07 PRIVATE
   src/render/vocal_highway.cpp
   src/render/hud2d.cpp
   src/render/hud2p.cpp
+  src/render/light_flares.cpp
   src/render/particles.cpp
   src/render/renderer.cpp
   src/render/screen_fx.cpp

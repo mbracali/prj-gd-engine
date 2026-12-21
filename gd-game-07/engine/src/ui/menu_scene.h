@@ -45,6 +45,8 @@ public:
     ~MenuScene();
     void addNatives();
     bool pointerToViewport(uint32_t viewport, float x, float y, float& vx, float& vy);
+    // The gig board's poster slot under a screen point (1280 x 720), 0: none (#265).
+    int posterAt(float x, float y);
     // The zones map's current zone (SetPakManCurrentBlock map = zones).
     void setZone(uint32_t zone) { zone_ = zone; }
     // A song plays (its band is the song's; the menus' objects wait).
@@ -61,7 +63,9 @@ private:
         float fov = 72;
         float screenOffset[2] = {0, 0};  // screenoffset: the frustum's lens shift (x right, y down, half-screens)
         uint32_t lockTo = 0, bone = 0;  // LockTo an object (its bone): pos / rot in its frame
+        uint32_t lookAt = 0, lookBone = 0;  // lookat an object (its bone): the camera aims at it
     };
+    uint32_t objectOf(uint32_t name);
     static bool readPose(const void* params, Pose& out);
     const Disc& disc_;
     Globals& globals_;
@@ -106,6 +110,8 @@ private:
     bool playing_ = false;
     uint32_t controlRun_ = 0;  // the control script's run
     uint32_t camName_ = 0;  // the PlayIGCCam camera's name (KillCamAnim)
+    bool camAlive_ = false;  // started and not killed (CamAnimFinished)
+    std::unordered_map<uint32_t, double> otherCams_;  // other viewports' cameras: name -> end (clockMs_)
     Pose from_, to_;
     double t_ = 0, duration_ = 0, clockMs_ = 0;
     int motion_ = 0;
@@ -130,6 +136,11 @@ private:
     // target per overridden zone texture, drawn each frame before the zone.
     std::unordered_map<uint32_t, gfx::TargetId> uiTargets_;  // zone texture -> target
     void drawUiViewports(Canvas& c, gfx::RenderDevice& dev);
+    // ReplaceTexture {src = <.img> dest_tex_dict_texturename = <zone texture>}:
+    // the zone's texture drawn with the UI picture instead (the gig board's
+    // poster art on Gig_poster_small_NN.dds) [C script replace_texture_on_gig_posters].
+    std::unordered_map<uint32_t, uint32_t> replaced_;  // zone texture -> .img key
+    void applyReplacedTextures();
     void shadowPass(gfx::RenderDevice& dev);
     void releaseGpu();
 };

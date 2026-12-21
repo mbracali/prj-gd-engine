@@ -5,6 +5,7 @@
 #include <SDL3/SDL.h>
 
 #include <cstdlib>
+#include <cstring>
 #include <string>
 #include <vector>
 
@@ -106,6 +107,18 @@ bool captureMenuScreenshot(Canvas& canvas, double wallMs, double songMs) {
             path = dot == std::string::npos ? path + "_" + s.tag : path.substr(0, dot) + "_" + s.tag + path.substr(dot);
         }
         ++next;
+    }
+    // GD07_PRESENT_CAPTURE=<file> (development aid): this frame as the window
+    // gets it too (after the display gamma and the scaling to the window),
+    // tagged as the screenshot; "1": next to it, as <shot>_present.bmp.
+    if (const char* pc = SDL_getenv("GD07_PRESENT_CAPTURE"); pc && *pc) {
+        std::string pp = std::strcmp(pc, "1") == 0 ? "" : pc;
+        const size_t dot = (pp.empty() ? path : pp).rfind('.');
+        const std::string base = pp.empty() ? path : pp;
+        std::string tag = pp.empty() ? "_present" : "";
+        if (!pp.empty() && shots.size() > 1) tag = "_" + shots[next - 1].tag;
+        pp = dot == std::string::npos ? base + tag : base.substr(0, dot) + tag + base.substr(dot);
+        canvas.capturePresent(pp);
     }
     if (saveScreenshot(canvas, path)) SDL_Log("GD07_SCREENSHOT: saved %s", path.c_str());
     else SDL_Log("GD07_SCREENSHOT: cannot save %s: %s", path.c_str(), SDL_GetError());

@@ -43,6 +43,7 @@ const std::vector<GameInfo>& games() {
         {"gd-game-06", "gd06", Shape::Nested, 4, {"0", "720", "800", "900", "1080", "1440", "2160"}, true},
         {"gd-game-07", "gd07", Shape::Nested, 4, {"0", "720", "800", "900", "1080", "1440", "2160"}, true},
         {"gd-game-10", "gd10", Shape::Nested, 4, {"0", "720", "800", "900", "1080", "1440", "2160"}, true},
+        {"gd-game-15", "gd15", Shape::Nested, 4, {"0", "720", "800", "900", "1080", "1440", "2160"}, true},
     };
     return g;
 }
@@ -399,6 +400,7 @@ int selfTest() {
         {"gd-game-06", "{\"settings\":{\"internal_res\":\"720\"},\"version\":4}"},
         {"gd-game-07", "{\"settings\":{\"graphics_backend\":\"local\",\"internal_res\":\"1440\"},\"version\":4}"},
         {"gd-game-10", "{\"settings\":{\"graphics_backend\":\"vulkan\"},\"version\":4}"},
+        {"gd-game-15", "{\"settings\":{\"graphics_backend\":\"vulkan\"},\"version\":4}"},
     };
     for (const Sample& s : samples) {
         const std::string id = s.id;

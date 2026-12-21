@@ -241,6 +241,12 @@ void addSoundNatives(qs::Vm& vm, Sfx& sfx, const Disc& disc) {
         const uint32_t voice = sfx.play(s->key, gain, ratio, b ? b->key : K("default"), loops);
         if (!voice) v.logOnce("PlaySound: no sample " + qbkey::name(s->key));
         else addScriptVoice(sfx, voice, run.name);
+        // attack_time (s) / attack_function: the voice fades in (the crowd
+        // beds: 0.75 s log_fast) [C script Skate8_SFX_Background_Play].
+        if (const qb::Value* at = Vm::param(p, K("attack_time")); voice && at && at->number() > 0) {
+            const qb::Value* af = Vm::param(p, K("attack_function"));
+            sfx.fadeIn(voice, double(at->number()) * 1000.0, Sfx::curve(af ? af->key : 0));
+        }
         return true;
     });
     // SongLoadFSB song_prefix = p: the song's bank (DATA/MUSIC/<p>.fsb.xen +
@@ -275,8 +281,14 @@ void addSoundNatives(qs::Vm& vm, Sfx& sfx, const Disc& disc) {
     });
     // StopSound <sample> (the song preview leaving the setlist); the buss
     // calls on the voices played on that buss [C scripts].
+    // fade_time (s) / fade_type: the voices fade out first (the old crowd
+    // bed: 0.75 s log_slow, 8 s from the exterior areas) [C script
+    // Skate8_SFX_Background_Play].
     vm.addNative("StopSound", [&sfx](Vm&, ScriptRun&, qb::Struct& p) {
-        if (const qb::Value* s = firstUnnamed(p)) sfx.stopSample(s->key);
+        const qb::Value* ft = Vm::param(p, K("fade_time"));
+        const qb::Value* fy = Vm::param(p, K("fade_type"));
+        if (const qb::Value* s = firstUnnamed(p))
+            sfx.stopSample(s->key, ft ? double(ft->number()) * 1000.0 : 0.0, Sfx::curve(fy ? fy->key : 0));
         return true;
     });
     vm.addNative("StopSoundsByBuss", [&sfx](Vm&, ScriptRun&, qb::Struct& p) {

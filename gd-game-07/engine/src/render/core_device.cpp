@@ -87,6 +87,9 @@ struct CTexture {
     int w = 0, h = 0;
     TexFormat format = TexFormat::RGBA8;
     bool cube = false, owned = true;
+    uint64_t bytes = 0;  // GD07_GPUPROF's estimate of its video memory
+    int kind = 0;        // 0 texture, 1 target colour, 2 target depth
+    int mips = 1;
 };
 // A gd07 buffer: static ones are core buffers; dynamic ones are a CPU copy
 // whose writes become slices of the frame's transient memory.
@@ -263,6 +266,7 @@ public:
     void drawableSize(int& w, int& h) const override;
     SDL_Surface* readPixels(int x, int y, int w, int h) override;
     SDL_Surface* readTarget(TargetId t, int w, int h) override;
+    void capturePresent(const std::string& path) override { presentCapture_ = path; }
     void endFrame() override;
     void setFrameCap(int fps) override;
     void setInternalHeight(int height) override { internalH_ = std::max(0, height); }
@@ -296,6 +300,7 @@ public:
         return p;
     }
     uint64_t drawCalls() const override { return drawCalls_; }
+    void gpuMark(const char* name) override;
 
 private:
     const CTarget* boundTarget() const;  // the target drawn into now (the frame for none)
@@ -327,7 +332,7 @@ private:
     bool coreFrameOpen_ = false;
     // The 360's display gamma (gl_device.cpp displayGammaRamp), applied as
     // the frame is presented and to readPixels, as local's.
-    bool gamma_ = true;
+    bool gamma_ = false;  // GD07_GAMMA_LEGACY=1 only (displayGammaLegacy)
     uint8_t gammaRamp_[256] = {};
     TextureId gammaLut_;
     TargetId gammaTarget_;
@@ -351,8 +356,36 @@ private:
     int vp_[4] = {};
     std::vector<uint8_t> staged_;  // stageUniforms' copies, this frame
 
+    std::string presentCapture_;  // capturePresent: the file for the next present
+    void savePresentCapture();
+
     // Frame pacing (as gl_device.cpp: gd01 lesson L7).
     uint64_t paceNs_ = 0, nextFrameNs_ = 0;
+
+    // GD07_GPUPROF (gpuMark): per name, the GPU ns this second; the names in
+    // the order first seen; the log's clock.
+    int gpuProf_ = 0;
+    std::string gpuSection_ = "frame";
+    std::vector<std::pair<std::string, uint64_t>> gpuTimes_;
+    int gpuFrames_ = 0;
+    uint64_t gpuLogNs_ = 0, gpuCpuNs_ = 0, gpuFrameStartNs_ = 0;
+    void gpuSync(const std::string& name);
+    // Uploads outside a frame (loading): the core stages them in its frame
+    // slot's transient ring, whose chunks it keeps for good (host-visible,
+    // video memory on a resizable-BAR GPU), so one slot that staged the
+    // whole boot's textures (~2 GB) kept them all, and a later venue no
+    // longer fitted in video memory (Card 21: the song at 7 fps). Past
+    // kUploadFlush bytes the slot's work is sent and the next slot staged,
+    // each slot then keeping at most that much. GD07_PERF_LEGACY=1: as before.
+    static constexpr size_t kUploadFlush = size_t(64) << 20;
+    size_t stagedUploads_ = 0;
+    bool legacyUploads_ = false;
+    void uploaded(size_t bytes);
+    std::string gpuLabel() const {  // the section, with GD07_GPUPROF=2 the target too
+        const CTarget* t = boundTarget();
+        if (gpuProf_ < 2 || !t) return gpuSection_;
+        return gpuSection_ + " > " + std::to_string(t->w) + "x" + std::to_string(t->h) + (target_ ? " #" + std::to_string(target_.id) : " frame");
+    }
 };
 
 CoreDevice::~CoreDevice() {
@@ -425,8 +458,10 @@ bool CoreDevice::init(std::string& error) {
     rd.minFilter = rd.magFilter = core::Filter::Linear;
     rampSampler_ = dev_->createSampler(rd);
     setFrameCap(60);
-    // GD07_GAMMA=0: no display gamma (development aid, the frame as drawn).
-    if (const char* g = SDL_getenv("GD07_GAMMA")) gamma_ = std::strcmp(g, "0") != 0;
+    if (const char* g = SDL_getenv("GD07_GPUPROF")) gpuProf_ = std::atoi(g);
+    legacyUploads_ = SDL_getenv("GD07_PERF_LEGACY") != nullptr;
+    // The display gamma is the identity (no pass); GD07_GAMMA_LEGACY=1 restores the old ramp.
+    gamma_ = displayGammaLegacy();
     if (gamma_) {
         displayGammaRamp(gammaRamp_);
         uint8_t lut[256 * 4];
@@ -485,10 +520,18 @@ TextureId CoreDevice::createTexture(const TextureDesc& desc, const TexLevel* lev
                 dev_->updateTexture(r, w, h, l.data);
             }
             perf_.textureBytes += l.size;
+            uploaded(f == core::Format::RGBA8 ? size_t(w) * size_t(h) * 4 : l.size);
         }
     }
     CTexture ct;
     ct.tex = t, ct.w = desc.width, ct.h = desc.height, ct.format = desc.format, ct.cube = desc.kind == TexKind::Cube;
+    {
+        const double bpp = f == core::Format::BC1 ? 0.5 : f == core::Format::BC3 || f == core::Format::BC5 || f == core::Format::R8 ? 1 : 4;
+        double b = 0;
+        for (int level = 0; level < desc.mips; ++level) b += bpp * std::max(4, desc.width >> level) * std::max(4, desc.height >> level);
+        ct.bytes = uint64_t(b * faces);
+        ct.mips = desc.mips;
+    }
     return {textures_.add(ct)};
 }
 
@@ -520,7 +563,7 @@ BufferId CoreDevice::createBuffer(BufferKind kind, size_t size, const void* data
         d.size = std::max<size_t>(size, 4);
         d.usage = kind == BufferKind::Index ? core::kIndexBuffer : core::kVertexBuffer;
         b.buf = dev_->createBuffer(d, nullptr);
-        if (b.buf && data && size) dev_->updateBuffer(b.buf, 0, data, size);
+        if (b.buf && data && size) dev_->updateBuffer(b.buf, 0, data, size), uploaded(size);
     }
     return {buffers_.add(std::move(b))};
 }
@@ -541,6 +584,7 @@ void CoreDevice::updateBuffer(BufferId id, size_t offset, const void* data, size
         }
         if (inPass_) endPass();
         dev_->updateBuffer(b->buf, offset, data, size);
+        uploaded(size);
         return;
     }
     if (offset + size > b->shadow.size()) b->shadow.resize(std::max(offset + size, b->shadow.size() * 2));
@@ -657,6 +701,8 @@ TargetId CoreDevice::createTarget(const TargetDesc& desc, std::string& error) {
         if (!t) return TextureId{};
         CTexture ct;
         ct.tex = t, ct.w = desc.width, ct.h = desc.height;
+        ct.bytes = uint64_t(desc.width) * uint64_t(desc.height) * (fmt == core::Format::RGBA16F ? 8 : 4);
+        ct.kind = (usage & core::kDepthTarget) ? 2 : 1;
         return TextureId{textures_.add(ct)};
     };
     CTarget t;
@@ -680,6 +726,18 @@ void CoreDevice::destroyTarget(TargetId id) {
         destroyTexture(t->depth);
         targets_.remove(id.id);
     }
+}
+
+// The original sets the border colour of pixel samplers 12-15 to white (1.0) once
+// at device reset and binds the shadow maps there clamp-to-border with point
+// filtering (spec gd07_self_shadows.md, Card 24d). So a receiver pixel outside the
+// cascade fetches depth 1.0 and is fully lit, not the stretched edge texel.
+// The shadow binds ask for {Nearest, Clamp} on these slots; give them the white
+// border here. GD07_SELFSHADOW_LEGACY=1 keeps clamp-to-edge.
+static SamplerState shadowSlotState(int slot, SamplerState s) {
+    static const bool legacy = [] { const char* v = std::getenv("GD07_SELFSHADOW_LEGACY"); return v && *v && *v != '0'; }();
+    if (!legacy && slot >= 12 && slot <= 15 && s.filter == Filter::Nearest && s.wrap == Wrap::Clamp) s.wrap = Wrap::BorderWhite;
+    return s;
 }
 
 core::Sampler CoreDevice::sampler(const SamplerState& s) {
@@ -741,12 +799,18 @@ void CoreDevice::beginFrame() {
         if (!frameTarget_) SDL_Log("render: frame %dx%d: %s", w, h, error.c_str());
     }
     frameW_ = w, frameH_ = h;
+    if (gpuProf_) {
+        gpuSync("(before the frame)");  // last frame's leftovers (present), not booked to a pass
+        gpuSection_ = "frame";
+        gpuFrameStartNs_ = SDL_GetTicksNS();
+    }
     setTarget({});
 }
 
 void CoreDevice::setTarget(TargetId id) {
     if (!inPass_ && (clearColor_ || clearDepth_)) ensurePass();  // a clear made before switching: its pass, empty
     if (inPass_) endPass();
+    if (gpuProf_ >= 2) gpuSync(gpuLabel());  // the work into the target bound until now
     const CTarget* t = targets_.get(id.id);
     target_ = t ? id : TargetId{};
     clearColor_ = clearDepth_ = false;
@@ -974,7 +1038,7 @@ void CoreDevice::draw(const DrawCall& c) {
     int count = 0;
     for (int i = 0; i < kMaxTextureSlots; ++i) {
         const CTexture* tex = textures_.get(c.textures[i].id);
-        if (tex && tex->cube == prog->samplerCube[i]) tb[i] = {tex->tex, sampler(c.samplers[i])}, count = i + 1;
+        if (tex && tex->cube == prog->samplerCube[i]) tb[i] = {tex->tex, sampler(shadowSlotState(i, c.samplers[i]))}, count = i + 1;
         else if (prog->samplerUsed[i])  // local binds white
             tb[i] = {textures_.get((prog->samplerCube[i] ? whiteCube_ : white_).id)->tex, whiteSampler_}, count = i + 1;
     }
@@ -1008,6 +1072,49 @@ SDL_Surface* CoreDevice::readPixels(int x, int y, int w, int h) {
     for (int row = 0; row < h; ++row)
         std::memcpy(static_cast<uint8_t*>(s->pixels) + size_t(row) * size_t(s->pitch), &rows[size_t(h - 1 - row) * size_t(w) * 4], size_t(w) * 4);
     return s;
+}
+
+// capturePresent: the swapchain image the core copied at this present, as
+// RGBA32 (8-bit BGRA / RGBA, or 10-bit packed reduced to 8 bits).
+void CoreDevice::savePresentCapture() {
+    const std::string path = presentCapture_;
+    presentCapture_.clear();
+    int w = 0, h = 0;
+    std::string format;
+    const core::Readback r = dev_->takePresentCapture(w, h, format);
+    if (!r || w <= 0 || h <= 0) {
+        SDL_Log("present capture: none (headless, or the swapchain images cannot be read): %s", path.c_str());
+        return;
+    }
+    std::vector<uint8_t> px(size_t(w) * size_t(h) * 4);
+    if (!dev_->readbackData(r, px.data(), px.size())) return;
+    const bool bgra = format.rfind("B8G8R8A8", 0) == 0;
+    const bool a2b10 = format.rfind("A2B10G10R10", 0) == 0, a2r10 = format.rfind("A2R10G10B10", 0) == 0;
+    SDL_Surface* s = SDL_CreateSurface(w, h, SDL_PIXELFORMAT_RGBA32);
+    if (!s) return;
+    for (int y = 0; y < h; ++y) {
+        uint8_t* out = static_cast<uint8_t*>(s->pixels) + size_t(y) * size_t(s->pitch);
+        const uint8_t* in = &px[size_t(y) * size_t(w) * 4];
+        for (int x = 0; x < w; ++x, in += 4, out += 4) {
+            if (a2b10 || a2r10) {
+                uint32_t v;
+                std::memcpy(&v, in, 4);
+                const uint32_t lo = v & 1023, mid = (v >> 10) & 1023, hi = (v >> 20) & 1023;
+                const uint32_t rr = a2b10 ? lo : hi, bb = a2b10 ? hi : lo;
+                out[0] = uint8_t((rr * 255 + 511) / 1023), out[1] = uint8_t((mid * 255 + 511) / 1023), out[2] = uint8_t((bb * 255 + 511) / 1023);
+            } else {
+                out[0] = in[bgra ? 2 : 0], out[1] = in[1], out[2] = in[bgra ? 0 : 2];
+            }
+            out[3] = 255;
+        }
+    }
+    int fw = 0, fh = 0;
+    if (const CTarget* f = targets_.get(frameTarget_.id)) fw = f->w, fh = f->h;
+    if (!SDL_SaveBMP(s, path.c_str())) SDL_Log("present capture: cannot save %s: %s", path.c_str(), SDL_GetError());
+    else
+        SDL_Log("present capture: saved %s (%dx%d %s; frame %dx%d, display gamma %s)", path.c_str(), w, h, format.c_str(), fw, fh,
+                gamma_ ? "on" : "off");
+    SDL_DestroySurface(s);
 }
 
 SDL_Surface* CoreDevice::readTarget(TargetId t, int w, int h) {
@@ -1054,16 +1161,64 @@ void CoreDevice::endFrame() {
         now = SDL_GetTicksNS();
         nextFrameNs_ = nextFrameNs_ + paceNs_ >= now ? nextFrameNs_ + paceNs_ : now + paceNs_;
     }
+    if (gpuProf_) {
+        gpuSync(gpuLabel());
+        gpuSection_ = "present (display gamma)";
+    }
     if (const CTarget* f = targets_.get(frameTarget_.id)) {
         // Stored bottom-up (GL style): presented flipped, scaled as local's blit;
         // through the display gamma first (presentGamma).
         if (gamma_) presentGamma(*f);
         const CTarget* g = gamma_ ? targets_.get(gammaTarget_.id) : nullptr;
         const CTarget* shown = g ? g : targets_.get(frameTarget_.id);
+        if (gpuProf_) gpuSync(gpuSection_), gpuSection_ = "(present)";
+        if (!presentCapture_.empty()) dev_->requestPresentCapture();
         dev_->present(textures_.get(shown->color.id)->tex, core::Rect{0, 0, shown->w, shown->h}, core::Filter::Linear, true);
+        if (!presentCapture_.empty()) savePresentCapture();
+    }
+    if (gpuProf_) {
+        gpuCpuNs_ += SDL_GetTicksNS() - gpuFrameStartNs_;
+        ++gpuFrames_;
+        const uint64_t now = SDL_GetTicksNS();
+        if (!gpuLogNs_) gpuLogNs_ = now;
+        if (now - gpuLogNs_ >= 1000000000ull) {
+            std::string line;
+            uint64_t total = 0;
+            char buf[160];
+            for (auto& [name, ns] : gpuTimes_) {
+                if (name[0] == '(') continue;
+                total += ns;
+                std::snprintf(buf, sizeof buf, "\n  %7.2f ms  %s", double(ns) / 1e6 / gpuFrames_, name.c_str());
+                line += buf;
+            }
+            uint64_t mem[3] = {}, count[3] = {};
+            textures_.forEach([&](CTexture& t) { mem[t.kind] += t.bytes, ++count[t.kind]; });
+            SDL_Log("gpuprof: %d frames, GPU %.2f ms a frame (frame start to present, synced: %.2f ms); video memory (estimate): "
+                    "%llu textures %.0f MB, %llu target colours %.0f MB, %llu depths %.0f MB%s",
+                    gpuFrames_, double(total) / 1e6 / gpuFrames_, double(gpuCpuNs_) / 1e6 / gpuFrames_, (unsigned long long)count[0], mem[0] / 1e6,
+                    (unsigned long long)count[1], mem[1] / 1e6, (unsigned long long)count[2], mem[2] / 1e6, line.c_str());
+            if (gpuProf_ >= 3) {  // the textures' biggest groups (size, format, mips)
+                std::map<std::string, std::pair<int, uint64_t>> groups;
+                textures_.forEach([&](CTexture& t) {
+                    char k[96];
+                    std::snprintf(k, sizeof k, "%s %dx%d fmt%d mips%d%s", t.kind ? "target" : "texture", t.w, t.h, int(t.format), t.mips, t.cube ? " cube" : "");
+                    auto& g = groups[k];
+                    ++g.first, g.second += t.bytes;
+                });
+                std::vector<std::pair<uint64_t, std::string>> order;
+                for (auto& [k, g] : groups) order.emplace_back(g.second, std::to_string(g.first) + " x " + k);
+                std::sort(order.rbegin(), order.rend());
+                for (size_t i = 0; i < order.size() && i < 20; ++i) SDL_Log("gpuprof:   %7.1f MB  %s", order[i].first / 1e6, order[i].second.c_str());
+            }
+            gpuTimes_.clear();
+            gpuFrames_ = 0;
+            gpuCpuNs_ = 0;
+            gpuLogNs_ = now;
+        }
     }
     dev_->endFrame();
     coreFrameOpen_ = false;
+    stagedUploads_ = 0;
     target_ = {};
     perf_.presentNs += SDL_GetTicksNS() - start;
     ++perf_.frames;
@@ -1103,6 +1258,40 @@ void CoreDevice::presentGamma(CTarget frame) {
         dev_->draw(3);
     }
     dev_->endPass();
+}
+
+void CoreDevice::uploaded(size_t bytes) {
+    stagedUploads_ += bytes;
+    // Only between frames: inside one, the frame's dynamic slices live in
+    // this slot's ring until the frame ends.
+    if (legacyUploads_ || coreFrameOpen_ || stagedUploads_ < kUploadFlush) return;
+    if (inPass_) endPass();
+    dev_->endFrame();  // the core's: sends the slot's work, the next slot stages (no present)
+    stagedUploads_ = 0;
+}
+
+// GD07_GPUPROF: sends the work recorded so far and waits for it (a 1x1
+// readback of the frame is the core's only fence); the wait is that work's
+// GPU time (the GPU was idle at the previous sync), booked to `name`. A
+// pending clear stays pending (the next pass's load op, as without).
+void CoreDevice::gpuSync(const std::string& name) {
+    const CTarget* f = targets_.get(frameTarget_.id);
+    if (!f || !coreFrameOpen_) return;
+    if (inPass_) endPass();
+    const uint64_t t0 = SDL_GetTicksNS();
+    const core::Readback r = dev_->readTexture(textures_.get(f->color.id)->tex, core::Rect{0, 0, 1, 1});
+    uint8_t px[4];
+    if (r) dev_->readbackData(r, px, sizeof px);
+    const uint64_t ns = SDL_GetTicksNS() - t0;
+    for (auto& [n, v] : gpuTimes_)
+        if (n == name) return void(v += ns);
+    gpuTimes_.emplace_back(name, ns);
+}
+
+void CoreDevice::gpuMark(const char* name) {
+    if (!gpuProf_) return;
+    gpuSync(gpuLabel());
+    gpuSection_ = name;
 }
 
 void CoreDevice::copyDepth(TargetId src, TargetId dst) {

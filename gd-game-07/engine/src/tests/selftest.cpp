@@ -18,6 +18,7 @@
 #include "audio/fast_pitch.h"
 #include "audio/guitar_fx.h"
 #include "data/disc.h"
+#include "data/jam.h"
 #include "data/qbkey.h"
 #include "game/chart.h"
 #include "game/song_db.h"
@@ -260,8 +261,23 @@ int runSelfTest(const std::string& discPath) {
     }
     std::printf("songs: %zu\n", db.songs().size());
 
+    // The disc's own jam-session entries: gh_songlist also lists the keys of
+    // jamsession_songlist_props (World Tour: "jamsession", artist "Custom").
+    // They have no SONGS/<name>_song.pak or MUSIC banks; their notes come from
+    // the jam paks (DATA/COMPRESSED/JAMS, data/jam.cpp), so check those instead.
+    std::set<uint32_t> jamSongs;
+    if (const qb::Value* jp = globals.find(qbkey::key("jamsession_songlist_props")); jp && jp->st)
+        for (const qb::Item& it : jp->st->items) jamSongs.insert(it.name);
     PlayTotals totals;
     for (const SongInfo& s : db.songs()) {
+        if (jamSongs.count(s.checksum)) {
+            std::string jerr;
+            const std::vector<jam::Jam> jams = jam::loadAll(*disc, jerr);
+            if (!jerr.empty()) fail(s.name + " (jam session): " + jerr);
+            else if (jams.empty()) fail(s.name + " (jam session): no jams in the jam pak");
+            else std::printf("%s: jam session, %zu jams from the jam pak\n", s.name.c_str(), jams.size());
+            continue;
+        }
         Chart c;
         try {
             c = loadChart(*disc, s.name);

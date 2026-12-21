@@ -114,6 +114,18 @@ bool envOn(const char* name) {
     return v && *v && std::string(v) != "0";
 }
 
+// #271: GD07_KEY_REPEAT_LEGACY=1 brings back the menus' old hold-repeat (decided
+// after the frame, timed from the device's timestamp); GD07_MENULOG logs the
+// menus' direction presses and repeats.
+bool keyRepeatLegacy() {
+    static const bool on = envOn("GD07_KEY_REPEAT_LEGACY");
+    return on;
+}
+bool menuLog() {
+    static const bool on = envOn("GD07_MENULOG");
+    return on;
+}
+
 // Enhanced > Graphics / Audio Backend as this start of the game uses them
 // (startupGraphicsBackend / startupAudioBackend in app.h): read from
 // enhanced.json once, at the start of App::run (each restart reads it again).
@@ -201,6 +213,17 @@ private:
     static constexpr float kBackdropFlank = -1.3f;  // metres to one side of the singer (the other side from the box)
     static constexpr float kBackdropDist = 3.6f;   // metres in front of the singer
     static constexpr float kBackdropTurn = -1.4f;  // the aim moved across the stage (the singer right of centre)
+    // The whole-band wide shot (card #260) [I: tuned on the captures]: the NDC
+    // span the faces fill (the Enhanced options cover x < 0), the faces' height
+    // range (its description box covers y < -0.1), the most the camera turns off
+    // the stage's front (radians), its rise over the tallest head per 6 m back,
+    // the half width kept around each head, and the drummer's head's clearance.
+    static constexpr float kBandX0 = 0.02f, kBandX1 = 0.97f;
+    static constexpr float kBandFaceTop = 0.92f, kBandFaceBottom = -0.05f;
+    static constexpr float kBandMaxYaw = 0.9f;
+    static constexpr float kBandRise = 0.9f;
+    static constexpr float kBandHalfWidth = 0.45f;
+    static constexpr float kBandDrummerClear = 0.15f;
     std::unique_ptr<VenueStage> backdrop_;
     std::unique_ptr<VenueStage> backdropPending_;          // loading on a worker (prepareMenuBackdrop)
     std::shared_ptr<const Globals> backdropGlobals_;       // its snapshot of the globals (kept with it)
@@ -298,7 +321,13 @@ private:
     int preloadSerial_ = 0;
     int escapes_ = 0;  // Esc three times on the first screen quits (guidelines)
     // A held menu direction repeats (GH3's SetMenuAutoRepeatTimes 0.3 0.05:
-    // first after 0.3 s, then every 0.05 s) [C script data; owner GD10-114].
+    // first after 0.3 s, then every 0.05 s, unless the scripts set others,
+    // FlowState::menuRepeatDelay) [C script data; owner GD10-114].
+    // #271: the repeat is decided right after the frame's events are read (a
+    // release waiting in the queue stops it first) and the first one counts
+    // from when the press was handled, not from the device's timestamp (on
+    // Wayland the press's own time, a slow frame earlier: one short press
+    // moved the menus two or three times). GD07_KEY_REPEAT_LEGACY=1: as before.
     struct HeldDir {
         bool on = false;
         InputEvent ev{Action::Up, true, 0, ControllerMode::Guitar, 0};
@@ -562,7 +591,10 @@ void App::menuRepeat() {
         return;
     }
     if (now < held_.nextNs) return;
-    held_.nextNs = std::max<uint64_t>(held_.nextNs + 50'000'000ull, now);
+    const double rate = front_->flow.menuRepeatRate > 0 ? front_->flow.menuRepeatRate : 0.05;
+    held_.nextNs = std::max<uint64_t>(held_.nextNs + uint64_t(rate * 1e9), now);
+    // GD07_MENULOG: each repeat, with its time (#271).
+    if (menuLog()) SDL_Log("menu repeat: %s at %.0f ms", actionName(held_.ev.action), double(now - startNs_) / 1e6);
     InputEvent ev = held_.ev;
     ev.timestampNs = now;
     menuAction(ev);
@@ -1206,6 +1238,117 @@ void App::finishMenuBackdrop(bool wait) {
         // singer right of centre, the band beside and behind.
         venue::Vec3 look{mid[0] * 0.65f + head[0] * 0.35f, mid[1] * 0.65f + (head[1] - 0.2f) * 0.35f, mid[2] * 0.65f + head[2] * 0.35f};
         for (size_t k : {size_t(0), size_t(2)}) look[k] += side[k] * kBackdropTurn;  // the singer to the picture's right
+        // Card #260 (owner: "pull the camera back and frame the whole band"):
+        // a wide shot from the stage's front, raised so the drummer shows over
+        // the front line, pulled back until every member (head to knees, arms
+        // and necks wide) fits the part of the picture the page leaves open.
+        // GD07_MENU_BANDSHOT_LEGACY=1: the old singer close-up.
+        const bool legacyShot = SDL_getenv("GD07_MENU_BANDSHOT_LEGACY") != nullptr;
+        float bandShift = 0;
+        bool haveBandShift = false;
+        std::vector<venue::Vec3> heads;
+        for (uint32_t m : {qbkey::key("Guitarist"), qbkey::key("Bassist"), qbkey::key("Drummer"), qbkey::key("vocalist")})
+            if (venue::Vec3 p{}; backdrop_->bonePos(m, qbkey::key("Bone_Head"), p)) heads.push_back(p);
+        if (!legacyShot && heads.size() >= 2) {
+            venue::Vec3 c{0, 0, 0};
+            float top = -1e9f;
+            for (const venue::Vec3& p : heads) c[0] += p[0], c[1] += p[1], c[2] += p[2], top = std::max(top, p[1]);
+            for (float& v : c) v /= float(heads.size());
+            for (const venue::Vec3& p : heads) SDL_Log("menu backdrop: member head (%.2f %.2f %.2f)", p[0], p[1], p[2]);
+            // The front: from the drummer towards the rest of the band (else the singer's).
+            venue::Vec3 fr = front;
+            if (haveDrums) {
+                venue::Vec3 o{0, 0, 0};
+                int no = 0;
+                for (const venue::Vec3& p : heads)
+                    if (std::fabs(p[0] - drums[0]) + std::fabs(p[2] - drums[2]) > 1e-3f) o[0] += p[0], o[2] += p[2], ++no;
+                if (no) {
+                    venue::Vec3 d{o[0] / float(no) - drums[0], 0, o[2] / float(no) - drums[2]};
+                    const float dl = std::sqrt(d[0] * d[0] + d[2] * d[2]);
+                    if (dl > 0.2f) fr = {d[0] / dl, 0, d[2] / dl};
+                }
+            }
+            // The shot searched over the turn off the stage's front, the aim's
+            // height and the distance: the closest camera with every face in the
+            // part of the picture the page leaves open (right of the options,
+            // above the description box), knees in the picture, and the
+            // drummer's head clear of everyone in front of the kit.
+            const int drummerIdx = [&] {
+                for (size_t i = 0; i < heads.size(); ++i)
+                    if (haveDrums && std::fabs(heads[i][0] - drums[0]) + std::fabs(heads[i][2] - drums[2]) < 1e-3f) return int(i);
+                return -1;
+            }();
+            const float tx = std::tan(cam.fov * 3.14159265f / 360.0f), aspect = 1280.0f / 720.0f;  // the logical picture (render/camera.h kLogicalW / kLogicalH)
+            float best = 1e9f;
+            // Turned towards the guitarist's side (he is nearest the camera and
+            // lit from the front; from the bassist's side the near members were
+            // dark silhouettes and the drummer lost in the haze).
+            float toward = 1;
+            if (venue::Vec3 g{}; backdrop_->bonePos(qbkey::key("Guitarist"), qbkey::key("Bone_Head"), g)) {
+                const float sy0 = std::sin(0.5f), cy0 = std::cos(0.5f);
+                const venue::Vec3 dp{fr[0] * cy0 - fr[2] * sy0 - fr[0], 0, fr[0] * sy0 + fr[2] * cy0 - fr[2]};
+                toward = (dp[0] * (g[0] - c[0]) + dp[2] * (g[2] - c[2])) >= 0 ? 1.0f : -1.0f;
+            }
+            for (float t = 0; t <= kBandMaxYaw + 1e-4f; t += 0.05f) {
+                const float yaw = t * toward;
+                const float cy = std::cos(yaw), sy = std::sin(yaw);
+                const venue::Vec3 dir{fr[0] * cy - fr[2] * sy, 0, fr[0] * sy + fr[2] * cy};
+                const venue::Vec3 acr{dir[2], 0, -dir[0]};
+                for (float drop = 0.0f; drop <= 1.51f; drop += 0.25f) {
+                    const venue::Vec3 aim{c[0], c[1] - drop, c[2]};
+                    for (float dist = 2.5f; dist < best && dist <= 30.0f; dist += 0.1f) {
+                        const venue::Vec3 pos{aim[0] + dir[0] * dist, top + kBandRise * dist / 6.0f, aim[2] + dir[2] * dist};
+                        venue::Vec3 fw{aim[0] - pos[0], aim[1] - pos[1], aim[2] - pos[2]};
+                        const float fl2 = std::sqrt(fw[0] * fw[0] + fw[1] * fw[1] + fw[2] * fw[2]);
+                        for (float& v : fw) v /= fl2;
+                        venue::Vec3 rt{-fw[2], 0, fw[0]};  // the picture's right (-x of the camera)
+                        const float rl2 = std::sqrt(rt[0] * rt[0] + rt[2] * rt[2]);
+                        rt[0] /= rl2, rt[2] /= rl2;
+                        const venue::Vec3 up{rt[1] * fw[2] - rt[2] * fw[1], rt[2] * fw[0] - rt[0] * fw[2], rt[0] * fw[1] - rt[1] * fw[0]};
+                        bool ok = true;
+                        auto project = [&](const venue::Vec3& p, float& x, float& y) {
+                            const venue::Vec3 v{p[0] - pos[0], p[1] - pos[1], p[2] - pos[2]};
+                            const float z = fw[0] * v[0] + fw[1] * v[1] + fw[2] * v[2];
+                            if (z < 0.5f) return false;
+                            x = (rt[0] * v[0] + rt[1] * v[1] + rt[2] * v[2]) / z / tx;
+                            y = (up[0] * v[0] + up[1] * v[1] + up[2] * v[2]) / z / tx * aspect;
+                            return true;
+                        };
+                        // Faces (head top to chin, a shoulder either side), then knees.
+                        float x0 = 1e9f, x1 = -1e9f, hx[8], hy[8];
+                        for (size_t i = 0; i < heads.size() && ok; ++i) {
+                            const venue::Vec3& p = heads[i];
+                            for (float s : {-kBandHalfWidth, kBandHalfWidth}) {
+                                float x, y;
+                                for (float dy : {0.3f, -0.3f}) {
+                                    ok = ok && project({p[0] + acr[0] * s, p[1] + dy, p[2] + acr[2] * s}, x, y);
+                                    if (!ok) break;
+                                    x0 = std::min(x0, x), x1 = std::max(x1, x);
+                                    if (dy > 0 ? y > kBandFaceTop : y < kBandFaceBottom) ok = false;
+                                }
+                                if (ok && !(project({p[0] + acr[0] * s, p[1] - 1.3f, p[2] + acr[2] * s}, x, y) && y >= -0.95f)) ok = false;
+                            }
+                            if (ok && !project(p, hx[i], hy[i])) ok = false;
+                        }
+                        if (!ok || x1 - x0 > kBandX1 - kBandX0) continue;
+                        // The drummer seen: his head clear of every other head.
+                        if (drummerIdx >= 0)
+                            for (size_t i = 0; i < heads.size() && ok; ++i)
+                                if (int(i) != drummerIdx && std::fabs(hx[i] - hx[drummerIdx]) < kBandDrummerClear &&
+                                    hy[drummerIdx] - hy[i] < kBandDrummerClear * aspect)
+                                    ok = false;
+                        if (!ok) continue;
+                        best = dist;
+                        cam.pos = pos, look = aim;
+                        bandShift = std::clamp((kBandX0 + kBandX1) * 0.5f - (x0 + x1) * 0.5f, -1.25f, 1.25f);
+                        haveBandShift = true;
+                        SDL_Log("menu backdrop: whole band at %.1f m, turn %.2f, aim -%.2f m, faces NDC x %.2f..%.2f, lens shift %.2f", dist, yaw, drop, x0,
+                                x1, bandShift);
+                        break;
+                    }
+                }
+            }
+        }
         venue::Vec3 f{look[0] - cam.pos[0], look[1] - cam.pos[1], look[2] - cam.pos[2]};
         const float l = std::sqrt(f[0] * f[0] + f[1] * f[1] + f[2] * f[2]);
         for (float& c : f) c /= l;
@@ -1241,7 +1384,9 @@ void App::finishMenuBackdrop(bool wait) {
         // Enhanced page leaves open, the singer still in view. Art Deco's
         // shot had him just off the right edge (NDC 1.58): a shift of -0.83
         // (owner: "a little"; -1.08 to x 960 lost the singer behind the page).
-        if (venue::Vec3 g{}; backdrop_->bonePos(qbkey::key("Guitarist"), qbkey::key("Bone_Head"), g)) {
+        if (haveBandShift) {
+            backdrop_->setLensShift(bandShift);
+        } else if (venue::Vec3 g{}; backdrop_->bonePos(qbkey::key("Guitarist"), qbkey::key("Bone_Head"), g)) {
             const venue::Vec3 fw = venue::rotate(cam.rot, {0, 0, 1}), rt = venue::rotate(cam.rot, {-1, 0, 0});
             const venue::Vec3 v{g[0] - cam.pos[0], g[1] - cam.pos[1], g[2] - cam.pos[2]};
             const float z = fw[0] * v[0] + fw[1] * v[1] + fw[2] * v[2];
@@ -1446,8 +1591,18 @@ void App::handleEvent(const SDL_Event& e) {
 void App::dispatchInput(const std::vector<InputEvent>& events) {
     for (const InputEvent& ev : events) {
         if (ev.action == Action::Up || ev.action == Action::Down || ev.action == Action::Left || ev.action == Action::Right) {
-            if (ev.down) held_ = {true, ev, ev.timestampNs + 300'000'000ull};
-            else if (held_.on && held_.ev.action == ev.action) held_.on = false;
+            if (ev.down) {
+                const double delay = front_ && front_->flow.menuRepeatDelay >= 0 ? front_->flow.menuRepeatDelay : 0.3;
+                const uint64_t from = keyRepeatLegacy() ? ev.timestampNs : SDL_GetTicksNS();
+                held_ = {true, ev, from + uint64_t(delay * 1e9)};
+            } else if (held_.on && held_.ev.action == ev.action) {
+                held_.on = false;
+            }
+            if (menuLog()) {
+                const uint64_t now = SDL_GetTicksNS();
+                SDL_Log("menu input: %s %s at %.0f ms (its timestamp %.0f ms before)", actionName(ev.action), ev.down ? "down" : "up",
+                        double(now - startNs_) / 1e6, (double(now) - double(ev.timestampNs)) / 1e6);
+            }
         }
         if (walk_ && ev.down) walk_->countPress(ev.action);
         if (song_) {
@@ -1833,6 +1988,9 @@ void App::frame() {
             if (walk_) {
                 song_->walkEndMs_ = options_.walk == "lose" ? -1 : 20000.0;
                 song_->walkFailMs_ = options_.walk == "lose" ? 10000.0 : -1;
+                // The career walks' song (Livin' On A Prayer) has no guitar note in
+                // its first 20 s: 45 s, so the breakdown has real stats (check:gig_score).
+                if (options_.walk == "career" || options_.walk == "career_single") song_->walkEndMs_ = 45000.0;
                 // Battle and boss walks play long enough for cards and attacks;
                 // sudden death (and a boss) plays on to the KO.
                 if (setup.mode == GameMode::Battle) song_->walkEndMs_ = setup.suddenDeath ? -1 : 60000.0;
@@ -2117,7 +2275,8 @@ int App::run() {
         std::error_code ec;
         // A restart (Restart Now) keeps the walk's settings and save.
         if (!restarted) std::filesystem::remove(saveDir_ + "enhanced.json", ec);
-        if (!restarted) std::filesystem::remove(saveDir_ + "controllers.json", ec);
+        // GD07_WALK_KEEP_CONTROLLERS=1 keeps a seeded controllers.json (Card 19: a keyboard set to Drums).
+        if (!restarted && !SDL_getenv("GD07_WALK_KEEP_CONTROLLERS")) std::filesystem::remove(saveDir_ + "controllers.json", ec);
         // The game's save too (GD07_WALK_KEEP_SAVE=1 keeps it from the last walk).
         if (!restarted && !SDL_getenv("GD07_WALK_KEEP_SAVE")) {
             std::filesystem::remove(saveDir_ + "save.json", ec);
@@ -2238,7 +2397,14 @@ int App::run() {
         const uint64_t frameStart = SDL_GetTicksNS();
         hitch::frameBegin();
         SDL_Event e;
-        while (SDL_PollEvent(&e)) handleEvent(e);
+        // GD07_KEY_TS_SKEW_MS (development aid, #271): the keys' timestamps that
+        // much earlier than SDL's clock, as Wayland's own press times can be.
+        static const uint64_t keySkewNs = [] { const char* v = SDL_getenv("GD07_KEY_TS_SKEW_MS"); return v ? uint64_t(std::atoll(v)) * 1'000'000ull : 0ull; }();
+        while (SDL_PollEvent(&e)) {
+            if (keySkewNs && (e.type == SDL_EVENT_KEY_DOWN || e.type == SDL_EVENT_KEY_UP)) e.key.timestamp -= std::min(keySkewNs, e.key.timestamp);
+            handleEvent(e);
+        }
+        if (!keyRepeatLegacy()) menuRepeat();  // #271: with this frame's releases already read
         if (keys_) {
             for (const MenuKeys::Key& k : keys_->due(double(frameStart - startNs_) / 1e6)) {
                 // GD07_KEYS: a scripted button as the input layer would report it.
@@ -2300,12 +2466,45 @@ int App::run() {
             for (int i = 1; i < 4; ++i)
                 if (input_.padConnected(i)) m |= 1u << i;
             front_->activeControllers = m;
+            // Their kinds (isDrumController, is_regular_controller; spec
+            // gd07_missing_natives 2, 8): a drum kit by its gdcore_inputs
+            // instrument; a regular controller is the keyboard or a gamepad
+            // (not a guitar, a drum kit or a MIDI instrument).
+            // Card 19 (gd07_controller_kinds.md; owner rule): the Gamepads
+            // menu's instrument decides: Guitar / Gamepad / MIDI play the
+            // guitar part (types 8/9), Drums a kit (10), Vocals a regular
+            // controller with a mic; no device, not connected.
+            // GD07_CTRL_KIND_LEGACY=1: every slot a guitar, as before.
+            static const bool kindLegacy = SDL_getenv("GD07_CTRL_KIND_LEGACY") != nullptr;
+            uint32_t guitars = kindLegacy ? 0xFu : 0u, drums = 0, regular = 0;
+            for (int i = 0; i < 4; ++i) {
+                if (!((m >> i) & 1)) continue;
+                std::string id = input_.playerDevice(i);
+                if (id.empty() && i == 0 && !kindLegacy) id = "keyboard";  // the keyboard plays slot 0 when no pad holds it
+                if (id.empty() && !kindLegacy) continue;
+                const Input::Instrument in = id.empty() ? Input::Instrument::Guitar : input_.instrument(id);
+                if (!kindLegacy) {
+                    if (in == Input::Instrument::Drums) drums |= 1u << i;
+                    else if (in == Input::Instrument::Vocals) regular |= 1u << i;
+                    else guitars |= 1u << i;
+                    continue;
+                }
+                const bool pad = id.rfind("pad:", 0) == 0, midi = id.rfind("midi:", 0) == 0;
+                if (in == Input::Instrument::Drums) drums |= 1u << i;
+                else if (in == Input::Instrument::Gamepad || in == Input::Instrument::Vocals || (in == Input::Instrument::Guitar && !pad && !midi))
+                    regular |= 1u << i;
+            }
+            front_->guitarControllers = guitars, front_->drumControllers = drums, front_->regularControllers = regular;
         }
         if (restartNav_) restartToEnhanced();
         frame();
         if (quitAfter && double(SDL_GetTicksNS() - startNs_) / 1e6 >= std::atof(quitAfter)) running_ = false;
         updatePointer();
-        menuRepeat();
+        if (keyRepeatLegacy()) menuRepeat();
+        // GD07_FRAME_DELAY_MS (development aid, #271): every frame that much
+        // longer, as a slow machine's menus.
+        static const int frameDelayMs = [] { const char* v = SDL_getenv("GD07_FRAME_DELAY_MS"); return v ? std::atoi(v) : 0; }();
+        if (frameDelayMs > 0) SDL_Delay(Uint32(frameDelayMs));
         // Enhanced > In-Game Max FPS (the menus keep the engine's own cap).
         const std::string mf = enhanced_.get("max_fps");
         const uint64_t minNs = !song_ ? kMinFrameNs : mf == "unlimited" ? 0 : uint64_t(1e9 / std::max(30.0, std::atof(mf.c_str())));

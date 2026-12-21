@@ -35,8 +35,8 @@ This is a list of all the planned and already decompiled games. Every game is pl
 | gd-game-03 | Guitar Hero Encore: Rocks the 80s | Playstation 2 | 93% Playable  |
 | gd-game-04 | Guitar Hero III: Legends of Rock  | Xbox 360      | 87% Playable  |
 | gd-game-05 | Rock Band                         | Xbox 360      | 78% Playable  |
-| gd-game-06 | Guitar Hero: Aerosmith            | Xbox 360      | 34% Playable  |
-| gd-game-07 | Guitar Hero World Tour            | Xbox 360      | 30% Playable  |
+| gd-game-06 | Guitar Hero: Aerosmith            | Xbox 360      | 90% Playable  |
+| gd-game-07 | Guitar Hero World Tour            | Xbox 360      | 75% Playable  |
 | gd-game-08 | Rock Band 2                       | Xbox 360      | --            |
 | gd-game-09 | The Beatles: Rock Band            | Xbox 360      | --            |
 | gd-game-10 | Guitar Hero: Metallica            | Xbox 360      | 69% Playable  |
@@ -44,7 +44,7 @@ This is a list of all the planned and already decompiled games. Every game is pl
 | gd-game-12 | Guitar Hero 5                     | Xbox 360      | --            |
 | gd-game-13 | Lego Rock Band                    | Xbox 360      | --            |
 | gd-game-14 | Band Hero                         | Xbox 360      | --            |
-| gd-game-15 | Guitar Hero: Van Halen            | Xbox 360      | --            |
+| gd-game-15 | Guitar Hero: Van Halen            | Xbox 360      | 12% Playable  |
 | gd-game-16 | Green Day: Rock Band              | Xbox 360      | --            |
 | gd-game-17 | Guitar Hero: Warriors of Rock     | Xbox 360      | --            |
 | gd-game-18 | Rock Band 3                       | Xbox 360      | --            |

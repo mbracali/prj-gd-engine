@@ -437,7 +437,20 @@ void addGameNatives(FrontEnd& fe, const Disc& disc, TextureCache& textures) {
         // boss intro's) reach the new song [C script start_gem_scroller].
         const double until = v.loadingHoldUntil();
         FrontEnd* fp = &fe;
-        if (v.clockMs() >= until) {
+        // Between a gig's songs (restart_song loading_transition = 1) the
+        // loading transition plays first on the song clock, from
+        // -(loading + intro): its song breakdown, held at 9900 ms by
+        // songtime_paused until Continue. The scroller (its intro) starts as
+        // it ends [docs/spec/gd07_career_win_flow.md 6-7; I: the port's
+        // native scroller waits here].
+        fe.syncSongClock();
+        auto loadingPlays = [](Vm& vm) {
+            const qb::Value* cpt = vm.global(K("current_playing_transition"));
+            const qb::Value* tp = vm.global(K("transition_playing"));
+            return cpt && cpt->key == K("loading") && tp && tp->key == K("true");
+        };
+        if (loadingPlays(v)) SDL_Log("song: waits for the loading transition (song clock %.0f ms)", fe.songClockMs);
+        if (v.clockMs() >= until && !loadingPlays(v)) {
             if (!startScroller(v, run, p)) return false;
             if (fe.songRequest.pending) run.waitFor = [fp] { return !fp->songRequest.pending; };
             return true;
@@ -446,9 +459,9 @@ void addGameNatives(FrontEnd& fe, const Disc& disc, TextureCache& textures) {
         Vm* vp = &v;
         ScriptRun* rp = &run;
         auto started = std::make_shared<bool>(false);
-        run.waitFor = [startScroller, vp, rp, params, until, fp, started] {
+        run.waitFor = [startScroller, vp, rp, params, until, fp, started, loadingPlays] {
             if (!*started) {
-                if (vp->clockMs() < until) return false;
+                if (vp->clockMs() < until || loadingPlays(*vp)) return false;
                 startScroller(*vp, *rp, *params);
                 *started = true;
             }
@@ -481,6 +494,7 @@ void addGameNatives(FrontEnd& fe, const Disc& disc, TextureCache& textures) {
     });
     // GetSongTimeMs [time_offset = n]: time = the song clock + the offset (ms) [C use: Transition_Play_Spawned].
     vm.addNative("GetSongTimeMs", [&fe](Vm&, ScriptRun& run, qb::Struct& p) {
+        fe.syncSongClock();  // reset_song_time's current_time, before Transition_Play reads it
         const double t = fe.songClockMs + Vm::number(Vm::param(p, K("time_offset")), 0);
         if (!run.frames.empty()) {
             if (!run.frames.back().locals) run.frames.back().locals = std::make_shared<qb::Struct>();
@@ -559,7 +573,25 @@ void addGameNatives(FrontEnd& fe, const Disc& disc, TextureCache& textures) {
         if (!map || (!pak && !pakname)) return false;
         const uint32_t pk = pak ? pak->key : qbkey::key(pakname->str);
         (*current)[map->key] = pk;
-        if (map->key == K("zones")) fe.setZone(pk);
+        if (map->key == K("zones")) {
+            // A links-only zone has no pak of its own: z_soundcheck_cas (the
+            // Create-a-Rocker screens) is the Z_Soundcheck scene, linked only
+            // to z_soundcheck, so the room stays loaded and drawn [spec
+            // gd07_cas_scene.md: Room]. The scene is its first linked zone
+            // with a pak; asking for the missing pak had left the CAS screens
+            // with no room, no rocker (GD07_CAS_ZONE_LEGACY=1 keeps that).
+            uint32_t scene = pk;
+            if (pk != K("none") && !disc.exists("DATA/COMPRESSED/ZONES/" + qbkey::name(pk) + ".pak.xen") && !SDL_getenv("GD07_CAS_ZONE_LEGACY"))
+                if (const qb::Value* gz = v.global(K("GHZones")); gz && gz->st)
+                    if (const qb::Value* z = gz->st->find(pk); z && z->st)
+                        if (const qb::Value* links = z->st->find(K("zones")); links && links->arr)
+                            for (const qb::Value& l : links->arr->values)
+                                if (disc.exists("DATA/COMPRESSED/ZONES/" + qbkey::name(l.key) + ".pak.xen")) {
+                                    scene = l.key;
+                                    break;
+                                }
+            fe.setZone(scene);
+        }
         if (pk == K("none")) return true;
         auto load = [&](const std::string& path) {
             static const bool log = SDL_getenv("GD07_FLOWLOG") != nullptr;
@@ -685,6 +717,79 @@ void addGameNatives(FrontEnd& fe, const Disc& disc, TextureCache& textures) {
         const int i = int(c->number());
         return i > 3 || (i >= 0 && ((fe.guitarControllers >> i) & 1));
     });
+    // isDrumController {controller = n} (default 0): true only for a drum kit
+    // on controller n < 4 (spec gd07_missing_natives 2). The port: the slot's
+    // gdcore_inputs instrument is Drums; keyboard, gamepad, guitar are not.
+    // GD07_CTRL_NATIVES_LEGACY=1: the four controller natives below are not
+    // registered (their bare names read true, as before Card 8).
+    static const bool ctrlLegacy = SDL_getenv("GD07_CTRL_NATIVES_LEGACY") != nullptr;
+    if (!ctrlLegacy) {
+        vm.addNative("isDrumController", [&fe](Vm&, ScriptRun&, qb::Struct& p) {
+            const int i = int(Vm::number(Vm::param(p, K("controller")), 0));
+            return i >= 0 && i < 4 && ((fe.drumControllers >> i) & 1);
+        });
+        // is_regular_controller {controller}: neither a guitar nor a drum kit
+        // (spec 8): the keyboard or a gamepad; a guitar, a drum kit, a bot, no.
+        vm.addNative("is_regular_controller", [&fe](Vm&, ScriptRun&, qb::Struct& p) {
+            const int i = int(Vm::number(Vm::param(p, K("controller")), 0));
+            return i >= 0 && i < 4 && ((fe.regularControllers >> i) & 1);
+        });
+        // Card 19 (gd07_controller_kinds.md; owner rule: the Gamepads menu's
+        // instrument decides). A slot set to Vocals is a regular controller
+        // with a mic; Guitar / Bass a guitar (8), Drums a kit (10); a slot
+        // with no device is not connected. GD07_CTRL_KIND_LEGACY=1: the
+        // Card 8 answers (no headset, no mic, IsRBDrum false).
+        static const bool kindLegacy = SDL_getenv("GD07_CTRL_KIND_LEGACY") != nullptr;
+        auto micSlot = [&fe](int i) { return !kindLegacy && i >= 0 && i < 4 && ((fe.regularControllers >> i) & 1); };
+        auto mics = [&fe]() { return kindLegacy ? 0 : __builtin_popcount(fe.regularControllers & fe.activeControllers & 0xFu); };
+        // controller_has_headset {controller}: false for n > 3, else whether it
+        // has a usable headset (spec 6): the slot set to Vocals.
+        vm.addNative("controller_has_headset", [micSlot](Vm&, ScriptRun&, qb::Struct& p) {
+            return micSlot(int(Vm::number(Vm::param(p, K("controller")), 0)));
+        });
+        vm.addNative("Vocals_ControllerHasUsableHeadset", [micSlot](Vm&, ScriptRun&, qb::Struct& p) {
+            return micSlot(int(Vm::number(Vm::param(p, K("controller")), 0)));
+        });
+        // IsMicrophonePluggedIn [number = 0..1]: the two USB mics (spec 6); no
+        // number: any. The port: one per slot set to Vocals.
+        if (!kindLegacy)
+            vm.addNative("IsMicrophonePluggedIn", [mics](Vm&, ScriptRun&, qb::Struct& p) {
+                const qb::Value* n = Vm::param(p, K("number"));
+                return n ? mics() > int(n->number()) : mics() > 0;
+            });
+        // get_num_mics_plugged_in -> num_mics_plugged_in (spec 6): the slots
+        // set to Vocals (each one mic).
+        vm.addNative("get_num_mics_plugged_in", [mics](Vm&, ScriptRun& run, qb::Struct&) {
+            if (qb::Struct* l = locals(run)) Vm::set(*l, K("num_mics_plugged_in"), Vm::makeInt(mics()));
+            return true;
+        });
+        if (!kindLegacy) {
+            // IsRBDrum {controller = n} (spec 4): n > 3 false; the port's kits
+            // are type 10 (false); any other type: not roland_drumkit.
+            vm.addNative("IsRBDrum", [&fe](Vm& v, ScriptRun&, qb::Struct& p) {
+                const int i = int(Vm::number(Vm::param(p, K("controller")), 0));
+                if (i > 3) return false;
+                if (i >= 0 && ((fe.drumControllers >> i) & 1)) return false;
+                return qbInt(v.globals(), K("roland_drumkit"), 0) == 0;
+            });
+            // GetControllerType {controller = n} -> controller_type (spec 5):
+            // guitar, drum, Vocals (a slot with a mic) or controller.
+            vm.addNative("GetControllerType", [&fe, mics](Vm&, ScriptRun& run, qb::Struct& p) {
+                const int i = int(Vm::number(Vm::param(p, K("controller")), 0));
+                uint32_t t = K("controller");
+                if (i >= 0 && i < 4 && ((fe.activeControllers >> i) & 1)) {
+                    if ((fe.guitarControllers >> i) & 1) t = K("guitar");
+                    else if ((fe.drumControllers >> i) & 1) t = K("drum");
+                    else if (mics() > 0) t = K("Vocals");
+                }
+                if (qb::Struct* l = locals(run)) Vm::set(*l, K("controller_type"), Vm::makeKey(t));
+                return true;
+            });
+        }
+    }
+    // IsSigninFinished: no sign-in UI or change pending on any controller
+    // (spec 4). Offline with one local profile: always finished.
+    vm.addNative("IsSigninFinished", [](Vm&, ScriptRun&, qb::Struct&) { return true; });
     // GetButtonsPressed: makes = buttons pressed since the last call, device_num [I].
     vm.addNative("GetButtonsPressed", [&fe](Vm&, ScriptRun& run, qb::Struct&) {
         if (qb::Struct* l = locals(run)) {

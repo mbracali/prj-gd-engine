@@ -460,7 +460,22 @@ Scene parse(const uint8_t* data, size_t size, Kind kind) {
             need(v.u32(t + 8) == 0x14 && (v.u32(t + 4) != 0 || t + 20 == size), "bad gh4 skin trailer");
             end = t;
             need(isGh4(v, end), "gh4 skin layout");
-            return parseGh4(v, data, end, kind);
+            Scene sc = parseGh4(v, data, end, kind);
+            // The poly-removal records (docs/spec/gd07_poly_removal.md items 1-2).
+            const uint32_t n = v.u32(t + 4);
+            if (t + 20 <= size) {
+                sc.removesMask = uint64_t(v.u32(t + 12)) << 32 | v.u32(t + 16);
+                need(t + 20 + 20 * size_t(n) <= size, "gh4 skin trailer records past the end");
+                for (uint32_t k = 0; k < n; ++k) {
+                    const size_t r = t + 20 + 20 * size_t(k);
+                    PolyRemoval pr;
+                    pr.mask = uint64_t(v.u32(r)) << 32 | v.u32(r + 4);
+                    pr.mesh = v.u16(r + 8), pr.a = v.u16(r + 10), pr.b = v.u16(r + 12), pr.c = v.u16(r + 14);
+                    pr.start = v.u32(r + 16);
+                    sc.removals.push_back(pr);
+                }
+            }
+            return sc;
         }
         need(v.u32(0) == size - 0x30, "skin trailer offset");
         need(std::memcmp(data + size - 16, trailer, 16) == 0, "bad skin trailer");

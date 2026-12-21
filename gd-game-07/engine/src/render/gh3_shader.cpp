@@ -9,6 +9,7 @@
 #include <atomic>
 #include <cmath>
 #include <cstddef>
+#include <cstdio>
 #include <cstdlib>
 #include <cstring>
 #include <exception>
@@ -71,6 +72,11 @@ void Globals::setMatrix(int r, const gfx::Mat4& m, int rows) {
     for (int i = 0; i < rows; ++i) set(r + i, m.at(0, i), m.at(1, i), m.at(2, i), m.at(3, i));
 }
 
+bool cascadeShadowEnabled() {
+    static const bool on = SDL_getenv("GD07_CASCADE_SHADOW_LEGACY") != nullptr;
+    return on;
+}
+
 void setShadowGlobals(Globals& g, const DynamicShadow& s, const gfx::Mat4& view) {
     if (!s) return;
     const gfx::Mat4 inv = view.inverseAffine();
@@ -94,6 +100,13 @@ void setShadowGlobals(Globals& g, const DynamicShadow& s, const gfx::Mat4& view)
     else g.set(kRegShadowLevel, 1.0f - s.intensity, s.intensity, 1.0f - s.intensity, s.intensity);
     if (!levelLegacy) g.set(kRegShadowDir, s.dirToLight[0], s.dirToLight[1], s.dirToLight[2], 0);
     g.set(kRegShadowMapSize, s.size[0], s.size[1], 1.0f / s.size[0], 1.0f / s.size[1]);
+    // Development aid (card 24c): the WT character receivers also gate the shadow by a smoothstep of
+    // dot(normal, g_shadowDirWorldSpace) over c117.z..w (g_lightMapOverlayScale in the constant
+    // table); the port never sets c117, so with z = w = 0 that becomes a hard step. Value UNKNOWN.
+    if (const char* nl = SDL_getenv("GD07_SHADOW_NL")) {
+        float z = 0, w = 0;
+        if (std::sscanf(nl, "%f,%f", &z, &w) == 2) g.set(117, 0, 0, z, w);
+    }
 }
 
 gfx::ProgramDesc programDesc(const xenos::Program& p, const std::string& name, bool clipZeroToOne) {
@@ -358,9 +371,17 @@ LightIn lightIn(const venue::Light& l, const venue::LightState& s, const venue::
         // hotspot / field: the full cone angles in degrees [I: half of each
         // against the cosine the shaders compute].
         const float kDeg = 3.14159265f / 360.0f;
-        const float field = std::max(l.field, l.hotspot), hot = std::min(l.hotspot, field);
+        // Card 66: the live cone (the snapshot's hotspot / field), and w up to 10000 (equal angles: the
+        // GPU trace's Intro side spots, cos 0.707, w 10000) [spec gd07_goth_frame card 65].
+        // GD07_BAND_SPOT_LEGACY=1: the node's cone, w up to 1000.
+        static const bool legacy = [] {
+            const char* x = SDL_getenv("GD07_BAND_SPOT_LEGACY");
+            return x && *x && *x != '0';
+        }();
+        const float lf = !legacy && s.field > 0 ? s.field : l.field, lh = !legacy && s.hotspot > 0 ? s.hotspot : l.hotspot;
+        const float field = std::max(lf, lh), hot = std::min(lh, field);
         li.coneX = std::cos(field * kDeg);
-        li.coneY = 1.0f / std::max(std::cos(hot * kDeg) - li.coneX, 0.001f);
+        li.coneY = 1.0f / std::max(std::cos(hot * kDeg) - li.coneX, legacy ? 0.001f : 0.0001f);
     }
     li.dynamic = l.dynamic, li.shadowLight = l.shadowLight;
     li.boxCenter = {l.boxCenter[0], l.boxCenter[1], l.boxCenter[2]};
@@ -380,6 +401,16 @@ namespace {
 bool gh4LightsLegacy() {
     static const bool on = [] {
         const char* v = SDL_getenv("GD07_GH4_LIGHTS_LEGACY");
+        return v && *v && *v != '0';
+    }();
+    return on;
+}
+// GD07_TRACE_CONST_LEGACY=1: the light rows' w components and the point
+// lights' third row as before card 48 (w 1 on the colours, 0 on the
+// attenuation row, no second colour).
+bool traceConstLegacy() {
+    static const bool on = [] {
+        const char* v = SDL_getenv("GD07_TRACE_CONST_LEGACY");
         return v && *v && *v != '0';
     }();
     return on;
@@ -440,13 +471,21 @@ void lightObject(const LightIn* lights, size_t count, const gfx::Vec3& p, Object
                 // The vertex shaders light by distance and N.L themselves [C microcode].
                 const gfx::Vec3 col = l.color * c.inten;
                 out.set(kRegPointLight + 4 * npoint, l.pos.x, l.pos.y, l.pos.z, 1);
-                out.set(kRegPointLight + 4 * npoint + 1, col.x, col.y, col.z, 1);
+                if (traceConstLegacy()) {
+                    out.set(kRegPointLight + 4 * npoint + 1, col.x, col.y, col.z, 1);
+                } else {
+                    // Colour (w 0) and its specular colour, colour x specularintensity
+                    // x the group's scale (w 0) [card 47 GPU trace: c177 / c178, c181 / c182].
+                    const gfx::Vec3 spec = l.color * (l.specular * c.scale);
+                    out.set(kRegPointLight + 4 * npoint + 1, col.x, col.y, col.z, 0);
+                    out.set(kRegPointLight + 4 * npoint + 2, spec.x, spec.y, spec.z, 0);
+                }
                 out.reg(kRegPointAtten)[npoint] = l.attA;
                 out.reg(kRegPointAtten + 1)[npoint] = l.attB;
                 // gh4's vertex shaders read a point light's attenuation from its
                 // fourth row (c179, c183, c187, c191: x - d^2, x y) [C microcode:
                 // World Tour's D_3ChkBox_Pass0]; GH3's from c248 / c249.
-                if (!gh4LightsLegacy()) out.set(kRegPointLight + 4 * npoint + 3, l.attA, l.attB, 0, 0);
+                if (!gh4LightsLegacy()) out.set(kRegPointLight + 4 * npoint + 3, l.attA, l.attB, 0, traceConstLegacy() ? 0.0f : 1.0f);
                 ++npoint;
             } else if (!(l.vertexLight && l.noSh)) {
                 asDirectional(l.color * (c.inten * c.att), norm(p - l.pos));
@@ -484,7 +523,7 @@ void lightObject(const LightIn* lights, size_t count, const gfx::Vec3& p, Object
             break;
         }
     }
-    out.set(kRegAmbient, amb.x, amb.y, amb.z, 1);
+    out.set(kRegAmbient, amb.x, amb.y, amb.z, traceConstLegacy() ? 1.0f : 0.0f);  // w 0 [card 47 trace]
     sh[0] = sh[0] + amb;
     for (int k = 0; k < ndir; ++k) {
         const LightIn& l = *slot[k]->l;
@@ -494,7 +533,9 @@ void lightObject(const LightIn* lights, size_t count, const gfx::Vec3& p, Object
         if (k == 0) {
             const gfx::Vec3 col = l.color * (l.intensity * a);
             out.set(kRegDirLight0, dir.x, dir.y, dir.z, 0);
-            out.set(kRegDirLight0 + 1, col.x, col.y, col.z, l.shadow);
+            // w: the key light's shadowintensity when it casts the shadow (node flag
+            // 0x8), else 0 [card 47 trace: Select Your Rocker's key light, no shadow flag, w 0].
+            out.set(kRegDirLight0 + 1, col.x, col.y, col.z, traceConstLegacy() || l.shadowLight ? l.shadow : 0.0f);
             out.set(kRegDirLight0 + 2, spec.x, spec.y, spec.z, 0);
         } else {
             out.set(kRegDirLight0 + 1 + 2 * k, dir.x, dir.y, dir.z, 0);

@@ -163,6 +163,25 @@
           "41560830"
         ]
       }
+    },
+    {
+      "id": "gd15",
+      "label": "Your disc image of Guitar Hero: Van Halen for Xbox 360 (USA, Europe): .iso or .chd",
+      "role": "game",
+      "formats": [
+        {
+          "type": "file",
+          "extensions": [
+            "iso",
+            "chd"
+          ]
+        }
+      ],
+      "check": {
+        "ids": [
+          "4156083D"
+        ]
+      }
     }
   ],
   "games": [
@@ -271,7 +290,7 @@
     },
     {
       "id": "gd06",
-      "name": "Guitar Hero: Aerosmith (34% playable)",
+      "name": "Guitar Hero: Aerosmith (90% playable)",
       "args": [
         "--play",
         "gd06",
@@ -292,7 +311,7 @@
     },
     {
       "id": "gd07",
-      "name": "Guitar Hero World Tour (30% playable)",
+      "name": "Guitar Hero World Tour (75% playable)",
       "args": [
         "--play",
         "gd07",
@@ -331,6 +350,27 @@
         "{home}/Library/Application Support/gd-engine/gd10/*.json"
       ],
       "console": "x360"
+    },
+    {
+      "id": "gd15",
+      "name": "Guitar Hero: Van Halen (12% playable)",
+      "args": [
+        "--play",
+        "gd15",
+        "--exit-after",
+        "--iso",
+        "{input:gd15}"
+      ],
+      "title_id": "4156083D",
+      "inputs": [
+        "gd15"
+      ],
+      "saves": [
+        "{config}/gd-engine/gd15/*.json",
+        "{local}/gd-engine/gd15/*.json",
+        "{home}/Library/Application Support/gd-engine/gd15/*.json"
+      ],
+      "console": "x360"
     }
   ],
   "saves": [
@@ -357,7 +397,10 @@
     "{home}/Library/Application Support/gd-engine/gd07/*.json",
     "{config}/gd-engine/gd10/*.json",
     "{local}/gd-engine/gd10/*.json",
-    "{home}/Library/Application Support/gd-engine/gd10/*.json"
+    "{home}/Library/Application Support/gd-engine/gd10/*.json",
+    "{config}/gd-engine/gd15/*.json",
+    "{local}/gd-engine/gd15/*.json",
+    "{home}/Library/Application Support/gd-engine/gd15/*.json"
   ],
   "folders": {
     "saves": [

@@ -1,5 +1,27 @@
 # gd-game-07 progress log
 
+## Wave 13 (2026-12-14): MODE = game in progress (bug hunt) — closed 18:30
+
+- 12-15 follow-up (owner items): career gig board posters show their art (GD07_POSTER_LEGACY); band elbows never bend inside out (GD07_ARM_LEGACY, GD07_ELBOWLOG); bloom values match the original in code but glow measures weaker -> GD07-026 next.
+- 12-15 round 2: gameplay ~60 fps at 1080p (was 6-9, VRAM); controller kinds from the Gamepads menu; menu DOF blur; screen-space light flares; selftest PASS. Next: GD07-026 lamp halos (Blocked), rocker skin, core staging fix GD07-027, walk key bot timing.
+- 12-15 round 3: drummer drums (Dammit); gig poster close-up art; premade rockers' face paint/tattoos/faces/skin+clothing colours/makeup; Pandora's tights (poly removal). Blocked: self-shadow direction (menus), zoomed menu not reproduced.
+- 12-15 round 4: each premade rocker has his own face shape; drummer plays from the drum chart (idle before the first note); guitarist/bassist hands fret and strum with the notes. Blocked: self-shadows (rocker lighting ~30% darker than the original).
+- 12-16 round 5 (characters + lights runs): Create-a-Rocker works (head camera, live part swaps, genre preview, lists, skin wheel, tattoo pose); hair colours; Matty's shirt; most mouths closed; Select Your Rocker colour glow back; career cash pays the right difficulty. Blocked: rocker brightness (needs GPU-trace ground truth), self-shadow direction.
+- 12-16 lights run (GPU-trace ground truth from a trace-enabled Xenia build): World Tour never draws cascade self-shadows - ours removed (no more blocky patches); stage floor light pools with the band's shadows; Select Your Rocker light beam restored; light uploads match the original exactly.
+
+- Done (12 cards, all committed, CHANGES.md): Career plays end to end from a fresh profile (gig starts its song #207,
+  win -> breakdown/cash/magazine/sponsor/posters or next gig song, real breakdown stats, one sponsor screen);
+  Create-a-Rocker shows and lights the rocker; gender tags; Quickplay with 2 controllers no longer loops (likely #219);
+  8 missing natives; loading screens / boot globe; song-exit crowd fades. Tester batches 1-2: PASS.
+- Next: owner test from the launcher; #219 reporter's gd07.log; GD07-023 leftovers (jamsession selftest, keyboard fret
+  hits, IsGuitarController, menu bloom/DOF, keep-profile hub band dark); original results/career-win captures in Xenia
+  (owner plays one Easy song with ~/gd-scratch/gd07/runw_wt_guitar.sh).
+- Commands: build `tools/gdrun.sh build ninja -C gd-game-07/engine/build/devv -j4 gd07`;
+  gate `tools/check.sh gd07` (~2 min; known selftest jamsession FAIL + no-stutter WARN);
+  walks `tools/gdrun.sh game gd-game-07/engine/build/devv/gd07 <iso> --walktest quickplay|career_single|keyboard|qp_quit`.
+- Machine: ALL games/builds through tools/gdrun.sh (capped scope, one at a time); `tools/memguard.sh watch` running.
+  The session was OOM-killed once (13:20) before gdrun existed.
+
 ## 2026-11-17: GD07-001 discovery (done)
 
 - Disc extracted into `gd-game-07/extracted/` (6,635 files, 6.30 GB, 13 s)
@@ -154,3 +176,18 @@ walktest fixed (boot-movie skip, correct flow states
 
 Open for the owner: whether to ratchet `game-info.yaml` completeness above
 0.70 after this batch.
+
+## 2026-12-21 — Wave 13 round 7 wrap-up, version 0.0.3
+
+Owner-tested in the launcher, card by card (issues #255-#274, PR #234):
+career menus and gig board (#261, #264, #265), menu flashes (#259, #267),
+arrow keys (#271), drummer timing (#257), candle glows, flares and the intro
+beam (#256, #258), whole-band menu shot (#260), highway fx (#272), HUD
+messages (#273), crowd facing and lighting (#268, #274). Every card was
+checked with tools/check.sh gd07 and its `GD07_*_LEGACY` switch. Owner
+bumped the module to 0.0.3 (launcher not bumped).
+
+Open: #263 Create-a-Rocker (to split into 3), #266 / #270 additive music,
+#273 Fire2D_Noise2 fire behind HUD messages, #272 explode_gem trigger and
+an original Star Power capture, #274 crowd shader c11/c12, #257 the 13.5 s
+drum spot, #256 lilac wall.
