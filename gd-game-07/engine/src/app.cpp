@@ -114,6 +114,18 @@ bool envOn(const char* name) {
     return v && *v && std::string(v) != "0";
 }
 
+// #271: GD07_KEY_REPEAT_LEGACY=1 brings back the menus' old hold-repeat (decided
+// after the frame, timed from the device's timestamp); GD07_MENULOG logs the
+// menus' direction presses and repeats.
+bool keyRepeatLegacy() {
+    static const bool on = envOn("GD07_KEY_REPEAT_LEGACY");
+    return on;
+}
+bool menuLog() {
+    static const bool on = envOn("GD07_MENULOG");
+    return on;
+}
+
 // Enhanced > Graphics / Audio Backend as this start of the game uses them
 // (startupGraphicsBackend / startupAudioBackend in app.h): read from
 // enhanced.json once, at the start of App::run (each restart reads it again).
@@ -309,7 +321,13 @@ private:
     int preloadSerial_ = 0;
     int escapes_ = 0;  // Esc three times on the first screen quits (guidelines)
     // A held menu direction repeats (GH3's SetMenuAutoRepeatTimes 0.3 0.05:
-    // first after 0.3 s, then every 0.05 s) [C script data; owner GD10-114].
+    // first after 0.3 s, then every 0.05 s, unless the scripts set others,
+    // FlowState::menuRepeatDelay) [C script data; owner GD10-114].
+    // #271: the repeat is decided right after the frame's events are read (a
+    // release waiting in the queue stops it first) and the first one counts
+    // from when the press was handled, not from the device's timestamp (on
+    // Wayland the press's own time, a slow frame earlier: one short press
+    // moved the menus two or three times). GD07_KEY_REPEAT_LEGACY=1: as before.
     struct HeldDir {
         bool on = false;
         InputEvent ev{Action::Up, true, 0, ControllerMode::Guitar, 0};
@@ -573,7 +591,10 @@ void App::menuRepeat() {
         return;
     }
     if (now < held_.nextNs) return;
-    held_.nextNs = std::max<uint64_t>(held_.nextNs + 50'000'000ull, now);
+    const double rate = front_->flow.menuRepeatRate > 0 ? front_->flow.menuRepeatRate : 0.05;
+    held_.nextNs = std::max<uint64_t>(held_.nextNs + uint64_t(rate * 1e9), now);
+    // GD07_MENULOG: each repeat, with its time (#271).
+    if (menuLog()) SDL_Log("menu repeat: %s at %.0f ms", actionName(held_.ev.action), double(now - startNs_) / 1e6);
     InputEvent ev = held_.ev;
     ev.timestampNs = now;
     menuAction(ev);
@@ -1570,8 +1591,18 @@ void App::handleEvent(const SDL_Event& e) {
 void App::dispatchInput(const std::vector<InputEvent>& events) {
     for (const InputEvent& ev : events) {
         if (ev.action == Action::Up || ev.action == Action::Down || ev.action == Action::Left || ev.action == Action::Right) {
-            if (ev.down) held_ = {true, ev, ev.timestampNs + 300'000'000ull};
-            else if (held_.on && held_.ev.action == ev.action) held_.on = false;
+            if (ev.down) {
+                const double delay = front_ && front_->flow.menuRepeatDelay >= 0 ? front_->flow.menuRepeatDelay : 0.3;
+                const uint64_t from = keyRepeatLegacy() ? ev.timestampNs : SDL_GetTicksNS();
+                held_ = {true, ev, from + uint64_t(delay * 1e9)};
+            } else if (held_.on && held_.ev.action == ev.action) {
+                held_.on = false;
+            }
+            if (menuLog()) {
+                const uint64_t now = SDL_GetTicksNS();
+                SDL_Log("menu input: %s %s at %.0f ms (its timestamp %.0f ms before)", actionName(ev.action), ev.down ? "down" : "up",
+                        double(now - startNs_) / 1e6, (double(now) - double(ev.timestampNs)) / 1e6);
+            }
         }
         if (walk_ && ev.down) walk_->countPress(ev.action);
         if (song_) {
@@ -2366,7 +2397,14 @@ int App::run() {
         const uint64_t frameStart = SDL_GetTicksNS();
         hitch::frameBegin();
         SDL_Event e;
-        while (SDL_PollEvent(&e)) handleEvent(e);
+        // GD07_KEY_TS_SKEW_MS (development aid, #271): the keys' timestamps that
+        // much earlier than SDL's clock, as Wayland's own press times can be.
+        static const uint64_t keySkewNs = [] { const char* v = SDL_getenv("GD07_KEY_TS_SKEW_MS"); return v ? uint64_t(std::atoll(v)) * 1'000'000ull : 0ull; }();
+        while (SDL_PollEvent(&e)) {
+            if (keySkewNs && (e.type == SDL_EVENT_KEY_DOWN || e.type == SDL_EVENT_KEY_UP)) e.key.timestamp -= std::min(keySkewNs, e.key.timestamp);
+            handleEvent(e);
+        }
+        if (!keyRepeatLegacy()) menuRepeat();  // #271: with this frame's releases already read
         if (keys_) {
             for (const MenuKeys::Key& k : keys_->due(double(frameStart - startNs_) / 1e6)) {
                 // GD07_KEYS: a scripted button as the input layer would report it.
@@ -2462,7 +2500,11 @@ int App::run() {
         frame();
         if (quitAfter && double(SDL_GetTicksNS() - startNs_) / 1e6 >= std::atof(quitAfter)) running_ = false;
         updatePointer();
-        menuRepeat();
+        if (keyRepeatLegacy()) menuRepeat();
+        // GD07_FRAME_DELAY_MS (development aid, #271): every frame that much
+        // longer, as a slow machine's menus.
+        static const int frameDelayMs = [] { const char* v = SDL_getenv("GD07_FRAME_DELAY_MS"); return v ? std::atoi(v) : 0; }();
+        if (frameDelayMs > 0) SDL_Delay(Uint32(frameDelayMs));
         // Enhanced > In-Game Max FPS (the menus keep the engine's own cap).
         const std::string mf = enhanced_.get("max_fps");
         const uint64_t minNs = !song_ ? kMinFrameNs : mf == "unlimited" ? 0 : uint64_t(1e9 / std::max(30.0, std::atof(mf.c_str())));
