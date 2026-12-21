@@ -44,7 +44,7 @@ This is a list of all the planned and already decompiled games. Every game is pl
 | gd-game-12 | Guitar Hero 5                     | Xbox 360      | --            |
 | gd-game-13 | Lego Rock Band                    | Xbox 360      | --            |
 | gd-game-14 | Band Hero                         | Xbox 360      | --            |
-| gd-game-15 | Guitar Hero: Van Halen            | Xbox 360      | --            |
+| gd-game-15 | Guitar Hero: Van Halen            | Xbox 360      | 12% Playable  |
 | gd-game-16 | Green Day: Rock Band              | Xbox 360      | --            |
 | gd-game-17 | Guitar Hero: Warriors of Rock     | Xbox 360      | --            |
 | gd-game-18 | Rock Band 3                       | Xbox 360      | --            |
