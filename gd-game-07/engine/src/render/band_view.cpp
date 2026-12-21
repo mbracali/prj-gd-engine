@@ -68,6 +68,19 @@ gfx::Cull cutoutCull(uint32_t matFlags) {
     return gfx::Cull::CounterClockwise;
 }
 
+// Card 274: a view drawn upside down (flipY: the crowd's atlas) turns the
+// triangles' screen winding over, so the culled side turns too; culling the
+// unflipped side there kept the far half's inside faces (lit from behind:
+// the near-black peds with only a rim). GD07_CROWD_LIGHT_LEGACY=1: unturned.
+gfx::Cull flipCull(gfx::Cull c, bool flipY) {
+    static const bool legacy = [] {
+        const char* e = SDL_getenv("GD07_CROWD_LIGHT_LEGACY");
+        return e && e[0] == '1';
+    }();
+    if (!flipY || legacy || c == gfx::Cull::None) return c;
+    return c == gfx::Cull::CounterClockwise ? gfx::Cull::Clockwise : gfx::Cull::CounterClockwise;
+}
+
 const char* kFragment = R"(
 in vec3 vPos;
 in vec3 vNormal;
@@ -728,7 +741,7 @@ void BandView::draw(const venue::CamPose& cam, const std::vector<Instance>& inst
                     gc.state.blend = ms.blend, gc.state.src = ms.src, gc.state.dst = ms.dst, gc.state.op = ms.op;
                     gc.state.depthWrite = ms.depthWrite;
                     gc.state.depthFunc = ms.depthFunc;
-                    gc.state.cull = shadowPass_ ? gfx::Cull::None : cutoutCull(mesh.matFlags);
+                    gc.state.cull = shadowPass_ ? gfx::Cull::None : flipCull(cutoutCull(mesh.matFlags), flipY_);
                 }
                 d.draw(gc);
                 ++draws;
@@ -743,7 +756,7 @@ void BandView::draw(const venue::CamPose& cam, const std::vector<Instance>& inst
                 gh3shader::materialState(mesh.blendMode, mesh.matFlags, ms);
                 c.state.blend = ms.blend, c.state.src = ms.src, c.state.dst = ms.dst, c.state.op = ms.op;
                 c.state.depthWrite = ms.depthWrite, c.state.depthFunc = ms.depthFunc;
-                c.state.cull = shadowPass_ ? gfx::Cull::None : cutoutCull(mesh.matFlags);
+                c.state.cull = shadowPass_ ? gfx::Cull::None : flipCull(cutoutCull(mesh.matFlags), flipY_);
             }
             d.draw(c);
             ++draws;

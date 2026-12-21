@@ -3,6 +3,7 @@
 #include "render/crowd.h"
 
 #include <SDL3/SDL_log.h>
+#include <SDL3/SDL_surface.h>
 
 #include <algorithm>
 #include <cmath>
@@ -164,11 +165,18 @@ bool Crowd::start(const Disc& disc, const Globals& g, const venue::Venue& v, con
             // clips face +z like the band's skeleton (toes, clapping hands),
             // so the extra half turn is not a skeleton or clip flip [I: why
             // ours needs it is UNKNOWN]. GD07_CROWD_YAW_LEGACY=1: 180 + roty.
+            // Card 274: that "extra half turn" was the atlas' culling (render/
+            // band_view.cpp flipCull): the flipped view culled the near faces,
+            // so ours showed the far half from inside. With the near faces
+            // drawn, 180 + roty shows the faces, as the original's world turn
+            // [spec gd07_crowd_facing 3, 4, 7]. GD07_CROWD_LIGHT_LEGACY=1:
+            // roty only (round 5), with the old culling.
             p.pos = {-500.0f, -200.0f - 100.0f * float(i), 0.0f};
             const qb::Value* ry = e->find(K("roty"));
             static const bool yawLegacy = [] {
                 const char* le = std::getenv("GD07_CROWD_YAW_LEGACY");
-                return le && le[0] == '1';
+                const char* ll = std::getenv("GD07_CROWD_LIGHT_LEGACY");
+                return (le && le[0] == '1') || !(ll && ll[0] == '1');
             }();
             const bandanim::Quat q = yRot((yawLegacy ? 180.0f : 0.0f) + (ry ? ry->number() : 0.0f));
             bandanim::Xf xf{q, {p.pos[0], p.pos[1], p.pos[2]}};
@@ -365,6 +373,30 @@ void Crowd::render(double ms, const venue::CamPose& cam, const venue::Venue& v, 
     d.setTarget(atlas_);
     d.setViewport(0, 0, width_, height_);
     d.clear(clear, true);
+    // Card 274 [spec gd07_crowd_lighting 3, 4]: the original lights the peds
+    // near-white, where ours took the crowd lights' tints (L_Crowd_Direct01
+    // (1, 0.765, 0.137), TRG_L_Crowd_Ambient (1, 0.827, 0.576)). The crowd
+    // group's directional (key, c162) light takes the colour that gives the
+    // original's c162 (0.7301, 0.7215, 0.6957) at the spec frame's intensity
+    // 0.509, its other lights (the fill, c165) the original's c165 (0.5890,
+    // 0.5867, 0.5844) at its specular 0.589; the light show's intensities are
+    // kept. The SH (c172..c175) follows the fill's colour (near-neutral, spec
+    // 5). GD07_CROWD_LIGHT_LEGACY=1: the tints.
+    static const bool lightLegacy = [] {
+        const char* e = std::getenv("GD07_CROWD_LIGHT_LEGACY");
+        return e && e[0] == '1';
+    }();
+    std::vector<venue::LightState> lit;
+    if (!lightLegacy) {
+        lit = lights;
+        for (size_t i = 0; i < v.lights.size() && i < lit.size(); ++i) {
+            if (v.lights[i].group != K("Crowd")) continue;
+            if (v.lights[i].type == venue::LightType::Directional)
+                lit[i].color = {0.7301f / 0.509f, 0.7215f / 0.509f, 0.6957f / 0.509f};
+            else
+                lit[i].color = {0.5890f / 0.589f, 0.5867f / 0.589f, 0.5844f / 0.589f};
+        }
+    }
     for (Ped& p : peds_) {
         if (p.view < 0) continue;
         bandanim::Pose pose = p.rig.bind;
@@ -393,7 +425,24 @@ void Crowd::render(double ms, const venue::CamPose& cam, const venue::Venue& v, 
         in.skin = &p.skin;
         in.root = p.root;
         in.lightGroups = {K("Crowd")};  // lightgroup = Crowd [C script]
-        view_.draw(pc, {in}, v, lights, show);
+        view_.draw(pc, {in}, v, lightLegacy ? lights : lit, show);
+    }
+    // Development aid (card 274): GD07_CROWD_ATLAS_DUMP=<file.bmp> with
+    // GD07_CROWD_ATLAS_AT=<song ms>: the atlas once, the first render at or after that time.
+    if (static const char* dump = std::getenv("GD07_CROWD_ATLAS_DUMP"); dump) {
+        static bool done = false;
+        static const double at = [] {
+            const char* a = std::getenv("GD07_CROWD_ATLAS_AT");
+            return a ? std::atof(a) : 0.0;
+        }();
+        if (!done && ms >= at) {
+            done = true;
+            if (SDL_Surface* s = d.readTarget(atlas_, width_, height_)) {
+                if (!SDL_SaveBMP(s, dump)) SDL_Log("crowd atlas dump: cannot save %s: %s", dump, SDL_GetError());
+                else SDL_Log("crowd atlas dump: saved %s at %.0f ms", dump, ms);
+                SDL_DestroySurface(s);
+            }
+        }
     }
     d.setTarget(oldTarget);
     d.setViewport(vx, vy, vw, vh);
