@@ -38,8 +38,8 @@ python3 <scratchpad>/extract_xex.py "<VH iso>" extracted
 # 2. build the toolchain (Clang 20 required; gcc rejected: anon-aggregate ctors)
 cmake -S local_builds/xenonrecomp -B local_builds/xenonrecomp/build -G Ninja \
   -DCMAKE_BUILD_TYPE=Release \
-  -DCMAKE_C_COMPILER=/home/marcelobracali/tools/llvm-20.1.8/bin/clang \
-  -DCMAKE_CXX_COMPILER=/home/marcelobracali/tools/llvm-20.1.8/bin/clang++
+  -DCMAKE_C_COMPILER=<llvm-20>/bin/clang \
+  -DCMAKE_CXX_COMPILER=<llvm-20>/bin/clang++
 cmake --build local_builds/xenonrecomp/build -j4
 # 3. jump tables, then recompile
 .../XenonAnalyse extracted/default.xex recomp-out/vh_switch_tables.toml
