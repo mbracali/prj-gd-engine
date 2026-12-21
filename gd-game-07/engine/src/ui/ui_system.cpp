@@ -108,6 +108,18 @@ bool casUiLegacy() {
     return on;
 }
 
+// GD07_MORPH_LEGACY=1: card #273's script morphs off - SetScreenElementProps
+// with time sets at once, rgba with time sets at once, a script run on an
+// element waits a frame, LegacyDoScreenElementMorph only for fadetoblack and
+// LegacyDoMorph unhandled.
+bool morphLegacy() {
+    static const bool on = [] {
+        const char* v = SDL_getenv("GD07_MORPH_LEGACY");
+        return v && *v && *v != '0';
+    }();
+    return on;
+}
+
 bool isMenu(const Element& e) { return e.type == kVMenu || e.type == kHMenu; }
 
 float justValue(const qb::Value& v) {
@@ -352,7 +364,7 @@ void UiSystem::setTexture(Element& e, uint32_t key) {
 
 void UiSystem::applyProps(Element& e, const qb::Struct& p, bool create) {
     (void)create;
-    e.lastBefore = {true, e.x, e.y, e.sx, e.sy, e.alpha, e.rot};
+    e.lastBefore = {true, e.x, e.y, e.sx, e.sy, e.alpha, e.rot, e.rgba};
     // gh4's menuelement: GH3's vmenu, or its hmenu with isvertical = false
     // (desc menus, CreateScreenElement type = menuelement) [C data uidesc_*; I].
     if (e.type == K("menuelement")) e.type = kVMenu;
@@ -1289,8 +1301,12 @@ void UiSystem::scrollMenu(Element& s) {
 
 // se_setprops with time: applyProps has already set the end values; undo
 // those of the morphable props and morph to them instead.
+// #273: a prop the call names is a target even when it equals the value now
+// (a morph still under way stops heading elsewhere), and rgba morphs too
+// (hud_message_flame_style's colour ramps) [C scripts hud_messages.qb; I: the
+// C's per-prop target block, as startMorph's]. GD07_MORPH_LEGACY=1: changed
+// props only, rgba at once.
 void UiSystem::morphFromSetProps(Element& e, const qb::Struct& p) {
-    (void)p;
     if (!e.lastBefore.valid) return;
     qb::Struct target;
     const Element::Snapshot& b = e.lastBefore;
@@ -1300,14 +1316,39 @@ void UiSystem::morphFromSetProps(Element& e, const qb::Struct& p) {
         v.f[0] = a, v.f[1] = c;
         return v;
     };
-    if (b.x != e.x || b.y != e.y) qs::Vm::set(target, K("pos"), pair(e.x, e.y));
-    if (b.sx != e.sx || b.sy != e.sy) qs::Vm::set(target, K("scale"), pair(e.sx, e.sy));
-    if (b.alpha != e.alpha) qs::Vm::set(target, K("alpha"), qs::Vm::makeFloat(e.alpha));
-    if (b.rot != e.rot) qs::Vm::set(target, K("rot_angle"), qs::Vm::makeFloat(e.rot));
+    const bool legacy = morphLegacy();
+    auto named = [&](const char* n) { return !legacy && qs::Vm::param(p, K(n)) != nullptr; };
+    if (b.x != e.x || b.y != e.y || named("pos")) qs::Vm::set(target, K("pos"), pair(e.x, e.y));
+    if (b.sx != e.sx || b.sy != e.sy || named("scale")) qs::Vm::set(target, K("scale"), pair(e.sx, e.sy));
+    if (b.alpha != e.alpha || named("alpha")) qs::Vm::set(target, K("alpha"), qs::Vm::makeFloat(e.alpha));
+    if (b.rot != e.rot || named("rot_angle")) qs::Vm::set(target, K("rot_angle"), qs::Vm::makeFloat(e.rot));
+    if (!legacy && (b.rgba != e.rgba || named("rgba"))) {
+        qb::Value arr;
+        arr.type = qb::Type::Array;
+        arr.arr = std::make_shared<qb::Array>();
+        for (int k = 0; k < 4; ++k) arr.arr->values.push_back(qs::Vm::makeInt(e.rgba[size_t(k)]));
+        qs::Vm::set(target, K("rgba"), arr);
+        e.rgba = b.rgba;
+    }
     for (const char* n : {"time", "motion"})
         if (const qb::Value* v = qs::Vm::param(p, K(n))) qs::Vm::set(target, K(n), *v);
     e.x = b.x, e.y = b.y, e.sx = b.sx, e.sy = b.sy, e.alpha = b.alpha, e.rot = b.rot;
     startMorph(e, target);
+}
+
+// #273: a set without time on an element still morphing: the props it names
+// are where it is now and stay there (the morph would put them back next
+// update: hud_message_flame_style's alpha 0 under a fade still running)
+// [I: the C writes current and target alike]. GD07_MORPH_LEGACY=1: as before.
+void UiSystem::settleMorph(Element& e, const qb::Struct& p) {
+    Element::Morph& m = e.morph;
+    if (morphLegacy() || !m.active) return;
+    if (qs::Vm::param(p, K("pos"))) m.pos = false;
+    if (qs::Vm::param(p, K("scale"))) m.scale = false;
+    if (qs::Vm::param(p, K("alpha"))) m.alpha = false;
+    if (qs::Vm::param(p, K("rot_angle"))) m.rot = false;
+    if (qs::Vm::param(p, K("rgba"))) m.rgba = false;
+    if (!m.pos && !m.scale && !m.alpha && !m.rot && !m.rgba) m.active = false;
 }
 
 void UiSystem::startMorph(Element& e, const qb::Struct& p) {
@@ -2538,6 +2579,7 @@ bool UiSystem::member(qs::ScriptRun& run, uint32_t obj, uint32_t method, qb::Str
         // over that time (GH3's DoMorph), the rest at once [C scripts:
         // DifficultyInterface fades in with se_setprops alpha = 1 time = ...; I].
         if (const qb::Value* t = qs::Vm::param(p, K("time")); t && t->number() > 0) morphFromSetProps(*e, p);
+        else settleMorph(*e, p);
         return true;
     }
     if (method == K("se_fittodims")) {
@@ -2657,7 +2699,10 @@ bool UiSystem::member(qs::ScriptRun& run, uint32_t obj, uint32_t method, qb::Str
         if (qb::Struct* l = locals(run)) qs::Vm::set(*l, pn && pn->key ? pn->key : K("resolved_id"), qs::Vm::makeKey(r->id));
         return true;
     }
-    if (method == K("DoMorph")) {
+    // World Tour's LegacyDoMorph: GH3's DoMorph (show_star_power_ready,
+    // hud_glowburst_alert, the unlock twinkles) [C scripts]. #273;
+    // GD07_MORPH_LEGACY=1: unhandled.
+    if (method == K("DoMorph") || (method == K("LegacyDoMorph") && !morphLegacy())) {
         if (!e) return false;
         startMorph(*e, p);
         // A member morph waits for its end [I: glow loops have no Wait].
@@ -3077,6 +3122,13 @@ void UiSystem::addNatives() {
         if (!e) return false;
         if (e->desc) descSetProps(*e, p);  // a desc's named props too [I]
         else applyProps(*e, p, false);
+        // #273: with time = s it morphs there, as se_setprops (World Tour's
+        // HUD_move_flame_container grows the message flames with it over
+        // 0.5 s; they jumped) [C script guitar_hud_2d.qb]. GD07_MORPH_LEGACY=1: at once.
+        if (!morphLegacy()) {
+            if (const qb::Value* t = Vm::param(p, K("time")); t && t->number() > 0) morphFromSetProps(*e, p);
+            else settleMorph(*e, p);
+        }
         return true;
     });
     vm_.addNative("DoScreenElementMorph", [this](Vm&, ScriptRun&, qb::Struct& p) {
@@ -3103,7 +3155,10 @@ void UiSystem::addNatives() {
     }();
     if (!faderLegacy)
         vm_.addNative("LegacyDoScreenElementMorph", [this](Vm&, ScriptRun& run, qb::Struct& p) {
-            if (run.frames.empty() || !run.frames.back().code || run.frames.back().code->name != K("fadetoblack")) return true;
+            // #273: every caller (GH3's DoScreenElementMorph under World
+            // Tour's name: focus highlights, the HUD's pulses, the battle
+            // UI) [C scripts]. GD07_MORPH_LEGACY=1: fadetoblack's only.
+            if (morphLegacy() && (run.frames.empty() || !run.frames.back().code || run.frames.back().code->name != K("fadetoblack"))) return true;
             Element* e = resolve(Vm::param(p, K("id")));
             if (!e) return false;
             startMorph(*e, p);
@@ -3325,7 +3380,17 @@ void UiSystem::addNatives() {
         qb::Struct params;
         if (const qb::Value* ps = Vm::param(p, K("params")); ps && ps->st) params = *ps->st;
         Vm::set(params, K("id"), Vm::makeKey(e->id));
-        v.spawnOn(script, params, e->id);
+        const uint32_t id = v.spawnOn(script, params, e->id);
+        // #273: the script runs at once, to its first Wait, so the props it
+        // sets first are the element's on its first frame. hud_wait_and_
+        // create_message makes the HUD message at (0, 0), alpha 1, scale 1
+        // and runs its style on it (hud_message_flame_style: alpha 0, scale
+        // 0.5, pos (0, 70), then the fade in and rise); started next frame,
+        // the message was drawn one frame big at its end place, then vanished
+        // and rose in - "the wrong place, then the right one" [C scripts
+        // hud_messages.qb; I: the C's object script starts on its spawn].
+        // GD07_MORPH_LEGACY=1: next frame, as before.
+        if (id && !morphLegacy()) v.runNow(id);
         return true;
     });
     vm_.addNative("TerminateObjectsScripts", [this](Vm& v, ScriptRun&, qb::Struct& p) {

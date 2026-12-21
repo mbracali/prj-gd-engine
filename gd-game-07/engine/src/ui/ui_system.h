@@ -48,6 +48,7 @@ struct Element {
     struct Snapshot {
         bool valid = false;
         float x = 0, y = 0, sx = 1, sy = 1, alpha = 1, rot = 0;
+        std::array<uint8_t, 4> rgba{255, 255, 255, 255};
     } lastBefore;
     uint32_t desc = 0;  // gh4 descinterface: the uidesc_<name> global it was built from
     // World Tour: a windowelement's viewport (create_viewport_ui): with a
@@ -190,6 +191,7 @@ public:
     void descSetProps(Element& e, const qb::Struct& p);
     bool descGetProp(Element& e, uint32_t name, qb::Value& out);
     void morphFromSetProps(Element& e, const qb::Struct& p);
+    void settleMorph(Element& e, const qb::Struct& p);
     // DisplayLoadingScreen's picture is up (over everything).
     bool loadingScreenUp() const { return loadingTex_ != 0; }
     // Puts up LOADINGSCREENS/<name>.img as the full-screen loading picture

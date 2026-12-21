@@ -7,6 +7,8 @@
 #include <algorithm>
 #include <cctype>
 #include <cmath>
+#include <cstdlib>
+#include <cstring>
 #include <exception>
 
 #include "audio/mixer.h"
@@ -1282,6 +1284,34 @@ void SongHooks::frameMessages(SongScreen& s, const std::array<HudWidgets::Values
     //   Power reaching 50 out of Star Power [I: GH3's rule, as Hud2D's].
     Vm& vm = fe_.vm();
     (void)s;
+    // GD07_HUDMSG_AT=<song ms>:sp|<n>,... (development aid, #273): player 1's
+    // Star Power Ready message (sp) or <n> Note Streak (a number) spawned at
+    // that song time, as below, to capture their frames in a short walk.
+    if (static const char* at = SDL_getenv("GD07_HUDMSG_AT"); at && hudPlayers_ > 0) {
+        static double lastNow = -1;
+        for (const char* c = at; *c;) {
+            const double ms = std::atof(c);
+            const char* colon = std::strchr(c, ':');
+            if (!colon) break;
+            const std::string what(colon + 1, std::strcspn(colon + 1, ","));
+            if (lastNow >= 0 && lastNow < ms && now >= ms) {
+                qb::Struct q;
+                if (what == "sp") {
+                    Vm::set(q, K("player_status"), Vm::makeKey(qbkey::key("player1_status")));
+                    vm.spawn(K("show_star_power_ready"), q);
+                } else {
+                    Vm::set(q, K("player"), Vm::makeInt(1));
+                    Vm::set(q, K("combo"), Vm::makeInt(std::atoi(what.c_str())));
+                    vm.spawn(K("hud_show_note_streak_combo"), q);
+                }
+                SDL_Log("GD07_HUDMSG_AT: %s at %.0f ms", what.c_str(), now);
+            }
+            const char* comma = std::strchr(c, ',');
+            if (!comma) break;
+            c = comma + 1;
+        }
+        lastNow = now;
+    }
     const int minStreak = int(Vm::number(vm.global(K("hot_start_min_streak")), 25));
     for (int p = 0; p < hudPlayers_; ++p) {
         const HudWidgets::Values& a = v[size_t(p)];
