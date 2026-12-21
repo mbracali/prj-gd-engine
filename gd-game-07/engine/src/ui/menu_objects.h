@@ -68,10 +68,12 @@ public:
     void drawShadow(const gh3shader::Globals& light, const venue::Venue& v, const std::vector<venue::LightState>& lights,
                     const venue::LightShow& show);
     // The dynamic shadow map the objects receive (BandView::setShadow).
-    void setShadow(gfx::TextureId depth, const gfx::Mat4& lightViewProj, int size, float intensity);
+    void setShadow(const gh3shader::DynamicShadow& s);
     // Draws the shown objects into the bound target, after the zone.
+    // keep: the frame's objects stay for a second draw (the menu's glow pass) until endFrame().
     void draw(gfx::RenderDevice& dev, const venue::CamPose& cam, const venue::Venue& v, const std::vector<venue::LightState>& lights,
-              const venue::LightShow& show);
+              const venue::LightShow& show, bool keep = false);
+    void endFrame() { frame_.clear(); }
     // SetShadowDirFromLight {name}: the dynamic shadow's light (0: none) [C scripts setup_character_hub].
     uint32_t shadowLight = 0;
     // An object's frame (its bone's when `bone` is set: ccam LockTo /
@@ -93,6 +95,8 @@ private:
         uint32_t lightGroup = 0;   // the Model component's / obj_initmodelfromprofile's lightgroup
         std::shared_ptr<qb::Struct> profile;  // obj_initmodelfromprofile's struct (flattened)
         bool treeWanted = false;   // anim_inittree
+        uint32_t stance = 0;       // the last handle_change_stance (kept over a rebuild)
+        uint32_t instrument = 0;   // modelbuilder_build's buildscriptparams Instrument (the CAS rocker's guitar)
         bool loadFailed = false;
         float bodySpeed = 1;       // bodytimer's timer_setspeed
         double animMs = 0;         // the object's animation clock
@@ -101,6 +105,10 @@ private:
         std::shared_ptr<ModelLoad> pending;  // its model loading on a worker
         double ghostMs = 0;  // a ghost: how long it has stood in
         std::unordered_map<uint32_t, gfx::TextureId> made;  // BandView::prepare's textures, before add
+        // The object's own tags (settags/gettags/getsingletag/removetags),
+        // as a screen element's; a rebuilt object starts with none
+        // (docs/spec/gd07_tags.md).
+        qb::Struct tags;
     };
     bool member(qs::ScriptRun& run, Object& o, uint32_t method, qb::Struct& p, bool& handled);
     void load(Object& o);

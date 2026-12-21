@@ -9,6 +9,7 @@
 #include <vector>
 
 #include "data/qb.h"
+#include "render/gem_materials.h"
 
 class Canvas;
 class TextureCache;
@@ -28,6 +29,10 @@ public:
     // Where a parent element is now (screen units), false if it is gone.
     using ParentPos = std::function<bool(uint32_t parent, float& x, float& y)>;
     void setParentPos(ParentPos f) { parentPos_ = std::move(f); }
+    // The script materials (global_materials / ingame_materials, e.g.
+    // Mat_Particle_Smoke01): a material no scene file names is drawn with
+    // its pass 0 texture and blend mode from these [C data] (#272).
+    void loadMaterials(const Globals& g) { scriptMats_.load(g); }
     // Create2DParticleSystem {id pos parent material ... }.
     void create(const qb::Struct& params, double nowMs);
     // Destroy2DParticleSystem id [kill_when_empty]; id = all: every system.
@@ -58,6 +63,7 @@ private:
         std::vector<Particle> live;
     };
     std::vector<System> systems_;
+    gemmat::Library scriptMats_;
     ParentPos parentPos_;
     std::mt19937 rng_{0x47483332};
 };

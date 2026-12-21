@@ -254,6 +254,11 @@ public:
         (void)t, (void)w, (void)h;
         return nullptr;
     }
+    // GD07_PRESENT_CAPTURE (development aid): the next endFrame also saves
+    // what it hands to the window (the swapchain image, after the display
+    // gamma and the scaling blit) to `path` as a BMP. Back ends without it
+    // log that they cannot.
+    virtual void capturePresent(const std::string& path) { SDL_Log("present capture: not on this graphics backend (%s)", path.c_str()); }
     // Presents, keeping to the frame cap (vsync where the display's rate
     // matches it, otherwise paced in software; headless is not paced).
     virtual void endFrame() = 0;
@@ -273,6 +278,12 @@ public:
     virtual bool queryResult(QueryId q, uint64_t& samples) = 0;
     // The counters since the last call, then cleared.
     virtual DevicePerf takePerf() = 0;
+    // GD07_GPUPROF=1 (development aid): the GPU time of the work recorded
+    // since the previous mark is booked to `name` (the core device sends the
+    // work and waits for it: a fence per mark, so the frame is slower while
+    // it is on); a log line per second averages each name per frame.
+    // GD07_GPUPROF=2 also splits at every target change. Off: nothing.
+    virtual void gpuMark(const char* name) { (void)name; }
     // Draw calls since the device was made (never cleared): whether a frame drew anything.
     virtual uint64_t drawCalls() const = 0;
 };
@@ -284,8 +295,11 @@ public:
 SDL_WindowFlags prepareWindow();
 // Creates the OpenGL device for a window made with prepareWindow's flags.
 std::unique_ptr<RenderDevice> createGlDevice(SDL_Window* window, std::string& error);
-// The 360's display gamma as a 256-entry ramp (gl_device.cpp): every device
-// presents the frame through it (render/core_device.cpp too).
+// The 360's display gamma is the identity (spec gd07_output_stage.md, cards
+// 36/60): the frame goes to the display as drawn, so no device applies a
+// ramp. GD07_GAMMA_LEGACY=1 restores the old sRGB-to-BT.709 ramp below
+// (displayGammaRamp), which every device then presents the frame through.
+bool displayGammaLegacy();
 void displayGammaRamp(uint8_t out[256]);
 
 }  // namespace gfx

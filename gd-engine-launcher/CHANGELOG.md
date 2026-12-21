@@ -1,5 +1,14 @@
 # Guitar Dream Universal Launcher: changes
 
+## 1.1.20
+
+- New game: Guitar Hero: Van Halen joins the launcher as an early preview (12% playable): boot with the intro videos, the main menu and Quickplay songs with audio, highway and HUD, through to the results.
+- Guitar Hero World Tour 0.0.3, tested bug by bug: the crowd is lit and faces the band, the drummer hits on the beat, and the highway gets its hit flames, Star Power sparkles and open-note flare; streak and Star Power Ready messages animate like the original.
+- World Tour menus: no stray flashes when Career menus open or when you come back from a song, the startup fades in onto the amp wall, the mouse picks venues on the Career gig board, and the whole band shows behind the Enhanced and Gamepads menus.
+- World Tour stage lights: soft candle glows, light flares and a thin intro beam like the original.
+- Arrow keys move a menu one step per press again, even on a computer that has been on for days (#271).
+- Under RecompLauncher, the launcher no longer checks for its own updates.
+
 ## 1.1.19
 
 - Guitar Hero: Aerosmith is a real preview now: the band performs with proper ragdoll physics (hair, coats, chains and accessories stay off the body), the venues light the way the original did (light-show snapshots, projector pools, star-power Tesla bolts and butterfly wings), career cutscenes and crowd/encore moments play from the game's own scripts, autosave popups show instead of a frozen screen, and it runs smoothly on 120 Hz displays (#195–#218).

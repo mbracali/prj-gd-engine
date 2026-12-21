@@ -4,6 +4,9 @@
 
 #include <algorithm>
 #include <cmath>
+#include <set>
+
+#include <SDL3/SDL.h>
 
 #include "data/qbkey.h"
 #include "render/canvas.h"
@@ -12,6 +15,11 @@
 namespace {
 uint32_t K(const char* s) { return qbkey::key(s); }
 constexpr float kPi = 3.14159265f;
+// GD07_FX2D_LOG=1: each system's creation and early removal (development aid, #272).
+bool fxLog() {
+    static const bool on = SDL_getenv("GD07_FX2D_LOG") != nullptr;
+    return on;
+}
 
 const qb::Value* find(const qb::Struct& p, const char* name) { return p.find(K(name)); }
 float num(const qb::Struct& p, const char* name, float fallback) {
@@ -58,6 +66,10 @@ void Fx2D::create(const qb::Struct& p, double now) {
     s.life = std::max(0.001f, num(p, "time", 0.25f));
     s.nextEmit = now;
     if (parentPos_ && s.parent) parentPos_(s.parent, s.px, s.py);
+    if (fxLog())
+        SDL_Log("fx2d: %.0f ms create %s material %s pos (%.0f, %.0f) parent %s at (%.0f, %.0f) scale (%.2f, %.2f) -> (%.2f, %.2f)", now,
+                qbkey::name(s.id).c_str(), qbkey::name(s.material).c_str(), double(s.x), double(s.y), qbkey::name(s.parent).c_str(), double(s.px),
+                double(s.py), double(s.s0x), double(s.s0y), double(s.s1x), double(s.s1y));
     systems_.push_back(std::move(s));
     ++created;
 }
@@ -88,6 +100,7 @@ void Fx2D::step(double now) {
         System& s = *it;
         // A system on an element that is gone goes with it [I].
         if (s.parent && parentPos_ && !parentPos_(s.parent, s.px, s.py)) {
+            if (fxLog()) SDL_Log("fx2d: %.0f ms %s: its parent is gone", now, qbkey::name(s.id).c_str());
             it = systems_.erase(it);
             continue;
         }
@@ -118,9 +131,21 @@ void Fx2D::step(double now) {
 void Fx2D::draw(Canvas& c, const TextureCache& tex, double now) const {
     for (const System& s : systems_) {
         uint32_t key = tex.materialTexture(s.material);
+        Blend blend = Blend::Add;
+        // A script-only material (ingame_materials' Mat_Particle_Smoke01:
+        // PH_Smoke_SinglePuff_Blend_02, blendmode blend) [C data] (#272).
+        if (!key && !gemmat::hwfxLegacy())
+            if (const gemmat::Material* m = scriptMats_.find(s.material); m && !m->passes.empty()) {
+                key = m->passes[0].texture;
+                if (!m->additive) blend = Blend::Alpha;
+            }
         if (!key) key = s.material;
         const gfx::TextureId id = tex.find(key);
-        if (!id.id) continue;
+        if (!id.id) {
+            static std::set<uint32_t> told;
+            if (told.insert(s.material).second) SDL_Log("fx2d: material %s has no texture (not drawn)", qbkey::name(s.material).c_str());
+            continue;
+        }
         int tw = 32, th = 32;
         tex.size(key, tw, th);
         for (const Particle& q : s.live) {
@@ -140,7 +165,7 @@ void Fx2D::draw(Canvas& c, const TextureCache& tex, double now) const {
             };
             const Vertex A = at(-sx, -sy, 0, 0), B = at(sx, -sy, 1, 0), C = at(sx, sy, 1, 1), D = at(-sx, sy, 0, 1);
             const Vertex v[6] = {A, B, C, A, C, D};
-            c.draw(v, 6, int(id.id), Blend::Add);
+            c.draw(v, 6, int(id.id), blend);
         }
     }
 }

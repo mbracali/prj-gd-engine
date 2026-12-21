@@ -26,6 +26,23 @@ std::string text(const qb::Value* v) {
     return {};
 }
 
+// GD07_CAS_UI_LEGACY=1: a pop-up state destroys the one under it (before card 34).
+bool casUiLegacy() {
+    static const bool on = [] {
+        const char* v = SDL_getenv("GD07_CAS_UI_LEGACY");
+        return v && *v && *v != '0';
+    }();
+    return on;
+}
+
+// The event data's `is_popup` flag (a nameless key) [C scripts: the CAS
+// pop-outs' generic_event_choose / ui_event data, ui_event_get_top].
+bool isPopup(const qb::Struct& d) {
+    for (const qb::Item& it : d.items)
+        if (!it.name && (it.value.type == qb::Type::Key || it.value.type == qb::Type::KeyPtr) && it.value.key == K("is_popup")) return true;
+    return false;
+}
+
 // `dst` gets `src`'s items, replacing those of the same name.
 void merge(qb::Struct& dst, const qb::Struct& src) {
     for (const qb::Item& it : src.items) qs::Vm::set(dst, it.name, it.value);
@@ -67,16 +84,8 @@ void UiStates::call(const Entry& e, const char* prefix) {
 
 void UiStates::enter(Entry& e, bool first) {
     if (first) call(e, "ui_init_");
-    // The task_menu puts up its loading screen (LOADINGSCREENS/<base_name>)
-    // before building the real UI, as the 360's C task does: on the boot
-    // flow only boot_legal has one, so this is the copyright/legal screen with
-    // the flaming globe. ui_create_boot_legal merely waits 6 s, so without
-    // this the state renders nothing. States with no such image (the movies,
-    // the menus) get false and show nothing extra [C task_menu].
-    if (showLoadingScreen) {
-        const std::string base = text(e.params.find(K("base_name")));
-        if (!base.empty()) e.loadingShown = showLoadingScreen(base);
-    }
+    // No state picks a LOADINGSCREENS image by its name: the boot script's
+    // DisplayLoadingScreen puts up boot_legal [docs/spec/gd07_loading_screens.md].
     // A state with a pak: ui_state_pak_load pakname = ... [C script].
     if (const qb::Value* pak = e.params.find(K("pakname"))) {
         qb::Struct p;
@@ -84,6 +93,7 @@ void UiStates::enter(Entry& e, bool first) {
         vm_.run(K("ui_state_pak_load"), p);
     }
     call(e, "ui_create_");
+    e.kept = false;
     // The task menu focuses its menu: the state's focus_id, else
     // ui_task_menu_default_focus_id (current_menu) [C data uistatemachine.qb;
     // I: when the C does it].
@@ -99,10 +109,8 @@ void UiStates::enter(Entry& e, bool first) {
 }
 
 void UiStates::leave(Entry& e, bool remove) {
-    // Take the task_menu loading screen away as this state leaves, so it does
-    // not linger over the next one (the Activision movie after boot_legal).
-    if (e.loadingShown && hideLoadingScreen) hideLoadingScreen();
     call(e, "ui_destroy_");
+    e.kept = false;
     if (remove) call(e, "ui_deinit_");
 }
 
@@ -122,8 +130,23 @@ void UiStates::handle(uint32_t event, const qb::Struct& data) {
     if (event == K("menu_change") || event == K("menu_add")) {
         if (!state) return;
         // menu_add keeps the state under it drawn (a pop-up) [I].
-        if (!stack_.empty() && event == K("menu_change")) leave(stack_.back(), false);
+        // A pop-up (`is_popup` in the data: the CAS part pop-outs, the
+        // helper / save dialogues) keeps the screen under it drawn: the
+        // Edit Character list stays beside the hair list (make_list_menu
+        // dims current_menu to alpha 0.5 and parents the list to the
+        // focused item's container_id) [C scripts listmenu.qb,
+        // ui_popout_select_part.qb; I: the state machine's rule].
+        const bool popup = isPopup(data) && !casUiLegacy();
+        if (!stack_.empty() && event == K("menu_change")) {
+            if (popup) {
+                stack_.back().kept = true;
+                stack_.back().keptIndex = menuSelected ? menuSelected(K("current_menu")) : -1;
+                if (dropFocus) dropFocus();
+            }
+            else leave(stack_.back(), false);
+        }
         stack_.push_back(make(state, &data));
+        stack_.back().popup = popup;
         enter(stack_.back(), true);
     } else if (event == K("menu_replace")) {
         if (!state) return;
@@ -131,9 +154,31 @@ void UiStates::handle(uint32_t event, const qb::Struct& data) {
             leave(stack_.back(), true);
             stack_.pop_back();
         }
+        // A full screen replacing a pop-up: the screen kept under it goes now.
+        const bool popup = isPopup(data) && !casUiLegacy();
+        if (!popup && !stack_.empty() && stack_.back().kept) leave(stack_.back(), false);
         stack_.push_back(make(state, &data));
+        stack_.back().popup = popup;
         enter(stack_.back(), true);
     } else if (event == K("menu_back")) {
+        // A menu_back naming the CURRENT top pops nothing but re-creates it:
+        // the event data and old_base_name go to its params, ui_destroy_<top>
+        // runs (not ui_deinit_), then ui_create_<top> again. The win's
+        // "play entire gig" sends menu_back state = uistate_gameplay with
+        // gameplay_restart_song = 1 so ui_create_gameplay restarts the song
+        // [docs/spec/gd07_career_win_flow.md 4-6].
+        if (state && !stack_.empty() && stack_.back().state == state) {
+            Entry& t = stack_.back();
+            const std::string oldBase = text(t.params.find(K("base_name")));
+            leave(t, false);
+            qb::Struct d = data;
+            d.items.erase(std::remove_if(d.items.begin(), d.items.end(), [](const qb::Item& it) { return it.name == K("num_states") || it.name == K("state"); }),
+                          d.items.end());
+            merge(t.params, qb::Struct{vm_.globals().expand(d)});
+            if (!oldBase.empty()) qs::Vm::set(t.params, K("old_base_name"), qs::Vm::makeKey(qbkey::key(oldBase)));
+            enter(t, false);
+            return;
+        }
         if (stack_.size() <= 1) return;
         // Back to `state` when given (popping every state above it), else
         // num_states states (default one) [C scripts: band_name_logo's
@@ -143,15 +188,10 @@ void UiStates::handle(uint32_t event, const qb::Struct& data) {
         bool inStack = false;
         for (const Entry& e : stack_) inStack = inStack || e.state == state;
         if (state && inStack) {
-            // Back to that state: the ones above it go (none when it is the
-            // top: GuitarEvent_SongWon_Spawned's menu_back to uistate_gameplay) [I].
-            if (stack_.back().state == state) {
-                return;  // already there: nothing changes [I]
-            } else {
-                while (stack_.size() > 1 && stack_.back().state != state) {
-                    leave(stack_.back(), true);
-                    stack_.pop_back();
-                }
+            // Back to that state: the ones above it go.
+            while (stack_.size() > 1 && stack_.back().state != state) {
+                leave(stack_.back(), true);
+                stack_.pop_back();
             }
         } else {
             do {
@@ -164,7 +204,15 @@ void UiStates::handle(uint32_t event, const qb::Struct& data) {
         d.items.erase(std::remove_if(d.items.begin(), d.items.end(), [](const qb::Item& it) { return it.name == K("num_states") || it.name == K("state"); }),
                       d.items.end());
         merge(t.params, qb::Struct{vm_.globals().expand(d)});
+        // Back from a pop-up: the screen kept under it is destroyed and made
+        // again, as after any other screen (its helpers and focus come back
+        // as before) [I].
+        const bool wasKept = t.kept;
+        const int keptIndex = t.keptIndex;
+        if (wasKept) leave(t, false);
         enter(t, false);
+        // ... and its menu's focus goes back to the item that opened the pop-up.
+        if (wasKept && keptIndex > 0 && focusAt) focusAt(K("current_menu"), keptIndex);
     } else if (event == K("menu_refresh")) {
         if (stack_.empty()) return;
         leave(stack_.back(), false);

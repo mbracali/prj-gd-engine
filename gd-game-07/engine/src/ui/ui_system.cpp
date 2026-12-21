@@ -99,6 +99,27 @@ const uint32_t kSprite = K("spriteelement"), kText = K("textelement"), kTextBloc
 const uint32_t kDescInterface = K("descinterface");
 constexpr float kDeg = 3.14159265f / 180.0f;
 
+// GD07_CAS_UI_LEGACY=1: the Create-a-Rocker UI fixes of card 34 off.
+bool casUiLegacy() {
+    static const bool on = [] {
+        const char* v = SDL_getenv("GD07_CAS_UI_LEGACY");
+        return v && *v && *v != '0';
+    }();
+    return on;
+}
+
+// GD07_MORPH_LEGACY=1: card #273's script morphs off - SetScreenElementProps
+// with time sets at once, rgba with time sets at once, a script run on an
+// element waits a frame, LegacyDoScreenElementMorph only for fadetoblack and
+// LegacyDoMorph unhandled.
+bool morphLegacy() {
+    static const bool on = [] {
+        const char* v = SDL_getenv("GD07_MORPH_LEGACY");
+        return v && *v && *v != '0';
+    }();
+    return on;
+}
+
 bool isMenu(const Element& e) { return e.type == kVMenu || e.type == kHMenu; }
 
 float justValue(const qb::Value& v) {
@@ -301,6 +322,23 @@ Element* UiSystem::resolve(const qb::Value* v) const {
     return nullptr;
 }
 
+// [I] obj_spawnscript of a script already running on that object: the second
+// request is ignored, the first copy keeps running (docs/spec/gd07_spawnscript_dup.md;
+// binary UNKNOWN, inferred from the game-mode screen's double band-mode poll).
+// GD07_SPAWN_DUP_LEGACY=1: every request spawns a new copy (the old behaviour).
+static bool spawnDupLegacy() {
+    static const bool on = [] { const char* v = SDL_getenv("GD07_SPAWN_DUP_LEGACY"); return v && *v && *v != '0'; }();
+    return on;
+}
+
+// Whether `script` already runs on element `obj` (not counting the asking run itself).
+static bool spawnedOn(qs::Vm& vm, const qs::ScriptRun& self, uint32_t script, uint32_t obj) {
+    if (spawnDupLegacy()) return false;
+    for (const auto& r : vm.runs())
+        if (r && r.get() != &self && !r->finished && !r->handler && r->object == obj && r->name == script) return true;
+    return false;
+}
+
 static bool materialLegacy() {
     static const bool on = SDL_getenv("GD07_UI_MATERIAL_LEGACY") != nullptr;
     return on;
@@ -326,7 +364,7 @@ void UiSystem::setTexture(Element& e, uint32_t key) {
 
 void UiSystem::applyProps(Element& e, const qb::Struct& p, bool create) {
     (void)create;
-    e.lastBefore = {true, e.x, e.y, e.sx, e.sy, e.alpha, e.rot};
+    e.lastBefore = {true, e.x, e.y, e.sx, e.sy, e.alpha, e.rot, e.rgba};
     // gh4's menuelement: GH3's vmenu, or its hmenu with isvertical = false
     // (desc menus, CreateScreenElement type = menuelement) [C data uidesc_*; I].
     if (e.type == K("menuelement")) e.type = kVMenu;
@@ -343,6 +381,7 @@ void UiSystem::applyProps(Element& e, const qb::Struct& p, bool create) {
     // 0x4000000] (the setlist's first page, flipped by displaySprite, is
     // unflipped by its later z_priority call).
     if (!qs::Vm::flag(p, K("preserve_flip"))) e.flipH = e.flipV = false;
+    bool caseGiven = false;  // text_case in this call
     for (const qb::Item& it : p.items) {
         const qb::Value& v = it.value;
         const uint32_t n = it.name;
@@ -352,6 +391,14 @@ void UiSystem::applyProps(Element& e, const qb::Struct& p, bool create) {
         if (n != 0 && v.type == qb::Type::None) continue;
         // A desc's `flip_h = true` / `flip_v = true` (the left set list
         // highlight, the right inner shadow, the set list's fade) [C data].
+        // ignore_parent_alpha = true: drawn at its own alpha, not the
+        // parent's (make_list_menu: the part popout stays opaque over the
+        // menu it dims to 0.5, audit A02) [C script listmenu.qb].
+        // GD07_CAS_UI_LEGACY=1: ignored.
+        if (n == K("ignore_parent_alpha") && !casUiLegacy()) {
+            e.ignoreParentAlpha = v.type == qb::Type::Key ? v.key == K("true") : v.number() != 0;
+            continue;
+        }
         if (n == K("flip_h") || n == K("flip_v")) {
             const bool on = v.type == qb::Type::Key ? v.key == K("true") : v.number() != 0;
             (n == K("flip_h") ? e.flipH : e.flipV) = on;
@@ -371,6 +418,7 @@ void UiSystem::applyProps(Element& e, const qb::Struct& p, bool create) {
             else if (f == K("allow_expansion")) e.allowExpansion = true;
             else if (f == K("dont_allow_wrap")) e.dontWrap = true;
             else if (f == K("preserve_local_orientation")) e.preserveOrientation = true;
+            else if (f == K("ignore_parent_alpha") && !casUiLegacy()) e.ignoreParentAlpha = true;
             else if (f == K("shadow")) e.shadow = true;
             else if (f == K("no_shadow") || f == K("noshadow")) e.shadow = false;
             // A scrolling menu's window back to its menu's top [C 0x82317348].
@@ -446,8 +494,16 @@ void UiSystem::applyProps(Element& e, const qb::Struct& p, bool create) {
                                                              : v.key == K("fit content")              ? (fitLegacy() ? 1 : 3)
                                                              : v.key == K("fit content if larger")    ? (fitLegacy() ? 2 : 4)
                                                                                                       : 0;
-        else if (n == K("text_case") && (v.type == qb::Type::Key || v.type == qb::Type::KeyPtr)) e.upperCase = v.key == K("upper");
-        else if (n == K("text")) e.text = setText(v.str);
+        else if (n == K("text_case") && (v.type == qb::Type::Key || v.type == qb::Type::KeyPtr)) {
+            const bool up = v.key == K("upper");
+            // Back to the text as given: add_generic_menu_icon_item's name item
+            // sets text_case = Original after the desc's upper (the rocker's
+            // name read CHLOE, the original Stella) [C scripts; capture
+            // auditA sbs/car_edit0]. GD07_CAS_UI_LEGACY=1: stays upper.
+            if (e.upperCase && !up && !casUiLegacy() && !e.caseText.empty()) e.text = e.caseText;
+            e.upperCase = up;
+            caseGiven = true;
+        } else if (n == K("text")) e.text = e.caseText = setText(v.str);
         // use_shadow = $true/$false: the setlist listing (uidesc_setlist_b_listing_desc)
         // turns on the light-grey drop shadow this way, as a named property rather than the
         // bare `shadow` flag, so without it the authored dark-red [120,0,0] title had no
@@ -551,7 +607,13 @@ void UiSystem::applyProps(Element& e, const qb::Struct& p, bool create) {
     // has no such data, so the port greys it from the handler [C script]).
     if (e.parent && e.parent->onlineEntry && (e.type == kText || e.type == kTextBlock))
         e.onlineEntry = true, e.rgba = {128, 128, 128, 255}, e.notFocusable = true;
-    if (e.upperCase && !e.text.empty()) e.text = upperText(e.text);
+    // text_case = upper changes the text it is given with, once: a text
+    // set later (the desc's alias property, add_generic_menu_icon_item's
+    // generic_menu_smenu_iconitem_text_text) shows as written, as the
+    // original's "Torso" / "Right Arm" tattoo items and part names
+    // (the screens' capitals are capitals in the string tables) [I: auditA
+    // sbs/car_tat0, car_torso0]. GD07_CAS_UI_LEGACY=1: every text upper.
+    if (e.upperCase && !e.text.empty() && (caseGiven || casUiLegacy())) e.text = upperText(e.text);
     if (e.type == kText || e.type == kTextBlock) measureText(e);
 }
 
@@ -852,6 +914,21 @@ std::vector<Element*> UiSystem::focusedElements() const {
 }
 
 void UiSystem::focusMenu(Element* m, const qb::Struct& data) {
+    // `Data = {child_index = n}`: that item takes the focus (the CAS lists
+    // open on the worn part, ui_create_popout_select_part_spawned /
+    // ui_create_create_character_gender) [C scripts; I: index in creation
+    // order]. GD07_CAS_UI_LEGACY=1: ignored.
+    const qb::Value* ci = casUiLegacy() ? nullptr : qs::Vm::param(data, K("child_index"));
+    if (ci && (ci->type == qb::Type::Int || ci->type == qb::Type::Float)) {
+        const int want = int(ci->number());
+        if (want >= 0 && size_t(want) < m->children.size() && want != m->selected) {
+            if (m->selected >= 0 && size_t(m->selected) < m->children.size() && m->children[size_t(m->selected)]->focused) {
+                m->children[size_t(m->selected)]->focused = false;
+                launch(m->children[size_t(m->selected)].get(), K("unfocus"), qb::Struct{});
+            }
+            m->selected = want;
+        }
+    }
     if (m->focused && m->selected >= 0 && size_t(m->selected) < m->children.size() && m->children[size_t(m->selected)]->focused) return;
     if (const qb::Value* c = qs::Vm::param(data, K("controller"))) m->controller = int(c->number());
     if (const qb::Value* cid = qs::Vm::param(data, K("child_id")))
@@ -944,7 +1021,16 @@ bool UiSystem::launch(Element* target, uint32_t event, const qb::Struct& data) {
     // Menus [C 0x823164E0].
     if (find(id) && isMenu(*target)) {
         const bool vert = target->type == kVMenu;
-        if (event == K("focus")) focusMenu(target, data);
+        if (event == K("focus")) {
+            // A menu the desc keeps hidden (hiddenlocal: generic_list_menu's
+            // smenu and vmenu, the CAS part pop-outs) shows once it takes the
+            // focus: the hair / torso lists were empty [C data
+            // uidesc_generic_list_menu, script make_list_menu; I: the rule].
+            // GD07_CAS_UI_LEGACY=1: stays hidden.
+            if (!casUiLegacy())
+                for (Element* a = target; a && a->hidden && (isMenu(*a) || a->type == kVScrollingMenu); a = a->parent) a->hidden = false;
+            focusMenu(target, data);
+        }
         else if (event == K("unfocus")) {
             target->focused = false;
             if (target->selected >= 0 && size_t(target->selected) < target->children.size())
@@ -1004,6 +1090,26 @@ void UiSystem::padEvent(uint32_t event, int device) {
     }
     for (uint32_t id : ids)
         if (Element* e = find(id)) launch(e, event, data);
+}
+
+int UiSystem::menuSelected(uint32_t id) {
+    Element* e = find(id);
+    if (e && e->type == kVScrollingMenu && !e->children.empty()) e = e->children.front().get();
+    return e && isMenu(*e) ? e->selected : -1;
+}
+
+bool UiSystem::focusElementAt(uint32_t id, int index) {
+    Element* e = find(id);
+    if (!e) return false;
+    qb::Struct d;
+    qs::Vm::set(d, K("child_index"), qs::Vm::makeInt(index));
+    launch(e, K("focus"), d);
+    return true;
+}
+
+void UiSystem::dropFocus() {
+    for (Element* e : focusedElements())
+        if (e->id != kRootWindow) e->focused = false;
 }
 
 bool UiSystem::focusElement(uint32_t id) {
@@ -1195,8 +1301,12 @@ void UiSystem::scrollMenu(Element& s) {
 
 // se_setprops with time: applyProps has already set the end values; undo
 // those of the morphable props and morph to them instead.
+// #273: a prop the call names is a target even when it equals the value now
+// (a morph still under way stops heading elsewhere), and rgba morphs too
+// (hud_message_flame_style's colour ramps) [C scripts hud_messages.qb; I: the
+// C's per-prop target block, as startMorph's]. GD07_MORPH_LEGACY=1: changed
+// props only, rgba at once.
 void UiSystem::morphFromSetProps(Element& e, const qb::Struct& p) {
-    (void)p;
     if (!e.lastBefore.valid) return;
     qb::Struct target;
     const Element::Snapshot& b = e.lastBefore;
@@ -1206,14 +1316,39 @@ void UiSystem::morphFromSetProps(Element& e, const qb::Struct& p) {
         v.f[0] = a, v.f[1] = c;
         return v;
     };
-    if (b.x != e.x || b.y != e.y) qs::Vm::set(target, K("pos"), pair(e.x, e.y));
-    if (b.sx != e.sx || b.sy != e.sy) qs::Vm::set(target, K("scale"), pair(e.sx, e.sy));
-    if (b.alpha != e.alpha) qs::Vm::set(target, K("alpha"), qs::Vm::makeFloat(e.alpha));
-    if (b.rot != e.rot) qs::Vm::set(target, K("rot_angle"), qs::Vm::makeFloat(e.rot));
+    const bool legacy = morphLegacy();
+    auto named = [&](const char* n) { return !legacy && qs::Vm::param(p, K(n)) != nullptr; };
+    if (b.x != e.x || b.y != e.y || named("pos")) qs::Vm::set(target, K("pos"), pair(e.x, e.y));
+    if (b.sx != e.sx || b.sy != e.sy || named("scale")) qs::Vm::set(target, K("scale"), pair(e.sx, e.sy));
+    if (b.alpha != e.alpha || named("alpha")) qs::Vm::set(target, K("alpha"), qs::Vm::makeFloat(e.alpha));
+    if (b.rot != e.rot || named("rot_angle")) qs::Vm::set(target, K("rot_angle"), qs::Vm::makeFloat(e.rot));
+    if (!legacy && (b.rgba != e.rgba || named("rgba"))) {
+        qb::Value arr;
+        arr.type = qb::Type::Array;
+        arr.arr = std::make_shared<qb::Array>();
+        for (int k = 0; k < 4; ++k) arr.arr->values.push_back(qs::Vm::makeInt(e.rgba[size_t(k)]));
+        qs::Vm::set(target, K("rgba"), arr);
+        e.rgba = b.rgba;
+    }
     for (const char* n : {"time", "motion"})
         if (const qb::Value* v = qs::Vm::param(p, K(n))) qs::Vm::set(target, K(n), *v);
     e.x = b.x, e.y = b.y, e.sx = b.sx, e.sy = b.sy, e.alpha = b.alpha, e.rot = b.rot;
     startMorph(e, target);
+}
+
+// #273: a set without time on an element still morphing: the props it names
+// are where it is now and stay there (the morph would put them back next
+// update: hud_message_flame_style's alpha 0 under a fade still running)
+// [I: the C writes current and target alike]. GD07_MORPH_LEGACY=1: as before.
+void UiSystem::settleMorph(Element& e, const qb::Struct& p) {
+    Element::Morph& m = e.morph;
+    if (morphLegacy() || !m.active) return;
+    if (qs::Vm::param(p, K("pos"))) m.pos = false;
+    if (qs::Vm::param(p, K("scale"))) m.scale = false;
+    if (qs::Vm::param(p, K("alpha"))) m.alpha = false;
+    if (qs::Vm::param(p, K("rot_angle"))) m.rot = false;
+    if (qs::Vm::param(p, K("rgba"))) m.rgba = false;
+    if (!m.pos && !m.scale && !m.alpha && !m.rot && !m.rgba) m.active = false;
 }
 
 void UiSystem::startMorph(Element& e, const qb::Struct& p) {
@@ -1533,8 +1668,25 @@ static void dumpMenuSprites(const std::string& parentDir, Canvas& c, gfx::Render
 }
 
 void UiSystem::draw(Canvas& c) {
-    // Menus lay out their children first (unless locked).
-    if (!drawOnly_) {
+    // Menus lay out their children first (unless locked), once a frame,
+    // before the frame's first pass. #261 / #264: MenuScene draws the
+    // texture viewports (the career jacket's menus, the gig board's note)
+    // before the screen pass, so a screen built this frame went into its
+    // texture un-laid-out: the instrument / career jacket's list showed
+    // VOCALS / TRAINING above the first item, the items half an item low and
+    // no title, and the gig note's text off its paper, until the next frame
+    // (a load's long frame: seen for a moment). The layout now runs in the
+    // first pass of the frame, the viewport one when there is one [I: the
+    // original lays out on the elements' update, before any drawing].
+    // GD07_CAREER_FIRSTFRAME_LEGACY=1: in the screen pass only, as before.
+    static const bool firstFrameLegacy = [] {
+        const char* v = SDL_getenv("GD07_CAREER_FIRSTFRAME_LEGACY");
+        return v && *v == '1';
+    }();
+    // drawViewport has already taken the screen pass's frame number.
+    const uint64_t layoutFor = drawOnly_ ? drawCount_ : drawCount_ + 1;
+    if (firstFrameLegacy ? !drawOnly_ : layoutFrame_ != layoutFor) {
+        layoutFrame_ = layoutFor;
         std::vector<Element*> stack{root_.get()};
         while (!stack.empty()) {
             Element* e = stack.back();
@@ -1552,6 +1704,13 @@ void UiSystem::draw(Canvas& c) {
             }
             for (auto& ch : e->children) stack.push_back(ch.get());
         }
+        // #264: a menu laid out above took its child menus' dims of the
+        // last frame (parents first): the gig note's vmenu, its song list
+        // just filled, centred on the old height put GUITARIST WANTED /
+        // the flag / the gig name 138 px high for a frame each time the
+        // list was (re)built. The menus again, innermost first, with this
+        // frame's dims (the scrolling windows keep their one step) [I].
+        if (!firstFrameLegacy) layoutTree(*root_);
     }
     struct Clip {
         bool on = false;
@@ -1599,13 +1758,33 @@ void UiSystem::draw(Canvas& c) {
         e.updated = true;
         if (e.hidden) continue;
         // A texture viewport's window: drawn by drawViewport, not on the screen.
-        // Not drawn there this frame (the zone not up yet): on the screen, as before.
         if (!drawOnly_ && e.type == K("windowelement") && e.viewport && textureViewport(e.viewport)) {
             auto d = viewportDrawn_.find(e.viewport);
-            if (d != viewportDrawn_.end() && d->second == drawCount_) continue;
+            if (d != viewportDrawn_.end() && d->second == drawCount_) {
+                viewportWait_.erase(e.viewport);
+                continue;
+            }
             // Such a window is never the screen's (the band name was drawn
             // over the music studio's menus) [I].
             if (uiOnlyViewports_.count(e.viewport)) continue;
+            // #259: nor is it while its zone comes up. The original draws a
+            // viewport_ui_texture window only into its texture; drawn flat on
+            // the screen, its 1280 x 720 layout showed the main menu's items
+            // huge over black for the frames before the soundcheck zone was
+            // up (back from a song, the save in between). It waits for its
+            // texture; only one never drawn there for 3 s and 90 frames (a
+            // load's long frame is not a wait) falls back to the screen (a
+            // port without that zone). GD07_UI_FIRSTFRAME_LEGACY=1:
+            // on the screen at once, as before.
+            static const bool firstFrameLegacy = SDL_getenv("GD07_UI_FIRSTFRAME_LEGACY") != nullptr;
+            if (!firstFrameLegacy) {
+                ViewportWait& w = viewportWait_[e.viewport];
+                const uint64_t now = SDL_GetTicks();
+                if (w.lastFrame + 1 < drawCount_) w.sinceMs = now, w.frames = 0;  // not met last frame: a new wait
+                if (w.lastFrame != drawCount_) ++w.frames;
+                w.lastFrame = drawCount_;
+                if (now - w.sinceMs < 3000 || w.frames < 90) continue;
+            }
         }
         const Element& p = e.parent ? *e.parent : *root_;
         // Composition [C 0x8221BF88]: the parent's child_anchor, pos scaled by the parent.
@@ -1614,7 +1793,7 @@ void UiSystem::draw(Canvas& c) {
         const float offX = ax + e.x * n.wsx, offY = ay + e.y * n.wsy;
         const float pr = n.wrot * kDeg;
         const float wposX = n.cx + offX * std::cos(pr) - offY * std::sin(pr), wposY = n.cy + offX * std::sin(pr) + offY * std::cos(pr);
-        const float wsx = n.wsx * e.sx * e.fitScale, wsy = n.wsy * e.sy * e.fitScale, wa = n.wa * e.alpha;
+        const float wsx = n.wsx * e.sx * e.fitScale, wsy = n.wsy * e.sy * e.fitScale, wa = (e.ignoreParentAlpha ? 1.0f : n.wa) * e.alpha;
         const float wrot = e.preserveOrientation ? e.rot : n.wrot + e.rot;
         const float jx = (e.justX + 1) / 2 * e.w * wsx, jy = (e.justY + 1) / 2 * e.h * wsy;
         const float r = wrot * kDeg;
@@ -1728,7 +1907,23 @@ void UiSystem::draw(Canvas& c) {
             for (const Vertex& v : q) e.bx0 = std::min(e.bx0, v.x), e.bx1 = std::max(e.bx1, v.x), e.by0 = std::min(e.by0, v.y), e.by1 = std::max(e.by1, v.y);
             e.drawnIn = drawCount_;
         }
-        if (e.type == kSprite && e.texture == K("white")) {
+        // `black` likewise (#267): fadetoblack's `screenfader` (texture black,
+        // rgba [0 0 0 255]) sampled an unrelated soft-edged entry, so at alpha 1
+        // it only dimmed a blob and the main-menu intro's reset showed through
+        // [C script fadetoblack]. A black sprite is drawn as a flat black fill
+        // at its alpha (any texture times black rgba is black) [I].
+        // GD07_MENU_INTRO_FIRSTFRAME_LEGACY=1: sampled as before.
+        static const bool blackLegacy = [] {
+            const char* v = SDL_getenv("GD07_MENU_INTRO_FIRSTFRAME_LEGACY");
+            return v && *v == '1';
+        }();
+        if (!blackLegacy && e.type == kSprite && e.texture == K("black") && e.rgba[0] == 0 && e.rgba[1] == 0 && e.rgba[2] == 0) {
+            const float w = e.w * it.wsx, h = e.h * it.wsy;
+            const Vertex a = P(0, 0, 0, 0, e.rgba), b = P(w, 0, 0, 0, e.rgba), cc = P(w, h, 0, 0, e.rgba), d = P(0, h, 0, 0, e.rgba);
+            const Vertex q[6] = {a, b, cc, a, cc, d};
+            c.draw(q, 6, 0, e.blend == 1 ? Blend::Add : e.blend == 2 ? Blend::Sub : Blend::Alpha);
+            ++stats_.spritesDrawn;
+        } else if (e.type == kSprite && e.texture == K("white")) {
             // `white` is GH3's built-in flat texture: a solid fill the element's
             // rgba colours, NOT a pak asset. Our texture cache resolves `white`
             // to an unrelated atlas entry, so the set list's opaque backing core
@@ -1799,7 +1994,7 @@ void UiSystem::draw(Canvas& c) {
                 // like the 360's (whose globe reaches ~1.7x the flat map on the
                 // lit side), via a base pass then an additive over-bright pass.
                 const float cx = spinX_, cy = spinY_, r = spinR_;
-                const double lon0 = loadingMs_ / 1000.0 * 2 * M_PI * 0.12;  // ~0.12 rev/s
+                const double lon0 = loadingMs_ / 1000.0 * spinDegPerSec_ * M_PI / 180.0;
                 const int NLAT = 20, NLON = 20;
                 const float lx = -0.41f, ly = 0.41f, lz = 0.82f;  // key light, front-upper-left
                 auto vert = [&](int i, int j, bool over) {
@@ -2088,12 +2283,40 @@ bool UiSystem::drawnTextBounds(const std::string& text, float& x0, float& y0, fl
     return false;
 }
 
+Element* UiSystem::gigBoardMenu() const {
+    Element* gp = find(K("gp_selection_menu"));
+    if (!gp || !gp->focused) return nullptr;
+    for (const Element* a = gp; a; a = a->parent)
+        if (a->hidden) return nullptr;
+    // Stage 1 is the board; 2 the zoomed poster with its set list [C script
+    // gig_posters_choose_next: menu_gp_stage 1 -> 2].
+    const qb::Value* st = vm_.global(K("menu_gp_stage"));
+    return st && qs::Vm::number(st, 0) == 1 ? gp : nullptr;
+}
+
+int UiSystem::gigPosterSelection() const {
+    const qb::Value* v = vm_.global(K("menu_gp_current_selection"));
+    return v ? int(qs::Vm::number(v, 0)) : 0;
+}
+
 bool UiSystem::menuAt(float x, float y, bool focus, bool* isList) {
     Element* bestMenu = nullptr;
     int best = -1;
     float bestD = 1e30f;
     const float sx = x, sy = y;
     static const bool pickLegacy = SDL_getenv("GD07_POINTER_BOARD_LEGACY") != nullptr;
+    // The career gig board: the poster mesh under the pointer (#265). A hover
+    // moves the selection there (FrontEnd steps it); a click's choose waits
+    // until it is there. GD07_GIGBOARD_MOUSE_LEGACY=1: no poster hits.
+    static const bool boardLegacy = SDL_getenv("GD07_GIGBOARD_MOUSE_LEGACY") != nullptr;
+    if (!boardLegacy && pointerToPoster && gigBoardMenu()) {
+        const int slot = pointerToPoster(sx, sy);
+        if (slot > 0) {
+            if (isList) *isList = false;
+            if (focus) gigPosterTarget = slot == gigPosterSelection() ? 0 : slot, gigPosterChoose = false;
+            return true;
+        }
+    }
     for (Element* m : focusedElements()) {
         if (!isMenu(*m) || m->hidden) continue;
         // A menu drawn into a texture on a board in the 3D scene: the
@@ -2356,6 +2579,7 @@ bool UiSystem::member(qs::ScriptRun& run, uint32_t obj, uint32_t method, qb::Str
         // over that time (GH3's DoMorph), the rest at once [C scripts:
         // DifficultyInterface fades in with se_setprops alpha = 1 time = ...; I].
         if (const qb::Value* t = qs::Vm::param(p, K("time")); t && t->number() > 0) morphFromSetProps(*e, p);
+        else settleMorph(*e, p);
         return true;
     }
     if (method == K("se_fittodims")) {
@@ -2413,6 +2637,7 @@ bool UiSystem::member(qs::ScriptRun& run, uint32_t obj, uint32_t method, qb::Str
             if (it.name == 0 && (it.value.type == qb::Type::Key || it.value.type == qb::Type::KeyPtr)) scr = it.value.key;
         if (!scr) return false;
         qb::Struct args;
+        if (spawnedOn(vm_, run, scr, e->id)) return true;  // [I] first copy wins
         if (const qb::Value* ps = qs::Vm::param(p, K("params")); ps && ps->st) args = *ps->st;
         const uint32_t id = vm_.spawnOn(scr, args, e->id);
         if (id && method == K("obj_spawnscriptnow")) vm_.runNow(id);
@@ -2474,7 +2699,10 @@ bool UiSystem::member(qs::ScriptRun& run, uint32_t obj, uint32_t method, qb::Str
         if (qb::Struct* l = locals(run)) qs::Vm::set(*l, pn && pn->key ? pn->key : K("resolved_id"), qs::Vm::makeKey(r->id));
         return true;
     }
-    if (method == K("DoMorph")) {
+    // World Tour's LegacyDoMorph: GH3's DoMorph (show_star_power_ready,
+    // hud_glowburst_alert, the unlock twinkles) [C scripts]. #273;
+    // GD07_MORPH_LEGACY=1: unhandled.
+    if (method == K("DoMorph") || (method == K("LegacyDoMorph") && !morphLegacy())) {
         if (!e) return false;
         startMorph(*e, p);
         // A member morph waits for its end [I: glow loops have no Wait].
@@ -2545,6 +2773,7 @@ bool UiSystem::member(qs::ScriptRun& run, uint32_t obj, uint32_t method, qb::Str
             if (!it.name && (it.value.type == qb::Type::Key || it.value.type == qb::Type::KeyPtr) && !script) script = it.value.key;
         if (!e || !script) return false;
         qb::Struct params;
+        if (spawnedOn(vm_, run, script, e->id)) return true;  // [I] first copy wins
         if (const qb::Value* ps = qs::Vm::param(*in, K("params")); ps && ps->st) params = *ps->st;
         const uint32_t id = vm_.spawnOn(script, params, e->id);
         if (id && method == K("Obj_SpawnScriptNow")) vm_.runNow(id);
@@ -2669,6 +2898,12 @@ void UiSystem::addNatives() {
         e->type = type ? type->key : K("containerelement");
         // A window starts at just [left top], the screen's size [C ctor 0x82315138].
         if (e->type == K("windowelement")) e->justX = e->justY = -1, e->w = 1280, e->h = 720;
+        // A script's text block with no internal_just sets its lines from the
+        // top left: the CAS helper box's text (ui_create_helper_dialogue) and
+        // Select Your Rocker's "0 of 20 Rockstars / Created" (two lines,
+        // left-aligned) [C scripts; original captures auditA sbs/car_out0,
+        // full_04]. GD07_CAS_UI_LEGACY=1: centred.
+        if (e->type == K("textblockelement") && !casUiLegacy() && !Vm::param(p, K("internal_just"))) e->ijustX = e->ijustY = -1;
         const qb::Value* id = Vm::param(p, K("id"));
         e->id = id && (id->type == qb::Type::Key || id->type == qb::Type::KeyPtr) ? id->key : anonymous++;
         Element* parent = resolve(Vm::param(p, K("parent")));
@@ -2693,7 +2928,15 @@ void UiSystem::addNatives() {
                 // make_menu_frontend's just = [center center] moves nothing;
                 // with dims (the helper pills, 1024 x 36) the call's just
                 // places it (D14 [I]).
-                descSetProps(*raw, p);
+                // Its event_handlers are already on it (applyProps above): set
+                // again here, each handler ran twice per event (the magazine
+                // cover's one pad_choose binding pushed uistate_sponsor_new
+                // twice) [docs/spec/gd07_breakdown_stats.md 6].
+                qb::Struct descProps = p;
+                descProps.items.erase(std::remove_if(descProps.items.begin(), descProps.items.end(),
+                                                     [](const qb::Item& it) { return it.name == K("event_handlers"); }),
+                                      descProps.items.end());
+                descSetProps(*raw, descProps);
                 if (descAutoSize(*raw, p)) {
                 } else if (!Vm::param(p, K("dims"))) {
                     // A scaled, centre/edge-justified descinterface with no
@@ -2755,25 +2998,30 @@ void UiSystem::addNatives() {
         if (qb::Struct* l = locals(run)) Vm::set(*l, K("id"), Vm::makeKey(raw->id));
         return true;
     });
-    // DisplayLoadingScreen '<name>' [spin_texture = '<img>' spin_x spin_y]
-    // [localized]: IMAGES/LOADINGSCREENS/<name>.img.xen over everything
-    // (the English disc's own names) [C 0x8218DDE8]; HideLoadingScreen
+    // DisplayLoadingScreen '<name>' [localized] [if_not_visible]
+    // [spin_texture | spin3d_texture = '<img>' spin_x spin_y scale speed]:
+    // IMAGES/LOADINGSCREENS/<name><lang>.img.xen over everything, the
+    // language suffix only with `localized` (English: none). The only callers
+    // are the boot script (boot_legal, a load_wheel globe at 454,554, scale
+    // 0.055, speed -2) and the page-flip helper (boot_copyright_BG_1)
+    // [docs/spec/gd07_loading_screens.md; C 0x8218DDE8]. HideLoadingScreen
     // takes it away [C 0x8218E0A0].
     vm_.addNative("DisplayLoadingScreen", [this](Vm&, ScriptRun&, qb::Struct& p) {
         const qb::Value* name = nullptr;
         for (const qb::Item& it : p.items)
             if (it.name == 0 && (it.value.type == qb::Type::String || it.value.type == qb::Type::WString)) name = &it.value;
         if (!name) return false;
-        std::string spin;
-        float sx = 0, sy = 0;
-        if (const qb::Value* sp = Vm::param(p, K("spin_texture")); sp && !sp->str.empty()) {
-            spin = sp->str;
-            sx = Vm::number(Vm::param(p, K("spin_x")), 0), sy = Vm::number(Vm::param(p, K("spin_y")), 0);
-        }
-        return showLoadingImage(name->str, spin, sx, sy);
+        if (Vm::flag(p, K("if_not_visible")) && loadingTex_) return true;
+        if (!showLoadingImage(name->str)) return false;
+        const float sx = Vm::number(Vm::param(p, K("spin_x")), 0), sy = Vm::number(Vm::param(p, K("spin_y")), 0);
+        if (const qb::Value* sp = Vm::param(p, K("spin3d_texture")); sp && !sp->str.empty())
+            setLoadingGlobe(sp->str, sx, sy, Vm::number(Vm::param(p, K("scale")), 0.055f), Vm::number(Vm::param(p, K("speed")), -2));
+        else if (const qb::Value* sp2 = Vm::param(p, K("spin_texture")); sp2 && !sp2->str.empty())
+            setLoadingSpinner(sp2->str, sx, sy);
+        return true;
     });
     vm_.addNative("HideLoadingScreen", [this](Vm&, ScriptRun&, qb::Struct&) {
-        loadingTex_ = 0;
+        clearLoadingScreen();
         return true;
     });
     vm_.addNative("DestroyScreenElement", [this](Vm&, ScriptRun&, qb::Struct& p) {
@@ -2795,7 +3043,16 @@ void UiSystem::addNatives() {
     vm_.addNative("AssignAlias", [this](Vm&, ScriptRun&, qb::Struct& p) {
         Element* e = resolve(Vm::param(p, K("id")));
         const qb::Value* a = Vm::param(p, K("alias"));
-        if (!e || !a || !a->key) return false;
+        if (!a || !a->key) return false;
+        // An object's alias (cas_queue_build_new_character: the rocker as
+        // cas_player1, the CAS cameras' LockTo) [C script]. GD07_CAS_UI_LEGACY=1: elements only.
+        static const bool legacy = SDL_getenv("GD07_CAS_UI_LEGACY") != nullptr;
+        const qb::Value* id = Vm::param(p, K("id"));
+        if (!e && !legacy && id && (id->type == qb::Type::Key || id->type == qb::Type::KeyPtr) && id->key) {
+            aliases_[a->key] = id->key;
+            return true;
+        }
+        if (!e) return false;
         aliases_[a->key] = e->id;
         return true;
     });
@@ -2837,6 +3094,21 @@ void UiSystem::addNatives() {
         TextureOverride o;
         o.viewport = vpKey(Vm::param(p, K("viewportid"))), o.texture = vpKey(Vm::param(p, K("texture")));
         if (!id || !o.viewport || !o.texture) return false;
+        // The game's checksum reads '/' as '\': the disc's checksum names print
+        // zone textures with '/' (tex/zones/Sound_stage/Alpha_texture_guitarist.dds)
+        // under the key of the '\' spelling [C data: names list vs the zone
+        // .tex keys]. create_gig_posters_window names the gig poster's close-up
+        // texture 'tex/zones/Z_Board_Room/Gig_Tex_Board_Room_Large_%d_.dds'
+        // (FormatText checksumname), the zone's texture is the '\' key: with the
+        // '/' key the poster close-up (its art and song list, drawn into the
+        // viewport) never reached the poster mesh, a blank card showed [card 26].
+        // GD07_POSTER_CLOSEUP_LEGACY=1: the key as given.
+        static const bool closeupLegacy = [] { const char* v = SDL_getenv("GD07_POSTER_CLOSEUP_LEGACY"); return v && *v && *v != '0'; }();
+        if (!closeupLegacy)
+            if (std::string n = qbkey::name(o.texture); n.find('/') != std::string::npos) {
+                std::replace(n.begin(), n.end(), '/', '\\');
+                o.texture = qbkey::key(n);
+            }
         overrides_[id] = o;
         return true;
     });
@@ -2850,6 +3122,13 @@ void UiSystem::addNatives() {
         if (!e) return false;
         if (e->desc) descSetProps(*e, p);  // a desc's named props too [I]
         else applyProps(*e, p, false);
+        // #273: with time = s it morphs there, as se_setprops (World Tour's
+        // HUD_move_flame_container grows the message flames with it over
+        // 0.5 s; they jumped) [C script guitar_hud_2d.qb]. GD07_MORPH_LEGACY=1: at once.
+        if (!morphLegacy()) {
+            if (const qb::Value* t = Vm::param(p, K("time")); t && t->number() > 0) morphFromSetProps(*e, p);
+            else settleMorph(*e, p);
+        }
         return true;
     });
     vm_.addNative("DoScreenElementMorph", [this](Vm&, ScriptRun&, qb::Struct& p) {
@@ -2858,6 +3137,33 @@ void UiSystem::addNatives() {
         startMorph(*e, p);
         return true;
     });
+    // LegacyDoScreenElementMorph from fadetoblack: the screen fader's alpha.
+    // fadetoblack {on} makes `screenfader` at alpha 0 and only this morph
+    // takes it to <alpha>; the native was missing, so the fader stayed
+    // invisible all boot [C script fadetoblack, igc_utils.qb]. The main menu
+    // intro needs it: ui_band_name_logo_continue / ui_create_boot_guitar put
+    // the fader on (alpha 1, z 0), ui_create_mainmenu_intro_spawned resets
+    // z_soundcheck (z_soundcheck_UIResetPos, a frame a step) under it, then
+    // fadetoblack {Off no_wait} fades it out over 0.5 s onto the closed amp
+    // wall. Without it the reset frames showed the scene left in its end
+    // state (#267). Other call sites (menu focus highlights, online panes)
+    // are not taken over here [I: scoped to the fader].
+    // GD07_MENU_INTRO_FIRSTFRAME_LEGACY=1: not registered (no fader).
+    static const bool faderLegacy = [] {
+        const char* v = SDL_getenv("GD07_MENU_INTRO_FIRSTFRAME_LEGACY");
+        return v && *v == '1';
+    }();
+    if (!faderLegacy)
+        vm_.addNative("LegacyDoScreenElementMorph", [this](Vm&, ScriptRun& run, qb::Struct& p) {
+            // #273: every caller (GH3's DoScreenElementMorph under World
+            // Tour's name: focus highlights, the HUD's pulses, the battle
+            // UI) [C scripts]. GD07_MORPH_LEGACY=1: fadetoblack's only.
+            if (morphLegacy() && (run.frames.empty() || !run.frames.back().code || run.frames.back().code->name != K("fadetoblack"))) return true;
+            Element* e = resolve(Vm::param(p, K("id")));
+            if (!e) return false;
+            startMorph(*e, p);
+            return true;
+        });
     vm_.addNative("GetScreenElementDims", [this](Vm&, ScriptRun& run, qb::Struct& p) {
         // A text block's line (ui_options_cheats_focus sizes the highlight by it).
         if (const qb::Value* idv = Vm::param(p, K("id")); idv && (idv->type == qb::Type::Key || idv->type == qb::Type::KeyPtr)) {
@@ -2913,6 +3219,23 @@ void UiSystem::addNatives() {
         }
         return true;
     });
+    // GetScreenElementZPriority {id}: z_priority = the element's z (its own,
+    // else its parent's + 1, as the draw's SetZTree). The colour wheel's
+    // slices are made at that z + 2 over their container (colorwheel.qb
+    // add_screen_elements); unhandled, they got z 2 and sat under the
+    // wheel's backing (z 90): a blank white disc (audit A04) [C script].
+    // GD07_CAS_UI_LEGACY=1: unhandled.
+    if (!casUiLegacy())
+        vm_.addNative("GetScreenElementZPriority", [this](Vm&, ScriptRun& run, qb::Struct& p) {
+            const Element* e = resolve(Vm::param(p, K("id")));
+            if (!e) return false;
+            float z = 0;
+            std::vector<const Element*> chain;
+            for (const Element* x = e; x; x = x->parent) chain.push_back(x);
+            for (size_t i = chain.size(); i-- > 0;) z = chain[i]->zGiven ? chain[i]->z : (i + 1 < chain.size() ? z + 1.0f : 0.0f);
+            if (qb::Struct* l = locals(run)) Vm::set(*l, K("z_priority"), Vm::makeFloat(z));
+            return true;
+        });
     vm_.addNative("GetScreenElementProps", [this](Vm&, ScriptRun& run, qb::Struct& p) {
         auto pair = [](float a, float b) {
             qb::Value v;
@@ -3057,7 +3380,17 @@ void UiSystem::addNatives() {
         qb::Struct params;
         if (const qb::Value* ps = Vm::param(p, K("params")); ps && ps->st) params = *ps->st;
         Vm::set(params, K("id"), Vm::makeKey(e->id));
-        v.spawnOn(script, params, e->id);
+        const uint32_t id = v.spawnOn(script, params, e->id);
+        // #273: the script runs at once, to its first Wait, so the props it
+        // sets first are the element's on its first frame. hud_wait_and_
+        // create_message makes the HUD message at (0, 0), alpha 1, scale 1
+        // and runs its style on it (hud_message_flame_style: alpha 0, scale
+        // 0.5, pos (0, 70), then the fade in and rise); started next frame,
+        // the message was drawn one frame big at its end place, then vanished
+        // and rose in - "the wrong place, then the right one" [C scripts
+        // hud_messages.qb; I: the C's object script starts on its spawn].
+        // GD07_MORPH_LEGACY=1: next frame, as before.
+        if (id && !morphLegacy()) v.runNow(id);
         return true;
     });
     vm_.addNative("TerminateObjectsScripts", [this](Vm& v, ScriptRun&, qb::Struct& p) {
@@ -3084,26 +3417,36 @@ void UiSystem::addNatives() {
     });
 }
 
-bool UiSystem::showLoadingImage(const std::string& name, const std::string& spin, float sx, float sy) {
+namespace {
+std::string loadingScreenPath(const std::string& n) { return "DATA/COMPRESSED/IMAGES/LOADINGSCREENS/" + n + ".img.xen"; }
+}  // namespace
+
+bool UiSystem::showLoadingImage(const std::string& name) {
     if (name.empty()) return false;
-    auto path = [](const std::string& n) { return "DATA/COMPRESSED/IMAGES/LOADINGSCREENS/" + n + ".img.xen"; };
     const uint32_t key = qbkey::key("loadingscreen:" + name);
-    // The image may not exist (every other boot state's base_name has none):
-    // leave any current loading screen untouched and report nothing shown.
-    if (!tex_.loadImage(disc_, path(name), key)) return false;
+    // A missing picture leaves any current loading screen untouched (the
+    // original's behaviour here is unknown: it never asks for a missing one).
+    if (!tex_.loadImage(disc_, loadingScreenPath(name), key)) return false;
     loadingTex_ = key, loadingSpin_ = 0, loadingMs_ = 0, spinGlobe_ = false;
-    if (!spin.empty()) {
-        const uint32_t sk = qbkey::key("loadingscreen:" + spin);
-        if (tex_.loadImage(disc_, path(spin), sk)) loadingSpin_ = sk;
-        spinX_ = sx, spinY_ = sy;
-    }
     return true;
 }
 
-void UiSystem::setLoadingGlobe(const std::string& tex, float cx, float cy, float r) {
+void UiSystem::setLoadingSpinner(const std::string& tex, float x, float y) {
     const uint32_t sk = qbkey::key("loadingscreen:" + tex);
-    if (!tex_.loadImage(disc_, "DATA/COMPRESSED/IMAGES/LOADINGSCREENS/" + tex + ".img.xen", sk)) return;
-    loadingSpin_ = sk, spinGlobe_ = true, spinX_ = cx, spinY_ = cy, spinR_ = r;
+    if (!tex_.loadImage(disc_, loadingScreenPath(tex), sk)) return;
+    loadingSpin_ = sk, spinGlobe_ = false, spinX_ = x, spinY_ = y;
+}
+
+void UiSystem::setLoadingGlobe(const std::string& tex, float cx, float cy, float scale, float speed) {
+    const uint32_t sk = qbkey::key("loadingscreen:" + tex);
+    if (!tex_.loadImage(disc_, loadingScreenPath(tex), sk)) return;
+    // Measured on the original's boot_legal (Xenia, 1280x720): the globe's
+    // disc spans x 416..493, y 516..594 (centre 454.5,555 = spin_x,spin_y;
+    // radius 39 at scale 0.055), and it turns ~57-60 deg/s with the land
+    // moving to the right (Asia, Africa, the Americas, the Pacific, in
+    // 1.09 s steps) at speed -2: 30 deg/s per unit of speed [I: the 3D
+    // model's own size and the speed's unit are not known].
+    loadingSpin_ = sk, spinGlobe_ = true, spinX_ = cx, spinY_ = cy, spinR_ = 39.0f * scale / 0.055f, spinDegPerSec_ = 30.0f * speed;
 }
 
 bool UiSystem::drawSprite(Canvas& c, uint32_t texture, float x0, float y0, float x1, float y1, const std::array<uint8_t, 4>& rgba, bool flipU) const {

@@ -2,6 +2,7 @@
 // Guitar Dream Engine, https://github.com/mbracali/prj-gd-engine. See LICENSE and LICENSE-ADDITIONAL-TERMS.md.
 #include "ui/natives_gh4.h"
 
+#include <SDL3/SDL_log.h>
 #include <SDL3/SDL_stdinc.h>
 
 #include <algorithm>
@@ -120,6 +121,10 @@ void addGh4Natives(qs::Vm& vm) {
         if (!st) return false;
         for (const qb::Item& it : p.items)
             if (it.name) Vm::set(*st, it.name, it.value);
+        // GD07_VMTRACE=2: each player's part as it is set (development aid).
+        static const bool nTrace = [] { const char* e = SDL_getenv("GD07_VMTRACE"); return e && *e == '2'; }();
+        if (const qb::Value* part = Vm::param(p, K("part")); nTrace && part)
+            SDL_Log("qscript: SetPlayerInfo player %d part = %s", player, qbkey::name(part->key).c_str());
         return true;
     });
     // The game mode (game_mode = p1_quickplay ...): <mode>_props over
@@ -255,7 +260,10 @@ void addGh4Natives(qs::Vm& vm) {
     // isRBDrum {controller}: a Rock Band drum kit on that controller (the
     // boot's "optimal drumming" tip, boot_download_scan) [C script]; the port
     // reads no such kit as one [I].
-    vm.addNative("isRBDrum", [](Vm&, ScriptRun&, qb::Struct&) { return false; });
+    // Card 19: natives_game's IsRBDrum answers by the slot's instrument;
+    // this stub only with GD07_CTRL_KIND_LEGACY=1 (or the ctrl natives' legacy).
+    if (SDL_getenv("GD07_CTRL_KIND_LEGACY") || SDL_getenv("GD07_CTRL_NATIVES_LEGACY"))
+        vm.addNative("isRBDrum", [](Vm&, ScriptRun&, qb::Struct&) { return false; });
     // CAS build queue (cas_build_queue.qb, GD10-020): GetLogicFrame ->
     // logicframe (the 60 Hz game frame; cas_queue_update waits
     // cas_queue_min_frames_between_jobs between jobs: without it the wait
@@ -316,6 +324,16 @@ void addGh4Natives(qs::Vm& vm) {
     vm.addNative("CasCancelLoading", [](Vm&, ScriptRun&, qb::Struct&) { return true; });
     vm.addNative("CASBlockForLoading", [](Vm&, ScriptRun&, qb::Struct&) { return true; });
     vm.addNative("CasBlockForComposite", [](Vm&, ScriptRun&, qb::Struct&) { return true; });
+    // ModelBuilderIsCompositingActive: true only while composite jobs are
+    // still running (a counter each finished job takes 1 off); the block
+    // loops until it is 0 and returns true. The port composites
+    // synchronously (the counter is back to 0 before the build call
+    // returns), so it is always false and CASWaitForComposite ends at once.
+    // Unregistered, the bare name read as true in the condition and the band
+    // logo's CASWaitForComposite polled for ever, so on a fresh profile the
+    // CAS queue never emptied (cas_queue_wait after the rocker's genre)
+    // [docs/spec/gd07_fresh_profile_cas.md].
+    vm.addNative("ModelBuilderIsCompositingActive", [](Vm&, ScriptRun&, qb::Struct&) { return false; });
     // obj_getid: the element (object) the script runs on, as objid [C scripts].
     vm.addNative("obj_getid", [setLocal](Vm&, ScriptRun& run, qb::Struct&) {
         if (!run.object) return false;

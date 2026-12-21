@@ -7,6 +7,7 @@
 #include <algorithm>
 #include <cmath>
 #include <random>
+#include <memory>
 #include <cstdio>
 #include <cstring>
 #include <string>
@@ -264,7 +265,17 @@ void addCoreNatives(Vm& vm) {
             if (it.name) v.setGlobal(it.name, it.value);
         return true;
     });
-    vm.addNative("printf", [](Vm&, ScriptRun&, qb::Struct&) { return true; });
+    // GD07_PRINTF=1: the scripts' own printf lines, in the log (development aid).
+    vm.addNative("printf", [](Vm& v, ScriptRun&, qb::Struct& p) {
+        static const bool on = SDL_getenv("GD07_PRINTF") != nullptr;
+        if (on)
+            for (const qb::Item& it : p.items)
+                if (it.name == 0 && (it.value.type == qb::Type::String || it.value.type == qb::Type::WString)) {
+                    SDL_Log("qprintf: %s", format(it.value.str, p, v).c_str());
+                    break;
+                }
+        return true;
+    });
     vm.addNative("printstruct", [](Vm&, ScriptRun&, qb::Struct&) { return true; });
     vm.addNative("ScriptAssert", [](Vm& v, ScriptRun& run, qb::Struct& p) {
         const qb::Value* s = first(p);
@@ -670,8 +681,15 @@ void addCoreNatives(Vm& vm) {
         };
         return true;
     });
+    // StopRendering / StartRendering clear / set the engine's rendering-on
+    // flag, RenderingEnabled reads it (spec gd07_missing_natives 5; on at
+    // boot). The port keeps drawing; only the scripts see the flag.
+    auto rendering = std::make_shared<bool>(true);
+    vm.addNative("StopRendering", [rendering](Vm&, ScriptRun&, qb::Struct&) { return !(*rendering = false); });
+    vm.addNative("StartRendering", [rendering](Vm&, ScriptRun&, qb::Struct&) { return *rendering = true; });
+    vm.addNative("RenderingEnabled", [rendering](Vm&, ScriptRun&, qb::Struct&) { return *rendering; });
     // Memory and profiling calls of the console build: nothing to do on PC.
-    for (const char* n : {"MemInitHeap", "PushMemProfile", "PopMemProfile", "StopRendering", "StartRendering",
+    for (const char* n : {"MemInitHeap", "PushMemProfile", "PopMemProfile",
                           "MemPushContext", "MemPopContext", "AddToStringLookup", "DisplayLoadingScreen", "hideloadingscreen",
                           "ToggleMetrics", "SetScreenMode", "InitCOIM", "ProcessorMgr_Init", "PassMgr_Init",
                           "RegisterProcessorGroupDesc", "RegisterPassGroupDesc", "RegisterCompositeObjectDesc", "InitAnimCompressTable",

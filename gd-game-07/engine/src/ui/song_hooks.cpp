@@ -7,6 +7,8 @@
 #include <algorithm>
 #include <cctype>
 #include <cmath>
+#include <cstdlib>
+#include <cstring>
 #include <exception>
 
 #include "audio/mixer.h"
@@ -170,6 +172,33 @@ void SongHooks::broadcast(const char* event, int player, qb::Struct data) {
     }
 }
 
+void SongHooks::explodeGem(int p, float x, float y) {
+    // explode_gem<p> {x y}: guitar_events' GuitarEvent_ExplodeGem makes the
+    // grey smoke (Mat_Particle_Smoke01) and the orange sparks at (x, y) in
+    // gem_container<p> and removes them 3 frames later [C data guitar_events,
+    // script GuitarEvent_ExplodeGem] (#272).
+    if (gemmat::hwfxLegacy()) return;
+    qb::Struct d;
+    Vm::set(d, K("x"), Vm::makeFloat(x));
+    Vm::set(d, K("y"), Vm::makeFloat(y));
+    Vm::set(d, K("player"), Vm::makeInt(p + 1));
+    Vm::set(d, K("player_text"), Vm::makeString(textOf(p)));
+    Vm::set(d, K("player_status"), Vm::makeKey(K(statusName(p))));
+    broadcast("explode_gem", p, d);
+    SDL_Log("hooks: explode_gem p%d at (%.0f, %.0f), %.0f ms", p + 1, x, y, nowMs_);
+}
+
+void SongHooks::openHit(int p, int entry) {
+    if (gemmat::hwfxLegacy()) return;
+    qb::Struct h;
+    Vm::set(h, K("open_note"), Vm::makeInt(1));
+    Vm::set(h, K("entry"), Vm::makeInt(entry));
+    Vm::set(h, K("player"), Vm::makeInt(p + 1));
+    Vm::set(h, K("player_text"), Vm::makeString(textOf(p)));
+    Vm::set(h, K("player_status"), Vm::makeKey(K(statusName(p))));
+    broadcast("hit_note", p, h);
+}
+
 void SongHooks::buildInputArray(SongScreen& s, int p) {
     // input_array<p>: per note [time, len green .. orange, hopo, next_time]
     // (the next chart note's time, 7,200,000 after the last) [C 0x821044C8 -> 0x82101770].
@@ -260,6 +289,7 @@ void SongHooks::begin(SongScreen& s) {
     k_ = Counters{};
     runs_.clear();
     fx_.clear();
+    fx_.loadMaterials(fe_.vm().globals());
     pp_ = {};
     players_ = s.match().players();
     nowMs_ = s.startMs() - 3000;
@@ -311,30 +341,67 @@ void SongHooks::begin(SongScreen& s) {
     // playline x), left_angle the mirrored lane's [C script; the native
     // highway's lanes, render/highway2d] -- the scripts' bolts and sparks sit there.
     {
-        auto setColor = [&](const char* model, int l, const std::vector<std::pair<uint32_t, qb::Value>>& fields) {
+        // GHWT: both are arrays, one struct per player (button_up_models[<player
+        // - 1>].<color>.pos_2d in GuitarEvent_StarSequenceBonus): the struct
+        // path left them unset and the Star Power award's bolts and particles
+        // never drew [C data guitar_highway.qb, script] (#272).
+        auto setColor = [&](const char* model, int idx, int l, const std::vector<std::pair<uint32_t, qb::Value>>& fields) {
             const qb::Value* cur = vm.global(K(model));
-            if (!cur || !cur->st) return;
+            if (!cur) return;
+            auto apply = [&](qb::Struct& st) {
+                qb::Value c;
+                if (const qb::Value* old = st.find(K(kColors[l]))) c = *old;
+                c.type = qb::Type::Struct;
+                c.st = c.st ? std::make_shared<qb::Struct>(*c.st) : std::make_shared<qb::Struct>();
+                for (const auto& [k, fv] : fields) Vm::set(*c.st, k, fv);
+                Vm::set(st, K(kColors[l]), c);
+            };
             qb::Value v = *cur;
-            v.st = std::make_shared<qb::Struct>(*cur->st);
-            qb::Value c;
-            if (const qb::Value* old = v.st->find(K(kColors[l]))) c = *old;
-            c.type = qb::Type::Struct;
-            c.st = c.st ? std::make_shared<qb::Struct>(*c.st) : std::make_shared<qb::Struct>();
-            for (const auto& [k, fv] : fields) Vm::set(*c.st, k, fv);
-            Vm::set(*v.st, K(kColors[l]), c);
+            if (cur->st) {
+                if (idx) return;
+                v.st = std::make_shared<qb::Struct>(*cur->st);
+                apply(*v.st);
+            } else if (cur->type == qb::Type::Array && cur->arr && size_t(idx) < cur->arr->values.size() && !gemmat::hwfxLegacy()) {
+                v.arr = std::make_shared<qb::Array>(*cur->arr);
+                qb::Value& e = v.arr->values[size_t(idx)];
+                if (!e.st) return;
+                e.st = std::make_shared<qb::Struct>(*e.st);
+                apply(*e.st);
+            } else {
+                return;
+            }
             vm.setGlobal(K(model), v);
         };
-        const Highway2D& hw = s.highway();
-        for (int l = 0; l < 5; ++l) {
-            float tx, ex, ty, pl, mtx, mex;
-            hw.lane(l, tx, ex, ty, pl);
-            hw.lane(4 - l, mtx, mex, ty, pl);
-            const float angle = std::atan2(tx - ex, pl - ty) * 180.0f / 3.14159265f;
-            const float mangle = std::atan2(mtx - mex, pl - ty) * 180.0f / 3.14159265f;
-            setColor("button_up_models", l, {{K("pos_2d"), pairOf(ex, pl)}, {K("left_pos_2d"), pairOf(mex, pl)}});
-            setColor("button_models", l, {{K("angle"), Vm::makeFloat(angle)}, {K("left_angle"), Vm::makeFloat(mangle)}});
+        for (int p = 0; p < players_; ++p) {
+            const Highway2D& hw = p ? s.highway2() : s.highway();
+            for (int l = 0; l < 5; ++l) {
+                float tx, ex, ty, pl, mtx, mex;
+                hw.lane(l, tx, ex, ty, pl);
+                hw.lane(4 - l, mtx, mex, ty, pl);
+                const float angle = std::atan2(tx - ex, pl - ty) * 180.0f / 3.14159265f;
+                const float mangle = std::atan2(mtx - mex, pl - ty) * 180.0f / 3.14159265f;
+                setColor("button_up_models", p, l, {{K("pos_2d"), pairOf(ex, pl)}, {K("left_pos_2d"), pairOf(mex, pl)}});
+                setColor("button_models", p, l, {{K("angle"), Vm::makeFloat(angle)}, {K("left_angle"), Vm::makeFloat(mangle)}});
+            }
         }
     }
+    // setup_highway: highway_pos_table[<player - 1>] = the layout's struct
+    // (highway_guitar<n>: highway_top_width, widthoffsetfactor ..), read by
+    // GuitarEvent_Kick_Drum_Hit_Note for the ring's width [C script] (#272).
+    // (The data's table is eight {highway_top_width = 0} placeholders.)
+    if (!gemmat::hwfxLegacy())
+        if (const qb::Value* hs = vm.global(K("highway_guitar" + std::to_string(std::clamp(players_, 1, 3)))); hs && hs->st) {
+            qb::Value a;
+            if (const qb::Value* cur = vm.global(K("highway_pos_table")); cur && cur->type == qb::Type::Array && cur->arr) a = *cur;
+            else a.type = qb::Type::Array;
+            a.arr = a.arr ? std::make_shared<qb::Array>(*a.arr) : std::make_shared<qb::Array>();
+            a.arr->type = qb::Type::Struct;
+            for (int p = 0; p < std::max(players_, 1); ++p) {
+                if (a.arr->values.size() <= size_t(p)) a.arr->values.resize(size_t(p) + 1);
+                a.arr->values[size_t(p)] = *hs;
+            }
+            vm.setGlobal(K("highway_pos_table"), a);
+        }
     vm.setGlobal(K("star_power_ready_on_p1"), Vm::makeInt(0));
     vm.setGlobal(K("star_power_ready_on_p2"), Vm::makeInt(0));
     vm.setGlobal(K("Star_power_verb_is_on"), Vm::makeInt(0));
@@ -644,8 +711,12 @@ void SongHooks::step(SongScreen& s, double now) {
                 for (int l = 0; l < 5; ++l) {
                     if (!(n->frets & (1u << l))) continue;
                     qb::Struct h;
-                    if (models && models->st)
-                        if (const qb::Value* c = vm.globals().field(*models->st, K(kColors[l])); c && c->st)
+                    // GHWT: one struct per player (an array) [C data] (#272).
+                    const qb::Value* mp = !gemmat::hwfxLegacy() && models && models->type == qb::Type::Array && models->arr && size_t(p) < models->arr->values.size()
+                                              ? &models->arr->values[size_t(p)]
+                                              : models;
+                    if (mp && mp->st)
+                        if (const qb::Value* c = vm.globals().field(*mp->st, K(kColors[l])); c && c->st)
                             if (const qb::Value* pos = vm.globals().field(*c->st, K(lefty ? "left_pos_2d" : "pos_2d"))) Vm::set(h, K("pos"), *pos);
                     Vm::set(h, K("color"), Vm::makeKey(K(kColors[l])));
                     Vm::set(h, K("entry"), Vm::makeInt(e.note));
@@ -655,6 +726,11 @@ void SongHooks::step(SongScreen& s, double now) {
                     Vm::set(h, K("fx_id"), Vm::makeKey(K(std::string("fx_") + kFx[l] + textOf(p))));
                     broadcast("hit_note", p, h);
                 }
+                // An open note (no fret): one hit_note {open_note} ->
+                // GuitarEvent_Hit_Open_Note -> GuitarEvent_Kick_Drum_Hit_Note's
+                // purple strike-line ring (sys_Particle_Elipse01) and flare
+                // (sys_Particle_Kickhit01) [C scripts GuitarEvent_HitNote_Spawned] (#272).
+                if (n->open && !n->frets) openHit(p, e.note);
                 // A sustain held: whammy_on {pattern time ...} [C 0x8211C7E8].
                 if (n->sustain) {
                     qb::Struct w = base(e.note);
@@ -965,6 +1041,39 @@ void SongHooks::step(SongScreen& s, double now) {
         pp.whammyHeld = holding;
         if (whammyLog && holding)
             SDL_Log("whammy: p%d %.0f ms control %.3f pitch %.4f lag %.0f", p + 1, now, control, mixer_.guitarPitch(p), mixer_.guitarPitchLag(p));
+    }
+    // GD07_EXPLODE_GEM_AT=<song ms>[:<lane 0-4>],... (development aid, #272):
+    // player 1's explode_gem {x y} at that lane's button (button_up_models
+    // .<color>.pos_2d) -> GuitarEvent_ExplodeGem's smoke and sparks. What
+    // launches the event in the original is not in the spec (no script does).
+    if (static const char* at = SDL_getenv("GD07_EXPLODE_GEM_AT"); at && players_ > 0) {
+        static double lastNow = -1;
+        for (const char* c = at; *c;) {
+            const double ms = std::atof(c);
+            const char* colon = std::strchr(c, ':');
+            const char* comma = std::strchr(c, ',');
+            const int lane = colon && (!comma || colon < comma) ? std::clamp(std::atoi(colon + 1), 0, 4) : 1;
+            if (lastNow >= 0 && lastNow < ms && now >= ms) {
+                float tx = 0, ex = 0, ty = 0, py = 0;
+                s.highwayOf(0).lane(lane, tx, ex, ty, py);
+                explodeGem(0, ex, py);
+            }
+            if (!comma) break;
+            c = comma + 1;
+        }
+        lastNow = now;
+    }
+    // GD07_OPENHIT_AT=<song ms>,... (development aid, #272): player 1's open-note hit.
+    if (static const char* at = SDL_getenv("GD07_OPENHIT_AT"); at && players_ > 0) {
+        static double lastNow = -1;
+        for (const char* c = at; *c;) {
+            const double ms = std::atof(c);
+            if (lastNow >= 0 && lastNow < ms && now >= ms) openHit(0, 0), SDL_Log("GD07_OPENHIT_AT: %.0f ms", now);
+            const char* comma = std::strchr(c, ',');
+            if (!comma) break;
+            c = comma + 1;
+        }
+        lastNow = now;
     }
     fx_.step(now);
     // Runs spawned by the song's runs are the song's too (GH3 pauses them together).
@@ -1282,6 +1391,34 @@ void SongHooks::frameMessages(SongScreen& s, const std::array<HudWidgets::Values
     //   Power reaching 50 out of Star Power [I: GH3's rule, as Hud2D's].
     Vm& vm = fe_.vm();
     (void)s;
+    // GD07_HUDMSG_AT=<song ms>:sp|<n>,... (development aid, #273): player 1's
+    // Star Power Ready message (sp) or <n> Note Streak (a number) spawned at
+    // that song time, as below, to capture their frames in a short walk.
+    if (static const char* at = SDL_getenv("GD07_HUDMSG_AT"); at && hudPlayers_ > 0) {
+        static double lastNow = -1;
+        for (const char* c = at; *c;) {
+            const double ms = std::atof(c);
+            const char* colon = std::strchr(c, ':');
+            if (!colon) break;
+            const std::string what(colon + 1, std::strcspn(colon + 1, ","));
+            if (lastNow >= 0 && lastNow < ms && now >= ms) {
+                qb::Struct q;
+                if (what == "sp") {
+                    Vm::set(q, K("player_status"), Vm::makeKey(qbkey::key("player1_status")));
+                    vm.spawn(K("show_star_power_ready"), q);
+                } else {
+                    Vm::set(q, K("player"), Vm::makeInt(1));
+                    Vm::set(q, K("combo"), Vm::makeInt(std::atoi(what.c_str())));
+                    vm.spawn(K("hud_show_note_streak_combo"), q);
+                }
+                SDL_Log("GD07_HUDMSG_AT: %s at %.0f ms", what.c_str(), now);
+            }
+            const char* comma = std::strchr(c, ',');
+            if (!comma) break;
+            c = comma + 1;
+        }
+        lastNow = now;
+    }
     const int minStreak = int(Vm::number(vm.global(K("hot_start_min_streak")), 25));
     for (int p = 0; p < hudPlayers_; ++p) {
         const HudWidgets::Values& a = v[size_t(p)];
@@ -1452,6 +1589,22 @@ void SongHooks::addNatives() {
         }
         return true;
     });
+    // InputArrayGetElement name = <input_array<p>> index = n -> gem_array:
+    // the note's entry [time, len green .. orange, hopo, next_time]
+    // (buildInputArray). GuitarEvent_StarSequenceBonus reads the phrase's
+    // last note's frets from it; without it no Star Power award bolt or
+    // particle was made [C scripts GuitarEvent_StarSequenceBonus,
+    // GuitarEvent_HitNotes] (#272).
+    vm.addNative("InputArrayGetElement", [](Vm& v, ScriptRun& run, qb::Struct& p) {
+        if (gemmat::hwfxLegacy() || run.frames.empty()) return true;
+        const qb::Value* n = Vm::param(p, K("name"));
+        const qb::Value* a = n && (n->type == qb::Type::Key || n->type == qb::Type::KeyPtr) ? v.global(n->key) : n;
+        const int i = int(Vm::number(Vm::param(p, K("index")), -1));
+        if (!a || a->type != qb::Type::Array || !a->arr || i < 0 || size_t(i) >= a->arr->values.size()) return true;
+        if (!run.frames.back().locals) run.frames.back().locals = std::make_shared<qb::Struct>();
+        Vm::set(*run.frames.back().locals, K("gem_array"), a->arr->values[size_t(i)]);
+        return true;
+    });
     // Create2DParticleSystem / Destroy2DParticleSystem [C 0x8210EEB8, 0x8211AA28].
     vm.addNative("Create2DParticleSystem", [this](Vm&, ScriptRun&, qb::Struct& p) {
         fx_.create(p, nowMs_);
@@ -1490,8 +1643,13 @@ void SongHooks::addNatives() {
             if (params && params->st) c = *params->st;
             Vm::set(c, K("id"), Vm::makeKey(id));
             Vm::set(c, K("parent"), Vm::makeKey(K("gem_container" + pt)));
-            if (models && models->st)
-                if (const qb::Value* m = v.globals().field(*models->st, K(kColors[l])); m && m->st)
+            // GHWT: one struct per player (an array) [C data] (#272).
+            const int pi = int(Vm::number(v.globals().field(*st->st, K("player")), 1)) - 1;
+            const qb::Value* mp = !gemmat::hwfxLegacy() && models && models->type == qb::Type::Array && models->arr && pi >= 0 && size_t(pi) < models->arr->values.size()
+                                      ? &models->arr->values[size_t(pi)]
+                                      : models;
+            if (mp && mp->st)
+                if (const qb::Value* m = v.globals().field(*mp->st, K(kColors[l])); m && m->st)
                     if (const qb::Value* pos = v.globals().field(*m->st, K(lefty ? "left_pos_2d" : "pos_2d"))) {
                         qb::Value at = *pos;
                         if (at.type == qb::Type::Pair) at.f[1] -= 20;  // f2 - 20 [C 0x8211C0AC]
@@ -1612,6 +1770,7 @@ void SongHooks::addNatives() {
     });
     // GetSongTime -> songtime (s) [C 0x822710F0].
     vm.addNative("GetSongTime", [this](Vm&, ScriptRun& run, qb::Struct&) {
+        fe_.syncSongClock();
         if (qb::Struct* l = locals(run)) Vm::set(*l, K("songtime"), Vm::makeFloat(float(fe_.songClockMs / 1000.0)));
         return true;
     });

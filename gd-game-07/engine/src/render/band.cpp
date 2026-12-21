@@ -421,6 +421,32 @@ void Band::evaluateEntry(Entry& e, double ms) {
                         pb >= 0 ? e.world[size_t(pb)].m[3] : 0.f, pb >= 0 ? e.world[size_t(pb)].m[7] : 0.f, pb >= 0 ? e.world[size_t(pb)].m[11] : 0.f);
         }
     }
+    // Development aid: GD07_MOTIONLOG=1: each member's per-second path length
+    // (cm, model space) of the forearm and palm bones (card 23: the drummer's
+    // arms not moving).
+    if (static const bool ml = SDL_getenv("GD07_MOTIONLOG") != nullptr; ml) {
+        struct Mot { double sec = -1; double lastMs = -1; float pos[5][3]{}; double dist[5]{}; };
+        static std::unordered_map<const Entry*, Mot> mot;
+        static const char* names[5] = {"Bone_Forearm_L", "Bone_Forearm_R", "Bone_Palm_L", "Bone_Palm_R", "Bone_IK_Hand_Slave_R"};
+        Mot& m = mot[&e];
+        const double sec = std::floor(ms / 1000.0);
+        if (m.sec >= 0 && sec != m.sec) {
+            SDL_Log("motionlog: %s s %.0f forearmL %.1f forearmR %.1f palmL %.1f palmR %.1f slaveR %.1f cm/s", e.model->member.profileName.c_str(), m.sec,
+                    m.dist[0], m.dist[1], m.dist[2], m.dist[3], m.dist[4]);
+            for (double& d : m.dist) d = 0;
+        }
+        m.sec = sec;
+        for (int i = 0; i < 5; ++i) {
+            const int b = e.anim.rig().find(qbkey::key(names[i]));
+            if (b < 0 || size_t(b) >= e.world.size()) continue;
+            const float* p = &e.world[size_t(b)].m[0];
+            if (m.lastMs >= 0 && ms > m.lastMs)
+                m.dist[i] += 100.0 * std::sqrt(double((p[3] - m.pos[i][0]) * (p[3] - m.pos[i][0]) + (p[7] - m.pos[i][1]) * (p[7] - m.pos[i][1]) +
+                                                      (p[11] - m.pos[i][2]) * (p[11] - m.pos[i][2])));
+            m.pos[i][0] = p[3], m.pos[i][1] = p[7], m.pos[i][2] = p[11];
+        }
+        m.lastMs = ms;
+    }
     e.evaluatedAt = ms;
 }
 

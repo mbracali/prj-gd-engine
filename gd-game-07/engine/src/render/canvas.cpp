@@ -255,3 +255,5 @@ SDL_Surface* Canvas::readPixels() {
     flush();
     return renderer_.readPixels();
 }
+
+void Canvas::capturePresent(const std::string& path) { renderer_.device().capturePresent(path); }

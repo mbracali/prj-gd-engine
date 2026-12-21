@@ -5,9 +5,15 @@
 #include <algorithm>
 #include <bit>
 #include <cmath>
+#include <cstdio>
+#include <cstdlib>
 #include <limits>
 
 namespace {
+
+// GD07_JUDGELOG=1 (development aid): each guitar judge step with a fret change
+// or a strum, and each hit / miss / overstrum, on stderr.
+const bool kJudgeLog = std::getenv("GD07_JUDGELOG") != nullptr;
 
 constexpr int kPointsPerNote = 50;         // points_per_note [C 0x829CD708 table]
 constexpr double kDrumStarPowerWindowMs = 100.0;  // the two cymbals' window [C 0x8211F250: +0xca18 = 100.0f]
@@ -132,6 +138,7 @@ void Player::activateStarPower(double now) {
 
 void Player::miss(size_t i, double now) {
     const TrackNote& n = t_.notes[i];
+    if (kJudgeLog && !drums_) std::fprintf(stderr, "judge: %9.1f MISS  note %zu at %d frets %02x%s\n", now, i, int(n.time), n.frets, n.hopo ? " hopo" : "");
     ++st_.totalNotes;
     if (rules_.coop && partner_) ++partner_->st_.totalNotes;  // co-op: both count [C 0x8210C800]
     ++st_.misses;
@@ -153,6 +160,7 @@ void Player::miss(size_t i, double now) {
 }
 
 void Player::overstrum(double now) {
+    if (kJudgeLog && !drums_) std::fprintf(stderr, "judge: %9.1f OVERSTRUM cur %zu\n", now, cur_);
     ++st_.overstrums;
     int lostPhrase = -1;
     resetRuns();
@@ -177,6 +185,7 @@ void Player::hit(size_t i, double now, bool tap) {
     // Earlier notes the scan passed over are missed [C 0x82120700].
     while (cur_ < i) miss(cur_++, now);
     const TrackNote& n = t_.notes[i];
+    if (kJudgeLog && !drums_) std::fprintf(stderr, "judge: %9.1f HIT%s note %zu at %d frets %02x (%+.1f ms)\n", now, tap ? "(tap)" : "", i, int(n.time), n.frets, now + offsetMs_ - double(n.time));
     easyChordHit_ = easyChords && n.chord() ? int(i) : -1;
     ++st_.currentRun;
     syncMultiplierRun();
@@ -341,6 +350,11 @@ void Player::frame(double now, double dt, const FrameInput& raw) {
     // Dead frets (broken_string_mask) are not seen by the judge [C 0x82100DA0].
     FrameInput in = raw;
     in.frets = uint8_t(in.frets & ~dead_);
+    if (kJudgeLog && (in.strum || in.frets != logFrets_))
+        std::fprintf(stderr, "judge: %9.1f step frets %02x strum %d fretStrum %d base %+.0f cur %zu at %d frets %02x pending %.0f tap %.0f\n", now, in.frets, int(in.strum),
+                     int(in.fretStrum), double(offsetMs_), cur_, cur_ < t_.notes.size() ? int(t_.notes[cur_].time) : -1,
+                     cur_ < t_.notes.size() ? t_.notes[cur_].frets : 0, pendingMs_, tapTimerMs_);
+    logFrets_ = in.frets;
     const auto& notes = t_.notes;
     const size_t n = notes.size();
     if (pendingMs_ >= 0) pendingMs_ -= dt;

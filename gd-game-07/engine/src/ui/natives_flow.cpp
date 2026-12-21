@@ -57,8 +57,21 @@ void addFlowNatives(qs::Vm& vm, FlowState& st) {
             if (it.value.type == qb::Type::Struct && it.value.st && Vm::flag(*it.value.st, K("local"))) return true;
         return false;
     });
+    // SetMenuAutoRepeatTimes <delay> <rate>: the menus' hold-repeat times, in
+    // seconds (the first two numbers) [C scripts' call; I: the C side].
+    vm.addNative("SetMenuAutoRepeatTimes", [&st](Vm&, ScriptRun&, qb::Struct& p) {
+        double v[2] = {-1, -1};
+        int n = 0;
+        for (const qb::Item& it : p.items)
+            if (n < 2 && it.name == 0 && (it.value.type == qb::Type::Float || it.value.type == qb::Type::Int)) v[n++] = it.value.number();
+        if (n == 2 && v[0] >= 0 && v[1] > 0) {
+            st.menuRepeatDelay = v[0], st.menuRepeatRate = v[1];
+            SDL_Log("menus: SetMenuAutoRepeatTimes %g %g", v[0], v[1]);
+        }
+        return true;
+    });
     for (const char* n : {"GameProfileSettingsFinished", "StartGameProfileSettingsRead", "RefreshSigninStatus", "ReAcquireControllers",
-                          "ResumeControllerChecking", "UnBindGuitarControllerStatus", "SetInput", "SetMenuAutoRepeatTimes",
+                          "ResumeControllerChecking", "UnBindGuitarControllerStatus", "SetInput",
                           "StartRendering_C", "StopRendering_C", "SetScreen",
                           "PrintScriptInfo", "UnPauseSpawnedScript", "OnExitRun", "ClearEventHandlerGroup",
                           "ResetEventHandlersFromTable", "RequireParams", "EnableUserMusic", "MassiveInit", "English",

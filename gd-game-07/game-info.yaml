@@ -7,7 +7,7 @@ nick_name: "Guitar Hero World Tour"
 launch: 2008-10-26
 platforms: [Xbox 360, PlayStation 3, Wii, PlayStation 2, Windows, macOS]
 based_on: Xbox 360
-guitar_dream_version: "0.0.2"
+guitar_dream_version: "0.0.3"
 ready_to_play: true
 completeness: 0.75
 iso_signatures:

@@ -12,6 +12,7 @@
 #include <cstring>
 #include <exception>
 #include <functional>
+#include <unordered_set>
 
 #include "data/disc.h"
 #include "data/pak.h"
@@ -21,6 +22,7 @@
 #include "render/camera.h"
 #include "render/hitch.h"
 #include "render/rmath.h"
+#include "render/texture_codec.h"
 #include "render/venue_lights.h"
 #include "script/natives_core.h"
 #include "script/vm.h"
@@ -54,7 +56,7 @@ const char* kVertex = R"(
 layout(location = 0) in vec3 aPos;
 layout(location = 2) in vec4 aColor;
 layout(location = 3) in vec2 aUv;
-layout(std140) uniform GdParticleFrame { mat4 uViewProj; vec4 uParams; vec4 uSoft; vec4 uClip; };
+layout(std140) uniform GdParticleFrame { mat4 uViewProj; vec4 uParams; vec4 uSoft; vec4 uClip; vec4 uColor; };
 out vec4 vColor;
 out vec2 vUv;
 void main() {
@@ -69,7 +71,7 @@ void main() {
 const char* kFragment = R"(
 in vec4 vColor;
 in vec2 vUv;
-layout(std140) uniform GdParticleFrame { mat4 uViewProj; vec4 uParams; vec4 uSoft; vec4 uClip; };
+layout(std140) uniform GdParticleFrame { mat4 uViewProj; vec4 uParams; vec4 uSoft; vec4 uClip; vec4 uColor; };
 uniform sampler2D sTex;
 uniform sampler2D sDepth;
 out vec4 fragColor;
@@ -77,8 +79,28 @@ out vec4 fragColor;
 // and the particles' projections give the same depth curve).
 float gdViewZ(float d) { return uClip.x * uClip.y / (uClip.y - d * (uClip.y - uClip.x)); }
 void main() {
-    vec4 c = texture(sTex, vUv) * vColor;
+    vec4 t = texture(sTex, vUv);
+    vec4 c = t * vColor;
     if (c.a < uParams.x) discard;
+    // Card 58c (uSoft.x < 0): the 320x180 smoke pass's depth test. The original downsamples the
+    // scene depth into that buffer as the max of the depth [spec gd07_goth_frame round 3, 5]: the
+    // largest of the full-res depths under this low-res texel (4 x 4 samples), no fade.
+    if (uSoft.x < 0.0) {
+        vec2 at = gl_FragCoord.xy * uSoft.yz;
+        if (uSoft.w > 0.0) at.y = 1.0 - at.y;
+        float dmax = 0.0;
+        for (int i = 0; i < 4; ++i)
+            for (int j = 0; j < 4; ++j)
+                dmax = max(dmax, texture(sDepth, at + (vec2(float(i), float(j)) - 1.5) * 0.25 * uSoft.yz).r);
+        if (gl_FragCoord.z > dmax) discard;
+    }
+    // Card 58c (uParams.w 2): z_goth's smoke, texture x the per-vertex 8888 colour, no constant,
+    // no lighting term and no depth fade, ONE / 1 - srcA [spec gd07_goth_frame round 3, 1].
+    if (uParams.w > 1.5) {
+        fragColor = c;
+        return;
+    }
+    float fade = 1.0;
     // softedge / softedgescale: the particle fades out where it nears the
     // scene behind it (uSoft.x the scale in metres, 0 off) [C data; I: the fade].
     if (uSoft.x > 0.0) {
@@ -89,9 +111,19 @@ void main() {
         vec2 at = gl_FragCoord.xy * uSoft.yz;
         if (uSoft.w > 0.0) at.y = 1.0 - at.y;
         float scene = gdViewZ(texture(sDepth, at).r);
-        float fade = clamp((scene - gdViewZ(gl_FragCoord.z)) / uSoft.x, 0.0, 1.0);
+        fade = clamp((scene - gdViewZ(gl_FragCoord.z)) / uSoft.x, 0.0, 1.0);
         c.a *= fade;
-        if (uParams.z > 0.0) c.rgb *= fade;
+        if (uParams.z > 0.0 || uParams.w > 0.0) c.rgb *= fade;
+    }
+    // Card 58 (uParams.w 1): the smoke's premultiplied sprites [spec gd07_goth_frame round 2]:
+    // a = tex.a x C.w x depthFade, rgb = tex.rgb x C.rgb x a, alpha = a x 0.3 (70 % additive, 30 %
+    // occluding), ONE / 1 - srcA. C (uColor) is the emitter's constant colour (lit systems) or 1 with
+    // the per-particle 8888 vertex colour (the other smoke shaders) [I: the vertex alpha (the
+    // particle's life fade) kept in a for both].
+    if (uParams.w > 0.0) {
+        float a = t.a * uColor.w * vColor.a * fade;
+        fragColor = vec4(t.rgb * uColor.rgb * vColor.rgb * a, a * 0.3);
+        return;
     }
     // The burn (ParticleQuickMaterialNoLighting, m_Burn): a' = (1 - burn) a,
     // rgb x a x a', drawn premultiplied [C].
@@ -312,6 +344,7 @@ bool Particles::start(const Disc& disc, const Globals& g, const venue::Venue& v,
     vm_->addNative("ViewportExists", [](qs::Vm&, qs::ScriptRun&, qb::Struct&) { return true; });
     vm_->addNative("Create", [this](qs::Vm&, qs::ScriptRun&, qb::Struct& p) {
         if (const qb::Value* n = qs::Vm::param(p, K("name"))) {
+            if (std::getenv("GD07_HAZE_LOG")) SDL_Log("hazenode: Create %s at %.0f ms", qbkey::names().get(n->key).c_str(), vmTime_);
             visibility_[n->key] = 1;
             // A particleobject created (z_wikker's Z_Wikker_Start_DinoFlames):
             // it emits its emit_rate [C scripts; I: from the Create].
@@ -323,7 +356,10 @@ bool Particles::start(const Disc& disc, const Globals& g, const venue::Venue& v,
         return true;
     });
     vm_->addNative("Kill", [this](qs::Vm&, qs::ScriptRun&, qb::Struct& p) {
-        if (const qb::Value* n = qs::Vm::param(p, K("name"))) visibility_[n->key] = 0, setEmitRate(n->key, 0, vmTime_);
+        if (const qb::Value* n = qs::Vm::param(p, K("name"))) {
+            if (std::getenv("GD07_HAZE_LOG")) SDL_Log("hazenode: Kill %s at %.0f ms", qbkey::names().get(n->key).c_str(), vmTime_);
+            visibility_[n->key] = 0, setEmitRate(n->key, 0, vmTime_);
+        }
         return true;
     });
     // The particleobject nodes (class particleobject, scriptreference = its
@@ -353,6 +389,21 @@ bool Particles::start(const Disc& disc, const Globals& g, const venue::Venue& v,
         // screen [C data; I: the emitter's lifetime, not the particles'].
         e.ownLife = gs ? num(g_->field(*gs, K("lifetime")), 0) : 0;
         nodeEmitters_[n.name] = e;
+        if (std::getenv("GD07_HAZE_LOG"))
+            SDL_Log("hazenode: %s createdatstart %d params %s rate %.1f life %.2f at (%.2f %.2f %.2f)", qbkey::names().get(n.name).c_str(), int(n.createdAtStart),
+                    (e.params.type == qb::Type::Key || e.params.type == qb::Type::KeyPtr) ? qbkey::names().get(e.params.key).c_str() : "(own keys)",
+                    double(e.ownRate), double(e.ownLife), n.pos[0], n.pos[1], n.pos[2]);
+        if (std::getenv("GD07_HAZE_LOG")) {
+            std::string items;
+            for (const qb::Item& it : n.st->items) {
+                items += " " + (it.name ? qbkey::names().get(it.name) : std::string("-")) + "=";
+                if (it.value.type == qb::Type::Key || it.value.type == qb::Type::KeyPtr) items += qbkey::names().get(it.value.key);
+                else if (it.value.type == qb::Type::Int) items += std::to_string(it.value.i);
+                else if (it.value.type == qb::Type::Float) items += std::to_string(it.value.number());
+                else items += "t" + std::to_string(int(it.value.type));
+            }
+            SDL_Log("hazenode:   items%s", items.c_str());
+        }
         if (n.createdAtStart && e.ownLife > 0) nodeEmitters_[n.name].endsAt = startMs;
         else if (n.createdAtStart) setEmitRate(n.name, e.ownRate, startMs);
     }
@@ -596,6 +647,8 @@ void Particles::addObjectNatives() {
                 if (it.name == 0 && it.value.type == qb::Type::Vector) lk.offset = {it.value.f[0], it.value.f[1], it.value.f[2]};
             if (lk.target) locks_[obj] = lk;
         } else if (method == K("emitrate")) {
+            if (std::getenv("GD07_HAZE_LOG"))
+                SDL_Log("hazenode: %s emitrate %.1f at %.0f ms", qbkey::names().get(obj).c_str(), qs::Vm::number(qs::Vm::param(p, K("rate")), 0), t);
             setEmitRate(obj, qs::Vm::number(qs::Vm::param(p, K("rate")), 0), t);
         } else if (method == K("AddPulseEvent")) {
             static const char* const kEv[5] = {"hitnote_green", "hitnote_red", "hitnote_yellow", "hitnote_blue", "hitnote_orange"};
@@ -703,6 +756,7 @@ void Particles::prepare(const Disc& disc) {
         const Pak& pak = *pakPtr;
         for (const PakEntry& e : pak.entries()) {
             if (e.type != K(".img")) continue;
+            if (!texOnly_.empty() && !texOnly_.count(e.name ? e.name : e.fullName)) continue;  // startNodes (#258)
             auto [p, size] = pak.data(e);
             gh3tex::Texture t = gh3tex::decodeImg(p, size);
             if (!t.supported || t.levels.empty() || t.kind != gfx::TexKind::Tex2D) continue;
@@ -710,6 +764,38 @@ void Particles::prepare(const Disc& disc) {
         }
     } catch (const std::exception& ex) {
         SDL_Log("particles: global.pak: %s", ex.what());
+    }
+    // Card 64: the venue's own pak's .img entries too (z_goth's LowFog_01 smoke, JOW_SteamFill01, is
+    // only in z_goth.pak: with the white fallback it drew ~700 flat grey-white quads). global.pak's
+    // copy wins a name both paks hold. GD07_PARTICLE_TEX_LEGACY=1: global.pak only.
+    static const bool texLegacy = [] {
+        const char* x = SDL_getenv("GD07_PARTICLE_TEX_LEGACY");
+        return x && *x && *x != '0';
+    }();
+    if (v_ && !texLegacy && !v_->zone.empty()) {
+        const std::string zp = "DATA/COMPRESSED/ZONES/" + v_->zone + ".pak.xen";
+        try {
+            if (disc.exists(zp)) {
+                std::unordered_set<uint32_t> have;
+                for (const auto& t : pr->textures) have.insert(t.first);
+                const auto pakPtr = Pak::shared(disc, zp);
+                int added = 0;
+                for (const PakEntry& e : pakPtr->entries()) {
+                    if (e.type != K(".img")) continue;
+                    const uint32_t key = e.name ? e.name : e.fullName;
+                    if (have.count(key) || (!texOnly_.empty() && !texOnly_.count(key))) continue;
+                    auto [p, size] = pakPtr->data(e);
+                    gh3tex::Texture t = gh3tex::decodeImg(p, size);
+                    if (!t.supported || t.levels.empty() || t.kind != gfx::TexKind::Tex2D) continue;
+                    have.insert(key);
+                    pr->textures.emplace_back(key, std::move(t));
+                    ++added;
+                }
+                SDL_Log("particles: %s: %d textures besides global.pak's", zp.c_str(), added);
+            }
+        } catch (const std::exception& ex) {
+            SDL_Log("particles: %s: %s", zp.c_str(), ex.what());
+        }
     }
     prepared_ = std::move(pr);
 }
@@ -740,6 +826,21 @@ int Particles::attachStep(gfx::RenderDevice& dev, const Disc& disc, std::string&
         const auto& [key, t] = pr.textures[pr.next];
         std::string err;
         auto levels = t.texLevels();
+        // GD07_PARTICLES_TEX_LOG=1 (development aid): each texture's level 0 means (is it premultiplied?).
+        if (static const bool texLog = std::getenv("GD07_PARTICLES_TEX_LOG") != nullptr; texLog && !t.levels.empty()) {
+            std::vector<uint8_t> px;
+            if (gfx::decodeToRgba8(t.format, t.levels[0].data(), t.levels[0].size(), t.width, t.height, px)) {
+                double rgb = 0, a = 0, over = 0, maxOver = 0;
+                const size_t n = px.size() / 4;
+                for (size_t i = 0; i < n; ++i) {
+                    const double m = (px[i * 4] + px[i * 4 + 1] + px[i * 4 + 2]) / 3.0, al = px[i * 4 + 3];
+                    rgb += m, a += al;
+                    if (m > al + 8) over += 1, maxOver = std::max(maxOver, m - al);
+                }
+                SDL_Log("particles tex %s %dx%d fmt %d: mean rgb %.1f a %.1f; rgb > a at %.1f%% (max %.0f)", qbkey::names().get(key).c_str(), t.width,
+                        t.height, int(t.format), rgb / double(n), a / double(n), 100.0 * over / double(n), maxOver);
+            }
+        }
         if (const gfx::TextureId id = dev.createTexture(t.desc(), levels.data(), err)) textures_[key] = id;
     }
     if (pr.next < pr.textures.size()) return 0;
@@ -752,11 +853,17 @@ void Particles::shutdown() {
     if (drumKicks) SDL_Log("particles: %d drum kicks launched (%d left), %d scale pulses applied", drumKicks, leftKicks, scalePulses);
     if (dev_) {
         if (program_) dev_->destroyProgram(program_);
+        if (blurProg_) dev_->destroyProgram(blurProg_);
+        if (lowA_) dev_->destroyTarget(lowA_);
+        if (lowB_) dev_->destroyTarget(lowB_);
+        if (quadVb_) dev_->destroyBuffer(quadVb_);
         if (vb_) dev_->destroyBuffer(vb_);
         if (white_) dev_->destroyTexture(white_);
         for (auto& [k, t] : textures_) dev_->destroyTexture(t);
     }
     program_ = {}, vb_ = {}, white_ = {};
+    blurProg_ = {}, lowA_ = {}, lowB_ = {}, quadVb_ = {};
+    lowFailed_ = false;
     vbSize_ = 0;
     textures_.clear();
     dev_ = nullptr;
@@ -787,6 +894,46 @@ bool Particles::flash(double ms, float& brightness, float& contrast) const {
     brightness = flash_.b0 + (flash_.b1 - flash_.b0) * float(k);
     contrast = flash_.c0 + (flash_.c1 - flash_.c0) * float(k);
     return true;
+}
+
+void Particles::startNodes(const venue::Venue& v, const std::vector<uint32_t>& nodes) {
+    v_ = &v;
+    systems_.clear();
+    nodeEmitters_.clear();
+    g_ = std::make_unique<Globals>();
+    for (const qb::File& f : v.files) g_->add(f);
+    // The nodes' params as the node emitters' (start): the scriptreference struct, else the node's own keys.
+    texOnly_.clear();
+    for (uint32_t name : nodes) {
+        const venue::Node* n = v.node(name);
+        if (!n || !n->st) continue;
+        NodeEmitter e;
+        e.pos = n->pos;
+        if (const qb::Value* ref = n->st->find(K("scriptreference"))) {
+            e.params = *ref;
+        } else {
+            e.params.type = qb::Type::Struct;
+            e.params.st = std::make_shared<qb::Struct>(*n->st);
+        }
+        const qb::Value* gp = (e.params.type == qb::Type::Key || e.params.type == qb::Type::KeyPtr) ? g_->find(e.params.key) : &e.params;
+        if (const qb::Struct* gs = structOf(gp))
+            if (const qb::Struct* qm = structOf(g_->field(*gs, K("quickmaterial"))))
+                if (const uint32_t tex = keyOf(g_->field(*qm, K("diffusetexture")))) texOnly_.insert(tex);
+        nodeEmitters_[name] = std::move(e);
+    }
+    if (texOnly_.empty()) texOnly_.insert(0);  // nothing to read (an empty set would read every texture)
+}
+
+void Particles::createNode(uint32_t node, double t) {
+    auto it = nodeEmitters_.find(node);
+    if (it == nodeEmitters_.end()) return;
+    create(it->second.pos, &it->second.params, t);
+    static const bool log = std::getenv("GD07_INTRO_RAY_LOG") != nullptr;  // development aid
+    if (log && !systems_.empty())
+        SDL_Log("intro fx: %.0f ms %s: burst %d rate %.0f for %.2f s, delay %.2f, life %.2f..%.2f, size %.2f..%.2f, bloom %d", t,
+                qbkey::names().get(node).c_str(), systems_.back().p.burst, double(systems_.back().p.rate), double(systems_.back().p.lifetime),
+                double(systems_.back().p.delay), double(systems_.back().p.lifeMin), double(systems_.back().p.lifeMax), double(systems_.back().p.w0),
+                double(systems_.back().p.w1), int(systems_.back().p.bloom));
 }
 
 void Particles::setEmitRate(uint32_t node, float rate, double t) {
@@ -846,6 +993,23 @@ void Particles::create(const venue::Vec3& pos, const qb::Value* params, double t
     if (const qb::Value* el = f("elevspread"); el && !f("anglespread")) {
         const venue::Vec3 e = vec(el, {180, 180, 0});
         p.spread = e[1] - e[0];
+        // Card 66: elevspread is the elevation from the target itself (90: across it), sweepspread the
+        // turn around it [I: the data reads so - z_goth's LowFog_01 (90, 90) / (-90, 90) is a floor-hugging
+        // sheet whose vertices the GPU trace puts at y -1.43..0.86 (spec gd07_goth_frame card 65, 3; drawn
+        // rising straight up they reached 2.3 m), its MouthFog / MouthDust (90..120, -20..20) pour out level
+        // or down]. GD07_LOWFOG_LEGACY=1: the cone of width e1 - e0 about the target.
+        static const bool legacy = [] {
+            const char* v = SDL_getenv("GD07_LOWFOG_LEGACY");
+            return v && *v && *v != '0';
+        }();
+        if (!legacy) {
+            p.elevSweep = true;
+            p.elev0 = e[0], p.elev1 = e[1];
+            if (const qb::Value* sw = f("sweepspread")) {
+                const venue::Vec3 sv = vec(sw, {0, 360, 0});
+                p.sweep0 = sv[0], p.sweep1 = sv[1];
+            }
+        }
     }
     const venue::Vec3 life = vec(f("liferange"), {1, 1, 0});
     p.lifeMin = life[0], p.lifeMax = std::max(life[0], life[1]);
@@ -921,10 +1085,26 @@ void Particles::create(const venue::Vec3& pos, const qb::Value* params, double t
         p.alphaCut = num(g_->field(*qm, K("alphacutoff")), 0) / 255.0f;
         // `burn` sits in the quick material on the zone objects; `lighting`
         // (gh4's smoke, glows and dust): the particles take the venue's light.
+        // GD07_PARTICLES_QM_LOG=1 (development aid): every blend-mode-`blend` system's params and quick material, by name.
+        if (static const bool qmLog = std::getenv("GD07_PARTICLES_QM_LOG") != nullptr; qmLog && p.blend == 3) {
+            auto dump = [](const char* what, const qb::Struct& st) {
+                std::string line;
+                for (const qb::Item& it : st.items) {
+                    line += " " + (it.name ? qbkey::names().get(it.name) : std::string("-")) + "=";
+                    if (it.value.type == qb::Type::Key || it.value.type == qb::Type::KeyPtr) line += qbkey::names().get(it.value.key);
+                    else if (it.value.type == qb::Type::Int || it.value.type == qb::Type::Float) line += std::to_string(it.value.number());
+                    else line += "#" + std::to_string(int(it.value.type));
+                }
+                SDL_Log("particles qm %s:%s", what, line.c_str());
+            };
+            dump("params", merged);
+            dump("material", *qm);
+        }
         for (const qb::Item& it : qm->items) {
             if (it.name == 0 && it.value.type == qb::Type::Key && it.value.key == K("burn"))
                 p.burn = std::max(0.0f, num(g_->field(*qm, K("burnvalue")), 0.0f));
             if (it.name == 0 && it.value.type == qb::Type::Key && it.value.key == K("lighting")) p.lit = true;
+            if (it.name == 0 && it.value.type == qb::Type::Key && it.value.key == K("bloom")) p.bloom = true;
             if (it.name == 0 && it.value.type == qb::Type::Key && it.value.key == K("softedge"))
                 p.softEdge = std::max(0.01f, num(g_->field(*qm, K("softedgescale")), 1.0f));
         }
@@ -951,6 +1131,19 @@ void Particles::create(const venue::Vec3& pos, const qb::Value* params, double t
         SDL_Log("particles: %.0f ms system at (%.2f %.2f %.2f): burst %d, rate %.0f for %.2f s, texture %s, size %.2f..%.2f, "
                 "colour %08x, blend %d%s", t, pos[0], pos[1], pos[2], s.p.burst, double(s.p.rate), double(s.p.lifetime),
                 qbkey::names().get(s.p.texture).c_str(), double(s.p.w0), double(s.p.w1), s.p.color, s.p.blend, s.p.lit ? ", lit" : "");
+    // Development aid (card 62): GD07_HAZE_LOG=1, the system's motion and colour keys.
+    if (static const bool hz = std::getenv("GD07_HAZE_LOG") != nullptr; hz) {
+        std::string keys;
+        for (const Params::Key& k : s.p.keys)
+            keys += " t" + std::to_string(k.t).substr(0, 4) + " a" + std::to_string(k.a[3]).substr(0, 4) + "/" + std::to_string(k.b[3]).substr(0, 4) + " rgb" +
+                    std::to_string(k.a[0]).substr(0, 4);
+        SDL_Log("hazesys: %s at (%.2f %.2f %.2f) box (%.2f %.2f %.2f) target (%.2f %.2f %.2f) spread %.1f speed %.2f..%.2f force (%.2f %.2f %.2f) "
+                "life %.2f..%.2f rate %.1f size %.2fx%.2f..%.2fx%.2f burn %.2f soft %.2f bounce %d %.2f keys%s",
+                qbkey::names().get(s.p.texture).c_str(), pos[0], pos[1], pos[2], s.p.box[0], s.p.box[1], s.p.box[2], s.p.target[0], s.p.target[1],
+                s.p.target[2], double(s.p.spread), double(s.p.speedMin), double(s.p.speedMax), s.p.force[0], s.p.force[1], s.p.force[2], double(s.p.lifeMin),
+                double(s.p.lifeMax), double(s.p.rate), double(s.p.w0), double(s.p.h0), double(s.p.w1), double(s.p.h1), double(s.p.burn), double(s.p.softEdge),
+                int(s.p.bounce), double(s.p.bounceHeight), keys.c_str());
+    }
     // GD07_PARTICLES_SKIP=<texture>,...: leaves those systems out (development aid).
     if (const char* skip = std::getenv("GD07_PARTICLES_SKIP");
         skip && ("," + std::string(skip) + ",").find("," + qbkey::names().get(s.p.texture) + ",") != std::string::npos)
@@ -1042,8 +1235,8 @@ void Particles::step(double t) {
 }
 
 void Particles::advance(double ms) {
-    if (!vm_) return;
-    while (vmTime_ + kStepMs <= ms) {
+    // startNodes (#258): no zone scripts; the systems are only pruned.
+    while (vm_ && vmTime_ + kStepMs <= ms) {
         vmTime_ += kStepMs;
         step(vmTime_);
     }
@@ -1079,7 +1272,7 @@ void Particles::advance(double ms) {
     }
 }
 
-void Particles::draw(const venue::CamPose& cam, double ms) {
+void Particles::draw(const venue::CamPose& cam, double ms, bool bloomOnly) {
     if (!dev_ || !program_ || systems_.empty()) return;
     gfx::RenderDevice& d = *dev_;
     const venue::Vec3 fwd = venue::rotate(cam.rot, {0, 0, 1});
@@ -1106,7 +1299,29 @@ void Particles::draw(const venue::CamPose& cam, double ms) {
         float alphaCut = 0;
         size_t first = 0, count = 0;
         float softEdge = 0;
+        float C[4] = {1, 1, 1, 1};  // card 58: the smoke's constant colour (uColor)
+        bool premul = false, lowres = false;
+        bool vcol = false;  // card 58c: the smoke as texture x vertex colour (round 3)
+        bool glow = false;  // card 256: a candle glow ($add) into the 320x180 buffer
     };
+    // Cards 58 / 66 (spec gd07_goth_frame rounds 2-3, card 65): the `blend` smoke (z_goth's BackFog,
+    // CrowdFog and LowFog) as the original's smoke shaders into the 320x180 buffer.
+    // GD07_LOWFOG_LEGACY=1 (or GD07_GAMEPLAY_FX_LEGACY=1): as before card 66.
+    static const bool fxLegacy = [] {
+        for (const char* n : {"GD07_LOWFOG_LEGACY", "GD07_GAMEPLAY_FX_LEGACY"})
+            if (const char* v = SDL_getenv(n); v && *v && *v != '0') return true;
+        return false;
+    }();
+    // Card 58c: the `blend` smoke [spec gd07_goth_frame round 3]: texture x the per-vertex colour,
+    // every such emitter into the 320x180 buffer. GD07_SMOKE_HOB=1: the House of Blues constant-colour
+    // shader of round 2 instead (no emitter in our data is known to use it: z_hob starts no `blend`
+    // systems, and z_goth's lit smoke does not), with its size rule (largest size >= GD07_SMOKE_LOWRES
+    // metres, default 2, to the 320x180 buffer).
+    static const bool smokeHob = [] {
+        const char* v = SDL_getenv("GD07_SMOKE_HOB");
+        return v && *v && *v != '0';
+    }();
+    static const float lowresMin = SDL_getenv("GD07_SMOKE_LOWRES") ? float(std::atof(SDL_getenv("GD07_SMOKE_LOWRES"))) : 2.0f;
     std::vector<Batch> batches;
     std::vector<PVtx> verts;
     // GH3's flat flexparticle quads (Type flat: 82427360, chosen by 824283D0;
@@ -1116,6 +1331,7 @@ void Particles::draw(const venue::CamPose& cam, double ms) {
     constexpr float kTwoPi = 6.2831853f;
     for (const System& s : systems_) {
         const Params& p = s.p;
+        if (bloomOnly && !p.bloom) continue;
         const double age = (ms - s.start) / 1000.0 - p.delay;
         if (age < 0) continue;
         Batch b{p.texture, p.additive, p.blend, p.burn, p.alphaCut, verts.size(), 0, p.softEdge};
@@ -1124,9 +1340,66 @@ void Particles::draw(const venue::CamPose& cam, double ms) {
         // A lit material: its colour x the light at the system (one value a
         // system a frame) [I: the quick material's lit shaders not translated].
         float lit[3] = {1, 1, 1};
-        if (p.lit && lightAt) {
+        bool constColour = false;
+        // Card 66: the LowFog-type emitters (`blend`, no soft edge: z_goth's LowFog_01) [spec card 65, 3].
+        // The soft-edged puffs (BackFog, CrowdFog) keep their full-res draw: card 58c's round-3 rule for
+        // them drew opaque white clouds over the stage. GD07_BACKFOG_LOWRES=1 (development aid): them too.
+        static const bool backLow = SDL_getenv("GD07_BACKFOG_LOWRES") != nullptr;
+        b.vcol = !fxLegacy && !smokeHob && p.blend == 3 && (p.softEdge <= 0 || backLow);
+        b.premul = !fxLegacy && smokeHob && p.blend == 3;
+        if (b.premul) {
+            b.softEdge = 0.3f;  // depthFade = clamp((scene - particle) x 3.333) [spec round 2]
+            b.lowres = sceneDepth && std::max({p.w0, p.w1, p.h0, p.h1}) >= lowresMin;
+        }
+        // Card 256 (spec gd07_light_flicker_glow): the large $add glows without a soft edge (z_goth's
+        // Sconce / Small candle glows, 5 x 3 / 3 x 3 m) go into the 320x180 buffer (trace 8, draws
+        // 389-396: SRC_ALPHA + ONE there), coloured texture x vertex colour (the emitter colour and the
+        // colour keys' fade), no gain, burn or light. Same size rule as the smoke (>= GD07_SMOKE_LOWRES
+        // metres). GD07_CANDLE_GLOW_LEGACY=1: as before card 256 (full res, as any $add emitter).
+        static const bool glowLegacy = [] {
+            const char* v = SDL_getenv("GD07_CANDLE_GLOW_LEGACY");
+            return v && *v && *v != '0';
+        }();
+        if (!glowLegacy && !fxLegacy && sceneDepth && p.blend == 1 && p.softEdge <= 0 &&
+            std::max({p.w0, p.w1, p.h0, p.h1}) >= lowresMin) {
+            static const bool fullRes = SDL_getenv("GD07_SMOKE_FULLRES") != nullptr;  // development aid: no 320x180 pass
+            b.glow = true, b.softEdge = 0, b.burn = 0, b.lowres = !fullRes;
+        }
+        if (b.vcol) {
+            // No depth fade; every $blend emitter to the 320x180 buffer, $add ones stay at full res
+            // [spec round 3, 1 and 5].
+            b.softEdge = 0, b.burn = 0;
+            static const bool fullRes = SDL_getenv("GD07_SMOKE_FULLRES") != nullptr;  // development aid: no 320x180 pass
+            b.lowres = bool(sceneDepth) && !fullRes;
+        }
+        if (p.lit && lightAt && !b.glow) {
             lightAt(base, lit);
-            for (float& c : lit) c = std::clamp(c, 0.0f, 1.0f);  // a vertex colour [I]
+            if (b.premul) {
+                // C: the light at the emitter (unclamped) x the emitter's `color`; w the largest
+                // channel [spec round 2: C "looks like light colour x intensity", its CPU source
+                // not traced; I: the emitter colour in it].
+                float w = 0;
+                for (int k = 0; k < 3; ++k) {
+                    b.C[k] = std::max(0.0f, lit[k]) * float((p.color >> (24 - 8 * k)) & 0xFF) / 255.0f;
+                    w = std::max(w, b.C[k]);
+                }
+                b.C[3] = w;
+                constColour = true;  // the particle's vertex colour: alpha only (the shader has no vertex colour)
+            }
+            // GD07_PARTICLES_LIT_LOG=1 (development aid): the lit systems' light, every 5 s.
+            if (static const bool litLog = std::getenv("GD07_PARTICLES_LIT_LOG") != nullptr; litLog && std::fmod(std::fabs(ms), 5000.0) < 17.0)
+                SDL_Log("particles lit %s at %.0f ms: light %.3f %.3f %.3f colour %08x burn %.2f%s: C %.3f %.3f %.3f w %.3f", qbkey::names().get(p.texture).c_str(),
+                        ms, double(lit[0]), double(lit[1]), double(lit[2]), p.color, double(p.burn), b.lowres ? " lowres" : "", double(b.C[0]),
+                        double(b.C[1]), double(b.C[2]), double(b.C[3]));
+            if (static const bool litLog = std::getenv("GD07_PARTICLES_LIT_LOG") != nullptr; litLog && std::fmod(std::fabs(ms), 5000.0) < 17.0) {
+                std::string ks;
+                for (const auto& kk : p.keys)
+                    ks += " [" + std::to_string(kk.t).substr(0, 4) + ": " + std::to_string(kk.a[0]).substr(0, 4) + " " + std::to_string(kk.a[1]).substr(0, 4) + " " +
+                          std::to_string(kk.a[2]).substr(0, 4) + " " + std::to_string(kk.a[3]).substr(0, 4) + " / " + std::to_string(kk.b[3]).substr(0, 4) + "]";
+                SDL_Log("particles lit %s at (%.2f %.2f %.2f) blend %d keys%s", qbkey::names().get(p.texture).c_str(), double(base[0]), double(base[1]), double(base[2]),
+                        p.blend, ks.c_str());
+            }
+            for (float& c : lit) c = std::clamp(c, 0.0f, 1.0f);  // a vertex colour [I] (premul lit: 1, rgb to 255)
         }
         // The burst at the start, then emit_rate a second for `lifetime` [I].
         const int continuous = int(std::floor(double(p.rate) * double(p.lifetime)));
@@ -1163,6 +1436,20 @@ void Particles::draw(const venue::CamPose& cam, double ms) {
             const float st = std::sin(th), ct = std::cos(th);
             venue::Vec3 vdir;
             for (size_t k = 0; k < 3; ++k) vdir[k] = dir[k] * ct + (ax[k] * std::cos(ph) + ay[k] * std::sin(ph)) * st;
+            if (p.elevSweep) {
+                // Card 66: elevation e from the target, sweep w around it from the +z side (towards +x).
+                constexpr float kD = 3.14159265f / 180.0f;
+                const float e = kD * (p.elev0 + (p.elev1 - p.elev0) * rnd(s.seed, uint64_t(i), 4));
+                const float w = kD * (p.sweep0 + (p.sweep1 - p.sweep0) * rnd(s.seed, uint64_t(i), 5));
+                venue::Vec3 z0{0, 0, 1};
+                const float dz = dir[2];
+                for (size_t k = 0; k < 3; ++k) z0[k] -= dir[k] * dz;
+                float zl = std::sqrt(z0[0] * z0[0] + z0[1] * z0[1] + z0[2] * z0[2]);
+                if (zl < 1e-4f) z0 = {1, 0, 0}, zl = 1;
+                for (float& c : z0) c /= zl;
+                const venue::Vec3 x0{dir[1] * z0[2] - dir[2] * z0[1], dir[2] * z0[0] - dir[0] * z0[2], dir[0] * z0[1] - dir[1] * z0[0]};
+                for (size_t k = 0; k < 3; ++k) vdir[k] = dir[k] * std::cos(e) + (z0[k] * std::cos(w) + x0[k] * std::sin(w)) * std::sin(e);
+            }
             const float speed = p.speedMin + (p.speedMax - p.speedMin) * rnd(s.seed, uint64_t(i), 6);
             const float at = float(a);
             // The particle's place and velocity at age `at` (the ribbons walk back through it).
@@ -1242,8 +1529,40 @@ void Particles::draw(const venue::CamPose& cam, double ms) {
                     }
                 }
                 for (int k = 0; k < 4; ++k) {
-                    const float v = float((p.color >> (24 - 8 * k)) & 0xFF) * col[k] * (k < 3 ? lit[k] : 1.0f);
-                    c8[k] = uint8_t(std::clamp(v, 0.0f, 255.0f));
+                    float v = float((p.color >> (24 - 8 * k)) & 0xFF) * col[k] * (k < 3 ? lit[k] : 1.0f);
+                    if (b.glow) {
+                        // Card 256: rgb the emitter colour (x the keys' rgb), alpha the keys' fade alone
+                        // (0 -> 255 -> 255 -> 0; trace 8: 0x34, 0x62, 0xAE, 0xFF).
+                        v = k < 3 ? float((p.color >> (24 - 8 * k)) & 0xFF) * col[k] : 255.0f * col[3];
+                    } else if (b.vcol && p.softEdge > 0) {
+                        // Card 58c (BackFog, CrowdFog: the soft-edged puffs): the vertex alpha is the
+                        // particlecolor fade alone (0x00 .. 0xFF), the emitter colour's alpha is not in it,
+                        // and the rgb is not x the fade [spec round 3, 3].
+                        if (k == 3) v = 255.0f * col[3];
+                    } else if (b.vcol) {
+                        // Card 66 (LowFog, no soft edge): the vertex alpha peaks at the emitter's alpha (0x5D:
+                        // colour alpha x the fade) and the rgb is grey, 2..58 (mean ~23) [spec gd07_goth_frame
+                        // card 65, 3]: the emitter's rgb x the fade x the light's luminance [I: grey, and x the
+                        // fade, from the trace's range; the CPU rule was not read].
+                        if (k < 3) {
+                            const float luma = p.lit && lightAt ? 0.299f * lit[0] + 0.587f * lit[1] + 0.114f * lit[2] : 1.0f;
+                            v = float((p.color >> (24 - 8 * k)) & 0xFF) * col[k] * col[3] * luma;
+                        }
+                    }
+                    c8[k] = constColour && k < 3 ? uint8_t(255) : uint8_t(std::clamp(v, 0.0f, 255.0f));
+                }
+                // Development aid (card 62): GD07_HAZE_LOG=1, each system's first live particle's vertex colour, ~every 2 s.
+                if (static const bool hz = std::getenv("GD07_HAZE_LOG") != nullptr; hz) {
+                    static uint64_t lastT = 0;
+                    static const System* logged = nullptr;
+                    const uint64_t now = SDL_GetTicks();
+                    if (now - lastT > 2000) lastT = now, logged = nullptr;
+                    if (now - lastT < 20 && logged != &s && (logged == nullptr || &s > logged)) {
+                        logged = &s;
+                        SDL_Log("haze: %s blend %d burn %.2f lit %d light (%.3f %.3f %.3f) colour %08x tl %.2f vtx %02x%02x%02x%02x soft %.2f",
+                                qbkey::names().get(p.texture).c_str(), p.blend, double(p.burn), int(p.lit), double(lit[0]), double(lit[1]), double(lit[2]),
+                                p.color, double(tl), c8[0], c8[1], c8[2], c8[3], double(p.softEdge));
+                    }
                 }
             }
             if (p.ribbon && p.history > 0) {
@@ -1371,6 +1690,32 @@ void Particles::draw(const venue::CamPose& cam, double ms) {
             for (int k : {0, 1, 2, 0, 2, 3}) verts.push_back(q[k]);
         }
         b.count = verts.size() - b.first;
+        // Development aid (card 66): GD07_LOWFOG_LOG=1, the LowFog-type draw (`blend`, no soft edge) next to the
+        // spec's trace values (401-454 particles, y -1.43..0.86, vertex alpha peak 0x5D, rgb 2..58 mean ~23), ~every 2 s.
+        if (static const bool lg = SDL_getenv("GD07_LOWFOG_LOG") != nullptr; lg && b.vcol && p.softEdge <= 0 && b.count) {
+            static uint64_t last = 0;
+            if (const uint64_t now = SDL_GetTicks(); now - last > 2000) {
+                last = now;
+                double sum = 0, n = 0;
+                int mn = 255, mx = 0, amx = 0;
+                float y0 = 1e9f, y1 = -1e9f;
+                for (size_t k = b.first; k < verts.size(); ++k) {
+                    const PVtx& q = verts[k];
+                    if (q.col[3] == 0) continue;
+                    sum += q.col[0], n += 1, mn = std::min<int>(mn, q.col[0]), mx = std::max<int>(mx, q.col[0]), amx = std::max<int>(amx, q.col[3]);
+                    y0 = std::min(y0, q.pos[1]), y1 = std::max(y1, q.pos[1]);
+                }
+                SDL_Log("lowfog: %.0f ms %zu particles (%d visible verts), y %.2f..%.2f, alpha max %02x, rgb %d..%d mean %.1f, lowres %d", ms, b.count / 6, int(n),
+                        double(y0), double(y1), amx, mn, mx, n > 0 ? sum / n : 0.0, int(b.lowres));
+            }
+        }
+        // Development aid (#258): GD07_INTRO_RAY_LOG=1, each drawn system's quads (startNodes' only).
+        if (static const bool il = SDL_getenv("GD07_INTRO_RAY_LOG") != nullptr; il && !vm_ && b.count) {
+            int amx = 0;
+            for (size_t k = b.first; k < verts.size(); ++k) amx = std::max<int>(amx, verts[k].col[3]);
+            SDL_Log("intro fx draw: %.0f ms%s %s: %zu quads, alpha max %02x, blend %d burn %.2f soft %.2f", ms, bloomOnly ? " (glow)" : "",
+                    qbkey::names().get(p.texture).c_str(), b.count / 6, amx, b.blend, double(b.burn), double(b.softEdge));
+        }
         if (b.count) batches.push_back(b);
     }
     if (verts.empty()) return;
@@ -1397,31 +1742,52 @@ void Particles::draw(const venue::CamPose& cam, double ms) {
     c.state.depthTest = true, c.state.depthWrite = false;
     c.state.depthFunc = gfx::CompareFunc::LessEqual;
     c.samplers[0] = {gfx::Filter::Trilinear, gfx::Wrap::Clamp, 0};
-    for (const Batch& b : batches) {
+    // A batch into the bound target; low: the 320x180 buffer (no depth buffer of its own: a test against
+    // the max-downsampled scene depth in the shader).
+    auto drawBatch = [&](const Batch& b, bool low) {
         struct {
             float vp[16];
             float params[4];
             float soft[4];
             float clip[4];
+            float color[4];
         } u{};
         std::memcpy(u.vp, vp.m, sizeof u.vp);
         u.params[0] = b.alphaCut, u.params[1] = b.burn, u.params[2] = b.blend == 5 ? 1.0f : 0.0f;
+        u.params[3] = (b.vcol || b.glow) ? 2.0f : b.premul ? 1.0f : 0.0f;
+        std::memcpy(u.color, b.C, sizeof u.color);
         // GD07_SOFT_DEPTH_LEGACY=1: the depth copy read unmirrored (before GD10-066).
         static const bool softLegacy = SDL_getenv("GD07_SOFT_DEPTH_LEGACY") != nullptr;
         static const bool noSoft = SDL_getenv("GD07_NO_SOFT_EDGE") != nullptr;  // development aid: the particles without their fade
-        if (sceneDepth && depthW > 0 && depthH > 0 && b.softEdge > 0 && !noSoft)
-            u.soft[0] = b.softEdge, u.soft[1] = 1.0f / float(depthW), u.soft[2] = 1.0f / float(depthH), u.soft[3] = softLegacy ? 0.0f : 1.0f;
+        if (sceneDepth && depthW > 0 && depthH > 0 && b.softEdge > 0 && (!noSoft || low)) {
+            u.soft[0] = b.softEdge, u.soft[3] = softLegacy ? 0.0f : 1.0f;
+            u.soft[1] = 1.0f / float(low ? kLowW : depthW), u.soft[2] = 1.0f / float(low ? kLowH : depthH);
+        } else if (sceneDepth && low && (b.vcol || b.glow) && !SDL_getenv("GD07_SMOKE_NO_LOWTEST")) {  // env: development aid
+            // The 320x180 buffer's depth test against the max-downsampled scene depth [spec round 3, 5].
+            u.soft[0] = -1, u.soft[3] = softLegacy ? 0.0f : 1.0f;
+            u.soft[1] = 1.0f / float(kLowW), u.soft[2] = 1.0f / float(kLowH);
+        }
         u.clip[0] = 0.05f, u.clip[1] = 4000.0f;
         c.textures[1] = sceneDepth ? sceneDepth : white_;
         c.samplers[1] = {gfx::Filter::Nearest, gfx::Wrap::Clamp, 0};
         c.uniforms[0] = {&u, sizeof u, 0};
         auto it = textures_.find(b.texture);
         c.textures[0] = it != textures_.end() ? it->second : white_;
+        // Card 64: each particle texture drawn with the white fallback (not in global.pak nor the venue's pak), once.
+        if (it == textures_.end() && b.texture) {
+            static std::unordered_set<uint32_t> told;
+            if (told.insert(b.texture).second)
+                SDL_Log("particles: texture %s missing, drawn white (%s)", qbkey::names().get(b.texture).c_str(), v_ ? v_->zone.c_str() : "?");
+        }
         // The material blend table (823DC180) by the system's blendmode; burn:
         // mode 9, ONE / ONE_MINUS_SRC_ALPHA [C].
         c.state.blend = true, c.state.op = gfx::BlendOp::Add;
+        c.state.depthTest = !low;
+        // The 320x180 buffer keeps its alpha: the composite blends by it (SRC_ALPHA) [spec round 2, 5]
+        // (PipelineState's alphaWrite default is false: the buffer's alpha would stay 0).
+        c.state.alphaWrite = low;
         using F = gfx::BlendFactor;
-        if (b.burn > 0) c.state.src = F::One, c.state.dst = F::InvSrcAlpha;
+        if (b.burn > 0 || b.premul || b.vcol) c.state.src = F::One, c.state.dst = F::InvSrcAlpha;
         else switch (b.blend) {
             case 0: c.state.blend = false; break;
             case 1: c.state.src = F::SrcAlpha, c.state.dst = F::One; break;
@@ -1432,5 +1798,130 @@ void Particles::draw(const venue::CamPose& cam, double ms) {
             }
         c.first = int(b.first), c.count = int(b.count);
         d.draw(c);
+    };
+    bool anyLow = false;
+    for (const Batch& b : batches) {
+        if (b.lowres) anyLow = true;
+        else drawBatch(b, false);
     }
+    // glowPass: card 256 round 2 [spec gd07_light_flicker_glow, glow buffer]: the candle glows in their
+    // own 320x180 buffer (cleared to 0, after the smoke's composite; the same targets reused), the
+    // same blur, composited ONE + ONE: the glow only adds light, its alpha occludes nothing.
+    auto lowPass = [&](const bool glowPass) {
+        // Card 58, the 320x180 pass [spec gd07_goth_frame round 2, 3-5]: those emitters drawn into a
+        // cleared 320x180 8888 buffer, blurred 7 taps across then down, and blended onto the scene
+        // with SRC_ALPHA, 1 - SRC_ALPHA (the buffer's rgb is premultiplied: colour x alpha again).
+        const gfx::TargetId prev = d.currentTarget();
+        int vx, vy, vw, vh;
+        d.currentViewport(vx, vy, vw, vh);
+        const float zero[4] = {0, 0, 0, 0};
+        d.setTarget(lowA_);
+        d.setViewport(0, 0, kLowW, kLowH);
+        d.clear(zero, false);
+        for (const Batch& b : batches)
+            if (b.lowres && b.glow == glowPass) drawBatch(b, true);
+        // 7 taps: offsets 0, +-1.3, +-3.1, +-5.1 texels; weights 0.2821, 0.3235, 0.0349, 0.0006.
+        auto blur = [&](gfx::TargetId from, gfx::TargetId to, float dx, float dy) {
+            d.setTarget(to);
+            d.setViewport(0, 0, kLowW, kLowH);
+            struct { float dir[4]; } bu{{dx / float(kLowW), dy / float(kLowH), 0, 0}};
+            gfx::DrawCall q;
+            q.program = blurProg_;
+            q.layout = &layout;
+            q.vertices = quadVb_;
+            q.state.blend = false, q.state.depthTest = false, q.state.depthWrite = false;
+            q.state.alphaWrite = true;
+            q.textures[0] = d.targetTexture(from);
+            q.samplers[0] = {gfx::Filter::Linear, gfx::Wrap::Clamp, 0};
+            q.uniforms[0] = {&bu, sizeof bu, 0};
+            q.first = 0, q.count = 6;
+            d.draw(q);
+        };
+        blur(lowA_, lowB_, 1, 0);
+        blur(lowB_, lowA_, 0, 1);
+        d.setTarget(prev);
+        d.setViewport(vx, vy, vw, vh);
+        struct { float dir[4]; } bu{{0, 0, 1, 0}};  // z 1: one fetch, the texel as it is
+        gfx::DrawCall q;
+        q.program = blurProg_;
+        q.layout = &layout;
+        q.vertices = quadVb_;
+        q.state.blend = true, q.state.src = gfx::BlendFactor::SrcAlpha, q.state.dst = gfx::BlendFactor::InvSrcAlpha;
+        if (glowPass) q.state.src = gfx::BlendFactor::One, q.state.dst = gfx::BlendFactor::One;
+        if (SDL_getenv("GD07_SMOKE_LOWDEBUG")) q.state.src = gfx::BlendFactor::One, q.state.dst = gfx::BlendFactor::Zero;  // development aid: the buffer alone
+        q.state.depthTest = false, q.state.depthWrite = false;
+        q.textures[0] = d.targetTexture(lowA_);
+        q.samplers[0] = {gfx::Filter::Linear, gfx::Wrap::Clamp, 0};
+        q.uniforms[0] = {&bu, sizeof bu, 0};
+        q.first = 0, q.count = 6;
+        d.draw(q);
+    };
+    if (anyLow && lowResReady()) {
+        bool smoke = false, glow = false;
+        for (const Batch& b : batches)
+            if (b.lowres) (b.glow ? glow : smoke) = true;
+        if (smoke) lowPass(false);
+        if (glow) lowPass(true);
+    }
+}
+
+// The 320x180 smoke pass's buffers, its program and its quad, made once (false: unavailable, then
+// those emitters are not drawn).
+bool Particles::lowResReady() {
+    if (lowFailed_) return false;
+    if (blurProg_ && lowA_ && lowB_ && quadVb_) return true;
+    gfx::RenderDevice& d = *dev_;
+    std::string err;
+    gfx::ProgramDesc pd;
+    pd.name = "particles_lowres";
+    pd.vertex = R"(
+layout(location = 0) in vec3 aPos;
+layout(location = 3) in vec2 aUv;
+out vec2 vUv;
+void main() {
+    vUv = aUv;
+    gl_Position = vec4(aPos.xy, 0.0, 1.0);
+}
+)";
+    pd.fragment = R"(
+in vec2 vUv;
+layout(std140) uniform GdSmokeBlur { vec4 uDir; };
+uniform sampler2D sTex;
+out vec4 fragColor;
+void main() {
+    if (uDir.z > 0.0) {
+        fragColor = texture(sTex, vUv);
+        return;
+    }
+    vec2 d = uDir.xy;
+    vec4 c = texture(sTex, vUv) * 0.2821;
+    c += (texture(sTex, vUv - d * 1.3) + texture(sTex, vUv + d * 1.3)) * 0.3235;
+    c += (texture(sTex, vUv - d * 3.1) + texture(sTex, vUv + d * 3.1)) * 0.0349;
+    c += (texture(sTex, vUv - d * 5.1) + texture(sTex, vUv + d * 5.1)) * 0.0006;
+    fragColor = c;
+}
+)";
+    pd.uniformBlocks = {"GdSmokeBlur"};
+    pd.samplers = {"sTex"};
+    if (!blurProg_) blurProg_ = d.createProgram(pd, err);
+    gfx::TargetDesc td;
+    td.width = kLowW, td.height = kLowH;
+    if (!lowA_) lowA_ = d.createTarget(td, err);
+    if (!lowB_) lowB_ = d.createTarget(td, err);
+    if (!quadVb_) {
+        // Clip (-1, -1) at uv (0, 0): the buffer is read as it was written.
+        PVtx q[6] = {};
+        const float xy[6][2] = {{-1, -1}, {1, -1}, {1, 1}, {-1, -1}, {1, 1}, {-1, 1}};
+        for (int i = 0; i < 6; ++i) {
+            q[i].pos[0] = xy[i][0], q[i].pos[1] = xy[i][1];
+            q[i].uv[0] = 0.5f * xy[i][0] + 0.5f, q[i].uv[1] = 0.5f * xy[i][1] + 0.5f;
+        }
+        quadVb_ = d.createBuffer(gfx::BufferKind::Vertex, sizeof q, q, false);
+    }
+    if (!blurProg_ || !lowA_ || !lowB_ || !quadVb_) {
+        SDL_Log("particles: the 320x180 smoke pass is off: %s", err.c_str());
+        lowFailed_ = true;
+        return false;
+    }
+    return true;
 }

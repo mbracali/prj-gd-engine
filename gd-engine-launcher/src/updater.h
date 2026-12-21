@@ -11,8 +11,8 @@
 // Per download: Windows .zip, the portable Linux and Steam Deck .tar.gz, the
 // macOS .zip and the AppImage are saved to Downloads. Android opens the APK in
 // the browser (the system download manager and installer take it from there).
-// Under RecompLauncher (RECOMPLAUNCHER_MODE) there is no check at all:
-// RecompLauncher updates the launcher.
+// Under RecompLauncher (RECOMPLAUNCHER=1, or the older RECOMPLAUNCHER_MODE)
+// there is no check at all: RecompLauncher updates the launcher.
 #pragma once
 
 #include <SDL3/SDL.h>

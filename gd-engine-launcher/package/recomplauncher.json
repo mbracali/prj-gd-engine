@@ -24,7 +24,12 @@
             "chd"
           ]
         }
-      ]
+      ],
+      "check": {
+        "ids": [
+          "SLUS-21224"
+        ]
+      }
     },
     {
       "id": "gd02",
@@ -38,7 +43,12 @@
             "chd"
           ]
         }
-      ]
+      ],
+      "check": {
+        "ids": [
+          "415607E7"
+        ]
+      }
     },
     {
       "id": "gd03",
@@ -52,7 +62,12 @@
             "chd"
           ]
         }
-      ]
+      ],
+      "check": {
+        "ids": [
+          "SLUS-21586"
+        ]
+      }
     },
     {
       "id": "gd04",
@@ -66,7 +81,12 @@
             "chd"
           ]
         }
-      ]
+      ],
+      "check": {
+        "ids": [
+          "415607F7"
+        ]
+      }
     },
     {
       "id": "gd05",
@@ -80,7 +100,12 @@
             "chd"
           ]
         }
-      ]
+      ],
+      "check": {
+        "ids": [
+          "45410829"
+        ]
+      }
     },
     {
       "id": "gd06",
@@ -94,7 +119,12 @@
             "chd"
           ]
         }
-      ]
+      ],
+      "check": {
+        "ids": [
+          "41560819"
+        ]
+      }
     },
     {
       "id": "gd07",
@@ -108,7 +138,12 @@
             "chd"
           ]
         }
-      ]
+      ],
+      "check": {
+        "ids": [
+          "4156081A"
+        ]
+      }
     },
     {
       "id": "gd10",
@@ -122,13 +157,37 @@
             "chd"
           ]
         }
-      ]
+      ],
+      "check": {
+        "ids": [
+          "41560830"
+        ]
+      }
+    },
+    {
+      "id": "gd15",
+      "label": "Your disc image of Guitar Hero: Van Halen for Xbox 360 (USA, Europe): .iso or .chd",
+      "role": "game",
+      "formats": [
+        {
+          "type": "file",
+          "extensions": [
+            "iso",
+            "chd"
+          ]
+        }
+      ],
+      "check": {
+        "ids": [
+          "4156083D"
+        ]
+      }
     }
   ],
   "games": [
     {
       "id": "gd01",
-      "name": "Guitar Hero",
+      "name": "Guitar Hero (98% playable)",
       "args": [
         "--play",
         "gd01",
@@ -143,11 +202,12 @@
         "{config}/gd-engine/gd01/*.json",
         "{local}/gd-engine/gd01/*.json",
         "{home}/Library/Application Support/gd-engine/gd01/*.json"
-      ]
+      ],
+      "console": "ps2"
     },
     {
       "id": "gd02",
-      "name": "Guitar Hero II",
+      "name": "Guitar Hero II (92% playable)",
       "args": [
         "--play",
         "gd02",
@@ -163,11 +223,12 @@
         "{config}/gd-engine/gd02/*.json",
         "{local}/gd-engine/gd02/*.json",
         "{home}/Library/Application Support/gd-engine/gd02/*.json"
-      ]
+      ],
+      "console": "x360"
     },
     {
       "id": "gd03",
-      "name": "Guitar Hero Encore: Rocks the 80s",
+      "name": "Guitar Hero Encore: Rocks the 80s (93% playable)",
       "args": [
         "--play",
         "gd03",
@@ -182,11 +243,12 @@
         "{config}/gd-engine/gd03/*.json",
         "{local}/gd-engine/gd03/*.json",
         "{home}/Library/Application Support/gd-engine/gd03/*.json"
-      ]
+      ],
+      "console": "ps2"
     },
     {
       "id": "gd04",
-      "name": "Guitar Hero III: Legends of Rock",
+      "name": "Guitar Hero III: Legends of Rock (87% playable)",
       "args": [
         "--play",
         "gd04",
@@ -202,11 +264,12 @@
         "{config}/gd-engine/gd04/*.json",
         "{local}/gd-engine/gd04/*.json",
         "{home}/Library/Application Support/gd-engine/gd04/*.json"
-      ]
+      ],
+      "console": "x360"
     },
     {
       "id": "gd05",
-      "name": "Rock Band",
+      "name": "Rock Band (78% playable)",
       "args": [
         "--play",
         "gd05",
@@ -222,11 +285,12 @@
         "{config}/gd-engine/gd05/*.json",
         "{local}/gd-engine/gd05/*.json",
         "{home}/Library/Application Support/gd-engine/gd05/*.json"
-      ]
+      ],
+      "console": "x360"
     },
     {
       "id": "gd06",
-      "name": "Guitar Hero: Aerosmith",
+      "name": "Guitar Hero: Aerosmith (90% playable)",
       "args": [
         "--play",
         "gd06",
@@ -242,11 +306,12 @@
         "{config}/gd-engine/gd06/*.json",
         "{local}/gd-engine/gd06/*.json",
         "{home}/Library/Application Support/gd-engine/gd06/*.json"
-      ]
+      ],
+      "console": "x360"
     },
     {
       "id": "gd07",
-      "name": "Guitar Hero World Tour",
+      "name": "Guitar Hero World Tour (75% playable)",
       "args": [
         "--play",
         "gd07",
@@ -262,11 +327,12 @@
         "{config}/gd-engine/gd07/*.json",
         "{local}/gd-engine/gd07/*.json",
         "{home}/Library/Application Support/gd-engine/gd07/*.json"
-      ]
+      ],
+      "console": "x360"
     },
     {
       "id": "gd10",
-      "name": "Guitar Hero: Metallica",
+      "name": "Guitar Hero: Metallica (69% playable)",
       "args": [
         "--play",
         "gd10",
@@ -282,7 +348,29 @@
         "{config}/gd-engine/gd10/*.json",
         "{local}/gd-engine/gd10/*.json",
         "{home}/Library/Application Support/gd-engine/gd10/*.json"
-      ]
+      ],
+      "console": "x360"
+    },
+    {
+      "id": "gd15",
+      "name": "Guitar Hero: Van Halen (12% playable)",
+      "args": [
+        "--play",
+        "gd15",
+        "--exit-after",
+        "--iso",
+        "{input:gd15}"
+      ],
+      "title_id": "4156083D",
+      "inputs": [
+        "gd15"
+      ],
+      "saves": [
+        "{config}/gd-engine/gd15/*.json",
+        "{local}/gd-engine/gd15/*.json",
+        "{home}/Library/Application Support/gd-engine/gd15/*.json"
+      ],
+      "console": "x360"
     }
   ],
   "saves": [
@@ -309,7 +397,10 @@
     "{home}/Library/Application Support/gd-engine/gd07/*.json",
     "{config}/gd-engine/gd10/*.json",
     "{local}/gd-engine/gd10/*.json",
-    "{home}/Library/Application Support/gd-engine/gd10/*.json"
+    "{home}/Library/Application Support/gd-engine/gd10/*.json",
+    "{config}/gd-engine/gd15/*.json",
+    "{local}/gd-engine/gd15/*.json",
+    "{home}/Library/Application Support/gd-engine/gd15/*.json"
   ],
   "folders": {
     "saves": [
@@ -337,6 +428,19 @@
       {
         "path": "{local}/gd-engine/gdul/logs"
       }
+    ],
+    "mods": [
+      {
+        "path": "{config}/gd-engine/gdul/custom_songs",
+        "if": "{config}/gd-engine/gdul/custom_songs"
+      },
+      {
+        "path": "{home}/Library/Application Support/gd-engine/gdul/custom_songs",
+        "if": "{home}/Library/Application Support/gd-engine/gdul/custom_songs"
+      },
+      {
+        "path": "{local}/gd-engine/gdul/custom_songs"
+      }
     ]
   },
   "actions": [
@@ -351,6 +455,12 @@
       "label": "Logs",
       "help": "One log per game from its last run, to send with a bug report.",
       "open": "logs"
+    },
+    {
+      "id": "mods",
+      "label": "Custom songs",
+      "help": "Songs you added for cross-game play (the Additive Music tool). Each game has its own subfolder.",
+      "open": "mods"
     }
   ],
   "exit_codes": {
@@ -362,11 +472,25 @@
     "allowed": false,
     "reason": "Each game has its own picture options (Enhanced Options: sharpening, film grain, colour, bloom, AI upscaling), and its graphics API can change between games in the same window, which ReShade doesn't follow."
   },
-  "requires": [
-    "start",
-    "start.linux",
-    "start.macos",
-    "exit_codes"
-  ],
-  "min": "0.90.0-beta.36"
+  "system": {
+    "windows": {
+      "graphics": {
+        "opengl": "3.3",
+        "vulkan": "1.1"
+      }
+    },
+    "linux": {
+      "glibc": "2.35",
+      "graphics": {
+        "opengl": "3.3",
+        "vulkan": "1.1"
+      }
+    },
+    "macos": {
+      "graphics": {
+        "opengl": "3.3",
+        "vulkan": "1.1"
+      }
+    }
+  }
 }

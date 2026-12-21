@@ -4,6 +4,7 @@
 
 #include <algorithm>
 #include <cstdio>
+#include <cstdlib>
 #include <set>
 #include <stdexcept>
 #include <vector>
@@ -645,7 +646,12 @@ Program translate(const matlib::Shader& vs, const matlib::Shader& ps) {
         for (int e : tp.exports_)
             if (e > 3 && e != 61) throw std::runtime_error("pixel export " + std::to_string(e));
         f += "void gdRun() {\n" + tp.code_ + "}\n";
-        f += "void main() {\n" + pLoad + "    gdRun();\n    if (cP[63].x >= 0.0 && e0.a < cP[63].x) discard;\n    fragColor = e0;\n";
+        // The alpha test, compare GREATER: a fragment is cut where alpha <= ref
+        // (docs/spec/gd07_cas_hair_mouth.md 7-8). cP[63].x < 0: the test is off.
+        // GD07_ALPHAREF_LEGACY=1: the old cut (alpha < ref, card 35).
+        static const bool refLegacy = std::getenv("GD07_ALPHAREF_LEGACY") != nullptr;
+        f += "void main() {\n" + pLoad + "    gdRun();\n    if (cP[63].x >= 0.0 && e0.a " + std::string(refLegacy ? "<" : "<=") +
+             " cP[63].x) discard;\n    fragColor = e0;\n";
         if (tp.exports_.count(61)) f += "    gl_FragDepth = clamp(e61.x, 0.0, 1.0);\n";
         f += "}\n";
         p.vertex = std::move(v);

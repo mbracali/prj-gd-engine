@@ -913,7 +913,10 @@ uint32_t SongScreen::highwayTexture(const Disc& disc, const Globals& g, TextureC
         if (const qb::Value* a = g.find(qbkey::key("Preset_Musician_Profiles_Modifiable")); !gp && a && a->arr && !a->arr->values.empty() && a->arr->values[0].st)
             gp = a->arr->values[0].st.get();
         const qb::Value* ap = gp ? g.field(*gp, qbkey::key("appearance")) : nullptr;
+        // Some presets (Rina) name the part CAS_Highway, without the instrument:
+        // without it no row matched and the highway drew untextured (white, #255).
         const qb::Value* hw = ap && ap->st ? g.field(*ap->st, qbkey::key("CAS_Guitar_Highway")) : nullptr;
+        if (!hw && ap && ap->st) hw = g.field(*ap->st, qbkey::key("CAS_Highway"));
         const uint32_t desc = hw && hw->st ? keyOf(hw->st->find(qbkey::key("desc_id"))) : 0;
         for (const qb::Value& e : list->arr->values) {
             if (!e.st || keyOf(e.st->find(qbkey::key("desc_id"))) != desc) continue;

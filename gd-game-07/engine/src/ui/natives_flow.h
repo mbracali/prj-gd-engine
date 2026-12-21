@@ -19,6 +19,10 @@ struct FlowState {
     // raise no menu events in between (FrontEnd::handle) [C scripts].
     bool menuInputBlocked = false;
     bool saveExists = false;
+    // SetMenuAutoRepeatTimes <delay> <rate> (seconds): a held menu direction
+    // repeats after delay, then every rate; negative until the scripts call it
+    // (App::menuRepeat then keeps the engine's 0.3 / 0.05) [C scripts' call].
+    double menuRepeatDelay = -1, menuRepeatRate = -1;
     double timerMs = 0;
     struct Handler {
         uint32_t event = 0, script = 0;

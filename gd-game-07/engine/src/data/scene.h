@@ -78,8 +78,19 @@ struct Mesh {
     std::vector<std::array<uint32_t, 3>> triangles() const;  // strips -> list, degenerate ones dropped
 };
 
+// gh4 .skin trailer: one CAS poly-removal record per removable triangle
+// (docs/spec/gd07_poly_removal.md items 1-2).
+struct PolyRemoval {
+    uint64_t mask = 0;     // region mask (0 = never removed)
+    uint16_t mesh = 0;     // mesh record number in the file
+    uint16_t a = 0, b = 0, c = 0;  // the triangle's indices
+    uint32_t start = 0;    // first index of the triangle in the mesh's index list
+};
+
 struct Scene {
     Kind kind = Kind::Scn;
+    uint64_t removesMask = 0;             // gh4 .skin trailer: what this part removes from the others
+    std::vector<PolyRemoval> removals;    // gh4 .skin trailer records
     std::vector<Material> materials;
     std::array<float, 3> bmin{}, bmax{};
     std::array<float, 4> sphere{};

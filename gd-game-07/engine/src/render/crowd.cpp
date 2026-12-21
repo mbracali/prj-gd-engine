@@ -3,6 +3,7 @@
 #include "render/crowd.h"
 
 #include <SDL3/SDL_log.h>
+#include <SDL3/SDL_surface.h>
 
 #include <algorithm>
 #include <cmath>
@@ -158,9 +159,26 @@ bool Crowd::start(const Disc& disc, const Globals& g, const venue::Venue& v, con
             // (180 degrees); a roty turns it to 180 + roty (obj_setorientation
             // y; Cheat_SnobCrowd adds 180, not done) [C script create_crowd_models;
             // I: degrees, absolute].
+            // Card 268 round 2 [spec gd07_crowd_facing 6]: with that 180 deg
+            // turn ours showed the ped's back where the original shows its
+            // face, so ours places it at roty only. GH3_Ped's bind and its
+            // clips face +z like the band's skeleton (toes, clapping hands),
+            // so the extra half turn is not a skeleton or clip flip [I: why
+            // ours needs it is UNKNOWN]. GD07_CROWD_YAW_LEGACY=1: 180 + roty.
+            // Card 274: that "extra half turn" was the atlas' culling (render/
+            // band_view.cpp flipCull): the flipped view culled the near faces,
+            // so ours showed the far half from inside. With the near faces
+            // drawn, 180 + roty shows the faces, as the original's world turn
+            // [spec gd07_crowd_facing 3, 4, 7]. GD07_CROWD_LIGHT_LEGACY=1:
+            // roty only (round 5), with the old culling.
             p.pos = {-500.0f, -200.0f - 100.0f * float(i), 0.0f};
             const qb::Value* ry = e->find(K("roty"));
-            const bandanim::Quat q = yRot(180.0f + (ry ? ry->number() : 0.0f));
+            static const bool yawLegacy = [] {
+                const char* le = std::getenv("GD07_CROWD_YAW_LEGACY");
+                const char* ll = std::getenv("GD07_CROWD_LIGHT_LEGACY");
+                return (le && le[0] == '1') || !(ll && ll[0] == '1');
+            }();
+            const bandanim::Quat q = yRot((yawLegacy ? 180.0f : 0.0f) + (ry ? ry->number() : 0.0f));
             bandanim::Xf xf{q, {p.pos[0], p.pos[1], p.pos[2]}};
             p.root = bandanim::matOf(xf);
             p.rng = 0x9E3779B97F4A7C15ull ^ (uint64_t(p.name) << 7) ^ i;
@@ -303,12 +321,21 @@ void Crowd::render(double ms, const venue::CamPose& cam, const venue::Venue& v, 
     const gfx::TargetId oldTarget = d.currentTarget();
     int vx, vy, vw, vh;
     d.currentViewport(vx, vy, vw, vh);
-    // update_crowd_model_cam: the venue camera's direction turned about y by
-    // 25 x its x component, the crowd camera 3.5 m from the ped's chest
-    // height (model_pos + (0, 1, 0)) [C script; I: the camera stands on the
-    // venue camera's side of the ped, looking along that direction].
+    // update_crowd_model_cam [C script]: the crowd camera 3.5 m from the
+    // ped, on the venue camera's side, looking along the turned direction.
+    // Card 268 [spec gd07_crowd_facing]: the ped camera copies the venue
+    // camera's whole orientation (left, up and back axes, roll and pitch kept)
+    // and turns it about world y by back.x x 25 deg, i.e. the view by
+    // -view.x x 25 deg; it stands 1.07 m above the ped and 3.5 m back along
+    // the turned back axis. GD07_CROWD_FACING_LEGACY=1: the old upright
+    // camera turned by +view.x x 25 deg at 1.0 m.
+    static const bool legacy = [] {
+        const char* e = std::getenv("GD07_CROWD_FACING_LEGACY");
+        return e && e[0] == '1';
+    }();
     const venue::Vec3 f = venue::rotate(cam.rot, {0, 0, 1});
-    const float ang = f[0] * 25.0f * 3.14159265f / 180.0f;
+    const float ang = (legacy ? f[0] : -f[0]) * 25.0f * 0.017453292f;
+    const float height = legacy ? 1.0f : 1.07f;
     venue::Vec3 at{f[0] * std::cos(ang) + f[2] * std::sin(ang), f[1], -f[0] * std::sin(ang) + f[2] * std::cos(ang)};
     const float len = std::sqrt(at[0] * at[0] + at[1] * at[1] + at[2] * at[2]);
     for (float& c : at) c /= std::max(len, 1e-6f);
@@ -334,6 +361,11 @@ void Crowd::render(double ms, const venue::CamPose& cam, const venue::Venue& v, 
         const float s = std::sqrt(1.0f + m22 - m00 - m11) * 2;
         q = {(at[0] + x[2]) / s, (at[1] + y[2]) / s, 0.25f * s, (x[1] - y[0]) / s};
     }
+    if (!legacy) {
+        // x' = x cos a + z sin a, z' = -x sin a + z cos a on all three axes.
+        q = venue::mul({0, std::sin(ang * 0.5f), 0, std::cos(ang * 0.5f)}, cam.rot);
+        at = venue::rotate(q, {0, 0, 1});
+    }
     view_.setTime(ms / 1000.0);
     // The atlas cleared once (alpha 0: render_to_texture_with_alpha), then
     // each ped into its cell [C data viewport_params].
@@ -341,6 +373,30 @@ void Crowd::render(double ms, const venue::CamPose& cam, const venue::Venue& v, 
     d.setTarget(atlas_);
     d.setViewport(0, 0, width_, height_);
     d.clear(clear, true);
+    // Card 274 [spec gd07_crowd_lighting 3, 4]: the original lights the peds
+    // near-white, where ours took the crowd lights' tints (L_Crowd_Direct01
+    // (1, 0.765, 0.137), TRG_L_Crowd_Ambient (1, 0.827, 0.576)). The crowd
+    // group's directional (key, c162) light takes the colour that gives the
+    // original's c162 (0.7301, 0.7215, 0.6957) at the spec frame's intensity
+    // 0.509, its other lights (the fill, c165) the original's c165 (0.5890,
+    // 0.5867, 0.5844) at its specular 0.589; the light show's intensities are
+    // kept. The SH (c172..c175) follows the fill's colour (near-neutral, spec
+    // 5). GD07_CROWD_LIGHT_LEGACY=1: the tints.
+    static const bool lightLegacy = [] {
+        const char* e = std::getenv("GD07_CROWD_LIGHT_LEGACY");
+        return e && e[0] == '1';
+    }();
+    std::vector<venue::LightState> lit;
+    if (!lightLegacy) {
+        lit = lights;
+        for (size_t i = 0; i < v.lights.size() && i < lit.size(); ++i) {
+            if (v.lights[i].group != K("Crowd")) continue;
+            if (v.lights[i].type == venue::LightType::Directional)
+                lit[i].color = {0.7301f / 0.509f, 0.7215f / 0.509f, 0.6957f / 0.509f};
+            else
+                lit[i].color = {0.5890f / 0.589f, 0.5867f / 0.589f, 0.5844f / 0.589f};
+        }
+    }
     for (Ped& p : peds_) {
         if (p.view < 0) continue;
         bandanim::Pose pose = p.rig.bind;
@@ -359,7 +415,7 @@ void Crowd::render(double ms, const venue::CamPose& cam, const venue::Venue& v, 
         p.skin.resize(p.world.size());
         for (size_t b = 0; b < p.world.size(); ++b) p.skin[b] = bandanim::mmul(p.world[b], p.rig.invBind[b]);
         venue::CamPose pc;
-        pc.pos = {p.pos[0] - at[0] * 3.5f, p.pos[1] + 1.0f - at[1] * 3.5f, p.pos[2] - at[2] * 3.5f};
+        pc.pos = {p.pos[0] - at[0] * 3.5f, p.pos[1] + height - at[1] * 3.5f, p.pos[2] - at[2] * 3.5f};
         pc.rot = q;
         pc.fov = fov_;  // sethfov hfov = $crowd_ped_camera_fov [C]
         view_.setView(float(p.cell[2]) / float(p.cell[3]), true, true);
@@ -369,7 +425,24 @@ void Crowd::render(double ms, const venue::CamPose& cam, const venue::Venue& v, 
         in.skin = &p.skin;
         in.root = p.root;
         in.lightGroups = {K("Crowd")};  // lightgroup = Crowd [C script]
-        view_.draw(pc, {in}, v, lights, show);
+        view_.draw(pc, {in}, v, lightLegacy ? lights : lit, show);
+    }
+    // Development aid (card 274): GD07_CROWD_ATLAS_DUMP=<file.bmp> with
+    // GD07_CROWD_ATLAS_AT=<song ms>: the atlas once, the first render at or after that time.
+    if (static const char* dump = std::getenv("GD07_CROWD_ATLAS_DUMP"); dump) {
+        static bool done = false;
+        static const double at = [] {
+            const char* a = std::getenv("GD07_CROWD_ATLAS_AT");
+            return a ? std::atof(a) : 0.0;
+        }();
+        if (!done && ms >= at) {
+            done = true;
+            if (SDL_Surface* s = d.readTarget(atlas_, width_, height_)) {
+                if (!SDL_SaveBMP(s, dump)) SDL_Log("crowd atlas dump: cannot save %s: %s", dump, SDL_GetError());
+                else SDL_Log("crowd atlas dump: saved %s at %.0f ms", dump, ms);
+                SDL_DestroySurface(s);
+            }
+        }
     }
     d.setTarget(oldTarget);
     d.setViewport(vx, vy, vw, vh);

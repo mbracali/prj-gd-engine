@@ -36,6 +36,10 @@ constexpr uint32_t kNeck = 0x90C16FBD;
 constexpr uint32_t kSpark = 0x44E7B154;
 
 constexpr uint32_t kHitFlame = 0xA38B2820, kHitFlameBlue = 0x9E700D1C;  // sys_note_hit01 / _blue_01 [C data]
+// The hit flame's materials (ingame_materials).
+const uint32_t kHitFlameMat = qbkey::key("sys_note_hit01_sys_note_hit01"), kHitFlameMatBlue = qbkey::key("sys_note_hit_blue_01_sys_note_hit_blue_01");
+// NoteFX's scale = (2, 2) (GuitarEvent_HitNote_Spawned) on the sheet's 64 x 128 frame [C script] (#272).
+constexpr float kHitFlameScale = 2.0f;
 
 constexpr int kRows = 1152, kRealRows = 1024;  // highway_lines, real_highway_lines [C data]
 
@@ -1037,6 +1041,32 @@ void Highway2D::drawAll(Canvas& c, const TextureCache& tex, const NoteTrack& tra
         const Flame& f = flames_[size_t(l)];
         const int frame = int((now - f.start) / (1000.0 / 60.0));
         if (frame < 0 || frame >= 16) continue;
+        // The material (sys_note_hit01 / sys_note_hit_blue_01): Note_Hit01's
+        // grey 4 x 4 sheet at 60 fps, additive, tinted col_hit_orange (1, 0.5,
+        // 0) / col_hit_blue (0, 1, 1) [C data ingame_materials, standard_fx]; the
+        // untinted sheet drew a white flame and the blue key is no WT texture (#272).
+        if (!gemmat::hwfxLegacy())
+            if (const gemmat::Material* m = gems_.find(f.blue ? kHitFlameMatBlue : kHitFlameMat); m && !m->passes.empty()) {
+                const gemmat::Pass& p = m->passes[0];
+                const int nu = std::max(1, int(m->ucells)), nv = std::max(1, int(m->vcells));
+                const float fps = m->fps > 0 ? m->fps : 60.0f;
+                const int fr = int((now - f.start) / (1000.0 / double(fps)));
+                if (fr < 0 || fr >= nu * nv) continue;
+                int tw = 512, th = 1024;
+                tex.size(p.texture, tw, th);
+                if (static bool told = false; !told) {
+                    told = true;
+                    SDL_Log("highway: hit flame %08x %dx%d, %dx%d cells at %.0f fps, colour %.2f %.2f %.2f", p.texture, tw, th, nu, nv, double(fps),
+                            double(p.color[0]), double(p.color[1]), double(p.color[2]));
+                }
+                auto ch = [](float v) { return uint8_t(std::clamp(v, 0.0f, 1.0f) * 255.0f + 0.5f); };
+                const SDL_Color col{ch(p.color[0]), ch(p.color[1]), ch(p.color[2]), ch(p.color[3])};
+                const float u0 = float(fr % nu) / float(nu), v0 = float(fr / nu) / float(nv);
+                quad(c, p.texture, tex, endX_[size_t(leftyGems ? 4 - l : l)], playline_, float(tw) / float(nu) * kHitFlameScale,
+                     float(th) / float(nv) * kHitFlameScale, 1, col, u0, v0, u0 + 1.0f / float(nu), v0 + 1.0f / float(nv),
+                     m->additive ? Blend::Add : Blend::Alpha);
+                continue;
+            }
         const uint32_t key = f.blue ? kHitFlameBlue : kHitFlame;
         int tw = 512, th = 1024;
         tex.size(key, tw, th);

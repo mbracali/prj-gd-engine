@@ -438,6 +438,17 @@ public:
     // swapchain is made again (the display's HDR turned off). hdrReason: why
     // it is SDR.
     virtual int hdrSurface() const { return 0; }
+    // Development aid (what the window really gets): the next present() also
+    // copies its swapchain image, after the scaling blit, into a readback.
+    // takePresentCapture returns it (rows top-down, 4 bytes a pixel, in the
+    // swapchain's format: `format` names it, e.g. "B8G8R8A8_UNORM
+    // SRGB_NONLINEAR") or an empty handle (no swapchain, or its images
+    // cannot be read on this device).
+    virtual void requestPresentCapture() {}
+    virtual Readback takePresentCapture(int& w, int& h, std::string& format) {
+        (void)w, (void)h, (void)format;
+        return {};
+    }
     virtual std::string hdrReason() const { return "this graphics backend has no HDR swapchain"; }
 
     // Occlusion queries ------------------------------------------------------

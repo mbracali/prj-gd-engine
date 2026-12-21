@@ -31,6 +31,8 @@ public:
     ~FrontEnd();
     bool start();
     void handle(const InputEvent& e);
+    // The gig board's pointer: walks the selection to ui().gigPosterTarget (#265).
+    void stepGigPoster(double dtMs);
     void frame(Canvas& c, double dtMs);
     qs::Vm& vm() { return *vm_; }
     ui::UiSystem& ui() { return *ui_; }
@@ -46,6 +48,9 @@ public:
     // (GetActiveControllers, a bit each; the app keeps it current) and
     // those that are guitars (IsGuitarController).
     uint32_t activeControllers = 1, guitarControllers = 0xF;
+    // Of those, the drum kits (isDrumController) and the regular ones, the
+    // keyboard or a gamepad (is_regular_controller); the app keeps them current.
+    uint32_t drumControllers = 0, regularControllers = 0;
     // A song the scripts started (start_gem_scroller): the app plays it
     // with the native game core, then calls songEnded.
     struct SongRequest {
@@ -174,6 +179,9 @@ public:
     // GetSongTimeMs: the song's time while it plays (set by the app), then
     // running on with the game unless paused (the end-of-song transitions wait on it).
     double songClockMs = 0;
+    // A script's change of current_time (reset_song_time, s) sets songClockMs
+    // between songs; called each frame and by GetSongTimeMs / start_gem_scroller.
+    void syncSongClock();
     // The flow state player 1 is in (ui_flow_manager_state[0]), e.g.
     // main_menu_fs; "" before the flow manager starts.
     std::string flowState() const;
@@ -190,5 +198,13 @@ private:
     std::unique_ptr<MenuScene> scene_;  // the menus' 3D background (ui/menu_scene.h)
     double accum_ = 0;
     uint32_t lastFlowState_ = 0;
+    // The gig board pointer's walk (stepGigPoster): the selection a press was sent from (-1: none), ms since, the choosing device.
+    int gigSentFrom_ = -1, gigChooseDevice_ = 0;
+    double gigWaitMs_ = 0;
+    bool gigStepping_ = false;
     bool glitchesDone_ = false;
+    // current_time (s) as last seen: a script's change (reset_song_time)
+    // sets the song clock [docs/spec/gd07_career_win_flow.md 6].
+    float lastCurrentTime_ = 0;
+    bool currentTimeSeen_ = false;
 };
