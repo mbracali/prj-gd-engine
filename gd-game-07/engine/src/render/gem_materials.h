@@ -18,6 +18,11 @@ class Globals;
 // decoded].
 namespace gemmat {
 
+// GD07_HWFX_LEGACY=1: the highway effects as before card #272 (untinted hit
+// flame, no flip-book sheet materials, no gem burst, script-only materials
+// unresolved in the 2D particles).
+bool hwfxLegacy();
+
 struct Pass {
     uint32_t texture = 0;
     std::array<float, 4> color{1, 1, 1, 1};

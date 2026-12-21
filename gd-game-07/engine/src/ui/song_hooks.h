@@ -81,6 +81,10 @@ public:
 private:
     void addNatives();
     void broadcast(const char* event, int player, qb::Struct data);
+    // explode_gem<p> {x y} in gem_container<p> (#272; the original's trigger is not specified).
+    void explodeGem(int player, float x, float y);
+    // An open note's hit_note {open_note} (#272).
+    void openHit(int player, int entry);
     uint32_t spawnTracked(uint32_t script, const qb::Struct& params, const char* counterName, std::map<std::string, uint64_t>& counter);
     void syncStatus(SongScreen& s, int p);
     // The intro's and the song end's sounds and movie the port's native

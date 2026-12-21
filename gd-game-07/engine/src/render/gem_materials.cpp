@@ -4,6 +4,8 @@
 
 #include <string>
 
+#include <SDL3/SDL.h>
+
 #include "data/qbkey.h"
 #include "script/globals.h"
 
@@ -59,6 +61,11 @@ void applyProps(const Globals& g, const Colors& set, const qb::Array& props, Mat
         const uint32_t name = keyOf(p->find(K("name")));
         for (size_t i = 0; i < 3; ++i) {
             if (name == kTex[i]) m.passes[i].texture = keyOf(p->find(K("textureproperty")));
+            // AnimatedTexture_UI's flip-book sheet (m_sampAnimation: Note_Hit01,
+            // big_lighning01 ..) is its pass 0, tinted by m_psPass0MaterialColor
+            // (sys_note_hit01: col_hit_orange, _blue_01: col_hit_blue) [C data
+            // ingame_materials, standard_fx] (#272).
+            if (i == 0 && name == K("m_sampanimation") && !hwfxLegacy()) m.passes[0].texture = keyOf(p->find(K("textureproperty")));
             if (name == kCol[i]) colorOf(g, set, p->find(K("vectorproperty")), m.passes[i].color);
         }
         if (const qb::Value* f = p->find(K("floatproperty"))) {
@@ -70,6 +77,14 @@ void applyProps(const Globals& g, const Colors& set, const qb::Array& props, Mat
 }
 
 }  // namespace
+
+bool hwfxLegacy() {
+    static const bool on = [] {
+        const char* v = SDL_getenv("GD07_HWFX_LEGACY");
+        return v && *v && *v != '0';
+    }();
+    return on;
+}
 
 bool Library::load(const Globals& g) {
     materials_.clear(), byName_.clear(), lanes_ = {}, kick_ = {};

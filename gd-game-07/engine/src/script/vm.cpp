@@ -49,6 +49,7 @@ struct Exec {
     const std::vector<Token>& t;
     size_t i;
     int parens = 0;  // inside ( ): a name may be a call
+    int brackets = 0;  // inside an index [ ]: "x -1" is a subtraction too (#272)
     size_t missingArgEnd_ = size_t(-1);  // the token after the last unset <name> read
 
     Exec(Vm& v, ScriptRun& r) : vm(v), run(r), fr(&r.frames.back()), t(fr->code->tokens), i(fr->pc) {}
@@ -460,7 +461,15 @@ struct Exec {
                 if (const qb::Value* g = vm.global(v.key); g && g->type == qb::Type::Array) v = *g;
             if (i < t.size() && t[i].op == kStartArray && (v.type == qb::Type::Array || v.type == qb::Type::Pair || v.type == qb::Type::Vector)) {
                 ++i;
+                // GuitarEvent_Kick_Drum_Hit_Note's "$highway_pos_table [ <arg>
+                // player -1 ]": the compiler's "player - 1", as in ( ) below [I] (#272).
+                static const bool legacy = [] {
+                    const char* e = SDL_getenv("GD07_HWFX_LEGACY");
+                    return e && *e && *e != '0';
+                }();
+                if (!legacy) ++brackets;
                 qb::Value idx = expression();
+                if (!legacy) --brackets;
                 skipNops();
                 if (i < t.size() && t[i].op == kEndArray) ++i;
                 v = index(v, idx);
@@ -640,7 +649,7 @@ struct Exec {
             // ("( <arg> old_height -24.0 )" in create_main_menu, GH3's
             // compiler's "x - 24.0") is a subtraction [I: only so do the main
             // menu's XBOX LIVE and OPTIONS sit under TRAINING].
-            if (p == 0 && parens > 0 && minPrec <= prec(kAdd) &&
+            if (p == 0 && (parens > 0 || brackets > 0) && minPrec <= prec(kAdd) &&
                 ((op == kInteger && t[i].i() < 0) || (op == kFloat && t[i].f[0] < 0))) {
                 qb::Value right = expression(prec(kAdd) + 1);
                 left = binary(kAdd, left, right);
