@@ -158,9 +158,19 @@ bool Crowd::start(const Disc& disc, const Globals& g, const venue::Venue& v, con
             // (180 degrees); a roty turns it to 180 + roty (obj_setorientation
             // y; Cheat_SnobCrowd adds 180, not done) [C script create_crowd_models;
             // I: degrees, absolute].
+            // Card 268 round 2 [spec gd07_crowd_facing 6]: with that 180 deg
+            // turn ours showed the ped's back where the original shows its
+            // face, so ours places it at roty only. GH3_Ped's bind and its
+            // clips face +z like the band's skeleton (toes, clapping hands),
+            // so the extra half turn is not a skeleton or clip flip [I: why
+            // ours needs it is UNKNOWN]. GD07_CROWD_YAW_LEGACY=1: 180 + roty.
             p.pos = {-500.0f, -200.0f - 100.0f * float(i), 0.0f};
             const qb::Value* ry = e->find(K("roty"));
-            const bandanim::Quat q = yRot(180.0f + (ry ? ry->number() : 0.0f));
+            static const bool yawLegacy = [] {
+                const char* le = std::getenv("GD07_CROWD_YAW_LEGACY");
+                return le && le[0] == '1';
+            }();
+            const bandanim::Quat q = yRot((yawLegacy ? 180.0f : 0.0f) + (ry ? ry->number() : 0.0f));
             bandanim::Xf xf{q, {p.pos[0], p.pos[1], p.pos[2]}};
             p.root = bandanim::matOf(xf);
             p.rng = 0x9E3779B97F4A7C15ull ^ (uint64_t(p.name) << 7) ^ i;
