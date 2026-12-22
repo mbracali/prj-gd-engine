@@ -437,8 +437,19 @@ void installRbNatives(UiManager& ui, Interp& in, std::vector<std::unique_ptr<Scr
         s.cfgSet["leader_num"] = Value::integer(-1);
         return Value::integer(0);
     });
-    session->on("state", [&ui](std::vector<Value>&) { return Value::integer(ui.host().gameLoaded() ? 2 : 0); });
+    // RB2 numbers the states afresh (system/run/config/gen/macros.dta:
+    // kNetInLobby 0, kNetJoining 1, kNetLoading 2, kNetInGame 3) [C data]; its
+    // GamePanel is the one with on_button_held (RB1's has on_pause).
+    session->on("state", [&ui](std::vector<Value>&) {
+        const ScriptObject* g = ui.interp().findObject("game");
+        const bool rb2 = g && g->handler("on_button_held") && !g->handler("on_pause");
+        return Value::integer(ui.host().gameLoaded() ? (rb2 ? 3 : 2) : 0);
+    });
     session->on("num_open_slots", no);
+    // RB2: every session is local (pause.dta pause_if_local pauses the game
+    // only then); send_msg_to_all goes to the other machines only [I].
+    session->on("is_local", yes);
+    session->quiet({"send_msg_to_all", "ignore_remote_messages", "disconnect"});
     // The session's sinks (add_sink <panel>): told start_loading_msg once every
     // player config is ready (PlayerConfig set_ready -> check_ready) [I].
     static std::vector<ScriptObject*> sessionSinks;
@@ -503,6 +514,40 @@ void installRbNatives(UiManager& ui, Interp& in, std::vector<std::unique_ptr<Scr
     platform->on("is_enter_cancel_swapped", no);
     platform->on("is_player_a_guest", no);
     platform->quiet({"set_notify_ui_location", "disable_xmp", "enable_xmp", "signin"});
+    // RB2's input_mgr: the user whose input a screen takes (game.dta's pause
+    // sets the pausing player's BandUser, pause.dta reads it back); every
+    // controller is there (check_controllers: no lost-controller pause) [I:
+    // InputMgr not read; the port has no controller limit].
+    {
+        RbHost* im = add(std::make_unique<RbHost>(ui, "input_mgr"));
+        static Value user;
+        user = Value::integer(0);
+        im->on("set_user", [](std::vector<Value>& a) {
+            user = a.empty() || (a[0].type != Value::Type::Object) ? Value::integer(0) : a[0];
+            return Value::integer(0);
+        });
+        im->on("clear_user", [](std::vector<Value>&) { return user = Value::integer(0), Value::integer(0); });
+        im->on("get_user", [](std::vector<Value>&) { return user; });
+        im->on("has_user", [](std::vector<Value>&) { return Value::integer(user.type == Value::Type::Object ? 1 : 0); });
+        im->on("check_controllers", yes);
+        im->on("network_busy", no);
+        im->quiet({"set_limit", "reset", "allow_remote_exit"});
+    }
+    // RB2's net_sync (the screens kept in step online): local only, so
+    // disable_and_goto and force_reset_screen go to the screen at once
+    // (meta_loading.dta's poll, band_ui.dta) [I: NetSync not read].
+    {
+        RbHost* ns = add(std::make_unique<RbHost>(ui, "net_sync"));
+        ns->props["ui_disabled"] = Value::integer(0);
+        ns->on("force_reset_screen", [&ui](std::vector<Value>& a) { return ui.resetScreen(strArg(a, 0)), Value::integer(0); });
+        ns->on("disable_and_goto", [&ui](std::vector<Value>& a) { return ui.gotoScreen(strArg(a, 0)), Value::integer(0); });
+        ns->on("set_ui_state", [ns](std::vector<Value>& a) { return ns->props["ui_state"] = a.empty() ? Value::integer(0) : a[0], Value::integer(0); });
+        ns->on("get_ui_state", [ns](std::vector<Value>&) { return ns->props.count("ui_state") ? ns->props["ui_state"] : Value::integer(0); });
+        ns->on("is_enabled", yes);
+        ns->on("all_users_ready", yes);
+        ns->on("has_destination_screen", no);
+        ns->quiet({"enable", "disable", "send_net_focus"});
+    }
     RbHost* profiles = add(std::make_unique<RbHost>(ui, "profile_mgr"));
     // The profiles' save data: RB's saves are M7 (GD08-009; DECISIONS D4).
     profiles->on("get_save_data_from_player", no);
@@ -780,9 +825,24 @@ void installRbNatives(UiManager& ui, Interp& in, std::vector<std::unique_ptr<Scr
     // {session_mgr add_local_user $player}) [C data]: a BandUser, not a player
     // number; the port's players are numbers, the user object's or 0 [I].
     sessionMgr->on("add_local_user", [&ui](std::vector<Value>& a) {
-        const int n = !a.empty() && a[0].isNumber() ? a[0].integerValue() : 0;
-        std::vector<Value> args{Value::integer(std::clamp(n, 0, 3))};
-        return ui.interp().send("session_mgr", "add_local_player", args);
+        int n = !a.empty() && a[0].isNumber() ? a[0].integerValue() : 0;
+        if (!a.empty() && a[0].type == Value::Type::Object) n = ui.interp().send(a[0].object, "player_num", {}, false).integerValue();
+        n = std::clamp(n, 0, 3);
+        std::vector<Value> args{Value::integer(n)};
+        const Value r = ui.interp().send("session_mgr", "add_local_player", args);
+        // Card C8: outside a band lobby (RB2's solo quickplay, main.dta
+        // solo.btn) the one player takes the slot of its controller's kind
+        // (the gamepad menu's: guitar slot 0, drums 1, mic 2;
+        // COOP_SLOTS_ORDER), so seldiff.dta shows a drummer or a singer its
+        // difficulties, not GUITAR / BASS [I: RB2's slot assignment not read].
+        Session& s = ui.session();
+        if (!s.lobby) {
+            Session::PlayerCfg& pc = s.players[0];
+            pc.controllerType = ui.host().controllerType(n);
+            static const int kSlotOf[3] = {1, 0, 2};  // kControllerDrum 0, Guitar 1, Vocals 2
+            pc.slot = kSlotOf[std::clamp(pc.controllerType, 0, 2)];
+        }
+        return r;
     });
     // RB2: the leader's number and user (BandUser: the port's player config) [I: player 0 unless set].
     sessionMgr->on("get_leader_num", [&ui](std::vector<Value>&) {

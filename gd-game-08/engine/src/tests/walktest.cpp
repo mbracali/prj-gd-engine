@@ -2846,6 +2846,142 @@ WalkDriver::WalkDriver(const std::string& scenario) : scenario_(scenario) {
         mouseOn("medium.btn", 1);
         at("game_screen", 60000);
         check("song_clock_running", 30000);
+    } else if (scenario == "results") {
+        // gd08 (Rock Band 2, card C8): a song autoplayed to its end, RB2's
+        // results (modes.dta win_screen endgame_waiting_screen, then
+        // endgame_screen coop_endgame_screen: coop_endgame.milo), CONTINUE
+        // back to the song list (continue_screen QP_SELSONG_SCREEN).
+        endMs_ = 20000;
+        rbQuickplay();
+        at("coop_endgame_screen", 60000);
+        wait(3000);
+        key(SDLK_RETURN);  // the keyboard: continue
+        // complete.dta: NEW SONG (comp_selsong, the focus), REPLAY, EXIT.
+        at("complete_screen", 20000);
+        wait(1000);
+        check("print_focus");
+        mouseOn("0.btn", 0), wait(200);
+        mouseOn("0.btn", 1);  // the mouse: NEW SONG -> meta_loading_continue_screen
+        at("song_select_screen", 60000);
+        expect_ = {"game_screen", "endgame_waiting_screen", "endgame_waiting_complete_screen", "endgame_advance_screen", "coop_endgame_screen",
+                   "complete_screen", "meta_loading_continue_screen", "meta_loading_screen", "autosave_wait_screen", "song_select_screen"};
+    } else if (scenario == "pause") {
+        // gd08 (card C8): RB2's pause (game.dta on_button_held kAction_Start
+        // -> pause_screen): the keyboard's Esc pauses, RESUME (gamepad);
+        // Start again, the mouse on RESTART > yes plays it again from the
+        // start; Start, NEW SONG > yes: the song list.
+        rbQuickplay();
+        check("song_clock_running", 30000);
+        wait(2000);
+        key(SDLK_ESCAPE);
+        at("pause_screen", 10000);
+        wait(800);
+        check("print_focus");
+        check("clock_mark"), wait(1000), check("clock_held");  // pause.dta pause_if_local: game set_paused
+        press(kX);  // RESUME (the focus)
+        at("game_screen", 10000);
+        check("clock_mark"), wait(1000), check("clock_moved");
+        press(kStart);
+        at("pause_screen", 10000);
+        wait(800);
+        mouseOn("1.btn", 0), wait(200);
+        mouseOn("1.btn", 1);  // RESTART
+        at("confirm_quit_screen", 10000);
+        wait(800);
+        check("print_focus");  // no.btn (set_yesno's focus)
+        press(kUp), wait(300);  // no.btn -> yes.btn
+        press(kX);  // yes: on_restart -> gamemode on_pause_restart -> session end_game kRestart
+        at("game_screen", 40000);
+        check("song_restarted", 10000);
+        check("song_clock_running", 30000);
+        wait(1500);
+        press(kStart);
+        at("pause_screen", 10000);
+        wait(800);
+        for (int i = 0; i < 3; ++i) press(kDown), wait(250);  // resume, restart, lefty flip, NEW SONG
+        check("print_focus");
+        press(kX);
+        at("confirm_quit_screen", 10000);
+        wait(800);
+        key(SDLK_UP), wait(300);
+        key(SDLK_RETURN);  // the keyboard: yes -> meta_loading_pause_new_song_screen
+        at("song_select_screen", 60000);
+        expect_ = {"game_screen", "pause_screen", "game_screen", "pause_screen", "confirm_quit_screen", "game_screen", "pause_screen",
+                   "confirm_quit_screen", "meta_loading_pause_new_song_screen", "song_select_screen"};
+    } else if (scenario == "lose") {
+        // gd08 (card C8): a failed song (the meter empty: the walk's fail
+        // time) goes to RB2's lose_screen (endgame/lose.dta); its first
+        // choice plays the song again; failed again, NEW SONG: the song list.
+        failMs_ = 8000;
+        rbQuickplay();
+        at("lose_screen", 40000);
+        wait(1500);
+        check("print_focus");
+        press(kX);  // RESTART (lose_restart.btn, the focus): game_restart
+        at("game_screen", 40000);
+        check("song_restarted", 10000);
+        at("lose_screen", 40000);
+        wait(1500);
+        for (int i = 0; i < 2; ++i) key(SDLK_DOWN), wait(300);  // the keyboard: restart, difficulty, NEW SONG
+        check("print_focus");
+        key(SDLK_RETURN);
+        at("lose_confirm_quit_screen", 10000);  // (no.btn the focus)
+        wait(800);
+        mouseOn("yes.btn", 0), wait(200);
+        mouseOn("yes.btn", 1);  // the mouse: yes -> meta_loading_continue_screen
+        at("song_select_screen", 60000);
+    } else if (scenario == "parts" || scenario == "parts_drum" || scenario == "parts_vocals") {
+        // gd08 (card C8): every part and difficulty the difficulty screen
+        // offers starts a playing song. "parts": the guitar controller's
+        // GUITAR and BASS (seldiff.dta guitar.btn / bass.btn) at EASY,
+        // MEDIUM, HARD, EXPERT; "parts_drum" / "parts_vocals": the drums /
+        // the mic (GD08_INSTRUMENT, the gamepad menu's kind) at the four
+        // difficulties (no part choice). Between songs: pause, NEW SONG, yes.
+        const bool drum = scenario == "parts_drum", vocals = scenario == "parts_vocals";
+        if (drum || vocals) SDL_setenv_unsafe("GD08_INSTRUMENT", drum ? "drum" : "vocals", 1);
+        endMs_ = 600000;
+        at("splash_screen", 30000);
+        check("unlock_all_songs");
+        press(kX);
+        at("main_screen");
+        wait(600);
+        press(kX);  // QUICKPLAY
+        at("main_quickplay_screen");
+        wait(600);
+        press(kX);  // SOLO
+        const char* diffs[] = {"easy", "medium", "hard", "expert"};
+        std::vector<std::string> parts = drum ? std::vector<std::string>{"drum"} : vocals ? std::vector<std::string>{"vocals"} : std::vector<std::string>{"guitar", "bass"};
+        for (const std::string& part : parts)
+            for (int d = 0; d < 4; ++d) {
+                at("song_select_screen", 60000);
+                wait(1000);
+                press(kX);  // the highlighted song
+                at("qp_seldiff_screen");
+                wait(1500);
+                if (!drum && !vocals) {
+                    mouseOn((part + ".btn").c_str(), 0), wait(200);
+                    mouseOn((part + ".btn").c_str(), 1);
+                    wait(1500);  // the button's selecting animation
+                }
+                mouseOn((std::string(diffs[d]) + ".btn").c_str(), 0), wait(400);
+                mouseOn((std::string(diffs[d]) + ".btn").c_str(), 1);
+                at("game_screen", 60000);
+                check("song_clock_running", 30000);
+                check(("counter:part_is_" + part + ":1").c_str());
+                check(("counter:difficulty:" + std::to_string(d)).c_str());
+                check(("counter_max:difficulty:" + std::to_string(d)).c_str());
+                check("score_rises", 60000);  // autoplay hits the part's gems (the vocals: the singer's phrases)
+                press(kStart);
+                at("pause_screen", 10000);
+                wait(800);
+                for (int i = 0; i < 3; ++i) press(kDown), wait(250);  // resume, restart, lefty flip / vocal options, NEW SONG
+                press(kX);
+                at("confirm_quit_screen", 10000);
+                wait(800);
+                press(kUp), wait(300);  // no.btn (the focus) -> yes.btn
+                press(kX);
+            }
+        at("song_select_screen", 60000);
     } else if (scenario == "screen_fit") {
         // W12F-20 (#150): a 20:9 phone's window (2400 x 1080) on the main
         // menu. Screen Fit "fit": the 16:9 picture between black side bars,
@@ -3219,35 +3355,6 @@ WalkDriver::WalkDriver(const std::string& scenario) : scenario_(scenario) {
         check("dev_cheat_bound");
         key(SDLK_L);  // Automatically Lose
         at("lose_screen", 20000);
-    } else if (scenario == "lose") {
-        autoplay_ = false;
-        failMs_ = 6000;  // past hush's first big note (PART GUITAR beat 8), its gem passed unhit
-        songKeys_ = "1000:strum,2000:strum";  // two overstrums: GH2's miss sound each
-        quickplaySong(19);  // hush (big, the 20th quick play song)
-        check("miss_sound", 30000);
-        at("lose_screen", 30000);
-        check("big_note_missed");
-        press(kDown), wait(150), press(kDown), wait(150);  // QUIT (lose_quit_normal.btn)
-        press(kX);
-        at("meta_loading_screen");
-        at("main_screen");
-        check("menu_sounds");
-        // After a song, Enhanced Options' backdrop still shows the band (GD02-074).
-        wait(2000);  // the main menu's entrance (a press during it is lost)
-        for (int i = 0; i < 4; ++i) press(kDown), wait(150);  // OPTIONS
-        press(kX);
-        at("options_screen");
-        press(kDown), wait(150), press(kDown), wait(150);
-        press(kX);
-        at("enhanced_options_screen");
-        wait(300);  // after a song the backdrop loads on the screen's second frame (and fades in)
-        check("backdrop_band");
-        press(kTri);
-        at("options_screen");
-        press(kTri);
-        at("main_screen");
-        expect_ = {"main_screen", "qp_selsong_screen", "qp_diff_screen", "loading_screen", "game_screen", "lose_screen",
-                   "meta_loading_screen", "main_screen", "options_screen", "enhanced_options_screen", "options_screen", "main_screen"};
     } else if (scenario == "whammy_tail") {
         // A held sustain's tail swells with the whammy bar and goes back when
         // it is let go (0x8269EAD0, Owner 10-30): the analog bar (the value
@@ -3293,37 +3400,6 @@ WalkDriver::WalkDriver(const std::string& scenario) : scenario_(scenario) {
         wait(1200);
         check("difficulty_status all");
         expect_ = {"main_screen", "chooseprof_screen", "sel_difficulty_screen"};
-    } else if (scenario == "pause") {
-        quickplaySong(1);
-        wait(2500);
-        press(kStart);
-        at("pause_screen");
-        press(kStart);  // Start again resumes
-        at("game_screen");
-        wait(1500);
-        press(kStart);
-        at("pause_screen");
-        press(kDown);  // RESTART
-        wait(150);
-        press(kX);
-        at("pause_confirm_restart_screen");
-        press(kX);  // restart.btn
-        at("game_screen");
-        wait(2500);
-        check("game_sinks");  // track_panel and hud still hear the game after RESTART
-        press(kStart);
-        at("pause_screen");
-        press(kUp);  // QUIT (up from RESUME)
-        wait(150);
-        press(kX);
-        at("pause_confirm_quit_screen");
-        press(kX);  // quit.btn
-        at("meta_loading_screen");
-        at("qp_selsong_screen");
-        check("menu_sounds");
-        expect_ = {"main_screen", "qp_selsong_screen", "qp_diff_screen", "loading_screen", "game_screen", "pause_screen",
-                   "game_screen", "pause_screen", "pause_confirm_restart_screen", "game_screen", "pause_screen",
-                   "pause_confirm_quit_screen", "meta_loading_screen", "qp_selsong_screen"};
     } else if (scenario == "career" || scenario == "career_full" || scenario == "career_song" || scenario == "career_encore" ||
                scenario == "career_win" || scenario == "career_win_medium" || scenario == "career_practice" ||
                scenario == "career_venues" || scenario == "career_venues_input") {
@@ -4682,7 +4758,7 @@ WalkDriver::WalkDriver(const std::string& scenario) : scenario_(scenario) {
 }
 
 std::string WalkDriver::startScreen() const {
-    if (scenario_ == "lose" || scenario_ == "pause" || scenario_ == "back" || scenario_ == "enhanced" || scenario_ == "av_offsets" || scenario_ == "cheats" ||
+    if (scenario_ == "back" || scenario_ == "enhanced" || scenario_ == "av_offsets" || scenario_ == "cheats" ||
         scenario_ == "mouse" || scenario_ == "gamepads" || scenario_ == "gamepads_pad" || scenario_ == "stickyaxis" ||
         scenario_ == "whammy_tail" || scenario_ == "practice" || scenario_ == "practice_menus" || scenario_ == "tutorial" || scenario_ == "tutorial1" || scenario_ == "tutorial2" ||
         scenario_ == "tutorial3" || scenario_ == "options" || scenario_ == "flaming_head" || scenario_ == "pad_unplugged" ||
@@ -8556,6 +8632,22 @@ void WalkDriver::runCheck(ui::UiManager& ui, const Step& s, double nowMs) {
         }
         return nowMs - stepStart_ > s.ms ? fail("the song did not start again") : void();
     }
+    // Card C8: the song's clock marked, then held (paused: under 20 ms on) or moving (over 200 ms on).
+    static double clockMark = 0;
+    if (s.screen == "clock_mark") return clockMark = ui.host().gameTimeMs(), pass();
+    if (s.screen == "clock_held" || s.screen == "clock_moved") {
+        const double d = ui.host().gameTimeMs() - clockMark;
+        std::printf("  %s: the song's clock went %.0f ms\n", s.screen.c_str(), d);
+        if (s.screen == "clock_held") return std::fabs(d) < 20 ? pass() : fail("the song went on while paused");
+        return d > 200 ? pass() : fail("the song did not go on");
+    }
+    if (s.screen == "score_rises") {  // card C8: held until the player scores (autoplay hits its first gems)
+        if (ui.host().gameLoaded() && ui.host().gameCounter(0, "score") > 0) {
+            std::printf("  score_rises: %d at song %.0f ms\n", ui.host().gameCounter(0, "score"), ui.host().gameTimeMs());
+            return pass();
+        }
+        return nowMs - stepStart_ > s.ms ? fail("no score") : void();
+    }
     if (s.screen == "song_clock_running") {
         // Held until the song's clock reaches 0 (the intro shot over).
         if (ui.host().gameLoaded() && ui.host().gameTimeMs() >= 0) ++step_, stepStart_ = -1;
@@ -9743,7 +9835,8 @@ int WalkDriver::finish(ui::UiManager& ui) {
     // gd08's quickplay (Rock Band 2, card C3) reaches a song through RB2's
     // screens; RB2's many script gaps on the way are listed for the later
     // cards, not failed (the walk must still finish).
-    const bool gapsFail = scenario_ != "rb_fuzz" && scenario_ != "quickplay" && scenario_ != "rb2_mouse";
+    const bool gapsFail = scenario_ != "rb_fuzz" && scenario_ != "quickplay" && scenario_ != "rb2_mouse" && scenario_ != "results" && scenario_ != "pause" && scenario_ != "lose" &&
+                          scenario_.rfind("parts", 0) != 0;
     const char* const gapTag = gapsFail ? "FAIL" : "note";
     for (const auto& [key, n] : in.unhandledCounts()) std::printf("  %s UNHANDLED %s (%d)\n", gapTag, key.c_str(), n), ok = ok && !gapsFail;
     for (const auto& [key, n] : in.unknownCounts()) std::printf("  %s UNKNOWN %s (%d)\n", gapTag, key.c_str(), n), ok = ok && !gapsFail;

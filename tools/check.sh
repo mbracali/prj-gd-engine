@@ -140,6 +140,20 @@ elif [ $rc = 1 ] && [ -n "$stutter" ] && ! grep -q 'walktest quickplay: FAILED' 
 else row walk:quickplay FAIL $secs "exit $rc: $(grep -m1 -o 'walktest quickplay: FAILED.*' "$logs/walk-quickplay.log" | cut -c1-120)"; fi
 fi
 
+# 4b. gd08 only: song end > results > complete > back to the song list (pause/lose walks stay manual: time budget)
+if [ "$g" = 08 ] && [ -z "$walk_skip" ]; then
+t0=$SECONDS
+rm -rf "$logs/save-results"; : >"$logs/walk-results.log"
+if ! "$root/tools/memguard.sh" check >/dev/null 2>&1; then rc=99; else
+headless "$walk_secs" "$logs/walk-results.log" "$logs/save-results" --walktest results; rc=$?; fi
+secs=$((SECONDS - t0))
+if [ $rc = 99 ]; then row walk:results FAIL 0 "memguard STOP/low RAM, not run"
+elif [ $rc = 0 ]; then row walk:results PASS $secs ""
+elif [ $rc = 124 ] || [ $rc = 137 ]; then row walk:results FAIL $secs "timeout ${walk_secs}s"
+elif [ $rc -gt 128 ]; then row walk:results FAIL $secs "crash (signal $((rc - 128)))"
+else row walk:results FAIL $secs "exit $rc: $(grep -m1 -o 'walktest results: FAILED.*' "$logs/walk-results.log" | cut -c1-120)"; fi
+fi
+
 # 5. recorded sessions (tapes)
 tapes="$HOME/.local/share/gd-engine/tapes/gd$g"
 if [ -d "$tapes" ] && [ -n "$(ls -A "$tapes" 2>/dev/null)" ] && "$bin" --help 2>&1 | grep -q -- '--replay'; then

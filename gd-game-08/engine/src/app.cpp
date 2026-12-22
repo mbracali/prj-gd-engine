@@ -3482,6 +3482,9 @@ int App::gameCounter(int player, const std::string& key) const {
     if (key == "coda_pot") return rbBonus_ ? rbBonus_->codaPot() : 0;
     if (key == "stars") return player_ ? rbStars(player_.get()) : 0;
     if (key == "part_drum") return parts_[0] == "drum" ? 1 : 0;
+    // Card C8's part walks: the part and difficulty the song was loaded with.
+    if (key.rfind("part_is_", 0) == 0) return player_ && parts_[0] == key.substr(8) ? 1 : 0;
+    if (key == "difficulty") return player_ ? difficulties_[0] : -1;
     const int p = std::clamp(player, 0, 1);
     if (key == "sp_phrases") return spPhrases_[p];
     if (key == "sp_started") return spStarted_[p];

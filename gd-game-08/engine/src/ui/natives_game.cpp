@@ -67,6 +67,26 @@ bool padPresent(UiManager& ui, int pad) {
 
 const char* instrumentOf(int controllerType) { return controllerType == 0 ? "drum" : controllerType == 2 ? "vocals" : "guitar"; }
 
+// RB2's BandUser get_gameplay_options (pause.dta lefty_flip, the vocal
+// style): the lefty flag is the options object's per player (so the game
+// applies it as the options screen's) [I: GameplayOptions not read].
+class GameplayOptionsObj : public ScriptObject {
+public:
+    GameplayOptionsObj(int index) : ScriptObject("gameplay_options" + std::to_string(index), "GameplayOptions"), i_(index) {}
+    bool handleNative(Interp& in, const std::string& msg, std::vector<Value>& args, Value& r) override {
+        r = Value::integer(0);
+        if (msg == "get_lefty") return r = in.send("options", "get_lefty", {Value::integer(i_)}, false), true;
+        if (msg == "set_lefty") return in.send("options", "set_lefty", {Value::integer(i_), Value::integer(!args.empty() && args[0].truthy() ? 1 : 0)}, false), true;
+        if (msg == "get_vocal_style") return r = Value::integer(vocalStyle_), true;
+        if (msg == "set_vocal_style") return vocalStyle_ = intArg(args, 0), true;
+        return false;
+    }
+
+private:
+    int i_;
+    int vocalStyle_ = 0;
+};
+
 // {game get_player_config n}: the character, guitar, difficulty a player chose.
 class PlayerConfigObj : public ScriptObject {
 public:
@@ -149,12 +169,14 @@ public:
             return true;
         }
         if (msg == "intro_name") return r = Value::string(i_ == 0 ? "PLAYER 1" : "PLAYER " + std::to_string(i_ + 1)), true;
+        if (msg == "get_gameplay_options") return r = Value::obj(&options_), true;
         return false;
     }
 
 private:
     UiManager& ui_;
     int i_;
+    GameplayOptionsObj options_{i_};
     bool ready_ = false;  // RB: the difficulty is chosen (seldiff.dta set_ready) [I: kept here, not in the session]
     Value uiWaiting_ = Value::integer(0);
 };
@@ -966,7 +988,7 @@ private:
         // After the pause (pause.dta resume): the watcher's input back on, the
         // vocal style re-read; the port's watcher never stops taking input,
         // the vocals are not in the game yet (D7) [I].
-        if (msg == "enable_swings" || msg == "update_vocal_style") return true;
+        if (msg == "enable_swings" || msg == "update_vocal_style" || msg == "update_lefty_flip") return true;
         if (msg == "stats_finalized") return r = Value::integer(1), true;
         if (msg == "notes_hit") return r = Value::integer(p ? p->notesHit() : 0), true;
         if (msg == "notes_hit_fraction") return r = Value::real(p && gems > 0 ? float(p->notesHit()) / float(gems) : 0.0f), true;
@@ -983,6 +1005,8 @@ private:
         if (msg == "current_streak") return r = Value::integer(p ? p->streak() : 0), true;
         if (msg == "gems_hit") return r = Value::integer(p ? p->notesHit() : 0), true;
         if (msg == "gems_passed") return r = Value::integer(p ? p->gemsPassed() : 0), true;
+        // RB2 lose.dta: how far the song got (its section on the lose screen) [I].
+        if (msg == "progress_ms") return r = Value::real(float(ui_.host().gameTimeMs())), true;
         if (msg == "percent_complete") {
             const float dur = ui_.host().songDurationMs();
             const double t = ui_.host().gameTimeMs();
@@ -1316,6 +1340,20 @@ public:
             return true;
         }
         if (msg == "shuttle_active") return true;
+        // {beatmatch get_section_at_ms ms} (endgame/lose.dta song_section.lbl
+        // text_token): the practice section the ms falls in, '' before the
+        // first [I: the native is not read; the sections as section_provider's].
+        if (msg == "get_section_at_ms") {
+            const Session& s = ui_.session();
+            const std::vector<std::string> inst = songInstruments(ui_, s.song);
+            const int t = s.players[0].track;
+            UiHost::Section full;
+            const float ms = args.empty() ? 0.0f : args[0].number();
+            std::string name;
+            for (const UiHost::Section& sec : ui_.host().songSections(s.song, t >= 0 && t < int(inst.size()) ? inst[size_t(t)] : "guitar", s.players[0].difficulty, full))
+                if (ms >= sec.startMs) name = sec.name;
+            return r = Value::symbol(name), true;
+        }
         return false;
     }
 

@@ -327,7 +327,7 @@ public:
     bool handleNative(Interp&, const std::string& msg, std::vector<Value>& args, Value& r) override {
         r = Value::integer(0);
         if (msg == "set_song" || msg == "set_any_song") {
-            if (msg == "set_song" && !args.empty()) ui_.session().song = argStr(args, 0);
+            if (msg == "set_song" && !args.empty()) ui_.session().song = argStr(args, 0), completed_ = false;
             return true;
         }
         if (msg == "song") return r = Value::symbol(ui_.session().song), true;
@@ -338,11 +338,27 @@ public:
         if (msg == "next_any_index") return true;  // 0: no setlist [I]
         if (msg == "song_select_user") return true;  // none: the leader is local [I]
         if (msg == "reset_songs" || msg == "finalize_setlist" || msg == "set_song_select_sync" || msg == "sync_now") return true;
+        // Card C8: the one-song setlist is its first and last song (modes.dta
+        // endgame_screen: is_last_song -> coop_endgame_screen, else
+        // nextsong_screen) and, once played, complete; the song just played
+        // is the completed one (endgame_helpers.dta set_results heading) [I].
+        if (msg == "is_last_song" || msg == "is_first_song" || msg == "has_sync_permission") return r = Value::integer(1), true;
+        if (msg == "complete_song") return completed_ = true, true;
+        if (msg == "is_set_complete") return r = Value::integer(completed_ ? 1 : 0), true;
+        if (msg == "num_completed") return r = Value::integer(completed_ ? 1 : 0), true;
+        if (msg == "completed_song") return r = Value::symbol(ui_.session().song), true;
+        if (msg == "restart" || msg == "revert_song_selection") return completed_ = false, true;
+        if (msg == "advance_song" || msg == "advance_song_select_user") return true;
+        // No part forced (seldiff.dta limit_track), no lowest difficulty [I].
+        if (msg == "required_part") return r = Value::symbol(""), true;
+        if (msg == "min_difficulty_select") return true;
+        if (msg == "is_winning") return r = Value::integer(1), true;
         return false;
     }
 
 private:
     UiManager& ui_;
+    bool completed_ = false;
 };
 
 }  // namespace

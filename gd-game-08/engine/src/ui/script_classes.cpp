@@ -945,6 +945,14 @@ void PanelObj::pollSelect() {
     selecting.clear();
     applyStates();
     if (up && ui.current() && ui.current()->hasPanel(this)) ui.route("component_select", {Value::obj(componentByKey(name))});
+    // RB2 (macros.dta SELECT_DONE_MSG: component_select_done) [C data]: its
+    // scripts act on some selections once the selecting is done (pause.dta
+    // confirm_quit_screen: RESTART's yes). The port sends it right after
+    // component_select [I: RB2's frame counts are not read]. RB2's GamePanel
+    // is the one with on_button_held.
+    const ScriptObject* g = ui.interp().findObject("game");
+    if (g && g->handler("on_button_held") && !g->handler("on_pause") && up && ui.current() && ui.current()->hasPanel(this))
+        ui.route("component_select_done", {Value::obj(componentByKey(name))});
 }
 
 bool PanelObj::buttonDown(int button, int player) {
@@ -1019,7 +1027,18 @@ bool PanelObj::mouse(float x, float y, bool click) {
             press(kPad_X);
             return true;
         }
-        if (focus != name) {
+        // RB2's difficulty screen (card C8): a player's slot keeps its own
+        // focus in its directory (slot<N>); the pad's presses act on it, so
+        // the pointer moves that focus (the slot's FOCUS_MSG sets the
+        // difficulty, seldiff.dta diff_select). Before, the click selected
+        // the slot's old focus: EASY clicked, MEDIUM played.
+        std::string slotScope;
+        for (auto& sl : ui.playerSlots())
+            if (slotScope.empty() && &sl->panel() == this && !sl->scope().empty() && sl->playerNum() == 0 && scopedComponent(sl->scope(), name))
+                slotScope = sl->scope();
+        if (!slotScope.empty()) {
+            if (scopeFocus[slotScope] != name) setScopeFocus(slotScope, name, true), ui.updateHelpbar();
+        } else if (focus != name) {
             setFocus(name, true);
             ui.updateHelpbar();
         }

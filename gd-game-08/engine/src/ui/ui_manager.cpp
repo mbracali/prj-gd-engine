@@ -1601,6 +1601,16 @@ void UiManager::routeButton(int button, int player) {
             callScript(g, "on_pause", {Value::integer(player)});
             return;
         }
+    // RB2: GamePanel is a held-button panel: (held_buttons (kAction_Start
+    // 0.1)) calls its on_button_held ($user_num $user $raw_button $action
+    // $pad_num), which pushes the mode's pause_screen (ui/gen/game.dta) [C
+    // data]. The port calls it on the press: a tap pauses [I: the 0.1 s hold
+    // is not timed].
+    if (button == kPad_Start)
+        if (ScriptObject* g = interp_.findObject("game"); g && !g->handler("on_pause") && g->handler("on_button_held") && s->name() == "game_screen") {
+            callScript(g, "on_button_held", args);
+            return;
+        }
     // RB: the player's slot (its state's BUTTON_DOWN_MSG, then the type's).
     if (slots_.size() == 1 && !slots_.front()->dispatch("button_down", args).isUnhandled()) {
         checkSlotsReady();
