@@ -486,6 +486,9 @@ public:
     uint32_t panelRev = 0;  // PanelDir revision (RB 4, RB2 7)
     ObjectDirData objectDir;
     bool hasRnd = false, hasPanel = false, hasTrack = false, hasGHTrack = false;
+    // RB2's GemTrackDir (own record): the gem widget names; its part.
+    std::vector<std::string> gemTrackWidgets;
+    std::string gemTrackPart;
     RndDirData rnd;
     PanelDirData panel;
     TrackDirData track;

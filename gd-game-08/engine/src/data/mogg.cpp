@@ -31,9 +31,12 @@ MoggHeader parseMoggHeader(const uint8_t* data, size_t size, bool checkOgg) {
     r.u32le();  // map version (14)
     r.u32le();  // map interval (20000)
     h.mapEntries = r.u32le();
-    if (h.version != 10 && h.version != 11)
+    if (h.version != 10 && h.version != 11 && h.version != 12)
         throw std::runtime_error("mogg version " + std::to_string(h.version) + ": not a mogg this game reads");
-    const uint64_t extra = h.version == 11 ? 16 : 0;
+    // Version 12 (every RB2 song mogg, 84 of 84) [C data: all 84 headers]:
+    // 72 bytes after the map, not 16 (the 16-byte counter, then two u64,
+    // a 32-byte block and a u64 0..10).
+    const uint64_t extra = h.version == 11 ? 16 : h.version == 12 ? 72 : 0;
     if (uint64_t(20) + 8 * uint64_t(h.mapEntries) + extra != h.oggOffset)
         throw std::runtime_error("mogg map size does not match its Ogg offset");
     if (checkOgg && h.version == 10 && size >= uint64_t(h.oggOffset) + 4 && std::memcmp(data + h.oggOffset, "OggS", 4) != 0)
@@ -41,11 +44,20 @@ MoggHeader parseMoggHeader(const uint8_t* data, size_t size, bool checkOgg) {
     return h;
 }
 
+uint64_t moggMapLengthSamples(const uint8_t* data, size_t size) {
+    if (size < 20) return 0;
+    ByteReader r(data, size);
+    r.u32le(), r.u32le(), r.u32le();
+    const uint32_t interval = r.u32le(), entries = r.u32le();
+    return uint64_t(interval) * entries;
+}
+
 // Counter mode as the game runs it [C data: every song decodes to its last
 // Ogg page]: keystream block i = AES(nonce + i), the 128-bit counter added
 // to little-endian (its first byte is the lowest).
 void decryptMogg(uint8_t* data, size_t size) {
     MoggHeader h = parseMoggHeader(data, size, false);
+    if (h.version == 12) throw MoggCipherUnknown();
     if (h.version != 11) return;
     if (size < h.oggOffset) throw std::runtime_error("mogg header longer than the bytes read");
     const Aes128 aes(kMoggKey);

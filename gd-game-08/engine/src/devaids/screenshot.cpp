@@ -12,11 +12,13 @@
 
 namespace {
 
-// GD08_SCREENSHOT_AT's song times ("15000" or "15000,15100,...").
+// GD08_SCREENSHOT_AT's song times ("15000" or "15000,15100,..."; the menus'
+// "s15000" song-time form reads the same here, where every time is song time).
 std::vector<double> shotTimes() {
     std::vector<double> v;
     const char* at = SDL_getenv("GD08_SCREENSHOT_AT");
     for (const char* p = at; p && *p;) {
+        if (*p == 's') ++p;
         char* end = nullptr;
         const double t = std::strtod(p, &end);
         if (end == p) break;

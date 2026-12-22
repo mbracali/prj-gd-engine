@@ -930,7 +930,7 @@ bool isHudDirClass(const std::string& cls) {
 }  // namespace
 
 bool isDirClass(const std::string& cls) {
-    return cls == "ObjectDir" || cls == "RndDir" || cls == "PanelDir" || cls == "GHTrackDir" || cls == "TrackDir" || cls == "WorldDir" ||
+    return cls == "ObjectDir" || cls == "RndDir" || cls == "PanelDir" || cls == "GHTrackDir" || cls == "TrackDir" || cls == "GemTrackDir" || cls == "WorldDir" ||
            cls == "WorldInstance" || isHudDirClass(cls);
 }
 
@@ -959,6 +959,33 @@ std::unique_ptr<DirObj> decodeDir(const std::string& cls, const std::string& nam
         d->hasGHTrack = true;
         expectVersion(in.u32(), kTrackDirRev, "TrackDir");
     }
+    if (cls == "GemTrackDir") {
+        // Rock Band 2's track (track/tracksystem.milo, the guitar / bass /
+        // drum proxies of trackpanel.milo): GemTrackDir rev 3, then TrackDir's
+        // chain as RB's [C data: the 6 own and 5 proxy records of the disc
+        // end at their end marker so; names I]. Own records: u32 1, u32 0,
+        // 15 names (surface mesh/mat, env, cam, triggers, groups), the gem
+        // widget list, 12 names (mash anims, fill triggers), f32 2.25, f32
+        // -34, u32, u8, the part ("drum"), 2 names (meters), 4 names, 5
+        // triggers (retract, reset, star_deploy, star_stop_deploy, intro).
+        // Proxies: u32 1, u32 0, f32, u32, u8, the part, 4 names.
+        expectVersion(d->version, 3, "GemTrackDir");
+        in.u32(), in.u32();
+        if (own) {
+            for (int i = 0; i < 15; ++i) in.str();
+            d->gemTrackWidgets = in.strList();
+            for (int i = 0; i < 12; ++i) in.str();
+        }
+        in.f();
+        if (own) in.f();
+        in.u32(), in.u8();
+        d->gemTrackPart = in.str();
+        if (own) in.str(), in.str();
+        for (int i = 0; i < 4; ++i) in.str();
+        if (own)
+            for (int i = 0; i < 5; ++i) in.str();
+        expectVersion(in.u32(), kTrackDirRev, "TrackDir");
+    }
     if (cls == "TrackDir") expectVersion(d->version, kTrackDirRev, "TrackDir");  // RB's track: TrackDir itself
     // RB's WorldInstance v0 (PreLoad RB 0x822CC990, PostLoad RB 0x822CDF98)
     // [C]: the shared directory's file, then a whole RndDir record (the
@@ -977,7 +1004,7 @@ std::unique_ptr<DirObj> decodeDir(const std::string& cls, const std::string& nam
         d->hasWorld = true;
     }
     if (isHudDirClass(cls)) hudPre(in, *d, own);
-    if (cls == "GHTrackDir" || cls == "TrackDir" || cls == "PanelDir" || cls == "WorldDir") {
+    if (cls == "GHTrackDir" || cls == "TrackDir" || cls == "GemTrackDir" || cls == "PanelDir" || cls == "WorldDir") {
         const uint32_t pv = cls == "PanelDir" ? d->version : in.u32();
         if (pv != 7) expectVersion(pv, kPanelDirRev, "PanelDir");
         d->panelRev = pv;
@@ -994,7 +1021,7 @@ std::unique_ptr<DirObj> decodeDir(const std::string& cls, const std::string& nam
     const auto& od = d->objectDir;
     if (!own && (od.inlineProxy == 1 || od.inlineProxy == 2) && !od.proxyFile.empty()) in.seek(inlineDir(in.pos()));
     // PostLoad chain, base class first.
-    if (cls == "GHTrackDir" || cls == "TrackDir") trackDirPost(in, *d);
+    if (cls == "GHTrackDir" || cls == "TrackDir" || cls == "GemTrackDir") trackDirPost(in, *d);
     else if (cls == "PanelDir") panelDirPost(in, *d);
     else if (cls == "WorldDir") worldDirPost(in, *d);
     else if (cls == "RndDir" || cls == "WorldInstance" || isHudDirClass(cls)) rndDirPost(in, *d);

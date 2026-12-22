@@ -1351,7 +1351,7 @@ bool App::loadSong(const SongInfo& info, int difficulty, bool autoplay, float ba
             pendingStream_ = loadForeignAudio(foreignLib_, info);
             if (!pendingStream_) throw std::runtime_error("foreign song audio could not be opened");
         } else {
-            pendingStream_ = std::make_unique<VorbisStream>(data_->read(audio.moggPath));
+            pendingStream_ = openSongMogg(data_->read(audio.moggPath), int(audio.pans.size()), info.id);
         }
         // Face-off players own the face-off sections' gems: the parser fills
         // player_mask only with separate_parts and two players (0x823450B0)
@@ -1408,7 +1408,7 @@ bool App::loadSong(const SongInfo& info, int difficulty, bool autoplay, float ba
         if (part0 == Part::Bass) player_->setBassRanges(song_->bassRanges);
         player_->setForgivingHopos(enhancedValue("hopo_mode") == "forgiving");
         player_->setEasyChords(enhancedValue("easy_chords") == "on" && part0 != Part::Drums);  // guitar and bass only
-        bot_ = autoplay ? std::make_unique<Autoplay>(player_->chart(), faceOff ? 0 : -1) : nullptr;
+        bot_ = autoplay ? std::make_unique<Autoplay>(player_->chart(), faceOff ? 0 : -1, true, player_->drumMode()) : nullptr;
         vocal_.reset(), mic_.reset();
         rbBonus_ = part0 != Part::Vocals ? std::make_unique<RbBonus>(*song_, part0, static_cast<Difficulty>(difficulties_[0]), rules_) : nullptr;
         seats_.clear();
@@ -1449,7 +1449,7 @@ bool App::loadSong(const SongInfo& info, int difficulty, bool autoplay, float ba
             player2_->setForgivingHopos(enhancedValue("hopo_mode") == "forgiving");
             player2_->setEasyChords(enhancedValue("easy_chords") == "on" && part1 != Part::Drums);  // guitar and bass only
             // Without the menus the second player always autoplays.
-            if (autoplay || !ui_) bot2_ = std::make_unique<Autoplay>(player2_->chart(), faceOff ? 1 : -1);
+            if (autoplay || !ui_) bot2_ = std::make_unique<Autoplay>(player2_->chart(), faceOff ? 1 : -1, true, player2_->drumMode());
             normaliseScores(*player_, *player2_);
             if (coop) {
                 // The band (0x822C9E80): its crowd at the harder difficulty,
@@ -2260,7 +2260,7 @@ void App::makeSeats(bool autoplay) {
                 if (!st.mic->open("sdl3", err, input_.micDevice(m.pad))) st.mic.reset();
             }
         } else {
-            if (bot) st.bot = std::make_unique<Autoplay>(st.player->chart(), -1);
+            if (bot) st.bot = std::make_unique<Autoplay>(st.player->chart(), -1, true, st.player->drumMode());
             st.bonus = std::make_unique<RbBonus>(*song_, part, static_cast<Difficulty>(st.difficulty), rules_);
         }
         if (bot && part == Part::Vocals) st.loud = -2;  // the autoplay sings (updateSeats)

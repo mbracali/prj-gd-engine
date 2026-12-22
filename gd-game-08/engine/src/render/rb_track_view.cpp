@@ -40,11 +40,14 @@ void RbTrackView::load(const GameData& data, scene::MiloLibrary& library, const 
     scene::Milo& panel = library.load("track/gen/trackpanel.milo_xbox");
     scene::Milo* track = nullptr;
     for (const auto& o : panel.root().objects)
-        if (o->cls == "TrackDir" && o->name == part)
+        if ((o->cls == "TrackDir" || o->cls == "GemTrackDir") && o->name == part)
             if ((track = library.proxy(panel, *o))) break;
     if (!track) track = &library.load("track/gen/tracksystem.milo_xbox");
     auto* self = track->root().self ? track->root().self->as<scene::DirObj>() : nullptr;
-    if (!self || !self->hasTrack) throw std::runtime_error("tracksystem: not a TrackDir");
+    if (!self || !self->hasTrack) {
+        const scene::Object* raw = track->root().self.get();
+        throw std::runtime_error("tracksystem: not a TrackDir (" + (raw ? raw->cls + " " + raw->name + ": " + raw->error : std::string("no record")) + ")");
+    }
     track_ = track;
     // The textures the track's materials name (prism_gems.tex ...) are in
     // track/track_shared.milo [C data]; linked for the names [I: how the

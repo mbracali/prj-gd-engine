@@ -19,7 +19,9 @@
 class Autoplay {
 public:
     // `player` >= 0: a face-off player, who plays only the gems it owns.
-    explicit Autoplay(const Chart& chart, int player = -1, bool hammer = true) {
+    // `drums`: a drum chart (Player::drumMode), whose watcher has no 52 ms
+    // strum filter (player.cpp): each gem is struck on its time.
+    explicit Autoplay(const Chart& chart, int player = -1, bool hammer = true, bool drums = false) {
         const auto& gems = chart.gems;
         float lastStrum = -1e9f, prevHit = -1e9f;
         uint32_t held = 0;
@@ -54,7 +56,7 @@ public:
                     if (g.frets & (1u << k)) down(t + 1.5f, k);
                 // Notes closer than the 52 ms strum debounce are strummed a little
                 // late, as a player would, still well inside the hit window.
-                lastStrum = std::max(std::max(g.ms, t + 2), lastStrum + 53);
+                lastStrum = std::max(std::max(g.ms, t + 2), drums ? lastStrum : lastStrum + 53);
                 steps_.push_back({lastStrum, Step::Strum, -1});
                 prevHit = lastStrum;
             }

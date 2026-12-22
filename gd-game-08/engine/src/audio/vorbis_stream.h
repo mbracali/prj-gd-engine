@@ -3,6 +3,7 @@
 #pragma once
 
 #include <cstdint>
+#include <memory>
 #include <string>
 
 #include "audio/audio_source.h"
@@ -37,6 +38,27 @@ private:
     int channels_ = 0, rate_ = 0;
     uint64_t length_ = 0;
 };
+
+// A version 12 mogg (RB2's songs) whose cipher is not known yet (data/mogg.h
+// U-C2-1): silence with the song's channels and its seek map's length, so the
+// song runs on its clock (chart, judging, score) without its sound.
+class SilentMogg final : public AudioSource {
+public:
+    SilentMogg(int channels, int rate, uint64_t frames) : channels_(channels), rate_(rate), length_(frames) {}
+    int channels() const override { return channels_; }
+    int sampleRate() const override { return rate_; }
+    uint64_t lengthFrames() const override { return length_; }
+    int decode(float* const* channelBuffers, int frames) override;
+    bool seek(uint64_t frame) override { pos_ = frame < length_ ? frame : length_; return true; }
+
+private:
+    int channels_, rate_;
+    uint64_t length_, pos_ = 0;
+};
+
+// A song's mogg: its VorbisStream, or for a version 12 mogg a SilentMogg of
+// `channels` (songs.dtb's pans; 2 when 0) logged once per song.
+std::unique_ptr<AudioSource> openSongMogg(Bytes mogg, int channels, const std::string& name);
 
 // Reads only the Vorbis identification header of a .mogg's first bytes:
 // channels and sample rate (for the self-test). Throws on a bad file.

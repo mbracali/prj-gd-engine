@@ -6,8 +6,10 @@
 # selftest (if fast), the headless quickplay walk, and recorded-session replays.
 #
 #   tools/check.sh <game>        game: gd07, 07 or 7 (gd07 and gd08 are wired; others exit 2)
-#                                gd08 (new game, no song playable yet): build, then a headless
-#                                boot to the main menu (Start pressed on the title screen)
+#                                gd08 (new game): build, a headless boot to the main menu (Start
+#                                pressed on the title screen), the selftest, one song autoplayed
+#                                (--song, 20 s of song time); the quickplay walk is SKIP until
+#                                RB2's menus reach a song
 #
 # Environment:
 #   CHECK_ISO=<path>             the disc (default: original_isos/<the game's iso>)
@@ -28,15 +30,16 @@ case "$g" in
   07) iso_default="$root/original_isos/X360 - Guitar Hero World Tour (USA, Europe) (En,Fr,De,Es,It).iso"
       engine="$root/gd-game-07/engine" build="build/devv" target=gd07 ;;
   08) iso_default="$root/original_isos/X360 - Rock Band 2 (USA).iso"
-      engine="$root/gd-game-08/engine" build="build/devv" target=gd08 boot_only=1 ;;
+      engine="$root/gd-game-08/engine" build="build/devv" target=gd08 boot_step=1 song_id=aceofspades selftest_default=150
+      walk_skip="RB2's menus do not reach a song yet (main_solomode_screen: next card)" ;;
   *) echo "check: gd$g not wired (only gd07 and gd08 so far)"; exit 2 ;;
 esac
-boot_only="${boot_only:-0}"
+boot_step="${boot_step:-0}" song_id="${song_id:-}" walk_skip="${walk_skip:-}"
 iso="${CHECK_ISO:-$iso_default}"
 bin="$engine/$build/$target"
 logs="${GD_SCRATCH:-$HOME/gd-scratch}/gd$g/check"
 mkdir -p "$logs"
-selftest_secs="${CHECK_SELFTEST_SECS:-60}"
+selftest_secs="${CHECK_SELFTEST_SECS:-${selftest_default:-60}}"
 walk_secs="${CHECK_WALK_SECS:-180}"
 
 rows=()
@@ -69,9 +72,9 @@ headless() {  # <secs> <log> <save dir> args...: runs the game headless in its e
      "$repo_tools/gdrun.sh" game timeout -k 5 "$secs" "$bin" "$iso" "$@") >"$log" 2>&1
 }
 
-# 3b. boot-only games (no playable song yet): boot headless, press Start on
-# the title screen and require the main menu (the script's main_screen).
-if [ "$boot_only" = 1 ]; then
+# 3b. new games: boot headless, press Start on the title screen and require
+# the main menu (the script's main_screen).
+if [ "$boot_step" = 1 ]; then
   t0=$SECONDS
   P="GD${g}"
   if ! "$root/tools/memguard.sh" check >/dev/null 2>&1; then rc=99; else
@@ -82,13 +85,6 @@ if [ "$boot_only" = 1 ]; then
   elif grep -q 'enter main_screen' "$logs/boot.log"; then row boot PASS $((SECONDS - t0)) "title screen > main menu"
   elif [ $rc -gt 128 ] && [ $rc != 137 ]; then row boot FAIL $((SECONDS - t0)) "crash (signal $((rc - 128))), see $logs/boot.log"
   else row boot FAIL $((SECONDS - t0)) "main menu not reached, see $logs/boot.log"; fi
-  row selftest SKIP 0 "gd$g: no song playable yet"
-  row walk:quickplay SKIP 0 "gd$g: no song playable yet"
-  printf '\n%-16s %-5s %6s  %s\n' step result time note
-  printf '%s\n' "${rows[@]}"
-  echo "total $((SECONDS - t_start))s, logs: $logs"
-  printf '%s\n' "${rows[@]}" | grep -q ' FAIL ' && exit 1
-  exit 0
 fi
 
 # 3. selftest (skipped when slower than the limit)
@@ -100,8 +96,30 @@ elif [ $rc = 0 ]; then row selftest PASS $((SECONDS - t0)) ""
 elif [ $rc = 124 ] || [ $rc = 137 ]; then row selftest SKIP $((SECONDS - t0)) "slower than ${selftest_secs}s, skipped (run it by hand)"
 else row selftest FAIL $((SECONDS - t0)) "exit $rc: $(grep -m1 "^FAIL " "$logs/selftest.log" | cut -c1-100)"; fi
 
+# 3c. one song without the menus: --song <id> --autoplay, 20 s of song time
+# (the debug screenshot quits after it); the summary line must show every
+# note so far hit in one streak, a score and the 4x multiplier.
+if [ -n "$song_id" ]; then
+  t0=$SECONDS
+  P="GD${g}"
+  if ! "$root/tools/memguard.sh" check >/dev/null 2>&1; then rc=99; else
+  rm -rf "$logs/save-song"
+  (export "${P}_SCREENSHOT=$logs/song.bmp" "${P}_SCREENSHOT_AT=s20000"
+   headless 60 "$logs/song.log" "$logs/save-song" --song "$song_id" --autoplay)
+  rc=$?; fi
+  sum="$(grep -m1 -o "^$song_id: score [0-9]*, [0-9]*/[0-9]* notes, longest streak [0-9]* (top multiplier [0-9]*x" "$logs/song.log")"
+  read -r score hits streak mult < <(echo "$sum" | sed -E 's/.*score ([0-9]+), ([0-9]+)\/[0-9]+ notes, longest streak ([0-9]+) \(top multiplier ([0-9]+)x.*/\1 \2 \3 \4/')
+  track="RB track"; grep -q 'using the debug highway' "$logs/song.log" && track="debug highway"
+  if [ $rc = 99 ]; then row song FAIL 0 "memguard STOP/low RAM, not run"
+  elif [ -z "$sum" ]; then row song FAIL $((SECONDS - t0)) "exit $rc, no song summary, see $logs/song.log"
+  elif [ "${hits:-0}" -gt 0 ] && [ "$streak" = "$hits" ] && [ "${score:-0}" -gt 0 ] && [ "$mult" = 4 ]; then
+    row song PASS $((SECONDS - t0)) "$song_id 20 s: $hits notes in a streak, score $score, 4x, $track"
+  else row song FAIL $((SECONDS - t0)) "$song_id: $sum"; fi
+fi
+
 # 4. quickplay walk: boot > main menu > one song > results
 t0=$SECONDS
+if [ -n "$walk_skip" ]; then row walk:quickplay SKIP 0 "$walk_skip"; else
 rm -rf "$logs/save-quickplay"
 : >"$logs/walk-quickplay.log"
 if ! "$root/tools/memguard.sh" check >/dev/null 2>&1; then rc=99; else
@@ -116,6 +134,7 @@ elif [ $rc = 1 ] && [ -n "$stutter" ] && ! grep -q 'walktest quickplay: FAILED' 
   row walk:quickplay PASS $secs "walk completed"
   row no-stutter WARN $secs "${stutter#FAILED the }"
 else row walk:quickplay FAIL $secs "exit $rc: $(grep -m1 -o 'walktest quickplay: FAILED.*' "$logs/walk-quickplay.log" | cut -c1-120)"; fi
+fi
 
 # 5. recorded sessions (tapes)
 tapes="$HOME/.local/share/gd-engine/tapes/gd$g"

@@ -2,6 +2,9 @@
 // Guitar Dream Engine, https://github.com/mbracali/prj-gd-engine. See LICENSE and LICENSE-ADDITIONAL-TERMS.md.
 #include "audio/vorbis_stream.h"
 
+#include <SDL3/SDL.h>
+
+#include <algorithm>
 #include <stdexcept>
 #include <string>
 
@@ -52,6 +55,26 @@ int VorbisStream::decode(float* const* channelBuffers, int frames) {
 }
 
 bool VorbisStream::seek(uint64_t frame) { return stb_vorbis_seek(v_, static_cast<unsigned int>(frame)) != 0; }
+
+int SilentMogg::decode(float* const* channelBuffers, int frames) {
+    const int n = int(std::min<uint64_t>(uint64_t(frames), length_ - pos_));
+    for (int c = 0; c < channels_; ++c) std::fill(channelBuffers[c], channelBuffers[c] + n, 0.0f);
+    pos_ += uint64_t(n);
+    return n;
+}
+
+std::unique_ptr<AudioSource> openSongMogg(Bytes mogg, int channels, const std::string& name) {
+    if (parseMoggHeader(mogg.data(), mogg.size(), false).version == 12) {
+        const MoggCipherUnknown e;
+        // The rate: RB's moggs are 44100 Hz [I: the Vorbis header of a
+        // version 12 mogg is enciphered, U-C2-1].
+        constexpr int kRate = 44100;
+        SDL_Log("%s: %s; the song plays silent", name.c_str(), e.what());
+        return std::make_unique<SilentMogg>(std::clamp(channels, 1, kMaxChannels), kRate,
+                                            moggMapLengthSamples(mogg.data(), mogg.size()));
+    }
+    return std::make_unique<VorbisStream>(std::move(mogg));
+}
 
 void probeMogg(const uint8_t* data, size_t size, int& channels, int& rate) {
     MoggHeader h = parseMoggHeader(data, size, false);
