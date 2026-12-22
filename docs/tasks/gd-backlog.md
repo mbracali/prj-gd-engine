@@ -1214,8 +1214,14 @@ universal launcher, not released on its own.
 
 | ID | Class | Status | Item | Notes | From |
 |---|---|---|---|---|---|
-| GD08-001 | Original | ❌ | Discovery: the disc and its formats, the executable in Ghidra, what gd-game-01 / gd-game-02 give it; plan with the owner | `gd-game-08/agent-instructions.md`, [docs/platform/adding-a-game.md](../platform/adding-a-game.md) | New 10-28 |
+| GD08-001 | Original | ✅ 12-22 | Discovery: the disc and its formats, the executable in Ghidra, what gd-game-01 / gd-game-02 give it; plan with the owner | `gd-game-08/agent-instructions.md`, [docs/platform/adding-a-game.md](../platform/adding-a-game.md) | New 10-28 |
 | GD08-002 | Original | ❌ | Discovery notes from RB2DX: RB2's DTA vs RB1's, the fields RB2 needs for RB1 songs (format 3, base_points) [study_rb2dx] |  | Colabs 02 (docs/spikes/colabs02.md) |
+| GD08-003 | Original | ✅ 12-22 | Run 1: boot, menus, song list, all 84 songs play (mogg v12), RB2 HUD, full loop, band on stage, vocal track, Options/Extras/Training/Store screens (M1-M6 done, M7-M8 partly) | gd-game-08/agents/CHANGES.md C1-C13 | Wave 14 12-22 |
+| GD08-004 | Original | ❌ | Tour: band list (tour band, rb_band_provider is_pos_band), then the tour itself | gd-game-08/agents/CHANGES.md C12 | Wave 14 12-22 |
+| GD08-005 | Original | ❌ | Training: start a lesson; Extras: Modify Game (modifier_mgr) | gd-game-08/agents/CHANGES.md C12 | Wave 14 12-22 |
+| GD08-006 | Original | 🟡 | Band: drummer's right-hand stick, hair/cloth physics, two-colour clothes and prefab outfit colours, shot self-shadow/spot/floor-shadow flags | gd-game-08/agents/CHANGES.md C7-C13 | Wave 14 12-22 |
+| GD08-007 | Original | 🟡 | Vocals: live meters, beat markers, tambourine gems, tube line shape | gd-game-08/agents/CHANGES.md C10 | Wave 14 12-22 |
+| GD08-008 | Original | ❌ | Xenia reference captures (Windows build hangs on EA logo; Linux build asserts in game at PC 0x821D0634) | gd-game-08/agents/LIST.md | Wave 14 12-22 |
 
 
 ## gd-game-09: The Beatles: Rock Band (Xbox 360)
