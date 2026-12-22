@@ -284,7 +284,72 @@ WalkDriver::WalkDriver(const std::string& scenario) : scenario_(scenario) {
         press(kX);  // the focused difficulty: ready
         at("game_screen", 60000);  // through loading_screen and the loading tips
     };
-    if (scenario == "rb_boot") {
+    if (scenario == "rb_realkeys") {
+        // C14 (owner: "I can't navigate the menus"): the whole way through
+        // Rock Band 2's menus with real keyboard keys only (SDL key events
+        // through the input layer, as the owner's keyboard: Enter, Escape,
+        // the arrows, 3 the yellow fret, 4 the blue fret; no buttonDown
+        // injection), each focus move checked by name, and the port's three
+        // menus: GAMEPADS (yellow on the main menu), Enhanced Options (the
+        // options menu's last row) and Custom Songs (blue on the song list).
+        at("splash_screen", 30000);
+        key(SDLK_RETURN);
+        at("main_screen");
+        wait(800);
+        check("focus_is quickplay.btn");
+        key(SDLK_DOWN), check("focus_is tour.btn");
+        wait(700), check("tshot:focus_tour");  // the highlight on TOUR
+        key(SDLK_UP), check("focus_is quickplay.btn");
+        key(SDLK_3);  // the yellow fret: GAMEPADS
+        at("gamepads_screen", 5000);
+        key(SDLK_ESCAPE);
+        at("main_screen");
+        wait(800);
+        key(SDLK_DOWN), wait(400), key(SDLK_DOWN), wait(400), key(SDLK_DOWN);
+        check("focus_is options.btn");
+        key(SDLK_RETURN);
+        at("options_screen");
+        wait(800);
+        check("focus_is gameplay.btn");
+        for (int i = 0; i < 4; ++i) key(SDLK_DOWN), wait(350);
+        check("focus_is port_enhanced.btn");
+        wait(700), check("tshot:focus_enhanced");  // the highlight on ENHANCED OPTIONS
+        key(SDLK_RETURN);
+        at("enhanced_options_screen", 5000);
+        key(SDLK_ESCAPE);
+        at("options_screen");
+        wait(800);
+        key(SDLK_ESCAPE);
+        at("main_screen");
+        wait(800);
+        for (int i = 0; i < 3; ++i) key(SDLK_UP), wait(400);
+        check("focus_is quickplay.btn");
+        key(SDLK_RETURN);
+        at("main_quickplay_screen");
+        wait(800);
+        check("print_focus");
+        key(SDLK_RETURN);  // SOLO
+        at("song_select_screen");
+        wait(1000);
+        key(SDLK_DOWN), wait(700), check("tshot:song_down");  // the list's highlight a row down
+        key(SDLK_UP), wait(700);
+        key(SDLK_4);  // the blue fret: Custom Songs
+        at("custom_songs_screen", 5000);
+        key(SDLK_ESCAPE);
+        at("song_select_screen");
+        wait(1000);
+        key(SDLK_RETURN);  // the first song
+        at("qp_seldiff_screen");
+        wait(1000);
+        key(SDLK_RETURN);  // guitar
+        wait(1500);
+        key(SDLK_RETURN);  // the focused difficulty
+        at("game_screen", 60000);
+        wait(1500);
+        expect_ = {"splash_screen", "first_time_autoload_screen", "main_screen", "gamepads_screen", "main_screen", "options_screen",
+                   "enhanced_options_screen", "options_screen", "main_screen", "main_quickplay_screen", "song_select_screen",
+                   "custom_songs_screen", "song_select_screen", "qp_seldiff_screen"};
+    } else if (scenario == "rb_boot") {
         // Rock Band's boot (ui/main.dta, docs/frontend.md): the intro movie,
         // the title over the menus' background video (movie_panel,
         // rb_video*.bik), the main menu over it.
@@ -6816,6 +6881,19 @@ void WalkDriver::runCheck(ui::UiManager& ui, const Step& s, double nowMs) {
             return fail("rb_option " + k + ": saved " + std::to_string(saved) + ", want " + std::to_string(want));
         return pass();
     }
+    if (s.screen.rfind("focus_is ", 0) == 0) {
+        // C14: the focus panel's focused component is this one (by the deadline),
+        // after real key presses moved it: the highlight follows the focus.
+        const std::string want = s.screen.substr(9);
+        ui::PanelObj* fp = ui.focusPanel();
+        if (fp && fp->focus == want && !ui.inTransition()) {
+            std::printf("  focus: %s on %s (%s), as expected\n", want.c_str(), ui.currentScreen().c_str(), fp->name().c_str());
+            return pass();
+        }
+        if (nowMs - stepStart_ > std::max(1500.0, s.ms))
+            return fail("on " + ui.currentScreen() + " the focus is " + (fp ? fp->name() + ":" + fp->focus : std::string("-")) + ", want " + want);
+        return;
+    }
     if (s.screen == "print_focus") {
         ui::PanelObj* fp = ui.focusPanel();
         std::printf("  focus: screen %s panel %s component %s (up %d)\n", ui.currentScreen().c_str(), fp ? fp->name().c_str() : "-",
@@ -10068,7 +10146,7 @@ int WalkDriver::finish(ui::UiManager& ui) {
     // screens; RB2's many script gaps on the way are listed for the later
     // cards, not failed (the walk must still finish).
     const bool gapsFail = scenario_ != "rb_fuzz" && scenario_ != "quickplay" && scenario_ != "rb2_mouse" && scenario_ != "rb2_screens" &&
-                          scenario_ != "options" && scenario_ != "options_reload" && scenario_ != "extras" && scenario_ != "results" && scenario_ != "pause" && scenario_ != "lose" &&
+                          scenario_ != "options" && scenario_ != "options_reload" && scenario_ != "extras" && scenario_ != "results" && scenario_ != "rb_realkeys" && scenario_ != "pause" && scenario_ != "lose" &&
                           scenario_.rfind("parts", 0) != 0;
     const char* const gapTag = gapsFail ? "FAIL" : "note";
     for (const auto& [key, n] : in.unhandledCounts()) std::printf("  %s UNHANDLED %s (%d)\n", gapTag, key.c_str(), n), ok = ok && !gapsFail;

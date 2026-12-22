@@ -311,8 +311,12 @@ void UiManager::portPanelLoaded(PanelObj* p) {
     // card -52, bonus -84, credits -109 [C data]: Credits sits 25 below
     // Bonus Videos, not 32); Enhanced Options takes a copy of the video ->
     // data gap.
-    if (p->name() != "options_panel" || !p->view || !p->view->milo()) return;
+    // Rock Band 2's options_panel draws from main_panel's milo (main.milo's
+    // options_panel.grp, set_loaded_dir_shared [C data]): its rows are
+    // patched when main_panel loads (C14; options_panel has no view of its own).
+    if ((p->name() != "options_panel" && p->name() != "main_panel") || !p->view || !p->view->milo()) return;
     scene::Directory& root = p->view->milo()->root();
+    if (p->name() == "main_panel" && !root.get("options_panel.grp")) return;
     if (root.get("port_enhanced.btn")) return;
     // Rock Band's options (ui/options.dta: audio, gameplay, calibrate_av,
     // characterdata) [C data]: Enhanced Options goes under the last row as a
@@ -321,7 +325,9 @@ void UiManager::portPanelLoaded(PanelObj* p) {
         // The four rows sorted top to bottom (z, the milo's up); the new one a
         // row's gap under the lowest.
         std::vector<scene::BandButton*> rows;
-        for (const char* n : {"audio.btn", "gameplay.btn", "characterdata.btn", "calibrate_av.btn"})
+        // Rock Band 2's (ui/options/options.dta: gameplay, console, characterdata,
+        // calibrate_av) [C data] has console.btn where Rock Band 1 had audio.btn.
+        for (const char* n : {"audio.btn", "console.btn", "gameplay.btn", "characterdata.btn", "calibrate_av.btn"})
             if (auto* o = root.get(n) ? root.get(n)->as<scene::BandButton>() : nullptr) rows.push_back(o);
         std::sort(rows.begin(), rows.end(), [](const scene::BandButton* x, const scene::BandButton* y) { return x->trans.local.pos[2] > y->trans.local.pos[2]; });
         scene::BandButton* last = rows.back();
@@ -357,6 +363,22 @@ void UiManager::portPanelLoaded(PanelObj* p) {
         const scene::Mesh* lastBg = nullptr;
         for (const auto& o : root.objects)
             if (const auto* m = o->as<scene::Mesh>(); m && m->trans.parent == last->name) lastBg = m;
+        // C14: Rock Band 2's groups list the rows themselves (main_qpmode.grp
+        // draws calibrate_av.btn), so the copy joins every group its model is
+        // in, right after it; else it is never drawn [I].
+        for (const auto& o : root.objects)
+            if (auto* g = o->as<scene::Group>())
+                if (auto it = std::find(g->objects.begin(), g->objects.end(), last->name); it != g->objects.end() &&
+                    std::find(g->objects.begin(), g->objects.end(), b->name) == g->objects.end())
+                    g->objects.insert(it + 1, b->name);
+        if (interp_.logReport || SDL_getenv("GD08_UILOG")) {
+            std::string groups;
+            for (const auto& o : root.objects)
+                if (auto* g = o->as<scene::Group>(); g && std::find(g->objects.begin(), g->objects.end(), b->name) != g->objects.end())
+                    groups += " " + g->name;
+            SDL_Log("ui: options: Enhanced Options under %s at %.1f %.1f %.1f (parent '%s', groups:%s)", last->name.c_str(),
+                    b->trans.local.pos[0], b->trans.local.pos[1], b->trans.local.pos[2], b->trans.parent.c_str(), groups.c_str());
+        }
         root.add(std::move(b));
         if (lastBg) {
             auto bg = std::make_unique<scene::Mesh>(*lastBg);
@@ -1398,9 +1420,17 @@ void UiManager::openGamepads() {
 // (additive songs, docs/guidelines/additive-wave2-contract.md §3; gd-game-08 uses
 // blue because the yellow fret already changes Rock Band's song sort). Returns
 // true when it handled the fret.
+// Quick Play's song list: Rock Band 1's qp_selsong_screen, Rock Band 2's
+// song_select_screen (ui/gen/song_select.dta) [C data]. C14: the overlay was
+// hooked to RB1's name only, so it never opened in Rock Band 2.
+bool UiManager::onQuickplaySongList() const {
+    const std::string& s = currentScreen();
+    return s == "qp_selsong_screen" || s == "song_select_screen";
+}
+
 bool UiManager::openCustomSongs() {
     if (splash_ >= 0 || phase_ != Phase::Idle || !pending_.empty()) return false;
-    if (currentScreen() != "qp_selsong_screen") return false;  // Quick Play only (wave 2)
+    if (!onQuickplaySongList()) return false;  // Quick Play only (wave 2)
     playSfx("button_select");
     // Back returns to Quick Play's song screen.
     if (ScreenObj* g = screen("custom_songs_screen")) g->back = current_;
@@ -1456,7 +1486,7 @@ void UiManager::drawGamepadsButton() {
 // pill carries a blue fret mark; a click opens it too.
 bool UiManager::customSongsHint(float& x0, float& y0, float& x1, float& y1) const {
     if (splash_ >= 0 || phase_ != Phase::Idle || !pending_.empty()) return false;
-    if (currentScreen() != "qp_selsong_screen") return false;
+    if (!onQuickplaySongList()) return false;
     x0 = 52, y0 = 650, x1 = 330, y1 = 692;
     return true;
 }

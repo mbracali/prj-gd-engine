@@ -1070,6 +1070,12 @@ int App::run() {
         failed = gfx::backendId(b);
         SDL_Log("graphics backend: %s did not start (%s)", failed.c_str(), window_ ? error.c_str() : SDL_GetError());
     }
+    // C14: ask for the keyboard focus (the launcher makes its window again for
+    // Vulkan; a new window need not get it, and then no key reaches the menus).
+    if (rendererOk) {
+        SDL_RaiseWindow(window_);
+        SDL_Log("window: keyboard focus %s at start", SDL_GetKeyboardFocus() == window_ ? "here" : "elsewhere (raise asked)");
+    }
     if (!rendererOk) {
         std::fprintf(stderr, "%s: cannot open the window: %s\n", app::kProgram, window_ ? error.c_str() : SDL_GetError());
         SDL_Quit();
@@ -1913,6 +1919,10 @@ void App::handleEvent(const SDL_Event& e) {
         running_ = false;
         return;
     }
+    // C14: the keyboard focus, in the log (the launcher keeps it per game):
+    // a window without it gets no key at all ("nothing moves").
+    if (e.type == SDL_EVENT_WINDOW_FOCUS_GAINED || e.type == SDL_EVENT_WINDOW_FOCUS_LOST)
+        SDL_Log("window: keyboard focus %s", e.type == SDL_EVENT_WINDOW_FOCUS_GAINED ? "gained" : "lost");
     if (capture_) {
         if (e.type == SDL_EVENT_KEY_DOWN && e.key.key == SDLK_ESCAPE) {
             running_ = false;
@@ -1987,7 +1997,10 @@ void App::handleEvent(const SDL_Event& e) {
         const bool click = e.type == SDL_EVENT_MOUSE_BUTTON_DOWN;
         if (enhancedValue("mouse") == "off") return;  // Enhanced Options > Enable Mouse Selection
         if (click && e.button.button != SDL_BUTTON_LEFT && e.button.button != SDL_BUTTON_RIGHT) return;
-        if (!click && !(SDL_GetWindowFlags(window_) & SDL_WINDOW_INPUT_FOCUS)) return;
+        // C14: the pointer over the window is enough to hover: on Wayland a
+        // window the launcher made again (for Vulkan) can be under the pointer
+        // without the keyboard focus, and hovering did nothing there.
+        if (!click && !(SDL_GetWindowFlags(window_) & (SDL_WINDOW_INPUT_FOCUS | SDL_WINDOW_MOUSE_FOCUS))) return;
         const float wx = click ? e.button.x : e.motion.x, wy = click ? e.button.y : e.motion.y;
         int ww = 0, wh = 0;
         SDL_GetWindowSize(window_, &ww, &wh);
@@ -3075,9 +3088,21 @@ void App::frameUi() {
             else
                 SDL_Log("GD08_KEYS: a \"j\" item needs GD08_VIRTUAL_PAD");
         } else if (k.padButton >= 0) {
-            if (SDL_Joystick* j = virtualPad_ ? SDL_GetJoystickFromID(virtualPad_) : nullptr)
-                SDL_SetJoystickVirtualButton(j, k.padButton, k.edge > 0);
-            else
+            if (SDL_Joystick* j = virtualPad_ ? SDL_GetJoystickFromID(virtualPad_) : nullptr) {
+                // A controller whose d-pad is a hat (the Rock Band guitar's
+                // strum bar, GD08_VIRTUAL_PAD=1bad:0002:rbguitar): jdpup /
+                // jdpdown / jdpleft / jdpright move hat 0 (C14).
+                Uint8 hat = 0;
+                switch (k.padButton) {
+                case SDL_GAMEPAD_BUTTON_DPAD_UP: hat = SDL_HAT_UP; break;
+                case SDL_GAMEPAD_BUTTON_DPAD_DOWN: hat = SDL_HAT_DOWN; break;
+                case SDL_GAMEPAD_BUTTON_DPAD_LEFT: hat = SDL_HAT_LEFT; break;
+                case SDL_GAMEPAD_BUTTON_DPAD_RIGHT: hat = SDL_HAT_RIGHT; break;
+                default: break;
+                }
+                if (hat && SDL_GetNumJoystickHats(j) > 0) SDL_SetJoystickVirtualHat(j, 0, k.edge > 0 ? hat : SDL_HAT_CENTERED);
+                else SDL_SetJoystickVirtualButton(j, k.padButton, k.edge > 0);
+            } else
                 SDL_Log("GD08_KEYS: a \"j\" item needs GD08_VIRTUAL_PAD");
         } else {
             if (k.edge >= 0) ui_->buttonDown(k.button, k.player);
@@ -5057,13 +5082,15 @@ void App::menuMusic(bool on) {
         return;
     }
     if (music_ == Music::Menu || musicPending_ == Music::Menu || !data_) return;
-    // RB's config/synth.dta (metamusic (volume -12.0) (fade_time 2.0) (music
-    // shellmusic_29fingers ...)) [C data]: a random loop from sfx/streams
-    // [I: the fade-in is not applied].
-    static const char* const kLoops[] = {"shellmusic_29fingers", "shellmusic_blooddoll", "shellmusic_cantletgo", "shellmusic_daylate",
-                                         "shellmusic_imsosick", "shellmusic_nightmare", "shellmusic_pleasure", "shellmusic_seven",
-                                         "shellmusic_epic", "shellmusic_suffragette", "shellmusic_thehandthatfeeds", "shellmusic_gowiththeflow",
-                                         "shellmusic_missqueen"};
+    // Rock Band 2's config/synth.dta (metamusic (volume -12.0) (fade_time 2.0)
+    // (music shellmusic_aceofspades ...)) [C data]: a random loop from
+    // sfx/streams (all twelve are on the disc) [I: the fade-in is not applied].
+    // C14: this was Rock Band 1's list (shellmusic_29fingers ...), none of
+    // which is on Rock Band 2's disc, so the menus were silent.
+    static const char* const kLoops[] = {"shellmusic_aceofspades", "shellmusic_badreputation", "shellmusic_drainyou",
+                                         "shellmusic_everlong", "shellmusic_hellothere", "shellmusic_iwaswrong",
+                                         "shellmusic_kidsinamerica", "shellmusic_shootingstar", "shellmusic_getclean",
+                                         "shellmusic_neighborhood", "shellmusic_nightlies", "shellmusic_shoulder"};
     const std::string name = kLoops[SDL_GetTicks() % (sizeof kLoops / sizeof kLoops[0])];
     musicLoader_.request(*data_, {"menu:" + name, "sfx/streams/" + name + ".mogg", 0, 0, 0});
     musicPending_ = Music::Menu;

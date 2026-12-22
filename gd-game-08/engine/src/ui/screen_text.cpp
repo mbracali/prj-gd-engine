@@ -52,13 +52,29 @@ const scene::Font* ScreenText::font(const std::string& name) {
     // (the port's screens' helveticablack) is RB's Kabel Bold there, the
     // closest heavy face (Owner wave 05: the Enhanced menu as the other
     // games') [I].
-    if (!f) try {
-            const std::string rbName = base == "helveticablack" ? "kabel_bold" : base;
-            const std::string rbPath = "ui/resource/gen/" + rbName + ".milo_xbox";
-            if (data_.exists(rbPath)) f = lib_.load(rbPath).find<scene::Font>(rbName + ".font");
-        } catch (const std::exception&) {
-            f = nullptr;
+    // C14: Rock Band 2's disc has no kabel_bold; its UI body face is Chalet
+    // (ui/resource/gen/chalet1980.milo) [C data], so the port's screens
+    // (Enhanced Options, GAMEPADS, Custom Songs, the GAMEPADS pill) fall back
+    // to it rather than drawing no text at all. A milo whose font object is
+    // not named after the file gives its first Font.
+    if (!f) {
+        std::vector<std::string> names{base == "helveticablack" ? "kabel_bold" : base};
+        if (base == "helveticablack") names.push_back("chalet1980");
+        for (const std::string& rbName : names) {
+            try {
+                const std::string rbPath = "ui/resource/gen/" + rbName + ".milo_xbox";
+                if (!data_.exists(rbPath)) continue;
+                const scene::Milo& m = lib_.load(rbPath);
+                f = m.find<scene::Font>(rbName + ".font");
+                if (!f)
+                    for (scene::Font* any : m.root().all<scene::Font>())
+                        if ((f = any)) break;
+            } catch (const std::exception&) {
+                f = nullptr;
+            }
+            if (f) break;
         }
+    }
     // Rock Band: other fonts are in track/track_shared.milo [C data]; GH2's
     // menu font (the port's screens' helveticablack) is RB's Chalet there [I].
     if (!f) try {

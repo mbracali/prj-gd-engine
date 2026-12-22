@@ -154,6 +154,21 @@ elif [ $rc -gt 128 ]; then row walk:results FAIL $secs "crash (signal $((rc - 12
 else row walk:results FAIL $secs "exit $rc: $(grep -m1 -o 'walktest results: FAILED.*' "$logs/walk-results.log" | cut -c1-120)"; fi
 fi
 
+# 4c. gd08 only (card C14): the menus with real keyboard keys only (SDL key events through the
+# input layer): focus moves checked by name, GAMEPADS, Enhanced Options, Custom Songs, a song started
+if [ "$g" = 08 ] && [ -z "$walk_skip" ]; then
+t0=$SECONDS
+rm -rf "$logs/save-realkeys"; : >"$logs/walk-realkeys.log"
+if ! "$root/tools/memguard.sh" check >/dev/null 2>&1; then rc=99; else
+headless 90 "$logs/walk-realkeys.log" "$logs/save-realkeys" --walktest rb_realkeys; rc=$?; fi
+secs=$((SECONDS - t0))
+if [ $rc = 99 ]; then row walk:realkeys FAIL 0 "memguard STOP/low RAM, not run"
+elif [ $rc = 0 ]; then row walk:realkeys PASS $secs ""
+elif [ $rc = 124 ] || [ $rc = 137 ]; then row walk:realkeys FAIL $secs "timeout 90s"
+elif [ $rc -gt 128 ]; then row walk:realkeys FAIL $secs "crash (signal $((rc - 128)))"
+else row walk:realkeys FAIL $secs "exit $rc: $(grep -m1 -E 'FAIL [^U]|walktest rb_realkeys: FAILED' "$logs/walk-realkeys.log" | cut -c1-120)"; fi
+fi
+
 # 5. recorded sessions (tapes)
 tapes="$HOME/.local/share/gd-engine/tapes/gd$g"
 if [ -d "$tapes" ] && [ -n "$(ls -A "$tapes" 2>/dev/null)" ] && "$bin" --help 2>&1 | grep -q -- '--replay'; then
