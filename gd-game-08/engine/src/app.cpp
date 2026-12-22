@@ -171,6 +171,8 @@ std::vector<Mixer::Track> mixerTracks(const SongAudio& a, const std::array<std::
         }
         tracks[c].volume = c < a.vols.size() ? std::pow(10.0f, a.vols[c] / 20.0f) : 1.0f;
         tracks[c].songPart = true;
+        for (int ch : a.crowdChannels) tracks[c].crowd = tracks[c].crowd || size_t(ch) == c;  // RB2's crowd volume (C12)
+        for (int ch : channelsOf("vocals")) tracks[c].vocals = tracks[c].vocals || size_t(ch) == c;
     }
     return tracks;
 }
@@ -447,6 +449,7 @@ public:
     }
     bool drawMenuMovie() override { return menuMovie_.draw(canvas_); }
     void applyOptions(float band, float guitar, float fx, bool lefty0, bool lefty1, int syncOffsetMs) override;
+    void applyStemVolumes(float crowd, float vocals) override { mixer_.setStemVolumes(crowd, vocals); }
     bool padConnected(int pad) override { return input_.padConnected(pad); }
     int controllerType(int pad) override;
     void quit() override { running_ = false; }
@@ -5159,6 +5162,13 @@ void prepareWalkDirs() {
     if (!SDL_getenv("GD08_WALK_MOVIES")) SDL_setenv_unsafe("GD08_SKIP_MOVIES", "1", 1);
     static std::string dir;
     if (!dir.empty()) return;
+    // GD08_WALK_SAVE_DIR=<dir>: that folder kept as it is (C12's options_reload reads the options walk's save).
+    if (const char* keep = SDL_getenv("GD08_WALK_SAVE_DIR"); keep && *keep) {
+        dir = std::string(keep) + "/";
+        std::filesystem::create_directories(dir);
+        SDL_setenv_unsafe("GD08_SAVE_DIR", dir.c_str(), 1);
+        return;
+    }
     // SDL's ticks before SDL_Init are nanoseconds from the first call (all
     // walks ~130 ms): parallel or earlier walks could share or reuse a folder
     // (another walk's controllers.json or save). A random name, emptied.

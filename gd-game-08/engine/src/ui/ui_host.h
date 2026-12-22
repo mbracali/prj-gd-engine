@@ -216,6 +216,8 @@ public:
     virtual bool drawMenuMovie() { return false; }
     // The options' volumes (0..1) for the songs, and lefty per player.
     virtual void applyOptions(float bandVolume, float guitarVolume, float fxVolume, bool lefty0, bool lefty1, int syncOffsetMs) = 0;
+    // RB2's crowd and vocal track volumes (0..1 gains) on the song's stems.
+    virtual void applyStemVolumes(float /*crowd*/, float /*vocals*/) {}
     // The port's Enhanced Options (ui/enhanced_panel.h): a setting's value
     // (enhanced.json in the save folder; its default when unset) and a
     // change, saved and put in effect at once.

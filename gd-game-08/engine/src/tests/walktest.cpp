@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: LicenseRef-GDE-PolyForm-NC-1.0.0-plus-terms
 // Guitar Dream Engine, https://github.com/mbracali/prj-gd-engine. See LICENSE and LICENSE-ADDITIONAL-TERMS.md.
 #include "tests/walktest.h"
+#include "data/dta.h"
 
 #include <set>
 #include <SDL3/SDL.h>
@@ -2846,6 +2847,188 @@ WalkDriver::WalkDriver(const std::string& scenario) : scenario_(scenario) {
         mouseOn("medium.btn", 1);
         at("game_screen", 60000);
         check("song_clock_running", 30000);
+    } else if (scenario == "rb2_screens") {
+        // gd08 (Rock Band 2, card C12): each main menu item opened (the
+        // mouse, the pad, the keyboard), its screen reached and captured,
+        // Back to the main menu: TOUR (main_tour_screen) > LOCAL TOUR (the
+        // band select, tour_band_sel_screen), TRAINING (training_menu_screen)
+        // > TUTORIALS (the lesson list) and PRACTICE (its song list), OPTIONS,
+        // EXTRAS, MUSIC STORE (offline: RB2's sign-in message, CANCEL).
+        // GD08_WALK_SHOTS: title_<tag>.bmp.
+        endMs_ = 30000;
+        at("splash_screen", 30000);
+        check("unlock_all_songs");
+        press(kX);
+        at("main_screen");
+        wait(1000);
+        const auto open = [&](const char* b, const char* screen) {
+            mouseOn(b, 0), wait(200);
+            mouseOn(b, 1);
+            at(screen, 15000);
+            wait(2000);
+            check("print_focus");
+            check((std::string("tshot:") + screen).c_str());
+        };
+        open("tour.btn", "main_tour_screen");
+        press(kX);  // LOCAL TOUR (the focus)
+        at("tour_band_sel_screen", 30000);
+        wait(3000);
+        check("print_focus");
+        check("tshot:tour_band_sel_screen");
+        key(SDLK_ESCAPE);
+        at("main_tour_screen", 15000);
+        wait(1500);
+        key(SDLK_ESCAPE);
+        at("main_screen", 10000);
+        wait(1500);
+        open("tutorial.btn", "training_menu_screen");
+        key(SDLK_RETURN);  // TUTORIALS (the focus)
+        wait(5000);
+        check("print_focus");
+        check("tshot:training_tutorials");
+        key(SDLK_ESCAPE), wait(3000);
+        check("print_focus");
+        check("rb_back_to:main_screen");
+        wait(1500);
+        open("tutorial.btn", "training_menu_screen");
+        press(kDown), wait(300);
+        press(kX);  // PRACTICE
+        wait(5000);
+
+        check("print_focus");
+        check("tshot:training_practice");
+        check("rb_back_to:main_screen");
+        wait(1500);
+        open("options.btn", "options_screen");
+        key(SDLK_ESCAPE);
+        at("main_screen", 10000);
+        wait(1500);
+        open("community.btn", "main_community_screen");
+        key(SDLK_ESCAPE);
+        at("main_screen", 10000);
+        wait(1500);
+        open("store.btn", "main_store_signin_screen");
+        press(kDown), wait(300);
+        press(kX);  // CANCEL
+        at("main_screen", 10000);
+        wait(1000);
+        check("print_focus");
+    } else if (scenario == "options") {
+        // gd08 (Rock Band 2, card C12): OPTIONS (main.dta options.btn ->
+        // options_screen): AUDIO/VIDEO SETTINGS (options_console.dta) BASS
+        // BOOST toggled, ADJUST AUDIO (options_audio.dta) INSTRUMENTS 3 steps
+        // down and confirmed, CROWD moved then Back (undo: unchanged);
+        // GAMEPLAY SETTINGS LEFTY MODE toggled; each value checked live and
+        // in the save; Back to the main menu. Then a second boot reads them back
+        // (GD08_WALK_SHOTS: title_*.bmp).
+        endMs_ = 30000;
+        at("splash_screen", 30000);
+        check("rb_option:foreground_volume=11");
+        press(kX);
+        at("main_screen");
+        wait(1000);
+        mouseOn("options.btn", 0), wait(200), mouseOn("options.btn", 1);  // the mouse
+        at("options_screen");
+        wait(1500);
+        check("tshot:options");
+        press(kDown), wait(300);  // GAMEPLAY -> AUDIO/VIDEO (the pad)
+        press(kX);
+        at("options_console_screen");
+        wait(1500);
+        press(kDown), wait(300);  // DOLBY -> BASS BOOST
+        key(SDLK_RETURN), wait(500);  // the keyboard
+        check("rb_option:bass_boost=1");
+        check("tshot:console");
+        mouseOn("adjust_audio.btn", 0), wait(200), mouseOn("adjust_audio.btn", 1);
+        at("options_audio_screen");
+        wait(1500);
+        press(kX), wait(600);  // INSTRUMENTS -> its slider
+        for (int i = 0; i < 3; ++i) press(kLeft), wait(300);
+        press(kX), wait(500);  // confirm
+        check("rb_option:foreground_volume=8");
+        check("print_focus");
+        mouseOn("crowd.btn", 0), wait(200), mouseOn("crowd.btn", 1);
+        wait(600);
+        press(kLeft), wait(300), press(kLeft), wait(300);
+        check("tshot:audio_crowd_moving");
+        check("rb_option:crowd_volume=9");
+        check("print_focus");
+        key(SDLK_ESCAPE), wait(500);  // Back on the slider: undo
+        check("rb_option:crowd_volume=11");
+        check("print_focus");
+        check("tshot:audio");
+        key(SDLK_ESCAPE);
+        at("options_console_screen");
+        wait(1000);
+        key(SDLK_ESCAPE);
+        at("options_screen");
+        wait(1500);
+        press(kX);  // GAMEPLAY SETTINGS (the focus)
+        at("options_gameplay_screen");
+        wait(1500);
+        press(kX), wait(500);  // LEFTY MODE
+        check("rb_option:lefty=1");
+        check("tshot:gameplay");
+        key(SDLK_ESCAPE);
+        at("options_screen", 10000);
+        wait(1000);
+        key(SDLK_ESCAPE);
+        at("main_screen");
+        wait(1000);
+        check("rb_option:foreground_volume=8");
+    } else if (scenario == "options_reload") {
+        // gd08 (card C12): a second boot on the "options" walk's save: the
+        // values it set are read back (career.json rb_options).
+        endMs_ = 30000;
+        at("splash_screen", 30000);
+        check("rb_option:foreground_volume=8");
+        check("rb_option:bass_boost=1");
+        check("rb_option:lefty=1");
+        check("rb_option:crowd_volume=11");
+    } else if (scenario == "extras") {
+        // gd08 (Rock Band 2, card C12): EXTRAS (main.dta community.btn ->
+        // main_community_screen): CREDITS plays the credits video
+        // (credits_movie_panel: videos.dta win_credits rb2_endcredits.bik),
+        // then the scrolling credits (credits_screen), Back; MODIFY GAME
+        // (modifiers_screen), Back; LEADERBOARDS offline (its message);
+        // Back to the main menu. GD08_WALK_SHOTS: title_*.bmp.
+        endMs_ = 30000;
+        at("splash_screen", 30000);
+        press(kX);
+        at("main_screen");
+        wait(1000);
+        mouseOn("community.btn", 0), wait(200), mouseOn("community.btn", 1);
+        at("main_community_screen");
+        wait(1500);
+        check("tshot:extras");
+        check("print_focus");
+        press(kDown), wait(300);  // LEADERBOARDS -> CREDITS
+        press(kX);
+        at("credits_screen", 600000);  // past credits_movie_screen (the walks skip videos: GD08_WALK_MOVIES=1 plays it)
+        wait(26000);  // credits.dta opens on 22 blank rows, a row a second
+        check("tshot:credits");
+        wait(4000);
+        check("tshot:credits_later");
+        key(SDLK_ESCAPE);
+        at("main_community_screen", 10000);
+        wait(1500);
+        mouseOn("modifygame.btn", 0), wait(200), mouseOn("modifygame.btn", 1);
+        at("modifiers_screen", 10000);
+        wait(1500);
+        check("print_focus");
+        check("tshot:modifiers");
+        key(SDLK_ESCAPE);
+        at("main_community_screen", 10000);
+        wait(1500);
+        mouseOn("leaderboards.btn", 0), wait(200), mouseOn("leaderboards.btn", 1);
+        wait(2500);
+        check("print_focus");
+        check("tshot:leaderboards");
+        key(SDLK_RETURN);  // CONTINUE
+        at("main_community_screen", 10000);
+        wait(1500);
+        key(SDLK_ESCAPE);
+        at("main_screen", 10000);
     } else if (scenario == "results") {
         // gd08 (Rock Band 2, card C8): a song autoplayed to its end, RB2's
         // results (modes.dta win_screen endgame_waiting_screen, then
@@ -4702,7 +4885,7 @@ WalkDriver::WalkDriver(const std::string& scenario) : scenario_(scenario) {
         press(kX);  // RESUME
         at("game_screen", 5000);
         expect_ = {"main_screen", "qp_selsong_screen", "qp_diff_screen", "loading_screen", "game_screen", "pause_controller_screen", "game_screen"};
-    } else if (scenario == "options") {
+    } else if (scenario == "options_rb1") {  // RB1's (its screens are not RB2's: C12's "options" walk replaces it)
         // The audio settings (options.dta AUDIO_SETTINGS_PANEL_HANDLERS):
         // each slider selected, moved one step (its sound at the new
         // volume: slider_band / slider_gtr / slider_sfx) and confirmed,
@@ -4761,7 +4944,7 @@ std::string WalkDriver::startScreen() const {
     if (scenario_ == "back" || scenario_ == "enhanced" || scenario_ == "av_offsets" || scenario_ == "cheats" ||
         scenario_ == "mouse" || scenario_ == "gamepads" || scenario_ == "gamepads_pad" || scenario_ == "stickyaxis" ||
         scenario_ == "whammy_tail" || scenario_ == "practice" || scenario_ == "practice_menus" || scenario_ == "tutorial" || scenario_ == "tutorial1" || scenario_ == "tutorial2" ||
-        scenario_ == "tutorial3" || scenario_ == "options" || scenario_ == "flaming_head" || scenario_ == "pad_unplugged" ||
+        scenario_ == "tutorial3" || scenario_ == "options_rb1" || scenario_ == "flaming_head" || scenario_ == "pad_unplugged" ||
         scenario_ == "enhanced_backends")
         return "main_screen";
     if (scenario_ == "enhanced_backends_restarted") return "enhanced_options_screen";
@@ -5256,6 +5439,31 @@ void WalkDriver::runCheck(ui::UiManager& ui, const Step& s, double nowMs) {
         std::string err;
         bool ok = false;
         if (walkCareerCheck(ui, s.screen, err, ok)) return ok ? pass() : fail(err);
+    }
+    if (s.screen.rfind("rb_eval:", 0) == 0) {  // C12: a script expression's value printed
+        try {
+            const DataNode root = parseDtaText(s.screen.substr(8));
+            for (const DataNode& n : root.children) {
+                const Value v = ui.interp().eval(n);
+                std::printf("  rb_eval %s = %s\n", s.screen.substr(8).c_str(), v.type == Value::Type::Object && v.object ? v.object->name().c_str() : v.str().c_str());
+            }
+        } catch (const std::exception& e) {
+            std::printf("  rb_eval: %s\n", e.what());
+        }
+        return pass();
+    }
+    if (s.screen.rfind("rb_back_to:", 0) == 0) {
+        // C12: Back (kPad_Tri) every 1.5 s until the screen is up (30 s).
+        const std::string want = s.screen.substr(11);
+        if (stepStart_ < 0) stepStart_ = nowMs;
+        const std::string cur = ui.current() ? ui.current()->name() : std::string();
+        if (!ui.inTransition() && cur == want) return pass();
+        if (nowMs - stepStart_ > 30000) return fail("Back never reached " + want + " (at " + cur + ")");
+        if (!ui.inTransition() && nowMs - lastNavMs_ > 1500) {
+            std::printf("  rb_back_to: Back on %s\n", cur.c_str());
+            ui.buttonDown(kTri, 0), ui.buttonUp(kTri, 0), lastNavMs_ = nowMs;
+        }
+        return;
     }
     if (s.screen.rfind("rb_to_screen:", 0) == 0) {
         // X on every screen in between (hints, results, next song) until one
@@ -6582,6 +6790,30 @@ void WalkDriver::runCheck(ui::UiManager& ui, const Step& s, double nowMs) {
         }
         std::printf("  newsong_part %s labels:%s (hidden %d, empty %d)\n", when.c_str(), line.c_str(), hidden, empty);
         if (hidden || empty) return fail("the part select's labels are not all shown with text (" + std::to_string(hidden) + " hidden, " + std::to_string(empty) + " empty)");
+        return pass();
+    }
+    // C12: rb_option:<key>=<value>: RB2's profile option in the career and
+    // in the save file as written (career.json rb_options); "lefty" is
+    // player 0's lefty flag. Also prints the gains the mix gets.
+    if (s.screen.rfind("rb_option:", 0) == 0) {
+        const std::string kv = s.screen.substr(10);
+        const size_t eq = kv.find('=');
+        const std::string k = kv.substr(0, eq);
+        const int want = eq == std::string::npos ? 0 : std::atoi(kv.c_str() + eq + 1);
+        ::Career file;
+        bool corrupt = false;
+        const bool read = ui.saveFile().read(file, corrupt);
+        const auto get = [&](const ::Career& c) {
+            if (k == "lefty") return c.options.lefty[0] ? 1 : 0;
+            auto it = c.rbOptions.find(k);
+            return it == c.rbOptions.end() ? -1 : it->second;
+        };
+        const int live = k == "lefty" ? get(ui.career()) : ui.rbLevel(k), saved = read ? get(file) : -2;
+        std::printf("  rb_option %s: live %d, saved %d (want %d); mix gains band %.3f part %.3f crowd %.3f vocals %.3f\n", k.c_str(), live, saved, want,
+                    ui.rbGain("background_volume"), ui.rbGain("foreground_volume"), ui.rbGain("crowd_volume"), ui.rbGain("vocal_cue_volume"));
+        if (live != want) return fail("rb_option " + k + ": live " + std::to_string(live) + ", want " + std::to_string(want));
+        if (saved != want && !(saved < 0 && (want == 11 || want == 0)))  // none saved: the default
+            return fail("rb_option " + k + ": saved " + std::to_string(saved) + ", want " + std::to_string(want));
         return pass();
     }
     if (s.screen == "print_focus") {
@@ -9835,7 +10067,8 @@ int WalkDriver::finish(ui::UiManager& ui) {
     // gd08's quickplay (Rock Band 2, card C3) reaches a song through RB2's
     // screens; RB2's many script gaps on the way are listed for the later
     // cards, not failed (the walk must still finish).
-    const bool gapsFail = scenario_ != "rb_fuzz" && scenario_ != "quickplay" && scenario_ != "rb2_mouse" && scenario_ != "results" && scenario_ != "pause" && scenario_ != "lose" &&
+    const bool gapsFail = scenario_ != "rb_fuzz" && scenario_ != "quickplay" && scenario_ != "rb2_mouse" && scenario_ != "rb2_screens" &&
+                          scenario_ != "options" && scenario_ != "options_reload" && scenario_ != "extras" && scenario_ != "results" && scenario_ != "pause" && scenario_ != "lose" &&
                           scenario_.rfind("parts", 0) != 0;
     const char* const gapTag = gapsFail ? "FAIL" : "note";
     for (const auto& [key, n] : in.unhandledCounts()) std::printf("  %s UNHANDLED %s (%d)\n", gapTag, key.c_str(), n), ok = ok && !gapsFail;

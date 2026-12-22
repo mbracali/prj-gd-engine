@@ -60,6 +60,7 @@ public:
     std::vector<std::string> faders;  // an Sfx's faders (add_fader)
     int current = 0, steps = 10;
     bool sliderSelected = false;
+    int storedCurrent = -1;  // UISlider store / undo (options_audio.dta)
     // CheckBox
     bool checked = false;
     // BandTextEntry (0x821433B0)

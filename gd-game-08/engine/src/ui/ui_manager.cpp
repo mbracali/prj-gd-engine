@@ -242,6 +242,7 @@ bool UiManager::init(std::string& error, bool headless) {
         chars::validate(*this, cfg);
         career_.glitchesLook = {cfg.character, cfg.outfit, cfg.guitar, cfg.skin};
         career_.clear();
+        if (interp_.findObject("profile_mgr")) readSavedOptions();  // RB2 (C12): the saved options (lefty) again after the clear
         campaign::unlockGlitches(*this);  // everything unlocked (a fresh save's default: not marked)
         career_.needsSave = false;
     }
@@ -410,9 +411,32 @@ void UiManager::portPanelLoaded(PanelObj* p) {
 
 void UiManager::defer(std::function<void()> fn) { deferred_.push_back(std::move(fn)); }
 
+int UiManager::rbLevel(const std::string& key) const {
+    auto it = career_.rbOptions.find(key);
+    return std::clamp(it == career_.rbOptions.end() ? 11 : it->second, 0, 11);
+}
+
+float UiManager::rbGain(const std::string& key) const {
+    const int level = rbLevel(key);
+    return level <= 0 ? 0.0f : std::pow(10.0f, float(level - 11) * 2.0f / 20.0f);
+}
+
+int UiManager::rbSyncMs() const {
+    auto sync = career_.rbOptions.find("song_to_taskmgr_ms");
+    return sync == career_.rbOptions.end() ? career_.options.syncOffsetMs : sync->second;
+}
+
 void UiManager::applyOptions() {
     const Career::Options& o = career_.options;
     const auto v = [](int idx) { return float(std::clamp(idx, 0, 11)) / 11.0f; };
+    // RB2's profile options (profile_mgr, rbOptions; ui/rb_natives.cpp) when
+    // its scripts are the ones running: the levels 0..11, each step about
+    // 2 dB below the next [I], 0 silent; the sound effects' index as GH's.
+    if (interp_.findObject("profile_mgr")) {
+        host_.applyOptions(rbGain("background_volume"), rbGain("foreground_volume"), v(rbLevel("fx_volume")), o.lefty[0], o.lefty[1], rbSyncMs());
+        host_.applyStemVolumes(rbGain("crowd_volume"), rbGain("vocal_cue_volume"));
+        return;
+    }
     host_.applyOptions(v(o.bandVolumeIdx), v(o.guitarVolumeIdx), v(o.fxVolumeIdx), o.lefty[0], o.lefty[1], o.syncOffsetMs);
 }
 
@@ -1765,6 +1789,26 @@ bool UiManager::loadSave(int& result) {
     }
     result = corrupt ? macroInt("kMCCorrupt", -105) : macroInt("kMCFileNotFound", -301);
     return false;
+}
+
+void UiManager::persistOptions() {
+    Career file;
+    bool corrupt = false;
+    if (!save_->read(file, corrupt) && corrupt) return;  // never over a save that does not read
+    file.options.lefty = career_.options.lefty;
+    file.options.syncOffsetMs = career_.options.syncOffsetMs;
+    file.rbOptions = career_.rbOptions;
+    std::string error;
+    if (!save_->write(file, error)) SDL_Log("save options: %s", error.c_str());
+}
+
+void UiManager::readSavedOptions() {
+    Career file;
+    bool corrupt = false;
+    if (!save_->read(file, corrupt)) return;
+    career_.options.lefty = file.options.lefty;
+    career_.options.syncOffsetMs = file.options.syncOffsetMs;
+    career_.rbOptions = file.rbOptions;
 }
 
 }  // namespace ui

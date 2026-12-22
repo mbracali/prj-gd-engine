@@ -573,18 +573,25 @@ void installRbNatives(UiManager& ui, Interp& in, std::vector<std::unique_ptr<Scr
                                                {"crowd_volume", 11}, {"vocal_cue_volume", 11}, {"bass_boost", 0},
                                                {"dolby", 0}, {"mono", 0}, {"overscan", 0}, {"sync_preset_ix", 0},
                                                {"song_to_taskmgr_ms", 0}, {"global_options_pad", 0}};
-    auto applyVolumes = [&ui] {
-        auto lin = [](int level) { return level <= 0 ? 0.0f : std::pow(10.0f, float(level - 11) * 2.0f / 20.0f); };
-        ui.host().applyOptions(lin(opts["background_volume"]), lin(opts["foreground_volume"]), lin(opts["fx_volume"]), false, false,
-                               opts["song_to_taskmgr_ms"]);
-    };
+    // UiManager::applyOptions puts them in effect (with the lefty flags).
+    auto applyVolumes = [&ui] { ui.applyOptions(); };
+    // The options persist in the save (career.json rb_options, card C12):
+    // read at boot, written on every change.
+    ui.readSavedOptions();
+    for (auto& [key, v] : opts)
+        if (auto it = ui.career().rbOptions.find(key); it != ui.career().rbOptions.end()) v = it->second;
+    applyVolumes();
     for (const auto& [key0, def] : opts) {
         const std::string key = key0;
         profiles->on("get_" + key, [key](std::vector<Value>&) { return Value::integer(opts[key]); });
         profiles->on("get_" + key + "_db", [key](std::vector<Value>&) { return Value::real(opts[key] <= 0 ? -96.0f : float(opts[key] - 11) * 2.0f); });
-        profiles->on("set_" + key, [key, applyVolumes](std::vector<Value>& a) {
-            if (!a.empty()) opts[key] = a.back().integerValue();
+        profiles->on("set_" + key, [key, applyVolumes, &ui](std::vector<Value>& a) {
+            if (!a.empty()) opts[key] = a.back().isNumber() ? a.back().integerValue() : (a.back().truthy() ? 1 : 0);
+            const auto it = ui.career().rbOptions.find(key);
+            const bool changed = it == ui.career().rbOptions.end() || it->second != opts[key];
+            ui.career().rbOptions[key] = opts[key];
             applyVolumes();
+            if (changed && key != "global_options_pad") ui.persistOptions();
             return Value::integer(0);
         });
     }
@@ -794,7 +801,8 @@ void installRbNatives(UiManager& ui, Interp& in, std::vector<std::unique_ptr<Scr
                        mgrSinks.end());
         const auto sinks = mgrSinks;
         for (const auto& [o, m] : sinks)
-            if (m.empty() || m == msg) ui.callScript(o, msg, args);
+            // (add_sink $this (msg ...)): a list of messages, as its text [C12].
+            if (m.empty() || m == msg || (m.find(msg) != std::string::npos && m.front() == '(')) ui.callScript(o, msg, args);
     };
     // update_band_leader (RB 0x82831238) [C]: only in the Band World Tour
     // with choose_leader_from_band; a known local band's leader is the
@@ -824,7 +832,7 @@ void installRbNatives(UiManager& ui, Interp& in, std::vector<std::unique_ptr<Scr
     // Rock Band 2's add_local_user <user> (ui/main/main.dta main_quickplay_panel:
     // {session_mgr add_local_user $player}) [C data]: a BandUser, not a player
     // number; the port's players are numbers, the user object's or 0 [I].
-    sessionMgr->on("add_local_user", [&ui](std::vector<Value>& a) {
+    sessionMgr->on("add_local_user", [&ui, notify](std::vector<Value>& a) {
         int n = !a.empty() && a[0].isNumber() ? a[0].integerValue() : 0;
         if (!a.empty() && a[0].type == Value::Type::Object) n = ui.interp().send(a[0].object, "player_num", {}, false).integerValue();
         n = std::clamp(n, 0, 3);
@@ -842,6 +850,10 @@ void installRbNatives(UiManager& ui, Interp& in, std::vector<std::unique_ptr<Scr
             static const int kSlotOf[3] = {1, 0, 2};  // kControllerDrum 0, Guitar 1, Vocals 2
             pc.slot = kSlotOf[std::clamp(pc.controllerType, 0, 2)];
         }
+        // RB2's sinks of add_local_user_result_msg ($success $user)
+        // (training.dta training_menu_panel: the tutorials, practice) [C
+        // data]: a local user is always added [I, C12].
+        notify("add_local_user_result_msg", {Value::integer(1), !a.empty() ? a[0] : Value::integer(n)});
         return r;
     });
     // RB2: the leader's number and user (BandUser: the port's player config) [I: player 0 unless set].

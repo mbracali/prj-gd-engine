@@ -580,6 +580,7 @@ public:
     void changed() {
         ui_.career().touch();  // L12: every setter marks the save
         ui_.applyOptions();
+        if (ui_.interp().findObject("profile_mgr")) ui_.persistOptions();  // RB2 (C12): lefty / calibration kept in the save
     }
 
 private:

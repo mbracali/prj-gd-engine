@@ -101,6 +101,7 @@ public:
     std::map<std::string, CoopEntry> coop;
     std::map<std::string, bool> coopAwards;
     Options options;
+    std::map<std::string, int> rbOptions;  // RB2's profile_mgr options by name (not reset by clear)
     std::string defaultName;            // highscores set_default_name
     int autosave = 1;
 

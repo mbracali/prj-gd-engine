@@ -141,6 +141,12 @@ public:
         if (msg == "get_controller_sym") return r = Value::symbol(p.controllerType == 0 ? "drum" : p.controllerType == 2 ? "vocals" : "guitar"), true;
         if (msg == "get_controller_type") return r = Value::integer(p.controllerType), true;
         if (msg == "set_controller_type") return p.controllerType = intArg(args, 0, 1), true;
+        // RB2's BandUser connected_controller_type / get_pad_num (training.dta
+        // player_on_instrument, options.dta SET_UP_GAMERTAG): the type of the
+        // controller on the player's pad (the host's, as the controller
+        // select's) [I, C12].
+        if (msg == "connected_controller_type") return r = Value::integer(ui_.host().controllerType(p.padnum >= 0 ? p.padnum : i_)), true;
+        if (msg == "get_pad_num") return r = Value::integer(p.padnum >= 0 ? p.padnum : i_), true;
         if (msg == "get_difficulty_sym") return r = Value::symbol(difficultySym(p.difficulty)), true;
         if (msg == "get_char") {
             // A character object; until the player has one, the stand-in of
@@ -388,6 +394,8 @@ public:
         setup.lefty = o.lefty[0];
         setup.syncOffsetMs = o.syncOffsetMs;
         setup.bandVolume = volume(o.bandVolumeIdx), setup.guitarVolume = volume(o.guitarVolumeIdx);
+        if (ui.interp().findObject("profile_mgr"))  // RB2's options (C12): its profile's levels
+            setup.bandVolume = ui.rbGain("background_volume"), setup.guitarVolume = ui.rbGain("foreground_volume"), setup.syncOffsetMs = ui.rbSyncMs();
         setup.fastIntro = getProp(ui.interp(), "fast_intro").truthy();
         // The band's look: the players' configs (0x822B7670 change_chars).
         for (size_t p = 0; p < 2; ++p) {

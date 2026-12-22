@@ -1574,11 +1574,38 @@ void UiView::drawStyleMeshes(MaterialRenderer& r, const scene::Object& c) {
     // A slider's pod: its TransAnim (the type's resource "<x>_slider.tnm")
     // at current / (steps - 1) of its range.
     ScenePose podPose;
+    bool keyedPod = false;
+    std::array<float, 3> podShift{};  // RB2: the pod's move when its TransAnim has no keys
     const auto* slider = c.as<scene::BandSlider>();
     if (slider) {
         auto it = findKeyed(sliders_, c);
         const float frac = it != sliders_.end() && it->second.second > 1 ? float(it->second.first) / float(it->second.second - 1) : 0.0f;
-        for (scene::TransAnim* ta : res->root().all<scene::TransAnim>()) podPose.setFrame(ta, frac * ScenePose::endFrame(ta));
+        for (scene::TransAnim* ta : res->root().all<scene::TransAnim>()) {
+            podPose.setFrame(ta, frac * ScenePose::endFrame(ta));
+            keyedPod = keyedPod || ScenePose::endFrame(ta) > 0;
+        }
+        // RB2's slider_audio.milo: pod.tnm reads with no keys and no target
+        // (its TransAnim revision is not decoded yet), so the pod would stay
+        // at its rest place (the left end). The pod then moves along the
+        // bar's x by frac of the travel: from its rest place to the same
+        // place mirrored about the bar's middle [I: symmetric ends].
+        if (!keyedPod) {
+            const auto xRange = [](const scene::Mesh* m, float& lo, float& hi) {
+                lo = 1e9f, hi = -1e9f;
+                for (const scene::MeshVertex& v : m->verts) lo = std::min(lo, v.pos[0]), hi = std::max(hi, v.pos[0]);
+                return m && !m->verts.empty();
+            };
+            const scene::Mesh* bar = res->find<scene::Mesh>("slider.mesh");
+            const scene::Mesh* pod = res->find<scene::Mesh>("pod.mesh");
+            float bl = 0, bh = 0, pl = 0, ph = 0;
+            if (bar && pod && xRange(bar, bl, bh) && xRange(pod, pl, ph)) {
+                // In the slider's space (row vectors: p * rot + pos).
+                const auto at = [](const scene::Xfm& x, float lx, int k) { return lx * x.rot[size_t(k)] + x.pos[size_t(k)]; };
+                const scene::Xfm bw = podPose.world(bar), pw = podPose.world(pod);
+                for (int k = 0; k < 3; ++k)
+                    podShift[size_t(k)] = frac * 2.0f * (at(bw, (bl + bh) * 0.5f, k) - at(pw, (pl + ph) * 0.5f, k));
+            }
+        }
     }
     for (const auto& [name, matName] : meshes) {
         const scene::Mesh* m = res->find<scene::Mesh>(name);
@@ -1592,7 +1619,9 @@ void UiView::drawStyleMeshes(MaterialRenderer& r, const scene::Object& c) {
         // its TransAnim under the slider, through its resource parents
         // (slider_audio.milo: slider.grp turns the XY quads to face the
         // camera; the audio sliders have no turn of their own) [C data].
-        const scene::Xfm world = slider ? scene::compose(podPose.world(m), cw) : cw;
+        scene::Xfm shift;
+        if (name == "pod.mesh") shift.pos = podShift;
+        const scene::Xfm world = slider ? scene::compose(scene::compose(podPose.world(m), shift), cw) : cw;
         drawMesh(r, cache_, *m, toMat4(world), tex ? &texPose : nullptr, mat);
         if (!m->verts.empty()) {
             float lo[3] = {1e9f, 1e9f, 1e9f}, hi[3] = {-1e9f, -1e9f, -1e9f};

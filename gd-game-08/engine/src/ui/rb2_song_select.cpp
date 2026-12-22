@@ -384,6 +384,12 @@ void installRb2SongSelect(UiManager& ui, Interp& in, std::vector<std::unique_ptr
                 const int n = std::clamp(argInt(args, 0, 0), 0, 3);
                 return r = in.send("game", "get_player_config", {Value::integer(n)}), true;
             }
+            // The port's local players are signed in (as platform_mgr
+            // is_player_signed_in answers), offline: no online privilege
+            // (main.dta main_worldtour_panel: LOCAL TOUR goes on to the band
+            // select, XBOX LIVE TOUR to its sign-in message) [I, C12].
+            if (msg == "is_any_user_signed_in") return r = Value::integer(1), true;
+            if (msg == "does_any_user_have_online_privilege") return r = Value::integer(0), true;
             return false;
         }
     };

@@ -409,6 +409,19 @@ bool ComponentObj::handleNative(Interp& in, const std::string& msg, std::vector<
     }
     // UIList store / undo / confirm (charcreator.dta skin.lst): the
     // position kept on store, put back by undo; confirm keeps the current.
+    // options_audio.dta: <x>.sld store on opening it, confirm on X, undo
+    // $player on Back (back to the stored value, the profile with it: the
+    // SCROLL_MSG handler runs again) [I: UISlider Store / Undo not read].
+    if (isSlider() && msg == "store") return storedCurrent = current, true;
+    if (isSlider() && msg == "confirm") return storedCurrent = current, true;
+    if (isSlider() && msg == "undo") {
+        if (storedCurrent >= 0 && storedCurrent != current) {
+            current = storedCurrent;
+            if (v) v->setSlider(key, current, steps);
+            ui.route("component_scroll", {Value::obj(this)});
+        }
+        return true;
+    }
     if (msg == "store") return storedSelected = selected, true;
     if (msg == "undo") {
         if (storedSelected >= 0) selected = storedSelected, refreshList();
@@ -1110,6 +1123,8 @@ bool PanelObj::handleNative(Interp& in, const std::string& msg, std::vector<Valu
         if (args[0].str() == "UIList")
             for (const char* sub : {"BandList", "BandSwatch"})
                 for (scene::Object* o : view->milo()->root().byClass(sub)) objs.push_back(o);
+        if (args[0].str() == "UISlider")  // RB2's options_audio.milo: BandSlider (options_audio.dta iterates UISlider) [C data]
+            for (scene::Object* o : view->milo()->root().byClass("BandSlider")) objs.push_back(o);
         for (scene::Object* o : objs) {
             ComponentObj* c = component(o->name);
             if (!c) continue;
@@ -1140,8 +1155,11 @@ bool PanelObj::handleNative(Interp& in, const std::string& msg, std::vector<Valu
     // view: its components, focus and navigation are that milo's objects
     // (solo.btn ...), the owner draws it. The group shows while the panel
     // is up (ui/rb2_main_panel.cpp) [I: the original's MainPanel is not read].
-    if (msg == "set_loaded_dir_shared" || msg == "unset_loaded_dir") {
-        const bool set = msg == "set_loaded_dir_shared";
+    // training.dta's training_menu_panel says set_loaded_dir {main_panel
+    // loaded_dir} (main.milo holds training_menu_panel.grp) [C data]: the
+    // same sharing [I: the original's difference between the two not read].
+    if (msg == "set_loaded_dir_shared" || msg == "set_loaded_dir" || msg == "unset_loaded_dir") {
+        const bool set = msg != "unset_loaded_dir";
         auto* owner = set ? (!args.empty() && args[0].type == Value::Type::Object ? dynamic_cast<PanelObj*>(args[0].object) : nullptr)
                           : sharedOwner;
         if (owner && !owner->loaded) owner->load();
@@ -1203,6 +1221,12 @@ PanelObj* ScreenObj::focusPanel() const {
     if (const DataNode* pp = handler("player_panels"))
         if (const DataNode* panel = pp->find("panel"); panel && panel->children.size() > 1 && panel->children[1].isText())
             return ui.panel(panel->children[1].s);
+    // RB2's dialog screens without a (focus) (main.dta
+    // main_leaderboard_offline_screen: (panels dialog_panel), a SELECT_MSG)
+    // take their one dialog's buttons [I: UIScreen's default focus not
+    // read; only that shape, C12].
+    if (const DataNode* ps = handler("panels"); ps && ps->children.size() == 2 && ps->children[1].isText() && ps->children[1].s == "dialog_panel")
+        return ui.panel("dialog_panel");
     return nullptr;
 }
 

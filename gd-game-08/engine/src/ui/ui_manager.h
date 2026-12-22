@@ -190,6 +190,17 @@ public:
     void portPanelLoaded(PanelObj* p);
     // A panel's view was just made (its copy of the metacam follows the others).
     void panelViewLoaded(PanelObj* p);
+    // RB2's options screens: the save file's options (lefty, rbOptions)
+    // replaced by this career's, the rest of the file kept (gd08 writes no
+    // career otherwise) [I: RB2's autosave of the profile not followed].
+    void persistOptions();
+    // RB2's profile volume level 0..11 (11 when unset), its gain (each step
+    // about 2 dB [I], 0 silent) and the A/V calibration's offset (ms).
+    int rbLevel(const std::string& key) const;
+    float rbGain(const std::string& key) const;
+    int rbSyncMs() const;
+    // At boot: the save's options into this career (lefty, rbOptions).
+    void readSavedOptions();
     bool loadSave(int& result);
     SaveFile& saveFile() { return *save_; }
     // Every object `new` made (the --uitest checks).

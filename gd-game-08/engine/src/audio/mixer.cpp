@@ -182,7 +182,7 @@ void Mixer::fill(int frames) {
 
     const float target = guitarTarget_.load(), target2 = guitar2Target_.load();
     const float vTarget = volumeTarget_.load(), vStep = volumeStep_.load(), background = backgroundGain_.load();
-    const float bandVol = bandVolume_.load(), guitarVol = guitarVolume_.load();
+    const float bandVol = bandVolume_.load(), guitarVol = guitarVolume_.load(), crowdVol = crowdVolume_.load(), vocalsVol = vocalsVolume_.load();
     // Each player's slip voice: its guitar reads `lag` frames behind, the lag
     // growing by 1 - speed a frame up to max_slip (300 ms).
     const double maxLag = 0.3 * rate_;
@@ -214,7 +214,8 @@ void Mixer::fill(int frames) {
                     in = h[i0 & (kSlipRing - 1)] * (1 - f) + h[(i0 + 1) & (kSlipRing - 1)] * f;
                 }
             }
-            float v = in * t.volume * volumeGain_ * (t.guitar ? guitarGain_ : t.guitar2 ? guitar2Gain_ : background) * (!t.songPart ? 1.0f : t.guitar || t.guitar2 ? guitarVol : bandVol);
+            float v = in * t.volume * volumeGain_ * (t.guitar ? guitarGain_ : t.guitar2 ? guitar2Gain_ : background) * (!t.songPart ? 1.0f : t.guitar || t.guitar2 ? guitarVol : t.crowd ? crowdVol : bandVol) *
+                      (t.vocals ? vocalsVol : 1.0f);
             // gd01's linear pan law: -1 = left only, 0 = both at full, 1 = right only [I].
             l += v * std::clamp(1.0f - t.pan, 0.0f, 1.0f);
             rr += v * std::clamp(1.0f + t.pan, 0.0f, 1.0f);

@@ -44,6 +44,8 @@ public:
         bool guitar = false;  // muted while the player is missing
         bool guitar2 = false;  // the second player's part (two players on different parts)
         bool songPart = false;  // a song's channel: the options' volumes act on it
+        bool crowd = false;     // RB2: a song's crowd stem (songs.dta crowd_channels): the crowd volume, not the band's
+        bool vocals = false;    // RB2: a song's vocal stem: the vocal track volume on top
     };
     // Starts playback after `leadInMs` of silence; song time 0 is the start of the audio.
     // `stream`: a song (VorbisStream) or any AudioSource (a video's sound).
@@ -71,6 +73,9 @@ public:
     // The options' band and guitar volumes (gains), live: the channels of
     // the players' parts take `guitar`, the others `band`.
     void setPartVolumes(float band, float guitar) { bandVolume_.store(band), guitarVolume_.store(guitar); }
+    // RB2's options (options_audio.dta): CROWD on the crowd stems (in place
+    // of the band volume), VOCAL TRACK on the vocal stems (on top) (gains).
+    void setStemVolumes(float crowd, float vocals) { crowdVolume_.store(crowd), vocalsVolume_.store(vocals); }
     void setBackgroundDb(float db) { backgroundGain_.store(db <= -96.0f ? 0.0f : std::pow(10.0f, db / 20.0f)); }
     // The music's volume (dB, -96 silent), reached over `fadeMs` (GH2's
     // beatmatch set_volume, music_fader fade). Kept across play().
@@ -132,6 +137,7 @@ private:
     static constexpr uint32_t kSlipRing = 1 << 15;
     std::vector<std::vector<float>> slipHist_;  // per track (only the guitar's read)
     uint32_t slipWrite_ = 0;
+    std::atomic<float> crowdVolume_{1}, vocalsVolume_{1};
     std::atomic<float> guitar2Target_{1};
     float guitar2Gain_ = 1;
 
