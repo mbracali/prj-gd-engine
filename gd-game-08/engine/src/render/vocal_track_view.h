@@ -2,21 +2,58 @@
 // Guitar Dream Engine, https://github.com/mbracali/prj-gd-engine. See LICENSE and LICENSE-ADDITIONAL-TERMS.md.
 #pragma once
 
+#include <algorithm>
+#include <array>
+#include <map>
+#include <memory>
 #include <string>
+#include <vector>
+
+#include "render/scene_gpu.h"
 
 class Canvas;
 class VocalPlayer;
 struct VocalTrack;
+namespace scene {
+class Milo;
+class MiloLibrary;
+class Object;
+class Directory;
+class Environ;
+class Cam;
+class Mesh;
+class Mat;
+class Text;
+class Font;
+class Group;
+}  // namespace scene
+namespace gfx {
+class MaterialRenderer;
+class SceneCache;
+class TextDrawer;
+}  // namespace gfx
 
-// Rock Band's vocal track (GD08-006, wave 02), drawn on the 2D canvas: a
-// band across the top of the screen where the notes scroll from right to
-// left towards the now line as tubes at their pitch, the lyrics under it
-// (the phrase being sung, the sung syllables lit, the next phrase after
-// it), the singer's pitch arrow at the now line, the phrase meter and each
-// phrase's rating. [C data] the notes, lyrics, phrases, talkies and
-// Overdrive phrases (PART VOCALS); [I] the look: RB draws its vocal track
-// with its own code and track/vocals.dta's widgets, not ported yet (a
-// stand-in in the ledger).
+// Rock Band 2's vocal track (card C10), drawn from the game's own scene:
+// track/vocals.milo, a VocalTrackDir (trackpanel.milo's `vocals` proxies
+// it) [C data]. Its Cam.cam (parallel), track.env, the static parts in the
+// directory's draw list (Background.mesh, the now bar, the pitch arrow's
+// group, the brackets, the meters' inline directories band_power_vox__meter
+// / streak_meter_vox_*), then what the VocalTrackDir's code builds each
+// frame, here from the chart (PART VOCALS) [C data]:
+//  - the tubes: quads in the scroller's frame at their pitch, materials
+//    3d_tube_pitched.mat / 3d_tube_nonpitched_tube.mat / 3d_tube_spotlight.mat
+//    (Overdrive) [C data: names; I: the tube's cross-section and height,
+//    the Line objects pitched.line / unpitched.line are not decoded];
+//  - the phrase markers: phrase_marker.mesh at each phrase's start;
+//  - the pitch arrow (pitch_arrow.grp) at the singer's pitch, on the now bar;
+//  - the lyrics: word.txt's Font, the current phrase's words lit as they are
+//    sung (its colour from 3d_tube_pitched.mat [I]), the next phrase after;
+//  - the phrase's rating: phrase_feedback.txt (AWFUL .. AWESOME).
+// The pitch range is pitch_bottom.trans .. pitch_top.trans (their y in the
+// scroller's frame); the scroll speed and the now bar's x from the scene
+// [C data]; the range's notes (the visible phrases' lowest / highest pitch,
+// at least an octave) [I]. Without the milo (no library yet) the old 2D
+// stand-in is drawn.
 class VocalTrackView {
 public:
     struct State {
@@ -27,11 +64,73 @@ public:
         float lastRatingMs = -1e9f;
         float screenTop = 0;    // the band's top (players' track layout)
         float scale = 1;        // 1 full width
+        // The scene's sources (the song's milo library and GPU cache): the
+        // view loads vocals.milo from them on its first draw.
+        scene::MiloLibrary* milos = nullptr;
+        gfx::SceneCache* cache = nullptr;
+        bool overdriveActive = false;
+        float overdrive = 0;  // the vocalist's meter 0..1
+        int gemTracks = 0;    // the instruments' tracks beside the vocals (the panel's configuration)
     };
+    VocalTrackView();
+    ~VocalTrackView();
     void draw(Canvas& c, const VocalTrack& track, const VocalPlayer& judge, const State& s);
     int notesDrawn() const { return notesDrawn_; }  // the walk's counter
     int lyricsDrawn() const { return lyricsDrawn_; }
+    // Drops the GPU buffers and the scene (before the song's library and
+    // GPU cache go).
+    void release();
+    bool sceneLoaded() const { return milo_ != nullptr; }
 
 private:
+    void draw2d(Canvas& c, const VocalTrack& track, const VocalPlayer& judge, const State& s);
+    bool load(scene::MiloLibrary& lib);
+    void drawScene(Canvas& c, const VocalTrack& track, const VocalPlayer& judge, const State& s);
+    void drawMember(gfx::MaterialRenderer& mr, const scene::Object* o, const scene::Directory* dir, int depth);
+    float drawText(gfx::MaterialRenderer& mr, const void* key, const scene::Text& t, const std::string& str, const scene::Xfm& world,
+                  const float* tint);
+    void setEnv(gfx::MaterialRenderer& mr);
+    const scene::Object* obj(const std::string& name) const;
+    // A track_configuration / vocals_configuration Object's (objects,
+    // visibles, xfms) arrays [C data: track_paneldir.dta save_objects].
+    struct ConfigEntry {
+        std::string object;
+        bool visible = true;
+        std::array<float, 9> xfm{};  // pos xyz, rot xyz (degrees), scale xyz
+    };
+    static std::vector<ConfigEntry> readConfig(const scene::Object& o);
+    static scene::Xfm configXfm(const ConfigEntry& e);
+    void applyConfig(const scene::Directory& dir, const std::string& name);
+    void placePanel(const State& s);
+    void drawTubes(gfx::MaterialRenderer& mr, const VocalTrack& track, const State& s);
+    void drawMarkers(gfx::MaterialRenderer& mr, const VocalTrack& track, const State& s);
+    void drawLyrics(gfx::MaterialRenderer& mr, const VocalTrack& track, const VocalPlayer& judge, const State& s);
+    float pitchZ(float p) const {
+        return pitchLoY_ + (pitchHiY_ - pitchLoY_) * std::clamp((p - rangeLo_) / std::max(1.0f, rangeHi_ - rangeLo_), 0.0f, 1.0f);
+    }
+    float rangeLo_ = 55, rangeHi_ = 67, pitchNow_ = -1;
+    float xOf(float ms, float now) const { return nowX_ + (ms - now) * unitsPerMs_; }
+
     int notesDrawn_ = 0, lyricsDrawn_ = 0;
+    scene::MiloLibrary* lib_ = nullptr;
+    gfx::SceneCache* cache_ = nullptr;
+    bool tried_ = false;
+    scene::Milo* milo_ = nullptr;
+    scene::Milo* panel_ = nullptr;           // track/trackpanel.milo
+    const scene::Directory* vox_ = nullptr;  // its inline `vocals` VocalTrackDir
+    const scene::Object* panelCam_ = nullptr;
+    std::string panelConfig_;
+    scene::Xfm panelBase_;                // the panel's configuration applied
+    const scene::Cam* cam_ = nullptr;
+    const scene::Environ* env_ = nullptr;
+    gfx::ScenePose pose_;
+    gfx::Camera camera_;
+    int viewW_ = 1280, viewH_ = 720;
+    bool frameSet_ = false;
+    // The layout in the scroller's frame [C data: the scene's transforms].
+    float nowX_ = 0, pitchLoY_ = 0, pitchHiY_ = 10, tubeZ_ = 0, unitsPerMs_ = 0.01f, leftX_ = -50, rightX_ = 50;
+    std::unique_ptr<gfx::DynamicMesh> tubeMesh_;
+    std::unique_ptr<gfx::TextDrawer> textDrawer_;
+    std::vector<float> verts_;
+    std::vector<uint16_t> indices_;
 };

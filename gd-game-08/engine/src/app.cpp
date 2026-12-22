@@ -1191,6 +1191,7 @@ int App::run() {
                 synth_->stats().decodeMs, synth_->stats().decodeFailures + synth_->stats().unresolved);
     synth_.reset();
     seats_.clear(), hud_.reset(), track_.reset(), track2_.reset(), rbTrack_.reset(), rbHud_.reset();
+    vocalView_.release();  // its GPU buffers go before the cache (C10)
     sceneCache_.reset();
     milos_.reset();
     menuMovie_.close();  // its textures go before the device
@@ -1216,6 +1217,7 @@ bool App::loadData(const std::string& path) {
         dropGameParsers();
         ui_.reset();
         seats_.clear(), hud_.reset(), track_.reset(), track2_.reset(), rbTrack_.reset(), rbHud_.reset();
+        vocalView_.release();
         sceneCache_.reset(), milos_.reset();
         trackTried_ = false;
         synth_.reset();
@@ -1847,7 +1849,7 @@ bool App::prepareTrack() {
         } catch (const std::exception& ex2) {
             SDL_Log("RB's track could not be loaded (%s); using the debug highway", ex2.what());
         }
-        seats_.clear(), rbTrack_.reset(), rbHud_.reset(), sceneCache_.reset(), milos_.reset();
+        seats_.clear(), rbTrack_.reset(), rbHud_.reset(), vocalView_.release(), sceneCache_.reset(), milos_.reset();
         return false;
     }
     SDL_Log("track and HUD loaded in %.0f ms", double(SDL_GetTicksNS() - start) / 1e6);
@@ -2473,6 +2475,9 @@ void App::drawSeats(float t, float speed) {
             vs.t = t + float(videoOffsetMs_);
             vs.voicePitch = st.pitch, vs.loudness = std::max(0.0f, st.loud);
             vs.lastRating = st.lastRating, vs.lastRatingMs = st.lastRatingMs;
+            vs.milos = milos_.get(), vs.cache = sceneCache_.get();  // RB2's vocal track scene (C10)
+            vs.overdriveActive = st.vocal->overdriveActive(), vs.overdrive = st.vocal->overdrive();
+            vs.gemTracks = (rbTrack_ && !vocal_ ? 1 : 0) + int(std::count_if(seats_.begin(), seats_.end(), [](const RbSeat& q) { return !q.vocal; }));
             vocalView_.draw(canvas_, song_->vocals, *st.vocal, vs);
             continue;
         }
@@ -4890,6 +4895,9 @@ void App::drawRbTrack0(float t, float speed) {
         vs.t = t + float(videoOffsetMs_);
         vs.voicePitch = voicePitch_, vs.loudness = voiceLoud_;
         vs.lastRating = vocalRatingName_, vs.lastRatingMs = vocalRatingMs_;
+        vs.milos = milos_.get(), vs.cache = sceneCache_.get();  // RB2's vocal track scene (C10)
+        vs.overdriveActive = vocal_->overdriveActive(), vs.overdrive = vocal_->overdrive();
+        vs.gemTracks = int(std::count_if(seats_.begin(), seats_.end(), [](const RbSeat& q) { return !q.vocal; }));
         vocalView_.draw(canvas_, song_->vocals, *vocal_, vs);
         return;
     }
