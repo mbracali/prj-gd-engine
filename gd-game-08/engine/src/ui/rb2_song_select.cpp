@@ -25,16 +25,19 @@
 // - the list has no function rows (make_a_setlist, random_song);
 // - headings are rows the cursor passes over but cannot choose;
 // - the offers' data comes from SongInfo (name, artist, genre, decade,
-//   rank); album name, year and album art are not in it (left out).
+//   rank) and songs.dtb's album_art / album_name / year_released.
 #include "ui/rb_meta.h"
 
 #include <SDL3/SDL.h>
 
 #include <algorithm>
 #include <cctype>
+#include <map>
 #include <string>
 #include <vector>
 
+#include "data/dta.h"
+#include "data/game_data.h"
 #include "game/song_db.h"
 #include "game/venue.h"
 #include "ui/natives.h"
@@ -49,6 +52,50 @@ const SongInfo* songById(UiManager& ui, const std::string& id) {
     for (const SongInfo& s : ui.host().songs())
         if (s.id == id) return &s;
     return nullptr;
+}
+
+// songs.dtb's album fields the song list's details card shows (ui/gen/
+// song_select.dta refresh_bottom: album_name, year_released; refresh_top:
+// album_art) [C data: songs/gen/songs.dtb, e.g. aceofspades (album_art TRUE)
+// (year_released 2008) (album_name "Ace of Spades '08")]. SongInfo leaves
+// them out; read once here.
+struct AlbumData {
+    bool art = false;
+    std::string name;
+    int year = 0;
+};
+const AlbumData* albumOf(UiManager& ui, const std::string& id) {
+    static std::map<std::string, AlbumData> all;
+    static bool loaded = false;
+    if (!loaded) {
+        loaded = true;
+        try {
+            DataNode root = parseDtb(ui.data().read("songs/gen/songs.dtb"));
+            resolveConditionals(root, {"HX_XBOX", "_SHIP"});
+            for (const DataNode& e : root.children) {
+                if (!e.isList() || e.children.empty() || !e.children[0].isText()) continue;
+                AlbumData a;
+                if (const DataNode* v = e.find("album_art"); v && v->children.size() > 1)
+                    a.art = v->children[1].isText() ? v->children[1].s == "TRUE" : v->intAt(1) != 0;
+                if (const DataNode* v = e.find("album_name"); v && v->children.size() > 1) a.name = v->textAt(1);
+                if (const DataNode* v = e.find("year_released"); v && v->children.size() > 1) a.year = v->intAt(1);
+                all[e.children[0].s] = a;
+            }
+        } catch (const std::exception& ex) {
+            SDL_Log("ui: songs.dtb album data: %s", ex.what());
+        }
+    }
+    auto it = all.find(id);
+    return it != all.end() ? &it->second : nullptr;
+}
+// The song's album art: <song dir>/gen/<base>_keep.png_xbox [C data: 483
+// such files in the archive, songs/aceofspades/gen/aceofspades_keep.png_xbox],
+// as a path from ui/ (UiView::textureFile) [I: the path form].
+std::string albumArtPath(const SongInfo& s) {
+    std::string base = s.audio.midiPath;
+    if (base.size() > 4 && base.compare(base.size() - 4, 4, ".mid") == 0) base.resize(base.size() - 4);
+    if (base.empty()) return "image/blank_album_art_keep.png";
+    return "../" + base + "_keep.png";
 }
 
 std::string argStr(const std::vector<Value>& a, size_t i) {
@@ -72,8 +119,10 @@ public:
             if (i < args.size()) {
                 const Value v = in.evalValue(args[i]);
                 if (v.type == Value::Type::Array && v.array && !v.array->empty()) {
-                    k = (*v.array)[0].str();
-                    if (v.array->size() > 1) sub = (*v.array)[1].str();
+                    // An array's elements are evaluated by the receiver
+                    // ((rank $part): the part in $part) [I: DataArray::Sym].
+                    k = in.evalValue((*v.array)[0]).str();
+                    if (v.array->size() > 1) sub = in.evalValue((*v.array)[1]).str();
                 } else {
                     k = v.str();
                 }
@@ -86,14 +135,18 @@ public:
         if (msg == "is_cover") return r = Value::integer(s->master ? 0 : 1), true;
         if (msg == "genre") return r = Value::symbol(s->genre), true;
         if (msg == "decade") return r = Value::symbol(s->decade), true;
-        if (msg == "year_released") return r = Value::string(""), true;
+        const AlbumData* album = albumOf(ui_, s->id);
+        if (msg == "year_released") return r = Value::integer(album ? album->year : 0), true;
         if (msg == "first_char") return r = Value::symbol(firstChar(s->name)), true;
-        if (msg == "album_art_path") return r = Value::string("ui/image/blank_album_art_keep.png"), true;
+        if (msg == "album_art_path") return r = Value::string(album && album->art ? albumArtPath(*s) : "image/blank_album_art_keep.png"), true;
         if (msg == "has_data" || msg == "get_data") {
             std::string sub;
             const std::string k = keyOf(0, sub);
             Value v = Value::integer(0);
             if (k == "genre" && !s->genre.empty()) v = Value::symbol(s->genre);
+            else if (k == "album_art") v = Value::integer(album && album->art ? 1 : 0);
+            else if (k == "album_name" && album && !album->name.empty()) v = Value::string(album->name);
+            else if (k == "year_released" && album && album->year > 0) v = Value::integer(album->year);
             else if (k == "decade" && !s->decade.empty()) v = Value::symbol(s->decade);
             else if (k == "rank") {
                 auto it = s->rank.find(sub);

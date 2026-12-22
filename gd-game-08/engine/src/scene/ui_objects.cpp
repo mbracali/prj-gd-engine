@@ -281,7 +281,11 @@ void readBandTextEntry(Rd& r, BandTextEntry& o) {
 // class itself).
 void readUITrigger(Rd& r, UITrigger& o) {
     checkVersion(o.version, "UITrigger", 1, 1);
-    version(r, "EventTrigger", 11, 11);
+    // RB2 writes EventTrigger rev 12: rev 11's fields, then a u32 (as
+    // scene/world_objects.cpp readEventTrigger, card C6) [C data: all 11
+    // UITriggers of seldiff, song_select, song_select_details and main read
+    // so]; rev 11 alone left every RB2 menu trigger undecoded.
+    const uint32_t evRev = version(r, "EventTrigger", 11, 12);
     o.header = r.header();
     auto list = [&] {
         std::vector<std::string> v(r.u32());
@@ -310,6 +314,7 @@ void readUITrigger(Rd& r, UITrigger& o) {
     r.str();                 // next link
     const uint32_t calls = r.u32();
     for (uint32_t i = 0; i < calls; ++i) r.str(), r.str(), r.str();
+    if (evRev >= 12) r.u32();
     if (!o.triggerEvents.empty()) o.event = o.triggerEvents.front();
     o.blockTransition = r.b();
 }

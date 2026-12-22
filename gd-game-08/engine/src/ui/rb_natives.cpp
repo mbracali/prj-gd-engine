@@ -406,6 +406,8 @@ void installRbNatives(UiManager& ui, Interp& in, std::vector<std::unique_ptr<Scr
     gamemode->on("outro_camera", [modeValue](std::vector<Value>&) { return modeValue("outro_camera"); });
     gamemode->on("is_solo", [modeValue](std::vector<Value>&) { return Value::integer(modeValue("max_players").integerValue() == 1 ? 1 : 0); });
     gamemode->on("is_hth_arrangement", [modeValue](std::vector<Value>&) { return Value::integer(modeValue("player_arrangement").integerValue() == 1 ? 1 : 0); });
+    // RB2 spells it is_h2h_arrangement (ui/gen/seldiff.dta seldiff_panel enter) [C data].
+    gamemode->on("is_h2h_arrangement", [modeValue](std::vector<Value>&) { return Value::integer(modeValue("player_arrangement").integerValue() == 1 ? 1 : 0); });
     gamemode->on("is_band_arrangement", [modeValue](std::vector<Value>&) { return Value::integer(modeValue("player_arrangement").integerValue() == 0 ? 1 : 0); });
     gamemode->on("is_bwt", [&ui](std::vector<Value>&) { return Value::integer(ui.session().mode == "tour_world_local" ? 1 : 0); });
     gamemode->on("is_solo_tour", [&ui](std::vector<Value>&) { return Value::integer(ui.session().mode == "tour_solo" ? 1 : 0); });
@@ -875,6 +877,33 @@ void installRbNatives(UiManager& ui, Interp& in, std::vector<std::unique_ptr<Scr
     // Rock Band 2's song list (ui/gen/song_select.dta try_save_song,
     // refresh_top): the disc's songs are all mounted and of this version [I].
     songMgr->on("is_song_mounted", yes);
+    // song_mgr rank_tier <rank> <part> / num_rank_tiers <part> /
+    // rank_tier_token <tier> (ui/gen/song_select.dta refresh_bottom: the
+    // details card's diff_<part>1..5.mesh lit up to the tier, the skull
+    // material at tier 6; config/band.dta song_groupings rank: seven tiers,
+    // generic_tier1 2 3 4 6 8 9 = Warmup .. Impossible) [C data]. The rank
+    // values where each tier starts are not in the data: the published RB2
+    // ones [I]; num_rank_tiers 6 so the card's five buttons are the ones lit
+    // [I: the card has diff_<part>1..5 only].
+    songMgr->on("rank_tier", [](std::vector<Value>& a) {
+        static const std::map<std::string, std::array<int, 6>> kStarts = {
+            {"guitar", {139, 176, 221, 267, 333, 409}}, {"bass", {135, 181, 228, 293, 364, 436}},
+            {"drum", {124, 151, 178, 242, 345, 448}},   {"vocals", {132, 175, 218, 279, 353, 427}},
+            {"band", {163, 215, 243, 267, 292, 345}}};
+        const int rank = !a.empty() && a[0].isNumber() ? a[0].integerValue() : 0;
+        auto it = kStarts.find(strArg(a, 1));
+        int tier = 0;
+        if (it != kStarts.end())
+            for (int s : it->second) tier += rank >= s ? 1 : 0;
+        return Value::integer(rank > 0 ? tier : 0);
+    });
+    songMgr->on("num_rank_tiers", [](std::vector<Value>&) { return Value::integer(6); });
+    songMgr->on("rank_tier_token", [](std::vector<Value>& a) {
+        static const char* kTokens[] = {"generic_tier1", "generic_tier2", "generic_tier3", "generic_tier4",
+                                        "generic_tier6", "generic_tier8", "generic_tier9"};
+        const int t = !a.empty() && a[0].isNumber() ? std::clamp(a[0].integerValue(), 0, 6) : 0;
+        return Value::symbol(kTokens[t]);
+    });
     songMgr->on("check_version", yes);
     songMgr->quiet({"is_song_exported", "has_missing_parts"});
     installRb2SongSelect(ui, in, owned);

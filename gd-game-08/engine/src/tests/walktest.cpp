@@ -2817,6 +2817,35 @@ WalkDriver::WalkDriver(const std::string& scenario) : scenario_(scenario) {
         check("song_clock_running", 30000);
         wait(3000);
         check("counter:rb_track_frames:30");
+    } else if (scenario == "rb2_mouse") {
+        // gd08 (Rock Band 2, card C5): the mouse alone from the main menu to
+        // a song: QUICKPLAY, SOLO QUICKPLAY, a song row, the slot's GUITAR
+        // (drawn into the slot banner's texture), a difficulty.
+        endMs_ = 30000;
+        at("splash_screen", 30000);
+        check("unlock_all_songs");
+        press(kX);
+        at("main_screen");
+        wait(1000);
+        mouseOn("quickplay.btn", 0), wait(200);
+        mouseOn("quickplay.btn", 1);
+        at("main_quickplay_screen");
+        wait(1000);
+        mouseOn("solo.btn", 0), wait(200);
+        mouseOn("solo.btn", 1);
+        at("song_select_screen");
+        wait(1500);
+        mouseOn("song.lst#2#song.lbl", 0), wait(300);  // the second song (row 0 is the A heading)
+        mouseOn("song.lst#2#song.lbl", 1);
+        at("qp_seldiff_screen");
+        wait(1500);
+        mouseOn("guitar.btn", 0), wait(200);
+        mouseOn("guitar.btn", 1);
+        wait(1500);  // the button's selecting animation
+        mouseOn("medium.btn", 0), wait(200);
+        mouseOn("medium.btn", 1);
+        at("game_screen", 60000);
+        check("song_clock_running", 30000);
     } else if (scenario == "screen_fit") {
         // W12F-20 (#150): a 20:9 phone's window (2400 x 1080) on the main
         // menu. Screen Fit "fit": the 16:9 picture between black side bars,
@@ -9714,7 +9743,7 @@ int WalkDriver::finish(ui::UiManager& ui) {
     // gd08's quickplay (Rock Band 2, card C3) reaches a song through RB2's
     // screens; RB2's many script gaps on the way are listed for the later
     // cards, not failed (the walk must still finish).
-    const bool gapsFail = scenario_ != "rb_fuzz" && scenario_ != "quickplay";
+    const bool gapsFail = scenario_ != "rb_fuzz" && scenario_ != "quickplay" && scenario_ != "rb2_mouse";
     const char* const gapTag = gapsFail ? "FAIL" : "note";
     for (const auto& [key, n] : in.unhandledCounts()) std::printf("  %s UNHANDLED %s (%d)\n", gapTag, key.c_str(), n), ok = ok && !gapsFail;
     for (const auto& [key, n] : in.unknownCounts()) std::printf("  %s UNKNOWN %s (%d)\n", gapTag, key.c_str(), n), ok = ok && !gapsFail;

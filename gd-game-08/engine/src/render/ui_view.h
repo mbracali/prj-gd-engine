@@ -373,6 +373,13 @@ private:
     }
     scene::UiState stateOf(const scene::Object& o) const;
     std::set<const scene::Directory*> texRendered_;  // the TexRenderers' panels
+    // A panel's own TexRenderers (RB2's song_select_details.milo:
+    // store_details_render.rndtex draws top_render.grp through
+    // store_details_render.cam into store_details_render.tex): drawn into
+    // their textures before the panel; the drawn objects only there.
+    void drawPanelTexRenderers(MaterialRenderer& r);
+    std::set<const scene::Object*> texRenderedObjs_;
+    const scene::Object* drawingInto_ = nullptr;
     // A RenderDir's swaying cloth (render/ui_cloth.h), polled once a frame.
     std::unique_ptr<UiCloth> cloth_;
     std::map<std::string, float> selectProgress_;

@@ -179,9 +179,28 @@ private:
     std::string item_;
 };
 
+// RB2's song list details card (ui/gen/song_select.dta
+// song_select_details_panel over song_select_details.milo): its shortcut
+// list (song_select_shortcut drawn into store_shortcut_render.tex on the
+// shortcut_top / bot panels) opens with shortcut_on.grp and closes with
+// shortcut_off.grp (shortcut_enter / shortcut_exit) [C data]. The milo's
+// saved pose has it open over the card; the panel enters closed, at
+// shortcut_off.grp's end [I: the original's enter is not in the data].
+class SongSelectDetailsPanel : public PanelObj {
+public:
+    using PanelObj::PanelObj;
+    void enter() override {
+        PanelObj::enter();
+        if (!view) return;
+        const float end = view->endFrame("shortcut_off.grp");
+        ui.animate(this, "shortcut_off.grp", end, end, 0, kTaskUISeconds);
+    }
+};
+
 }  // namespace
 
 std::unique_ptr<ScriptObject> makeRb2MainPanel(UiManager& ui, const std::string& cls, const std::string& name) {
+    if (cls == "UIPanel" && name == "song_select_details_panel") return std::make_unique<SongSelectDetailsPanel>(ui, name, cls);
     if (cls != "MainPanel") return nullptr;
     return std::make_unique<MainPanelObj>(ui, name, cls);
 }

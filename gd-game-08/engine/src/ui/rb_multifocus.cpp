@@ -149,7 +149,12 @@ bool PlayerSlotObj::ready() {
     return r.isUnhandled() || r.truthy();
 }
 
-bool multiSlotScreen(const ScreenObj& screen) { return screen.name() == "matchmaking_band_screen"; }
+// RB2's quick play difficulty (qp_seldiff_screen over seldiff.milo, card
+// C5): its four slot banners all drawn, each slot's update showing its
+// select.grp only when a player is in it (ui/gen/seldiff.dta update: an
+// inactive slot's banner is empty) [C data]; buttons go to the pressing
+// player's slot as on the band lobby.
+bool multiSlotScreen(const ScreenObj& screen) { return screen.name() == "matchmaking_band_screen" || screen.name() == "qp_seldiff_screen"; }
 
 std::vector<std::unique_ptr<PlayerSlotObj>> makePlayerSlots(UiManager& ui, ScreenObj& screen) {
     std::vector<std::unique_ptr<PlayerSlotObj>> out;

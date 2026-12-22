@@ -498,6 +498,10 @@ bool ComponentObj::handleNative(Interp& in, const std::string& msg, std::vector<
         if (v) v->setPictureTex(key, argStr(0));
         return true;
     }
+    // RB2 song_select.dta init_setlist_mode: {album_art.pic set_hook_tex
+    // TRUE}: the picture shows its own tex_file (FALSE: the setlist's render
+    // texture, the setlist mode the port has not) [I].
+    if (msg == "set_hook_tex") return true;
     // An Sfx under a fader ({practice_snare add_fader music_fader},
     // practice.dta): it plays at the faders' levels (ui/natives.h faderDb).
     if (msg == "add_fader" || msg == "remove_fader") {
@@ -562,6 +566,12 @@ void ComponentObj::setProp(Interp& in, const std::string& key, const Value& v) {
         return;
     }
     if (key == "color") return;  // .mat set color (not drawn yet)
+    // {album_art.pic set tex_file "ui/image/..."} (RB2 song_select.dta
+    // refresh_top): the picture's texture file (UIPicture tex_file) [C data].
+    if (key == "tex_file" && object && object->as<scene::UIPicture>() && panel->view) {
+        panel->view->setPictureTex(this->key, v.str());
+        return;
+    }
     ScriptObject::setProp(in, key, v);
 }
 

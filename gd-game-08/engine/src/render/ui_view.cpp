@@ -107,6 +107,30 @@ bool renderDirXfm(const Bytes& r, scene::Xfm& out) {
     }
     return false;
 }
+
+// kFitEllipsis (fit_type 3: system/run/config macros.dta kFitWrap 0,
+// kFitStretched 1, kFitJust 2, kFitEllipsis 3; ui_objects.dta's UILabel
+// "preserve_trunc_text ... after truncation with kFitEllipsis") [C data]:
+// the text keeps its size; one wider than the label's width is cut and ends
+// in "..." [I: cut at a character, the dots inside the width]. RB2's song
+// list names (list_song_select_browser.milo song.lbl: fit 3, width 310)
+// were scaled to the width ("Alive" stretched across the row).
+constexpr uint32_t kFitEllipsis = 3;
+TextLayout ellipsisLayout(const FontMetrics& fm, const std::string& str, const TextStyle& st, float width) {
+    TextLayout l = layoutText(&fm, str, st);
+    if (!(width > 0) || l.maxWidth() <= width) return l;
+    // Character starts (UTF-8 lead bytes), cut from the end.
+    std::vector<size_t> starts;
+    for (size_t i = 0; i < str.size(); ++i)
+        if ((static_cast<unsigned char>(str[i]) & 0xC0) != 0x80) starts.push_back(i);
+    for (size_t n = starts.size(); n-- > 1;) {
+        std::string s = str.substr(0, starts[n]);
+        while (!s.empty() && s.back() == ' ') s.pop_back();
+        TextLayout t = layoutText(&fm, s + "...", st);
+        if (t.maxWidth() <= width) return t;
+    }
+    return layoutText(&fm, "...", st);
+}
 }  // namespace
 
 int UiView::clothPolls() const { return cloth_ ? cloth_->polls() : 0; }
@@ -214,6 +238,164 @@ bool UiView::drawRenderDir3d(MaterialRenderer& r) {
             h.x0 = clothX0_ + h.x0 * sx, h.x1 = clothX0_ + h.x1 * sx, h.y0 = clothY0_ + h.y0 * sy, h.y1 = clothY0_ + h.y1 * sy;
         }
     return true;
+}
+
+// A panel's own TexRenderers (RndTexRenderer: draw, cam, output_texture,
+// in its record's order [C data: song_select_details.milo's three]): the
+// drawn object through the camera into the texture, which the materials
+// naming that texture then show (store_details_render.mat on the details
+// card). A renderer naming an inline panel (store_shortcut_render: the
+// shortcut list) draws it through that panel's own camera. The drawn
+// objects draw only into their textures [I: as RB's song list RenderDir].
+void UiView::drawPanelTexRenderers(MaterialRenderer& r) {
+    texRenderedObjs_.clear();
+    if (!milo_ || milo_->root().cls == "RenderDir") return;
+    const scene::Directory& root = milo_->root();
+    // RB2's UIPicture (rev 1: tex_file, then the panel's mesh that shows it,
+    // before the UIComponent [C data: song_select_details.milo's
+    // album_art.pic, "image/blank_album_art_keep.png", "album.mesh"]): the
+    // picture's texture on that mesh's material (set tex_file changes it).
+    for (const auto& o : root.objects) {
+        if (!o->as<scene::UIPicture>() || o->record.size() < 12) continue;
+        const Bytes& rec = o->record;
+        auto u32 = [&](size_t p) { return uint32_t(rec[p]) << 24 | uint32_t(rec[p + 1]) << 16 | uint32_t(rec[p + 2]) << 8 | rec[p + 3]; };
+        if (u32(0) != 1) continue;
+        size_t p = 4;
+        auto str = [&](std::string& out) {
+            if (p + 4 > rec.size()) return false;
+            const uint32_t n = u32(p);
+            if (n > 256 || p + 4 + n > rec.size()) return false;
+            out.assign(reinterpret_cast<const char*>(rec.data() + p + 4), n);
+            p += 4 + n;
+            return true;
+        };
+        std::string file, meshName;
+        if (!str(file) || !str(meshName)) continue;
+        if (auto it = findKeyed(pictureTex_, *o); it != pictureTex_.end()) file = it->second;
+        const scene::Mesh* mesh = root.find<scene::Mesh>(meshName);
+        const scene::Mat* mat = mesh ? findMat(*mesh, mesh->mat) : nullptr;
+        if (!mat) continue;
+        if (const scene::Tex* tex = textureFile(file)) pose_.matState(mat).tex = tex;
+        else problem(o->name + ": no texture file " + file);
+    }
+    struct Job {
+        const scene::Object* rnd = nullptr;
+        const scene::Object* what = nullptr;
+        const scene::Cam* cam = nullptr;
+        const scene::Tex* out = nullptr;
+    };
+    std::vector<Job> jobs;
+    for (const auto& o : root.objects) {
+        if (o->cls != "TexRenderer") continue;
+        Job j;
+        j.rnd = o.get();
+        for (const std::string& n : recordNames(o->record)) {
+            const scene::Object* x = root.find(n);
+            if (!x) continue;
+            if (const auto* t = x->as<scene::Tex>()) {
+                if (!j.out && t->bitmap.empty() && t->width > 0 && t->height > 0) j.out = t;
+            } else if (const auto* c = x->as<scene::Cam>()) {
+                if (!j.cam) j.cam = c;
+            } else if (!j.what) {
+                j.what = x;
+            }
+        }
+        // An inline panel: its own camera.
+        if (j.what && !j.cam && j.what->as<scene::DirObj>())
+            for (const auto& [owner, sub] : root.subdirs)
+                if (sub && owner == j.what->name) {
+                    if (const auto* own = sub->self ? sub->self->as<scene::DirObj>() : nullptr; own && own->hasPanel) j.cam = sub->find<scene::Cam>(own->panel.cam);
+                    // Else the panel's one camera (song_select_shortcut's shortcut.cam) [I].
+                    for (size_t k = 0; !j.cam && k < sub->objects.size(); ++k) j.cam = sub->objects[k]->as<scene::Cam>();
+                }
+        if (j.what && j.cam && j.out) jobs.push_back(j), texRenderedObjs_.insert(j.what);
+    }
+    if (jobs.empty()) return;
+    RenderDevice& dev = cache_.device();
+    const TargetId prev = dev.currentTarget();
+    int vx, vy, vw, vh;
+    dev.currentViewport(vx, vy, vw, vh);
+    const Camera savedCam = r.camera();
+    const LightEnv savedEnv = r.lightEnv();
+    const int savedW = r.viewportW(), savedH = r.viewportH();
+    const TextureId savedDepth = r.sceneDepth();
+    const Mat4 savedVp = viewProj_;
+    const size_t firstHit = hits_.size(), firstProbe = textProbes_.size();
+    std::vector<Hit> mapped;
+    for (const Job& j : jobs) {
+        if (!pose_.showing(j.what) && !j.what->as<scene::DirObj>()) continue;
+        // A hidden player slot (setScopeShowing): no texture, its meshes hidden.
+        const bool hidden = hiddenScopes_.count(j.what->name) > 0;
+        for (const auto& m : root.objects)
+            if (const auto* mesh = m->as<scene::Mesh>())
+                if (const scene::Mat* mat = findMat(*mesh, mesh->mat); mat && mat->diffuseTex == j.out->name && hidden) pose_.setShowing(mesh, false);
+        if (hidden) continue;
+        const size_t jobHit = hits_.size();
+        TargetId& t = rdTargets_[j.rnd];
+        if (!t.id) {
+            std::string error;
+            t = dev.createTarget(TargetDesc{j.out->width, j.out->height, true, TargetFormat::RGBA8}, error);
+            if (!t.id) {
+                problem(j.rnd->name + ": " + error);
+                continue;
+            }
+        }
+        dev.setTarget(t);
+        dev.setViewport(0, 0, j.out->width, j.out->height);
+        const float clear[4] = {0, 0, 0, 0};
+        dev.clear(clear, true);
+        Camera ic = defaultCamera();
+        ic.world = toMat4(pose_.world(j.cam));
+        ic.yFov = j.cam->yFov, ic.nearPlane = j.cam->nearPlane, ic.farPlane = j.cam->farPlane;
+        ic.aspect = float(j.out->width) / float(j.out->height);
+        r.setFrame(ic, savedEnv, j.out->width, j.out->height);
+        viewProj_ = ic.viewProj(false);
+        r.forceAlphaWrite = true;
+        drawingInto_ = j.what;
+        drawObject(r, *j.what, 0);
+        drawingInto_ = nullptr;
+        r.forceAlphaWrite = false;
+        for (const auto& m : root.objects)
+            if (auto* mat = m->as<scene::Mat>(); mat && mat->diffuseTex == j.out->name) {
+                ScenePose::MatState& st = pose_.matState(mat);
+                st.texId = dev.targetTexture(t);
+                st.flipV = true;
+            }
+        // The clicks drawn into the texture (seldiff's slot buttons) to
+        // where it shows: the texture's picture over the screen bounds of
+        // the shown meshes drawing it [I: their UVs span the texture; a
+        // banner's sway is left out].
+        float bx0 = 1e9f, by0 = 1e9f, bx1 = -1e9f, by1 = -1e9f;
+        for (const auto& m : root.objects)
+            if (const auto* mesh = m->as<scene::Mesh>(); mesh && !mesh->verts.empty() && pose_.showing(mesh))
+                if (const scene::Mat* mat = findMat(*mesh, mesh->mat); mat && mat->diffuseTex == j.out->name) {
+                    const Mat4 w = toMat4(pose_.world(mesh));
+                    for (const scene::MeshVertex& v : mesh->verts) {
+                        const Vec3 p = w.transformPoint({v.pos[0], v.pos[1], v.pos[2]});
+                        const Mat4& q = savedVp;
+                        const float cw = q.at(3, 0) * p.x + q.at(3, 1) * p.y + q.at(3, 2) * p.z + q.at(3, 3);
+                        if (cw <= 1e-4f) continue;
+                        const float sx = ((q.at(0, 0) * p.x + q.at(0, 1) * p.y + q.at(0, 2) * p.z + q.at(0, 3)) / cw + 1) * 640.0f;
+                        const float sy = (1 - (q.at(1, 0) * p.x + q.at(1, 1) * p.y + q.at(1, 2) * p.z + q.at(1, 3)) / cw) * 360.0f;
+                        bx0 = std::min(bx0, sx), bx1 = std::max(bx1, sx), by0 = std::min(by0, sy), by1 = std::max(by1, sy);
+                    }
+                }
+        if (bx1 > bx0 && by1 > by0)
+            for (size_t i = jobHit; i < hits_.size(); ++i) {
+                Hit h = hits_[i];
+                const float sx = (bx1 - bx0) / 1280.0f, sy = (by1 - by0) / 720.0f;
+                h.x0 = bx0 + h.x0 * sx, h.x1 = bx0 + h.x1 * sx, h.y0 = by0 + h.y0 * sy, h.y1 = by0 + h.y1 * sy;
+                mapped.push_back(h);
+            }
+    }
+    dev.setTarget(prev);
+    dev.setViewport(vx, vy, vw, vh);
+    r.setFrame(savedCam, savedEnv, savedW, savedH, savedDepth);
+    viewProj_ = savedVp;
+    // What drew into a texture is no screen text; its clicks where it shows.
+    hits_.resize(firstHit);
+    hits_.insert(hits_.end(), mapped.begin(), mapped.end());
+    textProbes_.resize(firstProbe);
 }
 
 void UiView::drawRoots(MaterialRenderer& r, const scene::Directory& root) {
@@ -533,6 +715,51 @@ void UiView::setFrame(const std::string& object, float frame) {
     if (!o) return;
     frames_[object] = frame;
     pose_.setFrame(o, frame);
+    // An RB2 TransAnim the decoder leaves empty (one with an editor note:
+    // seldiff.milo's pos_slot_00..03.tnm, "Used to reposition based on game
+    // mode / 4 player = frame 0 / solo = frame 1 / hth = frame 2") [C data]:
+    // its animated object's name, then u32 rotation keys (20 bytes each),
+    // u32 position keys (x y z frame), read from the record; the position
+    // sampled linearly [I: the record read by its shape].
+    if (const auto* ta = o->as<scene::TransAnim>(); ta && ta->trans.empty() && ta->transKeys.empty() && o->dir) {
+        const Bytes& rec = o->record;
+        auto u32 = [&](size_t p) { return uint32_t(rec[p]) << 24 | uint32_t(rec[p + 1]) << 16 | uint32_t(rec[p + 2]) << 8 | rec[p + 3]; };
+        auto f32 = [&](size_t p) {
+            const uint32_t b = u32(p);
+            float v;
+            std::memcpy(&v, &b, 4);
+            return v;
+        };
+        for (size_t i = 0; i + 8 < rec.size(); ++i) {
+            const uint32_t n = u32(i);
+            if (n < 3 || n > 64 || i + 4 + n + 8 > rec.size()) continue;
+            const std::string name(reinterpret_cast<const char*>(rec.data() + i + 4), n);
+            const scene::Object* target = o->dir->resolve(name);
+            if (!target || target == o || !transOf(target)) continue;
+            size_t p = i + 4 + n;
+            const uint32_t rot = u32(p);
+            if (rot > 256 || p + 8 + size_t(rot) * 20 > rec.size()) continue;
+            p += 4 + size_t(rot) * 20;
+            const uint32_t keys = u32(p);
+            if (keys == 0 || keys > 256 || p + 4 + size_t(keys) * 16 > rec.size()) continue;
+            p += 4;
+            std::vector<std::array<float, 4>> k;
+            for (uint32_t j = 0; j < keys; ++j) k.push_back({f32(p + j * 16), f32(p + j * 16 + 4), f32(p + j * 16 + 8), f32(p + j * 16 + 12)});
+            std::array<float, 3> pos{k[0][0], k[0][1], k[0][2]};
+            for (size_t j = 0; j < k.size(); ++j) {
+                if (frame >= k[j][3]) pos = {k[j][0], k[j][1], k[j][2]};
+                if (j + 1 < k.size() && frame > k[j][3] && frame < k[j + 1][3]) {
+                    const float t = (frame - k[j][3]) / (k[j + 1][3] - k[j][3]);
+                    for (size_t c = 0; c < 3; ++c) pos[c] = k[j][c] + (k[j + 1][c] - k[j][c]) * t;
+                    break;
+                }
+            }
+            scene::Xfm x = pose_.local(target);
+            x.pos = pos;
+            pose_.setLocal(target, x);
+            break;
+        }
+    }
 }
 
 float UiView::endFrame(const std::string& object) const { return ScenePose::endFrame(find(object)); }
@@ -773,6 +1000,7 @@ void UiView::draw(MaterialRenderer& r) {
         }
         drawRoot = inner;
     }
+    if (drawRoot == &milo_->root()) drawPanelTexRenderers(r);
     const scene::Directory& root = *drawRoot;
     // The drawables no group of the panel holds, by draw order.
     std::set<std::string> held;
@@ -876,6 +1104,7 @@ void UiView::addMask(const scene::ScreenMask& m) {
 
 void UiView::drawObject(MaterialRenderer& r, const scene::Object& o, int depth) {
     if (depth > 16) return;
+    if (!texRenderedObjs_.empty() && drawingInto_ != &o && texRenderedObjs_.count(&o)) return;  // drawn into its texture
     // A proxy something draws through (the store's guitar.pxy) draws with
     // its group, whatever its own showing (store.milo's is off) [I: GH2's
     // GuitarDisplayPanel shows it as it loads the guitar].
@@ -1057,6 +1286,27 @@ void UiView::drawHighlight(MaterialRenderer& r, const scene::Object& o) {
     const scene::Xfm at = componentWorld(*target);
     world.pos = at.pos;
     const scene::Mat* bar = res->find<scene::Mat>(uiFocus_ ? "normal.mat" : "disabled.mat");
+    // RB2's main_highlight (ui_objects.dta BandHighlight type: (text_edge
+    // "right.mesh")) [C data]: the bar's end piece stands at the right end
+    // of the focused button's text, so the bar runs under the word and ends
+    // with it; the resource places it at x 308 (where its helptext.lbl
+    // starts), whatever the word. The word's end: its laid-out width (fit,
+    // focus scale) from the button's place, middle-left aligned (the main
+    // buttons' 0x21) [I: the end piece's left edge at the text's end].
+    std::string edgeMesh;
+    float edgeX = 0;
+    bool hasEdge = false;
+    if (const ::DataNode* te = style.node ? style.node->find("text_edge") : nullptr; te && te->children.size() > 1 && te->children[1].isText())
+        if (const auto* lbl = target->as<scene::UILabel>(); lbl && (lbl->style.alignment & 0x0F) == 1)
+            if (auto it = labels_.find(lbl); it != labels_.end() && it->second && it->second->font) {
+                float w = it->second->layout.maxWidth() * it->second->fit[0];
+                const scene::UiState ts = stateOf(*target);
+                if (milo_ && milo_->root().self && (ts == scene::UiState::Focused || ts == scene::UiState::Selecting))
+                    w *= styles_.focusScale(*milo_->root().self);
+                const Vec3 p = toMat4(componentWorld(*target)).transformPoint({w, 0, 0});
+                const Vec3 q = toMat4(world).inverseAffine().transformPoint(p);
+                edgeMesh = te->children[1].s, edgeX = q.x, hasEdge = true;
+            }
     for (const auto& obj : res->root().objects)
         if (const auto* m = obj ? obj->as<scene::Mesh>() : nullptr) {
             // The mesh's own place in the resource (the bar stands upright
@@ -1071,6 +1321,7 @@ void UiView::drawHighlight(MaterialRenderer& r, const scene::Object& o) {
                 p = up != p ? up : nullptr;
             }
             if (!m->draw.showing) continue;  // highlight.mesh (normal.mat's frame) is hidden in the resource
+            if (hasEdge && m->name == edgeMesh) local.pos[0] = edgeX;
             drawMeshAt(r, *m, m->mat == "normal.mat" ? bar : nullptr, scene::compose(local, world));
         }
 }
@@ -1165,10 +1416,11 @@ void UiView::drawLabel(MaterialRenderer& r, const scene::UILabel& l, const scene
             st.align = tmpl->align, st.capsMode = tmpl->capsMode;
         }
         if (auto w = wrapWidths_.find(l.name); w != wrapWidths_.end()) st.wrapWidth = w->second;
-        lt->layout = layoutText(&fm, str, st);
+        const bool ellipsis = band && band->fitText == kFitEllipsis;
+        lt->layout = ellipsis ? ellipsisLayout(fm, str, st, band->width) : layoutText(&fm, str, st);
         if (band) {
             jitterText(lt->layout, band->jitterSeed, band->deltaX, band->deltaZ, band->deltaRot);
-            lt->fit = fitScale(lt->layout, st, band->fitText, band->width, band->height);
+            lt->fit = ellipsis ? std::array<float, 2>{1, 1} : fitScale(lt->layout, st, band->fitText, band->width, band->height);
         }
         lt->font = font;
     }
@@ -1250,8 +1502,9 @@ float UiView::drawTemplate(MaterialRenderer& r, const std::string& key, const sc
             st.align = align >= 0 ? align : int(style->alignment), st.capsMode = style->allCaps ? 2 : tmpl.capsMode;
             st.overrideKerning = true, st.kerning = fm.kerning() + style->kerning;  // RB 0x8226E0A0: added to the font's [C]
         }
-        lt->layout = layoutText(&fm, str, st);
-        lt->fit = style ? fitScale(lt->layout, st, style->fitText, style->width, style->height) : std::array<float, 2>{1, 1};
+        const bool ellipsis = style && style->fitText == kFitEllipsis;
+        lt->layout = ellipsis ? ellipsisLayout(fm, str, st, style->width) : layoutText(&fm, str, st);
+        lt->fit = style && !ellipsis ? fitScale(lt->layout, st, style->fitText, style->width, style->height) : std::array<float, 2>{1, 1};
     }
     const float tint[4] = {1, 1, 1, alpha};
     const Mat4 wm = toMat4(scene::compose(scaleXfm(lt->fit[0], 1, lt->fit[1]), world));
