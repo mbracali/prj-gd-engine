@@ -102,6 +102,14 @@ public:
 
     std::string currentScreen() const;
     bool inTransition() const;
+    // The career co-op's mirrored menus (docs/online.md): a screen takes presses only when it is up and still
+    // (no transition in or out, none queued, no splash), and a held direction does not auto-repeat (the repeat
+    // runs on each machine's own clock, so it would desynchronise the two).
+    bool interactive() const { return phase_ == Phase::Idle && pending_.empty() && splash_ < 0 && current_ != nullptr; }
+    void setMirror(bool on) { mirror_ = on; }
+    bool mirror() const { return mirror_; }
+    // The scripts' random seed (the host's, so both machines draw the same).
+    void reseed(uint32_t seed) { interp_.seed(seed); }
     static constexpr double kLoadScreenHoldMs = 2000;  // GD02-155
     bool holdingLoadScreen() const;
     bool inSplashes() const { return splash_ >= 0; }
@@ -212,6 +220,10 @@ public:
     void yellowButton();
     void openGamepads();
     bool openCustomSongs();  // additive songs: the "Custom songs" overlay (§7)
+    // The orange fret (a guitar, the keyboard) on the main menu: ONLINE, the same way (orangeButton waits out the cheat
+    // codes, whose last button it also is; openOnline leaves the menus for the online lobby now).
+    void orangeButton();
+    void openOnline();
     // Mouse support (gd01's UiSystem::mouse): at (x, y) in menu units,
     // hovering focuses the component under it (a list takes clicks only), a
     // click selects it; the help bar's items act as their buttons; the
@@ -288,6 +300,7 @@ private:
     std::deque<int> cheatButtons_;
     double cheatLastMs_ = -1e9;
     double gamepadsAtMs_ = -1;
+    double onlineAtMs_ = -1;  // orangeButton: ONLINE opens then (SDL ms), -1 none
     std::array<int, 16> presses_{};  // yellowButton: GAMEPADS opens then (SDL ms), -1 none
 
     // screens
@@ -297,6 +310,7 @@ private:
     ScreenObj* previous_ = nullptr;
     bool back_ = false;
     std::string pending_;
+    bool mirror_ = false;
     bool pendingBack_ = false;
     enum class Phase { Idle, Out, In, Complete } phase_ = Phase::Idle;
     double phaseMs_ = 0, phaseLen_ = 500;

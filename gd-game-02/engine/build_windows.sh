@@ -41,6 +41,11 @@ rm -rf "$d" && mkdir -p "$d/licenses"
 cp build/windows/gd02.exe "$sdl_dll" README.md ../../LICENSE ../../LICENSE-ADDITIONAL-TERMS.md "$d/"
 cp third_party/stb_vorbis/LICENSE.txt "$d/licenses/stb_vorbis-LICENSE.txt"
 cp third_party/rtmidi/LICENSE "$d/licenses/RtMidi-LICENSE.txt"
+# Modified (not part of the original project): MSYS2's SDL3.dll needs libiconv-2.dll next to it, and the
+# game does not start without it (native MSYS2 builds only; the cross-compiled SDL3 does not import it).
+if [ "$native" = 1 ] && [ -f "$(dirname "$sdl_dll")/libiconv-2.dll" ]; then
+  cp "$(dirname "$sdl_dll")/libiconv-2.dll" "$d/"
+fi
 if [ "${GD02_VIDEO:-1}" != 0 ]; then
   cp "$ffmpeg"/bin/av*.dll "$d/"
   ship_winpthread "$d" "$d/licenses"

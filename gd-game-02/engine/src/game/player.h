@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: LicenseRef-GDE-PolyForm-NC-1.0.0-plus-terms
 // Guitar Dream Engine, https://github.com/mbracali/prj-gd-engine. See LICENSE and LICENSE-ADDITIONAL-TERMS.md.
+// Modified by YOUR NAME on 2026-11-01: Player::setControllerMode, for the online remote player.
 #pragma once
 
 #include <climits>
@@ -94,12 +95,24 @@ public:
     void starPowerEngage(bool engaged, float t);
     void starPowerButton(float t) { starPowerEngage(true, t); }
     bool starPowerEngaged() const { return engaged_; }
+    // Online co-op: a press of the Star Power button stays on offer for `ms` (0: only while held, as in the game), so the
+    // partner may press up to that long after, not at the same moment. `starPowerWantUntil()` is the song time it lasts to.
+    void setStarPowerWindow(float ms) { spWindowMs_ = ms; }
+    float starPowerWantUntil() const { return wantUntilMs_; }
+    // Online co-op: a copy of the local player drawn on his highway has no partner or shared meter; it takes the
+    // band's Star Power from the simulated player instead (no events).
+    void mirrorStarPower(bool active, bool ready, float meter) {
+        spActive_ = active, spReady_ = ready || active;
+        meter_->value = meter < 0 ? 0.0f : meter > 1 ? 1.0f : meter;
+    }
     // Whammy bar, 0 rest .. 1 full press [I: the range, FINDINGS open
     // question 6], sampled every frame.
     void setWhammyValue(float value, float t);
     // A digital whammy (a key): counts as a moving bar while held. Engine
     // convenience for keyboards; GH2 only has the analog bar [I].
     void setWhammy(bool held) { whammyKey_ = held; }
+    // Online play: the remote player is judged with the sender's controller type.
+    void setControllerMode(ControllerMode mode) { mode_ = mode; }
     // Watcher +0x2c: added to the input time (the player's lag setting) [C].
     void setCalibrationMs(float ms) { offset_ = ms; }
     // Enhanced > Audio / Video Calibration (gd01's, #69): the song time the
@@ -253,6 +266,8 @@ private:
     float bandA_ = 0, bandB_ = 1, bandW_ = 1;
     Player* partner_ = nullptr;
     bool engaged_ = false;  // +0xbc
+    float spWindowMs_ = 0, wantUntilMs_ = -1e9f;  // see setStarPowerWindow
+    bool wantsStarPower(float t) const { return engaged_ || wantUntilMs_ > t; }
     std::vector<uint8_t> hit_;
     std::vector<PlayerEvent> events_;
     int baseScore_ = 0;

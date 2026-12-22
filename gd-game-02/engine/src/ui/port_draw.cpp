@@ -17,11 +17,15 @@ constexpr float kLineToCap = 1.45f;
 
 }  // namespace
 
+Canvas& PortDraw::cv() const { return ui_ ? ui_->canvas() : *canvas_; }
+ScreenText& PortDraw::st() const { return ui_ ? ui_->screenText() : *text_; }
+bool PortDraw::headless() const { return ui_ ? ui_->headless() : false; }
+
 void PortDraw::updateTransition() {
     int phase = 0;
     float t = 1;
     bool back = false;
-    ui_.transitionState(phase, t, back);
+    if (ui_) ui_->transitionState(phase, t, back);
     const float e = t * t * (3 - 2 * t);
     offset_ = 0, fade_ = 1;
     if (phase == 2) offset_ = (back ? -1.0f : 1.0f) * (1 - e) * kScreenW * 0.6f, fade_ = e;
@@ -31,8 +35,8 @@ void PortDraw::updateTransition() {
 void PortDraw::begin(int pass) {
     pass_ = pass;
     if (pass == 1) {
-        ui_.canvas().flush();
-        ui_.screenText().begin(ui_.canvas().renderer());
+        cv().flush();
+        st().begin(cv().renderer());
     }
 }
 
@@ -42,7 +46,7 @@ void PortDraw::quad(float x0, float y0, float x1, float y1, const Color& c) {
     const uint8_t r = uint8_t(f[0] * 255), g = uint8_t(f[1] * 255), b = uint8_t(f[2] * 255), a = uint8_t(f[3] * 255);
     const Vertex v[6] = {{x0, y0, 0, 0, 0, r, g, b, a}, {x1, y0, 0, 0, 0, r, g, b, a}, {x1, y1, 0, 0, 0, r, g, b, a},
                          {x0, y0, 0, 0, 0, r, g, b, a}, {x1, y1, 0, 0, 0, r, g, b, a}, {x0, y1, 0, 0, 0, r, g, b, a}};
-    ui_.canvas().draw(v, 6, 0, Blend::Alpha);
+    cv().draw(v, 6, 0, Blend::Alpha);
 }
 
 void PortDraw::frame(float x0, float y0, float x1, float y1, float t, const Color& c) {
@@ -59,7 +63,7 @@ void PortDraw::line(float x0, float y0, float x1, float y1, float w, const Color
     const Vertex v[6] = {{x0 + nx, y0 + ny, 0, 0, 0, r, g, b, a}, {x1 + nx, y1 + ny, 0, 0, 0, r, g, b, a},
                          {x1 - nx, y1 - ny, 0, 0, 0, r, g, b, a}, {x0 + nx, y0 + ny, 0, 0, 0, r, g, b, a},
                          {x1 - nx, y1 - ny, 0, 0, 0, r, g, b, a}, {x0 - nx, y0 - ny, 0, 0, 0, r, g, b, a}};
-    ui_.canvas().draw(v, 6, 0, Blend::Alpha);
+    cv().draw(v, 6, 0, Blend::Alpha);
 }
 
 void PortDraw::triangle(float ax, float ay, float bx, float by, float cx, float cy, const Color& c) {
@@ -67,7 +71,7 @@ void PortDraw::triangle(float ax, float ay, float bx, float by, float cx, float 
     const Color f = faded(c);
     const uint8_t r = uint8_t(f[0] * 255), g = uint8_t(f[1] * 255), b = uint8_t(f[2] * 255), a = uint8_t(f[3] * 255);
     const Vertex v[3] = {{ax, ay, 0, 0, 0, r, g, b, a}, {bx, by, 0, 0, 0, r, g, b, a}, {cx, cy, 0, 0, 0, r, g, b, a}};
-    ui_.canvas().draw(v, 3, 0, Blend::Alpha);
+    cv().draw(v, 3, 0, Blend::Alpha);
 }
 
 void PortDraw::arrow(float x, float y, bool up, const Color& c) {
@@ -89,12 +93,12 @@ void PortDraw::checkBox(float x1, float cy, bool on, const Color& frameColor, co
 }
 
 void PortDraw::text(const std::string& s, float x, float y, float h, const Color& c, uint32_t align, const char* font) {
-    if (pass_ != 1 || ui_.headless() || s.empty()) return;
-    ui_.screenText().draw(ui_.canvas().renderer().materials(), font, s, x, y, h / kLineToCap, faded(c), align);
+    if (pass_ != 1 || headless() || s.empty()) return;
+    st().draw(cv().renderer().materials(), font, s, x, y, h / kLineToCap, faded(c), align);
 }
 
 float PortDraw::width(const std::string& s, float h, const char* font) {
-    return ui_.headless() ? float(s.size()) * h * 0.4f : ui_.screenText().width(font, s, h / kLineToCap);
+    return headless() ? float(s.size()) * h * 0.4f : st().width(font, s, h / kLineToCap);
 }
 
 std::string PortDraw::fit(std::string s, float h, float w, const char* font) {

@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: LicenseRef-GDE-PolyForm-NC-1.0.0-plus-terms
 // Guitar Dream Engine, https://github.com/mbracali/prj-gd-engine. See LICENSE and LICENSE-ADDITIONAL-TERMS.md.
+// Modified by YOUR NAME on 2026-11-01: online face-off: lobby, network pump, remote player in the song loop, online hooks in input and drawing.
 #include "app.h"
 
 #include <SDL3/SDL.h>
@@ -8,12 +9,15 @@
 #include <bit>
 #include <cmath>
 #include <cstdio>
+#include <deque>
 #include <filesystem>
 #include <fstream>
 #include <functional>
 #include <map>
 #include <memory>
 #include <mutex>
+#include <optional>
+#include <set>
 #include <sstream>
 #include <stdexcept>
 #include <string>
@@ -44,6 +48,12 @@
 #include "game/world.h"
 #include "game/world_driver.h"
 #include "input/input.h"
+#include "net/lobby_preview.h"
+#include "net/net_socket.h"
+#include "net/coop_sim.h"
+#include "net/lobby_text.h"
+#include "net/online.h"
+#include "net/online_lobby.h"
 #include "platform/app_icon.h"
 #include "platform/disc_picker.h"
 #include "platform/paths.h"
@@ -57,9 +67,13 @@
 #include "render/band_view.h"
 #include "render/venue_view.h"
 #include "scene/milo.h"
+#include "scene/ui_styles.h"
 #include "script/script.h"
 #include "tests/walktest.h"
+#include "ui/career.h"
 #include "ui/enhanced_panel.h"
+#include "ui/natives.h"
+#include "ui/port_draw.h"
 #include "ui/screen_text.h"
 #include "ui/ui_host.h"
 #include "ui/ui_manager.h"
@@ -80,6 +94,8 @@ namespace {
 // [I].
 constexpr double kTrackExtendMs = -2000;
 constexpr double kLeadInMs = -kTrackExtendMs;
+// Online co-op: how long a press of the Star Power button waits for the partner's (Player::setStarPowerWindow).
+constexpr float kCoopStarPowerWindowMs = 5000.0f;
 constexpr float kControllersLiveMs = -25;
 // How long the highway stays after the song's [end] before the song closes
 // (longer once the track explodes: track_explode.filt runs 160 frames).
@@ -313,6 +329,7 @@ public:
     void playMovie(const std::string& name) override;
     void applyOptions(float band, float guitar, float fx, bool lefty0, bool lefty1, int syncOffsetMs) override;
     void quit() override { running_ = false; }
+    void openOnline() override { pendingOnline_ = true; }  // the main menu's ONLINE: taken up at the start of the next frame
     bool playSfx(const std::string& name) override { return playSfxArgs(name, 0, 0, 0); }
     bool playSfxArgs(const std::string& name, float volumeDb, float pan, float transpose) override;
     void setSfxMasterDb(float db) override {
@@ -416,6 +433,120 @@ private:
     void updateTouchLanes();
     void drawTouchButtons();
     void frameList();
+
+    // ---- online face-off (docs/online.md; added by the online mod)
+    // `--online`: the lobby (net/online_lobby.h) replaces the debug song list;
+    // the song is then played without GH2's menus (like --song), as a face-off
+    // between this machine's player and a Player fed by the other machine's
+    // inputs.
+    void onlineFrame();
+    void drawLobby();  // the lobby in GH2's look (PortDraw), or the debug canvas for what is not ported yet
+    void onlinePump();
+    void onlineAction(const InputEvent& a);
+    bool onlineText(const SDL_Event& e);
+    void onlineHost();
+    void onlineJoin();
+    void onlineLeave(const std::string& message);
+    bool onlineLoad(size_t index, int difficulty, int mode);
+    // The setlist (docs/online.md): the host keeps it, the guest asks him to change it.
+    std::string setlistCheck(bool add, uint8_t owner, const std::string& song) const;
+    void setlistApply(uint8_t owner, const online::SetlistReq& rq);  // host only
+    void setlistLocal(bool add);                                     // this player's key: add the marked song / take off his last
+    void onlineStartFromLobby();                                     // host: the setlist's first song, else the marked one
+    void onlineCheckReady();
+    void onlineSongPump();  // the song's part of the pump: ready, start, the other's inputs, the end (lobby and career co-op)
+    void gameBeginNow();
+    bool mirrorBeginAsked_ = false;  // career co-op: the script asked to begin; the song waits for the Start
+    void onlineSongEnded();
+    void onlineResult();
+    void netInput(online::Input::Kind kind, float t, float value);
+    void netWhammy(float value, float t);
+    void feedNetBot(float t);
+    void updateRemote(float t);
+    void applyRemote(Player& r, const online::Input& in);
+    Player* localPlayer() { return localSlot_ == 0 ? player_.get() : player2_.get(); }
+    Player* remotePlayer() { return localSlot_ == 0 ? player2_.get() : player_.get(); }
+    uint32_t chartHash() const;
+    std::string lastIpFile() const;
+    std::string onlinePrefsFile() const;
+    void onlineSetupLobby();  // the characters to pick from and the saved settings
+    void onlineSavePrefs() const;
+    void onlineDefaultOutfit(bool host);
+    bool onlineOutfitSaved_ = false;  // the character in the lobby came from the saved settings
+    bool onlineMode_ = false;   // --online: the lobby is the front end
+    // The main menu's ONLINE (orange fret): the GH2 menus are taken down, the lobby is the front end until it is left,
+    // then the menus come back (enterOnlineFromMenu, leaveOnlineToMenu).
+    bool pendingOnline_ = false, menuOnline_ = false;
+    void enterOnlineFromMenu();
+    void leaveOnlineToMenu();
+    // The career co-op (docs/online.md): both machines run GH2's own menus, mirrored. The host orders every menu press
+    // (its own as player 0, the guest's as player 1), applies them and logs them; the guest applies the log, each event
+    // on the screen it was made on. The host's career is the guest's, in memory; only the host saves.
+    bool mirror_ = false, mirrorHost_ = false;
+    uint32_t mirrorSeed_ = 0, mirrorSeq_ = 0;
+    int mirrorSlot_ = -1;
+    std::string mirrorCareer_;                 // the guest's copy of the host's career, as it arrived
+    std::deque<online::MenuEvent> mirrorQ_;    // host: presses waiting for a still screen; guest: the log waiting for its screen
+    uint64_t mirrorWaitNs_ = 0, mirrorSyncNs_ = 0, mirrorNoteUntilMs_ = 0, mirrorCareerNs_ = 0;
+    uint32_t mirrorCareerHash_ = 0;  // host: the career as last sent to the guest
+    std::string mirrorNote_;
+    void careerPickOpen();
+    void careerCoopStart(int slot);            // host: the band is picked
+    // The career co-op's menus are live (mirrored) when no song is loaded, and also once the song is over: GH2 keeps the
+    // song's players alive under the result screens (the newspaper, the bass reward, New Song / Replay / Exit).
+    bool mirrorMenusLive() const { return !player_ || wonSent_ || lostSent_; }
+    void mirrorBegin(uint32_t seed, int slot, bool host);
+    void mirrorEnd(const std::string& why);
+    void mirrorPump();
+    void mirrorLocalInput(const InputEvent& a);
+    void mirrorApply(const online::MenuEvent& e);
+    uint32_t mirrorHash();
+    void drawMirrorNote();
+    bool netPlay_ = false;      // the loaded song is an online face-off
+    bool onlineAutoDone_ = false;
+    int localSlot_ = 0;         // 0: the host's player (left track), 1: the guest's
+    online::Session net_;
+    OnlineLobby lobby_;
+    LobbyPreview* lobbyPreview();
+    std::optional<online::Ready> peerReady_;
+    uint32_t myHash_ = 0;
+    bool settingsApplied_ = false, starting_ = false, onlineAborted_ = false;
+    uint64_t startAtNs_ = 0;
+    std::deque<online::Input> remoteQ_;
+    float remoteClock_ = -1e9f;
+    int lateInputs_ = 0;
+    float lastWhammySent_ = 0;
+    uint64_t lastWhammyNs_ = 0;
+    std::optional<online::Result> remoteEnd_;
+    online::Result localFinal_, remoteSim_;
+    bool resultPending_ = false;
+    uint64_t resultAtNs_ = 0;
+    std::string previewSong_, lobbyPreviewWant_;  // the lobby's song preview: playing, and the marked one waiting its turn
+    uint64_t previewWantMs_ = 0;
+    void onlinePreviewMusic();
+    uint64_t resultShownMs_ = 0;  // when the result screen came up (the next song of the setlist starts a while after)
+    std::string onlineSong_;  // --song with --online: the lobby's first pick
+    DevMode netMode_ = DevMode::FaceOff;  // the loaded online song: face-off, pro face-off or co-op
+    // Online co-op (docs/online.md): the band's state depends on the order of both players' events, so both
+    // machines simulate both players on one fixed grid of song time, `coopDelay_` behind the song clock, from the
+    // two input queues in (time, slot) order (net/coop_sim.h).
+    bool netCoop_ = false;
+    bool coopOnline() const { return netPlay_ && netCoop_; }
+    std::unique_ptr<CoopSim> coopSim_;  // net/coop_sim.h: only in an online co-op song
+    // The local player's "feel": a copy of the local player judged at once, with no band, used only for what this player
+    // sees and hears of his own playing (his highway, the flames, the miss sound, the guitar track), so the co-op's delay
+    // (the band is simulated behind the song clock) is not felt. The band, the HUD, the Star Power and the other player
+    // come from the shared simulation.
+    std::unique_ptr<Player> feel_;
+    Player& viewPlayer(int slot) { return feel_ && coopOnline() && slot == localSlot_ ? *feel_ : slot == 0 ? *player_ : *player2_; }
+    float coopDelay_ = 0;
+    float coopRemoteWm_ = -5000.0f;  // the other machine's clock watermark: its inputs up to here have all arrived
+    float coopSentWm_ = -1e9f;
+    int coopFinalStars_ = 0;
+    bool coopFinalFailed_ = false;
+    bool onlineMissSound_ = true;         // the miss sound of this player's own mistakes (the lobby's setting)
+    bool onlineHyper_ = false;            // hyperspeed on this machine's screen (the lobby's setting)
+    std::map<std::string, std::string> outfitCharacter_;  // outfit -> character (gh2.dta), for the grim's scythe
     bool prepareTrack();
     void stopMusic();
     void shootScreens();
@@ -427,6 +558,12 @@ private:
     Canvas canvas_;
     Mixer mixer_;
     std::unique_ptr<GameData> data_;
+    std::unique_ptr<LobbyPreview> lobbyPreview_;  // the lobby's 3D guitarists (made when first drawn); after data_, which it reads
+    // The lobby's GH2 menu font (the menus, and their ScreenText, are down while it is up); GPU objects: reset before the canvas.
+    std::unique_ptr<scene::MiloLibrary> lobbyMilos_;
+    std::unique_ptr<gfx::SceneCache> lobbyCache_;
+    std::unique_ptr<ui::ScreenText> lobbyFont_;
+    bool lobbyFontFailed_ = false;
     Rules rules_;
     // Enhanced > Song Speed / Track Speed (GDALL-053 / 054), read when a song
     // loads: the song's speed (1 in practice, which has its own), the factor
@@ -539,6 +676,9 @@ private:
     std::array<int, 2> pads_{0, 1};
     std::unique_ptr<Player> player2_;
     std::unique_ptr<Autoplay> bot2_;
+    // Online test aid (--autoplay, GD02_AUTOPLAY=1 or Enhanced > Autoplay): the local player is played by a bot, whose
+    // presses go to the other machine like a controller's (feedNetBot).
+    std::unique_ptr<Autoplay> netBot_;
     std::unique_ptr<TrackView> track2_;
     std::unique_ptr<BandPerformer> coopBand_;
     StarMeter sharedMeter_;
@@ -601,6 +741,7 @@ private:
     std::unique_ptr<Band> band_;
     // The players' look from the menus (GameSetup), for the band.
     std::array<std::string, 2> bandOutfit_, bandGuitar_, bandSkin_;
+    std::array<int, 2> bandPart_{0, 1};  // the co-op part each slot picked in the lobby: 0 guitar, 1 bass / rhythm
     bool encoreCheck_ = false, encoreFx_ = false, campaignFinal_ = false;  // GameSetup's encore state
     std::unique_ptr<LightPresets> lighting_;
     WorldDriver worldDriver_;
@@ -693,6 +834,16 @@ int App::run() {
     // OpenGL window.
     debugHighway_ = envOn("GD02_DEBUG_HIGHWAY");
     debugMenu_ = envOn("GD02_DEBUG_MENU");
+    if (options_.online) {
+        // The online lobby is the front end (no GH2 menus): a song given with
+        // --song is only the lobby's first choice.
+        onlineMode_ = true;
+        debugMenu_ = true;
+        onlineSong_ = options_.song;
+        options_.song.clear();
+        std::string netError;
+        net::init(netError);
+    }
     if (!options_.walk.empty()) {
         walk_ = std::make_unique<WalkDriver>(options_.walk);
         if (!walk_->known()) {
@@ -791,7 +942,7 @@ int App::run() {
     }
     // A song from the command line shows the Enhanced Options as they are
     // set (the menus load them again in startUi; a walk test has its own).
-    if (!options_.song.empty() && options_.walk.empty()) loadEnhanced();
+    if ((!options_.song.empty() || onlineMode_) && options_.walk.empty()) loadEnhanced();
 
     // The disc image: the command line's, else the remembered one (or an .iso
     // next to the program); without one, the first screen asks for it.
@@ -842,9 +993,13 @@ int App::run() {
             metaBackgroundSfx();
         }
         pollUserFiles();  // Enhanced Options > Export / Load User Files' dialogs
+        if (pendingOnline_) enterOnlineFromMenu();
+        if (onlineMode_) onlinePump();
+        if (mirror_) mirrorPump();
         if (ui_) frameUi();
-        else if (player_) frameSong();
+        else if (player_ && (begun_ || !onlineMode_)) frameSong();
         else if (!data_) frameNeedData();
+        else if (onlineMode_) onlineFrame();
         else frameList();
         // Without vsync (e.g. SDL_VIDEO_DRIVER=offscreen) keep to about 250
         // frames a second instead of spinning; gd01's frame limiter comes
@@ -872,6 +1027,8 @@ int App::run() {
     // in the restarted game's walk, runApp).
     if (walk_ && ui_ && restart_) walk_->poll(*ui_, double(SDL_GetTicksNS()) / 1e6);
     if (walk_ && ui_) exitCode_ = walk_->finish(*ui_);
+    net_.close();
+    netPlay_ = false;
     endSong();
     stopMusic();
     unloadVenue();
@@ -883,6 +1040,8 @@ int App::run() {
                 synth_->stats().decodeMs, synth_->stats().decodeFailures + synth_->stats().unresolved);
     synth_.reset();
     hud_.reset(), track_.reset(), track2_.reset();
+    lobbyPreview_.reset();  // its GPU objects go before the canvas does
+    lobbyFont_.reset(), lobbyCache_.reset(), lobbyMilos_.reset();
     sceneCache_.reset();
     milos_.reset();
     // A controller was used: its report (the save folder) for bug reports.
@@ -956,6 +1115,21 @@ void App::startUi() {
         return;
     }
     ui_ = std::move(ui);
+    if (mirror_) {
+        // The career co-op: the host's seed (both machines draw the same), no auto-repeat, the band's career.
+        ui_->reseed(mirrorSeed_);
+        ui_->setMirror(true);
+        ui::Session& s = ui_->session();
+        s.careerCoop = true, s.mirrorGuest = !mirrorHost_, s.profileSlot = mirrorSlot_;
+        // The menus start past the boot (which loads the save): the host's career is read from its file here (a save of
+        // an empty career over it would lose everything), the guest's is the host's copy.
+        if (mirrorHost_) {
+            int code = 0;
+            if (!ui_->loadSave(code)) SDL_Log("career co-op: the host's career could not be loaded (%d)", code);
+        } else if (!ui_->career().fromText(mirrorCareer_)) {
+            SDL_Log("career co-op: the host's career could not be read");
+        }
+    }
     applyEnhanced();  // the menus' own (Sharper Text and Sprites) now that they exist
     ui_->applyOptions();
     makeGameParsers();
@@ -972,6 +1146,12 @@ void App::startUi() {
     // screen goes on to the title at once.
     skipBootIntro_ = enhancedValue("skip_intro") == "on";
     if (skipBootIntro_ && !skip) SDL_Log("skip intro: the boot splashes skipped");
+    // Past the boot splashes (which load the save) the career must be read here: back from the online lobby the menus start
+    // on the main menu, and a later save of an empty career would replace the player's own.
+    if ((skip || skipBootIntro_) && !walk_ && !mirror_) {
+        int code = 0;
+        ui_->loadSave(code);
+    }
     ui_->start(skip || skipBootIntro_, screen);
     loadBackdrop();  // Enhanced Options' backdrop, ready before the menus show
     uiStartMs_ = double(SDL_GetTicksNS()) / 1e6;
@@ -1006,6 +1186,19 @@ bool App::loadSong(const SongInfo& info, int difficulty, bool autoplay, float ba
                 }
             }
             pads_ = {0, 1};
+            // Online: a face-off on one difficulty, no bots; the lobby has set localSlot_.
+            if (netPlay_) {
+                mode_ = netMode_;  // face-off, pro face-off (both play every note) or co-op
+                difficulties_ = {difficulty_, difficulty_};
+                parts_ = {"guitar", "guitar"};
+                if (mode_ == DevMode::Coop) {
+                    // Each player picked his part in the lobby (by slot: the host's is 0): the guitar (the lead) or the
+                    // second instrument the song has (bass, else rhythm). Both may pick the same one.
+                    const SongAudio& a = info.coopAudio ? *info.coopAudio : info.audio;
+                    const std::string second = a.tracks.count("bass") ? "bass" : a.tracks.count("rhythm") ? "rhythm" : "guitar";
+                    for (size_t s = 0; s < 2; ++s) parts_[s] = bandPart_[s] == 1 ? second : "guitar";
+                }
+            }
         }
         difficulties_[0] = difficulty_;
         const bool coop = mode_ == DevMode::Coop, two = twoPlayers(mode_);
@@ -1050,26 +1243,30 @@ bool App::loadSong(const SongInfo& info, int difficulty, bool autoplay, float ba
                     if (input_.gh2Type(d.id).find("joypad") != std::string::npos) return ControllerMode::Joypad;
             return ControllerMode::Guitar;
         };
-        songSpeed_ = mode_ == DevMode::Practice ? 1.0 : gd::core::speed::songSpeed(enhancedValue("song_speed"));
+        // Online: always the normal song speed (the slowed or sped-up song is each machine's own setting; both must judge the same).
+        songSpeed_ = mode_ == DevMode::Practice || netPlay_ ? 1.0 : gd::core::speed::songSpeed(enhancedValue("song_speed"));
         trackFactor_ = float(gd::core::speed::trackSpeedFactor(enhancedValue("track_speed")));
         playRules_ = rules_;
         playRules_.slopMs = gd::core::speed::slopMs(rules_.slopMs, songSpeed_);
         if (!gd::core::speed::isNormalSpeed(songSpeed_) || trackFactor_ != 1.0f)
             SDL_Log("song speed %.0f %%, track speed x%.2f, hit window %.0f ms", songSpeed_ * 100, double(trackFactor_), double(playRules_.slopMs));
         player_ = std::make_unique<Player>(*song_, part0, static_cast<Difficulty>(difficulties_[0]), playRules_,
-                                           two ? modeOfPad(pads_[0]) : input_.lastMode(), noFail, faceOff ? 0 : -1, config);
+                                           netPlay_ ? (localSlot_ == 0 ? input_.lastMode() : ControllerMode::Guitar)
+                                                    : two ? modeOfPad(pads_[0]) : input_.lastMode(),
+                                           noFail, faceOff ? 0 : -1, config);
         player_->setCalibrationMs(calibrationMs());
         player_->setBigNotes(song_->bigNotes[size_t(part0)]);
         if (part0 == Part::Bass) player_->setBassRanges(song_->bassRanges);
         player_->setForgivingHopos(enhancedValue("hopo_mode") == "forgiving");
         player_->setEasyChords(enhancedValue("easy_chords") == "on");
         bot_ = autoplay ? std::make_unique<Autoplay>(player_->chart(), faceOff ? 0 : -1) : nullptr;
-        player2_.reset(), bot2_.reset(), coopBand_.reset();
+        player2_.reset(), bot2_.reset(), coopBand_.reset(), feel_.reset();
         sharedMeter_ = {};
         guitarHeard_ = true;
         activeGem_ = 0, activePlayers_ = 0;
         if (two) {
-            player2_ = std::make_unique<Player>(*song_, part1, static_cast<Difficulty>(difficulties_[1]), playRules_, autoplay || !ui_ ? ControllerMode::Guitar : modeOfPad(pads_[1]),
+            player2_ = std::make_unique<Player>(*song_, part1, static_cast<Difficulty>(difficulties_[1]), playRules_, netPlay_ ? (localSlot_ == 1 ? input_.lastMode() : ControllerMode::Guitar)
+                                                         : autoplay || !ui_ ? ControllerMode::Guitar : modeOfPad(pads_[1]),
                                                 true, faceOff ? 1 : -1, config);
             player2_->setNumber(1);
             player2_->setCalibrationMs(calibrationMs());
@@ -1078,7 +1275,7 @@ bool App::loadSong(const SongInfo& info, int difficulty, bool autoplay, float ba
             player2_->setForgivingHopos(enhancedValue("hopo_mode") == "forgiving");
             player2_->setEasyChords(enhancedValue("easy_chords") == "on");
             // Without the menus the second player always autoplays.
-            if (autoplay || !ui_) bot2_ = std::make_unique<Autoplay>(player2_->chart(), faceOff ? 1 : -1);
+            if ((autoplay || !ui_) && !netPlay_) bot2_ = std::make_unique<Autoplay>(player2_->chart(), faceOff ? 1 : -1);
             normaliseScores(*player_, *player2_);
             if (coop) {
                 // The band (0x822C9E80): its crowd at the harder difficulty,
@@ -1086,7 +1283,22 @@ bool App::loadSong(const SongInfo& info, int difficulty, bool autoplay, float ba
                 coopBand_ = std::make_unique<BandPerformer>(*song_, rules_, static_cast<Difficulty>(difficulties_[0]),
                                                             static_cast<Difficulty>(difficulties_[1]), info.id);
                 linkCoop(*player_, *player2_, *coopBand_, sharedMeter_);
+                if (netPlay_) player_->setStarPowerWindow(kCoopStarPowerWindowMs), player2_->setStarPowerWindow(kCoopStarPowerWindowMs);
+                if (netPlay_) {
+                    const Part lp = localSlot_ == 0 ? part0 : part1;
+                    feel_ = std::make_unique<Player>(*song_, lp, static_cast<Difficulty>(difficulties_[size_t(localSlot_)]), playRules_, input_.lastMode(), true, -1, config);
+                    feel_->setNumber(localSlot_);
+                    feel_->setCalibrationMs(calibrationMs());
+                    feel_->setBigNotes(song_->bigNotes[size_t(lp)]);
+                    feel_->setForgivingHopos(enhancedValue("hopo_mode") == "forgiving");
+                }
             }
+        }
+        // Online test aid: a bot plays the local player (the faceoff's own sections, else every gem).
+        netBot_.reset();
+        if (netPlay_ && (options_.autoplay || envOn("GD02_AUTOPLAY") || enhancedValue("autoplay") == "on")) {
+            netBot_ = std::make_unique<Autoplay>(localPlayer()->chart(), faceOff ? localSlot_ : -1);
+            SDL_Log("online: autoplay on, a bot plays this machine's player");
         }
         failAtMs_ = SDL_getenv("GD02_FAIL_AT") ? float(std::atof(SDL_getenv("GD02_FAIL_AT"))) : 1e30f;
         // Development aid: GD02_END_AT=<song ms> ends (wins) the song early.
@@ -1118,7 +1330,7 @@ bool App::loadSong(const SongInfo& info, int difficulty, bool autoplay, float ba
     } catch (const std::exception& ex) {
         message_ = info.id + ": " + ex.what();
         SDL_Log("%s", message_.c_str());
-        player_.reset(), bot_.reset(), song_.reset(), pendingStream_.reset();
+        player_.reset(), bot_.reset(), netBot_.reset(), song_.reset(), pendingStream_.reset();
         return false;
     }
     bandVolume_ = band, guitarVolume_ = guitar;
@@ -1138,8 +1350,8 @@ bool App::loadSong(const SongInfo& info, int difficulty, bool autoplay, float ba
     failMs_ = -1e9f;
     if (prepareTrack()) {
         track_->reset(extendAtMs_);
-        track_->setLefty(input_.lefty(0));
-        if (track2_) track2_->reset(extendAtMs_), track2_->setLefty(input_.lefty(1));
+        track_->setLefty(netPlay_ ? (localSlot_ == 0 && input_.lefty(0)) : input_.lefty(0));
+        if (track2_) track2_->reset(extendAtMs_), track2_->setLefty(netPlay_ ? (localSlot_ == 1 && input_.lefty(0)) : input_.lefty(1));
         // The players' track surfaces (render/track_view.h setSurface).
         const std::string surfaceMode = !gh2Mode_.empty() ? gh2Mode_ : "quickplay";
         track_->setSurface(*data_, surfaceMode, bandOutfit_[0], info.id);
@@ -1427,6 +1639,7 @@ bool App::prepareTrack() {
 
 void App::endSong() {
     if (!player_) return;
+    if (netPlay_) onlineSongEnded();
     input_.setTouchLanes(0, {}), input_.setTouchLanes(1, {});  // no lanes for the fingers until the next song
     SDL_Log("%s: score %d, %d/%d notes, longest streak %d%s (audio underruns: %lld frames)", info_->id.c_str(),
             player_->score(), player_->notesHit(), int(player_->chart().gems.size()), player_->longestStreak(),
@@ -1447,7 +1660,8 @@ void App::endSong() {
         for (const auto& p : gameParsers_->parsers()) p->load(ui_->interp(), MidiFile{});
     if (eventsParser_) eventsParser_->load(ui_->interp(), MidiFile{});
     audio_ = nullptr;
-    bot_.reset(), player_.reset(), bot2_.reset(), player2_.reset(), coopBand_.reset(), song_.reset(), pendingStream_.reset();
+    coopSim_.reset(), feel_.reset();
+    bot_.reset(), netBot_.reset(), player_.reset(), bot2_.reset(), player2_.reset(), coopBand_.reset(), song_.reset(), pendingStream_.reset();
     info_ = nullptr;
     input_.setInGame(false);
     paused_ = false;
@@ -1501,6 +1715,10 @@ void App::handleEvent(const SDL_Event& e) {
         }
         return;
     }
+    if (onlineMode_ && !player_ && onlineText(e)) {
+        actions_.clear();
+        return;
+    }
     if (e.type == SDL_EVENT_DROP_FILE && e.drop.data && !player_ && !ui_) {  // another disc image
         loadData(e.drop.data);
         message_ = dataMessage_;
@@ -1548,7 +1766,7 @@ void App::handleEvent(const SDL_Event& e) {
 
 bool App::menuMouseAllowed() const {
     // Not while a song is being played (the pause menu takes it again).
-    return ui_ && !ui_->inSplashes() && !input_.inGame();
+    return ui_ && !mirror_ && !ui_->inSplashes() && !input_.inGame();  // the career co-op's mirrored menus take no mouse / touch
 }
 
 void App::menuMouse(float x, float y, int button) {
@@ -1582,6 +1800,13 @@ void App::updateCursor() {
 // plays, Back quits.
 void App::handleAction(const InputEvent& a) {
     if (ui_) {
+        // The career co-op's menus: a press goes to the host's order, not to the screen (Back on the main menu leaves).
+        if (mirror_ && mirrorMenusLive()) {
+            if (a.down && a.action == Action::Back && ui_->currentScreen() == "main_screen") mirrorEnd("");
+            else mirrorLocalInput(a);
+            return;
+        }
+        if (mirror_ && a.down) SDL_Log("mirror: press NOT mirrored (a song object is alive) action %d on '%s'", int(a.action), ui_->currentScreen().c_str());
         // gd01's: Escape (Back) three times in a row on the main menu quits.
         if (a.down) escapes_ = a.action == Action::Back && ui_->currentScreen() == "main_screen" ? escapes_ + 1 : 0;
         if (escapes_ >= 3) {
@@ -1589,6 +1814,8 @@ void App::handleAction(const InputEvent& a) {
             return;
         }
         if (player_ && begun_ && !paused_) playerAction(a);
+        // The career co-op's song: no pause and no leaving (the other player cannot wait); a closed window ends it.
+        if (mirror_ && player_ && netPlay_ && (a.action == Action::Start || a.action == Action::Back)) return;
         if (a.player >= 0 && a.player < 2) {
             unsigned& f = padFrets_[size_t(a.player)];
             if (isFret(a.action)) f = a.down ? f | (1u << fretOf(a.action)) : f & ~(1u << fretOf(a.action));
@@ -1603,6 +1830,17 @@ void App::handleAction(const InputEvent& a) {
             return;
         }
         ui_->action(a);
+        return;
+    }
+    if (player_ && netPlay_) {
+        // Online: no pause (the other player cannot wait); Back leaves the song.
+        if (a.action == Action::Back && a.down) {
+            net_.sendAbort("O outro jogador saiu da música");
+            onlineAborted_ = true;
+            endSong();
+        } else if (a.action != Action::Start) {
+            playerAction(a);
+        }
         return;
     }
     if (player_) {
@@ -1628,6 +1866,10 @@ void App::handleAction(const InputEvent& a) {
         playerAction(a);
         return;
     }
+    if (onlineMode_) {
+        onlineAction(a);
+        return;
+    }
     if (!a.down || songs_.empty()) return;
     switch (a.action) {
     case Action::Up: cursor_ = (cursor_ + songs_.size() - 1) % songs_.size(); break;
@@ -1643,6 +1885,7 @@ void App::handleAction(const InputEvent& a) {
 // The player a pad plays for: with one player every device; with two the
 // player whose pad (gamecfg set_player) it is.
 Player* App::playerFor(int pad) {
+    if (netPlay_) return localPlayer();  // online: every local device plays the local player
     if (!player2_) return player_.get();
     if (pads_[1] == pad) return player2_.get();
     if (pads_[0] == pad) return player_.get();
@@ -1686,16 +1929,39 @@ void App::playerAction(const InputEvent& a) {
         }
         return;
     }
+    if (coopOnline()) {
+        // Online co-op: nothing is judged here; the input goes to the other machine and waits in the local
+        // queue, to be judged with the other player's at the same song time (updateCoopSim).
+        // The feel copy takes them at once (everything but the Star Power, which is the band's).
+        if (feel_) feel_->update(t);
+        if (isFret(a.action)) {
+            if (feel_) a.down ? feel_->fretDown(fretOf(a.action), t) : feel_->fretUp(fretOf(a.action), t);
+            netInput(a.down ? online::Input::Kind::FretDown : online::Input::Kind::FretUp, t, float(fretOf(a.action)));
+        } else if (a.action == Action::Strum && a.down) {
+            if (feel_) feel_->strum(t);
+            netInput(online::Input::Kind::Strum, t, 0);
+        } else if (a.action == Action::StarPower) {
+            netInput(online::Input::Kind::StarPower, t, a.down ? 1.0f : 0.0f);
+        } else if (a.action == Action::Whammy && !a.analog) {
+            if (feel_) feel_->setWhammy(a.down);
+            netInput(online::Input::Kind::WhammyKey, t, a.down ? 1.0f : 0.0f);
+        }
+        return;
+    }
     p->update(t);
     if (isFret(a.action)) {
         if (a.down) p->fretDown(fretOf(a.action), t);
         else p->fretUp(fretOf(a.action), t);
+        netInput(a.down ? online::Input::Kind::FretDown : online::Input::Kind::FretUp, t, float(fretOf(a.action)));
     } else if (a.action == Action::Strum && a.down) {
         p->strum(t);
+        netInput(online::Input::Kind::Strum, t, 0);
     } else if (a.action == Action::StarPower) {
         p->starPowerEngage(a.down, t);  // Select / tilt (force_mercury): engaged while held
+        netInput(online::Input::Kind::StarPower, t, a.down ? 1.0f : 0.0f);
     } else if (a.action == Action::Whammy && !a.analog) {
         p->setWhammy(a.down);  // a key or button; an analog bar is sampled every frame
+        netInput(online::Input::Kind::WhammyKey, t, a.down ? 1.0f : 0.0f);
     }
 }
 
@@ -1764,8 +2030,13 @@ void App::updateIntro(float t) {
                 heldWhileOff_[size_t(p)] = heldBeforeLive_[size_t(p)];
                 continue;
             }
+            if (netPlay_ && p != localSlot_) continue;  // the other machine syncs its own
             for (int f = 0; f < 5; ++f)
-                if (heldBeforeLive_[size_t(p)] & (1u << f)) pl->fretDown(f, t);
+                if (heldBeforeLive_[size_t(p)] & (1u << f)) {
+                    if (!coopOnline()) pl->fretDown(f, t);
+                    else if (feel_) feel_->fretDown(f, t);
+                    netInput(online::Input::Kind::FretDown, t, float(f));
+                }
         }
     }
 }
@@ -1798,6 +2069,9 @@ void App::gameSounds(int player, const std::vector<PlayerEvent>& events) {
         else if (e.kind != PlayerEvent::Kind::PhraseCaptured && e.kind != PlayerEvent::Kind::StarPowerStart &&
                  e.kind != PlayerEvent::Kind::StarPowerEnd)
             continue;
+        // Online: the miss sound is the local player's alone (the other one's mistakes are heard from the
+        // music, not as a second sound), and the lobby's setting can switch it off.
+        if (matcher && netPlay_ && (player != localSlot_ || !onlineMissSound_)) continue;
         if (matcher) playSfxArgs(bass ? "miss_bass" : "miss_gtr", fxMuted_ ? -96.0f : fxVolumeDb_, pan, 0);
         else if (e.kind == PlayerEvent::Kind::PhraseCaptured) pendingAwardMs_ = lastT_ + 200.0f;
         else if (e.kind == PlayerEvent::Kind::StarPowerStart) {
@@ -1865,9 +2139,16 @@ void App::gameCallbacks(int player, const std::vector<PlayerEvent>& events, size
 
 void App::updateSong(float t) {
     updateIntro(t);
+    feedNetBot(t);  // before the co-op watermark below: its presses are stamped up to this frame's time
     // The analog whammy bar, sampled every frame (Player's movement detection).
     if (!paused_) {
-        if (!player2_) {
+        if (netPlay_) {
+            if (controllersLive_ && input_.analogWhammy()) {
+                if (!coopOnline()) localPlayer()->setWhammyValue(input_.whammyValue(), t);
+                else if (feel_) feel_->setWhammyValue(input_.whammyValue(), t);
+                netWhammy(input_.whammyValue(), t);
+            }
+        } else if (!player2_) {
             if (!bot_ && input_.analogWhammy()) player_->setWhammyValue(input_.whammyValue(), t);
         } else {
             for (int p = 0; p < 2; ++p) {
@@ -1877,17 +2158,42 @@ void App::updateSong(float t) {
         }
     }
     const bool over = exploded_ || wonSent_ || lostSent_;
+    if (coopOnline() && coopSim_ && coopDelay_ > 0 && !paused_) {
+        // Lockstep: only up to what both machines have all the inputs of. The other's watermark says so; if it has
+        // not moved for two seconds (a dead wire) the simulation goes on without it and counts the late inputs.
+        float upTo = t - coopDelay_;
+        if (coopRemoteWm_ < upTo && upTo - coopRemoteWm_ < 2000.0f) upTo = coopRemoteWm_;
+        coopSim_->advance(upTo);
+        lateInputs_ = coopSim_->lateInputs();
+        if (t - coopSentWm_ >= 16.0f) net_.sendClock(t - 1.0f), coopSentWm_ = t;  // later inputs are stamped after it
+    }  // keeps going after the end, up to the song's last moment
+    if (feel_ && coopOnline() && !over && !paused_) feel_->update(t);
+    if (feel_ && coopOnline() && player_ && player2_) {
+        // Star Power is the band's: the local highway's copy has no partner or shared meter, so it takes the state
+        // of this slot's player in the simulation (else only the other player's highway showed the effect).
+        const Player& real = localSlot_ == 0 ? *player_ : *player2_;
+        feel_->mirrorStarPower(real.starPowerActive(), real.starPowerReady(), real.starMeter());
+    }
     if (!over && !paused_) {
-        keys_.feed(*player_, t);
-        if (bot_) bot_->feed(*player_, t);
-        if (t >= failAtMs_ && !songLost()) {
-            if (coopBand_) coopBand_->forceFail();
-            else player_->forceFail();
-        }
-        player_->update(t);
-        if (player2_) {
-            if (bot2_) bot2_->feed(*player2_, t);
-            player2_->update(t);
+        if (coopOnline()) {
+            // judged by updateCoopSim above
+        } else if (netPlay_) {
+            // Online: the local player at the song clock, the remote one a
+            // little behind it, from the inputs the other machine sent.
+            localPlayer()->update(t);
+            updateRemote(t);
+        } else {
+            keys_.feed(*player_, t);
+            if (bot_) bot_->feed(*player_, t);
+            if (t >= failAtMs_ && !songLost()) {
+                if (coopBand_) coopBand_->forceFail();
+                else player_->forceFail();
+            }
+            player_->update(t);
+            if (player2_) {
+                if (bot2_) bot2_->feed(*player2_, t);
+                player2_->update(t);
+            }
         }
         if (coopBand_) coopBand_->poll(t);  // 0x822DEAD0: each co-op player's poll polls the band [C]
     }
@@ -1908,6 +2214,10 @@ void App::updateSong(float t) {
     };
     for (const PlayerEvent& e : events) spStarted_[0] += phraseStart(player_.get(), e);
     for (const PlayerEvent& e : events2) spStarted_[1] += phraseStart(player2_.get(), e);
+    // Online co-op: the local player's own playing comes from the feel copy (judged at once), the rest from the simulation.
+    const bool feelOn = feel_ && coopOnline();
+    const std::vector<PlayerEvent> feelEvents = feelOn ? feel_->takeEvents() : std::vector<PlayerEvent>{};
+    auto evFor = [&](int slot) -> const std::vector<PlayerEvent>& { return feelOn && slot == localSlot_ ? feelEvents : slot == 0 ? events : events2; };
     for (const PlayerEvent& e : events2) {
         if (e.kind == PlayerEvent::Kind::PhraseCaptured) ++spPhrases_[1];
         if (e.kind == PlayerEvent::Kind::EndStreak) ++streaksBroken_[1];
@@ -1946,17 +2256,35 @@ void App::updateSong(float t) {
     }
     const bool gh2 = track_ && hud_ && !debugHighway_;
     if (gh2) {
-        track_->onEvents(events, *player_, t);
+        track_->onEvents(evFor(0), viewPlayer(0), t);
         hud_->onEvents(events, 0, t);
-        if (track2_ && player2_) track2_->onEvents(events2, *player2_, t), hud_->onEvents(events2, 1, t);
+        if (track2_ && player2_) track2_->onEvents(evFor(1), viewPlayer(1), t), hud_->onEvents(events2, 1, t);
         if (coopBand_) hud_->onEvents(bandEvents, -1, t);
     }
-    gameSounds(0, events);
-    if (player2_) gameSounds(1, events2);
+    if (feelOn) {
+        // The local player's miss sound is his own playing's (at once); his Star Power and phrase sounds are the band's.
+        for (int slot = 0; slot < 2; ++slot) {
+            const std::vector<PlayerEvent>& band = slot == 0 ? events : events2;
+            if (slot != localSlot_) {
+                gameSounds(slot, band);
+                continue;
+            }
+            std::vector<PlayerEvent> misses, others;
+            for (const PlayerEvent& e : feelEvents)
+                if (e.kind == PlayerEvent::Kind::Miss) misses.push_back(e);
+            for (const PlayerEvent& e : band)
+                if (e.kind != PlayerEvent::Kind::Miss) others.push_back(e);
+            gameSounds(slot, misses);
+            gameSounds(slot, others);
+        }
+    } else {
+        gameSounds(0, events);
+        if (player2_) gameSounds(1, events2);
+    }
     // The whammy's bend: each player's slip voice, back to speed 1 once it
     // lags 0.9 x max_slip (270 ms); every hit jumps it back in sync.
     for (int k = 0; k < (player2_ && parts_[0] != parts_[1] ? 2 : 1); ++k) {
-        const Player* pl = k == 0 ? player_.get() : player2_.get();
+        const Player* pl = &viewPlayer(k);
         if (pl->guitarHits() != slipHits_[k]) slipHits_[k] = pl->guitarHits(), mixer_.resyncGuitar(k);
         mixer_.setGuitarSlipSpeed(mixer_.guitarSlipMs(k) > 270 ? 1.0f : pl->bendSpeed(), k);
     }
@@ -1968,12 +2296,15 @@ void App::updateSong(float t) {
     if (!player2_) {
         mixer_.setGuitarAudible(player_->guitarAudible());
     } else if (parts_[0] != parts_[1]) {
-        mixer_.setGuitarAudible(player_->guitarAudible());
-        mixer_.setGuitar2Audible(player2_->guitarAudible());
+        mixer_.setGuitarAudible(viewPlayer(0).guitarAudible());
+        mixer_.setGuitar2Audible(viewPlayer(1).guitarAudible());
     } else {
         // One part for both: the latest hit or miss of either [I].
-        for (const auto* list : {&events, &events2})
-            for (const PlayerEvent& e : *list) {
+        // Online: only this player's own hits and misses move the guitar (not the other player's).
+        const std::vector<PlayerEvent>* both[2] = {&evFor(0), &evFor(1)};
+        const int from = netPlay_ ? localSlot_ : 0, to = netPlay_ ? localSlot_ + 1 : 2;
+        for (int who = from; who < to; ++who)
+            for (const PlayerEvent& e : *both[who]) {
                 if (e.kind == PlayerEvent::Kind::Hit || e.kind == PlayerEvent::Kind::Hopo) guitarHeard_ = true;
                 if (e.kind == PlayerEvent::Kind::Miss || e.kind == PlayerEvent::Kind::EndStreak) guitarHeard_ = false;
                 if (e.kind == PlayerEvent::Kind::HeldNoteReleased && e.value < 1.0f) guitarHeard_ = false;
@@ -2082,6 +2413,7 @@ void App::updateSong(float t) {
                 if (Player* pl = p == 0 ? player_.get() : player2_.get()) pl->setCrowdRating(1.0f);
         ui_->gameEvent("game_won_msg", {Value::integer(encoreCheck_ ? 1 : 0)});
         ui_->gameEvent("game_over");
+        if (coopOnline()) net_.sendClock(1e9f);  // no more input from this machine: the other's simulation may finish
     }
     if (!wonSent_ && !lostSent_ && songLost()) {
         lostSent_ = true, overNs_ = now, overT_ = t, outroAtNs_ = now + uint64_t(kLoseOutroMs * 1e6);
@@ -2089,8 +2421,11 @@ void App::updateSong(float t) {
         ui_->gameEvent("game_lost");
         if (encoreCheck_) ui_->gameEvent("encore_lost");
         ui_->gameEvent("game_over");
+        if (coopOnline()) net_.sendClock(1e9f);
     }
-    if ((wonSent_ || lostSent_) && !outroSent_ && !paused_ && now >= outroAtNs_) {
+    // Online co-op: the result screens read the band's simulation, which runs a little behind: wait (up to 4 s) for its end.
+    const bool simBehind = coopOnline() && coopSim_ && !coopSim_->finished() && now < outroAtNs_ + 4'000'000'000ull;
+    if ((wonSent_ || lostSent_) && !outroSent_ && !paused_ && !simBehind && now >= outroAtNs_) {
         outroSent_ = true;
         ui_->gameEvent("game_outro_complete");
     }
@@ -2125,7 +2460,9 @@ void App::frameSong() {
     // A failed song closes a little after the fail (GH2's lose screen comes later).
     if (songLost() && failMs_ < -1e8f) failMs_ = t, failTicks_ = SDL_GetTicksNS();
     const float outro = exploded_ && gh2 ? kExplodeOutroMs : kOutroMs;
-    if (!paused_ && mode_ != DevMode::Practice && (t > song_->endMs + outro || (songLost() && t > failMs_ + 3000))) endSong();
+    // Online co-op waits (up to 4 s) for the band's simulation to reach the end: its score is the result.
+    const bool coopBehind = coopOnline() && coopSim_ && !coopSim_->finished() && t < song_->endMs + outro + 4000.0f;
+    if (!paused_ && mode_ != DevMode::Practice && !coopBehind && (t > song_->endMs + outro || (songLost() && t > failMs_ + 3000))) endSong();
 }
 
 // One frame with GH2's menus: the scripted keys, the UI's update (which
@@ -2208,6 +2545,7 @@ void App::frameUi() {
     drawTouchButtons();
     drawFpsCounter();
     drawBackendLabel();
+    drawMirrorNote();
     shootScreens();
     // GD02_SCREENSHOT_AT: wall-clock ms in the menus, "s<ms>" song times.
     if (captureMenuScreenshot(canvas_, now, player_ && begun_ ? double(lastT_) : -1e9)) running_ = false;
@@ -2260,9 +2598,38 @@ bool App::gameLoad(const GameSetup& setup, std::string& error) {
     parts_ = setup.parts;
     pads_ = setup.pads;
     input_.setLefty(setup.leftys[0] || setup.lefty, setup.leftys[1]);
-    if (!loadSong(*it, setup.difficulty, autoplay, setup.bandVolume, setup.guitarVolume, setup.fastIntro)) {
+    // The career co-op: this co-op song is played online (the other machine plays player 2 / 1), by the menus' own setup.
+    const bool mirrorSong = mirror_ && mode_ == DevMode::Coop;
+    if (mirrorSong) {
+        netPlay_ = true, netMode_ = DevMode::Coop, netCoop_ = true;
+        localSlot_ = mirrorHost_ ? 0 : 1;
+        coopSim_.reset();
+        coopDelay_ = 0;
+        onlineHyper_ = false, onlineMissSound_ = true;
+        peerReady_.reset(), remoteEnd_.reset();
+        remoteQ_.clear();
+        remoteClock_ = -1e9f;
+        coopRemoteWm_ = -5000.0f, coopSentWm_ = -1e9f;
+        net_.resetRemoteClock();
+        lateInputs_ = 0;
+        lastWhammySent_ = 0;
+        settingsApplied_ = starting_ = onlineAborted_ = resultPending_ = mirrorBeginAsked_ = false;
+    }
+    if (mirror_ && !mirrorHost_ && ui_) ui_->session().guitarAwards.clear();  // the guest's rewards are the host's, per song (mirrorPump)
+    if (!loadSong(*it, setup.difficulty, autoplay && !mirrorSong, setup.bandVolume, setup.guitarVolume, setup.fastIntro)) {
+        netPlay_ = netCoop_ = false;
+        if (mirrorSong) {
+            online::Ready bad;
+            bad.ok = false;
+            bad.note = message_.empty() ? "não foi possível carregar a música" : message_;
+            net_.sendReady(bad);
+        }
         error = message_;
         return false;
+    }
+    if (mirrorSong) {
+        if (player_ && player2_ && coopBand_) coopSim_ = std::make_unique<CoopSim>(*player_, *player2_, *coopBand_, song_->endMs, localSlot_);
+        myHash_ = chartHash();
     }
     if (track_) track_->setLefty(setup.lefty || setup.leftys[0]);
     if (track2_) track2_->setLefty(setup.leftys[1]);
@@ -2271,6 +2638,22 @@ bool App::gameLoad(const GameSetup& setup, std::string& error) {
 }
 
 void App::gameBegin() {
+    if (netPlay_ && mirror_) {
+        // The career co-op: the song starts when both machines are ready, at the time the host sets (onlineSongPump).
+        if (mirrorBeginAsked_) return;
+        mirrorBeginAsked_ = true;
+        online::Ready me;
+        me.hash = myHash_;
+        me.controller = input_.lastMode() == ControllerMode::Joypad ? 1 : 0;
+        me.forgiving = enhancedValue("hopo_mode") == "forgiving";
+        me.calibrationMs = calibrationMs();
+        net_.sendReady(me);
+        return;
+    }
+    gameBeginNow();
+}
+
+void App::gameBeginNow() {
     for (int s = 0; s < 2; ++s) hadDevice_[s] = input_.padConnected(s);
     overNs_ = 0;
     // GamePanel's start (0x822CCA60): an encore begins with every crowd full.
@@ -2628,13 +3011,13 @@ void App::drawTrack() {
     canvas_.renderer().device().clear(nullptr, true);
     float speed = trackSpeed();
     // The Hyper Speed cheat: track_speed x 1.5 (0x826967B8) [C].
-    if (ui_ && ui_->cheatOn("cheat_hyper_speed_mode")) speed *= 1.5f;
+    if ((ui_ && ui_->cheatOn("cheat_hyper_speed_mode")) || (netPlay_ && onlineHyper_)) speed *= 1.5f;  // online: the lobby's setting
     if (track_ && !debugHighway_) {
         // Audio / Video Calibration: the highway follows the heard delay and
         // is drawn ahead by the video delay (trackDrawMs).
         const float drawT = trackDrawMs(lastT_);
-        track_->draw(canvas_.renderer(), *sceneCache_, *song_, *player_, drawT, speed);
-        if (track2_ && player2_) track2_->draw(canvas_.renderer(), *sceneCache_, *song_, *player2_, drawT, speed);
+        track_->draw(canvas_.renderer(), *sceneCache_, *song_, viewPlayer(0), drawT, speed);
+        if (track2_ && player2_) track2_->draw(canvas_.renderer(), *sceneCache_, *song_, viewPlayer(1), drawT, speed);
         updateTouchLanes();
     } else {
         highway_.draw(canvas_, *song_, *player_, lastT_, speed, info_ ? info_->name : "", flashes_);
@@ -3620,7 +4003,8 @@ void App::drawSong(float t) {
     canvas_.begin(gh2 ? SDL_Color{0, 0, 0, 255} : SDL_Color{12, 10, 16, 255});
     const std::string title = info_->name + " - " + info_->artist + "  [" + difficultyName(static_cast<Difficulty>(difficulty_)) +
                               (bot_ ? ", autoplay]" : "]");
-    const float speed = trackSpeed();
+    // Online: this player's Hyperspeed setting (the cheat's x1.5, on this screen only).
+    const float speed = trackSpeed() * (netPlay_ && onlineHyper_ ? 1.5f : 1.0f);
     if (gh2) {
         const uint64_t drawStartNs = SDL_GetTicksNS();
         drawWorld();
@@ -3629,8 +4013,8 @@ void App::drawSong(float t) {
         // Development aid: GD02_TRACK=0 hides the track (to look at the band).
         const char* showTrack = SDL_getenv("GD02_TRACK");
         if (!showTrack || *showTrack != '0') {
-            track_->draw(canvas_.renderer(), *sceneCache_, *song_, *player_, trackDrawMs(t), speed);
-            if (track2_ && player2_) track2_->draw(canvas_.renderer(), *sceneCache_, *song_, *player2_, trackDrawMs(t), speed);
+            track_->draw(canvas_.renderer(), *sceneCache_, *song_, viewPlayer(0), trackDrawMs(t), speed);
+            if (track2_ && player2_) track2_->draw(canvas_.renderer(), *sceneCache_, *song_, viewPlayer(1), trackDrawMs(t), speed);
             updateTouchLanes();
         }
         // Development aid: GD02_HUD=0 hides the HUD (to look at the track).
@@ -3664,6 +4048,35 @@ void App::drawSong(float t) {
     // GH2's HUD shows "SONG FAILED!" itself (HudView).
     if (songLost() && !gh2) canvas_.textCentered(kScreenW * 0.5f, 330, 4, {230, 60, 60, 255}, "SONG FAILED");
     else if (paused_) canvas_.textCentered(kScreenW * 0.5f, 330, 4, {235, 235, 240, 255}, "PAUSED");
+    if (netPlay_) {
+        char buf[96];
+        std::snprintf(buf, sizeof buf, "online: ping %.0f ms, %s %.0f ms atrás%s", net_.rttMs(), coopOnline() ? "banda" : "adversário",
+                      double(coopOnline() ? coopDelay_ : net_.delayMs()), lateInputs_ ? ", alguns inputs atrasados" : "");
+        lobbyText(canvas_, 24, 8, 1.2f, {150, 150, 165, 255}, buf);
+    }
+    if (coopOnline() && coopSim_ && player_ && player2_ && !paused_ && !songLost()) {
+        // Co-op's Star Power needs both players to press the button, the second within kCoopStarPowerWindowMs of the
+        // first (Player::starPowerEngage): say who is waiting for whom, and for how long.
+        const Player& me = localSlot_ == 0 ? *player_ : *player2_;
+        const Player& other = localSlot_ == 0 ? *player2_ : *player_;
+        const float now = coopSim_->gridMs();
+        std::string msg;
+        if (me.starPowerReady() && !me.starPowerActive()) {
+            const float theirs = other.starPowerWantUntil() - now, mine = me.starPowerWantUntil() - now;
+            const bool theyHold = other.starPowerEngaged(), iHold = me.starPowerEngaged();
+            auto secs = [](float ms) { return std::to_string(std::max(1, int(std::ceil(ms / 1000.0f)))); };
+            if ((theyHold || theirs > 0) && !iHold)
+                msg = theyHold ? "O parceiro quer ativar o Star Power: aperte o seu também!" : "O parceiro quer ativar o Star Power: aperte em até " + secs(theirs) + " s!";
+            else if (iHold || mine > 0)
+                msg = iHold ? "Aguardando o parceiro ativar o Star Power..." : "Aguardando o parceiro ativar o Star Power (" + secs(mine) + " s)...";
+        }
+        if (!msg.empty()) {
+            const float w = float(lobbytext::layout(msg).glyphs) * 8.0f * 2.0f;
+            const float x = kScreenW * 0.5f - w * 0.5f;
+            canvas_.fillRect(x - 14, 128, w + 28, 34, {10, 10, 20, 200});
+            lobbyText(canvas_, x, 136, 2.0f, {255, 210, 80, 255}, msg);
+        }
+    }
     if (captureDebugScreenshot(canvas_, true, t)) running_ = false;
     canvas_.end();
 }
@@ -3693,6 +4106,1104 @@ void App::frameNeedData() {
     if (!dataMessage_.empty()) canvas_.textCentered(kScreenW * 0.5f, 600, 1.5f, bad, dataMessage_);
     if (captureDebugScreenshot(canvas_, false, 0)) running_ = false;
     canvas_.end();
+}
+
+// ---- Online face-off (docs/online.md). Added by the online mod.
+//
+// One TCP connection, inputs only: each machine judges its own player at once
+// and sends every input (stamped with its song clock); the other machine plays
+// them on the remote player, `delayMs()` behind its own clock, so the inputs
+// have arrived by the time they are judged. Both machines run the same rules
+// on the same chart and inputs, so they agree on the scores.
+
+std::string App::lastIpFile() const {
+    const std::string dir = prefDir();
+    return dir.empty() ? std::string() : dir + "online_ip.txt";
+}
+
+std::string App::onlinePrefsFile() const {
+    const std::string dir = prefDir();
+    return dir.empty() ? std::string() : dir + "online_prefs.txt";
+}
+
+// What the lobby offers, and the settings kept from last time. Every outfit
+// of config/gen/gh2.dtb is offered, the bonus and the ones the store sells
+// too (the choice is only how a guitarist looks on stage, not a prize); the
+// first entry, "", is the song's own look. Every guitar of config/gen/guitars.dtb
+// with its skins is offered the same way: the guitars of type "guitar" for
+// anyone, and the grim (as ui/char_select.cpp's guitars()) the scythe only.
+// Both players start on different characters (main.dta's
+// reset_player_settings: punk1 and rockabill1).
+void App::onlineSetupLobby() {
+    lobby_.outfits.assign(1, std::string());
+    lobby_.guitars.assign(1, {});
+    lobby_.grimGuitars.assign(1, {});
+    lobby_.grimOutfits.clear();
+    outfitCharacter_.clear();
+    try {
+        const DataNode gh2 = scene::loadPlainDta(*data_, "config/gen/gh2.dtb");
+        if (const DataNode* cs = gh2.find("characters"))
+            for (size_t k = 1; k < cs->children.size(); ++k) {
+                const DataNode& c = cs->children[k];
+                if (!c.isList() || c.children.empty() || !c.children[0].isText()) continue;
+                const std::string character = c.children[0].s;
+                for (size_t i = 1; i < c.children.size(); ++i) {
+                    const DataNode& o = c.children[i];
+                    if (!o.isList() || o.children.empty() || !o.children[0].isText()) continue;
+                    outfitCharacter_[o.children[0].s] = character;
+                    lobby_.outfits.push_back(o.children[0].s);
+                    if (character == "grim") lobby_.grimOutfits.push_back(o.children[0].s);
+                }
+            }
+    } catch (const std::exception& e) {
+        SDL_Log("online: the characters could not be read: %s", e.what());
+    }
+    try {
+        const DataNode gs = scene::loadPlainDta(*data_, "config/gen/guitars.dtb");
+        for (const DataNode& g : gs.children) {
+            if (!g.isList() || g.children.empty() || !g.children[0].isText()) continue;
+            OnlineLobby::GuitarOpt opt;
+            opt.name = g.children[0].s;
+            std::string type;
+            if (const DataNode* t = g.find("type")) type = t->textAt(1);
+            if (const DataNode* skins = g.find("skins"))
+                for (size_t k = 1; k < skins->children.size(); ++k) {
+                    const DataNode& sk = skins->children[k];
+                    if (sk.isList() && !sk.children.empty() && sk.children[0].isText()) opt.skins.push_back(sk.children[0].s);
+                }
+            if (type == "guitar") lobby_.guitars.push_back(opt);
+            else if (type == "grim") lobby_.grimGuitars.push_back(opt);
+        }
+    } catch (const std::exception& e) {
+        SDL_Log("online: the guitars could not be read: %s", e.what());
+    }
+    std::string outfit, guitarPick, skinPick;
+    bool haveOutfit = false;
+    if (const std::string f = onlinePrefsFile(); !f.empty()) {
+        std::ifstream in(f);
+        std::string line;
+        while (std::getline(in, line)) {
+            while (!line.empty() && (line.back() == '\r' || line.back() == ' ')) line.pop_back();
+            const size_t eq = line.find('=');
+            if (eq == std::string::npos) continue;
+            const std::string key = line.substr(0, eq), value = line.substr(eq + 1);
+            if (key == "mode") lobby_.mode = value == "2" ? 2 : value == "1" ? 1 : 0;
+            else if (key == "hyper") lobby_.hyper = value == "1";
+            else if (key == "misssound") lobby_.missSound = value != "0";
+            else if (key == "outfit") outfit = value, haveOutfit = true;
+            else if (key == "guitar") guitarPick = value;
+            else if (key == "skin") skinPick = value;
+        }
+    }
+    const auto it = std::find(lobby_.outfits.begin(), lobby_.outfits.end(), outfit);
+    onlineOutfitSaved_ = haveOutfit && it != lobby_.outfits.end();
+    if (onlineOutfitSaved_) lobby_.outfit = size_t(it - lobby_.outfits.begin());
+    // The saved guitar and skin, when this character can still use them.
+    lobby_.guitar = lobby_.skin = 0;
+    const auto& choices = lobby_.guitarChoices();
+    for (size_t i = 0; i < choices.size() && !guitarPick.empty(); ++i)
+        if (choices[i].name == guitarPick) {
+            lobby_.guitar = i;
+            for (size_t k = 0; k < choices[i].skins.size(); ++k)
+                if (choices[i].skins[k] == skinPick) lobby_.skin = k;
+        }
+}
+
+void App::drawLobby() {
+    if (!lobbyFont_ && !lobbyFontFailed_ && data_) {
+        try {
+            lobbyMilos_ = std::make_unique<scene::MiloLibrary>(*data_);
+            lobbyCache_ = std::make_unique<gfx::SceneCache>(canvas_.renderer().device());
+            lobbyFont_ = std::make_unique<ui::ScreenText>(*data_, *lobbyMilos_, *lobbyCache_);
+        } catch (const std::exception& e) {
+            SDL_Log("online: the lobby's GH2 font could not start (%s); using the debug canvas", e.what());
+            lobbyFont_.reset(), lobbyCache_.reset(), lobbyMilos_.reset();
+            lobbyFontFailed_ = true;
+        }
+    }
+    if (lobbyFont_) {
+        ui::PortDraw d(canvas_, *lobbyFont_);
+        const bool drawn = lobby_.drawGh2(canvas_, d, net_, songs_, lobbyPreview());
+        lobbyFont_->collect();
+        if (drawn) return;
+    }
+    lobby_.draw(canvas_, net_, songs_, true, lobbyPreview());
+}
+
+LobbyPreview* App::lobbyPreview() {
+    if (!lobbyPreview_ && data_) lobbyPreview_ = std::make_unique<LobbyPreview>(*data_);
+    return lobbyPreview_.get();
+}
+
+void App::onlineSavePrefs() const {
+    const std::string f = onlinePrefsFile();
+    if (f.empty()) return;
+    std::ofstream out(f);
+    out << "mode=" << lobby_.mode << "\nhyper=" << (lobby_.hyper ? 1 : 0) << "\nmisssound=" << (lobby_.missSound ? 1 : 0) << "\noutfit=" << lobby_.myOutfit() << "\nguitar=" << lobby_.myGuitar() << "\nskin=" << lobby_.mySkin() << "\n";
+}
+
+// With no saved pick, the host starts as punk1 and the guest as rockabill1
+// (when this disc has them), so the two do not look the same on stage.
+void App::onlineDefaultOutfit(bool host) {
+    if (onlineOutfitSaved_) return;
+    const auto it = std::find(lobby_.outfits.begin(), lobby_.outfits.end(), host ? "punk1" : "rockabill1");
+    if (it != lobby_.outfits.end()) lobby_.outfit = size_t(it - lobby_.outfits.begin());
+    else if (lobby_.outfits.size() > 1) lobby_.outfit = host ? 1 : std::min<size_t>(2, lobby_.outfits.size() - 1);
+}
+
+// A hash of both players' charts: the two discs must give the same notes.
+uint32_t App::chartHash() const {
+    uint32_t h = 2166136261u;
+    for (const Player* p : {player_.get(), player2_.get()}) {
+        if (!p) continue;
+        for (const Gem& g : p->chart().gems) {
+            const int32_t v[5] = {int32_t(g.tick), int32_t(g.durationTicks), int32_t(g.frets),
+                                  int32_t(g.hopo) | int32_t(g.noSustain) << 1 | int32_t(g.players) << 2, int32_t(g.phrase)};
+            h = online::hashBytes(v, sizeof v, h);
+        }
+        const int32_t n = int32_t(p->chart().gems.size());
+        h = online::hashBytes(&n, sizeof n, h);
+    }
+    return h;
+}
+
+void App::netInput(online::Input::Kind kind, float t, float value) {
+    if (!netPlay_) return;
+    net_.sendInput({kind, t, value});
+    if (coopOnline() && coopSim_) coopSim_->pushLocal({kind, t, value});  // judged with the other's at the same song time
+}
+
+// The online test bot: its presses take the path a controller's take in playerAction (the local player, or the "feel"
+// copy in co-op) and go to the other machine, each at the time of its own step.
+void App::feedNetBot(float t) {
+    if (!netBot_ || !netPlay_ || !controllersLive_ || paused_ || exploded_ || wonSent_ || lostSent_) return;
+    Player* p = localPlayer();
+    if (!p) return;
+    Player* target = coopOnline() ? feel_.get() : p;  // co-op: nothing is judged here, the simulation judges it
+    netBot_->feedEach(t, [&](Autoplay::Step::Kind kind, int fret, float st) {
+        using K = online::Input::Kind;
+        if (target) target->update(st);
+        switch (kind) {
+        case Autoplay::Step::Down:
+            if (target) target->fretDown(fret, st);
+            netInput(K::FretDown, st, float(fret));
+            break;
+        case Autoplay::Step::Up:
+            if (target) target->fretUp(fret, st);
+            netInput(K::FretUp, st, float(fret));
+            break;
+        case Autoplay::Step::Strum:
+            if (target) target->strum(st);
+            netInput(K::Strum, st, 0);
+            break;
+        }
+    });
+}
+
+// The analog whammy bar: a message when it moved (at most about 30 a second)
+// and always when it comes back to rest.
+void App::netWhammy(float value, float t) {
+    const uint64_t now = SDL_GetTicksNS();
+    const bool released = value < 0.02f && lastWhammySent_ >= 0.02f;
+    if (!released && (std::fabs(value - lastWhammySent_) < 0.01f || now - lastWhammyNs_ < 30'000'000ull)) return;
+    lastWhammySent_ = value, lastWhammyNs_ = now;
+    net_.sendInput({online::Input::Kind::WhammyValue, t, value});
+    if (coopOnline() && coopSim_) coopSim_->pushLocal({online::Input::Kind::WhammyValue, t, value});
+}
+
+void App::applyRemote(Player& r, const online::Input& in) {
+    // The remote player's time only moves forward: an input that came after its
+    // moment was already judged is applied now (counted, and shown on screen).
+    float te = in.t;
+    if (te < remoteClock_) te = remoteClock_, ++lateInputs_;
+    r.update(te);
+    remoteClock_ = te;
+    using K = online::Input::Kind;
+    switch (in.kind) {
+    case K::FretDown: r.fretDown(std::clamp(int(in.value), 0, 4), te); break;
+    case K::FretUp: r.fretUp(std::clamp(int(in.value), 0, 4), te); break;
+    case K::Strum: r.strum(te); break;
+    case K::StarPower: r.starPowerEngage(in.value > 0.5f, te); break;
+    case K::WhammyKey: r.setWhammy(in.value > 0.5f); break;
+    case K::WhammyValue: r.setWhammyValue(std::clamp(in.value, 0.0f, 1.0f), te); break;
+    }
+}
+
+void App::updateRemote(float t) {
+    Player* r = remotePlayer();
+    if (!r) return;
+    const float tr = t - net_.delayMs();
+    while (!remoteQ_.empty() && remoteQ_.front().t <= tr) {
+        applyRemote(*r, remoteQ_.front());
+        remoteQ_.pop_front();
+    }
+    if (tr > remoteClock_) {
+        r->update(tr);
+        remoteClock_ = tr;
+    }
+}
+
+void App::onlineHost() {
+    net_.close();
+    net_.setLocalCalibrationMs(calibrationMs());
+    std::string error;
+    const uint16_t port = options_.onlinePort > 0 ? uint16_t(options_.onlinePort) : online::kDefaultPort;
+    if (!net_.host(port, error)) {
+        lobby_.message = error;
+        lobby_.screen = OnlineLobby::Screen::Menu;
+        return;
+    }
+    localSlot_ = 0;
+    lobby_.setlist.clear();
+    onlineDefaultOutfit(true);
+    lobby_.localIps = net::localAddresses();
+    lobby_.message.clear();
+    lobby_.screen = OnlineLobby::Screen::Waiting;
+    SDL_Log("online: hosting on port %d (%s)", int(port), lobby_.localIps.empty() ? "no address found" : lobby_.localIps.front().c_str());
+}
+
+void App::onlineJoin() {
+    std::string host = lobby_.ip;
+    while (!host.empty() && host.back() == ' ') host.pop_back();
+    uint16_t port = options_.onlinePort > 0 ? uint16_t(options_.onlinePort) : online::kDefaultPort;
+    if (const size_t colon = host.rfind(':'); colon != std::string::npos) {
+        const int p = std::atoi(host.c_str() + colon + 1);
+        if (p > 0 && p < 65536) port = uint16_t(p);
+        host.resize(colon);
+    }
+    if (host.empty()) {
+        lobby_.message = "Digite primeiro o endereço IP do anfitrião.";
+        return;
+    }
+    net_.close();
+    net_.setLocalCalibrationMs(calibrationMs());
+    std::string error;
+    if (!net_.join(host, port, error)) {
+        lobby_.message = error;
+        return;
+    }
+    if (SDL_TextInputActive(window_)) SDL_StopTextInput(window_);
+    if (const std::string f = lastIpFile(); !f.empty()) std::ofstream(f) << lobby_.ip << "\n";
+    localSlot_ = 1;
+    onlineDefaultOutfit(false);
+    lobby_.message.clear();
+    lobby_.screen = OnlineLobby::Screen::Waiting;
+    SDL_Log("online: joining %s:%d", host.c_str(), int(port));
+}
+
+// Back to the first screen (the connection closed, with a note on why).
+void App::onlineLeave(const std::string& message) {
+    netPlay_ = false;  // no result for a song cut short
+    starting_ = resultPending_ = false;
+    if (player_) endSong();
+    net_.close();
+    lobby_.setlist.clear();
+    lobby_.resultNext.clear();
+    if (SDL_TextInputActive(window_)) SDL_StopTextInput(window_);
+    lobby_.message = message;
+    lobby_.screen = OnlineLobby::Screen::Menu;
+}
+
+// The main menu's ONLINE: the GH2 menus go down (as when a disc image is loaded) and the lobby is the front end, the
+// way --online starts it. Nothing is loaded here that the lobby does not load for itself.
+void App::enterOnlineFromMenu() {
+    pendingOnline_ = false;
+    if (!ui_ || player_ || onlineMode_ || !data_) return;
+    SDL_Log("online: from the main menu");
+    std::string netError;
+    net::init(netError);
+    stopMusic();
+    unloadVenue();
+    dropGameParsers();
+    ui_.reset();
+    hud_.reset(), track_.reset(), track2_.reset();
+    sceneCache_.reset(), milos_.reset();
+    trackTried_ = false;
+    onlineMode_ = menuOnline_ = true;
+    lobby_.fromMenu = true;
+    onlineAutoDone_ = false;
+    onlineSong_.clear();
+    lobby_.screen = OnlineLobby::Screen::Menu;
+    lobby_.message.clear();
+}
+
+// Back from the lobby's first screen (Esc, or Sair) to GH2's main menu.
+void App::leaveOnlineToMenu() {
+    if (SDL_TextInputActive(window_)) SDL_StopTextInput(window_);
+    net_.close();
+    lobbyPreview_.reset();
+    lobbyFont_.reset(), lobbyCache_.reset(), lobbyMilos_.reset();
+    stopMusic();
+    onlineMode_ = menuOnline_ = false;
+    lobby_.fromMenu = false;
+    onlineAutoDone_ = false;
+    options_.startScreen = "main_screen";  // the menus start there, past the splashes
+    startUi();
+    options_.startScreen.clear();
+    if (!ui_) SDL_Log("online: the menus could not start again; showing the song list");
+}
+
+// ---- the career co-op's mirrored menus
+
+namespace {
+SaveFile hostSaveFile() {
+    const char* d = SDL_getenv("GD02_SAVE_DIR");
+    return SaveFile(d ? std::string(d) : std::string());
+}
+}  // namespace
+
+// The host's key C on the song pick: the bands of its career.
+void App::careerPickOpen() {
+    lobby_.careerNames.clear();
+    lobby_.careerSlots.clear();
+    lobby_.careerCursor = 0;
+    Career c;
+    bool corrupt = false;
+    if (hostSaveFile().read(c, corrupt)) {
+        for (int i = 0; i < Career::kProfiles; ++i) {
+            const Career::Profile& p = c.profiles[size_t(i)];
+            if (!p.inUse) continue;
+            lobby_.careerNames.push_back(p.name + "   $" + std::to_string(p.cash));
+            lobby_.careerSlots.push_back(i);
+        }
+    } else if (corrupt) {
+        lobby_.message = "A carreira deste computador está corrompida.";
+    }
+    lobby_.screen = OnlineLobby::Screen::CareerPick;
+    if (!corrupt) lobby_.message.clear();
+}
+
+// The host picked a band: the career goes to the guest, then the menus start on both machines.
+void App::careerCoopStart(int slot) {
+    Career c;
+    bool corrupt = false;
+    if (!hostSaveFile().read(c, corrupt)) {
+        lobby_.message = "Não foi possível ler a carreira.";
+        lobby_.screen = OnlineLobby::Screen::Pick;
+        return;
+    }
+    const uint32_t seed = uint32_t(std::time(nullptr)) * 2654435761u ^ uint32_t(SDL_GetTicksNS());
+    net_.sendBlob(online::kBlobCareer, c.toText());
+    net_.sendMenuStart({seed, uint8_t(slot)});
+    mirrorBegin(seed, slot, true);
+}
+
+// GH2's menus come up on this machine with the net session kept alive.
+void App::mirrorBegin(uint32_t seed, int slot, bool host) {
+    SDL_Log("career co-op: the menus start (%s, band %d)", host ? "host" : "guest", slot);
+    if (SDL_TextInputActive(window_)) SDL_StopTextInput(window_);
+    songPreview("");
+    previewSong_.clear();
+    lobbyPreview_.reset();
+    lobbyFont_.reset(), lobbyCache_.reset(), lobbyMilos_.reset();
+    stopMusic();
+    mirror_ = true, mirrorHost_ = host, mirrorSeed_ = seed, mirrorSlot_ = slot, mirrorSeq_ = 0;
+    mirrorQ_.clear();
+    mirrorWaitNs_ = 0, mirrorSyncNs_ = mirrorCareerNs_ = net::nowNs();
+    mirrorCareerHash_ = 0;
+    onlineMode_ = menuOnline_ = false;
+    lobby_.fromMenu = false;
+    onlineAutoDone_ = false;
+    options_.startScreen = "main_screen";
+    startUi();
+    options_.startScreen.clear();
+    if (!ui_) mirrorEnd("Os menus não puderam começar.");
+}
+
+// Back to the plain menus (or a wrong turn: the other player left, the connection dropped).
+void App::mirrorEnd(const std::string& why) {
+    SDL_Log("career co-op: ended (%s)", why.empty() ? "left" : why.c_str());
+    if (net_.state() == online::State::Lobby) net_.sendAbort(why.empty() ? "O outro jogador saiu" : why);
+    netPlay_ = false, netCoop_ = false, starting_ = resultPending_ = false;
+    if (player_) endSong();
+    mirror_ = false;
+    mirrorQ_.clear();
+    net_.close();
+    stopMusic();
+    unloadVenue();
+    dropGameParsers();
+    ui_.reset();
+    hud_.reset(), track_.reset(), track2_.reset();
+    sceneCache_.reset(), milos_.reset();
+    trackTried_ = false;
+    options_.startScreen = "main_screen";
+    startUi();  // its own career again (a guest's copy of the host's was in memory only)
+    options_.startScreen.clear();
+    if (!why.empty()) mirrorNote_ = why, mirrorNoteUntilMs_ = SDL_GetTicks() + 8000;
+}
+
+// A press on this machine: the host puts it in its own order, the guest asks the host.
+void App::mirrorLocalInput(const InputEvent& a) {
+    switch (a.action) {
+    case Action::Up: case Action::Down: case Action::Left: case Action::Right: case Action::Confirm: case Action::Back:
+    case Action::Start: case Action::Fret0: case Action::Fret1: break;
+    default: return;  // the yellow, blue and orange frets open other menus on one machine (gamepads, custom songs)
+    }
+    online::MenuEvent e;
+    e.action = uint8_t(a.action);
+    e.down = a.down;
+    e.player = mirrorHost_ ? 0 : 1;
+    if (a.down) SDL_Log("mirror: %s press action %d on '%s'", mirrorHost_ ? "host" : "guest", int(a.action), ui_ ? ui_->currentScreen().c_str() : "-");
+    if (mirrorHost_) mirrorQ_.push_back(e);
+    else net_.sendMenuInput(e);
+}
+
+void App::mirrorApply(const online::MenuEvent& e) {
+    InputEvent a{};
+    a.action = Action(e.action);
+    a.down = e.down;
+    a.player = e.player;  // the pad: the host's is 0, the guest's 1 (the controller screen maps them to players 1 and 2)
+    a.timestampNs = SDL_GetTicksNS();
+    ui_->action(a);
+}
+
+// What the two machines must agree on at a still screen.
+uint32_t App::mirrorHash() {
+    const ui::Session& s = ui_->session();
+    std::string t = ui_->currentScreen() + "|" + s.venue + "|" + s.song + "|" + std::to_string(s.players[0].difficulty) + "|" +
+                    std::to_string(s.players[1].difficulty) + "|" + std::to_string(s.profileSlot);
+    return online::hashBytes(t.data(), t.size());
+}
+
+void App::mirrorPump() {
+    net_.poll();
+    const online::State st = net_.state();
+    if (st == online::State::Failed) return mirrorEnd(net_.error());
+    if (st == online::State::Closed) return mirrorEnd("O outro jogador saiu.");
+    if (auto why = net_.takeAbort()) return mirrorEnd(*why);
+    if (!ui_) return;
+    ui::Session& s = ui_->session();
+    s.careerCoop = true, s.mirrorGuest = !mirrorHost_, s.profileSlot = mirrorSlot_;  // the scripts must not drop the band
+    // The host's career is the guest's: when a song changed it (records, cash, unlocks) the host sends it again, so the
+    // guest's lists and the two machines' screens stay the same (checked four times a second, outside the song).
+    if (!mirrorHost_) {
+        if (auto b = net_.takeBlob(); b && b->first == online::kBlobCareer) {
+            const std::map<std::string, bool> had = ui_->career().coopAwards;
+            if (ui_->career().fromText(b->second)) {
+                SDL_Log("career co-op: the host's updated career arrived (%zu bytes)", b->second.size());
+                // A co-op reward (a bass) the song just earned: the guest does not run the award itself, so its result screens
+                // would skip the "Congratulations" screen the host shows, and the host's presses on it would wait for nothing.
+                for (const auto& [guitar, on] : ui_->career().coopAwards)
+                    if (on && !(had.count(guitar) && had.at(guitar))) {
+                        s.guitarAwards.push_back(guitar);
+                        SDL_Log("career co-op: the host earned the reward '%s', shown here too", guitar.c_str());
+                    }
+            } else SDL_Log("career co-op: the host's updated career could not be read");
+        }
+    } else if (mirrorMenusLive() && net::nowNs() - mirrorCareerNs_ > 250000000ull) {
+        mirrorCareerNs_ = net::nowNs();
+        const std::string text = ui_->career().toText();
+        const uint32_t h = online::hashBytes(text.data(), text.size());
+        if (h != mirrorCareerHash_) {
+            if (mirrorCareerHash_ != 0) net_.sendBlob(online::kBlobCareer, text), SDL_Log("career co-op: the career changed, sent to the guest (%zu bytes)", text.size());
+            mirrorCareerHash_ = h;
+        }
+    }
+    if (player_) {
+        onlineSongPump();  // the song (the menus' game screen)
+        if (!mirrorMenusLive()) return;  // still playing; once it is over the result screens are mirrored like any menu
+    }
+    const std::string screen = ui_->currentScreen();
+    const uint64_t now = net::nowNs();
+    if (mirrorHost_) {
+        for (online::MenuEvent e : net_.takeMenuInputs()) e.player = 1, mirrorQ_.push_back(e);
+        while (!mirrorQ_.empty() && ui_->interactive()) {
+            online::MenuEvent e = mirrorQ_.front();
+            mirrorQ_.pop_front();
+            e.seq = ++mirrorSeq_;
+            e.screen = screen;
+            if (e.down) SDL_Log("mirror: host log #%u action %d player %d on '%s'", e.seq, int(e.action), int(e.player), screen.c_str());
+            net_.sendMenuLog(e);
+            mirrorApply(e);
+            if (e.down && !ui_->interactive()) break;
+        }
+        // A health check on a still screen when nothing is waiting.
+        if (mirrorQ_.empty() && ui_->interactive() && now - mirrorSyncNs_ > 2000000000ull) {
+            mirrorSyncNs_ = now;
+            net_.sendMenuSync(screen + "|" + std::to_string(mirrorSeq_), mirrorHash());
+        }
+    } else {
+        for (const online::MenuEvent& e : net_.takeMenuLog()) mirrorQ_.push_back(e);
+        while (!mirrorQ_.empty() && ui_->interactive() && mirrorQ_.front().screen == screen) {
+            const online::MenuEvent e = mirrorQ_.front();
+            mirrorQ_.pop_front();
+            mirrorSeq_ = e.seq;
+            if (e.down) SDL_Log("mirror: guest applies #%u action %d player %d on '%s'", e.seq, int(e.action), int(e.player), screen.c_str());
+            mirrorApply(e);
+            mirrorWaitNs_ = 0;
+            if (e.down && !ui_->interactive()) break;
+        }
+        if (mirrorQ_.empty()) {
+            mirrorWaitNs_ = 0;
+        } else {
+            if (!mirrorWaitNs_) {
+                mirrorWaitNs_ = now;
+                SDL_Log("mirror: guest waits: head #%u is for '%s', here '%s', interactive %d, song object %d", mirrorQ_.front().seq,
+                        mirrorQ_.front().screen.c_str(), screen.c_str(), int(ui_->interactive()), int(player_ != nullptr));
+            }
+            if (now - mirrorWaitNs_ > 8000000000ull) {  // the host's screen never came up here: drop the press, say so
+                SDL_Log("career co-op: out of step: the host pressed on '%s', this machine is on '%s'", mirrorQ_.front().screen.c_str(), screen.c_str());
+                mirrorNote_ = "Menus fora de sincronia (" + mirrorQ_.front().screen + " / " + screen + ")";
+                mirrorNoteUntilMs_ = SDL_GetTicks() + 6000;
+                mirrorQ_.pop_front();
+                mirrorWaitNs_ = 0;
+            }
+        }
+        if (auto sy = net_.takeMenuSync()) {
+            const size_t bar = sy->screen.rfind('|');
+            const uint32_t seq = bar == std::string::npos ? 0 : uint32_t(std::strtoul(sy->screen.c_str() + bar + 1, nullptr, 10));
+            const std::string hostScreen = sy->screen.substr(0, bar);
+            if (mirrorQ_.empty() && ui_->interactive() && seq == mirrorSeq_ && (hostScreen != screen || sy->hash != mirrorHash())) {
+                SDL_Log("career co-op: out of step at press %u: host '%s' hash %08x, here '%s' %08x", seq, hostScreen.c_str(), sy->hash, screen.c_str(), mirrorHash());
+                mirrorNote_ = "Menus diferentes do anfitrião (" + hostScreen + " / " + screen + ")";
+                mirrorNoteUntilMs_ = SDL_GetTicks() + 6000;
+            }
+        }
+    }
+}
+
+void App::drawMirrorNote() {
+    if (mirrorNote_.empty() || SDL_GetTicks() > mirrorNoteUntilMs_ || !ui_ || ui_->headless()) return;
+    canvas_.flush();
+    ui::ScreenText& t = ui_->screenText();
+    t.begin(canvas_.renderer());
+    t.draw(canvas_.renderer().materials(), "helveticablack.font", mirrorNote_, 42, 62, 20, {0, 0, 0, 0.8f}, 0x41);
+    t.draw(canvas_.renderer().materials(), "helveticablack.font", mirrorNote_, 40, 60, 20, {1, 0.8f, 0.2f, 1}, 0x41);
+}
+
+// Typing the address: the keyboard, the paste and the text box.
+bool App::onlineText(const SDL_Event& e) {
+    if (lobby_.screen == OnlineLobby::Screen::Pick) {
+        // Tab: the next setting (a guitar's red button does the same, see onlineAction).
+        if (e.type == SDL_EVENT_KEY_DOWN && e.key.key == SDLK_TAB && !e.key.repeat) {
+            lobby_.nextRow(net_.role() == online::Role::Host);
+            return true;
+        }
+        // C (host): the career co-op, in GH2's own menus (docs/online.md).
+        if (e.type == SDL_EVENT_KEY_DOWN && !e.key.repeat && e.key.key == SDLK_C && net_.role() == online::Role::Host) {
+            careerPickOpen();
+            return true;
+        }
+        // A: the marked song onto the setlist; D: take off the last one this player added.
+        if (e.type == SDL_EVENT_KEY_DOWN && !e.key.repeat && (e.key.key == SDLK_A || e.key.key == SDLK_D)) {
+            setlistLocal(e.key.key == SDLK_A);
+            return true;
+        }
+        return false;
+    }
+    if (lobby_.screen != OnlineLobby::Screen::EnterIp) return false;
+    if (e.type == SDL_EVENT_TEXT_INPUT) {
+        lobby_.typeText(e.text.text);
+        return true;
+    }
+    if (e.type != SDL_EVENT_KEY_DOWN && e.type != SDL_EVENT_KEY_UP) return false;
+    if (e.type == SDL_EVENT_KEY_DOWN) {
+        switch (e.key.key) {
+        case SDLK_BACKSPACE: lobby_.backspace(); break;
+        case SDLK_RETURN:
+        case SDLK_KP_ENTER:
+            if (!e.key.repeat) onlineJoin();
+            break;
+        case SDLK_ESCAPE:
+        case SDLK_AC_BACK:
+            lobby_.screen = OnlineLobby::Screen::Menu;
+            SDL_StopTextInput(window_);
+            break;
+        case SDLK_V:
+            if (e.key.mod & (SDL_KMOD_CTRL | SDL_KMOD_GUI)) {
+                if (char* clip = SDL_GetClipboardText()) {
+                    lobby_.typeText(clip);
+                    SDL_free(clip);
+                }
+            }
+            break;
+        default: break;
+        }
+    }
+    return true;  // the keys are the box's while it is open
+}
+
+void App::onlineAction(const InputEvent& a) {
+    if (!a.down) return;
+    using Sc = OnlineLobby::Screen;
+    const bool confirm = a.action == Action::Confirm || a.action == Action::Start || a.action == Action::Fret0;
+    switch (lobby_.screen) {
+    case Sc::Menu:
+        if (a.action == Action::Up) lobby_.menu = (lobby_.menu + 2) % 3;
+        else if (a.action == Action::Down) lobby_.menu = (lobby_.menu + 1) % 3;
+        else if (a.action == Action::Back) menuOnline_ ? leaveOnlineToMenu() : void(running_ = false);
+        else if (confirm) {
+            lobby_.message.clear();
+            if (lobby_.menu == 0) onlineHost();
+            else if (lobby_.menu == 1) lobby_.screen = Sc::EnterIp, SDL_StartTextInput(window_);
+            else menuOnline_ ? leaveOnlineToMenu() : void(running_ = false);
+        }
+        break;
+    case Sc::EnterIp:
+        if (a.action == Action::Back) lobby_.screen = Sc::Menu, SDL_StopTextInput(window_);
+        else if (confirm && !lobby_.ip.empty()) onlineJoin();
+        break;
+    case Sc::Waiting:
+        if (a.action == Action::Back) onlineLeave("");
+        break;
+    case Sc::Pick: {
+        const bool isHost = net_.role() == online::Role::Host;
+        if (a.action == Action::Back) {
+            onlineLeave("");
+        } else if (a.action == Action::Fret1) {
+            lobby_.nextRow(isHost);  // red: the next setting
+        } else if (a.action == Action::Left || a.action == Action::Right) {
+            // Each player's own settings (and the host's mode and difficulty).
+            if (lobby_.change(isHost, a.action == Action::Right ? 1 : -1)) net_.sendLook(lobby_.myLook());
+            onlineSavePrefs();
+        } else if (a.action == Action::Fret2) {
+            setlistLocal(true);  // yellow: the marked song goes on the setlist
+        } else if (a.action == Action::Fret3) {
+            setlistLocal(false);  // blue: take off the last one this player added
+        } else if (!songs_.empty()) {
+            const size_t n = songs_.size();
+            if (a.action == Action::Up) lobby_.cursor = (lobby_.cursor + n - 1) % n;
+            else if (a.action == Action::Down) lobby_.cursor = (lobby_.cursor + 1) % n;
+            else if (confirm && isHost) onlineStartFromLobby();
+        }
+        break;
+    }
+    case Sc::CareerPick: {
+        const int n = int(lobby_.careerNames.size());
+        if (a.action == Action::Back) lobby_.screen = Sc::Pick;
+        else if (n > 0 && a.action == Action::Up) lobby_.careerCursor = (lobby_.careerCursor + n - 1) % n;
+        else if (n > 0 && a.action == Action::Down) lobby_.careerCursor = (lobby_.careerCursor + 1) % n;
+        else if (n > 0 && confirm) {
+            if (!net_.clockReady()) lobby_.message = "Medindo a conexão: tente de novo em um segundo.";
+            else careerCoopStart(lobby_.careerSlots[size_t(std::min(lobby_.careerCursor, n - 1))]);
+        }
+        break;
+    }
+    case Sc::Busy: break;
+    case Sc::Result:
+        if (a.action == Action::Back) onlineLeave("");
+        else if (confirm && net_.role() == online::Role::Host && !lobby_.setlist.empty()) onlineStartFromLobby();
+        else if (confirm) lobby_.screen = Sc::Pick, lobby_.message.clear();
+        break;
+    }
+}
+
+// ---- the setlist
+
+// Why `owner` cannot add / take off, "" when he can.
+std::string App::setlistCheck(bool add, uint8_t owner, const std::string& song) const {
+    const auto& l = lobby_.setlist;
+    if (!add) {
+        for (const online::SetlistItem& it : l)
+            if (it.owner == owner) return {};
+        return "Você ainda não pôs nenhuma música na setlist.";
+    }
+    if (std::none_of(songs_.begin(), songs_.end(), [&](const SongInfo& x) { return x.id == song; })) return "Essa música não existe neste disco.";
+    if (l.size() >= online::kMaxSetlist) return "A setlist está cheia (" + std::to_string(online::kMaxSetlist) + " músicas).";
+    if (std::any_of(l.begin(), l.end(), [&](const online::SetlistItem& it) { return it.song == song; })) return "Essa música já está na setlist.";
+    return {};
+}
+
+void App::setlistApply(uint8_t owner, const online::SetlistReq& rq) {
+    const bool add = rq.op == online::SetlistReq::Add;
+    if (!setlistCheck(add, owner, rq.song).empty()) return;
+    auto& l = lobby_.setlist;
+    if (add) {
+        l.push_back({rq.song, owner});
+    } else {
+        for (size_t i = l.size(); i-- > 0;)
+            if (l[i].owner == owner) {
+                l.erase(l.begin() + std::ptrdiff_t(i));
+                break;
+            }
+    }
+    net_.sendSetlist(l);
+}
+
+void App::setlistLocal(bool add) {
+    if (songs_.empty()) return;
+    const bool host = net_.role() == online::Role::Host;
+    const uint8_t me = host ? 0 : 1;
+    const std::string song = songs_[std::min(lobby_.cursor, songs_.size() - 1)].id;
+    const std::string why = setlistCheck(add, me, song);
+    lobby_.message = why;
+    if (!why.empty()) return;
+    const online::SetlistReq rq{add ? online::SetlistReq::Add : online::SetlistReq::RemoveLast, add ? song : std::string()};
+    if (host) setlistApply(0, rq);
+    else net_.sendSetlistReq(rq);
+}
+
+// The host starts a song: the first of the setlist (which leaves it), else the one marked in the list.
+void App::onlineStartFromLobby() {
+    if (!net_.clockReady()) {
+        lobby_.message = "Medindo a conexão: tente de novo em um segundo.";
+        return;
+    }
+    size_t index = std::min(lobby_.cursor, songs_.empty() ? size_t(0) : songs_.size() - 1);
+    bool changed = false;
+    while (!lobby_.setlist.empty()) {
+        const std::string id = lobby_.setlist.front().song;
+        lobby_.setlist.erase(lobby_.setlist.begin());
+        changed = true;
+        const auto it = std::find_if(songs_.begin(), songs_.end(), [&](const SongInfo& x) { return x.id == id; });
+        if (it != songs_.end()) {
+            index = size_t(it - songs_.begin());
+            break;
+        }
+    }
+    if (changed) net_.sendSetlist(lobby_.setlist);
+    if (songs_.empty()) return;
+    lobby_.message.clear();
+    lobby_.resultNext.clear();
+    net_.sendSetup({songs_[index].id, lobby_.difficulty, lobby_.mode});
+    onlineLoad(index, lobby_.difficulty, lobby_.mode);
+}
+
+// Loads the song as an online face-off (the host's pick, or the host's choice
+// arriving at the guest) and tells the other machine it is ready.
+bool App::onlineLoad(size_t index, int difficulty, int mode) {
+    lobbyPreview_.reset();  // the lobby's characters are not needed while the song plays
+    lobbyFont_.reset(), lobbyCache_.reset(), lobbyMilos_.reset();
+    previewSong_.clear();  // loadSong stops the preview music: ask for it again on the next pick
+    netPlay_ = true;
+    netMode_ = mode == 2 ? DevMode::Coop : mode == 1 ? DevMode::ProFaceOff : DevMode::FaceOff;
+    netCoop_ = netMode_ == DevMode::Coop;
+    coopSim_.reset();
+    coopDelay_ = 0;
+    onlineHyper_ = lobby_.hyper;
+    onlineMissSound_ = lobby_.missSound;
+    // The looks, by slot (the host's is the left): this player's pick and the
+    // other's, as it came in the last look message. An outfit, guitar or skin
+    // this disc does not list is the song's own.
+    auto knownOutfit = [&](const std::string& o) {
+        return !o.empty() && std::find(lobby_.outfits.begin(), lobby_.outfits.end(), o) != lobby_.outfits.end() ? o : std::string();
+    };
+    // A guitar is valid for an outfit as the picker lists it (the grim: the scythe only).
+    auto knownGuitar = [&](const std::string& outfit, const std::string& g, const std::string& skin, std::string& guitarOut, std::string& skinOut) {
+        guitarOut.clear(), skinOut.clear();
+        const bool grim = std::find(lobby_.grimOutfits.begin(), lobby_.grimOutfits.end(), outfit) != lobby_.grimOutfits.end();
+        const auto& list = grim && lobby_.grimGuitars.size() > 1 ? lobby_.grimGuitars : lobby_.guitars;
+        for (const OnlineLobby::GuitarOpt& opt : list) {
+            if (opt.name.empty() || opt.name != g) continue;
+            guitarOut = g;
+            if (std::find(opt.skins.begin(), opt.skins.end(), skin) != opt.skins.end()) skinOut = skin;
+            return;
+        }
+        if (grim && lobby_.grimGuitars.size() > 1) guitarOut = lobby_.grimGuitars[1].name;  // the grim plays the scythe only (ui/char_select.cpp guitars())
+    };
+    bandOutfit_ = {}, bandGuitar_ = {}, bandSkin_ = {};
+    bandPart_ = {0, 1};
+    const online::Look mine = lobby_.myLook(), theirs = net_.remoteLook();
+    for (int who = 0; who < 2; ++who) {
+        const size_t slot = size_t(who == 0 ? localSlot_ : 1 - localSlot_);
+        const online::Look& l = who == 0 ? mine : theirs;
+        bandPart_[slot] = l.part == 1 ? 1 : 0;
+        bandOutfit_[slot] = knownOutfit(l.outfit);
+        knownGuitar(bandOutfit_[slot], l.guitar, l.skin, bandGuitar_[slot], bandSkin_[slot]);
+    }
+    // An outfit of the grim the lists do not know still plays the scythe.
+    for (size_t p = 0; p < 2; ++p)
+        if (bandGuitar_[p].empty())
+            if (const auto it = outfitCharacter_.find(bandOutfit_[p]); it != outfitCharacter_.end() && it->second == "grim") bandGuitar_[p] = "scythe";
+    peerReady_.reset(), remoteEnd_.reset();
+    remoteQ_.clear();
+    remoteClock_ = -1e9f;
+    coopRemoteWm_ = -5000.0f, coopSentWm_ = -1e9f;
+    net_.resetRemoteClock();
+    lateInputs_ = 0;
+    lastWhammySent_ = 0;
+    settingsApplied_ = starting_ = onlineAborted_ = resultPending_ = false;
+    lobby_.screen = OnlineLobby::Screen::Busy;
+    lobby_.busy = "Carregando " + songs_[index].name + "...";
+    lobby_.message.clear();
+    drawLobby();  // shown before the load, which takes a moment
+    message_.clear();
+    if (!loadSong(songs_[index], difficulty, false, 1, 1, false)) {
+        netPlay_ = false;
+        online::Ready bad;
+        bad.ok = false;
+        bad.note = message_.empty() ? "não foi possível carregar a música" : message_;
+        net_.sendReady(bad);
+        lobby_.message = "Não foi possível carregar a música: " + bad.note;
+        lobby_.screen = OnlineLobby::Screen::Pick;
+        return false;
+    }
+    if (netCoop_ && player_ && player2_ && coopBand_) coopSim_ = std::make_unique<CoopSim>(*player_, *player2_, *coopBand_, song_->endMs, localSlot_);
+    myHash_ = chartHash();
+    online::Ready me;
+    me.hash = myHash_;
+    me.controller = input_.lastMode() == ControllerMode::Joypad ? 1 : 0;
+    me.forgiving = enhancedValue("hopo_mode") == "forgiving";
+    me.calibrationMs = calibrationMs();
+    net_.sendReady(me);
+    lobby_.busy = "Aguardando o outro jogador...";
+    return true;
+}
+
+// Both sides loaded: the charts must match; then the other player's judging
+// settings go on the remote player, and the host sets the start time.
+void App::onlineCheckReady() {
+    if (!netPlay_ || !player_ || !player2_ || !peerReady_ || settingsApplied_ || begun_) return;
+    const online::Ready r = *peerReady_;
+    std::string problem;
+    if (!r.ok) problem = "O outro jogador não conseguiu carregar a música: " + r.note;
+    else if (r.hash != myHash_) {
+        problem = "Os dois discos dão charts diferentes para esta música: os dois jogadores precisam da mesma versão do jogo.";
+        net_.sendAbort(problem);
+    }
+    if (!problem.empty() && mirror_) return mirrorEnd(problem);  // the career co-op: back to the plain menus, with the reason
+    if (!problem.empty()) {
+        netPlay_ = false;
+        endSong();
+        lobby_.message = problem;
+        lobby_.screen = OnlineLobby::Screen::Pick;
+        return;
+    }
+    Player* rp = remotePlayer();
+    rp->setControllerMode(r.controller ? ControllerMode::Joypad : ControllerMode::Guitar);
+    rp->setForgivingHopos(r.forgiving);
+    rp->setCalibrationMs(r.calibrationMs);
+    settingsApplied_ = true;
+    if (net_.role() == online::Role::Host) {
+        coopDelay_ = netCoop_ ? net_.coopDelayMs() : 0.0f;
+        startAtNs_ = net_.sendStart(3000.0f, coopDelay_);
+        starting_ = true;
+    }
+    lobby_.busy = "Aguardando o início...";
+}
+
+// endSong() is closing an online song: the final scores go to the other
+// machine, and the result waits for theirs.
+void App::onlineSongEnded() {
+    if (mirror_) {
+        // The career co-op: the menus' own result screens read the synchronised simulation; nothing more is awaited.
+        if (netCoop_ && begun_) net_.sendClock(1e9f);
+        netPlay_ = netCoop_ = starting_ = mirrorBeginAsked_ = false;
+        return;
+    }
+    const bool aborted = onlineAborted_ || !begun_;
+    onlineAborted_ = false;
+    netPlay_ = false;
+    starting_ = false;
+    Player* me = localPlayer();
+    Player* other = remotePlayer();
+    if (aborted || !me || !other) {
+        lobby_.message = onlineAborted_ || begun_ ? "Você saiu da música." : "";
+        lobby_.screen = OnlineLobby::Screen::Pick;
+        return;
+    }
+    if (netCoop_ && coopBand_) {
+        // Co-op: one score for the band; each player's notes are his own.
+        localFinal_ = {coopBand_->score(), me->notesHit(), coopBand_->longestStreak()};
+        remoteSim_ = {coopBand_->score(), other->notesHit(), coopBand_->longestStreak()};
+        coopFinalStars_ = coopBand_->stars();
+        coopFinalFailed_ = coopBand_->failed();
+    } else {
+        localFinal_ = {me->score(), me->notesHit(), me->longestStreak()};
+        remoteSim_ = {other->score(), other->notesHit(), other->longestStreak()};
+    }
+    if (netCoop_) net_.sendClock(1e9f);  // nothing more from this machine: the other's simulation may finish
+    net_.sendEnd(localFinal_);
+    resultPending_ = true;
+    resultAtNs_ = SDL_GetTicksNS();
+    lobby_.screen = OnlineLobby::Screen::Busy;
+    lobby_.busy = "Aguardando a pontuação do outro jogador...";
+    SDL_Log("online: %d late inputs, ping %.0f ms, %llu bytes sent, %llu received", lateInputs_, net_.rttMs(),
+            static_cast<unsigned long long>(net_.bytesSent()), static_cast<unsigned long long>(net_.bytesReceived()));
+}
+
+void App::onlineResult() {
+    const uint64_t waited = SDL_GetTicksNS() - resultAtNs_;
+    if (!remoteEnd_ && waited < 6'000'000'000ull) return;
+    resultPending_ = false;
+    const bool exact = remoteEnd_.has_value();
+    const online::Result theirs = exact ? *remoteEnd_ : remoteSim_;
+    // Each machine's own judging is the official score; the simulation of the
+    // other player here should agree with it (a difference is logged).
+    if (exact && theirs.score != remoteSim_.score)
+        SDL_Log("online: the other player's score is %d but replaying their inputs here gave %d (difference %d)", theirs.score,
+                remoteSim_.score, theirs.score - remoteSim_.score);
+    const bool host = net_.role() == online::Role::Host;
+    if (netCoop_) {
+        char buf[160];
+        lobby_.resultTitle = coopFinalFailed_ ? "A MÚSICA FOI PERDIDA" : "VOCÊS TOCARAM A MÚSICA!";
+        // The host's count is the official one (a late input could make the guest's differ by a few points).
+        const int official = !host && exact ? theirs.score : localFinal_.score;
+        std::snprintf(buf, sizeof buf, "Banda: %d pontos  (%d %s, maior sequência %d)", official, coopFinalStars_,
+                      coopFinalStars_ == 1 ? "estrela" : "estrelas", localFinal_.longestStreak);
+        lobby_.resultLines = {buf};
+        std::snprintf(buf, sizeof buf, "Você: %d notas", localFinal_.notes);
+        lobby_.resultLines.push_back(buf);
+        if (exact) {
+            std::snprintf(buf, sizeof buf, "%s: %d notas", host ? "Convidado" : "Anfitrião", theirs.notes);
+            lobby_.resultLines.push_back(buf);
+            if (theirs.score != localFinal_.score) {
+                SDL_Log("online co-op: the band's score is %d here and %d there", localFinal_.score, theirs.score);
+            }
+        } else {
+            lobby_.resultLines.push_back("A pontuação final do outro jogador não chegou.");
+        }
+        lobby_.screen = OnlineLobby::Screen::Result;
+        resultShownMs_ = SDL_GetTicks();
+        return;
+    }
+    auto line = [](const char* who, const online::Result& r) {
+        char buf[128];
+        std::snprintf(buf, sizeof buf, "%s: %d   (%d notas, maior sequência %d)", who, r.score, r.notes, r.longestStreak);
+        return std::string(buf);
+    };
+    lobby_.resultTitle = localFinal_.score > theirs.score ? "VOCÊ VENCEU!" : localFinal_.score < theirs.score ? "VOCÊ PERDEU" : "EMPATE";
+    lobby_.resultLines = {line(host ? "Você (anfitrião)" : "Você", localFinal_), line(host ? "Adversário" : "Adversário (anfitrião)", theirs)};
+    if (!exact) lobby_.resultLines.push_back("A pontuação final do outro jogador não chegou: esta é uma estimativa.");
+    lobby_.screen = OnlineLobby::Screen::Result;
+    resultShownMs_ = SDL_GetTicks();
+}
+
+// The network's frame: the connection, the messages, the song's start.
+void App::onlinePump() {
+    net_.poll();
+    using Sc = OnlineLobby::Screen;
+    const online::State st = net_.state();
+    const bool front = lobby_.screen == Sc::Menu || lobby_.screen == Sc::EnterIp;
+    if (st == online::State::Failed) {
+        if (!front) onlineLeave(net_.error());
+        return;
+    }
+    if (st == online::State::Closed) {
+        if (lobby_.screen == Sc::Result) lobby_.message = "O outro jogador saiu.";
+        else if (!front) onlineLeave("O outro jogador saiu.");
+        return;
+    }
+    if (st != online::State::Lobby) return;
+    if (lobby_.screen == Sc::Waiting) {
+        lobby_.screen = Sc::Pick, lobby_.message.clear();
+        lobby_.focus = 0;
+        lobby_.part = net_.role() == online::Role::Host ? 0 : 1;  // co-op: the host starts on the guitar, the guest on the bass
+        net_.sendLook(lobby_.myLook());  // the other side shows it on stage
+        if (net_.role() == online::Role::Host) net_.sendSetlist(lobby_.setlist);
+    }
+    // Development aid: GD02_COOP_CAREER=<slot>: the host starts the career co-op with that band as soon as the lobby is up.
+    if (net_.role() == online::Role::Host && lobby_.screen == Sc::Pick && net_.clockReady())
+        if (const char* e = SDL_getenv("GD02_COOP_CAREER"); e && *e) return careerCoopStart(std::atoi(e));
+    if (net_.role() == online::Role::Host) {
+        while (auto rq = net_.takeSetlistReq()) setlistApply(1, *rq);
+    } else if (auto sl = net_.takeSetlist()) {
+        lobby_.setlist = *sl;
+    }
+    // The career co-op: the host's career, then the start of the menus.
+    if (net_.role() == online::Role::Guest) {
+        if (auto b = net_.takeBlob(); b && b->first == online::kBlobCareer) mirrorCareer_ = std::move(b->second);
+        if (auto ms = net_.takeMenuStart()) {
+            if (mirrorCareer_.empty()) lobby_.message = "O anfitrião não mandou a carreira.";
+            else return mirrorBegin(ms->seed, ms->slot, false);
+        }
+    }
+    if (auto why = net_.takeAbort()) {
+        netPlay_ = false;  // cut short: no result
+        starting_ = resultPending_ = false;
+        if (player_) endSong();
+        lobby_.message = *why;
+        lobby_.screen = Sc::Pick;
+    }
+    if (auto setup = net_.takeSetup(); setup && !netPlay_ && net_.role() == online::Role::Guest) {
+        auto it = std::find_if(songs_.begin(), songs_.end(), [&](const SongInfo& s) { return s.id == setup->songId; });
+        if (it == songs_.end()) {
+            online::Ready bad;
+            bad.ok = false;
+            bad.note = "este disco não tem a música '" + setup->songId + "'";
+            net_.sendReady(bad);
+            lobby_.message = "O anfitrião escolheu uma música que o seu disco não tem (" + setup->songId + ").";
+        } else {
+            lobby_.difficulty = setup->difficulty, lobby_.mode = setup->mode;
+            onlineLoad(size_t(it - songs_.begin()), setup->difficulty, setup->mode);
+        }
+    }
+    onlineSongPump();
+}
+
+void App::onlineSongPump() {
+    if (auto r = net_.takeReady()) peerReady_ = *r;
+    onlineCheckReady();
+    if (auto at = net_.takeStart(); at && netPlay_ && settingsApplied_) {
+        startAtNs_ = *at, starting_ = true;
+        if (netCoop_) coopDelay_ = net_.startDelayMs() > 0 ? net_.startDelayMs() : 120.0f;
+    }
+    if (starting_ && netPlay_ && player_ && !begun_ && net::nowNs() >= startAtNs_) {
+        starting_ = false;
+        if (mirror_) gameBeginNow();  // the menus' own start of the song (encore, devices)
+        else beginSong();
+    }
+    for (const online::Input& in : net_.takeInputs()) {
+        if (!netPlay_) continue;
+        if (coopOnline() && coopSim_) coopSim_->pushRemote(in);
+        else remoteQ_.push_back(in);
+    }
+    coopRemoteWm_ = net_.remoteClock();  // after the inputs: the ones before a watermark are all in
+    if (auto e = net_.takeEnd()) remoteEnd_ = *e;
+    if (resultPending_) onlineResult();
+}
+
+// The lobby's frame (before and between songs).
+void App::onlineFrame() {
+    if (!onlineAutoDone_) {
+        onlineAutoDone_ = true;
+        lobby_.difficulty = difficulty_;
+        onlineSetupLobby();
+        if (!onlineSong_.empty()) {
+            auto it = std::find_if(songs_.begin(), songs_.end(), [&](const SongInfo& s) { return s.id == onlineSong_; });
+            if (it != songs_.end()) lobby_.cursor = size_t(it - songs_.begin());
+            else std::fprintf(stderr, "%s: no song '%s' (the lobby starts on the first one)\n", app::kProgram, onlineSong_.c_str());
+        }
+        if (const std::string f = lastIpFile(); !f.empty()) {
+            std::ifstream in(f);
+            std::getline(in, lobby_.ip);
+            while (!lobby_.ip.empty() && (lobby_.ip.back() == '\r' || lobby_.ip.back() == ' ')) lobby_.ip.pop_back();
+        }
+        if (options_.onlineHost) {
+            onlineHost();
+        } else if (!options_.onlineJoin.empty()) {
+            lobby_.ip = options_.onlineJoin;
+            onlineJoin();
+        }
+    }
+    if (lobby_.screen == OnlineLobby::Screen::Busy && starting_) {
+        const double left = (double(startAtNs_) - double(net::nowNs())) / 1e9;
+        lobby_.busy = left > 0 ? "Começando em " + std::to_string(int(std::ceil(left))) + "..." : "Já!";
+    }
+    if (lobby_.screen == OnlineLobby::Screen::Result) {
+        // The setlist goes on by itself a while after the result (the host's Enter starts it at once).
+        constexpr uint64_t kNextAfterMs = 12000;
+        if (lobby_.setlist.empty()) {
+            lobby_.resultNext.clear();
+        } else {
+            const bool host = net_.role() == online::Role::Host;
+            const uint64_t shown = SDL_GetTicks() - resultShownMs_;
+            const int left = shown >= kNextAfterMs ? 0 : int((kNextAfterMs - shown + 999) / 1000);
+            std::string name = lobby_.setlist.front().song;
+            for (const SongInfo& x : songs_)
+                if (x.id == name) name = x.name;
+            lobby_.resultNext = "A seguir: " + name + (left > 0 ? "  (em " + std::to_string(left) + " s)" : "");
+            if (host && shown >= kNextAfterMs && net_.state() == online::State::Lobby) onlineStartFromLobby();
+        }
+    }
+    onlinePreviewMusic();
+    drawLobby();
+}
+
+// Modified by YOUR NAME on 2026-11-08: the marked song's preview (songs.dta (preview a b), as in the
+// game's song list) plays on the lobby's song pick, a moment after the cursor stops on it.
+void App::onlinePreviewMusic() {
+    if (player_ || starting_) return;
+    if (lobby_.screen != OnlineLobby::Screen::Pick || songs_.empty()) {
+        if (!previewSong_.empty()) songPreview(""), previewSong_.clear();
+        return;
+    }
+    const std::string& id = songs_[std::min(lobby_.cursor, songs_.size() - 1)].id;
+    const uint64_t now = SDL_GetTicks();
+    if (id != lobbyPreviewWant_) lobbyPreviewWant_ = id, previewWantMs_ = now;
+    if (lobbyPreviewWant_ == previewSong_ || now - previewWantMs_ < 350) return;
+    previewSong_ = lobbyPreviewWant_;
+    songPreview(previewSong_);
 }
 
 // The debug song list (GD02_DEBUG_MENU=1, or when GH2's menus cannot start).

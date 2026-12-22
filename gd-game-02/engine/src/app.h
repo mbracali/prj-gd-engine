@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: LicenseRef-GDE-PolyForm-NC-1.0.0-plus-terms
 // Guitar Dream Engine, https://github.com/mbracali/prj-gd-engine. See LICENSE and LICENSE-ADDITIONAL-TERMS.md.
+// Modified by YOUR NAME on 2026-11-01: online face-off options (--online, --host, --join, --port).
 #pragma once
 
 #include <string>
@@ -20,6 +21,12 @@ struct Options {
     // A restart from Enhanced > Graphics / Audio Backend (Restart Now): no
     // boot screens, this screen opens.
     std::string startScreen;
+    // Online face-off (docs/online.md): --online opens the lobby; --host and
+    // --join <ip[:port]> skip its first screen; --port changes the TCP port.
+    bool online = false;
+    bool onlineHost = false;
+    std::string onlineJoin;
+    int onlinePort = 0;
 };
 
 // The window and GH2's own front end (ui/ui_manager.h) around the song
