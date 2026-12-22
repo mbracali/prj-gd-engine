@@ -33,6 +33,7 @@ namespace gfx {
 class Renderer;
 class MaterialRenderer;
 class SceneCache;
+class TextDrawer;
 }  // namespace gfx
 
 // Rock Band's highway (M4, GD08-006), drawn from the game's own track scene:
@@ -76,6 +77,27 @@ public:
         long fxParticlesDrawn = 0;
     };
     static FxStats& fxStats();
+
+    // RB2's meters on the track (card C6): each GemTrackDir's streak.grp
+    // holds band_power_meter (the Overdrive bar) and streak_meter (the
+    // multiplier dial and the streak wipe) [C data: trackpanel.milo]. Their
+    // inputs are the HUD's per-track state (RbHudView::State), which the
+    // HUD hands over each frame by part [I: RB's natives send them from
+    // the player; the track reads them a frame late].
+    struct MeterState {
+        bool valid = false;
+        int streak = 0, streakMultiplier = 1, totalMultiplier = 1, maxMultiplier = 4;
+        float energy = 0;
+        bool deploying = false;
+    };
+    static void setMeterState(const std::string& part, const MeterState& m);
+    // The meters as the last frame left them (the walks' check).
+    struct MeterShown {
+        bool streakMeter = false, powerMeter = false;  // drawn
+        std::string multiplier;                         // multiplier.txt ("" hidden)
+        float wipe = -1, energy = -1;                   // meter_wipe.mnm / extend_anim.grp frames
+    };
+    const MeterShown& meterShown() const { return meterShown_; }
 
     RbTrackView();
     ~RbTrackView();
@@ -248,6 +270,18 @@ private:
     };
     std::array<FxDir, 5> smashFx_;
     FxDir trackFx_;
+    FxDir streakFx_, powerFx_;  // the meters' directories (card C6)
+    struct MeterSeen {
+        int mult = -1, total = -1, state = -1;
+        float energy = -1;
+    } meterSeen_;
+    MeterShown meterShown_;
+    std::map<const scene::Object*, std::string> texts_;  // a Text's string set by its script
+    std::unique_ptr<gfx::TextDrawer> textDrawer_;
+    void meterEvents(float nowMs);
+    // One member of a draw group / directory draw list.
+    void drawMember(gfx::MaterialRenderer& mr, gfx::SceneCache& cache, const scene::Object* o, const scene::Directory* dir,
+                    const scene::Environ* env, int depth);
     std::map<const scene::Object*, float> animFrame_;  // the last frame each anim was set to
     std::map<const scene::ParticleSys*, gfx::ParticleSystem*> fxSystem_;
     std::unique_ptr<gfx::ParticleRenderer> particles_;

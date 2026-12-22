@@ -910,6 +910,18 @@ bool hudPre(In& in, DirObj& d, bool own) {
         u8();
         u32();
         u32();
+    } else if (cls == "StreakMeterDir") {
+        // RB2's StreakMeterDir rev 0 (track/streak_meter.milo, inline in
+        // each GemTrackDir) [C data: the disc's 5 records (3 tracks, 2
+        // vocal meters) end at their end marker so; names I]: three u32s
+        // (4, 1, 4 on the disc), then in the own record its 9 names
+        // (new_streak.trig, end_streak.trig, show_blue.trig,
+        // multi-meter_anim.tnm, multiplier.txt, meter_wipe.mnm,
+        // star_deploy.trig, end_overdrive.trig, reset.trig), then RndDir.
+        expectVersion(d.version, 0, cls.c_str());
+        for (int i = 0; i < 3; ++i) u32();
+        if (own)
+            for (int i = 0; i < 9; ++i) ref();
     } else if (cls == "BandLeadMeter") {
         expectVersion(d.version, 8, cls.c_str());
         u32();
@@ -924,7 +936,7 @@ bool hudPre(In& in, DirObj& d, bool own) {
 
 bool isHudDirClass(const std::string& cls) {
     return cls == "BandCrowdMeterDir" || cls == "BandScoreDisplay" || cls == "BandStarMeterDir" ||
-           cls == "BandStreakDisplay" || cls == "BandLeadMeter";
+           cls == "BandStreakDisplay" || cls == "BandLeadMeter" || cls == "StreakMeterDir";
 }
 
 }  // namespace

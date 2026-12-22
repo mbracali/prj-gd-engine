@@ -8,7 +8,7 @@ Mode: **new game**. Base: gd-game-05 (Rock Band 1) engine copied as gd08 (owner:
 | M2 Main menu | RB2's real menu, fonts, navigable | done (C3): camshot framing, focus highlight, submenus on open; mouse not checked by hand |
 | M3 Song list | every disc song, real name/artist | partly (C3): every disc song A-Z with real names, picks and starts the song; artist/album art panel and other sorts not drawn yet |
 | M4 Song plays | audio + highway in time | partly (C2): RB2 track, notes in time, venue; silent (mogg v12 cipher, U-C2-1) |
-| M5 Playable | hit/miss, score, streak, SP | partly (C2): judged and scored, Overdrive; streak/power meters now live in each GemTrackDir (not drawn yet) |
+| M5 Playable | hit/miss, score, streak, SP | partly (C2, C6): judged and scored, Overdrive; RB2 HUD drawn on the track (Overdrive bar, multiplier dial, deploy look, smasher anims) |
 | M6-M10 | full loop, stage, screens, modes, inputs | later runs |
 
 Disc facts: title ID 45410869; gen/main_xbox.hdr = same Park-Miller cipher as RB1, header version 5

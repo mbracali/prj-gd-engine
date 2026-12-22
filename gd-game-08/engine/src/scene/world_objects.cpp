@@ -425,7 +425,10 @@ void readWorldCrowd(Rd& r, WorldCrowd& c) {
 void readEventTrigger(Rd& r, EventTrigger& e) {
     // EventTrigger::Load RB 0x822123D8 (rev 11) [C]: an anim's period comes
     // before its type, and proxy calls carry an event.
-    checkVersion(e.version, "EventTrigger", 11);
+    // RB2's rev 12 (card C6) [C data: 1016 of the disc's top-level
+    // EventTriggers without header properties read to their exact end so]:
+    // rev 11's fields, then a u32 (0 on every record; I: not identified).
+    if (e.version != 12) checkVersion(e.version, "EventTrigger", 11);
     e.header = r.header();
     e.triggerEvents = r.strs();
     e.anims.resize(r.count(30));
@@ -455,6 +458,7 @@ void readEventTrigger(Rd& r, EventTrigger& e) {
         p.first = r.str(), p.second = r.str();
         e.proxyEvents.push_back(r.str());  // RB: the event symbol
     }
+    if (e.version == 12) r.u32();
 }
 
 void readEventAnim(Rd& r, EventAnim& e) {

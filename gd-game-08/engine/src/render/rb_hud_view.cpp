@@ -1,6 +1,8 @@
 // SPDX-License-Identifier: LicenseRef-GDE-PolyForm-NC-1.0.0-plus-terms
 // Guitar Dream Engine, https://github.com/mbracali/prj-gd-engine. See LICENSE and LICENSE-ADDITIONAL-TERMS.md.
 #include "render/rb_hud_view.h"
+#include "render/rb_prop_anim.h"
+#include "render/rb_track_view.h"
 
 #include <SDL3/SDL.h>
 
@@ -30,15 +32,10 @@ bool isPropAnim(const scene::Object* o) { return o && o->cls == "PropAnim"; }
 
 // A PropAnim's frame range end (its RndAnimatable part) [C data].
 float propAnimEnd(const scene::Object& a) {
-    const Bytes& r = a.record;
-    size_t p = 8;
-    auto u32 = [&](size_t at) { return at + 4 <= r.size() ? uint32_t(r[at]) << 24 | uint32_t(r[at + 1]) << 16 | uint32_t(r[at + 2]) << 8 | r[at + 3] : 0u; };
-    p += 4 + u32(p);
-    p += 4 + 1 + 4;
-    const uint32_t b = u32(p);
-    float f;
-    std::memcpy(&f, &b, 4);
-    return std::isfinite(f) ? f : 0.0f;
+    std::vector<rbprop::KeySet> sets;
+    float end = 0;
+    rbprop::parse(a.record, sets, &end);
+    return std::isfinite(end) ? end : 0.0f;
 }
 
 // {localize_separated_int n} (ui/global.dta fmt_score) [C data; the
@@ -237,6 +234,11 @@ void RbHudView::reset(float introAtMs, const TempoMap* tempo) {
     trigger(&panel_->root(), "reset_all.trig", 0);
     for (const auto& [owner, d] : panel_->root().subdirs)
         if (d && std::find(hiddenElems_.begin(), hiddenElems_.end(), owner) == hiddenElems_.end()) trigger(d.get(), "reset.trig", 0);
+    // RB2's scoreboard: set_config normal (config_normal.trig: the band's
+    // score alone, the Battle of the Bands opponent and VS hidden) and
+    // set_num_stars 0 (the first star shown) [C data: scoreboard.dta; I:
+    // who sends normal; solo and band play are normal].
+    if (scene::Directory* sb = subdir("scoreboard")) trigger(sb, "config_normal.trig", 0);
     runTasks(0);
 }
 
@@ -337,126 +339,58 @@ void RbHudView::runTasks(float nowMs) {
     }
 }
 
-// PropAnim rev 5, read as RbTrackView::applyPropAnimFx reads it [C data]:
+// PropAnim rev 5 / 9 (render/rb_prop_anim.h) [C data]:
 // a Mat's color / alpha / diffuse_tex, an object's showing; other keys
 // are skipped.
 bool RbHudView::applyPropAnim(const scene::Object& anim, float frame) {
-    const Bytes& r = anim.record;
-    size_t p = 0;
-    auto u32 = [&](uint32_t& v) {
-        if (p + 4 > r.size()) return false;
-        v = uint32_t(r[p]) << 24 | uint32_t(r[p + 1]) << 16 | uint32_t(r[p + 2]) << 8 | r[p + 3];
-        p += 4;
-        return true;
-    };
-    auto f32 = [&](float& v) {
-        uint32_t b;
-        if (!u32(b)) return false;
-        std::memcpy(&v, &b, 4);
-        return true;
-    };
-    auto str = [&](std::string& out) {
-        uint32_t n;
-        if (!u32(n) || n > 256 || p + n > r.size()) return false;
-        out.assign(reinterpret_cast<const char*>(r.data() + p), n);
-        p += n;
-        return true;
-    };
-    uint32_t v, sets;
-    std::string type;
-    if (!u32(v) || v != 5 || !u32(v) || !str(type) || !u32(v)) return false;
-    ++p;
-    float fr;
-    if (!u32(v) || !f32(fr) || !u32(v) || !u32(sets) || sets > 256) return false;
-    for (uint32_t k = 0; k < sets; ++k) {
-        std::string target, prop, sub;
-        uint32_t ktype, count;
-        if (!str(target) || p + 7 > r.size()) return false;
-        const uint32_t nodes = uint32_t(r[p + 1]) << 8 | r[p + 2];
-        p += 7;
-        for (uint32_t i = 0; i < nodes; ++i) {
-            uint32_t nt;
-            std::string s;
-            if (!u32(nt)) return false;
-            if (nt == 5 || nt == 0x12) {
-                if (!str(s)) return false;
-            } else if (!u32(v)) {
-                return false;
-            }
-            if (i == 0) prop = s;
-            else if (i == 1) sub = s;
-        }
-        if (!u32(ktype) || ktype > 3) return true;
-        p += 4 * ktype;
-        if (!u32(count) || count > 4096) return false;
-        const scene::Object* obj = anim.dir ? anim.dir->resolve(target) : nullptr;
+    std::vector<rbprop::KeySet> sets;
+    const bool whole = rbprop::parse(anim.record, sets);
+    for (const rbprop::KeySet& k : sets) {
+        const std::string& prop = k.prop;
+        const scene::Object* obj = anim.dir ? anim.dir->resolve(k.target) : nullptr;
         const scene::Mat* mat = obj ? obj->as<scene::Mat>() : nullptr;
-        if (ktype == 2) {
-            std::string pick;
-            for (uint32_t i = 0; i < count; ++i) {
-                std::string name;
-                float kf;
-                if (!str(name) || !f32(kf)) return false;
-                if (i == 0 || kf <= frame + 1e-3f) pick = name;
-            }
+        if (k.keys.empty()) continue;
+        const rbprop::Key* step = &k.keys[0];
+        for (const rbprop::Key& key : k.keys)
+            if (key.frame <= frame + 1e-3f) step = &key;
+        if (k.type == 2) {
             if (mat && prop == "diffuse_tex")
-                if (const scene::Tex* t = anim.dir->resolve<scene::Tex>(pick)) pose_.matState(mat).tex = t;
-        } else if (ktype == 1) {
-            std::array<float, 4> out{};
-            bool have = false;
-            for (uint32_t i = 0; i < count; ++i) {
-                std::array<float, 5> cur{};
-                for (float& x : cur)
-                    if (!f32(x)) return false;
-                if (!have || cur[4] <= frame + 1e-3f) out = {cur[0], cur[1], cur[2], cur[3]};
-                have = true;
-            }
-            if (have && mat && prop == "color") {
+                if (const scene::Tex* t = anim.dir->resolve<scene::Tex>(step->name)) pose_.matState(mat).tex = t;
+        } else if (k.type == 1) {
+            if (mat && prop == "color") {
                 gfx::ScenePose::MatState& st = pose_.matState(mat);
                 st.hasColor = true;
-                st.rgb[0] = out[0], st.rgb[1] = out[1], st.rgb[2] = out[2];
+                st.rgb[0] = step->v[0], st.rgb[1] = step->v[1], st.rgb[2] = step->v[2];
                 st.hasAlpha = true;
-                st.alpha = out[3];
+                st.alpha = step->v[3];
             }
-        } else if (ktype == 0) {
+        } else if (k.type == 0) {
             float out = 0, pv = 0, pf = 0;
             bool have = false;
-            for (uint32_t i = 0; i < count; ++i) {
-                float kv, kf;
-                if (!f32(kv) || !f32(kf)) return false;
+            for (const rbprop::Key& key : k.keys) {
+                const float kv = key.v[0], kf = key.frame;
                 if (!have || kf <= frame) out = kv;
                 else if (pf <= frame && kf > frame) out = pv + (kv - pv) * (frame - pf) / (kf - pf);
                 pv = kv, pf = kf, have = true;
             }
-            if (have && mat && prop == "alpha") {
+            if (mat && prop == "alpha") {
                 gfx::ScenePose::MatState& st = pose_.matState(mat);
                 st.hasAlpha = true;
                 st.alpha = std::clamp(out, 0.0f, 1.0f);
-            } else if (have && mat && prop == "tex_xfm") {
+            } else if (mat && prop == "tex_xfm") {
                 // band_meter_fill.anim: the Overdrive bar's texture slides
                 // along x with the energy [C data].
                 gfx::ScenePose::MatState& st = pose_.matState(mat);
                 if (!st.hasXfm) st.texXfm = mat->texXfm;
                 st.hasXfm = true;
-                const int axis = sub == "y" ? 1 : sub == "z" ? 2 : 0;
+                const int axis = k.sub == "y" ? 1 : k.sub == "z" ? 2 : 0;
                 st.texXfm.pos[size_t(axis)] = out;
             }
-        } else {
-            bool out = false, have = false;
-            for (uint32_t i = 0; i < count; ++i) {
-                float kf;
-                if (p >= r.size()) return false;
-                const bool kv = r[p++] != 0;
-                if (!f32(kf)) return false;
-                if (!have || kf <= frame + 1e-3f) out = kv;
-                have = true;
-            }
-            if (have && obj && prop == "showing") pose_.setShowing(obj, out);
+        } else if (k.type == 3) {
+            if (obj && prop == "showing") pose_.setShowing(obj, step->v[0] != 0);
         }
-        p += 12 - 4 * ktype;
-        if (p > r.size()) return false;
     }
-    return true;
+    return whole;
 }
 
 void RbHudView::setText(const std::string& elem, const std::string& text, const std::string& value) {
@@ -883,6 +817,15 @@ void RbHudView::draw(gfx::Renderer& r, gfx::SceneCache& cache, const State& stat
     if (!panel_) return;
     tempo_ = state.tempo;
     if (nowMs < lastMs_ - 1000.0f) reset(introAtMs_, state.tempo);
+    // RB2's streak and Overdrive meters live in each gem track (card C6):
+    // their inputs go to the track view by part.
+    for (const Track& t : state.tracks) {
+        RbTrackView::MeterState m;
+        m.valid = true;
+        m.streak = t.streak, m.streakMultiplier = t.streakMultiplier, m.totalMultiplier = t.totalMultiplier;
+        m.maxMultiplier = t.maxMultiplier, m.energy = t.energy, m.deploying = t.deploying;
+        RbTrackView::setMeterState(t.part, m);
+    }
     drive(state, nowMs);
     lastMs_ = nowMs;
     runTasks(nowMs);

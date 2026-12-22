@@ -13,7 +13,10 @@
 #include "data/dta.h"
 #include "data/game_data.h"
 #include "render/anim_rate.h"
+#include "render/draw_order.h"
+#include "render/rb_prop_anim.h"
 #include "render/renderer.h"
+#include "render/text_layout.h"
 #include "scene/milo.h"
 #include "scene/world_objects.h"
 
@@ -257,7 +260,7 @@ int RbTrackView::drawNowBarGems(gfx::Renderer& r, gfx::SceneCache& cache) {
 }
 
 
-// PropAnim (RB rev 5) [C data: checked against all 120 PropAnims of
+// PropAnim (RB rev 5; RB2 rev 9: render/rb_prop_anim.h) [C data: rev 5 checked against all 120 PropAnims of
 // tracksystem.milo, each read to its end]: the object header, the
 // RndAnimatable part (its rev, the frame range's end, the rate), then
 // keysets: the target's name, its property path (a DataArray: u8 1, u16
@@ -273,137 +276,81 @@ int RbTrackView::drawNowBarGems(gfx::Renderer& r, gfx::SceneCache& cache) {
 bool RbTrackView::applyPropAnim(const scene::Object& anim, float frame) { return applyPropAnimFx(anim, frame, nullptr); }
 
 bool RbTrackView::applyPropAnimFx(const scene::Object& anim, float frame, FxDir* fx) {
-    const Bytes& r = anim.record;
-    size_t p = 0;
-    auto u32 = [&](uint32_t& v) {
-        if (p + 4 > r.size()) return false;
-        v = uint32_t(r[p]) << 24 | uint32_t(r[p + 1]) << 16 | uint32_t(r[p + 2]) << 8 | r[p + 3];
-        p += 4;
-        return true;
-    };
-    auto f32 = [&](float& v) {
-        uint32_t b;
-        if (!u32(b)) return false;
-        std::memcpy(&v, &b, 4);
-        return true;
-    };
-    auto str = [&](std::string& out) {
-        uint32_t n;
-        if (!u32(n) || n > 256 || p + n > r.size()) return false;
-        out.assign(reinterpret_cast<const char*>(r.data() + p), n);
-        p += n;
-        return true;
-    };
-    uint32_t v, sets;
-    std::string type;
-    if (!u32(v) || v != 5 || !u32(v) || !str(type) || !u32(v)) return false;
-    ++p;
-    float fr;
-    if (!u32(v) || !f32(fr) || !u32(v) || !u32(sets) || sets > 256) return false;
-    for (uint32_t k = 0; k < sets; ++k) {
-        std::string target, prop, sub;
-        uint32_t ktype, count;
-        if (!str(target) || p + 7 > r.size()) return false;
-        const uint32_t nodes = uint32_t(r[p + 1]) << 8 | r[p + 2];
-        p += 7;
-        for (uint32_t i = 0; i < nodes; ++i) {
-            uint32_t nt;
-            std::string s;
-            if (!u32(nt)) return false;
-            if (nt == 5 || nt == 0x12) {
-                if (!str(s)) return false;
-            } else if (!u32(v)) {
-                return false;
-            }
-            if (i == 0) prop = s;
-            else if (i == 1) sub = s;
-        }
-        if (!u32(ktype) || ktype > 3) return true;  // a key type not read: the rest is skipped
-        p += 4 * ktype;
-        if (!u32(count) || count > 4096) return false;
-        const scene::Object* obj = anim.dir ? anim.dir->resolve(target) : nullptr;
+    std::vector<rbprop::KeySet> sets;
+    const bool whole = rbprop::parse(anim.record, sets);
+    for (const rbprop::KeySet& k : sets) {
+        const std::string& prop = k.prop;
+        const std::string& sub = k.sub;
+        const scene::Object* obj = anim.dir ? anim.dir->resolve(k.target) : nullptr;
         const scene::Mat* mat = obj ? obj->as<scene::Mat>() : nullptr;
         const scene::ParticleSys* ps = obj ? obj->as<scene::ParticleSys>() : nullptr;
         gfx::ParticleSystem* sys = nullptr;
         if (ps && fx)
             if (auto it = fxSystem_.find(ps); it != fxSystem_.end()) sys = it->second;
-        if (ktype == 2) {
-            std::string pick;
-            for (uint32_t i = 0; i < count; ++i) {
-                std::string name;
-                float kf;
-                if (!str(name) || !f32(kf)) return false;
-                if (i == 0 || kf <= frame + 1e-3f) pick = name;
-            }
+        if (k.keys.empty()) continue;
+        // Step keys: the key at or before the frame (else the first).
+        const rbprop::Key* step = &k.keys[0];
+        for (const rbprop::Key& key : k.keys)
+            if (key.frame <= frame + 1e-3f) step = &key;
+        if (k.type == 2) {
+            const std::string& pick = step->name;
             if (mat && prop == "diffuse_tex")
                 if (const scene::Tex* t = anim.dir->resolve<scene::Tex>(pick)) pose_.matState(mat).tex = t;
-            if (mat && prop == "emissive_map" && count > 0) {
+            if (mat && prop == "emissive_map") {
                 gfx::ScenePose::MatState& st = pose_.matState(mat);
                 st.hasEmissiveMap = true;
                 st.emissiveTex = pick.empty() ? nullptr : anim.dir->resolve<scene::Tex>(pick);
             }
-        } else if (ktype == 1) {
-            std::array<float, 4> out{};
-            bool have = false;
-            for (uint32_t i = 0; i < count; ++i) {
-                std::array<float, 5> cur{};
-                for (float& x : cur)
-                    if (!f32(x)) return false;
-                if (!have || cur[4] <= frame + 1e-3f) out = {cur[0], cur[1], cur[2], cur[3]};
-                have = true;
-            }
-            if (have && mat && prop == "color") {
+        } else if (k.type == 1) {
+            const std::array<float, 4>& out = step->v;
+            if (mat && prop == "color") {
                 gfx::ScenePose::MatState& st = pose_.matState(mat);
                 st.hasColor = true;
                 st.rgb[0] = out[0], st.rgb[1] = out[1], st.rgb[2] = out[2];
                 st.hasAlpha = true;
                 st.alpha = out[3];
-            } else if (have && sys) {
+            } else if (sys) {
                 auto& pr = sys->params();
                 auto* c = prop == "start_color_high" ? &pr.startColorHigh : prop == "start_color_low" ? &pr.startColorLow
                         : prop == "end_color_high"   ? &pr.endColorHigh   : prop == "end_color_low"   ? &pr.endColorLow : nullptr;
                 if (c) *c = out;
             }
-        } else if (ktype == 0) {
+        } else if (k.type == 0) {
             float out = 0, pv = 0, pf = 0;
             bool have = false;
-            for (uint32_t i = 0; i < count; ++i) {
-                float kv, kf;
-                if (!f32(kv) || !f32(kf)) return false;
+            for (const rbprop::Key& key : k.keys) {
+                const float kv = key.v[0], kf = key.frame;
                 if (!have || kf <= frame) out = kv;
                 else if (pf <= frame && kf > frame) out = pv + (kv - pv) * (frame - pf) / (kf - pf);
                 pv = kv, pf = kf, have = true;
             }
-            if (have && mat && prop == "alpha") {
+            if (mat && prop == "alpha") {
                 gfx::ScenePose::MatState& st = pose_.matState(mat);
                 st.hasAlpha = true;
                 st.alpha = std::clamp(out, 0.0f, 1.0f);
-            } else if (have && mat && prop == "emissive_multiplier") {
+            } else if (mat && prop == "tex_xfm") {
+                // band_meter_fill.anim: the Overdrive bar's texture slides
+                // along x with the energy (-0.5 empty .. 0 full) [C data].
+                gfx::ScenePose::MatState& st = pose_.matState(mat);
+                if (!st.hasXfm) st.texXfm = mat->texXfm;
+                st.hasXfm = true;
+                const int axis = sub == "y" ? 1 : sub == "z" ? 2 : 0;
+                st.texXfm.pos[size_t(axis)] = out;
+            } else if (mat && prop == "emissive_multiplier") {
                 gfx::ScenePose::MatState& st = pose_.matState(mat);
                 st.hasEmissive = true;
                 st.emissiveMultiplier = out;
-            } else if (have && sys && prop == "emit_rate") {
+            } else if (sys && prop == "emit_rate") {
                 auto& er = sys->params().emitRate;
                 if (sub == "x") er[0] = out;
                 else if (sub == "y") er[1] = out;
                 else er = {out, out};
             }
-        } else {
-            bool out = false, have = false;
-            for (uint32_t i = 0; i < count; ++i) {
-                float kf;
-                if (p >= r.size()) return false;
-                const bool kv = r[p++] != 0;
-                if (!f32(kf)) return false;
-                if (!have || kf <= frame + 1e-3f) out = kv;
-                have = true;
-            }
-            if (have && obj && prop == "showing") pose_.setShowing(obj, out);
+        } else if (k.type == 3) {
+            if (obj && prop == "showing") pose_.setShowing(obj, step->v[0] != 0);
         }
-        p += 12 - 4 * ktype;
-        if (p > r.size()) return false;
     }
-    return true;
+    return whole;
 }
 
 void RbTrackView::colorSmashers() {
@@ -484,15 +431,10 @@ std::vector<std::string> headerList(const scene::Object& o, const char* key) {
 
 // A PropAnim's frame range end (its RndAnimatable part) [C data].
 float propAnimEnd(const scene::Object& a) {
-    const Bytes& r = a.record;
-    size_t p = 8;
-    auto u32 = [&](size_t at) { return at + 4 <= r.size() ? uint32_t(r[at]) << 24 | uint32_t(r[at + 1]) << 16 | uint32_t(r[at + 2]) << 8 | r[at + 3] : 0u; };
-    p += 4 + u32(p);  // the type
-    p += 4 + 1 + 4;   // the note, the props flag, the anim rev
-    const uint32_t b = u32(p);
-    float f;
-    std::memcpy(&f, &b, 4);
-    return std::isfinite(f) ? f : 0.0f;
+    std::vector<rbprop::KeySet> sets;
+    float end = 0;
+    rbprop::parse(a.record, sets, &end);
+    return std::isfinite(end) ? end : 0.0f;
 }
 }  // namespace
 
@@ -516,6 +458,28 @@ void RbTrackView::loadFx() {
         }
     }
     trackFx_.dir = &track_->root();
+    // RB2's meters (card C6): the inline streak_meter / band_power_meter
+    // under their objects' transforms, each with its particle systems.
+    streakFx_ = FxDir{}, powerFx_ = FxDir{};
+    for (const auto& [owner, d] : track_->root().subdirs) {
+        FxDir* fx = owner == "streak_meter" ? &streakFx_ : owner == "band_power_meter" ? &powerFx_ : nullptr;
+        if (!fx || !d) continue;
+        fx->dir = d.get();
+        if (const scene::Object* holder = track_->root().get(owner)) pose_.setDirBase(d.get(), holder);
+        for (const auto& o : d->objects)
+            if (o->as<scene::ParticleSys>() || o->as<scene::ParticleSysAnim>()) fx->parts.add(o.get(), owner == "streak_meter" ? 401u : 409u);
+        if (SDL_getenv("GD08_METERLOG")) {
+            std::string l;
+            for (const scene::Object* c : gfx::dirDrawList(*d)) l += " " + c->name;
+            SDL_Log("RB track meters: %s draws%s", owner.c_str(), l.c_str());
+            for (const auto& o : d->objects)
+                if (auto* g = o->as<scene::Group>()) {
+                    std::string m;
+                    for (const std::string& n : g->objects) m += " " + n;
+                    SDL_Log("RB track meters:   %s:%s", g->name.c_str(), m.c_str());
+                }
+        }
+    }
     for (const char* n : {"spotlight_draw.grp", "spotlight_FX.grp"})
         if (const scene::Object* o = obj(n)) trackFx_.parts.add(o, 977);
     for (FxDir* fx : {&smashFx_[0], &smashFx_[1], &smashFx_[2], &smashFx_[3], &smashFx_[4], &trackFx_})
@@ -864,9 +828,92 @@ void RbTrackView::fxEvents(const PlayerView& player, float nowMs) {
     }
 }
 
+// ---- RB2's meters on the track (card C6) -----------------------------------
+
+namespace {
+std::map<std::string, RbTrackView::MeterState>& meterStore() {
+    static std::map<std::string, RbTrackView::MeterState> m;
+    return m;
+}
+}  // namespace
+
+void RbTrackView::setMeterState(const std::string& part, const MeterState& m) { meterStore()[part] = m; }
+
+// The meters driven as their scripts drive them [C data]:
+// band_power_meter.dta set_energy: extend_anim.grp (band_meter_fill.anim)
+// at the energy; the state none / ready / deploying fires be_filling /
+// be_ready / be_deploying (stop_deploy puts extend_anim.grp back at the
+// energy). streak_meter.dta set_multiplier: on_build_streak (show_blue.trig
+// past max_multiplier: the bass's super streak); multiplier_changed with
+// the total: multi-meter_anim.tnm (2: animate 0..8; 5, 6: frame 8; 10:
+// frame 10; 12: frame 9), multiplier.txt "Nx" shown over 1, new_streak.trig;
+// set_pct: meter_wipe.mnm at the share. StreakMeterDir star_deploy /
+// star_deploy_stop with the Overdrive. [I: ready at half the meter
+// (scoring.dtb's deploy minimum), be_ready at once (RB waits for the next
+// beat), the wipe's share ten gems a multiplier (RB1's rule), the streak
+// broken: end_streak.trig (on_break_streak's broken_glow.trig is not in
+// RB2's meter).]
+void RbTrackView::meterEvents(float nowMs) {
+    auto it = meterStore().find(part_);
+    const MeterState m = it != meterStore().end() ? it->second : MeterState{};
+    meterShown_.streakMeter = streakFx_.dir != nullptr, meterShown_.powerMeter = powerFx_.dir != nullptr;
+    if (!m.valid) return;
+    if (static const bool log = SDL_getenv("GD08_METERLOG") != nullptr; log) {
+        static float next = -1e30f;
+        if (nowMs >= next || nowMs < next - 10000) {
+            next = nowMs + 2000;
+            SDL_Log("RB track meters: %.0f ms %s streak %d mult %d total %d energy %.2f deploying %d", double(nowMs), part_.c_str(), m.streak, m.streakMultiplier,
+                    m.totalMultiplier, double(m.energy), int(m.deploying));
+        }
+    }
+    MeterSeen& w = meterSeen_;
+    if (powerFx_.dir) {
+        const scene::Object* extend = powerFx_.dir->get("extend_anim.grp");
+        if (w.energy >= 0 && m.energy - w.energy > 0.1f && !m.deploying) fxTrigger(powerFx_, "spotlight_phrase_success.trig", nowMs);
+        if (m.energy != w.energy) fxSetFrame(powerFx_, extend, m.energy), w.energy = m.energy;
+        const int st = m.deploying ? 2 : m.energy >= 0.5f ? 1 : 0;
+        if (st != w.state) {
+            fxTrigger(powerFx_, st == 2 ? "be_deploying.trig" : st == 1 ? "be_ready.trig" : "be_filling.trig", nowMs);
+            if (st == 0) fxSetFrame(powerFx_, extend, m.energy);
+            if (w.state >= 0 && (st == 2) != (w.state == 2) && streakFx_.dir) fxTrigger(streakFx_, st == 2 ? "star_deploy.trig" : "star_deploy_stop.trig", nowMs);
+            w.state = st;
+        }
+        meterShown_.energy = m.energy;
+    }
+    if (streakFx_.dir) {
+        const int mult = std::max(1, m.streakMultiplier), total = std::max(1, m.totalMultiplier);
+        if (w.mult > 1 && mult < w.mult) fxTrigger(streakFx_, "end_streak.trig", nowMs);
+        // on_build_streak's super streak: over the meter's max_multiplier,
+        // 4 (streak_meter.dta) [C data].
+        if (mult != w.mult && mult > 4) fxTrigger(streakFx_, "show_blue.trig", nowMs);
+        w.mult = mult;
+        if (total != w.total) {
+            const scene::Object* mm = streakFx_.dir->get("multi-meter_anim.tnm");
+            switch (total) {
+            case 2: fxAnimate(streakFx_, mm, 0, 8, 0, 1, nowMs); break;
+            case 5: case 6: fxSetFrame(streakFx_, mm, 8); break;
+            case 10: fxSetFrame(streakFx_, mm, 10); break;
+            case 12: fxSetFrame(streakFx_, mm, 9); break;
+            default: break;
+            }
+            if (const scene::Object* txt = streakFx_.dir->get("multiplier.txt")) {
+                pose_.setShowing(txt, total > 1);
+                texts_[txt] = std::to_string(total) + "x";
+            }
+            if (total > 1 && w.total > 0) fxTrigger(streakFx_, "new_streak.trig", nowMs);
+            w.total = total;
+        }
+        const float wipe = mult >= m.maxMultiplier ? 1.0f : float(m.streak % 10) / 10.0f;
+        fxSetFrame(streakFx_, streakFx_.dir->get("meter_wipe.mnm"), wipe);
+        meterShown_.wipe = wipe;
+        meterShown_.multiplier = total > 1 ? std::to_string(total) + "x" : "";
+    }
+}
+
 // The anims running (30 frames a second of song time) and the particles.
 void RbTrackView::fxUpdate(float nowMs) {
-    for (FxDir* fx : {&smashFx_[0], &smashFx_[1], &smashFx_[2], &smashFx_[3], &smashFx_[4], &trackFx_}) {
+    for (FxDir* fx : {&smashFx_[0], &smashFx_[1], &smashFx_[2], &smashFx_[3], &smashFx_[4], &trackFx_, &streakFx_, &powerFx_}) {
+        if (!fx->dir) continue;
         for (size_t k = 0; k < fx->tasks.size();) {
             AnimTask t = fx->tasks[k];
             if (nowMs < t.t0) {
@@ -1043,41 +1090,69 @@ void RbTrackView::drawGroup(gfx::MaterialRenderer& mr, gfx::SceneCache& cache, c
     if (curSong_ && g->dir == &track_->root() && !gfx::highwayLegacy() && drawPart(mr, cache, g, env)) return;
     for (const std::string& n : g->objects) {
         const scene::Object* o = g->dir->resolve(n);
-        if (!o || o == g || !pose_.showing(o)) continue;
-        if (auto* m = o->as<scene::Mesh>()) {
-            if (depth == 0 && curSong_ && g->dir == &track_->root()) drawLog_.push_back(m->name);
-            if (static int n = 0; SDL_getenv("GD08_TRACKLOG") && n < 40 && depth > 0) {
-                ++n;
-                const scene::Mat* mt = m->dir ? m->dir->resolve<scene::Mat>(m->mat) : nullptr;
-                SDL_Log("  smasher mesh %s (%s) mat '%s' %s color %.2f %.2f %.2f %.2f tex %s blend %d verts %d vcol %.2f %.2f %.2f %.2f", m->name.c_str(),
-                        m->dir ? m->dir->name.c_str() : "", m->mat.c_str(), mt ? "ok" : "none", mt ? double(mt->color[0]) : 0.0, mt ? double(mt->color[1]) : 0.0,
-                        mt ? double(mt->color[2]) : 0.0, mt ? double(mt->color[3]) : 0.0, mt ? mt->diffuseTex.c_str() : "", mt ? mt->blend : -1, int(m->verts.size()),
-                        m->verts.empty() ? 0.0 : double(m->verts[0].color[0]), m->verts.empty() ? 0.0 : double(m->verts[0].color[1]),
-                        m->verts.empty() ? 0.0 : double(m->verts[0].color[2]), m->verts.empty() ? 0.0 : double(m->verts[0].color[3]));
-            }
-            setEnv(mr, cache, env);
-            gfx::drawMesh(mr, cache, *m, gfx::toMat4(pose_.world(m)), &pose_);
-        } else if (auto* ps = o->as<scene::ParticleSys>()) {
-            // A running copy's particles (the effects; drawn in their group's place).
-            if (auto it = fxSystem_.find(ps); drawParticles_ && it != fxSystem_.end() && it->second->count() > 0) {
-                if (!particles_) particles_ = std::make_unique<gfx::ParticleRenderer>(cache.device());
-                setEnv(mr, cache, env);
-                particles_->draw(mr, cache, *it->second, camera_, gfx::Mat4::identity(), &pose_);
-            }
-        } else if (auto* sub = o->as<scene::Group>()) {
-            drawGroup(mr, cache, sub, env, depth + 1);
-        } else if (o->as<scene::DirObj>()) {
-            // An inline RndDir in the group (the smasher plate's
-            // gem_smashers.grp: gem_smasher0..4, one fret each): its own
-            // draw_order.grp under the object's transform [C data; I: RndDir
-            // draws that group].
-            for (const auto& [owner, d] : g->dir->subdirs)
-                if (d && owner == o->name) {
-                    pose_.setDirBase(d.get(), o);
-                    if (const scene::Object* dg = d->get("draw_order.grp"))
-                        if (auto* dgg = dg->as<scene::Group>()) drawGroup(mr, cache, dgg, env, depth + 1);
-                }
+        if (!o || o == g) continue;
+        if (depth == 0 && curSong_ && g->dir == &track_->root() && o->as<scene::Mesh>() && pose_.showing(o)) drawLog_.push_back(o->name);
+        drawMember(mr, cache, o, g->dir, env, depth);
+    }
+}
+
+void RbTrackView::drawMember(gfx::MaterialRenderer& mr, gfx::SceneCache& cache, const scene::Object* o, const scene::Directory* dir,
+                             const scene::Environ* env, int depth) {
+    if (!o || !pose_.showing(o)) return;
+    if (auto* m = o->as<scene::Mesh>()) {
+        if (static int n = 0; SDL_getenv("GD08_TRACKLOG") && n < 40 && depth > 0) {
+            ++n;
+            const scene::Mat* mt = m->dir ? m->dir->resolve<scene::Mat>(m->mat) : nullptr;
+            SDL_Log("  smasher mesh %s (%s) mat '%s' %s color %.2f %.2f %.2f %.2f tex %s blend %d verts %d vcol %.2f %.2f %.2f %.2f", m->name.c_str(),
+                    m->dir ? m->dir->name.c_str() : "", m->mat.c_str(), mt ? "ok" : "none", mt ? double(mt->color[0]) : 0.0, mt ? double(mt->color[1]) : 0.0,
+                    mt ? double(mt->color[2]) : 0.0, mt ? double(mt->color[3]) : 0.0, mt ? mt->diffuseTex.c_str() : "", mt ? mt->blend : -1, int(m->verts.size()),
+                    m->verts.empty() ? 0.0 : double(m->verts[0].color[0]), m->verts.empty() ? 0.0 : double(m->verts[0].color[1]),
+                    m->verts.empty() ? 0.0 : double(m->verts[0].color[2]), m->verts.empty() ? 0.0 : double(m->verts[0].color[3]));
         }
+        setEnv(mr, cache, env);
+        gfx::drawMesh(mr, cache, *m, gfx::toMat4(pose_.world(m)), &pose_);
+    } else if (auto* ps = o->as<scene::ParticleSys>()) {
+        // A running copy's particles (the effects; drawn in their group's place).
+        if (auto it = fxSystem_.find(ps); drawParticles_ && it != fxSystem_.end() && it->second->count() > 0) {
+            if (!particles_) particles_ = std::make_unique<gfx::ParticleRenderer>(cache.device());
+            setEnv(mr, cache, env);
+            particles_->draw(mr, cache, *it->second, camera_, gfx::Mat4::identity(), &pose_);
+        }
+    } else if (auto* sub = o->as<scene::Group>()) {
+        drawGroup(mr, cache, sub, env, depth + 1);
+    } else if (auto* t = o->as<scene::Text>()) {
+        // A Text (the streak meter's multiplier.txt), its string as its
+        // script set it (card C6) [C data: Text's font, size, alignment].
+        const scene::Font* font = t->dir && !t->font.empty() ? t->dir->resolve<scene::Font>(t->font) : nullptr;
+        std::string str = t->text;
+        if (auto it = texts_.find(t); it != texts_.end()) str = it->second;
+        if (!font || str.empty()) return;
+        setEnv(mr, cache, env);
+        gfx::FontMetrics fm(*font);
+        gfx::TextStyle st;
+        st.size = t->size, st.leading = t->leading, st.wrapWidth = t->wrapWidth, st.italics = t->italics;
+        st.align = t->align, st.capsMode = t->capsMode, st.markup = t->markup, st.color = t->color;
+        const gfx::TextLayout layout = gfx::layoutText(&fm, str, st);
+        if (!textDrawer_) textDrawer_ = std::make_unique<gfx::TextDrawer>(cache);
+        textDrawer_->draw(mr, t, *font, layout, gfx::toMat4(pose_.world(t)));
+    } else if (o->as<scene::DirObj>() && dir) {
+        // An inline RndDir in the group (the smasher plate's
+        // gem_smashers.grp: gem_smasher0..4, one fret each): its own
+        // draw_order.grp under the object's transform [C data; I: RndDir
+        // draws that group]. One without it (RB2's streak.grp:
+        // band_power_meter, streak_meter): its draw list (render/draw_order.h).
+        for (const auto& [owner, d] : dir->subdirs)
+            if (d && owner == o->name) {
+                pose_.setDirBase(d.get(), o);
+                if (const scene::Object* dg = d->get("draw_order.grp")) {
+                    if (auto* dgg = dg->as<scene::Group>()) drawGroup(mr, cache, dgg, env, depth + 1);
+                } else if (depth < 8) {
+                    const scene::Environ* denv = env;
+                    if (auto* self = d->self ? d->self->as<scene::DirObj>() : nullptr; self && self->hasRnd && !self->rnd.environment.empty())
+                        if (auto* e = d->get(self->rnd.environment) ? d->get(self->rnd.environment)->as<scene::Environ>() : nullptr) denv = e;
+                    for (const scene::Object* c : gfx::dirDrawList(*d)) drawMember(mr, cache, c, d.get(), denv, depth + 1);
+                }
+            }
     }
 }
 
@@ -1491,12 +1566,14 @@ void RbTrackView::draw(gfx::Renderer& r, gfx::SceneCache& cache, const Song& son
     tempo_ = &song.tempo;  // before the reset: never an older song's (GD08-086)
     if (lastFxMs_ < -1e29f || nowMs < lastFxMs_ - 1000.0f) {
         lastFxMs_ = nowMs;
-        for (FxDir* fx : {&smashFx_[0], &smashFx_[1], &smashFx_[2], &smashFx_[3], &smashFx_[4], &trackFx_}) fxReset(*fx);
+        for (FxDir* fx : {&smashFx_[0], &smashFx_[1], &smashFx_[2], &smashFx_[3], &smashFx_[4], &trackFx_, &streakFx_, &powerFx_}) fxReset(*fx);
+        meterSeen_ = MeterSeen{}, texts_.clear();
         colorSmashers();
         gemSeen_.clear(), seenChart_ = nullptr, wasOd_ = false, wasSolo_ = false, superStreak_ = false, lastHeld_ = -1, lastHeldSlots_ = 0;
     }
     lastFxMs_ = nowMs;
     fxEvents(player, nowMs);
+    meterEvents(nowMs);
     fxUpdate(nowMs);
     if (const scene::Object* o = obj(drums_ ? "guitar_draw.grp" : "drum_draw.grp")) pose_.setShowing(o, false);
     // The intro (tracksystem.milo intro.trig -> intro_anim.grp, 30 frames a
@@ -1528,6 +1605,24 @@ void RbTrackView::draw(gfx::Renderer& r, gfx::SceneCache& cache, const Song& son
         const gfx::Mat4 vp = camera_.viewProj(false);
         const float cy = vp.at(1, 1) * 0 + vp.at(1, 3), cw = vp.at(3, 1) * 0 + vp.at(3, 3);
         nowBarY_ = cw != 0 ? 0.5f - 0.5f * cy / cw : -1;
+        // GD08_METERLOG=1: where the meters stand in the view (0 top .. 1 bottom).
+        if (static const bool log = SDL_getenv("GD08_METERLOG") != nullptr; log) {
+            static float next = -1e30f;
+            if (nowMs >= next) {
+                next = nowMs + 5000;
+                for (const char* n : {"streak_meter", "band_power_meter"})
+                    if (const scene::Object* o = obj(n)) {
+                        const scene::Xfm w = pose_.world(o);
+                        gfx::Vec4 c;
+                        c.x = vp.at(0, 0) * w.pos[0] + vp.at(0, 1) * w.pos[1] + vp.at(0, 2) * w.pos[2] + vp.at(0, 3);
+                        c.y = vp.at(1, 0) * w.pos[0] + vp.at(1, 1) * w.pos[1] + vp.at(1, 2) * w.pos[2] + vp.at(1, 3);
+                        c.w = vp.at(3, 0) * w.pos[0] + vp.at(3, 1) * w.pos[1] + vp.at(3, 2) * w.pos[2] + vp.at(3, 3);
+                        SDL_Log("RB track meters: %s world %.1f %.1f %.1f view x %.3f y %.3f showing %d; now bar y %.3f fov %.1f", n, double(w.pos[0]), double(w.pos[1]),
+                                double(w.pos[2]), c.w != 0 ? double(0.5f + 0.5f * c.x / c.w) : -1.0, c.w != 0 ? double(0.5f - 0.5f * c.y / c.w) : -1.0,
+                                int(pose_.showing(o)), double(nowBarY_), double(camera_.yFov));
+                    }
+            }
+        }
     }
     if (static bool logged = false; !logged && SDL_getenv("GD08_TRACKLOG")) {
         logged = true;
