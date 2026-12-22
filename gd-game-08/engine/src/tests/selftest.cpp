@@ -4,7 +4,9 @@
 #include "tests/selftest.h"
 #include <SDL3/SDL.h>
 
+#include <array>
 #include <cstring>
+#include <utility>
 #include <cctype>
 #include <algorithm>
 #include <bit>
@@ -243,9 +245,9 @@ int checkScripts(const GameData& data) {
 }
 
 // The mogg header and Vorbis headers, and songs.dtb's per-channel lists.
-// Version 12 moggs (RB2's songs) whose cipher is unknown (data/mogg.h U-C2-1):
-// counted and reported, not failed; their header and songs.dtb are checked.
-int g_moggCipherUnknown = 0;
+// Version 12 moggs (RB2's songs): each must decipher to Ogg/Vorbis; a
+// version 12 mogg whose key cannot be derived fails.
+int g_moggV12Decoded = 0, g_moggKeyVectors = 0;
 
 // True when every gem the hammering (p) or strumming (s) bot missed was
 // strummed late by the 52 ms strum filter: the bots' strum times, each at
@@ -270,17 +272,26 @@ bool checkAudio(const GameData& data, const SongAudio& a, const std::string& id)
         std::vector<uint8_t> head(size_t(std::min<uint64_t>(data.fileSize(a.moggPath), 256 * 1024)));
         data.readRange(a.moggPath, 0, head.data(), head.size());
         int channels = 0, rate = 0;
-        if (parseMoggHeader(head.data(), head.size(), false).version == 12) {
-            // The Vorbis header is enciphered: songs.dtb's lists must agree
-            // with each other, its tracks inside them.
-            ++g_moggCipherUnknown;
-            channels = int(a.pans.size());
-            if (channels < 1 || a.vols.size() != a.pans.size() || a.cores.size() != a.pans.size()) {
-                std::fprintf(stderr, "  %s: songs.dtb lists %zu pans / %zu vols / %zu cores\n", id.c_str(), a.pans.size(), a.vols.size(), a.cores.size());
+        const bool v12 = parseMoggHeader(head.data(), head.size(), false).version == 12;
+        if (v12 && !moggPlayable(head.data(), head.size())) {
+            std::fprintf(stderr, "  %s: version 12 key not derived\n", id.c_str());
+            return false;
+        }
+        probeMogg(head.data(), head.size(), channels, rate);
+        if (v12) ++g_moggV12Decoded;
+        // docs/spec/gd08_mogg_v12.md step 4's final keys.
+        static const std::pair<const char*, std::array<uint8_t, 16>> kVectors[] = {
+            {"hellothere", {0xa6, 0x5a, 0x3a, 0xd0, 0x1b, 0xd9, 0x82, 0x62, 0xe1, 0x7a, 0xab, 0x7c, 0xc3, 0x95, 0x58, 0x00}},
+            {"masterexploder", {0xa0, 0x48, 0x00, 0xc6, 0x17, 0x0a, 0xd1, 0x1e, 0x70, 0xab, 0x80, 0x0f, 0x16, 0xd0, 0xd8, 0x74}},
+        };
+        for (const auto& [song, want] : kVectors) {
+            if (id != song) continue;
+            uint8_t key[16];
+            if (!moggV12Key(head.data(), head.size(), key) || std::memcmp(key, want.data(), 16) != 0) {
+                std::fprintf(stderr, "  %s: the version 12 key is not the spec's\n", song);
                 return false;
             }
-        } else {
-            probeMogg(head.data(), head.size(), channels, rate);
+            ++g_moggKeyVectors;
         }
         size_t n = size_t(channels);
         if (a.pans.size() != n || a.vols.size() != n || a.cores.size() != n) {
@@ -1214,12 +1225,12 @@ int runSelfTest(const std::string& dataPath) {
         const int wordingFailures = (countWording ? consoleStrings : 0) + loadFailures;
         std::printf("%d song audio file(s) with problems, %d script(s) not decoded\n", audioFailures, scriptFailures);
         if (strumFilterUnknown) std::printf("UNKNOWN U-C2-2: %d chart(s) with gems under the strum filter, not counted\n", strumFilterUnknown);
-        if (g_moggCipherUnknown)
-            std::printf("UNKNOWN U-C2-1: %d version 12 mogg(s): header and songs.dtb checked, the Ogg not deciphered (key rule unknown; songs play silent)\n",
-                        g_moggCipherUnknown);
+        // Every RB2 disc song mogg is version 12 (84) and both spec key vectors checked.
+        const int moggFailures = (g_moggV12Decoded != 84 ? 1 : 0) + (g_moggKeyVectors != 2 ? 1 : 0);
+        std::printf("version 12 moggs: %d/84 deciphered to Ogg/Vorbis, %d/2 spec key vectors\n", g_moggV12Decoded, g_moggKeyVectors);
         std::printf(chartFailures ? "%d chart(s) not fully hit\n" : "all charts fully hit\n", chartFailures);
         // RB's PC wording (scene/pc_strings.cpp, wave 02): counted.
-        return modFailures || wordingFailures || chartFailures || audioFailures || scriptFailures || ruleFailures || inputFailures || bassFailures ? 1 : 0;
+        return moggFailures || modFailures || wordingFailures || chartFailures || audioFailures || scriptFailures || ruleFailures || inputFailures || bassFailures ? 1 : 0;
     } catch (const std::exception& ex) {
         std::fprintf(stderr, "self-test failed: %s\n", ex.what());
         return 2;

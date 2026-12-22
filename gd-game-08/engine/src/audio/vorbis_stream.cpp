@@ -22,7 +22,7 @@ constexpr int kMaxChannels = 16;
 }  // namespace
 
 VorbisStream::VorbisStream(Bytes mogg) : data_(std::move(mogg)) {
-    decryptMogg(data_);  // Rock Band's version 11 moggs (data/mogg.h)
+    decryptMogg(data_);  // Rock Band's version 11 and 12 moggs (data/mogg.h)
     MoggHeader h = parseMoggHeader(data_.data(), data_.size(), false);
     int error = 0;
     v_ = stb_vorbis_open_memory(data_.data() + h.oggOffset, int(data_.size() - h.oggOffset), &error, nullptr);
@@ -64,10 +64,10 @@ int SilentMogg::decode(float* const* channelBuffers, int frames) {
 }
 
 std::unique_ptr<AudioSource> openSongMogg(Bytes mogg, int channels, const std::string& name) {
-    if (parseMoggHeader(mogg.data(), mogg.size(), false).version == 12) {
+    if (!moggPlayable(mogg.data(), mogg.size())) {
         const MoggCipherUnknown e;
-        // The rate: RB's moggs are 44100 Hz [I: the Vorbis header of a
-        // version 12 mogg is enciphered, U-C2-1].
+        // The rate: RB's moggs are 44100 Hz [I: the Vorbis header of this
+        // version 12 mogg stays enciphered, U-C4-1].
         constexpr int kRate = 44100;
         SDL_Log("%s: %s; the song plays silent", name.c_str(), e.what());
         return std::make_unique<SilentMogg>(std::clamp(channels, 1, kMaxChannels), kRate,
@@ -79,7 +79,7 @@ std::unique_ptr<AudioSource> openSongMogg(Bytes mogg, int channels, const std::s
 void probeMogg(const uint8_t* data, size_t size, int& channels, int& rate) {
     MoggHeader h = parseMoggHeader(data, size, false);
     if (h.oggOffset >= size) throw std::runtime_error("mogg header longer than the bytes read");
-    Bytes plain(data, data + size);  // a version 11 mogg is decrypted on a copy
+    Bytes plain(data, data + size);  // a version 11/12 mogg is decrypted on a copy
     decryptMogg(plain);
     data = plain.data();
     // The pushdata API reads the three Vorbis headers from the bytes given,

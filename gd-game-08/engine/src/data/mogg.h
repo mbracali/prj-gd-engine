@@ -20,10 +20,9 @@
 //   0x10 map entries     then that many (u32 byte offset, u32 sample) pairs:
 //                        the console streamer's seek table (checked only)
 //   version 11: then the 16-byte initial counter (nonce)
-//   version 12 (RB2's song moggs): then 72 bytes [C data, all 84 songs]; the
-//                        Ogg is enciphered with a key derived from those bytes
-//                        by a rule not known yet (UNKNOWN U-C2-1, needs a spec
-//                        note): the version 11 key does not decipher it.
+//   version 12 (RB2's song moggs): then 72 bytes (nonce, A, B, alt mask,
+//                        mask block, n); the Ogg is AES-128-CTR with a key
+//                        derived from them (docs/spec/gd08_mogg_v12.md).
 struct MoggHeader {
     uint32_t version = 0;
     uint32_t oggOffset = 0;
@@ -35,19 +34,25 @@ struct MoggHeader {
 // reads. The "OggS" check is made only on plain (or decrypted) data.
 MoggHeader parseMoggHeader(const uint8_t* data, size_t size, bool checkOgg = true);
 
-// A version 12 mogg: the header reads, the cipher's key is unknown.
+// A version 12 mogg whose key cannot be derived (a header too short).
 struct MoggCipherUnknown : std::runtime_error {
-    MoggCipherUnknown() : std::runtime_error("mogg version 12: its cipher key is not known yet (U-C2-1)") {}
+    MoggCipherUnknown() : std::runtime_error("mogg version 12: its key cannot be derived from the header") {}
 };
+
+// The version 12 stream key from the header (spec steps 1-4); false when
+// not version 12 or the header is short.
+bool moggV12Key(const uint8_t* data, size_t size, uint8_t key[16]);
+// True unless a version 12 mogg's key is unknown (it would play silent).
+bool moggPlayable(const uint8_t* data, size_t size);
 
 // The song's length in samples from the seek map (map entries x interval):
 // an upper bound within one interval (20000 samples) [C data].
 uint64_t moggMapLengthSamples(const uint8_t* data, size_t size);
 
-// Decrypts a version 11 mogg's Ogg data in place (the whole file, or its
+// Decrypts a version 11 or 12 mogg's Ogg data in place (the whole file, or its
 // first `size` bytes); the header is left as it is, so call it once per
-// buffer. A version 10 mogg is left as is; version 12 throws
-// MoggCipherUnknown. Throws when the result does not
+// buffer. A version 10 mogg is left as is; a version 12 one with an unknown
+// key throws MoggCipherUnknown. Throws when the result does not
 // start with an Ogg page (wrong key or data).
 void decryptMogg(uint8_t* data, size_t size);
 inline void decryptMogg(Bytes& mogg) { decryptMogg(mogg.data(), mogg.size()); }
