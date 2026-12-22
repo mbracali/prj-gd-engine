@@ -203,13 +203,21 @@ public:
 // RndDir), `outputTexture` (the Tex it renders into), (rev > 1) force and
 // impostor_height. DrawShowing (RB 0x821ED620) renders `draw` into the
 // texture through the draw's camera when dirty (every frame when forced).
+//
+// RB2 rev 8 [C data: all 196 TexRenderer and 724 PatchRenderer (inner)
+// records on the disc decode to their end]: the same up to `draw`, then a
+// camera (`cam`: a .cam in this directory, or empty: the char skin
+// renderers name none), the output texture, force (u8), impostor_height
+// (f32) and four u8 flags whose meaning the data doesn't give [Q] (the
+// skin renderers: 1 0 0 0; the UI's vary).
 class TexRenderer : public Object {
 public:
     Animatable anim;
     Draw draw;
-    std::string drawName, outputTexture;
+    std::string drawName, cam, outputTexture;
     bool force = false;
     float impostorHeight = 0;
+    std::array<uint8_t, 4> flags{};  // rev 8 [Q]
 };
 
 // PatchRenderer rev 1 (Load RB 0x822D3998) [C]: a TexRenderer, two symbols

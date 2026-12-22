@@ -418,15 +418,48 @@ void Character::loadOutfit(const GameData& data, const std::string& outfitPath) 
             }
             return {};
         };
-        scene::Object* mo = d.get(value("target"));
-        auto* mat = mo ? mo->as<scene::Mat>() : nullptr;
-        if (!mat) continue;
-        auto set = [&](const char* key, std::string& field) {
-            if (std::string v = value(key); !v.empty()) field = v;
+        // The node holding a key (null: not in the property).
+        auto node = [&](const std::string& key) -> const scene::DataNode* {
+            for (size_t i = 0; i < c->children.size(); ++i) {
+                const scene::DataNode& k = c->children[i];
+                if (k.children.size() > 1 && k.children[0].str == key) return &k.children[1];
+                if (k.children.empty() && k.str == key && i + 1 < c->children.size()) return &c->children[i + 1];
+            }
+            return nullptr;
         };
-        set("diffuse_tex", mat->diffuseTex);
-        set("normal_map", mat->normalMap);
-        set("specular_map", mat->specularMap);
+        auto number = [](const scene::DataNode& n) { return n.type == 1 ? n.asFloat() : float(int32_t(n.raw)); };
+        // RB2's pieces set up to four materials: target with diffuse_tex,
+        // normal_map, specular_map, specular_rgb (packed r | g << 8 | b << 16,
+        // scene/ui_styles' unpackColor), specular_power, two_color,
+        // two_color_mask, environ_map, custom_diffuse_tex; target2..4 the
+        // same keys with the suffix [C data: e.g. female highwaterjeans_ripped
+        // target2 legs_highwaterjeans_belt.mat diffuse_tex2 ..._belt_diffuse.tex
+        // specular_rgb 16777215 specular_power 0.0; the geometry milo's
+        // materials hold other values (torso_tanktop.mat spec 0 power 10,
+        // the piece's 0xFFFFFF and 5)]. A key the piece leaves empty or out
+        // keeps the material's own value [I: the hair pieces' values
+        // already match their materials (longwavy 0x646464 = 0.39, 30)].
+        for (const char* sfxC : {"", "2", "3", "4"}) {
+            const std::string sfx = sfxC;
+            scene::Object* mo = d.get(value(("target" + sfx).c_str()));
+            auto* mat = mo ? mo->as<scene::Mat>() : nullptr;
+            if (!mat) continue;
+            auto set = [&](const char* key, std::string& field) {
+                if (std::string v = value((std::string(key) + sfx).c_str()); !v.empty()) field = v;
+            };
+            set("diffuse_tex", mat->diffuseTex);
+            set("normal_map", mat->normalMap);
+            set("specular_map", mat->specularMap);
+            set("two_color_mask", mat->twoColorMask);
+            set("environ_map", mat->environMap);
+            set("custom_diffuse_tex", mat->customDiffuseMap);
+            if (const scene::DataNode* n = node("specular_rgb" + sfx); n && (n->type == 0 || n->type == 1)) {
+                const uint32_t p = uint32_t(int32_t(number(*n)));
+                mat->specularRgb = {float(p & 0xff) / 255.0f, float(p >> 8 & 0xff) / 255.0f, float(p >> 16 & 0xff) / 255.0f};
+            }
+            if (const scene::DataNode* n = node("specular_power" + sfx); n && (n->type == 0 || n->type == 1)) mat->specularPower = number(*n);
+            if (const scene::DataNode* n = node("two_color" + sfx); n && n->type == 0) mat->twoColor = n->raw != 0;
+        }
     }
     // What stays in the outfit's directory (its inline proxies: a head's
     // head_skin_proxy) resolves names in the character's, where the

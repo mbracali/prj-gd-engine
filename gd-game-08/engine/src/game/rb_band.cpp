@@ -353,6 +353,12 @@ void Band::rbSkin(const GameData& data, chr::Character& c, const DataNode* prefa
     if (skinIndex >= 0) idx = skinIndex;
     // RB 0x822E5110: the index clamped to the palette (out of range: 0).
     if (idx < 0 || size_t(idx) >= skin.size()) idx = 0;
+    // The tone tints the skin proxies' skin.mat over the head / torso
+    // diffuse bitmaps, which carry the base skin colour themselves: skin.pal[0]
+    // is 1 1 1 (the bitmap as painted), [1..6] darken it (0.88 .. 0.33) [C
+    // data: the proxies' renders, head_head6 at index 0 = its bitmap, head_head1
+    // at index 4 = bitmap x 0.675 0.467 0.376 + the overlay pass]. The world's
+    // head_naked / torso_naked.mat (colour 1) sample those renders.
     std::array<float, 4> tone{0.8f, 0.62f, 0.5f, 1};
     if (size_t(idx) < skin.size()) tone = skin[size_t(idx)];
     std::array<float, 4> overlay{1, 1, 1, 1};

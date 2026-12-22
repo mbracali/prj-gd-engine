@@ -338,22 +338,30 @@ void readTexRendererBody(In& in, TexRenderer& t, uint32_t rev) {
         readDraw(in, t.draw);
     }
     t.drawName = in.str();
+    if (rev > 7) t.cam = in.str();
     t.outputTexture = in.str();
     if (rev > 1) {
         t.force = in.b();
         t.impostorHeight = in.f();
     }
+    if (rev > 7)
+        for (uint8_t& f : t.flags) f = uint8_t(in.b());
+}
+
+// RB1 rev 3, RB2 rev 8 (the only two on their discs).
+void expectTexRendererVersion(uint32_t rev) {
+    if (rev != 8) expectVersion(rev, 3, "TexRenderer");
 }
 
 void readTexRenderer(In& in, TexRenderer& t) {
-    expectVersion(t.version, 3, "TexRenderer");
+    expectTexRendererVersion(t.version);
     readTexRendererBody(in, t, t.version);
 }
 
 void readPatchRenderer(In& in, PatchRenderer& p) {
     expectVersion(p.version, 1, "PatchRenderer");
     const uint32_t rev = in.u32();
-    expectVersion(rev, 3, "TexRenderer");
+    expectTexRendererVersion(rev);
     readTexRendererBody(in, p, rev);
     p.testPatch = in.str();
     p.side = in.str();
