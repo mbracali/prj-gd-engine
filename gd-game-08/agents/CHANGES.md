@@ -1,0 +1,3 @@
+# gd08 changes (one line per card: what changed for the player | before/after captures | time taken)
+
+- C1 RB2 boots to its real main menu: gd08 (gd05's engine, renamed) reads RB2's v5 archive header and new milo versions; the launcher module builds; RB2 title "PRESS START" over the octopus art, then the main menu (QUICKPLAY, TOUR, TRAINING, OPTIONS, EXTRAS, MUSIC STORE) with the tiger/griffin art; 125 songs listed internally. Menu framing cuts the top item (next card) | before: nothing (empty module); after ~/gd-scratch/gd08/c1/after_title_press_start.png, after_main_menu.png | ~0.55 h (agent run 33 min)

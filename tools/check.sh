@@ -5,7 +5,9 @@
 # The per-card quick gate for agents (under 5 minutes): memguard, build,
 # selftest (if fast), the headless quickplay walk, and recorded-session replays.
 #
-#   tools/check.sh <game>        game: gd07, 07 or 7 (only gd07 is wired; others exit 2)
+#   tools/check.sh <game>        game: gd07, 07 or 7 (gd07 and gd08 are wired; others exit 2)
+#                                gd08 (new game, no song playable yet): build, then a headless
+#                                boot to the main menu (Start pressed on the title screen)
 #
 # Environment:
 #   CHECK_ISO=<path>             the disc (default: original_isos/<the game's iso>)
@@ -25,8 +27,11 @@ g="$(printf '%02d' "$((10#$n))")"
 case "$g" in
   07) iso_default="$root/original_isos/X360 - Guitar Hero World Tour (USA, Europe) (En,Fr,De,Es,It).iso"
       engine="$root/gd-game-07/engine" build="build/devv" target=gd07 ;;
-  *) echo "check: gd$g not wired (only gd07 so far)"; exit 2 ;;
+  08) iso_default="$root/original_isos/X360 - Rock Band 2 (USA).iso"
+      engine="$root/gd-game-08/engine" build="build/devv" target=gd08 boot_only=1 ;;
+  *) echo "check: gd$g not wired (only gd07 and gd08 so far)"; exit 2 ;;
 esac
+boot_only="${boot_only:-0}"
 iso="${CHECK_ISO:-$iso_default}"
 bin="$engine/$build/$target"
 logs="${GD_SCRATCH:-$HOME/gd-scratch}/gd$g/check"
@@ -63,6 +68,28 @@ headless() {  # <secs> <log> <save dir> args...: runs the game headless in its e
   (cd "$engine" && XDG_DATA_HOME="$save" SDL_VIDEO_DRIVER=offscreen SDL_AUDIO_DRIVER=dummy \
      "$repo_tools/gdrun.sh" game timeout -k 5 "$secs" "$bin" "$iso" "$@") >"$log" 2>&1
 }
+
+# 3b. boot-only games (no playable song yet): boot headless, press Start on
+# the title screen and require the main menu (the script's main_screen).
+if [ "$boot_only" = 1 ]; then
+  t0=$SECONDS
+  P="GD${g}"
+  if ! "$root/tools/memguard.sh" check >/dev/null 2>&1; then rc=99; else
+  rm -rf "$logs/save-boot"
+  (export "${P}_UILOG=1" "${P}_KEYS=8000:start,12000:confirm"; headless 30 "$logs/boot.log" "$logs/save-boot")
+  rc=$?; fi
+  if [ $rc = 99 ]; then row boot FAIL 0 "memguard STOP/low RAM, not run"
+  elif grep -q 'enter main_screen' "$logs/boot.log"; then row boot PASS $((SECONDS - t0)) "title screen > main menu"
+  elif [ $rc -gt 128 ] && [ $rc != 137 ]; then row boot FAIL $((SECONDS - t0)) "crash (signal $((rc - 128))), see $logs/boot.log"
+  else row boot FAIL $((SECONDS - t0)) "main menu not reached, see $logs/boot.log"; fi
+  row selftest SKIP 0 "gd$g: no song playable yet"
+  row walk:quickplay SKIP 0 "gd$g: no song playable yet"
+  printf '\n%-16s %-5s %6s  %s\n' step result time note
+  printf '%s\n' "${rows[@]}"
+  echo "total $((SECONDS - t_start))s, logs: $logs"
+  printf '%s\n' "${rows[@]}" | grep -q ' FAIL ' && exit 1
+  exit 0
+fi
 
 # 3. selftest (skipped when slower than the limit)
 t0=$SECONDS

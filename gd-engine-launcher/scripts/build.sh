@@ -164,6 +164,7 @@ module_systems_04="linux steamdeck windows macos android"
 module_systems_05="linux steamdeck windows macos android"
 module_systems_06="linux steamdeck windows macos android"
 module_systems_07="linux steamdeck windows macos android"
+module_systems_08="linux steamdeck windows macos android"
 module_systems_10="linux steamdeck windows macos android"
 module_systems_15="linux steamdeck windows macos android"
 
@@ -566,6 +567,79 @@ build_module_05() {
   esac
   ship_core_runtime "$os" "$work" "$dest"  # gd-engine-core: its shared libraries and licences
   # glslang, linked for the sdl3 / vulkan graphics backends' run-time SPIR-V (GD05_RUNTIME_SPIRV).
+  if [ -f "$work/glslang-LICENSE.txt" ]; then cp "$work/glslang-LICENSE.txt" "$dest/licenses/glslang-LICENSE.txt"; fi
+  cp "$engine/third_party/stb_vorbis/LICENSE.txt" "$dest/licenses/stb_vorbis-LICENSE.txt"
+  (. "$engine/build_common.sh"; ship_ffmpeg_licence "$ffmpeg" "$dest")
+  cp "$engine/README.md" "$dest/README.md"
+}
+
+# gd-game-08 (Rock Band 2, Xbox 360): a copy of gd05's engine; FFmpeg with the
+# Bink and XMA decoders (gd-game-08/engine/build_common.sh), the same
+# packaging as gd02.
+build_module_08() {
+  local os="$1" work="$2" dest="$3" engine="$repo/gd-game-08/engine" ffmpeg
+  ffmpeg="$engine/build/ffmpeg/$os/ffmpeg-prefix"
+  (
+    cd "$engine"
+    # shellcheck source=/dev/null
+    . ./build_common.sh
+    if [ "$os" = windows ] && [ "$host" != windows ]; then
+      build_ffmpeg build/ffmpeg/windows Windows --disable-x86asm --enable-cross-compile --target-os=mingw32 --arch=x86_64 \
+        --cross-prefix=x86_64-w64-mingw32- --pkg-config=false
+    elif [ "$os" = windows ]; then
+      build_ffmpeg build/ffmpeg/windows Windows --disable-x86asm
+    elif [ "$os" = macos ]; then
+      build_ffmpeg build/ffmpeg/macos macOS --disable-x86asm
+    elif [ "$os" = android ]; then
+      # The same options as build_android.sh (the same build, reused).
+      local tc="$ANDROID_NDK/toolchains/llvm/prebuilt/$NDK_HOST/bin" arch=aarch64 triple=aarch64-linux-android
+      [ "$android_abi" = x86_64 ] && arch=x86_64 triple=x86_64-linux-android
+      build_ffmpeg "build/ffmpeg/android/$android_abi" "Android $android_abi, NDK $(basename "$ANDROID_NDK")" --enable-cross-compile \
+        --target-os=android --arch="$arch" --cc="$tc/${triple}24-clang" --cxx="$tc/${triple}24-clang++" \
+        --nm="$tc/llvm-nm" --ar="$tc/llvm-ar" --ranlib="$tc/llvm-ranlib" --strip="$tc/llvm-strip" --pkg-config=false \
+        --disable-x86asm --extra-ldflags=-Wl,-z,max-page-size=16384
+    elif [ "$os" = steamdeck ]; then  # in the sniper container (build_steamdeck.sh), as build_linux_steamdeck.sh
+      build_ffmpeg build/ffmpeg/steamdeck "Steam Deck" --disable-x86asm --cc="${CC:-gcc}"
+    else
+      build_ffmpeg build/ffmpeg/linux Linux --disable-x86asm
+    fi
+  )
+  local ffmpeg_arg="$ffmpeg" sdl_arg="" deck=""
+  [ "$os" = steamdeck ] && deck="-DGD08_STEAM_DECK=ON"
+  if [ "$os" = android ]; then
+    ffmpeg="$engine/build/ffmpeg/android/$android_abi/ffmpeg-prefix"
+    ffmpeg_arg="$engine/build/ffmpeg/android"  # gd08's CMakeLists.txt adds <ABI>/ffmpeg-prefix
+    sdl_arg="-DGD08_SDL3_SOURCE=$SDL3_SRC"
+  fi
+  # shellcheck disable=SC2046
+  cmake -S "$engine" -B "$work" -G Ninja -DCMAKE_BUILD_TYPE=Release -DGD08_MODULE=ON -DGD08_VIDEO=ON \
+    -DGD08_FFMPEG_DIR="$ffmpeg_arg" $sdl_arg $deck $(cmake_args "$os")
+  cmake --build "$work" --target gd08_module
+  mkdir -p "$dest/licenses"
+  case "$os" in
+    windows)
+      cp "$work/gd-game-08.dll" "$ffmpeg"/bin/av*.dll "$dest/"
+      (. "$engine/build_common.sh"; ship_winpthread "$dest" "$dest/licenses") ;;
+    linux|steamdeck)
+      cp "$work/gd-game-08.so" "$dest/"
+      for lib in avformat avcodec avutil; do
+        cp -L "$(ls "$ffmpeg/lib/lib${lib}_gd08.so."[0-9]* | grep -E '\.so\.[0-9]+$' | head -1)" "$dest/"
+      done ;;
+    macos)
+      cp "$work/gd-game-08.dylib" "$dest/"
+      for lib in avformat avcodec avutil; do
+        cp -L "$(ls "$ffmpeg/lib/lib${lib}_gd08".[0-9]*.dylib | grep -E "lib${lib}_gd08\.[0-9]+\.dylib\$" | head -1)" "$dest/"
+      done
+      macos_fix_module "$dest" ;;
+    android)
+      # In the APK's native library folder (lib*.so only); native-libs.txt
+      # lists them, to find them again in a released APK.
+      # gd08's FFmpeg has the build suffix _gd08: no clash with gd02's in the APK's one lib folder.
+      cp "$work/libgd-game-08.so" "$ffmpeg"/lib/libavformat_gd08.so "$ffmpeg"/lib/libavcodec_gd08.so "$ffmpeg"/lib/libavutil_gd08.so "$dest/"
+      printf '%s\n' libgd-game-08.so libavformat_gd08.so libavcodec_gd08.so libavutil_gd08.so > "$dest/native-libs.txt" ;;
+  esac
+  ship_core_runtime "$os" "$work" "$dest"  # gd-engine-core: its shared libraries and licences
+  # glslang, linked for the sdl3 / vulkan graphics backends' run-time SPIR-V (GD08_RUNTIME_SPIRV).
   if [ -f "$work/glslang-LICENSE.txt" ]; then cp "$work/glslang-LICENSE.txt" "$dest/licenses/glslang-LICENSE.txt"; fi
   cp "$engine/third_party/stb_vorbis/LICENSE.txt" "$dest/licenses/stb_vorbis-LICENSE.txt"
   (. "$engine/build_common.sh"; ship_ffmpeg_licence "$ffmpeg" "$dest")
@@ -1087,8 +1161,13 @@ build_os() {
     ready="$(yaml_value "$repo/$gi" ready_to_play)"
     mkdir -p "$stage/gd-engine-games/$(dirname "$gi")"
     cp "$repo/$gi" "$stage/gd-engine-games/$gi"
-    case "$ready" in true|True|yes) ;; *) continue ;; esac
     nn="${id##*-}"
+    case "$ready" in
+      true|True|yes) ;;
+      # Not ready to play: no module, unless --only names it and it has a
+      # recipe (local dev of a game in progress, e.g. --only 08).
+      *) case " $only_games " in *" $nn "*) declare -F "build_module_$nn" >/dev/null || continue ;; *) continue ;; esac ;;
+    esac
     mod="$modpre$id$modext"
     local only_skip=0 stale_reuse=0
     if [ -n "$only_games" ]; then case " $only_games " in *" $nn "*) ;; *) only_skip=1 ;; esac; fi

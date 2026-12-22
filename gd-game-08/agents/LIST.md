@@ -1,0 +1,16 @@
+# gd08 LIST (new game, milestones)
+
+Mode: **new game**. Base: gd-game-05 (Rock Band 1) engine copied as gd08 (owner: "just make it work", 12-22).
+
+| Milestone | What I see in the launcher | Status |
+|---|---|---|
+| M1 Boots | RB2 starts in the launcher, its own logo/title | done (C1) |
+| M2 Main menu | RB2's real menu, fonts, navigable | partly (C1): items + art; framing, focus, submenus next |
+| M3 Song list | every disc song, real name/artist | next |
+| M4 Song plays | audio + highway in time | next |
+| M5 Playable | hit/miss, score, streak, SP | next |
+| M6-M10 | full loop, stage, screens, modes, inputs | later runs |
+
+Disc facts: title ID 45410869; gen/main_xbox.hdr = same Park-Miller cipher as RB1, header version 5
+(path list of the 3 arks, u64 entry offsets, 24-byte entries, 9177 files).
+Blocked: Xenia reference captures (hangs on the EA logo; retrying with less logging).
