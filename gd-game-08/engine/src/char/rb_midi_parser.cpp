@@ -180,6 +180,21 @@ bool RbMidiParser::load(Interp& in, const MidiFile& midi, const Song* song, Diff
     trackName_.clear();
     m.tempo = song ? &song->tempo : nullptr;
     m.division = midi.division ? midi.division : 480;
+    // The definition's own properties ((message_type midi_parser),
+    // (append_length TRUE), (min_gap ..) beside the handlers): Rock Band 2's
+    // config/midi_parsers.dta sets them there, not in `init`; without them
+    // every message went out as its first value with no length (no hand clip
+    // played) [C data].
+    static const char* kProps[] = {"zero_length", "start_offset", "end_offset", "min_length", "max_length", "min_gap", "max_gap",
+                                   "idle_length", "idle_start_gap", "idle_end_gap", "idle_message", "message_type", "append_length"};
+    for (size_t k = 3; k < def_.children.size(); ++k) {
+        const DataNode& c = def_.children[k];
+        if (c.type != DataNode::Type::Array || c.children.size() != 2 || !c.children[0].isText()) continue;
+        const DataNode& v = c.children[1];
+        if (v.type == DataNode::Type::Command || v.type == DataNode::Type::Array) continue;
+        for (const char* key : kProps)
+            if (c.children[0].s == key) setProp(in, key, in.toValue(v));
+    }
     // track_name: the first value naming a track of the file.
     if (const DataNode* tn = def_.find("track_name"))
         for (size_t k = 1; k < tn->children.size() && trackName_.empty(); ++k) {

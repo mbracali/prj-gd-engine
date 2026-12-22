@@ -107,6 +107,7 @@ public:
     Trans trans;
     bool position = false, scale = false;  // Q: names
     uint32_t rotation = 0, deltaRotation = 9;  // channel types (9 none); Q: names
+    std::string target;  // RB2 rev 5: a bone name [name I]
     float weight = 0;
 };
 
@@ -168,6 +169,9 @@ public:
     bool band = false;            // GH2's BandCharacter (none in RB)
     bool composite = false;       // RB's CompositeCharacter
     bool own = false;             // the directory's own record
+    uint32_t compositeRev = 0;    // CompositeCharacter: 9 (RB1), 18 (RB2)
+    uint32_t compositeFlags = 0;  // RB2 rev 18: the play flags [I]
+    std::string compositeGender;  // RB2 rev 18: male / female
     ObjectDirData objectDir;
     RndDirData rnd;
     struct Lod {
@@ -208,6 +212,7 @@ public:
 class CharDriverMidi : public CharDriver {
 public:
     std::string inactiveClip;     // ObjPtr<CharClip> (Q: name; set_inactive_clip)
+    std::string parser;           // RB2 rev 4: the MIDI parser (drums_kick, eq_bass_parser) [C data]
 };
 
 // CharIKHand v5 (0x82174470).

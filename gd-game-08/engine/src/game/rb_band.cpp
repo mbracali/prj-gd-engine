@@ -84,6 +84,22 @@ std::string text(const DataNode* n, size_t i = 1) {
     return n && n->children.size() > i && n->children[i].isText() ? n->children[i].s : std::string();
 }
 
+// The premades' file: RB1 keeps (prefab ...) in characters.dtb; RB2's
+// characters.dta only #includes prefabs.dta (config/gen/prefabs.dtb, its own
+// compiled file on the disc), so the block is read from there [C data].
+DataNode prefabRoot(const GameData& data) {
+    DataNode root = parseDtb(data.read("config/gen/characters.dtb"));
+    if (!prefabBlock(root) && data.exists("config/gen/prefabs.dtb")) root = parseDtb(data.read("config/gen/prefabs.dtb"));
+    return root;
+}
+
+// A premade's instrument: RB2's (instrument guitar|drum|vocals) field when it
+// has one (rb2drum0..17 are guitarists by it), else RB1's name prefix [C data].
+bool prefabPlays(const DataNode& c, const std::string& pool) {
+    if (const DataNode* i = c.find("instrument")) return text(i) == pool;
+    return startsWith(text(&c, 0), pool.c_str());
+}
+
 }  // namespace
 
 std::vector<std::string> Band::rbPrefabs(const GameData& data, const std::string& instrument) {
@@ -91,10 +107,10 @@ std::vector<std::string> Band::rbPrefabs(const GameData& data, const std::string
     try {
         static DataNode root;
         static bool loaded = false;
-        if (!loaded) root = parseDtb(data.read("config/gen/characters.dtb")), loaded = true;
+        if (!loaded) root = prefabRoot(data), loaded = true;
         if (const DataNode* p = prefabBlock(root))
             for (size_t i = 1; i < p->children.size(); ++i)
-                if (const std::string name = text(&p->children[i], 0); startsWith(name, instrument.c_str())) out.push_back(name);
+                if (p->children[i].isList() && prefabPlays(p->children[i], instrument)) out.push_back(text(&p->children[i], 0));
     } catch (const std::exception& e) {
         SDL_Log("band: characters.dtb: %s", e.what());
     }
@@ -110,7 +126,7 @@ bool Band::assembleRb(const GameData& data, const SongInfo& song) {
     if (slots.empty()) return false;
     DataNode root;
     try {
-        root = parseDtb(data.read("config/gen/characters.dtb"));
+        root = prefabRoot(data);
     } catch (const std::exception& e) {
         problems_.push_back(std::string("characters.dtb: ") + e.what());
         return true;
@@ -137,7 +153,7 @@ bool Band::assembleRb(const GameData& data, const SongInfo& song) {
         std::vector<const DataNode*> cands;
         for (size_t i = 1; i < prefabs->children.size(); ++i) {
             const DataNode& c = prefabs->children[i];
-            if (c.isList() && startsWith(text(&c, 0), pool.c_str())) cands.push_back(&c);
+            if (c.isList() && prefabPlays(c, pool)) cands.push_back(&c);
         }
         if (cands.empty()) continue;
         std::string want = config_.rbPrefab.count(instrument) ? config_.rbPrefab.at(instrument) : std::string();
@@ -151,7 +167,9 @@ bool Band::assembleRb(const GameData& data, const SongInfo& song) {
         const Config::RbLook* look = config_.rbLooks.count(instrument) ? &config_.rbLooks.at(instrument) : nullptr;
         const std::string gender = look ? look->gender : text(pre->find("gender")).empty() ? "male" : text(pre->find("gender"));
         const std::string baseInst = instrument == "bass" ? "guitar" : instrument;
-        const std::string base = "char/" + gender + "/gen/" + gender + "_" + baseInst + ".milo_xbox";
+        std::string base = "char/" + gender + "/gen/" + gender + "_" + baseInst + ".milo_xbox";
+        // RB2 names the singer's base <gender>_vocal.milo [C data: char/<gender>/gen].
+        if (baseInst == "vocals" && !data.exists(base)) base = "char/" + gender + "/gen/" + gender + "_vocal.milo_xbox";
         std::vector<std::pair<std::string, std::string>> pieces;
         if (look) {
             for (const auto& [cat, name] : look->outfit) pieces.emplace_back(cat, name);
@@ -173,6 +191,33 @@ bool Band::assembleRb(const GameData& data, const SongInfo& song) {
         } catch (const std::exception& e) {
             problems_.push_back(m->slot + ": " + e.what());
             continue;
+        }
+        // Rock Band 2: the main driver's clip set (anim/<part>/base.milo)
+        // holds `still` alone; the playing clips (groups stand / sit /
+        // closeup / extreme_closeup ...) are in
+        // char/<gender>/anim/<guitar|drum|vocal>/tempo/<tempo>_<attitude>.milo,
+        // one per song tempo (songs.dta anim_tempo) and character attitude
+        // (characters' kGenre*): load_song_clips sets [tempo] from
+        // song_mgr anim_tempo and load_clips (native) loads them [C data:
+        // the file names and char_objects.dta; the native rule I].
+        if (chr::ClipDriver* d = m->character->mainDriver(); d && d->clipSet() && !d->clipSet()->group(instrument == "drum" ? "sit" : "stand")) {
+            static const char* kTempo[3] = {"slow", "medium", "fast"};
+            std::string att = text(pre->find("attitude"));
+            uint32_t lookAtt = look ? look->attitude : 0;
+            const char* attName = lookAtt == kGenreDramatic ? "dramatic" : lookAtt == kGenreBanger ? "banger" : lookAtt == kGenreSpazz ? "spazz"
+                                : lookAtt == kGenreRocker                                         ? "rocker"
+                                : att == "kGenreDramatic"                                          ? "dramatic"
+                                : att == "kGenreBanger"                                            ? "banger"
+                                : att == "kGenreSpazz"                                             ? "spazz"
+                                                                                                    : "rocker";
+            const std::string animInst = instrument == "bass" ? "guitar" : instrument == "vocals" ? "vocal" : instrument;
+            const std::string rel = "char/" + gender + "/anim/" + animInst + "/tempo/" + kTempo[std::clamp(song.animTempo, 0, 2)] + "_" + attName + ".milo";
+            if (chr::ClipSet* set = clips_->get("", rel)) {
+                d->setClipSet(set);
+                if (log) SDL_Log("band: %s main.drv clips <- %s", it->first.c_str(), rel.c_str());
+            } else {
+                problems_.push_back(it->first + ": no clips " + rel);
+            }
         }
         rbSkin(data, *m->character, pre, look ? look->skin : -1);
         if (look) rbPatches(data, *m->character, look->patches);
@@ -253,7 +298,11 @@ std::map<std::string, std::string> Band::rbOutfitMilos(const GameData& data, con
             const bool mine = (cat == "guitar" && instrument == "guitar") || (cat == "bass" && instrument == "bass") ||
                               (cat == "mic" && instrument == "vocals") || (cat == "drum" && instrument == "drum");
             if (!mine) continue;
-            if (cat == "drum") add("char/instruments/drum/gen/" + kind + "_drums_" + name + ".milo_xbox");
+            // RB2's kits: char/instruments/drum/gen/<piece>_<venue kind>.milo [C data].
+            if (cat == "drum") {
+                const std::string rb1 = "char/instruments/drum/gen/" + kind + "_drums_" + name + ".milo_xbox";
+                add(data.exists(rb1) ? rb1 : "char/instruments/drum/gen/" + name + "_" + kind + ".milo_xbox");
+            }
             else add("char/instruments/" + cat + "/gen/" + name + ".milo_xbox");
             continue;
         }
@@ -538,7 +587,11 @@ public:
         case kDriverMidi: {
             chr::ClipDriver* d = c.driver(object_);
             chr::ClipSet* set = d ? d->clipSet() : nullptr;
-            if (!set) return true;
+            if (!set) {
+                static int warned = 0;
+                if (band_.log && warned++ < 20) SDL_Log("band: %s %s: %s, no clip set (%s)", m_.slot.c_str(), object_.c_str(), msg.c_str(), d ? "driver" : "no driver");
+                return true;
+            }
             if (msg == "midi_parser") {
                 // RB 0x82342168: the clip named (a group: its next clip [I]).
                 const std::string name = str(0);
@@ -627,6 +680,7 @@ void Band::rbLoadSong(const MidiFile& midi, const Song* song) {
         for (const auto& o : d.objects) {
             if (auto* dm = o->as<scene::CharDriverMidi>()) {
                 std::string parser = headerProp(dm->header, "parser");
+                if (parser.empty()) parser = dm->parser;  // RB2: the record's own field (CharDriverMidi rev 4) [C data]
                 if (inst == "guitar" || inst == "bass") {
                     // world_configure: the guitar's or the bass's parsers.
                     if (o->name == "fret.dmidi") parser = pre + "_fret";
@@ -767,7 +821,10 @@ void Band::rbPlayGroup(Member& m) {
     chr::ClipDriver* d = m.rbActive;
     chr::ClipSet* set = d ? d->clipSet() : nullptr;
     scene::CharClipGroup* g = set ? set->group(m.rbGroup) : nullptr;
-    if (!g) return;
+    if (!g) {
+        if (log) SDL_Log("band: %s %s: no group '%s' (%s)", m.slot.c_str(), d ? d->name().c_str() : "no driver", m.rbGroup.c_str(), set ? set->path().c_str() : "no clip set");
+        return;
+    }
     scene::CharClipSamples* clip = set->nextMatching(*g, m.rbFlags);
     // [I] no clip has every flag (a part the set lacks): the mode alone.
     if (!clip) clip = set->nextMatching(*g, m.rbFlags & kPlayModes);

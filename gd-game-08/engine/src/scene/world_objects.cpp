@@ -110,7 +110,99 @@ CamTarget camTarget(Rd& r) {
 // band targets (RB 0x822D6E90), next_shot and zero_time [C: every
 // instance decodes exactly, agents' whole-disc check; names from the
 // property tables, a few I].
+// Rock Band 2's BandCamShot rev 18 [C data: all 4645 disc records (the
+// venues, the store, practice space, loading screens) read to their end]:
+// CamShot rev 38 with RB's rev-36 keyframes (targets rev 38); after the
+// category an i32 [Q], crowd_3d, unused, hide / show lists, crowd,
+// crowd_rotate, glow_spot, draw / post-proc overrides, ps3_per_pixel, a u32
+// [Q]; the band targets with one more u8 each [Q; read last]; next_shot,
+// zero_time, (frame, trigger) pairs, two triggers and two u32 [Q] (no
+// selection_weight / platform_only pair as in rev 14: the i32 after the
+// category is kept as platform_only [I]).
+void readBandCamShot18(Rd& r, BandCamShot& c) {
+    checkVersion(r.u32(), "CamShot", 38);
+    c.header = r.header();
+    r.anim(c.anim);
+    c.keyframes.resize(r.count(100));
+    for (auto& k : c.keyframes) {
+        k.duration = r.f();
+        k.blend = r.f();
+        k.blendEase = r.f();
+        k.fieldOfView = r.f();
+        r.xfm(k.xfm);
+        r.fs(k.screenOffset);
+        k.blurDepth = r.f();
+        k.maxBlur = r.f();
+        k.minBlur = r.f();
+        k.focusBlurMultiplier = r.f();
+        k.targets.resize(r.count(12));
+        for (auto& t : k.targets) t = camTarget(r);
+        k.focalTarget = camTarget(r);
+        k.parent = camTarget(r);
+        k.useParentRotation = r.b();
+        k.shakeNoiseAmp = r.f();
+        k.shakeNoiseFreq = r.f();
+        r.fs(k.shakeMaxAngle);
+        k.zoomFov = r.f();
+    }
+    c.looping = r.b();
+    c.loopKeyframe = r.i32();
+    c.pathEase = r.f();
+    c.nearPlane = r.f();
+    c.farPlane = r.f();
+    c.useDepthOfField = r.b();
+    c.filter = r.f();
+    c.clampHeight = r.f();
+    c.path = r.str();
+    c.fadeTime = r.f();
+    c.category = r.str();
+    c.selectionWeight = 1;  // [I]: rev 18 stores none
+    c.platformOnly = r.i32();
+    c.crowd3d.resize(r.count(8));
+    for (auto& p : c.crowd3d) p.first = r.u32(), p.second = r.u32();
+    c.unused = r.u32();
+    c.hideList = r.strs();
+    c.showList = r.strs();
+    c.crowd = r.str();
+    c.crowdRotate = r.i32();
+    c.glowSpot = r.str();
+    c.drawOverrides = r.strs();
+    c.postProcOverrides = r.strs();
+    c.ps3PerPixel = r.b();
+    r.u32();  // [Q]
+    c.bandTargets.resize(r.count(41));
+    for (auto& t : c.bandTargets) {
+        t.target = r.str();
+        t.teleport = r.b();
+        r.xfm(t.to);
+        t.anim = r.str();
+        t.returns = r.b();
+        t.freeze = r.b();
+        t.freezeDelay = r.f();
+        t.fastForward = r.f();
+        t.forwardEvent = r.str();
+        t.selfShadow = r.b();
+        t.spotCutout = r.b();
+        t.floorShadow = r.b();
+        t.targetIk = r.str();
+        t.worldIk = r.str();
+        t.worldProp = r.str();
+        t.targetProp = r.str();
+        t.envOverride = r.str();
+        r.b();  // [Q]
+    }
+    c.nextShot = r.str();
+    c.zeroTime = r.f();
+    c.triggers.resize(r.count(8));
+    for (auto& [frame, trig] : c.triggers) frame = r.f(), trig = r.str();
+    c.trigger1 = r.str();
+    c.trigger2 = r.str();
+    r.u32();  // [Q] (0, 30 .. 300)
+    r.u32();  // [Q]
+}
+
 void readBandCamShot(Rd& r, BandCamShot& c) {
+    if (c.version == 18) return readBandCamShot18(r, c);
     checkVersion(c.version, "BandCamShot", 14);
     checkVersion(r.u32(), "CamShot", 36);
     c.header = r.header();

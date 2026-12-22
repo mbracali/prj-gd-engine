@@ -101,11 +101,13 @@ CharWeightable weightable(Rd& r) {
 // vec3 each (GH2's extra u32 per viewport is gone), then the current
 // viewport, the proxy file and the subdirs; no inline-proxy u32.
 void objectDirPre(Rd& r, ObjectDirData& o) {
-    r.version({19}, "ObjectDir");
+    // Rock Band 2: rev 20, a u8 after the current viewport (as scene/objects.cpp) [C data].
+    const uint32_t rev = r.version({19, 20}, "ObjectDir");
     uint32_t n = r.count(48);
     o.viewports.resize(n);
     for (auto& v : o.viewports) r.xfm(v);
     o.currentViewport = r.u32();
+    if (rev >= 20) r.u8();
     o.proxyFile = r.str();
     o.subdirs = r.strs();
     o.inlineProxy = 0;
@@ -131,15 +133,41 @@ void rndDirPost(Rd& r, ObjectDirData& o, ObjectHeader& h, RndDirData& d) {
 // Character PreLoad RB 0x82307140 (rev 12) then RndDir PreLoad RB 0x821B1B28
 // (rev 10) [C]; CompositeCharacter PreLoad RB 0x822E4260 reads its u32 9 first.
 void characterPre(Rd& r, CharacterObj& c, bool readCompositeVersion) {
-    if (readCompositeVersion) r.version({9}, "CompositeCharacter");
+    if (readCompositeVersion) c.compositeRev = r.version({9, 18}, "CompositeCharacter");
     r.version({12}, "Character");
     r.version({10}, "RndDir");
     objectDirPre(r, c.objectDir);
 }
 
+// CompositeCharacter rev 18 (Rock Band 2), its own fields after the
+// Character's [C data: all 157 venue / loading-screen records and the six
+// char/<gender>/gen/<gender>_<part>.milo directories read to their end]:
+// u32, u8, u32, skin palette (skin.pal), u32, eye palette (eyes.pal), u32,
+// the play flags (0x100410: kValidGuitar | kGenreBanger | 0x10 [I]), the
+// gender, the tattoo palette, the skin shader texture, a symbol (<None>),
+// two floats (0.5, 0.5) [names I].
+void compositeRb2(Rd& r, CharacterObj& c) {
+    r.u32();
+    r.u8();
+    r.u32();
+    r.str();
+    r.u32();
+    r.str();
+    r.u32();
+    c.compositeFlags = r.u32();
+    c.compositeGender = r.str();
+    r.str();
+    r.str();
+    r.str();
+    r.f();
+    r.f();
+}
+
 // ---- clips
 
-void bonesHeader(Rd& r, CharBonesSamples& s) {
+// rb2: Rock Band 2 (CharClipSamples rev 14) keeps 7 offsets, the six types
+// pos .. rotz and the total (no delta rotations) [C data: 8295 records].
+void bonesHeader(Rd& r, CharBonesSamples& s, bool rb2 = false) {
     s.revision = r.version({11, 12, 13, 14, 15, 16}, "CharBonesSamples");
     uint32_t n = r.count(8);
     s.bones.resize(n);
@@ -148,7 +176,13 @@ void bonesHeader(Rd& r, CharBonesSamples& s) {
         b.weight = r.f();
         b.type = CharBonesSamples::typeOf(b.name);
     }
-    for (auto& o : s.offs) o = r.u32();
+    if (rb2) {
+        for (int t = 0; t < 6; ++t) s.offs[size_t(t)] = r.u32();
+        s.offs[9] = r.u32();
+        for (int t = 6; t < 9; ++t) s.offs[size_t(t)] = s.offs[9];
+    } else {
+        for (auto& o : s.offs) o = r.u32();
+    }
     s.compression = r.u32();
     s.count = r.u32();
     // Bones sorted by type, offsets agreeing with the names [C data].
@@ -244,11 +278,14 @@ void charClip(Rd& r, CharClipSamples& k) {
 // CharClipSamples::Load RB 0x8234F8E0 (rev 13) [C]: the clip, then the full,
 // one and third CharBonesSamples, each complete (version, header, data);
 // GH2 stored the three headers first.
-void readClipSamples(Rd& r, CharClipSamples& k) {
+// RB2 rev 14 [C data: all 8295 disc records read to their end]: the full
+// and the one sets only (no third), 7 type offsets each.
+void readClipSamples(Rd& r, CharClipSamples& k, uint32_t v) {
     charClip(r, k);
     CharBonesSamples* sets[3] = {&k.full, &k.one, &k.third};
     for (auto* s : sets) {
-        bonesHeader(r, *s);
+        if (v >= 14 && s == &k.third) break;
+        bonesHeader(r, *s, v >= 14);
         bonesData(r, *s);
     }
 }
@@ -285,30 +322,47 @@ struct Decoder {
     uint32_t version;
     std::function<std::unique_ptr<Object>()> make;
     std::function<void(Rd&, Object&)> read;
+    uint32_t version2 = ~0u;  // Rock Band 2's revision when it reads too (the record's o.version tells them apart)
 };
 
 template <class T> Decoder dec(uint32_t version, std::function<void(Rd&, T&)> fn) {
     return {version, [] { return std::make_unique<T>(); }, [fn](Rd& r, Object& o) { fn(r, static_cast<T&>(o)); }};
 }
+// RB1's revision and RB2's: fn gets the record's revision.
+template <class T> Decoder dec2(uint32_t version, uint32_t version2, std::function<void(Rd&, T&, uint32_t)> fn) {
+    return {version, [] { return std::make_unique<T>(); }, [fn](Rd& r, Object& o) { fn(r, static_cast<T&>(o), o.version); }, version2};
+}
 
 const std::map<std::string, Decoder>& charDecoders() {
     static const std::map<std::string, Decoder> m = {
-        {"CharClipSamples", dec<CharClipSamples>(13, readClipSamples)},
+        {"CharClipSamples", dec2<CharClipSamples>(13, 14, readClipSamples)},
         // CharBone::Load 0x8215FDF0 (rev 3).
-        {"CharBone", dec<CharBone>(3, [](Rd& r, CharBone& b) {
+        // RB2 rev 5 [C data: all 3950 disc records read to their end]: one
+        // rotation type (2 quat, 5 rotz, 6 none [I: the bones that carry
+        // no rotation channel]) and no delta type, the weight, then a
+        // bone name (bone_R-tip.mesh on bone_R-tip_L-cymbal.mesh) [name I].
+        {"CharBone", dec2<CharBone>(3, 5, [](Rd& r, CharBone& b, uint32_t v) {
              b.header = r.header();
              r.trans(b.trans);
              b.position = r.b();
              b.scale = r.b();
              b.rotation = r.u32();
+             if (v >= 5) {
+                 if (b.rotation >= 6) b.rotation = 9;
+                 b.weight = r.f();
+                 b.target = r.str();
+                 return;
+             }
              b.deltaRotation = r.u32();
              b.weight = r.f();
          })},
         // CharClipGroup::Load 0x821775A8 (rev 1).
-        {"CharClipGroup", dec<CharClipGroup>(1, [](Rd& r, CharClipGroup& g) {
+        // RB2 rev 2: + a u32 (0..3) [C data: 5458 records; meaning Q].
+        {"CharClipGroup", dec2<CharClipGroup>(1, 2, [](Rd& r, CharClipGroup& g, uint32_t v) {
              g.header = r.header();
              g.clips = r.strs();
              g.flags = r.u32();
+             if (v >= 2) r.u32();
          })},
         // CharClipFilter 0x82163F20: the object header only (its u32 1 is the header's revision).
         {"CharClipFilter", {1, [] { return std::make_unique<CharClipFilter>(); }, [](Rd&, Object&) {}}},
@@ -317,16 +371,24 @@ const std::map<std::string, Decoder>& charDecoders() {
              readCharDriverBody(r, static_cast<CharDriver&>(o), false);  // the dispatcher read the version
          }}},
         // CharDriverMidi Pre 0x82185590 (u32 3, CharDriver Pre), Post 0x82185600 (CharDriver Post, ObjPtr<CharClip>).
-        {"CharDriverMidi", dec<CharDriverMidi>(3, [](Rd& r, CharDriverMidi& d) {
+        // RB2 rev 4: + the MIDI parser's name (drums_kick, eq_bass_parser) [C data: 60 records].
+        {"CharDriverMidi", dec2<CharDriverMidi>(3, 4, [](Rd& r, CharDriverMidi& d, uint32_t v) {
              readCharDriverBody(r, d);
              d.inactiveClip = r.str();  // RB PostLoad RB 0x823425A0: the MIDI clip [C]
+             if (v >= 4) d.parser = r.str();
          })},
         // CharIKHand::Load 0x82174470 (rev 5).
-        {"CharIKHand", dec<CharIKHand>(6, readIKHand)},
+        // RB2 rev 8: + two bools and a float (strum.ikhand: 0, 1, 0.5) [C data: 26 records; meaning Q].
+        {"CharIKHand", dec2<CharIKHand>(6, 8, [](Rd& r, CharIKHand& h, uint32_t v) {
+             readIKHand(r, h);
+             if (v >= 8) r.b(), r.b(), r.f();
+         })},
         // CharIKMidi::Load 0x82184950 (rev 4).
-        {"CharIKMidi", dec<CharIKMidi>(4, [](Rd& r, CharIKMidi& k) {
+        // RB2 rev 5: + a driver (fret_add.drv) and a float (1) [C data: 2 records].
+        {"CharIKMidi", dec2<CharIKMidi>(4, 5, [](Rd& r, CharIKMidi& k, uint32_t v) {
              k.header = r.header();
              k.bone = r.str();
+             if (v >= 5) r.str(), r.f();
          })},
         // CharHair::Load 0x8217FAF0 (rev 2).
         // CharHair::Load RB 0x8233BF30 (rev 9) [C]: eight parameters
@@ -367,7 +429,8 @@ const std::map<std::string, Decoder>& charDecoders() {
          })},
         // CharEyes::Load RB 0x8232CB58 (rev 7) [C]: weightable, eyes as
         // (eye, upper lid, lower lid), interests, the face servo.
-        {"CharEyes", dec<CharEyes>(7, [](Rd& r, CharEyes& e) {
+        // RB2 rev 8: + a weight object (look_at_camera.weight) [C data: 6 records].
+        {"CharEyes", dec2<CharEyes>(7, 8, [](Rd& r, CharEyes& e, uint32_t v) {
              e.header = r.header();
              e.weightable = weightable(r);
              const uint32_t n = r.count(12);
@@ -382,11 +445,13 @@ const std::map<std::string, Decoder>& charDecoders() {
                  i.second = r.u32();
              }
              e.faceServo = r.str();
+             if (v >= 8) r.str();
          })},
         // CharWeightSetter::Load 0x8218DFC0 (rev 3).
         // CharWeightSetter::Load RB 0x8234B6E0 (rev 5) [C]: offset, scale,
         // base_weight, beats_per_weight after the flags (GH2's invert bool is gone).
-        {"CharWeightSetter", dec<CharWeightSetter>(5, [](Rd& r, CharWeightSetter& w) {
+        // RB2 rev 7: + two object names (singalong.weight / left_hand.weight) [C data: 49 records; meaning Q].
+        {"CharWeightSetter", dec2<CharWeightSetter>(5, 7, [](Rd& r, CharWeightSetter& w, uint32_t v) {
              w.header = r.header();
              w.weightable = weightable(r);
              w.driver = r.str();
@@ -395,6 +460,7 @@ const std::map<std::string, Decoder>& charDecoders() {
              w.scale = r.f();
              w.baseWeight = r.f();
              w.beatsPerWeight = r.f();
+             if (v >= 7) r.str(), r.str();
          })},
         // CharUpperTwist::Load 0x82182C00 (rev 1).
         {"CharUpperTwist", dec<CharUpperTwist>(1, [](Rd& r, CharUpperTwist& t) {
@@ -423,11 +489,13 @@ const std::map<std::string, Decoder>& charDecoders() {
              t.src = r.str();
              t.dest = r.str();
          })},
-        {"CharIKScale", dec<CharIKScale>(1, [](Rd& r, CharIKScale& t) {
+        // RB2 rev 3: + a bone list (the ankles), a bool and two floats (29, 36) [C data: 6 records; meaning Q].
+        {"CharIKScale", dec2<CharIKScale>(1, 3, [](Rd& r, CharIKScale& t, uint32_t v) {
              t.header = r.header();
              t.weightable = weightable(r);
              t.dest = r.str();
              t.scale = r.f();
+             if (v >= 3) r.strs(), r.b(), r.f(), r.f();
          })},
         {"CharGuitarString", dec<CharGuitarString>(0, [](Rd& r, CharGuitarString& t) {
              t.header = r.header();
@@ -445,16 +513,19 @@ const std::map<std::string, Decoder>& charDecoders() {
              t.polls = r.strs();
          })},
         // CharCollide::Load RB 0x8232D9D0 (rev 3): trans, shape, radius, length, flags [C].
-        {"CharCollide", dec<CharCollide>(3, [](Rd& r, CharCollide& c) {
+        // RB2 rev 5: + a u32 bit mask (1, 2, 16 .. 1024) and a float [C data: 2353 records; meaning Q].
+        {"CharCollide", dec2<CharCollide>(3, 5, [](Rd& r, CharCollide& c, uint32_t v) {
              c.header = r.header();
              r.trans(c.trans);
              c.shape = r.u32();
              c.radius = r.f();
              c.length = r.f();
              c.flags = r.u32();
+             if (v >= 5) r.u32(), r.f();
          })},
         // CharCuff::Load RB 0x82334660 (rev 7) [C].
-        {"CharCuff", dec<CharCuff>(7, [](Rd& r, CharCuff& c) {
+        // RB2 rev 8: + a mesh list (the skirt's meshes) [C data: 534 records].
+        {"CharCuff", dec2<CharCuff>(7, 8, [](Rd& r, CharCuff& c, uint32_t v) {
              c.header = r.header();
              r.trans(c.trans);
              for (int i = 0; i < 3; ++i) c.radius[size_t(i)] = r.f(), c.offset[size_t(i)] = r.f();
@@ -463,6 +534,7 @@ const std::map<std::string, Decoder>& charDecoders() {
              c.bone = r.str();
              c.eccentricity = r.f();
              c.category = r.str();
+             if (v >= 8) r.strs();
          })},
         // CharMeshHide::Load RB 0x8235CAE8 (rev 1) [C].
         {"CharMeshHide", dec<CharMeshHide>(1, [](Rd& r, CharMeshHide& c) {
@@ -548,12 +620,14 @@ const std::map<std::string, Decoder>& charDecoders() {
              objectDirPre(r, c.objectDir);
              rndDirPost(r, c.objectDir, c.header, c.rnd);
          })},
-        {"CompositeCharacter", dec<CharacterObj>(9, [](Rd& r, CharacterObj& c) {
+        {"CompositeCharacter", dec2<CharacterObj>(9, 18, [](Rd& r, CharacterObj& c, uint32_t v) {
              c.composite = true;
+             c.compositeRev = v;
              r.version({12}, "Character");
              r.version({10}, "RndDir");
              objectDirPre(r, c.objectDir);
              rndDirPost(r, c.objectDir, c.header, c.rnd);
+             if (v >= 18) compositeRb2(r, c);
          })},
     };
     return m;
@@ -580,7 +654,7 @@ std::string clipSetProxyFile(const Object& o) {
         size_t pos = 0;
         milo_order::Scope order(o.bigEndian);
         Rd r(o.record, pos);
-        r.version({17}, "CharClipSet");
+        r.version({17, 23}, "CharClipSet");
         ObjectDirData od;
         objectDirPre(r, od);
         return od.proxyFile;
@@ -597,7 +671,12 @@ CharClipSetData decodeClipSetDir(const Object& self, size_t clipCount) {
         Rd r(self.record, pos);
         // CharClipSet PreLoad RB 0x82352AE8 / PostLoad RB 0x82354500 (rev 17)
         // [C]: no blend width / play flags / default flags before the clips.
-        r.version({17}, "CharClipSet");
+        // Rock Band 2 rev 23 [C data: 1150 of the disc's 1230 clip-set
+        // directories checked by a parser over the top-level ones, the inline
+        // rest by this decoder (chartest)]: a second bool after move_self,
+        // and 21 bytes after the type's version, the same in every record
+        // (three empty symbols, a u32 90, an empty symbol, a u8 0) [names I].
+        const uint32_t rev = r.version({17, 23}, "CharClipSet");
         objectDirPre(r, s.objectDir);
         objectDirPost(r, s.objectDir, s.header);
         s.clips.resize(clipCount);
@@ -607,11 +686,13 @@ CharClipSetData decodeClipSetDir(const Object& self, size_t clipCount) {
             e.unknown = r.u32();
         }
         s.moveSelf = r.b();
+        if (rev >= 23) r.b();
         s.recenter.targets = r.strs();
         s.recenter.average = r.strs();
         s.recenter.slide = r.b();
         s.type = r.str();
         s.typeVersion = r.u32();
+        if (rev >= 23) r.str(), r.str(), r.str(), r.u32(), r.str(), r.u8();
         if (r.left() != 0) bad(std::to_string(r.left()) + " bytes left before the end marker");
         s.decoded = true;
     } catch (const std::exception& e) {
@@ -667,7 +748,9 @@ std::unique_ptr<CharacterObj> decodeCharacterDir(const Object& self) {
     t.u74 = r.u32();
     t.sym80 = r.str();
     t.f84 = r.f();
-    if (c->composite) {  // CompositeCharacter PostLoad RB 0x822E6508's own fields [C order; names I]
+    if (c->composite && c->compositeRev >= 18) {
+        compositeRb2(r, *c);
+    } else if (c->composite) {  // CompositeCharacter PostLoad RB 0x822E6508's own fields [C order; names I]
         r.u32(), r.str(), r.u32(), r.str(), r.u32(), r.u32(), r.str(), r.str();
     }
     if (r.left() != 0) bad(std::to_string(r.left()) + " bytes left in the Character record");
@@ -729,7 +812,7 @@ void readCharObject(Object& o, const Bytes& record, size_t& pos) {
         o.header = readObjectHeaderAt(record, pos);
         return;
     }
-    if (o.version != it->second.version)
+    if (o.version != it->second.version && o.version != it->second.version2)
         bad(o.cls + " version " + std::to_string(o.version) + " (decoder reads " + std::to_string(it->second.version) + ")");
     Rd r(record, pos);
     it->second.read(r, o);

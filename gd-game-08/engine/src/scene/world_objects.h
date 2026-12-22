@@ -94,6 +94,10 @@ public:
     std::vector<Target> bandTargets;
     std::string nextShot;
     float zeroTime = 0;
+    // Rock Band 2 (rev 18): (frame, trigger) pairs and two more triggers
+    // (rendered_guitar.trig, intro_labels.trig ...) [C data; when they fire Q].
+    std::vector<std::pair<float, std::string>> triggers;
+    std::string trigger1, trigger2;
 };
 
 // LightPreset v9 (Load @ 0x82243660): a lighting look, keyframes of every
