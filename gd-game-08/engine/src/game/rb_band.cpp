@@ -935,6 +935,18 @@ void Band::rbShotStart(const scene::BandCamShot& shot, bool teleports) {
         m->frozen = false;
         if (m->hasReturn && m->character) m->character->teleport(m->returnTo);
         m->hasReturn = false;
+        if (m->character) m->character->shotEnviron = nullptr;
+    }
+    // Each target's env_override: the Environ the member draws in while the
+    // shot runs (BandCamShot rev 18, 2nd-last string of a band target [C
+    // data]; resolved in the shot's directory, else the venue's) [I: the
+    // whole member, as the slot's own environ].
+    for (const auto& tg : shot.bandTargets) {
+        if (tg.envOverride.empty()) continue;
+        const scene::Environ* e = shot.dir ? shot.dir->resolve<scene::Environ>(tg.envOverride) : nullptr;
+        if (!e) e = world_.venue().find<scene::Environ>(tg.envOverride);
+        if (Member* m = member(tg.target); m && m->character) m->character->shotEnviron = e;
+        if (log || !e) SDL_Log("band: shot %s target %s env_override %s%s", shot.name.c_str(), tg.target.c_str(), tg.envOverride.c_str(), e ? "" : " (not found)");
     }
     std::vector<std::pair<std::string, std::string>> groups;
     std::vector<std::pair<std::string, scene::Xfm>> moves;

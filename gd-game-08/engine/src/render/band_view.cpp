@@ -47,7 +47,8 @@ bool BandView::draw(gfx::MaterialRenderer& mr, const scene::Object* slot, const 
     if (!m || !m->character) return false;
     chr::Character& c = *m->character;
     if (!c.visible) return true;
-    selectEnv(c.slotEnviron ? c.slotEnviron : fallback);
+    // A shot's env_override for this member (band_norim.env...) over its slot's.
+    selectEnv(c.shotEnviron ? c.shotEnviron : c.slotEnviron ? c.slotEnviron : fallback);
     drawCharacter(mr, c, camera, hdr);
     if (!m->fx.empty()) drawFx(mr, c, m, camera);
     return true;

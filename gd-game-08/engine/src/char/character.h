@@ -162,6 +162,9 @@ public:
     // The groups drawn: the LOD groups and other drawables (not the shadow).
     const scene::Group* shadowGroup() const { return shadow_; }
     const scene::Environ* slotEnviron = nullptr;  // the venue slot's environ (band.env...)
+    // A BandCamShot band target's env_override while its shot runs (the
+    // close shots' band_norim.env...), over slotEnviron [C data; GD08 C13].
+    const scene::Environ* shotEnviron = nullptr;
     // Script hooks the band sets: clip scripts ($dude), starved.
     std::function<void(const std::string& script)> runScript;
     std::function<void(const std::string& msg)> sendMessage;

@@ -106,9 +106,24 @@ std::vector<const scene::Object*> drawList(const std::vector<const scene::Direct
             if (rendered.count(d)) return true;
         return false;
     };
+    // A Character's own directory (inline, owned by its Character object:
+    // the crowd's archetypes crowd_male_02 .. crowd_female_05 under "chars")
+    // draws through that Character (the band's slots: BandView; the crowd's
+    // archetypes: CrowdView's cards and 3D placements), never as the venue's
+    // roots: their hands.grp (clap / fist / horns / lighter, in no group of
+    // the directory) stood in the bind pose at the world origin, in front of
+    // the stage, and filled close shots from the floor (coop_v_c05: a fan's
+    // back and raised fist over the singer) [C data: the owner's class] (C13).
+    auto inCharacter = [](const scene::Directory* d) {
+        for (; d && d->parent; d = d->parent)
+            for (const auto& [owner, sub] : d->parent->subdirs)
+                if (sub.get() == d)
+                    if (const scene::Object* o = d->parent->get(owner); o && o->as<scene::CharacterObj>()) return true;
+        return false;
+    };
     for (const scene::Directory* d : dirs)
         d->forEach([&](scene::Object& o) {
-            if (!o.decoded || inRendered(o.dir)) return;
+            if (!o.decoded || inRendered(o.dir) || inCharacter(o.dir)) return;
             if (auto* g = o.as<scene::Group>())
                 for (const std::string& n : g->objects)
                     if (const scene::Object* c = g->dir ? g->dir->resolve(n) : nullptr; c && c != g) children.insert(c);
