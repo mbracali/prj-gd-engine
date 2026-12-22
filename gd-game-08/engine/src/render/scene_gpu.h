@@ -72,6 +72,10 @@ public:
     scene::Xfm local(const scene::Object* o) const;
     // The camera being drawn: the transforms' billboard constraints face it.
     void setCamera(const scene::Xfm& c) { camera_ = c, hasCamera_ = true; }
+    // What hangs from a Cam follows the camera set above (the venue's shot:
+    // RB2's band lights under chars' default.cam); off: from the Cam's own
+    // transform (the HUD's, whose set camera is its Cam moved to the origin).
+    void setCamParentsFollow(bool on) { camParentsFollow_ = on; }
     // Local transforms composed up the parent chain (parents resolved in the
     // object's directory; a directory itself counts as the identity).
     scene::Xfm world(const scene::Object* o) const { return world(o, local(o)); }
@@ -123,6 +127,7 @@ private:
 
     scene::Xfm camera_;
     bool hasCamera_ = false;
+    bool camParentsFollow_ = false;
     std::unordered_map<const scene::Object*, scene::Xfm> local_;
     std::unordered_map<const scene::Mat*, MatState> mats_;
     std::unordered_map<const scene::Object*, bool> showing_;

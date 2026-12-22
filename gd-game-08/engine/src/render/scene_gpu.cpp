@@ -174,7 +174,19 @@ scene::Xfm ScenePose::world(const scene::Object* o, const scene::Xfm& own) const
         if (!p && t->parent == o->dir->name)
             if (auto it = dirXfm_.find(o->dir); it != dirXfm_.end()) x = scene::compose(own, it->second);
         if (p && p != o && transOf(p)) {
-            const scene::Xfm pw = world(p);
+            // A Cam parent in a pose that draws through a camera (the venue's:
+            // VenueView sets the shot's camera each frame, setCamParentsFollow) is that camera: what
+            // hangs from it follows the shot. RB2's band lights (chars:
+            // char_left / char_right / char_rim.lit) hang from default.cam, a
+            // rim light behind the subject and key / fill lights about the
+            // view [C data: their local transforms; I: the drawn camera is
+            // the one they hang from].
+            const bool followsView = hasCamera_ && camParentsFollow_ && p->as<scene::Cam>();
+            if (followsView && SDL_getenv("GD08_ENVLOG")) {
+                static std::set<const scene::Object*> seen;
+                if (seen.insert(o).second) SDL_Log("pose: %s (%s) follows the view camera through %s", o->name.c_str(), o->cls.c_str(), p->name.c_str());
+            }
+            const scene::Xfm pw = followsView ? camera_ : world(p);
             if (t->constraint == 2) {
                 x = pw;
             } else if (t->constraint == 1) {
@@ -807,6 +819,12 @@ LightEnv SceneCache::lightEnv(const scene::Environ& e, const ScenePose* pose) {
                     double(e.colorXfm.xfm.rot[4]), double(e.colorXfm.xfm.rot[5]), double(e.colorXfm.xfm.rot[6]), double(e.colorXfm.xfm.rot[7]),
                     double(e.colorXfm.xfm.rot[8]), double(e.colorXfm.xfm.pos[0]), double(e.colorXfm.xfm.pos[1]), double(e.colorXfm.xfm.pos[2]),
                     double(e.colorXfm.brightness), double(e.colorXfm.contrast));
+            for (const std::string& name : e.lights)
+                if (auto* l = e.dir ? e.dir->resolve<scene::Light>(name) : nullptr)
+                    SDL_Log("environ %s:   light %s type %d colour %.3f %.3f %.3f range %.1f fs %.1f owner '%s' showing %d pos %.1f %.1f %.1f parent '%s'",
+                            e.name.c_str(), name.c_str(), l->type, l->color[0], l->color[1], l->color[2], l->range, l->falloffStart,
+                            l->colorOwner.c_str(), !pose || pose->showing(l), l->trans.world.pos[0], l->trans.world.pos[1], l->trans.world.pos[2],
+                            l->trans.parent.c_str());
         }
     }
     return env;

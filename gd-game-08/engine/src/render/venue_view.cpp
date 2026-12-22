@@ -291,6 +291,7 @@ void VenueView::draw(gfx::Renderer& r, int viewW, int viewH, bool hdr) {
         for (size_t i = 0; i < 9; ++i) cam.rot[i] = camera_.world.m[i / 3 * 4 + i % 3];
         cam.pos = {camera_.world.m[12], camera_.world.m[13], camera_.world.m[14]};
         world_.pose().setCamera(cam);
+        world_.pose().setCamParentsFollow(true);
     }
     particleRenderer_->resetStats();
     std::fill(systemDrawn_.begin(), systemDrawn_.end(), 0);
