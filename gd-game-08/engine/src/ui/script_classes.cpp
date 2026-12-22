@@ -422,7 +422,7 @@ bool ComponentObj::handleNative(Interp& in, const std::string& msg, std::vector<
         auto* p = dynamic_cast<ListProvider*>(provider);
         return r = Value::symbol(p ? p->symbol(selected) : std::string()), true;
     }
-    if (msg == "set_selected") {
+    if (msg == "set_selected" || msg == "set_selected_simulate_scroll") {  // RB2's simulate_scroll: the same place [I]
         auto* p = dynamic_cast<ListProvider*>(provider);
         if (!args.empty() && args[0].isNumber()) selected = args[0].integerValue();
         else if (p) selected = std::max(0, p->indexOf(argStr(0)));
@@ -727,6 +727,25 @@ void PanelObj::enter() {
     if (!f.empty() && !component(f)) f.clear();
     // No (focus ...) at all: the first component that takes the focus
     // (PanelDir Enter [I]; the credits list is then focused, white).
+    // RB2's main.milo holds several panels' buttons, each panel's in its
+    // group <panel>.grp (main_panel.grp: quickplay.btn tour.btn ...) [C data]:
+    // the first is the top of that group's navigation, the button no other
+    // button of the group goes down / right to [I].
+    if (f.empty() && !handler("focus") && view)
+        if (const auto* g = view->find(name() + ".grp") ? view->find(name() + ".grp")->as<scene::Group>() : nullptr) {
+            std::vector<const scene::UIComponent*> mine;
+            for (const std::string& n : g->objects)
+                if (const scene::Object* o = view->find(n); o && o->as<scene::BandButton>() && !isDisabled(n)) mine.push_back(o->as<scene::UIComponent>());
+            for (const scene::UIComponent* c : mine) {
+                bool reached = false;
+                for (const scene::UIComponent* o : mine) reached = reached || o->navDown == c->name || o->navRight == c->name;
+                if (!reached) {
+                    f = c->name;
+                    break;
+                }
+            }
+            if (f.empty() && !mine.empty()) f = mine.front()->name;
+        }
     if (f.empty() && !handler("focus") && view && view->milo())
         for (const scene::UIComponent* c : view->milo()->root().all<scene::UIComponent>())
             if ((c->as<scene::BandButton>() || c->as<scene::UIList>() || c->as<scene::BandSlider>() || c->as<scene::BandTextEntry>()) &&
@@ -1011,7 +1030,7 @@ bool PanelObj::mouse(float x, float y, bool click) {
 
 void PanelObj::draw() {
     if (showing && path.rfind("world/", 0) == 0) ui.host().worldDraw();
-    if (!view || !showing) return;
+    if (!view || !showing || sharedOwner) return;  // RB2's sub-panels: their owner draws the milo
     view->setUiFocus(ui.focusPanel() == this);  // BandHighlight's state
     ui.drawView(*view);
 }
@@ -1033,6 +1052,15 @@ bool PanelObj::handleNative(Interp& in, const std::string& msg, std::vector<Valu
     // focused component [I: Hmx::Object::Handle falls through to the class].
     // The title's splash_panel turns Start into kPad_X this way (ui/main.dta):
     // a pad's or a guitar's Start went nowhere (GD08-056).
+    if (msg == "button_down" && args.size() >= 4) {
+        // Rock Band 2's order ($player_num $player $raw_button $action
+        // $pad_num): ui/main/main.dta's splash_panel turns Start into
+        // {$this button_down ... kAction_Confirm ...}: the action's button [I].
+        const int action = args[3].integerValue();
+        const int button = action == 1 ? kPad_X : action == 2 ? kPad_Tri : int(args[2].number());
+        buttonDown(button, args[0].integerValue());
+        return r = Value::integer(0), true;
+    }
     if (msg == "button_down" && !args.empty()) {
         buttonDown(int(args[0].number()), args.size() > 1 ? int(args[1].number()) : 0);
         return r = Value::integer(0), true;
@@ -1079,13 +1107,17 @@ bool PanelObj::handleNative(Interp& in, const std::string& msg, std::vector<Valu
     // (ui/main/main.dta: main_quickplay_panel's finish_load {$this
     // set_loaded_dir_shared {main_panel loaded_dir}}) [C data]. The milo holds
     // a group per panel (main.milo: main_quickplay_panel.grp, options_panel.grp
-    // ...) [C data]; the group shows while its panel is loaded [I: the
-    // original's MainPanel is not read; all at once overlap].
+    // ...) holding its buttons [C data]. The sub-panel takes the owner's
+    // view: its components, focus and navigation are that milo's objects
+    // (solo.btn ...), the owner draws it. The group shows while the panel
+    // is up (ui/rb2_main_panel.cpp) [I: the original's MainPanel is not read].
     if (msg == "set_loaded_dir_shared" || msg == "unset_loaded_dir") {
         const bool set = msg == "set_loaded_dir_shared";
         auto* owner = set ? (!args.empty() && args[0].type == Value::Type::Object ? dynamic_cast<PanelObj*>(args[0].object) : nullptr)
                           : sharedOwner;
-        if (owner && owner->view) owner->view->setShowing(name() + ".grp", set);
+        if (owner && !owner->loaded) owner->load();
+        if (set && owner && owner->view) view = owner->view;
+        if (!set && sharedOwner) components_.clear(), view.reset();
         sharedOwner = set ? owner : nullptr;
         return true;
     }
@@ -1191,7 +1223,7 @@ bool ScreenObj::nativeButtonDown(int button, int player) {
     if (!target) return false;
     if (PanelObj* fp = focusPanel(); fp && fp->claimsBack()) return false;  // the port's pop-up: back closes it
     if (PanelObj* fp = focusPanel()) {
-        Value r = ui.callScript(fp, "button_down", {Value::integer(button), Value::integer(player)});
+        Value r = ui.callScript(fp, "button_down", ui.buttonArgs(button, player));
         if (!r.isUnhandled()) return true;
     }
     ui.gotoScreen(target->name(), true);

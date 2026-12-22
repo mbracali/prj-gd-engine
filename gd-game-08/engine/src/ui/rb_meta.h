@@ -22,6 +22,10 @@ class UiManager;
 void installRbMeta(UiManager& ui, Interp& in, std::vector<std::unique_ptr<ScriptObject>>& owned);
 // The meta game's panel classes (CharCreatorPanel ...), or null.
 std::unique_ptr<ScriptObject> makeRbMetaClass(UiManager& ui, const std::string& cls, const std::string& name);
+// Rock Band 2's song list objects: song_offer_provider, meta_performer (ui/rb2_song_select.cpp).
+void installRb2SongSelect(UiManager& ui, Interp& in, std::vector<std::unique_ptr<ScriptObject>>& owned);
+// Rock Band 2's MainPanel (ui/rb2_main_panel.cpp), or null.
+std::unique_ptr<ScriptObject> makeRb2MainPanel(UiManager& ui, const std::string& cls, const std::string& name);
 // The patches a profile character wears (tattoo location -> layers: its
 // tattoos' patches, ui.dta (patch (tattoos ...)) mapping a location to its
 // set) (GD08-084); empty for other objects.

@@ -147,6 +147,9 @@ public:
     // handlers (sfx), the current screen, its focus panel. Returns the
     // first answer that is not kDataUnhandled.
     Value route(const std::string& msg, std::vector<Value> args);
+    // Rock Band 2's BUTTON_DOWN_MSG / BUTTON_UP_MSG arguments for a press:
+    // ($player_num $player $raw_button $action $pad_num).
+    std::vector<Value> buttonArgs(int button, int player);
     // Calls a script handler of `o` if it has one (silently), else returns kDataUnhandled.
     Value callScript(ScriptObject* o, const std::string& msg, std::vector<Value> args = {});
     // Plays an anim / group of a panel over time: frames from..to over

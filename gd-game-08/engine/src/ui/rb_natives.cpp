@@ -774,6 +774,23 @@ void installRbNatives(UiManager& ui, Interp& in, std::vector<std::unique_ptr<Scr
         }
         s.cfgSet["leader_num"] = Value::integer(leader);
     };
+    // Rock Band 2's add_local_user <user> (ui/main/main.dta main_quickplay_panel:
+    // {session_mgr add_local_user $player}) [C data]: a BandUser, not a player
+    // number; the port's players are numbers, the user object's or 0 [I].
+    sessionMgr->on("add_local_user", [&ui](std::vector<Value>& a) {
+        const int n = !a.empty() && a[0].isNumber() ? a[0].integerValue() : 0;
+        std::vector<Value> args{Value::integer(std::clamp(n, 0, 3))};
+        return ui.interp().send("session_mgr", "add_local_player", args);
+    });
+    // RB2: the leader's number and user (BandUser: the port's player config) [I: player 0 unless set].
+    sessionMgr->on("get_leader_num", [&ui](std::vector<Value>&) {
+        const int l = gameCfgValue(ui, "leader_num").integerValue();
+        return Value::integer(l >= 0 && l < 4 && ui.session().joined(l) ? l : 0);
+    });
+    sessionMgr->on("get_leader_user", [&ui](std::vector<Value>&) {
+        const Value n = ui.interp().send("session_mgr", "get_leader_num", {});
+        return ui.interp().send("game", "get_player_config", {n});
+    });
     sessionMgr->on("add_local_player", [&ui, notify, updateLeader](std::vector<Value>& a) {
         Session& s = ui.session();
         const int n = a.empty() ? -1 : a[0].integerValue();
@@ -855,6 +872,12 @@ void installRbNatives(UiManager& ui, Interp& in, std::vector<std::unique_ptr<Scr
         const int i = songInfoIndex(ui, strArg(a, 0));
         return Value::string(i >= 0 ? ui.host().songs()[size_t(i)].artist : std::string());
     });
+    // Rock Band 2's song list (ui/gen/song_select.dta try_save_song,
+    // refresh_top): the disc's songs are all mounted and of this version [I].
+    songMgr->on("is_song_mounted", yes);
+    songMgr->on("check_version", yes);
+    songMgr->quiet({"is_song_exported", "has_missing_parts"});
+    installRb2SongSelect(ui, in, owned);
 }
 
 }  // namespace ui

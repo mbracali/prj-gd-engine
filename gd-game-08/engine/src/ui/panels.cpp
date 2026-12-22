@@ -943,6 +943,7 @@ const std::vector<std::string>& knownClasses() {
 std::unique_ptr<ScriptObject> makeClassObject(UiManager& ui, const std::string& cls, const std::string& name) {
     if (auto m = makeMultiClass(ui, cls, name)) return m;
     if (auto rb = makeRbMetaClass(ui, cls, name)) return rb;  // Rock Band's meta panels (ui/rb_meta.cpp)
+    if (auto m = makeRb2MainPanel(ui, cls, name)) return m;  // Rock Band 2's main menu (ui/rb2_main_panel.cpp)
     if (cls == "GHScreen" || cls == "UIScreen" || cls == "TrackBudgetScreen" || cls == "MultiFocusScreen" || cls == "BandScreen" ||
         cls == "AutoloadScreen" || cls == "SigninScreen" || cls == "SaveScreen" || cls == "MatchmakingScreen")
         return std::make_unique<GenericScreen>(ui, name, cls);

@@ -170,6 +170,35 @@ void readUIButton(Rd& r, BandButton& o) {
 // UIList PreLoad RB 0x82268680 / PostLoad RB 0x82268EA8 (rev 9) [C]; BandList
 // shares it [C: its vtable's Load slots].
 void readUIList(Rd& r, UIList& o) {
+    // Rock Band 2's BandList rev 14 [C data: all 106 BandList records of the
+    // disc's ui/ milos end 51 bytes after the UIComponent]: the RB1 fields
+    // in the same order with a float after the spacing, an i32 after the
+    // speed and, at the end, a u8, two i32 and a float (the new fields'
+    // names unknown). Read as display_num: 12 in song_select.milo's
+    // song.lst, 18 in credits.lst; scroll time 0.05 / 0.85 s [I: the names].
+    if (o.version == 14) {
+        component(r, o);
+        o.spacing = r.f();
+        r.f();
+        o.gridSpan = r.i32();
+        o.scrollPastMinDisplay = r.b();
+        o.scrollPastMaxDisplay = r.b();
+        o.speed = r.i32();
+        r.i32();
+        o.displayNum = r.i32();
+        o.numData = o.displayNum;
+        r.b();
+        o.scrollTime = r.f();
+        o.paginate = r.b();
+        r.b();
+        r.b();
+        o.autoScrollPause = r.i32();
+        r.b();
+        r.i32();
+        r.i32();
+        r.f();
+        return;
+    }
     checkVersion(o.version, "UIList", 9, 9);
     component(r, o);
     // Field meanings [I: from the data: ss_song.lst's 33.0 is the rows'

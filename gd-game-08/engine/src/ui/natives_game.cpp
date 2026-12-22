@@ -459,6 +459,12 @@ public:
                 // handlers practice_panel and game.dta have for it].
                 if (skipIntro_) ui.gameEvent("intro_skip", {});
                 else ui.gameEvent("intro_start_msg", {Value::integer(0), Value::integer(wantEncoreFx() ? 1 : 0)});  // 0x822CCA60
+                // Rock Band 2's game panel (ui/gen/game.dta) picks its intro in
+                // script, pick_intro -> intro_start / intro_skip, which its sinks
+                // hear (track_panel.dta's TRACK_PANEL_HANDLERS intro_start shows
+                // the track) [C data; I: the native side calls it here].
+                if (handler("pick_intro") && !skipIntro_) dispatch("intro_start", {});
+                else if (handler("pick_intro")) dispatch("intro_skip", {});
             }
         }
     }
@@ -1136,6 +1142,9 @@ public:
         if (msg == "get_track_sym") return r = trackSym(ui_, std::clamp(intArg(args, 0), 0, 1)), true;
         if (msg == "get_player_config") return r = in.send("game", "get_player_config", args), true;
         if (msg == "foreach_player") return r = ui_.foreachPlayer(args), true;
+        // Rock Band 2's {gamecfg foreach_user $user ...} (ui/gen/seldiff.dta): its
+        // users are the port's player configs, the session's players [I].
+        if (msg == "foreach_user") return r = in.send("game", "foreach_player_config", args), true;
         if (msg == "win_campaign_song") return r = Value::integer(0), true;
         // get_section_bounds $sec $start $end (0x00127138) [C]: section $sec's
         // start and end ms into $start / $end (-1 the whole song); the

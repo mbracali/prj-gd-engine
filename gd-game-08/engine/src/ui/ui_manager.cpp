@@ -502,7 +502,12 @@ Value UiManager::route(const std::string& msg, std::vector<Value> args) {
 void UiManager::checkSlotsReady() {
     // The band lobby goes on by its leader's continue (all_ready,
     // goto_leader_confirmation), not by its slots' readiness.
-    if (slots_.empty() || slots_.size() > 1 || !current_ || phase_ != Phase::Idle) return;
+    // Rock Band 2's difficulty screens (ui/gen/seldiff.dta SELDIFF_SCREEN_HANDLERS)
+    // have four slots (COOP_SLOTS_ORDER) and a (start_loading) handler: they
+    // go on once every slot is ready (a slot without a player is: its
+    // is_ready) [I: RB2's MultiFocusScreen is not read].
+    const bool rb2 = current_ && current_->handler("start_loading") && !current_->handler("start_loading_msg");
+    if (slots_.empty() || (slots_.size() > 1 && !rb2) || !current_ || phase_ != Phase::Idle) return;
     for (auto& s : slots_)
         if (!s->ready()) return;
     ScreenObj* s = current_;
@@ -510,7 +515,7 @@ void UiManager::checkSlotsReady() {
     // handler right now: they go to retiredSlots_, freed at the next screen.
     for (auto& sl : slots_) retiredSlots_.push_back(std::move(sl));
     slots_.clear();
-    callScript(s, "start_loading_msg");
+    callScript(s, rb2 ? "start_loading" : "start_loading_msg");
 }
 
 Value UiManager::foreachPlayer(const std::vector<Value>& args) {
@@ -1516,6 +1521,35 @@ void UiManager::skipSplashes() {
     gotoScreen(firstScreen_);
 }
 
+// Rock Band 2's button messages: (button_down ($player_num $player
+// $raw_button $action $pad_num)) (system/run/config/macros.dta) [C data];
+// the action from joypad.dta's button_meanings (kPad_X kAction_Confirm,
+// kPad_R1 kAction_Option, kPad_Start kAction_Start, kPad_Select
+// kAction_ViewModify, the d-pad Up / Right / Down / Left, kPad_L2 / R2 page
+// up / down) [C data]; the port's back button is kPad_Tri, its
+// kAction_Cancel (RB2's pad meaning has kPad_Circle) [I]. $player is the
+// player's config (RB2's BandUser) [I].
+std::vector<Value> UiManager::buttonArgs(int button, int player) {
+    int action = 0;
+    switch (button) {
+    case kPad_X: action = 1; break;
+    case kPad_Tri: action = 2; break;
+    case kPad_R1: action = 3; break;
+    case kPad_Start: action = 4; break;
+    case kPad_Select: action = 5; break;
+    case kPad_DUp: action = 6; break;
+    case kPad_DRight: action = 7; break;
+    case kPad_DDown: action = 8; break;
+    case kPad_DLeft: action = 9; break;
+    case kPad_L2: action = 10; break;
+    case kPad_R2: action = 11; break;
+    default: break;
+    }
+    const Value user = interp_.send("game", "get_player_config", {Value::integer(player)}, false);
+    return {Value::integer(player), user.type == Value::Type::Object ? user : Value::integer(player), Value::integer(button), Value::integer(action),
+            Value::integer(player)};
+}
+
 void UiManager::routeButton(int button, int player) {
     if (splash_ >= 0 || !current_ || phase_ != Phase::Idle || !pending_.empty()) {
         if (interp_.logReport)
@@ -1530,7 +1564,7 @@ void UiManager::routeButton(int button, int player) {
     // sort — they no longer collide (gd-game-08 is the special case on the fret;
     // every other host opens the overlay on yellow).
     if (button == kPad_Square && openCustomSongs()) return;
-    const std::vector<Value> args{Value::integer(button), Value::integer(player)};
+    const std::vector<Value> args = buttonArgs(button, player);
     // The ui object, the screen's script, GHScreen's auto back, the focus
     // panel's script, then PanelDir (the focused component, navigation).
     if (!callScript(interp_.findObject("ui"), "button_down", args).isUnhandled()) {
@@ -1608,7 +1642,7 @@ void UiManager::buttonUp(int button, int player) {
     player = std::clamp(player, 0, 3);
     if (held_[size_t(player)].button == button) held_[size_t(player)] = {};
     if (splash_ >= 0 || !current_ || phase_ != Phase::Idle) return;
-    const std::vector<Value> args{Value::integer(button), Value::integer(player)};
+    const std::vector<Value> args = buttonArgs(button, player);
     if (!callScript(current_, "button_up", args).isUnhandled()) return;
     if (PanelObj* fp = current_->focusPanel(); fp && fp->up) {
         callScript(fp, "button_up", args);

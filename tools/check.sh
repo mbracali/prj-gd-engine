@@ -8,8 +8,8 @@
 #   tools/check.sh <game>        game: gd07, 07 or 7 (gd07 and gd08 are wired; others exit 2)
 #                                gd08 (new game): build, a headless boot to the main menu (Start
 #                                pressed on the title screen), the selftest, one song autoplayed
-#                                (--song, 20 s of song time); the quickplay walk is SKIP until
-#                                RB2's menus reach a song
+#                                (--song, 20 s of song time, mix RMS > 0.01); then the quickplay walk (--walktest quickplay:
+#                                title > QUICKPLAY > SOLO > song list > difficulty > a playing song)
 #
 # Environment:
 #   CHECK_ISO=<path>             the disc (default: original_isos/<the game's iso>)
@@ -30,8 +30,7 @@ case "$g" in
   07) iso_default="$root/original_isos/X360 - Guitar Hero World Tour (USA, Europe) (En,Fr,De,Es,It).iso"
       engine="$root/gd-game-07/engine" build="build/devv" target=gd07 ;;
   08) iso_default="$root/original_isos/X360 - Rock Band 2 (USA).iso"
-      engine="$root/gd-game-08/engine" build="build/devv" target=gd08 boot_step=1 song_id=aceofspades selftest_default=150
-      walk_skip="RB2's menus do not reach a song yet (main_solomode_screen: next card)" ;;
+      engine="$root/gd-game-08/engine" build="build/devv" target=gd08 boot_step=1 song_id=aceofspades selftest_default=150 ;;
   *) echo "check: gd$g not wired (only gd07 and gd08 so far)"; exit 2 ;;
 esac
 boot_step="${boot_step:-0}" song_id="${song_id:-}" walk_skip="${walk_skip:-}"
@@ -103,17 +102,22 @@ if [ -n "$song_id" ]; then
   t0=$SECONDS
   P="GD${g}"
   if ! "$root/tools/memguard.sh" check >/dev/null 2>&1; then rc=99; else
-  rm -rf "$logs/save-song"
-  (export "${P}_SCREENSHOT=$logs/song.bmp" "${P}_SCREENSHOT_AT=s20000"
+  rm -rf "$logs/save-song" "$logs/song.f32"
+  (export "${P}_SCREENSHOT=$logs/song.bmp" "${P}_SCREENSHOT_AT=s20000" "${P}_AUDIO_DUMP=$logs/song.f32"
    headless 60 "$logs/song.log" "$logs/save-song" --song "$song_id" --autoplay)
   rc=$?; fi
   sum="$(grep -m1 -o "^$song_id: score [0-9]*, [0-9]*/[0-9]* notes, longest streak [0-9]* (top multiplier [0-9]*x" "$logs/song.log")"
   read -r score hits streak mult < <(echo "$sum" | sed -E 's/.*score ([0-9]+), ([0-9]+)\/[0-9]+ notes, longest streak ([0-9]+) \(top multiplier ([0-9]+)x.*/\1 \2 \3 \4/')
   track="RB track"; grep -q 'using the debug highway' "$logs/song.log" && track="debug highway"
+  # the song's audio: the mixed output (f32 stereo) must not be silent
+  rms="$(python3 -I -c 'import sys,array,math
+d=open(sys.argv[1],"rb").read(); a=array.array("f"); a.frombytes(d[:len(d)//4*4])
+print("%.4f" % math.sqrt(sum(v*v for v in a)/max(1,len(a))))' "$logs/song.f32" 2>/dev/null || echo 0)"
   if [ $rc = 99 ]; then row song FAIL 0 "memguard STOP/low RAM, not run"
   elif [ -z "$sum" ]; then row song FAIL $((SECONDS - t0)) "exit $rc, no song summary, see $logs/song.log"
+  elif ! awk -v r="$rms" 'BEGIN{exit !(r > 0.01)}'; then row song FAIL $((SECONDS - t0)) "$song_id: silent audio (mix RMS $rms)"
   elif [ "${hits:-0}" -gt 0 ] && [ "$streak" = "$hits" ] && [ "${score:-0}" -gt 0 ] && [ "$mult" = 4 ]; then
-    row song PASS $((SECONDS - t0)) "$song_id 20 s: $hits notes in a streak, score $score, 4x, $track"
+    row song PASS $((SECONDS - t0)) "$song_id 20 s: $hits notes in a streak, score $score, 4x, $track, audio RMS $rms"
   else row song FAIL $((SECONDS - t0)) "$song_id: $sum"; fi
 fi
 

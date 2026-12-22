@@ -87,7 +87,8 @@ class PanelObj : public ScriptObject {
 public:
     PanelObj(UiManager& ui, const std::string& name, const std::string& cls);
     UiManager& ui;
-    std::unique_ptr<gfx::UiView> view;
+    // shared: RB2's sub-panels draw from their owner's milo (set_loaded_dir_shared)
+    std::shared_ptr<gfx::UiView> view;
     std::string path;  // the loaded milo
     PanelObj* sharedOwner = nullptr;  // RB2: the panel whose milo this one draws from (set_loaded_dir_shared)
     bool loaded = false, up = false, paused = false, showing = true;

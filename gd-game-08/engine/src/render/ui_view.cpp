@@ -1375,12 +1375,24 @@ void UiView::drawList(MaterialRenderer& r, const scene::Object& o) {
     struct Element {
         bool mesh = false;
         std::string name;
+        const ::DataNode* colors = nullptr;  // RB2: the element's own (colors (normal (normal r g b) ...) (highlight ...) (disabled ...))
     };
     std::vector<Element> elements;
-    if (const ::DataNode* el = style.node->find("element"); el && el->children.size() > 1 && el->children[1].isList())
+    const ::DataNode* elNode = style.node->find("element");
+    const bool rb2Elements = elNode && elNode->children.size() > 1 && elNode->children[1].isList() && elNode->children[1].find("object");
+    if (const ::DataNode* el = elNode; !rb2Elements && el && el->children.size() > 1 && el->children[1].isList())
         for (const ::DataNode& e : el->children[1].children)
             if (e.isList() && e.children.size() > 1 && e.children[0].isText() && e.children[1].isText())
                 elements.push_back({e.children[0].s == "mesh", e.children[1].s});
+    // Rock Band 2's form (ui_objects.dta LIST_TYPES song_select): (element
+    // (<id> (object mesh|text "<name>") (colors ...) (dummy ...)) ...) [C data].
+    if (const ::DataNode* el = style.node->find("element"); el && elements.empty())
+        for (size_t k = 1; k < el->children.size(); ++k) {
+            const ::DataNode& e = el->children[k];
+            const ::DataNode* ob = e.isList() ? e.find("object") : nullptr;
+            if (!ob || ob->children.size() < 3 || !ob->children[1].isText() || !ob->children[2].isText()) continue;
+            elements.push_back({ob->children[1].s == "mesh", ob->children[2].s, e.find("colors")});
+        }
     const ::DataNode* colors = style.node->find("colors");
     const ::DataNode* colorList = colors && colors->children.size() > 1 && colors->children[1].isList() ? &colors->children[1] : nullptr;
     bool vertical = true;
@@ -1452,8 +1464,9 @@ void UiView::drawList(MaterialRenderer& r, const scene::Object& o) {
         for (size_t e = 0; e < elements.size(); ++e) {
             float rgb[3] = {1, 1, 1};
             bool hasRgb = false;
-            if (colorList && e < colorList->children.size()) {
-                const ::DataNode& col = colorList->children[e];
+            const ::DataNode* own = elements[e].colors;
+            if (own || (colorList && e < colorList->children.size())) {
+                const ::DataNode& col = own ? *own : colorList->children[e];
                 const ::DataNode* k = col.find(kind);
                 if (!k) k = col.find("normal");
                 if (k) {
@@ -1467,7 +1480,7 @@ void UiView::drawList(MaterialRenderer& r, const scene::Object& o) {
                 if (it == lr.mats.end() || it->second.empty()) continue;
                 const scene::Mesh* m = res->find<scene::Mesh>(elements[e].name);
                 if (!m) continue;
-                drawMeshAt(r, *m, findMat(*m, it->second), scene::compose(m->trans.local, rowWorld));
+                drawMeshAt(r, *m, findMat(*m, it->second == "*" ? m->mat : it->second), scene::compose(m->trans.local, rowWorld));  // "*": the mesh's own
                 continue;
             }
             auto it = lr.texts.find(elements[e].name);

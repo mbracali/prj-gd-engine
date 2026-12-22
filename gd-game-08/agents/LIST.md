@@ -5,8 +5,8 @@ Mode: **new game**. Base: gd-game-05 (Rock Band 1) engine copied as gd08 (owner:
 | Milestone | What I see in the launcher | Status |
 |---|---|---|
 | M1 Boots | RB2 starts in the launcher, its own logo/title | done (C1) |
-| M2 Main menu | RB2's real menu, fonts, navigable | partly (C1): items + art; framing, focus, submenus next |
-| M3 Song list | every disc song, real name/artist | next |
+| M2 Main menu | RB2's real menu, fonts, navigable | done (C3): camshot framing, focus highlight, submenus on open; mouse not checked by hand |
+| M3 Song list | every disc song, real name/artist | partly (C3): every disc song A-Z with real names, picks and starts the song; artist/album art panel and other sorts not drawn yet |
 | M4 Song plays | audio + highway in time | partly (C2): RB2 track, notes in time, venue; silent (mogg v12 cipher, U-C2-1) |
 | M5 Playable | hit/miss, score, streak, SP | partly (C2): judged and scored, Overdrive; streak/power meters now live in each GemTrackDir (not drawn yet) |
 | M6-M10 | full loop, stage, screens, modes, inputs | later runs |

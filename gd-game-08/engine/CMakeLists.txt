@@ -63,6 +63,8 @@ target_sources(gd08 PRIVATE
   src/game/band.cpp
   src/game/rb_band.cpp
   src/ui/rb_meta.cpp
+  src/ui/rb2_main_panel.cpp
+  src/ui/rb2_song_select.cpp
   src/ui/rb_char_preview.cpp
   src/game/rb_bonus.cpp
   src/audio/vocal_input.cpp
