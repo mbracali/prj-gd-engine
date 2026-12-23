@@ -34,6 +34,7 @@
 #include <SDL3/SDL.h>
 
 #include <algorithm>
+#include <cmath>
 #include <string>
 #include <vector>
 
@@ -173,24 +174,39 @@ private:
     // drop a second press within ~0.7 s; the port keeps every press, as
     // before C15 when the groups ended at frame 0 [I: owner's navigation].
     float framesLeft() const { return 0; }
-    // The main item now framed: the bottom of the focus stack, else the focus.
+    // The main item now framed: the bottom of the focus stack, else the
+    // focus. C17: camshot_<item>.shot's first keyframe is the main menu's
+    // view (the tiger and the logo, as the reference capture of the main
+    // menu) and its last the item's sub-menu (the griffin over the bars, as
+    // the quickplay menu's capture): on the main menu the camera stands at
+    // the group's frame 0; opening the item's sub-menu (push_focus) plays
+    // <item>_in.grp to its end, and Back (pop_focus) plays it back to 0
+    // [I: the group's name, "in", and the two captures; the MainPanel code
+    // is not read].
     void updateItem(bool snap) {
         if (!view) return;
         const std::string at = stack_.empty() ? focus : stack_.front();
         const std::string want = itemOf(at);
         if (!want.empty()) lastItem_ = at;
-        if (want.empty() || want == item_) return;
-        const bool first = item_.empty();
-        item_ = want;
+        if (want.empty()) return;
+        const bool in = !stack_.empty();
+        if (want == item_ && in == in_ && !snap) return;
+        const bool sameItem = want == item_;
+        item_ = want, in_ = in;
         const float end = view->endFrame(group());
-        if (SDL_getenv("GD08_UILOG")) SDL_Log("ui: main_panel frames %s (%s, %.0f frames)", item_.c_str(), group().c_str(), end);
-        // The first framing (entering the menu) starts at its end [I].
-        if (snap || first) ui.animate(this, group(), end, end, 0, kTaskUISeconds);
-        else ui.animate(this, group(), 0, end, end / kFps, kTaskUISeconds);
+        const float to = in ? end : 0.0f;
+        if (SDL_getenv("GD08_UILOG")) SDL_Log("ui: main_panel frames %s (%s, frame %.0f of %.0f)", item_.c_str(), group().c_str(), to, end);
+        if (snap || !sameItem) {
+            ui.animate(this, group(), to, to, 0, kTaskUISeconds);
+        } else {
+            const float from = view->frame(group());
+            ui.animate(this, group(), from, to, std::fabs(to - from) / kFps, kTaskUISeconds);
+        }
     }
 
     std::vector<std::string> stack_;
     std::string item_;
+    bool in_ = false;  // the item's sub-menu is open (C17)
     std::string lastItem_;  // the main item button last framed (C15: kept coming back)
 };
 

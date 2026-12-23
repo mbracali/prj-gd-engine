@@ -400,6 +400,13 @@ bool ComponentObj::handleNative(Interp& in, const std::string& msg, std::vector<
         return true;
     }
     if (msg == "selected_pos") return r = Value::integer(selected), true;
+    // UIList first_showing / {list get display_num} (song_select.dta
+    // refresh_selected_song sizes and moves the scroller from them; C17:
+    // display_num read 0, so the scroller drew at scale 0) [C data: the
+    // BandList record's display_num].
+    if (msg == "first_showing") return r = Value::integer(v ? v->listFirst(name()) : 0), true;
+    if (msg == "get" && argStr(0) == "display_num" && object)
+        if (const auto* l = object->as<scene::UIList>()) return r = Value::integer(l->displayNum), true;
     // RB's colour lists (charcreator.dta skin.lst / color.lst set_colors
     // {$char get skin_color_palette}): one row per colour of the palette
     // (the meta game's palette provider).

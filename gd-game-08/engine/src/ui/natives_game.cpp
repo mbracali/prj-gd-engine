@@ -174,7 +174,9 @@ public:
             if (ready_) in.send("session", "check_ready", {}, false);
             return true;
         }
-        if (msg == "intro_name") return r = Value::string(i_ == 0 ? "PLAYER 1" : "PLAYER " + std::to_string(i_ + 1)), true;
+        // The player with no profile signed in: "Player 1" (the reference
+        // captures' part select, pause and song intro; C17).
+        if (msg == "intro_name") return r = Value::string("Player " + std::to_string(i_ + 1)), true;
         if (msg == "get_gameplay_options") return r = Value::obj(&options_), true;
         return false;
     }

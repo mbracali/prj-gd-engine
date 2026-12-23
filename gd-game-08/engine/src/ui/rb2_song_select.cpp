@@ -181,6 +181,52 @@ private:
 
 constexpr const char* kSortPart = "guitar";
 
+// C17 (Make A Setlist): the quickplay setlist, shared by song_offer_provider
+// (get/set_setlist_mode, its setlist_provider) and meta_performer (set_song
+// adds, next_any_index, revert_song_selection, finalize_setlist,
+// advance_song, is_last_song) as ui/gen/song_select.dta and
+// endgame_helpers.dta use them [C data: the messages]; the setlist's limit
+// and the provider's rows are [I].
+struct Setlist {
+    bool mode = false;
+    std::vector<std::string> songs;
+    int playing = 0;  // the setlist song now played (finalize_setlist: 0, advance_song: +1)
+    static constexpr int kMax = 20;  // [I]
+};
+Setlist& setlist() {
+    static Setlist s;
+    return s;
+}
+
+// The details card's setlist.lst (song_select.dta init_setlist_mode): the
+// songs added so far, by name [I: the list's row labels].
+class SetlistProvider : public ListProvider {
+public:
+    explicit SetlistProvider(UiManager& ui) : ListProvider("setlist_provider", "SetlistProvider"), ui_(ui) {}
+    int numData() override { return int(setlist().songs.size()); }
+    std::string symbol(int i) override { return i >= 0 && i < numData() ? setlist().songs[size_t(i)] : std::string(); }
+    void rows(std::vector<gfx::UiView::ListRow>& out, int sel, int& selRow) override {
+        out.clear();
+        for (const std::string& id : setlist().songs) {
+            gfx::UiView::ListRow r;
+            const SongInfo* s = songById(ui_, id);
+            const std::string n = s ? s->name : id;
+            r.texts["song.lbl"] = n, r.texts["name.lbl"] = n, r.texts["list.lbl"] = n;
+            out.push_back(std::move(r));
+        }
+        selRow = std::clamp(sel, 0, std::max(0, int(out.size()) - 1));
+    }
+    bool handleNative(Interp&, const std::string& msg, std::vector<Value>& args, Value& r) override {
+        r = Value::integer(0);
+        if (msg == "num_data") return r = Value::integer(numData()), true;
+        if (msg == "data_symbol") return r = Value::symbol(symbol(argInt(args, 0))), true;
+        return false;
+    }
+
+private:
+    UiManager& ui_;
+};
+
 class SongOfferProvider : public ListProvider {
 public:
     explicit SongOfferProvider(UiManager& ui) : ListProvider("song_offer_provider", "SongOfferProvider"), ui_(ui) {}
@@ -217,6 +263,11 @@ public:
                 const SongInfo* s = songById(ui_, d.sym);
                 r.texts["song.lbl"] = s ? s->name : d.sym;
                 r.mats["song.mesh"] = "*";
+                // The game icon before the title (C17, the reference's round
+                // "2"): list_song_select_browser.milo's rb2_icon.lbl, a
+                // button_icon label whose text is "d" (rb1_icon.lbl "D");
+                // the disc's songs are Rock Band 2's [C data].
+                r.texts["rb2_icon.lbl"] = "d";
             }
             out.push_back(std::move(r));
         }
@@ -231,14 +282,34 @@ public:
         if (msg == "get" && !args.empty()) {
             const std::string k = argStr(args, 0);
             if (k == "is_leaderboards") return r = Value::integer(leaderboards_ ? 1 : 0), true;
-            return true;  // setlist_provider / group_provider / sort_provider: none [I]
+            if (k == "setlist_provider") {
+                if (!setlistProvider_) {
+                    setlistProvider_ = std::make_unique<SetlistProvider>(ui_);
+                    in.registerObject(setlistProvider_.get());
+                }
+                return r = Value::obj(setlistProvider_.get()), true;
+            }
+            return true;  // group_provider / sort_provider: none [I]
         }
         if (msg == "set" && args.size() > 1) {
             if (argStr(args, 0) == "is_leaderboards") leaderboards_ = args[1].truthy();
             return true;
         }
-        if (msg == "get_setlist_mode" || msg == "are_headers_selectable") return true;
-        if (msg == "set_setlist_mode" || msg == "set_remote_highlight" || msg == "play_preview" || msg == "unload" || msg == "set_sort" ||
+        if (msg == "get_setlist_mode") return r = Value::integer(setlist().mode ? 1 : 0), true;
+        if (msg == "are_headers_selectable") return true;
+        if (msg == "set_setlist_mode") {
+            const bool on = !args.empty() && args[0].truthy();
+            if (on != setlist().mode) {
+                // Off keeps the songs: loading.dta turns the mode off as the
+                // setlist starts playing (reset_songs clears it).
+                setlist().mode = on;
+                built_ = false;
+                build();
+            }
+            if (SDL_getenv("GD08_UILOG")) SDL_Log("ui: song_offer_provider setlist mode %s", on ? "on" : "off");
+            return true;
+        }
+        if (msg == "set_remote_highlight" || msg == "play_preview" || msg == "unload" || msg == "set_sort" ||
             msg == "next_sort")
             return true;
         if (msg == "num_data") return r = Value::integer(int(rows_.size())), true;
@@ -269,6 +340,19 @@ public:
             }
             return r = Value::symbol(d && d->song() ? d->sym : std::string()), true;
         }
+        // A heading chosen in setlist mode adds its songs (song_select.dta
+        // SELECT_MSG: the count added; all of them plays the setlist) (C17).
+        if (msg == "select_header") {
+            int added = 0;
+            for (size_t i = size_t(std::max(0, ix)) + 1; i < rows_.size() && !rows_[i].header; ++i) {
+                if (!rows_[i].song()) continue;
+                if (int(setlist().songs.size()) >= Setlist::kMax) return r = Value::integer(added ? added : -1), true;
+                in.send("meta_performer", "set_song", {Value::symbol(rows_[i].sym)}, false);
+                ++added;
+            }
+            if (added) in.send("meta_performer", "finalize_setlist", {}, false);
+            return r = Value::integer(added), true;
+        }
         if (msg == "get_header_song_count" || msg == "get_header_disc_song_count") return r = Value::integer(headerCount(ix)), true;
         if (msg == "get_header_download_song_count") return true;
         if (msg == "current_sort") return r = Value::symbol("by_difficulty"), true;
@@ -285,6 +369,8 @@ public:
         }
         if (msg == "init_highlight") {
             // The first row the cursor can take: (Random Song) [I: the reference capture].
+            // C17: adding songs to a setlist keeps the cursor where it was [I].
+            if (setlist().mode && !setlist().songs.empty() && highlighted_ > 1 && highlighted_ < int(rows_.size())) return true;
             highlighted_ = 0;
             while (highlighted_ < int(rows_.size()) && rows_[size_t(highlighted_)].header) ++highlighted_;
             return true;
@@ -315,7 +401,8 @@ private:
             return k;
         };
         // The function rows first [I: the reference capture's order].
-        for (const char* f : {"random_song", "make_a_setlist"}) {
+        // In setlist mode (Make A Setlist chosen) the second is (Play Setlist) (C17) [I].
+        for (const char* f : {"random_song", setlist().mode ? "play_setlist" : "make_a_setlist"}) {
             Row x{false, f};
             x.function = true;
             rows_.push_back(x);
@@ -373,6 +460,7 @@ private:
     std::vector<Row> rows_;
     int highlighted_ = 0;
     std::vector<std::unique_ptr<SongOfferObj>> offers_;
+    std::unique_ptr<SetlistProvider> setlistProvider_;
 };
 
 // meta_performer (RB2's MetaPerformer): the quickplay song the list chose.
@@ -381,29 +469,73 @@ public:
     explicit MetaPerformerObj(UiManager& ui) : ScriptObject("meta_performer", "MetaPerformer"), ui_(ui) {}
     bool handleNative(Interp&, const std::string& msg, std::vector<Value>& args, Value& r) override {
         r = Value::integer(0);
+        Setlist& sl = setlist();
         if (msg == "set_song" || msg == "set_any_song") {
-            if (msg == "set_song" && !args.empty()) ui_.session().song = argStr(args, 0), completed_ = false;
+            // set_any_song: song_select.dta try_save_song's call in setlist mode.
+            if (!args.empty() && (msg == "set_song" || sl.mode)) {
+                const std::string id = argStr(args, 0);
+                ui_.session().song = id, completed_ = false;
+                // C17: in setlist mode the song joins the setlist; else it is the one song.
+                if (sl.mode) {
+                    if (int(sl.songs.size()) < Setlist::kMax) sl.songs.push_back(id);
+                } else {
+                    sl.songs = {id};
+                }
+                sl.playing = 0;
+                if (SDL_getenv("GD08_UILOG")) SDL_Log("ui: meta_performer set_song %s (%d in the setlist)", id.c_str(), int(sl.songs.size()));
+            }
             return true;
         }
         if (msg == "song") return r = Value::symbol(ui_.session().song), true;
-        // The quickplay setlist: the one song chosen [I].
-        if (msg == "num_songs") return r = Value::integer(ui_.session().song.empty() ? 0 : 1), true;
-        if (msg == "songs") return r = Value::list({Value::symbol(ui_.session().song)}), true;
-        if (msg == "previous_song_selection") return r = Value::integer(-1), true;
-        if (msg == "next_any_index") return true;  // 0: no setlist [I]
+        // The quickplay setlist: the songs chosen (one outside setlist mode).
+        if (msg == "num_songs") return r = Value::integer(sl.songs.empty() ? (ui_.session().song.empty() ? 0 : 1) : int(sl.songs.size())), true;
+        if (msg == "songs") {
+            std::vector<Value> v;
+            for (const std::string& id : sl.songs) v.push_back(Value::symbol(id));
+            if (v.empty()) v.push_back(Value::symbol(ui_.session().song));
+            return r = Value::list(v), true;
+        }
+        // The last song added (Back in setlist mode takes it off), -1 for none.
+        if (msg == "previous_song_selection") return r = Value::integer(sl.mode && !sl.songs.empty() ? int(sl.songs.size()) - 1 : -1), true;
+        // Setlist mode: the next free slot, -1 when full; else 0 (no setlist) [I].
+        if (msg == "next_any_index") return r = Value::integer(!sl.mode ? 0 : int(sl.songs.size()) < Setlist::kMax ? int(sl.songs.size()) : -1), true;
         if (msg == "song_select_user") return true;  // none: the leader is local [I]
-        if (msg == "reset_songs" || msg == "finalize_setlist" || msg == "set_song_select_sync" || msg == "sync_now") return true;
+        if (msg == "reset_songs") return sl.songs.clear(), sl.playing = 0, completed_ = false, true;
+        if (msg == "finalize_setlist") {
+            sl.playing = 0, completed_ = false;
+            if (!sl.songs.empty()) ui_.session().song = sl.songs.front();
+            if (SDL_getenv("GD08_UILOG")) SDL_Log("ui: meta_performer finalize_setlist: %d songs, first %s", int(sl.songs.size()), ui_.session().song.c_str());
+            return true;
+        }
+        if (msg == "set_song_select_sync" || msg == "sync_now") return true;
+        // endgame_advance_screen: is_last_song is asked for the song just
+        // played, then advance_song moves to the next (C17).
+        if (msg == "is_last_song") return r = Value::integer(sl.playing + 1 >= int(sl.songs.size()) ? 1 : 0), true;
+        if (msg == "is_first_song") return r = Value::integer(sl.playing == 0 ? 1 : 0), true;
+        if (msg == "advance_song") {
+            if (sl.playing + 1 < int(sl.songs.size())) {
+                ++sl.playing;
+                ui_.session().song = sl.songs[size_t(sl.playing)];
+                completed_ = false;
+                if (SDL_getenv("GD08_UILOG")) SDL_Log("ui: meta_performer advance_song: %s (%d of %d)", ui_.session().song.c_str(), sl.playing + 1, int(sl.songs.size()));
+            }
+            return true;
+        }
+        if (msg == "revert_song_selection") {
+            if (sl.mode && !sl.songs.empty()) sl.songs.pop_back();
+            return completed_ = false, true;
+        }
         // Card C8: the one-song setlist is its first and last song (modes.dta
         // endgame_screen: is_last_song -> coop_endgame_screen, else
         // nextsong_screen) and, once played, complete; the song just played
         // is the completed one (endgame_helpers.dta set_results heading) [I].
-        if (msg == "is_last_song" || msg == "is_first_song" || msg == "has_sync_permission") return r = Value::integer(1), true;
+        if (msg == "has_sync_permission") return r = Value::integer(1), true;
         if (msg == "complete_song") return completed_ = true, true;
         if (msg == "is_set_complete") return r = Value::integer(completed_ ? 1 : 0), true;
         if (msg == "num_completed") return r = Value::integer(completed_ ? 1 : 0), true;
         if (msg == "completed_song") return r = Value::symbol(ui_.session().song), true;
-        if (msg == "restart" || msg == "revert_song_selection") return completed_ = false, true;
-        if (msg == "advance_song" || msg == "advance_song_select_user") return true;
+        if (msg == "restart") return completed_ = false, true;
+        if (msg == "advance_song_select_user") return true;
         // No part forced (seldiff.dta limit_track), no lowest difficulty [I].
         if (msg == "required_part") return r = Value::symbol(""), true;
         if (msg == "min_difficulty_select") return true;

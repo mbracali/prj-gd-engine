@@ -1331,6 +1331,7 @@ bool App::loadSong(const SongInfo& info, int difficulty, bool autoplay, float ba
         // Additive songs: a foreign song's chart (its guitar part) comes from
         // its own game's gd-engine-core reader, not Rock Band's songs archive.
         song_ = std::make_unique<Song>(info.foreign() ? loadForeignChart(foreignLib_, info) : loadChart(*data_, info, rules_));
+        if (venue_) song_->useVideoVenueTrack(venues::isVideo(venue_->name()));
         difficulty_ = std::clamp(difficulty, 0, kDifficultyCount - 1);
         // Without the menus: GD08_MODE (with the menus gameLoad set the mode).
         if (!ui_) {
@@ -3752,6 +3753,8 @@ bool App::loadVenue(const std::string& venue, VenueVariant variant) {
         return false;
     }
     venuePath_ = path;
+    // RB2's music-video venues cut on the MV VENUE track (Song::useVideoVenueTrack).
+    if (song_) song_->useVideoVenueTrack(venues::isVideo(venue));
     applyEnhancedLook();  // the director's shake, the venue extras
     if (const scene::LightPreset* p = world_->firstPreset()) world_->applyPreset(*p, 0);
     if (song_ && info_) startBand(*info_, *song_);
@@ -5814,14 +5817,18 @@ void App::drawFpsCounter() {
         fpsWindowNs_ = now, fpsFrames_ = 0;
     }
     if (legacy) fps_ = fpsEma_;
-    if (!fpsCounter_ || !ui_ || ui_->headless()) return;
+    // Not in captures (GD08_SHOTS / GD08_WALK_SHOTS / GD08_SCREENSHOT_AT):
+    // they are compared with the original's screens (card C17).
+    static const bool capturing = SDL_getenv("GD08_SHOTS") || SDL_getenv("GD08_WALK_SHOTS") || SDL_getenv("GD08_SCREENSHOT_AT") || SDL_getenv("GD08_SCREENSHOT");
+    if (!fpsCounter_ || !ui_ || ui_->headless() || capturing) return;
     char buf[32];
     std::snprintf(buf, sizeof buf, "%d FPS", int(std::lround(fps_)));
     canvas_.flush();
     ui::ScreenText& t = ui_->screenText();
     t.begin(canvas_.renderer());
-    t.draw(canvas_.renderer().materials(), "helveticablack.font", buf, 25, 697, 22, {0, 0, 0, 0.6f}, 0x41);
-    t.draw(canvas_.renderer().materials(), "helveticablack.font", buf, 23, 695, 22, {0.2f, 1, 0.3f, 1}, 0x41);
+    // The top-left corner: at the bottom it covered the help bar's BACK (C17).
+    t.draw(canvas_.renderer().materials(), "helveticablack.font", buf, 25, 31, 22, {0, 0, 0, 0.6f}, 0x41);
+    t.draw(canvas_.renderer().materials(), "helveticablack.font", buf, 23, 29, 22, {0.2f, 1, 0.3f, 1}, 0x41);
 }
 
 // The backdrop: the second venue (venues::names()[1], small1) with the band

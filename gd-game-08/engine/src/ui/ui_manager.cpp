@@ -649,7 +649,14 @@ void UiManager::pushScreen(const std::string& name) {
 // entered again), and with a screen named that is not it, the UI goes on
 // from it to that one (its panels the named screen does not hold exit).
 void UiManager::popScreen(const std::string& name) {
-    if (stack_.empty()) return;
+    // Nothing pushed: a pop to a named screen goes there (C17: endgame.dta
+    // nextsong_screen's {ui pop_screen nextstats_screen} between a
+    // setlist's songs stopped the flow) [I: the original's PopScreen with
+    // an empty stack is not read].
+    if (stack_.empty()) {
+        if (!name.empty() && screen(name)) gotoScreen(name);
+        return;
+    }
     ScreenObj* s = stack_.back();
     stack_.pop_back();
     ScreenObj* target = name.empty() ? nullptr : screen(name);

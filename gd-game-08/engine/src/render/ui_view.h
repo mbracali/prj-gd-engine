@@ -200,6 +200,11 @@ public:
         auto it = lists_.find(component);
         return it == lists_.end() || it->second.rows.empty() ? -1 : it->second.selected;
     }
+    // The list's first row shown (UIList first_showing; C17's scroller), 0 without rows.
+    int listFirst(const std::string& component) const {
+        auto it = lists_.find(component);
+        return it == lists_.end() ? 0 : it->second.first;
+    }
     // A BandTextEntry: the entered text and the character being picked.
     void setTextEntry(const std::string& component, const std::string& entered, const std::string& picking, bool done);
 
@@ -394,6 +399,10 @@ private:
     std::unique_ptr<UiCloth> cloth_;
     std::map<std::string, float> selectProgress_;
     bool clothChecked_ = false;
+    // C17: the panel directory's own transform (RndDir rev 10), what its
+    // components parented to the directory hang from.
+    bool hasPanelDirXfm_ = false;
+    scene::Xfm panelDirXfm_;
     double clothLastMs_ = -1;
     // The cloth mesh's screen bounds (1280 x 720 units) last frame: where
     // the texture's hits go (the list's rows under the mouse) [I].

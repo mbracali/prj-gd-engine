@@ -1834,6 +1834,12 @@ public:
             return true;
         }
         if (msg == "create_test_event" || msg == "cheat_win_event") return true;
+        // RB2 loading.dta: {tour loading_screen}, the tour event's loading
+        // photo; "" outside a tour event (quickplay), so the loading screen
+        // takes its tip or a random photo (C17: unhandled, the loading
+        // screen asked for the milo "kdataunhandled" and drew nothing over
+        // its bar) [I: the tour's own photo is not wired].
+        if (msg == "loading_screen" && !m_.event) return r = Value::string(""), true;
         return false;
     }
     ScriptObject* hintObj_ = nullptr;

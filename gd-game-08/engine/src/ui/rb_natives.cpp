@@ -353,7 +353,113 @@ private:
 
 }  // namespace
 
+namespace {
+// modifier_mgr (ui/gen/modifiers_screen.dta, config/modifiers.dta): the
+// Modify Game list's provider and the modifiers' state (C17). Rows
+// (resource/list_modifiers.milo, ui_objects.dta's "modifier" list type):
+// first the unlock-code entry (entermodifier.lbl, modifier_enter_entry_name),
+// then each modifier of config/modifiers.dta marked unlocked, in its order:
+// name.lbl <mod>, description.lbl <mod>_desc, its check_bg.mesh and
+// active.lbl "X" when on [C data]. The reference capture: (ENTER UNLOCK
+// CODE), NO FAIL MODE, BREAKNECK SPEED. A modifier's (disables (features))
+// turn those features off while it is on [C data]; the code-unlocked ones
+// (no codes in the port) are not listed [I].
+class ModifierMgr : public ListProvider {
+public:
+    explicit ModifierMgr(UiManager& ui) : ListProvider("modifier_mgr", "ModifierMgr"), ui_(ui) {}
+    void initData() override { build(); }
+    int numData() override { return build(), int(data_.size()); }
+    std::string symbol(int i) override { return build(), i >= 0 && i < int(data_.size()) ? data_[size_t(i)] : std::string(); }
+    void rows(std::vector<gfx::UiView::ListRow>& out, int sel, int& selRow) override {
+        build();
+        out.clear();
+        for (size_t i = 0; i < data_.size(); ++i) {
+            gfx::UiView::ListRow r;
+            if (i == 0) {
+                r.texts["entermodifier.lbl"] = ui_.localize("modifier_enter_entry_name");
+            } else {
+                r.texts["name.lbl"] = ui_.localize(data_[i]);
+                r.texts["description.lbl"] = ui_.localize(data_[i] + "_desc");
+                r.mats["check_bg.mesh"] = "*";
+                if (active_.count(data_[i])) r.texts["active.lbl"] = "X";
+            }
+            out.push_back(std::move(r));
+        }
+        selRow = sel;
+    }
+    bool handleNative(Interp&, const std::string& msg, std::vector<Value>& args, Value& r) override {
+        build();
+        r = Value::integer(0);
+        const std::string m = strArg(args, 0);
+        if (msg == "is_modifier_unlocked") return r = Value::integer(unlocked(m) ? 1 : 0), true;
+        if (msg == "is_modifier_active") return r = Value::integer(active_.count(m) ? 1 : 0), true;
+        if (msg == "activate_modifier") return active_.insert(m), true;
+        if (msg == "deactivate_modifier") return active_.erase(m), true;
+        if (msg == "does_disable_features") return r = Value::integer(disables(m).empty() ? 0 : 1), true;
+        if (msg == "is_feature_enabled") {
+            for (const std::string& a : active_)
+                for (const std::string& f : disables(a))
+                    if (f == m) return true;
+            return r = Value::integer(1), true;
+        }
+        if (msg == "num_data") return r = Value::integer(numData()), true;
+        return false;
+    }
+
+private:
+    // band.dta's (modifiers #include modifiers.dta): (features ...) (modifiers (mod_nofail ...) ...).
+    const DataNode* list() const {
+        const DataNode* top = ui_.bootTree() ? ui_.bootTree()->find("modifiers") : nullptr;
+        const DataNode* inner = top ? top->find("modifiers") : nullptr;
+        return inner ? inner : top;
+    }
+    const DataNode* entry(const std::string& m) const {
+        const DataNode* mods = list();
+        return mods && !m.empty() ? mods->find(m) : nullptr;
+    }
+    bool unlocked(const std::string& m) const {
+        const DataNode* e = entry(m);
+        if (!e) return false;
+        for (const DataNode& c : e->children)
+            if (c.isText() && c.s == "unlocked") return true;
+        return false;
+    }
+    std::vector<std::string> disables(const std::string& m) const {
+        std::vector<std::string> out;
+        if (const DataNode* e = entry(m))
+            if (const DataNode* d = e->find("disables"))
+                for (size_t i = 1; i < d->children.size(); ++i) {
+                    const DataNode& c = d->children[i];
+                    if (c.isText()) out.push_back(c.s);
+                    else if (c.isList())
+                        for (const DataNode& f : c.children)
+                            if (f.isText()) out.push_back(f.s);
+                }
+        return out;
+    }
+    void build() {
+        if (!data_.empty()) return;
+        data_.push_back("enter_modifier");
+        const DataNode* mods = list();
+        if (mods)
+            for (size_t i = 1; i < mods->children.size(); ++i) {
+                const DataNode& c = mods->children[i];
+                if (c.isList() && !c.children.empty() && c.children[0].isText() && unlocked(c.children[0].s)) data_.push_back(c.children[0].s);
+            }
+        if (SDL_getenv("GD08_UILOG")) SDL_Log("ui: modifier_mgr: %d rows (%s)", int(data_.size()), mods ? "config modifiers" : "no config modifiers");
+    }
+    UiManager& ui_;
+    std::vector<std::string> data_;
+    std::set<std::string> active_;
+};
+}  // namespace
+
 void installRbNatives(UiManager& ui, Interp& in, std::vector<std::unique_ptr<ScriptObject>>& owned) {
+    {
+        auto mm = std::make_unique<ModifierMgr>(ui);
+        in.registerObject(mm.get());
+        owned.push_back(std::move(mm));
+    }
     auto add = [&](std::unique_ptr<RbHost> o) -> RbHost* {
         RbHost* raw = o.get();
         in.registerObject(raw);
@@ -957,17 +1063,58 @@ void installRbNatives(UiManager& ui, Interp& in, std::vector<std::unique_ptr<Scr
     // values where each tier starts are not in the data: the published RB2
     // ones [I]; num_rank_tiers 6 so the card's five buttons are the ones lit
     // [I: the card has diff_<part>1..5 only].
-    songMgr->on("rank_tier", [](std::vector<Value>& a) {
+    // C17: the tiers by count, as SongMgr cuts them (RB 0x82434020, see
+    // RbSongProvider::tierTops above) [C]: the instrument's ranked disc
+    // songs (not tutorials, not unlockable) sorted by rank and cut into
+    // band.dta's song_groupings rank tiers (seven) by count, the remainder
+    // to the last tiers; a song's tier is the first whose top rank is at
+    // least its own. Guitar: tops 144 193 246 300 353 405 505, so WARMUP is
+    // the guitar ranks up to 144 (the reference's "(11 SONGS)" counts one
+    // song fewer: see CHANGES C17). GD08_RANKTIER_LEGACY=1: the published
+    // rank starts.
+    songMgr->on("rank_tier", [&ui](std::vector<Value>& a) {
         static const std::map<std::string, std::array<int, 6>> kStarts = {
             {"guitar", {139, 176, 221, 267, 333, 409}}, {"bass", {135, 181, 228, 293, 364, 436}},
             {"drum", {124, 151, 178, 242, 345, 448}},   {"vocals", {132, 175, 218, 279, 353, 427}},
             {"band", {163, 215, 243, 267, 292, 345}}};
         const int rank = !a.empty() && a[0].isNumber() ? a[0].integerValue() : 0;
-        auto it = kStarts.find(strArg(a, 1));
-        int tier = 0;
-        if (it != kStarts.end())
-            for (int s : it->second) tier += rank >= s ? 1 : 0;
-        return Value::integer(rank > 0 ? tier : 0);
+        const std::string part = strArg(a, 1);
+        if (rank <= 0) return Value::integer(0);
+        if (SDL_getenv("GD08_RANKTIER_LEGACY")) {
+            auto it = kStarts.find(part);
+            int tier = 0;
+            if (it != kStarts.end())
+                for (int st : it->second) tier += rank >= st ? 1 : 0;
+            return Value::integer(tier);
+        }
+        static std::map<std::string, std::vector<int>> tops;
+        auto& t = tops[part];
+        if (t.empty()) {
+            const DataNode* g = ui.bootTree() ? ui.bootTree()->find("song_groupings") : nullptr;
+            const DataNode* r = g ? g->find("rank") : nullptr;
+            const int numTiers = r ? int(r->children.size()) - 1 : 7;
+            std::vector<int> ranks;
+            for (const SongInfo& s : ui.host().songs())
+                if (!s.tutorial && !s.unlockable && !s.foreign() && s.rank.count(part)) ranks.push_back(s.rank.at(part));
+            std::sort(ranks.begin(), ranks.end());
+            const int n = int(ranks.size());
+            if (numTiers > 0 && n > 0) {
+                const int q = n / numTiers, rem = n % numTiers;
+                int start = 0;
+                for (int i = 0; i < numTiers; ++i) {
+                    start += q + (i >= numTiers - rem ? 1 : 0);
+                    t.push_back(ranks[size_t(std::clamp(start - 1, 0, n - 1))]);
+                }
+            }
+            if (SDL_getenv("GD08_UILOG")) {
+                std::string l;
+                for (int x : t) l += " " + std::to_string(x);
+                SDL_Log("ui: song_mgr rank tiers %s (%d songs):%s", part.c_str(), n, l.c_str());
+            }
+        }
+        for (size_t i = 0; i < t.size(); ++i)
+            if (rank <= t[i]) return Value::integer(int(i));
+        return Value::integer(t.empty() ? 0 : int(t.size()) - 1);
     });
     songMgr->on("num_rank_tiers", [](std::vector<Value>&) { return Value::integer(6); });
     songMgr->on("rank_tier_token", [](std::vector<Value>& a) {
