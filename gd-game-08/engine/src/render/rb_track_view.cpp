@@ -62,6 +62,87 @@ void RbTrackView::load(const GameData& data, scene::MiloLibrary& library, const 
     } catch (const std::exception& e) {
         SDL_Log("RB track: track_shared.milo: %s", e.what());
     }
+    if (SDL_getenv("GD08_TRACKDUMP")) {  // development aid (card C16): the track milo's meshes, materials, undecoded objects
+        std::function<void(const scene::Directory&, const std::string&)> dump = [&](const scene::Directory& d, const std::string& path) {
+            for (const auto& o : d.objects) {
+                if (const auto* m = o->as<scene::Mesh>()) {
+                    const scene::Mat* mt = m->dir ? m->dir->resolve<scene::Mat>(m->mat) : nullptr;
+                    const scene::Trans* t = gfx::transOf(o.get());
+                    float lo[3] = {1e9f, 1e9f, 1e9f}, hi[3] = {-1e9f, -1e9f, -1e9f}, alo = 1e9f, ahi = -1e9f;
+                    for (const auto& v : m->verts)
+                        for (int k = 0; k < 3; ++k) lo[k] = std::min(lo[k], v.pos[k]), hi[k] = std::max(hi[k], v.pos[k]), alo = std::min(alo, v.color[3]), ahi = std::max(ahi, v.color[3]);
+                    SDL_Log("TRACKDUMP %s/%s bbox %.1f %.1f %.1f .. %.1f %.1f %.1f vcol alpha %.2f..%.2f wpos %.1f %.1f %.1f", path.c_str(), o->name.c_str(), double(lo[0]), double(lo[1]),
+                            double(lo[2]), double(hi[0]), double(hi[1]), double(hi[2]), double(alo), double(ahi), double(pose_.world(m).pos[0]), double(pose_.world(m).pos[1]),
+                            double(pose_.world(m).pos[2]));
+                    SDL_Log("TRACKDUMP %s/%s mesh mat %s showing %d parent %s verts %d | %s", path.c_str(), o->name.c_str(), m->mat.c_str(), int(m->draw.showing),
+                            t ? t->parent.c_str() : "-", int(m->verts.size()),
+                            mt ? (std::string("blend ") + std::to_string(mt->blend) + " col " + std::to_string(mt->color[0]) + "," + std::to_string(mt->color[1]) + "," +
+                                  std::to_string(mt->color[2]) + "," + std::to_string(mt->color[3]) + " tex " + mt->diffuseTex + " texgen " + std::to_string(mt->texGen) +
+                                  " zmode " + std::to_string(mt->zMode) + " next " + mt->nextPass + " emis " + mt->emissiveMap + " env " + mt->environMap +
+                                  " useenv " + std::to_string(mt->useEnviron) + " prelit " + std::to_string(mt->prelit))
+                                     .c_str()
+                               : "no mat");
+                } else if (const auto* g = o->as<scene::Group>()) {
+                    std::string l;
+                    for (const auto& n : g->objects) l += " " + n;
+                    SDL_Log("TRACKDUMP %s/%s group showing %d:%s", path.c_str(), o->name.c_str(), int(g->draw.showing), l.c_str());
+                } else if (const auto* mt = o->as<scene::Mat>()) {
+                    SDL_Log("TRACKDUMP %s/%s mat blend %d col %.2f %.2f %.2f %.2f tex %s texgen %d zmode %d next %s emis %s useenv %d prelit %d alphacut %d thr %d stencil %d",
+                            path.c_str(), o->name.c_str(), mt->blend, double(mt->color[0]), double(mt->color[1]), double(mt->color[2]), double(mt->color[3]),
+                            mt->diffuseTex.c_str(), mt->texGen, mt->zMode, mt->nextPass.c_str(), mt->emissiveMap.c_str(), int(mt->useEnviron), int(mt->prelit),
+                            int(mt->alphaCut), mt->alphaThreshold, mt->stencilMode);
+                } else if (const auto* ma = o->as<scene::MatAnim>()) {
+                    std::string l;
+                    for (const auto& k : ma->texKeys) l += " tex(" + k.tex + " @" + std::to_string(k.frame) + ")";
+                    for (const auto& k : ma->colorKeys)
+                        l += " c(" + std::to_string(k.v[0]) + "," + std::to_string(k.v[1]) + "," + std::to_string(k.v[2]) + "," + std::to_string(k.v[3]) + " @" +
+                             std::to_string(k.frame) + ")";
+                    for (const auto& k : ma->alphaKeys) l += " a(" + std::to_string(k.v[0]) + " @" + std::to_string(k.frame) + ")";
+                    for (const auto& k : ma->transKeys) l += " t(" + std::to_string(k.v[0]) + "," + std::to_string(k.v[1]) + " @" + std::to_string(k.frame) + ")";
+                    SDL_Log("TRACKDUMP %s/%s mnm mat %s:%s", path.c_str(), o->name.c_str(), ma->mat.c_str(), l.c_str());
+                } else if (const auto* af = o->as<scene::AnimFilter>()) {
+                    SDL_Log("TRACKDUMP %s/%s filt anim %s scale %.3f offset %.3f range %.3f..%.3f type %d period %.3f", path.c_str(), o->name.c_str(), af->anim.c_str(),
+                            double(af->scale), double(af->offset), double(af->start), double(af->end), af->type, double(af->period));
+                } else if (o->cls == "PropAnim" || o->cls == "EventTrigger") {
+                    const auto* t = o->as<scene::EventTrigger>();
+                    std::string l;
+                    if (!t) {
+                        std::vector<rbprop::KeySet> sets;
+                        rbprop::parse(o->record, sets);
+                        for (const auto& k : sets) {
+                            l += " [" + k.target + "." + k.prop + (k.sub.empty() ? "" : "." + k.sub) + " t" + std::to_string(k.type) + ":";
+                            for (const auto& key : k.keys)
+                                l += " " + (key.name.empty() ? std::to_string(key.v[0]) + (k.type == 1 ? "," + std::to_string(key.v[1]) + "," + std::to_string(key.v[2]) + "," + std::to_string(key.v[3]) : "") : key.name) +
+                                     "@" + std::to_string(key.frame);
+                            l += "]";
+                        }
+                    }
+                    if (t) {
+                        for (const auto& a : t->anims)
+                            l += " anim:" + a.anim + (a.enable ? "[" + std::to_string(a.start) + ".." + std::to_string(a.end) + " " + a.type + " p" + std::to_string(a.period) + "]" : "") +
+                                 (a.delay > 0 ? "+" + std::to_string(a.delay) : "");
+                        for (const auto& x : t->shows) l += " show:" + x;
+                        for (const auto& [x, dl] : t->hideDelays) l += " hide:" + x;
+                    }
+                    SDL_Log("TRACKDUMP %s/%s %s%s", path.c_str(), o->name.c_str(), o->cls.c_str(), l.c_str());
+                } else if (const auto* w = o->as<scene::TrackWidget>()) {
+                    std::string l;
+                    for (const auto& n : w->meshes) l += " " + n;
+                    SDL_Log("TRACKDUMP %s/%s widget env %s base %.2f multi %d rot %d:%s", path.c_str(), o->name.c_str(), w->environment.c_str(), double(w->baseLength),
+                            int(w->multiMesh), int(w->allowRotation), l.c_str());
+                } else if (!o->error.empty()) {
+                    SDL_Log("TRACKDUMP %s/%s %s undecoded: %s", path.c_str(), o->name.c_str(), o->cls.c_str(), o->error.c_str());
+                    std::string hex;
+                    char b[4];
+                    for (size_t i = 0; i < o->record.size() && i < 4000; ++i) std::snprintf(b, sizeof b, "%02x", o->record[i]), hex += b;
+                    SDL_Log("TRACKHEX %s %d %s", o->name.c_str(), int(o->record.size()), hex.c_str());
+                }
+            }
+            for (const auto& [o2, sd] : d.subdirs)
+                if (sd) dump(*sd, path + "/" + o2);
+        };
+        dump(track->root(), part);
+    }
     const scene::TrackDirData& td = self->track;
     yPerSecond_ = td.yPerSecond > 0 ? td.yPerSecond : 60;
     bottomY_ = td.bottomY, topY_ = td.topY > td.bottomY ? td.topY : 120;
@@ -867,6 +948,18 @@ void RbTrackView::meterEvents(float nowMs) {
         }
     }
     MeterSeen& w = meterSeen_;
+    // The warning track (card C16): under the crowd's bad_level (0.33,
+    // config/scoring.dta crowd) the track turns red, indv_player_warning.trig
+    // (warning_track_emissive.anim); back over it, indv_player_warning_off.trig
+    // [C data: the triggers and anim; I: the level RB's native code tests,
+    // from the captures: red at ratings 0.02 / 0.16 / 0.31, black at 0.5].
+    if (m.rating >= 0) {
+        const int warn = m.rating < 0.33f ? 1 : 0;
+        if (warn != w.warning) {
+            if (warn || w.warning >= 0) fxTrigger(trackFx_, warn ? "indv_player_warning.trig" : "indv_player_warning_off.trig", nowMs);
+            w.warning = warn;
+        }
+    }
     if (powerFx_.dir) {
         const scene::Object* extend = powerFx_.dir->get("extend_anim.grp");
         if (w.energy >= 0 && m.energy - w.energy > 0.1f && !m.deploying) fxTrigger(powerFx_, "spotlight_phrase_success.trig", nowMs);
@@ -882,10 +975,18 @@ void RbTrackView::meterEvents(float nowMs) {
     }
     if (streakFx_.dir) {
         const int mult = std::max(1, m.streakMultiplier), total = std::max(1, m.totalMultiplier);
-        if (w.mult > 1 && mult < w.mult) fxTrigger(streakFx_, "end_streak.trig", nowMs);
-        // on_build_streak's super streak: over the meter's max_multiplier,
-        // 4 (streak_meter.dta) [C data].
-        if (mult != w.mult && mult > 4) fxTrigger(streakFx_, "show_blue.trig", nowMs);
+        // on_break_streak: broken_glow.trig, hide_blue.trig (streak_meter.dta) [C data].
+        if (w.mult > 1 && mult < w.mult) {
+            fxTrigger(streakFx_, "end_streak.trig", nowMs);
+            fxTrigger(streakFx_, "broken_glow.trig", nowMs);
+            fxTrigger(streakFx_, "hide_blue.trig", nowMs);
+        }
+        // on_build_streak's super streak: show_blue.trig once the streak
+        // multiplier reaches the part's max (guitar 4x, bass 6x) [C data:
+        // the script; card C16: the original's tag is blue at 4x on the
+        // guitar without Overdrive (xref play guitar_019959); before, only
+        // over 4 (the bass) turned it blue].
+        if (mult != w.mult && mult >= std::max(2, m.maxMultiplier)) fxTrigger(streakFx_, "show_blue.trig", nowMs);
         w.mult = mult;
         if (total != w.total) {
             const scene::Object* mm = streakFx_.dir->get("multi-meter_anim.tnm");
@@ -1238,7 +1339,11 @@ void RbTrackView::drawWidget(gfx::MaterialRenderer& mr, gfx::SceneCache& cache, 
     }
     for (const std::string& n : w->meshes) {
         const scene::Mesh* m = w->dir->resolve<scene::Mesh>(n);
-        if (!m || !pose_.showing(m)) continue;
+        // A widget draws its meshes as templates: their own showing flag is
+        // not the widget's (card C16: gem_red.wid's prism_glow_red.mesh is
+        // stored hidden, and the red gems drew without their glowing line;
+        // the original's red gems have it [captures]). A pose hide stays.
+        if (!m || (!pose_.showing(m) && m->draw.showing)) continue;
         scene::Xfm x0;
         if (w->allowRotation) x0.rot = pose_.local(m).rot;
         x0 = scene::compose(x0, inst);
@@ -1567,7 +1672,7 @@ void RbTrackView::draw(gfx::Renderer& r, gfx::SceneCache& cache, const Song& son
     if (lastFxMs_ < -1e29f || nowMs < lastFxMs_ - 1000.0f) {
         lastFxMs_ = nowMs;
         for (FxDir* fx : {&smashFx_[0], &smashFx_[1], &smashFx_[2], &smashFx_[3], &smashFx_[4], &trackFx_, &streakFx_, &powerFx_}) fxReset(*fx);
-        meterSeen_ = MeterSeen{}, texts_.clear();
+        meterSeen_ = MeterSeen{}, texts_.clear(), setupApplied_ = false;
         colorSmashers();
         gemSeen_.clear(), seenChart_ = nullptr, wasOd_ = false, wasSolo_ = false, superStreak_ = false, lastHeld_ = -1, lastHeldSlots_ = 0;
     }
@@ -1576,6 +1681,20 @@ void RbTrackView::draw(gfx::Renderer& r, gfx::SceneCache& cache, const Song& son
     meterEvents(nowMs);
     fxUpdate(nowMs);
     if (const scene::Object* o = obj(drums_ ? "guitar_draw.grp" : "drum_draw.grp")) pose_.setShowing(o, false);
+    // The instrument's setup (card C16): instrument_setup.anim at the part's
+    // frame (its keys: 0 bass, 0.99 drums, 1.99 guitar) shows that part's
+    // draw group, gems and smasher plate and picks the Overdrive spotlight's
+    // textures [C data: the PropAnim's keys; I: the frame per part, from
+    // its keys' order bass / drums / guitar]. Before, guitar_draw.grp (stored
+    // hidden) never showed, and with it the guitar / bass lanes
+    // (guitar_rails.mesh: the lines between the five lanes) never drew; the
+    // original's guitar track has them [captures].
+    // Once per song (the reset above): applied each frame it put back
+    // spotlight_2nd_pass.mat's emissive map over the bass super streak's
+    // (bass_superstreak_emmissive_map.anim).
+    if (const scene::Object* setup = obj("instrument_setup.anim"); setup && !setupApplied_)
+        applyPropAnim(*setup, drums_ ? 1.0f : part_ == "bass" ? 0.0f : 2.0f), setupApplied_ = true;
+    if (const scene::Object* o = obj(drums_ ? "drum_draw.grp" : "guitar_draw.grp")) pose_.setShowing(o, true);
     // The intro (tracksystem.milo intro.trig -> intro_anim.grp, 30 frames a
     // second [I: the rate]): camera_intro.tnm brings cameras.grp from 300
     // down the track to 0 by frame 20 (an overshoot to -6 at 15) and

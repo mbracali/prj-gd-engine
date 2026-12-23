@@ -111,6 +111,28 @@ const scene::Object* RbHudView::in(const std::string& elem, const std::string& n
     return d ? d->get(name) : nullptr;
 }
 
+// scoreboard's (stars (star1 .. star5)) [C data].
+std::vector<const scene::Object*> RbHudView::starList() const {
+    std::vector<const scene::Object*> st;
+    scene::Directory* sb = subdir("scoreboard");
+    if (!sb) return st;
+    if (const scene::DataNode* stars = headerProp(sb->self.get(), "stars"))
+        for (const auto& c : stars->children)
+            if (const scene::Object* o = sb->get(c.str)) st.push_back(o);
+    if (st.empty())
+        for (int k = 1; k <= 5; ++k)
+            if (const scene::Object* o = sb->get("star" + std::to_string(k))) st.push_back(o);
+    return st;
+}
+
+scene::Directory* RbHudView::starDir(const scene::Object* star) const {
+    scene::Directory* sb = subdir("scoreboard");
+    if (!sb || !star) return nullptr;
+    for (const auto& [o2, d2] : sb->subdirs)
+        if (o2 == star->name && d2) return d2.get();
+    return nullptr;
+}
+
 void RbHudView::load(const GameData& data, scene::MiloLibrary& library) {
     data_ = &data, lib_ = &library;
     try {
@@ -150,6 +172,96 @@ void RbHudView::load(const GameData& data, scene::MiloLibrary& library) {
             auto* ds = d && d->self ? d->self->as<scene::DirObj>() : nullptr;
             SDL_Log("RB HUD: element %s environ '%s'", owner.c_str(), ds && ds->hasRnd ? ds->rnd.environment.c_str() : "-");
         }
+    if (const char* dump = SDL_getenv("GD08_HUDDUMP"); dump && std::string(dump) == "root")
+        for (const auto& o : panel_->root().objects) {
+            const scene::Trans* t = gfx::transOf(o.get());
+            SDL_Log("HUDDUMP root %-28s %-14s showing %d parent %s pos %.1f %.1f %.1f v%d %s", o->name.c_str(), o->cls.c_str(), int(pose_.showing(o.get())),
+                    t ? t->parent.c_str() : "-", t ? double(t->local.pos[0]) : 0.0, t ? double(t->local.pos[1]) : 0.0, t ? double(t->local.pos[2]) : 0.0,
+                    o->version, o->error.c_str());
+            if (!o->error.empty()) {
+                std::string hex;
+                char b[4];
+                for (size_t i = 0; i < o->record.size() && i < 1200; ++i) std::snprintf(b, sizeof b, "%02x", o->record[i]), hex += b;
+                SDL_Log("HUDDUMP hex %s %d %s", o->name.c_str(), int(o->record.size()), hex.c_str());
+            }
+        }
+    // development aid: an element's objects (GD08_HUDDUMP=<elem> or <elem>/<subdir>)
+    std::vector<std::pair<std::string, scene::Directory*>> dumpDirs;
+    for (const auto& [owner, d] : panel_->root().subdirs) {
+        if (!d) continue;
+        dumpDirs.emplace_back(owner, d.get());
+        for (const auto& [o2, d2] : d->subdirs)
+            if (d2) dumpDirs.emplace_back(owner + "/" + o2, d2.get());
+    }
+    if (const char* dump = SDL_getenv("GD08_HUDDUMP"))
+        for (const auto& [owner, d] : dumpDirs)
+            if (d && owner == dump) {
+                const scene::Object* po = panel_->root().get(owner);
+                SDL_Log("HUDDUMP %s: holder %s cls %s, dir cls %s, %d objects, %d subdirs", owner.c_str(), po ? po->name.c_str() : "-",
+                        po ? po->cls.c_str() : "-", d->cls.c_str(), int(d->objects.size()), int(d->subdirs.size()));
+                if (d->self) {
+                    std::string hex;
+                    char b[4];
+                    for (size_t i = 0; i < d->self->record.size() && i < 3000; ++i) std::snprintf(b, sizeof b, "%02x", d->self->record[i]), hex += b;
+                    SDL_Log("HUDDUMP hex SELF %d %s", int(d->self->record.size()), hex.c_str());
+                    if (const auto* ds = d->self->as<scene::DirObj>())
+                        for (size_t i = 0; i < ds->hud.levelColors.size(); ++i)
+                            SDL_Log("HUDDUMP level_color %d %.3f %.3f %.3f %.3f", int(i), double(ds->hud.levelColors[i][0]), double(ds->hud.levelColors[i][1]),
+                                    double(ds->hud.levelColors[i][2]), double(ds->hud.levelColors[i][3]));
+                }
+                for (const auto& o : d->objects) {
+                    const scene::Trans* t = gfx::transOf(o.get());
+                    SDL_Log("HUDDUMP   %-28s %-14s showing %d parent %s pos %.1f %.1f %.1f", o->name.c_str(), o->cls.c_str(), int(pose_.showing(o.get())),
+                            t ? t->parent.c_str() : "-", t ? double(t->local.pos[0]) : 0.0, t ? double(t->local.pos[1]) : 0.0, t ? double(t->local.pos[2]) : 0.0);
+                }
+                for (const auto& o : d->objects)
+                    if (const auto* t = o->as<scene::EventTrigger>()) {
+                        std::string l;
+                        for (const auto& a : t->anims) l += " anim:" + a.anim + (a.enable ? "[" + std::to_string(a.start) + ".." + std::to_string(a.end) + "]" : "");
+                        for (const auto& x : t->shows) l += " show:" + x;
+                        for (const auto& [x, dl] : t->hideDelays) l += " hide:" + x;
+                        for (const auto& x : t->proxyEvents) l += " proxyev:" + x;
+                        for (const auto& [a, b] : t->proxyCalls) l += " call:" + a + "." + b;
+                        SDL_Log("HUDDUMP   trig %s:%s", o->name.c_str(), l.c_str());
+                    } else if (isPropAnim(o.get())) {
+                        std::vector<rbprop::KeySet> sets;
+                        rbprop::parse(o->record, sets);
+                        for (const rbprop::KeySet& k : sets) {
+                            std::string l;
+                            char b[128];
+                            for (const rbprop::Key& key : k.keys) {
+                                std::snprintf(b, sizeof b, " @%.1f(%.3f %.3f %.3f %.3f %s)", double(key.frame), double(key.v[0]), double(key.v[1]), double(key.v[2]),
+                                              double(key.v[3]), key.name.c_str());
+                                l += b;
+                            }
+                            SDL_Log("HUDDUMP   propanim %s: %s.%s%s type %d:%s", o->name.c_str(), k.target.c_str(), k.prop.c_str(), k.sub.empty() ? "" : ("." + k.sub).c_str(), k.type, l.c_str());
+                        }
+                    } else if (const auto* ma = o->as<scene::MatAnim>()) {
+                        std::string l;
+                        char b[96];
+                        for (const auto& k : ma->transKeys) std::snprintf(b, sizeof b, " t(%g %g %g @%g)", double(k.v[0]), double(k.v[1]), double(k.v[2]), double(k.frame)), l += b;
+                        for (const auto& k : ma->colorKeys) std::snprintf(b, sizeof b, " c(%g %g %g %g @%g)", double(k.v[0]), double(k.v[1]), double(k.v[2]), double(k.v[3]), double(k.frame)), l += b;
+                        for (const auto& k : ma->alphaKeys) std::snprintf(b, sizeof b, " a(%g @%g)", double(k.v[0]), double(k.frame)), l += b;
+                        for (const auto& k : ma->texKeys) l += " tex(" + k.tex + ")";
+                        SDL_Log("HUDDUMP   mnm %s mat %s:%s", o->name.c_str(), ma->mat.c_str(), l.c_str());
+                    } else if (const auto* mt = o->as<scene::Mat>()) {
+                        SDL_Log("HUDDUMP   mat %s blend %d color %.2f %.2f %.2f %.2f tex %s zmode %d texgen %d wrap %d xfmpos %.2f %.2f", o->name.c_str(), mt->blend,
+                                double(mt->color[0]), double(mt->color[1]), double(mt->color[2]), double(mt->color[3]), mt->diffuseTex.c_str(), mt->zMode, mt->texGen,
+                                mt->texWrap, double(mt->texXfm.pos[0]), double(mt->texXfm.pos[1]));
+                    } else if (const auto* ta = o->as<scene::TransAnim>()) {
+                        std::string l;
+                        char b[96];
+                        for (const auto& k : ta->transKeys) std::snprintf(b, sizeof b, " t(%g %g %g @%g)", double(k.v[0]), double(k.v[1]), double(k.v[2]), double(k.frame)), l += b;
+                        SDL_Log("HUDDUMP   tnm %s trans %s rate %u:%s", o->name.c_str(), ta->trans.c_str(), ta->anim.rate, l.c_str());
+                    } else if (o->cls == "CrowdMeterIcon" || !o->error.empty()) {
+                        std::string hex;
+                        char b[4];
+                        for (size_t i = 0; i < o->record.size() && i < 1500; ++i) std::snprintf(b, sizeof b, "%02x", o->record[i]), hex += b;
+                        SDL_Log("HUDDUMP hex %s %d %s", o->name.c_str(), int(o->record.size()), hex.c_str());
+                        SDL_Log("HUDDUMP   undecoded %s %s: %s", o->name.c_str(), o->cls.c_str(), o->error.c_str());
+                    }
+                for (const auto& [o2, s2] : d->subdirs) SDL_Log("HUDDUMP   subdir %s (%d objects)", o2.c_str(), s2 ? int(s2->objects.size()) : -1);
+            }
     // The one-player meter, the tracks' reference (trackRects).
     applyConfiguration("1_player_wide");
     setCamera();
@@ -219,6 +331,7 @@ void RbHudView::reset(float introAtMs, const TempoMap* tempo) {
     tasks_.clear();
     animFrame_.clear();
     texts_.clear();
+    labelColors_.clear();
     introAtMs_ = introAtMs;
     introPlayed_ = false;
     lastMs_ = -1e30f;
@@ -238,7 +351,26 @@ void RbHudView::reset(float introAtMs, const TempoMap* tempo) {
     // score alone, the Battle of the Bands opponent and VS hidden) and
     // set_num_stars 0 (the first star shown) [C data: scoreboard.dta; I:
     // who sends normal; solo and band play are normal].
-    if (scene::Directory* sb = subdir("scoreboard")) trigger(sb, "config_normal.trig", 0);
+    if (scene::Directory* sb = subdir("scoreboard")) {
+        // scoreboard.dta reset: every star hidden at frame 0 and reset,
+        // stars_offset.tnm and gold_stars.anim at 0; set_config normal:
+        // config_normal.trig, set_star_battle FALSE (star_battle_off.trig),
+        // config_normal's show_stars TRUE (stars.grp shown) [C data] (card
+        // C16: the star battle's two indicators drew in and under the box).
+        currentStar_ = 0, sweepPct_ = 0, gold_ = false;
+        for (const scene::Object* star : starList()) {
+            pose_.setShowing(star, false);
+            if (scene::Directory* d = starDir(star)) {
+                setFrame(d->get("sweep.mnm"), 0);
+                trigger(d, "reset.trig", 0);
+            }
+        }
+        setFrame(sb->get("stars_offset.tnm"), 0);
+        setFrame(sb->get("gold_stars.anim"), 0);
+        trigger(sb, "config_normal.trig", 0);
+        trigger(sb, "star_battle_off.trig", 0);
+        if (const scene::Object* g = sb->get("stars.grp")) pose_.setShowing(g, true);
+    }
     runTasks(0);
 }
 
@@ -357,12 +489,27 @@ bool RbHudView::applyPropAnim(const scene::Object& anim, float frame) {
             if (mat && prop == "diffuse_tex")
                 if (const scene::Tex* t = anim.dir->resolve<scene::Tex>(step->name)) pose_.matState(mat).tex = t;
         } else if (k.type == 1) {
+            // Linear between keys when the set interpolates (card C16: the
+            // crowd icon's icon_state.anim fades white -> red over frames
+            // 0..20; the original's needle is pink part way [captures]).
+            std::array<float, 4> c = step->v;
+            if (k.interp != 0)
+                for (size_t i = 0; i + 1 < k.keys.size(); ++i) {
+                    const rbprop::Key &a = k.keys[i], &b = k.keys[i + 1];
+                    if (a.frame <= frame && frame < b.frame && b.frame > a.frame) {
+                        const float u = (frame - a.frame) / (b.frame - a.frame);
+                        for (size_t j = 0; j < 4; ++j) c[j] = a.v[j] + (b.v[j] - a.v[j]) * u;
+                    }
+                }
             if (mat && prop == "color") {
                 gfx::ScenePose::MatState& st = pose_.matState(mat);
                 st.hasColor = true;
-                st.rgb[0] = step->v[0], st.rgb[1] = step->v[1], st.rgb[2] = step->v[2];
+                st.rgb[0] = c[0], st.rgb[1] = c[1], st.rgb[2] = c[2];
                 st.hasAlpha = true;
-                st.alpha = step->v[3];
+                st.alpha = c[3];
+            } else if (obj && obj->as<scene::BandLabel>() && prop == "color_normal") {
+                // A label's colour (crowd icon's icon.lbl) [C data].
+                labelColors_[obj] = {c[0], c[1], c[2]};
             }
         } else if (k.type == 0) {
             float out = 0, pv = 0, pf = 0;
@@ -554,6 +701,9 @@ void RbHudView::drive(const State& s, float nowMs) {
         // the rating 0..1 as the frame; the editor's range is -1..1].
         if (scene::Directory* cm = subdir("crowd_meter")) {
             if (const scene::Object* g = cm->get(t.part + ".grp")) setFrame(g, t.rating);
+            // The icon itself rides <part>.tnm (guitar.tnm: frame 0 the
+            // meter's bottom, 1 its top) [C data: the keys; card C16].
+            if (const scene::Object* tn = cm->get(t.part + ".tnm")) setFrame(tn, std::clamp(t.rating, 0.0f, 1.0f));
             // GD08-073: crowd_meter.dta deploy / stop_deploy (the band's
             // band_energy_deploy.trig as the first member deploys,
             // band_energy_stop.trig as the last stops; the icon's
@@ -570,8 +720,16 @@ void RbHudView::drive(const State& s, float nowMs) {
                 w.deploying = t.deploying;
                 ++fxCrowdTriggers_;
             }
-            if (icon && t.failed != w.iconFailed) {
-                trigger(icon, t.failed ? "state_failed.trig" : "state_normal.trig", nowMs);
+            // The icon's three states (card C16): failed, failing (red: the
+            // rating in the meter's bottom third, below scoring.dta's bad
+            // 0.33, as the track's warning) and normal [C data: crowd_meter_
+            // icon.milo state_failed / state_failing / state_normal.trig; I:
+            // the failing rule, from the original: the needle turns red in
+            // the same frames as the track (spec gd08_gameplay_look)].
+            const int iconState = t.failed ? 2 : t.rating < 0.33f ? 1 : 0;
+            if (icon && iconState != w.iconState) {
+                trigger(icon, iconState == 2 ? "state_failed.trig" : iconState == 1 ? "state_failing.trig" : "state_normal.trig", nowMs);
+                w.iconState = iconState;
                 w.iconFailed = t.failed;
                 ++fxCrowdTriggers_;
             }
@@ -580,45 +738,71 @@ void RbHudView::drive(const State& s, float nowMs) {
     // TrackPanel poll (0x82803750) [C]: the scoreboard's set_score.
     const std::string score = fmtScore(s.bandScore);
     if (score != scoreShown_) setText("scoreboard", "score.txt", score), scoreShown_ = score;
-    // scoreboard.dta set_num_stars: star N shows and sweeps as the stars
-    // fill (sweep.mnm 0..1), full.trig when full [C data; whole stars here I].
+    // scoreboard.dta set_num_stars, as the script runs it each update
+    // (card C16): star 0 shows at 0; a star reached sweeps full, full.trig,
+    // the next star shows and stars_offset.tnm moves the row to keep it
+    // centred (dest current_star * 10); otherwise the current star sweeps
+    // to the fraction (up to 0.95); at max_stars gold_stars.trig [C data].
     if (scene::Directory* sb = subdir("scoreboard")) {
-        const scene::DataNode* stars = headerProp(sb->self.get(), "stars");
-        std::vector<const scene::Object*> st;
-        if (stars)
-            for (const auto& c : stars->children)
-                if (const scene::Object* o = sb->get(c.str)) st.push_back(o);
-        if (st.empty())
-            for (int k = 1; k <= 5; ++k)
-                if (const scene::Object* o = sb->get("star" + std::to_string(k))) st.push_back(o);
-        const int whole = int(std::floor(s.stars));
-        if (whole != starsSeen_) {
-            for (size_t k = 0; k < st.size(); ++k) {
-                pose_.setShowing(st[k], int(k) <= whole || k == 0);
-                for (const auto& [o2, d2] : sb->subdirs)
-                    if (o2 == st[k]->name && d2) {
-                        if (int(k) < whole) {
-                            setFrame(d2->get("sweep.mnm"), 1);
-                            if (int(k) >= starsSeen_) trigger(d2.get(), "full.trig", nowMs);
-                        } else {
-                            setFrame(d2->get("sweep.mnm"), s.stars - float(whole));
-                        }
-                    }
+        const std::vector<const scene::Object*> st = starList();
+        const int maxStars = 5;
+        auto sweep = [&](int k, float f) {
+            if (k >= 0 && size_t(k) < st.size())
+                if (scene::Directory* d = starDir(st[size_t(k)])) setFrame(d->get("sweep.mnm"), f);
+        };
+        if (s.stars == 0 && !st.empty()) pose_.setShowing(st[0], true);
+        if (s.stars >= float(maxStars)) {
+            if (!gold_) {
+                trigger(sb, "gold_stars.trig", nowMs);
+                gold_ = true;
             }
-            starsSeen_ = whole;
+        } else if (s.stars >= float(currentStar_ + 1)) {
+            sweep(currentStar_, 1);
+            if (size_t(currentStar_) < st.size())
+                if (scene::Directory* d = starDir(st[size_t(currentStar_)])) trigger(d, "full.trig", nowMs);
+            ++currentStar_;
+            if (currentStar_ < maxStars - 1) {
+                if (size_t(currentStar_) < st.size()) pose_.setShowing(st[size_t(currentStar_)], true);
+                if (const scene::Object* off = sb->get("stars_offset.tnm")) {
+                    const auto* ta = off->as<scene::TransAnim>();
+                    auto it = animFrame_.find(off);
+                    animate(off, it != animFrame_.end() ? it->second : 0.0f, float(currentStar_ * 10), 0, 1, nowMs, ta ? int(ta->anim.rate) : 0);
+                }
+                sweep(currentStar_, sweepPct_ - 1);
+            }
+        } else if (currentStar_ < maxStars - 1) {
+            sweepPct_ = s.stars - float(currentStar_);
+            if (sweepPct_ <= 0.95f && currentStar_ < maxStars) sweep(currentStar_, sweepPct_);
         }
     }
     // crowd_meter.dta set_crowd: crowd_meter.mnm at the value;
     // update_excitement: crowd_meter.mat's colour from level_colors [C data].
     if (scene::Directory* cm = subdir("crowd_meter")) {
         setFrame(cm->get("crowd_meter.mnm"), s.crowd);
-        if (s.excitement != excitementSeen_) {
-            excitementSeen_ = s.excitement;
+        // The colour's level by the crowd's own thresholds (card C16):
+        // scoring.dta crowd great 0.95 / okay 0.66 / bad 0.33 / warning 0.15
+        // pick level_colors 4 green / 3 green / 2 yellow / 1 orange / 0 red
+        // [C data: the levels and the five colours; I: the mapping, from the
+        // original's meter: green above the upper tick (0.66), yellow between
+        // the ticks, orange below the lower (0.33), red near the bottom
+        // (spec gd08_gameplay_look)]. The fifths (s.excitement) turned it
+        // green at 0.6 and orange at 0.39.
+        const int level = s.crowd >= 0.95f ? 4 : s.crowd >= 0.66f ? 3 : s.crowd >= 0.33f ? 2 : s.crowd >= 0.15f ? 1 : 0;
+        if (level != excitementSeen_) {
+            excitementSeen_ = level;
             const scene::DataNode* lc = headerProp(cm->self.get(), "level_colors");
             if (!lc) lc = headerProp(panelObj("crowd_meter"), "level_colors");
             const scene::Mat* m = cm->get("crowd_meter.mat") ? cm->get("crowd_meter.mat")->as<scene::Mat>() : nullptr;
-            if (lc && m && size_t(s.excitement) < lc->children.size()) {
-                const uint32_t c = lc->children[size_t(s.excitement)].raw;  // packed r | g << 8 | b << 16 [I]
+            // RB2: the colours are the BandCrowdMeterDir record's own (card
+            // C16; the meter drew its 0.4 grey: a white fill).
+            const auto* cmd = cm->self ? cm->self->as<scene::DirObj>() : nullptr;
+            if (cmd && m && size_t(level) < cmd->hud.levelColors.size()) {
+                const auto& c = cmd->hud.levelColors[size_t(level)];
+                gfx::ScenePose::MatState& ms = pose_.matState(m);
+                ms.hasColor = true;
+                ms.rgb[0] = c[0], ms.rgb[1] = c[1], ms.rgb[2] = c[2];
+            } else if (lc && m && size_t(level) < lc->children.size()) {
+                const uint32_t c = lc->children[size_t(level)].raw;  // packed r | g << 8 | b << 16 [I]
                 gfx::ScenePose::MatState& ms = pose_.matState(m);
                 ms.hasColor = true;
                 ms.rgb[0] = float(c & 0xff) / 255.0f, ms.rgb[1] = float((c >> 8) & 0xff) / 255.0f, ms.rgb[2] = float((c >> 16) & 0xff) / 255.0f;
@@ -746,7 +930,8 @@ void RbHudView::drawLabel(gfx::MaterialRenderer& mr, gfx::SceneCache& cache, con
     const scene::Xfm world = scene::compose(sx, pose_.world(&o));
     setEnv(mr, cache, env);
     if (!textDrawer_) textDrawer_ = std::make_unique<gfx::TextDrawer>(cache);
-    const float rgb[3] = {l.color[0], l.color[1], l.color[2]};
+    float rgb[3] = {l.color[0], l.color[1], l.color[2]};
+    if (auto it = labelColors_.find(&o); it != labelColors_.end()) rgb[0] = it->second[0], rgb[1] = it->second[1], rgb[2] = it->second[2];
     textDrawer_->draw(mr, &o, *font, layout, gfx::toMat4(world), rgb);
     keepQuads(&o, layout, world);
 }
@@ -823,7 +1008,7 @@ void RbHudView::draw(gfx::Renderer& r, gfx::SceneCache& cache, const State& stat
         RbTrackView::MeterState m;
         m.valid = true;
         m.streak = t.streak, m.streakMultiplier = t.streakMultiplier, m.totalMultiplier = t.totalMultiplier;
-        m.maxMultiplier = t.maxMultiplier, m.energy = t.energy, m.deploying = t.deploying;
+        m.maxMultiplier = t.maxMultiplier, m.energy = t.energy, m.deploying = t.deploying, m.rating = t.rating;
         RbTrackView::setMeterState(t.part, m);
     }
     drive(state, nowMs);

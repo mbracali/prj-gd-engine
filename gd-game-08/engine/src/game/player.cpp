@@ -5,6 +5,8 @@
 #include "game/band_performer.h"
 #include "game/drum_player.h"
 
+#include <SDL3/SDL.h>
+
 #include <algorithm>
 #include <bit>
 #include <cmath>
@@ -39,8 +41,14 @@ Player::Player(const Song& song, Part part, Difficulty difficulty, const Rules& 
       hit_(chart_.gems.size(), 0),
       phraseBroken_(chart_.phrases.size(), 0) {
     // Crowd set-up 0x822de640: rating 0.5, raw = the middle of the range [C].
-    rating_ = 0.5f;
-    raw_ = crowd_.rangeLow + (crowd_.rangeHigh - crowd_.rangeLow) * 0.5f;
+    // Card C16: RB2's song starts the crowd at initial_display_level
+    // (scoring.dta, 0.8333) [C data; I: the original's crowd meter shows
+    // 0.81-0.83 before the first note and rises from there (xref play
+    // guitar_004984 / _009987 / _014984); at 0.5 ours showed half a meter
+    // and took 20 s to reach the top]. GD08_CROWDINIT_LEGACY=1: 0.5.
+    const float init = SDL_getenv("GD08_CROWDINIT_LEGACY") ? 0.5f : std::clamp(crowd_.initialDisplayLevel, 0.0f, 1.0f);
+    rating_ = init;
+    raw_ = crowd_.rangeLow + (crowd_.rangeHigh - crowd_.rangeLow) * init;
     // Base score 0x826a0ab0 [C]: Σ frets × (head + (sustain ? duration_ticks × tail / 480 : 0)),
     // the tail part an integer division.
     for (size_t i = 0; i < chart_.gems.size(); ++i) {

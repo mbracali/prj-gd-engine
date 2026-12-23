@@ -743,6 +743,8 @@ private:
     int menuVenueSounds_ = 0;   // venue sounds played before the first song (the walks: none at boot, GD08-023)
     float overdriveDrainMs() const;
     int rbStars(const Player* p) const;
+    float rbStarProgress(const Player* p) const;
+    float rbStarsOrProgress(const Player* p, bool progress) const;  // whole stars + the share to the next (the HUD's sweep)
     // The song's audio for the mixer: a native song's VorbisStream, or a
     // foreign song's AudioSource (additive songs, game/foreign_songs.h).
     std::unique_ptr<AudioSource> pendingStream_;
@@ -2572,7 +2574,7 @@ void App::drawBandHud(float t) {
 
 // RB's stars for a player (RbBonus::stars with the band's instrument set,
 // the solo bonus base, the player's difficulty) [C: the rule; I: the base].
-int App::rbStars(const Player* p) const {
+float App::rbStarsOrProgress(const Player* p, bool progress) const {
     std::vector<std::string> set{vocal_ ? "vocals" : parts_[0]};
     for (const RbSeat& st : seats_) set.push_back(st.part);
     for (std::string& x : set)
@@ -2582,8 +2584,11 @@ int App::rbStars(const Player* p) const {
     for (const RbSeat& st : seats_)
         if (st.player.get() == p && st.bonus) bonus = st.bonus->soloBonusMax();
     const int diff = p == player_.get() ? difficulties_[0] : 3;
-    return RbBonus::stars(rules_, p->score(), base, bonus, set, diff);
+    return progress ? RbBonus::starProgress(rules_, p->score(), base, bonus, set, diff)
+                    : float(RbBonus::stars(rules_, p->score(), base, bonus, set, diff));
 }
+int App::rbStars(const Player* p) const { return int(rbStarsOrProgress(p, false)); }
+float App::rbStarProgress(const Player* p) const { return rbStarsOrProgress(p, true); }
 
 // Overdrive's length on the vocals: band_energy's deploy beats (32,
 // scoring.dtb) at the song's mean beat [I: RB drains by the tempo map].
@@ -4673,7 +4678,7 @@ RbHudView::State App::rbHudState(float t) const {
     for (const RbSeat& st : seats_) s.vocals = s.vocals || st.vocal != nullptr;
     s.participants = 1 + int(seats_.size());
     s.bandScore = seats_.empty() ? player_->score() : gameCounter(0, "band_score");
-    s.stars = float(rbStars(player_.get()));
+    s.stars = rbStarProgress(player_.get());
     float sum = 0;
     int n = 0;
     if (!vocal_) sum += player_->rockMeter(), ++n;

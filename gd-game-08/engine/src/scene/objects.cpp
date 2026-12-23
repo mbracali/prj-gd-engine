@@ -453,8 +453,13 @@ void readTransObj(In& in, TransObj& t) {
     t.trans.parent = in.str();
 }
 
+// Rev 7 (RB2's trackpanel.milo: scoreboard_to_top.tnm, crowd_meter.tnm,
+// star_meter.tnm ...) is rev 6 plus one u8 at the end [C data: the 8 v7
+// records of trackpanel.milo end at their end marker so; the u8 is 0 in
+// all of them, its meaning Q]. Before card C16 every v7 record stayed
+// undecoded: scoreboard_to_top.tnm never moved the scoreboard to the top.
 void readTransAnim(In& in, TransAnim& a) {
-    expectVersion(a.version, 6, "TransAnim");
+    if (a.version != 7) expectVersion(a.version, 6, "TransAnim");
     a.header = readObjectHeader(in);
     readAnimatable(in, a.anim);
     a.trans = in.str();
@@ -467,6 +472,7 @@ void readTransAnim(In& in, TransAnim& a) {
     a.scaleSpline = in.b();
     a.followPath = in.b();
     a.rotSlerp = in.b();
+    if (a.version >= 7) in.u8();
 }
 
 void readMatAnim(In& in, MatAnim& a) {
@@ -509,8 +515,13 @@ void readAnimFilter(In& in, AnimFilter& a) {
 // screen_aspect, max_burst, time_between, peak_rate, duration, the start /
 // end offsets, the velocity-alignment flags, stretch_scale, perspective,
 // subsamples and pause_offscreen.
+// Rev 37 (RB2: every ParticleSys of track/tracksystem.milo, 207 records:
+// the smashers' hit flames, sparks, the Overdrive and Unison effects) is
+// rev 36 plus one u8 after spin_damping [C data: all 207 end at their end
+// marker so; the u8 is 1 in all of them, its name Q]. Before card C16 they
+// stayed undecoded and the track drew none of them.
 void readParticleSys(In& in, ParticleSys& p) {
-    expectVersion(p.version, 36, "ParticleSys");
+    if (p.version != 37) expectVersion(p.version, 36, "ParticleSys");
     p.header = readObjectHeader(in);
     readObjectHeader(in);  // read a second time (RB 0x821D7870)
     readAnimatable(in, p.anim);
@@ -553,6 +564,7 @@ void readParticleSys(In& in, ParticleSys& p) {
     p.spin = in.b();
     in.fs(p.spinSpeed);
     p.spinDamping = in.f();
+    if (p.version >= 37) in.u8();
     p.drag = in.f();
     in.fs(p.startOffset);
     in.fs(p.endOffset);
@@ -882,8 +894,21 @@ bool hudPre(In& in, DirObj& d, bool own) {
     if (cls == "BandCrowdMeterDir") {
         // RB's BandCrowdMeter (PreLoad RB 0x822ED498, rev 1) [C]: the slot
         // anims (a name list, own record only), f32 peak_value, then RndDir.
-        expectVersion(d.version, 1, cls.c_str());
+        // Rev 2 (trackpanel.milo's crowd_meter proxy, card C16) reads the
+        // same: 0x00000002, f32 0.9, then RndDir rev 10 [C data: the record
+        // ends at its end marker so].
+        // Its own record (track/crowd_meter.milo) at rev 2: the four icon
+        // groups, then a count and an RGBA colour each (5: red, orange,
+        // gold, green, green; the meter's colour by excitement), then the
+        // f32 [C data: the record ends at its end marker so].
+        if (d.version != 2) expectVersion(d.version, 1, cls.c_str());
         if (own) list();
+        if (own && d.version >= 2) {
+            const uint32_t n = in.u32();
+            if (n > in.remaining() / 16) bad("implausible colour count");
+            h.levelColors.resize(n);
+            for (auto& c : h.levelColors) in.fs(c);
+        }
         u32();
     } else if (cls == "BandScoreDisplay") {
         expectVersion(d.version, 3, cls.c_str());
@@ -930,6 +955,12 @@ bool hudPre(In& in, DirObj& d, bool own) {
         for (int i = 0; i < 3; ++i) u32();
         if (own)
             for (int i = 0; i < 9; ++i) ref();
+    } else if (cls == "CrowdMeterIcon") {
+        // RB2's crowd meter icons (trackpanel.milo's crowd_meter: guitar,
+        // bass, drum, vocals, proxies of track/crowd_meter_icon.milo):
+        // rev 0, then RndDir rev 10 [C data: the four records end at their
+        // end marker so] (card C16: undecoded, no icon was drawn).
+        expectVersion(d.version, 0, cls.c_str());
     } else if (cls == "BandLeadMeter") {
         expectVersion(d.version, 8, cls.c_str());
         u32();
@@ -944,7 +975,7 @@ bool hudPre(In& in, DirObj& d, bool own) {
 
 bool isHudDirClass(const std::string& cls) {
     return cls == "BandCrowdMeterDir" || cls == "BandScoreDisplay" || cls == "BandStarMeterDir" ||
-           cls == "BandStreakDisplay" || cls == "BandLeadMeter" || cls == "StreakMeterDir";
+           cls == "BandStreakDisplay" || cls == "BandLeadMeter" || cls == "StreakMeterDir" || cls == "CrowdMeterIcon";
 }
 
 }  // namespace

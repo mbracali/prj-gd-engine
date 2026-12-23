@@ -2,6 +2,8 @@
 // Guitar Dream Engine, https://github.com/mbracali/prj-gd-engine. See LICENSE and LICENSE-ADDITIONAL-TERMS.md.
 #include "game/band_performer.h"
 
+#include <SDL3/SDL.h>
+
 #include <algorithm>
 #include <utility>
 
@@ -15,8 +17,10 @@ BandPerformer::BandPerformer(const Song& song, const Rules& rules, Difficulty d0
     const int hard = std::max(i0, i1), easy = std::min(i0, i1);
     easier_ = i1 <= i0 ? 1 : 0;
     crowd_ = rules.coop.crowd[size_t(hard)];
-    rating_ = 0.5f;
-    raw_ = (crowd_.rangeHigh - crowd_.rangeLow) * 0.5f + crowd_.rangeLow;
+    // Card C16: initial_display_level, as Player (game/player.cpp).
+    const float init = SDL_getenv("GD08_CROWDINIT_LEGACY") ? 0.5f : std::clamp(crowd_.initialDisplayLevel, 0.0f, 1.0f);
+    rating_ = init;
+    raw_ = (crowd_.rangeHigh - crowd_.rangeLow) * init + crowd_.rangeLow;
     const CrowdRules& e = rules.coop.crowd[size_t(easy)];
     mix_.w = e.noteWeight / crowd_.noteWeight;
     const float lo = e.rangeLow, hi = e.rangeHigh;

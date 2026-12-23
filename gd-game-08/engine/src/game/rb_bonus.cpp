@@ -168,6 +168,28 @@ int RbBonus::stars(const Rules& rules, int score, int baseScore, int bonusBase, 
     return std::min(n, 6);
 }
 
+float RbBonus::starProgress(const Rules& rules, int score, int baseScore, int bonusBase, std::vector<std::string> instruments, int difficulty) {
+    const int n = stars(rules, score, baseScore, bonusBase, instruments, difficulty);
+    if (baseScore <= 0 || n >= 5) return float(n);
+    std::sort(instruments.begin(), instruments.end());
+    const std::vector<float>* th = nullptr;
+    for (const auto& [who, v] : rules.rb.bandStarThresholds) {
+        std::vector<std::string> w = who;
+        std::sort(w.begin(), w.end());
+        if (w == instruments) th = &v;
+    }
+    const std::vector<float>& t = th ? *th : rules.rb.starThresholds;
+    auto need = [&](int i) {  // the score star i + 1 needs
+        if (i < 0) return 0.0f;
+        if (size_t(i) >= t.size()) return -1.0f;
+        const float bonus = th && size_t(i) < rules.rb.bonusStarThresholds.size() ? rules.rb.bonusStarThresholds[size_t(i)] : 0.0f;
+        return t[size_t(i)] * float(baseScore) + bonus * float(bonusBase);
+    };
+    const float lo = need(n - 1), hi = need(n);
+    if (hi <= lo) return float(n);
+    return float(n) + std::clamp((float(score) - lo) / (hi - lo), 0.0f, 0.999f);
+}
+
 void RbBonus::bankCoda(Player& player, float t) {
     if (codaBanked_) return;
     codaBanked_ = true;

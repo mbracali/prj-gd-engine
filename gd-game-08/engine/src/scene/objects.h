@@ -472,6 +472,9 @@ struct GHTrackDirData {
 struct HudDirData {
     std::vector<std::string> refs;
     std::vector<uint32_t> values;
+    // BandCrowdMeterDir rev 2's own record: the meter's colour per
+    // excitement level (RGBA) [C data: track/crowd_meter.milo].
+    std::vector<std::array<float, 4>> levelColors;
 };
 // WorldDir v12 (PreLoad @ 0x8224e5c0, PostLoad @ 0x8224de60; the venue's
 // own directory, world/<v>/gen/<v>[_mp|_coop].milo): PreLoad reads u32 0,

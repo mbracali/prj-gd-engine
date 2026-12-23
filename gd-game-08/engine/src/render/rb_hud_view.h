@@ -200,6 +200,7 @@ private:
     std::vector<Task> tasks_;
     std::map<const scene::Object*, float> animFrame_;
     std::map<const scene::Object*, std::string> texts_;  // set_text overrides
+    std::map<const scene::Object*, std::array<float, 3>> labelColors_;  // PropAnim color_normal (card C16)
     std::unique_ptr<gfx::TextDrawer> textDrawer_;
     gfx::SceneCache* cache_ = nullptr;
     std::vector<std::string> hiddenElems_;  // not drawn here (the tracks, vocals ...)
@@ -212,6 +213,7 @@ private:
         float energy = -1;
         bool failed = false, solo = false, intro = false;
         bool deploying = false, iconFailed = false;  // crowd_meter's icon deploy / stop_deploy, state sent
+        int iconState = 0;  // 0 normal, 1 failing, 2 failed (card C16)
     };
     std::array<TrackSeen, 3> seen_{};
     int crowdDeployed_ = 0;  // crowd_meter.dta [deployed]: the members deploying
@@ -226,6 +228,12 @@ private:
     bool wonSeen_ = false, lostSeen_ = false, codaSeen_ = false;
     int excitementSeen_ = -1;
     int starsSeen_ = -1;
+    // scoreboard.dta's [current_star], [sweep_pct], [gold] (card C16).
+    int currentStar_ = 0;
+    float sweepPct_ = 0;
+    bool gold_ = false;
+    std::vector<const scene::Object*> starList() const;
+    scene::Directory* starDir(const scene::Object* star) const;
     std::vector<std::array<float, 4>> trackRects_;
     std::array<float, 3> refMeter_{640, 653, 516};  // 1_player_wide's meter: centre x, y, width (px)
     bool meterBox(int index, float& cx, float& cy, float& w) const;

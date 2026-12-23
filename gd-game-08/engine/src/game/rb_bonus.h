@@ -66,6 +66,10 @@ public:
     // >= band_thresholds[the band's instrument set][i] x base + bonus_thresholds[i]
     // x bonusBase, and the difficulty_thresholds' difficulty; 6 = gold.
     static int stars(const Rules& rules, int score, int baseScore, int bonusBase, std::vector<std::string> instruments, int difficulty);
+    // The stars as the scoreboard shows them (card C16): the whole stars
+    // above, plus the share of the way to the next threshold (the current
+    // star's sweep.mnm; the original sweeps it [captures]).
+    static float starProgress(const Rules& rules, int score, int baseScore, int bonusBase, std::vector<std::string> instruments, int difficulty);
     // The most solo bonus the chart can give (the stars' bonus base) [I: RB's bonus base may add the coda's].
     int soloBonusMax() const;
 

@@ -526,7 +526,9 @@ int runTwoPlayerChecks(const Rules& rules) {
         auto r = play2(s, rules, TwoMode::Coop, "", "", 14000);
         const CrowdRules& c = rules.coop.crowd[3];
         int expect = 0;
-        for (float raw = (c.rangeLow + c.rangeHigh) * 0.5f; expect < 200;) {
+        // The band's crowd starts at initial_display_level (card C16; legacy 0.5).
+        const float init = std::getenv("GD08_CROWDINIT_LEGACY") ? 0.5f : std::clamp(c.initialDisplayLevel, 0.0f, 1.0f);
+        for (float raw = c.rangeLow + (c.rangeHigh - c.rangeLow) * init; expect < 200;) {
             raw = (1 - c.noteWeight) * raw;
             ++expect;
             if ((raw - c.rangeLow) / (c.rangeHigh - c.rangeLow) < c.loseLevel) break;
@@ -787,11 +789,13 @@ int runRuleChecks(const Rules& rules) {
     }
     {
         std::vector<NoteSpec> notes;
-        for (int i = 0; i < 30; ++i) notes.push_back({1000 + 300 * i, G});
+        for (int i = 0; i < 60; ++i) notes.push_back({1000 + 300 * i, G});  // card C16: 30 -> 60 (the crowd starts higher)
         Song s = makeSong(notes);
         Play r = play(s, rules, "", 1300);
         const CrowdRules& c = rules.solo.crowd[3];
-        const float raw0 = (c.rangeLow + c.rangeHigh) * 0.5f;
+        // The crowd starts at initial_display_level (card C16; legacy 0.5).
+        const float init = std::getenv("GD08_CROWDINIT_LEGACY") ? 0.5f : std::clamp(c.initialDisplayLevel, 0.0f, 1.0f);
+        const float raw0 = c.rangeLow + (c.rangeHigh - c.rangeLow) * init;
         const float raw1 = (1 - c.noteWeight) * raw0;
         const float want = (raw1 - c.rangeLow) / (c.rangeHigh - c.rangeLow);
         check("rock meter: one pass on Expert moves raw by note_weight toward 0 (scoring.dtb values)",

@@ -89,6 +89,7 @@ public:
         int streak = 0, streakMultiplier = 1, totalMultiplier = 1, maxMultiplier = 4;
         float energy = 0;
         bool deploying = false;
+        float rating = -1;  // the player's crowd rating 0..1 (-1 unknown): the warning track (card C16)
     };
     static void setMeterState(const std::string& part, const MeterState& m);
     // The meters as the last frame left them (the walks' check).
@@ -274,6 +275,7 @@ private:
     struct MeterSeen {
         int mult = -1, total = -1, state = -1;
         float energy = -1;
+        int warning = -1;  // indv_player_warning.trig sent (1) / _off (0)
     } meterSeen_;
     MeterShown meterShown_;
     std::map<const scene::Object*, std::string> texts_;  // a Text's string set by its script
@@ -290,6 +292,7 @@ private:
     int fxLaunchedNow_ = 0;  // particles launched by the triggers being fired
     int hitsPending_ = 0;    // hits not yet seen drawn (fxStats)
     bool wasSolo_ = false, superStreak_ = false;
+    bool setupApplied_ = false;  // instrument_setup.anim applied this song (card C16)
     float hitsPendingMs_ = 0;
     float lastFxMs_ = -1e30f;
     // What the view saw last frame (the events are its changes).

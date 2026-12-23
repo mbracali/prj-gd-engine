@@ -43,6 +43,7 @@ struct KeySet {
     int type = 0;  // 0 float, 1 colour, 2 object, 3 bool, 4 quat, 5 vector3
     std::string target, prop, sub;
     std::vector<Key> keys;
+    int interp = -1;  // rev 9's interpolation (0 step [I], 1 linear [I]); -1 rev 5
 };
 
 // False when the record is not read to the end of its sets (an unknown rev
@@ -131,6 +132,7 @@ inline bool parse(const Bytes& r, std::vector<KeySet>& out, float* endFrame = nu
             uint32_t interp;
             if (!u32(type) || !u32(v) || type > 5 || !str(k.target) || !path(k) || !u32(interp) || !u32(count)) return false;
             k.type = int(type);
+            k.interp = int(interp);
             if (!keys(k, count)) return false;
         } else {
             // Rev 5 knows types 0..3; an unknown type ends the read (the
