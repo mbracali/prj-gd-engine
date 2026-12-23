@@ -12,6 +12,7 @@
 #include "data/bytes.h"
 #include "data/game_data.h"
 #include "render/draw_order.h"
+#include "render/rb_prop_anim.h"
 #include "render/ui_cloth.h"
 #include "scene/bitmap.h"
 #include "scene/milo.h"
@@ -486,7 +487,9 @@ const scene::Tex* UiView::textureFile(const std::string& rel) {
     if (rel.empty()) return nullptr;
     if (auto it = texFiles_.find(rel); it != texFiles_.end()) return it->second.get();
     // "image/og/x.bmp" -> "ui/image/og/gen/x.bmp_xbox" (og -> ng as for milos).
-    std::string p = scene::resolveMiloRelative("ui/x.milo", rel);
+    // RB2's scripts also name them from the disc's root (song_select.dta:
+    // "ui/image/song_select_random_keep.png") [C data].
+    std::string p = rel.rfind("ui/", 0) == 0 ? rel : scene::resolveMiloRelative("ui/x.milo", rel);
     const size_t slash = p.rfind('/');
     p = p.substr(0, slash + 1) + "gen/" + p.substr(slash + 1) + "_xbox";
     std::string q = p;
@@ -528,6 +531,7 @@ void UiView::load(const std::string& path) {
     labels_.clear();
     keyed_.clear();
     subdirs_ = linkSubdirs(*milo_, 0);
+    texMovies_.clear(), texMoviesScanned_ = false;
     // The panel has entered: its ui_enter triggers' animations at their end.
     for (const Trigger& t : triggers("ui_enter")) pose_.setFrame(t.anim, t.endFrame);
 }
@@ -710,11 +714,57 @@ std::string UiView::text(const std::string& component) const {
     return it == overrides_.end() ? std::string() : it->second;
 }
 
+// RB2's PropAnim (rev 9, render/rb_prop_anim.h) in a panel: a Trans's
+// position (vector3 keys, linear between them; main.milo's
+// Griffin_<item>.anim move new_griffin.grp in each <item>_in.grp
+// [C data]), an object's showing, a Mat's alpha / color. Played on its own
+// or as a member of a played Group (ScenePose plays the other members).
+void UiView::applyPropAnim(const scene::Object& anim, float frame, int depth) {
+    if (depth > 4) return;
+    if (const auto* g = anim.as<scene::Group>()) {
+        for (const std::string& m : g->objects)
+            if (const scene::Object* x = anim.dir ? anim.dir->resolve(m) : nullptr; x && x != &anim && (x->cls == "PropAnim" || x->as<scene::Group>()))
+                applyPropAnim(*x, frame, depth + 1);
+        return;
+    }
+    if (anim.cls != "PropAnim" || !anim.dir) return;
+    std::vector<rbprop::KeySet> sets;
+    rbprop::parse(anim.record, sets);
+    for (const rbprop::KeySet& k : sets) {
+        if (k.keys.empty()) continue;
+        const scene::Object* obj = anim.dir->resolve(k.target);
+        if (!obj) continue;
+        // The value at `frame`: the keys' linear blend (held before the first, after the last).
+        std::array<float, 4> v = k.keys[0].v;
+        for (size_t j = 0; j < k.keys.size(); ++j) {
+            if (frame >= k.keys[j].frame) v = k.keys[j].v;
+            if (j + 1 < k.keys.size() && frame > k.keys[j].frame && frame < k.keys[j + 1].frame) {
+                const float t = (frame - k.keys[j].frame) / (k.keys[j + 1].frame - k.keys[j].frame);
+                if (k.type == 0 || k.type == 1 || k.type == 5)
+                    for (size_t c = 0; c < 4; ++c) v[c] = k.keys[j].v[c] + (k.keys[j + 1].v[c] - k.keys[j].v[c]) * t;
+                break;
+            }
+        }
+        if (k.type == 5 && k.prop == "position" && transOf(obj)) {
+            scene::Xfm x = pose_.local(obj);
+            x.pos = {v[0], v[1], v[2]};
+            pose_.setLocal(obj, x);
+        } else if (k.type == 3 && k.prop == "showing") {
+            pose_.setShowing(obj, v[0] != 0);
+        } else if (const auto* mat = obj->as<scene::Mat>()) {
+            ScenePose::MatState& st = pose_.matState(mat);
+            if (k.type == 0 && k.prop == "alpha") st.hasAlpha = true, st.alpha = std::clamp(v[0], 0.0f, 1.0f);
+            else if (k.type == 1 && k.prop == "color") st.hasColor = true, st.rgb[0] = v[0], st.rgb[1] = v[1], st.rgb[2] = v[2];
+        }
+    }
+}
+
 void UiView::setFrame(const std::string& object, float frame) {
     const scene::Object* o = find(object);
     if (!o) return;
     frames_[object] = frame;
     pose_.setFrame(o, frame);
+    applyPropAnim(*o, frame, 0);
     // An RB2 TransAnim the decoder leaves empty (one with an editor note:
     // seldiff.milo's pos_slot_00..03.tnm, "Used to reposition based on game
     // mode / 4 player = frame 0 / solo = frame 1 / hth = frame 2") [C data]:
@@ -762,7 +812,34 @@ void UiView::setFrame(const std::string& object, float frame) {
     }
 }
 
-float UiView::endFrame(const std::string& object) const { return ScenePose::endFrame(find(object)); }
+namespace {
+// ScenePose's end frame, with what it leaves out: an RB2 PropAnim's frame
+// range end (its record) and a CamShot's keyframes (each one's blend and
+// duration) [C data: main.milo's <item>_in.grp hold camshot_<item>.shot
+// (32.4 frames) and PropAnims (25 / 35) only, so they ended at frame 0].
+float animEnd(const scene::Object* o, int depth) {
+    if (!o || depth > 4) return 0;
+    float f = ScenePose::endFrame(o);
+    if (o->cls == "PropAnim") {
+        std::vector<rbprop::KeySet> sets;
+        float end = 0;
+        rbprop::parse(o->record, sets, &end);
+        for (const rbprop::KeySet& k : sets)
+            if (!k.keys.empty()) end = std::max(end, k.keys.back().frame);
+        f = std::max(f, end);
+    } else if (const auto* cs = o->as<scene::CamShot>()) {
+        float t = 0;
+        for (const auto& k : cs->keyframes) t += k.blend + k.duration;
+        f = std::max(f, t);
+    } else if (const auto* g = o->as<scene::Group>()) {
+        for (const std::string& n : g->objects)
+            if (const scene::Object* m = g->dir ? g->dir->resolve(n) : nullptr; m && m != o) f = std::max(f, animEnd(m, depth + 1));
+    }
+    return f;
+}
+}  // namespace
+
+float UiView::endFrame(const std::string& object) const { return animEnd(find(object), 0); }
 
 float UiView::frame(const std::string& object) const {
     auto it = frames_.find(object);
@@ -915,12 +992,52 @@ const scene::Mat* UiView::findMat(const scene::Object& owner, const std::string&
     return o ? o->as<scene::Mat>() : nullptr;
 }
 
+void UiView::applyTexMovies() {
+    texMovieMats_ = 0;
+    if (!texMovieSource_ || !milo_) return;
+    if (!texMoviesScanned_) {
+        texMoviesScanned_ = true;
+        std::vector<const scene::Object*> movies;
+        std::vector<const scene::Mat*> mats;
+        const auto collect = [&](scene::Object& o) {
+            if (o.cls == "TexMovie") movies.push_back(&o);
+            else if (const auto* m = o.as<scene::Mat>()) mats.push_back(m);
+        };
+        milo_->root().forEach(collect);
+        for (scene::Milo* m : subdirs_) m->root().forEach(collect);
+        for (const scene::Object* o : movies) {
+            TexMovieUse u;
+            std::string tex;
+            for (const std::string& n : recordNames(o->record)) {
+                const auto ends = [&](const char* x) { const size_t k = std::strlen(x); return n.size() > k && n.compare(n.size() - k, k, x) == 0; };
+                if (u.type.empty() && !ends(".tex") && !ends(".bik")) u.type = n;
+                else if (tex.empty() && ends(".tex")) tex = n;
+                else if (u.file.empty() && ends(".bik")) u.file = n.substr(n.find_last_of('/') + 1);
+            }
+            if (tex.empty()) continue;
+            for (const scene::Mat* m : mats)
+                if (m->diffuseTex == tex) u.mats.push_back(m);
+            if (!u.mats.empty()) texMovies_.push_back(std::move(u));
+        }
+    }
+    for (const TexMovieUse& u : texMovies_) {
+        const uint32_t id = texMovieSource_(u.type, u.file);
+        for (const scene::Mat* m : u.mats) {
+            ScenePose::MatState& st = pose_.matState(m);
+            st.texId = TextureId{id};
+            st.flipV = false;
+            if (id) ++texMovieMats_;
+        }
+    }
+}
+
 void UiView::draw(MaterialRenderer& r) {
     textsDrawn_ = meshesDrawn_ = 0;
     masks_.clear();
     hits_.clear();
     textProbes_.clear();
     if (!milo_) return;
+    applyTexMovies();
     viewProj_ = camera().viewProj(false);
     const scene::Directory* drawRoot = &milo_->root();
     rendered_ = Rendered{};
@@ -1285,6 +1402,21 @@ void UiView::drawHighlight(MaterialRenderer& r, const scene::Object& o) {
     scene::Xfm world = componentWorld(o);
     const scene::Xfm at = componentWorld(*target);
     world.pos = at.pos;
+    // The highlight itself goes there too (RB2's main.milo: main_highlight.grp
+    // hangs from BandHighlight.hlit and carries buttons.lit / waves01.lit,
+    // waves.env's lights for main_buttons.grp [C data]): the focused item
+    // and its neighbours are lit from the highlight's place.
+    if (const scene::Trans* ht = transOf(&o)) {
+        scene::Xfm local = pose_.local(&o);
+        const scene::Object* parent = !ht->parent.empty() && o.dir ? o.dir->resolve(ht->parent) : nullptr;
+        if (parent && parent != &o && transOf(parent)) {
+            const Vec3 q = toMat4(pose_.world(parent)).inverseAffine().transformPoint({at.pos[0], at.pos[1], at.pos[2]});
+            local.pos = {q.x, q.y, q.z};
+        } else {
+            local.pos = at.pos;
+        }
+        pose_.setLocal(&o, local);
+    }
     const scene::Mat* bar = res->find<scene::Mat>(uiFocus_ ? "normal.mat" : "disabled.mat");
     // RB2's main_highlight (ui_objects.dta BandHighlight type: (text_edge
     // "right.mesh")) [C data]: the bar's end piece stands at the right end
@@ -1307,6 +1439,26 @@ void UiView::drawHighlight(MaterialRenderer& r, const scene::Object& o) {
                 const Vec3 q = toMat4(world).inverseAffine().transformPoint(p);
                 edgeMesh = te->children[1].s, edgeX = q.x, hasEdge = true;
             }
+    // (mirror_mats "left.mat" "right.mat") (RB2's main_highlight type) [C
+    // data]: those materials take the focused component's text colour in
+    // its state (the main items' custom_colors focused 0x07b8bc: yellow) [I:
+    // what "mirror" does, from the reference's yellow bar under QUICKPLAY].
+    if (const ::DataNode* mm = style.node ? style.node->find("mirror_mats") : nullptr)
+        if (const auto* lbl = target->as<scene::UILabel>()) {
+            std::array<float, 3> c{};
+            const scene::Object* panelSelf = milo_ ? milo_->root().self.get() : nullptr;
+            const scene::UiState ts = stateOf(*target);
+            bool have = lbl->bigEndian && styles_.textStyleColor(lbl->textStyle, lbl->customColors, ts, c);
+            if (!have && panelSelf && target->as<scene::BandButton>()) c = styles_.buttonColor(*panelSelf, ts), have = true;
+            if (have)
+                for (size_t k = 1; k < mm->children.size(); ++k)
+                    if (mm->children[k].isText())
+                        if (const scene::Mat* mat = res->find<scene::Mat>(mm->children[k].s)) {
+                            ScenePose::MatState& st = pose_.matState(mat);
+                            st.hasColor = true;
+                            st.rgb[0] = c[0], st.rgb[1] = c[1], st.rgb[2] = c[2];
+                        }
+        }
     for (const auto& obj : res->root().objects)
         if (const auto* m = obj ? obj->as<scene::Mesh>() : nullptr) {
             // The mesh's own place in the resource (the bar stands upright

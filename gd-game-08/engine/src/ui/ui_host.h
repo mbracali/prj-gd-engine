@@ -214,6 +214,10 @@ public:
     // (an empty name closes it) and draws its current picture.
     virtual void menuMovie(const std::string& /*name*/) {}
     virtual bool drawMenuMovie() { return false; }
+    // RB2's TexMovie (the shell's shell_movie.tex, videos/shell1..3.bik):
+    // videos/<name> playing, looping, into a texture; its gfx::TextureId's id
+    // (0: none, e.g. a build without video support).
+    virtual uint32_t texMovie(const std::string& /*name*/) { return 0; }
     // The options' volumes (0..1) for the songs, and lefty per player.
     virtual void applyOptions(float bandVolume, float guitarVolume, float fxVolume, bool lefty0, bool lefty1, int syncOffsetMs) = 0;
     // RB2's crowd and vocal track volumes (0..1 gains) on the song's stems.

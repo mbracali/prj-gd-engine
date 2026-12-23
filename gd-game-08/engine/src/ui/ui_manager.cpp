@@ -129,12 +129,36 @@ std::unique_ptr<gfx::UiView> UiManager::makeView(const std::string& path, std::s
     }
     try {
         auto v = std::make_unique<gfx::UiView>(data_, *library_, *styles_, *locale_, *cache_);
+        v->setTexMovieSource([this](const std::string& type, const std::string& file) { return texMovieTexture(type, file); });
         v->load(path);
         return v;
     } catch (const std::exception& e) {
         if (error) *error = e.what();
         return nullptr;
     }
+}
+
+// RB2's TexMovie types (ui_objects.dta (TexMovie (types (shell (change_file
+// {if_else {exists game} {random_elem ("videos/shell1.bik" ...)}
+// kDataUnhandled}))))): the type's change_file picks the video once (one
+// for the session [I: when RB2 picks again]); unhandled, the TexMovie's own
+// file (shell_movie.tmov: shell1.bik).
+uint32_t UiManager::texMovieTexture(const std::string& type, const std::string& file) {
+    auto it = texMovieFiles_.find(type);
+    if (it == texMovieFiles_.end()) {
+        std::string pick = file;
+        const DataNode* objs = boot_ ? boot_->find("objects") : nullptr;
+        const DataNode* cls = objs ? objs->find("TexMovie") : nullptr;
+        const DataNode* types = cls ? cls->find("types") : nullptr;
+        const DataNode* t = types ? types->find(type) : nullptr;
+        if (const DataNode* cf = t ? t->find("change_file") : nullptr; cf && cf->children.size() > 1) {
+            const Value v = interp().eval(cf->children[1]);
+            if (v.isText() && !v.isUnhandled()) pick = v.s.substr(v.s.find_last_of('/') + 1);
+        }
+        SDL_Log("ui: TexMovie %s plays %s", type.c_str(), pick.c_str());
+        it = texMovieFiles_.emplace(type, pick).first;
+    }
+    return host_.texMovie(it->second);
 }
 
 ScreenText& UiManager::screenText() { return *text_; }
@@ -1065,6 +1089,17 @@ void UiManager::updateHelpbar() {
     PanelObj* hb = panel("helpbar");
     if (!hb || !current_) return;
     const DataNode* h = current_->handler("helpbar");
+    // Rock Band 2: the help bar is on every screen (no screen lists it; meta.dta's
+    // HelpBarPanel), showing the screen's (helpbar ((slot token) ...)) config,
+    // evaluated (some are {if_else ...}); none: the bar is hidden [I].
+    if (!hb->loaded) loadPanel(hb);
+    if (rb2Helpbar(*this, nullptr, nullptr)) {
+        Value config = Value::list();
+        if (h && h->children.size() > 1) config = h->children[1].type == DataNode::Type::Array ? interp_.toValue(h->children[1]) : interp_.eval(h->children[1]);
+        rb2Helpbar(*this, &config, nullptr);
+        if (SDL_getenv("GD08_UILOG")) SDL_Log("ui: helpbar %s: %s", current_->name().c_str(), rb2HelpbarText(*this).c_str());
+        return;
+    }
     // A pushed screen without the help bar sets the one below's (store_bought_screen).
     if (!current_->hasPanel(hb) && (!hb->up || !h)) return;
     Value display = Value::list();
@@ -1445,7 +1480,8 @@ bool UiManager::openCustomSongs() {
 // click (or the yellow fret on main_screen) opens it.
 bool UiManager::gamepadsButton(float& x0, float& y0, float& x1, float& y1) const {
     if (splash_ >= 0 || !onMainMenu()) return false;
-    x0 = 52, y0 = 650, x1 = 292, y1 = 692;
+    // C15: in the middle of RB2's help bar (its BACK / CONFIRM are at the ends).
+    x0 = 520, y0 = 653, x1 = 760, y1 = 689;
     return true;
 }
 
@@ -1487,7 +1523,8 @@ void UiManager::drawGamepadsButton() {
 bool UiManager::customSongsHint(float& x0, float& y0, float& x1, float& y1) const {
     if (splash_ >= 0 || phase_ != Phase::Idle || !pending_.empty()) return false;
     if (!onQuickplaySongList()) return false;
-    x0 = 52, y0 = 650, x1 = 330, y1 = 692;
+    // C15: above RB2's help bar (its BACK is at the bottom left).
+    x0 = 52, y0 = 600, x1 = 330, y1 = 640;
     return true;
 }
 
@@ -1803,6 +1840,9 @@ void UiManager::draw() {
         drawSplash();
     } else {
         drawPanels(current_, phase_ == Phase::Out);
+        // Rock Band 2's help bar over every screen that has a config (updateHelpbar).
+        if (PanelObj* hb = panel("helpbar"); hb && hb->loaded && !(current_ && current_->hasPanel(hb)))
+            if (bool slots = false; rb2Helpbar(*this, nullptr, &slots) && slots) hb->draw();
         drawGamepadsButton();
         drawCustomSongsHint();  // the Quick Play "CUSTOM SONGS" pill (additive songs)
     }

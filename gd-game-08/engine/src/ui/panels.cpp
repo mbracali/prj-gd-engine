@@ -156,7 +156,10 @@ public:
 
     void load() override {
         PanelObj::load();
+        // RB2's: its milo's slots; headless (no view), its meta.dta definition's (switch_frames 240).
+        rb2_ = view ? view->find("cancel.grp") && view->find("confirm_text.lbl") : typeDef() && typeDef()->find("switch_frames");
         if (!view) return;
+        if (rb2_) return applyConfig();
         // GH2 draws the icon and label templates only as copies at each
         // item (0x8229A630), and the background box (help_box_left / mid /
         // right) only around the items (0x822998D0, 0x82299698) [C].
@@ -174,7 +177,47 @@ public:
             if (e.type == Value::Type::Array && e.array && e.array->size() >= 2) items_.push_back({(*e.array)[0].str(), (*e.array)[1].str()});
     }
 
+    // Rock Band 2's help bar (helpbar.milo: one group per slot, cancel.grp
+    // and option2.grp in left.grp, confirm.grp and options.grp in right.grp,
+    // state_confirm.grp in center.grp; each with <slot>_text.lbl and its
+    // button icon <slot>_icon_fret / _drum / _vocal.lbl in button_icon
+    // ('r' / 'g' ...) [C data]). set_config ((cancel helpbar_back) (confirm
+    // helpbar_confirm)) shows those slots with the tokens' text, the others
+    // hidden; a screen's (helpbar ...) gives its config (UiManager::updateHelpbar).
+    // [I]: the fret icons (the drum / vocal ones follow the player's
+    // controller); a config without a slot ((min_height 0), the song) hides
+    // the bar; the slots' in / update animations and the bar's height
+    // animation are not played (their milo pose).
+    bool rb2() const { return rb2_; }
+    bool hasSlots() const { return !config_.empty(); }
+    const std::vector<std::pair<std::string, std::string>>& config() const { return config_; }
+    void setConfig(const Value& v) {
+        config_.clear();
+        if (v.type == Value::Type::Array && v.array)
+            for (const Value& item : *v.array) {
+                // An entry may be code too ({if_else {...} (confirm a b) (confirm a)}).
+                const Value e = item.type == Value::Type::Code ? ui.interp().evalValue(item) : item;
+                if (e.type != Value::Type::Array || !e.array || e.array->size() < 2) continue;
+                const std::string slot = (*e.array)[0].str();
+                // The token may be code (song_select.dta: (cancel {if_else
+                // {is_leader_local} helpbar_back ...})); '' leaves the slot out.
+                const std::string token = ui.interp().evalValue((*e.array)[1]).str();
+                if (!token.empty() && std::find(std::begin(kSlots), std::end(kSlots), slot) != std::end(kSlots)) config_.push_back({slot, token});
+            }
+        if (SDL_getenv("GD08_UILOG")) {
+            std::string t;
+            for (const auto& [slot, token] : config_) t += (t.empty() ? "" : ",") + slot + "=" + ui.localize(token);
+            SDL_Log("ui: helpbar set_config: %s", t.c_str());
+        }
+        applyConfig();
+    }
+
     bool handleNative(Interp& in, const std::string& msg, std::vector<Value>& args, Value& r) override {
+        if (msg == "set_config" && rb2_) {
+            setConfig(args.empty() ? Value::list() : args[0]);
+            r = Value::integer(0);
+            return true;
+        }
         if (msg == "set_display") {
             setDisplay(args.empty() ? Value::list() : args[0]);
             r = Value::integer(0);
@@ -206,6 +249,73 @@ public:
     }
 
 private:
+    static constexpr const char* kSlots[] = {"cancel", "confirm", "option", "option1", "option2", "view_modify", "state_confirm", "waiting", "start"};
+    bool rb2_ = false, posed_ = false;
+    static constexpr float kHeightFrame = 100, kIconGap = 1.05f;
+    std::vector<std::pair<std::string, std::string>> config_;
+    void applyConfig() {
+        if (!view || !rb2_) return;
+        if (!posed_) {
+            posed_ = true;
+            // aspect_ratio.grp (left.tnm / right.tnm: left.grp x 30 at frame 0,
+            // -75 at frame 1; right.grp -45, 60 [C data]) at frame 1: the 16:9
+            // layout, the slots out at the screen's edges [I: frame 1 is 16:9,
+            // from the reference: CONFIRM's icon lands on the original's x
+            // 1148..1172 of 1280].
+            for (const char* a : {"left.tnm", "right.tnm"}) view->setFrame(a, 1);
+            // height.grp (helpbar_height.tnm moves all.grp, the *_height.tnm the
+            // slots; keys at frames 0 / 100 / 200 [C data]; frame 0 puts the bar
+            // below the screen, (min_height 0)) at 100 [I: the reference's bar
+            // line at y 655 of 720, 652 at frame 100].
+            const char* hf = SDL_getenv("GD08_HB_HEIGHT");
+            (void)hf;
+            // A slot's text and its button icon share one place and one
+            // alignment (confirm: right, cancel: left) [C data]; RB's code puts
+            // the text beside the icon [I: the gap, from the reference capture].
+            for (const char* slot : kSlots) {
+                const std::string s = slot;
+                const scene::Object* text = view->find(s + "_text.lbl");
+                const scene::Object* icon = view->find(s + "_icon_fret.lbl");
+                if (!icon) icon = view->find(s + "_icon.lbl");
+                const auto* tl = text ? text->as<scene::BandLabel>() : nullptr;
+                const auto* il = icon ? icon->as<scene::BandLabel>() : nullptr;
+                if (!tl || !il) continue;
+                const uint32_t h = tl->style.alignment & 0xF;
+                const float d = il->style.textSize * kIconGap;
+                scene::Xfm x = view->pose().local(text);
+                if (h == 4) x.pos[0] -= d;
+                else if (h == 1) x.pos[0] += d;
+                else continue;
+                view->pose().setLocal(text, x);
+            }
+        }
+        for (const char* slot : kSlots) {
+            const std::string s = slot;
+            view->setShowing(s + ".grp", false);
+            for (const char* dev : {"_icon_drum.lbl", "_icon_vocal.lbl"})
+                if (view->find(s + dev)) view->setShowing(s + dev, false);
+        }
+        // start / waiting: their own "press start" and waiting messages, shown only when set.
+        for (const char* o : {"start_in.grp", "start_update.grp", "waiting_in.grp"})
+            if (view->find(o)) view->setShowing(o, false);
+        // Two rows on a side (option over confirm, option2 over cancel: the
+        // song list's NEXT CATEGORY / CHOOSE SONG) take the bar's taller frame
+        // 200, one row frame 100 [I: from the reference captures, bar line at
+        // y 628 / 655 of 720].
+        const auto has = [&](const char* slot) {
+            return std::any_of(config_.begin(), config_.end(), [&](const auto& c) { return c.first == slot; });
+        };
+        const bool twoRows = (has("option") && has("confirm")) || (has("option2") && has("cancel"));
+        const char* hf = SDL_getenv("GD08_HB_HEIGHT");
+        for (const char* a : {"helpbar_height.tnm", "left_height.tnm", "right_height.tnm", "center_height.tnm"})
+            view->setFrame(a, hf ? float(std::atof(hf)) : twoRows ? 200.0f : kHeightFrame);
+        for (const auto& [slot, token] : config_) {
+            view->setShowing(slot + ".grp", true);
+            const std::string label = view->find(slot + "_text.lbl") ? slot + "_text.lbl" : slot + ".lbl";
+            view->setText(label, ui.localize(token));
+        }
+    }
+
     // [I] Port: the Universal Access Buttons (universal_mechanisms.md 1.1.3,
     // gd01's addAccessButtons). Where the screen's own help bar leaves one
     // out, the pills a mouse or touch user needs are added in GH2's style and
@@ -892,6 +1002,22 @@ public:
 };
 
 }  // namespace
+
+bool rb2Helpbar(UiManager& ui, const Value* config, bool* hasSlots) {
+    auto* h = dynamic_cast<HelpBarPanelObj*>(ui.panel("helpbar"));
+    if (!h || !h->rb2()) return false;
+    if (config) h->setConfig(*config);
+    if (hasSlots) *hasSlots = h->hasSlots();
+    return true;
+}
+
+std::string rb2HelpbarText(UiManager& ui) {
+    auto* h = dynamic_cast<HelpBarPanelObj*>(ui.panel("helpbar"));
+    if (!h || !h->rb2()) return {};
+    std::string out;
+    for (const auto& [slot, token] : h->config()) out += (out.empty() ? "" : ",") + slot + "=" + ui.localize(token);
+    return out;
+}
 
 void setHelpbarDisplay(UiManager& ui, const Value& display) {
     if (auto* h = dynamic_cast<HelpBarPanelObj*>(ui.panel("helpbar"))) h->setDisplay(display);

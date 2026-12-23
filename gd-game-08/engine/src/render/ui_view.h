@@ -153,6 +153,16 @@ public:
     // Tex `texName` draw the texture file `file` (relative to ui/) instead
     // (the endgame photo, GamePanel 0x822CC9B0).
     void setTexFile(const std::string& texName, const std::string& file);
+    // RB2's TexMovie objects (rev 2 [C data: shell_movie.milo's
+    // shell_movie.tmov]: its type ("shell"), the Tex it fills
+    // (shell_movie.tex), the video ("../../videos/shell1.bik"), loop): each
+    // frame the materials showing that Tex (main.milo's / movie.milo's
+    // main_bg.mat on background_vingetted.mesh) sample what `source` gives
+    // for (type, file): a texture id, 0 for none (then they draw nothing).
+    using TexMovieSource = std::function<uint32_t(const std::string& type, const std::string& file)>;
+    void setTexMovieSource(TexMovieSource source) { texMovieSource_ = std::move(source); }
+    // How many materials a TexMovie filled in the last frame drawn.
+    int texMovieMats() const { return texMovieMats_; }
     // An object's world transform as the panel poses it (a BandPlacer, a
     // UIProxy); false when the panel has no such object.
     bool worldXfm(const std::string& object, scene::Xfm& out) const;
@@ -391,6 +401,16 @@ private:
     void addLayoutHit(const std::string& key, const TextLayout& layout, const Mat4& world);
     int textsDrawn_ = 0, meshesDrawn_ = 0;
     std::vector<std::string> problems_;
+    struct TexMovieUse {
+        std::string type, file;
+        std::vector<const scene::Mat*> mats;
+    };
+    TexMovieSource texMovieSource_;
+    std::vector<TexMovieUse> texMovies_;
+    bool texMoviesScanned_ = false;
+    int texMovieMats_ = 0;
+    void applyTexMovies();
+    void applyPropAnim(const scene::Object& anim, float frame, int depth);
 };
 
 }  // namespace gfx

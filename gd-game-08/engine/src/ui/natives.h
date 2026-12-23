@@ -167,6 +167,12 @@ void resetFaders();
 
 // helpbar set_display: ((fret1 help_continue) (strum help_updown) ...).
 void setHelpbarDisplay(UiManager& ui, const Value& display);
+// Rock Band 2's help bar (helpbar.milo's slots): false when the helpbar
+// panel is not RB2's (or not loaded). `config` (when given) is set_config's
+// ((slot token) ...); hasSlots: whether any slot shows.
+bool rb2Helpbar(UiManager& ui, const Value* config, bool* hasSlots);
+// Its slots as "cancel=Back,confirm=Confirm" (the walks' check).
+std::string rb2HelpbarText(UiManager& ui);
 // A game event (UiManager::gameEvent): the game panel's script and native
 // handler, then the sinks that asked for it (game add_sink / add_sinks).
 void gameEventImpl(UiManager& ui, const std::string& msg, std::vector<Value> args);

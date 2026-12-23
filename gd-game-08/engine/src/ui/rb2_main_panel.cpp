@@ -107,6 +107,16 @@ public:
 
     void enter() override {
         PanelObj::enter();
+        // C15: main_panel's (reset_focus TRUE) puts the focus back on
+        // QUICKPLAY whenever it enters again; coming back (Back from a
+        // sub-menu's screens: training_menu_screen > tutorials > back) the
+        // item left keeps it, the one framed by push_focus first [I: the
+        // original's main menu keeps the item; the MainPanel code is not read].
+        const std::string keep = !stack_.empty() ? stack_.front() : ui.transitionBack() ? lastItem_ : std::string();
+        if (!keep.empty() && !itemOf(keep).empty() && keep != focus && component(keep)) {
+            focus = keep;
+            applyStates();
+        }
         if (SDL_getenv("GD08_UILOG")) SDL_Log("ui: main_panel enters, focus '%s'", focus.c_str());
         item_.clear();
         updateItem(true);
@@ -157,14 +167,18 @@ public:
 
 private:
     std::string group() const { return item_ + "_in.grp"; }
-    float framesLeft() const {
-        if (!view || item_.empty()) return 0;
-        return std::max(0.0f, view->endFrame(group()) - view->frame(group()));
-    }
+    // main.dta's BUTTON_DOWN_MSG swallows presses while 15 or more frames of
+    // the camera move are left. C15: the move now lasts (camshot_<item>.shot,
+    // 32 frames; the Griffin / motd / tiger PropAnims 25..35), which would
+    // drop a second press within ~0.7 s; the port keeps every press, as
+    // before C15 when the groups ended at frame 0 [I: owner's navigation].
+    float framesLeft() const { return 0; }
     // The main item now framed: the bottom of the focus stack, else the focus.
     void updateItem(bool snap) {
         if (!view) return;
-        const std::string want = itemOf(stack_.empty() ? focus : stack_.front());
+        const std::string at = stack_.empty() ? focus : stack_.front();
+        const std::string want = itemOf(at);
+        if (!want.empty()) lastItem_ = at;
         if (want.empty() || want == item_) return;
         const bool first = item_.empty();
         item_ = want;
@@ -177,6 +191,7 @@ private:
 
     std::vector<std::string> stack_;
     std::string item_;
+    std::string lastItem_;  // the main item button last framed (C15: kept coming back)
 };
 
 // RB2's song list details card (ui/gen/song_select.dta

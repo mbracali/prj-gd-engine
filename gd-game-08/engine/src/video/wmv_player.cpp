@@ -619,8 +619,12 @@ struct MenuMovie::Gl {
     gfx::VertexLayout layout;
     gfx::TextureId planes[3]{};
     int w = 0, h = 0;
+    gfx::TextureId rgba{};  // texture(): the picture as RGBA
+    int rw = 0, rh = 0;
+    std::vector<uint8_t> rgbaPixels;
     ~Gl() {
         if (!dev) return;
+        dev->destroyTexture(rgba);
         for (gfx::TextureId t : planes) dev->destroyTexture(t);
         dev->destroyBuffer(vbuf);
         dev->destroyProgram(program);
@@ -656,14 +660,14 @@ bool MenuMovie::open(const GameData& data, const std::string& name, std::string&
     return true;
 }
 
-bool MenuMovie::draw(Canvas& canvas) {
+bool MenuMovie::advance(void* out) {
     if (!player_) return false;
     WmvPlayer::Impl& d = *player_->impl_;
     // The clock runs while the movie is drawn: a pause (a song) holds it.
     const uint64_t now = SDL_GetTicksNS();
     if (lastNs_) clockMs_ += std::min(100.0, double(now - lastNs_) / 1e6);
     lastNs_ = now;
-    std::optional<Frame> due;
+    std::optional<Frame>& due = *static_cast<std::optional<Frame>*>(out);
     {
         std::lock_guard lock(d.m);
         while (!d.frames.empty() && d.frames.front().ms <= clockMs_) {
@@ -672,11 +676,53 @@ bool MenuMovie::draw(Canvas& canvas) {
         }
     }
     d.cv.notify_all();
+    return true;
+}
+
+uint32_t MenuMovie::texture(Canvas& canvas) {
+    std::optional<Frame> due;
+    if (!advance(&due)) return 0;
+    gfx::RenderDevice& dev = canvas.renderer().device();
+    if (!gl_) gl_ = std::make_unique<Gl>(), gl_->dev = &dev;
+    Gl& g = *gl_;
+    if (due && due->w > 0 && due->h > 0) {
+        // YUV 4:2:0, limited range, BT.601 (the video shader's conversion) to RGBA.
+        const int w = due->w, h = due->h, cw = (w + 1) / 2;
+        g.rgbaPixels.resize(size_t(w) * size_t(h) * 4);
+        for (int y = 0; y < h; ++y) {
+            const uint8_t* yr = &due->y[size_t(y) * size_t(w)];
+            const uint8_t* ur = &due->u[size_t(y / 2) * size_t(cw)];
+            const uint8_t* vr = &due->v[size_t(y / 2) * size_t(cw)];
+            uint8_t* o = &g.rgbaPixels[size_t(y) * size_t(w) * 4];
+            for (int x = 0; x < w; ++x, o += 4) {
+                const float Y = (yr[x] - 16.0f) * (255.0f / 219.0f);
+                const float U = (ur[x / 2] - 128.0f) * (255.0f / 224.0f), V = (vr[x / 2] - 128.0f) * (255.0f / 224.0f);
+                const auto c = [](float f) { return uint8_t(std::clamp(f + 0.5f, 0.0f, 255.0f)); };
+                o[0] = c(Y + 1.402f * V), o[1] = c(Y - 0.344136f * U - 0.714136f * V), o[2] = c(Y + 1.772f * U), o[3] = 255;
+            }
+        }
+        std::string error;
+        if (!g.rgba || g.rw != w || g.rh != h) {
+            dev.destroyTexture(g.rgba), g.rgba = {};
+            const gfx::TexLevel l{g.rgbaPixels.data(), g.rgbaPixels.size()};
+            g.rgba = dev.createTexture({w, h, 1, gfx::TexFormat::RGBA8, gfx::TexKind::Tex2D}, &l, error);
+            g.rw = w, g.rh = h;
+            if (!g.rgba) SDL_Log("video %s: no texture: %s", name_.c_str(), error.c_str());
+        } else {
+            dev.updateTexture(g.rgba, g.rgbaPixels.data(), size_t(w) * 4);
+        }
+        ++shown_;
+    }
+    return g.rgba.id;
+}
+
+bool MenuMovie::draw(Canvas& canvas) {
+    std::optional<Frame> due;
+    if (!advance(&due)) return false;
     gfx::RenderDevice& dev = canvas.renderer().device();
     std::string error;
-    if (!gl_) {
-        gl_ = std::make_unique<Gl>();
-        gl_->dev = &dev;
+    if (!gl_) gl_ = std::make_unique<Gl>(), gl_->dev = &dev;
+    if (!gl_->vbuf) {
         gl_->program = dev.createProgram(gfx::Renderer::videoProgramDesc(), error);
         gl_->vbuf = dev.createBuffer(gfx::BufferKind::Vertex, 6 * sizeof(Vertex), nullptr, true);
         gl_->layout.stride = sizeof(Vertex);
@@ -756,6 +802,8 @@ bool MenuMovie::open(const GameData&, const std::string&, std::string& error) {
     return false;
 }
 bool MenuMovie::draw(Canvas&) { return false; }
+uint32_t MenuMovie::texture(Canvas&) { return 0; }
+bool MenuMovie::advance(void*) { return false; }
 
 #endif  // GD08_VIDEO
 

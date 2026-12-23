@@ -20,9 +20,15 @@
 //   mode's ready_screen.
 //
 // Inferred [I] (the original's SongOfferProvider is not read):
-// - the starting sort is by_song (the quickplay list's first sort in the
-//   original is not known); every disc song is listed (no unlocks);
-// - the list has no function rows (make_a_setlist, random_song);
+// - C15: the list opens sorted by_difficulty (the original's quick play
+//   list, reference capture xref_song_list: "SORTING: BY DIFFICULTY", then
+//   (Random Song), (Make A Setlist), WARMUP (11 SONGS) and its songs), with
+//   the guitar rank (sort_difficulty_part guitar), the cursor on (Random
+//   Song); every disc song is listed (no unlocks);
+// - the function rows random_song and make_a_setlist (song_select.dta's
+//   function_name / function_description, SELECT_MSG) come first; random
+//   song picks any listed song when chosen; make_a_setlist's setlist mode
+//   is not done (it stays on the list);
 // - headings are rows the cursor passes over but cannot choose;
 // - the offers' data comes from SongInfo (name, artist, genre, decade,
 //   rank) and songs.dtb's album_art / album_name / year_released.
@@ -173,6 +179,8 @@ private:
     std::string id_;
 };
 
+constexpr const char* kSortPart = "guitar";
+
 class SongOfferProvider : public ListProvider {
 public:
     explicit SongOfferProvider(UiManager& ui) : ListProvider("song_offer_provider", "SongOfferProvider"), ui_(ui) {}
@@ -184,13 +192,24 @@ public:
         return i >= 0 && i < int(rows_.size()) ? rows_[size_t(i)].sym : std::string();
     }
     bool active(int i) override { return build(), i >= 0 && i < int(rows_.size()) && !rows_[size_t(i)].header; }
+    // The list's rows as "<kind>:<symbol>" (walk checks): h heading, f function, s song.
+    std::string describe(int n) {
+        build();
+        std::string out;
+        for (size_t i = 0; i < rows_.size() && int(i) < n; ++i)
+            out += (out.empty() ? "" : ",") + std::string(rows_[i].header ? "h:" : rows_[i].function ? "f:" : "s:") + rows_[i].sym;
+        return out;
+    }
     void rows(std::vector<gfx::UiView::ListRow>& out, int selected, int& selectedRow) override {
         build();
         out.clear();
         for (size_t i = 0; i < rows_.size(); ++i) {
             const Row& d = rows_[i];
             gfx::UiView::ListRow r;
-            if (d.header) {
+            if (d.function) {
+                r.texts["song.lbl"] = ui_.localize(d.sym);
+                r.mats["song.mesh"] = "*";
+            } else if (d.header) {
                 r.texts["group.lbl"] = ui_.localize(d.sym);
                 r.texts["song_count.lbl"] = countText(int(i));
                 r.mats["group.mesh"] = "*";
@@ -230,19 +249,30 @@ public:
                 if (!rows_[i].header && rows_[i].sym == s) return r = Value::integer(int(i)), true;
             return r = Value::integer(-1), true;
         }
-        if (msg == "is_song") return r = Value::integer(row(ix) && !row(ix)->header ? 1 : 0), true;
+        if (msg == "is_song") return r = Value::integer(row(ix) && row(ix)->song() ? 1 : 0), true;
         if (msg == "is_header") return r = Value::integer(row(ix) && row(ix)->header ? 1 : 0), true;
-        if (msg == "is_subheader" || msg == "is_function" || msg == "is_disabled") return true;
+        if (msg == "is_function") return r = Value::integer(row(ix) && row(ix)->function ? 1 : 0), true;
+        if (msg == "is_subheader" || msg == "is_disabled") return true;
         if (msg == "get_song_offer") {
             const Row* d = row(ix);
-            const SongInfo* s = d && !d->header ? songById(ui_, d->sym) : nullptr;
+            const SongInfo* s = d && d->song() ? songById(ui_, d->sym) : nullptr;
             return r = Value::obj(s ? offer(*s) : nullptr), true;
         }
-        if (msg == "get_selected_song") return r = Value::symbol(row(ix) && !row(ix)->header ? row(ix)->sym : std::string()), true;
+        if (msg == "get_selected_song") {
+            const Row* d = row(ix);
+            if (d && d->function && d->sym == "random_song") {
+                // Any listed song [I: the original's pick is not read].
+                std::vector<const Row*> songs;
+                for (const Row& x : rows_)
+                    if (x.song()) songs.push_back(&x);
+                if (!songs.empty()) return r = Value::symbol(songs[size_t(SDL_rand(Sint32(songs.size())))]->sym), true;
+            }
+            return r = Value::symbol(d && d->song() ? d->sym : std::string()), true;
+        }
         if (msg == "get_header_song_count" || msg == "get_header_disc_song_count") return r = Value::integer(headerCount(ix)), true;
         if (msg == "get_header_download_song_count") return true;
-        if (msg == "current_sort") return r = Value::symbol("by_song"), true;
-        if (msg == "sort_difficulty_part") return r = Value::symbol("band"), true;
+        if (msg == "current_sort") return r = Value::symbol("by_difficulty"), true;
+        if (msg == "sort_difficulty_part") return r = Value::symbol(kSortPart), true;
         if (msg == "get_current_shortcut") {
             for (int i = std::min(ix, int(rows_.size()) - 1); i >= 0; --i)
                 if (rows_[size_t(i)].header) return r = Value::symbol(rows_[size_t(i)].sym), true;
@@ -254,7 +284,7 @@ public:
             return r = Value::integer(ix), true;
         }
         if (msg == "init_highlight") {
-            // The first song [I].
+            // The first row the cursor can take: (Random Song) [I: the reference capture].
             highlighted_ = 0;
             while (highlighted_ < int(rows_.size()) && rows_[size_t(highlighted_)].header) ++highlighted_;
             return true;
@@ -268,7 +298,9 @@ public:
 private:
     struct Row {
         bool header;
-        std::string sym;  // a heading's symbol (A..Z, store_nonalpha_group) or a song's id
+        std::string sym;  // a heading's token (generic_tier1 ..), a function (random_song) or a song's id
+        bool function = false;
+        bool song() const { return !header && !function; }
     };
     void build() {
         if (built_) return;
@@ -277,20 +309,43 @@ private:
         std::vector<const SongInfo*> songs;
         for (const SongInfo& s : ui_.host().songs())
             if (!s.tutorial && !s.foreign()) songs.push_back(&s);
-        // by_song: (kSTName) [C data]; case-insensitive [I].
         auto key = [](const std::string& n) {
             std::string k;
             for (char c : n) k += char(std::tolower(static_cast<unsigned char>(c)));
             return k;
         };
-        std::stable_sort(songs.begin(), songs.end(), [&](const SongInfo* a, const SongInfo* b) { return key(a->name) < key(b->name); });
+        // The function rows first [I: the reference capture's order].
+        for (const char* f : {"random_song", "make_a_setlist"}) {
+            Row x{false, f};
+            x.function = true;
+            rows_.push_back(x);
+        }
+        // by_difficulty (config/song_select.dta): cmp (kSTRank part)
+        // (kSTArtist) (kSTName), a heading per {song_mgr rank_tier_token
+        // {song_mgr rank_tier rank part}} [C data]; the part guitar [I: the
+        // reference's WARMUP rows Eye of the Tiger, Float On, Today, Hungry
+        // Like the Wolf, Cool for Cats ... follow the guitar ranks 100, 104,
+        // 108, 112, 116 of songs.dta; the band ranks give another order];
+        // names and artists case-insensitive [I].
+        const std::string part = kSortPart;
+        auto rankOf = [&](const SongInfo* s) {
+            auto it = s->rank.find(part);
+            return it != s->rank.end() ? it->second : 0;
+        };
+        std::stable_sort(songs.begin(), songs.end(), [&](const SongInfo* a, const SongInfo* b) {
+            if (rankOf(a) != rankOf(b)) return rankOf(a) < rankOf(b);
+            if (key(a->artist) != key(b->artist)) return key(a->artist) < key(b->artist);
+            return key(a->name) < key(b->name);
+        });
+        Interp& in = ui_.interp();
         std::string last;
         for (const SongInfo* s : songs) {
-            const std::string g = SongOfferObj::firstChar(s->name);
+            const Value tier = in.send("song_mgr", "rank_tier", {Value::integer(rankOf(s)), Value::symbol(part)}, false);
+            const std::string g = in.send("song_mgr", "rank_tier_token", {tier}, false).str();
             if (g != last) rows_.push_back({true, g}), last = g;
             rows_.push_back({false, s->id});
         }
-        if (SDL_getenv("GD08_UILOG")) SDL_Log("ui: song_offer_provider: %d songs by_song, %d rows", int(songs.size()), int(rows_.size()));
+        if (SDL_getenv("GD08_UILOG")) SDL_Log("ui: song_offer_provider: %d songs by_difficulty (%s), %d rows: %s", int(songs.size()), part.c_str(), int(rows_.size()), describe(8).c_str());
     }
     int headerCount(int ix) const {
         if (ix < 0 || ix >= int(rows_.size()) || !rows_[size_t(ix)].header) return 0;
@@ -304,7 +359,7 @@ private:
         char buf[128];
         if (f.find('%') != std::string::npos) std::snprintf(buf, sizeof buf, f.c_str(), n);
         else std::snprintf(buf, sizeof buf, "%d", n);
-        return buf;
+        return "(" + std::string(buf) + ")";  // C15: "(11 SONGS)" in the reference [I]
     }
     ScriptObject* offer(const SongInfo& s) {
         for (auto& o : offers_)

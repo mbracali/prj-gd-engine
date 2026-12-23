@@ -179,6 +179,8 @@ public:
     ScriptObject* sessionWaiter() const { return sessionWaiter_; }
     void setSessionWaiter(ScriptObject* o) { sessionWaiter_ = o; }
     const DataNode* bootTree() const { return boot_; }
+    // RB2's TexMovie of `type` (its record's video `file`): the texture id the host plays it into.
+    uint32_t texMovieTexture(const std::string& type, const std::string& file);
     // Objects reachable by name for scripts: components of panels resolve
     // through this ({tip.lbl ...}).
     ScriptObject* resolve(const std::string& name);
@@ -408,6 +410,7 @@ private:
     };
     std::array<Held, 4> held_{};
     float holdMs_ = 1000, repeatMs_ = 80;
+    std::map<std::string, std::string> texMovieFiles_;  // texMovieTexture: type -> video
 };
 
 }  // namespace ui

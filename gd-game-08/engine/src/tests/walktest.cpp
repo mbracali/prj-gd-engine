@@ -276,7 +276,14 @@ WalkDriver::WalkDriver(const std::string& scenario) : scenario_(scenario) {
         press(kX);  // SOLO (solo.btn, the focus)
         at("song_select_screen");
         wait(1000);
-        press(kX);  // the first song (the first row is the heading; the highlight is on its first song)
+        // C15: the list opens by difficulty as the original's: (Random Song),
+        // (Make A Setlist), the WARMUP heading, its songs; the cursor on
+        // (Random Song). Three downs: the first song (the cursor stops on the
+        // heading too; X there would add the whole tier to a setlist).
+        check("songlist_starts f:random_song,f:make_a_setlist,h:generic_tier1,s:");
+        for (int i = 0; i < 3; ++i) press(kDown), wait(300);
+        wait(200);
+        press(kX);  // the first song
         at("qp_seldiff_screen");
         wait(1000);
         press(kX);  // the guitar slot's part (guitar.btn): RB asks guitar or bass first
@@ -338,6 +345,8 @@ WalkDriver::WalkDriver(const std::string& scenario) : scenario_(scenario) {
         key(SDLK_ESCAPE);
         at("song_select_screen");
         wait(1000);
+        for (int i = 0; i < 3; ++i) key(SDLK_DOWN), wait(400);  // C15: past (Random Song), (Make A Setlist) and WARMUP
+        wait(200);
         key(SDLK_RETURN);  // the first song
         at("qp_seldiff_screen");
         wait(1000);
@@ -2901,8 +2910,8 @@ WalkDriver::WalkDriver(const std::string& scenario) : scenario_(scenario) {
         mouseOn("solo.btn", 1);
         at("song_select_screen");
         wait(1500);
-        mouseOn("song.lst#2#song.lbl", 0), wait(300);  // the second song (row 0 is the A heading)
-        mouseOn("song.lst#2#song.lbl", 1);
+        mouseOn("song.lst#4#song.lbl", 0), wait(300);  // the second song (C15: rows 0, 1 the functions, 2 the WARMUP heading)
+        mouseOn("song.lst#4#song.lbl", 1);
         at("qp_seldiff_screen");
         wait(1500);
         mouseOn("guitar.btn", 0), wait(200);
@@ -6880,6 +6889,26 @@ void WalkDriver::runCheck(ui::UiManager& ui, const Step& s, double nowMs) {
         if (saved != want && !(saved < 0 && (want == 11 || want == 0)))  // none saved: the default
             return fail("rb_option " + k + ": saved " + std::to_string(saved) + ", want " + std::to_string(want));
         return pass();
+    }
+    if (s.screen.rfind("songlist_starts ", 0) == 0) {
+        // C15: the song list's first rows, "<kind>:<symbol>" (h heading, f
+        // function, s song; a bare "s:" any song), from song_offer_provider.
+        const std::string want = s.screen.substr(16);
+        std::string have;
+        size_t n = size_t(std::count(want.begin(), want.end(), ',')) + 1;
+        for (size_t i = 0; i < n; ++i) {
+            const Value ix = Value::integer(int(i));
+            const bool h = ui.interp().send("song_offer_provider", "is_header", {ix}, false).truthy();
+            const bool f = ui.interp().send("song_offer_provider", "is_function", {ix}, false).truthy();
+            const std::string sym = ui.interp().send("song_offer_provider", "data_symbol", {ix}, false).str();
+            have += std::string(i ? "," : "") + (h ? "h:" : f ? "f:" : "s:") + (want.size() > 2 && want.compare(want.size() - 2, 2, "s:") == 0 && i + 1 == n && !h && !f ? "" : sym);
+        }
+        if (have == want) {
+            std::printf("  song list: %s, as expected\n", have.c_str());
+            return pass();
+        }
+        if (nowMs - stepStart_ > std::max(1500.0, s.ms)) return fail("song list starts " + have + ", want " + want);
+        return;
     }
     if (s.screen.rfind("focus_is ", 0) == 0) {
         // C14: the focus panel's focused component is this one (by the deadline),

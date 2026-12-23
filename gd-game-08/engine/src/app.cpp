@@ -448,6 +448,20 @@ public:
         if (!menuMovie_.open(*data_, name, error)) SDL_Log("menu movie %s: %s", name.c_str(), error.c_str());
     }
     bool drawMenuMovie() override { return menuMovie_.draw(canvas_); }
+    uint32_t texMovie(const std::string& name) override {
+        if (name.empty() || !data_) return 0;
+        if (name != texMovie_.name()) {
+            if (name == texMovieFailed_) return 0;
+            std::string error;
+            if (!texMovie_.open(*data_, name, error)) {
+                SDL_Log("tex movie %s: %s", name.c_str(), error.c_str());
+                texMovieFailed_ = name;
+                return 0;
+            }
+            SDL_Log("tex movie %s: playing", name.c_str());
+        }
+        return texMovie_.texture(canvas_);
+    }
     void applyOptions(float band, float guitar, float fx, bool lefty0, bool lefty1, int syncOffsetMs) override;
     void applyStemVolumes(float crowd, float vocals) override { mixer_.setStemVolumes(crowd, vocals); }
     bool padConnected(int pad) override { return input_.padConnected(pad); }
@@ -723,6 +737,8 @@ private:
         return rbExtendMs_ + (h2h ? 550.0f : 250.0f * float(index) + 50.0f);
     }
     MenuMovie menuMovie_;       // the menus' background video (movie_panel)
+    MenuMovie texMovie_;        // RB2's TexMovie (the shell's backdrop video in shell_movie.tex)
+    std::string texMovieFailed_;
     int songLoads_ = 0;         // songs loaded (the walks: a key must not reload the song, GD08-024)
     int menuVenueSounds_ = 0;   // venue sounds played before the first song (the walks: none at boot, GD08-023)
     float overdriveDrainMs() const;
@@ -1204,6 +1220,7 @@ int App::run() {
     sceneCache_.reset();
     milos_.reset();
     menuMovie_.close();  // its textures go before the device
+    texMovie_.close();
     // A controller was used: its report (the save folder) for bug reports.
     if (input_.anyPad() && input_.writeReport()) SDL_Log("controller report: %s", input_.reportPath().c_str());
     input_.close();
@@ -3498,6 +3515,7 @@ int App::gameCounter(int player, const std::string& key) const {
     if (key == "rb_fx_burns") return RbTrackView::fxStats().burns;
     if (key == "song_loads") return songLoads_;
     if (key == "menu_movie_frames") return menuMovie_.framesShown();
+    if (key == "tex_movie_frames") return texMovie_.framesShown();
     if (key == "menu_venue_sounds") return menuVenueSounds_;
     if (key == "ms_per_beat") return song_ && song_->beats.size() > 1 ? int((song_->beats.back().ms - song_->beats.front().ms) / float(song_->beats.size() - 1)) : 500;
     if (key == "band_players") return 1 + int(seats_.size());

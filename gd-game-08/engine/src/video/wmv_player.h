@@ -87,6 +87,10 @@ public:
     // Draws the current picture over the whole frame (its aspect kept);
     // false when there is none yet.
     bool draw(Canvas& canvas);
+    // The current picture as an RGBA texture (a gfx::TextureId's id, 0 when
+    // there is none yet), for a material to sample: RB2's TexMovie fills
+    // its Tex (shell_movie.tex) this way. The clock runs while it is asked for.
+    uint32_t texture(Canvas& canvas);
     int framesShown() const { return shown_; }
 
 private:
@@ -97,6 +101,7 @@ private:
     double clockMs_ = 0;
     uint64_t lastNs_ = 0;
     int shown_ = 0;
+    bool advance(void* due);  // the clock's due picture (an std::optional<Frame>*)
 };
 
 // MetaPanel's play_movie: plays videos/<name> modally and returns how it
