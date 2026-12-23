@@ -534,8 +534,15 @@ void PostFx::end() {
     // Rounded (C19): the original's flat yellow backgrounds come out (1 1 0)
     // through the grade (s29.98 left 188 197 43 under the vignette; floored
     // they were olive, 112 122 53). GD08_POSTER_FLOOR=1: C18's floor.
+    // C21: the level offset is 0.35, not 0.5 [I, fitted to the original's
+    // video_02 frames, three flat inputs: the yellow mask's green 0.85 goes
+    // up to 1 (needs >= 0.3), ScreenMask_Pink_FX (0.6 0 0.3) is maroon
+    // there ((80 0 32) after the grade: its blue 0.3 goes down to 0, needs
+    // < 0.4; rounded it was purple), the hicontrast band's green 0.39 goes
+    // to 0.5]. GD08_POSTER_OFFSET=<x> overrides (0.5: C19's rounding).
     static const bool posterFloor = SDL_getenv("GD08_POSTER_FLOOR") != nullptr;
-    b.poster[2] = posterFloor ? 0.0f : 0.5f;
+    static const float posterOffset = SDL_getenv("GD08_POSTER_OFFSET") ? float(SDL_atof(SDL_getenv("GD08_POSTER_OFFSET"))) : 0.35f;
+    b.poster[2] = posterFloor ? 0.0f : posterOffset;
     // gBloomColor (RB 0x827D8C18) [C]: bloom_color / (4 - threshold), offset
     // -threshold / (4 - threshold); all 0 from a threshold of 4.
     {

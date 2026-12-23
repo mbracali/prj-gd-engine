@@ -92,7 +92,7 @@ struct LightEnv {
     // RB2's Environ colour adjust (use_color_adjust): rows out r / g / b:
     // xyz weights of the input rgb, w bias (render/scene_gpu.cpp).
     bool colorAdjust = false;
-    float colorAdjustRows[3][4] = {{1, 0, 0, 0}, {0, 1, 0, 0}, {0, 0, 1, 0}};
+    float colorAdjustRows[4][4] = {{1, 0, 0, 0}, {0, 1, 0, 0}, {0, 0, 1, 0}, {0, 0, 0, 0}};  // [3]: rgb floor, w 1 = on the final colour
     bool fadeActive() const { return fade && fadeEnd != fadeStart; }
 };
 

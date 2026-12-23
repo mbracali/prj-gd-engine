@@ -80,7 +80,7 @@ layout(std140) uniform GdFrame {
     mat4 uSpotXfm[3];
     vec4 uDepthRange;
     vec4 uScreen;
-    vec4 uColorAdjust[3];
+    vec4 uColorAdjust[4];
 };
 layout(std140) uniform GdMaterial {
     vec4 uDiffuse;
@@ -410,17 +410,19 @@ void main() {
 #endif
 #endif
     lit += vColor;
-#if GD_COLOR_ADJUST && GD_ADJUST_LIT
+#if GD_COLOR_ADJUST
     // RB2's Environ colour adjust on the light sum, before the diffuse map
     // [I, C19: the video_02 captures' band shows its textures through the
-    // adjust (halftone dots, teal skin, black clothes: (0, tex.g, tex.b)
-    // under band_bw_hicontrast01, textured blue / pink figures under the
-    // flat silhouette environs); on the final colour the figures came out
-    // flat two-tone navy / cyan. GD08_ADJUST_FINAL=1: C18's].
-    {
+    // flat silhouette environs (textured blue / pink figures); on the final
+    // colour they came out flat]. An environ with a stepped channel
+    // (uColorAdjust[3].w, band_bw_hicontrast01) goes on the final colour
+    // instead [I, C21: the original's hicontrast band is flat dark green
+    // with cyan where the picture is light, black clothes included].
+    // GD08_ADJUST_FINAL=1: every environ on the final colour (C18).
+    if (uColorAdjust[3].w < 0.5 && GD_ADJUST_LIT != 0) {
         vec3 la = clamp(lit.rgb, 0.0, 1.0);
         lit.rgb = clamp(vec3(dot(uColorAdjust[0].xyz, la) + uColorAdjust[0].w, dot(uColorAdjust[1].xyz, la) + uColorAdjust[1].w,
-                             dot(uColorAdjust[2].xyz, la) + uColorAdjust[2].w), 0.0, 1.0);
+                             dot(uColorAdjust[2].xyz, la) + uColorAdjust[2].w), uColorAdjust[3].xyz, vec3(1.0));
     }
 #endif
 #if GD_DIFFUSE_MAP
@@ -444,14 +446,13 @@ void main() {
     color.rgb *= gdDepthFade(vClip);
 #endif
     if (uAlphaTest.x > 0.5 && color.a <= uAlphaTest.y) discard;
-#if GD_COLOR_ADJUST && !GD_ADJUST_LIT
-    // RB2's Environ colour adjust (use_color_adjust, its ColorXfm): the
-    // object's colour through the 3x4 transform [C data: video_02's
-    // band_*_sillhouette.env, a zero matrix and a flat colour; I: applied
-    // to the final colour, before the HDR scale].
-    vec3 ca = clamp(color.rgb, 0.0, 1.0);
-    color.rgb = clamp(vec3(dot(uColorAdjust[0].xyz, ca) + uColorAdjust[0].w, dot(uColorAdjust[1].xyz, ca) + uColorAdjust[1].w,
-                           dot(uColorAdjust[2].xyz, ca) + uColorAdjust[2].w), 0.0, 1.0);
+#if GD_COLOR_ADJUST
+    // On the final colour (C18's place; the stepped environs, see above).
+    if (uColorAdjust[3].w >= 0.5 || GD_ADJUST_LIT == 0) {
+        vec3 ca = clamp(color.rgb, 0.0, 1.0);
+        color.rgb = clamp(vec3(dot(uColorAdjust[0].xyz, ca) + uColorAdjust[0].w, dot(uColorAdjust[1].xyz, ca) + uColorAdjust[1].w,
+                               dot(uColorAdjust[2].xyz, ca) + uColorAdjust[2].w), uColorAdjust[3].xyz, vec3(1.0));
+    }
 #endif
 #if GD_HDR
     color.rgb *= 0.25;

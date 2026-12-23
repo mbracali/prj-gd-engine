@@ -934,6 +934,20 @@ void CameraDirector::update() {
         st.startedSent = true;
         in.send(o, "shot_started", {}, false);
     }
+    // The BandCamShot's (frame, trigger) pairs (rev 18 [C data]: every
+    // INTRO shot has (0, intro_labels.trig), the player name cards' spin-in
+    // and light sweep) fire once as the shot reaches their frame [I: when;
+    // the original's drums intro shows the card ~2 s into the intro].
+    // The shot's other two triggers (intro_*_sfx.trig: the intro sounds,
+    // which the program plays) are not fired here. GD08_SHOTTRIGS_OFF=1.
+    static const bool shotTrigsOff = SDL_getenv("GD08_SHOTTRIGS_OFF") != nullptr;
+    if (auto* bs = dynamic_cast<const scene::BandCamShot*>(&shot); bs && !shotTrigsOff && current_ == &shot)
+        for (size_t i = 0; i < bs->triggers.size() && i < 64; ++i) {
+            if ((st.triggersFired >> i) & 1u || frame < bs->triggers[i].first) continue;
+            st.triggersFired |= uint64_t(1) << i;
+            if (const auto* t = world_.venue().find<scene::EventTrigger>(bs->triggers[i].second)) world_.trigger(t);
+            if (world_.log) SDL_Log("world: shot %s fires %s at frame %.1f", shot.name.c_str(), bs->triggers[i].second.c_str(), double(frame));
+        }
     if (current_ == &shot && !st.overSent && frame >= shot.lengthFrames()) {
         st.overSent = true;
         if (!sequence_.empty()) {

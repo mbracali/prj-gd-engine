@@ -976,6 +976,11 @@ void World::dumpVenue() const {
             if (auto* bs = o.as<scene::BandCamShot>())
                 for (const auto& tg : bs->bandTargets)
                     if (!tg.envOverride.empty()) l += " env:" + tg.target + "=" + tg.envOverride;
+            if (auto* bs = o.as<scene::BandCamShot>()) {
+                for (const auto& [f, t] : bs->triggers) l += " trig@" + std::to_string(f) + ":" + t;
+                if (!bs->trigger1.empty()) l += " trig1:" + bs->trigger1;
+                if (!bs->trigger2.empty()) l += " trig2:" + bs->trigger2;
+            }
             SDL_Log("VDUMP shot %s cat %s:%s", o.name.c_str(), s->category.c_str(), l.c_str());
         }
     });

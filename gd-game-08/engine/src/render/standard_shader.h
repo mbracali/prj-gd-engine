@@ -80,7 +80,7 @@ struct StdFrameBlock {
     float spotXfm[3][16];   // world -> (u z, v z, z) of each projected light
     float depthRange[4];    // near, far, depth-fade scale (for fade mode 3)
     float screen[4];        // w, h, 1/w, 1/h
-    float colorAdjust[3][4];// the Environ's ColorXfm: out rgb = dot(row, rgb) + w (COLOR_ADJUST)
+    float colorAdjust[4][4];// the Environ's ColorXfm: out rgb = dot(row, rgb) + w (COLOR_ADJUST); [3] rgb floor, w 1: on the final colour
 };
 struct StdMaterialBlock {
     float diffuse[4];       // Mat colour and alpha

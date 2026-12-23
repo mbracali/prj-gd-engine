@@ -853,6 +853,35 @@ LightEnv SceneCache::lightEnv(const scene::Environ& e, const ScenePose* pose) {
                 }
             }
         }
+        // An empty input range at or below 0 stored as a steep ramp
+        // (band_bw_hicontrast01's green: in 0..1/255, out 0..0.39, a 100x
+        // row; the flat environs' empty ranges are stored flat): the channel
+        // is at least out_hi and follows the environ's full-range channel
+        // above it, and the environ goes on the final colour [I, C21, fitted
+        // to the original's video_02 frames: the hicontrast band is a flat
+        // (0, 114, 49) after the grade (green 0.39 -> 0.5, blue 0) where it
+        // is dark and (0, 219, 221) (green = blue = 1) where it is light;
+        // the stored 100x row turned the dark band black (navy after the
+        // grade), green 0.39 alone turned the light parts blue].
+        // GD08_ADJUST_STEP=1: the stored rows (C19).
+        static const bool stepLegacy = SDL_getenv("GD08_ADJUST_STEP") != nullptr;
+        if (!stepLegacy) {
+            const auto& f = e.colorXfm;
+            const bool anim = st && st->hasLevels;
+            auto lo = [&](size_t c) { return anim ? st->inLo[c] : f.inLo[c]; };
+            auto hi = [&](size_t c) { return anim ? st->inHi[c] : f.inHi[c]; };
+            auto ramp = [&](size_t c) { return env.colorAdjustRows[c][0] != 0 || env.colorAdjustRows[c][1] != 0 || env.colorAdjustRows[c][2] != 0; };
+            int full = -1;
+            for (size_t c = 0; c < 3; ++c)
+                if (ramp(c) && std::fabs(hi(c) - lo(c)) >= 1.5f / 255) full = int(c);
+            for (size_t c = 0; c < 3; ++c) {
+                if (!ramp(c) || std::fabs(hi(c) - lo(c)) >= 1.5f / 255 || lo(c) > 0.0f) continue;
+                const float ohi = anim ? st->outHi[c] : f.outHi[c];
+                for (int k = 0; k < 4; ++k) env.colorAdjustRows[c][k] = full >= 0 ? env.colorAdjustRows[size_t(full)][k] : (k == 3 ? ohi : 0.0f);
+                env.colorAdjustRows[3][c] = ohi;
+                env.colorAdjustRows[3][3] = 1;
+            }
+        }
     }
     if (SDL_getenv("GD08_ENVLOG")) {
         static std::set<const scene::Environ*> seen;
@@ -871,6 +900,11 @@ LightEnv SceneCache::lightEnv(const scene::Environ& e, const ScenePose* pose) {
                             e.name.c_str(), name.c_str(), l->type, l->color[0], l->color[1], l->color[2], l->range, l->falloffStart,
                             l->colorOwner.c_str(), !pose || pose->showing(l), l->trans.world.pos[0], l->trans.world.pos[1], l->trans.world.pos[2],
                             l->trans.parent.c_str());
+            for (const std::string& name : e.lights)
+                if (auto* l = e.dir ? e.dir->resolve<scene::Light>(name) : nullptr; l && (l->type == 1 || l->type == 3))
+                    SDL_Log("environ %s:   light %s local y row %.2f %.2f %.2f (towards it: minus that) radii %.1f %.1f soft %.2f disp %.2f tex '%s'", e.name.c_str(), name.c_str(),
+                            double(l->trans.local.rot[3]), double(l->trans.local.rot[4]), double(l->trans.local.rot[5]), double(l->topRadius), double(l->botRadius),
+                            double(l->softness), double(l->displacement), l->texture.c_str());
         }
     }
     return env;
