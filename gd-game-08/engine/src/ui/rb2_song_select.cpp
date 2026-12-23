@@ -24,7 +24,8 @@
 //   list, reference capture xref_song_list: "SORTING: BY DIFFICULTY", then
 //   (Random Song), (Make A Setlist), WARMUP (11 SONGS) and its songs), with
 //   the guitar rank (sort_difficulty_part guitar), the cursor on (Random
-//   Song); every disc song is listed (no unlocks);
+//   Song); C24: a new save's songs (modes.dta unlock_song_initial_num,
+//   the lowest band ranks), every sort of config/song_select.dta;
 // - the function rows random_song and make_a_setlist (song_select.dta's
 //   function_name / function_description, SELECT_MSG) come first; random
 //   song picks any listed song when chosen; make_a_setlist's setlist mode
@@ -38,7 +39,9 @@
 
 #include <algorithm>
 #include <cctype>
+#include <cstdlib>
 #include <map>
+#include <set>
 #include <string>
 #include <vector>
 
@@ -51,6 +54,8 @@
 #include "ui/ui_manager.h"
 
 namespace ui {
+
+bool rbUnlockAllSongs();  // rb_natives.cpp: profile_mgr unlock_all_songs ran
 
 namespace {
 
@@ -309,9 +314,20 @@ public:
             if (SDL_getenv("GD08_UILOG")) SDL_Log("ui: song_offer_provider setlist mode %s", on ? "on" : "off");
             return true;
         }
-        if (msg == "set_remote_highlight" || msg == "play_preview" || msg == "unload" || msg == "set_sort" ||
-            msg == "next_sort")
+        // CHANGE SORTING (song_select.dta kAction_ViewModify: next_sort,
+        // sync_sort_method, init_highlight) cycles config/song_select.dta's
+        // sorts in their order; set_sort picks one by name (card C24).
+        if (msg == "next_sort" || msg == "set_sort") {
+            if (msg == "next_sort") sort_ = (sort_ + 1) % kNumSorts;
+            else
+                for (int k = 0; k < kNumSorts; ++k)
+                    if (argStr(args, 0) == kSorts[k]) sort_ = k;
+            built_ = false;
+            build();
+            highlighted_ = 0;
             return true;
+        }
+        if (msg == "set_remote_highlight" || msg == "play_preview" || msg == "unload") return true;
         if (msg == "num_data") return r = Value::integer(int(rows_.size())), true;
         if (msg == "data_symbol") return r = Value::symbol(row(ix) ? row(ix)->sym : std::string()), true;
         if (msg == "data_index") {
@@ -355,8 +371,8 @@ public:
         }
         if (msg == "get_header_song_count" || msg == "get_header_disc_song_count") return r = Value::integer(headerCount(ix)), true;
         if (msg == "get_header_download_song_count") return true;
-        if (msg == "current_sort") return r = Value::symbol("by_difficulty"), true;
-        if (msg == "sort_difficulty_part") return r = Value::symbol(kSortPart), true;
+        if (msg == "current_sort") return r = Value::symbol(kSorts[sort_]), true;
+        if (msg == "sort_difficulty_part") return r = Value::symbol(sortPart()), true;
         if (msg == "get_current_shortcut") {
             for (int i = std::min(ix, int(rows_.size()) - 1); i >= 0; --i)
                 if (rows_[size_t(i)].header) return r = Value::symbol(rows_[size_t(i)].sym), true;
@@ -392,9 +408,7 @@ private:
         if (built_) return;
         built_ = true;
         rows_.clear();
-        std::vector<const SongInfo*> songs;
-        for (const SongInfo& s : ui_.host().songs())
-            if (!s.tutorial && !s.foreign()) songs.push_back(&s);
+        std::vector<const SongInfo*> songs = listedSongs();
         auto key = [](const std::string& n) {
             std::string k;
             for (char c : n) k += char(std::tolower(static_cast<unsigned char>(c)));
@@ -413,26 +427,109 @@ private:
         // reference's WARMUP rows Eye of the Tiger, Float On, Today, Hungry
         // Like the Wolf, Cool for Cats ... follow the guitar ranks 100, 104,
         // 108, 112, 116 of songs.dta; the band ranks give another order];
-        // names and artists case-insensitive [I].
-        const std::string part = kSortPart;
+        // names and artists case-insensitive [I]. The other sorts (card
+        // C24, config/song_select.dta [C data]): by_song cmp (kSTName), a
+        // heading per first character (store_nonalpha_group for a non-letter);
+        // by_artist (kSTArtist) (kSTName), a heading per artist; by_genre
+        // (kSTGenre) (kSTArtist) (kSTName), a heading per genre; by_decade
+        // (kSTDecade) ..., a heading per decade (the60s: "'60s Hits");
+        // by_origin (kSTOrigin) (kSTName), a heading per {$offer get_icon}
+        // (rb2_icon: "Rock Band 2", the disc's songs). xref/songlist: A-Z has
+        // 13 headings / 35 rows for the 20 songs, BY LOCATION one heading
+        // "ROCK BAND 2 (20 SONGS)" [C data + reference].
+        const std::string part = sortPart();
         auto rankOf = [&](const SongInfo* s) {
             auto it = s->rank.find(part);
             return it != s->rank.end() ? it->second : 0;
         };
+        const std::string sort = kSorts[sort_];
+        auto firstChar = [](const std::string& n) {
+            const unsigned char c = n.empty() ? 0 : static_cast<unsigned char>(n[0]);
+            return std::isalpha(c) ? std::string(1, char(std::toupper(c))) : std::string("store_nonalpha_group");
+        };
+        // kSTDecade: the decade in years (xref/songlist: '60S HITS, '70S,
+        // '80S, '90S first: the60s .. the90s before the00s) [I: the year].
+        auto decadeYear = [](const std::string& d) {
+            int y = d.size() >= 5 && d.rfind("the", 0) == 0 ? std::atoi(d.c_str() + 3) : 9999;
+            return y < 50 ? 2000 + y : y < 100 ? 1900 + y : y;
+        };
+        auto group = [&](const SongInfo* s) -> std::string {
+            if (sort == "by_song") return firstChar(s->name);
+            if (sort == "by_artist") return s->artist;
+            if (sort == "by_genre") return s->genre;
+            if (sort == "by_decade") return s->decade;
+            if (sort == "by_origin") return "rb2_icon";
+            return "";
+        };
         std::stable_sort(songs.begin(), songs.end(), [&](const SongInfo* a, const SongInfo* b) {
-            if (rankOf(a) != rankOf(b)) return rankOf(a) < rankOf(b);
-            if (key(a->artist) != key(b->artist)) return key(a->artist) < key(b->artist);
+            if (sort == "by_difficulty" && rankOf(a) != rankOf(b)) return rankOf(a) < rankOf(b);
+            if (sort == "by_genre" && key(a->genre) != key(b->genre)) return key(a->genre) < key(b->genre);
+            if (sort == "by_decade" && decadeYear(a->decade) != decadeYear(b->decade)) return decadeYear(a->decade) < decadeYear(b->decade);
+            if (sort != "by_song" && sort != "by_origin" && key(a->artist) != key(b->artist)) return key(a->artist) < key(b->artist);
             return key(a->name) < key(b->name);
         });
         Interp& in = ui_.interp();
         std::string last;
+        bool first = true;
         for (const SongInfo* s : songs) {
-            const Value tier = in.send("song_mgr", "rank_tier", {Value::integer(rankOf(s)), Value::symbol(part)}, false);
-            const std::string g = in.send("song_mgr", "rank_tier_token", {tier}, false).str();
-            if (g != last) rows_.push_back({true, g}), last = g;
+            std::string g;
+            if (sort == "by_difficulty") {
+                const Value tier = in.send("song_mgr", "rank_tier", {Value::integer(rankOf(s)), Value::symbol(part)}, false);
+                g = in.send("song_mgr", "rank_tier_token", {tier}, false).str();
+            } else {
+                g = group(s);
+            }
+            if (first || g != last) rows_.push_back({true, g}), last = g, first = false;
             rows_.push_back({false, s->id});
         }
-        if (SDL_getenv("GD08_UILOG")) SDL_Log("ui: song_offer_provider: %d songs by_difficulty (%s), %d rows: %s", int(songs.size()), part.c_str(), int(rows_.size()), describe(8).c_str());
+        if (SDL_getenv("GD08_UILOG")) SDL_Log("ui: song_offer_provider: %d songs %s (%s), %d rows: %s", int(songs.size()), sort.c_str(), part.c_str(), int(rows_.size()), describe(40).c_str());
+    }
+    // The songs the list offers (card C24, docs/spec/gd08_song_list.md):
+    // SongMgr's rule as rb_natives' song_provider (RB1) reads it [C]: every
+    // song once Unlock All Songs ran (profile_mgr unlock_all_songs), else
+    // config/modes.dta defaults' unlock_song_initial_num (20) first songs of
+    // a ranked list [C data], plus the songs the tours unlocked
+    // (rbTourUnlocks: a band's played songs, each instrument's progress).
+    // RB2 sets no unlock_song_instrument; the list is the band rank's
+    // (xref/songlist: a fresh save lists exactly the 20 lowest band ranks,
+    // 100..200, in every sort; One Step Closer, band 214, is not listed:
+    // WARMUP 11, thumb 0.46) [I: the band list]. GD08_ALLSONGS=1 or Enhanced >
+    // Unlock All Songs (on by default, owner 12-23): every disc song.
+    std::vector<const SongInfo*> listedSongs() {
+        const std::vector<SongInfo>& songs = ui_.host().songs();
+        std::vector<const SongInfo*> out;
+        const bool every = rbUnlockAllSongs() || SDL_getenv("GD08_ALLSONGS") || ui_.host().enhancedValue("unlock_all_songs") != "off";
+        std::set<std::string> avail;
+        if (!every) {
+            int n = 20;
+            if (const DataNode* m = ui_.modes())
+                if (const DataNode* d = m->find("defaults"))
+                    if (const DataNode* u = d->find("unlock_song_initial_num"); u && u->children.size() > 1) n = u->intAt(1);
+            const std::vector<std::string> first = rankedSongs(songs, "band", false);
+            for (size_t k = 0; k < first.size() && int(k) < n; ++k) avail.insert(first[k]);
+            const RbTourUnlocks t = rbTourUnlocks();
+            avail.insert(t.bandPlayed.begin(), t.bandPlayed.end());
+            for (int i = 0; i < 3; ++i)
+                for (int bonus = 0; bonus < 2; ++bonus) {
+                    const std::vector<std::string> l = rankedSongs(songs, RbTourUnlocks::kInstruments[i], bonus != 0);
+                    const int c = bonus ? t.bonus[i] : t.ranked[i];
+                    for (size_t k = 0; k < l.size() && int(k) < c; ++k) avail.insert(l[k]);
+                }
+        }
+        for (const SongInfo& s : songs)
+            if (!s.tutorial && !s.foreign() && (every || avail.count(s.id))) out.push_back(&s);
+        return out;
+    }
+    // sort_difficulty_part: the first player's instrument (card C24,
+    // xref/songlist: the drums controller's BY DIFFICULTY list follows the
+    // drum ranks and tops 132 168 207 293 348 400 550, WARMUP 8; the guitar
+    // controller's the guitar ranks) [I: the leader's controller]; the kind
+    // is the gamepad menu's assignment (band_ui_sink get_controller_type:
+    // kControllerDrum 0, kControllerGuitar 1, kControllerVocals 2 [C data]).
+    std::string sortPart() const {
+        if (SDL_getenv("GD08_SORTPART_LEGACY")) return kSortPart;
+        const int t = ui_.host().controllerType(0);
+        return t == 0 ? "drum" : t == 2 ? "vocals" : kSortPart;
     }
     int headerCount(int ix) const {
         if (ix < 0 || ix >= int(rows_.size()) || !rows_[size_t(ix)].header) return 0;
@@ -455,7 +552,13 @@ private:
         return offers_.back().get();
     }
 
+    // config/song_select.dta's sorts, in its order [C data]; the original
+    // cycles them in this order (xref/songlist: BY DIFFICULTY > ALPHABETIC
+    // BY SONG > ALPHABETIC BY BAND > BY GENRE > BY DECADE > BY LOCATION).
+    static constexpr int kNumSorts = 6;
+    static constexpr const char* kSorts[kNumSorts] = {"by_difficulty", "by_song", "by_artist", "by_genre", "by_decade", "by_origin"};
     UiManager& ui_;
+    int sort_ = 0;
     bool built_ = false, leaderboards_ = false;
     std::vector<Row> rows_;
     int highlighted_ = 0;

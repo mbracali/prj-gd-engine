@@ -298,6 +298,8 @@ void RbHudView::load(const GameData& data, scene::MiloLibrary& library) {
             SDL_Log("HUDPART have %s %p dir %s life %.1f %.1f speed %.2f %.2f size %.2f %.2f emit %.1f %.1f mat %s rel %.1f parent %s pos %.1f %.1f %.1f..%.1f %.1f %.1f max %d persp %d", d.name.c_str(), (const void*)&d, d.dir ? d.dir->name.c_str() : "-",
                     double(d.life[0]), double(d.life[1]), double(d.speed[0]), double(d.speed[1]), double(d.startSize[0]), double(d.startSize[1]), double(d.emitRate[0]), double(d.emitRate[1]), d.mat.c_str(),
                     double(d.relativeMotion), d.relativeParent.c_str(), double(d.posLow[0]), double(d.posLow[1]), double(d.posLow[2]), double(d.posHigh[0]), double(d.posHigh[1]), double(d.posHigh[2]), d.maxParticles, int(d.perspective));
+            SDL_Log("HUDPART have2 %s pitch %.2f %.2f yaw %.2f %.2f force %.2f %.2f %.2f type %d stretch %d %.2f valign %d frameDrive %d drag %.2f grow %.2f shrink %.2f delta %.2f %.2f burst %d", d.name.c_str(), double(d.pitch[0]), double(d.pitch[1]), double(d.yaw[0]), double(d.yaw[1]),
+                    double(d.force[0]), double(d.force[1]), double(d.force[2]), d.type, int(d.stretchWithVelocity), double(d.stretchScale), int(d.velocityAlign), int(d.frameDrive), double(d.drag), double(d.growRatio), double(d.shrinkRatio), double(d.deltaSize[0]), double(d.deltaSize[1]), d.maxBurst);
         }
     }
     reset(-1e30f, nullptr);

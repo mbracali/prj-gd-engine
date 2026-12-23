@@ -102,6 +102,18 @@ bool prefabPlays(const DataNode& c, const std::string& pool) {
 
 }  // namespace
 
+// The premade each RB member was built from (prefabs.dtb: rb2drum3, guitar6...),
+// for the song intro's name card (locale prefab_<name>: "Buzzsaw") [C data:
+// worldbase.dta's game enter sets name_<part>.lbl to the character's name].
+std::map<const void*, std::string>& rbPrefabOf() {
+    static std::map<const void*, std::string> m;
+    return m;
+}
+std::string rbMemberPrefab(const void* member) {
+    auto it = rbPrefabOf().find(member);
+    return it == rbPrefabOf().end() ? std::string() : it->second;
+}
+
 std::vector<std::string> Band::rbPrefabs(const GameData& data, const std::string& instrument) {
     std::vector<std::string> out;
     try {
@@ -268,6 +280,7 @@ bool Band::assembleRb(const GameData& data, const SongInfo& song) {
             if (look && look->attitude) att = look->attitude;  // the player's character's own
             m->rbFlags = att | (instrument == "guitar" ? kValidGuitar : instrument == "bass" ? kValidBass : 0u);
         }
+        rbPrefabOf()[m.get()] = text(pre, 0);
         members_.push_back(std::move(m));
     }
     world_.band = this;
@@ -926,8 +939,18 @@ void Band::rbShotTargets(const std::vector<std::pair<std::string, std::string>>&
                     rbPlayGroup(*m);
                 }
         }
-    for (const auto& [slot, to] : moves)
-        if (Member* m = member(slot); m && m->character) m->character->teleport(to);
+    for (const auto& [slot, to] : moves) {
+        if (Member* m = member(slot); m && m->character) {
+            m->character->teleport(to);
+            continue;
+        }
+        // A venue object (an INTRO shot's label_<part>.trans, the name card's
+        // anchor): its transform is the target's [I: as a member's teleport].
+        if (scene::Object* o = world_.venue().find(slot); o && gfx::transOf(o)) {
+            world_.pose().setLocal(o, to);
+            if (log) SDL_Log("band: teleport %s to %.2f %.2f %.2f", slot.c_str(), double(to.pos[0]), double(to.pos[1]), double(to.pos[2]));
+        }
+    }
 }
 
 void Band::rbShotStart(const scene::BandCamShot& shot, bool teleports) {

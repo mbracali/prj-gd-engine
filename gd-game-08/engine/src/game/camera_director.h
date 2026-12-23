@@ -69,6 +69,10 @@ public:
 
 class CameraDirector {
 public:
+    // The current shot's show / hide lists again, over what a trigger changed
+    // since it started (App: --song starts the world after the intro shot;
+    // the menus' world_panel enter starts it before) [I].
+    void reapplyShowLists();
     explicit CameraDirector(World& world, uint32_t seed = 0x43414d31u);
     ~CameraDirector();
     CameraDirector(const CameraDirector&) = delete;

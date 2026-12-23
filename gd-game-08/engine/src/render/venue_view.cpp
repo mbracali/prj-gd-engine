@@ -324,7 +324,7 @@ void VenueView::draw(gfx::Renderer& r, int viewW, int viewH, bool hdr) {
     camera_.jitterX = j[0], camera_.jitterY = j[1];
     hdr_ = hdr;
     envSet_ = false;
-    meshes_ = particles_ = 0;
+    meshes_ = particles_ = labels_ = 0;
     {
         // The billboard constraints face the camera being drawn.
         scene::Xfm cam;
@@ -447,6 +447,14 @@ void VenueView::drawObject(gfx::MaterialRenderer& mr, const scene::Object* o, co
         systemDrawn_[it->second] += s.count();
     } else if (auto* sm = o->as<scene::ScreenMask>()) {
         if (!postListed_.count(o)) drawScreenMask(mr, *sm);
+    } else if (auto* l = o->as<scene::BandLabel>()) {
+        // The intro's name cards (intro_<part>.grp: name / gamertag / track
+        // icon labels and their shadows) in their group's Environ.
+        if (!labelDrawer_ || onlyCrowd_) return;
+        selectEnv(mr, env);
+        labelDrawer_(mr, *l, worldOf(l, base), hdr_);
+        envSet_ = false;  // the text's material may have set its own frame state
+        ++labels_;
     } else if (auto* d = o->as<scene::DirObj>()) {
         // A proxy directory: its milo's draw list at the proxy's transform.
         auto it = proxyRoots_.find(d);

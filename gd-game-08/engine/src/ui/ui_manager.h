@@ -135,6 +135,7 @@ public:
     // The GPU copies of the scenes the menus draw (null headless).
     gfx::SceneCache* sceneCache() { return cache_.get(); }
     const scene::Locale& locale() const { return *locale_; }
+    const scene::UiStyles& styles() const { return *styles_; }
     std::string localize(const std::string& token) const;
     bool headless() const { return headless_; }
     // A new view of a panel milo (nullptr headless or on failure; logged).

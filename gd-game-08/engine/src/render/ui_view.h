@@ -21,6 +21,7 @@ namespace scene {
 class Milo;
 class MiloLibrary;
 class UILabel;
+class BandLabel;
 class ScreenMask;
 struct BandText;
 }  // namespace scene
@@ -53,6 +54,17 @@ public:
 
     // An object of the panel, else of its subdirectories.
     scene::Object* find(const std::string& name) const;
+    // RB2's venue labels (the song intro's name cards: worldbase.dta's game
+    // enter sets name_<part>.lbl, on_<part>.lbl, gamertag_<part>.lbl and
+    // their shadows): a BandLabel of another directory, laid out with this
+    // view's styles (its type's resource_file template and font), drawn at
+    // `world` in the bound frame (`hdr`: into the world's buffer) in the
+    // label's colour [I: venue labels draw like a panel's].
+    void drawVenueLabel(MaterialRenderer& r, const scene::BandLabel& l, const std::string& str, const scene::Xfm& world, bool hdr);
+    // RB2's PanelDir `postprocess` property (the directory record's
+    // properties: main.milo (postprocess shell_main_menu.pp), the PostProc in
+    // its ../meta_postproc.milo subdirectory) [C data]; empty: none.
+    std::string postProcName() const;
     // The PanelDir's camera (in the panel or a subdirectory), else GH2's
     // ui camera (config/default.dta (ui (cam (fov 34.516) (y -768) (near 1)
     // (far 1000)))).
@@ -323,6 +335,9 @@ private:
     };
     void drawObject(MaterialRenderer& r, const scene::Object& o, int depth);
     void drawLabel(MaterialRenderer& r, const scene::UILabel& l, const scene::BandText* band, const float* labelColor);
+    // The label's laid-out text for `str` (its type's template and font, the
+    // BandText fields), cached per label; nullptr (and a problem) without one.
+    LabelText* layoutLabel(const scene::UILabel& l, const scene::BandText* band, const std::string& str);
     void drawText(MaterialRenderer& r, const scene::Text& t);
     void drawStyleMeshes(MaterialRenderer& r, const scene::Object& component);
     void drawList(MaterialRenderer& r, const scene::Object& list);

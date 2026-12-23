@@ -651,6 +651,19 @@ scene::Object* UiView::find(const std::string& name) const {
     return nullptr;
 }
 
+std::string UiView::postProcName() const {
+    if (!milo_ || !milo_->root().self) return {};
+    const scene::ObjectHeader& h = milo_->root().self->header;
+    if (!h.hasProps) return {};
+    // The property array: key, value (main.milo: postprocess, shell_main_menu.pp), or (key value) pairs.
+    const auto& c = h.props.children;
+    for (size_t i = 0; i < c.size(); ++i) {
+        if (c[i].children.size() > 1 && c[i].children[0].str == "postprocess") return c[i].children[1].str;
+        if (c[i].children.empty() && c[i].str == "postprocess" && i + 1 < c.size()) return c[i + 1].str;
+    }
+    return {};
+}
+
 std::string UiView::cameraName() const {
     const auto* own = milo_ && milo_->root().self ? milo_->root().self->as<scene::DirObj>() : nullptr;
     if (own && own->hasPanel)
@@ -1606,11 +1619,7 @@ scene::Xfm UiView::componentWorld(const scene::Object& o) const {
     return world;
 }
 
-void UiView::drawLabel(MaterialRenderer& r, const scene::UILabel& l, const scene::BandText* band, const float* labelColor) {
-    // The string: an override, the localized token, or the label's own text.
-    const std::string str = labelString(l);
-    if (str.empty()) return;
-
+UiView::LabelText* UiView::layoutLabel(const scene::UILabel& l, const scene::BandText* band, const std::string& str) {
     auto& lt = labels_[&l];
     if (!lt || lt->str != str) {
         if (!lt) lt = std::make_unique<LabelText>();
@@ -1622,12 +1631,12 @@ void UiView::drawLabel(MaterialRenderer& r, const scene::UILabel& l, const scene
         const scene::Text* tmpl = res && !style.textTemplate.empty() ? res->find<scene::Text>(style.textTemplate) : nullptr;
         if (!tmpl) {
             problem(l.name + ": no template text for type '" + l.header.type + "'");
-            return;
+            return nullptr;
         }
         const scene::Font* font = tmpl->dir ? tmpl->dir->resolve<scene::Font>(tmpl->font) : nullptr;
         if (!font) {
             problem(l.name + ": template " + tmpl->name + " has no font");
-            return;
+            return nullptr;
         }
         FontMetrics fm(*font);
         TextStyle st;
@@ -1661,6 +1670,36 @@ void UiView::drawLabel(MaterialRenderer& r, const scene::UILabel& l, const scene
         }
         lt->font = font;
     }
+    return lt->font ? lt.get() : nullptr;
+}
+
+void UiView::drawVenueLabel(MaterialRenderer& r, const scene::BandLabel& l, const std::string& str, const scene::Xfm& world, bool hdr) {
+    if (str.empty()) return;
+    LabelText* lt = layoutLabel(l, &l.band, str);
+    if (!lt) return;
+    const Mat4 wm = toMat4(scene::compose(scaleXfm(lt->fit[0], 1, lt->fit[1]), world));
+    // The text style's preset colour (BandTextComp, ui/color_presets.dta) as
+    // a panel's label [C], else the label's colour.
+    std::array<float, 3> c{l.color[0], l.color[1], l.color[2]};
+    if (l.bigEndian) styles_.textStyleColor(l.textStyle, l.customColors, scene::UiState::Normal, c);
+    const float rgb[3] = {c[0], c[1], c[2]};
+    static const bool labelLog = SDL_getenv("GD08_LABELLOG") != nullptr;
+    if (labelLog) {
+        static std::set<const void*> seen;
+        if (seen.insert(&l).second)
+            SDL_Log("venue label %s style '%s' colour %.2f %.2f %.2f custom %08x", l.name.c_str(), l.textStyle.c_str(), double(c[0]), double(c[1]), double(c[2]), l.customColors[0]);
+    }
+    texts_.hdr = hdr;
+    texts_.draw(r, &l, *lt->font, lt->layout, wm, rgb);
+    texts_.hdr = false;
+}
+
+void UiView::drawLabel(MaterialRenderer& r, const scene::UILabel& l, const scene::BandText* band, const float* labelColor) {
+    // The string: an override, the localized token, or the label's own text.
+    const std::string str = labelString(l);
+    if (str.empty()) return;
+    LabelText* lt = layoutLabel(l, band, str);
+    if (!lt) return;
     if (!lt->font) return;
 
     // The component's world; a focused button grows by its panel's focus_scale.

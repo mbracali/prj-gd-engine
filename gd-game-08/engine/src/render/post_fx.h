@@ -194,6 +194,17 @@ public:
     // the picture's viewport are bound again for the track, HUD and 2D.
     void end();
 
+    // RB2's PanelDir `postprocess` (the main menu's shell_main_menu.pp,
+    // meta_postproc.milo) [C data: the PanelDir's properties]: the panel is
+    // drawn into the world buffer at its own colours (not / 4: the UI's
+    // materials and the 2D canvas write plain colours), then the composite
+    // runs on every pixel (no UI plane), unpaced, without the port's chain
+    // [I: RB2 grades the panel's whole picture]. beginUi returns false when
+    // post-processing is off; draw the panel as before then.
+    bool beginUi(const PostProcState& s);
+    void endUi();
+    bool uiCapturing() const { return capturing_ && ui_; }
+
     // Every program this can build (--shadertest).
     static std::vector<ProgramDesc> allPrograms();
     // The composite program's key for a PostProc and DOF state.
@@ -217,6 +228,10 @@ private:
     bool disabled_ = false;  // GD08_POST=0, or the buffers failed
     int debug_ = 0;          // GD08_POST_DEBUG: 1 bloom, 2 dof, 3 lum, 4 doflow
     bool capturing_ = false;
+    bool ui_ = false;             // beginUi .. endUi
+    PostProcState uiSaved_;       // the world's selection, back after endUi
+    TargetId uiPrevTarget_;
+    int uiPrevVp_[4] = {0, 0, 0, 0};
     int w_ = 0, h_ = 0;
     TargetId hdr_, dofA_, dofB_, bloomHalf_, bloomA_, bloomB_;
     TargetId ldr_;  // the composite's result when the port's chain follows, or when the world is paced

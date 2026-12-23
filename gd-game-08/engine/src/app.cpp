@@ -71,6 +71,7 @@
 #include "render/band_view.h"
 #include "render/venue_view.h"
 #include "scene/milo.h"
+#include "scene/ui_styles.h"
 #include "script/script.h"
 #include "tests/walktest.h"
 #include "ui/enhanced_panel.h"
@@ -79,8 +80,13 @@
 #include "render/char_skin.h"
 #include "ui/rb_meta.h"
 #include "ui/ui_manager.h"
+#include "render/ui_view.h"
+#include "scene/ui_objects.h"
 #include "ui/natives.h"
 #include "video/wmv_player.h"
+
+// The premade an RB band member was built from (game/rb_band.cpp).
+std::string rbMemberPrefab(const void* member);
 
 namespace {
 
@@ -869,6 +875,10 @@ private:
     std::unique_ptr<Venue> venue_;
     std::unique_ptr<World> world_;
     std::unique_ptr<VenueView> venueView_;
+    std::unique_ptr<scene::MiloLibrary> labelLib_;  // without the menus (--song): the labels' resources
+    std::unique_ptr<scene::UiStyles> labelStyles_;
+    std::unique_ptr<scene::Locale> labelLocale_;
+    std::unique_ptr<gfx::UiView> venueLabels_;  // RB2's venue labels' styles (VenueView::setLabelDrawer)
     // The camera director and the lighting presets (M8 phase 2; game/camera_director.h, game/light_presets.h).
     std::unique_ptr<CameraDirector> director_;
     // Rock Band's shots by category (BandCamShot category: INTRO, NORMAL,
@@ -912,6 +922,7 @@ private:
     void rbStartShot(const scene::CamShot* shot, float t);
     void rbResetSongShots();
     std::vector<const scene::CamShot*> rbIntroShots();
+    std::string rbVenueLabelText(const scene::BandLabel& l) const;
     void rbShots(float t);
     // GD08-107's measure (counter rb_camsim): the song's camera run on its own clock.
     struct RbCamSim {
@@ -1823,7 +1834,12 @@ void App::beginSong() {
     canvas_.renderer().post().reset();
     canvas_.renderer().post().clearDof();
     // Without the menus the world starts here (world_panel enter otherwise).
-    if (!ui_ && world_) world_->start(mode_ != DevMode::Single);
+    if (!ui_ && world_) {
+        world_->start(mode_ != DevMode::Single);
+        // start_visibility.trig (the world's start) hides every intro_<part>.grp;
+        // the intro shot, already running here, shows its own again.
+        if (director_) director_->reapplyShowLists();
+    }
 }
 
 bool App::startSong(size_t index) {
@@ -3750,6 +3766,43 @@ bool App::loadVenue(const std::string& venue, VenueVariant variant) {
         }
         venueCache_ = std::make_unique<gfx::SceneCache>(canvas_.renderer().device());
         venueView_ = std::make_unique<VenueView>(*world_, *venueCache_);
+        // RB2's venue labels (the intro's name cards): laid out with the UI's
+        // styles (BandLabel types bipolar_zon / instrument_icons_zon), the
+        // text the venue's scripts set. GD08_VENUE_LABELS=0: not drawn.
+        venueLabels_.reset();
+        if (!(SDL_getenv("GD08_VENUE_LABELS") && *SDL_getenv("GD08_VENUE_LABELS") == '0')) {
+            if (ui_ && ui_->sceneCache()) {
+                venueLabels_ = std::make_unique<gfx::UiView>(*data_, ui_->library(), ui_->styles(), ui_->locale(), *ui_->sceneCache());
+            } else {
+                // --song without the menus: the UI's resources of our own.
+                try {
+                    if (!labelLib_) {
+                        labelLib_ = std::make_unique<scene::MiloLibrary>(*data_);
+                        labelStyles_ = std::make_unique<scene::UiStyles>();
+                        labelStyles_->load(*data_);
+                        labelLocale_ = std::make_unique<scene::Locale>();
+                        labelLocale_->load(*data_, ui::systemLanguage());
+                    }
+                    venueLabels_ = std::make_unique<gfx::UiView>(*data_, *labelLib_, *labelStyles_, *labelLocale_, *venueCache_);
+                } catch (const std::exception& e) {
+                    SDL_Log("venue labels: %s", e.what());
+                }
+            }
+        }
+        if (venueLabels_) {
+            venueView_->setLabelDrawer([this](gfx::MaterialRenderer& mr, const scene::BandLabel& l, const scene::Xfm& w, bool hdr) {
+                if (!venueLabels_) return;
+                const std::string* s = world_ ? world_->labelText(&l) : nullptr;
+                const std::string str = s ? *s : rbVenueLabelText(l);
+                static const bool labelLog = SDL_getenv("GD08_LABELLOG") != nullptr;
+                static int n = 0;
+                if (labelLog && ++n % 30 == 0)
+                    SDL_Log("venue label %s '%s' at %.1f %.1f %.1f x %.2f %.2f %.2f, camera %.1f %.1f %.1f", l.name.c_str(), str.c_str(), double(w.pos[0]), double(w.pos[1]),
+                            double(w.pos[2]), double(w.rot[0]), double(w.rot[4]), double(w.rot[8]), double(venueView_->camera().world.m[12]),
+                            double(venueView_->camera().world.m[13]), double(venueView_->camera().world.m[14]));
+                venueLabels_->drawVenueLabel(mr, l, str, w, hdr);
+            });
+        }
         lighting_ = std::make_unique<LightPresets>(*world_);
         director_ = std::make_unique<CameraDirector>(*world_);
         // The crowd: each shot's crowd3d / rotate (game/crowd.h), and its audio.
@@ -3759,6 +3812,30 @@ bool App::loadVenue(const std::string& venue, VenueVariant variant) {
         // guitarist did not play intro_guitar nor freeze (GD08-098).
         director_->onShotStarted = [this](const scene::CamShot& s) {
             world_->crowd().startShot(&s);
+            // band_objects.dta's BandCamShot start_shot: lighting_override
+            // forces [lighting_preset], else {$world set_lighting
+            // [lighting_category] () FALSE} [C data]. With the menus the
+            // script does it; `--song` runs (no band_objects.dta in the
+            // world's types) did not: the intro (coop_intro_match_*:
+            // override 1, category INTRO) kept the venue's unlit base
+            // lights. GD08_SHOTLIGHT_LEGACY=1: as before.
+            if (!ui_ && lighting_ && dynamic_cast<const scene::BandCamShot*>(&s) && !camLegacy("GD08_SHOTLIGHT_LEGACY")) {
+                const std::string o = s.flag("lighting_override");
+                if (!o.empty() && o != "0" && o != "FALSE") {
+                    const std::string preset = s.flag("lighting_preset"), cat = s.flag("lighting_category");
+                    const scene::LightPreset* fp = nullptr;
+                    if (!preset.empty() && venue_)
+                        for (const scene::LightPreset* c : venue_->all<scene::LightPreset>())
+                            if (c->name == preset) fp = c;
+                    if (fp) {
+                        lighting_->start(fp);
+                    } else if (!cat.empty()) {
+                        const std::vector<std::string> none;
+                        lighting_->setLighting({cat}, &none, false);
+                    }
+                    if (SDL_getenv("GD08_SHOTLOG")) SDL_Log("shot %s: lighting override, preset '%s' category '%s'", s.name.c_str(), preset.c_str(), cat.c_str());
+                }
+            }
             if (SDL_getenv("GD08_SHOTLOG")) SDL_Log("shot started %s at %.0f ms (band %d), PostProc %s", s.name.c_str(), double(lastT_), band_ ? 1 : 0, director_->postProc() ? director_->postProc()->name.c_str() : "-");
             if (SDL_getenv("GD08_SHOTLOG2")) {
                 for (const auto& k : s.keyframes) {
@@ -3922,6 +3999,7 @@ void App::unloadVenue() {
     director_.reset();
     lighting_.reset();
     venueView_.reset();
+    venueLabels_.reset();
     world_.reset();
     venue_.reset();
     venueCache_.reset();
@@ -4115,10 +4193,53 @@ const scene::CamShot* App::rbShot(const std::string& category, const std::functi
 // first [I: the chain's next shots (next_shot) are not followed]. GD08-098:
 // the port drew any INTRO shot, a close-up of a random member.
 // GD08_INTRO_LEGACY=1: as before.
+// A venue label's text when the venue's scripts have not set it: what
+// worldbase.dta's game enter sets for each active player [C data] (the port
+// runs that enter without the game's players): name_<part>.lbl and its
+// shadow the character's name (the premade's locale prefab_<name>),
+// gamertag_<part>.lbl and its shadow the player's name ("Player 1", no
+// profile, as the reference), on_<part>.lbl the track icon; any other the
+// label's own text (on_<part>01.lbl: the icon) or its localized token.
+std::string App::rbVenueLabelText(const scene::BandLabel& l) const {
+    const std::string& n = l.name;
+    auto part = [&](const std::string& prefix) -> std::string {
+        if (n.rfind(prefix, 0) != 0) return {};
+        std::string p = n.substr(prefix.size());
+        for (const char* suffix : {"_shadow.lbl", ".lbl"})
+            if (p.size() > std::strlen(suffix) && p.compare(p.size() - std::strlen(suffix), std::strlen(suffix), suffix) == 0) return p.substr(0, p.size() - std::strlen(suffix));
+        return {};
+    };
+    auto seatOf = [&](const std::string& p) {
+        const std::string want = p == "drums" ? "drum" : p;
+        for (size_t i = 0; i < seats_.size(); ++i)
+            if (seats_[i].part == want || (want == "drum" && seats_[i].part == "drums")) return int(i);
+        return seats_.empty() && parts_[0] == want ? 0 : -1;
+    };
+    if (const std::string p = part("name_"); !p.empty()) {
+        const std::string slot = "player_" + std::string(p == "drums" ? "drum" : p) + "0";
+        Band::Member* m = band_ ? band_->member(slot) : nullptr;
+        const std::string prefab = m ? ::rbMemberPrefab(m) : std::string();
+        if (prefab.empty()) return {};
+        const std::string loc = ui_ ? ui_->localize("prefab_" + prefab) : labelLocale_ ? labelLocale_->text("prefab_" + prefab) : std::string();
+        return loc.empty() || loc == "prefab_" + prefab ? prefab : loc;
+    }
+    if (const std::string p = part("gamertag_"); !p.empty()) {
+        const int seat = seatOf(p);
+        return seat < 0 ? std::string() : "Player " + std::to_string(seat + 1);
+    }
+    if (l.localize) return ui_ ? ui_->localize(l.textToken) : labelLocale_ ? labelLocale_->text(l.textToken) : l.textToken;
+    return l.text;
+}
+
 std::vector<const scene::CamShot*> App::rbIntroShots() {
     std::string cat = ui_ ? gameCfgValue(*ui_, "intro_category").str() : std::string();
     if (cat.empty() || cat == "0") cat = "INTRO";
     if (SDL_getenv("GD08_SHOTLOG")) SDL_Log("intro category %s (mode %s)", cat.c_str(), ui_ ? ui_->session().mode.c_str() : "-");
+    if (SDL_getenv("GD08_SHOTLOG"))
+        if (auto it = rbShots_.find(cat); it != rbShots_.end())
+            for (const scene::CamShot* c : it->second)
+                SDL_Log("intro pool %s: %.0f frames, next_shot '%s', weight %.2f, focus g%s b%s d%s v%s", c->name.c_str(), double(c->lengthFrames()), c->flag("next_shot").c_str(),
+                        double(c->selectionWeight), c->flag("guitar_focus").c_str(), c->flag("bass_focus").c_str(), c->flag("drums_focus").c_str(), c->flag("vocal_focus").c_str());
     auto nextOf = [&](const scene::CamShot* c) -> const scene::CamShot* {
         auto* b = dynamic_cast<const scene::BandCamShot*>(c);
         if (!b || b->nextShot.empty() || !venue_) return nullptr;
@@ -4137,6 +4258,9 @@ std::vector<const scene::CamShot*> App::rbIntroShots() {
         for (const std::string& part : parts) {
             const std::string f = focus(part);
             const scene::CamShot* s = rbShot("INTRO", [&](const scene::CamShot& c) { return c.flag(f) == "TRUE" || c.flag(f) == "1"; });
+            // Development aid: GD08_INTRO_SHOT=<shot> (coop_intro_match_drums_m05.shot) in place of the random pick.
+            if (const char* e = SDL_getenv("GD08_INTRO_SHOT"); e && *e && venue_)
+                if (const scene::CamShot* forced = venue_->find<scene::CamShot>(e)) s = forced;
             if (!s) continue;
             chain.push_back(s);
             if (const scene::CamShot* n = nextOf(s)) chain.push_back(n);
@@ -4151,6 +4275,9 @@ std::vector<const scene::CamShot*> App::rbIntroShots() {
         for (const scene::CamShot* shot : chain)
             SDL_Log("intro shot %s: %.0f frames, next_shot '%s', postprocess '%s' lighting_override '%s'", shot->name.c_str(), double(shot->lengthFrames()),
                     shot->flag("next_shot").c_str(), shot->flag("postprocess").c_str(), shot->flag("lighting_override").c_str());
+    if (SDL_getenv("GD08_SHOTLOG"))
+        for (const scene::CamShot* shot : chain)
+            SDL_Log("intro shot %s: lighting_preset '%s' lighting_category '%s'", shot->name.c_str(), shot->flag("lighting_preset").c_str(), shot->flag("lighting_category").c_str());
     if (SDL_getenv("GD08_SHOTLOG"))
         for (const scene::CamShot* shot : chain)
             if (auto* b = dynamic_cast<const scene::BandCamShot*>(shot))

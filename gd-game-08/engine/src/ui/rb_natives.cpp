@@ -353,6 +353,9 @@ private:
 
 }  // namespace
 
+// Card C24: RB2's song list (rb2_song_select.cpp) reads the same flag.
+bool rbUnlockAllSongs() { return g_unlockAllSongs; }
+
 namespace {
 // modifier_mgr (ui/gen/modifiers_screen.dta, config/modifiers.dta): the
 // Modify Game list's provider and the modifiers' state (C17). Rows

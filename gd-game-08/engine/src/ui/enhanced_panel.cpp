@@ -73,6 +73,7 @@ const std::vector<EnhancedSetting>& enhancedSettings() {
         {"no_shaky_cam", {"off", "on"}},
         {"skip_intro", {"off", "on"}},  // W12F-15 (#169): off, as the original
         {"no_fail", {"off", "on"}},
+        {"unlock_all_songs", {"on", "off"}},  // owner 12-23: on until Tour can unlock songs
         {"autoplay", {"off", "on"}},
         {"hopo_mode", {"original", "forgiving"}},
         {"easy_chords", {"off", "on"}},  // Accessibility (GDALL-039): off, as the original
@@ -486,6 +487,9 @@ const std::vector<Item>& items() {
          "Starts the game at the title screen: the company logos and the intro movie are skipped. Off, as the "
          "original. Takes effect the next time the game starts."},
         {Kind::Check, "no_fail", "No Fail Mode", true, "The rock meter cannot fail you: every song plays to the end."},
+        {Kind::Check, "unlock_all_songs", "Unlock All Songs", true,
+         "Quickplay lists every song on the disc. Off, as the original: a new save lists 20 songs and Tour unlocks the "
+         "rest. On by default while this version's Tour cannot unlock songs yet."},
         {Kind::Check, "autoplay", "Autoplay", true, "The game plays every note of a song by itself, without a miss."},
         {Kind::Choice, "hopo_mode", "Forgiving Hammer-ons and Pull-offs", true,
          "Notes with a coloured top can be played without strumming. Off (as on the Xbox 360): a fret pressed or let go "

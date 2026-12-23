@@ -658,6 +658,21 @@ void CameraDirector::applyShowLists(const scene::CamShot& shot) {
         }
 }
 
+void CameraDirector::reapplyShowLists() {
+    if (!current_) return;
+    gfx::ScenePose& pose = world_.pose();
+    for (const std::string& h : current_->hideList)
+        if (const scene::Object* o = world_.venue().find(h); o && pose.showing(o)) {
+            world_.setShowing(o, false);
+            if (std::find(hidByShot_.begin(), hidByShot_.end(), o) == hidByShot_.end()) hidByShot_.push_back(o);
+        }
+    for (const std::string& n : current_->showList)
+        if (const scene::Object* o = world_.venue().find(n); o && !pose.showing(o)) {
+            world_.setShowing(o, true);
+            if (std::find(shownByShot_.begin(), shownByShot_.end(), o) == shownByShot_.end()) shownByShot_.push_back(o);
+        }
+}
+
 void CameraDirector::restoreShowLists() {
     for (const scene::Object* o : shownByShot_) world_.setShowing(o, false);
     for (const scene::Object* o : hidByShot_) world_.setShowing(o, true);

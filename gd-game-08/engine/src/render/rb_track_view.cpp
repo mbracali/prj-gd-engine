@@ -393,6 +393,15 @@ bool RbTrackView::applyPropAnim(const scene::Object& anim, float frame) { return
 bool RbTrackView::applyPropAnimFx(const scene::Object& anim, float frame, FxDir* fx) {
     std::vector<rbprop::KeySet> sets;
     const bool whole = rbprop::parse(anim.record, sets);
+    if (static const char* kd = SDL_getenv("GD08_KEYDUMP"); kd && anim.name.find(kd) != std::string::npos) {
+        static std::set<std::string> done;
+        if (done.insert(anim.name).second)
+            for (const rbprop::KeySet& k : sets) {
+                std::string ks;
+                for (const rbprop::Key& key : k.keys) ks += " " + std::to_string(key.frame) + ":" + std::to_string(key.v[0]) + (k.type == 1 ? "," + std::to_string(key.v[1]) + "," + std::to_string(key.v[2]) + "," + std::to_string(key.v[3]) : "");
+                SDL_Log("KEYDUMP %s %s %s/%s type %d interp %d:%s", anim.name.c_str(), k.target.c_str(), k.prop.c_str(), k.sub.c_str(), k.type, int(k.interp), ks.c_str());
+            }
+    }
     for (const rbprop::KeySet& k : sets) {
         const std::string& prop = k.prop;
         const std::string& sub = k.sub;
@@ -681,6 +690,37 @@ bool RbTrackView::fxTrigger(FxDir& fx, const std::string& name, float nowMs) {
 // delay), shows, hides, the type's trigger (particle_trigger: each
 // launcher's launch_particles; part_launcher: each system's launch_part),
 // and the proxy calls' events (gem_smasher's hit.trig fires break.trig).
+// Development aid (GD08_KEYDUMP=<trigger anim>): a trigger anim's members and keys.
+static void keyDump(const scene::Object* o, int depth) {
+    if (!o || depth > 4) return;
+    std::string ks;
+    auto k3 = [&](const char* what, const std::vector<scene::Key<3>>& keys) {
+        ks += std::string(" ") + what;
+        for (const auto& k : keys) ks += " " + std::to_string(k.frame) + ":" + std::to_string(k.v[0]) + "," + std::to_string(k.v[1]) + "," + std::to_string(k.v[2]);
+    };
+    if (auto* ta = o->as<scene::TransAnim>()) {
+        const scene::TransAnim* src = ta;
+        if (!ta->keysOwner.empty() && ta->keysOwner != ta->name && ta->dir)
+            if (auto* ow = ta->dir->resolve<scene::TransAnim>(ta->keysOwner)) src = ow;
+        ks = " rate " + std::to_string(ta->anim.rate) + " trans " + ta->trans;
+        k3("pos", src->transKeys), k3("scale", src->scaleKeys);
+    } else if (auto* ma = o->as<scene::MatAnim>()) {
+        const scene::MatAnim* src = ma;
+        if (!ma->keysOwner.empty() && ma->keysOwner != ma->name && ma->dir)
+            if (auto* ow = ma->dir->resolve<scene::MatAnim>(ma->keysOwner)) src = ow;
+        ks = " rate " + std::to_string(ma->anim.rate) + " mat " + ma->mat;
+        k3("uvpos", src->transKeys), k3("uvscale", src->scaleKeys), k3("uvrot", src->rotKeys);
+        ks += " color";
+        for (const auto& k : src->colorKeys) ks += " " + std::to_string(k.frame) + ":" + std::to_string(k.v[0]) + "," + std::to_string(k.v[3]);
+        ks += " alpha";
+        for (const auto& k : src->alphaKeys) ks += " " + std::to_string(k.frame) + ":" + std::to_string(k.v[0]);
+    }
+    SDL_Log("KEYDUMP %*s%s %s%s", depth * 2, "", o->name.c_str(), o->cls.c_str(), ks.substr(0, 700).c_str());
+    if (auto* g = o->as<scene::Group>())
+        for (const std::string& n : g->objects)
+            if (const scene::Object* c = g->dir ? g->dir->resolve(n) : nullptr; c && c != o) keyDump(c, depth + 1);
+}
+
 void RbTrackView::fxTrigger(FxDir& fx, const scene::EventTrigger& t, float nowMs) {
     const scene::Directory* d = t.dir ? t.dir : fx.dir;
     if (!d) return;
@@ -691,6 +731,8 @@ void RbTrackView::fxTrigger(FxDir& fx, const scene::EventTrigger& t, float nowMs
     for (const auto& a : t.anims) {
         const scene::Object* anim = a.anim.empty() ? nullptr : d->resolve(a.anim);
         if (!anim) continue;
+        if (static const char* kd = SDL_getenv("GD08_KEYDUMP"); kd && a.anim.find(kd) != std::string::npos) keyDump(anim, 0);
+        if (static const char* skip = SDL_getenv("GD08_FXSKIP"); skip && a.anim.find(skip) != std::string::npos) continue;  // development aid
         float from = 0, to = isPropAnim(anim) ? propAnimEnd(*anim) : gfx::ScenePose::endFrame(anim);
         int type = 0;
         if (a.enable) {
@@ -705,6 +747,8 @@ void RbTrackView::fxTrigger(FxDir& fx, const scene::EventTrigger& t, float nowMs
         const float scale = a.enable && a.period > 0 ? (len > 0 ? len / (a.period * kFxFps) : 1.0f) : (a.scale != 0 ? std::fabs(a.scale) : 1.0f);
         // The entry's rate (GD08-070): star_deploy.trig's track_streak_glow.mnm
         // loops 1000..1480 at k480_fpb (a beat), not 16 s at 30 a second.
+        if (log)
+            SDL_Log("RB track fx:   anim %s %.1f..%.1f type %d scale %.3f period %.3f rate %d delay %.3f", a.anim.c_str(), double(from), double(to), type, double(scale), double(a.period), int(a.rate), double(a.delay));
         fxAnimate(fx, anim, from, to, type, scale, nowMs + std::max(0.0f, a.delay) * 1000.0f,
                   a.period > 0 || gfx::highwayLegacy() ? gfx::k30Fps : int(a.rate));
     }
@@ -744,6 +788,7 @@ void RbTrackView::fxAnimate(FxDir& fx, const scene::Object* anim, float from, fl
 // (a PropAnim among them is read here; ScenePose plays the others).
 void RbTrackView::fxSetFrame(FxDir& fx, const scene::Object* anim, float frame) {
     if (!anim) return;
+    if (static const char* skip = SDL_getenv("GD08_FXSKIP"); skip && anim->name.find(skip) != std::string::npos) return;  // development aid
     animFrame_[anim] = frame;
     if (isPropAnim(anim)) {
         applyPropAnimFx(*anim, frame, &fx);
@@ -1395,7 +1440,7 @@ void RbTrackView::drawMember(gfx::MaterialRenderer& mr, gfx::SceneCache& cache, 
         if (static const bool lg = SDL_getenv("GD08_FLASHLOG") != nullptr; lg && ps->name.rfind("spotlight", 0) == 0)
             if (auto it = fxSystem_.find(ps); it != fxSystem_.end()) {
                 auto& pr = it->second->params();
-                SDL_Log("FLASHLOG part %s world %.2f %.2f %.2f local %d", ps->name.c_str(), double(pose_.world(ps).pos[0]), double(pose_.world(ps).pos[1]), double(pose_.world(ps).pos[2]), int(it->second->localSpace()));
+                SDL_Log("FLASHLOG part %.0f ms %s world %.2f %.2f %.2f local %d", double(curNowMs_), ps->name.c_str(), double(pose_.world(ps).pos[0]), double(pose_.world(ps).pos[1]), double(pose_.world(ps).pos[2]), int(it->second->localSpace()));
                 SDL_Log("FLASHLOG part %s drawP %d count %d emit %.1f..%.1f size %.1f..%.1f life %.1f..%.1f col %.2f %.2f %.2f %.2f", ps->name.c_str(), int(drawParticles_), it->second->count(),
                         double(pr.emitRate[0]), double(pr.emitRate[1]), double(pr.startSize[0]), double(pr.startSize[1]), double(pr.life[0]), double(pr.life[1]),
                         double(pr.startColorLow[0]), double(pr.startColorLow[1]), double(pr.startColorLow[2]), double(pr.startColorLow[3]));

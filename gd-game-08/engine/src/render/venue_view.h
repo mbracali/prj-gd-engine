@@ -2,6 +2,7 @@
 // Guitar Dream Engine, https://github.com/mbracali/prj-gd-engine. See LICENSE and LICENSE-ADDITIONAL-TERMS.md.
 #pragma once
 
+#include <functional>
 #include <memory>
 #include <set>
 #include <string>
@@ -19,6 +20,7 @@ class CrowdView;
 class BandView;
 namespace scene {
 class ScreenMask;
+class BandLabel;
 }
 namespace gfx {
 class Renderer;
@@ -63,6 +65,12 @@ public:
     // multiply vignette, and overlay_film_grain.mask, the subtracted dust):
     // drawn over the post-processed picture, under the track and HUD.
     void drawPostOverrides(gfx::Renderer& r, const scene::CamShot* shot);
+    // RB2's venue text (BandLabels: the song intro's name cards), drawn at
+    // their place in the list by the app's UI styles (gfx::UiView::
+    // drawVenueLabel): the label, its world transform, `hdr`. Unset: not drawn.
+    using LabelDrawer = std::function<void(gfx::MaterialRenderer&, const scene::BandLabel&, const scene::Xfm&, bool)>;
+    void setLabelDrawer(LabelDrawer d) { labelDrawer_ = std::move(d); }
+    int labelsDrawn() const { return labels_; }
 
     int meshesDrawn() const { return meshes_; }
     // The spotlights, flares and their beams (render/spotlight_view.h), drawn after the list.
@@ -134,6 +142,8 @@ private:
     bool hdr_ = false;
     int viewW_ = 1280, viewH_ = 720;
     int meshes_ = 0, particles_ = 0;
+    int labels_ = 0;
+    LabelDrawer labelDrawer_;
 };
 
 // Where a band slot stands before the band exists (M9): guitarist0 /

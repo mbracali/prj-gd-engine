@@ -109,6 +109,7 @@ bool LightPresets::native(Interp& in, const std::string& msg, std::vector<Value>
         if (!args.empty() && symbols(in, args[0], cats, catList) && !cats.empty()) categories_ = cats;
         const bool hasAdj = args.size() > 1 && symbols(in, args[1], adjs, adjList) && adjList;
         const bool delayed = args.size() > 2 ? in.evalValue(args[2]).truthy() : true;
+        if (world_.log) SDL_Log("world: set_lighting %s (%zu categories, delayed %d)", cats.empty() ? "-" : cats[0].c_str(), cats.size(), int(delayed));
         setLighting(categories_, hasAdj ? &adjs : nullptr, delayed);
         return true;
     }

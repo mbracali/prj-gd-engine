@@ -15,11 +15,14 @@
 #include "data/game_data.h"
 #include "input/input.h"
 #include "render/canvas.h"
+#include "render/post_fx.h"
+#include "render/renderer.h"
 #include "render/scene_gpu.h"
 #include "render/ui_view.h"
 #include "scene/milo.h"
 #include "scene/ui_objects.h"
 #include "scene/ui_styles.h"
+#include "scene/world_objects.h"
 #include "script/tasks.h"
 #include "ui/campaign.h"
 #include "ui/char_select.h"
@@ -1776,9 +1779,40 @@ static void fillMask(Canvas& canvas_, const gfx::UiView::MaskDraw& m) {
     canvas_.draw(q, 6, int(m.texture), b);
 }
 
+// RB2's PanelDir `postprocess` (gfx::UiView::postProcName): the panel's
+// PostProc, its colour transform / bloom / flicker over the panel's picture
+// (gfx::PostFx::beginUi). The main menu's is shell_main_menu.pp [C data].
+// Development aid: GD08_MENU_PP=off draws no panel PostProc, =<name> uses
+// that PostProc of the panel's directories instead (main.pp...).
+static const scene::PostProc* panelPostProc(const gfx::UiView& v) {
+    static const char* force = SDL_getenv("GD08_MENU_PP");
+    std::string name = v.postProcName();
+    if (force && *force) {
+        if (std::string(force) == "off") return nullptr;
+        if (!name.empty()) name = force;
+    }
+    if (name.empty()) return nullptr;
+    const scene::Object* o = v.find(name);
+    const scene::PostProc* pp = o ? o->as<scene::PostProc>() : nullptr;
+    static std::unordered_set<const gfx::UiView*> logged;
+    if (SDL_getenv("GD08_UILOG") && logged.insert(&v).second)
+        SDL_Log("ui: panel postprocess %s: %s", name.c_str(), pp ? "found" : o ? "not a PostProc" : "not found");
+    return pp;
+}
+
 void UiManager::drawView(gfx::UiView& v) {
     gfx::Renderer& r = canvas_.renderer();
     canvas_.flush();
+    bool post = false;
+    if (const scene::PostProc* pp = panelPostProc(v)) post = r.post().beginUi(gfx::postProcState(*pp, [](const std::string&) { return gfx::TextureId{}; }));
+    struct PostEnd {
+        gfx::Renderer& r;
+        Canvas& c;
+        bool on;
+        ~PostEnd() {
+            if (on) c.flush(), r.post().endUi();
+        }
+    } postEnd{r, canvas_, post};
     if (!keepDepth_) r.device().clear(nullptr, true);
     keepDepth_ = false;
     int vx, vy, vw, vh;

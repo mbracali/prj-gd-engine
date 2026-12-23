@@ -81,7 +81,7 @@ void main() {
 // alpha from their unclamped colour; the stored colour is clamped [I].
 uniform sampler2D sSrc;
 vec3 bright(vec2 uv) {
-    vec3 c = texture(sSrc, uv).rgb * 4.0;
+    vec3 c = texture(sSrc, uv).rgb * (uSource.w > 0.0 ? uSource.w : 4.0);
     float m = clamp(dot(uThresholds.rgb, c) + uThresholds.w, 0.0, 1.0);
     return min(c, vec3(1.0)) * m;
 }
@@ -121,7 +121,7 @@ uniform sampler2D sBeams;
 uniform sampler2D sDensity;
 void main() {
     vec4 c = texture(sHdr, vUv);
-    c.rgb *= 4.0;
+    c.rgb *= uSource.w > 0.0 ? uSource.w : 4.0;  // the world's colours / 4; a panel's (beginUi) as they are
 #if !HDR_OUT
     c.rgb = min(c.rgb, vec3(1.0));  // RB's world buffer holds 8 bits a channel [I]
 #endif
@@ -492,10 +492,39 @@ bool PostFx::begin(const float clear[4]) {
     return true;
 }
 
+bool PostFx::beginUi(const PostProcState& s) {
+    if (capturing_ || disabled_ || !triangle_) return false;
+    int x, y, w, h;
+    renderer_.pictureRect(x, y, w, h);
+    if (!ensureTargets(w, h) || !program(Pass::Composite, 0)) {
+        disabled_ = true;
+        return false;
+    }
+    uiPrevTarget_ = device_.currentTarget();
+    device_.currentViewport(uiPrevVp_[0], uiPrevVp_[1], uiPrevVp_[2], uiPrevVp_[3]);
+    uiSaved_ = state_;
+    state_ = s;
+    device_.setTarget(hdr_);
+    device_.setViewport(0, 0, w, h);
+    const float c[4] = {0, 0, 0, 0};
+    device_.clear(c, true);
+    capturing_ = ui_ = true;
+    return true;
+}
+
+void PostFx::endUi() {
+    if (!capturing_ || !ui_) return;
+    end();
+    ui_ = false;
+    state_ = uiSaved_;
+    device_.setTarget(uiPrevTarget_);
+    device_.setViewport(uiPrevVp_[0], uiPrevVp_[1], uiPrevVp_[2], uiPrevVp_[3]);
+}
+
 void PostFx::end() {
     if (!capturing_) return;
     capturing_ = false;
-    ++worldDraws_;
+    if (!ui_) ++worldDraws_;
     // Remove All Effects: none of GH2's own either (its default PostProc
     // draws the world as it is). Bokeh: None skips GH2's depth of field;
     // Medium is the original; Light blurs less; Strong and Stronger focus
@@ -513,7 +542,7 @@ void PostFx::end() {
         dof_.focusDistance *= kFocus[lv];
         dofSpread *= kSpread[lv];
     }
-    const bool dof = settings_.original && settings_.bokeh > 0 && dof_.on && dof_.maxBlur > 0 && dof_.farPlane > dof_.nearPlane;
+    const bool dof = !ui_ && settings_.original && settings_.bokeh > 0 && dof_.on && dof_.maxBlur > 0 && dof_.farPlane > dof_.nearPlane;
     const bool bloom = state_.bloomOn();
     const SamplerState point{Filter::Nearest, Wrap::Clamp, 0}, linear{Filter::Linear, Wrap::Clamp, 0};
 
@@ -528,7 +557,8 @@ void PostFx::end() {
         b.dof[0] = 1 / span, b.dof[1] = -zf / span, b.dof[2] = 0, b.dof[3] = dof_.maxBlur;
     }
     b.bloom[0] = state_.bloomIntensity;
-    b.bloom[1] = kUiPlane;
+    b.bloom[1] = ui_ ? -1.0f : kUiPlane;  // a panel's PostProc: every pixel
+    b.source[3] = ui_ ? 1.0f : 4.0f;      // the buffer's unpack scale
     b.poster[0] = std::max(state_.posterLevels, 1.0f), b.poster[1] = state_.posterMin;
     // Development aid: GD08_POSTER_ROUND=1 rounds to the nearest level (default: down).
     // Rounded (C19): the original's flat yellow backgrounds come out (1 1 0)
@@ -549,6 +579,13 @@ void PostFx::end() {
         const float thr = state_.bloomThreshold, k = thr >= 4 ? 0.0f : 1.0f / (4 - thr);
         for (int i = 0; i < 3; ++i) b.thresholds[i] = state_.bloomColor[size_t(i)] * k;
         b.thresholds[3] = -thr * k;
+        // A panel's PostProc (beginUi): RB's mask is the alpha its shaders
+        // write, and the UI's opaque pixels write 1, so the whole panel
+        // blooms [I: fitted to the main menu's reference, shell_main_menu.pp
+        // (bloom 0.5): the tiger and logo keep their brightness through its
+        // 0.74 grey gain, the focused text glows]. GD08_UI_BLOOM_MASK=colour: the world's rule.
+        static const bool colourMask = SDL_getenv("GD08_UI_BLOOM_MASK") && std::string(SDL_getenv("GD08_UI_BLOOM_MASK")) == "colour";
+        if (ui_ && !colourMask) b.thresholds[0] = b.thresholds[1] = b.thresholds[2] = 0, b.thresholds[3] = 1;
     }
     // The ColorXfm, its 3x3 times the flicker (RB 0x827D93D8) [C].
     const uint64_t nowNs = SDL_GetTicksNS();
@@ -631,7 +668,7 @@ void PostFx::end() {
     int x, y, pw, ph;
     renderer_.pictureRect(x, y, pw, ph);
     // The spotlight beams (render/spotlight_view.h, GD08-093): unused slots get the noise texture.
-    const bool fog = fog_.on && fog_.beams && fog_.density;
+    const bool fog = !ui_ && fog_.on && fog_.beams && fog_.density;
     if (fog) b.fog[0] = fog_.c82x, b.fog[1] = fog_.c82y, b.fog[2] = fog_.c91x;
     const TextureId tex[8] = {hdrTex, device_.targetTexture(dofA_), device_.targetDepth(hdr_), device_.targetTexture(bloomA_),
                               state_.luminanceMap, state_.noiseMap ? state_.noiseMap : noise_, fog ? fog_.beams : noise_, fog ? fog_.density : noise_};
@@ -648,10 +685,11 @@ void PostFx::end() {
     fog_ = {};
     const ProgramId p = debug_ ? program(Pass::Debug, postkey::All) : program(Pass::Composite, lastKey_);
     state_ = saved, dof_ = savedDof;
-    const bool chain = settings_.any() && !debug_ && !(enhanced_ && enhanced_->failed());
+    const bool chain = !ui_ && settings_.any() && !debug_ && !(enhanced_ && enhanced_->failed());
     if (chain && !enhanced_) enhanced_ = std::make_unique<EnhancedFx>(device_);
-    held_ = false;
-    if (chain || paced_) {
+    bool held = false;  // this picture went through ldr_
+    if (!ui_) held_ = false;
+    if (chain || (paced_ && !ui_)) {
         std::string error;
         // Enhanced > HDR: the pass writes RGBA16F, unclamped (HDR_OUT), for the port's tone map.
         const bool hdr = chain && settings_.hdr != 0;
@@ -664,11 +702,11 @@ void PostFx::end() {
         if (ldr_) {
             const ProgramId pc = ldrF16_ && !debug_ ? program(Pass::Composite, lastKey_ | postkey::HdrOut) : p;
             quad(ldr_, pc ? pc : p, tex, samp, 8, &b, sizeof b);
-            held_ = true;
+            held_ = held = true;
             present(x, y, pw, ph);
         }
     }
-    if (!held_) {
+    if (!held) {
         device_.setTarget({});
         device_.setViewport(x, y, pw, ph);
         quad({}, p, tex, samp, 8, &b, sizeof b);

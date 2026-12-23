@@ -131,8 +131,14 @@ public:
         if (msg == "set_showing") return w_.setShowing(o_, !args.empty() && in.evalValue(args[0]).truthy()), true;
         if (msg == "showing") return r = Value::integer(w_.pose_.showing(o_) ? 1 : 0), true;
         if (msg == "dir") return r = Value::obj(w_.script()), true;
-        // RB's venue band-name labels (world_objects.dta band_name_label) [I: the venue's 3D text is not drawn yet].
-        if (msg == "set_localized" && o_->cls == "BandLabel") return true;
+        // RB's venue labels (world_objects.dta band_name_label; worldbase.dta's
+        // intro cards): the text the venue view draws (render/venue_view.h).
+        if ((msg == "set_localized" || msg == "set_text") && o_->cls == "BandLabel") {
+            const std::string s = args.empty() ? std::string() : text(in, args[0]);
+            w_.setLabelText(o_, s);
+            if (w_.log) SDL_Log("world: %s %s '%s'", o_->name.c_str(), msg.c_str(), s.c_str());
+            return true;
+        }
         if (auto* t = o_->as<scene::EventTrigger>()) {
             if (msg == "trigger") return w_.trigger(t), true;
             if (msg == "enable") return w_.setTriggerEnabled(t, true), true;
@@ -910,6 +916,20 @@ void World::dumpVenue() const {
                     double(sm->draw.order), int(sm->draw.showing), double(sm->color[0]), double(sm->color[1]), double(sm->color[2]),
                     double(sm->color[3]), double(sm->screenRect[0]), double(sm->screenRect[1]), double(sm->screenRect[2]),
                     double(sm->screenRect[3]), int(sm->useCamRect), sm->mat.c_str());
+        } else if (auto* g = o.as<scene::Group>(); g && o.name.rfind("intro", 0) == 0) {
+            std::string l;
+            for (const std::string& n : g->objects) l += " " + n;
+            SDL_Log("VDUMP group %s environ %s parent %s pos %.2f %.2f %.2f showing %d:%s", o.name.c_str(), g->environment.c_str(), g->trans.parent.c_str(),
+                    double(g->trans.local.pos[0]), double(g->trans.local.pos[1]), double(g->trans.local.pos[2]), int(g->draw.showing), l.c_str());
+        } else if (auto* bl = o.as<scene::UILabel>()) {
+            const scene::Trans& t = bl->trans;
+            const auto* band = o.as<scene::BandLabel>();
+            SDL_Log("VDUMP label %s cls %s type '%s' text '%s' token '%s' showing %d order %g parent %s pos %.2f %.2f %.2f rot %.2f %.2f %.2f size %.1f w %.1f h %.1f fit %u align %u colour %.2f %.2f %.2f dir %s",
+                    o.name.c_str(), o.cls.c_str(), o.header.type.c_str(), bl->text.c_str(), bl->textToken.c_str(), int(bl->draw.showing), double(bl->draw.order),
+                    t.parent.c_str(), double(t.local.pos[0]), double(t.local.pos[1]), double(t.local.pos[2]), double(t.local.rot[0]), double(t.local.rot[4]),
+                    double(t.local.rot[8]), double(band ? band->band.textSize : 0), double(band ? band->band.width : 0), double(band ? band->band.height : 0),
+                    band ? band->band.fitText : 0u, band ? band->band.alignment : 0u, double(band ? band->color[0] : 0), double(band ? band->color[1] : 0),
+                    double(band ? band->color[2] : 0), o.dir ? o.dir->name.c_str() : "-");
         } else if (auto* m = o.as<scene::Mat>()) {
             SDL_Log("VDUMP mat %s blend %d colour %.2f %.2f %.2f %.2f z %d tex %s useEnv %d prelit %d", o.name.c_str(), m->blend,
                     double(m->color[0]), double(m->color[1]), double(m->color[2]), double(m->color[3]), m->zMode, m->diffuseTex.c_str(),

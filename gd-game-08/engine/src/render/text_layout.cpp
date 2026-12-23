@@ -413,7 +413,9 @@ void TextDrawer::draw(MaterialRenderer& r, const void* key, const scene::Font& f
     const Mat4 bones[1] = {world};
     if (!mat) {
         Material plain;
-        r.draw(e->gpu, bones, plain, {1});
+        DrawContext ctx{1};
+        ctx.hdr = hdr;
+        r.draw(e->gpu, bones, plain, ctx);
         return;
     }
     for (int pass = 0; mat && pass < 4; ++pass) {
@@ -430,7 +432,9 @@ void TextDrawer::draw(MaterialRenderer& r, const void* key, const scene::Font& f
             p.drawViewProj = r.camera().viewProj(false), p.targetW = r.viewportW(), p.targetH = r.viewportH();
             probes->push_back(std::move(p));
         }
-        r.draw(e->gpu, bones, m, {1});
+        DrawContext ctx{1};
+        ctx.hdr = hdr;
+        r.draw(e->gpu, bones, m, ctx);
         if (mat->nextPass.empty() || !mat->dir) break;
         const scene::Mat* next = mat->dir->resolve<scene::Mat>(mat->nextPass);
         mat = next != mat ? next : nullptr;

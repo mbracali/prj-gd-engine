@@ -2919,6 +2919,32 @@ WalkDriver::WalkDriver(const std::string& scenario) : scenario_(scenario) {
         press(kX), wait(1500);  // the next
         check("print_focus");
         check("tshot:setlist_two");
+    } else if (scenario == "rb2_songlist") {
+        // Card C24: a new save's Quickplay song list (no unlock code) in each
+        // sort (CHANGE SORTING = Select), against xref/songlist. GD08_UILOG
+        // prints each sort's rows; GD08_WALK_SHOTS: songlist_*.bmp.
+        endMs_ = 30000;
+        // The original's locked list: Enhanced > Unlock All Songs off (on by default).
+        if (!SDL_getenv("GD08_WALK_ENHANCED_SEED")) SDL_setenv_unsafe("GD08_WALK_ENHANCED_SEED", "{\"format\": \"gd08-enhanced\", \"unlock_all_songs\": \"off\"}", 1);
+        at("splash_screen", 30000);
+        press(kX);
+        at("main_screen");
+        wait(600);
+        press(kX);  // QUICKPLAY
+        at("main_quickplay_screen");
+        wait(600);
+        press(kX);  // SOLO
+        at("song_select_screen");
+        wait(1500);
+        check("tshot:songlist_diff");
+        for (int i = 0; i < 11; ++i) press(kDown), wait(250);  // That's What You Get (xref diff_g_02): the list scrolls from the 7th slot
+        wait(800);
+        check("tshot:songlist_diff_scrolled");
+        static const char* kShots[] = {"tshot:songlist_az", "tshot:songlist_band", "tshot:songlist_genre", "tshot:songlist_decade", "tshot:songlist_location", "tshot:songlist_diff_again"};
+        for (const char* n : kShots) {
+            press(ui::kPad_Select), wait(1200);
+            check(n);
+        }
     } else if (scenario == "rb2_mouse") {
         // gd08 (Rock Band 2, card C5): the mouse alone from the main menu to
         // a song: QUICKPLAY, SOLO QUICKPLAY, a song row, the slot's GUITAR
@@ -10201,7 +10227,7 @@ int WalkDriver::finish(ui::UiManager& ui) {
     // gd08's quickplay (Rock Band 2, card C3) reaches a song through RB2's
     // screens; RB2's many script gaps on the way are listed for the later
     // cards, not failed (the walk must still finish).
-    const bool gapsFail = scenario_ != "rb_fuzz" && scenario_ != "quickplay" && scenario_ != "rb2_setlist_card" && scenario_ != "rb2_mouse" && scenario_ != "rb2_screens" &&
+    const bool gapsFail = scenario_ != "rb_fuzz" && scenario_ != "quickplay" && scenario_ != "rb2_setlist_card" && scenario_ != "rb2_songlist" && scenario_ != "rb2_mouse" && scenario_ != "rb2_screens" &&
                           scenario_ != "options" && scenario_ != "options_reload" && scenario_ != "extras" && scenario_ != "results" && scenario_ != "rb_realkeys" && scenario_ != "pause" && scenario_ != "lose" &&
                           scenario_.rfind("parts", 0) != 0;
     const char* const gapTag = gapsFail ? "FAIL" : "note";

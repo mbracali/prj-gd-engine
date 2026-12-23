@@ -175,6 +175,8 @@ public:
               const float* matColor = nullptr, const float* tint = nullptr);
     // Forgets the buffers of texts not drawn since the last call.
     void collect();
+    // Drawing into the world's HDR buffer (colours / 4: RB2's venue labels).
+    bool hdr = false;
     // When set, each draw appends a TextProbe named probeName.
     std::vector<TextProbe>* probes = nullptr;
     std::string probeName;

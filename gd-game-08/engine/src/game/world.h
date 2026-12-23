@@ -73,6 +73,13 @@ public:
     const Venue& venue() const { return venue_; }
     gfx::ScenePose& pose() { return pose_; }
     const gfx::ScenePose& pose() const { return pose_; }
+    // A venue BandLabel's text as the scripts set it (set_localized:
+    // worldbase.dta's game enter names the intro cards); nullptr: never set.
+    const std::string* labelText(const scene::Object* o) const {
+        auto it = labelTexts_.find(o);
+        return it == labelTexts_.end() ? nullptr : &it->second;
+    }
+    void setLabelText(const scene::Object* o, const std::string& s) { labelTexts_[o] = s; }
     Interp& interp() { return *interp_; }
     ScriptObject* script();  // the `world` object
     bool ownInterp() const { return own_ != nullptr; }
@@ -299,6 +306,7 @@ private:
     Stats stats_;
     std::vector<NativeHandler> natives_;
     std::vector<ObjectHandler> objectNatives_;
+    std::unordered_map<const scene::Object*, std::string> labelTexts_;
     std::vector<Listener> listeners_;
     std::multimap<std::string, ScriptObject*> sinks_;
     std::unique_ptr<Crowd> crowd_;
