@@ -318,6 +318,7 @@ private:
     void fxAnimate(FxDir& fx, const scene::Object* anim, float from, float to, int type, float scale, float nowMs, int rate = 0);
     void fxSetFrame(FxDir& fx, const scene::Object* anim, float frame);
     int fxLaunch(FxDir& fx, const scene::Object* launcher);
+    void fxLaunchXfm(const scene::ParticleSys& def, gfx::ParticleSystem& sys);
     void fxEvents(const PlayerView& player, float nowMs);
     void fxUpdate(float nowMs);
     void drawSmasherFx(gfx::MaterialRenderer& mr, gfx::SceneCache& cache);

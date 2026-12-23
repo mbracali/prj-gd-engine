@@ -202,6 +202,12 @@ private:
     std::map<const scene::Object*, std::string> texts_;  // set_text overrides
     std::map<const scene::Object*, std::array<float, 3>> labelColors_;  // PropAnim color_normal (card C16)
     std::unique_ptr<gfx::TextDrawer> textDrawer_;
+    // The crowd meter icons' particles (card C22: crowd_meter_icon's
+    // star_power.part, deploy.trig's sparkler while the player's Overdrive
+    // runs): their running copies, by definition.
+    gfx::ParticleSet hudParts_;
+    std::map<const scene::ParticleSys*, gfx::ParticleSystem*> hudSys_;
+    std::unique_ptr<gfx::ParticleRenderer> hudParticles_;
     gfx::SceneCache* cache_ = nullptr;
     std::vector<std::string> hiddenElems_;  // not drawn here (the tracks, vocals ...)
     float lastMs_ = -1e30f, introAtMs_ = -1e30f;

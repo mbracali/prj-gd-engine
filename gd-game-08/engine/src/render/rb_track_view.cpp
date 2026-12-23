@@ -5,6 +5,7 @@
 #include <SDL3/SDL.h>
 
 #include <algorithm>
+#include <set>
 #include <functional>
 #include <cmath>
 #include <cstring>
@@ -28,6 +29,24 @@ const scene::Object* RbTrackView::obj(const std::string& name) const { return tr
 template <class T> const T* RbTrackView::get(const std::string& name) const {
     const scene::Object* o = obj(name);
     return o ? o->as<T>() : nullptr;
+}
+
+// The song time of the last whole beat at or before `ms` (card C22).
+static double beatFloorMs(const TempoMap* tempo, float ms) {
+    const double b = std::floor(gfx::beatAt(tempo, ms));
+    double lo = double(ms) - 4000, hi = double(ms);
+    for (int i = 0; i < 40; ++i) {
+        const double mid = (lo + hi) * 0.5;
+        (gfx::beatAt(tempo, float(mid)) < b ? lo : hi) = mid;
+    }
+    return hi;
+}
+
+// Card C22's deploy-flash fixes off (tex_xfm scale subs, colour keys
+// interpolated, launches at the system's current transform).
+static bool flashLegacy() {
+    static const bool legacy = SDL_getenv("GD08_FLASH_LEGACY") != nullptr;
+    return legacy;
 }
 
 float RbTrackView::slotX(int slot) const {
@@ -311,9 +330,23 @@ void RbTrackView::configure(const Config& c, float meanDifficulty) {
     camFar_ = envFadeEnd_;
     fadeEnv_ = get<scene::Environ>("track.env");
     topY_ = c.fadeStart + c.fadeLength + 5;
-    const float d = std::clamp(meanDifficulty / 3.0f, 0.0f, 1.0f);  // / kDifficultyExpert
+    // Card C22: the original's Expert gems run 1.25x ours (y_per_second
+    // 87.5, view time 1.2 s, not view_time_expert's 1.5 s): the first
+    // Expert guitar gem of We Got the Beat, matched frame by frame over its
+    // last 0.84 s against xn/run2 (screen y at each time to the strikeline:
+    // ours at the time t' = 1.257 t + 6 ms gives the original's y at t,
+    // eight frames). 1.2 = view_time_easy + 4/3 (view_time_expert -
+    // view_time_easy): the mean difficulty counted from 1 (easy 1 ..
+    // expert 4) over 3 [I: the formula; only Expert is measured: Easy 2.1,
+    // Medium 1.8, Hard 1.5 s follow from it unchecked].
+    // GD08_VIEWTIME_LEGACY=1: difficulty / 3 (Expert 1.5 s).
+    static const bool viewLegacy = SDL_getenv("GD08_VIEWTIME_LEGACY") != nullptr;
+    const float d = viewLegacy ? std::clamp(meanDifficulty / 3.0f, 0.0f, 1.0f) : std::clamp((meanDifficulty + 1.0f) / 3.0f, 0.0f, 4.0f / 3.0f);
     const float viewTime = c.viewTimeEasy + d * (c.viewTimeExpert - c.viewTimeEasy);
     yPerSecond_ = topY_ / std::max(0.1f, viewTime);
+    if (SDL_getenv("GD08_FLASHLOG"))
+        SDL_Log("FLASHLOG configure top_y %.1f view %.3f (easy %.2f expert %.2f) mean diff %.2f yps %.1f fade %.1f %.1f cam %.1f %.1f fov %.1f pitch %.1f", double(topY_), double(viewTime),
+                double(c.viewTimeEasy), double(c.viewTimeExpert), double(meanDifficulty), double(yPerSecond_), double(c.fadeStart), double(c.fadeLength), double(c.yPos), double(c.zPos), double(c.fov), double(c.pitch));
     configured_ = true;
 }
 
@@ -384,7 +417,19 @@ bool RbTrackView::applyPropAnimFx(const scene::Object& anim, float frame, FxDir*
                 st.emissiveTex = pick.empty() ? nullptr : anim.dir->resolve<scene::Tex>(pick);
             }
         } else if (k.type == 1) {
-            const std::array<float, 4>& out = step->v;
+            // Linear between keys when the set interpolates (rb_hud_view's
+            // rule, card C16; card C22: success_flasher_deploy.anim fades
+            // the deploy flash white 1000 -> black 1049 [C data]).
+            // GD08_FLASH_LEGACY=1: step keys.
+            std::array<float, 4> out = step->v;
+            if (k.interp != 0 && !flashLegacy())
+                for (size_t i = 0; i + 1 < k.keys.size(); ++i) {
+                    const rbprop::Key &a = k.keys[i], &b = k.keys[i + 1];
+                    if (a.frame <= frame && frame < b.frame && b.frame > a.frame) {
+                        const float u = (frame - a.frame) / (b.frame - a.frame);
+                        for (size_t j = 0; j < 4; ++j) out[j] = a.v[j] + (b.v[j] - a.v[j]) * u;
+                    }
+                }
             if (mat && prop == "color") {
                 gfx::ScenePose::MatState& st = pose_.matState(mat);
                 st.hasColor = true;
@@ -416,8 +461,17 @@ bool RbTrackView::applyPropAnimFx(const scene::Object& anim, float frame, FxDir*
                 gfx::ScenePose::MatState& st = pose_.matState(mat);
                 if (!st.hasXfm) st.texXfm = mat->texXfm;
                 st.hasXfm = true;
-                const int axis = sub == "y" ? 1 : sub == "z" ? 2 : 0;
-                st.texXfm.pos[size_t(axis)] = out;
+                // x / y / z the offset; x_scale / y_scale / z_scale the
+                // diagonal (card C22: the deploy flash's y_scale 0.9 -> 5
+                // over 1000..1030 squeezes track_flash_yellow up the track
+                // [C data]); pitch / roll / yaw (0 on every track key) are
+                // not applied. Before, every sub wrote the x offset.
+                if (sub == "x" || sub == "y" || sub == "z" || flashLegacy()) {
+                    const int axis = sub == "y" ? 1 : sub == "z" ? 2 : 0;
+                    st.texXfm.pos[size_t(axis)] = out;
+                } else if (sub == "x_scale" || sub == "y_scale" || sub == "z_scale") {
+                    st.texXfm.rot[sub[0] == 'x' ? 0 : sub[0] == 'y' ? 4 : 8] = out;
+                }
             } else if (mat && prop == "emissive_multiplier") {
                 gfx::ScenePose::MatState& st = pose_.matState(mat);
                 st.hasEmissive = true;
@@ -430,6 +484,8 @@ bool RbTrackView::applyPropAnimFx(const scene::Object& anim, float frame, FxDir*
             }
         } else if (k.type == 3) {
             if (obj && prop == "showing") pose_.setShowing(obj, step->v[0] != 0);
+            if (static const bool lg = SDL_getenv("GD08_FLASHLOG") != nullptr; lg && obj && prop == "showing")
+                SDL_Log("FLASHLOG %s frame %.2f %s showing %d", anim.name.c_str(), double(frame), obj->name.c_str(), int(step->v[0] != 0));
         }
     }
     return whole;
@@ -666,8 +722,10 @@ void RbTrackView::fxTrigger(FxDir& fx, const scene::EventTrigger& t, float nowMs
         // rnd_objects.dta part_launcher: {$elem launch_part} on each system:
         // one burst (max_burst, at least 1) [I: launch_part's count].
         for (const std::string& n : headerList(t, "systems"))
-            if (auto it = fxSystem_.find(d->resolve<scene::ParticleSys>(n)); it != fxSystem_.end())
+            if (auto it = fxSystem_.find(d->resolve<scene::ParticleSys>(n)); it != fxSystem_.end()) {
+                fxLaunchXfm(*it->first, *it->second);
                 fxLaunchedNow_ += it->second->launch(std::max(1, it->first->maxBurst));
+            }
     }
     for (const std::string& e : t.proxyEvents)
         if (const scene::Object* o = !e.empty() ? d->get(e) : nullptr)
@@ -710,6 +768,24 @@ void RbTrackView::fxSetFrame(FxDir& fx, const scene::Object* anim, float frame) 
 // launch_particles' native is not read]. gem_smasher.dta
 // set_launcher_color makes radial_debris / broken_glass_* take the part's
 // own high colours.
+// A launch starts its particles where the system is now (RndParticleSys
+// launches at its current world transform [I: as the emission]), after the
+// trigger's own anims took their first frame (card C22: star_deploy.trig's
+// spotlight_FX.grp brings spotlight_flare_*.tnm from y 300, where the last
+// phrase's frame 65 left them, to y -30 at frame 1000, then launches the
+// flares, which fly up the whole track at 25 a frame (the original's
+// whole-track yellow flash); the copy's transform was the last update's,
+// so the flares started at the far end, off the track).
+// GD08_FLASH_LEGACY=1: the last update's transform.
+void RbTrackView::fxLaunchXfm(const scene::ParticleSys& def, gfx::ParticleSystem& sys) {
+    if (flashLegacy()) return;
+    const scene::Xfm world = pose_.world(&def);
+    scene::Xfm parent = world;
+    if (!def.relativeParent.empty() && def.relativeParent != def.name && def.dir)
+        if (const scene::Object* p = def.dir->resolve(def.relativeParent); p && gfx::transOf(p)) parent = pose_.world(p);
+    sys.setTransform(world, parent);
+}
+
 int RbTrackView::fxLaunch(FxDir& fx, const scene::Object* launcher) {
     const Bytes& r = launcher->record;
     auto u32at = [&](size_t at) { return at + 4 <= r.size() ? uint32_t(r[at]) << 24 | uint32_t(r[at + 1]) << 16 | uint32_t(r[at + 2]) << 8 | r[at + 3] : 0u; };
@@ -756,6 +832,7 @@ int RbTrackView::fxLaunch(FxDir& fx, const scene::Object* launcher) {
         if (c == 0) pr.startColorLow = pr.startColorHigh = v;
         else pr.endColorLow = pr.endColorHigh = v;
     }
+    fxLaunchXfm(*def, sys);
     const int n = sys.launch(num);
     if (static const bool log = SDL_getenv("GD08_FXLOG") != nullptr; log)
         SDL_Log("RB track fx: %s launches %d of %d %s (life %.1f size %.1f), %d alive; at %.2f %.2f %.2f, x axis %.2f %.2f %.2f, rel %.1f", ln.c_str(), n, num, part.c_str(), double(pr.life[0]), double(pr.startSize[0]), sys.count(),
@@ -1011,6 +1088,10 @@ void RbTrackView::meterEvents(float nowMs) {
                 texts_[txt] = std::to_string(total) + "x";
             }
             if (total > 1 && w.total > 0) {
+                // The tag's frame before the trigger (card C22): kept below.
+                auto had = mm ? animFrame_.find(mm) : animFrame_.end();
+                const float tagFrame = had != animFrame_.end() ? had->second : 0.0f;
+                const bool tagRunning = mm && std::any_of(streakFx_.tasks.begin(), streakFx_.tasks.end(), [&](const AnimTask& k) { return k.anim == mm; });
                 fxTrigger(streakFx_, "new_streak.trig", nowMs);
                 // The tag's width (card C20): multi-meter_anim.tnm scales its
                 // x from 0 (frame 0) to 1 (frame 10). new_streak.trig plays it
@@ -1020,8 +1101,31 @@ void RbTrackView::meterEvents(float nowMs) {
                 // the width multiplier_changed gives 5x / 6x; 10x keeps 10,
                 // 12x 9 [C data: streak_meter.dta; I: why the trigger's range
                 // ends there is not read]. GD08_TAGWIDTH_LEGACY=1: frame 10.
+                //
+                // Card C22: and the open tag does not close and re-open on a
+                // later change: at the Overdrive deploy (4x -> 8x) the
+                // original's tag is open (blue, "8x") in its first frame
+                // while number.tnm pops the digit (scale 1 -> 2 at frame 5
+                // -> 1 at 10: big at +0.1 / +0.2 s, normal at +0.3 s) [captures:
+                // xn/run2 41.384..41.685]; before, the tag shrank to 0 and
+                // re-opened, the "8" drawn alone on the flash. So the
+                // trigger's multi-meter_anim.tnm is undone: the 2x case
+                // (multiplier_changed: animate 0..8, the tag opening) runs
+                // on, the 5x / 6x / 10x / 12x set_frame width stands, other
+                // totals keep the width they had [I: why the trigger's own
+                // range does not show is not read]. GD08_TAGREOPEN_LEGACY=1:
+                // the tag re-opens 0..8 on every change.
                 static const bool legacyTag = SDL_getenv("GD08_TAGWIDTH_LEGACY") != nullptr;
-                if (!legacyTag && mm) fxAnimate(streakFx_, mm, 0, total == 10 ? 10.0f : total == 12 ? 9.0f : 8.0f, 0, 1, nowMs);
+                static const bool legacyReopen = SDL_getenv("GD08_TAGREOPEN_LEGACY") != nullptr;
+                if (!legacyTag && mm) {
+                    const float width = total == 10 ? 10.0f : total == 12 ? 9.0f : 8.0f;
+                    if (legacyReopen || total == 2 || tagRunning || had == animFrame_.end())
+                        fxAnimate(streakFx_, mm, total == 2 || legacyReopen || had == animFrame_.end() ? 0.0f : tagFrame, width, 0, 1, nowMs);
+                    else {
+                        streakFx_.tasks.erase(std::remove_if(streakFx_.tasks.begin(), streakFx_.tasks.end(), [&](const AnimTask& k) { return k.anim == mm; }), streakFx_.tasks.end());
+                        fxSetFrame(streakFx_, mm, total == 5 || total == 6 || total == 10 || total == 12 ? width : tagFrame);
+                    }
+                }
             }
             w.total = total;
         }
@@ -1047,7 +1151,16 @@ void RbTrackView::fxUpdate(float nowMs) {
                 fx->tasks.erase(fx->tasks.begin() + long(k));
                 continue;
             }
-            const float run = float(gfx::animFrames(t.rate, float(t.t0), nowMs, tempo_)) * t.scale;
+            // A loop at one frame a beat (be_ready.trig's sunburst.anim /
+            // be_color_pulse.anim: the Overdrive meter's glow) runs on the
+            // song's beats: frame 0 on each beat (card C22: the original's
+            // rail glow peaks at beat fractions 0.00..0.06 and fades by 0.5,
+            // 10 beats of xn/run2 37.0..41.3 s; ours started its loop when
+            // the meter reached half, at any phase) [I: RB starts be_ready
+            // on the next beat]. GD08_BEATLOOP_LEGACY=1: from the trigger.
+            static const bool beatLegacy = SDL_getenv("GD08_BEATLOOP_LEGACY") != nullptr;
+            const float t0 = !beatLegacy && t.type == 1 && t.rate == gfx::k1Fpb ? float(beatFloorMs(tempo_, float(t.t0))) : float(t.t0);
+            const float run = float(gfx::animFrames(t.rate, t0, nowMs, tempo_)) * t.scale;
             const float len = t.to - t.from;
             bool done = false;
             float f;
@@ -1222,6 +1335,13 @@ void RbTrackView::drawMember(gfx::MaterialRenderer& mr, gfx::SceneCache& cache, 
                              const scene::Environ* env, int depth) {
     if (!o || !pose_.showing(o)) return;
     if (auto* m = o->as<scene::Mesh>()) {
+        if (static const bool lg = SDL_getenv("GD08_FLASHLOG") != nullptr; lg && m->name.find("styleFX") != std::string::npos) {
+            const scene::Mat* mt = m->dir ? m->dir->resolve<scene::Mat>(m->mat) : nullptr;
+            const gfx::ScenePose::MatState* ms = mt ? pose_.mat(mt) : nullptr;
+            SDL_Log("FLASHLOG draw %s col %.2f %.2f %.2f %.2f xfm %.2f %.2f pos %.2f %.2f", m->name.c_str(), ms && ms->hasColor ? double(ms->rgb[0]) : -1.0, ms ? double(ms->rgb[1]) : -1.0,
+                    ms ? double(ms->rgb[2]) : -1.0, ms && ms->hasAlpha ? double(ms->alpha) : -1.0, ms ? double(ms->texXfm.rot[0]) : 0.0, ms ? double(ms->texXfm.rot[4]) : 0.0,
+                    ms ? double(ms->texXfm.pos[0]) : 0.0, ms ? double(ms->texXfm.pos[1]) : 0.0);
+        }
         if (static int n = 0; SDL_getenv("GD08_TRACKLOG") && n < 40 && depth > 0) {
             ++n;
             const scene::Mat* mt = m->dir ? m->dir->resolve<scene::Mat>(m->mat) : nullptr;
@@ -1272,6 +1392,14 @@ void RbTrackView::drawMember(gfx::MaterialRenderer& mr, gfx::SceneCache& cache, 
         }
         gfx::drawMesh(mr, cache, *m, gfx::toMat4(pose_.world(m)), &pose_);
     } else if (auto* ps = o->as<scene::ParticleSys>()) {
+        if (static const bool lg = SDL_getenv("GD08_FLASHLOG") != nullptr; lg && ps->name.rfind("spotlight", 0) == 0)
+            if (auto it = fxSystem_.find(ps); it != fxSystem_.end()) {
+                auto& pr = it->second->params();
+                SDL_Log("FLASHLOG part %s world %.2f %.2f %.2f local %d", ps->name.c_str(), double(pose_.world(ps).pos[0]), double(pose_.world(ps).pos[1]), double(pose_.world(ps).pos[2]), int(it->second->localSpace()));
+                SDL_Log("FLASHLOG part %s drawP %d count %d emit %.1f..%.1f size %.1f..%.1f life %.1f..%.1f col %.2f %.2f %.2f %.2f", ps->name.c_str(), int(drawParticles_), it->second->count(),
+                        double(pr.emitRate[0]), double(pr.emitRate[1]), double(pr.startSize[0]), double(pr.startSize[1]), double(pr.life[0]), double(pr.life[1]),
+                        double(pr.startColorLow[0]), double(pr.startColorLow[1]), double(pr.startColorLow[2]), double(pr.startColorLow[3]));
+            }
         // A running copy's particles (the effects; drawn in their group's place).
         if (auto it = fxSystem_.find(ps); drawParticles_ && it != fxSystem_.end() && it->second->count() > 0) {
             if (!particles_) particles_ = std::make_unique<gfx::ParticleRenderer>(cache.device());

@@ -9,6 +9,7 @@
 #include <algorithm>
 #include <cmath>
 #include <cstring>
+#include <functional>
 #include <map>
 #include <set>
 #include <stdexcept>
@@ -268,6 +269,37 @@ void RbHudView::load(const GameData& data, scene::MiloLibrary& library) {
     if (float cx, cy, w; meterBox(0, cx, cy, w)) refMeter_ = {cx, cy, w};
     hiddenElems_ = {"guitar", "bass", "drum", "vocals", "guitar_effects", "bass_effects", "vocalist_volume",
                     "popup_help_01", "popup_help_02", "popup_help_03"};
+    // The crowd meter icons' particle systems (card C22) [C data: each
+    // CrowdMeterIcon's star_power.part, parent icon.lbl, played by its
+    // star_power.panim from deploy.trig 0..10, stopped at 10 by
+    // stop_deploy.trig]. GD08_HUDPARTS_LEGACY=1: none (the original's
+    // sparkles around the icon and down the tube were missing).
+    hudParts_ = gfx::ParticleSet{}, hudSys_.clear();
+    if (!SDL_getenv("GD08_HUDPARTS_LEGACY")) {
+        // Every directory under crowd_meter, at any depth (the icons are
+        // nested: crowd_meter's own deployment_sparkler.part too).
+        std::function<void(const scene::Directory&, int)> walk = [&](const scene::Directory& d, int depth) {
+            for (const auto& o : d.objects)
+                if (o->as<scene::ParticleSys>() || o->as<scene::ParticleSysAnim>()) hudParts_.add(o.get(), 4111u);
+            if (depth < 6)
+                for (const auto& [o2, sd] : d.subdirs)
+                    if (sd) walk(*sd, depth + 1);
+        };
+        for (const auto& [owner, d] : panel_->root().subdirs)
+            if (d && (owner == "crowd_meter" || owner.find("crowd") != std::string::npos)) walk(*d, 0);
+        if (SDL_getenv("GD08_HUDPARTLOG"))
+            for (const auto& [owner, d] : panel_->root().subdirs)
+                if (d) SDL_Log("HUDPART elem %s (%d subdirs)", owner.c_str(), int(d->subdirs.size()));
+    }
+    for (gfx::ParticleSystem& sys : hudParts_.systems()) {
+        hudSys_[&sys.def()] = &sys;
+        if (SDL_getenv("GD08_HUDPARTLOG")) {
+            const scene::ParticleSys& d = sys.def();
+            SDL_Log("HUDPART have %s %p dir %s life %.1f %.1f speed %.2f %.2f size %.2f %.2f emit %.1f %.1f mat %s rel %.1f parent %s pos %.1f %.1f %.1f..%.1f %.1f %.1f max %d persp %d", d.name.c_str(), (const void*)&d, d.dir ? d.dir->name.c_str() : "-",
+                    double(d.life[0]), double(d.life[1]), double(d.speed[0]), double(d.speed[1]), double(d.startSize[0]), double(d.startSize[1]), double(d.emitRate[0]), double(d.emitRate[1]), d.mat.c_str(),
+                    double(d.relativeMotion), d.relativeParent.c_str(), double(d.posLow[0]), double(d.posLow[1]), double(d.posLow[2]), double(d.posHigh[0]), double(d.posHigh[1]), double(d.posHigh[2]), d.maxParticles, int(d.perspective));
+        }
+    }
     reset(-1e30f, nullptr);
 }
 
@@ -337,6 +369,7 @@ void RbHudView::reset(float introAtMs, const TempoMap* tempo) {
     lastMs_ = -1e30f;
     seen_ = {};
     crowdDeployed_ = 0;
+    hudParts_.reset();
     scoreShown_.clear();
     bandMultShown_ = 0;
     wonSeen_ = lostSeen_ = codaSeen_ = false;
@@ -880,6 +913,14 @@ void RbHudView::drawObject(gfx::MaterialRenderer& mr, gfx::SceneCache& cache, co
         if (!textDrawer_) textDrawer_ = std::make_unique<gfx::TextDrawer>(cache);
         textDrawer_->draw(mr, t, *font, layout, gfx::toMat4(pose_.world(t)));
         keepQuads(t, layout, pose_.world(t));
+    } else if (auto* ps = o->as<scene::ParticleSys>()) {
+        if (static const bool lg = SDL_getenv("GD08_HUDPARTLOG") != nullptr; lg)
+            SDL_Log("HUDPART draw %s %p dir %s found %d of %d suppress %d world %.1f %.1f %.1f", ps->name.c_str(), (const void*)ps, ps->dir ? ps->dir->name.c_str() : "-", int(hudSys_.count(ps)), int(hudSys_.size()), int(suppress_), double(pose_.world(ps).pos[0]), double(pose_.world(ps).pos[1]), double(pose_.world(ps).pos[2]));
+        if (auto it = hudSys_.find(ps); !suppress_ && it != hudSys_.end() && it->second->count() > 0) {
+            if (!hudParticles_) hudParticles_ = std::make_unique<gfx::ParticleRenderer>(cache.device());
+            setEnv(mr, cache, env);
+            hudParticles_->draw(mr, cache, *it->second, camera_, gfx::Mat4::identity(), &pose_);
+        }
     } else if (o->as<scene::BandLabel>()) {
         if (!suppress_) drawLabel(mr, cache, *o, env);
     } else if (auto* d = o->as<scene::DirObj>()) {
@@ -1019,6 +1060,20 @@ void RbHudView::draw(gfx::Renderer& r, gfx::SceneCache& cache, const State& stat
     drive(state, nowMs);
     lastMs_ = nowMs;
     runTasks(nowMs);
+    if (!hudParts_.empty()) {
+        const float clock = nowMs * 0.001f * 30.0f;
+        hudParts_.sync(pose_);
+        hudParts_.setFrame(clock);
+        hudParts_.update(pose_, scene::Xfm{}, clock);
+        if (static const bool lg = SDL_getenv("GD08_HUDPARTLOG") != nullptr; lg)
+            for (gfx::ParticleSystem& sys : hudParts_.systems()) {
+                const float* f = nullptr;
+                for (const auto& o : sys.def().dir->objects)
+                    if (o->as<scene::ParticleSysAnim>()) f = pose_.animFrame(o.get());
+                SDL_Log("HUDPART %.0f %s count %d emit %.1f %.1f panim %.2f showing %d world %.1f %.1f %.1f", double(nowMs), sys.def().name.c_str(), sys.count(), double(sys.params().emitRate[0]),
+                        double(sys.params().emitRate[1]), f ? double(*f) : -1.0, int(pose_.showing(&sys.def())), double(pose_.world(&sys.def()).pos[0]), double(pose_.world(&sys.def()).pos[1]), double(pose_.world(&sys.def()).pos[2]));
+            }
+    }
     // Before the intro the panel is not shown (track_panel.dta finish_load
     // set_showing FALSE, intro_start set_showing) [C data].
     if (!introPlayed_) return;
