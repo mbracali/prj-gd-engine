@@ -608,7 +608,9 @@ void CameraDirector::startShot(const scene::CamShot* shot) {
     // the script selected nothing (the port's start_shot did not reach its pp
     // branch after the freeze), that here, so the freeze's grey look does not
     // stay all song (GD08-098).
-    if (!own && current_ == shot && ppCalls == ppCalls_ && before && before == lastOwn_) {
+    // Also with nothing selected yet (C18: `--song` runs without the menus'
+    // scripts selected no PostProc all song: no ProFilm grain / colour).
+    if (!own && current_ == shot && ppCalls == ppCalls_ && (!before || before == lastOwn_)) {
         Interp& in = world_.interp();
         const Value ov = in.var("camera.postproc_override");
         const scene::PostProc* pp = ov.truthy() ? world_.venue().find<scene::PostProc>(ov.type == Value::Type::Object && ov.object ? ov.object->name() : ov.str()) : nullptr;

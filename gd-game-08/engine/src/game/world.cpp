@@ -776,6 +776,13 @@ void World::start(bool multiplayer, bool players) {
     if (band) band->enter();
     message("start");
     if (players) message(multiplayer ? "multi_player" : "single_player");
+    // RB2's music-video venues (world/video/video_0N) start their looks from
+    // game_start.trig (Screenmask_FX.anim, char_strobe*.anim, film grain,
+    // the leader countdown) and song_start.trig (intro_black / snow_vhold,
+    // overlay_film_grain.mask); no script names them, events [] [C data; I:
+    // fired here by name, in this order].
+    for (const char* name : {"game_start.trig", "song_start.trig"})
+        if (const auto* t = venue_.find<scene::EventTrigger>(name)) trigger(t);
 }
 
 void World::showObjects(Interp& in, std::vector<Value>& args) {

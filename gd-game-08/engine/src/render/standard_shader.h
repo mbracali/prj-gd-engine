@@ -36,6 +36,7 @@ constexpr int LightsShift = 14;              // 3 bits: lights in the environmen
 constexpr uint32_t DirLights = 1u << 17;     // lights are directional (else point lights)
 constexpr uint32_t Fog = 1u << 18;
 constexpr uint32_t ShadowBuffer = 1u << 19;
+constexpr uint32_t ColorAdjust = 1u << 20;   // the port's: the Environ's colour adjust (RB2's use_color_adjust)
 constexpr uint32_t CostEstimate = 1u << 21;  // GH2 debug view; ignored here
 constexpr uint32_t Hdr = 1u << 22;           // colour out / 4 (the 10-bit HDR buffer)
 constexpr uint32_t Extrude = 1u << 23;       // shadow-volume extrusion; not used by the standard shader
@@ -79,6 +80,7 @@ struct StdFrameBlock {
     float spotXfm[3][16];   // world -> (u z, v z, z) of each projected light
     float depthRange[4];    // near, far, depth-fade scale (for fade mode 3)
     float screen[4];        // w, h, 1/w, 1/h
+    float colorAdjust[3][4];// the Environ's ColorXfm: out rgb = dot(row, rgb) + w (COLOR_ADJUST)
 };
 struct StdMaterialBlock {
     float diffuse[4];       // Mat colour and alpha

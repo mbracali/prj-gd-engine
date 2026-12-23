@@ -43,6 +43,7 @@ struct SongInfo {
     float previewStartMs = 0, previewEndMs = 0;
     int animTempo = 1;  // kTempoMedium 1, kTempoFast 2
     std::string venue;  // (quickplay (venue x))
+    std::vector<std::string> videoVenues;  // RB2 (video_venues (video_02)) [C data: songs.dtb]
     // Rock Band's song entry [C data: songs.dtb]:
     bool master = false;           // (master TRUE): the master recording
     int scrollSpeedMs = 2300;      // (song_scroll_speed 2300)

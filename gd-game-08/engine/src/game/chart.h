@@ -155,6 +155,16 @@ struct Song {
     std::vector<SongEvent> events;  // in time order
     std::vector<SongEvent> venueEvents;  // VENUE track texts (cuts, lighting)
     std::vector<VenueNote> venueNotes;  // note-ons, in time order
+    // RB2's music-video venues: config/midi_parsers.dta's camera / focus
+    // parsers (world_camera_parser, world_focus_parser, focus parsers) read
+    // {if_else {in_video_venue} 'MV VENUE' VENUE}; the lighting stays on
+    // VENUE [C data]. useVideoVenueTrack(true) puts the MV VENUE track's
+    // camera notes (60..64, 70..73) and do_directed_cut texts in place of
+    // VENUE's (false: back). mv*: the MV VENUE track as read.
+    std::vector<SongEvent> mvVenueEvents, venueEventsOwn;
+    std::vector<VenueNote> mvVenueNotes, venueNotesOwn;
+    bool videoVenueTrack = false;
+    void useVideoVenueTrack(bool on);
     float endMs = 0;    // the EVENTS track's [end], or the last event
     int codaTick = -1;  // the EVENTS track's [coda]: the Big Rock Ending starts there
 

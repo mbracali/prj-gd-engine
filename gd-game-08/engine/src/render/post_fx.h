@@ -74,9 +74,12 @@ struct PostProcState {
     bool noiseStationary = false;                 // +0x128: a fixed phase
     TextureId noiseMap;                           // +0x12c; the grain is off without one
     float emulateFps = 30;                        // +0x150: the world's frame rate (0: every frame)
-    // Not drawn (no gameplay shot's PostProc uses them): posterize
-    // (num_levels / min_intensity), kaleidoscope (mirror), trails
+    // Posterize (num_levels / min_intensity): RB2's music-video venues
+    // (video_02's musicvideo2_standard.pp: 2 levels) [C data; I: the
+    // shader's rounding, below]. Not drawn: kaleidoscope (mirror), trails
     // (threshold / duration), distortion.
+    float posterLevels = 0, posterMin = 0;
+    bool posterOn() const { return posterLevels >= 1; }
 
     bool bloomOn() const { return bloomIntensity > 0 && !(bloomThreshold >= 4 && bloomColor[3] <= 0); }
     bool colorXfmOn() const;
@@ -121,6 +124,7 @@ constexpr int NumTapsShift = 14;             // blur.fx: taps - 1
 constexpr uint32_t LumMap = 1u << 20;
 constexpr uint32_t HdrOut = 1u << 21;  // the port's: Enhanced > HDR, no clamp at 1.0 (not GH2's)
 constexpr uint32_t Fog = 1u << 22;     // RB's spotlight beams (gFogDepth / gFogDensity variants)
+constexpr uint32_t Posterize = 1u << 23;  // RB2's posterize (num_levels), compiled on first use
 constexpr uint32_t All = ColorXfm | Noise | Dof | Bloom | LumMap;
 }  // namespace postkey
 

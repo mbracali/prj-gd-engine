@@ -80,6 +80,7 @@ layout(std140) uniform GdFrame {
     mat4 uSpotXfm[3];
     vec4 uDepthRange;
     vec4 uScreen;
+    vec4 uColorAdjust[3];
 };
 layout(std140) uniform GdMaterial {
     vec4 uDiffuse;
@@ -430,6 +431,15 @@ void main() {
     color.rgb *= gdDepthFade(vClip);
 #endif
     if (uAlphaTest.x > 0.5 && color.a <= uAlphaTest.y) discard;
+#if GD_COLOR_ADJUST
+    // RB2's Environ colour adjust (use_color_adjust, its ColorXfm): the
+    // object's colour through the 3x4 transform [C data: video_02's
+    // band_*_sillhouette.env, a zero matrix and a flat colour; I: applied
+    // to the final colour, before the HDR scale].
+    vec3 ca = clamp(color.rgb, 0.0, 1.0);
+    color.rgb = clamp(vec3(dot(uColorAdjust[0].xyz, ca) + uColorAdjust[0].w, dot(uColorAdjust[1].xyz, ca) + uColorAdjust[1].w,
+                           dot(uColorAdjust[2].xyz, ca) + uColorAdjust[2].w), 0.0, 1.0);
+#endif
 #if GD_HDR
     color.rgb *= 0.25;
 #endif
@@ -467,6 +477,7 @@ ProgramDesc StandardShaders::describe(uint32_t key) {
     def("GD_FOG", (key & Fog) != 0);
     def("GD_SHADOW", (key & ShadowBuffer) != 0);
     def("GD_HDR", (key & Hdr) != 0);
+    def("GD_COLOR_ADJUST", (key & ColorAdjust) != 0);
     def("GD_FADE", fade(key));
     def("GD_PROJ_LIGHTS", projLights(key));
     def("GD_REGULAR", std::max(0, lights(key) - projLights(key)));

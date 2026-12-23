@@ -569,8 +569,15 @@ void readEventAnim(Rd& r, EventAnim& e) {
 // colour, threshold, size, intensity, the luminance map, the shared
 // ColorXfm block (RB 0x8221A410), flicker, noise, trails, the frame rate,
 // posterize, mirror, distortion (field names from SyncProperty 0x8218FC00).
+//
+// Rock Band 2's rev 20 (all 165 disc records; layout from the data, the
+// records end exactly) [C data]: the rev 18 fields up to the distortion slot, then six floats and a
+// byte [Q: unnamed; the 3rd..5th an rgb, (1 .706 .078) on video_02's
+// musicvideo2_standard.pp]. The posterize / mirror slots carry their names
+// by the data: only video_02's musicvideo2_mirror*.pp have mirror != 0, the
+// "standard" (two-tone) looks num_levels 2, min_intensity 1.
 void readPostProc(Rd& r, PostProc& p) {
-    checkVersion(p.version, "PostProc", 18);
+    if (p.version != 20) checkVersion(p.version, "PostProc", 18);
     p.header = r.header();
     r.fs(p.bloomColor);
     p.bloomSize = r.f();       // +0x40
@@ -598,6 +605,19 @@ void readPostProc(Rd& r, PostProc& p) {
     p.posterLevels = r.f();
     p.posterMin = r.f();
     p.mirror = r.f();
+    if (p.version >= 20) {
+        for (float& v : p.rev20Tail) v = r.f();
+        p.rev20Flag = r.b();
+        // Rev 20's 3x3 is stored per input channel (row vectors: out = in x M
+        // + bias, as Milo's Transform); the post pass reads it per output
+        // channel, so it is transposed here [C data: video_02's fail_snow.pp,
+        // three equal rows (1.394 1.654 1.607) with biases (-1.037 -1.231
+        // -1.195): the original's failing static is cyan-grey (s17.33 mean
+        // 146 174 177), read per output channel it came out pink (197 148 157)].
+        for (int a = 0; a < 3; ++a)
+            for (int b = a + 1; b < 3; ++b) std::swap(p.colorXfm[size_t(a * 3 + b)], p.colorXfm[size_t(b * 3 + a)]);
+        return;
+    }
     p.distortionScale = r.f();
 }
 

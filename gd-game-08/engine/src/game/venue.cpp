@@ -14,8 +14,9 @@
 
 namespace venues {
 
-// Rock Band's venues: config/macros.dta's VENUES (blank_01, then the
-// small clubs, big clubs, theaters and arenas), each
+// Rock Band 2's venues: config/macros.dta's VENUES (blank_01 first, the
+// port's backdrop index 1 = small_club_01, then RB2's 16 small clubs, 17
+// big clubs, 11 theaters and 12 arenas), each
 // world/<kind>/<venue>/gen/<venue>.milo with the kind's shared milos in
 // world/<kind>/gen [C data].
 const std::vector<std::string>& names() {
@@ -24,13 +25,24 @@ const std::vector<std::string>& names() {
         auto add = [&](const char* kind, int n) {
             for (int i = 1; i <= n; ++i) out.push_back(std::string(kind) + (i < 10 ? "_0" : "_") + std::to_string(i));
         };
-        add("small_club", 12), add("big_club", 12), add("theater", 9), add("arena", 8);
+        add("small_club", 16), add("big_club", 17), add("theater", 11), add("arena", 12);
         return out;
     }();
     return v;
 }
 
-bool known(const std::string& venue) { return std::find(names().begin(), names().end(), venue) != names().end(); }
+// macros.dta VIDEO_VENUES (video_01 .. video_04): the music-video venues
+// (world/video/<v>), picked only through a song's (video_venues ...) [C data].
+const std::vector<std::string>& videoNames() {
+    static const std::vector<std::string> v{"video_01", "video_02", "video_03", "video_04"};
+    return v;
+}
+
+bool isVideo(const std::string& venue) { return std::find(videoNames().begin(), videoNames().end(), venue) != videoNames().end(); }
+
+bool known(const std::string& venue) {
+    return std::find(names().begin(), names().end(), venue) != names().end() || isVideo(venue);
+}
 
 const char* suffix(VenueVariant v) { return v == VenueVariant::Mp ? "_mp" : v == VenueVariant::Coop ? "_coop" : ""; }
 const char* variantName(VenueVariant v) { return v == VenueVariant::Mp ? "mp" : v == VenueVariant::Coop ? "coop" : "sp"; }
@@ -65,15 +77,37 @@ std::string careerTier(const GameData& data, const std::string& song) {
     return {};
 }
 
-// Without the menus: a venue for the song, picked from the song's id
-// [I: RB's quick play picks one of VENUES at random].
-std::string forSong(const GameData& data, const SongInfo& song) {
-    (void)data;
-    if (known(song.venue)) return song.venue;
+// A venue for the song. RB2's quickplay (modes.dta: (use_video_venues_from_songs
+// TRUE), macros.dta kVideoVenueProbability 0.5): half the plays go to one of
+// the song's (video_venues ...) (We Got the Beat: video_02), the others to
+// one of VENUES [C data; I: how {random_venue} combines them]. Without the
+// menus the pick is fixed per song (a hash of its id), so a song always
+// plays in the same place; pickQuickplay() draws it at random as the menus do.
+static size_t songHash(const SongInfo& song) {
     size_t h = 0;
     for (char c : song.id) h = h * 31 + size_t(static_cast<unsigned char>(c));
+    return h;
+}
+
+static std::string pick(const SongInfo& song, double r01, size_t n) {
+    if (known(song.venue)) return song.venue;
+    if (!song.videoVenues.empty() && r01 < 0.5) {
+        const std::string& v = song.videoVenues[n % song.videoVenues.size()];
+        if (known(v)) return v;
+    }
     const auto& v = names();
-    return v[1 + h % (v.size() - 1)];
+    return v[1 + n % (v.size() - 1)];
+}
+
+std::string forSong(const GameData& data, const SongInfo& song) {
+    (void)data;
+    const size_t h = songHash(song);
+    return pick(song, double((h >> 7) & 1023) / 1024.0, h);
+}
+
+std::string pickQuickplay(const GameData& data, const SongInfo& song) {
+    (void)data;
+    return pick(song, double(SDL_randf()), size_t(SDL_rand(1 << 30)));
 }
 
 std::string fromEnv() {

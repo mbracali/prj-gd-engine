@@ -52,6 +52,7 @@ uint32_t standardKey(const Material& m, const LightEnv* env, const DrawContext& 
     }
     if (ctx.depthFade) k |= 3u << FadeShift;
     if (ctx.hdr && m.blend != MatBlend::Multiply) k |= Hdr;
+    if (env && env->colorAdjust && m.useEnviron && !ctx.shadowBuffer) k |= ColorAdjust;
     return k;
 }
 
@@ -132,6 +133,7 @@ void MaterialRenderer::setFrame(const Camera& camera, const LightEnv& env, int v
     for (int i = 0; i < 3; ++i) put16(f.spotXfm[i], env.spotXfm[i]);
     put4(f.depthRange, camera.nearPlane, camera.farPlane, 0.05f, 0);
     put4(f.screen, float(viewportW), float(viewportH), viewportW ? 1.0f / float(viewportW) : 0.0f, viewportH ? 1.0f / float(viewportH) : 0.0f);
+    std::memcpy(f.colorAdjust, env.colorAdjustRows, sizeof f.colorAdjust);
     frameStaged_ = device_.stageUniforms(&frame_, sizeof frame_);
 }
 

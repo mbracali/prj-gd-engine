@@ -35,6 +35,9 @@ namespace venues {
 // The eight venues in career order (config/campaign.dta (order ...)).
 const std::vector<std::string>& names();
 bool known(const std::string& venue);
+// RB2's music-video venues (macros.dta VIDEO_VENUES), not in names().
+const std::vector<std::string>& videoNames();
+bool isVideo(const std::string& venue);
 const char* suffix(VenueVariant v);  // "", "_mp", "_coop"
 const char* variantName(VenueVariant v);  // "sp", "mp", "coop"
 // world/<v>/gen/<v><suffix>.milo_xbox
@@ -42,6 +45,8 @@ std::string worldMilo(const std::string& venue, VenueVariant v);
 // The venue a song plays in outside the career: its (quickplay (venue x)),
 // else the career tier that holds it (campaign.dta), else battle.
 std::string forSong(const GameData& data, const SongInfo& song);
+// The same at random, as RB2's quickplay {random_venue} (50% the song's video venue).
+std::string pickQuickplay(const GameData& data, const SongInfo& song);
 // The career tier a song is in (its venue), or "" (campaign.dta (order ...)).
 std::string careerTier(const GameData& data, const std::string& song);
 // Development aid: GD08_VENUE=<venue> plays every song there ("" if unset or unknown).

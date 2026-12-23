@@ -808,6 +808,23 @@ LightEnv SceneCache::lightEnv(const scene::Environ& e, const ScenePose* pose) {
             env.lights[k++].directional = l->type == 1;
         }
     }
+    // RB2's colour adjust (use_color_adjust + its ColorXfm) [C data]: the
+    // music-video venue's band_*_sillhouette.env (zero matrix, a flat
+    // colour), band_bw_hicontrast01.env (every input channel to (0, 2645,
+    // 26.45), bias (0, -1436, -14.36): a threshold to black / green-cyan).
+    // Row vectors (out = in x M + pos, Milo's Transform) [I: the order; the
+    // other reading turns the hicontrast band black / white, the captures
+    // show green and cyan figures].
+    if (e.useColorAdjust) {
+        env.colorAdjust = true;
+        const scene::Xfm& x = e.colorXfm.xfm;
+        for (int c = 0; c < 3; ++c) {
+            env.colorAdjustRows[c][0] = x.rot[size_t(0 * 3 + c)];
+            env.colorAdjustRows[c][1] = x.rot[size_t(1 * 3 + c)];
+            env.colorAdjustRows[c][2] = x.rot[size_t(2 * 3 + c)];
+            env.colorAdjustRows[c][3] = x.pos[size_t(c)];
+        }
+    }
     if (SDL_getenv("GD08_ENVLOG")) {
         static std::set<const scene::Environ*> seen;
         if (seen.insert(&e).second) {

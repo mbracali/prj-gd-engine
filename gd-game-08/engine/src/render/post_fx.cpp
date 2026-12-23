@@ -25,6 +25,7 @@ struct PostBlock {
     float source[4];       // xy the source's texel size, z debug view
     float taps[16][4];     // blur taps: xy offset (uv), z weight
     float fog[4];          // the spotlight beams: gFogDensity.xy, gFogRange.x (FOG)
+    float poster[4];       // x num_levels, y min_intensity (POSTERIZE)
 };
 
 // GH2's DoPost sets the UI plane to 0.1 every frame [C] (0x82303E68: rnd
@@ -60,6 +61,7 @@ layout(std140) uniform GdPost {
     vec4 uSource;
     vec4 uTaps[16];
     vec4 uFog;
+    vec4 uPoster;
 };
 const vec3 kLuminance = vec3(0.2125, 0.7154, 0.0721);
 
@@ -140,6 +142,13 @@ void main() {
         // after the bloom, before the grain and the ColorXfm [C].
         c.rgb += texture(sBeams, vUv).rgb * (uFog.x + uFog.y * texture(sDensity, vUv).x) * uFog.z;
 #endif
+#if POSTERIZE
+        // RB2's posterize (num_levels L): each channel to floor(c L) / L,
+        // before the grain and the ColorXfm [I: rounding and order, fitted
+        // to the video_02 captures: flat (1 1 0) masks stay yellow, the lit
+        // band falls to 0 / 0.5 steps]; min_intensity [Q] not used.
+        c.rgb = floor(clamp(c.rgb, 0.0, 1.0) * uPoster.x + uPoster.z) / uPoster.x;
+#endif
 #if NOISE
         // The film grain: two layers of the noise map multiplied, then an
         // overlay blend (2cn below half, 1 - 2(1 - c)(1 - n) above) mixed
@@ -217,6 +226,7 @@ PostProcState postProcState(const scene::PostProc& pp, const std::function<Textu
     s.noiseStationary = pp.noiseStationary;
     s.noiseMap = pp.noiseMap.empty() ? TextureId{} : texture(pp.noiseMap);
     s.emulateFps = pp.emulateFps;
+    s.posterLevels = pp.posterLevels, s.posterMin = pp.posterMin;
     return s;
 }
 
@@ -387,6 +397,7 @@ ProgramDesc PostFx::describe(Pass pass, uint32_t key) {
     def("DEBUG", pass == Pass::Debug ? 1 : 0);
     def("HDR_OUT", (key & postkey::HdrOut) ? 1 : 0);
     def("FOG", (key & postkey::Fog) ? 1 : 0);
+    def("POSTERIZE", (key & postkey::Posterize) ? 1 : 0);
     d.samplers = {"sHdr", "sDofLow", "sDepth", "sBloom", "sLum", "sNoise", "sBeams", "sDensity"};
     return d;
 }
@@ -407,6 +418,7 @@ uint32_t PostFx::compositeKey(const PostProcState& s, bool dof) {
     if (dof) k |= postkey::Dof;
     if (s.bloomOn()) k |= postkey::Bloom;
     if (s.luminanceMap) k |= postkey::LumMap;
+    if (s.posterOn()) k |= postkey::Posterize;
     return k;
 }
 
@@ -434,7 +446,7 @@ ProgramId PostFx::program(Pass pass, uint32_t key) {
     if (!p) {
         SDL_Log("post: %s does not compile: %s", describe(pass, key).name.c_str(), error.c_str());
         if (pass == Pass::Composite && key) {
-            for (uint32_t bit : {postkey::Noise, postkey::LumMap, postkey::ColorXfm, postkey::Dof, postkey::Bloom})
+            for (uint32_t bit : {postkey::Posterize, postkey::Noise, postkey::LumMap, postkey::ColorXfm, postkey::Dof, postkey::Bloom})
                 if (key & bit) {
                     p = program(pass, key & ~bit);
                     break;
@@ -517,6 +529,10 @@ void PostFx::end() {
     }
     b.bloom[0] = state_.bloomIntensity;
     b.bloom[1] = kUiPlane;
+    b.poster[0] = std::max(state_.posterLevels, 1.0f), b.poster[1] = state_.posterMin;
+    // Development aid: GD08_POSTER_ROUND=1 rounds to the nearest level (default: down).
+    static const bool posterRound = SDL_getenv("GD08_POSTER_ROUND") != nullptr;
+    b.poster[2] = posterRound ? 0.5f : 0.0f;
     // gBloomColor (RB 0x827D8C18) [C]: bloom_color / (4 - threshold), offset
     // -threshold / (4 - threshold); all 0 from a threshold of 4.
     {

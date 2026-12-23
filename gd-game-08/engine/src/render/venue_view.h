@@ -16,6 +16,9 @@
 class World;
 class CrowdView;
 class BandView;
+namespace scene {
+class ScreenMask;
+}
 namespace gfx {
 class Renderer;
 }
@@ -91,6 +94,7 @@ private:
     void build();
     void drawObject(gfx::MaterialRenderer& mr, const scene::Object* o, const scene::Environ* env, const scene::Xfm* base, int depth);
     void drawMesh(gfx::MaterialRenderer& mr, const scene::Mesh& m, const scene::Xfm* base);
+    void drawScreenMask(gfx::MaterialRenderer& mr, const scene::ScreenMask& m);
     void selectEnv(gfx::MaterialRenderer& mr, const scene::Environ* env);
     scene::Xfm worldOf(const scene::Object* o, const scene::Xfm* base) const;
 
@@ -108,6 +112,7 @@ private:
     std::vector<int> systemDrawn_;         // per system: particles drawn in the last frame
     std::unique_ptr<gfx::ParticleRenderer> particleRenderer_;
     std::unique_ptr<gfx::DynamicMesh> dynamic_;
+    std::unique_ptr<gfx::DynamicMesh> maskMesh_;  // the venue's ScreenMasks (RB2's music-video venues)
     std::unique_ptr<gfx::SpotlightView> spotlights_;
     std::unique_ptr<CrowdView> crowdView_;
     std::unique_ptr<BandView> bandView_;

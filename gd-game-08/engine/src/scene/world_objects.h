@@ -276,6 +276,9 @@ public:
     float posterLevels = 0, posterMin = 0;  // +0xe8 num_levels, +0xec min_intensity
     float mirror = 0;                       // +0xf0
     float distortionScale = 0;              // +0x15c
+    // RB2 rev 20 (scene/world_objects.cpp readPostProc) [Q: unnamed].
+    std::array<float, 7> rev20Tail{};
+    bool rev20Flag = false;
 };
 
 // RndFlare v4 (Load @ 0x8220ddb8): a lens flare sprite.

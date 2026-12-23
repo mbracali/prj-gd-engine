@@ -22,6 +22,7 @@
 #include "render/core_backend.h"
 #include "render/crowd_view.h"
 #include "render/renderer.h"
+#include "scene/ui_objects.h"
 
 using gfx::Mat4;
 
@@ -30,6 +31,7 @@ namespace {
 bool drawable(const scene::Object* o) {
     return o->as<scene::Mesh>() || o->as<scene::Group>() || o->as<scene::ParticleSys>() || o->as<scene::WorldCrowd>() ||
            o->as<scene::CharacterObj>() ||  // a band slot (render/band_view.h)
+           o->as<scene::ScreenMask>() ||    // RB2's music-video venues: background colours, overlays
            (o->as<scene::DirObj>() && !o->as<scene::DirObj>()->own);
 }
 
@@ -151,6 +153,7 @@ std::vector<const scene::Object*> drawList(const std::vector<const scene::Direct
 VenueView::VenueView(World& world, gfx::SceneCache& cache) : world_(world), cache_(cache) {
     particleRenderer_ = std::make_unique<gfx::ParticleRenderer>(cache.device());
     dynamic_ = std::make_unique<gfx::DynamicMesh>(cache.device());
+    maskMesh_ = std::make_unique<gfx::DynamicMesh>(cache.device());
     spotlights_ = std::make_unique<gfx::SpotlightView>(world, cache);
     crowdView_ = std::make_unique<CrowdView>(world, cache);
     bandView_ = std::make_unique<BandView>(world, cache);
@@ -171,6 +174,17 @@ void VenueView::build() {
         const scene::Environ* env = o->dir ? dirEnv(*o->dir) : nullptr;
         roots_.push_back({o, env});
     }
+    if (SDL_getenv("GD08_VENUELOG"))
+        for (const Root& r : roots_)
+            if (auto* sm = r.object->as<scene::ScreenMask>()) {
+                const scene::Mat* mat = sm->dir && !sm->mat.empty() ? sm->dir->resolve<scene::Mat>(sm->mat) : nullptr;
+                SDL_Log("venue mask %s: order %g showing %d colour %.2f %.2f %.2f %.2f rect %.2f %.2f %.2f %.2f mat %s blend %d colour %.2f %.2f %.2f %.2f tex '%s'",
+                        sm->name.c_str(), double(sm->draw.order), int(sm->draw.showing), double(sm->color[0]), double(sm->color[1]),
+                        double(sm->color[2]), double(sm->color[3]), double(sm->screenRect[0]), double(sm->screenRect[1]),
+                        double(sm->screenRect[2]), double(sm->screenRect[3]), sm->mat.c_str(), mat ? mat->blend : -1,
+                        mat ? double(mat->color[0]) : -1.0, mat ? double(mat->color[1]) : -1.0, mat ? double(mat->color[2]) : -1.0,
+                        mat ? double(mat->color[3]) : -1.0, mat ? mat->diffuseTex.c_str() : "");
+            }
     // The walks' check (rb_look): every SpotlightDrawer proxy out of the list.
     sdProxies_ = int(proxies.size()), sdProxiesListed_ = 0;
     for (const Root& r : roots_) sdProxiesListed_ += int(std::count(proxies.begin(), proxies.end(), r.object));
@@ -399,6 +413,8 @@ void VenueView::drawObject(gfx::MaterialRenderer& mr, const scene::Object* o, co
         selectEnv(mr, env);
         particleRenderer_->draw(mr, cache_, s, camera_, base ? gfx::toMat4(*base) : Mat4::identity(), &pose);
         systemDrawn_[it->second] += s.count();
+    } else if (auto* sm = o->as<scene::ScreenMask>()) {
+        drawScreenMask(mr, *sm);
     } else if (auto* d = o->as<scene::DirObj>()) {
         // A proxy directory: its milo's draw list at the proxy's transform.
         auto it = proxyRoots_.find(d);
@@ -406,6 +422,71 @@ void VenueView::drawObject(gfx::MaterialRenderer& mr, const scene::Object* o, co
         const scene::Xfm b = worldOf(d, base);
         for (const Root& root : it->second) drawObject(mr, root.object, root.env ? root.env : env, &b, depth + 1);
     }
+}
+
+// RndScreenMask in a venue (RB2's world/video/video_0N: ScreenMask_yellow /
+// _blue / _Pink.mask, the backgrounds a shot's show list turns on;
+// overlay01 / overlay_film_grain.mask over the band): a quad over the
+// shot's screen_rect (x y w h of the picture, from the top left) in the
+// mask's colour times its mat (colour, texture, blend), at its place in the
+// draw order, no depth test or write [C data: the objects, their show
+// lists; I: drawn as a camera-facing quad just past the near plane].
+void VenueView::drawScreenMask(gfx::MaterialRenderer& mr, const scene::ScreenMask& sm) {
+    // Development aid: GD08_MASKLOG=1 logs the masks drawn (every 60th frame);
+    // GD08_MASKSKIP=<name> leaves one out.
+    static const bool maskLog = SDL_getenv("GD08_MASKLOG") != nullptr;
+    static const char* maskSkip = SDL_getenv("GD08_MASKSKIP");
+    if (maskSkip && sm.name == maskSkip) return;
+    if (maskLog) {
+        static uint64_t n = 0;
+        if (++n % 60 == 0) {
+            const scene::Mat* lm = sm.dir && !sm.mat.empty() ? sm.dir->resolve<scene::Mat>(sm.mat) : nullptr;
+            const gfx::Material mm = lm ? cache_.material(*lm, &world_.pose()) : gfx::Material{};
+            SDL_Log("mask draw %s colour %.2f %.2f %.2f %.2f mat colour %.2f %.2f %.2f a %.2f blend %d", sm.name.c_str(), double(sm.color[0]),
+                    double(sm.color[1]), double(sm.color[2]), double(sm.color[3]), double(mm.color[0]), double(mm.color[1]), double(mm.color[2]),
+                    double(mm.alpha), int(mm.blend));
+        }
+    }
+    if (sm.color[3] <= 0.001f) return;
+    // video_02's transitions_fake.mask (showing in the file, a flat 0.8 green
+    // added over the whole picture, no anim or trigger turns it off) is the
+    // editor's stand-in for transitions_real.mask, which transitions.anim
+    // shows with the transition movie [I: not drawn in a song; drawn, every
+    // frame of the song turned lime, the captures have none].
+    if (sm.name.size() > 10 && sm.name.compare(sm.name.size() - 10, 10, "_fake.mask") == 0) return;
+    const scene::Mat* mat = sm.dir && !sm.mat.empty() ? sm.dir->resolve<scene::Mat>(sm.mat) : nullptr;
+    gfx::Material m;
+    if (mat) m = cache_.material(*mat, &world_.pose());
+    else m.blend = sm.color[3] < 1 ? gfx::MatBlend::SrcAlpha : gfx::MatBlend::Src;
+    if (m.alpha <= 0.001f) return;
+    m.zMode = gfx::ZMode::Disable;
+    m.cull = false;
+    m.useEnviron = false;
+    m.texGen = gfx::TexGen::None;
+    // The mask's colour times its mat's, as the quad's vertex colour (prelit).
+    const float col[4] = {sm.color[0] * m.color[0], sm.color[1] * m.color[1], sm.color[2] * m.color[2], sm.color[3] * m.alpha};
+    m.prelit = true;
+    m.color[0] = m.color[1] = m.color[2] = 1, m.alpha = 1;
+    // Camera space (Rnd axes: x right, y forward, z up), just past the near plane.
+    const float d = camera_.nearPlane * 1.5f;
+    const float th = std::tan(camera_.yFov * 0.5f), hh = d * th * 1.02f, hw = hh * camera_.aspect;
+    const auto& r = sm.screenRect;
+    const float x0 = -hw + 2 * hw * r[0], x1 = -hw + 2 * hw * (r[0] + r[2]);
+    const float z0 = hh - 2 * hh * r[1], z1 = hh - 2 * hh * (r[1] + r[3]);
+    std::vector<float> v;
+    auto vert = [&](float x, float z, float u, float t) {
+        v.insert(v.end(), {x, d, z, 0, -1, 0, col[0], col[1], col[2], col[3], u, t, 1, 0, 0, 1});
+    };
+    vert(x0, z0, 0, 0), vert(x1, z0, 1, 0), vert(x1, z1, 1, 1), vert(x0, z1, 0, 1);
+    const std::vector<uint16_t> idx{0, 1, 2, 0, 2, 3};
+    const gfx::GpuMesh g = maskMesh_->upload(v, idx);
+    const Mat4 model[1] = {camera_.world};
+    gfx::DrawContext ctx;
+    ctx.lit = false;
+    ctx.particles = true;
+    ctx.hdr = hdr_;
+    selectEnv(mr, nullptr);
+    mr.draw(g, model, m, ctx);
 }
 
 void VenueView::drawMesh(gfx::MaterialRenderer& mr, const scene::Mesh& m, const scene::Xfm* base) {

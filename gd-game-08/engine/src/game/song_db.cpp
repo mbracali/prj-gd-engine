@@ -87,6 +87,14 @@ std::vector<SongInfo> loadSongs(const GameData& data) {
         }
         if (const DataNode* q = entry.find("quickplay"))
             if (const DataNode* v = q->find("venue")) s.venue = v->textAt(1);
+        if (const DataNode* vv = entry.find("video_venues"))
+            for (size_t i = 1; i < vv->children.size(); ++i) {
+                const DataNode& c = vv->children[i];
+                if (c.isText()) s.videoVenues.push_back(c.s);
+                else if (c.isList())
+                    for (const DataNode& x : c.children)
+                        if (x.isText()) s.videoVenues.push_back(x.s);
+            }
         if (const DataNode* t = entry.find("anim_tempo"); t && t->children.size() > 1) {
             const DataNode& v = t->children[1];
             if (v.type == DataNode::Type::Int) s.animTempo = v.i;

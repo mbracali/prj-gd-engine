@@ -590,11 +590,10 @@ void installRb2SongSelect(UiManager& ui, Interp& in, std::vector<std::unique_ptr
         in.byNameMessages.push_back(m);
     }
     // {random_venue} (ui/gen/song_select.dta move_on_quickplay: game set_venue
-    // {random_venue}): the original's pick is not in the data; the port's
-    // venue for the chosen song, as `--song` plays it (venues::forSong) [I].
+    // {random_venue}): RB2's quickplay pick, 50% the song's video venue (venues::pickQuickplay).
     in.addBuiltin("random_venue", [&ui](Interp&, const DataNode&) {
         const SongInfo* s = songById(ui, ui.session().song);
-        return Value::symbol(s ? venues::forSong(ui.data(), *s) : venues::names().back());
+        return Value::symbol(s ? venues::pickQuickplay(ui.data(), *s) : venues::names().back());
     });
     // {is_leader_local} (ui/gen/song_select.dta move_on): the port's players are all local [I].
     in.addBuiltin("is_leader_local", [](Interp&, const DataNode&) { return Value::integer(1); });

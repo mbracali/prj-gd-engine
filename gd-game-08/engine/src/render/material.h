@@ -89,6 +89,10 @@ struct LightEnv {
     TextureId spot[3], spotShadow[3];
     TextureId shadowMap;         // the shadow buffer (with a ShadowBuffer key)
     Mat4 worldToShadow;
+    // RB2's Environ colour adjust (use_color_adjust): rows out r / g / b:
+    // xyz weights of the input rgb, w bias (render/scene_gpu.cpp).
+    bool colorAdjust = false;
+    float colorAdjustRows[3][4] = {{1, 0, 0, 0}, {0, 1, 0, 0}, {0, 0, 1, 0}};
     bool fadeActive() const { return fade && fadeEnd != fadeStart; }
 };
 

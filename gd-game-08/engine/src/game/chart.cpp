@@ -311,6 +311,18 @@ Song buildSong(const MidiFile& midi, int hopoThresholdTicks) {
             } else if (e.status == 0xFF && e.data1 == 0x01)
                 song.venueEvents.push_back({float(song.tempo.tickToMs(e.tick)), int(e.tick), eventText(e.text)});
         }
+    if (const MidiTrack* mv = findTrack(midi, "MV VENUE"))
+        for (const MidiEvent& e : mv->events) {
+            if (e.isNoteOn()) song.mvVenueNotes.push_back({float(song.tempo.tickToMs(e.tick)), int(e.tick), VenueNote::Track::Venue, e.data1});
+            else if (e.isNoteOff()) {
+                for (auto it = song.mvVenueNotes.rbegin(); it != song.mvVenueNotes.rend(); ++it)
+                    if (it->pitch == e.data1 && it->endMs < 0) {
+                        it->endMs = float(song.tempo.tickToMs(e.tick));
+                        break;
+                    }
+            } else if (e.status == 0xFF && e.data1 == 0x01)
+                song.mvVenueEvents.push_back({float(song.tempo.tickToMs(e.tick)), int(e.tick), eventText(e.text)});
+        }
     if (const MidiTrack* beat = findTrack(midi, "BEAT"))
         for (const MidiEvent& e : beat->events)
             if (e.isNoteOn()) song.venueNotes.push_back({float(song.tempo.tickToMs(e.tick)), int(e.tick), VenueNote::Track::Beat, e.data1});
@@ -367,4 +379,33 @@ void splitDrumChords(Chart& chart) {
         if (p.lastGem >= 0 && size_t(p.lastGem) < last.size()) p.lastGem = last[size_t(p.lastGem)];
     }
     chart.gems = std::move(out);
+}
+
+namespace {
+bool cameraPitch(int p) { return (p >= 60 && p <= 64) || (p >= 70 && p <= 73); }
+bool cameraText(const std::string& t) { return t.find("do_directed_cut") != std::string::npos; }
+}  // namespace
+
+void Song::useVideoVenueTrack(bool on) {
+    if (on == videoVenueTrack) return;
+    if (on) {
+        if (mvVenueNotes.empty() && mvVenueEvents.empty()) return;  // no MV VENUE track: VENUE serves
+        venueNotesOwn = venueNotes, venueEventsOwn = venueEvents;
+        std::vector<VenueNote> n;
+        for (const VenueNote& v : venueNotes)
+            if (v.track != VenueNote::Track::Venue || !cameraPitch(v.pitch)) n.push_back(v);
+        for (const VenueNote& v : mvVenueNotes)
+            if (cameraPitch(v.pitch)) n.push_back(v);
+        std::stable_sort(n.begin(), n.end(), [](const VenueNote& a, const VenueNote& b) { return a.tick < b.tick; });
+        std::vector<SongEvent> e;
+        for (const SongEvent& v : venueEvents)
+            if (!cameraText(v.text)) e.push_back(v);
+        for (const SongEvent& v : mvVenueEvents)
+            if (cameraText(v.text)) e.push_back(v);
+        std::stable_sort(e.begin(), e.end(), [](const SongEvent& a, const SongEvent& b) { return a.tick < b.tick; });
+        venueNotes = std::move(n), venueEvents = std::move(e);
+    } else {
+        venueNotes = venueNotesOwn, venueEvents = venueEventsOwn;
+    }
+    videoVenueTrack = on;
 }
