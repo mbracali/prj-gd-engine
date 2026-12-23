@@ -11,6 +11,8 @@
 #include <unordered_set>
 #include <vector>
 
+#include "render/rb_prop_anim.h"
+
 #include "game/venue.h"
 #include "render/scene_gpu.h"
 #include "script/script.h"
@@ -278,6 +280,17 @@ private:
     std::unordered_map<const scene::Object*, float> frames_;  // last frame set per anim
     std::unordered_map<const scene::EventAnim*, float> eventAnimLast_;  // EventAnim +0x10: the last frame set
     void eventAnimFrame(const scene::EventAnim& e, float frame);
+    void dumpVenue() const;
+    struct PropAnimData {
+        std::vector<rbprop::KeySet> sets;
+        uint32_t rate = 0;
+        float last = 0;
+    };
+    const PropAnimData& propAnim(const scene::Object* o) const;
+    void propAnimFrame(const scene::Object* anim, float frame);
+    mutable std::unordered_map<const scene::Object*, PropAnimData> propAnims_;
+    std::unordered_map<const void*, size_t> propEvents_;
+    std::vector<const scene::EventTrigger*> deferredTriggers_;
     std::multimap<std::string, const scene::EventTrigger*> byEvent_, byEnable_, byDisable_, byWaitFor_;
     std::unordered_map<const scene::EventTrigger*, TriggerState> triggers_;
     std::vector<DelayedHide> hides_;

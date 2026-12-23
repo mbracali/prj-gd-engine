@@ -3,6 +3,7 @@
 #pragma once
 
 #include <memory>
+#include <set>
 #include <string>
 #include <unordered_map>
 #include <vector>
@@ -58,6 +59,10 @@ public:
     // aspect follows it); `hdr` when drawing into the post-process's HDR
     // buffer (render/post_fx.h).
     void draw(gfx::Renderer& r, int viewW, int viewH, bool hdr);
+    // RB2's CamShot postproc_overrides (video_0N: overlay01.mask, the
+    // multiply vignette, and overlay_film_grain.mask, the subtracted dust):
+    // drawn over the post-processed picture, under the track and HUD.
+    void drawPostOverrides(gfx::Renderer& r, const scene::CamShot* shot);
 
     int meshesDrawn() const { return meshes_; }
     // The spotlights, flares and their beams (render/spotlight_view.h), drawn after the list.
@@ -95,6 +100,8 @@ private:
     void drawObject(gfx::MaterialRenderer& mr, const scene::Object* o, const scene::Environ* env, const scene::Xfm* base, int depth);
     void drawMesh(gfx::MaterialRenderer& mr, const scene::Mesh& m, const scene::Xfm* base);
     void drawScreenMask(gfx::MaterialRenderer& mr, const scene::ScreenMask& m);
+    // Objects some shot lists in its postproc_overrides (drawn after the post, not in the list).
+    std::set<const scene::Object*> postListed_;
     void selectEnv(gfx::MaterialRenderer& mr, const scene::Environ* env);
     scene::Xfm worldOf(const scene::Object* o, const scene::Xfm* base) const;
 

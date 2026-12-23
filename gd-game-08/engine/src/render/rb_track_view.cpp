@@ -199,6 +199,7 @@ void RbTrackView::load(const GameData& data, scene::MiloLibrary& library, const 
         SlotSet& o = sets_[size_t(i)];
         o.normal = widget(&s, "normal"), o.hopo = widget(&s, "normal_hopo"), o.star = widget(&s, "star");
         o.starHopo = widget(&s, "star_hopo"), o.miss = widget(&s, "miss"), o.missHopo = widget(&s, "miss_hopo");
+        o.mash = widget(&s, "mash");
         if (!o.hopo) o.hopo = o.normal;
         if (!o.starHopo) o.starHopo = o.star;
         if (!o.missHopo) o.missHopo = o.miss;
@@ -550,6 +551,14 @@ void RbTrackView::loadFx() {
         for (const auto& o : d->objects)
             if (o->as<scene::ParticleSys>() || o->as<scene::ParticleSysAnim>()) fx->parts.add(o.get(), owner == "streak_meter" ? 401u : 409u);
         if (SDL_getenv("GD08_METERLOG")) {
+            for (const auto& o : d->objects)
+                if (auto* ta = o->as<scene::TransAnim>()) {
+                    std::string k;
+                    for (const auto& x : ta->transKeys) k += " T" + std::to_string(x.frame) + ":" + std::to_string(x.v[0]) + "," + std::to_string(x.v[1]) + "," + std::to_string(x.v[2]);
+                    for (const auto& x : ta->scaleKeys) k += " S" + std::to_string(x.frame) + ":" + std::to_string(x.v[0]) + "," + std::to_string(x.v[1]) + "," + std::to_string(x.v[2]);
+                    for (const auto& x : ta->rotKeys) k += " R" + std::to_string(x.frame);
+                    SDL_Log("RB track meters: %s %s -> %s keys owner '%s':%s", owner.c_str(), ta->name.c_str(), ta->trans.c_str(), ta->keysOwner.c_str(), k.c_str());
+                }
             std::string l;
             for (const scene::Object* c : gfx::dirDrawList(*d)) l += " " + c->name;
             SDL_Log("RB track meters: %s draws%s", owner.c_str(), l.c_str());
@@ -1001,7 +1010,19 @@ void RbTrackView::meterEvents(float nowMs) {
                 pose_.setShowing(txt, total > 1);
                 texts_[txt] = std::to_string(total) + "x";
             }
-            if (total > 1 && w.total > 0) fxTrigger(streakFx_, "new_streak.trig", nowMs);
+            if (total > 1 && w.total > 0) {
+                fxTrigger(streakFx_, "new_streak.trig", nowMs);
+                // The tag's width (card C20): multi-meter_anim.tnm scales its
+                // x from 0 (frame 0) to 1 (frame 10). new_streak.trig plays it
+                // 0..10, but the original's one-digit tag stays at frame 8
+                // (0.8: 79 px at 4x, 6x and 8x vs 98 px at frame 10 [captures:
+                // xref/play guitar_029980, bass_030053, guitar_od_active_*]),
+                // the width multiplier_changed gives 5x / 6x; 10x keeps 10,
+                // 12x 9 [C data: streak_meter.dta; I: why the trigger's range
+                // ends there is not read]. GD08_TAGWIDTH_LEGACY=1: frame 10.
+                static const bool legacyTag = SDL_getenv("GD08_TAGWIDTH_LEGACY") != nullptr;
+                if (!legacyTag && mm) fxAnimate(streakFx_, mm, 0, total == 10 ? 10.0f : total == 12 ? 9.0f : 8.0f, 0, 1, nowMs);
+            }
             w.total = total;
         }
         const float wipe = mult >= m.maxMultiplier ? 1.0f : float(m.streak % 10) / 10.0f;
@@ -1211,6 +1232,44 @@ void RbTrackView::drawMember(gfx::MaterialRenderer& mr, gfx::SceneCache& cache, 
                     m->verts.empty() ? 0.0 : double(m->verts[0].color[2]), m->verts.empty() ? 0.0 : double(m->verts[0].color[3]));
         }
         setEnv(mr, cache, env);
+        // A mesh a MeshAnim plays (card C20: BassSuperStreak_ON.trig's
+        // bass_superstreak.msnm brings bass_superstreak_plane.mesh's vertex
+        // alpha up from 0; drawn with its stored vertices the 6x bass
+        // track's blue pattern never showed [captures: xref/play
+        // bass_030053]). GD08_TRACKMESHANIM_LEGACY=1: stored vertices.
+        static const bool maLegacy = SDL_getenv("GD08_TRACKMESHANIM_LEGACY") != nullptr;
+        if (const gfx::ScenePose::MeshAnimState* ma = maLegacy ? nullptr : pose_.meshAnim(m); ma && ma->anim) {
+            const scene::Mesh* geom = gfx::meshGeometry(m);
+            if (!geom->faces.empty()) {
+                if (!meshAnimBuffer_) meshAnimBuffer_ = std::make_unique<gfx::DynamicMesh>(cache.device());
+                std::vector<uint16_t> idx;
+                for (const auto& f : geom->faces) idx.insert(idx.end(), {f[0], f[1], f[2]});
+                std::vector<float> verts = gfx::meshAnimVertices(*geom, *ma->anim, ma->frame);
+                // Its colour keys too (meshAnimVertices plays the positions
+                // only): RndMeshAnim's vertex colours, linear between keys
+                // [I: linear, as its positions].
+                const scene::MeshAnim* k = ma->anim;
+                if (!k->keysOwner.empty() && k->keysOwner != k->name && k->dir)
+                    if (auto* o = k->dir->resolve<scene::MeshAnim>(k->keysOwner)) k = o;
+                if (const auto& ck = k->colorKeys; !ck.empty()) {
+                    size_t a = 0, b = 0;
+                    float t = 0;
+                    if (ma->frame >= ck.back().frame) a = b = ck.size() - 1;
+                    else if (ma->frame > ck.front().frame) {
+                        while (b < ck.size() && ck[b].frame < ma->frame) ++b;
+                        a = b - 1;
+                        const float span = ck[b].frame - ck[a].frame;
+                        t = span > 0 ? (ma->frame - ck[a].frame) / span : 0;
+                    }
+                    const size_t n = std::min({verts.size() / 16, ck[a].values.size(), ck[b].values.size()});
+                    for (size_t i = 0; i < n; ++i)
+                        for (size_t c = 0; c < 4; ++c) verts[i * 16 + 6 + c] = ck[a].values[i][c] + (ck[b].values[i][c] - ck[a].values[i][c]) * t;
+                }
+                const gfx::GpuMesh g = meshAnimBuffer_->upload(verts, idx);
+                gfx::drawMesh(mr, cache, *m, gfx::toMat4(pose_.world(m)), &pose_, nullptr, nullptr, &g);
+                return;
+            }
+        }
         gfx::drawMesh(mr, cache, *m, gfx::toMat4(pose_.world(m)), &pose_);
     } else if (auto* ps = o->as<scene::ParticleSys>()) {
         // A running copy's particles (the effects; drawn in their group's place).
@@ -1420,6 +1479,65 @@ void RbTrackView::drawSoloMasks(gfx::MaterialRenderer& mr, gfx::SceneCache& cach
     }
 }
 
+void RbTrackView::drawFillLanes(gfx::MaterialRenderer& mr, gfx::SceneCache& cache, const PlayerView& player, float nowMs) {
+    if (!player.fills || player.fills->empty() || SDL_getenv("GD08_FILLLANES_LEGACY")) return;
+    // drum_mash1..4.mesh are capsules (238 verts, y -2.04..1.98): the near
+    // half (y <= 0) at the fill's start, the far half at its end, the body
+    // stretched between [I: RB's mash builder is not read; the original's
+    // fill lanes are thin tubes with round ends from the fill's start to its
+    // end, card C20 captures]. All visible lanes in one upload a frame.
+    struct Draw {
+        const scene::Mesh* mesh;
+        int first, count;
+        float x, z;
+    };
+    std::vector<Draw> draws;
+    fillVerts_.clear(), fillIndices_.clear();
+    for (const Span& f : *player.fills) {
+        const float y0 = yOf(f.startMs - nowMs), y1 = yOf(f.endMs - nowMs);
+        if (y1 < bottomY_ - 6 || y0 > topY_) continue;
+        for (int lane = 1; lane <= 4; ++lane) {
+            const scene::TrackWidget* w = sets_[size_t(lane)].mash;
+            if (!w || !w->dir || w->meshes.empty()) continue;
+            const scene::Mesh* m = w->dir->resolve<scene::Mesh>(w->meshes.front());
+            const scene::Mesh* g = m ? gfx::meshGeometry(m) : nullptr;
+            if (!g || g->verts.empty() || g->faces.empty()) continue;
+            float lo = 1e9f, hi = -1e9f;
+            for (const auto& v : g->verts) lo = std::min(lo, v.pos[1]), hi = std::max(hi, v.pos[1]);
+            const float mid = 0.5f * (lo + hi);
+            std::vector<float> v = gfx::packVertices(*g);
+            const size_t n = v.size() / 16;
+            if (fillVerts_.size() / 16 + n > 65535) break;
+            // The tube's width: the original's lanes are 0.36 of the mesh's
+            // 4 units (red lane rims 18 px apart at y 450 vs 50 px unscaled,
+            // card C20 [I: measured; RB's scale is not read]).
+            constexpr float kFillLaneWidth = 0.36f;
+            for (size_t i = 0; i < n; ++i) {
+                float& y = v[i * 16 + 1];
+                y = y <= mid ? y0 + (y - lo) : y1 - (hi - y);
+                v[i * 16 + 0] *= kFillLaneWidth;
+            }
+            const uint16_t base = uint16_t(fillVerts_.size() / 16);
+            fillVerts_.insert(fillVerts_.end(), v.begin(), v.end());
+            const int first = int(fillIndices_.size());
+            for (const auto& fc : g->faces) fillIndices_.insert(fillIndices_.end(), {uint16_t(fc[0] + base), uint16_t(fc[1] + base), uint16_t(fc[2] + base)});
+            const SlotCurve* curve = !gemCurveLegacy() && slotCurve_[size_t(lane)].set ? &slotCurve_[size_t(lane)] : nullptr;
+            const float x = curve ? curve->x : drumX_[size_t(lane)];
+            draws.push_back({m, first, int(fillIndices_.size()) - first, lefty_ ? -x : x, curve ? curve->z : 0});
+        }
+    }
+    if (draws.empty()) return;
+    if (!fillMesh_) fillMesh_ = std::make_unique<gfx::DynamicMesh>(cache.device());
+    const gfx::GpuMesh all = fillMesh_->upload(fillVerts_, fillIndices_);
+    for (const Draw& d : draws) {
+        gfx::GpuMesh part = all;
+        part.firstIndex = d.first, part.indexCount = d.count;
+        scene::Xfm inst;
+        inst.pos = {d.x, 0, d.z};
+        gfx::drawMesh(mr, cache, *d.mesh, gfx::toMat4(inst), &pose_, nullptr, nullptr, &part);
+    }
+}
+
 void RbTrackView::drawGems(gfx::MaterialRenderer& mr, gfx::SceneCache& cache, const PlayerView& player, float nowMs) {
     if (!player.chart) return;
     setEnv(mr, cache, trackEnv_);
@@ -1428,12 +1546,14 @@ void RbTrackView::drawGems(gfx::MaterialRenderer& mr, gfx::SceneCache& cache, co
     const float behindMs = (bottomY_ - 1) / (yPerSecond_ * speed_) * 1000.0f;
     auto first = std::lower_bound(gems.begin(), gems.end(), nowMs + behindMs, [](const Gem& g, float v) { return g.ms < v; });
     auto last = std::lower_bound(first, gems.end(), nowMs + aheadMs, [](const Gem& g, float v) { return g.ms < v; });
+    if (drums_) drawFillLanes(mr, cache, player, nowMs);
     // Far to near; the drums' kick first (under the pads' gems).
     for (auto it = last; it != first;) {
         --it;
         const int i = int(it - gems.begin());
         const Gem& g = *it;
         if (player.hit && player.hit(i)) continue;
+        if (g.players == 0x80) continue;  // a shown fill's freestyle gem: not drawn (modes.dta dont_show_gems_in_fills TRUE) [C data]
         const float y = yOf(g.ms - nowMs);
         const bool missed = player.missed && player.missed(i);
         const bool hopo = !drums_ && g.hopo && i > 0;
@@ -1664,8 +1784,17 @@ void RbTrackView::draw(gfx::Renderer& r, gfx::SceneCache& cache, const Song& son
     // flares, shockwaves and debris [C data]; hidden here since GD08-070 it
     // drew none of them (GD08-096). GD08_SMASHFX_LEGACY=1: hidden as before.
     static const bool fxLegacy = SDL_getenv("GD08_SMASHFX_LEGACY") != nullptr;
-    for (const char* n : {"bass_superstreak_plane.mesh", "unison_phrase_hit.grp", "smasher_fx.grp"})
-        if (const scene::Object* o = obj(n); o && (fxLegacy || std::string(n) != "smasher_fx.grp")) pose_.setShowing(o, false);
+    // The bass super streak's plane shows while the streak runs (card C20:
+    // BassSuperStreak_ON.trig's bass_superstreak_emmissive_map.anim keys
+    // bass_superstreak_plane.mesh showing 1 from frame 1; hidden every frame
+    // here it never drew, the original's 6x bass track has its blue pattern
+    // [captures]). GD08_SUPERSTREAK_LEGACY=1: hidden as before.
+    static const bool ssLegacy = SDL_getenv("GD08_SUPERSTREAK_LEGACY") != nullptr;
+    for (const char* n : {"bass_superstreak_plane.mesh", "unison_phrase_hit.grp", "smasher_fx.grp"}) {
+        const scene::Object* o = obj(n);
+        if (!o || (!fxLegacy && std::string(n) == "smasher_fx.grp")) continue;
+        pose_.setShowing(o, std::string(n) == "bass_superstreak_plane.mesh" && superStreak_ && !ssLegacy);
+    }
     // The effects (GD08-045): reset at the song's start (and a restart),
     // then this frame's events and the running anims / particles.
     tempo_ = &song.tempo;  // before the reset: never an older song's (GD08-086)

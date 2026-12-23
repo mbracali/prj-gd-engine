@@ -145,7 +145,11 @@ public:
     void update(float t);
 
     const Chart& chart() const { return chart_; }
-    bool owned(int gem) const { return index_ < 0 || chart_.gems[size_t(gem)].ownedBy(index_); }
+    // A drum fill's freestyle gems (players 0x80, game/rb_bonus.cpp) are nobody's (card C20).
+    bool owned(int gem) const {
+        const Gem& g = chart_.gems[size_t(gem)];
+        return g.players != 0x80 && (index_ < 0 || g.ownedBy(index_));
+    }
     bool gemHit(int i) const { return hit_[size_t(i)] != 0; }
     int sustainGem() const { return sustainGem_; }
     uint32_t heldFrets() const { return held_; }

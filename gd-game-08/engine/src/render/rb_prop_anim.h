@@ -48,7 +48,7 @@ struct KeySet {
 
 // False when the record is not read to the end of its sets (an unknown rev
 // or key type); `out` keeps the sets read before it.
-inline bool parse(const Bytes& r, std::vector<KeySet>& out, float* endFrame = nullptr) {
+inline bool parse(const Bytes& r, std::vector<KeySet>& out, float* endFrame = nullptr, uint32_t* rateOut = nullptr) {
     out.clear();
     size_t p = 0;
     auto u32 = [&](uint32_t& v) {
@@ -123,8 +123,10 @@ inline bool parse(const Bytes& r, std::vector<KeySet>& out, float* endFrame = nu
         if (!str(s)) return false;  // the note
     }
     float end;
-    if (!u32(v) || !f32(end) || !u32(v) || !u32(sets) || sets > 256) return false;
+    uint32_t rate = 0;
+    if (!u32(v) || !f32(end) || !u32(rate) || !u32(sets) || sets > 256) return false;
     if (endFrame) *endFrame = end;
+    if (rateOut) *rateOut = rate;
     for (uint32_t i = 0; i < sets; ++i) {
         KeySet k;
         uint32_t type, count;

@@ -143,6 +143,10 @@ public:
     void setSlider(const std::string& component, int current, int steps);
     // UIPicture set_tex: another texture file (relative to ui/).
     void setPictureTex(const std::string& component, const std::string& file);
+    // UIPicture set_hook_tex (RB2 song_select.dta init_setlist_mode): FALSE
+    // leaves the picture's mesh to its material's own texture (the
+    // setlist's song_setlist_render.tex); TRUE (default) the tex_file.
+    void setPictureHook(const std::string& component, bool hook) { pictureHook_[component] = hook; }
     // `{<mesh> set_mat <mat>}` (RndMesh's mat): the Mat the mesh draws with.
     void setMeshMat(const std::string& mesh, const std::string& mat) { meshMat_[mesh] = mat; }
     std::string meshMat(const std::string& mesh) const {
@@ -355,6 +359,7 @@ private:
     std::map<std::string, bool> checks_;
     std::map<std::string, std::pair<int, int>> sliders_;
     std::map<std::string, std::string> pictureTex_;
+    std::map<std::string, bool> pictureHook_;
     std::map<std::string, std::string> meshMat_;  // setMeshMat
     std::map<std::string, ListState> lists_;
     std::map<std::string, ListHighlight> listHighlights_;

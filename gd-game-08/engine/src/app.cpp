@@ -2531,6 +2531,7 @@ void App::drawSeats(float t, float speed) {
         pv.baseMultiplier = p->baseMultiplier();
         pv.struck = [p](int i) { return p->gemHit(i); };
         pv.soloActive = st.bonus && st.bonus->soloShare(t) >= 0;
+        if (st.bonus) pv.fills = &st.bonus->shownFills();
         // Drums now keep native lanes (0 kick .. 4 green), so the gem bit is
         // the track lane directly (laneOfBit's default identity).
         st.track->setIntroAt(rbIntroAt(gemTrack++));
@@ -2798,16 +2799,45 @@ void App::updateSong(float t) {
         // every 150 ms, the lanes in turn): RB's crash deploys only after
         // crash_fill_ready_hits strikes in the fill (RbBonus::codaStrike)
         // [test aid, GD08-073: the autoplay hit the crash alone, never deployed].
-        if (bot_ && rbBonus_ && rbBonus_->fillActive(t) && t - botFillStrikeMs_ >= 150.0f)
+        // Only for the walks (od_auto): the original's autoplay strikes no
+        // pad in a fill and so never deploys by one (card C20, its drums run).
+        if (bot_ && walk_ && rbBonus_ && rbBonus_->fillActive(t) && t - botFillStrikeMs_ >= 150.0f)
             rbBonus_->codaStrike(botFillLane_++ % 4, t), botFillStrikeMs_ = t;
         // A test aid: GD08_AUTODEPLOY=1 deploys Overdrive as soon as it is ready.
         static const bool autoDeploy = SDL_getenv("GD08_AUTODEPLOY") != nullptr;
         if (bot_ && autoDeploy && player_->starPowerReady()) player_->starPowerButton(t);
+        // GD08_AUTODEPLOY_AT=<song ms>[,...]: the autoplay presses Select at those
+        // song times (card C20: the reference guitar run deployed at 40.23 s).
+        if (static const std::vector<float> deployAt = [] {
+                std::vector<float> v;
+                for (const char* p = SDL_getenv("GD08_AUTODEPLOY_AT"); p && *p;) {
+                    char* end = nullptr;
+                    const float x = std::strtof(p, &end);
+                    if (end == p) break;
+                    v.push_back(x), p = *end == ',' ? end + 1 : end;
+                }
+                return v;
+            }();
+            bot_ && !deployAt.empty()) {
+            static size_t nextDeploy = 0;
+            while (nextDeploy < deployAt.size() && t >= deployAt[nextDeploy]) {
+                if (player_->starPowerReady()) player_->starPowerButton(t);
+                ++nextDeploy;
+            }
+        }
         if (t >= failAtMs_ && !songLost()) {
             if (coopBand_) coopBand_->forceFail();
             else player_->forceFail();
         }
         player_->update(t);
+        // Development aid (card C20): GD08_SCORELOG=1 logs the score curve every 250 ms of song time.
+        if (static const bool scoreLog = SDL_getenv("GD08_SCORELOG") != nullptr; scoreLog) {
+            static float nextLog = -1e9f;
+            if (t >= nextLog)
+                nextLog = std::floor(t / 250.0f) * 250.0f + 250.0f,
+                SDL_Log("scorelog %.0f %d %d %d %.3f %d fills %d/%d", double(t), player_->score(), player_->notesHit(), player_->multiplier(), double(player_->starMeter()),
+                        int(player_->starPowerActive()), rbBonus_ ? rbBonus_->fillsDeployed() : -1, rbBonus_ ? rbBonus_->fillsShown() : -1);
+        }
         if (vocal_) updateVocals(t);
         if (player2_) {
             if (bot2_) bot2_->feed(*player2_, t);
@@ -3681,13 +3711,18 @@ void App::drawWorld() {
     canvas_.flush();
     gfx::Renderer& r = canvas_.renderer();
     const float clear[4] = {0, 0, 0, 1};
-    if (r.post().hold()) return;  // the world's frame rate (the PostProc's emulate_fps): the last picture again
+    // RB2's shot postproc_overrides (video venues' vignette and film dust) go over the graded picture.
+    auto overrides = [&] {
+        if (venueView_ && director_) venueView_->drawPostOverrides(r, director_->shot());
+    };
+    if (r.post().hold()) return overrides();  // the world's frame rate (the PostProc's emulate_fps): the last picture again
     if (r.post().begin(clear)) {
         worldDraw_(r, true);
         r.post().end();
     } else {
         worldDraw_(r, false);
     }
+    overrides();
 }
 
 // The venue: its milos (game/venue.h), the world runtime on the UI's
@@ -4976,6 +5011,7 @@ void App::drawRbTrack0(float t, float speed) {
     pv.baseMultiplier = p->baseMultiplier();
     pv.struck = [p](int i) { return p->gemHit(i); };
     pv.soloActive = rbBonus_ && rbBonus_->soloShare(t) >= 0;
+    if (rbBonus_) pv.fills = &rbBonus_->shownFills();
     // Drums keep native lanes (0 kick .. 4 green): the gem bit is the track
     // lane directly (laneOfBit's default identity).
     rbTrack_->setLefty(input_.lefty(0));

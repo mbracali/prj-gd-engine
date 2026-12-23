@@ -103,7 +103,8 @@ std::vector<PlayerEvent> Player::takeEvents() {
 // it during Star Power (0x822dc368 / 0x822dc090) [C]; a phrase whose first
 // gem went by unhit can no longer be armed [C: arming needs the first gem].
 bool Player::phraseIntact(int phrase) const {
-    if (phrase < 0 || phraseBroken_[size_t(phrase)] || spActive_) return false;
+    // RB captures phrases during Overdrive (card C20): see spGemHit.
+    if (phrase < 0 || phraseBroken_[size_t(phrase)] || (spActive_ && !(rules_.rb.spotlightPhrase > 0))) return false;
     int first = chart_.phrases[size_t(phrase)].firstGem;
     return !(first >= 0 && first <= sweep_ && !hit_[size_t(first)]);
 }
@@ -791,7 +792,12 @@ void Player::spGemHit(int gem) {
         spState_ = 0;
         return;
     }
-    if (spActive_) {
+    // RB2 captures a phrase played during Overdrive (card C20: the
+    // original's guitar run deployed at 50 % and the phrase 41.97..43.57 s
+    // played during it kept Overdrive on 9.7 s, 75 % at ~32 beats a bar
+    // [captures]; its gems stay silver while deployed). GH2's rule (no
+    // capturing during Star Power) stays for the rules without RB's energy.
+    if (spActive_ && !(rules_.rb.spotlightPhrase > 0)) {
         spState_ = 1;
         phraseBroken_[size_t(p)] = 1;
         return;

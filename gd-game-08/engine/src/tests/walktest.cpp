@@ -2892,6 +2892,33 @@ WalkDriver::WalkDriver(const std::string& scenario) : scenario_(scenario) {
         check("song_clock_running", 30000);
         wait(3000);
         check("counter:rb_track_frames:30");
+    } else if (scenario == "rb2_setlist_card") {
+        // Card C20: Make A Setlist, two songs picked, the details card
+        // (song_select_details_panel init_setlist_mode: setlist.lst on
+        // song_setlist_render.tex) captured. GD08_WALK_SHOTS: setlist_*.bmp.
+        endMs_ = 30000;
+        at("splash_screen", 30000);
+        check("unlock_all_songs");
+        press(kX);
+        at("main_screen");
+        wait(600);
+        press(kX);  // QUICKPLAY
+        at("main_quickplay_screen");
+        wait(600);
+        press(kX);  // SOLO
+        at("song_select_screen");
+        wait(1000);
+        press(kDown), wait(300);
+        press(kX);  // (Make A Setlist)
+        wait(1500);
+        check("tshot:setlist_empty");
+        // The cursor back on (Random Song); (Play Setlist), WARMUP, then the first song.
+        for (int i = 0; i < 3; ++i) press(kDown), wait(300);
+        press(kX), wait(1200);  // a song
+        press(kDown), wait(300);
+        press(kX), wait(1500);  // the next
+        check("print_focus");
+        check("tshot:setlist_two");
     } else if (scenario == "rb2_mouse") {
         // gd08 (Rock Band 2, card C5): the mouse alone from the main menu to
         // a song: QUICKPLAY, SOLO QUICKPLAY, a song row, the slot's GUITAR
@@ -10174,7 +10201,7 @@ int WalkDriver::finish(ui::UiManager& ui) {
     // gd08's quickplay (Rock Band 2, card C3) reaches a song through RB2's
     // screens; RB2's many script gaps on the way are listed for the later
     // cards, not failed (the walk must still finish).
-    const bool gapsFail = scenario_ != "rb_fuzz" && scenario_ != "quickplay" && scenario_ != "rb2_mouse" && scenario_ != "rb2_screens" &&
+    const bool gapsFail = scenario_ != "rb_fuzz" && scenario_ != "quickplay" && scenario_ != "rb2_setlist_card" && scenario_ != "rb2_mouse" && scenario_ != "rb2_screens" &&
                           scenario_ != "options" && scenario_ != "options_reload" && scenario_ != "extras" && scenario_ != "results" && scenario_ != "rb_realkeys" && scenario_ != "pause" && scenario_ != "lose" &&
                           scenario_.rfind("parts", 0) != 0;
     const char* const gapTag = gapsFail ? "FAIL" : "note";

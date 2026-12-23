@@ -185,6 +185,17 @@ void VenueView::build() {
                         mat ? double(mat->color[0]) : -1.0, mat ? double(mat->color[1]) : -1.0, mat ? double(mat->color[2]) : -1.0,
                         mat ? double(mat->color[3]) : -1.0, mat ? mat->diffuseTex.c_str() : "");
             }
+    // The shots' postproc_overrides (RB2 CamShot rev 36): those objects draw
+    // after the post-process, over the graded picture (render order [I]: the
+    // captures' vignette darkens the graded band and backgrounds alike, the
+    // dark band stays green (0 109 46 centre, 0 62 24 corners), which no
+    // multiply before the grade's bias gives).
+    v.forEach([&](scene::Object& o) {
+        if (auto* s = o.as<scene::CamShot>())
+            for (const std::string& n : s->postProcOverrides)
+                if (const scene::Object* x = s->dir ? s->dir->resolve(n) : nullptr) postListed_.insert(x);
+                else if (const scene::Object* y = v.find(n)) postListed_.insert(y);
+    });
     // The walks' check (rb_look): every SpotlightDrawer proxy out of the list.
     sdProxies_ = int(proxies.size()), sdProxiesListed_ = 0;
     for (const Root& r : roots_) sdProxiesListed_ += int(std::count(proxies.begin(), proxies.end(), r.object));
@@ -370,6 +381,27 @@ void VenueView::draw(gfx::Renderer& r, int viewW, int viewH, bool hdr) {
     envSet_ = false;
 }
 
+void VenueView::drawPostOverrides(gfx::Renderer& r, const scene::CamShot* shot) {
+    static const bool plog = SDL_getenv("GD08_MASKLOG") != nullptr;
+    if (plog) {
+        static int n = 0;
+        if (++n % 120 == 0) SDL_Log("postlist shot %s: %d", shot ? shot->name.c_str() : "-", shot ? int(shot->postProcOverrides.size()) : -1);
+    }
+    if (!shot || shot->postProcOverrides.empty() || SDL_getenv("GD08_NOPOSTLIST")) return;
+    gfx::MaterialRenderer& mr = r.materials();
+    const bool hdr = hdr_;
+    hdr_ = false;
+    envSet_ = false;
+    for (const std::string& n : shot->postProcOverrides) {
+        const scene::Object* o = shot->dir ? shot->dir->resolve(n) : nullptr;
+        if (!o) o = world_.venue().find(n);
+        if (!o || !world_.pose().showing(o)) continue;
+        if (auto* sm = o->as<scene::ScreenMask>()) drawScreenMask(mr, *sm);
+    }
+    hdr_ = hdr;
+    envSet_ = false;
+}
+
 void VenueView::drawObject(gfx::MaterialRenderer& mr, const scene::Object* o, const scene::Environ* env, const scene::Xfm* base,
                            int depth) {
     const gfx::ScenePose& pose = world_.pose();
@@ -414,7 +446,7 @@ void VenueView::drawObject(gfx::MaterialRenderer& mr, const scene::Object* o, co
         particleRenderer_->draw(mr, cache_, s, camera_, base ? gfx::toMat4(*base) : Mat4::identity(), &pose);
         systemDrawn_[it->second] += s.count();
     } else if (auto* sm = o->as<scene::ScreenMask>()) {
-        drawScreenMask(mr, *sm);
+        if (!postListed_.count(o)) drawScreenMask(mr, *sm);
     } else if (auto* d = o->as<scene::DirObj>()) {
         // A proxy directory: its milo's draw list at the proxy's transform.
         auto it = proxyRoots_.find(d);

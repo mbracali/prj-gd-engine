@@ -521,7 +521,10 @@ bool ComponentObj::handleNative(Interp& in, const std::string& msg, std::vector<
     // RB2 song_select.dta init_setlist_mode: {album_art.pic set_hook_tex
     // TRUE}: the picture shows its own tex_file (FALSE: the setlist's render
     // texture, the setlist mode the port has not) [I].
-    if (msg == "set_hook_tex") return true;
+    if (msg == "set_hook_tex") {  // card C20: FALSE shows the setlist's render texture on the album
+        if (v) v->setPictureHook(key, args.empty() || args[0].truthy());
+        return true;
+    }
     // An Sfx under a fader ({practice_snare add_fader music_fader},
     // practice.dta): it plays at the faders' levels (ui/natives.h faderDb).
     if (msg == "add_fader" || msg == "remove_fader") {

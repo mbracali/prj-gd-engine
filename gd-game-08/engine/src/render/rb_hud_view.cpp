@@ -745,7 +745,12 @@ void RbHudView::drive(const State& s, float nowMs) {
     // to the fraction (up to 0.95); at max_stars gold_stars.trig [C data].
     if (scene::Directory* sb = subdir("scoreboard")) {
         const std::vector<const scene::Object*> st = starList();
-        const int maxStars = 5;
+        // max_stars 6 (gold at six): the original shows the fifth star's
+        // sweep at four stars and five white stars at five (card C20,
+        // xref/play drums_120029, guitar_end_156151); scoreboard.dta's
+        // default 5 hid the fifth at four and turned five gold [I: where
+        // RB sets it is not read]. GD08_MAXSTARS_LEGACY=1: 5.
+        static const int maxStars = SDL_getenv("GD08_MAXSTARS_LEGACY") ? 5 : 6;
         auto sweep = [&](int k, float f) {
             if (k >= 0 && size_t(k) < st.size())
                 if (scene::Directory* d = starDir(st[size_t(k)])) setFrame(d->get("sweep.mnm"), f);

@@ -143,10 +143,10 @@ void main() {
         c.rgb += texture(sBeams, vUv).rgb * (uFog.x + uFog.y * texture(sDensity, vUv).x) * uFog.z;
 #endif
 #if POSTERIZE
-        // RB2's posterize (num_levels L): each channel to floor(c L) / L,
+        // RB2's posterize (num_levels L): each channel to round(c L) / L,
         // before the grain and the ColorXfm [I: rounding and order, fitted
-        // to the video_02 captures: flat (1 1 0) masks stay yellow, the lit
-        // band falls to 0 / 0.5 steps]; min_intensity [Q] not used.
+        // to the video_02 captures: flat (0.98 0.85 0) masks come out
+        // (1 1 0)]; min_intensity [Q] not used.
         c.rgb = floor(clamp(c.rgb, 0.0, 1.0) * uPoster.x + uPoster.z) / uPoster.x;
 #endif
 #if NOISE
@@ -531,8 +531,11 @@ void PostFx::end() {
     b.bloom[1] = kUiPlane;
     b.poster[0] = std::max(state_.posterLevels, 1.0f), b.poster[1] = state_.posterMin;
     // Development aid: GD08_POSTER_ROUND=1 rounds to the nearest level (default: down).
-    static const bool posterRound = SDL_getenv("GD08_POSTER_ROUND") != nullptr;
-    b.poster[2] = posterRound ? 0.5f : 0.0f;
+    // Rounded (C19): the original's flat yellow backgrounds come out (1 1 0)
+    // through the grade (s29.98 left 188 197 43 under the vignette; floored
+    // they were olive, 112 122 53). GD08_POSTER_FLOOR=1: C18's floor.
+    static const bool posterFloor = SDL_getenv("GD08_POSTER_FLOOR") != nullptr;
+    b.poster[2] = posterFloor ? 0.0f : 0.5f;
     // gBloomColor (RB 0x827D8C18) [C]: bloom_color / (4 - threshold), offset
     // -threshold / (4 - threshold); all 0 from a threshold of 4.
     {

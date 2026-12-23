@@ -16,11 +16,17 @@
 //   share of its gems hit picks scoring.dtb's (solo (guitar (awards
 //   (percent bonus name) ...))) [C data]; the bonus is that award's points
 //   per gem hit [I: the multiplication is not read in the XEX].
-// - Drum fills (pitches 120..124 before the [coda] [C data]): a fill
-//   shows when the player's Overdrive is ready as it starts; its gems are
-//   then freestyle (not judged, not drawn) and hitting its last gem (the
-//   crash) deploys Overdrive [I: RB's fill rules, the crash_fill_ready_hits
-//   count is not used].
+// - Drum fills (pitches 120..124 before the [coda] [C data]): player.dta's
+//   enable_drum_fills runs {$this enable_fills 2400} once the energy reaches
+//   half (and again at stop_deploy with half left) [C data]: a fill shows
+//   when it starts at least kFillLeadMs after that [I: 2400 read as ms].
+//   Every gem of a shown fill is freestyle (not judged, not drawn: modes.dta
+//   dont_show_gems_in_fills), its last row too; after crash_fill_ready_hits
+//   pad strikes in it the last row's gems come back as the crash, whose hit
+//   deploys. Card C20, measured on the original's drums run (autoplay, no pad
+//   strikes in fills): 14 of 15 fills shown (not the one 0.08 s after the
+//   meter reached half), no deploy, 942 of 1195 gems in the streak, final
+//   99,925 [captures].
 // - The Big Rock Ending (the [coda] on, the 120..124 lanes): every hit
 //   inside it adds (coda (point_rate 100)) to a pot, at most one per lane
 //   per (max_mash_ms 1500) [I: the pot's maths]; the pot is banked when the
@@ -59,6 +65,10 @@ public:
     float soloShare(float t) const;
     bool inCoda(float t) const { return codaMs_ >= 0 && t >= codaMs_; }
     bool fillActive(float t) const;
+    // The shown fills' spans (ms), for the track's mash lanes.
+    const std::vector<Span>& shownFills() const { return shownFills_; }
+    // The lead player.dta's enable_fills gives (2400) [C data; I: ms].
+    static constexpr float kFillLeadMs = 2400.0f;
     const std::vector<Notice>& notices() const { return notices_; }
     // Stars for `score` against the base score (0..6, 6 = gold).
     static int stars(const Rules& rules, int score, int baseScore);
@@ -83,6 +93,10 @@ private:
     // Fills.
     size_t nextFill_ = 0;
     int activeFill_ = -1, fillLastGem_ = -1, fillHits_ = 0;
+    float fillsEnabledAt_ = -1;   // when enable_fills ran (-1: disabled)
+    std::vector<int> fillCrash_;  // the active fill's last row (freestyle until the crash shows)
+    std::vector<Span> shownFills_;
+    bool wasActive_ = false;
     // The coda.
     float codaMs_ = -1;
     int codaPot_ = 0, codaLastGem_ = -1;

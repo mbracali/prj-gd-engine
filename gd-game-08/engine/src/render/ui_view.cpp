@@ -272,6 +272,7 @@ void UiView::drawPanelTexRenderers(MaterialRenderer& r) {
         };
         std::string file, meshName;
         if (!str(file) || !str(meshName)) continue;
+        if (auto it = findKeyed(pictureHook_, *o); it != pictureHook_.end() && !it->second) continue;  // set_hook_tex FALSE (card C20)
         if (auto it = findKeyed(pictureTex_, *o); it != pictureTex_.end()) file = it->second;
         const scene::Mesh* mesh = root.find<scene::Mesh>(meshName);
         const scene::Mat* mat = mesh ? findMat(*mesh, mesh->mat) : nullptr;
@@ -356,11 +357,22 @@ void UiView::drawPanelTexRenderers(MaterialRenderer& r) {
         drawObject(r, *j.what, 0);
         drawingInto_ = nullptr;
         r.forceAlphaWrite = false;
+        // The materials showing the texture: their own diffuse_tex, or one a
+        // script set ({album.mat set diffuse_tex song_setlist_render.tex},
+        // RB2 song_select.dta init_setlist_mode, card C20); a material set
+        // to another texture since lets go of the target.
         for (const auto& m : root.objects)
-            if (auto* mat = m->as<scene::Mat>(); mat && mat->diffuseTex == j.out->name) {
-                ScenePose::MatState& st = pose_.matState(mat);
-                st.texId = dev.targetTexture(t);
-                st.flipV = true;
+            if (auto* mat = m->as<scene::Mat>()) {
+                const ScenePose::MatState* cur = pose_.mat(mat);
+                const bool scripted = cur && cur->tex == j.out;
+                if ((mat->diffuseTex == j.out->name && (!cur || !cur->tex)) || scripted) {
+                    ScenePose::MatState& st = pose_.matState(mat);
+                    st.texId = dev.targetTexture(t);
+                    st.flipV = true;
+                } else if (cur && cur->texId.id == dev.targetTexture(t).id) {
+                    ScenePose::MatState& st = pose_.matState(mat);
+                    st.texId = {}, st.flipV = false;
+                }
             }
         // The clicks drawn into the texture (seldiff's slot buttons) to
         // where it shows: the texture's picture over the screen bounds of

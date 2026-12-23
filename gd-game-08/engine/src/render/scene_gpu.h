@@ -92,6 +92,9 @@ public:
         std::array<float, 4> ambient{}, fogColor{};
         float fogStart = 0, fogEnd = 0;
         bool fogEnable = false;
+        // RB2 colour adjust levels set by a PropAnim (in_lo / in_hi / out_lo / out_hi).
+        bool hasLevels = false;
+        std::array<float, 4> inLo{}, inHi{}, outLo{}, outHi{};
     };
     struct LightState {
         bool hasColor = false, hasRange = false;

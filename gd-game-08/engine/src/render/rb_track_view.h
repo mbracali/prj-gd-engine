@@ -62,6 +62,7 @@ public:
         std::function<bool(int gem)> struck;  // the player hit it (the hit flames); unset: `hit`
         bool soloActive = false;  // in a solo section (player.dta solo_start / solo_end)
         int baseMultiplier = 1;   // the streak multiplier (the bass's super streak at 5x and over)
+        const std::vector<Span>* fills = nullptr;  // the drum fills shown (their gems are freestyle): the mash lanes (card C20)
     };
 
     // The fret board's effects, counted for the walks (GD08-045): hits whose
@@ -154,8 +155,11 @@ public:
 private:
     struct SlotSet {
         const scene::TrackWidget *normal = nullptr, *hopo = nullptr, *star = nullptr, *starHopo = nullptr, *miss = nullptr,
-                                 *missHopo = nullptr;
+                                 *missHopo = nullptr, *mash = nullptr;
     };
+    // A shown drum fill's lanes (card C20): each pad's mash widget
+    // (track_graphics drum set: drum_mash1..4.wid) stretched over the fill.
+    void drawFillLanes(gfx::MaterialRenderer& mr, gfx::SceneCache& cache, const PlayerView& player, float nowMs);
     const scene::Object* obj(const std::string& name) const;
     template <class T> const T* get(const std::string& name) const;
     float yOf(float dtMs) const { return dtMs * 0.001f * yPerSecond_ * speed_; }
@@ -212,6 +216,10 @@ private:
     // The sustain tails (track/gem_tail.milo's tail02.mesh and tail_<colour>.mat).
     scene::Milo* tails_ = nullptr;
     std::unique_ptr<gfx::DynamicMesh> tailMesh_;
+    std::unique_ptr<gfx::DynamicMesh> meshAnimBuffer_;  // MeshAnim-played meshes (card C20)
+    std::unique_ptr<gfx::DynamicMesh> fillMesh_;  // the drum fills' lanes (card C20)
+    std::vector<float> fillVerts_;
+    std::vector<uint16_t> fillIndices_;
     std::vector<float> tailVerts_;
     std::vector<uint16_t> tailIndices_;
     struct TailRange {

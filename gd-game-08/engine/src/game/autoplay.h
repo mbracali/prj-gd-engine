@@ -27,15 +27,17 @@ public:
         uint32_t held = 0;
         int prev = -1;
         auto top = [](uint32_t m) { return m ? 31 - std::countl_zero(m) : -1; };
-        auto down = [&](float t, int f) { steps_.push_back({t, Step::Down, f}), held |= 1u << f; };
+        int gemNow = -1;  // the gem the steps play (a drum fill's freestyle gems are skipped, card C20)
+        auto down = [&](float t, int f) { steps_.push_back({t, Step::Down, f, gemNow}), held |= 1u << f; };
         // Lowest first: letting go of a fret below the top one tries no pull-off.
         auto release = [&](float t, uint32_t m) {
             for (int f = 0; f < 5; ++f)
-                if (m & held & (1u << f)) steps_.push_back({t, Step::Up, f}), held &= ~(1u << f), t += 0.25f;
+                if (m & held & (1u << f)) steps_.push_back({t, Step::Up, f, -1}), held &= ~(1u << f), t += 0.25f;
         };
         for (size_t i = 0; i < gems.size(); ++i) {
             const Gem& g = gems[i];
             if (player >= 0 && !g.ownedBy(player)) continue;
+            gemNow = drums ? int(i) : -1;
             const int f = g.fretCount() == 1 ? std::countr_zero(unsigned(g.frets)) : -1;
             // Inside the HOPO window (gem - 100 .. gem + 160 ms) and after the previous hit.
             const float ht = g.ms + 5;
@@ -57,7 +59,7 @@ public:
                 // Notes closer than the 52 ms strum debounce are strummed a little
                 // late, as a player would, still well inside the hit window.
                 lastStrum = std::max(std::max(g.ms, t + 2), drums ? lastStrum : lastStrum + 53);
-                steps_.push_back({lastStrum, Step::Strum, -1});
+                steps_.push_back({lastStrum, Step::Strum, -1, gemNow});
                 prevHit = lastStrum;
             }
             prev = int(i);
@@ -73,7 +75,9 @@ public:
             // gem lets go itself; the last one is let go here.
             if (i + 1 == gems.size()) release(g.ms + std::max(g.durationMs + 1, 40.0f), held);
         }
+        gemNow = -1;
         release(1e9f, held);
+        chart_ = &chart;
         std::stable_sort(steps_.begin(), steps_.end(), [](const Step& a, const Step& b) { return a.t < b.t; });
     }
 
@@ -81,6 +85,8 @@ public:
     void feed(Player& p, float t) {
         while (next_ < steps_.size() && steps_[next_].t <= t) {
             const Step& s = steps_[next_++];
+            // The original's autoplay strikes no pad in a shown drum fill (card C20: its drums run never deployed).
+            if (s.gem >= 0 && chart_ && size_t(s.gem) < chart_->gems.size() && chart_->gems[size_t(s.gem)].players == 0x80) continue;
             p.update(s.t);
             switch (s.kind) {
             case Step::Down: p.fretDown(s.fret, s.t); break;
@@ -95,7 +101,9 @@ private:
         float t;
         enum Kind { Down, Up, Strum } kind;
         int fret;
+        int gem = -1;
     };
+    const Chart* chart_ = nullptr;
     std::vector<Step> steps_;
     size_t next_ = 0;
 };

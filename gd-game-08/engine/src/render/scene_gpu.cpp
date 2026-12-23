@@ -824,6 +824,35 @@ LightEnv SceneCache::lightEnv(const scene::Environ& e, const ScenePose* pose) {
             env.colorAdjustRows[c][2] = x.rot[size_t(2 * 3 + c)];
             env.colorAdjustRows[c][3] = x.pos[size_t(c)];
         }
+        // A PropAnim's levels (char_strobe*.anim swapping in_lo / in_hi,
+        // pink_yellow_blink): the stored transform is levels after the hue /
+        // saturation / contrast part H [C data: band_strobe_slow (levels 0..1)
+        // rows 2.4927, bias -1.0054; band_bw_strobe (in 1..0) rows -2.4927,
+        // bias 2.0054 = 1 - (-1.0054)], per channel scale (out_hi - out_lo) /
+        // (in_hi - in_lo), an empty input range as 1/255 [C data:
+        // band_bw_hicontrast01's green row 100x its blue one, out 0.39 over
+        // 1/255]. H comes back from the stored rows and the file's levels.
+        const ScenePose::EnvState* st = pose ? pose->env(&e) : nullptr;
+        if (st && st->hasLevels) {
+            const auto& f = e.colorXfm;
+            auto scale = [](float lo, float hi, float olo, float ohi) {
+                float d = hi - lo;
+                if (std::fabs(d) < 1.0f / 255) d = d < 0 ? -1.0f / 255 : 1.0f / 255;
+                return (ohi - olo) / d;
+            };
+            for (size_t c = 0; c < 3; ++c) {
+                const float sf = scale(f.inLo[c], f.inHi[c], f.outLo[c], f.outHi[c]);
+                const float sn = scale(st->inLo[c], st->inHi[c], st->outLo[c], st->outHi[c]);
+                if (sn == 0) {
+                    env.colorAdjustRows[c][0] = env.colorAdjustRows[c][1] = env.colorAdjustRows[c][2] = 0;
+                    env.colorAdjustRows[c][3] = st->outLo[c];
+                } else if (sf != 0) {
+                    const float hb = (env.colorAdjustRows[c][3] - f.outLo[c]) / sf + f.inLo[c];
+                    for (int k = 0; k < 3; ++k) env.colorAdjustRows[c][size_t(k)] *= sn / sf;
+                    env.colorAdjustRows[c][3] = st->outLo[c] + (hb - st->inLo[c]) * sn;
+                }
+            }
+        }
     }
     if (SDL_getenv("GD08_ENVLOG")) {
         static std::set<const scene::Environ*> seen;

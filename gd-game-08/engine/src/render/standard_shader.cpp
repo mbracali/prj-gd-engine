@@ -410,6 +410,19 @@ void main() {
 #endif
 #endif
     lit += vColor;
+#if GD_COLOR_ADJUST && GD_ADJUST_LIT
+    // RB2's Environ colour adjust on the light sum, before the diffuse map
+    // [I, C19: the video_02 captures' band shows its textures through the
+    // adjust (halftone dots, teal skin, black clothes: (0, tex.g, tex.b)
+    // under band_bw_hicontrast01, textured blue / pink figures under the
+    // flat silhouette environs); on the final colour the figures came out
+    // flat two-tone navy / cyan. GD08_ADJUST_FINAL=1: C18's].
+    {
+        vec3 la = clamp(lit.rgb, 0.0, 1.0);
+        lit.rgb = clamp(vec3(dot(uColorAdjust[0].xyz, la) + uColorAdjust[0].w, dot(uColorAdjust[1].xyz, la) + uColorAdjust[1].w,
+                             dot(uColorAdjust[2].xyz, la) + uColorAdjust[2].w), 0.0, 1.0);
+    }
+#endif
 #if GD_DIFFUSE_MAP
     lit *= texture(sDiffuse, uv) * uMultipliers.y;
 #endif
@@ -431,7 +444,7 @@ void main() {
     color.rgb *= gdDepthFade(vClip);
 #endif
     if (uAlphaTest.x > 0.5 && color.a <= uAlphaTest.y) discard;
-#if GD_COLOR_ADJUST
+#if GD_COLOR_ADJUST && !GD_ADJUST_LIT
     // RB2's Environ colour adjust (use_color_adjust, its ColorXfm): the
     // object's colour through the 3x4 transform [C data: video_02's
     // band_*_sillhouette.env, a zero matrix and a flat colour; I: applied
@@ -478,6 +491,8 @@ ProgramDesc StandardShaders::describe(uint32_t key) {
     def("GD_SHADOW", (key & ShadowBuffer) != 0);
     def("GD_HDR", (key & Hdr) != 0);
     def("GD_COLOR_ADJUST", (key & ColorAdjust) != 0);
+    static const bool adjustFinal = SDL_getenv("GD08_ADJUST_FINAL") != nullptr;
+    def("GD_ADJUST_LIT", !adjustFinal);
     def("GD_FADE", fade(key));
     def("GD_PROJ_LIGHTS", projLights(key));
     def("GD_REGULAR", std::max(0, lights(key) - projLights(key)));

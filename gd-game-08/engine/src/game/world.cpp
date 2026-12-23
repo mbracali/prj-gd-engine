@@ -15,6 +15,9 @@
 #include "audio/synth.h"
 #include "game/band.h"
 #include "game/crowd.h"
+#include "render/rb_prop_anim.h"
+#include "scene/ui_objects.h"
+#include "scene/world_objects.h"
 #include "scene/synth_objects.h"
 #include "script/tasks.h"
 #include "ui/sfx_args.h"
@@ -417,6 +420,8 @@ void World::update() {
     // runTask only sets frames, so the list stays as it is while it runs.
     for (AnimTask& t : tasks_) runTask(t);
     tasks_.erase(std::remove_if(tasks_.begin(), tasks_.end(), [](const AnimTask& t) { return t.anim == nullptr; }), tasks_.end());
+    for (size_t i = 0; i < deferredTriggers_.size() && i < 64; ++i) trigger(deferredTriggers_[i]);
+    deferredTriggers_.clear();
     for (size_t i = 0; i < hides_.size();) {
         if (seconds_ >= hides_[i].at) {
             pose_.setShowing(hides_[i].object, false);
@@ -470,6 +475,7 @@ int World::rateOf(const scene::Object* o) const {
     if (auto* a = o->as<scene::CamShot>()) return int(a->anim.rate);
     if (auto* a = o->as<scene::LightPreset>()) return int(a->anim.rate);
     if (auto* a = o->as<scene::DirObj>(); a && a->hasRnd) return int(a->rnd.anim.rate);
+    if (o->cls == "PropAnim") return int(propAnim(o).rate);
     return 0;
 }
 
@@ -502,6 +508,7 @@ float World::endFrameOf(const scene::Object* o) const {
     }
     if (o->as<scene::ParticleSys>()) return kHuge;  // [I] runs while shown
     if (auto* e = o->as<scene::EventAnim>()) return e->keys.empty() ? 0.0f : e->keys.back().frame;  // RB 0x822CE390 [C]
+    if (o->cls == "PropAnim") return propAnim(o).last;
     if (auto* d = o->as<scene::DirObj>())
         if (const Venue::Proxy* p = venue_.proxyOf(d)) {
             float e = 0;
@@ -517,6 +524,7 @@ void World::setFrame(const scene::Object* anim, float frame) {
     if (!anim) return;
     frames_[anim] = frame;
     if (auto* e = anim->as<scene::EventAnim>()) return eventAnimFrame(*e, frame);
+    if (anim->cls == "PropAnim") return propAnimFrame(anim, frame);
     if (auto* f = anim->as<scene::AnimFilter>()) {
         if (const scene::Object* a = f->dir ? f->dir->resolve(f->anim) : nullptr; a && a != f) setFrame(a, f->filter(frame, framesPerUnit(int(f->animatable.rate))));
         return;
@@ -539,6 +547,96 @@ void World::setFrame(const scene::Object* anim, float frame) {
         return;
     }
     pose_.setFrame(anim, frame);
+}
+
+// RB2's PropAnim (rev 9, render/rb_prop_anim.h) on the venue's objects:
+// the music-video venues' Screenmask_FX.anim (mask colours), intro_black /
+// win_black (the black mask's showing and alpha), film_grain_recanim (the
+// dust strip's scroll, its mat's colour and texture), snow_vhold, the
+// countdown, char_strobe* (the band environs' levels). Keys between frames:
+// linear for interpolation 1, else the earlier key [I]; before the first
+// key the first, after the last the last [I].
+const World::PropAnimData& World::propAnim(const scene::Object* o) const {
+    auto [it, fresh] = propAnims_.try_emplace(o);
+    if (fresh) {
+        float end = 0;
+        rbprop::parse(o->record, it->second.sets, &end, &it->second.rate);
+        for (const rbprop::KeySet& k : it->second.sets)
+            for (const rbprop::Key& key : k.keys) it->second.last = std::max(it->second.last, key.frame);
+    }
+    return it->second;
+}
+
+void World::propAnimFrame(const scene::Object* anim, float frame) {
+    static const bool off = SDL_getenv("GD08_PROPANIM_OFF") != nullptr;
+    if (off) return;
+    const PropAnimData& d = propAnim(anim);
+    for (const rbprop::KeySet& k : d.sets) {
+        if (k.keys.empty()) continue;
+        // The value at `frame`.
+        size_t i = 0;
+        while (i + 1 < k.keys.size() && k.keys[i + 1].frame <= frame) ++i;
+        rbprop::Key v = k.keys[i];
+        if (frame > k.keys[i].frame && i + 1 < k.keys.size() && k.interp == 1 && (k.type == 0 || k.type == 1 || k.type == 5)) {
+            const rbprop::Key& b = k.keys[i + 1];
+            const float span = b.frame - k.keys[i].frame;
+            const float t = span > 0 ? (frame - k.keys[i].frame) / span : 1.0f;
+            for (size_t c = 0; c < 4; ++c) v.v[c] = k.keys[i].v[c] + (b.v[c] - k.keys[i].v[c]) * t;
+        } else if (frame < k.keys[0].frame) {
+            v = k.keys[0];
+        }
+        scene::Object* o = nullptr;
+        if (!k.target.empty()) {
+            o = anim->dir ? const_cast<scene::Object*>(anim->dir->resolve(k.target)) : nullptr;
+            if (!o) o = const_cast<scene::Object*>(venue_.find(k.target));
+        }
+        if (k.prop == "showing" && o) {
+            pose_.setShowing(o, v.v[0] > 0.5f);
+        } else if (auto* sm = o ? o->as<scene::ScreenMask>() : nullptr) {
+            if (k.prop == "color") sm->color = {v.v[0], v.v[1], v.v[2], sm->color[3]};
+            else if (k.prop == "alpha") sm->color[3] = v.v[0];
+            else if (k.prop == "screen_rect" && k.sub == "y") sm->screenRect[1] = v.v[0];
+            else if (k.prop == "screen_rect" && k.sub == "x") sm->screenRect[0] = v.v[0];
+        } else if (auto* m = o ? o->as<scene::Mat>() : nullptr) {
+            auto& st = pose_.matState(m);
+            if (k.prop == "color") {
+                st.hasColor = true;
+                for (int c = 0; c < 3; ++c) st.rgb[c] = v.v[size_t(c)];
+            } else if (k.prop == "alpha") {
+                st.hasAlpha = true, st.alpha = v.v[0];
+            } else if (k.prop == "diffuse_tex" && !v.name.empty()) {
+                if (const scene::Tex* t = m->dir ? m->dir->resolve<scene::Tex>(v.name) : nullptr) st.tex = t;
+            } else if (k.prop == "tex_xfm" && k.sub == "y") {
+                if (!st.hasXfm) st.texXfm = m->texXfm, st.hasXfm = true;
+                st.texXfm.pos[1] = v.v[0];
+            }
+        } else if (auto* e = o ? o->as<scene::Environ>() : nullptr) {
+            // The colour adjust's inputs (char_strobe*: in_lo / in_hi swap,
+            // the band's silhouettes flip black / white): scene_gpu rebuilds
+            // the level part of the ColorXfm from them.
+            auto& st = pose_.envState(e);
+            std::array<float, 4>* lv = k.prop == "in_lo" ? &st.inLo : k.prop == "in_hi" ? &st.inHi : k.prop == "out_lo" ? &st.outLo
+                                     : k.prop == "out_hi" ? &st.outHi : nullptr;
+            if (lv) {
+                if (!st.hasLevels) st.inLo = e->colorXfm.inLo, st.inHi = e->colorXfm.inHi, st.outLo = e->colorXfm.outLo, st.outHi = e->colorXfm.outHi;
+                st.hasLevels = true;
+                *lv = {v.v[0], v.v[1], v.v[2], v.v[3]};
+            }
+        } else if (auto* l = o ? o->as<scene::Light>() : nullptr) {
+            if (k.prop == "color") {
+                auto& st = pose_.lightState(l);
+                st.hasColor = true, st.color = {v.v[0], v.v[1], v.v[2], 1};
+            }
+        } else if (k.type == 2 && (k.prop == "event" || k.prop.empty()) && !v.name.empty() && (k.target.empty() || o == nullptr || o->as<scene::DirObj>())) {
+            // An object key naming a trigger (countdown.anim's needle): fired
+            // once when the key is reached [I].
+            auto& last = propEvents_[&k];
+            if (last != i + 1) {
+                last = i + 1;
+                if (const auto* t = venue_.find<scene::EventTrigger>(v.name)) deferredTriggers_.push_back(t);  // after the task loop
+            }
+        }
+    }
 }
 
 // EventAnim::SetFrame (RB 0x822CE3A0) [C]: the keys from the last frame set
@@ -582,6 +680,22 @@ void World::animate(const scene::Object* anim, const AnimArgs& a) {
     if (a.filter) {
         t.filtered = true;
         t.from = a.start, t.to = a.end;
+        // A looping trigger range far short of a PropAnim's own keys
+        // (video_02's game_start.trig: Screenmask_FX.anim 0..20 at 30 fps,
+        // its keys 0..480 at 480 per beat, the backgrounds' colour change at
+        // 240): the anim's own keys at its own rate [I, C19: the original's
+        // backgrounds change on the beat; with the range they never left
+        // the first key: yellow 59% of the poster frames vs the original's
+        // 25%]. GD08_PROPANIM_RANGE=1 keeps the trigger's range.
+        static const bool keepRange = SDL_getenv("GD08_PROPANIM_RANGE") != nullptr;
+        if (!keepRange && a.type == 1 && anim->cls == "PropAnim") {
+            const PropAnimData& d = propAnim(anim);
+            if (d.last > 0 && std::max(a.start, a.end) < 0.25f * d.last) {
+                t.from = 0, t.to = d.last;
+                t.fpu = framesPerUnit(int(d.rate));
+                t.units = unitsOf(int(d.rate));
+            }
+        }
         const float len = std::fabs(t.to - t.from);
         t.scale = a.period > 0 ? (len > 0 ? len / (a.period * t.fpu) : 1.0f) : (a.scale != 0 ? std::fabs(a.scale) : 1.0f);
     } else if (a.fromCurrent) {
@@ -781,8 +895,90 @@ void World::start(bool multiplayer, bool players) {
     // the leader countdown) and song_start.trig (intro_black / snow_vhold,
     // overlay_film_grain.mask); no script names them, events [] [C data; I:
     // fired here by name, in this order].
+    if (SDL_getenv("GD08_VENUEDUMP")) dumpVenue();
     for (const char* name : {"game_start.trig", "song_start.trig"})
         if (const auto* t = venue_.find<scene::EventTrigger>(name)) trigger(t);
+}
+
+// Development aid (GD08_VENUEDUMP=1): the venue's masks, PropAnim keys,
+// triggers, environs, PostProcs and shots' lists, logged at the start.
+void World::dumpVenue() const {
+    venue_.forEach([&](scene::Object& o) {
+        char b[256];
+        if (auto* sm = o.as<scene::ScreenMask>()) {
+            SDL_Log("VDUMP mask %s order %g showing %d colour %.2f %.2f %.2f %.2f rect %.2f %.2f %.2f %.2f camrect %d mat %s", o.name.c_str(),
+                    double(sm->draw.order), int(sm->draw.showing), double(sm->color[0]), double(sm->color[1]), double(sm->color[2]),
+                    double(sm->color[3]), double(sm->screenRect[0]), double(sm->screenRect[1]), double(sm->screenRect[2]),
+                    double(sm->screenRect[3]), int(sm->useCamRect), sm->mat.c_str());
+        } else if (auto* m = o.as<scene::Mat>()) {
+            SDL_Log("VDUMP mat %s blend %d colour %.2f %.2f %.2f %.2f z %d tex %s useEnv %d prelit %d", o.name.c_str(), m->blend,
+                    double(m->color[0]), double(m->color[1]), double(m->color[2]), double(m->color[3]), m->zMode, m->diffuseTex.c_str(),
+                    int(m->useEnviron), int(m->prelit));
+        } else if (o.cls == "PropAnim") {
+            std::vector<rbprop::KeySet> sets;
+            float end = 0;
+            uint32_t rate = 0;
+            rbprop::parse(o.record, sets, &end, &rate);
+            SDL_Log("VDUMP propanim %s end %g rate %u sets %d", o.name.c_str(), double(end), rate, int(sets.size()));
+            for (const rbprop::KeySet& k : sets) {
+                std::string l;
+                for (const rbprop::Key& key : k.keys) {
+                    std::snprintf(b, sizeof b, " @%g(%.2f %.2f %.2f %.2f %s)", double(key.frame), double(key.v[0]), double(key.v[1]),
+                                  double(key.v[2]), double(key.v[3]), key.name.c_str());
+                    if (l.size() < 3000) l += b;
+                }
+                SDL_Log("VDUMP   %s.%s%s type %d interp %d n %d:%s", k.target.c_str(), k.prop.c_str(), k.sub.empty() ? "" : ("." + k.sub).c_str(),
+                        k.type, k.interp, int(k.keys.size()), l.c_str());
+            }
+        } else if (auto* t = o.as<scene::EventTrigger>()) {
+            std::string l;
+            for (const auto& e : t->triggerEvents) l += " ev:" + e;
+            for (const auto& a : t->anims)
+                l += " anim:" + a.anim + (a.enable ? "[" + std::to_string(a.start) + ".." + std::to_string(a.end) + " " + a.type + " rate " + std::to_string(a.rate) +
+                                                         " scale " + std::to_string(a.scale) + " period " + std::to_string(a.period) + "]"
+                                                   : "");
+            for (const auto& x : t->shows) l += " show:" + x;
+            for (const auto& [x, dl] : t->hideDelays) l += " hide:" + x;
+            if (!t->nextRandom.empty()) l += " next:" + t->nextRandom;
+            SDL_Log("VDUMP trig %s:%s", o.name.c_str(), l.c_str());
+        } else if (auto* e = o.as<scene::Environ>()) {
+            const auto& c = e->colorXfm;
+            SDL_Log("VDUMP env %s amb %.2f %.2f %.2f adj %d hsl %.2f %.2f %.2f con %.2f bri %.2f lo %.2f %.2f %.2f hi %.2f %.2f %.2f olo %.2f %.2f %.2f ohi %.2f %.2f %.2f",
+                    o.name.c_str(), double(e->ambientColor[0]), double(e->ambientColor[1]), double(e->ambientColor[2]), int(e->useColorAdjust),
+                    double(c.hue), double(c.saturation), double(c.lightness), double(c.contrast), double(c.brightness), double(c.inLo[0]),
+                    double(c.inLo[1]), double(c.inLo[2]), double(c.inHi[0]), double(c.inHi[1]), double(c.inHi[2]), double(c.outLo[0]),
+                    double(c.outLo[1]), double(c.outLo[2]), double(c.outHi[0]), double(c.outHi[1]), double(c.outHi[2]));
+            SDL_Log("VDUMP   env xfm %.4f %.4f %.4f / %.4f %.4f %.4f / %.4f %.4f %.4f pos %.4f %.4f %.4f", double(c.xfm.rot[0]), double(c.xfm.rot[1]),
+                    double(c.xfm.rot[2]), double(c.xfm.rot[3]), double(c.xfm.rot[4]), double(c.xfm.rot[5]), double(c.xfm.rot[6]), double(c.xfm.rot[7]),
+                    double(c.xfm.rot[8]), double(c.xfm.pos[0]), double(c.xfm.pos[1]), double(c.xfm.pos[2]));
+        } else if (auto* p = o.as<scene::PostProc>()) {
+            SDL_Log("VDUMP pp %s poster %g %g hsl %g %g %g con %g bri %g noise %g map %s lum %s bloom %g mirror %g tail %g %g %g %g %g %g %g flag %d",
+                    o.name.c_str(), double(p->posterLevels), double(p->posterMin), double(p->hue), double(p->saturation), double(p->lightness),
+                    double(p->contrast), double(p->brightness), double(p->noiseIntensity), p->noiseMap.c_str(), p->luminanceMap.c_str(),
+                    double(p->bloomIntensity), double(p->mirror), double(p->rev20Tail[0]), double(p->rev20Tail[1]), double(p->rev20Tail[2]),
+                    double(p->rev20Tail[3]), double(p->rev20Tail[4]), double(p->rev20Tail[5]), double(p->rev20Tail[6]), int(p->rev20Flag));
+            std::string l;
+            for (float v : p->colorXfm) std::snprintf(b, sizeof b, " %.3f", double(v)), l += b;
+            l += " | levels";
+            for (const auto& lv : p->levels) std::snprintf(b, sizeof b, " (%.3f %.3f %.3f %.3f)", double(lv[0]), double(lv[1]), double(lv[2]), double(lv[3])), l += b;
+            std::snprintf(b, sizeof b, " | bloomcol %.2f %.2f %.2f %.2f thr %.2f size %.2f trail %.2f %.2f fps %.2f flick %.2f %.2f", double(p->bloomColor[0]),
+                          double(p->bloomColor[1]), double(p->bloomColor[2]), double(p->bloomColor[3]), double(p->bloomThreshold), double(p->bloomSize),
+                          double(p->trailThreshold), double(p->trailDuration), double(p->emulateFps), double(p->flickerIntensity[0]),
+                          double(p->flickerIntensity[1]));
+            l += b;
+            SDL_Log("VDUMP   pp xfm%s", l.c_str());
+        } else if (auto* s = o.as<scene::CamShot>()) {
+            std::string l;
+            for (const auto& x : s->showList) l += " show:" + x;
+            for (const auto& x : s->hideList) l += " hide:" + x;
+            for (const auto& x : s->drawOverrides) l += " draw:" + x;
+            for (const auto& x : s->postProcOverrides) l += " pp:" + x;
+            if (auto* bs = o.as<scene::BandCamShot>())
+                for (const auto& tg : bs->bandTargets)
+                    if (!tg.envOverride.empty()) l += " env:" + tg.target + "=" + tg.envOverride;
+            SDL_Log("VDUMP shot %s cat %s:%s", o.name.c_str(), s->category.c_str(), l.c_str());
+        }
+    });
 }
 
 void World::showObjects(Interp& in, std::vector<Value>& args) {

@@ -748,26 +748,34 @@ int runRuleChecks(const Rules& rules) {
               r2.count(K::Hopo, 1) == 1 && r2.count(K::Hopo, 2) == 1 && r2.p->penalties() == 0);
     }
     {
-        Song s = makeSong({{1000, G}, {1300, G}, {2000, G}, {2300, G}, {4000, G}, {5000, G}, {5300, G}, {14000, G}},
+        // Card C20: RB captures a phrase played during Overdrive (the
+        // original's guitar run: its 50 % deploy at 40.3 s lasted to 50.04 s,
+        // 0.25 more than the drain of 0.5, and the score matched only so:
+        // 68,878 vs 68,877, 66,878 without); GH2 does not. The last gem moved
+        // 14000 -> 16000 so it stays past the longer Overdrive.
+        const bool odCapture = rules.rb.spotlightPhrase > 0;
+        Song s = makeSong({{1000, G}, {1300, G}, {2000, G}, {2300, G}, {4000, G}, {5000, G}, {5300, G}, {16000, G}},
                           {{1000, 1400}, {2000, 2400}, {5000, 5400}});
         std::string keys = "500:+green";
-        for (int t : {1000, 1300, 2000, 2300, 4000, 5000, 5300, 14000}) keys += "," + std::to_string(t) + ":strum";
+        for (int t : {1000, 1300, 2000, 2300, 4000, 5000, 5300, 16000}) keys += "," + std::to_string(t) + ":strum";
         keys += ",3000:starpower";
         Play r = play(s, rules, keys);
         const int captured = r.count(K::PhraseCaptured);
         const bool ready = r.count(K::StarPowerReady) == 1;
         // Score: 4 x 50 before Star Power, then 3 gems at 2x (100 each), then the last at 1x.
-        check("Star Power: two phrases (0.25 each) make it ready; a phrase during Star Power is not captured",
-              captured == 2 && ready && r.count(K::StarPowerStart) == 1);
+        check(odCapture ? "Star Power: two phrases (0.25 each) make it ready; RB captures a phrase during Overdrive"
+                        : "Star Power: two phrases (0.25 each) make it ready; a phrase during Star Power is not captured",
+              captured == (odCapture ? 3 : 2) && ready && r.count(K::StarPowerStart) == 1);
         check("Star Power: x2 score while deployed (4 x 50 + 3 x 100 + 50 = 550)", r.p->score() == 550);
         // Drain: two phrases at 0.125 a measure, 1 / deploy_beats a beat in RB
         // (32: 0.125 a 4/4 measure); RB's phrase is spotlight_phrase (0.251),
         // GH2's 0.25 (0.5 lasts 4 measures = 7680 ms after 3000) (D128).
         const float phrase = std::getenv("GD08_SELFTEST_PHRASE_LEGACY") ? 0.25f : rules.rb.spotlightPhrase;
-        const int endMs = 3000 + int(std::lround(2 * phrase * 4 / 0.125f * 480));
+        const int endMs = 3000 + int(std::lround((odCapture ? 3 : 2) * phrase * 4 / 0.125f * 480));
         Play r2 = play(s, rules, keys, float(endMs - 15));
         Play r3 = play(s, rules, keys, float(endMs + 15));
-        check("Star Power: drains 0.125 a measure (two phrases' 0.5 lasts 4 measures)",
+        check(odCapture ? "Star Power: drains 0.125 a measure (two phrases + one in Overdrive: 0.75 lasts 6 measures)"
+                        : "Star Power: drains 0.125 a measure (two phrases' 0.5 lasts 4 measures)",
               r2.count(K::StarPowerEnd) == 0 && r3.count(K::StarPowerEnd) == 1);
     }
     {

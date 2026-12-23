@@ -56,7 +56,12 @@ bool RbBonus::fillActive(float t) const {
 
 void RbBonus::codaStrike(int lane, float t) {
     // A pad hit in a shown fill (the drum watcher's freestyle count, RB 0x824C1370) [C].
-    if (fillActive(t) && fillLastGem_ >= 0 && t < chart_.gems[size_t(fillLastGem_)].ms - 100.0f) ++fillHits_;
+    if (fillActive(t) && fillLastGem_ >= 0 && t < chart_.gems[size_t(fillLastGem_)].ms - 100.0f) {
+        // After crash_fill_ready_hits strikes the crash shows (the fill's
+        // last row comes back as gems to hit; set_drum_fill_complete.trig).
+        if (++fillHits_ == rules_.solo.starPower.crashFillReadyHits)
+            for (int k : fillCrash_) chart_.gems[size_t(k)].players = 0;
+    }
     if (!inCoda(t) || codaDone_ || lane < 0 || lane > 4) return;
     if (codaLastGem_ >= 0 && t >= chart_.gems[size_t(codaLastGem_)].ms - 200) return;  // the final chord is judged
     // RB 0x8245EF20 [C]: each strike adds trunc(min(now - the lane's last
@@ -73,7 +78,7 @@ void RbBonus::update(Player& player, const std::vector<PlayerEvent>& events, flo
         if (g.solo >= 0 && size_t(g.solo) < soloHits_.size()) ++soloHits_[size_t(g.solo)];
         // The crash deploys once crash_fill_ready_hits fill notes were hit
         // before it (RB 0x824C1530 -> 0x8245EDD0) [C; the off-by-one: I].
-        if (activeFill_ >= 0 && e.gem == fillLastGem_ && fillHits_ >= rules_.solo.starPower.crashFillReadyHits) {
+        if (activeFill_ >= 0 && std::find(fillCrash_.begin(), fillCrash_.end(), e.gem) != fillCrash_.end() && fillHits_ >= rules_.solo.starPower.crashFillReadyHits) {
             // The fill's crash: Overdrive deployed.
             player.starPowerButton(t);
             player.starPowerEngage(false, t);
@@ -110,24 +115,34 @@ void RbBonus::update(Player& player, const std::vector<PlayerEvent>& events, flo
         ++solosDone_;
         notices_.push_back({std::to_string(pct) + "% " + (award ? upper(award->name) : std::string("SOLO")) + (points ? " +" + std::to_string(points) : ""), t});
     }
-    // Drum fills: shown only when Overdrive is ready as one starts (and not in the coda).
+    // Drum fills (card C20): enable_fills runs when the energy reaches half
+    // (and at stop_deploy with half left), deploying disables them; a fill
+    // shows when it starts kFillLeadMs or more after enable_fills.
     if (part_ == Part::Drums) {
-        while (nextFill_ < chart_.fills.size() && chart_.fills[nextFill_].startMs <= t) {
+        const bool active = player.starPowerActive();
+        if (active) fillsEnabledAt_ = -1;
+        else if (fillsEnabledAt_ < 0 && player.starPowerReady()) fillsEnabledAt_ = t;
+        wasActive_ = active;
+        while (nextFill_ < chart_.fills.size() && chart_.fills[nextFill_].startMs - kFillLeadMs <= t) {
             const size_t i = nextFill_++;
             const Span& f = chart_.fills[i];
             if (codaMs_ >= 0 && f.startMs >= codaMs_ - 1) continue;
-            if (!player.starPowerReady()) continue;
-            // Freestyle: the fill's gems are nobody's but its last (the crash).
+            if (fillsEnabledAt_ < 0 || fillsEnabledAt_ + kFillLeadMs > f.startMs + 0.5f) continue;
+            // Freestyle: every gem of the fill, its last row until the crash shows.
             activeFill_ = int(i), fillLastGem_ = -1, fillHits_ = 0;
+            fillCrash_.clear();
             for (size_t k = 0; k < chart_.gems.size(); ++k)
                 if (chart_.gems[k].ms >= f.startMs - 1 && chart_.gems[k].ms <= f.endMs + 1) fillLastGem_ = int(k);
             for (size_t k = 0; k < chart_.gems.size(); ++k) {
                 Gem& g = chart_.gems[k];
-                if (g.ms >= f.startMs - 1 && g.ms <= f.endMs + 1 && int(k) != fillLastGem_ && !player.gemHit(int(k))) g.players = 0x80;
+                if (g.ms < f.startMs - 1 || g.ms > f.endMs + 1 || player.gemHit(int(k))) continue;
+                g.players = 0x80;
+                if (fillLastGem_ >= 0 && std::fabs(g.ms - chart_.gems[size_t(fillLastGem_)].ms) < 0.5f) fillCrash_.push_back(int(k));
             }
+            shownFills_.push_back(f);
             ++fillsShown_;
         }
-        if (activeFill_ >= 0 && t > chart_.fills[size_t(activeFill_)].endMs + 300) activeFill_ = -1, fillLastGem_ = -1;
+        if (activeFill_ >= 0 && t > chart_.fills[size_t(activeFill_)].endMs + 300) activeFill_ = -1, fillLastGem_ = -1, fillCrash_.clear();
     }
 }
 
