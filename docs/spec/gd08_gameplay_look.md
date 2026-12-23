@@ -1,5 +1,7 @@
 # gd08 gameplay screen: what is where (Rock Band 2, 1 player, guitar Expert)
 
+> **Time correction (12-23):** every song time in this note and in the capture labels (`xref/play/*_<ms>.png`, `INDEX.txt`) is **1.035 s too large** after the song's first tempo change (~5 s): the chart used to time them skipped the MIDI's tick-0 tempo (413793 us/beat) and assumed 120 BPM up to tick 5760. True song time = label - 1.035 s (e.g. the first Expert guitar gem is at 9.787 s, not 10.822; the track turns red at ~13.73 s, not 14.76).
+
 Measured from the original running in Xenia, 2026-12-23. Song "We Got the Beat", Quickplay > Solo, Expert, played perfectly (autoplay, 482/482, 100 %, 5 stars, 68,877). All pixel values are in the 1280x720 guest framebuffer (x right, y down). Reference frames with their measured song times: `~/gd-scratch/gd08/xref/play/` (`INDEX.txt` explains the clock). Whole-song frame sets at 10 fps with song times: `~/gd-scratch/gd08/xn/run2/frames.txt` (guitar) and `run5fail/frames.txt` (failing). Song times are +-0.02 s for guitar.
 
 - **Layout.** One track, centred on x = 640, rising from the bottom edge to a far end at y ~282. Crowd meter top-left. Score box and stars top-right. The Overdrive meter, the "now" disc and the multiplier badge sit on a rail across the bottom of the track. There is no other HUD: no song title, no streak counter, no progress bar.
