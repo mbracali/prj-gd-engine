@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: LicenseRef-GDE-PolyForm-NC-1.0.0-plus-terms
 // Guitar Dream Engine, https://github.com/mbracali/prj-gd-engine. See LICENSE and LICENSE-ADDITIONAL-TERMS.md.
+#include "game/venue.h"
 #include "tests/walktest.h"
 #include "data/dta.h"
 
@@ -355,6 +356,14 @@ WalkDriver::WalkDriver(const std::string& scenario) : scenario_(scenario) {
         key(SDLK_RETURN);  // the focused difficulty
         at("game_screen", 60000);
         wait(1500);
+        // Owner 12-24 ("no band playing in the quickplay"): the song's world
+        // and its four members, whatever venue the menus drew (a music-video
+        // venue with GD08_QP_VIDEO=1).
+        check("counter:band_members:4");
+        if (SDL_getenv("GD08_QP_VIDEO")) check("rb_qp_video_venue");
+        wait(6000), check("tshot:qp_song");
+        if (SDL_getenv("GD08_WALK_SHOTS"))
+            for (int i = 1; i <= 8; ++i) wait(4000), check(("tshot:qp_song_" + std::to_string(i)).c_str());
         expect_ = {"splash_screen", "first_time_autoload_screen", "main_screen", "gamepads_screen", "main_screen", "options_screen",
                    "enhanced_options_screen", "options_screen", "main_screen", "main_quickplay_screen", "song_select_screen",
                    "custom_songs_screen", "song_select_screen", "qp_seldiff_screen"};
@@ -8082,6 +8091,12 @@ void WalkDriver::runCheck(ui::UiManager& ui, const Step& s, double nowMs) {
     if (s.screen.rfind("od_meter:", 0) == 0) {  // rb_highway: player 1's Overdrive meter set
         ui.host().setPlayerStarPower(0, "meter", float(std::atof(s.screen.c_str() + 9)));
         return pass();
+    }
+    if (s.screen == "rb_qp_video_venue") {
+        int n = 0;
+        for (const std::string& v : venues::videoNames()) n += ui.host().gameCounter(0, "venue_loaded:" + v);
+        std::printf("  expected: a music-video venue loaded; measured %d\n", n);
+        return n == 1 ? pass() : fail("no music-video venue loaded for the song");
     }
     if (s.screen.rfind("counter:", 0) == 0) {
         const std::string rest = s.screen.substr(8);

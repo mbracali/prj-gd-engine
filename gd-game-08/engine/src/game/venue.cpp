@@ -107,7 +107,12 @@ std::string forSong(const GameData& data, const SongInfo& song) {
 
 std::string pickQuickplay(const GameData& data, const SongInfo& song) {
     (void)data;
-    return pick(song, double(SDL_randf()), size_t(SDL_rand(1 << 30)));
+    // The walks: GD08_QP_VIDEO=1 always the song's video venue (if it has
+    // one), GD08_QP_VIDEO=video_0N that music-video venue.
+    const char* forceVideo = SDL_getenv("GD08_QP_VIDEO");
+    if (forceVideo && isVideo(forceVideo)) return forceVideo;
+    const bool video = forceVideo && *forceVideo == '1';
+    return pick(song, video ? 0.0 : double(SDL_randf()), size_t(SDL_rand(1 << 30)));
 }
 
 std::string fromEnv() {

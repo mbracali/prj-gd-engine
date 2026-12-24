@@ -4710,13 +4710,16 @@ void App::rbCutAimProbe() {
 // world_panel's milo: ../world/<v>/<v>[_mp|_coop].milo (GD08_VENUE replaces the venue).
 void App::worldLoad(const std::string& path) {
     if (backdrop_) unloadVenue();  // a song: a fresh world, even in the backdrop's venue
-    for (const std::string& v : venues::names())
-        for (VenueVariant var : {VenueVariant::Single, VenueVariant::Mp, VenueVariant::Coop})
-            if (venues::worldMilo(v, var) == path) {
-                const std::string over = venues::fromEnv();
-                loadVenue(over.empty() ? v : over, var);
-                return;
-            }
+    // The music-video venues too (world/video/video_0N): half of a quickplay's
+    // songs with (video_venues ...) go there (owner 12-24: "no band playing").
+    for (const auto* list : {&venues::names(), &venues::videoNames()})
+        for (const std::string& v : *list)
+            for (VenueVariant var : {VenueVariant::Single, VenueVariant::Mp, VenueVariant::Coop})
+                if (venues::worldMilo(v, var) == path) {
+                    const std::string over = venues::fromEnv();
+                    loadVenue(over.empty() ? v : over, var);
+                    return;
+                }
     SDL_Log("world_panel: %s is not a venue", path.c_str());
 }
 
