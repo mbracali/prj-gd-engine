@@ -21,6 +21,9 @@ class BandView;
 namespace scene {
 class ScreenMask;
 class BandLabel;
+class TexRenderer;
+class Tex;
+class Mat;
 }
 namespace gfx {
 class Renderer;
@@ -91,6 +94,15 @@ public:
     PartProbe particleProbe(const std::string& part) const;
     const CrowdView& crowdView() const { return *crowdView_; }
     BandView& bandView() { return *bandView_; }
+    // The venue's TexRenderers that draw a band member into a texture
+    // (RB2's video_03: rendered_screen_rect.rndtex, the member on the
+    // screens): renders of a member last frame and that texture's lit
+    // pixels (alpha or colour over 8 of 255), for the walks' checks.
+    int texRenderers() const { return int(texRenders_.size()); }
+    int texRenderMembers() const { return texRenderMembers_; }
+    int texRenderPixels() const { return texRenderPixels_; }
+    // Samples (one each 30 frames) whose texture had over 1% of its pixels lit.
+    int texRenderLitSamples() const { return texRenderLitSamples_; }
     // The Enhanced Options' venue extras (render/enhanced_lights.h): the
     // settings, and the band members' feet this frame (set before draw).
     using EnhancedLook = gfx::EnhancedLights::Settings;
@@ -105,6 +117,21 @@ private:
         const scene::Environ* env;  // the directory's environ
     };
     void build();
+    // RndTexRenderer::DrawShowing for the venue's own TexRenderers (not the
+    // characters' skins: render/char_skin.h): `draw` (a PropAnim may set
+    // it: World::texRendererDraw) through `cam` into the output texture;
+    // the materials naming that texture sample the target.
+    void drawTexRenderers(gfx::MaterialRenderer& mr);
+    struct TexRender {
+        const scene::TexRenderer* renderer = nullptr;
+        const scene::Tex* out = nullptr;
+        gfx::TargetId id;
+        int w = 0, h = 0;
+        std::vector<const scene::Mat*> mats;  // the materials sampling `out`
+    };
+    std::vector<TexRender> texRenders_;
+    int texRenderMembers_ = 0, texRenderPixels_ = 0, texRenderLitSamples_ = 0;
+    uint64_t texRenderFrames_ = 0;
     void drawObject(gfx::MaterialRenderer& mr, const scene::Object* o, const scene::Environ* env, const scene::Xfm* base, int depth);
     void drawMesh(gfx::MaterialRenderer& mr, const scene::Mesh& m, const scene::Xfm* base);
     void drawScreenMask(gfx::MaterialRenderer& mr, const scene::ScreenMask& m);

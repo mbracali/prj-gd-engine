@@ -73,6 +73,13 @@ public:
     const Venue& venue() const { return venue_; }
     gfx::ScenePose& pose() { return pose_; }
     const gfx::ScenePose& pose() const { return pose_; }
+    // A venue TexRenderer's draw as a PropAnim set it (RB2's video_03:
+    // render_tex_targets.anim keys rendered_screen_rect.rndtex's `draw` to
+    // player_bass0 / _drum0 / _guitar0 / _vocals0); nullptr: never set.
+    const std::string* texRendererDraw(const scene::Object* t) const {
+        auto it = texDraws_.find(t);
+        return it == texDraws_.end() ? nullptr : &it->second;
+    }
     // A venue BandLabel's text as the scripts set it (set_localized:
     // worldbase.dta's game enter names the intro cards); nullptr: never set.
     const std::string* labelText(const scene::Object* o) const {
@@ -297,6 +304,7 @@ private:
     void propAnimFrame(const scene::Object* anim, float frame);
     mutable std::unordered_map<const scene::Object*, PropAnimData> propAnims_;
     std::unordered_map<const void*, size_t> propEvents_;
+    std::unordered_map<const scene::Object*, std::string> texDraws_;  // texRendererDraw
     std::vector<const scene::EventTrigger*> deferredTriggers_;
     std::multimap<std::string, const scene::EventTrigger*> byEvent_, byEnable_, byDisable_, byWaitFor_;
     std::unordered_map<const scene::EventTrigger*, TriggerState> triggers_;

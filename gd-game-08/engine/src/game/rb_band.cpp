@@ -314,7 +314,15 @@ std::map<std::string, std::string> Band::rbOutfitMilos(const GameData& data, con
             // RB2's kits: char/instruments/drum/gen/<piece>_<venue kind>.milo [C data].
             if (cat == "drum") {
                 const std::string rb1 = "char/instruments/drum/gen/" + kind + "_drums_" + name + ".milo_xbox";
-                add(data.exists(rb1) ? rb1 : "char/instruments/drum/gen/" + name + "_" + kind + ".milo_xbox");
+                std::string rb2 = "char/instruments/drum/gen/" + name + "_" + kind + ".milo_xbox";
+                // The music-video venues (kind "video") have no kits of their
+                // own (the disc's kits: _arena, _big_club, _small_club,
+                // _theater only) [C data], yet the original's video_03 drum
+                // shots show the kit: a club's [I: which kind not known; the
+                // four differ only in their resource milo's name] (C25).
+                if (!data.exists(rb1) && !data.exists(rb2))
+                    if (const std::string club = "char/instruments/drum/gen/" + name + "_small_club.milo_xbox"; data.exists(club)) rb2 = club;
+                add(data.exists(rb1) ? rb1 : rb2);
             }
             else add("char/instruments/" + cat + "/gen/" + name + ".milo_xbox");
             continue;

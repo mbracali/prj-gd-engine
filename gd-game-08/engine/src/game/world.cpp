@@ -633,6 +633,11 @@ void World::propAnimFrame(const scene::Object* anim, float frame) {
                 auto& st = pose_.lightState(l);
                 st.hasColor = true, st.color = {v.v[0], v.v[1], v.v[2], 1};
             }
+        } else if (o && o->as<scene::TexRenderer>() && k.prop == "draw" && k.type == 2) {
+            // The object the renderer draws into its texture (RB2's video_03:
+            // render_tex_targets.anim, frame 0..3 = the member on the screens)
+            // [C data: the key's object name; I: render/venue_view.cpp draws it].
+            texDraws_[o] = v.name;
         } else if (k.type == 2 && (k.prop == "event" || k.prop.empty()) && !v.name.empty() && (k.target.empty() || o == nullptr || o->as<scene::DirObj>())) {
             // An object key naming a trigger (countdown.anim's needle): fired
             // once when the key is reached [I].
@@ -916,7 +921,7 @@ void World::dumpVenue() const {
                     double(sm->draw.order), int(sm->draw.showing), double(sm->color[0]), double(sm->color[1]), double(sm->color[2]),
                     double(sm->color[3]), double(sm->screenRect[0]), double(sm->screenRect[1]), double(sm->screenRect[2]),
                     double(sm->screenRect[3]), int(sm->useCamRect), sm->mat.c_str());
-        } else if (auto* g = o.as<scene::Group>(); g && o.name.rfind("intro", 0) == 0) {
+        } else if (auto* g = o.as<scene::Group>(); g && (o.name.rfind("intro", 0) == 0 || o.name.find("screen") != std::string::npos)) {
             std::string l;
             for (const std::string& n : g->objects) l += " " + n;
             SDL_Log("VDUMP group %s environ %s parent %s pos %.2f %.2f %.2f showing %d:%s", o.name.c_str(), g->environment.c_str(), g->trans.parent.c_str(),
@@ -1002,6 +1007,18 @@ void World::dumpVenue() const {
                 if (!bs->trigger2.empty()) l += " trig2:" + bs->trigger2;
             }
             SDL_Log("VDUMP shot %s cat %s:%s", o.name.c_str(), s->category.c_str(), l.c_str());
+        } else if (auto* t = o.as<scene::TexRenderer>(); t && !o.as<scene::PatchRenderer>()) {
+            SDL_Log("VDUMP rndtex %s draw '%s' cam '%s' out '%s' force %d showing %d flags %u %u %u %u dir %s", o.name.c_str(), t->drawName.c_str(),
+                    t->cam.c_str(), t->outputTexture.c_str(), int(t->force), int(t->draw.showing), t->flags[0], t->flags[1], t->flags[2], t->flags[3],
+                    o.dir ? o.dir->name.c_str() : "-");
+        } else if (auto* c = o.as<scene::Cam>()) {
+            SDL_Log("VDUMP cam %s parent '%s' pos %.1f %.1f %.1f fov %.2f near %g far %g target '%s' rect %.2f %.2f %.2f %.2f", o.name.c_str(),
+                    c->trans.parent.c_str(), double(c->trans.local.pos[0]), double(c->trans.local.pos[1]), double(c->trans.local.pos[2]), double(c->yFov),
+                    double(c->nearPlane), double(c->farPlane), c->targetTex.c_str(), double(c->screenRect[0]), double(c->screenRect[1]),
+                    double(c->screenRect[2]), double(c->screenRect[3]));
+        } else if (auto* m = o.as<scene::Mesh>(); m && (o.name.find("screen") != std::string::npos || o.name.find("render") != std::string::npos)) {
+            SDL_Log("VDUMP mesh %s mat %s showing %d parent '%s' pos %.1f %.1f %.1f", o.name.c_str(), m->mat.c_str(), int(m->draw.showing),
+                    m->trans.parent.c_str(), double(m->trans.local.pos[0]), double(m->trans.local.pos[1]), double(m->trans.local.pos[2]));
         }
     });
 }

@@ -162,7 +162,10 @@ VenueView::VenueView(World& world, gfx::SceneCache& cache) : world_(world), cach
     setShot(world_.firstShot());
 }
 
-VenueView::~VenueView() = default;
+VenueView::~VenueView() {
+    for (const TexRender& t : texRenders_)
+        if (t.id) cache_.device().destroyTarget(t.id);
+}
 
 void VenueView::build() {
     Venue& v = world_.venue();
@@ -210,6 +213,32 @@ void VenueView::build() {
             spotlights_->setDrawer(&o, dp.proxy.empty() ? nullptr : o.dir->resolve(dp.proxy));
         });
     }
+    // The venue's TexRenderers drawing a band member through a camera of
+    // their own (RB2's video_03: rendered_screen_rect.rndtex, cam Cam.cam,
+    // into rendered_screen_rec.tex, which the rendered_screen_* meshes'
+    // materials show; the band shots hide the members themselves and show
+    // the screens) [C data]. The characters' skin renderers name no camera.
+    for (const scene::Directory* d : dirs)
+        d->forEach([&](scene::Object& o) {
+            auto* t = o.as<scene::TexRenderer>();
+            if (!t || o.as<scene::PatchRenderer>() || !o.dir || t->cam.empty() || !o.dir->resolve<scene::Cam>(t->cam)) return;
+            const scene::Object* drawn = o.dir->resolve(t->drawName);
+            if (!drawn) drawn = v.find(t->drawName);
+            if (!drawn || !drawn->as<scene::CharacterObj>()) return;
+            const scene::Tex* out = o.dir->resolve<scene::Tex>(t->outputTexture);
+            if (!out) return;
+            TexRender tr;
+            tr.renderer = t, tr.out = out;
+            tr.w = out->width > 0 ? out->width : 512, tr.h = out->height > 0 ? out->height : 512;
+            v.forEach([&](scene::Object& m) {
+                if (auto* mat = m.as<scene::Mat>(); mat && mat->dir && !mat->diffuseTex.empty() && mat->dir->resolve<scene::Tex>(mat->diffuseTex) == out)
+                    tr.mats.push_back(mat);
+            });
+            if (SDL_getenv("GD08_VENUELOG"))
+                SDL_Log("venue tex renderer %s: draw %s cam %s -> %s %dx%d, %zu materials", o.name.c_str(), t->drawName.c_str(), t->cam.c_str(),
+                        t->outputTexture.c_str(), tr.w, tr.h, tr.mats.size());
+            texRenders_.push_back(std::move(tr));
+        });
     for (const auto& p : v.proxies()) {
         auto& list = proxyRoots_[p.object];
         for (const scene::Object* o : drawList({&p.milo->root()})) list.push_back({o, dirEnv(p.milo->root())});
@@ -339,6 +368,7 @@ void VenueView::draw(gfx::Renderer& r, int viewW, int viewH, bool hdr) {
     bandView_->resetStats();
     particleRenderer_->setHdr(hdr);
     gfx::MaterialRenderer& mr = r.materials();
+    if (!onlyCrowd_) drawTexRenderers(mr);
     for (const Root& root : roots_) drawObject(mr, root.object, root.env, nullptr, 0);
     if (onlyCrowd_) {
         envSet_ = false;
@@ -379,6 +409,116 @@ void VenueView::draw(gfx::Renderer& r, int viewW, int viewH, bool hdr) {
         r.post().setFog(pf);
     }
     envSet_ = false;
+}
+
+void VenueView::drawTexRenderers(gfx::MaterialRenderer& mr) {
+    texRenderMembers_ = 0;
+    // GD08_TEXRENDER_LEGACY=1: not rendered (the code before C25: video_03's band unseen).
+    static const bool legacy = SDL_getenv("GD08_TEXRENDER_LEGACY") != nullptr;
+    if (texRenders_.empty() || legacy) return;
+    ++texRenderFrames_;
+    gfx::RenderDevice& dev = cache_.device();
+    gfx::ScenePose& pose = world_.pose();
+    const gfx::TargetId prev = dev.currentTarget();
+    int vx, vy, vw, vh;
+    dev.currentViewport(vx, vy, vw, vh);
+    const gfx::Camera cam0 = camera_;
+    const gfx::Camera mrCam0 = mr.camera();
+    const gfx::LightEnv env0 = mr.lightEnv();
+    const int mw0 = mr.viewportW(), mh0 = mr.viewportH();
+    const gfx::TextureId depth0 = mr.sceneDepth();
+    const bool hdr0 = hdr_;
+    const int w0 = viewW_, h0 = viewH_;
+    static const bool tlog = SDL_getenv("GD08_VENUELOG") != nullptr;
+    for (TexRender& tr : texRenders_) {
+        const scene::TexRenderer& t = *tr.renderer;
+        // DrawShowing: only while the renderer shows [I: as any drawable];
+        // force: every frame (video_03's renderer is forced).
+        if (!pose.showing(&t)) continue;
+        const std::string* over = world_.texRendererDraw(&t);
+        const std::string& name = over ? *over : t.drawName;
+        const scene::Object* drawn = t.dir->resolve(name);
+        if (!drawn) drawn = world_.venue().find(name);
+        const scene::Cam* cam = t.dir->resolve<scene::Cam>(t.cam);
+        if (!drawn || !cam) continue;
+        if (!tr.id) {
+            std::string error;
+            tr.id = dev.createTarget(gfx::TargetDesc{tr.w, tr.h, true, gfx::TargetFormat::RGBA8}, error);
+            if (!tr.id) {
+                SDL_Log("venue tex renderer %s: no target (%s)", t.name.c_str(), error.c_str());
+                tr.w = 0;
+                continue;
+            }
+        }
+        dev.setTarget(tr.id);
+        dev.setViewport(0, 0, tr.w, tr.h);
+        const float clear[4] = {0, 0, 0, 0};
+        dev.clear(clear, true);
+        // The renderer's camera is the world's camera, the one the shots
+        // move (video_03's Cam.cam: the screens hang from it, 406 units
+        // ahead, and fill the view), so the texture is the shot's view of the
+        // member, in the view's proportions, stretched back over the screens
+        // [I: as what hangs from a Cam follows the drawn camera, ScenePose;
+        // the original's band shots: the member framed as the shot frames
+        // it, filling the picture]. GD08_TEXRENDER_OWNCAM=1: the Cam's own
+        // transform and field of view (the members far off, small).
+        static const bool ownCam = SDL_getenv("GD08_TEXRENDER_OWNCAM") != nullptr;
+        gfx::Camera gc = cam0;
+        gc.jitterX = gc.jitterY = 0;
+        if (ownCam) {
+            gc.world = gfx::toMat4(pose.world(cam));
+            gc.yFov = cam->yFov, gc.nearPlane = cam->nearPlane, gc.farPlane = cam->farPlane;
+            gc.ortho = cam->yFov == 0;
+            gc.aspect = float(tr.w) / float(tr.h);
+        }
+        camera_ = gc;
+        viewW_ = tr.w, viewH_ = tr.h;
+        hdr_ = false;
+        envSet_ = false;
+        const scene::Environ* env = t.dir ? dirEnv(*t.dir) : nullptr;
+        // The draw itself, shown or not: the band shots hide the members in
+        // the world (their hide lists) while the screens show them [I: the
+        // data only works that way].
+        if (drawn->as<scene::CharacterObj>()) {
+            if (bandView_->draw(mr, drawn, env, camera_, false, [&](const scene::Environ* e) { selectEnv(mr, e); })) ++texRenderMembers_;
+        } else {
+            drawObject(mr, drawn, env, nullptr, 0);
+        }
+        // The walks' check: the texture's lit pixels, now and then, and only
+        // for the walks and logs (a read stalls the GPU): GD08_QP_VIDEO (the
+        // walk's video venue), GD08_VENUELOG or GD08_TEXRENDER_DUMP set.
+        static const bool probe = SDL_getenv("GD08_QP_VIDEO") || tlog || SDL_getenv("GD08_TEXRENDER_DUMP");
+        if (probe && texRenderFrames_ % 30 == 1)
+            if (SDL_Surface* sf = dev.readTarget(tr.id, 0, 0, tr.w, tr.h)) {
+                int lit = 0;
+                for (int y = 0; y < sf->h; ++y)
+                    for (int x = 0; x < sf->w; ++x) {
+                        Uint8 cr, cg, cb, ca;
+                        SDL_ReadSurfacePixel(sf, x, y, &cr, &cg, &cb, &ca);
+                        lit += std::max({cr, cg, cb}) > 8;
+                    }
+                texRenderPixels_ = lit;
+                texRenderLitSamples_ += lit * 100 > sf->w * sf->h;
+                if (tlog) SDL_Log("venue tex renderer %s: %s, %d of %d pixels lit", t.name.c_str(), name.c_str(), lit, sf->w * sf->h);
+                if (const char* dump = SDL_getenv("GD08_TEXRENDER_DUMP"))
+                    SDL_SaveBMP(sf, (std::string(dump) + "/rndtex_" + std::to_string(texRenderFrames_) + ".bmp").c_str());
+                SDL_DestroySurface(sf);
+            }
+        // The materials naming the output sample the target (flipped: the
+        // target's rows run bottom up).
+        for (const scene::Mat* m : tr.mats) {
+            gfx::ScenePose::MatState& st = pose.matState(m);
+            st.texId = dev.targetTexture(tr.id);
+            st.flipV = true;
+        }
+    }
+    camera_ = cam0;
+    viewW_ = w0, viewH_ = h0;
+    hdr_ = hdr0;
+    envSet_ = false;
+    dev.setTarget(prev);
+    dev.setViewport(vx, vy, vw, vh);
+    mr.setFrame(mrCam0, env0, mw0, mh0, depth0);
 }
 
 void VenueView::drawPostOverrides(gfx::Renderer& r, const scene::CamShot* shot) {

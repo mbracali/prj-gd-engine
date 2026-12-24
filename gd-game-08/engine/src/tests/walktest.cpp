@@ -363,7 +363,12 @@ WalkDriver::WalkDriver(const std::string& scenario) : scenario_(scenario) {
         if (SDL_getenv("GD08_QP_VIDEO")) check("rb_qp_video_venue");
         wait(6000), check("tshot:qp_song");
         if (SDL_getenv("GD08_WALK_SHOTS"))
-            for (int i = 1; i <= 8; ++i) wait(4000), check(("tshot:qp_song_" + std::to_string(i)).c_str());
+            // GD08_WALK_QPSHOTS=<n>: n frames instead of 8 (a longer sample).
+            for (int i = 1, n = SDL_getenv("GD08_WALK_QPSHOTS") ? std::max(1, std::atoi(SDL_getenv("GD08_WALK_QPSHOTS"))) : 8; i <= n; ++i)
+                wait(4000), check(("tshot:qp_song_" + std::to_string(i)).c_str());
+        // C25: the band seen in a music-video venue (video_03 films the
+        // members through a TexRenderer onto screens: its texture lit).
+        if (SDL_getenv("GD08_QP_VIDEO")) check("rb_qp_video_band");
         expect_ = {"splash_screen", "first_time_autoload_screen", "main_screen", "gamepads_screen", "main_screen", "options_screen",
                    "enhanced_options_screen", "options_screen", "main_screen", "main_quickplay_screen", "song_select_screen",
                    "custom_songs_screen", "song_select_screen", "qp_seldiff_screen"};
@@ -8097,6 +8102,16 @@ void WalkDriver::runCheck(ui::UiManager& ui, const Step& s, double nowMs) {
         for (const std::string& v : venues::videoNames()) n += ui.host().gameCounter(0, "venue_loaded:" + v);
         std::printf("  expected: a music-video venue loaded; measured %d\n", n);
         return n == 1 ? pass() : fail("no music-video venue loaded for the song");
+    }
+    if (s.screen == "rb_qp_video_band") {
+        const int renderers = ui.host().gameCounter(0, "venue_texrenderers"), lit = ui.host().gameCounter(0, "venue_texrender_lit");
+        const int meshes = ui.host().gameCounter(0, "band_meshes");
+        std::printf("  expected: the band seen; member tex renderers %d, samples with the member's texture over 1%% lit %d, band meshes this frame %d\n",
+                    renderers, lit, meshes);
+        if (renderers > 0 && lit < 3) return fail("the members' screen texture stayed dark (" + std::to_string(lit) + " lit samples)");
+        // Without one the members draw in the world (video_01 / _02 / _04): this
+        // frame's shot may frame no one (a crowd shot), so the count is information.
+        return pass();
     }
     if (s.screen.rfind("counter:", 0) == 0) {
         const std::string rest = s.screen.substr(8);

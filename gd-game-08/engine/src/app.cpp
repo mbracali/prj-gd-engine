@@ -3502,6 +3502,9 @@ int App::gameCounter(int player, const std::string& key) const {
     }
     if (key == "crowd_drawn") return venueView_ ? venueView_->crowdView().charactersDrawn() : 0;
     if (key == "band_meshes") return venueView_ ? venueView_->bandView().meshesDrawn() : 0;
+    // C25: the venue's TexRenderers drawing a member (video_03's screens) and their lit samples.
+    if (key == "venue_texrenderers") return venueView_ ? venueView_->texRenderers() : 0;
+    if (key == "venue_texrender_lit") return venueView_ ? venueView_->texRenderLitSamples() : 0;
     if (key == "score") return player_ ? player_->score() : 0;
     if (key == "part_vocals") return parts_[0] == "vocals" ? 1 : 0;
     if (key == "rb_track_frames") return rbTrackFrames_;
