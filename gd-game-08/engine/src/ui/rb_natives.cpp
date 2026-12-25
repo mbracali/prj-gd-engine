@@ -1117,8 +1117,7 @@ void installRbNatives(UiManager& ui, Interp& in, std::vector<std::unique_ptr<Scr
     // material at tier 6; config/band.dta song_groupings rank: seven tiers,
     // generic_tier1 2 3 4 6 8 9 = Warmup .. Impossible) [C data]. The rank
     // values where each tier starts are not in the data: the published RB2
-    // ones [I]; num_rank_tiers 6 so the card's five buttons are the ones lit
-    // [I: the card has diff_<part>1..5 only].
+    // ones [I]; num_rank_tiers: see below.
     // C17: the tiers by count, as SongMgr cuts them (RB 0x82434020, see
     // RbSongProvider::tierTops above) [C]: the instrument's ranked disc
     // songs (not tutorials, not unlockable) sorted by rank and cut into
@@ -1172,7 +1171,15 @@ void installRbNatives(UiManager& ui, Interp& in, std::vector<std::unique_ptr<Scr
             if (rank <= t[i]) return Value::integer(int(i));
         return Value::integer(t.empty() ? 0 : int(t.size()) - 1);
     });
-    songMgr->on("num_rank_tiers", [](std::vector<Value>&) { return Value::integer(6); });
+    // C29 (GAP-016): the seven tiers of band.dta's song_groupings rank. The
+    // card's loop is {foreach_int $r 1 {- {num_rank_tiers} 1}} with an
+    // exclusive end, so 7 sets diff_<part>1..5; with 6 the 5th button kept
+    // its milo material (a dark-filled pip on every row) [C data].
+    songMgr->on("num_rank_tiers", [&ui](std::vector<Value>&) {
+        const DataNode* g = ui.bootTree() ? ui.bootTree()->find("song_groupings") : nullptr;
+        const DataNode* r = g ? g->find("rank") : nullptr;
+        return Value::integer(r && r->children.size() > 1 ? int(r->children.size()) - 1 : 7);
+    });
     songMgr->on("rank_tier_token", [](std::vector<Value>& a) {
         static const char* kTokens[] = {"generic_tier1", "generic_tier2", "generic_tier3", "generic_tier4",
                                         "generic_tier6", "generic_tier8", "generic_tier9"};

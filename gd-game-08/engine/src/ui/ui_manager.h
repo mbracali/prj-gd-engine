@@ -234,6 +234,7 @@ public:
     Value foreachPlayer(const std::vector<Value>& args);
     // The help bar shows what the current screen's (helpbar ...) says.
     void updateHelpbar();
+    bool panelSetsHelpbarOnFocus(PanelObj* fp) const;  // C29 (GAP-049): its FOCUS_MSG sets the help bar
     // GH2's long cheats (config/long_cheats.dta, CheatsManager 0x8235B5B0):
     // every button pressed, any player; see feedCheats.
     void feedCheats(int button);
@@ -302,6 +303,11 @@ private:
     void updateFx();
     bool fxDeferLoad_ = false, fxUsed_ = false;
     int fxBlackFrame_ = 0;
+    // C29 (GAP-012/013): after a switch under the fx panel's black, the new
+    // screen's panels draw their first (slow: uploads, layout) frames one
+    // more panel a frame, still under the black, and only then fade_in
+    // starts (its flash movie): 0 none, else how many panels draw.
+    int fxWarmStage_ = 0;
     double fxFadedSinceMs_ = -1;
     void routeButton(int button, int player);
     void enterPanel(PanelObj* p);

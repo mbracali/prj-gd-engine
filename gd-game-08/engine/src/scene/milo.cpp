@@ -386,6 +386,50 @@ void useProxyFiles(const GameData& data, const std::string& path, Directory& dir
         sub->clearIndex();
         if (SDL_getenv("GD08_UILOG")) SDL_Log("milo %s: inline %s from %s (%llu objects)", path.c_str(), sub->name.c_str(), file.c_str(), static_cast<unsigned long long>(sub->objects.size()));
     }
+    // C29 (GAP-021): a directory object whose proxy is not stored inline
+    // (RB2's loading.milo: load_icon_0..3, PanelDirs naming
+    // load_icon_guitar / _vox / _drum / _bass.milo, inline 0) holds that
+    // file's directory, loaded with the milo as RB's ObjectDir proxies are
+    // [C data: the records; I: when RB loads them]: the running-guitarist
+    // icon never drew (the directories had no objects). GD08_UIPROXY_LEGACY=1: none.
+    static const bool proxyLegacy = SDL_getenv("GD08_UIPROXY_LEGACY") != nullptr;
+    if (proxyLegacy) return;
+    std::vector<std::pair<std::string, std::unique_ptr<Directory>>> added;
+    for (const auto& o : dir.objects) {
+        const auto* d = o ? o->as<DirObj>() : nullptr;
+        if (!d || d->own || d->objectDir.proxyFile.empty() || d->objectDir.inlineProxy != 0) continue;
+        if (std::any_of(dir.subdirs.begin(), dir.subdirs.end(), [&](const auto& e) { return e.first == o->name; })) continue;
+        const std::string file = findMiloRelative(data, path, d->objectDir.proxyFile);
+        if (!data.exists(miloArkPath(file))) continue;
+        std::unique_ptr<Directory> fresh;
+        try {
+            Milo m(data.read(miloArkPath(file)), miloArkPath(file));
+            fresh = m.releaseRoot();
+        } catch (const std::exception&) {
+            continue;
+        }
+        if (!fresh || fresh->cls != o->cls) continue;
+        fresh->proxyRoot = fresh->name;
+        fresh->parent = &dir;
+        for (auto& ob : fresh->objects) ob->dir = fresh.get();
+        if (const auto* fd = fresh->self ? fresh->self->as<DirObj>() : nullptr)
+            for (const std::string& n : fd->objectDir.subdirs) {
+                const std::string f2 = findMiloRelative(data, file, n);
+                if (!data.exists(miloArkPath(f2))) continue;
+                try {
+                    Milo m2(data.read(miloArkPath(f2)), miloArkPath(f2));
+                    std::unique_ptr<Directory> d2 = m2.releaseRoot();
+                    if (!d2) continue;
+                    d2->parent = fresh.get();
+                    fresh->subdirs.emplace_back(n, std::move(d2));
+                } catch (const std::exception&) {
+                }
+            }
+        if (SDL_getenv("GD08_UILOG")) SDL_Log("milo %s: proxy %s from %s (%llu objects)", path.c_str(), o->name.c_str(), file.c_str(), static_cast<unsigned long long>(fresh->objects.size()));
+        added.emplace_back(o->name, std::move(fresh));
+    }
+    for (auto& e : added) dir.subdirs.push_back(std::move(e));
+    if (!added.empty()) dir.clearIndex();
 }
 }  // namespace
 

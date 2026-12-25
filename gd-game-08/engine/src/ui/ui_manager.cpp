@@ -1012,8 +1012,17 @@ void UiManager::switchScreens() {
         if (ScriptObject* h = interp_.findObject(hb); h && h->handler("update")) callScript(h, "update", {Value::obj(to)});
     route("screen_change", {Value::obj(to), Value::obj(from), Value::integer(back_ ? 1 : 0)});
     // C27: the next screen is in: the fx panel fades back in (see updateFx).
-    if (PanelObj* fx = panel("fx"); fx && fx->loaded && !SDL_getenv("GD08_FXFADE_LEGACY") && fx->getProp(interp_, "in_transition").truthy())
-        callScript(fx, "fade_in");
+    // C29: after the new screen's first frame under the black (fxWarmStage_):
+    // the song list's first frame took ~350 ms (song_select_details_panel
+    // 132, song_select_panel 145, the lower third 44), a 456 ms hole in the
+    // frames that ate the start of fade_in's flash movie (the original's
+    // flashes play smoothly at ~30 fps). GD08_FXWARM_LEGACY=1: at once.
+    if (PanelObj* fx = panel("fx"); fx && fx->loaded && !SDL_getenv("GD08_FXFADE_LEGACY") && fx->getProp(interp_, "in_transition").truthy()) {
+        if (!headless_ && !SDL_getenv("GD08_FXWARM_LEGACY") && fx->view && fx->view->frame("fade.mnm") <= 0.01f && !to->panels().empty())
+            fxWarmStage_ = 1;
+        else
+            callScript(fx, "fade_in");
+    }
     if (animIn) {
         // RB's screen is Entering while one of its panels' block_transition
         // enter triggers blocks (PanelDir 0x8225FEE0, UITrigger 0x82262918) [C].
@@ -1564,7 +1573,10 @@ bool UiManager::openCustomSongs() {
 bool UiManager::gamepadsButton(float& x0, float& y0, float& x1, float& y1) const {
     if (splash_ >= 0 || !onMainMenu()) return false;
     // C15: in the middle of RB2's help bar (its BACK / CONFIRM are at the ends).
-    x0 = 520, y0 = 653, x1 = 760, y1 = 689;
+    // C29 (GAP-009): on the help bar's text row (BACK / CONFIRM at y ~701),
+    // under its grey rule (y ~685) instead of over it: the original draws
+    // nothing in the middle of that row on the main menu and its sub-menus.
+    x0 = 540, y0 = 689, x1 = 740, y1 = 714;
     return true;
 }
 
@@ -1607,7 +1619,11 @@ bool UiManager::customSongsHint(float& x0, float& y0, float& x1, float& y1) cons
     if (splash_ >= 0 || phase_ != Phase::Idle || !pending_.empty()) return false;
     if (!onQuickplaySongList()) return false;
     // C15: above RB2's help bar (its BACK is at the bottom left).
-    x0 = 52, y0 = 600, x1 = 330, y1 = 640;
+    // C29 (GAP-009): it covered the song card's BASS row (y ~620..650). Now
+    // the help bar's empty slot: the upper text row (CHANGE SORTING / NEXT
+    // CATEGORY, centre y ~647) left of CHANGE SORTING (x 568..), above BACK
+    // (y ~673, x 100..175), which the original shows alone there.
+    x0 = 70, y0 = 634, x1 = 300, y1 = 659;
     return true;
 }
 
@@ -1807,7 +1823,26 @@ void UiManager::routeButton(int button, int player) {
     }
     if (s != current_ || !pending_.empty()) return;
     const std::string before = fp->focus;
-    if (fp->buttonDown(button, player) && fp->focus != before && s->handler("helpbar")) updateHelpbar();
+    if (fp->buttonDown(button, player) && fp->focus != before && s->handler("helpbar") && !panelSetsHelpbarOnFocus(fp)) updateHelpbar();
+}
+
+// C29 (GAP-049): a panel whose FOCUS_MSG sets the help bar itself
+// (options_console.dta: {$this update_helpbar $new_focus}, BACK / TOGGLE
+// OPTION) keeps it: the screen's (helpbar ...) (CANCEL / CONFIRM SETTING)
+// applied after it on every focus move, so the original's BACK / TOGGLE
+// OPTION showed only until the first one. GD08_HBFOCUS_LEGACY=1: as before.
+bool UiManager::panelSetsHelpbarOnFocus(PanelObj* fp) const {
+    static const bool legacy = SDL_getenv("GD08_HBFOCUS_LEGACY") != nullptr;
+    if (legacy || !fp) return false;
+    const DataNode* h = fp->handler("component_focus");  // FOCUS_MSG
+    if (!h) return false;
+    std::function<bool(const DataNode&)> mentions = [&](const DataNode& n) {
+        if (n.isText() && n.s.find("helpbar") != std::string::npos) return true;
+        for (const DataNode& c : n.children)
+            if (mentions(c)) return true;
+        return false;
+    };
+    return mentions(*h);
 }
 
 bool UiManager::textEntryFocused() const {
@@ -1954,6 +1989,12 @@ void UiManager::draw() {
         drawSplash();
     } else {
         drawPanels(current_, phase_ == Phase::Out);
+        if (fxWarmStage_ > 0) {
+            // C29: the new screen's first frame (its slow one) went under the
+            // black; the fade in starts on the next.
+            fxWarmStage_ = 0;
+            if (fx && fx->getProp(interp_, "in_transition").truthy()) callScript(fx, "fade_in");
+        }
         // Rock Band 2's help bar over every screen that has a config (updateHelpbar).
         if (PanelObj* hb = panel("helpbar"); hb && hb->loaded && !(current_ && current_->hasPanel(hb)))
             if (bool slots = false; rb2Helpbar(*this, nullptr, &slots) && slots) hb->draw();

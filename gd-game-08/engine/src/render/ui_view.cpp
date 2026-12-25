@@ -1344,6 +1344,30 @@ void UiView::draw(MaterialRenderer& r) {
     for (const auto& o : root.objects)
         if (!held.count(o->name) && (drawOf(o.get()) || o->as<scene::Text>())) roots.push_back(o.get());
     gfx::sortDraws(roots);
+    // C29 (GAP-004): a screen overlay of the panel (a root mesh of its draw
+    // order whose textured material neither tests nor writes the depth and
+    // blends by its alpha: splash.milo's vinette.mesh) draws over that
+    // order's other drawables. The title's vignette went first, under the
+    // art: its edges 3x the original's (left 22 against 7) and PRESS START
+    // bright white (p97 239 against 135) [I: measured; RB's draw order is
+    // not read]. GD08_OVERLAY_LEGACY=1: as sorted.
+    static const bool overlayLegacy = SDL_getenv("GD08_OVERLAY_LEGACY") != nullptr;
+    if (!overlayLegacy) {
+        auto overlay = [&](const scene::Object* o) {
+            const auto* m = o->as<scene::Mesh>();
+            if (!m || m->faces.empty()) return false;
+            const scene::Mat* mat = findMat(*m, m->mat);
+            const bool ov = mat && mat->zMode == 0 && !mat->alphaWrite && mat->blend == 3 && !mat->diffuseTex.empty();
+            return ov;
+        };
+        for (size_t i = 0; i < roots.size();) {
+            size_t j = i;
+            const float ord = drawOf(roots[i]) ? drawOf(roots[i])->order : 0.0f;
+            while (j < roots.size() && (drawOf(roots[j]) ? drawOf(roots[j])->order : 0.0f) == ord) ++j;
+            std::stable_partition(roots.begin() + long(i), roots.begin() + long(j), [&](const scene::Object* o) { return !overlay(o); });
+            i = j;
+        }
+    }
     const size_t firstHit = hits_.size();
     for (const scene::Object* o : roots) drawObject(r, *o, 0);
     if (rendered_.texture.id) {
@@ -1523,9 +1547,12 @@ void UiView::drawObject(MaterialRenderer& r, const scene::Object& o, int depth) 
                 // The icons' middle (load_icon_*) and the word's place.
                 float mid[3] = {0, 0, 0};
                 int n = 0;
-                for (const auto& [d, m] : {std::pair{"load_icon_guitar", "guitar.mesh"}, std::pair{"load_icon_vox", "vox.mesh"},
-                                           std::pair{"load_icon_drum", "drummer.mesh"}, std::pair{"load_icon_bass", "bass.mesh"}})
-                    if (const scene::Object* o = findIn(d, m)) {
+                // C29 (GAP-021): RB2's icons are load_icon_0..3 (the proxied
+                // load_icon_guitar / _vox / _drum / _bass.milo, loaded by
+                // useProxyFiles); the RB1-era names found none, so the word
+                // stayed in the far light (p97 ~30 against the original's ~200).
+                for (int i = 0; i < 4; ++i)
+                    if (const scene::Object* o = l->dir->resolve("load_icon_" + std::to_string(i)); o && o->as<scene::DirObj>()) {
                         const scene::Xfm w = pose_.world(o);
                         for (int k = 0; k < 3; ++k) mid[k] += w.pos[size_t(k)];
                         ++n;
@@ -1650,7 +1677,7 @@ void UiView::drawObject(MaterialRenderer& r, const scene::Object& o, int depth) 
 // resource/highlight.milo, its Draw showing flag].
 void UiView::drawHighlight(MaterialRenderer& r, const scene::Object& o) {
     const scene::Object* target = nullptr;
-    std::string focus = focus_;
+    std::string focus = highlightFocus_.empty() ? focus_ : highlightFocus_;
     if (auto sd = scopeDirs_.find(o.dir); sd != scopeDirs_.end()) {
         auto f = scopeFocus_.find(sd->second);
         focus = f != scopeFocus_.end() ? f->second : std::string();
@@ -2250,7 +2277,20 @@ void UiView::drawList(MaterialRenderer& r, const scene::Object& o) {
     // from `first`, moved to keep the selected row in view (RB's song list:
     // display_num 7 of 60-odd rows; it only ever drew the first 7 and the
     // highlight left the list) [I: the window moves by the rows it must].
-    if (int(s.rows.size()) > shown) {
+    if (list->windowOn && list->maxSlot >= 0 && list->maxSlot < shown && int(s.rows.size()) > shown) {
+        // C29: the list's scroll window (scene::UIList::maxSlot): the
+        // selected row moves down to slot maxSlot and up to slot minSlot,
+        // the list scrolls past them; going down it scrolls on to the end
+        // (the last row stays in slot maxSlot, blank slots below it, as the
+        // original's song list) [I: the original's captures].
+        const int maxSlot = list->maxSlot;
+        const int minSlot = std::clamp(int(list->minSlot), 0, maxSlot);
+        if (s.selected >= 0) {
+            if (s.selected - s.first > maxSlot) s.first = s.selected - maxSlot;
+            if (s.selected - s.first < minSlot) s.first = s.selected - minSlot;
+        }
+        s.first = std::clamp(s.first, 0, std::max(0, int(s.rows.size()) - 1 - maxSlot));
+    } else if (int(s.rows.size()) > shown) {
         if (s.selected >= 0 && s.selected < s.first) s.first = s.selected;
         if (s.selected >= s.first + shown) s.first = s.selected - shown + 1;
         s.first = std::clamp(s.first, 0, int(s.rows.size()) - shown);

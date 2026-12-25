@@ -46,6 +46,7 @@
 #include "scene/world_objects.h"
 #include "script/tasks.h"
 #include "ui/ui_manager.h"
+#include "ui/natives.h"
 #include "ui/ui_objects.h"
 
 namespace ui {
@@ -136,11 +137,13 @@ public:
     void poll(double dtMs) override {
         PanelObj::poll(dtMs);
         updateItem(false);
+        stepBack();
     }
 
     void draw() override {
         if (!view || !showing) return;
         updateItem(false);
+        stepBack();
         // The sub-panels drawn from this milo: their group shows while they are up.
         PanelObj* fp = ui.focusPanel();
         bool subFocus = false, subUp = false;
@@ -169,9 +172,19 @@ public:
         }
         if (const auto* g = view->find(name() + ".grp") ? view->find(name() + ".grp")->as<scene::Group>() : nullptr)
             for (const std::string& b : g->objects)
-                if (view->find(b) && view->find(b)->as<scene::BandButton>()) view->setShowing(b, !covered || b == opened);
+                // C29: the item just closed (Back: pop_focus empties the
+                // stack a frame before its sub-panel leaves) stays: its
+                // header vanished for one frame.
+                if (view->find(b) && view->find(b)->as<scene::BandButton>()) view->setShowing(b, !covered || b == opened || (opened.empty() && b == lastItem_));
         // The focus the view shows (BandHighlight, the buttons' focus
         // colour): the UI's focus panel's, a sub-panel's when it holds it.
+        // C29 (GAP-007): main.milo's BandHighlight stays on the opened main
+        // item while a sub-menu holds the focus (the original: the grey bar
+        // around the QUICKPLAY header, its end piece at the word's end); it
+        // followed the sub-menu's focus (SOLO QUICKPLAY), 22 px lower, its
+        // end piece at that word's end. GD08_MAINHL_LEGACY=1: as before.
+        static const bool hlLegacy = SDL_getenv("GD08_MAINHL_LEGACY") != nullptr;
+        view->setHighlightFocus(subFocus && !hlLegacy ? (opened.empty() ? focus : opened) : std::string());
         if (subFocus) {
             fp->applyStates();
         } else {
@@ -199,7 +212,12 @@ private:
     // +462 ms and is whole by +562, the second shows at +562 and is whole
     // by +661: ~0.1 s apart) [I: measured, the original's BandButton enter
     // is not read]. GD08_UNFOLD_LEGACY=1: none, as before.
-    static constexpr double kUnfoldDelayMs = 350, kUnfoldStaggerMs = 100, kUnfoldMs = 400;
+    // C29 (GAP-011): measured again against main_to_quickplay_to_list (a at
+    // 915 ms, +110 ms input latency): the original's rows turn orange at
+    // +471 / +561 / +650..728 / ~+750; ours with a 350 ms delay at +602 /
+    // +697 / +802 (the delay counts from the sub-panel's first frame up,
+    // ~130 ms after the press here).
+    static constexpr double kUnfoldDelayMs = 220, kUnfoldStaggerMs = 100, kUnfoldMs = 400;
     std::map<const PanelObj*, double> unfoldStart_;
     void unfold(PanelObj& p) {
         static const bool legacy = SDL_getenv("GD08_UNFOLD_LEGACY") != nullptr;
@@ -231,6 +249,69 @@ private:
             view->setEnterFrame(bars[k].second, float(std::clamp(t, 0.0, 1.0)) * end);
         }
     }
+    // C29 (GAP-010): Back from a sub-menu (pop_focus). Played backwards at
+    // the forward rate, <item>_in.grp's camera first held still ~0.4 s
+    // (camshot_<item>.shot's last blend, 25 frames with ease 5, barely moves
+    // at its end) and the tiger was back at ~+0.55 s; the original's camera
+    // moves at once (main_options_back, b at 9547 ms: the OPTIONS header
+    // leaves its place from +222 ms and is gone by +305, the tiger is back
+    // by +455). The back move mirrors the forward one in time: after t it
+    // has covered the share of the way back that the forward move covers
+    // after t (the camera's distance along the shot), the group's other
+    // anims (griffin, tiger brows) at the same frame [I: measured; the
+    // original's MainPanel is not read]. GD08_MAINBACK_LEGACY=1: as before.
+    struct Back {
+        bool active = false;
+        double startMs = 0;
+        float from = 0;
+        std::vector<float> share;  // the camera's share of the way at frame k / 4
+    } back_;
+    bool startBack() {
+        const auto* cs = dynamic_cast<const scene::CamShot*>(view->find("camshot_" + item_ + ".shot"));
+        const float end = view->endFrame(group());
+        const float from = view->frame(group());
+        if (!cs || cs->keyframes.empty() || end <= 0 || from <= 0) return false;
+        const ViewShotScene sc(*view);
+        const gfx::Vec3 p0 = CameraDirector::evaluate(sc, *cs, 0).position();
+        const gfx::Vec3 p1 = CameraDirector::evaluate(sc, *cs, end).position();
+        const float total = std::sqrt((p1.x - p0.x) * (p1.x - p0.x) + (p1.y - p0.y) * (p1.y - p0.y) + (p1.z - p0.z) * (p1.z - p0.z));
+        if (total < 1e-3f) return false;
+        back_.share.clear();
+        float best = 0;
+        for (int k = 0; k <= int(end * 4); ++k) {
+            const gfx::Vec3 p = CameraDirector::evaluate(sc, *cs, float(k) / 4).position();
+            const float d = std::sqrt((p.x - p0.x) * (p.x - p0.x) + (p.y - p0.y) * (p.y - p0.y) + (p.z - p0.z) * (p.z - p0.z)) / total;
+            best = std::max(best, std::min(d, 1.0f));  // kept monotonic
+            back_.share.push_back(best);
+        }
+        back_.active = true, back_.startMs = ui.nowMs(), back_.from = from;
+        stepBack();
+        return true;
+    }
+    float shareAt(float frame) const {
+        const float x = std::clamp(frame * 4, 0.0f, float(back_.share.size() - 1));
+        const size_t i = size_t(x);
+        const float f = x - float(i);
+        return i + 1 < back_.share.size() ? back_.share[i] * (1 - f) + back_.share[i + 1] * f : back_.share.back();
+    }
+    void stepBack() {
+        if (!back_.active || !view) return;
+        // 0.92: the tiger back ~40 ms earlier than the original's otherwise.
+        const float elapsed = float((ui.nowMs() - back_.startMs) / 1000.0) * camFps() * 0.92f;
+        const float end = float(back_.share.size() - 1) / 4;
+        // Where the camera stands: from's share, less the forward share after `elapsed`.
+        const float want = shareAt(back_.from) * (1 - shareAt(elapsed));
+        float frame = 0;
+        if (elapsed < end && want > 0) {
+            size_t i = 0;
+            while (i + 1 < back_.share.size() && back_.share[i + 1] < want) ++i;
+            const float a = back_.share[i], b = i + 1 < back_.share.size() ? back_.share[i + 1] : a;
+            frame = (float(i) + (b > a ? (want - a) / (b - a) : 0)) / 4;
+        } else {
+            back_.active = false;
+        }
+        ui.animate(this, group(), frame, frame, 0, kTaskUISeconds);
+    }
     std::string group() const { return item_ + "_in.grp"; }
     // main.dta's BUTTON_DOWN_MSG swallows presses while 15 or more frames of
     // the camera move are left. C15: the move now lasts (camshot_<item>.shot,
@@ -260,8 +341,11 @@ private:
         const float end = view->endFrame(group());
         const float to = in ? end : 0.0f;
         if (SDL_getenv("GD08_UILOG")) SDL_Log("ui: main_panel frames %s (%s, frame %.0f of %.0f)", item_.c_str(), group().c_str(), to, end);
+        back_.active = false;
         if (snap || !sameItem) {
             ui.animate(this, group(), to, to, 0, kTaskUISeconds);
+        } else if (!in && !SDL_getenv("GD08_MAINBACK_LEGACY") && startBack()) {
+            // C29 (GAP-010): see startBack.
         } else {
             const float from = view->frame(group());
             ui.animate(this, group(), from, to, std::fabs(to - from) / camFps(), kTaskUISeconds);
@@ -292,10 +376,47 @@ public:
     }
 };
 
+// C29 (GAP-021): RB2's loading panel (ui/gen/loading.dta over loading.milo):
+// its band icons load_icon_0..3 (PanelDirs proxying load_icon_guitar /
+// _vox / _drum / _bass.milo) stand for the users' slots; the original
+// shows the icon of each slot's user only (one guitarist: the running
+// guitarist alone, x ~590..680) [I: measured; the LoadingPanel code is not
+// read]. A slot's user's instrument picks the directory proxying its icon.
+class Rb2LoadingPanel : public PanelObj {
+public:
+    using PanelObj::PanelObj;
+    void enter() override {
+        PanelObj::enter();
+        showIcons();
+    }
+    void draw() override {
+        showIcons();
+        PanelObj::draw();
+    }
+
+private:
+    void showIcons() {
+        if (!view || SDL_getenv("GD08_LOADICONS_ALL")) return;
+        static const std::map<std::string, int> kDir = {{"guitar", 0}, {"vocals", 1}, {"drum", 2}, {"bass", 3}};
+        bool show[4] = {false, false, false, false};
+        const Session& s = ui.session();
+        for (int slot = 0; slot < 4; ++slot) {
+            const int p = s.playerInSlot(slot);
+            if (p < 0 || !s.joined(p)) continue;
+            const Value cfg = ui.interp().send("game", "get_player_config", {Value::integer(p)}, false);
+            const Value track = cfg.type == Value::Type::Object && cfg.object ? ui.interp().send(cfg.object, "get_track_sym", {}, false) : Value();
+            const auto it = kDir.find(track.str());
+            show[it != kDir.end() ? it->second : slot] = true;
+        }
+        for (int i = 0; i < 4; ++i) view->setShowing("load_icon_" + std::to_string(i), show[i]);
+    }
+};
+
 }  // namespace
 
 std::unique_ptr<ScriptObject> makeRb2MainPanel(UiManager& ui, const std::string& cls, const std::string& name) {
     if (cls == "UIPanel" && name == "song_select_details_panel") return std::make_unique<SongSelectDetailsPanel>(ui, name, cls);
+    if (cls == "UIPanel" && name == "loading_panel") return std::make_unique<Rb2LoadingPanel>(ui, name, cls);
     if (cls != "MainPanel") return nullptr;
     return std::make_unique<MainPanelObj>(ui, name, cls);
 }

@@ -194,10 +194,16 @@ void readUIList(Rd& r, UIList& o) {
         r.b();
         r.b();
         o.autoScrollPause = r.i32();
-        r.b();
+        // C29: the scroll window [I: from the data and the original's song
+        // list]. song_select.milo's song.lst (display_num 12) has 1, 6, 100,
+        // 1.0 here; the original's song list highlight moves down to the 7th
+        // slot (index 6) and then the list scrolls, and going up it stays in
+        // the 2nd slot (index 1) until the top (gd08_song_list.md). Lists
+        // with the flag off (most) have -1 / 2.0.
+        o.windowOn = r.b();
+        o.maxSlot = r.i32();
         r.i32();
-        r.i32();
-        r.f();
+        o.minSlot = r.f();
         return;
     }
     checkVersion(o.version, "UIList", 9, 9);

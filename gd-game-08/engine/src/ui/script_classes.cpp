@@ -1103,7 +1103,7 @@ bool PanelObj::mouse(float x, float y, bool click) {
             if (scopeFocus[slotScope] != name) setScopeFocus(slotScope, name, true), ui.updateHelpbar();
         } else if (focus != name) {
             setFocus(name, true);
-            ui.updateHelpbar();
+            if (!ui.panelSetsHelpbarOnFocus(this)) ui.updateHelpbar();  // C29 (GAP-049)
         }
         if (click) press(kPad_X);
         return true;

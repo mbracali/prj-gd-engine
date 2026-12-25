@@ -299,6 +299,13 @@ private:
                 if (!tl || !il) continue;
                 const uint32_t h = tl->style.alignment & 0xF;
                 const float d = il->style.textSize * kIconGap;
+                // C29 (GAP-018): view_modify's text (CHANGE SORTING, CHANGE
+                // CAMERA ANGLE) stands where the data puts it, already right
+                // of its stick icon: shifted it sat 38 px off (text x 636
+                // against the original's 598; unshifted 599..726, the
+                // original 598..726). GD08_HBGAP_LEGACY=1: shifted.
+                static const bool gapLegacy = SDL_getenv("GD08_HBGAP_LEGACY") != nullptr;
+                if (!gapLegacy && s == "view_modify") continue;
                 scene::Xfm x = view->pose().local(text);
                 if (h == 4) x.pos[0] -= d;
                 else if (h == 1) x.pos[0] += d;

@@ -2,6 +2,8 @@
 // Guitar Dream Engine, https://github.com/mbracali/prj-gd-engine. See LICENSE and LICENSE-ADDITIONAL-TERMS.md.
 #include "render/text_layout.h"
 
+#include <SDL3/SDL.h>
+
 #include <algorithm>
 #include <cmath>
 #include <cstdio>
@@ -98,7 +100,12 @@ size_t parseTag(const std::string& text, size_t p, RunStyle& s, const TextStyle&
         return true;
     };
     if (starts("sup")) {
-        s.size = open ? base.size * 0.7f : base.size;
+        // C29 (GAP-048): RB2's superscript is 0.4 of the size, measured on the
+        // audio options' DOLBY<sup>(R)</sup>: the (R) 14 x 14 px, top y 236,
+        // DIGITAL from x 655 (0.7: 23 x 23, top 240, DIGITAL at 664; 0.4: 13,
+        // top 236, 655) [I]. GD08_SUP_LEGACY=1: 0.7.
+        static const float kSup = SDL_getenv("GD08_SUP_LEGACY") ? 0.7f : 0.4f;
+        s.size = open ? base.size * kSup : base.size;
         q += 3;
     } else if (starts("it")) {
         s.italics = open ? 0.1f : 0.0f;

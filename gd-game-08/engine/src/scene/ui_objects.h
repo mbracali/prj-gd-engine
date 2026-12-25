@@ -107,6 +107,11 @@ public:
     // RB rev 9:
     int32_t gridSpan = 0, speed = 0, numData = 0, autoScrollPause = 0;
     bool scrollPastMinDisplay = false, scrollPastMaxDisplay = false;
+    // RB2 rev 14 (C29): a scroll window: the selected row stays between
+    // slot minSlot and slot maxSlot of the shown rows (maxSlot -1: none).
+    bool windowOn = false;
+    int32_t maxSlot = -1;
+    float minSlot = 0;
 };
 
 // CheckBox v0 (PreLoad @ 0x82140D10, PostLoad @ 0x821408C0): UIComponent;

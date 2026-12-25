@@ -101,6 +101,10 @@ public:
     std::string text(const scene::Object* o) const;
     // The focused component (a button draws focus_color and focus_scale).
     void setFocus(const std::string& component) { focus_ = component; }
+    // C29: the BandHighlight's component when it is not the focus (RB2's main
+    // menu: a sub-menu holds the focus, main.milo's highlight stays on the
+    // opened main item); empty: the focus.
+    void setHighlightFocus(const std::string& component) { highlightFocus_ = component; }
     // The panel holds the UI's focus (RB's BandHighlight: normal, else disabled).
     void setUiFocus(bool on) { uiFocus_ = on; }
 
@@ -384,6 +388,7 @@ private:
     std::map<std::string, std::string> overrides_;
     std::map<std::string, float> wrapWidths_;  // set_wrap_width
     std::string focus_;
+    std::string highlightFocus_;  // C29
     bool uiFocus_ = true;
     std::map<std::string, scene::UiState> states_;
     std::map<std::string, bool> checks_;

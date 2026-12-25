@@ -689,7 +689,8 @@ void installRb2SongSelect(UiManager& ui, Interp& in, std::vector<std::unique_ptr
     // is_ready, get_char ...); the leader is player 0 [I].
     class UserMgrObj : public ScriptObject {
     public:
-        UserMgrObj() : ScriptObject("user_mgr", "UserMgr") {}
+        explicit UserMgrObj(UiManager& ui) : ScriptObject("user_mgr", "UserMgr"), ui_(ui) {}
+        UiManager& ui_;
         bool handleNative(Interp& in, const std::string& msg, std::vector<Value>& args, Value& r) override {
             if (msg == "get_band_user" || msg == "get_user") {
                 const int n = std::clamp(argInt(args, 0, 0), 0, 3);
@@ -698,6 +699,15 @@ void installRb2SongSelect(UiManager& ui, Interp& in, std::vector<std::unique_ptr
             // C26: four users (loading.dta), a slot's user (endgame) [I].
             if (msg == "get_max_users") return r = Value::integer(4), true;
             if (msg == "get_user_from_slot") {
+                // C29 (GAP-021): an empty slot has no user (loading.dta reads
+                // {if_else $user {$user get_track_sym} none}: solo quickplay
+                // flipped load_icon_1..3 as second guitarists).
+                // GD08_SLOTUSER_LEGACY=1: player n for slot n.
+                if (!SDL_getenv("GD08_SLOTUSER_LEGACY")) {
+                    const Session& s = ui_.session();
+                    const int pl = s.playerInSlot(argInt(args, 0, 0));
+                    if (pl < 0 || !s.joined(pl)) return r = Value::integer(0), true;
+                }
                 const Value p = in.send("gamecfg", "get_player_num_from_slot_num", {Value::integer(argInt(args, 0, 0))});
                 return r = in.send("game", "get_player_config", {Value::integer(std::clamp(p.integerValue(), 0, 3))}), true;
             }
@@ -711,7 +721,7 @@ void installRb2SongSelect(UiManager& ui, Interp& in, std::vector<std::unique_ptr
         }
     };
     if (!in.findObject("user_mgr")) {
-        auto u = std::make_unique<UserMgrObj>();
+        auto u = std::make_unique<UserMgrObj>(ui);
         in.registerObject(u.get());
         owned.push_back(std::move(u));
     }
