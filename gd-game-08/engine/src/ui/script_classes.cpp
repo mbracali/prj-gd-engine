@@ -266,6 +266,11 @@ bool ComponentObj::handleNative(Interp& in, const std::string& msg, std::vector<
         for (const gfx::UiView::Trigger& t : panel->view->triggersOf(name())) panel->ui.animateTrigger(panel, t);
         return r = Value::integer(0), true;
     }
+    // C31: a PlayerDiffIcon's set num_players / diff (gfx::UiView::drawPlayerDiff).
+    if (msg == "set" && object && object->cls == "PlayerDiffIcon" && panel->view && args.size() >= 2) {
+        panel->view->setPlayerDiff(name(), args[0].str(), args[1].isNumber() ? int(args[1].number()) : 0);
+        return r = Value::integer(0), true;
+    }
     if (msg == "trigger" || msg == "select" || msg == "practice_reset" || msg == "sort_draws" || (msg == "set_colors" && !(args.size() == 1 && dynamic_cast<ListProvider*>(args[0].object))) || (msg == "reset" && (!object || object->cls != "BandList"))) {
         panel->ui.logOnce("STUB-quiet " + name() + " " + msg);
         return r = Value::integer(0), true;

@@ -982,7 +982,7 @@ bool isHudDirClass(const std::string& cls) {
 
 bool isDirClass(const std::string& cls) {
     return cls == "ObjectDir" || cls == "RndDir" || cls == "PanelDir" || cls == "GHTrackDir" || cls == "TrackDir" || cls == "GemTrackDir" || cls == "WorldDir" ||
-           cls == "WorldInstance" || isHudDirClass(cls);
+           cls == "WorldInstance" || cls == "WorldMapDir" || isHudDirClass(cls);
 }
 
 std::unique_ptr<DirObj> decodeDir(const std::string& cls, const std::string& name, const Bytes& stream, size_t start,
@@ -1055,7 +1055,8 @@ std::unique_ptr<DirObj> decodeDir(const std::string& cls, const std::string& nam
         d->hasWorld = true;
     }
     if (isHudDirClass(cls)) hudPre(in, *d, own);
-    if (cls == "GHTrackDir" || cls == "TrackDir" || cls == "GemTrackDir" || cls == "PanelDir" || cls == "WorldDir") {
+    if (cls == "WorldMapDir") expectVersion(d->version, 2, "WorldMapDir");  // then PanelDir's chain [C data]
+    if (cls == "GHTrackDir" || cls == "TrackDir" || cls == "GemTrackDir" || cls == "PanelDir" || cls == "WorldDir" || cls == "WorldMapDir") {
         const uint32_t pv = cls == "PanelDir" ? d->version : in.u32();
         if (pv != 7) expectVersion(pv, kPanelDirRev, "PanelDir");
         d->panelRev = pv;
@@ -1075,6 +1076,17 @@ std::unique_ptr<DirObj> decodeDir(const std::string& cls, const std::string& nam
     if (cls == "GHTrackDir" || cls == "TrackDir" || cls == "GemTrackDir") trackDirPost(in, *d);
     else if (cls == "PanelDir") panelDirPost(in, *d);
     else if (cls == "WorldDir") worldDirPost(in, *d);
+    else if (cls == "WorldMapDir") {
+        panelDirPost(in, *d);
+        if (own) {
+            in.f();
+            d->worldMapPostProc = in.str();
+            for (int i = 0; i < 4; ++i) in.f();
+            in.u8();
+            in.u32();
+        }
+        d->hasWorldMap = true;
+    }
     else if (cls == "RndDir" || cls == "WorldInstance" || isHudDirClass(cls)) rndDirPost(in, *d);
     else objectDirPost(in, *d);
     end = in.pos();

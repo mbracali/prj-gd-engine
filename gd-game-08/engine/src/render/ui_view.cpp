@@ -757,6 +757,9 @@ scene::Object* UiView::find(const std::string& name) const {
 
 std::string UiView::postProcName() const {
     if (!milo_ || !milo_->root().self) return {};
+    // C31: the WorldMapDir's own PostProc (tour_world_map.milo: FroFilm_worldmap01.pp).
+    if (const auto* own = milo_->root().self->as<scene::DirObj>(); own && own->hasWorldMap && !own->worldMapPostProc.empty() && !SDL_getenv("GD08_WORLDMAP_PP_OFF"))
+        return own->worldMapPostProc;
     const scene::ObjectHeader& h = milo_->root().self->header;
     if (!h.hasProps) return {};
     // The property array: key, value (main.milo: postprocess, shell_main_menu.pp), or (key value) pairs.
@@ -1662,6 +1665,48 @@ void UiView::drawObject(MaterialRenderer& r, const scene::Object& o, int depth) 
         return;
     }
     if (o.as<scene::UIPicture>() || o.as<scene::CheckBox>() || o.as<scene::BandSlider>()) return drawStyleMeshes(r, o);
+    if (o.as<scene::PlayerDiffIcon>()) return drawPlayerDiff(r, o);
+}
+
+// C31 (GAP-040): RB2's PlayerDiffIcon (the band hub's bottom bar: "E" and
+// four member icons, reference 19) [C data: ui_objects.dta's type: the
+// resource (resource/challenge_diff_icons.milo), player_meshes 01..04.mesh,
+// player_mat player.mat for the band's members, no_player_mat
+// player_none.mat for the rest, diff_labels easy / medium / hard /
+// expert.lbl, the one of {set diff <d>} shown; the scripts' {set
+// num_players} {set diff} (tour.dta update_header)]. The resource's own
+// transforms under the component; its other pieces (challenge_bg.mesh,
+// players.lbl) are not drawn [I: the reference shows neither].
+void UiView::drawPlayerDiff(MaterialRenderer& r, const scene::Object& c) {
+    std::array<int, 2> st{0, -1};
+    if (auto it = playerDiffs_.find(c.name); it != playerDiffs_.end()) st = it->second;
+    drawPlayerDiffAt(r, c, componentWorld(c), st);
+}
+
+void UiView::drawPlayerDiffAt(MaterialRenderer& r, const scene::Object& c, const scene::Xfm& cw, const std::array<int, 2>& st) {
+    const scene::UiStyle style = styles_.style(c.cls, c.header.type);
+    scene::Milo* res = resource(style.resourceFile.empty() ? style.classResourceFile : style.resourceFile);
+    if (!res || !style.node) return;
+    ScenePose rp;
+    auto names = [&](const char* key) {
+        std::vector<std::string> v;
+        if (const ::DataNode* n = style.node->find(key))
+            for (size_t i = 1; i < n->children.size(); ++i)
+                if (n->children[i].isText()) v.push_back(n->children[i].s);
+        return v;
+    };
+    const std::vector<std::string> meshes = names("player_meshes"), mats = names("player_mat"), none = names("no_player_mat"), labels = names("diff_labels");
+    const scene::Mat* on = mats.empty() ? nullptr : res->find<scene::Mat>(mats[0]);
+    const scene::Mat* off = none.empty() ? nullptr : res->find<scene::Mat>(none[0]);
+    for (size_t i = 0; i < meshes.size(); ++i) {
+        const scene::Mesh* m = res->find<scene::Mesh>(meshes[i]);
+        if (!m || !cache_.mesh(m)) continue;
+        drawMesh(r, cache_, *m, toMat4(scene::compose(rp.world(m), cw)), nullptr, int(i) < st[0] ? on : off);
+        ++meshesDrawn_;
+    }
+    if (st[1] >= 0 && size_t(st[1]) < labels.size())
+        if (const auto* l = res->find<scene::BandLabel>(labels[size_t(st[1])]))
+            drawVenueLabel(r, *l, l->localize ? locale_.text(l->textToken) : l->text, scene::compose(rp.world(l), cw), false);
 }
 
 // RB's BandHighlight (main_solomode.milo's highlight.hlit): its type's
@@ -2245,6 +2290,7 @@ void UiView::drawList(MaterialRenderer& r, const scene::Object& o) {
         bool mesh = false;
         std::string name;
         const ::DataNode* colors = nullptr;  // RB2: the element's own (colors (normal (normal r g b) ...) (highlight ...) (disabled ...))
+        bool pdiff = false;  // C31: (object PlayerDiffIcon "playerdiff.pdiff"): the row's "<num_players> <diff>"
     };
     std::vector<Element> elements;
     const ::DataNode* elNode = style.node->find("element");
@@ -2260,7 +2306,7 @@ void UiView::drawList(MaterialRenderer& r, const scene::Object& o) {
             const ::DataNode& e = el->children[k];
             const ::DataNode* ob = e.isList() ? e.find("object") : nullptr;
             if (!ob || ob->children.size() < 3 || !ob->children[1].isText() || !ob->children[2].isText()) continue;
-            elements.push_back({ob->children[1].s == "mesh", ob->children[2].s, e.find("colors")});
+            elements.push_back({ob->children[1].s == "mesh", ob->children[2].s, e.find("colors"), ob->children[1].s == "PlayerDiffIcon"});
         }
     const ::DataNode* colors = style.node->find("colors");
     const ::DataNode* colorList = colors && colors->children.size() > 1 && colors->children[1].isList() ? &colors->children[1] : nullptr;
@@ -2366,12 +2412,30 @@ void UiView::drawList(MaterialRenderer& r, const scene::Object& o) {
             if (own || (colorList && e < colorList->children.size())) {
                 const ::DataNode& col = own ? *own : colorList->children[e];
                 const ::DataNode* k = col.find(kind);
-                if (!k) k = col.find("normal");
+                // C31 (GAP-046): RB2's element colours are (normal|highlight
+                // (normal ...) (focused ...) (disabled ...) (selecting ...)):
+                // a row its provider makes inactive takes the inner
+                // "disabled" (list_event's 0.3 grey: the original's locked
+                // "Simple Mystery Setlist") [C data: ui_objects.dta].
+                const bool innerDisabled = !k && lr.disabled && !SDL_getenv("GD08_LISTDISABLED_LEGACY");
+                if (!k) k = col.find(innerDisabled && row == s.selected ? "highlight" : "normal");
                 if (k) {
-                    const ::DataNode* sc = k->find(stateKey(st));
+                    const ::DataNode* sc = innerDisabled ? k->find("disabled") : nullptr;
+                    if (!sc) sc = k->find(stateKey(st));
                     if (!sc) sc = k->find("normal");
                     hasRgb = rgbOf(sc, rgb);
                 }
+            }
+            if (elements[e].pdiff) {
+                // C31 (GAP-046): a played gig's band icon and difficulty
+                // letter (list_event.milo's playerdiff.pdiff, reference 28: "X"
+                // and the four members left of Eye of the Tiger).
+                auto it = lr.texts.find(elements[e].name);
+                const scene::Object* pd = it == lr.texts.end() ? nullptr : res->find(elements[e].name);
+                std::array<int, 2> pst{0, -1};
+                if (pd && transOf(pd) && std::sscanf(it->second.c_str(), "%d %d", &pst[0], &pst[1]) == 2)
+                    drawPlayerDiffAt(r, *pd, scene::compose(transOf(pd)->local, rowWorld), pst);
+                continue;
             }
             if (elements[e].mesh) {
                 auto it = lr.mats.find(elements[e].name);

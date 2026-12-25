@@ -508,6 +508,11 @@ public:
     HudDirData hud;
     bool hasWorld = false;
     WorldDirData world;
+    // C31: RB2's WorldMapDir (ui/tour_world/tour_world_map.milo): a PanelDir
+    // and its own fields (own record): f32, its PostProc, four f32, u8, u32
+    // [C data: the one record on the disc; field names I].
+    bool hasWorldMap = false;
+    std::string worldMapPostProc;
 };
 
 // TrackWidget v4 (Load @ 0x82367260; names from SyncProperty @ 0x82366a58):

@@ -117,6 +117,13 @@ public:
     // The frame last set on it (0 before any).
     float frame(const std::string& object) const;
     void setShowing(const std::string& object, bool showing);
+    // C31: a PlayerDiffIcon's {set num_players <n>} / {set diff <d>}.
+    void setPlayerDiff(const std::string& component, const std::string& prop, int value) {
+        auto it = playerDiffs_.try_emplace(component, std::array<int, 2>{0, -1}).first;
+        auto& e = it->second;
+        if (prop == "num_players") e[0] = value;
+        else if (prop == "diff") e[1] = value;
+    }
     void setShowing(const scene::Object* object, bool showing) { if (object) pose_.setShowing(object, showing); }
     bool showing(const scene::Object* object) const { return object && pose_.showing(object); }
     // `name` in the inline directory `scope` (RB's player slots: slot0..3
@@ -359,6 +366,8 @@ private:
     LabelText* layoutLabel(const scene::UILabel& l, const scene::BandText* band, const std::string& str);
     void drawText(MaterialRenderer& r, const scene::Text& t);
     void drawStyleMeshes(MaterialRenderer& r, const scene::Object& component);
+    void drawPlayerDiff(MaterialRenderer& r, const scene::Object& component);
+    void drawPlayerDiffAt(MaterialRenderer& r, const scene::Object& component, const scene::Xfm& world, const std::array<int, 2>& numAndDiff);
     void drawList(MaterialRenderer& r, const scene::Object& list);
     void drawHighlight(MaterialRenderer& r, const scene::Object& highlight);
     void drawTextEntry(MaterialRenderer& r, const scene::Object& entry);
@@ -394,6 +403,7 @@ private:
     std::map<std::string, bool> checks_;
     std::map<std::string, std::pair<int, int>> sliders_;
     std::map<std::string, std::string> pictureTex_;
+    std::map<std::string, std::array<int, 2>> playerDiffs_;  // num_players, diff (-1: none)
     std::map<std::string, bool> pictureHook_;
     std::map<std::string, std::string> meshMat_;  // setMeshMat
     std::map<std::string, ListState> lists_;

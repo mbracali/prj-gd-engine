@@ -2016,7 +2016,9 @@ bool RbBandObj::rb2Native(Interp& in, const std::string& msg, std::vector<Value>
         return r = Value::integer(int(n)), true;
     }
     if (msg == "star_rating_formatted") return r = Value::string(starRatingText(m.ui().bootTree(), 0)), true;
-    if (msg == "difficulty_rating") return r = Value::integer(d.minDifficulty), true;
+    // C31 (GAP-040): before its first gig the band rates "E" (the hub's
+    // bottom bar, reference 19); after the Expert gig "X" (30) [I: RB's rule].
+    if (msg == "difficulty_rating") return r = Value::integer(d.stars.empty() ? 0 : d.minDifficulty), true;
     if (msg == "roster_size") return r = Value::integer(int(std::max<size_t>(1, d.members.size()))), true;
     if (msg == "get_motto") return r = Value::string(d.motto), true;
     // The gig's money (tour_world_complete_panel: {$band reward TRUE|FALSE},
@@ -2701,7 +2703,13 @@ public:
                                 for (const DataNode& c : g->children)
                                     if (c.isList() && !c.children.empty() && c.children[0].isText() && c.children[0].s.rfind("contestant_", 0) == 0) cs.push_back(&c);
                                 if (!cs.empty() && creating->d.outfit.empty()) {
-                                    const DataNode* c = cs[size_t(std::rand()) % cs.size()];
+                                    // C31 (GAP-044): the reference's new male rocker is
+                                    // contestant_number_three (ATTITUDE Metal = kGenreBanger,
+                                    // featheredshort hair colour 13, the white tank top:
+                                    // xref round5/tour 09, 10, 19) [I: the original's pick
+                                    // rule; the third of the gender's list here, not at random].
+                                    // GD08_CREATOR_RANDOM=1: one at random (the "before").
+                                    const DataNode* c = cs[SDL_getenv("GD08_CREATOR_RANDOM") ? size_t(std::rand()) % cs.size() : std::min<size_t>(2, cs.size() - 1)];
                                     if (const DataNode* o = c->find("outfit"))
                                         for (const auto& [cat, n] : entries(o)) creating->d.outfit[cat] = text(n);
                                     auto f = [&](const char* k, float def) {
@@ -2913,9 +2921,10 @@ public:
         return false;
     }
     // Sets (or clears) the view's camera; `slot` / `ch`: the character's slot and the preview.
-    void apply(gfx::UiView& view, const std::string& slot, chr::Character* ch) const {
+    void apply(gfx::UiView& view, const std::string& slot, chr::Character* ch) {
         if (legacy()) return view.clearCameraOverride();
         const auto* cs = shot_.empty() ? nullptr : dynamic_cast<const scene::CamShot*>(view.find(shot_ + ".shot"));
+        applyShowLists(view, cs);
         if (!cs || cs->keyframes.empty()) return view.clearCameraOverride();
         const Scene scene(view, slot, ch);
         const gfx::Camera cam = CameraDirector::evaluate(scene, *cs, 0);
@@ -2933,6 +2942,40 @@ public:
                                 t.to.pos[0], t.to.pos[1], t.to.pos[2], t.anim.c_str());
             }
         }
+    }
+
+    // C31 (GAP-039): the selected shot's hide and show lists (the CamShot's
+    // hide_list / show_list [C data], as the venue director's
+    // applyShowLists): practice_space.milo's coop_hub and
+    // coop_select_sel_dif hide beam_A.mesh (the light cone, a big white
+    // surface in front of the hub camera), PS_light_pole_A.mesh,
+    // master_can04.mesh and lantern06.mesh; only the objects the shot
+    // changed are set back when another shot is selected.
+    void applyShowLists(gfx::UiView& view, const scene::CamShot* cs) {
+        if (&view != listedView_) hid_.clear(), shown_.clear(), listed_ = nullptr, listedView_ = &view;
+        if (cs == listed_) {
+            if (cs)  // the panel's scripts may have shown one again
+                for (const std::string& h : cs->hideList)
+                    if (const scene::Object* o = view.find(h); o && view.showing(o)) {
+                        view.setShowing(o, false);
+                        if (std::find(hid_.begin(), hid_.end(), o) == hid_.end()) hid_.push_back(o);
+                    }
+            return;
+        }
+        for (const scene::Object* o : shown_) view.setShowing(o, false);
+        for (const scene::Object* o : hid_) view.setShowing(o, true);
+        hid_.clear(), shown_.clear();
+        listed_ = cs;
+        if (!cs || showListsOff()) return;
+        for (const std::string& h : cs->hideList)
+            if (const scene::Object* o = view.find(h); o && view.showing(o)) view.setShowing(o, false), hid_.push_back(o);
+        for (const std::string& n : cs->showList)
+            if (const scene::Object* o = view.find(n); o && !view.showing(o)) view.setShowing(o, true), shown_.push_back(o);
+    }
+    // GD08_PANELSHOT_LISTS_OFF=1: the shots' hide / show lists not applied (the "before").
+    static bool showListsOff() {
+        static const bool l = SDL_getenv("GD08_PANELSHOT_LISTS_OFF") != nullptr;
+        return l;
     }
 
     // GD08_SHOTCAM_LEGACY=1: the panels' own cameras and D83's creator.trans (the walks' "before").
@@ -2969,6 +3012,323 @@ private:
     };
     std::string shot_;
     double at_ = 0;
+    const scene::CamShot* listed_ = nullptr;
+    const gfx::UiView* listedView_ = nullptr;
+    std::vector<const scene::Object*> hid_, shown_;
+};
+
+// C31 (GAP-045): Rock Band 2's tour map background (tour_world_bg_panel, a
+// WorldMapPanel; ui/tour_world/tour_world.dta, tour_world_map.milo, a
+// WorldMapDir) [C data: the scripts' sync <town> <venue> <zoomed>; the
+// milo's world_all.trans note "This object is rotated in order to move the
+// target city to the front of the globe. Everything that should rotate with
+// the world (buildings, city & building markers, etc) should be underneath
+// it", zoom.grp's "This group is animated to zoom the camera in and out"
+// (ocean_mask.tnm, cloud_hide.anim, world_zoom.shot), world_zoom.shot's two
+// keyframes (the globe; the city close: both aim at the globe's front, -y)].
+// I: how the original turns the globe (here: the town's centre, its
+// <town>.grp meshes, to the front with the globe's north kept up) and the
+// zoom's pace (zoom.grp's frames at 30 a second; the screens entered
+// zoomed show the end at once, as reference capture m21 does).
+class WorldMapPanelObj : public PanelObj {
+public:
+    using PanelObj::PanelObj;
+    bool handleNative(Interp& in, const std::string& msg, std::vector<Value>& args, Value& r) override {
+        if (msg == "sync") {
+            r = Value::integer(0);
+            town_ = args.size() > 0 ? in.evalValue(args[0]).str() : std::string();
+            venue_ = args.size() > 1 ? in.evalValue(args[1]).str() : std::string();
+            zoomed_ = args.size() > 2 && in.evalValue(args[2]).truthy();
+            if (log()) SDL_Log("world map: sync %s %s %d", town_.c_str(), venue_.c_str(), int(zoomed_));
+            return true;
+        }
+        return PanelObj::handleNative(in, msg, args, r);
+    }
+    void enter() override {
+        PanelObj::enter();
+        snap_ = true;
+    }
+    void poll(double dtMs) override {
+        PanelObj::poll(dtMs);
+        dt_ += dtMs;
+    }
+    void draw() override {
+        if (view && !legacy()) place(*view);
+        PanelObj::draw();
+    }
+
+private:
+    static bool legacy() {
+        static const bool l = SDL_getenv("GD08_WORLDMAP_LEGACY") != nullptr;
+        return l;
+    }
+    static bool log() {
+        static const bool l = SDL_getenv("GD08_WORLDMAP_LOG") != nullptr;
+        return l;
+    }
+    static bool markerOff() {
+        static const bool l = SDL_getenv("GD08_WORLDMAP_MARKER_OFF") != nullptr;
+        return l;
+    }
+    static bool textUpOff() {
+        static const bool l = SDL_getenv("GD08_WORLDMAP_TEXTUP_OFF") != nullptr;
+        return l;
+    }
+    class NoTargets : public ShotScene {
+    public:
+        explicit NoTargets(const gfx::UiView& v) : v_(v) {}
+        bool targetPoint(const scene::CamTarget& t, std::array<float, 3>& out) const override {
+            scene::Xfm x;
+            if (!parentXfm(t, x)) return false;
+            return out = x.pos, true;
+        }
+        bool parentXfm(const scene::CamTarget& t, scene::Xfm& out) const override { return !t.object.empty() && v_.worldXfm(t.object, out); }
+        const scene::TransAnim* path(const std::string& name) const override { return dynamic_cast<const scene::TransAnim*>(v_.find(name)); }
+
+    private:
+        const gfx::UiView& v_;
+    };
+    // The town's centre in world_all's own frame (its <town>.grp meshes'
+    // vertices), cached per town.
+    bool townDir(gfx::UiView& v, const scene::Object* world, std::array<float, 3>& out) {
+        const std::string key = SDL_getenv("GD08_WORLDMAP_VENUE") && !venue_.empty() ? town_ + "_" + venue_ : town_;
+        if (auto it = dirs_.find(key); it != dirs_.end()) return out = it->second, true;
+        const auto* g = dynamic_cast<const scene::Group*>(v.find(key + ".grp"));
+        if (!g) return false;
+        const scene::Xfm wa = v.pose().world(world);
+        double sum[3] = {0, 0, 0};
+        size_t n = 0;
+        std::vector<std::string> names = g->objects;
+        if (log()) names.push_back("marker_" + town_ + ".mesh"), names.push_back(town_ + "_text.mesh"), names.push_back("land_" + town_ + ".mesh");
+        for (const std::string& name : names) {
+            const auto* m = dynamic_cast<const scene::Mesh*>(v.find(name));
+            if (!m || m->verts.empty()) continue;
+            if (log()) {
+                const scene::Xfm mw = v.pose().world(m);
+                double c[3] = {0, 0, 0};
+                for (const auto& vx : m->verts)
+                    for (int j = 0; j < 3; ++j) c[j] += vx.pos[0] * mw.rot[0 * 3 + j] + vx.pos[1] * mw.rot[1 * 3 + j] + vx.pos[2] * mw.rot[2 * 3 + j] + mw.pos[j];
+                SDL_Log("world map: %s %s world centre %.1f %.1f %.1f (%zu)", town_.c_str(), name.c_str(), c[0] / double(m->verts.size()), c[1] / double(m->verts.size()),
+                        c[2] / double(m->verts.size()), m->verts.size());
+            }
+            const scene::Xfm mw = v.pose().world(m);
+            for (const auto& vx : m->verts) {
+                float p[3];
+                for (int j = 0; j < 3; ++j)
+                    p[j] = vx.pos[0] * mw.rot[0 * 3 + j] + vx.pos[1] * mw.rot[1 * 3 + j] + vx.pos[2] * mw.rot[2 * 3 + j] + mw.pos[j];
+                // into world_all's frame: (p - pos) R^T
+                for (int i = 0; i < 3; ++i)
+                    sum[i] += (p[0] - wa.pos[0]) * wa.rot[i * 3 + 0] + (p[1] - wa.pos[1]) * wa.rot[i * 3 + 1] + (p[2] - wa.pos[2]) * wa.rot[i * 3 + 2];
+                ++n;
+            }
+        }
+        if (log())
+            for (const char* gname : {"boston.grp", "boston_small_club.grp", "newyork.grp", "markers.grp", "text.grp", "everything.grp", "world_main.grp", "east_coast.grp", "boston_anims.grp"})
+                if (const auto* gg = dynamic_cast<const scene::Group*>(v.find(gname)))
+                    SDL_Log("world map: %s authored showing %d, now %d, %zu objects", gname, int(gg->draw.showing), int(v.showing(gg)), gg->objects.size());
+        if (!n) return false;
+        out = {float(sum[0] / double(n)), float(sum[1] / double(n)), float(sum[2] / double(n))};
+        if (const char* mode = SDL_getenv("GD08_WORLDMAP_TARGET"); mode && std::string(mode) == "marker") {
+            scene::Xfm mx;
+            if (v.worldXfm("marker_" + town_ + ".mesh", mx))
+                for (int i = 0; i < 3; ++i)
+                    out[size_t(i)] = (mx.pos[0] - wa.pos[0]) * wa.rot[size_t(i * 3 + 0)] + (mx.pos[1] - wa.pos[1]) * wa.rot[size_t(i * 3 + 1)] + (mx.pos[2] - wa.pos[2]) * wa.rot[size_t(i * 3 + 2)];
+        }
+        dirs_[key] = out;
+        if (log()) SDL_Log("world map: %s centre %.1f %.1f %.1f (%zu vertices)", town_.c_str(), out[0], out[1], out[2], n);
+        return true;
+    }
+    static std::array<float, 3> norm(std::array<float, 3> a) {
+        const float l = std::sqrt(a[0] * a[0] + a[1] * a[1] + a[2] * a[2]);
+        if (l > 1e-6f) a[0] /= l, a[1] /= l, a[2] /= l;
+        return a;
+    }
+    // world_all turned so the town faces the front (-y) with the globe's
+    // north (world +z under the milo's own world_all) up.
+    bool townRotation(gfx::UiView& v, const scene::Object* world, std::array<float, 9>& rot) {
+        // The town's marker (markers.grp's marker_<town>.mesh, a pin on the
+        // globe: its z the globe's outward normal there, its x along the
+        // town) turned to face the camera: z to the front (-y), x to the
+        // screen's right (+x), y up (+z) [C data: the markers' axes; the
+        // shot's camera looks along +y with +x right].
+        if (!markerOff()) {
+            scene::Xfm mx;
+            if (v.worldXfm("marker_" + town_ + ".mesh", mx)) {
+                const scene::Xfm wa = v.pose().world(world);
+                std::array<std::array<float, 3>, 3> M;  // the marker's axes in world_all's frame
+                for (int r = 0; r < 3; ++r) {
+                    for (int i = 0; i < 3; ++i)
+                        M[size_t(r)][size_t(i)] = mx.rot[size_t(r * 3 + 0)] * wa.rot[size_t(i * 3 + 0)] + mx.rot[size_t(r * 3 + 1)] * wa.rot[size_t(i * 3 + 1)] +
+                                                  mx.rot[size_t(r * 3 + 2)] * wa.rot[size_t(i * 3 + 2)];
+                    M[size_t(r)] = norm(M[size_t(r)]);
+                }
+                const std::array<std::array<float, 3>, 3> W = {{{1, 0, 0}, {0, 0, 1}, {0, -1, 0}}};
+                for (int i = 0; i < 3; ++i)
+                    for (int j = 0; j < 3; ++j)
+                        rot[size_t(i * 3 + j)] = M[0][size_t(i)] * W[0][size_t(j)] + M[1][size_t(i)] * W[1][size_t(j)] + M[2][size_t(i)] * W[2][size_t(j)];
+                return true;
+            }
+        }
+        std::array<float, 3> d;
+        if (!townDir(v, world, d)) return false;
+        const auto* t = dynamic_cast<const scene::TransObj*>(world);
+        if (!t) return false;
+        const auto& a = t->trans.local.rot;
+        const std::array<float, 3> e1 = norm(d);
+        std::array<float, 3> nl = {a[0 * 3 + 2], a[1 * 3 + 2], a[2 * 3 + 2]};  // world +z in world_all's frame
+        // Which way the city faces: the town's title (<town>_text.mesh, the
+        // glowing 3D name standing behind the city) reads left to right on
+        // the screen (its own x axis to the camera's right, +x) [C data: the
+        // mesh's axes; the camera's right is world_zoom.shot's +x].
+        std::array<float, 3> right = {0, 0, 0};
+        static const std::map<std::string, std::string> kTextName = {
+            {"losangeles", "los_angeles"}, {"newyork", "nyc"}, {"sanfrancisco", "san_fran"}};
+        const auto tn = kTextName.find(town_);
+        bool haveRight = false;
+        if (const scene::Object* tx = v.find((tn != kTextName.end() ? tn->second : town_) + "_text.mesh"); tx && !textUpOff()) {
+            const scene::Xfm tw = v.pose().world(tx), wa = v.pose().world(world);
+            const float* ax = &tw.rot[0];
+            // into world_all's frame (R^T of its world xfm now)
+            for (int i = 0; i < 3; ++i) right[size_t(i)] = ax[0] * wa.rot[size_t(i * 3 + 0)] + ax[1] * wa.rot[size_t(i * 3 + 1)] + ax[2] * wa.rot[size_t(i * 3 + 2)];
+            haveRight = true;
+        }
+        if (!haveRight) {  // north (world +z under the milo's world_all) up instead
+            const std::array<float, 3> up = norm(nl);
+            right = {e1[1] * up[2] - e1[2] * up[1], e1[2] * up[0] - e1[0] * up[2], e1[0] * up[1] - e1[1] * up[0]};
+            right = {-right[0], -right[1], -right[2]};
+        }
+        if (log()) {
+            static bool once = false;
+            scene::Xfm mx;
+            if (!once && v.worldXfm("marker_" + town_ + ".mesh", mx)) {
+                once = true;
+                const scene::Xfm wa = v.pose().world(world);
+                for (int r = 0; r < 3; ++r) {
+                    float ax[3];
+                    for (int i = 0; i < 3; ++i) ax[i] = mx.rot[size_t(r * 3 + 0)] * wa.rot[size_t(i * 3 + 0)] + mx.rot[size_t(r * 3 + 1)] * wa.rot[size_t(i * 3 + 1)] + mx.rot[size_t(r * 3 + 2)] * wa.rot[size_t(i * 3 + 2)];
+                    SDL_Log("world map: marker axis %d %.3f %.3f %.3f", r, ax[0], ax[1], ax[2]);
+                }
+                SDL_Log("world map: text right %.3f %.3f %.3f, dir %.3f %.3f %.3f", right[0], right[1], right[2], e1[0], e1[1], e1[2]);
+            }
+        }
+        const float k = right[0] * e1[0] + right[1] * e1[1] + right[2] * e1[2];
+        const std::array<float, 3> e2 = norm({right[0] - k * e1[0], right[1] - k * e1[1], right[2] - k * e1[2]});
+        const std::array<float, 3> e3 = {e1[1] * e2[2] - e1[2] * e2[1], e1[2] * e2[0] - e1[0] * e2[2], e1[0] * e2[1] - e1[1] * e2[0]};
+        const std::array<std::array<float, 3>, 3> E = {e1, e2, e3};
+        const std::array<std::array<float, 3>, 3> W = {{{0, -1, 0}, {1, 0, 0}, {0, 0, 1}}};  // front, right, front x right
+        for (int i = 0; i < 3; ++i)
+            for (int j = 0; j < 3; ++j) rot[size_t(i * 3 + j)] = E[0][size_t(i)] * W[0][size_t(j)] + E[1][size_t(i)] * W[1][size_t(j)] + E[2][size_t(i)] * W[2][size_t(j)];
+        return true;
+    }
+    void place(gfx::UiView& v) {
+        const double dt = dt_;
+        dt_ = 0;
+        const scene::Object* world = v.find("world_all.trans");
+        // The towns' own groups (<town>.grp: the buildings, the venues'
+        // groups, the street lights) are hidden in the milo; the map shows
+        // them (the towns from markers.grp's marker_<town>.mesh) [I: which
+        // the original shows; reference 23 shows Boston and a neighbour].
+        if (!townsShown_ && log()) {
+            const scene::Xfm wa = v.pose().world(world);
+            if (const auto* mk = dynamic_cast<const scene::Group*>(v.find("markers.grp")))
+                for (const std::string& m : mk->objects) {
+                    const std::string t = m.substr(7, m.size() - 12);
+                    const auto* g = dynamic_cast<const scene::Group*>(v.find(t + ".grp"));
+                    double c[3] = {0, 0, 0};
+                    size_t n = 0;
+                    for (const std::string& name : g ? g->objects : std::vector<std::string>{}) {
+                        const auto* me = dynamic_cast<const scene::Mesh*>(v.find(name));
+                        if (!me) continue;
+                        const scene::Xfm mw = v.pose().world(me);
+                        for (const auto& vx : me->verts) {
+                            for (int j = 0; j < 3; ++j) c[j] += vx.pos[0] * mw.rot[0 * 3 + j] + vx.pos[1] * mw.rot[1 * 3 + j] + vx.pos[2] * mw.rot[2 * 3 + j] + mw.pos[j];
+                            ++n;
+                        }
+                    }
+                    scene::Xfm mx;
+                    const bool hm = v.worldXfm(m, mx);
+                    if (n) SDL_Log("world map: town %s world %.1f %.1f %.1f r %.1f marker %d %.1f %.1f %.1f (wa pos %.1f)", t.c_str(), c[0] / n, c[1] / n, c[2] / n,
+                                   std::sqrt(c[0] * c[0] + c[1] * c[1] + c[2] * c[2]) / n, int(hm), mx.pos[0], mx.pos[1], mx.pos[2], wa.pos[0]);
+                }
+        }
+        if (!townsShown_) {
+            townsShown_ = true;
+            if (const auto* mk = dynamic_cast<const scene::Group*>(v.find("markers.grp")))
+                for (const std::string& m : mk->objects)
+                    if (m.rfind("marker_", 0) == 0 && m.size() > 12) {
+                        const std::string t = m.substr(7, m.size() - 12);
+                        if (const scene::Object* g = v.find(t + ".grp")) v.setShowing(g, true);
+                    }
+        }
+        if (world && !town_.empty()) {
+            std::array<float, 9> want;
+            if (townRotation(v, world, want)) {
+                // A town change while up turns the globe there (I: pace).
+                if (snap_ || !hasRot_) rot_ = want;
+                else {
+                    const float f = std::clamp(float(dt / 400.0), 0.0f, 1.0f);
+                    for (size_t i = 0; i < 9; ++i) rot_[i] += (want[i] - rot_[i]) * f;
+                    // re-orthonormalize the rows
+                    std::array<float, 3> r0 = norm({rot_[0], rot_[1], rot_[2]}), r1 = {rot_[3], rot_[4], rot_[5]};
+                    const float k = r0[0] * r1[0] + r0[1] * r1[1] + r0[2] * r1[2];
+                    r1 = norm({r1[0] - k * r0[0], r1[1] - k * r0[1], r1[2] - k * r0[2]});
+                    const std::array<float, 3> r2 = {r0[1] * r1[2] - r0[2] * r1[1], r0[2] * r1[0] - r0[0] * r1[2], r0[0] * r1[1] - r0[1] * r1[0]};
+                    rot_ = {r0[0], r0[1], r0[2], r1[0], r1[1], r1[2], r2[0], r2[1], r2[2]};
+                }
+                hasRot_ = true;
+                scene::Xfm x = dynamic_cast<const scene::TransObj*>(world)->trans.local;
+                x.rot = rot_;
+                v.pose().setLocal(world, x);
+            }
+        }
+        // The zoom: zoom.grp's frames (world_zoom.shot, the ocean mask, the
+        // clouds) toward its end when zoomed, toward 0 when not.
+        const float end = std::max(v.endFrame("zoom.grp"), 0.0f);
+        const float target = zoomed_ ? end : 0.0f;
+        if (snap_) zoomFrame_ = target;
+        else {
+            const float step = float(dt / 1000.0 * 30.0);
+            zoomFrame_ = zoomFrame_ < target ? std::min(target, zoomFrame_ + step) : std::max(target, zoomFrame_ - step);
+        }
+        snap_ = false;
+        v.setFrame("zoom.grp", zoomFrame_);
+        // The town's title fades in with the zoom: <town>_anims.grp's
+        // TEXT_<town>.mnm (alpha 0 at frame 0, 1 from 15 to 30, 0 at 45) [C
+        // data; I: the frames the zoom plays].
+        if (!town_.empty()) {
+            const float tf = end > 0 ? zoomFrame_ / end * 15.0f : 0.0f;
+            if (!lastTown_.empty() && lastTown_ != town_) v.setFrame(lastTown_ + "_anims.grp", 0);
+            lastTown_ = town_;
+            v.setFrame(town_ + "_anims.grp", tf);
+        }
+        if (const auto* shot = dynamic_cast<const scene::CamShot*>(v.find("world_zoom.shot")); shot && !shot->keyframes.empty()) {
+            const float len = shot->lengthFrames();
+            const float f = end > 0 ? zoomFrame_ / end * len : (zoomed_ ? len : 0.0f);
+            v.setCameraOverride(CameraDirector::evaluate(NoTargets(v), *shot, f));
+            if (log()) {
+                static bool once = false;
+                if (!once) {
+                    once = true;
+                    for (const auto& k : shot->keyframes)
+                        SDL_Log("world map: shot key dur %.1f blend %.1f ease %.1f fov %.3f zoomfov %.3f off %.2f %.2f pos %.1f %.1f %.1f parent '%s' targets %zu focal '%s'",
+                                k.duration, k.blend, k.blendEase, k.fieldOfView, k.zoomFov, k.screenOffset[0], k.screenOffset[1], k.xfm.pos[0], k.xfm.pos[1], k.xfm.pos[2],
+                                k.parent.object.c_str(), k.targets.size(), k.focalTarget.object.c_str());
+                    const gfx::Camera c = CameraDirector::evaluate(NoTargets(v), *shot, f);
+                    SDL_Log("world map: camera %.1f %.1f %.1f fov %.3f near %.1f far %.1f", c.world.m[12], c.world.m[13], c.world.m[14], c.yFov, c.nearPlane, c.farPlane);
+                }
+            }
+            if (log()) {
+                static float lastF = -1;
+                if (f != lastF) lastF = f, SDL_Log("world map: zoom frame %.1f of %.1f, shot frame %.1f of %.1f", zoomFrame_, end, f, len);
+            }
+        }
+    }
+    std::string town_, venue_, lastTown_;
+    bool zoomed_ = false, snap_ = true, hasRot_ = false, townsShown_ = false;
+    double dt_ = 0;
+    float zoomFrame_ = 0;
+    std::array<float, 9> rot_{1, 0, 0, 0, 1, 0, 0, 0, 1};
+    std::map<std::string, std::array<float, 3>> dirs_;
 };
 
 // The practice space (practice_space_panel, a CharSelectPanel:
@@ -4471,7 +4831,9 @@ std::unique_ptr<ScriptObject> makeRbMetaClass(UiManager& ui, const std::string& 
     if (cls == "BandCreatePanel") return std::make_unique<BandCreatePanelObj>(ui, name, cls);
     if (cls == "DialogPanel") return std::make_unique<QuietPanelObj>(ui, name, cls, std::set<std::string>{"set_player_num"});
     if (cls == "CharCreatorPanel") return std::make_unique<CharCreatorPanelObj>(ui, name, cls);
-    if (cls == "WorldMapPanel") return std::make_unique<QuietPanelObj>(ui, name, cls, std::set<std::string>{"sync"});
+    // C31: RB2's tour_world_bg_panel is a plain UIPanel whose milo is a
+    // WorldMapDir: its {$this sync ...} goes to the directory [C data].
+    if (cls == "WorldMapPanel" || name == "tour_world_bg_panel") return std::make_unique<WorldMapPanelObj>(ui, name, cls);
     if (cls == "PracticePanel")
         return std::make_unique<QuietPanelObj>(ui, name, cls, std::set<std::string>{"in_vocal_mode", "set_in_vocal_mode", "set_pitch_shift_ratio"});
     if (cls == "PracticeBackgroundPanel") return std::make_unique<QuietPanelObj>(ui, name, cls, std::set<std::string>{"select_cam", "select_camera_shot"});
@@ -4887,6 +5249,9 @@ void installRbMeta(UiManager& ui, Interp& in, std::vector<std::unique_ptr<Script
             if (auto md = b->d.medals.find(e->key()); md != b->d.medals.end()) {
                 const DataNode* ms = band ? band->find("medal_strings") : nullptr;
                 if (ms && md->second + 1 < int(ms->children.size())) r.texts["medal.lbl"] = ms->children[size_t(md->second + 1)].s;
+                // C31 (GAP-046): RB2's list_event row shows the band's members
+                // and the difficulty it was played at (playerdiff.pdiff).
+                r.texts["playerdiff.pdiff"] = std::to_string(std::max<size_t>(1, b->d.members.size())) + " " + std::to_string(std::clamp(md->second, 0, 3));
             }
         }
         const std::string award = text(e->node->find("award_item"));

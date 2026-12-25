@@ -134,6 +134,12 @@ public:
     std::array<float, 4> enteredColor{1, 1, 1, 1}, dynamicColor{1, 1, 1, 1};  // v3
 };
 
+// C31: RB2's PlayerDiffIcon v0 (tour_profile.milo's rating.pdiff): a
+// UIComponent; its type (ui_objects.dta) names the resource's four player
+// meshes, the player / no-player materials and the four difficulty labels
+// [C data].
+class PlayerDiffIcon : public UIComponent {};
+
 // UIPicture v0 (PreLoad @ 0x8237E6F0, PostLoad @ 0x8237E740): UIComponent;
 // mesh and tex_file come from the type.
 class UIPicture : public UIComponent {};

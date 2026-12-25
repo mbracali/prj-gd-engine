@@ -266,6 +266,15 @@ template <class T> void readPlain(Rd& r, T& o) {
     component(r, o);
 }
 
+// C31: PlayerDiffIcon rev 0, two u32s (3 and 2 on the disc: Q the
+// saved num_players / diff), then UIComponent [C data: tour_profile.milo's
+// rating.pdiff].
+void readPlayerDiffIcon(Rd& r, PlayerDiffIcon& o) {
+    checkVersion(o.version, "PlayerDiffIcon", 0, 0);
+    r.u32(), r.u32();
+    component(r, o);
+}
+
 void readBandSlider(Rd& r, BandSlider& o) {
     checkVersion(o.version, "BandSlider", 2, 2);
     version(r, "UISlider", 0, 0);
@@ -366,6 +375,7 @@ const std::map<std::string, UiDecoder>& uiDecoders() {
         {"UIList", dec<UIList>(readUIList)},
         {"CheckBox", dec<CheckBox>(readPlain<CheckBox>)},
         {"UIPicture", dec<UIPicture>(readPlain<UIPicture>)},
+        {"PlayerDiffIcon", dec<PlayerDiffIcon>(readPlayerDiffIcon)},
         {"UIProxy", dec<UIProxy>(readUIProxy)},
         {"UIButton", dec<BandButton>(readUIButton)},
         {"BandList", dec<UIList>(readUIList)},

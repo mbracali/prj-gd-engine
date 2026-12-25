@@ -437,6 +437,20 @@ WalkDriver::WalkDriver(const std::string& scenario) : scenario_(scenario) {
             wait(1500);
             check("tshot:tour_r_hub");
             check("rb_drew:CONTINUE TOUR");
+            // C31: GD08_TOUR_MAP=1 (development): on to the gig guide and the
+            // part / difficulty screens over the Boston map (shots).
+            if (SDL_getenv("GD08_TOUR_MAP")) {
+                key(SDLK_RETURN);  // CONTINUE TOUR
+                at("tour_world_event_screen", 30000);
+                wait(2500);
+                check("tshot:tour_r_gig_guide");
+                key(SDLK_RETURN);
+                at("tour_world_seldiff_screen", 30000);
+                wait(1500);
+                key(SDLK_RETURN);  // GUITAR
+                wait(2000);
+                check("tshot:tour_r_difficulty");
+            }
             check("rb_eval_is:{{tour band} money}=125");
             check("rb_eval_is:{{tour band} fans}=98");
         } else {
@@ -736,8 +750,10 @@ WalkDriver::WalkDriver(const std::string& scenario) : scenario_(scenario) {
         else wait(1500);
         key(SDLK_RETURN);  // the difficulty
         at("game_screen", 60000);
-        // The intro (its shot's length: qp_solo's INTRO_VENUE runs 6.7 s,
-        // D96), then as before (the intro was 0.7 s).
+        // The intro (its shot's length: qp_solo's first song takes
+        // coop_intro_category, unset: the INTRO name-card shot, 3.4-4.7 s, as
+        // the original's captures; C30, was INTRO_VENUE 6.7 s, D96), then as
+        // before (the intro was 0.7 s).
         checkS("song_clock_running", 30000);
         wait(3300);  // the track is out
         if (path == "drums" || path == "vocals") {
@@ -3035,7 +3051,7 @@ WalkDriver::WalkDriver(const std::string& scenario) : scenario_(scenario) {
         wait(1500);
         press(kX);
         at("game_screen", 60000);
-        check("song_clock_running", 30000);  // past the intro (D96: INTRO_VENUE, 6.7 s)
+        check("song_clock_running", 30000);  // past the intro (C30: INTRO, 3.4-4.7 s)
         wait(11300);
         // Fixed shots: the venue's BandCamShots by name, every 7th (#0, #7,
         // ... GD08_FORCE_SHOT), 1.5 s into each.
