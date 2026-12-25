@@ -1,0 +1,2191 @@
+// SPDX-License-Identifier: LicenseRef-GDE-PolyForm-NC-1.0.0-plus-terms
+// Guitar Dream Engine, https://github.com/mbracali/prj-gd-engine. See LICENSE and LICENSE-ADDITIONAL-TERMS.md.
+#include "render/ui_view.h"
+
+#include <SDL3/SDL.h>
+#include <algorithm>
+#include <cmath>
+#include <cstring>
+#include <functional>
+#include <set>
+
+#include "data/bytes.h"
+#include "data/game_data.h"
+#include "render/draw_order.h"
+#include "render/rb_prop_anim.h"
+#include "render/ui_cloth.h"
+#include "scene/bitmap.h"
+#include "scene/milo.h"
+#include "scene/ui_objects.h"
+
+namespace gfx {
+
+namespace {
+
+constexpr float kUiFovDeg = 34.516f, kUiCamY = -768, kUiNear = 1, kUiFar = 1000;
+
+scene::Xfm scaleXfm(float sx, float sy, float sz) {
+    scene::Xfm x;
+    x.rot = {sx, 0, 0, 0, sy, 0, 0, 0, sz};
+    return x;
+}
+
+scene::Xfm moveXfm(float x, float y, float z) {
+    scene::Xfm m;
+    m.pos = {x, y, z};
+    return m;
+}
+
+const char* stateKey(scene::UiState s) {
+    switch (s) {
+    case scene::UiState::Focused: return "focused";
+    case scene::UiState::Disabled: return "disabled";
+    case scene::UiState::Selecting: return "selecting";
+    default: return "normal";
+    }
+}
+
+// (key a b c) -> {a, b, c}.
+bool rgbOf(const ::DataNode* n, float out[3]) {
+    if (!n || n->children.size() < 4) return false;
+    for (int k = 0; k < 3; ++k) {
+        const ::DataNode& c = n->children[size_t(k + 1)];
+        if (c.type != ::DataNode::Type::Int && c.type != ::DataNode::Type::Float) return false;
+        out[k] = c.type == ::DataNode::Type::Float ? c.f : float(c.i);
+    }
+    return true;
+}
+
+}  // namespace
+
+// A label's laid-out text, kept until its string changes.
+struct UiView::LabelText {
+    std::string str;
+    const scene::Font* font = nullptr;
+    TextLayout layout;
+    std::array<float, 2> fit{1, 1};
+};
+
+UiView::UiView(const GameData& data, scene::MiloLibrary& library, const scene::UiStyles& styles, const scene::Locale& locale,
+               SceneCache& cache)
+    : data_(data), lib_(library), styles_(styles), locale_(locale), cache_(cache), texts_(cache) {}
+
+UiView::~UiView() {
+    if (renderTarget_.id) cache_.device().destroyTarget(renderTarget_);
+    for (auto& [o, t] : rdTargets_) cache_.device().destroyTarget(t);
+}
+
+namespace {
+using scene::recordNames;
+// A RenderDir record's RndTransformable (rev 9: local then world 3x4
+// matrices, both with unit rows): the first such block in the record [I:
+// found by its shape; the RenderDir class is not decoded].
+bool renderDirXfm(const Bytes& r, scene::Xfm& out) {
+    auto f = [&](size_t p) {
+        const uint32_t b = uint32_t(r[p]) << 24 | uint32_t(r[p + 1]) << 16 | uint32_t(r[p + 2]) << 8 | r[p + 3];
+        float v;
+        std::memcpy(&v, &b, 4);
+        return v;
+    };
+    for (size_t i = 0; i + 4 + 96 <= r.size(); ++i) {
+        if (r[i] != 0 || r[i + 1] != 0 || r[i + 2] != 0 || r[i + 3] != 9) continue;
+        bool ok = true;
+        float m[24];
+        for (int k = 0; k < 24 && ok; ++k) {
+            m[k] = f(i + 4 + size_t(k) * 4);
+            ok = std::isfinite(m[k]) && std::fabs(m[k]) < 1e6f;
+        }
+        for (int mat = 0; mat < 2 && ok; ++mat)
+            for (int row = 0; row < 3 && ok; ++row) {
+                const float* q = m + mat * 12 + row * 3;
+                const float l = q[0] * q[0] + q[1] * q[1] + q[2] * q[2];
+                ok = std::fabs(l - 1.0f) < 0.02f;
+            }
+        if (!ok) continue;
+        for (size_t k = 0; k < 9; ++k) out.rot[k] = m[k];
+        out.pos = {m[9], m[10], m[11]};
+        return true;
+    }
+    return false;
+}
+
+// kFitEllipsis (fit_type 3: system/run/config macros.dta kFitWrap 0,
+// kFitStretched 1, kFitJust 2, kFitEllipsis 3; ui_objects.dta's UILabel
+// "preserve_trunc_text ... after truncation with kFitEllipsis") [C data]:
+// the text keeps its size; one wider than the label's width is cut and ends
+// in "..." [I: cut at a character, the dots inside the width]. RB2's song
+// list names (list_song_select_browser.milo song.lbl: fit 3, width 310)
+// were scaled to the width ("Alive" stretched across the row).
+constexpr uint32_t kFitEllipsis = 3;
+TextLayout ellipsisLayout(const FontMetrics& fm, const std::string& str, const TextStyle& st, float width) {
+    TextLayout l = layoutText(&fm, str, st);
+    if (!(width > 0) || l.maxWidth() <= width) return l;
+    // Character starts (UTF-8 lead bytes), cut from the end.
+    std::vector<size_t> starts;
+    for (size_t i = 0; i < str.size(); ++i)
+        if ((static_cast<unsigned char>(str[i]) & 0xC0) != 0x80) starts.push_back(i);
+    for (size_t n = starts.size(); n-- > 1;) {
+        std::string s = str.substr(0, starts[n]);
+        while (!s.empty() && s.back() == ' ') s.pop_back();
+        TextLayout t = layoutText(&fm, s + "...", st);
+        if (t.maxWidth() <= width) return t;
+    }
+    return layoutText(&fm, "...", st);
+}
+}  // namespace
+
+int UiView::clothPolls() const { return cloth_ ? cloth_->polls() : 0; }
+
+bool UiView::drawRenderDir3d(MaterialRenderer& r) {
+    const scene::Directory& outer = milo_->root();
+    // The RenderDir's own pollables (the cloth: CharTransCopy, CharHair),
+    // once a frame before it draws [C data; the 60 Hz step: rig.cpp].
+    if (!clothChecked_) {
+        clothChecked_ = true;
+        cloth_ = UiCloth::make(outer, cache_.device());
+        // The RenderDir's own RndTransformable (its record keeps RndDir rev
+        // 10's transform after the ObjectDir part) [C data]: what its
+        // objects parented to the directory hang from.
+        scene::Xfm dx;
+        if (outer.self && renderDirXfm(outer.self->record, dx)) pose_.setDirXfm(&outer, dx);
+    }
+    if (cloth_) {
+        const double now = double(SDL_GetTicksNS()) / 1e6;
+        const double dt = clothLastMs_ < 0 ? 0 : std::clamp(now - clothLastMs_, 0.0, 100.0);
+        clothLastMs_ = now;
+        cloth_->poll(pose_, dt / 1000.0);
+    }
+    const scene::Cam* outerCam = nullptr;
+    const scene::Environ* outerEnv = nullptr;
+    if (outer.self)
+        for (const std::string& n : recordNames(outer.self->record)) {
+            if (!outerCam) outerCam = outer.find<scene::Cam>(n);
+            if (!outerEnv) outerEnv = outer.find<scene::Environ>(n);
+        }
+    if (!outerCam) return false;
+    RenderDevice& dev = cache_.device();
+    const TargetId prev = dev.currentTarget();
+    int vx, vy, vw, vh;
+    dev.currentViewport(vx, vy, vw, vh);
+    const LightEnv screenEnv = r.lightEnv();
+    const size_t firstHit = hits_.size();
+    for (const auto& o : outer.objects) {
+        if (o->cls != "TexRenderer") continue;
+        const scene::Directory* panel = nullptr;
+        const scene::Tex* out = nullptr;
+        for (const std::string& n : recordNames(o->record)) {
+            if (const scene::Tex* t = outer.find<scene::Tex>(n)) out = t;
+            for (const auto& [owner, sub] : outer.subdirs)
+                if (sub && (sub->name == n || owner == n)) panel = sub.get();
+        }
+        if (!panel || !out || out->width <= 0 || out->height <= 0) continue;
+        texRendered_.insert(panel);
+        const bool hidden = hiddenScopes_.count(panel->name) > 0;
+        for (const auto& m : outer.objects)
+            if (const auto* mesh = m->as<scene::Mesh>())
+                if (const scene::Mat* mat = findMat(*mesh, mesh->mat); mat && mat->diffuseTex == out->name) pose_.setShowing(mesh, !hidden);
+        if (hidden) continue;
+        TargetId& t = rdTargets_[o.get()];
+        if (!t.id) {
+            std::string error;
+            t = dev.createTarget(TargetDesc{out->width, out->height, true, TargetFormat::RGBA8}, error);
+            if (!t.id) continue;
+        }
+        dev.setTarget(t);
+        dev.setViewport(0, 0, out->width, out->height);
+        const float clear[4] = {0, 0, 0, 0};
+        dev.clear(clear, true);
+        Camera ic = defaultCamera();
+        LightEnv env = screenEnv;
+        if (const auto* own = panel->self ? panel->self->as<scene::DirObj>() : nullptr) {
+            if (own->hasPanel)
+                if (const scene::Cam* c = panel->find<scene::Cam>(own->panel.cam)) {
+                    ic.world = toMat4(pose_.world(c));
+                    ic.yFov = c->yFov, ic.nearPlane = c->nearPlane, ic.farPlane = c->farPlane;
+                }
+            if (own->hasRnd)
+                if (const scene::Environ* e = panel->find<scene::Environ>(own->rnd.environment)) env = cache_.lightEnv(*e, &pose_);
+        }
+        ic.aspect = float(out->width) / float(out->height);
+        r.setFrame(ic, env, out->width, out->height);
+        viewProj_ = ic.viewProj(false);
+        r.forceAlphaWrite = true;
+        drawRoots(r, *panel);
+        r.forceAlphaWrite = false;
+        for (const auto& m : outer.objects)
+            if (auto* mat = m->as<scene::Mat>(); mat && mat->diffuseTex == out->name) {
+                ScenePose::MatState& st = pose_.matState(mat);
+                st.texId = dev.targetTexture(t);
+                st.flipV = true;
+            }
+    }
+    dev.setTarget(prev);
+    dev.setViewport(vx, vy, vw, vh);
+    dev.clear(nullptr, true);
+    Camera oc;
+    oc.world = toMat4(pose_.world(outerCam));
+    oc.yFov = outerCam->yFov, oc.nearPlane = outerCam->nearPlane, oc.farPlane = outerCam->farPlane;
+    r.setFrame(oc, outerEnv ? cache_.lightEnv(*outerEnv, &pose_) : screenEnv, vw, vh);
+    viewProj_ = oc.viewProj(false);
+    const size_t texHits = hits_.size();
+    drawRoots(r, outer);
+    // The texture's hits (the list's rows) to where the cloth shows them:
+    // its texture over the cloth mesh's screen bounds [I: the sway's bend
+    // is left out].
+    if (cloth_ && clothX1_ > clothX0_)
+        for (size_t i = firstHit; i < texHits; ++i) {
+            Hit& h = hits_[i];
+            const float sx = (clothX1_ - clothX0_) / 1280.0f, sy = (clothY1_ - clothY0_) / 720.0f;
+            h.x0 = clothX0_ + h.x0 * sx, h.x1 = clothX0_ + h.x1 * sx, h.y0 = clothY0_ + h.y0 * sy, h.y1 = clothY0_ + h.y1 * sy;
+        }
+    return true;
+}
+
+// A panel's own TexRenderers (RndTexRenderer: draw, cam, output_texture,
+// in its record's order [C data: song_select_details.milo's three]): the
+// drawn object through the camera into the texture, which the materials
+// naming that texture then show (store_details_render.mat on the details
+// card). A renderer naming an inline panel (store_shortcut_render: the
+// shortcut list) draws it through that panel's own camera. The drawn
+// objects draw only into their textures [I: as RB's song list RenderDir].
+void UiView::drawPanelTexRenderers(MaterialRenderer& r) {
+    texRenderedObjs_.clear();
+    if (!milo_ || milo_->root().cls == "RenderDir") return;
+    const scene::Directory& root = milo_->root();
+    // RB2's UIPicture (rev 1: tex_file, then the panel's mesh that shows it,
+    // before the UIComponent [C data: song_select_details.milo's
+    // album_art.pic, "image/blank_album_art_keep.png", "album.mesh"]): the
+    // picture's texture on that mesh's material (set tex_file changes it).
+    for (const auto& o : root.objects) {
+        if (!o->as<scene::UIPicture>() || o->record.size() < 12) continue;
+        const Bytes& rec = o->record;
+        auto u32 = [&](size_t p) { return uint32_t(rec[p]) << 24 | uint32_t(rec[p + 1]) << 16 | uint32_t(rec[p + 2]) << 8 | rec[p + 3]; };
+        if (u32(0) != 1) continue;
+        size_t p = 4;
+        auto str = [&](std::string& out) {
+            if (p + 4 > rec.size()) return false;
+            const uint32_t n = u32(p);
+            if (n > 256 || p + 4 + n > rec.size()) return false;
+            out.assign(reinterpret_cast<const char*>(rec.data() + p + 4), n);
+            p += 4 + n;
+            return true;
+        };
+        std::string file, meshName;
+        if (!str(file) || !str(meshName)) continue;
+        if (auto it = findKeyed(pictureHook_, *o); it != pictureHook_.end() && !it->second) continue;  // set_hook_tex FALSE (card C20)
+        if (auto it = findKeyed(pictureTex_, *o); it != pictureTex_.end()) file = it->second;
+        const scene::Mesh* mesh = root.find<scene::Mesh>(meshName);
+        const scene::Mat* mat = mesh ? findMat(*mesh, mesh->mat) : nullptr;
+        if (!mat) continue;
+        if (const scene::Tex* tex = textureFile(file)) pose_.matState(mat).tex = tex;
+        else problem(o->name + ": no texture file " + file);
+    }
+    struct Job {
+        const scene::Object* rnd = nullptr;
+        const scene::Object* what = nullptr;
+        const scene::Cam* cam = nullptr;
+        const scene::Tex* out = nullptr;
+    };
+    std::vector<Job> jobs;
+    for (const auto& o : root.objects) {
+        if (o->cls != "TexRenderer") continue;
+        Job j;
+        j.rnd = o.get();
+        for (const std::string& n : recordNames(o->record)) {
+            const scene::Object* x = root.find(n);
+            if (!x) continue;
+            if (const auto* t = x->as<scene::Tex>()) {
+                if (!j.out && t->bitmap.empty() && t->width > 0 && t->height > 0) j.out = t;
+            } else if (const auto* c = x->as<scene::Cam>()) {
+                if (!j.cam) j.cam = c;
+            } else if (!j.what) {
+                j.what = x;
+            }
+        }
+        // An inline panel: its own camera.
+        if (j.what && !j.cam && j.what->as<scene::DirObj>())
+            for (const auto& [owner, sub] : root.subdirs)
+                if (sub && owner == j.what->name) {
+                    if (const auto* own = sub->self ? sub->self->as<scene::DirObj>() : nullptr; own && own->hasPanel) j.cam = sub->find<scene::Cam>(own->panel.cam);
+                    // Else the panel's one camera (song_select_shortcut's shortcut.cam) [I].
+                    for (size_t k = 0; !j.cam && k < sub->objects.size(); ++k) j.cam = sub->objects[k]->as<scene::Cam>();
+                }
+        if (j.what && j.cam && j.out) jobs.push_back(j), texRenderedObjs_.insert(j.what);
+    }
+    if (jobs.empty()) return;
+    RenderDevice& dev = cache_.device();
+    const TargetId prev = dev.currentTarget();
+    int vx, vy, vw, vh;
+    dev.currentViewport(vx, vy, vw, vh);
+    const Camera savedCam = r.camera();
+    const LightEnv savedEnv = r.lightEnv();
+    const int savedW = r.viewportW(), savedH = r.viewportH();
+    const TextureId savedDepth = r.sceneDepth();
+    const Mat4 savedVp = viewProj_;
+    const size_t firstHit = hits_.size(), firstProbe = textProbes_.size();
+    std::vector<Hit> mapped;
+    for (const Job& j : jobs) {
+        if (!pose_.showing(j.what) && !j.what->as<scene::DirObj>()) continue;
+        // A hidden player slot (setScopeShowing): no texture, its meshes hidden.
+        const bool hidden = hiddenScopes_.count(j.what->name) > 0;
+        for (const auto& m : root.objects)
+            if (const auto* mesh = m->as<scene::Mesh>())
+                if (const scene::Mat* mat = findMat(*mesh, mesh->mat); mat && mat->diffuseTex == j.out->name && hidden) pose_.setShowing(mesh, false);
+        if (hidden) continue;
+        const size_t jobHit = hits_.size();
+        TargetId& t = rdTargets_[j.rnd];
+        if (!t.id) {
+            std::string error;
+            t = dev.createTarget(TargetDesc{j.out->width, j.out->height, true, TargetFormat::RGBA8}, error);
+            if (!t.id) {
+                problem(j.rnd->name + ": " + error);
+                continue;
+            }
+        }
+        dev.setTarget(t);
+        dev.setViewport(0, 0, j.out->width, j.out->height);
+        const float clear[4] = {0, 0, 0, 0};
+        dev.clear(clear, true);
+        Camera ic = defaultCamera();
+        ic.world = toMat4(pose_.world(j.cam));
+        ic.yFov = j.cam->yFov, ic.nearPlane = j.cam->nearPlane, ic.farPlane = j.cam->farPlane;
+        ic.aspect = float(j.out->width) / float(j.out->height);
+        r.setFrame(ic, savedEnv, j.out->width, j.out->height);
+        viewProj_ = ic.viewProj(false);
+        r.forceAlphaWrite = true;
+        drawingInto_ = j.what;
+        drawObject(r, *j.what, 0);
+        drawingInto_ = nullptr;
+        r.forceAlphaWrite = false;
+        // The materials showing the texture: their own diffuse_tex, or one a
+        // script set ({album.mat set diffuse_tex song_setlist_render.tex},
+        // RB2 song_select.dta init_setlist_mode, card C20); a material set
+        // to another texture since lets go of the target.
+        for (const auto& m : root.objects)
+            if (auto* mat = m->as<scene::Mat>()) {
+                const ScenePose::MatState* cur = pose_.mat(mat);
+                const bool scripted = cur && cur->tex == j.out;
+                if ((mat->diffuseTex == j.out->name && (!cur || !cur->tex)) || scripted) {
+                    ScenePose::MatState& st = pose_.matState(mat);
+                    st.texId = dev.targetTexture(t);
+                    st.flipV = true;
+                } else if (cur && cur->texId.id == dev.targetTexture(t).id) {
+                    ScenePose::MatState& st = pose_.matState(mat);
+                    st.texId = {}, st.flipV = false;
+                }
+            }
+        // The clicks drawn into the texture (seldiff's slot buttons) to
+        // where it shows: the texture's picture over the screen bounds of
+        // the shown meshes drawing it [I: their UVs span the texture; a
+        // banner's sway is left out].
+        float bx0 = 1e9f, by0 = 1e9f, bx1 = -1e9f, by1 = -1e9f;
+        for (const auto& m : root.objects)
+            if (const auto* mesh = m->as<scene::Mesh>(); mesh && !mesh->verts.empty() && pose_.showing(mesh))
+                if (const scene::Mat* mat = findMat(*mesh, mesh->mat); mat && mat->diffuseTex == j.out->name) {
+                    const Mat4 w = toMat4(pose_.world(mesh));
+                    for (const scene::MeshVertex& v : mesh->verts) {
+                        const Vec3 p = w.transformPoint({v.pos[0], v.pos[1], v.pos[2]});
+                        const Mat4& q = savedVp;
+                        const float cw = q.at(3, 0) * p.x + q.at(3, 1) * p.y + q.at(3, 2) * p.z + q.at(3, 3);
+                        if (cw <= 1e-4f) continue;
+                        const float sx = ((q.at(0, 0) * p.x + q.at(0, 1) * p.y + q.at(0, 2) * p.z + q.at(0, 3)) / cw + 1) * 640.0f;
+                        const float sy = (1 - (q.at(1, 0) * p.x + q.at(1, 1) * p.y + q.at(1, 2) * p.z + q.at(1, 3)) / cw) * 360.0f;
+                        bx0 = std::min(bx0, sx), bx1 = std::max(bx1, sx), by0 = std::min(by0, sy), by1 = std::max(by1, sy);
+                    }
+                }
+        if (bx1 > bx0 && by1 > by0)
+            for (size_t i = jobHit; i < hits_.size(); ++i) {
+                Hit h = hits_[i];
+                const float sx = (bx1 - bx0) / 1280.0f, sy = (by1 - by0) / 720.0f;
+                h.x0 = bx0 + h.x0 * sx, h.x1 = bx0 + h.x1 * sx, h.y0 = by0 + h.y0 * sy, h.y1 = by0 + h.y1 * sy;
+                mapped.push_back(h);
+            }
+    }
+    dev.setTarget(prev);
+    dev.setViewport(vx, vy, vw, vh);
+    r.setFrame(savedCam, savedEnv, savedW, savedH, savedDepth);
+    viewProj_ = savedVp;
+    // What drew into a texture is no screen text; its clicks where it shows.
+    hits_.resize(firstHit);
+    hits_.insert(hits_.end(), mapped.begin(), mapped.end());
+    textProbes_.resize(firstProbe);
+}
+
+void UiView::drawRoots(MaterialRenderer& r, const scene::Directory& root) {
+    std::set<std::string> held;
+    for (const auto& o : root.objects)
+        if (const auto* g = o->as<scene::Group>())
+            for (const std::string& m : g->objects) held.insert(m);
+    std::vector<const scene::Object*> roots;
+    for (const auto& o : root.objects)
+        if (!held.count(o->name) && (drawOf(o.get()) || o->as<scene::Text>())) roots.push_back(o.get());
+    gfx::sortDraws(roots);
+    for (const scene::Object* o : roots) drawObject(r, *o, 0);
+}
+
+void UiView::problem(const std::string& what) {
+    if (std::find(problems_.begin(), problems_.end(), what) == problems_.end()) {
+        problems_.push_back(what);
+        static const bool log = SDL_getenv("GD08_UILOG") != nullptr;
+        if (log) SDL_Log("ui view: %s", what.c_str());
+    }
+}
+
+scene::Milo* UiView::resource(const std::string& rel) {
+    if (rel.empty()) return nullptr;
+    const std::string path = scene::UiStyles::resourcePath(data_, rel);
+    if (!data_.exists(path)) {
+        problem("missing resource " + path);
+        return nullptr;
+    }
+    try {
+        scene::Milo& m = lib_.load(path);
+        linkSubdirs(m, 0);
+        return &m;
+    } catch (const std::exception& e) {
+        problem(path + ": " + e.what());
+        return nullptr;
+    }
+}
+
+std::vector<scene::Milo*> UiView::linkSubdirs(scene::Milo& milo, int depth) {
+    std::vector<scene::Milo*> out;
+    const auto* own = milo.root().self ? milo.root().self->as<scene::DirObj>() : nullptr;
+    if (!own || depth > 4) return out;
+    for (const std::string& sub : own->objectDir.subdirs) {
+        const std::string p = scene::findMiloRelative(data_, milo.path(), sub);
+        if (!data_.exists(p)) {
+            problem("missing subdirectory " + p);
+            continue;
+        }
+        try {
+            scene::Milo& m = lib_.load(p);
+            auto& linked = milo.root().linked;
+            if (std::find(linked.begin(), linked.end(), &m.root()) == linked.end()) {
+                linked.push_back(&m.root());
+                linkSubdirs(m, depth + 1);
+            }
+            out.push_back(&m);
+        } catch (const std::exception& e) {
+            problem(p + ": " + e.what());
+        }
+    }
+    // The inline proxied directories' own subdirectories (pat_rock_3.milo's
+    // waves_skulls_03 names waves_skulls_2_common.milo, which holds the
+    // skulls' textures; seldiff's slots name seldiffpart_common.milo).
+    std::function<void(scene::Directory&, int)> inlineSubs = [&](scene::Directory& d, int level) {
+        if (level > 4) return;
+        for (auto& [owner, sub] : d.subdirs) {
+            if (!sub) continue;
+            if (const auto* so = sub->self ? sub->self->as<scene::DirObj>() : nullptr)
+                for (const std::string& name : so->objectDir.subdirs) {
+                    const std::string p = scene::findMiloRelative(data_, milo.path(), name);
+                    if (!data_.exists(p)) continue;
+                    try {
+                        scene::Milo& m = lib_.load(p);
+                        if (std::find(sub->linked.begin(), sub->linked.end(), &m.root()) == sub->linked.end()) sub->linked.push_back(&m.root());
+                    } catch (const std::exception& e) {
+                        problem(p + ": " + e.what());
+                    }
+                }
+            inlineSubs(*sub, level + 1);
+        }
+    };
+    if (depth == 0) inlineSubs(milo.root(), 0);
+    return out;
+}
+
+const scene::Tex* UiView::textureFile(const std::string& rel) {
+    if (rel.empty()) return nullptr;
+    if (auto it = texFiles_.find(rel); it != texFiles_.end()) return it->second.get();
+    // "image/og/x.bmp" -> "ui/image/og/gen/x.bmp_xbox" (og -> ng as for milos).
+    // RB2's scripts also name them from the disc's root (song_select.dta:
+    // "ui/image/song_select_random_keep.png") [C data].
+    std::string p = rel.rfind("ui/", 0) == 0 ? rel : scene::resolveMiloRelative("ui/x.milo", rel);
+    const size_t slash = p.rfind('/');
+    p = p.substr(0, slash + 1) + "gen/" + p.substr(slash + 1) + "_xbox";
+    std::string q = p;
+    for (size_t i = q.find("/og/"); i != std::string::npos; i = q.find("/og/", i + 4)) q.replace(i, 4, "/ng/");
+    const std::string path = data_.exists(p) ? p : q;
+    std::unique_ptr<scene::Tex> tex;
+    if (data_.exists(path)) {
+        try {
+            const Bytes b = data_.read(path);
+            ByteReader r(b);
+            tex = std::make_unique<scene::Tex>();
+            tex->name = tex->file = rel;
+            {
+                milo_order::Scope loose(false);  // loose bitmap files are little-endian [C data]
+                tex->bitmap = scene::readBitmap(r);
+            }
+            tex->width = tex->bitmap.width, tex->height = tex->bitmap.height;
+            tex->decoded = true;
+        } catch (const std::exception& e) {
+            problem(path + ": " + e.what());
+            tex.reset();
+        }
+    } else {
+        problem("missing texture " + path);
+    }
+    const scene::Tex* t = tex.get();
+    texFiles_[rel] = std::move(tex);
+    return t;
+}
+
+void UiView::load(const std::string& path) {
+    milo_ = &lib_.load(path);
+    pose_.clear();
+    hasPanelDirXfm_ = false;
+    cloth_.reset(), clothChecked_ = false, clothLastMs_ = -1;
+    // C17: every panel's directory keeps RndDir rev 10's transform, not only
+    // a RenderDir's: options_audio.milo's root "main" stands at x 65, its
+    // options_audio.grp (parent "main", local 0, saved world x 65) with it
+    // [C data]. Without it the audio settings' labels and sliders stood
+    // about 100 px left of the reference's (the frame, another panel's,
+    // where the reference's is). GD08_PANEL_DIRXFM_LEGACY=1: as before.
+    if (static const bool legacy = SDL_getenv("GD08_PANEL_DIRXFM_LEGACY") != nullptr; !legacy)
+        if (const scene::Directory& root = milo_->root(); root.self) {
+            scene::Xfm dx;
+            if (renderDirXfm(root.self->record, dx)) pose_.setDirXfm(&root, dx), panelDirXfm_ = dx, hasPanelDirXfm_ = true;
+        }
+    // The character select's door stands closed until a character swings it
+    // (0x8228F250); the scripts hand it over at TRANSITION_COMPLETE, so it must
+    // not show the milo's open pose before that (GD02-147).
+    if (find("cs_door.mesh")) setLocalEuler("cs_door.mesh", 1.5707964f, 0, 0);
+    labels_.clear();
+    keyed_.clear();
+    subdirs_ = linkSubdirs(*milo_, 0);
+    texMovies_.clear(), texMoviesScanned_ = false;
+    // The panel has entered: its ui_enter triggers' animations at their end.
+    for (const Trigger& t : triggers("ui_enter")) pose_.setFrame(t.anim, t.endFrame);
+}
+
+std::vector<UiView::Trigger> UiView::triggers(const std::string& event) const {
+    std::vector<Trigger> out;
+    if (!milo_) return out;
+    std::vector<scene::Milo*> all{milo_};
+    all.insert(all.end(), subdirs_.begin(), subdirs_.end());
+    for (scene::Milo* m : all)
+        for (scene::UITrigger* t : m->root().all<scene::UITrigger>()) {
+            if (t->event != event || t->anim.empty()) continue;
+            // Every anim of the trigger (dialog.milo's popup.trg: the panel's
+            // popup.tnm, then popup_text.tnm and four fades), to its range's
+            // end when it has one [C data].
+            if (t->anims.empty()) {
+                const scene::Object* a = t->dir ? t->dir->resolve(t->anim) : nullptr;
+                if (!a) a = find(t->anim);
+                if (a) {
+                    Trigger tr;
+                    tr.anim = a, tr.blockTransition = t->blockTransition, tr.endFrame = ScenePose::endFrame(a);
+                    tr.blockSeconds = t->blockTransition ? tr.endFrame / 30.0f : 0;
+                    out.push_back(tr);
+                }
+                continue;
+            }
+            float block = 0;
+            if (t->blockTransition)
+                for (const scene::UITrigger::Anim& an : t->anims) {
+                    const scene::Object* a = t->dir ? t->dir->resolve(an.name) : nullptr;
+                    if (!a) a = find(an.name);
+                    if (a) block = std::max(block, ScenePose::endFrame(a) / 30.0f);
+                }
+            for (const scene::UITrigger::Anim& an : t->anims) {
+                const scene::Object* a = t->dir ? t->dir->resolve(an.name) : nullptr;
+                if (!a) a = find(an.name);
+                if (!a) continue;
+                if (!an.enable) {
+                    // An anim without its own range (enable FALSE): RB's
+                    // EventTrigger (0x8220E3A0) plays it through
+                    // RndAnimatable::Animate(blend, wait, delay) (0x8221BCE8)
+                    // [C]: the anim's own range at its own rate, looping as
+                    // the anim says (vtable slot 0). Only AnimFilters so far
+                    // (loading.milo's loading_text.filt: the guitarist's
+                    // windmill, 0..15 looping; GD08-105) [I: AnimFilter's
+                    // Loop is its type Loop]; the other 450 such anims of the
+                    // menus stay skipped as before. GD08_LOADICON_LEGACY=1:
+                    // skipped too.
+                    static const bool legacy = SDL_getenv("GD08_LOADICON_LEGACY") != nullptr;
+                    const auto* f = a->as<scene::AnimFilter>();
+                    if (legacy || !f) continue;
+                    Trigger tr;
+                    tr.anim = a;
+                    tr.blockTransition = t->blockTransition;
+                    tr.startFrame = 0, tr.endFrame = ScenePose::endFrame(a);
+                    tr.loop = f->type == 1;
+                    tr.rate = int(f->animatable.rate);
+                    tr.fps = f->animatable.rate == 1 ? 480.0f : 30.0f;
+                    tr.delay = an.delay;
+                    tr.wait = an.wait;
+                    tr.blockSeconds = block;
+                    out.push_back(tr);
+                    continue;
+                }
+                // RndAnimatable::Animate (RB 0x8221BE38) [C]: start and end as
+                // the record gives them (start: the current frame for dest);
+                // fps = |end - start| / period, or the rate's fps (30 for
+                // every rate but k480_fpb, 0x82884D14) x scale; loop for type
+                // loop. A range of 0..0 sets frame 0 (main.milo's multi.tnm).
+                Trigger tr;
+                tr.anim = a;
+                tr.blockTransition = t->blockTransition;
+                tr.startFrame = an.start, tr.endFrame = an.end;
+                tr.dest = an.type == "dest";
+                tr.loop = an.type == "loop";
+                tr.rate = int(an.rate);
+                const float rateFps = an.rate == 1 ? 480.0f : 30.0f;
+                tr.fps = an.period != 0 ? std::abs(tr.endFrame - tr.startFrame) / an.period : rateFps * an.scale;
+                tr.delay = an.delay;
+                tr.wait = an.wait;
+                tr.blockSeconds = block;
+                out.push_back(tr);
+            }
+        }
+    return out;
+}
+
+scene::Object* UiView::find(const std::string& name) const {
+    if (!milo_ || name.empty()) return nullptr;
+    if (scene::Object* o = milo_->find(name)) return o;
+    for (scene::Milo* m : subdirs_)
+        if (scene::Object* o = m->find(name)) return o;
+    return nullptr;
+}
+
+std::string UiView::postProcName() const {
+    if (!milo_ || !milo_->root().self) return {};
+    const scene::ObjectHeader& h = milo_->root().self->header;
+    if (!h.hasProps) return {};
+    // The property array: key, value (main.milo: postprocess, shell_main_menu.pp), or (key value) pairs.
+    const auto& c = h.props.children;
+    for (size_t i = 0; i < c.size(); ++i) {
+        if (c[i].children.size() > 1 && c[i].children[0].str == "postprocess") return c[i].children[1].str;
+        if (c[i].children.empty() && c[i].str == "postprocess" && i + 1 < c.size()) return c[i + 1].str;
+    }
+    return {};
+}
+
+std::string UiView::cameraName() const {
+    const auto* own = milo_ && milo_->root().self ? milo_->root().self->as<scene::DirObj>() : nullptr;
+    if (own && own->hasPanel)
+        if (const scene::Object* c = find(own->panel.cam); c && c->as<scene::Cam>()) return c->name;
+    return "ui (default.dta)";
+}
+
+Camera UiView::defaultCamera() {
+    Camera cam;
+    const float rows[9] = {1, 0, 0, 0, 1, 0, 0, 0, 1}, pos[3] = {0, kUiCamY, 0};
+    cam.world = Mat4::fromRnd(rows, pos);
+    cam.yFov = kUiFovDeg * 3.14159265f / 180.0f, cam.nearPlane = kUiNear, cam.farPlane = kUiFar;
+    return cam;
+}
+
+Camera UiView::camera() const {
+    if (hasCamOverride_) return camOverride_;
+    const auto* own = milo_ && milo_->root().self ? milo_->root().self->as<scene::DirObj>() : nullptr;
+    // A RenderDir (RB's song list): the inline PanelDir its TexRenderer
+    // draws into a texture (draw()) takes that panel's own camera.
+    if (milo_ && milo_->root().cls == "RenderDir")
+        for (const auto& [owner, sub] : milo_->root().subdirs)
+            if (sub && sub->cls == "PanelDir" && sub->self)
+                if (const auto* inner = sub->self->as<scene::DirObj>(); inner && inner->hasPanel && !inner->panel.cam.empty()) {
+                    own = inner;
+                    if (SDL_getenv("GD08_UILOG")) {
+                        static bool once = false;
+                        if (!once) once = true, SDL_Log("ui: RenderDir %s draws its panel with %s", milo_->root().name.c_str(), inner->panel.cam.c_str());
+                    }
+                    break;
+                }
+    const scene::Cam* c = own && own->hasPanel ? (find(own->panel.cam) ? find(own->panel.cam)->as<scene::Cam>() : nullptr) : nullptr;
+    if (!c) return defaultCamera();
+    Camera cam;
+    cam.world = toMat4(pose_.world(c));
+    cam.yFov = c->yFov, cam.nearPlane = c->nearPlane, cam.farPlane = c->farPlane;
+    return cam;
+}
+
+namespace {
+Vec3 gUiAmbient{1, 1, 1};  // config/default.dta (ui (env (ambient 1 1 1))) [C data]
+}  // namespace
+
+void UiView::setDefaultAmbient(float r, float g, float b) { gUiAmbient = {r, g, b}; }
+
+LightEnv UiView::defaultEnvironment() {
+    LightEnv env;
+    env.envAmbient = gUiAmbient;
+    return env;
+}
+
+LightEnv UiView::environment() {
+    const auto* own = milo_ && milo_->root().self ? milo_->root().self->as<scene::DirObj>() : nullptr;
+    if (own && own->hasRnd)
+        if (const scene::Object* e = find(own->rnd.environment); e && e->as<scene::Environ>())
+            return cache_.lightEnv(*e->as<scene::Environ>(), &pose_);
+    return defaultEnvironment();
+}
+
+void UiView::setText(const std::string& component, const std::string& text) {
+    // An empty string is a real (blank) text: set_localized_text "".
+    overrides_[component] = text;
+}
+
+void UiView::setWrapWidth(const std::string& component, float width) {
+    wrapWidths_[component] = width;
+    labels_.clear();
+}
+
+std::string UiView::labelString(const scene::UILabel& l) const {
+    if (auto it = findKeyed(overrides_, l); it != overrides_.end()) return it->second;
+    if (l.localize) return l.textToken.empty() ? std::string() : locale_.text(l.textToken);
+    return l.text;
+}
+
+std::string UiView::text(const scene::Object* o) const {
+    const auto* l = o ? o->as<scene::UILabel>() : nullptr;
+    return l ? labelString(*l) : std::string();
+}
+
+std::string UiView::text(const std::string& component) const {
+    const scene::Object* o = find(component);
+    if (const auto* l = o ? o->as<scene::UILabel>() : nullptr) return labelString(*l);
+    auto it = overrides_.find(component);
+    return it == overrides_.end() ? std::string() : it->second;
+}
+
+// RB2's PropAnim (rev 9, render/rb_prop_anim.h) in a panel: a Trans's
+// position (vector3 keys, linear between them; main.milo's
+// Griffin_<item>.anim move new_griffin.grp in each <item>_in.grp
+// [C data]), an object's showing, a Mat's alpha / color. Played on its own
+// or as a member of a played Group (ScenePose plays the other members).
+void UiView::applyPropAnim(const scene::Object& anim, float frame, int depth) {
+    if (depth > 4) return;
+    if (const auto* g = anim.as<scene::Group>()) {
+        for (const std::string& m : g->objects)
+            if (const scene::Object* x = anim.dir ? anim.dir->resolve(m) : nullptr; x && x != &anim && (x->cls == "PropAnim" || x->as<scene::Group>()))
+                applyPropAnim(*x, frame, depth + 1);
+        return;
+    }
+    if (anim.cls != "PropAnim" || !anim.dir) return;
+    std::vector<rbprop::KeySet> sets;
+    rbprop::parse(anim.record, sets);
+    for (const rbprop::KeySet& k : sets) {
+        if (k.keys.empty()) continue;
+        const scene::Object* obj = anim.dir->resolve(k.target);
+        if (!obj) continue;
+        // The value at `frame`: the keys' linear blend (held before the first, after the last).
+        std::array<float, 4> v = k.keys[0].v;
+        for (size_t j = 0; j < k.keys.size(); ++j) {
+            if (frame >= k.keys[j].frame) v = k.keys[j].v;
+            if (j + 1 < k.keys.size() && frame > k.keys[j].frame && frame < k.keys[j + 1].frame) {
+                const float t = (frame - k.keys[j].frame) / (k.keys[j + 1].frame - k.keys[j].frame);
+                if (k.type == 0 || k.type == 1 || k.type == 5)
+                    for (size_t c = 0; c < 4; ++c) v[c] = k.keys[j].v[c] + (k.keys[j + 1].v[c] - k.keys[j].v[c]) * t;
+                break;
+            }
+        }
+        if (k.type == 5 && k.prop == "position" && transOf(obj)) {
+            scene::Xfm x = pose_.local(obj);
+            x.pos = {v[0], v[1], v[2]};
+            pose_.setLocal(obj, x);
+        } else if (k.type == 3 && k.prop == "showing") {
+            pose_.setShowing(obj, v[0] != 0);
+        } else if (const auto* mat = obj->as<scene::Mat>()) {
+            ScenePose::MatState& st = pose_.matState(mat);
+            if (k.type == 0 && k.prop == "alpha") st.hasAlpha = true, st.alpha = std::clamp(v[0], 0.0f, 1.0f);
+            else if (k.type == 1 && k.prop == "color") st.hasColor = true, st.rgb[0] = v[0], st.rgb[1] = v[1], st.rgb[2] = v[2];
+        }
+    }
+}
+
+void UiView::setFrame(const std::string& object, float frame) {
+    const scene::Object* o = find(object);
+    if (!o) return;
+    frames_[object] = frame;
+    pose_.setFrame(o, frame);
+    applyPropAnim(*o, frame, 0);
+    // An RB2 TransAnim the decoder leaves empty (one with an editor note:
+    // seldiff.milo's pos_slot_00..03.tnm, "Used to reposition based on game
+    // mode / 4 player = frame 0 / solo = frame 1 / hth = frame 2") [C data]:
+    // its animated object's name, then u32 rotation keys (20 bytes each),
+    // u32 position keys (x y z frame), read from the record; the position
+    // sampled linearly [I: the record read by its shape].
+    if (const auto* ta = o->as<scene::TransAnim>(); ta && ta->trans.empty() && ta->transKeys.empty() && o->dir) {
+        const Bytes& rec = o->record;
+        auto u32 = [&](size_t p) { return uint32_t(rec[p]) << 24 | uint32_t(rec[p + 1]) << 16 | uint32_t(rec[p + 2]) << 8 | rec[p + 3]; };
+        auto f32 = [&](size_t p) {
+            const uint32_t b = u32(p);
+            float v;
+            std::memcpy(&v, &b, 4);
+            return v;
+        };
+        for (size_t i = 0; i + 8 < rec.size(); ++i) {
+            const uint32_t n = u32(i);
+            if (n < 3 || n > 64 || i + 4 + n + 8 > rec.size()) continue;
+            const std::string name(reinterpret_cast<const char*>(rec.data() + i + 4), n);
+            const scene::Object* target = o->dir->resolve(name);
+            if (!target || target == o || !transOf(target)) continue;
+            size_t p = i + 4 + n;
+            const uint32_t rot = u32(p);
+            if (rot > 256 || p + 8 + size_t(rot) * 20 > rec.size()) continue;
+            p += 4 + size_t(rot) * 20;
+            const uint32_t keys = u32(p);
+            if (keys == 0 || keys > 256 || p + 4 + size_t(keys) * 16 > rec.size()) continue;
+            p += 4;
+            std::vector<std::array<float, 4>> k;
+            for (uint32_t j = 0; j < keys; ++j) k.push_back({f32(p + j * 16), f32(p + j * 16 + 4), f32(p + j * 16 + 8), f32(p + j * 16 + 12)});
+            std::array<float, 3> pos{k[0][0], k[0][1], k[0][2]};
+            for (size_t j = 0; j < k.size(); ++j) {
+                if (frame >= k[j][3]) pos = {k[j][0], k[j][1], k[j][2]};
+                if (j + 1 < k.size() && frame > k[j][3] && frame < k[j + 1][3]) {
+                    const float t = (frame - k[j][3]) / (k[j + 1][3] - k[j][3]);
+                    for (size_t c = 0; c < 3; ++c) pos[c] = k[j][c] + (k[j + 1][c] - k[j][c]) * t;
+                    break;
+                }
+            }
+            scene::Xfm x = pose_.local(target);
+            x.pos = pos;
+            pose_.setLocal(target, x);
+            break;
+        }
+    }
+}
+
+namespace {
+// ScenePose's end frame, with what it leaves out: an RB2 PropAnim's frame
+// range end (its record) and a CamShot's keyframes (each one's blend and
+// duration) [C data: main.milo's <item>_in.grp hold camshot_<item>.shot
+// (32.4 frames) and PropAnims (25 / 35) only, so they ended at frame 0].
+float animEnd(const scene::Object* o, int depth) {
+    if (!o || depth > 4) return 0;
+    float f = ScenePose::endFrame(o);
+    if (o->cls == "PropAnim") {
+        std::vector<rbprop::KeySet> sets;
+        float end = 0;
+        rbprop::parse(o->record, sets, &end);
+        for (const rbprop::KeySet& k : sets)
+            if (!k.keys.empty()) end = std::max(end, k.keys.back().frame);
+        f = std::max(f, end);
+    } else if (const auto* cs = o->as<scene::CamShot>()) {
+        float t = 0;
+        for (const auto& k : cs->keyframes) t += k.blend + k.duration;
+        f = std::max(f, t);
+    } else if (const auto* g = o->as<scene::Group>()) {
+        for (const std::string& n : g->objects)
+            if (const scene::Object* m = g->dir ? g->dir->resolve(n) : nullptr; m && m != o) f = std::max(f, animEnd(m, depth + 1));
+    }
+    return f;
+}
+}  // namespace
+
+float UiView::endFrame(const std::string& object) const { return animEnd(find(object), 0); }
+
+float UiView::frame(const std::string& object) const {
+    auto it = frames_.find(object);
+    return it == frames_.end() ? 0.0f : it->second;
+}
+
+namespace {
+const scene::Directory* subdirNamed(const scene::Directory& d, const std::string& name, int depth) {
+    if (depth > 4) return nullptr;
+    for (const auto& [owner, sub] : d.subdirs) {
+        if (!sub) continue;
+        if (sub->name == name || owner == name) return sub.get();
+        if (const scene::Directory* x = subdirNamed(*sub, name, depth + 1)) return x;
+    }
+    return nullptr;
+}
+}  // namespace
+
+scene::Object* UiView::findIn(const std::string& scope, const std::string& name) const {
+    if (!milo_) return nullptr;
+    const scene::Directory* d = subdirNamed(milo_->root(), scope, 0);
+    return d ? d->find(name) : nullptr;
+}
+
+void UiView::registerScope(const std::string& scope) {
+    if (!milo_) return;
+    if (const scene::Directory* d = subdirNamed(milo_->root(), scope, 0)) scopeDirs_[d] = scope;
+}
+
+bool UiView::hasScope(const std::string& scope) const { return milo_ && subdirNamed(milo_->root(), scope, 0); }
+
+std::string UiView::keyOf(const scene::Object& o) const {
+    auto it = scopeDirs_.find(o.dir);
+    return it == scopeDirs_.end() ? o.name : scopedKey(it->second, o.name);
+}
+
+scene::UiState UiView::stateOf(const scene::Object& o) const {
+    if (auto it = findKeyed(states_, o); it != states_.end()) return it->second;
+    if (auto sd = scopeDirs_.find(o.dir); sd != scopeDirs_.end()) {
+        auto f = scopeFocus_.find(sd->second);
+        return f != scopeFocus_.end() && f->second == o.name ? scene::UiState::Focused : scene::UiState::Normal;
+    }
+    return o.name == focus_ ? scene::UiState::Focused : scene::UiState::Normal;
+}
+
+std::vector<scene::Object*> UiView::byClassIn(const std::string& scope, const std::string& cls) const {
+    std::vector<scene::Object*> out;
+    if (!milo_) return out;
+    if (const scene::Directory* d = subdirNamed(milo_->root(), scope, 0))
+        for (const auto& o : d->objects)
+            if (o->cls == cls) out.push_back(o.get());
+    return out;
+}
+
+void UiView::setShowing(const std::string& object, bool showing) {
+    if (const scene::Object* o = find(object)) pose_.setShowing(o, showing);
+}
+
+bool UiView::showing(const std::string& object) const {
+    const scene::Object* o = find(object);
+    return o && pose_.showing(o);
+}
+
+void UiView::setLocalPos(const std::string& object, float x, float y, float z) {
+    const scene::Object* o = find(object);
+    if (!o) return;
+    scene::Xfm l = pose_.local(o);
+    l.pos = {x, y, z};
+    pose_.setLocal(o, l);
+}
+
+void UiView::setLocalEuler(const std::string& object, float x, float y, float z) {
+    const scene::Object* o = find(object);
+    if (!o) return;
+    const float cx = std::cos(x), sx = std::sin(x), cy = std::cos(y), sy = std::sin(y), cz = std::cos(z), sz = std::sin(z);
+    scene::Xfm l = pose_.local(o);
+    l.rot = {cz * cy - sz * sx * sy, sz * cy + cz * sx * sy, -cx * sy,  //
+             -sz * cx,               cz * cx,                sx,        //
+             cz * sy + sz * sx * cy, sz * sy - cz * sx * cy, cx * cy};
+    pose_.setLocal(o, l);
+}
+
+void UiView::setLocalScale(const std::string& object, float x, float y, float z) {
+    const scene::Object* o = find(object);
+    if (!o) return;
+    scene::Xfm l = pose_.local(o);
+    // Keep the rotation's directions, replace the scale of each axis (rows).
+    const float s[3] = {x, y, z};
+    for (int r = 0; r < 3; ++r) {
+        float len = std::sqrt(l.rot[size_t(r * 3)] * l.rot[size_t(r * 3)] + l.rot[size_t(r * 3 + 1)] * l.rot[size_t(r * 3 + 1)] +
+                              l.rot[size_t(r * 3 + 2)] * l.rot[size_t(r * 3 + 2)]);
+        if (len <= 0) {
+            l.rot[size_t(r * 3 + r)] = s[r];
+            continue;
+        }
+        for (int c = 0; c < 3; ++c) l.rot[size_t(r * 3 + c)] *= s[r] / len;
+    }
+    pose_.setLocal(o, l);
+}
+
+void UiView::setState(const std::string& component, scene::UiState state) { states_[component] = state; }
+
+scene::UiState UiView::state(const std::string& component) const {
+    auto it = states_.find(component);
+    if (it != states_.end()) return it->second;
+    return component == focus_ ? scene::UiState::Focused : scene::UiState::Normal;
+}
+
+void UiView::setSlider(const std::string& component, int current, int steps) { sliders_[component] = {current, steps}; }
+
+void UiView::setPictureTex(const std::string& component, const std::string& file) { pictureTex_[component] = file; }
+
+void UiView::setTexFile(const std::string& texName, const std::string& file) {
+    const scene::Tex* tex = textureFile(file);
+    if (!tex || !milo_) return;
+    const auto apply = [&](scene::Object& o) {
+        if (auto* m = o.as<scene::Mat>(); m && m->diffuseTex == texName) pose_.matState(m).tex = tex;
+    };
+    milo_->root().forEach(apply);
+    for (scene::Milo* m : subdirs_) m->root().forEach(apply);
+}
+
+bool UiView::worldXfm(const std::string& object, scene::Xfm& out) const {
+    const scene::Object* o = find(object);
+    if (!o) return false;
+    out = pose_.world(o);
+    return true;
+}
+
+LightEnv UiView::environment(const std::string& environName) {
+    if (const scene::Object* e = find(environName); e && e->as<scene::Environ>()) return cache_.lightEnv(*e->as<scene::Environ>(), &pose_);
+    return environment();
+}
+
+void UiView::setList(const std::string& component, std::vector<ListRow> rows, int selectedRow) {
+    ListState& s = lists_[component];
+    s.rows = std::move(rows);
+    s.selected = selectedRow;
+}
+
+void UiView::setTextEntry(const std::string& component, const std::string& entered, const std::string& picking, bool done) {
+    entries_[component] = {entered, picking, done};
+}
+
+const scene::Mat* UiView::findMat(const scene::Object& owner, const std::string& name) const {
+    if (name.empty()) return nullptr;
+    if (owner.dir)
+        if (const scene::Mat* m = owner.dir->resolve<scene::Mat>(name)) return m;
+    const scene::Object* o = find(name);
+    return o ? o->as<scene::Mat>() : nullptr;
+}
+
+void UiView::applyTexMovies() {
+    texMovieMats_ = 0;
+    if (!texMovieSource_ || !milo_) return;
+    if (!texMoviesScanned_) {
+        texMoviesScanned_ = true;
+        std::vector<const scene::Object*> movies;
+        std::vector<const scene::Mat*> mats;
+        const auto collect = [&](scene::Object& o) {
+            if (o.cls == "TexMovie") movies.push_back(&o);
+            else if (const auto* m = o.as<scene::Mat>()) mats.push_back(m);
+        };
+        milo_->root().forEach(collect);
+        for (scene::Milo* m : subdirs_) m->root().forEach(collect);
+        for (const scene::Object* o : movies) {
+            TexMovieUse u;
+            std::string tex;
+            for (const std::string& n : recordNames(o->record)) {
+                const auto ends = [&](const char* x) { const size_t k = std::strlen(x); return n.size() > k && n.compare(n.size() - k, k, x) == 0; };
+                if (u.type.empty() && !ends(".tex") && !ends(".bik")) u.type = n;
+                else if (tex.empty() && ends(".tex")) tex = n;
+                else if (u.file.empty() && ends(".bik")) u.file = n.substr(n.find_last_of('/') + 1);
+            }
+            if (tex.empty()) continue;
+            for (const scene::Mat* m : mats)
+                if (m->diffuseTex == tex) u.mats.push_back(m);
+            if (!u.mats.empty()) texMovies_.push_back(std::move(u));
+        }
+    }
+    for (const TexMovieUse& u : texMovies_) {
+        const uint32_t id = texMovieSource_(u.type, u.file);
+        for (const scene::Mat* m : u.mats) {
+            ScenePose::MatState& st = pose_.matState(m);
+            st.texId = TextureId{id};
+            st.flipV = false;
+            if (id) ++texMovieMats_;
+        }
+    }
+}
+
+void UiView::draw(MaterialRenderer& r) {
+    textsDrawn_ = meshesDrawn_ = 0;
+    masks_.clear();
+    hits_.clear();
+    textProbes_.clear();
+    if (!milo_) return;
+    applyTexMovies();
+    viewProj_ = camera().viewProj(false);
+    // C17: a panel drawn through a CamShot (RB2's main menu: camshot_<item>
+    // moves quickplay.cam) carries what hangs from its Cam with it: main.milo's
+    // griffon.lit / griffon01.lit hang from quickplay.cam [C data]; left at
+    // the Cam's saved place they lit the sub-menus' griffin bluer still
+    // (top tenth of 1000,60-1280,300: 64,64,207 before, 64,63,162 with it;
+    // the reference's 108,106,116 - still open). GD08_UICAM_PARENTS_LEGACY=1: as before.
+    if (hasCamOverride_ && !SDL_getenv("GD08_UICAM_PARENTS_LEGACY")) {
+        scene::Xfm cam;
+        for (size_t i = 0; i < 9; ++i) cam.rot[i] = camOverride_.world.m[i / 3 * 4 + i % 3];
+        cam.pos = {camOverride_.world.m[12], camOverride_.world.m[13], camOverride_.world.m[14]};
+        pose_.setCamera(cam);
+        pose_.setCamParentsFollow(true);
+    } else {
+        pose_.setCamParentsFollow(false);
+    }
+    const scene::Directory* drawRoot = &milo_->root();
+    rendered_ = Rendered{};
+    // A RenderDir is drawn as the original draws it (drawRenderDir3d: its
+    // TexRenderers' panels into their textures, its own scene through its
+    // camera: seldiff_solo's koi banner and the slots' cards). One whose
+    // record names its inline panel as the one that takes the input
+    // (qp_selsong's qp_sel_song, the list) is drawn flat below [I]: through
+    // its banner camera (cloth.cam at lower3rd.trg's frame 3) the cloth's
+    // top rows sit under the title bar, and its sway (CharHair) and the
+    // list's scrolling there are not done (GD08-022).
+    if (drawRoot->cls == "RenderDir") {
+        bool cloth = false;
+        if (drawRoot->self)
+            for (const std::string& n : recordNames(drawRoot->self->record))
+                for (const auto& [owner, sub] : drawRoot->subdirs)
+                    if (sub && sub->cls == "PanelDir" && (sub->name == n || owner == n)) cloth = true;
+        // The cloth (GD08-022, wave 04) is drawn as the others now: its
+        // texture on the swaying banner through cloth.cam. Development aid:
+        // GD08_SONGLIST_FLAT=1 shows the texture flat as wave 03 did.
+        if (const char* e = SDL_getenv("GD08_SONGLIST_FLAT"); !e || *e != '1') cloth = false;
+        if (!cloth && drawRenderDir3d(r)) {
+            for (TextProbe& p : textProbes_) p.indirect = true;  // into a texture on a 3D banner
+            texts_.collect();
+            return;
+        }
+    }
+    // RB's RenderDir panels (qp_selsong.milo): a TexRenderer draws the
+    // inline PanelDir holding the list (through its meta.cam) into
+    // cloth_texture_wide.tex, 480 x 552 [C data], which the RenderDir's
+    // cloth banner shows through cloth.cam, swaying (CharHair). The port
+    // draws the texture flat where the banner hangs, under the title bar
+    // [I] (GD08-022: the banner's mesh, camera moves and sway).
+    const scene::Directory* inner = nullptr;
+    if (drawRoot->cls == "RenderDir")
+        for (const auto& [owner, sub] : drawRoot->subdirs)
+            if (sub && sub->cls == "PanelDir") {
+                inner = sub.get();
+                break;
+            }
+    const scene::Tex* outTex = nullptr;
+    if (inner)
+        for (const auto& o : drawRoot->objects)
+            if (const auto* t = o->as<scene::Tex>(); t && t->bitmap.empty() && t->width > 0 && t->height > 0) outTex = t;
+    if (inner && !outTex) drawRoot = inner;  // no output texture: the panel itself, on the screen
+    RenderDevice& dev = cache_.device();
+    TargetId prevTarget{};
+    int vx = 0, vy = 0, vw = 0, vh = 0;
+    if (inner && outTex) {
+        texRendered_.insert(inner);
+        if (!renderTarget_.id) {
+            std::string error;
+            renderTarget_ = dev.createTarget(TargetDesc{outTex->width, outTex->height, true, TargetFormat::RGBA8}, error);
+            if (!renderTarget_.id) problem("RenderDir " + drawRoot->name + ": " + error);
+        }
+        if (renderTarget_.id) {
+            prevTarget = dev.currentTarget();
+            dev.currentViewport(vx, vy, vw, vh);
+            dev.setTarget(renderTarget_);
+            dev.setViewport(0, 0, outTex->width, outTex->height);
+            const float clear[4] = {0, 0, 0, 0};
+            dev.clear(clear, true);
+            Camera ic = camera();
+            ic.aspect = float(outTex->width) / float(outTex->height);
+            LightEnv env = environment();
+            if (const auto* own = inner->self ? inner->self->as<scene::DirObj>() : nullptr; own && own->hasRnd)
+                if (const scene::Environ* e = inner->find<scene::Environ>(own->rnd.environment)) env = cache_.lightEnv(*e, &pose_);
+            r.setFrame(ic, env, outTex->width, outTex->height);
+            r.forceAlphaWrite = true;
+            viewProj_ = ic.viewProj(false);
+            // Where it shows: from under the title bar to above the help
+            // bar, centred, at the texture's aspect [I].
+            constexpr float kTop = 150, kH = 500;
+            const float w = kH * float(outTex->width) / float(outTex->height);
+            rendered_.texture = dev.targetTexture(renderTarget_);
+            rendered_.x0 = (1280 - w) / 2, rendered_.x1 = rendered_.x0 + w, rendered_.y0 = kTop, rendered_.y1 = kTop + kH;
+        }
+        drawRoot = inner;
+    }
+    if (drawRoot == &milo_->root()) drawPanelTexRenderers(r);
+    const scene::Directory& root = *drawRoot;
+    // The drawables no group of the panel holds, by draw order.
+    std::set<std::string> held;
+    for (const auto& o : root.objects)
+        if (const auto* g = o->as<scene::Group>())
+            for (const std::string& m : g->objects) held.insert(m);
+    std::vector<const scene::Object*> roots;
+    for (const auto& o : root.objects)
+        if (!held.count(o->name) && (drawOf(o.get()) || o->as<scene::Text>())) roots.push_back(o.get());
+    gfx::sortDraws(roots);
+    const size_t firstHit = hits_.size();
+    for (const scene::Object* o : roots) drawObject(r, *o, 0);
+    if (rendered_.texture.id) {
+        r.forceAlphaWrite = false;
+        dev.setTarget(prevTarget);
+        dev.setViewport(vx, vy, vw, vh);
+        // The hits from the texture's picture to its place on the screen.
+        for (size_t i = firstHit; i < hits_.size(); ++i) {
+            Hit& h = hits_[i];
+            const float sx = (rendered_.x1 - rendered_.x0) / 1280.0f, sy = (rendered_.y1 - rendered_.y0) / 720.0f;
+            h.x0 = rendered_.x0 + h.x0 * sx, h.x1 = rendered_.x0 + h.x1 * sx, h.y0 = rendered_.y0 + h.y0 * sy, h.y1 = rendered_.y0 + h.y1 * sy;
+        }
+    }
+    // The subdirectories' screen masks (metacam's meta_edge.mask darkens the transitions).
+    for (scene::Milo* m : subdirs_)
+        for (scene::ScreenMask* sm : m->root().all<scene::ScreenMask>())
+            if (pose_.showing(sm)) addMask(*sm);
+    if (overlay) overlay(r);
+    for (TextProbe& p : textProbes_) {
+        p.viewProj = viewProj_;
+        if (rendered_.texture.id) p.rect[0] = rendered_.x0, p.rect[1] = rendered_.y0, p.rect[2] = rendered_.x1, p.rect[3] = rendered_.y1;
+    }
+    texts_.collect();
+}
+
+void UiView::clothBounds(const scene::Mesh& mesh) {
+    const std::vector<float>* v = cloth_ ? cloth_->vertices(mesh) : nullptr;
+    if (!v) return;
+    float x0 = 1e9f, y0 = 1e9f, x1 = -1e9f, y1 = -1e9f;
+    const Mat4& m = viewProj_;
+    for (size_t i = 0; i + 2 < v->size(); i += 16) {
+        const float px = (*v)[i], py = (*v)[i + 1], pz = (*v)[i + 2];
+        const float cx = m.at(0, 0) * px + m.at(0, 1) * py + m.at(0, 2) * pz + m.at(0, 3);
+        const float cy = m.at(1, 0) * px + m.at(1, 1) * py + m.at(1, 2) * pz + m.at(1, 3);
+        const float cw = m.at(3, 0) * px + m.at(3, 1) * py + m.at(3, 2) * pz + m.at(3, 3);
+        if (cw <= 1e-4f) continue;
+        const float sx = (cx / cw + 1) * 640.0f, sy = (1 - cy / cw) * 360.0f;
+        x0 = std::min(x0, sx), x1 = std::max(x1, sx), y0 = std::min(y0, sy), y1 = std::max(y1, sy);
+    }
+    if (x1 > x0 && y1 > y0) clothX0_ = x0, clothY0_ = y0, clothX1_ = x1, clothY1_ = y1;
+    if (SDL_getenv("GD08_CLOTHLOG") && cloth_->polls() % 60 == 1) {
+        float zmin = 1e9f, zmax = -1e9f;
+        for (size_t i = 0; i + 2 < v->size(); i += 16) zmin = std::min(zmin, (*v)[i + 2]), zmax = std::max(zmax, (*v)[i + 2]);
+        SDL_Log("cloth %s: screen %.0f..%.0f x %.0f..%.0f, z %.1f..%.1f", mesh.name.c_str(), double(x0), double(x1), double(y0), double(y1), double(zmin), double(zmax));
+    }
+}
+
+void UiView::addHit(const std::string& key, const float lo[3], const float hi[3], const Mat4& world) {
+    float x0 = 1e9f, y0 = 1e9f, x1 = -1e9f, y1 = -1e9f;
+    for (int c = 0; c < 8; ++c) {
+        const Vec3 p = world.transformPoint({c & 1 ? hi[0] : lo[0], c & 2 ? hi[1] : lo[1], c & 4 ? hi[2] : lo[2]});
+        const Mat4& m = viewProj_;
+        const float cx = m.at(0, 0) * p.x + m.at(0, 1) * p.y + m.at(0, 2) * p.z + m.at(0, 3);
+        const float cy = m.at(1, 0) * p.x + m.at(1, 1) * p.y + m.at(1, 2) * p.z + m.at(1, 3);
+        const float cw = m.at(3, 0) * p.x + m.at(3, 1) * p.y + m.at(3, 2) * p.z + m.at(3, 3);
+        if (cw <= 1e-4f) return;  // behind the camera
+        const float sx = (cx / cw + 1) * 640.0f, sy = (1 - cy / cw) * 360.0f;
+        x0 = std::min(x0, sx), x1 = std::max(x1, sx), y0 = std::min(y0, sy), y1 = std::max(y1, sy);
+    }
+    if (x1 > x0 && y1 > y0) hits_.push_back({key, x0, y0, x1, y1});
+}
+
+void UiView::addLayoutHit(const std::string& key, const TextLayout& layout, const Mat4& world) {
+    if (layout.verts.empty()) return;
+    float lo[3] = {1e9f, 1e9f, 1e9f}, hi[3] = {-1e9f, -1e9f, -1e9f};
+    for (const scene::MeshVertex& v : layout.verts)
+        for (int k = 0; k < 3; ++k) lo[k] = std::min(lo[k], v.pos[k]), hi[k] = std::max(hi[k], v.pos[k]);
+    addHit(key, lo, hi, world);
+}
+
+void UiView::addMask(const scene::ScreenMask& m) {
+    MaskDraw d;
+    d.rgba = m.color;
+    if (const scene::Mat* mat = findMat(m, m.mat)) {
+        float rgb[3] = {mat->color[0], mat->color[1], mat->color[2]};
+        float a = mat->color[3];
+        if (const ScenePose::MatState* s = pose_.mat(mat)) {
+            if (s->hasColor) rgb[0] = s->rgb[0], rgb[1] = s->rgb[1], rgb[2] = s->rgb[2];
+            if (s->hasAlpha) a = s->alpha;
+        }
+        for (int k = 0; k < 3; ++k) d.rgba[size_t(k)] *= rgb[k];
+        d.rgba[3] *= a;
+        d.blend = mat->blend;
+        // RndScreenMask draws its quad with the mat: a texture's alpha shapes it
+        // (unlockvenue<n>.milo's matte.mask: black through light_gw.tex).
+        if (!mat->diffuseTex.empty()) d.texture = cache_.texture(mat, mat->diffuseTex).id;
+    }
+    d.rect = m.screenRect;
+    if (d.rgba[3] > 0.001f) masks_.push_back(d);
+}
+
+void UiView::drawObject(MaterialRenderer& r, const scene::Object& o, int depth) {
+    if (depth > 16) return;
+    if (!texRenderedObjs_.empty() && drawingInto_ != &o && texRenderedObjs_.count(&o)) return;  // drawn into its texture
+    // A proxy something draws through (the store's guitar.pxy) draws with
+    // its group, whatever its own showing (store.milo's is off) [I: GH2's
+    // GuitarDisplayPanel shows it as it loads the guitar].
+    if (o.as<scene::UIProxy>())
+        if (auto it = objectDraws.find(o.name); it != objectDraws.end() && it->second) return it->second(r);
+    if (!pose_.showing(&o)) return;
+    // An object holding an inline proxied directory (qp_endgame.milo's
+    // player0..3) draws that directory's objects under its own transform;
+    // one a TexRenderer draws into its texture (the song list, the slots)
+    // is drawn there only.
+    if (o.as<scene::DirObj>()) {
+        if (!o.dir) return;
+        for (const auto& [owner, sub] : o.dir->subdirs)
+            if (sub && owner == o.name) {
+                if (texRendered_.count(sub.get())) return;
+                pose_.setDirBase(sub.get(), &o);
+                // A RndDir with an environ draws its objects in it (RndDir's
+                // `environ`, SyncProperty RB 0x821B3438) [C]: loading.milo's
+                // four band icons (load_icon_*: intruments.env, a warm white
+                // point light) were drawn in ornate_leader.grp's dim one.
+                const auto* own = o.as<scene::DirObj>();
+                const scene::Environ* env = nullptr;
+                if (own->hasRnd && !own->rnd.environment.empty()) {
+                    env = sub->find<scene::Environ>(own->rnd.environment);
+                    if (!env) env = o.dir->resolve<scene::Environ>(own->rnd.environment);
+                }
+                const LightEnv saved = env ? r.lightEnv() : LightEnv{};
+                if (env) r.setLightEnv(cache_.lightEnv(*env, &pose_));
+                drawRoots(r, *sub);
+                if (env) r.setLightEnv(saved);
+                return;
+            }
+        return;
+    }
+    if (const auto* g = o.as<scene::Group>()) {
+        // A group's environ lights its objects (RndGroup draws with its
+        // environ selected; main.milo's buttons.grp: main_buttons.env, whose
+        // lights give the buttons' metal words their look; without it the
+        // panel's logo.env point light, near the words' plane, left their
+        // first letters dark).
+        const scene::Environ* env = nullptr;
+        if (!g->environment.empty() && o.dir) env = o.dir->resolve<scene::Environ>(g->environment);
+        const LightEnv saved = env ? r.lightEnv() : LightEnv{};
+        if (env) r.setLightEnv(cache_.lightEnv(*env, &pose_));
+        for (const std::string& name : g->objects)
+            if (const scene::Object* c = o.dir ? o.dir->resolve(name) : find(name); c && c != &o) drawObject(r, *c, depth + 1);
+        if (env) r.setLightEnv(saved);
+        return;
+    }
+    if (const auto* m = o.as<scene::Mesh>()) {
+        if (!cache_.mesh(m)) return;
+        const auto mm = meshMat_.find(m->name);
+        if (cloth_ && !m->bones.empty())
+            if (const GpuMesh* g = cloth_->skinned(*m, pose_)) {
+                drawMesh(r, cache_, *m, toMat4(scene::Xfm{}), &pose_, findMat(*m, mm != meshMat_.end() ? mm->second : m->mat), nullptr, g);
+                ++meshesDrawn_;
+                clothBounds(*m);
+                return;
+            }
+        drawMesh(r, cache_, *m, toMat4(pose_.world(m)), &pose_, findMat(*m, mm != meshMat_.end() ? mm->second : m->mat));
+        ++meshesDrawn_;
+        return;
+    }
+    if (const auto* t = o.as<scene::Text>()) return drawText(r, *t);
+    if (const auto* l = o.as<scene::BandLabel>()) {
+        // LOADING (loading.milo's loading.lbl) is graded as the band icons
+        // beside it (owner, 11-12, from the original; D49, replaces D44's
+        // flat white): its focus colour (custom_colors 0xfdfdfd, white as the
+        // icons' materials) lit as the icons are lit: intruments.env's
+        // instruments.lit (warm 1 1 0.68, range 500, falloff from 200;
+        // parented to ornate_leader.grp, the label's group) where the four
+        // icons stand relative to it, so the word takes the light the icons
+        // take; with loading.tnm's sweep light loading.lit (range 35, keys 0
+        // / 25 / 50 across the word, from the label's own ornate_leader.env)
+        // [C data: the lights, colours and the sweep; I: that RB lights the
+        // word so]. Lit at its own place the word stayed grey (p97 44).
+        if (l->bigEndian && l->name == "loading.lbl" && l->textStyle == "custom_colors" && l->dir && l->dir->find<scene::TransAnim>("loading.tnm")) {
+            std::array<float, 3> c{};
+            const scene::Environ* icons = l->dir->resolve<scene::Environ>("intruments.env");
+            if (icons && styles_.textStyleColor(l->textStyle, l->customColors, scene::UiState::Focused, c)) {
+                LightEnv le = cache_.lightEnv(*icons, &pose_);
+                // The icons' middle (load_icon_*) and the word's place.
+                float mid[3] = {0, 0, 0};
+                int n = 0;
+                for (const auto& [d, m] : {std::pair{"load_icon_guitar", "guitar.mesh"}, std::pair{"load_icon_vox", "vox.mesh"},
+                                           std::pair{"load_icon_drum", "drummer.mesh"}, std::pair{"load_icon_bass", "bass.mesh"}})
+                    if (const scene::Object* o = findIn(d, m)) {
+                        const scene::Xfm w = pose_.world(o);
+                        for (int k = 0; k < 3; ++k) mid[k] += w.pos[size_t(k)];
+                        ++n;
+                    }
+                const scene::Xfm lw = componentWorld(*l);
+                for (int i = 0; n && i < le.lightCount; ++i)
+                    if (!le.lights[i].directional && !le.directional) {
+                        le.lights[i].vec.x += lw.pos[0] - mid[0] / float(n);
+                        le.lights[i].vec.y += lw.pos[1] - mid[1] / float(n);
+                        le.lights[i].vec.z += lw.pos[2] - mid[2] / float(n);
+                    }
+                if (const scene::Environ* own = l->dir->resolve<scene::Environ>("ornate_leader.env")) {
+                    scene::Environ sweep = *own;
+                    sweep.lights.clear();
+                    if (l->dir->resolve<scene::Light>("loading.lit")) sweep.lights.push_back("loading.lit");
+                    const LightEnv se = cache_.lightEnv(sweep, &pose_);
+                    for (int i = 0; i < se.lightCount && le.lightCount < 4; ++i) le.lights[le.lightCount++] = se.lights[i];
+                }
+                const LightEnv saved = r.lightEnv();
+                r.setLightEnv(le);
+                drawLabel(r, *l, &l->band, c.data());
+                r.setLightEnv(saved);
+                return;
+            }
+        }
+        // Rock Band: the text style's preset colour (BandTextComp) [C].
+        std::array<float, 3> c{};
+        if (l->bigEndian && styles_.textStyleColor(l->textStyle, l->customColors, stateOf(*l) == scene::UiState::Disabled ? scene::UiState::Disabled : scene::UiState::Normal, c))
+            return drawLabel(r, *l, &l->band, c.data());
+        return drawLabel(r, *l, &l->band, l->color.data());
+    }
+    if (const auto* b = o.as<scene::BandButton>()) {
+        // RB's BandButton: its type's resource meshes per state (border,
+        // inlay), then its text_mesh (a modelled word in the same resource,
+        // e.g. button_main.milo's solo.mesh), then the label text (the
+        // "null" font on the main menu) [C data: ui_objects.dtb BandButton
+        // types; how the text mesh takes the state: I].
+        drawStyleMeshes(r, o);
+        if (!b->textMesh.empty()) {
+            const scene::UiStyle style = styles_.style(b->cls, b->header.type);
+            if (scene::Milo* res = resource(style.resourceFile.empty() ? style.classResourceFile : style.resourceFile))
+                if (const scene::Mesh* m = res->find<scene::Mesh>(b->textMesh)) drawMeshAt(r, *m, nullptr, componentWorld(o));
+        }
+        // The type's text_env lights the label (ui_objects.dta
+        // BAND_BUTTON_MAIN_SUBMENU: "Environ.env", ambient 0.45 and Light.lit)
+        // [C data] (C17, GD08_TEXT_ENV=0: the panel's).
+        static const bool textEnvOn = !SDL_getenv("GD08_TEXT_ENV") || std::string(SDL_getenv("GD08_TEXT_ENV")) != "0";
+        if (textEnvOn) {
+            const scene::UiStyle style = styles_.style(b->cls, b->header.type);
+            if (const ::DataNode* te = style.node ? style.node->find("text_env") : nullptr; te && te->children.size() > 1 && te->children[1].isText())
+                if (scene::Milo* res = resource(style.resourceFile.empty() ? style.classResourceFile : style.resourceFile))
+                    if (const scene::Environ* e = res->find<scene::Environ>(te->textAt(1))) {
+                        const LightEnv saved = r.lightEnv();
+                        // The resource's lights stand in the resource's space:
+                        // each button's copy has them where the button is [I].
+                        LightEnv le = cache_.lightEnv(*e, &pose_);
+                        const scene::Xfm cw = componentWorld(o);
+                        for (int i = 0; i < le.lightCount; ++i) {
+                            Light& L = le.lights[i];
+                            const bool dirLight = le.directional || L.directional;
+                            scene::Xfm lx;
+                            if (dirLight) {
+                                // a direction: turned only
+                                const float v[3] = {L.vec.x, L.vec.y, L.vec.z};
+                                float w[3];
+                                for (int k = 0; k < 3; ++k) w[k] = v[0] * cw.rot[size_t(k)] + v[1] * cw.rot[size_t(3 + k)] + v[2] * cw.rot[size_t(6 + k)];
+                                L.vec = normalize(Vec3{w[0], w[1], w[2]});
+                            } else {
+                                lx.pos = {L.vec.x, L.vec.y, L.vec.z};
+                                const scene::Xfm wx = scene::compose(lx, cw);
+                                L.vec = {wx.pos[0], wx.pos[1], wx.pos[2]};
+                            }
+                        }
+                        // The type's focus_anim_loop (loop.anim) runs on the
+                        // focused button only; its light lights only that one
+                        // [I: the reference's disabled DRUM TRAINER at about
+                        // the ambient, 128 x 0.45: 53 measured, 58 expected].
+                        if (stateOf(o) != scene::UiState::Focused) le.lightCount = 0;
+                        r.setLightEnv(le);
+                        drawLabel(r, *b, &b->band, nullptr);
+                        r.setLightEnv(saved);
+                        return;
+                    }
+        }
+        return drawLabel(r, *b, &b->band, nullptr);
+    }
+    // RB labels (UILabel rev 8) carry their own text fields [C].
+    if (const auto* u = o.as<scene::UILabel>()) return drawLabel(r, *u, u->bigEndian && u->labelRev >= 8 ? &u->style : nullptr, nullptr);
+    if (o.as<scene::UIList>()) return drawList(r, o);
+    if (o.as<scene::BandTextEntry>()) return drawTextEntry(r, o);
+    if (const auto* sm = o.as<scene::ScreenMask>()) {
+        const size_t before = masks_.size();
+        addMask(*sm);
+        if (maskNow && masks_.size() > before) {
+            const MaskDraw d = masks_.back();
+            masks_.pop_back();
+            maskNow(d);
+        }
+        return;
+    }
+    if (o.cls == "BandHighlight") return drawHighlight(r, o);
+    if (o.as<scene::UIProxy>() || o.as<scene::BandPlacer>()) {
+        if (auto it = objectDraws.find(o.name); it != objectDraws.end() && it->second) it->second(r);
+        return;
+    }
+    if (o.as<scene::UIPicture>() || o.as<scene::CheckBox>() || o.as<scene::BandSlider>()) return drawStyleMeshes(r, o);
+}
+
+// RB's BandHighlight (main_solomode.milo's highlight.hlit): its type's
+// resource (resource/highlight.milo) under its panel's focused component:
+// on a focus change it takes that component as its parent and slides there
+// in anim_duration (0x822FF428 / 0x822FEE60 / 0x822FF4F8); each poll it is
+// disabled unless its panel holds the UI's focus, then normal [C]. The
+// state picks the bar's material by name, normal.mat (orange) or
+// disabled.mat (white) [I: the resource's meshes name normal.mat; the
+// slide is not drawn]. Only the resource's shown meshes draw: the bar is
+// highlight_sub.mesh (its own textured material, inside the button's rim);
+// highlight.mesh, the normal.mat frame, is hidden in the resource [C:
+// resource/highlight.milo, its Draw showing flag].
+void UiView::drawHighlight(MaterialRenderer& r, const scene::Object& o) {
+    const scene::Object* target = nullptr;
+    std::string focus = focus_;
+    if (auto sd = scopeDirs_.find(o.dir); sd != scopeDirs_.end()) {
+        auto f = scopeFocus_.find(sd->second);
+        focus = f != scopeFocus_.end() ? f->second : std::string();
+    }
+    if (!focus.empty() && o.dir) target = o.dir->resolve(focus);
+    if (!target || target == &o || !transOf(target)) return;
+    const scene::UiStyle style = styles_.style(o.cls, o.header.type);
+    scene::Milo* res = resource(style.resourceFile.empty() ? style.classResourceFile : style.resourceFile);
+    if (!res) return;
+    scene::Xfm world = componentWorld(o);
+    const scene::Xfm at = componentWorld(*target);
+    world.pos = at.pos;
+    // The highlight itself goes there too (RB2's main.milo: main_highlight.grp
+    // hangs from BandHighlight.hlit and carries buttons.lit / waves01.lit,
+    // waves.env's lights for main_buttons.grp [C data]): the focused item
+    // and its neighbours are lit from the highlight's place.
+    if (const scene::Trans* ht = transOf(&o)) {
+        scene::Xfm local = pose_.local(&o);
+        const scene::Object* parent = !ht->parent.empty() && o.dir ? o.dir->resolve(ht->parent) : nullptr;
+        if (parent && parent != &o && transOf(parent)) {
+            const Vec3 q = toMat4(pose_.world(parent)).inverseAffine().transformPoint({at.pos[0], at.pos[1], at.pos[2]});
+            local.pos = {q.x, q.y, q.z};
+        } else {
+            local.pos = at.pos;
+        }
+        pose_.setLocal(&o, local);
+    }
+    const scene::Mat* bar = res->find<scene::Mat>(uiFocus_ ? "normal.mat" : "disabled.mat");
+    // RB2's main_highlight (ui_objects.dta BandHighlight type: (text_edge
+    // "right.mesh")) [C data]: the bar's end piece stands at the right end
+    // of the focused button's text, so the bar runs under the word and ends
+    // with it; the resource places it at x 308 (where its helptext.lbl
+    // starts), whatever the word. The word's end: its laid-out width (fit,
+    // focus scale) from the button's place, middle-left aligned (the main
+    // buttons' 0x21) [I: the end piece's left edge at the text's end].
+    std::string edgeMesh;
+    float edgeX = 0;
+    bool hasEdge = false;
+    if (const ::DataNode* te = style.node ? style.node->find("text_edge") : nullptr; te && te->children.size() > 1 && te->children[1].isText())
+        if (const auto* lbl = target->as<scene::UILabel>(); lbl && (lbl->style.alignment & 0x0F) == 1)
+            if (auto it = labels_.find(lbl); it != labels_.end() && it->second && it->second->font) {
+                float w = it->second->layout.maxWidth() * it->second->fit[0];
+                const scene::UiState ts = stateOf(*target);
+                if (milo_ && milo_->root().self && (ts == scene::UiState::Focused || ts == scene::UiState::Selecting))
+                    w *= styles_.focusScale(*milo_->root().self);
+                const Vec3 p = toMat4(componentWorld(*target)).transformPoint({w, 0, 0});
+                const Vec3 q = toMat4(world).inverseAffine().transformPoint(p);
+                edgeMesh = te->children[1].s, edgeX = q.x, hasEdge = true;
+            }
+    // (mirror_mats "left.mat" "right.mat") (RB2's main_highlight type) [C
+    // data]: those materials take the focused component's text colour in
+    // its state (the main items' custom_colors focused 0x07b8bc: yellow) [I:
+    // what "mirror" does, from the reference's yellow bar under QUICKPLAY].
+    if (const ::DataNode* mm = style.node ? style.node->find("mirror_mats") : nullptr)
+        if (const auto* lbl = target->as<scene::UILabel>()) {
+            std::array<float, 3> c{};
+            const scene::Object* panelSelf = milo_ ? milo_->root().self.get() : nullptr;
+            const scene::UiState ts = stateOf(*target);
+            bool have = lbl->bigEndian && styles_.textStyleColor(lbl->textStyle, lbl->customColors, ts, c);
+            if (!have && panelSelf && target->as<scene::BandButton>()) c = styles_.buttonColor(*panelSelf, ts), have = true;
+            if (have)
+                for (size_t k = 1; k < mm->children.size(); ++k)
+                    if (mm->children[k].isText())
+                        if (const scene::Mat* mat = res->find<scene::Mat>(mm->children[k].s)) {
+                            ScenePose::MatState& st = pose_.matState(mat);
+                            st.hasColor = true;
+                            st.rgb[0] = c[0], st.rgb[1] = c[1], st.rgb[2] = c[2];
+                        }
+        }
+    for (const auto& obj : res->root().objects)
+        if (const auto* m = obj ? obj->as<scene::Mesh>() : nullptr) {
+            // The mesh's own place in the resource (the bar stands upright
+            // through its rotation), up its parents there.
+            scene::Xfm local;
+            int depth = 0;
+            for (const scene::Object* p = m; p && depth < 8; ++depth) {
+                const scene::Trans* t = transOf(p);
+                if (!t) break;
+                local = scene::compose(local, t->local);
+                const scene::Object* up = t->parent.empty() ? nullptr : res->find(t->parent);
+                p = up != p ? up : nullptr;
+            }
+            if (!m->draw.showing) continue;  // highlight.mesh (normal.mat's frame) is hidden in the resource
+            if (hasEdge && m->name == edgeMesh) local.pos[0] = edgeX;
+            drawMeshAt(r, *m, m->mat == "normal.mat" ? bar : nullptr, scene::compose(local, world));
+        }
+}
+
+void UiView::drawText(MaterialRenderer& r, const scene::Text& t) {
+    const scene::Font* font = t.dir && !t.font.empty() ? t.dir->resolve<scene::Font>(t.font) : nullptr;
+    if (!font) return;
+    // A plain Text component's string can be replaced too (set_text on a .txt).
+    std::string str = t.text;
+    if (auto it = findKeyed(overrides_, t); it != overrides_.end()) str = it->second;
+    if (str.empty()) return;
+    auto& lt = labels_[&t];
+    if (!lt || lt->str != str) {
+        if (!lt) lt = std::make_unique<LabelText>();
+        lt->str = str;
+        FontMetrics fm(*font);
+        TextStyle st;
+        st.size = t.size, st.leading = t.leading, st.wrapWidth = t.wrapWidth, st.italics = t.italics;
+        st.align = t.align, st.capsMode = t.capsMode, st.markup = t.markup, st.color = t.color;
+        lt->layout = layoutText(&fm, str, st);
+        lt->font = font;
+    }
+    texts_.probeName = t.name;
+    texts_.draw(r, &t, *font, lt->layout, toMat4(pose_.world(&t)));
+    ++textsDrawn_;
+}
+
+scene::Xfm UiView::componentWorld(const scene::Object& o) const {
+    scene::Xfm world = pose_.local(&o);
+    const scene::Trans* t = transOf(&o);
+    if (t && !t->parent.empty() && o.dir) {
+        if (const scene::Object* p = o.dir->resolve(t->parent); p && p != &o && transOf(p)) world = scene::compose(world, pose_.world(p));
+        else if (!p && hasPanelDirXfm_ && o.dir == &milo_->root() && t->parent == o.dir->name) world = scene::compose(world, panelDirXfm_);
+    }
+    // BandButton selecting (RB 0x822D4848) [C]: its type's selecting_anim
+    // (button_main.milo's selecting.tnm) sampled at endFrame x (select_frames
+    // - left) / select_frames, its translation added to the button's.
+    if (o.as<scene::BandButton>() && stateOf(o) == scene::UiState::Selecting)
+        if (const ::DataNode* a = styles_.typeProperty(o.cls, o.header.type, "selecting_anim"); a && a->children.size() > 1 && a->children[1].isText()) {
+            const scene::UiStyle style = styles_.style(o.cls, o.header.type);
+            if (scene::Milo* res = const_cast<UiView*>(this)->resource(style.resourceFile.empty() ? style.classResourceFile : style.resourceFile))
+                if (const auto* ta = res->find<scene::TransAnim>(a->textAt(1))) {
+                    const auto it = selectProgress_.find(o.name);
+                    const float t01 = it != selectProgress_.end() ? std::clamp(it->second, 0.0f, 1.0f) : 0.0f;
+                    std::array<float, 3> p{};
+                    if (scene::sampleLinear(ta->transKeys, t01 * ScenePose::endFrame(ta), p))
+                        for (size_t k = 0; k < 3; ++k) world.pos[k] += p[k];
+                }
+        }
+    return world;
+}
+
+UiView::LabelText* UiView::layoutLabel(const scene::UILabel& l, const scene::BandText* band, const std::string& str) {
+    auto& lt = labels_[&l];
+    if (!lt || lt->str != str) {
+        if (!lt) lt = std::make_unique<LabelText>();
+        lt->str = str;
+        lt->font = nullptr;
+        // The template Text of the component's type (ui_styles.h).
+        const scene::UiStyle style = styles_.style(l.cls, l.header.type);
+        scene::Milo* res = resource(style.resourceFile);
+        const scene::Text* tmpl = res && !style.textTemplate.empty() ? res->find<scene::Text>(style.textTemplate) : nullptr;
+        if (!tmpl) {
+            problem(l.name + ": no template text for type '" + l.header.type + "'");
+            return nullptr;
+        }
+        const scene::Font* font = tmpl->dir ? tmpl->dir->resolve<scene::Font>(tmpl->font) : nullptr;
+        if (!font) {
+            problem(l.name + ": template " + tmpl->name + " has no font");
+            return nullptr;
+        }
+        FontMetrics fm(*font);
+        TextStyle st;
+        // RB labels carry their own markup flag (UILabel rev 8) [C].
+        st.italics = tmpl->italics, st.markup = tmpl->markup || (l.bigEndian && l.markup);
+        if (band) {
+            st.size = band->textSize, st.leading = band->leading, st.wrapWidth = band->wrapWidth;
+            // kFitJust in a box two lines high or more (dialog.milo's
+            // msg.lbl) wraps at its width, then shrinks to the box; in a
+            // one-line box (the slots' PLAYER 1) it stays one line [I]. Two
+            // whole lines must fit (C17: options_console.milo's title,
+            // size 33 in a 60 high box, is one line in the reference; at
+            // 1.8 lines it wrapped "AUDIO/VIDEO / SETTINGS").
+            if (band->fitText == 2 && band->width > 0 && band->height >= 2.0f * band->textSize * std::max(band->leading, 0.5f))
+                st.wrapWidth = band->width;
+            st.align = band->alignment, st.capsMode = band->allCaps ? 2 : 0;
+            // RB's UILabel update (RB 0x8226E0A0) raises the font's kerning
+            // (+0x1044) by the label's while it lays the text out, then puts
+            // it back: the label's kerning adds to the font's [C].
+            st.overrideKerning = true, st.kerning = fm.kerning() + band->kerning;
+        } else {
+            st.size = tmpl->size, st.leading = tmpl->leading, st.wrapWidth = tmpl->wrapWidth;
+            st.align = tmpl->align, st.capsMode = tmpl->capsMode;
+        }
+        if (auto w = wrapWidths_.find(l.name); w != wrapWidths_.end()) st.wrapWidth = w->second;
+        const bool ellipsis = band && band->fitText == kFitEllipsis;
+        lt->layout = ellipsis ? ellipsisLayout(fm, str, st, band->width) : layoutText(&fm, str, st);
+        if (band) {
+            jitterText(lt->layout, band->jitterSeed, band->deltaX, band->deltaZ, band->deltaRot);
+            lt->fit = ellipsis ? std::array<float, 2>{1, 1} : fitScale(lt->layout, st, band->fitText, band->width, band->height);
+        }
+        lt->font = font;
+    }
+    return lt->font ? lt.get() : nullptr;
+}
+
+void UiView::drawVenueLabel(MaterialRenderer& r, const scene::BandLabel& l, const std::string& str, const scene::Xfm& world, bool hdr) {
+    if (str.empty()) return;
+    LabelText* lt = layoutLabel(l, &l.band, str);
+    if (!lt) return;
+    const Mat4 wm = toMat4(scene::compose(scaleXfm(lt->fit[0], 1, lt->fit[1]), world));
+    // The text style's preset colour (BandTextComp, ui/color_presets.dta) as
+    // a panel's label [C], else the label's colour.
+    std::array<float, 3> c{l.color[0], l.color[1], l.color[2]};
+    if (l.bigEndian) styles_.textStyleColor(l.textStyle, l.customColors, scene::UiState::Normal, c);
+    const float rgb[3] = {c[0], c[1], c[2]};
+    static const bool labelLog = SDL_getenv("GD08_LABELLOG") != nullptr;
+    if (labelLog) {
+        static std::set<const void*> seen;
+        if (seen.insert(&l).second)
+            SDL_Log("venue label %s style '%s' colour %.2f %.2f %.2f custom %08x", l.name.c_str(), l.textStyle.c_str(), double(c[0]), double(c[1]), double(c[2]), l.customColors[0]);
+    }
+    texts_.hdr = hdr;
+    texts_.draw(r, &l, *lt->font, lt->layout, wm, rgb);
+    texts_.hdr = false;
+}
+
+void UiView::drawLabel(MaterialRenderer& r, const scene::UILabel& l, const scene::BandText* band, const float* labelColor) {
+    // The string: an override, the localized token, or the label's own text.
+    const std::string str = labelString(l);
+    if (str.empty()) return;
+    LabelText* lt = layoutLabel(l, band, str);
+    if (!lt) return;
+    if (!lt->font) return;
+
+    // The component's world; a focused button grows by its panel's focus_scale.
+    scene::Xfm local = pose_.local(&l);
+    float color[3] = {1, 1, 1};
+    const float* matColor = labelColor;
+    const scene::Object* panel = milo_->root().self.get();
+    if (const auto* b = l.as<scene::BandButton>(); b && panel) {
+        const scene::UiState st = stateOf(l);
+        // Rock Band: the text style's preset colour for the state
+        // (BandTextComp 0x822FFDF0, ui/color_presets.dta) [C].
+        std::array<float, 3> c{};
+        if (!(l.bigEndian && styles_.textStyleColor(l.textStyle, l.customColors, st, c))) c = styles_.buttonColor(*panel, st);
+        color[0] = c[0], color[1] = c[1], color[2] = c[2];
+        matColor = color;
+        if (st == scene::UiState::Focused || st == scene::UiState::Selecting) {
+            const float s = styles_.focusScale(*panel);
+            local = scene::compose(scaleXfm(s, 1, s), local);
+        }
+    }
+    scene::Xfm world = local;
+    {
+        // The parent chain above the component (pose_.world from its parent).
+        const scene::Trans* t = transOf(&l);
+        if (t && !t->parent.empty() && l.dir) {
+            if (const scene::Object* p = l.dir->resolve(t->parent); p && p != &l && transOf(p)) world = scene::compose(local, pose_.world(p));
+            else if (!p && hasPanelDirXfm_ && l.dir == &milo_->root() && t->parent == l.dir->name) world = scene::compose(local, panelDirXfm_);  // C17: see load()
+        }
+    }
+    world = scene::compose(scaleXfm(lt->fit[0], 1, lt->fit[1]), world);
+    const Mat4 wm = toMat4(world);
+    texts_.probeName = l.name;
+    setProbeStyle(band, *lt);
+    texts_.draw(r, &l, *lt->font, lt->layout, wm, matColor);
+    // Buttons, and RB's labels too (the help bar's actions take clicks).
+    if (l.as<scene::BandButton>() || l.cls == "UIButton" || l.bigEndian) addLayoutHit(l.name, lt->layout, wm);
+    ++textsDrawn_;
+}
+
+// The label's text fields for the next text probe (the songlist_text walk).
+void UiView::setProbeStyle(const scene::BandText* band, const LabelText& lt) {
+    TextProbe& p = texts_.probeStyle;
+    p = TextProbe{};
+    if (!texts_.probes || !band) return;
+    p.hasStyle = true, p.text = lt.str, p.font = lt.font;
+    p.dataSize = band->textSize, p.leading = band->leading, p.boxW = band->width, p.boxH = band->height, p.kerning = band->kerning;
+    p.fitType = band->fitText, p.align = band->alignment, p.capsMode = band->allCaps ? 2 : 0;
+    p.fitX = lt.fit[0], p.fitZ = lt.fit[1];
+}
+
+float UiView::templateWidth(const scene::Text& tmpl, const std::string& str) {
+    const scene::Font* font = tmpl.dir ? tmpl.dir->resolve<scene::Font>(tmpl.font) : nullptr;
+    if (!font || str.empty()) return 0;
+    FontMetrics fm(*font);
+    TextStyle st;
+    st.size = tmpl.size, st.leading = tmpl.leading, st.wrapWidth = tmpl.wrapWidth, st.italics = tmpl.italics;
+    st.align = tmpl.align, st.capsMode = tmpl.capsMode, st.markup = tmpl.markup, st.color = tmpl.color;
+    return layoutText(&fm, str, st).maxWidth();
+}
+
+float UiView::drawTemplate(MaterialRenderer& r, const std::string& key, const scene::Text& tmpl, const std::string& str,
+                           const scene::Xfm& world, const float* rgb, float alpha, int align, const scene::BandText* style) {
+    const scene::Font* font = tmpl.dir ? tmpl.dir->resolve<scene::Font>(tmpl.font) : nullptr;
+    if (!font || str.empty()) return 0;
+    auto& lt = keyed_[key];
+    if (!lt || lt->str != str || lt->font != font) {
+        if (!lt) lt = std::make_unique<LabelText>();
+        lt->str = str;
+        lt->font = font;
+        FontMetrics fm(*font);
+        TextStyle st;
+        st.size = tmpl.size, st.leading = tmpl.leading, st.wrapWidth = tmpl.wrapWidth, st.italics = tmpl.italics;
+        st.align = align >= 0 ? align : tmpl.align, st.capsMode = tmpl.capsMode, st.markup = tmpl.markup, st.color = tmpl.color;
+        // An RB label's own text fields (UILabel rev 8: text_size, alignment,
+        // leading, kerning, fit_type, width, height) [C].
+        if (style) {
+            st.size = style->textSize, st.leading = style->leading, st.wrapWidth = style->wrapWidth;
+            st.align = align >= 0 ? align : int(style->alignment), st.capsMode = style->allCaps ? 2 : tmpl.capsMode;
+            st.overrideKerning = true, st.kerning = fm.kerning() + style->kerning;  // RB 0x8226E0A0: added to the font's [C]
+        }
+        const bool ellipsis = style && style->fitText == kFitEllipsis;
+        lt->layout = ellipsis ? ellipsisLayout(fm, str, st, style->width) : layoutText(&fm, str, st);
+        lt->fit = style && !ellipsis ? fitScale(lt->layout, st, style->fitText, style->width, style->height) : std::array<float, 2>{1, 1};
+    }
+    const float tint[4] = {1, 1, 1, alpha};
+    const Mat4 wm = toMat4(scene::compose(scaleXfm(lt->fit[0], 1, lt->fit[1]), world));
+    texts_.probeName = key;
+    setProbeStyle(style, *lt);
+    texts_.draw(r, lt.get(), *font, lt->layout, wm, rgb, alpha < 1 ? tint : nullptr);
+    addLayoutHit(key, lt->layout, wm);
+    ++textsDrawn_;
+    return lt->layout.maxWidth();
+}
+
+float UiView::templateWidth(const std::string& key, const scene::Text& tmpl, const std::string& str) {
+    const scene::Font* font = tmpl.dir ? tmpl.dir->resolve<scene::Font>(tmpl.font) : nullptr;
+    if (!font || str.empty()) return 0;
+    auto& lt = keyed_[key];
+    if (!lt || lt->str != str || lt->font != font) {
+        if (!lt) lt = std::make_unique<LabelText>();
+        lt->str = str;
+        lt->font = font;
+        FontMetrics fm(*font);
+        TextStyle st;
+        st.size = tmpl.size, st.leading = tmpl.leading, st.wrapWidth = tmpl.wrapWidth, st.italics = tmpl.italics;
+        st.align = tmpl.align, st.capsMode = tmpl.capsMode, st.markup = tmpl.markup, st.color = tmpl.color;
+        lt->layout = layoutText(&fm, str, st);
+    }
+    return lt->layout.maxWidth();
+}
+
+void UiView::drawMeshAt(MaterialRenderer& r, const scene::Mesh& mesh, const scene::Mat* mat, const scene::Xfm& world) {
+    if (!cache_.mesh(&mesh)) return;
+    drawMesh(r, cache_, mesh, toMat4(world), &pose_, mat ? mat : findMat(mesh, mesh.mat));
+    ++meshesDrawn_;
+}
+
+void UiView::drawStyleMeshes(MaterialRenderer& r, const scene::Object& c) {
+    const scene::UiStyle style = styles_.style(c.cls, c.header.type);
+    std::string file = style.resourceFile.empty() ? style.classResourceFile : style.resourceFile;
+    scene::Milo* res = resource(file);
+    if (!res || !style.node) return;
+    const scene::UiState st = stateOf(c);
+    const auto chk = findKeyed(checks_, c);
+    const bool checked = chk != checks_.end() && chk->second;
+    // (mesh "x.mesh") with (mat_on ...) / (mat_off ...) for a check box;
+    // (meshes ("x.mesh" (normal "x.mat") (focused ...) ...) ...) for a slider.
+    std::vector<std::pair<std::string, std::string>> meshes;
+    if (!style.mesh.empty()) {
+        std::string mat;
+        const char* key = c.as<scene::CheckBox>() && checked ? "mat_on" : "mat_off";
+        if (const ::DataNode* m = style.node->find(key); m && m->children.size() > 1 && m->children[1].isText()) mat = m->textAt(1);
+        meshes.push_back({style.mesh, mat});
+    }
+    if (const ::DataNode* list = style.node->find("meshes"))
+        for (size_t i = 1; i < list->children.size(); ++i) {
+            const ::DataNode& e = list->children[i];
+            if (!e.isList() || e.children.empty() || !e.children[0].isText()) continue;
+            std::string mat;
+            const ::DataNode* n = e.find(stateKey(st));
+            if (!n) n = e.find("normal");
+            if (n && n->children.size() > 1 && n->children[1].isText()) mat = n->textAt(1);
+            meshes.push_back({e.children[0].s, mat});
+        }
+    const scene::Xfm cw = componentWorld(c);
+    // A picture's tex_file replaces its mesh's texture (UIPicture set_tex).
+    std::string texRel = style.texFile;
+    if (auto it = pictureTex_.find(c.name); it != pictureTex_.end()) texRel = it->second;
+    const scene::Tex* tex = c.as<scene::UIPicture>() ? textureFile(texRel) : nullptr;
+    // A slider's pod: its TransAnim (the type's resource "<x>_slider.tnm")
+    // at current / (steps - 1) of its range.
+    ScenePose podPose;
+    bool keyedPod = false;
+    std::array<float, 3> podShift{};  // RB2: the pod's move when its TransAnim has no keys
+    const auto* slider = c.as<scene::BandSlider>();
+    if (slider) {
+        auto it = findKeyed(sliders_, c);
+        const float frac = it != sliders_.end() && it->second.second > 1 ? float(it->second.first) / float(it->second.second - 1) : 0.0f;
+        for (scene::TransAnim* ta : res->root().all<scene::TransAnim>()) {
+            podPose.setFrame(ta, frac * ScenePose::endFrame(ta));
+            keyedPod = keyedPod || ScenePose::endFrame(ta) > 0;
+        }
+        // RB2's slider_audio.milo: pod.tnm reads with no keys and no target
+        // (its TransAnim revision is not decoded yet), so the pod would stay
+        // at its rest place (the left end). The pod then moves along the
+        // bar's x by frac of the travel: from its rest place to the same
+        // place mirrored about the bar's middle [I: symmetric ends].
+        if (!keyedPod) {
+            const auto xRange = [](const scene::Mesh* m, float& lo, float& hi) {
+                lo = 1e9f, hi = -1e9f;
+                for (const scene::MeshVertex& v : m->verts) lo = std::min(lo, v.pos[0]), hi = std::max(hi, v.pos[0]);
+                return m && !m->verts.empty();
+            };
+            const scene::Mesh* bar = res->find<scene::Mesh>("slider.mesh");
+            const scene::Mesh* pod = res->find<scene::Mesh>("pod.mesh");
+            float bl = 0, bh = 0, pl = 0, ph = 0;
+            if (bar && pod && xRange(bar, bl, bh) && xRange(pod, pl, ph)) {
+                // In the slider's space (row vectors: p * rot + pos).
+                const auto at = [](const scene::Xfm& x, float lx, int k) { return lx * x.rot[size_t(k)] + x.pos[size_t(k)]; };
+                const scene::Xfm bw = podPose.world(bar), pw = podPose.world(pod);
+                for (int k = 0; k < 3; ++k)
+                    podShift[size_t(k)] = frac * 2.0f * (at(bw, (bl + bh) * 0.5f, k) - at(pw, (pl + ph) * 0.5f, k));
+            }
+        }
+    }
+    // The type's resource draws its state meshes in the environ of its
+    // outermost group that holds them (RndGroup draws with its environ
+    // selected): button_submenu_nozbuffer.milo's Group.grp (normal.mesh,
+    // highlight.mesh, draw.grp) names Environ01.env, ambient 0.62 and no
+    // lights [C data]. In the panel's own environ (the griffin's lights)
+    // the sub-menu bars drew bright red and the focused one white (C17;
+    // the reference: quickplay's BAND QUICKPLAY bar 81,50,17).
+    const scene::Environ* typeEnv = nullptr;
+    if (!SDL_getenv("GD08_NO_TYPE_ENV") && !meshes.empty()) {
+        std::vector<scene::Group*> groups = res->root().all<scene::Group>();
+        auto holds = [](const scene::Group* g, const std::string& n) { return std::find(g->objects.begin(), g->objects.end(), n) != g->objects.end(); };
+        for (const scene::Group* g : groups) {
+            if (g->environment.empty() || !holds(g, meshes.front().first)) continue;
+            const bool nested = std::any_of(groups.begin(), groups.end(), [&](const scene::Group* o) { return o != g && holds(o, g->name); });
+            if (nested) continue;
+            typeEnv = res->find<scene::Environ>(g->environment);
+            if (typeEnv) break;
+        }
+    }
+    const LightEnv savedTypeEnv = r.lightEnv();
+    if (typeEnv) {
+        LightEnv le = cache_.lightEnv(*typeEnv, &pose_);
+        r.setLightEnv(le);
+    }
+    struct RestoreEnv {
+        MaterialRenderer& r;
+        const LightEnv& e;
+        bool on;
+        ~RestoreEnv() { if (on) r.setLightEnv(e); }
+    } restoreTypeEnv{r, savedTypeEnv, typeEnv != nullptr};
+    // A slider draws its resource's group, not only the type's state meshes:
+    // slider_audio.milo's slider.grp holds slider_bg.mesh (the chain the
+    // bar lies in), slider.mesh and pod.mesh [C data]; without slider_bg the
+    // audio settings' bars were a thin line (C17: the reference's a chain
+    // about 8 px high). GD08_SLIDER_BG_LEGACY=1: the state meshes only.
+    if (slider && !meshes.empty() && !SDL_getenv("GD08_SLIDER_BG_LEGACY"))
+        for (const scene::Group* g : res->root().all<scene::Group>()) {
+            if (std::find(g->objects.begin(), g->objects.end(), meshes.front().first) == g->objects.end()) continue;
+            for (const std::string& n : g->objects) {
+                if (std::any_of(meshes.begin(), meshes.end(), [&](const auto& e) { return e.first == n; })) continue;
+                const scene::Mesh* m = res->find<scene::Mesh>(n);
+                if (!m || !m->draw.showing || !cache_.mesh(m)) continue;
+                drawMesh(r, cache_, *m, toMat4(scene::compose(podPose.world(m), cw)), nullptr, findMat(*m, m->mat));
+                ++meshesDrawn_;
+            }
+            break;
+        }
+    for (const auto& [name, matName] : meshes) {
+        const scene::Mesh* m = res->find<scene::Mesh>(name);
+        if (!m || !cache_.mesh(m)) continue;
+        const scene::Mat* mat = matName.empty() ? findMat(*m, m->mat) : findMat(*m, matName);
+        ScenePose texPose;
+        if (tex && mat) texPose.matState(mat).tex = tex;
+        // A check box's / picture's mesh takes the component's place (the
+        // component carries the same facing rotation the resource mesh has,
+        // e.g. the video settings' lefty boxes) [I]; a slider's pod moves by
+        // its TransAnim under the slider, through its resource parents
+        // (slider_audio.milo: slider.grp turns the XY quads to face the
+        // camera; the audio sliders have no turn of their own) [C data].
+        scene::Xfm shift;
+        if (name == "pod.mesh") shift.pos = podShift;
+        const scene::Xfm world = slider ? scene::compose(scene::compose(podPose.world(m), shift), cw) : cw;
+        drawMesh(r, cache_, *m, toMat4(world), tex ? &texPose : nullptr, mat);
+        if (!m->verts.empty()) {
+            float lo[3] = {1e9f, 1e9f, 1e9f}, hi[3] = {-1e9f, -1e9f, -1e9f};
+            for (const scene::MeshVertex& v : m->verts)
+                for (int k = 0; k < 3; ++k) lo[k] = std::min(lo[k], v.pos[k]), hi[k] = std::max(hi[k], v.pos[k]);
+            addHit(c.name, lo, hi, toMat4(world));
+        }
+        ++meshesDrawn_;
+    }
+    // A slider's label: its text_token in the type's template text, placed
+    // by the template's own transform under the slider.
+    if (!slider || slider->textToken.empty() || style.textTemplate.empty()) return;
+    const scene::Text* tmpl = res->find<scene::Text>(style.textTemplate);
+    if (!tmpl) return;
+    drawTemplate(r, c.name + "#label", *tmpl, locale_.text(slider->textToken), scene::compose(tmpl->trans.local, cw));
+}
+
+void UiView::drawList(MaterialRenderer& r, const scene::Object& o) {
+    const auto* list = o.as<scene::UIList>();
+    auto ls = findKeyed(lists_, o);
+    if (!list || ls == lists_.end() || ls->second.rows.empty()) {
+        problem(o.name + ": a list with no rows (no provider set)");
+        return;
+    }
+    const scene::UiStyle style = styles_.style(o.cls, o.header.type);
+    scene::Milo* res = resource(style.resourceFile.empty() ? style.classResourceFile : style.resourceFile);
+    if (!res || !style.node) {
+        problem(o.name + ": list type '" + o.header.type + "' has no resource");
+        return;
+    }
+    // (element ((text "header.txt") (text "list.txt") (mesh "stars_gold.mesh") ...)):
+    // per element its kind, name and colour column.
+    struct Element {
+        bool mesh = false;
+        std::string name;
+        const ::DataNode* colors = nullptr;  // RB2: the element's own (colors (normal (normal r g b) ...) (highlight ...) (disabled ...))
+    };
+    std::vector<Element> elements;
+    const ::DataNode* elNode = style.node->find("element");
+    const bool rb2Elements = elNode && elNode->children.size() > 1 && elNode->children[1].isList() && elNode->children[1].find("object");
+    if (const ::DataNode* el = elNode; !rb2Elements && el && el->children.size() > 1 && el->children[1].isList())
+        for (const ::DataNode& e : el->children[1].children)
+            if (e.isList() && e.children.size() > 1 && e.children[0].isText() && e.children[1].isText())
+                elements.push_back({e.children[0].s == "mesh", e.children[1].s});
+    // Rock Band 2's form (ui_objects.dta LIST_TYPES song_select): (element
+    // (<id> (object mesh|text "<name>") (colors ...) (dummy ...)) ...) [C data].
+    if (const ::DataNode* el = style.node->find("element"); el && elements.empty())
+        for (size_t k = 1; k < el->children.size(); ++k) {
+            const ::DataNode& e = el->children[k];
+            const ::DataNode* ob = e.isList() ? e.find("object") : nullptr;
+            if (!ob || ob->children.size() < 3 || !ob->children[1].isText() || !ob->children[2].isText()) continue;
+            elements.push_back({ob->children[1].s == "mesh", ob->children[2].s, e.find("colors")});
+        }
+    const ::DataNode* colors = style.node->find("colors");
+    const ::DataNode* colorList = colors && colors->children.size() > 1 && colors->children[1].isList() ? &colors->children[1] : nullptr;
+    bool vertical = true;
+    if (const ::DataNode* v = style.node->find("vertical"); v && v->children.size() > 1) {
+        const ::DataNode& c = v->children[1];
+        vertical = !((c.type == ::DataNode::Type::Int && c.i == 0) || (c.isText() && c.s == "FALSE"));
+    }
+    const scene::UiState st = stateOf(o);
+    const scene::Xfm lw = componentWorld(o);
+    ListState& s = ls->second;
+    const int shown = list->displayNum > 0 ? list->displayNum : int(s.rows.size());
+    // A list with more rows than its display_num shows display_num of them
+    // from `first`, moved to keep the selected row in view (RB's song list:
+    // display_num 7 of 60-odd rows; it only ever drew the first 7 and the
+    // highlight left the list) [I: the window moves by the rows it must].
+    if (int(s.rows.size()) > shown) {
+        if (s.selected >= 0 && s.selected < s.first) s.first = s.selected;
+        if (s.selected >= s.first + shown) s.first = s.selected - shown + 1;
+        s.first = std::clamp(s.first, 0, int(s.rows.size()) - shown);
+    } else {
+        s.first = 0;
+    }
+    auto slotOf = [&](int row) { return s.rows[size_t(row)].slot > -1 ? s.rows[size_t(row)].slot : float(row); };
+    const float firstSlot = s.first > 0 ? slotOf(s.first) : 0.0f;
+    // Each shown row's place: its slot x spacing, plus the gaps of the shown
+    // rows above it (RB's UIList layout, 0x82271C58 [C]); the highlight
+    // takes its row's place (0x82271F80: the selected position x spacing +
+    // the gaps above it) [C].
+    auto offOf = [&](int row) {
+        float gaps = 0;
+        for (int r = s.first; r < row; ++r) gaps += s.rows[size_t(r)].gap;
+        return (slotOf(row) - firstSlot) * list->spacing + gaps;
+    };
+    listHighlights_[o.name] = ListHighlight{};
+    // The selected row's highlight: (highlight "highlight.mesh" (colors
+    // (normal r g b) (selecting ...) (disabled ...))) [C data], the mesh at
+    // its own place in the row, tinted by the list's state.
+    if (const ::DataNode* hl = style.node->find("highlight"); hl && hl->children.size() > 1 && hl->children[1].isText() &&
+                                                               s.selected >= s.first && s.selected < int(s.rows.size()) && s.selected < s.first + shown)
+        if (const scene::Mesh* hm = res->find<scene::Mesh>(hl->children[1].s)) {
+            float tint[4] = {1, 1, 1, 1};
+            if (const ::DataNode* hc = hl->find("colors")) {
+                const ::DataNode* c = hc->find(st == scene::UiState::Selecting ? "selecting" : st == scene::UiState::Disabled ? "disabled" : "normal");
+                if (c && c->children.size() >= 4)
+                    for (int k = 0; k < 3; ++k) tint[k] = c->floatAt(size_t(k + 1));
+            }
+            const float off = offOf(s.selected);
+            const scene::Xfm at = scene::compose(hm->trans.local, scene::compose(vertical ? moveXfm(0, 0, -off) : moveXfm(off, 0, 0), lw));
+            if (!hm->verts.empty()) {
+                ListHighlight& h = listHighlights_[o.name];
+                h.drawn = true, h.selected = s.selected, h.lo = 1e30f, h.hi = -1e30f;
+                const Mat4 m = toMat4(at);
+                for (const scene::MeshVertex& v : hm->verts) {
+                    const Vec3 p = m.transformPoint({v.pos[0], v.pos[1], v.pos[2]});
+                    const float along = vertical ? p.z : p.x;
+                    h.lo = std::min(h.lo, along), h.hi = std::max(h.hi, along);
+                }
+            }
+            if (cache_.mesh(hm)) {
+                drawMesh(r, cache_, *hm, toMat4(at), &pose_, findMat(*hm, hm->mat), tint);
+                ++meshesDrawn_;
+            }
+            // The type's back_arrow / next_arrow (list_song_select_browser.milo
+            // back.mesh / next.mesh) at the highlight's row: back while a row
+            // is above the selected one, next while one is below (C17: the
+            // reference's white marks above and below the highlight; on
+            // (Random Song) only the one below) [C data: the meshes; I: when].
+            for (const char* key : {"back_arrow", "next_arrow"}) {
+                const ::DataNode* a = style.node->find(key);
+                if (!a || a->children.size() < 2 || !a->children[1].isText()) continue;
+                const bool back = key[0] == 'b';
+                if (back ? s.selected <= 0 : s.selected >= int(s.rows.size()) - 1) continue;
+                const scene::Mesh* am = res->find<scene::Mesh>(a->children[1].s);
+                if (!am || !cache_.mesh(am) || !am->draw.showing) continue;
+                const scene::Xfm aw = scene::compose(am->trans.local, scene::compose(vertical ? moveXfm(0, 0, -off) : moveXfm(off, 0, 0), lw));
+                drawMesh(r, cache_, *am, toMat4(aw), &pose_, findMat(*am, am->mat), nullptr);
+                ++meshesDrawn_;
+            }
+        }
+    for (int row = s.first; row < int(s.rows.size()) && row < s.first + shown; ++row) {
+        const ListRow& lr = s.rows[size_t(row)];
+        const float off = offOf(row);
+        const scene::Xfm rowWorld = scene::compose(vertical ? moveXfm(0, 0, -off) : moveXfm(off, 0, 0), lw);
+        const char* kind = lr.disabled ? "disabled" : row == s.selected ? "highlight" : "normal";
+        for (size_t e = 0; e < elements.size(); ++e) {
+            float rgb[3] = {1, 1, 1};
+            bool hasRgb = false;
+            const ::DataNode* own = elements[e].colors;
+            if (own || (colorList && e < colorList->children.size())) {
+                const ::DataNode& col = own ? *own : colorList->children[e];
+                const ::DataNode* k = col.find(kind);
+                if (!k) k = col.find("normal");
+                if (k) {
+                    const ::DataNode* sc = k->find(stateKey(st));
+                    if (!sc) sc = k->find("normal");
+                    hasRgb = rgbOf(sc, rgb);
+                }
+            }
+            if (elements[e].mesh) {
+                auto it = lr.mats.find(elements[e].name);
+                if (it == lr.mats.end() || it->second.empty()) continue;
+                const scene::Mesh* m = res->find<scene::Mesh>(elements[e].name);
+                if (!m) continue;
+                drawMeshAt(r, *m, findMat(*m, it->second == "*" ? m->mat : it->second), scene::compose(m->trans.local, rowWorld));  // "*": the mesh's own
+                continue;
+            }
+            auto it = lr.texts.find(elements[e].name);
+            if (it == lr.texts.end() || it->second.empty()) continue;
+            const scene::Text* tmpl = res->find<scene::Text>(elements[e].name);
+            scene::Xfm at = tmpl ? tmpl->trans.local : scene::Xfm{};
+            const scene::BandText* style = nullptr;
+            // RB's list elements are labels (list_song.milo's list.lbl): the
+            // label's own type gives the template Text (and its font) [C data].
+            if (!tmpl)
+                if (const auto* lbl = res->find<scene::UILabel>(elements[e].name)) {
+                    const scene::UiStyle ls = styles_.style(lbl->cls, lbl->header.type);
+                    if (scene::Milo* lres = resource(ls.resourceFile.empty() ? ls.classResourceFile : ls.resourceFile))
+                        tmpl = ls.textTemplate.empty() ? nullptr : lres->find<scene::Text>(ls.textTemplate);
+                    at = lbl->trans.local;
+                    style = &lbl->style;
+                }
+            if (!tmpl) continue;
+            // A heading row's heading (list_song.milo's heading.lbl, 17 units
+            // under list.lbl) in its own slot sits where the songs' names
+            // do: lower, it ran into the first song [I].
+            if (lr.header && elements[e].name == "heading.lbl")
+                if (const scene::Object* first = res->find(elements[0].name)) {
+                    if (const auto* fl = first->as<scene::UILabel>()) at.pos[2] = fl->trans.local.pos[2];
+                    else if (const auto* ft = first->as<scene::Text>()) at.pos[2] = ft->trans.local.pos[2];
+                }
+            drawTemplate(r, o.name + "#" + std::to_string(row) + "#" + elements[e].name, *tmpl, it->second,
+                         scene::compose(at, rowWorld), hasRgb ? rgb : nullptr, 1, -1, style);
+        }
+    }
+}
+
+void UiView::drawTextEntry(MaterialRenderer& r, const scene::Object& o) {
+    auto es = findKeyed(entries_, o);
+    if (es == entries_.end()) return;
+    const scene::UiStyle style = styles_.style(o.cls, o.header.type);
+    scene::Milo* res = resource(style.resourceFile.empty() ? style.classResourceFile : style.resourceFile);
+    if (!res || !style.node) return;
+    std::string tmplName;
+    if (const ::DataNode* t = style.node->find("text"); t && t->children.size() > 1 && t->children[1].isText()) tmplName = t->children[1].s;
+    const scene::Text* tmpl = tmplName.empty() ? nullptr : res->find<scene::Text>(tmplName);
+    if (!tmpl) return;
+    // The component's two Texts copy the template's font and style at the
+    // component's place, aligned middle left (0x21, BandTextEntry Update
+    // 0x82144558) whatever the template's (entry_profile.txt is centred,
+    // 0x22), so the name grows left to right; the entered text in
+    // entered_color, the character being picked in dynamic_color
+    // (0x82141F78), moved by the entered text's width (0x821424B0) [C].
+    const scene::Xfm cw = componentWorld(o);
+    const EntryState& e = es->second;
+    const auto* te = o.as<scene::BandTextEntry>();
+    const float entered[3] = {te->enteredColor[0], te->enteredColor[1], te->enteredColor[2]};
+    const float dynamic[3] = {te->dynamicColor[0], te->dynamicColor[1], te->dynamicColor[2]};
+    constexpr int kMiddleLeft = 0x21;
+    const float w = e.entered.empty() ? 0.0f : drawTemplate(r, o.name + "#entered", *tmpl, e.entered, cw, entered, 1, kMiddleLeft);
+    if (e.done || e.picking.empty()) return;
+    // The character being picked, after the text, between the up / down
+    // arrows. GH2 moves the picked Text and both arrows by the entered
+    // text's width (0x821424B0); the arrows keep their own x and are put
+    // arrow_offset above (char_back) / below (char_next) the picked Text's
+    // extent, scaled by text_scale about its middle (0x82142218), the
+    // picked Text itself scaled by text_scale (0x82142120) [C].
+    scene::Xfm scaled;  // text_scale on the picked Text (0x82142120)
+    for (float& v : scaled.rot) v *= te->textScale;
+    const scene::Xfm at = scene::compose(scaled, scene::compose(moveXfm(w, 0, 0), cw));
+    drawTemplate(r, o.name + "#picking", *tmpl, e.picking, at, dynamic, 1, kMiddleLeft);
+    float top = 0, bottom = 0;
+    if (const auto it = keyed_.find(o.name + "#picking"); it != keyed_.end() && it->second) {
+        TextStyle st;
+        st.size = tmpl->size, st.leading = tmpl->leading;
+        it->second->layout.extent(st, top, bottom);
+        const float mid = (top + bottom) * 0.5f;
+        // The bottom's "- mid" is GH2's (0x82142218): one line at the
+        // template's place gives arrows symmetric about the entry's middle.
+        top = (top - mid) * te->textScale + mid, bottom = (bottom - mid) * te->textScale - mid;
+    }
+    for (const char* arrow : {"char_back.mesh", "char_next.mesh"})
+        if (const scene::Mesh* m = res->find<scene::Mesh>(arrow)) {
+            scene::Xfm local = m->trans.local;
+            local.pos[2] = arrow[5] == 'b' ? top + te->arrowOffset : bottom - te->arrowOffset;
+            drawMeshAt(r, *m, nullptr, scene::compose(local, scene::compose(moveXfm(w, 0, 0), cw)));
+        }
+}
+
+}  // namespace gfx

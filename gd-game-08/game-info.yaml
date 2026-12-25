@@ -7,6 +7,10 @@ nick_name: "Rock Band 2"
 launch: 2008-09-14
 platforms: [Xbox 360, PlayStation 3, Wii, PlayStation 2]
 based_on: Xbox 360
-guitar_dream_version: "0.0.0"
-ready_to_play: false
-completeness: 0
+guitar_dream_version: "0.0.1"
+ready_to_play: true
+completeness: 0.6
+# How the launcher recognises this game's disc image (by content, not name).
+iso_signatures:
+  - format: xdvdfs          # Xbox 360 disc
+    xex_title_id: "45410869"  # default.xex title ID (Rock Band 2, USA)

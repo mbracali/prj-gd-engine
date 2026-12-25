@@ -11,7 +11,7 @@ id = `gd-game-08`
 
 **This folder contains the re implementation of**:
 - **Game**: Rock Band 2
-- **Version**: Xbox 360
+- **Version**: Xbox 360 (USA, title ID 45410869)
 - **Launched**: Sep/2008
 - **Musics**: --
 - **Venues**: --
