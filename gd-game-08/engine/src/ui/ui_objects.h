@@ -100,6 +100,10 @@ public:
     // Selection in progress (select_frames): the component and when it ends.
     std::string selecting;
     double selectEndMs = 0;
+    // C27: a BandButton selected at once keeps its selecting look until
+    // then (the title's PRESS START: yellow through the logo's fade).
+    std::string selectLook;
+    double selectLookEndMs = 0;
 
     // The component `name` (a milo object, or a known component the panel
     // keeps state for); nullptr when the panel has no such object.

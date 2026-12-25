@@ -799,7 +799,14 @@ void UiManager::exitPanel(PanelObj* p) {
 // runs fade.mnm from 25 to 0 (is_faded_out: frame 0).
 bool UiManager::fxFadingOut() {
     PanelObj* fx = panel("fx");
-    return fx && fx->up && fx->view && fx->getProp(interp_, "in_transition").truthy() && fx->view->frame("fade.mnm") > 0.01f;
+    if (!(fx && fx->view && fx->getProp(interp_, "in_transition").truthy())) return false;
+    // C27: the fx panel need not be up (it is loaded once, ui.dta); fade_out's
+    // animate starts on the next update, its frame not set yet.
+    if (!fx->up && SDL_getenv("GD08_FXFADE_LEGACY")) return false;
+    if (fx->view->frame("fade.mnm") > 0.01f) return true;
+    for (const Anim& a : anims_)
+        if (a.panel == fx && a.object == "fade.mnm" && a.to < a.from) return true;
+    return false;
 }
 
 void UiManager::beginTransition(ScreenObj* next, bool back) {
@@ -839,12 +846,15 @@ void UiManager::beginTransition(ScreenObj* next, bool back) {
         if (!pushing_)
             for (PanelObj* p : current_->panels())
                 if (p->up && !next->hasPanel(p)) p->exit(), exitedEarly_.insert(p);
-        if (!popping_)
-            for (PanelObj* p : next->panels())
-                if (!p->up) {
-                    if (!p->loaded) p->load();
-                    else callScript(p, "load");
-                }
+        // C27: in the original the old screen fades through the fx panel's
+        // black (main_panel's exit: {fx fade_out}, its flash movie) while the
+        // next screen loads; the port loads in one long frame, which ate the
+        // flash: with the fx panel fading, the load waits for the black
+        // (updateTransition) [I: the 360's load ran beside the fade].
+        // GD08_FXFADE_LEGACY=1: loaded here, as before.
+        fxDeferLoad_ = !popping_ && fxFadingOut() && !SDL_getenv("GD08_FXFADE_LEGACY");
+        fxBlackFrame_ = 0;
+        if (!popping_ && !fxDeferLoad_) loadScreenPanels(next);
         phase_ = Phase::Out;
         phaseMs_ = 0;
         phaseLen_ = block * 1000;
@@ -852,6 +862,38 @@ void UiManager::beginTransition(ScreenObj* next, bool back) {
         return;
     }
     switchScreens();
+}
+
+void UiManager::loadScreenPanels(ScreenObj* s) {
+    for (PanelObj* p : s->panels())
+        if (!p->up) {
+            if (!p->loaded) p->load();
+            else callScript(p, "load");
+        }
+}
+
+// C27: the fx panel (fx_panel.dta, splash/fx_widescreen.milo): fade_out runs
+// fade.mnm 25 -> 0 (black.mat's alpha 0 -> 1 on fade_black.mesh) and
+// triggers one of its flash movies; fade_in runs 0 -> 25 with another [C
+// data]. The original calls fade_in natively once the next screen is in
+// (the port: after switchScreens) [I: measured, the song list's pale flash
+// ~0.6 s after the red one]; a fade left at black with no screen change
+// coming (1.5 s) fades back in, never leaving the screen black [I].
+void UiManager::updateFx() {
+    PanelObj* fx = panel("fx");
+    if (!fx || !fx->loaded || !fx->view || SDL_getenv("GD08_FXFADE_LEGACY")) return;
+    const bool inTransition = fx->getProp(interp_, "in_transition").truthy();
+    if (inTransition) fxUsed_ = true;
+    const bool black = inTransition && fx->view->frame("fade.mnm") <= 0.01f;
+    if (!black || phase_ != Phase::Idle || !pending_.empty()) {
+        fxFadedSinceMs_ = -1;
+        return;
+    }
+    if (fxFadedSinceMs_ < 0) fxFadedSinceMs_ = uiMs_;
+    else if (uiMs_ - fxFadedSinceMs_ > 1500) {
+        fxFadedSinceMs_ = -1;
+        callScript(fx, "fade_in");
+    }
 }
 
 void UiManager::switchScreens() {
@@ -937,6 +979,8 @@ void UiManager::switchScreens() {
         // The screen below was never exited: it goes on as it was.
         updateHelpbar();
         route("screen_change", {Value::obj(to), Value::obj(from), Value::integer(1)});
+        if (PanelObj* fx = panel("fx"); fx && fx->loaded && !SDL_getenv("GD08_FXFADE_LEGACY") && fx->getProp(interp_, "in_transition").truthy())
+            callScript(fx, "fade_in");
         phase_ = Phase::Complete;
         return;
     }
@@ -967,6 +1011,9 @@ void UiManager::switchScreens() {
     for (const char* hb : {"helpbar", "helpbar_dialog"})
         if (ScriptObject* h = interp_.findObject(hb); h && h->handler("update")) callScript(h, "update", {Value::obj(to)});
     route("screen_change", {Value::obj(to), Value::obj(from), Value::integer(back_ ? 1 : 0)});
+    // C27: the next screen is in: the fx panel fades back in (see updateFx).
+    if (PanelObj* fx = panel("fx"); fx && fx->loaded && !SDL_getenv("GD08_FXFADE_LEGACY") && fx->getProp(interp_, "in_transition").truthy())
+        callScript(fx, "fade_in");
     if (animIn) {
         // RB's screen is Entering while one of its panels' block_transition
         // enter triggers blocks (PanelDir 0x8225FEE0, UITrigger 0x82262918) [C].
@@ -1035,6 +1082,26 @@ void UiManager::updateTransition() {
         phaseMs_ += frameDt_;
         const float t = float(std::clamp(phaseMs_ / std::max(1.0, phaseLen_), 0.0, 1.0));
         applyTransitionPose(t);
+        // C27: the next screen's load waits for the fade's black (or ~0.47 s,
+        // when the original's fade_in had started: the song list's pale flash
+        // ~0.58 s after the press) [I: measured]; one black frame is drawn
+        // before the load's long frame.
+        if (phase_ == Phase::Out && fxDeferLoad_) {
+            constexpr double kFxSwitchMs = 467;
+            if (phaseMs_ < phaseLen_ || (fxFadingOut() && phaseMs_ < kFxSwitchMs)) return;
+            if (fxBlackFrame_ == 0) {
+                if (PanelObj* fx = panel("fx"); fx && fx->view) {
+                    stopAnimation(fx, "fade.mnm");
+                    setViewFrame(fx, "fade.mnm", 0);
+                }
+                fxBlackFrame_ = 1;
+                return;
+            }
+            fxBlackFrame_ = 0, fxDeferLoad_ = false;
+            if (next_) loadScreenPanels(next_);
+            switchScreens();
+            return;
+        }
         // The old screen stays while the fx panel fades to black (at most 2 s more).
         const bool fading = phase_ == Phase::Out && phaseMs_ < phaseLen_ + 2000 && fxFadingOut();
         if (phaseMs_ >= phaseLen_ && !fading) {
@@ -1105,7 +1172,12 @@ void UiManager::updateHelpbar() {
     if (!hb->loaded) loadPanel(hb);
     if (rb2Helpbar(*this, nullptr, nullptr)) {
         Value config = Value::list();
-        if (h && h->children.size() > 1) config = h->children[1].type == DataNode::Type::Array ? interp_.toValue(h->children[1]) : interp_.eval(h->children[1]);
+        // A screen class that sets its own (RB2's MatchmakingScreen: "PRESS
+        // START TO CONTINUE" once a player is ready; C26).
+        std::vector<Value> none;
+        Value own;
+        if (current_->routeNative("native_helpbar", none, own)) config = own;
+        else if (h && h->children.size() > 1) config = h->children[1].type == DataNode::Type::Array ? interp_.toValue(h->children[1]) : interp_.eval(h->children[1]);
         rb2Helpbar(*this, &config, nullptr);
         if (SDL_getenv("GD08_UILOG")) SDL_Log("ui: helpbar %s: %s", current_->name().c_str(), rb2HelpbarText(*this).c_str());
         return;
@@ -1260,6 +1332,7 @@ void UiManager::update() {
     tm.setTime(kTaskTutorialSeconds, tutorialMs_ / 1000.0);
     tm.setTime(kTaskBeats, host_.gameLoaded() ? host_.gameBeat() : 0.0);
     tm.poll();
+    updateFx();
     if (!deferred_.empty()) {
         auto run = std::move(deferred_);
         deferred_.clear();
@@ -1682,7 +1755,7 @@ void UiManager::routeButton(int button, int player) {
         for (auto& sl : slots_)
             if (!target && sl->playerNum() == player) target = sl.get();
         for (auto& sl : slots_)
-            if (!target && player != -1 && sl->playerNum() == -1 && callScript(sl.get(), "allow_button_msg", {Value::integer(player)}).truthy())
+            if (!target && player != -1 && sl->playerNum() == -1 && sl->dispatch("allow_button_msg", {Value::integer(player)}).truthy())
                 target = sl.get();
         if (target) {
             if (!target->dispatch("button_down", args).isUnhandled() || s != current_) return;
@@ -1873,10 +1946,10 @@ void UiManager::draw() {
     if (headless_) return;
     // RB's fade through black (the fx panel's fade.mnm, main.dta fade_out /
     // fade_in): the walks' black-frame probe leaves those frames out.
-    {
-        PanelObj* fx = panel("fx");
-        Canvas::expectBlack = fx && fx->up && fx->view && fx->view->frame("fade.mnm") < 24.9f;
-    }
+    PanelObj* fx = panel("fx");
+    // C27: the fx panel is drawn over every screen once a fade has run (updateFx).
+    const bool fxDrawn = fx && fx->loaded && fx->view && fxUsed_ && !SDL_getenv("GD08_FXFADE_LEGACY");
+    Canvas::expectBlack = fx && (fx->up || fxDrawn) && fx->view && fx->view->frame("fade.mnm") < 24.9f;
     if (splash_ >= 0) {
         drawSplash();
     } else {
@@ -1886,6 +1959,12 @@ void UiManager::draw() {
             if (bool slots = false; rb2Helpbar(*this, nullptr, &slots) && slots) hb->draw();
         drawGamepadsButton();
         drawCustomSongsHint();  // the Quick Play "CUSTOM SONGS" pill (additive songs)
+        if (fxDrawn && !(current_ && current_->hasPanel(fx))) {
+            const bool shown = fx->showing;
+            fx->showing = true;
+            fx->draw();
+            fx->showing = shown;
+        }
     }
     canvas_.flush();
     if (text_) text_->collect();

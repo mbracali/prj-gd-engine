@@ -188,7 +188,12 @@ private:
     size_t step_ = 0;
     double stepStart_ = -1;
     double markMs_ = 0;
-    std::string lastScreen_;           // screen-change times, for load_hold (GD02-155)
+    // C27: "fseq:<name>:<ms>" records every frame for <ms> under
+    // GD08_WALK_SHOTS/<name>/f_<idx>_<ms>.bmp (presses in press.txt).
+    std::string fseqDir_;
+    double fseqStart_ = -1, fseqEnd_ = -1, fseqPrevMs_ = -1;
+    int fseqIdx_ = 0;
+    std::string lastScreen_;          // screen-change times, for load_hold (GD02-155)
     double lastChangeMs_ = 0, lastLoadingMs_ = -1;  // a "mark" wait's time, for "until" waits (steps on a fixed beat)
     bool done_ = false, failed_ = false, autoplay_ = true;
     bool expectQuit_ = false;  // check expect_quit: the game quitting ends the walk well

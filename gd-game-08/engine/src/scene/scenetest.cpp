@@ -57,12 +57,18 @@ void dumpObject(const Object& o, int indent) {
                     m->mat.c_str(), m->verts.size(), m->faces.size(), m->groupSizes.size(), m->bones.empty() ? "" : " skinned",
                     m->trans.parent.c_str(), m->draw.showing, m->draw.order, m->trans.local.pos[0], m->trans.local.pos[1], m->trans.local.pos[2]);
     } else if (auto* g = o.as<Group>()) {
-        std::printf("%sobjects [%s] showing %d order %g environ '%s' lod '%s'\n", pad.c_str(), join(g->objects, 12).c_str(), g->draw.showing,
-                    g->draw.order, g->environment.c_str(), g->lod.c_str());
+        std::printf("%sobjects [%s] showing %d order %g environ '%s' lod '%s' rate %u\n", pad.c_str(), join(g->objects, 12).c_str(), g->draw.showing,
+                    g->draw.order, g->environment.c_str(), g->lod.c_str(), g->anim.rate);
     } else if (auto* a = o.as<TransAnim>()) {
-        std::printf("%strans '%s' rot %zu trans %zu scale %zu owner '%s' last frame %.1f\n", pad.c_str(), a->trans.c_str(),
+        std::printf("%strans '%s' rot %zu trans %zu scale %zu owner '%s' last frame %.1f rate %u\n", pad.c_str(), a->trans.c_str(),
                     a->rotKeys.size(), a->transKeys.size(), a->scaleKeys.size(), a->keysOwner.c_str(),
-                    lastFrame(a->rotKeys, a->transKeys, a->scaleKeys));
+                    lastFrame(a->rotKeys, a->transKeys, a->scaleKeys), a->anim.rate);
+        // C27: GD08_SCENE_KEYS=1 prints the keys (frame: value).
+        if (std::getenv("GD08_SCENE_KEYS")) {
+            for (const auto& k : a->transKeys) std::printf("%s  t %.1f: %.2f %.2f %.2f\n", pad.c_str(), k.frame, k.v[0], k.v[1], k.v[2]);
+            for (const auto& k : a->scaleKeys) std::printf("%s  s %.1f: %.3f %.3f %.3f\n", pad.c_str(), k.frame, k.v[0], k.v[1], k.v[2]);
+            for (const auto& k : a->rotKeys) std::printf("%s  r %.1f: %.3f %.3f %.3f %.3f\n", pad.c_str(), k.frame, k.v[0], k.v[1], k.v[2], k.v[3]);
+        }
     } else if (auto* a = o.as<MatAnim>()) {
         std::printf("%smat '%s' color %zu alpha %zu trans %zu scale %zu rot %zu tex %zu last frame %.1f\n", pad.c_str(),
                     a->mat.c_str(), a->colorKeys.size(), a->alphaKeys.size(), a->transKeys.size(), a->scaleKeys.size(),
@@ -107,10 +113,31 @@ void dumpObject(const Object& o, int indent) {
                         join(g.gemWidgets).c_str(), pad.c_str(), join(g.hopoWidgets).c_str(), pad.c_str(),
                         join(g.starWidgets).c_str(), pad.c_str(), join(g.starHopoWidgets).c_str());
         }
+    } else if (auto* tr = o.as<UITrigger>(); tr && std::getenv("GD08_SCENE_KEYS")) {
+        std::printf("%sevent '%s' events %zu block %d\n", pad.c_str(), tr->event.c_str(), tr->triggerEvents.size(), int(tr->blockTransition));
+        for (const std::string& e : tr->triggerEvents) std::printf("%s  on '%s'\n", pad.c_str(), e.c_str());
+        for (const auto& a : tr->anims)
+            std::printf("%s  anim '%s' %.1f..%.1f blend %.1f delay %.1f period %.2f scale %.2f rate %u wait %d enable %d\n", pad.c_str(), a.name.c_str(), a.start, a.end,
+                        a.blend, a.delay, a.period, a.scale, a.rate, int(a.wait), int(a.enable));
+    } else if (auto* ps = o.as<ParticleSys>(); ps && std::getenv("GD08_SCENE_KEYS")) {
+        std::printf("%slife %.1f..%.1f speed %.2f..%.2f pitch %.2f..%.2f yaw %.2f..%.2f emit %.3f..%.3f size %.1f..%.1f dsize %.2f..%.2f max %d frameDrive %d preSpawn %d rel %.0f '%s' mat '%s' type %d\n",
+                    pad.c_str(), ps->life[0], ps->life[1], ps->speed[0], ps->speed[1], ps->pitch[0], ps->pitch[1], ps->yaw[0], ps->yaw[1], ps->emitRate[0], ps->emitRate[1],
+                    ps->startSize[0], ps->startSize[1], ps->deltaSize[0], ps->deltaSize[1], ps->maxParticles, ps->frameDrive, ps->preSpawn, ps->relativeMotion,
+                    ps->relativeParent.c_str(), ps->mat.c_str(), ps->type);
+        std::printf("%s  pos %.1f %.1f %.1f .. %.1f %.1f %.1f force %.3f %.3f %.3f burst max %d between %.1f..%.1f peak %.2f..%.2f dur %.1f..%.1f start %.1f..%.1f end %.1f..%.1f anim rate %u\n",
+                    pad.c_str(), ps->posLow[0], ps->posLow[1], ps->posLow[2], ps->posHigh[0], ps->posHigh[1], ps->posHigh[2], ps->force[0], ps->force[1], ps->force[2],
+                    ps->maxBurst, ps->timeBetween[0], ps->timeBetween[1], ps->peakRate[0], ps->peakRate[1], ps->duration[0], ps->duration[1], ps->startOffset[0],
+                    ps->startOffset[1], ps->endOffset[0], ps->endOffset[1], ps->anim.rate);
     } else if (auto* c = o.as<CamShot>()) {
         std::printf("%scategory %s, %zu keyframes, %.0f frames, near %.1f far %.0f, path '%s', flags facing '%s' distance '%s' postprocess '%s'\n",
                     pad.c_str(), c->category.c_str(), c->keyframes.size(), c->lengthFrames(), c->nearPlane, c->farPlane, c->path.c_str(),
                     c->flag("facing").c_str(), c->flag("distance").c_str(), c->flag("postprocess").c_str());
+        std::printf("%s  camshot rate %u\n", pad.c_str(), c->anim.rate);
+        if (std::getenv("GD08_SCENE_KEYS"))
+            for (const auto& k : c->keyframes)
+                std::printf("%s  kf dur %.1f blend %.1f ease %.2f fov %.3f pos %.1f %.1f %.1f off %.3f %.3f targets %zu parent '%s' focal '%s' zoom %.3f\n", pad.c_str(), k.duration, k.blend,
+                            k.blendEase, k.fieldOfView, k.xfm.pos[0], k.xfm.pos[1], k.xfm.pos[2], k.screenOffset[0], k.screenOffset[1], k.targets.size(),
+                            k.parent.object.c_str(), k.focalTarget.object.c_str(), k.zoomFov);
     } else if (auto* p = o.as<LightPreset>()) {
         std::printf("%scategory %s, %zu keyframes, %zu spots %zu environs %zu lights, adjectives [%s], ex %d..%d%s%s\n", pad.c_str(),
                     p->category.c_str(), p->keyframes.size(), p->spotlights.size(), p->environs.size(), p->lights.size(),

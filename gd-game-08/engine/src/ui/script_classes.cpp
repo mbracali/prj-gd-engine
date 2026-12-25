@@ -258,6 +258,14 @@ bool ComponentObj::handleNative(Interp& in, const std::string& msg, std::vector<
     // TrackDir practice_reset) [I], logged once.
     // The vocal track's directory (track_paneldir.dta milo_apply, the tutorials) [I: its display options not done].
     if (msg == "set_configuration" || msg == "set_enable_vocals_options" || msg == "get_display_mode") return r = Value::integer(0), true;
+    // C27: a UITrigger's trigger plays its anims (EventTrigger::Trigger):
+    // fx_panel.dta's choose_movie picks one of fx_widescreen.milo's
+    // movie_09 / 15 / 17.trg, each playing its Movie (the flash over the
+    // fade through black) [C data]. GD08_FXMOVIES_OFF=1: a stub, as before.
+    if (msg == "trigger" && object && object->as<scene::UITrigger>() && panel->view && !SDL_getenv("GD08_FXMOVIES_OFF")) {
+        for (const gfx::UiView::Trigger& t : panel->view->triggersOf(name())) panel->ui.animateTrigger(panel, t);
+        return r = Value::integer(0), true;
+    }
     if (msg == "trigger" || msg == "select" || msg == "practice_reset" || msg == "sort_draws" || (msg == "set_colors" && !(args.size() == 1 && dynamic_cast<ListProvider*>(args[0].object))) || (msg == "reset" && (!object || object->cls != "BandList"))) {
         panel->ui.logOnce("STUB-quiet " + name() + " " + msg);
         return r = Value::integer(0), true;
@@ -321,12 +329,14 @@ bool ComponentObj::handleNative(Interp& in, const std::string& msg, std::vector<
         if (v) v->setSlider(key, current, steps);
         return true;
     }
+    // A slot copy's anim (RB2's lobby: slot1/top.tnm) by its scoped key (C26).
+    const std::string animKey = scope.empty() ? name() : key;
     if (msg == "set_frame") {
-        if (v) v->setFrame(name(), argNum(0));
+        if (v) v->setFrame(animKey, argNum(0));
         return true;
     }
-    if (msg == "frame") return r = Value::real(v ? v->frame(name()) : 0), true;
-    if (msg == "end_frame") return r = Value::real(v ? v->endFrame(name()) : 0), true;
+    if (msg == "frame") return r = Value::real(v ? v->frame(animKey) : 0), true;
+    if (msg == "end_frame") return r = Value::real(v ? v->endFrame(animKey) : 0), true;
     if (msg == "animate" && directory) {
         // The milo itself ({lag animate}, options.dta's sync animation): a
         // RndDir's frame is every animatable's of it, its end their last
@@ -358,11 +368,11 @@ bool ComponentObj::handleNative(Interp& in, const std::string& msg, std::vector<
         // RB 0x8221C040 [C]: (blend) (range a b) (loop a b: also loops)
         // (dest d: from the current frame) (period p) (delay d) (units u)
         // (name n) (wait).
-        const float end = v->endFrame(name());
+        const float end = v->endFrame(animKey);
         float from = optionNumber(args, "range", 1, 0), to = optionNumber(args, "range", 2, end);
         const bool loop = option(args, "loop") != nullptr;
         if (loop) from = optionNumber(args, "loop", 1, 0), to = optionNumber(args, "loop", 2, end);
-        if (option(args, "dest")) from = v->frame(name()), to = optionNumber(args, "dest", 1, end);
+        if (option(args, "dest")) from = v->frame(animKey), to = optionNumber(args, "dest", 1, end);
         const float period = optionNumber(args, "period", 1, -1);
         const int units = int(optionNumber(args, "units", 1, float(kTaskUISeconds)));
         const float seconds = period > 0 ? period : std::fabs(to - from) / 30.0f;
@@ -370,10 +380,10 @@ bool ComponentObj::handleNative(Interp& in, const std::string& msg, std::vector<
         const Value* task = option(args, "name");
         std::string taskName;
         if (task && task->array->size() > 1) taskName = (*task->array)[1].str();
-        ui.animate(panel, name(), from, to, seconds, units, taskName, loop, delay);
+        ui.animate(panel, animKey, from, to, seconds, units, taskName, loop, delay);
         return true;
     }
-    if (msg == "stop_animation") return ui.stopAnimation(panel, name()), true;
+    if (msg == "stop_animation") return ui.stopAnimation(panel, animKey), true;
     if (msg == "set_local_pos" || msg == "set_local_scale") {
         if (v && args.size() >= 3) {
             if (msg == "set_local_pos") v->setLocalPos(name(), argNum(0), argNum(1), argNum(2));
@@ -837,6 +847,8 @@ void PanelObj::applyStates() {
     for (const auto& [sc, f] : scopeFocus) view->setScopeFocus(sc, f);
     for (const std::string& d : disabled) view->setState(d, scene::UiState::Disabled);
     if (!selecting.empty()) view->setState(selecting, scene::UiState::Selecting);
+    if (!selectLook.empty() && selectLook != focus) selectLook.clear();  // the focus moved on
+    if (!selectLook.empty()) view->setState(selectLook, scene::UiState::Selecting);
     for (auto& [n, c] : components_)
         if (c->isSlider() && c->sliderSelected) view->setState(n, scene::UiState::Selecting);
 }
@@ -959,9 +971,37 @@ void PanelObj::selectStart(ComponentObj* c, int button, int player) {
     if (view) view->setSelectProgress(selecting, 0);
     applyStates();
     ui.route("component_select_start", {Value::obj(c), Value::integer(button), Value::integer(player)});
+    // C27: Rock Band 2's BandButtons act on the press: measured in the
+    // original (docs/spec/gd08_menu_motion.md), the main menu's camera push,
+    // the Quickplay sub-menu's fade (its flash from +160 ms), a dialog's
+    // panel falling (+75 ms) and the part select's difficulty list (+175 ms)
+    // all start within the first frame after the input, with no selecting
+    // look in between (SOLO QUICKPLAY stays focused-yellow through the
+    // fade); the song list's rows keep the select frames (the list unchanged
+    // to +444 ms) [I: measured; the original's BandButton code is not read].
+    // GD08_SELECT_LEGACY=1: every component waits select_frames, as before.
+    static const bool legacy = SDL_getenv("GD08_SELECT_LEGACY") != nullptr;
+    if (!legacy && c->object && c->object->as<scene::BandButton>() && selecting == c->key) {
+        // The selecting look stays for the select frames (the original's
+        // PRESS START turns yellow on the press and is still yellow as it
+        // fades out with the logo, +83..+584 ms, while the screen change's
+        // logo fade starts at +83) [I: measured].
+        const std::string key = c->key;
+        selectEndMs = ui.nowMs();
+        pollSelect();
+        if (!SDL_getenv("GD08_SELECT_LOOK_LEGACY") && selecting.empty()) {
+            selectLook = key, selectLookEndMs = ui.nowMs() + kSelectMs;
+            applyStates();
+        }
+    }
 }
 
 void PanelObj::pollSelect() {
+    if (!selectLook.empty() && ui.nowMs() >= selectLookEndMs) {
+        selectLook.clear();
+        applyStates();
+    }
+    if (!selectLook.empty() && view) view->setSelectProgress(selectLook, float(1.0 - (selectLookEndMs - ui.nowMs()) / kSelectMs));
     if (!selecting.empty() && view) view->setSelectProgress(selecting, float(1.0 - (selectEndMs - ui.nowMs()) / kSelectMs));
     if (selecting.empty() || ui.nowMs() < selectEndMs) return;
     const std::string name = selecting;
@@ -1133,6 +1173,8 @@ bool PanelObj::handleNative(Interp& in, const std::string& msg, std::vector<Valu
         if (args[0].str() == "UIList")
             for (const char* sub : {"BandList", "BandSwatch"})
                 for (scene::Object* o : view->milo()->root().byClass(sub)) objs.push_back(o);
+        if (args[0].str() == "EventTrigger" && !SDL_getenv("GD08_FXMOVIES_OFF"))  // C27: UITrigger is an EventTrigger (fx_panel.dta choose_movie) [C data]
+            for (scene::Object* o : view->milo()->root().byClass("UITrigger")) objs.push_back(o);
         if (args[0].str() == "UISlider")  // RB2's options_audio.milo: BandSlider (options_audio.dta iterates UISlider) [C data]
             for (scene::Object* o : view->milo()->root().byClass("BandSlider")) objs.push_back(o);
         for (scene::Object* o : objs) {
@@ -1297,6 +1339,10 @@ bool ScreenObj::nativeButtonDown(int button, int player) {
 bool ScreenObj::handleNative(Interp&, const std::string& msg, std::vector<Value>& args, Value& r) {
     r = Value::integer(0);
     if (msg == "backwards_anim") return ui.setBackwardsAnim(), true;
+    // RB2's {{ui current_screen} focus_panel} (tour.dta tour_band_create_panel) [C data] (C26).
+    if (msg == "focus_panel") return r = Value::obj(ui.current() == this ? ui.focusPanel() : nullptr), true;
+    // saveload.dta's autoload / autosave asks: the port saves rb_profile.json itself [I] (C26).
+    if (name() == "save_screen" && (msg == "is_reason_to_autoload" || msg == "is_reason_to_autosave")) return r = Value::integer(0), true;
     // RB's reenter_screen (UIScreen 0x8225ACB0; global.dta game_restart:
     // lose / pause RESTART): every panel of the screen exits, then every one
     // enters again, in place (the game panel reloading its song), with the

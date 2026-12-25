@@ -28,6 +28,7 @@
 #include "ui/rb_meta.h"
 #include "ui/ui_host.h"
 #include "ui/ui_manager.h"
+#include "ui/ui_objects.h"
 
 namespace ui {
 
@@ -521,6 +522,12 @@ void installRbNatives(UiManager& ui, Interp& in, std::vector<std::unique_ptr<Scr
     gamemode->on("is_bwt", [&ui](std::vector<Value>&) { return Value::integer(ui.session().mode == "tour_world_local" ? 1 : 0); });
     gamemode->on("is_solo_tour", [&ui](std::vector<Value>&) { return Value::integer(ui.session().mode == "tour_solo" ? 1 : 0); });
     gamemode->on("separate_parts", [modeValue](std::vector<Value>&) { return modeValue("separate_parts"); });
+    // C26: RB2's {gamemode is_tour} / is_jukebox / is_practice (seldiff.dta,
+    // pause.dta): the mode's (is_tour TRUE) (modes.dta TOUR_MODE_PROPERTIES),
+    // the jukebox / practice modes [C data].
+    gamemode->on("is_tour", [modeValue](std::vector<Value>&) { return Value::integer(modeValue("is_tour").truthy() ? 1 : 0); });
+    gamemode->on("is_jukebox", [&ui](std::vector<Value>&) { return Value::integer(ui.session().mode == "jukebox" ? 1 : 0); });
+    gamemode->on("is_practice", [&ui](std::vector<Value>&) { return Value::integer(ui.session().mode == "practice" ? 1 : 0); });
     // {gamemode on_pause_restart} (pause.dta on_restart, practice.dta's
     // restart.btn): the mode's (on_pause_restart ...) script, modes.dta's
     // defaults {session end_game kRestart} [C data; I: GameMode runs its
@@ -660,6 +667,19 @@ void installRbNatives(UiManager& ui, Interp& in, std::vector<std::unique_ptr<Scr
     RbHost* profiles = add(std::make_unique<RbHost>(ui, "profile_mgr"));
     // The profiles' save data: RB's saves are M7 (GD08-009; DECISIONS D4).
     profiles->on("get_save_data_from_player", no);
+    // C26: Rock Band 2's band ownership (ui/tour/tour_band_sel.dta): a band
+    // can be made while the profile has fewer than (profile_mgr (max_bands
+    // 24)) [C data]; the characters' (max_characters 24) likewise.
+    auto profileMax = [&ui](const char* key) {
+        const DataNode* pm = ui.bootTree() ? ui.bootTree()->find("profile_mgr") : nullptr;
+        const DataNode* n = pm ? pm->find(key) : nullptr;
+        return n && n->children.size() > 1 && n->children[1].type == DataNode::Type::Int ? n->children[1].i : 24;
+    };
+    profiles->on("get_max_bands", [profileMax](std::vector<Value>&) { return Value::integer(profileMax("max_bands")); });
+    profiles->on("get_max_chars", [profileMax](std::vector<Value>&) { return Value::integer(profileMax("max_characters")); });
+    profiles->on("can_any_profile_own_a_new_band", [profileMax](std::vector<Value>&) { return Value::integer(rbProfileBands() < profileMax("max_bands") ? 1 : 0); });
+    profiles->on("can_any_profile_own_a_new_char", [profileMax](std::vector<Value>&) { return Value::integer(rbProfileChars() < profileMax("max_characters") ? 1 : 0); });
+    profiles->quiet({"enable_signin_activation", "disable_signin_activation"});
     profiles->on("unlock_all_songs", [&in](std::vector<Value>&) {
         const bool was = g_unlockAllSongs;
         g_unlockAllSongs = true;
@@ -770,6 +790,12 @@ void installRbNatives(UiManager& ui, Interp& in, std::vector<std::unique_ptr<Scr
         }
         return Value::integer(0);
     });
+    // RB2: {virtual_keyboard show_keyboard <player> <length> <title> <desc>
+    // <default> <panel>} (charcreator.dta, tour_band_create): platform_mgr's (C26).
+    {
+        RbHost* vk = add(std::make_unique<RbHost>(ui, "virtual_keyboard"));
+        vk->on("show_keyboard", [&ui](std::vector<Value>& a) { return ui.interp().send("platform_mgr", "show_keyboard", a); });
+    }
     platform->on("player_has_online_privilege", no);
     platform->on("is_connected", no);
     platform->on("get_name", [](std::vector<Value>&) { return Value::string("Player"); });
@@ -843,7 +869,29 @@ void installRbNatives(UiManager& ui, Interp& in, std::vector<std::unique_ptr<Scr
         return Value::integer(cmd.children.size() > 1 ? i2.eval(cmd.children[1]).integerValue() : 0);
     });
     // presence_mgr: Xbox Live rich presence, not in the port (GD08-013).
-    add(std::make_unique<RbHost>(ui, "presence_mgr"))->quiet({"set_mode", "set_presence", "update", "set_prepare_to_rock", "set_assembling_band", "set_customizing_rocker"});
+    add(std::make_unique<RbHost>(ui, "presence_mgr"))->quiet({"set_mode", "set_presence", "update", "set_prepare_to_rock", "set_assembling_band", "set_customizing_rocker",
+                                                              "set_making_a_rocker", "set_past_tour_hub", "set_creating_band"});
+    // C26: the lobby's network parts (RB2 matchmaking.dta) in a local
+    // session: matchmaker (Xbox Live's finding) is idle; lock_step_mgr
+    // start_lock (every machine ready before the band goes on) completes at
+    // once with this machine's is_lock_step_ready (the current screen's) [I:
+    // RB2's LockStepMgr not read]; band_ui's flags are the network's.
+    add(std::make_unique<RbHost>(ui, "matchmaker"))->quiet({"cancel_find", "find", "set_mode"});
+    RbHost* bandUi = add(std::make_unique<RbHost>(ui, "band_ui"));
+    bandUi->quiet({"set", "reset_disband", "trigger_disband_if_necessary", "dismiss_event"});
+    // C26: no pending band event (sign out, pad lost, invite: loading.dta / meta_loading.dta) [I].
+    bandUi->on("current_event", [](std::vector<Value>&) { return Value::symbol(""); });
+    {
+        RbHost* lock = add(std::make_unique<RbHost>(ui, "lock_step_mgr"));
+        lock->on("start_lock", [&ui](std::vector<Value>&) {
+            ScreenObj* s = ui.current();
+            if (!s) return Value::integer(0);
+            const Value ok = ui.callScript(s, "is_lock_step_ready");
+            ui.callScript(s, "lock_step_complete", {Value::integer(ok.isUnhandled() || ok.truthy() ? 1 : 0)});
+            return Value::integer(0);
+        });
+        lock->quiet({"end_lock", "cancel_lock"});
+    }
     // entity_uploader: Rock Central (online) checks a new name or band; not
     // in the port (GD08-013): done at once, accepted (ROCK_CENTRAL_OP_COMPLETE_MSG
     // with a code that is no error) [I].
@@ -1028,6 +1076,11 @@ void installRbNatives(UiManager& ui, Interp& in, std::vector<std::unique_ptr<Scr
     songMgr->on("has_song", [&ui](std::vector<Value>& a) { return Value::integer(songInfoIndex(ui, strArg(a, 0)) >= 0 ? 1 : 0); });
     songMgr->on("is_song_shared", yes);
     songMgr->quiet({"reset_shared_songs"});
+    // C26: the tour's loading (loading.dta): recent songs (online song lists),
+    // the loading screen's character mode, the network cable: none in the port [I].
+    songMgr->quiet({"add_recent_song"});
+    charCache->quiet({"set_loading_screen_mode"});
+    platform->on("is_ethernet_cable_connected", no);
     // song_mgr song_name / by_line: the song's name, and "by <artist>" [I: the by-line's wording is the locale's].
     songMgr->on("song_name", [&ui](std::vector<Value>& a) {
         const int i = songInfoIndex(ui, strArg(a, 0));

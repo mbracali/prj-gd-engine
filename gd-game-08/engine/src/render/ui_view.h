@@ -23,6 +23,7 @@ class MiloLibrary;
 class UILabel;
 class BandLabel;
 class ScreenMask;
+class UITrigger;
 struct BandText;
 }  // namespace scene
 
@@ -40,6 +41,8 @@ struct BandText;
 namespace gfx {
 
 class UiCloth;
+class ParticleSet;
+class ParticleRenderer;
 
 class UiView {
 public:
@@ -148,6 +151,16 @@ public:
     // How far a selection has gone (0..1 over select_frames): a BandButton
     // type's selecting_anim plays over it (RB 0x822D4848).
     void setSelectProgress(const std::string& component, float t) { selectProgress_[component] = t; }
+    // C27: a BandButton's type enter_anim (ui_objects.dta
+    // BAND_BUTTON_MAIN_SUBMENU: button_submenu.milo's enter_anim.tnm turns
+    // song_list_top_BONE.mesh, the bar and its text, from upside down to
+    // rest) at `frame`; a negative frame: none (the button at rest).
+    void setEnterFrame(const std::string& component, float frame) {
+        if (frame < 0) enterFrames_.erase(component);
+        else enterFrames_[component] = frame;
+    }
+    // The type's enter_anim's last frame (0: the type has none).
+    float enterAnimEnd(const scene::Object& component) const;
     void clearStates() { states_.clear(); }
     scene::UiState state(const std::string& component) const;
     void setCheck(const std::string& component, bool on) { checks_[component] = on; }
@@ -246,6 +259,8 @@ public:
         float seconds() const { return fps > 0 ? std::abs(endFrame - startFrame) / fps : 0; }
     };
     std::vector<Trigger> triggers(const std::string& event) const;
+    // C27: the named UITrigger's anims (a script's {<trigger> trigger}).
+    std::vector<Trigger> triggersOf(const std::string& name) const;
 
     // Called after the panel has drawn (the help bar's buttons and labels).
     std::function<void(MaterialRenderer&)> overlay;
@@ -418,6 +433,18 @@ private:
     // A RenderDir's swaying cloth (render/ui_cloth.h), polled once a frame.
     std::unique_ptr<UiCloth> cloth_;
     std::map<std::string, float> selectProgress_;
+    std::map<std::string, float> enterFrames_;
+    // C27: a panel's particle systems (seldiff_border.milo's birds.part and
+    // birds2.part, the doves over the part / difficulty select), each a
+    // running copy, polled and drawn where its group draws it.
+    std::map<const scene::Object*, std::unique_ptr<ParticleSet>> particles_;
+    std::unique_ptr<ParticleRenderer> particleRenderer_;
+    void drawParticles(MaterialRenderer& r, const scene::Object& ps);
+    // The enter_anim TransAnim of a component's type, nullptr without one.
+    const scene::TransAnim* enterAnim(const scene::Object& component) const;
+    // Its turn at the component's frame (false: none): the rotation of the
+    // bar about its bone and whether it is turned away (past edge-on).
+    bool enterTurn(const scene::Object& component, scene::Xfm& turn, bool& away) const;
     bool clothChecked_ = false;
     // C17: the panel directory's own transform (RndDir rev 10), what its
     // components parented to the directory hang from.
@@ -439,6 +466,21 @@ private:
     bool texMoviesScanned_ = false;
     int texMovieMats_ = 0;
     void applyTexMovies();
+    // C27: RB2's Movie objects (rev 8 [C data: fx_widescreen.milo's
+    // movie_09.mov: its .xbv file and the Tex it fills]): an .xbv (u32 width,
+    // height, frame count, frame bytes, 16 more bytes, then each frame one
+    // DXT1 level in the PC's byte order [C data]) decoded into one Tex per
+    // frame; the Movie's frame (its trigger animates it) picks the one the
+    // materials showing that Tex sample.
+    struct MovieUse {
+        std::string name;
+        std::vector<std::unique_ptr<scene::Tex>> frames;
+        std::vector<const scene::Mat*> mats;
+    };
+    std::vector<MovieUse> movies_;
+    bool moviesScanned_ = false;
+    void applyMovies();
+    void appendTrigger(const scene::UITrigger& t, std::vector<Trigger>& out) const;
     void applyPropAnim(const scene::Object& anim, float frame, int depth);
 };
 

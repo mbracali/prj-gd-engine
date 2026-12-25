@@ -176,7 +176,35 @@ public:
         }
         // The player with no profile signed in: "Player 1" (the reference
         // captures' part select, pause and song intro; C17).
-        if (msg == "intro_name") return r = Value::string("Player " + std::to_string(i_ + 1)), true;
+        // On tour (RB2, a band chosen), the player's rocker's name: the
+        // original's tour seldiff shows "Ady", the rocker made (C26).
+        if (msg == "intro_name") {
+            const auto& pl = ui_.session().players[size_t(i_)];
+            if (pl.hasChar && ui_.interp().findObject("tour"))
+                if (ScriptObject* c = ui_.interp().findObject(pl.character))
+                    if (const Value band = ui_.interp().send("tour", "band", {}, false); band.object) {
+                        const std::string n = ui_.interp().send(c, "get_char_name", {}).str();
+                        if (!n.empty()) return r = Value::string(n), true;
+                    }
+            return r = Value::string("Player " + std::to_string(i_ + 1)), true;
+        }
+        // RB2's BandUser names (charcreator_gender_panel: {$user get
+        // player_name}; the band select's char_name / get_user_name): the
+        // player's intro name, its character's name (C26) [I].
+        if ((msg == "get" && !args.empty() && args[0].str() == "player_name") || msg == "get_user_name" || msg == "user_name")
+            return r = Value::string("Player " + std::to_string(i_ + 1)), true;
+        // RB2's BandUser name checks (tour_band_create_panel accept:
+        // {{{tour band} get_owner} is_band_name_unique <name>}): the port's
+        // profile has no other band of that name [I] (C26).
+        if (msg == "is_band_name_unique" || msg == "is_char_name_unique") return r = Value::integer(1), true;
+        if (msg == "set_char_name_dirty") return r = Value::integer(0), true;
+        // A local user's net UI state is the screens' (net_sync set_ui_state:
+        // meta_loading.dta check_waiting waits for kNetUI_PreAutoSave) [I] (C26).
+        if (msg == "get_net_ui_state") return r = ui_.interp().send("net_sync", "get_ui_state", {}, false), true;
+        if (msg == "char_name") {
+            ScriptObject* c = ui_.session().players[size_t(i_)].hasChar ? ui_.interp().findObject(ui_.session().players[size_t(i_)].character) : nullptr;
+            return r = c ? ui_.interp().send(c, "get_char_name", {}) : Value::string(""), true;
+        }
         if (msg == "get_gameplay_options") return r = Value::obj(&options_), true;
         return false;
     }
@@ -602,6 +630,12 @@ public:
         }
         // Game joining_allowed (the band lobby's enter): its session starts
         // empty (main_panel's session clear before it) [C data: matchmaking_band.dta].
+        // RB2: set_joining_allowed <bool> (matchmaking.dta enter) [C data]: the same (C26).
+        if (msg == "set_joining_allowed") {
+            std::vector<Value> a{Value::symbol("joining_allowed"), args.empty() ? Value::integer(0) : args[0]};
+            handleNative(in, "set", a, r);
+            return r = Value::integer(0), true;
+        }
         if (msg == "set" && args.size() >= 2 && args[0].str() == "joining_allowed" && args[1].truthy() && !s.lobby) {
             s.lobby = true;
             for (Session::PlayerCfg& pc : s.players) pc.participating = false, pc.slot = -1;
@@ -620,6 +654,9 @@ public:
         }
         // RB's game panel queries (ui/game.dta, loading.dta) [I where noted].
         if (msg == "lost") return r = Value::integer(ui.host().songLostForUi() ? 1 : 0), true;
+        // RB2's users (BandUser) are the player configs: {game foreach_user $u ...},
+        // {game foreach_local_user $u ...} (meta_loading.dta, game.dta) [C data] (C26).
+        if (msg == "foreach_user" || msg == "foreach_local_user") return handleNative(in, "foreach_player_config", args, r);
         if (msg == "foreach_local_player" || msg == "foreach_local_player_config" || msg == "foreach_player_config") {
             // $var bound to player 0's object (the player, or its config) [I: one local player].
             std::string var = args.empty() ? std::string() : args[0].str();
@@ -1010,7 +1047,14 @@ private:
         if (msg == "percent_hit") return r = Value::integer(p && gems > 0 ? p->notesHit() * 100 / gems : 0), true;
         // Rock Band's stars (game/rb_bonus.h: star_thresholds.dtb).
         if (msg == "num_stars") return r = Value::integer(p ? ui_.host().gameCounter(index, "stars") : 0), true;
-        if (msg == "star_rating") return r = Value::string(starSymbol(ui_, p ? ui_.host().gameCounter(index, "stars") : 0)), true;
+        if (msg == "star_rating") {
+            int st = p ? ui_.host().gameCounter(index, "stars") : 0;
+            // C26: after the song (RB2's tour_world_complete_panel: GIG
+            // COMPLETED's stars), the song just completed's (meta_performer complete_song).
+            if (st <= 0 && ui_.interp().findObject("meta_performer"))
+                st = ui_.interp().send("meta_performer", "completed_stars", {}, false).integerValue();
+            return r = Value::string(starSymbol(ui_, st)), true;
+        }
         if (msg == "longest_streak") return r = Value::integer(p ? p->longestStreak() : 0), true;
         if (msg == "current_streak") return r = Value::integer(p ? p->streak() : 0), true;
         if (msg == "gems_hit") return r = Value::integer(p ? p->notesHit() : 0), true;
@@ -1127,6 +1171,8 @@ public:
         const auto argStr = [&](size_t i) { return i < args.size() ? nameOf(args[i]) : std::string(); };
         // A path ((practice_sections 1)): the element of a list value (GameConfig 0x822B8B18 get / set
         // through DataArray paths) [C data: practice.dta].
+        // RB2's gamecfg set_joining_allowed (matchmaking.dta enter): the game's lobby (C26).
+        if (msg == "set_joining_allowed") return in.send("game", msg, args), true;
         const bool path = !args.empty() && args[0].type == Value::Type::Array && args[0].array && args[0].array->size() >= 2;
         if (path && (msg == "get" || msg == "set")) {
             const std::string key = (*args[0].array)[0].str();
@@ -1178,7 +1224,7 @@ public:
         if (msg == "foreach_player") return r = ui_.foreachPlayer(args), true;
         // Rock Band 2's {gamecfg foreach_user $user ...} (ui/gen/seldiff.dta): its
         // users are the port's player configs, the session's players [I].
-        if (msg == "foreach_user") return r = in.send("game", "foreach_player_config", args), true;
+        if (msg == "foreach_user" || msg == "foreach_local_user") return r = in.send("game", "foreach_player_config", args), true;
         if (msg == "win_campaign_song") return r = Value::integer(0), true;
         // get_section_bounds $sec $start $end (0x00127138) [C]: section $sec's
         // start and end ms into $start / $end (-1 the whole song); the

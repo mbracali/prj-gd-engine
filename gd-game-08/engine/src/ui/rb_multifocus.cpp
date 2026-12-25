@@ -49,6 +49,10 @@ PlayerSlotObj::PlayerSlotObj(UiManager& ui, ScreenObj& screen, PanelObj& panel, 
 PlayerSlotObj::~PlayerSlotObj() { ui_.interp().unregisterObject(this); }
 
 bool PlayerSlotObj::handleNative(Interp& in, const std::string& msg, std::vector<Value>& args, Value& r) {
+    // The screen class's natives for the slot ({$this is_local} in RB2's
+    // matchmaking.dta on_state_changed; C26).
+    if (msg != "update" && msg != "button_down" && msg != "component_select" && msg != "allow_button_msg")
+        if (auto* hooks = dynamic_cast<SlotScreenHooks*>(&screen_); hooks && hooks->slotMessage(*this, msg, args, r)) return true;
     // The panel's component natives, as the slot's own.
     if (!scope_.empty() && msg == "find" && !args.empty())
         if (ComponentObj* c = panel_.scopedComponent(scope_, args[0].str())) return r = Value::obj(c), true;
@@ -95,6 +99,11 @@ bool PlayerSlotObj::handleNative(Interp& in, const std::string& msg, std::vector
 }
 
 Value PlayerSlotObj::dispatch(const std::string& msg, std::vector<Value> args) {
+    // The screen class's own handling first (SlotScreenHooks).
+    if (auto* hooks = dynamic_cast<SlotScreenHooks*>(&screen_)) {
+        Value r;
+        if (hooks->slotMessage(*this, msg, args, r)) return r;
+    }
     // A slot's update (RB 0x8282E5E0) [C]: when its current_option is no
     // longer its (option ...), the option is set to it and the new state's
     // init runs, then update.
@@ -154,7 +163,11 @@ bool PlayerSlotObj::ready() {
 // select.grp only when a player is in it (ui/gen/seldiff.dta update: an
 // inactive slot's banner is empty) [C data]; buttons go to the pressing
 // player's slot as on the band lobby.
-bool multiSlotScreen(const ScreenObj& screen) { return screen.name() == "matchmaking_band_screen" || screen.name() == "qp_seldiff_screen"; }
+// C26: RB2's band lobby (matchmaking_screen, a MatchmakingScreen: four
+// slots, COOP_SLOTS_ORDER).
+bool multiSlotScreen(const ScreenObj& screen) {
+    return screen.name() == "matchmaking_band_screen" || screen.name() == "qp_seldiff_screen" || screen.className() == "MatchmakingScreen";
+}
 
 std::vector<std::unique_ptr<PlayerSlotObj>> makePlayerSlots(UiManager& ui, ScreenObj& screen) {
     std::vector<std::unique_ptr<PlayerSlotObj>> out;
@@ -168,7 +181,22 @@ std::vector<std::unique_ptr<PlayerSlotObj>> makePlayerSlots(UiManager& ui, Scree
     // (slots COOP_SLOTS_ORDER): the slot names in order.
     std::vector<std::string> names;
     if (const DataNode* slots = pp->find("slots"); slots && slots->children.size() > 1) {
-        if (slots->children[1].isList()) {
+        // RB2's matchmaking.dta: (slots {if_else {gamemode get
+        // is_h2h_arrangement} (none none) (COOP_SLOTS_ORDER)}): evaluated (C26).
+        if (slots->children[1].type == DataNode::Type::Command) {
+            Value v = Value::integer(0);
+            try {
+                v = ui.interp().eval(slots->children[1]);
+            } catch (const std::exception&) {
+            }
+            if (v.type == Value::Type::Array && v.array) {
+                for (const Value& e : *v.array)
+                    if (e.type == Value::Type::Array && e.array)
+                        for (const Value& x : *e.array) names.push_back(x.str());
+                    else
+                        names.push_back(e.str());
+            }
+        } else if (slots->children[1].isList()) {
             for (const DataNode& n : slots->children[1].children)
                 if (n.isText()) names.push_back(n.s);
         } else {

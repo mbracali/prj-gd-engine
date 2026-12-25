@@ -87,6 +87,55 @@ std::vector<std::pair<std::string, const DataNode*>> entries(const DataNode* n) 
     return v;
 }
 const char* const kDiffSyms[] = {"easy", "medium", "hard", "expert"};
+// C26: the profile's gamertag as Rock Band 2's screens show it (the band
+// list's "<gamertag>'s Bands", the band owner's row, the lobby's tag): the
+// port has no Xbox profile, so its player's intro name (natives_game.cpp
+// intro_name, "Player 1") [I].
+std::string rbGamertag() { return "Player 1"; }
+
+// C26: Rock Band 2's offered names (config/tour.dta (char_names
+// ../ui/eng/locale_charnames.dta) ((male "Aaron" ...) (female ...)),
+// (band_names ../ui/eng/locale_bandnames.dta) (("Boston" ... "Chewed-Up"
+// ...) ("Byron" ... "Interface" ...))) [C data]: a rocker's one name of its
+// gender's list, a band's a word of each list ("Chewed-Up Interface", the
+// reference capture's) [I: the pick is random]. Empty when the data is not there.
+std::string rb2OfferedName(UiManager& ui, const char* key, const std::string& gender) {
+    const DataNode* boot = ui.bootTree();
+    const DataNode* tour = boot ? boot->find("tour") : nullptr;
+    const DataNode* ref = tour ? tour->find(key) : nullptr;
+    if (!ref || ref->children.size() < 2 || !ref->children[1].isText()) return {};
+    std::string path = ref->children[1].s;
+    while (path.rfind("../", 0) == 0) path = path.substr(3);
+    static std::map<std::string, DataNode> cache;
+    auto it = cache.find(path);
+    if (it == cache.end()) {
+        try {
+            ScriptLoader loader(ui.data());
+            it = cache.emplace(path, loader.load(path)).first;
+        } catch (const std::exception& e) {
+            SDL_Log("rb meta: %s: %s", path.c_str(), e.what());
+            return {};
+        }
+    }
+    std::vector<const DataNode*> lists;
+    for (const DataNode& c : it->second.children)
+        if (c.isList()) lists.push_back(&c);
+    static std::mt19937 rng{std::random_device{}()};
+    auto pick = [](const DataNode& l, size_t first) -> std::string {
+        if (l.children.size() <= first) return {};
+        std::uniform_int_distribution<size_t> d(first, l.children.size() - 1);
+        const DataNode& n = l.children[d(rng)];
+        return n.isText() ? n.s : std::string();
+    };
+    if (std::string(key) == "char_names") {
+        for (const DataNode* l : lists)
+            if (!l->children.empty() && l->children[0].isText() && l->children[0].s == gender) return pick(*l, 1);
+        return {};
+    }
+    if (lists.size() < 2) return {};
+    const std::string a = pick(*lists[0], 0), b = pick(*lists[1], 0);
+    return a.empty() || b.empty() ? std::string() : a + " " + b;
+}
 
 // config/scoring.dta (star_ratings (symbols (* ** *** **** ***** 66666
 // 77777))) [C data]: n stars' label text (RB 0x82435678: symbols[n - 1]),
@@ -161,6 +210,10 @@ struct TourData {
     const DataNode* band = nullptr;
     std::string hometown = "boston";
     int money = 100;
+    // C26: Rock Band 2's one band tour (config/tour.dta (world #include
+    // tour_world.dta): (tiers (<tier> (<group>...)...)) and (towns (<town>
+    // (order n) (continent c) (venues <kind> <world> <events>...)...))) [C data].
+    bool rb2 = false;
 };
 
 void loadEvents(const DataNode* towns, std::vector<std::string>& townNames, std::vector<TourEvent>& out) {
@@ -238,6 +291,12 @@ struct BandData {
     // The members' characters (their names, unique in the profile:
     // profile_mgr is_char_name_unique): the band's money is theirs.
     std::vector<std::string> members;
+    // C26 (Rock Band 2): the gigs a gig opened and not played since (the
+    // gig guide's NEW), each event's best score (the career score: their
+    // sum), the town shirts given, the band's look-up of its leader's
+    // difficulty letter.
+    std::set<std::string> newEvents, shirts;
+    std::map<std::string, int> scores;
     // GD08-118: a save made before RB's towns keys its events by the tier's
     // town of the same order and the tier's venue (rb_profile.json
     // "towns_v" 2 marks the new keys); RbMeta::migrateBandKeys moves them.
@@ -265,7 +324,14 @@ public:
     RbBandObj(RbMeta& m, const std::string& id) : ScriptObject(id, "TourBand"), meta_(m) {}
     BandData d;
     int lastBuzzChange = 0, lastFansChange = 0;  // the last gig's
+    // C26: the last gig's results as Rock Band 2's gig complete screen
+    // shows them (reward, fans gained, the city shirt, the gigs and venues
+    // it opened), and the hint the band now sees.
+    int lastReward = 0, lastUnlockedEvents = 0, lastUnlockedVenues = 0, lastUnlockedTowns = 0;
+    std::string lastCharUnlock, hintNow;
+    int eventType = 0;  // kTourEventWorld 0, kTourEventChallenge 1
     bool handleNative(Interp& in, const std::string& msg, std::vector<Value>& args, Value& r) override;
+    bool rb2Native(Interp& in, const std::string& msg, std::vector<Value>& args, Value& r);
 
 private:
     RbMeta& meta_;
@@ -341,6 +407,7 @@ public:
     ScriptObject* performer = nullptr;
     RbEventObj* event = nullptr;
     int bwtmode = -1;
+    std::string lastBandId;  // C26: the band list's default row
     std::map<std::string, Value> props;
     RbList *soloEvents = nullptr, *bandEvents = nullptr, *venues = nullptr, *towns = nullptr, *hometowns = nullptr, *eventSongList = nullptr,
            *requirements = nullptr, *charList = nullptr, *bandList = nullptr;
@@ -651,6 +718,7 @@ public:
     // region but not its half, and every town of another region when the
     // town is not in the hometown's region.
     std::string tierFor(const std::string& home, const std::string& town) const {
+        if (data.rb2) return rb2TierFor(home, town);
         const BandTown* t = worldTown(town);
         const BandTown* h = worldTown(home);
         if (!t || data.tiers.empty()) return {};
@@ -682,11 +750,28 @@ public:
     int travelNeed(const std::string& home, const std::string& town) const {
         const BandTown* h = worldTown(home);
         const BandTown* t = worldTown(town);
+        // RB2 [I]: the hometown needs nothing, its continent the van (1),
+        // another continent the bus (2), a town of no continent the jet (3)
+        // (config/tour_world.dta (vehicles van bus jet ...)).
+        if (data.rb2) {
+            if (!h || !t) return 3;
+            if (t == h) return 0;
+            if (t->region1.empty()) return 3;
+            return t->region1 == h->region1 ? 1 : 2;
+        }
         if (!h || !t || t->region2.empty() || t->region1 != h->region1) return 3;
         if (t->region2 == h->region2) return t == h ? 0 : 1;
         return 2;
     }
     int vehicleLevel(const RbBandObj& b) const;
+    // C26: Rock Band 2's tour data (config/tour.dta, tour_world.dta and the
+    // 24 tour/<town>.dta its towns #include) into the band tour's tables.
+    void loadRb2(const DataNode* tour, const DataNode* world);
+    // RB2's tier of a town for a band from `home` [I: the hometown plays
+    // tier1_1; the other towns, its continent's first by their (order)
+    // distance from it, then the other continents', then the towns without
+    // one, take the next tiers in the data's order (the last tier repeats)].
+    std::string rb2TierFor(const std::string& home, const std::string& town) const;
     std::vector<std::string> openTowns(const RbBandObj& b) const;
     // The events a band plays in each town and venue (RB 0x823F3AD0) [C]:
     // a town's venues are its own file's; at each, the town's tier's events
@@ -722,6 +807,13 @@ public:
             const std::string tok = e.dataTown + "_" + e.dataVenue + "_" + e.name;
             const std::string l = ui_.localize(tok);
             if (!l.empty() && l != tok) return l;
+            // RB2: a tier's event is named <tier>_<event> (tier1_1_random_easy
+            // "Simple Mystery Setlist", ui/eng/locale_translationpackage1.dta) [C data].
+            if (data.rb2) {
+                const std::string tt = e.dataTown + "_" + e.name;
+                const std::string lt = ui_.localize(tt);
+                if (!lt.empty() && lt != tt) return lt;
+            }
             if (flag(e.node ? e.node->find("display_song") : nullptr, false)) {
                 const DataNode* songs = e.node->find("songs");
                 const std::string id = songs && songs->children.size() > 1 ? resolveSong(songs->children[1], "band") : std::string();
@@ -833,6 +925,44 @@ public:
             if (ok) return name;
         }
         return {};
+    }
+
+    // ---- C26: Rock Band 2's band tour.
+    // The world venue of a band town's venue kind (boston small_club ->
+    // small_club_01, tour/boston.dta) [C data].
+    std::string worldVenue(const std::string& town, const std::string& kind) const {
+        if (const BandTown* t = worldTown(town))
+            for (const auto& [k, w] : t->venues)
+                if (k == kind) return w;
+        return {};
+    }
+    // The events of a town's venue as the gig guide lists them: the tier's
+    // then the town's own [C data: the order of the original's list].
+    std::vector<TourEvent> venueEvents(const RbBandObj& b, const std::string& town, const std::string& venue) const {
+        std::vector<TourEvent> v;
+        for (const TourEvent& e : bandInstances(b))
+            if (e.where() == town && e.venue == venue) v.push_back(e);
+        return v;
+    }
+    // The (money_per_star n) of an event: its own, else the tier's song's
+    // default by its band rank (config/tour.dta default_money_per_star) [C data; I: the tier of a rank].
+    int moneyPerStar(const TourEvent& e) {
+        if (const DataNode* n = e.node ? e.node->find("money_per_star") : nullptr) return num(n);
+        return 7;
+    }
+    // RB2's hints (config/tour_world.dta (hints ...): no conditions in the
+    // data) [I: when each shows]: welcome on the band's first visit to the
+    // gig guide (no stars yet), first_event once the first gig is played;
+    // each once (seen when advanced).
+    std::string rb2Hint(RbBandObj& b);
+    // The statuses of every event of the band's open towns (the gig complete
+    // screen's "New gigs available" counts the ones a gig opened).
+    std::map<std::string, int> allStatuses(const RbBandObj& b) {
+        std::map<std::string, int> st;
+        const std::vector<std::string> open = openTowns(b);
+        for (const TourEvent& e : bandInstances(b))
+            if (std::find(open.begin(), open.end(), e.where()) != open.end()) st[e.key()] = bandStatus(b, e);
+        return st;
     }
 
 private:
@@ -1185,6 +1315,8 @@ void RbMeta::stepMoments(RbBandObj& b) {
 int RbMeta::vehicleLevel(const RbBandObj& b) const {
     const DataNode* moments = data.band ? data.band->find("moments") : nullptr;
     const DataNode* vehicles = moments ? moments->find("vehicles") : nullptr;
+    // RB2: (vehicles tour_vehicle_van tour_vehicle_bus tour_vehicle_jet ...) at the top [C data].
+    if (data.rb2) vehicles = data.band ? data.band->find("vehicles") : nullptr;
     int level = 0;
     for (size_t i = 1; vehicles && i < vehicles->children.size(); ++i) {
         const DataNode& v = vehicles->children[i];
@@ -1231,6 +1363,120 @@ std::vector<TourEvent> RbMeta::bandInstances(const RbBandObj& b) const {
     return out;
 }
 
+// C26: Rock Band 2's tour_world.dta keeps its macros as symbols in the
+// boot data ((random_easy (songs RANDOM_EASY RANDOM_EASY)
+// PREREQ_GENERIC_SMALL_CLUB), #define PREREQ_GENERIC_SMALL_CLUB ((fame
+// (world 3)) (money_per_star 5))) [C data]; a macro's use stands for its
+// value's elements (DTA's #define) [I: as the script loader expands them].
+static void collectDefines(const DataNode& n, std::map<std::string, const DataNode*>& out) {
+    for (size_t i = 0; i < n.children.size(); ++i) {
+        const DataNode& c = n.children[i];
+        if (c.type == DataNode::Type::Define && i + 1 < n.children.size()) out[c.s] = &n.children[i + 1];
+        else if (c.isList()) collectDefines(c, out);
+    }
+}
+static void expandDefines(DataNode& n, const std::map<std::string, const DataNode*>& defs, int depth = 0) {
+    if (depth > 8) return;
+    std::vector<DataNode> kids;
+    kids.reserve(n.children.size());
+    for (DataNode& c : n.children) {
+        if (c.type == DataNode::Type::Symbol)
+            if (auto it = defs.find(c.s); it != defs.end()) {
+                if (it->second->isList())
+                    for (const DataNode& v : it->second->children) {
+                        DataNode copy = v;
+                        if (copy.isList()) expandDefines(copy, defs, depth + 1);
+                        kids.push_back(std::move(copy));
+                    }
+                else kids.push_back(*it->second);
+                continue;
+            }
+        if (c.isList()) expandDefines(c, defs, depth);
+        kids.push_back(std::move(c));
+    }
+    n.children = std::move(kids);
+}
+
+void RbMeta::loadRb2(const DataNode* tour, const DataNode* world) {
+    data.rb2 = true;
+    {
+        // The boot tree drops the file's #defines: the file again, through
+        // the script loader (config/macros.dta first), gives them.
+        std::map<std::string, const DataNode*> defs;
+        ScriptLoader loader(ui_.data());
+        try {
+            loader.load("config/macros.dta");
+            loader.load("config/tour_world.dta");
+        } catch (const std::exception& e) {
+            SDL_Log("rb meta: config/tour_world.dta: %s", e.what());
+        }
+        for (const auto& [k, v] : loader.macros) defs[k] = &v;
+        if (const DataNode* boot = ui_.bootTree()) collectDefines(*boot, defs);
+        SDL_Log("rb meta: rb2 tour macros %zu", defs.size());
+        if (!defs.empty()) {
+            auto copy = std::make_unique<DataNode>(*world);
+            expandDefines(*copy, defs);
+            world = copy.get();
+            data.townFiles.push_back(std::move(copy));
+        }
+    }
+    data.band = world;
+    if (const DataNode* h = tour->find("default_hometown")) data.hometown = text(h);
+    if (const DataNode* mo = tour->find("default_money")) data.money = num(mo);
+    // The tiers: each a list of groups, a group per venue of the town that
+    // plays the tier (small club, big club ...), the last group the town's
+    // last venue (PREREQ_GENERIC_LAST) [C data; I: the groups' venues].
+    static const char* const kKinds[] = {"small_club", "big_club", "theater", "arena"};
+    for (const auto& [tier, tn] : entries(world->find("tiers"))) {
+        data.tiers.push_back(tier);
+        std::vector<const DataNode*> groups;
+        for (size_t i = 1; i < tn->children.size(); ++i)
+            if (tn->children[i].isList()) groups.push_back(&tn->children[i]);
+        for (size_t g = 0; g < groups.size(); ++g) {
+            const std::string venue = g + 1 == groups.size() && groups.size() > 1 ? std::string("last") : std::string(kKinds[std::min<size_t>(g, 3)]);
+            for (const DataNode& en : groups[g]->children)
+                if (en.isList() && !en.children.empty() && en.children[0].isText()) data.bandEvents.push_back({tier, venue, en.children[0].s, &en, {}, {}, {}});
+        }
+    }
+    // The towns, each with its own venues ((venues #include ../tour/<town>.dta):
+    // (<kind> <world venue> (<event> ...) ...)) [C data].
+    for (const auto& [t, tn] : entries(world->find("towns"))) {
+        BandTown bt;
+        bt.name = t, bt.order = num(tn->find("order"));
+        bt.region1 = text(tn->find("continent"));
+        if (const DataNode* vs = tn->find("venues"))
+            for (size_t i = 1; i < vs->children.size(); ++i) {
+                const DataNode& vn = vs->children[i];
+                if (!vn.isList() || vn.children.empty() || !vn.children[0].isText()) continue;
+                const std::string kind = vn.children[0].s;
+                bt.venues.emplace_back(kind, vn.children.size() > 1 && vn.children[1].isText() ? vn.children[1].s : std::string());
+                for (size_t k = 2; k < vn.children.size(); ++k) {
+                    const DataNode& en = vn.children[k];
+                    if (en.isList() && !en.children.empty() && en.children[0].isText()) data.bandEvents.push_back({t, kind, en.children[0].s, &en, {}, {}, {}});
+                }
+            }
+        data.bandTowns.push_back(t);
+        data.world.push_back(std::move(bt));
+    }
+}
+
+std::string RbMeta::rb2TierFor(const std::string& home, const std::string& town) const {
+    const BandTown* h = worldTown(home);
+    if (!worldTown(town) || data.tiers.empty()) return {};
+    if (!h || home == town) return data.tiers.front();
+    std::vector<const BandTown*> rest;
+    for (const BandTown& t : data.world)
+        if (&t != h) rest.push_back(&t);
+    auto rank = [h](const BandTown* t) { return t->region1 == h->region1 && !t->region1.empty() ? 0 : t->region1.empty() ? 2 : 1; };
+    std::stable_sort(rest.begin(), rest.end(), [&](const BandTown* a, const BandTown* b) {
+        if (rank(a) != rank(b)) return rank(a) < rank(b);
+        return std::abs(a->order - h->order) < std::abs(b->order - h->order);
+    });
+    for (size_t k = 0; k < rest.size(); ++k)
+        if (rest[k]->name == town) return data.tiers[std::min(k + 1, data.tiers.size() - 1)];
+    return {};
+}
+
 std::vector<RbCharObj*> RbMeta::localMembers(RbBandObj* band) {
     std::vector<RbCharObj*> v;
     RbBandObj* b = band ? band : bandPerf();
@@ -1251,6 +1497,8 @@ bool RbBandObj::handleNative(Interp& in, const std::string& msg, std::vector<Val
     (void)in;
     r = Value::integer(0);
     RbMeta& m = meta_;
+    if (m.data.rb2 && rb2Native(in, msg, args, r)) return true;
+    r = Value::integer(0);
     if (msg == "band_name") return r = Value::string(d.name), true;
     if (msg == "set_band_name") return d.name = sArg(args, 0), true;
     if (msg == "motto") return r = Value::string(d.motto), true;
@@ -1539,9 +1787,368 @@ bool RbBandObj::handleNative(Interp& in, const std::string& msg, std::vector<Val
     return false;
 }
 
+// C26: Rock Band 2's TourBand messages (ui/tour/*.dta, ui/tour_world/*.dta,
+// ui/endgame/endgame.dta, ui/practice/practice_space's practice_space_panel)
+// [C data: the messages and what the scripts do with them; I: the rules
+// the original's code applies, each said below].
+std::string RbMeta::rb2Hint(RbBandObj& b) {
+    if (!b.d.finalized) return {};
+    if (!b.d.seenHints.count("welcome") && bandFame(b, "") == 0 && b.d.stars.empty()) return "welcome";
+    if (!b.d.seenHints.count("first_event") && !b.d.stars.empty()) return "first_event";
+    return {};
+}
+
+// C26: Rock Band 2's tour moment (TourMoment: {{tour band} next_moment}
+// is_null / moment_name / opportunity, seldiff.dta start_loading: a moment
+// offered goes to tour_world_moment_screen first) [C data: the messages].
+// The port offers none yet (the original's first gig has none: (moment_freq
+// 2 3), config/tour_world.dta) [I]: the null moment.
+class RbMomentObj : public ScriptObject {
+public:
+    RbMomentObj() : ScriptObject("tour_null_moment", "TourMoment") {}
+    bool handleNative(Interp&, const std::string& msg, std::vector<Value>&, Value& r) override {
+        if (msg == "is_null") return r = Value::integer(1), true;
+        if (msg == "moment_name") return r = Value::symbol(""), true;
+        if (msg == "opportunity") return r = Value::integer(0), true;
+        return false;
+    }
+};
+
+bool RbBandObj::rb2Native(Interp& in, const std::string& msg, std::vector<Value>& args, Value& r) {
+    RbMeta& m = meta_;
+    r = Value::integer(0);
+    if (msg == "next_moment" || msg == "moment") {
+        static RbMomentObj nullMoment;
+        return r = Value::obj(&nullMoment), true;
+    }
+    if (msg == "set_moment") return true;
+    // An event: the object, or the event of that name at the band's town and venue.
+    auto eventArg = [&](size_t i) -> std::optional<TourEvent> {
+        if (i < args.size())
+            if (auto* eo = dynamic_cast<RbEventObj*>(args[i].object)) return eo->ev;
+        if (i < args.size() && !sArg(args, i).empty()) return m.bandEvent(*this, sArg(args, i));
+        if (m.event) return m.event->ev;
+        return std::nullopt;
+    };
+    // kTourLocked 0, kTourUnlocked 1, kTourPlayed 2, kTourNew 3 (config/macros.dta) [C data].
+    auto status = [&](const TourEvent& e) {
+        const int s = m.bandStatus(*this, e);
+        if (s == 0) return 0;
+        if (d.stars.count(e.key())) return 2;
+        return d.newEvents.count(e.key()) ? 3 : 1;
+    };
+    if (msg == "event_type") return r = Value::integer(eventType), true;
+    if (msg == "set_event_type") return eventType = iArg(args, 0), true;
+    if (msg == "has_write_permission" || msg == "is_local") return r = Value::integer(1), true;
+    if (msg == "get_owner") return r = in.send("user_mgr", "get_band_user", {Value::integer(0)}), true;
+    // The band's win (practice_space_panel refresh: its win_<difficulty>.grp):
+    // none until the tour is won [I].
+    if (msg == "win_difficulty") return r = Value::integer(d.items.count(text(m.data.band ? m.data.band->find("win_item") : nullptr)) ? d.minDifficulty : -1), true;
+    if (msg == "has_logo_patch") return r = Value::integer(0), true;
+    // The band profile's line (tour.dta: band_profile_creation_info "Formed
+    // on %s in %s by %s"): the date it was made, its hometown, its owner
+    // [C data: the token; I: the date's form, the owner the gamertag].
+    if (msg == "get_creation_info") {
+        static const char* const kMonths[] = {"january", "february", "march", "april", "may", "june",
+                                              "july", "august", "september", "october", "november", "december"};
+        std::string date;
+        if (d.created[0]) {
+            char db[96];
+            std::snprintf(db, sizeof db, "%s %d, %d", m.localizeOr(std::string("month_") + kMonths[std::clamp(d.created[1], 1, 12) - 1]).c_str(), d.created[2], d.created[0]);
+            date = db;
+        }
+        char buf[256];
+        std::snprintf(buf, sizeof buf, m.localizeOr("band_profile_creation_info").c_str(), date.c_str(), m.localizeOr(d.hometown).c_str(), rbGamertag().c_str());
+        return r = Value::string(buf), true;
+    }
+    if (msg == "logo_patch") return true;
+    if (msg == "init") {
+        if (!d.created[0]) {
+            const time_t now = time(nullptr);
+            if (const tm* lt = localtime(&now)) d.created[0] = lt->tm_year + 1900, d.created[1] = lt->tm_mon + 1, d.created[2] = lt->tm_mday;
+        }
+        d.finalized = true;
+        if (d.town.empty()) d.town = d.hometown;
+        if (d.venue.empty())
+            if (const BandTown* t = m.worldTown(d.town); t && !t->venues.empty()) d.venue = t->venues.front().first;
+        m.localMembers(this);
+        if (std::find(m.bands.begin(), m.bands.end(), this) == m.bands.end()) m.bands.push_back(this);
+        return m.save(), true;
+    }
+    // init_tour <botb>: into the tour at the band's town and its first open
+    // venue (the hometown's first venue for a new band) [I].
+    if (msg == "init_tour") {
+        if (d.town.empty() || !m.worldTown(d.town)) d.town = d.hometown;
+        const BandTown* t = m.worldTown(d.town);
+        if (t && (d.venue.empty() || m.worldVenue(d.town, d.venue).empty()) && !t->venues.empty()) d.venue = t->venues.front().first;
+        m.event = nullptr;
+        return true;
+    }
+    if (msg == "hint_advance") {
+        if (!hintNow.empty()) d.seenHints.insert(hintNow);
+        else if (std::string h = m.rb2Hint(*this); !h.empty()) d.seenHints.insert(h);
+        hintNow.clear();
+        return m.save(), true;
+    }
+    if (msg == "find_hint") return r = Value::integer(0), true;  // new_item: no item hint yet [I]
+    if (msg == "can_leave_hometown") return r = Value::integer(m.openTowns(*this).size() > 1 ? 1 : 0), true;
+    // Another venue of the town open [I: RB's rule not read].
+    if (msg == "can_leave_home_venue") {
+        int open = 0;
+        if (const BandTown* t = m.worldTown(d.town))
+            for (const auto& v : t->venues)
+                for (const TourEvent& e : m.venueEvents(*this, d.town, v.first))
+                    if (m.bandStatus(*this, e) != 0) {
+                        ++open;
+                        break;
+                    }
+        return r = Value::integer(open > 1 ? 1 : 0), true;
+    }
+    if (msg == "town_status" || msg == "venue_status") {
+        const std::string town = msg == "town_status" && !args.empty() ? sArg(args, 0) : d.town;
+        const std::string venue = msg == "venue_status" && !args.empty() ? sArg(args, 0) : std::string();
+        int best = 0;
+        for (const TourEvent& e : m.bandInstances(*this))
+            if (e.where() == town && (venue.empty() || e.venue == venue)) best = std::max(best, status(e) ? 1 : 0);
+        return r = Value::integer(best), true;
+    }
+    if (msg == "find_world_event") {
+        if (const std::optional<TourEvent> e = m.bandEvent(*this, sArg(args, 0))) return r = Value::obj(m.eventObj(*e, true)), true;
+        return true;
+    }
+    if (msg == "set_event") {
+        const std::optional<TourEvent> e = eventArg(0);
+        if (!e) return m.event = nullptr, true;
+        d.event = e->name;
+        m.event = m.eventObj(*e, true);
+        return true;
+    }
+    if (msg == "world_event_status") {
+        const std::optional<TourEvent> e = eventArg(0);
+        return r = Value::integer(e ? status(*e) : 0), true;
+    }
+    // confirm_event: the gig's set list for the songs to play (meta_performer)
+    // [I: (songs any ...) left for song_select_tour_screen, random picks].
+    if (msg == "confirm_event") {
+        if (!m.event) return true;
+        m.setlist = m.eventSongs(m.event->ev, true, "band");
+        m.songIndex = 0, m.lastStars = m.lastScore = 0;
+        m.songStars.clear();
+        std::vector<Value> songs;
+        for (const std::string& x : m.setlist) songs.push_back(Value::symbol(x));
+        in.send("meta_performer", "set_tour_songs", {Value::list(songs)}, false);
+        // The gig's stage: the town's venue of its kind (Charles Pub,
+        // boston small_club -> world small_club_01) [C data: tour/<town>.dta].
+        if (const std::string w = m.worldVenue(d.town, d.venue); !w.empty()) in.send("game", "set_venue", {Value::symbol(w)}, false);
+        SDL_Log("tour: gig %s:%s", m.event->ev.key().c_str(), [&] {
+            std::string l;
+            for (const std::string& x : m.setlist) l += " " + x;
+            return l;
+        }().c_str());
+        return true;
+    }
+    if (msg == "next_any_index") {
+        for (size_t i = 0; i < m.setlist.size(); ++i)
+            if (m.setlist[i] == "any") return r = Value::integer(int(i)), true;
+        return r = Value::integer(-1), true;
+    }
+    if (msg == "num_new_venue_events" || msg == "num_new_town_events") {
+        int n = 0;
+        for (const TourEvent& e : m.bandInstances(*this))
+            if (e.where() == d.town && (msg == "num_new_town_events" || e.venue == d.venue) && status(e) == 3) ++n;
+        return r = Value::integer(n), true;
+    }
+    if (msg == "num_unlocked_events") return r = Value::integer(lastUnlockedEvents), true;
+    if (msg == "num_unlocked_venues") return r = Value::integer(lastUnlockedVenues), true;
+    if (msg == "num_unlocked_towns") return r = Value::integer(lastUnlockedTowns), true;
+    // The next gig that awards an item the band lacks, in (vehicles ...)'s
+    // order (the carrot: "To become locally known ...") [I].
+    if (msg == "next_item_event" || msg == "next_item_town") {
+        const DataNode* vehicles = m.data.band ? m.data.band->find("vehicles") : nullptr;
+        for (size_t i = 1; vehicles && i < vehicles->children.size(); ++i) {
+            const std::string item = vehicles->children[i].isText() ? vehicles->children[i].s : std::string();
+            if (item.empty() || d.items.count(item)) continue;
+            const std::vector<std::string> open = m.openTowns(*this);
+            for (const TourEvent& e : m.bandInstances(*this))
+                if (text(e.node ? e.node->find("award_item") : nullptr) == item &&
+                    std::find(open.begin(), open.end(), e.where()) != open.end()) {
+                    if (msg == "next_item_town") return r = Value::symbol(e.where()), true;
+                    return r = Value::obj(m.eventObj(e, true)), true;
+                }
+            break;
+        }
+        return true;
+    }
+    if (msg == "find_event_town") {
+        if (auto* eo = args.empty() ? nullptr : dynamic_cast<RbEventObj*>(args[0].object)) return r = Value::symbol(eo->ev.where()), true;
+        return r = Value::symbol(d.town), true;
+    }
+    if (msg == "has_all_items") {
+        const DataNode* vehicles = m.data.band ? m.data.band->find("vehicles") : nullptr;
+        for (size_t i = 1; vehicles && i < vehicles->children.size(); ++i)
+            if (vehicles->children[i].isText() && !d.items.count(vehicles->children[i].s)) return r = Value::integer(0), true;
+        return r = Value::integer(1), true;
+    }
+    if (msg == "item_to_str") {
+        const DataNode* items = m.data.band ? m.data.band->find("items") : nullptr;
+        const DataNode* it = items ? items->find(sArg(args, 0)) : nullptr;
+        return r = Value::string(text(it ? it->find("icon") : nullptr)), true;
+    }
+    if (msg == "staff") return true;
+    if (msg == "moment") return true;
+    if (msg == "is_iron_bladder" || msg == "just_played_all_venues" || msg == "icons_upgraded") return r = Value::integer(0), true;
+    if (msg == "fail_iron_bladder" || msg == "reset_iron_bladder" || msg == "submit_band_achievement" || msg == "update_challenge_achievements" ||
+        msg == "unlock_new_challenge_songs" || msg == "update_live_battles" || msg == "revert_staff" || msg == "set_staff")
+        return true;
+    if (msg == "item_achievement" || msg == "region_achievement") return r = Value::symbol(""), true;
+    if (msg == "total_stars") {
+        int n = 0;
+        for (const auto& [k, v] : d.stars) n += v;
+        // TRUE: the stars of the gig just played.
+        if (!args.empty() && args[0].truthy() && m.event) n = d.stars.count(m.event->ev.key()) ? m.lastStars : 0;
+        return r = Value::integer(n), true;
+    }
+    // The career score: the band's best scores of its gigs summed (the hub's
+    // "107,118 Career Score") [I: RB's sum not read].
+    if (msg == "tour_score" || msg == "career_score") {
+        long n = 0;
+        for (const auto& [k, v] : d.scores) n += v;
+        return r = Value::integer(int(n)), true;
+    }
+    if (msg == "star_rating_formatted") return r = Value::string(starRatingText(m.ui().bootTree(), 0)), true;
+    if (msg == "difficulty_rating") return r = Value::integer(d.minDifficulty), true;
+    if (msg == "roster_size") return r = Value::integer(int(std::max<size_t>(1, d.members.size()))), true;
+    if (msg == "get_motto") return r = Value::string(d.motto), true;
+    // The gig's money (tour_world_complete_panel: {$band reward TRUE|FALSE},
+    // before / after a rock moment) and fans ({$band fans_change ...},
+    // fans_update_token, fans_update_sfx) [C data: the messages].
+    if (msg == "reward") return r = Value::integer(lastReward), true;
+    if (msg == "fans_change") return r = Value::integer(lastFansChange), true;
+    if (msg == "fans_update_token") return r = Value::symbol(lastFansChange > 0 ? "tour_band_fans_gained" : lastFansChange < 0 ? "tour_band_fans_lost" : "tour_band_fans_nochange"), true;
+    if (msg == "fans_update_sfx") return r = Value::symbol(lastFansChange >= 0 ? "get_fans.cue" : "lose_fans.cue"), true;
+    if (msg == "char_unlock") return r = Value::symbol(lastCharUnlock), true;
+    if (msg == "complete_event") {
+        if (!m.event) return true;
+        const TourEvent ev = m.event->ev;
+        const std::map<std::string, int> before = m.allStatuses(*this);
+        std::set<std::string> venuesBefore;
+        for (const auto& [k, st] : before)
+            if (st) venuesBefore.insert(k.substr(0, k.rfind('/')));
+        const std::vector<std::string> townsBefore = m.openTowns(*this);
+        // The songs' stars (meta_performer complete_song per song) and score.
+        std::vector<int> stars;
+        const Value sv = in.send("meta_performer", "tour_song_stars", {}, false);
+        if (sv.type == Value::Type::Array && sv.array)
+            for (const Value& x : *sv.array) stars.push_back(x.integerValue());
+        int score = in.send("meta_performer", "tour_score", {}, false).integerValue();
+        if (stars.empty()) {
+            ScriptObject* mp = in.send("beatmatch", "main_performer", {}, false).object;
+            stars.push_back(mp ? in.send(mp, "num_stars", {}, false).integerValue() : 0);
+            if (mp) score = in.send(mp, "score", {}, false).integerValue();
+        }
+        int total = 0;
+        for (int st : stars) total += std::min(st, 5);
+        // Money: money_per_star x the stars of each song (config/tour.dta
+        // (max_stars_per_song 5)) [C data: "You earned $25" for 5 stars at 5].
+        lastReward = m.moneyPerStar(ev) * total;
+        for (RbCharObj* c : m.localMembers(this)) m.pay(*c, lastReward);
+        d.money += lastReward;
+        // Buzz (config/tour_world.dta (buzz (venue_diff (<venue> e m h x))
+        // (win_modifiers (stars ...) (event_replayed 0.7)) (caps ...))) and
+        // the fans it makes ((fans (15 210) ...), from (0 0)) [C data; I: the
+        // gain the venue's number at the band's lowest difficulty times the
+        // modifiers, whole; the original's 98 fans for a 5-star Expert gig
+        // at a small club: 7 buzz].
+        const int diff = bandMinDifficulty(m.ui());
+        const DataNode* buzz = m.buzzBlock();
+        const DataNode* vd = buzz ? buzz->find("venue_diff") : nullptr;
+        const int base = num(vd ? vd->find(ev.venue) : nullptr, size_t(diff + 1), 5);
+        const int avg = stars.empty() ? 0 : int(std::lround(double(total) / double(stars.size())));
+        double mod = 1;
+        if (const DataNode* wm = buzz ? buzz->find("win_modifiers") : nullptr) {
+            if (const DataNode* fs = wm->find("stars"); fs && fs->children.size() > 2) {
+                Value saved = in.var("num_stars");
+                in.var("num_stars") = Value::integer(avg);
+                try {
+                    mod = in.eval(fs->children[2]).number();
+                } catch (const std::exception&) {
+                }
+                in.var("num_stars") = saved;
+            }
+            if (d.stars.count(ev.key())) mod *= double(wm->find("event_replayed") ? wm->find("event_replayed")->floatAt(1) : 1.0f);
+        }
+        int gain = int(double(base) * mod);
+        if (const DataNode* caps = buzz ? buzz->find("caps") : nullptr) {
+            const DataNode* c = caps->find(std::string("kDifficulty") + (diff == 0 ? "Easy" : diff == 1 ? "Medium" : diff == 2 ? "Hard" : "Expert"));
+            if (!c && size_t(diff + 1) < caps->children.size()) c = &caps->children[size_t(diff + 1)];
+            const int cap = num(c ? c->find("cap") : nullptr, 1, 999999999);
+            if (d.buzz + gain > cap) gain = std::max(0, cap - d.buzz);
+        }
+        const int fans0 = d.fans;
+        d.buzz = std::max(0, d.buzz + gain);
+        d.fans = m.buzzToFans(d.buzz);
+        lastFansChange = d.fans - fans0, lastBuzzChange = gain;
+        d.stars[ev.key()] = std::max(d.stars[ev.key()], total);
+        d.scores[ev.key()] = std::max(d.scores[ev.key()], score);
+        d.newEvents.erase(ev.key());
+        d.minDifficulty = std::min(d.stars.size() == 1 ? 3 : d.minDifficulty, diff);
+        {
+            auto it = d.medals.find(ev.key());
+            d.medals[ev.key()] = it == d.medals.end() ? diff : std::max(it->second, diff);
+        }
+        for (const std::string& x : m.setlist)
+            if (x != "any") d.played.insert(x);
+        // The town's shirt on the band's first gig there (config/tour_world.dta
+        // (towns (<town> (unlocks (played (male <outfit>) (female <outfit>)))))):
+        // each member's character owns its gender's [C data; I: when].
+        lastCharUnlock.clear();
+        if (!d.shirts.count(ev.where())) {
+            const DataNode* towns = m.data.band ? m.data.band->find("towns") : nullptr;
+            const DataNode* t = towns ? towns->find(ev.where()) : nullptr;
+            const DataNode* un = t ? t->find("unlocks") : nullptr;
+            if (const DataNode* pl = un ? un->find("played") : nullptr) {
+                d.shirts.insert(ev.where());
+                for (RbCharObj* c : m.localMembers(this))
+                    if (std::string o = text(pl->find(c->d.gender)); !o.empty()) c->d.owned.insert(o);
+                lastCharUnlock = "tour_band_city_shirt";
+            }
+        }
+        const std::string award = text(ev.node ? ev.node->find("award_item") : nullptr);
+        if (!award.empty() && !d.items.count(award)) d.items.insert(award), d.unlockedItem = award;
+        // What the gig opened: gigs (locked before, open now: NEW), venues, towns.
+        lastUnlockedEvents = lastUnlockedVenues = 0;
+        const std::map<std::string, int> after = m.allStatuses(*this);
+        std::set<std::string> venuesAfter;
+        for (const auto& [k, st] : after) {
+            if (!st) continue;
+            venuesAfter.insert(k.substr(0, k.rfind('/')));
+            auto b = before.find(k);
+            if (b == before.end() || b->second == 0) ++lastUnlockedEvents, d.newEvents.insert(k);
+        }
+        for (const std::string& v : venuesAfter)
+            if (!venuesBefore.count(v)) ++lastUnlockedVenues;
+        lastUnlockedTowns = std::max(0, int(m.openTowns(*this).size()) - int(townsBefore.size()));
+        SDL_Log("tour: gig %s complete: %d stars, score %d, $%d, buzz +%d -> %d, fans %+d -> %d, %d new gigs, %d new venues, unlock '%s'", ev.key().c_str(),
+                total, score, lastReward, gain, d.buzz, lastFansChange, d.fans, lastUnlockedEvents, lastUnlockedVenues, lastCharUnlock.c_str());
+        m.save();
+        return true;
+    }
+    if (msg == "lose_song") {
+        const DataNode* lm = m.buzzBlock() ? m.buzzBlock()->find("lose_modifiers") : nullptr;
+        const double f = lm && lm->find(d.venue) ? lm->find(d.venue)->floatAt(1) : 0.3;
+        const int fans0 = d.fans;
+        d.buzz = std::max(0, int(double(d.buzz) * (1.0 - f * 0.1)));
+        d.fans = m.buzzToFans(d.buzz);
+        lastFansChange = d.fans - fans0;
+        return m.save(), true;
+    }
+    return false;
+}
+
 bool RbEventObj::handleNative(Interp& in, const std::string& msg, std::vector<Value>& args, Value& r) {
     (void)in;
     r = Value::integer(0);
+    if (meta_.data.rb2 && msg == "get" && sArg(args, 0) == "money_per_star") return r = Value::integer(meta_.moneyPerStar(ev)), true;
     if (msg == "get") {
         const std::string k = sArg(args, 0);
         if (k == "event_name") return r = Value::symbol(ev.name), true;
@@ -1565,6 +2172,44 @@ bool RbEventObj::handleNative(Interp& in, const std::string& msg, std::vector<Va
         return r = Value::integer(s ? int(s->children.size()) - 1 : 1), true;
     }
     if (msg == "total_fame") return r = Value::integer(5), true;
+    // C26 (RB2): the gig's name, its one named song (song_preview), its stars
+    // possible (max_stars_per_song x songs), no battles / opportunities [C data: the messages].
+    if (meta_.data.rb2) {
+        if (msg == "display_name") return r = Value::string(meta_.bandEventLabel(ev)), true;
+        // The gig's by-line (seldiff's "EYE OF THE TIGER / SURVIVOR"): a
+        // one-song gig's artist, else "%i Song Set" [reference captures; I].
+        if (msg == "description") {
+            const DataNode* songs = ev.node ? ev.node->find("songs") : nullptr;
+            const int n = songs ? int(songs->children.size()) - 1 : 1;
+            if (n > 1) {
+                char buf[96];
+                std::snprintf(buf, sizeof buf, meta_.localizeOr("tour_song_set").c_str(), n);
+                return r = Value::string(buf), true;
+            }
+            const std::vector<std::string> set = meta_.eventSongs(ev, true, "band");
+            for (const SongInfo& si : meta_.ui().host().songs())
+                if (!set.empty() && si.id == set[0]) return r = Value::string(si.artist), true;
+            return r = Value::string(""), true;
+        }
+        if (msg == "first_concrete_song") {
+            const DataNode* songs = ev.node ? ev.node->find("songs") : nullptr;
+            for (size_t i = 1; songs && i < songs->children.size(); ++i) {
+                const DataNode& sn = songs->children[i];
+                if (sn.isList() && text(&sn, 0) == "random") continue;
+                const std::string id = meta_.resolveSong(sn, "band");
+                if (!id.empty() && id != "any") return r = Value::symbol(id), true;
+            }
+            return r = Value::symbol(""), true;
+        }
+        if (msg == "total_stars") {
+            const DataNode* songs = ev.node ? ev.node->find("songs") : nullptr;
+            return r = Value::integer(5 * std::max(1, songs ? int(songs->children.size()) - 1 : 1)), true;
+        }
+        if (msg == "is_battle" || msg == "is_expired" || msg == "is_opportunity" || msg == "is_battle_brand_new") return r = Value::integer(0), true;
+        if (msg == "char_unlock_token") return r = Value::symbol(""), true;
+        if (msg == "get" && sArg(args, 0) == "money_per_star") return r = Value::integer(meta_.moneyPerStar(ev)), true;
+        if (msg == "get" && sArg(args, 0) == "buzz_required") return r = Value::integer(num(ev.node ? ev.node->find("buzz") : nullptr)), true;
+    }
     if (msg == "unlock_category" || msg == "unlock_outfit") {
         const DataNode* o = ev.node->find("outfit");
         const std::string inst = sArg(args, 0) == "bass" ? "guitar" : sArg(args, 0);
@@ -1677,10 +2322,19 @@ void RbMeta::save() {
         Json sh = Json::array();
         for (const std::string& s : b->d.seenHints) sh.a.push_back(Json::string(s));
         j.set("seen_hints", sh);
+        {
+            Json ne = Json::array(), shirts = Json::array(), sc = Json::object();
+            for (const std::string& s : b->d.newEvents) ne.a.push_back(Json::string(s));
+            for (const std::string& s : b->d.shirts) shirts.a.push_back(Json::string(s));
+            for (const auto& [k, v] : b->d.scores) sc.set(k, Json::number(v));
+            j.set("new_events", ne), j.set("shirts", shirts), j.set("scores", sc);
+        }
         if (!data.bwtLegacy && !b->d.legacyKeys) j.set("towns_v", Json::number(2));
         bs.a.push_back(j);
     }
     root.set("bands", bs);
+    // C26: the band last chosen (SELECT YOUR BAND's default row after a restart).
+    if (!lastBandId.empty()) root.set("last_band", Json::string(lastBandId));
     SDL_IOStream* io = SDL_IOFromFile(path().c_str(), "wb");
     if (!io) return;
     const std::string s = root.dump(1);
@@ -1701,6 +2355,7 @@ void RbMeta::load() {
         SDL_Log("rb profile: %s", e.what());
         return;
     }
+    if (root["last_band"].type == Json::Type::String) lastBandId = root["last_band"].s;
     for (const Json& j : root["characters"].a) {
         RbCharObj* c = newChar();
         c->d.name = j["name"].str(), c->d.gender = j["gender"].str(), c->d.instrument = j["instrument"].str();
@@ -1750,6 +2405,9 @@ void RbMeta::load() {
         for (const Json& s : j["members"].a) b->d.members.push_back(s.str());
         for (const Json& s : j["played"].a) b->d.played.insert(s.str());
         for (const Json& s : j["seen_hints"].a) b->d.seenHints.insert(s.str());
+        for (const Json& s : j["new_events"].a) b->d.newEvents.insert(s.str());
+        for (const Json& s : j["shirts"].a) b->d.shirts.insert(s.str());
+        for (const auto& [k, v] : j["scores"].o) b->d.scores[k] = int(v.num());
         b->d.legacyKeys = j["towns_v"].num() < 2;
         bands.push_back(b);
     }
@@ -1764,6 +2422,8 @@ public:
         (void)in;
         r = Value::integer(0);
         m_.ensure();
+        if (m_.data.rb2 && rb2(in, msg, args, r)) return true;
+        r = Value::integer(0);
         if (msg == "performer") return r = m_.performer ? Value::obj(m_.performer) : Value::integer(0), true;
         if (msg == "set_performer") {
             m_.performer = args.empty() ? nullptr : args[0].object;
@@ -1843,6 +2503,105 @@ public:
         return false;
     }
     ScriptObject* hintObj_ = nullptr;
+    RbList* staff_ = nullptr;
+
+    // C26: Rock Band 2's Tour (ui/tour/*.dta, ui/tour_world/*.dta,
+    // ui/matchmaking/matchmaking.dta, config/modes.dta TOUR_MODE_PROPERTIES)
+    // [C data: the messages; I: what each answers, said below].
+    bool rb2(Interp& in, const std::string& msg, std::vector<Value>& args, Value& r) {
+        (void)in;
+        RbBandObj* b = m_.bandPerf();
+        if (msg == "band") return r = b ? Value::obj(b) : Value::integer(0), true;
+        if (msg == "set_band") {
+            m_.performer = args.empty() ? nullptr : dynamic_cast<RbBandObj*>(args[0].object);
+            m_.event = nullptr;
+            // C26: the band chosen is SELECT YOUR BAND's default row next time (saved).
+            if (m_.performer && std::find(m_.bands.begin(), m_.bands.end(), m_.performer) != m_.bands.end()) m_.lastBandId = m_.performer->name();
+            if (RbBandObj* nb = m_.bandPerf(); nb && nb->d.town.empty()) nb->d.town = nb->d.hometown;
+            return true;
+        }
+        if (msg == "clear_band") return m_.performer = nullptr, m_.event = nullptr, true;
+        // kMetaTour_Nil -1 with no band, kMetaTour_StartNew 0 for one being
+        // made, kMetaTour_KnownLocal 2 for a band of the profile (config/macros.dta) [C data].
+        if (msg == "mode") {
+            if (!b) return r = Value::integer(-1), true;
+            return r = Value::integer(std::find(m_.bands.begin(), m_.bands.end(), b) == m_.bands.end() ? 0 : 2), true;
+        }
+        if (msg == "create_new_band") {
+            RbBandObj* nb = m_.newBand();
+            nb->d.hometown = m_.data.hometown;
+            return r = Value::obj(nb), true;
+        }
+        if (msg == "give_new_band_to_user") {
+            if (b && std::find(m_.bands.begin(), m_.bands.end(), b) == m_.bands.end()) m_.bands.push_back(b);
+            if (b) m_.lastBandId = b->name();
+            return m_.save(), true;
+        }
+        if (msg == "set_remote_band" || msg == "set_shared_battles" || msg == "send_shared_battles" || msg == "toggle_all_live" ||
+            msg == "toggle_all_expired")
+            return true;
+        if (msg == "has_botb_challenges") return r = Value::integer(0), true;
+        if (msg == "staff_provider") {
+            if (!staff_) {
+                staff_ = m_.own(std::make_unique<RbList>("tour_staff_provider"));
+                staff_->build = [] { return std::vector<std::string>{}; };
+            }
+            return r = Value::obj(staff_), true;
+        }
+        // The screen the tour goes on to ({tour tour_screen <after a gig>}:
+        // TOUR_HINT_PANEL_HANDLERS, tour_waiting_screen advance, modes.dta
+        // continue_screen): a hint's screen while one is due, else the gig
+        // guide at the deepest level the band can choose from - the towns
+        // when it can travel, the venues when its town has more than one
+        // open, else its venue's gigs [I].
+        if (msg == "tour_screen") {
+            if (!b) return r = Value::symbol("tour_band_sel_screen"), true;
+            b->hintNow = m_.rb2Hint(*b);
+            if (!b->hintNow.empty()) {
+                const DataNode* hints = m_.data.band ? m_.data.band->find("hints") : nullptr;
+                const DataNode* h = hints ? hints->find(b->hintNow) : nullptr;
+                if (std::string sc = text(h ? h->find("screen") : nullptr); !sc.empty()) return r = Value::symbol(sc), true;
+            }
+            std::vector<Value> none;
+            Value v;
+            b->rb2Native(in, "can_leave_hometown", none, v);
+            if (v.truthy()) return r = Value::symbol("tour_world_town_screen"), true;
+            b->rb2Native(in, "can_leave_home_venue", none, v);
+            return r = Value::symbol(v.truthy() ? "tour_world_venue_screen" : "tour_world_event_screen"), true;
+        }
+        if (msg == "hint") {
+            if (!b) return true;
+            b->hintNow = m_.rb2Hint(*b);
+            m_.hint = b->hintNow;
+            return r = b->hintNow.empty() ? Value::integer(0) : Value::obj(hintObj_), true;
+        }
+        if (msg == "town") return r = Value::symbol(b ? b->d.town : std::string()), true;
+        if (msg == "venue") return r = Value::symbol(b ? b->d.venue : std::string()), true;
+        // The venue's name and address: its world venue (small_club_01
+        // "Charles Pub") and <town>_<venue>_desc ("243 Beacon St,
+        // Somerville") (ui/eng/locale_translationpackage1.dta) [C data].
+        // The gig awards the tour's (win_item) (tour_halloffame_complete) [C data].
+        if (msg == "is_winning_event") {
+            const std::string win = text(m_.data.band ? m_.data.band->find("win_item") : nullptr);
+            const std::string award = m_.event && m_.event->ev.node ? text(m_.event->ev.node->find("award_item")) : std::string();
+            return r = Value::integer(!win.empty() && award == win ? 1 : 0), true;
+        }
+        if (msg == "venue_token") {
+            const std::string town = args.size() > 1 ? sArg(args, 0) : b ? b->d.town : "";
+            const std::string venue = args.size() > 1 ? sArg(args, 1) : args.size() == 1 ? sArg(args, 0) : b ? b->d.venue : "";
+            const std::string w = m_.worldVenue(town, venue);
+            return r = Value::symbol(w.empty() ? venue : w), true;
+        }
+        if (msg == "venue_desc_token") {
+            const std::string town = b ? b->d.town : "";
+            const std::string venue = args.empty() ? (b ? b->d.venue : "") : sArg(args, 0);
+            return r = Value::symbol(town + "_" + venue + "_desc"), true;
+        }
+        // The tour event's loading screen: none, the loading screen's own
+        // photo [I: RB2's per-venue tour photos not wired].
+        if (msg == "loading_screen") return r = Value::string(""), true;
+        return false;
+    }
 
 private:
     RbMeta& m_;
@@ -1858,6 +2617,11 @@ public:
         const DataNode* h = hints ? hints->find(m_.hint) : nullptr;
         if (msg == "get_type") return r = Value::symbol(m_.hint), true;
         if (msg == "get" && sArg(args, 0) == "screen") return r = Value::symbol(text(h ? h->find("screen") : nullptr)), true;
+        // RB2: {{tour hint} screen} (tour_world_event_panel refresh), the
+        // hint's venue / town (tour_world_firstvenue_panel) [C data].
+        if (msg == "screen") return r = Value::symbol(text(h ? h->find("screen") : nullptr)), true;
+        if (msg == "venue_token") return in.send("tour", "venue_token", {}, false).type == Value::Type::Int ? true : (r = in.send("tour", "venue_token", {}), true);
+        if (msg == "town") return r = Value::symbol(m_.bandPerf() ? m_.bandPerf()->d.town : std::string()), true;
         if (msg == "advance") {
             // ONEOFF hints: seen once; every hint's (advance ...) script.
             if (RbCharObj* c = m_.soloChar()) c->d.seenHints.insert(m_.hint);
@@ -1892,6 +2656,27 @@ public:
     RbCharObj* creating = nullptr;
     bool handleNative(Interp& in, const std::string& msg, std::vector<Value>& args, Value& r) override {
         if (gMeta) gMeta->ensure();
+        // C26: Rock Band 2's rocker maker (ui/shop/charcreator.dta): its user
+        // ({input_mgr set_user} before it: the lobby's player), request
+        // <gender> (the gender buttons' focus), the name check.
+        if (msg == "input_user") {
+            Value u = in.send("input_mgr", "get_user", {}, false);
+            if (u.type != Value::Type::Object) u = in.send("game", "get_player_config", {Value::integer(0)});
+            return r = u, true;
+        }
+        if (msg == "request" && args.size() == 1 && (sArg(args, 0) == "male" || sArg(args, 0) == "female")) {
+            const Value u = handleNative(in, "input_user", args, r) ? r : Value::integer(0);
+            const int pn = u.object ? in.send(u.object, "player_num", {}, false).integerValue() : 0;
+            std::vector<Value> a{Value::integer(pn), Value::symbol(sArg(args, 0))};
+            if (creating && creating->d.gender != sArg(args, 0)) creating->d.outfit.clear();
+            return handleNative(in, "request", a, r);
+        }
+        if (msg == "is_char_name_unique") {
+            const std::string n = sArg(args, 0);
+            for (RbCharObj* c : gMeta ? gMeta->chars : std::vector<RbCharObj*>{})
+                if (c != creating && c->d.name == n) return r = Value::integer(0), true;
+            return r = Value::integer(1), true;
+        }
         if (msg == "request") {
             if (gMeta && (!creating || std::find(gMeta->chars.begin(), gMeta->chars.end(), creating) != gMeta->chars.end())) creating = gMeta->newChar();
             if (creating) {
@@ -1904,10 +2689,36 @@ public:
                 if (const DataNode* boot = ui.bootTree())
                     if (const DataNode* chs = boot->find("characters"))
                         if (const DataNode* cr = chs->find("creator"))
-                            if (const DataNode* g = cr->find(creating->d.gender))
+                            if (const DataNode* g = cr->find(creating->d.gender)) {
                                 if (const DataNode* ins = g->find(creating->d.instrument == "bass" ? "guitar" : creating->d.instrument))
                                     if (const DataNode* o = ins->find("outfit"))
                                         for (const auto& [cat, n] : entries(o)) creating->d.outfit[cat] = text(n);
+                                // C26: Rock Band 2's (creator (<gender> (contestant_number_one
+                                // (attitude) (skin_color_index) (eye_color_index)
+                                // (eyebrow_color_index) (height) (weight) (outfit ...)) ...))
+                                // (config/characters.dta) [C data]: one of them [I: at random].
+                                std::vector<const DataNode*> cs;
+                                for (const DataNode& c : g->children)
+                                    if (c.isList() && !c.children.empty() && c.children[0].isText() && c.children[0].s.rfind("contestant_", 0) == 0) cs.push_back(&c);
+                                if (!cs.empty() && creating->d.outfit.empty()) {
+                                    const DataNode* c = cs[size_t(std::rand()) % cs.size()];
+                                    if (const DataNode* o = c->find("outfit"))
+                                        for (const auto& [cat, n] : entries(o)) creating->d.outfit[cat] = text(n);
+                                    auto f = [&](const char* k, float def) {
+                                        const DataNode* n = c->find(k);
+                                        return n && n->children.size() > 1 ? n->floatAt(1) : def;
+                                    };
+                                    creating->d.height = f("height", 0.5f), creating->d.weight = f("weight", 0.5f);
+                                    creating->d.skin = int(f("skin_color_index", 0)), creating->d.eye = int(f("eye_color_index", 0));
+                                    creating->d.eyebrow = int(f("eyebrow_color_index", 0));
+                                    if (const DataNode* a = c->find("attitude"); a && a->children.size() > 1) {
+                                        try {
+                                            creating->d.attitude = ui.interp().eval(a->children[1]).integerValue();
+                                        } catch (const std::exception&) {
+                                        }
+                                    }
+                                }
+                            }
             }
             return r = Value::integer(0), true;
         }
@@ -1925,6 +2736,8 @@ public:
             return r = Value::obj(creating), true;
         }
         if (msg == "random_char_name") {
+            if (const std::string n = rb2OfferedName(ui, "char_names", creating && !creating->d.gender.empty() ? creating->d.gender : "male"); !n.empty())
+                return r = Value::string(n), true;
             static const char* const kNames[] = {"Sid Vicious Jr", "Ziggy", "Roxy", "Jett", "Axl", "Joan", "Nikki", "Lux", "Stiv", "Wendy"};
             return r = Value::string(kNames[std::rand() % 10]), true;
         }
@@ -1954,6 +2767,96 @@ public:
 
 private:
     std::set<std::string> quiet_;
+};
+
+// C26: Rock Band 2's gig results (tour_world_complete.milo, an
+// EventCompleteDir; ui/tour_world/tour_world.dta tour_world_complete_panel):
+// add_item <icon glyph> <text> <cue> [<from> <to>] fills the next row
+// (icon<N>.lbl, text<N>.lbl: the text's %s / %d the number, -1 none),
+// set_moment <name> <text> <value> <cue> <good> a moment's line
+// (moment_success0 / moment_fail0), play shows them, skip ends the count
+// (FALSE: nothing left, the script moves on) [C data: the messages, the
+// milo's labels; reference capture 26: "You earned $25", "You gained 98
+// fans", "A city shirt is now in your closet!", "New gigs available: 2";
+// I: the rows show their end values at once, no count-up or cues].
+class TourCompletePanelObj : public PanelObj {
+public:
+    using PanelObj::PanelObj;
+    bool handleNative(Interp& in, const std::string& msg, std::vector<Value>& args, Value& r) override {
+        r = Value::integer(0);
+        if (msg == "add_item") {
+            Item it;
+            it.icon = args.size() > 0 ? in.evalValue(args[0]).str() : std::string();
+            it.text = args.size() > 1 ? in.evalValue(args[1]).str() : std::string();
+            it.value = args.size() > 4 ? in.evalValue(args[4]).integerValue() : -1;
+            if (args.size() <= 4) it.value = -2;  // no number
+            items_.push_back(it);
+            return true;
+        }
+        if (msg == "set_moment") {
+            Item it;
+            it.text = args.size() > 1 ? in.evalValue(args[1]).str() : std::string();
+            it.value = args.size() > 2 ? in.evalValue(args[2]).integerValue() : -1;
+            it.good = args.size() > 4 && in.evalValue(args[4]).truthy();
+            moments_.push_back(it);
+            return true;
+        }
+        if (msg == "play") return show(in), true;
+        if (msg == "skip") return true;  // shown whole at play: nothing to skip
+        return PanelObj::handleNative(in, msg, args, r);
+    }
+    void nativeEnter() {}
+
+private:
+    struct Item {
+        std::string icon, text;
+        int value = -2;
+        bool good = true;
+    };
+    std::vector<Item> items_, moments_;
+    static std::string format(const Item& it) {
+        if (it.value == -2 || it.value < 0) {
+            if (it.text.find('%') == std::string::npos) return it.text;
+        }
+        std::string out;
+        for (size_t i = 0; i < it.text.size(); ++i) {
+            if (it.text[i] == '%' && i + 1 < it.text.size() && (it.text[i + 1] == 's' || it.text[i + 1] == 'd' || it.text[i + 1] == 'i')) {
+                if (it.value >= 0) {
+                    const std::string d = std::to_string(it.value);
+                    for (size_t k = 0; k < d.size(); ++k) out += (k && (d.size() - k) % 3 == 0 ? "," : "") + std::string(1, d[k]);
+                }
+                ++i;
+                continue;
+            }
+            out += it.text[i];
+        }
+        return out;
+    }
+    void set(Interp& in, const std::string& comp, const std::string& text, bool showing) {
+        if (ComponentObj* c = component(comp)) {
+            if (showing) in.send(c, "set_localized", {Value::string(text)}, false);
+            in.send(c, "set_showing", {Value::integer(showing ? 1 : 0)}, false);
+        }
+    }
+    void show(Interp& in) {
+        for (int i = 0; i < 5; ++i) {
+            const bool on = i < int(items_.size());
+            set(in, "icon" + std::to_string(i) + ".lbl", on ? items_[size_t(i)].icon : std::string(), on);
+            set(in, "text" + std::to_string(i) + ".lbl", on ? format(items_[size_t(i)]) : std::string(), on);
+        }
+        for (const char* kind : {"success", "fail"})
+            for (int i = 0; i < 2; ++i) {
+                const std::string base = std::string("moment_") + kind + std::to_string(i);
+                int k = -1, seen = 0;
+                for (size_t m = 0; m < moments_.size(); ++m)
+                    if (moments_[m].good == (kind[0] == 's') && seen++ == i) k = int(m);
+                set(in, base + ".lbl", k >= 0 ? format(moments_[size_t(k)]) : std::string(), k >= 0);
+                if (ComponentObj* g = component(base + ".grp")) in.send(g, "set_showing", {Value::integer(k >= 0 ? 1 : 0)}, false);
+            }
+        if (SDL_getenv("GD08_UILOG"))
+            for (const Item& it : items_) SDL_Log("ui: gig complete item '%s' %s", it.icon.c_str(), format(it).c_str());
+        items_.clear(), moments_.clear();
+    }
 };
 
 // A tattoo location's set (ui.dta (patch (tattoos (<location> <set> <proxy>)))) [C data].
@@ -2085,6 +2988,11 @@ public:
     using QuietPanelObj::QuietPanelObj;
     bool handleNative(Interp& in, const std::string& msg, std::vector<Value>& args, Value& r) override {
         if (msg == "select_cam") return cam_.select(args.empty() ? std::string() : in.evalValue(args[0]).str()), r = Value::integer(0), true;
+        // RB2: set_creator_user <user> (charcreator.dta) [C data].
+        if (msg == "set_creator_user") {
+            const Value u = args.empty() ? Value::integer(0) : in.evalValue(args[0]);
+            return creator_ = u.object ? in.send(u.object, "player_num", {}, false).integerValue() : -1, r = Value::integer(0), true;
+        }
         if (msg == "set_creator_player_num") return creator_ = args.empty() ? -1 : in.evalValue(args[0]).integerValue(), r = Value::integer(0), true;
         return QuietPanelObj::handleNative(in, msg, args, r);
     }
@@ -2156,12 +3064,37 @@ public:
         if (showing && !hubLegacy())
             if (ScreenObj* sc = ui.current())
                 for (PanelObj* p : sc->panels())
-                    if (p->view && p->className() == "CharLoadingPanel")
+                    if (p->view && p->className() == "CharLoadingPanel") {
                         for (int i = 0; i < 4; ++i) p->view->setShowing("loading" + std::to_string(i) + ".lbl", false);
+                        // RB2's matchmaking.milo: loading0..3.grp, each a
+                        // spinner (loading_spinner, loading_spinner01..03) [C data] (C26).
+                        for (int i = 0; i < 4; ++i) {
+                            p->view->setShowing("loading" + std::to_string(i) + ".grp", false);
+                            p->view->setShowing(i == 0 ? std::string("loading_spinner") : "loading_spinner0" + std::to_string(i), false);
+                        }
+                    }
         if (view) cam_.apply(*view, "creator.pxy", shown ? preview_.character() : nullptr);
         QuietPanelObj::draw();
-        if (shown) preview_.draw(ui, *view, at);
-        for (const Shown& sc : slotChars) sc.p->draw(ui, *view, sc.at);
+        if (shown) {
+            const int n = preview_.draw(ui, *view, at);
+            static int logged = 0;
+            if (SDL_getenv("GD08_SHOTLOG") && logged++ % 120 == 0)
+            {
+                scene::Xfm t, c0;
+                const bool ht = view->worldXfm("creator.trans", t), hc = view->worldXfm("coop0.pxy", c0);
+                SDL_Log("practice space creator: %d meshes at %.1f %.1f %.1f (creator.trans %d %.1f %.1f %.1f, coop0 %d %.1f %.1f %.1f)", n, double(at.pos[0]),
+                        double(at.pos[1]), double(at.pos[2]), ht, double(t.pos[0]), double(t.pos[1]), double(t.pos[2]), hc, double(c0.pos[0]), double(c0.pos[1]),
+                        double(c0.pos[2]));
+            }
+        } else if (SDL_getenv("GD08_SHOTLOG") && c) {
+            static int logged2 = 0;
+            if (logged2++ % 120 == 0) SDL_Log("practice space creator not shown (showing %d view %d)", showing ? 1 : 0, view ? 1 : 0);
+        }
+        for (const Shown& sc : slotChars) {
+            const int n = sc.p->draw(ui, *view, sc.at);
+            static int logged3 = 0;
+            if (SDL_getenv("GD08_SHOTLOG") && logged3++ % 120 == 0) SDL_Log("practice space slot char: %d meshes", n);
+        }
     }
 
 private:
@@ -2252,8 +3185,14 @@ public:
     using PanelObj::PanelObj;
     bool handleNative(Interp& in, const std::string& msg, std::vector<Value>& args, Value& r) override {
         if (msg == "random_band_name") {
+            if (const std::string n = rb2OfferedName(ui, "band_names", ""); !n.empty()) return r = Value::string(n), true;
             static const char* const kNames[] = {"The Glitches", "Port Authority", "The Pixel Pushers", "Dream Machine", "The Offscreens"};
             return r = Value::string(kNames[std::rand() % 5]), true;
+        }
+        // C26: RB2's {tour_band_create_panel get_band_data} (tour.dta's band name check): the tour's band [I].
+        if (msg == "get_band_data") {
+            const Value b = in.send("tour", "band", {}, false);
+            return r = b.object ? b : Value::integer(0), true;
         }
         return PanelObj::handleNative(in, msg, args, r);
     }
@@ -3150,6 +4089,33 @@ public:
         RbBandObj* b = dynamic_cast<RbBandObj*>(band_);
         RbMeta& m = *gMeta;
         if (msg == "set_band") return band_ = args.empty() ? nullptr : in.evalValue(args[0]).object, true;
+        // C26: Rock Band 2's band profile (ui/tour/tour.dta tour_profile_panel,
+        // the band hub's bottom bar: band_name.btn, rating.pdiff,
+        // career_score.lbl) [C data: the messages]: the tour's band; its
+        // lists (lineup, stand-ins, top songs, battles) empty [I: not yet].
+        if (m.data.rb2) {
+            if (msg == "get_band_data") {
+                ScriptObject* tb = in.send("tour", "band", {}).object;
+                return r = tb ? Value::obj(tb) : Value::integer(0), true;
+            }
+            if (msg == "current_tab") return r = Value::symbol("summary"), true;
+            if (msg == "displaying_tour_band") return r = Value::integer(1), true;
+            if (msg == "has_battle_data" || msg == "has_selectable_battle_data" || msg == "is_roster_selectable") return r = Value::integer(0), true;
+            if (msg == "refresh_tab" || msg == "set_roster_helpbar") return true;
+            if (msg == "get_lineup_provider" || msg == "get_standin_provider" || msg == "get_top_songs_provider" || msg == "get_battle_history_provider" ||
+                msg == "get_standin_char_provider") {
+                RbList*& l = rb2Lists_[msg];
+                if (!l) {
+                    l = m.own(std::make_unique<RbList>(name() + "_" + msg));
+                    l->build = [] { return std::vector<std::string>{}; };
+                    l->extra = [](Interp&, const std::string& x, std::vector<Value>&, Value& rr) {
+                        if (x == "init_from_band" || x == "get_battle_id_pos") return rr = Value::integer(0), true;
+                        return false;
+                    };
+                }
+                return r = Value::obj(l), true;
+            }
+        }
         if (!b) return PanelObj::handleNative(in, msg, args, r);
         if (msg == "get_band_name") return r = Value::string(b->d.name), true;
         if (msg == "set_band_name") return b->d.name = args.empty() ? b->d.name : in.evalValue(args[0]).str(), m.save(), true;
@@ -3206,6 +4172,7 @@ private:
     ScriptObject* band_ = nullptr;
     RbList* members_ = nullptr;
     RbList* top_ = nullptr;
+    std::map<std::string, RbList*> rb2Lists_;
 };
 
 // GD08-124: BandLineupPanel (tour_band_lineup_panel, ui/tour_band_sel.dta)
@@ -3250,7 +4217,244 @@ public:
     }
 };
 
+// C26: Rock Band 2's band lobby (MatchmakingScreen matchmaking_screen,
+// ui/matchmaking/matchmaking.dta over matchmaking.milo: slot0..slot3, each
+// a copy of matchmaking_player.milo) [C data: the slots (COOP_SLOTS_ORDER:
+// guitar drum vocals guitar), the states (options: remote_only no_instrument
+// sign_in guest_not_first join choose_part choose_char ready), each state's
+// group (type: ui_join join.grp ...), the callbacks (on_user_joined,
+// on_choose_char_create_new, on_state_changed, update_top / update_bottom /
+// update_names / update_instrument_icons / update_join_icons,
+// on_start, lock_step_complete); the original's lobby: 07_after_owner (Join
+// over the guitar slot, Connect Controller over the others, the profile's
+// tag box over slot 1), 08_after_join (CHOOSE CHARACTER, [Create New]),
+// 15_after_yes (the rocker in slot 1, "PRESS START TO CONTINUE")]. The
+// rules [I: RB2's MatchmakingScreen code not read]: a slot is join while a
+// local pad of its instrument is free (one slot per pad, the first of the
+// kind), else no_instrument; a joined player chooses a character (its
+// profile's, or a new one through the rocker maker), then is ready; Start
+// (Enter on the keyboard, which has no Start) once every joined player is
+// ready runs on_start; Back leaves a slot's state for the one before, and
+// with nobody joined goes to the screen's (back ...).
+class MatchmakingScreenObj : public ScreenObj, public SlotScreenHooks {
+public:
+    MatchmakingScreenObj(UiManager& u, const std::string& name, const std::string& cls) : ScreenObj(u, name, cls) {}
+
+    void nativeEnter() override {
+        // matchmaking.dta enter: {gamecfg set_joining_allowed TRUE}: the lobby's session.
+        ui.interp().send("game", "set_joining_allowed", {Value::integer(1)}, false);
+    }
+    void nativeEntered() override {
+        for (auto& sl : ui.playerSlots()) apply(*sl);
+        ui.updateHelpbar();
+    }
+
+    bool routeNative(const std::string& msg, std::vector<Value>& /*args*/, Value& r) override {
+        if (msg == "native_helpbar") {
+            auto item = [](const char* slot, const char* token) { return Value::list({Value::symbol(slot), Value::symbol(token)}); };
+            bool anyReady = false, choosing = false;
+            for (auto& sl : ui.playerSlots()) {
+                const std::string st = state(*sl);
+                anyReady |= st == "ready", choosing |= st == "choose_char" || st == "choose_part";
+            }
+            if (anyReady && !choosing) r = Value::list({item("cancel", "helpbar_back"), item("start", "matchmaking_pressstart")});
+            else r = Value::list({item("cancel", "helpbar_back"), item("confirm", "helpbar_select")});
+            return true;
+        }
+        return false;
+    }
+
+    bool slotMessage(PlayerSlotObj& sl, const std::string& msg, std::vector<Value>& args, Value& r) override {
+        Interp& in = ui.interp();
+        if (msg == "update") return apply(sl), ui.updateHelpbar(), r = Value::integer(0), true;
+        if (msg == "current_option" || msg == "option") return r = Value::symbol(state(sl)), true;
+        if (msg == "show_char") return r = Value::integer(state(sl) == "ready" ? 1 : 0), true;
+        if (msg == "is_ready") {
+            const std::string st = state(sl);
+            return r = Value::integer(st == "choose_char" || st == "choose_part" ? 0 : 1), true;
+        }
+        if (msg == "allow_button_msg") {
+            const int p = args.empty() ? -1 : args[0].integerValue();
+            return r = Value::integer(freeSlotFor(p) == &sl ? 1 : 0), true;
+        }
+        if (msg == "is_local") return r = Value::integer(1), true;
+        if (msg == "is_user_state") {
+            const std::string st = args.empty() ? std::string() : args[0].str();
+            return r = Value::integer(st == "choose_part" || st == "choose_char" || st == "ready" ? 1 : 0), true;
+        }
+        if (msg == "get_user_num") return r = Value::integer(sl.playerNum()), true;
+        if (msg == "load_char_from_list" || msg == "preserve_last_button" || msg == "verify_controller_types") return r = Value::integer(0), true;
+        if (msg == "component_select") {
+            auto* c = args.empty() ? nullptr : dynamic_cast<ComponentObj*>(args[0].object);
+            if (!c || c->name() != "char.lst" || state(sl) != "choose_char") return false;
+            const std::string sym = in.send(c, "selected_sym", {}).str();
+            if (sym == "create_new") {
+                ui.callScript(&sl, "on_choose_char_create_new");
+                return r = Value::integer(1), true;
+            }
+            if (ScriptObject* ch = in.findObject(sym)) {
+                const Value cfg = in.send("game", "get_player_config", {Value::integer(sl.playerNum())});
+                if (cfg.object) in.send(cfg.object, "set_char", {Value::obj(ch)});
+                change(sl, "choose_char", "ready");
+            }
+            return r = Value::integer(1), true;
+        }
+        if (msg != "button_down") return false;
+        const int button = args.size() > 2 ? args[2].integerValue() : -1;
+        const int player = args.empty() ? 0 : args[0].integerValue();
+        const std::string st = state(sl);
+        if (button == kPad_Tri) {
+            if (st == "choose_char" || st == "choose_part") {
+                in.send("session_mgr", "remove_local_player", {Value::integer(sl.playerNum())});
+                Session& s = ui.session();
+                if (player >= 0 && player < 4) s.players[size_t(player)].slot = -1;
+                change(sl, st, "join");
+                return r = Value::integer(1), true;
+            }
+            if (st == "ready") {
+                const Value cfg = in.send("game", "get_player_config", {Value::integer(sl.playerNum())});
+                if (cfg.object) in.send(cfg.object, "set_char", {Value::integer(0)});
+                if (player >= 0 && player < 4) ui.session().players[size_t(player)].hasChar = false;
+                change(sl, st, "choose_char");
+                return r = Value::integer(1), true;
+            }
+            for (auto& o : ui.playerSlots())
+                if (o.get() != &sl && state(*o) != "join" && state(*o) != "no_instrument") return r = Value::integer(1), true;
+            ScreenObj::nativeButtonDown(kPad_Tri, player);
+            return r = Value::integer(1), true;
+        }
+        if (button == kPad_X && st == "join") {
+            in.send("gamecfg", "set_player_slot_num", {Value::integer(player), Value::integer(sl.props["slot_num"].integerValue())}, false);
+            ui.session().players[size_t(std::clamp(player, 0, 3))].controllerType = ui.host().controllerType(player);
+            const Value user = in.send("game", "get_player_config", {Value::integer(player)});
+            ui.callScript(&sl, "on_user_joined", {user});
+            change(sl, "join", ui.session().joined(player) ? "choose_char" : "join");
+            return r = Value::integer(1), true;
+        }
+        if ((button == kPad_Start || button == kPad_X) && st == "ready") {
+            for (auto& o : ui.playerSlots())
+                if (state(*o) == "choose_char" || state(*o) == "choose_part") return r = Value::integer(1), true;
+            ui.callScript(this, "on_start");
+            return r = Value::integer(1), true;
+        }
+        return false;  // the slot's focus (char.lst) takes the rest
+    }
+
+private:
+    static const char* kind(const PlayerSlotObj& sl) {
+        const auto it = sl.props.find("slot");
+        const std::string k = it == sl.props.end() ? std::string("guitar") : it->second.str();  // makePlayerSlots sets it
+        return k == "drum" ? "drum" : k == "vocals" ? "vocals" : "guitar";
+    }
+    static const char* kindOfPad(int type) { return type == 0 ? "drum" : type == 2 ? "vocals" : "guitar"; }
+    // The slot a pad not in the lobby would join: the first free one of its kind.
+    PlayerSlotObj* freeSlotFor(int player) {
+        if (player < 0 || player > 3 || ui.session().joined(player) || !ui.host().padConnected(player)) return nullptr;
+        const std::string k = kindOfPad(ui.host().controllerType(player));
+        for (auto& sl : ui.playerSlots())
+            if (sl->playerNum() < 0 && k == kind(*sl)) return sl.get();
+        return nullptr;
+    }
+    std::string state(PlayerSlotObj& sl) {
+        const int p = sl.playerNum();
+        Session& s = ui.session();
+        if (p >= 0 && p < 4 && s.joined(p)) return s.players[size_t(p)].hasChar ? "ready" : "choose_char";
+        for (int q = 0; q < 4; ++q)
+            if (freeSlotFor(q) == &sl) return "join";
+        return "no_instrument";
+    }
+    void change(PlayerSlotObj& sl, const std::string& from, const std::string& to) {
+        if (from != to) ui.callScript(&sl, "on_state_changed", {Value::symbol(from), Value::symbol(to)});
+        for (auto& o : ui.playerSlots()) apply(*o);
+        if (to == "choose_char") setFocusList(sl);
+        ui.updateHelpbar();
+    }
+    void setFocusList(PlayerSlotObj& sl) {
+        if (sl.scope().empty()) return;
+        sl.panel().setScopeFocus(sl.scope(), "char.lst", false);
+    }
+    void show(PlayerSlotObj& sl, const std::string& prop, bool on) {
+        const std::string grp = sl.getProp(ui.interp(), prop).str();
+        if (grp.empty() || sl.scope().empty()) return;
+        ComponentObj* c = sl.panel().scopedComponent(sl.scope(), grp);
+        if (c) ui.interp().send(c, "set_showing", {Value::integer(on ? 1 : 0)}, false);
+        if (SDL_getenv("GD08_UILOG")) SDL_Log("ui: matchmaking %s %s %s -> %d%s", sl.scope().c_str(), prop.c_str(), grp.c_str(), on ? 1 : 0, c ? "" : " (none)");
+    }
+    // The slot's look for its state (the type's ui_<state> groups and its callbacks).
+    void apply(PlayerSlotObj& sl) {
+        Interp& in = ui.interp();
+        const std::string st = state(sl);
+        const bool joined = st == "choose_char" || st == "choose_part" || st == "ready";
+        for (const char* s : {"remote_only", "no_instrument", "sign_in", "guest_not_first", "join", "finding"}) show(sl, std::string("ui_") + s, st == s);
+        show(sl, "ui_bottom_choose_part", st == "choose_part");
+        show(sl, "ui_bottom_choose_char", st == "choose_char");
+        show(sl, "ui_user_name_list", !joined);
+        show(sl, "ui_user_name_joined", joined);
+        show(sl, "ui_single_inst", !joined);
+        show(sl, "ui_multi_inst", false);
+        show(sl, "ui_remote_only", false);
+        // finding.grp's spinner (a RndDir: the group's showing does not reach it here).
+        if (!sl.scope().empty())
+            if (ComponentObj* c = sl.panel().scopedComponent(sl.scope(), "loading_spinner_waiting")) in.send(c, "set_showing", {Value::integer(0)}, false);
+        sl.props["option"] = Value::symbol(st);
+        if (SDL_getenv("GD08_UILOG")) SDL_Log("ui: matchmaking slot %s scope '%s' player %d: %s", sl.name().c_str(), sl.scope().c_str(), sl.playerNum(), st.c_str());
+        // The top box: the profiles that can join over a joinable slot (one:
+        // the port's), the player's name and character once joined.
+        ui.callScript(&sl, "update_top", {Value::integer(st == "join" || joined ? 1 : 0), Value::integer(0), Value::integer(st == "join" ? 1 : 0),
+                                          Value::integer(st == "join" ? 1 : 0)});
+        ui.callScript(&sl, "update_bottom", {Value::integer(st == "choose_char" || st == "choose_part" ? 1 : 0)});
+        std::string charName;
+        const int p = sl.playerNum();
+        if (joined) {
+            const Value cfg = in.send("game", "get_player_config", {Value::integer(p)});
+            ScriptObject* ch = cfg.object ? in.send(cfg.object, "get_char", {}).object : nullptr;
+            if (auto* rc = dynamic_cast<RbCharObj*>(ch)) charName = rc->d.name;
+        }
+        ui.callScript(&sl, "update_names", {Value::string(rbGamertag()), Value::string(charName), Value::integer(joined ? p + 1 : 0)});
+        const std::string k = kind(sl);
+        ui.callScript(&sl, "update_instrument_icons", {Value::string(k == "drum" ? "D" : k == "vocals" ? "V" : "G"), Value::integer(st == "join" || joined ? 1 : 0)});
+        ui.callScript(&sl, "update_join_icons", {Value::integer(0), Value::integer(0), Value::integer(0)});
+        ui.callScript(&sl, "update_online_enabled", {Value::integer(0)});
+        ui.callScript(&sl, "update_remote_status", {Value::integer(0), Value::symbol("")});
+        // The character list: the profile's characters, then (Create New) [I: the order].
+        if (st == "choose_char" && !sl.scope().empty() && gMeta)
+            if (ComponentObj* c = sl.panel().scopedComponent(sl.scope(), "char.lst")) {
+                if (!charList_) {
+                    charList_ = std::make_unique<RbList>(name() + "_char_provider");
+                    RbMeta* m = gMeta;
+                    charList_->build = [m] {
+                        std::vector<std::string> v;
+                        for (RbCharObj* ch : m->chars) v.push_back(ch->name());
+                        v.push_back("create_new");
+                        return v;
+                    };
+                    charList_->texts = [m](const std::string& sym, gfx::UiView::ListRow& row) {
+                        row.texts.erase("list.lbl"), row.texts.erase("name.lbl");
+                        if (sym == "create_new") {
+                            row.texts["option.lbl"] = m->localizeOr("char_provider_create_new");
+                            return;
+                        }
+                        for (RbCharObj* ch : m->chars)
+                            if (ch->name() == sym) row.texts["character.lbl"] = ch->d.name;
+                    };
+                    in.registerObject(charList_.get());
+                }
+                charList_->refresh();
+                in.send(c, "set_provider", {Value::obj(charList_.get())}, false);
+                if (sl.panel().scopeFocus[sl.scope()].empty()) setFocusList(sl);
+            }
+    }
+    std::unique_ptr<RbList> charList_;
+};
+
 std::unique_ptr<ScriptObject> makeRbMetaClass(UiManager& ui, const std::string& cls, const std::string& name) {
+    if (cls == "MatchmakingScreen" && name == "matchmaking_screen") return std::make_unique<MatchmakingScreenObj>(ui, name, cls);
+    if (name == "tour_world_complete_panel") return std::make_unique<TourCompletePanelObj>(ui, name, cls);
+    if (name == "botb_details_panel") return std::make_unique<QuietPanelObj>(ui, name, cls, std::set<std::string>{"invalidate_cache"});
+    // C26: Rock Band 2's network busy overlay (Rock Central's checks: none in
+    // the port) and the content loading panel (downloads) [I].
+    if (cls == "NetworkBusyPanel") return std::make_unique<QuietPanelObj>(ui, name, cls, std::set<std::string>{"set_busy"});
+    if (cls == "ContentLoadingPanel") return std::make_unique<QuietPanelObj>(ui, name, cls, std::set<std::string>{"allowed_to_show"});
     if (cls == "CharProfilePanel") return std::make_unique<CharProfilePanelObj>(ui, name, cls);
     if (cls == "BandProfilePanel") return std::make_unique<BandProfilePanelObj>(ui, name, cls);
     if (cls == "BandLineupPanel") return std::make_unique<BandLineupPanelObj>(ui, name, cls);
@@ -3282,6 +4486,15 @@ std::vector<std::string> rbCategoryOutfits(UiManager& ui, const std::string& gen
     for (const auto& [o, n] : entries(c ? c->find("outfits") : nullptr)) v.push_back(o);
     return v;
 }
+
+int rbProfileBands() {
+    if (!gMeta) return 0;
+    gMeta->ensure();
+    int n = 0;
+    for (const RbBandObj* b : gMeta->bands) n += b->d.finalized ? 1 : 0;
+    return n;
+}
+int rbProfileChars() { return gMeta ? int(gMeta->chars.size()) : 0; }
 
 RbTourUnlocks rbTourUnlocks() {
     RbTourUnlocks u;
@@ -3336,7 +4549,12 @@ void installRbMeta(UiManager& ui, Interp& in, std::vector<std::unique_ptr<Script
         const DataNode* boot = ui.bootTree();
         if (!boot) return;
         m.loaded = true;
-        if (const DataNode* tour = boot->find("tour")) {
+        const DataNode* tour = boot->find("tour");
+        if (const DataNode* world = tour ? tour->find("world") : nullptr; world && world->find("towns")) {
+            m.loadRb2(tour, world);
+            tour = nullptr;
+        }
+        if (tour) {
             m.data.solo = tour->find("solo"), m.data.band = tour->find("band");
             if (const DataNode* h = tour->find("default_hometown")) m.data.hometown = text(h);
             if (const DataNode* mo = tour->find("default_money")) m.data.money = num(mo);
@@ -3672,6 +4890,29 @@ void installRbMeta(UiManager& ui, Interp& in, std::vector<std::unique_ptr<Script
             }
         }
         const std::string award = text(e->node->find("award_item"));
+        // C26: Rock Band 2's rows (tour_world_event_panel, the original's
+        // first gig guide: "Eye of the Tiger / Survivor", no NEW on a new
+        // band's first list, the locked "Simple Mystery Setlist" greyed):
+        // songs.lbl a one-song gig's artist, else "%i Song Set"; NEW only
+        // on the gigs a gig just unlocked (kTourNew 3) [C data: the list
+        // type's labels; reference captures: the texts].
+        if (m.data.rb2) {
+            if (played == b->d.stars.end() && status != 0 && b->d.newEvents.count(e->key())) r.texts["new.lbl"] = m.localizeOr("tour_new");
+            if (status != 0 && played == b->d.stars.end() && !award.empty())
+                if (const DataNode* items = band ? band->find("items") : nullptr)
+                    if (const DataNode* it = items->find(award)) r.texts["item.lbl"] = text(it->find("icon"));
+            if (n < 2) {
+                const std::vector<std::string> set = m.eventSongs(*e, true, "band");
+                if (!set.empty() && set[0] != "any")
+                    for (const SongInfo& si : m.ui().host().songs())
+                        if (si.id == set[0]) r.texts["songs.lbl"] = si.artist;
+            } else {
+                char buf[96];
+                std::snprintf(buf, sizeof buf, m.localizeOr("tour_song_set").c_str(), n);
+                r.texts["songs.lbl"] = buf;
+            }
+            return;
+        }
         if (status == 2) {
             if (award.empty()) r.texts["new.lbl"] = m.localizeOr("tour_new");
             else if (const DataNode* items = band ? band->find("items") : nullptr)
@@ -3685,6 +4926,13 @@ void installRbMeta(UiManager& ui, Interp& in, std::vector<std::unique_ptr<Script
             std::snprintf(buf, sizeof buf, m.localizeOr("tour_song_set").c_str(), n);
             r.texts["songs.lbl"] = buf;
         }
+    };
+    // C26: a locked RB2 gig is greyed (the original's "Simple Mystery Setlist", fame (world 3)).
+    m.bandEvents->enabled = [&m](const std::string& s) {
+        if (!m.data.rb2) return true;
+        RbBandObj* b = m.bandPerf();
+        const std::optional<TourEvent> e = b ? m.bandEvent(*b, s) : std::nullopt;
+        return !e || m.bandStatus(*b, *e) != 0;
     };
     m.venues = list("tour_venue_provider");
     m.venues->build = [&m] {
@@ -3720,6 +4968,12 @@ void installRbMeta(UiManager& ui, Interp& in, std::vector<std::unique_ptr<Script
             const DataNode* reg = n->find("region");
             if (m.data.bwtLegacy || (reg && reg->children.size() > 2)) v.push_back(t);
         }
+        // C26: Rock Band 2's towns (config/tour_world.dta (towns (<town>
+        // (continent us|europe|none) ...))) [C data]: the ones on a
+        // continent [I: which towns RB2 offers].
+        if (m.data.rb2)
+            for (const BandTown& t : m.data.world)
+                if (!t.region1.empty() && t.region1 != "none") v.push_back(t.name);
         static const bool legacy = SDL_getenv("GD08_HOMETOWN_LEGACY") != nullptr;
         if (!legacy && !m.data.bwtLegacy)
             std::stable_sort(v.begin(), v.end(), [&m](const std::string& a, const std::string& b) { return m.localizeOr(a) < m.localizeOr(b); });
@@ -3839,9 +5093,45 @@ void installRbMeta(UiManager& ui, Interp& in, std::vector<std::unique_ptr<Script
     m.bandList = list("rb_band_provider");
     m.bandList->build = [&m] {
         std::vector<std::string> v;
+        // C26: Rock Band 2's SELECT YOUR BAND (list_band_chooser.milo):
+        // "(START A BAND)" first, then the profile's heading ("<gamertag>'s
+        // Bands") over its bands [C data: the original's rows].
+        if (m.data.rb2) {
+            v.push_back("create_new");
+            v.push_back("profile_header");
+            for (RbBandObj* b : m.bands) v.push_back(b->name());
+            return v;
+        }
         for (RbBandObj* b : m.bands) v.push_back(b->name());
         v.push_back("create_new");
         return v;
+    };
+    m.bandList->enabled = [&m](const std::string& s) { return !m.data.rb2 || s != "profile_header"; };
+    m.bandList->texts = [&m](const std::string& s, gfx::UiView::ListRow& r) {
+        if (!m.data.rb2) return;
+        r.texts.erase("list.lbl"), r.texts.erase("name.lbl");
+        if (s == "create_new") {
+            r.texts["start.lbl"] = m.localizeOr("band_chooser_create");
+            r.texts["start_desc.lbl"] = m.localizeOr("band_chooser_create_desc");
+            return;
+        }
+        if (s == "profile_header") {
+            char buf[128];
+            std::snprintf(buf, sizeof buf, m.localizeOr("band_chooser_profile_header").c_str(), rbGamertag().c_str());
+            r.texts["gamertag.lbl"] = buf;
+            r.texts["padnum.lbl"] = "1";
+            r.texts["instrument.lbl"] = "G";
+            return;
+        }
+        for (RbBandObj* b : m.bands)
+            if (b->name() == s) {
+                r.texts["name.lbl"] = b->d.name;
+                long sc = 0;
+                for (const auto& [k, v] : b->d.scores) sc += v;
+                char buf[96];
+                std::snprintf(buf, sizeof buf, "%s %s", fmtThousands(int(sc)).c_str(), m.localizeOr("band_chooser_career_score").c_str());
+                r.texts["owner_name.lbl"] = buf;
+            }
     };
     m.bandList->label = [&m](const std::string& s) {
         if (s == "create_new") return m.localizeOr("char_provider_create_new");
@@ -3859,6 +5149,25 @@ void installRbMeta(UiManager& ui, Interp& in, std::vector<std::unique_ptr<Script
             return r = o ? Value::obj(o) : Value::integer(0), true;
         }
         if (msg == "is_local" || msg == "is_band_local") return r = Value::integer(1), true;
+        if (m.data.rb2) {
+            const std::string sym = l.symbol(iArg(a, 0));
+            const bool band = sym != "create_new" && sym != "profile_header" && !sym.empty();
+            if (msg == "is_pos_band") return r = Value::integer(band ? 1 : 0), true;
+            if (msg == "is_pos_sign_in_instruction") return r = Value::integer(0), true;
+            // The band last played, else (START A BAND) [I].
+            if (msg == "get_default_pos") {
+                int pos = 0;
+                for (size_t i = 0; i < l.data.size(); ++i)
+                    if (l.data[i] == m.lastBandId) pos = int(i);
+                return r = Value::integer(pos), true;
+            }
+            if (msg == "set_default_band_pos") return m.lastBandId = sym, true;
+            if (msg == "get_band_data") {
+                ScriptObject* o = band ? in2.findObject(sym) : nullptr;
+                return r = o ? Value::obj(o) : Value::integer(0), true;
+            }
+            if (msg == "show_gamercard" || msg == "select_remote_band") return true;
+        }
         return false;
     };
     // The Xbox autosave (ui/saveload_xbox.dta xbox_autosave_start <type>
@@ -3927,6 +5236,34 @@ void installRbMeta(UiManager& ui, Interp& in, std::vector<std::unique_ptr<Script
         return to.empty() ? std::string("qp_selsong_screen") : to;
     };
     in.addBuiltin("get_band_provider", [&m](Interp&, const DataNode&) { return Value::obj(m.bandList); });
+    // C26: Rock Band 2's user_provider (tour_band_owner_panel, ui/tour/
+    // tour_band_sel.dta: kGameBUPS_LocalBandOwners; mm_choose_char_owner):
+    // the signed-in users who can own a band (a character), one per joined
+    // local player - the port's one profile, player 1 - each row its
+    // gamertag and its bands (characters) out of max_bands (max_characters)
+    // (list_gamertag_owner_chooser.milo name / pad / count / max) [C data:
+    // the original's "0/24 Tester"; I: the one profile].
+    {
+        RbList* up = list("user_provider");
+        static int upState = 1;
+        up->build = [] { return std::vector<std::string>{"user0"}; };
+        up->label = [](const std::string&) { return rbGamertag(); };
+        up->texts = [&m](const std::string&, gfx::UiView::ListRow& r) {
+            r.texts.erase("list.lbl");
+            r.texts["name.lbl"] = rbGamertag();
+            r.texts["pad.lbl"] = "1";
+            const DataNode* pm = m.ui().bootTree() ? m.ui().bootTree()->find("profile_mgr") : nullptr;
+            r.texts["count.lbl"] = std::to_string(upState == 1 ? rbProfileBands() : rbProfileChars());
+            r.texts["max.lbl"] = std::to_string(num(pm ? pm->find(upState == 1 ? "max_bands" : "max_characters") : nullptr, 1, 24));
+        };
+        up->extra = [up](Interp& in2, const std::string& msg, std::vector<Value>& a, Value& r) {
+            if (msg == "set_state") return upState = iArg(a, 0, 1), up->refresh(), true;
+            if (msg == "first_active") return r = Value::integer(0), true;
+            if (msg == "get_user") return r = in2.send("user_mgr", "get_band_user", {Value::integer(0)}), true;
+            if (msg == "num_users") return r = Value::integer(1), true;
+            return false;
+        };
+    }
     // The options' character / band data lists (ui/options.dta): the
     // profile's characters and bands; deleting one removes it from the save.
     RbList* charData = list("char_data_provider");

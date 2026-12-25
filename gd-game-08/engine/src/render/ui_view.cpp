@@ -12,6 +12,7 @@
 #include "data/bytes.h"
 #include "data/game_data.h"
 #include "render/draw_order.h"
+#include "render/particles.h"
 #include "render/rb_prop_anim.h"
 #include "render/ui_cloth.h"
 #include "scene/bitmap.h"
@@ -169,14 +170,66 @@ bool UiView::drawRenderDir3d(MaterialRenderer& r) {
     dev.currentViewport(vx, vy, vw, vh);
     const LightEnv screenEnv = r.lightEnv();
     const size_t firstHit = hits_.size();
+    texRenderedObjs_.clear();
     for (const auto& o : outer.objects) {
         if (o->cls != "TexRenderer") continue;
         const scene::Directory* panel = nullptr;
         const scene::Tex* out = nullptr;
+        const scene::Cam* groupCam = nullptr;
+        const scene::Object* group = nullptr;
         for (const std::string& n : recordNames(o->record)) {
             if (const scene::Tex* t = outer.find<scene::Tex>(n)) out = t;
             for (const auto& [owner, sub] : outer.subdirs)
                 if (sub && (sub->name == n || owner == n)) panel = sub.get();
+            if (const scene::Object* x = outer.find(n); x && !x->as<scene::Tex>()) {
+                if (const auto* c = x->as<scene::Cam>()) groupCam = groupCam ? groupCam : c;
+                else if (!group && !x->as<scene::DirObj>()) group = x;
+            }
+        }
+        // C26: a TexRenderer of the RenderDir's own objects (RB2's rocker
+        // maker, charcreator_gender.milo / charcreator_maker.milo:
+        // TexRenderer.rndtex draws draw.grp through Cam.cam into
+        // cloth_texture.tex, which the swaying popup_bg.mesh shows) [C data]:
+        // the group drawn into its texture, not in the RenderDir's own pass.
+        if (!panel && group && groupCam && out && out->width > 0 && out->height > 0) {
+            TargetId& t = rdTargets_[o.get()];
+            if (!t.id) {
+                std::string error;
+                t = dev.createTarget(TargetDesc{out->width, out->height, true, TargetFormat::RGBA8}, error);
+                if (!t.id) continue;
+            }
+            texRenderedObjs_.insert(group);
+            if (SDL_getenv("GD08_CLOTHLOG") && cloth_ && cloth_->polls() % 60 == 1)
+                SDL_Log("texrenderer %s: %s (showing %d) through %s into %s %dx%d", o->name.c_str(), group->name.c_str(), pose_.showing(group) ? 1 : 0, groupCam->name.c_str(),
+                        out->name.c_str(), out->width, out->height);
+            dev.setTarget(t);
+            dev.setViewport(0, 0, out->width, out->height);
+            const float clear[4] = {0, 0, 0, 0};
+            dev.clear(clear, true);
+            Camera ic = defaultCamera();
+            ic.world = toMat4(pose_.world(groupCam));
+            ic.yFov = groupCam->yFov, ic.nearPlane = groupCam->nearPlane, ic.farPlane = groupCam->farPlane;
+            ic.aspect = float(out->width) / float(out->height);
+            r.setFrame(ic, screenEnv, out->width, out->height);
+            viewProj_ = ic.viewProj(false);
+            r.forceAlphaWrite = true;
+            // The group the milo hides (draw.grp: showing off, so that only
+            // the texture shows it) draws into the texture [I: RB's
+            // TexRenderer draws its target whatever its showing].
+            const bool wasShowing = pose_.showing(group);
+            pose_.setShowing(group, true);
+            drawingInto_ = group;
+            drawObject(r, *group, 0);
+            drawingInto_ = nullptr;
+            pose_.setShowing(group, wasShowing);
+            r.forceAlphaWrite = false;
+            for (const auto& m : outer.objects)
+                if (auto* mat = m->as<scene::Mat>(); mat && mat->diffuseTex == out->name) {
+                    ScenePose::MatState& st = pose_.matState(mat);
+                    st.texId = dev.targetTexture(t);
+                    st.flipV = true;
+                }
+            continue;
         }
         if (!panel || !out || out->width <= 0 || out->height <= 0) continue;
         texRendered_.insert(panel);
@@ -252,6 +305,23 @@ void UiView::drawPanelTexRenderers(MaterialRenderer& r) {
     texRenderedObjs_.clear();
     if (!milo_ || milo_->root().cls == "RenderDir") return;
     const scene::Directory& root = milo_->root();
+    // C26: a PanelDir's cloth (tour_band_sel.milo, tour_name_band.milo:
+    // CharHair over popup_bg.mesh's bones) [C data] sways as a RenderDir's
+    // does (drawRenderDir3d); unskinned, its bones' bind pose filled the screen.
+    // A cloth panel: a CharHair, a TexRenderer and the cloth's bones (bone_01.mesh ...).
+    bool clothPanel = false, hair = false, texRnd = false;
+    for (const auto& o : root.objects) hair = hair || o->cls == "CharHair", texRnd = texRnd || o->cls == "TexRenderer";
+    clothPanel = hair && texRnd && root.find("bone_01.mesh");
+    if (!clothChecked_) {
+        clothChecked_ = true;
+        if (clothPanel) cloth_ = UiCloth::make(root, cache_.device());
+    }
+    if (cloth_) {
+        const double now = double(SDL_GetTicksNS()) / 1e6;
+        const double dt = clothLastMs_ < 0 ? 0 : std::clamp(now - clothLastMs_, 0.0, 100.0);
+        clothLastMs_ = now;
+        cloth_->poll(pose_, dt / 1000.0);
+    }
     // RB2's UIPicture (rev 1: tex_file, then the panel's mesh that shows it,
     // before the UIComponent [C data: song_select_details.milo's
     // album_art.pic, "image/blank_album_art_keep.png", "album.mesh"]): the
@@ -324,8 +394,12 @@ void UiView::drawPanelTexRenderers(MaterialRenderer& r) {
     const Mat4 savedVp = viewProj_;
     const size_t firstHit = hits_.size(), firstProbe = textProbes_.size();
     std::vector<Hit> mapped;
+    // C26: a cloth panel's TexRenderer group (tour_band_sel.milo's
+    // tour_band_sel.grp, tour_name_band.milo's tour_name_band.grp: the milo
+    // hides it, so that only the cloth's texture shows it) [C data] draws
+    // into its texture whatever its showing [I: RB's TexRenderer].
     for (const Job& j : jobs) {
-        if (!pose_.showing(j.what) && !j.what->as<scene::DirObj>()) continue;
+        if (!pose_.showing(j.what) && !j.what->as<scene::DirObj>() && !(clothPanel && j.what->as<scene::Group>())) continue;
         // A hidden player slot (setScopeShowing): no texture, its meshes hidden.
         const bool hidden = hiddenScopes_.count(j.what->name) > 0;
         for (const auto& m : root.objects)
@@ -354,7 +428,10 @@ void UiView::drawPanelTexRenderers(MaterialRenderer& r) {
         viewProj_ = ic.viewProj(false);
         r.forceAlphaWrite = true;
         drawingInto_ = j.what;
+        const bool wasShowing = pose_.showing(j.what);
+        if (clothPanel) pose_.setShowing(j.what, true);
         drawObject(r, *j.what, 0);
+        if (clothPanel) pose_.setShowing(j.what, wasShowing);
         drawingInto_ = nullptr;
         r.forceAlphaWrite = false;
         // The materials showing the texture: their own diffuse_tex, or one a
@@ -408,7 +485,12 @@ void UiView::drawPanelTexRenderers(MaterialRenderer& r) {
     // What drew into a texture is no screen text; its clicks where it shows.
     hits_.resize(firstHit);
     hits_.insert(hits_.end(), mapped.begin(), mapped.end());
-    textProbes_.resize(firstProbe);
+    // C26: a cloth panel's texts (its whole content) stay probed, as a
+    // RenderDir's banner's do (indirect: into a texture).
+    if (clothPanel)
+        for (size_t i = firstProbe; i < textProbes_.size(); ++i) textProbes_[i].indirect = true;
+    else
+        textProbes_.resize(firstProbe);
 }
 
 void UiView::drawRoots(MaterialRenderer& r, const scene::Directory& root) {
@@ -556,6 +638,8 @@ void UiView::load(const std::string& path) {
     keyed_.clear();
     subdirs_ = linkSubdirs(*milo_, 0);
     texMovies_.clear(), texMoviesScanned_ = false;
+    movies_.clear(), moviesScanned_ = false;
+    particles_.clear();
     // The panel has entered: its ui_enter triggers' animations at their end.
     for (const Trigger& t : triggers("ui_enter")) pose_.setFrame(t.anim, t.endFrame);
 }
@@ -566,8 +650,24 @@ std::vector<UiView::Trigger> UiView::triggers(const std::string& event) const {
     std::vector<scene::Milo*> all{milo_};
     all.insert(all.end(), subdirs_.begin(), subdirs_.end());
     for (scene::Milo* m : all)
-        for (scene::UITrigger* t : m->root().all<scene::UITrigger>()) {
-            if (t->event != event || t->anim.empty()) continue;
+        for (scene::UITrigger* t : m->root().all<scene::UITrigger>())
+            if (t->event == event && !t->anim.empty()) appendTrigger(*t, out);
+    return out;
+}
+
+// C27: one UITrigger's anims, by name (EventTrigger trigger from a script:
+// fx_panel.dta's choose_movie, {$movie trigger}) [C data].
+std::vector<UiView::Trigger> UiView::triggersOf(const std::string& name) const {
+    std::vector<Trigger> out;
+    if (const scene::Object* o = find(name))
+        if (const auto* t = o->as<scene::UITrigger>()) appendTrigger(*t, out);
+    return out;
+}
+
+void UiView::appendTrigger(const scene::UITrigger& tr0, std::vector<Trigger>& out) const {
+    const scene::UITrigger* t = &tr0;
+    {
+        {
             // Every anim of the trigger (dialog.milo's popup.trg: the panel's
             // popup.tnm, then popup_text.tnm and four fades), to its range's
             // end when it has one [C data].
@@ -580,7 +680,7 @@ std::vector<UiView::Trigger> UiView::triggers(const std::string& event) const {
                     tr.blockSeconds = t->blockTransition ? tr.endFrame / 30.0f : 0;
                     out.push_back(tr);
                 }
-                continue;
+                return;
             }
             float block = 0;
             if (t->blockTransition)
@@ -640,12 +740,16 @@ std::vector<UiView::Trigger> UiView::triggers(const std::string& event) const {
                 out.push_back(tr);
             }
         }
-    return out;
+    }
 }
 
 scene::Object* UiView::find(const std::string& name) const {
     if (!milo_ || name.empty()) return nullptr;
     if (scene::Object* o = milo_->find(name)) return o;
+    // A scoped key ("slot1/top.tnm", gfx::UiView::scopedKey): the object of
+    // that inline directory (RB2's lobby slots animate their own top.tnm; C26).
+    if (const size_t slash = name.find('/'); slash != std::string::npos && slash > 0)
+        if (scene::Object* o = findIn(name.substr(0, slash), name.substr(slash + 1))) return o;
     for (scene::Milo* m : subdirs_)
         if (scene::Object* o = m->find(name)) return o;
     return nullptr;
@@ -1068,6 +1172,65 @@ void UiView::applyTexMovies() {
     }
 }
 
+void UiView::applyMovies() {
+    if (!milo_) return;
+    if (!moviesScanned_) {
+        moviesScanned_ = true;
+        static const bool off = SDL_getenv("GD08_FXMOVIES_OFF") != nullptr;  // C27: GD08_FXMOVIES_OFF=1, as before
+        std::vector<const scene::Object*> movies;
+        std::vector<const scene::Mat*> mats;
+        const auto collect = [&](scene::Object& o) {
+            if (o.cls == "Movie") movies.push_back(&o);
+            else if (const auto* m = o.as<scene::Mat>()) mats.push_back(m);
+        };
+        milo_->root().forEach(collect);
+        for (scene::Milo* m : subdirs_) m->root().forEach(collect);
+        for (const scene::Object* o : off ? std::vector<const scene::Object*>{} : movies) {
+            std::string file, tex;
+            for (const std::string& n : recordNames(o->record)) {
+                const auto ends = [&](const char* x) { const size_t k = std::strlen(x); return n.size() > k && n.compare(n.size() - k, k, x) == 0; };
+                if (file.empty() && ends(".xbv")) file = n;
+                else if (tex.empty() && ends(".tex")) tex = n;
+            }
+            if (file.empty() || tex.empty()) continue;
+            MovieUse u;
+            u.name = o->name;
+            for (const scene::Mat* m : mats)
+                if (m->diffuseTex == tex) u.mats.push_back(m);
+            if (u.mats.empty()) continue;
+            const std::string path = scene::findMiloRelative(data_, milo_->path(), file);
+            try {
+                const Bytes b = data_.read(path);
+                if (b.size() < 32) throw std::runtime_error("short");
+                const auto u32 = [&](size_t at) { return uint32_t(b[at]) | uint32_t(b[at + 1]) << 8 | uint32_t(b[at + 2]) << 16 | uint32_t(b[at + 3]) << 24; };
+                const int w = int(u32(0)), h = int(u32(4));
+                const uint32_t n = u32(8), fs = u32(12);
+                if (w <= 0 || h <= 0 || n == 0 || fs != uint32_t(w * h / 2) || b.size() < size_t(n) * fs) throw std::runtime_error("not a DXT1 xbv");
+                const size_t base = b.size() - size_t(n) * fs;
+                for (uint32_t f = 0; f < n; ++f) {
+                    auto t = std::make_unique<scene::Tex>();
+                    t->name = t->file = file + "#" + std::to_string(f);
+                    t->width = w, t->height = h, t->bpp = 4;
+                    t->bitmap.width = w, t->bitmap.height = h, t->bitmap.bpp = 4;
+                    t->bitmap.format = scene::Bitmap::Format::DXT1;
+                    t->bitmap.data.assign(b.begin() + std::ptrdiff_t(base + size_t(f) * fs), b.begin() + std::ptrdiff_t(base + size_t(f + 1) * fs));
+                    t->bitmap.levels.push_back({w, h, 0, fs});
+                    t->decoded = true;
+                    u.frames.push_back(std::move(t));
+                }
+            } catch (const std::exception& e) {
+                problem(path + ": " + e.what());
+                continue;
+            }
+            movies_.push_back(std::move(u));
+        }
+    }
+    for (const MovieUse& u : movies_) {
+        const int f = std::clamp(int(frame(u.name)), 0, int(u.frames.size()) - 1);
+        for (const scene::Mat* m : u.mats) pose_.matState(m).tex = u.frames[size_t(f)].get();
+    }
+}
+
 void UiView::draw(MaterialRenderer& r) {
     textsDrawn_ = meshesDrawn_ = 0;
     masks_.clear();
@@ -1075,6 +1238,7 @@ void UiView::draw(MaterialRenderer& r) {
     textProbes_.clear();
     if (!milo_) return;
     applyTexMovies();
+    applyMovies();
     viewProj_ = camera().viewProj(false);
     // C17: a panel drawn through a CamShot (RB2's main menu: camshot_<item>
     // moves quickplay.cam) carries what hangs from its Cam with it: main.milo's
@@ -1323,6 +1487,7 @@ void UiView::drawObject(MaterialRenderer& r, const scene::Object& o, int depth) 
         if (env) r.setLightEnv(saved);
         return;
     }
+    if (o.as<scene::ParticleSys>()) return drawParticles(r, o);
     if (const auto* m = o.as<scene::Mesh>()) {
         if (!cache_.mesh(m)) return;
         const auto mm = meshMat_.find(m->name);
@@ -1393,6 +1558,9 @@ void UiView::drawObject(MaterialRenderer& r, const scene::Object& o, int depth) 
         return drawLabel(r, *l, &l->band, l->color.data());
     }
     if (const auto* b = o.as<scene::BandButton>()) {
+        // C27: a sub-menu bar still turned away (unfolding) is not seen.
+        if (scene::Xfm turn; !enterFrames_.empty())
+            if (bool away = false; enterTurn(o, turn, away) && away) return;
         // RB's BandButton: its type's resource meshes per state (border,
         // inlay), then its text_mesh (a modelled word in the same resource,
         // e.g. button_main.milo's solo.mesh), then the label text (the
@@ -1594,8 +1762,75 @@ void UiView::drawText(MaterialRenderer& r, const scene::Text& t) {
     ++textsDrawn_;
 }
 
+// C27: a particle system of the panel (seldiff_border.milo's doves) runs
+// as the venue's do (render/particles.h): on its animation frame when
+// something sets it, else - a frame-driven system nothing animates - on
+// the clock (seconds x 30) [I: the original's doves fly from the screen's
+// first frame with no anim of theirs started; ParticleSys rev 37]. It is
+// drawn through the panel's camera in its group's light.
+// GD08_UI_PARTICLES_OFF=1: none, as before.
+void UiView::drawParticles(MaterialRenderer& r, const scene::Object& o) {
+    static const bool off = SDL_getenv("GD08_UI_PARTICLES_OFF") != nullptr;
+    const auto* ps = o.as<scene::ParticleSys>();
+    if (off || !ps) return;
+    auto& set = particles_[&o];
+    if (!set) set = std::make_unique<ParticleSet>(&o, uint32_t(particles_.size()) * 7919u);
+    const float clock = float(double(SDL_GetTicksNS()) * 1e-9 * 30.0);
+    set->sync(pose_);
+    if (!pose_.animFrame(ps)) set->setFrame(clock);
+    set->update(pose_, scene::Xfm{}, clock);
+    if (!particleRenderer_) particleRenderer_ = std::make_unique<ParticleRenderer>(cache_.device());
+    set->draw(*particleRenderer_, r, cache_, camera(), Mat4::identity(), &pose_);
+}
+
+const scene::TransAnim* UiView::enterAnim(const scene::Object& o) const {
+    if (!o.as<scene::BandButton>()) return nullptr;
+    const ::DataNode* a = styles_.typeProperty(o.cls, o.header.type, "enter_anim");
+    if (!a || a->children.size() < 2 || !a->children[1].isText()) return nullptr;
+    const scene::UiStyle style = styles_.style(o.cls, o.header.type);
+    scene::Milo* res = const_cast<UiView*>(this)->resource(style.resourceFile.empty() ? style.classResourceFile : style.resourceFile);
+    return res ? res->find<scene::TransAnim>(a->textAt(1)) : nullptr;
+}
+
+float UiView::enterAnimEnd(const scene::Object& o) const {
+    const scene::TransAnim* ta = enterAnim(o);
+    return ta ? ScenePose::endFrame(ta) : 0.0f;
+}
+
+bool UiView::enterTurn(const scene::Object& o, scene::Xfm& turn, bool& away) const {
+    const auto it = enterFrames_.find(o.name);
+    if (it == enterFrames_.end()) return false;
+    const scene::TransAnim* ta = enterAnim(o);
+    if (!ta || ta->rotKeys.empty()) return false;
+    scene::Quat q{0, 0, 0, 1};
+    if (!scene::sampleRotation(ta->rotKeys, it->second, ta->rotSlerp, q)) return false;
+    // The bone turns about its own origin: song_list_top_BONE.mesh under
+    // song_list_bot_BONE.mesh (local z -3 under Group.grp) [C data]; the
+    // button's meshes and text are drawn at the button's place, so the turn
+    // is about that point in the button's space.
+    std::array<float, 3> pivot{};
+    if (ta->dir)
+        if (const scene::Object* bone = ta->dir->resolve(ta->trans))
+            if (const scene::Trans* bt = transOf(bone); bt && !bt->parent.empty())
+                if (const scene::Object* parent = ta->dir->resolve(bt->parent); parent && transOf(parent)) pivot = transOf(parent)->local.pos;
+    scene::Xfm rot;
+    scene::quatToRot(q, rot.rot);
+    scene::Xfm to, back;
+    to.pos = {-pivot[0], -pivot[1], -pivot[2]};
+    back.pos = pivot;
+    turn = scene::compose(scene::compose(to, rot), back);
+    away = std::fabs(q[3]) < 0.7071f;  // turned more than 90 degrees: its back to the camera
+    return true;
+}
+
 scene::Xfm UiView::componentWorld(const scene::Object& o) const {
     scene::Xfm world = pose_.local(&o);
+    // C27: a sub-menu bar unfolding (its type's enter_anim) turns before its place.
+    if (!enterFrames_.empty()) {
+        scene::Xfm turn;
+        bool away = false;
+        if (enterTurn(o, turn, away)) world = scene::compose(turn, world);
+    }
     const scene::Trans* t = transOf(&o);
     if (t && !t->parent.empty() && o.dir) {
         if (const scene::Object* p = o.dir->resolve(t->parent); p && p != &o && transOf(p)) world = scene::compose(world, pose_.world(p));
@@ -2107,6 +2342,14 @@ void UiView::drawList(MaterialRenderer& r, const scene::Object& o) {
                 continue;
             }
             auto it = lr.texts.find(elements[e].name);
+            // C26: a list type with one text element of another name
+            // (rocker_maker: rocker_maker.lbl, the hometown / attitude
+            // spinners) shows the row's list.lbl there.
+            if (it == lr.texts.end()) {
+                int textElements = 0;
+                for (const auto& el : elements) textElements += el.mesh ? 0 : 1;
+                if (textElements == 1) it = lr.texts.find("list.lbl");
+            }
             if (it == lr.texts.end() || it->second.empty()) continue;
             const scene::Text* tmpl = res->find<scene::Text>(elements[e].name);
             scene::Xfm at = tmpl ? tmpl->trans.local : scene::Xfm{};

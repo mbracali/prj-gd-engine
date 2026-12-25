@@ -35,6 +35,7 @@
 
 #include <algorithm>
 #include <cmath>
+#include <map>
 #include <string>
 #include <vector>
 
@@ -52,6 +53,15 @@ namespace ui {
 namespace {
 
 constexpr float kFps = 30.0f;  // RB's k30_fps_ui menus [I: the groups' rate]
+// C27: the <item>_in.grp camera move plays faster than that in the
+// original: the logo is off the screen 0.25..0.28 s after the press and the
+// old items gone by ~0.24 s (main_options_back, a at 3900 ms; at 30 frames
+// a second ours took 0.88 s) [I: measured; the MainPanel code is not read]:
+// 48 frames a second matches those within a frame. GD08_MAINCAM_RATE_LEGACY=1: 30.
+float camFps() {
+    static const float f = SDL_getenv("GD08_MAINCAM_RATE_LEGACY") ? kFps : 1.6f * kFps;
+    return f;
+}
 
 // The main item a main_panel button frames [I: by name, see above].
 std::string itemOf(const std::string& button) {
@@ -136,16 +146,30 @@ public:
         bool subFocus = false, subUp = false;
         for (ScriptObject* o : ui.madeObjects())
             if (auto* p = dynamic_cast<PanelObj*>(o); p && p != this && p->sharedOwner == this) {
-                view->setShowing(p->name() + ".grp", p->up);
-                subFocus = subFocus || (p == fp && p->up);
-                subUp = subUp || p->up;
+                // C27: a sub-panel leaving (its screen fading out through the
+                // fx panel: SOLO QUICKPLAY -> the song list) stays drawn until
+                // the switch, as the original's (its bars under the flash).
+                const bool up = p->up || ui.exitingEarly(p);
+                view->setShowing(p->name() + ".grp", up);
+                subFocus = subFocus || (p == fp && up);
+                subUp = subUp || up;
+                unfold(*p);
             }
         // An open sub-menu's bars stand over the main items below its own:
         // those main buttons hide while it is up, the opened item stays [I].
         const std::string opened = stack_.empty() ? std::string() : stack_.front();
+        // C27: the main items stay while the camera pushes in and go as the
+        // bars unfold over them (the original: still under the header ~0.35 s
+        // after the press, gone by ~0.6 s) [I: measured].
+        bool covered = subUp;
+        if (subUp && !SDL_getenv("GD08_UNFOLD_LEGACY")) {
+            covered = false;
+            for (const auto& [sp, t0] : unfoldStart_) covered = covered || ui.nowMs() - t0 >= kUnfoldDelayMs + kUnfoldStaggerMs;
+            if (unfoldStart_.empty()) covered = true;  // a sub-panel leaving (exitingEarly): as it was
+        }
         if (const auto* g = view->find(name() + ".grp") ? view->find(name() + ".grp")->as<scene::Group>() : nullptr)
             for (const std::string& b : g->objects)
-                if (view->find(b) && view->find(b)->as<scene::BandButton>()) view->setShowing(b, !subUp || b == opened);
+                if (view->find(b) && view->find(b)->as<scene::BandButton>()) view->setShowing(b, !covered || b == opened);
         // The focus the view shows (BandHighlight, the buttons' focus
         // colour): the UI's focus panel's, a sub-panel's when it holds it.
         if (subFocus) {
@@ -167,6 +191,46 @@ public:
     }
 
 private:
+    // C27: a sub-menu's bars unfold one after another as it opens: each
+    // BandButton's type enter_anim (button_submenu.milo's enter_anim.tnm,
+    // 0..34.5: the bar turns down from upside down, overshoots, settles)
+    // [C data]; when each starts and how fast it plays are measured from the
+    // original (main_options_back, a at 3900 ms: the first bar shows at
+    // +462 ms and is whole by +562, the second shows at +562 and is whole
+    // by +661: ~0.1 s apart) [I: measured, the original's BandButton enter
+    // is not read]. GD08_UNFOLD_LEGACY=1: none, as before.
+    static constexpr double kUnfoldDelayMs = 350, kUnfoldStaggerMs = 100, kUnfoldMs = 400;
+    std::map<const PanelObj*, double> unfoldStart_;
+    void unfold(PanelObj& p) {
+        static const bool legacy = SDL_getenv("GD08_UNFOLD_LEGACY") != nullptr;
+        const auto* g = view->find(p.name() + ".grp") ? view->find(p.name() + ".grp")->as<scene::Group>() : nullptr;
+        if (legacy || !g) return;
+        std::vector<std::pair<float, std::string>> bars;  // (height on the screen, button), top first
+        for (const std::string& n : g->objects)
+            if (const scene::Object* o = view->find(n); o && o->as<scene::BandButton>() && view->enterAnimEnd(*o) > 0) {
+                scene::Xfm x;
+                bars.push_back({view->worldXfm(n, x) ? -x.pos[2] : 0.0f, n});
+            }
+        if (bars.empty()) return;
+        if (!p.up) {
+            if (unfoldStart_.erase(&p))
+                for (const auto& b : bars) view->setEnterFrame(b.second, -1);
+            return;
+        }
+        const double now = ui.nowMs();
+        const double start = unfoldStart_.emplace(&p, now).first->second;
+        std::sort(bars.begin(), bars.end());
+        for (size_t k = 0; k < bars.size(); ++k) {
+            const scene::Object* o = view->find(bars[k].second);
+            const float end = view->enterAnimEnd(*o);
+            const double t = (now - start - kUnfoldDelayMs - double(k) * kUnfoldStaggerMs) / kUnfoldMs;
+            if (t >= 1) {
+                view->setEnterFrame(bars[k].second, -1);
+                continue;
+            }
+            view->setEnterFrame(bars[k].second, float(std::clamp(t, 0.0, 1.0)) * end);
+        }
+    }
     std::string group() const { return item_ + "_in.grp"; }
     // main.dta's BUTTON_DOWN_MSG swallows presses while 15 or more frames of
     // the camera move are left. C15: the move now lasts (camshot_<item>.shot,
@@ -200,7 +264,7 @@ private:
             ui.animate(this, group(), to, to, 0, kTaskUISeconds);
         } else {
             const float from = view->frame(group());
-            ui.animate(this, group(), from, to, std::fabs(to - from) / kFps, kTaskUISeconds);
+            ui.animate(this, group(), from, to, std::fabs(to - from) / camFps(), kTaskUISeconds);
         }
     }
 

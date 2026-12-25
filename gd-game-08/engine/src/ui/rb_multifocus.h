@@ -14,6 +14,17 @@ class UiManager;
 class ScreenObj;
 class PanelObj;
 
+class PlayerSlotObj;
+
+// A screen class that answers its slots' messages natively before their
+// scripts (Rock Band 2's MatchmakingScreen: the lobby's slot states are its
+// code, the (type ...) block only the callbacks) [C data: matchmaking.dta].
+class SlotScreenHooks {
+public:
+    virtual ~SlotScreenHooks() = default;
+    virtual bool slotMessage(PlayerSlotObj& slot, const std::string& msg, std::vector<Value>& args, Value& r) = 0;
+};
+
 // One player's slot on a Rock Band screen with (player_panels ...)
 // (ui/rb_multifocus.cpp).
 class PlayerSlotObj : public ScriptObject {

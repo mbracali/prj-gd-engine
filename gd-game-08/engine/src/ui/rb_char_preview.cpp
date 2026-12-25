@@ -64,7 +64,13 @@ bool RbCharPreview::set(UiManager& ui, const Look& look) {
     // GD08_SHELLCLIPS_LEGACY=1: the stand group as before.
     if (chr::ClipDriver* d = ch_->mainDriver(); d && !SDL_getenv("GD08_SHELLCLIPS_LEGACY")) {
         const std::string shellInst = inst == "vocals" ? "vocal" : inst;
-        if (chr::ClipSet* shell = clips_->get(base, "anim/" + look.gender + "_" + shellInst + "_shell.milo")) {
+        chr::ClipSet* shell = clips_->get(base, "anim/" + look.gender + "_" + shellInst + "_shell.milo");
+        // C26: Rock Band 2's shell clips (char/<gender>/anim/<inst>/shell/shell.milo) [C data: the disc].
+        if (!shell) shell = clips_->get(base, "anim/" + shellInst + "/shell/shell.milo");
+        if (shell && SDL_getenv("GD08_SHOTLOG"))
+            for (const char* gname : {"shell", "attitude", "stand", "idle", "creator"})
+                SDL_Log("char preview: shell group %s: %s", gname, shell->group(gname) ? "yes" : "no");
+        if (shell) {
             if (scene::CharClipGroup* g = shell->group("shell"); g && !g->clips.empty()) {
                 d->setClipSet(shell);
                 scene::CharClipSamples* clip = look.attitude ? shell->nextMatching(*g, look.attitude) : nullptr;

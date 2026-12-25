@@ -570,7 +570,7 @@ private:
 class MetaPerformerObj : public ScriptObject {
 public:
     explicit MetaPerformerObj(UiManager& ui) : ScriptObject("meta_performer", "MetaPerformer"), ui_(ui) {}
-    bool handleNative(Interp&, const std::string& msg, std::vector<Value>& args, Value& r) override {
+    bool handleNative(Interp& in, const std::string& msg, std::vector<Value>& args, Value& r) override {
         r = Value::integer(0);
         Setlist& sl = setlist();
         if (msg == "set_song" || msg == "set_any_song") {
@@ -587,6 +587,16 @@ public:
                 sl.playing = 0;
                 if (SDL_getenv("GD08_UILOG")) SDL_Log("ui: meta_performer set_song %s (%d in the setlist)", id.c_str(), int(sl.songs.size()));
             }
+            return true;
+        }
+        // C26: the tour gig's songs (RbBandObj confirm_event), played in order.
+        if (msg == "set_tour_songs") {
+            sl.songs.clear();
+            if (!args.empty() && args[0].type == Value::Type::Array && args[0].array)
+                for (const Value& v : *args[0].array) sl.songs.push_back(v.str());
+            sl.playing = 0, completed_ = false;
+            if (!sl.songs.empty()) ui_.session().song = sl.songs.front();
+            if (SDL_getenv("GD08_UILOG")) SDL_Log("ui: meta_performer set_tour_songs: %d songs, first %s", int(sl.songs.size()), ui_.session().song.c_str());
             return true;
         }
         if (msg == "song") return r = Value::symbol(ui_.session().song), true;
@@ -633,7 +643,10 @@ public:
         // nextsong_screen) and, once played, complete; the song just played
         // is the completed one (endgame_helpers.dta set_results heading) [I].
         if (msg == "has_sync_permission") return r = Value::integer(1), true;
-        if (msg == "complete_song") return completed_ = true, true;
+        // complete_song <stars> <score> ... (endgame_helpers.dta): the stars kept
+        // for the results after the song (completed_stars) (C26).
+        if (msg == "complete_song") return completed_ = true, completedStars_ = args.empty() ? 0 : in.evalValue(args[0]).integerValue(), true;
+        if (msg == "completed_stars") return r = Value::integer(completed_ ? completedStars_ : 0), true;
         if (msg == "is_set_complete") return r = Value::integer(completed_ ? 1 : 0), true;
         if (msg == "num_completed") return r = Value::integer(completed_ ? 1 : 0), true;
         if (msg == "completed_song") return r = Value::symbol(ui_.session().song), true;
@@ -642,13 +655,21 @@ public:
         // No part forced (seldiff.dta limit_track), no lowest difficulty [I].
         if (msg == "required_part") return r = Value::symbol(""), true;
         if (msg == "min_difficulty_select") return true;
-        if (msg == "is_winning") return r = Value::integer(1), true;
+        // is_winning (endgame_helpers.dta: {tour set win_sequence {meta_performer
+        // is_winning}}, the tour's win credits after it): the tour's gig that
+        // wins the tour (RbTourObj is_winning_event); never outside the tour
+        // (C26: a first gig won must not roll the credits) [I].
+        if (msg == "is_winning") {
+            const Value w = in.findObject("tour") ? in.send("tour", "is_winning_event", {}, false) : Value::integer(0);
+            return r = Value::integer(w.truthy() ? 1 : 0), true;
+        }
         return false;
     }
 
 private:
     UiManager& ui_;
     bool completed_ = false;
+    int completedStars_ = 0;
 };
 
 }  // namespace
@@ -674,6 +695,12 @@ void installRb2SongSelect(UiManager& ui, Interp& in, std::vector<std::unique_ptr
                 const int n = std::clamp(argInt(args, 0, 0), 0, 3);
                 return r = in.send("game", "get_player_config", {Value::integer(n)}), true;
             }
+            // C26: four users (loading.dta), a slot's user (endgame) [I].
+            if (msg == "get_max_users") return r = Value::integer(4), true;
+            if (msg == "get_user_from_slot") {
+                const Value p = in.send("gamecfg", "get_player_num_from_slot_num", {Value::integer(argInt(args, 0, 0))});
+                return r = in.send("game", "get_player_config", {Value::integer(std::clamp(p.integerValue(), 0, 3))}), true;
+            }
             // The port's local players are signed in (as platform_mgr
             // is_player_signed_in answers), offline: no online privilege
             // (main.dta main_worldtour_panel: LOCAL TOUR goes on to the band
@@ -688,7 +715,7 @@ void installRb2SongSelect(UiManager& ui, Interp& in, std::vector<std::unique_ptr
         in.registerObject(u.get());
         owned.push_back(std::move(u));
     }
-    for (const char* m : {"foreach_user"}) {
+    for (const char* m : {"foreach_user", "foreach_local_user"}) {
         in.lazyMessages.push_back(m);
         in.byNameMessages.push_back(m);
     }

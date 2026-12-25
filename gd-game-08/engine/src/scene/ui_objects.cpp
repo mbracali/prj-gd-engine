@@ -45,6 +45,7 @@ public:
     ObjectHeader header() { return readObjectHeaderAt(b_, p_); }
     void trans(Trans& t) { readTransAt(b_, p_, t); }
     void draw(Draw& d) { readDrawAt(b_, p_, d); }
+    void skipRest() { p_ = b_.size(); }
 
 private:
     void need(size_t n) const {
@@ -231,9 +232,14 @@ void readBandSwatch(Rd& r, UIList& o) {
 }
 
 // UIProxy PreLoad RB 0x8225F520 (rev 2) [C]: the UIComponent only.
+// Rock Band 2's rev 3 (practice_space.milo's creator.pxy, coop0..3.pxy)
+// [C data: the UIComponent, then fields of its own after the draw part]:
+// the UIComponent read, the rest left (C26: the practice space's
+// characters stood at the origin, the proxies' place unread).
 void readUIProxy(Rd& r, UIProxy& o) {
-    checkVersion(o.version, "UIProxy", 2, 2);
+    checkVersion(o.version, "UIProxy", 2, 3);
     component(r, o);
+    if (o.version == 3) r.skipRest();
 }
 
 // UISlider PreLoad RB 0x82265E00 (rev 1) [C]: UIComponent, vertical.

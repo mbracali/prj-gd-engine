@@ -55,5 +55,10 @@ struct RbTourUnlocks {
     std::vector<std::string> bandPlayed;
 };
 RbTourUnlocks rbTourUnlocks();
+// C26: the profile's bands and characters (Rock Band 2's profile_mgr
+// can_any_profile_own_a_new_band / get_max_bands, config/band.dta
+// (profile_mgr (max_bands 24) (max_characters 24))).
+int rbProfileBands();
+int rbProfileChars();
 
 }  // namespace ui

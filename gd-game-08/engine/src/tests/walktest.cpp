@@ -372,6 +372,172 @@ WalkDriver::WalkDriver(const std::string& scenario) : scenario_(scenario) {
         expect_ = {"splash_screen", "first_time_autoload_screen", "main_screen", "gamepads_screen", "main_screen", "options_screen",
                    "enhanced_options_screen", "options_screen", "main_screen", "main_quickplay_screen", "song_select_screen",
                    "custom_songs_screen", "song_select_screen", "qp_seldiff_screen"};
+    } else if (scenario == "rb_tour_probe") {
+        // C26 exploration: TOUR -> LOCAL TOUR with real keys, a shot after each press.
+        // GD08_PROBE_KEYS: the keys after LOCAL TOUR ("r" Enter, "e" Escape,
+        // "u"/"d"/"l"/"x" arrows, "s" the Start key (Enter's twin: space? no: the 's' key), "w" a 3 s wait).
+        at("splash_screen", 30000);
+        key(SDLK_RETURN);
+        at("main_screen");
+        wait(800);
+        key(SDLK_DOWN), check("focus_is tour.btn");
+        key(SDLK_RETURN);
+        wait(2500), check("tshot:tour_0"), check("print_focus");
+        const char* pk = SDL_getenv("GD08_PROBE_KEYS");
+        const std::string keys = pk ? pk : "rrrrr";
+        int n = 0;
+        for (char c : keys) {
+            if (c == 'w') { wait(3000); continue; }
+            if (c == 'W') { wait(30000); continue; }
+            if (c == 'b') { check("counter:band_members:4"); continue; }
+            const SDL_Keycode k = c == 'r' ? SDLK_RETURN : c == 'e' ? SDLK_ESCAPE : c == 'u' ? SDLK_UP : c == 'd' ? SDLK_DOWN : c == 'l' ? SDLK_LEFT
+                                  : c == 'x' ? SDLK_RIGHT : c == 's' ? SDLK_S : SDLK_RETURN;
+            key(k);
+            wait(2500);
+            const std::string tag = "tshot:tour_" + std::to_string(++n);
+            static std::vector<std::string> tags;
+            tags.push_back(tag);
+            check(tags.back().c_str()), check("print_focus");
+        }
+    } else if (scenario == "rb_tour_first_gig" || scenario == "rb_tour_first_gig_restart") {
+        // C26: Rock Band 2's tour from a new save to the first gig and back,
+        // with real keys (Enter / arrows / Escape), as the reference capture
+        // (xref round5/tour): TOUR > LOCAL TOUR > SELECT YOUR BAND (START A
+        // BAND) > band owner > lobby (join, CHOOSE CHARACTER [Create New]) >
+        // gender > ROCKER MAKER (the name the keyboard offers) > create > the
+        // lobby (PRESS START) > band name / hometown > ACCEPT > the band hub
+        // (START TOUR) > the first gig hint > the gig guide (Charles Pub's
+        // four songs, the mystery setlist locked) > part / EXPERT > the gig
+        // with the band (four members on stage) played whole on autoplay >
+        // results > GIG COMPLETED ($25, 98 fans, the city shirt, 2 new
+        // gigs) > the first-song hint > the gig guide (the mystery setlist
+        // NEW) > the hub (CONTINUE TOUR). _restart: the save of a run of
+        // rb_tour_first_gig (same XDG_DATA_HOME): the band is listed and its
+        // hub says CONTINUE TOUR.
+        const bool restart = scenario == "rb_tour_first_gig_restart";
+        // GD08_TOUR_SHORT=1 (development): the song ends at 30 s, the results'
+        // numbers are not the original's (fewer stars).
+        const bool shortSong = SDL_getenv("GD08_TOUR_SHORT") != nullptr;
+        if (shortSong) endMs_ = 30000;
+        at("splash_screen", 30000);
+        key(SDLK_RETURN);
+        at("main_screen");
+        wait(800);
+        key(SDLK_DOWN), check("focus_is tour.btn");
+        key(SDLK_RETURN);
+        at("main_tour_screen");
+        key(SDLK_RETURN);  // LOCAL TOUR
+        at("tour_band_sel_screen");
+        wait(1500);
+        if (restart) {
+            check("rb_drew:SELECT YOUR BAND|[Start a Band]|Player 1's Bands");
+            check("tshot:tour_r_band_sel");  // the focus on the band (the default band)
+            key(SDLK_RETURN);
+            check("rb_to_screen:tour_hub_screen", 60000);
+            wait(1500);
+            check("tshot:tour_r_hub");
+            check("rb_drew:CONTINUE TOUR");
+            check("rb_eval_is:{{tour band} money}=125");
+            check("rb_eval_is:{{tour band} fans}=98");
+        } else {
+        check("rb_drew:SELECT YOUR BAND|[Start a Band]|Start a band and rock the world!|Player 1's Bands");
+        check("tshot:tour_05_band_sel");
+        key(SDLK_RETURN);  // (START A BAND)
+        at("tour_band_choose_owner_screen");
+        check("rb_drew:Player 1");
+        key(SDLK_RETURN);  // the profile
+        at("matchmaking_screen");
+        wait(1500);
+        check("tshot:tour_07_lobby");
+        key(SDLK_RETURN);  // join
+        wait(2000);
+        check("rb_drew:CHOOSE CHARACTER|Create New");
+        check("tshot:tour_08_join");
+        key(SDLK_RETURN);  // [Create New]
+        at("charcreator_gender_screen");
+        wait(1500);
+        check("tshot:tour_09_gender");
+        key(SDLK_RETURN);  // MALE
+        at("charcreator_maker_screen");
+        wait(2500);
+        check("rb_drew:HOMETOWN|Boston");
+        check("tshot:tour_10_maker");
+        key(SDLK_RETURN);  // NAME: the keyboard's offered name
+        wait(2500);
+        for (int i = 0; i < 5; ++i) key(SDLK_DOWN), wait(400);  // CREATE
+        key(SDLK_RETURN);
+        at("charcreator_confirm_screen");
+        key(SDLK_RETURN);  // YES
+        at("matchmaking_screen");
+        wait(3000);
+        check("rb_drew:PRESS");
+        check("tshot:tour_15_lobby_ready");
+        key(SDLK_RETURN);  // start
+        at("tour_band_create_screen");
+        wait(2500);
+        check("rb_drew:BAND NAME|HOMETOWN|Boston|ACCEPT|CANCEL");
+        check("tshot:tour_16_band_create");
+        key(SDLK_RETURN);  // BAND NAME: the keyboard's offered name
+        wait(2500);
+        key(SDLK_DOWN), wait(400), key(SDLK_DOWN), wait(400);  // ACCEPT
+        key(SDLK_RETURN);
+        at("tour_hub_screen", 30000);
+        wait(1500);
+        check("rb_drew:START TOUR|PLAY CHALLENGE|BATTLE OF THE BANDS|ROCK SHOP|BAND PROFILE|LEADERBOARDS");
+        check("tshot:tour_19_hub");
+        key(SDLK_RETURN);  // START TOUR
+        at("tour_world_welcome_screen", 30000);
+        wait(1000);
+        check("rb_drew:Congratulations!|Charles Pub|Pick a setlist to play!");
+        check("tshot:tour_20_welcome");
+        key(SDLK_RETURN);  // CONTINUE
+        at("tour_world_event_screen", 30000);
+        wait(2000);
+        check("rb_gig_rows:tour_event_provider:songs");
+        check("rb_drew:Eye of the Tiger|Survivor|My Own Worst Enemy|Lit|Pretend We're Dead|Float On|Modest Mouse|Simple Mystery Setlist|2 Song Set");
+        check("rb_eval_is:{{tour band} world_event_status {{tour band} find_world_event random_easy}}=0");  // the mystery setlist locked
+        check("tshot:tour_21_gig_guide");
+        key(SDLK_RETURN);  // Eye of the Tiger
+        at("tour_world_seldiff_screen", 30000);
+        wait(1500);
+        check("tshot:tour_22_seldiff");
+        key(SDLK_RETURN);  // GUITAR
+        wait(1500);
+        check("rb_drew:EYE OF THE TIGER|SURVIVOR|EASY|MEDIUM|HARD|EXPERT");
+        check("tshot:tour_23_difficulty");
+        key(SDLK_DOWN), wait(300), key(SDLK_DOWN), wait(300);  // EXPERT
+        key(SDLK_RETURN);
+        at("game_screen", 90000);
+        wait(8000);
+        check("counter:band_members:4");
+        check("tshot:tour_24_gig");
+        check("rb_to_screen:tour_world_complete_screen", 420000);  // the whole song, the results (FINISH SET)
+        wait(1500);
+        if (shortSong) {
+            check("rb_drew:GIG COMPLETED!|You earned $|A city shirt is now in your closet!");
+        } else {
+            check("rb_drew:GIG COMPLETED!|You earned $25|You gained 98 fans|A city shirt is now in your closet!|New gigs available: 2");
+            check("rb_eval_is:{{tour band} money}=125");  // (default_money 100) + 5 stars x $5
+            check("rb_eval_is:{{tour band} fans}=98");
+        }
+        check("rb_eval:{{beatmatch main_performer} star_rating}");
+        check("rb_eval:{{tour event} total_stars}");
+        check("tshot:tour_26_complete");
+        key(SDLK_RETURN);  // RETURN TO GIG GUIDE
+        check("rb_to_screen:tour_world_firstgig_screen", 30000);
+        wait(1000);
+        check("tshot:tour_27_first_song");
+        key(SDLK_RETURN);
+        at("tour_world_event_screen", 30000);
+        wait(2000);
+        check(shortSong ? "rb_gig_rows:tour_event_provider:star" : "rb_gig_rows:tour_event_provider:star,new");  // the mystery setlist NEW (3 stars)
+        check("tshot:tour_28_gig_guide_after");
+        key(SDLK_ESCAPE);  // RETURN TO PRACTICE SPACE
+        at("tour_hub_screen", 30000);
+        wait(1500);
+        check("rb_drew:CONTINUE TOUR");
+        check("tshot:tour_30_hub_after");
+        }
     } else if (scenario == "rb_boot") {
         // Rock Band's boot (ui/main.dta, docs/frontend.md): the intro movie,
         // the title over the menus' background video (movie_panel,
@@ -2622,6 +2788,67 @@ WalkDriver::WalkDriver(const std::string& scenario) : scenario_(scenario) {
         at("endgame_waiting_screen", 150000);
         at("qp_endgame_screen", 20000);
         wait(1000);
+    } else if (scenario == "c27_motion") {
+        // C27: the menus' motion as frame sequences (GD08_WALK_SHOTS/<clip>/),
+        // the same presses as the original's captures (docs/spec/gd08_menu_motion.md).
+        // GD08_C27_CLIPS=a,b,...: only those clips (the others walk on unrecorded).
+        const char* only = SDL_getenv("GD08_C27_CLIPS");
+        auto rec = [&](const char* clip, int ms) {
+            if (only && ("," + std::string(only) + ",").find("," + std::string(clip) + ",") == std::string::npos) return;
+            steps_.push_back({S::Check, std::string("fseq:") + clip + ":" + std::to_string(ms), 0, 0});
+        };
+        at("splash_screen", 60000);
+        wait(1500);
+        rec("title_to_main", 6000);
+        wait(900);
+        key(SDLK_RETURN);
+        at("main_screen", 30000);
+        wait(1500);
+        rec("main_options_back", 10500);
+        wait(900);
+        for (int i = 0; i < 3; ++i) key(SDLK_DOWN), wait(820);
+        wait(500);
+        key(SDLK_RETURN);  // OPTIONS
+        wait(3800);
+        key(SDLK_DOWN);
+        wait(1800);
+        key(SDLK_ESCAPE);
+        wait(2500);
+        at("main_screen");
+        for (int i = 0; i < 3; ++i) key(SDLK_UP), wait(500);
+        wait(800);
+        rec("main_to_quickplay_to_list", 7000);
+        wait(900);
+        key(SDLK_RETURN);  // QUICKPLAY
+        wait(3000);
+        key(SDLK_RETURN);  // SOLO
+        at("song_select_screen");
+        wait(1000);
+        rec("songlist_down10_up10", 18500);
+        wait(900);
+        for (int i = 0; i < 10; ++i) key(SDLK_DOWN), wait(820);
+        wait(1500);
+        for (int i = 0; i < 10; ++i) key(SDLK_UP), wait(820);
+        wait(1000);
+        for (int i = 0; i < 3; ++i) key(SDLK_DOWN), wait(400);  // the first song
+        wait(800);
+        rec("song_part_diff_loading", 8000);
+        wait(900);
+        key(SDLK_RETURN);  // the song
+        wait(3800);
+        key(SDLK_RETURN);  // guitar
+        wait(3000);
+        rec("diff_to_loading", 5000);
+        wait(900);
+        key(SDLK_RETURN);  // the focused difficulty
+        at("game_screen", 60000);
+        wait(3000);
+        rec("pause_open_close", 7000);
+        wait(900);
+        key(SDLK_ESCAPE);  // pause
+        wait(3800);
+        key(SDLK_RETURN);  // RESUME
+        wait(2000);
     } else if (scenario == "rb_title_back") {
         // GD08-059: Press Start -> main menu -> Back to Press Start, with
         // screenshots at fixed moments both ways (GD08_WALK_SHOTS:
@@ -5101,6 +5328,23 @@ void WalkDriver::poll(ui::UiManager& ui, double nowMs) {
     }
     Step& s = steps_[step_];
     if (stepStart_ < 0) stepStart_ = nowMs;
+    // C27 frame sequence: the frame drawn after the previous poll, stamped
+    // with that poll's time (ms since the sequence began).
+    if (!fseqDir_.empty()) {
+        if (fseqPrevMs_ >= fseqStart_ && fseqPrevMs_ >= 0) {
+            char name[64];
+            std::snprintf(name, sizeof name, "/f_%04d_%05ld.bmp", fseqIdx_++, long(fseqPrevMs_ - fseqStart_));
+            ui.host().saveScreenshot(fseqDir_ + name);
+        }
+        fseqPrevMs_ = nowMs;
+        if (nowMs > fseqEnd_) fseqDir_.clear(), fseqPrevMs_ = -1;
+    }
+    if (s.kind == Step::Key && !fseqDir_.empty() && (s.x != 2.0f)) {
+        if (FILE* f = std::fopen((fseqDir_ + "/press.txt").c_str(), "a")) {
+            std::fprintf(f, "%s %ld\n", SDL_GetKeyName(SDL_Keycode(s.button)), long(nowMs - fseqStart_));
+            std::fclose(f);
+        }
+    }
     if (ui.currentScreen() != lastScreen_) {
         if (lastScreen_ == "loading_screen") lastLoadingMs_ = nowMs - lastChangeMs_;
         lastScreen_ = ui.currentScreen(), lastChangeMs_ = nowMs;
@@ -7867,6 +8111,19 @@ void WalkDriver::runCheck(ui::UiManager& ui, const Step& s, double nowMs) {
         }
         return pass();
     }
+    if (s.screen.rfind("fseq:", 0) == 0) {  // C27: a frame sequence "<name>:<ms>"
+        const std::string spec = s.screen.substr(5);
+        const size_t colon = spec.find(':');
+        const char* dir = SDL_getenv("GD08_WALK_SHOTS");
+        if (dir && colon != std::string::npos) {
+            fseqDir_ = std::string(dir) + "/" + spec.substr(0, colon);
+            std::error_code ec;
+            std::filesystem::create_directories(fseqDir_, ec);
+            fseqStart_ = nowMs, fseqEnd_ = nowMs + std::atof(spec.c_str() + colon + 1), fseqIdx_ = 0, fseqPrevMs_ = nowMs;
+            SDL_Log("walk: frame sequence %s", fseqDir_.c_str());
+        }
+        return pass();
+    }
     if (s.screen.rfind("tshot:", 0) == 0) {  // rb_title_back: a named shot and the transition state
         const std::string tag = s.screen.substr(6);
         if (const char* dir = SDL_getenv("GD08_WALK_SHOTS")) ui.host().saveScreenshot(std::string(dir) + "/title_" + tag + ".bmp");
@@ -9413,6 +9670,75 @@ void WalkDriver::runCheck(ui::UiManager& ui, const Step& s, double nowMs) {
         if (bad) return fail("the difficulties below the gig's minimum are not the disabled ones");
         return pass();
     }
+    if (s.screen.rfind("rb_drew:", 0) == 0) {
+        // C26: once the screen rests (400 ms with the text probes on), each
+        // of the texts (a|b|c) was drawn by its panels (a substring of a text).
+        ui::ScreenObj* sc = ui.current();
+        static size_t drewStep = size_t(-1);
+        static double drewStart = 0;
+        if (drewStep != step_) drewStep = step_, drewStart = nowMs;
+        // The screen's panels and the help bar (PRESS START TO CONTINUE).
+        std::vector<ui::PanelObj*> drewPanels = sc ? sc->panels() : std::vector<ui::PanelObj*>{};
+        if (auto* hb = dynamic_cast<ui::PanelObj*>(ui.interp().findObject("helpbar")))
+            if (std::find(drewPanels.begin(), drewPanels.end(), hb) == drewPanels.end()) drewPanels.push_back(hb);
+        for (ui::PanelObj* p : drewPanels)
+            if (p->view) p->view->setTextProbes(true);
+        if ((nowMs - drewStart < 600 || ui.inTransition()) && nowMs - drewStart < 10000) return;
+        drewStep = size_t(-1);
+        std::vector<std::string> drawnTexts;
+        for (ui::PanelObj* p : drewPanels) {
+            if (!p->view) continue;
+            std::printf("  rb_drew: panel %s showing %d, %zu texts\n", p->name().c_str(), int(p->showing), p->view->textProbes().size());
+            if (p->showing)
+                for (const gfx::TextProbe& t : p->view->textProbes())
+                    if (!t.text.empty()) drawnTexts.push_back(t.text);
+            p->view->setTextProbes(false);
+        }
+        const std::string want = s.screen.substr(8);
+        std::string missing;
+        for (size_t a = 0, b; a <= want.size(); a = b + 1) {
+            b = want.find('|', a);
+            if (b == std::string::npos) b = want.size();
+            const std::string w = want.substr(a, b - a);
+            if (w.empty()) continue;
+            // Case aside: a label's caps mode is its drawing's (the source text
+            // "Choose Character" shows as CHOOSE CHARACTER).
+            auto lower = [](std::string x) {
+                for (char& ch : x) ch = char(std::tolower(static_cast<unsigned char>(ch)));
+                return x;
+            };
+            bool found = false;
+            for (const std::string& t : drawnTexts) found = found || lower(t).find(lower(w)) != std::string::npos;
+            std::printf("  rb_drew on %s: '%s' %s\n", ui.currentScreen().c_str(), w.c_str(), found ? "drawn" : "NOT drawn");
+            if (!found) missing += " '" + w + "'";
+        }
+        if (!missing.empty()) {
+            std::string all;
+            for (const std::string& t : drawnTexts) all += " '" + t + "'";
+            std::printf("  rb_drew: drawn:%s\n", all.c_str());
+            return fail("not drawn on " + ui.currentScreen() + ":" + missing);
+        }
+        return pass();
+    }
+    if (s.screen.rfind("rb_eval_is:", 0) == 0) {
+        // C26: rb_eval_is:<expression>=<value>: the script expression's value (as text).
+        const std::string rest = s.screen.substr(11);
+        const size_t eq = rest.rfind('=');
+        const std::string expr = rest.substr(0, eq), want = eq == std::string::npos ? std::string() : rest.substr(eq + 1);
+        std::string got;
+        try {
+            const DataNode root = parseDtaText(expr);
+            for (const DataNode& n : root.children) {
+                const Value v = ui.interp().eval(n);
+                got = v.type == Value::Type::Object && v.object ? v.object->name() : v.str();
+            }
+        } catch (const std::exception& e) {
+            return fail(std::string("rb_eval_is: ") + e.what());
+        }
+        std::printf("  rb_eval_is %s = %s (want %s)\n", expr.c_str(), got.c_str(), want.c_str());
+        if (got != want) return fail(expr + " is " + got + ", not " + want);
+        return pass();
+    }
     if (s.screen.rfind("rb_texts:", 0) == 0 || s.screen == "rb_texts_end") {
         // rb_career_screens (career rundown 2): rb_texts:<tag> once the
         // screen rests (400 ms with the text probes on): a shot <tag>.bmp
@@ -10259,7 +10585,9 @@ int WalkDriver::finish(ui::UiManager& ui) {
     // cards, not failed (the walk must still finish).
     const bool gapsFail = scenario_ != "rb_fuzz" && scenario_ != "quickplay" && scenario_ != "rb2_setlist_card" && scenario_ != "rb2_songlist" && scenario_ != "rb2_mouse" && scenario_ != "rb2_screens" &&
                           scenario_ != "options" && scenario_ != "options_reload" && scenario_ != "extras" && scenario_ != "results" && scenario_ != "rb_realkeys" && scenario_ != "pause" && scenario_ != "lose" &&
-                          scenario_.rfind("parts", 0) != 0;
+                          scenario_.rfind("parts", 0) != 0 &&
+                          // C26: the tour reaches a song through the same RB2 song screens (their gaps listed)
+                          scenario_.rfind("rb_tour_first_gig", 0) != 0;
     const char* const gapTag = gapsFail ? "FAIL" : "note";
     for (const auto& [key, n] : in.unhandledCounts()) std::printf("  %s UNHANDLED %s (%d)\n", gapTag, key.c_str(), n), ok = ok && !gapsFail;
     for (const auto& [key, n] : in.unknownCounts()) std::printf("  %s UNKNOWN %s (%d)\n", gapTag, key.c_str(), n), ok = ok && !gapsFail;

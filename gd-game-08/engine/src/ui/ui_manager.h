@@ -103,6 +103,9 @@ public:
 
     std::string currentScreen() const;
     bool inTransition() const;
+    // C27: a panel of the outgoing screen exited as the transition began,
+    // still drawn until the switch (drawPanels' outgoing).
+    bool exitingEarly(const PanelObj* p) const { return exitedEarly_.count(const_cast<PanelObj*>(p)) > 0; }
     static constexpr double kLoadScreenHoldMs = 2000;  // GD02-155
     bool holdingLoadScreen() const;
     bool inSplashes() const { return splash_ >= 0; }
@@ -292,6 +295,14 @@ private:
     void setMetacamFrame(const std::string& group, float t);  // t 0..1 of the group, on every panel's metacam
     void resetMetacam();
     void setViewFrame(PanelObj* p, const std::string& object, float frame);
+    // C27: the fx panel's fade through black (fx_panel.dta fade_out /
+    // fade_in, its flash movies) drawn over the screens; the next screen's
+    // panels load once the fade has gone black (fxDeferLoad_), then fade_in.
+    void loadScreenPanels(ScreenObj* s);
+    void updateFx();
+    bool fxDeferLoad_ = false, fxUsed_ = false;
+    int fxBlackFrame_ = 0;
+    double fxFadedSinceMs_ = -1;
     void routeButton(int button, int player);
     void enterPanel(PanelObj* p);
     void exitPanel(PanelObj* p);
