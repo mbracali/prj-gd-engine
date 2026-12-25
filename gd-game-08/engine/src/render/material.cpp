@@ -6,6 +6,7 @@
 
 #include <algorithm>
 #include <cstring>
+#include <cstdio>
 
 namespace gfx {
 
@@ -13,6 +14,7 @@ uint32_t standardKey(const Material& m, const LightEnv* env, const DrawContext& 
     using namespace stdkey;
     uint32_t k = 0;
     if (m.diffuseTex) k |= DiffuseMap;
+    if (m.twoColorMask && ctx.lit && !ctx.shadowBuffer) k |= TwoColor;
     if (m.prelit || ctx.particles) k |= Prelit;
     // RB's NgMat select (0x827D4750) [C]: gAmbient (c1) is the environ's
     // ambient for a use_environ material, else white; the particle vertex
@@ -176,9 +178,15 @@ void MaterialRenderer::draw(const GpuMesh& mesh, const Mat4* bones, const Materi
     bind(kSlotShadow2, env_.spotShadow[2], Wrap::Clamp);
     for (int i = 0; i < 3; ++i) bind(kSlotSpot0 + i, env_.spot[i], Wrap::BorderBlack);
     bind(kSlotSceneDepth, sceneDepth_, Wrap::Clamp);
+    bind(kSlotTwoColorMask, m.twoColorMask, wrap);
 
     StdMaterialBlock mb{};
     put4(mb.diffuse, m.color[0], m.color[1], m.color[2], m.alpha);
+    if (key & stdkey::TwoColor) {
+        put4(mb.diffuse, 1, 1, 1, m.alpha);
+        put4(mb.color1, m.color[0], m.color[1], m.color[2], 1);
+        put4(mb.color2, m.color2[0], m.color2[1], m.color2[2], 1);
+    }
     // GD08-131: the specular map is tinted by the specular colour in the
     // shader; GD08_SPECMAP_LEGACY=1 sends white with a map (the map alone).
     static const bool specMapLegacy = SDL_getenv("GD08_SPECMAP_LEGACY") != nullptr;

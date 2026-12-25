@@ -1014,6 +1014,15 @@ void RbTrackView::fxEvents(const PlayerView& player, float nowMs) {
         wasSolo_ = player.soloActive;
         if (fxTrigger(trackFx_, wasSolo_ ? "guitar_solo_start.trig" : "guitar_solo_stop.trig", nowMs)) ++(wasSolo_ ? st.soloStarts : st.soloStops);
     }
+    // The song failed: the band track's game_lost fires its retract_trig
+    // (band_objects.dta COMMON_BANDTRACK_EDITOR: retract_trig; the gem
+    // track's retract.trig) [C data]. The original's track goes dark and
+    // drops off the bottom within ~0.6 s of the fail, leaving the TV static
+    // (fail run, song 17.86..18.5 s); the port kept scrolling gems (GAP-035).
+    if (player.failed && !retracted_ && !SDL_getenv("GD08_RETRACT_LEGACY")) {
+        retracted_ = true;
+        fxTrigger(trackFx_, "retract.trig", nowMs);
+    }
     // The bass's super streak: track_handlers.dta set_streak calls
     // super_streak TRUE as the multiplier reaches 5 (the bass's 5x / 6x),
     // streak_broken super_streak FALSE; gem_track.dta super_streak fires
@@ -1976,7 +1985,7 @@ void RbTrackView::draw(gfx::Renderer& r, gfx::SceneCache& cache, const Song& son
         for (FxDir* fx : {&smashFx_[0], &smashFx_[1], &smashFx_[2], &smashFx_[3], &smashFx_[4], &trackFx_, &streakFx_, &powerFx_}) fxReset(*fx);
         meterSeen_ = MeterSeen{}, texts_.clear(), setupApplied_ = false;
         colorSmashers();
-        gemSeen_.clear(), seenChart_ = nullptr, wasOd_ = false, wasSolo_ = false, superStreak_ = false, lastHeld_ = -1, lastHeldSlots_ = 0;
+        gemSeen_.clear(), seenChart_ = nullptr, wasOd_ = false, wasSolo_ = false, superStreak_ = false, retracted_ = false, lastHeld_ = -1, lastHeldSlots_ = 0;
     }
     lastFxMs_ = nowMs;
     fxEvents(player, nowMs);
@@ -2013,10 +2022,12 @@ void RbTrackView::draw(gfx::Renderer& r, gfx::SceneCache& cache, const Song& son
         // it put cameras.grp back over kick_drummer.trig's kick_success.tnm
         // (the drum track's kick bounce never showed; GD08-100).
         if (f < 20.0f || introHeldAt_ != introAtMs_ || SDL_getenv("GD08_KICK_LEGACY")) {
-            if (const scene::Object* ia = obj("intro_anim.grp")) pose_.setFrame(ia, std::min(f, 20.0f));
+            // Its frame is kept for a later dest trigger (retract.trig runs
+            // intro_anim.grp from where it stands back to 0, GAP-035).
+            if (const scene::Object* ia = obj("intro_anim.grp")) pose_.setFrame(ia, std::min(f, 20.0f)), animFrame_[ia] = std::min(f, 20.0f);
             introHeldAt_ = f >= 20.0f ? introAtMs_ : -1e30f;
         }
-        if (const scene::Object* st = obj("static.grp")) pose_.setShowing(st, f >= 0.1f);
+        if (const scene::Object* st = obj("static.grp"); st && !retracted_) pose_.setShowing(st, f >= 0.1f);
     }
     camera_.world = gfx::toMat4(pose_.world(cam_));
     camera_.yFov = cam_->yFov, camera_.nearPlane = cam_->nearPlane, camera_.farPlane = cam_->farPlane;

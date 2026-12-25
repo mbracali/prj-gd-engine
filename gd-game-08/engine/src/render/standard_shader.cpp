@@ -89,6 +89,8 @@ layout(std140) uniform GdMaterial {
     vec4 uMultipliers;
     vec4 uFadeColor;
     vec4 uAlphaTest;
+    vec4 uColor1;
+    vec4 uColor2;
 };
 layout(std140) uniform GdObject {
     mat4 uModel[4];
@@ -107,6 +109,7 @@ uniform sampler2D sSpot1;
 uniform sampler2D sSpot2;
 uniform sampler2D sCustomDiffuse;
 uniform sampler2D sSceneDepth;
+uniform sampler2D sTwoColorMask;
 
 vec3 gdLambert(vec3 n, vec3 l) {
 #if GD_CUSTOM_DIFFUSE && defined(GD_FRAGMENT)
@@ -410,6 +413,11 @@ void main() {
 #endif
 #endif
     lit += vColor;
+#if GD_TWO_COLOR
+    // RB2's two-colour material (GAP-026): the material colour (uDiffuse is
+    // white) chosen per pixel by the mask [I].
+    lit.rgb *= mix(uColor1.rgb, uColor2.rgb, texture(sTwoColorMask, uv).r);
+#endif
 #if GD_COLOR_ADJUST
     // RB2's Environ colour adjust on the light sum, before the diffuse map
     // [I, C19: the video_02 captures' band shows its textures through the
@@ -498,6 +506,7 @@ ProgramDesc StandardShaders::describe(uint32_t key) {
     def("GD_PROJ_LIGHTS", projLights(key));
     def("GD_REGULAR", std::max(0, lights(key) - projLights(key)));
     def("GD_USE_ENVIRON", (key & UseEnviron) != 0);
+    def("GD_TWO_COLOR", (key & TwoColor) != 0);
     // Development aid: GD08_SHADER_FAIL=<hex bits> breaks every variant
     // that has all those bits, to watch the fallback at work.
     if (const char* fail = SDL_getenv("GD08_SHADER_FAIL"); fail && key != 0) {
@@ -521,6 +530,7 @@ ProgramDesc StandardShaders::describe(uint32_t key) {
     d.samplers[kSlotSpot2] = "sSpot2";
     d.samplers[kSlotCustomDiffuse] = "sCustomDiffuse";
     d.samplers[kSlotSceneDepth] = "sSceneDepth";
+    d.samplers[kSlotTwoColorMask] = "sTwoColorMask";
     return d;
 }
 
@@ -544,6 +554,7 @@ std::string StandardShaders::name(uint32_t key) {
     add(Fog, "fog");
     add(ShadowBuffer, "shadow");
     add(Hdr, "hdr");
+    add(TwoColor, "two_color");
     auto num = [&](const char* n, int v) {
         if (v) s += std::string(s.empty() ? "" : " ") + n + "=" + std::to_string(v);
     };

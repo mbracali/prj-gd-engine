@@ -2548,6 +2548,7 @@ void App::drawSeats(float t, float speed) {
         pv.struck = [p](int i) { return p->gemHit(i); };
         pv.soloActive = st.bonus && st.bonus->soloShare(t) >= 0;
         if (st.bonus) pv.fills = &st.bonus->shownFills();
+        pv.failed = songLost() || p->failed();  // the track retracts (GAP-035)
         // Drums now keep native lanes (0 kick .. 4 green), so the gem bit is
         // the track lane directly (laneOfBit's default identity).
         st.track->setIntroAt(rbIntroAt(gemTrack++));
@@ -4432,6 +4433,17 @@ const scene::CamShot* App::rbPickNormal(float t) {
         if (!s) s = rbShot("NORMAL1111", filter);
     } else if (!s && SDL_getenv("GD08_SHOTLOG")) {
         SDL_Log("shot %.0f: No acceptable camera shot: cats(%s), the shot stays", double(t), cat.c_str());
+        if (auto it = rbShots_.find(cat); it != rbShots_.end())
+            for (const scene::CamShot* c : it->second) {
+                std::string props;
+                const auto& pc = c->header.props.children;
+                for (size_t i = 0; i + 1 < pc.size(); i += 2) props += " " + pc[i].str + "=" + std::to_string(pc[i + 1].raw);
+                SDL_Log("  props:%s flags 0x%x", props.c_str(), c->bcsFlags);
+                SDL_Log("  %s facing %s (cur %s) distance %s (cur %s) one_time %s played %d", c->name.c_str(), c->flag("facing").c_str(), facing.c_str(),
+                        c->flag("distance").c_str(), dist.c_str(), c->flag("one_time").c_str(), int(rbOneTimePlayed_.count(c)));
+            }
+        else
+            SDL_Log("  no shots of %s", cat.c_str());
     }
     return s;
 }
@@ -5145,6 +5157,7 @@ void App::drawRbTrack0(float t, float speed) {
     pv.struck = [p](int i) { return p->gemHit(i); };
     pv.soloActive = rbBonus_ && rbBonus_->soloShare(t) >= 0;
     if (rbBonus_) pv.fills = &rbBonus_->shownFills();
+    pv.failed = songLost();  // the track retracts (GAP-035)
     // Drums keep native lanes (0 kick .. 4 green): the gem bit is the track
     // lane directly (laneOfBit's default identity).
     rbTrack_->setLefty(input_.lefty(0));

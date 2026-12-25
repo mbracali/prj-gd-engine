@@ -232,6 +232,18 @@ bool Band::assembleRb(const GameData& data, const SongInfo& song) {
             }
         }
         rbSkin(data, *m->character, pre, look ? look->skin : -1);
+        {
+            std::vector<RbPieceColors> cols;
+            if (const DataNode* o = look ? nullptr : pre->find("outfit"))
+                for (size_t i = 1; i < o->children.size(); ++i) {
+                    const DataNode& e = o->children[i];
+                    RbPieceColors pc;
+                    pc.cat = text(&e, 0);
+                    if (const DataNode* cn = e.find("colors"); cn && cn->children.size() > 2) pc.primary = cn->intAt(1), pc.secondary = cn->intAt(2);
+                    cols.push_back(pc);
+                }
+            rbOutfitColors(data, *m->character, cols);
+        }
         if (look) rbPatches(data, *m->character, look->patches);
         {
             // The body's height and weight (char/deform.h, GD08-084): the
@@ -466,6 +478,105 @@ void Band::rbSkin(const GameData& data, chr::Character& c, const DataNode* prefa
                     int(mat->useEnviron), int(mat->prelit));
         });
     ++c.skinSerial;
+}
+
+void Band::rbOutfitColors(const GameData& data, chr::Character& c, const std::vector<RbPieceColors>& pieces) {
+    static std::map<std::string, std::vector<std::array<float, 4>>> pals;
+    static bool loaded = false;
+    if (!loaded) {
+        loaded = true;
+        try {
+            auto milo = scene::loadMilo(data, "char/gen/colorpalettes.milo_xbox");
+            milo->root().forEach([&](scene::Object& o) {
+                if (auto* p = o.as<scene::ColorPalette>()) pals[o.name] = p->colors;
+            });
+        } catch (const std::exception& e) {
+            SDL_Log("band: colorpalettes.milo: %s", e.what());
+        }
+    }
+    static const bool log = SDL_getenv("GD08_OUTFITLOG") != nullptr;
+    std::vector<scene::OutfitConfig*> cfgs;
+    std::map<std::string, scene::Mat*> mats;
+    c.forEachObject([&](scene::Object& o) {
+        if (auto* cfg = o.as<scene::OutfitConfig>()) cfgs.push_back(cfg);
+        if (auto* m = o.as<scene::Mat>()) mats.emplace(o.name, m);
+    });
+    static bool palLogged = false;
+    if (log && !palLogged) {
+        palLogged = true;
+        for (const auto& [n, cs] : pals) {
+            std::string s;
+            for (size_t i = 0; i < cs.size(); ++i) {
+                char b[48];
+                SDL_snprintf(b, sizeof b, " [%zu]%.2f,%.2f,%.2f", i, cs[i][0], cs[i][1], cs[i][2]);
+                s += b;
+            }
+            SDL_Log("palette %s:%s", n.c_str(), s.c_str());
+        }
+    }
+    if (log) {
+        for (const auto& p : pieces) SDL_Log("outfit %s: piece %s colors %d %d", c.name().c_str(), p.cat.c_str(), p.primary, p.secondary);
+        for (auto* cfg : cfgs) {
+            SDL_Log("outfit %s: cfg %s (dir %s)", c.name().c_str(), cfg->name.c_str(), cfg->dir ? cfg->dir->name.c_str() : "-");
+            for (const auto& col : cfg->colors)
+                for (const auto& me : col.mats) {
+                    std::string tx;
+                    for (const auto& t : me.textures) tx += " " + t;
+                    SDL_Log("   index %u mat %s primary '%s' secondary '%s' textures%s", col.index, me.mat.c_str(), me.primaryPalette.c_str(),
+                            me.secondaryPalette.c_str(), tx.c_str());
+                }
+        }
+        for (const auto& [n, m] : mats)
+            SDL_Log("   mat %s colour %.2f %.2f %.2f %.2f two %d c2 %.2f %.2f %.2f mask '%s' diffuse '%s' blend %d", n.c_str(), m->color[0], m->color[1],
+                    m->color[2], m->color[3], int(m->twoColor), m->color2[0], m->color2[1], m->color2[2], m->twoColorMask.c_str(),
+                    m->diffuseTex.c_str(), m->blend);
+    }
+    // The colours [C data]. A piece's OutfitConfig (<cat>.cfg) lists its
+    // materials, each with the palette of the piece's first colour
+    // ("primary") and / or its second ("secondary") and the authored
+    // default index. The data's materials already hold the defaults where
+    // the artists baked them (featheredshort hair: hair.pal[15] =
+    // 0.94 0.76 0.25 and hair_secondary.pal[15] = 0.87 0.55 0.08 in colour
+    // and colour2; head2 facehair hair.pal[7] / hair_secondary.pal[7];
+    // eyebrows hair.pal[4]); cloth was left white (the robe's colour 1 1 1,
+    // its default cloth_dulled.pal[9]), so an outfit drew its grey
+    // diffuse untinted, white (GAP-026). A material's first palette entry
+    // sets its colour, a second one on the same material (the jean jacket,
+    // a two-colour guitar body, the hair's pair) its colour2 [I: the slot
+    // order]. The premade's (colors P S) pick the indices; without them
+    // the default; an index past the palette's end clamps to 0 (as
+    // skin_color_index).
+    auto pick = [&](const std::string& pal, int idx, uint32_t def, std::array<float, 4>& out) {
+        auto it = pals.find(pal);
+        if (pal.empty() || it == pals.end() || it->second.empty()) return false;
+        int i = idx >= 0 ? idx : int(def);
+        if (i < 0 || size_t(i) >= it->second.size()) i = 0;
+        const auto& col = it->second[size_t(i)];
+        out = {col[0], col[1], col[2], out[3]};
+        return true;
+    };
+    for (auto* cfg : cfgs) {
+        std::string cat = cfg->name;
+        if (const size_t dot = cat.rfind(".cfg"); dot != std::string::npos) cat = cat.substr(0, dot);
+        const RbPieceColors* pc = nullptr;
+        for (const auto& p : pieces)
+            if (p.cat == cat) pc = &p;
+        std::map<scene::Mat*, int> slots;
+        for (const auto& col : cfg->colors)
+            for (const auto& me : col.mats) {
+                auto it = mats.find(me.mat);
+                if (it == mats.end()) continue;
+                scene::Mat* m = it->second;
+                for (int which = 0; which < 2; ++which) {
+                    const std::string& pal = which == 0 ? me.primaryPalette : me.secondaryPalette;
+                    if (pal.empty()) continue;
+                    const int idx = pc ? (which == 0 ? pc->primary : pc->secondary) : -1;
+                    int& slot = slots[m];
+                    std::array<float, 4>& dst = slot == 0 ? m->color : m->color2;
+                    if (slot < 2 && pick(pal, idx, col.index, dst)) ++slot;
+                }
+            }
+    }
 }
 
 const DataNode* Band::rbPatchConfig(const GameData& data) {

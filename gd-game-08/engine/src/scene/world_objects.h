@@ -74,6 +74,7 @@ public:
     int loopKeyframe = 0, platformOnly = 0, crowdRotate = 0;
     std::vector<std::string> showList, drawOverrides, postProcOverrides;
     bool ps3PerPixel = false;
+    uint32_t bcsFlags = 0;  // RB2 BandCamShot rev 18: kValid* / kBCSB* flags (0: none read)
 
     // The length in frames: every keyframe's duration and blend.
     float lengthFrames() const;

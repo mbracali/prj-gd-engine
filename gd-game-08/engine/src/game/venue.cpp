@@ -133,7 +133,10 @@ Venue::Venue(const GameData& data, std::string name, VenueVariant variant, const
     // char/shared/guitar_smashing_sounds: gtr_smash1..3, which the
     // characters' win clips play, {gtr_smash1 play}) [C data]; loaded with
     // the venue, its objects found as the venue's [I: the bank loader's].
-    loadChain(scene::miloArkPath("char/shared/guitar_smashing_sounds.milo"), path, 1);
+    // Rock Band 2's disc has no such milo (no char/shared/ at all; the
+    // bank list is RB1's), so it loads only where it exists (GAP-030: every
+    // song logged "File not in archive").
+    if (const std::string smash = scene::miloArkPath("char/shared/guitar_smashing_sounds.milo"); data_.exists(smash)) loadChain(smash, path, 1);
     for (size_t i = 0, n = parts_.size(); i < n; ++i) loadProxies(*parts_[i].milo, 0);
     // The chain's directories find each other's objects (FindObject
     // searches sub-directories): each links every other one, in chain order.

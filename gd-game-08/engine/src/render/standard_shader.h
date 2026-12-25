@@ -40,6 +40,7 @@ constexpr uint32_t ColorAdjust = 1u << 20;   // the port's: the Environ's colour
 constexpr uint32_t CostEstimate = 1u << 21;  // GH2 debug view; ignored here
 constexpr uint32_t Hdr = 1u << 22;           // colour out / 4 (the 10-bit HDR buffer)
 constexpr uint32_t Extrude = 1u << 23;       // shadow-volume extrusion; not used by the standard shader
+constexpr uint32_t TwoColor = 1u << 24;     // the port's: RB2's two-colour mask (colour / colour2)
 constexpr uint32_t Billboard = 1u << 25;     // no effect in the standard shader
 constexpr int FadeShift = 26;                // 2 bits: 1 alpha, 2 colour, 3 colour + alpha + depth fade
 constexpr int ProjLightsShift = 28;          // 2 bits: projected (spot) lights among the lights
@@ -59,7 +60,7 @@ namespace gfx {
 enum StdSlot : int {
     kSlotDiffuse = 0, kSlotNormal = 1, kSlotSpecular = 2, kSlotGlow = 3, kSlotEnviron = 4,
     kSlotShadow0 = 5, kSlotShadow1 = 6, kSlotShadow2 = 7, kSlotSpot0 = 8, kSlotSpot1 = 9, kSlotSpot2 = 10,
-    kSlotCustomDiffuse = 11, kSlotSceneDepth = 12,
+    kSlotCustomDiffuse = 11, kSlotSceneDepth = 12, kSlotTwoColorMask = 13,
 };
 // Uniform block bindings.
 enum StdBlock : int { kBlockFrame = 0, kBlockMaterial = 1, kBlockObject = 2 };
@@ -89,6 +90,8 @@ struct StdMaterialBlock {
     float multipliers[4];   // x emissive multiplier, y intensify (1 or 2)
     float fadeColor[4];
     float alphaTest[4];     // x 1 when alpha cut, y threshold
+    float color1[4];        // two-colour: the mask's 0 colour (uDiffuse is white then)
+    float color2[4];        // two-colour: the mask's 1 colour
 };
 struct StdObjectBlock {
     float model[4][16];     // bone (or object) transforms

@@ -481,6 +481,46 @@ RbMidiParserSet::RbMidiParserSet(Interp& in, const GameData& data, const std::ve
         parsers_.push_back(std::make_unique<RbMidiParser>(n, c));
         in.registerObject(parsers_.back().get());
     }
+    // A parser named but not created by midi_parsers.dta: the MidiParser
+    // class's own type of that name (system/run/band/band_objects.dta
+    // MidiParser (types (drums_right_hand ...)): the drummer_play weight
+    // setter's second parser, {handle (drums_right_hand add_sink $this)})
+    // [C data; I: that the type stands as the parser]. Before, the drummer's
+    // right hand never heard the chart (GAP-027 "no parser drums_right_hand").
+    std::vector<std::string> missing;
+    for (const std::string& n : names)
+        if (!find(n)) missing.push_back(n);
+    if (missing.empty()) return;
+    const DataNode* objects = nullptr;
+    try {
+        ScriptLoader loader(data);
+        objects = &in.keep(loader.load("../../system/run/band/band_objects.dta"));
+    } catch (const std::exception& e) {
+        SDL_Log("rb midi parsers: band_objects: %s", e.what());
+        return;
+    }
+    for (const DataNode& cls : objects->children) {
+        if (!cls.isList() || cls.children.empty() || !cls.children[0].isText() || cls.children[0].s != "MidiParser") continue;
+        const DataNode* types = cls.find("types");
+        if (!types) continue;
+        for (const std::string& n : missing) {
+            const DataNode* t = types->find(n);
+            if (!t) continue;
+            // As {new MidiParser <name> (props)...}: the constructor reads from child 3.
+            DataNode def;
+            def.type = DataNode::Type::Command;
+            def.children.resize(3);
+            for (auto& [k, v] : std::initializer_list<std::pair<size_t, const char*>>{{0, "new"}, {1, "MidiParser"}}) {
+                def.children[k].type = DataNode::Type::Symbol;
+                def.children[k].s = v;
+            }
+            def.children[2].type = DataNode::Type::Symbol;
+            def.children[2].s = n;
+            for (size_t k = 1; k < t->children.size(); ++k) def.children.push_back(t->children[k]);
+            parsers_.push_back(std::make_unique<RbMidiParser>(n, in.keep(std::move(def))));
+            in.registerObject(parsers_.back().get());
+        }
+    }
 }
 
 RbMidiParserSet::~RbMidiParserSet() {

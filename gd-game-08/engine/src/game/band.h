@@ -82,6 +82,14 @@ public:
     // The skin tone on the character's placeholder skin materials (a
     // premade's skin_color_index, or `skinIndex`); see rb_band.cpp.
     static void rbSkin(const GameData& data, chr::Character& c, const DataNode* prefab, int skinIndex = -1);
+    // The outfit pieces' colours (a premade's (<cat> <piece> (colors P S)),
+    // the player's look's) through each piece's OutfitConfig onto its
+    // materials (char/gen/colorpalettes.milo); see rb_band.cpp.
+    struct RbPieceColors {
+        std::string cat;
+        int primary = -1, secondary = -1;
+    };
+    static void rbOutfitColors(const GameData& data, chr::Character& c, const std::vector<RbPieceColors>& pieces);
     // The character's patches (location -> layers, char/patch.h) resolved
     // for its PatchRenderers (render/char_skin.h); renders its skins again.
     static void rbPatches(const GameData& data, chr::Character& c, const std::map<std::string, chr::Patch>& patches);

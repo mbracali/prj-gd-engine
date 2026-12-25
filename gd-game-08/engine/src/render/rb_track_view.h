@@ -63,6 +63,7 @@ public:
         bool soloActive = false;  // in a solo section (player.dta solo_start / solo_end)
         int baseMultiplier = 1;   // the streak multiplier (the bass's super streak at 5x and over)
         const std::vector<Span>* fills = nullptr;  // the drum fills shown (their gems are freestyle): the mash lanes (card C20)
+        bool failed = false;  // the player (or the band) failed: the track retracts (GAP-035)
     };
 
     // The fret board's effects, counted for the walks (GD08-045): hits whose
@@ -299,7 +300,7 @@ private:
     const TempoMap* tempo_ = nullptr;  // the song's (draw), for the beat rates
     int fxLaunchedNow_ = 0;  // particles launched by the triggers being fired
     int hitsPending_ = 0;    // hits not yet seen drawn (fxStats)
-    bool wasSolo_ = false, superStreak_ = false;
+    bool wasSolo_ = false, superStreak_ = false, retracted_ = false;
     bool setupApplied_ = false;  // instrument_setup.anim applied this song (card C16)
     float hitsPendingMs_ = 0;
     float lastFxMs_ = -1e30f;

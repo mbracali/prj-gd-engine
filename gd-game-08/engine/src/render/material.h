@@ -60,6 +60,11 @@ struct Material {
     float specularRgb[3] = {0, 0, 0};
     float specularPower = 10;
     TextureId diffuseTex, normalMap, emissiveMap, specularMap, customDiffuseMap, environMap;
+    // RB2's two-colour materials (two_color with a two_color_mask: an
+    // outfit's second palette colour, GAP-026): the light sum is tinted by
+    // mix(color, color2, mask) instead of color [I: the mask's red channel].
+    TextureId twoColorMask;
+    float color2[3] = {1, 1, 1};
 };
 
 struct Light {

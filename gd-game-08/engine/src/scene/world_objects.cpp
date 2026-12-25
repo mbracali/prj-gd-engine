@@ -169,7 +169,12 @@ void readBandCamShot18(Rd& r, BandCamShot& c) {
     c.drawOverrides = r.strs();
     c.postProcOverrides = r.strs();
     c.ps3PerPixel = r.b();
-    r.u32();  // [Q]
+    // BandCamShot's flags (band_macros.dta kValidMale 1 .. kBCSBDistNull 4,
+    // Near 8, Far 16, Closeup 32, Behind 64, kValid* attitudes 256..2048,
+    // kBCSBFacingNull 4096, Left 8192, Right 16384) [C data: video_01's
+    // coop_v_c 0x4f23 = closeup, facing right, all genders and attitudes;
+    // coop_v_n 0x2f0b near / left; coop_v_c06 0x1f43 behind / null].
+    c.bcsFlags = r.u32();
     c.bandTargets.resize(r.count(41));
     for (auto& t : c.bandTargets) {
         t.target = r.str();
@@ -746,6 +751,19 @@ float CamShot::lengthFrames() const {
 }
 
 std::string CamShot::flag(const std::string& key) const {
+    // RB2's BandCamShot keeps distance, facing and the valid_* choices in
+    // its flags, which worldbase.dta pick_new_shot filters on (flags_any
+    // dist / facing); the music-video venues' shots have no such
+    // properties at all (GAP-031: video_01 never cut) [C data].
+    if (bcsFlags) {
+        const uint32_t f = bcsFlags;
+        if (key == "distance") return f & 64 ? "behind" : f & 32 ? "closeup" : f & 16 ? "far" : f & 8 ? "near" : "null";
+        if (key == "facing") return f & 8192 ? "left" : f & 16384 ? "right" : "null";
+        static const std::pair<const char*, uint32_t> kValid[] = {{"valid_male", 1}, {"valid_female", 2}, {"valid_rocker", 256},
+                                                                  {"valid_dramatic", 512}, {"valid_banger", 1024}, {"valid_spazz", 2048}};
+        for (const auto& [k, bit] : kValid)
+            if (key == k) return f & bit ? "1" : "0";
+    }
     const auto& c = header.props.children;
     for (size_t i = 0; i + 1 < c.size(); i += 2)
         if (c[i].str == key) return nodeText(c[i + 1]);

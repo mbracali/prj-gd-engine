@@ -702,6 +702,10 @@ Material SceneCache::material(const scene::Mat& mat, const ScenePose* pose) {
     g.emissiveMap = texture(&mat, mat.emissiveMap);
     g.specularMap = texture(&mat, mat.specularMap);
     g.customDiffuseMap = texture(&mat, mat.customDiffuseMap);
+    if (mat.twoColor && !mat.twoColorMask.empty()) {
+        g.twoColorMask = texture(&mat, mat.twoColorMask);
+        for (int k = 0; k < 3; ++k) g.color2[k] = mat.color2[size_t(k)];
+    }
     // The environment map: a CubeTex.
     if (!mat.environMap.empty() && mat.dir) g.environMap = cubeTexture(mat.dir->resolve<scene::CubeTex>(mat.environMap));
     if (const ScenePose::MatState* s = pose ? pose->mat(&mat) : nullptr) {
