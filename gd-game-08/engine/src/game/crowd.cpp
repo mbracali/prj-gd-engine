@@ -341,6 +341,29 @@ Crowd::Actor* Crowd::actor(const std::string& name) {
         return nullptr;
     }
     chr::Character& c = *a.character;
+    // C30 (GAP-028): main.drv names its clips by an object outside the
+    // character (crowd_male01's main.drv: clips object male_base), the
+    // venue's CharClipSet of that name, its file char/crowd/anims/
+    // <name>.milo (male_base / female_base: realtime_idle, crowd_reaching,
+    // bad, ok, great, win, lose ... and clips.outfit, whose load_tempo adds
+    // anims/<gender>/tempo/<tempo>.milo) [C data: the records and files; I:
+    // the venue object's proxy, else that path]. Before: no clip set, so
+    // play_group_flags found no group ("main.drv has no clip group
+    // realtime_idle") and the crowd's idle / reaching never played.
+    if (chr::ClipDriver* d = c.mainDriver(); d && !d->clipSet())
+        for (const auto& o : c.dir().objects)
+            if (auto* drv = o->as<scene::CharDriver>(); drv && drv->name == "main.drv" && drv->clips.empty() && !drv->clipsObject.empty()) {
+                chr::ClipSet* set = nullptr;
+                if (const scene::Object* co = v.find(drv->clipsObject))
+                    if (const std::string pf = scene::clipSetProxyFile(*co); !pf.empty()) set = clips_->get(from, pf);
+                if (!set) set = clips_->get("", "char/crowd/anims/" + drv->clipsObject + ".milo");
+                if (set) {
+                    d->setClipSet(set);
+                    c.addSetChannels(d, set);
+                } else {
+                    SDL_Log("crowd: %s: main.drv clips %s not found", name.c_str(), drv->clipsObject.c_str());
+                }
+            }
     if (proxy && !proxy->rnd.environment.empty() && proxy->dir) a.env = proxy->dir->resolve<scene::Environ>(proxy->rnd.environment);
     Interp& in = world_.interp();
     const std::string scope = "crowd:" + name;
@@ -366,6 +389,9 @@ Crowd::Actor* Crowd::actor(const std::string& name) {
         d->onPlay = [this, &a](const scene::CharClipSamples& clip, uint32_t) {
             ++a.clipsStarted;
             if (onClip) onClip(beats_, a.name, clip.name);
+            // Development aid (GD08_CROWDCLIPLOG=1): each archetype clip started.
+            static const bool clipLog = SDL_getenv("GD08_CROWDCLIPLOG") != nullptr;
+            if (clipLog) SDL_Log("crowd clip: %8.2f %s %s", beats_, a.name.c_str(), clip.name.c_str());
         };
     }
     return &a;

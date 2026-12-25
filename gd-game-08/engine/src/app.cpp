@@ -15,6 +15,7 @@
 #include <fstream>
 #include <functional>
 #include <map>
+#include <optional>
 #include <set>
 #include <memory>
 #include <mutex>
@@ -896,6 +897,10 @@ private:
     // (midi_parsers.dta's text), the time rbShots last ran.
     bool rbDirected_ = false, rbPendingPick_ = false;
     std::set<const scene::CamShot*> rbOneTimePlayed_, rbVenueDisabled_;
+    // C30 (GAP-023): the mode's intro_category as the game's venue loads,
+    // before its world's enter runs worldbase.dta's intro pick, which then
+    // sets coop_intro_category INTRO_VENUE for the next song [C data].
+    std::string rbIntroCatAtLoad_;
     struct RbDirectedCut {
         float startMs, eventMs;
         const scene::CamShot* shot;
@@ -3758,6 +3763,8 @@ bool App::loadVenue(const std::string& venue, VenueVariant variant) {
         venue_ = std::make_unique<Venue>(*data_, venue, variant, ui_ ? ui_->interp().language : std::string("eng"));
         for (const auto& p : venue_->problems()) SDL_Log("venue: %s", p.c_str());
         const DataNode* objects = ui_ && ui_->bootTree() ? ui_->bootTree()->find("objects") : nullptr;
+        // C30 (GAP-023): the intro category before this world's scripts run.
+        rbIntroCatAtLoad_ = ui_ ? gameCfgValue(*ui_, "intro_category").str() : std::string();
         world_ = std::make_unique<World>(*venue_, ui_ ? &ui_->interp() : nullptr, objects);
         world_->onSound = [this](const std::string& name) {
             if (songLoads_ == 0) ++menuVenueSounds_;  // before the first song: only the backdrop's world
@@ -3850,7 +3857,8 @@ bool App::loadVenue(const std::string& venue, VenueVariant variant) {
                 }
                 if (const auto* bs = dynamic_cast<const scene::BandCamShot*>(&s))
                     for (const auto& tg : bs->bandTargets)
-                        SDL_Log("  band target %s anim '%s' teleport %d to %.1f %.1f %.1f", tg.target.c_str(), tg.anim.c_str(), int(tg.teleport), double(tg.to.pos[0]), double(tg.to.pos[1]), double(tg.to.pos[2]));
+                        SDL_Log("  band target %s anim '%s' teleport %d to %.1f %.1f %.1f rot %.2f %.2f %.2f / %.2f %.2f %.2f / %.2f %.2f %.2f", tg.target.c_str(), tg.anim.c_str(), int(tg.teleport), double(tg.to.pos[0]), double(tg.to.pos[1]), double(tg.to.pos[2]),
+                                double(tg.to.rot[0]), double(tg.to.rot[1]), double(tg.to.rot[2]), double(tg.to.rot[3]), double(tg.to.rot[4]), double(tg.to.rot[5]), double(tg.to.rot[6]), double(tg.to.rot[7]), double(tg.to.rot[8]));
                 std::string hl;
                 for (const auto& h : s.hideList) hl += " " + h;
                 SDL_Log("  near %.2f far %.0f hide%s show %zu", double(s.nearPlane), double(s.farPlane), hl.c_str(), s.showList.size());
@@ -4052,6 +4060,12 @@ void App::startBand(const SongInfo& info, const Song& song, bool backdrop) {
         cfg.character = bandOutfit_, cfg.guitar = bandGuitar_, cfg.skin = bandSkin_;
         cfg.encore = encoreCheck_, cfg.campaignFinal = campaignFinal_;
         if (const char* c = SDL_getenv("GD08_CHAR")) cfg.character[0] = c;
+        // C30 (GAP-023): the instruments the players play (their members are
+        // selectable premades without a character of their own).
+        for (int p = 0; p < 4; ++p) {
+            const std::string part = p == 0 ? parts_[0] : (size_t(p - 1) < rbBandSetup_.size() ? rbBandSetup_[size_t(p - 1)].part : std::string());
+            if (!part.empty()) cfg.rbPlayerParts.push_back(part == "drums" ? "drum" : part);
+        }
         // Rock Band: the players' own characters (the creator's) on stage in
         // their instrument's slot [I: RB's slot choice].
         if (ui_) {
@@ -4236,7 +4250,7 @@ std::string App::rbVenueLabelText(const scene::BandLabel& l) const {
 }
 
 std::vector<const scene::CamShot*> App::rbIntroShots() {
-    std::string cat = ui_ ? gameCfgValue(*ui_, "intro_category").str() : std::string();
+    std::string cat = !rbIntroCatAtLoad_.empty() ? rbIntroCatAtLoad_ : ui_ ? gameCfgValue(*ui_, "intro_category").str() : std::string();
     if (cat.empty() || cat == "0") cat = "INTRO";
     if (SDL_getenv("GD08_SHOTLOG")) SDL_Log("intro category %s (mode %s)", cat.c_str(), ui_ ? ui_->session().mode.c_str() : "-");
     if (SDL_getenv("GD08_SHOTLOG"))
@@ -4741,6 +4755,9 @@ void App::worldLoad(const std::string& path) {
 void App::worldEnter() {
     // WORLD_OBJECT_BASE enter and the `start` triggers; the panel's script
     // sends single_player / multi_player itself.
+    // C30 (GAP-023): the intro category as this song's world enters, before
+    // its intro pick sets coop_intro_category INTRO_VENUE for the next one.
+    if (world_ && ui_) rbIntroCatAtLoad_ = gameCfgValue(*ui_, "intro_category").str();
     if (world_) world_->start(false, false);
 }
 
@@ -4874,6 +4891,13 @@ RbHudView::State App::rbHudState(float t) const {
     s.coda = rbBonus_ && rbBonus_->inCoda(t) && !rbBonus_->codaBanked();
     s.codaScore = rbBonus_ ? rbBonus_->codaPot() : 0;
     s.tempo = song_ ? &song_->tempo : nullptr;  // the triggers' beat rates (render/anim_rate.h)
+    // C30 (GAP-022): the title card's texts and whether the mode shows it
+    // (modes.dta show_mtv_overlay: defaults TRUE) [C data].
+    if (info_) s.songName = info_->name, s.songArtist = info_->artist, s.songMaster = info_->master;
+    if (ui_) {
+        const Value v = gameCfgValue(*ui_, "show_mtv_overlay");
+        s.mtvOverlay = v.isText() ? v.s == "TRUE" : v.truthy();
+    }
     return s;
 }
 
@@ -6055,8 +6079,21 @@ void App::loadBackdrop() {
     backdrop_ = std::move(b);
     // The band first: it enters with the world (World::start), as in a song.
     startBand(*backdrop_->info, *backdrop_->song, true);
+    // C30 (GAP-023): the backdrop's world runs worldbase.dta's game enter,
+    // whose intro pick ends {gamecfg set coop_intro_category INTRO_VENUE}:
+    // a port-only world, it must leave the game config as it found it, or
+    // the first quickplay song took the venue intro instead of the INTRO
+    // name-card shot the original shows (qp_solo's intro_category is
+    // coop_intro_category on a first song) [C data: modes.dta, worldbase.dta].
+    std::optional<Value> introCat;
+    if (ui_)
+        if (auto it = ui_->session().cfgSet.find("coop_intro_category"); it != ui_->session().cfgSet.end()) introCat = it->second;
     world_->start(false, false);
     world_->message("excitement", {Value::integer(3)});
+    if (ui_) {
+        if (introCat) ui_->session().cfgSet["coop_intro_category"] = *introCat;
+        else ui_->session().cfgSet.erase("coop_intro_category");
+    }
     // About 1.5 s of the song in fixed steps poses the band and frames the
     // shot; then nothing moves again (gd01's backdrop). A band that has not
     // shown its singer yet gets up to 5 s more: the backdrop must always

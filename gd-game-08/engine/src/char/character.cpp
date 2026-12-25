@@ -646,6 +646,20 @@ void Character::poseMeshes(Bones& bones, std::vector<int>& channelBone_, size_t&
     }
 }
 
+void Character::addSetChannels(ClipDriver* d, const ClipSet* set) {
+    if (!d || !set) return;
+    Bones* target = driverBones_.count(d) ? driverBones_[d] : &bones_;
+    if (!target) target = &bones_;
+    const bool ms = set->data().moveSelf;
+    if (target != &bones_) set->listChannels(*target, ms);
+    set->listChannels(bones_, ms);
+    facingDeltaPos_ = bones_.find("bone_facing_delta.pos");
+    facingDeltaRot_ = bones_.find("bone_facing_delta.rotz");
+    facingPos_ = bones_.find("bone_facing.pos");
+    facingRot_ = bones_.find("bone_facing.rotz");
+    moveSelf_ = facingDeltaPos_ >= 0;
+}
+
 // CharServoBone Poll 0x82189408 after PoseMeshes: the root motion. Only
 // with bone_facing_delta channels (+0xbc; 0x821884D8 looks the root channels
 // up only then).

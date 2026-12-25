@@ -169,6 +169,18 @@ void RbHudView::load(const GameData& data, scene::MiloLibrary& library) {
     // (VocalTrackView), the guitar / bass effect selectors, the tutorials'
     // pop-ups and the vocalist volume [I: not ported].
     if (SDL_getenv("GD08_HUDLOG"))
+        if (const scene::Object* og = panel_->root().get("draw_order.grp"); og && og->as<scene::Group>()) {
+            std::string l;
+            for (const std::string& n : og->as<scene::Group>()->objects) l += " " + n;
+            SDL_Log("RB HUD: draw_order.grp:%s", l.c_str());
+            for (const auto& o : panel_->root().objects)
+                if (const auto* g = o->as<scene::Group>(); g && o.get() != og) {
+                    std::string m;
+                    for (const std::string& n : g->objects) m += " " + n;
+                    SDL_Log("RB HUD: %s:%s", o->name.c_str(), m.c_str());
+                }
+        }
+    if (SDL_getenv("GD08_HUDLOG"))
         for (const auto& [owner, d] : panel_->root().subdirs) {
             auto* ds = d && d->self ? d->self->as<scene::DirObj>() : nullptr;
             SDL_Log("RB HUD: element %s environ '%s'", owner.c_str(), ds && ds->hasRnd ? ds->rnd.environment.c_str() : "-");
@@ -366,6 +378,8 @@ void RbHudView::reset(float introAtMs, const TempoMap* tempo) {
     animFrame_.clear();
     texts_.clear();
     labelColors_.clear();
+    envFade_.clear();
+    mtvPlayed_ = false;
     introAtMs_ = introAtMs;
     introPlayed_ = false;
     lastMs_ = -1e30f;
@@ -406,6 +420,9 @@ void RbHudView::reset(float introAtMs, const TempoMap* tempo) {
         trigger(sb, "star_battle_off.trig", 0);
         if (const scene::Object* g = sb->get("stars.grp")) pose_.setShowing(g, true);
     }
+    // C30: mtv_overlay hidden until intro_end (fade.anim frame 0:
+    // mtv_overlay.showing FALSE, ui.env.fade_max 0) [C data].
+    if (scene::Directory* mo = subdir("mtv_overlay")) setFrame(mo->get("fade.anim"), 0);
     runTasks(0);
 }
 
@@ -570,6 +587,68 @@ bool RbHudView::applyPropAnim(const scene::Object& anim, float frame) {
             }
         } else if (k.type == 3) {
             if (obj && prop == "showing") pose_.setShowing(obj, step->v[0] != 0);
+            // C30: the directory's own showing (mtv_overlay's fade.anim keys
+            // mtv_overlay.showing): the panel object that holds it [C data].
+            if (prop == "showing" && anim.dir && k.target == anim.dir->name)
+                if (const scene::Object* holder = panelObj(k.target); holder && holder != obj) pose_.setShowing(holder, step->v[0] != 0);
+        } else if (k.type == 4 || k.type == 5) {
+            // C30 (GAP-022): an object's position / scale (vector3) and
+            // rotation (quat): player_intro's pop.anim scales intro.grp
+            // 0 -> 1.3 -> 1 (the "Player 1" badge never grew from scale 0),
+            // mtv_overlay's master / cover.anim place artist.lbl [C data;
+            // linear between keys when the set interpolates I].
+            const scene::Trans* tr = obj ? gfx::transOf(obj) : nullptr;
+            if (!tr) continue;
+            std::array<float, 4> v = step->v;
+            if (k.interp != 0)
+                for (size_t i = 0; i + 1 < k.keys.size(); ++i) {
+                    const rbprop::Key &a = k.keys[i], &b = k.keys[i + 1];
+                    if (a.frame <= frame && frame < b.frame && b.frame > a.frame) {
+                        const float u = (frame - a.frame) / (b.frame - a.frame);
+                        for (size_t j = 0; j < 4; ++j) v[j] = a.v[j] + (b.v[j] - a.v[j]) * u;
+                    }
+                }
+            scene::Xfm x = pose_.local(obj);
+            auto rowLen = [&](int r) {
+                return std::sqrt(x.rot[size_t(r * 3)] * x.rot[size_t(r * 3)] + x.rot[size_t(r * 3 + 1)] * x.rot[size_t(r * 3 + 1)] + x.rot[size_t(r * 3 + 2)] * x.rot[size_t(r * 3 + 2)]);
+            };
+            if (k.type == 5 && prop == "position") {
+                x.pos = {v[0], v[1], v[2]};
+            } else if (k.type == 5 && prop == "scale") {
+                // The rows' directions kept, their lengths the scale.
+                for (int r = 0; r < 3; ++r) {
+                    const float len = rowLen(r);
+                    const float want = v[size_t(r)];
+                    if (len > 1e-6f)
+                        for (int c = 0; c < 3; ++c) x.rot[size_t(r * 3 + c)] *= want / len;
+                    else
+                        for (int c = 0; c < 3; ++c) x.rot[size_t(r * 3 + c)] = r == c ? want : 0.0f;
+                }
+            } else if (k.type == 4 && prop == "rotation") {
+                const float qx = v[0], qy = v[1], qz = v[2], qw = v[3];
+                const float m[9] = {1 - 2 * (qy * qy + qz * qz), 2 * (qx * qy + qz * qw),     2 * (qx * qz - qy * qw),
+                                    2 * (qx * qy - qz * qw),     1 - 2 * (qx * qx + qz * qz), 2 * (qy * qz + qx * qw),
+                                    2 * (qx * qz + qy * qw),     2 * (qy * qz - qx * qw),     1 - 2 * (qx * qx + qy * qy)};
+                for (int r = 0; r < 3; ++r) {
+                    const float len = rowLen(r) > 1e-6f ? rowLen(r) : 1.0f;
+                    for (int c = 0; c < 3; ++c) x.rot[size_t(r * 3 + c)] = m[r * 3 + c] * len;
+                }
+            } else {
+                continue;
+            }
+            pose_.setLocal(obj, x);
+        }
+        if (k.type == 0 && obj && obj->as<scene::Environ>() && prop == "fade_max") {
+            float out = k.keys[0].v[0];
+            for (size_t i = 0; i < k.keys.size(); ++i) {
+                if (frame >= k.keys[i].frame) out = k.keys[i].v[0];
+                if (i + 1 < k.keys.size() && frame > k.keys[i].frame && frame < k.keys[i + 1].frame) {
+                    const float u = (frame - k.keys[i].frame) / (k.keys[i + 1].frame - k.keys[i].frame);
+                    out = k.keys[i].v[0] + (k.keys[i + 1].v[0] - k.keys[i].v[0]) * u;
+                    break;
+                }
+            }
+            envFade_[obj->as<scene::Environ>()] = std::clamp(out, 0.0f, 1.0f);
         }
     }
     return whole;
@@ -600,6 +679,10 @@ void RbHudView::drive(const State& s, float nowMs) {
         trackRects_.clear();
         // No vocals: scoreboard_to_top.tnm at frame 1 [C data].
         setFrame(panelObj("scoreboard_to_top.tnm"), s.vocals && n > 0 ? 0.0f : 1.0f);
+        // C30 (GAP-022): the title card's mtv_overlay_to_top.tnm the same way
+        // (the vocal track's scroll holds the top otherwise) [C data: the
+        // TransAnim beside scoreboard_to_top.tnm; I: the same rule].
+        setFrame(panelObj("mtv_overlay_to_top.tnm"), s.vocals && n > 0 ? 0.0f : 1.0f);
     }
     // The tracks' places once the meters show (reset_all.trig hides
     // player_hud.grp until the intro).
@@ -624,6 +707,31 @@ void RbHudView::drive(const State& s, float nowMs) {
         introPlayed_ = true;
         trigger(&panel_->root(), "intro.trig", std::max(nowMs, introAtMs_));
     }
+    // C30 (GAP-022): mtv_overlay intro_end (game.dta intro_start: intro_end
+    // at beat 0, with on_extend): setup_text, then fade.anim when the mode
+    // shows it (modes.dta show_mtv_overlay) [C data].
+    if (!mtvPlayed_ && introPlayed_ && s.mtvOverlay)
+        if (scene::Directory* mo = subdir("mtv_overlay")) {
+            mtvPlayed_ = true;
+            if (const scene::Object* o = mo->get("song.lbl")) texts_[o] = s.songName;
+            if (const scene::Object* o = mo->get("artist.lbl")) texts_[o] = s.songArtist;
+            setFrame(mo->get(s.songMaster ? "master.anim" : "cover.anim"), 0);
+            if (const scene::Object* fade = mo->get("fade.anim")) {
+                // {fade.anim animate}: its whole range at its own rate [C data].
+                std::vector<rbprop::KeySet> sets;
+                float end = 0;
+                uint32_t rate = 0;
+                rbprop::parse(fade->record, sets, &end, &rate);
+                // Its keys run to frame 140 (hidden from 130) past the
+                // record's range end (93, where fade_max is still 0.66): the
+                // original's card fades out completely [captures], so the
+                // last key [I].
+                float last = std::isfinite(end) ? end : 0.0f;
+                for (const rbprop::KeySet& k : sets)
+                    for (const rbprop::Key& key : k.keys) last = std::max(last, key.frame);
+                animate(fade, 0, last, 0, 1, std::max(nowMs, introAtMs_), rate <= 3 ? int(rate) : int(gfx::k30Fps));
+            }
+        }
 
     for (size_t i = 0; i < n; ++i) {
         const Track& t = s.tracks[i];
@@ -645,6 +753,12 @@ void RbHudView::drive(const State& s, float nowMs) {
             if (!w.intro && nowMs >= t.introAtMs) {
                 w.intro = true;
                 trigger(pi, "intro.trig", t.introAtMs + 10);
+            }
+            // C30 (GAP-022): hide.trig when its 2 s are up, not scheduled at
+            // once: its pop.anim (frame 0) replaced intro.trig's pop.anim
+            // task in the same frame, so the "Player 1" badge never showed.
+            if (w.intro && !w.introHidden && nowMs >= t.introAtMs + 2000) {
+                w.introHidden = true;
                 trigger(pi, "hide.trig", t.introAtMs + 2000);
             }
         }
@@ -957,6 +1071,21 @@ void RbHudView::drawLabel(gfx::MaterialRenderer& mr, gfx::SceneCache& cache, con
         try {
             const std::string path = scene::UiStyles::resourcePath(*data_, file);
             if (data_->exists(path)) res = &lib_->load(path);
+            // C30 (GAP-022): the resource's subdirectories (its ObjectDir
+            // subdirs: the fonts' textures), as UiView links them; without
+            // them player_intro's and mtv_overlay's labels drew white boxes.
+            std::function<void(scene::Milo&, int)> link = [&](scene::Milo& m, int depth) {
+                const auto* own = m.root().self ? m.root().self->as<scene::DirObj>() : nullptr;
+                if (!own || depth > 4) return;
+                for (const std::string& sub : own->objectDir.subdirs) {
+                    const std::string p = scene::findMiloRelative(*data_, m.path(), sub);
+                    if (!data_->exists(p)) continue;
+                    scene::Milo& sm = lib_->load(p);
+                    auto& linked = m.root().linked;
+                    if (std::find(linked.begin(), linked.end(), &sm.root()) == linked.end()) linked.push_back(&sm.root()), link(sm, depth + 1);
+                }
+            };
+            if (res) link(*res, 0);
         } catch (const std::exception& e) {
             SDL_Log("RB HUD: %s: %s", file.c_str(), e.what());
         }
@@ -976,11 +1105,20 @@ void RbHudView::drawLabel(gfx::MaterialRenderer& mr, gfx::SceneCache& cache, con
     scene::Xfm sx;
     sx.rot = {fit[0], 0, 0, 0, 1, 0, 0, 0, fit[1]};
     const scene::Xfm world = scene::compose(sx, pose_.world(&o));
+    if (static const bool lg = SDL_getenv("GD08_HUDLABELLOG") != nullptr; lg)
+        SDL_Log("HUDLABEL %s/%s '%s' pos %.2f %.2f %.2f row0 %.2f %.2f %.2f size %.2f", o.dir ? o.dir->name.c_str() : "-", o.name.c_str(), str.c_str(), double(world.pos[0]),
+                double(world.pos[1]), double(world.pos[2]), double(world.rot[0]), double(world.rot[1]), double(world.rot[2]), double(st.size));
     setEnv(mr, cache, env);
     if (!textDrawer_) textDrawer_ = std::make_unique<gfx::TextDrawer>(cache);
     float rgb[3] = {l.color[0], l.color[1], l.color[2]};
     if (auto it = labelColors_.find(&o); it != labelColors_.end()) rgb[0] = it->second[0], rgb[1] = it->second[1], rgb[2] = it->second[2];
-    textDrawer_->draw(mr, &o, *font, layout, gfx::toMat4(world), rgb);
+    if (auto it = envFade_.find(env); env && it != envFade_.end()) {
+        if (it->second <= 0.0f) return;
+        const float tint[4] = {1, 1, 1, it->second};
+        textDrawer_->draw(mr, &o, *font, layout, gfx::toMat4(world), rgb, tint);
+    } else {
+        textDrawer_->draw(mr, &o, *font, layout, gfx::toMat4(world), rgb);
+    }
     keepQuads(&o, layout, world);
 }
 
@@ -1086,6 +1224,10 @@ void RbHudView::draw(gfx::Renderer& r, gfx::SceneCache& cache, const State& stat
     gfx::MaterialRenderer& mr = r.materials();
     countOrder_ = true, orderInversions_ = orderDirs_ = 0;
     for (const std::string& n : order->objects) drawElem(mr, cache, panel_->root().get(n));
+    // C30 (GAP-022): mtv_overlay, the song's title card, is an element of the
+    // panel no group of draw_order.grp holds; drawn over the rest [I: the
+    // panel's own draw list is not read; the original shows it on top].
+    if (std::find(order->objects.begin(), order->objects.end(), "mtv_overlay") == order->objects.end()) drawElem(mr, cache, panel_->root().get("mtv_overlay"));
     countOrder_ = false;
     if (textDrawer_) textDrawer_->collect();
 }

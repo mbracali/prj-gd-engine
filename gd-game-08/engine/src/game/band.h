@@ -57,6 +57,12 @@ public:
         // Rock Band: the premade character per instrument (guitar, bass,
         // drum, vocals -> characters.dtb prefab name); empty: the port's pick.
         std::map<std::string, std::string> rbPrefab;
+        // C30 (GAP-023): the instruments the players play (guitar, bass, drum,
+        // vocals). A player without a character of their own plays one of
+        // the selectable premades (prefabs.dta (selectable TRUE): guitar6
+        // "Maynard Winter" ... vocals20 "Penelope McQueen", whatever their
+        // instrument), the name the intro's card shows.
+        std::vector<std::string> rbPlayerParts;
         // A player's own character per instrument (the creator's): gender,
         // skin colour index and the outfit (category -> piece).
         struct RbLook {
@@ -151,6 +157,13 @@ public:
         uint32_t rbFlags = 0;
         std::string rbGender;  // RB: male / female (the directed cuts' valid_male / valid_female)
         std::string rbGroup;
+        // C30 (GAP-023): a directed cut's clip set (char/<gender>/anim/<part>/
+        // dircut/<group>.milo: the INTRO shots' intro_walk04 ...), whose group
+        // rbGroup names when the tempo set lacks it.
+        chr::ClipSet* rbDircut = nullptr;
+        // C30 (GAP-027): CHAR_COMMON's group_override (tambourine_start ->
+        // tambourine ...): the group played over rbOverrideBase until its end.
+        std::string rbOverride, rbOverrideBase;
         chr::ClipDriver* rbActive = nullptr;
         uint32_t rbCurPlay = 0;
         bool rbPlaying = true;
@@ -239,6 +252,7 @@ private:
     void rbLoadSong(const MidiFile& midi, const Song* song);
     void rbEnter(Member& m);
     void rbChangePlay(Member& m, uint32_t mode);                       // char_objects.dta change_play
+    void rbGroupOverride(Member& m, const std::string& group);
     void rbChangeGroup(Member& m, const std::string& group, uint32_t flags, bool force);  // RB 0x822E5908
     void rbPlayGroup(Member& m);                                       // RB 0x822E4A80
     void rbFaceGroup(Member& m, const scene::CharClipSamples& clip);   // CharClip enter change_face_group (RB 0x822E5850)

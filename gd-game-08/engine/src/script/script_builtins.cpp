@@ -351,6 +351,16 @@ void Interp::installCoreBuiltins() {
         });
     }
     addBuiltin("~", [arg](Interp& in, const DataNode& c) { return Value::integer(~arg(in, c, 1).integerValue()); });
+    // C30 (GAP-029): {mask_eq place mask}: the bits of mask cleared in place
+    // (worldbase.dta's reset clears kBCSBOneTimePlayed this way, game.dta's
+    // unload kBCSBBreakNextShot) [C data: the uses; I: a &= ~b].
+    addBuiltin("mask_eq", [arg](Interp& in, const DataNode& c) {
+        if (c.children.size() < 3) return Value::integer(0);
+        Place p{in, c.children[1]};
+        Value v = Value::integer(p.get().integerValue() & ~arg(in, c, 2).integerValue());
+        p.set(v);
+        return v;
+    });
     // {with obj body...}: the body with $this = obj, the last value returned
     // (Harmonix's DataWith).
     addBuiltin("with", [](Interp& in, const DataNode& c) {
@@ -514,6 +524,15 @@ void Interp::installCoreBuiltins() {
     // {stagekit_reset}: the Stage Kit's lights (an Xbox 360 accessory) off;
     // the port drives no Stage Kit [C data: ui/game.dta; decision].
     addBuiltin("stagekit_reset", [](Interp&, const DataNode&) { return Value::integer(0); });
+    // C30 (GAP-029): the Stage Kit's light sweeps on each beat (worldbase.dta
+    // beat / halfbeat / quarterbeat {stagekit_left_right l r}): the same
+    // accessory, nothing on screen [C data; decision].
+    addBuiltin("stagekit_left_right", [](Interp&, const DataNode&) { return Value::integer(0); });
+    // {set_camera_solo_mode {gamemode get is_solo}} (worldbase.dta reset):
+    // the camera's solo rule, which the port's shot picker reads from the
+    // game config's max_players itself (App::rbPickShot, a solo player's
+    // instrument in focus) [C data; I: what the native stores].
+    addBuiltin("set_camera_solo_mode", [](Interp&, const DataNode&) { return Value::integer(0); });
     // {available_prefab player instrument [gender]}: a character prefab for
     // the player; the characters are M6 (GD08-008): a STUB, the instrument's
     // name as the character's [I].

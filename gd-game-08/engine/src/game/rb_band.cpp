@@ -176,6 +176,28 @@ bool Band::assembleRb(const GameData& data, const SongInfo& song) {
         const DataNode* pre = cands[(h + (instrument == "bass" ? 7u : 0u)) % cands.size()];
         for (const DataNode* c : cands)
             if (!want.empty() && text(c, 0) == want) pre = c;
+        // C30 (GAP-023): a player's member, without a look or a pick of its
+        // own, is a selectable premade (available_prefab: set_char in
+        // main.dta / song_select.dta) [C data: prefabs.dta's selectable ten,
+        // each named in locale_translationpackage1 (prefab_guitar6 "Maynard
+        // Winter"); the original's captures show guitar6 drumming and
+        // vocals20 on guitar; I: which one (a per-song pick here, the
+        // original's choice not measured)]. Before: guitar11 / drum8, which
+        // have no name, and the intro card showed "guitar11".
+        const bool player = std::find(config_.rbPlayerParts.begin(), config_.rbPlayerParts.end(), instrument) != config_.rbPlayerParts.end();
+        if (player && want.empty() && !config_.rbLooks.count(instrument)) {
+            std::vector<const DataNode*> sel;
+            for (size_t i = 1; i < prefabs->children.size(); ++i) {
+                const DataNode& c = prefabs->children[i];
+                if (const DataNode* f = c.isList() ? c.find("selectable") : nullptr; f && text(f) == "TRUE") sel.push_back(&c);
+            }
+            size_t taken = 0;
+            for (const std::string& p : config_.rbPlayerParts) {
+                if (p == instrument) break;
+                ++taken;
+            }
+            if (!sel.empty()) pre = sel[(h / 7u + taken) % sel.size()];
+        }
         const Config::RbLook* look = config_.rbLooks.count(instrument) ? &config_.rbLooks.at(instrument) : nullptr;
         const std::string gender = look ? look->gender : text(pre->find("gender")).empty() ? "male" : text(pre->find("gender"));
         const std::string baseInst = instrument == "bass" ? "guitar" : instrument;
@@ -226,10 +248,35 @@ bool Band::assembleRb(const GameData& data, const SongInfo& song) {
             const std::string rel = "char/" + gender + "/anim/" + animInst + "/tempo/" + kTempo[std::clamp(song.animTempo, 0, 2)] + "_" + attName + ".milo";
             if (chr::ClipSet* set = clips_->get("", rel)) {
                 d->setClipSet(set);
+                // C30: its channels, bone_facing among them (the tempo clips'
+                // steps about the stage, CharServoBone's root motion with the
+                // set's move_self). GD08_ROOTMOTION_LEGACY=1: not listed (the
+                // members rooted to their spot, as before).
+                static const bool rootLegacy = SDL_getenv("GD08_ROOTMOTION_LEGACY") != nullptr;
+                if (!rbLegacy() && !rootLegacy) m->character->addSetChannels(d, set);
                 if (log) SDL_Log("band: %s main.drv clips <- %s", it->first.c_str(), rel.c_str());
             } else {
                 problems_.push_back(it->first + ": no clips " + rel);
             }
+            // C30: the drummer's main_add.drv set drum_play is the same kind
+            // of proxy (its CharClipSet record names anim/drum_play/base.milo,
+            // which holds no sit group); its playing clips are in
+            // char/<gender>/anim/drum_play/tempo/<tempo>_<attitude>.milo, the
+            // same rule as main.drv [C data: the file names on the disc; I: the
+            // rule]. Without them the drummer's body never left `still` in the
+            // play modes (rbChangeGroup picks main_add.drv in mellow .. solo):
+            // "main_add.drv: no group 'sit'" every frame.
+            if (instrument == "drum")
+                if (chr::ClipDriver* add = m->character->driver("main_add.drv"); add && add->clipSet() && !add->clipSet()->group("sit")) {
+                    const std::string addRel = "char/" + gender + "/anim/drum_play/tempo/" + kTempo[std::clamp(song.animTempo, 0, 2)] + "_" + attName + ".milo";
+                    if (chr::ClipSet* set = clips_->get("", addRel)) {
+                        add->setClipSet(set);
+                        m->character->addSetChannels(add, set);
+                        if (log) SDL_Log("band: %s main_add.drv clips <- %s", it->first.c_str(), addRel.c_str());
+                    } else {
+                        problems_.push_back(it->first + ": no clips " + addRel);
+                    }
+                }
         }
         rbSkin(data, *m->character, pre, look ? look->skin : -1);
         {
@@ -720,6 +767,20 @@ public:
                 band_.rbChangePlay(m_, it->second);
                 return true;
             }
+            // C30 (GAP-027): CHAR_COMMON's percussion handlers (char_objects
+            // .dta: tambourine_start {$this group_override tambourine}, its
+            // _end {$this group_override ''}; cowbell, clap the same), which
+            // the vocal parser's PART VOCALS texts reach: the singer's tempo
+            // set's tambourine / cowbell / clap group played over the current
+            // one, then back [C data; I: group_override as change_group with
+            // the old group kept]. Before, they went unheard.
+            static const std::map<std::string, std::string> overrides = {{"tambourine_start", "tambourine"}, {"cowbell_start", "cowbell"},
+                                                                          {"clap_start", "clap"},             {"tambourine_end", ""},
+                                                                          {"cowbell_end", ""},                {"clap_end", ""}};
+            if (auto it = overrides.find(msg); it != overrides.end()) {
+                band_.rbGroupOverride(m_, it->second);
+                return true;
+            }
             return false;
         }
         case kDriverMidi: {
@@ -920,7 +981,15 @@ void Band::rbEnter(Member& m) {
     }
     // set_play kPlayIdleRealtime, change_group start_group.
     m.rbFlags = (m.rbFlags & ~kPlayModes) | kPlayIdleRealtime;
-    rbChangeGroup(m, inst == "drum" ? "sit" : "stand", m.rbFlags, true);
+    // C30 (GAP-023): the port loads the intro shot before the band enters,
+    // where RB enters first and the shot's band targets follow: the shot's
+    // group (intro_walk04) stands over the start group then [I: the order].
+    std::string start = inst == "drum" ? "sit" : "stand";
+    if (!m.shotGroup.empty()) {
+        const chr::ClipSet* mainSet = c.mainDriver() ? c.mainDriver()->clipSet() : nullptr;
+        if ((m.rbDircut && m.rbDircut->group(m.shotGroup)) || (mainSet && mainSet->group(m.shotGroup))) start = m.shotGroup;
+    }
+    rbChangeGroup(m, start, m.rbFlags, true);
 }
 
 // change_play (char_objects.dta CHAR_COMMON) [C data].
@@ -945,11 +1014,34 @@ void Band::rbChangeGroup(Member& m, const std::string& group, uint32_t flags, bo
     chr::ClipDriver* prev = m.rbActive;
     chr::ClipDriver* add = c.driver("main_add.drv");
     m.rbActive = add && add->clipSet() && group == "sit" && (flags & 0x78000) ? add : c.mainDriver();
-    if (!force && m.rbActive) {
+    // C30: a directed cut plays through (its clip has no play-mode flags; a
+    // mode change replayed it from its start: the intro walk restarted).
+    const bool dircut = m.rbDircut && m.rbActive == c.mainDriver() && m.rbDircut->group(group);
+    if (!force && m.rbActive && !dircut) {
         const scene::CharClipSamples* cur = m.rbActive->firstPlaying();
         if (m.rbActive != prev || !cur || (cur->flags & flags) != flags) force = true;
     }
     if (force) rbPlayGroup(m);
+}
+
+// C30: CHAR_COMMON group_override (see RbPart kChar).
+void Band::rbGroupOverride(Member& m, const std::string& group) {
+    if (over_ || !m.character) return;
+    chr::ClipDriver* d = m.character->mainDriver();
+    chr::ClipSet* set = d ? d->clipSet() : nullptr;
+    if (!group.empty()) {
+        if (!set || !set->group(group) || m.rbOverride == group) return;
+        if (m.rbOverride.empty()) m.rbOverrideBase = m.rbGroup;
+        m.rbOverride = group;
+        if (log) SDL_Log("band: %8.2f %s group_override %s (over %s)", beat_, m.slot.c_str(), group.c_str(), m.rbOverrideBase.c_str());
+        rbChangeGroup(m, group, m.rbFlags, true);
+        return;
+    }
+    if (m.rbOverride.empty()) return;
+    const std::string back = m.rbOverrideBase.empty() ? std::string("stand") : m.rbOverrideBase;
+    m.rbOverride.clear(), m.rbOverrideBase.clear();
+    if (log) SDL_Log("band: %8.2f %s group_override off (back to %s)", beat_, m.slot.c_str(), back.c_str());
+    rbChangeGroup(m, back, m.rbFlags, true);
 }
 
 // RB 0x822E4A80 [C]: the group's clip with every play flag (FindClip, round
@@ -958,6 +1050,8 @@ void Band::rbPlayGroup(Member& m) {
     chr::Character& c = *m.character;
     chr::ClipDriver* d = m.rbActive;
     chr::ClipSet* set = d ? d->clipSet() : nullptr;
+    // C30: the directed cut's set while its group plays (rbShotTargets).
+    if (m.rbDircut && d == c.mainDriver() && m.rbDircut->group(m.rbGroup) && (!set || !set->group(m.rbGroup))) set = m.rbDircut;
     scene::CharClipGroup* g = set ? set->group(m.rbGroup) : nullptr;
     if (!g) {
         if (log) SDL_Log("band: %s %s: no group '%s' (%s)", m.slot.c_str(), d ? d->name().c_str() : "no driver", m.rbGroup.c_str(), set ? set->path().c_str() : "no clip set");
@@ -1051,12 +1145,31 @@ void Band::rbShotTargets(const std::vector<std::pair<std::string, std::string>>&
     for (const auto& [slot, group] : groups)
         if (Member* m = member(slot); m && m->character && m->shotGroup != group) {
             m->shotGroup = group;
-            if (chr::ClipDriver* d = m->character->mainDriver())
-                if (chr::ClipSet* set = d->clipSet(); set && set->group(group) && !over_) {
+            if (chr::ClipDriver* d = m->character->mainDriver()) {
+                chr::ClipSet* set = d->clipSet();
+                // C30 (GAP-023): a directed cut's group (the INTRO shots'
+                // intro_walk01..05, cam_duo_*, bre_*): its own clip file,
+                // char/<gender>/anim/<guitar|drum|vocal>/dircut/<group>.milo
+                // (outfitloader.dta create_path: category dircut ->
+                // get_dircut_file) [C data: the files and their one group of
+                // that name; I: the path rule]. Before, the group was not in
+                // the tempo set and the member kept playing: the intro's
+                // guitarist never walked up to the name card.
+                chr::ClipSet* dircut = nullptr;
+                if ((!set || !set->group(group)) && !rbLegacy() && startsWith(m->type, "rb_")) {
+                    const std::string inst = m->type.substr(3);
+                    const std::string animInst = inst == "bass" ? "guitar" : inst == "vocals" ? "vocal" : inst;
+                    const std::string rel = "char/" + (m->rbGender.empty() ? std::string("male") : m->rbGender) + "/anim/" + animInst + "/dircut/" + group + ".milo";
+                    if (chr::ClipSet* ds = clips_->get("", rel); ds && ds->group(group)) dircut = ds, m->character->addSetChannels(d, ds);
+                    if (log) SDL_Log("band: %s dircut %s: %s", slot.c_str(), rel.c_str(), dircut ? "loaded" : "none");
+                }
+                if (!over_ && ((set && set->group(group)) || dircut)) {
+                    m->rbDircut = dircut;
                     m->rbActive = d;
                     m->rbGroup = group;
                     rbPlayGroup(*m);
                 }
+            }
         }
     for (const auto& [slot, to] : moves) {
         if (Member* m = member(slot); m && m->character) {

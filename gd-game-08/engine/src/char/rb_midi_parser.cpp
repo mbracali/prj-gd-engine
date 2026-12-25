@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: LicenseRef-GDE-PolyForm-NC-1.0.0-plus-terms
 // Guitar Dream Engine, https://github.com/mbracali/prj-gd-engine. See LICENSE and LICENSE-ADDITIONAL-TERMS.md.
 #include "char/rb_midi_parser.h"
+#include <cmath>
 
 #include <SDL3/SDL.h>
 
@@ -65,6 +66,23 @@ struct RbMidiParser::Impl {
     double secToBeat(double sec) const { return tempo ? tempo->msToTick(sec * 1000.0) / division : sec * 2.0; }
 };
 
+namespace {
+// C30 (GAP-027/029): the parser whose song the global {beat_to_seconds b}
+// / {seconds_to_beat s} convert with (MIDIPARSER_CONVERTFUNCTIONS'
+// rt_compute_space and rt_has_space call them while a parser loads): the
+// one loading, else the last loaded [C data: config/midi_parsers.dta;
+// I: that they read the song's tempo map].
+const RbMidiParser::Impl* gTempoParser = nullptr;
+double tempoBeatToSec(double b) {
+    if (std::fabs(b) > 1e6) return b * 0.5;  // the "none" ends (+-1e30) stay out of reach
+    return gTempoParser ? gTempoParser->beatToSec(b) : b * 0.5;
+}
+double tempoSecToBeat(double s) {
+    if (std::fabs(s) > 1e6) return s * 2.0;
+    return gTempoParser ? gTempoParser->secToBeat(s) : s * 2.0;
+}
+}  // namespace
+
 RbMidiParser::RbMidiParser(std::string name, const DataNode& def) : ScriptObject(std::move(name), "MidiParser"), impl_(std::make_unique<Impl>()), def_(def) {
     // {new MidiParser <name> (props / handlers)...}
     setTypeDef(&def, 3);
@@ -74,7 +92,10 @@ RbMidiParser::RbMidiParser(std::string name, const DataNode& def) : ScriptObject
     }
 }
 
-RbMidiParser::~RbMidiParser() { stopHolding(); }
+RbMidiParser::~RbMidiParser() {
+    if (gTempoParser == impl_.get()) gTempoParser = nullptr;
+    stopHolding();
+}
 
 const std::string& RbMidiParser::messageType() const { return impl_->messageType; }
 
@@ -258,7 +279,13 @@ bool RbMidiParser::load(Interp& in, const MidiFile& midi, const Song* song, Diff
 
     ScriptObject* prevThis = in.var("this").object;
     in.var("this") = Value::obj(this);
+    gTempoParser = &m;
     in.send(this, "init", {}, false);
+    // C30: the parser's (idle ...) handler after init: {$this insert_idle
+    // msg length start_gap end_gap} (bass_strum, guitar_strum's strum_open,
+    // the hands' open) [C data; I: called once, here]. Before, the native
+    // "idle" answered first and no parser had an idle between its events.
+    if (handler("idle")) in.send(this, "idle", {}, false);
     // The items in time order (ties: texts, notes, gems) through their handlers.
     size_t pos[3] = {0, 0, 0};
     const DataNode* handlers[3] = {hText, hMidi, hGem};
@@ -449,6 +476,37 @@ bool RbMidiParser::handleNative(Interp& in, const std::string& msg, std::vector<
         return true;
     }
     if (msg == "idle") return r = Value::integer(m.idleMessage.empty() ? 0 : 1), true;
+    // C30 (GAP-029): {$this insert_idle msg length start_gap end_gap}: the
+    // idle message put in gaps of at least length (beats) [C data:
+    // midi_parsers.dta's idle handlers; I: the arguments' units, as
+    // idle_length / idle_start_gap / idle_end_gap].
+    if (msg == "insert_idle") {
+        if (args.empty()) return true;
+        const Value v = in.evalValue(args[0]);
+        m.idleMessage = v.isText() ? v.s : v.str();
+        m.idleLength = arg(1), m.idleStartGap = arg(2), m.idleEndGap = arg(3);
+        return true;
+    }
+    // {$this get_end i}: the item's end (rt_compute_space's previous item);
+    // out of range: -1e30, so the space before the first is huge [I].
+    if (msg == "get_end") {
+        const int i = int(arg(0));
+        const auto& items = m.curList != Impl::kNone ? m.lists[m.curList] : m.lists[Impl::kNotes];
+        r = Value::real(i >= 0 && size_t(i) < items.size() ? items[size_t(i)].end : -kHuge);
+        return true;
+    }
+    // {$this prev_val} / {$this next_val}: the previous / next item's value
+    // in the list being parsed (the drum parsers' "after a snare" tests),
+    // 0 out of range [I].
+    if (msg == "prev_val" || msg == "next_val") {
+        const auto& items = m.curList != Impl::kNone ? m.lists[m.curList] : m.lists[Impl::kNotes];
+        const int i = m.index + (msg == "prev_val" ? -1 : 1);
+        if (i >= 0 && size_t(i) < items.size()) {
+            const Value& d = items[size_t(i)].data;
+            r = d.type == Value::Type::Array && d.array && !d.array->empty() ? (*d.array)[0] : d;
+        }
+        return true;
+    }
     if (msg == "num_events") return r = Value::integer(int(m.events.size())), true;
     if (msg == "next_start_delta") {
         const float next = m.next < m.events.size() ? m.events[m.next].start : kHuge;
@@ -472,6 +530,14 @@ RbMidiParserSet::RbMidiParserSet(Interp& in, const GameData& data, const std::ve
         SDL_Log("rb midi parsers: %s", e.what());
         return;
     }
+    // C30 (GAP-027/029): the file's {func rt_test_space ...} / {func
+    // in_video_venue ...} defined (the drum hands' and strums' clip picks
+    // call rt_test_space: unknown, every hit fell to its *_hover clip), and
+    // the global beat_to_seconds / seconds_to_beat they lean on.
+    for (const DataNode& c : tree->children)
+        if (c.type == DataNode::Type::Command && !c.children.empty() && c.children[0].isText() && c.children[0].s == "func") in.eval(c);
+    in.addBuiltin("beat_to_seconds", [](Interp& i, const DataNode& c) { return Value::real(float(tempoBeatToSec(i.evalArg(c, 1).number()))); });
+    in.addBuiltin("seconds_to_beat", [](Interp& i, const DataNode& c) { return Value::real(float(tempoSecToBeat(i.evalArg(c, 1).number()))); });
     for (const DataNode& c : tree->children) {
         if (c.type != DataNode::Type::Command || c.children.size() < 3 || !c.children[0].isText() || c.children[0].s != "new" ||
             !c.children[1].isText() || c.children[1].s != "MidiParser" || !c.children[2].isText())
@@ -494,6 +560,15 @@ RbMidiParserSet::RbMidiParserSet(Interp& in, const GameData& data, const std::ve
     const DataNode* objects = nullptr;
     try {
         ScriptLoader loader(data);
+        // C30 (GAP-029): band_objects.dta's parser types splice
+        // MIDIPARSER_CONVERTFUNCTIONS (delta, has_space, rt_compute_space),
+        // which config/midi_parsers.dta #defines: loaded first, for its
+        // macros. Before: "drums_right_hand rt_compute_space" unhandled.
+        try {
+            loader.load("config/macros.dta");
+            loader.load("config/midi_parsers.dta");
+        } catch (const std::exception&) {
+        }
         objects = &in.keep(loader.load("../../system/run/band/band_objects.dta"));
     } catch (const std::exception& e) {
         SDL_Log("rb midi parsers: band_objects: %s", e.what());

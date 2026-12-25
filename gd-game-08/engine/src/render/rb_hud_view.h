@@ -88,6 +88,13 @@ public:
         // The song's tempo: the triggers' anims at k1_fpb / k480_fpb count
         // beats (render/anim_rate.h); none: 120 beats a minute.
         const TempoMap* tempo = nullptr;
+        // C30 (GAP-022): mtv_overlay, the song's title card (track/mtv_overlay.dta
+        // setup_text: song_mgr song_name / song_artist, master.anim or
+        // cover.anim by is_master; intro_end plays fade.anim when the mode's
+        // show_mtv_overlay) [C data].
+        std::string songName, songArtist;
+        bool songMaster = true;
+        bool mtvOverlay = true;
     };
     // An element's box on the 1280 x 720 picture: from the milo data
     // (its shown meshes through the panel camera).
@@ -201,6 +208,13 @@ private:
     std::map<const scene::Object*, float> animFrame_;
     std::map<const scene::Object*, std::string> texts_;  // set_text overrides
     std::map<const scene::Object*, std::array<float, 3>> labelColors_;  // PropAnim color_normal (card C16)
+    // C30: an Environ's fade_max keyed by a PropAnim (mtv_overlay's
+    // fade.anim: ui.env.fade_max 0 -> 1 -> 0; scoreboard's gold_stars.anim
+    // 0 -> 1), the alpha the labels drawn in that environ take [C data: the
+    // keys; I: fade_max as the labels' alpha, from the original's title
+    // card ramping in and out over those frames].
+    std::map<const scene::Environ*, float> envFade_;
+    bool mtvPlayed_ = false;
     std::unique_ptr<gfx::TextDrawer> textDrawer_;
     // The crowd meter icons' particles (card C22: crowd_meter_icon's
     // star_power.part, deploy.trig's sparkler while the player's Overdrive
@@ -217,7 +231,7 @@ private:
         int mult = 1, total = 0;
         int state = -1;  // 0 none (filling), 1 ready, 2 deploying
         float energy = -1;
-        bool failed = false, solo = false, intro = false;
+        bool failed = false, solo = false, intro = false, introHidden = false;
         bool deploying = false, iconFailed = false;  // crowd_meter's icon deploy / stop_deploy, state sent
         int iconState = 0;  // 0 normal, 1 failing, 2 failed (card C16)
     };

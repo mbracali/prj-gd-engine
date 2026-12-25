@@ -207,6 +207,17 @@ public:
         r = Value::integer(0);
         chr::Character& c = *m_.character;
         if (m_.type == "guitarist" && b_.guitarMessage(m_, msg, args, r)) return true;
+        // C30: the CompositeCharacter handlers' natives for a Rock Band member
+        // (CHAR_COMMON change_play -> set_play; the percussion ones ->
+        // group_override) [C data; I: as the parsers' kChar sink does].
+        if (startsWith(m_.type, "rb_")) {
+            if (msg == "set_play" && !args.empty()) return b_.rbChangePlay(m_, uint32_t(in.evalValue(args[0]).integerValue())), true;
+            if (msg == "group_override") {
+                const Value v = args.empty() ? Value::symbol("") : in.evalValue(args[0]);
+                b_.rbGroupOverride(m_, v.isText() ? v.s : std::string());
+                return true;
+            }
+        }
         if (msg == "get" || msg == "set" || msg == "has" || msg == "name") return false;
         // Character::Handle 0x82152108.
         if (msg == "teleport") {
@@ -705,9 +716,21 @@ void Band::makeScripts(const DataNode* objects) {
         Member& m = *mp;
         chr::Character& c = *m.character;
         const std::string cls = c.band() ? "BandCharacter" : "Character";
-        auto obj = std::make_unique<CharObj>(*this, m, cls);
-        if (const DataNode* def = typeDef(objects_, cls, m.type)) obj->setTypeDef(def, 1);
-        else problems_.push_back(m.slot + ": no " + cls + " type '" + m.type + "'");
+        // C30 (GAP-027): a Rock Band member is the data's CompositeCharacter
+        // of its part (char_objects.dta CompositeCharacter (types (guitar ...)
+        // (drum ...) (vocal ...)); a bassist is a guitar one, its enter
+        // telling them apart by name) [C data]. Its enter is not sent: the
+        // port's rbEnter does what that enter's natives do. Before: the
+        // nonexistent Character types rb_guitar ... ("no Character type").
+        std::string ccls = cls, ctype = m.type;
+        if (startsWith(m.type, "rb_")) {
+            const std::string inst = m.type.substr(3);
+            ccls = "CompositeCharacter";
+            ctype = inst == "bass" ? "guitar" : inst == "vocals" ? "vocal" : inst;
+        }
+        auto obj = std::make_unique<CharObj>(*this, m, ccls);
+        if (const DataNode* def = typeDef(objects_, ccls, ctype)) obj->setTypeDef(def, 1);
+        else problems_.push_back(m.slot + ": no " + ccls + " type '" + ctype + "'");
         // Its properties: the character's header (in_solo...).
         if (c.own().header.hasProps) {
             const auto& ch = c.own().header.props.children;

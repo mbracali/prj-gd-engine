@@ -1052,6 +1052,12 @@ Value World::native(const std::string& msg, std::vector<Value>& args, bool& hand
             if (held) interp_->send(s, msg, args, false);
         }
     }
+    // C30 (GAP-029): {$world iterate_shot $shot body} (worldbase.dta reset:
+    // clear kBCSBOneTimePlayed; game.dta unload: clear kBCSBBreakNextShot /
+    // next_shot): the shots' per-song flags, which the port's shot picker
+    // keeps itself and clears at each song (App::rbOneTimePlayed_) [C data;
+    // decision: the body is not run over script shot objects].
+    if (msg == "iterate_shot") return Value::integer(0);
     // The chain's RndDir types first (set_multiplayer, set_player1_bass...).
     bool forwarded = false;
     for (const auto& d : dirObjs_)

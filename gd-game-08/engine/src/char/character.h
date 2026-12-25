@@ -100,6 +100,12 @@ public:
     Bones& bones() { return bones_; }
     ClipDriver* driver(const std::string& name);   // "main.drv", "left_hand.drv"...
     ClipDriver* mainDriver() { return driver("main.drv"); }
+    // C30: a clip set given to driver `d` after construction (Rock Band's
+    // tempo / drum_play / directed-cut sets) lists its channels as the
+    // driver's own set did (the root's bone_facing among them), and the root
+    // channels are looked up again. Without it the tempo and intro-walk
+    // clips' bone_facing (the walk up to the name card) went nowhere.
+    void addSetChannels(ClipDriver* d, const ClipSet* set);
     const std::vector<std::unique_ptr<ClipDriver>>& drivers() const { return drivers_; }
 
     // Placement: the character's world transform (teleport: the waypoint's
