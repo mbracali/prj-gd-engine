@@ -7,6 +7,7 @@
 #include <algorithm>
 #include <cmath>
 #include <cstdio>
+#include <cstring>
 #include <set>
 
 #include "app_ids.h"
@@ -159,6 +160,7 @@ VenueView::VenueView(World& world, gfx::SceneCache& cache) : world_(world), cach
     bandView_ = std::make_unique<BandView>(world, cache);
     spotlights_->setBandView(bandView_.get());
     build();
+    buildMovies();
     setShot(world_.firstShot());
 }
 
@@ -312,7 +314,88 @@ void VenueView::setShot(const scene::CamShot* shot, size_t k) {
     camera_ = shotCamera(world_, *shot, k);
 }
 
+// C32 (GAP-024/025): RndMovie in the venue [C data: Movie rev 8 records name
+// an .xbv and the Tex it plays into, e.g. countdown.mov '../textures/
+// timecode.xbv' 'countdown.tex', drawn by timecode.mat on timecode.mesh over
+// the leader's colour bars; I: the .xbv layout, as the menus' fx movies
+// (render/ui_view.cpp): width, height, frame count, frame size, the DXT1
+// frames at the end; or the "_VIS" header, below]. The frame shown is the Movie's anim frame (its
+// triggers' ranges: countdown_needle.trig 0..29, verse_chorus_transition.trig
+// 5..105 at x3) [I]. GD08_VENUE_MOVIES=0: not applied.
+void VenueView::buildMovies() {
+    static const bool off = [] {
+        const char* e = SDL_getenv("GD08_VENUE_MOVIES");
+        return e && *e == '0';
+    }();
+    if (off) return;
+    Venue& v = world_.venue();
+    std::vector<const scene::Mat*> mats;
+    std::vector<std::pair<const scene::Object*, std::string>> movies;  // with the milo's path
+    for (const auto& p : v.parts())
+        p.milo->root().forEach([&](scene::Object& o) {
+            if (o.cls == "Movie") movies.emplace_back(&o, p.path);
+        });
+    v.forEach([&](scene::Object& o) {
+        if (const auto* m = o.as<scene::Mat>()) mats.push_back(m);
+    });
+    for (const auto& [o, miloPath] : movies) {
+        std::string file, tex;
+        for (const std::string& n : scene::recordNames(o->record)) {
+            const auto ends = [&](const char* x) { const size_t k = std::strlen(x); return n.size() > k && n.compare(n.size() - k, k, x) == 0; };
+            if (file.empty() && ends(".xbv")) file = n;
+            else if (tex.empty() && ends(".tex")) tex = n;
+        }
+        if (file.empty() || tex.empty()) continue;
+        VenueMovie u;
+        u.movie = o;
+        for (const scene::Mat* m : mats)
+            if (m->diffuseTex == tex && (!o->dir || !m->dir || m->dir == o->dir)) u.mats.push_back(m);
+        if (u.mats.empty()) continue;
+        const std::string path = scene::findMiloRelative(v.data(), miloPath, file);
+        try {
+            const Bytes b = v.data().read(path);
+            if (b.size() < 32) throw std::runtime_error("short");
+            const auto u32 = [&](size_t at) { return uint32_t(b[at]) | uint32_t(b[at + 1]) << 8 | uint32_t(b[at + 2]) << 16 | uint32_t(b[at + 3]) << 24; };
+            int w = int(u32(0)), h = int(u32(4));
+            uint32_t n = u32(8), fs = u32(12);
+            // "_VIS", 1, width, height, frames, 8, then the DXT1 frames
+            // (timecode.xbv: 64 x 64, 29 frames of 2048 bytes after the
+            // 24-byte header fill its 59416 bytes) [I: from the sizes].
+            if (b[0] == '_' && b[1] == 'V' && b[2] == 'I' && b[3] == 'S') w = int(u32(8)), h = int(u32(12)), n = u32(16), fs = uint32_t(w * h / 2);
+            if (w <= 0 || h <= 0 || n == 0 || fs != uint32_t(w * h / 2) || b.size() < size_t(n) * fs)
+                throw std::runtime_error("not a DXT1 xbv (" + std::to_string(w) + "x" + std::to_string(h) + ", " + std::to_string(n) + " frames of " +
+                                         std::to_string(fs) + ", " + std::to_string(b.size()) + " bytes)");
+            const size_t base = b.size() - size_t(n) * fs;
+            for (uint32_t f = 0; f < n; ++f) {
+                auto t = std::make_unique<scene::Tex>();
+                t->name = t->file = file + "#" + std::to_string(f);
+                t->width = w, t->height = h, t->bpp = 4;
+                t->bitmap.width = w, t->bitmap.height = h, t->bitmap.bpp = 4;
+                t->bitmap.format = scene::Bitmap::Format::DXT1;
+                t->bitmap.data.assign(b.begin() + std::ptrdiff_t(base + size_t(f) * fs), b.begin() + std::ptrdiff_t(base + size_t(f + 1) * fs));
+                t->bitmap.levels.push_back({w, h, 0, fs});
+                t->decoded = true;
+                u.frames.push_back(std::move(t));
+            }
+        } catch (const std::exception& e) {
+            SDL_Log("venue: movie %s: %s: %s", o->name.c_str(), path.c_str(), e.what());
+            continue;
+        }
+        if (SDL_getenv("GD08_VENUEDUMP"))
+            SDL_Log("venue: movie %s: %s, %zu frames, %zu materials", o->name.c_str(), path.c_str(), u.frames.size(), u.mats.size());
+        movies_.push_back(std::move(u));
+    }
+}
+
+void VenueView::applyMovies() {
+    for (const VenueMovie& u : movies_) {
+        const int f = std::clamp(int(world_.currentFrame(u.movie)), 0, int(u.frames.size()) - 1);
+        for (const scene::Mat* m : u.mats) world_.pose().matState(m).tex = u.frames[size_t(f)].get();
+    }
+}
+
 void VenueView::update() {
+    applyMovies();
     const gfx::ScenePose& pose = world_.pose();
     particleSet_.sync(pose);
     // RB polls a venue system only when drawn since its last poll (D86);

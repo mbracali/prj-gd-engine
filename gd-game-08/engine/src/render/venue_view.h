@@ -130,6 +130,18 @@ private:
         std::vector<const scene::Mat*> mats;  // the materials sampling `out`
     };
     std::vector<TexRender> texRenders_;
+    // C32: the venue's Movies (RndMovie: an .xbv, DXT1 frames, into a Tex
+    // the materials name; RB2's video venues: countdown.mov, the timecode on
+    // the leader's colour bars; verse_chorus_transition.mov / transitionA..D
+    // .mov, the section flashes), each frame its anim's frame.
+    struct VenueMovie {
+        const scene::Object* movie = nullptr;
+        std::vector<std::unique_ptr<scene::Tex>> frames;
+        std::vector<const scene::Mat*> mats;
+    };
+    std::vector<VenueMovie> movies_;
+    void buildMovies();
+    void applyMovies();
     int texRenderMembers_ = 0, texRenderPixels_ = 0, texRenderLitSamples_ = 0;
     uint64_t texRenderFrames_ = 0;
     void drawObject(gfx::MaterialRenderer& mr, const scene::Object* o, const scene::Environ* env, const scene::Xfm* base, int depth);

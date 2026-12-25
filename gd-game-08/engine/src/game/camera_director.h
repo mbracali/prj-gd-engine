@@ -164,6 +164,7 @@ private:
         float shakeAng[3] = {}, shakeAngVel[3] = {}, shakeAngTgt[3] = {};
         float shakeSteps = 0;  // 1/60 s frames not yet run
         uint64_t triggersFired = 0;  // the BandCamShot's (frame, trigger) pairs fired (bit per pair)
+        bool trigger1Fired = false, trigger2Fired = false;  // C32: its start / end triggers
     };
     // A camera before the shake: transform, field of view, the keyframe pair.
     struct Framing {

@@ -39,6 +39,13 @@ std::string join(const std::vector<std::string>& v, size_t max = 8) {
 void dumpObject(const Object& o, int indent) {
     std::printf("%*s%-12s v%-3u %7zu  %s%s%s\n", indent, "", o.cls.c_str(), o.version, o.record.size(), o.name.c_str(),
                 o.typed && !o.decoded ? "  FAILED: " : "", o.typed && !o.decoded ? o.error.c_str() : "");
+    if (o.cls == "Movie") {  // C32: the record's names and bytes
+        std::string l;
+        for (const std::string& n : recordNames(o.record)) l += " '" + n + "'";
+        std::printf("%*s  names%s\n%*s  hex ", indent, "", l.c_str(), indent, "");
+        for (size_t i = 0; i < o.record.size(); ++i) std::printf("%02x", o.record[i]);
+        std::printf("\n");
+    }
     if (!o.decoded) return;
     std::string pad(size_t(indent) + 6, ' ');
     if (!o.header.type.empty() || o.header.hasProps)
@@ -170,6 +177,23 @@ void dumpObject(const Object& o, int indent) {
     } else if (auto* e = o.as<Environ>()) {
         std::printf("%slights [%s] ambient %.2f %.2f %.2f\n", pad.c_str(), join(e->lights).c_str(), e->ambientColor[0],
                     e->ambientColor[1], e->ambientColor[2]);
+    } else if (auto* pp = o.as<PostProc>()) {
+        std::printf("%sv%u bloom %.3f %.3f %.3f a%.3f thr %.3f size %.3f int %.3f lum '%s'\n", pad.c_str(), pp->version, pp->bloomColor[0],
+                    pp->bloomColor[1], pp->bloomColor[2], pp->bloomColor[3], pp->bloomThreshold, pp->bloomSize, pp->bloomIntensity,
+                    pp->luminanceMap.c_str());
+        std::printf("%s  xfm", pad.c_str());
+        for (float v : pp->colorXfm) std::printf(" %.3f", v);
+        std::printf("\n%s  hsl hue %.3f sat %.3f light %.3f contrast %.3f bright %.3f levels", pad.c_str(), pp->hue, pp->saturation,
+                    pp->lightness, pp->contrast, pp->brightness);
+        for (const auto& l : pp->levels) std::printf(" [%.3f %.3f %.3f %.3f]", l[0], l[1], l[2], l[3]);
+        std::printf("\n%s  flicker %.3f %.3f secs %.3f %.3f noise %.2f %.2f top %.3f int %.3f stat %d map '%s' trail %.3f %.3f fps %.1f"
+                    " poster %.2f %.2f mirror %.2f tail",
+                    pad.c_str(), pp->flickerIntensity[0], pp->flickerIntensity[1], pp->flickerSecs[0], pp->flickerSecs[1],
+                    pp->noiseBaseScale[0], pp->noiseBaseScale[1], pp->noiseTopScale, pp->noiseIntensity, int(pp->noiseStationary),
+                    pp->noiseMap.c_str(), pp->trailThreshold, pp->trailDuration, pp->emulateFps, pp->posterLevels, pp->posterMin,
+                    pp->mirror);
+        for (float v : pp->rev20Tail) std::printf(" %.3f", v);
+        std::printf(" flag %d\n", int(pp->rev20Flag));
     }
 }
 
@@ -229,6 +253,10 @@ int runSceneTest(const std::string& dataPath) {
                         if (data.exists(target)) ++proxiesFound;
                         else if (missingProxies.size() < 5) missingProxies.push_back(p + ": " + o->name + " -> " + target);
                         else ++proxiesMissing;
+                    }
+                    if (o->as<PostProc>() && std::getenv("GD08_PP_DUMP")) {  // every PostProc on the disc
+                        std::printf("PPDUMP %s\n", p.c_str());
+                        dumpObject(*o, 2);
                     }
                     std::string key = o == d->self.get() ? o->cls + " (own)" : o->cls;
                     ClassStats& s = stats[key];

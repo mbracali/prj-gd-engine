@@ -4252,6 +4252,14 @@ std::string App::rbVenueLabelText(const scene::BandLabel& l) const {
 std::vector<const scene::CamShot*> App::rbIntroShots() {
     std::string cat = !rbIntroCatAtLoad_.empty() ? rbIntroCatAtLoad_ : ui_ ? gameCfgValue(*ui_, "intro_category").str() : std::string();
     if (cat.empty() || cat == "0") cat = "INTRO";
+    // C32 (GAP-024/025): worldbase.dta get_intro_category, {in_video_venue}
+    // INTRO_VENUE before the mode's [C data]: the music-video venues' one
+    // INTRO_VENUE shot (coop_intro-venue.shot, 157 frames, intro.pp, its
+    // triggers game_start.trig / song_start.trig) runs the film-leader
+    // countdown from song -5.27 s. Without it (`--song`, no menus: INTRO,
+    // none in those venues) the clock started at -2 s and the countdown ran
+    // 3 s late, over the track.
+    if (venue_ && venues::isVideo(venue_->name()) && rbShots_.count("INTRO_VENUE")) cat = "INTRO_VENUE";
     if (SDL_getenv("GD08_SHOTLOG")) SDL_Log("intro category %s (mode %s)", cat.c_str(), ui_ ? ui_->session().mode.c_str() : "-");
     if (SDL_getenv("GD08_SHOTLOG"))
         if (auto it = rbShots_.find(cat); it != rbShots_.end())

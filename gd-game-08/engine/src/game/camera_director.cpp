@@ -963,6 +963,28 @@ void CameraDirector::update() {
             if (const auto* t = world_.venue().find<scene::EventTrigger>(bs->triggers[i].second)) world_.trigger(t);
             if (world_.log) SDL_Log("world: shot %s fires %s at frame %.1f", shot.name.c_str(), bs->triggers[i].second.c_str(), double(frame));
         }
+    // C32 (GAP-024/025): the BandCamShot's two triggers, the first as the
+    // shot starts, the second as it ends [I: when; C data: the music-video
+    // venues' INTRO_VENUE shot carries game_start.trig (the film leader
+    // countdown, intro_black on) and song_start.trig (intro_black fading out
+    // over 30 frames), which no script names; the original's countdown shows
+    // PICTURE START at song -4.35 s, "5" -3.85, colour bars -1.35, black
+    // -0.35, the band from +1.15: the shot's 157 frames from -5.27 s]. The
+    // INTRO shots' intro_*_sfx.trig (their sounds) the program plays itself
+    // (App's intro table), so those are not fired here; other categories'
+    // (BFTB_*_FAIL failed.trig, savior.trig, video_02's particle bursts)
+    // wait for a check against the original.
+    if (auto* bs = dynamic_cast<const scene::BandCamShot*>(&shot); bs && !shotTrigsOff && current_ == &shot && shot.category.rfind("INTRO", 0) == 0) {
+        auto fire = [&](const std::string& n, bool& done) {
+            if (done || n.empty()) return;
+            done = true;
+            if (n.size() > 9 && n.compare(n.size() - 9, 9, "_sfx.trig") == 0) return;
+            if (const auto* t = world_.venue().find<scene::EventTrigger>(n)) world_.trigger(t);
+            if (world_.log) SDL_Log("world: shot %s fires %s at frame %.1f", shot.name.c_str(), n.c_str(), double(frame));
+        };
+        fire(bs->trigger1, st.trigger1Fired);
+        if (frame >= shot.lengthFrames()) fire(bs->trigger2, st.trigger2Fired);
+    }
     if (current_ == &shot && !st.overSent && frame >= shot.lengthFrames()) {
         st.overSent = true;
         if (!sequence_.empty()) {

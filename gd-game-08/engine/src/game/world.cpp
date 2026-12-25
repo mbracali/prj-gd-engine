@@ -907,8 +907,14 @@ void World::start(bool multiplayer, bool players) {
     // overlay_film_grain.mask); no script names them, events [] [C data; I:
     // fired here by name, in this order].
     if (SDL_getenv("GD08_VENUEDUMP")) dumpVenue();
+    // C32: not when a shot carries them (the INTRO_VENUE shot fires them as
+    // it starts and ends, camera_director.cpp).
+    std::unordered_set<std::string> shotTrigs;
+    venue_.forEach([&](scene::Object& o) {
+        if (auto* bs = o.as<scene::BandCamShot>(); bs && bs->category.rfind("INTRO", 0) == 0) shotTrigs.insert(bs->trigger1), shotTrigs.insert(bs->trigger2);
+    });
     for (const char* name : {"game_start.trig", "song_start.trig"})
-        if (const auto* t = venue_.find<scene::EventTrigger>(name)) trigger(t);
+        if (const auto* t = venue_.find<scene::EventTrigger>(name); t && !shotTrigs.count(name)) trigger(t);
 }
 
 // Development aid (GD08_VENUEDUMP=1): the venue's masks, PropAnim keys,
