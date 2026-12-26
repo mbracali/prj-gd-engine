@@ -195,6 +195,7 @@
         "--iso",
         "{input:gd01}"
       ],
+      "opens": "game",
       "inputs": [
         "gd01"
       ],
@@ -215,6 +216,7 @@
         "--iso",
         "{input:gd02}"
       ],
+      "opens": "game",
       "title_id": "415607E7",
       "inputs": [
         "gd02"
@@ -236,6 +238,7 @@
         "--iso",
         "{input:gd03}"
       ],
+      "opens": "game",
       "inputs": [
         "gd03"
       ],
@@ -256,6 +259,7 @@
         "--iso",
         "{input:gd04}"
       ],
+      "opens": "game",
       "title_id": "415607F7",
       "inputs": [
         "gd04"
@@ -277,6 +281,7 @@
         "--iso",
         "{input:gd05}"
       ],
+      "opens": "game",
       "title_id": "45410829",
       "inputs": [
         "gd05"
@@ -298,6 +303,7 @@
         "--iso",
         "{input:gd06}"
       ],
+      "opens": "game",
       "title_id": "41560819",
       "inputs": [
         "gd06"
@@ -319,6 +325,7 @@
         "--iso",
         "{input:gd07}"
       ],
+      "opens": "game",
       "title_id": "4156081A",
       "inputs": [
         "gd07"
@@ -340,6 +347,7 @@
         "--iso",
         "{input:gd10}"
       ],
+      "opens": "game",
       "title_id": "41560830",
       "inputs": [
         "gd10"
@@ -361,6 +369,7 @@
         "--iso",
         "{input:gd15}"
       ],
+      "opens": "game",
       "title_id": "4156083D",
       "inputs": [
         "gd15"
@@ -484,12 +493,18 @@
       "graphics": {
         "opengl": "3.3",
         "vulkan": "1.1"
+      },
+      "minimum": {
+        "os": "Any distribution from 2022 on"
       }
     },
     "macos": {
       "graphics": {
         "opengl": "3.3",
         "vulkan": "1.1"
+      },
+      "minimum": {
+        "os": "macOS on Apple silicon"
       }
     }
   }
