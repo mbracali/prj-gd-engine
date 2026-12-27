@@ -1896,6 +1896,16 @@ bool UiView::enterTurn(const scene::Object& o, scene::Xfm& turn, bool& away) con
     return true;
 }
 
+float UiView::labelWidth(const std::string& name) const {
+    const scene::Object* o = find(name);
+    auto it = o ? labels_.find(o) : labels_.end();
+    if (it == labels_.end() || !it->second || !it->second->font) return 0;
+    const float w = it->second->layout.maxWidth() * it->second->fit[0];
+    // The label's own scale (its local rotation rows) into its parent's units.
+    const scene::Xfm l = pose_.local(o);
+    return w * std::sqrt(l.rot[0] * l.rot[0] + l.rot[1] * l.rot[1] + l.rot[2] * l.rot[2]);
+}
+
 scene::Xfm UiView::componentWorld(const scene::Object& o) const {
     scene::Xfm world = pose_.local(&o);
     // C27: a sub-menu bar unfolding (its type's enter_anim) turns before its place.

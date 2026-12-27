@@ -528,6 +528,9 @@ WalkDriver::WalkDriver(const std::string& scenario) : scenario_(scenario) {
         wait(8000);
         check("counter:band_members:4");
         check("tshot:tour_24_gig");
+        // C33b (test aid): GD08_TOUR_SEQ=1 also shoots the gig every 2 s for 20 s (the band's guitarist).
+        if (SDL_getenv("GD08_TOUR_SEQ"))
+            for (int i = 0; i < 10; ++i) wait(2000), steps_.push_back({S::Check, "tshot:tour_24_gig_" + std::to_string(i), 0, 0});
         check("rb_to_screen:tour_world_complete_screen", 420000);  // the whole song, the results (FINISH SET)
         wait(1500);
         if (shortSong) {

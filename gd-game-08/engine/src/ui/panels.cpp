@@ -188,6 +188,36 @@ public:
     // controller); a config without a slot ((min_height 0), the song) hides
     // the bar; the slots' in / update animations and the bar's height
     // animation are not played (their milo pose).
+    // C33b (GAP-041): a centred slot's button icon stands left of its text,
+    // not on it (the band lobby's "PRESS START TO CONTINUE": the original's
+    // play icon at x 348..395, the text from 408; the port drew the icon at
+    // the slot's shared place, x 598..645, on the text). The icon (right
+    // aligned) goes to the text's left end less the slots' icon gap [I:
+    // the gap, from the reference: 13 px]. GD08_HBCENTRE_LEGACY=1: the
+    // shared place.
+    void draw() override {
+        static const bool legacy = SDL_getenv("GD08_HBCENTRE_LEGACY") != nullptr;
+        if (rb2_ && view && !legacy)
+            for (const auto& [slot, token] : config_) {
+                // (start: start.lbl / start_icon.lbl [C data: helpbar.milo])
+                const std::string textName = view->find(slot + "_text.lbl") ? slot + "_text.lbl" : slot + ".lbl";
+                const scene::Object* text = view->find(textName);
+                const scene::Object* icon = view->find(slot + "_icon_fret.lbl");
+                if (!icon) icon = view->find(slot + "_icon.lbl");
+                const auto* tl = text ? text->as<scene::BandLabel>() : nullptr;
+                const auto* il = icon ? icon->as<scene::BandLabel>() : nullptr;
+                if (!tl || !il) continue;
+                const uint32_t h = tl->style.alignment & 0xF;
+                if (h == 1 || h == 4) continue;  // left / right: applyConfig's gap
+                const float w = view->labelWidth(textName);
+                if (w <= 0) continue;
+                scene::Xfm x = view->pose().local(icon);
+                x.pos[0] = view->pose().local(text).pos[0] - w * 0.5f - il->style.textSize * kCentreIconGap;
+                view->pose().setLocal(icon, x);
+            }
+        PanelObj::draw();
+    }
+
     bool rb2() const { return rb2_; }
     bool hasSlots() const { return !config_.empty(); }
     const std::vector<std::pair<std::string, std::string>>& config() const { return config_; }
@@ -268,7 +298,7 @@ public:
 private:
     static constexpr const char* kSlots[] = {"cancel", "confirm", "option", "option1", "option2", "view_modify", "state_confirm", "waiting", "start"};
     bool rb2_ = false, posed_ = false;
-    static constexpr float kHeightFrame = 100, kIconGap = 1.05f;
+    static constexpr float kHeightFrame = 100, kIconGap = 1.05f, kCentreIconGap = 0.25f;
     std::vector<std::pair<std::string, std::string>> config_;
     void applyConfig() {
         if (!view || !rb2_) return;

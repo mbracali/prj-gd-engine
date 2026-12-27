@@ -4773,7 +4773,15 @@ private:
         ui.callScript(&sl, "update_names", {Value::string(rbGamertag()), Value::string(charName), Value::integer(joined ? p + 1 : 0)});
         const std::string k = kind(sl);
         ui.callScript(&sl, "update_instrument_icons", {Value::string(k == "drum" ? "D" : k == "vocals" ? "V" : "G"), Value::integer(st == "join" || joined ? 1 : 0)});
-        ui.callScript(&sl, "update_join_icons", {Value::integer(0), Value::integer(0), Value::integer(0)});
+        // C33b (GAP-041): a joinable slot shows the joining pad's button icon
+        // left of "Join" (matchmaking_player's update_join_icons: the
+        // guitar's green fret bar at x 275..318 in the original's lobby; the
+        // port passed none) [C data: the script; I: the slot's kind as the
+        // pad's]. GD08_JOINICON_LEGACY=1: none.
+        static const bool joinLegacy = SDL_getenv("GD08_JOINICON_LEGACY") != nullptr;
+        const bool joinIcon = st == "join" && !joinLegacy;
+        ui.callScript(&sl, "update_join_icons", {Value::integer(joinIcon && k == "guitar" ? 1 : 0), Value::integer(joinIcon && k == "drum" ? 1 : 0),
+                                                 Value::integer(joinIcon && k == "vocals" ? 1 : 0)});
         ui.callScript(&sl, "update_online_enabled", {Value::integer(0)});
         ui.callScript(&sl, "update_remote_status", {Value::integer(0), Value::symbol("")});
         // The character list: the profile's characters, then (Create New) [I: the order].

@@ -305,6 +305,9 @@ public:
     void drawMeshAt(MaterialRenderer& r, const scene::Mesh& mesh, const scene::Mat* mat, const scene::Xfm& world);
     // The width drawTemplate gives `str` (no draw).
     float templateWidth(const std::string& key, const scene::Text& tmpl, const std::string& str);
+    // C33b: a label's laid-out text width (its fit) in its parent's units,
+    // as last drawn; 0 before it was drawn.
+    float labelWidth(const std::string& name) const;
     // A resource milo named by ui_objects.dta ("helpbar.milo", "../ui/button.milo"), loaded once.
     scene::Milo* resource(const std::string& rel);
 

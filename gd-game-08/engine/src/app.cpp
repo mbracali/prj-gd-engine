@@ -4075,6 +4075,8 @@ void App::startBand(const SongInfo& info, const Song& song, bool backdrop) {
                 if (part.empty()) continue;
                 const Value pc = in.send("game", "get_player_config", {Value::integer(p)});
                 const Value ch = pc.object ? in.send(pc.object, "get_char", {}) : Value::integer(0);
+                SDL_Log("band: player %d (%s) character %s (%s)", p, part.c_str(), ch.object ? ch.object->name().c_str() : ch.str().c_str(),
+                        ch.object ? ch.object->className().c_str() : "none");
                 if (!ch.object || ch.object->className() != "TourCharLocal") continue;
                 Band::Config::RbLook look;
                 look.gender = in.send(ch.object, "get_gender", {}).str();

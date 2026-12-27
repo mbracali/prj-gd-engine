@@ -278,7 +278,7 @@ public:
     std::vector<std::string> byNameMessages{"foreach_player", "foreach_player_matcher", "interp_task", "foreach_venue",
                                             "finish_song", "next_cash_award", "get_highscore", "wait_timeout", "iterate",
                                             "get_section_bounds", "encore_newly_unlocked", "foreach_active_player", "foreach_local_player",
-                                            "foreach_local_player_config", "foreach_player_config"};
+                                            "foreach_local_player_config", "foreach_player_config", "get_local_pos"};
 
     // ---- host settings
     std::map<std::string, std::string> locale;  // {localize token}

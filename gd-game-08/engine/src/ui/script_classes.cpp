@@ -389,6 +389,21 @@ bool ComponentObj::handleNative(Interp& in, const std::string& msg, std::vector<
         return true;
     }
     if (msg == "stop_animation") return ui.stopAnimation(panel, animKey), true;
+    // C33b (GAP-041): {<trans> get_local_pos $x $y $z} (matchmaking_player's
+    // update_join_icons copies join_icon_0<n>.trans's place onto the join
+    // icon) [C data: the script]: the object's local position into the
+    // three variables (passed by name). Unhandled before: the icon stood
+    // at the group's origin.
+    if (msg == "get_local_pos") {
+        scene::Xfm x;
+        const bool have = v && v->find(name()) && (x = v->pose().local(v->find(name())), true);
+        for (size_t i = 0; i < 3 && i < args.size(); ++i) {
+            std::string var = args[i].str();
+            if (!var.empty() && var[0] == '$') var = var.substr(1);
+            if (!var.empty()) in.var(var) = Value::real(have ? x.pos[i] : 0.0f);
+        }
+        return true;
+    }
     if (msg == "set_local_pos" || msg == "set_local_scale") {
         if (v && args.size() >= 3) {
             if (msg == "set_local_pos") v->setLocalPos(name(), argNum(0), argNum(1), argNum(2));
