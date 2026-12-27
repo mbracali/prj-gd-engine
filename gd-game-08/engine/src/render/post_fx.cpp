@@ -218,6 +218,34 @@ PostProcState postProcState(const scene::PostProc& pp, const std::function<Textu
     s.bloomIntensity = pp.bloomIntensity;
     s.luminanceMap = pp.luminanceMap.empty() ? TextureId{} : texture(pp.luminanceMap);
     s.colorXfm = pp.colorXfm;
+    // C32 (GAP-031): video_01's musicvideo1_standard.pp (every one of its 229
+    // shots selects it) stores saturation -100 / contrast 80, a 4.85x grey
+    // gain about mid-grey (every entry 1.616, bias -1.924): any lit picture
+    // becomes a black / white threshold (ours: 57% near-black, 10% white).
+    // The original shows a normally lit, coloured band in a grey studio with
+    // a soft vignette (round5 video_01: neutral 86%, near-black 4%, mid-grey
+    // 81%), i.e. no colour change [I: fitted to the captures; the only
+    // PostProc on the disc with |contrast| over 53 besides failing.pp and
+    // photocopy.pp, the shared fx milo's red-meter and photocopy looks, which
+    // are not touched: no capture of them]. Its levels are kept (identity
+    // there). Other PostProcs keep their stored transform, which
+    // the captures confirm (fail_snow.pp's cyan-grey static: stored 151 183
+    // 186 vs the original's 142 166 178, levels alone 210 247 248; the main
+    // menu's shell_main_menu.pp: the tiger's chroma 14 vs 15, levels alone
+    // 26). GD08_PP_XFM=stored: every stored transform; =levels: the levels
+    // alone everywhere (test aids).
+    static const char* xm = SDL_getenv("GD08_PP_XFM");
+    const bool levelsOnly = xm ? std::string(xm) == "levels" : std::fabs(pp.contrast) > 75.0f && pp.name.rfind("musicvideo", 0) == 0;
+    if (levelsOnly && !(xm && std::string(xm) == "stored")) {
+        s.colorXfm = {1, 0, 0, 0, 1, 0, 0, 0, 1, 0, 0, 0};
+        for (int c = 0; c < 3; ++c) {
+            const float inLo = pp.levels[0][size_t(c)], inHi = pp.levels[1][size_t(c)], outLo = pp.levels[2][size_t(c)], outHi = pp.levels[3][size_t(c)];
+            const float span = inHi - inLo;
+            const float g = std::fabs(span) > 1e-4f ? (outHi - outLo) / span : 0.0f;
+            s.colorXfm[size_t(c * 3 + c)] = g;
+            s.colorXfm[size_t(9 + c)] = outLo - inLo * g;
+        }
+    }
     s.flickerIntensity = pp.flickerIntensity;
     s.flickerSecs = pp.flickerSecs;
     s.noiseBaseScale = pp.noiseBaseScale;
@@ -579,13 +607,27 @@ void PostFx::end() {
         const float thr = state_.bloomThreshold, k = thr >= 4 ? 0.0f : 1.0f / (4 - thr);
         for (int i = 0; i < 3; ++i) b.thresholds[i] = state_.bloomColor[size_t(i)] * k;
         b.thresholds[3] = -thr * k;
-        // A panel's PostProc (beginUi): RB's mask is the alpha its shaders
-        // write, and the UI's opaque pixels write 1, so the whole panel
-        // blooms [I: fitted to the main menu's reference, shell_main_menu.pp
-        // (bloom 0.5): the tiger and logo keep their brightness through its
-        // 0.74 grey gain, the focused text glows]. GD08_UI_BLOOM_MASK=colour: the world's rule.
-        static const bool colourMask = SDL_getenv("GD08_UI_BLOOM_MASK") && std::string(SDL_getenv("GD08_UI_BLOOM_MASK")) == "colour";
-        if (ui_ && !colourMask) b.thresholds[0] = b.thresholds[1] = b.thresholds[2] = 0, b.thresholds[3] = 1;
+        // A panel's PostProc (beginUi): the shaders of a panel write alpha 1
+        // and the mask is sat(gBloomColor . (rgb x 4, 1) - threshold / (4 -
+        // threshold) + bloom_alpha): the whole of shell_main_menu.pp's panel
+        // (bloom colour 1, alpha 1, threshold 1) blooms, practice_space.pp's
+        // (alpha 20, threshold 80: gBloomColor 0 from a threshold of 4, the
+        // offset and bloom_alpha with it) not at all [I, C33: measured on
+        // every front-end and tour screen against the original: the tour's
+        // practice space, hub, lobby, creator, gig guide and difficulty were
+        // 10-25 levels too bright with every pixel blooming (05_band_sel
+        // frame mean 46.2 against 35.3, now 32.8; 19_hub 43.0 against 33.6,
+        // now 32.3; 21_gig_guide 59.5 against 50.0, now 39.1); the main menu
+        // and submenus are unchanged (main MAD 17.4, options 13.3 > 13.2)].
+        // GD08_UI_BLOOM_MASK=panel: every panel pixel blooms (C29's rule);
+        // =colour: the world's rule.
+        static const std::string maskRule = SDL_getenv("GD08_UI_BLOOM_MASK") ? SDL_getenv("GD08_UI_BLOOM_MASK") : "";
+        if (ui_ && maskRule == "panel") {
+            b.thresholds[0] = b.thresholds[1] = b.thresholds[2] = 0, b.thresholds[3] = 1;
+        } else if (ui_ && maskRule != "colour") {
+            for (int i = 0; i < 3; ++i) b.thresholds[i] = 4 * state_.bloomColor[size_t(i)] * k;
+            b.thresholds[3] = thr >= 4 ? 0.0f : state_.bloomColor[3] - thr * k;
+        }
     }
     // The ColorXfm, its 3x3 times the flicker (RB 0x827D93D8) [C].
     const uint64_t nowNs = SDL_GetTicksNS();

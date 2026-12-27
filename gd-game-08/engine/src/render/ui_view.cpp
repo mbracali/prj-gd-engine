@@ -908,6 +908,7 @@ void UiView::setFrame(const std::string& object, float frame) {
     if (!o) return;
     frames_[object] = frame;
     pose_.setFrame(o, frame);
+    if (o->as<scene::CamShot>()) animatedShot_ = object;
     applyPropAnim(*o, frame, 0);
     // An RB2 TransAnim the decoder leaves empty (one with an editor note:
     // seldiff.milo's pos_slot_00..03.tnm, "Used to reposition based on game

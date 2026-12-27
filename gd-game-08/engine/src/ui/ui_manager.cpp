@@ -13,6 +13,7 @@
 #include <unordered_set>
 
 #include "data/game_data.h"
+#include "game/camera_director.h"
 #include "input/input.h"
 #include "render/canvas.h"
 #include "render/post_fx.h"
@@ -1905,6 +1906,14 @@ static const scene::PostProc* panelPostProc(const gfx::UiView& v) {
     static std::unordered_set<const gfx::UiView*> logged;
     if (SDL_getenv("GD08_UILOG") && logged.insert(&v).second)
         SDL_Log("ui: panel postprocess %s: %s", name.c_str(), pp ? "found" : o ? "not a PostProc" : "not found");
+    if (pp && SDL_getenv("GD08_UILOG") && logged.size() < 64) {
+        static std::unordered_set<const scene::PostProc*> ppLogged;
+        if (ppLogged.insert(pp).second) {
+            const gfx::PostProcState s = gfx::postProcState(*pp, [](const std::string&) { return gfx::TextureId{}; });
+            SDL_Log("ui:   %s bloom colour %.3f %.3f %.3f alpha %.3f threshold %.3f intensity %.3f size %.2f", name.c_str(), double(s.bloomColor[0]),
+                    double(s.bloomColor[1]), double(s.bloomColor[2]), double(s.bloomColor[3]), double(s.bloomThreshold), double(s.bloomIntensity), double(s.bloomSize));
+        }
+    }
     return pp;
 }
 
@@ -1925,6 +1934,42 @@ void UiManager::drawView(gfx::UiView& v) {
     keepDepth_ = false;
     int vx, vy, vw, vh;
     r.pictureRect(vx, vy, vw, vh);
+    // C33 (GAP-002/003): a CamShot one of the panel's triggers plays moves
+    // the panel's camera (splash.milo's ui_exit: exit.shot 3..63, the camera
+    // from y -768 to 44 through the art: the original's PRESS START leaves
+    // at the bottom from +170 ms and the screen is black by ~+770 ms; the
+    // port held the title still until the cut) [C data: the trigger and the
+    // shot; I: that the panel's camera follows it, from the original's
+    // frames]. Panels that place their camera themselves keep theirs.
+    // GD08_UISHOT_LEGACY=1: the panel's camera.
+    bool shotCam = false;
+    static const bool shotLegacy = SDL_getenv("GD08_UISHOT_LEGACY") != nullptr;
+    if (!shotLegacy && !v.hasCameraOverride() && !v.animatedShot().empty())
+        if (const auto* cs = dynamic_cast<const scene::CamShot*>(v.find(v.animatedShot())); cs && !cs->keyframes.empty()) {
+            struct Scene : ShotScene {
+                const gfx::UiView& v;
+                explicit Scene(const gfx::UiView& view) : v(view) {}
+                bool targetPoint(const scene::CamTarget& t, std::array<float, 3>& out) const override {
+                    scene::Xfm x;
+                    if (!parentXfm(t, x)) return false;
+                    out = x.pos;
+                    return true;
+                }
+                bool parentXfm(const scene::CamTarget& t, scene::Xfm& out) const override { return !t.object.empty() && v.worldXfm(t.object, out); }
+                const scene::TransAnim* path(const std::string& name) const override { return dynamic_cast<const scene::TransAnim*>(v.find(name)); }
+            } scene(v);
+            v.setCameraOverride(CameraDirector::evaluate(scene, *cs, v.frame(v.animatedShot())));
+            shotCam = true;
+            static std::unordered_set<std::string> logged;
+            if (SDL_getenv("GD08_UILOG") && logged.insert(v.animatedShot()).second) SDL_Log("ui: panel camera follows %s", v.animatedShot().c_str());
+        }
+    struct ShotEnd {
+        gfx::UiView& v;
+        bool on;
+        ~ShotEnd() {
+            if (on) v.clearCameraOverride();
+        }
+    } shotEnd{v, shotCam};
     r.materials().setFrame(v.camera(), v.environment(), vw, vh);
     // The panel's own masks at their place in the draw order: what was drawn,
     // the mask over it, then the 3D frame again.

@@ -77,6 +77,10 @@ public:
     // cleared with clearCameraOverride.
     void setCameraOverride(const Camera& c) { camOverride_ = c, hasCamOverride_ = true; }
     void clearCameraOverride() { hasCamOverride_ = false; }
+    bool hasCameraOverride() const { return hasCamOverride_; }
+    // C33: the CamShot a trigger of the panel last played (splash.milo's
+    // exit.shot on ui_exit) and its frame; empty: none.
+    const std::string& animatedShot() const { return animatedShot_; }
     std::string cameraName() const;
     // GH2's ui camera (config/default.dta), for panels without one.
     static Camera defaultCamera();
@@ -393,6 +397,7 @@ private:
     scene::Milo* milo_ = nullptr;
     Camera camOverride_;
     bool hasCamOverride_ = false;
+    std::string animatedShot_;  // C33
     std::vector<scene::Milo*> subdirs_;
     std::map<std::string, std::string> overrides_;
     std::map<std::string, float> wrapWidths_;  // set_wrap_width

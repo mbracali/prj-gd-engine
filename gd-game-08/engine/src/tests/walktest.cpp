@@ -464,6 +464,7 @@ WalkDriver::WalkDriver(const std::string& scenario) : scenario_(scenario) {
         wait(1500);
         check("tshot:tour_07_lobby");
         key(SDLK_RETURN);  // join
+        if (SDL_getenv("GD08_TOUR_SEQ")) check("fseq:join:3000");
         wait(2000);
         check("rb_drew:CHOOSE CHARACTER|Create New");
         check("tshot:tour_08_join");
@@ -473,6 +474,8 @@ WalkDriver::WalkDriver(const std::string& scenario) : scenario_(scenario) {
         check("tshot:tour_09_gender");
         key(SDLK_RETURN);  // MALE
         at("charcreator_maker_screen");
+        // C33 (test aid): GD08_TOUR_SEQ=1 records the rocker maker's first 8 s (GD08_WALK_SHOTS/maker/).
+        if (SDL_getenv("GD08_TOUR_SEQ")) check("fseq:maker:8000"), wait(8000);
         wait(2500);
         check("rb_drew:HOMETOWN|Boston");
         check("tshot:tour_10_maker");
