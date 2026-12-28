@@ -5,6 +5,8 @@
 #include <map>
 #include <memory>
 #include <string>
+#include <utility>
+#include <vector>
 
 #include <SDL3/SDL.h>
 
@@ -42,6 +44,8 @@ public:
         uint32_t attitude = 0;
         float weight = 0.5f, height = 0.5f;
         std::map<std::string, chr::Patch> patches;  // tattoo location -> its patch (char/patch.h)
+        // C61: the pieces' colour indices (category -> primary, secondary), a premade's; empty: the authored defaults.
+        std::vector<std::pair<std::string, std::pair<int, int>>> colors;
         bool operator==(const Look&) const = default;
     };
     RbCharPreview();

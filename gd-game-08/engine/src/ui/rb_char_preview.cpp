@@ -12,6 +12,7 @@
 #include "char/character.h"
 #include "char/clip.h"
 #include "char/deform.h"
+#include "data/game_data.h"
 #include "game/band.h"
 #include "render/band_view.h"
 #include "render/canvas.h"
@@ -42,7 +43,9 @@ bool RbCharPreview::set(UiManager& ui, const Look& look) {
     if (has_ && look == look_) return ch_ != nullptr;
     look_ = look, has_ = true, ch_.reset();
     const std::string inst = look.instrument == "bass" ? "guitar" : look.instrument;
-    const std::string base = "char/" + look.gender + "/gen/" + look.gender + "_" + inst + ".milo_xbox";
+    std::string base = "char/" + look.gender + "/gen/" + look.gender + "_" + inst + ".milo_xbox";
+    // RB2 names the singer's base <gender>_vocal.milo [C data: char/<gender>/gen] (as game/rb_band.cpp).
+    if (inst == "vocals" && !ui.data().exists(base)) base = "char/" + look.gender + "/gen/" + look.gender + "_vocal.milo_xbox";
     std::vector<std::pair<std::string, std::string>> pieces(look.outfit.begin(), look.outfit.end());
     // The drum kit: the small club's [I: RB's practice space shows no kit].
     const auto outfits = Band::rbOutfitMilos(ui.data(), look.gender, look.instrument, pieces, "small_club");
@@ -58,7 +61,11 @@ bool RbCharPreview::set(UiManager& ui, const Look& look) {
     // authored default indices), as the band's members (game/rb_band.cpp):
     // before, the menus' rockers drew every piece untinted (the creator's
     // two-colour guitar white, the jeans grey). GD08_PREVIEW_COLORS_LEGACY=1: not set.
-    if (!SDL_getenv("GD08_PREVIEW_COLORS_LEGACY")) Band::rbOutfitColors(ui.data(), *ch_, {});
+    if (!SDL_getenv("GD08_PREVIEW_COLORS_LEGACY")) {
+        std::vector<Band::RbPieceColors> cols;
+        for (const auto& [cat, pc] : look.colors) cols.push_back({cat, pc.first, pc.second});
+        Band::rbOutfitColors(ui.data(), *ch_, cols);
+    }
     Band::rbPatches(ui.data(), *ch_, look.patches);
     chr::applyDeform(*ch_, look.weight, look.height);
     // GD08-132: in the shell RB's main driver takes the shell clips

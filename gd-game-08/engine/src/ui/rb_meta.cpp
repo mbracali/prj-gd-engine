@@ -2895,6 +2895,32 @@ RbCharPreview::Look previewLook(const RbCharObj& c) {
     return l;
 }
 
+// C61: the look of a lobby slot's character, the player config's get_char:
+// a profile character (RbCharObj), or the instrument's premade stand-in
+// prefab_<instrument> (the lobby's "prefab" row, show_prefab_chars) drawn
+// as the premade Band::rbLobbyPrefab picks for the player (prefabs.dtb's
+// look, colours included) [C data: the look; I: which premade]. Before:
+// only profile characters, the Band Quickplay lobby's slots stayed empty.
+// GD08_LOBBY_PREFAB_LEGACY=1: profile characters only.
+bool slotLook(UiManager& ui, ScriptObject* ch, int player, RbCharPreview::Look& out) {
+    if (auto* c = dynamic_cast<RbCharObj*>(ch)) return out = previewLook(*c), true;
+    static const bool legacy = SDL_getenv("GD08_LOBBY_PREFAB_LEGACY") != nullptr;
+    if (legacy || !ch || ch->name().rfind("prefab_", 0) != 0) return false;
+    const std::string inst = ch->name().substr(7);
+    const std::string name = Band::rbLobbyPrefab(ui.data(), inst, player);
+    Band::Config::RbLook l;
+    std::vector<std::pair<std::string, std::pair<int, int>>> cols;
+    if (name.empty() || !Band::rbPrefabLook(ui.data(), name, l, &cols)) return false;
+    out = RbCharPreview::Look();
+    out.gender = l.gender, out.instrument = inst, out.outfit = l.outfit, out.skin = l.skin, out.attitude = l.attitude;
+    out.weight = l.weight, out.height = l.height, out.colors = cols;
+    if (SDL_getenv("GD08_SHOTLOG")) {
+        static std::string lastLogged[4];
+        if (player >= 0 && player < 4 && lastLogged[player] != name) lastLogged[player] = name, SDL_Log("practice space: player %d %s <- premade %s", player, ch->name().c_str(), name.c_str());
+    }
+    return true;
+}
+
 // C39 (GAP-043): the Environ of the group holding a character's proxy
 // (practice_space.milo: creator.pxy in chars_head.grp, coop0..3.pxy in a
 // group, both environ band.env) [C data]; the panel's own environ is none,
@@ -3448,9 +3474,10 @@ public:
                 const int pn = sl ? sl->playerNum() : -1;
                 if (pn < 0 || !sl->dispatch("show_char").truthy()) continue;
                 const Value cfg = ui.interp().send("game", "get_player_config", {Value::integer(pn)});
-                auto* pc = cfg.object ? dynamic_cast<RbCharObj*>(ui.interp().send(cfg.object, "get_char", {}).object) : nullptr;
+                RbCharPreview::Look look;
+                const bool hasLook = cfg.object && slotLook(ui, ui.interp().send(cfg.object, "get_char", {}).object, pn, look);
                 scene::Xfm sat;
-                if (!pc || !view->worldXfm(std::string(kind) + std::to_string(i) + ".pxy", sat)) continue;
+                if (!hasLook || !view->worldXfm(std::string(kind) + std::to_string(i) + ".pxy", sat)) continue;
                 // C50: the selected shot's teleport of the slot's proxy, as
                 // on the hub (BandCamShot band targets) [I: the lobby's
                 // rocker stood further back and right of the original's].
@@ -3459,7 +3486,7 @@ public:
                 if (!slotTeleportLegacy) cam_.teleport(*view, std::string(kind) + std::to_string(i) + ".pxy", sat);
                 if (SDL_getenv("GD08_SHOTLOG"))
                     SDL_Log("practice space %s: slot %s%zu.pxy player %d at %.1f %.1f %.1f", ui.currentScreen().c_str(), kind, i, pn, double(sat.pos[0]), double(sat.pos[1]), double(sat.pos[2]));
-                if (slots_[i]->set(ui, previewLook(*pc))) slotChars.push_back({slots_[i].get(), sat, proxyEnviron(*view, std::string(kind) + std::to_string(i) + ".pxy")});
+                if (slots_[i]->set(ui, look)) slotChars.push_back({slots_[i].get(), sat, proxyEnviron(*view, std::string(kind) + std::to_string(i) + ".pxy")});
             }
         } else if (showing && view && !shown && !legacy && !hubLegacy()) {
             // A screen without player slots (the band hub, its profile and
@@ -3478,14 +3505,15 @@ public:
                 if (pn < 0 || pn > 3 || !ui.session().joined(pn)) continue;
                 if (sc && sc->handler("show_char") && !ui.interp().send(sc, "show_char", {Value::integer(pn)}, false).truthy()) continue;
                 const Value cfg = ui.interp().send("game", "get_player_config", {Value::integer(pn)});
-                auto* pc = cfg.object ? dynamic_cast<RbCharObj*>(ui.interp().send(cfg.object, "get_char", {}).object) : nullptr;
+                RbCharPreview::Look look;
+                const bool hasLook = cfg.object && slotLook(ui, ui.interp().send(cfg.object, "get_char", {}).object, pn, look);
                 scene::Xfm sat;
                 const std::string pxy = std::string(kind) + std::to_string(i) + ".pxy";
-                if (!pc || !view->worldXfm(pxy, sat)) continue;
+                if (!hasLook || !view->worldXfm(pxy, sat)) continue;
                 cam_.teleport(*view, pxy, sat);
                 if (SDL_getenv("GD08_SHOTLOG"))
                     SDL_Log("practice space %s: %s%d.pxy player %d at %.1f %.1f %.1f", ui.currentScreen().c_str(), kind, i, pn, sat.pos[0], sat.pos[1], sat.pos[2]);
-                if (slots_[size_t(i)]->set(ui, previewLook(*pc))) slotChars.push_back({slots_[size_t(i)].get(), sat, proxyEnviron(*view, pxy)});
+                if (slots_[size_t(i)]->set(ui, look)) slotChars.push_back({slots_[size_t(i)].get(), sat, proxyEnviron(*view, pxy)});
             }
         }
         // The CharLoadingPanel's loading<i>.lbl (tour_band_hub.milo): RB's
@@ -4869,8 +4897,25 @@ private:
             const Value cfg = in.send("game", "get_player_config", {Value::integer(p)});
             ScriptObject* ch = cfg.object ? in.send(cfg.object, "get_char", {}).object : nullptr;
             if (auto* rc = dynamic_cast<RbCharObj*>(ch)) charName = rc->d.name;
+            // C61: the premade row's session musician by its locale name
+            // (prefab_<premade>: "Nicky Overdrive") [C data], the one the
+            // slot draws (slotLook) [I: the pick].
+            else if (ch && ch->name().rfind("prefab_", 0) == 0 && !SDL_getenv("GD08_LOBBY_PREFAB_LEGACY"))
+                if (const std::string pre = Band::rbLobbyPrefab(ui.data(), ch->name().substr(7), p); !pre.empty())
+                    if (const std::string loc = ui.localize("prefab_" + pre); !loc.empty() && loc != "prefab_" + pre) charName = loc;
         }
-        ui.callScript(&sl, "update_names", {Value::string(rbGamertag()), Value::string(charName), Value::integer(joined ? p + 1 : 0)});
+        // C61: a joined player's tag is its own (BandUser player_name, the
+        // in-song cards' "Player <n>", ui/natives_game.cpp); before, every
+        // slot read the profile's "Player 1". Not joined: the profile that
+        // can join (the port's one). GD08_LOBBYTAG_LEGACY=1: the profile's.
+        static const bool tagLegacy = SDL_getenv("GD08_LOBBYTAG_LEGACY") != nullptr;
+        std::string tag = rbGamertag();
+        if (joined && !tagLegacy && p >= 0) {
+            const Value u = in.send("user_mgr", "get_band_user", {Value::integer(p)}, false);
+            const std::string n = u.object ? in.send(u.object, "get", {Value::symbol("player_name")}, false).str() : std::string();
+            tag = n.empty() ? "Player " + std::to_string(p + 1) : n;
+        }
+        ui.callScript(&sl, "update_names", {Value::string(tag), Value::string(charName), Value::integer(joined ? p + 1 : 0)});
         const std::string k = kind(sl);
         ui.callScript(&sl, "update_instrument_icons", {Value::string(k == "drum" ? "D" : k == "vocals" ? "V" : "G"), Value::integer(st == "join" || joined ? 1 : 0)});
         // C33b (GAP-041): a joinable slot shows the joining pad's button icon
@@ -4913,7 +4958,7 @@ private:
                             return;
                         }
                         if (sym == "prefab") {
-                            row.texts["option.lbl"] = m->localizeOr("char_provider_prefab");
+                            row.texts["option.lbl"] = m->localizeOr("char_provider_prefab_random");
                             return;
                         }
                         for (RbCharObj* ch : m->chars)
@@ -5544,7 +5589,7 @@ void installRbMeta(UiManager& ui, Interp& in, std::vector<std::unique_ptr<Script
         };
         l->label = [&m](const std::string& sym) {
             if (sym == "create_new") return m.localizeOr("char_provider_create_new");
-            if (sym == "prefab") return m.localizeOr("char_provider_prefab");
+            if (sym == "prefab") return m.localizeOr("char_provider_prefab_random");
             for (RbCharObj* c : m.chars)
                 if (c->name() == sym) return c->d.name;
             return sym;

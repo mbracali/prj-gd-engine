@@ -75,6 +75,16 @@ public:
         };
         std::map<std::string, RbLook> rbLooks;
     };
+    // C61: a premade's look (prefabs.dtb (<name> (gender) (skin_color_index)
+    // (attitude) (weight) (height) (outfit (<cat> <piece> (colors P S)))))
+    // as a player's RbLook, its pieces' colours in `colors` [C data]; false
+    // without that premade.
+    static bool rbPrefabLook(const GameData& data, const std::string& name, Config::RbLook& out, std::vector<std::pair<std::string, std::pair<int, int>>>* colors = nullptr);
+    // C61: the premade a menu shows for a player on the "prefab" row of the
+    // band lobby (prefab_<instrument>): the `index`-th selectable premade
+    // (prefabs.dta (selectable TRUE)) named for the instrument (rb2drum*,
+    // rb2guitar* / guitar*, vocals*), else of all selectable [I: RB's pick].
+    static std::string rbLobbyPrefab(const GameData& data, const std::string& instrument, int index);
     // Rock Band's premade characters whose names start with `instrument`
     // (guitar0, guitar1 ... in config/gen/characters.dtb).
     static std::vector<std::string> rbPrefabs(const GameData& data, const std::string& instrument);

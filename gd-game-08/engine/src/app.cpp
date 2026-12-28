@@ -4130,6 +4130,14 @@ void App::startBand(const SongInfo& info, const Song& song, bool backdrop) {
                 const Value ch = pc.object ? in.send(pc.object, "get_char", {}) : Value::integer(0);
                 SDL_Log("band: player %d (%s) character %s (%s)", p, part.c_str(), ch.object ? ch.object->name().c_str() : ch.str().c_str(),
                         ch.object ? ch.object->className().c_str() : "none");
+                // C61: a player on the lobby's premade row (prefab_<inst>)
+                // plays the premade the lobby showed (Band::rbLobbyPrefab),
+                // not another per-song pick. GD08_LOBBY_PREFAB_LEGACY=1: the per-song pick.
+                if (ch.object && ch.object->name().rfind("prefab_", 0) == 0 && !envOn("GD08_LOBBY_PREFAB_LEGACY")) {
+                    const std::string pre = Band::rbLobbyPrefab(*data_, ch.object->name().substr(7), p);
+                    if (!pre.empty()) cfg.rbPrefab[part == "drums" ? "drum" : part] = pre;
+                    continue;
+                }
                 if (!ch.object || ch.object->className() != "TourCharLocal") continue;
                 Band::Config::RbLook look;
                 look.gender = in.send(ch.object, "get_gender", {}).str();

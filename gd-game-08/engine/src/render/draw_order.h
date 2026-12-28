@@ -23,7 +23,13 @@ namespace gfx {
 // panel's streak meter (GD08-070): multi_meter_anim.grp (order 1: the
 // multiplier's tag and "Nx") draws before streak_meter.grp (order 2: the
 // dial, its black circle and glass), which covers the tag's end.
-void sortDraws(std::vector<const scene::Object*>& roots);
+// C61: `groupsFirst`: at the same draw order a world room's Groups draw
+// before its Meshes (the practice space's mini_glow*.mesh halos, Meshes of
+// the room's root, draw over the skull lights and walls of env_A.grp: the
+// original's band create and creator frames show them, c60 bc_sbs0.png /
+// gm_sbs0.png; in the file's order the walls covered them) [I: the class
+// order RB's sort takes from its class symbols, seen in those frames].
+void sortDraws(std::vector<const scene::Object*>& roots, bool groupsFirst = false);
 
 // Every object some drawable of `dir` lists as its draw child, by name,
 // into `held` (RB's RndDir draw list: every drawable less those, docs/spec/

@@ -1124,6 +1124,9 @@ void drawMesh(MaterialRenderer& r, SceneCache& cache, const scene::Mesh& mesh, c
             static const std::string sub = spec.substr(0, spec.find(':'));
             static const std::string mode = spec.find(':') == std::string::npos ? "both" : spec.substr(spec.find(':') + 1);
             if (mesh.name.find(sub) != std::string::npos) {
+                // C61: "nocull" / "front" (also without the depth test).
+                if (mode == "nocull" || mode == "front") m.cull = false;
+                if (mode == "front") m.zMode = ZMode::Disable;
                 if (mode == "notex" || mode == "both") m.diffuseTex = {};
                 if (mode == "nolight" || mode == "both") {
                     const LightEnv saved = r.lightEnv();

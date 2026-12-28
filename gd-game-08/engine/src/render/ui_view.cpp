@@ -1390,7 +1390,10 @@ void UiView::draw(MaterialRenderer& r) {
     std::vector<const scene::Object*> roots;
     for (const auto& o : root.objects)
         if (!held.count(o->name) && (drawOf(o.get()) || o->as<scene::Text>())) roots.push_back(o.get());
-    gfx::sortDraws(roots);
+    // C61: a world room (a WorldDir panel: the practice space) draws its
+    // Groups before its Meshes (draw_order.h). GD08_GROUPSFIRST_LEGACY=1: the file's order.
+    static const bool groupsFirstLegacy = SDL_getenv("GD08_GROUPSFIRST_LEGACY") != nullptr;
+    gfx::sortDraws(roots, !groupsFirstLegacy && root.self && root.self->cls == "WorldDir");
     // C29 (GAP-004): a screen overlay of the panel (a root mesh of its draw
     // order whose textured material neither tests nor writes the depth and
     // blends by its alpha: splash.milo's vinette.mesh) draws over that
@@ -2281,6 +2284,18 @@ UiView::LabelText* UiView::layoutLabel(const scene::UILabel& l, const scene::Ban
                 // audit2/sbs/boot_calib.png]. GD08_WRAP_LEGACY=1: the full box.
                 static const bool wrapLegacy = SDL_getenv("GD08_WRAP_LEGACY") != nullptr;
                 if (!wrapLegacy) st.wrapWidth = band->width * 0.96f;
+                // C61: a text that fits the box on one line stays one line:
+                // the 0.96 limit wrapped the rocker maker's "ROCKER MAKER"
+                // (one line 240 of a 245 box) and "MODIFY BODY" (190 of
+                // 195), each one line in the original (round5/tour
+                // 10_after_gender.png) [I: the original's frames].
+                // GD08_ONELINE_LEGACY=1: wrapped at the limit.
+                static const bool oneLineLegacy = SDL_getenv("GD08_ONELINE_LEGACY") != nullptr;
+                if (!wrapLegacy && !oneLineLegacy && str.find('\n') == std::string::npos) {
+                    TextStyle one = st;
+                    one.wrapWidth = band->width;
+                    if (layoutText(&fm, str, one).lines.size() <= 1) st.wrapWidth = band->width;
+                }
             }
             st.align = band->alignment, st.capsMode = band->allCaps ? 2 : 0;
             // RB's UILabel update (RB 0x8226E0A0) raises the font's kerning

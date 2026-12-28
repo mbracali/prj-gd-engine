@@ -189,8 +189,10 @@ std::vector<const scene::Mesh*> BandView::meshesToDraw(const chr::Character& c, 
 
 bool BandView::cpuSkinned(const scene::Mesh& geom) {
     auto it = cpuSkin_.find(&geom);
-    if (it != cpuSkin_.end()) return it->second.cpu;
+    if (it != cpuSkin_.end() && it->second.uid == geom.uid) return it->second.cpu;
+    if (it != cpuSkin_.end()) cpuSkin_.erase(it);  // another mesh at a freed one's address
     CpuSkin& cs = cpuSkin_[&geom];
+    cs.uid = geom.uid;
     cs.cpu = geom.bones.size() > 4;
     for (const auto& v : geom.verts)
         for (int k = 0; k < 4 && !cs.cpu; ++k)

@@ -953,14 +953,22 @@ void installRbNatives(UiManager& ui, Interp& in, std::vector<std::unique_ptr<Scr
     // hear it (the band lobby's joining slot), the panel that asked
     // (wait_for_session_ready) session_ready_complete_msg.
     RbHost* sessionMgr = add(std::make_unique<RbHost>(ui, "session_mgr"));
-    static std::vector<std::pair<ScriptObject*, std::string>> mgrSinks;
+    // C61: each sink with its object's name, taken when added: a sink whose
+    // object went with its screen was found dead by reading the freed
+    // object's name (a use after free: rb_band_lobby crashed back from the
+    // creator); now by its name, never touching the object.
+    struct MgrSink {
+        ScriptObject* first;
+        std::string second, name;
+    };
+    static std::vector<MgrSink> mgrSinks;
     mgrSinks.clear();
     sessionMgr->on("add_sink", [](std::vector<Value>& a) {
         if (a.empty() || !a[0].object) return Value::integer(0);
         const std::string m = a.size() > 1 ? a[1].str() : std::string();
-        for (const auto& [o, msg] : mgrSinks)
+        for (const auto& [o, msg, nm] : mgrSinks)
             if (o == a[0].object && msg == m) return Value::integer(0);
-        mgrSinks.emplace_back(a[0].object, m);
+        mgrSinks.push_back({a[0].object, m, a[0].object ? a[0].object->name() : std::string()});
         return Value::integer(0);
     });
     sessionMgr->on("remove_sink", [](std::vector<Value>& a) {
@@ -974,10 +982,10 @@ void installRbNatives(UiManager& ui, Interp& in, std::vector<std::unique_ptr<Scr
     // The sinks for `msg` still alive (a player slot goes with its screen).
     auto notify = [&ui](const std::string& msg, std::vector<Value> args) {
         mgrSinks.erase(std::remove_if(mgrSinks.begin(), mgrSinks.end(),
-                                      [&](const auto& e) { return ui.interp().findObject(e.first->name()) != e.first; }),
+                                      [&](const auto& e) { return !e.first || ui.interp().findObject(e.name) != e.first; }),
                        mgrSinks.end());
         const auto sinks = mgrSinks;
-        for (const auto& [o, m] : sinks)
+        for (const auto& [o, m, name] : sinks)
             // (add_sink $this (msg ...)): a list of messages, as its text [C12].
             if (m.empty() || m == msg || (m.find(msg) != std::string::npos && m.front() == '(')) ui.callScript(o, msg, args);
     };

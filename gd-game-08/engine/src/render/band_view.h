@@ -70,6 +70,7 @@ private:
     // Rock Band's many-bone meshes, skinned on the CPU (drawMesh).
     struct CpuSkin {
         bool cpu = false;
+        uint64_t uid = 0;  // the mesh's (scene::Object::uid): a freed mesh's address can come back (C61)
         std::vector<float> packed, work;
         std::vector<uint16_t> indices;
         std::unique_ptr<gfx::DynamicMesh> mesh;

@@ -25,7 +25,7 @@ float orderOf(const scene::Object* o) {
 }
 }  // namespace
 
-void sortDraws(std::vector<const scene::Object*>& roots) {
+void sortDraws(std::vector<const scene::Object*>& roots, bool groupsFirst) {
     std::stable_sort(roots.begin(), roots.end(), [&](const scene::Object* a, const scene::Object* b) { return orderOf(a) < orderOf(b); });
     for (size_t i = 0; i < roots.size();) {
         size_t j = i;
@@ -38,6 +38,15 @@ void sortDraws(std::vector<const scene::Object*>& roots) {
             std::vector<const scene::Object*> objs;
             for (size_t k : at) objs.push_back(roots[k]);
             std::sort(objs.begin(), objs.end(), [](const scene::Object* a, const scene::Object* b) { return std::strcmp(a->name.c_str(), b->name.c_str()) < 0; });
+            for (size_t k = 0; k < at.size(); ++k) roots[at[k]] = objs[k];
+        }
+        // The Groups' and the Meshes' places, refilled Groups first.
+        if (groupsFirst && places.count("Group") && places.count("Mesh")) {
+            std::vector<size_t> at;
+            std::vector<const scene::Object*> objs;
+            for (const char* cls : {"Group", "Mesh"})
+                for (size_t k : places[cls]) at.push_back(k), objs.push_back(roots[k]);
+            std::sort(at.begin(), at.end());
             for (size_t k = 0; k < at.size(); ++k) roots[at[k]] = objs[k];
         }
         i = j;

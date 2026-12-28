@@ -129,6 +129,63 @@ std::vector<std::string> Band::rbPrefabs(const GameData& data, const std::string
     return out;
 }
 
+namespace {
+const DataNode* prefabsCached(const GameData& data) {
+    static DataNode root;
+    static bool loaded = false;
+    if (!loaded) {
+        loaded = true;
+        try {
+            root = prefabRoot(data);
+        } catch (const std::exception& e) {
+            SDL_Log("band: prefabs: %s", e.what());
+        }
+    }
+    return prefabBlock(root);
+}
+}  // namespace
+
+bool Band::rbPrefabLook(const GameData& data, const std::string& name, Config::RbLook& out, std::vector<std::pair<std::string, std::pair<int, int>>>* colors) {
+    const DataNode* p = prefabsCached(data);
+    const DataNode* pre = nullptr;
+    for (size_t i = 1; p && i < p->children.size() && !pre; ++i)
+        if (p->children[i].isList() && text(&p->children[i], 0) == name) pre = &p->children[i];
+    if (!pre) return false;
+    out = Config::RbLook();
+    if (const std::string g = text(pre->find("gender")); !g.empty()) out.gender = g;
+    if (const DataNode* n = pre->find("skin_color_index"); n && n->children.size() > 1) out.skin = n->intAt(1);
+    const std::string a = text(pre->find("attitude"));
+    out.attitude = a == "kGenreDramatic" ? kGenreDramatic : a == "kGenreBanger" ? kGenreBanger : a == "kGenreSpazz" ? kGenreSpazz : kGenreRocker;
+    if (const DataNode* n = pre->find("weight"); n && n->children.size() > 1) out.weight = n->floatAt(1);
+    if (const DataNode* n = pre->find("height"); n && n->children.size() > 1) out.height = n->floatAt(1);
+    if (const DataNode* o = pre->find("outfit"))
+        for (size_t i = 1; i < o->children.size(); ++i) {
+            const DataNode& e = o->children[i];
+            const std::string cat = text(&e, 0), piece = text(&e, 1);
+            if (cat.empty()) continue;
+            out.outfit[cat] = piece;
+            if (const DataNode* cn = e.find("colors"); colors && cn && cn->children.size() > 2) colors->push_back({cat, {cn->intAt(1), cn->intAt(2)}});
+        }
+    return true;
+}
+
+std::string Band::rbLobbyPrefab(const GameData& data, const std::string& instrument, int index) {
+    const DataNode* p = prefabsCached(data);
+    std::vector<std::string> own, all;
+    const std::string pool = instrument == "bass" ? "guitar" : instrument;
+    for (size_t i = 1; p && i < p->children.size(); ++i) {
+        const DataNode& c = p->children[i];
+        const DataNode* f = c.isList() ? c.find("selectable") : nullptr;
+        if (!f || text(f) != "TRUE") continue;
+        std::string n = text(&c, 0);
+        all.push_back(n);
+        if (startsWith(n, "rb2")) n = n.substr(3);
+        if (startsWith(n, pool.c_str())) own.push_back(text(&c, 0));
+    }
+    const std::vector<std::string>& v = own.empty() ? all : own;
+    return v.empty() ? std::string() : v[size_t(std::max(index, 0)) % v.size()];
+}
+
 bool Band::assembleRb(const GameData& data, const SongInfo& song) {
     std::map<std::string, const scene::CharacterObj*> slots;
     world_.venue().forEach([&](scene::Object& o) {
@@ -176,6 +233,12 @@ bool Band::assembleRb(const GameData& data, const SongInfo& song) {
         const DataNode* pre = cands[(h + (instrument == "bass" ? 7u : 0u)) % cands.size()];
         for (const DataNode* c : cands)
             if (!want.empty() && text(c, 0) == want) pre = c;
+        // C61: a named premade of another instrument's pool (the lobby's
+        // selectable session musicians: rb2drum5 is a guitarist by its
+        // (instrument) field) plays this part too.
+        if (!want.empty() && text(pre, 0) != want)
+            for (size_t i = 1; i < prefabs->children.size(); ++i)
+                if (prefabs->children[i].isList() && text(&prefabs->children[i], 0) == want) pre = &prefabs->children[i];
         // C30 (GAP-023): a player's member, without a look or a pick of its
         // own, is a selectable premade (available_prefab: set_char in
         // main.dta / song_select.dta) [C data: prefabs.dta's selectable ten,
