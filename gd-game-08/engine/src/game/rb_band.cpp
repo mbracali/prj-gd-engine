@@ -1283,6 +1283,10 @@ struct Band::RbCheck {
     float jawMax = 0, lipMax = 0;
     int faceFrames = 0, faceMoving = 0;
     float prevJaw = 0;
+    // C43: the singer's jaw moving (over 0.2 deg a frame) during the vocal
+    // notes (100 ms before each to its end) and away from them (over 1 s
+    // from any note), in frames.
+    int jawInNote = 0, jawInNoteMoving = 0, jawRest = 0, jawRestMoving = 0;
     std::vector<float> micDist;
     std::string micDrawOnly;
     std::map<std::string, std::vector<float>> channelBound;  // per servo channel (0: not checked)
@@ -1446,7 +1450,10 @@ void Band::rbCheckFrame() {
             if (r > k.maxStretch[m.slot]) k.maxStretch[m.slot] = r, k.worstBone[m.slot] = sk.name(i);
             if (r > 1.2f) {
                 static const bool slog = SDL_getenv("GD08_STRETCH_LOG") != nullptr;
-                if (slog && !bad) SDL_Log("stretch: %.0f %s %s %.2f", ms, m.slot.c_str(), sk.name(i).c_str(), double(r));
+                if (slog && !bad) {
+                    const scene::CharClipSamples* cur = c.mainDriver() ? c.mainDriver()->firstPlaying() : nullptr;
+                    SDL_Log("stretch: %.0f %s %s %.2f main %s 0x%x", ms, m.slot.c_str(), sk.name(i).c_str(), double(r), cur ? cur->name.c_str() : "-", cur ? cur->flags : 0u);
+                }
                 bad = true;
             }
             if (auto it = k.minStretch.find(m.slot); it == k.minStretch.end() || r < it->second) k.minStretch[m.slot] = r, k.shortBone[m.slot] = sk.name(i);
@@ -1809,8 +1816,19 @@ void Band::rbCheckFrame() {
                 const float ang = angleBetween(sk.local(jaw).rot, sk.bind(jaw).rot);
                 k.jawMax = std::max(k.jawMax, ang);
                 ++k.faceFrames;
-                if (std::fabs(ang - k.prevJaw) > 0.2f) ++k.faceMoving;
+                const bool moving = std::fabs(ang - k.prevJaw) > 0.2f;
+                if (moving) ++k.faceMoving;
                 k.prevJaw = ang;
+                if (song_ && !song_->vocals.empty()) {
+                    bool in = false;
+                    float gap = 1e30f;
+                    for (const VocalNote& vn : song_->vocals.notes) {
+                        if (ms >= vn.ms - 100 && ms <= vn.ms + vn.durationMs) in = true;
+                        gap = std::min(gap, float(std::max(vn.ms - ms, ms - (vn.ms + vn.durationMs))));
+                    }
+                    if (in) ++k.jawInNote, k.jawInNoteMoving += moving ? 1 : 0;
+                    else if (gap > 1000) ++k.jawRest, k.jawRestMoving += moving ? 1 : 0;
+                }
             }
             if (lip >= 0) k.lipMax = std::max(k.lipMax, dist3(sk.local(lip).pos, sk.bind(lip).pos));
             if (at("bone_mic.mesh", a)) {
@@ -1945,6 +1963,15 @@ void Band::rbCheckReport() {
             SDL_snprintf(buf, sizeof buf, "%s lips: jaw up to %.1f deg from bind, moving on %d of %d frames, low lip up to %.2f units", m.slot.c_str(),
                          k.jawMax, k.faceMoving, k.faceFrames, k.lipMax);
             line(k.jawMax > 3 && k.faceMoving * 10 > k.faceFrames, buf);
+            // C43: the mouth with the vocals (from the song's lip sync): moving
+            // on at least a third of the note frames, and at least 3 x as often
+            // as away from the notes.
+            if (k.jawInNote > 0) {
+                const double inShare = double(k.jawInNoteMoving) / k.jawInNote, restShare = k.jawRest ? double(k.jawRestMoving) / k.jawRest : 0.0;
+                SDL_snprintf(buf, sizeof buf, "%s lips with the vocals: jaw moving on %d of %d frames in the notes (%.0f%%), %d of %d away from them (%.0f%%)", m.slot.c_str(),
+                             k.jawInNoteMoving, k.jawInNote, inShare * 100, k.jawRestMoving, k.jawRest, restShare * 100);
+                line(inShare >= 0.33 && inShare >= 3 * restShare, buf);
+            }
             SDL_snprintf(buf, sizeof buf, "%s mic: to the nearer hand p95 %.2f, hands.grp draws %s", m.slot.c_str(), percentile(k.micDist, 0.95f),
                          k.micDrawOnly.empty() ? "every member" : k.micDrawOnly.c_str());
             line(!k.micDist.empty() && percentile(k.micDist, 0.95f) < 8 && k.micDrawOnly == "mic.grp", buf);
@@ -2042,4 +2069,153 @@ void Band::rbCheckReport() {
         }
     }
     SDL_Log("bandcheck: %s (%d problem(s), %d frames)", problems ? "FAILED" : "passed", problems, k.frames);
+}
+
+// ---- Rock Band 2's lip sync (C43) -------------------------------------------
+//
+// RB2's characters have no FaceFX lip servo (the port's face path never ran:
+// the singer's jaw never moved, no member blinked). Each has a CharFaceServo
+// (face.faceservo, a header alone) and a CharLipSyncDriver song.lipdrv [C
+// data: the record after the object header: a CharWeightable (rev 2: 1,
+// owner song.weight for the singer's type vocal, singalong.weight for the
+// nonvocal others), the servo face.faceservo, an empty name, the blink milo
+// ../blinktrack.milo, the lip sync song.lipsync]. The singer's song.lipsync
+// is the song's songs/<s>/gen/<s>.milo one; char/gen/blinktrack.milo holds
+// one with Blink alone, 1068 s long [C data]. Here [I: RB's driver not read]:
+// - the face set: char/<gender>/anim/<gender>_viseme_head_<n>.milo for the
+//   head outfit head_<n> (head_1's when it has none), its Base the rest;
+// - the singer: the song's lip sync at the song's time, its visemes x the
+//   driver's weight (song.weight = 1 - expression.weight), its Blink at full;
+// - the others: the blink track looped at a random offset each (Blink at
+//   full), the song's visemes x singalong.weight (0 unless a script sings
+//   along).
+void Band::rbSetupLipSync(Member& m, const scene::Object& driver) {
+    if (!m.character) return;
+    // The driver's record.
+    struct Rd {
+        const Bytes& b;
+        size_t p = 0;
+        uint32_t u32() {
+            if (p + 4 > b.size()) throw std::runtime_error("short");
+            const uint32_t v = uint32_t(b[p]) << 24 | uint32_t(b[p + 1]) << 16 | uint32_t(b[p + 2]) << 8 | uint32_t(b[p + 3]);
+            p += 4;
+            return v;
+        }
+        std::string str() {
+            const uint32_t n = u32();
+            if (p + n > b.size()) throw std::runtime_error("short");
+            std::string s(reinterpret_cast<const char*>(b.data() + p), n);
+            p += n;
+            return s;
+        }
+    };
+    std::string type, owner, blinkMilo, lipName;
+    try {
+        Rd r{driver.record};
+        r.u32();                      // version 0
+        const uint32_t hdr = r.u32();  // the object header
+        type = r.str();
+        if (r.p >= r.b.size() || r.b[r.p++]) throw std::runtime_error("header props");
+        if (hdr > 0) r.str();
+        const uint32_t wrev = r.u32();  // CharWeightable
+        r.u32();
+        if (wrev > 1) owner = r.str();
+        r.str();  // the servo (face.faceservo)
+        r.str();  // (empty on the disc)
+        blinkMilo = r.str();
+        lipName = r.str();
+    } catch (const std::exception& e) {
+        problems_.push_back(m.slot + ": " + driver.name + ": " + e.what());
+        return;
+    }
+    // The lip syncs, once for the band.
+    if (!rbLipLoaded_) {
+        rbLipLoaded_ = true;
+        auto load = [&](const std::string& milo, const std::string& name) -> std::shared_ptr<const facefx::RbLipSync> {
+            if (milo.empty() || !data_.exists(milo)) return nullptr;
+            try {
+                auto mi = scene::loadMilo(data_, milo);
+                std::shared_ptr<const facefx::RbLipSync> found;
+                mi->root().forEach([&](scene::Object& o) {
+                    if (!found && o.cls == "CharLipSync" && o.name == name) found = std::make_shared<facefx::RbLipSync>(facefx::RbLipSync::decode(o.record));
+                });
+                if (!found) problems_.push_back(milo + ": no CharLipSync " + name);
+                return found;
+            } catch (const std::exception& e) {
+                problems_.push_back(milo + ": " + e.what());
+                return nullptr;
+            }
+        };
+        // songs/<s>/<s>.mid -> songs/<s>/gen/<s>.milo_xbox.
+        std::string song;
+        if (const size_t slash = midiFile_.find_last_of('/'); slash != std::string::npos) {
+            std::string base = midiFile_.substr(slash + 1);
+            if (const size_t dot = base.find('.'); dot != std::string::npos) base.resize(dot);
+            song = midiFile_.substr(0, slash) + "/gen/" + base + ".milo_xbox";
+        }
+        rbSongLip_ = load(song, lipName.empty() ? "song.lipsync" : lipName);
+        const std::string blink = blinkMilo.empty() ? std::string() : scene::findMiloRelative(data_, m.miloPath, blinkMilo);
+        rbBlinkLip_ = load(blink, "song.lipsync");
+        if (log) SDL_Log("band: lip sync %s: %s (%d frames), blink %s: %s", song.c_str(), rbSongLip_ ? "yes" : "no", rbSongLip_ ? rbSongLip_->frames : 0, blink.c_str(), rbBlinkLip_ ? "yes" : "no");
+    }
+    if (!rbSongLip_ && !rbBlinkLip_) return;
+    // The face set by the head outfit.
+    std::string head = "1";
+    for (const std::string& p : m.pieces)
+        if (const size_t at = p.find("/heads/gen/head_"); at != std::string::npos) {
+            std::string n;
+            for (size_t i = at + 16; i < p.size() && std::isdigit(static_cast<unsigned char>(p[i])); ++i) n += p[i];
+            if (!n.empty()) head = n;
+        }
+    const std::string g = m.rbGender.empty() ? "male" : m.rbGender;
+    chr::ClipSet* set = clips_->get("", "char/" + g + "/anim/" + g + "_viseme_head_" + head + ".milo");
+    if (!set || !set->clip("Base")) set = clips_->get("", "char/" + g + "/anim/" + g + "_viseme_head_1.milo");
+    if (!set || !set->clip("Base")) {
+        problems_.push_back(m.slot + ": no viseme set for head " + head);
+        return;
+    }
+    // The names: the song's, then the blink track's others.
+    std::vector<std::string> names;
+    for (const auto* l : {rbSongLip_.get(), rbBlinkLip_.get()})
+        if (l)
+            for (const std::string& n : l->names)
+                if (std::find(names.begin(), names.end(), n) == names.end()) names.push_back(n);
+    auto indexOf = [&](const facefx::RbLipSync* l) {
+        std::vector<int> v;
+        if (l)
+            for (const std::string& n : l->names) v.push_back(int(std::find(names.begin(), names.end(), n) - names.begin()));
+        return v;
+    };
+    const int blinkIndex = int(std::find(names.begin(), names.end(), "Blink") - names.begin());
+    m.rbLipVocal = type == "vocal";
+    m.rbLipWeight = owner;
+    m.rbBlinkOffset = faceRng_.real(0.0f, 1000.0f);
+    m.character->setRbFace(set, names);
+    int mapped = 0;
+    for (const std::string& n : names) mapped += set->clip(n) ? 1 : 0;
+    if (log) SDL_Log("band: %s lip sync %s (%s), face %s: %d of %zu names have a clip", m.slot.c_str(), type.c_str(), owner.c_str(), set->path().c_str(), mapped, names.size());
+    m.character->rbLipPoll = [this, &m, names, blinkIndex, songIx = indexOf(rbSongLip_.get()), blinkIx = indexOf(rbBlinkLip_.get()),
+                              song = rbSongLip_, blink = rbBlinkLip_](const chr::RigContext& ctx, facefx::FacePose& pose) {
+        std::vector<float> w(names.size(), 0.0f), s;
+        const float lw = m.rbLipWeight.empty() ? 1.0f : m.character->rig().weightOf(m.rbLipWeight);
+        if (song && (lw > 0 || m.rbLipVocal)) {
+            song->sample(ctx.faceSongSeconds, false, s);
+            for (size_t i = 0; i < s.size(); ++i) {
+                const int k = songIx[i];
+                if (k == blinkIndex) {
+                    if (m.rbLipVocal) w[size_t(k)] = std::max(w[size_t(k)], s[i]);
+                } else {
+                    w[size_t(k)] += s[i] * lw;
+                }
+            }
+        }
+        if (blink && !m.rbLipVocal) {
+            blink->sample(ctx.faceSongSeconds + m.rbBlinkOffset, true, s);
+            for (size_t i = 0; i < s.size(); ++i) w[size_t(blinkIx[i])] = std::max(w[size_t(blinkIx[i])], s[i]);
+        }
+        pose.frames.clear();
+        for (size_t i = 0; i < w.size(); ++i)
+            if (w[i] > 0) pose.frames.push_back({int(i), std::min(w[i], 1.0f), int(i)});
+        return true;
+    };
 }

@@ -205,6 +205,8 @@ void VocalPlayer::percussion(float t) {
     if (tick <= double(p.tick) + win) {
         score_ += int(vocal("tambourine_points", 25));
         ++percHits_;
+        if (percHit_.size() < track_.percussion.size()) percHit_.resize(track_.percussion.size());
+        percHit_[nextPerc_] = 1;
         events_.push_back({Event::Kind::Percussion, -1});
         ++nextPerc_;
     }

@@ -147,6 +147,11 @@ public:
         std::unique_ptr<ScriptObject> script;
         std::unique_ptr<facefx::LipSync> lip;
         std::unique_ptr<facefx::ExpressionScript> expr;
+        // C43: Rock Band 2's lip sync (song.lipdrv): vocal / nonvocal, its
+        // weight owner, the blink track's offset (seconds).
+        bool rbLipVocal = false;
+        std::string rbLipWeight;
+        float rbBlinkOffset = 0;
         std::string shotGroup;  // RB: the camera shot's clip group for this member (BandCamShot target anim)
         // Rock Band's CompositeCharacter state (RB 0x822E5908 / 0x822E4A80):
         // the play flags (+0x254: clip_flags kValidGuitar / kValidBass, the
@@ -278,6 +283,9 @@ private:
     void makeScripts(const DataNode* objects);
     void registerDir(Member& m, const scene::Directory& d);
     void setupFace(Member& m, scene::Object* servo);
+    void rbSetupLipSync(Member& m, const scene::Object& driver);  // C43: RB2's CharLipSyncDriver
+    std::shared_ptr<const facefx::RbLipSync> rbSongLip_, rbBlinkLip_;
+    bool rbLipLoaded_ = false;
     void pollFaces();
     void filterClips(Member& m);
     void guitarEnter(Member& m);

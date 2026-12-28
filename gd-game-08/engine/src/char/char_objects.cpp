@@ -381,7 +381,7 @@ const std::map<std::string, Decoder>& charDecoders() {
         // RB2 rev 8: + two bools and a float (strum.ikhand: 0, 1, 0.5) [C data: 26 records; meaning Q].
         {"CharIKHand", dec2<CharIKHand>(6, 8, [](Rd& r, CharIKHand& h, uint32_t v) {
              readIKHand(r, h);
-             if (v >= 8) r.b(), r.b(), r.f();
+             if (v >= 8) h.rev8Flag = r.b(), h.constrainWrist = r.b(), h.wristRadians = r.f();
          })},
         // CharIKMidi::Load 0x82184950 (rev 4).
         // RB2 rev 5: + a driver (fret_add.drv) and a float (1) [C data: 2 records].

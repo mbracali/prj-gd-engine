@@ -348,14 +348,36 @@ void RbTrackView::configure(const Config& c, float meanDifficulty) {
         SDL_Log("FLASHLOG configure top_y %.1f view %.3f (easy %.2f expert %.2f) mean diff %.2f yps %.1f fade %.1f %.1f cam %.1f %.1f fov %.1f pitch %.1f", double(topY_), double(viewTime),
                 double(c.viewTimeEasy), double(c.viewTimeExpert), double(meanDifficulty), double(yPerSecond_), double(c.fadeStart), double(c.fadeLength), double(c.yPos), double(c.zPos), double(c.fov), double(c.pitch));
     configured_ = true;
+    if (SDL_getenv("GD08_CONFIGLOG")) {
+        const scene::Xfm w = pose_.world(cam_);
+        SDL_Log("CONFIG track %s: screen rect %.3f %.3f %.3f %.3f, cam world pos %.2f %.2f %.2f fwd row %.3f %.3f %.3f, yfov %.3f, top_y %.1f yps %.1f", part_.c_str(),
+                double(screenRect_[0]), double(screenRect_[1]), double(screenRect_[2]), double(screenRect_[3]), double(w.pos[0]), double(w.pos[1]), double(w.pos[2]),
+                double(w.rot[3]), double(w.rot[4]), double(w.rot[5]), double(camFov_), double(topY_), double(yPerSecond_));
+    }
 }
 
+
+// Card C42: the camera as the band's one camera sees this track: the track
+// placed at x = slot * x_offset and turned about its vertical axis by
+// side_angle (its far end toward the centre), the camera fixed, so the
+// track's own frame sees the camera through the placement's inverse.
+// GD08_SIDE_SIGN=-1 turns the side tracks the other way (development aid).
+gfx::Mat4 RbTrackView::bandCamera(const gfx::Mat4& camWorld) const {
+    if (!hasBand_) return camWorld;
+    static const float sign = SDL_getenv("GD08_SIDE_SIGN") ? float(std::atof(SDL_getenv("GD08_SIDE_SIGN"))) : 1.0f;
+    const float a = -sign * bandAngle_ * (bandSlot_ > 0 ? 1.0f : bandSlot_ < 0 ? -1.0f : 0.0f) * 3.14159265f / 180.0f;
+    gfx::Mat4 place;  // track -> band: rotate about z, then move across
+    place.at(0, 0) = std::cos(a), place.at(0, 1) = -std::sin(a);
+    place.at(1, 0) = std::sin(a), place.at(1, 1) = std::cos(a);
+    place.at(0, 3) = bandSlot_ * bandXOffset_;
+    return place.inverseAffine() * camWorld;
+}
 
 int RbTrackView::drawNowBarGems(gfx::Renderer& r, gfx::SceneCache& cache) {
     if (!track_ || !cam_) return 0;
     int vx, vy, vw, vh;
     r.pictureRect(vx, vy, vw, vh);
-    const std::array<float, 4> rect = hasLayout_ ? layout_ : screenRect_;
+    const std::array<float, 4> rect = hasBand_ ? std::array<float, 4>{0, 0, 1, 1} : hasLayout_ ? layout_ : screenRect_;
     const bool sub = rect != std::array<float, 4>{0, 0, 1, 1};
     viewW_ = std::max(1, int(float(vw) * rect[2])), viewH_ = std::max(1, int(float(vh) * rect[3]));
     if (sub) r.device().setViewport(vx + int(float(vw) * rect[0]), vy + int(float(vh) * rect[1]), viewW_, viewH_);
@@ -1950,7 +1972,7 @@ void RbTrackView::draw(gfx::Renderer& r, gfx::SceneCache& cache, const Song& son
     if (!track_) return;
     int vx, vy, vw, vh;
     r.pictureRect(vx, vy, vw, vh);
-    const std::array<float, 4> rect = hasLayout_ ? layout_ : screenRect_;
+    const std::array<float, 4> rect = hasBand_ ? std::array<float, 4>{0, 0, 1, 1} : hasLayout_ ? layout_ : screenRect_;
     const bool sub = rect != std::array<float, 4>{0, 0, 1, 1};
     viewW_ = std::max(1, int(float(vw) * rect[2])), viewH_ = std::max(1, int(float(vh) * rect[3]));
     if (sub) r.device().setViewport(vx + int(float(vw) * rect[0]), vy + int(float(vh) * rect[1]), viewW_, viewH_);
@@ -2045,7 +2067,7 @@ void RbTrackView::draw(gfx::Renderer& r, gfx::SceneCache& cache, const Song& son
         }
         if (const scene::Object* st = obj("static.grp"); st && !retracted_) pose_.setShowing(st, f >= 0.1f);
     }
-    camera_.world = gfx::toMat4(pose_.world(cam_));
+    camera_.world = bandCamera(gfx::toMat4(pose_.world(cam_)));
     camera_.yFov = cam_->yFov, camera_.nearPlane = cam_->nearPlane, camera_.farPlane = cam_->farPlane;
     if (configured_) camera_.yFov = camFov_, camera_.farPlane = camFar_;
     camera_.aspect = float(viewW_) / float(viewH_);

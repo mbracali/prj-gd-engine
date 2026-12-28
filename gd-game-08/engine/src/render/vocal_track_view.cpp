@@ -16,10 +16,14 @@
 #include "render/renderer.h"
 #include "render/text_layout.h"
 #include "scene/milo.h"
+#include "scene/world_objects.h"
 
 namespace {
 
-constexpr float kAheadMs = 3200;   // how far ahead the band shows [I]
+// Card C42: 2.5 s from the now bar to the right fade gives the original's
+// scroll, 373 px a second at 1280 x 720 (10 syllable starts; before: 3.2 s [I],
+// 292 px a second) [captures b4]. GD08_VOXSCROLL_LEGACY=1: 3.2 s.
+const float kAheadMs = SDL_getenv("GD08_VOXSCROLL_LEGACY") ? 3200.0f : 2500.0f;
 constexpr float kNowX = 0.18f;     // the now line, a share of the width [I]
 
 }  // namespace
@@ -142,6 +146,7 @@ void VocalTrackView::release() {
     tubeMesh_.reset(), textDrawer_.reset();
     lib_ = nullptr, cache_ = nullptr, tried_ = false, milo_ = nullptr, vox_ = nullptr, panel_ = nullptr;
     pose_.clear(), panelConfig_.clear();
+    introFrame_ = -1, warningSeen_ = -1, warningAtMs_ = -1e30f, tambSeen_ = -1;
 }
 
 void VocalTrackView::draw(Canvas& c, const VocalTrack& track, const VocalPlayer& judge, const State& s) {
@@ -151,9 +156,34 @@ void VocalTrackView::draw(Canvas& c, const VocalTrack& track, const VocalPlayer&
     }
     static const bool legacy = SDL_getenv("GD08_VOCALS_LEGACY") != nullptr;  // the 2D stand-in (before C10)
     if (!tried_ && lib_ && cache_ && !legacy) tried_ = true, load(*lib_);
+    // Card C42: retracted (not drawn) before its play_intro: the original
+    // draws no HUD, vocal track included, during the band intro [captures
+    // b4: the track swings in at song 0.10 .. 0.69 s]. GD08_VOXINTRO_LEGACY=1:
+    // always drawn, no swing.
+    static const bool introLegacy = SDL_getenv("GD08_VOXINTRO_LEGACY") != nullptr;
+    if (!introLegacy && s.introAtMs > -1e29f && s.t < s.introAtMs) return;
     if (!vox_) return draw2d(c, track, judge, s);
     drawScene(c, track, judge, s);
 }
+
+namespace {
+// The last key frame of a TransAnim / MatAnim (its own keys).
+float animEnd(const scene::Object* o) {
+    float e = 0;
+    if (!o) return e;
+    if (auto* t = o->as<scene::TransAnim>()) {
+        for (const auto& k : t->rotKeys) e = std::max(e, k.frame);
+        for (const auto& k : t->transKeys) e = std::max(e, k.frame);
+        for (const auto& k : t->scaleKeys) e = std::max(e, k.frame);
+    } else if (auto* m = o->as<scene::MatAnim>()) {
+        for (const auto& k : m->colorKeys) e = std::max(e, k.frame);
+        for (const auto& k : m->alphaKeys) e = std::max(e, k.frame);
+        for (const auto& k : m->transKeys) e = std::max(e, k.frame);
+        for (const auto& k : m->texKeys) e = std::max(e, k.frame);
+    }
+    return e;
+}
+}  // namespace
 
 // The (objects ...) (visibles ...) (xfms ...) arrays of a configuration
 // Object: each a DataArray (u32 type 0x10, u16 count, u32 line) of nodes
@@ -271,6 +301,13 @@ bool VocalTrackView::load(scene::MiloLibrary& lib) {
                           "spotlight_vocals.mesh", "vocal_track_deploy.mesh", "spotlight_feedback.mesh"})
         if (const scene::Object* o = obj(n)) pose_.setShowing(o, false);
     SDL_Log("RB vocals: trackpanel's vocals (VocalTrackDir, %d objects), env %s", int(vox_->objects.size()), env_ ? "track.env" : "none");
+    if (SDL_getenv("GD08_VOCALSCENE_LOG"))
+        for (const char* n : {"vocal_warning.mnm", "track_flash_all_on.mnm", "vocal_mask.mnm"})
+            if (const scene::MatAnim* m = obj(n) ? obj(n)->as<scene::MatAnim>() : nullptr) {
+                SDL_Log("RB vocals: %s mat %s rate %u", n, m->mat.c_str(), m->anim.rate);
+                for (const auto& k : m->colorKeys) SDL_Log("  color %.1f: %.2f %.2f %.2f %.2f", double(k.frame), double(k.v[0]), double(k.v[1]), double(k.v[2]), double(k.v[3]));
+                for (const auto& k : m->alphaKeys) SDL_Log("  alpha %.1f: %.2f", double(k.frame), double(k.v[0]));
+            }
     return true;
 }
 
@@ -313,7 +350,13 @@ float VocalTrackView::drawText(gfx::MaterialRenderer& mr, const void* key, const
     st.align = t.align, st.capsMode = t.capsMode, st.markup = t.markup, st.color = t.color;
     const gfx::TextLayout layout = gfx::layoutText(&fm, str, st);
     if (!textDrawer_) textDrawer_ = std::make_unique<gfx::TextDrawer>(*cache_);
-    textDrawer_->draw(mr, key, *font, layout, gfx::toMat4(world), nullptr, tint);
+    // Card C42: Chalet's material is prelit (its colour from the vertices),
+    // so a tint multiplying the material's colour never showed: the colour
+    // goes in as the text's colour, the tint keeps only the alpha.
+    static const bool tintLegacy = SDL_getenv("GD08_LYRICCOL_LEGACY") != nullptr;
+    const float alphaOnly[4] = {1, 1, 1, tint ? tint[3] : 1.0f};
+    if (tint && !tintLegacy) textDrawer_->draw(mr, key, *font, layout, gfx::toMat4(world), tint, alphaOnly);
+    else textDrawer_->draw(mr, key, *font, layout, gfx::toMat4(world), nullptr, tint);
     return layout.maxWidth() * std::sqrt(world.rot[0] * world.rot[0] + world.rot[1] * world.rot[1] + world.rot[2] * world.rot[2]);
 }
 
@@ -405,7 +448,36 @@ void VocalTrackView::drawScene(Canvas& c, const VocalTrack& track, const VocalPl
             pose_.setLocal(pa, l);
         }
     }
+    // Card C42: play_intro.trig (intro.tnm on vocals.grp, track_flash_all_on.mnm)
+    // at 30 frames a second from the intro [C data: the trigger and anims;
+    // I: the rate, k30_fps, gives the original's 0.6 s settle], held at the
+    // end. GD08_VOXINTRO_LEGACY=1: not played.
+    static const bool introLegacy = SDL_getenv("GD08_VOXINTRO_LEGACY") != nullptr;
+    if (!introLegacy && s.introAtMs > -1e29f) {
+        const float f = std::max(0.0f, (s.t - s.introAtMs) * 0.03f);
+        for (const char* n : {"intro.tnm", "track_flash_all_on.mnm"}) {
+            const scene::Object* a = obj(n);
+            if (!a) continue;
+            const float end = animEnd(a), fr = std::min(f, end);
+            pose_.setFrame(a, fr);
+        }
+        introFrame_ = f;
+    }
+    // indv_player_warning.trig / _off.trig: vocal_warning.mnm, background.mat
+    // white at frame 0, red at 10, white again at 20 [C data: the keys]: in
+    // danger it runs to 10 and holds red, out of it from 10 on to 20 [I:
+    // the triggers' ranges; the original's strip stays red while the
+    // vocalist is in danger, captures b4 from song 39 s], 30 a second.
+    if (const scene::Object* w = obj("vocal_warning.mnm"); w && !SDL_getenv("GD08_VOXWARN_LEGACY")) {
+        static const bool forceDanger = SDL_getenv("GD08_VOXDANGER") != nullptr;  // development aid: always in danger
+        const int want = s.danger || forceDanger ? 1 : 0;
+        // The first frame starts at rest (frame 0).
+        if (want != warningSeen_) warningAtMs_ = warningSeen_ < 0 && !want ? -1e30f : s.t, warningSeen_ = want;
+        const float run = std::max(0.0f, (s.t - warningAtMs_) * 0.03f);
+        pose_.setFrame(w, want ? std::min(10.0f, run) : warningAtMs_ < -1e29f ? 0.0f : std::min(20.0f, 10.0f + run));
+    }
     for (const scene::Object* o : gfx::dirDrawList(*vox_)) drawMember(mr, o, vox_, 0);
+    drawTambourine(mr, track, judge, s);
     drawMarkers(mr, track, s);
     drawTubes(mr, track, s);
     drawLyrics(mr, track, judge, s);
@@ -542,12 +614,27 @@ void VocalTrackView::drawLyrics(gfx::MaterialRenderer& mr, const VocalTrack& tra
         std::string w = n.text;
         if (!w.empty() && (w.back() == '#' || w.back() == '^')) w.pop_back();  // the talky / slop marks
         if (w.empty()) continue;
-        // A word split over notes keeps its hyphen ("dif-" "ference") [I].
+        // A word split over notes keeps its hyphen ("walk-" "ing") [captures b4].
+        static const bool colLegacy = SDL_getenv("GD08_LYRICCOL_LEGACY") != nullptr;
+        if (n.joinNext && !colLegacy) w += "-";
         const bool sung = n.ms <= s.t;
         const bool inCur = n.phrase == cur && cur >= 0;
         static const float kHidden[4] = {0, 0, 0, 0};
         static const float kSung[4] = {0.45f, 0.82f, 1.0f, 1.0f}, kNow[4] = {1, 1, 1, 1}, kLater[4] = {0.7f, 0.7f, 0.72f, 0.9f};
         const float* tint = inCur ? (sung ? kSung : kNow) : sung ? kLater : kNow;
+        // Card C42, the original's colours [captures b4, 1280 x 720 pixels]:
+        // upcoming white (gold, about 240,190,40, in an Overdrive phrase),
+        // the syllable under the now bar green (90,220,60), sung ones grey
+        // (110,110,110). GD08_LYRICCOL_LEGACY=1: as before.
+        static const float kWhite[4] = {1, 1, 1, 1}, kGold[4] = {0.94f, 0.75f, 0.16f, 1}, kGreen[4] = {0.35f, 0.86f, 0.24f, 1},
+                           kGrey[4] = {0.43f, 0.43f, 0.43f, 1};
+        if (!colLegacy) {
+            const bool od = n.phrase >= 0 && size_t(n.phrase) < track.phrases.size() && track.phrases[size_t(n.phrase)].overdrive;
+            // The syllable's span: to its last "+" slide note.
+            float endMs = n.ms + n.durationMs;
+            for (size_t j = i + 1; j < track.notes.size() && track.notes[j].text == "+"; ++j) endMs = track.notes[j].ms + track.notes[j].durationMs;
+            tint = s.t < n.ms ? (od ? kGold : kWhite) : s.t <= endMs ? kGreen : kGrey;
+        }
         const bool tk = n.unpitched && talky;
         scene::Xfm at = tk ? tw : ww;
         at.pos[0] = x;
@@ -555,4 +642,80 @@ void VocalTrackView::drawLyrics(gfx::MaterialRenderer& mr, const VocalTrack& tra
         pen = x + wd + (n.joinNext ? 0.0f : 0.3f * (tk ? talky : word)->size);
         if (x >= leftX_) ++lyricsDrawn_;
     }
+}
+
+// Card C42: the tambourine sections (PART VOCALS percussion, note 96 shown)
+// [C data: the notes; vocal_tambourine_gem.mesh / _missed.mesh, beat_marker.mesh,
+// tambourine_now_show.trig / _hide.trig's target on the now bar]. Each gem
+// scrolls at its time like a note; one that passed the now bar unhit turns
+// to the missed mesh, a hit one is gone; the section's target shows on the
+// now bar [captures b4: grey 26 px gems with a faint beat line, red when
+// missed, the silver puck on the now bar; I: the section as the gems
+// within 4 s of each other, shown from 2.6 s before the first to 0.5 s
+// after the last]. GD08_TAMB_LEGACY=1: none.
+void VocalTrackView::drawTambourine(gfx::MaterialRenderer& mr, const VocalTrack& track, const VocalPlayer& judge, const State& s) {
+    if (SDL_getenv("GD08_TAMB_LEGACY") || track.percussion.empty()) return;
+    auto mesh = [&](const char* n) { return obj(n) ? obj(n)->as<scene::Mesh>() : nullptr; };
+    const scene::Mesh* gem = mesh("vocal_tambourine_gem.mesh");
+    const scene::Mesh* beat = mesh("beat_marker.mesh");
+    if (!gem) return;
+    // The section holding now (its first and last shown gem).
+    bool inSection = false;
+    {
+        float first = -1, last = -1;
+        for (const Percussion& p : track.percussion) {
+            if (!p.shown) continue;
+            if (first < 0 || p.ms - last > 4000) {
+                if (first >= 0 && s.t >= first - 2600 && s.t <= last + 500) inSection = true;
+                first = p.ms;
+            }
+            last = p.ms;
+        }
+        if (first >= 0 && s.t >= first - 2600 && s.t <= last + 500) inSection = true;
+    }
+    for (const char* n : {"tambourine_now.grp", "tambourine_now.mesh", "tambourine_target.mesh"})
+        if (const scene::Object* o = obj(n)) pose_.setShowing(o, inSection);
+    if (inSection != (tambSeen_ == 1)) {
+        tambSeen_ = inSection ? 1 : 0;
+        // tambourine_now_show / _hide: their shows / hides (the target on the now bar).
+        if (const scene::Object* t = obj(inSection ? "tambourine_now_show.trig" : "tambourine_now_hide.trig"))
+            if (auto* et = t->as<scene::EventTrigger>()) {
+                for (const std::string& n : et->shows)
+                    if (const scene::Object* o = obj(n)) pose_.setShowing(o, true);
+                for (const auto& [n, delay] : et->hideDelays)
+                    if (const scene::Object* o = obj(n)) pose_.setShowing(o, false);
+            }
+    }
+    // The gems: vocal_tambourine_gem.mesh (no parent: the view places it)
+    // in the lane's frame (beat_marker.mesh's, under Background.mesh) at the
+    // lane's middle; a missed one with vocal_tambourine_missed.mat (its own
+    // mesh is empty: the MultiMesh tambourine_missed.mm draws the gem's
+    // quad with it) [C data; I: the lane's middle].
+    const scene::Mat* missMat = obj("vocal_tambourine_missed.mat") ? obj("vocal_tambourine_missed.mat")->as<scene::Mat>() : nullptr;
+    const scene::Object* frame = beat ? static_cast<const scene::Object*>(beat) : obj("Background.mesh");
+    const scene::Xfm fw = frame ? pose_.world(frame) : scene::Xfm{};
+    const float mid = 0.5f * (pitchLoY_ + pitchHiY_);
+    setEnv(mr);
+    for (size_t i = 0; i < track.percussion.size(); ++i) {
+        const Percussion& p = track.percussion[i];
+        if (!p.shown) continue;
+        const float x = xOf(p.ms, s.t);
+        if (x < leftX_ || x > rightX_) continue;
+        const bool hit = judge.percussionHit(i);
+        const bool passed = p.ms < s.t - 120.0f;
+        if (beat) {
+            scene::Xfm w = fw;
+            w.pos[0] = x;
+            gfx::drawMesh(mr, *cache_, *beat, gfx::toMat4(w), &pose_);
+        }
+        if (hit && p.ms <= s.t) continue;
+        scene::Xfm w = fw;
+        w.pos = {x, tubeZ_ - 0.01f, mid};
+        const float sc = std::sqrt(pose_.world(gem).rot[0] * pose_.world(gem).rot[0] + pose_.world(gem).rot[1] * pose_.world(gem).rot[1] + pose_.world(gem).rot[2] * pose_.world(gem).rot[2]);
+        const float fs = std::sqrt(fw.rot[0] * fw.rot[0] + fw.rot[1] * fw.rot[1] + fw.rot[2] * fw.rot[2]);
+        if (fs > 0)
+            for (float& r : w.rot) r *= sc / fs;
+        gfx::drawMesh(mr, *cache_, *gem, gfx::toMat4(w), &pose_, passed && !hit && missMat ? missMat : nullptr);
+    }
+
 }

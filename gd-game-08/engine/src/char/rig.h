@@ -116,6 +116,8 @@ public:
     // GD08_BAND_LEGACY=1: GH2's weight setters (weight = the flag weight).
     static bool legacySetters;
     static bool legacyRev7;  // GD08_SETTER7_LEGACY (C41)
+    static bool legacyFaceServo;  // GD08_LIPSYNC_LEGACY (C43): RB2's CharFaceServo not polled (no lip sync)
+    static bool legacyWrist;  // GD08_WRIST_LEGACY (C43): the strum hand's rev 8 wrist limit unread
 
 private:
     std::unique_ptr<Impl> impl_;

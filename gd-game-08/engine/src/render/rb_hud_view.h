@@ -62,6 +62,7 @@ public:
         std::string part;  // guitar, bass, drum
         std::string name;  // the player's name (player_intro, player_feedback)
         float introAtMs = -1e30f;  // the track's play_intro (gem_track.dta)
+        float labelAtMs = -1e30f;  // card C42: its player_intro's intro when not the track's (a band's: the panel's)
         int streak = 0;
         int streakMultiplier = 1;  // the streak's own (1..4, bass 6)
         int totalMultiplier = 1;   // with the band's Overdrive multiplier
@@ -147,7 +148,10 @@ public:
     // view_time_easy / _expert), the type's defaults for what it leaves out
     // [C data: track_paneldir.dta]. The band's tracks are this picture moved
     // onto their meters (trackRects).
-    RbTrackView::Config trackConfig() const;
+    // Card C42: `tracks` gem tracks read N_player_wide's own camera and
+    // side-by-side fields (3_player_wide: pitch -40, fov 19, y -129.7,
+    // z 29.7, fade 89.9 + 92, x_offset 24, side_angle 9) [C data].
+    RbTrackView::Config trackConfig(int tracks = 1) const;
     // The last draw's directories (the elements and their nested ones) and
     // the pairs in them drawn out of draw order (render/draw_order.h): the
     // walks' check, 0 as RB's RndDir draws (GD08-070).

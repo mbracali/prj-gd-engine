@@ -39,6 +39,13 @@ std::string join(const std::vector<std::string>& v, size_t max = 8) {
 void dumpObject(const Object& o, int indent) {
     std::printf("%*s%-12s v%-3u %7zu  %s%s%s\n", indent, "", o.cls.c_str(), o.version, o.record.size(), o.name.c_str(),
                 o.typed && !o.decoded ? "  FAILED: " : "", o.typed && !o.decoded ? o.error.c_str() : "");
+    // C43 development aid: GD08_RAWDUMP=<dir> writes each dumped record to <dir>/<name>.bin.
+    if (const char* dir = std::getenv("GD08_RAWDUMP"); dir && *dir) {
+        if (std::FILE* f = std::fopen((std::string(dir) + "/" + o.name + ".bin").c_str(), "wb")) {
+            std::fwrite(o.record.data(), 1, o.record.size(), f);
+            std::fclose(f);
+        }
+    }
     if (o.cls == "Movie") {  // C32: the record's names and bytes
         std::string l;
         for (const std::string& n : recordNames(o.record)) l += " '" + n + "'";

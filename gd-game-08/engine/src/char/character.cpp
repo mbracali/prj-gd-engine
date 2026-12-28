@@ -975,7 +975,7 @@ float Character::faceRestSpread(const std::string& channel) {
 
 // FaceFxLipSyncServo Poll 0x8218E7E0 / 0x821A7978.
 void Character::pollFace(const RigContext& ctx) {
-    if (lip_ && visible && faceBase_) {
+    if ((lip_ || rbLipPoll) && visible && faceBase_) {
         // Rock Band: Base plus the lit visemes. Base is the face's absolute
         // rest; every other clip of the set (the visemes, the exp_*
         // expressions) holds offsets from it [C data: their bone_jaw.pos
@@ -1012,7 +1012,9 @@ void Character::pollFace(const RigContext& ctx) {
         }
         blinkValue_ = -1;
         rig_->setBlinkValue(-1);
-        if ((blinkLegacy && servoWeight <= 0) || !lip_->poll(ctx.faceSongSeconds, ctx.faceUiSeconds, values.data(), values.size(), pose)) return;
+        if ((blinkLegacy && servoWeight <= 0) ||
+            !(lip_ ? lip_->poll(ctx.faceSongSeconds, ctx.faceUiSeconds, values.data(), values.size(), pose) : rbLipPoll(ctx, pose)))
+            return;
         // FaceFxLipSyncServo Poll (RB 0x82324110) [C]: the node whose clip is
         // the set's Blink goes in at its full value (enable_blink its only
         // gate, TRUE but for the band snapshot), kept at +0x10c for the eyes;

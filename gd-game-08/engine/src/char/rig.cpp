@@ -259,6 +259,8 @@ struct Rig::Impl {
         int hand = -1, finger = -1;
         std::vector<int> targets;
         bool orient = false, stretch = false, everyFrame = false, moveElbow = true;
+        bool constrainWrist = false;  // RB2 rev 8 (C43) [I]
+        float wristRadians = 0;
         bool lengthsDirty = true;
         float inv2ab = 0, a2b2 = 0;  // +0x60 / +0x64: 1 / (2ab), a^2 + b^2 (forearm a, upper arm b)
     };
@@ -468,6 +470,11 @@ void Rig::Impl::build() {
             weights[o->name] = {f->weightable.weight, f->weightable.weightOwner};
             p.kind = kFace, p.index = 0;
             for (const auto& e : f->entries) p.writes.push_back(e.object);
+        } else if (o->cls == "CharFaceServo" && !Rig::legacyFaceServo) {
+            // Rock Band 2's face servo (C43, kept raw: its record holds no
+            // more than its header) [I]: the face posed at its place, as the
+            // lip servo's; changes the face bones, reads nothing.
+            p.kind = kFace, p.index = 0;
         } else if (auto* s = o->as<scene::CharWeightSetter>()) {
             weights[o->name] = {s->weightable.weight, s->weightable.weightOwner};
             setters.push_back({o->name, s->driver, s->flags, s->offset, s->scale, s->baseWeight, s->beatsPerWeight, s->sourceWeight, s->capWeight});
@@ -484,6 +491,7 @@ void Rig::Impl::build() {
             for (const auto& t : h->targets)
                 if (int b = bone(t); b >= 0) k.targets.push_back(b);
             k.orient = h->orient, k.stretch = h->stretch, k.everyFrame = h->scaleX, k.moveElbow = h->moveElbow;
+            k.constrainWrist = h->constrainWrist, k.wristRadians = h->wristRadians;
             hands.push_back(k);
             p.kind = kHand, p.index = hands.size() - 1;
             // 0x82174BD8: changes hand and finger, changed by them and the
@@ -652,6 +660,18 @@ void Rig::Impl::build() {
         for (Pollable& p : pollables)
             if (p.kind == kEyes && p.name == e.name) p.reads.push_back(nameOf(e.head));
     }
+    // RB2's face servo (C43) poses the lids the eyes then turn (RB 0x82329588,
+    // GD08-112): before the eyes [I: its PollDeps not read]. Without it the
+    // sort put it after them on the guitarists and the drummer, whose lids
+    // then stayed on the face pose (lid per eye degree -0.1, RB -1).
+    for (Pollable& f : pollables) {
+        if (f.kind != kFace || f.name.empty()) continue;
+        if (const auto it = std::find_if(dir.objects.begin(), dir.objects.end(), [&](const auto& o) { return o->name == f.name; });
+            it == dir.objects.end() || (*it)->cls != "CharFaceServo")
+            continue;
+        for (const Pollable& e : pollables)
+            if (e.kind == kEyes) f.writes.insert(f.writes.end(), e.writes.begin(), e.writes.end());
+    }
     // The weight setters change the weightables they own (0x8218DE98).
     for (Pollable& p : pollables) {
         if (p.kind != kSetter) continue;
@@ -800,6 +820,15 @@ bool Rig::legacyRev7 = [] {
     return e && *e && *e != '0';
 }();
 
+bool Rig::legacyFaceServo = [] {
+    const char* e = SDL_getenv("GD08_LIPSYNC_LEGACY");
+    return e && *e && *e != '0';
+}();
+bool Rig::legacyWrist = [] {
+    const char* e = SDL_getenv("GD08_WRIST_LEGACY");
+    return e && *e && *e != '0';
+}();
+
 void Rig::Impl::pollSetter(Setter& s, const RigContext& ctx) {
     Weight& w = weights[s.name];
     if (Rig::legacySetters) {
@@ -875,43 +904,66 @@ void Rig::Impl::pollHand(IkHand& h) {
         }
         if (h.orient) rot = qnormalize(rot);
     }
-    // A finger: the hand goes where the finger lands on the target.
-    if (h.finger >= 0) {
-        scene::Xfm t;
-        t.rot = quatToM(h.orient ? rot : Q4{0, 0, 0, 1});
-        t.pos = target;
-        const scene::Xfm handInFinger = scene::compose(sk.world(h.hand), inverse(sk.world(h.finger)));
-        const scene::Xfm m = scene::compose(handInFinger, t);
-        target = m.pos;
-        rot = mToQuat(m.rot);
-    }
-    // +0x50: the hand's position moved toward the target by the weight.
-    const V3 goal = lerp(sk.world(h.hand).pos, target, w);
+    const V3 pickPos = target;
+    const Q4 pickRot = rot;
     int forearm = sk.parent(h.hand);
     if (!h.moveElbow) forearm = -1;
     const int upper = forearm >= 0 ? sk.parent(forearm) : -1;
-    if (forearm >= 0 && upper >= 0) {
-        // The elbow: law of cosines from the shoulder distance, cos clamped
-        // to [-1, 1] (Rock Band, RB 0x8232EB48 [C]: the arm or leg straightens
-        // to reach; GH2's [-0.985, 0.88] kept it bent, and a stretch hand
-        // then pulled the hand off the forearm: GD08-066 / 067); the
-        // forearm's local rotation becomes that bend about z (whole matrix,
-        // position kept).
-        const V3 d = sub(sk.world(upper).pos, goal);
-        const float c = std::clamp((dot(d, d) - h.a2b2) * h.inv2ab, -1.0f, 1.0f);
-        const float s = -std::sqrt(1 - c * c);
-        scene::Xfm fl = sk.local(forearm);
-        fl.rot = {c, s, 0, -s, c, 0, 0, 0, 1};
-        sk.setLocal(forearm, fl);
-        // The shoulder turns the hand onto the goal: both in the upper arm's frame.
-        const scene::Xfm& uw = sk.world(upper);
-        const V3 v1 = vecRotT(sub(sk.world(h.hand).pos, uw.pos), uw.rot);
-        const V3 v2 = vecRotT(sub(goal, uw.pos), uw.rot);
-        scene::Xfm ul = sk.local(upper);
-        ul.rot = mulRot(quatToM(rotBetween(v1, v2)), ul.rot);
-        sk.setLocal(upper, ul);
-        if (!h.orient && !h.stretch) return;
+    const V3 start = sk.world(h.hand).pos;
+    // RB2 rev 8 (C43, strum.ikhand 1 / 0.5) [I]: the wrist kept within
+    // wristRadians of the turn the forearm gives the hand (its clip's local
+    // rotation under the solved forearm); the hand then goes where the
+    // finger lands on the target with that turn. Without it the pick's
+    // orientation alone placed the hand: the wrist bent back toward the
+    // shoulder and the hand left the forearm by up to 1.5 x its bind
+    // (the guitarist / bassist "bubble gum" strumming arm).
+    const bool wrist = h.constrainWrist && h.wristRadians > 0 && h.finger >= 0 && h.orient && forearm >= 0 && upper >= 0 && !Rig::legacyWrist;
+    const M3 handLocalRot = sk.local(h.hand).rot;
+    const scene::Xfm handInFinger = h.finger >= 0 ? scene::compose(sk.world(h.hand), inverse(sk.world(h.finger))) : scene::Xfm{};
+    const V3 fingerInHand = h.finger >= 0 ? scene::compose(sk.world(h.finger), inverse(sk.world(h.hand))).pos : V3{0, 0, 0};
+    V3 goal = start;
+    for (int pass = 0; pass < (wrist ? 4 : 1); ++pass) {
+        // A finger: the hand goes where the finger lands on the target.
+        if (h.finger >= 0) {
+            scene::Xfm t;
+            t.rot = quatToM(h.orient ? pickRot : Q4{0, 0, 0, 1});
+            t.pos = pickPos;
+            const scene::Xfm m = scene::compose(handInFinger, t);
+            target = m.pos;
+            rot = mToQuat(m.rot);
+            if (wrist && pass > 0) {
+                const Q4 free = mToQuat(mulRot(handLocalRot, sk.world(forearm).rot));
+                const float d = std::fabs(free[0] * rot[0] + free[1] * rot[1] + free[2] * rot[2] + free[3] * rot[3]);
+                const float angle = 2 * std::acos(std::min(d, 1.0f));
+                if (angle > h.wristRadians) rot = slerp(free, rot, h.wristRadians / angle);
+                target = sub(pickPos, vecRot(fingerInHand, quatToM(rot)));
+            }
+        }
+        // +0x50: the hand's position moved toward the target by the weight.
+        goal = lerp(start, target, w);
+        if (forearm >= 0 && upper >= 0) {
+            // The elbow: law of cosines from the shoulder distance, cos clamped
+            // to [-1, 1] (Rock Band, RB 0x8232EB48 [C]: the arm or leg straightens
+            // to reach; GH2's [-0.985, 0.88] kept it bent, and a stretch hand
+            // then pulled the hand off the forearm: GD08-066 / 067); the
+            // forearm's local rotation becomes that bend about z (whole matrix,
+            // position kept).
+            const V3 d = sub(sk.world(upper).pos, goal);
+            const float c = std::clamp((dot(d, d) - h.a2b2) * h.inv2ab, -1.0f, 1.0f);
+            const float s = -std::sqrt(1 - c * c);
+            scene::Xfm fl = sk.local(forearm);
+            fl.rot = {c, s, 0, -s, c, 0, 0, 0, 1};
+            sk.setLocal(forearm, fl);
+            // The shoulder turns the hand onto the goal: both in the upper arm's frame.
+            const scene::Xfm& uw = sk.world(upper);
+            const V3 v1 = vecRotT(sub(sk.world(h.hand).pos, uw.pos), uw.rot);
+            const V3 v2 = vecRotT(sub(goal, uw.pos), uw.rot);
+            scene::Xfm ul = sk.local(upper);
+            ul.rot = mulRot(quatToM(rotBetween(v1, v2)), ul.rot);
+            sk.setLocal(upper, ul);
+        }
     }
+    if (forearm >= 0 && upper >= 0 && !h.orient && !h.stretch) return;
     scene::Xfm m = sk.world(h.hand);
     if (forearm < 0 || upper < 0 || h.stretch) m.pos = goal;
     if (h.orient) {

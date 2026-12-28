@@ -43,6 +43,8 @@ public:
     void tambourinePoll(float t, float loudness);
     bool percussionDue(float t) const;  // the autoplay's taps
     int percussionHits() const { return percHits_; }
+    // Card C42: whether percussion note `i` (the track's) was struck (the vocal track's gems).
+    bool percussionHit(size_t i) const { return i < percHit_.size() && percHit_[i]; }
     void update(float t);
 
     const VocalTrack& track() const { return track_; }
@@ -86,6 +88,7 @@ private:
     const TempoMap* tempo_ = nullptr;
     size_t nextPerc_ = 0;
     int percHits_ = 0;
+    std::vector<char> percHit_;
     bool tapArmed_ = true;
     float tapMin_ = 1, tapPeak_ = 0;
     const Rules& rules_;

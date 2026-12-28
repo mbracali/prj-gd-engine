@@ -207,6 +207,12 @@ public:
     ClipSet* faceClips() const { return faceSet_; }
     void attachFace(facefx::LipSync* lip) { lip_ = lip; }
     facefx::LipSync* lipSync() const { return lip_; }
+    // Rock Band 2 (C43): no FaceFX servo; the face's viseme weights come from
+    // the band's lip-sync driver (song.lipdrv, facefx::RbLipSync): fills the
+    // pose (frame = index in the names setRbFace was given, weights final but
+    // the Blink's), false = no face this poll. Polled at the CharFaceServo's
+    // place in the rig.
+    std::function<bool(const RigContext&, facefx::FacePose&)> rbLipPoll;
     Bones& faceBones() { return faceBones_; }
     const facefx::FacePose& lastFace() const { return lastFace_; }
     int facePoses() const { return facePoses_; }  // polls that posed the face

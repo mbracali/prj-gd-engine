@@ -86,17 +86,28 @@ RbHudView::~RbHudView() = default;
 
 const scene::Object* RbHudView::panelObj(const std::string& name) const { return panel_ ? panel_->root().get(name) : nullptr; }
 
-RbTrackView::Config RbHudView::trackConfig() const {
+RbTrackView::Config RbHudView::trackConfig(int tracks) const {
     RbTrackView::Config c;
     auto num = [](const scene::DataNode* n, float& out) {
         if (n) out = n->type == 1 ? n->asFloat() : float(int32_t(n->raw));
     };
-    const scene::Object* cfg = panelObj("1_player_wide");
+    static const bool legacy = SDL_getenv("GD08_BANDCAM_LEGACY") != nullptr;  // C42: every track 1_player_wide's
+    const int n = legacy ? 1 : std::clamp(tracks, 1, 3);
+    const scene::Object* cfg = panelObj(std::to_string(n) + "_player_wide");
+    if (!cfg) cfg = panelObj("1_player_wide");
+    if (n > 1) {
+        float own = 0;
+        num(headerProp(cfg, "own_perspective"), own);
+        c.ownPerspective = own != 0;
+        num(headerProp(cfg, "x_offset"), c.xOffset), num(headerProp(cfg, "side_angle"), c.sideAngle);
+    }
     num(headerProp(cfg, "pitch"), c.pitch), num(headerProp(cfg, "fov"), c.fov);
     num(headerProp(cfg, "y_pos"), c.yPos), num(headerProp(cfg, "z_pos"), c.zPos);
     num(headerProp(cfg, "fade_start"), c.fadeStart), num(headerProp(cfg, "fade_length"), c.fadeLength);
     const scene::Object* self = panel_ && panel_->root().self ? panel_->root().self.get() : nullptr;
     num(headerProp(self, "view_time_easy"), c.viewTimeEasy), num(headerProp(self, "view_time_expert"), c.viewTimeExpert);
+    // GD08_BANDCAM=pitch,y,z,fov: the band configuration's camera overridden (development aid).
+    if (const char* o = SDL_getenv("GD08_BANDCAM"); o && n > 1) std::sscanf(o, "%f,%f,%f,%f", &c.pitch, &c.yPos, &c.zPos, &c.fov);
     return c;
 }
 
@@ -275,6 +286,8 @@ void RbHudView::load(const GameData& data, scene::MiloLibrary& library) {
                     }
                 for (const auto& [o2, s2] : d->subdirs) SDL_Log("HUDDUMP   subdir %s (%d objects)", o2.c_str(), s2 ? int(s2->objects.size()) : -1);
             }
+    if (SDL_getenv("GD08_CONFIGLOG"))
+        for (const char* c : {"2_player_wide", "3_player_wide", "vocal_only_wide"}) applyConfiguration(c);
     // The one-player meter, the tracks' reference (trackRects).
     applyConfiguration("1_player_wide");
     setCamera();
@@ -323,6 +336,22 @@ void RbHudView::load(const GameData& data, scene::MiloLibrary& library) {
 void RbHudView::applyConfiguration(const std::string& name) {
     const scene::Object* cfg = panelObj(name);
     if (!cfg) return;
+    // GD08_CONFIGLOG=1: the configuration's camera fields and object places.
+    if (SDL_getenv("GD08_CONFIGLOG")) {
+        auto f = [](const scene::DataNode* n) { return n ? double(n->type == 1 ? n->asFloat() : float(int32_t(n->raw))) : -9999.0; };
+        SDL_Log("CONFIG %s: pitch %.2f fov %.2f y %.2f z %.2f fade %.1f+%.1f own %.0f cam_offset %.3f x_offset %.2f side_angle %.2f track_speed %.2f", name.c_str(),
+                f(headerProp(cfg, "pitch")), f(headerProp(cfg, "fov")), f(headerProp(cfg, "y_pos")), f(headerProp(cfg, "z_pos")), f(headerProp(cfg, "fade_start")),
+                f(headerProp(cfg, "fade_length")), f(headerProp(cfg, "own_perspective")), f(headerProp(cfg, "cam_offset")), f(headerProp(cfg, "x_offset")),
+                f(headerProp(cfg, "side_angle")), f(headerProp(cfg, "track_speed")));
+        const scene::DataNode* objs = headerProp(cfg, "objects");
+        const scene::DataNode* xf = headerProp(cfg, "xfms");
+        if (objs && xf)
+            for (size_t i = 0; i < objs->children.size() && xf->children.size() >= (i + 1) * 9; ++i) {
+                double v[9];
+                for (int k = 0; k < 9; ++k) v[k] = f(&xf->children[i * 9 + size_t(k)]);
+                SDL_Log("CONFIG   %-24s pos %.1f %.1f %.1f rot %.1f %.1f %.1f scale %.2f %.2f %.2f", objs->children[i].str.c_str(), v[0], v[1], v[2], v[3], v[4], v[5], v[6], v[7], v[8]);
+            }
+    }
     config_ = name;
     configured_.clear();
     const scene::DataNode* objs = headerProp(cfg, "objects");
@@ -750,16 +779,19 @@ void RbHudView::drive(const State& s, float nowMs) {
                 if (const scene::Object* o = pi->get("icon.lbl")) texts_[o] = icon;
                 if (const scene::Object* o = pi->get("player_name.lbl")) texts_[o] = t.name;
             }
-            if (!w.intro && nowMs >= t.introAtMs) {
+            // Card C42: a band's "Player N" badges all pop in with the panel's
+            // intro (song 0.02 s), not with their tracks [captures b4].
+            const float labelAt = t.labelAtMs > -1e29f ? t.labelAtMs : t.introAtMs;
+            if (!w.intro && nowMs >= labelAt) {
                 w.intro = true;
-                trigger(pi, "intro.trig", t.introAtMs + 10);
+                trigger(pi, "intro.trig", labelAt + 10);
             }
             // C30 (GAP-022): hide.trig when its 2 s are up, not scheduled at
             // once: its pop.anim (frame 0) replaced intro.trig's pop.anim
             // task in the same frame, so the "Player 1" badge never showed.
-            if (w.intro && !w.introHidden && nowMs >= t.introAtMs + 2000) {
+            if (w.intro && !w.introHidden && nowMs >= labelAt + 2000) {
                 w.introHidden = true;
-                trigger(pi, "hide.trig", t.introAtMs + 2000);
+                trigger(pi, "hide.trig", labelAt + 2000);
             }
         }
         // crowd_meter.dta send_icon: each instrument's icon.lbl [C data].

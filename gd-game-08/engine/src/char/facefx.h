@@ -360,4 +360,30 @@ private:
     bool resumeAtWake_ = false;
 };
 
+// Rock Band 2's lip sync (C43): no FaceFX on its characters. Each one has a
+// CharFaceServo (face.faceservo) and a CharLipSyncDriver (song.lipdrv: type
+// vocal / nonvocal, weight owner song.weight / singalong.weight, servo
+// face.faceservo, ../blinktrack.milo, song.lipsync); the song's
+// songs/<s>/gen/<s>.milo holds a CharLipSync song.lipsync, char/gen/
+// blinktrack.milo another [C data]. The CharLipSync record (v0): the object
+// header, the viseme names (u32 count, strings: Eat_hi .. Blink, Brow_*,
+// exp_*), then u32 frames, u32 bytes and per frame u8 n and n pairs (u8 name
+// index, u8 weight / 255), each pair the name's new weight, the others kept
+// [C data: every song's record reads to its end; 5314 frames for a 177 s song,
+// the mouth first at 22.0 s for its first lyric at 22.94; I: 30 frames a
+// second, the delta reading].
+struct RbLipSync {
+    static constexpr double kFps = 30.0;
+    std::vector<std::string> names;
+    int frames = 0;
+    std::vector<uint8_t> table;  // frames x names, each weight 0..255 (the state after the frame)
+    // Throws on a record it cannot read to its end.
+    static RbLipSync decode(const Bytes& record);
+    double seconds() const { return frames / kFps; }
+    // Each name's weight at t seconds (0..1), between the two frames around
+    // it [I: RB's own sampling not read]; outside the frames the first / last
+    // (looped: t wrapped into them).
+    void sample(double t, bool loop, std::vector<float>& out) const;
+};
+
 }  // namespace facefx

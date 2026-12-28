@@ -223,6 +223,11 @@ public:
     std::vector<std::string> targets;
     bool orient = false, stretch = false, scaleX = false, moveElbow = true;  // Q: names
     float elbowSwing = 0;  // RB rev 6
+    // RB2 rev 8 (C43): two bools and a float, strum.ikhand 0 / 1 / 0.5 [C
+    // data; names and meaning I]: the second keeps the wrist within the
+    // float (radians) of the forearm's own hand turn.
+    bool rev8Flag = false, constrainWrist = false;
+    float wristRadians = 0;
 };
 
 // CharIKMidi v4 (0x82184950).

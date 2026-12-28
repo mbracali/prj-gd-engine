@@ -762,6 +762,7 @@ void Band::registerDir(Member& m, const scene::Directory& d) {
     for (const auto& o : d.objects) {
         auto p = std::make_unique<PartObj>(*this, m, o.get());
         if (o->cls == "FaceFxLipSyncServo") setupFace(m, o.get());
+        if (o->cls == "CharLipSyncDriver" && startsWith(m.type, "rb_") && !chr::Rig::legacyFaceServo) rbSetupLipSync(m, *o);
         in.registerObject(p.get());
         parts_.push_back(std::move(p));
     }

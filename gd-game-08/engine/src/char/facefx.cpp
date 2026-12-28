@@ -2,6 +2,7 @@
 // Guitar Dream Engine, https://github.com/mbracali/prj-gd-engine. See LICENSE and LICENSE-ADDITIONAL-TERMS.md.
 #include "char/facefx.h"
 
+#include <algorithm>
 #include <cmath>
 #include <cstdio>
 #include <map>
@@ -718,6 +719,72 @@ void ExpressionScript::doPickExpression(float now, bool gameExists, int exciteme
     if (rand >= last_) ++rand;
     last_ = rand;
     servo.doExpression(std::string(bad ? "expressionBad" : "expressionGood") + std::to_string(rand), 0.25f, now);
+}
+
+// ---- RbLipSync (C43)
+
+RbLipSync RbLipSync::decode(const Bytes& b) {
+    size_t p = 0;
+    auto need = [&](size_t n) {
+        if (p + n > b.size()) throw std::runtime_error("CharLipSync: short record");
+    };
+    auto u32 = [&] {
+        need(4);
+        const uint32_t v = uint32_t(b[p]) << 24 | uint32_t(b[p + 1]) << 16 | uint32_t(b[p + 2]) << 8 | uint32_t(b[p + 3]);
+        p += 4;
+        return v;
+    };
+    auto str = [&] {
+        const uint32_t n = u32();
+        need(n);
+        std::string s(reinterpret_cast<const char*>(b.data() + p), n);
+        p += n;
+        return s;
+    };
+    RbLipSync l;
+    if (u32() != 0) throw std::runtime_error("CharLipSync: version not 0");
+    // The object header (revision 2: type, no props, note).
+    const uint32_t hdr = u32();
+    str();
+    need(1);
+    if (b[p++]) throw std::runtime_error("CharLipSync: header props");
+    if (hdr > 0) str();
+    const uint32_t count = u32();
+    if (count > 255) throw std::runtime_error("CharLipSync: names");
+    for (uint32_t i = 0; i < count; ++i) l.names.push_back(str());
+    l.frames = int(u32());
+    const uint32_t bytes = u32();
+    need(bytes);
+    const size_t end = p + bytes;
+    l.table.assign(size_t(l.frames) * count, 0);
+    std::vector<uint8_t> state(count, 0);
+    for (int f = 0; f < l.frames; ++f) {
+        if (p >= end) throw std::runtime_error("CharLipSync: frames past their bytes");
+        const uint8_t n = b[p++];
+        if (p + 2u * n > end) throw std::runtime_error("CharLipSync: frame past its bytes");
+        for (uint8_t k = 0; k < n; ++k, p += 2)
+            if (b[p] < count) state[b[p]] = b[p + 1];
+        std::copy(state.begin(), state.end(), l.table.begin() + std::ptrdiff_t(size_t(f) * count));
+    }
+    if (p != end || p != b.size()) throw std::runtime_error("CharLipSync: bytes left");
+    return l;
+}
+
+void RbLipSync::sample(double t, bool loop, std::vector<float>& out) const {
+    const size_t n = names.size();
+    out.assign(n, 0.0f);
+    if (frames <= 0 || n == 0) return;
+    double x = t * kFps;
+    if (loop) {
+        x = std::fmod(x, double(frames));
+        if (x < 0) x += frames;
+    }
+    x = std::clamp(x, 0.0, double(frames - 1));
+    const int f0 = int(x), f1 = std::min(frames - 1, f0 + 1);
+    const float k = float(x - f0);
+    const uint8_t* a = table.data() + size_t(f0) * n;
+    const uint8_t* c = table.data() + size_t(f1) * n;
+    for (size_t i = 0; i < n; ++i) out[i] = (float(a[i]) * (1 - k) + float(c[i]) * k) / 255.0f;
 }
 
 }  // namespace facefx

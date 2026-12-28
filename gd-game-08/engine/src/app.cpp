@@ -689,6 +689,7 @@ private:
     std::vector<GameSetup::RbMember> rbBandSetup_;
     bool player0Out_ = false;
     float rbTrackDiff_ = -1;  // the mean difficulty the gem tracks were configured for
+    int rbTrackCount_ = 0;    // card C42: the gem tracks' count they were configured for (N_player_wide)
     std::array<int, 4> fails_{};
     std::array<float, 4> outMs_{};
 
@@ -741,7 +742,32 @@ private:
     float rbIntroAt(int index) const {
         static const bool legacy = SDL_getenv("GD08_INTRO_LEGACY") != nullptr;
         const bool h2h = legacy ? seats_.empty() : mode_ == DevMode::FaceOff || mode_ == DevMode::ProFaceOff;
-        return rbExtendMs_ + (h2h ? 550.0f : 250.0f * float(index) + 50.0f);
+        // Card C42: a band's gem tracks (more than one) rise 0.1 s earlier,
+        // left at -0.05, centre 0.20, right 0.45 s: the original's tracks
+        // show first at song 0.18 / 0.35 / 0.6 and are in place by 0.52 /
+        // 0.77 / 0.95, ours were 0.08 - 0.15 s behind [captures b4].
+        // GD08_BANDINTRO_LEGACY=1: as solo.
+        static const bool bandLegacy = SDL_getenv("GD08_BANDINTRO_LEGACY") != nullptr;
+        const bool band = !legacy && !bandLegacy && (seats_.size() + (vocal_ ? 0 : 1)) > 1 &&
+                          std::count_if(seats_.begin(), seats_.end(), [](const RbSeat& q) { return !q.vocal; }) + (vocal_ ? 0 : 1) > 1;
+        return rbExtendMs_ + (h2h ? 550.0f : 250.0f * float(index) + (band ? -50.0f : 50.0f));
+    }
+    // Card C42: the gem tracks' places on screen, left to right: guitar,
+    // drums, bass, as the original's 3-track band (P1 guitar left, P3 drums
+    // centre, P2 bass right) [captures b4 / b3; I: other line-ups keep that
+    // relative order]. `seat` -1 is the first player's track, else the seat.
+    // GD08_BANDORDER_LEGACY=1: the players' order.
+    int rbTrackSpot(int seat) const {
+        static const bool legacy = SDL_getenv("GD08_BANDORDER_LEGACY") != nullptr;
+        auto rank = [](const std::string& p) { return p.rfind("guitar", 0) == 0 ? 0 : p.rfind("drum", 0) == 0 ? 1 : p.rfind("bass", 0) == 0 ? 2 : 3; };
+        std::vector<std::pair<int, int>> v;  // (rank, seat)
+        if (!vocal_) v.push_back({legacy ? 0 : rank(parts_[0]), -1});
+        for (size_t i = 0; i < seats_.size(); ++i)
+            if (!seats_[i].vocal) v.push_back({legacy ? 0 : rank(seats_[i].part), int(i)});
+        std::stable_sort(v.begin(), v.end(), [](const auto& a, const auto& b) { return a.first < b.first; });
+        for (size_t k = 0; k < v.size(); ++k)
+            if (v[k].second == seat) return int(k);
+        return 0;
     }
     MenuMovie menuMovie_;       // the menus' background video (movie_panel)
     MenuMovie texMovie_;        // RB2's TexMovie (the shell's backdrop video in shell_movie.tex)
@@ -2531,8 +2557,8 @@ void App::updateSeats(float t, bool over, const std::vector<PlayerEvent>& events
 }
 
 void App::drawSeats(float t, float speed) {
-    int gemTrack = rbTrack_ && !vocal_ ? 1 : 0;  // gem_track_index
-    for (RbSeat& st : seats_) {
+    for (size_t seatIx = 0; seatIx < seats_.size(); ++seatIx) {
+        RbSeat& st = seats_[seatIx];
         if (st.vocal) {
             VocalTrackView::State vs;
             vs.t = t + float(videoOffsetMs_);
@@ -2541,6 +2567,9 @@ void App::drawSeats(float t, float speed) {
             vs.milos = milos_.get(), vs.cache = sceneCache_.get();  // RB2's vocal track scene (C10)
             vs.overdriveActive = st.vocal->overdriveActive(), vs.overdrive = st.vocal->overdrive();
             vs.gemTracks = (rbTrack_ && !vocal_ ? 1 : 0) + int(std::count_if(seats_.begin(), seats_.end(), [](const RbSeat& q) { return !q.vocal; }));
+            // C42: the vocal track's play_intro with the panel's (on_extend),
+            // and its warning under the crowd's bad level (0.33, as the gem tracks').
+            vs.introAtMs = rbExtendMs_, vs.danger = !st.out && st.rating < 0.33f;
             vocalView_.draw(canvas_, song_->vocals, *st.vocal, vs);
             continue;
         }
@@ -2562,7 +2591,7 @@ void App::drawSeats(float t, float speed) {
         pv.failed = songLost() || p->failed();  // the track retracts (GAP-035)
         // Drums now keep native lanes (0 kick .. 4 green), so the gem bit is
         // the track lane directly (laneOfBit's default identity).
-        st.track->setIntroAt(rbIntroAt(gemTrack++));
+        st.track->setIntroAt(rbIntroAt(rbTrackSpot(int(seatIx))));  // gem_track_index: its place (C42)
         st.track->draw(canvas_.renderer(), *sceneCache_, *song_, pv, t + float(videoOffsetMs_), speed);
     }
 }
@@ -4846,15 +4875,29 @@ void App::drawRbTracks(float t, float speed) {
                     SDL_Log("band: %s track: %s", st.part.c_str(), e.what());
                     st.part += "!";  // not again
                 }
-        if (rbTrack_ && !vocal_) tracks.push_back(rbTrack_.get());
-        for (RbSeat& st : seats_)
-            if (st.track) tracks.push_back(st.track.get());
+        // In their places on screen (card C42: guitar, drums, bass).
+        std::vector<std::pair<int, RbTrackView*>> spots;
+        if (rbTrack_ && !vocal_) spots.push_back({rbTrackSpot(-1), rbTrack_.get()});
+        for (size_t i = 0; i < seats_.size(); ++i)
+            if (seats_[i].track) spots.push_back({rbTrackSpot(int(i)), seats_[i].track.get()});
+        std::stable_sort(spots.begin(), spots.end(), [](const auto& a, const auto& b) { return a.first < b.first; });
+        for (const auto& sp : spots) tracks.push_back(sp.second);
         const float n = float(tracks.size());
         // RB's HUD places the tracks under their meters (RbHudView::trackRects).
         const auto* rects = rbHud_ ? &rbHud_->trackRects() : nullptr;
+        // Card C42: without own_perspective (3_player_wide) RB draws the
+        // tracks through one camera side by side (RbTrackView::setBandPlace).
+        const RbTrackView::Config bandCfg = rbHud_ && rbHud_->loaded() ? rbHud_->trackConfig(int(tracks.size())) : RbTrackView::Config{};
+        const bool oneCamera = tracks.size() > 1 && rbHud_ && rbHud_->loaded() && !bandCfg.ownPerspective && bandCfg.xOffset > 0;
         if (tracks.size() > 1)
-            for (size_t i = 0; i < tracks.size(); ++i)
+            for (size_t i = 0; i < tracks.size(); ++i) {
+                if (oneCamera) {
+                    tracks[i]->setBandPlace(float(i) - 0.5f * (n - 1), bandCfg.xOffset, bandCfg.sideAngle);
+                    continue;
+                }
+                tracks[i]->clearBandPlace();
                 tracks[i]->setScreenRect(rects && rects->size() == tracks.size() ? (*rects)[i] : std::array<float, 4>{float(i) / n, 0.6f, 1.0f / n, 0.4f});
+            }
     }
     // The panel's configuration for every gem track (track_paneldir.dta
     // update / configure_tracks): the camera and y_per_second by the gem
@@ -4866,14 +4909,16 @@ void App::drawRbTracks(float t, float speed) {
         for (const RbSeat& st : seats_)
             if (st.track) sum += float(st.difficulty), ++n;
         const float mean = n ? sum / float(n) : 3.0f;
-        if (mean != rbTrackDiff_) {
-            rbTrackDiff_ = mean;
-            if (rbTrack_) rbTrack_->configure(rbHud_->trackConfig(), mean);
+        // C42: the configuration of the gem tracks' count (N_player_wide).
+        const RbTrackView::Config cfg = rbHud_->trackConfig(n);
+        if (mean != rbTrackDiff_ || n != rbTrackCount_) {
+            rbTrackDiff_ = mean, rbTrackCount_ = n;
+            if (rbTrack_) rbTrack_->configure(cfg, mean);
             for (RbSeat& st : seats_)
-                if (st.track) st.track->configure(rbHud_->trackConfig(), mean);
+                if (st.track) st.track->configure(cfg, mean);
         }
         auto ensure = [&](RbTrackView* tv) {
-            if (tv && tv->loaded() && !tv->configured()) tv->configure(rbHud_->trackConfig(), mean);
+            if (tv && tv->loaded() && !tv->configured()) tv->configure(cfg, mean);
         };
         ensure(rbTrack_.get());
         for (RbSeat& st : seats_) ensure(st.track.get());
@@ -4914,9 +4959,21 @@ RbHudView::State App::rbHudState(float t) const {
         }
         s.tracks.push_back(tr);
     };
-    if (!vocal_) track(parts_[0], player_.get(), player_->rockMeter(), player0Out_, rbBonus_.get());
-    for (const RbSeat& st : seats_)
-        if (!st.vocal && st.player) track(st.part, st.player.get(), st.rating, st.out, st.bonus.get());
+    std::vector<int> spotOf;  // C42: each track's place on screen
+    if (!vocal_) track(parts_[0], player_.get(), player_->rockMeter(), player0Out_, rbBonus_.get()), spotOf.push_back(rbTrackSpot(-1));
+    for (size_t i = 0; i < seats_.size(); ++i)
+        if (const RbSeat& st = seats_[i]; !st.vocal && st.player)
+            track(st.part, st.player.get(), st.rating, st.out, st.bonus.get()), spotOf.push_back(rbTrackSpot(int(i)));
+    // The panel's gem track order is the places (player names kept).
+    if (spotOf.size() == s.tracks.size()) {
+        std::vector<RbHudView::Track> placed(s.tracks.size());
+        for (size_t k = 0; k < s.tracks.size(); ++k) placed[size_t(std::clamp(spotOf[k], 0, int(s.tracks.size()) - 1))] = s.tracks[k];
+        for (size_t k = 0; k < placed.size(); ++k) {
+            placed[k].introAtMs = rbIntroAt(int(k));
+            if (placed.size() > 1 && !envOn("GD08_BANDINTRO_LEGACY")) placed[k].labelAtMs = rbExtendMs_;
+        }
+        s.tracks = std::move(placed);
+    }
     s.vocals = vocal_ != nullptr;
     for (const RbSeat& st : seats_) s.vocals = s.vocals || st.vocal != nullptr;
     s.participants = 1 + int(seats_.size());
@@ -5202,6 +5259,7 @@ void App::drawRbTrack0(float t, float speed) {
         vs.milos = milos_.get(), vs.cache = sceneCache_.get();  // RB2's vocal track scene (C10)
         vs.overdriveActive = vocal_->overdriveActive(), vs.overdrive = vocal_->overdrive();
         vs.gemTracks = int(std::count_if(seats_.begin(), seats_.end(), [](const RbSeat& q) { return !q.vocal; }));
+        vs.introAtMs = rbExtendMs_, vs.danger = !player0Out_ && vocalRating_ < 0.33f;  // C42
         vocalView_.draw(canvas_, song_->vocals, *vocal_, vs);
         return;
     }
@@ -5231,7 +5289,7 @@ void App::drawRbTrack0(float t, float speed) {
     // Drums keep native lanes (0 kick .. 4 green): the gem bit is the track
     // lane directly (laneOfBit's default identity).
     rbTrack_->setLefty(input_.lefty(0));
-    rbTrack_->setIntroAt(rbIntroAt(0));
+    rbTrack_->setIntroAt(rbIntroAt(rbTrackSpot(-1)));
     rbTrack_->draw(canvas_.renderer(), *sceneCache_, *song_, pv, t + float(videoOffsetMs_), speed);
     ++rbTrackFrames_;
     if (!rbHud_) drawRbNotices(t);

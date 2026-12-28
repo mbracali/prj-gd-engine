@@ -71,6 +71,12 @@ public:
         bool overdriveActive = false;
         float overdrive = 0;  // the vocalist's meter 0..1
         int gemTracks = 0;    // the instruments' tracks beside the vocals (the panel's configuration)
+        // Card C42: the track's play_intro (play_intro.trig: intro.tnm swings
+        // vocals.grp in, track_flash_all_on.mnm) [C data]; before it the
+        // track is retracted, not drawn (the original shows no HUD during
+        // the band intro) [captures b4]. Unset: out.
+        float introAtMs = -1e30f;
+        bool danger = false;  // the vocalist in danger (indv_player_warning.trig: vocal_warning.mnm)
     };
     VocalTrackView();
     ~VocalTrackView();
@@ -105,6 +111,13 @@ private:
     void drawTubes(gfx::MaterialRenderer& mr, const VocalTrack& track, const State& s);
     void drawMarkers(gfx::MaterialRenderer& mr, const VocalTrack& track, const State& s);
     void drawLyrics(gfx::MaterialRenderer& mr, const VocalTrack& track, const VocalPlayer& judge, const State& s);
+    void drawTambourine(gfx::MaterialRenderer& mr, const VocalTrack& track, const VocalPlayer& judge, const State& s);
+    // Card C42: the panel's anims the view plays (intro.tnm, the flash, the
+    // warning): the frame each was set to, and the warning's state.
+    float introFrame_ = -1;
+    int warningSeen_ = -1;
+    float warningAtMs_ = -1e30f;
+    int tambSeen_ = -1;
     float pitchZ(float p) const {
         return pitchLoY_ + (pitchHiY_ - pitchLoY_) * std::clamp((p - rangeLo_) / std::max(1.0f, rangeHi_ - rangeLo_), 0.0f, 1.0f);
     }

@@ -116,6 +116,17 @@ public:
     // The players' layout (wave 02): the share of the screen the track
     // draws in (x, y, w, h from the top left), else its camera's own.
     void setScreenRect(const std::array<float, 4>& r) { layout_ = r, hasLayout_ = true; }
+    // Card C42: the band's tracks as RB draws them, through one camera on
+    // the whole picture, side by side (track_paneldir.dta update: each gem
+    // track's set_track_offset x_offset and set_side_angle side_angle when
+    // the configuration has no own_perspective) [C data: the fields; I: the
+    // track at (index - centre) * x_offset across, its far end turned
+    // side_angle toward the centre]. `slot` is the track's place counted
+    // from the centre (-1 left, 0 centre, 1 right; +-0.5 with two).
+    void setBandPlace(float slot, float xOffset, float sideAngleDeg) {
+        bandSlot_ = slot, bandXOffset_ = xOffset, bandAngle_ = sideAngleDeg, hasBand_ = true;
+    }
+    void clearBandPlace() { hasBand_ = false; }
     // The panel's track_configuration (trackpanel.milo's 1_player_wide ...)
     // as track_paneldir.dta's update gives it to each gem track, through
     // gem_track.dta's set_pitch / set_fov / set_cam_pos / set_fade [C data]:
@@ -126,6 +137,9 @@ public:
     struct Config {
         float pitch = -44, fov = 15, yPos = -229, zPos = 47, fadeStart = 330, fadeLength = 100;
         float viewTimeEasy = 2.4f, viewTimeExpert = 1.5f;
+        // Card C42: the band configurations' side-by-side fields (N_player_wide).
+        bool ownPerspective = false;
+        float xOffset = 0, sideAngle = 0;
     };
     void configure(const Config& c, float meanDifficulty);
     bool configured() const { return configured_; }
@@ -208,6 +222,9 @@ private:
     void gemCurveCheck();
     std::array<float, 4> layout_{0, 0, 1, 1};
     bool hasLayout_ = false;
+    float bandSlot_ = 0, bandXOffset_ = 0, bandAngle_ = 0;
+    bool hasBand_ = false;
+    gfx::Mat4 bandCamera(const gfx::Mat4& camWorld) const;
     std::array<SlotSet, 5> sets_{};
     std::array<std::string, 5> slotColors_{"green", "red", "yellow", "blue", "orange"};
     const scene::TrackWidget *barW_ = nullptr, *beatW_ = nullptr, *halfBeatW_ = nullptr;
