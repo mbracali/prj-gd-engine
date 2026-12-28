@@ -1,6 +1,6 @@
 # gd08 render misc: fail static band, particle motion, practice-space lighting (Rock Band 2)
 
-Research spec, 2026-12-28, revision 1. It answers three questions the builders could not settle from the disc data alone:
+Research spec, 2026-12-28, revision 2 (section A rewritten). It answers three questions the builders could not settle from the disc data alone:
 
 - A. The rolling dark band of the fail static.
 - B. How particles move: the difficulty-screen doves.
@@ -8,8 +8,8 @@ Research spec, 2026-12-28, revision 1. It answers three questions the builders c
 
 Status of each answer:
 
-- **B and C are settled.** C comes from a GPU frame trace of the original.
-- **A is only partly settled.** The mask's UV input and how the shader applies the texture matrix are established, and the disc data is decoded. A worked check shows that these alone cannot make the observed band. A fail-frame trace is still needed; the plan is at the end of section A.
+- **A, B and C are settled.** C comes from a GPU frame trace of the original.
+- A comes from the texture-matrix layout traced on other materials, plus a 100 ms frame capture of a real fail, matched by a simulation of the mask's two passes. One sign in A is inferred ([I], A.2).
 
 Sources:
 
@@ -19,7 +19,7 @@ Sources:
 - Disc records:
   - `ui/practice/gen/practice_space.milo_xbox`: Light and Environ records, decoded by `c49/lit.py`.
   - `ui/gen/seldiff_border.milo_xbox`: `birds.part`, `birds2.part`, `Cam.cam`, decoded by `c49/pp.py`.
-  - `world/video/video_01/gen/video_01.milo_xbox`: `snow_vhold.mat`, `snow_vhold_subtract.mat`, `Snow_Vhold.mask`, `white_static.mask`, `snow_vhold.anim`, decoded by `c49/mat.py`.
+  - `world/video/video_01/gen/video_01.milo_xbox` and `world/video/video_02/gen/video_02.milo_xbox`: `snow_vhold.mat`, `snow_vhold_subtract.mat`, `Snow_Vhold.mask`, `white_static.mask`, `snow_vhold.anim`, `screen.tex`, `fail_snow.pp`, and the shot `coop_lose02`, decoded by `c49/mat.py` and `ppfx/pa.py`.
 - The dove flight simulation: `c49/sim.py`.
 
 Units:
@@ -31,15 +31,26 @@ Units:
 
 ## A. Fail static: Snow_Vhold.mask
 
-### A.1 What is established
+Revision 2 (2026-12-28). **Settled.** The dark band that rolls down the fail static is the second pass of `Snow_Vhold.mask` (`snow_vhold_subtract.mat`). That pass subtracts a stretched strip of `screen.tex`, and the band is the bright red left edge of the TV photo in that texture. The animated `tex_xfm` y slides that edge down the screen.
 
-**How a ScreenMask draws.** A ScreenMask draws one rectangle of 4 vertices.
+How this was settled:
 
+- The texture-matrix layout was confirmed from material draws in earlier GPU traces of the original: the highway materials and the meter.
+- The band was measured frame by frame on a 100 ms capture of a real fail in video_02 (We Got the Beat, `~/gd-scratch/gd08/xn/run5fail`).
+- A simulation of the two passes against the real `screen.tex` reproduces all of the band's measurements: position, speed, width, depth, colour and timing (table in A.5).
+- No GPU trace of the fail frame itself was taken. Two attempts failed:
+  - the random venue roll gave a video venue too rarely;
+  - choosing the video venue through the Select Venue modifier hangs the original under Xenia, on a black screen with only the HUD drawn.
+- The one point inferred rather than seen in a trace is the sign of the two off-diagonal matrix terms, marked [I] below. The band's position fixes it.
+
+### A.1 How a ScreenMask draws
+
+- A ScreenMask draws one rectangle of 4 vertices.
 - Its rect (x, y, w, h) is in screen fractions, multiplied by the framebuffer size.
 - Its colour goes into the vertex colour. A mask with no material uses the mask's colour; a mask with a material uses the material's colour.
 - The rectangle is drawn once per material pass: the material, then its `next_pass`, then that pass's `next_pass`, and so on.
 
-**The vertex UVs are fixed for every tex_gen except 4.**
+**Vertex UVs.** They are fixed for every tex_gen except 4, and v grows downward, the same way screen y does.
 
 | Vertex | Screen position | UV |
 |---|---|---|
@@ -48,9 +59,7 @@ Units:
 | top-right | x1, y0 | (1, 0) |
 | bottom-right | x1, y1 | (1, 1) |
 
-- So v grows downward, the same way screen y does.
-
-**tex_gen 4 (XfmOrigin) is the one exception.** For it, the CPU computes the corner UVs from `tex_xfm` before drawing. Here m is the matrix (row r, column c) and t is the translation:
+**tex_gen 4 (XfmOrigin).** For it, the CPU computes the corner UVs from `tex_xfm` before drawing. Here m is the matrix (row r, column c) and t is the translation:
 
 | Vertex | u | v |
 |---|---|---|
@@ -59,22 +68,89 @@ Units:
 | top-right | t.x + m00 | t.y - m01 |
 | bottom-right | t.x + m00 - m10 | t.y + m11 - m01 |
 
-- The signs on m10 and m01 are flipped compared with a plain row-vector multiply.
+### A.2 The texture matrix for tex_gen 1 (Xfm): the rule
 
-**For tex_gen 1 (Xfm), the vertex shader applies the matrix on the GPU.** The standard vertex shader takes the vertex UV and outputs:
+The standard vertex shader outputs:
 
 - `u' = dot(uv, R0.xy) + R0.w`
 - `v' = dot(uv, R1.xy) + R1.w`
 
-R0 and R1 are two texture-matrix constant rows that the material setup builds from `tex_xfm`.
+R0 and R1 are vertex constants 20 and 21. Their z component is always 0.
 
-- The input is the mesh / mask UV. It is not a screen, view or object position.
-- The material setup is reached through a run-time dispatch table, so the exact R0/R1 layout was not read. The usual Milo row-vector convention would give:
-  - `u' = u·m00 + v·m10 + t.x`
-  - `v' = u·m01 + v·m11 + t.y`
-- [Q] That layout is the assumption the checks below use. The trace planned in A.3 settles it.
+The material setup builds R0 and R1 from the material's `tex_xfm` as follows:
 
-### A.2 Disc data (video_01; the other venues differ in numbers)
+1. Use the matrix as stored. Do not invert it.
+2. Centre on the texture centre (0.5, 0.5).
+3. Add the translation **before** the matrix is applied, in the input UV space.
+4. Flip the signs of the two off-diagonal terms. This is the same flip as the tex_gen 4 corner table.
+
+Written out, with uv the mask or mesh UV:
+
+- `x = u - 0.5 + t.x`
+- `y = v - 0.5 + t.y`
+- `u' = m00·x - m10·y + 0.5`
+- `v' = -m01·x + m11·y + 0.5`
+
+So:
+
+- `R0 = (m00, -m10, 0, 0.5 + m00·(t.x - 0.5) - m10·(t.y - 0.5))`
+- `R1 = (-m01, m11, 0, 0.5 - m01·(t.x - 0.5) + m11·(t.y - 0.5))`
+
+Evidence:
+
+- **Centring and the stored (not inverted) matrix.** Four materials with zero translation match the trace exactly:
+
+| Material | Disc tex_xfm | Traced constant |
+|---|---|---|
+| `half_beat.mat` | u scale 60 | R0 = (60, 0, 0, -29.5) |
+| `rails.mat` | v scale 50 | R1 = (0, 50, 0, -24.5) |
+| `smasher_plate` | 1.1 | R0 = (1.1, 0, 0, -0.05) |
+| `crowd_meter_new` | -1 | R0 = (-1, 0, 0, 1) |
+
+  - `alpha_track` (v scale 0.5) traces as R1 = (0, 0.5, 0, -0.6966). Its translation is set by code (t.y = -1.893 under this rule).
+- **Which input axis feeds which output (row layout, not column).** The band is horizontal. The column layout would make it vertical.
+- **Translation before the matrix.** Only this order makes the animated y move the band down the screen at the measured speed. With the translation added after the matrix, the y keys would only change which texture row is sampled. The screen would flicker evenly instead.
+- **[I] The off-diagonal sign flip.** Without it, the band would turn back at about 30 % of the screen height instead of at the top. With it, the band's position matches the capture at every frame (A.5).
+  - A trace of any material with a rotated `tex_xfm` would confirm it directly. The snow_vhold pair are the only rotated materials found so far, and they draw only in this shot.
+
+### A.3 What draws during the fail static (video_02, the shot `coop_lose02`)
+
+The lose camera shot `coop_lose02` (category LOSE) sets four things:
+
+- postprocess `fail_snow.pp`;
+- environ `band_bw_hicontrast01.env` on all four players;
+- show list: `white_static.mask`, `Snow_Vhold.mask`;
+- postproc_overrides: `Snow_Vhold.mask`.
+
+`Snow_Vhold.mask` appears in both lists. As a postproc override it draws **after** the post-process, over the graded picture. That is why the static keeps colour (blue wash, saturation 35 to 45), even though `fail_snow.pp` desaturates fully.
+
+Draw order and effect:
+
+1. **Scene**, with `white_static.mask` among the scene objects.
+   - The mask has no material and colour (0.392, 0.392, 0.392). Its rect fields are rect (0, 0, 1, 1) and a depth / order value of 800.
+   - It covers the band characters with flat grey.
+   - [Q] Its blend mode, not traced (no material means the default mask material).
+2. **`fail_snow.pp`** (video_02 values):
+
+| Setting | Value |
+|---|---|
+| hue | 0 |
+| saturation | -100 |
+| lightness | 0 |
+| contrast | +50 |
+| brightness | 0 |
+| noise | `noise_mono.tex`, scale 1.5 x 1.5, intensity 0.4, not stationary |
+| flicker | 0 / 0 (video_01 has 0..0.02) |
+| emulate fps | 24 |
+| trails, posterize, mirror, bloom | off |
+
+   This step turns the grey into black-and-white snow.
+3. **`Snow_Vhold.mask` pass 1** (`snow_vhold.mat`): add, blue.
+   - Its matrix scales are tiny, so it samples practically one texel of `screen.tex` over the whole screen.
+   - The result is an even blue wash that changes over time (y and yaw keys, colour keys).
+4. **`Snow_Vhold.mask` pass 2** (`snow_vhold_subtract.mat`): subtract, green-cyan. **This pass is the rolling band** (A.4).
+
+### A.4 Disc data (video_02; video_01 differences noted)
 
 **Snow_Vhold.mask**
 
@@ -84,29 +160,21 @@ R0 and R1 are two texture-matrix constant rows that the material setup builds fr
 | colour | (1, 1, 1, 1) |
 | rect | (0, 0, 1, 1) |
 
-**white_static.mask**
-
-| Field | Value |
-|---|---|
-| material | none |
-| colour | (0.392, 0.392, 0.392) |
-| rect | full screen |
-
 **snow_vhold.mat** (pass 1)
 
 | Field | Value |
 |---|---|
 | blend | 2 (add) |
-| colour | (0, 0.2235, 0.5725), alpha 1 |
-| z mode | 2 |
+| colour | (0, 0.392, 1) |
 | tex_gen | 1 (Xfm) |
-| tex_wrap | 1 (repeat) |
+| wrap | repeat |
 | diffuse_tex | `screen.tex` |
 | next_pass | `snow_vhold_subtract.mat` |
-| tex_xfm rows (stored) | (-4.204e-5, -4.550e-4, 0), (0.07170, -0.006625, 0), (0, 0, 1) |
-| tex_xfm translation (stored) | (0.2, 2.3574, 0.2) |
+| tex_xfm rows | (4.2e-7, -2.78e-5), (0.00438, 6.6e-5) |
+| tex_xfm translation | (0.2, 8.648) |
 
-- The stored rows equal scale × rotation about z: sx = 4.57e-4, sy = 0.0720, yaw = -95.3°.
+- video_01: colour (0, 0.2235, 0.5725); rows (-4.204e-5, -4.550e-4), (0.07170, -0.006625); translation (0.2, 2.3574).
+- Pass 1 makes no band in either venue: its matrix is too small to show any texture detail on screen.
 
 **snow_vhold_subtract.mat** (pass 2)
 
@@ -118,57 +186,75 @@ R0 and R1 are two texture-matrix constant rows that the material setup builds fr
 | wrap | repeat |
 | diffuse_tex | `screen.tex` |
 | tex_xfm rows | (0, -0.005456, 0), (0.6079, 0, -0.6079), (0.7071, 0, 0.7071) |
-| tex_xfm translation | (0.2, 2.3040, 0.2) |
+| tex_xfm translation | (0.2, 0.0685) |
 
-**screen.tex** is a 256x256 photo of a red CRT TV, not a noise texture.
+- Only the 2D part counts: m00 = 0, m01 = -0.005456, m10 = 0.6079, m11 = 0.
+- video_01: same rows; translation (0.2, 2.3040).
+- The anim sets t.y every frame, so the stored t.y does not matter.
 
-- Column means, every 16 texels: 13, 12, 68, 24, 16, 19, 21, 23, 26, 27, 27, 29, 29, 8, 8, 2. The bright left bezel is at u ≈ 0.125.
-- Row means: 28, 12, 20, 34, 35, 36, 37, 36, 34, 32, 29, 32, 9, 0, 0, 0. The bottom quarter is black.
+**screen.tex** (the same file in both venues)
 
-**snow_vhold.anim** (PropAnim) keys, as (value @ frame):
+- A 256x256 photo of a red CRT TV.
+- The left edge of the cabinet is lit: it is a bright red strip at u ≈ 0.06 to 0.19.
+  - Brightest texel (239, 89, 90) at u = 0.094.
+  - Half-maximum width 0.062 in u, measured on row 0.5.
+- The screen area is dark red, about 30. The bottom quarter is black.
 
+**snow_vhold.anim** (PropAnim), keys as (value @ frame). The tex_xfm keys are identical in video_01 and video_02. Keys interpolate linearly. The anim's frame 0 is the first frame of the static (A.5).
+
+- `snow_vhold_subtract.mat` tex_xfm **y**: 2.632 @ 0, 2.8 @ 30, 1.6 @ 100, 1.226 @ 192.3, 0 @ 290, 0.3407 @ 313.4, 0 @ 360.
 - `snow_vhold.mat` tex_xfm **y**: 0 @ 0, 0.0734 @ 1.83, 1.504 @ 37.6, 6.127 @ 153.2, 1.0 @ 250, 20 @ 500.
-- `snow_vhold.mat` tex_xfm **yaw** (degrees): -100 @ -100, -102 @ 0, -118 @ 40, -94 @ 60, -103 @ 140, -90 @ 190, -80 @ 230, -110.3 @ 248.1, -111 @ 250, -109.5 @ 255.7, -105.2 @ 271.9, -99.3 @ 293.8, -95 @ 310, -89 @ 350, -100 @ 400.
-- `snow_vhold_subtract.mat` tex_xfm **y**: 2.632 @ 0, 2.8 @ 30, 1.6 @ 100, 1.226 @ 192.3, 0 @ 290, 0.341 @ 313.4, 0 @ 360.
-- Colour tracks on both materials, 16 to 17 keys each over 0..500. Decode them with `ppfx/pa.py`.
+- `snow_vhold.mat` tex_xfm **yaw** (degrees): -100 @ -100, -102 @ 0, -118 @ 40, -94 @ 60, -103 @ 140, -90 @ 190, -80 @ 230, -110.3 @ 248.1, -111 @ 250, -109.5 @ 255.7, -105.2 @ 271.8, -99.31 @ 293.8, -95 @ 310, -89 @ 350, -100 @ 400.
+  - Setting y or yaw keeps the stored scale and rebuilds the matrix as scale × rotation about z.
+- `snow_vhold_subtract.mat` **colour** (video_02): (0.20 0.77 0.55) @ 0, same @ 3, (0.15 0.59 0.42) @ 30, (0.20 0.77 0.55) @ 54, (0.17 0.65 0.47) @ 80, (0.20 0.77 0.55) @ 96, same @ 109, (0.16 0.64 0.46) @ 130, (0.39 0.85 0.68) @ 160, (0.02 0.08 0.06) @ 170, (0.20 0.77 0.55) @ 196, same @ 215, (0.07 0.29 0.21) @ 240, (0.20 0.77 0.55) @ 284, same @ 318, same @ 500. Alpha is 1 throughout.
+- `snow_vhold.mat` **colour** (video_02): (0 0.39 1) @ 0, (0 0.14 0.36) @ 20, (0 0.26 0.66) @ 40, (0 0.19 0.48) @ 80, (0 0.39 1) @ 86, (0.04 0.42 1) @ 100, (0 0.26 0.66) @ 120, (0 0.35 0.90) @ 140, (0 0.16 0.42) @ 160, (0 0.37 0.94) @ 180, (0.04 0.42 1) @ 190, (0 0.37 0.94) @ 210, (0 0.39 1) @ 235, (0 0.01 0.02) @ 250, (0 0.39 1) @ 276, same @ 295, same @ 500.
+- Frames are 1/30 s.
 
-### A.3 Worked check and what is still open
+### A.5 The band, worked out, against the capture
 
-Take the fixed 0..1 UVs and the row-vector layout. Pass 1 then gives:
+Apply the rule in A.2 to pass 2:
 
-- `u' = 0.2 + 0.0717·v - 0.00004·u`
-- `v' ≈ 2.357 - 0.0066·v`
+- `u' = -0.6079·(v - 0.5 + y) + 0.5`, where v is the screen height fraction and y is the animated t.y.
+- `v' = 0.005456·(u - 0.3) + 0.5 ≈ 0.498` across the whole screen. Every pixel samples texture row 0.5, which crosses the lit left edge of the cabinet.
+- So screen height maps onto 61 % of the texture width, and the lit edge (u ≈ 0.094 + whole numbers) lands on screen at:
+  - `v_band = 1.168 - y + 1.645·k` (k a whole number).
+- The band moves at -dy/dt screen heights per second.
 
-So the whole screen samples a strip only about 7 % of the texture wide, between texture columns 51 and 69. That region is almost flat (means 24 to 16). The y and yaw keys move the strip, but it stays about 7 % wide, so the screen brightens and darkens almost evenly. **This matches "ours is uniform".**
+| Quantity | Model | Capture (video_02) |
+|---|---|---|
+| band at frame 0 (y = 2.632) | v = 0.18 | the static starts; its first 0.6 s is about 25 levels darker overall (mean 138 against 164), with the band near the top |
+| turn-around, frame 30 (y = 2.8, highest y) | v = 0.013 (row 9) | rows 20 to 34, capture frames 291 to 295 (static start at 285) |
+| speed, frames 30 to 100 (dy/df = -0.01714) | 0.514 screen/s = **370 px/s** | 360 to 370 px/s (row 51 at frame 296, row 699 at frame 314) |
+| time from turn-around to the bottom | 1.92 s | about 2.0 s |
+| band width (half maximum) | 0.062 / 0.6079 of the screen = **74 px** | 70 to 75 px |
+| band colour, subtracted (pass colour × brightest texel) | (45, 60, 44) | the band is darker than its surroundings by (38, 50, 37) |
+| after frame 100 (y = 1.6, then slowly to 1.226 by frame 192) | the next copy stays above the top (v from -0.43 to -0.06) | no second band; the static ends at about 3.4 s (frame 102) and the screen fades dark |
 
-Pass 2 maps screen height onto 61 % of the texture's width. Its y keys move the sampled texture row, not anything on screen vertically. So it does not make a band that rolls down either.
+- One pass of the band per fail is all that happens, because the shot ends at about frame 102.
+- The anim's frame 0 lines up with the first static frame (capture frame 284 to 285).
 
-The column-vector layout fares no better: it makes vertical bands.
+### A.6 What the port needs
 
-The observed band:
+1. Build R0/R1 by the rule in A.2:
+   - centre (0.5, 0.5);
+   - translation before the matrix;
+   - stored matrix, not inverted;
+   - off-diagonal signs flipped.
 
-- about 40 levels deep (after fail_snow.pp: saturation -100, contrast +50);
-- rolls down at 300 to 370 px/s, one pass every ~2.1 s.
+   Use it for every tex_gen 1 material, not only these two. Materials with zero rotation are unaffected by the sign flip.
+2. Play `snow_vhold.anim` from the shot's start. Its tex_xfm y / yaw setters keep the scale and replace the translation y or the z rotation. Colour keys drive the material colour.
+3. Draw `Snow_Vhold.mask` after the post-process: it is in the shot's postproc_overrides. Draw `white_static.mask` with the scene, before the post-process.
+4. Check against the capture:
+   - the band reaches the top about 1 s into the static;
+   - it then rolls down at about 370 px/s;
+   - it is about 74 px tall at half depth and darker by about (38, 50, 37);
+   - it leaves the bottom about 2 s later.
 
-A pass every ~2.1 s needs the band's texture axis to cover about one repeat per screen height, scrolling at about 0.016 per frame. No key slope fits that. The y slopes are 0.04/frame (frames 0 to 153) and 0.076/frame (frames 250 to 500).
+Open items:
 
-**So something not yet seen changes the input.** Candidates, most likely first:
-
-- (a) The material setup scales the texture matrix for Xfm by the target size, or swaps / flips an axis.
-- (b) The band comes from another draw: `white_static.mask` or the fail_snow PostProc noise and flicker.
-- (c) The anim plays at a rate other than 30 frames per second.
-
-**Plan for settling it.** It takes about 20 minutes once a song plays without stalling.
-
-1. Fail a song in a video venue: Quickplay, Expert, no No-Fail, play nothing.
-2. Touch `xn/trace.req` twice, about 0.5 s apart, about 1 s after the static appears.
-3. For each ScreenMask draw (4 vertices, after the scene):
-   - print R0/R1 (vertex constants 20 and 21) with `c49/an.py <pkl> consts N`;
-   - print the vertex UVs with `ppfx/xtrvb.py`.
-4. From the two frames, R0/R1 give the exact composition. Their change between the frames gives the scroll rate.
-5. If R0/R1 contain only the stored matrix, the band is in another draw: compare the blend state and texture of the draws.
-
-**Session note (2026-12-28):** The run for this trace stalled. In We Got the Beat, the song clock froze at the strikeline after about 10 s, while the machine had load average 7 from other jobs. RESTART then hung on the pause screen. Do this trace on an idle machine.
+- [Q] The blend of a ScreenMask with no material (`white_static.mask`). It is not traced.
+- [I] The off-diagonal sign. It is inferred from the band's position, not seen in a trace (A.2).
+- A trace of the fail frame is still worth taking on an idle machine, from a random Quickplay roll. Use the Select Venue modifier only for non-video venues: with a video venue chosen there, the original hangs under Xenia.
 
 ---
 
