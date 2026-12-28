@@ -1,10 +1,54 @@
 # gd08 character hand IK: how the original keeps the hands on the guitar (Rock Band 2)
 
-Research spec, 2026-12-28, revision 1; revision 2 (same day) adds sections 6 to 10 (CharIKMidi, the hand IK weights from the clip flags, the arm twists, the poll order) and corrects one line of the short answer (see "Revision 2").
+Research spec, 2026-12-28, revision 1; revision 2 (same day) adds sections 6 to 10 (CharIKMidi, the hand IK weights from the clip flags, the arm twists, the poll order) and corrects one line of the short answer (see "Revision 2"). Revision 3 (same day) answers what the original does for a **female** guitarist in `duo_d_02` (see "Revision 3").
+
+## Revision 3 (2026-12-28): the female guitarist in duo_d_02
+
+Question: revision 2 says the hand IK is off in `duo_d_02` because the clip's flags have kLeftArm | kRightArm. That is the male clip. The female clip `char/female/anim/guitar/dircut/gen/cam_duo_d_02` has 0xe037ff72 (kRightArm only), so her `left_hand.weight` stays 1 and fret.ikhand pulls the left hand to `spot_neck_fret02`, which the port finds out of reach (shoulder to goal 23.1, arm 21.36, guitar overhead, ~110–113 s of We Got the Beat). What does the original do for her?
+
+**Answer: the same thing the port does without its spot slide. For a female guitarist the original keeps the fret IK fully on through `duo_d_02` and nothing limits the reach. If the goal is out of reach, the original's hand stretches off the forearm (stretch = 1, revision 1 / 2.2), and the elbow swing and fore-twist follow sections 2.3 and 8.** There is no gender-specific rule anywhere in the chain:
+
+- **The flags word is read the same way.** It is the clip's own u32, measured again in both files: male 0xe037ff73, female **0xe037ff72**. Nothing else feeds the weight: no second flags word, nothing from the CharClipGroup / ClipSet, no gender override. [C data; the read is revision 2's C]
+- **No event turns the arm flag on at run time.** The musician clip type has `set_leftarm_true` / `set_leftarm_false` handlers (they OR / clear kLeftArm in the clip's flags and give `left_hand.weight` a 0.5-beat blend), but neither `cam_duo_d_02` file has any event (no event strings in either). The CharClipSamples `init` that writes `[flags]` runs only when the editor makes a new clip. [C data: char_objects.dta and both clips]
+- **The female dircut is the same single clip** (one CharClipSet / CharClipGroup / CharClipSamples, `duo_d_02`), with no companion clip and no other driver. The band loads `char/<gender>/anim/guitar/dircut/<group>.milo`, so a woman gets the female file. [C data]
+- **The IK objects are the same.** `female_guitar.milo` has the same objects as `male_guitar.milo`, with the same values that matter here: fret.ikhand (weight `left_hand.weight`, finger `bone_tip`, target `bone_tip_fret`, orientation 1, stretch 1, scalable 0, move_elbow 1, **elbow_swing 0.7**, always_ik_elbow 0); `left_hand.weight` and `right_hand.weight` setters (driver `main.drv`, flags 1 / 2, offset 1, scale −1, **no cap**); fret.ikmidi (`bone_target_fret`, `fret_add.drv`, anim_blend_max 1.0). The poll group `hand_iks` has the same order. [C data]
+- **left_hand.ikhand cannot stop it.** Its weight is its own 1.0 (the weightable names itself, so it uses its own weight). It runs first in `hand_iks` and places the hand on the four clip-called hand spots. fret.ikhand runs after it at w = 1 and moves the hand to the fret goal. The guitar_left_hand type only changes its targets on the loading screen. [C data]
+- **CharIKMidi is not gated by the camera or the clip.** It is a sink of `guitar_fret_pos` from the type's `enter` until `exit` / `game_over`, or until the player is disabled (GUITAR_THINGS on `disable_player`). For a playing guitarist it follows the chart through the dircut. [C data]
+
+**The female clip is made to have the IK drive her left hand.** In the female `duo_d_02`, `bone_L-hand.quat` and every left finger channel except the thumb are in the clip's **one-sample (static) set**: they hold one constant value for the whole clip. In the male clip they are animated over time. Over all single-clip guitar dircuts, kLeftArm is set **only** on clips that animate the left hand (male 35, female 19 with the flag; none has kLeftArm without animated left-hand keys). So 0xe037ff72 is not a data slip. The female animator left the left hand to the IK, and the original obeys it. [C data, `~/gd-scratch/gd08/r55/scan2.py`]
+
+| clip | flags | kLeftArm | left hand keyed over time | fret IK weight in the clip |
+|---|---|---|---|---|
+| male `duo_d_02` | 0xe037ff73 | yes | yes | 0 (the clip's arm is drawn) |
+| female `duo_d_02` | 0xe037ff72 | no | no (one constant sample) | **1** (IK to the chart spot) |
+
+Other single-clip guitar dircuts whose arm bits differ by gender (the same rule applies to all of them): `cam_duo_b_06` (M 0x…72, F 0x…70), `cam_duo_b_07` (M …72, F …78), `cam_rhythm_02` (M …73, F …70), `cam_rhythm_09` (M …7c, F …7e), `intro_cam_left03` and `intro_noninteract` (M …72, F …73), `intro_walk05` (M …7f, F …7e).
+
+**Female geometry is not the male's.** If the port's reach numbers come from a mix of male and female data, the gap could be the port's own. Check these against the female file [C data, `char/female/gen/female_guitar.milo`, neutral body]:
+
+| bone (local, parent) | female | male |
+|---|---|---|
+| `bone_L-upperArm` (clavicle) | (3.83, 0, 0), rotated | (5.02, 0, 0) |
+| `bone_L-foreArm` (upper arm), b | 10.03 | 11.75 |
+| `bone_L-hand` (forearm), a | 9.74 | 12.03 |
+| `bone_tip` (L-hand), the finger | (4.79, 1.34, 0) | (5.24, 2.92, 0) |
+| `bone_tip_fret` (bone_target_fret) | **(1.50, −11.10, −40.26)**, own rotation | (0.50, −1.40, −39.75) |
+| `bone_target_belly` (pelvis) | (6.08, 5.39, 0) | (5.54, 4.75, 0) |
+| `bone_L-hand_L-hip` / `_mouth` / `_pegs` rest | (−3.98, 2.02, 8.06) / (−22.02, −3.18, 14.08) / (1.73, −9.19, −42.19) | (−3.10, 0.50, 16.54) / (−22.24, −3.27, 23.07) / (0.86, −0.21, −40.77) |
+
+The female neutral arm is a + b = 19.77; the port's 21.36 implies the deform lengthened it by 8 %. Section 3 still applies: the lengths must be the deformed ones.
+
+**Capture.** No new Xenia capture was made. A reference run of We Got the Beat from 2026-12-23 (drums, a stage venue) is framed in that dircut as a close two-shot of two heads at 109.5–110.0 s, then wide shots from 110.5 s. The guitarist's left arm is not readable in any of those frames. So the original's stretched arm, if it happens, is mostly off screen or tiny. To see it, run the original with a female guitarist (a created female rocker, since the premade genders are random) on We Got the Beat at 109–113 s and use a free camera or a venue whose shots show her.
+
+**What this means for the port (C55's keepSpotInReach):**
+
+1. The weights are right as they are: for the female clip, `left_hand.weight` = 1 in `duo_d_02` is the original's behaviour. Do not force the arm flag by gender.
+2. The spot slide is a port-only change. The original has no counterpart for either gender, so keeping it is a deliberate visual deviation, not fidelity. Matching the original means removing it (or leaving it off by default) and accepting the stretch and twist at ~110–113 s, which the original's cameras mostly hide. That choice is for the owner. If it stays, it should be documented as a deviation.
+3. Before deciding, check that the reach gap uses only female data (the table above, with the deformed lengths). The large female `bone_tip_fret` y offset (−11.10 against the male's −1.40) moves the goal by about 10 units relative to the spot. If the port took any of these values from the male file, the 23.1 / 21.36 numbers are wrong.
 
 ## Revision 2 (2026-12-28): short answer
 
-- **In `duo_d_02` the original does not use the hand IK at all.** The clip's flags word is 0xe037ff73, which has **kLeftArm (1) and kRightArm (2)** set. `left_hand.weight` (the weight of fret.ikhand) and `right_hand.weight` (strum.ikhand) are `1 − (main.drv's eased weight of clips with that flag)`, so both IK weights fall to 0 as `duo_d_02` blends in, and the clip's own arms and hands are drawn. With the weight at 0 (and always_ik_elbow off), CharIKHand does nothing: no elbow solve, no hand placement. So nothing has to keep spot_neck_fret02 in reach, and the elbow swing does not twist anything (section 7). [C code + C data]
+- **In `duo_d_02` the original does not use the hand IK at all** (male clip only; the female clip keeps the fret IK on, see revision 3). The clip's flags word is 0xe037ff73, which has **kLeftArm (1) and kRightArm (2)** set. `left_hand.weight` (the weight of fret.ikhand) and `right_hand.weight` (strum.ikhand) are `1 − (main.drv's eased weight of clips with that flag)`, so both IK weights fall to 0 as `duo_d_02` blends in, and the clip's own arms and hands are drawn. With the weight at 0 (and always_ik_elbow off), CharIKHand does nothing: no elbow solve, no hand placement. So nothing has to keep spot_neck_fret02 in reach, and the elbow swing does not twist anything (section 7). [C code + C data]
 - The `stand_rhythm_norm_*` clips (74 s, 91 s) have neither flag (0xe2310220, 0xe2310120), so the IK is fully on there. Over all male guitar clips: 677 have neither flag, 424 have both, 30 only kRightArm, 1 only kLeftArm. [C data]
 - **CharIKMidi has no reach logic of any kind.** It does not clamp the spot along the neck, does not use the arm length and does not look at the clip's hand. It moves `bone_target_fret` onto the spot's world transform over the blend (section 6). The port's "spot slide toward the body" (keepSpotInReach) has no counterpart in the original. Once the flag weights work (check 10.1), it should never trigger in `duo_d_02`. Remove it, or keep it behind its switch only as a diagnostic.
 - **Correction to revision 1:** CharIKMidi *is* in the fret hand's chain. fret.ikmidi moves `bone_target_fret`, and fret.ikhand's target `bone_tip_fret` is a child of `bone_target_fret`. It is still not involved in the strum hand.
@@ -241,6 +285,7 @@ Clip flags (macros: kLeftArm 1, kRightArm 2) are the first u32 after frames_per_
 | clip | flags | arm bits | fret IK weight | strum IK weight |
 |---|---|---|---|---|
 | `duo_d_02` (cam_duo_d_02.milo) | 0xe037ff73 | both | 0 | 0 |
+| `duo_d_02` female (revision 3) | 0xe037ff72 | right only | 1 | 0 |
 | `stand_rhythm_norm_d_med_08` | 0xe2310220 | none | 1 | 1 |
 | `stand_rhythm_norm_c_med_12` | 0xe2310120 | none | 1 | 1 |
 | `stand_intro_walk_03` | 0xe237ff7e | right only | 1 | 0 |
@@ -320,4 +365,5 @@ After the deform poses the body (section 3), each CharForeTwist recomputes **bia
 - Constants read from the executable: 144, 0.001, 2, −1, 1, 16, π/2.
 - Revision 2: the original's CharIKMidi poll, new-spot handler, property table, save, copy and dependency lists; CharUpperTwist and CharForeTwist polls, loads and dependency lists; the twist-angle, wrap and rotation helpers; CharPollGroup poll; the character's poll sorter; CharWeightSetter poll and the driver's flag weight; the CharClip property table; the beat-timeline delta; the deform routine's post-pose list. Read for behaviour only; scratch `~/gd-scratch/gd08/r53/` (not to be copied).
 - Revision 2 disc data: `char/male/gen/male_guitar.milo` (fret.ikmidi, fret_add.drv, hand_iks, left_hand.weight / right_hand.weight, the twist objects and bones), `male_drum.milo`, `male_vocal.milo`; clip flags from `char/male/anim/guitar/**` (cam_duo_d_02, rocker/banger/dramatic/spazz); `config/midi_parsers.dta` (guitar_fret_pos), `char/gen/char_objects.dta` (guitar type enter / world_configure, the CharIKMidi musician type, the fret_* debug items), `macros.dta` (kLeftArm 1, kRightArm 2).
+- Revision 3 disc data: `char/female/anim/guitar/dircut/gen/cam_duo_d_02.milo` and the male one (flags, sample sets, no events), `char/female/gen/female_guitar.milo` (IK, setter and bone records), all single-clip guitar dircuts of both genders (arm bits against animated hand channels), `char/gen/char_objects.dta` (musician clip events, guitar_left_hand, GUITAR_THINGS). Scratch `~/gd-scratch/gd08/r55/`.
 - Revision 2 constants: 0.1, 0.2 (doubles), 0.1, 0.5, π, π/2, −0.666, 0.333, −0.5, 0.333333, π/180, 1e−7.
