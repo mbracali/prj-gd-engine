@@ -9,6 +9,7 @@
 #include <vector>
 
 #include "char/character.h"
+#include "render/draw_order.h"
 #include "scene/milo.h"
 #include "scene/objects.h"
 #include "scene/ui_objects.h"
@@ -244,9 +245,7 @@ void CharSkin::render(MaterialRenderer& mr, chr::Character& c, const scene::TexR
 // Group draws its members in its list's order.
 void CharSkin::drawList(MaterialRenderer& mr, const scene::Directory& dir) {
     std::set<std::string> held;
-    for (const auto& o : dir.objects)
-        if (const auto* g = o->as<scene::Group>())
-            for (const std::string& m : g->objects) held.insert(m);
+    addDrawChildren(dir, held);
     std::vector<const scene::Object*> roots;
     for (const auto& o : dir.objects)
         if (!held.count(o->name) && drawOf(o.get())) roots.push_back(o.get());

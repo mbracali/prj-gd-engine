@@ -7,10 +7,14 @@
 #include <map>
 #include <set>
 
+#include <SDL3/SDL.h>
+
 #include "render/scene_gpu.h"
+#include "render/spotlight_view.h"
 #include "scene/milo.h"
 #include "scene/objects.h"
 #include "scene/ui_objects.h"
+#include "scene/world_objects.h"
 
 namespace gfx {
 
@@ -40,10 +44,24 @@ void sortDraws(std::vector<const scene::Object*>& roots) {
     }
 }
 
+void addDrawChildren(const scene::Directory& dir, std::set<std::string>& held) {
+    static const bool sdLegacy = SDL_getenv("GD08_SD_PROXY_LEGACY") != nullptr;
+    for (const auto& o : dir.objects) {
+        if (const auto* g = o->as<scene::Group>()) {
+            held.insert(g->objects.begin(), g->objects.end());
+        } else if (const auto* s = o->as<scene::Spotlight>()) {
+            if (!s->lightCan.empty()) held.insert(s->lightCan);
+            held.insert(s->additionalObjects.begin(), s->additionalObjects.end());
+        } else if (o->cls == "SpotlightDrawer" && !sdLegacy) {
+            DrawerParams dp;
+            if (readDrawerParams(o->record, dp) && !dp.proxy.empty()) held.insert(dp.proxy);
+        }
+    }
+}
+
 std::vector<const scene::Object*> dirDrawList(const scene::Directory& dir) {
     std::set<std::string> held;
-    for (const auto& o : dir.objects)
-        if (const auto* g = o->as<scene::Group>()) held.insert(g->objects.begin(), g->objects.end());
+    addDrawChildren(dir, held);
     std::vector<const scene::Object*> roots;
     for (const auto& o : dir.objects)
         if (!held.count(o->name) && (o->as<scene::Mesh>() || o->as<scene::Group>() || o->as<scene::DirObj>() || o->as<scene::Text>() || o->as<scene::BandLabel>()))

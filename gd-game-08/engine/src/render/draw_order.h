@@ -2,6 +2,7 @@
 // Guitar Dream Engine, https://github.com/mbracali/prj-gd-engine. See LICENSE and LICENSE-ADDITIONAL-TERMS.md.
 #pragma once
 
+#include <set>
 #include <string>
 #include <vector>
 
@@ -23,6 +24,14 @@ namespace gfx {
 // multiplier's tag and "Nx") draws before streak_meter.grp (order 2: the
 // dial, its black circle and glass), which covers the tag's end.
 void sortDraws(std::vector<const scene::Object*>& roots);
+
+// Every object some drawable of `dir` lists as its draw child, by name,
+// into `held` (RB's RndDir draw list: every drawable less those, docs/spec/
+// gd08_render_misc.md D.1) [C]: a Group's members, a SpotlightDrawer's proxy
+// (practice_space.milo's beam_dust.grp: stage_fog / stage_dust01, drawn only
+// into the beams' density map, never into the picture), a Spotlight's light
+// can and additional objects. GD08_SD_PROXY_LEGACY=1: proxies stay listed.
+void addDrawChildren(const scene::Directory& dir, std::set<std::string>& held);
 
 // A directory's draw list: its drawables (meshes, groups, inline
 // directories, texts) no Group of it holds, sorted as above.

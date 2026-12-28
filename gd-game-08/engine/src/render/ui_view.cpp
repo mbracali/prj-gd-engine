@@ -519,9 +519,7 @@ void UiView::drawPanelTexRenderers(MaterialRenderer& r) {
 
 void UiView::drawRoots(MaterialRenderer& r, const scene::Directory& root) {
     std::set<std::string> held;
-    for (const auto& o : root.objects)
-        if (const auto* g = o->as<scene::Group>())
-            for (const std::string& m : g->objects) held.insert(m);
+    addDrawChildren(root, held);
     std::vector<const scene::Object*> roots;
     for (const auto& o : root.objects)
         if (!held.count(o->name) && (drawOf(o.get()) || o->as<scene::Text>())) roots.push_back(o.get());
@@ -1387,9 +1385,7 @@ void UiView::draw(MaterialRenderer& r) {
     const scene::Directory& root = *drawRoot;
     // The drawables no group of the panel holds, by draw order.
     std::set<std::string> held;
-    for (const auto& o : root.objects)
-        if (const auto* g = o->as<scene::Group>())
-            for (const std::string& m : g->objects) held.insert(m);
+    addDrawChildren(root, held);
     std::vector<const scene::Object*> roots;
     for (const auto& o : root.objects)
         if (!held.count(o->name) && (drawOf(o.get()) || o->as<scene::Text>())) roots.push_back(o.get());
