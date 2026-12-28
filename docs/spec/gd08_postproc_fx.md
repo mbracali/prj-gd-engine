@@ -1,6 +1,6 @@
 # gd08 PostProc (rev 20) effects: what the music-video venues need (Rock Band 2)
 
-Research spec, 2026-12-27, revision 2 (same day, after GPU traces of the three music-video venues). It covers the full-screen post pass of a selected PostProc: colour transform, posterize, mirror, trails, "hall of time", distortion, noise and flicker. It is written for the music-video venues (world/video/video_01..04).
+Research spec, 2026-12-27, revision 3 (rev 2: GPU traces of the three music-video venues; rev 3: GPU traces of video_02's tiger shots, see "What changed in revision 3"). It covers the full-screen post pass of a selected PostProc: colour transform, posterize, mirror, trails, "hall of time", distortion, noise and flicker. It is written for the music-video venues (world/video/video_01..04).
 
 Sources:
 
@@ -22,6 +22,25 @@ Confidence tags: **[C]** confirmed from the original's code or shader, or measur
 5. **video_04's band colours (§2.5):** hall_of_time_color is keyed by kick.trig / snare.trig (kick_anim, snare_anim: a 3-frame flash to blue / red / orange, then back) and by post_proc_color_switches.anim. verse_chorus.anim, fired on `[chorus]`, rebuilds saturation and turns on rate and mirror for several looks. That is where the red/blue alternation comes from. The stored contrast-25 matrices on the disc are **1.2256 / -0.0736**, not 1.33 / -0.165 (§3).
 6. **The venue picture runs at its own rate (§2.1, §7.3):** the 3D scene and the post pass are rendered only on some displayed frames. Every displayed frame copies the last post output to the back buffer, then draws the post-proc overrides, the track and the HUD [C for the structure, I for the rate].
 7. A per-PostProc table of the constants measured in the traces is in §8.
+
+### What changed in revision 3 (video_02 tiger shots; read this first)
+
+Sources: 31 single-frame GPU traces of the original playing We Got the Beat in video_02 (Quickplay, guitar Expert, autoplay). 15 of them caught a post frame: 3 ran the tiger look's permutation (hall of time MIX + posterize + noise + colour transform), 12 ran musicvideo2_standard's (posterize + noise + colour transform). A 15 Hz recording of the same song (0..115 s from the difficulty screen) and the round-5 Today captures were used for the colours and the shot counts. Files: `~/gd-scratch/gd08/cam/v02t/` (traces 25927, 29678, 30609 = tiger; 26627 = standard), `~/gd-scratch/gd08/cam/wgtb1.npz` (frames, 320x180, 15 Hz), `~/gd-scratch/gd08/cam/ps_600006.txt` (the tiger permutation, disassembled).
+
+1. **In a hall-of-time permutation, posterize runs AFTER the hall-of-time choice [C, traced].** It works on the picked value, so trail pixels are quantised again on every step, just like they get the noise and the colour transform again. The order is: hall-of-time choice, then posterize, then noise, then colour transform (§2, §2.5). Rev 2 had posterize before hall of time, on the scene colour only. That is right for the trails permutations (posterize, noise, transform, then the trail choice), but wrong for hall of time.
+2. **That is the whole tiger difference.** The constants the original uploads for the tiger look are exactly the stored ones: rate 10, mix 0.2, colour (1.0, 0.706, 0.078), posterize (2, 0, 0, 2), noise (10, 10, 1.3591, 0.6), the musicvideo2_standard diagonal matrix. The mask is the same depth test as rev 2. With posterize after the choice:
+   - A trail pixel whose length is below 0.5 becomes black, then the matrix turns black into **(0, 0, 54)** (navy). A length from 0.5 up to 1 is cut to 0.5.
+   - That makes a **dark trap**: from length 0.5 the next lerp toward orange stays below length 1, so it is cut to 0.5 again. It settles on dark slate **(61, 66, 109)** or navy (0, 0, 54) (8-bit, before the vignette) and never leaves.
+   - Bright pixels (length >= 1 after the lerp) are not quantised. Without noise they would settle on a light grey-pink, (208, 155, 146).
+   - But the noise overlay (0.6) changes every frame and darkens most values. As soon as it pushes a pixel below length 1, the pixel falls into the trap.
+   - [I: simulation; the noise overlay was modelled as the product of two uniform samples x top 1.3591, mixed at 0.6.] Simulated with posterize + noise in the loop, 86..100 % of pixels are dark within 12 steps, whether they start yellow, cyan or green. With posterize outside the loop (rev 2), the same simulation gives a grey-purple, mean (80..153, 81..85, 112). That is the port's result.
+   - The zoom is x2 per step, so the screen is all trail within about 4 post frames.
+   - Measured in the original, centre top of the tiger shots, after the vignette: **(46, 50, 89)** (Today, 6 frames) and (40, 53, 86) (We Got the Beat). That is slate x vignette ~0.78. The edges are darker teal, (14..19, 50..63, 55..68): green silhouette copies on their way to slate, x vignette ~0.6.
+3. **How often the original shows the tiger look [C, measured]:**
+   - Today (round-5 run, 1 s steps, song 0..74 s): 4 tiger shots, at about 5, 24..26, 35..37 and 45..47 s, holding for 1..3 s each. About 12 % of the frames.
+   - We Got the Beat: 3 of the 15 traced post frames (20 %).
+   - In the original the tiger look is dark slate / navy with green-teal silhouette copies. It does not add a large saturated-blue area. The saturated blue in the original's video_02 comes from other shots (chorus looks).
+   - So the port's 21.9 % blue (original 2.6 %) should mostly go away with the order fix. Re-measure before you also change shot frequencies.
 
 ---
 
@@ -84,10 +103,10 @@ Mirror modes A and B, trails and hall-of-time MIX/SOLID are separate shader perm
 1. **Mirror** the sampling coordinate (§2.3). Everything below samples at the mirrored coordinate: the scene, the noise map and the previous frame.
 2. Sample the scene colour (`c`).
 3. **Depth of field** and **bloom** add-in (existing port behaviour).
-4. **Posterize** (§2.2).
+4. **Posterize** (§2.2), here only when hall of time is off. **[C rev 3, traced]** With hall of time on, posterize runs after step 5, on the picked value.
 5. **Trails** (§2.4) or **hall of time** (§2.5): they take the previous output frame.
-   - Trails compare against the colour **after** the colour transform.
-   - **[C rev 2, traced]** Hall of time picks per pixel between the new scene pixel and the trail. Noise (step 6) and the colour transform (step 7) then run on the picked value, so trail pixels get the grain and the transform again every step.
+   - Trails compare against the colour **after** the colour transform. Posterize, noise and transform run on the scene colour first (step 4 above, traced in the trails + posterize permutation rev 3).
+   - **[C rev 2, traced]** Hall of time picks per pixel between the new scene pixel and the trail. **[C rev 3]** Posterize, then noise (step 6), then the colour transform (step 7) run on the picked value. Trail pixels are quantised, grained and transformed again on every step.
 6. **Noise / film grain** (existing port behaviour: an overlay blend of the colour with the product of two noise-map samples, mixed by noise_intensity; measured in all three traced permutations).
 7. **Colour transform** (§3), the last step: `out.rgb = M x rgb + offset`.
 8. Output alpha: used only by trails and hall of time, as the next frame's history mask.
@@ -247,6 +266,7 @@ Per rate, the history expands by 1/s per frame:
 trail.rgb = lerp(C, H.rgb, H.a)       H.a = 1: keep the old trail; H.a = 0 (was subject): solid colour C
 subject pixel: v = scene pixel, out.a = 0
 empty pixel:   v = trail.rgb,   out.a = 1
+v = posterize(v)                      (rev 3: only if the PostProc posterizes; no video_04 look does)
 v = noise overlay(v)                  (rev 2: grain on trail pixels too, see §2 step 6)
 out.rgb = colour transform(v)         (the alpha is unchanged)
 ```
@@ -272,9 +292,17 @@ out.rgb = colour transform(v)         (the alpha is unchanged)
 trail.rgba = lerp(H.rgba, (C, 1), mix)    (the zoomed old frame, faded toward C by mix each step)
 subject pixel: v = scene pixel, out.a = 1
 empty pixel:   v = trail.rgb, out.a = trail.a
-v = noise overlay(v)                      [I rev 2: same order as the traced SOLID permutation]
+v = posterize(v)                          [C rev 3, traced in video_02 tiger: by length, §2.2, on the picked value]
+v = noise overlay(v)                      [C rev 3, traced]
 out.rgb = colour transform(v)
 ```
+
+- **[C rev 3] video_02 tiger (rate 10, mix 0.2, orange, posterize L 2 / min 1, musicvideo2_standard matrix):** per empty pixel and post frame, `x = lerp(x, C, 0.2)` (zoomed x2), then posterize by length, then noise, then the matrix, clamped to 8 bits.
+  - Start dark (length after the lerp < 0.5): black, then the matrix gives (0, 0, 54). It stays there.
+  - Start at a length between 0.5 and 1 (grey, the green silhouette): it settles on about (61, 66, 109) within 5..10 steps. The silhouette path is (0, 123, 54), (11, 119, 56), (31, 105, 85), (42, 92, 98) ...
+  - Start bright (the yellow or cyan fills, length > 1): without noise it heads for (208, 155, 146). The per-frame noise drops it below length 1 within a few steps, and from there it joins the dark trap above.
+  - The post vignette (overlay01, after the post) then gives the original's (46, 50, 89) at the centre top and dark teal / navy at the edges.
+  - With posterize outside the loop there is no trap. The trail stays a grey-purple / grey-pink, which the original never shows.
 
 - The old picture (subject and all) zooms outward. Each step it moves a fraction `mix` toward C, and the transform is applied again.
 - The result is a smeared tunnel of tinted copies rather than hard bands.
@@ -457,7 +485,8 @@ The shot's PostProcs, for reference:
 
 - **musicvideo2_standard**: posterize L 2 / min 1, noise 0.6 (noise_mono, 10 x 10), stored diagonal matrix as above. It stores hall_of_time_rate 0, so hall of time is off.
   - The trace still uploads stale hall-of-time constants (10, 0.2) / (1, 0.706, 0.078). They are left over from musicvideo2_standard_tiger and unused by this permutation.
-- **musicvideo2_standard_tiger**: the same, plus a MIX-mode hall of time (rate 10, orange, mix 0.2).
+- **musicvideo2_standard_tiger**: the same, plus a MIX-mode hall of time (rate 10, orange, mix 0.2). **[C rev 3]** Its permutation posterizes after the hall-of-time choice. The empty area therefore goes dark slate / navy, not grey-purple (§2.5, "What changed in revision 3"). The shots that select it are on screen about 12..20 % of the time in the original.
+  - Correction to rev 2: the (10, 0.2) constants are uploaded only while the selected PostProc's rate is not 0. In the musicvideo2_standard frames they are left over from the last tiger shot. That is still "unused".
 - **FX1 / FX02**: trails 0.681 / 0.1 s; FX1 noise 0.3, FX02 noise 1.0.
 - **musicvideo2_mirror** (L 5, mirror 0.6, trails 0 / 1 s) and **musicvideo2_mirror_notrail** (L 2, mirror 0.2).
 - **musicvideo2_static** (no posterize, noise 1.0).
@@ -517,6 +546,7 @@ The shader-side registers:
 | venue / PostProc | features in the permutation that ran | poster | matrix rows (gain, offset) | noise | hot / hotC |
 |---|---|---|---|---|---|
 | video_02 musicvideo2_standard | posterize, noise, colour transform | (2, 0, 0, 2) | r 1.0574 / -0.0874, g 0.9827 / -0.0107, b 0.7671 / +0.2111 (diagonal) | (10, 10, 1.3591, 0.6) | stale, unused |
+| video_02 musicvideo2_standard_tiger (rev 3) | hall of time MIX, then posterize, noise, colour transform | (2, 0, 0, 2) | as musicvideo2_standard | (10, 10, 1.3591, 0.6) | (10, 0.2) / (1.0, 0.7059, 0.0784) |
 | video_04 New_hall_of_white | hall of time SOLID, noise, colour transform | (0, 0, 0, 0) | 1.2256 / -0.0736 on all three (diagonal) | (15, 15, 1.3591, 1.0) | (2, 0.4) / (0.8118, 0.8275, 0.8706) |
 | video_01 musicvideo1_standard (after `[verse]`) | noise, colour transform (+ depth of field) | (0, 0, 0, 0) | identity x flicker f; f seen 0.902, 0.923, 0.945, 0.955, 0.977, 0.983; offset 0 | (15, 10, 1.3591, 0.3) | stale, unused |
 | arena (rev 1) ProFilm_a | as rev 1 | | stored rows 0.9333 / 0.0333 ... | | |
