@@ -2,15 +2,16 @@
 
 Mode: **new game** (run 1, 12-22, branch feature/wave-14-rockband2plusplus). Base: gd05 engine copied.
 
-- 12-22 run 1 (C1-C13): RB2 boots to its menu, every disc song (84/84, mogg v12) plays with the RB2 HUD,
-  full loop (results, pause, lose, every part), band on stage with camera cuts, RB2 vocal track,
-  Options/Extras/Training/Store screens. Completeness 0.6 (M6/10), ready_to_play true.
-- Open: Tour band list empty (tour band, rb_band_provider), lessons not started, Modify Game empty,
-  drummer's right stick, hair/cloth physics, two-colour clothes, vocal meters, star thresholds unverified.
-- Blocked: Xenia reference (Windows hangs on EA logo; Linux build asserts in game).
-- Check: `tools/check.sh gd08`. Walks: `build/devv/gd08 <iso> --walktest quickplay|results|pause|lose|parts|rb2_screens|options|extras`.
-- Launcher: `gd-engine-launcher/scripts/build.sh linux --only 08` (via tools/gdrun.sh build, -j4).
-- Per-card detail: agents/CHANGES.md. Mogg v12: docs/spec/gd08_mogg_v12.md.
+- 12-28 rounds 2-8 vs the original in Xenia (C14-C38): real-key menus, menu motion and layout, music-video venues
+  (band via TexRenderers, film leader, PostProc rev-20 effects from GPU traces), song intro cards, band rigs playing their
+  parsers, crowd clips, fail retract, Tour from a new save to the first gig and back (Boston world map, CONTINUE TOUR),
+  first-boot dialogs, menu video + SFX (devv now built with FFmpeg). Two full audits: docs/spec/gd08_gaps.md (50) and
+  gd08_gaps2.md (old 50: 31 fixed, 13 partly; 13 new). Scores match the original (drums 99,925/942, bass 78,386 vs 78,385).
+- Open: right tentacle (projected type-3 light), UI depth of field / creator + hub framing, lobby rocker offset, video_02
+  blue (15.6 vs 2.6 %), fail static bands, small score drift, dialog wraps; vocals unverifiable (no mic in Xenia).
+- 12-22 run 1 (C1-C13): boots, all 84 songs play (mogg v12), RB2 HUD, full loop, band, vocals, Options/Extras/Training/Store.
+- Reference: Xenia works (patches, HOWTO ~/gd-scratch/gd08/xn/); captures under ~/gd-scratch/gd08/xref/.
+- Check: `tools/check.sh gd08`. Launcher: `gd-engine-launcher/scripts/build.sh linux --only 08`. Specs: docs/spec/gd08_*.md.
 
 ## Earlier
 
