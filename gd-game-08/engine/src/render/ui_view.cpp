@@ -1281,6 +1281,7 @@ void UiView::applyMovies() {
 
 void UiView::draw(MaterialRenderer& r) {
     textsDrawn_ = meshesDrawn_ = 0;
+    spotQueue_.clear(), flareQueue_.clear();
     masks_.clear();
     hits_.clear();
     textProbes_.clear();
@@ -1558,6 +1559,23 @@ void UiView::drawObject(MaterialRenderer& r, const scene::Object& o, int depth) 
         return;
     }
     if (o.as<scene::ParticleSys>()) return drawParticles(r, o);
+    // C59 (docs/spec/gd08_render_misc.md D.3): a spotlight's draw queues it
+    // into the drawer when its sphere is in view (the colour test is the
+    // drawer pass's, render/spotlight_view.cpp); its can, beam and extras
+    // are drawn by drawSpotlights. An RndFlare likewise.
+    if (const auto* sp = o.as<scene::Spotlight>()) {
+        const bool in = sp->decoded && sphereInView(o, sp->draw.sphere);
+        if (in) spotQueue_.push_back(sp);
+        if (static const bool lg = SDL_getenv("GD08_SPOTS_DUMP") != nullptr; lg) {
+            static std::set<std::string> seen;
+            if (seen.insert(sp->name + (in ? "+" : "-")).second) SDL_Log("ui spot %s reached: decoded %d in view %d", sp->name.c_str(), int(sp->decoded), int(in));
+        }
+        return;
+    }
+    if (const auto* fl = o.as<scene::Flare>()) {
+        if (fl->decoded) flareQueue_.push_back(fl);
+        return;
+    }
     if (const auto* m = o.as<scene::Mesh>()) {
         if (!cache_.mesh(m)) return;
         // GD08_HIDEMESH=<substring>: meshes so named not drawn (C50 debug).
@@ -1960,6 +1978,117 @@ void UiView::drawText(MaterialRenderer& r, const scene::Text& t) {
     texts_.probeName = t.name;
     texts_.draw(r, &t, *font, lt->layout, toMat4(pose_.world(&t)));
     ++textsDrawn_;
+}
+
+namespace {
+
+// A panel's spotlights for gfx::SpotlightView (C59): those the panel's
+// draw queued, its pose, its objects, its targets.
+class PanelSpots : public SpotSource {
+public:
+    explicit PanelSpots(UiView& v) : v_(v) {}
+    const ScenePose& pose() const override { return v_.pose(); }
+    void spotlights(std::vector<const scene::Spotlight*>& out) const override { out = v_.spotQueue(); }
+    void flares(std::vector<const scene::Flare*>& out) const override { out = v_.flareQueue(); }
+    const scene::Mat* findMat(const std::string& n) const override {
+        const scene::Object* o = v_.find(n);
+        return o ? o->as<scene::Mat>() : nullptr;
+    }
+    const scene::Mesh* findMesh(const std::string& n) const override {
+        const scene::Object* o = v_.find(n);
+        return o ? o->as<scene::Mesh>() : nullptr;
+    }
+    const scene::Spotlight* findSpotlight(const std::string& n) const override {
+        const scene::Object* o = v_.find(n);
+        return o ? o->as<scene::Spotlight>() : nullptr;
+    }
+    bool targetXfm(const std::string& name, const std::string&, scene::Xfm& out) const override { return v_.worldXfm(name, out); }
+
+private:
+    UiView& v_;
+};
+
+}  // namespace
+
+// The drawable's sphere (its record's, under its world transform) against
+// the panel camera's frustum; radius 0: no sphere, never culled [C: D.3].
+bool UiView::sphereInView(const scene::Object& o, const std::array<float, 4>& sphere) const {
+    static const bool noCull = SDL_getenv("GD08_UI_SPOT_NOCULL") != nullptr;
+    if (noCull || sphere[3] <= 0) return true;
+    const scene::Xfm w = pose_.world(&o);
+    const Vec3 c{w.pos[0] + sphere[0] * w.rot[0] + sphere[1] * w.rot[3] + sphere[2] * w.rot[6],
+                 w.pos[1] + sphere[0] * w.rot[1] + sphere[1] * w.rot[4] + sphere[2] * w.rot[7],
+                 w.pos[2] + sphere[0] * w.rot[2] + sphere[1] * w.rot[5] + sphere[2] * w.rot[8]};
+    float scale = 1;
+    for (int k = 0; k < 3; ++k)
+        scale = std::max(scale, std::sqrt(w.rot[size_t(k * 3)] * w.rot[size_t(k * 3)] + w.rot[size_t(k * 3 + 1)] * w.rot[size_t(k * 3 + 1)] +
+                                          w.rot[size_t(k * 3 + 2)] * w.rot[size_t(k * 3 + 2)]));
+    const float rad = sphere[3] * scale;
+    const Mat4 m = camera().viewProj(false);
+    auto row = [&](int r, float out[4]) {
+        for (int k = 0; k < 4; ++k) out[k] = m.at(r, k);
+    };
+    float r0[4], r1[4], r2[4], r3[4];
+    row(0, r0), row(1, r1), row(2, r2), row(3, r3);
+    const float planes[6][4] = {{r3[0] + r0[0], r3[1] + r0[1], r3[2] + r0[2], r3[3] + r0[3]}, {r3[0] - r0[0], r3[1] - r0[1], r3[2] - r0[2], r3[3] - r0[3]},
+                                {r3[0] + r1[0], r3[1] + r1[1], r3[2] + r1[2], r3[3] + r1[3]}, {r3[0] - r1[0], r3[1] - r1[1], r3[2] - r1[2], r3[3] - r1[3]},
+                                {r3[0] + r2[0], r3[1] + r2[1], r3[2] + r2[2], r3[3] + r2[3]}, {r3[0] - r2[0], r3[1] - r2[1], r3[2] - r2[2], r3[3] - r2[3]}};
+    for (const auto& p : planes) {
+        const float n = std::sqrt(p[0] * p[0] + p[1] * p[1] + p[2] * p[2]);
+        if (n <= 0) continue;
+        if ((p[0] * c.x + p[1] * c.y + p[2] * c.z + p[3]) / n < -rad) return false;
+    }
+    return true;
+}
+
+const SpotlightView::Fog* UiView::drawSpotlights(MaterialRenderer& r, int viewW, int viewH, TargetId worldTarget, TextureId worldDepth) {
+    static const bool legacy = SDL_getenv("GD08_UI_BEAMS_LEGACY") != nullptr;
+    beamPasses_ = beamVolumes_ = 0;
+    if (legacy || !milo_) return nullptr;
+    if (!spotInit_) {
+        spotInit_ = true;
+        // The panel's SpotlightDrawer (one in practice_space.milo) and its proxy.
+        auto look = [&](scene::Object& o) {
+            if (spotDrawer_ || o.cls != "SpotlightDrawer" || !o.dir) return;
+            DrawerParams dp;
+            if (!readDrawerParams(o.record, dp)) return;
+            spotDrawer_ = &o;
+            spotView_ = std::make_unique<SpotlightView>(cache_, std::make_unique<PanelSpots>(*this));
+            spotView_->setDrawer(&o, dp.proxy.empty() ? nullptr : o.dir->resolve(dp.proxy));
+        };
+        milo_->root().forEach(look);
+        for (scene::Milo* m : subdirs_) m->root().forEach(look);
+        if (SDL_getenv("GD08_UILOG") || SDL_getenv("GD08_SPOTS_LOG"))
+            SDL_Log("ui: panel %s spotlight drawer %s proxy %s", milo_->root().name.c_str(), spotDrawer_ ? spotDrawer_->name.c_str() : "none",
+                    spotView_ && spotView_->drawerProxy() ? spotView_->drawerProxy()->name.c_str() : "none");
+    }
+    if (static const bool lg = SDL_getenv("GD08_SPOTS_LOG") != nullptr; lg && spotView_) {
+        static int n = 0;
+        if (n++ % 60 == 0) {
+            std::string q;
+            for (const scene::Spotlight* s : spotQueue_) q += " " + s->name;
+            SDL_Log("ui spots: drawer showing %d queued %d:%s", int(spotDrawer_ && pose_.showing(spotDrawer_)), int(spotQueue_.size()), q.c_str());
+        }
+    }
+    // D.1 (4): the pass runs only with a spotlight queued and the drawer showing.
+    if (!spotView_ || spotQueue_.empty() || !pose_.showing(spotDrawer_) || !worldTarget || !worldDepth) return nullptr;
+    const Camera cam = camera();
+    const LightEnv env = environment();
+    // The density map: the proxy through the panel's (the shot's) camera.
+    if (const scene::Object* proxy = spotView_->drawerProxy(); proxy && spotView_->beginDensity(viewW, viewH)) {
+        r.setFrame(cam, env, std::max(1, viewW / 4), std::max(1, viewH / 4));
+        drawObject(r, *proxy, 0);
+        spotView_->endDensity(worldTarget, viewW, viewH);
+    }
+    r.setFrame(cam, env, viewW, viewH);
+    spotView_->draw(r, cam, viewW, viewH, false, worldTarget, worldDepth);
+    beamVolumes_ = spotView_->rbBeamsDrawn();
+    beamPasses_ = spotView_->fog().on ? 1 : 0;
+    if (static const bool lg = SDL_getenv("GD08_SPOTS_LOG") != nullptr; lg) {
+        static int n = 0;
+        if (n++ % 60 == 0) SDL_Log("ui spots: %d lit, %d beam volumes, fog %d", spotView_->spotsDrawn(), beamVolumes_, beamPasses_);
+    }
+    return spotView_->fog().on ? &spotView_->fog() : nullptr;
 }
 
 // C27: a particle system of the panel (seldiff_border.milo's doves) runs

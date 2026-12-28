@@ -3,6 +3,7 @@
 #include "scene/world_objects.h"
 
 #include <cmath>
+#include <cstdlib>
 #include <cstring>
 #include <functional>
 #include <map>
@@ -447,7 +448,14 @@ void readSpotlight(Rd& r, Spotlight& s) {
     // Spotlight::Load RB 0x822B3360 (rev 31), beam RB 0x822AF4A0 [C]: the
     // beam gains a shape before the cutouts; spot_target, light_can_sort,
     // slaves and the colour owner are new.
-    checkVersion(s.version, "Spotlight", 31);
+    // RB2's rev 32 (C59) [C data: all 647 Spotlight records of the disc's
+    // world milos and practice_space.milo read to their exact end so]:
+    // rev 31's fields with 8 more bytes after the beam's cutouts, zero on
+    // every record (two u32 read and dropped; their meaning I). Before C59
+    // no RB2 spotlight decoded: no venue or panel beams, cans or flares.
+    // GD08_SPOT_REV32_LEGACY=1: rev 32 left undecoded, as before.
+    static const bool rev32Legacy = std::getenv("GD08_SPOT_REV32_LEGACY") != nullptr;
+    if (s.version != 32 || rev32Legacy) checkVersion(s.version, "Spotlight", 31);
     s.header = r.header();
     r.draw(s.draw);
     r.trans(s.trans);
@@ -469,6 +477,7 @@ void readSpotlight(Rd& r, Spotlight& s) {
     b.expand = r.f();
     b.shape = r.i32();
     b.cutouts = r.strs();
+    if (s.version >= 32) r.u32(), r.u32();
     s.lightCan = r.str();
     s.target = r.str();
     s.spotTarget = r.str();

@@ -2003,6 +2003,17 @@ void UiManager::drawView(gfx::UiView& v) {
     };
     v.draw(r.materials());
     v.maskNow = nullptr;
+    // C59: the panel's spotlight drawer (practice_space.milo): its beams into
+    // the panel PostProc's composite, as the venue's (gfx::UiView::drawSpotlights).
+    if (post) {
+        canvas_.flush();
+        if (const gfx::SpotlightView::Fog* f = v.drawSpotlights(r.materials(), vw, vh, r.post().worldTarget(), r.post().worldDepth())) {
+            gfx::PostFx::Fog pf;
+            pf.on = f->on, pf.beams = f->beams, pf.density = f->density, pf.c82x = f->c82x, pf.c82y = f->c82y, pf.c91x = f->c91x;
+            r.post().setFog(pf);
+        }
+        r.materials().setFrame(v.camera(), v.environment(), vw, vh);
+    }
     if (v.worldExtras) {
         canvas_.flush();
         v.worldExtras();

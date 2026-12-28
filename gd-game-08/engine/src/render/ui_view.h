@@ -12,6 +12,7 @@
 
 #include "render/camera.h"
 #include "render/scene_gpu.h"
+#include "render/spotlight_view.h"
 #include "render/text_layout.h"
 #include "scene/ui_styles.h"
 
@@ -349,6 +350,21 @@ public:
     std::map<std::string, std::function<void(MaterialRenderer&)>> objectDraws;
 
     // Draws the panel (after r.setFrame with camera() / environment()).
+    // C59: RB's spotlight drawer in the panel (practice_space.milo's
+    // SpotlightDrawer.sd; docs/spec/gd08_render_misc.md D): after draw(),
+    // while the panel's PostProc captures (`worldTarget` / `worldDepth`,
+    // PostFx), when draw() queued at least one spotlight (in its draw list,
+    // showing, its sphere in view) and the drawer shows: the proxy into the
+    // density map, then the queued spotlights' beam volumes (and cans,
+    // lenses, floor spots, flares). The composite's inputs, or nullptr when
+    // nothing ran. GD08_UI_BEAMS_LEGACY=1: never (the port before C59).
+    const SpotlightView::Fog* drawSpotlights(MaterialRenderer& r, int viewW, int viewH, TargetId worldTarget, TextureId worldDepth);
+    int spotsQueued() const { return int(spotQueue_.size()); }
+    int beamPasses() const { return beamPasses_; }
+    int beamVolumes() const { return beamVolumes_; }
+    const std::vector<const scene::Spotlight*>& spotQueue() const { return spotQueue_; }
+    const std::vector<const scene::Flare*>& flareQueue() const { return flareQueue_; }
+
     void draw(MaterialRenderer& r);
 
     // Mouse support: where the interactive components (buttons, check boxes,
@@ -486,6 +502,14 @@ private:
     std::map<const scene::Object*, float> particlesDrawn_;  // C35: clock (s x 30) of the last draw
     std::map<const scene::Object*, float> particlesStart_;  // C37: clock (s x 30) as the system started
     std::unique_ptr<ParticleRenderer> particleRenderer_;
+    // C59: this frame's queued spotlights / flares and the panel's drawer.
+    std::vector<const scene::Spotlight*> spotQueue_;
+    std::vector<const scene::Flare*> flareQueue_;
+    std::unique_ptr<SpotlightView> spotView_;
+    const scene::Object* spotDrawer_ = nullptr;
+    bool spotInit_ = false;
+    int beamPasses_ = 0, beamVolumes_ = 0;
+    bool sphereInView(const scene::Object& o, const std::array<float, 4>& sphere) const;
     void drawParticles(MaterialRenderer& r, const scene::Object& ps);
     // The enter_anim TransAnim of a component's type, nullptr without one.
     const scene::TransAnim* enterAnim(const scene::Object& component) const;

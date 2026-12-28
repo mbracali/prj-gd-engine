@@ -16,6 +16,11 @@ class BandView;
 class World;
 namespace scene {
 class Object;
+class Spotlight;
+class Flare;
+class Mat;
+class Mesh;
+struct Xfm;
 }
 
 namespace gfx {
@@ -31,6 +36,38 @@ struct DrawerParams {
     std::string proxy;
 };
 bool readDrawerParams(const std::vector<unsigned char>& rec, DrawerParams& out);
+
+// What a lighting preset left on a spotlight (the venue's World::SpotState).
+struct SpotOverride {
+    float intensity = 0;
+    std::array<float, 4> color{};
+    std::array<float, 4> rotation{};
+    std::string target, subpart;
+    bool flare = false;
+};
+
+// C59: where a SpotlightView's spotlights come from. The venue (World: its
+// every spotlight, the presets' states, the venue's targets and drawer
+// states) or a UI panel (render/ui_view.h: the spotlights its draw list
+// reached this frame, showing and in view, its pose, its objects; no
+// presets). docs/spec/gd08_render_misc.md D.3.
+class SpotSource {
+public:
+    virtual ~SpotSource() = default;
+    virtual const ScenePose& pose() const = 0;
+    // This frame's spotlights and RndFlares.
+    virtual void spotlights(std::vector<const scene::Spotlight*>& out) const = 0;
+    virtual void flares(std::vector<const scene::Flare*>& out) const = 0;
+    // A Mat / Mesh / Spotlight by name where the object's own directory has none.
+    virtual const scene::Mat* findMat(const std::string& name) const = 0;
+    virtual const scene::Mesh* findMesh(const std::string& name) const = 0;
+    virtual const scene::Spotlight* findSpotlight(const std::string& name) const = 0;
+    virtual bool spotState(const scene::Spotlight*, SpotOverride&) const { return false; }
+    // A target's world transform (its subpart's, when it has one).
+    virtual bool targetXfm(const std::string& name, const std::string& subpart, scene::Xfm& out) const = 0;
+    // The drawer's total / base / smoke as presets left them; false: the record's.
+    virtual bool drawerState(const scene::Object*, float&, float&, float&) const { return false; }
+};
 
 // GH2's Spotlights and RndFlares (docs/venues.md "Spotlights"), drawn after
 // the venue's draw list. Spotlight::DrawShowing (0x822328E8) queues a lit
@@ -67,6 +104,8 @@ bool readDrawerParams(const std::vector<unsigned char>& rec, DrawerParams& out);
 class SpotlightView {
 public:
     SpotlightView(World& world, SceneCache& cache);
+    // C59: a UI panel's (or any other source's) spotlights.
+    SpotlightView(SceneCache& cache, std::unique_ptr<SpotSource> source);
     ~SpotlightView();
     SpotlightView(const SpotlightView&) = delete;
     SpotlightView& operator=(const SpotlightView&) = delete;
@@ -153,7 +192,9 @@ private:
     bool densityDrawn_ = false;
     long long beamPixels_ = -1;
 
-    World& world_;
+    void init();
+    World* world_ = nullptr;  // the venue's (band shadows); none for a panel
+    std::unique_ptr<SpotSource> src_;
     SceneCache& cache_;
     RenderDevice& device_;
     DynamicMesh mesh_;

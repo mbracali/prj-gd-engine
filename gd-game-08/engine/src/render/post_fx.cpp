@@ -813,8 +813,10 @@ void PostFx::end() {
     // takes (Enhanced Options) or the paced world is held in.
     int x, y, pw, ph;
     renderer_.pictureRect(x, y, pw, ph);
-    // The spotlight beams (render/spotlight_view.h, GD08-093): unused slots get the noise texture.
-    const bool fog = !ui_ && fog_.on && fog_.beams && fog_.density;
+    // The spotlight beams (render/spotlight_view.h, GD08-093): unused slots
+    // get the noise texture. A panel's too (C59: the practice space's
+    // drawer, gfx::UiView::drawSpotlights).
+    const bool fog = fog_.on && fog_.beams && fog_.density;
     if (fog) b.fog[0] = fog_.c82x, b.fog[1] = fog_.c82y, b.fog[2] = fog_.c91x;
     TextureId tex[9] = {hdrTex, device_.targetTexture(dofA_), device_.targetDepth(hdr_), device_.targetTexture(bloomA_),
                         state_.luminanceMap, state_.noiseMap ? state_.noiseMap : noise_, fog ? fog_.beams : noise_, fog ? fog_.density : noise_, noise_};

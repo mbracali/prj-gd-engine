@@ -8,6 +8,7 @@
 #include <cmath>
 #include <cstring>
 #include <map>
+#include <set>
 
 #include "char/character.h"
 #include "game/band.h"
@@ -596,7 +597,56 @@ bool beamStrip(const scene::Spotlight& s, Vec3 pos, Vec3 y, Vec3 dir, const Came
 
 }  // namespace
 
-SpotlightView::SpotlightView(World& world, SceneCache& cache) : world_(world), cache_(cache), device_(cache.device()), mesh_(cache.device()) {
+namespace {
+
+// The venue's spotlights (World, Venue, the presets' states).
+class VenueSpots : public SpotSource {
+public:
+    explicit VenueSpots(World& w) : w_(w) {}
+    const ScenePose& pose() const override { return w_.pose(); }
+    void spotlights(std::vector<const scene::Spotlight*>& out) const override {
+        for (const scene::Spotlight* s : w_.venue().all<scene::Spotlight>()) out.push_back(s);
+    }
+    void flares(std::vector<const scene::Flare*>& out) const override {
+        for (const scene::Flare* f : w_.venue().all<scene::Flare>()) out.push_back(f);
+    }
+    const scene::Mat* findMat(const std::string& n) const override { return w_.venue().find<scene::Mat>(n); }
+    const scene::Mesh* findMesh(const std::string& n) const override { return w_.venue().find<scene::Mesh>(n); }
+    const scene::Spotlight* findSpotlight(const std::string& n) const override { return w_.venue().find<scene::Spotlight>(n); }
+    bool spotState(const scene::Spotlight* s, SpotOverride& o) const override {
+        auto it = w_.spots().find(s);
+        if (it == w_.spots().end()) return false;
+        o.intensity = it->second.intensity, o.color = it->second.color, o.rotation = it->second.rotation;
+        o.target = it->second.target, o.subpart = it->second.subpart, o.flare = it->second.flare;
+        return true;
+    }
+    bool targetXfm(const std::string& name, const std::string& subpart, scene::Xfm& out) const override {
+        return venueObjectXfm(w_, name, w_.venue().variant() != VenueVariant::Single, out, subpart);
+    }
+    bool drawerState(const scene::Object* d, float& total, float& base, float& smoke) const override {
+        const World::DrawerState* st = w_.findDrawerState(d);
+        if (!st) return false;
+        total = st->total, base = st->base, smoke = st->smoke;
+        return true;
+    }
+
+private:
+    World& w_;
+};
+
+}  // namespace
+
+SpotlightView::SpotlightView(World& world, SceneCache& cache)
+    : world_(&world), src_(std::make_unique<VenueSpots>(world)), cache_(cache), device_(cache.device()), mesh_(cache.device()) {
+    init();
+}
+
+SpotlightView::SpotlightView(SceneCache& cache, std::unique_ptr<SpotSource> source)
+    : src_(std::move(source)), cache_(cache), device_(cache.device()), mesh_(cache.device()) {
+    init();
+}
+
+void SpotlightView::init() {
     std::string error;
     visProgram_ = device_.createProgram(visDesc(), error);
     if (!visProgram_) SDL_Log("spotlights: %s does not compile: %s", visDesc().name.c_str(), error.c_str());
@@ -870,7 +920,7 @@ void SpotlightView::drawRbBeams(const Camera& camera, int viewW, int viewH, Text
     // x 0.01 x (1 - base x 0.01)); 0x822AB5B8: gFogRange.x = total x 32; the
     // beam buffer as s12, the density map as s6) [C].
     float total = drawerParams_.total, base = drawerParams_.base, smoke = drawerParams_.smoke;
-    if (const World::DrawerState* st = world_.findDrawerState(drawer_)) total = st->total, base = st->base, smoke = st->smoke;
+    src_->drawerState(drawer_, total, base, smoke);
     if (SDL_getenv("GD08_DRAWER_ZERO")) base = smoke = 0;  // the walks' check: no smoke, no beams
     fog_.on = true;
     fog_.beams = device_.targetTexture(rbBeamTarget_);
@@ -946,9 +996,7 @@ void SpotlightView::draw(MaterialRenderer& mr, const Camera& camera, int viewW, 
     // f floor spots, b beams, l lenses, F flares); unset: all.
     const char* only = SDL_getenv("GD08_SPOTS");
     auto on = [&](char c) { return !only || std::strchr(only, c) != nullptr; };
-    const ScenePose& pose = world_.pose();
-    Venue& venue = world_.venue();
-    const bool mp = venue.variant() != VenueVariant::Single;
+    const ScenePose& pose = src_->pose();
     const Vec3 camPos = camera.position();
     const Vec3 camFwd = normalize(Vec3{camera.world.m[4], camera.world.m[5], camera.world.m[6]});
     std::map<const scene::Mat*, Batch> batches;
@@ -977,7 +1025,7 @@ void SpotlightView::draw(MaterialRenderer& mr, const Camera& camera, int viewW, 
         if (name.empty()) return nullptr;
         if (o.dir)
             if (auto* m = o.dir->resolve<scene::Mat>(name)) return m;
-        return venue.find<scene::Mat>(name);
+        return src_->findMat(name);
     };
     struct Can {
         const scene::Mesh* mesh;
@@ -999,8 +1047,21 @@ void SpotlightView::draw(MaterialRenderer& mr, const Camera& camera, int viewW, 
         Vec3 dir;
     };
     std::vector<Shadow> shadows;
-    const auto& states = world_.spots();
-    for (const scene::Spotlight* s : venue.all<scene::Spotlight>()) {
+    std::vector<const scene::Spotlight*> spotList;
+    src_->spotlights(spotList);
+    for (const scene::Spotlight* s : spotList) {
+        // GD08_SPOTS_DUMP=1: each spotlight's record, once (C59).
+        if (static const bool dump = SDL_getenv("GD08_SPOTS_DUMP") != nullptr; dump) {
+            static std::set<const scene::Spotlight*> seen;
+            if (seen.insert(s).second)
+                SDL_Log("spot %s: decoded %d showing %d int %.3f col %.3f %.3f %.3f owner '%s' beam len %.1f r %.1f..%.1f bright %.2f expand %.2f cone %d shape %d xs '%s' mat '%s' target '%s' can '%s' extras %d spotmat '%s' flare %d '%s' lens '%s' %.1f sphere %.1f %.1f %.1f %.1f pos %.1f %.1f %.1f",
+                        s->name.c_str(), int(s->decoded), int(pose.showing(s)), double(s->intensity), double(s->color[0]), double(s->color[1]), double(s->color[2]),
+                        s->colorOwner.c_str(), double(s->beam.length), double(s->beam.topRadius), double(s->beam.bottomRadius), double(s->beam.brighten),
+                        double(s->beam.expand), int(s->beam.isCone), s->beam.shape, s->beam.xsection.c_str(), s->beam.material.c_str(), s->target.c_str(),
+                        s->lightCan.c_str(), int(s->additionalObjects.size()), s->spotMaterial.c_str(), int(s->flareEnabled), s->flareMaterial.c_str(),
+                        s->lensMaterial.c_str(), double(s->lensSize), double(s->draw.sphere[0]), double(s->draw.sphere[1]), double(s->draw.sphere[2]),
+                        double(s->draw.sphere[3]), double(pose.world(s).pos[0]), double(pose.world(s).pos[1]), double(pose.world(s).pos[2]));
+        }
         if (!s->decoded || !pose.showing(s)) continue;
         // The preset's state over the object's own.
         float intensity = s->intensity;
@@ -1008,15 +1069,27 @@ void SpotlightView::draw(MaterialRenderer& mr, const Camera& camera, int viewW, 
         std::string target = s->target, subpart;
         bool flareOn = s->flareEnabled;
         scene::Xfm x = pose.world(s);
-        if (auto it = states.find(s); it != states.end()) {
-            intensity = it->second.intensity, color = it->second.color;
-            target = it->second.target, subpart = it->second.subpart;
-            flareOn = flareOn && it->second.flare;
+        if (SpotOverride st; src_->spotState(s, st)) {
+            intensity = st.intensity, color = st.color;
+            target = st.target, subpart = st.subpart;
+            flareOn = flareOn && st.flare;
             // The poll (0x82233250): the preset's quaternion is the LOCAL rotation.
-            if (it->second.rotation != std::array<float, 4>{}) {
+            if (st.rotation != std::array<float, 4>{}) {
                 scene::Xfm lx = pose.local(s);
-                scene::quatToRot(it->second.rotation, lx.rot);
+                scene::quatToRot(st.rotation, lx.rot);
                 x = pose.world(s, lx);
+            }
+        }
+        // C59 (docs/spec/gd08_render_misc.md D.3): the colour x intensity
+        // come from the spotlight's colour owner (its preset state, else its
+        // record) when it names one. GD08_SPOT_OWNER_LEGACY=1: its own.
+        static const bool ownerLegacy = SDL_getenv("GD08_SPOT_OWNER_LEGACY") != nullptr;
+        if (!ownerLegacy && !s->colorOwner.empty() && s->colorOwner != s->name) {
+            const scene::Spotlight* ow = s->dir ? s->dir->resolve<scene::Spotlight>(s->colorOwner) : nullptr;
+            if (!ow) ow = src_->findSpotlight(s->colorOwner);
+            if (ow && ow != s) {
+                intensity = ow->intensity, color = ow->color;
+                if (SpotOverride st; src_->spotState(ow, st)) intensity = st.intensity, color = st.color;
             }
         }
         // 0x822328E8: queued when intensity x green or x blue reads as a
@@ -1035,8 +1108,8 @@ void SpotlightView::draw(MaterialRenderer& mr, const Camera& camera, int viewW, 
         bool targeted = false;
         if (!target.empty()) {
             scene::Xfm tx;
-            if (!venueObjectXfm(world_, target, mp, tx, subpart)) continue;
-            venueObjectXfm(world_, target, mp, rootXfm);
+            if (!src_->targetXfm(target, subpart, tx)) continue;
+            src_->targetXfm(target, "", rootXfm);
             targeted = true;
             const Vec3 d = v3(tx.pos) - pos;
             if (dot(d, d) > 1e-4f) {
@@ -1071,7 +1144,7 @@ void SpotlightView::draw(MaterialRenderer& mr, const Camera& camera, int viewW, 
         }
         // The light can.
         if (!s->lightCan.empty() && on('c'))
-            if (auto* can = s->dir ? s->dir->resolve<scene::Mesh>(s->lightCan) : nullptr; can || (can = venue.find<scene::Mesh>(s->lightCan))) {
+            if (const scene::Mesh* can = s->dir ? s->dir->resolve<scene::Mesh>(s->lightCan) : nullptr; can || (can = src_->findMesh(s->lightCan))) {
                 scene::Xfm cx = x;
                 cx.rot = {right.x, right.y, right.z, fwd.x, fwd.y, fwd.z, up.x, up.y, up.z};
                 const Vec3 cp = pos + dir * s->lightCanOffset;
@@ -1160,7 +1233,9 @@ void SpotlightView::draw(MaterialRenderer& mr, const Camera& camera, int viewW, 
             }
     }
     // RndFlare objects (always tested).
-    for (const scene::Flare* fl : venue.all<scene::Flare>()) {
+    std::vector<const scene::Flare*> flareObjs;
+    src_->flares(flareObjs);
+    for (const scene::Flare* fl : flareObjs) {
         if (!fl->decoded || !pose.showing(fl) || !on('F')) continue;
         const scene::Mat* fm = findMat(*fl, fl->mat);
         if (!fm) continue;
@@ -1226,9 +1301,9 @@ void SpotlightView::draw(MaterialRenderer& mr, const Camera& camera, int viewW, 
     // just above the floor, shuts the floor spots out of its shape: the
     // shadow is a hole in the pool of light [C for the order, I for the reading].
     shadowsDrawn_ = 0;
-    if (bandView_ && world_.band)
+    if (bandView_ && world_ && world_->band)
         for (const Shadow& sh : shadows)
-            if (chr::Character* c = world_.band->character(sh.target); c && c->visible && sh.dir.z != 0) {
+            if (chr::Character* c = world_->band->character(sh.target); c && c->visible && sh.dir.z != 0) {
                 bandView_->drawShadow(mr, *c, {sh.dir.x, sh.dir.y, sh.dir.z}, hdr);
                 ++shadowsDrawn_, ++shadowsTotal_;
             }
