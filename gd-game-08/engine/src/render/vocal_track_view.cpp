@@ -11,11 +11,15 @@
 
 #include "game/chart.h"
 #include "game/vocal_player.h"
+#include "render/anim_rate.h"
+#include "render/rb_hud_view.h"
+#include "render/rb_prop_anim.h"
 #include "render/canvas.h"
 #include "render/draw_order.h"
 #include "render/renderer.h"
 #include "render/text_layout.h"
 #include "scene/milo.h"
+#include "scene/ui_objects.h"
 #include "scene/world_objects.h"
 
 namespace {
@@ -147,6 +151,11 @@ void VocalTrackView::release() {
     lib_ = nullptr, cache_ = nullptr, tried_ = false, milo_ = nullptr, vox_ = nullptr, panel_ = nullptr;
     pose_.clear(), panelConfig_.clear();
     introFrame_ = -1, warningSeen_ = -1, warningAtMs_ = -1e30f, tambSeen_ = -1;
+    tasks_.clear(), animFrame_.clear(), texts_.clear(), labelColors_.clear();
+    lastMs_ = -1e30f, introShown_ = introHidden_ = soloSeen_ = false, feedbackSeenMs_ = -1e30f;
+    for (gfx::TargetId* t : {&fadeT0_, &fadeT1_})
+        if (*t && fadeDev_) fadeDev_->destroyTarget(*t), *t = {};
+    fadeW_ = fadeH_ = 0;
 }
 
 void VocalTrackView::draw(Canvas& c, const VocalTrack& track, const VocalPlayer& judge, const State& s) {
@@ -163,7 +172,272 @@ void VocalTrackView::draw(Canvas& c, const VocalTrack& track, const VocalPlayer&
     static const bool introLegacy = SDL_getenv("GD08_VOXINTRO_LEGACY") != nullptr;
     if (!introLegacy && s.introAtMs > -1e29f && s.t < s.introAtMs) return;
     if (!vox_) return draw2d(c, track, judge, s);
-    drawScene(c, track, judge, s);
+    hud_ = s.hud, tempo_ = s.tempo;
+    drive(track, judge, s);
+    // Card C48: the left edge's fade. The original fades the whole track
+    // (rails, lane, tubes, lyrics, markers) to transparent toward the left
+    // edge [captures b4: measured on the rails, fadeX0_ .. fadeX1_]. The
+    // track is drawn twice, into a target cleared black (its colour C) and
+    // one cleared white (C + T, T what it lets through of the picture);
+    // T = the second minus the first; then the picture times lerp(1, T, f)
+    // plus C times f, f the ramp by x: the track over the picture faded by
+    // f. GD08_VOXFADE_LEGACY=1: drawn straight onto the picture.
+    static const bool fadeLegacy = SDL_getenv("GD08_VOXFADE_LEGACY") != nullptr;
+    gfx::Renderer& r = c.renderer();
+    gfx::RenderDevice& dev = r.device();
+    int px, py, pw, ph;
+    dev.currentViewport(px, py, pw, ph);
+    if (!fadeLegacy && pw > 0 && ph > 0 && (fadeW_ != pw || fadeH_ != ph || !fadeT0_)) {
+        for (gfx::TargetId* t : {&fadeT0_, &fadeT1_})
+            if (*t) dev.destroyTarget(*t), *t = {};
+        std::string err;
+        fadeT0_ = dev.createTarget(gfx::TargetDesc{pw, ph, true, gfx::TargetFormat::RGBA8}, err);
+        fadeT1_ = dev.createTarget(gfx::TargetDesc{pw, ph, true, gfx::TargetFormat::RGBA8}, err);
+        fadeDev_ = &dev, fadeW_ = pw, fadeH_ = ph;
+        if (!fadeT0_ || !fadeT1_) SDL_Log("RB vocals: fade targets %dx%d: %s (drawn straight)", pw, ph, err.c_str());
+    }
+    if (fadeLegacy || !fadeT0_ || !fadeT1_) {
+        drawScene(c, track, judge, s);
+        return;
+    }
+    c.flush();
+    const gfx::TargetId prev = dev.currentTarget();
+    const float black[4] = {0, 0, 0, 1}, white[4] = {1, 1, 1, 1};
+    for (int pass = 0; pass < 2; ++pass) {
+        dev.setTarget(pass == 0 ? fadeT0_ : fadeT1_);
+        dev.clear(pass == 0 ? black : white, true);
+        drawScene(c, track, judge, s);
+        c.flush();
+    }
+    // The picture rows of the target (stored bottom-up): v from 1 at the top.
+    auto quad = [&](float x0, float x1, float a0, float a1, bool rgbRamp, std::vector<Vertex>& out) {
+        auto vx = [&](float x, float y, float a) {
+            const uint8_t k = uint8_t(std::lround(std::clamp(a, 0.0f, 1.0f) * 255.0f));
+            Vertex v{x, y, 0, x / kScreenW, fadeFlipV_ ? 1.0f - y / kScreenH : y / kScreenH, rgbRamp ? k : uint8_t(255), rgbRamp ? k : uint8_t(255), rgbRamp ? k : uint8_t(255), k};
+            out.push_back(v);
+        };
+        vx(x0, 0, a0), vx(x1, 0, a1), vx(x1, kScreenH, a1);
+        vx(x0, 0, a0), vx(x1, kScreenH, a1), vx(x0, kScreenH, a0);
+    };
+    std::vector<Vertex> full;
+    quad(0, kScreenW, 1, 1, false, full);
+    // T into the white pass's target: it minus the black pass's.
+    c.draw(full.data(), full.size(), int(dev.targetTexture(fadeT0_).id), Blend::Subtract);
+    c.flush();
+    dev.setTarget(prev);
+    dev.setViewport(px, py, pw, ph);
+    std::vector<Vertex> ramp;
+    quad(0, fadeX0_, 0, 0, true, ramp), quad(fadeX0_, fadeX1_, 0, 1, true, ramp), quad(fadeX1_, kScreenW, 1, 1, true, ramp);
+    c.draw(ramp.data(), ramp.size(), int(dev.targetTexture(fadeT1_).id), Blend::Multiply);
+    c.flush();
+    ramp.clear();
+    quad(0, fadeX0_, 0, 0, false, ramp), quad(fadeX0_, fadeX1_, 0, 1, false, ramp), quad(fadeX1_, kScreenW, 1, 1, false, ramp);
+    c.draw(ramp.data(), ramp.size(), int(dev.targetTexture(fadeT0_).id), Blend::Add);
+    c.flush();
+}
+
+// ---- Card C48: the VocalTrackDir's triggers and anims (as RbHudView's) ----
+
+scene::Directory* VocalTrackView::sub(const std::string& name) const {
+    if (!vox_) return nullptr;
+    for (const auto& [owner, d] : vox_->subdirs)
+        if (owner == name && d) return d.get();
+    return nullptr;
+}
+
+bool VocalTrackView::trigger(const scene::Directory* d, const std::string& name, float nowMs) {
+    const scene::Object* o = d ? d->get(name) : nullptr;
+    const scene::EventTrigger* t = o ? o->as<scene::EventTrigger>() : nullptr;
+    if (!t) return false;
+    trigger(*t, nowMs);
+    return true;
+}
+
+namespace {
+bool isPropAnimObj(const scene::Object* o) { return o && o->cls == "PropAnim"; }
+// A PropAnim's range end; card C48: a record whose range end is 0 runs to
+// its last key (streak_meter_flip.anim, keys to 21: phrase_feedback.trig's
+// flip of the streak meter's disc away and back) [I, as RbHudView's
+// mtv_overlay fade.anim].
+float propEnd(const scene::Object& a) {
+    std::vector<rbprop::KeySet> sets;
+    float end = 0;
+    rbprop::parse(a.record, sets, &end);
+    if (!std::isfinite(end)) end = 0;
+    if (end <= 0)
+        for (const rbprop::KeySet& k : sets)
+            for (const rbprop::Key& key : k.keys) end = std::max(end, key.frame);
+    return end;
+}
+}  // namespace
+
+void VocalTrackView::trigger(const scene::EventTrigger& t, float nowMs) {
+    const scene::Directory* d = t.dir;
+    if (!d) return;
+    static const bool log = SDL_getenv("GD08_VOXLOG") != nullptr;
+    for (const auto& a : t.anims) {
+        const scene::Object* anim = a.anim.empty() ? nullptr : d->resolve(a.anim);
+        if (!anim) continue;
+        float from = 0, to = isPropAnimObj(anim) ? propEnd(*anim) : gfx::ScenePose::endFrame(anim);
+        int type = 0;
+        if (a.enable) {
+            from = a.start, to = a.end;
+            if (a.type == "loop") type = 1;
+            if (a.type == "dest") {
+                auto it = animFrame_.find(anim);
+                from = it != animFrame_.end() ? it->second : a.end;
+            }
+        }
+        const float len = std::fabs(to - from);
+        const float scale = a.enable && a.period > 0 ? (len > 0 ? len / (a.period * 30.0f) : 1.0f) : (a.scale != 0 ? std::fabs(a.scale) : 1.0f);
+        if (log)
+            SDL_Log("RB vocals %.0f: %s/%s anim %s %.1f..%.1f type %s scale %.2f delay %.2f", double(nowMs), d->name.c_str(), t.name.c_str(), a.anim.c_str(), double(from),
+                    double(to), a.type.c_str(), double(scale), double(a.delay));
+        animate(anim, from, to, type, scale, nowMs + std::max(0.0f, a.delay) * 1000.0f, a.period > 0 ? gfx::k30Fps : int(a.rate));
+    }
+    for (const auto& n : t.shows)
+        if (const scene::Object* o = d->resolve(n)) pose_.setShowing(o, true);
+    for (const auto& [name, delay] : t.hideDelays)
+        if (const scene::Object* o = d->resolve(name)) {
+            if (delay <= 0) pose_.setShowing(o, false);
+            else animate(o, 0, 0, 2, 1, nowMs + delay * 1000.0f);
+        }
+    for (const std::string& e : t.proxyEvents)
+        if (const scene::Object* o = !e.empty() ? d->get(e) : nullptr)
+            if (auto* next = o->as<scene::EventTrigger>(); next && next != &t) trigger(*next, nowMs);
+}
+
+void VocalTrackView::animate(const scene::Object* anim, float from, float to, int type, float scale, float startMs, int rate) {
+    tasks_.erase(std::remove_if(tasks_.begin(), tasks_.end(), [&](const Task& k) { return k.anim == anim && k.type != 2; }), tasks_.end());
+    Task k;
+    k.anim = anim, k.from = from, k.to = to, k.type = type, k.scale = scale, k.t0 = startMs, k.rate = rate;
+    tasks_.push_back(k);
+    if (type != 2 && startMs <= lastMs_ + 0.5f) setFrame(anim, from);
+}
+
+void VocalTrackView::setFrame(const scene::Object* anim, float frame) {
+    if (!anim) return;
+    animFrame_[anim] = frame;
+    if (isPropAnimObj(anim)) {
+        RbHudView::applyPropAnimTo(*anim, frame, pose_, &labelColors_, nullptr, nullptr);
+    } else if (auto* g = anim->as<scene::Group>()) {
+        for (const std::string& n : g->objects)
+            if (const scene::Object* o = g->dir ? g->dir->resolve(n) : nullptr; o && o != g)
+                if (isPropAnimObj(o) || o->as<scene::Group>() || o->as<scene::TransAnim>() || o->as<scene::MatAnim>() || o->as<scene::AnimFilter>() ||
+                    o->as<scene::MeshAnim>())
+                    setFrame(o, frame);
+    } else {
+        pose_.setFrame(anim, frame);
+    }
+}
+
+void VocalTrackView::runTasks(float nowMs) {
+    for (size_t k = 0; k < tasks_.size();) {
+        const Task t = tasks_[k];
+        if (nowMs < t.t0) {
+            ++k;
+            continue;
+        }
+        if (t.type == 2) {
+            pose_.setShowing(t.anim, false);
+            tasks_.erase(tasks_.begin() + long(k));
+            continue;
+        }
+        const float run = float(gfx::animFrames(t.rate, t.t0, nowMs, tempo_)) * t.scale;
+        const float len = t.to - t.from;
+        bool done = false;
+        float f;
+        if (t.type == 1 && std::fabs(len) > 1e-4f) f = t.from + std::fmod(run, std::fabs(len)) * (len < 0 ? -1.0f : 1.0f);
+        else if (run >= std::fabs(len)) f = t.to, done = true;
+        else f = t.from + run * (len < 0 ? -1.0f : 1.0f);
+        setFrame(t.anim, f);
+        if (done) tasks_.erase(tasks_.begin() + long(k));
+        else ++k;
+    }
+    lastMs_ = nowMs;
+}
+
+// What drives the VocalTrackDir's own elements each frame (card C48).
+void VocalTrackView::drive(const VocalTrack& track, const VocalPlayer& judge, const State& s) {
+    const float now = s.t;
+    if (s.t < lastMs_ - 1000) tasks_.clear(), introShown_ = introHidden_ = soloSeen_ = false, feedbackSeenMs_ = -1e30f;  // a restart
+    if (lastMs_ < -1e29f) {
+        // The panel's reset for the nested ones and the flip at rest.
+        for (const char* n : {"player_intro", "player_feedback", "tambourine_smasher"}) trigger(sub(n), "reset.trig", now);
+        setFrame(obj("streak_meter_flip.anim"), 0);
+        lastMs_ = now;
+    }
+    // player_intro (player_intro.dta, as the gem tracks' player_intro_0N):
+    // icon.lbl the instrument's letter ("V"), player_name.lbl the name;
+    // intro.trig (pop.anim 0 -> 10) with the band's labels, hide.trig 2 s
+    // later [C data; captures b4: "Player 4" and the mic at (640, 12 / 40)
+    // pop in at song 0.02, out at 2.1 - 2.26 s]. GD08_VOXLABEL_LEGACY=1: none.
+    static const bool labelLegacy = SDL_getenv("GD08_VOXLABEL_LEGACY") != nullptr;
+    const float labelAt = s.labelAtMs > -1e29f ? s.labelAtMs : s.introAtMs;
+    if (scene::Directory* pi = sub("player_intro"); pi && !labelLegacy && labelAt > -1e29f) {
+        if (const scene::Object* o = pi->get("icon.lbl")) texts_[o] = "V";
+        if (const scene::Object* o = pi->get("player_name.lbl")) texts_[o] = s.playerName;
+        if (!introShown_ && now >= labelAt + 10) introShown_ = true, trigger(pi, "intro.trig", labelAt + 10);
+        if (introShown_ && !introHidden_ && now >= labelAt + 2000) introHidden_ = true, trigger(pi, "hide.trig", labelAt + 2000);
+    }
+    // phrase_feedback.trig with each phrase's rating (phrase_feedback.tnm,
+    // streak_meter_flip.anim: the streak meter's disc flips away under the
+    // rating and back) [C data].
+    if (s.lastRating && s.lastRatingMs != feedbackSeenMs_ && s.lastRatingMs <= now) {
+        feedbackSeenMs_ = s.lastRatingMs;
+        if (!SDL_getenv("GD08_VOXFLIP_LEGACY")) trigger(vox_, "phrase_feedback.trig", s.lastRatingMs);
+    }
+    // The tambourine section's percentage box: player_feedback (setup_vocal.trig
+    // shows tamb_Background.mesh; solo_start.trig, solo_percent.txt "N%",
+    // solo_end.trig) [C data: player_feedback.dta; captures b4: "0%" in a
+    // box at x 430 .. 520, y ~190 through the section].
+    if (scene::Directory* pf = sub("player_feedback"); pf && !SDL_getenv("GD08_VOXPCT_LEGACY")) {
+        int hits = 0, passed = 0;
+        bool in = false;
+        {
+            float first = -1, last = -1;
+            auto close = [&](float a, float b) {
+                if (a >= 0 && now >= a - 2600 && now <= b + 500) in = true;
+            };
+            for (const Percussion& p : track.percussion) {
+                if (!p.shown) continue;
+                if (first < 0 || p.ms - last > 4000) close(first, last), first = p.ms;
+                last = p.ms;
+            }
+            close(first, last);
+            for (size_t i = 0; i < track.percussion.size(); ++i) {
+                const Percussion& p = track.percussion[i];
+                if (!p.shown || p.ms > now || p.ms < now - 30000) continue;
+                ++passed, hits += judge.percussionHit(i) ? 1 : 0;
+            }
+        }
+        if (in && !soloSeen_) {
+            trigger(pf, "reset.trig", now), trigger(pf, "setup_vocal.trig", now), trigger(pf, "solo_start.trig", now);
+        }
+        if (!in && soloSeen_) trigger(pf, "solo_end.trig", now);
+        if (in) {
+            const int pct = passed ? hits * 100 / passed : 0;
+            if (const scene::Object* txt = pf->get("solo_percent.txt")) texts_[txt] = std::to_string(pct) + "%";
+            if (const scene::Object* g = pf->get("percent_growth.tnm")) setFrame(g, float(pct) / 100.0f * gfx::ScenePose::endFrame(g));
+        }
+        soloSeen_ = in;
+    }
+    runTasks(now);
+}
+
+void VocalTrackView::drawLabel(gfx::MaterialRenderer& mr, const scene::Object& o) {
+    const auto* l = o.as<scene::BandLabel>();
+    if (!l || !hud_) return;
+    std::string str = l->text;
+    if (auto it = texts_.find(&o); it != texts_.end()) str = it->second;
+    if (str.empty()) return;
+    RbHudView::LabelLayout ll;
+    if (!hud_->layoutLabel(o, str, ll) || !ll.layout) return;
+    if (auto it = labelColors_.find(&o); it != labelColors_.end()) ll.rgb = it->second;
+    setEnv(mr);
+    if (!textDrawer_) textDrawer_ = std::make_unique<gfx::TextDrawer>(*cache_);
+    const float rgb[3] = {ll.rgb[0], ll.rgb[1], ll.rgb[2]};
+    textDrawer_->draw(mr, &o, *ll.font, *ll.layout, gfx::toMat4(scene::compose(ll.fit, pose_.world(&o))), rgb);
 }
 
 namespace {
@@ -371,8 +645,13 @@ void VocalTrackView::drawMember(gfx::MaterialRenderer& mr, const scene::Object* 
             const scene::Object* c = g->dir->resolve(n);
             if (c && c != g) drawMember(mr, c, g->dir, depth + 1);
         }
-    } else if (o->as<scene::Text>()) {
-        // The texts are the view's (lyrics, phrase feedback): drawn by drawScene.
+    } else if (auto* t = o->as<scene::Text>()) {
+        // The texts are the view's (lyrics, phrase feedback): drawn by
+        // drawScene; a nested directory's with a string set here (card C48:
+        // player_feedback's solo_percent.txt) at its place.
+        if (auto it = texts_.find(o); depth > 0 && it != texts_.end()) drawText(mr, o, *t, it->second, pose_.world(o), nullptr);
+    } else if (o->as<scene::BandLabel>()) {
+        drawLabel(mr, *o);
     } else if (o->as<scene::DirObj>() && dir) {
         for (const auto& [owner, d] : dir->subdirs)
             if (d && owner == o->name) {
@@ -690,10 +969,19 @@ void VocalTrackView::drawTambourine(gfx::MaterialRenderer& mr, const VocalTrack&
         // tambourine_now_show / _hide: their shows / hides (the target on the now bar).
         if (const scene::Object* t = obj(inSection ? "tambourine_now_show.trig" : "tambourine_now_hide.trig"))
             if (auto* et = t->as<scene::EventTrigger>()) {
-                for (const std::string& n : et->shows)
-                    if (const scene::Object* o = obj(n)) pose_.setShowing(o, true);
-                for (const auto& [n, delay] : et->hideDelays)
-                    if (const scene::Object* o = obj(n)) pose_.setShowing(o, false);
+                // Card C48: the whole trigger (its streak_meter_flip.anim: the
+                // streak meter's disc flips away for the section; it shows
+                // tambourine_smasher, the target on the now bar, and hides the
+                // pitch arrow; _hide.trig the other way) [C data].
+                // GD08_VOXFLIP_LEGACY=1: its shows / hides only.
+                if (!SDL_getenv("GD08_VOXFLIP_LEGACY")) {
+                    trigger(*et, s.t);
+                } else {
+                    for (const std::string& n : et->shows)
+                        if (const scene::Object* o = obj(n)) pose_.setShowing(o, true);
+                    for (const auto& [n, delay] : et->hideDelays)
+                        if (const scene::Object* o = obj(n)) pose_.setShowing(o, false);
+                }
             }
     }
     // The gems: vocal_tambourine_gem.mesh (no parent: the view places it)

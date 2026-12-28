@@ -2570,6 +2570,9 @@ void App::drawSeats(float t, float speed) {
             // C42: the vocal track's play_intro with the panel's (on_extend),
             // and its warning under the crowd's bad level (0.33, as the gem tracks').
             vs.introAtMs = rbExtendMs_, vs.danger = !st.out && st.rating < 0.33f;
+            // C48: the labels through the HUD's styles, the beat rates, the name.
+            vs.hud = rbHud_ && rbHud_->loaded() ? rbHud_.get() : nullptr, vs.tempo = &song_->tempo;
+            vs.labelAtMs = rbExtendMs_, vs.playerName = "Player " + std::to_string(seatIx + 2);
             vocalView_.draw(canvas_, song_->vocals, *st.vocal, vs);
             continue;
         }
@@ -4998,6 +5001,40 @@ RbHudView::State App::rbHudState(float t) const {
     s.coda = rbBonus_ && rbBonus_->inCoda(t) && !rbBonus_->codaBanked();
     s.codaScore = rbBonus_ ? rbBonus_->codaPot() : 0;
     s.tempo = song_ ? &song_->tempo : nullptr;  // the triggers' beat rates (render/anim_rate.h)
+    // Card C48: the Unison bonus banner (RbHudView): the unison phrase (an
+    // Overdrive phrase every gem player has, unison_) from its first gem to
+    // 3 s after its last, captured by all (1) or broken by one (-1).
+    {
+        std::vector<std::pair<std::string, const Player*>> gem;
+        if (!vocal_) gem.push_back({parts_[0], player_.get()});
+        for (const RbSeat& st : seats_)
+            if (!st.vocal && st.player) gem.push_back({st.part, st.player.get()});
+        if (gem.size() >= 2 && song_)
+            for (const auto& [tick, counts] : unison_) {
+                if (counts.second < int(gem.size())) continue;
+                float startMs = 1e30f, endMs = -1e30f;
+                bool broken = false;
+                for (const auto& [part, p] : gem) {
+                    const Chart& c = p->chart();
+                    for (size_t ph = 0; ph < c.phrases.size(); ++ph) {
+                        const StarPhrase& sp = c.phrases[ph];
+                        if (sp.startTick != tick || sp.firstGem < 0 || sp.lastGem < 0) continue;
+                        startMs = std::min(startMs, c.gems[size_t(sp.firstGem)].ms);
+                        endMs = std::max(endMs, c.gems[size_t(sp.lastGem)].ms + c.gems[size_t(sp.lastGem)].durationMs);
+                        broken = broken || !p->phraseIntact(int(ph));
+                    }
+                }
+                if (t < startMs || t > endMs + 3000.0f) continue;
+                s.unisonId = tick;
+                s.unisonResult = counts.first >= counts.second ? 1 : broken ? -1 : 0;
+                // The icons in the panel's gem track order (the places).
+                for (const RbHudView::Track& tr : s.tracks) s.unisonParts.push_back(tr.part);
+                if (envOn("GD08_UNISON_LOG")) {
+                    static int logged = -1;
+                    if (logged != tick) logged = tick, SDL_Log("unison phrase tick %d: %.0f .. %.0f ms", tick, double(startMs), double(endMs));
+                }
+            }
+    }
     // C30 (GAP-022): the title card's texts and whether the mode shows it
     // (modes.dta show_mtv_overlay: defaults TRUE) [C data].
     if (info_) s.songName = info_->name, s.songArtist = info_->artist, s.songMaster = info_->master;

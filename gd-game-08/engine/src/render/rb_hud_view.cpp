@@ -8,6 +8,7 @@
 
 #include <algorithm>
 #include <cmath>
+#include <cstdio>
 #include <cstring>
 #include <functional>
 #include <map>
@@ -418,6 +419,7 @@ void RbHudView::reset(float introAtMs, const TempoMap* tempo) {
     scoreShown_.clear();
     bandMultShown_ = 0;
     wonSeen_ = lostSeen_ = codaSeen_ = false;
+    unisonSeen_ = -1, unisonResultSeen_ = 0;  // card C48
     excitementSeen_ = -1, starsSeen_ = -1;
     config_.clear();
     // The panel's reset: reset_all.trig, then each element's (track_paneldir.dta
@@ -556,6 +558,12 @@ void RbHudView::runTasks(float nowMs) {
 // a Mat's color / alpha / diffuse_tex, an object's showing; other keys
 // are skipped.
 bool RbHudView::applyPropAnim(const scene::Object& anim, float frame) {
+    return applyPropAnimTo(anim, frame, pose_, &labelColors_, &envFade_, [this](const std::string& n) { return panelObj(n); });
+}
+
+// Card C48: the keys onto any view's pose (RbHudView's, VocalTrackView's).
+bool RbHudView::applyPropAnimTo(const scene::Object& anim, float frame, gfx::ScenePose& pose_, std::map<const scene::Object*, std::array<float, 3>>* labelColors,
+                                std::map<const scene::Environ*, float>* envFade, const std::function<const scene::Object*(const std::string&)>& panelObj) {
     std::vector<rbprop::KeySet> sets;
     const bool whole = rbprop::parse(anim.record, sets);
     for (const rbprop::KeySet& k : sets) {
@@ -590,7 +598,7 @@ bool RbHudView::applyPropAnim(const scene::Object& anim, float frame) {
                 st.alpha = c[3];
             } else if (obj && obj->as<scene::BandLabel>() && prop == "color_normal") {
                 // A label's colour (crowd icon's icon.lbl) [C data].
-                labelColors_[obj] = {c[0], c[1], c[2]};
+                if (labelColors) (*labelColors)[obj] = {c[0], c[1], c[2]};
             }
         } else if (k.type == 0) {
             float out = 0, pv = 0, pf = 0;
@@ -619,7 +627,7 @@ bool RbHudView::applyPropAnim(const scene::Object& anim, float frame) {
             // C30: the directory's own showing (mtv_overlay's fade.anim keys
             // mtv_overlay.showing): the panel object that holds it [C data].
             if (prop == "showing" && anim.dir && k.target == anim.dir->name)
-                if (const scene::Object* holder = panelObj(k.target); holder && holder != obj) pose_.setShowing(holder, step->v[0] != 0);
+                if (const scene::Object* holder = panelObj ? panelObj(k.target) : nullptr; holder && holder != obj) pose_.setShowing(holder, step->v[0] != 0);
         } else if (k.type == 4 || k.type == 5) {
             // C30 (GAP-022): an object's position / scale (vector3) and
             // rotation (quat): player_intro's pop.anim scales intro.grp
@@ -677,7 +685,7 @@ bool RbHudView::applyPropAnim(const scene::Object& anim, float frame) {
                     break;
                 }
             }
-            envFade_[obj->as<scene::Environ>()] = std::clamp(out, 0.0f, 1.0f);
+            if (envFade) (*envFade)[obj->as<scene::Environ>()] = std::clamp(out, 0.0f, 1.0f);
         }
     }
     return whole;
@@ -1067,6 +1075,70 @@ void RbHudView::drive(const State& s, float nowMs) {
     if (s.lost && !lostSeen_) trigger(&panel_->root(), "game_lost.trig", nowMs), lostSeen_ = true;
     if (s.coda && !codaSeen_) trigger(&panel_->root(), "bre_start.trig", nowMs), codaSeen_ = true;
     if (s.coda) setText("ending_bonus", "score.txt", fmtScore(s.codaScore));
+    // Card C48: the Unison bonus. EndingBonusDir's unison_start.trig at the
+    // unison phrase's start (intro.tnm; ending_bonus.grp, unison-phrase.lbl
+    // "UNISON BONUS" and the icons shown, the coda's texts hidden), then
+    // unison_succeed.trig when every gem player completed it (the icons'
+    // <part>.anim grey -> white, sun_scale / sucess_outro.tnm, ending_bonus.grp
+    // hidden after its delay) or unison_end.trig (outro.tnm) when one broke
+    // it [C data: the triggers; captures b4: the banner from song 32.5, the
+    // icons white at 34.8, out by 35.5; I: the senders]. Each gem player's
+    // icon (icons.grp's <part>.lbl, the icon font's letter) shows, the
+    // others hide. GD08_UNISON_LEGACY=1: none.
+    if (static const bool legacy = SDL_getenv("GD08_UNISON_LEGACY") != nullptr; !legacy && !s.coda)
+        if (scene::Directory* eb = subdir("ending_bonus")) {
+            if (s.unisonId >= 0 && s.unisonId != unisonSeen_) {
+                unisonSeen_ = s.unisonId, unisonResultSeen_ = 0;
+                // Not reset.trig: its delayed hides (ending_bonus.grp) would
+                // land after unison_start's shows.
+                for (const char* part : {"guitar", "bass", "drum", "vocals"}) {
+                    const bool in = std::find(s.unisonParts.begin(), s.unisonParts.end(), part) != s.unisonParts.end();
+                    if (const scene::Object* l = eb->get(std::string(part) + ".lbl")) {
+                        pose_.setShowing(l, in);
+                        texts_[l] = std::string(part) == "bass" ? "B" : std::string(part) == "drum" ? "D" : std::string(part) == "vocals" ? "V" : "G";
+                    }
+                    setFrame(eb->get(std::string(part) + ".anim"), 0);
+                }
+                if (const scene::Object* l = eb->get("unison-phrase.lbl")) texts_[l] = locale_.text("UNISON BONUS");
+                // The banner's place: the element stands at the camera (its
+                // configured place, the origin) until the coda's
+                // ending_bonus.tnm moves it; the unison's is in front of the
+                // camera above the tracks [I: RB's EndingBonusDir places it in
+                // code; measured: the original's box centred at (642, 234),
+                // 180 px wide]. GD08_UNISON_POS=x,y,z: development aid.
+                if (const scene::Object* el = panelObj("ending_bonus")) {
+                    float pos[3] = {kUnisonPos[0], kUnisonPos[1], kUnisonPos[2]};
+                    if (const char* e = SDL_getenv("GD08_UNISON_POS")) std::sscanf(e, "%f,%f,%f", &pos[0], &pos[1], &pos[2]);
+                    scene::Xfm x = pose_.local(el);
+                    x.pos = {pos[0], pos[1], pos[2]};
+                    pose_.setLocal(el, x);
+                }
+                trigger(eb, "unison_start.trig", nowMs);
+                // The icons side by side in the players' order (centred) [I:
+                // the step, the original's 49 px at x 593 / 642 / 691].
+                std::vector<const scene::Object*> shown;
+                for (const std::string& part : s.unisonParts)
+                    if (const scene::Object* l = eb->get(part + ".lbl")) shown.push_back(l);
+                if (!shown.empty()) {
+                    if (unisonIconX_.empty())
+                        for (const char* part : {"guitar", "bass", "drum", "vocals"})
+                            if (const scene::Object* l = eb->get(std::string(part) + ".lbl")) unisonIconX_[l] = pose_.local(l).pos;
+                    float cx = 0;
+                    for (auto& [o, p] : unisonIconX_) cx += p[0];
+                    cx /= float(unisonIconX_.size());
+                    const float y = unisonIconX_.begin()->second[1], z = unisonIconX_.begin()->second[2];
+                    for (size_t k = 0; k < shown.size(); ++k) {
+                        scene::Xfm x = pose_.local(shown[k]);
+                        x.pos = {cx + (float(k) - 0.5f * float(shown.size() - 1)) * kUnisonIconStep, y, z};
+                        pose_.setLocal(shown[k], x);
+                    }
+                }
+            }
+            if (s.unisonId >= 0 && s.unisonId == unisonSeen_ && s.unisonResult != 0 && unisonResultSeen_ == 0) {
+                unisonResultSeen_ = s.unisonResult;
+                trigger(eb, s.unisonResult > 0 ? "unison_succeed.trig" : "unison_end.trig", nowMs);
+            }
+        }
 }
 
 // ---- Drawing ------------------------------------------------------------
@@ -1148,11 +1220,12 @@ void RbHudView::drawObject(gfx::MaterialRenderer& mr, gfx::SceneCache& cache, co
 // type's template Text (ui_objects.dta resource_file / texts), its own
 // text fields, the label's colour on the font material; the string is a
 // set_text, the localized token, or its own text.
-void RbHudView::drawLabel(gfx::MaterialRenderer& mr, gfx::SceneCache& cache, const scene::Object& o, const scene::Environ* env) {
-    const auto& l = *o.as<scene::BandLabel>();
-    std::string str = l.localize ? (l.textToken.empty() ? std::string() : locale_.text(l.textToken)) : l.text;
-    if (auto it = texts_.find(&o); it != texts_.end()) str = it->second;
-    if (str.empty() || !data_ || !lib_ || !styles_.loaded()) return;
+bool RbHudView::layoutLabel(const scene::Object& o, const std::string& str0, LabelLayout& out) {
+    const auto* lp = o.as<scene::BandLabel>();
+    if (!lp) return false;
+    const auto& l = *lp;
+    const std::string& str = str0;
+    if (str.empty() || !data_ || !lib_ || !styles_.loaded()) return false;
     const scene::UiStyle style = styles_.style(l.cls, l.header.type);
     const std::string file = style.resourceFile.empty() ? style.classResourceFile : style.resourceFile;
     scene::Milo* res = nullptr;
@@ -1183,25 +1256,42 @@ void RbHudView::drawLabel(gfx::MaterialRenderer& mr, gfx::SceneCache& cache, con
     }
     const scene::Text* tmpl = res && !style.textTemplate.empty() ? res->find<scene::Text>(style.textTemplate) : nullptr;
     const scene::Font* font = tmpl && tmpl->dir ? tmpl->dir->resolve<scene::Font>(tmpl->font) : nullptr;
-    if (!font) return;
+    if (!font) return false;
     gfx::FontMetrics fm(*font);
     gfx::TextStyle st;
     st.italics = tmpl->italics, st.markup = tmpl->markup || l.markup;
     st.size = l.band.textSize, st.leading = l.band.leading, st.wrapWidth = l.band.wrapWidth;
     st.align = l.band.alignment, st.capsMode = l.band.allCaps ? 2 : 0;
     st.overrideKerning = true, st.kerning = l.band.kerning;
-    gfx::TextLayout layout = gfx::layoutText(&fm, str, st);
-    const std::array<float, 2> fit = gfx::fitScale(layout, st, l.band.fitText, l.band.width, l.band.height);
-    scene::Xfm sx;
-    sx.rot = {fit[0], 0, 0, 0, 1, 0, 0, 0, fit[1]};
-    const scene::Xfm world = scene::compose(sx, pose_.world(&o));
+    out.layout = std::make_shared<gfx::TextLayout>(gfx::layoutText(&fm, str, st));
+    const std::array<float, 2> fit = gfx::fitScale(*out.layout, st, l.band.fitText, l.band.width, l.band.height);
+    out.fit = scene::Xfm{};
+    out.fit.rot = {fit[0], 0, 0, 0, 1, 0, 0, 0, fit[1]};
+    out.font = font;
+    out.rgb = {l.color[0], l.color[1], l.color[2]};
+    if (auto it = labelColors_.find(&o); it != labelColors_.end()) out.rgb = it->second;
+    return true;
+}
+
+// A BandLabel (BandLabel 0x8214B0A0 [C], as UiView draws them): its
+// type's template Text (ui_objects.dta resource_file / texts), its own
+// text fields, the label's colour on the font material; the string is a
+// set_text, the localized token, or its own text.
+void RbHudView::drawLabel(gfx::MaterialRenderer& mr, gfx::SceneCache& cache, const scene::Object& o, const scene::Environ* env) {
+    const auto& l = *o.as<scene::BandLabel>();
+    std::string str = l.localize ? (l.textToken.empty() ? std::string() : locale_.text(l.textToken)) : l.text;
+    if (auto it = texts_.find(&o); it != texts_.end()) str = it->second;
+    LabelLayout ll;
+    if (!layoutLabel(o, str, ll)) return;
+    const gfx::TextLayout& layout = *ll.layout;
+    const scene::Font* font = ll.font;
+    const scene::Xfm world = scene::compose(ll.fit, pose_.world(&o));
     if (static const bool lg = SDL_getenv("GD08_HUDLABELLOG") != nullptr; lg)
-        SDL_Log("HUDLABEL %s/%s '%s' pos %.2f %.2f %.2f row0 %.2f %.2f %.2f size %.2f", o.dir ? o.dir->name.c_str() : "-", o.name.c_str(), str.c_str(), double(world.pos[0]),
-                double(world.pos[1]), double(world.pos[2]), double(world.rot[0]), double(world.rot[1]), double(world.rot[2]), double(st.size));
+        SDL_Log("HUDLABEL %s/%s '%s' pos %.2f %.2f %.2f row0 %.2f %.2f %.2f", o.dir ? o.dir->name.c_str() : "-", o.name.c_str(), str.c_str(), double(world.pos[0]),
+                double(world.pos[1]), double(world.pos[2]), double(world.rot[0]), double(world.rot[1]), double(world.rot[2]));
     setEnv(mr, cache, env);
     if (!textDrawer_) textDrawer_ = std::make_unique<gfx::TextDrawer>(cache);
-    float rgb[3] = {l.color[0], l.color[1], l.color[2]};
-    if (auto it = labelColors_.find(&o); it != labelColors_.end()) rgb[0] = it->second[0], rgb[1] = it->second[1], rgb[2] = it->second[2];
+    float rgb[3] = {ll.rgb[0], ll.rgb[1], ll.rgb[2]};
     if (auto it = envFade_.find(env); env && it != envFade_.end()) {
         if (it->second <= 0.0f) return;
         const float tint[4] = {1, 1, 1, it->second};
@@ -1210,6 +1300,7 @@ void RbHudView::drawLabel(gfx::MaterialRenderer& mr, gfx::SceneCache& cache, con
         textDrawer_->draw(mr, &o, *font, layout, gfx::toMat4(world), rgb);
     }
     keepQuads(&o, layout, world);
+    (void)l;
 }
 
 void RbHudView::keepQuads(const scene::Object* o, const gfx::TextLayout& layout, const scene::Xfm& world) {
@@ -1261,6 +1352,17 @@ void RbHudView::drawElem(gfx::MaterialRenderer& mr, gfx::SceneCache& cache, cons
         return;
     }
     if (!onlyElem_.empty() && o->name != onlyElem_) return;
+    // Card C48: an element whose class the scene does not decode as a
+    // directory (EndingBonusDir: the coda's and the Unison bonus's banner)
+    // still has its inline directory: drawn as a RndDir's.
+    if (!o->as<scene::DirObj>() && o->dir && pose_.showing(o) && !SDL_getenv("GD08_UNISON_LEGACY")) {
+        for (const auto& [owner, sd] : o->dir->subdirs)
+            if (owner == o->name && sd) {
+                pose_.setDirBase(sd.get(), o);
+                drawDir(mr, cache, *sd, nullptr, 1);
+            }
+        return;
+    }
     drawObject(mr, cache, o, nullptr, 0);
 }
 

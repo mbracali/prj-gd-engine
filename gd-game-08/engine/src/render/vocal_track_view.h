@@ -13,6 +13,8 @@
 
 class Canvas;
 class VocalPlayer;
+class RbHudView;
+struct TempoMap;
 struct VocalTrack;
 namespace scene {
 class Milo;
@@ -26,6 +28,7 @@ class Mat;
 class Text;
 class Font;
 class Group;
+class EventTrigger;
 }  // namespace scene
 namespace gfx {
 class MaterialRenderer;
@@ -77,6 +80,16 @@ public:
         // the band intro) [captures b4]. Unset: out.
         float introAtMs = -1e30f;
         bool danger = false;  // the vocalist in danger (indv_player_warning.trig: vocal_warning.mnm)
+        // Card C48: the panel's labels' layout (player_intro's "Player N",
+        // player_feedback's percentage box), the song's tempo (the triggers'
+        // beat rates), the player's name, and the tambourine section's hit
+        // share (player_feedback's solo percentage) 0..100, -1 outside one.
+        RbHudView* hud = nullptr;
+        const TempoMap* tempo = nullptr;
+        std::string playerName = "Player 4";
+        float labelAtMs = -1e30f;  // the panel's intro (the band's labels pop with it)
+        int tambourinePercent = -1;
+        bool singing = false;  // the pitch is on the target (the tube's hit glow)
     };
     VocalTrackView();
     ~VocalTrackView();
@@ -112,6 +125,42 @@ private:
     void drawMarkers(gfx::MaterialRenderer& mr, const VocalTrack& track, const State& s);
     void drawLyrics(gfx::MaterialRenderer& mr, const VocalTrack& track, const VocalPlayer& judge, const State& s);
     void drawTambourine(gfx::MaterialRenderer& mr, const VocalTrack& track, const VocalPlayer& judge, const State& s);
+    // Card C48: the VocalTrackDir's EventTriggers and anims (TransAnim,
+    // MatAnim, PropAnim through RbHudView::applyPropAnimTo), as RbHudView
+    // plays the panel's: tasks run each frame on pose_.
+    struct Task {
+        const scene::Object* anim = nullptr;
+        float from = 0, to = 0, scale = 1, t0 = 0;
+        int type = 0;  // 0 range, 1 loop, 2 a hide later
+        int rate = 0;
+    };
+    std::vector<Task> tasks_;
+    std::map<const scene::Object*, float> animFrame_;
+    std::map<const scene::Object*, std::string> texts_;  // the labels' / texts' strings
+    std::map<const scene::Object*, std::array<float, 3>> labelColors_;
+    const TempoMap* tempo_ = nullptr;
+    RbHudView* hud_ = nullptr;
+    float lastMs_ = -1e30f;
+    bool trigger(const scene::Directory* d, const std::string& name, float nowMs);
+    void trigger(const scene::EventTrigger& t, float nowMs);
+    void animate(const scene::Object* anim, float from, float to, int type, float scale, float startMs, int rate = 0);
+    void setFrame(const scene::Object* anim, float frame);
+    void runTasks(float nowMs);
+    scene::Directory* sub(const std::string& name) const;  // a nested directory of the VocalTrackDir
+    void drive(const VocalTrack& track, const VocalPlayer& judge, const State& s);
+    void drawLabel(gfx::MaterialRenderer& mr, const scene::Object& o);
+    bool introShown_ = false, introHidden_ = false, soloSeen_ = false;
+    float feedbackSeenMs_ = -1e30f;
+    // The left edge's fade (card C48): the lane drawn into its own target
+    // then onto the picture through an alpha ramp by x.
+    gfx::TargetId fadeT0_, fadeT1_;
+    gfx::RenderDevice* fadeDev_ = nullptr;
+    int fadeW_ = 0, fadeH_ = 0;
+    bool fadeFlipV_ = true;  // the target texture stored bottom-up
+    // The ramp: alpha 0 at x0, 1 at x1 (1280 x 720 pixels) [captures b4: the
+    // top rail over a dark venue, song 25 / 30 / 45 / 66: 6 % at x 25, 55 % at
+    // 75, 95 % at 115, full from ~125; 20 .. 125 drew 3 - 5 % under it].
+    float fadeX0_ = 16, fadeX1_ = 120;
     // Card C42: the panel's anims the view plays (intro.tnm, the flash, the
     // warning): the frame each was set to, and the warning's state.
     float introFrame_ = -1;

@@ -23,7 +23,10 @@ struct Vertex {
     uint8_t r, g, b, a;
 };
 
-enum class Blend { Opaque, Alpha, Add };
+// Card C48 (the vocal track's left fade, render/vocal_track_view.cpp):
+// Multiply, the picture times the source's colour plus the picture times
+// one minus its alpha; Subtract, the picture minus the source.
+enum class Blend { Opaque, Alpha, Add, Multiply, Subtract };
 
 class Canvas {
 public:

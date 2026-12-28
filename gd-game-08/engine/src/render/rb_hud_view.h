@@ -3,6 +3,7 @@
 #pragma once
 
 #include <array>
+#include <functional>
 #include <map>
 #include <memory>
 #include <string>
@@ -22,6 +23,7 @@ class Directory;
 class Environ;
 class EventTrigger;
 class Text;
+class Font;
 }  // namespace scene
 namespace gfx {
 class Renderer;
@@ -88,6 +90,13 @@ public:
         bool won = false, lost = false;
         bool coda = false;
         int codaScore = 0;
+        // Card C48: the Unison bonus (ending_bonus's unison_start / _succeed /
+        // _end.trig): the unison phrase in play (its start tick, -1 none),
+        // its result (0 pending, 1 every gem player completed it, -1 one
+        // broke it) and the gem players' parts (the icons).
+        int unisonId = -1;
+        int unisonResult = 0;
+        std::vector<std::string> unisonParts;
         // The song's tempo: the triggers' anims at k1_fpb / k480_fpb count
         // beats (render/anim_rate.h); none: 120 beats a minute.
         const TempoMap* tempo = nullptr;
@@ -191,6 +200,26 @@ private:
     void animate(const scene::Object* anim, float from, float to, int type, float scale, float startMs, int rate = 0);
     void setFrame(const scene::Object* anim, float frame);
     bool applyPropAnim(const scene::Object& anim, float frame);
+
+public:
+    // Card C48: a PropAnim's keys at `frame` onto `pose` (a Mat's colour,
+    // alpha, diffuse_tex, tex_xfm; an object's showing, position, scale,
+    // rotation; a label's color_normal into `labelColors`, an Environ's
+    // fade_max into `envFade`); `panelObj` finds a directory's holder.
+    static bool applyPropAnimTo(const scene::Object& anim, float frame, gfx::ScenePose& pose, std::map<const scene::Object*, std::array<float, 3>>* labelColors,
+                                std::map<const scene::Environ*, float>* envFade, const std::function<const scene::Object*(const std::string&)>& panelObj);
+    // Card C48: a BandLabel laid out as drawLabel does (its type's template
+    // font, size, fit), for another view to draw (VocalTrackView's nested
+    // player_intro / player_feedback): false without a font.
+    struct LabelLayout {
+        const scene::Font* font = nullptr;
+        std::shared_ptr<gfx::TextLayout> layout;
+        scene::Xfm fit;  // the fit scale, before the label's world
+        std::array<float, 3> rgb{1, 1, 1};
+    };
+    bool layoutLabel(const scene::Object& label, const std::string& text, LabelLayout& out);
+
+private:
     void runTasks(float nowMs);
     void setText(const std::string& elem, const std::string& text, const std::string& value);
     void drive(const State& s, float nowMs);
@@ -245,6 +274,10 @@ private:
     int crowdDeployed_ = 0;  // crowd_meter.dta [deployed]: the members deploying
     // C45: the vocalist's icon state; the crowd icons' keyed x (the row spread).
     int vocalIconState_ = -1;
+    int unisonSeen_ = -1, unisonResultSeen_ = 0;  // card C48
+    std::map<const scene::Object*, std::array<float, 3>> unisonIconX_;
+    float kUnisonIconStep = 1.0f;  // measured below (the original's 49 px)
+    static constexpr float kUnisonPos[3] = {0, 20, 2.17f};
     std::map<const scene::Object*, float> iconBaseX_;
     static constexpr float kIconStep = 1.18f;  // 35 px (step 1.0 measured 30 px)
     int fxCrowdTriggers_ = 0;  // crowd meter deploy / state triggers fired (the walks)

@@ -129,6 +129,8 @@ void Canvas::flush() {
     c.state.blend = batchBlend_ != Blend::Opaque;
     c.state.src = gfx::BlendFactor::SrcAlpha;
     c.state.dst = batchBlend_ == Blend::Add ? gfx::BlendFactor::One : gfx::BlendFactor::InvSrcAlpha;
+    if (batchBlend_ == Blend::Multiply) c.state.src = gfx::BlendFactor::DstColor, c.state.dst = gfx::BlendFactor::InvSrcAlpha;
+    if (batchBlend_ == Blend::Subtract) c.state.src = gfx::BlendFactor::One, c.state.dst = gfx::BlendFactor::One, c.state.op = gfx::BlendOp::ReverseSubtract;
     c.textures[0] = gfx::TextureId{batchTexture_ ? batchTexture_ : atlas_.id};
     c.samplers[0] = {batchTexture_ ? gfx::Filter::Linear : gfx::Filter::Nearest, gfx::Wrap::Clamp, 0};
     const gfx::Mat4 proj = gfx::Mat4::ortho2D(0, kScreenW, 0, kScreenH);
