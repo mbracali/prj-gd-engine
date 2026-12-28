@@ -98,6 +98,11 @@ public:
     void setText(const std::string& component, const std::string& text);
     // UILabel set_wrap_width (0x8214B118): the label's Text wraps at this width.
     void setWrapWidth(const std::string& component, float width);
+    // C38 (GAP-056): a label's alpha, multiplied into its text (1: as drawn).
+    void setLabelAlpha(const std::string& component, float alpha) {
+        if (alpha >= 1) labelAlpha_.erase(component);
+        else labelAlpha_[component] = alpha;
+    }
     bool hasText(const std::string& component) const { return overrides_.count(component) != 0; }
     // The string a label shows now (its override, else its localized token / text).
     std::string text(const std::string& component) const;
@@ -403,6 +408,7 @@ private:
     std::string animatedShot_;  // C33
     std::vector<scene::Milo*> subdirs_;
     std::map<std::string, std::string> overrides_;
+    std::map<std::string, float> labelAlpha_;  // C38
     std::map<std::string, float> wrapWidths_;  // set_wrap_width
     std::string focus_;
     std::string highlightFocus_;  // C29

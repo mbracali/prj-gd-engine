@@ -174,7 +174,7 @@ void main() {
         // after the bloom, before the grain and the ColorXfm [C].
         c.rgb += texture(sBeams, uv).rgb * (uFog.x + uFog.y * texture(sDensity, uv).x) * uFog.z;
 #endif
-#if POSTERIZE
+#if POSTERIZE && !(HALL && POSTER_AFTER_HALL)
         // RB2's posterize (section 2.2) [C]: on the RGB vector's length, the
         // hue kept; lengths under min_intensity go down to a step of 1 / L.
         // (Test aids, uPoster.w: 1 quantises the lengths at or above
@@ -207,6 +207,22 @@ void main() {
                 c.rgb = subject ? c.rgb : trail.rgb;
                 outA = subject ? 1.0 : trail.a;
             }
+        }
+#endif
+#if POSTERIZE && HALL && POSTER_AFTER_HALL
+        // C38 (PostProc spec rev 3, traced on video_02's tiger shots): with
+        // hall of time, posterize runs on the picked value, so trail pixels
+        // are quantised again every step (then the grain, the ColorXfm).
+        // RB2's posterize (section 2.2) [C]: on the RGB vector's length, the
+        // hue kept; lengths under min_intensity go down to a step of 1 / L.
+        // (Test aids, uPoster.w: 1 quantises the lengths at or above
+        // min_intensity instead, 2 each channel to floor(c L + z) / L.)
+        if (uPoster.w > 1.5) {
+            c.rgb = floor(clamp(c.rgb, 0.0, 1.0) * uPoster.x + uPoster.z) / uPoster.x;
+        } else {
+            float len = length(c.rgb);
+            bool q = uPoster.w > 0.5 ? len >= uPoster.y : len < uPoster.y;
+            if (len > 0.0 && q) c.rgb *= (floor(len * uPoster.x) / uPoster.x) / len;
         }
 #endif
 #if NOISE
@@ -499,6 +515,8 @@ ProgramDesc PostFx::describe(Pass pass, uint32_t key) {
     def("MIRROR", (key & postkey::Mirror) ? 1 : 0);
     def("TRAILS", (key & postkey::Trails) ? 1 : 0);
     def("HALL", (key & postkey::Hall) ? 1 : 0);
+    // C38: GD08_POSTER_HALL_LEGACY=1 posterizes before the hall-of-time choice (rev 2).
+    def("POSTER_AFTER_HALL", SDL_getenv("GD08_POSTER_HALL_LEGACY") ? 0 : 1);
     d.samplers = {"sHdr", "sDofLow", "sDepth", "sBloom", "sLum", "sNoise", "sBeams", "sDensity", "sPrev"};
     return d;
 }

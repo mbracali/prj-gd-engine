@@ -380,6 +380,13 @@ void UiView::drawPanelTexRenderers(MaterialRenderer& r) {
                     // Else the panel's one camera (song_select_shortcut's shortcut.cam) [I].
                     for (size_t k = 0; !j.cam && k < sub->objects.size(); ++k) j.cam = sub->objects[k]->as<scene::Cam>();
                 }
+        if (SDL_getenv("GD08_RNDTEX_LOG")) {
+            std::string names;
+            for (const std::string& n : recordNames(o->record)) names += n + ",";
+            SDL_Log("rndtex %s: [%s] what %s cam %s out %s", o->name.c_str(), names.c_str(), j.what ? j.what->name.c_str() : "-", j.cam ? j.cam->name.c_str() : "-", j.out ? j.out->name.c_str() : "-");
+            for (const auto& x : root.objects)
+                if (const auto* l = x->as<scene::Light>(); l && l->type == 3) SDL_Log("rndtex: light %s type 3 texture '%s' range %.0f", l->name.c_str(), l->texture.c_str(), double(l->range));
+        }
         if (j.what && j.cam && j.out) jobs.push_back(j), texRenderedObjs_.insert(j.what);
     }
     if (jobs.empty()) return;
@@ -683,11 +690,22 @@ void UiView::appendTrigger(const scene::UITrigger& tr0, std::vector<Trigger>& ou
                 return;
             }
             float block = 0;
+            // C38 (GAP-002): each anim's end at its own speed (splash.milo's
+            // exit-animation.trg: logo_fade.mnm 0..30 at scale 2.1 ends at
+            // +476 ms, where the original's title cuts to black; it held
+            // 1 s) [I: the original's frames]. GD08_BLOCK_LEGACY=1: 30 fps.
+            static const bool blockLegacy = SDL_getenv("GD08_BLOCK_LEGACY") != nullptr;
             if (t->blockTransition)
                 for (const scene::UITrigger::Anim& an : t->anims) {
                     const scene::Object* a = t->dir ? t->dir->resolve(an.name) : nullptr;
                     if (!a) a = find(an.name);
-                    if (a) block = std::max(block, ScenePose::endFrame(a) / 30.0f);
+                    if (!a) continue;
+                    float fps = 30.0f;
+                    if (!blockLegacy && an.enable) {
+                        const float f = an.period != 0 ? std::abs(an.end - an.start) / an.period : (an.rate == 1 ? 480.0f : 30.0f) * an.scale;
+                        if (f > 0) fps = f;
+                    }
+                    block = std::max(block, ScenePose::endFrame(a) / fps);
                 }
             for (const scene::UITrigger::Anim& an : t->anims) {
                 const scene::Object* a = t->dir ? t->dir->resolve(an.name) : nullptr;
@@ -2001,6 +2019,12 @@ UiView::LabelText* UiView::layoutLabel(const scene::UILabel& l, const scene::Ban
         if (band) {
             jitterText(lt->layout, band->jitterSeed, band->deltaX, band->deltaZ, band->deltaRot);
             lt->fit = ellipsis ? std::array<float, 2>{1, 1} : fitScale(lt->layout, st, band->fitText, band->width, band->height);
+            if (SDL_getenv("GD08_FITLOG") && lt->fit[0] < 1) {
+                float top, bottom;
+                lt->layout.extent(st, top, bottom);
+                SDL_Log("fit %s: fit %.3f %.3f size %.1f leading %.2f box %.1f x %.1f layout w %.1f extent %.1f lineH %.1f lines %d", l.name.c_str(), double(lt->fit[0]), double(lt->fit[1]),
+                        double(st.size), double(st.leading), double(band->width), double(band->height), double(lt->layout.maxWidth()), double(bottom - top), double(lt->layout.lineHeight), int(lt->layout.lines.size()));
+            }
         }
         lt->font = font;
     }
@@ -2067,7 +2091,9 @@ void UiView::drawLabel(MaterialRenderer& r, const scene::UILabel& l, const scene
     const Mat4 wm = toMat4(world);
     texts_.probeName = l.name;
     setProbeStyle(band, *lt);
-    texts_.draw(r, &l, *lt->font, lt->layout, wm, matColor);
+    const auto la = labelAlpha_.find(l.name);
+    const float tint[4] = {1, 1, 1, la == labelAlpha_.end() ? 1.0f : std::max(0.0f, la->second)};
+    texts_.draw(r, &l, *lt->font, lt->layout, wm, matColor, la == labelAlpha_.end() ? nullptr : tint);
     // Buttons, and RB's labels too (the help bar's actions take clicks).
     if (l.as<scene::BandButton>() || l.cls == "UIButton" || l.bigEndian) addLayoutHit(l.name, lt->layout, wm);
     ++textsDrawn_;

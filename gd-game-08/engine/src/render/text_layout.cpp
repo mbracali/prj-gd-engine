@@ -6,6 +6,7 @@
 
 #include <algorithm>
 #include <cmath>
+#include <cstdlib>
 #include <cstdio>
 #include <cctype>
 #include <cstring>
@@ -325,7 +326,15 @@ std::array<float, 2> fitScale(const TextLayout& layout, const TextStyle& style, 
     // 0x104c) / *(font + 0x1048)) [C] (GD08-051: the song list's names,
     // fakir 59 x 84, size 30 in a 30 high box, shrink to 28).
     const float aspect = style.size > 0 && layout.lineHeight > 0 ? layout.lineHeight / style.size : 1.0f;
-    const float h = std::fabs(bottom - top) * aspect;
+    // C38 (GAP-051): the lines' spacing is already in that aspect
+    // (lineHeight = size x cell aspect), only the last line's size x
+    // leading is scaled (the first-boot dialogs' msg.lbl, 4 lines of size
+    // 16 in a 90 high box: the original keeps size 16; the whole extent
+    // scaled made 104 and shrank it to 0.85) [I: the original's frames].
+    // GD08_FITH_LEGACY=1: the whole extent scaled.
+    static const bool fitLegacy = std::getenv("GD08_FITH_LEGACY") != nullptr;
+    const float last = style.size * style.leading;
+    const float h = fitLegacy ? std::fabs(bottom - top) * aspect : std::max(0.0f, std::fabs(bottom - top) - last) + last * aspect;
     if (h > 0 && height > 0) sz = height / h;
     if (mode == 2) {
         // BandLabel's fit (RB 0x8226DDA8): the text size goes down 0.2 at a

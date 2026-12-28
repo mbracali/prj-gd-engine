@@ -929,9 +929,16 @@ void RbTrackView::fxEvents(const PlayerView& player, float nowMs) {
                 const bool combo = it->phrase >= 0 && size_t(it->phrase) < phraseLast_.size() && phraseLast_[size_t(it->phrase)] == i &&
                                    (!player.phraseIntact || player.phraseIntact(it->phrase));
                 fxLaunchedNow_ = 0;
+                // C38 (GAP-061): a white gem of an intact Overdrive phrase
+                // bursts white (gem_smasher.dta hit_bonus: hit_bonus.trig),
+                // as in the original (bass 59.0 s); the port flashed the
+                // lane's colour [I: the native's pick, from the original's
+                // frames]. GD08_HITBONUS_LEGACY=1: only while deployed.
+                static const bool bonusLegacy = SDL_getenv("GD08_HITBONUS_LEGACY") != nullptr;
+                const bool phraseGem = !bonusLegacy && it->phrase >= 0 && (!player.phraseIntact || player.phraseIntact(it->phrase));
                 for (int s = 0; s < 5; ++s)
                     if (slots & (1u << s)) {
-                        if (!fxTrigger(smashFx_[size_t(s)], player.overdriveActive ? "hit_bonus.trig" : "hit.trig", nowMs)) fxTrigger(smashFx_[size_t(s)], "hit.trig", nowMs);
+                        if (!fxTrigger(smashFx_[size_t(s)], player.overdriveActive || phraseGem ? "hit_bonus.trig" : "hit.trig", nowMs)) fxTrigger(smashFx_[size_t(s)], "hit.trig", nowMs);
                         if (combo) fxTrigger(smashFx_[size_t(s)], "spotlight_phrase_success.trig", nowMs);
                     }
                 ++st.hits;
@@ -1022,6 +1029,15 @@ void RbTrackView::fxEvents(const PlayerView& player, float nowMs) {
     if (player.failed && !retracted_ && !SDL_getenv("GD08_RETRACT_LEGACY")) {
         retracted_ = true;
         fxTrigger(trackFx_, "retract.trig", nowMs);
+        // C38 (GAP-057): the failed player's track leaves its warning red
+        // as it drops (the original's dropping track is dark, 47/29/24 mid
+        // track; the port's stayed red, 64/27/22) [I: the original's frames].
+        // GD08_FAILRED_LEGACY=1: red.
+        static const bool redLegacy = SDL_getenv("GD08_FAILRED_LEGACY") != nullptr;
+        if (!redLegacy && meterSeen_.warning == 1) {
+            fxTrigger(trackFx_, "indv_player_warning_off.trig", nowMs);
+            meterSeen_.warning = 0;
+        }
     }
     // The bass's super streak: track_handlers.dta set_streak calls
     // super_streak TRUE as the multiplier reaches 5 (the bass's 5x / 6x),
@@ -1093,7 +1109,7 @@ void RbTrackView::meterEvents(float nowMs) {
     // (warning_track_emissive.anim); back over it, indv_player_warning_off.trig
     // [C data: the triggers and anim; I: the level RB's native code tests,
     // from the captures: red at ratings 0.02 / 0.16 / 0.31, black at 0.5].
-    if (m.rating >= 0) {
+    if (m.rating >= 0 && !(retracted_ && !SDL_getenv("GD08_FAILRED_LEGACY"))) {
         const int warn = m.rating < 0.33f ? 1 : 0;
         if (warn != w.warning) {
             if (warn || w.warning >= 0) fxTrigger(trackFx_, warn ? "indv_player_warning.trig" : "indv_player_warning_off.trig", nowMs);

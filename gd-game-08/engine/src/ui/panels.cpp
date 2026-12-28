@@ -205,7 +205,20 @@ public:
         if (rb2_ && view && !alts_.empty() && !altLegacy) {
             const DataNode* sf = typeDef() ? typeDef()->find("switch_frames") : nullptr;
             const double frames = sf && sf->children.size() > 1 ? std::max(1.0, double(sf->floatAt(1))) : 240.0;
-            const bool alt = (long long)(double(SDL_GetTicksNS() - altStartNs_) / 1e9 * 60.0 / frames) % 2 == 1;
+            const double at = double(SDL_GetTicksNS() - altStartNs_) / 1e9 * 60.0;
+            const long long turn = (long long)(at / frames);
+            const bool alt = turn % 2 == 1;
+            // C38 (GAP-056): the text fades out over the last 8 frames of a
+            // turn and in over the first 8 of the next (the original's right
+            // footer: 57 > 48 > 33 > 15 > 4, then 17 > 26 > 33 > 37, ~135 ms
+            // each way; the icons stay) [I: the original's frames].
+            // GD08_HBFADE_LEGACY=1: a cut.
+            static const bool fadeLegacy = SDL_getenv("GD08_HBFADE_LEGACY") != nullptr;
+            constexpr double kFadeFrames = 8;
+            const double into = at - double(turn) * frames;
+            const float fade = fadeLegacy ? 1.0f : float(std::clamp(std::min(turn > 0 ? into / kFadeFrames : 1.0, (frames - into) / kFadeFrames), 0.0, 1.0));
+            for (const auto& [slot, token] : config_)
+                if (alts_.count(slot)) view->setLabelAlpha(view->find(slot + "_text.lbl") ? slot + "_text.lbl" : slot + ".lbl", fade);
             if (alt != altShown_) {
                 altShown_ = alt;
                 for (const auto& [slot, token] : config_) {
@@ -244,6 +257,8 @@ public:
     void setConfig(const Value& v) {
         const auto oldConfig = config_;
         const auto oldAlts = alts_;
+        if (view)  // C38: a slot that no longer turns draws whole again
+            for (const auto& [slot, token] : oldAlts) view->setLabelAlpha(view->find(slot + "_text.lbl") ? slot + "_text.lbl" : slot + ".lbl", 1);
         config_.clear();
         alts_.clear();
         if (v.type == Value::Type::Array && v.array)

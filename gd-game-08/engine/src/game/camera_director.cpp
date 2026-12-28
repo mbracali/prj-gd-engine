@@ -63,11 +63,19 @@ scene::Quat rotToQuat(const std::array<float, 9>& m) {
 }
 
 // The sigmoid ease of 0x8226F988 / 0x8226F6E8: x in [0, 1] mapped to
-// [-k, k], out = 0.5 + 0.5 F(x') / F(k) [I: F = tanh, an odd S curve].
+// [-k, k], out = 0.5 + 0.5 F(x') / F(k) [I: F an odd S curve].
+// C38 (GAP-002): F = atan. The original's title exit (splash.milo's
+// exit.shot: a 40-frame blend, ease 10) moves PRESS START from the first
+// frame on, 0.6 / 1.9 / 2.8 / 4.1 / 6.5 / 8.3 % of the dolly at 9 / 17 /
+// 22 / 27 / 32 / 35 % of the blend; atan(k x') / atan(k) gives 0.8 / 1.7 /
+// 2.6 / 3.9 / 5.8 / 7.2 %, tanh near 0 until a third of the blend then a
+// jump [I: fitted to the original's frames]. GD08_EASE_TANH=1: tanh.
 float sigmoid(float x, float k) {
     if (k == 0) return x;
     x = std::clamp(x, 0.0f, 1.0f);
-    return 0.5f + 0.5f * std::tanh((2 * x - 1) * k) / std::tanh(k);
+    static const bool tanhEase = SDL_getenv("GD08_EASE_TANH") != nullptr;
+    if (tanhEase) return 0.5f + 0.5f * std::tanh((2 * x - 1) * k) / std::tanh(k);
+    return 0.5f + 0.5f * std::atan((2 * x - 1) * k) / std::atan(k);
 }
 
 V3 cross(const V3& a, const V3& b) { return {a[1] * b[2] - a[2] * b[1], a[2] * b[0] - a[0] * b[2], a[0] * b[1] - a[1] * b[0]}; }
