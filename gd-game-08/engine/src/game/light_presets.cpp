@@ -274,7 +274,7 @@ void LightPresets::switchTo(const scene::LightPreset* p) {
     if (!p->trigger.empty())
         if (auto* t = world_.venue().find<scene::EventTrigger>(p->trigger)) world_.trigger(t);
     if (onSwitch) onSwitch("preset " + p->name + " (" + p->category + ")");
-    if (world_.log) SDL_Log("world: lighting %s (%s, platform_only %d)", p->name.c_str(), p->category.c_str(), p->platformOnly);
+    if (world_.log) SDL_Log("world: lighting %s (%s, platform_only %d) at %.2f s", p->name.c_str(), p->category.c_str(), p->platformOnly, world_.seconds());
 }
 
 // ---- playback --------------------------------------------------------------------

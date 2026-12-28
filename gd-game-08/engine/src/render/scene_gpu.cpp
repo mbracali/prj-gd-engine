@@ -865,11 +865,17 @@ LightEnv SceneCache::lightEnv(const scene::Environ& e, const ScenePose* pose) {
             // on in the practice space (docs/spec/gd08_render_misc.md C.4.4:
             // its lobby floor, speaker and road case now within 1-4 of the
             // original, 20 below without); a venue's (small_club_01's
-            // floor_spot_guitar) stay off unless GD08_PROJ_FLOORSPOTS=1 [I:
-            // not checked against a venue capture]. GD08_PROJ_FLOORSPOTS=0:
-            // none (before C50).
+            // floor_spot_guitar) stayed off. C62: on in the venues too
+            // [data: big_club_08 at 61.83 s, the shared shot
+            // coop_bdgv_f11, coop_dischord's floor_spot.lit teal (0.11,
+            // 0.98, 0.74): the original's stage floor is teal under it; with
+            // the spots the 4x3 luma cells of the stage go 29 -> 40 (orig
+            // 39), 25 -> 36 (43), 85 -> 118 (138), the frame mean 45.0 ->
+            // 50.2 (58.9)]. GD08_VENUE_FLOORSPOTS_LEGACY=1: off in the venues
+            // (C50); GD08_PROJ_FLOORSPOTS=0: none (before C50), =1: all.
             static const char* fsEnv = SDL_getenv("GD08_PROJ_FLOORSPOTS");
-            const bool floorSpots = fsEnv ? std::atoi(fsEnv) != 0 : !venue_;
+            static const bool venueLegacy = SDL_getenv("GD08_VENUE_FLOORSPOTS_LEGACY") != nullptr;
+            const bool floorSpots = fsEnv ? std::atoi(fsEnv) != 0 : (!venue_ || !venueLegacy);
             if (!target && floorSpots && (!tex->bitmap.empty() || !tex->file.empty())) id = texture(tex);
             // GD08_PROJ_ONLY=<substring>: only the floor spots so named (debug).
             if (static const char* only = SDL_getenv("GD08_PROJ_ONLY"); only && !target && name.find(only) == std::string::npos) continue;

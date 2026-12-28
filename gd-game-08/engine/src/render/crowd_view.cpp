@@ -140,7 +140,19 @@ void CrowdView::draw(gfx::MaterialRenderer& mr, const scene::WorldCrowd& c, cons
     for (const Crowd::Archetype& a : s->archetypes) {
         if (!a.actor || !a.actor->character) continue;
         chr::Character& ch = *a.actor->character;
+        // C62 (open): which Environ lights the archetypes. The character's
+        // own (crowd.env) stays. GD08_CROWDENV_GROUP=1 lights them with the
+        // one the crowd draws in (its group's, crowd_group.env) [data, mixed:
+        // big_club_08 at 61.83 s (coop_dischord, the shared shot
+        // coop_bdgv_f11) the original's crowd is green, bottom-left region
+        // rgb (38, 32, 18); crowd.env gives (44, 22, 14), the group's (36,
+        // 30, 19); but small_club_01 at 13.8 s (coop_Stomp, the shot
+        // coop_bgv_n10, score 5,375 on both) the crowd rows' luma is (31,
+        // 23, 24) in the original, (18, 13, 13) with crowd.env, (15, 9, 9)
+        // with the group's: both too dark there].
+        static const bool envGroup = SDL_getenv("GD08_CROWDENV_GROUP") != nullptr;
         const scene::Environ* charEnv = a.actor->env ? a.actor->env : env;
+        if (envGroup && env) charEnv = env;
         // The lighter flame's flicker: world_fx `start` (rnd_objects.dta)
         // is {$this animate (range 0 kHugeFloat)}: lighter_flame.filt (a
         // loop on its MatAnim) from frame 0 when the flame starts, 30
