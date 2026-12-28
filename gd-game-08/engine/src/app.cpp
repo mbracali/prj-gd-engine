@@ -1923,7 +1923,7 @@ void App::endSong() {
     }
     input_.setTouchLanes(0, {}), input_.setTouchLanes(1, {});  // no lanes for the fingers until the next song
     SDL_Log("%s: score %d, %d/%d notes, longest streak %d (top multiplier %dx, bass super streaks %d)%s (audio underruns: %lld frames)", info_->id.c_str(),
-            player_->score(), player_->notesHit(), int(player_->chart().gems.size()), player_->longestStreak(),
+            player_->score(), player_->notesHit(), player_->countedGems(), player_->longestStreak(),
             partRules_[0].multiplierForStreak(player_->longestStreak()), RbTrackView::fxStats().superStreaks, player_->failed() ? ", failed" : "",
             static_cast<long long>(mixer_.underruns()));
     for (int i = 0; i < 2; ++i) {
@@ -1932,14 +1932,14 @@ void App::endSong() {
         res = {};
         if (!p) continue;
         res.valid = true, res.failed = p->failed(), res.score = p->score(), res.notesHit = p->notesHit();
-        res.gems = int(p->chart().gems.size()), res.longestStreak = p->longestStreak(), res.stars = rbStars(p);
+        res.gems = p->countedGems(), res.longestStreak = p->longestStreak(), res.stars = rbStars(p);
         // lose.dta's "{percent_complete}% complete" asks after the song closed.
         const float at = failMs_ > -1e8f ? failMs_ : lastT_;
         res.percentComplete = song_ && song_->endMs > 0 ? std::clamp(int(at * 100.0f / song_->endMs), 0, 100) : 0;
     }
     if (player2_)
         SDL_Log("player 2: score %d, %d/%d notes, longest streak %d", player2_->score(), player2_->notesHit(),
-                int(player2_->chart().gems.size()), player2_->longestStreak());
+                player2_->countedGems(), player2_->longestStreak());
     if (coopBand_)
         SDL_Log("band: score %d, %d stars, longest streak %d%s", coopBand_->score(), coopBand_->stars(), coopBand_->longestStreak(),
                 coopBand_->failed() ? ", failed" : "");
@@ -3200,7 +3200,13 @@ void App::frameUi() {
         backdropDue_ = false;
         if (backdropShown_) loadBackdrop();
     }
+    // C37 (GAP-013): GD08_HITCHLOG=<ms> splits a long menu frame into the
+    // UI's update and its draw.
+    static const int hitchSplitMs = SDL_getenv("GD08_HITCHLOG") ? std::atoi(SDL_getenv("GD08_HITCHLOG")) : 0;
+    const uint64_t updStart = SDL_GetTicksNS();
     ui_->update();
+    const uint64_t updNs = SDL_GetTicksNS() - updStart;
+    if (hitchSplitMs > 0 && updNs > uint64_t(hitchSplitMs) * 500'000ull) SDL_Log("hitch: ui update %.1f ms on %s", double(updNs) / 1e6, ui_->currentScreen().c_str());
     if (!running_) return;
     // The menus get the guitar's green / red as Confirm / Back when no song is being played.
     // (Each mode's game_screen: modes.dta's quick play / career, practice, the tutorials.)
@@ -3227,7 +3233,12 @@ void App::frameUi() {
                 SDL_Log("ui: menu backdrop warmed in %.1f ms", double(SDL_GetTicksNS() - t0) / 1e6);
         }
     }
+    const uint64_t drawStart = SDL_GetTicksNS();
+    const int uploadsBefore = gpuUploads() + (ui_->sceneCache() && ui_->sceneCache() != sceneCache_.get() ? ui_->sceneCache()->uploads() : 0);
     ui_->draw();
+    if (hitchSplitMs > 0 && SDL_GetTicksNS() - drawStart > uint64_t(hitchSplitMs) * 500'000ull)
+        SDL_Log("hitch: ui draw %.1f ms on %s, %d GPU uploads", double(SDL_GetTicksNS() - drawStart) / 1e6, ui_->currentScreen().c_str(),
+                gpuUploads() + (ui_->sceneCache() && ui_->sceneCache() != sceneCache_.get() ? ui_->sceneCache()->uploads() : 0) - uploadsBefore);
     drawTouchButtons();
     drawFpsCounter();
     drawBackendLabel();
@@ -3609,7 +3620,7 @@ int App::gameCounter(int player, const std::string& key) const {
     if (key == "streaks_broken") return streaksBroken_[p];
     if (key == "gems") {
         const Player* pl = gamePlayer(p);
-        return pl ? int(pl->chart().gems.size()) : 0;
+        return pl ? pl->countedGems() : 0;  // C37 (GAP-055): not the fills' gems
     }
     // The track's Star Power phrase effects (--walktest star_phrase).
     if (const TrackView* tv = p == 1 ? track2_.get() : track_.get()) {
@@ -4242,6 +4253,21 @@ std::string App::rbVenueLabelText(const scene::BandLabel& l) const {
         return seats_.empty() && parts_[0] == want ? 0 : -1;
     };
     if (const std::string p = part("name_"); !p.empty()) {
+        // C37 (GAP-053): the part's player's character name, as worldbase.dta
+        // enter sets it ({get_character_name $player}: PlayerConfig char_name,
+        // the tour rocker's "Ady" in the original's gig intro, not the band
+        // member's prefab id "guitar16"); a player without a character of
+        // their own (quick play's stand-ins) keeps the prefab's name.
+        if (ui_) {
+            const int seat = seatOf(p);
+            const int pn = seat >= 0 ? seat : seats_.empty() && parts_[0] == (p == "drums" ? std::string("drum") : p) ? 0 : -1;
+            if (pn >= 0) {
+                Interp& in = ui_->interp();
+                const Value cfg = in.send("gamecfg", "get_player_config", {Value::integer(pn)}, false);
+                if (cfg.object)
+                    if (const std::string n = in.send(cfg.object, "char_name", {}, false).str(); !n.empty() && n != "0") return n;
+            }
+        }
         const std::string slot = "player_" + std::string(p == "drums" ? "drum" : p) + "0";
         Band::Member* m = band_ ? band_->member(slot) : nullptr;
         const std::string prefab = m ? ::rbMemberPrefab(m) : std::string();

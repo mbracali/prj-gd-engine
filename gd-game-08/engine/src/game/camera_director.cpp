@@ -190,6 +190,21 @@ CameraDirector::CameraDirector(World& world, uint32_t seed) : world_(world), rng
     });
     Interp& in = world_.interp();
     directors()[&in] = this;
+    // C37 (GAP-054): a trigger that sets an object's showing while a shot
+    // holds it (the INTRO shot hid intro_bass.grp before the world's start
+    // event; start_visibility.trig then hid every intro card group) wins:
+    // the shot no longer puts it back as it ends. Before, the bass card
+    // group came back after the intro and its fallback text (the prefab
+    // id, "guitar18") floated in the venue for the whole song [I].
+    // C37 (GAP-029): worldbase.dta pick_new_shot's facing flags outside
+    // co-op ({get_h2h_camera_flags ...}, a native function of the original,
+    // reached once as the world starts before the mode is set): the port's
+    // picks are App::rbPickNormal's, so the script's flags are not used [I].
+    in.addBuiltin("get_h2h_camera_flags", [](Interp&, const DataNode&) { return Value::integer(0); });
+    world_.onTriggerShowing = [this](const scene::Object* o) {
+        hidByShot_.erase(std::remove(hidByShot_.begin(), hidByShot_.end(), o), hidByShot_.end());
+        shownByShot_.erase(std::remove(shownByShot_.begin(), shownByShot_.end(), o), shownByShot_.end());
+    };
     auto shotArg = [](Interp& i, const DataNode& c) -> const scene::CamShot* {
         auto it = directors().find(&i);
         if (it == directors().end()) return nullptr;
@@ -277,6 +292,7 @@ void CameraDirector::provideGameObjects(bool multiplayer, const std::string& mod
 }
 
 CameraDirector::~CameraDirector() {
+    world_.onTriggerShowing = nullptr;
     Interp& in = world_.interp();
     if (game_) in.unregisterName("game", game_.get());
     if (gamecfg_) in.unregisterName("gamecfg", gamecfg_.get());

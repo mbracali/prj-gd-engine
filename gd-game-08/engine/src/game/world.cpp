@@ -431,6 +431,7 @@ void World::update() {
     for (size_t i = 0; i < hides_.size();) {
         if (seconds_ >= hides_[i].at) {
             pose_.setShowing(hides_[i].object, false);
+            if (onTriggerShowing) onTriggerShowing(hides_[i].object);
             hides_.erase(hides_.begin() + std::ptrdiff_t(i));
         } else {
             ++i;
@@ -627,6 +628,65 @@ void World::propAnimFrame(const scene::Object* anim, float frame) {
                 if (!st.hasLevels) st.inLo = e->colorXfm.inLo, st.inHi = e->colorXfm.inHi, st.outLo = e->colorXfm.outLo, st.outHi = e->colorXfm.outHi;
                 st.hasLevels = true;
                 *lv = {v.v[0], v.v[1], v.v[2], v.v[3]};
+            }
+        } else if (auto* pp = o ? o->as<scene::PostProc>() : nullptr) {
+            // C36: a key on a PostProc sets that property (docs/spec/
+            // gd08_postproc_fx.md section 3 / 8.2, rev 2) [C]; a colour
+            // parameter rebuilds the whole ColorXfm from all of them
+            // (video_01's [verse] verse_chorus.anim frame 0: contrast 0,
+            // saturation 0 -> identity; video_04's [chorus] frame 1), the
+            // hall-of-time colour follows kick_anim / snare_anim /
+            // post_proc_color_switches. GD08_PP_PROPANIM=0: not applied.
+            static const bool ppOff = [] {
+                const char* e = SDL_getenv("GD08_PP_PROPANIM");
+                return e && *e == '0';
+            }();
+            if (!ppOff) {
+                const std::string& pr = k.prop;
+                std::array<float, 4>* lv = pr == "in_lo" ? &pp->levels[0] : pr == "in_hi" ? &pp->levels[1] : pr == "out_lo" ? &pp->levels[2]
+                                         : pr == "out_hi" ? &pp->levels[3] : nullptr;
+                float* num = pr == "hue" ? &pp->hue : pr == "saturation" ? &pp->saturation : pr == "lightness" ? &pp->lightness
+                           : pr == "contrast" ? &pp->contrast : pr == "brightness" ? &pp->brightness : nullptr;
+                if (lv || num) {
+                    bool changed = !pp->xfmRebuilt;
+                    if (lv) {
+                        for (size_t c = 0; c < 4; ++c) {
+                            changed = changed || (*lv)[c] != v.v[c];
+                            (*lv)[c] = v.v[c];
+                        }
+                    } else {
+                        changed = changed || *num != v.v[0];
+                        *num = v.v[0];
+                    }
+                    if (changed) scene::rebuildColorXfm(*pp);
+                } else if (pr == "hall_of_time_color") {
+                    pp->hallColor = {v.v[0], v.v[1], v.v[2], v.v[3]};
+                } else if (pr == "hall_of_time_rate") {
+                    pp->hallRate = v.v[0];
+                } else if (pr == "hall_of_time_mix") {
+                    pp->hallMix = v.v[0];
+                } else if (pr == "hall_of_time_solid") {
+                    pp->hallSolid = v.v[0] > 0.5f;
+                } else if (pr == "mirror") {
+                    pp->mirror = v.v[0];
+                } else if (pr == "noise_intensity") {
+                    pp->noiseIntensity = v.v[0];
+                } else if (pr == "noise_base_scale") {
+                    if (k.sub == "y") pp->noiseBaseScale[1] = v.v[0];
+                    else if (k.sub == "x") pp->noiseBaseScale[0] = v.v[0];
+                    else pp->noiseBaseScale = {v.v[0], v.v[1]};
+                } else if (pr == "noise_map" && k.type == 2) {
+                    pp->noiseMap = v.name;
+                } else if (pr == "num_levels") {
+                    pp->posterLevels = v.v[0];
+                } else if (pr == "min_intensity") {
+                    pp->posterMin = v.v[0];
+                } else if (pr == "emulate_fps") {
+                    pp->emulateFps = v.v[0];
+                } else if (SDL_getenv("GD08_VENUELOG")) {
+                    static std::set<std::string> seen;
+                    if (seen.insert(pr + "/" + k.sub).second) SDL_Log("world: PostProc key %s.%s %s not applied", pp->name.c_str(), pr.c_str(), k.sub.c_str());
+                }
             }
         } else if (auto* l = o ? o->as<scene::Light>() : nullptr) {
             if (k.prop == "color") {
@@ -859,6 +919,7 @@ void World::trigger(const scene::EventTrigger* t) {
     for (const auto& s : t->shows)
         if (const scene::Object* o = d.resolve(s) ? d.resolve(s) : venue_.find(s)) {
             pose_.setShowing(o, true);
+            if (onTriggerShowing) onTriggerShowing(o);
             ++stats_.shows;
             // A hide waiting on it is cancelled [I].
             hides_.erase(std::remove_if(hides_.begin(), hides_.end(), [&](const DelayedHide& h) { return h.object == o; }), hides_.end());
@@ -866,8 +927,10 @@ void World::trigger(const scene::EventTrigger* t) {
     for (const auto& [name, delay] : t->hideDelays)
         if (const scene::Object* o = d.resolve(name) ? d.resolve(name) : venue_.find(name)) {
             ++stats_.hides;
-            if (delay <= 0) pose_.setShowing(o, false);
-            else hides_.push_back({o, seconds_ + double(delay)});
+            if (delay <= 0) {
+                pose_.setShowing(o, false);
+                if (onTriggerShowing) onTriggerShowing(o);
+            } else hides_.push_back({o, seconds_ + double(delay)});
         }
     for (const auto& [proxy, call] : t->proxyCalls) proxyCall(proxy, call);
     if (!t->nextRandom.empty())

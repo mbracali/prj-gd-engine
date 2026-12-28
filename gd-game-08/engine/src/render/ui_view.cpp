@@ -1852,13 +1852,22 @@ void UiView::drawParticles(MaterialRenderer& r, const scene::Object& o) {
     // more than a few frames (its screen left) starts over when drawn again,
     // as the panel's copy is made anew on entering [I: the original's doves
     // first cross ~1.95 s after the difficulty screen appears, every time].
+    // C37 (GAP-020): the system's own clock from its start, not the wall
+    // clock's (whether the doves were in view on entering depended on the
+    // time of day), and kept over the panel's short gaps (the part select's
+    // GUITAR press to the difficulty list): the original's doves cross 3.5 to
+    // 6 s after the screen comes in and do not come back after the press [I:
+    // measured]. GD08_DOVES_LEGACY=1: as C35.
+    static const bool dovesLegacy = SDL_getenv("GD08_DOVES_LEGACY") != nullptr;
     float& last = particlesDrawn_[&o];
-    if (set && clock - last > 6.0f) set.reset();
+    float& start = particlesStart_[&o];
+    if (set && clock - last > (dovesLegacy ? 6.0f : 60.0f)) set.reset();
     last = clock;
-    if (!set) set = std::make_unique<ParticleSet>(&o, uint32_t(particles_.size()) * 7919u);
+    if (!set) set = std::make_unique<ParticleSet>(&o, uint32_t(particles_.size()) * 7919u), start = clock;
+    const float local = dovesLegacy ? clock : clock - start;
     set->sync(pose_);
-    if (!pose_.animFrame(ps)) set->setFrame(clock);
-    set->update(pose_, scene::Xfm{}, clock);
+    if (!pose_.animFrame(ps)) set->setFrame(local);
+    set->update(pose_, scene::Xfm{}, local);
     if (!particleRenderer_) particleRenderer_ = std::make_unique<ParticleRenderer>(cache_.device());
     set->draw(*particleRenderer_, r, cache_, camera(), Mat4::identity(), &pose_);
 }

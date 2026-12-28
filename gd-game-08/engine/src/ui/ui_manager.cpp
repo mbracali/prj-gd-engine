@@ -10,6 +10,7 @@
 #include "ui/port_draw.h"
 #include <cstring>
 #include <ctime>
+#include <functional>
 #include <unordered_set>
 
 #include "data/game_data.h"
@@ -868,8 +869,18 @@ void UiManager::beginTransition(ScreenObj* next, bool back) {
 void UiManager::loadScreenPanels(ScreenObj* s) {
     for (PanelObj* p : s->panels())
         if (!p->up) {
+            // C37 (GAP-052): the how-to panel loaded with controller_type
+            // none (the drum page) loads its controller's page [I: the
+            // original, with a guitar, shows first_time_guitar].
+            if (p->fileChanged()) p->unload();
+            // C37 (GAP-013): GD08_HITCHLOG=<ms> names the panels whose load took longer.
+            static const int hitchMs = SDL_getenv("GD08_HITCHLOG") ? std::atoi(SDL_getenv("GD08_HITCHLOG")) : 0;
+            const uint64_t t0 = SDL_GetTicksNS();
+            const bool first = !p->loaded;
             if (!p->loaded) p->load();
             else callScript(p, "load");
+            if (hitchMs > 0 && SDL_GetTicksNS() - t0 > uint64_t(hitchMs) * 250'000ull)
+                SDL_Log("hitch: panel %s %s %.1f ms", p->name().c_str(), first ? "load" : "load script", double(SDL_GetTicksNS() - t0) / 1e6);
         }
 }
 
@@ -2024,7 +2035,12 @@ void UiManager::drawPanels(ScreenObj* s, bool outgoing) {
         if (!p->up && !outgoing) continue;
         if (!p->showing) continue;
         if (!hidden.empty() && hidden.find("," + p->name() + ",") != std::string::npos) continue;
+        // C37 (GAP-013): GD08_HITCHLOG=<ms> names the panels slow to draw.
+        static const int hitchMs = SDL_getenv("GD08_HITCHLOG") ? std::atoi(SDL_getenv("GD08_HITCHLOG")) : 0;
+        const uint64_t t0 = hitchMs > 0 ? SDL_GetTicksNS() : 0;
         p->draw();
+        if (hitchMs > 0 && SDL_GetTicksNS() - t0 > uint64_t(hitchMs) * 250'000ull)
+            SDL_Log("hitch: panel %s draw %.1f ms", p->name().c_str(), double(SDL_GetTicksNS() - t0) / 1e6);
     }
 }
 
@@ -2060,6 +2076,65 @@ void UiManager::draw() {
     }
     canvas_.flush();
     if (text_) text_->collect();
+    warmNextScreens();
+}
+
+void UiManager::warmNextScreens() {
+    static const bool legacy = SDL_getenv("GD08_UIWARM_LEGACY") != nullptr;
+    if (legacy || headless_ || !current_ || splash_ >= 0 || !cache_) return;
+    if (warmFor_ != current_) {
+        // The screens the current screen and its panels name anywhere in
+        // their definitions, and their panels' milos not loaded yet.
+        warmFor_ = current_;
+        warmQueue_.clear(), warmAt_ = 0, warmTex_.clear(), warmTexAt_ = 0;
+        std::unordered_set<std::string> seen;
+        std::vector<ScreenObj*> next;
+        std::function<void(const DataNode&, int)> scan = [&](const DataNode& n, int depth) {
+            if (depth > 64) return;
+            if (n.isText() && n.s.size() > 7 && n.s.compare(n.s.size() - 7, 7, "_screen") == 0 && seen.insert(n.s).second)
+                if (ScreenObj* sc = screen(n.s); sc && sc != current_) next.push_back(sc);
+            for (const DataNode& c : n.children) scan(c, depth + 1);
+        };
+        if (current_->typeDef()) scan(*current_->typeDef(), 0);
+        for (PanelObj* p : current_->panels())
+            if (p->typeDef()) scan(*p->typeDef(), 0);
+        // And the screens those name (the title's PRESS START goes through
+        // first_time_autoload_screen, shown for no time, to main_screen).
+        for (size_t i = 0, n = next.size(); i < n; ++i) {
+            if (next[i]->typeDef()) scan(*next[i]->typeDef(), 0);
+            for (PanelObj* p : next[i]->panels())
+                if (p->typeDef()) scan(*p->typeDef(), 0);
+        }
+        std::unordered_set<std::string> queued;
+        for (ScreenObj* sc : next)
+            for (PanelObj* p : sc->panels()) {
+                const std::string path = p->loaded ? p->path : p->staticArkPath();
+                if (path.empty() || path.rfind("world/", 0) == 0 || !data_.exists(path) || !queued.insert(path).second) continue;
+                warmQueue_.push_back(path);
+            }
+        if (const char* l = SDL_getenv("GD08_UILOG"); l && *l && *l != '0' && !warmQueue_.empty())
+            SDL_Log("ui: warming %zu milos of the screens %s names", warmQueue_.size(), current_->name().c_str());
+        return;  // the screen's own first frame drew this frame
+    }
+    // About 6 ms a frame (also while the screen fades out, as the original
+    // loads the next one): one milo read, or textures up to the budget.
+    const uint64_t t0 = SDL_GetTicksNS(), budget = 6'000'000ull;
+    while (SDL_GetTicksNS() - t0 < budget) {
+        if (warmTexAt_ < warmTex_.size()) {
+            cache_->texture(static_cast<const scene::Tex*>(warmTex_[warmTexAt_++]));
+            continue;
+        }
+        if (warmAt_ >= warmQueue_.size()) return;
+        try {
+            scene::Milo& m = library_->load(warmQueue_[warmAt_++]);
+            warmTex_.clear(), warmTexAt_ = 0;
+            m.root().forEach([&](scene::Object& o) {
+                if (const auto* t = o.as<scene::Tex>()) warmTex_.push_back(t);
+            });
+        } catch (const std::exception&) {
+        }
+        return;  // a milo read is the frame's share
+    }
 }
 
 bool UiManager::loadSave(int& result) {

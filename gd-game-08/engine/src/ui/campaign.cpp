@@ -9,6 +9,7 @@
 #include <cstdio>
 #include <set>
 
+#include "data/game_data.h"
 #include "scene/ui_styles.h"
 #include "ui/char_select.h"
 #include "ui/natives.h"
@@ -112,7 +113,8 @@ const Config& config(UiManager& ui) {
     for (const auto& [v, p] : c.store["video"]) c.tableItems[v] = true;
     // guitars.dta's tour rewards (type guitar, require, difficulty).
     try {
-        const DataNode gs = scene::loadPlainDta(ui.data(), "config/gen/guitars.dtb");
+        // C37 (GAP-062): not on a Rock Band 2 disc.
+        const DataNode gs = ui.data().exists("config/gen/guitars.dtb") ? scene::loadPlainDta(ui.data(), "config/gen/guitars.dtb") : DataNode{};
         for (const DataNode& g : gs.children) {
             if (firstText(g).empty()) continue;
             const DataNode* type = g.find("type");

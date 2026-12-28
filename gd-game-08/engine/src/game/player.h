@@ -150,6 +150,15 @@ public:
         const Gem& g = chart_.gems[size_t(gem)];
         return g.players != 0x80 && (index_ < 0 || g.ownedBy(index_));
     }
+    // C37 (GAP-055): the gems the results count (notes_hit_fraction,
+    // percent_hit, "942/942"): the player's own, not a drum fill's freestyle
+    // gems [I: the original's perfect drums run on WGTB reads 942 NOTE
+    // STREAK, 100%, with 253 gems under the fills it showed].
+    int countedGems() const {
+        int n = 0;
+        for (size_t i = 0; i < chart_.gems.size(); ++i) n += owned(int(i)) ? 1 : 0;
+        return n;
+    }
     bool gemHit(int i) const { return hit_[size_t(i)] != 0; }
     int sustainGem() const { return sustainGem_; }
     uint32_t heldFrets() const { return held_; }

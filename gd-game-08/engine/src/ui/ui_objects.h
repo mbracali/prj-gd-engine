@@ -91,6 +91,16 @@ public:
     // shared: RB2's sub-panels draw from their owner's milo (set_loaded_dir_shared)
     std::shared_ptr<gfx::UiView> view;
     std::string path;  // the loaded milo
+    // C37 (GAP-052): the (file ...) as it evaluated at the load; a panel
+    // whose file is an expression (splash.dta first_time_instrument_panel:
+    // first_time_<controller_type>.milo) loads again when it changed.
+    std::string loadedFile;
+    bool fileChanged();
+    // C37 (GAP-013): the milo a (file ...) names, in the archive, as load()
+    // finds it; staticArkPath: the panel's own when its file is not an
+    // expression, '' otherwise (UiManager's warm-up of the next screens).
+    std::string arkPathOf(const std::string& file) const;
+    std::string staticArkPath();
     PanelObj* sharedOwner = nullptr;  // RB2: the panel whose milo this one draws from (set_loaded_dir_shared)
     bool loaded = false, up = false, paused = false, showing = true;
     std::string focus, lastFocus;

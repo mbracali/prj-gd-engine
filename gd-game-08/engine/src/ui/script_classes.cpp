@@ -303,6 +303,12 @@ bool ComponentObj::handleNative(Interp& in, const std::string& msg, std::vector<
             return true;
         }
     }
+    // C37 (GAP-029): RB2's BandHighlight register_focus / unregister_focus
+    // (main.dta main_panel enter / exit): the highlight follows the focus;
+    // the port's view draws it on the UI's focus already
+    // (gfx::UiView::setHighlightFocus, Rb2MainPanel) [I].
+    if ((msg == "register_focus" || msg == "unregister_focus") && v && v->milo())
+        if (const scene::Object* so = v->milo()->root().find(name()); so && so->cls == "BandHighlight") return true;
     // By the object itself when there is one (a player slot's copy shares
     // its name with the other slots' and the panel's own).
     if (msg == "set_showing") {
@@ -716,28 +722,55 @@ std::string PanelObj::fileName() {
     const DataNode* f = handler("file");
     if (!f || f->children.size() < 2) return "";
     const DataNode& v = f->children[1];
-    Value val = v.type == DataNode::Type::Command ? ui.interp().eval(v) : ui.interp().toValue(v);
+    // C37 (GAP-052): with $this the panel ([controller_type]: splash.dta
+    // first_time_instrument_panel's first_time_<type>.milo read its own
+    // property; without $this it read none, the drum page) [I].
+    Interp& in = ui.interp();
+    const Value saved = in.var("this");
+    in.var("this") = Value::obj(this);
+    Value val = v.type == DataNode::Type::Command ? in.eval(v) : in.toValue(v);
+    in.var("this") = saved;
     return val.str();
+}
+
+std::string PanelObj::arkPathOf(const std::string& file) const {
+    std::string path = scene::miloArkPath(scene::resolveMiloRelative("ui/panel.milo", file));
+    // A file is relative to the script that names it: RB's tutorial
+    // panels (tutorial/*.dta) name tutorial/ milos [C data; the port
+    // keeps no script file per node, so tutorial/ is tried next].
+    // patchcreator/patchcreator.dta's panels (patch_panel, patch_help_panel) name patchcreator/ milos [C data].
+    for (const char* dir : {"tutorial/panel.milo", "patchcreator/panel.milo"})
+        if (!ui.data().exists(path))
+            if (const std::string alt = scene::miloArkPath(scene::resolveMiloRelative(dir, file)); ui.data().exists(alt)) path = alt;
+    // Rock Band 2 keeps each screen's scripts and milos in its own ui/<area>/
+    // folder (ui/options/gen/mixer_parent.milo_xbox for ui/options/options_audio.dta's
+    // mixer_panel) [C data]: the milo of that name under ui/, the shallowest first.
+    if (!ui.data().exists(path))
+        if (const std::string alt = uiMiloByName(ui.data(), path); !alt.empty()) path = alt;
+    return path;
+}
+
+std::string PanelObj::staticArkPath() {
+    const DataNode* f = handler("file");
+    if (!f || f->children.size() < 2 || f->children[1].type == DataNode::Type::Command) return {};
+    const std::string file = fileName();
+    return file.empty() ? std::string() : arkPathOf(file);
+}
+
+bool PanelObj::fileChanged() {
+    const DataNode* f = handler("file");
+    if (!loaded || !f || f->children.size() < 2 || f->children[1].type != DataNode::Type::Command) return false;
+    if (path.rfind("world/", 0) == 0) return false;  // the venue: the program's (App::worldLoad)
+    return fileName() != loadedFile;
 }
 
 void PanelObj::load() {
     if (loaded) return;
     loaded = true;
     const std::string file = fileName();
+    loadedFile = file;
     if (!file.empty()) {
-        path = scene::miloArkPath(scene::resolveMiloRelative("ui/panel.milo", file));
-        // A file is relative to the script that names it: RB's tutorial
-        // panels (tutorial/*.dta) name tutorial/ milos [C data; the port
-        // keeps no script file per node, so tutorial/ is tried next].
-        // patchcreator/patchcreator.dta's panels (patch_panel, patch_help_panel) name patchcreator/ milos [C data].
-        for (const char* dir : {"tutorial/panel.milo", "patchcreator/panel.milo"})
-            if (!ui.data().exists(path))
-                if (const std::string alt = scene::miloArkPath(scene::resolveMiloRelative(dir, file)); ui.data().exists(alt)) path = alt;
-        // Rock Band 2 keeps each screen's scripts and milos in its own ui/<area>/
-        // folder (ui/options/gen/mixer_parent.milo_xbox for ui/options/options_audio.dta's
-        // mixer_panel) [C data]: the milo of that name under ui/, the shallowest first.
-        if (!ui.data().exists(path))
-            if (const std::string alt = uiMiloByName(ui.data(), path); !alt.empty()) path = alt;
+        path = arkPathOf(file);
         std::string error;
         if (path.rfind("world/", 0) == 0) {
             // The venue (world_panel): the program's (game/world.h).

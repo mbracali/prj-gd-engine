@@ -187,16 +187,6 @@ void main() {
             if (len > 0.0 && q) c.rgb *= (floor(len * uPoster.x) / uPoster.x) / len;
         }
 #endif
-#if NOISE
-        // The film grain: two layers of the noise map multiplied, then an
-        // overlay blend (2cn below half, 1 - 2(1 - c)(1 - n) above) mixed
-        // in by the intensity (postprocess 0x16).
-        vec3 n0 = texture(sNoise, (uv + uNoisePhase.xy) * uNoiseScale.xy).rgb;
-        vec3 n1 = texture(sNoise, (uv + uNoisePhase.zw) * uNoiseScale.xy * uNoiseScale.z).rgb;
-        vec3 n = n0 * n1;
-        vec3 over = mix(2.0 * c.rgb * n, 1.0 - 2.0 * (1.0 - c.rgb) * (1.0 - n), step(vec3(0.5), c.rgb));
-        c.rgb = mix(c.rgb, over, uNoiseScale.w);
-#endif
 #if HALL
         // The hall of time (section 2.5) [C]: the previous output zoomed in
         // about the centre; "subject" pixels (something drawn into the depth
@@ -218,6 +208,18 @@ void main() {
                 outA = subject ? 1.0 : trail.a;
             }
         }
+#endif
+#if NOISE
+        // C36 (rev 2, traced): after the hall-of-time choice, so trail
+        // pixels get the grain too, then the ColorXfm.
+        // The film grain: two layers of the noise map multiplied, then an
+        // overlay blend (2cn below half, 1 - 2(1 - c)(1 - n) above) mixed
+        // in by the intensity (postprocess 0x16).
+        vec3 n0 = texture(sNoise, (uv + uNoisePhase.xy) * uNoiseScale.xy).rgb;
+        vec3 n1 = texture(sNoise, (uv + uNoisePhase.zw) * uNoiseScale.xy * uNoiseScale.z).rgb;
+        vec3 n = n0 * n1;
+        vec3 over = mix(2.0 * c.rgb * n, 1.0 - 2.0 * (1.0 - c.rgb) * (1.0 - n), step(vec3(0.5), c.rgb));
+        c.rgb = mix(c.rgb, over, uNoiseScale.w);
 #endif
         c.rgb = colorXfm(c.rgb);
 #if TRAILS
@@ -301,17 +303,12 @@ PostProcState postProcState(const scene::PostProc& pp, const std::function<Textu
             levels = levels || q(pp.levels[0][c]) != 0 || q(pp.levels[1][c]) != 255 || q(pp.levels[2][c]) != 0 || q(pp.levels[3][c]) != 255;
         s.xfmOn = pp.hue != 0 || pp.saturation != 0 || pp.lightness != 0 || pp.contrast != 0 || pp.brightness != 0 || levels;
     }
-    // The one exception (section 3 / 7.2, [OPEN]): video_01's
-    // musicvideo1_standard.pp (every one of its shots selects it) stores
-    // saturation -100 / contrast 80, a 4.85x grey gain (every entry 1.616,
-    // bias -1.924) that would turn every frame into a black / white
-    // threshold, but the original shows a normally coloured band (round5
-    // video_01: neutral 86%, near-black 4%, mid-grey 81%): its colour
-    // transform is off until a trace of video_01 settles why. Its levels
-    // are identity, so nothing else changes. GD08_PP_XFM=stored keeps its
-    // stored transform too (test aid).
-    static const char* xm = SDL_getenv("GD08_PP_XFM");
-    if (!(xm && std::string(xm) == "stored") && pp.name.rfind("musicvideo1_standard", 0) == 0) s.xfmOn = false;
+    // C36 (rev 2, section 3): no per-look exception. A venue PropAnim key on
+    // a colour parameter rebuilt the matrix (scene::rebuildColorXfm; video_
+    // 01's [verse] at 0.00 s turns musicvideo1_standard's stored grey gain
+    // 4.85 into identity); the transform stays on then, so the flicker
+    // still scales it (the trace: identity x 0.90 .. 0.98).
+    if (pp.xfmRebuilt) s.xfmOn = true;
     if (!s.xfmOn) s.colorXfm = {1, 0, 0, 0, 1, 0, 0, 0, 1, 0, 0, 0};
     s.flickerIntensity = pp.flickerIntensity;
     s.flickerSecs = pp.flickerSecs;
@@ -810,6 +807,31 @@ void PostFx::end() {
         for (int c = 0; c < 3; ++c) keyed.colorXfm[size_t(r * 3 + c)] *= flicker_;
     lastKey_ = compositeKey(keyed, dof) | (fog ? postkey::Fog : 0), lastDof_ = dof;
     fog_ = {};
+    // Development aid: GD08_PPLOG=1 logs the post constants every 30th world draw.
+    static const bool ppLog = SDL_getenv("GD08_PPLOG") != nullptr;
+    if (ppLog && !ui_ && worldDraws_ % 30 == 1)
+        SDL_Log("pplog key %x xfm r(%.3f %.3f %.3f %.3f) g(%.3f %.3f %.3f %.3f) b(%.3f %.3f %.3f %.3f) flick %.3f poster %g/%g noise %g hall %g %g (%.2f %.2f %.2f) %d mirror %g trail %g/%g fps %g",
+                lastKey_, b.colorXfm[0][0], b.colorXfm[0][1], b.colorXfm[0][2], b.colorXfm[0][3], b.colorXfm[1][0], b.colorXfm[1][1], b.colorXfm[1][2],
+                b.colorXfm[1][3], b.colorXfm[2][0], b.colorXfm[2][1], b.colorXfm[2][2], b.colorXfm[2][3], flicker_, state_.posterLevels, state_.posterMin,
+                state_.noiseIntensity, state_.hallRate, state_.hallMix, state_.hallColor[0], state_.hallColor[1], state_.hallColor[2], int(state_.hallSolid),
+                state_.mirror, state_.trailThreshold, state_.trailDuration, state_.emulateFps);
+    // Development aid: GD08_PPDUMP=<dir> saves the scene buffer (x 4, before
+    // the post pass) every 120th world draw.
+    static const char* ppDump = SDL_getenv("GD08_PPDUMP");
+    if (ppDump && !ui_ && worldDraws_ % 120 == 0) {
+        std::string err;
+        const TargetId tmp = device_.createTarget(TargetDesc{w_, h_, false, TargetFormat::RGBA8}, err);
+        if (tmp) {
+            PostBlock pb{};
+            pb.source[3] = 4.0f, pb.bloom[1] = kUiPlane;
+            quad(tmp, program(Pass::Composite, 0), tex, samp, 9, &pb, sizeof pb);
+            if (SDL_Surface* sf = device_.readTarget(tmp, 0, 0, w_, h_)) {
+                SDL_SaveBMP(sf, (std::string(ppDump) + "/scene_" + std::to_string(worldDraws_) + ".bmp").c_str());
+                SDL_DestroySurface(sf);
+            }
+            device_.destroyTarget(tmp);
+        }
+    }
     const ProgramId p = debug_ ? program(Pass::Debug, postkey::All) : program(Pass::Composite, lastKey_);
     state_ = saved, dof_ = savedDof;
     const bool chain = !ui_ && settings_.any() && !debug_ && !(enhanced_ && enhanced_->failed());

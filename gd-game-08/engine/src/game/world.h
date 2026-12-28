@@ -191,6 +191,10 @@ public:
 
     // Shows / hides a drawable (Draw showing).
     void setShowing(const scene::Object* o, bool on) { pose_.setShowing(o, on); }
+    // C37 (GAP-054): told when a trigger's show / hide list sets an object's
+    // showing (the camera director then no longer puts it back as the shot
+    // ends: start_visibility.trig's hidden intro cards stay hidden).
+    std::function<void(const scene::Object*)> onTriggerShowing;
 
     // The lighting preset state applied as plain state (render reads it):
     // keyframe `k` of `p` on its spotlights, environs and lights.

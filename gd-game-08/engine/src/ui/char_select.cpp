@@ -11,6 +11,7 @@
 #include <cstdio>
 #include <functional>
 
+#include "data/game_data.h"
 #include "char/char_driver.h"
 #include "char/char_objects.h"
 #include "char/character.h"
@@ -35,6 +36,8 @@ std::string strArg(const std::vector<Value>& a, size_t i) { return i < a.size() 
 constexpr int kTrackBass = 0;  // config/macros.dta kTrackBass (0), kTrackGuitar (2)
 
 DataNode loadDta(UiManager& ui, const char* path) {
+    // C37 (GAP-062): Rock Band 2 has no GH2 gh2.dtb / guitars.dtb: not asked for.
+    if (!ui.data().exists(path)) return {};
     try {
         return scene::loadPlainDta(ui.data(), path);
     } catch (const std::exception& e) {

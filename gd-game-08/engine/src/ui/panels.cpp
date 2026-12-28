@@ -196,6 +196,26 @@ public:
     // the gap, from the reference: 13 px]. GD08_HBCENTRE_LEGACY=1: the
     // shared place.
     void draw() override {
+        // C37 (GAP-056): the slots with a second token show it in turn, every
+        // switch_frames (meta.dta helpbar: 240, 60 a second) [C data; I: the
+        // original's song list footer reads NEXT CATEGORY / CHOOSE SONG, then
+        // HOLD FOR CATEGORY MENU / HOLD TO MAKE A SETLIST, ~4.2 s each with
+        // its fade; the port cuts]. GD08_HBALT_LEGACY=1: the first only.
+        static const bool altLegacy = SDL_getenv("GD08_HBALT_LEGACY") != nullptr;
+        if (rb2_ && view && !alts_.empty() && !altLegacy) {
+            const DataNode* sf = typeDef() ? typeDef()->find("switch_frames") : nullptr;
+            const double frames = sf && sf->children.size() > 1 ? std::max(1.0, double(sf->floatAt(1))) : 240.0;
+            const bool alt = (long long)(double(SDL_GetTicksNS() - altStartNs_) / 1e9 * 60.0 / frames) % 2 == 1;
+            if (alt != altShown_) {
+                altShown_ = alt;
+                for (const auto& [slot, token] : config_) {
+                    auto a = alts_.find(slot);
+                    if (a == alts_.end()) continue;
+                    const std::string label = view->find(slot + "_text.lbl") ? slot + "_text.lbl" : slot + ".lbl";
+                    view->setText(label, ui.localize(alt ? a->second : token));
+                }
+            }
+        }
         static const bool legacy = SDL_getenv("GD08_HBCENTRE_LEGACY") != nullptr;
         if (rb2_ && view && !legacy)
             for (const auto& [slot, token] : config_) {
@@ -222,7 +242,10 @@ public:
     bool hasSlots() const { return !config_.empty(); }
     const std::vector<std::pair<std::string, std::string>>& config() const { return config_; }
     void setConfig(const Value& v) {
+        const auto oldConfig = config_;
+        const auto oldAlts = alts_;
         config_.clear();
+        alts_.clear();
         if (v.type == Value::Type::Array && v.array)
             for (const Value& item : *v.array) {
                 // An entry may be code too ({if_else {...} (confirm a b) (confirm a)}).
@@ -232,8 +255,18 @@ public:
                 // The token may be code (song_select.dta: (cancel {if_else
                 // {is_leader_local} helpbar_back ...})); '' leaves the slot out.
                 const std::string token = ui.interp().evalValue((*e.array)[1]).str();
-                if (!token.empty() && std::find(std::begin(kSlots), std::end(kSlots), slot) != std::end(kSlots)) config_.push_back({slot, token});
+                if (!token.empty() && std::find(std::begin(kSlots), std::end(kSlots), slot) != std::end(kSlots)) {
+                    config_.push_back({slot, token});
+                    // C37 (GAP-056): a second token (song_select.dta (option
+                    // helpbar_next_heading helpbar_next_heading_hold), (confirm
+                    // leader_hb_choosesong helpbar_start_setlist_hold)) the slot
+                    // alternates with.
+                    if (e.array->size() >= 3)
+                        if (const std::string alt = ui.interp().evalValue((*e.array)[2]).str(); !alt.empty() && alt != "0") alts_[slot] = alt;
+                }
             }
+        // The same config again (update_helpbar on every move) keeps the turn's clock.
+        if (config_ != oldConfig || alts_ != oldAlts || altStartNs_ == 0) altStartNs_ = SDL_GetTicksNS();
         if (SDL_getenv("GD08_UILOG")) {
             std::string t;
             for (const auto& [slot, token] : config_) t += (t.empty() ? "" : ",") + slot + "=" + ui.localize(token);
@@ -300,6 +333,9 @@ private:
     bool rb2_ = false, posed_ = false;
     static constexpr float kHeightFrame = 100, kIconGap = 1.05f, kCentreIconGap = 0.25f;
     std::vector<std::pair<std::string, std::string>> config_;
+    std::map<std::string, std::string> alts_;  // C37 (GAP-056): slot -> its second token
+    bool altShown_ = false;
+    uint64_t altStartNs_ = 0;
     void applyConfig() {
         if (!view || !rb2_) return;
         if (!posed_) {
@@ -363,6 +399,7 @@ private:
         const char* hf = SDL_getenv("GD08_HB_HEIGHT");
         for (const char* a : {"helpbar_height.tnm", "left_height.tnm", "right_height.tnm", "center_height.tnm"})
             view->setFrame(a, hf ? float(std::atof(hf)) : twoRows ? 200.0f : kHeightFrame);
+        altShown_ = false;
         for (const auto& [slot, token] : config_) {
             view->setShowing(slot + ".grp", true);
             const std::string label = view->find(slot + "_text.lbl") ? slot + "_text.lbl" : slot + ".lbl";

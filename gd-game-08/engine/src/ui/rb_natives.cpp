@@ -620,6 +620,21 @@ void installRbNatives(UiManager& ui, Interp& in, std::vector<std::unique_ptr<Scr
             return Value::integer(0);
         });
     }
+    // C37 (GAP-029): RB2's store net cache (ui.dta {net_cache_mgr init ...},
+    // meta_loading.dta {net_cache_mgr is_unloaded}, main_dialogs.dta
+    // search_for_cache / choose_cache): the port has no online store, so no
+    // cache is ever loaded; the first boot's cache dialogs are the save
+    // screen's (ui/panels.cpp) [I].
+    {
+        RbHost* netCache = add(std::make_unique<RbHost>(ui, "net_cache_mgr"));
+        netCache->on("is_unloaded", [](std::vector<Value>&) { return Value::integer(1); });
+        netCache->on("is_loaded", [](std::vector<Value>&) { return Value::integer(0); });
+        netCache->quiet({"init", "search_for_cache", "choose_cache", "unload", "load"});
+    }
+    // C37 (GAP-029): Battle of the Bands challenges (tour.dta /
+    // matchmaking.dta poll {botb_challenge_loader check_load}): online
+    // only, nothing to load on PC [I].
+    add(std::make_unique<RbHost>(ui, "botb_challenge_loader"))->quiet({"check_load", "load", "unload"});
     RbHost* platform = add(std::make_unique<RbHost>(ui, "platform_mgr"));
     // Signed in: every local player has the port's profile (rb_profile.json,
     // ui/rb_meta.cpp), never a guest; the Xbox save screens stay skipped
@@ -665,6 +680,10 @@ void installRbNatives(UiManager& ui, Interp& in, std::vector<std::unique_ptr<Scr
         ns->quiet({"enable", "disable", "send_net_focus"});
     }
     RbHost* profiles = add(std::make_unique<RbHost>(ui, "profile_mgr"));
+    // C37 (GAP-029): endgame_helpers.dta submit_achievements ({profile_mgr
+    // get_save_data $user}): no Xbox save data, so no achievement is
+    // submitted (the port has none) [I].
+    profiles->on("get_save_data", [](std::vector<Value>&) { return Value::integer(0); });
     // The profiles' save data: RB's saves are M7 (GD08-009; DECISIONS D4).
     profiles->on("get_save_data_from_player", no);
     // C26: Rock Band 2's band ownership (ui/tour/tour_band_sel.dta): a band

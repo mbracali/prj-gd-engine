@@ -669,7 +669,12 @@ void VenueView::drawObject(gfx::MaterialRenderer& mr, const scene::Object* o, co
         particleRenderer_->draw(mr, cache_, s, camera_, base ? gfx::toMat4(*base) : Mat4::identity(), &pose);
         systemDrawn_[it->second] += s.count();
     } else if (auto* sm = o->as<scene::ScreenMask>()) {
-        if (!postListed_.count(o)) drawScreenMask(mr, *sm);
+        // C36 (rev 2, section 4, traced): a shot's postproc_overrides are
+        // drawn in the world too (overlay01 the first scene draw, the film
+        // grain the last but one), and again over the post output
+        // (drawPostOverrides). GD08_POSTLIST_LEGACY=1: only after the post.
+        static const bool postLegacy = SDL_getenv("GD08_POSTLIST_LEGACY") != nullptr;
+        if (!postLegacy || !postListed_.count(o)) drawScreenMask(mr, *sm);
     } else if (auto* l = o->as<scene::BandLabel>()) {
         // The intro's name cards (intro_<part>.grp: name / gamertag / track
         // icon labels and their shadows) in their group's Environ.
@@ -705,22 +710,23 @@ void VenueView::drawScreenMask(gfx::MaterialRenderer& mr, const scene::ScreenMas
         if (++n % 60 == 0) {
             const scene::Mat* lm = sm.dir && !sm.mat.empty() ? sm.dir->resolve<scene::Mat>(sm.mat) : nullptr;
             const gfx::Material mm = lm ? cache_.material(*lm, &world_.pose()) : gfx::Material{};
-            SDL_Log("mask draw %s colour %.2f %.2f %.2f %.2f mat colour %.2f %.2f %.2f a %.2f blend %d", sm.name.c_str(), double(sm.color[0]),
+            SDL_Log("mask draw %s colour %.2f %.2f %.2f %.2f mat colour %.2f %.2f %.2f a %.2f blend %d intensify %d hdr %d", sm.name.c_str(), double(sm.color[0]),
                     double(sm.color[1]), double(sm.color[2]), double(sm.color[3]), double(mm.color[0]), double(mm.color[1]), double(mm.color[2]),
-                    double(mm.alpha), int(mm.blend));
+                    double(mm.alpha), int(mm.blend), int(mm.intensify), int(hdr_));
         }
     }
     if (sm.color[3] <= 0.001f) return;
-    // video_02's transitions_fake.mask (showing in the file, a flat 0.8 green
-    // added over the whole picture, no anim or trigger turns it off) is the
-    // editor's stand-in for transitions_real.mask, which transitions.anim
-    // shows with the transition movie [I: not drawn in a song; drawn, every
-    // frame of the song turned lime, the captures have none].
-    if (sm.name.size() > 10 && sm.name.compare(sm.name.size() - 10, 10, "_fake.mask") == 0) return;
+    // video_02's transitions_fake.mask (showing in the file, transitions_
+    // fake.mat (0, 1, 0, 0.8), blend 4) is drawn last in the scene, +0.8
+    // green on every pixel before the post [C rev 2, traced: section 4 / 5;
+    // the posterize and the post vignette make the flat colours of it].
+    // GD08_FAKE_MASK_LEGACY=1: not drawn (C34).
+    static const bool fakeLegacy = SDL_getenv("GD08_FAKE_MASK_LEGACY") != nullptr;
+    if (fakeLegacy && sm.name.size() > 10 && sm.name.compare(sm.name.size() - 10, 10, "_fake.mask") == 0) return;
     const scene::Mat* mat = sm.dir && !sm.mat.empty() ? sm.dir->resolve<scene::Mat>(sm.mat) : nullptr;
     gfx::Material m;
     if (mat) m = cache_.material(*mat, &world_.pose());
-    else m.blend = sm.color[3] < 1 ? gfx::MatBlend::SrcAlpha : gfx::MatBlend::Src;
+    else m.blend = gfx::MatBlend::SrcAlpha;  // mat-less: a flat vertex-coloured fill, normal alpha blend [C rev 2, traced]
     // A mat's alpha only matters to the blends that use it: video_04's
     // overlay01_subtract.mat stores alpha 0 and still subtracts (0 0.1 0.52)
     // x its texture (the original's corners: blue 33 under the red
@@ -732,7 +738,20 @@ void VenueView::drawScreenMask(gfx::MaterialRenderer& mr, const scene::ScreenMas
     m.useEnviron = false;
     m.texGen = gfx::TexGen::None;
     // The mask's colour times its mat's, as the quad's vertex colour (prelit).
-    const float col[4] = {sm.color[0] * m.color[0], sm.color[1] * m.color[1], sm.color[2] * m.color[2], sm.color[3] * (alphaBlend ? m.alpha : 1.0f)};
+    float col[4] = {sm.color[0] * m.color[0], sm.color[1] * m.color[1], sm.color[2] * m.color[2], sm.color[3] * (alphaBlend ? m.alpha : 1.0f)};
+    // C36: a multiply mask is dst x src on the GPU (section 4's traced
+    // blend); an intensify mat doubles its colour in the shader only, the
+    // source clamped at 1 [I: video_04's overlay.mat (0.93, 0.38, 0.38),
+    // intensify, over the white trail: the original's (254, 157, 139) at the
+    // top centre, (254, 125, 90) mid right, (251, 93, 39) in the corners =
+    // min(1, 2 x colour x whiteroom_screenrec); the 2x blend on top of the
+    // shader's 2x left it white]. Done here as a doubled vertex colour with
+    // the plain multiply blend. GD08_MASK_INTENSIFY_LEGACY=1: as before.
+    static const bool intensifyLegacy = SDL_getenv("GD08_MASK_INTENSIFY_LEGACY") != nullptr;
+    if (!intensifyLegacy && m.blend == gfx::MatBlend::Multiply && m.intensify) {
+        for (int c = 0; c < 3; ++c) col[c] *= 2;
+        m.intensify = false;
+    }
     m.prelit = true;
     m.color[0] = m.color[1] = m.color[2] = 1, m.alpha = 1;
     // Camera space (Rnd axes: x right, y forward, z up), just past the near plane.
@@ -792,6 +811,14 @@ void VenueView::drawMesh(gfx::MaterialRenderer& mr, const scene::Mesh& m, const 
     const scene::Mat* mat = m.dir->resolve<scene::Mat>(m.mat);
     if (!mat) {
         if (!m.mat.empty()) gfx::shaderaudit::note("venue mesh without its material", m.name + " (" + m.mat + ")");  // none named: the data's
+        // Development aid (C36): GD08_MATLESS_LOG=1 logs the mat-less meshes
+        // drawn (every 300th); GD08_MATLESS_SKIP=1 leaves them out.
+        static const bool mlLog = SDL_getenv("GD08_MATLESS_LOG") != nullptr, mlSkip = SDL_getenv("GD08_MATLESS_SKIP") != nullptr;
+        if (mlLog) {
+            static uint64_t n = 0;
+            if (++n % 300 == 1) SDL_Log("matless mesh %s (%zu faces)", m.name.c_str(), geom->faces.size());
+        }
+        if (mlSkip) return;
         mr.draw(g, bones, gfx::Material{}, ctx);
         ++meshes_;
         return;

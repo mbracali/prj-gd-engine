@@ -287,7 +287,17 @@ public:
     // The raw tail as stored (dumps): the 7 floats and the byte.
     std::array<float, 7> rev20Tail{};
     bool rev20Flag = false;
+    // Set when a property write (a venue PropAnim key on hue, saturation,
+    // lightness, contrast, brightness or a levels colour) rebuilt colorXfm
+    // from the parameters (rebuildColorXfm); the transform then stays on.
+    bool xfmRebuilt = false;
 };
+
+// RndPostProc's ColorXfm rebuild on a property set (docs/spec/
+// gd08_postproc_fx.md section 3, rev 2) [C]: identity, then hue,
+// saturation, lightness, contrast, brightness and the levels, into
+// colorXfm (rows per output channel, then the 3 offsets); sets xfmRebuilt.
+void rebuildColorXfm(PostProc& p);
 
 // RndFlare v4 (Load @ 0x8220ddb8): a lens flare sprite.
 class Flare : public Object {

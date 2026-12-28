@@ -2,6 +2,7 @@
 // Guitar Dream Engine, https://github.com/mbracali/prj-gd-engine. See LICENSE and LICENSE-ADDITIONAL-TERMS.md.
 #include "scene/world_objects.h"
 
+#include <cmath>
 #include <cstring>
 #include <functional>
 #include <map>
@@ -629,6 +630,79 @@ void readPostProc(Rd& r, PostProc& p) {
     }
     p.distortionScale = r.f();
 }
+
+// The ColorXfm rebuild (docs/spec/gd08_postproc_fx.md section 3) [C]: the
+// steps as affine maps v' = A v + t on column vectors (per output channel),
+// composed in order. The stored matrices on the disc match it
+// (musicvideo1_standard: saturation -100, contrast 80 -> every entry 1.616,
+// offset -1.924; contrast 25 -> 1.3299 / -0.1649).
+}  // namespace
+
+void rebuildColorXfm(PostProc& p) {
+    using M3 = std::array<float, 9>;
+    M3 A{1, 0, 0, 0, 1, 0, 0, 0, 1};
+    std::array<float, 3> t{0, 0, 0};
+    auto apply = [&](const M3& S, const std::array<float, 3>& ts) {
+        M3 n{};
+        std::array<float, 3> nt{};
+        for (int r = 0; r < 3; ++r) {
+            for (int c = 0; c < 3; ++c)
+                for (int k = 0; k < 3; ++k) n[size_t(r * 3 + c)] += S[size_t(r * 3 + k)] * A[size_t(k * 3 + c)];
+            nt[size_t(r)] = ts[size_t(r)];
+            for (int k = 0; k < 3; ++k) nt[size_t(r)] += S[size_t(r * 3 + k)] * t[size_t(k)];
+        }
+        A = n, t = nt;
+    };
+    auto diag = [&](float g, float o) { apply(M3{g, 0, 0, 0, g, 0, 0, 0, g}, {o, o, o}); };
+    // 1. Hue (degrees): cyclic channel mixing, built in 120-degree segments
+    // with the cosine / sine of (h / 120 x 90 degrees) [I: the shape; hue
+    // is 0 on every venue PostProc a PropAnim keys].
+    if (p.hue != 0) {
+        float h = std::fmod(p.hue, 360.0f);
+        if (h < 0) h += 360.0f;
+        while (h >= 120.0f) {
+            apply(M3{0, 0, 1, 1, 0, 0, 0, 1, 0}, {0, 0, 0});  // r <- b, g <- r, b <- g
+            h -= 120.0f;
+        }
+        const float a = h / 120.0f * 1.57079633f, c = std::cos(a), s = std::sin(a);
+        apply(M3{c, 0, s, s, c, 0, 0, s, c}, {0, 0, 0});
+    }
+    // 2. Saturation.
+    if (p.saturation != 0) {
+        const float s = p.saturation / 100.0f, k = s <= 0 ? 1 + 2.0f / 3.0f * s : 1 + s, o = (1 - k) / 2;
+        apply(M3{k, o, o, o, k, o, o, o, k}, {0, 0, 0});
+    }
+    // 3. Lightness.
+    if (p.lightness != 0) {
+        const float l = p.lightness / 100.0f;
+        if (l < 0) diag(1 + l, 0);
+        else diag(1 - l, l);
+    }
+    // 4. Contrast.
+    if (p.contrast != 0) {
+        const float c = p.contrast / 100.0f, g = c <= 0 ? 1 + 0.99213f * c : 1 / (1 - 0.9921875f * c);
+        diag(g, (1 - g) / 2);
+    }
+    // 5. Brightness.
+    if (p.brightness != 0) diag(1, p.brightness / 200.0f);
+    // 6. Levels, per channel.
+    {
+        M3 S{};
+        std::array<float, 3> ts{};
+        for (size_t c = 0; c < 3; ++c) {
+            const float in = p.levels[1][c] - p.levels[0][c];
+            const float g = in != 0 ? (p.levels[3][c] - p.levels[2][c]) / in : 0.0f;
+            S[c * 3 + c] = g;
+            ts[c] = p.levels[2][c] - p.levels[0][c] * g;
+        }
+        apply(S, ts);
+    }
+    for (size_t i = 0; i < 9; ++i) p.colorXfm[i] = A[i];
+    for (size_t i = 0; i < 3; ++i) p.colorXfm[9 + i] = t[i];
+    p.xfmRebuilt = true;
+}
+
+namespace {
 
 void readFlare(Rd& r, Flare& f) {
     checkVersion(f.version, "Flare", 4);

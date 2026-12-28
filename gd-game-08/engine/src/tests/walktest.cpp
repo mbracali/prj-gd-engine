@@ -644,6 +644,55 @@ WalkDriver::WalkDriver(const std::string& scenario) : scenario_(scenario) {
         for (int i = 0; i < 20; ++i) press(kDown), wait(150);
         wait(1200);
         check("songlist_text:down29");
+    } else if (scenario == "c37_helpbar_alt") {
+        // C37 (GAP-056): the song list's footer turns between NEXT CATEGORY /
+        // CHOOSE SONG and HOLD FOR CATEGORY MENU / HOLD TO MAKE A SETLIST
+        // every switch_frames (240, 4 s); GD08_HBALT_LEGACY=1 fails.
+        at("splash_screen", 30000);
+        wait(1500);
+        press(kX);
+        at("main_screen");
+        wait(1500);
+        press(kX);  // QUICKPLAY
+        at("main_quickplay_screen");
+        wait(800);
+        press(kX);  // SOLO
+        at("song_select_screen");
+        wait(1500);
+        check("rb_drew:Next Category");
+        check("tshot:hb_alt_0");
+        wait(3000);
+        check("rb_drew:Hold For Category Menu|Hold To Make A Setlist");
+        check("tshot:hb_alt_1");
+        wait(3800);
+        check("rb_drew:Next Category");
+        check("tshot:hb_alt_2");
+    } else if (scenario == "c37_doves") {
+        // C37 (GAP-020): the part select's doves (seldiff_border.milo) from
+        // the screen's first frame: a shot every 500 ms for 8 s, the GUITAR
+        // press at 5.5 s (GD08_WALK_SHOTS: title_doves_NNNN.bmp).
+        at("splash_screen", 30000);
+        check("unlock_all_songs");
+        press(kX);
+        at("main_screen");
+        wait(600);
+        press(kX);  // QUICKPLAY
+        at("main_quickplay_screen");
+        wait(600);
+        press(kX);  // SOLO
+        at("song_select_screen");
+        wait(1000);
+        for (int i = 0; i < 3; ++i) press(kDown), wait(300);
+        wait(200);
+        press(kX);
+        at("qp_seldiff_screen");
+        for (int t = 500; t <= 9000; t += 500) {
+            wait(500);
+            char n[48];
+            std::snprintf(n, sizeof n, "tshot:doves_%04d", t);
+            check(n);
+            if (t == 5500) press(kX);  // GUITAR
+        }
     } else if (scenario == "rb_songlist_highlight") {
         // GD08-073, owner (G06 6): "the song list's yellow selector
         // highlights more than one song". At every step down the list

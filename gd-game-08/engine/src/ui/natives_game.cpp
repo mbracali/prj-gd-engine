@@ -197,6 +197,11 @@ public:
         // {{{tour band} get_owner} is_band_name_unique <name>}): the port's
         // profile has no other band of that name [I] (C26).
         if (msg == "is_band_name_unique" || msg == "is_char_name_unique") return r = Value::integer(1), true;
+        // C37 (GAP-029): tour / shop / endgame achievements ({$user
+        // can_get_achievements} before {achievements submit ...}): the port's
+        // signed-in profile may [I: the submit is a stub].
+        if (msg == "can_get_achievements") return r = Value::integer(1), true;
+        if (msg == "get_user_num") return r = Value::integer(i_), true;  // C37: the local user's number, the player's
         if (msg == "set_char_name_dirty") return r = Value::integer(0), true;
         // A local user's net UI state is the screens' (net_sync set_ui_state:
         // meta_loading.dta check_waiting waits for kNetUI_PreAutoSave) [I] (C26).
@@ -616,6 +621,9 @@ public:
         if (msg == "get_venue") return r = Value::symbol(s.venue), true;
         if (msg == "set_venue") return s.venue = argStr(0), true;
         if (msg == "get_player_config" || msg == "get_participant_config") return r = Value::obj(configs_[size_t(std::clamp(intArg(args, 0), 0, 3))].get()), true;
+        // C37 (GAP-029): lose.dta / complete.dta / tour.dta retry ({game
+        // send_restart_game_net_msg} before {game_restart}): no remote players [I].
+        if (msg == "send_restart_game_net_msg") return true;
         if (msg == "set_player_slot_num" || msg == "get_player_num_from_slot_num" || msg == "get_slot_num_from_player_num" ||
             msg == "get_instrument_from_controller" || msg == "get_controller_type_from_controller")
             return r = in.send("gamecfg", msg, args), true;
@@ -991,6 +999,19 @@ private:
         const Player* p = ui_.host().gamePlayer(index);
         r = Value::integer(0);
         const int gems = ui_.host().gameCounter(index, "gems");
+        // C37 (GAP-029): game.dta game_lost / game_outro ({$p on_game_lost},
+        // {$p disable_controller}: the port's input stops with the song),
+        // endgame_helpers.dta send_player_stats (no remote players), and
+        // complete_song's {main_performer accumulated_score} / total_stars /
+        // {{main_performer} band} longest_streak: the score, the stars and
+        // the band's results [I: no bonus kept apart from the score].
+        if (msg == "on_game_lost" || msg == "disable_controller" || msg == "send_remote_stats") return true;
+        if (msg == "accumulated_score") return handleNative(ui_.interp(), "score", args, r);
+        if (msg == "total_stars") return handleNative(ui_.interp(), "num_stars", args, r);
+        if (msg == "band") {
+            ScriptObject* b = ui_.interp().findObject("band");
+            return r = Value::obj(b ? b : this), true;
+        }
         // RB's endgame (ui/endgame.dta): asked after the song closed, from the kept result.
         if (!p) {
             const UiHost::SongResult res = ui_.host().lastResult(index);
@@ -1352,6 +1373,9 @@ public:
         if (msg == "set_volume") return ui_.host().setMusicVolume(args.empty() ? 0.0f : args[0].number(), 0), true;
         if (msg == "update_practice_speed" || msg == "jump" || msg == "set_shuttle") return true;
         if (msg == "set_realtime") return true;  // RB: the beat clock follows real time after the song [I]
+        // C37 (GAP-029): game.dta's restart ({beatmatch reset_audio}): the
+        // port's restart reloads the song and its audio [I].
+        if (msg == "reset_audio") return true;
         // RB: the performer whose score the solo modes keep (endgame.dta) [I: player 0 for one player].
         if (msg == "is_active_player") return r = Value::integer(intArg(args, 0) == 0 ? 1 : 0), true;  // one local player [I]
         if (msg == "main_performer") return r = Value::obj(ui_.interp().findObject("player0")), true;

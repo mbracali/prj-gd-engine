@@ -301,7 +301,15 @@ public:
             return true;
         }
         if (msg == "get_setlist_mode") return r = Value::integer(setlist().mode ? 1 : 0), true;
-        if (msg == "are_headers_selectable") return true;
+        // C37 (GAP-056): quick play's headers are selectable (a held confirm
+        // starts a setlist): song_select.dta update_helpbar then gives CHOOSE
+        // SONG its HOLD TO MAKE A SETLIST turn, as the original's footer
+        // shows; not on tour's song list [I: the tour's not compared]. The
+        // held confirm itself is not timed by the port.
+        if (msg == "are_headers_selectable") {
+            const std::string mode = in.send("gamemode", "get", {Value::symbol("song_select_mode")}, false).str();
+            return r = Value::integer(mode == "song_select_tour" ? 0 : 1), true;
+        }
         if (msg == "set_setlist_mode") {
             const bool on = !args.empty() && args[0].truthy();
             if (on != setlist().mode) {

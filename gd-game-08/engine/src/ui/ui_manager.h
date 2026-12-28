@@ -309,6 +309,18 @@ private:
     // starts (its flash movie): 0 none, else how many panels draw.
     int fxWarmStage_ = 0;
     double fxFadedSinceMs_ = -1;
+    // C37 (GAP-013): while a screen rests, the milos of the screens its
+    // scripts name (goto_screen song_select_screen ...) are read and their
+    // textures sent to the GPU a few a frame, so the next screen's first
+    // frame does not do it all at once (the 300-450 ms frames entering the
+    // main menu and the song list were ~95 texture uploads each).
+    // GD08_UIWARM_LEGACY=1: not warmed.
+    void warmNextScreens();
+    const ScreenObj* warmFor_ = nullptr;
+    std::vector<std::string> warmQueue_;
+    size_t warmAt_ = 0;
+    std::vector<const void*> warmTex_;
+    size_t warmTexAt_ = 0;
     void routeButton(int button, int player);
     void enterPanel(PanelObj* p);
     void exitPanel(PanelObj* p);

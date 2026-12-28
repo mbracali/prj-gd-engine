@@ -104,7 +104,8 @@ SongBand songBand(const GameData& data, const std::string& id) {
 std::vector<std::string> defaultBand(const GameData& data) {
     std::vector<std::string> v;
     try {
-        DataNode root = parseDtb(data.read("config/gen/gh2.dtb"));
+        // C37 (GAP-062): a Rock Band 2 disc has no gh2.dtb: not asked for.
+        DataNode root = data.exists("config/gen/gh2.dtb") ? parseDtb(data.read("config/gen/gh2.dtb")) : DataNode{};
         if (const DataNode* b = root.find("default_band"))
             for (size_t k = 1; k < b->children.size(); ++k)
                 if (b->children[k].isText()) v.push_back(b->children[k].s);
@@ -119,7 +120,7 @@ std::vector<std::string> defaultBand(const GameData& data) {
 // (change_guitar 0x822B6250 / 0x822B21D0; the mat on guitar.mesh 0x822B2148).
 std::pair<std::string, std::string> guitarOutfit(const GameData& data, const std::string& guitar, const std::string& skin) {
     try {
-        DataNode root = parseDtb(data.read("config/gen/guitars.dtb"));
+        DataNode root = data.exists("config/gen/guitars.dtb") ? parseDtb(data.read("config/gen/guitars.dtb")) : DataNode{};  // C37 (GAP-062)
         for (const DataNode& g : root.children) {
             if (!g.isList() || g.children.empty() || !g.children[0].isText() || g.children[0].s != guitar) continue;
             const DataNode* skins = g.find("skins");
