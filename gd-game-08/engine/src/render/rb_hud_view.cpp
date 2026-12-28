@@ -1,6 +1,8 @@
 // SPDX-License-Identifier: LicenseRef-GDE-PolyForm-NC-1.0.0-plus-terms
 // Guitar Dream Engine, https://github.com/mbracali/prj-gd-engine. See LICENSE and LICENSE-ADDITIONAL-TERMS.md.
 #include "render/rb_hud_view.h"
+
+#include "data/midi.h"
 #include "render/rb_prop_anim.h"
 #include "render/rb_track_view.h"
 
@@ -420,6 +422,7 @@ void RbHudView::reset(float introAtMs, const TempoMap* tempo) {
     bandMultShown_ = 0;
     wonSeen_ = lostSeen_ = codaSeen_ = false;
     unisonSeen_ = -1, unisonResultSeen_ = 0;  // card C48
+    unisonPendingId_ = -1, unisonDueMs_ = unisonResultDueMs_ = -1e30f;  // card C49
     excitementSeen_ = -1, starsSeen_ = -1;
     config_.clear();
     // The panel's reset: reset_all.trig, then each element's (track_paneldir.dta
@@ -491,6 +494,9 @@ void RbHudView::trigger(const scene::EventTrigger& t, float nowMs) {
         // The entry's rate (GD08-070): be_ready.trig's be_color_pulse.anim
         // loops 0..1 at k1_fpb, one pulse a beat; at 30 a second it pulsed
         // 30 times a second and the Overdrive meter flickered.
+        if (log)
+            SDL_Log("RB HUD:   anim %s %.1f..%.1f type %d scale %.2f delay %.2f rate %d period %.2f", a.anim.c_str(), double(from), double(to), type, double(scale), double(a.delay),
+                    int(a.rate), double(a.period));
         animate(anim, from, to, type, scale, nowMs + std::max(0.0f, a.delay) * 1000.0f, a.period > 0 || gfx::highwayLegacy() ? gfx::k30Fps : int(a.rate));
     }
     for (const auto& s : t.shows)
@@ -1073,7 +1079,12 @@ void RbHudView::drive(const State& s, float nowMs) {
     // game_won / game_lost / coda (bre_start.trig) [C data].
     if (s.won && !wonSeen_) trigger(&panel_->root(), "game_won.trig", nowMs), wonSeen_ = true;
     if (s.lost && !lostSeen_) trigger(&panel_->root(), "game_lost.trig", nowMs), lostSeen_ = true;
-    if (s.coda && !codaSeen_) trigger(&panel_->root(), "bre_start.trig", nowMs), codaSeen_ = true;
+    if (s.coda && !codaSeen_) {
+        // Card C49: the coda's banner at the element's own place (a Unison
+        // bonus before it moved the directory).
+        if (const scene::Object* el = panelObj("ending_bonus")) pose_.resetLocal(el);
+        trigger(&panel_->root(), "bre_start.trig", nowMs), codaSeen_ = true;
+    }
     if (s.coda) setText("ending_bonus", "score.txt", fmtScore(s.codaScore));
     // Card C48: the Unison bonus. EndingBonusDir's unison_start.trig at the
     // unison phrase's start (intro.tnm; ending_bonus.grp, unison-phrase.lbl
@@ -1087,8 +1098,21 @@ void RbHudView::drive(const State& s, float nowMs) {
     // others hide. GD08_UNISON_LEGACY=1: none.
     if (static const bool legacy = SDL_getenv("GD08_UNISON_LEGACY") != nullptr; !legacy && !s.coda)
         if (scene::Directory* eb = subdir("ending_bonus")) {
-            if (s.unisonId >= 0 && s.unisonId != unisonSeen_) {
-                unisonSeen_ = s.unisonId, unisonResultSeen_ = 0;
+            // Card C49: the original's banner comes in one beat after the
+            // unison phrase's first gem and succeeds one beat after the last
+            // player's capture (b4: intro.tnm from song ~32.65 against the
+            // first gem at 32.26, the icons white at ~34.1 against the
+            // capture at 33.70; WGTB's beat 0.397 s) [I: the measured delay
+            // read as a beat]. GD08_UNISON_NODELAY=1: at once, as C48.
+            static const bool noDelay = SDL_getenv("GD08_UNISON_NODELAY") != nullptr;
+            auto beatMs = [&](float at) {
+                if (noDelay || !tempo_) return 0.0f;
+                return float(tempo_->tickToMs(tempo_->msToTick(at) + tempo_->division()) - double(at));
+            };
+            if (s.unisonId >= 0 && s.unisonId != unisonSeen_ && s.unisonId != unisonPendingId_)
+                unisonPendingId_ = s.unisonId, unisonDueMs_ = nowMs + beatMs(nowMs);
+            if (s.unisonId >= 0 && s.unisonId != unisonSeen_ && nowMs >= unisonDueMs_) {
+                unisonSeen_ = s.unisonId, unisonResultSeen_ = 0, unisonResultDueMs_ = -1e30f;
                 // Not reset.trig: its delayed hides (ending_bonus.grp) would
                 // land after unison_start's shows.
                 for (const char* part : {"guitar", "bass", "drum", "vocals"}) {
@@ -1126,6 +1150,7 @@ void RbHudView::drive(const State& s, float nowMs) {
                     float cx = 0;
                     for (auto& [o, p] : unisonIconX_) cx += p[0];
                     cx /= float(unisonIconX_.size());
+                    cx += kUnisonIconDx;
                     const float y = unisonIconX_.begin()->second[1], z = unisonIconX_.begin()->second[2];
                     for (size_t k = 0; k < shown.size(); ++k) {
                         scene::Xfm x = pose_.local(shown[k]);
@@ -1134,7 +1159,9 @@ void RbHudView::drive(const State& s, float nowMs) {
                     }
                 }
             }
-            if (s.unisonId >= 0 && s.unisonId == unisonSeen_ && s.unisonResult != 0 && unisonResultSeen_ == 0) {
+            if (s.unisonId >= 0 && s.unisonId == unisonSeen_ && s.unisonResult != 0 && unisonResultSeen_ == 0 && unisonResultDueMs_ < -1e29f)
+                unisonResultDueMs_ = nowMs + beatMs(nowMs);
+            if (s.unisonId >= 0 && s.unisonId == unisonSeen_ && s.unisonResult != 0 && unisonResultSeen_ == 0 && nowMs >= unisonResultDueMs_) {
                 unisonResultSeen_ = s.unisonResult;
                 trigger(eb, s.unisonResult > 0 ? "unison_succeed.trig" : "unison_end.trig", nowMs);
             }
@@ -1356,11 +1383,35 @@ void RbHudView::drawElem(gfx::MaterialRenderer& mr, gfx::SceneCache& cache, cons
     // directory (EndingBonusDir: the coda's and the Unison bonus's banner)
     // still has its inline directory: drawn as a RndDir's.
     if (!o->as<scene::DirObj>() && o->dir && pose_.showing(o) && !SDL_getenv("GD08_UNISON_LEGACY")) {
+        // Card C49: the element's place (the Unison bonus's, set in drive)
+        // as the camera moved the other way: BRE.grp hangs from the
+        // directory itself (its parent is "ending_bonus", the directory's
+        // name; the element has no transform of its own), so the element's
+        // local place never reached it and the banner stood at the camera,
+        // every vertex behind it (nothing drawn). GD08_UNIDIR_LEGACY=1: not moved.
+        static const bool dirLegacy = SDL_getenv("GD08_UNIDIR_LEGACY") != nullptr;
+        const scene::Xfm at = pose_.local(o);
+        const bool moved = !dirLegacy && !gfx::transOf(o) && (at.pos[0] != 0 || at.pos[1] != 0 || at.pos[2] != 0);
+        const gfx::Mat4 keepCam = camera_.world;
+        if (moved) {
+            scene::Xfm cx = pose_.world(cam_);
+            cx.pos = {-at.pos[0], -at.pos[1], -at.pos[2]};
+            camera_.world = gfx::toMat4(cx);
+            pose_.setCamera(cx);
+            frameSet_ = false;
+        }
         for (const auto& [owner, sd] : o->dir->subdirs)
             if (owner == o->name && sd) {
-                pose_.setDirBase(sd.get(), o);
+                pose_.setDirBase(sd.get(), moved ? nullptr : o);  // moved: the camera carries the place
                 drawDir(mr, cache, *sd, nullptr, 1);
             }
+        if (moved) {
+            camera_.world = keepCam;
+            scene::Xfm cx = pose_.world(cam_);
+            cx.pos = {0, 0, 0};
+            pose_.setCamera(cx);
+            frameSet_ = false;
+        }
         return;
     }
     drawObject(mr, cache, o, nullptr, 0);

@@ -275,9 +275,16 @@ private:
     // C45: the vocalist's icon state; the crowd icons' keyed x (the row spread).
     int vocalIconState_ = -1;
     int unisonSeen_ = -1, unisonResultSeen_ = 0;  // card C48
+    int unisonPendingId_ = -1;                     // card C49: the start one beat late
+    float unisonDueMs_ = -1e30f, unisonResultDueMs_ = -1e30f;
     std::map<const scene::Object*, std::array<float, 3>> unisonIconX_;
-    float kUnisonIconStep = 1.0f;  // measured below (the original's 49 px)
-    static constexpr float kUnisonPos[3] = {0, 20, 2.17f};
+    // Card C49: fitted to the original (b4 song 33.0: the box 180 px wide
+    // centred at (640, 232), the icons 48 px apart at y ~268); at C48's
+    // (0, 20, 2.17) the banner (drawn since C49) was 320 px wide.
+    // Second pass: box 550..732 x 217..245 against 550..732 x 220..248 and the
+    // icons at x 592 / 640 / 690, y 268 against 595 / 645 / 697, 272 (33 px a unit).
+    float kUnisonIconStep = 1.48f, kUnisonIconDx = -0.15f;
+    static constexpr float kUnisonPos[3] = {0, 35.6f, 3.95f};
     std::map<const scene::Object*, float> iconBaseX_;
     static constexpr float kIconStep = 1.18f;  // 35 px (step 1.0 measured 30 px)
     int fxCrowdTriggers_ = 0;  // crowd meter deploy / state triggers fired (the walks)

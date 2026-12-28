@@ -77,6 +77,15 @@ public:
     void setDrainMs(float ms) { drainMs_ = ms; }
     void spendSave(float cost) { odActive_ = false, meter_ = std::max(0.0f, meter_ - cost); }
     bool inFreestyle(float t) const;
+    // Card C49: the pitch margin (semitones, scoring.dtb pitch_margin) the
+    // vocal track's effects measure the singer against.
+    float pitchMargin() const { return marginSemis_; }
+    // Whether phrase p is rated yet, and whether it was an Overdrive phrase
+    // captured (rated Awesome, finishPhrase's rule).
+    bool phraseRated(int p) const { return p >= 0 && size_t(p) < rated_.size() && rated_[size_t(p)]; }
+    bool phraseCaptured(int p) const {
+        return phraseRated(p) && size_t(p) < track_.phrases.size() && track_.phrases[size_t(p)].overdrive && !thresholds_.empty() && fraction_[size_t(p)] > thresholds_.back();
+    }
     // A Rating's name as RB's HUD shows it (AWFUL ... AWESOME).
     static const char* ratingName(Rating r);
 

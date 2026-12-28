@@ -16,6 +16,7 @@
 #include "render/rb_prop_anim.h"
 #include "render/canvas.h"
 #include "render/draw_order.h"
+#include "render/particles.h"
 #include "render/renderer.h"
 #include "render/text_layout.h"
 #include "scene/milo.h"
@@ -148,6 +149,8 @@ const scene::Object* VocalTrackView::obj(const std::string& name) const { return
 
 void VocalTrackView::release() {
     tubeMesh_.reset(), textDrawer_.reset();
+    fuse_.reset(), fusePr_.reset(), tubeWidth_ = -1, fuseFrame_ = -1;  // card C49
+    scoringSeen_ = spotSeen_ = deploySeen_ = spotPhrase_ = -1;
     lib_ = nullptr, cache_ = nullptr, tried_ = false, milo_ = nullptr, vox_ = nullptr, panel_ = nullptr;
     pose_.clear(), panelConfig_.clear();
     introFrame_ = -1, warningSeen_ = -1, warningAtMs_ = -1e30f, tambSeen_ = -1;
@@ -226,6 +229,10 @@ void VocalTrackView::draw(Canvas& c, const VocalTrack& track, const VocalPlayer&
     c.flush();
     dev.setTarget(prev);
     dev.setViewport(px, py, pw, ph);
+    if (static bool once = false; !once) {
+        once = true;
+        if (const char* e = SDL_getenv("GD08_VOXFADE_X")) std::sscanf(e, "%f,%f", &fadeX0_, &fadeX1_);
+    }
     std::vector<Vertex> ramp;
     quad(0, fadeX0_, 0, 0, true, ramp), quad(fadeX0_, fadeX1_, 0, 1, true, ramp), quad(fadeX1_, kScreenW, 1, 1, true, ramp);
     c.draw(ramp.data(), ramp.size(), int(dev.targetTexture(fadeT1_).id), Blend::Multiply);
@@ -360,7 +367,8 @@ void VocalTrackView::runTasks(float nowMs) {
 // What drives the VocalTrackDir's own elements each frame (card C48).
 void VocalTrackView::drive(const VocalTrack& track, const VocalPlayer& judge, const State& s) {
     const float now = s.t;
-    if (s.t < lastMs_ - 1000) tasks_.clear(), introShown_ = introHidden_ = soloSeen_ = false, feedbackSeenMs_ = -1e30f;  // a restart
+    if (s.t < lastMs_ - 1000)
+        tasks_.clear(), introShown_ = introHidden_ = soloSeen_ = false, feedbackSeenMs_ = -1e30f, scoringSeen_ = spotSeen_ = deploySeen_ = spotPhrase_ = -1, fuse_.reset();  // a restart
     if (lastMs_ < -1e29f) {
         // The panel's reset for the nested ones and the flip at rest.
         for (const char* n : {"player_intro", "player_feedback", "tambourine_smasher"}) trigger(sub(n), "reset.trig", now);
@@ -422,7 +430,81 @@ void VocalTrackView::drive(const VocalTrack& track, const VocalPlayer& judge, co
         }
         soloSeen_ = in;
     }
+    driveSinging(track, judge, s);
     runTasks(now);
+}
+
+// Card C49: the singing effects, from the VocalTrackDir's own objects [C
+// data: the triggers and the PropAnims' keys]:
+//  - scoring.trig / scoring_stop.trig while the singer is on the target's
+//    pitch (within the judge's pitch_margin): tube_fade.anim, the tubes'
+//    materials (3d_tube_pitched / _spotlight / _nonpitched_tube /
+//    _nonpitched_tube_spotlight.mat) colour 0.64 -> 1 over frames 0 .. 20;
+//  - pitch_arrow.anim on pitch_arrow_glow.mat: frame -1 hidden, 0 red,
+//    0.5 yellow, 1 green [I: the frame is the closeness, 1 on the target,
+//    0.5 at the margin, 0 at twice it; 2 .. 3 unused here];
+//  - spotlight_start.trig / spotlight_stop.trig through an Overdrive phrase
+//    (pitch_fuse_colors.anim, the trail's colours green -> gold), then
+//    spotlight_phrase_success.trig or spotlight_fail.trig on its result
+//    (finishPhrase's capture rule);
+//  - tube.anim, 3d_tube_spotlight.mat's texture tube_4 .. tube_1 over 0 .. 1:
+//    the Overdrive phrase's sung share [I];
+//  - deploy.trig / stop_deploy.trig with the vocalist's Overdrive.
+// GD08_VOXFX_LEGACY=1: none of them.
+void VocalTrackView::driveSinging(const VocalTrack& track, const VocalPlayer& judge, const State& s) {
+    static const bool legacy = SDL_getenv("GD08_VOXFX_LEGACY") != nullptr;
+    if (legacy || !vox_) return;
+    static const bool log = SDL_getenv("GD08_VOXLOG") != nullptr;
+    const float now = s.t;
+    const float target = judge.targetPitch(now);
+    const bool voice = s.voicePitch >= 0 && s.loudness > 0.01f;
+    pitchErr_ = 1e9f;
+    if (voice && target >= 0) {
+        float p = s.voicePitch;
+        while (p - target > 6) p -= 12;
+        while (target - p > 6) p += 12;
+        pitchErr_ = p - target;
+    }
+    const float margin = std::max(0.1f, judge.pitchMargin());
+    const int scoring = std::fabs(pitchErr_) <= margin ? 1 : 0;
+    if (scoring != scoringSeen_) {
+        // The first frame starts at rest (frame 0, the 0.64 grey).
+        if (scoringSeen_ >= 0 || scoring) trigger(vox_, scoring ? "scoring.trig" : "scoring_stop.trig", now);
+        else setFrame(obj("tube_fade.anim"), 0);
+        if (log) SDL_Log("RB vocals %.0f: scoring %d (err %.2f)", double(now), scoring, double(pitchErr_));
+        scoringSeen_ = scoring;
+    }
+    // Pitch_fuse.anim's keys peak at 0 (emit_rate, the flare's size) and
+    // fall to nothing at -1 / 1 [C data]: the signed miss over twice the
+    // margin, -1 without a voice or a target [I].
+    fuseFrame_ = !voice || pitchErr_ > 1e8f ? -1.0f : std::clamp(pitchErr_ / (2.0f * margin), -1.0f, 1.0f);
+    if (const scene::Object* a = obj("pitch_arrow.anim")) {
+        float f = -1;
+        if (voice) f = pitchErr_ > 1e8f ? 0.0f : std::clamp(1.0f - std::fabs(pitchErr_) / (2.0f * margin), 0.0f, 1.0f);
+        setFrame(a, f);
+    }
+    // The Overdrive phrase at the now bar.
+    int ph = judge.phraseAt(now);
+    const bool odPhrase = ph >= 0 && size_t(ph) < track.phrases.size() && track.phrases[size_t(ph)].overdrive;
+    const int spot = odPhrase ? 1 : 0;
+    if (spot != spotSeen_) {
+        if (spotSeen_ >= 0 || spot) trigger(vox_, spot ? "spotlight_start.trig" : "spotlight_stop.trig", now);
+        else setFrame(obj("pitch_fuse_colors.anim"), 0);
+        spotSeen_ = spot;
+    }
+    if (odPhrase) spotPhrase_ = ph;
+    if (spotPhrase_ >= 0 && !odPhrase && judge.phraseRated(spotPhrase_)) {
+        const bool ok = judge.phraseCaptured(spotPhrase_);
+        trigger(vox_, ok ? "spotlight_phrase_success.trig" : "spotlight_fail.trig", now);
+        if (log) SDL_Log("RB vocals %.0f: Overdrive phrase %d %s", double(now), spotPhrase_, ok ? "captured" : "failed");
+        spotPhrase_ = -1;
+    }
+    if (const scene::Object* a = obj("tube.anim")) setFrame(a, odPhrase ? std::clamp(judge.sungShare(ph), 0.0f, 1.0f) : 0.0f);
+    const int dep = s.overdriveActive ? 1 : 0;
+    if (dep != deploySeen_) {
+        if (deploySeen_ >= 0 || dep) trigger(vox_, dep ? "deploy.trig" : "stop_deploy.trig", now);
+        deploySeen_ = dep;
+    }
 }
 
 void VocalTrackView::drawLabel(gfx::MaterialRenderer& mr, const scene::Object& o) {
@@ -759,6 +841,7 @@ void VocalTrackView::drawScene(Canvas& c, const VocalTrack& track, const VocalPl
     drawTambourine(mr, track, judge, s);
     drawMarkers(mr, track, s);
     drawTubes(mr, track, s);
+    drawFuse(mr, s);
     drawLyrics(mr, track, judge, s);
     // The phrase's rating (phrase_feedback.txt) for a while after it [I: 1.2 s].
     if (const scene::Text* fb = obj("phrase_feedback.txt") ? obj("phrase_feedback.txt")->as<scene::Text>() : nullptr;
@@ -826,7 +909,29 @@ void VocalTrackView::drawTubes(gfx::MaterialRenderer& mr, const VocalTrack& trac
     verts_.clear(), indices_.clear();
     std::vector<std::pair<int, int>> ranges[3];  // per material: first index, count
     static const float tubeH = SDL_getenv("GD08_TUBE_H") ? float(std::atof(SDL_getenv("GD08_TUBE_H"))) : 0.1f;
-    const float half = tubeH * (pitchHiY_ - pitchLoY_) / 1.8f;  // the tube's half height [I]
+    float half = tubeH * (pitchHiY_ - pitchLoY_) / 1.8f;  // the tube's half height [I] (before C49)
+    // Card C49: the tube is the VocalTrackDir's pitched.line, a RndLine whose
+    // width (0.4 in the scroller's units, the record's tail: width, fold
+    // angle pi/2, two flags) is the tube's full height, its texture's soft
+    // edges included [C data; I: the tail's layout]. The original's tubes
+    // measure ~11 px at half brightness, 17 px to the glow's edge (b4, song
+    // 25); the old 0.1 x range / 1.8 drew 6. GD08_TUBEW_LEGACY=1: the old.
+    static const bool widthLegacy = SDL_getenv("GD08_TUBEW_LEGACY") != nullptr;
+    if (!widthLegacy && !SDL_getenv("GD08_TUBE_H")) {
+        if (tubeWidth_ < 0) {
+            tubeWidth_ = 0.4f;
+            if (const scene::Object* l = obj("pitched.line"); l && l->record.size() >= 14) {
+                const Bytes& d = l->record;
+                const size_t p = d.size() - 10;
+                const uint32_t v = uint32_t(d[p]) << 24 | uint32_t(d[p + 1]) << 16 | uint32_t(d[p + 2]) << 8 | uint32_t(d[p + 3]);
+                float w;
+                std::memcpy(&w, &v, 4);
+                if (std::isfinite(w) && w > 0.01f && w < 5) tubeWidth_ = w;
+            }
+            SDL_Log("RB vocals: tube width %.3f (pitched.line)", double(tubeWidth_));
+        }
+        half = 0.5f * tubeWidth_;
+    }
     const float y = tubeZ_;
     auto quad = [&](int kind, float x0, float x1, float z0, float z1, float u0, float u1) {
         if (verts_.size() / 16 + 4 > 65000) return;
@@ -1016,4 +1121,75 @@ void VocalTrackView::drawTambourine(gfx::MaterialRenderer& mr, const VocalTrack&
         gfx::drawMesh(mr, *cache_, *gem, gfx::toMat4(w), &pose_, passed && !hit && missMat ? missMat : nullptr);
     }
 
+}
+
+// Card C49: the pitch arrow's trail. pitched_effect.grp (in pitch_arrow.grp)
+// holds pitch_fuse_flare.part, pitch_fuse_smoke.part and pitch_fuse_smoke01.part
+// (pitch_fuse.part, which the anims key too, stands outside it) [C data]; Pitch_fuse.anim keys their emit rates and
+// the flare's sizes by the singer's miss (fuseFrame_), pitch_fuse_colors.anim
+// their start colours green -> gold (spotlight_start / _stop.trig, an
+// Overdrive phrase) [C data: the keys]. They run on the song clock (seconds
+// x 30) while the arrow shows. GD08_VOXFUSE_LEGACY=1: no trail.
+void VocalTrackView::applyParticleAnim(const scene::Object* anim, float frame) {
+    if (!anim || !fuse_) return;
+    std::vector<rbprop::KeySet> sets;
+    rbprop::parse(anim->record, sets);
+    for (const rbprop::KeySet& k : sets) {
+        if (k.keys.empty() || !anim->dir) continue;
+        const scene::Object* target = anim->dir->resolve(k.target);
+        gfx::ParticleSystem* sys = nullptr;
+        for (gfx::ParticleSystem& ps : fuse_->systems())
+            if (&ps.def() == target) sys = &ps;
+        if (!sys) continue;
+        std::array<float, 4> v = k.keys.front().v;
+        if (frame >= k.keys.back().frame) v = k.keys.back().v;
+        else
+            for (size_t i = 0; i + 1 < k.keys.size(); ++i) {
+                const rbprop::Key &a = k.keys[i], &b = k.keys[i + 1];
+                if (a.frame <= frame && frame < b.frame) {
+                    const float u = b.frame > a.frame && k.interp != 0 ? (frame - a.frame) / (b.frame - a.frame) : 0.0f;
+                    for (size_t j = 0; j < 4; ++j) v[j] = a.v[j] + (b.v[j] - a.v[j]) * u;
+                }
+            }
+        gfx::ParticleSystem::Params& pr = sys->params();
+        const int axis = k.sub == "y" ? 1 : 0;
+        if (k.prop == "emit_rate") pr.emitRate[size_t(axis)] = v[0];
+        else if (k.prop == "start_size") pr.startSize[size_t(axis)] = v[0];
+        else if (k.prop == "delta_size") pr.deltaSize[size_t(axis)] = v[0];
+        else if (k.prop == "start_color_low") pr.startColorLow = v;
+        else if (k.prop == "start_color_high") pr.startColorHigh = v;
+        // mid_color_*: the definition's (no running copy of them) [I].
+    }
+}
+
+void VocalTrackView::drawFuse(gfx::MaterialRenderer& mr, const State& s) {
+    static const bool legacy = SDL_getenv("GD08_VOXFUSE_LEGACY") != nullptr;
+    const scene::Object* grp = obj("pitched_effect.grp");
+    const scene::Object* arrow = obj("pitch_arrow.grp");
+    if (legacy || !grp || !arrow || !cache_) return;
+    if (!fuse_) {
+        fuse_ = std::make_unique<gfx::ParticleSet>(grp, 4999u);
+        if (const scene::Object* f = obj("pitch_fuse.part")) fuse_->add(f, 5003u);  // Pitch_fuse.anim's, outside the group
+    }
+    if (fuse_->empty()) return;
+    applyParticleAnim(obj("Pitch_fuse.anim"), fuseFrame_);
+    const scene::Object* colors = obj("pitch_fuse_colors.anim");
+    auto it = colors ? animFrame_.find(colors) : animFrame_.end();
+    applyParticleAnim(colors, it != animFrame_.end() ? it->second : 0.0f);
+    fuse_->setEmitting(pose_.showing(arrow) && fuseFrame_ > -1.0f);
+    fuse_->update(pose_, scene::Xfm{}, s.t * 0.001f * 30.0f);
+    if (static const bool log = SDL_getenv("GD08_VOXLOG") != nullptr; log) {
+        static float next = -1e30f;
+        if (s.t >= next) {
+            next = s.t + 1000;
+            for (gfx::ParticleSystem& ps : fuse_->systems())
+                SDL_Log("RB vocals %.0f: fuse %s count %d emit %.2f..%.2f frame %.2f world %.2f %.2f %.2f", double(s.t), ps.def().name.c_str(), ps.count(),
+                        double(ps.params().emitRate[0]), double(ps.params().emitRate[1]), double(fuseFrame_), double(pose_.world(&ps.def()).pos[0]),
+                        double(pose_.world(&ps.def()).pos[1]), double(pose_.world(&ps.def()).pos[2]));
+        }
+    }
+    if (fuse_->count() == 0) return;
+    setEnv(mr);
+    if (!fusePr_) fusePr_ = std::make_unique<gfx::ParticleRenderer>(cache_->device());
+    fuse_->draw(*fusePr_, mr, *cache_, camera_, gfx::Mat4::identity(), &pose_);
 }

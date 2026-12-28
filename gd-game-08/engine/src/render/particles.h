@@ -95,6 +95,13 @@ public:
     void drawShowing(float clockFrames);
     // Stops or resumes emitting (an effect being hidden) [I].
     void setEmitting(bool on) { emitting_ = on; }
+    // Card C49 (docs/spec/gd08_render_misc.md B.3): the original's first
+    // step after load runs over the whole time since the load's "last time"
+    // (the object's frame, 0), uncapped: a system whose clock is seconds x 30
+    // since boot fills its pool on the first frame drawn (the difficulty
+    // screen's three doves born together). `dt` >= 0: the first poll's dt
+    // (as of the next poll); < 0 (the default): 0, as before.
+    void setFirstDt(float dt) { firstDt_ = dt; }
     // Starts `n` particles now (Rock Band's launch_part / a BandMeshLauncher's
     // launch_particles), with the current ranges (params()); returns how many
     // the pool took.
@@ -147,6 +154,7 @@ private:
     bool started_ = false, warmUpPending_ = false, emitting_ = true;
     long long startedTotal_ = 0;
     int pollsSinceDraw_ = 0;  // RB +0x104
+    float firstDt_ = -1;      // card C49: setFirstDt
     bool local_ = false;
     scene::Xfm emission_, drawSpace_;
     Vec3 forceRows_[3];              // world force -> particle space (rows)
@@ -208,6 +216,9 @@ public:
     void add(const scene::Object* root, uint32_t seed = 1);
     bool empty() const { return systems_.empty(); }
     void reset();
+    void setFirstDt(float dt) {  // card C49: every system's (ParticleSystem::setFirstDt)
+        for (ParticleSystem& sys : systems_) sys.setFirstDt(dt);
+    }
     // Applies the frames the pose recorded for the anims and systems.
     void sync(const ScenePose& pose);
     // Sets every system's frame (a frame-driven copy that is not reached by

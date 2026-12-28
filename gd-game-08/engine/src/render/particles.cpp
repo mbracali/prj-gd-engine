@@ -340,7 +340,7 @@ void ParticleSystem::poll(float clockFrames) {
     }
     float dt;
     if (!started_) {
-        dt = 0;
+        dt = firstDt_ >= 0 ? firstDt_ : 0;
         started_ = true;
     } else {
         dt = frameDriven ? frame_ - lastFrame_ : clockFrames - lastClock_;

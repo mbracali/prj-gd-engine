@@ -34,6 +34,8 @@ namespace gfx {
 class MaterialRenderer;
 class SceneCache;
 class TextDrawer;
+class ParticleSet;
+class ParticleRenderer;
 }  // namespace gfx
 
 // Rock Band 2's vocal track (card C10), drawn from the game's own scene:
@@ -150,6 +152,20 @@ private:
     void drive(const VocalTrack& track, const VocalPlayer& judge, const State& s);
     void drawLabel(gfx::MaterialRenderer& mr, const scene::Object& o);
     bool introShown_ = false, introHidden_ = false, soloSeen_ = false;
+    // Card C49: the singing effects' states (scoring.trig / scoring_stop.trig,
+    // spotlight_start / _stop, deploy / stop_deploy) and the Overdrive phrase
+    // whose result was shown.
+    int scoringSeen_ = -1, spotSeen_ = -1, deploySeen_ = -1, spotPhrase_ = -1;
+    float pitchErr_ = 1e9f;
+    float tubeWidth_ = -1;  // pitched.line's width, read on first use  // the singer's pitch minus the target (semitones), 1e9 none
+    void driveSinging(const VocalTrack& track, const VocalPlayer& judge, const State& s);
+    // Card C49: the pitch arrow's trail, pitched_effect.grp's systems
+    // (pitch_fuse*.part) driven by Pitch_fuse.anim and pitch_fuse_colors.anim.
+    std::unique_ptr<gfx::ParticleSet> fuse_;
+    std::unique_ptr<gfx::ParticleRenderer> fusePr_;
+    float fuseFrame_ = -1;
+    void drawFuse(gfx::MaterialRenderer& mr, const State& s);
+    void applyParticleAnim(const scene::Object* anim, float frame);
     float feedbackSeenMs_ = -1e30f;
     // The left edge's fade (card C48): the lane drawn into its own target
     // then onto the picture through an alpha ramp by x.
@@ -160,7 +176,11 @@ private:
     // The ramp: alpha 0 at x0, 1 at x1 (1280 x 720 pixels) [captures b4: the
     // top rail over a dark venue, song 25 / 30 / 45 / 66: 6 % at x 25, 55 % at
     // 75, 95 % at 115, full from ~125; 20 .. 125 drew 3 - 5 % under it].
-    float fadeX0_ = 16, fadeX1_ = 120;
+    // Card C49: re-measured with the rail's whole cross-section (rows 29 ..
+    // 37 over the rows above and below) on b4 song 25 / 30 / 45 / 70 against
+    // ours drawn the same way: the original's ramp runs ~(x - 29) / 101 and
+    // 16 .. 120 drew ~(x - 17) / 104, 12 px early; GD08_VOXFADE_X=x0,x1 overrides.
+    float fadeX0_ = 28, fadeX1_ = 130;
     // Card C42: the panel's anims the view plays (intro.tnm, the flash, the
     // warning): the frame each was set to, and the warning's state.
     float introFrame_ = -1;
