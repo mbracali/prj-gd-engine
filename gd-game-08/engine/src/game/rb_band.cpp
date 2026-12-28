@@ -301,7 +301,11 @@ bool Band::assembleRb(const GameData& data, const SongInfo& song) {
                 const DataNode* n = pre->find(k);
                 return n && n->children.size() > 1 ? n->floatAt(1) : 0.5f;
             };
-            chr::applyDeform(*m->character, look ? look->weight : f("weight"), look ? look->height : f("height"));
+            float dw = look ? look->weight : f("weight"), dh = look ? look->height : f("height");
+            // C44 development aid: GD08_DEFORM_FORCE=<weight>,<height> (0..1) for every member.
+            if (const char* df = SDL_getenv("GD08_DEFORM_FORCE")) std::sscanf(df, "%f,%f", &dw, &dh);
+            if (log || SDL_getenv("GD08_STRETCH_LOG")) SDL_Log("band: %s deform weight %.2f height %.2f", it->first.c_str(), double(dw), double(dh));
+            chr::applyDeform(*m->character, dw, dh);
         }
         m->character->setXfm(slotXfm(*m));
         if (!it->second->rnd.environment.empty() && it->second->dir)
@@ -446,6 +450,23 @@ void Band::rbSkin(const GameData& data, chr::Character& c, const DataNode* prefa
     std::array<float, 4> overlay{1, 1, 1, 1};
     if (tattoo.size() == skin.size() && size_t(idx) < tattoo.size()) overlay = tattoo[size_t(idx)];
 
+    // C44: the character's own ObjectDir subdirs (female_guitar.milo:
+    // outfits/static_skin_textures.milo, the male's
+    // outfits/static_naked_textures.milo: legs_naked_diffuse / _norm /
+    // _spec.tex and torso_naked_norm / _spec.tex, which legs_skin.mat and
+    // torso_naked.mat name) are linked into its directory, so the bare
+    // legs draw their skin texture and the skin its normal and specular
+    // maps [C data: the subdir names and the textures in those milos].
+    // Before: "not found", the legs a flat skin colour, the skin unshaded.
+    // GD08_SKINSUBDIR_LEGACY=1: not linked.
+    static const bool subdirLegacy = SDL_getenv("GD08_SKINSUBDIR_LEGACY") != nullptr;
+    if (!subdirLegacy)
+        for (const std::string& sub : c.own().objectDir.subdirs) {
+            if (sub.empty()) continue;
+            const std::string p = scene::findMiloRelative(data, c.path(), sub);
+            const scene::Directory* d = c.linkMilo(data, const_cast<scene::Directory&>(c.dir()), p);
+            if (SDL_getenv("GD08_SKINLOG")) SDL_Log("skin %s: subdir %s -> %s (%s)", c.name().c_str(), sub.c_str(), p.c_str(), d ? "linked" : "missing");
+        }
     // The TexRenderers' proxies and outputs.
     std::set<const scene::Directory*> proxies;
     std::set<const scene::Tex*> rendered;
@@ -510,8 +531,20 @@ void Band::rbSkin(const GameData& data, chr::Character& c, const DataNode* prefa
         const scene::Tex* t = mat->dir->resolve<scene::Tex>(mat->diffuseTex);
         if (t && !t->bitmap.levels.empty() && t->width > 8) return;
         if (t && rendered.count(t)) return;
-        mat->diffuseTex.clear();
         const bool skinMat = mat->name.find("skin") != std::string::npos || mat->name.find("naked") != std::string::npos;
+        // C44: a tiny bitmap on anything but skin is drawn as the data has it
+        // (the kits' cowbell.tex: an 8x8 all-black DXT1, its file
+        // textures/cowbell.bmp not on the disc) [C data]; before, a dark grey
+        // stand-in. GD08_TINYTEX_LEGACY=1: the stand-in.
+        static const bool tinyLegacy = SDL_getenv("GD08_TINYTEX_LEGACY") != nullptr;
+        if (t && !t->bitmap.levels.empty() && !skinMat && !tinyLegacy) return;
+        // C44: every stand-in logged once (the texture the material names,
+        // why it cannot draw, the character).
+        static std::set<std::string> logged;
+        if (logged.insert(c.name() + "|" + mat->dir->name + "|" + mat->name + "|" + mat->diffuseTex).second)
+            SDL_Log("texture stand-in: %s of Mat %s (%s, dir %s): %s", mat->diffuseTex.c_str(), mat->name.c_str(), c.name().c_str(), mat->dir->name.c_str(),
+                    !t ? "not found" : t->bitmap.levels.empty() ? "no bitmap, nothing renders it" : ("tiny bitmap " + std::to_string(t->width) + "x" + std::to_string(t->height)).c_str());
+        mat->diffuseTex.clear();
         if (skinMat) mat->color = {tone[0], tone[1], tone[2], mat->color[3]};
         else if (mat->blend == 3) mat->color[3] = 0;
         else mat->color = {0.22f, 0.22f, 0.24f, mat->color[3]};

@@ -338,6 +338,7 @@ public:
     Trans trans;
     uint32_t shape = 0, flags = 0;
     float radius = 0, length = 0;
+    float lengthStart = 0, radius2 = 0;  // RB2 rev 5 (C44): the capsule's start along x, its second radius
 };
 class CharCuff : public Object {
 public:

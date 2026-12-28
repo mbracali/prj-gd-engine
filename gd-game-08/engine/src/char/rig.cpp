@@ -601,6 +601,9 @@ void Rig::Impl::build() {
             k.name = o->name;
             k.parent = bone(cc->trans.parent);
             k.local = cc->trans.local;
+            // RB2 rev 5 (C44): the capsule starts lengthStart along its x.
+            if (cc->lengthStart != 0)
+                for (int a = 0; a < 3; ++a) k.local.pos[size_t(a)] += cc->lengthStart * k.local.rot[size_t(a)];
             k.shape = cc->shape, k.flags = cc->flags;
             k.radius = cc->radius, k.length = cc->length;
             if (k.parent < 0 && !cc->trans.parent.empty() && cc->trans.parent != dir.name)
@@ -962,6 +965,20 @@ void Rig::Impl::pollHand(IkHand& h) {
             ul.rot = mulRot(quatToM(rotBetween(v1, v2)), ul.rot);
             sk.setLocal(upper, ul);
         }
+    }
+    // C44 development aid: GD08_IKLOG=<ikhand name> logs that hand's reach
+    // each poll (shoulder to goal vs the arm's length, the pick target, the
+    // shoulder, the pelvis) to tell an out-of-reach target from a solver fault.
+    static const char* ikLog = SDL_getenv("GD08_IKLOG");
+    if (ikLog && h.name == ikLog && forearm >= 0 && upper >= 0) {
+        const float a = std::sqrt(std::max(0.0f, h.a2b2 + (h.inv2ab > 0 ? 1.0f / h.inv2ab : 0)));  // a + b
+        const V3 sh = sk.world(upper).pos;
+        const int pel = sk.find("bone_pelvis.mesh");
+        const V3 pp = pel >= 0 ? sk.world(pel).pos : V3{0, 0, 0};
+        SDL_Log("ik %s: w %.2f shoulder->goal %.2f arm %.2f | goal %.1f %.1f %.1f pick %.1f %.1f %.1f shoulder %.1f %.1f %.1f pelvis %.1f %.1f %.1f",
+                h.name.c_str(), double(w), double(len(sub(goal, sh))), double(a), double(goal[0]), double(goal[1]), double(goal[2]),
+                double(pickPos[0]), double(pickPos[1]), double(pickPos[2]), double(sh[0]), double(sh[1]), double(sh[2]), double(pp[0]), double(pp[1]),
+                double(pp[2]));
     }
     if (forearm >= 0 && upper >= 0 && !h.orient && !h.stretch) return;
     scene::Xfm m = sk.world(h.hand);

@@ -515,12 +515,30 @@ bool SceneCache::stale(const scene::Object* o) {
 TextureId SceneCache::texture(const scene::Object* owner, const std::string& name) {
     if (name.empty() || !owner || !owner->dir) return {};
     const scene::Tex* t = owner->dir->resolve<scene::Tex>(name);
-    // Development aid: GD08_TEXLOG=1 logs a texture name that does not resolve.
-    if (!t && SDL_getenv("GD08_TEXLOG")) {
-        static std::set<std::string> seen;
-        if (seen.insert(owner->name + "|" + name).second) SDL_Log("texture %s of %s: not found (dir %s)", name.c_str(), owner->name.c_str(), owner->dir->name.c_str());
+    // C44: every texture a material names that does not come out as a GPU
+    // texture is logged once (name, owning material, its directory chain):
+    // a name that resolves to nothing, or a Tex whose bitmap cannot be
+    // uploaded. Empty runtime placeholders (render targets, photos: no
+    // bitmap and no file) are filled at draw time and only logged with
+    // GD08_TEXLOG=1.
+    static const bool verbose = SDL_getenv("GD08_TEXLOG") != nullptr;
+    auto dirChain = [&] {
+        std::string d;
+        for (const scene::Directory* p = owner->dir; p && d.size() < 200; p = p->parent) d += (d.empty() ? "" : " < ") + p->name;
+        return d;
+    };
+    static std::set<std::string> seen;
+    if (!t) {
+        if (seen.insert(owner->name + "|" + name).second)
+            SDL_Log("texture miss: %s of %s %s: not found (dir %s)", name.c_str(), owner->cls.c_str(), owner->name.c_str(), dirChain().c_str());
+        return {};
     }
-    return texture(t);
+    const TextureId id = texture(t);
+    if (!id && (verbose || !t->bitmap.empty() || !t->file.empty()) && seen.insert(owner->name + "|" + name).second)
+        SDL_Log("texture miss: %s of %s %s: %s (file '%s', ext %d, %dx%d enc %d bpp %d, dir %s)", name.c_str(), owner->cls.c_str(), owner->name.c_str(),
+                t->bitmap.empty() ? "no bitmap" : "not uploadable", t->file.c_str(), int(t->useExtPath), t->bitmap.width, t->bitmap.height,
+                t->bitmap.encoding, t->bitmap.bpp, dirChain().c_str());
+    return id;
 }
 
 TextureId SceneCache::texture(const scene::Tex* tex) {
@@ -542,6 +560,12 @@ TextureId SceneCache::texture(const scene::Tex* tex) {
     case scene::Bitmap::Format::ATI2: format = TexFormat::BC5; break;
     case scene::Bitmap::Format::RGBA8: format = TexFormat::RGBA8; break;
     default: known = false; break;
+    }
+    if (!known && !b.empty()) {
+        static std::set<std::string> seen;
+        if (seen.insert(tex->name).second)
+            SDL_Log("texture decode fallback: %s (file '%s'): encoding %d bpp %d %dx%d has no decoder, not drawn", tex->name.c_str(), tex->file.c_str(), b.encoding, b.bpp,
+                    b.width, b.height);
     }
     // Development aid: GD08_TEXDUMP=<dir> saves each texture's first level as <name>.bmp.
     if (const char* dump = SDL_getenv("GD08_TEXDUMP"); dump && known && !b.empty()) {

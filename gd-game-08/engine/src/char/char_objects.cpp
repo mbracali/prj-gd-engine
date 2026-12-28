@@ -2,6 +2,8 @@
 // Guitar Dream Engine, https://github.com/mbracali/prj-gd-engine. See LICENSE and LICENSE-ADDITIONAL-TERMS.md.
 #include "char/char_objects.h"
 
+#include <SDL3/SDL.h>
+
 #include <cmath>
 #include <cstring>
 #include <functional>
@@ -520,9 +522,28 @@ const std::map<std::string, Decoder>& charDecoders() {
              r.trans(c.trans);
              c.shape = r.u32();
              c.radius = r.f();
-             c.length = r.f();
-             c.flags = r.u32();
-             if (v >= 5) r.u32(), r.f();
+             // RB2 rev 5 (C44) [C data: every surveyed record's tail is six
+             // words after the parent: shape, radius, two lengths, flags, a
+             // second radius; e.g. female torso naked left_shoulder.coll
+             // 3 / 2.5 / 0 / 2.0 / 0x10 / 2.5, right_shoulder 3 / 2.5 / -2.0 /
+             // 0 / 0x20 / 2.5 (the mirror), back.coll 1 / 8 / 0 / 0 / 1 / 8].
+             // The capsule runs from the first length to the second along the
+             // collide's x; the flags are the hookup's (the hair strands'
+             // hookup_flags). Read as rev 3 before, the flags took the second
+             // length's float bits (0x40000000..) and the head's collides 0:
+             // no hair strand ever hooked a collide ("0 hooked pairs").
+             // GD08_COLLIDE5_LEGACY=1: read as before.
+             static const bool legacy5 = SDL_getenv("GD08_COLLIDE5_LEGACY") != nullptr;
+             if (v >= 5 && !legacy5) {
+                 c.lengthStart = r.f();
+                 c.length = r.f() - c.lengthStart;
+                 c.flags = r.u32();
+                 c.radius2 = r.f();
+             } else {
+                 c.length = r.f();
+                 c.flags = r.u32();
+                 if (v >= 5) r.u32(), r.f();
+             }
          })},
         // CharCuff::Load RB 0x82334660 (rev 7) [C].
         // RB2 rev 8: + a mesh list (the skirt's meshes) [C data: 534 records].
