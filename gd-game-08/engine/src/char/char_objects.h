@@ -221,12 +221,12 @@ public:
     CharWeightable weightable;
     std::string hand, finger;     // ObjPtr<Trans>
     std::vector<std::string> targets;
-    bool orient = false, stretch = false, scaleX = false, moveElbow = true;  // Q: names
-    float elbowSwing = 0;  // RB rev 6
-    // RB2 rev 8 (C43): two bools and a float, strum.ikhand 0 / 1 / 0.5 [C
-    // data; names and meaning I]: the second keeps the wrist within the
-    // float (radians) of the forearm's own hand turn.
-    bool rev8Flag = false, constrainWrist = false;
+    // docs/spec/gd08_char_ik.md section 1 [C names]: scalable = the arm
+    // lengths measured every poll.
+    bool orient = false, stretch = false, scalable = false, moveElbow = true;
+    float elbowSwing = 0;  // rev 6: radians the elbow may swing about the upper arm (fret.ikhand 0.7)
+    // rev 8: always_ik_elbow, constrain_wrist, wrist_radians (strum.ikhand 0 / 1 / 0.5).
+    bool alwaysIkElbow = false, constrainWrist = false;
     float wristRadians = 0;
 };
 

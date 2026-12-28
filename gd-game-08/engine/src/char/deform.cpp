@@ -11,6 +11,7 @@
 
 #include "char/character.h"
 #include "char/clip.h"
+#include "char/rig.h"
 #include "char/char_objects.h"
 
 namespace chr {
@@ -86,6 +87,8 @@ int applyDeform(Character& c, float weight, float height) {
         for (const Bones::Channel& ch : b.channels()) s += " " + ch.name + (boneOf(ch.name) < 0 ? "(-)" : "");
         SDL_Log("deform %s (%.2f, %.2f):%s", c.name().c_str(), double(weight), double(height), s.c_str());
     }
+    // Each CharIKScale keeps its dest's local z (spec section 3) [C].
+    c.rig().deformBefore();
     // PoseMeshes (RB 0x823630F0) [C]: positions, rotations, then scales.
     for (const Bones::Channel& ch : b.channels()) {
         const int i = boneOf(ch.name);
@@ -120,6 +123,9 @@ int applyDeform(Character& c, float weight, float height) {
     // its lengths from it: CharIKHand measure_lengths RB 0x8232E150).
     for (const Bones::Channel& ch : b.channels())
         if (const int i = boneOf(ch.name); i >= 0) sk.setBind(i, sk.local(i));
+    // Each CharIKScale takes the ratio and each CharIKHand recomputes its
+    // arm lengths from the deformed pose (docs/spec/gd08_char_ik.md section 3) [C].
+    c.rig().deformAfter();
     return n;
 }
 

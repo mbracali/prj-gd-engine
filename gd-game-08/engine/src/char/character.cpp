@@ -368,6 +368,26 @@ void Character::loadOutfit(const GameData& data, const std::string& outfitPath) 
             const bool headPiece = outfitPath.find(kHeads) != std::string::npos;
             const scene::Trans* ot = gfx::transOf(o.get());
             auto* et = const_cast<scene::Trans*>(gfx::transOf(existing));
+            // The guitar's and the bass's own bones (C51, docs/spec/gd08_char_ik.md
+            // section 5 [Q]): each instrument's resource milo
+            // (char/instruments/<guitar|bass>/<model>/gen/<model>_resource.milo)
+            // places its strum / fret / pegs targets, nut, bridge and string
+            // spots for its own body [C data: telecaster02's bone_target_strum
+            // at 2.83 -0.29 8.01, the character's at 3.61 0.55 4.88]. They take
+            // the piece's place under the same rule as the heads' face rig [I:
+            // RB's merge not read; measured: the premade guitarist's pick hand
+            // out of reach 1.31 x -> in reach, the bassist 1.18 -> 1.08 x in
+            // GD08_BANDCHECK]. GD08_INSTBONES_LEGACY=1: the character's bones.
+            static const bool instBonesLegacy = SDL_getenv("GD08_INSTBONES_LEGACY") != nullptr;
+            static const bool instBonesLog = SDL_getenv("GD08_INSTBONES_LOG") != nullptr;
+            const bool instPiece = !instBonesLegacy && (outfitPath.find("/instruments/guitar/") != std::string::npos ||
+                                                        outfitPath.find("/instruments/bass/") != std::string::npos);
+            if (instPiece && ot && et && !ot->parent.empty() && ot->parent == et->parent) {
+                if (instBonesLog)
+                    SDL_Log("instbones %s %s: (%.2f %.2f %.2f) -> (%.2f %.2f %.2f)", outfitPath.c_str(), o->name.c_str(), double(et->local.pos[0]),
+                            double(et->local.pos[1]), double(et->local.pos[2]), double(ot->local.pos[0]), double(ot->local.pos[1]), double(ot->local.pos[2]));
+                et->local = ot->local, et->world = ot->world;
+            }
             if (headPiece && ot && et && !ot->parent.empty() && ot->parent == et->parent) {
                 outfitBoneLocal_[o->name] = ot->local;  // for the bandcheck's face line
                 if (!headBonesLegacy) et->local = ot->local, et->world = ot->world;

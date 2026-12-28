@@ -259,7 +259,9 @@ struct Rig::Impl {
         int hand = -1, finger = -1;
         std::vector<int> targets;
         bool orient = false, stretch = false, everyFrame = false, moveElbow = true;
-        bool constrainWrist = false;  // RB2 rev 8 (C43) [I]
+        float elbowSwing = 0;         // rev 6 (spec 2.3)
+        bool alwaysIkElbow = false;   // rev 8: the elbow solved at weight 0 too
+        bool constrainWrist = false;  // rev 8 (spec 2.4)
         float wristRadians = 0;
         bool lengthsDirty = true;
         float inv2ab = 0, a2b2 = 0;  // +0x60 / +0x64: 1 / (2ab), a^2 + b^2 (forearm a, upper arm b)
@@ -386,6 +388,22 @@ struct Rig::Impl {
 
     std::vector<Setter> setters;
     std::vector<IkHand> hands;
+    // CharIKScale (docs/spec/gd08_char_ik.md section 4) [C]: the dest's
+    // animated local z scaled by the deform's ratio; listed bones (the
+    // drummer's ankles) moved back by the difference the weight makes.
+    struct IkScale {
+        std::string name;
+        int dest = -1;
+        std::vector<int> bones;
+        bool ramp = false;
+        float rampLo = 0, rampHi = 0;
+        float scale = 1, zBefore = 0;
+        // Per listed bone: the position it had before the last move and the
+        // one written (a bone no clip re-poses starts from the former again).
+        std::vector<std::pair<V3, V3>> moved;
+    };
+    std::vector<IkScale> scales;
+    void pollScale(IkScale& k);
     std::vector<IkMidi> midis;
     std::vector<UpperTwist> uppers;
     std::vector<ForeTwist> fores;
@@ -395,7 +413,7 @@ struct Rig::Impl {
     std::vector<PosConstraint> constraints;
     std::vector<IkRod> rods;
 
-    enum Kind { kDriver, kServo, kBlender, kFace, kWalk, kSetter, kHand, kMidi, kUpper, kFore, kLookAt, kEyes, kHair, kConstraint, kRod };
+    enum Kind { kDriver, kServo, kBlender, kFace, kWalk, kSetter, kHand, kMidi, kUpper, kFore, kLookAt, kEyes, kHair, kConstraint, kRod, kScale };
     struct Pollable {
         Kind kind;
         size_t index;
@@ -420,6 +438,9 @@ struct Rig::Impl {
     void pollSetter(Setter& s, const RigContext& ctx);
     void lengths(IkHand& h);
     void pollHand(IkHand& h);
+    void pollHandC43(IkHand& h);  // GD08_IKHAND_LEGACY=1 (the port before C51)
+    void solveElbow(IkHand& h, int forearm, int upper, const V3& goal);
+    void constrainWrist(IkHand& h, int forearm, int upper);
     void newSpot(IkMidi& m, int spot, double duration);
     void pollMidi(IkMidi& m, const RigContext& ctx);
     void pollUpper(UpperTwist& u);
@@ -490,7 +511,8 @@ void Rig::Impl::build() {
             k.hand = bone(h->hand), k.finger = bone(h->finger);
             for (const auto& t : h->targets)
                 if (int b = bone(t); b >= 0) k.targets.push_back(b);
-            k.orient = h->orient, k.stretch = h->stretch, k.everyFrame = h->scaleX, k.moveElbow = h->moveElbow;
+            k.orient = h->orient, k.stretch = h->stretch, k.everyFrame = h->scalable, k.moveElbow = h->moveElbow;
+            k.elbowSwing = h->elbowSwing, k.alwaysIkElbow = h->alwaysIkElbow;
             k.constrainWrist = h->constrainWrist, k.wristRadians = h->wristRadians;
             hands.push_back(k);
             p.kind = kHand, p.index = hands.size() - 1;
@@ -622,6 +644,22 @@ void Rig::Impl::build() {
             p.reads = {c->src};  // 0x82179490
             p.reads.insert(p.reads.end(), c->targets.begin(), c->targets.end());
             p.writes = c->targets;
+        } else if (auto* c = o->as<scene::CharIKScale>(); c && !Rig::legacyIkScale) {
+            weights[o->name] = {c->weightable.weight, c->weightable.weightOwner};
+            IkScale k;
+            k.name = o->name;
+            k.dest = bone(c->dest);
+            for (const auto& b : c->bones)
+                if (int i = bone(b); i >= 0) k.bones.push_back(i);
+            k.ramp = c->flag, k.rampLo = c->f0, k.rampHi = c->f1;
+            k.scale = c->scale;
+            scales.push_back(k);
+            p.kind = kScale, p.index = scales.size() - 1;
+            // [I: its PollDeps not read] after the clips pose the dest,
+            // before everything under it (the arms' IK, the hair).
+            p.reads = {c->dest};
+            p.writes = {c->dest};
+            p.writes.insert(p.writes.end(), c->bones.begin(), c->bones.end());
         } else if (auto* r = o->as<scene::CharIKRod>()) {
             IkRod k;
             k.name = o->name;
@@ -810,6 +848,7 @@ void Rig::Impl::poll(const RigContext& ctx) {
         case kHair: stepHair(hairs[p.index], ctx.dSeconds); break;
         case kConstraint: pollConstraint(constraints[p.index]); break;
         case kRod: pollRod(rods[p.index]); break;
+        case kScale: pollScale(scales[p.index]); break;
         }
     }
 }
@@ -867,9 +906,249 @@ void Rig::Impl::lengths(IkHand& h) {
     const float b = len(sk.local(sk.parent(h.hand)).pos);
     h.a2b2 = b * b + a * a;
     h.inv2ab = a * b > 0 ? 1.0f / (a * 2 * b) : 0;
+    // C51 development aid: GD08_IKLOG lists each measure (forearm a, upper arm b, their binds).
+    if (SDL_getenv("GD08_IKLOG"))
+        SDL_Log("ik %s lengths: a %.3f b %.3f (bind a %.3f b %.3f)", h.name.c_str(), double(a), double(b), double(len(sk.bind(h.hand).pos)),
+                double(len(sk.bind(sk.parent(h.hand)).pos)));
 }
 
+// GD08_IKHAND_LEGACY=1: the hand IK before C51 (C43's wrist inference:
+// the whole hand turn slerped toward the forearm's own, 4 passes before
+// the elbow; elbow_swing unread).
+bool Rig::legacyIkHand = [] {
+    const char* e = SDL_getenv("GD08_IKHAND_LEGACY");
+    return e && *e && *e != '0';
+}();
+
+// The elbow and the shoulder toward `goal` (docs/spec/gd08_char_ik.md 2.3) [C]:
+// the forearm's local rotation becomes the law-of-cosines bend about z (cos
+// clamped to [-1, 1]; the clip's own forearm turn is dropped, its position
+// kept); with elbow_swing the forearm then swings about the upper arm's x
+// by the clamped sine of the angle between the hand and the goal around
+// that axis; the shoulder takes the shortest turn bringing the hand onto
+// the goal (in the upper arm's frame).
+void Rig::Impl::solveElbow(IkHand& h, int forearm, int upper, const V3& goal) {
+    const V3 d = sub(sk.world(upper).pos, goal);
+    const float c = std::clamp((dot(d, d) - h.a2b2) * h.inv2ab, -1.0f, 1.0f);
+    const float s = -std::sqrt(1 - c * c);
+    scene::Xfm fl = sk.local(forearm);
+    fl.rot = {c, s, 0, -s, c, 0, 0, 0, 1};
+    sk.setLocal(forearm, fl);
+    auto inUpper = [&](const V3& p) {
+        const scene::Xfm& uw = sk.world(upper);
+        return vecRotT(sub(p, uw.pos), uw.rot);
+    };
+    V3 v1 = inUpper(sk.world(h.hand).pos);
+    const V3 v2 = inUpper(goal);
+    // GD08_ELBOWSWING_LEGACY=1: elbow_swing unread (the port before C51).
+    static const bool swingLegacy = SDL_getenv("GD08_ELBOWSWING_LEGACY") != nullptr;
+    if (h.elbowSwing > 0 && !swingLegacy) {
+        const float den = std::sqrt(std::max(v1[1] * v1[1] + v1[2] * v1[2], 16.0f) * std::max(v2[1] * v2[1] + v2[2] * v2[2], 16.0f));
+        const float th = std::clamp((v2[1] * v1[2] - v2[2] * v1[1]) / den, -h.elbowSwing, h.elbowSwing);
+        const float cs = std::cos(-th), sn = std::sin(-th);
+        for (int r = 0; r < 3; ++r) {
+            float* m = &fl.rot[size_t(r * 3)];
+            const float y = m[1], z = m[2];
+            m[1] = y * cs - z * sn, m[2] = z * cs + y * sn;
+        }
+        sk.setLocal(forearm, fl);
+        // C51 development aid: GD08_SWINGLOG=1 the hand's angle to the goal about the upper arm's x, before and after.
+        static const bool swlog = SDL_getenv("GD08_SWINGLOG") != nullptr;
+        const V3 v0 = v1;
+        v1 = inUpper(sk.world(h.hand).pos);
+        if (swlog)
+            SDL_Log("swing %s: theta %.3f, about x %.3f -> %.3f", h.name.c_str(), double(th), double(std::atan2(v2[1] * v0[2] - v2[2] * v0[1], v2[1] * v0[1] + v2[2] * v0[2])),
+                    double(std::atan2(v2[1] * v1[2] - v2[2] * v1[1], v2[1] * v1[1] + v2[2] * v1[2])));
+    }
+    scene::Xfm ul = sk.local(upper);
+    ul.rot = mulRot(quatToM(rotBetween(v1, v2)), ul.rot);
+    sk.setLocal(upper, ul);
+}
+
+// The wrist limit (spec 2.4) [C]: the bend of the hand's z against the
+// forearm's axis, acos(Z_h . X_f) - pi/2, kept within wrist_radians by a turn
+// about the hand's own y; the finger (the pick) stays where it was, the hand
+// moves, the elbow is solved again toward the hand's new place and the hand
+// is put there.
+void Rig::Impl::constrainWrist(IkHand& h, int forearm, int upper) {
+    const scene::Xfm hw = sk.world(h.hand);
+    const V3 xf = normalize(row(sk.world(forearm).rot, 0));
+    const V3 xh = row(hw.rot, 0), yh = row(hw.rot, 1), zh = row(hw.rot, 2);
+    const float zl = len(zh);
+    const float bend = std::acos(std::clamp(dot(zh, xf) / (zl > 0 ? zl : 1), -1.0f, 1.0f)) - kPi * 0.5f;
+    if (std::fabs(bend) <= h.wristRadians) return;
+    const float excess = bend > 0 ? bend - h.wristRadians : bend + h.wristRadians;
+    const V3 ya = normalize(yh);
+    const float sh = std::sin(excess * 0.5f);
+    const M3 r = quatToM({ya[0] * sh, ya[1] * sh, ya[2] * sh, std::cos(excess * 0.5f)});
+    const V3 x2 = vecRot(xh, r);
+    const V3 z2 = cross(x2, yh);
+    scene::Xfm m = hw;
+    setRow(m.rot, 0, x2), setRow(m.rot, 1, yh), setRow(m.rot, 2, z2);
+    if (h.finger >= 0) {
+        const V3 fingerInHand = scene::compose(sk.world(h.finger), inverse(hw)).pos;
+        const V3 pOld = sk.world(h.finger).pos;
+        const V3 pNew = add(hw.pos, vecRot(fingerInHand, m.rot));
+        m.pos = sub(hw.pos, sub(pNew, pOld));
+    }
+    // C51 development aid: GD08_WRISTLOG=1 checks the turn's sign (the bend after).
+    static const bool wlog = SDL_getenv("GD08_WRISTLOG") != nullptr;
+    if (wlog) {
+        const float after = std::acos(std::clamp(dot(normalize(z2), xf), -1.0f, 1.0f)) - kPi * 0.5f;
+        SDL_Log("wrist %s: bend %.3f -> %.3f (limit %.2f) hand moved %.2f", h.name.c_str(), double(bend), double(after), double(h.wristRadians),
+                double(len(sub(m.pos, hw.pos))));
+    }
+    solveElbow(h, forearm, upper, m.pos);
+    sk.setWorld(h.hand, m);
+}
+
+// GD08_IKSCALE_LEGACY=1: CharIKScale not polled (the port before C51).
+bool Rig::legacyIkScale = [] {
+    const char* e = SDL_getenv("GD08_IKSCALE_LEGACY");
+    return e && *e && *e != '0';
+}();
+
+// CharIKScale poll (spec section 4) [C].
+void Rig::Impl::pollScale(IkScale& k) {
+    if (k.dest < 0) return;
+    float w = weightOf(k.name);
+    scene::Xfm l = sk.local(k.dest);
+    if (k.ramp) {
+        const float z = l.pos[2];
+        w = z <= k.rampLo ? 0 : z >= k.rampHi ? 1 : (k.rampHi > k.rampLo ? (z - k.rampLo) / (k.rampHi - k.rampLo) : 1);
+    }
+    const float z0 = l.pos[2];
+    l.pos[2] = z0 * ((k.scale - 1) * w + 1);
+    // [Q] The listed bones' step (the drummer's ankles) is opt-in,
+    // GD08_IKSCALE_BONES=1: the drum character's saved pelvis z (42.95, the
+    // tall deform's) makes the ratio 0.91 at height 0.5 (the others' rest is
+    // 38.69, which would give 1.005), and the seated pelvis (z 26 < 29) puts
+    // the weight at 0, so the step moved the ankles by the whole 2.5 units
+    // off their shins (bandcheck stretch 2.28 x). Which pose the original
+    // captures before its deform is not established.
+    static const bool bonesOn = SDL_getenv("GD08_IKSCALE_BONES") != nullptr;
+    if (k.bones.empty() || !bonesOn) {
+        sk.setLocal(k.dest, l);
+        return;
+    }
+    // The dest's world place with the full scale and with the weighted one;
+    // the listed bones move back by the difference.
+    scene::Xfm full = l;
+    full.pos[2] = z0 * k.scale;
+    sk.setLocal(k.dest, full);
+    const V3 pFull = sk.world(k.dest).pos;
+    sk.setLocal(k.dest, l);
+    const V3 diff = sub(sk.world(k.dest).pos, pFull);
+    // [I] The original's ankles are re-posed by their clips each frame; the
+    // port's drum clips carry no ankle position, so a bone still where this
+    // left it starts from its position before the last move (else the
+    // difference piled up frame after frame).
+    k.moved.resize(k.bones.size(), {V3{0, 0, 0}, V3{1e30f, 0, 0}});
+    for (size_t i = 0; i < k.bones.size(); ++i) {
+        scene::Xfm bl = sk.local(k.bones[i]);
+        auto& [base, written] = k.moved[i];
+        if (bl.pos != written) base = bl.pos;
+        bl.pos = sub(base, diff);
+        written = bl.pos;
+        sk.setLocal(k.bones[i], bl);
+    }
+}
+
+// Rock Band's CharIKHand poll (spec 2.2) [C].
 void Rig::Impl::pollHand(IkHand& h) {
+    if (Rig::legacyIkHand) return pollHandC43(h);
+    lengths(h);
+    float w = weightOf(h.name);
+    if (h.hand < 0 || h.targets.empty()) return;
+    // The target: one target's world position (and rotation with orient);
+    // several weigh 144 / their squared local offset (0.001 at least) each,
+    // and under a sum of 1 the IK's weight shrinks by that sum. A clip calls
+    // a target by bringing it onto its parent (bone_R-hand_mouth for the mic,
+    // _R-hip for a hand on the hip); one at its rest offset barely pulls.
+    V3 target{0, 0, 0};
+    Q4 rot{0, 0, 0, 1};
+    if (h.targets.size() == 1) {
+        const scene::Xfm& t = sk.world(h.targets[0]);
+        target = t.pos;
+        if (h.orient) rot = mToQuat(orthoY(row(t.rot, 1), row(t.rot, 2)));
+    } else {
+        std::vector<float> k;
+        float sum = 0;
+        for (int t : h.targets) {
+            const V3 p = sk.local(t).pos;
+            k.push_back(144.0f / std::max(dot(p, p), 0.001f));
+            sum += k.back();
+        }
+        if (sum < 1) w *= sum;
+        Q4 acc{0, 0, 0, 0};
+        for (size_t i = 0; i < h.targets.size(); ++i) {
+            const scene::Xfm& t = sk.world(h.targets[i]);
+            target = add(target, mul(t.pos, k[i] / sum));
+            if (h.orient) quatAccumulate(acc, mToQuat(orthoY(row(t.rot, 1), row(t.rot, 2))), k[i] / sum);
+        }
+        if (h.orient) rot = qnormalize(acc);
+    }
+    const V3 pickPos = target;
+    // A finger: the hand goes where the finger lands on the target.
+    if (h.finger >= 0) {
+        const scene::Xfm handInFinger = scene::compose(sk.world(h.hand), inverse(sk.world(h.finger)));
+        scene::Xfm t;
+        t.rot = quatToM(h.orient ? rot : Q4{0, 0, 0, 1});
+        t.pos = target;
+        const scene::Xfm m = scene::compose(handInFinger, t);
+        target = m.pos;
+        rot = mToQuat(m.rot);
+    }
+    const V3 goal = lerp(sk.world(h.hand).pos, target, w);
+    int forearm = h.moveElbow ? sk.parent(h.hand) : -1;
+    int upper = forearm >= 0 ? sk.parent(forearm) : -1;
+    if (w != 0 || h.alwaysIkElbow) {
+        if (upper < 0) forearm = -1;
+        if (forearm >= 0) solveElbow(h, forearm, upper, goal);
+    }
+    if (forearm < 0) upper = -1;
+    // C44 development aid: GD08_IKLOG=<ikhand name> logs that hand's reach
+    // each poll (shoulder to goal vs the arm's length, the pick target, the
+    // shoulder, the pelvis) to tell an out-of-reach target from a solver fault.
+    if (static const char* ikLog = SDL_getenv("GD08_IKLOG"); ikLog && w != 0) {
+        // C47: the targets' and the shoulder's parent chains, once per hand
+        // (every hand), and every 300 polls for the named one.
+        static std::set<const void*> chained;
+        static int chainTick = 0;
+        if (chained.insert(&h).second || (h.name == ikLog && ++chainTick % 300 == 0))
+            for (int b : {h.targets[0], upper}) {
+                std::string s;
+                for (int i = b; i >= 0; i = sk.parent(i)) {
+                    const V3 p = sk.local(i).pos, q = sk.bind(i).pos;
+                    char buf[200];
+                    SDL_snprintf(buf, sizeof buf, "%s%s (%.2f %.2f %.2f / bind %.2f %.2f %.2f)", s.empty() ? "" : " < ", sk.name(i).c_str(), double(p[0]), double(p[1]),
+                                 double(p[2]), double(q[0]), double(q[1]), double(q[2]));
+                    s += buf;
+                }
+                SDL_Log("ik %s chain (orient %d stretch %d scalable %d moveElbow %d swing %.2f wrist %d %.2f, %zu targets): %s", h.name.c_str(), int(h.orient),
+                        int(h.stretch), int(h.everyFrame), int(h.moveElbow), double(h.elbowSwing), int(h.constrainWrist), double(h.wristRadians), h.targets.size(),
+                        s.c_str());
+            }
+        if (h.name == ikLog && upper >= 0) {
+            const float a = std::sqrt(std::max(0.0f, h.a2b2 + (h.inv2ab > 0 ? 1.0f / h.inv2ab : 0)));  // a + b
+            const V3 sh = sk.world(upper).pos;
+            const int pel = sk.find("bone_pelvis.mesh");
+            const V3 pp = pel >= 0 ? sk.world(pel).pos : V3{0, 0, 0};
+            SDL_Log("ik %s: w %.2f shoulder->goal %.2f arm %.2f | goal %.1f %.1f %.1f pick %.1f %.1f %.1f shoulder %.1f %.1f %.1f pelvis %.1f %.1f %.1f",
+                    h.name.c_str(), double(w), double(len(sub(goal, sh))), double(a), double(goal[0]), double(goal[1]), double(goal[2]), double(pickPos[0]),
+                    double(pickPos[1]), double(pickPos[2]), double(sh[0]), double(sh[1]), double(sh[2]), double(pp[0]), double(pp[1]), double(pp[2]));
+        }
+    }
+    if (w != 0 && (forearm < 0 || h.orient || h.stretch)) {
+        scene::Xfm m = sk.world(h.hand);
+        if (forearm < 0 || h.stretch) m.pos = goal;
+        if (h.orient) m.rot = quatToM(w < 1 ? slerp(mToQuat(m.rot), rot, w) : rot);
+        sk.setWorld(h.hand, m);
+    }
+    if (h.constrainWrist && w > 0 && forearm >= 0 && !Rig::legacyWrist) constrainWrist(h, forearm, upper);
+}
+
+void Rig::Impl::pollHandC43(IkHand& h) {
     lengths(h);
     float w = weightOf(h.name);
     if (w == 0 || h.hand < 0 || h.targets.empty()) return;
@@ -973,13 +1252,15 @@ void Rig::Impl::pollHand(IkHand& h) {
     if (ikLog) {
         // C47: the targets' and the shoulder's parent chains, once per hand (every hand).
         static std::set<const void*> chained;
-        if (chained.insert(&h).second)
+        static int chainTick = 0;
+        if (chained.insert(&h).second || (h.name == ikLog && ++chainTick % 300 == 0))
             for (int b : {h.targets.empty() ? -1 : h.targets[0], upper}) {
                 std::string s;
                 for (int i = b; i >= 0; i = sk.parent(i)) {
-                    const V3 p = sk.local(i).pos;
-                    char buf[160];
-                    SDL_snprintf(buf, sizeof buf, "%s%s (%.1f %.1f %.1f)", s.empty() ? "" : " < ", sk.name(i).c_str(), double(p[0]), double(p[1]), double(p[2]));
+                    const V3 p = sk.local(i).pos, q = sk.bind(i).pos;
+                    char buf[200];
+                    SDL_snprintf(buf, sizeof buf, "%s%s (%.2f %.2f %.2f / bind %.2f %.2f %.2f)", s.empty() ? "" : " < ", sk.name(i).c_str(), double(p[0]), double(p[1]),
+                                 double(p[2]), double(q[0]), double(q[1]), double(q[2]));
                     s += buf;
                 }
                 SDL_Log("ik %s chain (orient %d stretch %d everyFrame %d moveElbow %d wrist %d %.2f, %zu targets): %s", h.name.c_str(), int(h.orient), int(h.stretch),
@@ -1014,6 +1295,10 @@ void Rig::Impl::pollHand(IkHand& h) {
 // runs over `duration` beats (at once when <= 0).
 void Rig::Impl::newSpot(IkMidi& m, int spot, double duration) {
     if (spot < 0) return;
+    if (SDL_getenv("GD08_SPOTLOG")) {
+        const V3 p = sk.local(spot).pos;
+        SDL_Log("spot %s (%s): %s (%.2f %.2f %.2f) over %.2f beats", m.name.c_str(), dir.name.c_str(), sk.name(spot).c_str(), double(p[0]), double(p[1]), double(p[2]), duration);
+    }
     const int sp = sk.parent(spot);
     const scene::Xfm parentWorld = sp >= 0 ? sk.world(sp) : sk.root();
     if (m.spot < 0 && m.bone >= 0) m.last = sk.world(m.bone), m.hasLast = true;
@@ -1650,6 +1935,21 @@ void Rig::Impl::pollRod(IkRod& r) {
 
 Rig::Rig(const scene::Directory& dir, Skeleton& skeleton) : impl_(std::make_unique<Impl>(dir, skeleton)) { impl_->build(); }
 Rig::~Rig() = default;
+void Rig::deformBefore() {
+    for (auto& k : impl_->scales)
+        if (k.dest >= 0) k.zBefore = impl_->sk.local(k.dest).pos[2];
+}
+void Rig::deformAfter() {
+    for (auto& k : impl_->scales)
+        if (k.dest >= 0 && k.zBefore != 0) {
+            k.scale = impl_->sk.local(k.dest).pos[2] / k.zBefore;
+            if (SDL_getenv("GD08_DEFORMLOG"))
+                SDL_Log("ikscale %s: dest z %.3f -> %.3f, scale %.4f", k.name.c_str(), double(k.zBefore), double(impl_->sk.local(k.dest).pos[2]), double(k.scale));
+        }
+    // GD08_IKHAND_LEGACY=1: the lengths at the hand's first poll instead.
+    if (!legacyIkHand)
+        for (auto& h : impl_->hands) h.lengthsDirty = true, impl_->lengths(h);
+}
 
 void Rig::poll(const RigContext& ctx) { impl_->poll(ctx); }
 

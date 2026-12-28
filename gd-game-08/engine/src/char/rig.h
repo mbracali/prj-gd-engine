@@ -109,6 +109,12 @@ public:
     RigHairStats takeHairStats();
     // A component switched on / off by name (e.g. the guitar IK while walking).
     void setEnabled(const std::string& name, bool on);
+    // The body deform (docs/spec/gd08_char_ik.md section 3): before posing,
+    // each CharIKScale keeps its dest's local z; after, its scale becomes
+    // the ratio and every CharIKHand measures its arm lengths from the
+    // deformed forearm and hand.
+    void deformBefore();
+    void deformAfter();
     // The sorted poll order, by object name (tests, logs).
     std::vector<std::string> order() const;
 
@@ -118,6 +124,8 @@ public:
     static bool legacyRev7;  // GD08_SETTER7_LEGACY (C41)
     static bool legacyFaceServo;  // GD08_LIPSYNC_LEGACY (C43): RB2's CharFaceServo not polled (no lip sync)
     static bool legacyWrist;  // GD08_WRIST_LEGACY (C43): the strum hand's rev 8 wrist limit unread
+    static bool legacyIkScale;  // GD08_IKSCALE_LEGACY (C51): CharIKScale not polled
+    static bool legacyIkHand;  // GD08_IKHAND_LEGACY (C51): the hand IK before docs/spec/gd08_char_ik.md
 
 private:
     std::unique_ptr<Impl> impl_;
