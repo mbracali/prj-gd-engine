@@ -2940,11 +2940,27 @@ public:
         const auto* cs = shot_.empty() ? nullptr : dynamic_cast<const scene::CamShot*>(view.find(shot_ + ".shot"));
         applyShowLists(view, cs);
         if (!cs || cs->keyframes.empty()) return view.clearCameraOverride();
-        const Scene scene(view, slot, ch);
+        Scene scene(view, slot, ch);
+        // C57 (docs/spec/gd08_ui_camshot.md §3) [C]: while the creator's
+        // character is loaded, the practice-space panel copies its bone_head
+        // world transform onto creator.trans every update, so creator,
+        // creator01..03 and creator_heads aim at the head (the yaw follows
+        // the idle sway) instead of the authored point. A character not yet
+        // placed (drawn) keeps the authored transform.
+        // GD08_CREATOR_HEAD_LEGACY=1: the authored creator.trans.
+        static const bool headLegacy = SDL_getenv("GD08_CREATOR_HEAD_LEGACY") != nullptr;
+        if (!headLegacy && ch && ch != headPlaced_) {
+            // The character's transform is set at its first draw (after this
+            // frame's camera): from the next frame on its head is in place.
+            headPlaced_ = ch;
+        } else if (!headLegacy && ch && view.find("creator.trans")) {
+            scene::Xfm head;
+            if (ch->worldOf("bone_head.mesh", head) || ch->worldOf("bone_head.trans", head)) scene.overrideXfm("creator.trans", head);
+        }
+        if (!ch) headPlaced_ = nullptr;
         CameraDirector::Dof dof;
         const gfx::Camera cam = CameraDirector::evaluate(scene, *cs, 0, &dof);
         view.setCameraOverride(cam);
-        view.setPanelDof(dof.on, dof.focus, dof.blurDepth, dof.maxBlur, dof.minBlur);
         static const bool log = SDL_getenv("GD08_SHOTLOG") != nullptr;
         if (log) {
             static std::string last;
@@ -3023,6 +3039,7 @@ private:
         }
         bool parentXfm(const scene::CamTarget& t, scene::Xfm& out) const override {
             if (t.object.empty()) return false;
+            if (!overName_.empty() && t.object == overName_) return out = over_, true;
             if (ch_ && t.object == slot_) {
                 if (!t.subpart.empty() && ch_->worldOf(t.subpart, out)) return true;
                 out = ch_->xfm();
@@ -3031,12 +3048,17 @@ private:
             return v_.worldXfm(t.object, out);
         }
         const scene::TransAnim* path(const std::string& name) const override { return dynamic_cast<const scene::TransAnim*>(v_.find(name)); }
+        // An object's world transform set for this evaluation (creator.trans on the head).
+        void overrideXfm(const std::string& name, const scene::Xfm& x) { overName_ = name, over_ = x; }
 
     private:
         const gfx::UiView& v_;
         std::string slot_;
         chr::Character* ch_;
+        std::string overName_;
+        scene::Xfm over_;
     };
+    const chr::Character* headPlaced_ = nullptr;
     std::string shot_;
     double at_ = 0;
     const scene::CamShot* listed_ = nullptr;
