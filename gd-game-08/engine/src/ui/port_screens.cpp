@@ -47,6 +47,7 @@ const char* const kPortScreens = R"DTA(
    (helpbar (default ((fret1 help_select) (fret2 help_back) (strum help_updown))))
 }
 (port_patches
+   (save_screen (poll {$this port_poll}))
    (gamepads_screen (helpbar (helpbar_back helpbar_select)))
    (enhanced_options_screen (helpbar (helpbar_back helpbar_select)))
    (custom_songs_screen (helpbar (helpbar_back helpbar_select)))

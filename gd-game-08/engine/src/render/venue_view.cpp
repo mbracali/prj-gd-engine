@@ -721,13 +721,18 @@ void VenueView::drawScreenMask(gfx::MaterialRenderer& mr, const scene::ScreenMas
     gfx::Material m;
     if (mat) m = cache_.material(*mat, &world_.pose());
     else m.blend = sm.color[3] < 1 ? gfx::MatBlend::SrcAlpha : gfx::MatBlend::Src;
-    if (m.alpha <= 0.001f) return;
+    // A mat's alpha only matters to the blends that use it: video_04's
+    // overlay01_subtract.mat stores alpha 0 and still subtracts (0 0.1 0.52)
+    // x its texture (the original's corners: blue 33 under the red
+    // overlay's 97) [I: C34, docs/spec/gd08_postproc_fx.md section 4].
+    const bool alphaBlend = m.blend == gfx::MatBlend::SrcAlpha || m.blend == gfx::MatBlend::SrcAlphaAdd || m.blend == gfx::MatBlend::PreMultAlpha;
+    if (alphaBlend && m.alpha <= 0.001f) return;
     m.zMode = gfx::ZMode::Disable;
     m.cull = false;
     m.useEnviron = false;
     m.texGen = gfx::TexGen::None;
     // The mask's colour times its mat's, as the quad's vertex colour (prelit).
-    const float col[4] = {sm.color[0] * m.color[0], sm.color[1] * m.color[1], sm.color[2] * m.color[2], sm.color[3] * m.alpha};
+    const float col[4] = {sm.color[0] * m.color[0], sm.color[1] * m.color[1], sm.color[2] * m.color[2], sm.color[3] * (alphaBlend ? m.alpha : 1.0f)};
     m.prelit = true;
     m.color[0] = m.color[1] = m.color[2] = 1, m.alpha = 1;
     // Camera space (Rnd axes: x right, y forward, z up), just past the near plane.

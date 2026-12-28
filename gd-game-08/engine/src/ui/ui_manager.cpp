@@ -1049,6 +1049,12 @@ void UiManager::finishTransition() {
     releaseSharedFrames();
     next_ = nullptr;
     if (!to) return;
+    // C35 (GAP-001): a screen pushed while this one entered (splash.dta's
+    // first_time_autoload_screen: enter {autoload} pushes save_screen on a
+    // fresh save) goes up first; this screen hears TRANSITION_COMPLETE_MSG
+    // when it comes back (the pop's transition), as the script expects
+    // (load_finished by then) [I].
+    if (pushing_ && !pending_.empty() && !SDL_getenv("GD08_PUSHENTER_LEGACY")) return;
     // TRANSITION_COMPLETE_MSG to the screen and its panels.
     const std::vector<Value> args{Value::obj(to), Value::obj(previous_)};
     callScript(interp_.findObject("ui"), "transition_complete", args);

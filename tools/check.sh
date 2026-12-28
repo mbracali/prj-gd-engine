@@ -78,7 +78,7 @@ if [ "$boot_step" = 1 ]; then
   P="GD${g}"
   if ! "$root/tools/memguard.sh" check >/dev/null 2>&1; then rc=99; else
   rm -rf "$logs/save-boot"
-  (export "${P}_UILOG=1" "${P}_KEYS=8000:start,12000:confirm"; headless 30 "$logs/boot.log" "$logs/save-boot")
+  (export "${P}_UILOG=1" "${P}_SKIP_MOVIES=1" "${P}_KEYS=8000:start,12000:confirm"; headless 30 "$logs/boot.log" "$logs/save-boot")
   rc=$?; fi
   if [ $rc = 99 ]; then row boot FAIL 0 "memguard STOP/low RAM, not run"
   elif grep -q 'enter main_screen' "$logs/boot.log"; then row boot PASS $((SECONDS - t0)) "title screen > main menu"

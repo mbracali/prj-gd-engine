@@ -1055,6 +1055,119 @@ public:
     using ScreenObj::ScreenObj;
 };
 
+// C35 (GAP-001): RB2's first boot (a fresh save). The original, after the
+// title's Start (docs/spec/gd08_menu_motion.md "Boot dialogs"; captures
+// cache_to_main, settings_to_main, howto_to_main, calib_to_main): "Searching
+// for Rock Band 2 Song Cache...", "No Rock Band 2 Song Cache was found ...
+// CHOOSE STORAGE DEVICE / CONTINUE WITHOUT ROCK BAND 2 SONG CACHE", the
+// audio/video settings ("No Rock Band 2 audio/video settings found ...
+// CREATE AUDIO/VIDEO SETTINGS / CONTINUE WITHOUT SAVING"), then "How to
+// navigate using your Guitar Controller" (first_time_instrument_screen) and
+// the calibration notice (first_time_screen). The dialogs are save_screen's
+// update_* handlers over saveload_dialog_panel and splash.dta's
+// MAYBE_SHOW_NEXT_FIRST_TIME_SCREEN [C data]; the SaveScreen state machine
+// that sequences them is not in the data [I]: here search (1.5 s) > not
+// found (choice) > write (1 s, when "create" is chosen) for the song cache,
+// then the same for the audio/video settings, then saveload_all_complete.
+// Adapted for PC: there is no storage device to choose - CHOOSE STORAGE
+// DEVICE creates the data in the port's save folder, CONTINUE WITHOUT goes
+// on; the flow runs once (a "first_run_done" file next to the save).
+// GD08_FIRST_RUN=0: never; =1: even under a walk test (which skips it).
+class SaveScreenObj : public ScreenObj {
+public:
+    using ScreenObj::ScreenObj;
+    static bool& showFlag(int i) {  // drum, guitar, vocals, calibrate (this session's first run)
+        static bool f[4] = {false, false, false, false};
+        return f[i];
+    }
+    std::string markerPath() const {
+        const std::string& save = ui.savePath();
+        const size_t slash = save.find_last_of('/');
+        return (slash == std::string::npos ? std::string(".") : save.substr(0, slash)) + "/first_run_done";
+    }
+    bool firstRun() const {
+        const char* env = SDL_getenv("GD08_FIRST_RUN");
+        if ((env && env[0] == '0') || ui.headless() || ui.savePath().empty()) return false;
+        if (FILE* f = std::fopen(markerPath().c_str(), "rb")) return std::fclose(f), false;
+        return true;
+    }
+    bool handleNative(Interp& in, const std::string& msg, std::vector<Value>& args, Value& r) override {
+        if (msg == "is_reason_to_autoload") {
+            active_ = firstRun();
+            SDL_Log("ui: first boot %s (%s)", active_ ? "yes: the song cache / audio-video settings dialogs" : "no", markerPath().c_str());
+            if (active_) {
+                const int kind = ui.host().controllerType(0);  // kControllerDrum 0, Guitar 1, Vocals 2
+                for (int i = 0; i < 4; ++i) showFlag(i) = false;
+                showFlag(kind == 0 ? 0 : kind == 2 ? 2 : 1) = true;
+                showFlag(3) = true;
+                state_ = State::None;
+            }
+            return r = Value::integer(active_ ? 1 : 0), true;
+        }
+        static const char* const kKinds[4] = {"drum", "guitar", "vocals", "calibrate"};
+        for (int i = 0; i < 4; ++i) {
+            if (msg == std::string("show_first_time_") + kKinds[i]) return r = Value::integer(showFlag(i) ? 1 : 0), true;
+            if (msg == std::string("clear_first_time_") + kKinds[i]) return showFlag(i) = false, r = Value::integer(0), true;
+        }
+        if (msg == "port_poll") return step(), r = Value::integer(0), true;
+        // saveload.dta's set_username / setup_3btn: no gamertag or user lock on PC.
+        if (msg == "get_dialog_title") return r = Value::string(""), true;
+        if (msg == "lock_to_current_user" || msg == "restore_user_lock") return r = Value::integer(0), true;
+        return ScreenObj::handleNative(in, msg, args, r);
+    }
+    void nativeEntered() override {
+        if (!active_ || state_ != State::None) return;
+        polled_ = false;
+        go(State::CacheSearch);
+    }
+    bool routeNative(const std::string& msg, std::vector<Value>& args, Value& r) override {
+        if (!active_ || msg != "component_select" || args.empty()) return false;
+        const std::string c = args[0].type == Value::Type::Object && args[0].object ? args[0].object->name() : args[0].str();
+        const bool opt1 = c == "option1.btn";
+        if (state_ == State::CacheNotFound) go(opt1 ? State::CacheWrite : State::OptionsSearch);
+        else if (state_ == State::OptionsNotFound) go(opt1 ? State::OptionsWrite : State::Done);
+        else return false;
+        r = Value::integer(1);
+        return true;
+    }
+
+private:
+    enum class State { None, CacheSearch, CacheNotFound, CacheWrite, OptionsSearch, OptionsNotFound, OptionsWrite, Done };
+    bool active_ = false;
+    State state_ = State::None;
+    double since_ = 0;
+    bool polled_ = false;
+    void go(State s) {
+        state_ = s, since_ = ui.nowMs();
+        if (SDL_getenv("GD08_UILOG")) SDL_Log("ui: first boot step %d at %.0f ms", int(s), ui.nowMs());
+        switch (s) {
+            case State::CacheSearch: ui.callScript(this, "update_song_cache_search"); break;
+            case State::CacheNotFound: ui.callScript(this, "update_song_cache_not_found"); break;
+            case State::CacheWrite: ui.callScript(this, "update_song_cache_write"); break;
+            case State::OptionsSearch: ui.callScript(this, "update_global_options_search"); break;
+            case State::OptionsNotFound: ui.callScript(this, "update_global_options_not_found"); break;
+            case State::OptionsWrite: ui.callScript(this, "update_global_options_write"); break;
+            case State::Done: {
+                if (FILE* f = std::fopen(markerPath().c_str(), "wb")) std::fputs("1\n", f), std::fclose(f);
+                active_ = false;
+                if (ScriptObject* a = ui.interp().findObject("first_time_autoload_screen")) ui.callScript(a, "save_load_all_complete_msg");
+                ui.callScript(this, "on_done");
+                break;
+            }
+            default: break;
+        }
+    }
+    void step() {
+        if (!active_) return;
+        if (!polled_) polled_ = true, since_ = ui.nowMs();  // the search counts from the screen up
+        const double t = ui.nowMs() - since_;
+        if (state_ == State::CacheSearch && t >= 1500) go(State::CacheNotFound);
+        else if (state_ == State::CacheWrite && t >= 1000) go(State::OptionsSearch);
+        else if (state_ == State::OptionsSearch && t >= 1500) go(State::OptionsNotFound);
+        else if (state_ == State::OptionsWrite && t >= 1000) go(State::Done);
+    }
+};
+
 }  // namespace
 
 bool rb2Helpbar(UiManager& ui, const Value* config, bool* hasSlots) {
@@ -1125,8 +1238,10 @@ std::unique_ptr<ScriptObject> makeClassObject(UiManager& ui, const std::string& 
     if (auto rb = makeRbMetaClass(ui, cls, name)) return rb;  // Rock Band's meta panels (ui/rb_meta.cpp)
     if (auto m = makeRb2MainPanel(ui, cls, name)) return m;  // Rock Band 2's main menu (ui/rb2_main_panel.cpp)
     if (cls == "GHScreen" || cls == "UIScreen" || cls == "TrackBudgetScreen" || cls == "MultiFocusScreen" || cls == "BandScreen" ||
-        cls == "AutoloadScreen" || cls == "SigninScreen" || cls == "SaveScreen" || cls == "MatchmakingScreen")
+        cls == "AutoloadScreen" || cls == "SigninScreen" || cls == "SaveScreen" || cls == "MatchmakingScreen") {
+        if (cls == "SaveScreen") return std::make_unique<SaveScreenObj>(ui, name, cls);  // C35 (GAP-001)
         return std::make_unique<GenericScreen>(ui, name, cls);
+    }
     if (auto g = makeGameClass(ui, cls, name)) return g;
     if (auto c = chars::makeClass(ui, cls, name)) return c;
     if (auto c = store::makeClass(ui, cls, name)) return c;

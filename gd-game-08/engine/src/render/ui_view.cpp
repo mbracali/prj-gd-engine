@@ -1847,8 +1847,15 @@ void UiView::drawParticles(MaterialRenderer& r, const scene::Object& o) {
     const auto* ps = o.as<scene::ParticleSys>();
     if (off || !ps) return;
     auto& set = particles_[&o];
-    if (!set) set = std::make_unique<ParticleSet>(&o, uint32_t(particles_.size()) * 7919u);
     const float clock = float(double(SDL_GetTicksNS()) * 1e-9 * 30.0);
+    // C35 (GAP-020): the doves start with the screen. A system not drawn for
+    // more than a few frames (its screen left) starts over when drawn again,
+    // as the panel's copy is made anew on entering [I: the original's doves
+    // first cross ~1.95 s after the difficulty screen appears, every time].
+    float& last = particlesDrawn_[&o];
+    if (set && clock - last > 6.0f) set.reset();
+    last = clock;
+    if (!set) set = std::make_unique<ParticleSet>(&o, uint32_t(particles_.size()) * 7919u);
     set->sync(pose_);
     if (!pose_.animFrame(ps)) set->setFrame(clock);
     set->update(pose_, scene::Xfm{}, clock);

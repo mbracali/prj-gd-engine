@@ -575,12 +575,10 @@ void readEventAnim(Rd& r, EventAnim& e) {
 // ColorXfm block (RB 0x8221A410), flicker, noise, trails, the frame rate,
 // posterize, mirror, distortion (field names from SyncProperty 0x8218FC00).
 //
-// Rock Band 2's rev 20 (all 165 disc records; layout from the data, the
-// records end exactly) [C data]: the rev 18 fields up to the distortion slot, then six floats and a
-// byte [Q: unnamed; the 3rd..5th an rgb, (1 .706 .078) on video_02's
-// musicvideo2_standard.pp]. The posterize / mirror slots carry their names
-// by the data: only video_02's musicvideo2_mirror*.pp have mirror != 0, the
-// "standard" (two-tone) looks num_levels 2, min_intensity 1.
+// Rock Band 2's rev 20 (all 165 disc records; the records end exactly)
+// [C]: the rev 18 fields up to mirror, then distortion_scale,
+// hall_of_time_rate, hall_of_time_color (rgba), hall_of_time_mix and the
+// byte hall_of_time_solid (docs/spec/gd08_postproc_fx.md section 1).
 void readPostProc(Rd& r, PostProc& p) {
     if (p.version != 20) checkVersion(p.version, "PostProc", 18);
     p.header = r.header();
@@ -613,6 +611,12 @@ void readPostProc(Rd& r, PostProc& p) {
     if (p.version >= 20) {
         for (float& v : p.rev20Tail) v = r.f();
         p.rev20Flag = r.b();
+        // distortion_scale, hall_of_time_rate, _color rgba, _mix, _solid [C].
+        p.distortionScale = p.rev20Tail[0];
+        p.hallRate = p.rev20Tail[1];
+        for (size_t i = 0; i < 4; ++i) p.hallColor[i] = p.rev20Tail[2 + i];
+        p.hallMix = p.rev20Tail[6];
+        p.hallSolid = p.rev20Flag;
         // Rev 20's 3x3 is stored per input channel (row vectors: out = in x M
         // + bias, as Milo's Transform); the post pass reads it per output
         // channel, so it is transposed here [C data: video_02's fail_snow.pp,

@@ -451,8 +451,9 @@ WalkDriver::WalkDriver(const std::string& scenario) : scenario_(scenario) {
                 wait(2000);
                 check("tshot:tour_r_difficulty");
             }
-            check("rb_eval_is:{{tour band} money}=125");
-            check("rb_eval_is:{{tour band} fans}=98");
+            // C35: the money / fans the first walk earned (kept by it; GD08_TOUR_SHORT earns less).
+            check("rb_eval_is:{{tour band} money}=<tour_money");
+            check("rb_eval_is:{{tour band} fans}=<tour_fans");
         } else {
         check("rb_drew:SELECT YOUR BAND|[Start a Band]|Start a band and rock the world!|Player 1's Bands");
         check("tshot:tour_05_band_sel");
@@ -470,6 +471,7 @@ WalkDriver::WalkDriver(const std::string& scenario) : scenario_(scenario) {
         check("tshot:tour_08_join");
         key(SDLK_RETURN);  // [Create New]
         at("charcreator_gender_screen");
+        if (SDL_getenv("GD08_TOUR_SEQ")) check("fseq:gender:4000");  // C35: the cloth panel's first 4 s
         wait(1500);
         check("tshot:tour_09_gender");
         key(SDLK_RETURN);  // MALE
@@ -509,6 +511,7 @@ WalkDriver::WalkDriver(const std::string& scenario) : scenario_(scenario) {
         check("tshot:tour_20_welcome");
         key(SDLK_RETURN);  // CONTINUE
         at("tour_world_event_screen", 30000);
+        if (SDL_getenv("GD08_TOUR_SEQ")) check("fseq:gig:4000");  // C35: the gig guide's cloth frame
         wait(2000);
         check("rb_gig_rows:tour_event_provider:songs");
         check("rb_drew:Eye of the Tiger|Survivor|My Own Worst Enemy|Lit|Pretend We're Dead|Float On|Modest Mouse|Simple Mystery Setlist|2 Song Set");
@@ -540,6 +543,8 @@ WalkDriver::WalkDriver(const std::string& scenario) : scenario_(scenario) {
             check("rb_eval_is:{{tour band} money}=125");  // (default_money 100) + 5 stars x $5
             check("rb_eval_is:{{tour band} fans}=98");
         }
+        check("rb_eval_is:{{tour band} money}=>tour_money");
+        check("rb_eval_is:{{tour band} fans}=>tour_fans");
         check("rb_eval:{{beatmatch main_performer} star_rating}");
         check("rb_eval:{{tour event} total_stars}");
         check("tshot:tour_26_complete");
@@ -2871,6 +2876,38 @@ WalkDriver::WalkDriver(const std::string& scenario) : scenario_(scenario) {
         wait(3800);
         key(SDLK_RETURN);  // RESUME
         wait(2000);
+    } else if (scenario == "rb_first_boot") {
+        // C35 (GAP-001): a fresh save's first boot (run with GD08_FIRST_RUN=1):
+        // the song cache search / not found, the audio/video settings, how to
+        // navigate, the calibration notice, then the main menu; a shot of each.
+        at("splash_screen", 60000);
+        wait(1500);
+        key(SDLK_RETURN);
+        at("save_screen", 30000);
+        check("tshot:boot_1_cache_search");
+        check("rb_drew:Searching for Rock Band 2 Song Cache");
+        wait(1800);
+        check("rb_drew:No Rock Band 2 Song Cache was found|Choose storage device|Continue without Rock Band 2 Song Cache");
+        check("tshot:boot_2_cache_not_found");
+        key(SDLK_RETURN);  // CHOOSE STORAGE DEVICE (PC: the save folder)
+        wait(1300);
+        check("tshot:boot_3_cache_write");
+        wait(1800);
+        check("rb_drew:No Rock Band 2 audio/video settings found|Create audio/video settings|Continue without saving");
+        check("tshot:boot_4_av_settings");
+        key(SDLK_RETURN);  // CREATE
+        at("first_time_instrument_screen", 30000);
+        wait(1500);
+        check("tshot:boot_5_howto");
+        key(SDLK_RETURN);
+        at("first_time_screen", 30000);
+        wait(1500);
+        check("rb_drew:Some TVs can introduce a delay");
+        check("tshot:boot_6_calibration");
+        key(SDLK_RETURN);
+        at("main_screen", 30000);
+        wait(1500);
+        check("tshot:boot_7_main");
     } else if (scenario == "rb_title_back") {
         // GD08-059: Press Start -> main menu -> Back to Press Start, with
         // screenshots at fixed moments both ways (GD08_WALK_SHOTS:
@@ -9757,6 +9794,29 @@ void WalkDriver::runCheck(ui::UiManager& ui, const Step& s, double nowMs) {
         } catch (const std::exception& e) {
             return fail(std::string("rb_eval_is: ") + e.what());
         }
+        // C35: want ">name" keeps the value in $XDG_DATA_HOME/gd08_walk_<name>.txt (a later walk on
+        // the same save, e.g. rb_tour_first_gig_restart, checks it with "<name"), so the check
+        // follows what the first walk actually earned (GD08_TOUR_SHORT earns less).
+        if (!want.empty() && (want[0] == '>' || want[0] == '<')) {
+            const char* xdg = SDL_getenv("XDG_DATA_HOME");
+            const std::string file = std::string(xdg ? xdg : ".") + "/gd08_walk_" + want.substr(1) + ".txt";
+            if (want[0] == '>') {
+                if (FILE* f = std::fopen(file.c_str(), "w")) std::fputs(got.c_str(), f), std::fclose(f);
+                std::printf("  rb_eval_is %s = %s (kept in %s)\n", expr.c_str(), got.c_str(), file.c_str());
+                return pass();
+            }
+            std::string kept;
+            if (FILE* f = std::fopen(file.c_str(), "r")) {
+                char buf[256] = {};
+                if (std::fgets(buf, sizeof buf, f)) kept = buf;
+                std::fclose(f);
+            } else {
+                return fail("rb_eval_is: no kept value " + file);
+            }
+            std::printf("  rb_eval_is %s = %s (want kept %s)\n", expr.c_str(), got.c_str(), kept.c_str());
+            if (got != kept) return fail(expr + " is " + got + ", not the kept " + kept);
+            return pass();
+        }
         std::printf("  rb_eval_is %s = %s (want %s)\n", expr.c_str(), got.c_str(), want.c_str());
         if (got != want) return fail(expr + " is " + got + ", not " + want);
         return pass();
@@ -10609,7 +10669,9 @@ int WalkDriver::finish(ui::UiManager& ui) {
                           scenario_ != "options" && scenario_ != "options_reload" && scenario_ != "extras" && scenario_ != "results" && scenario_ != "rb_realkeys" && scenario_ != "pause" && scenario_ != "lose" &&
                           scenario_.rfind("parts", 0) != 0 &&
                           // C26: the tour reaches a song through the same RB2 song screens (their gaps listed)
-                          scenario_.rfind("rb_tour_first_gig", 0) != 0;
+                          scenario_.rfind("rb_tour_first_gig", 0) != 0 &&
+                          // C35: the first boot ends on the main menu (its gaps listed, as the walks above)
+                          scenario_ != "rb_first_boot";
     const char* const gapTag = gapsFail ? "FAIL" : "note";
     for (const auto& [key, n] : in.unhandledCounts()) std::printf("  %s UNHANDLED %s (%d)\n", gapTag, key.c_str(), n), ok = ok && !gapsFail;
     for (const auto& [key, n] : in.unknownCounts()) std::printf("  %s UNKNOWN %s (%d)\n", gapTag, key.c_str(), n), ok = ok && !gapsFail;

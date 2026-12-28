@@ -461,6 +461,7 @@ private:
     // birds2.part, the doves over the part / difficulty select), each a
     // running copy, polled and drawn where its group draws it.
     std::map<const scene::Object*, std::unique_ptr<ParticleSet>> particles_;
+    std::map<const scene::Object*, float> particlesDrawn_;  // C35: clock (s x 30) of the last draw
     std::unique_ptr<ParticleRenderer> particleRenderer_;
     void drawParticles(MaterialRenderer& r, const scene::Object& ps);
     // The enter_anim TransAnim of a component's type, nullptr without one.

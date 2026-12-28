@@ -277,7 +277,14 @@ public:
     float posterLevels = 0, posterMin = 0;  // +0xe8 num_levels, +0xec min_intensity
     float mirror = 0;                       // +0xf0
     float distortionScale = 0;              // +0x15c
-    // RB2 rev 20 (scene/world_objects.cpp readPostProc) [Q: unnamed].
+    // RB2 rev 20's tail (docs/spec/gd08_postproc_fx.md section 1) [C]:
+    // distortion_scale (above), hall_of_time_rate, hall_of_time_color (rgba),
+    // hall_of_time_mix, then the byte hall_of_time_solid.
+    float hallRate = 0;
+    std::array<float, 4> hallColor{};
+    float hallMix = 0;
+    bool hallSolid = false;
+    // The raw tail as stored (dumps): the 7 floats and the byte.
     std::array<float, 7> rev20Tail{};
     bool rev20Flag = false;
 };

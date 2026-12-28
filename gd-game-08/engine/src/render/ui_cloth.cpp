@@ -45,6 +45,28 @@ void UiCloth::poll(ScenePose& pose, double seconds) {
     // CharTransCopy::Poll (RB 0x8233F6F8) [C]: the source's local transform
     // (the 64 bytes at +0x1C) copied onto the dest, which is then dirtied.
     for (const Copy& c : copies_) sk_.setLocal(c.dest, sk_.local(c.src));
+    // C35 (GAP-041 / GAP-042): the panel's enter.trg moves cloth_controller
+    // in one frame (tour_world_event / charcreator_*: cloth_controller.tnm
+    // 0..1, (-20, 80, 540) to (-20, 0, 540)) [C data]; simulated, that drop
+    // left the strand behind, the banner's rows squeezed up and swung for ~4 s
+    // (the gig guide's frame bottom 534 > 455 > 558 px over 3.3 s).
+    // The original's banners hang still from their first frame (m21_continue:
+    // the gig guide's frame bottom at y 561 from 944 ms on): a jump of the
+    // cloth's root (more than 10 units in a poll, and the first poll) puts
+    // the hair back at rest (teleport) [I: CharHair's reset on such a move is
+    // not read]. GD08_CLOTHJUMP_LEGACY=1: as before.
+    static const bool jumpLegacy = SDL_getenv("GD08_CLOTHJUMP_LEGACY") != nullptr;
+    bool jumped = false;
+    // The cloth's root: CharTransCopy's dest, else the strand's root (the
+    // first simulated bone's parent: cloth_controller.mesh).
+    const int root = !copies_.empty() ? copies_.front().dest : !simulated_.empty() ? sk_.parent(simulated_.front()) : -1;
+    if (!jumpLegacy && root >= 0) {
+        const scene::Xfm& l = sk_.local(root);
+        const float dx = l.pos[0] - lastRoot_[0], dy = l.pos[1] - lastRoot_[1], dz = l.pos[2] - lastRoot_[2];
+        jumped = polls_ == 0 || dx * dx + dy * dy + dz * dz > 100.0f;
+        if (jumped) rig_->resetHair();
+        lastRoot_ = l.pos;
+    }
     chr::RigContext ctx;
     ctx.dSeconds = float(seconds);
     ctx.seconds = seconds;

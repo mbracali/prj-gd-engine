@@ -41,7 +41,11 @@ class PostProc;
 //   blend, + bloom * bloom_intensity, the film grain as an overlay blend
 //   of two noise_map layers mix(c, overlay(c, n0 * n1), noise_intensity)
 //   (0x827D9190), then the ColorXfm with its 3x3 scaled by the flicker
-//   (0x827D93D8, 0x8218E948), clamped.
+//   (0x827D93D8, 0x8218E948), clamped;
+//   RB2's rev 20 looks (docs/spec/gd08_postproc_fx.md): the mirror on the
+//   sampling coordinate first, posterize on the RGB length before the
+//   grain, trails or the hall of time against the previous post output
+//   (ldrPrev_) before / around the ColorXfm.
 //
 // Rnd also paces the world by the PostProc's emulate_fps (0x8218EF80 /
 // 0x8218EEA0, Rnd 0x821876F0): ProFilm's 24 draws the world on two of
@@ -74,15 +78,28 @@ struct PostProcState {
     bool noiseStationary = false;                 // +0x128: a fixed phase
     TextureId noiseMap;                           // +0x12c; the grain is off without one
     float emulateFps = 30;                        // +0x150: the world's frame rate (0: every frame)
-    // Posterize (num_levels / min_intensity): RB2's music-video venues
-    // (video_02's musicvideo2_standard.pp: 2 levels) [C data; I: the
-    // shader's rounding, below]. Not drawn: kaleidoscope (mirror), trails
-    // (threshold / duration), distortion.
+    // RB2's rev 20 effects (docs/spec/gd08_postproc_fx.md section 2) [C]:
+    // posterize (num_levels / min_intensity, on the RGB vector's length),
+    // the horizontal mirror, trails (threshold / duration) and the hall of
+    // time (rate / colour / mix / solid). distortion_scale has no source in
+    // the music-video venues (section 2.7) and is not drawn.
     float posterLevels = 0, posterMin = 0;
-    bool posterOn() const { return posterLevels >= 1; }
+    float mirror = 0;
+    float trailThreshold = 1, trailDuration = 0;
+    float hallRate = 0, hallMix = 0;
+    std::array<float, 3> hallColor{0, 0, 0};
+    bool hallSolid = false;
+    // The ColorXfm's switch (section 2): any of hue, saturation, lightness,
+    // contrast, brightness != 0, or levels other than the default at 8
+    // bits; then the stored matrix as stored (section 3).
+    bool xfmOn = false;
+    bool posterOn() const { return posterLevels * posterMin >= 1; }
+    bool mirrorOn() const { return mirror > 0; }
+    bool trailsOn() const { return trailThreshold < 1 && trailDuration > 0; }
+    bool hallOn() const { return hallRate != 0; }
 
     bool bloomOn() const { return bloomIntensity > 0 && !(bloomThreshold >= 4 && bloomColor[3] <= 0); }
-    bool colorXfmOn() const;
+    bool colorXfmOn() const { return xfmOn; }
     bool noiseOn() const { return noiseIntensity != 0 && noiseMap; }
 };
 
@@ -125,6 +142,10 @@ constexpr uint32_t LumMap = 1u << 20;
 constexpr uint32_t HdrOut = 1u << 21;  // the port's: Enhanced > HDR, no clamp at 1.0 (not GH2's)
 constexpr uint32_t Fog = 1u << 22;     // RB's spotlight beams (gFogDepth / gFogDensity variants)
 constexpr uint32_t Posterize = 1u << 23;  // RB2's posterize (num_levels), compiled on first use
+// RB2's rev 20 permutations (docs/spec/gd08_postproc_fx.md section 2), compiled on first use.
+constexpr uint32_t Mirror = 1u << 24;  // the mode (A / B) is a constant
+constexpr uint32_t Trails = 1u << 25;
+constexpr uint32_t Hall = 1u << 26;  // MIX / SOLID is a constant
 constexpr uint32_t All = ColorXfm | Noise | Dof | Bloom | LumMap;
 }  // namespace postkey
 
@@ -235,6 +256,10 @@ private:
     int w_ = 0, h_ = 0;
     TargetId hdr_, dofA_, dofB_, bloomHalf_, bloomA_, bloomB_;
     TargetId ldr_;  // the composite's result when the port's chain follows, or when the world is paced
+    // Trails / hall of time: the previous post output (rgb + the history
+    // mask in alpha), swapped with ldr_ each post-processed frame.
+    TargetId ldrPrev_;
+    bool historyValid_ = false;
     bool ldrF16_ = false, worldF16_ = false;  // Enhanced > HDR: RGBA16F
     PostSettings settings_;
     PostFrame frame_;

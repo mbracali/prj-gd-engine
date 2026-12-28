@@ -2,6 +2,7 @@
 // Guitar Dream Engine, https://github.com/mbracali/prj-gd-engine. See LICENSE and LICENSE-ADDITIONAL-TERMS.md.
 #pragma once
 
+#include <array>
 #include <map>
 #include <memory>
 #include <vector>
@@ -61,6 +62,7 @@ private:
     };
     std::map<const scene::Mesh*, Skin> skins_;
     int polls_ = 0;
+    std::array<float, 3> lastRoot_{};  // C35: the cloth root's local position at the last poll
 };
 
 }  // namespace gfx

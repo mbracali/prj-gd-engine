@@ -95,9 +95,14 @@ public:
     using PanelObj::PanelObj;
 
     bool handleNative(Interp& in, const std::string& msg, std::vector<Value>& args, Value& r) override {
-        if (msg == "push_focus") return stack_.push_back(focus), r = Value::integer(0), true;
+        if (msg == "push_focus") return stack_.push_back(focus), foldStartMs_ = -1, foldPanel_ = nullptr, r = Value::integer(0), true;
         if (msg == "pop_focus") {
             if (!stack_.empty()) stack_.pop_back();
+            if (stack_.empty()) {  // C35 (GAP-010): Back from the sub-menu (foldBars)
+                foldStartMs_ = ui.nowMs();
+                PanelObj* fp = ui.focusPanel();
+                foldPanel_ = fp && fp != this && fp->sharedOwner == this ? fp : nullptr;
+            }
             return r = Value::integer(0), true;
         }
         if (msg == "is_focused_component") {
@@ -152,11 +157,17 @@ public:
                 // C27: a sub-panel leaving (its screen fading out through the
                 // fx panel: SOLO QUICKPLAY -> the song list) stays drawn until
                 // the switch, as the original's (its bars under the flash).
-                const bool up = p->up || ui.exitingEarly(p);
-                view->setShowing(p->name() + ".grp", up);
-                subFocus = subFocus || (p == fp && up);
-                subUp = subUp || up;
-                unfold(*p);
+                // C35 (GAP-010): Back - the sub-menu left stays drawn while its bars
+                // fold away (foldBars); the focus is the opened header's at once.
+                static const bool foldLegacy = SDL_getenv("GD08_BACKFOLD_LEGACY") != nullptr;
+                const bool folding = !foldLegacy && p == foldPanel_ && foldStartMs_ >= 0 && stack_.empty() &&
+                                     ui.nowMs() - foldStartMs_ < kFoldDelayMs + kFoldMs + 40;
+                const bool up = p->up || ui.exitingEarly(p) || folding;
+                const bool folded = folding && foldBars(*p);
+                view->setShowing(p->name() + ".grp", up && !folded);
+                subFocus = subFocus || (p == fp && up && !folding);
+                subUp = subUp || (up && !folded);
+                if (!folding) unfold(*p);
             }
         // An open sub-menu's bars stand over the main items below its own:
         // those main buttons hide while it is up, the opened item stays [I].
@@ -231,8 +242,8 @@ private:
             }
         if (bars.empty()) return;
         if (!p.up) {
-            if (unfoldStart_.erase(&p))
-                for (const auto& b : bars) view->setEnterFrame(b.second, -1);
+            unfoldStart_.erase(&p);
+            for (const auto& b : bars) view->setEnterFrame(b.second, -1);  // C35: also after a fold
             return;
         }
         const double now = ui.nowMs();
@@ -248,6 +259,34 @@ private:
             }
             view->setEnterFrame(bars[k].second, float(std::clamp(t, 0.0, 1.0)) * end);
         }
+    }
+    // C35 (GAP-010): Back from a sub-menu. The original (main_options_back, b
+    // at 9547 ms, first reaction +131 ms): the header bar and word turn
+    // yellow at once (the main focus back on the opened item), the bars
+    // under it fold up into the header from ~+263 to ~+333 ms (each turned
+    // back about its bone, squeezed to a line), then the main column shows
+    // (~+382). Ours: the bars folded with their enter_anim played backwards
+    // from kFoldDelayMs after pop_focus over kFoldMs, then hidden (from half its length: kFoldFrom); the
+    // header's highlight is the main panel's from pop_focus [I: measured;
+    // the original's BandButton exit is not read]. GD08_BACKFOLD_LEGACY=1: as before.
+    static constexpr double kFoldDelayMs = 130, kFoldMs = 110;
+    // The fold plays enter_anim back from this share of its length (its later part is the
+    // overshoot settling, which barely moves) [I].
+    static constexpr float kFoldFrom = 0.3f;
+    double foldStartMs_ = -1;
+    const PanelObj* foldPanel_ = nullptr;  // the sub-panel up at Back
+    // Sets the bars' fold; true once they are folded away.
+    bool foldBars(PanelObj& p) {
+        const auto* g = view->find(p.name() + ".grp") ? view->find(p.name() + ".grp")->as<scene::Group>() : nullptr;
+        if (!g) return false;
+        const double t = (ui.nowMs() - foldStartMs_ - kFoldDelayMs) / kFoldMs;
+        for (const std::string& n : g->objects)
+            if (const scene::Object* o = view->find(n); o && o->as<scene::BandButton>() && view->enterAnimEnd(*o) > 0) {
+                if (t <= 0) view->setEnterFrame(n, -1);
+                else view->setEnterFrame(n, float(1.0 - std::clamp(t, 0.0, 1.0)) * kFoldFrom * view->enterAnimEnd(*o));
+            }
+        unfoldStart_.erase(&p);
+        return t >= 1;
     }
     // C29 (GAP-010): Back from a sub-menu (pop_focus). Played backwards at
     // the forward rate, <item>_in.grp's camera first held still ~0.4 s

@@ -126,6 +126,10 @@ void dumpObject(const Object& o, int indent) {
         for (const auto& a : tr->anims)
             std::printf("%s  anim '%s' %.1f..%.1f blend %.1f delay %.1f period %.2f scale %.2f rate %u wait %d enable %d\n", pad.c_str(), a.name.c_str(), a.start, a.end,
                         a.blend, a.delay, a.period, a.scale, a.rate, int(a.wait), int(a.enable));
+    } else if (auto* la = o.as<LightAnim>(); la && std::getenv("GD08_SCENE_KEYS")) {  // C35
+        std::printf("%slight '%s' owner '%s' %zu colour keys rate %u\n", pad.c_str(), la->light.c_str(), la->keysOwner.c_str(), la->colorKeys.size(), la->anim.rate);
+        for (const auto& k : la->colorKeys)
+            std::printf("%s  c %.1f: %.2f %.2f %.2f %.2f\n", pad.c_str(), k.frame, k.v[0], k.v[1], k.v[2], k.v[3]);
     } else if (auto* ps = o.as<ParticleSys>(); ps && std::getenv("GD08_SCENE_KEYS")) {
         std::printf("%slife %.1f..%.1f speed %.2f..%.2f pitch %.2f..%.2f yaw %.2f..%.2f emit %.3f..%.3f size %.1f..%.1f dsize %.2f..%.2f max %d frameDrive %d preSpawn %d rel %.0f '%s' mat '%s' type %d\n",
                     pad.c_str(), ps->life[0], ps->life[1], ps->speed[0], ps->speed[1], ps->pitch[0], ps->pitch[1], ps->yaw[0], ps->yaw[1], ps->emitRate[0], ps->emitRate[1],

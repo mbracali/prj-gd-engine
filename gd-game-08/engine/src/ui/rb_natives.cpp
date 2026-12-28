@@ -797,6 +797,7 @@ void installRbNatives(UiManager& ui, Interp& in, std::vector<std::unique_ptr<Scr
         vk->on("show_keyboard", [&ui](std::vector<Value>& a) { return ui.interp().send("platform_mgr", "show_keyboard", a); });
     }
     platform->on("player_has_online_privilege", no);
+    platform->on("is_confirm_cancel_swapped", no);  // C35: splash.dta first_time_instrument_panel (the how-to labels)
     platform->on("is_connected", no);
     platform->on("get_name", [](std::vector<Value>&) { return Value::string("Player"); });
     platform->on("get_saving_name", [](std::vector<Value>&) { return Value::string("Rock Band"); });

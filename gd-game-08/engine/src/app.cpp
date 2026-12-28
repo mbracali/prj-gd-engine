@@ -1056,7 +1056,13 @@ int App::run() {
     inputLog_ = envOn("GD08_INPUTLOG");
     debugHighway_ = envOn("GD08_DEBUG_HIGHWAY");
     debugMenu_ = envOn("GD08_DEBUG_MENU");
+    // C35 (GAP-001): a scripted key run (GD08_KEYS: tools/check.sh's boot,
+    // fixed key times for the main menu) skips the first-boot dialogs too.
+    if (SDL_getenv("GD08_KEYS") && !SDL_getenv("GD08_FIRST_RUN")) SDL_setenv_unsafe("GD08_FIRST_RUN", "0", 1);
     if (!options_.walk.empty()) {
+        // C35 (GAP-001): the walks start from a fresh save and expect the main
+        // menu after the title; the first-boot dialogs only when asked (GD08_FIRST_RUN=1).
+        if (!SDL_getenv("GD08_FIRST_RUN")) SDL_setenv_unsafe("GD08_FIRST_RUN", "0", 1);
         walk_ = std::make_unique<WalkDriver>(options_.walk);
         if (!walk_->known()) {
             std::fprintf(stderr, "%s: unknown walk test '%s' (quickplay, lose, pause, attract, career, back, enhanced, cheats, mouse, gamepads, gamepads_pad, ...)\n", app::kProgram, options_.walk.c_str());

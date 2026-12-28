@@ -26,6 +26,10 @@ struct PostBlock {
     float taps[16][4];     // blur taps: xy offset (uv), z weight
     float fog[4];          // the spotlight beams: gFogDensity.xy, gFogRange.x (FOG)
     float poster[4];       // x num_levels, y min_intensity (POSTERIZE)
+    float mirror[4];       // x mirror, y mode (1 A: u > m, 0 B: u < m) (MIRROR)
+    float trail[4];        // x threshold, y this frame's fade dt / duration (TRAILS)
+    float hall[4];         // x scale s = 1 - 0.05 rate, y offset 0.025 rate, z mix, w solid (HALL)
+    float hallColor[4];    // rgb, a 1 (HALL)
 };
 
 // GH2's DoPost sets the UI plane to 0.1 every frame [C] (0x82303E68: rnd
@@ -62,6 +66,10 @@ layout(std140) uniform GdPost {
     vec4 uTaps[16];
     vec4 uFog;
     vec4 uPoster;
+    vec4 uMirror;
+    vec4 uTrail;
+    vec4 uHall;
+    vec4 uHallColor;
 };
 const vec3 kLuminance = vec3(0.2125, 0.7154, 0.0721);
 
@@ -110,7 +118,10 @@ void main() {
 }
 #else
 // The final pass (RB's postprocess): unpack, then the world's effects in
-// RB's order.
+// RB's order (docs/spec/gd08_postproc_fx.md section 2): the mirror on the
+// sampling coordinate, the scene, DOF and bloom, posterize, the grain, then
+// trails or the hall of time against the previous output, and the ColorXfm
+// last.
 uniform sampler2D sHdr;
 uniform sampler2D sDofLow;
 uniform sampler2D sDepth;
@@ -119,49 +130,114 @@ uniform sampler2D sLum;
 uniform sampler2D sNoise;
 uniform sampler2D sBeams;
 uniform sampler2D sDensity;
+uniform sampler2D sPrev;
+vec3 colorXfm(vec3 c) {
+#if COLORXFM
+    return vec3(dot(uColorXfm[0].xyz, c) + uColorXfm[0].w, dot(uColorXfm[1].xyz, c) + uColorXfm[1].w,
+                dot(uColorXfm[2].xyz, c) + uColorXfm[2].w);
+#else
+    return c;
+#endif
+}
 void main() {
-    vec4 c = texture(sHdr, vUv);
+    vec2 uv = vUv;
+#if MIRROR
+    // Horizontal only, on u (section 2.3): mode A (m > 0.5) reflects the
+    // part right of m, mode B (m <= 0.5) the part left of it, about x = m.
+    // Everything below samples at the mirrored coordinate.
+    {
+        float m = uMirror.x;
+        bool flip = uMirror.y > 0.5 ? uv.x > m : uv.x < m;
+        if (flip) uv.x = 2.0 * m - uv.x;
+    }
+#endif
+    vec4 c = texture(sHdr, uv);
     c.rgb *= uSource.w > 0.0 ? uSource.w : 4.0;  // the world's colours / 4; a panel's (beginUi) as they are
 #if !HDR_OUT
     c.rgb = min(c.rgb, vec3(1.0));  // RB's world buffer holds 8 bits a channel [I]
 #endif
-    float z = texture(sDepth, vUv).r;
+    float z = texture(sDepth, uv).r;
     float blur = 0.0, lumFactor = 1.0;
+    float outA = 1.0;
     if (z > uBloom.y) {
 #if DOF
         blur = clamp(abs(z * uDof.x + uDof.y), uDof.z, uDof.w);
-        c = mix(c, texture(sDofLow, vUv), blur);
+        c = mix(c, texture(sDofLow, uv), blur);
 #endif
 #if BLOOM
-        c.rgb += texture(sBloom, vUv).rgb * uBloom.x;
+        c.rgb += texture(sBloom, uv).rgb * uBloom.x;
 #endif
 #if FOG
         // The spotlight beams (RB's postprocess variants with gFogDepth,
         // #2381 / #2397): the beam buffer (s12) x (gFogDensity.x +
         // gFogDensity.y x the density map's x (s6)) x gFogRange.x, added
         // after the bloom, before the grain and the ColorXfm [C].
-        c.rgb += texture(sBeams, vUv).rgb * (uFog.x + uFog.y * texture(sDensity, vUv).x) * uFog.z;
+        c.rgb += texture(sBeams, uv).rgb * (uFog.x + uFog.y * texture(sDensity, uv).x) * uFog.z;
 #endif
 #if POSTERIZE
-        // RB2's posterize (num_levels L): each channel to round(c L) / L,
-        // before the grain and the ColorXfm [I: rounding and order, fitted
-        // to the video_02 captures: flat (0.98 0.85 0) masks come out
-        // (1 1 0)]; min_intensity [Q] not used.
-        c.rgb = floor(clamp(c.rgb, 0.0, 1.0) * uPoster.x + uPoster.z) / uPoster.x;
+        // RB2's posterize (section 2.2) [C]: on the RGB vector's length, the
+        // hue kept; lengths under min_intensity go down to a step of 1 / L.
+        // (Test aids, uPoster.w: 1 quantises the lengths at or above
+        // min_intensity instead, 2 each channel to floor(c L + z) / L.)
+        if (uPoster.w > 1.5) {
+            c.rgb = floor(clamp(c.rgb, 0.0, 1.0) * uPoster.x + uPoster.z) / uPoster.x;
+        } else {
+            float len = length(c.rgb);
+            bool q = uPoster.w > 0.5 ? len >= uPoster.y : len < uPoster.y;
+            if (len > 0.0 && q) c.rgb *= (floor(len * uPoster.x) / uPoster.x) / len;
+        }
 #endif
 #if NOISE
         // The film grain: two layers of the noise map multiplied, then an
         // overlay blend (2cn below half, 1 - 2(1 - c)(1 - n) above) mixed
         // in by the intensity (postprocess 0x16).
-        vec3 n0 = texture(sNoise, (vUv + uNoisePhase.xy) * uNoiseScale.xy).rgb;
-        vec3 n1 = texture(sNoise, (vUv + uNoisePhase.zw) * uNoiseScale.xy * uNoiseScale.z).rgb;
+        vec3 n0 = texture(sNoise, (uv + uNoisePhase.xy) * uNoiseScale.xy).rgb;
+        vec3 n1 = texture(sNoise, (uv + uNoisePhase.zw) * uNoiseScale.xy * uNoiseScale.z).rgb;
         vec3 n = n0 * n1;
         vec3 over = mix(2.0 * c.rgb * n, 1.0 - 2.0 * (1.0 - c.rgb) * (1.0 - n), step(vec3(0.5), c.rgb));
         c.rgb = mix(c.rgb, over, uNoiseScale.w);
 #endif
-#if COLORXFM
-        c.rgb = vec3(dot(uColorXfm[0].xyz, c.rgb) + uColorXfm[0].w, dot(uColorXfm[1].xyz, c.rgb) + uColorXfm[1].w,
-                     dot(uColorXfm[2].xyz, c.rgb) + uColorXfm[2].w);
+#if HALL
+        // The hall of time (section 2.5) [C]: the previous output zoomed in
+        // about the centre; "subject" pixels (something drawn into the depth
+        // buffer [I: section 7.1]) show the scene, the rest the trail; the
+        // ColorXfm then goes over both, so each older band has had it once
+        // more. SOLID: the last subject area becomes the colour C; MIX: the
+        // zoomed picture moves by mix towards C each step.
+        {
+            vec4 H = clamp(texture(sPrev, uv * uHall.x + uHall.y), 0.0, 1.0);
+            vec4 C = vec4(uHallColor.rgb, 1.0);
+            bool subject = z < 0.99999;
+            if (uHall.w > 0.5) {
+                vec3 trail = mix(C.rgb, H.rgb, H.a);
+                c.rgb = subject ? c.rgb : trail;
+                outA = subject ? 0.0 : 1.0;
+            } else {
+                vec4 trail = mix(H, C, uHall.z);
+                c.rgb = subject ? c.rgb : trail.rgb;
+                outA = subject ? 1.0 : trail.a;
+            }
+        }
+#endif
+        c.rgb = colorXfm(c.rgb);
+#if TRAILS
+        // Trails (section 2.4) [C]: the previous output at this coordinate,
+        // faded linearly (dt / duration), held where it is brighter than
+        // this frame's (after the ColorXfm) and above the threshold.
+        {
+            vec3 cur = clamp(c.rgb, 0.0, 1.0);
+            vec3 p = texture(sPrev, uv).rgb - uTrail.y;
+            float pb = (p.r + p.g + p.b) / 3.0;
+            if (pb <= uTrail.x) pb = 0.0;
+            float cb = (cur.r + cur.g + cur.b) / 3.0;
+            if (pb > cb) {
+                c.rgb = p;
+                outA = 1.0;
+            } else {
+                c.rgb = cur;
+                outA = 0.0;
+            }
+        }
 #endif
 #if LUMMAP
         // A tone curve over luminance / 4; above 1 it is divided out, so
@@ -185,9 +261,9 @@ void main() {
     }
 #endif
 #if HDR_OUT
-    fragColor = vec4(max(c.rgb, 0.0), 1.0);  // Enhanced > HDR: highlights above 1.0 go on to the port's tone map
+    fragColor = vec4(max(c.rgb, 0.0), outA);  // Enhanced > HDR: highlights above 1.0 go on to the port's tone map
 #else
-    fragColor = vec4(clamp(c.rgb, 0.0, 1.0), 1.0);
+    fragColor = vec4(clamp(c.rgb, 0.0, 1.0), outA);  // alpha: the next frame's history mask (trails, hall of time)
 #endif
 }
 #endif
@@ -205,11 +281,6 @@ const VertexLayout& triangleLayout() {
 
 }  // namespace
 
-bool PostProcState::colorXfmOn() const {
-    static const std::array<float, 12> identity{1, 0, 0, 0, 1, 0, 0, 0, 1, 0, 0, 0};
-    return colorXfm != identity;
-}
-
 PostProcState postProcState(const scene::PostProc& pp, const std::function<TextureId(const std::string&)>& texture) {
     PostProcState s;
     s.bloomColor = pp.bloomColor;
@@ -218,34 +289,30 @@ PostProcState postProcState(const scene::PostProc& pp, const std::function<Textu
     s.bloomIntensity = pp.bloomIntensity;
     s.luminanceMap = pp.luminanceMap.empty() ? TextureId{} : texture(pp.luminanceMap);
     s.colorXfm = pp.colorXfm;
-    // C32 (GAP-031): video_01's musicvideo1_standard.pp (every one of its 229
-    // shots selects it) stores saturation -100 / contrast 80, a 4.85x grey
-    // gain about mid-grey (every entry 1.616, bias -1.924): any lit picture
-    // becomes a black / white threshold (ours: 57% near-black, 10% white).
-    // The original shows a normally lit, coloured band in a grey studio with
-    // a soft vignette (round5 video_01: neutral 86%, near-black 4%, mid-grey
-    // 81%), i.e. no colour change [I: fitted to the captures; the only
-    // PostProc on the disc with |contrast| over 53 besides failing.pp and
-    // photocopy.pp, the shared fx milo's red-meter and photocopy looks, which
-    // are not touched: no capture of them]. Its levels are kept (identity
-    // there). Other PostProcs keep their stored transform, which
-    // the captures confirm (fail_snow.pp's cyan-grey static: stored 151 183
-    // 186 vs the original's 142 166 178, levels alone 210 247 248; the main
-    // menu's shell_main_menu.pp: the tiger's chroma 14 vs 15, levels alone
-    // 26). GD08_PP_XFM=stored: every stored transform; =levels: the levels
-    // alone everywhere (test aids).
-    static const char* xm = SDL_getenv("GD08_PP_XFM");
-    const bool levelsOnly = xm ? std::string(xm) == "levels" : std::fabs(pp.contrast) > 75.0f && pp.name.rfind("musicvideo", 0) == 0;
-    if (levelsOnly && !(xm && std::string(xm) == "stored")) {
-        s.colorXfm = {1, 0, 0, 0, 1, 0, 0, 0, 1, 0, 0, 0};
-        for (int c = 0; c < 3; ++c) {
-            const float inLo = pp.levels[0][size_t(c)], inHi = pp.levels[1][size_t(c)], outLo = pp.levels[2][size_t(c)], outHi = pp.levels[3][size_t(c)];
-            const float span = inHi - inLo;
-            const float g = std::fabs(span) > 1e-4f ? (outHi - outLo) / span : 0.0f;
-            s.colorXfm[size_t(c * 3 + c)] = g;
-            s.colorXfm[size_t(9 + c)] = outLo - inLo * g;
-        }
+    // The ColorXfm's switch (docs/spec/gd08_postproc_fx.md section 2) [C]:
+    // on when hue, saturation, lightness, contrast or brightness is not 0, or
+    // the levels (quantised to 8 bits) are not in 0..1 -> out 0..1; then the
+    // stored matrix is used as stored (section 3; the game rebuilds it only
+    // when a property is set, and the stored ones match that rebuild).
+    {
+        auto q = [](float v) { return int(std::lround(double(v) * 255.0)); };
+        bool levels = false;
+        for (size_t c = 0; c < 3; ++c)
+            levels = levels || q(pp.levels[0][c]) != 0 || q(pp.levels[1][c]) != 255 || q(pp.levels[2][c]) != 0 || q(pp.levels[3][c]) != 255;
+        s.xfmOn = pp.hue != 0 || pp.saturation != 0 || pp.lightness != 0 || pp.contrast != 0 || pp.brightness != 0 || levels;
     }
+    // The one exception (section 3 / 7.2, [OPEN]): video_01's
+    // musicvideo1_standard.pp (every one of its shots selects it) stores
+    // saturation -100 / contrast 80, a 4.85x grey gain (every entry 1.616,
+    // bias -1.924) that would turn every frame into a black / white
+    // threshold, but the original shows a normally coloured band (round5
+    // video_01: neutral 86%, near-black 4%, mid-grey 81%): its colour
+    // transform is off until a trace of video_01 settles why. Its levels
+    // are identity, so nothing else changes. GD08_PP_XFM=stored keeps its
+    // stored transform too (test aid).
+    static const char* xm = SDL_getenv("GD08_PP_XFM");
+    if (!(xm && std::string(xm) == "stored") && pp.name.rfind("musicvideo1_standard", 0) == 0) s.xfmOn = false;
+    if (!s.xfmOn) s.colorXfm = {1, 0, 0, 0, 1, 0, 0, 0, 1, 0, 0, 0};
     s.flickerIntensity = pp.flickerIntensity;
     s.flickerSecs = pp.flickerSecs;
     s.noiseBaseScale = pp.noiseBaseScale;
@@ -255,6 +322,10 @@ PostProcState postProcState(const scene::PostProc& pp, const std::function<Textu
     s.noiseMap = pp.noiseMap.empty() ? TextureId{} : texture(pp.noiseMap);
     s.emulateFps = pp.emulateFps;
     s.posterLevels = pp.posterLevels, s.posterMin = pp.posterMin;
+    s.mirror = pp.mirror;
+    s.trailThreshold = pp.trailThreshold, s.trailDuration = pp.trailDuration;
+    s.hallRate = pp.hallRate, s.hallMix = pp.hallMix, s.hallSolid = pp.hallSolid;
+    s.hallColor = {pp.hallColor[0], pp.hallColor[1], pp.hallColor[2]};
     return s;
 }
 
@@ -272,6 +343,7 @@ PostProcState blendPostProc(const PostProcState& from, const PostProcState& to, 
     s.noiseTopScale = mix(from.noiseTopScale, to.noiseTopScale);
     s.noiseIntensity = mix(from.noiseIntensity, to.noiseIntensity);
     s.emulateFps = mix(from.emulateFps, to.emulateFps);
+    s.xfmOn = to.xfmOn || (t < 1 && from.xfmOn);
     return s;
 }
 
@@ -323,7 +395,8 @@ PostFx::~PostFx() {
 }
 
 void PostFx::destroyTargets() {
-    for (TargetId* t : {&hdr_, &dofA_, &dofB_, &bloomHalf_, &bloomA_, &bloomB_, &ldr_}) {
+    historyValid_ = false;
+    for (TargetId* t : {&hdr_, &dofA_, &dofB_, &bloomHalf_, &bloomA_, &bloomB_, &ldr_, &ldrPrev_}) {
         if (*t) device_.destroyTarget(*t);
         *t = {};
     }
@@ -426,7 +499,10 @@ ProgramDesc PostFx::describe(Pass pass, uint32_t key) {
     def("HDR_OUT", (key & postkey::HdrOut) ? 1 : 0);
     def("FOG", (key & postkey::Fog) ? 1 : 0);
     def("POSTERIZE", (key & postkey::Posterize) ? 1 : 0);
-    d.samplers = {"sHdr", "sDofLow", "sDepth", "sBloom", "sLum", "sNoise", "sBeams", "sDensity"};
+    def("MIRROR", (key & postkey::Mirror) ? 1 : 0);
+    def("TRAILS", (key & postkey::Trails) ? 1 : 0);
+    def("HALL", (key & postkey::Hall) ? 1 : 0);
+    d.samplers = {"sHdr", "sDofLow", "sDepth", "sBloom", "sLum", "sNoise", "sBeams", "sDensity", "sPrev"};
     return d;
 }
 
@@ -447,6 +523,10 @@ uint32_t PostFx::compositeKey(const PostProcState& s, bool dof) {
     if (s.bloomOn()) k |= postkey::Bloom;
     if (s.luminanceMap) k |= postkey::LumMap;
     if (s.posterOn()) k |= postkey::Posterize;
+    if (s.mirrorOn()) k |= postkey::Mirror;
+    // Trails and the hall of time never share a permutation (section 2).
+    if (s.hallOn()) k |= postkey::Hall;
+    else if (s.trailsOn()) k |= postkey::Trails;
     return k;
 }
 
@@ -461,6 +541,9 @@ std::vector<ProgramDesc> PostFx::allPrograms() {
             if (m & (1u << b)) key |= bits[b];
         all.push_back(describe(Pass::Composite, key));
     }
+    // RB2's rev 20 permutations (posterize, mirror, trails / hall of time).
+    for (uint32_t extra : {postkey::Posterize | postkey::Mirror | postkey::Trails, postkey::Posterize | postkey::Mirror | postkey::Hall})
+        all.push_back(describe(Pass::Composite, postkey::All | extra));
     return all;
 }
 
@@ -474,7 +557,7 @@ ProgramId PostFx::program(Pass pass, uint32_t key) {
     if (!p) {
         SDL_Log("post: %s does not compile: %s", describe(pass, key).name.c_str(), error.c_str());
         if (pass == Pass::Composite && key) {
-            for (uint32_t bit : {postkey::Posterize, postkey::Noise, postkey::LumMap, postkey::ColorXfm, postkey::Dof, postkey::Bloom})
+            for (uint32_t bit : {postkey::Hall, postkey::Trails, postkey::Mirror, postkey::Posterize, postkey::Noise, postkey::LumMap, postkey::ColorXfm, postkey::Dof, postkey::Bloom})
                 if (key & bit) {
                     p = program(pass, key & ~bit);
                     break;
@@ -588,19 +671,14 @@ void PostFx::end() {
     b.bloom[1] = ui_ ? -1.0f : kUiPlane;  // a panel's PostProc: every pixel
     b.source[3] = ui_ ? 1.0f : 4.0f;      // the buffer's unpack scale
     b.poster[0] = std::max(state_.posterLevels, 1.0f), b.poster[1] = state_.posterMin;
-    // Development aid: GD08_POSTER_ROUND=1 rounds to the nearest level (default: down).
-    // Rounded (C19): the original's flat yellow backgrounds come out (1 1 0)
-    // through the grade (s29.98 left 188 197 43 under the vignette; floored
-    // they were olive, 112 122 53). GD08_POSTER_FLOOR=1: C18's floor.
-    // C21: the level offset is 0.35, not 0.5 [I, fitted to the original's
-    // video_02 frames, three flat inputs: the yellow mask's green 0.85 goes
-    // up to 1 (needs >= 0.3), ScreenMask_Pink_FX (0.6 0 0.3) is maroon
-    // there ((80 0 32) after the grade: its blue 0.3 goes down to 0, needs
-    // < 0.4; rounded it was purple), the hicontrast band's green 0.39 goes
-    // to 0.5]. GD08_POSTER_OFFSET=<x> overrides (0.5: C19's rounding).
-    static const bool posterFloor = SDL_getenv("GD08_POSTER_FLOOR") != nullptr;
-    static const float posterOffset = SDL_getenv("GD08_POSTER_OFFSET") ? float(SDL_atof(SDL_getenv("GD08_POSTER_OFFSET"))) : 0.35f;
-    b.poster[2] = posterFloor ? 0.0f : posterOffset;
+    // Test aids: GD08_POSTER_MODE=above (quantise lengths >= min_intensity,
+    // the spec's alternative reading) or channel:<offset> (the old
+    // per-channel floor(c L + offset) / L).
+    {
+        static const std::string pm = SDL_getenv("GD08_POSTER_MODE") ? SDL_getenv("GD08_POSTER_MODE") : "";
+        if (pm == "above") b.poster[3] = 1;
+        else if (pm.rfind("channel", 0) == 0) b.poster[3] = 2, b.poster[2] = pm.size() > 8 ? float(SDL_atof(pm.c_str() + 8)) : 0.0f;
+    }
     // gBloomColor (RB 0x827D8C18) [C]: bloom_color / (4 - threshold), offset
     // -threshold / (4 - threshold); all 0 from a threshold of 4.
     {
@@ -636,8 +714,15 @@ void PostFx::end() {
     // world differ only by what is drawn over it.
     const char* fz = SDL_getenv("GD08_POST_FREEZE");
     const bool frozen = fz && *fz == '1';
-    updateFlicker(lastNs_ && !frozen ? float(double(nowNs - lastNs_) / 1e9) : 0.0f);
+    // dt (section 2.1): real seconds since the last update, 0..1.
+    const float dt = lastNs_ && !frozen ? std::clamp(float(double(nowNs - lastNs_) / 1e9), 0.0f, 1.0f) : 0.0f;
+    updateFlicker(dt);
     lastNs_ = nowNs;
+    // RB2's rev 20 effects (docs/spec/gd08_postproc_fx.md section 2).
+    b.mirror[0] = state_.mirror, b.mirror[1] = state_.mirror > 0.5f ? 1.0f : 0.0f;
+    b.trail[0] = state_.trailThreshold, b.trail[1] = state_.trailDuration > 0 ? dt / state_.trailDuration : 1.0f;
+    b.hall[0] = 1 - 0.05f * state_.hallRate, b.hall[1] = 0.025f * state_.hallRate, b.hall[2] = state_.hallMix, b.hall[3] = state_.hallSolid ? 1.0f : 0.0f;
+    b.hallColor[0] = state_.hallColor[0], b.hallColor[1] = state_.hallColor[1], b.hallColor[2] = state_.hallColor[2], b.hallColor[3] = 1;
     for (int r = 0; r < 3; ++r) {
         for (int c = 0; c < 3; ++c) b.colorXfm[r][c] = state_.colorXfm[size_t(r * 3 + c)] * flicker_;
         b.colorXfm[r][3] = state_.colorXfm[size_t(9 + r)];
@@ -712,14 +797,14 @@ void PostFx::end() {
     // The spotlight beams (render/spotlight_view.h, GD08-093): unused slots get the noise texture.
     const bool fog = !ui_ && fog_.on && fog_.beams && fog_.density;
     if (fog) b.fog[0] = fog_.c82x, b.fog[1] = fog_.c82y, b.fog[2] = fog_.c91x;
-    const TextureId tex[8] = {hdrTex, device_.targetTexture(dofA_), device_.targetDepth(hdr_), device_.targetTexture(bloomA_),
-                              state_.luminanceMap, state_.noiseMap ? state_.noiseMap : noise_, fog ? fog_.beams : noise_, fog ? fog_.density : noise_};
+    TextureId tex[9] = {hdrTex, device_.targetTexture(dofA_), device_.targetDepth(hdr_), device_.targetTexture(bloomA_),
+                        state_.luminanceMap, state_.noiseMap ? state_.noiseMap : noise_, fog ? fog_.beams : noise_, fog ? fog_.density : noise_, noise_};
     // The noise map (s13, 0x827D9190): Function_8246AC70(13, 1) sets the
     // fetch constant's mag / min filter linear and its mip filter (bits 23-24)
     // linear, 8246ACF8(13, 0) wraps it [C]: noise_mono.tex (512 x 512, six
     // levels) at noise_base_scale 8 x 4.5 is 3.2 texels a pixel across RB's
     // 1280 x 720 and is read from its smaller levels (GD08-095, D92).
-    const SamplerState samp[8] = {point, linear, point, linear, linear, SamplerState{Filter::Trilinear, Wrap::Repeat, 0}, linear, linear};
+    const SamplerState samp[9] = {point, linear, point, linear, linear, SamplerState{Filter::Trilinear, Wrap::Repeat, 0}, linear, linear, linear};
     PostProcState keyed = state_;
     for (int r = 0; r < 3; ++r)
         for (int c = 0; c < 3; ++c) keyed.colorXfm[size_t(r * 3 + c)] *= flicker_;
@@ -731,27 +816,50 @@ void PostFx::end() {
     if (chain && !enhanced_) enhanced_ = std::make_unique<EnhancedFx>(device_);
     bool held = false;  // this picture went through ldr_
     if (!ui_) held_ = false;
-    if (chain || (paced_ && !ui_)) {
+    // Trails and the hall of time read the previous post output (section
+    // 2.4 / 2.5): this frame draws into ldr_ and the last one is ldrPrev_.
+    const bool history = !ui_ && !debug_ && (lastKey_ & (postkey::Trails | postkey::Hall));
+    if (chain || (paced_ && !ui_) || history) {
         std::string error;
         // Enhanced > HDR: the pass writes RGBA16F, unclamped (HDR_OUT), for the port's tone map.
-        const bool hdr = chain && settings_.hdr != 0;
+        const bool hdr = chain && settings_.hdr != 0 && !history;
         if (ldr_ && ldrF16_ != hdr) device_.destroyTarget(ldr_), ldr_ = {};
+        if (ldrPrev_ && ldrF16_ != hdr) device_.destroyTarget(ldrPrev_), ldrPrev_ = {}, historyValid_ = false;
         if (!ldr_) {
             if (hdr) ldr_ = device_.createTarget(TargetDesc{w_, h_, false, TargetFormat::RGBA16F}, error);
             ldrF16_ = bool(ldr_) && hdr;
             if (!ldr_) ldr_ = device_.createTarget(TargetDesc{w_, h_, false, TargetFormat::RGBA8}, error);
         }
+        if (history && ldr_) {
+            if (!ldrPrev_) ldrPrev_ = device_.createTarget(TargetDesc{w_, h_, false, ldrF16_ ? TargetFormat::RGBA16F : TargetFormat::RGBA8}, error);
+            if (ldrPrev_) {
+                // The last post output becomes the history, whichever look
+                // drew it (the paced music-video venues draw every picture
+                // through ldr_; its alpha is 1 outside trails / hall of
+                // time). Without one it is black with mask 1, as after the
+                // intro's black [I: C34, video_04's black backgrounds around
+                // the bands; a 0 mask filled them with the hall colour].
+                std::swap(ldr_, ldrPrev_);
+                if (!historyValid_) {
+                    const float black[4] = {0, 0, 0, 1};
+                    device_.setTarget(ldrPrev_);
+                    device_.clear(black, false);
+                }
+                tex[8] = device_.targetTexture(ldrPrev_);
+            }
+        }
         if (ldr_) {
             const ProgramId pc = ldrF16_ && !debug_ ? program(Pass::Composite, lastKey_ | postkey::HdrOut) : p;
-            quad(ldr_, pc ? pc : p, tex, samp, 8, &b, sizeof b);
+            quad(ldr_, pc ? pc : p, tex, samp, 9, &b, sizeof b);
             held_ = held = true;
             present(x, y, pw, ph);
         }
     }
+    if (!ui_) historyValid_ = held && !ldrF16_;
     if (!held) {
         device_.setTarget({});
         device_.setViewport(x, y, pw, ph);
-        quad({}, p, tex, samp, 8, &b, sizeof b);
+        quad({}, p, tex, samp, 9, &b, sizeof b);
     }
     device_.setTarget({});
     device_.setViewport(x, y, pw, ph);
