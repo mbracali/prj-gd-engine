@@ -433,6 +433,7 @@ WalkDriver::WalkDriver(const std::string& scenario) : scenario_(scenario) {
         wait(1500);
         key(SDLK_RETURN);  // join
         wait(2000);
+        check("tshot:cr_lobby_join");  // C53: the lobby's slot after joining
         key(SDLK_RETURN);  // [Create New]
         at("charcreator_gender_screen");
         wait(2500);
@@ -443,7 +444,22 @@ WalkDriver::WalkDriver(const std::string& scenario) : scenario_(scenario) {
         wait(3000);
         shot("maker");
         // GD08_CREATOR_QUICK=1 (development): the gender and maker screens only.
-        if (SDL_getenv("GD08_CREATOR_QUICK")) return;
+        if (SDL_getenv("GD08_CREATOR_QUICK")) {
+            // C53: GD08_CREATOR_LOBBY=1 also makes the rocker (NAME, CREATE,
+            // yes) and shoots it holding its instrument back in the lobby.
+            if (SDL_getenv("GD08_CREATOR_LOBBY")) {
+                key(SDLK_RETURN), wait(800);  // NAME (the offered name is taken)
+                check("focus_to create.btn", 5000);
+                key(SDLK_RETURN);  // CREATE
+                at("charcreator_confirm_screen", 10000);
+                wait(1500);
+                key(SDLK_UP), wait(400), key(SDLK_RETURN);  // yes
+                at("matchmaking_screen", 30000);
+                wait(5000);
+                check("tshot:cr_lobby_rocker");
+            }
+            return;
+        }
         for (int i = 0; i < 3; ++i) key(SDLK_DOWN), wait(400);  // MODIFY FACE
         key(SDLK_RETURN);
         at("charcreator_face_screen");
