@@ -102,7 +102,7 @@ void RbCharPreview::poll(double dtMs) {
     ch_->poll(ctx);
 }
 
-int RbCharPreview::draw(UiManager& ui, gfx::UiView& v, const scene::Xfm& at) {
+int RbCharPreview::draw(UiManager& ui, gfx::UiView& v, const scene::Xfm& at, const std::string& environ) {
     if (!ch_ || hidden || ui.headless() || !ui.sceneCache()) return 0;
     if (!view_) view_ = std::make_unique<BandView>(*ui.sceneCache());
     ch_->setXfm(at);
@@ -110,7 +110,7 @@ int RbCharPreview::draw(UiManager& ui, gfx::UiView& v, const scene::Xfm& at) {
     ui.canvas().flush();
     int vx, vy, vw, vh;
     r.pictureRect(vx, vy, vw, vh);
-    r.materials().setFrame(v.camera(), v.environment(), vw, vh);
+    r.materials().setFrame(v.camera(), environ.empty() ? v.environment() : v.environment(environ), vw, vh);
     view_->resetStats();
     view_->drawCharacter(r.materials(), *ch_, v.camera(), false);
     ui.keepDepthOnce();

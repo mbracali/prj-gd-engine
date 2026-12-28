@@ -2895,6 +2895,20 @@ RbCharPreview::Look previewLook(const RbCharObj& c) {
     return l;
 }
 
+// C39 (GAP-043): the Environ of the group holding a character's proxy
+// (practice_space.milo: creator.pxy in chars_head.grp, coop0..3.pxy in a
+// group, both environ band.env) [C data]; the panel's own environ is none,
+// so the characters were drawn flat white. GD08_CHARENV_LEGACY=1: the
+// panel's.
+std::string proxyEnviron(const gfx::UiView& v, const std::string& proxy) {
+    static const bool legacy = SDL_getenv("GD08_CHARENV_LEGACY") != nullptr;
+    if (legacy || !v.milo()) return {};
+    for (const auto& o : v.milo()->root().objects)
+        if (const auto* g = o->as<scene::Group>(); g && !g->environment.empty())
+            if (std::find(g->objects.begin(), g->objects.end(), proxy) != g->objects.end()) return g->environment;
+    return {};
+}
+
 // RB's select_cam on a menu's WorldDir panel (practice_space_panel,
 // shop_char_panel): the panel draws through its <name>.shot, a BandCamShot
 // of its milo (practice_space.milo creator / creator_heads, store.milo
@@ -2927,15 +2941,17 @@ public:
         applyShowLists(view, cs);
         if (!cs || cs->keyframes.empty()) return view.clearCameraOverride();
         const Scene scene(view, slot, ch);
-        const gfx::Camera cam = CameraDirector::evaluate(scene, *cs, 0);
+        CameraDirector::Dof dof;
+        const gfx::Camera cam = CameraDirector::evaluate(scene, *cs, 0, &dof);
         view.setCameraOverride(cam);
+        view.setPanelDof(dof.on, dof.focus, dof.blurDepth, dof.maxBlur, dof.minBlur);
         static const bool log = SDL_getenv("GD08_SHOTLOG") != nullptr;
         if (log) {
             static std::string last;
             if (last != shot_) {
                 last = shot_;
-                SDL_Log("select_cam %s: camera at %.1f %.1f %.1f, forward %.2f %.2f %.2f, fov %.3f", shot_.c_str(), cam.world.m[12], cam.world.m[13],
-                        cam.world.m[14], cam.world.m[4], cam.world.m[5], cam.world.m[6], cam.yFov);
+                SDL_Log("select_cam %s: camera at %.1f %.1f %.1f, forward %.2f %.2f %.2f, fov %.3f, dof %d focus %.1f depth %.2f max %.2f min %.2f", shot_.c_str(), cam.world.m[12], cam.world.m[13],
+                        cam.world.m[14], cam.world.m[4], cam.world.m[5], cam.world.m[6], cam.yFov, int(dof.on), double(dof.focus), double(dof.blurDepth), double(dof.maxBlur), double(dof.minBlur));
                 if (const auto* b = dynamic_cast<const scene::BandCamShot*>(cs))
                     for (const auto& t : b->bandTargets)
                         SDL_Log("select_cam %s: target %s teleport %d to %.1f %.1f %.1f anim '%s'", shot_.c_str(), t.target.c_str(), int(t.teleport),
@@ -3372,6 +3388,7 @@ public:
         struct Shown {
             RbCharPreview* p;
             scene::Xfm at;
+            std::string environ;
         };
         std::vector<Shown> slotChars;
         auto& slots = ui.playerSlots();
@@ -3386,7 +3403,7 @@ public:
                 auto* pc = cfg.object ? dynamic_cast<RbCharObj*>(ui.interp().send(cfg.object, "get_char", {}).object) : nullptr;
                 scene::Xfm sat;
                 if (!pc || !view->worldXfm(std::string(kind) + std::to_string(i) + ".pxy", sat)) continue;
-                if (slots_[i]->set(ui, previewLook(*pc))) slotChars.push_back({slots_[i].get(), sat});
+                if (slots_[i]->set(ui, previewLook(*pc))) slotChars.push_back({slots_[i].get(), sat, proxyEnviron(*view, std::string(kind) + std::to_string(i) + ".pxy")});
             }
         } else if (showing && view && !shown && !legacy && !hubLegacy()) {
             // A screen without player slots (the band hub, its profile and
@@ -3412,7 +3429,7 @@ public:
                 cam_.teleport(*view, pxy, sat);
                 if (SDL_getenv("GD08_SHOTLOG"))
                     SDL_Log("practice space %s: %s%d.pxy player %d at %.1f %.1f %.1f", ui.currentScreen().c_str(), kind, i, pn, sat.pos[0], sat.pos[1], sat.pos[2]);
-                if (slots_[size_t(i)]->set(ui, previewLook(*pc))) slotChars.push_back({slots_[size_t(i)].get(), sat});
+                if (slots_[size_t(i)]->set(ui, previewLook(*pc))) slotChars.push_back({slots_[size_t(i)].get(), sat, proxyEnviron(*view, pxy)});
             }
         }
         // The CharLoadingPanel's loading<i>.lbl (tour_band_hub.milo): RB's
@@ -3436,7 +3453,7 @@ public:
         if (view) cam_.apply(*view, "creator.pxy", shown ? preview_.character() : nullptr);
         QuietPanelObj::draw();
         if (shown) {
-            const int n = preview_.draw(ui, *view, at);
+            const int n = preview_.draw(ui, *view, at, proxyEnviron(*view, legacy ? "creator.trans" : "creator.pxy"));
             static int logged = 0;
             if (SDL_getenv("GD08_SHOTLOG") && logged++ % 120 == 0)
             {
@@ -3451,7 +3468,7 @@ public:
             if (logged2++ % 120 == 0) SDL_Log("practice space creator not shown (showing %d view %d)", showing ? 1 : 0, view ? 1 : 0);
         }
         for (const Shown& sc : slotChars) {
-            const int n = sc.p->draw(ui, *view, sc.at);
+            const int n = sc.p->draw(ui, *view, sc.at, sc.environ);
             static int logged3 = 0;
             if (SDL_getenv("GD08_SHOTLOG") && logged3++ % 120 == 0) SDL_Log("practice space slot char: %d meshes", n);
         }

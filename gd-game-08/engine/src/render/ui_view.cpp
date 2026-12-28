@@ -365,7 +365,9 @@ void UiView::drawPanelTexRenderers(MaterialRenderer& r) {
             const scene::Object* x = root.find(n);
             if (!x) continue;
             if (const auto* t = x->as<scene::Tex>()) {
-                if (!j.out && t->bitmap.empty() && t->width > 0 && t->height > 0) j.out = t;
+                // C39: a 0x0 Tex without a file (main.milo's projection.tex,
+                // type 0x22) is a target sized at run time (rtSize).
+                if (!j.out && t->bitmap.empty() && ((t->width > 0 && t->height > 0) || t->file.empty())) j.out = t;
             } else if (const auto* c = x->as<scene::Cam>()) {
                 if (!j.cam) j.cam = c;
             } else if (!j.what) {
@@ -405,8 +407,18 @@ void UiView::drawPanelTexRenderers(MaterialRenderer& r) {
     // tour_band_sel.grp, tour_name_band.milo's tour_name_band.grp: the milo
     // hides it, so that only the cloth's texture shows it) [C data] draws
     // into its texture whatever its showing [I: RB's TexRenderer].
+    // C39 (GAP-008): a target the data leaves at 0x0 is drawn at 256 x 256
+    // [I: a size of ours; the projector's soft colour needs no more].
+    auto rtSize = [](const scene::Tex* t, int& w, int& h) {
+        w = t->width > 0 ? t->width : 256;
+        h = t->height > 0 ? t->height : 256;
+    };
     for (const Job& j : jobs) {
-        if (!pose_.showing(j.what) && !j.what->as<scene::DirObj>() && !(clothPanel && j.what->as<scene::Group>())) continue;
+        // A hidden mesh drawn through its geometry owner (projection.rndtex
+        // draws background_projection_target.mesh, showing 0, 0 vertices) is
+        // drawn into the texture all the same [I].
+        const auto* whatMesh = j.what->as<scene::Mesh>();
+        const bool runtimeTarget = whatMesh && whatMesh->verts.empty() && !whatMesh->geomOwner.empty() && whatMesh->geomOwner != whatMesh->name;
         // A hidden player slot (setScopeShowing): no texture, its meshes hidden.
         const bool hidden = hiddenScopes_.count(j.what->name) > 0;
         for (const auto& m : root.objects)
@@ -417,28 +429,33 @@ void UiView::drawPanelTexRenderers(MaterialRenderer& r) {
         TargetId& t = rdTargets_[j.rnd];
         if (!t.id) {
             std::string error;
-            t = dev.createTarget(TargetDesc{j.out->width, j.out->height, true, TargetFormat::RGBA8}, error);
+            int tw, th;
+            rtSize(j.out, tw, th);
+            t = dev.createTarget(TargetDesc{tw, th, true, TargetFormat::RGBA8}, error);
             if (!t.id) {
                 problem(j.rnd->name + ": " + error);
                 continue;
             }
         }
+        int outW, outH;
+        rtSize(j.out, outW, outH);
         dev.setTarget(t);
-        dev.setViewport(0, 0, j.out->width, j.out->height);
+        dev.setViewport(0, 0, outW, outH);
         const float clear[4] = {0, 0, 0, 0};
         dev.clear(clear, true);
         Camera ic = defaultCamera();
         ic.world = toMat4(pose_.world(j.cam));
         ic.yFov = j.cam->yFov, ic.nearPlane = j.cam->nearPlane, ic.farPlane = j.cam->farPlane;
-        ic.aspect = float(j.out->width) / float(j.out->height);
-        r.setFrame(ic, savedEnv, j.out->width, j.out->height);
+        ic.aspect = float(outW) / float(outH);
+        r.setFrame(ic, savedEnv, outW, outH);
         viewProj_ = ic.viewProj(false);
         r.forceAlphaWrite = true;
         drawingInto_ = j.what;
         const bool wasShowing = pose_.showing(j.what);
-        if (clothPanel) pose_.setShowing(j.what, true);
+        if (clothPanel || runtimeTarget) pose_.setShowing(j.what, true);
         drawObject(r, *j.what, 0);
-        if (clothPanel) pose_.setShowing(j.what, wasShowing);
+        if (clothPanel || runtimeTarget) pose_.setShowing(j.what, wasShowing);
+        pose_.setTexTarget(j.out, dev.targetTexture(t));
         drawingInto_ = nullptr;
         r.forceAlphaWrite = false;
         // The materials showing the texture: their own diffuse_tex, or one a
@@ -705,7 +722,18 @@ void UiView::appendTrigger(const scene::UITrigger& tr0, std::vector<Trigger>& ou
                         const float f = an.period != 0 ? std::abs(an.end - an.start) / an.period : (an.rate == 1 ? 480.0f : 30.0f) * an.scale;
                         if (f > 0) fps = f;
                     }
+                    // C39: a CamShot the trigger plays (splash.milo's exit.shot
+                    // 3..63) blocks to its range's end too: the original's title
+                    // stays up while its camera flies through the art (black by
+                    // ~+800 ms, the side art going from +600 ms) and the next
+                    // screen comes at ~+1.8 s [I: the original's frames; the
+                    // port cut to black at +476 ms]. GD08_SHOTBLOCK_LEGACY=1: not.
+                    static const bool shotBlockLegacy = SDL_getenv("GD08_SHOTBLOCK_LEGACY") != nullptr;
+                    if (!blockLegacy && !shotBlockLegacy && an.enable && a->as<scene::CamShot>() && an.end > an.start)
+                        block = std::max(block, (an.end - an.start) / fps);
                     block = std::max(block, ScenePose::endFrame(a) / fps);
+                    static const bool blockLog = SDL_getenv("GD08_BLOCKLOG") != nullptr;
+                    if (blockLog) SDL_Log("block %s: %s %s %.1f..%.1f scale %.2f rate %d period %.2f end %.1f fps %.1f -> %.3f", tr0.name.c_str(), an.name.c_str(), a->cls.c_str(), double(an.start), double(an.end), double(an.scale), int(an.rate), double(an.period), double(ScenePose::endFrame(a)), double(fps), double(block));
                 }
             for (const scene::UITrigger::Anim& an : t->anims) {
                 const scene::Object* a = t->dir ? t->dir->resolve(an.name) : nullptr;

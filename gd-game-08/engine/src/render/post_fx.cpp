@@ -80,7 +80,8 @@ void main() {
     vec2 d = 0.5 * uSource.xy;
     vec3 sum = texture(sSrc, vUv + vec2(-d.x, -d.y)).rgb + texture(sSrc, vUv + vec2(d.x, -d.y)).rgb +
                texture(sSrc, vUv + vec2(-d.x, d.y)).rgb + texture(sSrc, vUv + vec2(d.x, d.y)).rgb;
-    fragColor = vec4(sum, 0.0);  // (sum / 4) unpacked
+    // (sum / 4) unpacked: x 4 for the world's buffer, x 1 for a panel's (C39).
+    fragColor = vec4(sum * ((uSource.w > 0.0 ? uSource.w : 4.0) * 0.25), 0.0);
 }
 #elif PASS_BRIGHT
 // RB's "bloom" pass (rgb x the bloom mask) on each full-size texel under
@@ -635,6 +636,7 @@ bool PostFx::beginUi(const PostProcState& s) {
     const float c[4] = {0, 0, 0, 0};
     device_.clear(c, true);
     capturing_ = ui_ = true;
+    uiDof_ = {};
     return true;
 }
 
@@ -657,6 +659,7 @@ void PostFx::end() {
     // nearer, blur sooner and wider (gd01's levels).
     const PostProcState saved = state_;
     const DofState savedDof = dof_;
+    if (ui_) dof_ = uiDof_;  // C39: a panel's own (none unless its shot asks)
     if (!settings_.original) state_ = PostProcState{};
     float dofSpread = kDofSpread;
     if (settings_.bokeh != 2) {
@@ -668,7 +671,8 @@ void PostFx::end() {
         dof_.focusDistance *= kFocus[lv];
         dofSpread *= kSpread[lv];
     }
-    const bool dof = !ui_ && settings_.original && settings_.bokeh > 0 && dof_.on && dof_.maxBlur > 0 && dof_.farPlane > dof_.nearPlane;
+    static const bool uiDofLegacy = SDL_getenv("GD08_UIDOF_LEGACY") != nullptr;  // GD08_UIDOF_LEGACY=1: no panel DOF (before C39)
+    const bool dof = (!ui_ || !uiDofLegacy) && settings_.original && settings_.bokeh > 0 && dof_.on && dof_.maxBlur > 0 && dof_.farPlane > dof_.nearPlane;
     const bool bloom = state_.bloomOn();
     const SamplerState point{Filter::Nearest, Wrap::Clamp, 0}, linear{Filter::Linear, Wrap::Clamp, 0};
 
@@ -680,7 +684,7 @@ void PostFx::end() {
         const float zf = depthAt(dof_.focusDistance), zb = depthAt(dof_.focusDistance * (1 - std::max(dof_.blurDepth, 0.001f)));
         float span = zf - zb;
         if (std::fabs(span) < 1e-7f) span = 1e-7f;
-        b.dof[0] = 1 / span, b.dof[1] = -zf / span, b.dof[2] = 0, b.dof[3] = dof_.maxBlur;
+        b.dof[0] = 1 / span, b.dof[1] = -zf / span, b.dof[2] = ui_ ? std::min(dof_.minBlur, dof_.maxBlur) : 0.0f, b.dof[3] = dof_.maxBlur;
     }
     b.bloom[0] = state_.bloomIntensity;
     b.bloom[1] = ui_ ? -1.0f : kUiPlane;  // a panel's PostProc: every pixel

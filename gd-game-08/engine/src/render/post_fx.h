@@ -124,6 +124,9 @@ struct DofState {
     float blurDepth = 0.5f;   // the blur reaches 1 at focus * (1 - blur_depth) (and as far behind, in depth)
     float maxBlur = 0;        // the most the low-resolution blur is blended in (0..1); DOF on when > 0
     float nearPlane = 1, farPlane = 1000;  // the shot's camera
+    // C39 (GAP-059): RB's keyframe min_blur, the least blur blended in
+    // everywhere (the composite's "least blur"); panels only so far [I].
+    float minBlur = 0;
     static DofState fromShot(float focusDistance, float blurDepth, float maxBlur, float nearPlane, float farPlane);
 };
 
@@ -163,6 +166,9 @@ public:
     // The frame's depth of field (cleared with clearDof: GH2's DOF off).
     void setDof(const DofState& d) { dof_ = d; }
     void clearDof() { dof_ = {}; }
+    // C39 (GAP-059): a panel's depth of field (its select_cam shot's), for
+    // the panel drawn between beginUi and endUi only (beginUi clears it).
+    void setUiDof(const DofState& d) { uiDof_ = d; }
 
     // The Enhanced Options' effects (render/enhanced_fx.h) and what this
     // frame's need from the venue (set before end()).
@@ -246,6 +252,7 @@ private:
     RenderDevice& device_;
     PostProcState state_;
     DofState dof_;
+    DofState uiDof_;
     bool disabled_ = false;  // GD08_POST=0, or the buffers failed
     int debug_ = 0;          // GD08_POST_DEBUG: 1 bloom, 2 dof, 3 lum, 4 doflow
     bool capturing_ = false;

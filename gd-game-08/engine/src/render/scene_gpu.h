@@ -106,6 +106,14 @@ public:
     const LightState* light(const scene::Light* l) const;
     LightState& lightState(const scene::Light* l) { return lights_[l]; }
 
+    // A Tex drawn at run time (a TexRenderer's target, rows bottom up):
+    // what a projected light naming it samples (C39, GAP-008).
+    void setTexTarget(const scene::Tex* t, TextureId id) { texTargets_[t] = id; }
+    TextureId texTarget(const scene::Tex* t) const {
+        auto it = texTargets_.find(t);
+        return it == texTargets_.end() ? TextureId{} : it->second;
+    }
+
     void setShowing(const scene::Object* o, bool showing) { showing_[o] = showing; }
     bool showing(const scene::Object* o) const;
 
@@ -138,6 +146,7 @@ private:
     std::unordered_map<const scene::Object*, float> animFrames_;
     std::unordered_map<const scene::Environ*, EnvState> envs_;
     std::unordered_map<const scene::Light*, LightState> lights_;
+    std::unordered_map<const scene::Tex*, TextureId> texTargets_;
 };
 
 // A mesh's vertices (packVertices' layout) with the positions of a MeshAnim

@@ -113,6 +113,7 @@ public:
     struct Dof {
         bool on = false;
         float focus = 0, blurDepth = 0.5f, maxBlur = 0;
+        float minBlur = 0;  // RB's keyframe min_blur (C39)
     };
     const Dof& dof() const { return dof_; }
 
@@ -146,7 +147,7 @@ public:
     // The shot's camera at `frame` with its targets' current places, without
     // the filter and the shake (the viewer, --venuetest's camera checks).
     static gfx::Camera evaluate(const World& world, const scene::CamShot& shot, float frame);
-    static gfx::Camera evaluate(const ShotScene& scene, const scene::CamShot& shot, float frame);
+    static gfx::Camera evaluate(const ShotScene& scene, const scene::CamShot& shot, float frame, Dof* dof = nullptr);
     // A target's point in the venue's world: a band member's bone, else a
     // venue object (a character slot: its bone's height above it).
     static bool worldTargetPoint(const World& world, const scene::CamTarget& t, std::array<float, 3>& out);
@@ -193,7 +194,7 @@ private:
     static void keyframeXfm(const ShotScene& world, const scene::CamShot& shot, ShotState* st, size_t k, float frame, const Framing* prev,
                             float dt, bool look, KeyframeCam& out);
     static void frameShot(const ShotScene& world, const scene::CamShot& shot, ShotState* st, float frame, const Framing* prev, float dt,
-                          Framing& out, Dof* dof);
+                          Framing& out, Dof* dof, bool focalFallback = false);
     double now(const scene::CamShot& shot) const;
     float random01();
     float shakeRandom01();

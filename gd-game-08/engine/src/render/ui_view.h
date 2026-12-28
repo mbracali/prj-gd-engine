@@ -76,7 +76,17 @@ public:
     // select_cam: a WorldDir panel drawn through one of its CamShots);
     // cleared with clearCameraOverride.
     void setCameraOverride(const Camera& c) { camOverride_ = c, hasCamOverride_ = true; }
-    void clearCameraOverride() { hasCamOverride_ = false; }
+    void clearCameraOverride() { hasCamOverride_ = false, panelDofOn_ = false; }
+    // C39 (GAP-059): the select_cam shot's depth of field (focus distance,
+    // blur depth, max blur), drawn through the panel's PostProc.
+    void setPanelDof(bool on, float focus, float blurDepth, float maxBlur, float minBlur) {
+        panelDofOn_ = on && maxBlur > 0, panelDof_[0] = focus, panelDof_[1] = blurDepth, panelDof_[2] = maxBlur, panelDof_[3] = minBlur;
+    }
+    bool panelDof(float out[4]) const {
+        if (!panelDofOn_ || !hasCamOverride_) return false;
+        for (int i = 0; i < 4; ++i) out[i] = panelDof_[i];
+        return true;
+    }
     bool hasCameraOverride() const { return hasCamOverride_; }
     // C33: the CamShot a trigger of the panel last played (splash.milo's
     // exit.shot on ui_exit) and its frame; empty: none.
@@ -405,6 +415,8 @@ private:
     scene::Milo* milo_ = nullptr;
     Camera camOverride_;
     bool hasCamOverride_ = false;
+    bool panelDofOn_ = false;
+    float panelDof_[4] = {0, 0.5f, 0, 0};
     std::string animatedShot_;  // C33
     std::vector<scene::Milo*> subdirs_;
     std::map<std::string, std::string> overrides_;

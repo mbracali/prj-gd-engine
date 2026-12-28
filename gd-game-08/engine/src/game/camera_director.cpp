@@ -851,7 +851,7 @@ void CameraDirector::keyframeXfm(const ShotScene& world, const scene::CamShot& s
 // lerped, fov the keyframes' (without zoom_fov). Field of view: lerped,
 // then zoom_fov lerped and added. Depth of field from the moved camera.
 void CameraDirector::frameShot(const ShotScene& world, const scene::CamShot& shot, ShotState* st, float f, const Framing* prev, float dt,
-                               Framing& out, Dof* dof) {
+                               Framing& out, Dof* dof, bool focalFallback) {
     const size_t n = shot.keyframes.size();
     if (st) st->target.resize(n), st->parent.resize(n), st->filtered.resize(n, false);
     size_t a = 0, b = 0;
@@ -922,18 +922,29 @@ void CameraDirector::frameShot(const ShotScene& world, const scene::CamShot& sho
     *dof = {};
     if (shot.useDepthOfField) {
         V3 fa, fb;
-        const bool hfa = world.targetPoint(ka.focalTarget, fa), hfb = world.targetPoint(kb.focalTarget, fb);
+        bool hfa = world.targetPoint(ka.focalTarget, fa), hfb = world.targetPoint(kb.focalTarget, fb);
+        // C39 (GAP-043): a keyframe without a focal target focuses on its
+        // first target (practice_space.milo's creator.shot: no focal target,
+        // target creator.trans, DOF on; the original blurs the room behind
+        // the sharp rocker) [I]. Menu panels' shots only (evaluate): the
+        // song's director keeps such keyframes without DOF. GD08_FOCAL_LEGACY=1: no DOF then.
+        static const bool focalLegacy = SDL_getenv("GD08_FOCAL_LEGACY") != nullptr;
+        if (focalFallback && !focalLegacy) {
+            if (!hfa && ka.focalTarget.object.empty() && !ka.targets.empty()) hfa = world.targetPoint(ka.targets.front(), fa);
+            if (!hfb && kb.focalTarget.object.empty() && !kb.targets.empty()) hfb = world.targetPoint(kb.targets.front(), fb);
+        }
         if (hfa && hfb) {
             const float da = len(sub(fa, x.pos)), db = len(sub(fb, x.pos));
             const float m = ka.focusBlurMultiplier + (kb.focusBlurMultiplier - ka.focusBlurMultiplier) * t;
             const float dd = da + (db - da) * t;
-            *dof = {true, dd * (1 + m), ka.blurDepth + (kb.blurDepth - ka.blurDepth) * t, ka.maxBlur + (kb.maxBlur - ka.maxBlur) * t};
+            *dof = {true, dd * (1 + m), ka.blurDepth + (kb.blurDepth - ka.blurDepth) * t, ka.maxBlur + (kb.maxBlur - ka.maxBlur) * t,
+                    ka.minBlur + (kb.minBlur - ka.minBlur) * t};
         } else if (hfa) {  // only the outgoing keyframe: max_blur fades out
             const float dd = len(sub(fa, x.pos));
-            *dof = {true, dd * (1 + ka.focusBlurMultiplier), ka.blurDepth, ka.maxBlur * (1 - t)};
+            *dof = {true, dd * (1 + ka.focusBlurMultiplier), ka.blurDepth, ka.maxBlur * (1 - t), ka.minBlur * (1 - t)};
         } else if (hfb) {  // only the incoming one: it fades in
             const float dd = len(sub(fb, x.pos));
-            *dof = {true, dd * (1 + kb.focusBlurMultiplier), kb.blurDepth, kb.maxBlur * t};
+            *dof = {true, dd * (1 + kb.focusBlurMultiplier), kb.blurDepth, kb.maxBlur * t, kb.minBlur * t};
         }
     }
 }
@@ -942,11 +953,12 @@ gfx::Camera CameraDirector::evaluate(const World& world, const scene::CamShot& s
     return evaluate(WorldShotScene(world), shot, frame);
 }
 
-gfx::Camera CameraDirector::evaluate(const ShotScene& world, const scene::CamShot& shot, float frame) {
+gfx::Camera CameraDirector::evaluate(const ShotScene& world, const scene::CamShot& shot, float frame, Dof* dof) {
     gfx::Camera cam;
+    if (dof) *dof = {};
     if (shot.keyframes.empty()) return cam;
     Framing fr;
-    frameShot(world, shot, nullptr, frame, nullptr, 0, fr, nullptr);
+    frameShot(world, shot, nullptr, frame, nullptr, 0, fr, dof, true);
     cam.world = gfx::toMat4(fr.xfm);
     cam.yFov = fr.fov;
     cam.nearPlane = shot.nearPlane > 0 ? shot.nearPlane : 1;

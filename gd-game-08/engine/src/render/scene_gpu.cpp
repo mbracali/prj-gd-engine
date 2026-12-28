@@ -101,6 +101,7 @@ void ScenePose::clear() {
     animFrames_.clear();
     envs_.clear();
     lights_.clear();
+    texTargets_.clear();
 }
 
 void ScenePose::forget(const std::unordered_set<const scene::Object*>& objects) {
@@ -109,6 +110,7 @@ void ScenePose::forget(const std::unordered_set<const scene::Object*>& objects) 
         for (auto it = map.begin(); it != map.end();) it = objects.count(it->first) ? map.erase(it) : std::next(it);
     };
     drop(local_), drop(mats_), drop(showing_), drop(animFrames_), drop(envs_), drop(lights_);
+    for (auto it = texTargets_.begin(); it != texTargets_.end();) it = objects.count(it->first) ? texTargets_.erase(it) : std::next(it);
     for (auto it = meshAnims_.begin(); it != meshAnims_.end();)
         it = objects.count(it->first) || objects.count(it->second.anim) ? meshAnims_.erase(it) : std::next(it);
 }
@@ -795,6 +797,57 @@ LightEnv SceneCache::lightEnv(const scene::Environ& e, const ScenePose* pose) {
             ++point;
         }
     }
+    // C39 (GAP-008): RB's projected lights (type 3 with a texture: the main
+    // menu's projector.lit in projection.env, its texture projection.tex
+    // drawn by projection.rndtex) [C data], after the regular ones. Model
+    // [I]: the light is a projector looking along its +y like a Cam (x
+    // right, z up), in its local space (its scale counts); the cone's
+    // radius is top_radius at the light and grows by (bottom_radius -
+    // top_radius) per `range` along the axis; the texture spans the cone
+    // and its colour times the light's is added unshaded (no N.L: the menu's
+    // tentacles face away from it and the original shows them lit).
+    // GD08_PROJ_LEGACY=1: none (before C39).
+    static const bool projLegacy = SDL_getenv("GD08_PROJ_LEGACY") != nullptr;
+    if (rbEnv && e.dir && !projLegacy)
+        for (const std::string& name : e.lights) {
+            auto* l = e.dir->resolve<scene::Light>(name);
+            if (!l || !l->bigEndian || l->type != 3 || l->texture.empty() || env.lightCount >= 7 || env.projectedCount >= 3) continue;
+            if (pose && !pose->showing(l)) continue;
+            const scene::Tex* tex = e.dir->resolve<scene::Tex>(l->texture);
+            if (!tex) continue;
+            TextureId id = pose ? pose->texTarget(tex) : TextureId{};
+            const bool target = id.id != 0;
+            // Venue floor spots (floor_spot_*.lit, a gobo file: small_club_01,
+            // the practice room's room.env) wash whole walls under this model
+            // and no capture of the same venue checks them yet: off unless
+            // GD08_PROJ_FLOORSPOTS=1 [I].
+            static const bool floorSpots = SDL_getenv("GD08_PROJ_FLOORSPOTS") != nullptr;
+            if (!target && floorSpots && (!tex->bitmap.empty() || !tex->file.empty())) id = texture(tex);
+            if (!id.id) continue;
+            const float k = l->range > 0 ? (l->botRadius - l->topRadius) / l->range : 0.0f;
+            if (l->topRadius <= 0 && k <= 0) continue;
+            const scene::Light* owner = l;
+            if (!l->colorOwner.empty())
+                if (auto* o = e.dir->resolve<scene::Light>(l->colorOwner)) owner = o;
+            Vec3 color{owner->color[0], owner->color[1], owner->color[2]};
+            if (const ScenePose::LightState* st = pose ? pose->light(owner) : nullptr; st && st->hasColor)
+                color = {st->color[0], st->color[1], st->color[2]};
+            if (std::max({color.x, color.y, color.z}) * 255.0f < 0.5f) continue;
+            const scene::Xfm w = pose ? pose->world(l) : l->trans.world;
+            const Mat4 toLocal = toMat4(w).inverseAffine();
+            Mat4 proj;
+            proj.at(0, 0) = 1, proj.at(0, 1) = 0, proj.at(0, 2) = 0, proj.at(0, 3) = 0;
+            proj.at(1, 0) = 0, proj.at(1, 1) = 0, proj.at(1, 2) = target ? 1.0f : -1.0f, proj.at(1, 3) = 0;
+            proj.at(2, 0) = 0, proj.at(2, 1) = k, proj.at(2, 2) = 0, proj.at(2, 3) = l->topRadius;
+            proj.at(3, 0) = 0, proj.at(3, 1) = 0, proj.at(3, 2) = 0, proj.at(3, 3) = 1;
+            const int slot = env.projectedCount++;
+            env.spotXfm[slot] = proj * toLocal;
+            Light& g = env.lights[env.lightCount++];
+            g.color = color;
+            g.range = 0;
+            g.directional = true;
+            g.vec = normalize(Vec3{-w.rot[3], -w.rot[4], -w.rot[5]});
+        }
     // GH2 picks one light kind per environment. RB mixes them: with point
     // lights present the environment is a point one, its directional lights
     // flagged (render/material.h Light::directional) [I].

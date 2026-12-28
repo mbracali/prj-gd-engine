@@ -1988,6 +1988,12 @@ void UiManager::drawView(gfx::UiView& v) {
         }
     } shotEnd{v, shotCam};
     r.materials().setFrame(v.camera(), v.environment(), vw, vh);
+    if (float d[4]; post && v.panelDof(d)) {
+        const gfx::Camera vc = v.camera();
+        gfx::DofState ds = gfx::DofState::fromShot(d[0], d[1], d[2], vc.nearPlane, vc.farPlane);
+        ds.minBlur = d[3];
+        r.post().setUiDof(ds);
+    }
     // The panel's own masks at their place in the draw order: what was drawn,
     // the mask over it, then the 3D frame again.
     v.maskNow = [&](const gfx::UiView::MaskDraw& m) {

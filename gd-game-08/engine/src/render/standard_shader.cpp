@@ -195,15 +195,14 @@ vec3 gdSpotMask(vec3 pos, mat4 xfm, sampler2D spot, sampler2D spotShadow) {
     vec3 q = (xfm * vec4(pos, 1.0)).xyz;
     if (q.z <= 0.0) return vec3(0.0);
     vec2 uv = q.xy / q.z * 0.5 + 0.5;
-    return texture(spot, uv).rgb * (1.0 - texture(spotShadow, uv).a);
+    // RB's projected lights carry no shadow texture (C39).
+    return texture(spot, uv).rgb;
 }
 
+// RB2's projected light (C39, GAP-008, render/scene_gpu.cpp lightEnv): the
+// projected texture times the light's colour, unshaded [I].
 void gdSpotLight(int i, vec3 mask, vec3 n, vec3 v, vec4 specFactor, inout vec3 diff, inout vec3 spec) {
-    vec3 l = uLightVec[i].xyz;
-    diff += uLightColor[i].rgb * gdLambert(n, l) * mask;
-#if GD_SPEC_LIGHTS
-    spec += uLightColor[i].rgb * gdPhong(n, l, v, specFactor.a) * mask;
-#endif
+    diff += uLightColor[i].rgb * mask;
 }
 
 void gdProjectedLights(vec3 pos, vec3 n, vec3 v, vec4 specFactor, inout vec3 diff, inout vec3 spec) {

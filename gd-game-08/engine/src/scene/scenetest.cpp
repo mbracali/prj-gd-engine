@@ -86,10 +86,20 @@ void dumpObject(const Object& o, int indent) {
         std::printf("%sanim '%s' scale %.2f offset %.2f start %.1f end %.1f type %d period %.1f\n", pad.c_str(), f->anim.c_str(),
                     f->scale, f->offset, f->start, f->end, f->type, f->period);
     } else if (auto* c = o.as<Cam>()) {
-        std::printf("%snear %.2f far %.1f yfov %.3f\n", pad.c_str(), c->nearPlane, c->farPlane, c->yFov);
+        std::printf("%snear %.2f far %.1f yfov %.3f parent '%s'\n", pad.c_str(), c->nearPlane, c->farPlane, c->yFov, c->trans.parent.c_str());
+        const auto& x = c->trans.local;
+        std::printf("%s  local pos %.1f %.1f %.1f rot %.3f %.3f %.3f / %.3f %.3f %.3f / %.3f %.3f %.3f\n", pad.c_str(), x.pos[0], x.pos[1],
+                    x.pos[2], x.rot[0], x.rot[1], x.rot[2], x.rot[3], x.rot[4], x.rot[5], x.rot[6], x.rot[7], x.rot[8]);
     } else if (auto* l = o.as<Light>()) {
-        std::printf("%stype %d range %.1f color %.2f %.2f %.2f\n", pad.c_str(), l->type, l->range, l->color[0], l->color[1],
-                    l->color[2]);
+        std::printf("%stype %d range %.1f color %.2f %.2f %.2f tex '%s' top %.2f bot %.2f soft %.2f disp %.2f falloff %.1f owner '%s' parent '%s'\n",
+                    pad.c_str(), l->type, l->range, l->color[0], l->color[1], l->color[2], l->texture.c_str(), l->topRadius,
+                    l->botRadius, l->softness, l->displacement, l->falloffStart, l->colorOwner.c_str(), l->trans.parent.c_str());
+        const auto& x = l->trans.local;
+        std::printf("%s  local pos %.1f %.1f %.1f rot %.3f %.3f %.3f / %.3f %.3f %.3f / %.3f %.3f %.3f\n", pad.c_str(), x.pos[0], x.pos[1],
+                    x.pos[2], x.rot[0], x.rot[1], x.rot[2], x.rot[3], x.rot[4], x.rot[5], x.rot[6], x.rot[7], x.rot[8]);
+    } else if (auto* t = o.as<TexRenderer>()) {
+        std::printf("%sdraw '%s' cam '%s' output '%s' force %d imp %.1f showing %d\n", pad.c_str(), t->drawName.c_str(), t->cam.c_str(),
+                    t->outputTexture.c_str(), t->force, t->impostorHeight, t->draw.showing);
     } else if (auto* w = o.as<TrackWidget>()) {
         std::printf("%smeshes [%s] environ '%s' base_length %.2f multi_mesh %d allow_rotation %d\n", pad.c_str(),
                     join(w->meshes, 12).c_str(), w->environment.c_str(), w->baseLength, w->multiMesh, w->allowRotation);
@@ -143,7 +153,15 @@ void dumpObject(const Object& o, int indent) {
         std::printf("%scategory %s, %zu keyframes, %.0f frames, near %.1f far %.0f, path '%s', flags facing '%s' distance '%s' postprocess '%s'\n",
                     pad.c_str(), c->category.c_str(), c->keyframes.size(), c->lengthFrames(), c->nearPlane, c->farPlane, c->path.c_str(),
                     c->flag("facing").c_str(), c->flag("distance").c_str(), c->flag("postprocess").c_str());
-        std::printf("%s  camshot rate %u\n", pad.c_str(), c->anim.rate);
+        std::printf("%s  camshot rate %u dof %d\n", pad.c_str(), c->anim.rate, int(c->useDepthOfField));
+        for (const auto& k : c->keyframes) {
+            std::string tg;
+            for (const auto& t : k.targets) tg += t.object + (t.subpart.empty() ? "" : ":" + t.subpart) + " ";
+            std::printf("%s    key dur %.0f blend %.0f fov %.3f pos %.1f %.1f %.1f off %.3f %.3f blur depth %.2f max %.2f min %.2f mult %.2f focal '%s:%s' parent '%s' targets [%s] zoom %.3f\n",
+                        pad.c_str(), k.duration, k.blend, k.fieldOfView, k.xfm.pos[0], k.xfm.pos[1], k.xfm.pos[2], k.screenOffset[0], k.screenOffset[1],
+                        k.blurDepth, k.maxBlur, k.minBlur, k.focusBlurMultiplier, k.focalTarget.object.c_str(), k.focalTarget.subpart.c_str(),
+                        k.parent.object.c_str(), tg.c_str(), k.zoomFov);
+        }
         if (std::getenv("GD08_SCENE_KEYS"))
             for (const auto& k : c->keyframes)
                 std::printf("%s  kf dur %.1f blend %.1f ease %.2f fov %.3f pos %.1f %.1f %.1f off %.3f %.3f targets %zu parent '%s' focal '%s' zoom %.3f\n", pad.c_str(), k.duration, k.blend,
