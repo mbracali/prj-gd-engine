@@ -2829,7 +2829,7 @@ void App::updateSong(float t) {
         // [test aid, GD08-073: the autoplay hit the crash alone, never deployed].
         // Only for the walks (od_auto): the original's autoplay strikes no
         // pad in a fill and so never deploys by one (card C20, its drums run).
-        if (bot_ && walk_ && rbBonus_ && rbBonus_->fillActive(t) && t - botFillStrikeMs_ >= 150.0f)
+        if (bot_ && walk_ && walk_->fillStrikes() && rbBonus_ && rbBonus_->fillActive(t) && t - botFillStrikeMs_ >= 150.0f)
             rbBonus_->codaStrike(botFillLane_++ % 4, t), botFillStrikeMs_ = t;
         // A test aid: GD08_AUTODEPLOY=1 deploys Overdrive as soon as it is ready.
         static const bool autoDeploy = SDL_getenv("GD08_AUTODEPLOY") != nullptr;
@@ -2861,7 +2861,11 @@ void App::updateSong(float t) {
         // Development aid (card C20): GD08_SCORELOG=1 logs the score curve every 250 ms of song time.
         if (static const bool scoreLog = SDL_getenv("GD08_SCORELOG") != nullptr; scoreLog) {
             static float nextLog = -1e9f;
-            if (t >= nextLog)
+            static int lastScore = -1;
+            // GD08_SCORELOG=2: also every change (the note-by-note score curve, C40).
+            static const bool everyChange = std::string(SDL_getenv("GD08_SCORELOG")) == "2";
+            if (t >= nextLog || (everyChange && player_->score() != lastScore))
+                lastScore = player_->score(),
                 nextLog = std::floor(t / 250.0f) * 250.0f + 250.0f,
                 SDL_Log("scorelog %.0f %d %d %d %.3f %d fills %d/%d", double(t), player_->score(), player_->notesHit(), player_->multiplier(), double(player_->starMeter()),
                         int(player_->starPowerActive()), rbBonus_ ? rbBonus_->fillsDeployed() : -1, rbBonus_ ? rbBonus_->fillsShown() : -1);

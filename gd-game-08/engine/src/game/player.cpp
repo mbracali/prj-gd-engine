@@ -670,13 +670,25 @@ void Player::penalise(float t, int gem) {
 // earned = round_half_away(clamp((t - start_ms) / duration_ms, 0, 1) × max_tail),
 // the difference added with the current multiplier; at max the note is
 // finished at once.
+// The tail points earned at `frac` of the sustain: whole points (round half
+// away) unless GD08_SUSTAIN_FLOAT_LEGACY=1 (the unrounded fraction, C20..C39).
+float Player::tailEarned(float frac) const {
+    static const bool legacy = SDL_getenv("GD08_SUSTAIN_FLOAT_LEGACY") != nullptr;
+    const float f = frac * float(tail_.max);
+    return legacy ? f : float(roundHalfAway(double(f)));
+}
+
 void Player::accrueSustain(float t) {
     if (tail_.gem < 0) return;
     const Gem& g = chart_.gems[size_t(tail_.gem)];
     const float frac = g.durationMs > 0 ? std::clamp((t - g.ms) / g.durationMs, 0.0f, 1.0f) : 1.0f;
     // Rock Band adds the unrounded max x fraction - earned each poll, never
     // negative (RB 0x82467928, 0x82461498; the score is a float, 0x82450E78) [C].
-    const float earnedF = frac * float(tail_.max);
+    // C40 (GAP-036): the earned part is whole tail points, rounded half away
+    // (the original's video_04 run: a sustain cut at 8.75 of its points by
+    // the next gem scored 9 x 4 = 36, 2,629 where the port showed 2,628;
+    // the port then stayed 1 low until the next such rounding).
+    const float earnedF = tailEarned(frac);
     if (earnedF > tail_.earnedF) addScoreF(earnedF - tail_.earnedF), tail_.earnedF = earnedF;
     tail_.earned = roundHalfAway(double(tail_.earnedF));
     if (frac >= 1.0f) finishSustain(t);
@@ -692,7 +704,7 @@ void Player::finishSustain(float t) {
     const Gem& g = chart_.gems[size_t(tail_.gem)];
     const float frac = g.durationMs > 0 ? std::clamp((t - g.ms) / g.durationMs, 0.0f, 1.0f) : 1.0f;
     if (tail_.max > 0 && float(tail_.earned) / float(tail_.max) < 0.1f) bigNoteCheck(tail_.gem);
-    const float earnedF = frac * float(tail_.max);
+    const float earnedF = tailEarned(frac);
     if (earnedF > tail_.earnedF) addScoreF(earnedF - tail_.earnedF), tail_.earnedF = earnedF;
     tail_.earned = roundHalfAway(double(tail_.earnedF));
     const Tail done = tail_;

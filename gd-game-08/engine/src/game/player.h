@@ -269,6 +269,7 @@ private:
     void endStreak();
     void setStreak(int streak);
     void accrueSustain(float t);
+    float tailEarned(float frac) const;
     void finishSustain(float t);
     void crowdUpdate(float target, float t);
     void ownCrowdUpdate(float target, float t);

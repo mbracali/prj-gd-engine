@@ -247,6 +247,12 @@ public:
                 scene::Xfm x = view->pose().local(icon);
                 x.pos[0] = view->pose().local(text).pos[0] - w * 0.5f - il->style.textSize * kCentreIconGap;
                 view->pose().setLocal(icon, x);
+                for (const char* dev : {"_icon_drum.lbl", "_icon_vocal.lbl"})  // C40: the controller's icon in the same place
+                    if (const scene::Object* d = view->find(slot + dev)) {
+                        scene::Xfm dx = view->pose().local(d);
+                        dx.pos[0] = x.pos[0];
+                        view->pose().setLocal(d, dx);
+                    }
             }
         PanelObj::draw();
     }
@@ -415,8 +421,22 @@ private:
         for (const char* a : {"helpbar_height.tnm", "left_height.tnm", "right_height.tnm", "center_height.tnm"})
             view->setFrame(a, hf ? float(std::atof(hf)) : twoRows ? 200.0f : kHeightFrame);
         altShown_ = false;
+        // C40: the button icon follows player 1's controller: the drums'
+        // pad icons (<slot>_icon_drum.lbl, the original's drums results:
+        // CONTINUE with a green circle), the mic's, else the frets' (the
+        // guitar results: a green bar) [C: the original's captures].
+        // GD08_HBICON_LEGACY=1: the fret icons always.
+        static const bool iconLegacy = SDL_getenv("GD08_HBICON_LEGACY") != nullptr;
+        const int ct = iconLegacy ? 1 : ui.host().controllerType(0);
+        const char* dev = ct == 0 ? "_icon_drum.lbl" : ct == 2 ? "_icon_vocal.lbl" : nullptr;
         for (const auto& [slot, token] : config_) {
             view->setShowing(slot + ".grp", true);
+            if (dev && view->find(slot + dev) && view->find(slot + "_icon_fret.lbl")) {
+                view->setShowing(slot + dev, true);
+                view->setShowing(slot + "_icon_fret.lbl", false);
+            } else if (view->find(slot + "_icon_fret.lbl")) {
+                view->setShowing(slot + "_icon_fret.lbl", true);
+            }
             const std::string label = view->find(slot + "_text.lbl") ? slot + "_text.lbl" : slot + ".lbl";
             view->setText(label, ui.localize(token));
         }

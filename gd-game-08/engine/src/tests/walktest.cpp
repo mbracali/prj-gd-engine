@@ -3505,6 +3505,38 @@ WalkDriver::WalkDriver(const std::string& scenario) : scenario_(scenario) {
         wait(1500);
         key(SDLK_ESCAPE);
         at("main_screen", 10000);
+    } else if (scenario == "rb_drums_results") {
+        // C40: We Got the Beat on drums, picked through the menus by name
+        // (QUICKPLAY > SOLO > the song list's wegotthebeat row > Expert),
+        // autoplayed to its end; the results screen shows the original's
+        // perfect drums run (xn/run4drums, 178.7 s): 99,925, 100%,
+        // 942 NOTE STREAK.
+        SDL_setenv_unsafe("GD08_INSTRUMENT", "drum", 1);
+        fillStrikes_ = false;  // the original's autoplay strikes no pad in a fill: no Overdrive
+        at("splash_screen", 30000);
+        check("unlock_all_songs");
+        press(kX);
+        at("main_screen");
+        wait(600);
+        press(kX);  // QUICKPLAY
+        at("main_quickplay_screen");
+        wait(600);
+        press(kX);  // SOLO
+        at("song_select_screen");
+        wait(1000);
+        check("rb_focus_row:song_offer_provider:wegotthebeat", 30000);
+        wait(500);
+        press(kX);
+        at("qp_seldiff_screen");
+        wait(1500);
+        mouseOn("expert.btn", 0), wait(400);
+        mouseOn("expert.btn", 1);  // EXPERT (the slot's focus), then ready
+        at("game_screen", 60000);
+        at("endgame_waiting_screen", 300000);
+        at("coop_endgame_screen", 60000);
+        wait(4000);
+        check("shot_drums_results");
+        check("rb_result:99925:942:942");  // score, longest streak, notes hit (xn/run4drums' results)
     } else if (scenario == "results") {
         // gd08 (Rock Band 2, card C8): a song autoplayed to its end, RB2's
         // results (modes.dta win_screen endgame_waiting_screen, then
@@ -9870,6 +9902,26 @@ void WalkDriver::runCheck(ui::UiManager& ui, const Step& s, double nowMs) {
         if (got != want) return fail(expr + " is " + got + ", not " + want);
         return pass();
     }
+    if (s.screen.rfind("rb_result:", 0) == 0) {
+        // C40: rb_result:<score>:<longest streak>:<notes hit>, player 1's last song.
+        int sc = 0, st = 0, nh = 0;
+        std::sscanf(s.screen.c_str() + 10, "%d:%d:%d", &sc, &st, &nh);
+        const auto r = ui.host().lastResult(0);
+        std::printf("  rb_result: score %d streak %d notes %d/%d (expected %d, %d, %d)\n", r.score, r.longestStreak, r.notesHit, r.gems, sc, st, nh);
+        if (!r.valid || r.score != sc || r.longestStreak != st || r.notesHit != nh) return fail("results differ from the original's");
+        return pass();
+    }
+    if (s.screen.rfind("rb_texts_has:", 0) == 0) {
+        // C40: the last rb_texts screen drew a text containing <substr> (case-insensitive).
+        auto low = [](std::string t) {
+            for (char& c : t) c = char(std::tolower((unsigned char)c));
+            return t;
+        };
+        const std::string want = s.screen.substr(13);
+        if (low(rbTextsLast_).find(low(want)) == std::string::npos) return fail("no drawn text has '" + want + "'");
+        std::printf("  rb_texts_has: '%s' drawn\n", want.c_str());
+        return pass();
+    }
     if (s.screen.rfind("rb_texts:", 0) == 0 || s.screen == "rb_texts_end") {
         // rb_career_screens (career rundown 2): rb_texts:<tag> once the
         // screen rests (400 ms with the text probes on): a shot <tag>.bmp
@@ -9896,12 +9948,13 @@ void WalkDriver::runCheck(ui::UiManager& ui, const Step& s, double nowMs) {
         if (const char* dir = SDL_getenv("GD08_WALK_SHOTS")) ui.host().saveScreenshot(std::string(dir) + "/" + tag + ".bmp");
         int loading = 0, empty = 0, drawn = 0;
         std::string list;
+        rbTextsLast_.clear();
         std::printf("  rb_texts %s on %s:\n", tag.c_str(), ui.currentScreen().c_str());
         for (ui::PanelObj* p : sc ? sc->panels() : std::vector<ui::PanelObj*>{}) {
             if (!p->view || !p->showing) continue;
             std::string texts;
             for (const gfx::TextProbe& t : p->view->textProbes())
-                if (!t.text.empty()) texts += " '" + t.text + "'", ++drawn;
+                if (!t.text.empty()) texts += " '" + t.text + "'", ++drawn, rbTextsLast_ += "\n" + t.text;
             std::printf("    %s drew%s\n", p->name().c_str(), texts.c_str());
             std::function<void(const scene::Directory&)> walk = [&](const scene::Directory& d) {
                 for (const auto& o : d.objects) {

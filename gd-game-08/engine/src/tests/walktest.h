@@ -161,6 +161,7 @@ public:
     // GD08_KEYS song items the walk plays in its songs ("<ms>:strum,...").
     const std::string& songKeys() const { return songKeys_; }
     bool autoplay() const { return autoplay_; }
+    bool fillStrikes() const { return fillStrikes_; }  // the autoplay drummer plays shown fills (od_auto walks)
 
     // One frame: waits / presses (through ui.buttonDown / buttonUp).
     void poll(ui::UiManager& ui, double nowMs);
@@ -220,6 +221,8 @@ private:
     std::array<double, 2> practiceClock_{-1, 0};  // the practice walk: (wall ms, song ms) first seen
     std::array<int, 3> volumes_{};                 // the options walk: the volumes before the sliders
     double lastNavMs_ = -1e9;                      // focus_to: the last press
+    std::string rbTextsLast_;
+    bool fillStrikes_ = true;                      // rb_texts: the texts the last screen drew (rb_texts_has)
     int lagStrikes_ = 0;                           // the options walk: strums on the lag clicks
     bool encoreDeclined_ = false;                  // career_song: NO on the encore offer
     std::string winTarget_;                        // career_win: the tour's last song

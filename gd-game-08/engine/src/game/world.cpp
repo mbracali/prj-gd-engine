@@ -1005,9 +1005,11 @@ void World::dumpVenue() const {
                     band ? band->band.fitText : 0u, band ? band->band.alignment : 0u, double(band ? band->color[0] : 0), double(band ? band->color[1] : 0),
                     double(band ? band->color[2] : 0), o.dir ? o.dir->name.c_str() : "-");
         } else if (auto* m = o.as<scene::Mat>()) {
-            SDL_Log("VDUMP mat %s blend %d colour %.2f %.2f %.2f %.2f z %d tex %s useEnv %d prelit %d", o.name.c_str(), m->blend,
+            SDL_Log("VDUMP mat %s blend %d colour %.2f %.2f %.2f %.2f z %d tex %s useEnv %d prelit %d texgen %d wrap %d xfm %g %g %g / %g %g %g / %g %g %g pos %g %g %g", o.name.c_str(), m->blend,
                     double(m->color[0]), double(m->color[1]), double(m->color[2]), double(m->color[3]), m->zMode, m->diffuseTex.c_str(),
-                    int(m->useEnviron), int(m->prelit));
+                    int(m->useEnviron), int(m->prelit), int(m->texGen), int(m->texWrap), double(m->texXfm.rot[0]), double(m->texXfm.rot[1]),
+                    double(m->texXfm.rot[2]), double(m->texXfm.rot[3]), double(m->texXfm.rot[4]), double(m->texXfm.rot[5]), double(m->texXfm.rot[6]),
+                    double(m->texXfm.rot[7]), double(m->texXfm.rot[8]), double(m->texXfm.pos[0]), double(m->texXfm.pos[1]), double(m->texXfm.pos[2]));
         } else if (o.cls == "PropAnim") {
             std::vector<rbprop::KeySet> sets;
             float end = 0;
