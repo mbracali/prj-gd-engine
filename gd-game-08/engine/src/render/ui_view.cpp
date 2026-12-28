@@ -1565,7 +1565,21 @@ void UiView::drawObject(MaterialRenderer& r, const scene::Object& o, int depth) 
     if (const auto* m = o.as<scene::Mesh>()) {
         if (!cache_.mesh(m)) return;
         // GD08_HIDEMESH=<substring>: meshes so named not drawn (C50 debug).
-        if (static const char* hideMesh = SDL_getenv("GD08_HIDEMESH"); hideMesh && m->name.find(hideMesh) != std::string::npos) return;
+        // C54: a comma-separated list of substrings.
+        if (static const char* hideMesh = SDL_getenv("GD08_HIDEMESH"); hideMesh) {
+            static const std::vector<std::string> parts = [] {
+                std::vector<std::string> v;
+                std::string s = SDL_getenv("GD08_HIDEMESH");
+                for (size_t a = 0; a <= s.size();) {
+                    const size_t b = std::min(s.find(',', a), s.size());
+                    if (b > a) v.push_back(s.substr(a, b - a));
+                    a = b + 1;
+                }
+                return v;
+            }();
+            for (const std::string& h : parts)
+                if (m->name.find(h) != std::string::npos) return;
+        }
         // GD08_MESHGEO=<name>: that mesh's vertices against its lights, once (C50 debug).
         if (static const char* geo = SDL_getenv("GD08_MESHGEO"); geo && m->name == geo) {
             static bool done = false;
@@ -2007,6 +2021,15 @@ void UiView::drawParticles(MaterialRenderer& r, const scene::Object& o) {
         }
     }
     if (!particleRenderer_) particleRenderer_ = std::make_unique<ParticleRenderer>(cache_.device());
+    if (static const bool lg = SDL_getenv("GD08_UIPARTLOG") != nullptr; lg) {  // C54: the environment it is drawn in
+        static std::map<const scene::Object*, std::string> lastEnv;
+        char b[200];
+        SDL_snprintf(b, sizeof b, "ambient %.3f %.3f %.3f lights %d proj %d", double(r.lightEnv().envAmbient.x), double(r.lightEnv().envAmbient.y), double(r.lightEnv().envAmbient.z),
+                     r.lightEnv().lightCount, r.lightEnv().projectedCount);
+        if (lastEnv[&o] != b) lastEnv[&o] = b, SDL_Log("UIPART %s env: %s", ps->name.c_str(), b);
+    }
+    // C54 debug: GD08_UIPART_NODRAW=<substring> updates such systems but does not draw them.
+    if (static const char* noDraw = SDL_getenv("GD08_UIPART_NODRAW"); noDraw && ps->name.find(noDraw) != std::string::npos) return;
     set->draw(*particleRenderer_, r, cache_, camera(), Mat4::identity(), &pose_);
 }
 

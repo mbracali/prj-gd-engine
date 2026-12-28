@@ -148,17 +148,18 @@ int RbCharPreview::draw(UiManager& ui, gfx::UiView& v, const scene::Xfm& at, con
     r.pictureRect(vx, vy, vw, vh);
     r.materials().setFrame(v.camera(), environ.empty() ? v.environment() : v.environment(environ), vw, vh);
     view_->resetStats();
-    // C47: the character's textures as stored. The menus' cache upscales its
-    // textures for Sharper Text and Sprites (render/image_enhance.h:
-    // premultiplied, hard alpha edges tightened), which blacked out every
-    // texel of alpha 0: the heads' diffuse keep the skin overlay's mask in
-    // their alpha (head_head4: 0 outside the face), so the creator's
-    // rendered head skin came out speckled, its jaw and scalp black.
-    // GD08_PREVIEW_ENHANCE_LEGACY=1: the cache's setting.
+    // C54: the character's textures go through the menus' cache as they are
+    // (Sharper Text and Sprites upscaling included). C47 turned the upscale
+    // off here because it blacked out every texel of alpha 0 (the heads'
+    // diffuse keep the skin overlay's mask in their alpha); C52's upscale
+    // keeps the colour under zero alpha, and the creator's rendered head
+    // skins are now the same with it (black texels 9.7 % vs 9.8 %, mean
+    // difference 1.4 / 255: the upscale's sharpening).
+    // GD08_PREVIEW_ENHANCE_OFF=1: the upscale off for the character (C47).
     gfx::SceneCache* cache = ui.sceneCache();
     const bool enhancing = cache->enhancing();
-    static const bool enhanceLegacy = SDL_getenv("GD08_PREVIEW_ENHANCE_LEGACY") != nullptr;
-    if (!enhanceLegacy) cache->setEnhance(false);
+    static const bool enhanceOff = SDL_getenv("GD08_PREVIEW_ENHANCE_OFF") != nullptr;
+    if (enhanceOff) cache->setEnhance(false);
     view_->drawCharacter(r.materials(), *ch_, v.camera(), false);
     cache->setEnhance(enhancing);
     ui.keepDepthOnce();

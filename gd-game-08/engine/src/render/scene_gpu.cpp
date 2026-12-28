@@ -1090,6 +1090,109 @@ void drawMesh(MaterialRenderer& r, SceneCache& cache, const scene::Mesh& mesh, c
             for (int k = 0; k < 3; ++k) m.color[k] *= tint[k];
             m.alpha *= tint[3];
         }
+        // C54 debug: GD08_DRAWLOG=<mesh name substring> logs everything the
+        // draw sends (material, lights, spots, world, camera) whenever it changes.
+        if (static const char* drawLog = SDL_getenv("GD08_DRAWLOG"); drawLog && mesh.name.find(drawLog) != std::string::npos) {
+            static std::map<std::string, std::string> last;
+            const LightEnv& le = r.lightEnv();
+            std::string s;
+            char buf[400];
+            auto add = [&](const char* fmt, auto... a) { SDL_snprintf(buf, sizeof buf, fmt, a...), s += buf; };
+            add("mat %s pass %d diff %u spec %u emis %u env %u norm %u col %.3f %.3f %.3f a %.2f emul %.2f blend %d z %d ppl %d useEnv %d prelit %d inten %d tg %d tex1 %.3f | ", mat->name.c_str(), pass, m.diffuseTex.id,
+                m.specularMap.id, m.emissiveMap.id, m.environMap.id, m.normalMap.id, double(m.color[0]), double(m.color[1]), double(m.color[2]), double(m.alpha), double(m.emissiveMultiplier), int(m.blend),
+                int(m.zMode), int(m.perPixelLit), int(m.useEnviron), int(m.prelit), int(m.intensify), int(m.texGen), double(m.texXfm.m[0]));
+            add("amb %.3f env %.3f %.3f %.3f dir %d n %d proj %d fog %d fade %d cadj %d shadow %u | ", double(le.ambient.x), double(le.envAmbient.x), double(le.envAmbient.y), double(le.envAmbient.z), int(le.directional),
+                le.lightCount, le.projectedCount, int(le.fog), int(le.fade), int(le.colorAdjust), le.shadowMap.id);
+            for (int i = 0; i < 7; ++i) {
+                const Light& L = le.lights[i];
+                add("L%d %.1f %.1f %.1f c %.3f %.3f %.3f r %.1f f %.1f d %d; ", i, double(L.vec.x), double(L.vec.y), double(L.vec.z), double(L.color.x), double(L.color.y), double(L.color.z), double(L.range),
+                    double(L.falloffStart), int(L.directional));
+            }
+            for (int i = 0; i < 3; ++i)
+                add("S%d tex %u sh %u x %.3f %.3f %.3f %.3f %.3f %.3f; ", i, le.spot[i].id, le.spotShadow[i].id, double(le.spotXfm[i].m[0]), double(le.spotXfm[i].m[5]), double(le.spotXfm[i].m[10]), double(le.spotXfm[i].m[12]),
+                    double(le.spotXfm[i].m[13]), double(le.spotXfm[i].m[14]));
+            add("| world %.1f %.1f %.1f r %.3f | cam %.1f %.1f %.1f vp %dx%d depth %u fa %d", double(world.m[12]), double(world.m[13]), double(world.m[14]), double(world.m[0]), double(r.camera().position().x),
+                double(r.camera().position().y), double(r.camera().position().z), r.viewportW(), r.viewportH(), r.sceneDepth().id, int(r.forceAlphaWrite));
+            std::string& l = last[mesh.name + "#" + std::to_string(pass)];
+            if (l != s) l = s, SDL_Log("drawlog %s: %s", mesh.name.c_str(), s.c_str());
+        }
+        // C54 debug: GD08_DRAWDBG=<mesh substring>:<notex|nolight|both> draws
+        // such meshes without their diffuse texture and / or with no lights
+        // (environment ambient 0.5 only), to tell the inputs apart.
+        if (static const char* dbg = SDL_getenv("GD08_DRAWDBG"); dbg) {
+            static const std::string spec = dbg;
+            static const std::string sub = spec.substr(0, spec.find(':'));
+            static const std::string mode = spec.find(':') == std::string::npos ? "both" : spec.substr(spec.find(':') + 1);
+            if (mesh.name.find(sub) != std::string::npos) {
+                if (mode == "notex" || mode == "both") m.diffuseTex = {};
+                if (mode == "nolight" || mode == "both") {
+                    const LightEnv saved = r.lightEnv();
+                    LightEnv le = saved;
+                    le.lightCount = 0, le.projectedCount = 0, le.envAmbient = {0.5f, 0.5f, 0.5f};
+                    r.setLightEnv(le);
+                    r.draw(*g, bones, m, {1});
+                    r.setLightEnv(saved);
+                    if (mat->nextPass.empty() || !mat->dir) break;
+                    const scene::Mat* next = mat->dir->resolve<scene::Mat>(mat->nextPass);
+                    mat = next != mat ? next : nullptr;
+                    continue;
+                }
+            }
+        }
+        // C54 debug: GD08_MESHBOX=<substring> logs each such mesh's world box once.
+        if (static const char* boxLog = SDL_getenv("GD08_MESHBOX"); boxLog && pass == 0 && mesh.name.find(boxLog) != std::string::npos) {
+            static std::set<std::string> seen;
+            float lo[3] = {1e9f, 1e9f, 1e9f}, hi[3] = {-1e9f, -1e9f, -1e9f};
+            for (const auto& v : mesh.verts)
+                for (int k = 0; k < 3; ++k) {
+                    const float p = world.at(k, 0) * v.pos[0] + world.at(k, 1) * v.pos[1] + world.at(k, 2) * v.pos[2] + world.at(k, 3);
+                    lo[k] = std::min(lo[k], p), hi[k] = std::max(hi[k], p);
+                }
+            char key[300];
+            SDL_snprintf(key, sizeof key, "%s %.0f %.0f %.0f", mesh.name.c_str(), double(lo[0]), double(lo[1]), double(lo[2]));
+            if (seen.insert(key).second)
+                SDL_Log("meshbox %s: %.1f %.1f %.1f .. %.1f %.1f %.1f", mesh.name.c_str(), double(lo[0]), double(lo[1]), double(lo[2]), double(hi[0]), double(hi[1]), double(hi[2]));
+        }
+        // C54 debug: GD08_DRAWRECT=x0,y0,x1,y1 (1280x720 pixels) logs each
+        // draw whose screen box overlaps the rect, whenever its line changes.
+        if (static const char* rect = SDL_getenv("GD08_DRAWRECT"); rect) {
+            static float R[4] = {0, 0, 0, 0};
+            static bool parsed = SDL_sscanf(rect, "%f,%f,%f,%f", &R[0], &R[1], &R[2], &R[3]) == 4;
+            static std::map<std::string, std::string> lastR;
+            const Mat4 vp = r.camera().viewProj(true);
+            float x0 = 1e9f, y0 = 1e9f, x1 = -1e9f, y1 = -1e9f;
+            bool behind = false;
+            for (const auto& v : mesh.verts) {
+                const float px = world.at(0, 0) * v.pos[0] + world.at(0, 1) * v.pos[1] + world.at(0, 2) * v.pos[2] + world.at(0, 3);
+                const float py = world.at(1, 0) * v.pos[0] + world.at(1, 1) * v.pos[1] + world.at(1, 2) * v.pos[2] + world.at(1, 3);
+                const float pz = world.at(2, 0) * v.pos[0] + world.at(2, 1) * v.pos[1] + world.at(2, 2) * v.pos[2] + world.at(2, 3);
+                const float cx = vp.at(0, 0) * px + vp.at(0, 1) * py + vp.at(0, 2) * pz + vp.at(0, 3);
+                const float cy = vp.at(1, 0) * px + vp.at(1, 1) * py + vp.at(1, 2) * pz + vp.at(1, 3);
+                const float cw = vp.at(3, 0) * px + vp.at(3, 1) * py + vp.at(3, 2) * pz + vp.at(3, 3);
+                if (cw <= 1e-4f) { behind = true; continue; }
+                const float sx = (cx / cw + 1) * 640.0f, sy = (1 - cy / cw) * 360.0f;
+                x0 = std::min(x0, sx), x1 = std::max(x1, sx), y0 = std::min(y0, sy), y1 = std::max(y1, sy);
+            }
+            // GD08_DRAWSEQ=1: every overlapping draw (no dedup) during ~one
+            // frame every 3 s, in order, with a sequence number.
+            static const bool seq = SDL_getenv("GD08_DRAWSEQ") != nullptr;
+            static uint64_t bucket = 0, start = 0;
+            static int seqNo = 0;
+            const uint64_t now = SDL_GetTicks();
+            if (seq && now / 3000 != bucket) bucket = now / 3000, start = now, seqNo = 0;
+            if (seq && parsed && now - start < 12 && (behind || (x1 >= R[0] && x0 <= R[2] && y1 >= R[1] && y0 <= R[3])))
+                SDL_Log("drawseq %llu #%d %s: mat %s pass %d blend %d z %d a %.2f box %.0f %.0f %.0f %.0f%s cam %.0f %.0f %.0f", static_cast<unsigned long long>(bucket), seqNo++, mesh.name.c_str(),
+                        mat->name.c_str(), pass, int(m.blend), int(m.zMode), double(m.alpha), double(x0), double(y0), double(x1), double(y1), behind ? " behind" : "",
+                        double(r.camera().position().x), double(r.camera().position().y), double(r.camera().position().z));
+            if (!seq && parsed && (behind || (x1 >= R[0] && x0 <= R[2] && y1 >= R[1] && y0 <= R[3]))) {
+                char buf[512];
+                SDL_snprintf(buf, sizeof buf, "mat %s pass %d blend %d z %d diff %u col %.2f %.2f %.2f a %.2f useEnv %d box %.0f %.0f %.0f %.0f%s bones %d cam %.0f %.0f %.0f", mat->name.c_str(), pass, int(m.blend),
+                             int(m.zMode), m.diffuseTex.id, double(m.color[0]), double(m.color[1]), double(m.color[2]), double(m.alpha), int(m.useEnviron), double(x0), double(y0), double(x1), double(y1),
+                             behind ? " behind" : "", int(mesh.bones.size()), double(r.camera().position().x), double(r.camera().position().y), double(r.camera().position().z));
+                std::string& l = lastR[mesh.name + "#" + std::to_string(pass)];
+                if (l != buf) l = buf, SDL_Log("drawrect %s: %s", mesh.name.c_str(), buf);
+            }
+        }
         r.draw(*g, bones, m, {1});
         if (mat->nextPass.empty() || !mat->dir) break;
         const scene::Mat* next = mat->dir->resolve<scene::Mat>(mat->nextPass);
