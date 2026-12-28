@@ -443,6 +443,7 @@ struct Rig::Impl {
     void constrainWrist(IkHand& h, int forearm, int upper);
     void newSpot(IkMidi& m, int spot, double duration);
     void pollMidi(IkMidi& m, const RigContext& ctx);
+    void keepSpotInReach(IkMidi& m);
     void pollUpper(UpperTwist& u);
     void pollFore(ForeTwist& f);
     void pollLookAt(LookAt& l, const RigContext& ctx);
@@ -1323,9 +1324,72 @@ void Rig::Impl::pollMidi(IkMidi& m, const RigContext& ctx) {
         x.pos = lerp(start.pos, spot.pos, e);
         x.rot = quatToM(slerp(mToQuat(start.rot), mToQuat(spot.rot), e));
         sk.setWorld(m.bone, x);
+        keepSpotInReach(m);
     }
     m.last = sk.world(m.bone);
     m.hasLast = true;
+}
+
+// C53 [I, port-side; not read from the original]: the fret hand kept in
+// reach of its spot. The chart's hand positions (guitar_fret_pos: notes 40
+// to 59 -> spot_neck_fret01..20) do not know the body clip: in We Got the
+// Beat's duo_d_02 (~109-111 s) the guitar is raised overhead while the
+// chart holds spot_neck_fret02 (near the headstock), 23.1 units from the
+// tall guitarist's shoulder against an arm of 21.36; the stretch hand then
+// left its forearm (1.24 x) and the straightened arm's elbow swing twisted
+// the skin (89 deg). The clip itself put the hand lower on the neck (its
+// own finger ~6 units toward the body). When the IK hand whose target hangs
+// from this bone (fret.ikhand: bone_tip_fret under bone_target_fret) would
+// need more than kSpotReach of its arm, the target slides down the neck (the
+// spot's parent's -z, toward the body) just far enough; in reach nothing
+// changes. GD08_SPOTREACH_LEGACY=1: the spot as the chart says.
+void Rig::Impl::keepSpotInReach(IkMidi& m) {
+    static const bool legacy = [] {
+        const char* e = SDL_getenv("GD08_SPOTREACH_LEGACY");
+        return e && *e && *e != '0';
+    }();
+    constexpr float kSpotReach = 0.97f, kMaxSlide = 12.0f;
+    if (legacy || m.spot < 0 || sk.parent(m.spot) < 0) return;
+    IkHand* h = nullptr;
+    for (IkHand& k : hands)
+        if (k.hand >= 0 && k.finger >= 0 && k.moveElbow && k.targets.size() == 1 && sk.parent(k.targets[0]) == m.bone) h = &k;
+    if (!h || sk.parent(h->hand) < 0 || sk.parent(sk.parent(h->hand)) < 0) return;
+    const float w = weightOf(h->name);
+    if (w <= 0) return;
+    lengths(*h);
+    if (h->inv2ab <= 0) return;
+    const float reach = std::sqrt(h->a2b2 + 1.0f / h->inv2ab) * kSpotReach;  // (a + b) x kSpotReach
+    const int upper = sk.parent(sk.parent(h->hand));
+    // The hand's goal as pollHand makes it: the hand where the finger lands
+    // on the target (with its orientation), moved toward it by the weight.
+    const scene::Xfm handInFinger = scene::compose(sk.world(h->hand), inverse(sk.world(h->finger)));
+    const V3 shoulder = sk.world(upper).pos, handPos = sk.world(h->hand).pos;
+    auto reachAt = [&]() {
+        const scene::Xfm& t = sk.world(h->targets[0]);
+        scene::Xfm tt;
+        tt.rot = h->orient ? orthoY(row(t.rot, 1), row(t.rot, 2)) : M3{1, 0, 0, 0, 1, 0, 0, 0, 1};
+        tt.pos = t.pos;
+        return len(sub(lerp(handPos, scene::compose(handInFinger, tt).pos, w), shoulder));
+    };
+    if (reachAt() <= reach) return;
+    const scene::Xfm at = sk.world(m.bone);
+    const V3 down = mul(normalize(row(sk.world(sk.parent(m.spot)).rot, 2)), -1.0f);
+    auto slide = [&](float s) {
+        scene::Xfm x = at;
+        x.pos = add(at.pos, mul(down, s));
+        sk.setWorld(m.bone, x);
+        return reachAt();
+    };
+    if (slide(kMaxSlide) > reach) {  // not in reach anywhere down the neck: as the chart says
+        sk.setWorld(m.bone, at);
+        return;
+    }
+    float lo = 0, hi = kMaxSlide;
+    for (int i = 0; i < 12; ++i) {
+        const float mid = 0.5f * (lo + hi);
+        (slide(mid) > reach ? lo : hi) = mid;
+    }
+    slide(hi);
 }
 
 // ---- twists ------------------------------------------------------------------
