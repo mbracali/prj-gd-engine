@@ -461,7 +461,19 @@ scene::Xfm texCoordXfm(const scene::Xfm& t, int texGen) {
         m.rot = {r[0], -r[1], 0, -r[3], r[4], 0, 0, 0, 1};
         const float px = t.pos[0], py = t.pos[1];
         if (texGen == 1) {
-            const float a = -0.5f - px, b = -0.5f + py;
+            // RB2's rule (docs/spec/gd08_render_misc.md A.2): the stored
+            // matrix centred on (0.5, 0.5), the translation added before it
+            // in the input UV space, u' = m00 x - m10 y + 0.5, v' = -m01 x +
+            // m11 y + 0.5 with y = v - 0.5 + t.y (the off-diagonal sign flip
+            // [I]). C52: x = u - 0.5 - t.x, not the spec's + t.x: no traced
+            // material has a t.x (the four zero-translation ones and the
+            // band's t.y settle the rest), and the disc's meter wipes say
+            // otherwise: star_meter / meter_wipe / indv_player_meter_bar
+            // store t.x -0.5 for empty over a texture lit in its left half
+            // only, which + t.x would sample lit (a full meter at load).
+            // GD08_TEXXFM_SPECX=1: the spec's + t.x.
+            static const bool specX = SDL_getenv("GD08_TEXXFM_SPECX") != nullptr;
+            const float a = specX ? -0.5f + px : -0.5f - px, b = -0.5f + py;
             m.pos = {r[0] * a - r[3] * b + 0.5f, -r[1] * a + r[4] * b + 0.5f, 0};
         } else {
             m.pos = {px, py, 0};
@@ -745,6 +757,14 @@ Material SceneCache::material(const scene::Mat& mat, const ScenePose* pose) {
     }
     if (!g.diffuseTex && !mat.diffuseTex.empty() && mat.dir)
         if (const auto* t = mat.dir->resolve<scene::Tex>(mat.diffuseTex); t && t->bitmap.empty() && t->file.empty()) g.unfilled = true;
+    // C52 audit: GD08_TEXGEN1LOG=1 logs once each tex_gen 1 material whose
+    // translation x is not 0 (the materials the A.2 t.x sign touches).
+    if (static const bool tg1Log = SDL_getenv("GD08_TEXGEN1LOG") != nullptr; tg1Log && mat.texGen == 1 && std::fabs(texXfm.pos[0]) > 1e-5f) {
+        static std::set<std::string> seen;
+        if (seen.insert(mat.name).second)
+            SDL_Log("texgen1 %s: t %.4f %.4f m %.4f %.4f / %.4f %.4f tex %s", mat.name.c_str(), double(texXfm.pos[0]), double(texXfm.pos[1]), double(texXfm.rot[0]), double(texXfm.rot[1]),
+                    double(texXfm.rot[3]), double(texXfm.rot[4]), mat.diffuseTex.c_str());
+    }
     scene::Xfm uvXfm = texCoordXfm(texXfm, mat.texGen);
     if (const ScenePose::MatState* s = pose ? pose->mat(&mat) : nullptr; s && s->flipV) {
         scene::Xfm flip;
@@ -1054,6 +1074,18 @@ void drawMesh(MaterialRenderer& r, SceneCache& cache, const scene::Mesh& mesh, c
     // The material and its next passes (a loop guard: at most four).
     for (int pass = 0; mat && pass < 4; ++pass) {
         Material m = cache.material(*mat, pose);
+        // C52 debug: GD08_MATLOG=<material name> logs its GPU material whenever it changes.
+        if (static const char* matLog = SDL_getenv("GD08_MATLOG"); matLog && mat->name == matLog) {
+            static std::string last;
+            const ScenePose::MatState* st = pose ? pose->mat(mat) : nullptr;
+            char buf[512];
+            SDL_snprintf(buf, sizeof buf, "diff %u norm %u emis %u spec %u env %u col %.2f %.2f %.2f a %.2f emul %.2f blend %d ppl %d state %d (col %d tex %p texId %u emis %d) tint %d env %d prelit %d dir %p specrgb %.2f %.2f %.2f pow %.1f cam %.0f %.0f %.0f vp %dx%d",
+                         m.diffuseTex.id, m.normalMap.id, m.emissiveMap.id, m.specularMap.id, m.environMap.id,
+                         double(m.color[0]), double(m.color[1]), double(m.color[2]), double(m.alpha), double(m.emissiveMultiplier), int(m.blend), int(m.perPixelLit),
+                         st ? 1 : 0, st ? int(st->hasColor) : 0, st ? static_cast<const void*>(st->tex) : nullptr, st ? st->texId.id : 0u, st ? int(st->hasEmissiveMap) : 0, tint ? 1 : 0, int(m.useEnviron), int(m.prelit), static_cast<const void*>(mat), double(m.specularRgb[0]), double(m.specularRgb[1]), double(m.specularRgb[2]), double(m.specularPower),
+                         double(r.camera().position().x), double(r.camera().position().y), double(r.camera().position().z), r.viewportW(), r.viewportH());
+            if (last != buf) last = buf, SDL_Log("matlog %s: %s", mat->name.c_str(), buf);
+        }
         if (tint) {
             for (int k = 0; k < 3; ++k) m.color[k] *= tint[k];
             m.alpha *= tint[3];

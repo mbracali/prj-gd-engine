@@ -2952,6 +2952,17 @@ public:
                 last = shot_;
                 SDL_Log("select_cam %s: camera at %.1f %.1f %.1f, forward %.2f %.2f %.2f, fov %.3f, dof %d focus %.1f depth %.2f max %.2f min %.2f", shot_.c_str(), cam.world.m[12], cam.world.m[13],
                         cam.world.m[14], cam.world.m[4], cam.world.m[5], cam.world.m[6], cam.yFov, int(dof.on), double(dof.focus), double(dof.blurDepth), double(dof.maxBlur), double(dof.minBlur));
+                for (const auto& k : cs->keyframes) {
+                    std::string tg;
+                    for (const auto& t : k.targets) tg += " " + t.object + (t.subpart.empty() ? "" : ":" + t.subpart);
+                    SDL_Log("select_cam %s: keyframe pos %.1f %.1f %.1f fwd %.2f %.2f %.2f fov %.3f so %.3f %.3f parent '%s' upr %d targets%s focal '%s' path '%s'", shot_.c_str(),
+                            double(k.xfm.pos[0]), double(k.xfm.pos[1]), double(k.xfm.pos[2]), double(k.xfm.rot[3]), double(k.xfm.rot[4]), double(k.xfm.rot[5]), double(k.fieldOfView),
+                            double(k.screenOffset[0]), double(k.screenOffset[1]), k.parent.object.c_str(), int(k.useParentRotation), tg.c_str(), k.focalTarget.object.c_str(), cs->path.c_str());
+                    std::array<float, 3> tp{};
+                    scene::Xfm tx;
+                    if (!k.targets.empty() && scene.targetPoint(k.targets[0], tp)) SDL_Log("select_cam %s:   target point %.1f %.1f %.1f", shot_.c_str(), double(tp[0]), double(tp[1]), double(tp[2]));
+                    (void)tx;
+                }
                 if (const auto* b = dynamic_cast<const scene::BandCamShot*>(cs))
                     for (const auto& t : b->bandTargets)
                         SDL_Log("select_cam %s: target %s teleport %d to %.1f %.1f %.1f anim '%s'", shot_.c_str(), t.target.c_str(), int(t.teleport),

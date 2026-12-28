@@ -177,6 +177,9 @@ public:
     };
     void animate(const scene::Object* anim, const AnimArgs& args);
     void stopAnimation(const scene::Object* anim);
+    // C52: running PropAnims that key `shown` (a ScreenMask) or its material
+    // chain start again from their first frame (a shot showing the mask).
+    void restartAnimsKeying(const scene::Object* shown);
     // Stops the animations of objects going away (a band's characters).
     void stopAnimations(const std::unordered_set<const scene::Object*>& anims);
     bool animating(const scene::Object* anim) const;

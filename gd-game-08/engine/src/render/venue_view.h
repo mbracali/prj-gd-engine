@@ -147,6 +147,7 @@ private:
     void drawObject(gfx::MaterialRenderer& mr, const scene::Object* o, const scene::Environ* env, const scene::Xfm* base, int depth);
     void drawMesh(gfx::MaterialRenderer& mr, const scene::Mesh& m, const scene::Xfm* base);
     void drawScreenMask(gfx::MaterialRenderer& mr, const scene::ScreenMask& m);
+    void drawScreenMaskPass(gfx::MaterialRenderer& mr, const scene::ScreenMask& m, const scene::Mat* mat);
     // Objects some shot lists in its postproc_overrides (drawn after the post, not in the list).
     std::set<const scene::Object*> postListed_;
     void selectEnv(gfx::MaterialRenderer& mr, const scene::Environ* env);

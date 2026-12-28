@@ -741,6 +741,25 @@ void VenueView::drawScreenMask(gfx::MaterialRenderer& mr, const scene::ScreenMas
     static const bool fakeLegacy = SDL_getenv("GD08_FAKE_MASK_LEGACY") != nullptr;
     if (fakeLegacy && sm.name.size() > 10 && sm.name.compare(sm.name.size() - 10, 10, "_fake.mask") == 0) return;
     const scene::Mat* mat = sm.dir && !sm.mat.empty() ? sm.dir->resolve<scene::Mat>(sm.mat) : nullptr;
+    // C52: the rect is drawn once per material pass, the mat then its
+    // next_pass chain (docs/spec/gd08_render_misc.md A.1): Snow_Vhold.mask's
+    // second pass snow_vhold_subtract.mat is the fail static's rolling band.
+    // GD08_MASK_NEXTPASS_LEGACY=1: the first pass only.
+    static const bool nextLegacy = SDL_getenv("GD08_MASK_NEXTPASS_LEGACY") != nullptr;
+    if (mat && !nextLegacy) {
+        const scene::Mat* p = mat;
+        for (int pass = 0; p && pass < 4; ++pass) {
+            drawScreenMaskPass(mr, sm, p);
+            if (p->nextPass.empty() || !p->dir) break;
+            const scene::Mat* next = p->dir->resolve<scene::Mat>(p->nextPass);
+            p = next != p ? next : nullptr;
+        }
+        return;
+    }
+    drawScreenMaskPass(mr, sm, mat);
+}
+
+void VenueView::drawScreenMaskPass(gfx::MaterialRenderer& mr, const scene::ScreenMask& sm, const scene::Mat* mat) {
     gfx::Material m;
     if (mat) m = cache_.material(*mat, &world_.pose());
     else m.blend = gfx::MatBlend::SrcAlpha;  // mat-less: a flat vertex-coloured fill, normal alpha blend [C rev 2, traced]

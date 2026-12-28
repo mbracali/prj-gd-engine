@@ -1569,9 +1569,21 @@ void UiView::drawObject(MaterialRenderer& r, const scene::Object& o, int depth) 
         // GD08_MESHGEO=<name>: that mesh's vertices against its lights, once (C50 debug).
         if (static const char* geo = SDL_getenv("GD08_MESHGEO"); geo && m->name == geo) {
             static bool done = false;
+            // C52: GD08_MESHGEO_EACH=1 logs again whenever the light set changes.
+            static float lastSig = -1;
+            float sig = float(r.lightEnv().lightCount) + r.lightEnv().envAmbient.x * 7 + r.lightEnv().ambient.x * 13 + float(r.lightEnv().directional) * 17 +
+                        float(r.lightEnv().fog) * 19 + float(r.lightEnv().projectedCount) * 23 + float(r.lightEnv().shadowMap.id) * 0.37f +
+                        float(r.lightEnv().colorAdjust) * 29 + r.lightEnv().colorAdjustRows[0][0] * 31 + r.lightEnv().colorAdjustRows[1][3] * 37 + float(r.lightEnv().fade) * 41 +
+                        float(r.lightEnv().spot[0].id) * 0.043f;
+            for (int i = 0; i < r.lightEnv().lightCount; ++i)
+                sig += r.lightEnv().lights[i].vec.x * 0.001f * float(i + 1) + r.lightEnv().lights[i].color.x * 3.1f * float(i + 2) + r.lightEnv().lights[i].range * 0.01f;
+            if (SDL_getenv("GD08_MESHGEO_EACH") && std::fabs(sig - lastSig) > 1e-4f) done = false;
+            lastSig = sig;
             if (!done) {
                 done = true;
                 const LightEnv& le = r.lightEnv();
+                SDL_Log("meshgeo %s: env ambient %.3f envAmbient %.3f %.3f %.3f directional %d fog %d projected %d shadow %u count %d cadj %d rows %.2f %.2f fade %d spot0 %u", m->name.c_str(), double(le.ambient.x), double(le.envAmbient.x),
+                        double(le.envAmbient.y), double(le.envAmbient.z), int(le.directional), int(le.fog), le.projectedCount, le.shadowMap.id, le.lightCount, int(le.colorAdjust), double(le.colorAdjustRows[0][0]), double(le.colorAdjustRows[0][3]), int(le.fade), le.spot[0].id);
                 const scene::Xfm w = pose_.world(m);
                 float lo[3] = {1e9f, 1e9f, 1e9f}, hi[3] = {-1e9f, -1e9f, -1e9f};
                 for (const auto& v : m->verts)

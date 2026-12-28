@@ -14,6 +14,7 @@
 #include "render/scene_gpu.h"
 #include "render/venue_view.h"
 #include "scene/anim.h"
+#include "scene/ui_objects.h"
 #include "scene/world_objects.h"
 #include "script/tasks.h"
 
@@ -679,6 +680,11 @@ void CameraDirector::applyShowLists(const scene::CamShot& shot) {
         if (const scene::Object* o = world_.venue().find(n); o && !pose.showing(o)) {
             world_.setShowing(o, true);
             shownByShot_.push_back(o);
+            // C52: a mask the shot shows and also draws over the post (its
+            // postproc_overrides: coop_lose02's Snow_Vhold.mask) starts its
+            // PropAnims over (the fail static's snow_vhold.anim) [I].
+            if (o->as<scene::ScreenMask>() && std::find(shot.postProcOverrides.begin(), shot.postProcOverrides.end(), n) != shot.postProcOverrides.end())
+                world_.restartAnimsKeying(o);
         }
 }
 

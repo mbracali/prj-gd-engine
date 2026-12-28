@@ -616,6 +616,19 @@ void World::propAnimFrame(const scene::Object* anim, float frame) {
             } else if (k.prop == "tex_xfm" && k.sub == "y") {
                 if (!st.hasXfm) st.texXfm = m->texXfm, st.hasXfm = true;
                 st.texXfm.pos[1] = v.v[0];
+            } else if (k.prop == "tex_xfm" && k.sub == "yaw" && !SDL_getenv("GD08_TEXYAW_LEGACY")) {
+                // C52 (docs/spec/gd08_render_misc.md A.4): the yaw setter keeps
+                // the stored scale (each row's length) and rebuilds the matrix
+                // as scale x rotation about z, rows s0 (cos, sin, 0), s1 (-sin,
+                // cos, 0) [I: the order; snow_vhold.mat's stored rows give
+                // -89 degrees this way, its keys run -80..-118].
+                // GD08_TEXYAW_LEGACY=1: not applied.
+                if (!st.hasXfm) st.texXfm = m->texXfm, st.hasXfm = true;
+                auto& r = st.texXfm.rot;
+                const float s0 = std::sqrt(r[0] * r[0] + r[1] * r[1] + r[2] * r[2]), s1 = std::sqrt(r[3] * r[3] + r[4] * r[4] + r[5] * r[5]);
+                const float a = v.v[0] * 3.14159265f / 180.0f, c = std::cos(a), sn = std::sin(a);
+                r[0] = s0 * c, r[1] = s0 * sn, r[2] = 0;
+                r[3] = -s1 * sn, r[4] = s1 * c, r[5] = 0;
             }
         } else if (auto* e = o ? o->as<scene::Environ>() : nullptr) {
             // The colour adjust's inputs (char_strobe*: in_lo / in_hi swap,
@@ -794,6 +807,36 @@ void World::animate(const scene::Object* anim, const AnimArgs& a) {
         AnimTask& added = tasks_.back();
         runTask(added);
         if (!added.anim) tasks_.pop_back();
+    }
+}
+
+// C52 (docs/spec/gd08_render_misc.md A.4 / A.6): snow_vhold.anim runs from
+// song_start.trig (loop 0..500) but its frame 0 lines up with the fail
+// static's first frame: the LOSE shot coop_lose02 shows Snow_Vhold.mask
+// and the band rolls from there. A shot that shows a mask restarts the
+// running PropAnims keying it or its materials (the mat and its
+// next_pass chain) [I: the trigger the original uses for it is not known;
+// the capture fixes the alignment]. GD08_SHOWRESTART_LEGACY=1: not done.
+void World::restartAnimsKeying(const scene::Object* shown) {
+    static const bool legacy = SDL_getenv("GD08_SHOWRESTART_LEGACY") != nullptr;
+    if (legacy || !shown) return;
+    std::unordered_set<std::string> names{shown->name};
+    if (const auto* sm = shown->as<scene::ScreenMask>(); sm && sm->dir && !sm->mat.empty()) {
+        const scene::Mat* m = sm->dir->resolve<scene::Mat>(sm->mat);
+        for (int i = 0; m && i < 4; ++i) {
+            names.insert(m->name);
+            const scene::Mat* n = m->nextPass.empty() || !m->dir ? nullptr : m->dir->resolve<scene::Mat>(m->nextPass);
+            m = n != m ? n : nullptr;
+        }
+    }
+    for (AnimTask& t : tasks_) {
+        if (!t.anim || t.anim->cls != "PropAnim") continue;
+        const PropAnimData& d = propAnim(t.anim);
+        const bool keys = std::any_of(d.sets.begin(), d.sets.end(), [&](const rbprop::KeySet& k) { return names.count(k.target) != 0; });
+        if (!keys) continue;
+        t.startTime = now(t.units);
+        runTask(t);
+        if (SDL_getenv("GD08_TRIGLOG")) SDL_Log("world: %s restarted (%s shown)", t.anim->name.c_str(), shown->name.c_str());
     }
 }
 

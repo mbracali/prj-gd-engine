@@ -33,6 +33,8 @@
 #include <string>
 #include <vector>
 
+#include <SDL3/SDL.h>
+
 #include "platform/paths.h"
 #include "render/core_backend.h"
 #include "render/device.h"
@@ -44,26 +46,48 @@ namespace {
 
 namespace core = gd::core::render;
 
+// C52: handles carry a generation (bits 20..30) besides the slot (bits
+// 0..19, 1-based), so a handle kept after its object was destroyed no
+// longer names whatever later reused the slot. Before, a texture destroyed
+// twice (or looked up stale) hit the next texture made in that slot: the
+// practice space's Fender amp and its speaker cones drew with the white
+// fallback in some runs (their textures freed through a stale handle).
+// GD08_SLOTGEN_LEGACY=1: plain slot numbers, as before.
+inline bool slotGenLegacy() {
+    static const bool l = SDL_getenv("GD08_SLOTGEN_LEGACY") != nullptr;
+    return l;
+}
 template <typename T>
 class Slots {
 public:
+    static constexpr uint32_t kIndexBits = 20, kIndexMask = (1u << kIndexBits) - 1;
     uint32_t add(T v) {
+        uint32_t i;
         if (!free_.empty()) {
-            uint32_t i = free_.back();
+            i = free_.back();
             free_.pop_back();
             items_[i] = std::move(v), used_[i] = true;
-            return i + 1;
+        } else {
+            items_.push_back(std::move(v)), used_.push_back(true), gens_.push_back(0);
+            i = uint32_t(items_.size() - 1);
         }
-        items_.push_back(std::move(v)), used_.push_back(true);
-        return uint32_t(items_.size());
+        if (slotGenLegacy()) return i + 1;
+        return (i + 1) | ((gens_[i] & 0x7ffu) << kIndexBits);
     }
-    T* get(uint32_t id) { return id && id <= items_.size() && used_[id - 1] ? &items_[id - 1] : nullptr; }
-    const T* get(uint32_t id) const { return id && id <= items_.size() && used_[id - 1] ? &items_[id - 1] : nullptr; }
+    T* get(uint32_t id) { return valid(id) ? &items_[(id & kIndexMask) - 1] : nullptr; }
+    const T* get(uint32_t id) const { return valid(id) ? &items_[(id & kIndexMask) - 1] : nullptr; }
+    // A handle whose slot is in use by a later object (its generation moved on).
+    bool stale(uint32_t id) const {
+        const uint32_t i = id & kIndexMask;
+        return id && i && i <= items_.size() && !valid(id);
+    }
     void remove(uint32_t id) {
         if (!get(id)) return;
-        used_[id - 1] = false;
-        items_[id - 1] = T{};
-        free_.push_back(id - 1);
+        const uint32_t i = (id & kIndexMask) - 1;
+        used_[i] = false;
+        items_[i] = T{};
+        ++gens_[i];
+        free_.push_back(i);
     }
     template <typename F>
     void forEach(F f) {
@@ -72,8 +96,14 @@ public:
     }
 
 private:
+    bool valid(uint32_t id) const {
+        const uint32_t i = slotGenLegacy() ? id : (id & kIndexMask);
+        if (!id || !i || i > items_.size() || !used_[i - 1]) return false;
+        return slotGenLegacy() || (id >> kIndexBits) == (gens_[i - 1] & 0x7ffu);
+    }
     std::vector<T> items_;
     std::vector<bool> used_;
+    std::vector<uint32_t> gens_;
     std::vector<uint32_t> free_;
 };
 
@@ -381,6 +411,11 @@ TextureId CoreDevice::createTexture(const TextureDesc& desc, const TexLevel* lev
 }
 
 void CoreDevice::destroyTexture(TextureId id) {
+    // C52 debug: GD08_TEXDESTROYLOG=1 logs destroys through stale handles.
+    if (static const bool dlog = SDL_getenv("GD08_TEXDESTROYLOG") != nullptr; dlog && textures_.stale(id.id)) {
+        static int n = 0;
+        if (++n <= 50) SDL_Log("texture destroy through a stale handle %u (slot %u)", id.id, id.id & 0xfffffu);
+    }
     if (CTexture* t = textures_.get(id.id)) {
         if (t->owned) dev_->destroyTexture(t->tex);
         textures_.remove(id.id);

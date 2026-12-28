@@ -5,6 +5,8 @@
 #include <algorithm>
 #include <cmath>
 
+#include <SDL3/SDL.h>
+
 namespace gfx {
 namespace {
 
@@ -64,12 +66,32 @@ bool enhanceImage(std::vector<uint8_t>& rgba, int& width, int& height) {
     // edges are tightened again instead of staying a soft ramp.
     const bool hardAlpha = visible > 0 && float(mid) / float(visible) < 0.25f;
     const std::vector<float> dst = pass(pass(src, w, h, f, true), w * f, h, f, false);
+    // C52: the colour also resampled as stored (not weighted by alpha). Many
+    // opaque textures keep something else in their alpha (a specular or
+    // overlay mask, or plain 0: PS_wall, guitar paints, clothes, the sm58
+    // mic): premultiplied, every texel of alpha 0 came out black, so the
+    // practice-space brick wall and ~190 other textures drew black under
+    // Sharper Text and Sprites. Where the resampled alpha is (near) 0 the
+    // straight colour is taken; GD08_ENHANCE_ALPHA_LEGACY=1: the old black.
+    static const bool alphaLegacy = SDL_getenv("GD08_ENHANCE_ALPHA_LEGACY") != nullptr;
+    std::vector<float> straight;
+    if (!alphaLegacy) {
+        std::vector<float> s(size_t(w) * size_t(h) * 4);
+        for (size_t i = 0; i < s.size(); ++i) s[i] = (i % 4 == 3) ? 1.0f : rgba[i] / 255.0f;
+        straight = pass(pass(s, w, h, f, true), w * f, h, f, false);
+    }
     width = w * f, height = h * f;
     rgba.assign(size_t(width) * size_t(height) * 4, 0);
     for (size_t i = 0; i < size_t(width) * size_t(height); ++i) {
         float a = std::clamp(dst[i * 4 + 3], 0.0f, 1.0f);
         float rgb[3];
         for (int c = 0; c < 3; ++c) rgb[c] = a > 1e-4f ? std::clamp(dst[i * 4 + size_t(c)] / a, 0.0f, 1.0f) : 0.0f;
+        if (!straight.empty()) {
+            // Blend toward the straight colour as alpha falls below ~1/16:
+            // there premultiplied colour is noise or nothing at all.
+            const float k = std::clamp(a * 16.0f, 0.0f, 1.0f);
+            for (int c = 0; c < 3; ++c) rgb[c] = rgb[c] * k + std::clamp(straight[i * 4 + size_t(c)], 0.0f, 1.0f) * (1.0f - k);
+        }
         if (hardAlpha) {
             const float t = std::clamp((a - 0.3f) / 0.4f, 0.0f, 1.0f);
             a = t * t * (3 - 2 * t);
