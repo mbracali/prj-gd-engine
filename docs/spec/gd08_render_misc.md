@@ -5,6 +5,8 @@ Research spec, 2026-12-28, revision 2 (section A rewritten). It answers three qu
 - A. The rolling dark band of the fail static.
 - B. How particles move: the difficulty-screen doves.
 - C. Which lights light the practice space (lobby / band hub).
+- D. Why the original draws no particle systems in the practice-space lobby (revision 3).
+- E. What the original draws in the lobby's centre region (revision 3).
 
 Status of each answer:
 
@@ -471,3 +473,149 @@ Draw counts per light set are in `c49/tr/lobby_lights.txt`. Each draw's object o
    - Missing them darkens floors and up-facing surfaces under them.
    - floor_spot_hotel is pure red (1, 0, 0).
 5. **Leave out fog, post and bloom.** The original applies none in this room.
+
+---
+
+## D. Particle systems in the practice-space panels (stage_fog / stage_dust01)
+
+Revision 3 (2026-12-28). Sources: the lobby trace (`c49/tr/lobby.xtr`, shot `coop_enter`), the Choose Gender trace (`r57/gender.pkl`, list `r57/gender_dl.txt`), the disc records of `practice_space.milo`, and the game's drawable, particle, spotlight and spotlight-drawer code, read for behaviour. Working files: `~/gd-scratch/gd08/r58/` (`lobby_dl.txt` draw list, `spot2.py` spotlight sphere test).
+
+### D.1 The rule [C]
+
+**`beam_dust.grp` is the proxy of `SpotlightDrawer.sd`. A spotlight drawer's proxy is never drawn into the picture, on any screen.** This is the same rule as RB1 (gd05 D79 / D89 / D91).
+
+Disc data:
+
+| Record | Content |
+|---|---|
+| `SpotlightDrawer.sd` (rev 4) | showing 1; total 1.0, base_intensity 2.0, smoke_intensity 1.0, range 250, colour (1, 1, 1, 1), texture none, **proxy `beam_dust.grp`**. Parent group `spotlights.grp` |
+| `beam_dust.grp` | objects `stage_dust01.part`, `stage_fog.part`; showing 1 |
+| `stage_fog.part` | parent `beam_dust.grp`; mat `beam_fog03.mat`; emitter box local (-200, 0, 0)..(150, 120, 150) around world (110.1, 43.4, 104.8); life 600..700; max 50; pre_spawn on; stored sphere radius 0 |
+| `stage_dust01.part` | parent `beam_dust.grp`; mat `dust.mat` (`beam_dust.tex`, 32x32); life 500..1000; max 1000; pre_spawn on |
+
+How the original keeps the proxy out of the picture:
+
+1. **A directory's draw list** is every drawable in the directory (and its sub-directories), minus every object that some drawable lists as its draw child. A group's draw children are its members. **A spotlight drawer's draw children are its proxy.** So `beam_dust.grp` (and through it both particle systems) is not in the practice space's draw list. The groups that contain it do not matter: nothing reaches it through the draw list.
+2. **The drawer's own draw does nothing.** Drawing the drawer does not draw the proxy either.
+3. **The proxy is drawn only by the drawer's beam pass, into the fog density map.** This is the quarter-size picture (320x180) that the beam volumes read; see gd05 D89 / D91. It never reaches the picture directly. It only shows as "smoke" inside a spotlight beam, through the beam composite.
+4. **The beam pass runs only in a frame in which at least one spotlight was queued** (see D.3), and only while the drawer is showing. With an empty queue, the whole pass is skipped: no density map and no beam volumes.
+
+The particle culling questions do not decide anything here:
+
+- **Sphere culling.** A drawable is frustum-tested only when it has a sphere. A particle system's sphere is its stored sphere, transformed by its world transform. With radius 0 (both systems here) it has no sphere and is never culled. The bound of the live particles is used only when the sphere is recomputed explicitly. That is an editor action; it never happens per frame.
+- **Near plane, show/hide lists, emit rate.** `coop_enter.shot` hides `creator.pxy`, `hth0.pxy` and `hth1.pxy`. `creator*.shot` hide the `coop*` and `hth*` proxies. No shot lists `beam_dust.grp` or a particle system. No PropAnim in the milo touches the particle systems: `PropAnim.anim` only moves the lava blobs.
+
+### D.2 Checked against both traces
+
+| | Lobby (`coop_enter`, c49) | Choose Gender (`creator`, r57) |
+|---|---|---|
+| Particle draws into the picture | **none** | **none** |
+| Fog density pass (320x180 target, drawer camera = shot camera) | **absent** | present: 2 draws, the dust (32x32 texture) then the fog (256x256 texture), one draw per system |
+| Beam volume passes (half-size picture, `depthvolume` shader) | absent | 11 draws |
+| Beam composite in the post | none (the post is a plain copy, C.1) | present |
+
+So the "dust and stage_fog on Choose Gender" are the density-map draws. They are not picture draws. A port that draws `stage_fog` in the lobby picture breaks the rule in D.1. That draw is the ~+100 brightening of the amp and speaker drawn before it.
+
+**What the port needs:**
+
+- **Build every draw list the same way** (venue, UI panel world, practice space): drop each spotlight drawer's proxy. The venue view already does this (GD08-069). The practice-space panel path does not.
+- **Do not draw the proxy anywhere else** unless the port implements the beam density map.
+- The particle systems may still be polled and simulated. Not drawing them in the picture is the only requirement.
+
+### D.3 When a spotlight is queued (why the lobby has no beam pass)
+
+A spotlight joins the drawer's queue during its own draw, in the normal world pass, when all of these hold:
+
+1. It is in the draw list, showing, and its sphere passes the camera frustum. The sphere is the stored drawable sphere, transformed by the spotlight's world transform.
+2. Its colour × intensity, taken from its colour owner and each channel rounded to 8 bits, is not black.
+3. Its beam-enabled flag is on.
+
+The drawer pass at the end of the world then draws:
+
+- the density map, once;
+- one beam volume per queued spotlight;
+- the light-can and flare extras.
+
+Spotlight spheres against the two traced cameras (the `spot2.py` sphere test; IN = sphere at least partly inside the view):
+
+| Spotlight | Sphere centre (world), radius | coop_enter | creator |
+|---|---|---|---|
+| Spotlight | (243.5, -145.8, 111.3), 120.7 | IN | behind |
+| Spotlight01 | (-110.6, -144.9, 111.3), 120.7 | outside | behind |
+| Spotlight02 | (244.8, 79.3, 111.3), 120.7 | IN | outside |
+| Spotlight03 | (-110.6, 79.1, 111.3), 116.7 | IN | IN |
+| Spotlight04 | (176.0, 199.3, 90.8), 74.8 | outside | outside |
+| Spotlight05 | (-35.5, 222.2, 90.8), 98.0 | behind | IN |
+| Spotlight06 | (205.7, -201.3, 182.0), 215.4 | IN | outside |
+| Spotlight07 / 08 / 09 | | outside / behind | outside / behind |
+| floor_spot_B, floor_spot_left | radius 0 (never culled) | | |
+
+- [Q] Frustum culling does **not** explain the lobby's empty queue. Spotlight03 is inside both views, and four spotlights are inside the lobby view.
+- The lobby frame queued nothing, so condition 2 or 3 (colour / intensity, beam flag) or the drawer's showing must differ between the two screens at run time. Not traced further.
+- **This does not change D.1.** The fog never belongs in the lobby picture.
+- If the port implements beams in the panels, its check is:
+  - lobby: 0 density / volume passes;
+  - Choose Gender: the density pass plus about 11 volume passes.
+
+[Q] A side finding for B.3, not re-verified. In the drawable layout, the "draw" slot of a particle system holds the routine that resets the counter. That routine simulates only when the counter is 2 or more. The "+1 per call" routine sits in the poll slot. B.3 may therefore have draw and poll swapped. If so, a polled but undrawn system still moves. The doves' timing would not change, because the panel both polls and draws them.
+
+---
+
+## E. Lobby centre region (640..960 x 120..280): what the original draws there
+
+Source: the lobby trace (`c49`, shot `coop_enter`). Camera: (19.74, 81.21, 129.54), forward (0.751, -0.656, -0.073), vertical fov 0.349 rad, near 10. Every world draw's index and vertex buffers were read back and rasterised through its own world and view-projection constants at quarter size. The trace's own constants give the draw order; the triangle depths give the nearest surface. Files: `r58/cov.py`, `r58/idmap.png` (the nearest draw per pixel, with numbers).
+
+### E.1 Draws covering the region
+
+The order is the draw order. Area is the share of the region that the draw's triangles cover. "Nearest" is where it is the closest surface.
+
+| Draw | Mesh (disc) | Material: blend, z | Shader variant | Environ: ambient; point lights | Textures | Area / nearest |
+|---|---|---|---|---|---|---|
+| 98, 99 | `sticker_skull.mesh`, `sticker_sumo.mesh` (env_B.grp) | `ps_stickers.mat`: blend 3 (alpha), z 2, colour (0.50, 0.45, 0.26) | lit, 2 projected | B.env: 0.0902; B_bulb_01, B_bulb_02, B_bulb_03; projected floor_spot_hotel (slot 5) and Light.lit (slot 6) | PS_stickers (64x64) | 3 % + 2 % / same |
+| **108** | **`wall_B.mesh`** (env_B_robot_wall.grp) | `wall.mat`: opaque, z 1, colour 0.5255, tex-gen 1, normal map | lit + normal map | B_robot_wall.env: 0.0902; B_bulb_01, B_bulb_02, B_bulb_lava (1.8, 0.30, 0.33); projected Light.lit (0.906, 0.647, 0.647) | PS_wall (256x256), PS_wall_norm | 100 % / **36 % of the opaque picture** (the middle strip, x 756..851, and behind the decals) |
+| 118, 119 | `backwall_banner02.mesh` | `banner02.mat`: blend 3, colour 0.79; two passes over the same 477 faces (the second without depth write) | lit + normal map + specular (0.99, power 3) | B_robot_wall.env | banner02 (256x64 and 256x128), banner_clothsquare01_NORM | 1 % |
+| 122 | `shelves_B01.mesh` | `PS_shelf.mat`: blend 3, z 1 | lit | B_shelves.env: **0.1255**; B_bulb_01, B_bulb_04, B_bulb_03; projected floor_spot_hotel (1, 0, 0) | PS_shelf (128x128) | 15 % / 7 % |
+| **123** | **`crates_B01.mesh`** (1006 faces) | `crate.mat`: opaque, z 1, normal map | lit + normal map | B_shelves.env | PS_crate (128x128), PS_crate_NORM | 29 % / **29 %** (x 852..959) |
+| **125** | **`column_B.mesh`** (1080 faces) | `column.mat`: opaque, colour (0.639, 0.529, 0.361), no normal map | lit + specular (0.753, power 10) | B_shelves.env | PS_metal (128x128) | 36 % / **35 %** (x 644..755) |
+| **133**, 135 | `sqaure_shadow20.mesh`, `sqaure_shadow03.mesh` (shared.grp) | `square_shadow.mat`: blend 3, colour (1, 1, 1, **0.5**), z 2 (test, no write) | **unlit** | none | square_shadow (256x256) | 75 % + 31 % (alpha over the wall, crates and column) |
+
+Nothing else covers the region:
+
+- no particles (D);
+- no glass (draw 128 is `glass.mat`, elsewhere on screen);
+- the character draws are elsewhere;
+- no beam or post effect: the post is a plain copy of the frame.
+
+### E.2 Light reaching these surfaces (from the trace)
+
+The world positions are the region's pixels, recovered from the rasterised depth. att = (range - d) / range for these lights (falloff_start 0).
+
+| Surface in the region | World position | Lights and their att there |
+|---|---|---|
+| column_B (the column at x ≈ 326, y ≈ -200) | x 320..332, y -212..-193, z 116..148 | B_bulb_01 d 221..240, att **0.02**; B_bulb_04 d 139..154, att **0.11**; B_bulb_03 out of range |
+| wall_B (the wall plane x = 332) | y -291..-192, z 114..150 | B_bulb_01 att ≈ 0; **B_bulb_02 d 196..277, att 0.35**; lava out of range |
+| crates_B01 | x 290..319, y ≈ -242, z 115..143 | B_bulb_04 att 0.05; the others 0 |
+
+- These surfaces are vertical, so the projected spots (N·(0, 0, 1)) add almost nothing.
+- **In the original, this region is lit by ambient plus one weak point light per surface**:
+  - the column: B_shelves ambient 0.1255 plus B_bulb_04 at about 0.11 × (0.77, 0.59, 0.44) × N·L, plus specular;
+  - the wall: 0.0902 plus B_bulb_02 at about 0.35 × (0.73, 0.47, 0.47) × N·L.
+- Then the decals multiply part of it down. The square shadows are 50 % alpha.
+
+### E.3 What to check in ours (34.2 original against 7.1 ours)
+
+The original's light inputs give low light terms, so a 5x gap points at a missing base term. It does not point at a missing extra light. Check, in this order:
+
+1. **The environ of each draw.**
+   - column_B, crates_B01 and shelves_B01 must take B_shelves.env (ambient 0.1255, B_bulb_04 in a slot).
+   - wall_B must take B_robot_wall.env with **B_bulb_02** (range 365) in slot 1.
+   - If ours gives these meshes another environ, or the room's lights by nearest-3, they lose B_bulb_04 / B_bulb_02, the only lights reaching them.
+2. **Ambient is applied before the texture multiply:** out = texture × diffuse × (ambient + Σ lights).
+   - With PS_metal × (0.639, 0.529, 0.361) × 0.1255 alone, the column should not be near black.
+   - An output of 7 means ours drops or zeroes the ambient, or the material colour, for these draws.
+3. **Range and att use the record's range**, not range²: B_bulb_02 365 and B_bulb_04 165. At the wall, B_bulb_02 is the main light (att 0.35); with a shorter range it vanishes.
+4. **The square shadows** (`square_shadow.mat`) are alpha 0.5, unlit and drawn after the room. Ours must not draw them opaque or at alpha 1. Over 75 % of the region that would halve, or black out, what is behind them.
+5. **Specular on column.mat** (0.753, power 10) is small here, because B_bulb_04 is the only light that reaches the column.
+6. Re-measure after removing the drawer proxy (D). The fog draw changes the region's numbers in ours too.
+
+[Q] The original's region mean (34.2) was not recomputed here from texture contents: the trace was rasterised only for coverage and light inputs. If 1 and 2 match and the gap remains, render draws 108 / 123 / 125 alone in both and compare per draw.
