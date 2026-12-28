@@ -518,8 +518,18 @@ void VocalTrackView::drawMarkers(gfx::MaterialRenderer& mr, const VocalTrack& tr
     if (!m) return;
     scene::Xfm w = pose_.world(m);
     setEnv(mr);
+    // Card C45: the original's marker stands at the phrase's last note's end
+    // (5-8 px after the tube, b4 at wall 45, 49, 60 and song 25), not at
+    // the 105 note's end (ours stood up to 107 px later).
+    // GD08_MARKER_LEGACY=1: the 105 end.
+    static const bool legacy = SDL_getenv("GD08_MARKER_LEGACY") != nullptr;
     for (const VocalPhrase& p : track.phrases) {
-        const float x = xOf(p.endMs, s.t);
+        float endMs = p.endMs;
+        if (!legacy && p.lastNote >= 0 && size_t(p.lastNote) < track.notes.size()) {
+            const VocalNote& n = track.notes[size_t(p.lastNote)];
+            endMs = n.ms + n.durationMs;
+        }
+        const float x = xOf(endMs, s.t);
         if (x < nowX_ - 1.0f || x > rightX_) continue;
         w.pos[0] = x;
         gfx::drawMesh(mr, *cache_, *m, gfx::toMat4(w), &pose_);

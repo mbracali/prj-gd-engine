@@ -697,6 +697,11 @@ void RbHudView::drive(const State& s, float nowMs) {
     if (config_ != want) {
         applyConfiguration(want);
         // set_showing per instrument: the crowd meter's icons (configure_tracks) [C data].
+        if (scene::Directory* cm = subdir("crowd_meter"); cm && SDL_getenv("GD08_CMDUMP"))
+            for (const auto& o : cm->objects) {
+                const scene::Trans* tr = gfx::transOf(o.get());
+                SDL_Log("CMDUMP %s %s parent %s", o->cls.c_str(), o->name.c_str(), tr ? tr->parent.c_str() : "-");
+            }
         if (scene::Directory* cm = subdir("crowd_meter"))
             for (const char* inst : {"guitar", "bass", "drum", "vocals"}) {
                 bool on = std::string(inst) == "vocals" ? s.vocals : false;
@@ -914,6 +919,59 @@ void RbHudView::drive(const State& s, float nowMs) {
                 w.iconFailed = t.failed;
                 ++fxCrowdTriggers_;
             }
+        }
+    }
+    // Card C45: the vocalist's icon (vocals.tnm, as the gem players') and
+    // the icons at one height spread in a row. The original's crowd meter
+    // with three gem players at the top shows guitar, bass, drums side by
+    // side at x 98, 133, 168 (b4, song 30), the vocalist's mic alone at the
+    // tube; ours drew them on top of each other [I: the rule - icons
+    // within an icon's height (0.1 of the meter) share a row, in the
+    // meter's field order guitar, bass, drum, vocals; measured: the step].
+    if (scene::Directory* cm = subdir("crowd_meter")) {
+        struct Ic {
+            const scene::Object* target;
+            float rating;
+        };
+        std::vector<Ic> icons;
+        auto add = [&](const std::string& part, float rating, bool failed) {
+            const scene::Object* tn = cm->get(part + ".tnm");
+            const auto* ta = tn ? tn->as<scene::TransAnim>() : nullptr;
+            const scene::Object* tgt = ta ? cm->get(ta->trans) : nullptr;
+            if (!tgt) return;
+            if (part == "vocals") {
+                setFrame(tn, std::clamp(rating, 0.0f, 1.0f));
+                scene::Directory* icon = nullptr;
+                for (const auto& [o2, d2] : cm->subdirs)
+                    if (o2 == part && d2) icon = d2.get();
+                // send_icon for the vocalist too (its icon.lbl kept the
+                // guitar's letter: a guitar head rode the meter).
+                if (icon)
+                    if (const scene::Object* lbl = icon->get("icon.lbl")) texts_[lbl] = "V";
+                const int st = failed ? 2 : rating < 0.33f ? 1 : 0;
+                if (icon && st != vocalIconState_)
+                    trigger(icon, st == 2 ? "state_failed.trig" : st == 1 ? "state_failing.trig" : "state_normal.trig", nowMs), vocalIconState_ = st;
+            }
+            icons.push_back({tgt, std::clamp(rating, 0.0f, 1.0f)});
+        };
+        for (const char* part : {"guitar", "bass", "drum", "vocals"}) {
+            if (std::string(part) == "vocals") {
+                if (s.vocals) add(part, s.vocalRating, s.vocalFailed);
+                continue;
+            }
+            for (const Track& t : s.tracks)
+                if (t.part == part) add(part, t.rating, t.failed);
+        }
+        static const bool legacy = SDL_getenv("GD08_ICONROW_LEGACY") != nullptr;
+        static const float step = SDL_getenv("GD08_ICONSTEP") ? float(std::atof(SDL_getenv("GD08_ICONSTEP"))) : kIconStep;
+        for (size_t i = 0; i < icons.size() && !legacy; ++i) {
+            int slot = 0;
+            for (size_t j = 0; j < i; ++j)
+                if (std::fabs(icons[j].rating - icons[i].rating) < 0.1f) ++slot;
+            scene::Xfm x = pose_.local(icons[i].target);
+            const float base = iconBaseX_.try_emplace(icons[i].target, x.pos[0]).first->second;
+            x.pos[0] = base + step * float(slot);
+            pose_.setLocal(icons[i].target, x);
         }
     }
     // TrackPanel poll (0x82803750) [C]: the scoreboard's set_score.

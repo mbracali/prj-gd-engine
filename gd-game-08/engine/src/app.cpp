@@ -4976,6 +4976,10 @@ RbHudView::State App::rbHudState(float t) const {
     }
     s.vocals = vocal_ != nullptr;
     for (const RbSeat& st : seats_) s.vocals = s.vocals || st.vocal != nullptr;
+    // C45: the vocalist's crowd meter icon.
+    if (vocal_) s.vocalRating = vocalRating_;
+    for (const RbSeat& st : seats_)
+        if (st.vocal) s.vocalRating = st.rating, s.vocalFailed = st.out;
     s.participants = 1 + int(seats_.size());
     s.bandScore = seats_.empty() ? player_->score() : gameCounter(0, "band_score");
     s.stars = rbStarProgress(player_.get());

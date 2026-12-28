@@ -317,6 +317,7 @@ void RbTrackView::configure(const Config& c, float meanDifficulty) {
         x.rot = {1, 0, 0, 0, cx, sx, 0, -sx, cx};
         pose_.setLocal(rot, x);
     }
+    pitchDeg_ = c.pitch;
     // set_cam_pos 0 y_pos z_pos: game.cam's local place; set_fov: its y_fov
     // (degrees) [C data].
     scene::Xfm cx = pose_.local(cam_);
@@ -362,8 +363,36 @@ void RbTrackView::configure(const Config& c, float meanDifficulty) {
 // side_angle (its far end toward the centre), the camera fixed, so the
 // track's own frame sees the camera through the placement's inverse.
 // GD08_SIDE_SIGN=-1 turns the side tracks the other way (development aid).
+// Card C45: that placement is not RB's. The original's side tracks fit
+// (b4 at song 3.0, buttons within 1 px across and 3-5 px down, every
+// band track) the camera rig moved instead: rotater.grp turned by
+// side_angle about z after its pitch about x (so the turn is about the
+// pitched axis) and moved x_offset across, the track left where it is
+// [I: the rig; the fields C data]. The C42 placement turned the track
+// about the world's vertical: the side tracks stood 10-15 px high and
+// short on their outer edge. GD08_SIDE_LEGACY=1: the C42 placement.
+bool RbTrackView::sideLegacy() {
+    static const bool legacy = SDL_getenv("GD08_SIDE_LEGACY") != nullptr;
+    return legacy;
+}
+
+void RbTrackView::applyBandRig() {
+    const scene::Object* rot = obj("rotater.grp");
+    if (!rot || !configured_) return;
+    const float a = pitchDeg_ * 3.14159265f / 180.0f, cx = std::cos(a), sx = std::sin(a);
+    const float sideSign = bandSlot_ > 0 ? 1.0f : bandSlot_ < 0 ? -1.0f : 0.0f;
+    const float b = hasBand_ && !sideLegacy() ? sideSign * bandAngle_ * 3.14159265f / 180.0f : 0.0f, cz = std::cos(b), sz = std::sin(b);
+    scene::Xfm x = pose_.local(rot);
+    // Hmx rows (a point is a row times the matrix): Rx(pitch) then Rz(side).
+    const float rx[9] = {1, 0, 0, 0, cx, sx, 0, -sx, cx}, rz[9] = {cz, sz, 0, -sz, cz, 0, 0, 0, 1};
+    for (int i = 0; i < 3; ++i)
+        for (int j = 0; j < 3; ++j) x.rot[size_t(i * 3 + j)] = rx[i * 3 + 0] * rz[0 * 3 + j] + rx[i * 3 + 1] * rz[1 * 3 + j] + rx[i * 3 + 2] * rz[2 * 3 + j];
+    x.pos = {hasBand_ && !sideLegacy() ? -bandSlot_ * bandXOffset_ : 0.0f, 0, 0};
+    pose_.setLocal(rot, x);
+}
+
 gfx::Mat4 RbTrackView::bandCamera(const gfx::Mat4& camWorld) const {
-    if (!hasBand_) return camWorld;
+    if (!hasBand_ || !sideLegacy()) return camWorld;  // C45: the rig carries the place (applyBandRig)
     static const float sign = SDL_getenv("GD08_SIDE_SIGN") ? float(std::atof(SDL_getenv("GD08_SIDE_SIGN"))) : 1.0f;
     const float a = -sign * bandAngle_ * (bandSlot_ > 0 ? 1.0f : bandSlot_ < 0 ? -1.0f : 0.0f) * 3.14159265f / 180.0f;
     gfx::Mat4 place;  // track -> band: rotate about z, then move across
@@ -371,6 +400,66 @@ gfx::Mat4 RbTrackView::bandCamera(const gfx::Mat4& camWorld) const {
     place.at(1, 0) = std::sin(a), place.at(1, 1) = std::cos(a);
     place.at(0, 3) = bandSlot_ * bandXOffset_;
     return place.inverseAffine() * camWorld;
+}
+
+// Card C45: the band configuration's meters. The GemTrackDir keeps
+// streak_meter_offset (2.25, "the projected distance between the now bar
+// and the streak meter") and streak_meter_tilt (-34, "relative to
+// game.cam"), re-applied by set_pitch [C data: band_objects.dta, the
+// fields in the record]: the meters are placed from the camera, not where
+// tracksystem.milo stores them (the solo camera's place). How the offset
+// is projected is not in the data; measured instead on the original's
+// 3-track band (b4, settled at song 3.0): the hub disc's centre stands
+// 0.149 x tan(fov / 2) below the now bar on the screen, on a plane through
+// the now bar rising 4.96 deg toward the camera (the hub disc 56 px wide
+// against solo's 76 px gives its depth: within 3 % of that plane) [I: the
+// rule; measured]. The meters keep their size. GD08_METERPLACE=k,deg,k_side
+// overrides; GD08_METERPLACE=0 keeps the stored place (before C45).
+void RbTrackView::placeBandMeters() {
+    static float k = 0.149f, deg = 4.96f, kSide = 0.107f;
+    static const bool off = [] {
+        const char* e = SDL_getenv("GD08_METERPLACE");
+        if (e && std::strcmp(e, "0") == 0) return true;
+        if (e) std::sscanf(e, "%f,%f,%f", &k, &deg, &kSide);
+        return false;
+    }();
+    const scene::Object* grp = obj("streak.grp");
+    const scene::Object* meter = obj("streak_meter");
+    if (off || !grp || !meter || camFov_ <= 0) return;
+    if (!meterBaseSet_) meterBase_ = pose_.local(grp), meterBaseSet_ = true;
+    pose_.setLocal(grp, meterBase_);
+    // The camera at rest (game.cam under scaler.grp and rotater.grp; not
+    // cameras.grp's intro or kick bounce, which move the meters with the
+    // track).
+    // The centre track's camera for every track (the rig's pitch only):
+    // the side tracks' own cameras put their hubs 16 px low.
+    scene::Xfm cw = pose_.local(cam_);
+    if (const scene::Object* o = obj("scaler.grp")) cw = scene::compose(cw, pose_.local(o));
+    {
+        scene::Xfm r;
+        const float a = pitchDeg_ * 3.14159265f / 180.0f, cx = std::cos(a), sx = std::sin(a);
+        r.rot = {1, 0, 0, 0, cx, sx, 0, -sx, cx};
+        cw = scene::compose(cw, r);
+    }
+    // The side tracks' hubs stand nearer the now bar: 0.107 there (guitar
+    // hub at 235,675 and bass at 1045,677 in b4, ours 235,675 / 1045,675).
+    const float kk = bandSlot_ != 0 && !sideLegacy() ? kSide : k;
+    const std::array<float, 3> c = cw.pos, f = {cw.rot[3], cw.rot[4], cw.rot[5]}, u = {cw.rot[6], cw.rot[7], cw.rot[8]};
+    auto dot = [](const std::array<float, 3>& a, const std::array<float, 3>& b) { return a[0] * b[0] + a[1] * b[1] + a[2] * b[2]; };
+    const std::array<float, 3> rel = {-c[0], -c[1], -c[2]};  // the now bar (0, 0, 0) from the camera
+    const float d0 = dot(rel, f);
+    if (d0 <= 0) return;
+    const float t1 = dot(rel, u) / d0 - kk * std::tan(camFov_ * 0.5f);
+    const std::array<float, 3> dir = {f[0] + t1 * u[0], f[1] + t1 * u[1], f[2] + t1 * u[2]};
+    const std::array<float, 3> n = {0, std::tan(deg * 3.14159265f / 180.0f), 1};
+    const float nd = dot(n, dir);
+    if (std::fabs(nd) < 1e-6f) return;
+    const float s = -dot(n, c) / nd;
+    const std::array<float, 3> p = {c[0] + s * dir[0], c[1] + s * dir[1], c[2] + s * dir[2]};
+    const scene::Xfm mw = pose_.world(meter);
+    scene::Xfm x = meterBase_;
+    x.pos = {x.pos[0], x.pos[1] + p[1] - mw.pos[1], x.pos[2] + p[2] - mw.pos[2]};
+    pose_.setLocal(grp, x);
 }
 
 int RbTrackView::drawNowBarGems(gfx::Renderer& r, gfx::SceneCache& cache) {
@@ -2067,6 +2156,7 @@ void RbTrackView::draw(gfx::Renderer& r, gfx::SceneCache& cache, const Song& son
         }
         if (const scene::Object* st = obj("static.grp"); st && !retracted_) pose_.setShowing(st, f >= 0.1f);
     }
+    if (hasBand_ && configured_) applyBandRig(), placeBandMeters();
     camera_.world = bandCamera(gfx::toMat4(pose_.world(cam_)));
     camera_.yFov = cam_->yFov, camera_.nearPlane = cam_->nearPlane, camera_.farPlane = cam_->farPlane;
     if (configured_) camera_.yFov = camFov_, camera_.farPlane = camFar_;
@@ -2093,6 +2183,38 @@ void RbTrackView::draw(gfx::Renderer& r, gfx::SceneCache& cache, const Song& son
                     }
             }
         }
+    }
+    // GD08_BANDFIT=1: the camera and where track points land in pixels (card C45 fit).
+    if (static int fitLogged = 0; fitLogged < 3 && SDL_getenv("GD08_BANDFIT") && nowMs > float(std::atof(SDL_getenv("GD08_BANDFIT")))) {
+        ++fitLogged;
+        const gfx::Mat4 vp = camera_.viewProj(false);
+        const gfx::Mat4& cw = camera_.world;
+        SDL_Log("BANDFIT %s slot %.1f cam pos %.3f %.3f %.3f x %.4f %.4f %.4f y %.4f %.4f %.4f z %.4f %.4f %.4f fov %.4f aspect %.4f bottom %.2f top %.2f slots %.3f %.3f", part_.c_str(),
+                double(bandSlot_), double(cw.at(0, 3)), double(cw.at(1, 3)), double(cw.at(2, 3)), double(cw.at(0, 0)), double(cw.at(1, 0)), double(cw.at(2, 0)), double(cw.at(0, 1)),
+                double(cw.at(1, 1)), double(cw.at(2, 1)), double(cw.at(0, 2)), double(cw.at(1, 2)), double(cw.at(2, 2)), double(camera_.yFov), double(camera_.aspect), double(bottomY_),
+                double(topY_), double(slotX_[0]), double(slotX_[4]));
+        for (const char* mn : {"streak_meter", "band_power_meter"})
+            for (const scene::Object* o = obj(mn); o;) {
+                const scene::Trans* t = gfx::transOf(o);
+                const scene::Xfm l = pose_.local(o), w = pose_.world(o);
+                SDL_Log("BANDFIT meter %s local pos %.3f %.3f %.3f rot %.3f %.3f %.3f / %.3f %.3f %.3f / %.3f %.3f %.3f world %.3f %.3f %.3f parent %s", o->name.c_str(), double(l.pos[0]),
+                        double(l.pos[1]), double(l.pos[2]), double(l.rot[0]), double(l.rot[1]), double(l.rot[2]), double(l.rot[3]), double(l.rot[4]), double(l.rot[5]), double(l.rot[6]),
+                        double(l.rot[7]), double(l.rot[8]), double(w.pos[0]), double(w.pos[1]), double(w.pos[2]), t ? t->parent.c_str() : "-");
+                o = t && !t->parent.empty() ? obj(t->parent) : nullptr;
+            }
+        for (const scene::Object* o = cam_; o;) {
+            const scene::Trans* t = gfx::transOf(o);
+            const scene::Xfm l = pose_.local(o);
+            SDL_Log("BANDFIT chain %s local pos %.2f %.2f %.2f rot %.3f %.3f %.3f / %.3f %.3f %.3f / %.3f %.3f %.3f parent %s", o->name.c_str(), double(l.pos[0]), double(l.pos[1]),
+                    double(l.pos[2]), double(l.rot[0]), double(l.rot[1]), double(l.rot[2]), double(l.rot[3]), double(l.rot[4]), double(l.rot[5]), double(l.rot[6]), double(l.rot[7]),
+                    double(l.rot[8]), t ? t->parent.c_str() : "-");
+            o = t && !t->parent.empty() ? obj(t->parent) : nullptr;
+        }
+        for (float y : {bottomY_, 0.0f, 50.0f, topY_})
+            for (float x : {-12.0f, 0.0f, 12.0f}) {
+                const float px = vp.at(0, 0) * x + vp.at(0, 1) * y + vp.at(0, 3), py = vp.at(1, 0) * x + vp.at(1, 1) * y + vp.at(1, 3), pw = vp.at(3, 0) * x + vp.at(3, 1) * y + vp.at(3, 3);
+                SDL_Log("BANDFIT %s pt %.1f %.1f -> %.1f %.1f", part_.c_str(), double(x), double(y), double((0.5f + 0.5f * px / pw) * 1280), double((0.5f - 0.5f * py / pw) * 720));
+            }
     }
     if (static bool logged = false; !logged && SDL_getenv("GD08_TRACKLOG")) {
         logged = true;

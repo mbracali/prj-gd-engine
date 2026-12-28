@@ -224,6 +224,13 @@ private:
     bool hasLayout_ = false;
     float bandSlot_ = 0, bandXOffset_ = 0, bandAngle_ = 0;
     bool hasBand_ = false;
+    // Card C45: streak.grp's stored place, the band meters moved from it.
+    scene::Xfm meterBase_;
+    bool meterBaseSet_ = false;
+    void placeBandMeters();
+    void applyBandRig();
+    static bool sideLegacy();
+    float pitchDeg_ = -44;
     gfx::Mat4 bandCamera(const gfx::Mat4& camWorld) const;
     std::array<SlotSet, 5> sets_{};
     std::array<std::string, 5> slotColors_{"green", "red", "yellow", "blue", "orange"};

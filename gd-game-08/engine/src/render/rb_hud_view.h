@@ -77,6 +77,8 @@ public:
     struct State {
         std::vector<Track> tracks;  // in the panel's gem track order
         bool vocals = false;
+        float vocalRating = 0.5f;  // C45: the vocalist's crowd meter icon
+        bool vocalFailed = false;
         int bandScore = 0;
         float stars = 0;
         float crowd = 0.5f;         // the band's rating 0..1
@@ -241,6 +243,10 @@ private:
     };
     std::array<TrackSeen, 3> seen_{};
     int crowdDeployed_ = 0;  // crowd_meter.dta [deployed]: the members deploying
+    // C45: the vocalist's icon state; the crowd icons' keyed x (the row spread).
+    int vocalIconState_ = -1;
+    std::map<const scene::Object*, float> iconBaseX_;
+    static constexpr float kIconStep = 1.18f;  // 35 px (step 1.0 measured 30 px)
     int fxCrowdTriggers_ = 0;  // crowd meter deploy / state triggers fired (the walks)
 
 public:
