@@ -3451,27 +3451,37 @@ public:
                         }
                     }
         if (view) cam_.apply(*view, "creator.pxy", shown ? preview_.character() : nullptr);
-        QuietPanelObj::draw();
-        if (shown) {
-            const int n = preview_.draw(ui, *view, at, proxyEnviron(*view, legacy ? "creator.trans" : "creator.pxy"));
-            static int logged = 0;
-            if (SDL_getenv("GD08_SHOTLOG") && logged++ % 120 == 0)
-            {
-                scene::Xfm t, c0;
-                const bool ht = view->worldXfm("creator.trans", t), hc = view->worldXfm("coop0.pxy", c0);
-                SDL_Log("practice space creator: %d meshes at %.1f %.1f %.1f (creator.trans %d %.1f %.1f %.1f, coop0 %d %.1f %.1f %.1f)", n, double(at.pos[0]),
-                        double(at.pos[1]), double(at.pos[2]), ht, double(t.pos[0]), double(t.pos[1]), double(t.pos[2]), hc, double(c0.pos[0]), double(c0.pos[1]),
-                        double(c0.pos[2]));
+        // C46 (GAP-043/059): the preview characters inside the panel's
+        // PostProc (its depth of field, bloom and grade), drawn right after
+        // the room (gfx::UiView::worldExtras); they were drawn after it, sharp
+        // and ungraded over the blurred room. GD08_PREVIEW_POST_LEGACY=1: after.
+        static const bool previewPostLegacy = SDL_getenv("GD08_PREVIEW_POST_LEGACY") != nullptr;
+        auto drawChars = [&, shown, legacy] {
+            if (shown) {
+                const int n = preview_.draw(ui, *view, at, proxyEnviron(*view, legacy ? "creator.trans" : "creator.pxy"));
+                static int logged = 0;
+                if (SDL_getenv("GD08_SHOTLOG") && logged++ % 120 == 0)
+                {
+                    scene::Xfm t, c0;
+                    const bool ht = view->worldXfm("creator.trans", t), hc = view->worldXfm("coop0.pxy", c0);
+                    SDL_Log("practice space creator: %d meshes at %.1f %.1f %.1f (creator.trans %d %.1f %.1f %.1f, coop0 %d %.1f %.1f %.1f)", n, double(at.pos[0]),
+                            double(at.pos[1]), double(at.pos[2]), ht, double(t.pos[0]), double(t.pos[1]), double(t.pos[2]), hc, double(c0.pos[0]), double(c0.pos[1]),
+                            double(c0.pos[2]));
+                }
+            } else if (SDL_getenv("GD08_SHOTLOG") && c) {
+                static int logged2 = 0;
+                if (logged2++ % 120 == 0) SDL_Log("practice space creator not shown (showing %d view %d)", showing ? 1 : 0, view ? 1 : 0);
             }
-        } else if (SDL_getenv("GD08_SHOTLOG") && c) {
-            static int logged2 = 0;
-            if (logged2++ % 120 == 0) SDL_Log("practice space creator not shown (showing %d view %d)", showing ? 1 : 0, view ? 1 : 0);
-        }
-        for (const Shown& sc : slotChars) {
-            const int n = sc.p->draw(ui, *view, sc.at, sc.environ);
-            static int logged3 = 0;
-            if (SDL_getenv("GD08_SHOTLOG") && logged3++ % 120 == 0) SDL_Log("practice space slot char: %d meshes", n);
-        }
+            for (const Shown& sc : slotChars) {
+                const int n = sc.p->draw(ui, *view, sc.at, sc.environ);
+                static int logged3 = 0;
+                if (SDL_getenv("GD08_SHOTLOG") && logged3++ % 120 == 0) SDL_Log("practice space slot char: %d meshes", n);
+            }
+        };
+        if (view && !previewPostLegacy) view->worldExtras = drawChars;
+        QuietPanelObj::draw();
+        if (view) view->worldExtras = nullptr;
+        if (previewPostLegacy) drawChars();
     }
 
 private:

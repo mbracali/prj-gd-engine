@@ -623,6 +623,9 @@ void Player::playerHit(float t, int gem) {
         // 0x822de310 [C]: max_tail = round_half_away(duration_ticks × 25 / 480) × frets.
         const double beats = double(g.durationTicks) / double(rules_.tailTicksPerBeat);
         tail_ = {gem, roundHalfAway(beats * rules_.tailPoints) * g.fretCount(), 0};
+        if (static const char* sl = SDL_getenv("GD08_SCORELOG"); sl && *sl == '2')
+            SDL_Log("tail gem %d at %.0f ms dur %.0f ms %d ticks frets %d max %d (%.3f) mult %d score %.3f", gem, double(g.ms), double(g.durationMs), g.durationTicks,
+                    g.fretCount(), tail_.max, beats * rules_.tailPoints * g.fretCount(), baseMultiplier_ * bandOrSpMultiplier(), double(score_));
     }
     spGemHit(gem);
     guitarAudible_ = true;
@@ -672,10 +675,17 @@ void Player::penalise(float t, int gem) {
 // finished at once.
 // The tail points earned at `frac` of the sustain: whole points (round half
 // away) unless GD08_SUSTAIN_FLOAT_LEGACY=1 (the unrounded fraction, C20..C39).
+// C46 (GAP-036): the earned share is unrounded again: the original's score
+// climbs in fractions during a long sustain (That's What You Get, the 2-fret
+// sustain at 42.1 .. 45.7 s, max 186 at 4x: +106 / +105 / +105 per 0.5 s,
+// never only multiples of 4), and with the max rounded (round_half_away of
+// the ticks x 12 / 480 per fret, 18cf3323) the short sustain C40 measured
+// (8.75 -> 9 points at 14.2 s, 2,629) comes out the same. GD08_SUSTAIN_WHOLE=1:
+// whole points (C40).
 float Player::tailEarned(float frac) const {
-    static const bool legacy = SDL_getenv("GD08_SUSTAIN_FLOAT_LEGACY") != nullptr;
+    static const bool whole = SDL_getenv("GD08_SUSTAIN_WHOLE") != nullptr;
     const float f = frac * float(tail_.max);
-    return legacy ? f : float(roundHalfAway(double(f)));
+    return whole ? float(roundHalfAway(double(f))) : f;
 }
 
 void Player::accrueSustain(float t) {
@@ -684,10 +694,8 @@ void Player::accrueSustain(float t) {
     const float frac = g.durationMs > 0 ? std::clamp((t - g.ms) / g.durationMs, 0.0f, 1.0f) : 1.0f;
     // Rock Band adds the unrounded max x fraction - earned each poll, never
     // negative (RB 0x82467928, 0x82461498; the score is a float, 0x82450E78) [C].
-    // C40 (GAP-036): the earned part is whole tail points, rounded half away
-    // (the original's video_04 run: a sustain cut at 8.75 of its points by
-    // the next gem scored 9 x 4 = 36, 2,629 where the port showed 2,628;
-    // the port then stayed 1 low until the next such rounding).
+    // C40 rounded the earned part to whole points; C46 unrounded again
+    // (tailEarned).
     const float earnedF = tailEarned(frac);
     if (earnedF > tail_.earnedF) addScoreF(earnedF - tail_.earnedF), tail_.earnedF = earnedF;
     tail_.earned = roundHalfAway(double(tail_.earnedF));
@@ -708,6 +716,8 @@ void Player::finishSustain(float t) {
     if (earnedF > tail_.earnedF) addScoreF(earnedF - tail_.earnedF), tail_.earnedF = earnedF;
     tail_.earned = roundHalfAway(double(tail_.earnedF));
     const Tail done = tail_;
+    if (static const char* sl = SDL_getenv("GD08_SCORELOG"); sl && *sl == '2')
+        SDL_Log("tail end gem %d at %.0f frac %.4f earnedF %.3f score %.4f", done.gem, double(t), double(frac), double(done.earnedF), double(score_));
     tail_ = {};
     const float head = float(rules_.headPoints);
     crowdUpdate((float(done.earned) + head) / (float(done.max) + head), t);

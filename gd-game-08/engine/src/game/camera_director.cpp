@@ -906,13 +906,24 @@ void CameraDirector::frameShot(const ShotScene& world, const scene::CamShot& sho
         } else {
             d = len(sub(cb.target, x.pos)), so = kb.screenOffset;
         }
-        if (same) {
+        // C46 (GAP-043, trial): GD08_SHOTSHIFT=1 gives a menu panel's shot
+        // (focalFallback: the practice space's creator.shot, screen offset
+        // 0.377 0.411) a camera looking straight at the target and a shifted
+        // projection (the target at the offset in NDC). Compared with the
+        // original's creator frame: the room behind moves ~250 px nearer the
+        // original's, the rocker stays ~150 px right of it, and the blurred
+        // MAD outside the panel goes 30.0 -> 32.2, so it stays off [I].
+        static const bool shiftOn = SDL_getenv("GD08_SHOTSHIFT") != nullptr;
+        if (same && focalFallback && shiftOn) {
+            out.shift = so;
+        } else if (same) {
             const float th = std::tan(std::clamp(fov0, 0.05f, 2.8f) * 0.5f), aspect = float(gfx::kLogicalW) / float(gfx::kLogicalH);
             const float ox = -so[0] * d * th * aspect, oz = -so[1] * d * th;
             for (int c = 0; c < 3; ++c) x.pos[size_t(c)] += ox * x.rot[size_t(c)] + oz * x.rot[size_t(6 + c)];
         }
     }
     float fov = fov0 + ka.zoomFov + (kb.zoomFov - ka.zoomFov) * t;
+    if (!(same && focalFallback)) out.shift = {};
     out.xfm = x;
     out.a = a, out.b = b, out.t = t;
     out.fov = std::clamp(fov, 0.05f, 2.8f);
@@ -961,6 +972,7 @@ gfx::Camera CameraDirector::evaluate(const ShotScene& world, const scene::CamSho
     frameShot(world, shot, nullptr, frame, nullptr, 0, fr, dof, true);
     cam.world = gfx::toMat4(fr.xfm);
     cam.yFov = fr.fov;
+    cam.jitterX = fr.shift[0], cam.jitterY = fr.shift[1];
     cam.nearPlane = shot.nearPlane > 0 ? shot.nearPlane : 1;
     cam.farPlane = shot.farPlane > cam.nearPlane ? shot.farPlane : 10000;
     return cam;

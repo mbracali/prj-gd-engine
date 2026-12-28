@@ -2003,6 +2003,12 @@ void UiManager::drawView(gfx::UiView& v) {
     };
     v.draw(r.materials());
     v.maskNow = nullptr;
+    if (v.worldExtras) {
+        canvas_.flush();
+        v.worldExtras();
+        canvas_.flush();
+        r.materials().setFrame(v.camera(), v.environment(), vw, vh);
+    }
     // RB's RenderDir: its texture where it shows (gfx::UiView::rendered).
     if (const gfx::UiView::Rendered& rd = v.rendered(); rd.texture.id) {
         canvas_.flush();

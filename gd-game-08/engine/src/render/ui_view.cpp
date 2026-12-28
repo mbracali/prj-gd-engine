@@ -2030,8 +2030,18 @@ UiView::LabelText* UiView::layoutLabel(const scene::UILabel& l, const scene::Ban
             // whole lines must fit (C17: options_console.milo's title,
             // size 33 in a 60 high box, is one line in the reference; at
             // 1.8 lines it wrapped "AUDIO/VIDEO / SETTINGS").
-            if (band->fitText == 2 && band->width > 0 && band->height >= 2.0f * band->textSize * std::max(band->leading, 0.5f))
+            if (band->fitText == 2 && band->width > 0 && band->height >= 2.0f * band->textSize * std::max(band->leading, 0.5f)) {
                 st.wrapWidth = band->width;
+                // C46 (GAP-051): the original breaks a little short of the
+                // box: the A/V dialog (msg.lbl, 400 wide, size 16) puts
+                // "Rock Band | 2 uses" (line 378 units; with " 2" 392), the
+                // calibration notice (538 wide, size 19) stops at "...note"
+                // (499; with " and" 534): a limit of 0.945 .. 0.98 of the box
+                // fits both [I: the original's frames, c38/av_cmp.png,
+                // audit2/sbs/boot_calib.png]. GD08_WRAP_LEGACY=1: the full box.
+                static const bool wrapLegacy = SDL_getenv("GD08_WRAP_LEGACY") != nullptr;
+                if (!wrapLegacy) st.wrapWidth = band->width * 0.96f;
+            }
             st.align = band->alignment, st.capsMode = band->allCaps ? 2 : 0;
             // RB's UILabel update (RB 0x8226E0A0) raises the font's kerning
             // (+0x1044) by the label's while it lays the text out, then puts
@@ -2044,6 +2054,12 @@ UiView::LabelText* UiView::layoutLabel(const scene::UILabel& l, const scene::Ban
         if (auto w = wrapWidths_.find(l.name); w != wrapWidths_.end()) st.wrapWidth = w->second;
         const bool ellipsis = band && band->fitText == kFitEllipsis;
         lt->layout = ellipsis ? ellipsisLayout(fm, str, st, band->width) : layoutText(&fm, str, st);
+        if (band && SDL_getenv("GD08_WRAPLOG") && st.wrapWidth > 0 && lt->layout.lines.size() > 1) {
+            std::string ls;
+            for (const auto& ln : lt->layout.lines) ls += " | " + std::to_string(int(ln.width)) + " '" + lt->layout.text.substr(ln.begin, std::min<size_t>(ln.end - ln.begin, 18)) + "'";
+            SDL_Log("wrap %s: wrap %.1f size %.1f kern %.3f box %.1f x %.1f fit %u:%s", l.name.c_str(), double(st.wrapWidth), double(st.size), double(st.kerning),
+                    double(band->width), double(band->height), band->fitText, ls.c_str());
+        }
         if (band) {
             jitterText(lt->layout, band->jitterSeed, band->deltaX, band->deltaZ, band->deltaRot);
             lt->fit = ellipsis ? std::array<float, 2>{1, 1} : fitScale(lt->layout, st, band->fitText, band->width, band->height);

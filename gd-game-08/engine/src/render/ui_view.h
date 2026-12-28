@@ -339,6 +339,10 @@ public:
     // place in the draw order (unlockvenue<n>.milo's black matte.mask is the
     // background); the subdirectories' (the metacam's edge) stay on top.
     std::function<void(const MaskDraw&)> maskNow;
+    // C46 (GAP-043/059): drawn right after the panel's own draw, inside its
+    // PostProc (the practice space's preview characters get the panel's
+    // depth of field and bloom like its room); UiManager::drawView calls it.
+    std::function<void()> worldExtras;
     // Draws something else at a UIProxy's / BandPlacer's place in the panel's
     // draw order (the store's guitar and character, drawn in store.milo's
     // guitar.pxy / char_store.placer), by the object's name.

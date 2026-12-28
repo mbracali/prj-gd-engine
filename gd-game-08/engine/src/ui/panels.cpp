@@ -398,6 +398,7 @@ private:
                 else if (h == 1) x.pos[0] += d;
                 else continue;
                 view->pose().setLocal(text, x);
+                textGap_[s] = {x.pos[0], h == 4 ? -1.0f : 1.0f, il->style.textSize};
             }
         }
         for (const char* slot : kSlots) {
@@ -439,8 +440,29 @@ private:
             }
             const std::string label = view->find(slot + "_text.lbl") ? slot + "_text.lbl" : slot + ".lbl";
             view->setText(label, ui.localize(token));
+            // C46: the text keeps its gap from the icon shown: the drums' and
+            // the mic's icons are size 17 against the frets' 19, so the text
+            // sits 2.1 units (3 px) nearer (the original's drums results:
+            // CONTINUE at x ~1072..1146 by its green circle, the guitar's at
+            // 1070..1143 by its bar). GD08_HBGAP_ICON_LEGACY=1: the frets' gap.
+            static const bool gapIconLegacy = SDL_getenv("GD08_HBGAP_ICON_LEGACY") != nullptr;
+            auto g = textGap_.find(slot);
+            if (!gapIconLegacy && g != textGap_.end()) {
+                const scene::Object* shownIcon = dev ? view->find(slot + dev) : nullptr;
+                const auto* sl = shownIcon && view->find(slot + "_icon_fret.lbl") ? shownIcon->as<scene::BandLabel>() : nullptr;
+                const float size = sl ? sl->style.textSize : g->second.iconSize;
+                if (const scene::Object* t = view->find(slot + "_text.lbl")) {
+                    scene::Xfm x = view->pose().local(t);
+                    x.pos[0] = g->second.x + g->second.sign * (size - g->second.iconSize) * kIconGap;
+                    view->pose().setLocal(t, x);
+                }
+            }
         }
     }
+    struct TextGap {
+        float x = 0, sign = 0, iconSize = 0;  // the text's x by the frets' icon, its side, that icon's size
+    };
+    std::map<std::string, TextGap> textGap_;
 
     // [I] Port: the Universal Access Buttons (universal_mechanisms.md 1.1.3,
     // gd01's addAccessButtons). Where the screen's own help bar leaves one

@@ -171,6 +171,7 @@ private:
     struct Framing {
         scene::Xfm xfm;
         float fov = 0.8f;
+        std::array<float, 2> shift{};  // C46: a menu shot's screen offset as a shifted projection (NDC)
         bool valid = false;
         size_t a = 0, b = 0;
         float t = 0;

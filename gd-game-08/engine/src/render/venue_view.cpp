@@ -141,10 +141,19 @@ std::vector<const scene::Object*> drawList(const std::vector<const scene::Direct
     std::vector<const scene::Object*> roots;
     for (const scene::Object* o : all)
         if (!children.count(o)) roots.push_back(o);
+    // C46: at one draw order a venue's ScreenMasks draw after the other
+    // directories' objects (the band, the crowd): video_02's traced frames
+    // draw the band silhouettes, then overlay_film_grain (last but one), then
+    // transitions_fake.mask's +0.8 green last, so the silhouettes turn dark
+    // green (16 96 48) [C rev 2 trace, docs/spec/gd08_postproc_fx.md section
+    // 4]. GD08_MASK_ORDER_LEGACY=1: table order only.
+    static const bool maskOrderLegacy = SDL_getenv("GD08_MASK_ORDER_LEGACY") != nullptr;
     std::stable_sort(roots.begin(), roots.end(), [](const scene::Object* a, const scene::Object* b) {
         const scene::Draw* da = gfx::drawOf(a);
         const scene::Draw* db = gfx::drawOf(b);
-        return (da ? da->order : 0) < (db ? db->order : 0);
+        const float oa = da ? da->order : 0, ob = db ? db->order : 0;
+        if (oa != ob || maskOrderLegacy) return oa < ob;
+        return !a->as<scene::ScreenMask>() && b->as<scene::ScreenMask>();
     });
     return roots;
 }
@@ -180,6 +189,12 @@ void VenueView::build() {
         roots_.push_back({o, env});
     }
     if (SDL_getenv("GD08_VENUELOG"))
+        for (const Root& r : roots_) {
+            const scene::Draw* dr = gfx::drawOf(r.object);
+            SDL_Log("venue root %s (%s) order %g dir %s", r.object->name.c_str(), r.object->cls.c_str(), dr ? double(dr->order) : 0.0,
+                    r.object->dir && r.object->dir->self ? r.object->dir->self->name.c_str() : "-");
+        }
+    if (SDL_getenv("GD08_VENUELOG"))
         for (const Root& r : roots_)
             if (auto* sm = r.object->as<scene::ScreenMask>()) {
                 const scene::Mat* mat = sm->dir && !sm->mat.empty() ? sm->dir->resolve<scene::Mat>(sm->mat) : nullptr;
@@ -197,9 +212,10 @@ void VenueView::build() {
     // multiply before the grade's bias gives).
     v.forEach([&](scene::Object& o) {
         if (auto* s = o.as<scene::CamShot>())
-            for (const std::string& n : s->postProcOverrides)
+            for (const std::string& n : s->postProcOverrides) {
                 if (const scene::Object* x = s->dir ? s->dir->resolve(n) : nullptr) postListed_.insert(x);
                 else if (const scene::Object* y = v.find(n)) postListed_.insert(y);
+            }
     });
     // The walks' check (rb_look): every SpotlightDrawer proxy out of the list.
     sdProxies_ = int(proxies.size()), sdProxiesListed_ = 0;

@@ -758,7 +758,14 @@ void World::animate(const scene::Object* anim, const AnimArgs& a) {
         // backgrounds change on the beat; with the range they never left
         // the first key: yellow 59% of the poster frames vs the original's
         // 25%]. GD08_PROPANIM_RANGE=1 keeps the trigger's range.
-        static const bool keepRange = SDL_getenv("GD08_PROPANIM_RANGE") != nullptr;
+        // C46: the trigger's range is kept by default. With the video_02
+        // masks drawn in the traced order (transitions_fake's green last),
+        // the original's We Got the Beat holds one yellow background for up
+        // to 10.5 s (48.5 .. 59.0 s of the 15 Hz recording), never flipping on
+        // the beat; the cyan stretches are shots showing ScreenMask_blue. The
+        // range kept: yellow 28.6 / cyan 25.5 % (orig 35.5 / 17.8) vs 15.5 /
+        // 32.5 % with the anim's full keys. GD08_PROPANIM_FULL=1: the C19 rule.
+        static const bool keepRange = SDL_getenv("GD08_PROPANIM_FULL") == nullptr || SDL_getenv("GD08_PROPANIM_RANGE") != nullptr;
         if (!keepRange && a.type == 1 && anim->cls == "PropAnim") {
             const PropAnimData& d = propAnim(anim);
             if (d.last > 0 && std::max(a.start, a.end) < 0.25f * d.last) {
