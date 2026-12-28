@@ -165,6 +165,9 @@ public:
         // tambourine ...): the group played over rbOverrideBase until its end.
         std::string rbOverride, rbOverrideBase;
         chr::ClipDriver* rbActive = nullptr;
+        // C41: the drivers' own clip sets (anim/<part>/base.milo, which holds
+        // `still`) before the tempo sets replaced them (rbPlayGroup's still).
+        std::map<const chr::ClipDriver*, chr::ClipSet*> rbBaseSets;
         uint32_t rbCurPlay = 0;
         bool rbPlaying = true;
         std::vector<std::unique_ptr<ScriptObject>> rbParts;  // the parsers' sinks (rb_band.cpp)

@@ -450,7 +450,8 @@ const std::map<std::string, Decoder>& charDecoders() {
         // CharWeightSetter::Load 0x8218DFC0 (rev 3).
         // CharWeightSetter::Load RB 0x8234B6E0 (rev 5) [C]: offset, scale,
         // base_weight, beats_per_weight after the flags (GH2's invert bool is gone).
-        // RB2 rev 7: + two object names (singalong.weight / left_hand.weight) [C data: 49 records; meaning Q].
+        // RB2 rev 7: + two weightable names (singalonginv.weight: singalong.weight, first;
+        // left_hand_ik.weight: left_hand.weight, second) [C data: 49 records; I: rig.cpp Setter source / cap].
         {"CharWeightSetter", dec2<CharWeightSetter>(5, 7, [](Rd& r, CharWeightSetter& w, uint32_t v) {
              w.header = r.header();
              w.weightable = weightable(r);
@@ -460,7 +461,7 @@ const std::map<std::string, Decoder>& charDecoders() {
              w.scale = r.f();
              w.baseWeight = r.f();
              w.beatsPerWeight = r.f();
-             if (v >= 7) r.str(), r.str();
+             if (v >= 7) w.sourceWeight = r.str(), w.capWeight = r.str();
          })},
         // CharUpperTwist::Load 0x82182C00 (rev 1).
         {"CharUpperTwist", dec<CharUpperTwist>(1, [](Rd& r, CharUpperTwist& t) {

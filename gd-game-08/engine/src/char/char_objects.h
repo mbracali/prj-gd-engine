@@ -283,6 +283,7 @@ public:
     uint32_t flags = 0;             // kGuitarLeftIK 0x400000 / kGuitarRightIK 0x800000
     bool invert = false;            // GH2 only
     float offset = 0, scale = 1, baseWeight = 0, beatsPerWeight = 0;  // RB rev 5
+    std::string sourceWeight, capWeight;  // RB2 rev 7 (C41): read in place of a driver / scales the result [I]
 };
 
 // CharUpperTwist v1 (0x82182C00).

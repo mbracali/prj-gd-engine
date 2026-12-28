@@ -246,6 +246,12 @@ struct Rig::Impl {
         std::string name, driver;
         uint32_t flags = 0;
         float offset = 0, scale = 1, base = 0, beatsPerWeight = 0;
+        // RB2 rev 7 (C41): the weightable read in place of a driver (x1:
+        // singalonginv.weight <- singalong.weight, song.weight <-
+        // expression.weight, both offset 1 scale -1) and the one the result
+        // is scaled by (x2: the drummer's left_hand_ik.weight <-
+        // left_hand.weight) [C data: the records; I: the meanings].
+        std::string source, cap;
     };
     // CharIKHand (Poll 0x82173308, lengths 0x82172F38).
     struct IkHand {
@@ -464,10 +470,12 @@ void Rig::Impl::build() {
             for (const auto& e : f->entries) p.writes.push_back(e.object);
         } else if (auto* s = o->as<scene::CharWeightSetter>()) {
             weights[o->name] = {s->weightable.weight, s->weightable.weightOwner};
-            setters.push_back({o->name, s->driver, s->flags, s->offset, s->scale, s->baseWeight, s->beatsPerWeight});
+            setters.push_back({o->name, s->driver, s->flags, s->offset, s->scale, s->baseWeight, s->beatsPerWeight, s->sourceWeight, s->capWeight});
             p.kind = kSetter, p.index = setters.size() - 1;
             // 0x8218DE98: changed by its driver; changes the weightables it owns.
             p.reads = {s->driver};
+            if (!s->sourceWeight.empty()) p.reads.push_back(s->sourceWeight);
+            if (!s->capWeight.empty()) p.reads.push_back(s->capWeight);
         } else if (auto* h = o->as<scene::CharIKHand>()) {
             weights[o->name] = {h->weightable.weight, h->weightable.weightOwner};
             IkHand k;
@@ -786,6 +794,11 @@ void Rig::Impl::poll(const RigContext& ctx) {
 // ---- CharWeightSetter ------------------------------------------------------
 
 bool Rig::legacySetters = false;
+// GD08_SETTER7_LEGACY=1: RB2's rev 7 source / cap weightables unread (C41).
+bool Rig::legacyRev7 = [] {
+    const char* e = SDL_getenv("GD08_SETTER7_LEGACY");
+    return e && *e && *e != '0';
+}();
 
 void Rig::Impl::pollSetter(Setter& s, const RigContext& ctx) {
     Weight& w = weights[s.name];
@@ -794,13 +807,18 @@ void Rig::Impl::pollSetter(Setter& s, const RigContext& ctx) {
         return;
     }
     if (!s.driver.empty() && ctx.driverFlagWeight) s.base = ctx.driverFlagWeight(s.driver, s.flags) * s.scale + s.offset;
-    if (s.base == w.weight) return;
+    else if (!s.source.empty() && !Rig::legacyRev7) s.base = weightOf(s.source) * s.scale + s.offset;
+    // C41: before, the drummer's hand IK stayed at 1 while main.drv's idle
+    // held the arms (left_hand.weight 0): the sticks pulled onto their pad
+    // targets over the idle, the arms stretched up to 1.55 x.
+    const float goal = !s.cap.empty() && !Rig::legacyRev7 ? s.base * weightOf(s.cap) : s.base;
+    if (goal == w.weight) return;
     if (s.beatsPerWeight > 0) {
         const float step = ctx.dBeats / s.beatsPerWeight;
         if (step <= 0) return;
-        w.weight += std::clamp(s.base - w.weight, -step, step);
+        w.weight += std::clamp(goal - w.weight, -step, step);
     } else {
-        w.weight = s.base;
+        w.weight = goal;
     }
 }
 

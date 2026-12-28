@@ -247,6 +247,7 @@ bool Band::assembleRb(const GameData& data, const SongInfo& song) {
             const std::string animInst = instrument == "bass" ? "guitar" : instrument == "vocals" ? "vocal" : instrument;
             const std::string rel = "char/" + gender + "/anim/" + animInst + "/tempo/" + kTempo[std::clamp(song.animTempo, 0, 2)] + "_" + attName + ".milo";
             if (chr::ClipSet* set = clips_->get("", rel)) {
+                m->rbBaseSets[d] = d->clipSet();
                 d->setClipSet(set);
                 // C30: its channels, bone_facing among them (the tempo clips'
                 // steps about the stage, CharServoBone's root motion with the
@@ -270,6 +271,7 @@ bool Band::assembleRb(const GameData& data, const SongInfo& song) {
                 if (chr::ClipDriver* add = m->character->driver("main_add.drv"); add && add->clipSet() && !add->clipSet()->group("sit")) {
                     const std::string addRel = "char/" + gender + "/anim/drum_play/tempo/" + kTempo[std::clamp(song.animTempo, 0, 2)] + "_" + attName + ".milo";
                     if (chr::ClipSet* set = clips_->get("", addRel)) {
+                        m->rbBaseSets[add] = add->clipSet();
                         add->setClipSet(set);
                         m->character->addSetChannels(add, set);
                         if (log) SDL_Log("band: %s main_add.drv clips <- %s", it->first.c_str(), addRel.c_str());
@@ -917,6 +919,14 @@ void Band::rbLoadSong(const MidiFile& midi, const Song* song) {
     for (const Hook& h : hooks) {
         RbMidiParser* p = rbParsers_->find(h.parser);
         if (!p) {
+            // C41: char_objects.dta's bass configure names bass_face_accent,
+            // which config/midi_parsers.dta never defines (only
+            // guitar_face_accent) [C data]: the bassist's face_accent.dmidi
+            // hears no parser in the original either; not a problem.
+            if (h.parser == "bass_face_accent") {
+                if (log) SDL_Log("band: %s face_accent.dmidi: no bass_face_accent on the disc (as the original)", h.m->slot.c_str());
+                continue;
+            }
             problems_.push_back(h.m->slot + ": no parser " + h.parser);
             continue;
         }
@@ -1064,8 +1074,20 @@ void Band::rbPlayGroup(Member& m) {
     if (!clip) return;
     if (chr::ClipDriver* add = c.driver("main_add.drv"); add && add->clipSet()) {
         chr::ClipDriver* other = d == c.mainDriver() ? add : c.mainDriver();
-        if (other && other->clipSet())
-            if (scene::CharClipSamples* still = other->clipSet()->clip("still")) other->playClip(still, 0);
+        // C41: `still` is in the driver's own set (anim/drum/base.milo,
+        // anim/drum_play/base.milo), which the tempo set replaced: looked up
+        // only there, main.drv kept its sit idle (flags 0x3f: both arms and
+        // legs) under the play clips, so left_hand.weight / right_hand.weight
+        // (1 - main.drv's arm weight) stayed 0 and the hands, feet and their
+        // IK never moved; main_add.drv kept adding its play clip over the
+        // idles. GD08_DRUMSTILL_LEGACY=1: the tempo set only, as before.
+        static const bool stillLegacy = SDL_getenv("GD08_DRUMSTILL_LEGACY") != nullptr;
+        if (other && other->clipSet()) {
+            scene::CharClipSamples* still = other->clipSet()->clip("still");
+            if (auto it = m.rbBaseSets.find(other); !still && !stillLegacy && it != m.rbBaseSets.end() && it->second) still = it->second->clip("still");
+            if (still && other->firstPlaying() != still) other->playClip(still, 0);
+            else if (!still && log) SDL_Log("band: %s %s: no clip still", m.slot.c_str(), other->name().c_str());
+        }
     }
     d->playClip(clip, 1);  // kPlayNow
     if (onClip) onClip(beat_, m.slot, clip->name);

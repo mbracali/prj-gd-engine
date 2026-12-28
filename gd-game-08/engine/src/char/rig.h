@@ -115,6 +115,7 @@ public:
     struct Impl;
     // GD08_BAND_LEGACY=1: GH2's weight setters (weight = the flag weight).
     static bool legacySetters;
+    static bool legacyRev7;  // GD08_SETTER7_LEGACY (C41)
 
 private:
     std::unique_ptr<Impl> impl_;
