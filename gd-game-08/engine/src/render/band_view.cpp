@@ -41,14 +41,17 @@ BandView::BandView(gfx::SceneCache& cache) : cache_(cache) {
 BandView::~BandView() = default;
 
 bool BandView::draw(gfx::MaterialRenderer& mr, const scene::Object* slot, const scene::Environ* fallback, const gfx::Camera& camera,
-                    bool hdr, const std::function<void(const scene::Environ*)>& selectEnv) {
+                    bool hdr, const std::function<void(const scene::Environ*, const float*)>& selectEnv) {
     Band* band = world_ ? world_->band : nullptr;
     Band::Member* m = band ? band->memberOf(slot) : nullptr;
     if (!m || !m->character) return false;
     chr::Character& c = *m->character;
     if (!c.visible) return true;
     // A shot's env_override for this member (band_norim.env...) over its slot's.
-    selectEnv(c.shotEnviron ? c.shotEnviron : c.slotEnviron ? c.slotEnviron : fallback);
+    // The environ selected at the character's root (its feet) [C, spec
+    // gd08_venue_light.md section 0]: where its fake spots are evaluated.
+    const scene::Xfm root = c.xfm();
+    selectEnv(c.shotEnviron ? c.shotEnviron : c.slotEnviron ? c.slotEnviron : fallback, root.pos.data());
     drawCharacter(mr, c, camera, hdr);
     if (!m->fx.empty()) drawFx(mr, c, m, camera);
     return true;

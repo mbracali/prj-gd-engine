@@ -429,12 +429,15 @@ scene::Xfm VenueView::worldOf(const scene::Object* o, const scene::Xfm* base) co
     return base ? scene::compose(w, *base) : w;
 }
 
-void VenueView::selectEnv(gfx::MaterialRenderer& mr, const scene::Environ* env) {
-    if (envSet_ && env == currentEnv_) return;
+void VenueView::selectEnv(gfx::MaterialRenderer& mr, const scene::Environ* env, const float* at) {
+    const bool sameAt = at ? currentAtSet_ && currentAt_ == std::array<float, 3>{at[0], at[1], at[2]} : !currentAtSet_;
+    if (envSet_ && env == currentEnv_ && sameAt) return;
     envSet_ = true;
     currentEnv_ = env;
+    currentAtSet_ = at != nullptr;
+    if (at) currentAt_ = {at[0], at[1], at[2]};
     gfx::LightEnv le;
-    if (env) le = cache_.lightEnv(*env, &world_.pose());
+    if (env) le = cache_.lightEnv(*env, &world_.pose(), at);
     if (filling_) {
         static constexpr float kGain[4] = {1, 1.15f, 1.3f, 1.45f}, kLift[4] = {0, 0.035f, 0.07f, 0.1f};  // none, 1.5x, 2x, 2.5x
         const size_t ml = size_t(std::clamp(look_.moreLights, 0, 3));
@@ -580,7 +583,7 @@ void VenueView::drawTexRenderers(gfx::MaterialRenderer& mr) {
         // the world (their hide lists) while the screens show them [I: the
         // data only works that way].
         if (drawn->as<scene::CharacterObj>()) {
-            if (bandView_->draw(mr, drawn, env, camera_, false, [&](const scene::Environ* e) { selectEnv(mr, e); })) ++texRenderMembers_;
+            if (bandView_->draw(mr, drawn, env, camera_, false, [&](const scene::Environ* e, const float* at) { selectEnv(mr, e, at); })) ++texRenderMembers_;
         } else {
             drawObject(mr, drawn, env, nullptr, 0);
         }
@@ -661,7 +664,7 @@ void VenueView::drawObject(gfx::MaterialRenderer& mr, const scene::Object* o, co
         // More Lights on Venues: a fill on the band (its Environ's ambient raised, gd01's).
         filling_ = look_.moreLights > 0;
         if (filling_) envSet_ = false;
-        bandView_->draw(mr, o, env, camera_, hdr_, [&](const scene::Environ* e) { selectEnv(mr, e); });
+        bandView_->draw(mr, o, env, camera_, hdr_, [&](const scene::Environ* e, const float* at) { selectEnv(mr, e, at); });
         if (filling_) envSet_ = false;
         filling_ = false;
     } else if (auto* c = o->as<scene::WorldCrowd>()) {

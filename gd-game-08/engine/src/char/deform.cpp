@@ -87,6 +87,8 @@ struct MeshDeformRec {
     std::vector<std::string> bones;
     std::vector<float> weights;  // nVerts x bones
     std::vector<scene::Xfm> offset, rest;
+    scene::Xfm meshXfm;        // the mesh transform M (identity: skipped)
+    bool meshIdentity = true;
 };
 
 bool readMeshDeform(const scene::Object& o, MeshDeformRec& r) {
@@ -128,8 +130,12 @@ bool readMeshDeform(const scene::Object& o, MeshDeformRec& r) {
     r.bones.resize(nb), r.offset.resize(nb), r.rest.resize(nb);
     for (uint32_t b = 0; b < nb; ++b)
         if (!str(r.bones[b]) || !xfm(r.offset[b]) || !xfm(r.rest[b])) return false;
-    scene::Xfm last;
-    return xfm(last) && p == d.size();
+    if (!xfm(r.meshXfm) || p != d.size()) return false;
+    for (int i = 0; i < 9; ++i)
+        if (std::fabs(r.meshXfm.rot[size_t(i)] - (i % 4 == 0 ? 1.0f : 0.0f)) > 1e-6f) r.meshIdentity = false;
+    for (float f : r.meshXfm.pos)
+        if (std::fabs(f) > 1e-6f) r.meshIdentity = false;
+    return true;
 }
 
 }  // namespace
@@ -242,6 +248,14 @@ int applyDeform(Character& c, float weight, float height) {
     // neutral build, thin against the original's (round5/tour 10).
     // GD08_MESHDEFORM_LEGACY=1: not applied.
     static const bool meshLegacy = SDL_getenv("GD08_MESHDEFORM_LEGACY") != nullptr;
+    // C63 (docs/spec/gd08_venue_light.md D.2, D.3) [C]: D = A . Chain_now
+    // . B with the record's B as stored (B = (A . Chain_bind)^-1 on the
+    // disc), M after the blend when it is not identity, the normals through
+    // two tangents. Before (C61): A . (Chain_now . Chain_bind^-1) . B, the
+    // bind chain removed twice (exo_spine1's z scale 1.165, the shoulders',
+    // neck's, ankles' and boots' offsets: girth lost where shirts and
+    // jackets weight to them). GD08_MESHDEFORM_BAKE_LEGACY=1: C61's bake.
+    static const bool bakeLegacy = SDL_getenv("GD08_MESHDEFORM_BAKE_LEGACY") != nullptr;
     if (!meshLegacy) {
         auto isExo = [&](int i) { return i >= 0 && sk.name(i).rfind("exo_", 0) == 0; };
         // The bone's transform relative to its first non-exo ancestor, with
@@ -267,23 +281,73 @@ int applyDeform(Character& c, float weight, float height) {
             for (size_t b = 0; b < nb; ++b) {
                 const int i = sk.find(rec.bones[b]);
                 if (i < 0) continue;  // identity
-                // offset, then the bone's change in its own space, then its rest.
-                const scene::Xfm d = scene::compose(chain(i, true), inverse(chain(i, false)));
-                m[b] = scene::compose(scene::compose(rec.offset[b], d), rec.rest[b]);
+                if (SDL_getenv("GD08_DEFORMLOG")) {
+                    auto dev = [](const scene::Xfm& x) {
+                        float e = 0;
+                        for (int k = 0; k < 9; ++k) e = std::max(e, std::fabs(x.rot[size_t(k)] - (k % 4 == 0 ? 1.0f : 0.0f)));
+                        for (float f : x.pos) e = std::max(e, std::fabs(f));
+                        return e;
+                    };
+                    const scene::Xfm idB = scene::compose(scene::compose(rec.offset[b], chain(i, false)), rec.rest[b]);
+                    const scene::Xfm idN = scene::compose(scene::compose(rec.offset[b], chain(i, true)), rec.rest[b]);
+                    const scene::Xfm cn = chain(i, true), cb = chain(i, false);
+                    auto rl = [](const scene::Xfm& x, int r) {
+                        return std::sqrt(x.rot[size_t(r * 3)] * x.rot[size_t(r * 3)] + x.rot[size_t(r * 3 + 1)] * x.rot[size_t(r * 3 + 1)] + x.rot[size_t(r * 3 + 2)] * x.rot[size_t(r * 3 + 2)]);
+                    };
+                    SDL_Log("meshdeform %s %s bone %s parent %s: |A.Cbind.B - I| %.4f, |A.Cnow.B - I| %.4f; chain scale now %.3f %.3f %.3f pos %.2f %.2f %.2f, bind %.3f %.3f %.3f pos %.2f %.2f %.2f",
+                            c.name().c_str(), rec.mesh.c_str(), rec.bones[b].c_str(), sk.parent(i) >= 0 ? sk.name(sk.parent(i)).c_str() : "-", double(dev(idB)),
+                            double(dev(idN)), double(rl(cn, 0)), double(rl(cn, 1)), double(rl(cn, 2)), double(cn.pos[0]), double(cn.pos[1]), double(cn.pos[2]),
+                            double(rl(cb, 0)), double(rl(cb, 1)), double(rl(cb, 2)), double(cb.pos[0]), double(cb.pos[1]), double(cb.pos[2]));
+                }
+                if (bakeLegacy) {
+                    // C61: offset, then the bone's change in its own space, then its rest.
+                    const scene::Xfm d = scene::compose(chain(i, true), inverse(chain(i, false)));
+                    m[b] = scene::compose(scene::compose(rec.offset[b], d), rec.rest[b]);
+                } else if (isExo(i)) {
+                    m[b] = scene::compose(scene::compose(rec.offset[b], chain(i, true)), rec.rest[b]);
+                } else {
+                    // A non-exo bone (the face's bone_*-brow*, bone_jaw...: the
+                    // eyebrows' and heads' records) has an empty exo chain:
+                    // A . B, identity on the disc [C data: |A.B - I| = 0 where
+                    // A . local . B is 65-106 off] [I: the walk starts at the
+                    // bone itself].
+                    m[b] = scene::compose(rec.offset[b], rec.rest[b]);
+                }
                 any = true;
             }
             if (!any) return;
+            auto xform = [](const scene::Xfm& x, const float* in, float* out, bool point) {
+                for (int k = 0; k < 3; ++k)
+                    out[k] = in[0] * x.rot[size_t(k)] + in[1] * x.rot[size_t(3 + k)] + in[2] * x.rot[size_t(6 + k)] + (point ? x.pos[size_t(k)] : 0.0f);
+            };
             for (size_t v = 0; v < rec.nVerts; ++v) {
                 scene::MeshVertex& vx = mesh->verts[v];
-                float pp[3] = {0, 0, 0}, nn[3] = {0, 0, 0};
+                // The blended transform (sum of w_i D_i), then M.
+                scene::Xfm bx;
+                bx.rot.fill(0), bx.pos = {0, 0, 0};
                 for (size_t b = 0; b < nb; ++b) {
                     const float w = rec.weights[v * nb + b];
                     if (w == 0) continue;
-                    const scene::Xfm& x = m[b];
-                    for (int k = 0; k < 3; ++k) {
-                        pp[k] += w * (vx.pos[0] * x.rot[size_t(k)] + vx.pos[1] * x.rot[size_t(3 + k)] + vx.pos[2] * x.rot[size_t(6 + k)] + x.pos[size_t(k)]);
-                        nn[k] += w * (vx.normal[0] * x.rot[size_t(k)] + vx.normal[1] * x.rot[size_t(3 + k)] + vx.normal[2] * x.rot[size_t(6 + k)]);
-                    }
+                    for (size_t k = 0; k < 9; ++k) bx.rot[k] += w * m[b].rot[k];
+                    for (size_t k = 0; k < 3; ++k) bx.pos[k] += w * m[b].pos[k];
+                }
+                if (!rec.meshIdentity) bx = scene::compose(bx, rec.meshXfm);
+                float pp[3], nn[3];
+                xform(bx, vx.pos, pp, true);
+                if (bakeLegacy) {
+                    xform(bx, vx.normal, nn, false);
+                } else {
+                    // Two tangents perpendicular to the normal through the
+                    // blended 3x3, their cross product [C, spec D.2].
+                    const float* n = vx.normal;
+                    float t0[3] = {0, 0, 0}, t1[3], a[3], c[3];
+                    const int ax = std::fabs(n[0]) < 0.6f ? 0 : std::fabs(n[1]) < 0.6f ? 1 : 2;
+                    t0[ax] = 1;
+                    t1[0] = n[1] * t0[2] - n[2] * t0[1], t1[1] = n[2] * t0[0] - n[0] * t0[2], t1[2] = n[0] * t0[1] - n[1] * t0[0];
+                    t0[0] = t1[1] * n[2] - t1[2] * n[1], t0[1] = t1[2] * n[0] - t1[0] * n[2], t0[2] = t1[0] * n[1] - t1[1] * n[0];
+                    // (t1 x n ... ) keeps t0 x t1 along n: t0 = t1 x n, so t0 x t1 = n |t1|^2.
+                    xform(bx, t0, a, false), xform(bx, t1, c, false);
+                    nn[0] = a[1] * c[2] - a[2] * c[1], nn[1] = a[2] * c[0] - a[0] * c[2], nn[2] = a[0] * c[1] - a[1] * c[0];
                 }
                 const float nl = std::sqrt(nn[0] * nn[0] + nn[1] * nn[1] + nn[2] * nn[2]);
                 for (int k = 0; k < 3; ++k) vx.pos[k] = pp[k];

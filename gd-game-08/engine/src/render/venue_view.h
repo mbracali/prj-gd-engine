@@ -150,7 +150,7 @@ private:
     void drawScreenMaskPass(gfx::MaterialRenderer& mr, const scene::ScreenMask& m, const scene::Mat* mat);
     // Objects some shot lists in its postproc_overrides (drawn after the post, not in the list).
     std::set<const scene::Object*> postListed_;
-    void selectEnv(gfx::MaterialRenderer& mr, const scene::Environ* env);
+    void selectEnv(gfx::MaterialRenderer& mr, const scene::Environ* env, const float* at = nullptr);
     scene::Xfm worldOf(const scene::Object* o, const scene::Xfm* base) const;
 
     World& world_;
@@ -179,6 +179,8 @@ private:
     bool onlyCrowd_ = false;
     const scene::Environ* currentEnv_ = nullptr;
     bool envSet_ = false;
+    bool currentAtSet_ = false;  // selected at a position (fake spots)
+    std::array<float, 3> currentAt_{};
     bool hdr_ = false;
     int viewW_ = 1280, viewH_ = 720;
     int meshes_ = 0, particles_ = 0;

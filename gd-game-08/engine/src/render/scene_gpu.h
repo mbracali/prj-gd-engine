@@ -169,8 +169,11 @@ public:
     const GpuMesh* mesh(const scene::Mesh* m);
     // A Mat as the renderer's material, with the pose's overrides.
     Material material(const scene::Mat& mat, const ScenePose* pose = nullptr);
-    // An Environ with its lights (lights placed by the pose).
-    LightEnv lightEnv(const scene::Environ& e, const ScenePose* pose = nullptr);
+    // An Environ with its lights (lights placed by the pose). `at`: the
+    // drawn object's select position (a character's root, at the feet),
+    // where RB evaluates the environ's fake spots (type 2) [C, spec
+    // gd08_venue_light.md A]; none without it.
+    LightEnv lightEnv(const scene::Environ& e, const ScenePose* pose = nullptr, const float* at = nullptr);
 
     RenderDevice& device() { return device_; }
     int skippedTextures() const { return skippedTextures_; }

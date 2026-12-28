@@ -178,6 +178,16 @@ void CrowdView::draw(gfx::MaterialRenderer& mr, const scene::WorldCrowd& c, cons
                 dev.clear(clear, true);
                 gfx::LightEnv le;
                 if (charEnv) le = cache_.lightEnv(*charEnv, &world_.pose());
+                if (SDL_getenv("GD08_CROWDDBG")) {
+                    static int n = 0;
+                    if (n++ % 300 == 0)
+                        for (int li = 0; li < le.lightCount; ++li)
+                            SDL_Log("crowd card env %s ambient %.2f %.2f %.2f light %d colour %.2f %.2f %.2f vec %.2f %.2f %.2f; card cam fwd %.2f %.2f %.2f",
+                                    charEnv ? charEnv->name.c_str() : "-", double(le.envAmbient.x), double(le.envAmbient.y), double(le.envAmbient.z), li,
+                                    double(le.lights[li].color.x), double(le.lights[li].color.y), double(le.lights[li].color.z), double(le.lights[li].vec.x),
+                                    double(le.lights[li].vec.y), double(le.lights[li].vec.z), double(card.camera.world.at(0, 1)), double(card.camera.world.at(1, 1)),
+                                    double(card.camera.world.at(2, 1)));
+                }
                 mr.setFrame(card.camera, le, kCardW, kCardH);
                 chars_->forceAlphaWrite = true;
                 chars_->drawCharacter(mr, ch, card.camera, false);
@@ -226,7 +236,11 @@ void CrowdView::draw(gfx::MaterialRenderer& mr, const scene::WorldCrowd& c, cons
                 // alpha_cut (+0xa1), tex_wrap 0 = clamp (+0x50); cull stays
                 // the Mat default, TRUE (Mat ctor 0x821ECC78, +0xb0): the
                 // billboard always shows the camera its front.
-                m.useEnviron = false;
+                // C63 trial (docs/spec/gd08_venue_light.md B.1 step 2 vs B.2):
+                // GD08_CROWDCARD_ENV=1 sets use_environ when the WorldCrowd
+                // has an environ (the cards then lit by the group's environ).
+                static const bool cardEnv = SDL_getenv("GD08_CROWDCARD_ENV") != nullptr;
+                m.useEnviron = cardEnv && !c.environName.empty();
                 m.prelit = false;
                 m.blend = gfx::MatBlend::Src;
                 m.alphaCut = true;

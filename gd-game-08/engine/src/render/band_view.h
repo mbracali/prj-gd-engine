@@ -40,9 +40,10 @@ public:
     BandView& operator=(const BandView&) = delete;
 
     // The member standing in venue object `slot`, if any: drawn, true.
-    // `selectEnv` selects an Environ (the slot's, else `fallback`).
+    // `selectEnv` selects an Environ (the slot's, else `fallback`) at a
+    // position (the character's root: its fake spots, C63).
     bool draw(gfx::MaterialRenderer& mr, const scene::Object* slot, const scene::Environ* fallback, const gfx::Camera& camera,
-              bool hdr, const std::function<void(const scene::Environ*)>& selectEnv);
+              bool hdr, const std::function<void(const scene::Environ*, const float*)>& selectEnv);
     // One character on its own (the --view character viewer).
     void drawCharacter(gfx::MaterialRenderer& mr, chr::Character& c, const gfx::Camera& camera, bool hdr);
     // Character::DrawShadow (0x82151B98): the shadow group's meshes, every

@@ -6,6 +6,7 @@
 
 #include <algorithm>
 #include <cmath>
+#include <cstring>
 
 #include "game/world.h"
 #include "render/spotlight_view.h"
@@ -80,10 +81,105 @@ LightPresets::LightPresets(World& world, uint32_t seed) : world_(world), rng_(se
         all_.push_back(p);
         byCategory_[p->category].push_back(p);
     }
+    // C63 (docs/spec/gd08_venue_light.md E.1) [C]: each venue variant's
+    // WorldDir lists (preset, hue) pairs (the record's preset overrides:
+    // small_club_01 maps 22 presets to LightHue.hue); a LightHue record ends
+    // in u32 256 and 256 x (h, s, l, key) f32, the HSL of its bitmap's first
+    // row. Before: no hue, the presets' colours raw (small_club_01's blues
+    // and cyans full: the frame's B/R 0.86 against the original's 0.66).
+    // GD08_LIGHTHUE_LEGACY=1: no hue.
+    static const bool hueLegacy = SDL_getenv("GD08_LIGHTHUE_LEGACY") != nullptr;
+    if (!hueLegacy)
+        for (const auto& part : world_.venue().parts()) {
+            const scene::Directory& root = part.milo->root();
+            const auto* self = root.self ? root.self->as<scene::DirObj>() : nullptr;
+            if (!self || !self->hasWorld) continue;
+            for (const auto& [presetName, hueName] : self->world.presetOverrides) {
+                const scene::LightPreset* p = world_.venue().find<scene::LightPreset>(presetName);
+                const scene::Object* h = root.find(hueName);
+                if (!h) h = world_.venue().find(hueName);
+                if (!p || !h || h->cls != "LightHue") continue;
+                auto it = hueTables_.find(h);
+                if (it == hueTables_.end()) {
+                    const auto& d = h->record;
+                    if (d.size() < 4100) continue;
+                    auto u32 = [&](size_t q) {
+                        return h->bigEndian ? (uint32_t(d[q]) << 24 | uint32_t(d[q + 1]) << 16 | uint32_t(d[q + 2]) << 8 | uint32_t(d[q + 3]))
+                                            : (uint32_t(d[q + 3]) << 24 | uint32_t(d[q + 2]) << 16 | uint32_t(d[q + 1]) << 8 | uint32_t(d[q]));
+                    };
+                    const size_t base = d.size() - 4096;
+                    if (u32(base - 4) != 256) continue;
+                    HueTable t(256);
+                    for (size_t i = 0; i < 256; ++i)
+                        for (size_t k = 0; k < 3; ++k) {
+                            const uint32_t v = u32(base + i * 16 + k * 4);
+                            std::memcpy(&t[i][k], &v, 4);
+                        }
+                    it = hueTables_.emplace(h, std::move(t)).first;
+                }
+                hues_[p] = &it->second;
+            }
+        }
+    if (SDL_getenv("GD08_HUELOG")) {
+        SDL_Log("lighting: %zu presets with a hue, %zu hue tables", hues_.size(), hueTables_.size());
+        // The spec's E.3 examples (hue_red_greens): red -> 0.722 0.157 0.157, blue -> 0.324 0.314 0.565...
+        if (!hueTables_.empty())
+            for (const std::array<float, 4>& c : {std::array<float, 4>{1, 0, 0, 1}, {1, 0.5f, 0, 1}, {0, 1, 0, 1}, {0, 1, 1, 1}, {0, 0, 1, 1}, {1, 1, 1, 1}, {0.5f, 0.5f, 0.8f, 1}}) {
+                const auto o = translate(&hueTables_.begin()->second, c);
+                SDL_Log("lighting: hue %.3f %.3f %.3f -> %.3f %.3f %.3f", double(c[0]), double(c[1]), double(c[2]), double(o[0]), double(o[1]), double(o[2]));
+            }
+    }
     world_.addNatives([this](Interp& in, const std::string& msg, std::vector<Value>& args, Value& r) { return native(in, msg, args, r); });
 }
 
 LightPresets::~LightPresets() = default;
+
+const LightPresets::HueTable* LightPresets::hueOf(const scene::LightPreset& p) const {
+    auto it = hues_.find(&p);
+    return it == hues_.end() ? nullptr : it->second;
+}
+
+// LightHue's translate (docs/spec/gd08_venue_light.md E.2) [C]: the colour
+// over its largest channel (at least 1) to HSL; the table at its hue
+// (linear between entries, clamped at the ends) gives (H, S, L); out =
+// RGB(H, S x s, clamp(2 L l)) times that channel back; alpha kept.
+std::array<float, 4> LightPresets::translate(const HueTable* hue, std::array<float, 4> c) {
+    if (!hue || hue->size() < 2) return c;
+    const float m = std::max({c[0], c[1], c[2], 1.0f});
+    const float r = c[0] / m, g = c[1] / m, b = c[2] / m;
+    const float mx = std::max({r, g, b}), mn = std::min({r, g, b});
+    const float l = (mx + mn) * 0.5f;
+    float h = 0, s = 0;
+    if (mx - mn > 1e-6f) {
+        const float d = mx - mn;
+        s = l > 0.5f ? d / (2 - mx - mn) : d / (mx + mn);
+        if (mx == r) h = (g - b) / d + (g < b ? 6.0f : 0.0f);
+        else if (mx == g) h = (b - r) / d + 2;
+        else h = (r - g) / d + 4;
+        h /= 6;
+    }
+    const float x = std::clamp(h, 0.0f, 1.0f) * float(hue->size());
+    const size_t i0 = std::min(size_t(x), hue->size() - 1), i1 = std::min(i0 + 1, hue->size() - 1);
+    const float f = std::clamp(x - float(i0), 0.0f, 1.0f);
+    const auto& e0 = (*hue)[i0];
+    const auto& e1 = (*hue)[i1];
+    const float H = lerp(e0[0], e1[0], f), S = lerp(e0[1], e1[1], f) * s, L = std::clamp(2 * lerp(e0[2], e1[2], f) * l, 0.0f, 1.0f);
+    auto chan = [](float p, float q, float t) {
+        t -= std::floor(t);
+        if (t < 1.0f / 6) return p + (q - p) * 6 * t;
+        if (t < 0.5f) return q;
+        if (t < 2.0f / 3) return p + (q - p) * (2.0f / 3 - t) * 6;
+        return p;
+    };
+    float o[3];
+    if (S <= 0) {
+        o[0] = o[1] = o[2] = L;
+    } else {
+        const float q = L < 0.5f ? L * (1 + S) : L + S - L * S, pp = 2 * L - q;
+        o[0] = chan(pp, q, H + 1.0f / 3), o[1] = chan(pp, q, H), o[2] = chan(pp, q, H - 1.0f / 3);
+    }
+    return {o[0] * m, o[1] * m, o[2] * m, c[3]};
+}
 
 uint32_t LightPresets::random() {
     rng_ ^= rng_ << 13, rng_ ^= rng_ >> 17, rng_ ^= rng_ << 5;
@@ -365,6 +461,7 @@ void LightPresets::apply(const scene::LightPreset& p, int a, int b, float t, flo
     const auto& kb = p.keyframes[size_t(b)];
     Venue& v = world_.venue();
     gfx::ScenePose& pose = world_.pose();
+    const HueTable* hue = hueOf(p);
     for (size_t i = 0; i < p.spotlights.size() && i < ka.spots.size() && i < kb.spots.size(); ++i) {
         auto* s = v.find<scene::Spotlight>(p.spotlights[i]);
         if (!s || !s->animateFromPreset) continue;
@@ -380,6 +477,7 @@ void LightPresets::apply(const scene::LightPreset& p, int a, int b, float t, flo
         const float in = lerp(ea.intensity, eb.intensity, t);
         std::array<float, 4> col = ea.color;
         lerpArr(col, eb.color, t);
+        col = translate(hue, col);
         const scene::Quat q = scene::slerp(ea.rotation, eb.rotation, t);
         st.intensity = lerp(st.intensity, in, weight);
         lerpArr(st.color, col, weight);
@@ -430,6 +528,7 @@ void LightPresets::apply(const scene::LightPreset& p, int a, int b, float t, flo
         std::array<float, 4> amb = ea.ambient, fog = ea.fogColor;
         lerpArr(amb, eb.ambient, t);
         lerpArr(fog, eb.fogColor, t);
+        amb = translate(hue, amb), fog = translate(hue, fog);
         st.hasAmbient = st.hasFogColor = st.hasFogRange = st.hasFogEnable = true;
         lerpArr(st.ambient, amb, weight);
         lerpArr(st.fogColor, fog, weight);
@@ -447,6 +546,7 @@ void LightPresets::apply(const scene::LightPreset& p, int a, int b, float t, flo
             if (!st.hasColor) st.color = l->color, st.range = l->range;
             std::array<float, 4> c = ea.color;
             lerpArr(c, eb.color, t);
+            c = translate(hue, c);
             st.hasColor = st.hasRange = true;
             lerpArr(st.color, c, weight);
             st.range = lerp(st.range, lerp(ea.range, eb.range, t), weight);

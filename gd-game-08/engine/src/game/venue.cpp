@@ -161,7 +161,26 @@ Venue::Venue(const GameData& data, std::string name, VenueVariant variant, const
         for (const std::string& hide : self->world.subdirHides)
             if (scene::Object* o = root.find(hide))
                 if (auto* d = const_cast<scene::Draw*>(gfx::drawOf(o))) d->showing = false;
+        if (SDL_getenv("GD08_HUELOG")) {
+            SDL_Log("huelog %s: %zu preset pairs, list160 %zu list174 %zu camshots %zu", p.path.c_str(), self->world.presetOverrides.size(),
+                    self->world.list160.size(), self->world.list174.size(), self->world.camshots.size());
+            for (const auto& [a, b] : self->world.presetOverrides) SDL_Log("huelog   pair '%s' -> '%s'", a.c_str(), b.c_str());
+            for (const auto& s : self->world.list160) SDL_Log("huelog   l160 '%s'", s.c_str());
+            for (const auto& s : self->world.list174) SDL_Log("huelog   l174 '%s'", s.c_str());
+        }
     }
+    if (SDL_getenv("GD08_HUELOG"))
+        for (const auto& p : parts_)
+            for (const auto& o : p.milo->root().objects)
+                if (o->cls == "LightHue") {
+                    std::string hex;
+                    for (size_t i = 0; i < o->record.size() && i < 96; ++i) {
+                        char b[4];
+                        SDL_snprintf(b, sizeof b, "%02x", o->record[i]);
+                        hex += b;
+                    }
+                    SDL_Log("huelog LightHue %s in %s: %zu bytes be %d: %s", o->name.c_str(), p.path.c_str(), o->record.size(), int(o->bigEndian), hex.c_str());
+                }
 }
 
 void Venue::loadChain(const std::string& path, const std::string& from, int depth) {

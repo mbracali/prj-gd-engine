@@ -2,6 +2,7 @@
 // Guitar Dream Engine, https://github.com/mbracali/prj-gd-engine. See LICENSE and LICENSE-ADDITIONAL-TERMS.md.
 #pragma once
 
+#include <array>
 #include <cstdint>
 #include <deque>
 #include <functional>
@@ -104,8 +105,16 @@ private:
     void apply(const scene::LightPreset& p, int a, int b, float t, float weight);
     void queueStep(int cmd);
     uint32_t random();
+    // C63 (docs/spec/gd08_venue_light.md E): a preset's LightHue table (the
+    // venue WorldDir's preset -> hue pairs), or nullptr; translate() remaps
+    // a colour through it (E.2).
+    using HueTable = std::vector<std::array<float, 3>>;  // 256 x (h, s, l)
+    const HueTable* hueOf(const scene::LightPreset& p) const;
+    static std::array<float, 4> translate(const HueTable* hue, std::array<float, 4> c);
 
     World& world_;
+    std::unordered_map<const scene::LightPreset*, const HueTable*> hues_;
+    std::map<const void*, HueTable> hueTables_;  // by the LightHue object
     std::map<std::string, std::vector<const scene::LightPreset*>> byCategory_;
     std::vector<const scene::LightPreset*> all_;
     const scene::LightPreset* forced_ = nullptr;  // force_preset's override (WorldDir +0x54)

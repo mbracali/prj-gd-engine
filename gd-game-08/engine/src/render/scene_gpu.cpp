@@ -776,7 +776,7 @@ Material SceneCache::material(const scene::Mat& mat, const ScenePose* pose) {
     return g;
 }
 
-LightEnv SceneCache::lightEnv(const scene::Environ& e, const ScenePose* pose) {
+LightEnv SceneCache::lightEnv(const scene::Environ& e, const ScenePose* pose, const float* at) {
     LightEnv env;
     env.envAmbient = {e.ambientColor[0], e.ambientColor[1], e.ambientColor[2]};
     env.fog = e.fogEnable;
@@ -804,12 +804,22 @@ LightEnv SceneCache::lightEnv(const scene::Environ& e, const ScenePose* pose) {
             const bool lit = std::max({l->color[0], l->color[1], l->color[2]}) * 255.0f >= 0.5f;
             if (l->type == 0 && lit && (!pose || pose->showing(l))) rbHasPoint = true;
         }
+    // C63 (docs/spec/gd08_venue_light.md A) [C]: a fake spot (type 2) is a
+    // directional light evaluated once per drawn object at its select
+    // position P (a character's root): towards the spot's apparent source,
+    // its owner's colour times the cone and range terms at P, in light-list
+    // order beside the directionals, dropped in point mode. Before: never
+    // (big_club_08's band.env lit by its three directionals only, the band
+    // region 81/58/45 against the original's 103/78/60 at 61.83 s).
+    // GD08_FAKESPOT_LEGACY=1: none.
+    static const bool fakeLegacy = SDL_getenv("GD08_FAKESPOT_LEGACY") != nullptr;
+    const bool fakeSpots = at && rbEnv && !rbHasPoint && !fakeLegacy;
     for (const std::string& name : e.lights) {
         auto* l = e.dir ? e.dir->resolve<scene::Light>(name) : nullptr;
         if (!l || env.lightCount >= 7) continue;
         if (pose && !pose->showing(l)) continue;
         if (rbEnv && l->bigEndian) {
-            if (rbHasPoint ? (l->type != 0 || point >= 4) : l->type != 1) continue;
+            if (rbHasPoint ? (l->type != 0 || point >= 4) : (l->type != 1 && !(fakeSpots && l->type == 2))) continue;
         }
         const scene::Xfm w = pose ? pose->world(l) : l->trans.world;
         Light& g = env.lights[env.lightCount++];
@@ -829,6 +839,49 @@ LightEnv SceneCache::lightEnv(const scene::Environ& e, const ScenePose* pose) {
         }
         if (rbEnv && std::max({g.color.x, g.color.y, g.color.z}) * 255.0f < 0.5f) {
             --env.lightCount;  // RB skips a light black in 8 bits [C]
+            continue;
+        }
+        if (l->type == 2 && l->bigEndian) {
+            // A.1: v = P - Lp, a along the axis Y, the cone's radius there,
+            // the distance from the axis over it, soft edge, range falloff.
+            Vec3 y{w.rot[3], w.rot[4], w.rot[5]};
+            const float yl = std::sqrt(y.x * y.x + y.y * y.y + y.z * y.z);
+            if (yl < 1e-6f) {
+                --env.lightCount;
+                continue;
+            }
+            y = {y.x / yl, y.y / yl, y.z / yl};
+            const Vec3 v{at[0] - w.pos[0], at[1] - w.pos[1], at[2] - w.pos[2]};
+            const float R = g.range > 0 ? g.range : 10000.0f, fs = l->falloffStart;
+            const float a = y.x * v.x + y.y * v.y + y.z * v.z;
+            const float radius = l->topRadius + (l->botRadius - l->topRadius) * a / R;
+            float I = 0;
+            float ratio = 0;
+            if (radius >= 0.001f) {
+                const float perp = std::sqrt(std::max(0.0f, v.x * v.x + v.y * v.y + v.z * v.z - a * a));
+                ratio = perp / radius;
+                const float s = l->softness;
+                const float cone = s > 0.001f ? std::clamp((1 - ratio) / s, 0.0f, 1.0f) : (ratio > 1 ? 0.0f : 1.0f);
+                const float dist = fs < R ? std::clamp((a - R) / (fs - R), 0.0f, 1.0f) : 1.0f;
+                I = dist * cone;
+            }
+            g.color = {g.color.x * I, g.color.y * I, g.color.z * I};
+            if (I < 0.001f || std::max({g.color.x, g.color.y, g.color.z}) * 255.0f < 0.5f) {
+                --env.lightCount;
+                continue;
+            }
+            const float t = l->displacement * a * ratio;
+            const Vec3 src{w.pos[0] + y.x * t, w.pos[1] + y.y * t, w.pos[2] + y.z * t};
+            g.vec = normalize(Vec3{src.x - at[0], src.y - at[1], src.z - at[2]});
+            g.range = 0, g.falloffStart = 0;
+            ++dir;
+            if (SDL_getenv("GD08_FAKESPOTLOG")) {
+                static int n = 0;
+                if (n++ % 600 < 12)
+                    SDL_Log("fake spot %s at %.0f %.0f %.0f: a %.0f radius %.1f ratio %.2f I %.3f colour %.3f %.3f %.3f dir %.2f %.2f %.2f slot %d", name.c_str(),
+                            double(at[0]), double(at[1]), double(at[2]), double(a), double(radius), double(ratio), double(I), double(g.color.x), double(g.color.y),
+                            double(g.color.z), double(g.vec.x), double(g.vec.y), double(g.vec.z), env.lightCount - 1);
+            }
             continue;
         }
         // [I] GH1's light types: 0 point, 1 directional. A directional light
