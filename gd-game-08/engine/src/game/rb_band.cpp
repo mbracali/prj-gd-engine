@@ -1365,7 +1365,15 @@ void Band::rbShotStart(const scene::BandCamShot& shot, bool teleports) {
 // not eyeballed), printed as "bandcheck:" lines when the band goes:
 // - stretch: every body bone that skins a mesh (not the face's, which the
 //   visemes move, nor CharHair strands) keeps its distance to its parent within
-//   1.2 x its bind length (the "bubble gum" arms);
+//   1.2 x its bind length (the "bubble gum" arms); C56: a frame whose only
+//   bones past 1.2 hang below an arm whose hand IK goal is out of reach by
+//   the data (weight > 0, shoulder to goal > a + b) is the original's
+//   stretch hand (docs/spec/gd08_char_ik.md rev 3), counted apart, not
+//   failed; the arm skin twist (S bend) check does the same per arm, and
+//   counts apart an S bend that is within 75 deg once the elbow swing the
+//   arm's hand IK applied that frame is taken off (fret.ikhand's
+//   elbow_swing 0.7, spec 2.3 step 4: the original's, measured as the
+//   cause: GD08_ELBOWSWING_LEGACY=1 leaves 1 frame over 75);
 // - reach: with the hand IK fully on, the guitarist's fret finger (bone_tip)
 //   on its target on the neck (bone_tip_fret) and the pick (bone_pick) on
 //   the strum target (bone_pick_strum), in world units;
@@ -1391,6 +1399,16 @@ struct Band::RbCheck {
     std::map<std::string, float> maxStretch;
     std::map<std::string, std::string> worstBone;
     std::map<std::string, int> stretchFrames;
+    // C56: the hand IK's goal beyond the arm's a + b by the data (char IK
+    // spec rev 3: the original keeps the IK on and its stretch hand leaves
+    // the forearm too): per member the frames, the worst goal / arm and the
+    // hands; stretch frames whose every bone past 1.2 is in such an arm.
+    std::map<std::string, int> reachOutFrames, stretchReachFrames;
+    std::map<std::string, float> reachOutWorst;
+    std::map<std::string, double> reachOutWorstMs;
+    std::map<std::string, std::set<std::string>> reachOutHands;
+    std::map<std::string, float> maxStretchInReach;
+    std::map<std::string, std::string> worstBoneInReach;
     std::map<std::string, float> minStretch;  // informative: bones the clips shorten
     std::map<std::string, std::string> shortBone;
     std::map<std::string, std::vector<float>> reachFret, reachPick;
@@ -1492,6 +1510,9 @@ struct Band::RbCheck {
         std::string segPair;
         double segMs = 0;
         int segFrames = 0;
+        int segReachFrames = 0;  // C56: S bends only on arms out of reach by the data
+        int segSwingFrames = 0;  // C56: S bends within 75 deg once the IK's elbow swing is taken off
+        float segMaxInReach = 0;
     };
     std::map<std::string, Arm> arms;
     // Hair (GD08-113): each member's CharHair collision after every hair
@@ -1564,13 +1585,60 @@ void Band::rbCheckFrame() {
             });
             bones.assign(b.begin(), b.end());
         }
-        bool bad = false;
+        // C56: the arms whose hand IK goal is out of reach by the data this
+        // frame (weight > 0, shoulder to goal > the arm's a + b): their
+        // upper arm's descendants are excused from the stretch / S bend
+        // fails (counted apart); in reach they still fail.
+        std::vector<int> outUppers;
+        const std::vector<chr::RigHandReach> handReach = c.rig().handReach();
+        for (const chr::RigHandReach& r : handReach)
+            if (r.weight > 0 && r.goal >= 0 && r.arm > 0 && r.upper >= 0 && r.goal > r.arm) {
+                outUppers.push_back(r.upper);
+                k.reachOutHands[m.slot].insert(r.name);
+                if (r.goal / r.arm > k.reachOutWorst[m.slot]) k.reachOutWorst[m.slot] = r.goal / r.arm, k.reachOutWorstMs[m.slot] = ms;
+            }
+        if (!outUppers.empty()) ++k.reachOutFrames[m.slot];
+        // C56 development aid: GD08_IKLOG set, which of the fret reach
+        // chain's bones the servo's channels write (else their rest holds).
+        if (static const bool ikLog = SDL_getenv("GD08_IKLOG") != nullptr; ikLog && !outUppers.empty()) {
+            static std::set<std::string> logged;
+            if (logged.insert(m.slot).second) {
+                std::string s;
+                for (const char* n : {"bone_tip.pos", "bone_tip_fret.pos", "bone_target_fret.pos", "bone_L-hand.pos", "bone_L-foreArm.pos", "bone_target_belly.pos",
+                                      "bone_guitar.pos"}) {
+                    const int i = c.bones().find(n);
+                    char e[128];
+                    if (i < 0) SDL_snprintf(e, sizeof e, " %s -", n);
+                    else SDL_snprintf(e, sizeof e, " %s (%.2f %.2f %.2f)", n, double(c.bones().channels()[size_t(i)].v[0]), double(c.bones().channels()[size_t(i)].v[1]),
+                                      double(c.bones().channels()[size_t(i)].v[2]));
+                    s += e;
+                }
+                for (const char* n : {"bone_tip.mesh", "bone_tip_fret.mesh", "bone_target_fret.mesh"})
+                    if (const int i = sk.find(n); i >= 0) {
+                        char e[160];
+                        SDL_snprintf(e, sizeof e, " | %s local (%.2f %.2f %.2f) bind (%.2f %.2f %.2f)", n, double(sk.local(i).pos[0]), double(sk.local(i).pos[1]),
+                                     double(sk.local(i).pos[2]), double(sk.bind(i).pos[0]), double(sk.bind(i).pos[1]), double(sk.bind(i).pos[2]));
+                        s += e;
+                    }
+                SDL_Log("reachchain %.0f %s:%s", ms, m.slot.c_str(), s.c_str());
+            }
+        }
+        auto outOfReach = [&](int b) {
+            for (int p = sk.parent(b); p >= 0; p = sk.parent(p))
+                if (std::find(outUppers.begin(), outUppers.end(), p) != outUppers.end()) return true;
+            return false;
+        };
+        bool bad = false, badOut = false;
         for (int i : bones) {
             const float rest = len3(sk.bind(i).pos);
             if (rest < 0.5f) continue;
             const float r = len3(sk.local(i).pos) / rest;
             if (r > k.maxStretch[m.slot]) k.maxStretch[m.slot] = r, k.worstBone[m.slot] = sk.name(i);
-            if (r > 1.2f) {
+            const bool excused = outOfReach(i);
+            if (!excused && r > k.maxStretchInReach[m.slot]) k.maxStretchInReach[m.slot] = r, k.worstBoneInReach[m.slot] = sk.name(i);
+            if (r > 1.2f && excused) {
+                badOut = true;
+            } else if (r > 1.2f) {
                 static const bool slog = SDL_getenv("GD08_STRETCH_LOG") != nullptr;
                 if (slog && !bad) {
                     const scene::CharClipSamples* cur = c.mainDriver() ? c.mainDriver()->firstPlaying() : nullptr;
@@ -1581,6 +1649,7 @@ void Band::rbCheckFrame() {
             if (auto it = k.minStretch.find(m.slot); it == k.minStretch.end() || r < it->second) k.minStretch[m.slot] = r, k.shortBone[m.slot] = sk.name(i);
         }
         if (bad) ++k.stretchFrames[m.slot];
+        else if (badOut) ++k.stretchReachFrames[m.slot];
         // Hair: the rig's measure since the last frame (the first call starts it).
         {
             chr::RigHairStats h = c.rig().takeHairStats();
@@ -1730,7 +1799,7 @@ void Band::rbCheckFrame() {
                         if (b >= 0) am.chain[size_t(h)].push_back(b);
                     }
                 }
-            bool sBend = false;
+            bool sBend = false, sBendOut = false, sBendSwing = false;
             // Rotations are rows (the axes): world = local x parent's world.
             using R3 = std::array<float, 9>;
             auto mulR = [](const R3& x, const R3& y) {
@@ -1759,7 +1828,16 @@ void Band::rbCheckFrame() {
                 for (int p = sk.parent(i); p >= 0; p = sk.parent(p)) r = mulR(r, ortho(sk.bind(p).rot));
                 return r;
             };
-            for (const auto& c : am.chain)
+            for (const auto& c : am.chain) {
+                const bool armOut = !c.empty() && outOfReach(c.back());
+                // The largest elbow swing (degrees) an IK of this arm applied
+                // this frame (fret.ikhand's elbow_swing 0.7, spec 2.3 step 4).
+                float swingDeg = 0;
+                for (const chr::RigHandReach& r : handReach) {
+                    bool mine = false;
+                    for (int p = c.empty() ? -1 : sk.parent(c.back()); p >= 0 && !mine; p = sk.parent(p)) mine = p == r.upper;
+                    if (mine && r.goal >= 0) swingDeg = std::max(swingDeg, std::fabs(r.swing) * 57.29578f);
+                }
                 for (size_t j = 1; j < c.size(); ++j) {
                     // b's turn against a since the bind, in b's frame; its
                     // twist about b's long axis (x, as CharForeTwist turns it).
@@ -1769,9 +1847,30 @@ void Band::rbCheckFrame() {
                     const float t = std::fabs(std::atan2(e[5] - e[7], e[4] + e[8])) * 57.29578f;
                     am.segTwist.push_back(t);
                     if (t > am.segMax) am.segMax = t, am.segPair = sk.name(c[j - 1]) + ">" + sk.name(c[j]), am.segMs = ms;
-                    if (t > 75) sBend = true;
+                    if (!armOut) am.segMaxInReach = std::max(am.segMaxInReach, t);
+                    if (t > 75) (armOut ? sBendOut : t - swingDeg <= 75 ? sBendSwing : sBend) = true;
+                    // C56 development aid: GD08_TWISTREACH_LOG=1 each S bend with
+                    // its arm's hand IKs (weight, shoulder to goal / a + b) and
+                    // the main clip.
+                    if (static const bool trl = SDL_getenv("GD08_TWISTREACH_LOG") != nullptr; trl && t > 75) {
+                        std::string hs;
+                        for (const chr::RigHandReach& r : m.character->rig().handReach()) {
+                            bool mine = false;
+                            for (int p = sk.parent(c.back()); p >= 0 && !mine; p = sk.parent(p)) mine = p == r.upper;
+                            if (!mine || r.goal < 0 || r.arm <= 0) continue;
+                            char e[96];
+                            SDL_snprintf(e, sizeof e, " %s w %.2f goal/arm %.3f swing %.1f", r.name.c_str(), double(r.weight), double(r.goal / r.arm), double(r.swing * 57.29578f));
+                            hs += e;
+                        }
+                        const scene::CharClipSamples* cur = m.character->mainDriver() ? m.character->mainDriver()->firstPlaying() : nullptr;
+                        SDL_Log("twistreach: %.0f %s %s>%s %.1f main %s 0x%x |%s", ms, m.slot.c_str(), sk.name(c[j - 1]).c_str(), sk.name(c[j]).c_str(), double(t),
+                                cur ? cur->name.c_str() : "-", cur ? cur->flags : 0u, hs.c_str());
+                    }
                 }
+            }
             if (sBend) ++am.segFrames;
+            else if (sBendOut) ++am.segReachFrames;
+            else if (sBendSwing) ++am.segSwingFrames;
             for (int h = 0; h < 2; ++h) {
                 if (hands[h] < 0) continue;
                 const auto w = sk.world(hands[h]).pos;
@@ -2039,9 +2138,21 @@ void Band::rbCheckReport() {
         if (k.minStretch.count(m.slot))
             SDL_Log("bandcheck: info %s shortest %.3f x bind (%s)", m.slot.c_str(), k.minStretch.at(m.slot), k.shortBone.at(m.slot).c_str());
         const int sf = k.stretchFrames.count(m.slot) ? k.stretchFrames.at(m.slot) : 0;
-        SDL_snprintf(buf, sizeof buf, "%s stretch: worst %.3f x bind (%s), %d of %d frames past 1.2", m.slot.c_str(), st,
-                     k.worstBone.count(m.slot) ? k.worstBone.at(m.slot).c_str() : "-", sf, k.frames);
+        // C56: frames past 1.2 only in an arm whose IK goal is out of reach
+        // by the data are the original's stretch hand (char IK spec rev 3),
+        // reported, not failed; anything else past 1.2 fails.
+        const int srf = k.stretchReachFrames.count(m.slot) ? k.stretchReachFrames.at(m.slot) : 0;
+        SDL_snprintf(buf, sizeof buf, "%s stretch: worst %.3f x bind (%s), in reach %.3f (%s), %d of %d frames past 1.2 (+%d out of reach by data)", m.slot.c_str(), st,
+                     k.worstBone.count(m.slot) ? k.worstBone.at(m.slot).c_str() : "-",
+                     k.maxStretchInReach.count(m.slot) ? double(k.maxStretchInReach.at(m.slot)) : 0.0,
+                     k.worstBoneInReach.count(m.slot) ? k.worstBoneInReach.at(m.slot).c_str() : "-", sf, k.frames, srf);
         line(sf == 0, buf);
+        if (const int of = k.reachOutFrames.count(m.slot) ? k.reachOutFrames.at(m.slot) : 0; of > 0) {
+            std::string hs;
+            for (const std::string& h : k.reachOutHands.at(m.slot)) hs += " " + h;
+            SDL_Log("bandcheck: info %s hand IK out of reach by data on %d of %d frames (goal up to %.3f x the arm at %.0f ms; hands%s)", m.slot.c_str(), of, k.frames,
+                    double(k.reachOutWorst.at(m.slot)), k.reachOutWorstMs.at(m.slot), hs.c_str());
+        }
         // Hair (GD08-113): every (point, collide) pair Rock Band's hookup makes
         // (RB 0x823392A0) is tested by the step, and after each step no hooked
         // point is inside its collide by more than 0.01 (RB pushes it to the
@@ -2081,8 +2192,9 @@ void Band::rbCheckReport() {
             // so neighbours stay within ~60 deg (inbloom after GD08-110: 55-64
             // at most); with the twisters polled before the arm's IK the
             // guitarist's forearm reached 107 (bass 95).
-            SDL_snprintf(buf, sizeof buf, "%s arm skin twist between segments: p99 %.1f max %.1f deg (%s at %.0f ms), %d of %d frames over 75", m.slot.c_str(),
-                         double(percentile(am.segTwist, 0.99f)), double(am.segMax), am.segPair.empty() ? "-" : am.segPair.c_str(), am.segMs, am.segFrames, am.frames);
+            SDL_snprintf(buf, sizeof buf, "%s arm skin twist between segments: p99 %.1f max %.1f deg (%s at %.0f ms), in reach max %.1f, %d of %d frames over 75 (+%d out of reach by data, +%d within 75 without the IK's elbow swing)",
+                         m.slot.c_str(), double(percentile(am.segTwist, 0.99f)), double(am.segMax), am.segPair.empty() ? "-" : am.segPair.c_str(), am.segMs,
+                         double(am.segMaxInReach), am.segFrames, am.frames, am.segReachFrames, am.segSwingFrames);
             line(size_t(am.segFrames) * 1000 <= size_t(am.frames), buf);
             SDL_Log("bandcheck: info %s arm twist: fore arm / twist bones up to %.1f deg from bind (%s), %d of %d frames over 90", m.slot.c_str(),
                     double(am.twistMax), am.twistBone.empty() ? "-" : am.twistBone.c_str(), am.twistFrames, am.frames);

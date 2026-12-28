@@ -259,6 +259,8 @@ struct Rig::Impl {
         float wristRadians = 0;
         bool lengthsDirty = true;
         float inv2ab = 0, a2b2 = 0;  // +0x60 / +0x64: 1 / (2ab), a^2 + b^2 (forearm a, upper arm b)
+        float reachW = 0, reachGoal = -1, reachArm = 0, reachSwing = 0;  // C56: the last poll's reach (bandcheck)
+        int reachUpper = -1;
     };
     // CharIKMidi (Handle 0x821838E8 / new spot 0x82183700, Poll 0x82183410).
     struct IkMidi {
@@ -879,6 +881,7 @@ void Rig::Impl::sort() {
 void Rig::Impl::poll(const RigContext& ctx) {
     bool driversDone = false;
     logBeat = ctx.beat;
+    for (IkHand& h : hands) h.reachGoal = -1, h.reachSwing = 0;
     for (Pollable& p : pollables) {
         if (!p.enabled) continue;
         switch (p.kind) {
@@ -1012,6 +1015,7 @@ void Rig::Impl::solveElbow(IkHand& h, int forearm, int upper, const V3& goal) {
     if (h.elbowSwing > 0 && !swingLegacy) {
         const float den = std::sqrt(std::max(v1[1] * v1[1] + v1[2] * v1[2], 16.0f) * std::max(v2[1] * v2[1] + v2[2] * v2[2], 16.0f));
         const float th = std::clamp((v2[1] * v1[2] - v2[2] * v1[1]) / den, -h.elbowSwing, h.elbowSwing);
+        if (std::fabs(th) > std::fabs(h.reachSwing)) h.reachSwing = th;
         const float cs = std::cos(-th), sn = std::sin(-th);
         for (int r = 0; r < 3; ++r) {
             float* m = &fl.rot[size_t(r * 3)];
@@ -1169,6 +1173,11 @@ void Rig::Impl::pollHand(IkHand& h) {
     const V3 goal = lerp(sk.world(h.hand).pos, target, w);
     int forearm = h.moveElbow ? sk.parent(h.hand) : -1;
     int upper = forearm >= 0 ? sk.parent(forearm) : -1;
+    if (upper >= 0) {  // C56: the reach by the data, before the solve (bandcheck)
+        h.reachW = w, h.reachUpper = upper;
+        h.reachGoal = len(sub(goal, sk.world(upper).pos));
+        h.reachArm = h.inv2ab > 0 ? std::sqrt(std::max(0.0f, h.a2b2 + 1.0f / h.inv2ab)) : 0;
+    }
     if (w != 0 || h.alwaysIkElbow) {
         if (upper < 0) forearm = -1;
         if (forearm >= 0) solveElbow(h, forearm, upper, goal);
@@ -1466,22 +1475,26 @@ void Rig::Impl::pollMidi(IkMidi& m, const RigContext& ctx) {
 // from this bone (fret.ikhand: bone_tip_fret under bone_target_fret) would
 // need more than kSpotReach of its arm, the target slides down the neck (the
 // spot's parent's -z, toward the body) just far enough; in reach nothing
-// changes. GD08_SPOTREACH_LEGACY=1: the spot as the chart says.
+// changes (C56: only with GD08_SPOTREACH=1).
 // C55: the char IK spec (rev 2, 6.5 / 10.2) says the original's CharIKMidi
 // has no reach logic and that this never triggers once the clip flags turn
 // the hand IK off in duo_d_02. That holds for the male clip (0xe037ff73:
 // kLeftArm | kRightArm) but the female guitarist's (char/female/anim/guitar/
 // dircut/gen/cam_duo_d_02, 0xe037ff72) has kRightArm only [C data]: her
 // fret IK stays at weight 1 there, and without this the fret hand leaves
-// its forearm (1.24 x, ~110 s). Kept on until the original's female pose
-// there is known; GD08_SPOTREACH_LEGACY=1 turns it off.
+// its forearm (1.24 x, ~110 s).
+// C56: the char IK spec rev 3 answers the female case: the original keeps
+// her fret IK fully on through duo_d_02 and nothing limits the reach (no
+// gender rule, CharIKMidi has no reach logic, the stretch hand leaves the
+// forearm in the original too). So this is OFF by default (faithful);
+// GD08_SPOTREACH=1 turns the port-side slide back on as a diagnostic.
 void Rig::Impl::keepSpotInReach(IkMidi& m) {
-    static const bool legacy = [] {
-        const char* e = SDL_getenv("GD08_SPOTREACH_LEGACY");
+    static const bool on = [] {
+        const char* e = SDL_getenv("GD08_SPOTREACH");
         return e && *e && *e != '0';
     }();
     constexpr float kSpotReach = 0.97f, kMaxSlide = 12.0f;
-    if (legacy || m.spot < 0 || sk.parent(m.spot) < 0) return;
+    if (!on || m.spot < 0 || sk.parent(m.spot) < 0) return;
     IkHand* h = nullptr;
     for (IkHand& k : hands)
         if (k.hand >= 0 && k.finger >= 0 && k.moveElbow && k.targets.size() == 1 && sk.parent(k.targets[0]) == m.bone) h = &k;
@@ -2226,6 +2239,12 @@ int Rig::eyeRetargets() const {
 
 void Rig::resetHair() {
     for (auto& h : impl_->hairs) h.reset = true;
+}
+
+std::vector<RigHandReach> Rig::handReach() const {
+    std::vector<RigHandReach> r;
+    for (const auto& h : impl_->hands) r.push_back({h.name, h.hand, h.reachUpper, h.reachW, h.reachGoal, h.reachArm, h.reachSwing});
+    return r;
 }
 
 RigHairStats Rig::takeHairStats() {

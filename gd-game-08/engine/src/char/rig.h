@@ -49,6 +49,17 @@ struct RigHairStats {
     double motionSeconds = 0;   // point-steps x the step's seconds
 };
 
+// C56 (bandcheck): each CharIKHand's reach at its last poll: its weight,
+// the shoulder (upper arm) to the weighted goal and the arm's a + b (the
+// solver's lengths). goal > arm: the target is out of reach by the data,
+// the stretch hand leaves the forearm as in the original (char IK spec 2.2).
+struct RigHandReach {
+    std::string name;
+    int hand = -1, upper = -1;  // skeleton bones
+    float weight = 0, goal = -1, arm = 0;  // goal < 0: not polled this frame
+    float swing = 0;  // the elbow swing applied (radians, spec 2.3 step 4; 0: none)
+};
+
 struct RigContext {
     double beat = 0;          // song beat (TaskMgr)
     float dBeats = 0;         // this poll
@@ -107,6 +118,8 @@ public:
     // The hair's collision measured since the last call (bandcheck); the
     // measuring starts with the first call.
     RigHairStats takeHairStats();
+    // Every CharIKHand's reach at the last poll (bandcheck).
+    std::vector<RigHandReach> handReach() const;
     // A component switched on / off by name (e.g. the guitar IK while walking).
     void setEnabled(const std::string& name, bool on);
     // The body deform (docs/spec/gd08_char_ik.md section 3): before posing,

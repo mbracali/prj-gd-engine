@@ -86,6 +86,31 @@ int applyDeform(Character& c, float weight, float height) {
         std::string s;
         for (const Bones::Channel& ch : b.channels()) s += " " + ch.name + (boneOf(ch.name) < 0 ? "(-)" : "");
         SDL_Log("deform %s (%.2f, %.2f):%s", c.name().c_str(), double(weight), double(height), s.c_str());
+        // C56: each sample's left arm (|forearm pos| = upper arm b, |hand
+        // pos| = forearm a), its weight here, the skeleton's before.
+        auto armLen = [](const Bones& x, const char* n) {
+            const int i = x.find(n);
+            if (i < 0) return -1.0f;
+            const auto& v = x.channels()[size_t(i)].v;
+            return std::sqrt(v[0] * v[0] + v[1] * v[1] + v[2] * v[2]);
+        };
+        for (int f = 0; f < 5; ++f) {
+            Bones one;
+            one.addChannelsOf(clip->full);
+            one.addChannelsOf(clip->one);
+            one.scaleAdd(*clip, 1, float(f), 0);
+            SDL_Log("deform %s sample %d (w %.3f): L upper arm b %.3f fore arm a %.3f, R b %.3f a %.3f", c.name().c_str(), f, double(deformFrameWeight(weight, height, f)),
+                    double(armLen(one, "bone_L-foreArm.pos")), double(armLen(one, "bone_L-hand.pos")), double(armLen(one, "bone_R-foreArm.pos")),
+                    double(armLen(one, "bone_R-hand.pos")));
+        }
+        auto skLen = [&](const char* n) {
+            const int i = c.skeleton().find(n);
+            return i >= 0 ? std::sqrt(c.skeleton().local(i).pos[0] * c.skeleton().local(i).pos[0] + c.skeleton().local(i).pos[1] * c.skeleton().local(i).pos[1] +
+                                      c.skeleton().local(i).pos[2] * c.skeleton().local(i).pos[2])
+                          : -1.0f;
+        };
+        SDL_Log("deform %s before: L upper arm b %.3f fore arm a %.3f; blended b %.3f a %.3f", c.name().c_str(), double(skLen("bone_L-foreArm.mesh")),
+                double(skLen("bone_L-hand.mesh")), double(armLen(b, "bone_L-foreArm.pos")), double(armLen(b, "bone_L-hand.pos")));
     }
     // Each CharIKScale keeps its dest's local z (spec section 3) [C].
     c.rig().deformBefore();
