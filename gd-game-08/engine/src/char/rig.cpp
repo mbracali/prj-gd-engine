@@ -970,6 +970,22 @@ void Rig::Impl::pollHand(IkHand& h) {
     // each poll (shoulder to goal vs the arm's length, the pick target, the
     // shoulder, the pelvis) to tell an out-of-reach target from a solver fault.
     static const char* ikLog = SDL_getenv("GD08_IKLOG");
+    if (ikLog) {
+        // C47: the targets' and the shoulder's parent chains, once per hand (every hand).
+        static std::set<const void*> chained;
+        if (chained.insert(&h).second)
+            for (int b : {h.targets.empty() ? -1 : h.targets[0], upper}) {
+                std::string s;
+                for (int i = b; i >= 0; i = sk.parent(i)) {
+                    const V3 p = sk.local(i).pos;
+                    char buf[160];
+                    SDL_snprintf(buf, sizeof buf, "%s%s (%.1f %.1f %.1f)", s.empty() ? "" : " < ", sk.name(i).c_str(), double(p[0]), double(p[1]), double(p[2]));
+                    s += buf;
+                }
+                SDL_Log("ik %s chain (orient %d stretch %d everyFrame %d moveElbow %d wrist %d %.2f, %zu targets): %s", h.name.c_str(), int(h.orient), int(h.stretch),
+                        int(h.everyFrame), int(h.moveElbow), int(h.constrainWrist), double(h.wristRadians), h.targets.size(), s.c_str());
+            }
+    }
     if (ikLog && h.name == ikLog && forearm >= 0 && upper >= 0) {
         const float a = std::sqrt(std::max(0.0f, h.a2b2 + (h.inv2ab > 0 ? 1.0f / h.inv2ab : 0)));  // a + b
         const V3 sh = sk.world(upper).pos;

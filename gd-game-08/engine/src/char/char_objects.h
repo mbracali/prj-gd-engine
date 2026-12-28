@@ -320,6 +320,10 @@ public:
     CharWeightable weightable;
     std::string dest;
     float scale = 1;
+    // RB2 rev 3 [C data layout; meaning Q]: a bone list (the ankles), a bool, two floats.
+    std::vector<std::string> bones;
+    bool flag = false;
+    float f0 = 0, f1 = 0;
 };
 class CharGuitarString : public Object {
 public:

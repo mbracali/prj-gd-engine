@@ -3725,13 +3725,25 @@ public:
             std::string prefix;
             if (const DataNode* f = raw->cat ? raw->cat->find("filter") : nullptr; f && c)
                 if (auto it = c->d.outfit.find(text(f)); it != c->d.outfit.end()) prefix = it->second;
+            // C47 development aid: GD08_OUTFITLOG=1 names the filter.
+            if (SDL_getenv("GD08_OUTFITLOG")) {
+                const DataNode* f = raw->cat ? raw->cat->find("filter") : nullptr;
+                std::string have;
+                if (c)
+                    for (const auto& [k, v] : c->d.outfit) have += " " + k + "=" + v;
+                SDL_Log("outfit list: filter %s prefix '%s' (character:%s)", f ? text(f).c_str() : "-", prefix.c_str(), have.c_str());
+            }
             for (const auto& [o, n] : entries(outs)) {
                 const bool none = o == "none";
                 if (flag(n->find("exclude"), false) || (none && !allowNone)) continue;
                 if (creator && !flag(n->find("creator"), true)) continue;
                 const std::string og = text(n->find("genre"));
                 if (!genre.empty() && og != genre) continue;
-                if (!none && !prefix.empty() && o.rfind(prefix, 0) != 0) continue;
+                // C47: the piece's whole name then "_" (head_1's facial hair is
+                // head_1_*, not head_10_* .. head_14_*: 212 listed on head_1,
+                // other heads' beards worn on it). GD08_FILTER_LEGACY=1: a bare prefix.
+                static const bool filterLegacy = SDL_getenv("GD08_FILTER_LEGACY") != nullptr;
+                if (!none && !prefix.empty() && o.rfind(filterLegacy ? prefix : prefix + "_", 0) != 0) continue;
                 if (closet && c && !c->d.owned.count(o) && num(n->find("cost")) > 0) continue;
                 v.push_back(o);
             }

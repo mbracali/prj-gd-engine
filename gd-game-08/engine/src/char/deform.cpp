@@ -5,6 +5,9 @@
 #include <algorithm>
 #include <array>
 #include <cmath>
+#include <string>
+
+#include <SDL3/SDL.h>
 
 #include "char/character.h"
 #include "char/clip.h"
@@ -77,6 +80,12 @@ int applyDeform(Character& c, float weight, float height) {
         return i >= 0 ? i : sk.find(base + ".mesh");
     };
     int n = 0;
+    // C47 development aid: GD08_DEFORMLOG=1 lists the clip's channels.
+    if (SDL_getenv("GD08_DEFORMLOG")) {
+        std::string s;
+        for (const Bones::Channel& ch : b.channels()) s += " " + ch.name + (boneOf(ch.name) < 0 ? "(-)" : "");
+        SDL_Log("deform %s (%.2f, %.2f):%s", c.name().c_str(), double(weight), double(height), s.c_str());
+    }
     // PoseMeshes (RB 0x823630F0) [C]: positions, rotations, then scales.
     for (const Bones::Channel& ch : b.channels()) {
         const int i = boneOf(ch.name);

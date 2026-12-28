@@ -498,7 +498,7 @@ const std::map<std::string, Decoder>& charDecoders() {
              t.weightable = weightable(r);
              t.dest = r.str();
              t.scale = r.f();
-             if (v >= 3) r.strs(), r.b(), r.f(), r.f();
+             if (v >= 3) t.bones = r.strs(), t.flag = r.b(), t.f0 = r.f(), t.f1 = r.f();
          })},
         {"CharGuitarString", dec<CharGuitarString>(0, [](Rd& r, CharGuitarString& t) {
              t.header = r.header();

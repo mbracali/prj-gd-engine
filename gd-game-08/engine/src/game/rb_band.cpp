@@ -306,6 +306,16 @@ bool Band::assembleRb(const GameData& data, const SongInfo& song) {
             if (const char* df = SDL_getenv("GD08_DEFORM_FORCE")) std::sscanf(df, "%f,%f", &dw, &dh);
             if (log || SDL_getenv("GD08_STRETCH_LOG")) SDL_Log("band: %s deform weight %.2f height %.2f", it->first.c_str(), double(dw), double(dh));
             chr::applyDeform(*m->character, dw, dh);
+            // C47 development aid: GD08_DEFORMLOG=1 lists the CharIKScales.
+            if (SDL_getenv("GD08_DEFORMLOG"))
+                m->character->forEachObject([&](scene::Object& o) {
+                    if (const auto* k = o.as<scene::CharIKScale>()) {
+                        std::string b;
+                        for (const std::string& n : k->bones) b += " " + n;
+                        SDL_Log("ikscale %s: %s dest %s scale %.3f bones%s flag %d %.3f %.3f", it->first.c_str(), o.name.c_str(), k->dest.c_str(),
+                                double(k->scale), b.c_str(), int(k->flag), double(k->f0), double(k->f1));
+                    }
+                });
         }
         m->character->setXfm(slotXfm(*m));
         if (!it->second->rnd.environment.empty() && it->second->dir)
@@ -393,6 +403,13 @@ std::map<std::string, std::string> Band::rbOutfitMilos(const GameData& data, con
             continue;
         }
         add("char/" + gender + "/outfits/" + cat + "/gen/" + name + ".milo_xbox");
+    }
+    // C47 development aid: GD08_OUTFITLOG=1 lists the pieces and the milos.
+    if (SDL_getenv("GD08_OUTFITLOG")) {
+        std::string s;
+        for (const auto& [cat, name] : pieces) s += " " + cat + "=" + name;
+        SDL_Log("outfits %s %s:%s", gender.c_str(), instrument.c_str(), s.c_str());
+        for (const auto& [k, p] : outfits) SDL_Log("outfits   %s", p.c_str());
     }
     return outfits;
 }
@@ -498,6 +515,14 @@ void Band::rbSkin(const GameData& data, chr::Character& c, const DataNode* prefa
         if (mat && mat->name == "skin.mat") mat->color = {tone[0], tone[1], tone[2], mat->color[3]};
     });
     for (const auto& [own, proxy] : skinProxies) {
+        if (SDL_getenv("GD08_SKINLOG")) {
+            std::string ps;
+            if (own->header.hasProps)
+                for (const auto& kv : own->header.props.children)
+                    if (kv.children.size() > 1) ps += " " + kv.children[0].str + "=" + kv.children[1].str;
+            SDL_Log("skin %s: proxy %s props:%s (tone %.2f %.2f %.2f overlay %.2f %.2f %.2f)", c.name().c_str(), own->name.c_str(), ps.c_str(), double(tone[0]),
+                    double(tone[1]), double(tone[2]), double(overlay[0]), double(overlay[1]), double(overlay[2]));
+        }
         if (auto* m = proxy->find<scene::Mat>(prop(own->header, "mat"))) m->color = {tone[0], tone[1], tone[2], m->color[3]};
         for (const char* k : {"tattoo_overlay_mat", "tattoo_overlay_mat2", "tattoo_overlay_mat3"})
             if (auto* m = proxy->find<scene::Mat>(prop(own->header, k))) m->color = {overlay[0], overlay[1], overlay[2], m->color[3]};
@@ -524,6 +549,41 @@ void Band::rbSkin(const GameData& data, chr::Character& c, const DataNode* prefa
             if (tex && mat) mat->diffuseTex = tex->name;
         }
     }
+    // C47: an outfit's skin materials are placeholders for the character's
+    // own: the outfits' "<outfit>_resource" subdirs (and the bare-hands
+    // outfit "naked") carry torso_naked.mat / legs_skin.mat over 8x8
+    // dummy_torso / dummy_legs / dummy_hands.tex, the same names as the
+    // character's own materials, which sample the rendered skin
+    // (torso_naked.tex: the torso_skin TexRenderer) and the naked legs'
+    // textures [C data: the names, the 8x8 dummies]. Those materials take
+    // the character's own (its textures resolve from the character's
+    // directory, an ancestor of the outfit's), so the bare arms, hands and
+    // legs inside an outfit draw the skin with its tattoos, normal and
+    // specular maps. Before: a flat skin colour (the stand-in below).
+    // GD08_OUTFITSKIN_LEGACY=1: not taken.
+    static const bool outfitSkinLegacy = SDL_getenv("GD08_OUTFITSKIN_LEGACY") != nullptr;
+    if (!outfitSkinLegacy) {
+        const scene::Directory& top = c.dir();
+        auto dummy = [](const scene::Mat& m) {
+            const scene::Tex* t = m.dir ? m.dir->resolve<scene::Tex>(m.diffuseTex) : nullptr;
+            return m.diffuseTex.rfind("dummy_", 0) == 0 && (!t || t->width <= 8);
+        };
+        c.forEachObject([&](scene::Object& o) {
+            auto* mat = o.as<scene::Mat>();
+            if (!mat || !mat->dir || mat->dir == &top || proxies.count(mat->dir) || !dummy(*mat)) return;
+            const auto* own = top.get(mat->name) ? top.get(mat->name)->as<scene::Mat>() : nullptr;
+            if (!own || own == mat || dummy(*own)) return;
+            // Every texture the character's material names must resolve from the outfit's directory to the same object.
+            for (const std::string* n : {&own->diffuseTex, &own->normalMap, &own->specularMap})
+                if (!n->empty() && mat->dir->resolve(*n) != top.resolve(*n)) return;
+            const std::string name = mat->name;
+            scene::Directory* dir = mat->dir;
+            const scene::ObjectHeader header = mat->header;
+            static_cast<scene::Mat&>(*mat) = *own;
+            mat->name = name, mat->dir = dir, mat->header = header, mat->uid = scene::Object::nextUid();
+            if (SDL_getenv("GD08_SKINLOG")) SDL_Log("skin %s: %s/%s takes the character's (%s)", c.name().c_str(), dir->name.c_str(), name.c_str(), own->diffuseTex.c_str());
+        });
+    }
     // The placeholders nothing renders (wave 05's stand-in) [I].
     c.forEachObject([&](scene::Object& o) {
         auto* mat = o.as<scene::Mat>();
@@ -549,15 +609,28 @@ void Band::rbSkin(const GameData& data, chr::Character& c, const DataNode* prefa
         else if (mat->blend == 3) mat->color[3] = 0;
         else mat->color = {0.22f, 0.22f, 0.24f, mat->color[3]};
     });
+    // C47 development aid: GD08_MATLOG=<text> logs the character's materials whose name holds it.
+    if (const char* ml = SDL_getenv("GD08_MATLOG"))
+        c.forEachObject([&](scene::Object& o) {
+            const auto* mat = o.as<scene::Mat>();
+            if (!mat || mat->name.find(ml) == std::string::npos) return;
+            const scene::Tex* t = mat->dir ? mat->dir->resolve<scene::Tex>(mat->diffuseTex) : nullptr;
+            SDL_Log("mat %s/%s: tex %s (%dx%d fmt %d) colour %.2f %.2f %.2f %.2f blend %d cut %d twoColor %d mask '%s' colour2 %.2f %.2f %.2f norm '%s' spec '%s' env '%s' "
+                    "customDiffuse '%s' prelit %d useEnv %d",
+                    mat->dir ? mat->dir->name.c_str() : "-", mat->name.c_str(), mat->diffuseTex.c_str(), t ? t->width : 0, t ? t->height : 0,
+                    t ? int(t->bitmap.format) : -1, mat->color[0], mat->color[1], mat->color[2], mat->color[3], mat->blend, int(mat->alphaCut), int(mat->twoColor),
+                    mat->twoColorMask.c_str(), mat->color2[0], mat->color2[1], mat->color2[2], mat->normalMap.c_str(), mat->specularMap.c_str(),
+                    mat->environMap.c_str(), mat->customDiffuseMap.c_str(), int(mat->prelit), int(mat->useEnviron));
+        });
     if (SDL_getenv("GD08_SKINLOG"))
         c.forEachObject([&](scene::Object& o) {
             const auto* mat = o.as<scene::Mat>();
             if (!mat || !proxies.count(mat->dir)) return;
             const scene::Tex* t = mat->dir->resolve<scene::Tex>(mat->diffuseTex);
-            SDL_Log("skin %s/%s: tex %s (%s %dx%d) colour %.2f %.2f %.2f %.2f blend %d z %d useEnv %d prelit %d", mat->dir->name.c_str(),
+            SDL_Log("skin %s/%s: tex %s (%s %dx%d) colour %.2f %.2f %.2f %.2f blend %d z %d useEnv %d prelit %d cut %d/%d awrite %d", mat->dir->name.c_str(),
                     mat->name.c_str(), mat->diffuseTex.c_str(), t ? (t->bitmap.levels.empty() ? "placeholder" : "bitmap") : "missing",
                     t ? t->width : 0, t ? t->height : 0, mat->color[0], mat->color[1], mat->color[2], mat->color[3], mat->blend, mat->zMode,
-                    int(mat->useEnviron), int(mat->prelit));
+                    int(mat->useEnviron), int(mat->prelit), int(mat->alphaCut), mat->alphaThreshold, int(mat->alphaWrite));
         });
     ++c.skinSerial;
 }
@@ -1323,6 +1396,11 @@ struct Band::RbCheck {
     std::vector<float> micDist;
     std::string micDrawOnly;
     std::map<std::string, std::vector<float>> channelBound;  // per servo channel (0: not checked)
+    // C47: each driver's clip sets seen so far (a driver changes its set mid
+    // song: the singer's main.drv takes the camera-sing clips) and the
+    // per-channel maxima over them.
+    std::map<std::string, std::map<const void*, std::set<const void*>>> channelSets;
+    std::map<std::string, std::map<const void*, std::vector<float>>> channelMost;
     std::map<std::string, float> channelWorst;               // |value| / bound
     std::map<std::string, std::string> channelWorstName;
     std::map<std::string, int> channelFrames;                // frames with a channel past 1.01
@@ -1507,12 +1585,36 @@ void Band::rbCheckFrame() {
         // Channels against their clips' largest values.
         auto& ch = c.bones().channels();
         auto& bound = k.channelBound[m.slot];
-        if (bound.size() != ch.size()) {
+        // C47: a driver's new clip set widens its maxima (before: the sets of
+        // the first frame only, so a clip of a later set, the singer's
+        // stand_sing_cam_* in main.drv, read as past its clips: 1.149 x).
+        // GD08_CHANSETS_LEGACY=1: the first frame's sets only.
+        static const bool setsLegacy = SDL_getenv("GD08_CHANSETS_LEGACY") != nullptr;
+        bool newSet = false;
+        if (!setsLegacy && bound.size() == ch.size())
+            for (const auto& d : c.drivers())
+                if (d->clipSet()) {
+                    if (!k.channelSets[m.slot][d.get()].count(d->clipSet())) newSet = true;
+                    for (const auto& nd : d->chain())
+                        if (nd.clip && !k.channelSets[m.slot][d.get()].count(nd.clip)) newSet = true;
+                }
+        if (bound.size() != ch.size() || newSet) {
             bound.assign(ch.size(), 0.0f);
             for (const auto& d : c.drivers()) {
                 if (!d->clipSet()) continue;
-                std::vector<float> most(ch.size(), 0.0f);
-                for (const scene::CharClipSamples* clip : d->clipSet()->clips())
+                std::vector<float>& most = k.channelMost[m.slot][d.get()];
+                most.resize(ch.size(), 0.0f);
+                if (setsLegacy) std::fill(most.begin(), most.end(), 0.0f);
+                // The set's clips when the set is new, and any clip its chain
+                // plays from elsewhere (a clip of another set played on it).
+                std::vector<const scene::CharClipSamples*> fresh;
+                auto& seen = k.channelSets[m.slot][d.get()];
+                if (seen.insert(d->clipSet()).second || setsLegacy)
+                    for (const scene::CharClipSamples* clip : d->clipSet()->clips()) fresh.push_back(clip), seen.insert(clip);
+                if (!setsLegacy)
+                    for (const auto& nd : d->chain())
+                        if (nd.clip && seen.insert(nd.clip).second) fresh.push_back(nd.clip);
+                for (const scene::CharClipSamples* clip : fresh)
                     for (const scene::CharBonesSamples* set : {&clip->one, &clip->full})
                         for (size_t b = 0; b < set->bones.size(); ++b) {
                             const int i = c.bones().find(set->bones[b].name);
@@ -1550,6 +1652,18 @@ void Band::rbCheckFrame() {
             const float v = std::max({std::fabs(ch[i].v[0]), std::fabs(ch[i].v[1]), std::fabs(ch[i].v[2])});
             const float r = v / bound[i];
             if (r > k.channelWorst[m.slot]) k.channelWorst[m.slot] = r, k.channelWorstName[m.slot] = ch[i].name;
+            // C47 development aid: GD08_CHANLOG=1 names the drivers' chains on a channel past its clips.
+            static const bool clog = SDL_getenv("GD08_CHANLOG") != nullptr;
+            if (clog && r > 1.01f && !over) {
+                std::string s;
+                for (const auto& d : c.drivers()) {
+                    s += " | " + d->name() + " (apply " + std::to_string(d->apply) + ", w " + std::to_string(d->weight()) + "):";
+                    for (const auto& nd : d->chain())
+                        s += " " + (nd.clip ? nd.clip->name : std::string("-")) + "@" + std::to_string(nd.weight).substr(0, 4) + "/" + std::to_string(nd.blendWeight).substr(0, 4);
+                }
+                SDL_Log("chan: %.0f %s %s %.3f (%.2f %.2f %.2f) bound %.2f%s", ms, m.slot.c_str(), ch[i].name.c_str(), double(r), double(ch[i].v[0]),
+                        double(ch[i].v[1]), double(ch[i].v[2]), double(bound[i]), s.c_str());
+            }
             if (r > 1.01f) over = true;
         }
         if (over) ++k.channelFrames[m.slot];

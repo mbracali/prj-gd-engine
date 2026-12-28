@@ -10,6 +10,7 @@
 #include "char/char_driver.h"
 #include "char/char_objects.h"
 #include "char/character.h"
+#include "char/clip.h"
 #include "char/deform.h"
 #include "game/band.h"
 #include "render/band_view.h"
@@ -53,6 +54,11 @@ bool RbCharPreview::set(UiManager& ui, const Look& look) {
         return false;
     }
     Band::rbSkin(ui.data(), *ch_, nullptr, look.skin);
+    // C47: the outfit pieces' colours (their OutfitConfigs' palettes, the
+    // authored default indices), as the band's members (game/rb_band.cpp):
+    // before, the menus' rockers drew every piece untinted (the creator's
+    // two-colour guitar white, the jeans grey). GD08_PREVIEW_COLORS_LEGACY=1: not set.
+    if (!SDL_getenv("GD08_PREVIEW_COLORS_LEGACY")) Band::rbOutfitColors(ui.data(), *ch_, {});
     Band::rbPatches(ui.data(), *ch_, look.patches);
     chr::applyDeform(*ch_, look.weight, look.height);
     // GD08-132: in the shell RB's main driver takes the shell clips
@@ -73,9 +79,39 @@ bool RbCharPreview::set(UiManager& ui, const Look& look) {
         if (shell) {
             if (scene::CharClipGroup* g = shell->group("shell"); g && !g->clips.empty()) {
                 d->setClipSet(shell);
+                // C47 (GAP-060): the shell set's channels, bone_facing among
+                // them (the shell clips' place and turn on the character's
+                // spot, CharServoBone with the set's move_self), as the band's
+                // tempo sets (game/rb_band.cpp C30). Before: not listed, the
+                // rocker stood at the spot's origin unturned (the lobby's and
+                // the creator's ~80 px right of the original, turned less).
+                // GD08_SHELLFACING_LEGACY=1: not listed.
+                static const bool facingLegacy = SDL_getenv("GD08_SHELLFACING_LEGACY") != nullptr;
+                if (!facingLegacy) ch_->addSetChannels(d, shell);
+                // The shell clips stand on the spot: their bone_facing (the
+                // idles' -8.4 units, -7 deg) places and turns the rocker on it
+                // (CharServoBone without move_self: the facing on the pelvis),
+                // rather than moving the root by its deltas from where the
+                // clip starts (which dropped that offset) [I: the original's
+                // lobby / creator frames, round5/tour 07, 09].
+                if (!facingLegacy && !SDL_getenv("GD08_SHELLFACING_DELTA")) ch_->setMoveSelf(false);
+                if (SDL_getenv("GD08_SHOTLOG"))
+                    SDL_Log("char preview: shell set move_self %d, facing channels %s", int(shell->data().moveSelf), ch_->moveSelf() ? "delta" : "absolute");
                 scene::CharClipSamples* clip = look.attitude ? shell->nextMatching(*g, look.attitude) : nullptr;
                 if (!clip) clip = shell->next(*g);
                 if (clip) d->playClip(clip, 0);
+                if (clip && SDL_getenv("GD08_SHOTLOG")) {
+                    const scene::CharBonesSamples& fs = clip->full;
+                    for (float t : {0.0f, 0.5f, 1.0f}) {
+                        std::vector<float> v;
+                        chr::sampleSet(fs, t, v);
+                        for (size_t b = 0; b < fs.bones.size(); ++b)
+                            if (fs.bones[b].name.rfind("bone_facing", 0) == 0 || fs.bones[b].name.rfind("bone_pelvis.pos", 0) == 0)
+                                SDL_Log("char preview: %s t %.1f %s %.2f %.2f %.2f", clip->name.c_str(), double(t), fs.bones[b].name.c_str(),
+                                        double(v[size_t(fs.offset[b])]), double(fs.bones[b].name.find("rotz") != std::string::npos ? 0 : v[size_t(fs.offset[b]) + 1]),
+                                        double(fs.bones[b].name.find("rotz") != std::string::npos ? 0 : v[size_t(fs.offset[b]) + 2]));
+                    }
+                }
                 if (inst == "vocals") ch_->setDrawOnly("hands.grp", "mic.grp");
                 return true;
             }
@@ -112,7 +148,19 @@ int RbCharPreview::draw(UiManager& ui, gfx::UiView& v, const scene::Xfm& at, con
     r.pictureRect(vx, vy, vw, vh);
     r.materials().setFrame(v.camera(), environ.empty() ? v.environment() : v.environment(environ), vw, vh);
     view_->resetStats();
+    // C47: the character's textures as stored. The menus' cache upscales its
+    // textures for Sharper Text and Sprites (render/image_enhance.h:
+    // premultiplied, hard alpha edges tightened), which blacked out every
+    // texel of alpha 0: the heads' diffuse keep the skin overlay's mask in
+    // their alpha (head_head4: 0 outside the face), so the creator's
+    // rendered head skin came out speckled, its jaw and scalp black.
+    // GD08_PREVIEW_ENHANCE_LEGACY=1: the cache's setting.
+    gfx::SceneCache* cache = ui.sceneCache();
+    const bool enhancing = cache->enhancing();
+    static const bool enhanceLegacy = SDL_getenv("GD08_PREVIEW_ENHANCE_LEGACY") != nullptr;
+    if (!enhanceLegacy) cache->setEnhance(false);
     view_->drawCharacter(r.materials(), *ch_, v.camera(), false);
+    cache->setEnhance(enhancing);
     ui.keepDepthOnce();
     total_ += view_->meshesDrawn();
     last_ = this;

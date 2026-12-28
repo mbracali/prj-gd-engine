@@ -399,6 +399,95 @@ WalkDriver::WalkDriver(const std::string& scenario) : scenario_(scenario) {
             tags.push_back(tag);
             check(tags.back().c_str()), check("print_focus");
         }
+    } else if (scenario == "rb_creator_textures") {
+        // C47: Rock Band 2's character creator from a new save (TOUR > LOCAL
+        // TOUR > START A BAND > owner > join > [Create New] > MALE / FEMALE
+        // (GD08_CREATOR_FEMALE=1) > ROCKER MAKER), through every category
+        // (MODIFY FACE: face type, eye colour, hair, facial hair; MODIFY
+        // BODY: weight, height, skin colour), a shot and the preview's
+        // rendered skins at each item (run with GD08_TEXLOG=1 for the
+        // texture-miss inventory). The walk ends back on the maker.
+        auto shot = [&](const std::string& tag) {
+            check(("tshot:cr_" + tag).c_str());
+            check(("rb_skin_dump:" + tag).c_str());
+        };
+        auto browse = [&](const std::string& name, int items) {  // the focused button's list: Enter, `items` downs, Enter
+            key(SDLK_RETURN), wait(2500), check("print_focus"), shot(name + "_0");
+            for (int i = 1; i <= items; ++i) key(SDLK_DOWN), wait(2500), shot(name + "_" + std::to_string(i));
+            key(SDLK_RETURN), wait(1500);
+        };
+        at("splash_screen", 30000);
+        key(SDLK_RETURN);
+        at("main_screen");
+        wait(800);
+        key(SDLK_DOWN), check("focus_is tour.btn");
+        key(SDLK_RETURN);
+        at("main_tour_screen");
+        key(SDLK_RETURN);  // LOCAL TOUR
+        at("tour_band_sel_screen");
+        wait(1500);
+        key(SDLK_RETURN);  // (START A BAND)
+        at("tour_band_choose_owner_screen");
+        key(SDLK_RETURN);  // the profile
+        at("matchmaking_screen");
+        wait(1500);
+        key(SDLK_RETURN);  // join
+        wait(2000);
+        key(SDLK_RETURN);  // [Create New]
+        at("charcreator_gender_screen");
+        wait(2500);
+        shot("gender");
+        if (SDL_getenv("GD08_CREATOR_FEMALE")) key(SDLK_DOWN), wait(2500), shot("gender_female");
+        key(SDLK_RETURN);
+        at("charcreator_maker_screen");
+        wait(3000);
+        shot("maker");
+        // GD08_CREATOR_QUICK=1 (development): the gender and maker screens only.
+        if (SDL_getenv("GD08_CREATOR_QUICK")) return;
+        for (int i = 0; i < 3; ++i) key(SDLK_DOWN), wait(400);  // MODIFY FACE
+        key(SDLK_RETURN);
+        at("charcreator_face_screen");
+        wait(2500);
+        check("focus_is heads.btn");
+        browse("heads", 11);  // the 12 heads
+        key(SDLK_DOWN), wait(400);
+        check("focus_is eye_color.btn");
+        browse("eyes", 4);
+        key(SDLK_DOWN), wait(400);
+        check("focus_is hair.btn");
+        browse("hair", 8);
+        key(SDLK_DOWN), wait(400);
+        check("focus_is facehair.btn");
+        browse("facehair", 5);
+        key(SDLK_DOWN), wait(400);
+        key(SDLK_RETURN);  // RETURN
+        at("charcreator_maker_screen");
+        wait(1500);
+        key(SDLK_DOWN), wait(400);  // MODIFY BODY
+        key(SDLK_RETURN);
+        at("charcreator_body_screen");
+        wait(2500);
+        check("focus_is weight.btn");
+        key(SDLK_RETURN), wait(1000);  // the slider
+        for (int i = 0; i < 3; ++i) key(SDLK_RIGHT), wait(1200);
+        shot("weight_right");
+        for (int i = 0; i < 6; ++i) key(SDLK_LEFT), wait(1200);
+        shot("weight_left");
+        key(SDLK_RETURN), wait(1000);
+        key(SDLK_DOWN), wait(400);
+        check("focus_is height.btn");
+        key(SDLK_RETURN), wait(1000);
+        for (int i = 0; i < 3; ++i) key(SDLK_RIGHT), wait(1200);
+        shot("height_right");
+        key(SDLK_RETURN), wait(1000);
+        key(SDLK_DOWN), wait(400);
+        check("focus_is skin.btn");
+        browse("skin", 6);
+        key(SDLK_DOWN), wait(400);
+        key(SDLK_RETURN);  // RETURN
+        at("charcreator_maker_screen");
+        wait(2000);
+        shot("maker_after");
     } else if (scenario == "rb_tour_first_gig" || scenario == "rb_tour_first_gig_restart") {
         // C26: Rock Band 2's tour from a new save to the first gig and back,
         // with real keys (Enter / arrows / Escape), as the reference capture
@@ -6513,6 +6602,67 @@ void WalkDriver::runCheck(ui::UiManager& ui, const Step& s, double nowMs) {
     }
     // rb_skin_* (GD08-022 / GD08-084): the menu preview's head texture,
     // rendered from head_skin_proxy (render/char_skin.h), against the data.
+    // C47 rb_creator_textures: the creator preview's rendered skins (the
+    // TexRenderers' outputs) saved under GD08_WALK_SHOTS as skin_<tag>_<tex>.bmp,
+    // and the share of black texels in each (a skin left unrendered, or
+    // rendered from another head's layout, reads black); fails when a
+    // TexRenderer of the preview has no rendered output.
+    if (s.screen.rfind("rb_skin_dump:", 0) == 0) {
+        const std::string tag = s.screen.substr(13);
+        ui::RbCharPreview* p = ui::RbCharPreview::drawnLast();
+        chr::Character* ch = p ? p->character() : nullptr;
+        if (!ch) return fail(s.screen + ": no character preview drawn");
+        std::vector<std::string> outs;
+        ch->forEachObject([&](scene::Object& o) {
+            if (const auto* t = o.as<scene::TexRenderer>(); t && !o.as<scene::PatchRenderer>() && !t->drawName.empty() && ch->proxyDir(t->drawName))
+                outs.push_back(t->outputTexture);
+        });
+        std::string missing;
+        for (const std::string& out : outs) {
+            SDL_Surface* sf = p->readSkin(out);
+            if (!sf) {
+                missing += " " + out;
+                continue;
+            }
+            size_t black = 0;
+            for (int y = 0; y < sf->h; ++y)
+                for (int x = 0; x < sf->w; ++x) {
+                    const uint8_t* q = static_cast<uint8_t*>(sf->pixels) + y * sf->pitch + x * 4;
+                    if (q[0] < 12 && q[1] < 12 && q[2] < 12) ++black;
+                }
+            std::printf("  skin %s %s: %dx%d, black texels %.1f%%\n", tag.c_str(), out.c_str(), sf->w, sf->h, 100.0 * double(black) / double(sf->w * sf->h));
+            if (const char* dir = SDL_getenv("GD08_WALK_SHOTS")) SDL_SaveBMP(sf, (std::string(dir) + "/skin_" + tag + "_" + out + ".bmp").c_str());
+            SDL_DestroySurface(sf);
+        }
+        // GD08_SKINSRC=1 (development): the head proxy's skin.mat bitmap as stored, its colour and its alpha.
+        if (const char* dir = SDL_getenv("GD08_WALK_SHOTS"); dir && SDL_getenv("GD08_SKINSRC"))
+            if (const scene::Directory* proxy = ch->proxyDir("head_skin_proxy"))
+                if (const auto* mat = proxy->find<scene::Mat>("skin.mat"))
+                    if (const auto* t = mat->dir->resolve<scene::Tex>(mat->diffuseTex); t && !t->bitmap.empty()) {
+                        const scene::Bitmap& b = t->bitmap;
+                        gfx::TexFormat f = b.format == scene::Bitmap::Format::DXT1 ? gfx::TexFormat::BC1
+                                           : b.format == scene::Bitmap::Format::DXT5 ? gfx::TexFormat::BC3 : gfx::TexFormat::RGBA8;
+                        std::vector<uint8_t> rgba;
+                        if (gfx::decodeToRgba8(f, b.level(0), b.levels[0].size, b.width, b.height, rgba)) {
+                            SDL_Surface* c = SDL_CreateSurface(b.width, b.height, SDL_PIXELFORMAT_RGBA32);
+                            SDL_Surface* a = SDL_CreateSurface(b.width, b.height, SDL_PIXELFORMAT_RGBA32);
+                            for (int y = 0; y < b.height; ++y)
+                                for (int x = 0; x < b.width; ++x) {
+                                    const uint8_t* q = &rgba[(size_t(y) * size_t(b.width) + size_t(x)) * 4];
+                                    uint8_t* pc = static_cast<uint8_t*>(c->pixels) + y * c->pitch + x * 4;
+                                    uint8_t* pa = static_cast<uint8_t*>(a->pixels) + y * a->pitch + x * 4;
+                                    pc[0] = q[0], pc[1] = q[1], pc[2] = q[2], pc[3] = 255;
+                                    pa[0] = pa[1] = pa[2] = q[3], pa[3] = 255;
+                                }
+                            std::printf("  skin src %s %s: %dx%d format %d\n", tag.c_str(), t->name.c_str(), b.width, b.height, int(b.format));
+                            SDL_SaveBMP(c, (std::string(dir) + "/src_" + tag + "_rgb.bmp").c_str());
+                            SDL_SaveBMP(a, (std::string(dir) + "/src_" + tag + "_alpha.bmp").c_str());
+                            SDL_DestroySurface(c), SDL_DestroySurface(a);
+                        }
+                    }
+        if (!missing.empty()) return fail("not rendered:" + missing);
+        return pass();
+    }
     if (s.screen == "rb_skin_cheat_money") {
         ScriptObject* c = ui.interp().send("tour", "performer", {}).object;
         if (!c) return fail("no character");
