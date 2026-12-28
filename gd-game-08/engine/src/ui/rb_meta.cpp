@@ -2916,7 +2916,7 @@ std::string proxyEnviron(const gfx::UiView& v, const std::string& proxy) {
 // CameraDirector::evaluate over the panel's objects (targets, parents,
 // path); a target naming the character's slot is the previewed
 // character's bone (its subpart), else its place [I: RB's targets on a
-// shell character]. The shot's first frame, no blend from the last [I].
+// shell character]. The shot plays from its selection (C60), no blend from the last [I].
 class PanelShotCamera {
 public:
     void select(const std::string& shot) {
@@ -2959,8 +2959,23 @@ public:
         }
         if (!ch) headPlaced_ = nullptr;
         CameraDirector::Dof dof;
-        const gfx::Camera cam = CameraDirector::evaluate(scene, *cs, 0, &dof);
+        // C60: the shot plays from its selection at 30 frames a second
+        // (CamShot frames), so a moving shot moves: practice_space.milo's
+        // createband (the band-name panel) is four keyframes, looping: a
+        // 400-frame dolly past the drums, a cut, a 400-frame dolly past the
+        // couch [C data]; the original's band-name background drifts and
+        // alternates between the drums and the couch (xref/round5/tour
+        // m16_*, 16_after_start, 18_band_named, m19_*). Single-keyframe
+        // shots (creator, coop_enter, coop_hub) are unchanged.
+        // GD08_PANELSHOT_STILL_LEGACY=1: the first frame only (before).
+        static const bool stillLegacy = SDL_getenv("GD08_PANELSHOT_STILL_LEGACY") != nullptr;
+        const float frame = stillLegacy ? 0.0f : float(std::max(0.0, double(SDL_GetTicks()) - at_) * 0.03);
+        const gfx::Camera cam = CameraDirector::evaluate(scene, *cs, frame, &dof);
         view.setCameraOverride(cam);
+        // C39's panel depth of field (the shot's DOF, focal target or its
+        // first target, min blur): C57 dropped this call by accident, so
+        // Choose Gender / Rocker Maker / band name drew a sharp room (C60).
+        view.setPanelDof(dof.on, dof.focus, dof.blurDepth, dof.maxBlur, dof.minBlur);
         static const bool log = SDL_getenv("GD08_SHOTLOG") != nullptr;
         if (log) {
             static std::string last;
@@ -2971,9 +2986,9 @@ public:
                 for (const auto& k : cs->keyframes) {
                     std::string tg;
                     for (const auto& t : k.targets) tg += " " + t.object + (t.subpart.empty() ? "" : ":" + t.subpart);
-                    SDL_Log("select_cam %s: keyframe pos %.1f %.1f %.1f fwd %.2f %.2f %.2f fov %.3f so %.3f %.3f parent '%s' upr %d targets%s focal '%s' path '%s'", shot_.c_str(),
+                    SDL_Log("select_cam %s: keyframe dur %.0f blend %.0f ease %.2f pos %.1f %.1f %.1f fwd %.2f %.2f %.2f fov %.3f so %.3f %.3f parent '%s' upr %d targets%s focal '%s' path '%s' (looping %d loop_kf %d rate %d)", shot_.c_str(), double(k.duration), double(k.blend), double(k.blendEase),
                             double(k.xfm.pos[0]), double(k.xfm.pos[1]), double(k.xfm.pos[2]), double(k.xfm.rot[3]), double(k.xfm.rot[4]), double(k.xfm.rot[5]), double(k.fieldOfView),
-                            double(k.screenOffset[0]), double(k.screenOffset[1]), k.parent.object.c_str(), int(k.useParentRotation), tg.c_str(), k.focalTarget.object.c_str(), cs->path.c_str());
+                            double(k.screenOffset[0]), double(k.screenOffset[1]), k.parent.object.c_str(), int(k.useParentRotation), tg.c_str(), k.focalTarget.object.c_str(), cs->path.c_str(), int(cs->looping), cs->loopKeyframe, int(cs->anim.rate));
                     std::array<float, 3> tp{};
                     scene::Xfm tx;
                     if (!k.targets.empty() && scene.targetPoint(k.targets[0], tp)) SDL_Log("select_cam %s:   target point %.1f %.1f %.1f", shot_.c_str(), double(tp[0]), double(tp[1]), double(tp[2]));
@@ -4732,7 +4747,12 @@ public:
                 ui.callScript(&sl, "on_choose_char_create_new");
                 return r = Value::integer(1), true;
             }
-            if (ScriptObject* ch = in.findObject(sym)) {
+            ScriptObject* ch = in.findObject(sym);
+            if (sym == "prefab") {  // C60: the instrument's premade rocker
+                const int k = ui.host().controllerType(sl.playerNum());
+                ch = in.findObject(std::string("prefab_") + (k == 0 ? "drum" : k == 2 ? "vocals" : "guitar"));
+            }
+            if (ch) {
                 const Value cfg = in.send("game", "get_player_config", {Value::integer(sl.playerNum())});
                 if (cfg.object) in.send(cfg.object, "set_char", {Value::obj(ch)});
                 change(sl, "choose_char", "ready");
@@ -4865,21 +4885,35 @@ private:
         ui.callScript(&sl, "update_online_enabled", {Value::integer(0)});
         ui.callScript(&sl, "update_remote_status", {Value::integer(0), Value::symbol("")});
         // The character list: the profile's characters, then (Create New) [I: the order].
+        // C60: the mode's allow_create_char / show_prefab_chars (config
+        // modes.dta) [C data]: Band Quickplay (qp_coop_local) does not
+        // create characters (allow_create_char FALSE) and offers the
+        // premade rockers (show_prefab_chars TRUE, the default): a
+        // "prefab" row, the player's instrument's premade (prefab_<inst>)
+        // [I: the row's place and label]. The Tour lobby keeps (Create New).
         if (st == "choose_char" && !sl.scope().empty() && gMeta)
             if (ComponentObj* c = sl.panel().scopedComponent(sl.scope(), "char.lst")) {
                 if (!charList_) {
                     charList_ = std::make_unique<RbList>(name() + "_char_provider");
                     RbMeta* m = gMeta;
-                    charList_->build = [m] {
+                    UiManager* u = &ui;
+                    charList_->build = [m, u] {
                         std::vector<std::string> v;
                         for (RbCharObj* ch : m->chars) v.push_back(ch->name());
-                        v.push_back("create_new");
+                        static const bool legacy = SDL_getenv("GD08_LOBBYROWS_LEGACY") != nullptr;  // =1: (Create New) in every mode
+                        const Value create = gameCfgValue(*u, "allow_create_char"), prefab = gameCfgValue(*u, "show_prefab_chars");
+                        if (!legacy && !prefab.isUnhandled() && prefab.truthy()) v.push_back("prefab");
+                        if (legacy || create.isUnhandled() || create.truthy()) v.push_back("create_new");
                         return v;
                     };
                     charList_->texts = [m](const std::string& sym, gfx::UiView::ListRow& row) {
                         row.texts.erase("list.lbl"), row.texts.erase("name.lbl");
                         if (sym == "create_new") {
                             row.texts["option.lbl"] = m->localizeOr("char_provider_create_new");
+                            return;
+                        }
+                        if (sym == "prefab") {
+                            row.texts["option.lbl"] = m->localizeOr("char_provider_prefab");
                             return;
                         }
                         for (RbCharObj* ch : m->chars)

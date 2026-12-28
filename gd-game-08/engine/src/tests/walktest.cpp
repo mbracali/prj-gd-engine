@@ -1662,91 +1662,113 @@ WalkDriver::WalkDriver(const std::string& scenario) : scenario_(scenario) {
         at("tour_band_hub_screen", 30000);
         wait(1000);
         check("rb_band_reloaded");
-    } else if (scenario == "rb_band_lobby" || scenario == "rb_band_lobby_restarted") {
-        // GD08-082: RB's band lobby (matchmaking_band_screen) through its own
-        // scripts: four slots (COOP_SLOTS_ORDER guitar drum vocals guitar),
-        // each player's buttons to its slot (RB 0x8282EA48), session_mgr
-        // add_local_player / the leader (RB 0x82832788), each player's own
-        // character list (RB 0x82857660). The Band World Tour's (Band
-        // Quickplay gives everyone a premade one: modes.dta auto_choose_char):
-        // a new band, the guitarist (player 1) and the drummer (player 2)
-        // each make a character from the lobby (Create New, the creator,
-        // back to the lobby), the leader continues, both play the band's
-        // first gig in their own look; restarted, a new band again, each
-        // picks the saved one from the list. Expectations from the data in
-        // the checks.
+    } else if (scenario == "rb_band_lobby" || scenario == "rb_band_lobby_restarted" || scenario == "rb_band_lobby_qp") {
+        // GD08-082: the band lobby (Rock Band 2's matchmaking_screen) through
+        // its own scripts: four slots, each player's buttons to its slot,
+        // session_mgr add_local_player / the leader, each player's own
+        // character list. C60: Rock Band 2's ways in (ui/main/main.dta)
+        // [C data]: rb_band_lobby: TOUR > LOCAL TOUR > (START A BAND) > the
+        // band owner > the lobby (as rb_tour_first_gig); the guitarist
+        // (player 1) and the drummer (player 2) each make a character from
+        // the lobby (Create New, the creator, back to the lobby), the leader
+        // continues, band name > ACCEPT > the band hub; _restarted (the same
+        // save): a new band again, each picks the saved character from the
+        // list. rb_band_lobby_qp: QUICKPLAY > BAND (band_coop.btn) > LOCAL
+        // (local_bandcoop.btn, qp_coop_local) > the same lobby; both join
+        // and take the list's first row (the premade: Band Quickplay makes no characters). (RB1's MULTIPLAYER /
+        // main_multimode_screen is not in Rock Band 2's data.)
+        // Expectations from the data in the checks.
         const bool again = scenario == "rb_band_lobby_restarted";
+        const bool qp = scenario == "rb_band_lobby_qp";
         SDL_setenv_unsafe("GD08_INSTRUMENT", "guitar,drum", 1);
         endMs_ = 30000;
         at("splash_screen", 30000);
         press(kX);
         at("main_screen");
-        press(kDown), wait(200);
-        press(kX);  // MULTIPLAYER
-        at("main_multimode_screen");
-        press(kDown), wait(200);
-        press(kX);  // BAND WORLD TOUR
-        at("tour_band_sel_screen", 20000);
         wait(800);
-        if (again) press(kDown), wait(300);  // after the saved band: a new one
-        press(kX);  // a new band
-        at("matchmaking_band_screen", 30000);
+        check("split_keyboard");  // two local controllers (the keyboard's split layout): player 2 the drummer
+        if (qp) {
+            press(kX);  // QUICKPLAY (the focus)
+            at("main_quickplay_screen");
+            wait(600);
+            press(kDown), wait(300);
+            press(kX);  // BAND (band_coop.btn)
+            at("main_bandcoop_screen");
+            wait(600);
+            press(kX);  // LOCAL (local_bandcoop.btn, the focus)
+        } else {
+            press(kDown), wait(300);
+            press(kX);  // TOUR (tour.btn)
+            at("main_tour_screen");
+            press(kX);  // LOCAL TOUR
+            at("tour_band_sel_screen", 20000);
+            wait(1500);
+            if (again) press(kUp), wait(400);  // the saved band has the focus: up to (START A BAND)
+            press(kX);  // (START A BAND)
+            at("tour_band_choose_owner_screen");
+            press(kX);  // the profile
+        }
+        at("matchmaking_screen", 30000);
         wait(1500);
-        // The slots' states from the data (ui/gen/matchmaking_band.dta
-        // current_option): a slot whose instrument no free pad has is
-        // no_instrument (no microphone here; the second guitar slot once the
-        // only guitar joined).
-        check("rb_lobby_slots join,join,no_instrument,join");
+        check("tshot:lobby_enter");
+        // The slots' states (matchmaking.dta's options: join, choose_char,
+        // ready ...) [C data], slots guitar, drum, vocals, bass: a slot
+        // whose instrument no free controller has is no_instrument, and a
+        // guitar joins one slot (the original's lobby with one guitar: Join
+        // on the guitar slot, Connect Controller on the bass slot, round5
+        // tour 07_after_owner).
+        check("rb_lobby_slots join,join,no_instrument,no_instrument");
         for (int p = 0; p < 2; ++p) {
             auto slots = [p](const std::string& mine) {
-                return "rb_lobby_slots " + (p == 0 ? mine + ",join" : "ready_leader," + mine) + ",no_instrument,no_instrument";
+                return "rb_lobby_slots " + (p == 0 ? mine + ",join" : "ready," + mine) + ",no_instrument,no_instrument";
             };
             pressP(kX, p), wait(1200);  // the player joins its instrument's slot
-            check(slots("choose_character").c_str());
+            check(slots("choose_char").c_str());
             check(("rb_lobby_rows " + std::to_string(p)).c_str());
             if (again) {
-                pressP(kDown, p), wait(400);  // the saved character, after (Create New)
+                for (int i = 0; i < p; ++i) pressP(kDown, p), wait(400);  // the saved characters come first: player p takes row p
                 pressP(kX, p), wait(1500);
+            } else if (qp) {
+                pressP(kX, p), wait(1500);  // the list's first row
             } else {
-                pressP(kX, p), wait(1500);  // (Create New)
-                check(slots("choose_gender").c_str());
-                if (p == 1) pressP(kDown, p), wait(400);  // female.btn
+                for (int i = 0; i < p; ++i) pressP(kDown, p), wait(400);  // past the characters made before (the list's order)
+                pressP(kX, p);  // (Create New)
+                at("charcreator_gender_screen", 20000);
+                wait(1500);
+                if (p == 1) pressP(kDown, p), wait(400);  // FEMALE
                 pressP(kX, p);
                 at("charcreator_maker_screen", 20000);
-                wait(1500);
-                pressP(kX, p);  // NAME (the offered name is taken)
-                wait(800);
-                check("focus_to create.btn", 5000);
-                pressP(kX, p);  // CREATE
-                at("charcreator_confirm_screen", 10000);
-                wait(1500);
-                pressP(kUp, p), wait(400), pressP(kX, p);  // yes
-                at("matchmaking_band_screen", 30000);
-                wait(1500);
-            }
-            check(slots(p == 0 ? "ready_leader" : "ready_not_leader").c_str());
-        }
-        check("rb_lobby_chars");
-        check("rb_slots_drawn");  // car9: the slots' characters in the practice space
-        pressP(kX, 0);  // CONTINUE (the leader's continue.btn)
-        at("tour_band_create_screen", 30000);
-        if (!again) {
-            wait(1200);
-            press(kX);  // NAME (the offered name is taken)
-            wait(800);
-            for (int i = 0; i < 2; ++i) press(kDown), wait(200);
-            press(kX);  // ACCEPT
-            at("tour_band_hub_screen", 30000);
-            wait(1000);
-            press(kX);  // GIG GUIDE
-            for (int i = 0; i < 4; ++i) {  // the first-time hints (welcome, the event), each continued with X; the band's difficulty
                 wait(2500);
-                press(kX);
+                pressP(kX, p);  // NAME (the offered name is taken)
+                wait(2500);
+                for (int i = 0; i < 5; ++i) pressP(kDown, p), wait(400);  // CREATE
+                pressP(kX, p);
+                at("charcreator_confirm_screen", 10000);
+                wait(800);
+                pressP(kX, p);  // YES
+                at("matchmaking_screen", 30000);
+                wait(2000);
             }
-            at("game_screen", 60000);
-            wait(3000);
-            check("rb_lobby_stage");
-            check("restart_app");
+            check(slots("ready").c_str());
+        }
+        wait(1500);
+        check(qp ? "tshot:lobby_qp_ready" : again ? "tshot:lobby_again_ready" : "tshot:lobby_ready");
+        if (!qp) check("rb_lobby_chars");
+        check("rb_slots_drawn");  // car9: the slots' characters in the practice space
+        if (!qp) {
+            pressP(kX, 0);  // PRESS START (the leader)
+            at("tour_band_create_screen", 30000);
+            if (!again) {
+                wait(1200);
+                press(kX);  // NAME (the offered name is taken)
+                wait(2500);
+                for (int i = 0; i < 2; ++i) press(kDown), wait(400);
+                press(kX);  // ACCEPT
+                at("tour_hub_screen", 30000);
+                wait(1500);
+                check("tshot:lobby_hub");
+                check("restart_app");  // on as rb_band_lobby_restarted
+            }
         }
     } else if (scenario == "rb_tour_rules") {
         // GD08-085 / GD08-077: the Solo Tour's rules from RB's code, through
@@ -6330,7 +6352,7 @@ void WalkDriver::runCheck(ui::UiManager& ui, const Step& s, double nowMs) {
             const std::string want = s.screen.substr(15);
             std::string got;
             for (auto& sl : ui.playerSlots()) {
-                const Value st = ui.callScript(sl.get(), "current_option");
+                const Value st = sl->dispatch("current_option");  // C60: native (RB2 matchmaking_screen) or script
                 got += (got.empty() ? "" : ",") + (st.isUnhandled() ? std::string("?") : st.str());
             }
             static std::string lastLine;
@@ -6352,13 +6374,23 @@ void WalkDriver::runCheck(ui::UiManager& ui, const Step& s, double nowMs) {
             const int slot = in.send("gamecfg", "get_slot_num_from_player_num", {Value::integer(p)}).integerValue();
             const std::string inst = in.send("gamecfg", "get_instrument_from_controller", {Value::integer(p)}).str();
             std::vector<std::string> want;
-            if (ui::gameCfgValue(ui, "allow_create_char").truthy()) want.push_back("create_new");
-            if (ui::gameCfgValue(ui, "show_prefab_chars").truthy()) want.push_back("prefab");
+            // C60: Rock Band 2's lobby (matchmaking_screen; RB1's
+            // matchmaking_band_screen is not in its data): a character
+            // plays any instrument, so the list is every character, then
+            // (Create New) [I: the port's order, as the lobby's provider].
+            const bool rb2 = in.findObject("matchmaking_band_screen") == nullptr;
+            if (!rb2 && ui::gameCfgValue(ui, "allow_create_char").truthy()) want.push_back("create_new");
+            if (!rb2 && ui::gameCfgValue(ui, "show_prefab_chars").truthy()) want.push_back("prefab");
             if (auto* all = dynamic_cast<ui::ListProvider*>(in.findObject("char_data_provider"))) {
                 all->initData();
                 for (int i = 0; i < all->numData(); ++i)
-                    if (ScriptObject* c = in.findObject(all->symbol(i)); c && in.send(c, "get_instrument", {}).str() == inst) want.push_back(c->name());
+                    if (ScriptObject* c = in.findObject(all->symbol(i)); c && (rb2 || in.send(c, "get_instrument", {}).str() == inst)) want.push_back(c->name());
             }
+            // ... then the mode's premade row (show_prefab_chars: Band
+            // Quickplay; not the Tour) and (Create New) (allow_create_char:
+            // the Tour; not Band Quickplay) [C data: config modes.dta].
+            if (rb2 && ui::gameCfgValue(ui, "show_prefab_chars").truthy()) want.push_back("prefab");
+            if (rb2 && ui::gameCfgValue(ui, "allow_create_char").truthy()) want.push_back("create_new");
             std::vector<std::string> got;
             if (slot >= 0 && size_t(slot) < ui.playerSlots().size())
                 if (auto* l = ui.playerSlots()[size_t(slot)]->panel().scopedComponent(ui.playerSlots()[size_t(slot)]->scope(), "char.lst"))
@@ -7420,6 +7452,10 @@ void WalkDriver::runCheck(ui::UiManager& ui, const Step& s, double nowMs) {
             }
         }
         return fail("unknown check " + s.screen);
+    }
+    if (s.screen == "split_keyboard") {  // C60: players 1 and 2 each have a controller (Input's split keyboard)
+        ui.input().setSplitKeyboard(true);
+        return pass();
     }
     if (s.screen == "restart_app") {  // the game starts again in the same process (runApp): the walk goes on as <walk>_restarted
         ui.host().setEnhancedValue("restart_now", "1");
