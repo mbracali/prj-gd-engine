@@ -234,6 +234,10 @@ public:
 class CharIKMidi : public Object {
 public:
     std::string bone;             // ObjPtr<Trans> ("bone_fret.mesh")
+    // rev 5 (char IK spec 6.1): the weightable whose weight the blend sets
+    // (fret.ikmidi: fret_add.drv) and its ceiling (1.0).
+    std::string animBlendWeightable;
+    float animBlendMax = 1;
 };
 
 // CharHair v2 (0x8217FAF0).

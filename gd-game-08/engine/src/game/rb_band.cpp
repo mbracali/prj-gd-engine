@@ -1062,6 +1062,17 @@ void Band::rbEnter(Member& m) {
             c.rig().setSetter(w, "beats_per_weight", 0);
             c.rig().setWeight(w, 0);
         }
+        // C55 (char IK spec 6.1): {fret_add.drv play open}; the clip stays
+        // playing, fret.ikmidi only sets the driver's weight (the open-hand
+        // pulse over each move along the neck). GD08_IKMIDI_LEGACY=1: not played.
+        if (!SDL_getenv("GD08_IKMIDI_LEGACY"))
+            if (chr::ClipDriver* fa = c.driver("fret_add.drv"); fa && fa->clipSet()) {
+                scene::CharClipSamples* open = fa->clipSet()->clip("open");
+                if (!open)
+                    if (scene::CharClipGroup* g = fa->clipSet()->group("open"); g && !g->clips.empty()) open = fa->clipSet()->clip(g->clips.front());
+                if (open) fa->playClip(open, 0);
+                if (log) SDL_Log("band: %s fret_add.drv play open: %s", m.slot.c_str(), open ? "ok" : "no clip");
+            }
         // world_configure: as a bassist, zBassOffset.drv plays offset (the
         // guitar held as a bass) [C data].
         if (inst == "bass")

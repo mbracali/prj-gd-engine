@@ -180,12 +180,6 @@ M3 rotX(float a) {
     const float c = std::sin(a + kPi * 0.5f), s = std::sin(a);
     return {1, 0, 0, 0, c, s, 0, -s, c};
 }
-// Function_82161C70: an angle into (-pi, pi] [I: the range].
-float wrapAngle(float a) {
-    while (a > kPi) a -= 2 * kPi;
-    while (a <= -kPi) a += 2 * kPi;
-    return a;
-}
 // The twist of a rotation about its own x axis (0x82182738 / 0x82181980):
 // FUN_8226A528 makes the swing taking row 0 back onto x, Function_8226A5A0
 // turns row 1 by it, and the twist is atan2(z, y) of that (FUN_8239E050).
@@ -274,6 +268,15 @@ struct Rig::Impl {
         scene::Xfm last;           // +0x60: the bone's world after the last poll
         bool hasLast = false;
         float frac = 0, rate = 0;  // +0xa0 / +0xa4
+        // Revision 2 (char IK spec 6): the pending spot and its "changed"
+        // flag, the offset O (the bone's world = O x the current spot's) and
+        // its start O0, the open-hand weightable (fret_add.drv), its ceiling,
+        // its weight a and its ramp rate r (per beat).
+        int pending = -1;
+        bool changed = false, curIsBone = false;
+        scene::Xfm offset, offset0;
+        std::string blendWeightable;
+        float blendMax = 1, blendA = 0, blendRate = 0;
     };
     // CharUpperTwist (Poll 0x82182738).
     struct UpperTwist {
@@ -423,6 +426,7 @@ struct Rig::Impl {
         bool enabled = true;
     };
     std::vector<Pollable> pollables;  // sorted
+    double logBeat = 0;               // the poll's beat, for the development logs
     std::vector<std::string> driverNames;
 
     Impl(const scene::Directory& d, Skeleton& s) : sk(s), dir(d) {}
@@ -527,6 +531,7 @@ void Rig::Impl::build() {
             IkMidi k;
             k.name = o->name;
             k.bone = bone(m->bone);
+            k.blendWeightable = m->animBlendWeightable, k.blendMax = m->animBlendMax;
             midis.push_back(k);
             p.kind = kMidi, p.index = midis.size() - 1;
             // 0x82184200: changes the bone, changed by the current spot [I:
@@ -738,6 +743,59 @@ void Rig::Impl::build() {
         std::vector<size_t> sorted = slots;
         std::sort(sorted.begin(), sorted.end());
         for (size_t k = 0; k < sorted.size(); ++k) pollables[sorted[k]] = members[k];
+        // C55 (char IK spec 9) [C]: the group polls as one unit. What the
+        // sort put between its members goes before the group, unless it
+        // reads what a member (or such a pollable after it) changes: then
+        // after it (the vocalist's foreTwist_L.ik ran between mic.ikhand and
+        // left_hand_mic_stand.ikhand, reading the left hand before the stand
+        // IK moved it). GD08_POLLGROUP_LEGACY=1: the members swapped only.
+        static const bool groupLegacy = [] {
+            const char* e = SDL_getenv("GD08_POLLGROUP_LEGACY");
+            return e && *e && *e != '0';
+        }();
+        if (groupLegacy || sorted.size() < 2) continue;
+        auto ancestorOrSelf = [&](int a, int b) {
+            for (int i = b, d = 0; i >= 0 && d < 64; i = sk.parent(i), ++d)
+                if (i == a) return true;
+            return false;
+        };
+        auto dependsOn = [&](const Pollable& r, const Pollable& w) {
+            if (std::find(r.reads.begin(), r.reads.end(), w.name) != r.reads.end()) return true;
+            for (const auto& rn : r.reads) {
+                if (rn.empty()) continue;
+                const int rb = sk.find(rn);
+                if (w.writesAllBones && rb >= 0) return true;
+                for (const auto& wn : w.writes) {
+                    if (wn.empty()) continue;
+                    if (wn == rn) return true;
+                    const int wb = sk.find(wn);
+                    if (wb >= 0 && rb >= 0 && ancestorOrSelf(wb, rb)) return true;
+                }
+            }
+            return false;
+        };
+        const size_t first = sorted.front(), last = sorted.back();
+        std::vector<Pollable> before, block, afterGroup;
+        for (size_t i = first; i <= last; ++i) {
+            const Pollable& p = pollables[i];
+            if (std::binary_search(sorted.begin(), sorted.end(), i)) {
+                block.push_back(p);
+                continue;
+            }
+            bool dep = false;
+            for (const Pollable& q : members) dep = dep || dependsOn(p, q);
+            for (const Pollable& q : afterGroup) dep = dep || dependsOn(p, q);
+            (dep ? afterGroup : before).push_back(p);
+        }
+        size_t at = first;
+        for (auto* part : {&before, &block, &afterGroup})
+            for (Pollable& p : *part) pollables[at++] = std::move(p);
+    }
+    // C55 development aid: GD08_POLLORDER=1 lists the poll order (char IK spec 9).
+    if (SDL_getenv("GD08_POLLORDER")) {
+        std::string list;
+        for (const Pollable& p : pollables) list += " " + p.name;
+        SDL_Log("pollorder %s:%s", dir.name.c_str(), list.c_str());
     }
 }
 
@@ -820,6 +878,7 @@ void Rig::Impl::sort() {
 
 void Rig::Impl::poll(const RigContext& ctx) {
     bool driversDone = false;
+    logBeat = ctx.beat;
     for (Pollable& p : pollables) {
         if (!p.enabled) continue;
         switch (p.kind) {
@@ -883,7 +942,14 @@ void Rig::Impl::pollSetter(Setter& s, const RigContext& ctx) {
     // C41: before, the drummer's hand IK stayed at 1 while main.drv's idle
     // held the arms (left_hand.weight 0): the sticks pulled onto their pad
     // targets over the idle, the arms stretched up to 1.55 x.
-    const float goal = !s.cap.empty() && !Rig::legacyRev7 ? s.base * weightOf(s.cap) : s.base;
+    // C55 (char IK spec 7 step 3) [C]: the cap weightable caps the base,
+    // base = min(base, cap's weight). GD08_SETTERCAP_LEGACY=1: the product
+    // (C41's reading).
+    static const bool capProduct = [] {
+        const char* e = SDL_getenv("GD08_SETTERCAP_LEGACY");
+        return e && *e && *e != '0';
+    }();
+    const float goal = s.cap.empty() || Rig::legacyRev7 ? s.base : capProduct ? s.base * weightOf(s.cap) : std::min(s.base, weightOf(s.cap));
     if (goal == w.weight) return;
     if (s.beatsPerWeight > 0) {
         const float step = ctx.dBeats / s.beatsPerWeight;
@@ -1291,41 +1357,99 @@ void Rig::Impl::pollHandC43(IkHand& h) {
 
 // ---- CharIKMidi ------------------------------------------------------------
 
-// 0x82183700: a new spot; the start is the bone's last world transform in
-// the spot's parent's frame (so it rides along with the guitar), the blend
-// runs over `duration` beats (at once when <= 0).
+// GD08_IKMIDI_LEGACY=1: CharIKMidi before C55 (every new_spot restarted the
+// blend, no floor on the length, the start lerped / slerped in the spot's
+// parent's frame, fret_add.drv's weight untouched).
+static bool ikMidiLegacy() {
+    static const bool v = [] {
+        const char* e = SDL_getenv("GD08_IKMIDI_LEGACY");
+        return e && *e && *e != '0';
+    }();
+    return v;
+}
+
+// new_spot (char IK spec 6.2) [C]: a repeat of the pending spot does
+// nothing; else the spot is pending, the length L (beats) floored at 0.1,
+// the blend restarts (t 0, rate 1 / L) and so does the open-hand pulse
+// (a 0; its ramp anim_blend_max / L only when L > 0.2, else the previous).
 void Rig::Impl::newSpot(IkMidi& m, int spot, double duration) {
     if (spot < 0) return;
     if (SDL_getenv("GD08_SPOTLOG")) {
         const V3 p = sk.local(spot).pos;
-        SDL_Log("spot %s (%s): %s (%.2f %.2f %.2f) over %.2f beats", m.name.c_str(), dir.name.c_str(), sk.name(spot).c_str(), double(p[0]), double(p[1]), double(p[2]), duration);
+        SDL_Log("spot %s (%s): %s (%.2f %.2f %.2f) over %.2f beats%s", m.name.c_str(), dir.name.c_str(), sk.name(spot).c_str(), double(p[0]), double(p[1]), double(p[2]), duration,
+                !ikMidiLegacy() && spot == m.pending ? " (repeat, ignored)" : "");
     }
-    const int sp = sk.parent(spot);
-    const scene::Xfm parentWorld = sp >= 0 ? sk.world(sp) : sk.root();
-    if (m.spot < 0 && m.bone >= 0) m.last = sk.world(m.bone), m.hasLast = true;
-    m.rel = scene::compose(m.last, inverse(parentWorld));
-    m.spot = spot;
-    if (duration > 0) m.frac = 0, m.rate = float(1.0 / duration);
-    else m.frac = 1, m.rate = 0;
+    if (ikMidiLegacy()) {
+        const int sp = sk.parent(spot);
+        const scene::Xfm parentWorld = sp >= 0 ? sk.world(sp) : sk.root();
+        if (m.spot < 0 && m.bone >= 0) m.last = sk.world(m.bone), m.hasLast = true;
+        m.rel = scene::compose(m.last, inverse(parentWorld));
+        m.spot = spot;
+        if (duration > 0) m.frac = 0, m.rate = float(1.0 / duration);
+        else m.frac = 1, m.rate = 0;
+        return;
+    }
+    if (spot == m.pending) return;
+    m.changed = true;
+    m.pending = spot;
+    const double len = duration <= 0.1 ? 0.1 : duration;
+    m.frac = 0;
+    m.rate = float(1.0 / len);
+    m.blendA = 0;
+    if (len > 0.2) m.blendRate = float(m.blendMax / len);
 }
 
-// 0x82183410: frac += delta beats x rate; the bone's world = the start
-// (re-attached to the spot's parent) moved to the spot by
-// 0.5 - 0.5 cos(pi frac): position lerped, rotation slerped (0x8226A980).
+// One poll (char IK spec 6.3) [C]: on a new spot, the offset O0 = O x the
+// current spot's world x inverse(the new spot's world) (the bone's pose in
+// the new spot's frame; the first spot starts from the bone itself, O the
+// identity). Then t += delta beats x rate, w = 0.5 - 0.5 cos(pi t); the
+// open-hand weight a rises by delta x r while t < 0.5 and falls after it
+// (clamped to [0, anim_blend_max]), set on the weightable every poll; O's
+// position = O0's x (1 - w), its rotation nlerped from O0's to the
+// identity by w; the bone's world = O x the current spot's world.
 void Rig::Impl::pollMidi(IkMidi& m, const RigContext& ctx) {
     if (m.bone < 0) return;
-    if (m.spot >= 0) {
-        m.frac = std::clamp(m.frac + ctx.dBeats * m.rate, 0.0f, 1.0f);
-        const float e = 0.5f - 0.5f * std::sin(m.frac * kPi + kPi * 0.5f);
-        const int sp = sk.parent(m.spot);
-        const scene::Xfm start = scene::compose(m.rel, sp >= 0 ? sk.world(sp) : sk.root());
-        const scene::Xfm& spot = sk.world(m.spot);
-        scene::Xfm x;
-        x.pos = lerp(start.pos, spot.pos, e);
-        x.rot = quatToM(slerp(mToQuat(start.rot), mToQuat(spot.rot), e));
-        sk.setWorld(m.bone, x);
-        keepSpotInReach(m);
+    if (ikMidiLegacy()) {
+        if (m.spot >= 0) {
+            m.frac = std::clamp(m.frac + ctx.dBeats * m.rate, 0.0f, 1.0f);
+            const float e = 0.5f - 0.5f * std::sin(m.frac * kPi + kPi * 0.5f);
+            const int sp = sk.parent(m.spot);
+            const scene::Xfm start = scene::compose(m.rel, sp >= 0 ? sk.world(sp) : sk.root());
+            const scene::Xfm& spot = sk.world(m.spot);
+            scene::Xfm x;
+            x.pos = lerp(start.pos, spot.pos, e);
+            x.rot = quatToM(slerp(mToQuat(start.rot), mToQuat(spot.rot), e));
+            sk.setWorld(m.bone, x);
+            keepSpotInReach(m);
+        }
+        m.last = sk.world(m.bone);
+        m.hasLast = true;
+        return;
     }
+    if (m.changed) {
+        m.changed = false;
+        if (m.spot < 0) m.spot = m.bone, m.offset = scene::Xfm{};
+        m.offset0 = scene::compose(scene::compose(m.offset, sk.world(m.spot)), inverse(sk.world(m.pending)));
+        m.spot = m.pending;
+    }
+    if (m.spot < 0) return;
+    m.frac = std::clamp(m.frac + ctx.dBeats * m.rate, 0.0f, 1.0f);
+    const float w = 0.5f - 0.5f * std::sin(kPi * m.frac + kPi * 0.5f);
+    if (m.blendRate > 0 && !m.blendWeightable.empty()) {
+        m.blendA += m.frac < 0.5f ? ctx.dBeats * m.blendRate : -ctx.dBeats * m.blendRate;
+        m.blendA = std::clamp(m.blendA, 0.0f, m.blendMax);
+        weights[m.blendWeightable].weight = m.blendA;
+    }
+    m.offset.pos = mul(m.offset0.pos, 1 - w);
+    const Q4 q0 = mToQuat(m.offset0.rot);
+    const float sw = q0[3] < 0 ? -w : w;
+    Q4 q{q0[0] * (1 - w), q0[1] * (1 - w), q0[2] * (1 - w), q0[3] * (1 - w) + sw};
+    const float n = std::sqrt(q[0] * q[0] + q[1] * q[1] + q[2] * q[2] + q[3] * q[3]);
+    if (n > 0)
+        for (float& c : q) c /= n;
+    m.offset.rot = quatToM(q);
+    sk.setWorld(m.bone, scene::compose(m.offset, sk.world(m.spot)));
+    keepSpotInReach(m);
     m.last = sk.world(m.bone);
     m.hasLast = true;
 }
@@ -1343,6 +1467,14 @@ void Rig::Impl::pollMidi(IkMidi& m, const RigContext& ctx) {
 // need more than kSpotReach of its arm, the target slides down the neck (the
 // spot's parent's -z, toward the body) just far enough; in reach nothing
 // changes. GD08_SPOTREACH_LEGACY=1: the spot as the chart says.
+// C55: the char IK spec (rev 2, 6.5 / 10.2) says the original's CharIKMidi
+// has no reach logic and that this never triggers once the clip flags turn
+// the hand IK off in duo_d_02. That holds for the male clip (0xe037ff73:
+// kLeftArm | kRightArm) but the female guitarist's (char/female/anim/guitar/
+// dircut/gen/cam_duo_d_02, 0xe037ff72) has kRightArm only [C data]: her
+// fret IK stays at weight 1 there, and without this the fret hand leaves
+// its forearm (1.24 x, ~110 s). Kept on until the original's female pose
+// there is known; GD08_SPOTREACH_LEGACY=1 turns it off.
 void Rig::Impl::keepSpotInReach(IkMidi& m) {
     static const bool legacy = [] {
         const char* e = SDL_getenv("GD08_SPOTREACH_LEGACY");
@@ -1422,7 +1554,15 @@ void Rig::Impl::pollFore(ForeTwist& f) {
     const int forearm = sk.parent(f.hand), twist1 = sk.parent(f.twist2);
     if (forearm < 0 || twist1 < 0) return;
     const scene::Xfm& hand = sk.local(f.hand);
-    const float t = wrapAngle(f.offset * kDeg + twistAboutX(hand.rot)) * 0.333333f;
+    // char IK spec 8.2: phi = wrap(theta + offset) into [-pi, pi) (fmod).
+    float phi = std::fmod(twistAboutX(hand.rot) + f.offset * kDeg + kPi, 2 * kPi);
+    if (phi < 0) phi += 2 * kPi;
+    const float t = (phi - kPi) * 0.333333f;
+    // C55 development aid: GD08_TWISTLOG=1 logs fore twists over 60 deg
+    // (a = phi / 3; spec 8.4: phi near +-180 is the original's wrap too).
+    if (static const bool twLog = SDL_getenv("GD08_TWISTLOG") != nullptr; twLog && std::fabs(t) > 60 * kDeg)
+        SDL_Log("twist %s %s beat %.2f: theta %.1f phi %.1f a %.1f", dir.name.c_str(), f.name.c_str(), logBeat, double(twistAboutX(hand.rot) / kDeg),
+                double((phi - kPi) / kDeg), double(t / kDeg));
     scene::Xfm b = sk.local(f.twist2);
     b.rot = rotX(t);
     // Rock Band (Poll RB 0x8233DE58) [C]: twist2's x = the hand's x x
@@ -2013,6 +2153,20 @@ void Rig::deformAfter() {
     // GD08_IKHAND_LEGACY=1: the lengths at the hand's first poll instead.
     if (!legacyIkHand)
         for (auto& h : impl_->hands) h.lengthsDirty = true, impl_->lengths(h);
+    // char IK spec 8.3 [C]: each CharForeTwist's bias = twist2's local x /
+    // the hand's local x from the deformed pose (the disc's 0.38 is never
+    // used once a deform ran). GD08_FOREBIAS_LEGACY=1: the disc value.
+    static const bool biasLegacy = [] {
+        const char* e = SDL_getenv("GD08_FOREBIAS_LEGACY");
+        return e && *e && *e != '0';
+    }();
+    if (!biasLegacy)
+        for (auto& f : impl_->fores)
+            if (f.hand >= 0 && f.twist2 >= 0) {
+                const float hx = impl_->sk.local(f.hand).pos[0];
+                if (hx != 0) f.lengthScale = impl_->sk.local(f.twist2).pos[0] / hx;
+                if (SDL_getenv("GD08_DEFORMLOG")) SDL_Log("foretwist %s: bias %.4f", f.name.c_str(), double(f.lengthScale));
+            }
 }
 
 void Rig::poll(const RigContext& ctx) { impl_->poll(ctx); }

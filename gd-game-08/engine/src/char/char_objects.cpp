@@ -257,6 +257,9 @@ void charClip(Rd& r, CharClipSamples& k) {
     k.endFrame = r.f();
     k.framesPerSec = r.f();
     k.flags = r.u32();
+    // C55 development aid: GD08_CLIPFLAGS=<substring> logs matching clips' flags.
+    if (const char* cf = SDL_getenv("GD08_CLIPFLAGS"); cf && k.name.find(cf) != std::string::npos)
+        SDL_Log("clipflags %s: 0x%08x", k.name.c_str(), unsigned(k.flags));
     k.playFlags = r.u32();
     k.blendWidth = r.f();
     k.range = r.f();
@@ -386,11 +389,12 @@ const std::map<std::string, Decoder>& charDecoders() {
              if (v >= 8) h.alwaysIkElbow = r.b(), h.constrainWrist = r.b(), h.wristRadians = r.f();
          })},
         // CharIKMidi::Load 0x82184950 (rev 4).
-        // RB2 rev 5: + a driver (fret_add.drv) and a float (1) [C data: 2 records].
+        // RB2 rev 5: + anim_blend_weightable (fret_add.drv) and anim_blend_max
+        // (1.0) (char IK spec 6.1).
         {"CharIKMidi", dec2<CharIKMidi>(4, 5, [](Rd& r, CharIKMidi& k, uint32_t v) {
              k.header = r.header();
              k.bone = r.str();
-             if (v >= 5) r.str(), r.f();
+             if (v >= 5) k.animBlendWeightable = r.str(), k.animBlendMax = r.f();
          })},
         // CharHair::Load 0x8217FAF0 (rev 2).
         // CharHair::Load RB 0x8233BF30 (rev 9) [C]: eight parameters

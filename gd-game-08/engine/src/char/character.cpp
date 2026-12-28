@@ -2,6 +2,8 @@
 // Guitar Dream Engine, https://github.com/mbracali/prj-gd-engine. See LICENSE and LICENSE-ADDITIONAL-TERMS.md.
 #include "char/character.h"
 
+#include <map>
+
 #include <SDL3/SDL.h>
 
 #include <algorithm>
@@ -851,6 +853,20 @@ void Character::poll(RigContext ctx) {
         return d ? d->flagWeight(flags) : 0.0f;
     };
     rig_->poll(ctx);
+    // C55 development aid: GD08_HANDWLOG=1 logs the hand IK weights
+    // (left_hand.weight / right_hand.weight) against main.drv's kLeftArm /
+    // kRightArm flag weight and its blend stack, every 15th poll.
+    if (static const bool handwLog = SDL_getenv("GD08_HANDWLOG") != nullptr; handwLog) {
+        static std::map<const void*, int> tick;
+        ClipDriver* m = driver("main.drv");
+        if (m && ++tick[this] % 15 == 0) {
+            std::string stack;
+            for (const auto& n : m->chain())
+                if (n.clip) stack += " " + n.clip->name + "(" + std::to_string(n.weight).substr(0, 4) + "," + [&] { char b[16]; SDL_snprintf(b, sizeof b, "%x", n.clip->flags); return std::string(b); }() + ")";
+            SDL_Log("handw %s beat %.2f: L %.3f R %.3f flagL %.3f flagR %.3f fret_add %.3f |%s", name_.c_str(), beat, double(rig_->weightOf("left_hand.weight")),
+                    double(rig_->weightOf("right_hand.weight")), double(m->flagWeight(1)), double(m->flagWeight(2)), double(rig_->weightOf("fret_add.drv")), stack.c_str());
+        }
+    }
 }
 
 // CHAR_COMMON sync_objects' {char_mesh_hide $this} (RB 0x8235BB58 ->
