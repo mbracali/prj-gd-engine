@@ -161,6 +161,7 @@ std::vector<const scene::Object*> drawList(const std::vector<const scene::Direct
 }  // namespace
 
 VenueView::VenueView(World& world, gfx::SceneCache& cache) : world_(world), cache_(cache) {
+    cache.markVenue();
     particleRenderer_ = std::make_unique<gfx::ParticleRenderer>(cache.device());
     dynamic_ = std::make_unique<gfx::DynamicMesh>(cache.device());
     maskMesh_ = std::make_unique<gfx::DynamicMesh>(cache.device());

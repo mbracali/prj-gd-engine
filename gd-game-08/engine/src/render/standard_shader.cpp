@@ -201,8 +201,11 @@ vec3 gdSpotMask(vec3 pos, mat4 xfm, sampler2D spot, sampler2D spotShadow) {
 
 // RB2's projected light (C39, GAP-008, render/scene_gpu.cpp lightEnv): the
 // projected texture times the light's colour, unshaded [I].
+// A floor spot (uLightVec[i].w = 1, C50) is shaded by N.dir, dir the
+// direction towards the light (docs/spec/gd08_render_misc.md C.1).
 void gdSpotLight(int i, vec3 mask, vec3 n, vec3 v, vec4 specFactor, inout vec3 diff, inout vec3 spec) {
-    diff += uLightColor[i].rgb * mask;
+    float nl = uLightVec[i].w > 0.5 ? clamp(dot(n, uLightVec[i].xyz), 0.0, 1.0) : 1.0;
+    diff += uLightColor[i].rgb * mask * nl;
 }
 
 void gdProjectedLights(vec3 pos, vec3 n, vec3 v, vec4 specFactor, inout vec3 diff, inout vec3 spec) {
@@ -412,6 +415,9 @@ void main() {
 #endif
 #endif
     lit += vColor;
+#if GD_DBG_POS >= 5
+    vec4 dbgLit = lit;
+#endif
 #if GD_TWO_COLOR
     // RB2's two-colour material (GAP-026): the material colour (uDiffuse is
     // white) chosen per pixel by the mask [I].
@@ -464,6 +470,26 @@ void main() {
 #if GD_HDR
     color.rgb *= 0.25;
 #endif
+#if GD_DBG_POS == 1 && GD_LIGHTS > 0
+    color = vec4((vWorld.x + 512.0) / 1024.0, (vWorld.y + 1024.0) / 2048.0, vWorld.z / 512.0, 1.0);
+#if GD_HDR
+    color.rgb *= 0.25;
+#endif
+#elif GD_DBG_POS == 2 && GD_LIGHTS > 0
+    color = vec4(lit.rgb * 0.25, 1.0);
+#elif GD_DBG_POS == 5 && GD_LIGHTS > 0 && GD_DIFFUSE_MAP
+    color = vec4(texture(sDiffuse, uv).rgb, 1.0);
+#elif GD_DBG_POS == 6 && GD_LIGHTS > 0 && GD_DIFFUSE_MAP
+    color = vec4(textureLod(sDiffuse, uv, 0.0).rgb, 1.0);
+#elif GD_DBG_POS == 8 && GD_LIGHTS > 0 && GD_DIFFUSE_MAP
+    color = vec4(textureLod(sDiffuse, uv, 4.0).rgb, 1.0);
+#elif GD_DBG_POS == 7 && GD_LIGHTS > 0
+    color = vec4(fract(uv), 0.0, 1.0);
+#elif GD_DBG_POS == 3 && GD_LIGHTS > 0 && GD_NEEDS_VIEW
+    color = vec4(normalize(n) * 0.5 + 0.5, 1.0);
+#elif GD_DBG_POS == 4 && GD_LIGHTS > 0 && GD_NEEDS_VIEW
+    color = vec4(normalize(vNormal) * 0.5 + 0.5, 1.0);
+#endif
     fragColor = color;
 }
 )";
@@ -506,6 +532,10 @@ ProgramDesc StandardShaders::describe(uint32_t key) {
     def("GD_REGULAR", std::max(0, lights(key) - projLights(key)));
     def("GD_USE_ENVIRON", (key & UseEnviron) != 0);
     def("GD_TWO_COLOR", (key & TwoColor) != 0);
+    // Development aid (C50): GD08_DBG_POS=1 writes the world position
+    // ((x + 512) / 1024, (y + 1024) / 2048, z / 512), =2 the lit sum / 4.
+    static const int dbgPos = SDL_getenv("GD08_DBG_POS") ? std::atoi(SDL_getenv("GD08_DBG_POS")) : 0;
+    def("GD_DBG_POS", dbgPos);
     // Development aid: GD08_SHADER_FAIL=<hex bits> breaks every variant
     // that has all those bits, to watch the fallback at work.
     if (const char* fail = SDL_getenv("GD08_SHADER_FAIL"); fail && key != 0) {

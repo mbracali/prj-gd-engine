@@ -841,12 +841,18 @@ LightEnv SceneCache::lightEnv(const scene::Environ& e, const ScenePose* pose) {
             if (!tex) continue;
             TextureId id = pose ? pose->texTarget(tex) : TextureId{};
             const bool target = id.id != 0;
-            // Venue floor spots (floor_spot_*.lit, a gobo file: small_club_01,
-            // the practice room's room.env) wash whole walls under this model
-            // and no capture of the same venue checks them yet: off unless
-            // GD08_PROJ_FLOORSPOTS=1 [I].
-            static const bool floorSpots = SDL_getenv("GD08_PROJ_FLOORSPOTS") != nullptr;
+            // Floor spots (floor_spot_*.lit, Light.lit: a file texture). C50:
+            // on in the practice space (docs/spec/gd08_render_misc.md C.4.4:
+            // its lobby floor, speaker and road case now within 1-4 of the
+            // original, 20 below without); a venue's (small_club_01's
+            // floor_spot_guitar) stay off unless GD08_PROJ_FLOORSPOTS=1 [I:
+            // not checked against a venue capture]. GD08_PROJ_FLOORSPOTS=0:
+            // none (before C50).
+            static const char* fsEnv = SDL_getenv("GD08_PROJ_FLOORSPOTS");
+            const bool floorSpots = fsEnv ? std::atoi(fsEnv) != 0 : !venue_;
             if (!target && floorSpots && (!tex->bitmap.empty() || !tex->file.empty())) id = texture(tex);
+            // GD08_PROJ_ONLY=<substring>: only the floor spots so named (debug).
+            if (static const char* only = SDL_getenv("GD08_PROJ_ONLY"); only && !target && name.find(only) == std::string::npos) continue;
             if (!id.id) continue;
             const float k = l->range > 0 ? (l->botRadius - l->topRadius) / l->range : 0.0f;
             if (l->topRadius <= 0 && k <= 0) continue;
@@ -866,11 +872,26 @@ LightEnv SceneCache::lightEnv(const scene::Environ& e, const ScenePose* pose) {
             proj.at(3, 0) = 0, proj.at(3, 1) = 0, proj.at(3, 2) = 0, proj.at(3, 3) = 1;
             const int slot = env.projectedCount++;
             env.spotXfm[slot] = proj * toLocal;
+            // C50: the projected texture itself (it was computed and dropped,
+            // so every cone sampled the empty slot) for the floor spots; the
+            // main menu's projector (a render target, C39 matched its frame
+            // mean without it: with projection.tex bound the menu is 8-11
+            // darker than the original, 13.1 vs 8.8 mean abs difference)
+            // keeps the empty slot unless GD08_PROJ_TARGETTEX=1 [I].
+            // GD08_PROJ_NOTEX=1: no texture for any (before C50).
+            static const bool noTex = SDL_getenv("GD08_PROJ_NOTEX") != nullptr;
+            static const bool targetTex = SDL_getenv("GD08_PROJ_TARGETTEX") != nullptr;
+            if (!noTex && (!target || targetTex)) env.spot[slot] = id;
             Light& g = env.lights[env.lightCount++];
             g.color = color;
             g.range = 0;
             g.directional = true;
             g.vec = normalize(Vec3{-w.rot[3], -w.rot[4], -w.rot[5]});
+            // C50: a floor spot (a file texture, not a render target) adds
+            // colour x N.dir x texture (docs/spec/gd08_render_misc.md C.1,
+            // the lobby trace: dir (0, 0, 1) for the downward spots); flag in
+            // the light's w (lightVec.w, unused by a directional light).
+            g.falloffStart = target ? 0.0f : 1.0f;
         }
     // GH2 picks one light kind per environment. RB mixes them: with point
     // lights present the environment is a point one, its directional lights

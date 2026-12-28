@@ -184,10 +184,15 @@ public:
     // made while a song plays: each is a stall on the frame that first
     // draws it; App::warmWorld makes the world's during the load).
     int uploads() const { return uploads_; }
+    // C50: a venue's cache (VenueView). The practice space's projected floor
+    // spots light the UI caches' rooms by default; a venue's stay off
+    // (no venue capture checks them yet) unless GD08_PROJ_FLOORSPOTS=1.
+    void markVenue() { venue_ = true; }
 
 private:
     RenderDevice& device_;
     int uploads_ = 0;
+    bool venue_ = false;
     // Whether `o` is a new object at an address seen before: the milo that held
     // the old one was freed, and its geometry or texture must not be drawn for it.
     bool stale(const scene::Object* o);

@@ -1564,6 +1564,65 @@ void UiView::drawObject(MaterialRenderer& r, const scene::Object& o, int depth) 
     if (o.as<scene::ParticleSys>()) return drawParticles(r, o);
     if (const auto* m = o.as<scene::Mesh>()) {
         if (!cache_.mesh(m)) return;
+        // GD08_HIDEMESH=<substring>: meshes so named not drawn (C50 debug).
+        if (static const char* hideMesh = SDL_getenv("GD08_HIDEMESH"); hideMesh && m->name.find(hideMesh) != std::string::npos) return;
+        // GD08_MESHGEO=<name>: that mesh's vertices against its lights, once (C50 debug).
+        if (static const char* geo = SDL_getenv("GD08_MESHGEO"); geo && m->name == geo) {
+            static bool done = false;
+            if (!done) {
+                done = true;
+                const LightEnv& le = r.lightEnv();
+                const scene::Xfm w = pose_.world(m);
+                float lo[3] = {1e9f, 1e9f, 1e9f}, hi[3] = {-1e9f, -1e9f, -1e9f};
+                for (const auto& v : m->verts)
+                    for (int k = 0; k < 3; ++k) {
+                        const float p = w.pos[size_t(k)] + w.rot[size_t(0 * 3 + k)] * v.pos[0] + w.rot[size_t(1 * 3 + k)] * v.pos[1] + w.rot[size_t(2 * 3 + k)] * v.pos[2];
+                        lo[k] = std::min(lo[k], p), hi[k] = std::max(hi[k], p);
+                    }
+                if (const scene::Mat* gm = findMat(*m, m->mat))
+                    SDL_Log("meshgeo %s: mat %s wrap %d ppl %d tex '%s' normal '%s' texgen %d blend %d prelit %d", m->name.c_str(), gm->name.c_str(), gm->texWrap, int(gm->perPixelLit),
+                            gm->diffuseTex.c_str(), gm->normalMap.c_str(), gm->texGen, gm->blend, int(gm->prelit)),
+                    SDL_Log("meshgeo %s: texXfm rot %.3f %.3f %.3f / %.3f %.3f %.3f / %.3f %.3f %.3f pos %.3f %.3f %.3f", m->name.c_str(), double(gm->texXfm.rot[0]), double(gm->texXfm.rot[1]),
+                            double(gm->texXfm.rot[2]), double(gm->texXfm.rot[3]), double(gm->texXfm.rot[4]), double(gm->texXfm.rot[5]), double(gm->texXfm.rot[6]), double(gm->texXfm.rot[7]),
+                            double(gm->texXfm.rot[8]), double(gm->texXfm.pos[0]), double(gm->texXfm.pos[1]), double(gm->texXfm.pos[2]));
+                SDL_Log("meshgeo %s: %zu verts, bbox %.1f %.1f %.1f .. %.1f %.1f %.1f", m->name.c_str(), m->verts.size(), double(lo[0]), double(lo[1]), double(lo[2]), double(hi[0]), double(hi[1]), double(hi[2]));
+                for (int i = 0; i < le.lightCount; ++i) {
+                    const Light& L = le.lights[i];
+                    if (L.directional) continue;
+                    int inRange = 0, facing = 0, back = 0;
+                    float best = 0;
+                    for (const auto& v : m->verts) {
+                        float p[3], n[3];
+                        for (int k = 0; k < 3; ++k) {
+                            p[k] = w.pos[size_t(k)] + w.rot[size_t(0 * 3 + k)] * v.pos[0] + w.rot[size_t(1 * 3 + k)] * v.pos[1] + w.rot[size_t(2 * 3 + k)] * v.pos[2];
+                            n[k] = w.rot[size_t(0 * 3 + k)] * v.normal[0] + w.rot[size_t(1 * 3 + k)] * v.normal[1] + w.rot[size_t(2 * 3 + k)] * v.normal[2];
+                        }
+                        const float d[3] = {L.vec.x - p[0], L.vec.y - p[1], L.vec.z - p[2]};
+                        const float len = std::sqrt(d[0] * d[0] + d[1] * d[1] + d[2] * d[2]);
+                        const float nl = (n[0] * d[0] + n[1] * d[1] + n[2] * d[2]) / std::max(len, 1e-4f) / std::max(1e-4f, std::sqrt(n[0] * n[0] + n[1] * n[1] + n[2] * n[2]));
+                        if (len >= L.range) continue;
+                        if (SDL_getenv("GD08_MESHGEO_VERTS"))
+                            SDL_Log("meshgeo   light %d vert %.1f %.1f %.1f n %.2f %.2f %.2f dist %.0f nl %.2f uv %.2f %.2f", i, double(p[0]), double(p[1]), double(p[2]), double(n[0]), double(n[1]),
+                                    double(n[2]), double(len), double(nl), double(v.uv[0]), double(v.uv[1]));
+                        ++inRange;
+                        if (nl > 0) ++facing; else ++back;
+                        best = std::max(best, nl * (L.range - len) / std::max(1.0f, L.range - L.falloffStart));
+                    }
+                    SDL_Log("meshgeo %s: light %d at %.1f %.1f %.1f range %.0f colour %.2f %.2f %.2f: %d verts in range, %d facing, %d back, best %.2f", m->name.c_str(), i, double(L.vec.x),
+                            double(L.vec.y), double(L.vec.z), double(L.range), double(L.color.x), double(L.color.y), double(L.color.z), inRange, facing, back, double(best));
+                }
+            }
+        }
+        // GD08_MESHENVLOG=1: each mesh's light set, once (C50 debug).
+        if (static const bool meshEnvLog = SDL_getenv("GD08_MESHENVLOG") != nullptr; meshEnvLog) {
+            static std::set<std::pair<const scene::Mesh*, int>> seen;
+            const LightEnv& le = r.lightEnv();
+            if (seen.insert({m, int(le.envAmbient.x * 1e4f) * 16 + le.projectedCount}).second) {
+                const scene::Xfm w = pose_.world(m);
+                SDL_Log("meshenv %s: ambient %.4f, %d lights (%d projected), light0 %.1f %.1f %.1f, pos %.1f %.1f %.1f", m->name.c_str(), double(le.envAmbient.x), le.lightCount, le.projectedCount,
+                        double(le.lights[0].vec.x), double(le.lights[0].vec.y), double(le.lights[0].vec.z), double(w.pos[0]), double(w.pos[1]), double(w.pos[2]));
+            }
+        }
         const auto mm = meshMat_.find(m->name);
         if (cloth_ && !m->bones.empty())
             if (const GpuMesh* g = cloth_->skinned(*m, pose_)) {
@@ -1909,11 +1968,32 @@ void UiView::drawParticles(MaterialRenderer& r, const scene::Object& o) {
     float& start = particlesStart_[&o];
     if (set && clock - last > (dovesLegacy ? 6.0f : 60.0f)) set.reset();
     last = clock;
-    if (!set) set = std::make_unique<ParticleSet>(&o, uint32_t(particles_.size()) * 7919u), start = clock;
+    if (!set) {
+        set = std::make_unique<ParticleSet>(&o, uint32_t(particles_.size()) * 7919u), start = clock;
+        // Card C49 (docs/spec/gd08_render_misc.md B.3 / B.5): the first step
+        // after the load runs over the whole clock (seconds x 30 since boot,
+        // uncapped): the pool fills on the first frame drawn, the three doves
+        // born together instead of trickling in at the mean rate (ours
+        // entered 2.76 s after the press against the original's 2.37 - 2.50).
+        // GD08_DOVES_C37=1: the first step's dt 0, as before.
+        static const bool firstLegacy = SDL_getenv("GD08_DOVES_C37") != nullptr;
+        if (!firstLegacy) set->setFirstDt(clock);
+    }
     const float local = dovesLegacy ? clock : clock - start;
     set->sync(pose_);
     if (!pose_.animFrame(ps)) set->setFrame(local);
     set->update(pose_, scene::Xfm{}, local);
+    if (static const bool lg = SDL_getenv("GD08_UIPARTLOG") != nullptr; lg) {  // card C49: the doves' transform and camera
+        static std::map<const scene::Object*, int> n;
+        if (n[&o]++ % 30 == 0) {
+            const scene::Xfm w = pose_.world(ps);
+            const Mat4& cw = camera().world;
+            SDL_Log("UIPART %s t %.1f count %d world rows %.3f %.3f %.3f / %.3f %.3f %.3f / %.3f %.3f %.3f pos %.1f %.1f %.1f cam pos %.1f %.1f %.1f yfov %.4f aspect %.3f",
+                    ps->name.c_str(), double(local), set->count(), double(w.rot[0]), double(w.rot[1]), double(w.rot[2]), double(w.rot[3]), double(w.rot[4]), double(w.rot[5]),
+                    double(w.rot[6]), double(w.rot[7]), double(w.rot[8]), double(w.pos[0]), double(w.pos[1]), double(w.pos[2]), double(cw.at(0, 3)), double(cw.at(1, 3)),
+                    double(cw.at(2, 3)), double(camera().yFov), double(camera().aspect));
+        }
+    }
     if (!particleRenderer_) particleRenderer_ = std::make_unique<ParticleRenderer>(cache_.device());
     set->draw(*particleRenderer_, r, cache_, camera(), Mat4::identity(), &pose_);
 }

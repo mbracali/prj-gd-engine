@@ -3403,6 +3403,14 @@ public:
                 auto* pc = cfg.object ? dynamic_cast<RbCharObj*>(ui.interp().send(cfg.object, "get_char", {}).object) : nullptr;
                 scene::Xfm sat;
                 if (!pc || !view->worldXfm(std::string(kind) + std::to_string(i) + ".pxy", sat)) continue;
+                // C50: the selected shot's teleport of the slot's proxy, as
+                // on the hub (BandCamShot band targets) [I: the lobby's
+                // rocker stood further back and right of the original's].
+                // GD08_SLOT_TELEPORT_LEGACY=1: the proxy's own place.
+                static const bool slotTeleportLegacy = SDL_getenv("GD08_SLOT_TELEPORT_LEGACY") != nullptr;
+                if (!slotTeleportLegacy) cam_.teleport(*view, std::string(kind) + std::to_string(i) + ".pxy", sat);
+                if (SDL_getenv("GD08_SHOTLOG"))
+                    SDL_Log("practice space %s: slot %s%zu.pxy player %d at %.1f %.1f %.1f", ui.currentScreen().c_str(), kind, i, pn, double(sat.pos[0]), double(sat.pos[1]), double(sat.pos[2]));
                 if (slots_[i]->set(ui, previewLook(*pc))) slotChars.push_back({slots_[i].get(), sat, proxyEnviron(*view, std::string(kind) + std::to_string(i) + ".pxy")});
             }
         } else if (showing && view && !shown && !legacy && !hubLegacy()) {
