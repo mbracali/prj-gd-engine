@@ -6,6 +6,7 @@
 
 #include <algorithm>
 #include <cmath>
+#include <cstdlib>
 #include <stdexcept>
 
 #include "data/game_data.h"
@@ -245,6 +246,17 @@ float UiStyles::focusScale(const Object& dir) const {
 }
 
 std::string UiStyles::resourcePath(const GameData& data, const std::string& rel) {
+    // Audit 3 batch 5 (A3-008): ui_objects.dta's BAND_SPIN_TYPE names its
+    // resource "resource\list_spin.milo" (a Windows separator); it is the
+    // archive's ui/resource/gen/list_spin.milo_xbox [C data: the archive
+    // list]. It was missing, so every spin list (Vocal Options' VOCAL STYLE
+    // value) drew nothing. GD08_BACKSLASH_LEGACY=1: the path as written.
+    static const bool legacy = std::getenv("GD08_BACKSLASH_LEGACY") != nullptr;
+    if (!legacy && rel.find('\\') != std::string::npos) {
+        std::string r = rel;
+        std::replace(r.begin(), r.end(), '\\', '/');
+        return findMiloRelative(data, "ui/x.milo", r);
+    }
     return findMiloRelative(data, "ui/x.milo", rel);
 }
 

@@ -407,6 +407,15 @@ private:
     // one without exiting it; PopScreen (0x8236AE40) exits the pushed screen
     // and the one below goes on as it was (not entered again).
     bool pushing_ = false, popping_ = false;
+    // Audit 3 batch 5 (A3-021): BandScreen register_user_confirm: the screen
+    // and player whose confirm is sent again when a pushed screen pops back
+    // to it (popLanded_: the last switch was such a pop, from that screen).
+    ScreenObj* userConfirmScreen_ = nullptr;
+    int userConfirmPlayer_ = 0;
+    ScreenObj* popLandedFrom_ = nullptr;
+public:
+    void registerUserConfirm(ScreenObj* s, int player) { userConfirmScreen_ = s, userConfirmPlayer_ = player; }
+private:
     ScreenObj* resetFrom_ = nullptr;  // the pushed screen a pop to another screen takes off (exits at the switch)
     std::vector<std::string> history_;
     double transitionMs_ = 500;  // default.dta (ui (transition_time 0.5))

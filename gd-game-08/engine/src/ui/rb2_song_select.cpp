@@ -392,7 +392,10 @@ public:
             return true;
         }
         if (msg == "set" && args.size() > 1) {
-            if (argStr(args, 0) == "is_leaderboards") leaderboards_ = args[1].truthy();
+            if (argStr(args, 0) == "is_leaderboards") {
+                if (leaderboards_ != args[1].truthy()) built_ = false;  // A3-023: its own rows
+                leaderboards_ = args[1].truthy();
+            }
             return true;
         }
         if (msg == "get_setlist_mode") return r = Value::integer(setlist().mode ? 1 : 0), true;
@@ -469,6 +472,7 @@ public:
                     if (x.song()) songs.push_back(&x);
                 if (!songs.empty()) return r = Value::symbol(songs[size_t(SDL_rand(Sint32(songs.size())))]->sym), true;
             }
+            if (d && d->function && d->sym == "career") return r = Value::symbol("career"), true;  // A3-023
             return r = Value::symbol(d && d->song() ? d->sym : std::string()), true;
         }
         // A heading chosen in setlist mode adds its songs (song_select.dta
@@ -556,7 +560,19 @@ private:
         // The function rows first [I: the reference capture's order].
         // In setlist mode (Make A Setlist chosen) the second is (Play Setlist) (C17) [I].
         const bool noSetlist = selMode == "song_select_practice" && !SDL_getenv("GD08_PRACTICE_SETLIST_LEGACY");  // A3-014
+        // Audit 3 batch 5 (A3-023 / A3-096): the leaderboards' song list has
+        // one function row, "Career Leaderboard" (song_select.dta's career /
+        // career_by_line), and no random song or setlist rows [I: measured,
+        // fa/sbs/nA_leaderboards_orig_top_ours_bottom.jpg col 3].
+        // GD08_LBLIST_LEGACY=1: the quickplay rows.
+        const bool lbList = leaderboards_ && !SDL_getenv("GD08_LBLIST_LEGACY");
+        if (lbList) {
+            Row x{false, "career"};
+            x.function = true;
+            rows_.push_back(x);
+        }
         for (const char* f : {"random_song", setlist().mode ? "play_setlist" : "make_a_setlist"}) {
+            if (lbList) break;
             if (noSetlist && std::string(f) != "random_song") continue;
             // Audit 3 E (A3-038): no (Play Setlist) until the first pick.
             if (std::string(f) == "play_setlist" && setlist().songs.empty() && !SDL_getenv("GD08_SETLISTSLOTS_LEGACY")) continue;
@@ -644,7 +660,9 @@ private:
     std::vector<const SongInfo*> listedSongs() {
         const std::vector<SongInfo>& songs = ui_.host().songs();
         std::vector<const SongInfo*> out;
-        const bool every = rbUnlockAllSongs() || SDL_getenv("GD08_ALLSONGS") || ui_.host().enhancedValue("unlock_all_songs") != "off";
+        // A3-023: the leaderboards list every song, locked ones too [I: measured].
+        const bool every = rbUnlockAllSongs() || SDL_getenv("GD08_ALLSONGS") || ui_.host().enhancedValue("unlock_all_songs") != "off" ||
+                           (leaderboards_ && !SDL_getenv("GD08_LBLIST_LEGACY"));
         std::set<std::string> avail;
         if (!every) {
             int n = 20;
@@ -685,8 +703,20 @@ private:
     }
     std::string countText(int ix) const {
         const int n = headerCount(ix);
-        std::string f = ui_.localize("song_select_song_count");
+        // Audit 3 batch 5 (A3-033): a group of one says "(1 SONG)", the
+        // language's song_select_song "(%d Song)" [C data; I: measured,
+        // fa/sbs/nA_songlist_band_sort_orig_top_ours_bottom.jpg].
+        // GD08_ONESONG_LEGACY=1: "(1 SONGS)".
+        static const bool oneLegacy = SDL_getenv("GD08_ONESONG_LEGACY") != nullptr;
         char buf[128];
+        if (n == 1 && !oneLegacy) {
+            const std::string one = ui_.localize("song_select_song");
+            if (one.find('%') != std::string::npos) {
+                std::snprintf(buf, sizeof buf, one.c_str(), n);
+                return buf;
+            }
+        }
+        std::string f = ui_.localize("song_select_song_count");
         if (f.find('%') != std::string::npos) std::snprintf(buf, sizeof buf, f.c_str(), n);
         else std::snprintf(buf, sizeof buf, "%d", n);
         return "(" + std::string(buf) + ")";  // C15: "(11 SONGS)" in the reference [I]

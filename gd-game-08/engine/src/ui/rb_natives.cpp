@@ -381,6 +381,13 @@ public:
             gfx::UiView::ListRow r;
             if (i == 0) {
                 r.texts["entermodifier.lbl"] = ui_.localize("modifier_enter_entry_name");
+            } else if (!unlocked(data_[i]) && !lockedLegacy()) {
+                // A3-026: a locked modifier's row: modifier_locked_name
+                // "LOCKED", no description, no check box [I: measured,
+                // fa/orig/st/mg5..mg8]. Needs research: the round padlock the
+                // original draws where the check box is (list_modifiers.milo
+                // has no lock object; which resource draws it).
+                r.texts["name.lbl"] = ui_.localize("modifier_locked_name");
             } else {
                 r.texts["name.lbl"] = ui_.localize(data_[i]);
                 r.texts["description.lbl"] = ui_.localize(data_[i] + "_desc");
@@ -400,6 +407,13 @@ public:
         if (msg == "activate_modifier") return active_.insert(m), true;
         if (msg == "deactivate_modifier") return active_.erase(m), true;
         if (msg == "does_disable_features") return r = Value::integer(disables(m).empty() ? 0 : 1), true;
+        // A3-027: modifier_confirm_screen's feature list (localized and
+        // joined by the script: "Saving, Achievements, Xbox LIVE Play.").
+        if (msg == "get_disabled_features") {
+            std::vector<Value> arr;
+            for (const std::string& f : disables(m)) arr.push_back(Value::symbol(f));
+            return r = Value::list(std::move(arr)), true;
+        }
         if (msg == "is_feature_enabled") {
             for (const std::string& a : active_)
                 for (const std::string& f : disables(a))
@@ -450,8 +464,21 @@ private:
                 const DataNode& c = mods->children[i];
                 if (c.isList() && !c.children.empty() && c.children[0].isText() && unlocked(c.children[0].s)) data_.push_back(c.children[0].s);
             }
+        // Audit 3 batch 5 (A3-026): then the locked ones as "LOCKED" rows. The
+        // original lists three (8 rows: the entry, the four unlocked, LOCKED x3)
+        // of the four locked in config/modifiers.dta; mod_awesome (unlocked only
+        // by a cheat, long_cheats.dta) is taken as the one not listed. Needs
+        // research: which locked modifier the original leaves out, and why.
+        // GD08_MODLOCKED_LEGACY=1: unlocked ones only.
+        if (mods && !lockedLegacy())
+            for (size_t i = 1; i < mods->children.size(); ++i) {
+                const DataNode& c = mods->children[i];
+                if (c.isList() && !c.children.empty() && c.children[0].isText() && !unlocked(c.children[0].s) && c.children[0].s != "mod_awesome")
+                    data_.push_back(c.children[0].s);
+            }
         if (SDL_getenv("GD08_UILOG")) SDL_Log("ui: modifier_mgr: %d rows (%s)", int(data_.size()), mods ? "config modifiers" : "no config modifiers");
     }
+    static bool lockedLegacy() { return SDL_getenv("GD08_MODLOCKED_LEGACY") != nullptr; }
     UiManager& ui_;
     std::vector<std::string> data_;
     std::set<std::string> active_;
@@ -836,6 +863,31 @@ void installRbNatives(UiManager& ui, Interp& in, std::vector<std::unique_ptr<Scr
     memcard->on("get_new_signin_player_num", nobody);
     memcard->on("get_autosavable_player_num", nobody);
     memcard->quiet({"save_game", "load_game", "check_for_save_container", "saveload_profile_complete", "saveload_all_complete", "select_device"});
+    // Audit 3 batch 5 (A3-029): saveload.dta's autoload ends with
+    // {memcardmgr saveload_all_complete}, which tells the memcardmgr sinks
+    // (modifiers_screen.dta's panel: save_load_all_complete_msg -> set_dirty).
+    // Unchecking No Fail takes that path (saving comes back on), so the tick
+    // stayed drawn until the focus moved. GD08_MEMCARDSINK_LEGACY=1: no sinks.
+    if (!SDL_getenv("GD08_MEMCARDSINK_LEGACY")) {
+        auto sinks = std::make_shared<std::vector<std::string>>();
+        memcard->on("add_sink", [sinks](std::vector<Value>& a) {
+            if (!a.empty() && a[0].type == Value::Type::Object && a[0].object &&
+                std::find(sinks->begin(), sinks->end(), a[0].object->name()) == sinks->end())
+                sinks->push_back(a[0].object->name());
+            return Value::integer(0);
+        });
+        memcard->on("remove_sink", [sinks](std::vector<Value>& a) {
+            if (!a.empty() && a[0].type == Value::Type::Object && a[0].object)
+                sinks->erase(std::remove(sinks->begin(), sinks->end(), a[0].object->name()), sinks->end());
+            return Value::integer(0);
+        });
+        memcard->on("saveload_all_complete", [sinks, &ui](std::vector<Value>&) {
+            const std::vector<std::string> now = *sinks;
+            for (const std::string& n : now)
+                if (ScriptObject* o = ui.interp().findObject(n)) ui.callScript(o, "save_load_all_complete_msg");
+            return Value::integer(0);
+        });
+    }
     RbHost* sink = add(std::make_unique<RbHost>(ui, "band_ui_sink"));
     sink->on("has_event", no);
     sink->on("is_network_busy", no);
@@ -896,9 +948,16 @@ void installRbNatives(UiManager& ui, Interp& in, std::vector<std::unique_ptr<Scr
         return Value::string(t == "drum" ? "D" : t == "vocals" ? "V" : t == "bass" ? "B" : "G");
     });
     // The online services are not in the port (GD08-013): answered, empty.
-    add(std::make_unique<RbHost>(ui, "leaderboards"))->quiet({"cancel_enumerate", "clear_type", "create", "destroy", "enum_complete", "enumerate",
-                                                              "get_filter", "get_provider", "get_song_sym", "get_track_type_char", "get_type",
-                                                              "set_limits", "set_page_size"});
+    // Audit 3 batch 5: the local leaderboards (rb_meta.cpp); GD08_LEADERBOARDS_LEGACY=1: the old quiet host.
+    if (SDL_getenv("GD08_LEADERBOARDS_LEGACY")) {
+        add(std::make_unique<RbHost>(ui, "leaderboards"))->quiet({"cancel_enumerate", "clear_type", "create", "destroy", "enum_complete", "enumerate",
+                                                                  "get_filter", "get_provider", "get_song_sym", "get_track_type_char", "get_type",
+                                                                  "set_limits", "set_page_size"});
+    } else {
+        auto lb = makeRbLeaderboards(ui);
+        in.registerObject(lb.get());
+        owned.push_back(std::move(lb));
+    }
     add(std::make_unique<RbHost>(ui, "achievements"))->quiet({"submit"});
     for (const char* f : {"song_preview_bg", "song_preview_fg", "song_preview_fg_instr", "song_preview_crowd"})
         in.addBuiltin(f, [](Interp&, const DataNode&) { return Value::integer(0); });  // the preview's mix levels [I: one mix]

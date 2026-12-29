@@ -20,6 +20,8 @@ class UiManager;
 // and the Rock Shop's host objects, saved as versioned JSON (lesson L12;
 // DECISIONS D4). ui/rb_meta.cpp.
 void installRbMeta(UiManager& ui, Interp& in, std::vector<std::unique_ptr<ScriptObject>>& owned);
+// Audit 3 batch 5: the local leaderboards object (`leaderboards`).
+std::unique_ptr<ScriptObject> makeRbLeaderboards(UiManager& ui);
 // The meta game's panel classes (CharCreatorPanel ...), or null.
 std::unique_ptr<ScriptObject> makeRbMetaClass(UiManager& ui, const std::string& cls, const std::string& name);
 // Rock Band 2's song list objects: song_offer_provider, meta_performer (ui/rb2_song_select.cpp).

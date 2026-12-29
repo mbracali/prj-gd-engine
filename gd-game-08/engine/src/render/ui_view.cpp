@@ -2306,6 +2306,24 @@ UiView::LabelText* UiView::layoutLabel(const scene::UILabel& l, const scene::Ban
                     one.wrapWidth = band->width;
                     if (layoutText(&fm, str, one).lines.size() <= 1) st.wrapWidth = band->width;
                 }
+            } else if (band->fitText == 0 && band->width > 0 && st.wrapWidth >= band->width) {
+                // Audit 3 batch 5 (A3-093, A3-120 page): wrapping labels
+                // (fit 0) also break short of their box: the tour hint pages'
+                // venue.lbl (545 wide, size 22) keeps "...band" (487 units)
+                // but moves "least)" (line 537) and "and" (527) on; the
+                // welcome page's block is 742 px against our 809 (a limit
+                // of 0.90 .. 0.956 of the box; 0.95, by C46's 0.945 .. 0.98 for
+                // the fit-2 boxes) [I: measured,
+                // fa/sbs/nD_orig_gig2_done_offer.jpg, fa/sbs/nC_tour_p2.jpg].
+                // A text that fits the whole box on one line stays one line.
+                // GD08_WRAP0_LEGACY=1: the full box.
+                static const bool wrap0Legacy = SDL_getenv("GD08_WRAP0_LEGACY") != nullptr;
+                if (!wrap0Legacy) {
+                    TextStyle one = st;
+                    one.size = band->textSize, one.leading = band->leading;
+                    one.overrideKerning = true, one.kerning = fm.kerning() + band->kerning;
+                    if (layoutText(&fm, str, one).lines.size() > 1) st.wrapWidth = band->width * 0.95f;
+                }
             }
             st.align = band->alignment, st.capsMode = band->allCaps ? 2 : 0;
             // RB's UILabel update (RB 0x8226E0A0) raises the font's kerning

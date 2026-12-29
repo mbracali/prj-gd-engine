@@ -340,6 +340,7 @@ public:
     // it opened), and the hint the band now sees.
     int lastReward = 0, lastUnlockedEvents = 0, lastUnlockedVenues = 0, lastUnlockedTowns = 0;
     std::string lastCharUnlock, hintNow;
+    std::string newVenue;  // A3-120: the venue ("<town>/<venue>") the last gig opened, for the new_venue hint
     int eventType = 0;  // kTourEventWorld 0, kTourEventChallenge 1
     bool handleNative(Interp& in, const std::string& msg, std::vector<Value>& args, Value& r) override;
     bool rb2Native(Interp& in, const std::string& msg, std::vector<Value>& args, Value& r);
@@ -2015,6 +2016,13 @@ std::string RbMeta::rb2Hint(RbBandObj& b) {
     if (!b.d.finalized) return {};
     if (!b.d.seenHints.count("welcome") && bandFame(b, "") == 0 && b.d.stars.empty()) return "welcome";
     if (!b.d.seenHints.count("first_event") && !b.d.stars.empty()) return "first_event";
+    // Audit 3 batch 5 (A3-120, rules2 8.4): tour_world.dta's new_venue hint
+    // (one_off, tour_world_firstvenue_screen: "Congratulations!" and the
+    // booker's invitation, tour_band_firstvenue with the venue's name) when a
+    // gig has opened a venue; CONTINUE then goes on to CHOOSE VENUE [I:
+    // measured, fa/sbs/nD_orig_gig2_done_offer.jpg]. GD08_NEWVENUEHINT_LEGACY=1: none.
+    static const bool venueLegacy = SDL_getenv("GD08_NEWVENUEHINT_LEGACY") != nullptr;
+    if (!venueLegacy && !b.d.seenHints.count("new_venue") && !b.newVenue.empty()) return "new_venue";
     return {};
 }
 
@@ -2447,7 +2455,7 @@ bool RbBandObj::rb2Native(Interp& in, const std::string& msg, std::vector<Value>
             if (b == before.end() || b->second == 0) ++lastUnlockedEvents, d.newEvents.insert(k);
         }
         for (const std::string& v : venuesAfter)
-            if (!venuesBefore.count(v)) ++lastUnlockedVenues;
+            if (!venuesBefore.count(v)) ++lastUnlockedVenues, newVenue = v;
         lastUnlockedTowns = std::max(0, int(m.openTowns(*this).size()) - int(townsBefore.size()));
         SDL_Log("tour: gig %s complete: %d stars, score %d, $%d, buzz +%d -> %d, fans %+d -> %d, %d new gigs, %d new venues, unlock '%s'", ev.key().c_str(),
                 total, score, lastReward, gain, d.buzz, lastFansChange, d.fans, lastUnlockedEvents, lastUnlockedVenues, lastCharUnlock.c_str());
@@ -2964,6 +2972,14 @@ public:
         // RB2: {{tour hint} screen} (tour_world_event_panel refresh), the
         // hint's venue / town (tour_world_firstvenue_panel) [C data].
         if (msg == "screen") return r = Value::symbol(text(h ? h->find("screen") : nullptr)), true;
+        // A3-120: the new_venue hint names the venue the gig opened.
+        if (msg == "venue_token" && m_.hint == "new_venue" && m_.bandPerf() && !m_.bandPerf()->newVenue.empty()) {
+            const std::string& v = m_.bandPerf()->newVenue;
+            const size_t slash = v.rfind('/');
+            const std::string town = slash == std::string::npos ? m_.bandPerf()->d.town : v.substr(0, slash);
+            const std::string venue = slash == std::string::npos ? v : v.substr(slash + 1);
+            return r = in.send("tour", "venue_token", {Value::symbol(town), Value::symbol(venue)}), true;
+        }
         if (msg == "venue_token") return in.send("tour", "venue_token", {}, false).type == Value::Type::Int ? true : (r = in.send("tour", "venue_token", {}), true);
         if (msg == "town") return r = Value::symbol(m_.bandPerf() ? m_.bandPerf()->d.town : std::string()), true;
         if (msg == "advance") {
@@ -7087,7 +7103,17 @@ void installRbMeta(UiManager& ui, Interp& in, std::vector<std::unique_ptr<Script
                 if (e.where() == b->d.town && std::find(v.begin(), v.end(), e.venue) == v.end()) v.push_back(e.venue);
         return v;
     };
-    m.venues->label = [&m](const std::string& s) { return m.localizeOr(s); };
+    // Audit 3 batch 5 (A3-118): a venue row names the town's world venue
+    // (small_club -> small_club_01 "Charles Pub", as venue_token) - the
+    // original's CHARLES PUB / THE ESTABLISHMENT / HANCOCK THEATER, not the
+    // venue kind (SMALL CLUB) [C data; I: measured, fa/sbs/nD_choose_venue_pair.jpg].
+    // GD08_VENUENAME_LEGACY=1: the kind.
+    m.venues->label = [&m](const std::string& s) {
+        static const bool legacy = SDL_getenv("GD08_VENUENAME_LEGACY") != nullptr;
+        RbBandObj* b = m.bandPerf();
+        const std::string w = legacy || !b ? std::string() : m.worldVenue(b->d.town, s);
+        return m.localizeOr(w.empty() ? s : w);
+    };
     // A3-118 (rules2 8.4): a venue / city row's texts (list_town_venue.milo:
     // town.lbl, new.lbl, item.lbl): the name, "NEW" while it is open and none
     // of its gigs was played, and the padlock glyph "L" when it is locked
@@ -7567,5 +7593,165 @@ void installRbMeta(UiManager& ui, Interp& in, std::vector<std::unique_ptr<Script
         return Value::integer(0);
     });
 }
+
+// Audit 3 batch 5 (A3-021..024, A3-077, A3-096..098): the local
+// leaderboards (leaderboards.dta's `leaderboards` object) [C data: the
+// messages the scripts send; I: the answers]. The board type
+// (kPlayerSong 0, kBandFans 1, kBandSong 2, kTugOfWar 3, kScoreDuel 4,
+// macros.dta) is kept, so the board's titles and its Back (to the song list
+// only for the song boards) follow it; offline (no Xbox LIVE: always on PC)
+// the filter is kByLocal ("NOW SHOWING: LOCAL PLAYERS") and the two
+// head-to-head rows are disabled (community_leaderboard_panel enter). The
+// rows are the profile's own: bands by fans, the bands' career scores
+// (the sum of their gigs' best scores), a song's best score of the
+// profile's characters. Needs research: the original's local boards for a
+// song by instrument (the port keeps the best score of a song per
+// difficulty, not per instrument), and its rows for more than one band.
+// GD08_LEADERBOARDS_LEGACY=1: the old answers (all 0).
+namespace {
+class RbLeaderboardsObj : public ScriptObject {
+public:
+    explicit RbLeaderboardsObj(UiManager& ui) : ScriptObject("leaderboards", "Leaderboards"), ui_(ui), rows_(*this), shortcuts_(*this) {}
+    bool handleNative(Interp& in, const std::string& msg, std::vector<Value>& args, Value& r) override {
+        r = Value::integer(0);
+        auto argI = [&](size_t i, int def = 0) { return i < args.size() ? int(args[i].integerValue()) : def; };
+        if (msg == "set_offline") return offline_ = !args.empty() && args[0].truthy(), true;
+        if (msg == "get_offline") return r = Value::integer(offline_ ? 1 : 0), true;
+        if (msg == "set_type") return type_ = argI(0), true;
+        if (msg == "clear_type") return type_ = -1, true;
+        if (msg == "get_type") return r = Value::integer(type_), true;
+        if (msg == "set_player_num") return playerNum_ = argI(0), true;
+        if (msg == "set_band_from_tour") return true;
+        if (msg == "set_track_type") {
+            // An int (kTrack*) or the symbol.
+            if (!args.empty() && !args[0].isNumber()) {
+                const std::string t = args[0].str();
+                track_ = t == "kTrackDrum" || t == "drum" ? 0 : t == "kTrackBass" || t == "bass" ? 1 : t == "kTrackVocals" || t == "vocals" ? 3 : 2;
+            } else {
+                track_ = argI(0, 2);
+            }
+            return true;
+        }
+        // The instrument icon character (cnv_instrumenttoicon's letters) [C data].
+        if (msg == "get_track_type_char") return r = Value::string(track_ == 0 ? "D" : track_ == 1 ? "B" : track_ == 3 ? "V" : "G"), true;
+        if (msg == "get_song_sym") return r = Value::symbol(songSym(in)), true;
+        if (msg == "get_filter") return r = Value::integer(offline_ ? 2 : 0), true;
+        if (msg == "rotate_filter") return true;  // offline: local players only
+        if (msg == "enumerate") {
+            build(in);
+            // The read completes at once; the panel shows it once it has
+            // entered (its enter hides the list after enumerate).
+            ui_.defer([this] {
+                if (ScriptObject* p = ui_.interp().findObject("leaderboards_panel"))
+                    if (auto* panel = dynamic_cast<PanelObj*>(p); panel && panel->up) ui_.callScript(p, "update_leaderboard");
+            });
+            return true;
+        }
+        if (msg == "enum_complete") return r = Value::integer(1), true;
+        if (msg == "get_provider") return r = Value::obj(&rows_), true;
+        if (msg == "get_shortcut_provider") return r = Value::obj(&shortcuts_), true;
+        if (msg == "num_data") return r = Value::integer(int(data_.size())), true;
+        if (msg == "get_champ_text") {
+            if (data_.empty()) return r = Value::string(""), true;
+            return r = Value::string(args.empty() || args[0].str() == "name" ? data_[0].name : fmtThousands(data_[0].score)), true;
+        }
+        if (msg == "get_user_pos") return r = Value::integer(data_.empty() ? -1 : 0), true;
+        if (msg == "set_user_pos" || msg == "request_new_page" || msg == "next_landmark" || msg == "enumerate_landmark") return true;
+        if (msg == "get_current_shortcut") return true;
+        if (msg == "can_rows_be_selected") return true;
+        if (msg == "select_row") return r = Value::string(""), true;
+        if (msg == "cancel_enumerate" || msg == "destroy" || msg == "create" || msg == "set_limits" || msg == "set_page_size") return true;
+        return false;
+    }
+
+private:
+    struct Entry {
+        std::string name;
+        int score = 0;
+    };
+    struct Rows : ListProvider {
+        explicit Rows(RbLeaderboardsObj& o) : ListProvider("leaderboard_provider", "LeaderboardProvider"), o(o) {}
+        RbLeaderboardsObj& o;
+        int numData() override { return int(o.data_.size()); }
+        std::string symbol(int i) override { return i >= 0 && i < int(o.data_.size()) ? o.data_[size_t(i)].name : std::string(); }
+        void rows(std::vector<gfx::UiView::ListRow>& out, int sel, int& selRow) override {
+            out.clear();
+            for (size_t i = 0; i < o.data_.size(); ++i) {
+                gfx::UiView::ListRow row;
+                row.texts["rank.lbl"] = std::to_string(i + 1);
+                row.texts["name.lbl"] = o.data_[i].name;
+                row.texts["score.lbl"] = fmtThousands(o.data_[i].score);
+                row.mats["song.mesh"] = "*";
+                out.push_back(std::move(row));
+            }
+            selRow = sel;
+        }
+        bool handleNative(Interp&, const std::string& msg, std::vector<Value>&, Value& r) override {
+            if (msg == "num_data") return r = Value::integer(numData()), true;
+            return false;
+        }
+    };
+    struct Shortcuts : ListProvider {
+        explicit Shortcuts(RbLeaderboardsObj& o) : ListProvider("leaderboard_shortcut_provider", "LeaderboardProvider"), o(o) {}
+        RbLeaderboardsObj& o;
+        int numData() override { return 0; }  // no friends / filters offline
+        std::string symbol(int) override { return {}; }
+        void rows(std::vector<gfx::UiView::ListRow>& out, int, int& selRow) override { out.clear(), selRow = 0; }
+        bool handleNative(Interp&, const std::string& msg, std::vector<Value>&, Value& r) override {
+            if (msg == "num_data") return r = Value::integer(0), true;
+            return false;
+        }
+    };
+    std::string songSym(Interp& in) {
+        if (type_ != 0 && type_ != 2) return {};
+        const Value ix = in.send("song_offer_provider", "get_highlighted_ix", {}, false);
+        const Value s = in.send("song_offer_provider", "get_selected_song", {ix}, false);
+        return s.str().empty() ? std::string("career") : s.str();
+    }
+    void build(Interp& in) {
+        data_.clear();
+        if (!gMeta || type_ < 0 || type_ > 2) return;
+        RbMeta& m = *gMeta;
+        m.ensure();
+        auto career = [](const BandData& d) {
+            long n = 0;
+            for (const auto& [k, v] : d.scores) n += v;
+            return int(n);
+        };
+        const std::string song = songSym(in);
+        if (type_ == 1) {
+            for (RbBandObj* b : m.bands)
+                if (b && b->d.finalized) data_.push_back({b->d.name, b->d.fans});
+        } else if (type_ == 2) {
+            if (song == "career")
+                for (RbBandObj* b : m.bands)
+                    if (b && b->d.finalized && career(b->d) > 0) data_.push_back({b->d.name, career(b->d)});
+        } else if (song == "career") {
+            // The profile's career score: its best band's [I].
+            int best = 0;
+            for (RbBandObj* b : m.bands)
+                if (b && b->d.finalized) best = std::max(best, career(b->d));
+            if (best > 0) data_.push_back({rbGamertag(), best});
+        } else {
+            int best = 0;
+            for (RbCharObj* c : m.chars)
+                if (c)
+                    for (const auto& [k, v] : c->d.songScores)
+                        if (k.size() > song.size() && k.compare(k.size() - song.size(), song.size(), song) == 0 && k[k.size() - song.size() - 1] == ':')
+                            best = std::max(best, v);
+            if (best > 0) data_.push_back({rbGamertag(), best});
+        }
+        std::stable_sort(data_.begin(), data_.end(), [](const Entry& a, const Entry& b) { return a.score > b.score; });
+    }
+    UiManager& ui_;
+    Rows rows_;
+    Shortcuts shortcuts_;
+    std::vector<Entry> data_;
+    bool offline_ = true;
+    int type_ = -1, track_ = 2, playerNum_ = 0;
+};
+}  // namespace
+
+std::unique_ptr<ScriptObject> makeRbLeaderboards(UiManager& ui) { return std::make_unique<RbLeaderboardsObj>(ui); }
 
 }  // namespace ui

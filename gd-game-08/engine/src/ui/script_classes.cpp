@@ -4,6 +4,7 @@
 #include <SDL3/SDL.h>
 
 #include <algorithm>
+#include <functional>
 #include <cmath>
 #include <cstdlib>
 #include <cctype>
@@ -1018,12 +1019,32 @@ ComponentObj* PanelObj::componentByKey(const std::string& key) {
     return slash == std::string::npos ? component(key) : scopedComponent(key.substr(0, slash), key.substr(slash + 1));
 }
 
+// Audit 3 batch 5 (A3-022): main.dta's update_leaderboard_buttons is
+// main_panel's ({$this disable lb_tow.btn}), but the buttons are drawn and
+// navigated by the sub-panel sharing its milo (main_leaderboard_panel,
+// set_loaded_dir_shared); the owner's enable / disable reaches its sub-panels
+// so offline TUG OF WAR / SCORE DUEL are greyed and skipped as in the
+// original (fa/sbs/nA_leaderboards_orig_top_ours_bottom.jpg col 2) [I].
+// GD08_SHAREDDISABLE_LEGACY=1: the owner's only.
+static void forSharers(UiManager& ui, PanelObj* owner, const std::function<void(PanelObj*)>& fn) {
+    static const bool legacy = SDL_getenv("GD08_SHAREDDISABLE_LEGACY") != nullptr;
+    if (legacy) return;
+    for (ScriptObject* o : ui.madeObjects())
+        if (auto* p = dynamic_cast<PanelObj*>(o); p && p != owner && p->sharedOwner == owner) fn(p);
+}
+
 void PanelObj::enable(const std::string& name) {
     disabled.erase(name);
     applyStates();
+    forSharers(ui, this, [&](PanelObj* p) {
+        if (p->disabled.erase(name) && p->up) p->applyStates();
+    });
 }
 
 void PanelObj::disable(const std::string& name, int navButton) {
+    forSharers(ui, this, [&](PanelObj* p) {
+        if (p->component(name)) p->disable(name, navButton);
+    });
     // PanelDir disable (0x82374500): the focus moves on first (a slot's
     // component: its slot's focus).
     if (const size_t slash = name.find('/'); slash != std::string::npos) {
@@ -1379,7 +1400,13 @@ bool PanelObj::handleNative(Interp& in, const std::string& msg, std::vector<Valu
     if (msg == "showing") return r = Value::integer(showing ? 1 : 0), true;
     if (msg == "set_focus") {
         const std::string n = argStr(0);
-        if (n.empty() || component(n)) setFocus(n, false);
+        // Audit 3 batch 5 (A3-010): a script's set_focus sends FOCUS_MSG as a
+        // button's focus move does (options_vocal.dta: SELECT_MSG focuses
+        // vocalhudtype.lst and its FOCUS_MSG sets CANCEL / CONFIRM SETTING;
+        // the original shows that helpbar in the edit state) [I: measured,
+        // fa/orig/st/nA_O3.png]. GD08_SETFOCUSMSG_LEGACY=1: silent.
+        static const bool focusMsgLegacy = SDL_getenv("GD08_SETFOCUSMSG_LEGACY") != nullptr;
+        if (n.empty() || component(n)) setFocus(n, !focusMsgLegacy && !n.empty() && loaded);
         else if (SDL_getenv("GD08_UILOG")) SDL_Log("ui: %s set_focus %s: no such component (loaded %d)", name().c_str(), n.c_str(), int(loaded));
         return true;
     }
@@ -1505,6 +1532,18 @@ bool ScreenObj::handleNative(Interp&, const std::string& msg, std::vector<Value>
     if (msg == "backwards_anim") return ui.setBackwardsAnim(), true;
     // RB2's {{ui current_screen} focus_panel} (tour.dta tour_band_create_panel) [C data] (C26).
     if (msg == "focus_panel") return r = Value::obj(ui.current() == this ? ui.focusPanel() : nullptr), true;
+    // Audit 3 batch 5 (A3-021): {<screen> register_user_confirm $player}
+    // (UiManager::finishTransition sends the confirm again on the pop back).
+    if (msg == "register_user_confirm") {
+        int player = 0;
+        if (!args.empty() && args[0].isNumber()) player = args[0].integerValue();
+        else if (!args.empty() && args[0].type == Value::Type::Object && args[0].object) {
+            const std::string& n = args[0].object->name();
+            size_t k = n.find_last_not_of("0123456789");
+            if (k != std::string::npos && k + 1 < n.size()) player = std::atoi(n.c_str() + k + 1);
+        }
+        return ui.registerUserConfirm(this, player), true;
+    }
     // saveload.dta's autoload / autosave asks: the port saves rb_profile.json itself [I] (C26).
     if (name() == "save_screen" && (msg == "is_reason_to_autoload" || msg == "is_reason_to_autosave")) return r = Value::integer(0), true;
     // RB's reenter_screen (UIScreen 0x8225ACB0; global.dta game_restart:

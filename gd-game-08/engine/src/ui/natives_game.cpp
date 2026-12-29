@@ -79,12 +79,27 @@ public:
         if (msg == "set_lefty") return in.send("options", "set_lefty", {Value::integer(i_), Value::integer(!args.empty() && args[0].truthy() ? 1 : 0)}, false), true;
         if (msg == "get_vocal_style") return r = Value::integer(vocalStyle_), true;
         if (msg == "set_vocal_style") return vocalStyle_ = intArg(args, 0), true;
+        // Audit 3 batch 5 (A3-009): options_vocal.dta's MIC SENSITIVITY /
+        // MIC VOLUME sliders (12 steps) read get_mic_gain / get_vocal_volume;
+        // unhandled they read 0 and both knobs sat at the left end.
+        if (msg == "get_mic_gain") return r = Value::integer(micGain_), true;
+        if (msg == "set_mic_gain") return micGain_ = intArg(args, 0), true;
+        if (msg == "get_vocal_volume") return r = Value::integer(vocalVolume_), true;
+        if (msg == "set_vocal_volume") return vocalVolume_ = intArg(args, 0), true;
         return false;
     }
 
 private:
     int i_;
-    int vocalStyle_ = 0;
+    // Audit 3 batch 5 (A3-008 / A3-009): a fresh profile's values. The
+    // original shows "Scrolling" (kVocalStyleScrolling 1, macros.dta), the
+    // MIC SENSITIVITY knob at 4 of 0..11 (x 752 on the track 678..880 = 0.366
+    // = 4/11) and MIC VOLUME at the right end (11) [I: measured,
+    // fa/sbs/nA_options_vocal_audio.jpg]. GD08_VOCALOPTS_LEGACY=1: 0, 0, 0.
+    static bool legacy() { return SDL_getenv("GD08_VOCALOPTS_LEGACY") != nullptr; }
+    int vocalStyle_ = legacy() ? 0 : 1;
+    int micGain_ = legacy() ? 0 : 4;
+    int vocalVolume_ = legacy() ? 0 : 11;
 };
 
 // {game get_player_config n}: the character, guitar, difficulty a player chose.

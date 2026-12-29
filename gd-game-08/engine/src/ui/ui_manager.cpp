@@ -923,6 +923,7 @@ void UiManager::switchScreens() {
     ScreenObj* to = next_;
     const bool push = pushing_, pop = popping_;
     pushing_ = popping_ = false;
+    popLandedFrom_ = pop ? from : nullptr;
     if (from && !push) {
         callScript(from, "exit");
         for (PanelObj* p : from->panels())
@@ -1088,6 +1089,24 @@ void UiManager::finishTransition() {
     if (current_ == to)
         for (PanelObj* p : to->panels())
             if (p->up) callScript(p, "transition_complete", args);
+    // Audit 3 batch 5 (A3-021): a screen that registered a user's confirm
+    // (main.dta community_panel: Leaderboards offline pushes the dialog
+    // after {main_community_screen register_user_confirm $player}) gets that
+    // confirm again when the dialog pops back to it, so CONTINUE goes on to
+    // the leaderboards (ok_with_leaderboards_offline is TRUE by then); the
+    // original opens the leaderboard menu straight from the dialog [I:
+    // measured, fa/sbs/nA_leaderboards_orig_top_ours_bottom.jpg]. Not after
+    // a sign-in screen (SigninScreen): nobody signs in on PC, its cancel
+    // pops back too. GD08_USERCONFIRM_LEGACY=1: not sent.
+    ScreenObj* poppedFrom = popLandedFrom_;
+    popLandedFrom_ = nullptr;
+    if (userConfirmScreen_ && poppedFrom && current_ == to && to == userConfirmScreen_) {
+        userConfirmScreen_ = nullptr;
+        static const bool legacy = SDL_getenv("GD08_USERCONFIRM_LEGACY") != nullptr;
+        if (!legacy && poppedFrom->className() != "SigninScreen") routeButton(kPad_X, userConfirmPlayer_);
+    } else if (userConfirmScreen_ && current_ == to && to != userConfirmScreen_ && std::find(stack_.begin(), stack_.end(), userConfirmScreen_) == stack_.end()) {
+        userConfirmScreen_ = nullptr;  // left another way
+    }
 }
 
 // GH2 keeps one metacam (ui/metacam.milo, loaded once by 0x822A1070) that

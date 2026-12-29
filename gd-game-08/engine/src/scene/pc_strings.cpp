@@ -28,7 +28,10 @@ const PcString kPcStrings[] = {
     {"game_online_tour", {"Online Tour"}},
     {"how_to_chat", {"Pull to chat (online games only)"}},
     {"how_to_microphone", {"Microphone & Controller"}},
-    {"leaderboards_not_available_connection", {"Online leaderboards are not available in GD-Engine."}},
+    // Audit 3 batch 5 (A3-021): the original's sense ("You will only be able
+    // to see local leaderboards while logged out of Xbox LIVE.") without the
+    // console name; the port has local leaderboards only.
+    {"leaderboards_not_available_connection", {"You will only be able to see local leaderboards in GD-Engine."}},
     {"loading_help27", {"If you're singing with a headset or a USB microphone, you can press Confirm on your controller to deploy Overdrive!"}},
     {"loading_help31", {"Handheld microphones are cool and may sound better, but you CAN use any microphone your computer has to sing!"}},
     {"loading_help51", {"Rock Band's songs come from your own disc in GD-Engine."}},

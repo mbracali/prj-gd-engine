@@ -1061,7 +1061,15 @@ public:
         PanelObj::load();
         lines_.clear();
         try {
-            const DataNode root = scene::loadPlainDta(ui.data(), "config/gen/credits.dtb");
+            // Audit 3 batch 5 (A3-032): Rock Band 2's credits are the
+            // language's ui/<lang>/locale_credits.dta ("ROCK BAND 2 CREDITS",
+            // Project Lead Kasson Crooker ...: the original's scroll);
+            // config/credits.dta is the older Rock Band list [C data: both
+            // files; I: which one the panel reads, from the original's text].
+            // GD08_CREDITSFILE_LEGACY=1: config/credits.dta.
+            static const bool fileLegacy = SDL_getenv("GD08_CREDITSFILE_LEGACY") != nullptr;
+            const char* locCredits = "ui/eng/gen/locale_credits.dtb";
+            const DataNode root = scene::loadPlainDta(ui.data(), !fileLegacy && ui.data().exists(locCredits) ? locCredits : "config/gen/credits.dtb");
             for (const DataNode& l : root.children) {
                 std::vector<std::string> v;
                 for (const DataNode& c : l.children) v.push_back(c.isText() ? c.s : std::string());
@@ -1104,7 +1112,12 @@ public:
             return;
         }
         const int before = int(pos_);
-        pos_ = std::min(pos_ + float(dtMs / 1000.0), float(std::max<size_t>(1, lines_.size()) - 1));
+        // Audit 3 batch 5 (A3-032): the original scrolls 53 px/s at 720p,
+        // ours a 45 px row a second (45.0 px/s): a row every 45/53 s [I:
+        // measured, fa/nA/scroll.py over orig/nA_cred2]. Needs research: the
+        // credits list's scroll rate in the data. GD08_CREDITSPEED_LEGACY=1: 1 s.
+        static const double rowMs = SDL_getenv("GD08_CREDITSPEED_LEGACY") ? 1000.0 : 1000.0 * 45.0 / 53.0;
+        pos_ = std::min(pos_ + float(dtMs / rowMs), float(std::max<size_t>(1, lines_.size()) - 1));
         if (ComponentObj* l = component("credits.lst"); l && int(pos_) != before) {
             l->selected = int(pos_);
             ui.route("component_scroll", {Value::obj(l)});
