@@ -184,6 +184,12 @@ int applyDeform(Character& c, float weight, float height) {
                                       c.skeleton().local(i).pos[2] * c.skeleton().local(i).pos[2])
                           : -1.0f;
         };
+        // rules6 §5.3: the upper arms' girth after the blend (e.g. male
+        // contestant_number_one (0.25, 0.0): 0.903).
+        for (const char* gn : {"exo_L-upperarm.scale", "exo_L-upperTwist1.scale", "exo_L-upperTwist2.scale", "exo_L-shoulder.scale"})
+            if (const int gi = b.find(gn); gi >= 0)
+                SDL_Log("deform %s girth %s %.3f %.3f %.3f", c.name().c_str(), gn, double(b.channels()[size_t(gi)].v[0]), double(b.channels()[size_t(gi)].v[1]),
+                        double(b.channels()[size_t(gi)].v[2]));
         SDL_Log("deform %s before: L upper arm b %.3f fore arm a %.3f; blended b %.3f a %.3f", c.name().c_str(), double(skLen("bone_L-foreArm.mesh")),
                 double(skLen("bone_L-hand.mesh")), double(armLen(b, "bone_L-foreArm.pos")), double(armLen(b, "bone_L-hand.pos")));
     }

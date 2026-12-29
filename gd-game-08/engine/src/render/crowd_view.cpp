@@ -217,14 +217,55 @@ void CrowdView::draw(gfx::MaterialRenderer& mr, const scene::WorldCrowd& c, cons
                 const Mat4& cw = camera.world;
                 const Vec3 rx{cw.at(0, 0), cw.at(1, 0), cw.at(2, 0)}, ry{cw.at(0, 1), cw.at(1, 1), cw.at(2, 1)},
                     rz{cw.at(0, 2), cw.at(1, 2), cw.at(2, 2)};
+                // Audit 3 rules6 §1.2 [T]: the crowd draws carry the group's
+                // environ (crowd_group.env) and are lit PER VERTEX by distance
+                // only: colour = mat (white) * (ambient + sum of
+                // clamp(1 - |Lp - P| / range, 0, 1) * light colour), no N.L,
+                // the sum not clamped; pixel = texture * colour. The light
+                // colours are the presets' (lightEnv reads the pose; a black
+                // light is left out). Before: the cards unlit (texture * 1).
+                // GD08_CROWDVTX_LEGACY=1: as before.
+                static const bool vtxLegacy = SDL_getenv("GD08_CROWDVTX_LEGACY") != nullptr;
+                gfx::LightEnv groupEnv;
+                const bool vtxLit = !vtxLegacy && env;
+                if (vtxLit) groupEnv = cache_.lightEnv(*env, &world_.pose());
+                auto vertexColour = [&](float px, float py, float pz, float out[3]) {
+                    out[0] = groupEnv.envAmbient.x, out[1] = groupEnv.envAmbient.y, out[2] = groupEnv.envAmbient.z;
+                    for (int li = 0; li < groupEnv.lightCount - groupEnv.projectedCount; ++li) {
+                        const gfx::Light& L = groupEnv.lights[li];
+                        if (L.directional || (groupEnv.directional && L.range <= 0)) continue;
+                        const float dx = L.vec.x - px, dy = L.vec.y - py, dz = L.vec.z - pz;
+                        const float d = std::sqrt(dx * dx + dy * dy + dz * dz);
+                        float att = 1;
+                        if (L.range > 0) {
+                            const float fs = std::min(L.falloffStart, L.range * 0.999f);
+                            att = std::clamp((L.range - d) / (L.range - fs), 0.0f, 1.0f);
+                        }
+                        out[0] += att * L.color.x, out[1] += att * L.color.y, out[2] += att * L.color.z;
+                    }
+                };
+                if (vtxLit && SDL_getenv("GD08_CROWDDBG")) {
+                    static int n = 0;
+                    if (n++ % 300 == 0) {
+                        SDL_Log("crowd vtx env %s ambient %.3f %.3f %.3f, %d lights", env->name.c_str(), double(groupEnv.envAmbient.x),
+                                double(groupEnv.envAmbient.y), double(groupEnv.envAmbient.z), groupEnv.lightCount);
+                        for (int li = 0; li < groupEnv.lightCount; ++li)
+                            SDL_Log("  light %d at %.1f %.1f %.1f range %.0f colour %.3f %.3f %.3f dir %d", li, double(groupEnv.lights[li].vec.x),
+                                    double(groupEnv.lights[li].vec.y), double(groupEnv.lights[li].vec.z), double(groupEnv.lights[li].range),
+                                    double(groupEnv.lights[li].color.x), double(groupEnv.lights[li].color.y), double(groupEnv.lights[li].color.z),
+                                    int(groupEnv.lights[li].directional));
+                    }
+                }
                 for (int i = 0; i < nCards && i < 16383; ++i) {
                     const scene::Xfm& p = a.placements[size_t(a.cards[size_t(i)])];
                     const uint16_t base = uint16_t(verts.size() / 16);
                     for (int k = 0; k < 4; ++k) {
                         const float x = xz[k][0], z = xz[k][1];
+                        const float wx = p.pos[0] + rx.x * x + rz.x * z, wy = p.pos[1] + rx.y * x + rz.y * z, wz = p.pos[2] + rx.z * x + rz.z * z;
+                        float col[3] = {1, 1, 1};
+                        if (vtxLit) vertexColour(wx, wy, wz, col);
                         // GL's render target has its first row at the bottom.
-                        verts.insert(verts.end(), {p.pos[0] + rx.x * x + rz.x * z, p.pos[1] + rx.y * x + rz.y * z, p.pos[2] + rx.z * x + rz.z * z,
-                                                   -ry.x, -ry.y, -ry.z, 1, 1, 1, 1, uv[k][0], 1 - uv[k][1], rx.x, rx.y, rx.z, 1});
+                        verts.insert(verts.end(), {wx, wy, wz, -ry.x, -ry.y, -ry.z, col[0], col[1], col[2], 1, uv[k][0], 1 - uv[k][1], rx.x, rx.y, rx.z, 1});
                     }
                     idx.insert(idx.end(), {base, uint16_t(base + 1), uint16_t(base + 2), uint16_t(base + 2), uint16_t(base + 1), uint16_t(base + 3)});
                 }
@@ -241,7 +282,8 @@ void CrowdView::draw(gfx::MaterialRenderer& mr, const scene::WorldCrowd& c, cons
                 // has an environ (the cards then lit by the group's environ).
                 static const bool cardEnv = SDL_getenv("GD08_CROWDCARD_ENV") != nullptr;
                 m.useEnviron = cardEnv && !c.environName.empty();
-                m.prelit = false;
+                m.prelit = vtxLit;
+                if (vtxLit) m.useEnviron = false;
                 m.blend = gfx::MatBlend::Src;
                 m.alphaCut = true;
                 m.cull = true;

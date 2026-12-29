@@ -242,7 +242,18 @@ bool UiView::drawRenderDir3d(MaterialRenderer& r) {
             // against 549, the frame width 337 against 340) [M: fitted to g06; I: which camera the original uses is not
             // read]. GD08_RNDTEXFIT_LEGACY=1: Cam.cam as it stands.
             static const bool fitLegacy = SDL_getenv("GD08_RNDTEXFIT_LEGACY") != nullptr;
-            if (noCam && !fitLegacy) {
+            // Audit 3 rules6 §2.1 [T]: a TexRenderer whose camera field is
+            // empty renders through a DEFAULT camera: at the world origin, no
+            // rotation (looking down +y, +z up), near 1, far 1000, y FOV
+            // 0.6024 rad, aspect = the output texture's, no off-centre shift
+            // (tour_world_details' event_details.grp sits 1000 in front of
+            // it). It replaces batch 7's fit above. GD08_RNDTEXDEFCAM_LEGACY=1:
+            // batch 7's fitted Cam.cam.
+            static const bool defCamLegacy = SDL_getenv("GD08_RNDTEXDEFCAM_LEGACY") != nullptr;
+            if (noCam && !fitLegacy && !defCamLegacy) {
+                ic.world = Mat4::identity();
+                ic.yFov = 0.6024f, ic.nearPlane = 1.0f, ic.farPlane = 1000.0f;
+            } else if (noCam && !fitLegacy) {
                 const float zoom = SDL_getenv("GD08_RNDTEXZOOM") ? float(std::atof(SDL_getenv("GD08_RNDTEXZOOM"))) : 1.556f;
                 ic.yFov = 2.0f * std::atan(std::tan(ic.yFov * 0.5f) / std::max(0.1f, zoom));
                 const scene::Xfm gw = pose_.world(group);
@@ -1851,11 +1862,47 @@ void UiView::drawObject(MaterialRenderer& r, const scene::Object& o, int depth) 
                         // [I: fits trsub.jpg's 0.07 share].
                         if (!dlLegacy && stateOf(o) != scene::UiState::Focused)
                             if (const scene::Object* fo = find(focus_); fo && fo != &o && fo->cls == o.cls && fo->header.type == o.header.type) cw = componentWorld(*fo);
+                        // Audit 3 rules6 §3 [T]: each button has its own
+                        // Light.lit (button_submenu_nozbuffer.milo, under
+                        // highlight.mesh) and a label is lit only by its own
+                        // button's light, in every state: in the label's
+                        // local frame (before its scale) at (321.6, -20.5,
+                        // -11.3) when not focused (normal or disabled), at
+                        // (55.9, -22.8, -11.2) when focused; Lambert N.L, no
+                        // distance falloff (the record's range equals its
+                        // falloff start: the game applies none). Disabled
+                        // DRUM TRAINER then rises 61 -> 71 (R) left to right
+                        // as in the original. GD08_LABELLIGHT_LEGACY=1: as
+                        // before (ambient only unless focused, the record's
+                        // place).
+                        static const bool labelLightLegacy = SDL_getenv("GD08_LABELLIGHT_LEGACY") != nullptr;
+                        // The focused row keeps the record's place: at the
+                        // traced focused place (55.9, -22.8, -11.2) TUTORIALS'
+                        // brightest columns went 201/218/215/168 against the
+                        // original's 163/209/225/211 (the record's place:
+                        // 149/177/221/216) [M: r65 train.png; I: the focus
+                        // animation moves the light]. GD08_LABELLIGHT_FOCUSED=1:
+                        // the traced place for the focused row too.
+                        static const bool focTraced = SDL_getenv("GD08_LABELLIGHT_FOCUSED") != nullptr;
+                        const bool ownLight = dlLegacy && !labelLightLegacy && (focTraced || stateOf(o) != scene::UiState::Focused);
                         for (int i = 0; i < le.lightCount; ++i) {
                             Light& L = le.lights[i];
                             const bool dirLight = le.directional || L.directional;
                             scene::Xfm lx;
-                            if (dirLight) {
+                            if (ownLight && !dirLight) {
+                                const bool foc = stateOf(o) == scene::UiState::Focused;
+                                lx.pos = foc ? std::array<float, 3>{55.9f, -22.8f, -11.2f} : std::array<float, 3>{321.6f, -20.5f, -11.3f};
+                                const scene::Xfm wx = scene::compose(lx, cw);
+                                L.vec = {wx.pos[0], wx.pos[1], wx.pos[2]};
+                                L.range = 0, L.falloffStart = 0;
+                                if (SDL_getenv("GD08_LABELLIGHTLOG")) {
+                                    static int n = 0;
+                                    if (n++ % 200 < 8)
+                                        SDL_Log("labellight %s state %d label %.1f %.1f %.1f light %.1f %.1f %.1f colour %.3f %.3f %.3f amb %.3f", o.name.c_str(), int(stateOf(o)),
+                                                double(cw.pos[0]), double(cw.pos[1]), double(cw.pos[2]), double(L.vec.x), double(L.vec.y), double(L.vec.z), double(L.color.x),
+                                                double(L.color.y), double(L.color.z), double(le.envAmbient.x));
+                                }
+                            } else if (dirLight) {
                                 // a direction: turned only
                                 const float v[3] = {L.vec.x, L.vec.y, L.vec.z};
                                 float w[3];
@@ -1871,7 +1918,7 @@ void UiView::drawObject(MaterialRenderer& r, const scene::Object& o, int depth) 
                         // focused button only; its light lights only that one
                         // [I: the reference's disabled DRUM TRAINER at about
                         // the ambient, 128 x 0.45: 53 measured, 58 expected].
-                        if (dlLegacy && stateOf(o) != scene::UiState::Focused) le.lightCount = 0;
+                        if (dlLegacy && labelLightLegacy && stateOf(o) != scene::UiState::Focused) le.lightCount = 0;
                         r.setLightEnv(le);
                         drawLabel(r, *b, &b->band, nullptr);
                         r.setLightEnv(saved);
@@ -2825,6 +2872,13 @@ void UiView::drawList(MaterialRenderer& r, const scene::Object& o) {
     const scene::Xfm lw = componentWorld(o);
     ListState& s = ls->second;
     const int shown = list->displayNum > 0 ? list->displayNum : int(s.rows.size());
+    if (SDL_getenv("GD08_LISTLOG")) {
+        static std::set<std::string> seen;
+        if (seen.insert(o.name).second)
+            SDL_Log("list %s: rows %d shown %d window %d max %d min %.1f pastmin %d pastmax %d circular %d paginate %d", o.name.c_str(), int(s.rows.size()), shown,
+                    int(list->windowOn), list->maxSlot, double(list->minSlot), int(list->scrollPastMinDisplay), int(list->scrollPastMaxDisplay), int(list->circular),
+                    int(list->paginate));
+    }
     // A list with more rows than its display_num shows display_num of them
     // from `first`, moved to keep the selected row in view (RB's song list:
     // display_num 7 of 60-odd rows; it only ever drew the first 7 and the
@@ -2842,6 +2896,22 @@ void UiView::drawList(MaterialRenderer& r, const scene::Object& o) {
             if (s.selected - s.first < minSlot) s.first = s.selected - minSlot;
         }
         s.first = std::clamp(s.first, 0, std::max(0, int(s.rows.size()) - 1 - maxSlot));
+    } else if (static const bool upLegacy = SDL_getenv("GD08_LISTUPSLOT_LEGACY") != nullptr;
+               !upLegacy && list->windowOn && list->maxSlot < 0 && shown >= 3 && int(s.rows.size()) > shown) {
+        // Audit 3 rules6 §4.3 (A3-046) [M: r65 mg_scroll.jpg / mg_up.jpg]:
+        // Modify Game's list (the window flag on, no slot set: modifiers.lst)
+        // shows 3 rows; going down the focus walks to the bottom slot and
+        // the list scrolls, going up from the end the focus moves to the
+        // middle slot and stays there while the list scrolls (5 ups from
+        // the last LOCKED row: BREAKNECK / SELECT VENUE (focused) /
+        // PERFORMANCE). Before: up stopped in the top slot.
+        // GD08_LISTUPSLOT_LEGACY=1: as before.
+        const int maxSlot = shown - 1, minSlot = 1;
+        if (s.selected >= 0) {
+            if (s.selected - s.first > maxSlot) s.first = s.selected - maxSlot;
+            if (s.selected - s.first < minSlot) s.first = s.selected - minSlot;
+        }
+        s.first = std::clamp(s.first, 0, int(s.rows.size()) - shown);
     } else if (int(s.rows.size()) > shown) {
         if (s.selected >= 0 && s.selected < s.first) s.first = s.selected;
         if (s.selected >= s.first + shown) s.first = s.selected - shown + 1;
@@ -2963,6 +3033,11 @@ void UiView::drawList(MaterialRenderer& r, const scene::Object& o) {
     // Options' vocalhudtype.lst, list_spin.milo's back.mesh / next.mesh)
     // shows both arrowheads while it has the focus; circular, so both
     // whatever the row [C data]. GD08_SPINARROWS_LEGACY=1: none.
+    const bool spinEdit = [&] {
+        const ::DataNode* hl = style.node->find("highlight");
+        return list->arrowShowing == 1 && (!hl || hl->children.size() < 2 || (hl->children[1].isText() && hl->children[1].s.empty())) &&
+               (st == scene::UiState::Focused || st == scene::UiState::Selecting);
+    }();
     if (const ::DataNode* hl = style.node->find("highlight");
         list->arrowShowing == 1 && !SDL_getenv("GD08_SPINARROWS_LEGACY") && (!hl || hl->children.size() < 2 || (hl->children[1].isText() && hl->children[1].s.empty())) &&
         (st == scene::UiState::Focused || st == scene::UiState::Selecting))
@@ -2971,7 +3046,14 @@ void UiView::drawList(MaterialRenderer& r, const scene::Object& o) {
             if (!a || a->children.size() < 2 || !a->children[1].isText()) continue;
             const scene::Mesh* am = res->find<scene::Mesh>(a->children[1].s);
             if (!am || !cache_.mesh(am)) continue;
-            drawMesh(r, cache_, *am, toMat4(scene::compose(am->trans.local, lw)), &pose_, findMat(*am, am->mat), nullptr);
+            // Audit 3 rules6 §6.2 [M: r65 vo2.png]: the arrowheads stand at
+            // x 675..691 and 859..877, ours were at 680..698 / 851..867: the
+            // record's arrow_offset (vocalhudtype.lst 5) moves each one out
+            // along the list by that much [I: the name; fits both sides].
+            // GD08_ARROWOFFSET_LEGACY=1: where the resource places them.
+            static const bool aoLegacy = SDL_getenv("GD08_ARROWOFFSET_LEGACY") != nullptr;
+            const float ao = aoLegacy ? 0.0f : (key[0] == 'b' ? -list->arrowOffset : list->arrowOffset);
+            drawMesh(r, cache_, *am, toMat4(scene::compose(am->trans.local, scene::compose(moveXfm(ao, 0, 0), lw))), &pose_, findMat(*am, am->mat), nullptr);
             ++meshesDrawn_;
         }
     // A3-070: the default BandSwatch's arrows (back.mesh / next.mesh) where the
@@ -3024,6 +3106,13 @@ void UiView::drawList(MaterialRenderer& r, const scene::Object& o) {
                 if (!k) k = col.find(innerDisabled && row == s.selected && (list->highlightOn || hlLegacy) ? "highlight" : "normal");
                 if (k) {
                     const ::DataNode* sc = innerDisabled ? k->find("disabled") : nullptr;
+                    // Audit 3 rules6 §6.2 [M: r65 vo2.png]: a spin list
+                    // being edited (it has the focus, the arrows shown)
+                    // draws its value white (228), not yellow: the type's
+                    // highlight "selected" colour (1 1 1) [I: which state].
+                    // GD08_SPINWHITE_LEGACY=1: the focused (yellow) colour.
+                    static const bool spinWhiteLegacy = SDL_getenv("GD08_SPINWHITE_LEGACY") != nullptr;
+                    if (!sc && spinEdit && !spinWhiteLegacy && !lr.disabled) sc = k->find("selected");
                     if (!sc) sc = k->find(stateKey(st));
                     if (!sc) sc = k->find("normal");
                     hasRgb = rgbOf(sc, rgb);

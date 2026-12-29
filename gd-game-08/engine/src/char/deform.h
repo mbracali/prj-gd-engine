@@ -35,9 +35,9 @@ const scene::CharClipSamples* deformClip(Character& c);
 // Poses the character's bones from its deform clip at (weight, height)
 // (clamped to 0..1 [I: RB's callers keep them there]); the number of
 // bone channels set, 0 when the character has no deform clip; the posed
-// bones' rest (Skeleton::bind) becomes the deformed pose. Not done [I]
-// (GD08-092): the outfit meshes' MeshDeform bake (the exo_* bones'
-// girth), the CharCuffs. Each CharIKScale (the animated pelvis height)
+// bones' rest (Skeleton::bind) becomes the deformed pose, and the outfit
+// meshes' MeshDeform records are baked with the exo_* bones' girth (C61 /
+// C63, audit 3 rules6 §5.3). Not done [I]: the CharCuffs. Each CharIKScale (the animated pelvis height)
 // takes its ratio and each CharIKHand its arm lengths here (C51).
 int applyDeform(Character& c, float weight, float height);
 

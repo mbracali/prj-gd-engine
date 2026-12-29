@@ -1101,6 +1101,8 @@ bool RbCharObj::handleNative(Interp& in, const std::string& msg, std::vector<Val
     if (msg == "tour_score") return r = Value::integer(d.score), true;
     if (msg == "hometown") return r = Value::symbol(d.hometown), true;
     if (msg == "set_hometown") return d.hometown = sArg(args, 0), true;
+    if ((msg == "set_weight" || msg == "set_height") && SDL_getenv("GD08_DEFORMLOG"))
+        SDL_Log("char %s %s %.3f (%s)", d.name.c_str(), msg.c_str(), args.empty() ? -1.0 : double(args[last].number()), d.gender.c_str());
     if (msg == "set_weight") return d.weight = args.empty() ? d.weight : args[last].number(), true;
     if (msg == "set_height") return d.height = args.empty() ? d.height : args[last].number(), true;
     if (msg == "set_skin_color") return d.skin = iArg(args, last), true;
@@ -2504,7 +2506,14 @@ bool RbBandObj::rb2Native(Interp& in, const std::string& msg, std::vector<Value>
         // row selected, scrolled into view at the bottom) [I: the original
         // lands on Make a Setlist after the first gig]. GD08_GIGFOCUS_LEGACY=1:
         // the gig played stays current.
-        if (!SDL_getenv("GD08_GIGFOCUS_LEGACY") && !newKeys.empty()) {
+        // Audit 3 rules6 §6.5 [M: r65 guide_after_gig_venues.png /
+        // guide_after_gig_setlists.png] replaces it: after a gig that opened
+        // a venue the guide opens on CHOOSE VENUE with the focus on the venue
+        // just played, and inside it on the gig just played (Make a Setlist,
+        // now 10/10); new venues / gigs only get NEW tags. So the gig played
+        // stays current. GD08_GIGFOCUS_B7=1: batch 7's last-NEW-row rule.
+        static const bool gigFocusB7 = SDL_getenv("GD08_GIGFOCUS_B7") != nullptr;
+        if (gigFocusB7 && !SDL_getenv("GD08_GIGFOCUS_LEGACY") && !newKeys.empty()) {
             const std::set<std::string> fresh(newKeys.begin(), newKeys.end());
             std::optional<TourEvent> last;
             for (const TourEvent& e : m.bandInstances(*this))
@@ -3160,6 +3169,9 @@ public:
                                         return n && n->children.size() > 1 ? n->floatAt(1) : def;
                                     };
                                     creating->d.height = f("height", 0.5f), creating->d.weight = f("weight", 0.5f);
+                                    if (SDL_getenv("GD08_DEFORMLOG"))
+                                        SDL_Log("creator: %s contestant %s weight %.2f height %.2f", creating->d.gender.c_str(), c->children[0].s.c_str(), double(creating->d.weight),
+                                                double(creating->d.height));
                                     creating->d.skin = int(f("skin_color_index", 0)), creating->d.eye = int(f("eye_color_index", 0));
                                     creating->d.eyebrow = int(f("eyebrow_color_index", 0));
                                     if (const DataNode* a = c->find("attitude"); a && a->children.size() > 1) {
@@ -7911,7 +7923,23 @@ public:
             // entered (its enter hides the list after enumerate).
             ui_.defer([this] {
                 if (ScriptObject* p = ui_.interp().findObject("leaderboards_panel"))
-                    if (auto* panel = dynamic_cast<PanelObj*>(p); panel && panel->up) ui_.callScript(p, "update_leaderboard");
+                    if (auto* panel = dynamic_cast<PanelObj*>(p); panel && panel->up) {
+                        ui_.callScript(p, "update_leaderboard");
+                        // Audit 3 rules6 §8 [M: r65 lb5.png / lb7.png / hl9.png]:
+                        // a board with nothing recorded reads "There are no
+                        // local scores." centred (y ~337), the panel's
+                        // warning label (update_warning) with the locale's
+                        // leaderboards_no_local_bands [I: who sends it; the
+                        // scripts never name the token]. Before: an empty
+                        // board. GD08_LBEMPTY_LEGACY=1: as before.
+                        // (The token sits in locale_translationpackage1, which
+                        // the port's locale does not load: its text then.)
+                        if (data_.empty() && !SDL_getenv("GD08_LBEMPTY_LEGACY")) {
+                            std::string t = ui_.localize("leaderboards_no_local_bands");
+                            if (t.empty() || t == "leaderboards_no_local_bands") t = "There are no local scores.";
+                            ui_.callScript(p, "update_warning", {Value::string(t)});
+                        }
+                    }
             });
             return true;
         }

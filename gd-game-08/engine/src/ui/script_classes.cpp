@@ -202,7 +202,14 @@ bool ComponentObj::buttonDown(int button, int player) {
             if (n <= 0) return true;
             int next = selected + (button == kPad_DDown ? 1 : -1);
             const auto* l = object->as<scene::UIList>();
-            if (l->circular || (p && p->wrapsNav()) || (object->cls == "BandSwatch" && !SDL_getenv("GD08_SWATCHNAV_LEGACY"))) next = (next % n + n) % n;  // A3-070: the swatches run round
+            // Audit 3 rules6 §6.2 [M: r65 vo3.png]: a spin list (laid out
+            // across, arrow_showing kListOnlyFocused: Vocal Options' VOCAL
+            // STYLE) runs round: Right on "Scrolling", the last row, shows
+            // "Static". Before it stopped at the end (Right did nothing).
+            // GD08_SPINWRAP_LEGACY=1: stops.
+            static const bool spinWrapLegacy = SDL_getenv("GD08_SPINWRAP_LEGACY") != nullptr;
+            const bool spinWrap = !spinWrapLegacy && l->arrowShowing == 1 && panel && panel->view && panel->view->listAcross(*object);
+            if (l->circular || spinWrap || (p && p->wrapsNav()) || (object->cls == "BandSwatch" && !SDL_getenv("GD08_SWATCHNAV_LEGACY"))) next = (next % n + n) % n;  // A3-070: the swatches run round
             next = std::clamp(next, 0, n - 1);
             // A3-112: a list's section header rows ("hdr:", the lobby's MY
             // BAND MEMBERS) are stepped over. GD08_CHARROWS_LEGACY=1: landed on.
