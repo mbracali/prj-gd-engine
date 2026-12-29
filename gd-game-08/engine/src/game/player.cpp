@@ -567,15 +567,25 @@ bool Player::inPractice(int gem) const {
 // normalisation factor (0x822bb320: 1 with one track) × base multiplier ×
 // Star Power multiplier (0x822c6c20). A co-op player (0x822DEB30) also adds
 // the normalised points to the band, which applies its own multiplier.
+// Audit 3 batch 4 (rules3 1.4): one fused multiply-add, rounded once
+// (score = multiplier x points + score). GD08_SCOREFMA_LEGACY=1: multiply,
+// then add (two roundings), as before.
+bool scoreFmaLegacy() {
+    static const bool v = [] { const char* e = SDL_getenv("GD08_SCOREFMA_LEGACY"); return e && *e && *e != '0'; }();
+    return v;
+}
+
 void Player::addScoreF(float points) {
     const float p = points * norm_;
-    score_ += float(baseMultiplier_ * bandOrSpMultiplier()) * p;
+    const float m = float(baseMultiplier_ * bandOrSpMultiplier());
+    score_ = scoreFmaLegacy() ? score_ + m * p : std::fma(m, p, score_);
     if (band_) band_->addScore(p);
 }
 
 void Player::addScore(int points) {
     const float p = float(points) * norm_;
-    score_ += float(baseMultiplier_ * bandOrSpMultiplier()) * p;
+    const float m = float(baseMultiplier_ * bandOrSpMultiplier());
+    score_ = scoreFmaLegacy() ? score_ + m * p : std::fma(m, p, score_);
     if (band_) band_->addScore(p);
 }
 

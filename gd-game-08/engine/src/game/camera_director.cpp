@@ -433,6 +433,15 @@ bool CameraDirector::objectNative(Interp& in, scene::Object& o, const std::strin
         // duration_seconds (worldbase.dta next_outro_camera, world_validate):
         // its frames at 30 a second; a looping shot has none [I].
         if (msg == "duration_seconds") return r = Value::real(c->looping ? 0.0f : c->lengthFrames() / 30.0f), true;
+        // Audit 3 batch 4 (rules3 6.3): test_delta(d): false when min_time is
+        // set and d < min_time, or max_time is set and d > max_time (the
+        // shot's own frame counts, 30 a second).
+        if (msg == "test_delta" && !pickLegacy()) {
+            const float d = args.empty() ? 0.0f : in.evalValue(args[0]).number();
+            const float mn = float(std::atof(c->flag("min_time").c_str())), mx = float(std::atof(c->flag("max_time").c_str()));
+            r = Value::integer((mn != 0 && d < mn) || (mx != 0 && d > mx) ? 0 : 1);
+            return true;
+        }
         if (msg == "get" && !args.empty()) {
             const std::string key = args[0].str();
             if (key == "duration") return r = Value::real(c->lengthFrames()), true;
@@ -478,8 +487,27 @@ bool CameraDirector::passes(const scene::CamShot& shot, const std::vector<std::p
     return true;
 }
 
+bool CameraDirector::pickLegacy() {
+    static const bool v = [] { const char* e = SDL_getenv("GD08_SHOTPICK_LEGACY"); return e && *e && *e != '0'; }();
+    return v;
+}
+
+const scene::CamShot* CameraDirector::endPick(const std::string& category) {
+    if (auto it = endPicks_.find(category); it != endPicks_.end()) return it->second;
+    const scene::CamShot* s = drawShot({category});
+    if (s) endPicks_[category] = s;
+    return s;
+}
+
 const scene::CamShot* CameraDirector::pickShot(const std::vector<std::string>& categories,
                                                const std::vector<std::pair<std::string, Value>>& filter) {
+    // Audit 3 batch 4: the world's game_lost pick_shot LOSE and the port's
+    // lose chain take the same shot (endPick).
+    if (!pickLegacy() && categories.size() == 1 && filter.empty() && categories[0] == "LOSE") {
+        const scene::CamShot* s = endPick("LOSE");
+        if (s && s != current_ && pickEnabled_ && !freeCam_ && sequence_.empty()) startShot(s);
+        return s;
+    }
     if (!pickEnabled_ || freeCam_ || !sequence_.empty()) return nullptr;
     const scene::CamShot* picked = drawShot(categories, filter);
     if (picked && picked != current_) startShot(picked);
@@ -490,13 +518,46 @@ const scene::CamShot* CameraDirector::drawShot(const std::vector<std::string>& c
                                                const std::vector<std::pair<std::string, Value>>& filter) {
     Interp& in = world_.interp();
     const Value prev = current_ ? Value::obj(world_.scriptFor(const_cast<scene::CamShot*>(current_))) : Value::integer(0);
+    // Audit 3 batch 4 (rules3 6.2 / 6.3): the world's first_shot_ok
+    // (worldbase.dta: $shot_ok.bie, $shot_ok.delta_30fps) before the pick;
+    // an unhandled shot_ok accepts the shot; the band shots' test_delta is
+    // a native (objectNative). GD08_SHOTPICK_LEGACY=1: as before (no
+    // first_shot_ok, unhandled = cam_shot_ok, weighted random).
+    const bool rb = !pickLegacy();
+    if (rb)
+        if (Value w = in.var("world"); w.type == Value::Type::Object && w.object && w.object->handler("first_shot_ok")) in.send(w.object, "first_shot_ok", {}, false);
     auto ok = [&](const scene::CamShot* s) {
         if (!passes(*s, filter)) return false;
         ScriptObject* o = world_.scriptFor(const_cast<scene::CamShot*>(s));
-        if (!o->handler("shot_ok")) return camShotOk(*s);
+        if (!o->handler("shot_ok")) return rb ? true : camShotOk(*s);
         const Value v = in.send(o, "shot_ok", {prev}, false);
+        if (SDL_getenv("GD08_SHOTLOG")) SDL_Log("world: %s shot_ok -> %s (type %d)", s->name.c_str(), v.str().c_str(), int(v.type));
+        if (rb && v.isUnhandled()) return true;
         return v.isNumber() && v.truthy();  // a string answer is a reason to refuse
     };
+    // rules3 6.2: per category in list order, the first shot that passes;
+    // it moves to the end of its category's list (round robin).
+    if (rb && categories.size() == 1 && (order_.count(categories[0]) || std::all_of(shots_.begin(), shots_.end(), [](const scene::CamShot* s) { return dynamic_cast<const scene::BandCamShot*>(s) != nullptr; }))) {
+        for (const std::string& cat : categories) {
+            auto& list = order_[cat];
+            if (list.empty())
+                for (const scene::CamShot* s : shots_)
+                    if (s->category == cat) list.push_back(s);
+            for (size_t k = 0; k < list.size(); ++k)
+                if (ok(list[k])) {
+                    const scene::CamShot* picked = list[k];
+                    list.erase(list.begin() + long(k));
+                    list.push_back(picked);
+                    state_[picked].used = true;
+                    return picked;
+                }
+        }
+        ++failedPicks_;
+        std::string c;
+        for (const auto& s : categories) c += (c.empty() ? "" : " ") + s;
+        SDL_Log("world: No acceptable camera shot: cats(%s) (list order, %zu shots)", c.c_str(), order_[categories[0]].size());
+        return nullptr;
+    }
     std::vector<std::pair<const scene::CamShot*, float>> bag;
     float total = 0;
     for (const std::string& cat : categories) {

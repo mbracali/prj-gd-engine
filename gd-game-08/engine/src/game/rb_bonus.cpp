@@ -68,6 +68,20 @@ RbBonus::RbBonus(Song& song, Part part, Difficulty difficulty, const Rules& rule
 // the same rule at 60 fps would give 1 a strike) [I: the step measured].
 void RbBonus::autoplayCoda(float t) {
     if (codaMs_ < 0) return;
+    // Audit 3 batch 4 (rules3 1.3): the frame rule: inside the coda's lanes,
+    // strike lane 0 when this frame's time is more than 80 ms after the
+    // previous autoplay strike (at most one a frame), scoring the real gap
+    // (60 fps: every 5th frame, 83.3 ms, 8 a strike; 30 fps: 100 ms, 10).
+    // GD08_CODAAUTO_LEGACY=1: the fixed 83.33 ms grid.
+    static const bool gridLegacy = [] { const char* e = SDL_getenv("GD08_CODAAUTO_LEGACY"); return e && *e && *e != '0'; }();
+    if (!gridLegacy) {
+        if (t < codaMs_ || t > lanesEndMs_) return;
+        if (t - autoLastMs_ > 80.0f) {
+            codaStrike(0, t);
+            autoLastMs_ = t;
+        }
+        return;
+    }
     constexpr float kAutoCodaStepMs = 1000.0f / 12.0f;
     for (;;) {
         const float at = codaMs_ + float(autoNext_) * kAutoCodaStepMs;

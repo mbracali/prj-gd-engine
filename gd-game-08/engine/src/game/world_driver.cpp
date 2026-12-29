@@ -80,6 +80,13 @@ void WorldDriver::update(World& world, const Song& song, float ms, const Player*
         world.message(drumsDue_.front() == 36 ? "kick_drum" : "crash_symbal");
         drumsDue_.erase(drumsDue_.begin());
     }
+    // Audit 3 batch 4 (rules3 4.3): game_over detaches the world's MIDI
+    // parsers (worldbase.dta WORLD_MIDI_PARSERS remove_sink): no lighting
+    // keyframes, one_bar_to or venue-track text after the song's end.
+    // GD08_ENDCUTS_LEGACY=1: as before.
+    static const bool endLegacy = [] { const char* e = SDL_getenv("GD08_ENDCUTS_LEGACY"); return e && *e && *e != '0'; }();
+    const bool detached = overSent_ && !endLegacy;
+    if (detached) lookNote_ = notes.size(), lookEvent_ = song.events.size(), venueEvent_ = lookVenueEvent_ = song.venueEvents.size();
     for (; lookNote_ < notes.size(); ++lookNote_) {
         const VenueNote& n = notes[lookNote_];
         if (!isLighting(n)) continue;
@@ -93,6 +100,8 @@ void WorldDriver::update(World& world, const Song& song, float ms, const Player*
         std::vector<std::string> adjectives;
         if (lighting::parseEvent(t, adjectives)) continue;  // sent a bar early (below)
         if (isWorldText(t)) world.message(t);
+        // Audit 3 batch 4: [music_end] reaches the crowd audio (crowd_audio.dta music_end: the win cheer).
+        else if (t == "music_end") world.message(t);
     }
     for (; lookEvent_ < song.events.size(); ++lookEvent_) {
         const SongEvent& e = song.events[size_t(lookEvent_)];
@@ -201,7 +210,12 @@ void WorldDriver::gameWon(World& world) {
     // The players' result first ({$this player} won); GH2's game then sends
     // the result and game_over after it (0x822CB5B8).
     if (world.band) world.band->setResult(true);
-    if (gameEvents_) world.message("game_won_msg", {Value::integer(0)}), world.message("game_over");
+    // Audit 3 batch 4: RB's scripts (crowd.dta, worldbase.dta) answer game_won.
+    if (gameEvents_) {
+        world.message("game_won_msg", {Value::integer(0)});
+        if (!SDL_getenv("GD08_WORLDSINK_LEGACY")) world.message("game_won");
+        world.message("game_over");
+    }
 }
 
 void WorldDriver::gameLost(World& world) {

@@ -326,6 +326,7 @@ bool Band::assembleRb(const GameData& data, const SongInfo& song) {
                                                                                                     : "rocker";
             const std::string animInst = instrument == "bass" ? "guitar" : instrument == "vocals" ? "vocal" : instrument;
             const std::string rel = "char/" + gender + "/anim/" + animInst + "/tempo/" + kTempo[std::clamp(song.animTempo, 0, 2)] + "_" + attName + ".milo";
+            m->rbAtt = attName;
             if (chr::ClipSet* set = clips_->get("", rel)) {
                 m->rbBaseSets[d] = d->clipSet();
                 d->setClipSet(set);
@@ -825,7 +826,25 @@ const DataNode* Band::rbPatchConfig(const GameData& data) {
             SDL_Log("band: ui.dtb: %s", e.what());
         }
     }
-    return root.find("patch");
+    // Audit 3 batch 4 (A3-101): Rock Band 2's (patch (sets ...) (stickers
+    // ...)) is under (CompositeCharacter ...) in char/gen/char_objects.dtb
+    // [C data]; ui.dtb's top level has none. GD08_ARTMAKER_LEGACY=1: ui.dtb only.
+    const DataNode* p = root.find("patch");
+    if ((!p || !p->find("stickers")) && !SDL_getenv("GD08_ARTMAKER_LEGACY")) {
+        static DataNode objs;
+        static bool objsLoaded = false;
+        if (!objsLoaded) {
+            objsLoaded = true;
+            try {
+                objs = parseDtb(data.read("char/gen/char_objects.dtb"));
+            } catch (const std::exception& e) {
+                SDL_Log("band: char_objects.dtb: %s", e.what());
+            }
+        }
+        const DataNode* cc = objs.find("CompositeCharacter");
+        if (const DataNode* q = cc ? cc->find("patch") : nullptr) return q;
+    }
+    return p;
 }
 
 std::string Band::rbStickerMilo(const GameData& data, const std::string& category) {
@@ -1336,13 +1355,52 @@ bool Band::rbDriverClip(Member& m, const std::string& driver, scene::CharClipSam
     return true;
 }
 
+// Audit 3 batch 4: GD08_WINCLIP_LEGACY=1: the win / lose groups from the
+// tempo set at the song's end, as before (no realtime set, shots ignored).
+bool Band::winClipLegacy() {
+    static const bool v = [] {
+        const char* e = SDL_getenv("GD08_WINCLIP_LEGACY");
+        return e && *e && *e != '0';
+    }();
+    return v;
+}
+
+// The member's realtime clip set char/<gender>/anim/<guitar|drum|vocal>/
+// realtime/gen/<attitude>.milo (rules3 2.1) [C data: the files and groups].
+chr::ClipSet* Band::rbRealtimeSet(Member& m) {
+    if (!startsWith(m.type, "rb_") || !clips_) return nullptr;
+    const std::string inst = m.type.substr(3);
+    const std::string animInst = inst == "bass" ? "guitar" : inst == "vocals" ? "vocal" : inst;
+    const std::string rel = "char/" + (m.rbGender.empty() ? std::string("male") : m.rbGender) + "/anim/" + animInst + "/realtime/" + (m.rbAtt.empty() ? std::string("rocker") : m.rbAtt) + ".milo";
+    chr::ClipSet* rs = clips_->get("", rel);
+    if (log) SDL_Log("band: %s realtime set %s: %s", m.slot.c_str(), rel.c_str(), rs ? "loaded" : "none");
+    return rs;
+}
+
 // Each frame: a new clip of the group as the playing one ends [I: RB's
 // clips loop through their own transitions; the next clip of the group
 // keeps the variety the port had].
 void Band::rbPoll(Member& m) {
     chr::ClipDriver* d = m.rbActive;
     if (!d || !d->clipSet()) return;
-    if (over_ && m.rbGroup != (won_ ? "win" : "lose")) {
+    if (over_ && !winClipLegacy() && !m.rbOverShot && !endShots_) {
+        // Audit 3 batch 4: no WIN / LOSE shot has named this member's group
+        // yet (a 2D venue, a shot without band targets): the realtime set's
+        // win / lose (drummer win_sit / lose_sit, rules3 2.2) [I: the
+        // fallback; the original's groups come from the shots].
+        const bool drum = m.type == "rb_drum";
+        const std::string g = std::string(won_ ? "win" : "lose") + (drum ? "_sit" : "");
+        if (m.rbGroup != g)
+            if (chr::ClipSet* rs = rbRealtimeSet(m); rs && rs->group(g) && m.character->mainDriver()) {
+                m.character->addSetChannels(m.character->mainDriver(), rs);
+                m.rbDircut = rs;
+                m.rbActive = m.character->mainDriver();
+                m.rbGroup = g;
+                rbPlayGroup(m);
+                return;
+            }
+    }
+    if (over_ && winClipLegacy() && m.rbGroup != (won_ ? "win" : "lose")) {
         if (chr::ClipSet* set = m.character->mainDriver() ? m.character->mainDriver()->clipSet() : nullptr; set && set->group(won_ ? "win" : "lose")) {
             m.rbActive = m.character->mainDriver();
             m.rbGroup = won_ ? "win" : "lose";
@@ -1381,8 +1439,21 @@ void Band::rbShotTargets(const std::vector<std::pair<std::string, std::string>>&
                     const std::string rel = "char/" + (m->rbGender.empty() ? std::string("male") : m->rbGender) + "/anim/" + animInst + "/dircut/" + group + ".milo";
                     if (chr::ClipSet* ds = clips_->get("", rel); ds && ds->group(group)) dircut = ds, m->character->addSetChannels(d, ds);
                     if (log) SDL_Log("band: %s dircut %s: %s", slot.c_str(), rel.c_str(), dircut ? "loaded" : "none");
+                    // Audit 3 batch 4 (rules3 2.1): win / lose / win_sit /
+                    // lose_sit / realtime_idle live in the member's realtime
+                    // set char/<gender>/anim/<part>/realtime/gen/<attitude>
+                    // [C data]. GD08_WINCLIP_LEGACY=1: not looked up.
+                    if (!dircut && !winClipLegacy()) {
+                        if (chr::ClipSet* rs = rbRealtimeSet(*m); rs && rs->group(group)) dircut = rs, m->character->addSetChannels(d, rs);
+                    }
                 }
-                if (!over_ && ((set && set->group(group)) || dircut)) {
+                // Audit 3 batch 4 (rules3 2.3): each WIN / LOSE shot start
+                // re-sends its targets' groups after the song's end too
+                // (before, the end froze the groups: the band kept a
+                // port-side win / lose of the tempo set).
+                const bool overOk = !over_ || !winClipLegacy();
+                if (overOk && ((set && set->group(group)) || dircut)) {
+                    if (over_) m->rbOverShot = true;
                     m->rbDircut = dircut;
                     m->rbActive = d;
                     m->rbGroup = group;

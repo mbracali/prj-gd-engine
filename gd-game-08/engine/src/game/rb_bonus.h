@@ -117,6 +117,7 @@ private:
     float lanesEndMs_ = -1;
     std::vector<float> hiddenMs_;
     size_t autoNext_ = 0;
+    float autoLastMs_ = -1e30f;  // audit 3 batch 4: the autoplay's previous coda strike (frame rule)
     bool codaBanked_ = false, codaDone_ = false, codaHit_ = false, deferCoda_ = false, codaLost_ = false;
     float laneLast_[5] = {-1e9f, -1e9f, -1e9f, -1e9f, -1e9f};
     std::vector<Notice> notices_;

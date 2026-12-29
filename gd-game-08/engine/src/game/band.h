@@ -181,6 +181,12 @@ public:
         // dircut/<group>.milo: the INTRO shots' intro_walk04 ...), whose group
         // rbGroup names when the tempo set lacks it.
         chr::ClipSet* rbDircut = nullptr;
+        // Audit 3 batch 4: the member's realtime clip set (char/<gender>/anim/
+        // <part>/realtime/gen/<attitude>.milo: the win / lose / win_sit /
+        // lose_sit groups the WIN / LOSE shots name), its attitude name, and
+        // whether a shot has set the group since the song ended.
+        std::string rbAtt;
+        bool rbOverShot = false;
         // C30 (GAP-027): CHAR_COMMON's group_override (tambourine_start ->
         // tambourine ...): the group played over rbOverrideBase until its end.
         std::string rbOverride, rbOverrideBase;
@@ -250,6 +256,9 @@ public:
     void starPowerStart(int player);
     // The song's result, before game_over reaches the band ({$this player} won).
     void setResult(bool won) { won_ = won, over_ = true; }
+    // Audit 3 batch 4: the venue has WIN / LOSE shots whose band targets name
+    // the members' end groups (no port-side fallback group then).
+    void expectEndShots(bool b) { endShots_ = b; }
 
     MidiParserSet* parsers() { return parsers_.get(); }
     // Messages that fired a member's EventTriggers (the drum kit), by event.
@@ -271,6 +280,8 @@ private:
     void assemble(const GameData& data, const SongInfo& song);
     bool assembleRb(const GameData& data, const SongInfo& song);  // game/rb_band.cpp
     void rbPoll(Member& m);
+    static bool winClipLegacy();
+    chr::ClipSet* rbRealtimeSet(Member& m);
     // Rock Band's band at run time (game/rb_band.cpp).
     void rbLoadSong(const MidiFile& midi, const Song* song);
     void rbEnter(Member& m);
@@ -367,6 +378,6 @@ private:
     int walksStarted_ = 0, interactsStarted_ = 0;
     std::vector<float> walkArrivals_;
     bool first_ = true, entered_ = false;
-    bool won_ = false, over_ = false;
+    bool won_ = false, over_ = false, endShots_ = false;
     std::map<std::string, std::string> rbPrefabUsed_;
 };

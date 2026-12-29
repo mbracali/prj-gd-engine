@@ -150,6 +150,8 @@ private:
     friend class ArchetypeObj;
     friend class PartObj;
     bool attract_ = false;  // gamecfg mode attract: reactions at 0 dB (0x822DF140)
+    bool winCheered_ = false;  // audit 3 batch 4: the music_end cheer played
+    static bool winCheerLegacy();
 
     World& world_;
     std::vector<State> crowds_;

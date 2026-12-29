@@ -195,7 +195,7 @@ bool ComponentObj::buttonDown(int button, int player) {
             if (n <= 0) return true;
             int next = selected + (button == kPad_DDown ? 1 : -1);
             const auto* l = object->as<scene::UIList>();
-            if (l->circular || (object->cls == "BandSwatch" && !SDL_getenv("GD08_SWATCHNAV_LEGACY"))) next = (next % n + n) % n;  // A3-070: the swatches run round
+            if (l->circular || (p && p->wrapsNav()) || (object->cls == "BandSwatch" && !SDL_getenv("GD08_SWATCHNAV_LEGACY"))) next = (next % n + n) % n;  // A3-070: the swatches run round
             next = std::clamp(next, 0, n - 1);
             // A3-112: a list's section header rows ("hdr:", the lobby's MY
             // BAND MEMBERS) are stepped over. GD08_CHARROWS_LEGACY=1: landed on.
@@ -824,6 +824,14 @@ std::string PanelObj::arkPathOf(const std::string& file) const {
         }
     if (!ui.data().exists(path))
         if (const std::string alt = uiMiloByName(ui.data(), path); !alt.empty()) path = alt;
+    // Audit 3 batch 4 (tutorial PAUSED menu): RB2's tutorial_pause_real.milo /
+    // tutorial_fail_real.milo / tutorial_pause_mic_real.milo are ~2 KB
+    // wrappers of tutorial_pause.milo ... (the menu itself) [C data: the
+    // sizes and names; I: the wrapper's reference]: the wrapped milo.
+    // GD08_REALMILO_LEGACY=1: the wrapper (an empty panel).
+    static const bool realLegacy = SDL_getenv("GD08_REALMILO_LEGACY") != nullptr;
+    if (const size_t at = path.rfind("_real.milo_xbox"); !realLegacy && at != std::string::npos && at + 15 == path.size())
+        if (const std::string inner = path.substr(0, at) + ".milo_xbox"; ui.data().exists(inner)) path = inner;
     return path;
 }
 

@@ -920,13 +920,20 @@ void RbHudView::drive(const State& s, float nowMs) {
                 // frames) plays on each change of the value.
                 // GD08_SOLOPCT_LEGACY=1: the frame uncapped, no pop.
                 static const bool pctLegacy = SDL_getenv("GD08_SOLOPCT_LEGACY") != nullptr;
+                // Audit 3 batch 4 (rules3 3): the original drives the box
+                // itself, never set_percent: frame = p x 0.1 (a float; 100 %
+                // is frame 10, in the 0.55 hold), and solo_end.trig's dest
+                // anim (to 30) shrinks it. GD08_SOLOFRAME_LEGACY=1: the
+                // batch-2 v / 100 x end_frame capped at the last hold key.
+                static const bool frameLegacy = SDL_getenv("GD08_SOLOFRAME_LEGACY") != nullptr;
                 if (const scene::Object* g = pf->get("percent_growth.tnm")) {
                     float f = float(t.soloPercent) / 100.0f * gfx::ScenePose::endFrame(g);
-                    if (!pctLegacy)
+                    if (!pctLegacy && !frameLegacy) f = float(t.soloPercent) * 0.1f;
+                    else if (!pctLegacy)
                         if (const auto* ta = g->as<scene::TransAnim>(); ta && ta->scaleKeys.size() >= 2) f = std::min(f, ta->scaleKeys[ta->scaleKeys.size() - 2].frame);
                     setFrame(g, f);
                 }
-                if (!pctLegacy && t.soloPercent != w.soloPercent)
+                if (!pctLegacy && (t.soloPercent != w.soloPercent || (!frameLegacy && !w.solo)))
                     if (const scene::Object* pop = pf->get("pop.tnm")) animate(pop, 0, gfx::ScenePose::endFrame(pop), 0, 1, nowMs, gfx::k30Fps);
                 w.soloPercent = t.soloPercent;
             } else {

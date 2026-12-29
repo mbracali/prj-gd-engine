@@ -1162,6 +1162,7 @@ void World::showObjects(Interp& in, std::vector<Value>& args) {
 // chain's directories, and the director stubs.
 Value World::native(const std::string& msg, std::vector<Value>& args, bool& handled) {
     handled = true;
+    if (SDL_getenv("GD08_SINKLOG") && (msg.rfind("game_", 0) == 0 || msg == "excitement" || msg == "music_end")) SDL_Log("world: message %s (%zu sinks)", msg.c_str(), sinks_.count(msg));
     for (const Listener& l : listeners_) l(*interp_, msg, args);
     // The sinks that asked for this message (MsgSource export [I]).
     if (sinks_.count(msg)) {
@@ -1209,9 +1210,34 @@ Value World::native(const std::string& msg, std::vector<Value>& args, bool& hand
         if (o.type == Value::Type::Object && o.object) addSink(o.object, msgs);
         return Value::integer(0);
     }
+    // Audit 3 batch 4: {dir add_sink obj (msg ...) mode} (crowd.dta enter:
+    // the crowd hears excitement, game_over, game_won / game_lost ...) and
+    // {dir remove_sink obj msg ...} (game_over: those messages only; none:
+    // all). Before, add_sink was ignored: the crowd never saw game_won and
+    // never played win / lose. GD08_WORLDSINK_LEGACY=1: as before.
+    static const bool sinkLegacy = [] { const char* e = SDL_getenv("GD08_WORLDSINK_LEGACY"); return e && *e && *e != '0'; }();
+    if (msg == "add_sink" && args.size() >= 2 && !sinkLegacy) {
+        const Value o = interp_->evalValue(args[0]);
+        const Value l = interp_->evalValue(args[1]);
+        std::vector<std::string> msgs;
+        if (l.type == Value::Type::Array && l.array)
+            for (const Value& v : *l.array) msgs.push_back(text(*interp_, v));
+        if (o.type == Value::Type::Object && o.object && !msgs.empty()) addSink(o.object, msgs);
+        if (SDL_getenv("GD08_SINKLOG")) SDL_Log("world: add_sink %s (%zu messages)", o.object ? o.object->name().c_str() : "-", msgs.size());
+        return Value::integer(0);
+    }
     if (msg == "remove_sink" && !args.empty()) {
         const Value o = interp_->evalValue(args[0]);
-        if (o.type == Value::Type::Object && o.object) removeSink(o.object);
+        if (o.type == Value::Type::Object && o.object) {
+            if (args.size() > 1 && !sinkLegacy) {
+                for (size_t k = 1; k < args.size(); ++k) {
+                    const std::string m = text(*interp_, args[k]);
+                    for (auto [it, end] = sinks_.equal_range(m); it != end;) it = it->second == o.object ? sinks_.erase(it) : std::next(it);
+                }
+            } else {
+                removeSink(o.object);
+            }
+        }
         return Value::integer(0);
     }
     // {dir exists name}: a venue object, less the band slots left empty

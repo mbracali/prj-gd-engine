@@ -182,6 +182,8 @@ private:
     // CharDriver Handle 0x8216CAB0: what crowd.dta sends main.drv.
     bool driver(Interp& in, const std::string& msg, std::vector<Value>& args, Value& r) {
         chr::ClipDriver& d = *drv_;
+        static const bool dlog = SDL_getenv("GD08_CROWDLOG") != nullptr;
+        if (dlog && msg != "get") SDL_Log("crowd: %s main.drv %s (%zu args: %s %s %s)", a_.name.c_str(), msg.c_str(), args.size(), args.size() > 0 ? args[0].str().c_str() : "", args.size() > 1 ? args[1].str().c_str() : "", args.size() > 2 ? args[2].str().c_str() : "");
         if (msg == "play_group" && !args.empty()) {
             a_.group = textOf(in, args[0]);
             d.playGroup(a_.group, flagsArg(in, args, 1, chr::kPlayLast));
@@ -201,7 +203,9 @@ private:
             scene::CharClipSamples* clip = g ? set->nextMatching(*g, want) : nullptr;
             if (g && !clip) clip = set->next(*g);
             if (clip) d.playClip(clip, play);
-            else if (!g) SDL_Log("crowd: %s: main.drv has no clip group %s", a_.name.c_str(), a_.group.c_str());
+            static const bool glog = SDL_getenv("GD08_CROWDLOG") != nullptr;
+            if (glog && clip) SDL_Log("crowd: %s plays %s (group %s, flags %#x)", a_.name.c_str(), clip->name.c_str(), a_.group.c_str(), play);
+            if (!g) SDL_Log("crowd: %s: main.drv has no clip group %s", a_.name.c_str(), a_.group.c_str());
             return true;
         }
         if (msg == "set" && args.size() >= 2) {
@@ -469,6 +473,8 @@ static float fullnessFor(int excitement) {
 }
 
 void Crowd::startShot(const scene::CamShot* shot, bool runScript) {
+    static const bool glog = SDL_getenv("GD08_CROWDLOG") != nullptr;
+    if (glog && shot) SDL_Log("crowd: shot %s crowd '%s'", shot->name.c_str(), shot->crowd.c_str());
     if (!shot || shot->crowd.empty()) return;
     State* s = find(shot->crowd);
     if (!s) return;
@@ -487,6 +493,9 @@ void Crowd::startShot(const scene::CamShot* shot, bool runScript) {
         const float full = density.empty() ? 1.0f : float(std::atof(density.c_str()));
         in.send(s->script, "override_anim", {Value::symbol(anim)}, false);
         in.send(s->script, "crowd_update", {}, false);
+        if (glog)
+            SDL_Log("crowd: %s crowd_update: game %s authored %s old %s override '%s'", shot->crowd.c_str(), s->script->getProp(in, "game_excitement").str().c_str(),
+                    s->script->getProp(in, "authored_excitement").str().c_str(), s->script->getProp(in, "old_excitement").str().c_str(), anim.c_str());
         in.send(s->script, "set", {Value::symbol("rotate"), Value::integer(face == "1" || face == "TRUE" ? 1 : 0)}, false);
         setFullness(*s, full, full);
     } else if (runScript && s->script) {
@@ -586,6 +595,8 @@ void Crowd::iterateFrac(Interp& in, State& s, std::vector<Value>& args) {
     std::vector<Actor*> chars;
     for (Archetype& a : s.archetypes)
         if (a.actor) chars.push_back(a.actor);
+    static const bool glog = SDL_getenv("GD08_CROWDLOG") != nullptr;
+    if (glog) SDL_Log("crowd: iterate_frac %zu chars, %zu args", chars.size(), args.size());
     if (chars.empty()) return;
     // Shuffled (Fisher-Yates from the end, the crowd's random numbers).
     for (int i = int(chars.size()) - 1; i > 0; --i) std::swap(chars[size_t(i)], chars[size_t(rng_.integer(0, i + 1))]);
@@ -616,6 +627,7 @@ void Crowd::iterateFrac(Interp& in, State& s, std::vector<Value>& args) {
             // `main.drv` is the archetype's (its name scope while it is $this).
             ScriptObject* drv = in.findObject(ScriptObject::scoped(a.object->nameScope, "main.drv"));
             if (drv) in.registerAs("main.drv", drv);
+            if (glog && next == 1) SDL_Log("crowd: iterate_frac %s main.drv %s (scope '%s')", a.name.c_str(), drv ? "found" : "missing", a.object->nameScope.c_str());
             in.evalValue(e.script);
             if (drv) in.unregisterName("main.drv", drv);
         }
@@ -648,6 +660,11 @@ void Crowd::syncAudio(Interp& in) {
         attract_ = cfg->handleNative(in, "get", key, mode) && mode.isText() && mode.s == "attract";
     }
     audio_->setFxVolumeDb(attract_ || !world_.synth() ? 0.0f : world_.synth()->fxVolumeDb());
+}
+
+bool Crowd::winCheerLegacy() {
+    static const bool v = [] { const char* e = SDL_getenv("GD08_WINCHEER_LEGACY"); return e && *e && *e != '0'; }();
+    return v;
 }
 
 // World messages the crowd audio follows (GH2's CrowdAudio is a game sink:
@@ -695,8 +712,27 @@ void Crowd::listen(Interp& in, const std::string& msg, const std::vector<Value>&
         reactionSound(audio_->excitement(level, now));
         if (!in.findObject("game"))
             for (State& s : crowds_) setFullness(s, fullnessFor(level), fullnessFor(level));
+    } else if (msg == "music_end" && !winCheerLegacy()) {
+        // Audit 3 batch 4 (rules3 4.2): config/crowd_audio.dta music_end [C
+        // data]: win_5.cue; in a band arrangement win_5.cue for band 0's
+        // 5 stars, else win_4.cue. GD08_WINCHEER_LEGACY=1: crowd_win at
+        // game_won_msg, as before.
+        std::string cue = "win_5.cue";
+        if (in.send("gamemode", "is_band_arrangement", {}, false).truthy()) {
+            int stars = in.send("band", "num_stars", {}, false).integerValue();
+            cue = stars == 5 ? "win_5.cue" : "win_4.cue";
+        }
+        const bool found = world_.venue().find(cue) != nullptr;
+        if (found) {
+            world_.stopSound(cue);
+            world_.playSound(cue, nullptr, attract_ || !world_.synth() ? 0.0f : world_.synth()->fxVolumeDb());
+        }
+        winCheered_ = found;
+        SDL_Log("crowd: music_end at %.0f ms: %s%s", now * 1000.0, cue.c_str(), found ? "" : " (not in the venue)");
     } else if (msg == "game_won_msg") {
-        reactionSound("crowd_win");
+        // RB's crowd_audio.dta has no game_won handler: the cheer came at
+        // music_end (above) [C data].
+        if (winCheerLegacy() || !winCheered_) reactionSound("crowd_win");
     } else if (msg == "game_lost") {
         // Only the reaction (+0x6c) [C 0x822DFD98]: the stream plays on until
         // lose.dta's {crowd_audio turn_off}.

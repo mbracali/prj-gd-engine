@@ -5,6 +5,7 @@
 #include <SDL3/SDL.h>
 
 #include <algorithm>
+#include <cmath>
 #include <utility>
 
 BandPerformer::BandPerformer(const Song& song, const Rules& rules, Difficulty d0, Difficulty d1, std::string songId)
@@ -50,7 +51,9 @@ void BandPerformer::endStreak() {
 
 // Performer AddScore 0x822DCFB0 [C]: score (a float) += total multiplier
 // (vtable +0x10: the Star Power multiplier × the streak multiplier) × points.
-void BandPerformer::addScore(float points) { score_ += float(multiplier()) * points; }
+bool scoreFmaLegacy();  // game/player.cpp
+// Audit 3 batch 4: one fused multiply-add (GD08_SCOREFMA_LEGACY=1: two roundings).
+void BandPerformer::addScore(float points) { score_ = scoreFmaLegacy() ? score_ + float(multiplier()) * points : std::fma(float(multiplier()), points, score_); }
 
 // Performer UpdateCrowd 0x822DD3E0 -> 0x822DE570 [C], the band's: boosted
 // by player 0's Star Power when the target is above raw; its fail

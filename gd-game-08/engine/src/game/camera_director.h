@@ -143,6 +143,15 @@ public:
     std::function<void(const scene::CamShot&)> onShotOver;
     int shotsStarted() const { return started_; }
     int failedPicks() const { return failedPicks_; }
+    // Audit 3 batch 4 (rules3 6): the song's end pick (LOSE ...): the shot
+    // the world's pick_shot and the port's end chain share (the first caller
+    // draws it); cleared at each song.
+    const scene::CamShot* endPick(const std::string& category);
+    void clearEndPicks() { endPicks_.clear(); }
+    // The venue parts' shots of a category in list order (the band shots
+    // live in the venue's parts, not the world directory the director lists).
+    void setCategoryList(const std::string& category, const std::vector<const scene::CamShot*>& shots) { order_[category] = shots; }
+    static bool pickLegacy();
 
     // The shot's camera at `frame` with its targets' current places, without
     // the filter and the shake (the viewer, --venuetest's camera checks).
@@ -230,6 +239,10 @@ private:
     uint32_t rng_;
     uint32_t shakeRng_ = 0x5348414bu;
     int started_ = 0, failedPicks_ = 0;
+    std::unordered_map<std::string, const scene::CamShot*> endPicks_;
+    // rules3 6.2: each category's shots in list order; a pick moves its shot
+    // to the end (round robin).
+    std::unordered_map<std::string, std::vector<const scene::CamShot*>> order_;
     std::unique_ptr<ScriptObject> rnd_, player0_, game_, gamecfg_;
     ScriptObject *prevRnd_ = nullptr, *prevPlayer0_ = nullptr;
 };

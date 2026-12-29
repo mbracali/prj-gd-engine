@@ -136,6 +136,24 @@ bool RbCharPreview::set(UiManager& ui, const Look& look) {
     return true;
 }
 
+bool RbCharPreview::playGroup(const std::string& group) {
+    if (!ch_ || group.empty()) return false;
+    if (group == shotGroup_ && shotGroupFor_ == ch_.get()) return true;
+    shotGroup_ = group, shotGroupFor_ = ch_.get();
+    chr::ClipDriver* d = ch_->mainDriver();
+    chr::ClipSet* set = d ? d->clipSet() : nullptr;
+    if (!set) return false;
+    scene::CharClipSamples* clip = nullptr;
+    if (scene::CharClipGroup* g = set->group(group); g && !g->clips.empty()) {
+        clip = look_.attitude ? set->nextMatching(*g, look_.attitude) : nullptr;
+        if (!clip) clip = set->next(*g);
+    }
+    if (!clip) clip = set->clip(group);
+    if (SDL_getenv("GD08_SHOTLOG")) SDL_Log("char preview: shot group %s -> %s", group.c_str(), clip ? clip->name.c_str() : "(none in the set)");
+    if (clip) d->playClip(clip, 0);
+    return clip != nullptr;
+}
+
 void RbCharPreview::poll(double dtMs) {
     if (!ch_) return;
     const float dt = float(std::clamp(dtMs, 0.0, 100.0) / 1000.0);

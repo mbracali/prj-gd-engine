@@ -3057,6 +3057,7 @@ void App::updateSong(float t) {
     // The venue: the song's events, its clock, anims and particles.
     if (world_ && venueView_) {
         worldDriver_.update(*world_, *song_, t, player_.get(), events, player2_.get(), events2, coopBand_.get());
+        if (band_ && (songLost() || t >= song_->endMs)) band_->expectEndShots(rbShots_.count(songLost() ? "LOSE" : "WIN") != 0);
         if (songLost()) worldDriver_.gameLost(*world_);
         else if (t >= song_->endMs) worldDriver_.gameWon(*world_);
         world_->update();
@@ -3171,7 +3172,7 @@ void App::updateSong(float t) {
     if (!wonSent_ && !lostSent_ && !songLost() && t >= song_->endMs) {
         wonSent_ = true, overNs_ = now, overT_ = t, outroAtNs_ = now + uint64_t(kExplodeOutroMs * 1e6);
         // GH2's order: the result, then game_over (0x822CB5B8).
-        if (band_) band_->setResult(true);
+        if (band_) band_->expectEndShots(rbShots_.count("WIN") != 0), band_->setResult(true);
         // $encore: the crowd calls for an encore (0x822CA6E0), every player's crowd full.
         if (encoreCheck_)
             for (int p = 0; p < 2; ++p)
@@ -3182,7 +3183,7 @@ void App::updateSong(float t) {
     }
     if (!wonSent_ && !lostSent_ && songLost()) {
         lostSent_ = true, overNs_ = now, overT_ = t, outroAtNs_ = now + uint64_t(kLoseOutroMs * 1e6);
-        if (band_) band_->setResult(false);
+        if (band_) band_->expectEndShots(rbShots_.count("LOSE") != 0), band_->setResult(false);
         ui_->gameEvent("game_lost");
         if (encoreCheck_) ui_->gameEvent("encore_lost");
         ui_->gameEvent("game_over");
@@ -4111,6 +4112,9 @@ bool App::loadVenue(const std::string& venue, VenueVariant variant) {
             }
             rbShots_[cat].push_back(c);
         }
+    // Audit 3 batch 4: the world's LOSE pick walks the venue's LOSE shots.
+    if (director_ && !CameraDirector::pickLegacy())
+        if (auto it = rbShots_.find("LOSE"); it != rbShots_.end()) director_->setCategoryList("LOSE", it->second);
     if (SDL_getenv("GD08_SHOTLOG")) {
         std::map<std::string, int> cats;
         for (const auto& p : venue_->parts())
@@ -4467,6 +4471,7 @@ std::vector<const scene::CamShot*> App::rbIntroShots() {
 // the intro shot [C data]; one_time_played and the directed cuts are the
 // song's.
 void App::rbResetSongShots() {
+    if (director_) director_->clearEndPicks();
     rbVenueNote_ = rbVenueEvent_ = 0;
     rbDirected_ = true;
     rbPendingPick_ = false;
@@ -4664,6 +4669,19 @@ void App::rbShots(float t) {
     if (rbShots_.empty() || !director_ || !song_) return;
     rbShotsT_ = t;
     const scene::CamShot* next = nullptr;
+    // Audit 3 batch 4 (rules3 2.3 / 4.3): game_over (worldbase.dta) detaches
+    // the world's MIDI parsers: from [end] (or the fail) on, no venue-track
+    // cut, directed cut or fail / revive pick; the camera follows the win /
+    // lose chain alone. Before, NORMAL cuts kept coming during the win chain.
+    // GD08_ENDCUTS_LEGACY=1: as before.
+    static const bool endCutsLegacy = envOn("GD08_ENDCUTS_LEGACY");
+    const bool detached = !endCutsLegacy && (rbWinShot_ || rbLoseShot_ || songLost() || t >= song_->endMs);
+    if (detached) {
+        rbVenueNote_ = song_->venueNotes.size();
+        rbCamCues_.clear();
+        rbDirectedNext_ = rbDirectedCuts_.size();
+        rbPendingPick_ = false;
+    }
     if (rbPendingPick_ && t >= 0) {
         rbPendingPick_ = false;
         if (director_->shot() && std::find(rbIntroChain_.begin(), rbIntroChain_.end(), director_->shot()) != rbIntroChain_.end() && !rbLoseShot_)
@@ -4788,7 +4806,10 @@ void App::rbBuildEndChain(bool won, float t) {
             if (w) rbEndChain_.push_back({w, forced / 30.0f * 1000.0f});
         }
         if (const scene::CamShot* post = rbShot("WIN_POST")) add(post, 0);
-    } else if (const scene::CamShot* l = rbShot("LOSE")) {
+    } else if (const scene::CamShot* l = !CameraDirector::pickLegacy() && director_ ? director_->endPick("LOSE") : rbShot("LOSE")) {
+        // Audit 3 batch 4 (rules3 6): the world's pick (list order, first
+        // passing, round robin), shared with worldbase.dta's game_lost
+        // pick_shot. GD08_SHOTPICK_LEGACY=1: the port's weighted pick.
         add(l, 0);
     }
     float total = 0;

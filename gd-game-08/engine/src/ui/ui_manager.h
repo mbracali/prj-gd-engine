@@ -113,6 +113,8 @@ public:
     bool inGame() const;
     // Presses of a kPad button so far (the walk test).
     int pressCount(int button) const { return button >= 0 && button < 16 ? presses_[size_t(button)] : 0; }
+    // A kPad button held now (down, not yet up): the Art Maker's stick model.
+    bool isDown(int button) const { return button >= 0 && button < 16 && down_[size_t(button)]; }
     // Screens entered so far, in order (the walk test).
     const std::vector<std::string>& history() const { return history_; }
     void gotoScreen(const std::string& name, bool back = false);
@@ -380,7 +382,8 @@ private:
     std::deque<int> cheatButtons_;
     double cheatLastMs_ = -1e9;
     double gamepadsAtMs_ = -1;
-    std::array<int, 16> presses_{};  // yellowButton: GAMEPADS opens then (SDL ms), -1 none
+    std::array<int, 16> presses_{};
+    std::array<bool, 16> down_{};  // yellowButton: GAMEPADS opens then (SDL ms), -1 none
 
     // screens
     ScreenObj* current_ = nullptr;

@@ -53,6 +53,10 @@ public:
     // Rebuilds the character when the look changed (false: it could not be built).
     bool set(UiManager& ui, const Look& look);
     void clear();
+    // Audit 3 batch 4: plays a clip of the main driver's group `group` (else
+    // the clip of that name) once per change of group or character; empty:
+    // nothing. False when neither exists.
+    bool playGroup(const std::string& group);
     // One poll of its clips (menu time: 120 beats a minute [I], as the GH2 char select).
     void poll(double dtMs);
     // Draws it at `at` through the view's camera and environment; the
@@ -77,6 +81,8 @@ private:
     std::unique_ptr<chr::Character> ch_;
     std::unique_ptr<BandView> view_;
     double clock_ = 0;
+    std::string shotGroup_;
+    const chr::Character* shotGroupFor_ = nullptr;
     static int total_;
     static RbCharPreview* last_;
 };

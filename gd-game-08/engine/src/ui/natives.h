@@ -30,6 +30,10 @@ public:
     virtual int indexOf(const std::string& sym);
     // UIListProvider::IsActive: an inactive row is drawn disabled and cannot be chosen.
     virtual bool active(int /*index*/) { return true; }
+    // Up from the first row goes to the last and down from the last to the
+    // first (audit 3 batch 4: the shop's item lists, measured) even when the
+    // milo's UIList is not circular.
+    virtual bool wrapsNav() const { return false; }
     // The list's rows (headers included) for gfx::UiView::setList, and the
     // row of data index `selected`.
     virtual void rows(std::vector<gfx::UiView::ListRow>& out, int selected, int& selectedRow) = 0;

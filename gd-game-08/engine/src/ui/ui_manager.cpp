@@ -1482,7 +1482,7 @@ bool UiManager::textEntryFocused() {
 
 void UiManager::buttonDown(int button, int player) {
     player = std::clamp(player, 0, 3);
-    if (button >= 0 && button < 16) ++presses_[size_t(button)];
+    if (button >= 0 && button < 16) ++presses_[size_t(button)], down_[size_t(button)] = true;
     if (isDirection(button)) held_[size_t(player)] = {button, 0, false};
     if (splash_ < 0) feedCheats(button);
     if (splash_ < 0 && holdBack(button, player)) return;
@@ -1972,6 +1972,7 @@ void UiManager::updateHeldPanel(double dtMs) {
 
 void UiManager::buttonUp(int button, int player) {
     player = std::clamp(player, 0, 3);
+    if (button >= 0 && button < 16) down_[size_t(button)] = false;
     if (heldPanel_.button == button) {
         const bool fired = heldPanel_.fired, same = heldPanel_.screen == current_;
         heldPanel_ = {};
@@ -2105,7 +2106,7 @@ void UiManager::drawView(gfx::UiView& v) {
     v.maskNow = nullptr;
     // C59: the panel's spotlight drawer (practice_space.milo): its beams into
     // the panel PostProc's composite, as the venue's (gfx::UiView::drawSpotlights).
-    if (post) {
+    if (post && !SDL_getenv("GD08_PANELBEAMS_OFF")) {  // development aid: GD08_PANELBEAMS_OFF=1 leaves them out
         canvas_.flush();
         if (const gfx::SpotlightView::Fog* f = v.drawSpotlights(r.materials(), vw, vh, r.post().worldTarget(), r.post().worldDepth())) {
             gfx::PostFx::Fog pf;

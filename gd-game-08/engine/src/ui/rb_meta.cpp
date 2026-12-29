@@ -1105,6 +1105,10 @@ bool RbCharObj::handleNative(Interp& in, const std::string& msg, std::vector<Val
     // eyebrow_color_index}} [C data]: the palette as a swatch list.
     if (msg == "find" && !args.empty() && sArg(args, 0).size() > 4 && sArg(args, 0).rfind(".pal") == sArg(args, 0).size() - 4 && !SDL_getenv("GD08_SHOPCOLOR_LEGACY"))
         return r = Value::obj(m.palette(sArg(args, 0))), true;
+    // {{shop_char_panel get char} find OutfitLoader.outfit} (ink_scissors /
+    // patch_select / instruments.dta outfit_loader): no loader object [I]
+    // (the shop's force-patch calls had none before A3-100 either).
+    if (msg == "find" && !SDL_getenv("GD08_SHOPCHAR_LEGACY")) return r = Value::integer(0), true;
     if (msg == "get_eyebrow_color_index" || (msg == "get" && sArg(args, 0) == "eyebrow_color_index")) return r = Value::integer(d.eyebrow), true;
     if (msg == "skin_color") return r = Value::integer(d.skin), true;
     // The tattoos (shop.dta tattoo_select_panel / facepaint_select_panel):
@@ -1579,6 +1583,119 @@ std::vector<RbCharObj*> RbMeta::localMembers(RbBandObj* band) {
 
 // ----------------------------------------------------------------- bands
 
+// Audit 3 batch 4 (A3-095, rules2 8.1 / 8.2): PLAY CHALLENGE's data
+// (config/tour_challenge.dta: (<name> (diff_tier n) (songs ...) (prereqs
+// (all|any ...)) (min_players n) (instruments (...)) (show_list_name)
+// (char_unlock (token ..))) [C data]; the tier names are band.dta's
+// (song_groupings (rank ((band generic_tierN)) ...)) as
+// tour_challenge_generic_tierN [C data: the tokens; I: the pairing].
+// GD08_CHALLENGE_LEGACY=1: PLAY CHALLENGE goes where CONTINUE TOUR goes.
+bool challengeLegacy() {
+    static const bool l = SDL_getenv("GD08_CHALLENGE_LEGACY") != nullptr;
+    return l;
+}
+struct ChallengeInfo {
+    std::string name;
+    int tier = 0;
+    std::vector<std::string> songs;
+    std::string prereqMode;  // all / any / '' none
+    std::vector<std::string> prereqs;
+    int minPlayers = 1;
+    std::vector<std::string> instruments;
+    bool showListName = false;
+    std::string charUnlock;
+};
+const std::vector<ChallengeInfo>& challenges(UiManager& ui) {
+    static std::vector<ChallengeInfo> out;
+    static bool loaded = false;
+    if (loaded) return out;
+    loaded = true;
+    try {
+        const DataNode root = parseDtb(ui.data().read("config/gen/tour_challenge.dtb"));
+        for (const DataNode& c : root.children) {
+            if (!c.isList() || c.children.empty() || !c.children[0].isText() || !c.find("diff_tier")) continue;
+            ChallengeInfo ci;
+            ci.name = c.children[0].s;
+            ci.tier = num(c.find("diff_tier"));
+            if (const DataNode* sg = c.find("songs"))
+                for (size_t i = 1; i < sg->children.size(); ++i)
+                    if (sg->children[i].isText()) ci.songs.push_back(sg->children[i].s);
+            if (const DataNode* pr = c.find("prereqs"))
+                for (size_t i = 1; i < pr->children.size(); ++i)
+                    if (const DataNode& q = pr->children[i]; q.isList() && !q.children.empty()) {
+                        ci.prereqMode = q.children[0].s;
+                        for (size_t k = 1; k < q.children.size(); ++k)
+                            if (q.children[k].isText()) ci.prereqs.push_back(q.children[k].s);
+                    }
+            if (const DataNode* mp = c.find("min_players")) ci.minPlayers = num(mp);
+            if (const DataNode* ins = c.find("instruments"))
+                for (size_t i = 1; i < ins->children.size(); ++i) {
+                    const DataNode& q = ins->children[i];
+                    if (q.isText()) ci.instruments.push_back(q.s);
+                    else if (q.isList())
+                        for (const DataNode& w : q.children)
+                            if (w.isText()) ci.instruments.push_back(w.s);
+                }
+            ci.showListName = flag(c.find("show_list_name"), false);
+            if (const DataNode* cu = c.find("char_unlock"))
+                if (const DataNode* t = cu->find("token")) ci.charUnlock = text(t);
+            out.push_back(ci);
+        }
+    } catch (const std::exception& e) {
+        SDL_Log("rb meta: tour_challenge.dtb: %s", e.what());
+    }
+    return out;
+}
+const ChallengeInfo* challengeInfo(UiManager& ui, const std::string& n) {
+    for (const ChallengeInfo& c : challenges(ui))
+        if (c.name == n) return &c;
+    return nullptr;
+}
+int challengeTiers(UiManager& ui) {
+    int n = 0;
+    for (const ChallengeInfo& c : challenges(ui)) n = std::max(n, c.tier + 1);
+    return n;
+}
+std::string challengeTierToken(UiManager& ui, int tier) {
+    if (const DataNode* boot = ui.bootTree())
+        if (const DataNode* sg = boot->find("song_groupings"))
+            if (const DataNode* rank = sg->find("rank"); rank && tier >= 0 && size_t(tier + 1) < rank->children.size())
+                if (const DataNode* b = rank->children[size_t(tier + 1)].find("band")) return "tour_challenge_" + text(b);
+    return "tour_challenge_generic_tier" + std::to_string(tier + 1);
+}
+// The challenge being looked at (the challenge list's focus, {tour event}
+// on the challenge screens).
+std::string gChallenge;
+// {tour event} on the challenge screens.
+class RbChallengeEventObj : public ScriptObject {
+public:
+    RbChallengeEventObj(UiManager& ui) : ScriptObject("challenge_event", "TourChallengeEvent"), ui_(ui) {}
+    bool handleNative(Interp& in, const std::string& msg, std::vector<Value>& args, Value& r) override {
+        const ChallengeInfo* c = challengeInfo(ui_, gChallenge);
+        r = Value::integer(0);
+        if (msg == "name") return r = Value::symbol(gChallenge), true;
+        if (msg == "display_name") return r = Value::string(c ? ui_.localize(c->name) : std::string()), true;
+        if (msg == "description") {
+            // "%i Songs, %s" (tour_challenge_description): the songs, the tier [C data].
+            if (!c) return r = Value::string(""), true;
+            std::string f = ui_.localize("tour_challenge_description");
+            char buf[256];
+            SDL_snprintf(buf, sizeof buf, f.empty() ? "%i Songs, %s" : f.c_str(), int(c->songs.size()), ui_.localize(challengeTierToken(ui_, c->tier)).c_str());
+            return r = Value::string(buf), true;
+        }
+        if (msg == "total_stars") return r = Value::integer(c ? int(c->songs.size()) * 5 : 0), true;
+        if (msg == "char_unlock_token") return r = Value::symbol(c ? c->charUnlock : std::string()), true;
+        if (msg == "num_songs") return r = Value::integer(c ? int(c->songs.size()) : 0), true;
+        if (msg == "is_battle" || msg == "is_expired") return true;
+        if (msg == "get") return r = Value::symbol(""), true;
+        (void)in, (void)args;
+        return false;
+    }
+
+private:
+    UiManager& ui_;
+};
+
 bool RbBandObj::handleNative(Interp& in, const std::string& msg, std::vector<Value>& args, Value& r) {
     (void)in;
     r = Value::integer(0);
@@ -1730,6 +1847,23 @@ bool RbBandObj::handleNative(Interp& in, const std::string& msg, std::vector<Val
     }
     if (msg == "reward") return r = Value::integer(m.reward()), true;
     if (msg == "complete_event") {
+        // Audit 3 batch 4 (A3-095): a challenge keeps its best stars
+        // ("challenge:<name>": played) and pays (money_per_star) a star
+        // to each local member [C data: TC_MONEY_TIERn; I: the payment rule].
+        if (eventType == 1 && !gChallenge.empty() && !challengeLegacy()) {
+            const std::string key = "challenge:" + gChallenge;
+            const bool first = !d.stars.count(key);
+            d.stars[key] = std::max(first ? 0 : d.stars[key], m.lastStars);
+            int perStar = 0;
+            try {
+                const DataNode root = parseDtb(m.ui().data().read("config/gen/tour_challenge.dtb"));
+                if (const DataNode* c = root.find(gChallenge)) perStar = num(c->find("money_per_star"));
+            } catch (const std::exception&) {
+            }
+            if (perStar > 0 && first)
+                for (RbCharObj* c : m.localMembers()) m.pay(*c, perStar * m.lastStars);
+            return m.save(), true;
+        }
         if (!m.event) return true;
         const int songs = std::max<int>(1, int(m.setlist.size()));
         const int stars = m.lastStars / songs;
@@ -1970,6 +2104,44 @@ bool RbBandObj::rb2Native(Interp& in, const std::string& msg, std::vector<Value>
         m.event = nullptr;
         return true;
     }
+    // Audit 3 batch 4 (A3-095, rules2 8.2): the challenges' state: locked
+    // (0) while its prereqs are not played ((all ...) every one, (any ...)
+    // one), played (2) once completed (its stars kept as "challenge:<name>"),
+    // else new (3) [I: new until played]; the requirements: the band's
+    // members against (min_players n) [I: the instruments not checked].
+    if (!challengeLegacy() && (msg == "challenge_status" || msg == "challenge_event_reqs" || msg == "num_new_challenges" ||
+                               msg == "challenge_max_players" || msg == "challenge_max_diff" || msg == "challenge_stars")) {
+        std::string n = args.empty() ? gChallenge : in.evalValue(args[0]).type == Value::Type::Object ? gChallenge : sArg(args, 0);
+        const ChallengeInfo* c = challengeInfo(m.ui(), n);
+        auto played = [&](const std::string& k) { return d.stars.count("challenge:" + k) > 0; };
+        auto unlocked = [&](const ChallengeInfo& ci) {
+            if (ci.prereqs.empty()) return true;
+            bool all = true, any = false;
+            for (const std::string& q : ci.prereqs) (played(q) ? any : all) = played(q) ? true : false;
+            return ci.prereqMode == "any" ? any : all;
+        };
+        if (msg == "challenge_status") return r = Value::integer(!c ? 0 : played(c->name) ? 2 : unlocked(*c) ? 3 : 0), true;
+        if (msg == "challenge_event_reqs") {
+            bool ok = c && unlocked(*c) && int(d.members.size()) >= c->minPlayers;
+            // (instruments (drum)): a member's character plays it [I: the members' instruments].
+            for (const std::string& want : c ? c->instruments : std::vector<std::string>{}) {
+                bool have = false;
+                for (RbCharObj* ch : m.chars)
+                    if (std::find(d.members.begin(), d.members.end(), ch->d.name) != d.members.end())
+                        have = have || ch->d.instrument == want || (want == "mic" && ch->d.instrument == "vocals");
+                ok = ok && have;
+            }
+            return r = Value::integer(ok ? 1 : 0), true;
+        }
+        if (msg == "num_new_challenges") {
+            int k = 0;
+            for (const ChallengeInfo& o : challenges(m.ui()))
+                if (c && std::find(o.prereqs.begin(), o.prereqs.end(), c->name) != o.prereqs.end() && !unlocked(o)) ++k;
+            return r = Value::integer(k), true;
+        }
+        if (msg == "challenge_stars") return r = Value::integer(c && d.stars.count("challenge:" + c->name) ? d.stars.at("challenge:" + c->name) : 0), true;
+        return r = Value::integer(0), true;
+    }
     if (msg == "hint_advance") {
         if (!hintNow.empty()) d.seenHints.insert(hintNow);
         else if (std::string h = m.rb2Hint(*this); !h.empty()) d.seenHints.insert(h);
@@ -2017,6 +2189,21 @@ bool RbBandObj::rb2Native(Interp& in, const std::string& msg, std::vector<Value>
     // confirm_event: the gig's set list for the songs to play (meta_performer)
     // [I: (songs any ...) left for song_select_tour_screen, random picks].
     if (msg == "confirm_event") {
+        // Audit 3 batch 4 (A3-095): a challenge's set list is its songs, at
+        // the band's current venue [I: the challenge's stage].
+        if (eventType == 1 && !gChallenge.empty() && !challengeLegacy())
+            if (const ChallengeInfo* c = challengeInfo(m.ui(), gChallenge)) {
+                m.setlist = c->songs;
+                m.setlistKey.clear();
+                m.songIndex = 0, m.lastStars = m.lastScore = 0;
+                m.songStars.clear();
+                std::vector<Value> songs;
+                for (const std::string& x : m.setlist) songs.push_back(Value::symbol(x));
+                in.send("meta_performer", "set_tour_songs", {Value::list(songs)}, false);
+                if (const std::string w = m.worldVenue(d.town, d.venue); !w.empty()) in.send("game", "set_venue", {Value::symbol(w)}, false);
+                SDL_Log("tour: challenge %s (%zu songs)", gChallenge.c_str(), m.setlist.size());
+                return true;
+            }
         if (!m.event) return true;
         // A3-116: a "Make a Setlist" gig keeps the songs chosen into its open slots.
         const bool picked = !makeSetlistLegacy() && m.setlistKey == m.event->ev.key() &&
@@ -2584,6 +2771,10 @@ public:
         }
         if (msg == "bwtmode") return r = Value::integer(m_.bwtmode), true;
         if (msg == "set_bwtmode") return m_.bwtmode = iArg(args, 0), true;
+        if (msg == "event" && !gChallenge.empty() && !challengeLegacy()) {
+            if (!challengeEvent_) challengeEvent_ = m_.own(std::make_unique<RbChallengeEventObj>(m_.ui()));
+            return r = Value::obj(challengeEvent_), true;
+        }
         if (msg == "event") return r = m_.event ? Value::obj(m_.event) : Value::integer(0), true;
         if (msg == "event_display_name") {
             const RbEventObj* e = args.empty() ? m_.event : dynamic_cast<RbEventObj*>(args[0].object);
@@ -2701,6 +2892,13 @@ public:
         // open, else its venue's gigs [I].
         if (msg == "tour_screen") {
             if (!b) return r = Value::symbol("tour_band_sel_screen"), true;
+            // Audit 3 batch 4 (A3-095, rules2 8.1): PLAY CHALLENGE: the
+            // welcome page the first time, else the tier list.
+            if (b->eventType == 1 && !challengeLegacy()) {
+                if (!b->d.seenHints.count("challenge_welcome")) return b->hintNow = "challenge_welcome", r = Value::symbol("tour_challenge_welcome_screen"), true;
+                return r = Value::symbol("tour_challenge_tier_screen"), true;
+            }
+            gChallenge.clear();
             b->hintNow = m_.rb2Hint(*b);
             if (!b->hintNow.empty()) {
                 const DataNode* hints = m_.data.band ? m_.data.band->find("hints") : nullptr;
@@ -2749,6 +2947,7 @@ public:
     }
 
 private:
+    ScriptObject* challengeEvent_ = nullptr;
     RbMeta& m_;
 };
 
@@ -2813,7 +3012,10 @@ public:
             const Value u = handleNative(in, "input_user", args, r) ? r : Value::integer(0);
             const int pn = u.object ? in.send(u.object, "player_num", {}, false).integerValue() : 0;
             std::vector<Value> a{Value::integer(pn), Value::symbol(sArg(args, 0))};
-            if (creating && creating->d.gender != sArg(args, 0)) creating->d.outfit.clear();
+            // Audit 3 batch 4 (A3-087, rules2 6): every request (each focus
+            // of MALE / FEMALE) is a new template rocker.
+            // GD08_CREATOR_RANDOM_LEGACY=1: kept while the gender stays.
+            if (creating && (creating->d.gender != sArg(args, 0) || !SDL_getenv("GD08_CREATOR_RANDOM_LEGACY"))) creating->d.outfit.clear();
             return handleNative(in, "request", a, r);
         }
         if (msg == "is_char_name_unique") {
@@ -2852,7 +3054,22 @@ public:
                                     // xref round5/tour 09, 10, 19) [I: the original's pick
                                     // rule; the third of the gender's list here, not at random].
                                     // GD08_CREATOR_RANDOM=1: one at random (the "before").
-                                    const DataNode* c = cs[SDL_getenv("GD08_CREATOR_RANDOM") ? size_t(std::rand()) % cs.size() : std::min<size_t>(2, cs.size() - 1)];
+                                    // Audit 3 batch 4 (A3-087, rules2 6): entry (stored random
+                                    // index mod n), then a new random index on every request,
+                                    // so consecutive rockers differ [C rules2]. The stored index
+                                    // starts on 2 (the reference's first rocker, above) [I: the
+                                    // original's starts random]. GD08_CREATOR_RANDOM_LEGACY=1:
+                                    // always the third.
+                                    static size_t stored = 2;
+                                    size_t pick = std::min<size_t>(2, cs.size() - 1);
+                                    if (SDL_getenv("GD08_CREATOR_RANDOM")) pick = size_t(std::rand()) % cs.size();
+                                    else if (!SDL_getenv("GD08_CREATOR_RANDOM_LEGACY")) {
+                                        pick = stored % cs.size();
+                                        size_t next = size_t(std::rand());
+                                        if (next % cs.size() == pick) next += 1;  // [I] consecutive differ
+                                        stored = next;
+                                    }
+                                    const DataNode* c = cs[pick];
                                     if (const DataNode* o = c->find("outfit"))
                                         for (const auto& [cat, n] : entries(o)) creating->d.outfit[cat] = text(n);
                                     auto f = [&](const char* k, float def) {
@@ -3111,6 +3328,16 @@ public:
             for (const auto& t : b->bandTargets)
                 if (t.teleport && t.target == object) return out = t.to, true;
         return false;
+    }
+    // The selected BandCamShot's clip group for `object` (its band target's
+    // anim: store.milo's enter -> shell_idle, guitar -> hold_instrument ...)
+    // [C data]; empty when none.
+    std::string targetAnim(const gfx::UiView& view, const std::string& object) const {
+        const auto* b = shot_.empty() ? nullptr : dynamic_cast<const scene::BandCamShot*>(view.find(shot_ + ".shot"));
+        if (b)
+            for (const auto& t : b->bandTargets)
+                if (t.target == object) return t.anim;
+        return {};
     }
     // Sets (or clears) the view's camera; `slot` / `ch`: the character's slot and the preview.
     void apply(gfx::UiView& view, const std::string& slot, chr::Character* ch) {
@@ -3589,7 +3816,28 @@ class PracticeSpacePanelObj : public QuietPanelObj {
 public:
     using QuietPanelObj::QuietPanelObj;
     bool handleNative(Interp& in, const std::string& msg, std::vector<Value>& args, Value& r) override {
-        if (msg == "select_cam") return cam_.select(args.empty() ? std::string() : in.evalValue(args[0]).str()), r = Value::integer(0), true;
+        if (msg == "select_cam") {
+            camBase_ = args.empty() ? std::string() : in.evalValue(args[0]).str(), camIndex_ = 0;
+            return cam_.select(camBase_), r = Value::integer(0), true;
+        }
+        // Audit 3 batch 4 (A3-088 / A3-107, rules2 6): CHANGE CAMERA ANGLE
+        // cycles the category's shots with the shop's next-shot rule (2.1):
+        // creator, creator01, creator02, creator03, creator (4, measured).
+        // GD08_CREATORCAM_LEGACY=1: unhandled.
+        if ((msg == "select_next_cam" || msg == "has_multiple_cameras") && view && !camBase_.empty() && !SDL_getenv("GD08_CREATORCAM_LEGACY")) {
+            auto nextShot = [&](int n) -> std::string {
+                const std::string k = std::to_string(n);
+                for (const std::string& c : {camBase_ + "_" + k, camBase_ + k, camBase_ + "0" + k, camBase_ + "_0" + k})
+                    if (view->find(c + ".shot")) return c;
+                return {};
+            };
+            if (msg == "has_multiple_cameras") return r = Value::integer(camIndex_ >= 1 || !nextShot(camIndex_ + 1).empty() ? 1 : 0), true;
+            const std::string n = nextShot(camIndex_ + 1);
+            if (!n.empty()) ++camIndex_, cam_.select(n);
+            else camIndex_ = 0, cam_.select(camBase_);
+            if (SDL_getenv("GD08_UILOG")) SDL_Log("creator camera: %s", cam_.shot().c_str());
+            return r = Value::integer(0), true;
+        }
         // RB2: set_creator_user <user> (charcreator.dta) [C data].
         if (msg == "set_creator_user") {
             const Value u = args.empty() ? Value::integer(0) : in.evalValue(args[0]);
@@ -3721,6 +3969,8 @@ public:
     }
 
 private:
+    std::string camBase_;
+    int camIndex_ = 0;
     static bool hubLegacy() {
         static const bool l = SDL_getenv("GD08_HUBCHARS_LEGACY") != nullptr;
         return l;
@@ -3979,6 +4229,9 @@ class OutfitList : public RbList {
 public:
     using RbList::RbList;
     const DataNode* cat = nullptr;
+    // rules2 3.2 (measured, drum shop): the item list wraps (Up from Hobo
+    // Crate Kit $13 to Baroque Stage Kit $19,798). GD08_SHOPWRAP_LEGACY=1: clamped.
+    bool wrapsNav() const override { return !SDL_getenv("GD08_SHOPWRAP_LEGACY"); }
     bool handleNative(Interp& in, const std::string& msg, std::vector<Value>& args, Value& r) override {
         if (msg == "cost") return r = Value::integer(cost(sArg(args, 0))), true;
         if (msg == "token") return r = Value::symbol(token(sArg(args, 0))), true;  // the outfit's own name token [C data: locale]
@@ -4074,8 +4327,10 @@ public:
         static const bool closetLegacy = SDL_getenv("GD08_CLOSET_LEGACY") != nullptr;
         const bool rb2Closet = closet && gMeta && gMeta->data.rb2 && !closetLegacy;
         const std::string worn = c && c->d.outfit.count(cat) ? c->d.outfit.at(cat) : std::string();
-        l->build = [raw, genre, closet, creator, c, rb2Closet, worn] {
+        UiManager* uip = &ui;
+        l->build = [raw, genre, closet, creator, c, rb2Closet, worn, cat, uip] {
             std::vector<std::string> v;
+            static const bool sort2Legacy = SDL_getenv("GD08_SHOPSORT2_LEGACY") != nullptr;
             if (const DataNode* gs = raw->groups()) {
                 for (size_t i = 1; i < gs->children.size(); ++i) {
                     if (!gs->children[i].isList()) continue;
@@ -4083,6 +4338,20 @@ public:
                     const bool owned = (c && c->d.owned.count(g)) || (rb2Closet && (worn == g || worn.rfind(g + "_", 0) == 0));
                     if (g.empty() || (closet && !owned) || (num(gs->children[i].find("cost")) == 0 && !owned)) continue;
                     v.push_back(g);
+                }
+                // Audit 3 batch 4 (rules2 3.2): the instrument groups by cost
+                // then name too (drum shop: Hobo Crate Kit $13 .. Baroque Stage Kit $19,798).
+                if (!sort2Legacy && gMeta && gMeta->data.rb2) {
+                    std::map<std::string, std::string> names;
+                    for (const std::string& o : v) {
+                        std::string t = uip->localize(raw->token(o));
+                        for (char& ch : t) ch = char(std::tolower(static_cast<unsigned char>(ch)));
+                        names[o] = t;
+                    }
+                    std::stable_sort(v.begin(), v.end(), [&](const std::string& a, const std::string& b) {
+                        const int ca = raw->cost(a), cb = raw->cost(b);
+                        return ca != cb ? ca < cb : names[a] < names[b];
+                    });
                 }
                 return v;
             }
@@ -4116,6 +4385,11 @@ public:
                 // other heads' beards worn on it). GD08_FILTER_LEGACY=1: a bare prefix.
                 static const bool filterLegacy = SDL_getenv("GD08_FILTER_LEGACY") != nullptr;
                 if (!none && !prefix.empty() && o.rfind(filterLegacy ? prefix : prefix + "_", 0) != 0) continue;
+                // Audit 3 batch 4 (rules2 3.2): (shop_category X) must be the
+                // panel's category (facehair's bandanas are the BANDANAS
+                // list's) [C data]. GD08_SHOPSORT2_LEGACY=1: not checked.
+                if (!sort2Legacy)
+                    if (const DataNode* sc = n->find("shop_category"); sc && text(sc) != cat) continue;
                 if (rb2Closet && !(c && c->d.owned.count(o)) && o != worn) continue;
                 if (!rb2Closet && closet && c && !c->d.owned.count(o) && num(n->find("cost")) > 0) continue;
                 // RB2's store: a piece without a price (hair's parkinglot_aviatorcap,
@@ -4125,7 +4399,9 @@ public:
                 // A3-103: not the make-up's (eyes / lips: (filter heads), no prices
                 // at all; the original's MAKE-UP > EYES opens on "[none]" then the
                 // head's eye make-ups) [C data; I: the original's frames].
-                if (gMeta && gMeta->data.rb2 && !creator && !closet && num(n->find("cost")) == 0 && !(c && c->d.owned.count(o)) &&
+                // Audit 3 batch 4 (rules2 3.2): every entry is listed whatever
+                // its price (no cost rule for outfits) [C]; GD08_SHOPSORT2_LEGACY=1: as batch 1.
+                if (sort2Legacy && gMeta && gMeta->data.rb2 && !creator && !closet && num(n->find("cost")) == 0 && !(c && c->d.owned.count(o)) &&
                     !(raw->cat && raw->cat->find("filter")) && !SDL_getenv("GD08_SHOPSORT_LEGACY"))
                     continue;
                 v.push_back(o);
@@ -4136,12 +4412,57 @@ public:
             // prices is the catalog's: needs research].
             // GD08_SHOPSORT_LEGACY=1: the catalog's order.
             static const bool sortLegacy = SDL_getenv("GD08_SHOPSORT_LEGACY") != nullptr;
-            if (gMeta && gMeta->data.rb2 && !creator && !closet && !sortLegacy)
+            // Audit 3 batch 4 (rules2 3.2 / 6): unless the category has (sort
+            // FALSE) (heads), cost ascending then the shown name (ui_name, else
+            // the outfit token, localized), case-insensitive; in the shop, the
+            // creator and the closet alike.
+            if (gMeta && gMeta->data.rb2 && !sortLegacy && !sort2Legacy && flag(raw->cat ? raw->cat->find("sort") : nullptr, true)) {
+                auto shown = [&](const std::string& o) {
+                    std::string t = uip->localize(raw->token(o));
+                    for (char& ch : t) ch = char(std::tolower(static_cast<unsigned char>(ch)));
+                    return t;
+                };
+                std::map<std::string, std::string> names;
+                for (const std::string& o : v) names[o] = shown(o);
+                std::stable_sort(v.begin(), v.end(), [&](const std::string& a, const std::string& b) {
+                    const int ca = raw->cost(a), cb = raw->cost(b);
+                    return ca != cb ? ca < cb : names[a] < names[b];
+                });
+            } else if (gMeta && gMeta->data.rb2 && !creator && !closet && !sortLegacy)
                 std::stable_sort(v.begin(), v.end(), [raw](const std::string& a, const std::string& b) { return raw->cost(a) < raw->cost(b); });
             return v;
         };
+        // Audit 3 batch 4 (A3-082 / A3-108, rules2 6): a row reads the
+        // piece's localized ui_name, else its name token (male_head_13
+        // "Hero", none_facehair "Clean Shave"). GD08_CREATORNAMES_LEGACY=1: the id.
+        if (gMeta && gMeta->data.rb2 && !SDL_getenv("GD08_CREATORNAMES_LEGACY"))
+            l->label = [raw, uip](const std::string& o) {
+                const std::string t = uip->localize(raw->token(o));
+                return t.empty() ? o : t;
+            };
         l->refresh();
         return l;
+    }
+    // Audit 3 batch 4 (A3-082 / A3-108): the creator's rows show their value
+    // at all times: each outfit list of the milo gets its provider on entry,
+    // on the piece worn. GD08_CREATORNAMES_LEGACY=1: only once edited.
+    void enter() override {
+        PanelObj::enter();
+        const Value oc = getProp(ui.interp(), "outfit_char");
+        const bool creator = (oc.type == Value::Type::Object && oc.object ? oc.object->name() : oc.str()) == "charcreator_panel";
+        RbCharObj* c = tourChar();
+        if (!creator || !c || !view || !gMeta || !gMeta->data.rb2 || SDL_getenv("GD08_CREATORNAMES_LEGACY")) return;
+        for (const auto& [cat, worn] : c->d.outfit) {
+            if (!view->find(cat + ".lst") || !isOutfitCategory(cat)) continue;
+            ComponentObj* comp = component(cat + ".lst");
+            if (!comp) continue;
+            OutfitList* ol = listFor(cat);
+            ui.interp().send(comp, "set_provider", {Value::obj(ol)}, false);
+            int at = 0;
+            for (int k = 0; k < ol->numData(); ++k)
+                if (ol->symbol(k) == worn || worn.rfind(ol->symbol(k) + "_", 0) == 0) at = k;
+            ui.interp().send(comp, "set_selected", {Value::integer(at)}, false);
+        }
     }
     // Rock Band 2's OutfitPanel update (outfit.dta SHOP_OUTFIT_HANDLERS:
     // TRANSITION_COMPLETE_MSG, SCROLL_MSG, change_char_config) [C data: the
@@ -4158,6 +4479,13 @@ public:
     void rb2Update() {
         if (!view || !view->milo()) return;
         Interp& in = ui.interp();
+        // Audit 3 batch 4 (A3-085): the creator's panels keep their labels
+        // while a row is edited (label white, value yellow): the shop card
+        // is the shop's and the closet's only. GD08_CREATORCARD_LEGACY=1: as batch 1.
+        {
+            const Value oc0 = getProp(in, "outfit_char");
+            if ((oc0.type == Value::Type::Object && oc0.object ? oc0.object->name() : oc0.str()) == "charcreator_panel" && !SDL_getenv("GD08_CREATORCARD_LEGACY")) return;
+        }
         RbCharObj* c = tourChar();
         const bool closet = getProp(in, "closet").truthy();
         const Value oc = getProp(in, "outfit_char");
@@ -4198,8 +4526,12 @@ public:
         std::string digits = std::to_string(cost), money = "$";
         for (size_t k = 0; k < digits.size(); ++k) money += std::string(k && (digits.size() - k) % 3 == 0 ? "," : "") + digits[k];
         view->setText("outfit_cost.lbl", money);
-        view->setShowing("outfit_cost.lbl", !has && !closet && !o.empty());
-        view->setShowing("outfit_bought.lbl", has && !closet);
+        // Audit 3 batch 4 (rules2 3.3): the price only when not owned and the
+        // item has a cost (free items: no price line); "Purchased" only when
+        // owned and it has a cost. GD08_SHOPCARD2_LEGACY=1: as batch 1.
+        static const bool card2Legacy = SDL_getenv("GD08_SHOPCARD2_LEGACY") != nullptr;
+        view->setShowing("outfit_cost.lbl", !has && !closet && !o.empty() && (card2Legacy || cost > 0));
+        view->setShowing("outfit_bought.lbl", has && !closet && (card2Legacy || cost > 0));
         // The red, measured in the original (fa/orig/nC/s10.jpg at 1280x720,
         // the brightest red pixel): the name 177/0/8, the price 174/3/12, the
         // description 213/0/0; 0.78 drew 255/13/1 (the labels' own colour
@@ -4210,11 +4542,27 @@ public:
             if (poor) view->setLabelColor(lbl, red, 0.0f, 0.0f);
             else view->clearLabelColor(lbl);
         }
-        if (shop) hb.push_back(item("view_modify", "shop_hb_change_camera"));
+        // rules2 3.3 helpbar: CHANGE CAMERA ANGLE when the category has more
+        // than one camera; ADD ART when owned and the item takes art; then a
+        // finish choice -> CHOOSE FINISH, not owned -> PURCHASE, owned with a
+        // colour configuration -> CHOOSE COLOR, else SELECT.
+        if (shop && !o.empty()) gShopTryOn[cat] = l->wear(o);  // find_outfit_config reads the focused piece
+        PanelObj* camPanel = shop ? ui.panel("shop_char_panel") : nullptr;
+        if (shop && (card2Legacy || !camPanel || in.send(camPanel, "has_multiple_cameras", {}, false).truthy())) hb.push_back(item("view_modify", "shop_hb_change_camera"));
         if (has && in.send(this, "find_patch_renderer", {}, false).str() != "") hb.push_back(item("option", "shop_hb_patch"));
-        if (!has && !closet) hb.push_back(item("confirm", "shop_hb_purchase"));
-        else if (c && in.send(c, "has_group_selection", {Value::symbol(cat), Value::symbol(o)}, false).truthy()) hb.push_back(item("confirm", "shop_hb_choosegroup"));
-        else hb.push_back(item("confirm", "shop_hb_choosecolor"));
+        const bool group = c && in.send(c, "has_group_selection", {Value::symbol(cat), Value::symbol(o)}, false).truthy();
+        if (card2Legacy) {
+            if (!has && !closet) hb.push_back(item("confirm", "shop_hb_purchase"));
+            else if (group) hb.push_back(item("confirm", "shop_hb_choosegroup"));
+            else hb.push_back(item("confirm", "shop_hb_choosecolor"));
+        } else if (group) {
+            hb.push_back(item("confirm", "shop_hb_choosegroup"));
+        } else if (!has && !closet) {  // free make-up too (measured: r61 p7 "PURCHASE")
+            hb.push_back(item("confirm", "shop_hb_purchase"));
+        } else {
+            const std::string conf = in.send(this, "find_outfit_config", {}, false).str();
+            hb.push_back(item("confirm", !conf.empty() && conf != "0" ? "shop_hb_choosecolor" : "helpbar_select"));
+        }
         in.send("helpbar", "set_config", {Value::list(std::move(hb))}, false);
         // The try-on, and the category's camera ((cam <shot>), else the
         // category's own <category>.shot in store.milo) [C data: the shots].
@@ -4425,6 +4773,19 @@ public:
             // item shot (torso.shot) aimed through the wall from there.
             if (chr::Character* ch = preview_.character()) ch->setXfm(at);
         }
+        // Audit 3 batch 4 (rules2 2.2, A3-072): the rocker plays the clip
+        // group the selected shot's char0 target names (shell_idle,
+        // hold_instrument, show_shoes, tattoo_chest ...) [C data].
+        // GD08_SHOPCLIP_LEGACY=1: the shell idle throughout.
+        static const bool shopClipLegacy = SDL_getenv("GD08_SHOPCLIP_LEGACY") != nullptr;
+        // The tattoo_* groups (hair, face, tattoo shots) turned the rocker's
+        // back to the camera (tattoo_hair -> tattoo_face_01), where the
+        // original shows the face (fa/orig/nC d48): those keep the idle
+        // [I: needs research: how the original places those clips].
+        if (view && shown && !shopClipLegacy) {
+            const std::string g = cam_.targetAnim(*view, "char0");
+            if (g.rfind("tattoo_", 0) != 0) preview_.playGroup(g);
+        }
         if (view) cam_.apply(*view, "char0", shown ? preview_.character() : nullptr);
         // The rocker inside the room's PostProc (store_film.pp: its grade and
         // depth of field), drawn right after the room as the practice space
@@ -4436,7 +4797,30 @@ public:
         if (shown && previewPostLegacy) preview_.draw(ui, *view, at);
     }
     bool handleNative(Interp& in, const std::string& msg, std::vector<Value>& args, Value& r) override {
-        if (msg == "select_cam") return cam_.select(args.empty() ? std::string() : in.evalValue(args[0]).str()), r = Value::integer(0), true;
+        if (msg == "select_cam") {
+            camBase_ = args.empty() ? std::string() : in.evalValue(args[0]).str(), camIndex_ = 0;
+            return cam_.select(camBase_), r = Value::integer(0), true;
+        }
+        // Audit 3 batch 4 (rules2 2.1): select_next_cam: index + 1, the first
+        // of <cat>_<n>, <cat><n>, <cat>0<n>, <cat>_0<n> that exists, else
+        // back to <cat> (index 0); has_multiple_cameras: index >= 1 or a next
+        // shot exists [C data: the shots; measured: drum, drum01..04, drum].
+        // GD08_SHOPCAM2_LEGACY=1: the batch-1 two-digit cycle.
+        static const bool cam2Legacy = SDL_getenv("GD08_SHOPCAM2_LEGACY") != nullptr;
+        auto nextShot = [&](int n) -> std::string {
+            if (!view || camBase_.empty()) return {};
+            const std::string k = std::to_string(n);
+            for (const std::string& c : {camBase_ + "_" + k, camBase_ + k, camBase_ + "0" + k, camBase_ + "_0" + k})
+                if (view->find(c + ".shot")) return c;
+            return {};
+        };
+        if (!cam2Legacy && msg == "select_next_cam" && view && !SDL_getenv("GD08_SHOPCAM_LEGACY")) {
+            const std::string n = nextShot(camIndex_ + 1);
+            if (!n.empty()) ++camIndex_, cam_.select(n);
+            else camIndex_ = 0, cam_.select(camBase_);
+            return r = Value::integer(0), true;
+        }
+        if (!cam2Legacy && msg == "has_multiple_cameras") return r = Value::integer(camIndex_ >= 1 || !nextShot(camIndex_ + 1).empty() ? 1 : 0), true;
         // select_next_cam (outfit.dta kAction_ViewModify: CHANGE CAMERA ANGLE):
         // the next of the category's shots <cam>, <cam>01, <cam>02 ... in
         // store.milo, round [I: the original cycles at least 4 cameras on the
@@ -4459,6 +4843,14 @@ public:
             return r = Value::integer(0), true;
         }
         // get_tour_char, or the property ({shop_char_panel get tour_char}: shop.dta's back of shop_instrument_screen).
+        // Audit 3 batch 4 (A3-100): {shop_char_panel get char} (eyebrow_color_panel:
+        // {$char find hair.pal}, {$char get eyebrow_color_index}; patch_panel's
+        // skin palette): the rocker's record answers for the character [I].
+        // GD08_SHOPCHAR_LEGACY=1: unhandled (no swatches).
+        if (msg == "get" && sArg(args, 0) == "char" && !SDL_getenv("GD08_SHOPCHAR_LEGACY")) {
+            RbCharObj* c = shopChar(in);
+            return r = c ? Value::obj(c) : Value::integer(0), true;
+        }
         if (msg == "get_tour_char" || (msg == "get" && sArg(args, 0) == "tour_char")) {
             RbCharObj* c = shopChar(in);
             return r = c ? Value::obj(c) : Value::integer(0), true;
@@ -4469,6 +4861,8 @@ public:
 private:
     RbCharPreview preview_;
     PanelShotCamera cam_;
+    std::string camBase_;
+    int camIndex_ = 0;
     scene::Xfm placed_;
     bool hasPlaced_ = false;
 };
@@ -4490,7 +4884,7 @@ class PatchPanelObj;
 // patch (patch.milo patch.rndtex) is not drawn.
 namespace {
 
-constexpr int kPatchLayers = 10;  // [I]
+constexpr int kPatchLayers = 13;  // audit 3 batch 4: 13 layers were made in the original (r61 p8-p17; the maximum not confirmed)
 
 // The stickers of a category (ui.dta (patch (stickers ...))): the milo's Tex
 // objects of type sticker, in order, with their properties [C data].
@@ -4553,6 +4947,24 @@ std::vector<std::string> patchCategories(UiManager& ui, const std::string& set) 
 int patchSlots(UiManager& ui, const std::string& set) {
     const DataNode* cfg = Band::rbPatchConfig(ui.data());
     const DataNode* sets = cfg ? cfg->find("sets") : nullptr;
+    // Audit 3 batch 4 (A3-101): Rock Band 2 keeps (patch (sets (general 10)
+    // (chest 5) (arm 5)) ...) under (CompositeCharacter ...) in
+    // char/gen/char_objects.dtb [C data]; ui.dtb's had none: 0 slots.
+    if (!sets && !SDL_getenv("GD08_ARTMAKER_LEGACY")) {
+        static DataNode objs;
+        static bool loaded = false;
+        if (!loaded) {
+            loaded = true;
+            try {
+                objs = parseDtb(ui.data().read("char/gen/char_objects.dtb"));
+            } catch (const std::exception& e) {
+                SDL_Log("patch: char_objects.dtb: %s", e.what());
+            }
+        }
+        const DataNode* cc = objs.find("CompositeCharacter");
+        const DataNode* pc = cc ? cc->find("patch") : nullptr;
+        sets = pc ? pc->find("sets") : nullptr;
+    }
     const DataNode* e = sets ? sets->find(set) : nullptr;
     return e && e->children.size() > 1 ? e->children[1].i : 0;
 }
@@ -4620,6 +5032,20 @@ public:
             RbPatchRef* p = ref(in, pos - 1);
             return r = p ? Value::obj(p) : Value::integer(0), true;
         }
+        // Audit 3 batch 4 (A3-101): has_any_patches (finish_load): any patch
+        // of the set with a layer [I: the native's rule, by its use].
+        if (msg == "has_any_patches" && !SDL_getenv("GD08_ARTMAKER_LEGACY")) {
+            bool any = false;
+            const int n = patchSlots(ui, set(in));
+            std::vector<Value> none;
+            for (int i = 0; i < n && !any; ++i)
+                if (RbPatchRef* p = ref(in, i)) {
+                    Value has = Value::integer(0);
+                    p->handleNative(in, "has_layers", none, has);
+                    any = has.truthy();
+                }
+            return r = Value::integer(any ? 1 : 0), true;
+        }
         return PanelObj::handleNative(in, msg, args, r);
     }
     void enter() override {
@@ -4628,7 +5054,14 @@ public:
     }
 
 private:
-    std::string set(Interp& in) { return getProp(in, "set").str(); }
+    // Audit 3 batch 4 (A3-101): tattoo_select_panel's (set {if_else {==
+    // location patch_chest} chest arm}) is an expression: evaluated (before,
+    // its text was empty: no slots, only the NONE tile).
+    std::string set(Interp& in) {
+        Value v = getProp(in, "set");
+        if (!v.isText() && !SDL_getenv("GD08_ARTMAKER_LEGACY")) v = in.evalValue(v);
+        return v.str();
+    }
     RbCharObj* tourChar(Interp& in) { return dynamic_cast<RbCharObj*>(in.send("shop_char_panel", "get", {Value::symbol("tour_char")}).object); }
     RbPatchRef* ref(Interp& in, int index) {
         if (index < 0 || !gMeta) return nullptr;
@@ -4642,6 +5075,7 @@ private:
         if (!gMeta) return;
         if (!list_) list_ = gMeta->own(std::make_unique<RbList>(name() + "_patches"));
         const int n = patchSlots(ui, set(in));
+        if (SDL_getenv("GD08_UILOG")) SDL_Log("patch select %s: set '%s' (prop type %d), %d slots", name().c_str(), set(in).c_str(), int(getProp(in, "set").type), n);
         list_->build = [n] {
             std::vector<std::string> v{"patch_none"};
             for (int i = 0; i < n; ++i) v.push_back("patch_" + std::to_string(i + 1));
@@ -4654,6 +5088,8 @@ private:
             Value has = Value::integer(0);
             std::vector<Value> none;
             if (p) p->handleNative(in, "has_layers", none, has);
+            // A3-101 (measured, r61 p9): the empty slots read "NEW" [I: the token].
+            if (!has.truthy() && !SDL_getenv("GD08_ARTMAKER_LEGACY")) return ui.localize("tour_new");
             return std::string(has.truthy() ? "Patch " : "Empty patch ") + std::to_string(i + 1);
         };
         list_->refresh();
@@ -4721,6 +5157,53 @@ public:
             stickers_->refresh();
             return r = Value::obj(stickers_), true;
         }
+        // Audit 3 batch 4 (A3-101, rules2 3.4, measured): the layer list is
+        // "(NEW)" while a layer slot is free, then one row per used layer,
+        // newest first, "<n>) <STICKER NAME>"; empty_layer_ix the first slot
+        // without a sticker (-1 none); convert_to_layer_index <row> and
+        // get_edit_layer_list_index map rows and slots.
+        // GD08_ARTMAKER_LEGACY=1: one row per slot, as before.
+        static const bool layersLegacy = SDL_getenv("GD08_ARTMAKER_LEGACY") != nullptr;
+        // The rows follow the patch (a sticker chosen adds its row before
+        // layer-menu.lst reads layer.lst's position).
+        if (!layersLegacy && layers_ && (msg == "empty_layer_ix" || msg == "convert_to_layer_index" || msg == "get_edit_layer_list_index")) layers_->refresh();
+        if (!layersLegacy && (msg == "empty_layer_ix" || msg == "convert_to_layer_index" || msg == "get_edit_layer_list_index")) {
+            const std::vector<int> rows = layerRows(in);
+            if (msg == "empty_layer_ix") return r = Value::integer(emptyLayer(in)), true;
+            if (msg == "convert_to_layer_index") {
+                const int pos = iArg(args, 0);
+                const int v = pos >= 0 && size_t(pos) < rows.size() ? rows[size_t(pos)] : -1;
+                return r = Value::integer(v == -2 ? emptyLayer(in) : v), true;
+            }
+            const int e = getProp(in, "edit_layer_idx").integerValue();
+            int at = 0;
+            for (size_t k = 0; k < rows.size(); ++k)
+                if (rows[k] == e || (rows[k] == -2 && e == emptyLayer(in))) at = int(k);
+            return r = Value::integer(at), true;
+        }
+        if (msg == "layer_provider" && !layersLegacy) {
+            if (!layers_) layers_ = gMeta->own(std::make_unique<RbList>("patch_layers"));
+            layers_->build = [this, &in] {
+                std::vector<std::string> v;
+                for (int k : layerRows(in)) v.push_back(k == -2 ? std::string("layer_new") : "layer_" + std::to_string(k + 1));
+                return v;
+            };
+            layers_->label = [this, &in](const std::string& sym) {
+                if (sym == "layer_new") return ui.localize("patch_new");
+                const int i = std::atoi(sym.c_str() + 6) - 1;
+                chr::Patch* p = patch(in);
+                std::string nm;
+                if (p && size_t(i) < p->size()) {
+                    const chr::PatchLayer& l = (*p)[size_t(i)];
+                    const std::vector<StickerInfo>& st = stickersOf(ui, l.category);
+                    if (l.sticker >= 0 && size_t(l.sticker) < st.size()) nm = st[size_t(l.sticker)].display;
+                }
+                for (char& ch : nm) ch = char(std::toupper(static_cast<unsigned char>(ch)));
+                return std::to_string(i + 1) + ") " + nm;
+            };
+            layers_->refresh();
+            return r = Value::obj(layers_), true;
+        }
         if (msg == "layer_provider") {
             if (!layers_) layers_ = gMeta->own(std::make_unique<RbList>("patch_layers"));
             layers_->build = [] {
@@ -4773,7 +5256,15 @@ public:
             std::swap((*p)[size_t(a)], (*p)[size_t(b)]);
             return r = Value::integer(1), true;
         }
-        if (msg == "reset_velocities" || msg == "reset_directions") return true;
+        // Audit 3 batch 4 (A3-101, rules2 3.4): set_base_size x y (the scale
+        // clamps are 0.3 / base .. 5.0 / base); set_size (the arm's 1 4 10).
+        if (msg == "set_base_size") {
+            baseX_ = args.empty() ? 1.0f : std::max(0.001f, in.evalValue(args[0]).number());
+            baseY_ = args.size() > 1 ? std::max(0.001f, in.evalValue(args[1]).number()) : baseX_;
+            return true;
+        }
+        if (msg == "set_size") return true;
+        if (msg == "reset_velocities" || msg == "reset_directions") return vel_ = {}, true;
         return PanelObj::handleNative(in, msg, args, r);
     }
     // The d-pad in move / rotate / scale (flip: the script's): the script's
@@ -4783,6 +5274,43 @@ public:
         PanelObj::poll(dtMs);
         Interp& in = ui.interp();
         const std::string mode = up ? getProp(in, "mode").str() : std::string();
+        // Audit 3 batch 4 (rules2 3.4, measured): per frame (dt at most 1/30
+        // s) each axis' velocity v: no input: v *= 1 - 30 dt; input against v:
+        // v = 0; from rest: v = +-0.1; held: v *= 1 + 8 dt; |v| <= 1. Move
+        // += 6 v (x in [-250, 250], y in [-200, 200], the patch's 512 units
+        // [I: the unit]); rotate += 6 v degrees; scale += 0.15 v within
+        // 0.3 / base .. 5.0 / base. The d-pad is the stick (+-1).
+        // GD08_ARTMAKER_LEGACY=1: a step a press, as before.
+        if (!SDL_getenv("GD08_ARTMAKER_LEGACY")) {
+            const float dt = std::min(float(dtMs) / 1000.0f, 1.0f / 30.0f);
+            const float ax = (ui.isDown(kPad_DRight) ? 1.0f : 0.0f) - (ui.isDown(kPad_DLeft) ? 1.0f : 0.0f);
+            const float ay = (ui.isDown(kPad_DUp) ? 1.0f : 0.0f) - (ui.isDown(kPad_DDown) ? 1.0f : 0.0f);
+            auto step = [&](float& v, float a) {
+                if (std::fabs(a) < 0.1f) v *= std::max(0.0f, 1.0f - 30.0f * dt);
+                else if (v != 0 && (a > 0) != (v > 0)) v = 0;
+                else if (v == 0) v = a > 0 ? 0.1f : -0.1f;
+                else v *= 1.0f + 8.0f * dt;
+                v = std::clamp(v, -1.0f, 1.0f);
+            };
+            const bool active = mode == "move" || mode == "rotate" || mode == "scale";
+            if (!active) vel_ = {};
+            chr::PatchLayer* l = active ? editLayer(in) : nullptr;
+            if (l) {
+                step(vel_[0], ax), step(vel_[1], ay);
+                constexpr float kUnit = 1.0f / 256.0f;
+                if (mode == "move") {
+                    l->x = std::clamp(l->x / kUnit + 6.0f * vel_[0], -250.0f, 250.0f) * kUnit;
+                    l->y = std::clamp(l->y / kUnit + 6.0f * vel_[1], -200.0f, 200.0f) * kUnit;
+                } else if (mode == "rotate") {
+                    l->rot += 6.0f * (vel_[0] != 0 ? -vel_[0] : vel_[1]) * 0.0174533f;
+                } else {
+                    l->sx = std::clamp(l->sx + 0.15f * vel_[0], 0.3f / baseX_, 5.0f / baseX_);
+                    l->sy = std::clamp(l->sy + 0.15f * vel_[1], 0.3f / baseY_, 5.0f / baseY_);
+                }
+            }
+            for (const int b : {kPad_DUp, kPad_DDown, kPad_DLeft, kPad_DRight}) seen_[size_t(b - kPad_DUp)] = ui.pressCount(b);
+            return;
+        }
         for (const int b : {kPad_DUp, kPad_DDown, kPad_DLeft, kPad_DRight}) {
             const int n = ui.pressCount(b), d = n - seen_[size_t(b - kPad_DUp)];
             seen_[size_t(b - kPad_DUp)] = n;
@@ -4802,11 +5330,28 @@ public:
     }
 
 private:
+    int emptyLayer(Interp& in) {
+        chr::Patch* p = patch(in);
+        for (size_t k = 0; p && k < p->size(); ++k)
+            if ((*p)[k].category.empty()) return int(k);
+        return -1;
+    }
+    // The list's rows: -2 the (NEW) row, else a used layer's slot (newest first).
+    std::vector<int> layerRows(Interp& in) {
+        std::vector<int> rows;
+        chr::Patch* p = patch(in);
+        if (emptyLayer(in) >= 0) rows.push_back(-2);
+        for (int k = p ? int(p->size()) - 1 : -1; k >= 0; --k)
+            if (!(*p)[size_t(k)].category.empty()) rows.push_back(k);
+        return rows;
+    }
     RbLayerRef* layerRef_ = nullptr;
     RbList *cats_ = nullptr, *stickers_ = nullptr, *layers_ = nullptr;
     chr::Patch cached_;
     chr::PatchLayer undo_;
     std::array<int, 4> seen_{};
+    std::array<float, 2> vel_{};
+    float baseX_ = 1, baseY_ = 1;
 };
 
 namespace {
@@ -4866,6 +5411,194 @@ void RbLayerRef::setProp(Interp& in, const std::string& key, const Value& v) {
 }
 
 }  // namespace
+
+// Audit 3 batch 4 (A3-095, rules2 8.2): PLAY CHALLENGE's panels.
+// TourChallengeTierPanel (tiers.lst): a row per difficulty tier: its name
+// when a challenge in it is unlocked, else "(LOCKED!)"; "%i of %i
+// completed" or the locked line; "NEW" when one of its challenges is new.
+// has_available <tier>. The selected tier is remembered for the list.
+int gChallengeTier = 0;
+namespace {
+int challengeStatusOf(Interp& in, const std::string& name) {
+    if (!gMeta || !gMeta->bandPerf()) return 0;
+    std::vector<Value> a{Value::symbol(name)};
+    Value r;
+    gMeta->bandPerf()->rb2Native(in, "challenge_status", a, r);
+    return r.integerValue();
+}
+void logMiloNames(PanelObj& p) {
+    if (!SDL_getenv("GD08_UILOG") || !p.view || !p.view->milo()) return;
+    std::string l;
+    for (const auto& o : p.view->milo()->root().objects) l += " " + o->name;
+    SDL_Log("challenge panel %s objects:%s", p.name().c_str(), l.c_str());
+}
+}  // namespace
+class TourChallengeTierPanelObj : public PanelObj {
+public:
+    using PanelObj::PanelObj;
+    void enter() override {
+        Interp& in = ui.interp();
+        if (!list_) list_ = gMeta->own(std::make_unique<RbList>("tour_challenge_tiers"));
+        const int n = challengeTiers(ui);
+        list_->build = [n] {
+            std::vector<std::string> v;
+            for (int i = 0; i < n; ++i) v.push_back(std::to_string(i));
+            return v;
+        };
+        list_->label = [this, &in](const std::string& t) {
+            const int tier = std::atoi(t.c_str());
+            return open(in, tier) ? ui.localize(challengeTierToken(ui, tier)) : ui.localize("tour_challenge_tier_locked");
+        };
+        list_->texts = [this, &in](const std::string& t, gfx::UiView::ListRow& row) {
+            const int tier = std::atoi(t.c_str());
+            int total = 0, played = 0;
+            bool anyNew = false;
+            for (const ChallengeInfo& c : challenges(ui))
+                if (c.tier == tier) {
+                    ++total;
+                    const int st = challengeStatusOf(in, c.name);
+                    played += st == 2, anyNew = anyNew || st == 3;
+                }
+            std::string status;
+            if (open(in, tier)) {
+                char buf[128];
+                const std::string f = ui.localize("tour_challenge_completed");
+                SDL_snprintf(buf, sizeof buf, f.empty() ? "%i of %i completed" : f.c_str(), played, total);
+                status = buf;
+            } else status = ui.localize("tour_challenge_tier_locked_desc");
+            row.texts["available.lbl"] = status;  // list_challenge_tier.milo: tier.lbl, available.lbl, new.lbl [C data]
+            row.texts["tier.lbl"] = row.texts["name.lbl"];
+            if (anyNew) row.texts["new.lbl"] = ui.localize("tour_new");
+        };
+        list_->enabled = [this, &in](const std::string& t) { return open(in, std::atoi(t.c_str())); };
+        list_->refresh();
+        PanelObj::enter();
+        logMiloNames(*this);
+        if (ComponentObj* c = component("tiers.lst")) {
+            in.send(c, "set_provider", {Value::obj(list_)}, false);
+            in.send(c, "set_selected", {Value::integer(gChallengeTier)}, false);
+        }
+    }
+    bool handleNative(Interp& in, const std::string& msg, std::vector<Value>& args, Value& r) override {
+        if (msg == "has_available") return r = Value::integer(open(in, iArg(args, 0)) ? 1 : 0), true;
+        if (msg == "selected_tier") return r = Value::integer(gChallengeTier), true;
+        return PanelObj::handleNative(in, msg, args, r);
+    }
+    bool buttonDown(int button, int player) override {
+        if (ComponentObj* c = component("tiers.lst")) gChallengeTier = c->selected;
+        const bool r = PanelObj::buttonDown(button, player);
+        if (ComponentObj* c = component("tiers.lst")) gChallengeTier = c->selected;
+        return r;
+    }
+
+private:
+    bool open(Interp& in, int tier) {
+        for (const ChallengeInfo& c : challenges(ui))
+            if (c.tier == tier && challengeStatusOf(in, c.name) != 0) return true;
+        return false;
+    }
+    RbList* list_ = nullptr;
+};
+
+// TourChallengePanel (challenges.lst, title = the tier's name): the tier's
+// challenges: the name when unlocked and (show_list_name TRUE), "NEW" when
+// new; selected_event; the focus is {tour event}'s challenge.
+class TourChallengePanelObj : public PanelObj {
+public:
+    using PanelObj::PanelObj;
+    void enter() override {
+        Interp& in = ui.interp();
+        if (!list_) list_ = gMeta->own(std::make_unique<RbList>(name() + "_challenges"));
+        const int tier = gChallengeTier;
+        UiManager* uip = &ui;
+        list_->build = [uip, tier] {
+            std::vector<std::string> v;
+            for (const ChallengeInfo& c : challenges(*uip))
+                if (c.tier == tier) v.push_back(c.name);
+            return v;
+        };
+        list_->label = [this, &in](const std::string& n) {
+            const ChallengeInfo* c = challengeInfo(ui, n);
+            std::string t = c && c->showListName && challengeStatusOf(in, n) != 0 ? ui.localize(n) : std::string();
+            for (const char* tag : {"<sup>", "</sup>"})  // the locale's superscript markup [I: drawn plain]
+                for (size_t at; (at = t.find(tag)) != std::string::npos;) t.erase(at, std::strlen(tag));
+            return t;
+        };
+        list_->texts = [this, &in](const std::string& n, gfx::UiView::ListRow& row) {
+            // list_challenge.milo: challenge.lbl, in_progress.lbl, new.lbl, icon.lbl [C data].
+            row.texts["challenge.lbl"] = row.texts["name.lbl"];
+            if (challengeStatusOf(in, n) == 3) row.texts["new.lbl"] = ui.localize("tour_new");
+        };
+        list_->refresh();
+        PanelObj::enter();
+        logMiloNames(*this);
+        if (view) {
+            const std::string title = ui.localize(challengeTierToken(ui, tier));
+            for (const char* l : {"title.lbl", "tier.lbl"})
+                if (view->find(l)) view->setText(l, title);
+        }
+        if (ComponentObj* c = component("challenges.lst")) {
+            in.send(c, "set_provider", {Value::obj(list_)}, false);
+            int at = 0;
+            for (int k = 0; k < list_->numData(); ++k)
+                if (list_->symbol(k) == gChallenge) at = k;
+            in.send(c, "set_selected", {Value::integer(at)}, false);
+        }
+        sync();
+    }
+    bool handleNative(Interp& in, const std::string& msg, std::vector<Value>& args, Value& r) override {
+        if (msg == "selected_event") return sync(), r = Value::symbol(gChallenge), true;
+        return PanelObj::handleNative(in, msg, args, r);
+    }
+    bool buttonDown(int button, int player) override {
+        sync();
+        const bool r = PanelObj::buttonDown(button, player);
+        sync();
+        return r;
+    }
+
+private:
+    void sync() {
+        if (ComponentObj* c = component("challenges.lst"); c && list_) gChallenge = list_->symbol(c->selected);
+    }
+    RbList* list_ = nullptr;
+};
+
+// TourChallengeDetailsPanel: song_provider (the challenge's songs).
+class TourChallengeDetailsPanelObj : public PanelObj {
+public:
+    using PanelObj::PanelObj;
+    void enter() override {
+        PanelObj::enter();
+        logMiloNames(*this);
+    }
+    bool handleNative(Interp& in, const std::string& msg, std::vector<Value>& args, Value& r) override {
+        if (msg == "song_provider") {
+            if (!songs_) songs_ = gMeta->own(std::make_unique<RbList>("tour_challenge_songs"));
+            UiManager* uip = &ui;
+            songs_->build = [uip] {
+                const ChallengeInfo* c = challengeInfo(*uip, gChallenge);
+                return c ? c->songs : std::vector<std::string>{};
+            };
+            songs_->label = [](const std::string& id) { return gMeta->songName(id); };
+            // list_challenge_song.milo: song.lbl, artist.lbl, track.lbl [C data].
+            songs_->texts = [uip](const std::string& id, gfx::UiView::ListRow& row) {
+                row.texts["song.lbl"] = row.texts["name.lbl"];
+                for (const SongInfo& si : uip->host().songs())
+                    if (si.id == id) row.texts["artist.lbl"] = si.artist;
+                const ChallengeInfo* c = challengeInfo(*uip, gChallenge);
+                for (size_t k = 0; c && k < c->songs.size(); ++k)
+                    if (c->songs[k] == id) row.texts["track.lbl"] = std::to_string(k + 1) + ".";
+            };
+            songs_->refresh();
+            return r = Value::obj(songs_), true;
+        }
+        return PanelObj::handleNative(in, msg, args, r);
+    }
+
+private:
+    RbList* songs_ = nullptr;
+};
 
 // AudioLatencyPanel (ui/options.dta, the A/V calibration): its click track
 // [I: the port's calibration is Enhanced Options' (GDALL-038); the panel's
@@ -4932,15 +5665,26 @@ public:
             return true;
         }
         if (msg == "is_processing_input") return r = Value::integer(!running_ || double(SDL_GetTicks()) >= endMs() ? 1 : 0), true;
+        // Audit 3 batch 4 (rules2 4): pass when the hits counted reach
+        // num_hits - top - bottom and the kept samples spread less than
+        // [max_slack] (75 ms); the result floor(mean of the kept + 0.5).
+        // GD08_CALRULES_LEGACY=1: any kept sample passes, the plain mean.
+        static const bool calRulesLegacy = SDL_getenv("GD08_CALRULES_LEGACY") != nullptr;
         if (msg == "get_test_quality") {
             const std::vector<double> o = offsets(in);
-            return r = Value::integer(!o.empty() ? 1 : 0), true;
+            if (calRulesLegacy) return r = Value::integer(!o.empty() ? 1 : 0), true;
+            const int lo = std::max(0, getProp(in, "bottom_outliers").integerValue()), hi = std::max(0, getProp(in, "top_outliers").integerValue());
+            const Value ms = getProp(in, "max_slack");
+            const double slack = ms.isNumber() && ms.number() > 0 ? ms.number() : 75.0;
+            const bool ok = !o.empty() && int(o.size()) + lo + hi >= hits_ - lo - hi && o.back() - o.front() < slack;  // the count before the drop
+            return r = Value::integer(ok ? 1 : 0), true;
         }
         if (msg == "get_test_result") {
             const std::vector<double> o = offsets(in);
             double sum = 0;
             for (double x : o) sum += x;
             running_ = false;
+            if (!calRulesLegacy) return r = Value::real(o.empty() ? 0.0f : float(std::floor(sum / double(o.size()) + 0.5))), true;
             return r = Value::real(o.empty() ? 0.0f : float(sum / double(o.size()))), true;
         }
         return PanelObj::handleNative(in, msg, args, r);
@@ -5514,7 +6258,7 @@ public:
                 const std::string st = state(*sl);
                 anyReady |= st == "ready", choosing |= st == "choose_char" || st == "choose_part";
             }
-            if (anyReady && !choosing) r = Value::list({item("cancel", "helpbar_back"), item("start", "matchmaking_pressstart")});
+            if (anyReady && !choosing && enoughPlayers()) r = Value::list({item("cancel", "helpbar_back"), item("start", "matchmaking_pressstart")});
             else r = Value::list({item("cancel", "helpbar_back"), item("confirm", "helpbar_select")});
             return true;
         }
@@ -5600,6 +6344,14 @@ public:
         if ((button == kPad_Start || button == kPad_X) && st == "ready") {
             for (auto& o : ui.playerSlots())
                 if (state(*o) == "choose_char" || state(*o) == "choose_part") return r = Value::integer(1), true;
+            // Audit 3 batch 4 (A3-043, rules2 7.2): not before the mode's
+            // (min_players n) are in (Tug of War / Score Duel: 2), and only
+            // the session leader's press goes on. GD08_LOBBYSTART_LEGACY=1: any.
+            if (!SDL_getenv("GD08_LOBBYSTART_LEGACY")) {
+                if (!enoughPlayers()) return r = Value::integer(1), true;
+                const Value lead = in.send("session_mgr", "get_leader_num", {}, false);
+                if (lead.isNumber() && lead.integerValue() >= 0 && lead.integerValue() != player) return r = Value::integer(1), true;
+            }
             ui.callScript(this, "on_start");
             return r = Value::integer(1), true;
         }
@@ -5607,6 +6359,15 @@ public:
     }
 
 private:
+    // The joined players reach the mode's (min_players n) (config/modes.dta) [C data].
+    bool enoughPlayers() {
+        if (SDL_getenv("GD08_LOBBYSTART_LEGACY")) return true;
+        const Value mp = ui.interp().send("gamemode", "get", {Value::symbol("min_players")}, false);
+        const int need = mp.isNumber() ? mp.integerValue() : 1;
+        int in = 0;
+        for (auto& o : ui.playerSlots()) in += state(*o) == "ready" || state(*o) == "choose_char" || state(*o) == "choose_part";
+        return in >= need;
+    }
     static const char* kind(const PlayerSlotObj& sl) {
         const auto it = sl.props.find("slot");
         const std::string k = it == sl.props.end() ? std::string("guitar") : it->second.str();  // makePlayerSlots sets it
@@ -5843,6 +6604,9 @@ std::unique_ptr<ScriptObject> makeRbMetaClass(UiManager& ui, const std::string& 
     if (cls == "OutfitPanel") return std::make_unique<OutfitPanelObj>(ui, name, cls);
     if (cls == "CharPanel") return std::make_unique<CharPanelObj>(ui, name, cls);
     if (cls == "PatchSelectPanel") return std::make_unique<PatchSelectPanelObj>(ui, name, cls);
+    if (!challengeLegacy() && cls == "TourChallengeTierPanel") return std::make_unique<TourChallengeTierPanelObj>(ui, name, cls);
+    if (!challengeLegacy() && cls == "TourChallengePanel" && name == "tour_challenge_panel") return std::make_unique<TourChallengePanelObj>(ui, name, cls);
+    if (!challengeLegacy() && cls == "TourChallengeDetailsPanel") return std::make_unique<TourChallengeDetailsPanelObj>(ui, name, cls);
     if (cls == "PatchPanel") return std::make_unique<PatchPanelObj>(ui, name, cls);
     if (cls == "BandCreatePanel") return std::make_unique<BandCreatePanelObj>(ui, name, cls);
     if (cls == "DialogPanel") return std::make_unique<QuietPanelObj>(ui, name, cls, std::set<std::string>{"set_player_num"});

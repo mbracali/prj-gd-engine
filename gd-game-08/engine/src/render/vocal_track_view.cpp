@@ -426,7 +426,9 @@ void VocalTrackView::drive(const VocalTrack& track, const VocalPlayer& judge, co
         if (in) {
             const int pct = passed ? hits * 100 / passed : 0;
             if (const scene::Object* txt = pf->get("solo_percent.txt")) texts_[txt] = std::to_string(pct) + "%";
-            if (const scene::Object* g = pf->get("percent_growth.tnm")) setFrame(g, float(pct) / 100.0f * gfx::ScenePose::endFrame(g));
+            // Audit 3 batch 4 (rules3 3): frame p x 0.1 (GD08_SOLOFRAME_LEGACY=1: p / 100 x end_frame).
+            static const bool frameLegacy = SDL_getenv("GD08_SOLOFRAME_LEGACY") != nullptr;
+            if (const scene::Object* g = pf->get("percent_growth.tnm")) setFrame(g, frameLegacy ? float(pct) / 100.0f * gfx::ScenePose::endFrame(g) : float(pct) * 0.1f);
         }
         soloSeen_ = in;
     }
