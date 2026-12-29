@@ -476,6 +476,12 @@ int WmvPlayer::dumpFrames(int count, std::FILE* out) {
     return done;
 }
 
+static std::function<void()>& movieOverlay() {
+    static std::function<void()> fn;
+    return fn;
+}
+void setMovieOverlay(std::function<void()> fn) { movieOverlay() = std::move(fn); }
+
 WmvPlayer::Result WmvPlayer::play(Canvas& canvas, Mixer& mixer, Input& input) {
     Impl& d = *impl_;
     if (!d.fmt) return Result::Failed;
@@ -592,6 +598,7 @@ WmvPlayer::Result WmvPlayer::play(Canvas& canvas, Mixer& mixer, Input& input) {
             const gfx::Mat4 proj = gfx::Mat4::ortho2D(0, kScreenW, 0, kScreenH);
             call.uniforms[0] = {proj.m, sizeof proj.m};
             dev.draw(call);
+            if (movieOverlay()) movieOverlay()();
             if (captureDebugScreenshot(canvas, true, now)) result = Result::Quit, running = false;
         }
         canvas.end();

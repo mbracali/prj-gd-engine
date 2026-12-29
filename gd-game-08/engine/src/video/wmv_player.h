@@ -3,6 +3,7 @@
 #pragma once
 
 #include <cstdint>
+#include <functional>
 #include <cstdio>
 #include <memory>
 #include <string>
@@ -108,6 +109,9 @@ private:
 // ended; with GD08_SKIP_MOVIES=1 (or no video support) returns Unavailable
 // at once.
 WmvPlayer::Result playMovie(const GameData& data, const std::string& name, Canvas& canvas, Mixer& mixer, Input& input);
+// Audit 3 F3: drawn over each picture of the modal movies while set (the
+// attract screen's attract_overlay_panel); empty: nothing.
+void setMovieOverlay(std::function<void()> fn);
 
 // `gd08 --playmovie <name> <disc>`: plays one video in a window and quits
 // (GD08_SCREENSHOT works in it; GD08_SCREENSHOT_AT is in video ms).

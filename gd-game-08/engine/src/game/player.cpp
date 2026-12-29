@@ -422,6 +422,7 @@ void Player::watcherMiss(float t, int slot, int gem) {
     // instead of the overstrum: no miss, the sustain kept (GD02-036) [C].
     for (const auto& [a, b] : bassRanges_)
         if (t >= a && t <= b) return;
+    if (t >= codaFromMs_ && t <= codaLanesEndMs_ + 100) return;  // a coda lane strike (audit 3 A4)
     missSlot_ = slot;
     endSustain(t, false);
     hopoChain_ = false;  // RB 0x824B4CD8 clears it on each reported miss [C]
@@ -616,13 +617,14 @@ void Player::playerHit(float t, int gem) {
     if (err <= float(rules_.perfectMs)) ++perfect_;
     else if (err <= float(rules_.goodMs)) ++good_;
     finishSustain(t);
-    addScore(g.fretCount() * rules_.headPoints);
+    const bool coda = g.ms >= codaFromMs_;  // audit 3 A5: the final gems add no note points
+    if (!coda) addScore(g.fretCount() * rules_.headPoints);
     if (g.noSustain) {
         crowdUpdate(1.0f, t);
     } else {
         // 0x822de310 [C]: max_tail = round_half_away(duration_ticks × 25 / 480) × frets.
         const double beats = double(g.durationTicks) / double(rules_.tailTicksPerBeat);
-        tail_ = {gem, roundHalfAway(beats * rules_.tailPoints) * g.fretCount(), 0};
+        tail_ = {gem, coda ? 0 : roundHalfAway(beats * rules_.tailPoints) * g.fretCount(), 0};
         if (static const char* sl = SDL_getenv("GD08_SCORELOG"); sl && *sl == '2')
             SDL_Log("tail gem %d at %.0f ms dur %.0f ms %d ticks frets %d max %d (%.3f) mult %d score %.3f", gem, double(g.ms), double(g.durationMs), g.durationTicks,
                     g.fretCount(), tail_.max, beats * rules_.tailPoints * g.fretCount(), baseMultiplier_ * bandOrSpMultiplier(), double(score_));

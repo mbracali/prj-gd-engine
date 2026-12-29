@@ -40,6 +40,7 @@
 #include <algorithm>
 #include <cctype>
 #include <cstdlib>
+#include <functional>
 #include <map>
 #include <set>
 #include <string>
@@ -208,14 +209,28 @@ Setlist& setlist() {
 class SetlistProvider : public ListProvider {
 public:
     explicit SetlistProvider(UiManager& ui) : ListProvider("setlist_provider", "SetlistProvider"), ui_(ui) {}
-    int numData() override { return int(setlist().songs.size()); }
-    std::string symbol(int i) override { return i >= 0 && i < numData() ? setlist().songs[size_t(i)] : std::string(); }
+    // Audit 3 E (A3-038): numbered slots "1. <title>" .. the next one
+    // "N. (Choosing...)", the rest "N. -", six at least.
+    // GD08_SETLISTSLOTS_LEGACY=1: the bare titles.
+    static bool slotsLegacy() { return SDL_getenv("GD08_SETLISTSLOTS_LEGACY") != nullptr; }
+    int numData() override {
+        const int n = int(setlist().songs.size());
+        return slotsLegacy() ? n : std::max(6, std::min(Setlist::kMax, n + 1));
+    }
+    std::string symbol(int i) override { return i >= 0 && i < int(setlist().songs.size()) ? setlist().songs[size_t(i)] : std::string(); }
     void rows(std::vector<gfx::UiView::ListRow>& out, int sel, int& selRow) override {
         out.clear();
-        for (const std::string& id : setlist().songs) {
+        const std::vector<std::string>& songs = setlist().songs;
+        for (int i = 0; i < numData(); ++i) {
             gfx::UiView::ListRow r;
-            const SongInfo* s = songById(ui_, id);
-            const std::string n = s ? s->name : id;
+            std::string n;
+            if (i < int(songs.size())) {
+                const SongInfo* s = songById(ui_, songs[size_t(i)]);
+                n = s ? s->name : songs[size_t(i)];
+            } else {
+                n = i == int(songs.size()) ? ui_.localize("choosing") : std::string("-");
+            }
+            if (!slotsLegacy()) n = std::to_string(i + 1) + ". " + n;
             r.texts["song.lbl"] = n, r.texts["name.lbl"] = n, r.texts["list.lbl"] = n;
             out.push_back(std::move(r));
         }
@@ -232,6 +247,41 @@ private:
     UiManager& ui_;
 };
 
+// Audit 3 E (A3-035): the category menu's lists (song_select.dta
+// shortcut_enter: group.lst on {song_offer_provider get group_provider}, the
+// current sort's headings, or sort_provider, the sorts): one row per token,
+// localized [I: the rows' label names].
+class TokenListProvider : public ListProvider {
+public:
+    TokenListProvider(UiManager& ui, const char* name, std::function<std::vector<std::string>()> tokens)
+        : ListProvider(name, "TokenListProvider"), ui_(ui), tokens_(std::move(tokens)) {}
+    int numData() override { return int(tokens_().size()); }
+    std::string symbol(int i) override {
+        const std::vector<std::string> t = tokens_();
+        return i >= 0 && i < int(t.size()) ? t[size_t(i)] : std::string();
+    }
+    void rows(std::vector<gfx::UiView::ListRow>& out, int sel, int& selRow) override {
+        out.clear();
+        for (const std::string& tok : tokens_()) {
+            gfx::UiView::ListRow r;
+            const std::string n = ui_.localize(tok);
+            for (const char* k : {"group.lbl", "song.lbl", "name.lbl", "list.lbl", "label.lbl", "item.lbl"}) r.texts[k] = n;
+            out.push_back(std::move(r));
+        }
+        selRow = std::clamp(sel, 0, std::max(0, int(out.size()) - 1));
+    }
+    bool handleNative(Interp&, const std::string& msg, std::vector<Value>& args, Value& r) override {
+        r = Value::integer(0);
+        if (msg == "num_data") return r = Value::integer(numData()), true;
+        if (msg == "data_symbol") return r = Value::symbol(symbol(argInt(args, 0))), true;
+        return false;
+    }
+
+private:
+    UiManager& ui_;
+    std::function<std::vector<std::string>()> tokens_;
+};
+
 class SongOfferProvider : public ListProvider {
 public:
     explicit SongOfferProvider(UiManager& ui) : ListProvider("song_offer_provider", "SongOfferProvider"), ui_(ui) {}
@@ -242,7 +292,11 @@ public:
         build();
         return i >= 0 && i < int(rows_.size()) ? rows_[size_t(i)].sym : std::string();
     }
-    bool active(int i) override { return build(), i >= 0 && i < int(rows_.size()) && !rows_[size_t(i)].header; }
+    bool active(int i) override { return build(), i >= 0 && i < int(rows_.size()) && !rows_[size_t(i)].header && !(rows_[size_t(i)].song() && pickedInSetlist(rows_[size_t(i)].sym)); }
+    static bool pickedInSetlist(const std::string& id) {
+        if (SDL_getenv("GD08_SETLISTSLOTS_LEGACY") || !setlist().mode) return false;
+        return std::find(setlist().songs.begin(), setlist().songs.end(), id) != setlist().songs.end();
+    }
     // The list's rows as "<kind>:<symbol>" (walk checks): h heading, f function, s song.
     std::string describe(int n) {
         build();
@@ -294,7 +348,25 @@ public:
                 }
                 return r = Value::obj(setlistProvider_.get()), true;
             }
-            return true;  // group_provider / sort_provider: none [I]
+            // Audit 3 E: the category menu's providers (GD08_CATMENU_LEGACY=1: none).
+            if (!SDL_getenv("GD08_CATMENU_LEGACY") && (k == "group_provider" || k == "sort_provider")) {
+                auto& p = k == "group_provider" ? groupProvider_ : sortProvider_;
+                if (!p) {
+                    if (k == "group_provider")
+                        p = std::make_unique<TokenListProvider>(ui_, "group_provider", [this] {
+                            build();
+                            std::vector<std::string> t;
+                            for (const Row& x : rows_)
+                                if (x.header) t.push_back(x.sym);
+                            return t;
+                        });
+                    else
+                        p = std::make_unique<TokenListProvider>(ui_, "sort_provider", [] { return std::vector<std::string>(kSorts, kSorts + kNumSorts); });
+                    in.registerObject(p.get());
+                }
+                return r = Value::obj(p.get()), true;
+            }
+            return true;
         }
         if (msg == "set" && args.size() > 1) {
             if (argStr(args, 0) == "is_leaderboards") leaderboards_ = args[1].truthy();
@@ -319,9 +391,14 @@ public:
             if (on != setlist().mode) {
                 // Off keeps the songs: loading.dta turns the mode off as the
                 // setlist starts playing (reset_songs clears it).
+                // Audit 3 E: the held song stays highlighted (it becomes pick 1).
+                const std::string keep = highlighted_ >= 0 && highlighted_ < int(rows_.size()) && rows_[size_t(highlighted_)].song() ? rows_[size_t(highlighted_)].sym : std::string();
                 setlist().mode = on;
                 built_ = false;
                 build();
+                if (!keep.empty())
+                    for (size_t i = 0; i < rows_.size(); ++i)
+                        if (rows_[i].song() && rows_[i].sym == keep) highlighted_ = int(i), keepHighlight_ = true;
             }
             if (SDL_getenv("GD08_UILOG")) SDL_Log("ui: song_offer_provider setlist mode %s", on ? "on" : "off");
             return true;
@@ -351,7 +428,10 @@ public:
         if (msg == "is_song") return r = Value::integer(row(ix) && row(ix)->song() ? 1 : 0), true;
         if (msg == "is_header") return r = Value::integer(row(ix) && row(ix)->header ? 1 : 0), true;
         if (msg == "is_function") return r = Value::integer(row(ix) && row(ix)->function ? 1 : 0), true;
-        if (msg == "is_subheader" || msg == "is_disabled") return true;
+        if (msg == "is_subheader") return true;
+        // Audit 3 E (A3-038): a song already in the setlist is greyed and
+        // cannot be picked again. GD08_SETLISTSLOTS_LEGACY=1: never.
+        if (msg == "is_disabled") return r = Value::integer(row(ix) && row(ix)->song() && pickedInSetlist(row(ix)->sym) ? 1 : 0), true;
         if (msg == "get_song_offer") {
             const Row* d = row(ix);
             const SongInfo* s = d && d->song() ? songById(ui_, d->sym) : nullptr;
@@ -390,6 +470,12 @@ public:
                 if (rows_[size_t(i)].header) return r = Value::symbol(rows_[size_t(i)].sym), true;
             return r = Value::symbol(""), true;
         }
+        if (msg == "shortcut_to_selectable_pos") {
+            const std::string sym = argStr(args, 0);
+            for (size_t i = 0; i < rows_.size(); ++i)
+                if (rows_[i].header && rows_[i].sym == sym) return r = Value::integer(int(i)), true;
+            return r = Value::integer(highlighted_), true;
+        }
         if (msg == "get_next_header") {
             for (int i = ix + 1; i < int(rows_.size()); ++i)
                 if (rows_[size_t(i)].header) return r = Value::integer(i), true;
@@ -398,7 +484,20 @@ public:
         if (msg == "init_highlight") {
             // The first row the cursor can take: (Random Song) [I: the reference capture].
             // C17: adding songs to a setlist keeps the cursor where it was [I].
-            if (setlist().mode && !setlist().songs.empty() && highlighted_ > 1 && highlighted_ < int(rows_.size())) return true;
+            if (setlist().mode && !setlist().songs.empty() && highlighted_ > 1 && highlighted_ < int(rows_.size())) {
+                // Audit 3 E (A3-038): after a pick the focus moves on to the
+                // next song that can be picked. GD08_SETLISTSLOTS_LEGACY=1: stays.
+                if (!SDL_getenv("GD08_SETLISTSLOTS_LEGACY") && !keepHighlight_)
+                    for (int i = highlighted_; i < int(rows_.size()); ++i)
+                        if (rows_[size_t(i)].song() && !pickedInSetlist(rows_[size_t(i)].sym)) {
+                            highlighted_ = i;
+                            break;
+                        }
+                keepHighlight_ = false;
+                return true;
+            }
+            if (setlist().mode && keepHighlight_ && highlighted_ > 0 && highlighted_ < int(rows_.size())) return keepHighlight_ = false, true;
+            keepHighlight_ = false;
             highlighted_ = 0;
             while (highlighted_ < int(rows_.size()) && rows_[size_t(highlighted_)].header) ++highlighted_;
             return true;
@@ -418,8 +517,12 @@ private:
     };
     void build() {
         const std::string selMode = ui_.interp().send("gamemode", "get", {Value::symbol("song_select_mode")}, false).str();
-        if (built_ && selMode == builtMode_) return;
-        built_ = true, builtMode_ = selMode;
+        const bool empty = setlist().songs.empty();
+        if (built_ && selMode == builtMode_ && (empty == builtEmpty_ || SDL_getenv("GD08_SETLISTSLOTS_LEGACY"))) return;
+        // The highlighted row kept across a rebuild (the first pick adds (Play Setlist)).
+        const std::string keepSym = built_ && highlighted_ >= 0 && highlighted_ < int(rows_.size()) ? rows_[size_t(highlighted_)].sym : std::string();
+        const bool rebuiltForPick = built_ && selMode == builtMode_;
+        built_ = true, builtMode_ = selMode, builtEmpty_ = empty;
         rows_.clear();
         std::vector<const SongInfo*> songs = listedSongs();
         auto key = [](const std::string& n) {
@@ -432,6 +535,8 @@ private:
         const bool noSetlist = selMode == "song_select_practice" && !SDL_getenv("GD08_PRACTICE_SETLIST_LEGACY");  // A3-014
         for (const char* f : {"random_song", setlist().mode ? "play_setlist" : "make_a_setlist"}) {
             if (noSetlist && std::string(f) != "random_song") continue;
+            // Audit 3 E (A3-038): no (Play Setlist) until the first pick.
+            if (std::string(f) == "play_setlist" && setlist().songs.empty() && !SDL_getenv("GD08_SETLISTSLOTS_LEGACY")) continue;
             Row x{false, f};
             x.function = true;
             rows_.push_back(x);
@@ -497,6 +602,9 @@ private:
             if (first || g != last) rows_.push_back({true, g}), last = g, first = false;
             rows_.push_back({false, s->id});
         }
+        if (rebuiltForPick && !keepSym.empty())
+            for (size_t i = 0; i < rows_.size(); ++i)
+                if (rows_[i].sym == keepSym) highlighted_ = int(i);
         if (SDL_getenv("GD08_UILOG")) SDL_Log("ui: song_offer_provider: %d songs %s (%s), %d rows: %s", int(songs.size()), sort.c_str(), part.c_str(), int(rows_.size()), describe(40).c_str());
     }
     // The songs the list offers (card C24, docs/spec/gd08_song_list.md):
@@ -574,12 +682,14 @@ private:
     static constexpr const char* kSorts[kNumSorts] = {"by_difficulty", "by_song", "by_artist", "by_genre", "by_decade", "by_origin"};
     UiManager& ui_;
     int sort_ = 0;
-    bool built_ = false, leaderboards_ = false;
+    bool built_ = false, leaderboards_ = false, builtEmpty_ = true;
     std::string builtMode_;  // the gamemode's song_select_mode the rows were built for
     std::vector<Row> rows_;
     int highlighted_ = 0;
+    bool keepHighlight_ = false;  // set_setlist_mode kept the held song (init_highlight leaves it)
     std::vector<std::unique_ptr<SongOfferObj>> offers_;
     std::unique_ptr<SetlistProvider> setlistProvider_;
+    std::unique_ptr<TokenListProvider> groupProvider_, sortProvider_;
 };
 
 // meta_performer (RB2's MetaPerformer): the quickplay song the list chose.
@@ -625,7 +735,10 @@ public:
             return r = Value::list(v), true;
         }
         // The last song added (Back in setlist mode takes it off), -1 for none.
-        if (msg == "previous_song_selection") return r = Value::integer(sl.mode && !sl.songs.empty() ? int(sl.songs.size()) - 1 : -1), true;
+        if (msg == "previous_song_selection") {
+            if (SDL_getenv("GD08_UILOG")) SDL_Log("ui: meta_performer previous_song_selection: mode %d, %d songs", int(sl.mode), int(sl.songs.size()));
+            return r = Value::integer(sl.mode && !sl.songs.empty() ? int(sl.songs.size()) - 1 : -1), true;
+        }
         // Setlist mode: the next free slot, -1 when full; else 0 (no setlist) [I].
         if (msg == "next_any_index") return r = Value::integer(!sl.mode ? 0 : int(sl.songs.size()) < Setlist::kMax ? int(sl.songs.size()) : -1), true;
         if (msg == "song_select_user") return true;  // none: the leader is local [I]
@@ -750,6 +863,20 @@ void installRb2SongSelect(UiManager& ui, Interp& in, std::vector<std::unique_ptr
     in.addBuiltin("random_venue", [&ui](Interp&, const DataNode&) {
         const SongInfo* s = songById(ui, ui.session().song);
         return Value::symbol(s ? venues::pickQuickplay(ui.data(), *s) : venues::names().back());
+    });
+    // Audit 3 G2 (A3-017): {get_venue_select_array} (qp_selvenue_panel
+    // enter): the song's music-video venues first, then modes.dta's venues
+    // (macros.dta VENUES: small_club_01..16, big_club_01..17, theater_01..11,
+    // arena_01..12, never blank_01) [C data: the lists; measured: Pretend
+    // We're Dead lists High-Budget Video Shoot, then Charles Pub ...].
+    in.addBuiltin("get_venue_select_array", [&ui](Interp&, const DataNode&) {
+        std::vector<Value> v;
+        if (const SongInfo* s = songById(ui, ui.session().song))
+            for (const std::string& x : s->videoVenues)
+                if (venues::isVideo(x)) v.push_back(Value::symbol(x));
+        for (const std::string& x : venues::names())
+            if (x != "blank_01") v.push_back(Value::symbol(x));
+        return Value::list(v);
     });
     // {is_leader_local} (ui/gen/song_select.dta move_on): the port's players are all local [I].
     in.addBuiltin("is_leader_local", [](Interp&, const DataNode&) { return Value::integer(1); });

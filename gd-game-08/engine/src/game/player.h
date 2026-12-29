@@ -142,6 +142,11 @@ public:
     void setBigNotes(std::vector<int> ticks) { bigNotes_ = std::move(ticks), nextBigNote_ = 0; }
     // The bass part's ranges (Song::bassRanges; set for a bass player only).
     void setBassRanges(std::vector<std::pair<float, float>> ms) { bassRanges_ = std::move(ms); }
+    // Audit 3 A5/A6: the Big Rock Ending. Gems at or after `fromMs` add no
+    // note points (the final gems are judged but the score stays frozen
+    // from the [coda] tick); strums / pads in [fromMs, lanesEndMs] are lane
+    // strikes, never an overstrum.
+    void setCoda(float fromMs, float lanesEndMs) { codaFromMs_ = fromMs, codaLanesEndMs_ = lanesEndMs; }
     void update(float t);
 
     const Chart& chart() const { return chart_; }
@@ -306,6 +311,7 @@ private:
 
     const Song& song_;
     const Chart& chart_;
+    float codaFromMs_ = 1e30f, codaLanesEndMs_ = -1;
     const Rules& rules_;
     CrowdRules crowd_;
     StarPowerRules sp_;

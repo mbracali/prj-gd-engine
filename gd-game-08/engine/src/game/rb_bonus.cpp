@@ -5,6 +5,8 @@
 #include <algorithm>
 #include <cmath>
 
+#include <SDL3/SDL.h>
+
 namespace {
 
 std::string upper(std::string s) {
@@ -33,7 +35,51 @@ RbBonus::RbBonus(Song& song, Part part, Difficulty difficulty, const Rules& rule
                 break;
             }
         if (lanesEnd <= codaMs_) codaMs_ = -1;  // a [coda] without ending lanes: no Big Rock Ending
+        lanesEndMs_ = lanesEnd;
+        // Audit 3 A2 (A3-056): modes.dta dont_show_gems_in_fills TRUE: the
+        // gems from the [coda] tick (that one included) to the lanes' end are
+        // not shown and not judged (players 0x80, as a shown drum fill's);
+        // only the final gems after the lanes are played. A5: the coda
+        // resolves on every final gem (the last gem of the track), all hit
+        // = success. GD08_BRE_LEGACY=1: the gems stay, the first final gem
+        // alone decides.
+        if (codaMs_ >= 0 && !breLegacy()) {
+            for (size_t i = 0; i < chart_.gems.size(); ++i) {
+                Gem& g = chart_.gems[i];
+                if (g.ms >= codaMs_ - 0.5f && g.ms < lanesEnd - 1) {
+                    if (g.players != 0x80) hiddenMs_.push_back(g.ms);
+                    g.players = 0x80;
+                }
+            }
+            if (codaLastGem_ >= 0) codaFinalLast_ = int(chart_.gems.size()) - 1;
+        }
+        if (static const bool log = SDL_getenv("GD08_SCORELOG") != nullptr; log)
+            SDL_Log("coda: tick %d at %.0f ms, lanes end %.0f, final gems %d..%d, %d hidden", song.codaTick, double(codaMs_), double(lanesEnd), codaLastGem_,
+                    codaFinalLast_, int(hiddenMs_.size()));
     }
+}
+
+// The autoplay in the coda (audit 3 A6): the original's autoplay strikes
+// the green lane on every game frame from the [coda] on (the green lane
+// lit in every capture frame; the counter climbs by 8 about every 83 ms,
+// 158 at 228.87 .. 849 at 236.14, Pretend We're Dead Expert guitar, so
+// the emulator ran the game at ~12 frames a second). Ours strikes green
+// every kAutoCodaStepMs over the lanes (the emulator's step; on hardware
+// the same rule at 60 fps would give 1 a strike) [I: the step measured].
+void RbBonus::autoplayCoda(float t) {
+    if (codaMs_ < 0) return;
+    constexpr float kAutoCodaStepMs = 1000.0f / 12.0f;
+    for (;;) {
+        const float at = codaMs_ + float(autoNext_) * kAutoCodaStepMs;
+        if (at > t || at > lanesEndMs_) break;
+        codaStrike(0, at);
+        ++autoNext_;
+    }
+}
+
+bool RbBonus::breLegacy() {
+    static const bool legacy = SDL_getenv("GD08_BRE_LEGACY") != nullptr;
+    return legacy;
 }
 
 bool RbBonus::inSolo(float t) const {
@@ -66,7 +112,9 @@ void RbBonus::codaStrike(int lane, float t) {
     if (codaLastGem_ >= 0 && t >= chart_.gems[size_t(codaLastGem_)].ms - 200) return;  // the final chord is judged
     // RB 0x8245EF20 [C]: each strike adds trunc(min(now - the lane's last
     // strike, max_mash_ms) x point_rate / 1000): 100 points a second a lane.
-    const float since = std::min(t - std::max(laneLast_[lane], codaMs_), float(rules_.rb.codaMaxMashMs));
+    // Audit 3 A4: a lane's first strike counts from "long ago" (the full
+    // 150, measured); GD08_BRE_LEGACY=1: from the [coda].
+    const float since = std::min(t - (breLegacy() ? std::max(laneLast_[lane], codaMs_) : laneLast_[lane]), float(rules_.rb.codaMaxMashMs));
     laneLast_[lane] = t;
     codaPot_ += int(std::max(0.0f, since) * float(rules_.rb.codaPointRate) * 0.001f);
 }
@@ -85,13 +133,30 @@ void RbBonus::update(Player& player, const std::vector<PlayerEvent>& events, flo
             ++fillsDeployed_;
             notices_.push_back({"OVERDRIVE!", t});
         }
-        if (codaMs_ >= 0 && !codaDone_ && e.gem == codaLastGem_) {
+        if (codaMs_ >= 0 && !codaDone_ && e.gem == codaLastGem_ && codaFinalLast_ < 0) {
             codaDone_ = codaHit_ = true;
             if (!deferCoda_) bankCoda(player, t);
         }
     }
+    // A5: success once every final gem is hit; a final gem passed unhit
+    // blows it (the counter drops to 0 at that moment, measured).
+    if (codaMs_ >= 0 && !codaDone_ && codaLastGem_ >= 0 && codaFinalLast_ >= 0) {
+        bool all = true, blown = false;
+        for (int i = codaLastGem_; i <= codaFinalLast_; ++i) {
+            if (!player.owned(i) || player.gemHit(i)) continue;
+            all = false;
+            if (t > chart_.gems[size_t(i)].ms + 150) blown = true;  // past the hit window [I: the watcher's slop]
+        }
+        if (all) {
+            codaDone_ = codaHit_ = true;
+            if (!deferCoda_) bankCoda(player, t);
+        } else if (blown) {
+            codaDone_ = true;
+            if (!deferCoda_) loseCoda(t);
+        }
+    }
     // A missed final chord loses the pot.
-    if (codaMs_ >= 0 && !codaDone_ && codaLastGem_ >= 0) {
+    if (codaMs_ >= 0 && !codaDone_ && codaLastGem_ >= 0 && codaFinalLast_ < 0) {
         const Gem& last = chart_.gems[size_t(codaLastGem_)];
         if (t > last.ms + 250 && !player.gemHit(codaLastGem_)) {
             codaDone_ = true;
@@ -112,6 +177,7 @@ void RbBonus::update(Player& player, const std::vector<PlayerEvent>& events, flo
         const int points = award ? award->bonus * soloGems_[i] : 0;
         player.addBonus(points);
         bonus_ += points;
+        lastSoloToken_ = award ? award->name : std::string(), lastSoloPoints_ = points;
         ++solosDone_;
         notices_.push_back({std::to_string(pct) + "% " + (award ? upper(award->name) : std::string("SOLO")) + (points ? " +" + std::to_string(points) : ""), t});
     }
@@ -216,5 +282,6 @@ void RbBonus::bankCoda(Player& player, float t) {
 void RbBonus::loseCoda(float t) {
     if (codaBanked_ || codaLost_) return;
     codaLost_ = true;
+    if (!breLegacy()) codaPot_ = 0;  // A5: every player's coda points become 0
     notices_.push_back({"ENDING BLOWN", t});
 }

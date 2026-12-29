@@ -11,6 +11,7 @@
 #include <cstring>
 #include <ctime>
 #include <functional>
+#include <map>
 #include <unordered_set>
 
 #include "data/game_data.h"
@@ -286,8 +287,17 @@ void UiManager::start(bool noSplashes, const std::string& screen) {
     if (!noSplashes && !headless_) {
         // App init (0x82120208): ui/pub_splash.milo, activision_splash.milo,
         // harmonix_splash.milo, each a still picture while the game loads [C].
-        for (const char* s : {"ui/gen/pub_splash.milo_xbox", "ui/gen/activision_splash.milo_xbox", "ui/gen/harmonix_splash.milo_xbox"})
-            if (auto v = makeView(s)) splashViews_.push_back(std::move(v));
+        // Audit 3 F1 (A3-001): Rock Band 2's cards, ui/splash/startup_esrb,
+        // startup_mtv, startup_harmonix, startup_ea, each a still on black
+        // held min_splash_time (ui.dta: 3 s) [C data; measured 0.75-4.0,
+        // 4.0-7.5, 7.5-11.0, 11.0-14.25 s]. GD08_SPLASH_LEGACY=1: none (GH2's list).
+        if (!SDL_getenv("GD08_SPLASH_LEGACY") && interp_.findObject("profile_mgr"))
+            for (const char* s : {"ui/splash/gen/startup_esrb.milo_xbox", "ui/splash/gen/startup_mtv.milo_xbox", "ui/splash/gen/startup_harmonix.milo_xbox",
+                                  "ui/splash/gen/startup_ea.milo_xbox"})
+                if (auto v = makeView(s)) splashViews_.push_back(std::move(v));
+        if (splashViews_.empty())
+            for (const char* s : {"ui/gen/pub_splash.milo_xbox", "ui/gen/activision_splash.milo_xbox", "ui/gen/harmonix_splash.milo_xbox"})
+                if (auto v = makeView(s)) splashViews_.push_back(std::move(v));
         if (!splashViews_.empty()) {
             splash_ = 0, splashMs_ = 0;
             return;
@@ -1347,7 +1357,8 @@ void UiManager::update() {
     if (gamepadsAtMs_ > 0 && wall >= gamepadsAtMs_) openGamepads();
     if (splash_ >= 0) {
         splashMs_ += frameDt_;
-        if (splashMs_ >= 3000) {
+        const double minSplashMs = interp_.var("min_splash_time").isNumber() ? interp_.var("min_splash_time").number() * 1000.0 : 3000.0;
+        if (splashMs_ >= minSplashMs) {
             splashMs_ = 0;
             if (++splash_ >= int(splashViews_.size())) skipSplashes();
         }
@@ -1372,6 +1383,7 @@ void UiManager::update() {
             if (p->up) p->poll(frameDt_);
         if (current_ && current_->handler("poll")) callScript(current_, "poll");
         updateRepeat(frameDt_);
+        updateHeldPanel(frameDt_);
     } else {
         for (Held& h : held_) h.ms = 0, h.repeating = false;  // a held direction restarts after a transition (gd01)
     }
@@ -1381,7 +1393,15 @@ void UiManager::updateRepeat(double dtMs) {
     // JoypadClient: a held direction repeats after hold_ms, then every
     // repeat_ms (the focus panel's (joypad ...) overrides gh2.dta's).
     float hold = holdMs_, rep = repeatMs_;
-    if (PanelObj* fp = focusPanel()) fp->repeatTiming(hold, rep);
+    if (PanelObj* fp = focusPanel()) {
+        fp->repeatTiming(hold, rep);
+        // Audit 3 E (A3-039): the song list's own (joypad (hold_ms 100)) does
+        // not shorten its hold delay (measured: first step on the press, the
+        // repeat 1000 ms after it, then every ~80 ms) [I: kept for the
+        // held-button panels]. GD08_HOLDSCROLL_LEGACY=1: the panel's 100 ms.
+        static const bool holdLegacy = SDL_getenv("GD08_HOLDSCROLL_LEGACY") != nullptr;
+        if (!holdLegacy && fp->handler("held_buttons")) hold = holdMs_;
+    }
     for (int p = 0; p < 2; ++p) {
         Held& h = held_[size_t(p)];
         if (h.button < 0) continue;
@@ -1460,6 +1480,7 @@ void UiManager::buttonDown(int button, int player) {
     if (button >= 0 && button < 16) ++presses_[size_t(button)];
     if (isDirection(button)) held_[size_t(player)] = {button, 0, false};
     if (splash_ < 0) feedCheats(button);
+    if (splash_ < 0 && holdBack(button, player)) return;
     if (splash_ >= 0) {
         // The original's splashes can't be skipped [I]; the port skips them
         // all on select, back or Start, as gd01 skips its boot logos.
@@ -1751,6 +1772,15 @@ std::vector<Value> UiManager::buttonArgs(int button, int player) {
     case kPad_DLeft: action = 9; break;
     case kPad_L2: action = 10; break;
     case kPad_R2: action = 11; break;
+    // Audit 3 E (A3-034): the guitar's yellow is kAction_Option
+    // (joypad.dta hx_guitar_xbox: (4 kAction_Option), button 4 = Y, the
+    // yellow fret) [C data]: NEXT CATEGORY / the category menu.
+    // GD08_YELLOWOPTION_LEGACY=1: no action.
+    case kPad_Circle: {
+        static const bool legacy = SDL_getenv("GD08_YELLOWOPTION_LEGACY") != nullptr;
+        if (!legacy && interp_.findObject("profile_mgr")) action = 3;
+        break;
+    }
     default: break;
     }
     const Value user = interp_.send("game", "get_player_config", {Value::integer(player)}, false);
@@ -1894,8 +1924,54 @@ bool UiManager::typeKey(int code) {
     return current_->focusPanel()->focused()->keyChar(code);
 }
 
+bool UiManager::holdBack(int button, int player) {
+    static const bool legacy = SDL_getenv("GD08_HELDBUTTONS_LEGACY") != nullptr;
+    if (legacy || isDirection(button) || heldPanel_.button >= 0 || !current_ || phase_ != Phase::Idle || !pending_.empty()) return false;
+    if (current_->name() == "game_screen") return false;  // GamePanel's Start: on the press (routeButton)
+    PanelObj* fp = current_->focusPanel();
+    const DataNode* hb = fp && fp->up ? fp->handler("held_buttons") : nullptr;
+    if (!hb || !fp->handler("on_button_held")) return false;
+    const int action = buttonArgs(button, player)[3].integerValue();
+    static const std::map<std::string, int> kActions = {{"kAction_Confirm", 1}, {"kAction_Cancel", 2}, {"kAction_Option", 3},
+                                                        {"kAction_Start", 4}, {"kAction_ViewModify", 5}};
+    for (size_t k = 1; k < hb->children.size(); ++k) {
+        const DataNode& e = hb->children[k];
+        if (!e.isList() || e.children.size() < 2) continue;
+        int a = -1;
+        if (e.children[0].type == DataNode::Type::Int) a = e.children[0].i;
+        else if (auto it = kActions.find(e.children[0].s); it != kActions.end()) a = it->second;
+        if (a != action || action == 0) continue;
+        const double secs = interp_.eval(e.children[1]).number();
+        if (secs <= 0) return false;
+        heldPanel_ = {button, player, 0, secs * 1000.0, false, current_, fp};
+        if (interp_.logReport) SDL_Log("ui: button %d held back (%s %.2f s)", button, fp->name().c_str(), secs);
+        return true;
+    }
+    return false;
+}
+
+void UiManager::updateHeldPanel(double dtMs) {
+    HeldPanel& h = heldPanel_;
+    if (h.button < 0 || h.fired) return;
+    if (h.screen != current_ || !h.panel || !h.panel->up) {
+        h = {};
+        return;
+    }
+    h.ms += dtMs;
+    if (h.ms < h.limitMs) return;
+    h.fired = true;
+    std::vector<Value> args = buttonArgs(h.button, h.player);
+    if (interp_.logReport) SDL_Log("ui: button %d held %.0f ms: %s on_button_held", h.button, h.ms, h.panel->name().c_str());
+    callScript(h.panel, "on_button_held", args);
+}
+
 void UiManager::buttonUp(int button, int player) {
     player = std::clamp(player, 0, 3);
+    if (heldPanel_.button == button) {
+        const bool fired = heldPanel_.fired, same = heldPanel_.screen == current_;
+        heldPanel_ = {};
+        if (!fired && same) routeButton(button, player);  // released early: the normal press
+    }
     if (held_[size_t(player)].button == button) held_[size_t(player)] = {};
     if (splash_ >= 0 || !current_ || phase_ != Phase::Idle) return;
     const std::vector<Value> args = buttonArgs(button, player);
@@ -2056,6 +2132,14 @@ void UiManager::drawView(gfx::UiView& v) {
 void UiManager::drawMasks(const gfx::UiView& v) {
     for (const gfx::UiView::MaskDraw& m : v.masks()) fillMask(canvas_, m);
     canvas_.flush();
+}
+
+bool UiManager::drawMovieOverlay() {
+    if (!current_ || splash_ >= 0) return false;
+    bool any = false;
+    for (PanelObj* p : current_->panels())
+        if (p && p->view && p->className() != "MoviePanel" && p->name() != "meta") drawView(*p->view), any = true;
+    return any;
 }
 
 void UiManager::drawSplash() {

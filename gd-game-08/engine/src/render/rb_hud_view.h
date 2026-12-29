@@ -75,6 +75,11 @@ public:
         bool failed = false;
         bool soloActive = false;
         int soloPercent = 0;
+        // Audit 3 D1: the last solo's result (scoring.dta award token,
+        // bonus points; soloResults counts the solos ended).
+        int soloResults = 0;
+        std::string soloToken;
+        int soloPoints = 0;
     };
     struct State {
         std::vector<Track> tracks;  // in the panel's gem track order
@@ -90,6 +95,7 @@ public:
         bool won = false, lost = false;
         bool coda = false;
         int codaScore = 0;
+        int codaResult = 0;  // audit 3 A5: 1 banked, -1 blown, 0 pending
         // Card C48: the Unison bonus (ending_bonus's unison_start / _succeed /
         // _end.trig): the unison phrase in play (its start tick, -1 none),
         // its result (0 pending, 1 every gem player completed it, -1 one
@@ -267,6 +273,7 @@ private:
         int state = -1;  // 0 none (filling), 1 ready, 2 deploying
         float energy = -1;
         bool failed = false, solo = false, intro = false, introHidden = false;
+        int soloResults = 0, soloPercent = -1;
         bool deploying = false, iconFailed = false;  // crowd_meter's icon deploy / stop_deploy, state sent
         int iconState = 0;  // 0 normal, 1 failing, 2 failed (card C16)
     };
@@ -296,6 +303,8 @@ private:
     std::string scoreShown_;
     int bandMultShown_ = 0;
     bool wonSeen_ = false, lostSeen_ = false, codaSeen_ = false;
+    int codaResultSeen_ = 0;
+    std::vector<std::string> endHidden_;  // audit 3 B1 / C: hidden at the song's end
     int excitementSeen_ = -1;
     int starsSeen_ = -1;
     // scoreboard.dta's [current_star], [sweep_pct], [gold] (card C16).

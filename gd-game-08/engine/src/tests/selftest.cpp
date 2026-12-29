@@ -1079,10 +1079,13 @@ int runSelfTest(const std::string& dataPath) {
                     // Every gem strummed, then HOPOs hammered on / pulled off (gd01).
                     const Part pt = static_cast<Part>(part);
                     const Difficulty diff = static_cast<Difficulty>(d);
+                    // The bonus first, as the game makes it: it hides the Big
+                    // Rock Ending's gems before the bots read the chart.
+                    RbBonus bonus(song, pt, diff, partRules);  // solos and the Big Rock Ending (wave 02)
                     Player s(song, pt, diff, partRules, ControllerMode::Guitar, false);
                     Player p(song, pt, diff, partRules, ControllerMode::Guitar, false);
+                    if (bonus.hasCoda() && !RbBonus::breLegacy()) p.setCoda(bonus.codaStartMs(), bonus.codaLanesEndMs()), s.setCoda(bonus.codaStartMs(), bonus.codaLanesEndMs());
                     Autoplay strummer(s.chart(), -1, false), bot(p.chart());
-                    RbBonus bonus(song, pt, diff, partRules);  // solos and the Big Rock Ending (wave 02)
                     for (float t = -1000; t < song.endMs + 5000; t += 4) {
                         strummer.feed(s, t), bot.feed(p, t);
                         s.update(t), p.update(t);
@@ -1094,7 +1097,10 @@ int runSelfTest(const std::string& dataPath) {
                     rbSolos += int(p.chart().solos.size());
                     for (const RbBonus::Notice& n : bonus.notices()) rbPerfectSolos += n.text.rfind("100% PERFECT SOLO", 0) == 0;
                     rbEndings += bonus.codaBanked();
-                    const int total = static_cast<int>(p.chart().gems.size());
+                    // Audit 3 A (A3-056): the Big Rock Ending's gems from [coda]
+                    // to the lanes' end are hidden (players 0x80, nobody's): the
+                    // counted gems, as the results count them.
+                    const int total = p.countedGems();
                     bool ok = p.notesHit() == total && !p.failed() && s.notesHit() == total && !s.failed();
                     if (!ok && onlyUnderStrumFilter(p, s)) {
                         // UNKNOWN U-C2-2: strummed gems closer than the 52 ms
@@ -1115,8 +1121,11 @@ int runSelfTest(const std::string& dataPath) {
                     if (s.notesHit() != total) std::fprintf(stderr, "  %s %s %s strummed only: %d/%d\n", info.id.c_str(),
                                                             partTrackName(pt), difficultyName(diff), s.notesHit(), total);
                     const auto& gems = p.chart().gems;
-                    for (int i = 0; i < total; ++i) {
-                        if (p.gemHit(i)) continue;
+                    if (bonus.hasCoda())
+                        std::fprintf(stderr, "  %s coda at %.1f ms, lanes end %.1f ms, %s\n", info.id.c_str(), double(bonus.codaStartMs()),
+                                     double(bonus.codaLanesEndMs()), bonus.codaBanked() ? "banked" : bonus.codaLost() ? "lost" : "open");
+                    for (int i = 0; i < int(gems.size()); ++i) {
+                        if (p.gemHit(i) || !p.owned(i)) continue;
                         std::fprintf(stderr, "  missed %s %s %s gem %d at %.1f ms, frets %02x%s, gap %.1f ms\n",
                                      info.id.c_str(), partTrackName(pt), difficultyName(diff), i, gems[size_t(i)].ms,
                                      gems[size_t(i)].frets, gems[size_t(i)].hopo ? " hopo" : "",

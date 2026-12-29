@@ -914,6 +914,16 @@ private:
     size_t rbVenueNote_ = 0, rbVenueEvent_ = 0;
     uint32_t rbShotSeed_ = 1;
     bool rbWinShot_ = false, rbLoseShot_ = false;
+    // Audit 3 B2/C: the win chain (WIN_PRE, one WIN per player forced to
+    // 60/50/40/30 frames, WIN_POST) or the LOSE shot, each with its length
+    // (ms), played on the wall clock from rbEndChainNs_; rbEndChainMs_ the
+    // whole chain (-1 not built): game_outro when it has run.
+    std::vector<std::pair<const scene::CamShot*, float>> rbEndChain_;
+    size_t rbEndChainIx_ = 0;
+    uint64_t rbEndChainNs_ = 0;
+    float rbEndChainMs_ = -1;
+    void rbBuildEndChain(bool won, float t);
+    void rbStepEndChain();
     float rbNextCamMs_ = -1e9f;
     std::set<const scene::CamShot*> rbShotUsed_;
     // GD08-107: worldbase.dta's $camera.directed_cut (the intro, a directed
@@ -1490,6 +1500,10 @@ bool App::loadSong(const SongInfo& info, int difficulty, bool autoplay, float ba
         bot_ = autoplay ? std::make_unique<Autoplay>(player_->chart(), faceOff ? 0 : -1, true, player_->drumMode()) : nullptr;
         vocal_.reset(), mic_.reset();
         rbBonus_ = part0 != Part::Vocals ? std::make_unique<RbBonus>(*song_, part0, static_cast<Difficulty>(difficulties_[0]), rules_) : nullptr;
+        // Audit 3 A2: no coda in practice (the ending is the game's); A5:
+        // the score freezes at the [coda], the lanes are free strikes.
+        if (rbBonus_ && rbBonus_->hasCoda() && !RbBonus::breLegacy() && mode_ != DevMode::Practice)
+            player_->setCoda(rbBonus_->codaStartMs(), rbBonus_->codaLanesEndMs());
         seats_.clear();
         vocalRating_ = 0.5f, vocalRatingName_ = nullptr, vocalRatingMs_ = -1e9f, vocalPhrasesHit_ = 0;
         if (part0 == Part::Vocals) {
@@ -1580,6 +1594,7 @@ bool App::loadSong(const SongInfo& info, int difficulty, bool autoplay, float ba
     info_ = &info;
     begun_ = wonSent_ = lostSent_ = outroSent_ = spReadySent_ = false;
     rbShotSpans_.clear(), rbIntroChain_.clear(), rbIntroStartMs_ = 0;
+    rbEndChain_.clear(), rbEndChainIx_ = 0, rbEndChainMs_ = -1;
     musicPaused_ = false;
     spPhrases_[0] = spPhrases_[1] = spStarted_[0] = spStarted_[1] = streaksBroken_[0] = streaksBroken_[1] = 0;
     paused_ = false;
@@ -2266,7 +2281,12 @@ void App::playerAction(const InputEvent& a) {
     // (a gamepad after the keyboard worked the menus) switches the watcher.
     if (a.down && (isFret(a.action) || a.action == Action::Strum) && !player2_ && seats_.size() <= 1 && a.mode != p->controllerMode())
         p->setControllerMode(a.mode);
-    if (rbBonus_ && p == player_.get() && isFret(a.action) && a.down) rbBonus_->codaStrike(fretOf(a.action), t);
+    // Audit 3 A4: a guitar's coda lane is the fret strummed (each held fret
+    // on a strum); GD08_BRE_LEGACY=1: any fret press.
+    if (rbBonus_ && p == player_.get() && RbBonus::breLegacy() && isFret(a.action) && a.down) rbBonus_->codaStrike(fretOf(a.action), t);
+    if (rbBonus_ && p == player_.get() && !RbBonus::breLegacy() && a.action == Action::Strum && a.down && rbBonus_->inCodaLanes(t))
+        for (int f = 0; f < 5; ++f)
+            if (p->heldFrets() & (1u << f)) rbBonus_->codaStrike(f, t);
     if (isFret(a.action)) {
         if (a.down) p->fretDown(fretOf(a.action), t);
         else p->fretUp(fretOf(a.action), t);
@@ -2353,6 +2373,8 @@ void App::makeSeats(bool autoplay) {
         } else {
             if (bot) st.bot = std::make_unique<Autoplay>(st.player->chart(), -1, true, st.player->drumMode());
             st.bonus = std::make_unique<RbBonus>(*song_, part, static_cast<Difficulty>(st.difficulty), rules_);
+            if (st.bonus->hasCoda() && !RbBonus::breLegacy() && mode_ != DevMode::Practice)
+                st.player->setCoda(st.bonus->codaStartMs(), st.bonus->codaLanesEndMs());
         }
         if (bot && part == Part::Vocals) st.loud = -2;  // the autoplay sings (updateSeats)
         SDL_Log("band: player %d plays %s (%s)%s", int(seats_.size()) + 2, st.part.c_str(), difficultyName(static_cast<Difficulty>(st.difficulty)),
@@ -2436,6 +2458,7 @@ void App::updateSeats(float t, bool over, const std::vector<PlayerEvent>& events
             p.setExternal(st.vocal->score(), st.vocal->streak(), mult, st.vocal->overdriveActive(), st.vocal->overdrive(), st.rating, st.phrasesHit);
         } else {
             if (st.bot && !st.out) st.bot->feed(p, t);
+            if (st.bot && !st.out && st.bonus && !RbBonus::breLegacy()) st.bonus->autoplayCoda(t);  // audit 3 A6
             // Test aid (GD08_AUTODEPLOY=1): the band's autoplaying members deploy as soon as ready.
             if (static const bool autoDeploy = SDL_getenv("GD08_AUTODEPLOY") != nullptr; st.bot && !st.out && autoDeploy && p.starPowerReady()) p.starPowerButton(t);
             p.update(t);
@@ -2591,7 +2614,12 @@ void App::drawSeats(float t, float speed) {
         pv.struck = [p](int i) { return p->gemHit(i); };
         pv.soloActive = st.bonus && st.bonus->soloShare(t) >= 0;
         if (st.bonus) pv.fills = &st.bonus->shownFills();
+        if (st.bonus && st.bonus->hasCoda() && !RbBonus::breLegacy()) {
+            pv.codaStartMs = st.bonus->codaStartMs(), pv.codaEndMs = st.bonus->codaLanesEndMs();
+            for (int l = 0; l < 5; ++l) pv.codaStruck[size_t(l)] = st.bonus->codaLaneStruck(l);
+        }
         pv.failed = songLost() || p->failed();  // the track retracts (GAP-035)
+        pv.won = wonSent_ || exploded_;
         // Drums now keep native lanes (0 kick .. 4 green), so the gem bit is
         // the track lane directly (laneOfBit's default identity).
         st.track->setIntroAt(rbIntroAt(rbTrackSpot(int(seatIx))));  // gem_track_index: its place (C42)
@@ -2645,6 +2673,18 @@ float App::rbStarsOrProgress(const Player* p, bool progress) const {
     for (const RbSeat& st : seats_)
         if (st.player.get() == p && st.bonus) bonus = st.bonus->soloBonusMax();
     const int diff = p == player_.get() ? difficulties_[0] : 3;
+    // Audit 3 D3: one player (no band) goes by star_thresholds' own
+    // (thresholds ...) (0.3 .. 3.0, gold at 4.0 x base; measured: gold at
+    // 98,147 on Today Expert guitar, base ~24,500), the band's by
+    // band_thresholds; difficulty_thresholds still needs Expert for gold.
+    // GD08_SOLOSTARS_LEGACY=1: the band's table for one player too.
+    static const bool soloLegacy = SDL_getenv("GD08_SOLOSTARS_LEGACY") != nullptr;
+    if (!soloLegacy && seats_.empty() && !player2_) {
+        float v = progress ? RbBonus::starProgress(rules_, p->score(), base, bonus, {"(solo)"}, diff)
+                           : float(RbBonus::stars(rules_, p->score(), base, bonus, {"(solo)"}, diff));
+        if (v >= 6.0f && size_t(5) < rules_.rb.difficultyStarThresholds.size() && diff < rules_.rb.difficultyStarThresholds[5]) v = 5.0f;
+        return v;
+    }
     return progress ? RbBonus::starProgress(rules_, p->score(), base, bonus, set, diff)
                     : float(RbBonus::stars(rules_, p->score(), base, bonus, set, diff));
 }
@@ -2855,6 +2895,7 @@ void App::updateSong(float t) {
     if (!over && !paused_) {
         keys_.feed(*player_, t);
         if (bot_) bot_->feed(*player_, t);
+        if (bot_ && rbBonus_ && !RbBonus::breLegacy()) rbBonus_->autoplayCoda(t);  // audit 3 A6
         // The autoplay drummer plays a shown fill as a player does (a pad
         // every 150 ms, the lanes in turn): RB's crash deploys only after
         // crash_fill_ready_hits strikes in the fill (RbBonus::codaStrike)
@@ -3133,6 +3174,13 @@ void App::updateSong(float t) {
         if (encoreCheck_) ui_->gameEvent("encore_lost");
         ui_->gameEvent("game_over");
     }
+    // Audit 3 B5 / C: with Rock Band's camera chain, game_outro comes when
+    // the win / lose chain has run (none found: at once); GD08_WINCHAIN_LEGACY=1:
+    // the fixed delays.
+    if ((wonSent_ || lostSent_) && !rbShots_.empty() && !SDL_getenv("GD08_WINCHAIN_LEGACY")) {
+        const float chain = rbEndChainMs_ >= 0 ? rbEndChainMs_ : 1000.0f;
+        outroAtNs_ = (lostSent_ && failTicks_ ? failTicks_ : overNs_) + uint64_t(double(chain) * 1e6);
+    }
     if ((wonSent_ || lostSent_) && !outroSent_ && !paused_ && now >= outroAtNs_) {
         outroSent_ = true;
         ui_->gameEvent("game_outro_complete");
@@ -3152,8 +3200,18 @@ void App::frameSong() {
     // slow_music); the screen runs on the wall clock from then on.
     if (failTicks_) {
         const float since = float(double(SDL_GetTicksNS() - failTicks_) / 1e6);
-        mixer_.setSpeed(std::max(0.0f, (kLoseSlowMs - since) / kLoseSlowMs));
-        if (since >= kLoseSlowMs) mixer_.setPaused(true);
+        // Audit 3 C: game.dta's LOSE_MUSIC_SLOW_SEC (2) is a beat delay:
+        // the music winds down over 2 beats at the fail's tempo, then the
+        // beatmatch pauses. GD08_LOSESLOW_LEGACY=1: 2 s.
+        static const bool slowLegacy = SDL_getenv("GD08_LOSESLOW_LEGACY") != nullptr;
+        float slowMs = kLoseSlowMs;
+        if (!slowLegacy && song_) {
+            const double tick = song_->tempo.msToTick(double(failMs_));
+            slowMs = float(song_->tempo.tickToMs(tick + 2.0 * song_->tempo.division()) - double(failMs_));
+            slowMs = std::clamp(slowMs, 200.0f, 4000.0f);
+        }
+        mixer_.setSpeed(std::max(0.0f, (slowMs - since) / slowMs));
+        if (since >= slowMs) mixer_.setPaused(true);
         t = failMs_ + since;
     }
     updateSong(t);
@@ -4666,19 +4724,82 @@ void App::rbShots(float t) {
             }
         }
     }
+    static const bool endLegacy = SDL_getenv("GD08_WINCHAIN_LEGACY") != nullptr;
     if (songLost() && !rbLoseShot_) {
         rbLoseShot_ = true;  // game_lost: LOSE at the moment the band fails [C data]
-        if (const scene::CamShot* s = rbShot("LOSE")) next = s;
+        if (!endLegacy) rbBuildEndChain(false, t);
+        else if (const scene::CamShot* s = rbShot("LOSE")) next = s;
     }
     if (t >= song_->endMs && !rbWinShot_ && !rbLoseShot_) {
         rbWinShot_ = true;
-        if (const scene::CamShot* s = rbShot("WIN")) next = s;
+        if (!endLegacy) rbBuildEndChain(true, t);
+        else if (const scene::CamShot* s = rbShot("WIN")) next = s;
     }
+    if (!endLegacy && (rbWinShot_ || rbLoseShot_)) rbStepEndChain();
     if (t < 0) {
         rbWinShot_ = rbLoseShot_ = false;
         if (rbDirectedNext_ == 0 || camLegacy("GD08_DIRECTED_LEGACY")) rbNextCamMs_ = -1e9f;
     }
     if (next && next != director_->shot()) rbStartShot(next, t);
+}
+
+// Audit 3 B2 (worldbase.dta game_won -> game_win_camera, the mode's
+// win_camera): one WIN_PRE shot (when the venue has one), then one WIN shot
+// per active player with that player's focus (guitar_focus / bass_focus /
+// drums_focus / vocal_focus), each forced to 60 / 50 / 40 / 30 keyframe
+// units (1 / 2 / 3 / 4 players, 30 a second, no blend), a shot's own
+// next_shot followed, then one WIN_POST shot; game_outro once the chain has
+// run (MAX_WIN_LOSE_SEC 10.8 s at most; none found: at once). C: game_lost
+// picks one LOSE shot (coop_lose, coop_lose01) and game_outro after it.
+void App::rbBuildEndChain(bool won, float t) {
+    rbEndChain_.clear(), rbEndChainIx_ = 0;
+    auto nextOf = [&](const scene::CamShot* c) -> const scene::CamShot* {
+        auto* b = dynamic_cast<const scene::BandCamShot*>(c);
+        return b && !b->nextShot.empty() && venue_ ? venue_->find<scene::CamShot>(b->nextShot) : nullptr;
+    };
+    auto add = [&](const scene::CamShot* c, float forcedFrames) {
+        for (int k = 0; c && k < 8; ++k, c = nextOf(c)) rbEndChain_.push_back({c, (forcedFrames > 0 ? forcedFrames : c->lengthFrames()) / 30.0f * 1000.0f});
+    };
+    if (won) {
+        if (const scene::CamShot* pre = rbShot("WIN_PRE")) add(pre, 0);
+        std::vector<std::string> parts;
+        if (!vocal_) parts.push_back(parts_[0]);
+        else parts.push_back("vocals");
+        for (const RbSeat& seat : seats_) parts.push_back(seat.part);
+        static constexpr float kForced[4] = {60, 50, 40, 30};
+        const float forced = kForced[std::clamp(int(parts.size()), 1, 4) - 1];
+        for (const std::string& part : parts) {
+            const char* f = part == "bass" ? "bass_focus" : part == "drum" || part == "drums" ? "drums_focus" : part == "vocals" ? "vocal_focus" : "guitar_focus";
+            const scene::CamShot* w = rbShot("WIN", [&](const scene::CamShot& c) { return c.flag(f) == "TRUE" || c.flag(f) == "1"; });
+            if (!w) w = rbShot("WIN");
+            if (w) rbEndChain_.push_back({w, forced / 30.0f * 1000.0f});
+        }
+        if (const scene::CamShot* post = rbShot("WIN_POST")) add(post, 0);
+    } else if (const scene::CamShot* l = rbShot("LOSE")) {
+        add(l, 0);
+    }
+    float total = 0;
+    for (const auto& [c, ms] : rbEndChain_) total += ms;
+    rbEndChainMs_ = std::min(total, 10800.0f);
+    rbEndChainNs_ = SDL_GetTicksNS();
+    if (SDL_getenv("GD08_SHOTLOG"))
+        for (const auto& [c, ms] : rbEndChain_) SDL_Log("%s chain %.0f: %s (%s) %.0f ms", won ? "win" : "lose", double(t), c->name.c_str(), c->category.c_str(), double(ms));
+    if (!rbEndChain_.empty()) rbStartShot(rbEndChain_.front().first, t);
+}
+
+void App::rbStepEndChain() {
+    if (rbEndChain_.empty()) return;
+    const float since = float(double(SDL_GetTicksNS() - rbEndChainNs_) / 1e6);
+    float at = 0;
+    size_t want = 0;
+    for (size_t i = 0; i < rbEndChain_.size(); ++i) {
+        if (since >= at) want = i;
+        at += rbEndChain_[i].second;
+    }
+    if (want != rbEndChainIx_) {
+        rbEndChainIx_ = want;
+        rbStartShot(rbEndChain_[want].first, rbShotsT_);
+    }
 }
 
 // GD08-107's measure (walks rb_camera_cuts / rb_camera_cuts_band: counter
@@ -4967,6 +5088,7 @@ RbHudView::State App::rbHudState(float t) const {
         if (bonus) {
             const float share = bonus->soloShare(t);
             tr.soloActive = share >= 0, tr.soloPercent = share >= 0 ? int(share * 100) : 0;
+            tr.soloResults = bonus->solosDone(), tr.soloToken = bonus->lastSoloToken(), tr.soloPoints = bonus->lastSoloPoints();
         }
         s.tracks.push_back(tr);
     };
@@ -5006,7 +5128,13 @@ RbHudView::State App::rbHudState(float t) const {
     for (const RbHudView::Track& tr : s.tracks)
         if (tr.deploying) s.bandMultiplier = std::max(s.bandMultiplier, tr.totalMultiplier / std::max(1, tr.streakMultiplier));
     s.lost = songLost();
-    s.coda = rbBonus_ && rbBonus_->inCoda(t) && !rbBonus_->codaBanked();
+    // Audit 3 B1: the won state (game_won.trig, the crowd meter's exit);
+    // GD08_ENDHUD_LEGACY=1: never set (as before).
+    s.won = (wonSent_ || exploded_) && !songLost() && !SDL_getenv("GD08_ENDHUD_LEGACY");
+    // Audit 3 A5: the box stays from the [coda] to the song-end cut, with
+    // the result (GD08_BRE_LEGACY=1: gone once banked).
+    s.coda = rbBonus_ && rbBonus_->inCoda(t) && (!rbBonus_->codaBanked() || !RbBonus::breLegacy());
+    s.codaResult = rbBonus_ ? (rbBonus_->codaBanked() ? 1 : rbBonus_->codaLost() ? -1 : 0) : 0;
     s.codaScore = rbBonus_ ? rbBonus_->codaPot() : 0;
     s.tempo = song_ ? &song_->tempo : nullptr;  // the triggers' beat rates (render/anim_rate.h)
     // Card C48: the Unison bonus banner (RbHudView): the unison phrase (an
@@ -5334,7 +5462,12 @@ void App::drawRbTrack0(float t, float speed) {
     pv.struck = [p](int i) { return p->gemHit(i); };
     pv.soloActive = rbBonus_ && rbBonus_->soloShare(t) >= 0;
     if (rbBonus_) pv.fills = &rbBonus_->shownFills();
+    if (rbBonus_ && rbBonus_->hasCoda() && !RbBonus::breLegacy()) {
+        pv.codaStartMs = rbBonus_->codaStartMs(), pv.codaEndMs = rbBonus_->codaLanesEndMs();
+        for (int l = 0; l < 5; ++l) pv.codaStruck[size_t(l)] = rbBonus_->codaLaneStruck(l);
+    }
     pv.failed = songLost();  // the track retracts (GAP-035)
+    pv.won = wonSent_ || exploded_;
     // Drums keep native lanes (0 kick .. 4 green): the gem bit is the track
     // lane directly (laneOfBit's default identity).
     rbTrack_->setLefty(input_.lefty(0));
@@ -5516,7 +5649,13 @@ void App::playMovie(const std::string& name) {
     }
     stopMusic();
     if (name.empty() || !data_) return;
+    // Audit 3 F3 (A3-003): the attract screen's overlay (attract_overlay.milo:
+    // the small logo and PRESS START) over the whole attract video.
+    // GD08_ATTRACTOVERLAY_LEGACY=1: none.
+    const bool overlay = ui_ && ui_->currentScreen() == "attract_screen" && !SDL_getenv("GD08_ATTRACTOVERLAY_LEGACY");
+    if (overlay) setMovieOverlay([this] { ui_->drawMovieOverlay(); });
     if (::playMovie(*data_, name, canvas_, mixer_, input_) == WmvPlayer::Result::Quit) running_ = false;
+    if (overlay) setMovieOverlay({});
     mixer_.stop();
 }
 

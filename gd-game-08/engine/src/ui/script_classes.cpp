@@ -1422,13 +1422,24 @@ bool ScreenObj::nativeButtonDown(int button, int player) {
     // GH2's GHScreen went back to the screen it came from, which made the red
     // fret before a song's first note reload the song: GD08-024).
     if (button != kPad_Tri) return false;
-    ScreenObj* target = backTarget();
-    if (!target) return false;
+    // Audit 3 E (A3-038): the (back ...) is evaluated only after the focus
+    // panel passed on the button: song_select_screen's back turns the
+    // setlist mode off, which ran before the panel's undo saw the press.
+    // GD08_BACKEVAL_LEGACY=1: evaluated first.
+    static const bool evalLegacy = SDL_getenv("GD08_BACKEVAL_LEGACY") != nullptr;
+    ScreenObj* target = nullptr;
+    if (evalLegacy) {
+        target = backTarget();
+        if (!target) return false;
+    } else if (!handler("back") && !back) {
+        return false;
+    }
     if (PanelObj* fp = focusPanel(); fp && fp->claimsBack()) return false;  // the port's pop-up: back closes it
     if (PanelObj* fp = focusPanel()) {
         Value r = ui.callScript(fp, "button_down", ui.buttonArgs(button, player));
         if (!r.isUnhandled()) return true;
     }
+    if (!evalLegacy && !(target = backTarget())) return false;
     ui.gotoScreen(target->name(), true);
     ui.route("screen_back", {});
     return true;

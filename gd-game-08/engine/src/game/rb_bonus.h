@@ -47,6 +47,9 @@ public:
     void codaStrike(int lane, float t);
     int bonusTotal() const { return bonus_; }
     int solosDone() const { return solosDone_; }
+    // Audit 3 D1: the last solo's award token and bonus.
+    const std::string& lastSoloToken() const { return lastSoloToken_; }
+    int lastSoloPoints() const { return lastSoloPoints_; }
     int fillsShown() const { return fillsShown_; }
     int fillsDeployed() const { return fillsDeployed_; }
     int codaPot() const { return codaPot_; }
@@ -64,6 +67,17 @@ public:
     // The current solo's share hit so far (-1 outside a solo).
     float soloShare(float t) const;
     bool inCoda(float t) const { return codaMs_ >= 0 && t >= codaMs_; }
+    // The coda's lanes (A3): from the [coda] to the 120..124 notes' end.
+    bool inCodaLanes(float t) const { return codaMs_ >= 0 && t >= codaMs_ && t <= lanesEndMs_; }
+    float codaStartMs() const { return codaMs_; }
+    float codaLanesEndMs() const { return lanesEndMs_; }
+    bool codaLost() const { return codaLost_; }
+    // The hidden gems' times (the autoplay's lane strikes, A6).
+    const std::vector<float>& codaHiddenMs() const { return hiddenMs_; }
+    // The lanes last struck (ms), for the track's lit lane.
+    float codaLaneStruck(int lane) const { return lane >= 0 && lane < 5 ? laneLast_[lane] : -1e9f; }
+    static bool breLegacy();
+    void autoplayCoda(float t);
     bool fillActive(float t) const;
     // The shown fills' spans (ms), for the track's mash lanes.
     const std::vector<Span>& shownFills() const { return shownFills_; }
@@ -99,8 +113,13 @@ private:
     bool wasActive_ = false;
     // The coda.
     float codaMs_ = -1;
-    int codaPot_ = 0, codaLastGem_ = -1;
+    int codaPot_ = 0, codaLastGem_ = -1, codaFinalLast_ = -1;
+    float lanesEndMs_ = -1;
+    std::vector<float> hiddenMs_;
+    size_t autoNext_ = 0;
     bool codaBanked_ = false, codaDone_ = false, codaHit_ = false, deferCoda_ = false, codaLost_ = false;
     float laneLast_[5] = {-1e9f, -1e9f, -1e9f, -1e9f, -1e9f};
     std::vector<Notice> notices_;
+    std::string lastSoloToken_;
+    int lastSoloPoints_ = 0;
 };

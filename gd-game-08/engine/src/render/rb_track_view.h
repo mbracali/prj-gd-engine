@@ -64,6 +64,11 @@ public:
         int baseMultiplier = 1;   // the streak multiplier (the bass's super streak at 5x and over)
         const std::vector<Span>* fills = nullptr;  // the drum fills shown (their gems are freestyle): the mash lanes (card C20)
         bool failed = false;  // the player (or the band) failed: the track retracts (GAP-035)
+        // Audit 3 A3: the Big Rock Ending's lanes (song ms; end <= start: none)
+        // and each lane's last strike (lit while fresh).
+        float codaStartMs = 0, codaEndMs = 0;
+        bool won = false;  // audit 3 B1: the song won ([end]): the win retract
+        std::array<float, 5> codaStruck{-1e9f, -1e9f, -1e9f, -1e9f, -1e9f};
     };
 
     // The fret board's effects, counted for the walks (GD08-045): hits whose

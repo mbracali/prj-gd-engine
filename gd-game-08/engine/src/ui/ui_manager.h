@@ -218,6 +218,9 @@ public:
     // front of store.milo's wall [I: GH2's panels share the z-buffer].
     void keepDepthOnce() { keepDepth_ = true; }
     void drawView(gfx::UiView& v);
+    // Audit 3 F3: the current screen's panels a modal movie plays under
+    // (every panel with a view but the movie panels); false when none.
+    bool drawMovieOverlay();
     // GHScreen backwards_anim: the next transition plays backwards.
     void setBackwardsAnim() { backwardsAnim_ = true; }
     // The running (or last) transition goes back (GH2's direction flag,
@@ -291,6 +294,12 @@ private:
     void applyTransitionPose(float t);
     void updateAnims();
     void updateRepeat(double dtMs);
+    // Audit 3 E: HeldButtonPanel (held_buttons (<action> <seconds>) ...): a
+    // press of a held action is held back; released before its time it acts
+    // as a normal press (at the release), held to its time the panel's
+    // on_button_held runs (still down). A time <= 0: no hold.
+    bool holdBack(int button, int player);
+    void updateHeldPanel(double dtMs);
     void skipSplashes();  // the splashes are over: the first screen
     bool enterIsStart_ = false;  // the keyboard's Enter, pressed on a text entry: Start until released
     void setMetacamFrame(const std::string& group, float t);  // t 0..1 of the group, on every panel's metacam
@@ -439,6 +448,13 @@ private:
         bool repeating = false;
     };
     std::array<Held, 4> held_{};
+    struct HeldPanel {
+        int button = -1, player = 0;
+        double ms = 0, limitMs = 0;
+        bool fired = false;
+        ScreenObj* screen = nullptr;
+        PanelObj* panel = nullptr;
+    } heldPanel_;
     float holdMs_ = 1000, repeatMs_ = 80;
     std::map<std::string, std::string> texMovieFiles_;  // texMovieTexture: type -> video
 };

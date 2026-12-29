@@ -279,6 +279,7 @@ void RbHudView::load(const GameData& data, scene::MiloLibrary& library) {
                         std::string l;
                         char b[96];
                         for (const auto& k : ta->transKeys) std::snprintf(b, sizeof b, " t(%g %g %g @%g)", double(k.v[0]), double(k.v[1]), double(k.v[2]), double(k.frame)), l += b;
+                        for (const auto& k : ta->scaleKeys) std::snprintf(b, sizeof b, " s(%g %g %g @%g)", double(k.v[0]), double(k.v[1]), double(k.v[2]), double(k.frame)), l += b;
                         SDL_Log("HUDDUMP   tnm %s trans %s rate %u:%s", o->name.c_str(), ta->trans.c_str(), ta->anim.rate, l.c_str());
                     } else if (o->cls == "CrowdMeterIcon" || !o->error.empty()) {
                         std::string hex;
@@ -421,6 +422,9 @@ void RbHudView::reset(float introAtMs, const TempoMap* tempo) {
     scoreShown_.clear();
     bandMultShown_ = 0;
     wonSeen_ = lostSeen_ = codaSeen_ = false;
+    codaResultSeen_ = 0;
+    for (const std::string& n : endHidden_) hiddenElems_.erase(std::remove(hiddenElems_.begin(), hiddenElems_.end(), n), hiddenElems_.end());
+    endHidden_.clear();
     unisonSeen_ = -1, unisonResultSeen_ = 0;  // card C48
     unisonPendingId_ = -1, unisonDueMs_ = unisonResultDueMs_ = -1e30f;  // card C49
     excitementSeen_ = -1, starsSeen_ = -1;
@@ -888,12 +892,45 @@ void RbHudView::drive(const State& s, float nowMs) {
                 if (const scene::Object* o = pf->get("icon.lbl")) texts_[o] = icon;
                 if (const scene::Object* o = pf->get("player_name.lbl")) texts_[o] = t.name;
             }
+            // Audit 3 D1: player_feedback.dta solo_end ($sym $in_val): the
+            // award's text (scoring.dta's token through the locale, in caps:
+            // solid_solo reads "Good Solo!") and the bonus with fmt_score +
+            // " POINTS" before solo_end.trig. GD08_SOLOTEXT_LEGACY=1: the
+            // milo's own texts.
+            static const bool soloTextLegacy = SDL_getenv("GD08_SOLOTEXT_LEGACY") != nullptr;
+            if (!soloTextLegacy && t.soloResults != w.soloResults && !t.soloToken.empty()) {
+                std::string rating = locale_.text(t.soloToken);
+                for (char& c : rating) c = char(std::toupper(static_cast<unsigned char>(c)));
+                if (const scene::Object* o = pf->get("solo_rating.lbl")) texts_[o] = rating;
+                std::string pts = locale_.text("points");
+                for (char& c : pts) c = char(std::toupper(static_cast<unsigned char>(c)));
+                if (const scene::Object* o = pf->get("score.txt")) texts_[o] = fmtScore(t.soloPoints) + " " + pts;
+                w.soloResults = t.soloResults;
+            }
             if (!t.soloActive && w.solo) trigger(pf, "solo_end.trig", nowMs);
             if (t.soloActive) {
                 const std::string pct = std::to_string(t.soloPercent) + "%";
                 if (const scene::Object* txt = pf->get("solo_percent.txt")) texts_[txt] = pct;
-                if (const scene::Object* g = pf->get("percent_growth.tnm"))
-                    setFrame(g, float(t.soloPercent) / 100.0f * gfx::ScenePose::endFrame(g));
+                // Audit 3 D2 (A3-058): set_percent's frame is v / 100 x
+                // end_frame, but percent_growth.tnm's last segment (scale
+                // keys 0.4 @0, 0.55 @5..25, 0.0001 @30) is solo_end.trig's
+                // shrink: the measured box holds full size at 100 % until the
+                // solo's end marker, so the frame stops at the last hold key
+                // [I: the cap; measured]. pop.tnm (1.75 -> 2.25 -> 1.75 over 3
+                // frames) plays on each change of the value.
+                // GD08_SOLOPCT_LEGACY=1: the frame uncapped, no pop.
+                static const bool pctLegacy = SDL_getenv("GD08_SOLOPCT_LEGACY") != nullptr;
+                if (const scene::Object* g = pf->get("percent_growth.tnm")) {
+                    float f = float(t.soloPercent) / 100.0f * gfx::ScenePose::endFrame(g);
+                    if (!pctLegacy)
+                        if (const auto* ta = g->as<scene::TransAnim>(); ta && ta->scaleKeys.size() >= 2) f = std::min(f, ta->scaleKeys[ta->scaleKeys.size() - 2].frame);
+                    setFrame(g, f);
+                }
+                if (!pctLegacy && t.soloPercent != w.soloPercent)
+                    if (const scene::Object* pop = pf->get("pop.tnm")) animate(pop, 0, gfx::ScenePose::endFrame(pop), 0, 1, nowMs, gfx::k30Fps);
+                w.soloPercent = t.soloPercent;
+            } else {
+                w.soloPercent = -1;
             }
             w.solo = t.soloActive;
         }
@@ -1077,6 +1114,17 @@ void RbHudView::drive(const State& s, float nowMs) {
         bandMultShown_ = s.bandMultiplier;
     }
     // game_won / game_lost / coda (bre_start.trig) [C data].
+    // Audit 3 B1 / C: the crowd meter leaves with the track at [end] (the
+    // score box, stars and multiplier stay to the results); at the fail the
+    // HUD (crowd meter, score and star bar) goes on the fail's camera cut.
+    // GD08_ENDHUD_LEGACY=1: kept.
+    if (static const bool endHudLegacy = SDL_getenv("GD08_ENDHUD_LEGACY") != nullptr; !endHudLegacy && (s.won || s.lost)) {
+        auto hide = [&](const char* n) {
+            if (std::find(hiddenElems_.begin(), hiddenElems_.end(), n) == hiddenElems_.end()) hiddenElems_.push_back(n), endHidden_.push_back(n);
+        };
+        hide("crowd_meter");
+        if (s.lost) hide("scoreboard"), hide("applause_meter");
+    }
     if (s.won && !wonSeen_) trigger(&panel_->root(), "game_won.trig", nowMs), wonSeen_ = true;
     if (s.lost && !lostSeen_) trigger(&panel_->root(), "game_lost.trig", nowMs), lostSeen_ = true;
     if (s.coda && !codaSeen_) {
@@ -1084,8 +1132,33 @@ void RbHudView::drive(const State& s, float nowMs) {
         // bonus before it moved the directory).
         if (const scene::Object* el = panelObj("ending_bonus")) pose_.resetLocal(el);
         trigger(&panel_->root(), "bre_start.trig", nowMs), codaSeen_ = true;
+        // Audit 3 A3: the box at the solo box's place (inner x 555..725,
+        // y 177..245, as the Unison bonus's) with its own start.trig (the
+        // title zooms in and settles; the counter under it). bre_start.trig
+        // alone left it at the camera (nothing drawn). GD08_BRE_LEGACY=1: as before.
+        if (!SDL_getenv("GD08_BRE_LEGACY"))
+            if (scene::Directory* eb = subdir("ending_bonus")) {
+                if (const scene::Object* el = panelObj("ending_bonus")) {
+                    scene::Xfm x = pose_.local(el);
+                    x.pos = {kUnisonPos[0], kUnisonPos[1], kUnisonPos[2]};
+                    pose_.setLocal(el, x);
+                }
+                for (const char* part : {"guitar", "bass", "drum", "vocals"})
+                    if (const scene::Object* l = eb->get(std::string(part) + ".lbl")) pose_.setShowing(l, false);
+                if (const scene::Object* l = eb->get("ending-bonus.lbl")) texts_[l] = locale_.text("ENDING-BONUS");
+                trigger(eb, "start.trig", nowMs);
+            }
     }
     if (s.coda) setText("ending_bonus", "score.txt", fmtScore(s.codaScore));
+    // Audit 3 A5: the coda's result. Success: the box's success.trig (the
+    // winged emblem BRE_success.grp / bre_sucess with the bonus on it, the
+    // starburst) and the track panel's bre_success.trig; blown: the box's
+    // failure.trig (the counter at 0). Both stay to the song-end cut.
+    if (s.coda && s.codaResult != 0 && codaResultSeen_ == 0 && !SDL_getenv("GD08_BRE_LEGACY")) {
+        codaResultSeen_ = s.codaResult;
+        if (scene::Directory* eb = subdir("ending_bonus")) trigger(eb, s.codaResult > 0 ? "success.trig" : "failure.trig", nowMs);
+        if (s.codaResult > 0) trigger(&panel_->root(), "bre_success.trig", nowMs);
+    }
     // Card C48: the Unison bonus. EndingBonusDir's unison_start.trig at the
     // unison phrase's start (intro.tnm; ending_bonus.grp, unison-phrase.lbl
     // "UNISON BONUS" and the icons shown, the coda's texts hidden), then

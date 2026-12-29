@@ -37,6 +37,10 @@ public:
         for (size_t i = 0; i < gems.size(); ++i) {
             const Gem& g = gems[i];
             if (player >= 0 && !g.ownedBy(player)) continue;
+            // Audit 3 A (A3-056): a Big Rock Ending's hidden gems (players
+            // 0x80) are nobody's: not strummed (dense coda gems pushed the
+            // strum debounce past the final chords' window).
+            if (!drums && g.players == 0x80) continue;
             gemNow = drums ? int(i) : -1;
             const int f = g.fretCount() == 1 ? std::countr_zero(unsigned(g.frets)) : -1;
             // Inside the HOPO window (gem - 100 .. gem + 160 ms) and after the previous hit.

@@ -1137,6 +1137,14 @@ void RbTrackView::fxEvents(const PlayerView& player, float nowMs) {
     // track's retract.trig) [C data]. The original's track goes dark and
     // drops off the bottom within ~0.6 s of the fail, leaving the TV static
     // (fail run, song 17.86..18.5 s); the port kept scrolling gems (GAP-035).
+    // Audit 3 B1: at [end] every gem track's win retract (win_retract.trig:
+    // the flame glow under the strikeline, gold lane lines, folded away in
+    // ~0.5 s); without one in the track, retract.trig. GD08_WINRETRACT_LEGACY=1: none.
+    if (player.won && !player.failed && !retracted_ && !SDL_getenv("GD08_WINRETRACT_LEGACY")) {
+        retracted_ = true;
+        if (!fxTrigger(trackFx_, "win_retract.trig", nowMs)) fxTrigger(trackFx_, "retract.trig", nowMs);
+        if (SDL_getenv("GD08_SHOTLOG")) SDL_Log("RB track %s: win retract at %.0f", part_.c_str(), double(nowMs));
+    }
     if (player.failed && !retracted_ && !SDL_getenv("GD08_RETRACT_LEGACY")) {
         retracted_ = true;
         fxTrigger(trackFx_, "retract.trig", nowMs);
@@ -1789,7 +1797,19 @@ void RbTrackView::drawSoloMasks(gfx::MaterialRenderer& mr, gfx::SceneCache& cach
 }
 
 void RbTrackView::drawFillLanes(gfx::MaterialRenderer& mr, gfx::SceneCache& cache, const PlayerView& player, float nowMs) {
-    if (!player.fills || player.fills->empty() || SDL_getenv("GD08_FILLLANES_LEGACY")) return;
+    if (SDL_getenv("GD08_FILLLANES_LEGACY")) return;
+    // Audit 3 A3: the Big Rock Ending's lanes (every lane of every gem track,
+    // the guitar's gem_mash0..4, the drums' drum_mash1..4 and the kick's
+    // middle) from the [coda] to the lanes' end, a band the lane's width.
+    std::vector<Span> spans;
+    if (player.fills) spans = *player.fills;
+    const bool coda = player.codaEndMs > player.codaStartMs && !SDL_getenv("GD08_BRE_LEGACY");
+    if (coda) {
+        Span c;
+        c.startMs = player.codaStartMs, c.endMs = player.codaEndMs, c.lanes = 0x1f;
+        spans.push_back(c);
+    }
+    if (spans.empty()) return;
     // drum_mash1..4.mesh are capsules (238 verts, y -2.04..1.98): the near
     // half (y <= 0) at the fill's start, the far half at its end, the body
     // stretched between [I: RB's mash builder is not read; the original's
@@ -1799,13 +1819,16 @@ void RbTrackView::drawFillLanes(gfx::MaterialRenderer& mr, gfx::SceneCache& cach
         const scene::Mesh* mesh;
         int first, count;
         float x, z;
+        bool lit;
     };
     std::vector<Draw> draws;
     fillVerts_.clear(), fillIndices_.clear();
-    for (const Span& f : *player.fills) {
+    for (size_t si = 0; si < spans.size(); ++si) {
+        const Span& f = spans[si];
+        const bool isCoda = coda && si + 1 == spans.size();
         const float y0 = yOf(f.startMs - nowMs), y1 = yOf(f.endMs - nowMs);
         if (y1 < bottomY_ - 6 || y0 > topY_) continue;
-        for (int lane = 1; lane <= 4; ++lane) {
+        for (int lane = drums_ ? 1 : 0; lane <= 4; ++lane) {
             const scene::TrackWidget* w = sets_[size_t(lane)].mash;
             if (!w || !w->dir || w->meshes.empty()) continue;
             const scene::Mesh* m = w->dir->resolve<scene::Mesh>(w->meshes.front());
@@ -1819,20 +1842,23 @@ void RbTrackView::drawFillLanes(gfx::MaterialRenderer& mr, gfx::SceneCache& cach
             if (fillVerts_.size() / 16 + n > 65535) break;
             // The tube's width: the original's lanes are 0.36 of the mesh's
             // 4 units (red lane rims 18 px apart at y 450 vs 50 px unscaled,
-            // card C20 [I: measured; RB's scale is not read]).
-            constexpr float kFillLaneWidth = 0.36f;
+            // card C20 [I: measured; RB's scale is not read]). The coda's
+            // bands fill the lane (audit 3 A3: the guitar's lanes 75 px
+            // wide at the strikeline, 1280x720 [I: measured]).
+            const float width = isCoda ? (drums_ ? 0.9f : 0.85f) : 0.36f;
             for (size_t i = 0; i < n; ++i) {
                 float& y = v[i * 16 + 1];
                 y = y <= mid ? y0 + (y - lo) : y1 - (hi - y);
-                v[i * 16 + 0] *= kFillLaneWidth;
+                v[i * 16 + 0] *= width;
             }
             const uint16_t base = uint16_t(fillVerts_.size() / 16);
             fillVerts_.insert(fillVerts_.end(), v.begin(), v.end());
             const int first = int(fillIndices_.size());
             for (const auto& fc : g->faces) fillIndices_.insert(fillIndices_.end(), {uint16_t(fc[0] + base), uint16_t(fc[1] + base), uint16_t(fc[2] + base)});
             const SlotCurve* curve = !gemCurveLegacy() && slotCurve_[size_t(lane)].set ? &slotCurve_[size_t(lane)] : nullptr;
-            const float x = curve ? curve->x : drumX_[size_t(lane)];
-            draws.push_back({m, first, int(fillIndices_.size()) - first, lefty_ ? -x : x, curve ? curve->z : 0});
+            const float x = curve ? curve->x : drums_ ? drumX_[size_t(lane)] : slotX_[size_t(lane)];
+            const bool lit = isCoda && nowMs - player.codaStruck[size_t(lane)] < 180.0f;
+            draws.push_back({m, first, int(fillIndices_.size()) - first, lefty_ ? -x : x, curve ? curve->z : 0, lit});
         }
     }
     if (draws.empty()) return;
@@ -1844,6 +1870,9 @@ void RbTrackView::drawFillLanes(gfx::MaterialRenderer& mr, gfx::SceneCache& cach
         scene::Xfm inst;
         inst.pos = {d.x, 0, d.z};
         gfx::drawMesh(mr, cache, *d.mesh, gfx::toMat4(inst), &pose_, nullptr, nullptr, &part);
+        // A struck lane lights up (the original's lane turns bright for a
+        // moment, audit 3 A3 captures) [I: drawn a second time].
+        if (d.lit) gfx::drawMesh(mr, cache, *d.mesh, gfx::toMat4(inst), &pose_, nullptr, nullptr, &part);
     }
 }
 
@@ -1855,7 +1884,7 @@ void RbTrackView::drawGems(gfx::MaterialRenderer& mr, gfx::SceneCache& cache, co
     const float behindMs = (bottomY_ - 1) / (yPerSecond_ * speed_) * 1000.0f;
     auto first = std::lower_bound(gems.begin(), gems.end(), nowMs + behindMs, [](const Gem& g, float v) { return g.ms < v; });
     auto last = std::lower_bound(first, gems.end(), nowMs + aheadMs, [](const Gem& g, float v) { return g.ms < v; });
-    if (drums_) drawFillLanes(mr, cache, player, nowMs);
+    drawFillLanes(mr, cache, player, nowMs);
     // Far to near; the drums' kick first (under the pads' gems).
     for (auto it = last; it != first;) {
         --it;
