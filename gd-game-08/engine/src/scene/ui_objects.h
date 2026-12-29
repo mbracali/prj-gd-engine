@@ -110,6 +110,8 @@ public:
     // RB2 rev 14 (C29): a scroll window: the selected row stays between
     // slot minSlot and slot maxSlot of the shown rows (maxSlot -1: none).
     bool windowOn = false;
+    bool highlightOn = true;
+    int32_t arrowShowing = -1;  // rev 14: arrow_showing (0 always?, 1 kListOnlyFocused) [rules5]  // rules5: the selected row's highlight bar drawn (rev 14's byte after paginate)
     int32_t maxSlot = -1;
     float minSlot = 0;
 };

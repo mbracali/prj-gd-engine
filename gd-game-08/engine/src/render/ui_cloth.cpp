@@ -122,6 +122,21 @@ const GpuMesh* UiCloth::skinned(const scene::Mesh& mesh, const ScenePose& pose) 
         }
         o[6] = o[7] = o[8] = o[9] = 1;  // the weights were in the colour
     }
+    if (static int lg = 0; SDL_getenv("GD08_CLOTHLOG") && lg++ % 240 == 0) {
+        float lo[3] = {1e9f, 1e9f, 1e9f}, hi[3] = {-1e9f, -1e9f, -1e9f};
+        for (size_t i = 0; i < n; ++i)
+            for (int c = 0; c < 3; ++c) lo[c] = std::min(lo[c], s.work[i * 16 + c]), hi[c] = std::max(hi[c], s.work[i * 16 + c]);
+        SDL_Log("cloth skin %s (%s): bounds x %.1f..%.1f y %.1f..%.1f z %.1f..%.1f", mesh.name.c_str(), dir_.name.c_str(), double(lo[0]), double(hi[0]), double(lo[1]),
+                double(hi[1]), double(lo[2]), double(hi[2]));
+        for (size_t i = 0; i < mesh.bones.size(); ++i) {
+            const scene::Object* b = dir_.find<scene::Object>(mesh.bones[i].name);
+            const scene::Xfm w = b ? pose.world(b) : scene::Xfm{};
+            const scene::Xfm& of = mesh.bones[i].offset;
+            SDL_Log("cloth bone %s world %.1f %.1f %.1f rot %.2f %.2f %.2f | off pos %.1f %.1f %.1f diag %.2f %.2f %.2f", mesh.bones[i].name.c_str(), double(w.pos[0]),
+                    double(w.pos[1]), double(w.pos[2]), double(w.rot[0]), double(w.rot[4]), double(w.rot[8]), double(of.pos[0]), double(of.pos[1]), double(of.pos[2]),
+                    double(of.rot[0]), double(of.rot[4]), double(of.rot[8]));
+        }
+    }
     s.gpu = s.mesh->upload(s.work, s.indices);
     s.gpu.skinned = false;
     return &s.gpu;

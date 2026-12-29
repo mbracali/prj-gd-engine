@@ -305,6 +305,10 @@ struct BandData {
     // difficulty letter.
     std::set<std::string> newEvents, shirts;
     std::map<std::string, int> scores;
+    // Audit 3 rules 5 §3.1: each song's best band score (the profile's top
+    // songs: init_from_band asks the band for its top 5) [C: the request; I:
+    // the record].
+    std::map<std::string, int> songScores;
     // GD08-118: a save made before RB's towns keys its events by the tier's
     // town of the same order and the tier's venue (rb_profile.json
     // "towns_v" 2 marks the new keys); RbMeta::migrateBandKeys moves them.
@@ -418,6 +422,7 @@ public:
     std::vector<RbBandObj*> bands;
     ScriptObject* performer = nullptr;
     RbEventObj* event = nullptr;
+    std::unique_ptr<TourEvent> pendingGuideEvent;  // rules5 §10.2: the event the gig guide selects next
     int bwtmode = -1;
     std::string lastBandId;  // C26: the band list's default row
     std::map<std::string, Value> props;
@@ -1826,7 +1831,11 @@ bool RbBandObj::handleNative(Interp& in, const std::string& msg, std::vector<Val
     if (msg == "set_random_songs") return true;
     if (msg == "next_song") return r = Value::symbol(m.songIndex < m.setlist.size() ? m.setlist[m.songIndex] : std::string()), true;
     if (msg == "complete_song") {
-        if (m.songIndex < m.setlist.size() && m.setlist[m.songIndex] != "any") d.played.insert(m.setlist[m.songIndex]);
+        if (m.songIndex < m.setlist.size() && m.setlist[m.songIndex] != "any") {
+            d.played.insert(m.setlist[m.songIndex]);
+            int& best = d.songScores[m.setlist[m.songIndex]];
+            best = std::max(best, iArg(args, 1));
+        }
         m.lastStars += iArg(args, 0), m.lastScore += iArg(args, 1);
         m.songStars.push_back(iArg(args, 0));
         ++m.songIndex;
@@ -2130,7 +2139,17 @@ bool RbBandObj::rb2Native(Interp& in, const std::string& msg, std::vector<Value>
             for (const std::string& q : ci.prereqs) (played(q) ? any : all) = played(q) ? true : false;
             return ci.prereqMode == "any" ? any : all;
         };
-        if (msg == "challenge_status") return r = Value::integer(!c ? 0 : played(c->name) ? 2 : unlocked(*c) ? 3 : 0), true;
+        // Audit 3 rules 5 §4.1: kTourPlayed (2) once played, else kTourNew (3)
+        // when in the band's new list, else kTourUnlocked (1) when its
+        // prerequisites are met, else kTourLocked (0) [C]. A challenge enters
+        // the new list when a completion unlocks it [I]: one with
+        // prerequisites, all met and not played; the open-from-the-start ones
+        // (no prerequisites) are unlocked, not new (the original's first tier
+        // shows no NEW after the first gig, r63 x/c4). GD08_CHALLENGENEW_LEGACY=1:
+        // every unlocked challenge new.
+        static const bool newLegacy = SDL_getenv("GD08_CHALLENGENEW_LEGACY") != nullptr;
+        if (msg == "challenge_status")
+            return r = Value::integer(!c ? 0 : played(c->name) ? 2 : !unlocked(*c) ? 0 : (newLegacy || !c->prereqs.empty()) ? 3 : 1), true;
         if (msg == "challenge_event_reqs") {
             bool ok = c && unlocked(*c) && int(d.members.size()) >= c->minPlayers;
             // (instruments (drum)): a member's character plays it [I: the members' instruments].
@@ -2421,6 +2440,10 @@ bool RbBandObj::rb2Native(Interp& in, const std::string& msg, std::vector<Value>
         lastFansChange = d.fans - fans0, lastBuzzChange = gain;
         d.stars[ev.key()] = std::max(d.stars[ev.key()], total);
         d.scores[ev.key()] = std::max(d.scores[ev.key()], score);
+        // rules5 §3.1: the top songs' record. The band's complete_song is not
+        // reached in Rock Band 2's flow (meta_performer answers it), so a
+        // one-song gig records its score here.
+        if (m.setlist.size() == 1 && m.setlist[0] != "any") d.songScores[m.setlist[0]] = std::max(d.songScores[m.setlist[0]], score);
         d.newEvents.erase(ev.key());
         d.minDifficulty = std::min(d.stars.size() == 1 ? 3 : d.minDifficulty, diff);
         {
@@ -2450,11 +2473,43 @@ bool RbBandObj::rb2Native(Interp& in, const std::string& msg, std::vector<Value>
         lastUnlockedEvents = lastUnlockedVenues = 0;
         const std::map<std::string, int> after = m.allStatuses(*this);
         std::set<std::string> venuesAfter;
+        // Audit 3 rules 5 §10.1 (A3-121 / A3-122): two events of the same
+        // symbol in the same block (a tier of config/tour_world.dta, or a
+        // venue-size block of the town's file) are one event: the second
+        // copy opening is not new when the first was already open (tier1_1's
+        // random_easy at Charles Pub, then at The Establishment: 4 new gigs,
+        // not 5) [I: fits every observation]. GD08_NEWDEDUP_LEGACY=1: each
+        // copy counted.
+        static const bool dedupLegacy = SDL_getenv("GD08_NEWDEDUP_LEGACY") != nullptr;
+        std::map<std::string, std::string> identity;  // key -> block/name
+        if (!dedupLegacy)
+            for (const TourEvent& e : m.bandInstances(*this))
+                identity[e.key()] = (e.dataTown.rfind("tier", 0) == 0 ? e.dataTown : e.dataTown + "/" + e.dataVenue) + "#" + e.name;
+        std::set<std::string> openBefore;
+        for (const auto& [k, st] : before)
+            if (st)
+                if (auto it = identity.find(k); it != identity.end()) openBefore.insert(it->second);
+        std::vector<std::string> newKeys;
         for (const auto& [k, st] : after) {
             if (!st) continue;
             venuesAfter.insert(k.substr(0, k.rfind('/')));
             auto b = before.find(k);
-            if (b == before.end() || b->second == 0) ++lastUnlockedEvents, d.newEvents.insert(k);
+            if (b == before.end() || b->second == 0) {
+                if (auto it = identity.find(k); it != identity.end() && openBefore.count(it->second)) continue;
+                ++lastUnlockedEvents, d.newEvents.insert(k), newKeys.push_back(k);
+            }
+        }
+        // §10.2 (A3-117): back on the gig guide after a gig that opened
+        // events, the band's current event is the venue's last NEW one (its
+        // row selected, scrolled into view at the bottom) [I: the original
+        // lands on Make a Setlist after the first gig]. GD08_GIGFOCUS_LEGACY=1:
+        // the gig played stays current.
+        if (!SDL_getenv("GD08_GIGFOCUS_LEGACY") && !newKeys.empty()) {
+            const std::set<std::string> fresh(newKeys.begin(), newKeys.end());
+            std::optional<TourEvent> last;
+            for (const TourEvent& e : m.bandInstances(*this))
+                if (e.where() == ev.where() && e.venue == ev.venue && fresh.count(e.key())) last = e;
+            if (last) m.pendingGuideEvent = std::make_unique<TourEvent>(*last);  // applied when the guide asks for its rows (the results still show this gig)
         }
         for (const std::string& v : venuesAfter)
             if (!venuesBefore.count(v)) ++lastUnlockedVenues, newVenue = v;
@@ -2668,6 +2723,9 @@ void RbMeta::save() {
             for (const std::string& s : b->d.shirts) shirts.a.push_back(Json::string(s));
             for (const auto& [k, v] : b->d.scores) sc.set(k, Json::number(v));
             j.set("new_events", ne), j.set("shirts", shirts), j.set("scores", sc);
+            Json ss = Json::object();
+            for (const auto& [k, v] : b->d.songScores) ss.set(k, Json::number(v));
+            j.set("song_scores", ss);
         }
         if (!data.bwtLegacy && !b->d.legacyKeys) j.set("towns_v", Json::number(2));
         bs.a.push_back(j);
@@ -2750,6 +2808,7 @@ void RbMeta::load() {
         for (const Json& s : j["new_events"].a) b->d.newEvents.insert(s.str());
         for (const Json& s : j["shirts"].a) b->d.shirts.insert(s.str());
         for (const auto& [k, v] : j["scores"].o) b->d.scores[k] = int(v.num());
+        for (const auto& [k, v] : j["song_scores"].o) b->d.songScores[k] = int(v.num());
         b->d.legacyKeys = j["towns_v"].num() < 2;
         bands.push_back(b);
     }
@@ -2827,7 +2886,13 @@ public:
         }
         if (msg == "venue_token" || msg == "venue_desc_token") return r = Value::symbol(args.size() > 1 ? sArg(args, 1) : m_.bandPerf() ? m_.bandPerf()->d.venue : ""), true;
         if (msg == "solo_event_provider") return r = Value::obj(m_.soloEvents), true;
-        if (msg == "event_provider") return r = Value::obj(m_.bandEvents), true;
+        if (msg == "event_provider") {
+            if (m_.pendingGuideEvent) {  // rules5 §10.2: the gig guide after a gig
+                m_.event = m_.eventObj(*m_.pendingGuideEvent, true);
+                m_.pendingGuideEvent.reset();
+            }
+            return r = Value::obj(m_.bandEvents), true;
+        }
         if (msg == "venue_provider") return r = Value::obj(m_.venues), true;
         if (msg == "town_provider") return r = Value::obj(m_.towns), true;
         if (msg == "hometown_provider") return r = Value::obj(m_.hometowns), true;
@@ -5551,15 +5616,33 @@ public:
         list_->label = [this, &in](const std::string& n) {
             const ChallengeInfo* c = challengeInfo(ui, n);
             std::string t = c && c->showListName && challengeStatusOf(in, n) != 0 ? ui.localize(n) : std::string();
-            for (const char* tag : {"<sup>", "</sup>"})  // the locale's superscript markup [I: drawn plain]
-                for (size_t at; (at = t.find(tag)) != std::string::npos;) t.erase(at, std::strlen(tag));
+            // Audit 3 rules 5 §4.3: the locale's <sup>TM</sup> stays, laid out
+            // by the text's markup (0.42 of the size at the line's top), as
+            // the original's "Fender™ Warmups" (r63 x/c4). GD08_CHALLENGESUP_LEGACY=1:
+            // the tags stripped (drawn flat).
+            static const bool supLegacy = SDL_getenv("GD08_CHALLENGESUP_LEGACY") != nullptr;
+            if (supLegacy)
+                for (const char* tag : {"<sup>", "</sup>"})
+                    for (size_t at; (at = t.find(tag)) != std::string::npos;) t.erase(at, std::strlen(tag));
             return t;
         };
         list_->texts = [this, &in](const std::string& n, gfx::UiView::ListRow& row) {
             // list_challenge.milo: challenge.lbl, in_progress.lbl, new.lbl, icon.lbl [C data].
             row.texts["challenge.lbl"] = row.texts["name.lbl"];
             const int status = challengeStatusOf(in, n);
-            if (status == 3) row.texts["new.lbl"] = ui.localize("tour_new");
+            // Audit 3 rules 5 §4.1: new.lbl "NEW" and newburst.mesh only when
+            // the challenge is kTourNew and not in progress; in_progress.lbl
+            // "IN PROGRESS" when in progress and not locked (in progress: some
+            // of its songs played, not all) [C]. The port keeps no part-played
+            // challenge, so none is in progress. GD08_CHALLENGENEW_LEGACY=1:
+            // NEW alone.
+            const bool inProgress = false;
+            static const bool newLegacy = SDL_getenv("GD08_CHALLENGENEW_LEGACY") != nullptr;
+            if (status == 3 && !inProgress) {
+                row.texts["new.lbl"] = ui.localize("tour_new");
+                if (!newLegacy) row.mats["newburst.mesh"] = "*";
+            }
+            if (!newLegacy && inProgress && status != 0) row.texts["in_progress.lbl"] = ui.localize("tour_challenge_in_progress");
             // Audit 3 rules 4 §4.1: the tile's album.mesh shows the cover art
             // ui/tour_challenge/cover_art/<cover_art>_keep.png; a locked
             // challenge its locked.mat (the round padlock badge) [C data].
@@ -6125,14 +6208,86 @@ public:
                             for (const std::string& n : bb->d.members) v.push_back(n);
                         return v;
                     };
-                    // list_lineup's char_name.lbl (user_name / status / icon not filled: needs research).
-                    l->texts = [](const std::string& n, gfx::UiView::ListRow& row) { row.texts["char_name.lbl"] = n; };
+                    // Audit 3 rules 5 §3.2: each row's char_name (the member's
+                    // character), user_name (the member's user name), icon
+                    // (the instrument code: 0 none, 1 G, 2 D, 3 V), status
+                    // (empty for a regular member, else band_profile_sub "Sub",
+                    // with black_bar.mesh) [C]. The port's members are the
+                    // local regular members with no instrument code and no
+                    // stored user name (the original's capture: "Ady" alone):
+                    // char_name only. GD08_PROFILE_ROWS_LEGACY=1: as before.
+                    static const bool rowsLegacy = SDL_getenv("GD08_PROFILE_ROWS_LEGACY") != nullptr;
+                    l->texts = [](const std::string& n, gfx::UiView::ListRow& row) {
+                        row.texts["char_name.lbl"] = n;
+                        if (!rowsLegacy) row.texts["user_name.lbl"] = "", row.texts["icon.lbl"] = "", row.texts["status.lbl"] = "";
+                    };
                     l->extra = [bandOf, l](Interp& i2, const std::string& x, std::vector<Value>& a, Value& rr) {
                         if (x == "init_from_band") {
                             *bandOf = a.empty() ? nullptr : i2.evalValue(a[0]).object;
                             l->refresh();
                             return rr = Value::integer(0), true;
                         }
+                        return false;
+                    };
+                }
+                // Audit 3 rules 5 §3.1 (A3-073): top_songs.lst, the band's top 5
+                // songs, highest score first [C: init_from_band; I: the order]:
+                // name.lbl the title (the stored id when the library lacks it,
+                // else unknown_song), score.lbl with "," every 3 digits; none:
+                // one row tour_profile_no_songs_played, score blank. §3.2: the
+                // stand-ins box's four "No Stand-In" rows
+                // (band_profile_choose_standin) with the instrument icons
+                // (guitar, drums, vocals, bass) [M prof.jpg; C data: the
+                // locale]. GD08_PROFILE_ROWS_LEGACY=1: both empty.
+                static const bool profRowsLegacy = SDL_getenv("GD08_PROFILE_ROWS_LEGACY") != nullptr;
+                if (!l && msg == "get_top_songs_provider" && !profRowsLegacy) {
+                    l = m.own(std::make_unique<RbList>(name() + "_" + msg));
+                    auto* bandOf = &topSongsBand_;
+                    l->build = [bandOf] {
+                        std::vector<std::pair<int, std::string>> v;
+                        if (auto* bb = dynamic_cast<RbBandObj*>(*bandOf))
+                            for (const auto& [id, sc] : bb->d.songScores) v.push_back({sc, id});
+                        std::stable_sort(v.begin(), v.end(), [](const auto& a, const auto& b) { return a.first > b.first; });
+                        std::vector<std::string> out;
+                        for (size_t i = 0; i < v.size() && i < 5; ++i) out.push_back(v[i].second);
+                        if (out.empty()) out.push_back("@none");
+                        return out;
+                    };
+                    l->texts = [&m, bandOf](const std::string& id, gfx::UiView::ListRow& row) {
+                        row.texts.erase("list.lbl");
+                        if (id == "@none") {
+                            row.texts["name.lbl"] = m.localizeOr("tour_profile_no_songs_played"), row.texts["score.lbl"] = "";
+                            return;
+                        }
+                        std::string n = m.songName(id);
+                        if (n.empty()) n = id.empty() ? m.localizeOr("unknown_song") : id;
+                        row.texts["name.lbl"] = n;
+                        int sc = 0;
+                        if (auto* bb = dynamic_cast<RbBandObj*>(*bandOf))
+                            if (auto it = bb->d.songScores.find(id); it != bb->d.songScores.end()) sc = it->second;
+                        row.texts["score.lbl"] = fmtThousands(sc);
+                    };
+                    l->label = [&m](const std::string& id) { return id == "@none" ? m.localizeOr("tour_profile_no_songs_played") : m.songName(id); };
+                    l->extra = [bandOf, l](Interp& i2, const std::string& x, std::vector<Value>& a, Value& rr) {
+                        if (x == "init_from_band") {
+                            *bandOf = a.empty() ? nullptr : i2.evalValue(a[0]).object;
+                            l->refresh();
+                            return rr = Value::integer(0), true;
+                        }
+                        return false;
+                    };
+                }
+                if (!l && msg == "get_standin_provider" && !profRowsLegacy) {
+                    l = m.own(std::make_unique<RbList>(name() + "_" + msg));
+                    l->build = [] { return std::vector<std::string>{"G", "D", "V", "B"}; };
+                    l->texts = [&m](const std::string& icon, gfx::UiView::ListRow& row) {
+                        row.texts.erase("list.lbl");
+                        row.texts["icon.lbl"] = icon, row.texts["char_name.lbl"] = m.localizeOr("band_profile_choose_standin");
+                    };
+                    l->label = [&m](const std::string&) { return m.localizeOr("band_profile_choose_standin"); };
+                    l->extra = [](Interp&, const std::string& x, std::vector<Value>&, Value& rr) {
+                        if (x == "init_from_band") return rr = Value::integer(0), true;
+                        if (x == "is_absent" || x == "is_band_member") return rr = Value::integer(0), true;
                         return false;
                     };
                 }
@@ -6215,6 +6370,7 @@ public:
 
 private:
     ScriptObject* lineupBand_ = nullptr;
+    ScriptObject* topSongsBand_ = nullptr;
     static bool tabsLegacy() {
         static const bool l = SDL_getenv("GD08_BANDPROFILE_TABS_LEGACY") != nullptr;
         return l;
@@ -7256,8 +7412,32 @@ void installRbMeta(UiManager& ui, Interp& in, std::vector<std::unique_ptr<Script
         return false;
     };
     m.eventSongList = list("tour_event_song_provider");
-    m.eventSongList->build = [&m] { return m.setlist; };
-    m.eventSongList->label = [&m](const std::string& s) { return s == "any" ? std::string("?") : m.songName(s); };
+    // Audit 3 rules 5 §1.4 (A3-115): VIEW SETLIST (tour_world_details_panel
+    // song.lst, set_provider {tour event_song_provider} on enter) lists the
+    // viewed event's song slots, one row each: a concrete song its title, an
+    // "any" slot tour_any_song "(Choose a Song)", a random slot
+    // tour_random_song [C data: the locale; I: random's text]. Elsewhere the
+    // provider is the gig's set list as before. GD08_VIEWSETLIST_LEGACY=1: the
+    // set list only (no rows before a gig is chosen).
+    m.eventSongList->build = [&m] {
+        static const bool legacy = SDL_getenv("GD08_VIEWSETLIST_LEGACY") != nullptr;
+        if (!legacy && m.event && m.in().send("tour_world_details_panel", "is_up", {}, false).truthy()) {
+            std::vector<std::string> out;
+            const DataNode* songs = m.event->ev.node ? m.event->ev.node->find("songs") : nullptr;
+            for (size_t k = 1; songs && k < songs->children.size(); ++k) {
+                const DataNode& s = songs->children[k];
+                if (s.isText() && (s.s == "any" || s.s == "random")) out.push_back("@" + s.s);
+                else if (std::string id = m.resolveSong(s, "band"); !id.empty()) out.push_back(id);
+            }
+            return out;
+        }
+        return m.setlist;
+    };
+    m.eventSongList->label = [&m](const std::string& s) {
+        if (s == "@any") return m.ui().localize("tour_any_song");
+        if (s == "@random") return m.ui().localize("tour_random_song");
+        return s == "any" ? std::string("?") : m.songName(s);
+    };
     m.requirements = list("tour_requirement_provider");
     // A3-118 / A3-122 (rules2 8.4): the requirement rows of a locked venue
     // (set_by_venue band: its gig with the smallest need), gig (set_by_event
@@ -7465,11 +7645,17 @@ void installRbMeta(UiManager& ui, Interp& in, std::vector<std::unique_ptr<Script
                 if (!rowLegacy) {
                     const int diff = b->d.stars.empty() ? 0 : b->d.minDifficulty;
                     r.texts["rating.pdiff"] = std::to_string(std::max<size_t>(1, b->d.members.size())) + " " + std::to_string(std::clamp(diff, 0, 3));
-                    // The logo tile (logo.mesh, logo.tex filled by logo.rndtex
-                    // with the band's logo) is not drawn: needs research (the
-                    // source of the original's "BAND LOGO" placeholder;
-                    // ui/textures/generic_band_logo_keep.png is the red Rock
-                    // Band logo, not it).
+                    // Audit 3 rules 5 §2: the logo tile (logo.mesh, whose
+                    // logo.mat shows logo.tex, the 90 x 90 target logo.rndtex
+                    // draws the band's logo into): the band's logo patch, else
+                    // the shared default logo ui/tour/tour_default_logo.milo
+                    // (a full-frame Tex.tex under a ScreenMask: the dashed
+                    // "BAND LOGO" placeholder) [C data]. The port has no logo
+                    // patches (has_logo_patch 0): the default's Tex.tex on the
+                    // tile [I: the full-frame mask draws the texture as it is].
+                    // GD08_BANDLOGO_LEGACY=1: no tile.
+                    static const bool logoLegacy = SDL_getenv("GD08_BANDLOGO_LEGACY") != nullptr;
+                    if (!logoLegacy) r.mats["logo.mesh"] = "*", r.texFiles["logo.mesh"] = "milo:tour/tour_default_logo.milo#Tex.tex";
                     continue;
                 }
                 long sc = 0;

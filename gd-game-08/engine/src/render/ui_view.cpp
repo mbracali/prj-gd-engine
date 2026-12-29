@@ -211,7 +211,8 @@ bool UiView::drawRenderDir3d(MaterialRenderer& r) {
         // camera the maker's TexRenderer names [I: rules4 [Q] which camera].
         // GD08_RNDTEXCAM_LEGACY=1: not drawn.
         static const bool rndCamLegacy = SDL_getenv("GD08_RNDTEXCAM_LEGACY") != nullptr;
-        if (!panel && group && !groupCam && !rndCamLegacy) groupCam = outerCam;
+        const bool noCam = !panel && group && !groupCam && !rndCamLegacy;
+        if (noCam) groupCam = outerCam;
         if (!panel && group && groupCam && out && out->width > 0 && out->height > 0) {
             TargetId& t = rdTargets_[o.get()];
             if (!t.id) {
@@ -230,6 +231,25 @@ bool UiView::drawRenderDir3d(MaterialRenderer& r) {
             Camera ic = defaultCamera();
             ic.world = toMat4(pose_.world(groupCam));
             ic.yFov = groupCam->yFov, ic.nearPlane = groupCam->nearPlane, ic.farPlane = groupCam->farPlane;
+            // Audit 3 rules 5 §1 (A3-115): through Cam.cam the popup's frame
+            // filled 41 % of cloth_texture.tex's width and the VIEW SETLIST
+            // popup drew 214 px wide (x 290..504) against the original's 340
+            // (x 262..602, fa/orig/nC/g06): the content is 1.556x larger in
+            // the original's texture [M], the frame centred on the cloth. A
+            // TexRenderer naming no camera: the RenderDir's camera, its view
+            // narrowed by 1.556 and moved across and up onto the group's origin
+            // (SETLIST y 169..197 against 176..205, the frame bottom 534
+            // against 549, the frame width 337 against 340) [M: fitted to g06; I: which camera the original uses is not
+            // read]. GD08_RNDTEXFIT_LEGACY=1: Cam.cam as it stands.
+            static const bool fitLegacy = SDL_getenv("GD08_RNDTEXFIT_LEGACY") != nullptr;
+            if (noCam && !fitLegacy) {
+                const float zoom = SDL_getenv("GD08_RNDTEXZOOM") ? float(std::atof(SDL_getenv("GD08_RNDTEXZOOM"))) : 1.556f;
+                ic.yFov = 2.0f * std::atan(std::tan(ic.yFov * 0.5f) / std::max(0.1f, zoom));
+                const scene::Xfm gw = pose_.world(group);
+                scene::Xfm cw = pose_.world(groupCam);
+                cw.pos[0] = gw.pos[0], cw.pos[2] = gw.pos[2];
+                ic.world = toMat4(cw);
+            }
             ic.aspect = float(out->width) / float(out->height);
             r.setFrame(ic, screenEnv, out->width, out->height);
             viewProj_ = ic.viewProj(false);
@@ -622,7 +642,26 @@ std::vector<scene::Milo*> UiView::linkSubdirs(scene::Milo& milo, int depth) {
 
 const scene::Tex* UiView::textureFile(const std::string& rel) {
     if (rel.empty()) return nullptr;
+    if (auto it = miloTexFiles_.find(rel); it != miloTexFiles_.end()) return it->second;
     if (auto it = texFiles_.find(rel); it != texFiles_.end()) return it->second.get();
+    // "milo:<milo path>#<tex>": a Tex object of a milo (audit 3 rules 5 §2:
+    // ui/tour/tour_default_logo.milo's Tex.tex, the shared default band logo),
+    // the milo loaded once and kept by the library.
+    if (rel.rfind("milo:", 0) == 0) {
+        const size_t hash = rel.find('#');
+        const std::string path = rel.substr(5, hash == std::string::npos ? std::string::npos : hash - 5);
+        const std::string name = hash == std::string::npos ? std::string("Tex.tex") : rel.substr(hash + 1);
+        const scene::Tex* t = nullptr;
+        try {
+            t = lib_.load(scene::UiStyles::resourcePath(data_, path)).root().find<scene::Tex>(name);
+        } catch (const std::exception& e) {
+            problem(path + ": " + e.what());
+        }
+        if (!t) problem(rel + ": no such texture");
+        texFiles_[rel] = nullptr;
+        miloTexFiles_[rel] = t;
+        return t;
+    }
     // "image/og/x.bmp" -> "ui/image/og/gen/x.bmp_xbox" (og -> ng as for milos).
     // RB2's scripts also name them from the disc's root (song_select.dta:
     // "ui/image/song_select_random_keep.png") [C data].
@@ -1795,7 +1834,23 @@ void UiView::drawObject(MaterialRenderer& r, const scene::Object& o, int depth) 
                         // The resource's lights stand in the resource's space:
                         // each button's copy has them where the button is [I].
                         LightEnv le = cache_.lightEnv(*e, &pose_);
-                        const scene::Xfm cw = componentWorld(o);
+                        // Research aid (rules5 §5, A3-005), off by default:
+                        // GD08_DISABLEDLIGHT=1 lights every state's text with
+                        // the whole Environ.env, its light at the focused
+                        // button. Measured (DRUM TRAINER, brightest 0.5 %):
+                        // ambient only 55/54/50, full env at each button
+                        // 146/143/109, at the focused one 89/87/72; the
+                        // original 67/65/58. Neither matches: left as before.
+                        static const bool dlLegacy = SDL_getenv("GD08_DISABLEDLIGHT") == nullptr;
+                        scene::Xfm cw = componentWorld(o);
+                        // Audit 3 rules 5 §5: the type's resource (one
+                        // Environ.env, one Light.lit) is shared by the
+                        // panel's buttons of the type; its light stands at
+                        // the focused one (where focus_anim_loop runs), so
+                        // a greyed row two below takes a little of it
+                        // [I: fits trsub.jpg's 0.07 share].
+                        if (!dlLegacy && stateOf(o) != scene::UiState::Focused)
+                            if (const scene::Object* fo = find(focus_); fo && fo != &o && fo->cls == o.cls && fo->header.type == o.header.type) cw = componentWorld(*fo);
                         for (int i = 0; i < le.lightCount; ++i) {
                             Light& L = le.lights[i];
                             const bool dirLight = le.directional || L.directional;
@@ -1816,7 +1871,7 @@ void UiView::drawObject(MaterialRenderer& r, const scene::Object& o, int depth) 
                         // focused button only; its light lights only that one
                         // [I: the reference's disabled DRUM TRAINER at about
                         // the ambient, 128 x 0.45: 53 measured, 58 expected].
-                        if (stateOf(o) != scene::UiState::Focused) le.lightCount = 0;
+                        if (dlLegacy && stateOf(o) != scene::UiState::Focused) le.lightCount = 0;
                         r.setLightEnv(le);
                         drawLabel(r, *b, &b->band, nullptr);
                         r.setLightEnv(saved);
@@ -2489,7 +2544,7 @@ float UiView::drawTemplate(MaterialRenderer& r, const std::string& key, const sc
         FontMetrics fm(*font);
         TextStyle st;
         st.size = tmpl.size, st.leading = tmpl.leading, st.wrapWidth = tmpl.wrapWidth, st.italics = tmpl.italics;
-        st.align = align >= 0 ? align : tmpl.align, st.capsMode = tmpl.capsMode, st.markup = tmpl.markup, st.color = tmpl.color;
+        st.align = align >= 0 ? align : tmpl.align, st.capsMode = tmpl.capsMode, st.markup = tmpl.markup || rowMarkup_, st.color = tmpl.color;
         // An RB label's own text fields (UILabel rev 8: text_size, alignment,
         // leading, kerning, fit_type, width, height) [C].
         if (style) {
@@ -2530,7 +2585,16 @@ float UiView::templateWidth(const std::string& key, const scene::Text& tmpl, con
 
 void UiView::drawMeshAt(MaterialRenderer& r, const scene::Mesh& mesh, const scene::Mat* mat, const scene::Xfm& world) {
     if (!cache_.mesh(&mesh)) return;
-    drawMesh(r, cache_, mesh, toMat4(world), &pose_, mat ? mat : findMat(mesh, mesh.mat));
+    const scene::Mat* use = mat ? mat : findMat(mesh, mesh.mat);
+    if (rowAlpha_ < 0.999f && use) {  // rules5 §4.2: a fading list row
+        auto& ms = pose_.matState(use);
+        const auto saved = ms;
+        ms.alpha = (saved.hasAlpha ? saved.alpha : use->color[3]) * rowAlpha_, ms.hasAlpha = true;
+        drawMesh(r, cache_, mesh, toMat4(world), &pose_, use);
+        ms = saved;
+    } else {
+        drawMesh(r, cache_, mesh, toMat4(world), &pose_, use);
+    }
     ++meshesDrawn_;
 }
 
@@ -2848,8 +2912,12 @@ void UiView::drawList(MaterialRenderer& r, const scene::Object& o) {
     // The selected row's highlight: (highlight "highlight.mesh" (colors
     // (normal r g b) (selecting ...) (disabled ...))) [C data], the mesh at
     // its own place in the row, tinted by the list's state.
+    // Audit 3 rules 5: a list whose record turns the highlight off draws no
+    // bar (the profile's member / stand-in lists, VIEW SETLIST's songs).
+    // GD08_LISTHIGHLIGHT_LEGACY=1: always drawn.
+    static const bool hlLegacy = SDL_getenv("GD08_LISTHIGHLIGHT_LEGACY") != nullptr;
     if (const ::DataNode* hl = style.node->find("highlight"); hl && hl->children.size() > 1 && hl->children[1].isText() &&
-                                                               s.selected >= rowLo && s.selected < rowHi)
+                                                               s.selected >= rowLo && s.selected < rowHi && (list->highlightOn || hlLegacy))
         if (const scene::Mesh* hm = res->find<scene::Mesh>(hl->children[1].s)) {
             float tint[4] = {1, 1, 1, 1};
             if (const ::DataNode* hc = hl->find("colors")) {
@@ -2890,6 +2958,22 @@ void UiView::drawList(MaterialRenderer& r, const scene::Object& o) {
                 ++meshesDrawn_;
             }
         }
+    // Audit 3 rules 5 §8.3 (A3-010): a list with no highlight mesh whose
+    // record says arrow_showing kListOnlyFocused (the spin lists: Vocal
+    // Options' vocalhudtype.lst, list_spin.milo's back.mesh / next.mesh)
+    // shows both arrowheads while it has the focus; circular, so both
+    // whatever the row [C data]. GD08_SPINARROWS_LEGACY=1: none.
+    if (const ::DataNode* hl = style.node->find("highlight");
+        list->arrowShowing == 1 && !SDL_getenv("GD08_SPINARROWS_LEGACY") && (!hl || hl->children.size() < 2 || (hl->children[1].isText() && hl->children[1].s.empty())) &&
+        (st == scene::UiState::Focused || st == scene::UiState::Selecting))
+        for (const char* key : {"back_arrow", "next_arrow"}) {
+            const ::DataNode* a = style.node->find(key);
+            if (!a || a->children.size() < 2 || !a->children[1].isText()) continue;
+            const scene::Mesh* am = res->find<scene::Mesh>(a->children[1].s);
+            if (!am || !cache_.mesh(am)) continue;
+            drawMesh(r, cache_, *am, toMat4(scene::compose(am->trans.local, lw)), &pose_, findMat(*am, am->mat), nullptr);
+            ++meshesDrawn_;
+        }
     // A3-070: the default BandSwatch's arrows (back.mesh / next.mesh) where the
     // resource places them, around the shown swatches [I: the original's popup].
     if (swatch)
@@ -2911,7 +2995,19 @@ void UiView::drawList(MaterialRenderer& r, const scene::Object& o) {
         const float off = offOf(row);
         if (centred && (off < -0.75f * list->spacing || off > (float(shown) - 0.25f) * list->spacing)) continue;
         const scene::Xfm rowWorld = scene::compose(vertical ? moveXfm(0, 0, -off) : moveXfm(off, 0, 0), lw);
-        const char* kind = lr.disabled ? "disabled" : row == s.selected ? "highlight" : "normal";
+        const char* kind = lr.disabled ? "disabled" : (row == s.selected && (list->highlightOn || hlLegacy)) ? "highlight" : "normal";
+        // Audit 3 rules 5 §4.2: fade_offset N fades the N slots nearest each
+        // end of the shown window: k slots in from the edge (k = 0 at the
+        // edge, fractional while scrolling) draws at alpha (k + 1) / N
+        // [I: fits r63 x/c3..c6: 0.5 and 0.75 against the measured 95 and 115
+        // label levels]. GD08_LISTFADE_LEGACY=1: no fade.
+        static const bool fadeLegacy = SDL_getenv("GD08_LISTFADE_LEGACY") != nullptr;
+        rowAlpha_ = 1;
+        if (list->fadeOffset > 0 && !fadeLegacy && list->spacing > 0) {
+            const float slotPos = off / list->spacing;
+            const float k = std::min(slotPos, float(shown - 1) - slotPos);
+            rowAlpha_ = std::clamp((k + 1) / float(list->fadeOffset), 0.0f, 1.0f);
+        }
         for (size_t e = 0; e < elements.size(); ++e) {
             float rgb[3] = {1, 1, 1};
             bool hasRgb = false;
@@ -2925,7 +3021,7 @@ void UiView::drawList(MaterialRenderer& r, const scene::Object& o) {
                 // "disabled" (list_event's 0.3 grey: the original's locked
                 // "Simple Mystery Setlist") [C data: ui_objects.dta].
                 const bool innerDisabled = !k && lr.disabled && !SDL_getenv("GD08_LISTDISABLED_LEGACY");
-                if (!k) k = col.find(innerDisabled && row == s.selected ? "highlight" : "normal");
+                if (!k) k = col.find(innerDisabled && row == s.selected && (list->highlightOn || hlLegacy) ? "highlight" : "normal");
                 if (k) {
                     const ::DataNode* sc = innerDisabled ? k->find("disabled") : nullptr;
                     if (!sc) sc = k->find(stateKey(st));
@@ -2999,6 +3095,9 @@ void UiView::drawList(MaterialRenderer& r, const scene::Object& o) {
                         tmpl = ls.textTemplate.empty() ? nullptr : lres->find<scene::Text>(ls.textTemplate);
                     at = lbl->trans.local;
                     style = &lbl->style;
+                    rowMarkup_ = lbl->markup;
+                    if (SDL_getenv("GD08_ROWMARKUPLOG") && it->second.find('<') != std::string::npos)
+                        SDL_Log("row markup %s/%s: label markup %d tmpl %d", o.name.c_str(), elements[e].name.c_str(), int(lbl->markup), tmpl ? int(tmpl->markup) : -1);
                 }
             if (!tmpl) continue;
             // A heading row's heading (list_song.milo's heading.lbl, 17 units
@@ -3010,9 +3109,11 @@ void UiView::drawList(MaterialRenderer& r, const scene::Object& o) {
                     else if (const auto* ft = first->as<scene::Text>()) at.pos[2] = ft->trans.local.pos[2];
                 }
             drawTemplate(r, o.name + "#" + std::to_string(row) + "#" + elements[e].name, *tmpl, it->second,
-                         scene::compose(at, rowWorld), hasRgb ? rgb : nullptr, 1, -1, style);
+                         scene::compose(at, rowWorld), hasRgb ? rgb : nullptr, rowAlpha_, -1, style);
+            rowMarkup_ = false;
         }
     }
+    rowAlpha_ = 1;
 }
 
 void UiView::drawTextEntry(MaterialRenderer& r, const scene::Object& o) {

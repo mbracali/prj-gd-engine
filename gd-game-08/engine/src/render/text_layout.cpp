@@ -105,7 +105,9 @@ size_t parseTag(const std::string& text, size_t p, RunStyle& s, const TextStyle&
         // audio options' DOLBY<sup>(R)</sup>: the (R) 14 x 14 px, top y 236,
         // DIGITAL from x 655 (0.7: 23 x 23, top 240, DIGITAL at 664; 0.4: 13,
         // top 236, 655) [I]. GD08_SUP_LEGACY=1: 0.7.
-        static const float kSup = SDL_getenv("GD08_SUP_LEGACY") ? 0.7f : 0.4f;
+        // Audit 3 rules 5 §4.3: config/band.dta text_superscript_scale 0.42
+        // [C data]. GD08_SUP42_LEGACY=1: 0.4.
+        static const float kSup = SDL_getenv("GD08_SUP_LEGACY") ? 0.7f : SDL_getenv("GD08_SUP42_LEGACY") ? 0.4f : 0.42f;
         s.size = open ? base.size * kSup : base.size;
         q += 3;
     } else if (starts("it")) {

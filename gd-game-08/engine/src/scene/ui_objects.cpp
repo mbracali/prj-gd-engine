@@ -180,18 +180,27 @@ void readUIList(Rd& r, UIList& o) {
     if (o.version == 14) {
         component(r, o);
         o.spacing = r.f();
-        r.f();
+        o.arrowOffset = r.f();  // rules5 §8.3: arrow_offset (vocalhudtype.lst 5)
         o.gridSpan = r.i32();
+        o.arrowShowing = o.gridSpan;  // rules5 §8.3: arrow_showing (1 kListOnlyFocused in the spin lists)
         o.scrollPastMinDisplay = r.b();
         o.scrollPastMaxDisplay = r.b();
         o.speed = r.i32();
-        r.i32();
+        // Audit 3 rules 5 §4.2: fade_offset (challenges.lst 4, every other
+        // list 0) [C data: the records; rules5's reading].
+        o.fadeOffset = r.i32();
         o.displayNum = r.i32();
         o.numData = o.displayNum;
         r.b();
         o.scrollTime = r.f();
         o.paginate = r.b();
-        r.b();
+        // Audit 3 rules 5 §3.2 / §1.4: 0 in exactly the lists whose
+        // original draws no highlight bar on the selected row (tour_profile
+        // lineup.lst / standin.lst, prof.jpg; tour_world_details song.lst,
+        // g06), 1 in the lists that show one (song_select song.lst,
+        // tour_band_sel band.lst, tour_world_event event.lst,
+        // challenges.lst) [C data: the 21 BandList records; I: the name].
+        o.highlightOn = r.b();
         r.b();
         o.autoScrollPause = r.i32();
         // C29: the scroll window [I: from the data and the original's song

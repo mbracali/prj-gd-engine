@@ -388,6 +388,10 @@ public:
                 // original draws where the check box is (list_modifiers.milo
                 // has no lock object; which resource draws it).
                 r.texts["name.lbl"] = ui_.localize("modifier_locked_name");
+                // Audit 3 rules 5 §8.1: locked.lbl (text style icons_tour)
+                // "L", the tour icon font's padlock, where the check box is
+                // [C data]. GD08_MODLOCK_LEGACY=1: no padlock.
+                if (!SDL_getenv("GD08_MODLOCK_LEGACY")) r.texts["locked.lbl"] = "L";
             } else {
                 r.texts["name.lbl"] = ui_.localize(data_[i]);
                 r.texts["description.lbl"] = ui_.localize(data_[i] + "_desc");
@@ -473,7 +477,12 @@ private:
         if (mods && !lockedLegacy())
             for (size_t i = 1; i < mods->children.size(); ++i) {
                 const DataNode& c = mods->children[i];
-                if (c.isList() && !c.children.empty() && c.children[0].isText() && !unlocked(c.children[0].s) && c.children[0].s != "mod_awesome")
+                // Audit 3 rules 5 §8.2: every modifiers.dta entry has a row
+                // (mod_awesome too: 9 rows, the 4 named then 4 LOCKED; the
+                // audit's 8 came from 7 Down presses) [C data].
+                // GD08_MODROWS_LEGACY=1: mod_awesome left out.
+                if (c.isList() && !c.children.empty() && c.children[0].isText() && !unlocked(c.children[0].s) &&
+                    (c.children[0].s != "mod_awesome" || !SDL_getenv("GD08_MODROWS_LEGACY")))
                     data_.push_back(c.children[0].s);
             }
         if (SDL_getenv("GD08_UILOG")) SDL_Log("ui: modifier_mgr: %d rows (%s)", int(data_.size()), mods ? "config modifiers" : "no config modifiers");

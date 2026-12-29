@@ -485,6 +485,9 @@ private:
     std::map<const scene::Object*, std::unique_ptr<LabelText>> labels_;
     std::map<std::string, std::unique_ptr<LabelText>> keyed_;
     std::map<std::string, std::unique_ptr<scene::Tex>> texFiles_;
+    std::map<std::string, const scene::Tex*> miloTexFiles_;
+    float rowAlpha_ = 1;
+    bool rowMarkup_ = false;  // rules5 §4.3: the list row label's own markup flag  // rules5 §4.2: the list row being drawn's fade  // "milo:" textures (the library keeps their milos)
     std::vector<MaskDraw> masks_;
     std::vector<Hit> hits_;
     std::vector<TextProbe> textProbes_;
