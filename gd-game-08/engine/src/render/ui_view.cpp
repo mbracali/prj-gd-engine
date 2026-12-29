@@ -1418,6 +1418,13 @@ void UiView::draw(MaterialRenderer& r) {
             i = j;
         }
     }
+    if (!drawOnly_.empty()) {
+        roots.clear();
+        for (const std::string& n : drawOnly_)
+            if (const scene::Object* o = find(n)) roots.push_back(o);
+    } else if (!drawExclude_.empty()) {
+        roots.erase(std::remove_if(roots.begin(), roots.end(), [&](const scene::Object* o) { return drawExclude_.count(o->name) > 0; }), roots.end());
+    }
     const size_t firstHit = hits_.size();
     for (const scene::Object* o : roots) drawObject(r, *o, 0);
     if (rendered_.texture.id) {
@@ -1517,7 +1524,10 @@ void UiView::drawObject(MaterialRenderer& r, const scene::Object& o, int depth) 
     // GuitarDisplayPanel shows it as it loads the guitar].
     if (o.as<scene::UIProxy>())
         if (auto it = objectDraws.find(o.name); it != objectDraws.end() && it->second) return it->second(r);
-    if (!pose_.showing(&o)) return;
+    // A3-012 (rules2 1.1): the tutorial panels draw their named groups
+    // whatever the groups' own showing (hidden in tutorial.milo, so the main
+    // panel does not draw them itself); what they hold keeps its own.
+    if (!pose_.showing(&o) && !(depth == 0 && !drawOnly_.empty())) return;
     // An object holding an inline proxied directory (qp_endgame.milo's
     // player0..3) draws that directory's objects under its own transform;
     // one a TexRenderer draws into its texture (the song list, the slots)

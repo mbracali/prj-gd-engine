@@ -198,6 +198,9 @@ struct Setlist {
     std::vector<std::string> songs;
     int playing = 0;  // the setlist song now played (finalize_setlist: 0, advance_song: +1)
     static constexpr int kMax = 20;  // [I]
+    // A3-116: in the tour's song list (Make a Setlist) the gig's set list,
+    // its open slots "any" (rules2 8.5); empty elsewhere.
+    std::vector<std::string> tourSlots;
 };
 Setlist& setlist() {
     static Setlist s;
@@ -214,12 +217,32 @@ public:
     // GD08_SETLISTSLOTS_LEGACY=1: the bare titles.
     static bool slotsLegacy() { return SDL_getenv("GD08_SETLISTSLOTS_LEGACY") != nullptr; }
     int numData() override {
+        if (!setlist().tourSlots.empty()) return int(setlist().tourSlots.size());
         const int n = int(setlist().songs.size());
         return slotsLegacy() ? n : std::max(6, std::min(Setlist::kMax, n + 1));
     }
     std::string symbol(int i) override { return i >= 0 && i < int(setlist().songs.size()) ? setlist().songs[size_t(i)] : std::string(); }
     void rows(std::vector<gfx::UiView::ListRow>& out, int sel, int& selRow) override {
         out.clear();
+        if (const std::vector<std::string>& slots = setlist().tourSlots; !slots.empty()) {
+            bool choosing = false;
+            for (size_t i = 0; i < slots.size(); ++i) {
+                gfx::UiView::ListRow r;
+                std::string n;
+                if (slots[i] == "any") {
+                    n = choosing ? std::string("-") : ui_.localize("choosing");
+                    choosing = true;
+                } else {
+                    const SongInfo* si = songById(ui_, slots[i]);
+                    n = si ? si->name : slots[i];
+                }
+                n = std::to_string(i + 1) + ". " + n;
+                r.texts["song.lbl"] = n, r.texts["name.lbl"] = n, r.texts["list.lbl"] = n;
+                out.push_back(std::move(r));
+            }
+            selRow = std::clamp(sel, 0, std::max(0, int(out.size()) - 1));
+            return;
+        }
         const std::vector<std::string>& songs = setlist().songs;
         for (int i = 0; i < numData(); ++i) {
             gfx::UiView::ListRow r;
@@ -699,6 +722,37 @@ public:
     bool handleNative(Interp& in, const std::string& msg, std::vector<Value>& args, Value& r) override {
         r = Value::integer(0);
         Setlist& sl = setlist();
+        // A3-116 (rules2 8.5): the tour's song list fills the gig's open
+        // slots: its next one, the picks and their undo are the tour band's.
+        // GD08_MAKESETLIST_LEGACY=1: the quickplay setlist.
+        if (tourSlotsMode(in)) {
+            Value band = in.send("tour", "band", {}, false);
+            auto refresh = [&] {
+                const Value v = band.object ? in.send(band.object, "setlist_songs", {}, false) : Value::integer(0);
+                sl.tourSlots.clear();
+                if (v.type == Value::Type::Array && v.array)
+                    for (const Value& x : *v.array) sl.tourSlots.push_back(x.str());
+            };
+            if (band.object && (msg == "next_any_index" || msg == "previous_song_selection")) {
+                r = in.send(band.object, msg, {}, false);
+                refresh();
+                return true;
+            }
+            if (band.object && msg == "set_any_song" && !args.empty()) {
+                const std::string id = argStr(args, 0);
+                in.send(band.object, "set_any_song", {Value::symbol(id)}, false);
+                ui_.session().song = id, completed_ = false;
+                refresh();
+                return true;
+            }
+            if (band.object && msg == "revert_song_selection") {
+                r = in.send(band.object, "revert_song_selection", {}, false);
+                refresh();
+                return completed_ = false, true;
+            }
+        } else if (msg == "next_any_index") {
+            sl.tourSlots.clear();
+        }
         if (msg == "set_song" || msg == "set_any_song") {
             // set_any_song: song_select.dta try_save_song's call in setlist mode.
             if (!args.empty() && (msg == "set_song" || sl.mode)) {
@@ -796,6 +850,11 @@ public:
     }
 
 private:
+    static bool tourSlotsMode(Interp& in) {
+        static const bool legacy = SDL_getenv("GD08_MAKESETLIST_LEGACY") != nullptr;
+        if (legacy || !in.findObject("tour") || !in.findObject("gamemode")) return false;
+        return in.send("gamemode", "get", {Value::symbol("song_select_mode")}, false).str() == "song_select_tour";
+    }
     UiManager& ui_;
     bool completed_ = false;
     int completedStars_ = 0;

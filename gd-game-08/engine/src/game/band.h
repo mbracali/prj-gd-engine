@@ -85,6 +85,11 @@ public:
     // (prefabs.dta (selectable TRUE)) named for the instrument (rb2drum*,
     // rb2guitar* / guitar*, vocals*), else of all selectable [I: RB's pick].
     static std::string rbLobbyPrefab(const GameData& data, const std::string& instrument, int index);
+    // A3-112 (rules2 7.1): the session musician a lobby player picked by name
+    // (player index -> premade; empty: the pick above), and every selectable
+    // premade in data order.
+    static std::map<int, std::string>& rbChosenPrefab();
+    static std::vector<std::string> rbSelectablePrefabs(const GameData& data);
     // Rock Band's premade characters whose names start with `instrument`
     // (guitar0, guitar1 ... in config/gen/characters.dtb).
     static std::vector<std::string> rbPrefabs(const GameData& data, const std::string& instrument);

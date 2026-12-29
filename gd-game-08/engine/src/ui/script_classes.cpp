@@ -24,6 +24,7 @@
 #include "ui/rb_multifocus.h"
 #include "data/bytes.h"
 #include "scene/objects.h"
+#include "scene/world_objects.h"
 
 namespace ui {
 
@@ -196,6 +197,19 @@ bool ComponentObj::buttonDown(int button, int player) {
             const auto* l = object->as<scene::UIList>();
             if (l->circular || (object->cls == "BandSwatch" && !SDL_getenv("GD08_SWATCHNAV_LEGACY"))) next = (next % n + n) % n;  // A3-070: the swatches run round
             next = std::clamp(next, 0, n - 1);
+            // A3-112: a list's section header rows ("hdr:", the lobby's MY
+            // BAND MEMBERS) are stepped over. GD08_CHARROWS_LEGACY=1: landed on.
+            if (p && !SDL_getenv("GD08_CHARROWS_LEGACY")) {
+                const int dir = button == kPad_DDown ? 1 : -1;
+                int k = next;
+                // ... and the band list's profile header ("Tester's Bands", not selectable).
+                const auto header = [&](int i) {
+                    const std::string sym = p->symbol(i);
+                    return sym.rfind("hdr:", 0) == 0 || (sym == "profile_header" && !p->active(i));
+                };
+                while (k >= 0 && k < n && header(k)) k += dir;
+                next = k >= 0 && k < n ? k : selected;
+            }
             if (next != selected) {
                 selected = next;
                 refreshList();
@@ -271,11 +285,44 @@ bool ComponentObj::handleNative(Interp& in, const std::string& msg, std::vector<
         for (const gfx::UiView::Trigger& t : panel->view->triggersOf(name())) panel->ui.animateTrigger(panel, t);
         return r = Value::integer(0), true;
     }
+    // A3-012 (rules2 1.1): an EventTrigger of a panel's directory (the
+    // tutorial's HideAll.trig): its shows and hides on the panel's objects,
+    // then its anims (each to its range, at its rate, after its delay).
+    // GD08_EVENTTRIG_LEGACY=1: a stub, as before.
+    if (msg == "trigger" && object && object->as<scene::EventTrigger>() && panel->view && !SDL_getenv("GD08_EVENTTRIG_LEGACY")) {
+        const auto* t = object->as<scene::EventTrigger>();
+        const scene::Directory* d = object->dir;
+        const auto resolve = [&](const std::string& n) -> const scene::Object* {
+            const scene::Object* o = d ? d->resolve(n) : nullptr;
+            return o ? o : panel->view->find(n);
+        };
+        for (const std::string& sname : t->shows) panel->view->setShowing(resolve(sname), true);
+        for (const auto& [hname, delay] : t->hideDelays) panel->view->setShowing(resolve(hname), false);
+        for (const auto& a : t->anims) {
+            const scene::Object* anim = a.anim.empty() ? nullptr : resolve(a.anim);
+            if (!anim) continue;
+            gfx::UiView::Trigger tr;
+            tr.anim = anim;
+            tr.endFrame = gfx::ScenePose::endFrame(anim);
+            if (a.enable) tr.startFrame = a.start, tr.endFrame = a.end, tr.loop = a.type == "loop", tr.dest = a.type == "dest";
+            tr.fps = 30.0f * (a.scale != 0 ? std::fabs(a.scale) : 1.0f);
+            if (a.enable && a.period > 0 && tr.endFrame != tr.startFrame) tr.fps = std::fabs(tr.endFrame - tr.startFrame) / a.period;
+            tr.delay = std::max(0.0f, a.delay);
+            tr.rate = int(a.rate);
+            panel->ui.animateTrigger(panel, tr);
+        }
+        return r = Value::integer(0), true;
+    }
     // C31: a PlayerDiffIcon's set num_players / diff (gfx::UiView::drawPlayerDiff).
     if (msg == "set" && object && object->cls == "PlayerDiffIcon" && panel->view && args.size() >= 2) {
         panel->view->setPlayerDiff(name(), args[0].str(), args[1].isNumber() ? int(args[1].number()) : 0);
         return r = Value::integer(0), true;
     }
+    // A3-119 (rules2 8.4): a requirement list's animate_elements (the rows
+    // shake as a locked venue / gig / challenge is confirmed): handled, so
+    // the Confirm stays the panel's (the list's own SELECT_MSG opened the
+    // locked venue) [I: the rows' shake not drawn]. GD08_REQROWS_LEGACY=1: unhandled.
+    if (msg == "animate_elements" && !SDL_getenv("GD08_REQROWS_LEGACY")) return r = Value::integer(0), true;
     if (msg == "trigger" || msg == "select" || msg == "practice_reset" || msg == "sort_draws" || (msg == "set_colors" && !(args.size() == 1 && dynamic_cast<ListProvider*>(args[0].object))) || (msg == "reset" && (!object || object->cls != "BandList"))) {
         panel->ui.logOnce("STUB-quiet " + name() + " " + msg);
         return r = Value::integer(0), true;

@@ -372,6 +372,13 @@ public:
     const std::vector<const scene::Flare*>& flareQueue() const { return flareQueue_; }
 
     void draw(MaterialRenderer& r);
+    // A3-012: RB2's tutorial panels (TutorialBackgroundPanel, TutorialTVScreenPanel,
+    // TutorialTVOverlayPanel) draw named groups of the main tutorial panel's
+    // directory: with a list set, draw() draws only those objects (found in the
+    // milo or its subdirectories, a missing one skipped), in that order; the
+    // exclude set leaves those roots out of the plain draw (the main panel).
+    void setDrawOnly(std::vector<std::string> names) { drawOnly_ = std::move(names); }
+    void setDrawExclude(std::set<std::string> names) { drawExclude_ = std::move(names); }
 
     // Mouse support: where the interactive components (buttons, check boxes,
     // sliders, pictures, text entries; a list's rows as "<list>#<row>", a
@@ -407,6 +414,8 @@ private:
         std::string entered, picking;
         bool done = false;
     };
+    std::vector<std::string> drawOnly_;
+    std::set<std::string> drawExclude_;
     void drawObject(MaterialRenderer& r, const scene::Object& o, int depth);
     void drawLabel(MaterialRenderer& r, const scene::UILabel& l, const scene::BandText* band, const float* labelColor);
     // The label's laid-out text for `str` (its type's template and font, the

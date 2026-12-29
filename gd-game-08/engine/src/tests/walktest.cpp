@@ -18,6 +18,7 @@
 #endif
 
 #include <algorithm>
+#include "game/band.h"
 #include <array>
 #include <cmath>
 #include <cstdio>
@@ -1762,12 +1763,24 @@ WalkDriver::WalkDriver(const std::string& scenario) : scenario_(scenario) {
             check(slots("choose_char").c_str());
             check(("rb_lobby_rows " + std::to_string(p)).c_str());
             if (again) {
-                for (int i = 0; i < p; ++i) pressP(kDown, p), wait(400);  // the saved characters come first: player p takes row p
+                if (SDL_getenv("GD08_CHARROWS_LEGACY") || SDL_getenv("GD08_LOBBYROWS_LEGACY")) {
+                    for (int i = 0; i < p; ++i) pressP(kDown, p), wait(400);  // the saved characters come first: player p takes row p
+                } else {
+                    // A3-112: the rows by name; the player steps to its own saved character.
+                    check(("rb_lobby_pick " + std::to_string(p)).c_str());
+                    for (int i = 0; i < 4; ++i) {
+                        check(("rb_lobby_step " + std::to_string(p)).c_str());
+                        wait(400);
+                    }
+                }
                 pressP(kX, p), wait(1500);
             } else if (qp) {
                 pressP(kX, p), wait(1500);  // the list's first row
             } else {
-                for (int i = 0; i < p; ++i) pressP(kDown, p), wait(400);  // past the characters made before (the list's order)
+                // Past the characters made before (the list's order); A3-112:
+                // (Create New) first, the first character focused: up to it.
+                const bool rowsLegacy = SDL_getenv("GD08_CHARROWS_LEGACY") || SDL_getenv("GD08_LOBBYROWS_LEGACY");
+                for (int i = 0; i < p; ++i) pressP(rowsLegacy ? kDown : kUp, p), wait(400);
                 pressP(kX, p);  // (Create New)
                 at("charcreator_gender_screen", 20000);
                 wait(1500);
@@ -6341,6 +6354,47 @@ void WalkDriver::runCheck(ui::UiManager& ui, const Step& s, double nowMs) {
             // the Tour; not Band Quickplay) [C data: config modes.dta].
             if (rb2 && ui::gameCfgValue(ui, "show_prefab_chars").truthy()) want.push_back("prefab");
             if (rb2 && ui::gameCfgValue(ui, "allow_create_char").truthy()) want.push_back("create_new");
+            // A3-112 (docs/spec/gd08_audit3_rules2.md 7.1): (Create New);
+            // Tour: MY BAND MEMBERS (the tour band's members), MY CHARACTERS
+            // (the others), each by name; else MY CHARACTERS, SESSION
+            // MUSICIANS: (random) and the selectable premades by name. Empty
+            // sections without a header. GD08_CHARROWS_LEGACY=1: as above.
+            if (rb2 && !SDL_getenv("GD08_CHARROWS_LEGACY") && !SDL_getenv("GD08_LOBBYROWS_LEGACY")) {
+                const auto lower = [](std::string t) {
+                    for (char& ch : t) ch = char(std::tolower(static_cast<unsigned char>(ch)));
+                    return t;
+                };
+                const bool tour = ui::gameCfgValue(ui, "is_tour").truthy();
+                std::vector<std::pair<std::string, std::string>> members, others;  // (lower name, object)
+                ScriptObject* band = tour ? in.send("tour", "band", {}, false).object : nullptr;
+                for (const std::string& o : want) {
+                    if (o == "prefab" || o == "create_new") continue;
+                    ScriptObject* c = in.findObject(o);
+                    const std::string nm = c ? in.send(c, "get_char_name", {}).str() : o;
+                    const bool member = band && in.send(band, "has_member", {Value::string(nm)}, false).truthy();
+                    (member ? members : others).push_back({lower(nm), o});
+                }
+                std::stable_sort(members.begin(), members.end());
+                std::stable_sort(others.begin(), others.end());
+                want.clear();
+                if (ui::gameCfgValue(ui, "allow_create_char").truthy()) want.push_back("create_new");
+                if (!members.empty()) want.push_back("hdr:char_provider_my_members");
+                for (const auto& m : members) want.push_back(m.second);
+                if (!others.empty()) want.push_back("hdr:char_provider_my_chars");
+                for (const auto& m : others) want.push_back(m.second);
+                if (!tour && ui::gameCfgValue(ui, "show_prefab_chars").truthy()) {
+                    want.push_back("hdr:char_provider_prefabs");
+                    want.push_back("prefab");
+                    std::vector<std::pair<std::string, std::string>> pre;
+                    for (const std::string& id : Band::rbSelectablePrefabs(ui.data())) {
+                        bool taken = false;
+                        for (const auto& [pl, chosen] : Band::rbChosenPrefab()) taken |= chosen == id && pl != p;
+                        if (!taken) pre.push_back({lower(ui.localize("prefab_" + id)), id});
+                    }
+                    std::sort(pre.begin(), pre.end());
+                    for (const auto& x : pre) want.push_back("pf:" + x.second);
+                }
+            }
             std::vector<std::string> got;
             if (slot >= 0 && size_t(slot) < ui.playerSlots().size())
                 if (auto* l = ui.playerSlots()[size_t(slot)]->panel().scopedComponent(ui.playerSlots()[size_t(slot)]->scope(), "char.lst"))
@@ -6353,6 +6407,40 @@ void WalkDriver::runCheck(ui::UiManager& ui, const Step& s, double nowMs) {
             };
             std::printf("  player %d (%s, slot %d) char.lst: expected [%s]; measured [%s]\n", p, inst.c_str(), slot, join(want).c_str(), join(got).c_str());
             if (got != want) return fail("player " + std::to_string(p) + "'s character list [" + join(got) + "], expected [" + join(want) + "]");
+            return pass();
+        }
+        // A3-112: rb_lobby_pick <p> notes the row of player p's saved
+        // character (GD08_WALK_LOBBY "0=Name 1=Name"); rb_lobby_step <p>
+        // presses up / down toward it (pressed through the slot's list as
+        // the player's pad would).
+        if (s.screen.rfind("rb_lobby_pick ", 0) == 0 || s.screen.rfind("rb_lobby_step ", 0) == 0) {
+            const int p = std::atoi(s.screen.c_str() + 14);
+            const int slot = in.send("gamecfg", "get_slot_num_from_player_num", {Value::integer(p)}).integerValue();
+            ui::ComponentObj* l = slot >= 0 && size_t(slot) < ui.playerSlots().size()
+                                      ? ui.playerSlots()[size_t(slot)]->panel().scopedComponent(ui.playerSlots()[size_t(slot)]->scope(), "char.lst")
+                                      : nullptr;
+            auto* pr = l ? dynamic_cast<ui::ListProvider*>(l->provider) : nullptr;
+            if (!pr) return fail("no character list for player " + std::to_string(p));
+            const char* saved = SDL_getenv("GD08_WALK_LOBBY");
+            std::string want;
+            if (saved) {
+                const std::string sv = saved, key = std::to_string(p) + "=";
+                size_t a = sv.find(key);
+                if (a != std::string::npos) {
+                    a += key.size();
+                    size_t b = std::string::npos;
+                    for (size_t k = a; k + 2 < sv.size() && b == std::string::npos; ++k)
+                        if (sv[k] == ' ' && std::isdigit(static_cast<unsigned char>(sv[k + 1])) && sv[k + 2] == '=') b = k;
+                    want = sv.substr(a, b == std::string::npos ? std::string::npos : b - a);
+                }
+            }
+            int row = -1;
+            for (int i = 0; i < pr->numData(); ++i)
+                if (ScriptObject* c = in.findObject(pr->symbol(i)); c && in.send(c, "get_char_name", {}).str() == want) row = i;
+            if (row < 0) return fail("player " + std::to_string(p) + "'s saved character " + want + " is not listed");
+            const int sel = in.send(l, "selected_pos", {}).integerValue();
+            if (s.screen.rfind("rb_lobby_step ", 0) == 0 && sel != row) ui.buttonDown(sel < row ? ui::kPad_DDown : ui::kPad_DUp, p);
+            std::printf("  player %d: saved %s at row %d, focus %d\n", p, want.c_str(), row, sel);
             return pass();
         }
         if (s.screen == "rb_lobby_chars") {

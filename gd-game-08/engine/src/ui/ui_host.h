@@ -169,6 +169,9 @@ public:
     // set_volume (the tutorials' muting), music_fader fade (practice's end).
     virtual void setMusicVolume(float /*db*/, float /*fadeMs*/) {}
     virtual void setMusicPaused(bool paused) = 0;
+    // A3-012: RB2's tutorial autoplayed Big Rock Ending (start_autoplay_bre):
+    // `lane` struck as if by player `index` (with its hit sound when `sound`).
+    virtual void tutorialBreStrike(int /*index*/, int /*lane*/, bool /*sound*/) {}
 
     // GH2's track_panel and hud panels: the track and HUD the program draws
     // (render/track_view.h, render/hud_view.h).

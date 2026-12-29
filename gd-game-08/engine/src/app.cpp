@@ -406,6 +406,11 @@ public:
     void setPlayerSwitch(int index, const std::string& name, bool on) override {
         Player* p = index == 0 ? player_.get() : player2_.get();
         if (!p) return;
+        // A3-012: RB2's tutorials' enable_controller / disable_controller.
+        if (name == "controller") {
+            controllerOff_[size_t(index == 0 ? 0 : 1)] = !on;
+            return;
+        }
         if (name == "whammy_star_power") p->setWhammyStarPowerEnabled(on);
         else if (name == "mercury_switch") p->setMercurySwitchEnabled(on);
     }
@@ -431,6 +436,12 @@ public:
         if (synth_) synth_->setFxVolumeDb(mute ? -96.0f : fxVolumeDb_);
     }
     void setMusicVolume(float db, float fadeMs) override { mixer_.setVolumeDb(db, fadeMs); }
+    std::array<bool, 2> controllerOff_{};
+    void tutorialBreStrike(int index, int lane, bool sound) override {
+        if (index != 0 || !rbBonus_) return;
+        rbBonus_->codaStrike(lane, lastT_);
+        if (sound) playSfx("drum_hit");
+    }
     void setMusicPaused(bool paused) override {
         musicPaused_ = paused;
         mixer_.setPaused(paused || paused_);
@@ -2166,7 +2177,7 @@ void App::handleAction(const InputEvent& a) {
             running_ = false;
             return;
         }
-        if (player_ && begun_ && !paused_) playerAction(a);
+        if (player_ && begun_ && !paused_ && !(controllerOff_[0] && !SDL_getenv("GD08_TUTPANELS_LEGACY"))) playerAction(a);
         if (a.player >= 0 && a.player < 2) {
             unsigned& f = padFrets_[size_t(a.player)];
             if (isFret(a.action)) f = a.down ? f | (1u << fretOf(a.action)) : f & ~(1u << fretOf(a.action));
@@ -2179,7 +2190,9 @@ void App::handleAction(const InputEvent& a) {
         if (player_ && !player2_ && seats_.size() <= 1) ev.player = 0;  // a song (also paused)
         // In a song Back (Esc, a joypad's B) pauses like Start, as in gd01:
         // game_screen pauses on kPad_Start only.
-        if (ev.action == Action::Back && input_.inGame()) {
+        // A3-012: not in RB2's tutorials (allow_back FALSE; only Start pauses).
+        static const bool tutBackLegacy = SDL_getenv("GD08_TUTPANELS_LEGACY") != nullptr;
+        if (ev.action == Action::Back && input_.inGame() && (tutBackLegacy || ui_->currentScreen().rfind("tutorials_", 0) != 0)) {
             ev.action = Action::Start;
             ui_->action(ev);
             return;

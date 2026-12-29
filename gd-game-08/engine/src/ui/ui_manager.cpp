@@ -1028,6 +1028,11 @@ void UiManager::switchScreens() {
     slots_ = makePlayerSlots(*this, *to);
     for (auto& sl : slots_) sl->dispatch("enter"), sl->dispatch("update");
     callScript(to, "enter");
+    // A3-025 (rules2 4): on the calibration screens the screen's helpbar
+    // (CANCEL / SET LAG MANUALLY / CONTINUE) is applied after the panel's
+    // enter state set BACK / SELECT. GD08_CALHELPBAR_LEGACY=1: the panel's.
+    if (PanelObj* fp = to->focusPanel(); fp && fp->className() == "CalibrationPanel" && to->handler("helpbar") && !SDL_getenv("GD08_CALHELPBAR_LEGACY"))
+        updateHelpbar();
     // RB: the help bar learns the new screen ({helpbar update $new_screen},
     // meta.dta: its (helpbar ...) config, then refresh_display) [C data; I: the native caller].
     for (const char* hb : {"helpbar", "helpbar_dialog"})

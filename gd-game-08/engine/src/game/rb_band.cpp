@@ -169,7 +169,24 @@ bool Band::rbPrefabLook(const GameData& data, const std::string& name, Config::R
     return true;
 }
 
+std::map<int, std::string>& Band::rbChosenPrefab() {
+    static std::map<int, std::string> m;
+    return m;
+}
+
+std::vector<std::string> Band::rbSelectablePrefabs(const GameData& data) {
+    std::vector<std::string> out;
+    const DataNode* p = prefabsCached(data);
+    for (size_t i = 1; p && i < p->children.size(); ++i) {
+        const DataNode& c = p->children[i];
+        const DataNode* f = c.isList() ? c.find("selectable") : nullptr;
+        if (f && text(f) == "TRUE") out.push_back(text(&c, 0));
+    }
+    return out;
+}
+
 std::string Band::rbLobbyPrefab(const GameData& data, const std::string& instrument, int index) {
+    if (auto it = rbChosenPrefab().find(index); it != rbChosenPrefab().end() && !it->second.empty()) return it->second;
     const DataNode* p = prefabsCached(data);
     std::vector<std::string> own, all;
     const std::string pool = instrument == "bass" ? "guitar" : instrument;
