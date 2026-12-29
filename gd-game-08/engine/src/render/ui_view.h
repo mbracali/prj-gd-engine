@@ -240,6 +240,9 @@ public:
         std::map<std::string, std::string> mats;
         // A mesh element drawn tinted (a BandSwatch's color.mesh: the palette's colour).
         std::map<std::string, std::array<float, 3>> tints;
+        // A mesh element drawn with this texture file on its material (the
+        // challenge tiles' cover art, ui/tour_challenge/cover_art/*_keep.png).
+        std::map<std::string, std::string> texFiles;
         bool header = false;
         bool disabled = false;  // the provider's IsActive is false: the type's "disabled" colours
         float slot = -1;  // its position in the list (rows after a header start one slot down; fractional while scrolling); -1: its index
@@ -256,6 +259,9 @@ public:
         int selected = -1;
         float lo = 0, hi = 0;
     };
+    // A list whose type lays its rows out across ((vertical FALSE): the
+    // challenge tiles, the swatches).
+    bool listAcross(const scene::Object& list) const;
     ListHighlight listHighlight(const std::string& component) const {
         auto it = listHighlights_.find(component);
         return it == listHighlights_.end() ? ListHighlight{} : it->second;
@@ -409,6 +415,10 @@ private:
         std::vector<ListRow> rows;
         int selected = 0;
         int first = 0;  // the first row shown (a list longer than its display_num scrolls)
+        // A centred horizontal list's scroll (rules4 §4.2): the drawn
+        // position of the selection, moving to `selected` over scroll_time.
+        float shownPos = -1;
+        double lastMs = -1;
     };
     struct EntryState {
         std::string entered, picking;

@@ -995,7 +995,7 @@ void SpotlightView::draw(MaterialRenderer& mr, const Camera& camera, int viewW, 
     // Development aid: GD08_SPOTS=<letters> draws only those parts (c cans,
     // f floor spots, b beams, l lenses, F flares); unset: all.
     const char* only = SDL_getenv("GD08_SPOTS");
-    auto on = [&](char c) { return !only || std::strchr(only, c) != nullptr; };
+    auto on = [&](char c) { return (c != 'b' || !noBeams_) && (!only || std::strchr(only, c) != nullptr); };
     const ScenePose& pose = src_->pose();
     const Vec3 camPos = camera.position();
     const Vec3 camFwd = normalize(Vec3{camera.world.m[4], camera.world.m[5], camera.world.m[6]});
@@ -1011,7 +1011,7 @@ void SpotlightView::draw(MaterialRenderer& mr, const Camera& camera, int viewW, 
     // pass (vtable +0x44) is an empty function (0x824A3138), so the beam
     // sheets with their beam material are never drawn; the beams reach the
     // picture only through the volume passes and the post composite.
-    const bool rbPass = rbBeams() && worldTarget && worldDepth;
+    const bool rbPass = !noBeams_ && rbBeams() && worldTarget && worldDepth;
     rbList_.clear();
     fog_ = {};
     rbBeamsDrawn_ = 0;

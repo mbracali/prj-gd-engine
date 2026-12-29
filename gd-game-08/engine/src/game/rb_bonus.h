@@ -47,6 +47,15 @@ public:
     void codaStrike(int lane, float t);
     int bonusTotal() const { return bonus_; }
     int solosDone() const { return solosDone_; }
+    // A3-113: the solos' share hit, in whole percent, over the solos ended
+    // so far (performance_awards.dta's {$my_player solo_percentage}: 100 =
+    // Solo Legend, 95..99 Awesome Solo); -1 without one [I: over all the
+    // song's solos together].
+    int soloPercentage() const {
+        long hits = 0, gems = 0;
+        for (size_t i = 0; i < soloGems_.size() && int(i) < solosDone_; ++i) hits += soloHits_[i], gems += soloGems_[i];
+        return gems > 0 ? int(100 * hits / gems) : -1;
+    }
     // Audit 3 D1: the last solo's award token and bonus.
     const std::string& lastSoloToken() const { return lastSoloToken_; }
     int lastSoloPoints() const { return lastSoloPoints_; }

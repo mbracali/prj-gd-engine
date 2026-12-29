@@ -463,6 +463,40 @@ WalkDriver::WalkDriver(const std::string& scenario) : scenario_(scenario) {
         expect_ = {"splash_screen", "first_time_autoload_screen", "main_screen", "gamepads_screen", "main_screen", "options_screen",
                    "enhanced_options_screen", "options_screen", "main_screen", "main_quickplay_screen", "song_select_screen",
                    "custom_songs_screen", "song_select_screen", "qp_seldiff_screen"};
+    } else if (scenario == "rb_steps") {
+        // A development aid (audit 3 batch 6): GD08_STEPS="tok,tok,..." with
+        // r e u d l x s (Return Escape Up Down Left Right S: real keys; g R y b o
+        // the keyboard's frets 1-5, T Tab),
+        // w<ms> a wait, @<screen> waits for that screen (60 s), =<screen>
+        // rb_to_screen, t<name> a named shot (GD08_WALK_SHOTS), c<check> any check.
+        const char* st = SDL_getenv("GD08_STEPS");
+        std::string all = st ? st : "";
+        size_t p = 0;
+        while (p <= all.size() && !all.empty()) {
+            size_t q = all.find(',', p);
+            if (q == std::string::npos) q = all.size();
+            const std::string t = all.substr(p, q - p);
+            p = q + 1;
+            if (t.empty()) continue;
+            const char c = t[0];
+            const std::string rest = t.substr(1);
+            if (c == 'w' && !rest.empty()) wait(std::atof(rest.c_str()));
+            else if (c == '@') screen(rest.c_str(), 60000), wait(400);
+            else if (c == '=') check(("rb_to_screen:" + rest).c_str(), 60000);
+            else if (c == 't') check(("tshot:" + rest).c_str());
+            else if (c == 'c') check(rest.c_str(), 10000);
+            else if (c == 'P' && t.size() >= 3) {  // P<player><r|e|u|d|l|x|s>: a pad press of that player (the UI's)
+                const char k = t[2];
+                const int b = k == 'r' ? kX : k == 'e' ? kTri : k == 'u' ? kUp : k == 'd' ? kDown : k == 'l' ? ui::kPad_DLeft : k == 'x' ? ui::kPad_DRight : kStart;
+                pressP(b, t[1] - '0'), wait(700);
+            }
+            else
+                for (char k : t)
+                    key(k == 'r' ? SDLK_RETURN : k == 'e' ? SDLK_ESCAPE : k == 'u' ? SDLK_UP : k == 'd' ? SDLK_DOWN : k == 'l' ? SDLK_LEFT : k == 'x' ? SDLK_RIGHT
+                        : k == 'g' ? SDLK_1 : k == 'R' ? SDLK_2 : k == 'y' ? SDLK_3 : k == 'b' ? SDLK_4 : k == 'o' ? SDLK_5 : k == 'T' ? SDLK_TAB : SDLK_S), wait(700);
+            if (q == all.size()) break;
+        }
+        endMs_ = 3000;
     } else if (scenario == "rb_tour_probe") {
         // C26 exploration: TOUR -> LOCAL TOUR with real keys, a shot after each press.
         // GD08_PROBE_KEYS: the keys after LOCAL TOUR ("r" Enter, "e" Escape,

@@ -121,6 +121,9 @@ public:
     int shadowsTotal() const { return shadowsTotal_; }  // since the venue's load
 
     int beamsDrawn() const { return beams_; }
+    // Audit 3 rules 4 §1.3: a UI panel's spotlights draw no beam volumes or
+    // beam sheets (the selected drawer is not the panel's in the normal flow).
+    void setNoBeams(bool v) { noBeams_ = v; }
 
     // Rock Band's beams (NgSpotlightDrawer, GD08-093, D91): the venue's
     // SpotlightDrawer and its proxy; VenueView draws the proxy into the
@@ -152,6 +155,7 @@ public:
     static std::vector<ProgramDesc> allPrograms();
 
 private:
+    bool noBeams_ = false;
     BandView* bandView_ = nullptr;
     int shadowsDrawn_ = 0, shadowsTotal_ = 0;
     std::unordered_map<const scene::Spotlight*, Vec3> damped_;  // damping_constant's eased aim

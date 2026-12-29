@@ -55,6 +55,7 @@
 #include "platform/app_icon.h"
 #include "platform/disc_picker.h"
 #include "platform/paths.h"
+#include "render/tutorial_tv.h"
 #include "render/canvas.h"
 #include "render/core_backend.h"
 #include "render/highway.h"
@@ -811,6 +812,9 @@ private:
     std::array<uint32_t, 2> heldBeforeLive_{};
     // Without the menus: track_panel.dta's intro sounds, played by the program.
     int introSfx_ = 0;
+    // A3-012: the song's EVENTS texts sent to the game's sinks in a tutorial.
+    size_t tutEvent_ = 0;
+    float tutEventMs_ = -1e30f;
     std::vector<std::pair<std::string, double>> songSfx_;  // UiHost::gameSfx
     std::vector<std::string> sfxHistory_;                   // UiHost::sfxHistory
     // UiHost::introCameraTravel: the camera at the intro's first frame, and
@@ -1397,6 +1401,15 @@ bool App::loadSong(const SongInfo& info, int difficulty, bool autoplay, float ba
     ++songLoads_;
     endSong();
     stopMusic();
+    // A3-012: a new song starts full screen (the tutorial scripts set the TV
+    // frames after the load); a lesson's next song (loaded from the tutorial's
+    // main screen) keeps the trackpanel triggers already fired.
+    tutorial_tv::reset();
+    {
+        const std::string scr = ui_ ? ui_->currentScreen() : std::string();
+        const bool nextLesson = scr.rfind("tutorials_", 0) == 0 && scr.find("_main_screen") != std::string::npos;
+        if (!nextLesson) tutorial_tv::firedTriggers().clear(), tutorial_tv::pendingTriggers().clear();
+    }
     mixer_.setVolumeDb(0);
     try {
         // Additive songs: a foreign song's chart (its guitar part) comes from
@@ -1838,6 +1851,7 @@ void App::beginSong() {
     if (skipIntro_) extendAtMs_ = float(startMs) - 10000.0f;
     extendSent_ = skipIntro_;
     rbExtendMs_ = skipIntro_ || practice ? float(startMs) : float(std::max(startMs, 0.0));
+    tutEvent_ = 0, tutEventMs_ = -1e30f;
     if (rbHud_) rbHud_->reset(rbExtendMs_, song_ ? &song_->tempo : nullptr);  // track_panel.dta on_reset / on_extend (intro.trig)
     controllersLive_ = false;
     heldBeforeLive_ = {};
@@ -1988,6 +2002,7 @@ void App::endSong() {
         // lose.dta's "{percent_complete}% complete" asks after the song closed.
         const float at = failMs_ > -1e8f ? failMs_ : lastT_;
         res.percentComplete = song_ && song_->endMs > 0 ? std::clamp(int(at * 100.0f / song_->endMs), 0, 100) : 0;
+        if (i == 0 && rbBonus_) res.soloPct = rbBonus_->soloPercentage();
     }
     if (player2_)
         SDL_Log("player 2: score %d, %d/%d notes, longest streak %d", player2_->score(), player2_->notesHit(),
@@ -2777,8 +2792,17 @@ void App::updateIntro(float t) {
             const char* sfx;
         } kIntro[] = {{0, "track_unfurl"}, {1300, "nowbar_1"}, {1400, "nowbar_2"}, {1500, "nowbar_3"},
                       {1600, "nowbar_4"},  {1700, "nowbar_5"}, {2050, "meter_slide"}};
-        while (introSfx_ < int(std::size(kIntro)) && t >= extendAtMs_ + kIntro[introSfx_].atMs)
-            playSfxArgs(kIntro[introSfx_++].sfx, fxMuted_ ? -96.0f : fxVolumeDb_, 0, 0);
+        // A3-052: Rock Band's track intro is track_panel.dta on_extend at
+        // song time 0 (game.dta intro_start): track_beg.cue when the mode's
+        // (play_track_intro_sfx) is TRUE (the default, config/modes.dta)
+        // [C data]; GH2's sequence at -2 s played while the intro shot was
+        // still up. GD08_INTROSFX_LEGACY=1: GH2's sequence.
+        static const bool introSfxLegacy = SDL_getenv("GD08_INTROSFX_LEGACY") != nullptr;
+        if (!introSfxLegacy && rules_.rb.spotlightPhrase > 0) {
+            if (introSfx_ == 0 && t >= rbExtendMs_) introSfx_ = 1, playSfxArgs("track_beg.cue", fxMuted_ ? -96.0f : fxVolumeDb_, 0, 0);
+        } else
+            while (introSfx_ < int(std::size(kIntro)) && t >= extendAtMs_ + kIntro[introSfx_].atMs)
+                playSfxArgs(kIntro[introSfx_++].sfx, fxMuted_ ? -96.0f : fxVolumeDb_, 0, 0);
     }
     if (!controllersLive_ && t > kControllersLiveMs) {
         controllersLive_ = true;
@@ -2820,7 +2844,14 @@ void App::gameSounds(int player, const std::vector<PlayerEvent>& events) {
                  e.kind != PlayerEvent::Kind::StarPowerEnd)
             continue;
         if (matcher) playSfxArgs(bass ? "miss_bass" : "miss_gtr", fxMuted_ ? -96.0f : fxVolumeDb_, pan, 0);
-        else if (e.kind == PlayerEvent::Kind::PhraseCaptured) pendingAwardMs_ = lastT_ + 200.0f;
+        else if (e.kind == PlayerEvent::Kind::PhraseCaptured) {
+            // A3-051: Rock Band's award sounds with the award (the phrase's
+            // last gem hit, the track's flash), not GH2's 0.2 s later [M: the
+            // original's flash one frame after the last gem; I: the sound with
+            // it]. GD08_ODSOUND_LEGACY=1: 0.2 s later.
+            static const bool odLegacy = SDL_getenv("GD08_ODSOUND_LEGACY") != nullptr;
+            pendingAwardMs_ = lastT_ + (odLegacy || !(rules_.rb.spotlightPhrase > 0) ? 200.0f : 0.0f);
+        }
         else if (e.kind == PlayerEvent::Kind::StarPowerStart) {
             playSfxArgs(multi ? "sp_deployed_multi" : "sp_deployed", fxMuted_ ? -96.0f : fxVolumeDb_, pan, 0);
             if (track_) track_->animateExtend(2000, 2025, 800, lastT_);
@@ -2893,6 +2924,26 @@ void App::gameCallbacks(int player, const std::vector<PlayerEvent>& events, size
 
 void App::updateSong(float t) {
     updateIntro(t);
+    // A3-012: a tutorial song's EVENTS track carries the lesson's sync texts
+    // ([sync_with_tutorial], [sync_with_tutorial_nopause],
+    // [enable_sync_with_tutorial], tutorial/tutorial_events.dta): RB's game
+    // sends each to its sinks as a message when its time passes (the
+    // tutorial state panel adds tutorials_event_handlers as a sink; the
+    // sync pauses the song for the lesson) [C data; I: the native's send
+    // read from the scripts]. Only on a tutorials_ screen; one-word texts.
+    // GD08_TUTEVENTS_LEGACY=1: not sent.
+    static const bool tutEventsLegacy = SDL_getenv("GD08_TUTEVENTS_LEGACY") != nullptr;
+    if (!tutEventsLegacy && ui_ && song_ && ui_->currentScreen().rfind("tutorials_", 0) == 0) {
+        if (t < tutEventMs_ - 500.0f) tutEvent_ = 0;
+        while (tutEvent_ < song_->events.size() && song_->events[tutEvent_].ms <= t) {
+            const std::string txt = song_->events[tutEvent_++].text;
+            if (txt.empty() || txt.find_first_not_of("abcdefghijklmnopqrstuvwxyz_0123456789") != std::string::npos) continue;
+            static const bool log = SDL_getenv("GD08_HUDLOG") != nullptr;
+            if (log) SDL_Log("tutorial event: %s at %.0f ms", txt.c_str(), double(t));
+            ui_->gameEvent(txt);
+        }
+        tutEventMs_ = t;
+    }
     // The analog whammy bar, sampled every frame (Player's movement detection).
     if (!paused_) {
         if (!player2_) {
@@ -4384,7 +4435,15 @@ std::string App::rbVenueLabelText(const scene::BandLabel& l) const {
                 Interp& in = ui_->interp();
                 const Value cfg = in.send("gamecfg", "get_player_config", {Value::integer(pn)}, false);
                 if (cfg.object)
-                    if (const std::string n = in.send(cfg.object, "char_name", {}, false).str(); !n.empty() && n != "0") return n;
+                    if (const std::string n = in.send(cfg.object, "char_name", {}, false).str(); !n.empty() && n != "0") {
+                        // A3-019: quick play's stand-in characters (ui/rb_natives
+                        // prefab_<part>: "Guitarist" / "Drummer" / "Singer") are
+                        // not characters: the card names the band member's
+                        // premade ("Penelope McQueen" in the original's quick
+                        // play) [M fa/orig/nA_fail]. GD08_INTRONAME_LEGACY=1: the stand-in's.
+                        static const bool nameLegacy = SDL_getenv("GD08_INTRONAME_LEGACY") != nullptr;
+                        if (nameLegacy || (n != "Guitarist" && n != "Drummer" && n != "Singer")) return n;
+                    }
             }
         }
         const std::string slot = "player_" + std::string(p == "drums" ? "drum" : p) + "0";

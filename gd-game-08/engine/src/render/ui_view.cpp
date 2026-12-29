@@ -148,7 +148,10 @@ bool UiView::drawRenderDir3d(MaterialRenderer& r) {
         // 10's transform after the ObjectDir part) [C data]: what its
         // objects parented to the directory hang from.
         scene::Xfm dx;
-        if (outer.self && renderDirXfm(outer.self->record, dx)) pose_.setDirXfm(&outer, dx);
+        if (outer.self && renderDirXfm(outer.self->record, dx)) {
+            pose_.setDirXfm(&outer, dx);
+            if (SDL_getenv("GD08_CLOTHLOG")) SDL_Log("renderdir %s (%s): xfm pos %.1f %.1f %.1f rot %.2f %.2f %.2f", outer.name.c_str(), milo_->path().c_str(), double(dx.pos[0]), double(dx.pos[1]), double(dx.pos[2]), double(dx.rot[0]), double(dx.rot[4]), double(dx.rot[8]));
+        } else if (SDL_getenv("GD08_CLOTHLOG")) SDL_Log("renderdir %s (%s): no xfm", outer.name.c_str(), milo_->path().c_str());
     }
     if (cloth_) {
         const double now = double(SDL_GetTicksNS()) / 1e6;
@@ -164,6 +167,17 @@ bool UiView::drawRenderDir3d(MaterialRenderer& r) {
             if (!outerEnv) outerEnv = outer.find<scene::Environ>(n);
         }
     if (!outerCam) return false;
+    if (static int logged = 0; SDL_getenv("GD08_CLOTHLOG") && logged++ % 120 == 0) {
+        const scene::Xfm cw = pose_.world(outerCam);
+        const scene::Trans* ct = transOf(outerCam);
+        SDL_Log("renderdir %s: cam %s parent '%s' world %.1f %.1f %.1f fwd %.2f %.2f %.2f fov %.3f", milo_->path().c_str(), outerCam->name.c_str(), ct ? ct->parent.c_str() : "-",
+                double(cw.pos[0]), double(cw.pos[1]), double(cw.pos[2]), double(cw.rot[3]), double(cw.rot[4]), double(cw.rot[5]), double(outerCam->yFov));
+        if (const scene::Object* pb = outer.find("popup_bg.mesh")) {
+            const scene::Xfm pw = pose_.world(pb);
+            const scene::Trans* pt = transOf(pb);
+            SDL_Log("renderdir %s: popup_bg parent '%s' world %.1f %.1f %.1f", milo_->path().c_str(), pt ? pt->parent.c_str() : "-", double(pw.pos[0]), double(pw.pos[1]), double(pw.pos[2]));
+        }
+    }
     RenderDevice& dev = cache_.device();
     const TargetId prev = dev.currentTarget();
     int vx, vy, vw, vh;
@@ -191,6 +205,13 @@ bool UiView::drawRenderDir3d(MaterialRenderer& r) {
         // TexRenderer.rndtex draws draw.grp through Cam.cam into
         // cloth_texture.tex, which the swaying popup_bg.mesh shows) [C data]:
         // the group drawn into its texture, not in the RenderDir's own pass.
+        // Audit 3 rules 4 §5 (A3-115): tour_world_details.milo (a copy of the
+        // maker popup) names no camera in its TexRenderer: event_details.grp
+        // goes into cloth_texture.tex through the RenderDir's own Cam.cam, the
+        // camera the maker's TexRenderer names [I: rules4 [Q] which camera].
+        // GD08_RNDTEXCAM_LEGACY=1: not drawn.
+        static const bool rndCamLegacy = SDL_getenv("GD08_RNDTEXCAM_LEGACY") != nullptr;
+        if (!panel && group && !groupCam && !rndCamLegacy) groupCam = outerCam;
         if (!panel && group && groupCam && out && out->width > 0 && out->height > 0) {
             TargetId& t = rdTargets_[o.get()];
             if (!t.id) {
@@ -2068,6 +2089,14 @@ const SpotlightView::Fog* UiView::drawSpotlights(MaterialRenderer& r, int viewW,
             spotDrawer_ = &o;
             spotView_ = std::make_unique<SpotlightView>(cache_, std::make_unique<PanelSpots>(*this));
             spotView_->setDrawer(&o, dp.proxy.empty() ? nullptr : o.dir->resolve(dp.proxy));
+            // Audit 3 rules 4 §1.3: the selected drawer is the last loaded
+            // drawer milo (a venue's, or the default once a UI drawer
+            // unloads), which in the normal flow never runs the pass for the
+            // practice space, store or tour map: no beam volumes or sheets in
+            // a panel [M r63: 0 volume draws]. GD08_PANELBEAMS_LEGACY=1: the
+            // panel drawer's beams as before.
+            static const bool beamsLegacy = SDL_getenv("GD08_PANELBEAMS_LEGACY") != nullptr;
+            spotView_->setNoBeams(!beamsLegacy);
         };
         milo_->root().forEach(look);
         for (scene::Milo* m : subdirs_) m->root().forEach(look);
@@ -2652,6 +2681,16 @@ void UiView::drawStyleMeshes(MaterialRenderer& r, const scene::Object& c) {
     drawTemplate(r, c.name + "#label", *tmpl, locale_.text(slider->textToken), scene::compose(tmpl->trans.local, cw));
 }
 
+bool UiView::listAcross(const scene::Object& o) const {
+    const scene::UiStyle style = styles_.style(o.cls, o.header.type);
+    if (!style.node) return false;
+    if (const ::DataNode* v = style.node->find("vertical"); v && v->children.size() > 1) {
+        const ::DataNode& c = v->children[1];
+        return (c.type == ::DataNode::Type::Int && c.i == 0) || (c.isText() && c.s == "FALSE");
+    }
+    return false;
+}
+
 void UiView::drawList(MaterialRenderer& r, const scene::Object& o) {
     const auto* list = o.as<scene::UIList>();
     auto ls = findKeyed(lists_, o);
@@ -2664,6 +2703,20 @@ void UiView::drawList(MaterialRenderer& r, const scene::Object& o) {
     if (!res || !style.node) {
         problem(o.name + ": list type '" + o.header.type + "' has no resource");
         return;
+    }
+    if (static const bool resLog = SDL_getenv("GD08_LISTRES_LOG") != nullptr; resLog) {
+        static std::set<const scene::Milo*> logged;
+        if (logged.insert(res).second) {
+            std::string names;
+            for (const auto& ob : res->root().objects) {
+                names += " " + ob->name + "(" + ob->cls;
+                if (const auto* t = ob->as<scene::Tex>()) names += " " + std::to_string(t->width) + "x" + std::to_string(t->height) + " '" + t->file + "' bm" + std::to_string(t->bitmap.empty() ? 0 : 1);
+                if (const auto* mt = ob->as<scene::Mat>()) names += " tex '" + mt->diffuseTex + "'";
+                if (const auto* me = ob->as<scene::Mesh>()) names += " mat '" + me->mat + "' show " + std::to_string(me->draw.showing ? 1 : 0);
+                names += ")";
+            }
+            SDL_Log("list resource of %s:%s", o.name.c_str(), names.c_str());
+        }
     }
     // (element ((text "header.txt") (text "list.txt") (mesh "stars_gold.mesh") ...)):
     // per element its kind, name and colour column.
@@ -2755,6 +2808,30 @@ void UiView::drawList(MaterialRenderer& r, const scene::Object& o) {
         rowsBack.on = true;
         s.selected = shown / 2, s.first = 0;
     }
+    // Audit 3 rules 4 §4 (A3-095): a horizontal list that scrolls past both
+    // ends (challenges.lst: display_num 7, spacing 90, scroll 0.15 s) keeps
+    // the selected row in its middle slot and scrolls the rows under it, one
+    // row a step over scroll_time; the first row has empty slots on its left,
+    // the last on its right [M r63 c3 / c456]. GD08_HLIST_LEGACY=1: from the left.
+    static const bool hlistLegacy = SDL_getenv("GD08_HLIST_LEGACY") != nullptr;
+    const bool centred = !hlistLegacy && !vertical && !swatch && list->scrollPastMinDisplay && list->scrollPastMaxDisplay && shown > 1;
+    int rowLo = s.first, rowHi = std::min(int(s.rows.size()), s.first + shown);
+    if (centred) {
+        const double now = double(SDL_GetTicksNS()) / 1e6;
+        if (s.shownPos < 0 || s.lastMs < 0) s.shownPos = float(std::max(0, s.selected));
+        else {
+            const float step = float(std::clamp(now - s.lastMs, 0.0, 100.0) / 1000.0 / std::max(0.01f, list->scrollTime));
+            const float target = float(std::max(0, s.selected));
+            s.shownPos = s.shownPos < target ? std::min(target, s.shownPos + step) : std::max(target, s.shownPos - step);
+            // more than a row behind (a jump): no slow crawl across
+            if (std::fabs(target - s.shownPos) > 1.0f) s.shownPos = target + (s.shownPos < target ? -1.0f : 1.0f);
+        }
+        s.lastMs = now;
+        s.first = 0;
+        const int half = shown / 2;
+        rowLo = std::max(0, int(std::floor(s.shownPos)) - half - 1);
+        rowHi = std::min(int(s.rows.size()), int(std::ceil(s.shownPos)) + half + 2);
+    }
     auto slotOf = [&](int row) { return s.rows[size_t(row)].slot > -1 ? s.rows[size_t(row)].slot : float(row); };
     const float firstSlot = s.first > 0 ? slotOf(s.first) : 0.0f;
     // Each shown row's place: its slot x spacing, plus the gaps of the shown
@@ -2762,6 +2839,7 @@ void UiView::drawList(MaterialRenderer& r, const scene::Object& o) {
     // takes its row's place (0x82271F80: the selected position x spacing +
     // the gaps above it) [C].
     auto offOf = [&](int row) {
+        if (centred) return (float(row) - s.shownPos + float(shown / 2)) * list->spacing;
         float gaps = 0;
         for (int r = s.first; r < row; ++r) gaps += s.rows[size_t(r)].gap;
         return (slotOf(row) - firstSlot) * list->spacing + gaps;
@@ -2771,7 +2849,7 @@ void UiView::drawList(MaterialRenderer& r, const scene::Object& o) {
     // (normal r g b) (selecting ...) (disabled ...))) [C data], the mesh at
     // its own place in the row, tinted by the list's state.
     if (const ::DataNode* hl = style.node->find("highlight"); hl && hl->children.size() > 1 && hl->children[1].isText() &&
-                                                               s.selected >= s.first && s.selected < int(s.rows.size()) && s.selected < s.first + shown)
+                                                               s.selected >= rowLo && s.selected < rowHi)
         if (const scene::Mesh* hm = res->find<scene::Mesh>(hl->children[1].s)) {
             float tint[4] = {1, 1, 1, 1};
             if (const ::DataNode* hc = hl->find("colors")) {
@@ -2779,7 +2857,7 @@ void UiView::drawList(MaterialRenderer& r, const scene::Object& o) {
                 if (c && c->children.size() >= 4)
                     for (int k = 0; k < 3; ++k) tint[k] = c->floatAt(size_t(k + 1));
             }
-            const float off = offOf(s.selected);
+            const float off = centred ? float(shown / 2) * list->spacing : offOf(s.selected);  // centred: the middle slot
             const scene::Xfm at = scene::compose(hm->trans.local, scene::compose(vertical ? moveXfm(0, 0, -off) : moveXfm(off, 0, 0), lw));
             if (!hm->verts.empty()) {
                 ListHighlight& h = listHighlights_[o.name];
@@ -2828,9 +2906,10 @@ void UiView::drawList(MaterialRenderer& r, const scene::Object& o) {
             drawMesh(r, cache_, *hm, toMat4(at), &pose_, findMat(*hm, hm->mat));
             ++meshesDrawn_;
         }
-    for (int row = s.first; row < int(s.rows.size()) && row < s.first + shown; ++row) {
+    for (int row = rowLo; row < rowHi; ++row) {
         const ListRow& lr = s.rows[size_t(row)];
         const float off = offOf(row);
+        if (centred && (off < -0.75f * list->spacing || off > (float(shown) - 0.25f) * list->spacing)) continue;
         const scene::Xfm rowWorld = scene::compose(vertical ? moveXfm(0, 0, -off) : moveXfm(off, 0, 0), lw);
         const char* kind = lr.disabled ? "disabled" : row == s.selected ? "highlight" : "normal";
         for (size_t e = 0; e < elements.size(); ++e) {
@@ -2883,7 +2962,19 @@ void UiView::drawList(MaterialRenderer& r, const scene::Object& o) {
                     ++meshesDrawn_;
                     continue;
                 }
-                drawMeshAt(r, *m, findMat(*m, it->second == "*" ? m->mat : it->second), scene::compose(m->trans.local, rowWorld));  // "*": the mesh's own
+                const scene::Mat* em = findMat(*m, it->second == "*" ? m->mat : it->second);
+                if (auto tf = lr.texFiles.find(elements[e].name); tf != lr.texFiles.end() && em) {
+                    // The row's own texture file on the element's material (the challenge tiles' cover art).
+                    if (const scene::Tex* tx = textureFile(tf->second)) {
+                        auto& ms = pose_.matState(em);
+                        const auto saved = ms;
+                        ms.tex = tx;
+                        drawMeshAt(r, *m, em, scene::compose(m->trans.local, rowWorld));
+                        ms = saved;
+                        continue;
+                    }
+                }
+                drawMeshAt(r, *m, em, scene::compose(m->trans.local, rowWorld));  // "*": the mesh's own
                 continue;
             }
             auto it = lr.texts.find(elements[e].name);

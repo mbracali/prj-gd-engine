@@ -192,6 +192,12 @@ bool ComponentObj::buttonDown(int button, int player) {
         // [I]: left / right step it as up / down. GD08_SWATCHNAV_LEGACY=1: up / down only.
         if (object && object->cls == "BandSwatch" && (button == kPad_DLeft || button == kPad_DRight) && !SDL_getenv("GD08_SWATCHNAV_LEGACY"))
             button = button == kPad_DRight ? kPad_DDown : kPad_DUp;
+        // Audit 3 rules 4 §4.2: a list laid out across (challenges.lst,
+        // (vertical FALSE)) steps on right and down, back on left and up [M r63].
+        // GD08_HLISTNAV_LEGACY=1: up / down only.
+        static const bool hnavLegacy = SDL_getenv("GD08_HLISTNAV_LEGACY") != nullptr;
+        if (!hnavLegacy && (button == kPad_DLeft || button == kPad_DRight) && panel && panel->view && object && panel->view->listAcross(*object))
+            button = button == kPad_DRight ? kPad_DDown : kPad_DUp;
         if (button == kPad_DUp || button == kPad_DDown) {
             if (n <= 0) return true;
             int next = selected + (button == kPad_DDown ? 1 : -1);
@@ -891,7 +897,14 @@ void PanelObj::unload() {
     scoped_.clear();
     scopeFocus.clear();
     disabled.clear();
-    focus.clear(), lastFocus.clear();
+    // A3-007: the last focus outlives the panel's unload (the Options and
+    // Quickplay submenus keep MANAGE DATA / TUG OF WAR highlighted after a
+    // sub-screen with its own milo, as the original [M fa/orig/st
+    // op_after_md, nA_tw0]); enter() checks the component still exists.
+    // GD08_FOCUSKEEP_LEGACY=1: forgotten on unload.
+    static const bool focusKeepLegacy = SDL_getenv("GD08_FOCUSKEEP_LEGACY") != nullptr;
+    focus.clear();
+    if (focusKeepLegacy) lastFocus.clear();
     view.reset();
     loaded = false;
 }
@@ -903,7 +916,12 @@ void PanelObj::enter() {
     // The focus: (focus x) unless the last one is kept (retain_last_focus,
     // default TRUE) and the panel does not reset it (reset_focus).
     const bool retain = handler("retain_last_focus") || props.count("retain_last_focus") ? getProp(ui.interp(), "retain_last_focus").truthy() : true;
-    const bool reset = getProp(ui.interp(), "reset_focus").truthy();
+    // A3-007: (reset_focus TRUE) (main.dta's sub-screen panels) resets the
+    // focus going forward; coming back (Back from MANAGE DATA, from a
+    // lobby) the last focus stays, as the original [M fa/orig/st
+    // op_after_md, nA_tw0, nA_sd1; I: the rule]. GD08_FOCUSKEEP_LEGACY=1: reset both ways.
+    static const bool resetBackLegacy = SDL_getenv("GD08_FOCUSKEEP_LEGACY") != nullptr;
+    const bool reset = getProp(ui.interp(), "reset_focus").truthy() && (resetBackLegacy || !ui.transitionBack());
     std::string f = (retain && !reset && !lastFocus.empty()) ? lastFocus : getProp(ui.interp(), "focus").str();
     if (f == "0") f.clear();
     if (!f.empty() && !component(f)) f.clear();

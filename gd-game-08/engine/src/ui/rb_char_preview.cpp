@@ -149,8 +149,27 @@ bool RbCharPreview::playGroup(const std::string& group) {
         if (!clip) clip = set->next(*g);
     }
     if (!clip) clip = set->clip(group);
+    // Audit 3 rules 4 §2.2: in a shot the rocker's root stays at the shot's
+    // target transform and the clip's facing does not turn it: tattoo_face_01
+    // holds bone_facing.rotz -3.13 for its whole length, which turned the
+    // rocker's back to the hair / heads cameras where the original shows the
+    // face (r63/x/s2). The facing is taken from where the clip starts (delta),
+    // so a constant facing places nothing [M: matches s2 with the delta].
+    // GD08_SHOTFACING_LEGACY=1: the absolute facing (the lobby's) here too.
+    static const bool shotFacingLegacy = SDL_getenv("GD08_SHOTFACING_LEGACY") != nullptr;
+    if (!shotFacingLegacy) ch_->setMoveSelf(true);
     if (SDL_getenv("GD08_SHOTLOG")) SDL_Log("char preview: shot group %s -> %s", group.c_str(), clip ? clip->name.c_str() : "(none in the set)");
     if (clip) d->playClip(clip, 0);
+    if (clip && SDL_getenv("GD08_SHOTLOG")) {
+        const scene::CharBonesSamples& fs = clip->full;
+        for (float t : {0.0f, 1.0f}) {
+            std::vector<float> v;
+            chr::sampleSet(fs, t, v);
+            for (size_t b = 0; b < fs.bones.size(); ++b)
+                if (fs.bones[b].name.rfind("bone_facing", 0) == 0 || fs.bones[b].name.rfind("bone_pelvis", 0) == 0)
+                    SDL_Log("char preview: %s t %.1f %s %.2f", clip->name.c_str(), double(t), fs.bones[b].name.c_str(), double(v[size_t(fs.offset[b])]));
+        }
+    }
     return clip != nullptr;
 }
 

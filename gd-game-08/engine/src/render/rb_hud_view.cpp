@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: LicenseRef-GDE-PolyForm-NC-1.0.0-plus-terms
 // Guitar Dream Engine, https://github.com/mbracali/prj-gd-engine. See LICENSE and LICENSE-ADDITIONAL-TERMS.md.
 #include "render/rb_hud_view.h"
+#include "render/tutorial_tv.h"
 
 #include "data/midi.h"
 #include "render/rb_prop_anim.h"
@@ -404,6 +405,9 @@ void RbHudView::reset(float introAtMs, const TempoMap* tempo) {
     tempo_ = tempo;
     if (!panel_) return;
     pose_.clear();
+    // A3-012: the tutorial's trackpanel triggers survive the HUD's reset for
+    // a lesson's next song (run again at the next draw; empty outside a tutorial).
+    tutorial_tv::pendingTriggers() = tutorial_tv::firedTriggers();
     for (const auto& [owner, d] : panel_->root().subdirs)
         if (d)
             if (const scene::Object* o = panel_->root().get(owner)) pose_.setDirBase(d.get(), o);
@@ -1257,6 +1261,15 @@ void RbHudView::setCamera() {
     x.pos = {0, 0, 0};
     camera_.world = gfx::toMat4(x);
     camera_.yFov = cam->yFov, camera_.nearPlane = cam->nearPlane, camera_.farPlane = cam->farPlane;
+    // A3-012: tutorials_tv_camera.anim (render/tutorial_tv.h): y_fov 34.52 ->
+    // 60 degrees and screen_rect.y 0 -> -0.095 (the picture 9.5 % of the
+    // screen higher: NDC + 0.19) as the track goes into the TV.
+    if (const float t = tutorial_tv::hudT(); t > 0) {
+        camera_.yFov = tutorial_tv::fov(cam->yFov, 34.52f, 60.0f, t);
+        camera_.jitterY = 0.19f * t;
+    } else {
+        camera_.jitterY = 0;
+    }
     camera_.aspect = float(viewW_) / float(viewH_);
     pose_.setCamera(x);
 }
@@ -1511,6 +1524,13 @@ void RbHudView::draw(gfx::Renderer& r, gfx::SceneCache& cache, const State& stat
     if (!panel_) return;
     tempo_ = state.tempo;
     if (nowMs < lastMs_ - 1000.0f) reset(introAtMs_, state.tempo);
+    // A3-012: the scripts' trackpanel triggers (tutorial_setup.trig hides
+    // star_meter_multiplier, scoreboard and crowd_meter) [C data].
+    if (auto& pend = tutorial_tv::pendingTriggers(); !pend.empty()) {
+        for (const std::string& n : pend)
+            if (!trigger(&panel_->root(), n, nowMs) && SDL_getenv("GD08_HUDLOG")) SDL_Log("RB HUD: no trigger %s", n.c_str());
+        pend.clear();
+    }
     // RB2's streak and Overdrive meters live in each gem track (card C6):
     // their inputs go to the track view by part.
     for (const Track& t : state.tracks) {

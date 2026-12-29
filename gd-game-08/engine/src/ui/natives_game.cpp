@@ -4,6 +4,7 @@
 // 0x822B8B18), gamecfg (modes.dta), the players' configs, player0 / player1
 // / band (the results), beatmatch, and the track and HUD panels over the
 // program's track and HUD (UiHost).
+#include "render/tutorial_tv.h"
 #include <SDL3/SDL.h>
 
 #include <algorithm>
@@ -847,6 +848,23 @@ public:
             return true;
         }
         if (msg == "loaded") return r = Value::integer(host.gameLoaded() ? 1 : 0), true;
+        // A3-012: the tutorials' next lesson song (tutorial/globals/song.dta
+        // LOAD_NEW_SONG_START / _AFTER): {game start_load_song <song>}, then
+        // {$task wait {! {game is_loaded}}} (a task's wait holds while its
+        // condition is true: until the song is loaded; the port loads at
+        // once), then {game start_song_now}:
+        // the song begins as a game panel enter's does [C data; I: the
+        // native's names read as the script uses them]. Before, both were
+        // unhandled and the lesson waited forever after LESSON 2.
+        // GD08_TUTSONG_LEGACY=1: unhandled.
+        static const bool tutSongLegacy = SDL_getenv("GD08_TUTSONG_LEGACY") != nullptr;
+        if (!tutSongLegacy && msg == "start_load_song") {
+            if (!args.empty()) s.song = argStr(0);
+            loadGame();
+            return true;
+        }
+        if (!tutSongLegacy && msg == "is_loaded") return r = Value::integer(host.gameLoaded() ? 1 : 0), true;
+        if (!tutSongLegacy && msg == "start_song_now") return pendingBegin_ = true, true;
         if (PanelObj::handleNative(in, msg, args, r)) return true;
         // What the game's script and natives leave goes on to the sinks:
         // game.dta's {handle ($this slide_meter_in)} reaches hud_panel,
@@ -872,6 +890,60 @@ private:
     bool pendingBegin_ = false;
     bool preloaded_ = false;  // load_song loaded the song: enter does not load it again
 };
+
+// A3-012: the tutorials' TV anims ({get_track_panel} find
+// tutorials_tv_camera.anim, {{get_track_panel} get_first_track} find
+// tutorials_game_camera.anim) and trackpanel triggers ({coop_track_panel
+// find tutorial_setup.trig} trigger): animate (range a b) (period s) /
+// set_frame go to render/tutorial_tv.h, trigger to the HUD view.
+class TutorialTvObj : public ScriptObject {
+public:
+    TutorialTvObj(const std::string& name, int which) : ScriptObject(name, which == 2 ? "EventTrigger" : "PropAnim"), which_(which) {}
+    bool handleNative(Interp& in, const std::string& msg, std::vector<Value>& args, Value& r) override {
+        r = Value::integer(0);
+        if (which_ == 2) {
+            if (msg == "trigger" && name().rfind("track:", 0) != 0) tutorial_tv::pendingTriggers().push_back(name()), tutorial_tv::firedTriggers().push_back(name());
+            return true;
+        }
+        tutorial_tv::Anim& a = which_ == 0 ? tutorial_tv::hud() : tutorial_tv::game();
+        if (msg == "set_frame") {
+            const Value v = args.empty() ? Value::integer(0) : in.evalValue(args[0]);
+            a = {};
+            a.to = v.isNumber() ? float(v.number()) : 0.0f;
+            if (SDL_getenv("GD08_HUDLOG")) SDL_Log("tutorial tv: %s set_frame %.0f", name().c_str(), double(a.to));
+            return true;
+        }
+        if (msg == "animate") {
+            float from = a.frame(tutorial_tv::nowMs()), to = 30, period = 0;
+            for (const Value& raw : args) {
+                Value v = in.evalValue(raw);
+                if (v.type != Value::Type::Array || !v.array || v.array->empty()) continue;
+                const std::string key = (*v.array)[0].str();
+                auto num = [&](size_t i, float def) {
+                    if (i >= v.array->size()) return def;
+                    const Value x = in.evalValue((*v.array)[i]);
+                    return x.isNumber() ? float(x.number()) : def;
+                };
+                if (key == "range") from = num(1, from), to = num(2, to);
+                else if (key == "period") period = num(1, 0);
+            }
+            a.from = from, a.to = to, a.period = period, a.startMs = tutorial_tv::nowMs();
+            if (SDL_getenv("GD08_HUDLOG")) SDL_Log("tutorial tv: %s %.0f -> %.0f over %.2f s", name().c_str(), double(from), double(to), double(period));
+            return true;
+        }
+        return msg == "frame" || msg == "end_frame";
+    }
+
+private:
+    int which_;  // 0 HUD camera anim, 1 game camera anim, 2 trackpanel trigger
+};
+
+static ScriptObject* tutorialTvObject(const std::string& name) {
+    static std::map<std::string, std::unique_ptr<TutorialTvObj>> objs;
+    auto& o = objs[name];
+    if (!o) o = std::make_unique<TutorialTvObj>(name, name == "tutorials_tv_camera.anim" ? 0 : name == "tutorials_game_camera.anim" ? 1 : 2);
+    return o.get();
+}
 
 // TrackPanel / HudPanel: GH2's track and HUD panels, drawn by the program
 // (render/track_view.h, render/hud_view.h) and steered by the scripts.
@@ -904,8 +976,21 @@ public:
         // [I: the native is not read].
         if (track_ && msg == "band_to_slot") return r = Value::integer(std::clamp(intArg(args, 0), 0, 1)), true;
         // RB's track panel: its first track ({coop_track_panel get_first_track}, the tutorials) [I: the first player's].
+        static const bool tvLegacy = SDL_getenv("GD08_TUTORIALTV_LEGACY") != nullptr;
+        if (track_ && msg == "find" && !tvLegacy && !args.empty()) {
+            const std::string n = in.evalValue(args[0]).str();
+            if (n == "tutorials_tv_camera.anim" || (n.size() > 5 && n.compare(n.size() - 5, 5, ".trig") == 0)) return r = Value::obj(tutorialTvObject(n)), true;
+        }
         if (track_ && msg == "get_first_track") {
             ScriptObject* t = in.findObject("track_dir0");
+            // A3-012: the first player's track (player0 track); track_dir0 is
+            // not a registered name. GD08_TUTORIALTV_LEGACY=1: as before.
+            if (!t && !SDL_getenv("GD08_TUTORIALTV_LEGACY"))
+                if (ScriptObject* p0 = in.findObject("player0")) {
+                    Value tv = Value::integer(0);
+                    std::vector<Value> none;
+                    if (p0->handleNative(in, "track", none, tv) && tv.object) t = tv.object;
+                }
             return r = t ? Value::obj(t) : Value::integer(0), true;
         }
         if (track_ ? kTrack.count(msg) : kHud.count(msg)) {
@@ -961,6 +1046,14 @@ public:
         // RB's deploy / stop_deploy (player.dta send_track): the program's track view draws Overdrive itself.
         if (msg == "deploy" || msg == "stop_deploy") return true;
         if (msg == "get_dir") return r = Value::obj(this), true;
+        if (msg == "find" && !args.empty() && !SDL_getenv("GD08_TUTORIALTV_LEGACY")) {
+            const std::string n = in.evalValue(args[0]).str();
+            if (n == "tutorials_game_camera.anim") return r = Value::obj(tutorialTvObject(n)), true;
+            // The track's other tutorial objects (tails.grp, band_power_meter,
+            // tutorial_*_intro.tnm): accepted and not drawn [I].
+            return r = Value::obj(tutorialTvObject("track:" + n)), true;
+        }
+        if (msg == "handle_new_song" || msg == "enable_slot" || msg == "disable_slot") return true;
         if (msg == "animate") {
             std::vector<Value> a{Value::integer(p_)};
             for (const Value& raw : args) {
@@ -999,7 +1092,7 @@ public:
                 r = Value::integer(0);
                 if (msg == "score") return r = Value::integer(b->score()), true;
                 if (msg == "num_stars") return r = Value::integer(b->stars()), true;
-                if (msg == "star_rating") return r = Value::string(starSymbol(ui_, b->stars())), true;
+                if (msg == "star_rating") return r = Value::string(starSymbol(ui_, SDL_getenv("GD08_STARFLOOR_LEGACY") ? b->stars() : std::max(1, b->stars()))), true;  // A3-018
                 if (msg == "longest_streak") return r = Value::integer(b->longestStreak()), true;
                 if (msg == "current_streak") return r = Value::integer(b->streak()), true;
                 if (msg == "base_multiplier") return r = Value::integer(b->baseMultiplier()), true;
@@ -1078,6 +1171,12 @@ private:
         if (msg == "notes_hit") return r = Value::integer(p ? p->notesHit() : 0), true;
         if (msg == "notes_hit_fraction") return r = Value::real(p && gems > 0 ? float(p->notesHit()) / float(gems) : 0.0f), true;
         if (msg == "fill_hit_count") return r = Value::integer(ui_.host().gameCounter(index, "fills_deployed")), true;
+        // A3-113: the award line's solo share (performance_awards.dta), from
+        // the song's kept result. GD08_SOLOAWARD_LEGACY=1: 0.
+        if (msg == "solo_percentage" && !SDL_getenv("GD08_SOLOAWARD_LEGACY")) {
+            const UiHost::SongResult res = ui_.host().lastResult(index);
+            return r = Value::integer(res.valid ? res.soloPct : 0), true;
+        }
         if (msg == "failed_deploy" || msg == "saved_count" || msg == "strummed_down" || msg == "strummed_up" ||
             msg == "deploy_count" || msg == "solo_percentage")
             return r = Value::integer(0), true;
@@ -1091,6 +1190,11 @@ private:
             // COMPLETED's stars), the song just completed's (meta_performer complete_song).
             if (st <= 0 && ui_.interp().findObject("meta_performer"))
                 st = ui_.interp().send("meta_performer", "completed_stars", {}, false).integerValue();
+            // A3-018: the results' star label shows one star for a completed
+            // song with no star earned (the original: 0 points, No Fail, one
+            // star beside the 0) [I: the floor measured, not read].
+            // GD08_STARFLOOR_LEGACY=1: nothing for 0 stars.
+            if (st <= 0 && !SDL_getenv("GD08_STARFLOOR_LEGACY")) st = 1;
             return r = Value::string(starSymbol(ui_, st)), true;
         }
         if (msg == "longest_streak") return r = Value::integer(p ? p->longestStreak() : 0), true;

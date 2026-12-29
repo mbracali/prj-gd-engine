@@ -1605,6 +1605,7 @@ struct ChallengeInfo {
     std::vector<std::string> instruments;
     bool showListName = false;
     std::string charUnlock;
+    std::string coverArt;  // rules4 §4.1: (cover_art "band0")
 };
 const std::vector<ChallengeInfo>& challenges(UiManager& ui) {
     static std::vector<ChallengeInfo> out;
@@ -1638,6 +1639,7 @@ const std::vector<ChallengeInfo>& challenges(UiManager& ui) {
                             if (w.isText()) ci.instruments.push_back(w.s);
                 }
             ci.showListName = flag(c.find("show_list_name"), false);
+            if (const DataNode* ca = c.find("cover_art")) ci.coverArt = text(ca);
             if (const DataNode* cu = c.find("char_unlock"))
                 if (const DataNode* t = cu->find("token")) ci.charUnlock = text(t);
             out.push_back(ci);
@@ -3904,6 +3906,12 @@ public:
                     SDL_Log("practice space %s: slot %s%zu.pxy player %d at %.1f %.1f %.1f", ui.currentScreen().c_str(), kind, i, pn, double(sat.pos[0]), double(sat.pos[1]), double(sat.pos[2]));
                 if (slots_[i]->set(ui, look)) slotChars.push_back({slots_[i].get(), sat, proxyEnviron(*view, std::string(kind) + std::to_string(i) + ".pxy")});
             }
+        } else if (static const bool bandSelLegacy = SDL_getenv("GD08_BANDSELCHAR_LEGACY") != nullptr;
+                   !bandSelLegacy && ui.currentScreen().rfind("tour_band_sel", 0) == 0) {
+            // A3-076: SELECT YOUR BAND shows the empty practice space, with
+            // and without a saved band [M fa/orig/nC/t02_local, xref round5
+            // tour 05]: no band is chosen yet, so no player's character is
+            // placed [I: the reason]. GD08_BANDSELCHAR_LEGACY=1: shown.
         } else if (showing && view && !shown && !legacy && !hubLegacy()) {
             // A screen without player slots (the band hub, its profile and
             // roster screens): RB's CharSelectPanel poll (RB 0x828433C0) [C]
@@ -4800,7 +4808,12 @@ public:
         // [I: needs research: how the original places those clips].
         if (view && shown && !shopClipLegacy) {
             const std::string g = cam_.targetAnim(*view, "char0");
-            if (g.rfind("tattoo_", 0) != 0) preview_.playGroup(g);
+            // Audit 3 rules 4 §2: the shot teleports char0 with its authored
+            // rotation and the tattoo_* clips carry absolute facing (no
+            // facing delta), so they play as the others: the root stays at
+            // the shot's target. GD08_SHOPTATTOO_LEGACY=1: those keep the idle.
+            static const bool tattooLegacy = SDL_getenv("GD08_SHOPTATTOO_LEGACY") != nullptr;
+            if (!tattooLegacy || g.rfind("tattoo_", 0) != 0) preview_.playGroup(g);
         }
         if (view) cam_.apply(*view, "char0", shown ? preview_.character() : nullptr);
         // The rocker inside the room's PostProc (store_film.pp: its grade and
@@ -4900,7 +4913,9 @@ class PatchPanelObj;
 // patch (patch.milo patch.rndtex) is not drawn.
 namespace {
 
-constexpr int kPatchLayers = 13;  // audit 3 batch 4: 13 layers were made in the original (r61 p8-p17; the maximum not confirmed)
+// Audit 3 rules 4 §3: every patch is made with 50 layer slots [C] (the 13
+// of batch 4 was where the emulator froze). GD08_PATCHLAYERS_LEGACY=1: 13.
+static const int kPatchLayers = SDL_getenv("GD08_PATCHLAYERS_LEGACY") ? 13 : 50;
 
 // The stickers of a category (ui.dta (patch (stickers ...))): the milo's Tex
 // objects of type sticker, in order, with their properties [C data].
@@ -5543,7 +5558,21 @@ public:
         list_->texts = [this, &in](const std::string& n, gfx::UiView::ListRow& row) {
             // list_challenge.milo: challenge.lbl, in_progress.lbl, new.lbl, icon.lbl [C data].
             row.texts["challenge.lbl"] = row.texts["name.lbl"];
-            if (challengeStatusOf(in, n) == 3) row.texts["new.lbl"] = ui.localize("tour_new");
+            const int status = challengeStatusOf(in, n);
+            if (status == 3) row.texts["new.lbl"] = ui.localize("tour_new");
+            // Audit 3 rules 4 §4.1: the tile's album.mesh shows the cover art
+            // ui/tour_challenge/cover_art/<cover_art>_keep.png; a locked
+            // challenge its locked.mat (the round padlock badge) [C data].
+            // GD08_CHALLENGETILES_LEGACY=1: no tile art.
+            static const bool tilesLegacy = SDL_getenv("GD08_CHALLENGETILES_LEGACY") != nullptr;
+            if (!tilesLegacy) {
+                const ChallengeInfo* c = challengeInfo(ui, n);
+                if (status == 0) row.mats["album.mesh"] = "locked.mat";
+                else if (c && !c->coverArt.empty()) {
+                    row.mats["album.mesh"] = "*";
+                    row.texFiles["album.mesh"] = "ui/tour_challenge/cover_art/" + c->coverArt + "_keep.png";
+                }
+            }
         };
         list_->refresh();
         PanelObj::enter();
@@ -5710,7 +5739,17 @@ public:
         if (!running_) return;
         const double now = double(SDL_GetTicks());
         while (next_ < hits_ && now >= startMs_ + double(next_) * cycle_) {
-            if (!getProp(ui.interp(), "is_video").truthy()) ui.interp().send("synth", "play", {Value::symbol("click")}, false);
+            // Audit 3 rules 4 §8: the beat is the stream sfx/streams/sync_clap
+            // (the hardware sensor test: sync_beep), one clap a cycle [C: the
+            // streams; I: restarted on each beat, the [Q] of the rule].
+            // GD08_CALCLAP_LEGACY=1: the synth's click.
+            static const bool clapLegacy = SDL_getenv("GD08_CALCLAP_LEGACY") != nullptr;
+            if (!getProp(ui.interp(), "is_video").truthy()) {
+                const bool hw = getProp(ui.interp(), "is_hardware").truthy();
+                if (clapLegacy || !ui.host().playVoice(hw ? "sfx/streams/sync_beep.mogg" : "sfx/streams/sync_clap.mogg", 0.0f))
+                    ui.interp().send("synth", "play", {Value::symbol("click")}, false);
+                if (SDL_getenv("GD08_SFXLOG")) SDL_Log("calibration beat %d: %s", next_, clapLegacy ? "click" : hw ? "sync_beep" : "sync_clap");
+            }
             ++next_;
             // The beats left [I: the label's text format: needs research].
             if (view) view->setText("cal_reps.lbl", std::to_string(hits_ - next_));
@@ -6072,6 +6111,31 @@ public:
             if (msg == "get_lineup_provider" || msg == "get_standin_provider" || msg == "get_top_songs_provider" || msg == "get_battle_history_provider" ||
                 msg == "get_standin_char_provider") {
                 RbList*& l = rb2Lists_[msg];
+                // Audit 3 rules 4 §7 (A3-073): lineup.lst lists the band's
+                // members (init_from_band <band>: the lineup provider's rows,
+                // each the member's name) [C script; I: the row's other
+                // labels]. GD08_PROFILE_LINEUP_LEGACY=1: empty.
+                static const bool lineupLegacy = SDL_getenv("GD08_PROFILE_LINEUP_LEGACY") != nullptr;
+                if (!l && msg == "get_lineup_provider" && !lineupLegacy) {
+                    l = m.own(std::make_unique<RbList>(name() + "_" + msg));
+                    auto* bandOf = &lineupBand_;
+                    l->build = [bandOf] {
+                        std::vector<std::string> v;
+                        if (auto* bb = dynamic_cast<RbBandObj*>(*bandOf))
+                            for (const std::string& n : bb->d.members) v.push_back(n);
+                        return v;
+                    };
+                    // list_lineup's char_name.lbl (user_name / status / icon not filled: needs research).
+                    l->texts = [](const std::string& n, gfx::UiView::ListRow& row) { row.texts["char_name.lbl"] = n; };
+                    l->extra = [bandOf, l](Interp& i2, const std::string& x, std::vector<Value>& a, Value& rr) {
+                        if (x == "init_from_band") {
+                            *bandOf = a.empty() ? nullptr : i2.evalValue(a[0]).object;
+                            l->refresh();
+                            return rr = Value::integer(0), true;
+                        }
+                        return false;
+                    };
+                }
                 if (!l) {
                     l = m.own(std::make_unique<RbList>(name() + "_" + msg));
                     l->build = [] { return std::vector<std::string>{}; };
@@ -6150,6 +6214,7 @@ public:
     }
 
 private:
+    ScriptObject* lineupBand_ = nullptr;
     static bool tabsLegacy() {
         static const bool l = SDL_getenv("GD08_BANDPROFILE_TABS_LEGACY") != nullptr;
         return l;
@@ -7390,6 +7455,23 @@ void installRbMeta(UiManager& ui, Interp& in, std::vector<std::unique_ptr<Script
         for (RbBandObj* b : m.bands)
             if (b->name() == s) {
                 r.texts["name.lbl"] = b->d.name;
+                // A3-075: the original's band row shows the logo tile
+                // (logo.mesh) and, under the name, the band's rating
+                // (rating.pdiff: roster size and difficulty_rating, as
+                // tour.dta sets the profile's) and no career score line
+                // [M fa/orig/nC/t02_local, r63/x/si2]. GD08_BANDROW_LEGACY=1:
+                // the "<n> Career Score" line, no tile, no rating.
+                static const bool rowLegacy = SDL_getenv("GD08_BANDROW_LEGACY") != nullptr;
+                if (!rowLegacy) {
+                    const int diff = b->d.stars.empty() ? 0 : b->d.minDifficulty;
+                    r.texts["rating.pdiff"] = std::to_string(std::max<size_t>(1, b->d.members.size())) + " " + std::to_string(std::clamp(diff, 0, 3));
+                    // The logo tile (logo.mesh, logo.tex filled by logo.rndtex
+                    // with the band's logo) is not drawn: needs research (the
+                    // source of the original's "BAND LOGO" placeholder;
+                    // ui/textures/generic_band_logo_keep.png is the red Rock
+                    // Band logo, not it).
+                    continue;
+                }
                 long sc = 0;
                 for (const auto& [k, v] : b->d.scores) sc += v;
                 char buf[96];

@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: LicenseRef-GDE-PolyForm-NC-1.0.0-plus-terms
 // Guitar Dream Engine, https://github.com/mbracali/prj-gd-engine. See LICENSE and LICENSE-ADDITIONAL-TERMS.md.
 #include "render/rb_track_view.h"
+#include "render/tutorial_tv.h"
 
 #include <SDL3/SDL.h>
 
@@ -2189,6 +2190,14 @@ void RbTrackView::draw(gfx::Renderer& r, gfx::SceneCache& cache, const Song& son
     camera_.world = bandCamera(gfx::toMat4(pose_.world(cam_)));
     camera_.yFov = cam_->yFov, camera_.nearPlane = cam_->nearPlane, camera_.farPlane = cam_->farPlane;
     if (configured_) camera_.yFov = camFov_, camera_.farPlane = camFar_;
+    // A3-012: tutorials_game_camera.anim (render/tutorial_tv.h): game.cam
+    // y_fov 21.05 -> 36.59 degrees and screen_rect.y 0 -> -0.095.
+    if (const float tt = tutorial_tv::gameT(); tt > 0) {
+        camera_.yFov = tutorial_tv::fov(camera_.yFov, 21.05f, 36.59f, tt);
+        camera_.jitterY = 0.19f * tt / std::max(0.05f, rect[3]);
+    } else {
+        camera_.jitterY = 0;
+    }
     camera_.aspect = float(viewW_) / float(viewH_);
     {
         const gfx::Mat4 vp = camera_.viewProj(false);
