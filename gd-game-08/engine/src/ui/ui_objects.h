@@ -107,6 +107,13 @@ public:
     // The player slots' own focus (RB's MultiFocusScreen): per slot directory, a component of it.
     std::map<std::string, std::string> scopeFocus;
     std::set<std::string> disabled;  // component keys (ComponentObj::key)
+    // {$this add_sink <panel>} (calibration.dta CAL_BASIC_PANEL: the screen's
+    // panel hands its button messages to cal_background_panel) [C data: the
+    // call; I: the messages forwarded are the button ones the panel leaves].
+    std::vector<std::string> sinks;
+    // {<button> set nav_down <button>} (pause.dta set_up_buttons): the
+    // script's links over the milo's, by component name ('' none).
+    std::map<std::string, std::string> navDownSet, navRightSet;
     // Selection in progress (select_frames): the component and when it ends.
     std::string selecting;
     double selectEndMs = 0;

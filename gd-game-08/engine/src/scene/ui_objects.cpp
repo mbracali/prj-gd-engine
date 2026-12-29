@@ -233,7 +233,11 @@ void readUIList(Rd& r, UIList& o) {
 void readBandSwatch(Rd& r, UIList& o) {
     checkVersion(o.version, "BandSwatch", 0, 1);
     if (o.version > 0) r.str();
-    o.version = version(r, "UIList", 9, 9);
+    // A3-070: Rock Band 2's swatches carry a BandList rev 14 (color_select.milo's
+    // color.lst: rev 1, '' palette, then 14) [C data]; before, the decode
+    // stopped there and the swatch list stood at the origin with no layout.
+    o.version = version(r, "UIList", 9, 14);
+    if (o.version != 9 && o.version != 14) bad("BandSwatch's UIList version " + std::to_string(o.version));
     readUIList(r, o);
 }
 

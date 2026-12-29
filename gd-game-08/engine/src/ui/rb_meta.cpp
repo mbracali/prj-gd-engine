@@ -230,6 +230,9 @@ struct CharData {
     std::string name, gender = "male", instrument = "guitar", hometown = "boston", motto;
     int attitude = 256;  // kGenreRocker (config/macros.dta kGenre*: the scripts compare the values)
     std::map<std::string, std::string> outfit;  // category -> piece
+    // A3-070: the colours picked in the shop (category -> primary / secondary
+    // palette index, -1 the piece's default) (color_select_panel).
+    std::map<std::string, std::pair<int, int>> colors;
     std::set<std::string> owned;                // pieces bought or won
     float weight = 0.5f, height = 0.5f;
     int skin = 0, eye = 0, eyebrow = 0;
@@ -306,6 +309,9 @@ struct BandData {
 }  // namespace
 
 class RbMeta;
+namespace {
+const std::vector<std::array<float, 4>>* paletteColors(UiManager& ui, const std::string& pal);  // A3-070 (below)
+}  // namespace
 
 // A character of the profile (TourCharLocal / the solo performer).
 class RbCharObj : public ScriptObject {
@@ -884,13 +890,16 @@ public:
     RbList* palette(const std::string& pal) {
         if (auto it = palettes.find(pal); it != palettes.end()) return it->second;
         int n = 0;
-        try {
-            auto milo = scene::loadMilo(ui_.data(), "char/gen/skin.milo_xbox");
-            if (auto* p = milo->root().find<scene::ColorPalette>(pal)) n = int(p->colors.size());
-        } catch (const std::exception& e) {
-            SDL_Log("rb meta: skin.milo: %s", e.what());
-        }
+        // A3-070 / A3-100: the outfits' palettes too (char/gen/colorpalettes.milo:
+        // hair.pal for the eyebrows), each row its colour on the swatch.
+        const auto* cols = paletteColors(ui_, pal);
+        n = cols ? int(cols->size()) : 0;
         RbList* l = own(std::make_unique<RbList>("rb_palette_" + pal));
+        if (cols && !SDL_getenv("GD08_SWATCH_LEGACY"))
+            l->texts = [cols](const std::string& sym, gfx::UiView::ListRow& row) {
+                const size_t i = size_t(std::atoi(sym.c_str()));
+                if (i < cols->size()) row.mats["color.mesh"] = "*", row.tints["color.mesh"] = {(*cols)[i][0], (*cols)[i][1], (*cols)[i][2]};
+            };
         l->build = [n] {
             std::vector<std::string> v;
             for (int i = 0; i < n; ++i) v.push_back(std::to_string(i));
@@ -980,13 +989,76 @@ namespace {
 std::vector<std::string> modelFinishes(UiManager& ui, const std::string& gender, const std::string& cat, const std::string& model) {
     std::vector<std::string> v;
     const DataNode* c = model.empty() ? nullptr : outfitCategory(ui, gender, cat);
+    // A3-103: the model itself or its name then "_" (make-up's head_4_eyes_1
+    // is not a finish of head_4_eyes_10 .. _19: "CHOOSE FINISH head_4_eyes_1"
+    // before). GD08_FINISH_LEGACY=1: any name containing the model's.
+    static const bool legacy = SDL_getenv("GD08_FINISH_LEGACY") != nullptr;
     for (const auto& [o, n] : entries(c ? c->find("outfits") : nullptr))
-        if (o.find(model) != std::string::npos) v.push_back(o);
+        if (legacy ? o.find(model) != std::string::npos : (o == model || o.rfind(model + "_", 0) == 0)) v.push_back(o);
     return v;
 }
 // The finish chosen in group_select_panel for a model, until the outfit
 // panel wears it (confirm_outfit).
 std::map<std::string, std::string> gChosenFinish;
+// The Rock Shop's try-on (RB2 shop.dta: the rocker wears the focused item
+// while it is browsed; Back puts the old one back) per category, over the
+// shopped character's own outfit in its preview only, so has_outfit /
+// selected_outfit still see what is worn and owned.
+std::map<std::string, std::string> gShopTryOn;
+// A3-070: the colours being tried in color_select_panel (category -> primary / secondary index).
+std::map<std::string, std::pair<int, int>> gShopTryOnColors;
+
+// A3-070: a piece's colour slots, from its OutfitConfig (char/<gender>/outfits/
+// <cat>/gen/<piece>.milo, char/instruments/<cat>/gen/<piece>.milo): the
+// palette of its first colour ("primary": CHOOSE MAIN COLOR) and of its
+// second ("secondary": CHOOSE DETAIL COLOR), each with its authored default
+// index, as game/rb_band.cpp rbOutfitColors applies them [C data: the cfg].
+struct PieceColors {
+    std::string cfg, primary, secondary;
+    int defPrimary = 0, defSecondary = 0;
+};
+PieceColors pieceColors(UiManager& ui, const std::string& gender, const std::string& cat, const std::string& piece) {
+    static std::map<std::string, PieceColors> cache;
+    const std::string inst = cat == "guitar" || cat == "bass" || cat == "mic" || cat == "drum" ? "char/instruments/" + cat + "/gen/" + piece + ".milo_xbox"
+                                                                                                 : "char/" + gender + "/outfits/" + cat + "/gen/" + piece + ".milo_xbox";
+    if (auto it = cache.find(inst); it != cache.end()) return it->second;
+    PieceColors pc;
+    try {
+        if (!piece.empty() && ui.data().exists(inst)) {
+            auto milo = scene::loadMilo(ui.data(), inst);
+            milo->root().forEach([&](scene::Object& o) {
+                const auto* cfg = o.as<scene::OutfitConfig>();
+                if (!cfg) return;
+                for (const auto& col : cfg->colors)
+                    for (const auto& me : col.mats) {
+                        if (pc.primary.empty() && !me.primaryPalette.empty()) pc.primary = me.primaryPalette, pc.defPrimary = int(col.index), pc.cfg = o.name;
+                        if (pc.secondary.empty() && !me.secondaryPalette.empty()) pc.secondary = me.secondaryPalette, pc.defSecondary = int(col.index), pc.cfg = o.name;
+                    }
+            });
+        }
+    } catch (const std::exception& e) {
+        SDL_Log("shop: %s: %s", inst.c_str(), e.what());
+    }
+    return cache[inst] = pc;
+}
+// char/gen/colorpalettes.milo's palettes (the outfits') and char/gen/skin.milo's (the creator's).
+const std::vector<std::array<float, 4>>* paletteColors(UiManager& ui, const std::string& pal) {
+    static std::map<std::string, std::vector<std::array<float, 4>>> pals;
+    static bool loaded = false;
+    if (!loaded) {
+        loaded = true;
+        for (const char* f : {"char/gen/colorpalettes.milo_xbox", "char/gen/skin.milo_xbox"}) try {
+                auto milo = scene::loadMilo(ui.data(), f);
+                milo->root().forEach([&](scene::Object& o) {
+                    if (auto* p = o.as<scene::ColorPalette>(); p && !pals.count(o.name)) pals[o.name] = p->colors;
+                });
+            } catch (const std::exception& e) {
+                SDL_Log("shop: %s: %s", f, e.what());
+            }
+    }
+    auto it = pals.find(pal);
+    return it == pals.end() ? nullptr : &it->second;
+}
 }  // namespace
 
 bool RbCharObj::handleNative(Interp& in, const std::string& msg, std::vector<Value>& args, Value& r) {
@@ -1020,6 +1092,12 @@ bool RbCharObj::handleNative(Interp& in, const std::string& msg, std::vector<Val
     if (msg == "set_skin_color") return d.skin = iArg(args, last), true;
     if (msg == "set_eye_color") return d.eye = iArg(args, last), true;
     if (msg == "set_eyebrow_color") return d.eyebrow = iArg(args, last), true;
+    // A3-100: ink_scissors.dta eyebrow_color_panel: {color.lst set_colors
+    // {$char find hair.pal}}, {color.lst set_selected {$char get
+    // eyebrow_color_index}} [C data]: the palette as a swatch list.
+    if (msg == "find" && !args.empty() && sArg(args, 0).size() > 4 && sArg(args, 0).rfind(".pal") == sArg(args, 0).size() - 4 && !SDL_getenv("GD08_SHOPCOLOR_LEGACY"))
+        return r = Value::obj(m.palette(sArg(args, 0))), true;
+    if (msg == "get_eyebrow_color_index" || (msg == "get" && sArg(args, 0) == "eyebrow_color_index")) return r = Value::integer(d.eyebrow), true;
     if (msg == "skin_color") return r = Value::integer(d.skin), true;
     // The tattoos (shop.dta tattoo_select_panel / facepaint_select_panel):
     // {$tour_char tattoo_patch <location>} the patch index, -1 none;
@@ -2241,6 +2319,15 @@ void RbMeta::save() {
         Json seenTowns = Json::array();
         for (const std::string& s : c->d.seenTowns) seenTowns.a.push_back(Json::string(s));
         j.set("seen_towns", seenTowns);
+        if (!c->d.colors.empty()) {
+            Json co = Json::object();
+            for (const auto& [k, v] : c->d.colors) {
+                Json pr = Json::array();
+                pr.a.push_back(Json::number(v.first)), pr.a.push_back(Json::number(v.second));
+                co.set(k, pr);
+            }
+            j.set("colors", co);
+        }
         Json o = Json::object();
         for (const auto& [k, v] : c->d.outfit) o.set(k, Json::string(v));
         j.set("outfit", o);
@@ -2370,6 +2457,8 @@ void RbMeta::load() {
         c->d.town = j["town"].str(), c->d.venue = j["venue"].str();
         for (const Json& s : j["seen_towns"].a) c->d.seenTowns.insert(s.str());
         for (const auto& [k, v] : j["outfit"].o) c->d.outfit[k] = v.str();
+        for (const auto& [k, v] : j["colors"].o)
+            if (v.a.size() == 2) c->d.colors[k] = {int(v.a[0].num(-1)), int(v.a[1].num(-1))};
         for (const auto& [set, pa] : j["patches"].o)
             for (const Json& la : pa.a) {
                 chr::Patch patch;
@@ -2890,6 +2979,15 @@ RbCharPreview::Look previewLook(const RbCharObj& c) {
     l.gender = c.d.gender.empty() ? "male" : c.d.gender;
     l.instrument = c.d.instrument.empty() ? "guitar" : c.d.instrument;
     l.outfit = c.d.outfit;
+    for (const auto& [cat, o] : gShopTryOn) l.outfit[cat] = o;
+    // A3-070: the picked colours, the ones being tried over them (a new
+    // piece tried on drops the colours of the one worn) [I].
+    {
+        std::map<std::string, std::pair<int, int>> cols = c.d.colors;
+        for (const auto& [cat, o] : gShopTryOn) cols.erase(cat);
+        for (const auto& [cat, pc] : gShopTryOnColors) cols[cat] = pc;
+        for (const auto& [cat, pc] : cols) l.colors.push_back({cat, pc});
+    }
     l.skin = c.d.skin, l.attitude = uint32_t(c.d.attitude), l.weight = c.d.weight, l.height = c.d.height;
     if (gMeta) l.patches = wornPatches(gMeta->ui(), c.d);
     return l;
@@ -3700,6 +3798,20 @@ const DataNode* outfitCategory(UiManager& ui, const std::string& gender, const s
     return cats ? cats->find(cat) : nullptr;
 }
 
+// The shopped character: Rock Band 2's shop is the shopping user's
+// ({input_mgr get_user} get_char: shop.dta shop_money_panel refresh) [C data];
+// RB1's the player config of shop_char_panel's char_player_num.
+RbCharObj* shopChar(Interp& in) {
+    if (gMeta && gMeta->data.rb2) {
+        const Value u = in.send("input_mgr", "get_user", {}, false);
+        if (u.object)
+            if (auto* c = dynamic_cast<RbCharObj*>(in.send(u.object, "get_char", {}, false).object)) return c;
+    }
+    const int pn = in.send("shop_char_panel", "get", {Value::symbol("char_player_num")}).integerValue();
+    const Value cfg = in.send("game", "get_player_config", {Value::integer(std::max(0, pn))});
+    return cfg.object ? dynamic_cast<RbCharObj*>(in.send(cfg.object, "get_char", {}).object) : nullptr;
+}
+
 // A category's outfits as a list (focus_provider): cost / token per outfit.
 class OutfitList : public RbList {
 public:
@@ -3707,9 +3819,18 @@ public:
     const DataNode* cat = nullptr;
     bool handleNative(Interp& in, const std::string& msg, std::vector<Value>& args, Value& r) override {
         if (msg == "cost") return r = Value::integer(cost(sArg(args, 0))), true;
-        if (msg == "token") return r = Value::symbol(sArg(args, 0)), true;  // the outfit's own name token [C data: locale]
+        if (msg == "token") return r = Value::symbol(token(sArg(args, 0))), true;  // the outfit's own name token [C data: locale]
         if (msg == "is_closet_category") return r = Value::integer(0), true;
         return RbList::handleNative(in, msg, args, r);
+    }
+    // The piece's name token: its (ui_name <token>), else its own name
+    // (outfitloader.dta (none (cost 5) (ui_name bald))) [C data].
+    std::string token(const std::string& o) const {
+        const DataNode* outs = cat ? cat->find("outfits") : nullptr;
+        const DataNode* e = outs ? outs->find(o) : nullptr;
+        if (const DataNode* g = group(o)) e = g;
+        const DataNode* u = e ? e->find("ui_name") : nullptr;
+        return u ? text(u) : o;
     }
     int cost(const std::string& o) const {
         if (const DataNode* g = group(o)) return num(g->find("cost"));
@@ -3758,9 +3879,7 @@ public:
         const Value oc = getProp(ui.interp(), "outfit_char");
         const std::string who = oc.type == Value::Type::Object && oc.object ? oc.object->name() : oc.str();
         if (who == "charcreator_panel") return dynamic_cast<RbCharObj*>(ui.interp().send("charcreator_panel", "get_tour_char", {}).object);
-        const int pn = ui.interp().send("shop_char_panel", "get", {Value::symbol("char_player_num")}).integerValue();
-        const Value cfg = ui.interp().send("game", "get_player_config", {Value::integer(std::max(0, pn))});
-        return cfg.object ? dynamic_cast<RbCharObj*>(ui.interp().send(cfg.object, "get_char", {}).object) : nullptr;
+        return shopChar(ui.interp());
     }
     std::string base(const std::string& n) const {
         const size_t d = n.rfind('.');
@@ -3786,13 +3905,20 @@ public:
         const Value oc = getProp(ui.interp(), "outfit_char");
         const bool creator = (oc.type == Value::Type::Object && oc.object ? oc.object->name() : oc.str()) == "charcreator_panel";
         OutfitList* raw = l;
-        l->build = [raw, genre, closet, creator, c] {
+        // RB2's MY CLOSET: the pieces owned and the one worn (the original's
+        // closet opens on the worn top, "Stella Singlet", no price; the
+        // instruments' card on the owned guitar) [I: fa/orig/nC d72..d83].
+        // GD08_CLOSET_LEGACY=1: every free piece too, no worn model.
+        static const bool closetLegacy = SDL_getenv("GD08_CLOSET_LEGACY") != nullptr;
+        const bool rb2Closet = closet && gMeta && gMeta->data.rb2 && !closetLegacy;
+        const std::string worn = c && c->d.outfit.count(cat) ? c->d.outfit.at(cat) : std::string();
+        l->build = [raw, genre, closet, creator, c, rb2Closet, worn] {
             std::vector<std::string> v;
             if (const DataNode* gs = raw->groups()) {
                 for (size_t i = 1; i < gs->children.size(); ++i) {
                     if (!gs->children[i].isList()) continue;
                     const std::string g = OutfitList::key(gs->children[i]);
-                    const bool owned = c && c->d.owned.count(g);
+                    const bool owned = (c && c->d.owned.count(g)) || (rb2Closet && (worn == g || worn.rfind(g + "_", 0) == 0));
                     if (g.empty() || (closet && !owned) || (num(gs->children[i].find("cost")) == 0 && !owned)) continue;
                     v.push_back(g);
                 }
@@ -3828,17 +3954,138 @@ public:
                 // other heads' beards worn on it). GD08_FILTER_LEGACY=1: a bare prefix.
                 static const bool filterLegacy = SDL_getenv("GD08_FILTER_LEGACY") != nullptr;
                 if (!none && !prefix.empty() && o.rfind(filterLegacy ? prefix : prefix + "_", 0) != 0) continue;
-                if (closet && c && !c->d.owned.count(o) && num(n->find("cost")) > 0) continue;
+                if (rb2Closet && !(c && c->d.owned.count(o)) && o != worn) continue;
+                if (!rb2Closet && closet && c && !c->d.owned.count(o) && num(n->find("cost")) > 0) continue;
+                // RB2's store: a piece without a price (hair's parkinglot_aviatorcap,
+                // torso's naked) is not sold, as the instrument models without a
+                // cost [I: as the groups' rule above; whether such pieces are
+                // unlock rewards listed once won: needs research].
+                // A3-103: not the make-up's (eyes / lips: (filter heads), no prices
+                // at all; the original's MAKE-UP > EYES opens on "[none]" then the
+                // head's eye make-ups) [C data; I: the original's frames].
+                if (gMeta && gMeta->data.rb2 && !creator && !closet && num(n->find("cost")) == 0 && !(c && c->d.owned.count(o)) &&
+                    !(raw->cat && raw->cat->find("filter")) && !SDL_getenv("GD08_SHOPSORT_LEGACY"))
+                    continue;
                 v.push_back(o);
             }
+            // RB2's store lists a category by price, cheapest first (the
+            // original's PUNK PIECES tops: $39, $79, $99 ...; the catalog is
+            // alphabetical) [I: the reference frames; the order of equal
+            // prices is the catalog's: needs research].
+            // GD08_SHOPSORT_LEGACY=1: the catalog's order.
+            static const bool sortLegacy = SDL_getenv("GD08_SHOPSORT_LEGACY") != nullptr;
+            if (gMeta && gMeta->data.rb2 && !creator && !closet && !sortLegacy)
+                std::stable_sort(v.begin(), v.end(), [raw](const std::string& a, const std::string& b) { return raw->cost(a) < raw->cost(b); });
             return v;
         };
         l->refresh();
         return l;
     }
+    // Rock Band 2's OutfitPanel update (outfit.dta SHOP_OUTFIT_HANDLERS:
+    // TRANSITION_COMPLETE_MSG, SCROLL_MSG, change_char_config) [C data: the
+    // calls; I: what it does, from the original's frames (fa/orig/nC s03..s12)]:
+    // on a category button the category menu (TORSO / LEGS / FEET, helpbar
+    // SELECT CATEGORY) without the item card (outfit.grp); on a category's
+    // list the card instead of the buttons: the item's name (outfit.lbl),
+    // its price (outfit_cost.lbl, "$39") or "Purchased" (outfit_bought.lbl)
+    // when owned, its description (outfit_desc.lbl, <item>_desc), all three
+    // red with shop_cant_afford_text when the rocker cannot pay; helpbar
+    // BACK / CHANGE CAMERA ANGLE / PURCHASE (owned: CHOOSE COLOR, ADD ART
+    // when the piece takes art); the rocker wears the focused item.
+    // GD08_SHOPCARD_LEGACY=1: unhandled (the card over the menu).
+    void rb2Update() {
+        if (!view || !view->milo()) return;
+        Interp& in = ui.interp();
+        RbCharObj* c = tourChar();
+        const bool closet = getProp(in, "closet").truthy();
+        const Value oc = getProp(in, "outfit_char");
+        const bool shop = (oc.type == Value::Type::Object && oc.object ? oc.object->name() : oc.str()) == "shop_char_panel";
+        const std::string cat = base(focus);
+        const bool onList = focus.size() > 4 && focus.compare(focus.size() - 4, 4, ".lst") == 0 && isOutfitCategory(cat);
+        // Every button goes while the card shows (HAIR SALON's EYEBROWS has
+        // no list of its own); back on the menu the ones hidden come back.
+        bool anyList = false;
+        for (const auto& o : view->milo()->root().objects) {
+            const std::string& n = o->name;
+            if (n.size() <= 4 || n.compare(n.size() - 4, 4, ".btn") != 0) continue;
+            if (view->find(base(n) + ".lst")) anyList = true;
+            if (onList && view->showing(o.get())) view->setShowing(n, false), hiddenBtns_.insert(n);
+            else if (!onList && hiddenBtns_.erase(n)) view->setShowing(n, true);
+        }
+        if (view->find("outfit.grp")) view->setShowing("outfit.grp", onList);
+        auto item = [](const char* a, const char* b) { return Value::list({Value::symbol(a), Value::symbol(b)}); };
+        std::vector<Value> hb{item("cancel", "helpbar_back")};
+        if (!onList) {
+            hb.push_back(item("confirm", anyList ? "shop_hb_category" : "helpbar_select"));
+            in.send("helpbar", "set_config", {Value::list(std::move(hb))}, false);
+            return;
+        }
+        OutfitList* l = listFor(cat);
+        ComponentObj* comp = component(focus);
+        if (comp && comp->provider != l) in.send(comp, "set_provider", {Value::obj(l)});
+        const std::string o = l->symbol(comp ? comp->selected : 0);
+        const int cost = l->cost(o);
+        if (SDL_getenv("GD08_UILOG")) SDL_Log("shop card %s: %d/%d %s $%d", focus.c_str(), comp ? comp->selected : -1, l->numData(), o.c_str(), cost);
+        const bool has = c && in.send(c, "has_outfit", {Value::symbol(cat), Value::symbol(o)}, false).truthy();
+        const bool poor = !has && c && cost > c->d.money;
+        const std::string name = o.empty() ? std::string() : ui.localize(l->token(o));
+        std::string desc = o.empty() ? std::string() : ui.localize(o + "_desc");
+        if (desc == o + "_desc") desc.clear();
+        view->setText("outfit.lbl", name);
+        view->setText("outfit_desc.lbl", poor ? ui.localize("shop_cant_afford_text") : desc);
+        std::string digits = std::to_string(cost), money = "$";
+        for (size_t k = 0; k < digits.size(); ++k) money += std::string(k && (digits.size() - k) % 3 == 0 ? "," : "") + digits[k];
+        view->setText("outfit_cost.lbl", money);
+        view->setShowing("outfit_cost.lbl", !has && !closet && !o.empty());
+        view->setShowing("outfit_bought.lbl", has && !closet);
+        // The red, measured in the original (fa/orig/nC/s10.jpg at 1280x720,
+        // the brightest red pixel): the name 177/0/8, the price 174/3/12, the
+        // description 213/0/0; 0.78 drew 255/13/1 (the labels' own colour
+        // brightens it), 0.5 / 0.62 drew 216 / 208 / 233; set to those
+        // ratios [I: measured, f1/sbs A3-069].
+        for (const char* lbl : {"outfit.lbl", "outfit_cost.lbl", "outfit_desc.lbl"}) {
+            const float red = std::string(lbl) == "outfit_desc.lbl" ? 0.57f : std::string(lbl) == "outfit_cost.lbl" ? 0.42f : 0.41f;
+            if (poor) view->setLabelColor(lbl, red, 0.0f, 0.0f);
+            else view->clearLabelColor(lbl);
+        }
+        if (shop) hb.push_back(item("view_modify", "shop_hb_change_camera"));
+        if (has && in.send(this, "find_patch_renderer", {}, false).str() != "") hb.push_back(item("option", "shop_hb_patch"));
+        if (!has && !closet) hb.push_back(item("confirm", "shop_hb_purchase"));
+        else if (c && in.send(c, "has_group_selection", {Value::symbol(cat), Value::symbol(o)}, false).truthy()) hb.push_back(item("confirm", "shop_hb_choosegroup"));
+        else hb.push_back(item("confirm", "shop_hb_choosecolor"));
+        in.send("helpbar", "set_config", {Value::list(std::move(hb))}, false);
+        // The try-on, and the category's camera ((cam <shot>), else the
+        // category's own <category>.shot in store.milo) [C data: the shots].
+        if (shop && !o.empty()) gShopTryOn[cat] = l->wear(o);
+        if (shop) {
+            std::string cam = l->cat && l->cat->find("cam") ? text(l->cat->find("cam")) : cat;
+            if (PanelObj* cp = ui.panel("shop_char_panel"); cp && cp->view && cp->view->find(cam + ".shot") && cam != lastCam_) {
+                lastCam_ = cam;
+                in.send(cp, "select_cam", {Value::string(cam)}, false);
+            }
+        }
+    }
+    void exit() override {
+        PanelObj::exit();
+        gShopTryOn.clear();
+        gShopTryOnColors.clear();
+        lastCam_.clear();
+    }
+    // The piece the focused row puts on (the model's chosen finish).
+    std::string focusPiece() {
+        if (focus.rfind(".lst") == std::string::npos || !isOutfitCategory(base(focus))) return {};
+        const std::string cat = base(focus);
+        if (auto it = gShopTryOn.find(cat); it != gShopTryOn.end()) return it->second;
+        OutfitList* l = listFor(cat);
+        ComponentObj* c = component(focus);
+        const std::string o = l ? l->symbol(c ? c->selected : 0) : std::string();
+        return o.empty() ? o : l->wear(o);
+    }
     bool handleNative(Interp& in, const std::string& msg, std::vector<Value>& args, Value& r) override {
         if (gMeta) gMeta->ensure();
         r = Value::integer(0);
+        static const bool cardLegacy = SDL_getenv("GD08_SHOPCARD_LEGACY") != nullptr;
+        if (msg == "update" && gMeta && gMeta->data.rb2 && !cardLegacy) return rb2Update(), true;
         if (msg == "focus_category") {
             const std::string b = base(focus);
             return r = Value::symbol(focus.size() > 4 && (focus.rfind(".lst") == focus.size() - 4 || focus.rfind(".btn") == focus.size() - 4) &&
@@ -3855,6 +4102,7 @@ public:
             return r = Value::symbol(l->symbol(c ? c->selected : 0)), true;
         }
         if (msg == "focus_provider") return r = Value::obj(listFor(base(focus))), true;
+        if (msg == "focus_piece") return r = Value::symbol(focusPiece()), true;  // A3-070 (color_select_panel)
         if (msg == "tour_char") return r = Value::obj(tourChar()), true;
         if (msg == "selected_outfit") {
             RbCharObj* c = tourChar();
@@ -3884,9 +4132,15 @@ public:
                     if (!o.empty()) c->d.owned.insert(o), c->d.owned.insert(l->wear(o));
                     if (!o.empty() && (c->d.owned.count(o) || l->cost(o) == 0)) c->d.outfit[cat] = l->wear(o), ++bought_;
                     gChosenFinish.erase(o);
+                    // A3-070: the colours picked for it (else the piece's own defaults).
+                    if (auto it = gShopTryOnColors.find(cat); it != gShopTryOnColors.end()) c->d.colors[cat] = it->second;
+                    else if (gMeta->data.rb2) c->d.colors.erase(cat);
                 } else if (stored_.count(cat)) {
                     c->d.outfit[cat] = stored_[cat];
                 }
+                gShopTryOn.erase(cat);
+                gShopTryOnColors.erase(cat);
+                lastCam_.clear();
                 gMeta->save();
                 // The focus back on the category's button; a panel of lists
                 // only (shop_instrument.milo: guitar / bass / drum / mic.lst)
@@ -3894,8 +4148,20 @@ public:
                 // 0x8283EAD0 / 0x8283EC08 -> 0x8283E638) [I: 0x8283E638 not read].
                 if (component(cat + ".btn")) setFocus(cat + ".btn", true);
                 else setFocus("", true);
+                if (gMeta->data.rb2 && !handler("update")) rb2Update();
             }
             return handler(msg) == nullptr;  // the script's camera runs next when it has one
+        }
+        // A3-070: the focused piece's OutfitConfig when it has a colour to
+        // pick (shop.dta / outfit.dta: then color_select_screen, CHOOSE MAIN
+        // COLOR / CHOOSE DETAIL COLOR) [C data: the piece's cfg]; '' none.
+        // GD08_SHOPCOLOR_LEGACY=1: '' always (no colour pickers).
+        if (msg == "find_outfit_config" && gMeta && gMeta->data.rb2 && !SDL_getenv("GD08_SHOPCOLOR_LEGACY")) {
+            const std::string piece = focusPiece();
+            RbCharObj* c = tourChar();
+            if (piece.empty() || !c) return r = Value::symbol(""), true;
+            const PieceColors pc = pieceColors(ui, c->d.gender, base(focus), piece);
+            return r = Value::symbol(pc.primary.empty() && pc.secondary.empty() ? std::string() : pc.cfg), true;
         }
         if (msg == "find_outfit_config" || msg == "find_patch_renderer" || msg == "find_patch_color") return r = Value::symbol(""), true;
         if (msg == "num_bought") return r = Value::integer(bought_), true;
@@ -3918,14 +4184,28 @@ public:
         if (button == kPad_X && onBtn && focus == before && component(base(before) + ".lst") && isOutfitCategory(base(before))) {
             ComponentObj* l = component(base(before) + ".lst");
             ui.interp().send(l, "set_provider", {Value::obj(listFor(base(before)))});
+            // RB2: the card opens on the category's first (cheapest) item [I: the original's PUNK PIECES tops].
+            if (gMeta && gMeta->data.rb2 && !SDL_getenv("GD08_SHOPCARD_LEGACY")) {
+                l->selected = 0;
+                // The closet opens on the piece worn.
+                if (getProp(ui.interp(), "closet").truthy())
+                    if (RbCharObj* ch = tourChar(); ch && ch->d.outfit.count(base(before))) {
+                        OutfitList* ol = listFor(base(before));
+                        const std::string w = ch->d.outfit[base(before)];
+                        for (int k = 0; k < ol->numData(); ++k)
+                            if (ol->symbol(k) == w || w.rfind(ol->symbol(k) + "_", 0) == 0) l->selected = k;
+                    }
+            }
             ui.interp().send(this, "store_outfit", {});
             setFocus(base(before) + ".lst", true);
             ui.callScript(this, "update");
+            if (gMeta && gMeta->data.rb2 && !handler("update")) ui.interp().send(this, "update", {}, false);
             return true;
         }
         if (button == kPad_Tri && before.rfind(".lst") != std::string::npos && before.rfind(".lst") == before.size() - 4) {
             ui.interp().send(this, "undo_outfit", {});
             ui.callScript(this, "update");
+            if (gMeta && gMeta->data.rb2 && !handler("update")) ui.interp().send(this, "update", {}, false);
             return true;
         }
         return r;
@@ -3933,6 +4213,8 @@ public:
 
 private:
     std::map<std::string, std::string> stored_;
+    std::string lastCam_;
+    std::set<std::string> hiddenBtns_;
     int bought_ = 0;
 };
 
@@ -3952,13 +4234,62 @@ public:
         auto* c = dynamic_cast<RbCharObj*>(ui.interp().send(this, "get_tour_char", {}).object);
         scene::Xfm at;
         const bool shown = showing && view && c && view->worldXfm("char0", at);
-        if (shown) preview_.set(ui, previewLook(*c));
+        // The selected shot's teleport of char0 (store.milo's shots: enter.shot
+        // moves it to 42.8 -433.7 89.1, in front of the shop's mirror) [C data],
+        // as the hub's (C50); at the milo's own place the camera looked at it
+        // through the back wall. GD08_SLOT_TELEPORT_LEGACY=1: the milo's place.
+        static const bool teleportLegacy = SDL_getenv("GD08_SLOT_TELEPORT_LEGACY") != nullptr;
+        // A shot without a teleport (torso.shot) keeps the rocker where the last one put it.
+        if (shown && !teleportLegacy) {
+            if (cam_.teleport(*view, "char0", at)) placed_ = at, hasPlaced_ = true;
+            else if (hasPlaced_) at = placed_;
+        }
+        if (shown) {
+            // The original's shop rocker holds no instrument but on the
+            // INSTRUMENTS screens (fa/orig/nC h02_shop / s03 vs s41_instr):
+            // elsewhere it stands as the singer's shell without the mic [I:
+            // which clips the original plays: needs research].
+            // GD08_SHOPINSTR_LEGACY=1: the rocker's own instrument everywhere.
+            RbCharPreview::Look look = previewLook(*c);
+            static const bool instrLegacy = SDL_getenv("GD08_SHOPINSTR_LEGACY") != nullptr;
+            const std::string sc = ui.currentScreen();
+            if (!instrLegacy && sc.find("instrument") == std::string::npos && sc.find("guitarbass") == std::string::npos) {
+                for (const char* k : {"guitar", "bass", "drum", "mic"}) look.outfit.erase(k);
+                look.instrument = "vocals";
+            }
+            preview_.set(ui, look);
+            // Placed before the camera aims at it: a rebuilt rocker (each
+            // try-on) stood at the origin for its first frame, and the
+            // item shot (torso.shot) aimed through the wall from there.
+            if (chr::Character* ch = preview_.character()) ch->setXfm(at);
+        }
         if (view) cam_.apply(*view, "char0", shown ? preview_.character() : nullptr);
+        // The rocker inside the room's PostProc (store_film.pp: its grade and
+        // depth of field), drawn right after the room as the practice space
+        // does (C46). GD08_PREVIEW_POST_LEGACY=1: over the finished room.
+        static const bool previewPostLegacy = SDL_getenv("GD08_PREVIEW_POST_LEGACY") != nullptr;
+        if (view && shown && !previewPostLegacy) view->worldExtras = [this, at] { preview_.draw(ui, *view, at); };
         PanelObj::draw();
-        if (shown) preview_.draw(ui, *view, at);
+        if (view) view->worldExtras = nullptr;
+        if (shown && previewPostLegacy) preview_.draw(ui, *view, at);
     }
     bool handleNative(Interp& in, const std::string& msg, std::vector<Value>& args, Value& r) override {
         if (msg == "select_cam") return cam_.select(args.empty() ? std::string() : in.evalValue(args[0]).str()), r = Value::integer(0), true;
+        // select_next_cam (outfit.dta kAction_ViewModify: CHANGE CAMERA ANGLE):
+        // the next of the category's shots <cam>, <cam>01, <cam>02 ... in
+        // store.milo, round [I: the original cycles at least 4 cameras on the
+        // tops card, front close-up, back, full body in the mirror, side
+        // (fa/orig/nC s12..s15); which shots and in what order: needs research].
+        // GD08_SHOPCAM_LEGACY=1: unhandled.
+        if (msg == "select_next_cam" && view && !SDL_getenv("GD08_SHOPCAM_LEGACY")) {
+            std::string b = cam_.shot();
+            while (!b.empty() && std::isdigit(static_cast<unsigned char>(b.back()))) b.pop_back();
+            const std::string cur = cam_.shot();
+            const int at = cur.size() > b.size() ? std::atoi(cur.c_str() + b.size()) : 0;
+            auto name = [&b](int k) { char t[8]; SDL_snprintf(t, sizeof t, "%02d", k); return k == 0 ? b : b + t; };
+            if (!b.empty() && view->find(name(1) + ".shot")) cam_.select(view->find(name(at + 1) + ".shot") ? name(at + 1) : b);
+            return r = Value::integer(0), true;
+        }
         if (msg == "update_appearance" || msg == "load_char") return r = Value::integer(0), true;
         // {shop_char_panel save} (shop.dta: a patch confirmed or deleted): the profile [I: RB saves the character].
         if (msg == "save") {
@@ -3967,9 +4298,8 @@ public:
         }
         // get_tour_char, or the property ({shop_char_panel get tour_char}: shop.dta's back of shop_instrument_screen).
         if (msg == "get_tour_char" || (msg == "get" && sArg(args, 0) == "tour_char")) {
-            const int pn = getProp(in, "char_player_num").integerValue();
-            const Value cfg = in.send("game", "get_player_config", {Value::integer(std::max(0, pn))});
-            return r = cfg.object ? in.send(cfg.object, "get_char", {}) : Value::integer(0), true;
+            RbCharObj* c = shopChar(in);
+            return r = c ? Value::obj(c) : Value::integer(0), true;
         }
         return PanelObj::handleNative(in, msg, args, r);
     }
@@ -3977,6 +4307,8 @@ public:
 private:
     RbCharPreview preview_;
     PanelShotCamera cam_;
+    scene::Xfm placed_;
+    bool hasPlaced_ = false;
 };
 
 // ------------------------------------------------------------ the patch creator
@@ -4390,6 +4722,107 @@ private:
     double startMs_ = 0;
 };
 
+// Rock Band 2's CalibrationPanel (calibration.dta CAL_AUTO_PANEL: cal_audio_panel,
+// cal_visuals_panel ...) [C data: the messages and the panel's properties
+// num_hits 32, cycle_time_ms 605, bottom_outliers 8, top_outliers 4]: start_test
+// runs num_hits beats cycle_time_ms apart, a "click" on each for the audio test
+// [I: the original's drum hit sample: needs research], and keeps when the player
+// strums (Green / Up / Down); is_processing_input turns true once the beats are
+// over; get_test_quality is true with enough presses, get_test_result the mean
+// offset of the presses from their beats without the outliers, ms [I: the
+// original's rule]. The countdown, the reps label and the needle are not drawn
+// (needs research). GD08_CALPANEL_LEGACY=1: unhandled, as before.
+class CalibrationPanelObj : public PanelObj {
+public:
+    using PanelObj::PanelObj;
+    bool handleNative(Interp& in, const std::string& msg, std::vector<Value>& args, Value& r) override {
+        static const bool legacy = SDL_getenv("GD08_CALPANEL_LEGACY") != nullptr;
+        if (legacy) return PanelObj::handleNative(in, msg, args, r);
+        r = Value::integer(0);
+        if (msg == "initialize_content") {
+            // cal_auto.milo holds both tests: the audio one shows cal_audio.grp
+            // and the speaker (audio_anim.grp), the video one cal_visuals.grp
+            // (the needle meter) and visuals_anim.grp; the Calbert guitar's
+            // pictures only for the hardware tests; the countdown, the reps
+            // and the start bar not before a test (the original's AUDIO
+            // CALIBRATION: title, text, CURRENT DELAY, speaker) [I: fa/sbs/nA_calibration].
+            running_ = false;
+            if (view) {
+                const bool video = getProp(in, "is_video").truthy(), hw = getProp(in, "is_hardware").truthy();
+                view->setShowing("cal_audio.grp", !video);
+                view->setShowing("audio_anim.grp", !video);
+                view->setShowing("cal_visuals.grp", video);
+                view->setShowing("visuals_anim.grp", video);
+                for (const char* g : {"cal_hardware.grp", "cal_hardware_darkness.grp", "cal_hardware_audio_illustration.grp", "cal_hardware_video_illustration.grp"})
+                    view->setShowing(g, false);
+                if (hw) view->setShowing(video ? "cal_hardware_video_illustration.grp" : "cal_hardware_audio_illustration.grp", true);
+                for (const char* g : {"cal_countdown.lbl", "cal_reps.lbl", "start.grp", "prog_bar.grp"}) view->setShowing(g, false);
+            }
+            return true;
+        }
+        if (msg == "start_test") {
+            hits_ = std::max(1, getProp(in, "num_hits").integerValue());
+            cycle_ = std::max(100, getProp(in, "cycle_time_ms").integerValue());
+            presses_.clear();
+            startMs_ = double(SDL_GetTicks()) + kLeadMs;
+            next_ = 0, running_ = true;
+            if (view) view->setShowing("cal_reps.lbl", true);
+            return true;
+        }
+        if (msg == "is_processing_input") return r = Value::integer(!running_ || double(SDL_GetTicks()) >= endMs() ? 1 : 0), true;
+        if (msg == "get_test_quality") {
+            const std::vector<double> o = offsets(in);
+            return r = Value::integer(!o.empty() ? 1 : 0), true;
+        }
+        if (msg == "get_test_result") {
+            const std::vector<double> o = offsets(in);
+            double sum = 0;
+            for (double x : o) sum += x;
+            running_ = false;
+            return r = Value::real(o.empty() ? 0.0f : float(sum / double(o.size()))), true;
+        }
+        return PanelObj::handleNative(in, msg, args, r);
+    }
+    void poll(double dtMs) override {
+        PanelObj::poll(dtMs);
+        if (!running_) return;
+        const double now = double(SDL_GetTicks());
+        while (next_ < hits_ && now >= startMs_ + double(next_) * cycle_) {
+            if (!getProp(ui.interp(), "is_video").truthy()) ui.interp().send("synth", "play", {Value::symbol("click")}, false);
+            ++next_;
+            // The beats left [I: the label's text format: needs research].
+            if (view) view->setText("cal_reps.lbl", std::to_string(hits_ - next_));
+        }
+    }
+    bool buttonDown(int button, int player) override {
+        if (running_ && (button == kPad_X || button == kPad_DUp || button == kPad_DDown)) {
+            presses_.push_back(double(SDL_GetTicks()));
+            return true;
+        }
+        return PanelObj::buttonDown(button, player);
+    }
+
+private:
+    static constexpr double kLeadMs = 1000;
+    double endMs() const { return startMs_ + double(hits_) * cycle_ + double(cycle_) * 0.5; }
+    std::vector<double> offsets(Interp& in) {
+        std::vector<double> o;
+        for (double t : presses_) {
+            const double k = std::round((t - startMs_) / cycle_);
+            if (k < 0 || k >= hits_) continue;
+            o.push_back(t - (startMs_ + k * cycle_));
+        }
+        std::sort(o.begin(), o.end());
+        const int lo = std::max(0, getProp(in, "bottom_outliers").integerValue()), hi = std::max(0, getProp(in, "top_outliers").integerValue());
+        if (int(o.size()) <= lo + hi) return {};
+        return std::vector<double>(o.begin() + lo, o.end() - hi);
+    }
+    std::vector<double> presses_;
+    double startMs_ = 0;
+    int hits_ = 32, cycle_ = 605, next_ = 0;
+    bool running_ = false;
+};
+
 // OutfitGroupPanel group_select_panel (ui/shop.dta): init <outfit panel>
 // lists the focused model's finishes in outfit.lst (the outfits that
 // has_group_selection counts, RB 0x823E0700 [C]; the list's order the
@@ -4400,6 +4833,9 @@ class OutfitGroupPanelObj : public PanelObj {
 public:
     using PanelObj::PanelObj;
     bool handleNative(Interp& in, const std::string& msg, std::vector<Value>& args, Value& r) override {
+        // RB2 shop.dta group_select_panel SELECT_MSG {$this is_loading}: the
+        // panel's milo is loaded with the screen (the port loads it whole) [I].
+        if (msg == "is_loading") return r = Value::integer(0), true;
         if (msg == "init") {
             props["outfit_panel"] = args.empty() ? Value::integer(0) : args[0];
             ScriptObject* op = args.empty() ? nullptr : args[0].object;
@@ -4455,14 +4891,124 @@ private:
 // OutfitConfigPanel color_select_panel (ui/shop.dta): init <outfit panel>
 // keeps the panel the confirm screen answers to [C data: the uses; I: no
 // colour choice yet].
+// A3-070 / A3-100: Rock Band 2's colour picker (color_select.milo: color.lst a
+// BandSwatch, title.lbl; shop.dta enter sets the title from [color_idx]: 0
+// CHOOSE MAIN COLOR, 1 CHOOSE DETAIL COLOR) [C data]. The swatches are the
+// focused piece's palettes (its OutfitConfig: pieceColors); moving along them
+// recolours the rocker (gShopTryOnColors, the preview); X on the main colour
+// goes on to the detail colour when the piece has one, then to Purchase?
+// (shop_confirm_screen) for a piece not owned that costs, else the piece is
+// worn (confirm_outfit) [C data: shop.dta's conditions; I: the native order].
+// Back drops the tried colours. GD08_SHOPCOLOR_LEGACY=1: the panel as before
+// (init only; find_outfit_config '' so it is not reached).
+class PaletteListObj : public ListProvider {
+public:
+    explicit PaletteListObj(const std::string& n) : ListProvider(n, "PaletteProvider") {}
+    std::vector<std::array<float, 4>> colors;
+    int numData() override { return int(colors.size()); }
+    std::string symbol(int i) override { return std::to_string(i); }
+    void rows(std::vector<gfx::UiView::ListRow>& out, int sel, int& selRow) override {
+        out.assign(colors.size(), {});
+        for (size_t i = 0; i < colors.size(); ++i) {
+            out[i].mats["color.mesh"] = "*";
+            out[i].tints["color.mesh"] = {colors[i][0], colors[i][1], colors[i][2]};
+        }
+        selRow = sel;
+    }
+};
+
 class OutfitConfigPanelObj : public PanelObj {
 public:
     using PanelObj::PanelObj;
     bool handleNative(Interp& in, const std::string& msg, std::vector<Value>& args, Value& r) override {
-        if (msg == "init") return props["outfit_panel"] = args.empty() ? Value::integer(0) : args[0], r = Value::integer(0), true;
-        if (msg == "clear" || msg == "store" || msg == "undo") return r = Value::integer(0), true;
+        r = Value::integer(0);
+        if (msg == "init") return props["outfit_panel"] = args.empty() ? Value::integer(0) : args[0], props["color_idx"] = Value::integer(0), true;
+        if (msg == "clear") return props["color_idx"] = Value::integer(0), true;
+        if (msg == "store" || msg == "undo") return true;
         return PanelObj::handleNative(in, msg, args, r);
     }
+    void enter() override {
+        static const bool legacy = SDL_getenv("GD08_SHOPCOLOR_LEGACY") != nullptr;
+        if (!legacy) setup(true);
+        PanelObj::enter();
+        if (!legacy) fill();
+    }
+    bool buttonDown(int button, int player) override {
+        static const bool legacy = SDL_getenv("GD08_SHOPCOLOR_LEGACY") != nullptr;
+        if (legacy || !list_) return PanelObj::buttonDown(button, player);
+        if (button == kPad_X) {
+            Interp& in = ui.interp();
+            ui.interp().send("synth", "play", {Value::symbol("button_select")}, false);
+            if (idx() == 0 && !pc_.secondary.empty()) {
+                props["color_idx"] = Value::integer(1);
+                ui.callScript(this, "enter");  // the title: CHOOSE DETAIL COLOR
+                fill();
+                return true;
+            }
+            ScriptObject* op = getProp(in, "outfit_panel").object;
+            ScriptObject* ch = op ? in.send(op, "tour_char", {}).object : nullptr;
+            ScriptObject* prov = op ? in.send(op, "focus_provider", {}).object : nullptr;
+            const std::string sel = op ? in.send(op, "focus_outfit", {}).str() : std::string();
+            const bool has = ch && in.send(ch, "has_outfit", {Value::symbol(cat_), Value::symbol(sel)}).truthy();
+            const int cost = prov ? in.send(prov, "cost", {Value::symbol(sel)}).integerValue() : 0;
+            if (!has && cost > 0) {
+                in.send("ui", "goto_screen", {Value::symbol("shop_confirm_screen")});
+            } else {
+                in.send("ui", "pop_screen", {});
+                if (op) in.send(op, "confirm_outfit", {});
+            }
+            return true;
+        }
+        if (button == kPad_Tri) gShopTryOnColors.erase(cat_);  // back: the tried colours dropped
+        const bool r = PanelObj::buttonDown(button, player);
+        track();
+        return r;
+    }
+
+private:
+    int idx() { return getProp(ui.interp(), "color_idx").integerValue(); }
+    // The piece and its palettes; the main colour skipped when the piece has
+    // only a detail one [I].
+    void setup(bool fromEnter) {
+        Interp& in = ui.interp();
+        ScriptObject* op = getProp(in, "outfit_panel").object;
+        cat_ = op ? in.send(op, "focus_category", {}).str() : std::string();
+        const std::string piece = op ? in.send(op, "focus_piece", {}).str() : std::string();
+        auto* c = op ? dynamic_cast<RbCharObj*>(in.send(op, "tour_char", {}).object) : nullptr;
+        pc_ = c ? pieceColors(ui, c->d.gender, cat_, piece) : PieceColors{};
+        worn_ = c && c->d.outfit.count(cat_) && c->d.outfit[cat_] == piece && c->d.colors.count(cat_) ? c->d.colors[cat_] : std::pair<int, int>{-1, -1};
+        if (fromEnter && idx() == 0 && pc_.primary.empty() && !pc_.secondary.empty()) props["color_idx"] = Value::integer(1);
+    }
+    void fill() {
+        if (!list_ && gMeta) list_ = gMeta->own(std::make_unique<PaletteListObj>(name() + "_palette"));
+        if (!list_) return;
+        const bool second = idx() != 0;
+        const std::string pal = second ? pc_.secondary : pc_.primary;
+        const auto* cols = paletteColors(ui, pal);
+        list_->colors = cols ? *cols : std::vector<std::array<float, 4>>{};
+        auto it = gShopTryOnColors.find(cat_);
+        std::pair<int, int> cur = it != gShopTryOnColors.end() ? it->second : worn_;
+        if (cur.first < 0) cur.first = pc_.defPrimary;
+        if (cur.second < 0) cur.second = pc_.defSecondary;
+        gShopTryOnColors[cat_] = cur;
+        const int sel = std::clamp(second ? cur.second : cur.first, 0, std::max(0, list_->numData() - 1));
+        if (ComponentObj* lst = component("color.lst")) {
+            ui.interp().send(lst, "set_provider", {Value::obj(list_)});
+            ui.interp().send(lst, "set_selected", {Value::integer(sel)});
+        }
+        if (SDL_getenv("GD08_UILOG")) SDL_Log("shop color %s: %s %s, %d swatches, at %d", cat_.c_str(), second ? "detail" : "main", pal.c_str(), list_->numData(), sel);
+    }
+    // The swatch under the cursor tried on.
+    void track() {
+        ComponentObj* lst = component("color.lst");
+        if (!lst || !list_ || list_->numData() == 0) return;
+        auto& cur = gShopTryOnColors[cat_];
+        (idx() != 0 ? cur.second : cur.first) = lst->selected;
+    }
+    PaletteListObj* list_ = nullptr;
+    PieceColors pc_;
+    std::string cat_;
+    std::pair<int, int> worn_{-1, -1};
 };
 
 // GD08-124: CharProfilePanel (tour_char_profile_panel, ui/tour_solo.dta /
@@ -4991,6 +5537,7 @@ std::unique_ptr<ScriptObject> makeRbMetaClass(UiManager& ui, const std::string& 
     // (not the calibrate_* screens: calibrate_av_chooser_screen was made a
     // panel, so OPTIONS > CALIBRATE found no screen)
     if (cls == "AudioLatencyPanel" || (name.rfind("calibrate_", 0) == 0 && cls != "UIScreen")) return std::make_unique<AudioLatencyPanelObj>(ui, name, cls);
+    if (cls == "CalibrationPanel") return std::make_unique<CalibrationPanelObj>(ui, name, cls);
     if (cls == "OutfitPanel") return std::make_unique<OutfitPanelObj>(ui, name, cls);
     if (cls == "CharPanel") return std::make_unique<CharPanelObj>(ui, name, cls);
     if (cls == "PatchSelectPanel") return std::make_unique<PatchSelectPanelObj>(ui, name, cls);

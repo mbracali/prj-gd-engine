@@ -308,7 +308,11 @@ public:
         // held confirm itself is not timed by the port.
         if (msg == "are_headers_selectable") {
             const std::string mode = in.send("gamemode", "get", {Value::symbol("song_select_mode")}, false).str();
-            return r = Value::integer(mode == "song_select_tour" ? 0 : 1), true;
+            // A3-014: practice has no setlist either (the original's practice
+            // list: (Random Song) then WARMUP, CHOOSE SONG without HOLD TO
+            // MAKE A SETLIST, fa/orig/st/nA_pr1.png). GD08_PRACTICE_SETLIST_LEGACY=1: offered.
+            static const bool legacy = SDL_getenv("GD08_PRACTICE_SETLIST_LEGACY") != nullptr;
+            return r = Value::integer(mode == "song_select_tour" || (!legacy && mode == "song_select_practice") ? 0 : 1), true;
         }
         if (msg == "set_setlist_mode") {
             const bool on = !args.empty() && args[0].truthy();
@@ -413,8 +417,9 @@ private:
         bool song() const { return !header && !function; }
     };
     void build() {
-        if (built_) return;
-        built_ = true;
+        const std::string selMode = ui_.interp().send("gamemode", "get", {Value::symbol("song_select_mode")}, false).str();
+        if (built_ && selMode == builtMode_) return;
+        built_ = true, builtMode_ = selMode;
         rows_.clear();
         std::vector<const SongInfo*> songs = listedSongs();
         auto key = [](const std::string& n) {
@@ -424,7 +429,9 @@ private:
         };
         // The function rows first [I: the reference capture's order].
         // In setlist mode (Make A Setlist chosen) the second is (Play Setlist) (C17) [I].
+        const bool noSetlist = selMode == "song_select_practice" && !SDL_getenv("GD08_PRACTICE_SETLIST_LEGACY");  // A3-014
         for (const char* f : {"random_song", setlist().mode ? "play_setlist" : "make_a_setlist"}) {
+            if (noSetlist && std::string(f) != "random_song") continue;
             Row x{false, f};
             x.function = true;
             rows_.push_back(x);
@@ -568,6 +575,7 @@ private:
     UiManager& ui_;
     int sort_ = 0;
     bool built_ = false, leaderboards_ = false;
+    std::string builtMode_;  // the gamemode's song_select_mode the rows were built for
     std::vector<Row> rows_;
     int highlighted_ = 0;
     std::vector<std::unique_ptr<SongOfferObj>> offers_;

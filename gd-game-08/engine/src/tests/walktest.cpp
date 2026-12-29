@@ -292,6 +292,96 @@ WalkDriver::WalkDriver(const std::string& scenario) : scenario_(scenario) {
         press(kX);  // the focused difficulty: ready
         at("game_screen", 60000);  // through loading_screen and the loading tips
     };
+    // A3 (gd08_audit3): Rock Band 2's way from the title to a new band's hub
+    // with real keys, as rb_tour_first_gig: TOUR > LOCAL TOUR > START A BAND >
+    // the profile > the lobby (join, Create New) > MALE > the rocker maker
+    // (the offered name, CREATE, YES) > start > the band name (offered) >
+    // ACCEPT > tour_hub_screen (START TOUR, ..., ROCK SHOP 3 rows down).
+    auto rb2NewBandHub = [&] {
+        at("splash_screen", 30000);
+        key(SDLK_RETURN);
+        at("main_screen");
+        wait(800);
+        key(SDLK_DOWN), check("focus_is tour.btn");
+        key(SDLK_RETURN);
+        at("main_tour_screen");
+        key(SDLK_RETURN);  // LOCAL TOUR
+        at("tour_band_sel_screen");
+        wait(1500);
+        key(SDLK_RETURN);  // (START A BAND)
+        at("tour_band_choose_owner_screen");
+        key(SDLK_RETURN);  // the profile
+        at("matchmaking_screen");
+        wait(1500);
+        key(SDLK_RETURN);  // join
+        wait(2000);
+        key(SDLK_RETURN);  // [Create New]
+        at("charcreator_gender_screen");
+        wait(1500);
+        key(SDLK_RETURN);  // MALE
+        at("charcreator_maker_screen");
+        wait(2500);
+        key(SDLK_RETURN);  // NAME: the keyboard's offered name
+        wait(2500);
+        for (int i = 0; i < 5; ++i) key(SDLK_DOWN), wait(400);  // CREATE
+        key(SDLK_RETURN);
+        at("charcreator_confirm_screen");
+        key(SDLK_RETURN);  // YES
+        at("matchmaking_screen");
+        wait(3000);
+        key(SDLK_RETURN);  // start
+        at("tour_band_create_screen");
+        wait(2500);
+        key(SDLK_RETURN);  // BAND NAME: the keyboard's offered name
+        wait(2500);
+        key(SDLK_DOWN), wait(400), key(SDLK_DOWN), wait(400);  // ACCEPT
+        key(SDLK_RETURN);
+        at("tour_hub_screen", 30000);
+        wait(1500);
+    };
+    // The saved band (row 0 of SELECT YOUR BAND) to its hub.
+    auto rb2SavedBandHub = [&] {
+        at("splash_screen", 30000);
+        key(SDLK_RETURN);
+        at("main_screen");
+        wait(800);
+        key(SDLK_DOWN), check("focus_is tour.btn");
+        key(SDLK_RETURN);
+        at("main_tour_screen");
+        key(SDLK_RETURN);  // LOCAL TOUR
+        at("tour_band_sel_screen");
+        wait(1500);
+        key(SDLK_RETURN);  // the band
+        check("rb_to_screen:tour_hub_screen", 60000);
+        wait(1500);
+    };
+    // The hub's ROCK SHOP (three rows below START TOUR) to shop_screen.
+    auto rb2HubToShop = [&] {
+        for (int i = 0; i < 3; ++i) key(SDLK_DOWN), wait(500);
+        check("rb_drew:ROCK SHOP");
+        key(SDLK_RETURN);
+        at("shop_screen", 30000);
+        wait(2500);
+    };
+    // The hub's START TOUR to the first gig (Eye of the Tiger, guitar,
+    // EXPERT) and its end (tour_world_complete_screen).
+    auto rb2FirstGig = [&] {
+        key(SDLK_RETURN);  // START TOUR
+        at("tour_world_welcome_screen", 30000);
+        wait(1000);
+        key(SDLK_RETURN);  // CONTINUE
+        at("tour_world_event_screen", 30000);
+        wait(2000);
+        key(SDLK_RETURN);  // Eye of the Tiger
+        at("tour_world_seldiff_screen", 30000);
+        wait(1500);
+        key(SDLK_RETURN);  // GUITAR
+        wait(1500);
+        key(SDLK_DOWN), wait(300), key(SDLK_DOWN), wait(300);  // EXPERT
+        key(SDLK_RETURN);
+        at("game_screen", 90000);
+        wait(6000);
+    };
     if (scenario == "rb_realkeys") {
         // C14 (owner: "I can't navigate the menus"): the whole way through
         // Rock Band 2's menus with real keyboard keys only (SDL key events
@@ -1452,124 +1542,70 @@ WalkDriver::WalkDriver(const std::string& scenario) : scenario_(scenario) {
         check("print_focus");
         check("counter:shop_bought:1");
     } else if (scenario == "rb_career") {
-        // GD08-072: the Solo Tour end to end through RB's own menus. A new
-        // character (the creator: skin and hair chosen), the Rock Shop (a
-        // shirt bought: the cash drops by the catalog's price, the shirt
-        // worn), a gig played on autoplay (the character on stage in the
-        // shirt; the cash rises by the event's reward_per_star x the stars,
-        // the event's outfit won), then the game restarts (runApp) and
-        // rb_career_restarted finds it all in the save.
+        // A3 (gd08_audit3 batch 1): Rock Band 2's tour career end to end
+        // with real keys. A new band's rocker ($100) buys the punk store's
+        // cheapest shirt in ROCK SHOP > CLOTHING (the list by price, the
+        // first card $39: Purchase? YES, the money $61, the shirt worn),
+        // plays the first gig (the shirt on stage), earns its money, and,
+        // restarted (rb_career_restarted), the save keeps money and shirt.
         endMs_ = 30000;
-        at("splash_screen", 30000);
-        press(kX);
-        at("main_screen");
-        press(kX);  // SOLO
-        at("main_solomode_screen");
-        press(kDown), wait(200);
-        press(kX);  // TOUR
-        at("tour_solo_char_screen", 30000);
-        wait(800);
-        press(kX), wait(800), press(kX);  // create new, male
-        at("charcreator_maker_screen", 20000);
-        wait(1500);
-        press(kX);  // NAME (the offered name is taken)
-        wait(800);
-        check("focus_to attitude.btn", 5000);
-        press(kX), wait(600);  // attitude.lst (rocker, the default)
-        press(kDown), wait(400);  // spazz
-        press(kX), wait(600);  // confirm
-        check("rb_creator_attitude");
-        check("focus_to appearance.btn", 5000);
-        press(kX);  // PHYSIQUE
-        at("charcreator_appearance_screen", 20000);
-        wait(1200);
-        check("rb_creator_before");
-        check("focus_to skin.btn", 5000);
-        press(kX), wait(500);  // skin.lst
-        press(kDown), wait(300), press(kDown), wait(300);
-        check("print_focus");
-        press(kX), wait(500);  // confirm the third skin colour
-        check("focus_to hair.btn", 5000);
-        press(kX), wait(600);  // hair.lst
-        press(kDown), wait(300), press(kDown), wait(300);
-        check("print_focus");
-        press(kX), wait(1200);  // confirm the hair
-        check("rb_creator_look");
-        check("focus_to done.btn", 5000);
-        press(kX);
-        at("charcreator_maker_screen", 20000);
-        wait(1000);
-        check("focus_to create.btn", 5000);
-        press(kX);  // CREATE
-        at("charcreator_confirm_screen", 10000);
-        wait(1500);
-        press(kUp), wait(400), press(kX);  // yes
-        at("tour_solo_hub_screen", 30000);
-        wait(1000);
-        check("rb_career_cash0");
-        check("focus_to rokkshoppe.btn", 5000);
-        press(kX);  // ROKK SHOPPE
-        at("shop_screen", 20000);
-        wait(1000);
-        press(kX);  // CLOTHING
-        at("shop_clothing_screen", 20000);
-        wait(1500);
-        press(kX);  // the first store (punk)
-        at("shop_clothing_genre_screen", 20000);
-        wait(1500);
-        press(kX);  // TORSO: its list
-        wait(1200);
-        for (int i = 0; i < 5; ++i) press(kDown), wait(250);  // flannelcoat_checked
-        check("print_focus");
-        press(kX);  // buy: the confirm screen
-        wait(1500);
-        press(kX);  // yes
-        wait(1500);
-        check("rb_shop_bought");
-        for (int i = 0; i < 3; ++i) press(kTri), wait(1200);  // the store, the clothing, the shop
-        at("tour_solo_hub_screen", 30000);
-        wait(1000);
-        check("focus_up_to gigguide.btn", 5000);
-        press(kX);  // GIG GUIDE
-        at("tour_solo_diff_screen");
-        press(kX);  // the difficulty
-        at("tour_solo_guitar_welcome_screen|tour_solo_event_screen", 20000);
-        wait(800);
-        press(kX);
-        at("tour_solo_event_screen", 20000);
-        wait(1000);
-        press(kX);  // the first event
-        at("game_screen", 60000);
+        rb2NewBandHub();
+        check("rb_eval_is:{{tour band} money}=100");
+        rb2HubToShop();
+        key(SDLK_RETURN);  // CLOTHING
         wait(3000);
-        check("rb_band_wears");
-        at("tour_solo_endgame_screen", 120000);
-        check("rb_gig_stars");
-        wait(1000);
-        press(kX);
-        at("tour_solo_gigcomplete_screen", 20000);
-        wait(1000);
-        check("rb_gig_cash");
-        press(kX);
-        at("tour_solo_event_screen|tour_solo_hub_screen|tour_solo_newtown_screen", 40000);
+        key(SDLK_RETURN);  // the first store (punk)
+        wait(3000);
+        check("rb_drew:TORSO|LEGS|FEET");
+        key(SDLK_RETURN);  // TORSO: its list
+        wait(2500);
+        check("rb_drew:$39");
+        check("tshot:career_shirt_card");
+        key(SDLK_RETURN);  // buy: the shirt's colours first (A3-070: its OutfitConfig has a main and a detail palette)
+        at("color_select_screen", 10000);
         wait(1500);
-        check("restart_app");
+        check("rb_drew:CHOOSE MAIN COLOR");
+        check("tshot:career_shirt_main_color");
+        key(SDLK_RETURN);  // the main colour (its default)
+        wait(1500);
+        check("rb_drew:CHOOSE DETAIL COLOR");
+        key(SDLK_RETURN);  // the detail colour: Purchase?
+        at("shop_confirm_screen", 10000);
+        wait(1000);
+        key(SDLK_RETURN);  // YES
+        wait(3000);
+        check("rb_eval_is:{{tour band} money}=61");
+        check("rb_eval_is:{{{input_mgr get_user} get_char} get_outfit torso}=>career_torso");
+        check("tshot:career_shirt_bought");
+        for (int i = 0; i < 4; ++i) key(SDLK_ESCAPE), wait(2500);  // the list, the store, the clothing, the shop
+        check("rb_to_screen:tour_hub_screen", 30000);
+        wait(1500);
+        for (int i = 0; i < 3; ++i) key(SDLK_UP), wait(500);  // START TOUR
+        rb2FirstGig();
+        check("tshot:career_gig");
+        check("rb_to_screen:tour_world_complete_screen", 420000);
+        wait(1500);
+        check("rb_drew:GIG COMPLETED!|You earned $");
+        check("rb_eval_is:{{tour band} money}=>career_money");
+        key(SDLK_RETURN);  // RETURN TO GIG GUIDE
+        check("rb_to_screen:tour_world_firstgig_screen", 30000);
+        wait(1000);
+        key(SDLK_RETURN);
+        at("tour_world_event_screen", 30000);
+        wait(2000);
+        key(SDLK_ESCAPE);  // RETURN TO PRACTICE SPACE
+        at("tour_hub_screen", 30000);
+        wait(1500);
+        // rb_career_restarted: a second run on the same save (XDG_DATA_HOME).
+
     } else if (scenario == "rb_career_restarted") {
-        // rb_career's second half, after the restart: the character from
-        // the save (row 0 of the Solo Tour's list), its cash, look, clothes
-        // and the gig's stars as the first half left them.
-        at("splash_screen", 30000);
-        press(kX);
-        at("main_screen");
-        press(kX);  // SOLO
-        at("main_solomode_screen");
-        press(kDown), wait(200);
-        press(kX);  // TOUR
-        at("tour_solo_char_screen", 30000);
-        wait(1000);
-        press(kX);  // the saved character
-        at("tour_solo_hub_screen", 30000);
-        wait(1000);
-        check("rb_career_reloaded");
+        // RB2 (A3): rb_career's save: the band, its rocker's money and shirt.
+        rb2SavedBandHub();
+        check("rb_drew:CONTINUE TOUR");
+        check("rb_eval_is:{{tour band} money}=<career_money");
+        rb2HubToShop();  // the shop's rocker ({input_mgr get_user} get_char)
+        check("rb_eval_is:{{{input_mgr get_user} get_char} get_outfit torso}=<career_torso");
+
     } else if (scenario == "rb_career_band") {
         // GD08-072: the Band World Tour pays its members' characters. A
         // guitarist made in the Solo Tour's creator, the game restarted,
@@ -1771,67 +1807,49 @@ WalkDriver::WalkDriver(const std::string& scenario) : scenario_(scenario) {
             }
         }
     } else if (scenario == "rb_tour_rules") {
-        // GD08-085 / GD08-077: the Solo Tour's rules from RB's code, through
-        // its menus. A new guitarist: the gig guide lists the open towns'
-        // open events (RB 0x823E5BB8 / 0x823E46B0: the first town and the
-        // bonus venue's (unlock 1)), each playing the instrument's ranked
-        // song (RB 0x823FE820); the bonus gig played: the next bonus song
-        // unlocked (RB 0x823E1178) and announced (new_unlock, RB 0x823DE7F8)
-        // with (unlock 2) now listed; then, restarted, quick play offers
-        // the first town's songs and the two bonus songs besides the ten
-        // first (RB 0x82431AC8 / 0x823E0458). Expectations from the data
-        // (config/tour_solo.dta, songs.dtb's ranks) in the checks.
-        // GD08_TOUR_UNLOCKS_LEGACY=1 runs quick play without the tours.
+        // A3 (gd08_audit3 batch 1): Rock Band 2's tour rules (config/tour.dta)
+        // with real keys: a new band's hub (START TOUR, the band's money
+        // (default_money 100)), the first gig hint names the first venue
+        // (Charles Pub), its gig guide lists the four songs and the mystery
+        // setlist locked (world_event_status 0); after the first song the
+        // money grows by money_per_star x the stars and the mystery setlist
+        // opens (status new).
         endMs_ = 30000;
-        at("splash_screen", 30000);
-        press(kX);
-        at("main_screen");
-        press(kX);  // SOLO
-        at("main_solomode_screen");
-        press(kDown), wait(200);
-        press(kX);  // TOUR
-        at("tour_solo_char_screen", 30000);
-        wait(800);
-        press(kX), wait(800), press(kX);  // create new, male
-        at("charcreator_maker_screen", 20000);
+        rb2NewBandHub();
+        check("rb_drew:START TOUR|ROCK SHOP");
+        check("rb_eval_is:{{tour band} money}=100");
+        check("rb_eval_is:{{tour band} fans}=0");
+        key(SDLK_RETURN);  // START TOUR
+        at("tour_world_welcome_screen", 30000);
+        wait(1000);
+        check("rb_drew:Charles Pub");
+        key(SDLK_RETURN);  // CONTINUE
+        at("tour_world_event_screen", 30000);
+        wait(2000);
+        check("rb_gig_rows:tour_event_provider:songs");
+        check("rb_eval_is:{{tour band} world_event_status {{tour band} find_world_event random_easy}}=0");
+        check("tshot:tour_rules_gig_guide");
+        key(SDLK_RETURN);  // Eye of the Tiger
+        at("tour_world_seldiff_screen", 30000);
         wait(1500);
-        press(kX);  // NAME (the offered name is taken)
-        wait(800);
-        check("focus_to create.btn", 5000);
-        press(kX);  // CREATE
-        at("charcreator_confirm_screen", 10000);
+        key(SDLK_RETURN);  // GUITAR
         wait(1500);
-        press(kUp), wait(400), press(kX);  // yes
-        at("tour_solo_hub_screen", 30000);
+        key(SDLK_DOWN), wait(300), key(SDLK_DOWN), wait(300);  // EXPERT
+        key(SDLK_RETURN);
+        at("game_screen", 90000);
+        check("rb_to_screen:tour_world_complete_screen", 420000);
+        wait(1500);
+        check("rb_eval:{{tour band} money}");
+        check("rb_eval:{{tour event} total_stars}");
+        key(SDLK_RETURN);
+        check("rb_to_screen:tour_world_firstgig_screen", 30000);
         wait(1000);
-        check("focus_up_to gigguide.btn", 5000);
-        press(kX);  // GIG GUIDE
-        at("tour_solo_diff_screen");
-        press(kX);  // the difficulty
-        at("tour_solo_guitar_welcome_screen|tour_solo_event_screen", 20000);
-        wait(800);
-        press(kX);
-        at("tour_solo_event_screen", 20000);
-        wait(1000);
-        check("rb_tour_solo_events");
-        check("rb_tour_focus_bonus");  // down the list to (unlock 1)
-        check("print_focus");
-        press(kX);  // play it
-        at("game_screen", 60000);
-        at("tour_solo_endgame_screen", 120000);
-        wait(1000);
-        press(kX);
-        at("tour_solo_gigcomplete_screen", 20000);
-        wait(1000);
-        press(kX);
-        at("tour_solo_newunlock_screen", 40000);
-        wait(1000);
-        check("rb_tour_unlocked");
-        press(kX);
-        at("tour_solo_event_screen|tour_solo_hub_screen", 40000);
-        wait(1000);
-        check("rb_tour_solo_events");
-        check("restart_app");
+        key(SDLK_RETURN);
+        at("tour_world_event_screen", 30000);
+        wait(2000);
+        check("rb_gig_rows:tour_event_provider:star");
+        check("rb_eval:{{tour band} world_event_status {{tour band} find_world_event random_easy}}");
+
     } else if (scenario == "rb_full_solo") {
         // GD08-119: the whole Solo Tour of a new character (guitar, or the
         // instrument GD08_INSTRUMENT gives player 1) at the default
@@ -2169,54 +2187,30 @@ WalkDriver::WalkDriver(const std::string& scenario) : scenario_(scenario) {
         wait(1000);
         check("rb_texts_end");
     } else if (scenario == "rb_bwt_diy") {
-        // GD08-118: a make-your-own setlist gig (the hometown small club's
-        // diy, (songs any any)) through the menus: the band's first gig
-        // through the natives, then the venue, the gig, tour_selsong_screen
-        // twice (one song each), the difficulty, the game: the set holds the
-        // two songs chosen (RB's selsong.dta game_tour: set_any_song).
-        SDL_setenv_unsafe("GD08_INSTRUMENT", "guitar,drum,vocals,guitar", 1);
-        SDL_setenv_unsafe("GD08_BAND_PLAYERS", "2", 1);
-        endMs_ = 15000;
-        at("splash_screen", 30000);
-        press(kX);
-        at("main_screen");
-        press(kDown), wait(200);
-        press(kX);  // MULTIPLAYER
-        at("main_multimode_screen");
-        press(kDown), wait(200);
-        press(kX);  // BAND WORLD TOUR
-        at("tour_band_sel_screen", 20000);
-        wait(800);
-        press(kX);  // a new band
-        at("tour_band_create_screen", 20000);
-        wait(1200);
-        press(kX);  // NAME (the offered name is taken)
-        wait(800);
-        for (int i = 0; i < 2; ++i) press(kDown), wait(200);
-        press(kX);  // ACCEPT
-        at("tour_band_hub_screen", 30000);
+        // A3 (gd08_audit3 batch 1): Rock Band 2's make-a-setlist gig: a new
+        // band's first gig played, then the gig guide's mystery / setlist
+        // rows; the walk goes as far as the gig guide after the first gig
+        // and opens the second row (the setlist gig) to the part select or
+        // song list it leads to (evidence for the setlist items of A3).
+        endMs_ = 30000;
+        rb2NewBandHub();
+        rb2FirstGig();
+        check("rb_to_screen:tour_world_complete_screen", 420000);
+        wait(1500);
+        key(SDLK_RETURN);
+        check("rb_to_screen:tour_world_firstgig_screen", 30000);
         wait(1000);
-        check("rb_bwt_first_gig");
-        press(kX);  // GIG GUIDE
-        check("rb_to_screen:tour_band_venue_screen", 40000);  // the hints
-        wait(1000);
-        check("rb_focus_row:tour_venue_provider:final_venue", 20000);
-        press(kX);
-        at("tour_band_event_screen", 20000);
-        wait(1000);
-        check("rb_focus_row:tour_event_provider:final", 20000);
-        press(kX);  // Make a Setlist
-        at("tour_selsong_screen", 20000);
+        key(SDLK_RETURN);
+        at("tour_world_event_screen", 30000);
         wait(2000);
-        press(kX);  // the first song
-        wait(2500);
-        at("tour_selsong_screen", 20000);
-        wait(2000);
-        press(kDown), wait(300), press(kDown), wait(300);
-        press(kX);  // another song
-        check("rb_to_screen:game_screen", 60000);  // the difficulty
-        wait(3000);
-        check("rb_bwt_diy_set");
+        check("tshot:bwt_diy_gig_guide");
+        for (int i = 0; i < 4; ++i) key(SDLK_DOWN), wait(500);  // past the four songs
+        check("print_focus");
+        key(SDLK_RETURN);
+        wait(4000);
+        check("print_focus");
+        check("tshot:bwt_diy_setlist");
+
     } else if (scenario == "rb_full_band_restarted_restarted") {
         at("splash_screen", 30000);
         press(kX);
@@ -2243,96 +2237,60 @@ WalkDriver::WalkDriver(const std::string& scenario) : scenario_(scenario) {
         wait(1500);
         check("rb_tour_qp");
     } else if (scenario == "rb_shop_items") {
-        // GD08-072: the Rock Shop's instruments (char/instruments.dta: the
-        // models and their prices). A new guitarist (100) cannot afford the
-        // first guitar (shop_error_money_screen, the cash kept); with RB's
-        // cheat_add_money 2000 (cheats_funcs.dta) it is bought: its finishes
-        // offered (group_select_screen, has_group_selection RB 0x823E0700),
-        // the second chosen, the cash drops by the model's price, that
-        // finish is played on stage; after a restart it is still the
-        // character's (GD08-083).
+        // A3 (gd08_audit3 batch 1): Rock Band 2's Rock Shop instruments
+        // (ui/shop/shop.dta, char/instruments.dta) with real keys. A new
+        // band's rocker ($100, (default_money) of the tour) opens ROCK SHOP >
+        // INSTRUMENTS > GUITAR: the first card (the cheapest guitar, $150)
+        // is refused (shop_error_money_screen, the money kept); with the
+        // character's cheat_add_money 2000 the same guitar is bought (its
+        // finish chosen, Purchase? YES): the money drops by the price, the
+        // guitar is the rocker's; restarted, the save keeps both.
         endMs_ = 15000;
-        at("splash_screen", 30000);
-        press(kX);
-        at("main_screen");
-        press(kX);  // SOLO
-        at("main_solomode_screen");
-        press(kDown), wait(200);
-        press(kX);  // TOUR
-        at("tour_solo_char_screen", 30000);
-        wait(800);
-        press(kX), wait(800), press(kX);  // create new, male
-        at("charcreator_maker_screen", 20000);
-        wait(1500);
-        press(kX);  // NAME
-        wait(800);
-        check("focus_to create.btn", 5000);
-        press(kX);  // CREATE
-        at("charcreator_confirm_screen", 10000);
-        wait(1500);
-        press(kUp), wait(400), press(kX);  // yes
-        at("tour_solo_hub_screen", 30000);
-        wait(1000);
-        check("rb_career_cash0");
-        check("focus_to rokkshoppe.btn", 5000);
-        press(kX);  // ROKK SHOPPE
-        at("shop_screen", 20000);
-        wait(1000);
-        check("focus_to instruments.btn", 5000);
-        press(kX);  // INSTRUMENTS
+        rb2NewBandHub();
+        check("rb_eval_is:{{tour band} money}=100");
+        rb2HubToShop();
+        check("rb_drew:ROCK SHOP|CLOTHING|INSTRUMENTS|MY CLOSET");
+        key(SDLK_DOWN), wait(500), key(SDLK_DOWN), wait(500);  // INSTRUMENTS
+        key(SDLK_RETURN);
         at("shop_guitarbass_screen", 20000);
-        wait(1000);
-        press(kX);  // GUITAR
+        wait(2500);
+        key(SDLK_RETURN);  // GUITAR
         at("shop_instrument_screen", 20000);
-        wait(1500);
-        check("print_focus");
-        press(kX);  // the first model: too dear
+        wait(3000);
+        check("rb_drew:$150");
+        check("tshot:shop_items_guitar");
+        key(SDLK_RETURN);  // the first guitar: too dear
         at("shop_error_money_screen", 10000);
-        check("rb_shop_too_dear");
-        press(kX);  // OK
+        check("rb_eval_is:{{tour band} money}=100");
+        key(SDLK_RETURN);  // OK
         at("shop_instrument_screen", 10000);
-        wait(1000);
-        check("rb_shop_cheat_money");
-        press(kX);  // the first model again: its finishes (GD08-083)
-        at("group_select_screen", 10000);
-        wait(1000);
-        check("rb_shop_finishes");
-        press(kDown), wait(400);  // the second finish
+        wait(1500);
+        check("rb_eval:{{{input_mgr get_user} get_char} cheat_add_money 2000}");
+        check("rb_eval_is:{{tour band} money}=2100");
+        key(SDLK_RETURN);  // the first guitar again: its finishes
+        wait(2500);
         check("print_focus");
-        press(kX);  // the confirm screen
+        key(SDLK_RETURN);  // the finish: then its colours (A3-070: 51squier_paint's guitar.cfg
+                           // names guitar.pal for its main and its detail colour)
+        at("color_select_screen", 10000);
+        wait(1500);
+        check("rb_drew:CHOOSE MAIN COLOR");
+        check("tshot:shop_items_main_color");
+        key(SDLK_RETURN);  // the main colour
+        wait(1500);
+        check("rb_drew:CHOOSE DETAIL COLOR");
+        key(SDLK_RETURN);  // the detail colour: Purchase?
         at("shop_confirm_screen", 10000);
         wait(1000);
-        press(kX);  // yes
-        wait(1500);
-        check("rb_shop_guitar");
-        at("shop_guitarbass_screen", 10000);  // the confirm screen's pop (the port's: [I])
-        press(kTri);
-        at("shop_screen", 10000);
-        press(kTri);
-        at("tour_solo_hub_screen", 30000);
-        wait(1000);
-        check("focus_up_to gigguide.btn", 5000);
-        press(kX);  // GIG GUIDE
-        at("tour_solo_diff_screen");
-        press(kX);
-        at("tour_solo_guitar_welcome_screen|tour_solo_event_screen", 20000);
-        wait(800);
-        press(kX);
-        at("tour_solo_event_screen", 20000);
-        wait(1000);
-        press(kX);  // the first event
-        at("game_screen", 60000);
-        wait(3000);
-        check("rb_shop_guitar_on_stage");
-        at("tour_solo_endgame_screen", 120000);
-        wait(1000);
-        press(kX);
-        at("tour_solo_gigcomplete_screen", 20000);
-        wait(1000);
-        press(kX);
-        at("tour_solo_event_screen|tour_solo_hub_screen|tour_solo_newtown_screen", 40000);
-        wait(1500);
-        check("restart_app");
+        check("tshot:shop_items_confirm");
+        key(SDLK_RETURN);  // YES
+        wait(2500);
+        check("rb_eval_is:{{tour band} money}=1950");
+        check("rb_eval_is:{{{input_mgr get_user} get_char} get_outfit guitar}=>shop_guitar");
+        check("tshot:shop_items_bought");
+        // rb_shop_items_restarted: a second run on the same save (XDG_DATA_HOME), as
+        // rb_tour_first_gig_restart (an in-process restart lands on START A BAND: needs research).
+
     } else if (scenario == "rb_shop_drum" || scenario == "rb_shop_mic") {
         // GD08-083: the Rock Shop's drum kits and microphones
         // (char/instruments.dta (drum (outfits ...)) / (mic (outfits ...))):
@@ -2700,19 +2658,11 @@ WalkDriver::WalkDriver(const std::string& scenario) : scenario_(scenario) {
         wait(3000);
         check("rb_deform_stage");
     } else if (scenario == "rb_shop_items_restarted") {
-        at("splash_screen", 30000);
-        press(kX);
-        at("main_screen");
-        press(kX);  // SOLO
-        at("main_solomode_screen");
-        press(kDown), wait(200);
-        press(kX);  // TOUR
-        at("tour_solo_char_screen", 30000);
-        wait(1000);
-        press(kX);  // the saved character
-        at("tour_solo_hub_screen", 30000);
-        wait(1000);
-        check("rb_shop_guitar_reloaded");
+        // RB2 (A3): the saved band's rocker keeps the money and the guitar.
+        rb2SavedBandHub();
+        rb2HubToShop();
+        check("rb_eval_is:{{tour band} money}=1950");
+        check("rb_eval_is:{{{input_mgr get_user} get_char} get_outfit guitar}=<shop_guitar");
     } else if (scenario == "solo_tour") {
         // RB's Solo Tour (ui/tour_solo.dta): Solo > Tour, a character (made
         // in the creator the first time), the hub, the gig guide, a

@@ -349,6 +349,8 @@ public:
         out.assign(size_t(numData()), {});
         for (int i = 0; i < numData(); ++i) {
             out[size_t(i)].texts["list.txt"] = ui_.localize(symbol(i));
+            // RB2 (ui/resource list_practice_section.milo): the row's section.lbl [C data].
+            out[size_t(i)].texts["section.lbl"] = out[size_t(i)].texts["list.txt"];
             out[size_t(i)].disabled = !active(i);
         }
         selectedRow = selected;

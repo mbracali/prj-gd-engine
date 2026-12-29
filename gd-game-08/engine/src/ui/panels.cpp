@@ -417,7 +417,11 @@ private:
         const auto has = [&](const char* slot) {
             return std::any_of(config_.begin(), config_.end(), [&](const auto& c) { return c.first == slot; });
         };
-        const bool twoRows = (has("option") && has("confirm")) || (has("option2") && has("cancel"));
+        // A3-025: option1 over confirm too (calibration's SET LAG MANUALLY over
+        // CONTINUE, the original's two rows; one row drew the two texts on
+        // each other). GD08_HB_OPTION1_LEGACY=1: one row.
+        static const bool opt1Legacy = SDL_getenv("GD08_HB_OPTION1_LEGACY") != nullptr;
+        const bool twoRows = (has("option") && has("confirm")) || (has("option2") && has("cancel")) || (!opt1Legacy && has("option1") && has("confirm"));
         const char* hf = SDL_getenv("GD08_HB_HEIGHT");
         for (const char* a : {"helpbar_height.tnm", "left_height.tnm", "right_height.tnm", "center_height.tnm"})
             view->setFrame(a, hf ? float(std::atof(hf)) : twoRows ? 200.0f : kHeightFrame);

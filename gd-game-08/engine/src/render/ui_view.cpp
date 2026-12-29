@@ -2392,6 +2392,7 @@ void UiView::drawLabel(MaterialRenderer& r, const scene::UILabel& l, const scene
     setProbeStyle(band, *lt);
     const auto la = labelAlpha_.find(l.name);
     const float tint[4] = {1, 1, 1, la == labelAlpha_.end() ? 1.0f : std::max(0.0f, la->second)};
+    if (const auto lc = labelColor_.find(l.name); lc != labelColor_.end()) matColor = lc->second.data();
     texts_.draw(r, &l, *lt->font, lt->layout, wm, matColor, la == labelAlpha_.end() ? nullptr : tint);
     // Buttons, and RB's labels too (the help bar's actions take clicks).
     if (l.as<scene::BandButton>() || l.cls == "UIButton" || l.bigEndian) addLayoutHit(l.name, lt->layout, wm);
@@ -2667,6 +2668,14 @@ void UiView::drawList(MaterialRenderer& r, const scene::Object& o) {
         const ::DataNode& c = v->children[1];
         vertical = !((c.type == ::DataNode::Type::Int && c.i == 0) || (c.isText() && c.s == "FALSE"));
     }
+    // A3-070: a BandSwatch of the default type (ui_objects.dta: its
+    // resource_file only, resource/swatch.milo: color.mesh, highlight.mesh,
+    // back.mesh / next.mesh) lays its swatches out across like the skin type
+    // (vertical FALSE), each the row's colour on color.mesh [I: the skin
+    // type's elements; the original's popup: 5 swatches in a row].
+    // GD08_SWATCH_LEGACY=1: not drawn (no elements).
+    const bool swatch = o.cls == "BandSwatch" && elements.empty() && !SDL_getenv("GD08_SWATCH_LEGACY");
+    if (swatch) elements.push_back({true, "color.mesh"}), vertical = false;
     const scene::UiState st = stateOf(o);
     const scene::Xfm lw = componentWorld(o);
     ListState& s = ls->second;
@@ -2694,6 +2703,29 @@ void UiView::drawList(MaterialRenderer& r, const scene::Object& o) {
         s.first = std::clamp(s.first, 0, int(s.rows.size()) - shown);
     } else {
         s.first = 0;
+    }
+    // A3-070: the swatch row keeps the selected colour in the middle and runs
+    // round (the original's popup for Negative Union: the palette's last
+    // colour and its first left of the framed second one, fa/orig/nC/s05) [I:
+    // measured]: drawn from a copy of the rows turned round the selection.
+    struct RowsBack {
+        ListState& s;
+        std::vector<ListRow> rows;
+        int selected, first;
+        bool on = false;
+        ~RowsBack() {
+            if (on) s.rows.swap(rows), s.selected = selected, s.first = first;
+        }
+    } rowsBack{s, {}, s.selected, s.first};
+    if (swatch && int(s.rows.size()) > shown && s.selected >= 0 && s.selected < int(s.rows.size())) {
+        const int n = int(s.rows.size());
+        std::vector<ListRow> turned;
+        for (int k = 0; k < shown; ++k) turned.push_back(s.rows[size_t(((s.selected + k - shown / 2) % n + n) % n)]);
+        for (ListRow& t : turned) t.slot = -1;
+        rowsBack.rows.swap(s.rows);
+        s.rows = std::move(turned);
+        rowsBack.on = true;
+        s.selected = shown / 2, s.first = 0;
     }
     auto slotOf = [&](int row) { return s.rows[size_t(row)].slot > -1 ? s.rows[size_t(row)].slot : float(row); };
     const float firstSlot = s.first > 0 ? slotOf(s.first) : 0.0f;
@@ -2752,6 +2784,22 @@ void UiView::drawList(MaterialRenderer& r, const scene::Object& o) {
                 ++meshesDrawn_;
             }
         }
+    // A3-070: the default BandSwatch's arrows (back.mesh / next.mesh) where the
+    // resource places them, around the shown swatches [I: the original's popup].
+    if (swatch)
+        for (const char* an : {"back.mesh", "next.mesh"})
+            if (const scene::Mesh* am = res->find<scene::Mesh>(an); am && am->draw.showing && cache_.mesh(am)) {
+                const float off = an[0] == 'n' ? float(std::max(0, std::min(shown, int(s.rows.size())) - 1)) * list->spacing : 0.0f;
+                drawMesh(r, cache_, *am, toMat4(scene::compose(am->trans.local, scene::compose(moveXfm(off, 0, 0), lw))), &pose_, findMat(*am, am->mat));
+                ++meshesDrawn_;
+            }
+    // A3-070: the default BandSwatch's highlight.mesh (the white frame) at the selected swatch [I].
+    if (swatch && s.selected >= s.first && s.selected < int(s.rows.size()) && s.selected < s.first + shown)
+        if (const scene::Mesh* hm = res->find<scene::Mesh>("highlight.mesh"); hm && cache_.mesh(hm)) {
+            const scene::Xfm at = scene::compose(hm->trans.local, scene::compose(moveXfm(offOf(s.selected), 0, 0), lw));
+            drawMesh(r, cache_, *hm, toMat4(at), &pose_, findMat(*hm, hm->mat));
+            ++meshesDrawn_;
+        }
     for (int row = s.first; row < int(s.rows.size()) && row < s.first + shown; ++row) {
         const ListRow& lr = s.rows[size_t(row)];
         const float off = offOf(row);
@@ -2794,6 +2842,19 @@ void UiView::drawList(MaterialRenderer& r, const scene::Object& o) {
                 if (it == lr.mats.end() || it->second.empty()) continue;
                 const scene::Mesh* m = res->find<scene::Mesh>(elements[e].name);
                 if (!m) continue;
+                if (auto ti = lr.tints.find(elements[e].name); ti != lr.tints.end() && cache_.mesh(m)) {
+                    // The swatch's colour in place of its material's (resource/swatch.milo's color.mat is red).
+                    const scene::Mat* sm = findMat(*m, it->second == "*" ? m->mat : it->second);
+                    if (sm) {
+                        auto& st = pose_.matState(sm);
+                        const auto saved = st;
+                        st.hasColor = true, st.rgb[0] = ti->second[0], st.rgb[1] = ti->second[1], st.rgb[2] = ti->second[2];
+                        drawMesh(r, cache_, *m, toMat4(scene::compose(m->trans.local, rowWorld)), &pose_, sm);
+                        st = saved;
+                    }
+                    ++meshesDrawn_;
+                    continue;
+                }
                 drawMeshAt(r, *m, findMat(*m, it->second == "*" ? m->mat : it->second), scene::compose(m->trans.local, rowWorld));  // "*": the mesh's own
                 continue;
             }

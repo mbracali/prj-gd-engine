@@ -192,7 +192,13 @@ TextLayout layoutText(const FontMetrics* font, const std::string& input, const T
                 tagSinceBreak = true;
                 continue;
             }
-            if (x != 0 && wrap < font->glyph(c).width * cur.size + x) {
+            // A word wider than the line is not split: the line breaks at the
+            // next space (the Rock Shop's "INK & / SCISSORS" and "INSTRUMENTS"
+            // overflow their label a little in the original, fa/orig/nC
+            // h02_shop; the port drew "SCISSOR / S") [I: the reference frames].
+            // GD08_WORDSPLIT_LEGACY=1: split it at the width.
+            static const bool splitLegacy = std::getenv("GD08_WORDSPLIT_LEGACY") != nullptr;
+            if (x != 0 && wrap < font->glyph(c).width * cur.size + x && (breakPos != std::string::npos || splitLegacy)) {
                 wrapped = true;
                 break;
             }

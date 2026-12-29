@@ -185,11 +185,16 @@ bool ComponentObj::buttonDown(int button, int player) {
     if (isList()) {
         auto* p = dynamic_cast<ListProvider*>(provider);
         const int n = p ? p->numData() : 0;
+        // A3-070: a swatch row runs across (resource/swatch.milo's arrows left
+        // and right; the original's CHOOSE MAIN COLOR moves on left / right)
+        // [I]: left / right step it as up / down. GD08_SWATCHNAV_LEGACY=1: up / down only.
+        if (object && object->cls == "BandSwatch" && (button == kPad_DLeft || button == kPad_DRight) && !SDL_getenv("GD08_SWATCHNAV_LEGACY"))
+            button = button == kPad_DRight ? kPad_DDown : kPad_DUp;
         if (button == kPad_DUp || button == kPad_DDown) {
             if (n <= 0) return true;
             int next = selected + (button == kPad_DDown ? 1 : -1);
             const auto* l = object->as<scene::UIList>();
-            if (l->circular) next = (next % n + n) % n;
+            if (l->circular || (object->cls == "BandSwatch" && !SDL_getenv("GD08_SWATCHNAV_LEGACY"))) next = (next % n + n) % n;  // A3-070: the swatches run round
             next = std::clamp(next, 0, n - 1);
             if (next != selected) {
                 selected = next;
@@ -625,6 +630,14 @@ void ComponentObj::setProp(Interp& in, const std::string& key, const Value& v) {
         return;
     }
     if (key == "color") return;  // .mat set color (not drawn yet)
+    // nav_down / nav_right (UIComponent properties, pause.dta set_up_buttons:
+    // the last shown pause button's nav_down '', so the list stops at QUIT,
+    // A3-015) [C data]. GD08_NAVSET_LEGACY=1: the milo's links only.
+    if ((key == "nav_down" || key == "nav_right") && panel && !SDL_getenv("GD08_NAVSET_LEGACY")) {
+        (key == "nav_down" ? panel->navDownSet : panel->navRightSet)[name()] = nameOf(v);
+        ScriptObject::setProp(in, key, v);
+        return;
+    }
     // {album_art.pic set tex_file "ui/image/..."} (RB2 song_select.dta
     // refresh_top): the picture's texture file (UIPicture tex_file) [C data].
     if (key == "tex_file" && object && object->as<scene::UIPicture>() && panel->view) {
@@ -745,6 +758,23 @@ std::string PanelObj::arkPathOf(const std::string& file) const {
     // Rock Band 2 keeps each screen's scripts and milos in its own ui/<area>/
     // folder (ui/options/gen/mixer_parent.milo_xbox for ui/options/options_audio.dta's
     // mixer_panel) [C data]: the milo of that name under ui/, the shallowest first.
+    // A file with a folder (ui/shop/shop.dta's shop_char_panel: "space/store.milo")
+    // is that folder under the script's own ui/<area>/ (ui/shop/space/gen/store.milo_xbox)
+    // [C data]; by its name alone it was the music store's ui/store/gen/store.milo_xbox
+    // (a black screen with that store's template texts behind the Rock Shop).
+    // GD08_UIMILO_DIR_LEGACY=1: by the name alone.
+    static const bool dirLegacy = SDL_getenv("GD08_UIMILO_DIR_LEGACY") != nullptr;
+    if (!ui.data().exists(path) && !dirLegacy)
+        if (const size_t slash = file.rfind('/'); slash != std::string::npos && slash > 0 && file.rfind("../", 0) != 0) {
+            std::string tail = scene::miloArkPath("x/" + file);  // x/<dir>/gen/<name>.milo_xbox
+            tail = tail.substr(1);
+            std::transform(tail.begin(), tail.end(), tail.begin(), [](unsigned char c) { return char(std::tolower(c)); });
+            for (const std::string& p : ui.data().paths())
+                if (p.rfind("ui/", 0) == 0 && p.size() > tail.size() && p.compare(p.size() - tail.size(), tail.size(), tail) == 0) {
+                    path = p;
+                    break;
+                }
+        }
     if (!ui.data().exists(path))
         if (const std::string alt = uiMiloByName(ui.data(), path); !alt.empty()) path = alt;
     return path;
@@ -979,7 +1009,10 @@ void PanelObj::navigate(int button, const std::string& scope) {
         const scene::Object* o = scope.empty() ? view->find(n) : view->findIn(scope, n);
         return o ? o->as<scene::UIComponent>() : nullptr;
     };
+    const auto& setMap = [&](bool down) -> const std::map<std::string, std::string>& { return down ? navDownSet : navRightSet; };
     const auto navOf = [&](const std::string& n, bool down) -> std::string {
+        if (scope.empty())
+            if (auto it = setMap(down).find(n); it != setMap(down).end()) return it->second;
         const auto* c = findC(n);
         return c ? (down ? c->navDown : c->navRight) : std::string();
     };
@@ -990,8 +1023,10 @@ void PanelObj::navigate(int button, const std::string& scope) {
                     if (const auto* c = o->as<scene::UIComponent>(); c && (down ? c->navDown : c->navRight) == n) return c->name;
             return {};
         }
+        for (const auto& [from, to] : setMap(down))
+            if (to == n) return from;
         for (const scene::UIComponent* c : view->milo()->root().all<scene::UIComponent>())
-            if ((down ? c->navDown : c->navRight) == n) return c->name;
+            if ((down ? c->navDown : c->navRight) == n && !setMap(down).count(c->name)) return c->name;
         return {};
     };
     const auto disabledName = [&](const std::string& n) { return isDisabled(gfx::UiView::scopedKey(scope, n)); };
@@ -1202,12 +1237,22 @@ bool PanelObj::handleNative(Interp& in, const std::string& msg, std::vector<Valu
         // $pad_num): ui/main/main.dta's splash_panel turns Start into
         // {$this button_down ... kAction_Confirm ...}: the action's button [I].
         const int action = args[3].integerValue();
-        const int button = action == 1 ? kPad_X : action == 2 ? kPad_Tri : int(args[2].number());
+        int raw = int(args[2].number());
+        // RB2's $raw_button back to the port's codes (UiManager::buttonArgs swaps kPad_Tri / kPad_Circle).
+        if (!SDL_getenv("GD08_RAWBUTTON_LEGACY") && in.findObject("profile_mgr")) raw = raw == kPad_Tri ? kPad_Circle : raw == kPad_Circle ? kPad_Tri : raw;
+        const int button = action == 1 ? kPad_X : action == 2 ? kPad_Tri : raw;
         buttonDown(button, args[0].integerValue());
         return r = Value::integer(0), true;
     }
     if (msg == "button_down" && !args.empty()) {
         buttonDown(int(args[0].number()), args.size() > 1 ? int(args[1].number()) : 0);
+        return r = Value::integer(0), true;
+    }
+    if ((msg == "add_sink" || msg == "remove_sink") && !args.empty() && !SDL_getenv("GD08_PANELSINK_LEGACY")) {
+        const Value v = in.evalValue(args[0]);
+        const std::string n = v.type == Value::Type::Object && v.object ? v.object->name() : v.str();
+        sinks.erase(std::remove(sinks.begin(), sinks.end(), n), sinks.end());
+        if (msg == "add_sink" && !n.empty()) sinks.push_back(n);
         return r = Value::integer(0), true;
     }
     // RB's practice mode (M7, GD08-009): its vocal mode is not there yet.

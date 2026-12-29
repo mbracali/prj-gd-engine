@@ -6,6 +6,7 @@
 
 #include <algorithm>
 #include <cstdio>
+#include <cstdlib>
 #include <stdexcept>
 
 #include "data/game_data.h"
@@ -534,7 +535,20 @@ Value Interp::eval(const DataNode& n) {
         ScriptObject* self = vars_["this"].object;
         if (!self || n.children.empty()) return Value::integer(0);
         Value key = n.children[0].isText() ? Value::symbol(n.children[0].s) : eval(n.children[0]);
-        return self->getProp(*this, key.str());
+        Value v = self->getProp(*this, key.str());
+        // A property holding another property ((title [genre]): outfit.dta's
+        // shop_clothing_genre_panel, read by {title.lbl set text_token [title]})
+        // reads as that one's value, as the original's subtitle "PUNK PIECES"
+        // shows [I: the data nodes evaluate when read]; it read "{...}".
+        // A command so held ((parent {ui current_screen}): calibration.dta's
+        // cal_background_panel, {[parent] has (cancel_screen)}) runs when read
+        // [I: as the original's calibration screens move on]. GD08_PROPCMD_LEGACY=1: kept as code.
+        static const bool cmdLegacy = std::getenv("GD08_PROPCMD_LEGACY") != nullptr;
+        for (int depth = 0; depth < 4 && v.type == Value::Type::Code && v.code && v.code != &n &&
+                            (v.code->type == T::Property || (v.code->type == T::Command && !cmdLegacy));
+             ++depth)
+            v = eval(*v.code);
+        return v;
     }
     default: return toValue(n);
     }
@@ -604,7 +618,11 @@ Value Interp::send(ScriptObject* o, const std::string& message, std::vector<Valu
     }
     Value result = Value::integer(0);
     if (o->handleNative(*this, message, args, result)) return result;
-    if (message == "get" && !args.empty()) return o->getProp(*this, args[0].str());
+    if (message == "get" && !args.empty()) {
+        // {o get (key)} (calibration.dta {[parent] get (confirm_screen)}) as {o get key}, like has [I: deeper paths].
+        const auto* l = args[0].type == Value::Type::Array ? args[0].array.get() : nullptr;
+        return o->getProp(*this, l ? (l->empty() ? std::string() : l->front().str()) : args[0].str());
+    }
     if (message == "set" && args.size() >= 2) {
         o->setProp(*this, args[0].str(), args[1]);
         return args[1];

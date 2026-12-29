@@ -114,6 +114,10 @@ public:
         if (alpha >= 1) labelAlpha_.erase(component);
         else labelAlpha_[component] = alpha;
     }
+    // A label's colour set by its panel (UILabel set color: the shop's red
+    // price you cannot afford); clearLabelColor: its own again.
+    void setLabelColor(const std::string& component, float r, float g, float b) { labelColor_[component] = {r, g, b}; }
+    void clearLabelColor(const std::string& component) { labelColor_.erase(component); }
     bool hasText(const std::string& component) const { return overrides_.count(component) != 0; }
     // The string a label shows now (its override, else its localized token / text).
     std::string text(const std::string& component) const;
@@ -234,6 +238,8 @@ public:
     struct ListRow {
         std::map<std::string, std::string> texts;
         std::map<std::string, std::string> mats;
+        // A mesh element drawn tinted (a BandSwatch's color.mesh: the palette's colour).
+        std::map<std::string, std::array<float, 3>> tints;
         bool header = false;
         bool disabled = false;  // the provider's IsActive is false: the type's "disabled" colours
         float slot = -1;  // its position in the list (rows after a header start one slot down; fractional while scrolling); -1: its index
@@ -441,6 +447,7 @@ private:
     std::vector<scene::Milo*> subdirs_;
     std::map<std::string, std::string> overrides_;
     std::map<std::string, float> labelAlpha_;  // C38
+    std::map<std::string, std::array<float, 3>> labelColor_;
     std::map<std::string, float> wrapWidths_;  // set_wrap_width
     std::string focus_;
     std::string highlightFocus_;  // C29

@@ -581,7 +581,9 @@ void installRbNatives(UiManager& ui, Interp& in, std::vector<std::unique_ptr<Scr
     });
     session->on("check_ready", [&ui](std::vector<Value>&) {
         const std::vector<ScriptObject*> sinks = sessionSinks;
-        for (ScriptObject* o : sinks) ui.callScript(o, "start_loading_msg");
+        // RB2 names it start_loading (practice.dta sel_speed_panel: {session
+        // add_sink $this (start_loading)}) [C data]; RB1 start_loading_msg.
+        for (ScriptObject* o : sinks) ui.callScript(o, o->handler("start_loading") && !o->handler("start_loading_msg") ? "start_loading" : "start_loading_msg");
         return Value::integer(0);
     });
     session->quiet({"update_game_data", "send_to_all", "send_to_player", "set_invites_allowed", "ignore_remote_messages", "done_loading"});
@@ -720,7 +722,9 @@ void installRbNatives(UiManager& ui, Interp& in, std::vector<std::unique_ptr<Scr
     static std::map<std::string, int> opts = {{"background_volume", 11}, {"foreground_volume", 11}, {"fx_volume", 11},
                                                {"crowd_volume", 11}, {"vocal_cue_volume", 11}, {"bass_boost", 0},
                                                {"dolby", 0}, {"mono", 0}, {"overscan", 0}, {"sync_preset_ix", 0},
-                                               {"song_to_taskmgr_ms", 0}, {"global_options_pad", 0}};
+                                               {"song_to_taskmgr_ms", 0}, {"global_options_pad", 0},
+                                               // Calibration (calibration.dta: profile_mgr get_excess_audio_lag / video), ms [C data: the messages; I: kept as the other options].
+                                               {"excess_audio_lag", 0}, {"excess_video_lag", 0}};
     // UiManager::applyOptions puts them in effect (with the lefty flags).
     auto applyVolumes = [&ui] { ui.applyOptions(); };
     // The options persist in the save (career.json rb_options, card C12):
@@ -858,6 +862,24 @@ void installRbNatives(UiManager& ui, Interp& in, std::vector<std::unique_ptr<Scr
     });
     installRbMeta(ui, in, owned);
     in.addBuiltin("localize_token", in.builtin("localize"));
+    // joypad_is_calbert_guitar <user num> (calibration.dta cal_welcome_screen):
+    // the Rock Band 2 guitar with the light / microphone calibration sensor;
+    // the port's controllers have none, so the manual-first path (CONTINUE)
+    // is taken, as the original's with the reference guitar [I].
+    in.addBuiltin("joypad_is_calbert_guitar", [](Interp&, const DataNode&) { return Value::integer(0); });
+    // fmt_money <n> (shop.dta shop_money_panel, shop_confirm_panel): the
+    // amount as the original's rocker tag and Purchase? dialog show it
+    // ("$125", "$39") [I: the format, from the reference frames; the
+    // thousands separator for 1000 and more is the port's: needs research].
+    in.addBuiltin("fmt_money", [](Interp& i2, const DataNode& cmd) {
+        const long long n = cmd.children.size() > 1 ? i2.eval(cmd.children[1]).integerValue() : 0;
+        std::string digits = std::to_string(n < 0 ? -n : n), out;
+        for (size_t k = 0; k < digits.size(); ++k) {
+            if (k && (digits.size() - k) % 3 == 0) out += ',';
+            out += digits[k];
+        }
+        return Value::string(std::string(n < 0 ? "-$" : "$") + out);
+    });
     // basename <name>: the name without its extension (easy.btn -> easy) [I: RB's builtin, by its use].
     in.addBuiltin("basename", [](Interp& i2, const DataNode& cmd) {
         const Value v = cmd.children.size() > 1 ? i2.eval(cmd.children[1]) : Value::symbol("");

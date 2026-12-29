@@ -1754,7 +1754,16 @@ std::vector<Value> UiManager::buttonArgs(int button, int player) {
     default: break;
     }
     const Value user = interp_.send("game", "get_player_config", {Value::integer(player)}, false);
-    return {Value::integer(player), user.type == Value::Type::Object ? user : Value::integer(player), Value::integer(button), Value::integer(action),
+    // $raw_button as Rock Band 2's scripts name the buttons: red / back
+    // kPad_Circle, yellow kPad_Tri (calibration.dta cal_background_panel:
+    // kPad_Circle its cancel_screen, kPad_Tri its option1_screen, "SET LAG
+    // MANUALLY" on yellow) [C data]; the port's own codes have back on
+    // kPad_Tri and yellow on kPad_Circle, so yellow went back.
+    // GD08_RAWBUTTON_LEGACY=1: the port's codes.
+    int raw = button;
+    static const bool rawLegacy = SDL_getenv("GD08_RAWBUTTON_LEGACY") != nullptr;
+    if (!rawLegacy && interp_.findObject("profile_mgr")) raw = button == kPad_Tri ? kPad_Circle : button == kPad_Circle ? kPad_Tri : button;
+    return {Value::integer(player), user.type == Value::Type::Object ? user : Value::integer(player), Value::integer(raw), Value::integer(action),
             Value::integer(player)};
 }
 
@@ -1840,6 +1849,16 @@ void UiManager::routeButton(int button, int player) {
         return;
     }
     if (s != current_ || !pending_.empty()) return;
+    // The focus panel's sinks ({$this add_sink <panel>}) next.
+    const std::vector<std::string> sinkNames = fp->sinks;
+    for (const std::string& sinkName : sinkNames)
+        if (PanelObj* sp = panel(sinkName); sp && sp != fp && sp->up) {
+            if (!callScript(sp, "button_down", args).isUnhandled()) {
+                if (interp_.logReport) SDL_Log("ui: button %d taken by %s (sink of %s)", button, sp->name().c_str(), fp->name().c_str());
+                return;
+            }
+            if (s != current_ || !pending_.empty()) return;
+        }
     const std::string before = fp->focus;
     if (fp->buttonDown(button, player) && fp->focus != before && s->handler("helpbar") && !panelSetsHelpbarOnFocus(fp)) updateHelpbar();
 }
