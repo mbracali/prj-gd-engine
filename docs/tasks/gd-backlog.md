@@ -1230,6 +1230,7 @@ universal launcher, not released on its own.
 | ID | Class | Status | Item | Notes | From |
 |---|---|---|---|---|---|
 | GD09-001 | Original | ❌ | Discovery: the disc and its formats, the executable in Ghidra, what gd-game-01 / gd-game-02 give it; plan with the owner | `gd-game-09/agent-instructions.md`, [docs/platform/adding-a-game.md](../platform/adding-a-game.md) | New 10-28 |
+| GD09-002 | Original | 🟡 12-30 | C1: boots to its own main menu on the gd08 engine (disc, ARK, milo/DTA revisions, launcher module, check.sh gd09) | gd-game-09/agents/CHANGES.md | Wave 15 12-30 |
 
 
 ## gd-game-10: Guitar Hero: Metallica (Xbox 360)
