@@ -5,7 +5,9 @@
 # The per-card quick gate for agents (under 5 minutes): memguard, build,
 # selftest (if fast), the headless quickplay walk, and recorded-session replays.
 #
-#   tools/check.sh <game>        game: gd07, 07 or 7 (gd07 and gd08 are wired; others exit 2)
+#   tools/check.sh <game>        game: gd07, 07 or 7 (gd07, gd08 and gd09 are wired; others exit 2)
+#                                gd09 (new game, no song playable yet): build, then a headless boot to
+#                                the main menu; selftest and walks skipped
 #                                gd08 (new game): build, a headless boot to the main menu (Start
 #                                pressed on the title screen), the selftest, one song autoplayed
 #                                (--song, 20 s of song time, mix RMS > 0.01); then the quickplay walk (--walktest quickplay:
@@ -31,9 +33,12 @@ case "$g" in
       engine="$root/gd-game-07/engine" build="build/devv" target=gd07 ;;
   08) iso_default="$root/original_isos/X360 - Rock Band 2 (USA).iso"
       engine="$root/gd-game-08/engine" build="build/devv" target=gd08 boot_step=1 song_id=aceofspades selftest_default=150 ;;
-  *) echo "check: gd$g not wired (only gd07 and gd08 so far)"; exit 2 ;;
+  09) iso_default="$root/original_isos/X360 - Beatles, The - Rock Band (World) (En,Fr,De,Es,It).iso"
+      engine="$root/gd-game-09/engine" build="build/devv" target=gd09 boot_step=1
+      selftest_skip="gd09: no song playable yet" walk_skip="gd09: no song playable yet" ;;
+  *) echo "check: gd$g not wired (only gd07, gd08 and gd09 so far)"; exit 2 ;;
 esac
-boot_step="${boot_step:-0}" song_id="${song_id:-}" walk_skip="${walk_skip:-}"
+boot_step="${boot_step:-0}" song_id="${song_id:-}" walk_skip="${walk_skip:-}" selftest_skip="${selftest_skip:-}"
 iso="${CHECK_ISO:-$iso_default}"
 bin="$engine/$build/$target"
 logs="${GD_SCRATCH:-$HOME/gd-scratch}/gd$g/check"
@@ -88,9 +93,11 @@ fi
 
 # 3. selftest (skipped when slower than the limit)
 t0=$SECONDS
-if ! "$root/tools/memguard.sh" check >/dev/null 2>&1; then rc=99; else
+if [ -n "$selftest_skip" ]; then rc=98
+elif ! "$root/tools/memguard.sh" check >/dev/null 2>&1; then rc=99; else
 headless "$selftest_secs" "$logs/selftest.log" "$logs/save-selftest" --selftest; rc=$?; fi
-if [ $rc = 99 ]; then row selftest FAIL 0 "memguard STOP/low RAM, not run"
+if [ $rc = 98 ]; then row selftest SKIP 0 "$selftest_skip"
+elif [ $rc = 99 ]; then row selftest FAIL 0 "memguard STOP/low RAM, not run"
 elif [ $rc = 0 ]; then row selftest PASS $((SECONDS - t0)) ""
 elif [ $rc = 124 ] || [ $rc = 137 ]; then row selftest SKIP $((SECONDS - t0)) "slower than ${selftest_secs}s, skipped (run it by hand)"
 else row selftest FAIL $((SECONDS - t0)) "exit $rc: $(grep -m1 "^FAIL " "$logs/selftest.log" | cut -c1-100)"; fi
