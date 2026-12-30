@@ -999,8 +999,8 @@ void Rig::Impl::poll(const RigContext& ctx) {
                         const scene::Xfm& cur = sk.local(pt.bone);
                         changed += cur.pos != pt.wrote.pos || cur.rot != pt.wrote.rot;
                     }
-                SDL_Log("hair after poll %s/%s t=%.2f: %d bones written by the simulation, %d re-posed after it, steps %ld", dir.name.c_str(), h.name.c_str(),
-                        gHairLogClockSec, wrote, changed, h.steps);
+                SDL_Log("hair after poll %s/%s t=%.2f: %d bones written by the simulation, %d re-posed after it, %d animated, steps %ld", dir.name.c_str(), h.name.c_str(),
+                        gHairLogClockSec, wrote, changed, anim, h.steps);
             }
     }
 }
