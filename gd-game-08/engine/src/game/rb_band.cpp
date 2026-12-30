@@ -1455,9 +1455,27 @@ void Band::rbShotTargets(const std::vector<std::pair<std::string, std::string>>&
                 if (overOk && ((set && set->group(group)) || dircut)) {
                     if (over_) m->rbOverShot = true;
                     m->rbDircut = dircut;
-                    m->rbActive = d;
-                    m->rbGroup = group;
-                    rbPlayGroup(*m);
+                    // r71 D2-D4: the shot's group goes through the member's
+                    // own change-group rule (band_objects.dta play_group ->
+                    // change_group): back in `sit` after a directed cut, in a
+                    // play mode, the drummer's play clip runs on main_add.drv
+                    // and main.drv plays still at once. Before, the shot
+                    // forced main.drv active: main.drv played the sit idle
+                    // until the next PART DRUMS mode text, the hand / foot
+                    // weights stayed 0 and the arms froze through the opening
+                    // drum solo. GD08_SHOTGROUP_LEGACY=1: main.drv forced, as
+                    // before.
+                    static const bool shotLegacy = [] {
+                        const char* e = SDL_getenv("GD08_SHOTGROUP_LEGACY");
+                        return e && *e && *e != '0';
+                    }();
+                    if (shotLegacy) {
+                        m->rbActive = d;
+                        m->rbGroup = group;
+                        rbPlayGroup(*m);
+                    } else {
+                        rbChangeGroup(*m, group, m->rbFlags, false);
+                    }
                 }
             }
         }
@@ -1564,6 +1582,9 @@ struct Band::RbCheck {
     std::map<std::string, std::string> shortBone;
     std::map<std::string, std::vector<float>> reachFret, reachPick;
     std::map<std::string, int> ikFrames;
+    // r71 C-D2 / C-D4: the drummer's frames 5-21 s and those with both hand
+    // weights >= 0.99; frames in sit + a play mode and those not on main_add.drv.
+    int drumWin = 0, drumWinHands = 0, drumSitPlay = 0, drumSitPlayBad = 0;
     std::vector<Hit> hits;
     bool hitsBuilt = false;
     float jawMax = 0, lipMax = 0;
@@ -1712,6 +1733,16 @@ void Band::rbCheckFrame() {
         Member& m = *mp;
         chr::Character& c = *m.character;
         chr::Skeleton& sk = c.skeleton();
+        if (m.type == "rb_drum" && !over_) {
+            if (ms >= 5000 && ms <= 21000) {
+                ++k.drumWin;
+                k.drumWinHands += c.rig().weightOf("left_hand.weight") >= 0.99f && c.rig().weightOf("right_hand.weight") >= 0.99f;
+            }
+            if (m.rbGroup == "sit" && (m.rbFlags & (kPlayMellow | kPlayNormal | kPlayIntense | kPlaySolo))) {
+                ++k.drumSitPlay;
+                k.drumSitPlayBad += m.rbActive != c.driver("main_add.drv");
+            }
+        }
         // Stretch: the skinned bones.
         static std::map<const chr::Character*, std::vector<int>> skinned;
         auto& bones = skinned[&c];
@@ -2489,6 +2520,8 @@ void Band::rbCheckReport() {
                     key.c_str(), percentile(cmin, 0.5f), percentile(cmin, 0.95f), percentile(cfr, 0.5f), percentile(cst, 0.5f));
         }
     }
+    SDL_Log("bandcheck: info drum hands 5-21 s: both weights >= 0.99 on %d of %d frames; sit + play mode frames %d, not on main_add.drv %d",
+            k.drumWinHands, k.drumWin, k.drumSitPlay, k.drumSitPlayBad);
     SDL_Log("bandcheck: %s (%d problem(s), %d frames)", problems ? "FAILED" : "passed", problems, k.frames);
 }
 

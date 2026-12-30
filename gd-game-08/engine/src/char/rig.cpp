@@ -392,6 +392,7 @@ struct Rig::Impl {
             float rbRadius = 0, outer = 0, side = -1;
             std::vector<int> hooks;
             V3 rel{};  // pos - the strand root's, last step (bandcheck motion)
+            float dbgDot = 0, dbgUp = 0, dbgUpY = 0;  // r71 roll log: last step's up_prev . frame z, |up|, |up . y|
             // r68 H2: the bone's animated local (what the clips / bind set,
             // not the simulation) and the local the simulation last wrote.
             scene::Xfm anim, wrote;
@@ -415,8 +416,19 @@ struct Rig::Impl {
         bool hasLastHead = false;
         long steps = 0;
         int pushes = 0;  // hooked-collide pushes this step (the dev log)
+        // r71 dev roll log (GD08_HAIRROLLLOG): each point's z at the reset in
+        // the head frame, its last roll (deg), flips per strand (C-H2).
+        std::vector<std::vector<V3>> rollRest;
+        std::vector<std::vector<float>> lastRoll;
+        std::vector<std::vector<V3>> lastY, lastZ;
+        std::vector<long> twists;  // step twist over 90 deg (parallel transport), still head
+        std::vector<long> flips, flipsAny;
+        M3 rollHead{};
+        bool rollFresh = true;
+        long rollSteps = 0, degenerate = 0;
     };
     void logHairAngles(Hair& h, bool atReset);
+    void logHairRoll(Hair& h, bool atReset);
     // CharCollide (RB load 0x8232D9D0, compute_radius 0x8232DB30) [C]:
     // placed under its parent bone (the outfit's exo_* bones); worldRadius
     // = radius x the collide's world y scale, set at the hookup.
@@ -2101,6 +2113,7 @@ void Rig::Impl::pollHair(Hair& h, double rate) {
         if (!h.hooked) hookupHair(h);
         resetHair(h), h.reset = false;
         logHairAngles(h, true);
+        logHairRoll(h, true);
         // RB's reset (0x82336F70) [C]: the chain rebuilt, then one step at
         // rate 15 with inertia (+0x18) and friction (+0x24) zeroed, restored.
         if (!hairResetLegacy()) {
@@ -2167,6 +2180,7 @@ void Rig::Impl::pollHair(Hair& h, double rate) {
             p.pos = add(p.pos, mul(d, k));
             const V3 rest = add(prev, mul(row(frame, 1), p.length));
             V3 up = lerp(p.up, row(frame, 2), h.p[1]);
+            p.dbgDot = dot(p.up, row(frame, 2));
             if (rbCollide) {
                 // RB's collision (0x82335B10) [C], per hooked collide, o = pos
                 // - the collide's centre; 3 / 4 (capsule): o less x t, t =
@@ -2196,14 +2210,23 @@ void Rig::Impl::pollHair(Hair& h, double rate) {
                     const float dist = len(o);
                     if (dist <= 0) continue;
                     const V3 dir = mul(o, 1 / dist);
+                    // r71 [I, data]: the up vector a push / the band turns to is
+                    // the direction towards the collide (-dir). At every reset
+                    // 87 % of the hooked (point, collide) pairs have the bone's
+                    // z facing the collide (z . dir -0.4..-0.99, all 5 hairs):
+                    // turning up to the outward dir rolled the bone 150-180 deg
+                    // on each push and back over the torsion steps (the owner's
+                    // "hair twists"). GD08_HAIRUPDIR_LEGACY=1: outward, as before.
+                    static const bool upOut = envSwitch("GD08_HAIRUPDIR_LEGACY");
+                    const V3 upDir = upOut ? dir : mul(dir, -1.0f);
                     const bool past = outside ? dist < inner : dist > inner;
                     if (past) ++h.pushes;
                     if (!outside || outer <= inner) {
                         if (past) p.pos = add(p.pos, mul(dir, inner - dist));
                     } else if (past) {
-                        p.pos = add(p.pos, mul(dir, inner - dist)), up = dir;
+                        p.pos = add(p.pos, mul(dir, inner - dist)), up = upDir;
                     } else if (dist < outer) {
-                        up = lerp(up, dir, (outer - dist) / (outer - inner));
+                        up = lerp(up, upDir, (outer - dist) / (outer - inner));
                     }
                 }
             } else if (p.collide >= 0) {
@@ -2255,7 +2278,32 @@ void Rig::Impl::pollHair(Hair& h, double rate) {
                     }
                 }
             }
-            frame = orthoY(sub(p.pos, prev), up);
+            {
+                // r71 H3 [I] (GD08_HAIRFRAME_PREPUSH=1): the frame's y from the
+                // segment right after the integration (before the length and
+                // the collision), as the original appears to; default: the
+                // final point, as before.
+                static const bool prePush = envSwitch("GD08_HAIRFRAME_PREPUSH");
+                const V3 y = normalize(prePush ? d : sub(p.pos, prev));
+                const V3 c = cross(y, up);
+                p.dbgUp = len(up), p.dbgUpY = std::fabs(dot(normalize(up), y));
+                // r71 H4 [I] (GD08_HAIRFLIPGUARD=1): a segment parallel to up
+                // (|y x up| < 1e-4) keeps the previous frame's x row instead
+                // of a sign-flipping x from the noise.
+                static const bool guard = envSwitch("GD08_HAIRFLIPGUARD");
+                if (dot(c, c) < 1e-8f) {
+                    ++h.degenerate;
+                    if (guard) {
+                        V3 x = row(frame, 0);
+                        x = normalize(sub(x, mul(y, dot(x, y))));
+                        setRow(frame, 0, x), setRow(frame, 1, y), setRow(frame, 2, cross(x, y));
+                    } else {
+                        frame = orthoY(y, up);
+                    }
+                } else {
+                    frame = orthoY(y, up);
+                }
+            }
             p.up = row(frame, 2);  // the new segment's z (0x8214F7F0 writes the frame first) [C]
             if (p.bone >= 0) {
                 scene::Xfm b;
@@ -2274,7 +2322,148 @@ void Rig::Impl::pollHair(Hair& h, double rate) {
         }
     }
     if (measure) measureHair(h, rate);
-    if (!hairSettling) logHairAngles(h, false);
+    if (!hairSettling) logHairAngles(h, false), logHairRoll(h, false);
+}
+
+// r71 dev roll log: GD08_HAIRROLLLOG=<part of a hair's or character's name,
+// or 1 for all>. Per point, per step: roll = the signed angle (around the
+// bone's y) between the bone's z and its z at the last reset carried by the
+// head's rotation since. A flip (C-H2): the roll changes by over 90 deg in
+// one step while the head turned under 5 deg; the first step after a reset
+// is left out. Each flip prints a "hairflip" line; every 240 steps and at a
+// reset a "hairroll" line has the totals per strand.
+void Rig::Impl::logHairRoll(Hair& h, bool atReset) {
+    static const char* want = SDL_getenv("GD08_HAIRROLLLOG");
+    if (!want || !*want || !h.simulate) return;
+    if (std::string(want) != "1" && h.name.find(want) == std::string::npos && dir.name.find(want) == std::string::npos) return;
+    const int hb = bone("bone_head.mesh");
+    if (hb < 0) return;
+    M3 hr = sk.world(hb).rot;
+    for (int r = 0; r < 3; ++r) setRow(hr, r, normalize(row(hr, r)));
+    auto summary = [&](const char* why) {
+        std::string out;
+        long tot = 0;
+        long tw = 0;
+        for (size_t si = 0; si < h.flips.size(); ++si)
+            out += " s" + std::to_string(si) + ":" + std::to_string(h.flips[si]) + "/" + std::to_string(h.flipsAny[si]) + "/" + std::to_string(h.twists[si]), tot += h.flips[si], tw += h.twists[si];
+        SDL_Log("hairroll t=%.3f %s/%s %s steps %ld flips %ld twists %ld degenerate %ld (roll flips still-head/any/step twists per strand)%s", gHairLogClockSec, dir.name.c_str(),
+                h.name.c_str(), why, h.rollSteps, tot, tw, h.degenerate, out.c_str());
+    };
+    if (h.flips.size() != h.strands.size()) h.flips.assign(h.strands.size(), 0), h.flipsAny.assign(h.strands.size(), 0), h.twists.assign(h.strands.size(), 0);
+    if (atReset || h.rollRest.size() != h.strands.size()) {
+        if (atReset && h.rollSteps) summary("reset");
+        h.rollRest.assign(h.strands.size(), {});
+        h.lastRoll.assign(h.strands.size(), {});
+        h.lastY.assign(h.strands.size(), {});
+        h.lastZ.assign(h.strands.size(), {});
+        for (size_t si = 0; si < h.strands.size(); ++si) {
+            V3 prev = h.strands[si].root >= 0 ? sk.world(h.strands[si].root).pos : V3{};
+            for (const auto& p : h.strands[si].points) {
+                h.rollRest[si].push_back(vecRotT(p.up, hr)), h.lastRoll[si].push_back(0);
+                h.lastY[si].push_back(normalize(sub(p.pos, prev))), h.lastZ[si].push_back(p.up);
+                prev = p.pos;
+            }
+        }
+        h.rollHead = hr;
+        h.rollFresh = true;
+        // The first point's frame source (root's parent x base, H1) against
+        // the reset's bone frame: y and z angles (deg) per strand, for base /
+        // base1 / base2.
+        std::string out;
+        char buf[96];
+        for (size_t si = 0; si < h.strands.size(); ++si) {
+            const auto& st = h.strands[si];
+            if (st.root < 0 || st.points.empty()) continue;
+            const int rp = sk.parent(st.root);
+            const M3 P = rp >= 0 ? sk.world(rp).rot : sk.root().rot;
+            const V3 y0 = normalize(sub(st.points[0].pos, sk.world(st.root).pos));
+            out += " s" + std::to_string(si) + ":";
+            for (const M3* b : {&st.base, &st.base1, &st.base2}) {
+                const M3 f = mulRot(*b, P);
+                SDL_snprintf(buf, sizeof buf, "%.0f/%.0f ", double(std::acos(std::clamp(dot(normalize(row(f, 1)), y0), -1.0f, 1.0f)) * 57.29578f),
+                             double(std::acos(std::clamp(dot(normalize(row(f, 2)), normalize(st.points[0].up)), -1.0f, 1.0f)) * 57.29578f));
+                out += buf;
+            }
+        }
+        SDL_Log("hairbase t=%.3f %s/%s y/z deg base base1 base2:%s", gHairLogClockSec, dir.name.c_str(), h.name.c_str(), out.c_str());
+        // Each point's z against the push direction of its hooked collides
+        // (outward from the collide), at the reset: how many face away.
+        placeCollides();
+        int neg = 0, pos = 0;
+        std::string list;
+        for (size_t si = 0; si < h.strands.size(); ++si)
+            for (size_t i = 0; i < h.strands[si].points.size(); ++i) {
+                const auto& p = h.strands[si].points[i];
+                for (int ci : p.hooks) {
+                    const Collide& c = collides[size_t(ci)];
+                    const scene::Xfm& w = collideWorld[size_t(ci)];
+                    V3 o = sub(p.pos, w.pos);
+                    if (c.shape == 3 || c.shape == 4) {
+                        const V3 ax = normalize(row(w.rot, 0));
+                        o = sub(o, mul(ax, std::clamp(dot(o, ax), 0.0f, c.length)));
+                    }
+                    const float dz = dot(normalize(o), normalize(p.up));
+                    (dz < 0 ? neg : pos)++;
+                    char b2[80];
+                    SDL_snprintf(b2, sizeof b2, " s%zup%zu/%s:%.2f", si, i, c.name.c_str(), double(dz));
+                    list += b2;
+                }
+            }
+        SDL_Log("hairbase t=%.3f %s/%s z vs hooked push dir: %d away, %d along:%s", gHairLogClockSec, dir.name.c_str(), h.name.c_str(), neg, pos, list.c_str());
+        return;
+    }
+    float tr = 0;
+    for (int r = 0; r < 3; ++r) tr += dot(row(hr, r), row(h.rollHead, r));
+    const float turn = std::acos(std::clamp((tr - 1) * 0.5f, -1.0f, 1.0f)) * 57.29578f;
+    h.rollHead = hr;
+    ++h.rollSteps;
+    for (size_t si = 0; si < h.strands.size(); ++si) {
+        const auto& st = h.strands[si];
+        if (st.root < 0) continue;
+        V3 prev = sk.world(st.root).pos;
+        for (size_t i = 0; i < st.points.size() && i < h.rollRest[si].size(); ++i) {
+            const auto& p = st.points[i];
+            const V3 y = normalize(sub(p.pos, prev));
+            prev = p.pos;
+            V3 zr = vecRot(h.rollRest[si][i], hr);
+            zr = normalize(sub(zr, mul(y, dot(zr, y))));
+            const V3 z = normalize(sub(p.up, mul(y, dot(p.up, y))));
+            const float roll = std::atan2(dot(cross(zr, z), y), dot(zr, z)) * 57.29578f;
+            float dr = roll - h.lastRoll[si][i];
+            while (dr > 180) dr -= 360;
+            while (dr < -180) dr += 360;
+            h.lastRoll[si][i] = roll;
+            // The step's own twist: last step's z carried to this y by the
+            // shortest rotation, against this z (well defined at any swing).
+            {
+                const V3 a = h.lastY[si][i];
+                const float cA = dot(a, y);
+                float tw = 0;
+                if (cA > -0.99f) {
+                    const V3 k = cross(a, y), v = h.lastZ[si][i];
+                    V3 zt = add(add(mul(v, cA), cross(k, v)), mul(k, dot(k, v) / (1 + cA)));
+                    zt = normalize(sub(zt, mul(y, dot(zt, y))));
+                    tw = std::atan2(dot(cross(zt, z), y), dot(zt, z)) * 57.29578f;
+                }
+                h.lastY[si][i] = y, h.lastZ[si][i] = p.up;
+                if (!h.rollFresh && std::fabs(tw) > 90 && turn < 5) {
+                    ++h.twists[si];
+                    SDL_Log("hairtwist t=%.3f %s/%s step %ld s%zu p%zu twist %.1f swing %.1f head %.2f upprev.fz %.3f |up| %.3f |up.y| %.3f", gHairLogClockSec, dir.name.c_str(),
+                            h.name.c_str(), h.rollSteps, si, i, double(tw), double(std::acos(std::clamp(cA, -1.0f, 1.0f)) * 57.29578f), double(turn), double(p.dbgDot),
+                            double(p.dbgUp), double(p.dbgUpY));
+                }
+            }
+            if (h.rollFresh || std::fabs(dr) <= 90) continue;
+            ++h.flipsAny[si];
+            if (turn < 5) {
+                ++h.flips[si];
+                SDL_Log("hairflip t=%.3f %s/%s step %ld s%zu p%zu roll %.1f -> %.1f head %.2f", gHairLogClockSec, dir.name.c_str(), h.name.c_str(), h.rollSteps, si, i,
+                        double(roll - dr), double(roll), double(turn));
+            }
+        }
+    }
+    h.rollFresh = false;
+    if (h.rollSteps % 240 == 0) summary("total");
 }
 
 void setHairLogClock(double songSeconds) { gHairLogClockSec = songSeconds; }

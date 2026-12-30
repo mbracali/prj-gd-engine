@@ -2,6 +2,8 @@
 // Guitar Dream Engine, https://github.com/mbracali/prj-gd-engine. See LICENSE and LICENSE-ADDITIONAL-TERMS.md.
 #include "game/chart.h"
 
+#include <SDL3/SDL.h>
+
 #include <algorithm>
 #include <cmath>
 #include <cstdio>
@@ -197,6 +199,22 @@ VocalTrack parseVocals(const MidiTrack& track, const TempoMap& tempo) {
     std::map<uint32_t, std::string> lyrics;
     for (const MidiEvent& e : track.events)
         if (e.status == 0xFF && e.data1 == 0x05) lyrics[e.tick] = e.text;
+    // r71 L1: a text event (type 1) not starting with '[' is a syllable too
+    // (13 songs carry their syllables so, painkiller among them); a lyric
+    // event on the same tick wins. Before, those songs had no lyric row and
+    // their talky notes were judged pitched. GD08_LYRICTEXT_LEGACY=1: lyric
+    // events only, as before.
+    static const bool textLegacy = [] {
+        const char* e = SDL_getenv("GD08_LYRICTEXT_LEGACY");
+        return e && *e && *e != '0';
+    }();
+    if (!textLegacy)
+        for (const MidiEvent& e : track.events) {
+            if (e.status != 0xFF || e.data1 != 0x01) continue;
+            const std::string t = trim(e.text);
+            if (t.empty() || t.front() == '[') continue;
+            lyrics.emplace(e.tick, t);  // keeps a lyric event already there
+        }
     std::array<int, 128> open;
     open.fill(-1);
     for (const MidiEvent& e : track.events) {
@@ -242,6 +260,11 @@ VocalTrack parseVocals(const MidiTrack& track, const TempoMap& tempo) {
         }
     }
     std::stable_sort(v.percussion.begin(), v.percussion.end(), [](const Percussion& a, const Percussion& b) { return a.tick < b.tick; });
+    {  // r71 C-L1: counts only (never the words).
+        int withText = 0, slides = 0, unp = 0, joined = 0;
+        for (const VocalNote& n : v.notes) withText += !n.lyric.empty(), slides += n.slide, unp += n.unpitched, joined += n.joinNext;
+        SDL_Log("vocals: %zu notes, %d with a syllable (%d slides, %d unpitched, %d joined)%s", v.notes.size(), withText, slides, unp, joined, textLegacy ? " [lyric events only]" : "");
+    }
     return v;
 }
 
