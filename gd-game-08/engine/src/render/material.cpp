@@ -195,7 +195,17 @@ void MaterialRenderer::draw(const GpuMesh& mesh, const Mat4* bones, const Materi
     if (specMapLegacy && m.specularMap) put4(mb.specular, 1.0f, 1.0f, 1.0f, m.specularPower);
     else put4(mb.specular, m.specularRgb[0], m.specularRgb[1], m.specularRgb[2], m.specularPower);
     put16(mb.texXfm, m.texXfm);
-    put4(mb.multipliers, m.emissiveMultiplier, m.intensify ? 2.0f : 1.0f, 0, 0);
+    // z: flag bits for the shader (render/standard_shader.cpp gdFlags):
+    // 1 the diffuse alone flips V (r72 rule 1), 2 the band's normal-map
+    // decode (r72 rule 2, GD08_NORMDECODE_LEGACY=1 off), 4 the band skin's
+    // specular (r72 rule 4, GD08_SKINSPEC_LEGACY=1 off), 8 the band skin's
+    // output: no fog, colour adjust or shadow (r72 rule 5, GD08_SKINOUT_LEGACY=1 off).
+    static const bool normLegacy = SDL_getenv("GD08_NORMDECODE_LEGACY") != nullptr;
+    static const bool skinSpecLegacy = SDL_getenv("GD08_SKINSPEC_LEGACY") != nullptr;
+    static const bool skinOutLegacy = SDL_getenv("GD08_SKINOUT_LEGACY") != nullptr;
+    const bool skin = m.band && m.customDiffuseMap;
+    const int flags = (m.diffuseFlipV ? 1 : 0) | (m.band && !normLegacy ? 2 : 0) | (skin && !skinSpecLegacy ? 4 : 0) | (skin && !skinOutLegacy ? 8 : 0);
+    put4(mb.multipliers, m.emissiveMultiplier, m.intensify ? 2.0f : 1.0f, float(flags), 0);
     // The fade-out's target colour: white for multiply (no darkening), else transparent black.
     const float fadeTo = m.blend == MatBlend::Multiply ? 1.0f : 0.0f;
     put4(mb.fadeColor, fadeTo, fadeTo, fadeTo, fadeTo);

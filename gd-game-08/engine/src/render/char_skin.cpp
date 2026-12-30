@@ -331,7 +331,13 @@ bool CharSkin::apply(const scene::Mat& mat, Material& gm) const {
     gm.unfilled = false;
     static const bool opaqueLegacy = SDL_getenv("GD08_COMPOSITEALPHA_LEGACY") != nullptr;
     gm.opaqueDiffuse = !opaqueLegacy;  // r70 rule 3: GD08_COMPOSITEALPHA_LEGACY=1 reads the composite's alpha
-    gm.texXfm = flipV() * gm.texXfm;
+    // r72 rule 1: only the composite's lookup flips V; the normal and
+    // specular maps keep the mesh uv through the material's own transform.
+    // GD08_SKINFLIP_LEGACY=1: the flip goes into the shared texture
+    // transform (every map read upside down, the normal's y negated).
+    static const bool flipLegacy = SDL_getenv("GD08_SKINFLIP_LEGACY") != nullptr;
+    if (flipLegacy) gm.texXfm = flipV() * gm.texXfm;
+    else gm.diffuseFlipV = true;
     return true;
 }
 

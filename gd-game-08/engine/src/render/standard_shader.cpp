@@ -32,7 +32,9 @@
 //   channel and y from the first, and rebuilds z as 1.35 - |x| - |y|
 //   (clamped), a cheap stand-in for sqrt(1 - x^2 - y^2), which we keep for
 //   the same look. The normal is turned by the texture transform before the
-//   tangent frame when uvs come from the mesh.
+//   tangent frame when uvs come from the mesh. Band draws (RB2's character
+//   shaders, r72 rule 2) use z = sat(1 - x^2 - y^2) instead, and their
+//   texture transform acts on the tangent frame.
 namespace gfx {
 namespace {
 
@@ -111,6 +113,11 @@ uniform sampler2D sCustomDiffuse;
 uniform sampler2D sSceneDepth;
 uniform sampler2D sTwoColorMask;
 
+// Per-draw flag bits (render/material.cpp): 1 the diffuse alone flips V,
+// 2 the band's normal-map decode, 4 the band skin's specular, 8 the band
+// skin's output (r72 rules 1, 2, 4, 5).
+int gdFlags() { return int(uMultipliers.z + 0.5); }
+
 vec3 gdLambert(vec3 n, vec3 l, int i) {
 #if GD_CUSTOM_DIFFUSE && defined(GD_FRAGMENT)
     // The skin ramp (skinshader.tex) by 0.5 N.L + 0.5; GD08_RAMP_PLAIN=<bits>
@@ -147,10 +154,11 @@ void gdRegularLights(vec3 pos, vec3 n, vec3 v, vec4 specFactor, vec4 shadowPos, 
         vec3 l = uLightVec[i].xyz;
         if (((GD_DBG_DIFFMASK >> i) & 1) != 0) diff += uLightColor[i].rgb * gdLambert(n, l, i);
 #if GD_SPEC_LIGHTS
-        if (i < GD_SPEC_DIR && ((GD_DBG_SPECMASK >> i) & 1) != 0) spec += uLightColor[i].rgb * gdPhong(n, l, v, specFactor.a);
+        // r72 rule 4: the band skin's highlight comes from key and fill.
+        if (i < ((gdFlags() & 4) != 0 ? 2 : GD_SPEC_DIR) && ((GD_DBG_SPECMASK >> i) & 1) != 0) spec += uLightColor[i].rgb * gdPhong(n, l, v, specFactor.a);
 #endif
 #if GD_SHADOW && defined(GD_FRAGMENT)
-        if (i == 0) {
+        if (i == 0 && (gdFlags() & 8) == 0) {  // r72 rule 5: no shadow map on the band skin
             float s = gdShadowFactor(shadowPos);
             diff *= s;
 #if GD_SPEC_LIGHTS
@@ -174,7 +182,7 @@ void gdRegularLights(vec3 pos, vec3 n, vec3 v, vec4 specFactor, vec4 shadowPos, 
         if (i < GD_SPEC_POINT) spec += uLightColor[i].rgb * gdPhong(n, l, v, specFactor.a) * falloff;
 #endif
 #if GD_SHADOW && defined(GD_FRAGMENT)
-        if (i == 0) {
+        if (i == 0 && (gdFlags() & 8) == 0) {
             float s = gdShadowFactor(shadowPos);
             diff *= s;
 #if GD_SPEC_LIGHTS
@@ -189,6 +197,7 @@ void gdRegularLights(vec3 pos, vec3 n, vec3 v, vec4 specFactor, vec4 shadowPos, 
     diff *= uDiffuse.rgb;
 #if GD_SPEC_LIGHTS
     spec *= specFactor.rgb;
+    if ((gdFlags() & 4) != 0) spec *= specFactor.rgb;  // r72 rule 4: (map x specular colour) squared
 #endif
 #endif
 }
@@ -261,7 +270,21 @@ void main() {
                  (1.0 - aWeights.x - aWeights.y - aWeights.z) * uModel[3];
 #endif
     vec3 pos = (model * vec4(aPos, 1.0)).xyz;
-    vec3 n = mat3(model) * aNormal;
+    vec3 nIn = aNormal;
+#if GD_NORMAL_MAP
+    vec3 tIn = aTangent.xyz;
+#if GD_TEX_GEN == 0
+    // r72 rule 2: on band draws the texture transform's rows act on the
+    // object-space frame (T, B, N) before skinning, not on the decoded normal.
+    if ((gdFlags() & 2) != 0) {
+        mat3 X = mat3(uTexXfm);
+        vec3 bIn = cross(aNormal, aTangent.xyz) * aTangent.w;
+        tIn = X[0][0] * aTangent.xyz + X[1][0] * bIn + X[2][0] * aNormal;
+        nIn = X[0][2] * aTangent.xyz + X[1][2] * bIn + X[2][2] * aNormal;
+    }
+#endif
+#endif
+    vec3 n = mat3(model) * nIn;
     vec4 clip = uViewProj * vec4(pos, 1.0);
     gl_Position = clip;
     vec3 v = normalize(uCameraPos.xyz - pos);
@@ -300,7 +323,7 @@ void main() {
     vNormal = n;
 #endif
 #if GD_NORMAL_MAP
-    vTangent = mat3(model) * aTangent.xyz;
+    vTangent = mat3(model) * tIn;
     vBitangent = cross(n, vTangent) * aTangent.w;
 #endif
 #if GD_SHADOW
@@ -358,20 +381,31 @@ float gdDepthFade(vec4 clip) {
 
 void main() {
     vec2 uv = vUv.xy;
+    // r72 rule 1: a runtime composite (stored bottom-up) flips V for its own
+    // lookup only.
+    vec2 duv = (gdFlags() & 1) != 0 ? vec2(uv.x, 1.0 - uv.y) : uv;
 #if GD_NEEDS_VIEW
 #if GD_NORMAL_MAP
     vec3 N = vNormal, T = vTangent, B = vBitangent;
-#if GD_NORMALIZE
-    N = normalize(N);
-    T = normalize(T);
-    B = normalize(B);
-#endif
     vec2 xy = texture(sNormal, uv).rg * 2.0 - 1.0;
-    vec3 tn = vec3(xy.y, xy.x, clamp(1.35 - abs(xy.x) - abs(xy.y), 0.0, 1.0));
-#if GD_TEX_GEN == 0
-    tn = mat3(uTexXfm) * tn;
+    vec3 n;
+    if ((gdFlags() & 2) != 0) {
+        // r72 rule 2 (band draws): z = sat(1 - a^2 - b^2), strength 1, R
+        // along B and G along T; the interpolated frame is not normalised,
+        // only the sum.
+        n = normalize(xy.y * T + xy.x * B + clamp(1.0 - dot(xy, xy), 0.0, 1.0) * N);
+    } else {
+#if GD_NORMALIZE
+        N = normalize(N);
+        T = normalize(T);
+        B = normalize(B);
 #endif
-    vec3 n = normalize(tn.x * T + tn.y * B + tn.z * N);
+        vec3 tn = vec3(xy.y, xy.x, clamp(1.35 - abs(xy.x) - abs(xy.y), 0.0, 1.0));
+#if GD_TEX_GEN == 0
+        tn = mat3(uTexXfm) * tn;
+#endif
+        n = normalize(tn.x * T + tn.y * B + tn.z * N);
+    }
 #else
     vec3 n = normalize(vNormal);
 #endif
@@ -385,9 +419,11 @@ void main() {
     // [C data] (GD08-131; the material upload sends white under
     // GD08_SPECMAP_LEGACY=1).
     specFactor.rgb *= uSpecular.rgb;
-    specFactor.a = max(specFactor.a * uSpecular.a, 0.1);
+    // r72 rule 4: the band skin's power floor is 0.5.
+    specFactor.a = max(specFactor.a * uSpecular.a, (gdFlags() & 4) != 0 ? 0.5 : 0.1);
 #else
     vec4 specFactor = uSpecular;
+    if ((gdFlags() & 4) != 0) specFactor.a = max(specFactor.a, 0.5);
 #endif
 
     vec4 glow = vec4(0.0);
@@ -426,7 +462,7 @@ void main() {
     // white) chosen per pixel by the mask [I].
     // r70 rule 1: without a mask file the diffuse alpha is the mask; a skin
     // composite's alpha is 1 (r70 rule 3).
-    float tcMask = uColor1.w > 0.5 ? texture(sTwoColorMask, uv).r : (uColor2.w > 0.5 ? 1.0 : texture(sDiffuse, uv).a);
+    float tcMask = uColor1.w > 0.5 ? texture(sTwoColorMask, uv).r : (uColor2.w > 0.5 ? 1.0 : texture(sDiffuse, duv).a);
     lit.rgb *= mix(uColor1.rgb, uColor2.rgb, tcMask);
 #endif
 #if GD_COLOR_ADJUST
@@ -438,14 +474,14 @@ void main() {
     // instead [I, C21: the original's hicontrast band is flat dark green
     // with cyan where the picture is light, black clothes included].
     // GD08_ADJUST_FINAL=1: every environ on the final colour (C18).
-    if (uColorAdjust[3].w < 0.5 && GD_ADJUST_LIT != 0) {
+    if (uColorAdjust[3].w < 0.5 && GD_ADJUST_LIT != 0 && (gdFlags() & 8) == 0) {  // r72 rule 5: not on the band skin
         vec3 la = clamp(lit.rgb, 0.0, 1.0);
         lit.rgb = clamp(vec3(dot(uColorAdjust[0].xyz, la) + uColorAdjust[0].w, dot(uColorAdjust[1].xyz, la) + uColorAdjust[1].w,
                              dot(uColorAdjust[2].xyz, la) + uColorAdjust[2].w), uColorAdjust[3].xyz, vec3(1.0));
     }
 #endif
 #if GD_DIFFUSE_MAP
-    lit *= texture(sDiffuse, uv) * uMultipliers.y;
+    lit *= texture(sDiffuse, duv) * uMultipliers.y;
 #endif
 
 #if GD_ENV_MAP
@@ -456,7 +492,7 @@ void main() {
 
     vec4 color = glow * uMultipliers.x + lit + vec4(spec, 0.0);
 #if GD_FOG
-    color = mix(uFogColor, color, vWorld.w);
+    if ((gdFlags() & 8) == 0) color = mix(uFogColor, color, vWorld.w);  // r72 rule 5: no fog on the band skin
 #endif
 #if GD_FADE != 0
     color = mix(uFadeColor, color, vUv.zzzw);
@@ -467,7 +503,7 @@ void main() {
     if (uAlphaTest.x > 0.5 && color.a <= uAlphaTest.y) discard;
 #if GD_COLOR_ADJUST
     // On the final colour (C18's place; the stepped environs, see above).
-    if (uColorAdjust[3].w >= 0.5 || GD_ADJUST_LIT == 0) {
+    if ((uColorAdjust[3].w >= 0.5 || GD_ADJUST_LIT == 0) && (gdFlags() & 8) == 0) {
         vec3 ca = clamp(color.rgb, 0.0, 1.0);
         color.rgb = clamp(vec3(dot(uColorAdjust[0].xyz, ca) + uColorAdjust[0].w, dot(uColorAdjust[1].xyz, ca) + uColorAdjust[1].w,
                                dot(uColorAdjust[2].xyz, ca) + uColorAdjust[2].w), uColorAdjust[3].xyz, vec3(1.0));
@@ -484,11 +520,11 @@ void main() {
 #elif GD_DBG_POS == 2 && GD_LIGHTS > 0
     color = vec4(lit.rgb * 0.25, 1.0);
 #elif GD_DBG_POS == 5 && GD_LIGHTS > 0 && GD_DIFFUSE_MAP
-    color = vec4(texture(sDiffuse, uv).rgb, 1.0);
+    color = vec4(texture(sDiffuse, duv).rgb, 1.0);
 #elif GD_DBG_POS == 6 && GD_LIGHTS > 0 && GD_DIFFUSE_MAP
-    color = vec4(textureLod(sDiffuse, uv, 0.0).rgb, 1.0);
+    color = vec4(textureLod(sDiffuse, duv, 0.0).rgb, 1.0);
 #elif GD_DBG_POS == 8 && GD_LIGHTS > 0 && GD_DIFFUSE_MAP
-    color = vec4(textureLod(sDiffuse, uv, 4.0).rgb, 1.0);
+    color = vec4(textureLod(sDiffuse, duv, 4.0).rgb, 1.0);
 #elif GD_DBG_POS == 7 && GD_LIGHTS > 0
     color = vec4(fract(uv), 0.0, 1.0);
 #elif GD_DBG_POS == 3 && GD_LIGHTS > 0 && GD_NEEDS_VIEW
@@ -552,7 +588,11 @@ ProgramDesc StandardShaders::describe(uint32_t key) {
     // round the jaw and neck: 34 % of the vocalist close-up's jaw clipped
     // with post off, 2.6 % by N.L). GD08_RAMPRIM_LEGACY=1: all by 0.5 N.L + 0.5.
     static const bool rampRimLegacy = SDL_getenv("GD08_RAMPRIM_LEGACY") != nullptr;
-    static const int rampPlain = SDL_getenv("GD08_RAMP_PLAIN") ? std::atoi(SDL_getenv("GD08_RAMP_PLAIN")) : rampRimLegacy ? 0 : 4;
+    // r72 rule 3 reverts that: every light by 0.5 N.L + 0.5 (the jaw strip
+    // was the flipped normal map, r72 rule 1). GD08_RAMPRIM_B13=1: f13's
+    // plain-N.L rim again.
+    static const bool rampRimB13 = SDL_getenv("GD08_RAMPRIM_B13") != nullptr;
+    static const int rampPlain = SDL_getenv("GD08_RAMP_PLAIN") ? std::atoi(SDL_getenv("GD08_RAMP_PLAIN")) : rampRimB13 && !rampRimLegacy ? 4 : 0;
     def("GD_DBG_DIFFMASK", diffMask);
     def("GD_DBG_SPECMASK", specMask);
     def("GD_RAMP_PLAIN", rampPlain);

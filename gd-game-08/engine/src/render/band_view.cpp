@@ -356,6 +356,7 @@ void BandView::drawMesh(gfx::MaterialRenderer& mr, chr::Character& c, const scen
     for (int pass = 0; mat && pass < 4; ++pass) {
         gfx::Material gm = cache_.material(*mat, matPose ? matPose : pose);
         skin_->apply(*mat, gm);
+        gm.band = true;
         if (forceAlphaWrite) gm.alphaWrite = true;
         // r70 rule 3 development aid: GD08_DRAWLOG=<mesh substring> also logs
         // the band's meshes (CPU-skinned too) whenever what they send changes.

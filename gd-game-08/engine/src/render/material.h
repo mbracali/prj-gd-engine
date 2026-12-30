@@ -71,6 +71,11 @@ struct Material {
     // r70 rule 3: the diffuse is a runtime skin composite (DXT1 on the
     // console, alpha 1): a two-colour mask read from its alpha is 1.
     bool opaqueDiffuse = false;
+    // r72 rule 1: the diffuse is a render target stored bottom-up: only its
+    // own lookup flips V (the normal, specular and mask maps do not).
+    bool diffuseFlipV = false;
+    // A band member's draw (render/band_view.cpp): r72 rules 2, 4 and 5.
+    bool band = false;
 };
 
 struct Light {
