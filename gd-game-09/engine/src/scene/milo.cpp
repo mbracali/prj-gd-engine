@@ -437,7 +437,12 @@ Milo& MiloLibrary::load(const std::string& path) {
     std::string p = miloArkPath(path);
     auto it = milos_.find(p);
     if (it != milos_.end()) return *it->second;
-    auto m = loadMilo(data_, p);
+    // The Beatles: Rock Band keeps Rock Band 2's track/ milos under ui/track/
+    // (ui/track/gen/trackpanel.milo_xbox, tracksystem, track_shared ...) [C
+    // data: the archive]: a track/ path not on the disc is read from there.
+    std::string from = p;
+    if (p.rfind("track/", 0) == 0 && !data_.exists(p) && data_.exists("ui/" + p)) from = "ui/" + p;
+    auto m = loadMilo(data_, from);
     if (p.rfind("ui/", 0) == 0) useProxyFiles(data_, p, m->root(), 0);
     Milo& ref = *m;
     milos_.emplace(p, std::move(m));

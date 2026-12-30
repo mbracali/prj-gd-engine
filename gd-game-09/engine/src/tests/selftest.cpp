@@ -191,7 +191,9 @@ int checkMiloLoads(const GameData& data) {
     // largest guitar clip milos [C data: the archive's file list].
     for (const char* m : {"char/male/anim/gen/male_guitar.milo_xbox", "char/female/anim/gen/female_guitar.milo_xbox",
                           "char/male/anim/guitar/tempo/gen/medium_spazz.milo_xbox",
-                          "char/female/anim/guitar/tempo/gen/medium_banger.milo_xbox"})
+                          "char/female/anim/guitar/tempo/gen/medium_banger.milo_xbox",
+                          // The Beatles: Rock Band: its largest character milos (outfits) [C data: the archive's file list].
+                          "char/george/outfit/gen/sgtpepper02.milo_xbox", "char/george/outfit/gen/straw.milo_xbox"})
         if (data.exists(m)) files.push_back(data.read(m));
     if (files.empty()) return std::printf("FAIL  milo loads: the guitarists' clip milos are not on the disc\n"), 1;
     auto le32 = [](const uint8_t* q) { return uint32_t(q[0]) | uint32_t(q[1]) << 8 | uint32_t(q[2]) << 16 | uint32_t(q[3]) << 24; };
@@ -249,6 +251,11 @@ int checkScripts(const GameData& data) {
 // Version 12 moggs (RB2's songs): each must decipher to Ogg/Vorbis; a
 // version 12 mogg whose key cannot be derived fails.
 int g_moggV12Decoded = 0, g_moggKeyVectors = 0;
+// The Beatles: Rock Band (card C3): its song moggs are version 16, not read
+// (the songs play silent by design), and the moggs of version 12 seen; its
+// tutorial moggs' channel counts differ from songs.dtb's lists (a data fact,
+// reported, not counted).
+int g_moggV16 = 0, g_moggV12Seen = 0, g_tutorialChannelNotes = 0;
 
 // True when every gem the hammering (p) or strumming (s) bot missed was
 // strummed late by the 52 ms strum filter: the bots' strum times, each at
@@ -268,12 +275,14 @@ bool onlyUnderStrumFilter(const Player& p, const Player& s) {
 
 int strumFilterUnknown = 0;
 
-bool checkAudio(const GameData& data, const SongAudio& a, const std::string& id) {
+bool checkAudio(const GameData& data, const SongAudio& a, const std::string& id, bool tutorial = false) {
     try {
         std::vector<uint8_t> head(size_t(std::min<uint64_t>(data.fileSize(a.moggPath), 256 * 1024)));
         data.readRange(a.moggPath, 0, head.data(), head.size());
         int channels = 0, rate = 0;
+        if (head.size() >= 4 && head[0] == 16 && head[1] == 0 && head[2] == 0 && head[3] == 0) return ++g_moggV16, true;
         const bool v12 = parseMoggHeader(head.data(), head.size(), false).version == 12;
+        g_moggV12Seen += v12;
         if (v12 && !moggPlayable(head.data(), head.size())) {
             std::fprintf(stderr, "  %s: version 12 key not derived\n", id.c_str());
             return false;
@@ -295,6 +304,7 @@ bool checkAudio(const GameData& data, const SongAudio& a, const std::string& id)
             ++g_moggKeyVectors;
         }
         size_t n = size_t(channels);
+        if (tutorial && (a.pans.size() != n || a.vols.size() != n || a.cores.size() != n)) return ++g_tutorialChannelNotes, true;
         if (a.pans.size() != n || a.vols.size() != n || a.cores.size() != n) {
             std::fprintf(stderr, "  %s: %s has %d channels, songs.dtb lists %zu pans / %zu vols / %zu cores\n", id.c_str(),
                          a.moggPath.c_str(), channels, a.pans.size(), a.vols.size(), a.cores.size());
@@ -960,7 +970,7 @@ int runSelfTest(const std::string& dataPath) {
         PartTotals totals[kPartCount];
         for (const SongInfo& info : songs) {
             ownThreshold += info.audio.hopoThresholdTicks > 0;
-            audioFailures += !checkAudio(data, info.audio, info.id);
+            audioFailures += !checkAudio(data, info.audio, info.id, info.tutorial);
             if (info.coopAudio) audioFailures += !checkAudio(data, *info.coopAudio, info.id + " (co-op)");
             Song song;
             try {
@@ -1264,8 +1274,11 @@ int runSelfTest(const std::string& dataPath) {
         std::printf("%d song audio file(s) with problems, %d script(s) not decoded\n", audioFailures, scriptFailures);
         if (strumFilterUnknown) std::printf("UNKNOWN U-C2-2: %d chart(s) with gems under the strum filter, not counted\n", strumFilterUnknown);
         // Every RB2 disc song mogg is version 12 (84) and both spec key vectors checked.
-        const int moggFailures = (g_moggV12Decoded != 84 ? 1 : 0) + (g_moggKeyVectors != 2 ? 1 : 0);
-        std::printf("version 12 moggs: %d/84 deciphered to Ogg/Vorbis, %d/2 spec key vectors\n", g_moggV12Decoded, g_moggKeyVectors);
+        const int moggFailures = g_moggV12Seen == 0 ? 0 : (g_moggV12Decoded != 84 ? 1 : 0) + (g_moggKeyVectors != 2 ? 1 : 0);
+        std::printf("version 12 moggs: %d/84 deciphered to Ogg/Vorbis, %d/2 spec key vectors%s\n", g_moggV12Decoded, g_moggKeyVectors,
+                    g_moggV12Seen == 0 ? " (none on this disc: not counted)" : "");
+        std::printf("version 16 song moggs: %d (not read: the songs play silent); %d tutorial mogg(s) whose channels differ from songs.dtb (reported)\n",
+                    g_moggV16, g_tutorialChannelNotes);
         std::printf(chartFailures ? "%d chart(s) not fully hit\n" : "all charts fully hit\n", chartFailures);
         // RB's PC wording (scene/pc_strings.cpp, wave 02): counted.
         return moggFailures || modFailures || wordingFailures || chartFailures || audioFailures || scriptFailures || ruleFailures || inputFailures || bassFailures ? 1 : 0;

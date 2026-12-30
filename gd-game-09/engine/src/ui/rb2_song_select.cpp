@@ -305,6 +305,36 @@ private:
     std::function<std::vector<std::string>()> tokens_;
 };
 
+// The Beatles: Rock Band's song list node ({song_offer_provider
+// get_highlight_item}: song_select.dta refresh_details / refresh_song):
+// get_node_type (macros.dta kNodeHeader 2, kNodeSong 4, kNodeFunction 5),
+// get_token, get_index, album_art_path, year_released, get_song_count,
+// get_disc_count, get_download_count [C data: the messages; I: the
+// answers beyond the song data].
+class SongNodeObj : public ScriptObject {
+public:
+    SongNodeObj(UiManager& ui, std::string name) : ScriptObject(std::move(name), "SongNode"), ui_(ui) {}
+    int type = 0, index = -1, count = 0;
+    std::string token;
+    bool handleNative(Interp&, const std::string& msg, std::vector<Value>&, Value& r) override {
+        r = Value::integer(0);
+        if (msg == "get_node_type") return r = Value::integer(type), true;
+        if (msg == "get_token") return r = Value::symbol(token), true;
+        if (msg == "get_index") return r = Value::integer(index), true;
+        if (msg == "get_song_count" || msg == "get_disc_count") return r = Value::integer(count), true;
+        if (msg == "get_download_count") return true;
+        const SongInfo* s = type == 4 ? songById(ui_, token) : nullptr;
+        const AlbumData* album = s ? albumOf(ui_, s->id) : nullptr;
+        if (msg == "year_released") return r = Value::integer(album ? album->year : 0), true;
+        if (msg == "album_art_path") return r = Value::string(s && album && album->art ? albumArtPath(*s) : "image/blank_album_art_keep.png"), true;
+        if (msg == "get_album_name" || msg == "album_name") return r = Value::string(album ? album->name : std::string()), true;
+        return false;
+    }
+
+private:
+    UiManager& ui_;
+};
+
 class SongOfferProvider : public ListProvider {
 public:
     explicit SongOfferProvider(UiManager& ui) : ListProvider("song_offer_provider", "SongOfferProvider"), ui_(ui) {}
@@ -529,6 +559,53 @@ public:
             while (highlighted_ < int(rows_.size()) && rows_[size_t(highlighted_)].header) ++highlighted_;
             return true;
         }
+        // The Beatles: Rock Band's song list (song_select.dta: SongSelectPanel
+        // over a SongOfferProvider with nodes and sorts) [C data: the
+        // messages; I: the answers]. A song chosen goes on to the mode's
+        // ready screen (song_select_panel move_on_quickplay); setlists and
+        // the sort shortcuts are not done.
+        if (msg == "enter") {
+            built_ = false;
+            build();
+            if (highlighted_ < 0 || highlighted_ >= int(rows_.size()) || rows_[size_t(highlighted_)].header) {
+                highlighted_ = 0;
+                while (highlighted_ < int(rows_.size()) && rows_[size_t(highlighted_)].header) ++highlighted_;
+            }
+            return true;
+        }
+        if (msg == "exit" || msg == "clear_saved_highlight" || msg == "move_back") return true;
+        if (msg == "get_highlight_item") return r = Value::obj(node(highlighted_)), true;
+        if (msg == "get_current_sort") {
+            if (!sortObj_) {
+                sortObj_ = std::make_unique<SortObj>(*this);
+                in.registerObject(sortObj_.get());
+            }
+            return r = Value::obj(sortObj_.get()), true;
+        }
+        if (msg == "selection_is") {
+            const Row* d = row(highlighted_);
+            const std::string k = argStr(args, 0);
+            const bool is = d && ((k == "song" && d->song()) || (k == "header" && d->header) || (k == "function" && d->function));
+            return r = Value::integer(is ? 1 : 0), true;
+        }
+        if (msg == "on_cancel") return r = Value::unhandled(), true;
+        if (msg == "on_select") {
+            const Row* d = row(highlighted_);
+            std::string song = d && d->song() ? d->sym : std::string();
+            if (d && d->function && d->sym == "random_song") {
+                std::vector<const Row*> songs;
+                for (const Row& x : rows_)
+                    if (x.song()) songs.push_back(&x);
+                if (!songs.empty()) song = songs[size_t(SDL_rand(Sint32(songs.size())))]->sym;
+            }
+            if (song.empty()) return true;  // headers and Make A Setlist: not done [I]
+            in.send("meta_performer", "reset_songs", {}, false);
+            in.send("meta_performer", "set_song", {Value::symbol(song)}, false);
+            if (SDL_getenv("GD09_UILOG")) SDL_Log("ui: song_offer_provider on_select %s", song.c_str());
+            if (ScriptObject* panel = in.findObject("song_select_panel")) ui_.callScript(panel, "move_on_quickplay");
+            return true;
+        }
+        if (msg == "move_on") return true;
         if (msg == "set_highlighted_ix") return highlighted_ = ix, true;
         if (msg == "get_highlighted_ix" || msg == "get_remote_highlight") return r = Value::integer(std::max(0, highlighted_)), true;
         (void)in;
@@ -721,6 +798,49 @@ private:
         else std::snprintf(buf, sizeof buf, "%d", n);
         return "(" + std::string(buf) + ")";  // C15: "(11 SONGS)" in the reference [I]
     }
+    SongNodeObj* node(int i) {
+        const Row* d = i >= 0 && i < int(rows_.size()) ? &rows_[size_t(i)] : nullptr;
+        if (!d) return nullptr;
+        auto& n = nodes_[d->sym];
+        if (!n) {
+            n = std::make_unique<SongNodeObj>(ui_, "song_node_" + d->sym);
+            ui_.interp().registerObject(n.get());
+        }
+        n->type = d->header ? 2 : d->function ? 5 : 4;
+        n->index = i, n->token = d->sym, n->count = d->header ? headerCount(i) : 0;
+        return n.get();
+    }
+    // {song_offer_provider get_current_sort} (song_select.dta): the sort's
+    // name and its header jumps [C data: the messages; I].
+    class SortObj : public ScriptObject {
+    public:
+        explicit SortObj(SongOfferProvider& p) : ScriptObject("song_offer_sort", "SongSort"), p_(p) {}
+        bool handleNative(Interp&, const std::string& msg, std::vector<Value>&, Value& r) override {
+            r = Value::integer(0);
+            if (msg == "sort_name") return r = Value::symbol(kSorts[p_.sort_]), true;
+            if (msg == "highlight_shortcut_str") {
+                for (int i = std::min(p_.highlighted_, int(p_.rows_.size()) - 1); i >= 0; --i)
+                    if (p_.rows_[size_t(i)].header) return r = Value::string(p_.ui_.localize(p_.rows_[size_t(i)].sym)), true;
+                return r = Value::string(""), true;
+            }
+            if (msg == "highlight_next_header" || msg == "highlight_prev_header") {
+                const int dir = msg == "highlight_next_header" ? 1 : -1;
+                for (int i = p_.highlighted_ + dir; i >= 0 && i < int(p_.rows_.size()); i += dir)
+                    if (p_.rows_[size_t(i)].header) {
+                        p_.highlighted_ = std::min(i + 1, int(p_.rows_.size()) - 1);
+                        break;
+                    }
+                return true;
+            }
+            if (msg == "get_current_shortcut" || msg == "select_shortcut") return true;
+            return false;
+        }
+
+    private:
+        SongOfferProvider& p_;
+    };
+    std::map<std::string, std::unique_ptr<SongNodeObj>> nodes_;
+    std::unique_ptr<SortObj> sortObj_;
     ScriptObject* offer(const SongInfo& s) {
         for (auto& o : offers_)
             if (o->name() == "offer_" + s.id) return o.get();
@@ -810,6 +930,16 @@ public:
             return true;
         }
         if (msg == "song") return r = Value::symbol(ui_.session().song), true;
+        // The Beatles (seldiff.dta): whether the set's songs have a part
+        // (songs.dta (tracks ...)), the band's configuration always fine
+        // locally [C data: the messages; I: one song's tracks].
+        if (msg == "part_plays_in_set" || msg == "part_plays_in_song") {
+            const std::string part = argStr(args, 0);
+            const std::vector<std::string> inst = songInstruments(ui_, ui_.session().song);
+            return r = Value::integer(inst.empty() || std::find(inst.begin(), inst.end(), part) != inst.end() ? 1 : 0), true;
+        }
+        if (msg == "disband_if_bad_configuration" || msg == "set_has_vocal_harmony") return r = Value::integer(0), true;
+        if (msg == "is_set_playable_with_parts") return r = Value::integer(1), true;
         // The quickplay setlist: the songs chosen (one outside setlist mode).
         if (msg == "num_songs") return r = Value::integer(sl.songs.empty() ? (ui_.session().song.empty() ? 0 : 1) : int(sl.songs.size())), true;
         if (msg == "songs") {
@@ -933,6 +1063,9 @@ void installRb2SongSelect(UiManager& ui, Interp& in, std::vector<std::unique_ptr
             // is_player_signed_in answers), offline: no online privilege
             // (main.dta main_worldtour_panel: LOCAL TOUR goes on to the band
             // select, XBOX LIVE TOUR to its sign-in message) [I, C12].
+            // The Beatles (seldiff.dta): {user_mgr foreach_user $user ...}: the player configs.
+            if (msg == "foreach_user" || msg == "foreach_local_user") return r = in.send("game", "foreach_player_config", args), true;
+            if (msg == "get_num_participants") return r = Value::integer(std::max(1, ui_.session().numJoined())), true;
             if (msg == "is_any_user_signed_in") return r = Value::integer(1), true;
             if (msg == "does_any_user_have_online_privilege") return r = Value::integer(0), true;
             return false;

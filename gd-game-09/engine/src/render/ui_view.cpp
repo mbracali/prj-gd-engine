@@ -958,6 +958,12 @@ void UiView::setWrapWidth(const std::string& component, float width) {
 std::string UiView::labelString(const scene::UILabel& l) const {
     if (auto it = findKeyed(overrides_, l); it != overrides_.end()) return it->second;
     if (l.localize) return l.textToken.empty() ? std::string() : locale_.text(l.textToken);
+    // The Beatles: Rock Band (UILabel rev 16): a label with no token or
+    // text shows its icon string (helpbar.milo's <slot>_icon_fret.lbl: "r",
+    // "g" in the buttons_envon font, the help bar's B / A icons) [C data;
+    // I: drawn as the label's text]. GD09_LABELICON_LEGACY=1: not drawn.
+    static const bool iconLegacy = SDL_getenv("GD09_LABELICON_LEGACY") != nullptr;
+    if (l.text.empty() && !l.icon.empty() && !iconLegacy) return l.icon;
     return l.text;
 }
 
@@ -2917,6 +2923,27 @@ void UiView::drawList(MaterialRenderer& r, const scene::Object& o) {
             if (!ob || ob->children.size() < 3 || !ob->children[1].isText() || !ob->children[2].isText()) continue;
             elements.push_back({ob->children[1].s == "mesh", ob->children[2].s, e.find("colors"), ob->children[1].s == "PlayerDiffIcon"});
         }
+    // The Beatles: Rock Band's list types name a resource only
+    // (ui_objects.dta BandList types: (song_select (resource_file
+    // "resource/list_song_select_browser.milo"))): the resource is a
+    // UIListDir whose UIListLabels each name a BandLabel (song.lbl,
+    // group.lbl ...) [C data]; those labels are the row's text elements, and
+    // the rows are the UIListDir's element spacing apart (the f32 21 bytes
+    // before its record's end: 24 in the song list, 18 in most) [I: the
+    // field's place, from all 30 list resources]. GD09_LISTDIR_LEGACY=1: none.
+    static const bool listDirLegacy = SDL_getenv("GD09_LISTDIR_LEGACY") != nullptr;
+    if (elements.empty() && !listDirLegacy && res->root().cls == "UIListDir") {
+        for (const auto& ob : res->root().objects)
+            if (ob->as<scene::UILabel>()) elements.push_back({false, ob->name});
+        if (list->spacing == 0 && res->root().self && res->root().self->record.size() >= 40) {
+            const auto& rec = res->root().self->record;
+            const size_t at = rec.size() - 21;
+            const uint32_t u = (uint32_t(rec[at]) << 24) | (uint32_t(rec[at + 1]) << 16) | (uint32_t(rec[at + 2]) << 8) | uint32_t(rec[at + 3]);
+            float f;
+            std::memcpy(&f, &u, 4);
+            if (std::isfinite(f) && f > 0 && f < 500) const_cast<scene::UIList*>(list)->spacing = f;  // once, from the resource
+        }
+    }
     const ::DataNode* colors = style.node->find("colors");
     const ::DataNode* colorList = colors && colors->children.size() > 1 && colors->children[1].isList() ? &colors->children[1] : nullptr;
     bool vertical = true;
@@ -3244,8 +3271,32 @@ void UiView::drawList(MaterialRenderer& r, const scene::Object& o) {
             if (!tmpl)
                 if (const auto* lbl = res->find<scene::UILabel>(elements[e].name)) {
                     const scene::UiStyle ls = styles_.style(lbl->cls, lbl->header.type);
-                    if (scene::Milo* lres = resource(ls.resourceFile.empty() ? ls.classResourceFile : ls.resourceFile))
+                    if (scene::Milo* lres = resource(ls.resourceFile.empty() ? ls.classResourceFile : ls.resourceFile)) {
                         tmpl = ls.textTemplate.empty() ? nullptr : lres->find<scene::Text>(ls.textTemplate);
+                        // The Beatles: the label's type is a font, its
+                        // resource's "<type>.txt" the template (as layoutLabel).
+                        if (!tmpl && lbl->labelRev >= 16 && !listDirLegacy) {
+                            tmpl = lres->find<scene::Text>(lbl->header.type + ".txt");
+                            if (!tmpl)
+                                for (const auto& ob : lres->root().objects)
+                                    if (const auto* t = ob->as<scene::Text>(); t && t->decoded) {
+                                        tmpl = t;
+                                        break;
+                                    }
+                        }
+                    }
+                    // The Beatles: the row's colour: the selected row the
+                    // resource's highlight_focused.color, the others the
+                    // label's own UIColor (list_song_select_browser.milo's
+                    // UIListLabels name them per state) [C data: the
+                    // colours; I: which state each row takes].
+                    if (!hasRgb && lbl->labelRev >= 16 && !listDirLegacy) {
+                        const std::string cn = row == s.selected ? std::string("highlight_focused.color") : lbl->colorName;
+                        if (const scene::UIColor* uc = cn.empty() ? nullptr : res->root().resolve<scene::UIColor>(cn); uc && uc->decoded) {
+                            for (int k = 0; k < 3; ++k) rgb[k] = uc->color[size_t(k)];
+                            hasRgb = true;
+                        }
+                    }
                     at = lbl->trans.local;
                     style = &lbl->style;
                     rowMarkup_ = lbl->markup;

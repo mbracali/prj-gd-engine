@@ -35,6 +35,10 @@ PlayerSlotObj::PlayerSlotObj(UiManager& ui, ScreenObj& screen, PanelObj& panel, 
     setTypeDef(&type, 1);
     props["slot_num"] = Value::integer(slotNum);
     props["slot"] = Value::symbol(slot);
+    // The Beatles' seldiff.dta slot type: (parent_screen '') is the screen
+    // the slot belongs to ({[parent_screen] verify_player_change $user}) [C
+    // data: the handlers; I: the native sets it].
+    if (type.find("parent_screen")) props["parent_screen"] = Value::obj(&screen);
     // seldiff_solo.milo / seldiff.milo: each slot's own inline copy of
     // seldiffpart_player.milo, slot0..slot3 [C data]: the slot's scripts
     // name its components (seldiff.grp, selpart.grp, medium.btn) there, not
@@ -148,8 +152,12 @@ int PlayerSlotObj::playerNum() {
     // Its code ({gamecfg get_player_num_from_slot_num [slot_num]}) runs as the slot's.
     const Value saved = ui_.interp().var("this");
     ui_.interp().var("this") = Value::obj(this);
-    const Value v = getProp(ui_.interp(), "player_num");
+    Value v = getProp(ui_.interp(), "player_num");
     ui_.interp().var("this") = saved;
+    // Beatles' slot type has no (player_num ...) (matchmaking.dta, seldiff.dta)
+    // [C data]: the slot's player is the one gamecfg seated in it [I].
+    if (props.find("player_num") == props.end() && !handler("player_num"))
+        v = ui_.interp().send("gamecfg", "get_player_num_from_slot_num", {props.count("slot_num") ? props["slot_num"] : Value::integer(-1)}, false);
     return v.isNumber() ? v.integerValue() : -1;
 }
 

@@ -222,6 +222,24 @@ size_t DiscFile::read(uint64_t offset, void* dst, size_t n) {
 }
 
 std::unique_ptr<DiscFile> GameData::openDiscFile(const std::string& discPath) const {
+    // The Beatles: Rock Band keeps its videos inside the archive
+    // (videos/intro_cinematic.bik ...) [C data: the archive index]: a path
+    // the archive holds (stored, in one part) is read from there.
+    if (auto it = entries_.find(lower(discPath)); it != entries_.end() && it->second.inflated == 0) {
+        uint64_t off = it->second.offset;
+        for (const Part& p : parts_) {
+            if (off >= p.size) {
+                off -= p.size;
+                continue;
+            }
+            if (off + it->second.size > p.size) break;  // spans two parts: not done
+            std::shared_ptr<plat::RandomAccessFile> f = image_ && image_.get() == p.file ? image_ : nullptr;
+            for (const auto& sp : files_)
+                if (!f && sp.get() == p.file) f = sp;
+            if (f) return std::make_unique<DiscFile>(f, p.base + off, it->second.size);
+            break;
+        }
+    }
     if (disc_) {
         plat::DiscEntry e;
         if (!disc_->find(discPath, e) || e.isDir) return nullptr;

@@ -60,6 +60,10 @@ const scene::Font* ScreenText::font(const std::string& name) {
     if (!f) {
         std::vector<std::string> names{base == "helveticablack" ? "kabel_bold" : base};
         if (base == "helveticablack") names.push_back("chalet1980");
+        // The Beatles: Rock Band has neither: its help bar's face,
+        // BureauGrot Condensed Book (ui_fonts.dta's bureaugrotcond-book(82))
+        // [C data], so the GAMEPADS pill reads as the help bar beside it [I].
+        if (base == "helveticablack") names.push_back("bureaugrotcond-book(82)");
         for (const std::string& rbName : names) {
             try {
                 const std::string rbPath = "ui/resource/gen/" + rbName + ".milo_xbox";

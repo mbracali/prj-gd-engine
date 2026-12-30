@@ -273,10 +273,22 @@ WalkDriver::WalkDriver(const std::string& scenario) : scenario_(scenario) {
         at("main_screen");
         wait(600);
         press(kX);  // QUICKPLAY (quickplay.btn, the focus)
-        at("main_quickplay_screen");
-        wait(600);
-        press(kX);  // SOLO (solo.btn, the focus)
-        at("song_select_screen");
+        // The Beatles: Rock Band (card C3): QUICKPLAY opens main_screen_2's
+        // modes, SOLO/BAND QUICKPLAY goes on (main_screen_3) to the band
+        // local play (main_screen_3's first item) to the band lobby
+        // (matchmaking_screen): X joins, Start goes on to the song list.
+        at("main_screen_2");
+        wait(1000);
+        press(kX);  // SOLO/BAND QUICKPLAY
+        at("main_screen_3");
+        wait(1000);
+        press(kX);  // its first item (local play)
+        at("matchmaking_screen", 15000);
+        wait(1500);
+        press(kX);  // join
+        wait(1000);
+        press(kStart);
+        at("song_select_screen", 15000);
         wait(1000);
         // C15: the list opens by difficulty as the original's: (Random Song),
         // (Make A Setlist), the WARMUP heading, its songs; the cursor on

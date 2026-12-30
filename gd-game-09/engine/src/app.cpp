@@ -485,6 +485,7 @@ public:
     void applyStemVolumes(float crowd, float vocals) override { mixer_.setStemVolumes(crowd, vocals); }
     bool padConnected(int pad) override { return input_.padConnected(pad); }
     int controllerType(int pad) override;
+    bool padIsGamepad(int pad) override;
     void quit() override { running_ = false; }
     bool playSfx(const std::string& name) override { return playSfxArgs(name, 0, 0, 0); }
     bool playSfxArgs(const std::string& name, float volumeDb, float pan, float transpose) override;
@@ -2334,6 +2335,21 @@ void App::playerAction(const InputEvent& a) {
 // player's GAMEPADS choice (Enhanced "instrument_p<n>"), then the device:
 // a drum kit (its name says drum) plays the drums [I: the port's
 // detection; RB asks the controller's type].
+bool App::padIsGamepad(int pad) {
+    if (const char* e = SDL_getenv("GD09_INSTRUMENT")) {
+        std::string v = e;
+        for (int i = 0; i < pad && !v.empty(); ++i) {
+            const size_t c = v.find(',');
+            v = c == std::string::npos ? std::string() : v.substr(c + 1);
+        }
+        return v.substr(0, v.find(',')) == "gamepad";
+    }
+    if (controllerType(pad) != 1) return false;
+    for (const Input::Device& d : input_.devices())
+        if (d.player == pad) return input_.instrument(d.id) == Input::Instrument::Gamepad;
+    return false;
+}
+
 int App::controllerType(int pad) {
     auto typeOf = [](const std::string& v) {
         if (v == "drum" || v == "drums") return 0;

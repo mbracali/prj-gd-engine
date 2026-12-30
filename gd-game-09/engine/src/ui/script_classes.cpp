@@ -1593,6 +1593,11 @@ bool ScreenObj::nativeButtonDown(int button, int player) {
 bool ScreenObj::handleNative(Interp&, const std::string& msg, std::vector<Value>& args, Value& r) {
     r = Value::integer(0);
     if (msg == "backwards_anim") return ui.setBackwardsAnim(), true;
+    // The Beatles' difficulty screen (seldiff.dta update_helpbar,
+    // is_part_locked): the local players may select, the guitar parts are
+    // not locked [I].
+    if (msg == "locals_can_select") return r = Value::integer(1), true;
+    if (msg == "guitar_parts_locked") return r = Value::integer(0), true;
     // RB2's {{ui current_screen} focus_panel} (tour.dta tour_band_create_panel) [C data] (C26).
     if (msg == "focus_panel") return r = Value::obj(ui.current() == this ? ui.focusPanel() : nullptr), true;
     // Audit 3 batch 5 (A3-021): {<screen> register_user_confirm $player}

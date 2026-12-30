@@ -433,7 +433,11 @@ private:
         // GD09_HBICON_LEGACY=1: the fret icons always.
         static const bool iconLegacy = SDL_getenv("GD09_HBICON_LEGACY") != nullptr;
         const int ct = iconLegacy ? 1 : ui.host().controllerType(0);
-        const char* dev = ct == 0 ? "_icon_drum.lbl" : ct == 2 ? "_icon_vocal.lbl" : nullptr;
+        // The Beatles: Rock Band (card C3): a plain gamepad shows the
+        // buttons' icons (<slot>_icon_vocal.lbl's "B" / "A": the original's
+        // main menu with a pad, xref 07_main_menu; the guitar's bars in
+        // 07_main_menu_guitar) [C: the original's captures].
+        const char* dev = ct == 0 ? "_icon_drum.lbl" : ct == 2 || (!iconLegacy && ui.host().padIsGamepad(0)) ? "_icon_vocal.lbl" : nullptr;
         for (const auto& [slot, token] : config_) {
             view->setShowing(slot + ".grp", true);
             if (dev && view->find(slot + dev) && view->find(slot + "_icon_fret.lbl")) {

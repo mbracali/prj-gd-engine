@@ -226,6 +226,40 @@ void readUIList(Rd& r, UIList& o) {
     // speed and, at the end, a u8, two i32 and a float (the new fields'
     // names unknown). Read as display_num: 12 in song_select.milo's
     // song.lst, 18 in credits.lst; scroll time 0.05 / 0.85 s [I: the names].
+    if (o.version == 18) {
+        version(r, "UIList", 17, 17);
+        component(r, o);
+        // The Beatles: Rock Band's BandList rev 18 over UIList rev 17 [C data:
+        // every BandList record of the ui/ milos ends so; names I by their
+        // values and RB2's rev 14]: display_num, a u8, scroll_time,
+        // paginate, the highlight flag, a u8, auto_scroll_pause, the window
+        // flag, max slot, an i32 (100 in most), min slot, a u8, three counted
+        // name lists (labels, meshes, custom), in / out anim, then
+        // BandList's focus and pulse anims.
+        o.displayNum = r.i32();
+        o.numData = o.displayNum;
+        o.circular = r.b();
+        o.scrollTime = r.f();
+        o.paginate = r.b();
+        o.highlightOn = r.b();
+        r.b();
+        o.autoScrollPause = r.i32();
+        o.windowOn = r.b();
+        o.maxSlot = r.i32();
+        r.i32();
+        o.minSlot = r.f();
+        r.b();
+        for (auto* v : {&o.extLabels, &o.extMeshes, &o.extCustom}) {
+            const uint32_t n = r.u32();
+            if (n > 256) bad("UIList rev 17: implausible element count");
+            for (uint32_t i = 0; i < n; ++i) v->push_back(r.str());
+        }
+        o.inAnim = r.str();
+        o.outAnim = r.str();
+        o.focusAnim = r.str();
+        o.pulseAnim = r.str();
+        return;
+    }
     if (o.version == 14) {
         component(r, o);
         o.spacing = r.f();

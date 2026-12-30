@@ -118,6 +118,11 @@ public:
     int32_t arrowShowing = -1;  // rev 14: arrow_showing (0 always?, 1 kListOnlyFocused) [rules5]  // rules5: the selected row's highlight bar drawn (rev 14's byte after paginate)
     int32_t maxSlot = -1;
     float minSlot = 0;
+    // The Beatles: Rock Band's UIList rev 17: the list's extended element
+    // names (labels, meshes, custom objects), its in / out anims; BandList
+    // rev 18: the focus and pulse anims [C data].
+    std::vector<std::string> extLabels, extMeshes, extCustom;
+    std::string inAnim, outAnim, focusAnim, pulseAnim;
 };
 
 // CheckBox v0 (PreLoad @ 0x82140D10, PostLoad @ 0x821408C0): UIComponent;

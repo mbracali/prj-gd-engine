@@ -6500,6 +6500,17 @@ public:
     }
 
     bool routeNative(const std::string& msg, std::vector<Value>& /*args*/, Value& r) override {
+        // Beatles (matchmaking.dta update_start_banner): {matchmaking_screen
+        // all_ready}: enough players joined and none still choosing [I: the rule].
+        if (msg == "all_ready") {
+            bool choosing = false, any = false;
+            for (auto& sl : ui.playerSlots()) {
+                const std::string st = state(*sl);
+                choosing |= st == "choose_char" || st == "choose_part";
+                any |= st == "ready";
+            }
+            return r = Value::integer(any && !choosing && enoughPlayers() ? 1 : 0), true;
+        }
         if (msg == "native_helpbar") {
             auto item = [](const char* slot, const char* token) { return Value::list({Value::symbol(slot), Value::symbol(token)}); };
             bool anyReady = false, choosing = false;
@@ -6512,6 +6523,19 @@ public:
             return true;
         }
         return false;
+    }
+
+    bool handleNative(Interp& in, const std::string& msg, std::vector<Value>& args, Value& r) override {
+        if (msg == "all_ready" && routeNative(msg, args, r)) return true;
+        // Beatles (matchmaking.dta on_start): {$this start_continue_lock}: the
+        // session's lock step; local only, it is released at once with success
+        // (releasing_lock_step TRUE) [C data: the handler; I: no network].
+        if (msg == "start_continue_lock") {
+            in.send("gamecfg", "set_joining_allowed", {Value::integer(0)}, false);
+            ui.callScript(this, "releasing_lock_step", {Value::integer(1)});
+            return r = Value::integer(0), true;
+        }
+        return ScreenObj::handleNative(in, msg, args, r);
     }
 
     bool slotMessage(PlayerSlotObj& sl, const std::string& msg, std::vector<Value>& args, Value& r) override {
@@ -6570,6 +6594,12 @@ public:
                 change(sl, st, "join");
                 return r = Value::integer(1), true;
             }
+            if (st == "ready" && noChars()) {  // Beatles: back out of the band
+                in.send("session_mgr", "remove_local_player", {Value::integer(sl.playerNum())});
+                if (player >= 0 && player < 4) ui.session().players[size_t(player)].slot = -1;
+                change(sl, st, "join");
+                return r = Value::integer(1), true;
+            }
             if (st == "ready") {
                 const Value cfg = in.send("game", "get_player_config", {Value::integer(sl.playerNum())});
                 if (cfg.object) in.send(cfg.object, "set_char", {Value::integer(0)});
@@ -6587,7 +6617,7 @@ public:
             ui.session().players[size_t(std::clamp(player, 0, 3))].controllerType = ui.host().controllerType(player);
             const Value user = in.send("game", "get_player_config", {Value::integer(player)});
             ui.callScript(&sl, "on_user_joined", {user});
-            change(sl, "join", ui.session().joined(player) ? "choose_char" : "join");
+            change(sl, "join", ui.session().joined(player) ? (noChars() ? "ready" : "choose_char") : "join");
             return r = Value::integer(1), true;
         }
         if ((button == kPad_Start || button == kPad_X) && st == "ready") {
@@ -6617,6 +6647,15 @@ private:
         for (auto& o : ui.playerSlots()) in += state(*o) == "ready" || state(*o) == "choose_char" || state(*o) == "choose_part";
         return in >= need;
     }
+    bool noChars() {
+        if (noChars_ < 0) {
+            noChars_ = 0;
+            if (const DataNode* pp = handler("player_panels"))
+                if (const DataNode* o = pp->find("options")) noChars_ = o->find("choose_char") ? 0 : 1;
+        }
+        return noChars_ == 1;
+    }
+    int noChars_ = -1;
     static const char* kind(const PlayerSlotObj& sl) {
         const auto it = sl.props.find("slot");
         const std::string k = it == sl.props.end() ? std::string("guitar") : it->second.str();  // makePlayerSlots sets it
@@ -6634,7 +6673,9 @@ private:
     std::string state(PlayerSlotObj& sl) {
         const int p = sl.playerNum();
         Session& s = ui.session();
-        if (p >= 0 && p < 4 && s.joined(p)) return s.players[size_t(p)].hasChar ? "ready" : "choose_char";
+        // Beatles: no characters (its options have no choose_char): a local
+        // player who joined is ready [C data: matchmaking.dta options; I].
+        if (p >= 0 && p < 4 && s.joined(p)) return s.players[size_t(p)].hasChar || noChars() ? "ready" : "choose_char";
         for (int q = 0; q < 4; ++q)
             if (freeSlotFor(q) == &sl) return "join";
         return "no_instrument";

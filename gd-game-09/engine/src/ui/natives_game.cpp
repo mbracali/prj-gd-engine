@@ -236,6 +236,19 @@ public:
             return r = c ? ui_.interp().send(c, "get_char_name", {}) : Value::string(""), true;
         }
         if (msg == "get_gameplay_options") return r = Value::obj(&options_), true;
+        // The Beatles' BandUser (seldiff.dta): ready to load once the
+        // difficulty is chosen (check_ready_to_start_loading), the track's
+        // icon, the hardcore icon level (none), the preferred score type
+        // [C data: the messages; I: the answers].
+        if (msg == "set_ready_to_load") return ready_ = !args.empty() && args[0].truthy(), true;
+        if (msg == "is_ready_to_load") return r = Value::integer(ready_ ? 1 : 0), true;
+        if (msg == "get_track_icon") {
+            static const char* const kIcons[] = {"D", "B", "G", "V", "G"};
+            return r = Value::string(kIcons[std::clamp(p.trackType, 0, 4)]), true;
+        }
+        if (msg == "get_hardcore_icon_level") return r = Value::integer(0), true;
+        if (msg == "get_preferred_score_type") return r = Value::integer(preferredScore_), true;
+        if (msg == "set_preferred_score_type") return preferredScore_ = intArg(args, 0, 2), true;
         return false;
     }
 
@@ -243,6 +256,7 @@ private:
     UiManager& ui_;
     int i_;
     GameplayOptionsObj options_{i_};
+    int preferredScore_ = 2;  // kScoreGuitar
     bool ready_ = false;  // RB: the difficulty is chosen (seldiff.dta set_ready) [I: kept here, not in the session]
     Value uiWaiting_ = Value::integer(0);
 };
@@ -323,7 +337,19 @@ Value gameCfgValue(UiManager& ui, const std::string& key) {
     if (auto it = s.cfgSet.find(key); it != s.cfgSet.end()) return it->second;
     if (key == "mode") return Value::symbol(s.mode);
     const DataNode* modes = ui.modes();
-    for (const std::string& m : {s.mode, std::string("defaults")}) {
+    // Beatles (config/modes.dta): a mode's (parent_mode m) chain is read
+    // before (defaults) [C data: qp_coop_local > qp_coop > multisong].
+    std::vector<std::string> chain{s.mode};
+    for (int guard = 0; modes && guard < 8; ++guard) {
+        const DataNode* mode = modes->find(chain.back());
+        const DataNode* pm = mode ? mode->find("parent_mode") : nullptr;
+        if (!pm || pm->children.size() < 2 || pm->children[1].type == DataNode::Type::Command) break;
+        const std::string parent = ui.interp().toValue(pm->children[1]).str();
+        if (parent.empty() || parent == "NULL" || parent == "0") break;
+        chain.push_back(parent);
+    }
+    chain.push_back("defaults");
+    for (const std::string& m : chain) {
         const DataNode* mode = modes ? modes->find(m) : nullptr;
         const DataNode* v = mode ? mode->find(key) : nullptr;
         if (!v || v->children.size() < 2) continue;

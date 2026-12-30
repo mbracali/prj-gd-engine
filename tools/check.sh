@@ -34,8 +34,7 @@ case "$g" in
   08) iso_default="$root/original_isos/X360 - Rock Band 2 (USA).iso"
       engine="$root/gd-game-08/engine" build="build/devv" target=gd08 boot_step=1 song_id=aceofspades selftest_default=150 ;;
   09) iso_default="$root/original_isos/X360 - Beatles, The - Rock Band (World) (En,Fr,De,Es,It).iso"
-      engine="$root/gd-game-09/engine" build="build/devv" target=gd09 boot_step=1
-      selftest_skip="gd09: no song playable yet" walk_skip="gd09: no song playable yet" ;;
+      engine="$root/gd-game-09/engine" build="build/devv" target=gd09 boot_step=1 ;;
   *) echo "check: gd$g not wired (only gd07, gd08 and gd09 so far)"; exit 2 ;;
 esac
 boot_step="${boot_step:-0}" song_id="${song_id:-}" walk_skip="${walk_skip:-}" selftest_skip="${selftest_skip:-}"

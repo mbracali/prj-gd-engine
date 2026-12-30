@@ -64,6 +64,18 @@ int SilentMogg::decode(float* const* channelBuffers, int frames) {
 }
 
 std::unique_ptr<AudioSource> openSongMogg(Bytes mogg, int channels, const std::string& name) {
+    // The Beatles: Rock Band's song moggs are version 16 [C data: the
+    // headers; same map fields as version 12]. Their audio is out of the
+    // port's scope (not read): silence of the seek map's length, so the song
+    // runs on its clock (chart, judging, score) without its sound.
+    if (mogg.size() >= 20) {
+        const uint32_t version = uint32_t(mogg[0]) | (uint32_t(mogg[1]) << 8) | (uint32_t(mogg[2]) << 16) | (uint32_t(mogg[3]) << 24);
+        if (version == 16) {
+            constexpr int kRate = 44100;  // [I: RB's moggs]
+            SDL_Log("%s: mogg version 16 (not read); the song plays silent", name.c_str());
+            return std::make_unique<SilentMogg>(std::clamp(channels, 1, kMaxChannels), kRate, moggMapLengthSamples(mogg.data(), mogg.size()));
+        }
+    }
     if (!moggPlayable(mogg.data(), mogg.size())) {
         const MoggCipherUnknown e;
         // The rate: RB's moggs are 44100 Hz [I: the Vorbis header of this

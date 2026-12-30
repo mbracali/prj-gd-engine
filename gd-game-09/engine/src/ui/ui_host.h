@@ -264,6 +264,10 @@ public:
     // kControllerNone 3, config/macros.dta): the drum kit and the
     // microphone as devices, or the player's choice in GAMEPADS.
     virtual int controllerType(int /*pad*/) { return 1; }
+    // The Beatles: Rock Band (card C3): whether local player `pad` plays a
+    // plain gamepad (GAMEPADS' Gamepad, GD09_INSTRUMENT=gamepad): the help
+    // bar shows the pad's B / A buttons, not the fret bars.
+    virtual bool padIsGamepad(int /*pad*/) { return false; }
     // Whether local player `pad` has a controller (the band lobby).
     virtual bool padConnected(int /*pad*/) { return false; }
 };

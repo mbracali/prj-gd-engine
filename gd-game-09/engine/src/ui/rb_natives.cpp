@@ -543,6 +543,21 @@ void installRbNatives(UiManager& ui, Interp& in, std::vector<std::unique_ptr<Scr
         return Value::integer(0);
     });
     gamemode->on("get_mode", [&ui](std::vector<Value>&) { return Value::symbol(ui.session().mode); });
+    // Beatles: {gamemode in_mode m}: the mode is m or has m in its
+    // (parent_mode ...) chain (config/modes.dta) [C data; I: the rule].
+    gamemode->on("in_mode", [&ui](std::vector<Value>& a) {
+        const std::string want = strArg(a, 0);
+        std::string m = ui.session().mode;
+        const DataNode* modes = ui.modes();
+        for (int guard = 0; guard < 8 && !m.empty(); ++guard) {
+            if (m == want) return Value::integer(1);
+            const DataNode* mode = modes ? modes->find(m) : nullptr;
+            const DataNode* pm = mode ? mode->find("parent_mode") : nullptr;
+            if (!pm || pm->children.size() < 2) break;
+            m = ui.interp().toValue(pm->children[1]).str();
+        }
+        return Value::integer(0);
+    });
     gamemode->on("get", [modeValue](std::vector<Value>& a) { return modeValue(strArg(a, 0)); });
     // {gamemode intro_category}: the mode's (intro_category ...) (modes.dta) [C data].
     gamemode->on("intro_category", [modeValue](std::vector<Value>&) { return modeValue("intro_category"); });
@@ -1038,6 +1053,12 @@ void installRbNatives(UiManager& ui, Interp& in, std::vector<std::unique_ptr<Scr
         const int t = cmd.children.size() > 1 ? i2.eval(cmd.children[1]).integerValue() : 1;
         return Value::string(t == 0 ? "D" : t == 2 ? "V" : "G");
     });  // tour, the profile's characters and bands (ui/rb_meta.cpp)
+    // The Beatles (seldiff.dta part_select_init): {get_font_char_from_track_type
+    // <kTrack*> <level>}: the track's icon character [I: as the controller's].
+    in.addBuiltin("get_font_char_from_track_type", [](Interp& i2, const DataNode& cmd) {
+        const int t = cmd.children.size() > 1 ? i2.eval(cmd.children[1]).integerValue() : 2;
+        return Value::string(t == 0 ? "D" : t == 1 ? "B" : t == 3 ? "V" : "G");
+    });
     RbHost* charCache = add(std::make_unique<RbHost>(ui, "char_cache"));
     // The characters' cache: the band's loading is M6's (GD09-008) [I].
     charCache->quiet({"cache_update", "cache_enable", "cache_clear", "iterate", "light_characters", "load_instruments",
@@ -1151,6 +1172,8 @@ void installRbNatives(UiManager& ui, Interp& in, std::vector<std::unique_ptr<Scr
         const int l = gameCfgValue(ui, "leader_num").integerValue();
         return Value::integer(l >= 0 && l < 4 && ui.session().joined(l) ? l : 0);
     });
+    // Beatles (matchmaking.dta on_start): {session_mgr has_leader_user}: a player joined [I].
+    sessionMgr->on("has_leader_user", [&ui](std::vector<Value>&) { return Value::integer(ui.session().numJoined() > 0 ? 1 : 0); });
     sessionMgr->on("get_leader_user", [&ui](std::vector<Value>&) {
         const Value n = ui.interp().send("session_mgr", "get_leader_num", {});
         return ui.interp().send("game", "get_player_config", {n});
