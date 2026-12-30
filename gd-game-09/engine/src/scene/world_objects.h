@@ -74,6 +74,7 @@ public:
     int loopKeyframe = 0, platformOnly = 0, crowdRotate = 0;
     std::vector<std::string> showList, drawOverrides, postProcOverrides;
     bool ps3PerPixel = false;
+    std::string easeAnim;   // Beatles rev 42: the PropAnim easing path_frame [I]
     uint32_t bcsFlags = 0;  // RB2 BandCamShot rev 18: kValid* / kBCSB* flags (0: none read)
 
     // The length in frames: every keyframe's duration and blend.
@@ -287,6 +288,10 @@ public:
     // The raw tail as stored (dumps): the 7 floats and the byte.
     std::array<float, 7> rev20Tail{};
     bool rev20Flag = false;
+    // The Beatles' rev 30 (card C2): names and values read, not applied [I/Q].
+    std::string gradientMap, refractionMap;
+    std::array<float, 4> gradient{};
+    std::array<float, 14> rev30Tail{};
     // Set when a property write (a venue PropAnim key on hue, saturation,
     // lightness, contrast, brightness or a levels colour) rebuilt colorXfm
     // from the parameters (rebuildColorXfm); the transform then stays on.

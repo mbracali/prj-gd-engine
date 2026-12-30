@@ -2,6 +2,9 @@
 // Guitar Dream Engine, https://github.com/mbracali/prj-gd-engine. See LICENSE and LICENSE-ADDITIONAL-TERMS.md.
 #include "scene/world_objects.h"
 
+#include <SDL3/SDL_log.h>
+#include <SDL3/SDL_stdinc.h>
+
 #include <cmath>
 #include <cstdlib>
 #include <cstring>
@@ -101,7 +104,7 @@ void checkVersion(uint32_t v, const char* cls, uint32_t want) {
 CamTarget camTarget(Rd& r) {
     CamTarget t;
     t.rev = r.u32();
-    if (t.rev >= 0x1c && t.rev != 36 && t.rev != 38) bad("CamShot target revision " + std::to_string(t.rev));  // RB: 36 (RB 0x8228EBA8)
+    if (t.rev >= 0x1c && t.rev != 36 && t.rev != 38 && t.rev != 42) bad("CamShot target revision " + std::to_string(t.rev));  // RB: 36 (RB 0x8228EBA8)
     t.object = r.str();
     t.subpart = r.str();
     return t;
@@ -342,8 +345,68 @@ void readCamShot38(Rd& r, CamShot& c) {
     r.u32();  // [Q]
 }
 
+// The Beatles: Rock Band's CamShot rev 42 (card C2) [C data: all 19 disc
+// records (ui/background, ui/loading, credits, story_hint) end exactly so]:
+// rev 38's keyframes, each with one more u8 after zoom_fov [Q]; then
+// looping, loop_keyframe, near, far, use_depth_of_field, filter,
+// clamp_height, path, fade_time, category, selection_weight, platform_only
+// (no path_ease and no rev-38 i32 between them [I: by the data's shape]),
+// crowd_3d, unused, hide_list, show_list, a u8 (1 on the disc) and a u32
+// [Q], a name (background.milo: "match_to_songEASE.anim", the PropAnim that
+// eases the shot's path_frame [I]) and a u32 [Q].
+void readCamShot42(Rd& r, CamShot& c) {
+    c.header = r.header();
+    r.anim(c.anim);
+    c.keyframes.resize(r.count(100));
+    for (auto& k : c.keyframes) {
+        k.duration = r.f();
+        k.blend = r.f();
+        k.blendEase = r.f();
+        k.fieldOfView = r.f();
+        r.xfm(k.xfm);
+        r.fs(k.screenOffset);
+        k.blurDepth = r.f();
+        k.maxBlur = r.f();
+        k.minBlur = r.f();
+        k.focusBlurMultiplier = r.f();
+        k.targets.resize(r.count(12));
+        for (auto& t : k.targets) t = camTarget(r);
+        k.focalTarget = camTarget(r);
+        k.parent = camTarget(r);
+        k.useParentRotation = r.b();
+        k.shakeNoiseAmp = r.f();
+        k.shakeNoiseFreq = r.f();
+        r.fs(k.shakeMaxAngle);
+        k.zoomFov = r.f();
+        r.b();  // [Q]
+    }
+    c.looping = r.b();
+    c.loopKeyframe = r.i32();
+    c.pathEase = 0;
+    c.nearPlane = r.f();
+    c.farPlane = r.f();
+    c.useDepthOfField = r.b();
+    c.filter = r.f();
+    c.clampHeight = r.f();
+    c.path = r.str();
+    c.fadeTime = r.f();
+    c.category = r.str();
+    c.selectionWeight = r.f();
+    c.platformOnly = r.i32();
+    c.crowd3d.resize(r.count(8));
+    for (auto& p : c.crowd3d) p.first = r.u32(), p.second = r.u32();
+    c.unused = r.u32();
+    c.hideList = r.strs();
+    c.showList = r.strs();
+    r.b();    // [Q]
+    r.u32();  // [Q]
+    c.easeAnim = r.str();
+    r.u32();  // [Q]
+}
+
 void readCamShot(Rd& r, CamShot& c) {
     if (c.version == 38) return readCamShot38(r, c);
+    if (c.version == 42) return readCamShot42(r, c);
     checkVersion(c.version, "CamShot", 27);
     c.header = r.header();
     r.anim(c.anim);
@@ -589,7 +652,73 @@ void readEventAnim(Rd& r, EventAnim& e) {
 // [C]: the rev 18 fields up to mirror, then distortion_scale,
 // hall_of_time_rate, hall_of_time_color (rgba), hall_of_time_mix and the
 // byte hall_of_time_solid (docs/spec/gd09_postproc_fx.md section 1).
+// The Beatles: Rock Band's PostProc rev 30 (card C2) [C data: the disc's
+// PostProc records read to their end marker; meanings from RB2's rev 20
+// where the fields line up, and from background.milo's pp.anim, which keys
+// 02testC.pp's bloom_intensity 0.31 / bloom_threshold 8.0 / contrast 28 on
+// the record's values]: bloom colour (rgba), bloom intensity, bloom
+// threshold, a float [Q: 0 on most], the luminance map, the ColorXfm's 3x4
+// (no ColorXfm revision before it), hue, saturation, lightness, contrast,
+// brightness, the levels, flicker, noise, trail, emulate fps, posterize,
+// mirror and distortion scale as rev 20; then 58 bytes, the gradient map's
+// name, 4 floats, the refraction map's name and 56 bytes. Of the 58: f, f
+// [I: kaleidoscope complexity, size], u8, f [Q], hall of time rate, colour
+// (rgba), mix and solid (u8) [I: the h_o_t_film_*.pp looks set them], f +
+// rgb + f [Q]; the 4 floats [I: gradient map opacity, index, start, end].
+// The rest is kept unread (p.rev30Tail) [Q].
+void readPostProc30(Rd& r, PostProc& p) {
+    p.header = r.header();
+    r.fs(p.bloomColor);
+    p.bloomIntensity = r.f();
+    p.bloomThreshold = r.f();
+    p.bloomSize = 0;
+    r.f();  // [Q]
+    p.luminanceMap = r.str();
+    for (float& v : p.colorXfm) v = r.f();
+    p.hue = r.f();
+    p.saturation = r.f();
+    p.lightness = r.f();
+    p.contrast = r.f();
+    p.brightness = r.f();
+    for (auto& lvl : p.levels) r.fs(lvl);
+    r.fs(p.flickerIntensity);
+    r.fs(p.flickerSecs);
+    r.fs(p.noiseBaseScale);
+    p.noiseTopScale = r.f();
+    p.noiseIntensity = r.f();
+    p.noiseStationary = r.b();
+    p.noiseMap = r.str();
+    p.trailThreshold = r.f();
+    p.trailDuration = r.f();
+    p.emulateFps = r.f();
+    p.posterLevels = r.f();
+    p.posterMin = r.f();
+    p.mirror = r.f();
+    p.distortionScale = r.f();
+    r.f(), r.f();  // [I: kaleidoscope complexity, size]
+    r.b();         // [Q]
+    r.f();         // [Q]
+    p.hallRate = r.f();
+    r.fs(p.hallColor);
+    p.hallMix = r.f();
+    p.hallSolid = r.b();
+    for (int i = 0; i < 5; ++i) r.f();  // [Q]
+    p.gradientMap = r.str();
+    for (float& v : p.gradient) v = r.f();
+    p.refractionMap = r.str();
+    for (float& v : p.rev30Tail) v = r.f();
+    // As rev 20: the 3x3 stored per input channel, read per output channel.
+    for (int a = 0; a < 3; ++a)
+        for (int b = a + 1; b < 3; ++b) std::swap(p.colorXfm[size_t(a * 3 + b)], p.colorXfm[size_t(b * 3 + a)]);
+    static bool logged = false;
+    if (!logged && SDL_getenv("GD09_UILOG")) {
+        logged = true;
+        SDL_Log("PostProc rev 30: kaleidoscope, gradient map, refraction and the last 56 bytes are read but not applied (unknown meanings)");
+    }
+}
+
 void readPostProc(Rd& r, PostProc& p) {
+    if (p.version == 30) return readPostProc30(r, p);
     if (p.version != 20) checkVersion(p.version, "PostProc", 18);
     p.header = r.header();
     r.fs(p.bloomColor);

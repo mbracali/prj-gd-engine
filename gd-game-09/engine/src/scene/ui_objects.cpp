@@ -412,6 +412,12 @@ void readScreenMask(Rd& r, ScreenMask& o) {
     if (o.version > 1) o.useCamRect = r.b();
 }
 
+void readUIColor(Rd& r, UIColor& o) {
+    checkVersion(o.version, "UIColor", 0, 0);
+    o.header = r.header();
+    r.fs(o.color);
+}
+
 void readBandPlacer(Rd& r, BandPlacer& o) {
     checkVersion(o.version, "BandPlacer", 2, 2);
     o.header = r.header();
@@ -449,6 +455,7 @@ const std::map<std::string, UiDecoder>& uiDecoders() {
         {"UITrigger", dec<UITrigger>(readUITrigger)},
         {"ScreenMask", dec<ScreenMask>(readScreenMask)},
         {"BandPlacer", dec<BandPlacer>(readBandPlacer)},
+        {"UIColor", dec<UIColor>(readUIColor)},
     };
     return m;
 }

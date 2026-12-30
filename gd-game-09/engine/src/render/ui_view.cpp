@@ -2557,6 +2557,58 @@ void UiView::drawLabel(MaterialRenderer& r, const scene::UILabel& l, const scene
             else if (!p && hasPanelDirXfm_ && l.dir == &milo_->root() && t->parent == l.dir->name) world = scene::compose(local, panelDirXfm_);  // C17: see load()
         }
     }
+    // The Beatles: Rock Band (UILabel rev 16): the label type's resource
+    // directory (UILabelDir) names a UIColor per state and a highlight Font
+    // [C data]; the state's colour is the text's (the label's own UIColor
+    // name in place of the normal one), a focused label draws with the
+    // highlight font (main.milo's buttons: BureauGrotWide-Medium(58)_main,
+    // subtracting default.color 0.867 from the backdrop; focused, its
+    // _highlight font adding focused.color 0.94 0.94 0) [I: the state ->
+    // field order; the reference's main menu: STORY's core b00400 on the
+    // backdrop's fa552d, -0.29 -0.31; QUICKPLAY's f8b018 on d04018].
+    // GD09_LABELCOLOR_LEGACY=1: as before.
+    const scene::Font* drawFont = lt->font;
+    float stateColor[3];
+    static const bool labelColorLegacy = SDL_getenv("GD09_LABELCOLOR_LEGACY") != nullptr;
+    if (!labelColorLegacy && l.labelRev >= 16) {
+        const scene::UiStyle style = styles_.style(l.cls, l.header.type);
+        if (scene::Milo* res = resource(style.resourceFile)) {
+            const auto* ld = res->root().self ? res->root().self->as<scene::DirObj>() : nullptr;
+            if (ld && ld->hasLabelDir) {
+                const scene::UiState st = stateOf(l);
+                const size_t idx = st == scene::UiState::Focused ? 2 : st == scene::UiState::Disabled ? 3 : st == scene::UiState::Selecting ? 4 : 1;
+                std::string cname = ld->labelColors[idx];
+                if (idx == 1 && !l.colorName.empty()) cname = l.colorName;
+                if (cname.empty()) cname = !l.colorName.empty() ? l.colorName : ld->labelColors[0];
+                const scene::UIColor* uc = cname.empty() ? nullptr : res->root().resolve<scene::UIColor>(cname);
+                if (!uc && !cname.empty() && l.dir) uc = l.dir->resolve<scene::UIColor>(cname);
+                if (uc && uc->decoded) {
+                    for (int k = 0; k < 3; ++k) stateColor[k] = uc->color[size_t(k)];
+                    matColor = stateColor;
+                }
+                if (st == scene::UiState::Focused && !ld->labelHighlightFont.empty())
+                    if (const scene::Font* hf = res->root().resolve<scene::Font>(ld->labelHighlightFont)) drawFont = hf;
+                // The focus PropAnim's Text scale at its end (focus.anim: 1 -> 1.1
+                // over 2 frames) [C data; I: played to its end at once].
+                if (st == scene::UiState::Focused && !ld->labelFocusAnim.empty())
+                    if (const scene::Object* fa = res->root().resolve(ld->labelFocusAnim)) {
+                        std::vector<rbprop::KeySet> sets;
+                        rbprop::parse(fa->record, sets);
+                        for (const rbprop::KeySet& k : sets)
+                            if (k.type == 5 && k.prop == "scale" && !k.keys.empty()) {
+                                const auto& v = k.keys.back().v;
+                                world = scene::compose(scaleXfm(v[0], v[1], v[2]), world);
+                            }
+                    }
+                static const bool colorLog = SDL_getenv("GD09_LABELLOG") != nullptr;
+                if (colorLog) {
+                    static std::set<std::string> seen;
+                    if (seen.insert(l.name + std::to_string(int(st))).second)
+                        SDL_Log("label %s state %d colour %s %s font %s", l.name.c_str(), int(st), cname.c_str(), uc ? "found" : "missing", drawFont ? drawFont->name.c_str() : "-");
+                }
+            }
+        }
+    }
     world = scene::compose(scaleXfm(lt->fit[0], 1, lt->fit[1]), world);
     const Mat4 wm = toMat4(world);
     texts_.probeName = l.name;
@@ -2564,7 +2616,7 @@ void UiView::drawLabel(MaterialRenderer& r, const scene::UILabel& l, const scene
     const auto la = labelAlpha_.find(l.name);
     const float tint[4] = {1, 1, 1, la == labelAlpha_.end() ? 1.0f : std::max(0.0f, la->second)};
     if (const auto lc = labelColor_.find(l.name); lc != labelColor_.end()) matColor = lc->second.data();
-    texts_.draw(r, &l, *lt->font, lt->layout, wm, matColor, la == labelAlpha_.end() ? nullptr : tint);
+    texts_.draw(r, &l, *drawFont, lt->layout, wm, matColor, la == labelAlpha_.end() ? nullptr : tint);
     // Buttons, and RB's labels too (the help bar's actions take clicks).
     if (l.as<scene::BandButton>() || l.cls == "UIButton" || l.bigEndian) addLayoutHit(l.name, lt->layout, wm);
     ++textsDrawn_;

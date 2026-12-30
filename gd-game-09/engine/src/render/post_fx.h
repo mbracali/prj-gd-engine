@@ -98,7 +98,12 @@ struct PostProcState {
     bool trailsOn() const { return trailThreshold < 1 && trailDuration > 0; }
     bool hallOn() const { return hallRate != 0; }
 
-    bool bloomOn() const { return bloomIntensity > 0 && !(bloomThreshold >= 4 && bloomColor[3] <= 0); }
+    // The Beatles' PostProc rev 30 (card C2): the bloom is the blurred
+    // picture tinted by bloom_color, every pixel (bloom_threshold 8 there
+    // would switch RB2's mask off) [I: measured on the main menu, the
+    // reference's lift over ours 0.25 x (0.77 0.98 0.39) on the clouds].
+    bool bloomTint = false;
+    bool bloomOn() const { return bloomIntensity > 0 && (bloomTint || !(bloomThreshold >= 4 && bloomColor[3] <= 0)); }
     bool colorXfmOn() const { return xfmOn; }
     bool noiseOn() const { return noiseIntensity != 0 && noiseMap; }
 };

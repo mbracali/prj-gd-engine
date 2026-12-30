@@ -2191,8 +2191,98 @@ void UiManager::drawSplash() {
     drawView(*splashViews_[size_t(splash_)]);
 }
 
+namespace {
+// A UiView's objects as a CamShot's targets and paths.
+struct UiShotScene : ShotScene {
+    const gfx::UiView& v;
+    explicit UiShotScene(const gfx::UiView& view) : v(view) {}
+    bool targetPoint(const scene::CamTarget& t, std::array<float, 3>& out) const override {
+        scene::Xfm x;
+        if (!parentXfm(t, x)) return false;
+        out = x.pos;
+        return true;
+    }
+    bool parentXfm(const scene::CamTarget& t, scene::Xfm& out) const override { return !t.object.empty() && v.worldXfm(t.object, out); }
+    const scene::TransAnim* path(const std::string& name) const override { return dynamic_cast<const scene::TransAnim*>(v.find(name)); }
+};
+}  // namespace
+
+// The Beatles: Rock Band's menus stand inside one 3D backdrop
+// (ui/background/background.milo, a BackgroundDir). A screen names its
+// view (main.dta: (background_view main_1)); background.dta's setup_screen
+// then places each of the screen's other panels in that view ({$bg_dir
+// place_in_view $dir $view}: the view is a PanelDir of the backdrop, main_1
+// scaled 0.0234 at (0.5 -79.2 -6.5)) and gives them the backdrop's camera
+// [C data]. The camera at a view: the backdrop's CamShot leaving it
+// (main_1_to_main_2.shot) at its start, else one coming to it at its end
+// (its path main_1_to_main_2CAM.tnm stands the camera at (0.3 -129.2
+// -1.45), 50 units in front of main_1) [I: which shot frames a resting
+// view; the original's main menu matches it: the menu 0.64x the panel's own
+// size, centred 0.57 of the half height down (ref_07_main_menu)].
+// GD09_BGVIEW_LEGACY=1: each panel with its own camera, as before.
+bool UiManager::backgroundView(ScreenObj* s, gfx::Camera& cam, scene::Xfm& view) {
+    static const bool legacy = SDL_getenv("GD09_BGVIEW_LEGACY") != nullptr;
+    if (legacy || !s) return false;
+    const Value vn = s->getProp(interp_, "background_view");
+    if (!vn.isText() || vn.s.empty()) return false;
+    PanelObj* bg = panel("background_panel");
+    if (!bg || !bg->view || !bg->view->milo()) return false;
+    const gfx::UiView& bv = *bg->view;
+    if (!bv.worldXfm(vn.s, view)) return false;
+    const scene::CamShot* shot = nullptr;
+    float frame = 0;
+    const std::string out = vn.s + "_to_", in = "_to_" + vn.s + ".shot";
+    for (const auto& o : bv.milo()->root().objects) {
+        const auto* cs = dynamic_cast<const scene::CamShot*>(o.get());
+        if (!cs || !cs->decoded || cs->keyframes.empty()) continue;
+        if (o->name.rfind(out, 0) == 0) {
+            shot = cs, frame = 0;
+            break;
+        }
+        if (!shot && o->name.size() > in.size() && o->name.compare(o->name.size() - in.size(), in.size(), in) == 0) shot = cs, frame = cs->lengthFrames();
+    }
+    static std::unordered_set<std::string> logged;
+    if (!shot) {
+        if (logged.insert(vn.s).second) SDL_Log("ui: background view %s: no camera shot frames it", vn.s.c_str());
+        return false;
+    }
+    cam = CameraDirector::evaluate(UiShotScene(bv), *shot, frame);
+    if (SDL_getenv("GD09_UILOG") && logged.insert(vn.s).second) {
+        const gfx::Vec3 p = cam.position();
+        SDL_Log("ui: background view %s: %s frame %.0f, camera at %.2f %.2f %.2f fov %.3f; view at %.2f %.2f %.2f", vn.s.c_str(), shot->name.c_str(), double(frame), double(p.x),
+                double(p.y), double(p.z), double(cam.yFov), double(view.pos[0]), double(view.pos[1]), double(view.pos[2]));
+    }
+    return true;
+}
+
 void UiManager::drawPanels(ScreenObj* s, bool outgoing) {
     if (!s) return;
+    gfx::Camera bgCam;
+    scene::Xfm bgView;
+    bool bgOn = backgroundView(s, bgCam, bgView);
+    // A screen without a background_view (main.dta's popups: TRAINING,
+    // OPTIONS, EXTRAS) leaves the backdrop where the last one put it:
+    // background.dta setup_screen only acts on a screen that has one [C
+    // data]; its own panels keep their cameras.
+    bool placeOthers = bgOn;
+    if (bgOn) lastBgCam_ = bgCam, haveLastBgCam_ = true;
+    else if (haveLastBgCam_ && !SDL_getenv("GD09_BGVIEW_LEGACY")) bgOn = true, bgCam = lastBgCam_;
+    PanelObj* bgPanel = bgOn ? panel("background_panel") : nullptr;
+    // A panel placed in the view: the backdrop's camera seen from the
+    // panel's own space (the view's inverse, then the camera).
+    auto placed = [&](PanelObj* p) {
+        if (!bgOn || !p->view || p->view->hasCameraOverride() || p->name() == "meta" || p->name() == "helpbar") return false;
+        if (p == bgPanel) {
+            p->view->setCameraOverride(bgCam);
+        } else if (!placeOthers) {
+            return false;
+        } else {
+            gfx::Camera c = bgCam;
+            c.world = gfx::toMat4(bgView).inverseAffine() * bgCam.world;
+            p->view->setCameraOverride(c);
+        }
+        return true;
+    };
     // The screens below a pushed one draw first [I: GH2 draws the stack].
     if (s == current_)
         for (ScreenObj* below : stack_)
@@ -2208,7 +2298,9 @@ void UiManager::drawPanels(ScreenObj* s, bool outgoing) {
         // C37 (GAP-013): GD09_HITCHLOG=<ms> names the panels slow to draw.
         static const int hitchMs = SDL_getenv("GD09_HITCHLOG") ? std::atoi(SDL_getenv("GD09_HITCHLOG")) : 0;
         const uint64_t t0 = hitchMs > 0 ? SDL_GetTicksNS() : 0;
+        const bool isPlaced = placed(p);
         p->draw();
+        if (isPlaced) p->view->clearCameraOverride();
         if (hitchMs > 0 && SDL_GetTicksNS() - t0 > uint64_t(hitchMs) * 250'000ull)
             SDL_Log("hitch: panel %s draw %.1f ms", p->name().c_str(), double(SDL_GetTicksNS() - t0) / 1e6);
     }

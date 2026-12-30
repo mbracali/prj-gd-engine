@@ -5716,10 +5716,15 @@ void App::menuMusic(bool on) {
     // sfx/streams (all twelve are on the disc) [I: the fade-in is not applied].
     // C14: this was Rock Band 1's list (shellmusic_29fingers ...), none of
     // which is on Rock Band 2's disc, so the menus were silent.
-    static const char* const kLoops[] = {"shellmusic_aceofspades", "shellmusic_badreputation", "shellmusic_drainyou",
-                                         "shellmusic_everlong", "shellmusic_hellothere", "shellmusic_iwaswrong",
-                                         "shellmusic_kidsinamerica", "shellmusic_shootingstar", "shellmusic_getclean",
-                                         "shellmusic_neighborhood", "shellmusic_nightlies", "shellmusic_shoulder"};
+    // The Beatles: Rock Band's config/synth.dta (metamusic (music
+    // (shellmusic_variation1) .. (shellmusic_variation13))) [C data]: the
+    // Rock Band 2 names are not on its disc (the menus were silent).
+    // (storymusic's shellmusic_chapterN is the story's, not played yet.)
+    static const char* const kLoops[] = {"shellmusic_variation1", "shellmusic_variation2", "shellmusic_variation3",
+                                         "shellmusic_variation4", "shellmusic_variation5", "shellmusic_variation6",
+                                         "shellmusic_variation7", "shellmusic_variation8", "shellmusic_variation9",
+                                         "shellmusic_variation10", "shellmusic_variation11", "shellmusic_variation12",
+                                         "shellmusic_variation13"};
     const std::string name = kLoops[SDL_GetTicks() % (sizeof kLoops / sizeof kLoops[0])];
     musicLoader_.request(*data_, {"menu:" + name, "sfx/streams/" + name + ".mogg", 0, 0, 0});
     musicPending_ = Music::Menu;

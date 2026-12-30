@@ -520,6 +520,15 @@ public:
     // [C data: the one record on the disc; field names I].
     bool hasWorldMap = false;
     std::string worldMapPostProc;
+    // The Beatles: Rock Band's UILabelDir rev 3 (a label type's resource
+    // milo, ui/resource/*.milo; card C2) [C data: the 63 disc records end
+    // so]: RndDir's chain, then the template Text, the highlight Font (the
+    // focused label's), the focus and pulse PropAnims and six UIColor names
+    // [I: default, then per state normal, focused, disabled, selecting,
+    // selected; ui/gen/colors_default.milo holds them].
+    bool hasLabelDir = false;
+    std::string labelText, labelHighlightFont, labelFocusAnim, labelPulseAnim;
+    std::array<std::string, 6> labelColors;
 };
 
 // TrackWidget v4 (Load @ 0x82367260; names from SyncProperty @ 0x82366a58):

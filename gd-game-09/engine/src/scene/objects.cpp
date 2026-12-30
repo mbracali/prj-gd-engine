@@ -514,8 +514,13 @@ void readEnviron(In& in, Environ& e) {
 // the light-kind switches test +0xD8, 0x821A8900 uses +0xD0 as the range;
 // every RB light's second field is 0..4 [C data]), the preset flags, the
 // cone, the texture, the colour owner.
+// The Beatles: Rock Band's rev 13 (every light of its ui milos: main_popup_bg's
+// Light.lit .. text01.lit) is rev 12 plus a 12-float transform at the end
+// (identity in every record seen; its use Q) [C data: the records end at
+// their end markers so]. Before, rev 13 lights stayed undecoded (range 0 at
+// the origin) and the popups' lit meshes drew black.
 void readLight(In& in, Light& l) {
-    expectVersion(l.version, 12, "Light");
+    if (l.version != 13) expectVersion(l.version, 12, "Light");
     l.header = readObjectHeader(in);
     readTrans(in, l.trans);
     in.fs(l.color);
@@ -530,6 +535,10 @@ void readLight(In& in, Light& l) {
     l.displacement = in.f();
     l.texture = in.str();
     l.colorOwner = in.str();
+    if (l.version >= 13) {
+        scene::Xfm unused;
+        in.xfm(unused);
+    }
 }
 
 void readTransObj(In& in, TransObj& t) {
@@ -1177,7 +1186,7 @@ bool isHudDirClass(const std::string& cls) {
 
 bool isDirClass(const std::string& cls) {
     return cls == "ObjectDir" || cls == "RndDir" || cls == "PanelDir" || cls == "GHTrackDir" || cls == "TrackDir" || cls == "GemTrackDir" || cls == "WorldDir" ||
-           cls == "WorldInstance" || cls == "WorldMapDir" || cls == "BackgroundDir" || isHudDirClass(cls);
+           cls == "WorldInstance" || cls == "WorldMapDir" || cls == "BackgroundDir" || cls == "UILabelDir" || isHudDirClass(cls);
 }
 
 std::unique_ptr<DirObj> decodeDir(const std::string& cls, const std::string& name, const Bytes& stream, size_t start,
@@ -1252,10 +1261,12 @@ std::unique_ptr<DirObj> decodeDir(const std::string& cls, const std::string& nam
     if (isHudDirClass(cls)) hudPre(in, *d, own);
     if (cls == "WorldMapDir") expectVersion(d->version, 2, "WorldMapDir");  // then PanelDir's chain [C data]
     // The Beatles: Rock Band's BackgroundDir (ui/background/gen/background.milo,
-    // the menus' 3D backdrop): rev 2, then PanelDir's chain [C data]; its own
-    // fields after PanelDir's are not read yet (skipped to the end marker,
-    // a TEMPORARY reading [I]).
+    // the menus' 3D backdrop): rev 2, then PanelDir's chain, then one u8 of
+    // its own (1) [C data: the disc's one record; meaning Q]. Its camera is
+    // PanelDir's cam (background.cam), its views its PanelDir objects
+    // (main_1, matchmaking, song_select ...: ui/ui_manager.cpp backgroundView).
     if (cls == "BackgroundDir") expectVersion(d->version, 2, "BackgroundDir");
+    if (cls == "UILabelDir") expectVersion(d->version, 3, "UILabelDir");  // then RndDir's chain [C data]
     if (cls == "GHTrackDir" || cls == "TrackDir" || cls == "GemTrackDir" || cls == "PanelDir" || cls == "WorldDir" || cls == "WorldMapDir" ||
         cls == "BackgroundDir") {
         const uint32_t pv = cls == "PanelDir" ? d->version : in.u32();
@@ -1280,10 +1291,7 @@ std::unique_ptr<DirObj> decodeDir(const std::string& cls, const std::string& nam
     else if (cls == "PanelDir") panelDirPost(in, *d);
     else if (cls == "BackgroundDir") {
         panelDirPost(in, *d);
-        static const uint8_t kEnd[4] = {0xAD, 0xDE, 0xAD, 0xDE};
-        const auto it = std::search(stream.begin() + std::ptrdiff_t(in.pos()), stream.end(), kEnd, kEnd + 4);
-        if (it == stream.end()) bad("BackgroundDir: no end marker");
-        in.seek(size_t(it - stream.begin()));
+        in.u8();  // [Q]
     }
     else if (cls == "WorldDir") worldDirPost(in, *d);
     else if (cls == "WorldMapDir") {
@@ -1296,6 +1304,15 @@ std::unique_ptr<DirObj> decodeDir(const std::string& cls, const std::string& nam
             in.u32();
         }
         d->hasWorldMap = true;
+    }
+    else if (cls == "UILabelDir") {
+        rndDirPost(in, *d);
+        d->labelText = in.str();
+        d->labelHighlightFont = in.str();
+        d->labelFocusAnim = in.str();
+        d->labelPulseAnim = in.str();
+        for (std::string& c : d->labelColors) c = in.str();
+        d->hasLabelDir = true;
     }
     else if (cls == "RndDir" || cls == "WorldInstance" || isHudDirClass(cls)) rndDirPost(in, *d);
     else objectDirPost(in, *d);

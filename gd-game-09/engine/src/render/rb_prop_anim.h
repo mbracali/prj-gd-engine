@@ -32,6 +32,13 @@
 //     4 quat    f32 x y z w, f32 frame
 //     5 vector3 f32 x y z, f32 frame
 //   No bytes after the last key.
+//
+// Rev 11 (The Beatles: Rock Band, card C2) [C data: 2465 of the 2467
+// PropAnims in the disc's ui/ milos read to their exact end]: rev 9's
+// layout, with two more fields per set after the interpolation: a symbol
+// (empty on the disc [I: an interpolation handler]) and a u32 (1 on quat
+// sets, 2 or 3 on vector3 sets: scale / position, 4 on some object sets,
+// else 0 [I: a transform part / exception id]).
 namespace rbprop {
 
 struct Key {
@@ -44,6 +51,7 @@ struct KeySet {
     std::string target, prop, sub;
     std::vector<Key> keys;
     int interp = -1;  // rev 9's interpolation (0 step [I], 1 linear [I]); -1 rev 5
+    int part = 0;     // rev 11's per-set u32 (2 scale, 3 position on vector3 sets [I])
 };
 
 // False when the record is not read to the end of its sets (an unknown rev
@@ -114,7 +122,7 @@ inline bool parse(const Bytes& r, std::vector<KeySet>& out, float* endFrame = nu
     };
     uint32_t rev, v, sets;
     std::string s;
-    if (!u32(rev) || (rev != 5 && rev != 9) || !u32(v) || !str(s)) return false;
+    if (!u32(rev) || (rev != 5 && rev != 9 && rev != 11) || !u32(v) || !str(s)) return false;
     if (rev == 5) {
         if (!u32(v)) return false;
         ++p;
@@ -130,9 +138,16 @@ inline bool parse(const Bytes& r, std::vector<KeySet>& out, float* endFrame = nu
     for (uint32_t i = 0; i < sets; ++i) {
         KeySet k;
         uint32_t type, count;
-        if (rev == 9) {
+        if (rev == 9 || rev == 11) {
             uint32_t interp;
-            if (!u32(type) || !u32(v) || type > 5 || !str(k.target) || !path(k) || !u32(interp) || !u32(count)) return false;
+            if (!u32(type) || !u32(v) || type > 5 || !str(k.target) || !path(k) || !u32(interp)) return false;
+            if (rev == 11) {
+                std::string handler;
+                uint32_t part;
+                if (!str(handler) || !u32(part)) return false;
+                k.part = int(part);
+            }
+            if (!u32(count)) return false;
             k.type = int(type);
             k.interp = int(interp);
             if (!keys(k, count)) return false;

@@ -117,6 +117,7 @@ public:
     // Selection in progress (select_frames): the component and when it ends.
     std::string selecting;
     double selectEndMs = 0;
+    int selectPlayer = 0;  // the player whose button selected (the Beatles' SELECT_MSG $user)
     // C27: a BandButton selected at once keeps its selecting look until
     // then (the title's PRESS START: yellow through the logo's fade).
     std::string selectLook;

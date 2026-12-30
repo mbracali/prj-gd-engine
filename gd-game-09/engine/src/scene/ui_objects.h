@@ -177,6 +177,16 @@ public:
 // file / main_trans come from the type.
 class UIProxy : public UIComponent {};
 
+// The Beatles: Rock Band's UIColor rev 0 (card C2) [C data: all 784 disc
+// records are 33 bytes: rev, the object header, then r g b a]: a named
+// colour the labels' resource directories (UILabelDir) and labels point at;
+// ui/gen/colors_default.milo holds default / normal / focused / disabled /
+// selecting / selected.color.
+class UIColor : public Object {
+public:
+    std::array<float, 4> color{1, 1, 1, 1};
+};
+
 // RndScreenMask v2 Load @ 0x8221A970 (SyncProperty @ 0x8221AA28): a quad over
 // the screen (or the camera's screen rect) drawn with `mat` and `color`.
 class ScreenMask : public Object {

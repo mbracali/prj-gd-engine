@@ -673,6 +673,21 @@ void installRbNatives(UiManager& ui, Interp& in, std::vector<std::unique_ptr<Scr
     // matchmaking.dta poll {botb_challenge_loader check_load}): online
     // only, nothing to load on PC [I].
     add(std::make_unique<RbHost>(ui, "botb_challenge_loader"))->quiet({"check_load", "load", "unload"});
+    // The Beatles: Rock Band's ui_event_mgr (main.dta, splash.dta: transition
+    // and dialog events) and story (the story mode's state) [C data: the
+    // messages]: no events and no story yet, so the menus act at once; the
+    // rest stay logged STUBs.
+    if (!in.findObject("ui_event_mgr")) {
+        RbHost* ev = add(std::make_unique<RbHost>(ui, "ui_event_mgr"));
+        ev->quiet({"has_active_transition_event", "has_active_dialog_event", "is_transition_event_started", "current_event"});
+        ev->stub({"trigger_event", "dismiss_event"});
+    }
+    if (!in.findObject("story")) {
+        RbHost* st = add(std::make_unique<RbHost>(ui, "story"));
+        st->quiet({"has_performer", "should_return_to_challenges", "should_skip_to_song_select", "should_play_credits",
+                   "should_play_chapter_video", "has_hints_to_show", "story_haspostsong_screen", "clear_performer"});
+        st->stub({"performer", "progress", "mode", "chapter", "set_progress", "set_remote_performer", "mark_hint_seen"});
+    }
     RbHost* platform = add(std::make_unique<RbHost>(ui, "platform_mgr"));
     // Signed in: every local player has the port's profile (rb_profile.json,
     // ui/rb_meta.cpp), never a guest; the Xbox save screens stay skipped

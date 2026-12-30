@@ -337,6 +337,11 @@ private:
     void exitPanel(PanelObj* p);
     void loadPanel(PanelObj* p);
     void drawPanels(ScreenObj* s, bool outgoing);
+    // The Beatles' BackgroundDir views (card C2): the screen's
+    // (background_view <name>) camera and the view's world transform.
+    bool backgroundView(ScreenObj* s, gfx::Camera& cam, scene::Xfm& view);
+    gfx::Camera lastBgCam_;      // the backdrop's camera from the last screen with a background_view
+    bool haveLastBgCam_ = false;
     void drawSplash();
     void drawMasks(const gfx::UiView& v);
 

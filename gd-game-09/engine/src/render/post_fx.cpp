@@ -91,6 +91,7 @@ void main() {
 uniform sampler2D sSrc;
 vec3 bright(vec2 uv) {
     vec3 c = texture(sSrc, uv).rgb * (uSource.w > 0.0 ? uSource.w : 4.0);
+    if (uThresholds.w < -50.0) return min(c, vec3(1.0)) * uThresholds.rgb;  // rev 30's tinted bloom (bloomTint)
     float m = clamp(dot(uThresholds.rgb, c) + uThresholds.w, 0.0, 1.0);
     return min(c, vec3(1.0)) * m;
 }
@@ -340,6 +341,19 @@ PostProcState postProcState(const scene::PostProc& pp, const std::function<Textu
     s.trailThreshold = pp.trailThreshold, s.trailDuration = pp.trailDuration;
     s.hallRate = pp.hallRate, s.hallMix = pp.hallMix, s.hallSolid = pp.hallSolid;
     s.hallColor = {pp.hallColor[0], pp.hallColor[1], pp.hallColor[2]};
+    // The Beatles' rev 30 (scene/world_objects.cpp readPostProc30): its
+    // bloom tinted, at a blur size of ours (10) and twice the record's
+    // intensity [I: fitted on the main menu against ref_07_main_menu: the
+    // region means' mean difference 26.8 without the bloom, 13.9 at x1,
+    // 5.2 at x2, 11.2 at x3; the record's size field is not identified].
+    // GD09_BLOOM30_SIZE=<n> / GD09_BLOOM30_GAIN=<x> try others.
+    if (pp.version == 30) {
+        static const float size30 = SDL_getenv("GD09_BLOOM30_SIZE") ? float(SDL_atof(SDL_getenv("GD09_BLOOM30_SIZE"))) : 10.0f;
+        static const float gain30 = SDL_getenv("GD09_BLOOM30_GAIN") ? float(SDL_atof(SDL_getenv("GD09_BLOOM30_GAIN"))) : 2.0f;
+        s.bloomTint = true;
+        s.bloomSize = size30;
+        s.bloomIntensity *= gain30;
+    }
     return s;
 }
 
@@ -719,7 +733,10 @@ void PostFx::end() {
         // GD09_UI_BLOOM_MASK=panel: every panel pixel blooms (C29's rule);
         // =colour: the world's rule.
         static const std::string maskRule = SDL_getenv("GD09_UI_BLOOM_MASK") ? SDL_getenv("GD09_UI_BLOOM_MASK") : "";
-        if (ui_ && maskRule == "panel") {
+        if (state_.bloomTint) {
+            for (int i = 0; i < 3; ++i) b.thresholds[i] = state_.bloomColor[size_t(i)];
+            b.thresholds[3] = -100;  // the bright pass's tint marker
+        } else if (ui_ && maskRule == "panel") {
             b.thresholds[0] = b.thresholds[1] = b.thresholds[2] = 0, b.thresholds[3] = 1;
         } else if (ui_ && maskRule != "colour") {
             for (int i = 0; i < 3; ++i) b.thresholds[i] = 4 * state_.bloomColor[size_t(i)] * k;

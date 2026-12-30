@@ -1340,7 +1340,14 @@ const std::vector<std::string>& knownClasses() {
         "NetworkBusyPanel", "ContentLoadingPanel", "PassiveMessagesPanel", "MainPanel", "SessionFindingPanel",
         "SongSyncPanel", "HeldButtonPanel", "TourChallengeTierPanel", "TourChallengePanel", "TourChallengeDetailsPanel",
         "TexLoadPanel", "BandSelectPanel", "TourChallengeCompletePanel", "BotbPanel", "BotbNewsFeedPanel",
-        "CalibrationPanel", "StoreUnloadPanel", "StoreUIPanel", "StoreMainPanel", "StoreHeldButtonPanel", "JukeboxPanel"};
+        "CalibrationPanel", "StoreUnloadPanel", "StoreUIPanel", "StoreMainPanel", "StoreHeldButtonPanel", "JukeboxPanel",
+        // The Beatles: Rock Band's classes (ui/**/*.dta {new ...}) [C data]: plain
+        // panels until they have classes of their own, so their screens open
+        // (QUICKPLAY's matchmaking_screen is a MicInputPanel's).
+        "MicInputPanel", "SongSelectPanel", "AccomplishmentPanel", "CalibrationWelcomePanel", "DrumTrainerLoopPanel",
+        "FreestylePanel", "RetryAudioPanel", "StoryChapterChallengeSelectPanel", "StoryChapterListPanel",
+        "StoryChapterSetCompletePanel", "StoryChapterSongSelectPanel", "StoryMediaPanel", "StoryMemorabiliaPanel",
+        "StoryMusicPanel", "StoryPrizePanel", "SyncGameStartPanel", "VoiceoverPanel"};
     return k;
 }
 

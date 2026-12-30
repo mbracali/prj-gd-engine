@@ -117,6 +117,10 @@ struct Place {
 
 }  // namespace
 
+// printf-style formatting for natives (UILabel set_token_fmt).
+std::string formatValues(const std::string& fmt, const std::vector<Value>& args) { return format(fmt, args); }
+
+
 void Interp::installCoreBuiltins() {
     auto arg = [](Interp& in, const DataNode& c, size_t k) { return in.evalArg(c, k); };
 

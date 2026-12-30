@@ -140,6 +140,15 @@ public:
         // Rock Band's PlayerConfig messages (ui/*.dta): RB's track types are
         // kTrackDrum 0, kTrackBass 1, kTrackGuitar 2, kTrackVocals 3 [C data: macros.dta].
         if (msg == "player_num") return r = Value::integer(i_), true;
+        // The Beatles' users ($user is_local, ui.dta SELECT_MSG's menu sound):
+        // the port's players are local [I].
+        if (msg == "is_local") return r = Value::integer(1), true;
+        // global.dta play_instr_sfx_impl: {$user connected_controller_sym}
+        // (button_select_<sym>), as get_controller_sym of the connected type.
+        if (msg == "connected_controller_sym") {
+            const int t = ui_.host().controllerType(p.padnum >= 0 ? p.padnum : i_);
+            return r = Value::symbol(t == 0 ? "drum" : t == 2 ? "vocals" : "guitar"), true;
+        }
         // RB's PlayerConfig player: the player's Player object (endgame.dta
         // {{$pcfg player} notes_hit_fraction}, longest_streak, score).
         if (msg == "player") {

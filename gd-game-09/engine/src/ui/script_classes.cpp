@@ -27,6 +27,8 @@
 #include "scene/objects.h"
 #include "scene/world_objects.h"
 
+std::string formatValues(const std::string& fmt, const std::vector<Value>& args);  // script/script_builtins.cpp
+
 namespace ui {
 
 namespace {
@@ -391,6 +393,21 @@ bool ComponentObj::handleNative(Interp& in, const std::string& msg, std::vector<
         return true;
     }
     if (msg == "set_localized_text" || msg == "set_localized") return setText(argStr(0)), true;
+    // UILabel set_token_fmt (store_signin.dta msg.lbl, drum_trainer_base.dta
+    // score.lbl): a token's localized format with its arguments, given as
+    // one array or as the message's arguments [C data: both forms].
+    if (msg == "set_token_fmt") {
+        std::vector<Value> a = args;
+        if (a.size() == 1 && a[0].type == Value::Type::Array && a[0].array) a = *a[0].array;
+        if (a.empty()) return setText(std::string()), true;
+        const std::string tok = a[0].str();
+        const std::string* loc = ui.locale().find(tok);
+        std::vector<Value> rest(a.begin() + 1, a.end());
+        for (Value& x : rest)
+            if (x.isText())
+                if (const std::string* l = ui.locale().find(x.str())) x = Value::string(*l);
+        return setText(formatValues(loc ? *loc : tok, rest)), true;
+    }
     if (msg == "get_text") return r = Value::string(isTextEntry() ? entered : v ? v->text(key) : std::string()), true;
     if (msg == "set_wrap_width") {
         if (v) v->setWrapWidth(key, argNum(0));
@@ -673,6 +690,10 @@ void ComponentObj::setProp(Interp& in, const std::string& key, const Value& v) {
     if (key == "text_token") {
         const std::string s = v.str();
         setText(s.empty() ? std::string() : panel->ui.localize(s));
+        // The Beatles' main.dta sets each button's token (setup_buttons) and
+        // reads it back on select ({$component get text_token}, find_button):
+        // kept as the component's property (getProp then returns it) [C data].
+        ScriptObject::setProp(in, key, v);
         return;
     }
     // {<mat> set diffuse_tex <tex>} (tutorial_31 / _33: t1_guitar_1.mat,
@@ -1165,6 +1186,7 @@ void PanelObj::selectStart(ComponentObj* c, int button, int player) {
     // now, component_select after select_frames (30 frames, ui_objects.dta).
     selecting = c->key;
     selectEndMs = ui.nowMs() + kSelectMs;
+    selectPlayer = player;
     if (view) view->setSelectProgress(selecting, 0);
     applyStates();
     ui.route("component_select_start", {Value::obj(c), Value::integer(button), Value::integer(player)});
@@ -1204,7 +1226,15 @@ void PanelObj::pollSelect() {
     const std::string name = selecting;
     selecting.clear();
     applyStates();
-    if (up && ui.current() && ui.current()->hasPanel(this)) ui.route("component_select", {Value::obj(componentByKey(name))});
+    // The Beatles: Rock Band's SELECT_MSG is (component_select ($component
+    // $user)) (system/run/config/macros.dta) [C data]: ui.dta's menu sound,
+    // main.dta's can_exit / try_submenu / on_select take the user (the
+    // player's config, which answers as a user). Without it main.dta's
+    // handlers stopped on $user and the main menu's items opened nothing.
+    if (up && ui.current() && ui.current()->hasPanel(this)) {
+        const Value user = ui.interp().send("game", "get_player_config", {Value::integer(std::clamp(selectPlayer, 0, 3))}, false);
+        ui.route("component_select", {Value::obj(componentByKey(name)), user.type == Value::Type::Object ? user : Value::integer(0)});
+    }
     // RB2 (macros.dta SELECT_DONE_MSG: component_select_done) [C data]: its
     // scripts act on some selections once the selecting is done (pause.dta
     // confirm_quit_screen: RESTART's yes). The port sends it right after
