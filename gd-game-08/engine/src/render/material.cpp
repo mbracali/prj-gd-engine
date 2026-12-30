@@ -14,7 +14,7 @@ uint32_t standardKey(const Material& m, const LightEnv* env, const DrawContext& 
     using namespace stdkey;
     uint32_t k = 0;
     if (m.diffuseTex) k |= DiffuseMap;
-    if (m.twoColorMask && ctx.lit && !ctx.shadowBuffer) k |= TwoColor;
+    if ((m.twoColorMask || (m.twoColorAlpha && m.diffuseTex)) && ctx.lit && !ctx.shadowBuffer) k |= TwoColor;
     if (m.prelit || ctx.particles) k |= Prelit;
     // RB's NgMat select (0x827D4750) [C]: gAmbient (c1) is the environ's
     // ambient for a use_environ material, else white; the particle vertex
@@ -184,8 +184,10 @@ void MaterialRenderer::draw(const GpuMesh& mesh, const Mat4* bones, const Materi
     put4(mb.diffuse, m.color[0], m.color[1], m.color[2], m.alpha);
     if (key & stdkey::TwoColor) {
         put4(mb.diffuse, 1, 1, 1, m.alpha);
-        put4(mb.color1, m.color[0], m.color[1], m.color[2], 1);
-        put4(mb.color2, m.color2[0], m.color2[1], m.color2[2], 1);
+        // w: the mask's source: color1.w 1 the mask texture's red, 0 the
+        // diffuse alpha (r70 rule 1); color2.w 1 a composite's alpha (1).
+        put4(mb.color1, m.color[0], m.color[1], m.color[2], m.twoColorMask ? 1.0f : 0.0f);
+        put4(mb.color2, m.color2[0], m.color2[1], m.color2[2], m.opaqueDiffuse ? 1.0f : 0.0f);
     }
     // GD08-131: the specular map is tinted by the specular colour in the
     // shader; GD08_SPECMAP_LEGACY=1 sends white with a map (the map alone).

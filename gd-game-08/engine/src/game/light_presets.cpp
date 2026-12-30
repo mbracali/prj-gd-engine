@@ -550,6 +550,14 @@ void LightPresets::apply(const scene::LightPreset& p, int a, int b, float t, flo
             st.hasColor = st.hasRange = true;
             lerpArr(st.color, c, weight);
             st.range = lerp(st.range, lerp(ea.range, eb.range, t), weight);
+            if (static const char* ll = SDL_getenv("GD08_PRESETLIGHTLOG"); ll && l->name.find(ll) != std::string::npos) {
+                static std::string last;
+                char b[256];
+                SDL_snprintf(b, sizeof b, "preset %s light %s: a %.3f %.3f %.3f b %.3f %.3f %.3f hue %d -> %.3f %.3f %.3f (w %.2f)", p.name.c_str(), l->name.c_str(), double(ea.color[0]),
+                             double(ea.color[1]), double(ea.color[2]), double(eb.color[0]), double(eb.color[1]), double(eb.color[2]), hue ? 1 : 0, double(st.color[0]),
+                             double(st.color[1]), double(st.color[2]), double(weight));
+                if (last != b) last = b, SDL_Log("%s", b);
+            }
         }
         if (l->animatePositionFromPreset) {
             scene::Xfm x = pose.local(l);

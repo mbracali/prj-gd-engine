@@ -329,6 +329,8 @@ bool CharSkin::apply(const scene::Mat& mat, Material& gm) const {
     if (it == targets_.end() || it->second.texUid != t->uid || it->second.serial == ~0u) return false;
     gm.diffuseTex = cache_.device().targetTexture(it->second.id);
     gm.unfilled = false;
+    static const bool opaqueLegacy = SDL_getenv("GD08_COMPOSITEALPHA_LEGACY") != nullptr;
+    gm.opaqueDiffuse = !opaqueLegacy;  // r70 rule 3: GD08_COMPOSITEALPHA_LEGACY=1 reads the composite's alpha
     gm.texXfm = flipV() * gm.texXfm;
     return true;
 }

@@ -748,6 +748,11 @@ Material SceneCache::material(const scene::Mat& mat, const ScenePose* pose) {
     if (mat.twoColor && !mat.twoColorMask.empty()) {
         g.twoColorMask = texture(&mat, mat.twoColorMask);
         for (int k = 0; k < 3; ++k) g.color2[k] = mat.color2[size_t(k)];
+    } else if (static const bool tcLegacy = SDL_getenv("GD08_TWOCOLORALPHA_LEGACY") != nullptr; mat.twoColor && !tcLegacy) {
+        // r70 rule 1: no mask file: mix(colour, colour2, diffuse alpha).
+        // GD08_TWOCOLORALPHA_LEGACY=1: colour alone, as before.
+        g.twoColorAlpha = true;
+        for (int k = 0; k < 3; ++k) g.color2[k] = mat.color2[size_t(k)];
     }
     // The environment map: a CubeTex.
     if (!mat.environMap.empty() && mat.dir) g.environMap = cubeTexture(mat.dir->resolve<scene::CubeTex>(mat.environMap));

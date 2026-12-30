@@ -65,6 +65,12 @@ struct Material {
     // mix(color, color2, mask) instead of color [I: the mask's red channel].
     TextureId twoColorMask;
     float color2[3] = {1, 1, 1};
+    // r70 rule 1: two_color on with an empty two_color_mask: the mask is the
+    // diffuse texture's alpha (hair, eyebrows, eyes, legs_skin, head_naked).
+    bool twoColorAlpha = false;
+    // r70 rule 3: the diffuse is a runtime skin composite (DXT1 on the
+    // console, alpha 1): a two-colour mask read from its alpha is 1.
+    bool opaqueDiffuse = false;
 };
 
 struct Light {

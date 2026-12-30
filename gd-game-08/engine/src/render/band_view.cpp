@@ -2,9 +2,13 @@
 // Guitar Dream Engine, https://github.com/mbracali/prj-gd-engine. See LICENSE and LICENSE-ADDITIONAL-TERMS.md.
 #include "render/band_view.h"
 
+#include <SDL3/SDL.h>
+
 #include <algorithm>
 #include <cmath>
 #include <functional>
+#include <map>
+#include <string>
 #include <set>
 
 #include "char/character.h"
@@ -353,6 +357,29 @@ void BandView::drawMesh(gfx::MaterialRenderer& mr, chr::Character& c, const scen
         gfx::Material gm = cache_.material(*mat, matPose ? matPose : pose);
         skin_->apply(*mat, gm);
         if (forceAlphaWrite) gm.alphaWrite = true;
+        // r70 rule 3 development aid: GD08_DRAWLOG=<mesh substring> also logs
+        // the band's meshes (CPU-skinned too) whenever what they send changes.
+        if (static const char* drawLog = SDL_getenv("GD08_DRAWLOG"); drawLog && m.name.find(drawLog) != std::string::npos) {
+            static std::map<std::string, std::string> last;
+            const gfx::LightEnv& le = mr.lightEnv();
+            char buf[640];
+            SDL_snprintf(buf, sizeof buf,
+                         "mat %s pass %d diff %u norm %u spec %u cdiff %u env %u mask %u col %.3f %.3f %.3f two %d/%d c2 %.3f %.3f %.3f opaque %d specrgb %.2f %.2f %.2f pow %.1f "
+                         "blend %d ppl %d bones %d cpu %d | amb %.3f %.3f %.3f dir %d n %d proj %d spot %u %u %u",
+                         mat->name.c_str(), pass, gm.diffuseTex.id, gm.normalMap.id, gm.specularMap.id, gm.customDiffuseMap.id, gm.environMap.id, gm.twoColorMask.id,
+                         double(gm.color[0]), double(gm.color[1]), double(gm.color[2]), int(mat->twoColor), int(gm.twoColorAlpha), double(gm.color2[0]), double(gm.color2[1]),
+                         double(gm.color2[2]), int(gm.opaqueDiffuse), double(gm.specularRgb[0]), double(gm.specularRgb[1]), double(gm.specularRgb[2]), double(gm.specularPower),
+                         int(gm.blend), int(gm.perPixelLit), ctx.bones, int(boneCount == 1 && geom && !geom->bones.empty()), double(le.envAmbient.x), double(le.envAmbient.y),
+                         double(le.envAmbient.z), int(le.directional), le.lightCount, le.projectedCount, le.spot[0].id, le.spot[1].id, le.spot[2].id);
+            std::string s = buf;
+            for (int i = 0; i < std::min(le.lightCount, 7); ++i) {
+                SDL_snprintf(buf, sizeof buf, " L%d %.2f %.2f %.2f c %.3f %.3f %.3f", i, double(le.lights[i].vec.x), double(le.lights[i].vec.y), double(le.lights[i].vec.z),
+                             double(le.lights[i].color.x), double(le.lights[i].color.y), double(le.lights[i].color.z));
+                s += buf;
+            }
+            std::string& l = last[c.name() + "/" + m.name + "#" + std::to_string(pass)];
+            if (l != s) l = s, SDL_Log("drawlog band %s/%s: %s", c.name().c_str(), m.name.c_str(), s.c_str());
+        }
         mr.draw(g, bones, gm, ctx);
         if (mat->nextPass.empty() || !mat->dir) break;
         const scene::Mat* next = mat->dir->resolve<scene::Mat>(mat->nextPass);

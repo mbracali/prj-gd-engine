@@ -111,9 +111,12 @@ uniform sampler2D sCustomDiffuse;
 uniform sampler2D sSceneDepth;
 uniform sampler2D sTwoColorMask;
 
-vec3 gdLambert(vec3 n, vec3 l) {
+vec3 gdLambert(vec3 n, vec3 l, int i) {
 #if GD_CUSTOM_DIFFUSE && defined(GD_FRAGMENT)
-    return texture(sCustomDiffuse, vec2(0.5 * dot(n, l) + 0.5, 0.5)).rgb;
+    // The skin ramp (skinshader.tex) by 0.5 N.L + 0.5; GD08_RAMP_PLAIN=<bits>
+    // (development aid, r70 rule 4 [OPEN]) indexes those lights by N.L.
+    float x = dot(n, l);
+    return texture(sCustomDiffuse, vec2(((GD_RAMP_PLAIN >> i) & 1) != 0 ? clamp(x, 0.0, 1.0) : 0.5 * x + 0.5, 0.5)).rgb;
 #else
     return vec3(clamp(dot(n, l), 0.0, 1.0));
 #endif
@@ -142,9 +145,9 @@ void gdRegularLights(vec3 pos, vec3 n, vec3 v, vec4 specFactor, vec4 shadowPos, 
 #if GD_DIR_LIGHTS
     for (int i = 0; i < GD_STAGE_REGULAR; ++i) {
         vec3 l = uLightVec[i].xyz;
-        diff += uLightColor[i].rgb * gdLambert(n, l);
+        if (((GD_DBG_DIFFMASK >> i) & 1) != 0) diff += uLightColor[i].rgb * gdLambert(n, l, i);
 #if GD_SPEC_LIGHTS
-        if (i < GD_SPEC_DIR) spec += uLightColor[i].rgb * gdPhong(n, l, v, specFactor.a);
+        if (i < GD_SPEC_DIR && ((GD_DBG_SPECMASK >> i) & 1) != 0) spec += uLightColor[i].rgb * gdPhong(n, l, v, specFactor.a);
 #endif
 #if GD_SHADOW && defined(GD_FRAGMENT)
         if (i == 0) {
@@ -179,7 +182,7 @@ void gdRegularLights(vec3 pos, vec3 n, vec3 v, vec4 specFactor, vec4 shadowPos, 
 #endif
         }
 #endif
-        sum += uLightColor[i].rgb * (gdLambert(n, l).x * falloff);
+        sum += uLightColor[i].rgb * (gdLambert(n, l, i).x * falloff);
     }
     diff += sum;
 #endif
@@ -421,7 +424,10 @@ void main() {
 #if GD_TWO_COLOR
     // RB2's two-colour material (GAP-026): the material colour (uDiffuse is
     // white) chosen per pixel by the mask [I].
-    lit.rgb *= mix(uColor1.rgb, uColor2.rgb, texture(sTwoColorMask, uv).r);
+    // r70 rule 1: without a mask file the diffuse alpha is the mask; a skin
+    // composite's alpha is 1 (r70 rule 3).
+    float tcMask = uColor1.w > 0.5 ? texture(sTwoColorMask, uv).r : (uColor2.w > 0.5 ? 1.0 : texture(sDiffuse, uv).a);
+    lit.rgb *= mix(uColor1.rgb, uColor2.rgb, tcMask);
 #endif
 #if GD_COLOR_ADJUST
     // RB2's Environ colour adjust on the light sum, before the diffuse map
@@ -536,6 +542,20 @@ ProgramDesc StandardShaders::describe(uint32_t key) {
     // ((x + 512) / 1024, (y + 1024) / 2048, z / 512), =2 the lit sum / 4.
     static const int dbgPos = SDL_getenv("GD08_DBG_POS") ? std::atoi(SDL_getenv("GD08_DBG_POS")) : 0;
     def("GD_DBG_POS", dbgPos);
+    // Development aids (r70 rule 4): GD08_DBG_DIFFMASK / GD08_DBG_SPECMASK=<bits>
+    // keep only those regular lights' diffuse / specular terms (light i is bit i).
+    static const int diffMask = SDL_getenv("GD08_DBG_DIFFMASK") ? std::atoi(SDL_getenv("GD08_DBG_DIFFMASK")) : 127;
+    static const int specMask = SDL_getenv("GD08_DBG_SPECMASK") ? std::atoi(SDL_getenv("GD08_DBG_SPECMASK")) : 127;
+    // r70 rule 4: the band environ's third directional light (key, fill,
+    // rim: char_rim.lit) indexes the skin ramp by plain N.L, so the rim stays
+    // a rim (by 0.5 N.L + 0.5 its 0.94 x colour, 3.0 in coop_Stomp, wrapped
+    // round the jaw and neck: 34 % of the vocalist close-up's jaw clipped
+    // with post off, 2.6 % by N.L). GD08_RAMPRIM_LEGACY=1: all by 0.5 N.L + 0.5.
+    static const bool rampRimLegacy = SDL_getenv("GD08_RAMPRIM_LEGACY") != nullptr;
+    static const int rampPlain = SDL_getenv("GD08_RAMP_PLAIN") ? std::atoi(SDL_getenv("GD08_RAMP_PLAIN")) : rampRimLegacy ? 0 : 4;
+    def("GD_DBG_DIFFMASK", diffMask);
+    def("GD_DBG_SPECMASK", specMask);
+    def("GD_RAMP_PLAIN", rampPlain);
     // Development aid: GD08_SHADER_FAIL=<hex bits> breaks every variant
     // that has all those bits, to watch the fallback at work.
     if (const char* fail = SDL_getenv("GD08_SHADER_FAIL"); fail && key != 0) {

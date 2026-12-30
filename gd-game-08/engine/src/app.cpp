@@ -4187,6 +4187,11 @@ bool App::loadVenue(const std::string& venue, VenueVariant variant) {
         std::string line;
         for (const auto& [c, n] : cats) line += " " + c + ":" + std::to_string(n);
         SDL_Log("venue shots:%s", line.c_str());
+        // GD08_SHOTLOG=2: every shot's name too (forced-shot picking).
+        if (SDL_getenv("GD08_SHOTLOG")[0] == '2')
+            for (const auto& p : venue_->parts())
+                for (scene::Object* o : p.milo->root().byClass("BandCamShot"))
+                    if (auto* c = o->as<scene::CamShot>()) SDL_Log("venue shot %s %s", c->category.c_str(), o->name.c_str());
     }
     if (SDL_getenv("GD08_VENUELOG"))
         for (const auto& part : venue_->parts()) SDL_Log("venue part: %s", part.path.c_str());
