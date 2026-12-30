@@ -31,8 +31,22 @@ void setHairStepHz(double hz);
 // r67 B2: the hair steps at a fixed 60 Hz, whatever the world's paced rate,
 // unless GD08_HAIRRATE_LEGACY=1 (the paced rate, as before).
 bool hairFixedRate();
+// r68 H5-H7 (the default): the hair steps once per world frame, at most one
+// step a poll: the caller (app.cpp, the song) opens a window around the
+// band's update with the world's paced rate (emulate_fps, 0 when the world
+// draws every frame) and whether this frame draws a new world picture; with
+// no window (the menus) or unpaced, one step per 60 Hz tick of the poll's
+// seconds. Gravity scales by the rate (emulate_fps, else 60). A poll whose
+// seconds are 0 (paused) does not step, it only re-places the bones.
+// GD08_HAIR60_B9=1: f9's fixed 60 Hz substepped clock (setHairStepHz);
+// GD08_HAIRRATE_LEGACY=1: the paced-rate accumulator before f9.
+void setHairWorldFrame(int fps, bool due);
+void clearHairWorldFrame();
+// True when the hair runs on the setHairStepHz clock (either switch above).
+bool hairClockLegacy();
 // The song time the hair-angle dev log (GD08_HAIRANGLELOG) prints.
 void setHairLogClock(double songSeconds);
+double hairLogClock();
 
 // The hair's collision, measured after each step (bandcheck "hair",
 // GD08-113), accumulated until read. Penetration in Rock Band's terms:

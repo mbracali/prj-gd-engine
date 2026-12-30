@@ -203,6 +203,12 @@ public:
     // The world's rate while paced (the PostProc's emulate_fps rounded:
     // 24 under ProFilm), 0 when the world draws every frame.
     int worldFps() const { return paced_ ? paceFps_ : 0; }
+    // r68 H6 (the hair's poll): whether the next hold() will draw a new
+    // world picture, without changing the pace; returns the paced rate
+    // (emulate_fps) or 0 when the world draws every frame (then `due` is
+    // true).
+    // The clock time it reads is kept for this frame's hold(), so both agree.
+    int peekWorldFrame(bool& due) const;
 
     // Starts drawing the world into the HDR buffer (sized to the picture),
     // cleared to `clear` (rgba 0..1, stored / 4) with its depth. Returns
@@ -292,6 +298,7 @@ private:
     int paceFps_ = 0, paceStep_ = 0, paceLen_ = 0, paceRem_ = 0;
     int worldDraws_ = 0, worldHolds_ = 0;
     bool held_ = false;     // ldr_ holds the last world picture
+    mutable uint64_t latchNs_ = 0;  // peekWorldFrame's clock time, for the next hold()
     bool paced_ = false;    // this frame's world goes through ldr_
     std::unordered_map<uint32_t, ProgramId> programs_;  // (pass << 24) ^ key
 };

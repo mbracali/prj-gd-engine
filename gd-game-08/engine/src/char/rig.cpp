@@ -79,6 +79,38 @@ bool hairResetLegacy() {
     static const bool v = envSwitch("GD08_HAIRRESET_LEGACY");
     return v;
 }
+// r68 H5-H7: GD08_HAIR60_B9=1: f9's fixed 60 Hz clock, substepped (up to 8).
+bool hair60B9() {
+    static const bool v = envSwitch("GD08_HAIR60_B9");
+    return v;
+}
+// r68 H2: GD08_HAIRRESETPOSE_LEGACY=1: the reset rebuilds the strands from
+// the hair bones' current world transforms (the last the simulation wrote)
+// instead of their animated locals x the running parent.
+bool hairResetPoseLegacy() {
+    static const bool v = envSwitch("GD08_HAIRRESETPOSE_LEGACY");
+    return v;
+}
+// r68 H8: GD08_HAIRSLACKK_LEGACY=1: the slack factor from side^2 for both
+// bounds (f9) instead of the crossed bound squared.
+bool hairSlackKLegacy() {
+    static const bool v = envSwitch("GD08_HAIRSLACKK_LEGACY");
+    return v;
+}
+// r68 A6 acceptance aid: GD08_HAIR_SIMOFF=1: the hair never simulated (its
+// bones keep their animated / bind locals).
+// GD08_HAIR_SIMOFF=s<song seconds>: from then on (the same run's renders
+// before / after; the bones go back to their animated locals).
+double gHairLogClockSec = 0;
+bool hairSimOff() {
+    static const double at = [] {
+        const char* e = SDL_getenv("GD08_HAIR_SIMOFF");
+        if (!e || !*e) return 1e30;
+        if (*e == 's') return std::atof(e + 1);
+        return envSwitch("GD08_HAIR_SIMOFF") ? -1e30 : 1e30;
+    }();
+    return gHairLogClockSec >= at;
+}
 
 V3 sub(const V3& a, const V3& b) { return {a[0] - b[0], a[1] - b[1], a[2] - b[2]}; }
 V3 add(const V3& a, const V3& b) { return {a[0] + b[0], a[1] + b[1], a[2] + b[2]}; }
@@ -214,7 +246,6 @@ M3 orthoY(const V3& y, const V3& zHint) {
 }  // namespace
 
 namespace {
-double gHairLogClockSec = 0;
 double gHairLogClockValue() { return gHairLogClockSec; }
 }  // namespace
 
@@ -361,6 +392,10 @@ struct Rig::Impl {
             float rbRadius = 0, outer = 0, side = -1;
             std::vector<int> hooks;
             V3 rel{};  // pos - the strand root's, last step (bandcheck motion)
+            // r68 H2: the bone's animated local (what the clips / bind set,
+            // not the simulation) and the local the simulation last wrote.
+            scene::Xfm anim, wrote;
+            bool hasAnim = false, hasWrote = false;
         };
         struct Strand {
             int root = -1;
@@ -484,6 +519,8 @@ struct Rig::Impl {
     void pollHair(Hair& h, double rate);
     void stepHair(Hair& h, double dSeconds);
     void placeHair(Hair& h);
+    void setHairBone(Hair::Point& p, const scene::Xfm& w);
+    void trackHairAnim(Hair& h);
     void pollConstraint(PosConstraint& c);
     void pollRod(IkRod& r);
 };
@@ -944,6 +981,27 @@ void Rig::Impl::poll(const RigContext& ctx) {
         case kRod: pollRod(rods[p.index]); break;
         case kScale: pollScale(scales[p.index]); break;
         }
+    }
+    // r68 A6 (GD08_HAIRLOG): hair bones whose local is no longer the one
+    // the simulation wrote once the whole rig polled (something re-posed
+    // them after the hair), every 240th poll.
+    if (static const bool log = SDL_getenv("GD08_HAIRLOG") != nullptr; log && !hairs.empty()) {
+        static std::map<const void*, long> polls;
+        if (++polls[this] % 240 == 0)
+            for (auto& h : hairs) {
+                int wrote = 0, changed = 0, anim = 0;
+                for (auto& st : h.strands)
+                    for (auto& pt : st.points) {
+                        if (pt.bone < 0) continue;
+                        anim += pt.hasAnim;
+                        if (!pt.hasWrote) continue;
+                        ++wrote;
+                        const scene::Xfm& cur = sk.local(pt.bone);
+                        changed += cur.pos != pt.wrote.pos || cur.rot != pt.wrote.rot;
+                    }
+                SDL_Log("hair after poll %s/%s t=%.2f: %d bones written by the simulation, %d re-posed after it, steps %ld", dir.name.c_str(), h.name.c_str(),
+                        gHairLogClockSec, wrote, changed, h.steps);
+            }
     }
 }
 
@@ -1802,12 +1860,30 @@ float hairPen(uint32_t shape, float worldRadius, float length, const scene::Xfm&
 // root's parent), velocities zero, the up vector its bone's z.
 void Rig::Impl::resetHair(Hair& h) {
     h.relValid = false;
+    const bool animPose = !hairResetPoseLegacy();
     for (auto& s : h.strands) {
         if (s.root < 0 || s.points.empty()) continue;
+        // r68 H2: down the hair bones' animated chain from the strand root's
+        // parent: each bone's animated local x the running parent (the
+        // previous bone of the chain, else its parent's world).
+        std::vector<scene::Xfm> chain(s.points.size());
         for (size_t i = 0; i < s.points.size(); ++i) {
             auto& p = s.points[i];
             if (p.bone < 0) continue;
-            const scene::Xfm& b = sk.world(p.bone);
+            if (!animPose || !p.hasAnim) {
+                chain[i] = sk.world(p.bone);
+                continue;
+            }
+            const int par = sk.parent(p.bone);
+            const scene::Xfm* pw = nullptr;
+            for (size_t j = 0; j < i; ++j)
+                if (s.points[j].bone == par && par >= 0) pw = &chain[j];
+            chain[i] = scene::compose(p.anim, pw ? *pw : (par >= 0 ? sk.world(par) : sk.root()));
+        }
+        for (size_t i = 0; i < s.points.size(); ++i) {
+            auto& p = s.points[i];
+            if (p.bone < 0) continue;
+            const scene::Xfm& b = chain[i];
             p.vel = p.prevVel = {0, 0, 0};
             p.up = row(b.rot, 2);
             if (i > 0) s.points[i - 1].pos = b.pos;
@@ -2066,10 +2142,21 @@ void Rig::Impl::pollHair(Hair& h, double rate) {
                     const V3 dd = sub(p.pos, q.pos);
                     const float d2 = dot(dd, dd), t2 = p.side * p.side;
                     const float lo = p.side - h.p[6], hi = p.side + h.p[7];
-                    if ((d2 < lo * lo || d2 > hi * hi) && t2 + d2 > 0) {
-                        const float k = t2 / (t2 + d2) - 0.5f;
-                        p.pos = add(p.pos, mul(dd, k));
-                        q.vel = sub(q.vel, mul(dd, k));
+                    if (hairSlackKLegacy()) {
+                        if ((d2 < lo * lo || d2 > hi * hi) && t2 + d2 > 0) {
+                            const float k = t2 / (t2 + d2) - 0.5f;
+                            p.pos = add(p.pos, mul(dd, k));
+                            q.vel = sub(q.vel, mul(dd, k));
+                        }
+                    } else {
+                        // r68 H8: k from the bound crossed, squared.
+                        const float d = std::sqrt(d2);
+                        const float b = d < lo ? lo : d > hi ? hi : -1;
+                        if (b >= 0 && b * b + d2 > 0) {
+                            const float k = b * b / (b * b + d2) - 0.5f;
+                            p.pos = add(p.pos, mul(dd, k));
+                            q.vel = sub(q.vel, mul(dd, k));
+                        }
                     }
                 }
             }
@@ -2174,7 +2261,7 @@ void Rig::Impl::pollHair(Hair& h, double rate) {
                 scene::Xfm b;
                 b.rot = frame;
                 b.pos = prev;
-                sk.setWorld(p.bone, b);
+                setHairBone(p, b);
             }
             const V3 nv = sub(rest, p.pos);
             const V3 oldPrev = p.prevVel;
@@ -2191,6 +2278,7 @@ void Rig::Impl::pollHair(Hair& h, double rate) {
 }
 
 void setHairLogClock(double songSeconds) { gHairLogClockSec = songSeconds; }
+double hairLogClock() { return gHairLogClockSec; }
 
 // r67 dev log: GD08_HAIRANGLELOG=<part of a hair's or character's name, or
 // 1 for all>: per step, per strand, each point's segment direction in the
@@ -2273,16 +2361,74 @@ namespace {
 double gHairStepHz = 60;
 }  // namespace
 void setHairStepHz(double hz) { gHairStepHz = hz > 0 ? hz : 60; }
-bool hairFixedRate() { return !hairRateLegacy(); }
+bool hairFixedRate() { return hair60B9(); }
+
+namespace {
+struct HairGate {
+    bool open = false, due = false;
+    int fps = 0;
+} gHairGate;
+}  // namespace
+void setHairWorldFrame(int fps, bool due) { gHairGate = {true, due, fps}; }
+void clearHairWorldFrame() { gHairGate = {}; }
+bool hairClockLegacy() { return hairRateLegacy() || hair60B9(); }
+
+// r68 H2: the simulation's world transform for a hair bone; the local it
+// leaves is remembered so a local set since (a clip) reads as animated.
+void Rig::Impl::setHairBone(Hair::Point& p, const scene::Xfm& w) {
+    sk.setWorld(p.bone, w);
+    p.wrote = sk.local(p.bone), p.hasWrote = true;
+}
+void Rig::Impl::trackHairAnim(Hair& h) {
+    for (auto& s : h.strands)
+        for (auto& p : s.points) {
+            if (p.bone < 0) continue;
+            const scene::Xfm& cur = sk.local(p.bone);
+            if (!p.hasWrote || cur.pos != p.wrote.pos || cur.rot != p.wrote.rot) p.anim = cur, p.hasAnim = true;
+        }
+}
 
 void Rig::Impl::stepHair(Hair& h, double dSeconds) {
+    if (!h.simulate) return;
+    if (hairSimOff()) {
+        for (auto& s : h.strands)
+            for (auto& p : s.points)
+                if (p.bone >= 0 && p.hasAnim) sk.setLocal(p.bone, p.anim), p.hasWrote = false;
+        return;
+    }
+    trackHairAnim(h);
+    if (!hairClockLegacy()) {
+        // r68 H5-H7: one step per hair poll at the world's paced rate.
+        bool due = false;
+        double rate = 60;
+        auto tick60 = [&] {
+            h.clock += std::max(0.0, dSeconds);
+            if (h.clock + 1e-4 < 1.0 / 60) return false;
+            h.clock = std::clamp(h.clock - 1.0 / 60, 0.0, 1.0 / 60);
+            return true;
+        };
+        if (gHairGate.open && gHairGate.fps > 0) {
+            // H7: no step while the game clock stood still since the last
+            // one (paused); the seconds since then, not this frame's (a fast
+            // display can repeat the clock on a frame that draws).
+            h.clock += std::max(0.0, dSeconds);
+            rate = gHairGate.fps, due = gHairGate.due && h.clock > 0;
+            if (due) h.clock = 0;
+        } else {
+            due = tick60() && dSeconds > 0;
+        }
+        // A reset waits for the next step (the frames between are not drawn
+        // when paced); its stale points are not placed meanwhile.
+        if (!due) return h.reset ? void() : placeHair(h);
+        return pollHair(h, rate);
+    }
     const double kStep = 1.0 / gHairStepHz;
     h.clock += std::max(0.0, dSeconds);
     int n = int(h.clock / kStep);
     h.clock -= n * kStep;
     // r67 B2: at the fixed 60 Hz a slow frame (the headless runs, 15-30
     // fps) needs more than 4 steps; GD08_HAIRRATE_LEGACY=1: at most 4.
-    const int cap = hairRateLegacy() ? 4 : 8;
+    const int cap = hairRateLegacy() ? 4 : 8;  // GD08_HAIR60_B9=1: 8
     if (n > cap) n = cap, h.clock = 0;
     if (n == 0 || h.reset) {
         if (h.reset) return pollHair(h, gHairStepHz);
@@ -2301,7 +2447,7 @@ void Rig::Impl::placeHair(Hair& h) {
                 scene::Xfm b;
                 b.rot = orthoY(sub(p.pos, prev), p.up);
                 b.pos = prev;
-                sk.setWorld(p.bone, b);
+                setHairBone(p, b);
             }
             prev = p.pos;
         }

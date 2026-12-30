@@ -1988,6 +1988,8 @@ void App::endSong() {
         ui_->gameEvent("game_outro");
     }
     input_.setTouchLanes(0, {}), input_.setTouchLanes(1, {});  // no lanes for the fingers until the next song
+    if (SDL_getenv("GD08_BANDCHECK"))  // r68 A1: the hair's steps against the world's pictures
+        SDL_Log("world pictures: %d drawn, %d shown again", canvas_.renderer().post().worldDraws(), canvas_.renderer().post().worldHolds());
     SDL_Log("%s: score %d, %d/%d notes, longest streak %d (top multiplier %dx, bass super streaks %d)%s (audio underruns: %lld frames)", info_->id.c_str(),
             player_->score(), player_->notesHit(), player_->countedGems(), player_->longestStreak(),
             partRules_[0].multiplierForStreak(player_->longestStreak()), RbTrackView::fxStats().superStreaks, player_->failed() ? ", failed" : "",
@@ -3116,15 +3118,23 @@ void App::updateSong(float t) {
         if (band_) {
             const gfx::Vec3 c = venueView_->camera().position();
             const std::array<float, 3> cam{c.x, c.y, c.z};
+            // r68 H5-H6: the hair polls once per world frame: the paced
+            // rate (emulate_fps) and whether this frame draws a new world
+            // picture (GD08_WORLD_CLOCK_LEGACY=1: unpaced, 60 Hz).
+            bool due = true;
+            static const bool legacyClock0 = SDL_getenv("GD08_WORLD_CLOCK_LEGACY") != nullptr;
+            const int pf = legacyClock0 ? 0 : canvas_.renderer().post().peekWorldFrame(due);
+            if (!chr::hairClockLegacy()) chr::setHairWorldFrame(pf, due);
             band_->update(world_->seconds(), world_->beats(), &cam);
+            chr::clearHairWorldFrame();
         }
         {
             // The world clock (GD08-102): the shake and the hair step at the
             // world's paced rate (24 under ProFilm); GD08_WORLD_CLOCK_LEGACY=1: 60.
             static const bool legacyClock = SDL_getenv("GD08_WORLD_CLOCK_LEGACY") != nullptr;
             const int wf = legacyClock ? 0 : canvas_.renderer().post().worldFps();
-            // r67 B2: the hair at a fixed 60 Hz, substepped, whatever the
-            // paced world rate (GD08_HAIRRATE_LEGACY=1: the paced rate).
+            // r67 B2 (GD08_HAIR60_B9=1): the hair at a fixed 60 Hz,
+            // substepped; GD08_HAIRRATE_LEGACY=1: the paced rate, accumulated.
             chr::setHairStepHz(chr::hairFixedRate() ? 60 : (wf > 0 ? wf : 60));
             chr::setHairLogClock(t / 1000.0);
             if (director_) director_->setShakeStepHz(float(wf > 0 ? wf : 60));
@@ -6536,7 +6546,11 @@ void App::updateBackdrop() {
     if (band_) {
         const gfx::Vec3 c = venueView_->camera().position();
         const std::array<float, 3> cam{c.x, c.y, c.z};
+        bool due = true;  // r68 H5-H6: as the song's (updateSong)
+        const int pf = canvas_.renderer().post().peekWorldFrame(due);
+        if (!chr::hairClockLegacy()) chr::setHairWorldFrame(pf, due);
         band_->update(world_->seconds(), world_->beats(), &cam);
+        chr::clearHairWorldFrame();
     }
     // The shot (D31, GD08-053): one of the venue's own band shots, as RB's
     // picker has them (rbShots: NORMAL1111, the far shots of the whole band,

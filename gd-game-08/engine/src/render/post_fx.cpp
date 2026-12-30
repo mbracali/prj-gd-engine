@@ -965,8 +965,34 @@ void PostFx::updateFlicker(float dt) {
 // drawn in the period's first frames and shown again for the rest; n <= 1
 // (40 fps and over) or no PostProc: every frame. The port counts 60 Hz
 // ticks of the clock, so the pace holds at any display rate [I].
-bool PostFx::hold() {
+int PostFx::peekWorldFrame(bool& due) const {
+    due = true;
+    int fps = disabled_ || debug_ || !settings_.original ? 0 : int(std::lround(state_.emulateFps));
+    if (const char* e = SDL_getenv("GD08_WORLD_FPS")) fps = std::atoi(e);
+    if (fps <= 0) return 0;
+    fps = std::min(fps, 60);
+    if (fps != paceFps_) return int(std::lround(120.0 / fps)) >> 1 <= 1 ? 0 : fps;  // the pace restarts: drawn
+    if (paceLen_ <= 1) return 0;
+    if (!tickStartNs_) return fps;
     const uint64_t now = SDL_GetTicksNS();
+    latchNs_ = now;
+    if (now < tickStartNs_) return fps;
+    const uint64_t ticks = (now - tickStartNs_) * 60 / 1000000000ull;
+    bool d = !held_;
+    int step = paceStep_, len = paceLen_, rem = paceRem_;
+    for (uint64_t t = tick_; t < ticks && !d; ++t) {
+        d = step == 0;
+        if (++step >= len) step = 0, len += rem, rem = -rem;
+    }
+    due = d;
+    return fps;
+}
+
+bool PostFx::hold() {
+    // r68 H6: the time the hair's peek read this frame (GD08_HAIRRATE_LEGACY
+    // / GD08_HAIR60_B9: no peek, the clock now).
+    const uint64_t now = latchNs_ ? latchNs_ : SDL_GetTicksNS();
+    latchNs_ = 0;
     int fps = disabled_ || debug_ || !settings_.original ? 0 : int(std::lround(state_.emulateFps));
     if (const char* e = SDL_getenv("GD08_WORLD_FPS")) fps = std::atoi(e);  // development aid: 0 every frame
     paced_ = false;

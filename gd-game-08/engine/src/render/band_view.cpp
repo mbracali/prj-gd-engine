@@ -252,6 +252,31 @@ gfx::GpuMesh BandView::skinOnCpu(const scene::Mesh& geom, chr::Skeleton& sk) {
 void BandView::drawMesh(gfx::MaterialRenderer& mr, chr::Character& c, const scene::Mesh& m) {
     const gfx::GpuMesh* cached = cache_.mesh(&m);
     if (!cached || !m.dir) return;
+    // r68 A6 development aid: GD08_BANDHIDE=<a,b,...>: band meshes whose
+    // name or one of whose skin bones' names holds one of them are not
+    // drawn (the hair mask); GD08_BANDHIDE=? logs each mesh and its bones once.
+    // GD08_BANDHIDE_AT=<song seconds>: only from then on.
+    static const double hideAt = SDL_getenv("GD08_BANDHIDE_AT") ? std::atof(SDL_getenv("GD08_BANDHIDE_AT")) : -1e30;
+    if (static const char* hide = SDL_getenv("GD08_BANDHIDE"); hide && *hide && chr::hairLogClock() >= hideAt) {
+        static std::set<const scene::Mesh*> logged;
+        const scene::Mesh* g0 = gfx::meshGeometry(&m);
+        if (hide[0] == '?') {
+            if (logged.insert(&m).second) {
+                std::string b;
+                for (const auto& bn : g0->bones) b += " " + bn.name;
+                SDL_Log("bandmesh %s: %s, %zu bones:%s", c.name().c_str(), m.name.c_str(), g0->bones.size(), b.c_str());
+            }
+        } else {
+            for (std::string all = hide, part; !all.empty();) {
+                const size_t k = all.find(',');
+                part = all.substr(0, k), all = k == std::string::npos ? "" : all.substr(k + 1);
+                if (part.empty()) continue;
+                if (m.name.find(part) != std::string::npos) return;
+                for (const auto& bn : g0->bones)
+                    if (bn.name.find(part) != std::string::npos) return;
+            }
+        }
+    }
     gfx::GpuMesh g = *cached;
     const scene::Mesh* geom = gfx::meshGeometry(&m);
     const gfx::ScenePose* pose = world_ ? &world_->pose() : nullptr;
