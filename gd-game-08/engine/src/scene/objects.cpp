@@ -3,6 +3,7 @@
 #include "scene/objects.h"
 
 #include <cmath>
+#include <cstdlib>
 #include <cstring>
 #include <functional>
 #include <map>
@@ -748,25 +749,51 @@ float AnimFilter::scaleOf(float framesPerUnit) const {
 // range's length when it runs backwards), then kept in the range (0), looped
 // (1) or shuttled (2 [I: the later Harmonix code's]).
 float AnimFilter::filter(float frame, float framesPerUnit) const {
-    const float base = offset + (end < start ? start - end : 0.0f);
-    float f = scaleOf(framesPerUnit) * frame + base;
-    const float lo = std::min(start, end), hi = std::max(start, end);
-    const float len = hi - lo;
+    // GD08_ANIMFILTER_LEGACY=1: the old single-precision wrap that added the
+    // range length before the modulo; with track_motion_sync.filt's 1e9
+    // range the sum rounds to a multiple of 64, so the highway's surface /
+    // bass super-streak / spotlight scroll advanced in 64-frame jumps.
+    static const bool legacy = std::getenv("GD08_ANIMFILTER_LEGACY") != nullptr;
+    if (legacy) {
+        const float base = offset + (end < start ? start - end : 0.0f);
+        float f = scaleOf(framesPerUnit) * frame + base;
+        const float lo = std::min(start, end), hi = std::max(start, end);
+        const float len = hi - lo;
+        switch (type) {
+            case 1:
+                if (len > 0) f = lo + std::fmod(std::fmod(f - lo, len) + len, len);
+                break;
+            case 2:
+                if (len > 0) {
+                    float p = std::fmod(std::fmod(f - lo, 2 * len) + 2 * len, 2 * len);
+                    f = lo + (p <= len ? p : 2 * len - p);
+                }
+                break;
+            default:
+                f = std::max(lo, std::min(hi, f));
+                break;
+        }
+        return f;
+    }
+    // Wrapped in double, and a frame already inside the range comes back
+    // unchanged, so the wrap never loses the frame's precision.
+    const double base = double(offset) + (end < start ? double(start) - double(end) : 0.0);
+    const double f = double(scaleOf(framesPerUnit)) * double(frame) + base;
+    const double lo = std::min(start, end), hi = std::max(start, end);
+    const double len = hi - lo;
     switch (type) {
         case 1:  // loop
-            if (len > 0) f = lo + std::fmod(std::fmod(f - lo, len) + len, len);
-            break;
+            if (len > 0 && (f < lo || f >= hi)) return float(f - len * std::floor((f - lo) / len));
+            return float(f);
         case 2:  // shuttle
             if (len > 0) {
-                float p = std::fmod(std::fmod(f - lo, 2 * len) + 2 * len, 2 * len);
-                f = lo + (p <= len ? p : 2 * len - p);
+                const double p = (f - lo) - 2 * len * std::floor((f - lo) / (2 * len));
+                return float(lo + (p <= len ? p : 2 * len - p));
             }
-            break;
+            return float(f);
         default:  // range
-            f = std::max(lo, std::min(hi, f));
-            break;
+            return float(std::max(lo, std::min(hi, f)));
     }
-    return f;
 }
 
 // RndAnimFilter::EndFrame (0x82207B80) [C].

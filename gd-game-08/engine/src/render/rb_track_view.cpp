@@ -2103,6 +2103,17 @@ void RbTrackView::draw(gfx::Renderer& r, gfx::SceneCache& cache, const Song& son
     gfx::MaterialRenderer& mr = r.materials();
     // The anim group at frame now_y (TrackDir::Poll, as GH2's): the surface's scroll [C GH2; I RB].
     if (!animGroup_.empty()) pose_.setFrame(obj(animGroup_), nowY_);
+    // r69 C-A3 development aid: GD08_TRACKSYNCLOG=1 logs, every ~0.5 s, now_y
+    // and the bass super-streak scroll chain's frames (track_motion_sync.filt
+    // then bass_superstreak_sync.filt).
+    if (static const bool syncLog = SDL_getenv("GD08_TRACKSYNCLOG") != nullptr; syncLog) {
+        const scene::Object* oa = obj("track_motion_sync.filt"); const auto* a = oa ? oa->as<scene::AnimFilter>() : nullptr;
+        const scene::Object* ob = obj("bass_superstreak_sync.filt"); const auto* b = ob ? ob->as<scene::AnimFilter>() : nullptr;
+        if (a && b && std::fmod(nowMs, 500.0) < 20.0) {
+            const float f1 = a->filter(nowY_), f2 = b->filter(f1);
+            SDL_Log("tracksync %p ms %.1f now_y %.3f motion %.3f bass %.3f", static_cast<const void*>(this), double(nowMs), double(nowY_), double(f1), double(f2));
+        }
+    }
     // rig.grp (rig_movement.tnm, repeat_trans) carries the surface, the
     // smashers and the cameras along now_y while RB places the gems at
     // their song y [C data]. The port draws the gems relative to now, so it

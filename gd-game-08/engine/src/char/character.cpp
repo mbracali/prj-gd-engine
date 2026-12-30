@@ -1112,6 +1112,31 @@ void Character::pollFace(const RigContext& ctx) {
             if (w == 0) continue;
             layer(facePoseOf(*faceClips_[size_t(f.frame)]), w);
         }
+        // r69 C development aid: GD08_FACELOG=<character part>: every 20th
+        // face pose, the lit frames' weights and the jaw / chin / lower lip
+        // channels against Base (position offset, rotation degrees).
+        if (static const char* fl = SDL_getenv("GD08_FACELOG"); fl && *fl && name_.find(fl) != std::string::npos && facePoses_ % 20 == 0) {
+            std::string lit;
+            float sum = 0;
+            for (const auto& f : pose.frames)
+                if (f.weight != 0) lit += " " + std::to_string(f.frame) + ":" + std::to_string(f.weight).substr(0, 4), sum += f.weight;
+            std::string ch;
+            for (size_t i = 0; i < out.size(); ++i) {
+                const std::string& n = out[i].name;
+                if (n.find("jaw") == std::string::npos && n.find("chin") == std::string::npos && n.find("lowlip") == std::string::npos) continue;
+                const auto& b = base.channels()[i];
+                char buf[160];
+                if (out[i].type == scene::CharBonesSamples::kQuat) {
+                    const float dt = std::fabs(out[i].v[0] * b.v[0] + out[i].v[1] * b.v[1] + out[i].v[2] * b.v[2] + out[i].v[3] * b.v[3]);
+                    SDL_snprintf(buf, sizeof buf, " %s rot %.1fdeg", n.c_str(), double(2 * std::acos(std::min(1.0f, dt)) * 57.29578f));
+                } else {
+                    SDL_snprintf(buf, sizeof buf, " %s pos %+.2f %+.2f %+.2f (base %.2f %.2f %.2f)", n.c_str(), double(out[i].v[0] - b.v[0]), double(out[i].v[1] - b.v[1]),
+                                 double(out[i].v[2] - b.v[2]), double(b.v[0]), double(b.v[1]), double(b.v[2]));
+                }
+                ch += buf;
+            }
+            SDL_Log("facelog %s pose %ld exp %.2f lit sum %.2f:%s |%s", name_.c_str(), long(facePoses_), double(exp_.clip ? rig_->weightOf("expression.drv") : 0.0f), double(sum), lit.c_str(), ch.c_str());
+        }
         poseMeshes(faceBones_, faceChannelBone_, faceMapped_);
         lastFace_ = std::move(pose);
         ++facePoses_;

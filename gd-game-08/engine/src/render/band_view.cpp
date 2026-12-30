@@ -200,6 +200,33 @@ bool BandView::cpuSkinned(const scene::Mesh& geom) {
     for (const auto& v : geom.verts)
         for (int k = 0; k < 4 && !cs.cpu; ++k)
             if (v.color[k] > 0 && v.bones[k] != k) cs.cpu = true;
+    // r69 B3 development aid: GD08_MESHWEIGHTS=<part of a mesh name>: logs,
+    // once per matching mesh, each skin bone's share (vertices it dominates,
+    // weight sum, those vertices' position box).
+    if (static const char* mw = SDL_getenv("GD08_MESHWEIGHTS"); mw && *mw && geom.name.find(mw) != std::string::npos) {
+        struct Acc { int dom = 0, back = 0; double sum = 0, backSum = 0; float lo[3] = {1e9f, 1e9f, 1e9f}, hi[3] = {-1e9f, -1e9f, -1e9f}; };
+        std::vector<Acc> acc(geom.bones.size() + 1);
+        for (const auto& v : geom.verts) {
+            int best = -1;
+            float bw = 0;
+            for (int k = 0; k < 4; ++k) {
+                const size_t bi = v.bones[k] < geom.bones.size() ? v.bones[k] : geom.bones.size();
+                if (v.color[k] > 0) acc[bi].sum += v.color[k];
+                if (v.color[k] > 0 && v.pos[1] < -3.0f) acc[bi].backSum += v.color[k];
+                if (v.color[k] > bw) bw = v.color[k], best = int(bi);
+            }
+            if (best < 0) best = int(geom.bones.size());
+            Acc& a = acc[size_t(best)];
+            ++a.dom;
+            a.back += v.pos[1] < -3.0f;
+            for (int c = 0; c < 3; ++c) a.lo[c] = std::min(a.lo[c], v.pos[c]), a.hi[c] = std::max(a.hi[c], v.pos[c]);
+        }
+        SDL_Log("meshweights %s: %zu verts, %zu bones", geom.name.c_str(), geom.verts.size(), geom.bones.size());
+        for (size_t i = 0; i < acc.size(); ++i)
+            SDL_Log("meshweights   %-18s dominant %5d (y < -3: %4d, weight %6.1f)  weight sum %8.1f  box (%.1f %.1f %.1f)..(%.1f %.1f %.1f)",
+                    i < geom.bones.size() ? geom.bones[i].name.c_str() : "(none)", acc[i].dom, acc[i].back, acc[i].backSum, acc[i].sum, acc[i].lo[0], acc[i].lo[1],
+                    acc[i].lo[2], acc[i].hi[0], acc[i].hi[1], acc[i].hi[2]);
+    }
     if (cs.cpu) {
         cs.packed = gfx::packVertices(geom);
         cs.indices.reserve(geom.faces.size() * 3);

@@ -2,6 +2,7 @@
 // Guitar Dream Engine, https://github.com/mbracali/prj-gd-engine. See LICENSE and LICENSE-ADDITIONAL-TERMS.md.
 #include "scene/ui_styles.h"
 #include "tests/selftest.h"
+#include "scene/objects.h"
 #include <SDL3/SDL.h>
 
 #include <array>
@@ -918,9 +919,25 @@ int scriptModSelfTest() {
 }
 }  // namespace
 
+// r69 C-A2: a loop filter keeps the frame's precision (track_motion_sync.filt:
+// loop 0..1e9, scale 1.4) and wraps a small range.
+int animFilterSelfTest() {
+    scene::AnimFilter f;
+    f.type = 1, f.start = 0, f.end = 1e9f, f.scale = 1.4f;
+    const float in[3] = {7280.3f, 7300.0f, 7310.0f}, want[3] = {10192.42f, 10220.0f, 10234.0f};
+    int bad = 0;
+    for (int i = 0; i < 3; ++i) bad += std::fabs(f.filter(in[i]) - want[i]) > 0.01f;
+    scene::AnimFilter g;
+    g.type = 1, g.start = 0, g.end = 120, g.scale = 1;
+    bad += std::fabs(g.filter(10192.42f) - 112.42f) > 0.01f;
+    bad += std::fabs(g.filter(-10.0f) - 110.0f) > 0.01f;
+    std::printf("%s  anim filter loop wrap keeps precision\n", bad ? "FAIL" : "PASS");
+    return bad;
+}
+
 int runSelfTest(const std::string& dataPath) {
     try {
-        const int modFailures = scriptModSelfTest();
+        const int modFailures = scriptModSelfTest() + animFilterSelfTest();
         GameData data(dataPath);
         std::printf("%s\n", data.description().c_str());
         Rules rules = loadRules(data);
