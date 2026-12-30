@@ -2,6 +2,13 @@
 
 Mode: **new game** (run 1, 12-22, branch feature/wave-14-rockband2plusplus). Base: gd05 engine copied.
 
+- 12-29..30 audit 3 batches 6-8 and owner demo fixes (rules 5-13): big club TV wall crow rig only in its texture (no rainbow
+  sheet), hair stepped per paced picture with resets from the animated pose, bass super streak / highway / spotlight scroll
+  every frame (anim filter wrap precision), drummer keeps playing after directed cuts, lyrics from text events (13 songs),
+  skin composite flip no longer flips normal/spec maps (forehead, jaw, neck, arm and chest marks gone), band normal decode,
+  half-Lambert ramp, skin specular. Venue halftone art confirmed as the original's.
+- Open: slowdown (one run missed 36/1527 autoplay notes), vocalist side-bang twist, rim blow-out at strong rim presets
+  (needs an original frame), skin vs clothes colour adjust in silhouette venues, rb_creator_textures focus step.
 - 12-28 rounds 2-8 vs the original in Xenia (C14-C38): real-key menus, menu motion and layout, music-video venues
   (band via TexRenderers, film leader, PostProc rev-20 effects from GPU traces), song intro cards, band rigs playing their
   parsers, crowd clips, fail retract, Tour from a new save to the first gig and back (Boston world map, CONTINUE TOUR),
