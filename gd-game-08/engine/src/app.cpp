@@ -3123,7 +3123,10 @@ void App::updateSong(float t) {
             // world's paced rate (24 under ProFilm); GD08_WORLD_CLOCK_LEGACY=1: 60.
             static const bool legacyClock = SDL_getenv("GD08_WORLD_CLOCK_LEGACY") != nullptr;
             const int wf = legacyClock ? 0 : canvas_.renderer().post().worldFps();
-            chr::setHairStepHz(wf > 0 ? wf : 60);
+            // r67 B2: the hair at a fixed 60 Hz, substepped, whatever the
+            // paced world rate (GD08_HAIRRATE_LEGACY=1: the paced rate).
+            chr::setHairStepHz(chr::hairFixedRate() ? 60 : (wf > 0 ? wf : 60));
+            chr::setHairLogClock(t / 1000.0);
             if (director_) director_->setShakeStepHz(float(wf > 0 ? wf : 60));
         }
         if (director_) {

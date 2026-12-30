@@ -7,6 +7,7 @@
 #include <set>
 #include <string>
 #include <unordered_map>
+#include <unordered_set>
 #include <vector>
 
 #include "render/camera.h"
@@ -128,7 +129,14 @@ private:
         gfx::TargetId id;
         int w = 0, h = 0;
         std::vector<const scene::Mat*> mats;  // the materials sampling `out`
+        // r67 A3: a rig (not a band member) rendered through its own camera
+        // (ownCam; camBase: the proxy DirObj whose transform carries it).
+        const scene::Object* drawn = nullptr;
+        const scene::Cam* ownCam = nullptr;
+        const scene::Object* camBase = nullptr;
     };
+    std::unordered_set<const scene::Object*> texOnly_;  // r67 A1
+    bool inTexPass_ = false;
     std::vector<TexRender> texRenders_;
     // C32: the venue's Movies (RndMovie: an .xbv, DXT1 frames, into a Tex
     // the materials name; RB2's video venues: countdown.mov, the timecode on

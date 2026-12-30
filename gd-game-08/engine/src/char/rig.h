@@ -28,6 +28,11 @@ namespace chr {
 // resets the hair harder when it raises the venue rate: study_rb2dx);
 // GH2's 60 by default (GD08-102).
 void setHairStepHz(double hz);
+// r67 B2: the hair steps at a fixed 60 Hz, whatever the world's paced rate,
+// unless GD08_HAIRRATE_LEGACY=1 (the paced rate, as before).
+bool hairFixedRate();
+// The song time the hair-angle dev log (GD08_HAIRANGLELOG) prints.
+void setHairLogClock(double songSeconds);
 
 // The hair's collision, measured after each step (bandcheck "hair",
 // GD08-113), accumulated until read. Penetration in Rock Band's terms:

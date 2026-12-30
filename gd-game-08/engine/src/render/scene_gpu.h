@@ -76,6 +76,11 @@ public:
     // RB2's band lights under chars' default.cam); off: from the Cam's own
     // transform (the HUD's, whose set camera is its Cam moved to the origin).
     void setCamParentsFollow(bool on) { camParentsFollow_ = on; }
+    // r67 A2: the Cams of render-to-texture rigs (big_club_06's crows_flying
+    // Cam.cam, bandname_render.cam): what hangs from them keeps the Cam's own
+    // world transform even while the Cam parents follow the view (only the
+    // band's light rig follows the shot).
+    void setOwnCams(std::unordered_set<const scene::Object*> cams) { ownCams_ = std::move(cams); }
     // Local transforms composed up the parent chain (parents resolved in the
     // object's directory; a directory itself counts as the identity).
     scene::Xfm world(const scene::Object* o) const { return world(o, local(o)); }
@@ -139,6 +144,7 @@ private:
     scene::Xfm camera_;
     bool hasCamera_ = false;
     bool camParentsFollow_ = false;
+    std::unordered_set<const scene::Object*> ownCams_;
     std::unordered_map<const scene::Object*, scene::Xfm> local_;
     std::unordered_map<const scene::Mat*, MatState> mats_;
     std::unordered_map<const scene::Object*, bool> showing_;

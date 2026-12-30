@@ -4,6 +4,7 @@
 
 #include <algorithm>
 #include <cmath>
+#include <map>
 #include <set>
 
 #include <SDL3/SDL.h>
@@ -66,6 +67,12 @@ bool hairGravityLegacy() {
 }
 bool hairSlackLegacy() {
     static const bool v = envSwitch("GD08_HAIRSLACK_LEGACY");
+    return v;
+}
+// r67 B2: GD08_HAIRRATE_LEGACY=1: the hair steps at the world's paced rate
+// (24 under ProFilm) as before, instead of a fixed 60 Hz (app.cpp).
+bool hairRateLegacy() {
+    static const bool v = envSwitch("GD08_HAIRRATE_LEGACY");
     return v;
 }
 bool hairResetLegacy() {
@@ -204,6 +211,11 @@ M3 orthoY(const V3& y, const V3& zHint) {
     return m;
 }
 
+}  // namespace
+
+namespace {
+double gHairLogClockSec = 0;
+double gHairLogClockValue() { return gHairLogClockSec; }
 }  // namespace
 
 // ---- the components ------------------------------------------------------
@@ -353,6 +365,7 @@ struct Rig::Impl {
         struct Strand {
             int root = -1;
             M3 base{};
+            M3 base1{}, base2{};  // the two stored matrices (r67 B3: the rest frame's candidates)
             uint32_t hookupFlags = 0;  // +0x80
             std::vector<Point> points;
         };
@@ -360,7 +373,15 @@ struct Rig::Impl {
         bool simulate = false, reset = true, hooked = false;
         bool relValid = false;  // the points' rel is from a step (bandcheck)
         double clock = 0;  // unstepped seconds: the hair steps at GH2's 60 Hz (GD02-050 G1)
+        // r67 dev log (GD08_HAIRANGLELOG): each strand's segment directions in
+        // the head bone's frame at the reset, and the head's last rotation.
+        std::vector<std::vector<V3>> restHead;
+        M3 lastHead{};
+        bool hasLastHead = false;
+        long steps = 0;
+        int pushes = 0;  // hooked-collide pushes this step (the dev log)
     };
+    void logHairAngles(Hair& h, bool atReset);
     // CharCollide (RB load 0x8232D9D0, compute_radius 0x8232DB30) [C]:
     // placed under its parent bone (the outfit's exo_* bones); worldRadius
     // = radius x the collide's world y scale, set at the hookup.
@@ -605,6 +626,7 @@ void Rig::Impl::build() {
                 // The strand frame (+0x50 of the 0x80-byte strand) [I: the
                 // second stored matrix].
                 for (size_t i = 0; i < 9; ++i) st.base[i] = s.baseMat2[i];
+                for (size_t i = 0; i < 9; ++i) st.base1[i] = s.baseMat[i], st.base2[i] = s.baseMat2[i];
                 for (const auto& pt : s.points) {
                     Hair::Point q;
                     q.pos = pt.pos;
@@ -882,8 +904,17 @@ void Rig::Impl::poll(const RigContext& ctx) {
     bool driversDone = false;
     logBeat = ctx.beat;
     for (IkHand& h : hands) h.reachGoal = -1, h.reachSwing = 0;
+    // r67 acceptance aid: GD08_HAIR_HOLDPOSE=<song seconds>: from then on
+    // only the hair polls (the pose, so the head, held still) to measure
+    // the hair settling.
+    static const double holdAt = [] {
+        const char* e = SDL_getenv("GD08_HAIR_HOLDPOSE");
+        return e && *e ? std::atof(e) : -1.0;
+    }();
+    const bool hold = holdAt >= 0 && gHairLogClockValue() >= holdAt;
     for (Pollable& p : pollables) {
         if (!p.enabled) continue;
+        if (hold && p.kind != kHair) continue;
         switch (p.kind) {
         case kDriver:
             if (ctx.pollDriver) ctx.pollDriver(p.name);
@@ -1763,6 +1794,9 @@ void Rig::Impl::followLids(Eyes& e) {
 }
 
 // ---- CharHair --------------------------------------------------------------
+namespace {
+float hairPen(uint32_t shape, float worldRadius, float length, const scene::Xfm& w, const V3& pos, float r);
+}
 
 // 0x8217B6F0: each point at the end of its bone (the bones' chain from the
 // root's parent), velocities zero, the up vector its bone's z.
@@ -1779,6 +1813,56 @@ void Rig::Impl::resetHair(Hair& h) {
             if (i > 0) s.points[i - 1].pos = b.pos;
             if (i + 1 == s.points.size()) p.pos = add(b.pos, mul(row(b.rot, 1), p.length));
         }
+    }
+    // r67 B3 (GD08_HAIRLOG): the first segment's rest direction from each
+    // candidate frame against the chain's own (the bind shape the reset just
+    // rebuilt), in degrees.
+    static const bool log = SDL_getenv("GD08_HAIRLOG") != nullptr;
+    if (log) {
+        auto transpose = [](const M3& m) {
+            M3 t{};
+            for (int i = 0; i < 3; ++i)
+                for (int j = 0; j < 3; ++j) t[size_t(i * 3 + j)] = m[size_t(j * 3 + i)];
+            return t;
+        };
+        double sum[6] = {};
+        int n = 0;
+        for (auto& s : h.strands) {
+            if (s.root < 0 || s.points.empty()) continue;
+            const int rp = sk.parent(s.root);
+            const M3 P = rp >= 0 ? sk.world(rp).rot : sk.root().rot;
+            const M3 R = sk.world(s.root).rot;
+            const V3 actual = normalize(sub(s.points[0].pos, sk.world(s.root).pos));
+            const M3 cand[6] = {mulRot(s.base1, P), mulRot(s.base2, P), mulRot(s.base1, R), mulRot(s.base2, R), mulRot(transpose(s.base1), P), mulRot(transpose(s.base2), P)};
+            for (int c = 0; c < 6; ++c) sum[c] += std::acos(std::clamp(dot(normalize(row(cand[c], 1)), actual), -1.0f, 1.0f)) * 57.29578;
+            ++n;
+        }
+        // The bind chain's points inside any collide (the deepest, by name).
+        placeCollides();
+        int inside = 0, total = 0;
+        std::map<std::string, int> by;
+        for (auto& s : h.strands) {
+            if (s.root < 0) continue;
+            for (auto& p : s.points) {
+                float deep = 0;
+                std::string who;
+                for (size_t ci = 0; ci < collides.size(); ++ci) {
+                    const Collide& c = collides[ci];
+                    const float wr = c.radius * len(row(collideWorld[ci].rot, 1));
+                    const float e = hairPen(c.shape, wr, c.length, collideWorld[ci], p.pos, p.rbRadius);
+                    if (e > deep) deep = e, who = c.name;
+                }
+                ++total;
+                if (deep > 0) ++inside, by[who + (std::find(p.hooks.begin(), p.hooks.end(), int(std::find_if(collides.begin(), collides.end(), [&](const Collide& c) { return c.name == who; }) - collides.begin())) != p.hooks.end() ? "(hooked)" : "")]++;
+            }
+        }
+        std::string list;
+        for (const auto& [k, v] : by) list += " " + k + "=" + std::to_string(v);
+        SDL_Log("hair rest %s/%s: %d of %d points inside a collide at reset:%s", dir.name.c_str(), h.name.c_str(), inside, total, list.c_str());
+        if (n)
+            SDL_Log("hair rest %s/%s: first segment vs rest frame, mean degrees over %d strands: base1*parent %.1f, base2*parent %.1f, base1*root %.1f, "
+                    "base2*root %.1f, base1T*parent %.1f, base2T*parent %.1f", dir.name.c_str(), h.name.c_str(), n, sum[0] / n, sum[1] / n, sum[2] / n,
+                    sum[3] / n, sum[4] / n, sum[5] / n);
     }
 }
 
@@ -1828,6 +1912,34 @@ void Rig::Impl::hookupHair(Hair& h) {
             const Collide& c = collides[ci];
             SDL_Log("hair   collide %s shape %u flags %u r %.2f (world %.2f) length %.2f parent %s", c.name.c_str(), c.shape, c.flags,
                     double(c.radius), double(c.worldRadius), double(c.length), nameOf(c.parent).c_str());
+            const V3 w = collideWorld[ci].pos;
+            const V3 pp = c.parent >= 0 ? sk.world(c.parent).pos : V3{};
+            std::string plain = nameOf(c.parent);
+            if (plain.rfind("exo_", 0) == 0) plain = "bone_" + plain.substr(4);
+            const int pb = bone(plain);
+            const V3 bp = pb >= 0 ? sk.world(pb).pos : V3{};
+            if (c.parent >= 0) {
+                const M3& wr = sk.world(c.parent).rot;
+                const M3& lr = sk.local(c.parent).rot;
+                const M3& br = sk.bind(c.parent).rot;
+                SDL_Log("hair     parent %s (under %s) world rows x %.2f %.2f %.2f y %.2f %.2f %.2f; local y %.2f %.2f %.2f; bind y %.2f %.2f %.2f", nameOf(c.parent).c_str(),
+                        parentName(c.parent).c_str(), double(wr[0]), double(wr[1]), double(wr[2]), double(wr[3]), double(wr[4]), double(wr[5]),
+                        double(lr[3]), double(lr[4]), double(lr[5]), double(br[3]), double(br[4]), double(br[5]));
+            }
+            SDL_Log("hair     local %.2f %.2f %.2f world %.2f %.2f %.2f parent at %.2f %.2f %.2f, %s at %.2f %.2f %.2f", double(c.local.pos[0]),
+                    double(c.local.pos[1]), double(c.local.pos[2]), double(w[0]), double(w[1]), double(w[2]), double(pp[0]), double(pp[1]),
+                    double(pp[2]), plain.c_str(), double(bp[0]), double(bp[1]), double(bp[2]));
+        }
+        for (auto& s : h.strands) {
+            if (s.root < 0) continue;
+            const V3 r = sk.world(s.root).pos;
+            std::string pts;
+            for (auto& p : s.points) {
+                const scene::Xfm& b = sk.world(p.bone >= 0 ? p.bone : s.root);
+                pts += " (" + std::to_string(int(std::lround(b.pos[0] * 10)) / 10.0).substr(0, 6) + "," + std::to_string(b.pos[1]).substr(0, 6) + "," +
+                       std::to_string(b.pos[2]).substr(0, 6) + " r" + std::to_string(p.rbRadius).substr(0, 4) + " L" + std::to_string(p.length).substr(0, 4) + ")";
+            }
+            SDL_Log("hair     strand root %s at %.2f %.2f %.2f flags %u points:%s", nameOf(s.root).c_str(), double(r[0]), double(r[1]), double(r[2]), s.hookupFlags, pts.c_str());
         }
     }
 }
@@ -1912,6 +2024,7 @@ void Rig::Impl::pollHair(Hair& h, double rate) {
     if (h.reset) {
         if (!h.hooked) hookupHair(h);
         resetHair(h), h.reset = false;
+        logHairAngles(h, true);
         // RB's reset (0x82336F70) [C]: the chain rebuilt, then one step at
         // rate 15 with inertia (+0x18) and friction (+0x24) zeroed, restored.
         if (!hairResetLegacy()) {
@@ -1924,6 +2037,7 @@ void Rig::Impl::pollHair(Hair& h, double rate) {
         }
     }
     const bool rbCollide = !hairCollideLegacy();
+    h.pushes = 0;
     const bool measure = hairMeasuring && !hairSettling;
     if (rbCollide || measure) placeCollides();
     const float gravity = hairGravityLegacy() ? h.p[3] * -0.06430447f : float(h.p[3] * -3.8582678 * 60.0 / (rate * rate));
@@ -1996,6 +2110,7 @@ void Rig::Impl::pollHair(Hair& h, double rate) {
                     if (dist <= 0) continue;
                     const V3 dir = mul(o, 1 / dist);
                     const bool past = outside ? dist < inner : dist > inner;
+                    if (past) ++h.pushes;
                     if (!outside || outer <= inner) {
                         if (past) p.pos = add(p.pos, mul(dir, inner - dist));
                     } else if (past) {
@@ -2072,6 +2187,81 @@ void Rig::Impl::pollHair(Hair& h, double rate) {
         }
     }
     if (measure) measureHair(h, rate);
+    if (!hairSettling) logHairAngles(h, false);
+}
+
+void setHairLogClock(double songSeconds) { gHairLogClockSec = songSeconds; }
+
+// r67 dev log: GD08_HAIRANGLELOG=<part of a hair's or character's name, or
+// 1 for all>: per step, per strand, each point's segment direction in the
+// head bone's frame (bone_head.mesh), as degrees from the same segment at
+// the last reset; the head's turn since the last step (degrees); and the
+// points inside a hooked collide / inside any collide this step.
+void Rig::Impl::logHairAngles(Hair& h, bool atReset) {
+    static const char* want = SDL_getenv("GD08_HAIRANGLELOG");
+    if (!want || !*want || !h.simulate) return;
+    if (std::string(want) != "1" && h.name.find(want) == std::string::npos && dir.name.find(want) == std::string::npos) return;
+    const int hb = bone("bone_head.mesh");
+    if (hb < 0) return;
+    M3 hr = sk.world(hb).rot;
+    for (int r = 0; r < 3; ++r) setRow(hr, r, normalize(row(hr, r)));
+    auto segs = [&](const Hair::Strand& st) {
+        std::vector<V3> v;
+        V3 prev = sk.world(st.root).pos;
+        for (const auto& p : st.points) {
+            v.push_back(normalize(vecRotT(sub(p.pos, prev), hr)));
+            prev = p.pos;
+        }
+        return v;
+    };
+    if (atReset || h.restHead.size() != h.strands.size()) {
+        h.restHead.clear();
+        for (const auto& st : h.strands) h.restHead.push_back(st.root >= 0 ? segs(st) : std::vector<V3>{});
+        h.hasLastHead = false;
+        if (atReset) {
+            SDL_Log("hairang t=%.3f %s/%s reset", gHairLogClockSec, dir.name.c_str(), h.name.c_str());
+            return;
+        }
+    }
+    float turn = 0;
+    if (h.hasLastHead) {
+        float tr = 0;
+        for (int r = 0; r < 3; ++r) tr += dot(row(hr, r), row(h.lastHead, r));
+        turn = std::acos(std::clamp((tr - 1) * 0.5f, -1.0f, 1.0f)) * 57.29578f;
+    }
+    h.lastHead = hr, h.hasLastHead = true;
+    ++h.steps;
+    if (collideWorld.size() != collides.size()) placeCollides();
+    int inHooked = 0, inAny = 0, n = 0;
+    std::string out;
+    char buf[64];
+    for (size_t si = 0; si < h.strands.size(); ++si) {
+        const auto& st = h.strands[si];
+        if (st.root < 0) continue;
+        const std::vector<V3> v = segs(st);
+        out += " s" + std::to_string(si) + ":";
+        for (size_t i = 0; i < v.size() && i < h.restHead[si].size(); ++i) {
+            const float a = std::acos(std::clamp(dot(v[i], h.restHead[si][i]), -1.0f, 1.0f)) * 57.29578f;
+            // The tip's direction too (head frame), for the swing's sign.
+            if (i + 1 == v.size()) SDL_snprintf(buf, sizeof buf, "%.2f(%.3f,%.3f,%.3f)", double(a), double(v[i][0]), double(v[i][1]), double(v[i][2]));
+            else SDL_snprintf(buf, sizeof buf, "%.2f,", double(a));
+            out += buf;
+        }
+        for (const auto& p : st.points) {
+            ++n;
+            bool hk = false, any = false;
+            for (size_t ci = 0; ci < collides.size(); ++ci) {
+                const Collide& c = collides[ci];
+                if (hairPen(c.shape, c.worldRadius > 0 ? c.worldRadius : c.radius, c.length, collideWorld[ci], p.pos, p.rbRadius) > 1e-3f) {
+                    any = true;
+                    hk = hk || std::find(p.hooks.begin(), p.hooks.end(), int(ci)) != p.hooks.end();
+                }
+            }
+            inHooked += hk, inAny += any;
+        }
+    }
+    SDL_Log("hairang t=%.3f %s/%s step %ld head %.2f in %d/%d/%d push %d%s", gHairLogClockSec, dir.name.c_str(), h.name.c_str(), h.steps, double(turn), inHooked, inAny,
+            n, h.pushes, out.c_str());
 }
 
 // GH2 polls the hair once a frame at 60 Hz, with no time step in the maths
@@ -2083,13 +2273,17 @@ namespace {
 double gHairStepHz = 60;
 }  // namespace
 void setHairStepHz(double hz) { gHairStepHz = hz > 0 ? hz : 60; }
+bool hairFixedRate() { return !hairRateLegacy(); }
 
 void Rig::Impl::stepHair(Hair& h, double dSeconds) {
     const double kStep = 1.0 / gHairStepHz;
     h.clock += std::max(0.0, dSeconds);
     int n = int(h.clock / kStep);
     h.clock -= n * kStep;
-    if (n > 4) n = 4, h.clock = 0;
+    // r67 B2: at the fixed 60 Hz a slow frame (the headless runs, 15-30
+    // fps) needs more than 4 steps; GD08_HAIRRATE_LEGACY=1: at most 4.
+    const int cap = hairRateLegacy() ? 4 : 8;
+    if (n > cap) n = cap, h.clock = 0;
     if (n == 0 || h.reset) {
         if (h.reset) return pollHair(h, gHairStepHz);
         return placeHair(h);

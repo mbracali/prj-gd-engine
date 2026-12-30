@@ -181,6 +181,7 @@ VenueView::~VenueView() {
 
 void VenueView::build() {
     Venue& v = world_.venue();
+    static const bool texRigLegacy = SDL_getenv("GD08_TEXRIG_LEGACY") != nullptr;
     // The chain: one draw list over every directory (FindObject's view).
     std::vector<const scene::Directory*> dirs;
     for (const auto& p : v.parts()) dirs.push_back(&p.milo->root());
@@ -237,27 +238,106 @@ void VenueView::build() {
     // into rendered_screen_rec.tex, which the rendered_screen_* meshes'
     // materials show; the band shots hide the members themselves and show
     // the screens) [C data]. The characters' skin renderers name no camera.
+    if (SDL_getenv("GD08_VENUELOG"))
+        for (const scene::Directory* d : dirs)
+            d->forEach([&](scene::Object& o) {
+                auto* t = o.as<scene::TexRenderer>();
+                if (!t || o.as<scene::PatchRenderer>() || !o.dir) return;
+                std::string path;
+                for (const scene::Directory* q = o.dir; q; q = q->parent) path += "/" + q->name;
+                const scene::Object* dr = o.dir->resolve(t->drawName);
+                SDL_Log("venue texrenderer listed %s (dirs %s): draw '%s' (%s) cam '%s' out '%s' showing %d force %d", o.name.c_str(), path.c_str(),
+                        t->drawName.c_str(), dr ? dr->cls.c_str() : "-", t->cam.c_str(), t->outputTexture.c_str(), int(t->draw.showing), int(t->force));
+            });
     for (const scene::Directory* d : dirs)
         d->forEach([&](scene::Object& o) {
             auto* t = o.as<scene::TexRenderer>();
-            if (!t || o.as<scene::PatchRenderer>() || !o.dir || t->cam.empty() || !o.dir->resolve<scene::Cam>(t->cam)) return;
+            if (!t || o.as<scene::PatchRenderer>() || !o.dir) return;
             const scene::Object* drawn = o.dir->resolve(t->drawName);
             if (!drawn) drawn = v.find(t->drawName);
-            if (!drawn || !drawn->as<scene::CharacterObj>()) return;
+            if (!drawn) return;
+            const scene::Cam* named = t->cam.empty() ? nullptr : o.dir->resolve<scene::Cam>(t->cam);
+            const bool member = drawn->as<scene::CharacterObj>() != nullptr;
+            const scene::Cam* own = nullptr;
+            const scene::Object* camBase = nullptr;
+            if (member) {
+                if (!named) return;
+            } else {
+                // r67 A3: a rig rendered into a texture (big_club_06's
+                // crows_flying.rndtex: cam empty, draw the crows_flying
+                // RndDir, rendered through that directory's own Cam.cam;
+                // bandname_gold.rndtex: bandname_render.cam, inside the
+                // drawn group). GD08_TEXRIG_LEGACY=1: not rendered, and the
+                // rig drawn in the world following the shot (the
+                // background sheet).
+                if (texRigLegacy) return;
+                own = named;
+                if (!own)
+                    if (auto* dob = drawn->as<scene::DirObj>())
+                        for (const auto& p : v.proxies())
+                            if (p.object == dob) {
+                                // The proxied directory's camera: the own record's
+                                // second PostLoad name when it is a Cam, else its first Cam.
+                                const scene::Directory& pd = p.milo->root();
+                                const auto* rec = pd.self ? pd.self->as<scene::DirObj>() : nullptr;
+                                if (rec && !rec->objectDir.postRef1.empty()) own = pd.get(rec->objectDir.postRef1) ? pd.get(rec->objectDir.postRef1)->as<scene::Cam>() : nullptr;
+                                if (!own) {
+                                    std::vector<scene::Cam*> cams = pd.all<scene::Cam>();
+                                    if (!cams.empty()) own = cams.front();
+                                }
+                                camBase = dob;
+                                break;
+                            }
+                if (!own) return;
+            }
             const scene::Tex* out = o.dir->resolve<scene::Tex>(t->outputTexture);
             if (!out) return;
             TexRender tr;
             tr.renderer = t, tr.out = out;
+            tr.ownCam = own, tr.camBase = camBase, tr.drawn = drawn;
             tr.w = out->width > 0 ? out->width : 512, tr.h = out->height > 0 ? out->height : 512;
             v.forEach([&](scene::Object& m) {
                 if (auto* mat = m.as<scene::Mat>(); mat && mat->dir && !mat->diffuseTex.empty() && mat->dir->resolve<scene::Tex>(mat->diffuseTex) == out)
                     tr.mats.push_back(mat);
             });
             if (SDL_getenv("GD08_VENUELOG"))
-                SDL_Log("venue tex renderer %s: draw %s cam %s -> %s %dx%d, %zu materials", o.name.c_str(), t->drawName.c_str(), t->cam.c_str(),
-                        t->outputTexture.c_str(), tr.w, tr.h, tr.mats.size());
+                SDL_Log("venue tex renderer %s: draw %s cam %s -> %s %dx%d, %zu materials", o.name.c_str(), t->drawName.c_str(),
+                        own ? own->name.c_str() : t->cam.c_str(), t->outputTexture.c_str(), tr.w, tr.h, tr.mats.size());
             texRenders_.push_back(std::move(tr));
         });
+    // r67 A1 / A2: what a rig's TexRenderer draws (and every group member
+    // under it) appears only through its texture, never in the world pass
+    // (master_animation.grp holds crows_flying: it stays a target of the
+    // animation and draws nothing); the rigs' Cams keep their own transform.
+    {
+        std::unordered_set<const scene::Object*> ownCams;
+        std::vector<const scene::Object*> stack;
+        for (const TexRender& tr : texRenders_) {
+            if (!tr.ownCam) continue;
+            ownCams.insert(tr.ownCam);
+            stack.push_back(tr.drawn);
+            if (auto* dob = tr.drawn->as<scene::DirObj>())
+                for (const auto& p : v.proxies())
+                    if (p.object == dob)
+                        for (scene::Cam* c : p.milo->root().all<scene::Cam>()) ownCams.insert(c);
+            // The rig's inline copy (the venue's sub-directory of the same name).
+            for (const scene::Directory* d : dirs)
+                for (const auto& [owner, sub] : d->subdirs)
+                    if (sub && owner == tr.drawn->name)
+                        for (scene::Cam* c : sub->all<scene::Cam>()) ownCams.insert(c);
+        }
+        while (!stack.empty()) {
+            const scene::Object* o = stack.back();
+            stack.pop_back();
+            if (!o || !texOnly_.insert(o).second) continue;
+            if (auto* g = o->as<scene::Group>())
+                for (const std::string& n : g->objects)
+                    if (const scene::Object* c = g->dir ? g->dir->resolve(n) : nullptr; c && c != g) stack.push_back(c);
+        }
+        world_.pose().setOwnCams(std::move(ownCams));
+        if (SDL_getenv("GD08_VENUELOG"))
+            for (const scene::Object* o : texOnly_) SDL_Log("venue tex-only (not drawn in the world) %s (%s)", o->name.c_str(), o->cls.c_str());
+    }
     for (const auto& p : v.proxies()) {
         auto& list = proxyRoots_[p.object];
         for (const scene::Object* o : drawList({&p.milo->root()})) list.push_back({o, dirEnv(p.milo->root())});
@@ -542,7 +622,7 @@ void VenueView::drawTexRenderers(gfx::MaterialRenderer& mr) {
         const std::string& name = over ? *over : t.drawName;
         const scene::Object* drawn = t.dir->resolve(name);
         if (!drawn) drawn = world_.venue().find(name);
-        const scene::Cam* cam = t.dir->resolve<scene::Cam>(t.cam);
+        const scene::Cam* cam = tr.ownCam ? tr.ownCam : t.dir->resolve<scene::Cam>(t.cam);
         if (!drawn || !cam) continue;
         if (!tr.id) {
             std::string error;
@@ -568,7 +648,17 @@ void VenueView::drawTexRenderers(gfx::MaterialRenderer& mr) {
         static const bool ownCam = SDL_getenv("GD08_TEXRENDER_OWNCAM") != nullptr;
         gfx::Camera gc = cam0;
         gc.jitterX = gc.jitterY = 0;
-        if (ownCam) {
+        // r67 A3: a rig (crows_flying, bandname_render) through its own Cam,
+        // in the frame of the proxy that carries it; the billboards face it.
+        if (tr.ownCam) {
+            scene::Xfm cw = pose.world(cam);
+            if (tr.camBase) cw = scene::compose(cw, pose.world(tr.camBase));
+            gc.world = gfx::toMat4(cw);
+            gc.yFov = cam->yFov, gc.nearPlane = cam->nearPlane, gc.farPlane = cam->farPlane;
+            gc.ortho = cam->yFov == 0;
+            gc.aspect = float(tr.w) / float(tr.h);
+            pose.setCamera(cw);
+        } else if (ownCam) {
             gc.world = gfx::toMat4(pose.world(cam));
             gc.yFov = cam->yFov, gc.nearPlane = cam->nearPlane, gc.farPlane = cam->farPlane;
             gc.ortho = cam->yFov == 0;
@@ -585,7 +675,15 @@ void VenueView::drawTexRenderers(gfx::MaterialRenderer& mr) {
         if (drawn->as<scene::CharacterObj>()) {
             if (bandView_->draw(mr, drawn, env, camera_, false, [&](const scene::Environ* e, const float* at) { selectEnv(mr, e, at); })) ++texRenderMembers_;
         } else {
+            inTexPass_ = true;
             drawObject(mr, drawn, env, nullptr, 0);
+            inTexPass_ = false;
+        }
+        if (tr.ownCam) {
+            scene::Xfm sc;
+            for (size_t i = 0; i < 9; ++i) sc.rot[i] = cam0.world.m[i / 3 * 4 + i % 3];
+            sc.pos = {cam0.world.m[12], cam0.world.m[13], cam0.world.m[14]};
+            pose.setCamera(sc);
         }
         // The walks' check: the texture's lit pixels, now and then, and only
         // for the walks and logs (a read stalls the GPU): GD08_QP_VIDEO (the
@@ -649,6 +747,7 @@ void VenueView::drawObject(gfx::MaterialRenderer& mr, const scene::Object* o, co
                            int depth) {
     const gfx::ScenePose& pose = world_.pose();
     if (!o || depth > 24 || !pose.showing(o)) return;
+    if (!inTexPass_ && texOnly_.count(o)) return;  // r67 A1
     if (onlyCrowd_ && (o->as<scene::Mesh>() || o->as<scene::CharacterObj>() || o->as<scene::ParticleSys>())) return;
     if (auto* m = o->as<scene::Mesh>()) {
         selectEnv(mr, env);

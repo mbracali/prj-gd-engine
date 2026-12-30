@@ -183,10 +183,15 @@ scene::Xfm ScenePose::world(const scene::Object* o, const scene::Xfm& own) const
             // rim light behind the subject and key / fill lights about the
             // view [C data: their local transforms; I: the drawn camera is
             // the one they hang from].
-            const bool followsView = hasCamera_ && camParentsFollow_ && p->as<scene::Cam>();
+            // r67 A2: not a render-to-texture rig's own Cam (setOwnCams).
+            const bool followsView = hasCamera_ && camParentsFollow_ && p->as<scene::Cam>() && !ownCams_.count(p);
             if (followsView && SDL_getenv("GD08_ENVLOG")) {
                 static std::set<const scene::Object*> seen;
-                if (seen.insert(o).second) SDL_Log("pose: %s (%s) follows the view camera through %s", o->name.c_str(), o->cls.c_str(), p->name.c_str());
+                if (seen.insert(o).second) {
+                    std::string path;
+                    for (const scene::Directory* d = p->dir; d; d = d->parent) path += "/" + d->name;
+                    SDL_Log("pose: %s (%s) follows the view camera through %s (dirs %s)", o->name.c_str(), o->cls.c_str(), p->name.c_str(), path.c_str());
+                }
             }
             const scene::Xfm pw = followsView ? camera_ : world(p);
             if (t->constraint == 2) {
