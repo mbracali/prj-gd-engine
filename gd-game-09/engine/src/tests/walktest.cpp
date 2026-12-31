@@ -448,14 +448,28 @@ WalkDriver::WalkDriver(const std::string& scenario) : scenario_(scenario) {
             press(ui::kPad_Select), wait(1200);
             check(rows);
         }
+        // Owner 2026-12-31: blue is the original's SHOW BASS SCORES
+        // (kAction_ShellOption: toggle_leaderboard_scoretype, with a song
+        // highlighted), not Custom Songs; orange opens Custom Songs.
+        for (int i = 0; i < 3; ++i) press(kDown), wait(400);  // past (Random Song), (Make A Setlist) and the heading
+        check("songsel_lbtype 0");
+        press(kBlue), wait(800);
+        check("songsel_lbtype 1");
+        press(kBlue), wait(800);
+        check("songsel_lbtype 0");
+        press(kOrange);  // the ORANGE fret opens the Custom Songs overlay
+        at("custom_songs_screen", 5000);
+        wait(600);
+        press(kTri);
+        at("song_select_screen", 5000);
     } else if (scenario == "rb_realkeys") {
         // C14 (owner: "I can't navigate the menus"): the whole way through
         // Rock Band 2's menus with real keyboard keys only (SDL key events
         // through the input layer, as the owner's keyboard: Enter, Escape,
-        // the arrows, 3 the yellow fret, 4 the blue fret; no buttonDown
+        // the arrows, 3 the yellow fret, 5 the orange fret; no buttonDown
         // injection), each focus move checked by name, and the port's three
         // menus: GAMEPADS (yellow on the main menu), Enhanced Options (the
-        // options menu's last row) and Custom Songs (blue on the song list).
+        // options menu's last row) and Custom Songs (orange on the song list).
         at("splash_screen", 30000);
         key(SDLK_RETURN);
         at("main_screen");
@@ -497,7 +511,7 @@ WalkDriver::WalkDriver(const std::string& scenario) : scenario_(scenario) {
         wait(1000);
         key(SDLK_DOWN), wait(700), check("tshot:song_down");  // the list's highlight a row down
         key(SDLK_UP), wait(700);
-        key(SDLK_4);  // the blue fret: Custom Songs
+        key(SDLK_5);  // the orange fret: Custom Songs (blue is SHOW BASS SCORES)
         at("custom_songs_screen", 5000);
         key(SDLK_ESCAPE);
         at("song_select_screen");
@@ -4058,7 +4072,7 @@ WalkDriver::WalkDriver(const std::string& scenario) : scenario_(scenario) {
         press(kX);  // QUICKPLAY
         at("qp_selsong_screen", 30000);
         wait(800);
-        press(kBlue);  // the BLUE fret opens the Custom Songs overlay (gd09's binding)
+        press(kOrange);  // the ORANGE fret opens the Custom Songs overlay (gd09's binding; blue is SHOW BASS SCORES)
         at("custom_songs_screen", 20000);
         wait(600);
         press(kX);  // open the first folder
@@ -4090,7 +4104,7 @@ WalkDriver::WalkDriver(const std::string& scenario) : scenario_(scenario) {
         // select->difficulty->play chain THROUGH the Custom Songs overlay, which
         // is exactly what failed for the owner (the overlay opened but selecting
         // a foreign song did nothing). Run with --extra-disc gd-game-02=<GH2 iso>
-        // (and/or gd-game-01). Blue fret opens the overlay; the first folder is a
+        // (and/or gd-game-01). Orange fret opens the overlay; the first folder is a
         // shared game (canonical order); expand it, pick its first song, and it
         // must reach gameplay with the song clock running.
         endMs_ = 30000;
@@ -4104,7 +4118,7 @@ WalkDriver::WalkDriver(const std::string& scenario) : scenario_(scenario) {
         press(kX);  // QUICKPLAY
         at("qp_selsong_screen", 30000);
         wait(800);
-        press(kBlue);  // the BLUE fret opens the Custom Songs overlay (gd09's binding)
+        press(kOrange);  // the ORANGE fret opens the Custom Songs overlay (gd09's binding; blue is SHOW BASS SCORES)
         at("custom_songs_screen", 20000);
         wait(600);
         press(kX);  // expand the first shared-game folder (green)
@@ -7849,6 +7863,21 @@ void WalkDriver::runCheck(ui::UiManager& ui, const Step& s, double nowMs) {
             return pass();
         }
         if (nowMs - stepStart_ > std::max(1500.0, s.ms)) return fail("song list starts " + have + ", want " + want);
+        return;
+    }
+    if (s.screen.rfind("songsel_lbtype ", 0) == 0) {
+        // Owner 2026-12-31: the song list's SHOW BASS / HARMONY SCORES flag
+        // (song_select_panel get_prefer_bass_leaderboard +
+        // get_prefer_harmony_leaderboard) is this, on the song list.
+        const int want = std::atoi(s.screen.c_str() + 15);
+        const int have = ui.interp().send("song_select_panel", "get_prefer_bass_leaderboard", {}, false).integerValue() +
+                         ui.interp().send("song_select_panel", "get_prefer_harmony_leaderboard", {}, false).integerValue();
+        if (have == want && ui.currentScreen() == "song_select_screen") {
+            std::printf("  song list score type: %d, as expected\n", have);
+            return pass();
+        }
+        if (nowMs - stepStart_ > std::max(1500.0, s.ms))
+            return fail("on " + ui.currentScreen() + " the song list score type is " + std::to_string(have) + ", want " + std::to_string(want));
         return;
     }
     if (s.screen.rfind("focus_is ", 0) == 0) {

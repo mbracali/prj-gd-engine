@@ -1696,6 +1696,27 @@ bool UiManager::onQuickplaySongList() const {
     return s == "qp_selsong_screen" || s == "song_select_screen";
 }
 
+// Owner 2026-12-31: on The Beatles' song list blue is the original's
+// SHOW BASS SCORES (joypad.dta: kPad_Square kAction_ShellOption on every
+// guitar and the joypad; song_select.dta song_select_panel BUTTON_DOWN_MSG
+// toggle_leaderboard_scoretype on kAction_ShellOption, its help bar's
+// option2) [C data]. The song list's scripts handle kAction_Option (yellow /
+// R1), kAction_ViewModify (Select), kAction_Cancel, kAction_Start,
+// kAction_Confirm, kAction_ShellOption (blue), the raw kPad_L1 only for a
+// kControllerVocals user (a joypad's LB: previous heading), and the list's
+// Up / Down / PageUp / PageDown; the help bar shows cancel, confirm,
+// state_confirm, view_modify, option and option2 [C data]. The guitar's
+// orange (kPad_L1, no button meaning on any guitar) is unhandled there and
+// never advertised, and is the keyboard's 5 / F5 beside blue's 4: Custom
+// Songs moved to it [I: the port's choice]. (A joypad's LB is not routed to
+// the menus, so the vocals' previous heading is never shadowed by it.)
+// GD09_CUSTOMSONGS_BLUE_LEGACY=1: Custom Songs on blue, blue no action.
+bool UiManager::customSongsBlueLegacy() {
+    static const bool legacy = SDL_getenv("GD09_CUSTOMSONGS_BLUE_LEGACY") != nullptr;
+    return legacy;
+}
+int UiManager::customSongsButton() { return customSongsBlueLegacy() ? kPad_Square : kPad_L1; }
+
 bool UiManager::openCustomSongs() {
     if (splash_ >= 0 || phase_ != Phase::Idle || !pending_.empty()) return false;
     if (!onQuickplaySongList()) return false;  // Quick Play only (wave 2)
@@ -1781,11 +1802,17 @@ void UiManager::drawCustomSongsHint() {
     const bool hover = mouseX_ >= x0 && mouseX_ <= x1 && mouseY_ >= y0 && mouseY_ <= y1;
     PortDraw pd(*this);
     pd.begin(0);
-    pill(pd, x0, y0, x1, y1, hover ? PortDraw::Color{0.3f, 0.55f, 1.f, 1} : PortDraw::Color{0.78f, 0.78f, 0.78f, 0.9f});
-    pill(pd, x0 + 2.5f, y0 + 2.5f, x1 - 2.5f, y1 - 2.5f, hover ? PortDraw::Color{0.08f, 0.18f, 0.45f, 0.95f} : PortDraw::Color{0.04f, 0.04f, 0.04f, 0.9f});
-    // The blue fret's mark (the blue fret opens it too).
+    const bool blue = customSongsBlueLegacy();
+    pill(pd, x0, y0, x1, y1,
+         hover ? (blue ? PortDraw::Color{0.3f, 0.55f, 1.f, 1} : PortDraw::Color{1.f, 0.55f, 0.1f, 1}) : PortDraw::Color{0.78f, 0.78f, 0.78f, 0.9f});
+    pill(pd, x0 + 2.5f, y0 + 2.5f, x1 - 2.5f, y1 - 2.5f,
+         hover ? (blue ? PortDraw::Color{0.08f, 0.18f, 0.45f, 0.95f} : PortDraw::Color{0.45f, 0.2f, 0.04f, 0.95f})
+               : PortDraw::Color{0.04f, 0.04f, 0.04f, 0.9f});
+    // The mark of the fret that opens it too: orange (blue with
+    // GD09_CUSTOMSONGS_BLUE_LEGACY=1).
     const float cy = (y0 + y1) * 0.5f;
-    pd.quad(x0 + 22, cy - 4, x0 + 46, cy + 4, PortDraw::Color{0.3f, 0.55f, 1.f, 1});
+    const PortDraw::Color fret = customSongsBlueLegacy() ? PortDraw::Color{0.3f, 0.55f, 1.f, 1} : PortDraw::Color{1.f, 0.55f, 0.1f, 1};
+    pd.quad(x0 + 22, cy - 4, x0 + 46, cy + 4, fret);
     canvas_.flush();
     pd.begin(1);
     pd.text("CUSTOM SONGS", (x0 + 56 + x1 - 18) * 0.5f, cy, (y1 - y0) * 0.62f, PortDraw::Color{1, 1, 1, 1}, 0x22);
@@ -1890,6 +1917,13 @@ std::vector<Value> UiManager::buttonArgs(int button, int player) {
         if (!legacy && interp_.findObject("profile_mgr")) action = 3;
         break;
     }
+    // Owner 2026-12-31: blue is kAction_ShellOption (joypad.dta: (kPad_Square
+    // kAction_ShellOption) on every guitar and the joypad; macros.dta
+    // kAction_ShellOption 15) [C data]: the song list's SHOW BASS SCORES.
+    // GD09_CUSTOMSONGS_BLUE_LEGACY=1: no action (blue opened Custom Songs).
+    case kPad_Square:
+        if (!customSongsBlueLegacy() && interp_.findObject("profile_mgr")) action = 15;
+        break;
     default: break;
     }
     const Value user = interp_.send("game", "get_player_config", {Value::integer(player)}, false);
@@ -1942,13 +1976,13 @@ void UiManager::routeButton(int button, int player) {
                     int(phase_), int(pending_.size()));
         return;
     }
-    // Additive songs: the BLUE fret on Quick Play's song screen opens the Custom
-    // Songs overlay (before the screen's own handlers see it). Rock Band's setlist
-    // already binds the YELLOW fret (kPad_Circle) to change the song sort, so the
-    // overlay sits on blue (kPad_Square) and yellow falls through to the native
-    // sort — they no longer collide (gd-game-09 is the special case on the fret;
-    // every other host opens the overlay on yellow).
-    if (button == kPad_Square && openCustomSongs()) return;
+    // Additive songs: the ORANGE fret (kPad_L1) on Quick Play's song screen opens
+    // the Custom Songs overlay (before the screen's own handlers see it). The
+    // Beatles' song list handles yellow (NEXT CATEGORY), Select (CHANGE
+    // SORTING) and blue (SHOW BASS SCORES, kAction_ShellOption) but not a
+    // guitar's orange (see customSongsBlueLegacy); blue falls through to the
+    // original's toggle. GD09_CUSTOMSONGS_BLUE_LEGACY=1: the overlay on blue.
+    if (button == customSongsButton() && openCustomSongs()) return;
     const std::vector<Value> args = buttonArgs(button, player);
     // The ui object, the screen's script, GHScreen's auto back, the focus
     // panel's script, then PanelDir (the focused component, navigation).

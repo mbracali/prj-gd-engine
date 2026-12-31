@@ -263,13 +263,17 @@ public:
     // waits out the cheat codes; openGamepads opens it now).
     void yellowButton();
     void openGamepads();
-    // The blue fret on Quick Play's song screen opens the Custom Songs overlay
-    // (additive songs); true when it took the fret.
+    // The orange fret (kPad_L1) on Quick Play's song screen opens the Custom
+    // Songs overlay (additive songs); true when it opened. Blue stays the
+    // original's SHOW BASS SCORES (GD09_CUSTOMSONGS_BLUE_LEGACY=1: blue opens it).
     bool openCustomSongs();
+    static bool customSongsBlueLegacy();
+    // The fret that opens Custom Songs on the song list (kPad_L1, or kPad_Square
+    // with GD09_CUSTOMSONGS_BLUE_LEGACY=1).
+    static int customSongsButton();
     // The port's "CUSTOM SONGS" hint pill on the Quick Play song screen (additive
-    // songs): its rectangle in menu units when it shows (on qp_selsong_screen).
-    // Drawn on the blue fret so it does not collide with Rock Band's own yellow
-    // sort legend; a click opens the overlay too.
+    // songs): its rectangle in menu units when it shows, with the orange fret's
+    // mark; a click opens the overlay too.
     bool customSongsHint(float& x0, float& y0, float& x1, float& y1) const;
     void drawCustomSongsHint();
     // Mouse support (gd01's UiSystem::mouse): at (x, y) in menu units,
