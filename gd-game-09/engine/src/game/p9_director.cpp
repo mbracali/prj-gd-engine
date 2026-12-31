@@ -228,6 +228,13 @@ void Director::setCurrentDir(const scene::Directory* d) {
         });
     shotDirty_ = true;
     ++placement_;
+    // gd09 C8 [Q]: a dreamscape song without dream_outfit keys (Hello Goodbye:
+    // none) still opens in Abbey Road in the members' studio clothes and
+    // moves to the dream scenes in the dream ones (xref 20_song_hellogoodbye_7
+    // against _1.._6): each scene change re-runs 5.2 with the empty symbol
+    // (historical in abbeyroad, dream elsewhere). GD09_P9DREAMSCENE_LEGACY=1: only the keys.
+    static const bool sceneLegacy = SDL_getenv("GD09_P9DREAMSCENE_LEGACY") != nullptr;
+    if (dream_ && !sceneLegacy && std::none_of(sets_.begin(), sets_.end(), [](const auto& k) { return k.prop == "dream_outfit"; })) setDreamOutfit("");
     SDL_Log("p9: current dir %s (%s)", d->name.c_str(), waypoints_ ? waypoints_->name.c_str() : "no waypoints");
 }
 
@@ -401,6 +408,11 @@ const scene::CamShot* Director::pick(const std::string& cat) {
     if (list.empty()) {
         static int missing = 0;
         if (++missing <= 20) SDL_Log("p9: no %s shot in %s", cat.c_str(), currentDir_->name.c_str());
+        // gd09 C8 [Q]: game_win_camera's OUTRO_FINALE / OUTRO_VENUE / WIN, in
+        // that order: a venue without an outro shot (cavern) takes WIN, the
+        // simplest reading. GD09_P9WINFALLBACK_LEGACY=1: none (the last shot stays).
+        static const bool fbLegacy = SDL_getenv("GD09_P9WINFALLBACK_LEGACY") != nullptr;
+        if (!fbLegacy && (cat == "OUTRO_FINALE" || cat == "OUTRO_VENUE")) return pick(cat == "OUTRO_FINALE" ? "OUTRO_VENUE" : "WIN");
         return nullptr;
     }
     const bool special = cat.rfind("dc_", 0) == 0 || cat == "WIN" || cat == "LOSE" || cat == "INTRO_VENUE" || cat == "OUTRO_VENUE" ||

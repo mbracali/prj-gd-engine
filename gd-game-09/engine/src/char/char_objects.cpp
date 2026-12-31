@@ -908,7 +908,11 @@ std::string clipSetProxyFile(const Object& o) {
         size_t pos = 0;
         milo_order::Scope order(o.bigEndian);
         Rd r(o.record, pos);
-        r.version({17, 23}, "CharClipSet");
+        // gd09 C8: The Beatles' rev 24 (r4 4.6) too (the guitar rigging's
+        // strum sets are proxies). GD09_P9STRUMSET_LEGACY=1: 17 / 23 only.
+        static const bool legacy24 = SDL_getenv("GD09_P9STRUMSET_LEGACY") != nullptr;
+        const uint32_t rev = r.version({17, 23, 24}, "CharClipSet");
+        if (rev == 24 && legacy24) return {};
         ObjectDirData od;
         objectDirPre(r, od);
         return od.proxyFile;

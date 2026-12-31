@@ -23,6 +23,7 @@
 #include <cctype>
 #include <cmath>
 #include <cstdio>
+#include <map>
 #include <set>
 #include <string>
 #include <vector>
@@ -105,6 +106,26 @@ struct Band::P9Member {
     std::vector<std::pair<int, std::array<float, 4>>> resetCh;
     std::vector<std::array<float, 4>> lastSet;
     bool primed = false;
+    // gd09 C8 eyes (r5 4.2 / 4.3): the interest picked, its look time, the
+    // refractory clock per interest, the dart state; procedural blinks.
+    std::string interest;
+    float lookTimer = 0, lookTime = 3, lastSec = -1;
+    std::map<std::string, float> refractory;  // interest -> seconds until it may be picked again
+    std::array<float, 3> dart{};
+    int dartsLeft = 0;
+    float dartWait = 0;
+    float blinkNext = -1, blinkT = -1;
+    bool lipBlinks = false;  // procedural blink: seconds to the next, seconds into the current (< 0: none)
+    uint32_t categoryMask = 0, ownBit = 0;
+    std::string cameraWeight;
+    bool eyeDbg = false;
+    bool instHidden = false;
+    float eyesLastBlink = 0;
+    bool eyesArmed = false;
+    int picks = 0;
+    // The IK hands' hand and forearm bones (their bind position each frame).
+    std::vector<int> ikBones;
+    bool ikBonesFound = false;
     // The log: the last pose of every bone.
     std::vector<std::array<float, 9>> lastRot;
 };
@@ -200,7 +221,9 @@ void Band::p9Assemble(Member& m) {
                 if (proxy.empty() && x.name == want && x.cls == "CharClipSet") proxy = scene::clipSetProxyFile(x);
             });
             std::string base = proxy.substr(proxy.find_last_of('/') == std::string::npos ? 0 : proxy.find_last_of('/') + 1);
-            for (const char* dirp : {"char/rigging/drum/", "char/rigging/"})
+            // gd09 C8: the guitar rigging's strum sets (strum_right[_acoustic],
+            // strum_left[_acoustic]) live in char/guitar [C data].
+            for (const char* dirp : {"char/rigging/drum/", "char/rigging/", "char/guitar/"})
                 if (!set && !base.empty() && data_.exists(scene::miloArkPath(std::string(dirp) + base))) set = clips_->get("", std::string(dirp) + base);
             if (log) SDL_Log("band: p9 %s %s clips %s proxy '%s'", m.slot.c_str(), o->name.c_str(), want.c_str(), proxy.c_str());
         }
@@ -225,14 +248,90 @@ void Band::p9Assemble(Member& m) {
     }
     // [I] The guitar rigging's IK (fret / strum / hand ikhands, fret.ikmidi)
     // reaches for the instrument's targets; the port does not place the
-    // instrument at the hands' rest, so the IK is off for the guitarists.
-    // GD09_P9GUITARIK=1: on (the arms stretch, the hair with them).
+    // instrument at the hands' rest, so C7 turned the IK off for the guitarists.
+    // (C7: the arms stretched, the hair with them.)
     // Ringo's hand / foot IK stays on: the strokes reach the pads through it
     // (the servo channel reset below keeps the stick tips from drifting).
     // GD09_P9DRUMIK_OFF=1: off (the hands then hold still).
-    if ((m.slot != "ringo" && !envOn("GD09_P9GUITARIK")) || (m.slot == "ringo" && envOn("GD09_P9DRUMIK_OFF")))
+    // gd09 C8: the guitar IK is on by default (the IK targets now sit on the
+    // instrument, the hands' bind is restored each frame, the stray
+    // ungrouped hand is off). GD09_P9GUITARIK_LEGACY=1: off, as C7.
+    if ((m.slot != "ringo" && envOn("GD09_P9GUITARIK_LEGACY")) || (m.slot == "ringo" && envOn("GD09_P9DRUMIK_OFF")))
         for (const auto& o : c.dir().objects)
             if (o->as<scene::CharIKHand>() || o->as<scene::CharIKMidi>()) c.rig().setEnabled(o->name, false);
+    // gd09 C8: guitar_rh's stray right_hand.ikhand (the left-handed rig's
+    // fret-hand spot IK, outside its hand_iks poll group; guitar_lh has no
+    // such left one) pulled the strumming hand ~22% toward the neck's hand
+    // spots every frame (two targets at rest offsets 31 and 44 weigh 0.15 +
+    // 0.08). [I] An IK hand outside the rigging's poll group is not polled.
+    // GD09_P9IKGROUP_LEGACY=1: polled.
+    if (!envOn("GD09_P9IKGROUP_LEGACY")) {
+        std::set<std::string> grouped;
+        bool hasGroup = false;
+        for (const auto& o : c.dir().objects)
+            if (auto* g = o->as<scene::CharPollGroup>()) {
+                hasGroup = true;
+                grouped.insert(g->polls.begin(), g->polls.end());
+            }
+        if (hasGroup)
+            for (const auto& o : c.dir().objects)
+                if (o->as<scene::CharIKHand>() && !grouped.count(o->name)) c.rig().setEnabled(o->name, false);
+    }
+    // gd09 C8: the outfit names its own head and hands (sgtpepper_alt:
+    // ../john_headhands_short.milo [C data]) on top of the era's that
+    // assembleP9 loads (+1headhands: _long for dream / late); the second set's
+    // hands (j_hands_long / j_hands_shrt, distinct names) both drew, the
+    // unused one's arm vertices pulled out into long skin-coloured spikes
+    // from the shoulders: the "pink lines behind John". The outfit's set wins
+    // [I]: the era set's hand meshes are hidden when the outfit brought
+    // another. GD09_P9HEADHANDS_LEGACY=1: both drawn.
+    if (!envOn("GD09_P9HEADHANDS_LEGACY"))
+        if (auto bit = p9Builds_.find(m.slot); bit != p9Builds_.end() && bit->second.outfits.count("+1headhands")) {
+            const std::string era = bit->second.outfits.at("+1headhands");
+            const std::string other = era.find("_headhands_long") != std::string::npos ? "_headhands_short" : "_headhands_long";
+            if (!c.outfitAdded(other).empty()) {
+                int n = 0;
+                for (const scene::Object* o : c.outfitAdded(era))
+                    if (o->as<scene::Mesh>() && o->name.find("_hands_") != std::string::npos) c.setShowing(o, false), ++n;
+                if (log) SDL_Log("band: p9 %s: the outfit's %s hands, %d of %s hidden", m.slot.c_str(), other.c_str(), n, era.c_str());
+            }
+        }
+    // gd09 C8: the lower LODs (_lod01 / _lod02) of a mesh no group holds draw
+    // on top of lod00: the outfit's headhands' hh_lod groups share their
+    // names with the era set's, so its j_hands_shrt_lod01 / _lod02 stayed
+    // ungrouped roots, and lod02's 4-bone GPU skin threw the arm vertices out
+    // (the thick spike over John's shoulder). [I] An ungrouped lower-LOD
+    // mesh with a lod00 sibling is hidden. GD09_P9LODORPHAN_LEGACY=1: drawn.
+    if (!envOn("GD09_P9LODORPHAN_LEGACY")) {
+        std::set<std::string> grouped;
+        for (const auto& o : c.dir().objects)
+            if (auto* g = o->as<scene::Group>()) grouped.insert(g->objects.begin(), g->objects.end());
+        int n = 0;
+        for (const auto& o : c.dir().objects) {
+            if (!o->as<scene::Mesh>() || grouped.count(o->name)) continue;
+            for (const char* lod : {"_lod01", "_lod02"}) {
+                const size_t at = o->name.find(lod);
+                if (at == std::string::npos) continue;
+                std::string base = o->name;
+                base.replace(at, 6, "_lod00");
+                if (c.dir().get(base)) c.setShowing(o.get(), false), ++n;
+            }
+        }
+        if (log && n) SDL_Log("band: p9 %s: %d ungrouped lower-LOD meshes hidden", m.slot.c_str(), n);
+    }
+    // gd09 C8: guitar_rh's left_hand.weight / right_hand.weight setters (flags
+    // kP9LeftArm 1 / kP9RightArm 2, offset 1, scale -1) name no driver,
+    // where guitar_lh's name main.drv [C data]; they never read the clips'
+    // arm flags, and John's and George's hands stayed on the IK through the
+    // clips that take them off the guitar (j_d_wave_01, flags 0x7f313: the
+    // hands 2.7 x their reach, 15-20 s of Hello Goodbye). [I] A flagged setter
+    // without driver or source reads the main driver (the rigging is an
+    // outfit: its pointer into the character did not survive).
+    // GD09_P9SETTERDRV_LEGACY=1: as read.
+    if (!envOn("GD09_P9SETTERDRV_LEGACY") && c.mainDriver())
+        for (const auto& o : c.dir().objects)
+            if (auto* ws = o->as<scene::CharWeightSetter>(); ws && ws->flags && ws->driver.empty() && ws->sourceWeight.empty())
+                c.rig().setSetterDriver(o->name, c.mainDriver()->name());
     // The instrument (inst0) and the stand flag [I: the guitarists stand, the drummer sits].
     const int mi = memberIndex(m.slot);
     if (mi >= 0 && !config_.p9Instruments[size_t(mi)].empty()) st->instrument = config_.p9Instruments[size_t(mi)].front();
@@ -472,6 +571,20 @@ public:
         } else if (msg == "drum_lhand" || msg == "drum_rhand" || msg == "strum_no_flags") {
             // drum_hit / strum_no_flags: the group's get_clip, no flags.
             if (scene::CharClipGroup* g = set->group(str(0))) clip = set->next(*g);
+        } else if (msg == "midi_parser_flags") {
+            // gd09 C8: the fret flag parser (<m>_fret_flags, GUITARFRETFLAGS:
+            // finger | vibrato, chord kinds) keeps the flags for the next
+            // fret group [I: CharDriverMidi's flag_parser natives].
+            const Value v = val(0);
+            fretFlags_ = v.isNumber() ? uint32_t(int32_t(v.number())) : 0u;
+            return true;
+        } else if (msg == "midi_parser_group" && !groupLegacy()) {
+            // gd09 C8: the fret parser (GUITARFRETMAPPINGS): the group's clip
+            // matching the flag parser's flags, else its get_clip [I].
+            if (scene::CharClipGroup* g = set->group(str(0))) {
+                if (fretFlags_) clip = set->nextMatching(*g, fretFlags_);
+                if (!clip) clip = set->next(*g);
+            }
         } else if (msg == "strum") {
             // strum: the play flags & kP9PlayAndAttitudeFlags, else get_clip.
             if (scene::CharClipGroup* g = set->group(str(0))) {
@@ -493,6 +606,12 @@ private:
     std::function<uint32_t()> flags_;
     std::function<bool(const std::string&, scene::CharClipSamples*, float, float)> play_;
     float lhand_ = 1, rhand_ = 1;
+    uint32_t fretFlags_ = 0;
+    // GD09_P9FRETGROUP_LEGACY=1: midi_parser_group / _flags not handled (C7).
+    static bool groupLegacy() {
+        static const bool v = envOn("GD09_P9FRETGROUP_LEGACY");
+        return v;
+    }
 };
 }  // namespace
 
@@ -520,6 +639,9 @@ void Band::p9LoadSong(const MidiFile& midi, const Song* song) {
                     else if (o->name == "string_low.dmidi") parser = m.slot + "_string_low";
                 }
                 if (!parser.empty()) hooks.push_back({&m, P9Part::kDriverMidi, o->name, parser, dm->blendOverridePct > 0 ? dm->blendOverridePct : 1.0f});
+                // gd09 C8: fret.dmidi's flag parser (<m>_fret_flags) [I: the record's flag_parser, else by name].
+                if (!drum && o->name == "fret.dmidi" && !envOn("GD09_P9FRETGROUP_LEGACY"))
+                    hooks.push_back({&m, P9Part::kDriverMidi, o->name, dm->flagParser.empty() ? m.slot + "_fret_flags" : dm->flagParser, 1.0f});
             } else if (o->as<scene::CharIKMidi>() && !drum) {
                 hooks.push_back({&m, P9Part::kIkMidi, o->name, m.slot + "_fret_pos", 1});
             } else if (auto* ws = o->as<scene::CharWeightSetter>(); ws && ws->header.type == "drummer_play") {
@@ -587,6 +709,16 @@ void Band::p9Enter(Member& m) {
         for (chr::ClipSet* s : st.sets)
             if (s) s->listChannels(mainCh, s->data().moveSelf);
         if (chr::ClipDriver* d = c.mainDriver(); d && d->clipSet()) d->clipSet()->listChannels(mainCh, false);
+        // gd09 C8: nor the channels a blending driver writes (the guitar
+        // rigging's fret / strum dmidis pose bone_L-tip_fret and
+        // bone_R-pick_strum, the hands' IK targets): a blend sets them each
+        // frame, and "bind + last stroke" on top made them flip between the
+        // clip's value and the bind every other frame (the IK hands reached
+        // 20-45 units off). Only the additive drivers' strokes are rebuilt.
+        // GD09_P9BLENDRESET_LEGACY=1: as C7.
+        if (!envOn("GD09_P9BLENDRESET_LEGACY"))
+            for (const auto& d : c.drivers())
+                if (d && d.get() != c.mainDriver() && d->apply == chr::ClipDriver::kApplyBlend && d->clipSet()) d->clipSet()->listChannels(mainCh, false);
         auto& ch = c.bones().channels();
         for (size_t i = 0; i < ch.size(); ++i) {
             if (mainCh.find(ch[i].name) >= 0 || startsWith(ch[i].name, "bone_facing")) continue;
@@ -625,11 +757,253 @@ void Band::p9PrePoll(Member& m) {
         st.lastSet[k] = set;
     }
     st.primed = true;
+    // gd09 C8: the IK hands' bones back to their bind position before the
+    // pose (the clips key their rotations only [C data: no bone_L-hand.pos /
+    // bone_L-foreArm.pos channel in the guitar bodies]): a stretched hand
+    // (stretch = 1 puts it on the goal) otherwise kept its stretched local
+    // position frame after frame and the arms grew to 2.5x [I: RB's servo
+    // rebuilds every bone's local from its clips and bind each frame].
+    // A clip that keys the position still sets it after this.
+    // GD09_P9IKBIND_LEGACY=1: kept.
+    static const bool ikBindLegacy = envOn("GD09_P9IKBIND_LEGACY");
+    if (!ikBindLegacy) {
+        chr::Skeleton& sk = m.character->skeleton();
+        if (!st.ikBonesFound) {
+            st.ikBonesFound = true;
+            for (const auto& o : m.character->dir().objects)
+                if (auto* h = o->as<scene::CharIKHand>()) {
+                    const int hb = sk.find(h->hand);
+                    for (int b = hb, k = 0; b >= 0 && k < 2; b = sk.parent(b), ++k)
+                        if (std::find(st.ikBones.begin(), st.ikBones.end(), b) == st.ikBones.end()) st.ikBones.push_back(b);
+                }
+        }
+        for (int b : st.ikBones) {
+            scene::Xfm x = sk.local(b);
+            if (x.pos != sk.bind(b).pos) x.pos = sk.bind(b).pos, sk.setLocal(b, x);
+        }
+    }
 }
 
 void Band::p9Poll(Member& m) {
     if (!p9m_.count(&m) || over_) return;
     p9Repick(m, false);
+    p9HideInstrument(m);
+    p9Eyes(m);
+}
+
+// gd09 C8: the loaded instrument (instrument0: Paul's bass) hidden while the
+// member plays a clip flagged kP9HideInstrument (16, config/gen/macros.dta)
+// or a keys_ / sitar_ group (Paul at the piano in Hello Goodbye's opening:
+// keys_sit_idle moves bone_guitar ~190 units up out of the way, and the bass
+// hung in the air over the studio) [I: the port loads only slot 0's
+// instrument, the configuration's piano is not loaded].
+// GD09_P9HIDEINST_LEGACY=1: always shown.
+void Band::p9HideInstrument(Member& m) {
+    static const bool legacy = envOn("GD09_P9HIDEINST_LEGACY");
+    if (legacy) return;
+    auto& st = *p9m_[&m];
+    chr::Character& c = *m.character;
+    const chr::ClipDriver* d = st.active ? st.active : c.mainDriver();
+    const scene::CharClipSamples* cur = d ? d->firstPlaying() : nullptr;
+    const bool hide = (cur && (cur->flags & 16u)) || startsWith(st.group, "keys_") || startsWith(st.group, "sitar_");
+    if (hide == st.instHidden) return;
+    st.instHidden = hide;
+    int n = 0;
+    for (const scene::Object* o : c.outfitAdded("char/instrument/"))
+        if (o->as<scene::Mesh>()) c.setShowing(o, !hide), ++n;
+    if (log) SDL_Log("band: p9 %s instrument %s (%d meshes, group %s)", m.slot.c_str(), hide ? "hidden" : "shown", n, st.group.c_str());
+}
+
+// gd09 C8: the waypoint slot's stand flag (rb_band.cpp p9Place).
+void Band::p9SetStand(Member& m, bool stand) {
+    auto it = p9m_.find(&m);
+    if (it == p9m_.end()) return;
+    if (it->second->stand == stand) return;
+    it->second->stand = stand;
+    if (entered_) p9Repick(m, false);
+}
+
+// ---- the eyes (r5 4.2 / 4.3) ------------------------------------------------
+//
+// [I] The simplest reading of the spec's picker: the candidates are the
+// character's own CharInterests and the venue's; an interest counts when its
+// category_flags share a bit with the filter (the director's FILTER_ mask,
+// else CharEyes default_interest_categories) and it lies within its
+// max_view_angle of the head's forward; the score is priority x (1 - angle /
+// max_view_angle); the current one and those in their refractory period are
+// skipped; the director's FOCUS_ interest wins when visible. A new pick after
+// the look time (min..max_look_time of the interest, defaults 1..3 s), or
+// after min_look_time on a blink or when the target left the view. No
+// candidate: the rig's own projected point (the C7 behaviour). Darts: the
+// interest's ruleset, else WorldCamEyeDart.dart (the spec's values when the
+// venue has none). GD09_P9EYES_LEGACY=1: the rig's own point picking only.
+void Band::p9Eyes(Member& m) {
+    static const bool legacy = envOn("GD09_P9EYES_LEGACY");
+    auto& st = *p9m_[&m];
+    chr::Character& c = *m.character;
+    if (legacy) return;
+    const float now = float(seconds_);
+    const float dt = st.lastSec < 0 ? 0.0f : std::clamp(now - st.lastSec, 0.0f, 0.25f);
+    st.lastSec = now;
+    scene::Xfm head;
+    if (!c.worldOf("bone_head.mesh", head)) return;
+    const std::array<float, 3> fwd = {head.rot[3], head.rot[4], head.rot[5]};
+    // The filter (once): CharEyes default_interest_categories, the member's own bit.
+    if (!st.categoryMask) {
+        static const std::map<std::string, uint32_t> own = {{"john", 32}, {"george", 64}, {"ringo", 128}, {"paul", 256}};
+        st.ownBit = own.count(m.slot) ? own.at(m.slot) : 0;
+        for (const auto& o : c.dir().objects)
+            if (auto* e = o->as<scene::CharEyes>(); e && e->defaultInterestCategories) st.categoryMask = e->defaultInterestCategories, st.cameraWeight = e->cameraWeight;
+        if (!st.categoryMask) st.categoryMask = 0xffffffffu;
+    }
+    uint32_t mask = st.categoryMask;
+    std::string focus;
+    if (startsWith(st.attention, "FILTER_NO_AUTHORED_INTERESTS")) mask = 0;
+    else if (startsWith(st.attention, "FILTER_")) {
+        static const std::map<std::string, uint32_t> cat = {{"Camera", 1}, {"Mic", 2}, {"Crowd", 4}, {"FretHand", 8}, {"DrumTarget", 16}, {"John", 32},
+                                                            {"George", 64}, {"Ringo", 128}, {"Paul", 256}, {"Eyes", 512}};
+        auto it = cat.find(st.attention.substr(7));
+        if (it != cat.end()) mask = it->second | st.ownBit;
+    } else if (startsWith(st.attention, "FOCUS_")) {
+        focus = st.attention.substr(6);
+    }
+    // The candidates.
+    struct Cand {
+        std::string name;
+        const scene::CharInterest* intr;
+        std::array<float, 3> pos;
+    };
+    std::vector<Cand> cands;
+    // Every member's character interests (between_eyes, fret hand: the
+    // others' are what John / George / Ringo / Paul / Eyes categories name).
+    for (auto& om : members_) {
+        if (!om->character || !om->character->visible) continue;
+        chr::Character& oc = *om->character;
+        oc.forEachObject([&](scene::Object& o) {
+            if (auto* in = o.as<scene::CharInterest>()) {
+                if (&oc == &c && o.name.find("between_eyes") != std::string::npos) return;  // [I] not one's own face
+                // The interest's local under its parent bone (CharInterest is
+                // a Trans the skeleton does not hold).
+                scene::Xfm pw;
+                if (!in->trans.parent.empty() && oc.worldOf(in->trans.parent, pw)) cands.push_back({o.name, in, scene::compose(in->trans.local, pw).pos});
+            }
+        });
+    }
+    world_.venue().forEach([&](scene::Object& o) {
+        if (auto* in = o.as<scene::CharInterest>()) {
+            scene::Xfm x = in->trans.local;
+            if (!in->trans.parent.empty() && o.dir)
+                if (const scene::Object* p = o.dir->resolve(in->trans.parent); p && p != &o) x = scene::compose(in->trans.local, world_.pose().world(p));
+            cands.push_back({o.name, in, x.pos});
+        }
+    });
+    auto angleTo = [&](const std::array<float, 3>& p) {
+        std::array<float, 3> d = {p[0] - head.pos[0], p[1] - head.pos[1], p[2] - head.pos[2]};
+        const float l = std::sqrt(d[0] * d[0] + d[1] * d[1] + d[2] * d[2]);
+        if (l < 1e-4f) return 180.0f;
+        const float cs = std::clamp((d[0] * fwd[0] + d[1] * fwd[1] + d[2] * fwd[2]) / l, -1.0f, 1.0f);
+        return std::acos(cs) * 57.29578f;
+    };
+    if (envOn("GD09_P9EYEDBG") && !st.eyeDbg && now > 30) {
+        st.eyeDbg = true;
+        SDL_Log("p9 eyes %s: mask %#x, %zu candidates, head at %.0f %.0f %.0f fwd %.2f %.2f %.2f", m.slot.c_str(), mask, cands.size(), double(head.pos[0]), double(head.pos[1]),
+                double(head.pos[2]), double(fwd[0]), double(fwd[1]), double(fwd[2]));
+        for (auto& om : members_)
+            if (om->character)
+                om->character->forEachObject([&](scene::Object& o) {
+                    if (auto* in = o.as<scene::CharInterest>())
+                        SDL_Log("  %s parent %s local %.1f %.1f %.1f", o.name.c_str(), in->trans.parent.c_str(), double(in->trans.local.pos[0]), double(in->trans.local.pos[1]),
+                                double(in->trans.local.pos[2]));
+                });
+        for (const auto& k : cands)
+            SDL_Log("  %s cat %#x pri %.2f view %.0f angle %.0f at %.0f %.0f %.0f", k.name.c_str(), k.intr->categoryFlags, double(k.intr->priority), double(k.intr->maxViewAngle), double(angleTo(k.pos)), double(k.pos[0]), double(k.pos[1]), double(k.pos[2]));
+    }
+    auto visible = [&](const Cand& k) { return angleTo(k.pos) <= (k.intr->maxViewAngle > 0 ? k.intr->maxViewAngle : 45.0f); };
+    for (auto& [n, t] : st.refractory) t -= dt;
+    const Cand* cur = nullptr;
+    for (const auto& k : cands)
+        if (k.name == st.interest) cur = &k;
+    // A blink (4.3 step 1): the lid weight falls under 0.3 after above 0.8.
+    bool blink = false;
+    {
+        const float b = st.lastW.empty() || st.blinkName < 0 ? 0.0f : st.lastW[size_t(st.blinkName)];
+        if (b > 0.8f) st.eyesArmed = true;
+        if (st.eyesArmed && b < 0.3f) blink = true, st.eyesArmed = false;
+    }
+    st.lookTimer += dt;
+    const float minLook = cur && cur->intr->minLookTime > 0 ? cur->intr->minLookTime : 1.0f;
+    // Only while the camera weight is 0 (4.3 step 2).
+    const bool camera = !st.cameraWeight.empty() && c.rig().weightOf(st.cameraWeight) > 0;
+    bool pick = !cur || st.lookTimer > st.lookTime || (st.lookTimer > minLook && (blink || !visible(*cur)));
+    if (!focus.empty() && (!cur || cur->name != focus)) pick = true;
+    if (pick && !camera) {
+        const Cand* best = nullptr;
+        float bestScore = -1;
+        for (const auto& k : cands) {
+            if (!focus.empty() && k.name == focus && visible(k)) {
+                best = &k;
+                break;
+            }
+            if (cur && k.name == cur->name) continue;
+            // [Q] category 0 (every venue prop interest): not filtered, the
+            // simplest reading; the FILTER_NO_AUTHORED_INTERESTS mask 0 drops all.
+            if (!mask || (k.intr->categoryFlags && !(k.intr->categoryFlags & mask))) continue;
+            if (auto it = st.refractory.find(k.name); it != st.refractory.end() && it->second > 0) continue;
+            const float mv = k.intr->maxViewAngle > 0 ? k.intr->maxViewAngle : 45.0f;
+            const float a = angleTo(k.pos);
+            if (a > mv) continue;
+            const float score = std::max(k.intr->priority, 0.01f) * (1.0f - a / mv);
+            if (score > bestScore) bestScore = score, best = &k;
+        }
+        if (cur && best != cur) st.refractory[cur->name] = cur->intr->refractoryPeriod;
+        if (best) {
+            st.interest = best->name;
+            const float lo = best->intr->minLookTime > 0 ? best->intr->minLookTime : 1.0f;
+            const float hi = std::max(lo, best->intr->maxLookTime > 0 ? best->intr->maxLookTime : 3.0f);
+            st.lookTime = faceRng_.real(lo, hi);
+            st.dartsLeft = 0, st.dartWait = faceRng_.real(0.25f, 0.65f), st.dart = {};
+            ++st.picks;
+            cur = best;
+        } else {
+            st.interest.clear();
+            cur = nullptr;
+        }
+        st.lookTimer = 0;
+    }
+    if (!cur) {
+        c.rig().setEyeTarget(nullptr);
+        return;
+    }
+    // Darts (4.3 step 4).
+    const scene::CharEyeDartRuleset* rs = nullptr;
+    const std::string rsName = !cur->intr->dartRulesetOverride.empty() ? cur->intr->dartRulesetOverride : std::string("WorldCamEyeDart.dart");
+    if (scene::Object* o = world_.venue().find(rsName)) rs = o->as<scene::CharEyeDartRuleset>();
+    const float minR = rs ? rs->minRadius : 0.5f, maxR = rs ? rs->maxRadius : 2.0f;
+    const int minD = rs ? int(rs->minDarts) : 2, maxD = rs ? int(rs->maxDarts) : 5;
+    const float minBD = rs ? rs->minSecsBetweenDarts : 0.25f, maxBD = rs ? rs->maxSecsBetweenDarts : 0.65f;
+    const float minBS = rs ? rs->minSecsBetweenSequences : 1.0f, maxBS = rs ? rs->maxSecsBetweenSequences : 2.0f;
+    const bool scale = rs ? rs->scaleWithDistance : true;
+    const float ref = rs && rs->referenceDistance > 0 ? rs->referenceDistance : 70.0f;
+    static const bool dartLegacy = envOn("GD09_P9DART_LEGACY");
+    if (!dartLegacy) {
+        st.dartWait -= dt;
+        if (st.dartWait <= 0) {
+            if (st.dartsLeft <= 0) st.dartsLeft = int(faceRng_.real(float(minD), float(maxD) + 0.999f));
+            const float dist = std::sqrt((cur->pos[0] - head.pos[0]) * (cur->pos[0] - head.pos[0]) + (cur->pos[1] - head.pos[1]) * (cur->pos[1] - head.pos[1]) +
+                                         (cur->pos[2] - head.pos[2]) * (cur->pos[2] - head.pos[2]));
+            const float r = faceRng_.real(minR, maxR) * (scale ? dist / ref : 1.0f);
+            const float th = faceRng_.real(0.0f, 6.2831853f), ph = faceRng_.real(-1.0f, 1.0f);
+            const float sp = std::sqrt(std::max(0.0f, 1 - ph * ph));
+            st.dart = {r * sp * std::cos(th), r * sp * std::sin(th), r * ph};
+            --st.dartsLeft;
+            st.dartWait = st.dartsLeft > 0 ? faceRng_.real(minBD, maxBD) : faceRng_.real(minBS, maxBS);
+            if (st.dartsLeft <= 0) st.dart = {};  // [I] back on the target between sequences
+        }
+    }
+    const std::array<float, 3> p = {cur->pos[0] + st.dart[0], cur->pos[1] + st.dart[1], cur->pos[2] + st.dart[2]};
+    c.rig().setEyeTarget(&p);
+    if (p9Log_ && p9Log_->f)
+        std::fprintf(p9Log_->f, "eye %.1f %s %s %.2f %.2f %.2f\n", now * 1000.0, m.slot.c_str(), cur->name.c_str(), p[0], p[1], p[2]);
 }
 
 // ---- the face (r5 4.1) --------------------------------------------------------
@@ -706,6 +1080,12 @@ void Band::p9SetupFace(Member& m) {
     if (st.blink)
         for (const std::string& n : st.blink->names) st.blinkIx.push_back(addName(n));
     st.blinkName = addName("Blink");
+    // gd09 C8: does the song track ever blink (Ringo's ringo.lipsync lists
+    // Blink but holds it at 0 for the whole song [C data])?
+    if (st.lip)
+        for (size_t k = 0; k < st.lip->names.size(); ++k)
+            if (st.lip->names[k] == "Blink")
+                for (int f = 0; f < st.lip->frames && !st.lipBlinks; ++f) st.lipBlinks = st.lip->table[size_t(f) * st.lip->names.size() + k] > 0;
     st.lLids = addName(servo && !servo->blinkLeft.empty() ? servo->blinkLeft : std::string("l_lids"));
     st.rLids = addName(servo && !servo->blinkRight.empty() ? servo->blinkRight : std::string("r_lids"));
     for (const char* f : {"smile_01", "smile_02"}) addName(f);
@@ -746,6 +1126,26 @@ void Band::p9SetupFace(Member& m) {
             for (size_t i = 0; i < smp.size() && i < s.blinkIx.size(); ++i)
                 if (s.blinkIx[i] == s.blinkName) blinkV = std::max(blinkV, smp[i]);
         }
+        // gd09 C8: char/gen/blinktrack.milo's blinktrack.lipsync is empty (type
+        // proj9, no visemes, no frames [C data]), so a member without a song
+        // Blink (Ringo) never blinked. CharEyes' procedural blink
+        // (disable_procedural_blink, char_objects.dta) is the fallback [I:
+        // every 2..6 s, closing over 0.08 s, held 0.04 s, opening over 0.12 s].
+        // GD09_P9PROCBLINK_LEGACY=1: none.
+        static const bool procLegacy = envOn("GD09_P9PROCBLINK_LEGACY");
+        if ((!songBlink || (!s.lipBlinks && blinkV <= 0)) && !procLegacy && (!s.blink || s.blink->frames == 0)) {
+            if (s.blinkNext < 0) s.blinkNext = faceRng_.real(0.5f, 4.0f);
+            if (s.blinkT < 0) {
+                s.blinkNext -= ctx.dSeconds;
+                if (s.blinkNext <= 0) s.blinkT = 0;
+            }
+            if (s.blinkT >= 0) {
+                const float t = s.blinkT;
+                blinkV = t < 0.08f ? t / 0.08f : t < 0.12f ? 1.0f : t < 0.24f ? 1.0f - (t - 0.12f) / 0.12f : 0.0f;
+                s.blinkT += ctx.dSeconds;
+                if (s.blinkT >= 0.24f) s.blinkT = -1, s.blinkNext = faceRng_.real(2.0f, 6.0f);
+            }
+        }
         // Step 4: the override face clip.
         if (fc >= 0 && size_t(fc) < s.names.size() && s.faceWeight > 0) w[size_t(fc)] = std::max(w[size_t(fc)], std::min(1.0f, s.faceWeight));
         // Step 5: the blink onto the servo's lid clips [I: lid offset 0].
@@ -763,12 +1163,86 @@ void Band::p9SetupFace(Member& m) {
 // ---- dream_outfit (r5 5.2) ----------------------------------------------------
 
 void Band::p9DreamOutfit(bool useDream, bool abbey) {
-    // Step 3 [I: the port loads one outfit per song; the switch shows the
-    // members in the outfit asked for when it is the one loaded, else keeps it].
+    // Step 3: each member in the dreamscape or the historical outfit. gd09
+    // C8: the member's character is rebuilt with the other outfit milo (the
+    // port merges an outfit into the character's directory at load, so two
+    // outfits cannot share one character), the first time at the switch, then
+    // kept for the switches back [I: RB's OutfitLoader swaps the outfit's
+    // objects in place]. GD09_P9OUTFITSWAP_LEGACY=1: the loaded outfit stays.
+    static const bool swapLegacy = envOn("GD09_P9OUTFITSWAP_LEGACY");
+    const std::string& want = useDream ? config_.p9DreamOutfit : config_.p9HistOutfit;
+    if (!swapLegacy && !p9Legacy() && !want.empty())
+        for (auto& m : members_)
+            if (m->type == "p9" && m->character) p9SwapOutfit(*m, want);
     // Step 4: the amps and the mixer shown in abbeyroad.
     for (const char* n : {"george_amp", "john_amp", "paul_amp", "mixer"})
         if (scene::Object* o = world_.venue().find(n)) world_.setShowing(o, abbey);
     if (log) SDL_Log("band: p9 dream_outfit dream %d abbey %d (outfit %s)", int(useDream), int(abbey), useDream ? config_.p9DreamOutfit.c_str() : config_.p9HistOutfit.c_str());
+}
+
+bool Band::p9SwapOutfit(Member& m, const std::string& outfit) {
+    auto bit = p9Builds_.find(m.slot);
+    if (bit == p9Builds_.end() || bit->second.outfit == outfit) return false;
+    P9Build& b = bit->second;
+    const std::string path = "char/" + m.slot + "/outfit/gen/" + outfit + ".milo_xbox";
+    if (!data_.exists(path)) {
+        if (log) SDL_Log("band: p9 %s: no outfit %s", m.slot.c_str(), path.c_str());
+        return false;
+    }
+    const uint64_t t0 = SDL_GetTicks();
+    auto& slot = p9OutfitCache_[m.slot + "/" + outfit];
+    std::unique_ptr<chr::Character> c = std::move(slot.first);
+    std::shared_ptr<P9Member> cachedSt = std::move(slot.second);
+    p9OutfitCache_.erase(m.slot + "/" + outfit);
+    if (!c) {
+        std::map<std::string, std::string> outfits = b.outfits;
+        outfits["+2outfit"] = path;
+        try {
+            c = std::make_unique<chr::Character>(data_, m.miloPath, *clips_, outfits);
+        } catch (const std::exception& e) {
+            SDL_Log("band: p9 %s outfit %s: %s", m.slot.c_str(), outfit.c_str(), e.what());
+            return false;
+        }
+        chr::ClipDriver* d = c->mainDriver();
+        if (!d) d = c->driver("main.drv");
+        if (chr::ClipSet* set = clips_->get("", b.body); d && set) d->setClipSet(set), c->addSetChannels(d, set);
+    }
+    c->setXfm(m.character->xfm());
+    c->visible = m.character->visible;
+    // The clips the old character's drivers hold (the parsers' first
+    // open_strum_clip / all_up, the IK spots) carry over: the parsers send
+    // each only when it changes.
+    for (const auto& od : m.character->drivers()) {
+        if (!od) continue;
+        chr::ClipDriver* nd = c->driver(od->name());
+        if (!nd || nd == c->mainDriver()) continue;
+        if (!od->chain().empty() && od->chain().back().clip) nd->playClip(const_cast<scene::CharClipSamples*>(od->chain().back().clip), 0);
+    }
+    for (const auto& o : c->dir().objects)
+        if (o->as<scene::CharIKMidi>())
+            if (const std::string sp = m.character->rig().spotOf(o->name); !sp.empty()) c->rig().newSpot(o->name, sp, 0);
+    // The old character and its state wait for the switch back.
+    std::shared_ptr<P9Member> oldSt = p9m_[&m];
+    p9OutfitCache_[m.slot + "/" + b.outfit] = {std::move(m.character), oldSt};
+    m.character = std::move(c);
+    b.outfit = outfit;
+    if (cachedSt) {
+        p9m_[&m] = cachedSt;
+    } else {
+        p9Assemble(m);
+        if (entered_) p9Enter(m);
+    }
+    // The song's state carries over (the keys, the play, the look-ats).
+    if (oldSt) {
+        P9Member& st = *p9m_[&m];
+        st.flags = oldSt->flags, st.songGroup = oldSt->songGroup, st.overrideGroup = oldSt->overrideGroup, st.oneShot = oldSt->oneShot;
+        st.instrument = oldSt->instrument, st.stand = oldSt->stand, st.faceClip = oldSt->faceClip, st.faceAdd = oldSt->faceAdd;
+        st.faceWeight = oldSt->faceWeight, st.lookat = oldSt->lookat, st.sing = oldSt->sing, st.attention = oldSt->attention;
+        st.group.clear();
+    }
+    if (entered_) p9Repick(m, true);
+    SDL_Log("band: p9 %s outfit -> %s (%s, %llu ms)", m.slot.c_str(), outfit.c_str(), cachedSt ? "kept" : "built", (unsigned long long)(SDL_GetTicks() - t0));
+    return true;
 }
 
 // ---- measurements (GD09_P9BANDLOG=<file>) ------------------------------------
@@ -795,8 +1269,59 @@ void Band::p9Measure() {
             sum += std::sqrt(d), ++n;
             std::copy(r.begin(), r.end(), p.begin());
         }
+        // GD09_P9BONES=<a,b,...>: those bones' parent, local and world positions.
+        if (const char* bl = SDL_getenv("GD09_P9BONES")) {
+            std::string all = bl;
+            if (all == "far") {
+                // Every node over 60 units from the pelvis.
+                all.clear();
+                const int pv = sk.find("bone_pelvis.mesh");
+                if (pv >= 0) {
+                    const scene::Xfm pw = sk.world(pv);
+                    for (int i = 0; i < sk.size(); ++i) {
+                        const scene::Xfm& w = sk.world(i);
+                        const float dx = w.pos[0] - pw.pos[0], dy = w.pos[1] - pw.pos[1], dz = w.pos[2] - pw.pos[2];
+                        if (dx * dx + dy * dy + dz * dz > 3600) all += sk.name(i) + ",";
+                    }
+                }
+            } else if (all == "scaled") {
+                // Every node whose world axes are over 1.5 or under 0.5 long.
+                all.clear();
+                for (int i = 0; i < sk.size(); ++i) {
+                    const auto& r = sk.world(i).rot;
+                    for (int a = 0; a < 3; ++a) {
+                        const float l = std::sqrt(r[size_t(a * 3)] * r[size_t(a * 3)] + r[size_t(a * 3 + 1)] * r[size_t(a * 3 + 1)] + r[size_t(a * 3 + 2)] * r[size_t(a * 3 + 2)]);
+                        if (l > 1.5f || l < 0.5f) {
+                            all += sk.name(i) + ",";
+                            break;
+                        }
+                    }
+                }
+            }
+            for (size_t p = 0; p < all.size();) {
+                size_t q = all.find(',', p);
+                if (q == std::string::npos) q = all.size();
+                const std::string bn = all.substr(p, q - p);
+                p = q + 1;
+                const int i = sk.find(bn);
+                if (i < 0) continue;
+                const scene::Xfm& w = sk.world(i);
+                const auto& lr = sk.local(i).rot;
+                auto rn = [&](int r) { return std::sqrt(lr[size_t(r * 3)] * lr[size_t(r * 3)] + lr[size_t(r * 3 + 1)] * lr[size_t(r * 3 + 1)] + lr[size_t(r * 3 + 2)] * lr[size_t(r * 3 + 2)]); };
+                std::fprintf(f, "bonew %.1f %s %s parent %s local %.2f %.2f %.2f world %.2f %.2f %.2f scale %.2f %.2f %.2f\n", ms, m.slot.c_str(), bn.c_str(),
+                             sk.parent(i) >= 0 ? sk.name(sk.parent(i)).c_str() : "-", sk.local(i).pos[0], sk.local(i).pos[1], sk.local(i).pos[2], w.pos[0], w.pos[1], w.pos[2],
+                             double(rn(0)), double(rn(1)), double(rn(2)));
+            }
+        }
         const scene::CharClipSamples* cur = st.active ? st.active->firstPlaying() : nullptr;
-        std::fprintf(f, "pose %.1f %s %.5f %s %s %#x\n", ms, m.slot.c_str(), n ? sum / n : 0.0, st.group.c_str(), cur ? cur->name.c_str() : "-", st.flags);
+        std::fprintf(f, "pose %.1f %s %.5f %s %s %#x %s\n", ms, m.slot.c_str(), n ? sum / n : 0.0, st.group.c_str(), cur ? cur->name.c_str() : "-", st.flags,
+                     m.character->visible ? "shown" : "hidden");
+        if (m.slot != "ringo" && SDL_getenv("GD09_P9BONES")) {
+            std::fprintf(f, "w %.1f %s", ms, m.slot.c_str());
+            for (const char* n : {"main.drv", "left_hand.weight", "right_hand.weight", "fret.ikhand", "strum.ikhand", "left_hand.ikhand", "right_hand.ikhand", "fret.ikmidi", "fret.dmidi", "strum.dmidi"})
+                std::fprintf(f, " %s=%.2f", n, m.character->rig().weightOf(n));
+            std::fprintf(f, "\n");
+        }
         if (m.slot == "ringo") {
             scene::Xfm l, r;
             const bool hl = m.character->worldOf("bone_L-hand.mesh", l), hr = m.character->worldOf("bone_R-hand.mesh", r);

@@ -4,6 +4,7 @@
 
 #include <functional>
 #include <map>
+#include <set>
 #include <memory>
 #include <vector>
 
@@ -75,6 +76,7 @@ private:
         std::vector<float> packed, work;
         std::vector<uint16_t> indices;
         std::unique_ptr<gfx::DynamicMesh> mesh;
+        std::set<size_t> logged;  // GD09_SKINLOG
     };
     std::map<const scene::Mesh*, CpuSkin> cpuSkin_;
     bool cpuSkinned(const scene::Mesh& geom);

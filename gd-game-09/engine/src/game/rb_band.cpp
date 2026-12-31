@@ -2718,12 +2718,15 @@ bool Band::assembleP9(const GameData& data) {
         // guitar_rh, paul guitar_lh, ringo drum (its dmidis, sticks, IK).
         if (!p9Legacy()) {
             const std::string rig = m9 == "ringo" ? "drum" : m9 == "paul" ? "guitar_lh" : "guitar_rh";
-            // [I] The guitar rigging stays out by default: without its IK
+            // C7 kept the guitar rigging out: without its IK
             // (which the port cannot place yet) its string / neck bones
-            // stretched the guitars into long spikes. GD09_P9GUITARRIG=1: in.
+            // stretched the guitars into long spikes (C7).
             // The rigging's IK hands are rev 10 (r5 readers): none under
             // GD09_CHARREV_LEGACY (those undecoded hands crashed the rig).
-            if (!SDL_getenv("GD09_CHARREV_LEGACY") && (m9 == "ringo" || SDL_getenv("GD09_P9GUITARRIG"))) add("+3rigging", "char/rigging/gen/" + rig + ".milo_xbox");
+            // gd09 C8: in by default now (the instrument's own bones take the
+            // rigging's placeholders' place, character.cpp; the strum sets load,
+            // p9_band.cpp). GD09_P9GUITARRIG_LEGACY=1: out, as C7.
+            if (!SDL_getenv("GD09_CHARREV_LEGACY") && (m9 == "ringo" || !SDL_getenv("GD09_P9GUITARRIG_LEGACY"))) add("+3rigging", "char/rigging/gen/" + rig + ".milo_xbox");
             // instrument0 (r4 5.4): the member's first instrument outfit
             // (char/instrument/<x>.milo) [I: only slot 0 is loaded].
             // GD09_P9INST_LEGACY=1: none.
@@ -2773,6 +2776,7 @@ bool Band::assembleP9(const GameData& data) {
             problems_.push_back(m9 + ": no body clips " + rel);
         }
         c.setXfm(slotXfm(*mem));
+        p9Builds_[m9] = {outfits, rel, config_.p9Outfit};
         if (!p9Legacy()) p9Assemble(*mem);
         SDL_Log("band: p9 %s outfit %s body %s group %s (%zu pieces)", name, config_.p9Outfit.c_str(), body.c_str(), group.empty() ? "-" : group.c_str(),
                 outfits.size());
@@ -2783,6 +2787,23 @@ bool Band::assembleP9(const GameData& data) {
 }
 
 void Band::p9Place(const std::string& name, const scene::Xfm& xfm, bool shown) {
+    // gd09 C8: for a member the slot's u8 is not "shown": Ringo's is 0 in
+    // every slot of every venue but greenscreen's RingoSolo, at valid drum
+    // riser places (z 28..35), and George's is 0 only in kP9Sitar and
+    // kP9RingoSolo [C data: 22 configurations]; the reference shows Ringo
+    // drumming in Hello Goodbye (xref 20_song_hellogoodbye_2) where the port
+    // hid him for whole songs. [I] For a member the byte is the stand flag
+    // (0: sits, the drummer and the sitar), the member is placed and shown
+    // either way. GD09_P9WAYPOINTHIDE_LEGACY=1: 0 hides (C4).
+    static const bool hideLegacy = SDL_getenv("GD09_P9WAYPOINTHIDE_LEGACY") != nullptr;
+    if (!hideLegacy) {
+        for (auto& m : members_)
+            if (m->slot == name && m->character) {
+                m->character->setXfm(xfm);
+                p9SetStand(*m, shown);
+            }
+        return;
+    }
     for (auto& m : members_)
         if (m->slot == name && m->character) {
             m->character->setXfm(xfm);

@@ -246,6 +246,9 @@ gfx::GpuMesh BandView::skinOnCpu(const scene::Mesh& geom, chr::Skeleton& sk) {
     for (size_t i = 0; i < geom.bones.size(); ++i) {
         const int b = sk.find(geom.bones[i].name);
         xf[i] = flattened(b >= 0 ? scene::compose(geom.bones[i].offset, sk.world(b)) : sk.root());
+        // Development aid: GD09_SKINLOG=1 logs each skin bone once (missing, or far from its bind).
+        if (static const bool skinLog = SDL_getenv("GD09_SKINLOG") != nullptr; skinLog && cs.logged.insert(i).second)
+            SDL_Log("skinbone %s %s: %s", geom.name.c_str(), geom.bones[i].name.c_str(), b >= 0 ? "ok" : "MISSING");
     }
     std::vector<float>& out = cs.work;
     out = cs.packed;

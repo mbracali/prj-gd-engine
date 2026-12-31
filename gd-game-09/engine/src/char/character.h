@@ -230,6 +230,14 @@ public:
 
     // Stats.
     int outfitObjects() const { return outfitObjects_; }
+    // The objects an outfit added to the character's directory (outfit milo
+    // paths containing `part`).
+    std::vector<const scene::Object*> outfitAdded(const std::string& part) const {
+        std::vector<const scene::Object*> v;
+        for (const auto& [p, objs] : outfitAdded_)
+            if (p.find(part) != std::string::npos) v.insert(v.end(), objs.begin(), objs.end());
+        return v;
+    }
     // The local place an outfit gave each of its parented bones (the head's
     // face rig, GD09-116), for the bandcheck.
     const std::map<std::string, scene::Xfm>& outfitBoneLocals() const { return outfitBoneLocal_; }
@@ -270,6 +278,7 @@ private:
     const scene::Group* outfitShadow_ = nullptr;  // an outfit's, when the character has none
     int lod_ = -1;
     int outfitObjects_ = 0;
+    std::map<std::string, std::vector<const scene::Object*>> outfitAdded_;
     std::map<std::string, scene::Xfm> outfitBoneLocal_;
     int meshHidden_ = 0;
     // The servo: channel -> bone (skeleton index), and the root channels.

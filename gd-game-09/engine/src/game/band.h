@@ -310,6 +310,9 @@ private:
     void p9LoadSong(const MidiFile& midi, const Song* song);
     void p9Enter(Member& m);
     void p9Poll(Member& m);
+    void p9Eyes(Member& m);
+    void p9HideInstrument(Member& m);
+    void p9SetStand(Member& m, bool stand);
     void p9PrePoll(Member& m);
     void p9Repick(Member& m, bool force);
     void p9PlayGroup(Member& m, const std::string& group, bool restart);
@@ -318,6 +321,16 @@ private:
     std::map<const Member*, std::shared_ptr<P9Member>> p9m_;
     std::vector<std::unique_ptr<chr::ClipSet>> p9Sets_;
     std::shared_ptr<struct P9Log> p9Log_;
+    // gd09 C8 dream_outfit: each member's outfit milos and body set (assembleP9),
+    // its current outfit, and the characters built for the other outfit
+    // (kept, with their P9Member, for the next switch back).
+    struct P9Build {
+        std::map<std::string, std::string> outfits;
+        std::string body, outfit;
+    };
+    std::map<std::string, P9Build> p9Builds_;
+    std::map<std::string, std::pair<std::unique_ptr<chr::Character>, std::shared_ptr<P9Member>>> p9OutfitCache_;  // slot + "/" + outfit
+    bool p9SwapOutfit(Member& m, const std::string& outfit);
 private:
     void rbPoll(Member& m);
     static bool winClipLegacy();

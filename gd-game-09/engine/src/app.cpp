@@ -1071,6 +1071,7 @@ private:
     bool p9Load(const std::string& songId);
     void p9GameOver(bool won);  // C7 (r5 spec 8): game_lost / game_win_camera
     double p9FinaleAt_ = -1;    // game_won_finale's start (song seconds), -1: none
+    bool p9OverSent_ = false;   // C8: p9GameOver sent (with or without the UI)
     int p9FinaleStep_ = 0;
     gfx::PostProcState venuePost_;  // the static shot's PostProc (the director's from M8 phase 2)
     bool venuePostOn_ = false;
@@ -1643,6 +1644,7 @@ bool App::loadSong(const SongInfo& info, int difficulty, bool autoplay, float ba
     extendAtMs_ = float(kTrackExtendMs);
     info_ = &info;
     begun_ = wonSent_ = lostSent_ = outroSent_ = spReadySent_ = false;
+    p9OverSent_ = false;
     rbShotSpans_.clear(), rbIntroChain_.clear(), rbIntroStartMs_ = 0;
     rbEndChain_.clear(), rbEndChainIx_ = 0, rbEndChainMs_ = -1;
     musicPaused_ = false;
@@ -3326,7 +3328,7 @@ void App::updateSong(float t) {
         wonSent_ = true, overNs_ = now, overT_ = t, outroAtNs_ = now + uint64_t(kExplodeOutroMs * 1e6);
         // GH2's order: the result, then game_over (0x822CB5B8).
         if (band_) band_->expectEndShots(rbShots_.count("WIN") != 0), band_->setResult(true);
-        p9GameOver(true);
+        if (!p9OverSent_) p9OverSent_ = true, p9GameOver(true);
         // $encore: the crowd calls for an encore (0x822CA6E0), every player's crowd full.
         if (encoreCheck_)
             for (int p = 0; p < 2; ++p)
@@ -3338,7 +3340,7 @@ void App::updateSong(float t) {
     if (!wonSent_ && !lostSent_ && songLost()) {
         lostSent_ = true, overNs_ = now, overT_ = t, outroAtNs_ = now + uint64_t(kLoseOutroMs * 1e6);
         if (band_) band_->expectEndShots(rbShots_.count("LOSE") != 0), band_->setResult(false);
-        p9GameOver(false);
+        if (!p9OverSent_) p9OverSent_ = true, p9GameOver(false);
         ui_->gameEvent("game_lost");
         if (encoreCheck_) ui_->gameEvent("encore_lost");
         ui_->gameEvent("game_over");
@@ -3394,11 +3396,20 @@ void App::frameSong() {
         if (track2_) track2_->explode(t);
         if (hud_) hud_->won(t);
     }
+    // gd09 C8: the Beatles' game over without the UI (a --song run has no
+    // game panel, where updateSong sends it): won at the end, lost at the
+    // fail. GD09_P9OVERNOUI_LEGACY=1: only with the UI.
+    if (p9_ && !ui_ && !p9OverSent_ && mode_ != DevMode::Practice && !SDL_getenv("GD09_P9OVERNOUI_LEGACY")) {
+        if (songLost()) p9OverSent_ = true, p9GameOver(false);
+        else if (t >= song_->endMs) p9OverSent_ = true, p9GameOver(true);
+    }
     drawSong(t);
     // A failed song closes a little after the fail (GH2's lose screen comes later).
     if (songLost() && failMs_ < -1e8f) failMs_ = t, failTicks_ = SDL_GetTicksNS();
-    const float outro = exploded_ && gh2 ? kExplodeOutroMs : kOutroMs;
-    if (!paused_ && mode_ != DevMode::Practice && (t > song_->endMs + outro || (songLost() && t > failMs_ + 3000))) endSong();
+    // Development aid: GD09_OUTRO_MS=<ms> keeps the song's end (won or lost) on screen that long.
+    static const float outroDbg = SDL_getenv("GD09_OUTRO_MS") ? float(std::atof(SDL_getenv("GD09_OUTRO_MS"))) : -1.0f;
+    const float outro = outroDbg >= 0 ? outroDbg : exploded_ && gh2 ? kExplodeOutroMs : kOutroMs;
+    if (!paused_ && mode_ != DevMode::Practice && (t > song_->endMs + outro || (songLost() && t > failMs_ + (outroDbg >= 0 ? outroDbg : 3000.0f)))) endSong();
 }
 
 // One frame with GH2's menus: the scripted keys, the UI's update (which

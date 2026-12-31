@@ -126,14 +126,21 @@ public:
     // (scripts: {left_hand.weight set beats_per_weight 0.5}); false when
     // `name` is not a setter or the key is not one of those.
     bool setSetter(const std::string& name, const std::string& key, float v);
+    // The driver a CharWeightSetter reads its flag weight from.
+    bool setSetterDriver(const std::string& name, const std::string& driver);
     // Rock Band's CharIKMidi new_spot (RB 0x82340CB0): the bone blends to
     // `spot` over `beats` (the parser's appended length).
     bool newSpot(const std::string& ik, const std::string& spot, double beats);
+    // The spot a CharIKMidi last moved to ("" when none).
+    std::string spotOf(const std::string& ik) const;
     // CharIKMidi (fret.ik): {midi_parser <spot> <start> <end>} / new_spot.
     bool ikMidi(const std::string& ik, const std::string& spot, double start, double end, double now);
     // Rock Band's CharEyes read the face servo's Blink weight (RB 0x82329588):
     // the character passes it each poll (< 0: no Rock Band face).
     void setBlinkValue(float v);
+    // gd09 C8 (r5 4.3): the game's interest picker aims every CharEyes at a
+    // world point (nullptr: the eyes' own point picking again).
+    void setEyeTarget(const std::array<float, 3>* p);
     // New gaze points picked so far, every CharEyes (diagnostics).
     int eyeRetargets() const;
     // Hair back to rest (teleports: reset_hair).

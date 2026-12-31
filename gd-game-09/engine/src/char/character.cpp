@@ -304,6 +304,8 @@ void Character::loadOutfit(const GameData& data, const std::string& outfitPath) 
         for (const std::string& sub : oown->objectDir.subdirs) {
             if (sub.empty()) continue;
             const std::string p = scene::findMiloRelative(data, outfitPath, sub);
+            if (static const bool olog = SDL_getenv("GD09_OUTFITLOG") != nullptr; olog)
+                SDL_Log("outfit %s: subdir %s -> %s%s", outfitPath.c_str(), sub.c_str(), p.c_str(), data.exists(p) ? "" : " (missing)");
             if (data.exists(p)) loadOutfit(data, p);
         }
         // Every array under the property holding a "target" (a struct of
@@ -382,8 +384,19 @@ void Character::loadOutfit(const GameData& data, const std::string& outfitPath) 
             // GD09_BANDCHECK]. GD09_INSTBONES_LEGACY=1: the character's bones.
             static const bool instBonesLegacy = SDL_getenv("GD09_INSTBONES_LEGACY") != nullptr;
             static const bool instBonesLog = SDL_getenv("GD09_INSTBONES_LOG") != nullptr;
+            // gd09 C8: The Beatles' instruments (char/instrument/gen/<model>.milo)
+            // load after the guitar rigging (char/rigging/gen/guitar_rh|lh), whose
+            // placeholder copies of the same bones are not the model's [C data:
+            // the rigging's bone_nut is scaled 10x (guitar_lh's six
+            // bone_pos_stringNN too), its bone_target_fret sits at z 28.90 where
+            // martin_d28's is at 16.99]; the strings (skinned to the nut) drew
+            // long black spikes. The model's bones take their place by the same
+            // rule [I]. GD09_P9INSTBONES_LEGACY=1: the rigging's bones.
+            static const bool p9InstBonesLegacy = SDL_getenv("GD09_P9INSTBONES_LEGACY") != nullptr;
             const bool instPiece = !instBonesLegacy && (outfitPath.find("/instruments/guitar/") != std::string::npos ||
-                                                        outfitPath.find("/instruments/bass/") != std::string::npos);
+                                                        outfitPath.find("/instruments/bass/") != std::string::npos ||
+                                                        (!p9InstBonesLegacy && (outfitPath.find("char/instrument/gen/guitar_") != std::string::npos ||
+                                                                                 outfitPath.find("char/instrument/gen/bass_") != std::string::npos)));
             if (instPiece && ot && et && !ot->parent.empty() && ot->parent == et->parent) {
                 if (instBonesLog)
                     SDL_Log("instbones %s %s: (%.2f %.2f %.2f) -> (%.2f %.2f %.2f)", outfitPath.c_str(), o->name.c_str(), double(et->local.pos[0]),
@@ -408,6 +421,7 @@ void Character::loadOutfit(const GameData& data, const std::string& outfitPath) 
     for (auto& o : keep) {
         o->dir = &d;
         ++outfitObjects_;
+        outfitAdded_[outfitPath].push_back(o.get());
         d.add(std::move(o));
     }
     // The outfit's LOD and shadow groups merged into the character's by

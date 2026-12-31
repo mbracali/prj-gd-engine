@@ -263,6 +263,8 @@ struct Rig::Impl {
     const scene::Directory& dir;
     Random rng{0x45594553u};
     float blinkValue = -1;  // the face servo's Blink weight this poll (Rock Band's eyes); < 0: none
+    bool eyeOverride = false;  // gd09 C8: the game's interest point (setEyeTarget)
+    V3 eyePoint{};
 
     struct Weight {
         float weight = 1;
@@ -382,6 +384,10 @@ struct Rig::Impl {
         };
         std::vector<std::array<Lid, 2>> lids;  // per look-at of `lookats`: upper, lower
         std::vector<std::pair<int, float>> interests;  // (object, radius); none on the disc
+        // gd09 rev 15+ (r5 1.2 / 4.3 step 6): upper_lid_up, upper_lid_down,
+        // lower_lid_up_a, lower_lid_up_b, lower_lid_down_a, lower_lid_down_b;
+        // RB2's fixed 1, 1, 0.75, 0, 0.75, 0 when the record has none.
+        std::array<float, 6> lidK{1, 1, 0.75f, 0, 0.75f, 0};
     };
     // CharHair (Poll 0x8217B898, reset 0x8217B6F0).
     struct Hair {
@@ -790,6 +796,8 @@ void Rig::Impl::build() {
             e.head = piv >= 0 ? sk.parent(piv) : -1;
         }
         e.lid = bone(def->rightLid);
+        // gd09 C8: the record's lid factors (rev > 14). GD09_P9LIDK_LEGACY=1: RB2's.
+        if (def->lid != std::array<float, 6>{} && !envSwitch("GD09_P9LIDK_LEGACY")) e.lidK = def->lid;
         // The look-ats' changes feed the eyes; the eyes also read the head.
         for (Pollable& p : pollables)
             if (p.kind == kEyes && p.name == e.name) p.reads.push_back(nameOf(e.head));
@@ -1807,6 +1815,12 @@ void Rig::Impl::retarget(Eyes& e) {
 // 1 s) the head has turned toward it faster than the threshold.
 void Rig::Impl::pollEyes(Eyes& e, const RigContext& ctx) {
     if (e.lookats.empty() || e.head < 0) return;
+    if (eyeOverride) {
+        for (size_t i : e.lookats) lookats[i].dest = -1, lookats[i].destPoint = true, lookats[i].point = eyePoint;
+        e.lastForward = row(sk.world(e.head).rot, 1);
+        if (!lidsLegacy()) followLids(e);
+        return;
+    }
     e.timer += ctx.dSeconds;
     const scene::Xfm& h = sk.world(e.head);
     const LookAt& first = lookats[e.lookats[0]];
@@ -1863,14 +1877,16 @@ void Rig::Impl::followLids(Eyes& e) {
             if (lid.has && x.rot == lid.after.rot && x.pos == lid.after.pos) x = lid.before;
             lid.before = x;
             if (k == 0) {
-                const float c = std::cos(-a), sn = std::sin(-a);
+                // gd09: up / down factors (4.3 step 6) [I: a > 0 is looking up].
+                const float au = a * (a > 0 ? e.lidK[0] : e.lidK[1]);
+                const float c = std::cos(-au), sn = std::sin(-au);
                 for (int r = 0; r < 3; ++r) {
                     const float x0 = x.rot[size_t(r * 3)], y0 = x.rot[size_t(r * 3 + 1)];
                     x.rot[size_t(r * 3)] = x0 * c - y0 * sn;
                     x.rot[size_t(r * 3 + 1)] = x0 * sn + y0 * c;
                 }
             } else {
-                x.pos[0] += a * 0.75f;
+                x.pos[0] += a > 0 ? a * e.lidK[2] + e.lidK[3] * (1 - blink) : a * e.lidK[4] + e.lidK[5] * (1 - blink);
             }
             sk.setLocal(lid.bone, x);
             lid.after = x, lid.has = true;
@@ -2759,6 +2775,12 @@ void Rig::setWeight(const std::string& name, float w) {
     else it->second.weight = w;
 }
 
+bool Rig::setSetterDriver(const std::string& name, const std::string& driver) {
+    for (auto& st : impl_->setters)
+        if (st.name == name) return st.driver = driver, true;
+    return false;
+}
+
 bool Rig::setSetter(const std::string& name, const std::string& key, float v) {
     for (auto& st : impl_->setters)
         if (st.name == name) {
@@ -2783,6 +2805,15 @@ bool Rig::newSpot(const std::string& ik, const std::string& spot, double beats) 
     return false;
 }
 
+std::string Rig::spotOf(const std::string& ik) const {
+    for (const auto& m : impl_->midis)
+        if (m.name == ik) {
+            const int s = m.pending >= 0 ? m.pending : m.spot;
+            return s >= 0 ? impl_->sk.name(s) : std::string();
+        }
+    return {};
+}
+
 bool Rig::ikMidi(const std::string& ik, const std::string& spot, double start, double end, double now) {
     (void)start;
     for (auto& m : impl_->midis)
@@ -2797,6 +2828,11 @@ bool Rig::ikMidi(const std::string& ik, const std::string& spot, double start, d
 }
 
 void Rig::setBlinkValue(float v) { impl_->blinkValue = v; }
+
+void Rig::setEyeTarget(const std::array<float, 3>* p) {
+    impl_->eyeOverride = p != nullptr;
+    if (p) impl_->eyePoint = {(*p)[0], (*p)[1], (*p)[2]};
+}
 
 int Rig::eyeRetargets() const {
     int n = 0;
