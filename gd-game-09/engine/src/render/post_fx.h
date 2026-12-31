@@ -259,7 +259,7 @@ public:
     static std::string keyName(uint32_t key);
 
 private:
-    enum class Pass : uint8_t { Composite, Collapse, Bright, Downsample, Blur7, Blur15, Debug, Copy, Combine };
+    enum class Pass : uint8_t { Composite, Collapse, Bright, Downsample, Blur7, Blur15, Debug, Copy, Combine, Bright4 };
     static ProgramDesc describe(Pass pass, uint32_t key);
     ProgramId program(Pass pass, uint32_t key);
     bool ensureTargets(int w, int h);

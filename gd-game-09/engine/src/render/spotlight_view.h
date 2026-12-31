@@ -186,7 +186,11 @@ private:
     DrawerParams drawerParams_;
     std::vector<RbBeam> rbList_;
     ProgramId rbBeamProgram_;
+    ProgramId coneBeamProgram_, beamBlurProgram_;  // gd09 C18: the cone variant and the beam buffer's 5-tap blur
     TargetId rbBeamTarget_, densityTarget_;
+    TargetId rbBlurTarget_;  // gd09 C18: the blur's partner buffer
+    void drawConeBeams(const Camera& camera, int viewW, int viewH, TextureId worldDepth, TextureId density);
+    void blurBeamBuffer();
     int rbW_ = 0, rbH_ = 0, densW_ = 0, densH_ = 0;
     BufferId rbVb_;
     size_t rbVbSize_ = 0;

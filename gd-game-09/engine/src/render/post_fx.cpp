@@ -101,16 +101,45 @@ void main() {
     fragColor = vec4(0.25 * (bright(vUv + vec2(-d.x, -d.y)) + bright(vUv + vec2(d.x, -d.y)) +
                              bright(vUv + vec2(-d.x, d.y)) + bright(vUv + vec2(d.x, d.y))), 1.0);
 }
+#elif PASS_BRIGHT4
+// gd09 C18 (r10 3.2): level 0 of the pyramid, the scene to a quarter each
+// way. Four bilinear taps at the 4x4 footprint's corners (each the mean of
+// a 2x2 block, its rgb and its alpha), each tap's rgb times that tap's
+// alpha, averaged. The alpha is the mask the scene shaders write,
+// sat(rgb . (0.3, 0.59, 0.11) / T), from the unclamped colour; the stored
+// rgb is clamped [I]. Here from 16 point fetches (the same means).
+uniform sampler2D sSrc;
+void main() {
+    vec2 t = uSource.xy;
+    float unpack = uSource.w > 0.0 ? uSource.w : 4.0;
+    vec3 sum = vec3(0.0);
+    for (int cy = 0; cy < 2; ++cy)
+        for (int cx = 0; cx < 2; ++cx) {
+            vec2 corner = vUv + vec2(cx == 0 ? -1.0 : 1.0, cy == 0 ? -1.0 : 1.0) * t;
+            vec3 rgb = vec3(0.0);
+            float a = 0.0;
+            for (int j = 0; j < 4; ++j) {
+                vec2 o = vec2((j & 1) == 0 ? -0.5 : 0.5, (j & 2) == 0 ? -0.5 : 0.5) * t;
+                vec3 c = texture(sSrc, corner + o).rgb * unpack;
+                float m = uThresholds.w < -150.0 ? clamp(dot(uThresholds.rgb, c), 0.0, 1.0) : 1.0;
+                rgb += min(c, vec3(1.0));
+                a += m;
+            }
+            sum += (rgb * 0.25) * (a * 0.25);
+        }
+    fragColor = vec4(sum * 0.25, 1.0);
+}
 #elif PASS_COMBINE
-// gd09 C16 (r9 5.2): the pyramid's three levels, averaged here, the composite gain x 3 sums them [Q: the
-// original's combine], times the bloom colour (normalised; the composite
-// scales by its largest channel).
+// gd09 C18 (r10 3.3): B = L0 + L1 + L2 (weight 1 each), times K =
+// bloom_color.rgb x bloom_intensity (uThresholds.rgb, w 1); the composite
+// screens it over the scene. (w 0: C16's levels averaged, times the
+// normalised colour, the composite's gain x 3 summing them.)
 uniform sampler2D sSrc;
 uniform sampler2D sSrc2;
 uniform sampler2D sSrc3;
 void main() {
     vec3 s = texture(sSrc, vUv).rgb + texture(sSrc2, vUv).rgb + texture(sSrc3, vUv).rgb;
-    fragColor = vec4(s * (1.0 / 3.0) * uThresholds.rgb, 1.0);
+    fragColor = vec4(s * (uThresholds.w > 0.5 ? 1.0 : 1.0 / 3.0) * uThresholds.rgb, 1.0);
 }
 #elif PASS_COPY
 uniform sampler2D sSrc;
@@ -179,7 +208,14 @@ void main() {
         c = mix(c, texture(sDofLow, uv), blur);
 #endif
 #if BLOOM
-        c.rgb += texture(sBloom, uv).rgb * uBloom.x;
+        if (uBloom.z > 0.5) {
+            // gd09 C18 (r10 3.3): a screen blend, 1 - (1 - scene)(1 - B K)
+            // (the same for a scene above 1 in HDR: what B K adds, x (1 - min(scene, 1))).
+            vec3 bk = texture(sBloom, uv).rgb;
+            c.rgb = c.rgb + bk * (1.0 - min(c.rgb, vec3(1.0)));
+        } else {
+            c.rgb += texture(sBloom, uv).rgb * uBloom.x;
+        }
 #endif
 #if FOG
         // The spotlight beams (RB's postprocess variants with gFogDepth,
@@ -523,7 +559,12 @@ ProgramDesc PostFx::describe(Pass pass, uint32_t key) {
     def("PASS_BLUR", pass == Pass::Blur7 || pass == Pass::Blur15);
     def("PASS_COPY", pass == Pass::Copy);
     def("PASS_COMBINE", pass == Pass::Combine);
+    def("PASS_BRIGHT4", pass == Pass::Bright4);
     switch (pass) {
+    case Pass::Bright4:
+        d.name = "bloom_level0";
+        d.samplers = {"sSrc"};
+        return d;
     case Pass::Collapse:
         d.name = "downsample_collapse";
         d.samplers = {"sSrc"};
@@ -603,7 +644,7 @@ uint32_t PostFx::compositeKey(const PostProcState& s, bool dof) {
 
 std::vector<ProgramDesc> PostFx::allPrograms() {
     std::vector<ProgramDesc> all;
-    for (Pass p : {Pass::Collapse, Pass::Bright, Pass::Downsample, Pass::Blur7, Pass::Blur15, Pass::Debug, Pass::Copy, Pass::Combine})
+    for (Pass p : {Pass::Collapse, Pass::Bright, Pass::Downsample, Pass::Blur7, Pass::Blur15, Pass::Debug, Pass::Copy, Pass::Combine, Pass::Bright4})
         all.push_back(describe(p, postkey::All));
     const uint32_t bits[7] = {postkey::ColorXfm, postkey::Noise, postkey::Dof, postkey::Bloom, postkey::LumMap, postkey::HdrOut, postkey::Fog};
     for (uint32_t m = 0; m < 128; ++m) {
@@ -869,9 +910,19 @@ void PostFx::end() {
         // tap and the normalisation [I].
         PostBlock s = b;
         s.source[0] = 1.0f / float(w_), s.source[1] = 1.0f / float(h_);
-        quad(bloomHalf_, program(Pass::Bright, 0), &hdrTex, &point, 1, &s, sizeof s);
-        const TextureId half = device_.targetTexture(bloomHalf_);
-        quad(bloomA_, program(Pass::Downsample, 0), &half, &linear, 1, &s, sizeof s);
+        // gd09 C18 (r10 3.2 / 3.3): level 0 straight from the scene with the
+        // per-tap mask, the levels summed x bloom colour x intensity, screened
+        // in the composite. GD09_BLOOMPYR_LEGACY=1: C16's pyramid (bright pass
+        // to half, 2x2 box, the levels averaged x 3, added).
+        static const bool pyrLegacy = SDL_getenv("GD09_BLOOMPYR_LEGACY") != nullptr;
+        const bool pyr18 = state_.bloomPyramid && !pyrLegacy;
+        if (pyr18) {
+            quad(bloomA_, program(Pass::Bright4, 0), &hdrTex, &point, 1, &s, sizeof s);
+        } else {
+            quad(bloomHalf_, program(Pass::Bright, 0), &hdrTex, &point, 1, &s, sizeof s);
+            const TextureId half = device_.targetTexture(bloomHalf_);
+            quad(bloomA_, program(Pass::Downsample, 0), &half, &linear, 1, &s, sizeof s);
+        }
         if (state_.bloomPyramid) {
             // gd09 C16 (r9 5.2): levels W/4, W/16, W/64, each from the one
             // before, blurred with the 15-tap gaussian (offsets -6.5 .. 7.5
@@ -914,10 +965,16 @@ void PostFx::end() {
             static const float levelGain = SDL_getenv("GD09_BLOOM9_AVG") ? 1.0f : 3.0f;
             for (int i = 0; i < 3; ++i) cb.thresholds[i] = mx > 0 ? col[i] / mx : 0.0f;
             mx *= levelGain;
+            cb.thresholds[3] = 0;
+            if (pyr18) {
+                for (int i = 0; i < 3; ++i) cb.thresholds[i] = col[i];
+                cb.thresholds[3] = 1;
+            }
             const TextureId lv[3] = {device_.targetTexture(bloomA_), device_.targetTexture(bloomL2a_), device_.targetTexture(bloomL3a_)};
             const SamplerState ls[3] = {linear, linear, linear};
             quad(bloomSum_, program(Pass::Combine, 0), lv, ls, 3, &cb, sizeof cb);
-            b.bloom[0] = mx;
+            b.bloom[0] = pyr18 ? 1.0f : mx;
+            b.bloom[2] = pyr18 ? 1.0f : 0.0f;
         }
         const float step = state_.bloomSize / 7.0f, fall = std::log(0.1f) / 49.0f;
         float sum = 1;

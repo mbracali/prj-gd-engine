@@ -456,6 +456,134 @@ ProgramDesc rbBeamDesc() {
     return d;
 }
 
+// gd09 C18 (docs/spec/gd09_r10_cuts_beams_bloom.md 2.2): gd09's own cone
+// variant of the depthvolume shader, written from the spec's per-pixel
+// algorithm. An infinite cone about the true apex (c25.xyz, axis c26.xyz,
+// cos^2 of the half-angle c28.w), the ray stopped at the beam-mesh
+// fragment, the depth span weighted 0.625 / 0.375 against the scene and
+// the cut-out depths, the falloff from the apex (c25.w = 1 / Lfull), the
+// saturation |S| / (|S| + half_distance), a blend toward the cross-section
+// by c86.x and the density term. Port-only slot c0: y picks the mesh
+// walls that shade (0 the far walls, 1 the near walls, 2 both: the pass's
+// cull state is spec [Q]); x 1 when the clip depth is 0..1.
+const char* kConeBeamFragment = R"GLSL(
+layout(std140) uniform GdRbBeam {
+    mat4 uViewProj;
+    vec4 cP[92];
+};
+uniform sampler2D sDepth;
+uniform sampler2D sDensity;
+uniform sampler2D sXSection;
+in vec4 vClip;
+in vec3 vWorld;
+out vec4 fragColor;
+float viewDepth(float z, float n, float f) {
+    // The window depth (0..1) to the view depth, for either clip convention.
+    return cP[0].x > 0.5 ? n * f / (f - z * (f - n)) : 2.0 * n * f / ((f + n) - (z * 2.0 - 1.0) * (f - n));
+}
+void main() {
+    vec2 uv = vClip.xy / vClip.w * 0.5 + 0.5;
+    float n = cP[89].x, f = cP[89].y;
+    vec3 cam = cP[10].xyz;
+    vec3 apex = cP[25].xyz;
+    vec3 d = cP[26].xyz;
+    float k2 = cP[28].w;
+    vec3 toFrag = vWorld - cam;
+    float fragDist = length(toFrag);
+    vec3 v = toFrag / max(fragDist, 1e-6);
+    // Which walls shade: the cone's outward normal at the fragment against the view ray.
+    {
+        vec3 p = vWorld - apex;
+        vec3 outN = k2 * p - dot(d, p) * d;
+        bool far = dot(outN, v) > 0.0;
+        int mode = int(cP[0].y + 0.5);
+        if ((mode == 0 && !far) || (mode == 1 && far)) discard;
+    }
+    float zs = viewDepth(texture(sDepth, uv).r, n, f);
+    float tMax = min(zs, fragDist);
+    vec3 cp = cP[27].xyz;
+    float m = dot(d, cp), vd = dot(d, v), vc = dot(v, cp);
+    float A = vd * vd - k2;
+    float B = vd * m - k2 * vc;
+    float C = m * m - k2 * dot(cp, cp);
+    float D = B * B - A * C;
+    if (D <= 0.0 || abs(A) < 1e-12) { fragColor = vec4(0.0); return; }
+    float sq = sqrt(D);
+    float r1 = (-B - sq) / A, r2 = (-B + sq) / A;
+    float lo = min(r1, r2), hi = max(r1, r2);
+    const float BIG = 1e30;
+    float tin, tout;
+    if (A < 0.0) {
+        // Inside the double cone between the roots; that span is on one nappe.
+        tin = lo, tout = hi;
+        if (m + 0.5 * (lo + hi) * vd <= 0.0) { fragColor = vec4(0.0); return; }
+    } else {
+        // Inside before lo and after hi: one piece on each nappe; keep the forward one
+        // (its other end is the open side, toward infinity).
+        if (vd > 0.0) tin = hi, tout = BIG;
+        else tin = -BIG, tout = lo;
+    }
+    tin = clamp(tin, 0.0, tMax);
+    tout = clamp(tout, 0.0, tMax);
+    if (tout <= tin) { fragColor = vec4(0.0); return; }
+    vec3 pin = cam + v * tin, pout = cam + v * tout;
+    float zin = dot(cP[30].xyz, pin) + cP[30].w, zout = dot(cP[30].xyz, pout) + cP[30].w;
+    float zf = f;  // no cut-outs: black8x8 decodes to the far plane
+    float S = 0.625 * (min(zout, zs) - min(zin, zs)) + 0.375 * (min(zout, zf) - min(zin, zf));
+    float fin = clamp(1.0 - length(pin - apex) * cP[25].w, 0.0, 1.0);
+    float fout = clamp(1.0 - length(pout - apex) * cP[25].w, 0.0, 1.0);
+    float F = 0.5 * (fin + fout);
+    float hd = cP[91].y;
+    float G = abs(S) / (abs(S) + hd);
+    float a = dot(vWorld, cP[87].xyz) - cP[87].w;
+    float b = cP[88].w - dot(vWorld, cP[88].xyz);
+    float u = 2.0 * a / (a + b) - 1.0;
+    float X = (1.0 - cP[86].x) + cP[86].x * texture(sXSection, vec2(abs(u), 0.0)).x;
+    float dens = texture(sDensity, uv).y;
+    float H = 1.0 - clamp(clamp((vClip.w - cP[82].x) * cP[82].y, 0.0, 1.0) * (dens / (dens + cP[9].x) * cP[82].w + cP[82].z), 0.0, 1.0);
+    fragColor = vec4(cP[90].rgb * (X * F * G * H), 0.0);
+}
+)GLSL";
+
+ProgramDesc coneBeamDesc() {
+    ProgramDesc d;
+    d.name = "spotlight_cone_beam";
+    d.vertex = kRbBeamVertex;
+    d.fragment = kConeBeamFragment;
+    d.uniformBlocks = {"GdRbBeam"};
+    d.samplers = {"sDepth", "sDensity", "sXSection"};
+    return d;
+}
+
+// gd09 C18 (spec 2.4): the beam buffer blurred in place, across then down,
+// 5 taps at -2..2 texels weighted 0.1, 0.25, 0.3, 0.25, 0.1.
+const char* kBeamBlurFragment = R"(
+layout(std140) uniform GdBeamBlur {
+    vec4 uStep;  // xy: one texel along this pass's axis
+};
+uniform sampler2D sSrc;
+in vec2 vUv;
+out vec4 fragColor;
+void main() {
+    vec3 s = 0.1 * texture(sSrc, vUv - 2.0 * uStep.xy).rgb + 0.25 * texture(sSrc, vUv - uStep.xy).rgb + 0.3 * texture(sSrc, vUv).rgb +
+             0.25 * texture(sSrc, vUv + uStep.xy).rgb + 0.1 * texture(sSrc, vUv + 2.0 * uStep.xy).rgb;
+    fragColor = vec4(s, 0.0);
+}
+)";
+struct BeamBlurBlock {
+    float step[4];
+};
+
+ProgramDesc beamBlurDesc() {
+    ProgramDesc d;
+    d.name = "spotlight_beam_blur";
+    d.vertex = kBeamCompVertex;
+    d.fragment = kBeamBlurFragment;
+    d.uniformBlocks = {"GdBeamBlur"};
+    d.samplers = {"sSrc"};
+    return d;
+}
+
 ProgramDesc flareDesc() {
     ProgramDesc d;
     d.name = "spotlight_flare";
@@ -662,6 +790,12 @@ void SpotlightView::init() {
     error.clear();
     rbBeamProgram_ = device_.createProgram(rbBeamDesc(), error);
     if (!rbBeamProgram_) SDL_Log("spotlights: %s does not compile: %s", rbBeamDesc().name.c_str(), error.c_str());
+    error.clear();
+    coneBeamProgram_ = device_.createProgram(coneBeamDesc(), error);
+    if (!coneBeamProgram_) SDL_Log("spotlights: %s does not compile: %s", coneBeamDesc().name.c_str(), error.c_str());
+    error.clear();
+    beamBlurProgram_ = device_.createProgram(beamBlurDesc(), error);
+    if (!beamBlurProgram_) SDL_Log("spotlights: %s does not compile: %s", beamBlurDesc().name.c_str(), error.c_str());
     {
         // white8x8_keep.bmp (0x822A9A58): the cross-section a beam without one samples.
         TextureDesc td;
@@ -696,13 +830,16 @@ SpotlightView::~SpotlightView() {
     if (beamVb_) device_.destroyBuffer(beamVb_);
     if (rbBeamProgram_) device_.destroyProgram(rbBeamProgram_);
     if (rbBeamTarget_) device_.destroyTarget(rbBeamTarget_);
+    if (rbBlurTarget_) device_.destroyTarget(rbBlurTarget_);
+    if (coneBeamProgram_) device_.destroyProgram(coneBeamProgram_);
+    if (beamBlurProgram_) device_.destroyProgram(beamBlurProgram_);
     if (densityTarget_) device_.destroyTarget(densityTarget_);
     if (rbVb_) device_.destroyBuffer(rbVb_);
     if (white_) device_.destroyTexture(white_);
     if (black_) device_.destroyTexture(black_);
 }
 
-std::vector<ProgramDesc> SpotlightView::allPrograms() { return {visDesc(), flareDesc(), beamDesc(), beamCompDesc(), rbBeamDesc()}; }
+std::vector<ProgramDesc> SpotlightView::allPrograms() { return {visDesc(), flareDesc(), beamDesc(), beamCompDesc(), rbBeamDesc(), coneBeamDesc(), beamBlurDesc()}; }
 
 bool readDrawerParams(const std::vector<unsigned char>& rec, DrawerParams& out) {
     auto u32 = [&](size_t p) {
@@ -812,6 +949,20 @@ void SpotlightView::drawRbBeams(const Camera& camera, int viewW, int viewH, Text
     device_.setViewport(0, 0, bw, bh);
     const float zero[4] = {0, 0, 0, 0};
     device_.clear(zero, false);
+    TextureId density = densityDrawn_ ? device_.targetTexture(densityTarget_) : TextureId{};
+    // gd09 C16 (r9 3.1): a drawer without a proxy has no density map, so the
+    // composite adds only beam x base x 0.01 x total x 32 (Rooftop 0.32 x the
+    // beam, not 0.51 with the smoke term on a white map).
+    // GD09_BEAMDENSITY_LEGACY=1: white, as before.
+    static const bool densLegacy = SDL_getenv("GD09_BEAMDENSITY_LEGACY") != nullptr;
+    if (!density) density = densLegacy || !black_ ? white_ : black_;  // 0x822A9D88: no proxy -> the drawer's texture or black8x8
+    // gd09 C18 (r10 2.5): gd09's own cone variant on the beam meshes, then the
+    // 5-tap blur. GD09_BEAMCONE_LEGACY=1: RB2's shader on the camera-facing sheets, no blur (before C18).
+    static const bool coneLegacy = SDL_getenv("GD09_BEAMCONE_LEGACY") != nullptr;
+    if (!coneLegacy && coneBeamProgram_) {
+        drawConeBeams(camera, viewW, viewH, worldDepth, density);
+        blurBeamBuffer();
+    } else {
     const bool zeroToOne = device_.info().clipDepthZeroToOne;
     const Vec3 cam = camera.position();
     const Vec3 camFwd = normalize(Vec3{camera.world.m[4], camera.world.m[5], camera.world.m[6]});
@@ -874,13 +1025,6 @@ void SpotlightView::drawRbBeams(const Camera& camera, int viewW, int viewH, Text
         return l;
     }();
     const Mat4 vp = camera.viewProj(zeroToOne);
-    TextureId density = densityDrawn_ ? device_.targetTexture(densityTarget_) : TextureId{};
-    // gd09 C16 (r9 3.1): a drawer without a proxy has no density map, so the
-    // composite adds only beam x base x 0.01 x total x 32 (Rooftop 0.32 x the
-    // beam, not 0.51 with the smoke term on a white map).
-    // GD09_BEAMDENSITY_LEGACY=1: white, as before.
-    static const bool densLegacy = SDL_getenv("GD09_BEAMDENSITY_LEGACY") != nullptr;
-    if (!density) density = densLegacy || !black_ ? white_ : black_;  // 0x822A9D88: no proxy -> the drawer's texture or black8x8
     auto set = [](float* c, float x, float y, float z, float w) { c[0] = x, c[1] = y, c[2] = z, c[3] = w; };
     for (size_t i = 0; i < rbList_.size(); ++i) {
         const RbBeam& b = rbList_[i];
@@ -926,6 +1070,7 @@ void SpotlightView::drawRbBeams(const Camera& camera, int viewW, int viewH, Text
         device_.draw(c);
         ++rbBeamsDrawn_;
     }
+    }
     // The composite's inputs (0x822A8E78: gFogDensity = (base x 0.01, smoke
     // x 0.01 x (1 - base x 0.01)); 0x822AB5B8: gFogRange.x = total x 32; the
     // beam buffer as s12, the density map as s6) [C].
@@ -959,6 +1104,184 @@ void SpotlightView::drawRbBeams(const Camera& camera, int viewW, int viewH, Text
                 SDL_SaveBMP(ds, (dump + "_density.bmp").c_str());
                 SDL_DestroySurface(ds);
             }
+    }
+}
+
+// gd09 C18 (docs/spec/gd09_r10_cuts_beams_bloom.md 2.3 / 2.4): each beam
+// is the spotlight's own beam mesh (a cone wall from top_radius at the
+// light to bottom_radius at `length`, no caps [I: the sections x segments
+// mesh, here 32 segments, one section: the walls are straight]), shaded by
+// the cone variant with the apex-based constants. Which walls shade is the
+// pass's cull state [Q]: GD09_BEAMCULL=near|both (default: the far walls,
+// the full chord from outside the cone).
+void SpotlightView::drawConeBeams(const Camera& camera, int viewW, int viewH, TextureId worldDepth, TextureId density) {
+    (void)viewW, (void)viewH;
+    const bool zeroToOne = device_.info().clipDepthZeroToOne;
+    const Vec3 cam = camera.position();
+    const Vec3 camFwd = normalize(Vec3{camera.world.m[4], camera.world.m[5], camera.world.m[6]});
+    const float n = camera.nearPlane, f = camera.farPlane, invFar = f > 0 ? 1.0f / f : 0.0f;
+    static const float wallMode = [] {
+        const char* e = SDL_getenv("GD09_BEAMCULL");
+        const std::string v = e ? e : "";
+        return v == "near" ? 1.0f : v == "both" ? 2.0f : 0.0f;
+    }();
+    constexpr int kSeg = 32;
+    std::vector<float> v;
+    v.reserve(rbList_.size() * kSeg * 18);
+    struct Consts {
+        Vec3 apex;
+        float lfull, cos2, c86, c87[4], c88[4];
+    };
+    std::vector<Consts> consts;
+    for (const RbBeam& b : rbList_) {
+        Consts k{};
+        const float rT = b.rTop, rB = b.rBottom, L = b.length, rMin = std::min(rT, rB);
+        // apexDist = rMin x L / (rB - rMin) (0 when rB is 0); a beam that does
+        // not widen has its apex at infinity: kept finite here [I].
+        const float widen = std::max(rB - rMin, 1e-3f * std::max(rB, 1.0f));
+        const float apexDist = rB > 0 ? rMin * L / widen : 0.0f;
+        k.apex = b.pos - b.dir * apexDist;
+        k.lfull = apexDist + L;
+        const float half = k.lfull > 0 ? std::atan(rB / k.lfull) : 0.0f;
+        k.cos2 = std::cos(half) * std::cos(half);
+        // gXSectionStrength from the view angle: 0 looking along the axis
+        // within the cone's angle, 1 outside it, over 0.02 cosine units.
+        {
+            Vec3 toLight = b.pos - cam;
+            toLight = dot(toLight, toLight) > 1e-12f ? normalize(toLight) : camFwd;
+            const float q = std::fabs(dot(b.dir, toLight));
+            const float t = k.lfull > 0 ? rB * 0.5f / k.lfull : 0.0f, c = (1 - t * t) / (1 + t * t);
+            k.c86 = 0;
+            if (q < c) {
+                const float g = c - q;
+                k.c86 = g < 0.02f ? 1 - std::pow(1 - 50 * g, 4.0f) : 1.0f;
+            }
+        }
+        // The side planes through the camera (0x822AA458's construction, as before).
+        Vec3 V = b.pos - cam;
+        V = dot(V, V) > 1e-12f ? normalize(V) : camFwd;
+        Vec3 S = cross(V, b.dir);
+        S = dot(S, S) > 1e-12f ? normalize(S) : Vec3{1, 0, 0};
+        const Vec3 B = b.pos + b.dir * L;
+        const Vec3 P1 = b.pos + S * rT, P2 = b.pos - S * rT, Q1 = B + S * rB, Q2 = B - S * rB;
+        auto unit = [](Vec3 a) { return dot(a, a) > 1e-20f ? normalize(a) : a; };
+        const Vec3 N1 = unit(cross(P1 - cam, Q1 - cam)), N2 = unit(cross(P2 - cam, Q2 - cam));
+        const Vec3 M = N1 + N2;
+        const float s1 = dot(N1, M), s2 = dot(N2, M);
+        const float i1 = s1 != 0 ? 1 / s1 : 0, i2 = s2 != 0 ? 1 / s2 : 0;
+        k.c87[0] = N1.x * i1, k.c87[1] = N1.y * i1, k.c87[2] = N1.z * i1, k.c87[3] = dot(cam, N1) * i1;
+        k.c88[0] = N2.x * i2, k.c88[1] = N2.y * i2, k.c88[2] = N2.z * i2, k.c88[3] = dot(cam, N2) * i2;
+        consts.push_back(k);
+        // The mesh: two rings, kSeg quads between them.
+        Vec3 e1 = cross(b.dir, std::fabs(b.dir.z) < 0.9f ? Vec3{0, 0, 1} : Vec3{1, 0, 0});
+        e1 = normalize(e1);
+        const Vec3 e2 = cross(b.dir, e1);
+        for (int i = 0; i < kSeg; ++i) {
+            const float a0 = 2 * kPi * float(i) / kSeg, a1 = 2 * kPi * float(i + 1) / kSeg;
+            const Vec3 r0 = e1 * std::cos(a0) + e2 * std::sin(a0), r1 = e1 * std::cos(a1) + e2 * std::sin(a1);
+            const Vec3 t0 = b.pos + r0 * rT, t1 = b.pos + r1 * rT, b0 = B + r0 * rB, b1 = B + r1 * rB;
+            const Vec3 q[6] = {t0, b0, b1, t0, b1, t1};
+            for (const Vec3& p : q) v.insert(v.end(), {p.x, p.y, p.z});
+        }
+    }
+    const size_t bytes = v.size() * sizeof(float);
+    if (bytes > rbVbSize_) {
+        if (rbVb_) device_.destroyBuffer(rbVb_);
+        rbVbSize_ = std::max<size_t>(bytes * 2, 16 * 1024);
+        rbVb_ = device_.createBuffer(BufferKind::Vertex, rbVbSize_, nullptr, true);
+    }
+    device_.updateBuffer(rbVb_, 0, v.data(), bytes);
+    static const VertexLayout layout = [] {
+        VertexLayout l;
+        l.stride = 12;
+        l.attribs[0] = {0, 3, AttribType::Float, 0};
+        return l;
+    }();
+    const Mat4 vp = camera.viewProj(zeroToOne);
+    auto set = [](float* c, float x, float y, float z, float w) { c[0] = x, c[1] = y, c[2] = z, c[3] = w; };
+    for (size_t i = 0; i < rbList_.size(); ++i) {
+        const RbBeam& b = rbList_[i];
+        const Consts& k = consts[i];
+        RbBeamBlock blk{};
+        std::copy(vp.m, vp.m + 16, blk.viewProj);
+        set(blk.c[0], zeroToOne ? 1.0f : 0.0f, wallMode, 0, 0);  // port-only
+        set(blk.c[9], 0.125f, 0.125f, 0.125f, 0.125f);
+        set(blk.c[10], cam.x, cam.y, cam.z, 1);
+        set(blk.c[25], k.apex.x, k.apex.y, k.apex.z, k.lfull > 0 ? 1 / k.lfull : 0.0f);
+        set(blk.c[26], b.dir.x, b.dir.y, b.dir.z, k.lfull);
+        const Vec3 cp = cam - k.apex;
+        set(blk.c[27], cp.x, cp.y, cp.z, 1);
+        // gConst_u x, y, z for parity (unread by this variant), w = cos^2 of the half-angle.
+        {
+            const float rMin = std::min(b.rTop, b.rBottom), rB = b.rBottom;
+            const float kk = k.lfull > 0 ? (rB - rMin) / k.lfull : 0.0f, m = dot(cp, b.dir);
+            const float a = rB - rMin != 0 ? rMin / (rB - rMin) * k.lfull + m : m;
+            set(blk.c[28], kk * kk + 1, a * kk * kk + m, dot(cp, cp) - m * m - a * a * kk * kk, k.cos2);
+        }
+        const float da = dot(b.dir, k.apex);
+        set(blk.c[29], std::min(b.rTop, b.rBottom), b.rBottom, da, da + k.lfull);  // set, unused by this variant
+        set(blk.c[30], camFwd.x, camFwd.y, camFwd.z, -dot(camFwd, cam));
+        set(blk.c[82], 0, invFar, 0, 0);
+        set(blk.c[86], k.c86, 0, 0, 0);
+        std::copy(k.c87, k.c87 + 4, blk.c[87]);
+        std::copy(k.c88, k.c88 + 4, blk.c[88]);
+        set(blk.c[89], n, f, 1, 0);
+        set(blk.c[90], b.color[0], b.color[1], b.color[2], 1);
+        set(blk.c[91], 0, drawerParams_.range, 0, invFar);
+        DrawCall c;
+        c.program = coneBeamProgram_;
+        c.state.blend = true;
+        c.state.src = BlendFactor::One, c.state.dst = BlendFactor::One;
+        c.layout = &layout;
+        c.vertices = rbVb_;
+        c.first = int(i * kSeg * 6), c.count = kSeg * 6;
+        c.textures[0] = worldDepth;
+        c.samplers[0] = {Filter::Nearest, Wrap::Clamp, 0};
+        c.textures[1] = density;
+        c.samplers[1] = {Filter::Linear, Wrap::Clamp, 0};
+        c.textures[2] = b.xsection ? b.xsection : white_;
+        c.samplers[2] = {Filter::Linear, Wrap::Clamp, 0};
+        c.uniforms[0] = device_.stageUniforms(&blk, sizeof blk);
+        device_.draw(c);
+        ++rbBeamsDrawn_;
+    }
+    // GD09_BEAMLOG=<n>: every n-th frame (default 600).
+    if (static int cl = 0; SDL_getenv("GD09_BEAMLOG") && cl++ % std::max(1, SDL_atoi(SDL_getenv("GD09_BEAMLOG")) > 1 ? SDL_atoi(SDL_getenv("GD09_BEAMLOG")) : 600) == 0)
+        for (size_t i = 0; i < rbList_.size(); ++i)
+            SDL_Log("beams: cone apex %.0f %.0f %.0f Lfull %.0f cos2 %.4f xsect %.3f walls %g cam %.0f %.0f %.0f", double(consts[i].apex.x), double(consts[i].apex.y),
+                    double(consts[i].apex.z), double(consts[i].lfull), double(consts[i].cos2), double(consts[i].c86), double(wallMode), double(cam.x), double(cam.y), double(cam.z));
+}
+
+void SpotlightView::blurBeamBuffer() {
+    if (!beamBlurProgram_ || !rbBeamTarget_) return;
+    static int blurW = 0, blurH = 0;
+    if (!rbBlurTarget_ || blurW != rbW_ || blurH != rbH_) {
+        if (rbBlurTarget_) device_.destroyTarget(rbBlurTarget_);
+        TargetDesc d;
+        d.width = rbW_, d.height = rbH_, d.format = TargetFormat::RGBA8;
+        std::string error;
+        rbBlurTarget_ = device_.createTarget(d, error);
+        blurW = rbW_, blurH = rbH_;
+        if (!rbBlurTarget_) {
+            SDL_Log("spotlights: no beam blur buffer: %s", error.c_str());
+            return;
+        }
+    }
+    for (int pass = 0; pass < 2; ++pass) {
+        BeamBlurBlock bb{};
+        bb.step[0] = pass == 0 ? 1.0f / float(rbW_) : 0.0f;
+        bb.step[1] = pass == 0 ? 0.0f : 1.0f / float(rbH_);
+        device_.setTarget(pass == 0 ? rbBlurTarget_ : rbBeamTarget_);
+        device_.setViewport(0, 0, rbW_, rbH_);
+        DrawCall k;
+        k.program = beamBlurProgram_;
+        k.layout = &triangleLayout();
+        k.vertices = triangle_;
+        k.count = 3;
+        k.textures[0] = device_.targetTexture(pass == 0 ? rbBeamTarget_ : rbBlurTarget_);
+        k.samplers[0] = {Filter::Nearest, Wrap::Clamp, 0};
+        k.uniforms[0] = device_.stageUniforms(&bb, sizeof bb);
+        device_.draw(k);
     }
 }
 
