@@ -144,7 +144,13 @@ Career::Profile* profile(UiManager& ui) {
     return s >= 0 && s < Career::kProfiles ? &ui.career().profiles[size_t(s)] : nullptr;
 }
 
-int difficulty(UiManager& ui) { return std::clamp(ui.session().players[0].difficulty, 0, Career::kDifficulties - 1); }
+int difficulty(UiManager& ui) {
+    // The career co-op: the band's own difficulty (the co-op screens choose it after the song, so the lists follow the
+    // one the band last played; the host's finish_coop_song sets it to the one just played).
+    if (ui.session().careerCoop)
+        if (Career::Profile* p = profile(ui)) return std::clamp(p->lastDifficulty, 0, Career::kDifficulties - 1);
+    return std::clamp(ui.session().players[0].difficulty, 0, Career::kDifficulties - 1);
+}
 
 std::map<std::string, Career::Entry>& record(UiManager& ui, Career::Profile& p, int d) {
     auto& rec = p.entries[size_t(std::clamp(d, 0, Career::kDifficulties - 1))];
@@ -333,7 +339,13 @@ bool finishCoopSong(UiManager& ui, int bandScore, int bandStars, int percent0, i
     return changed;
 }
 
+// The career co-op online: the band the host chose, at the difficulty it last played (the co-op screens choose
+// the difficulty after the venue and the song, so the lists cannot wait for it).
+static int coopGateDifficulty(UiManager& ui, const Career::Profile& p) { return std::clamp(p.lastDifficulty, 0, Career::kDifficulties - 1); }
+
 bool venueOpen(UiManager& ui, const std::string& venue) {
+    if (ui.session().careerCoop)
+        if (Career::Profile* cp = profile(ui)) return profileUnlocked(ui, *cp, venue, coopGateDifficulty(ui, *cp)) || (venueIndex(ui, venue) >= 0 && venueIndex(ui, venue) < 2);
     for (int d = 0; d < Career::kDifficulties; ++d)
         for (Career::Profile& p : ui.career().profiles)
             if (p.inUse && profileUnlocked(ui, p, venue, d)) return true;
@@ -352,6 +364,9 @@ std::string quickplayVenue(UiManager& ui, const std::string& song, const std::st
 
 bool isUnlocked(UiManager& ui, const std::string& sym) {
     if (ui.session().allAccess) return true;
+    // The career co-op has no store: every character, outfit and guitar finish the store sells is unlocked (not its
+    // songs, nor the co-op's own bass rewards, which the co-op awards).
+    if (ui.session().careerCoop && inTable(ui, sym) && !isStoreSong(ui, sym) && !isCoopReward(ui, sym)) return true;
     if (sym == "multi_fo") return ui.career().proFaceOff;
     // Co-op's bass rewards: locked until co-op awards them [I: the reward
     // entry's bit 0x40 (0x822A66E0) as the guitar's unlock].
@@ -363,6 +378,8 @@ bool isUnlocked(UiManager& ui, const std::string& sym) {
         Career::Profile* p = profile(ui);
         return p && profileUnlocked(ui, *p, sym, difficulty(ui));  // 0x822A7150
     }
+    if (ui.session().careerCoop)
+        if (Career::Profile* cp = profile(ui)) return profileUnlocked(ui, *cp, sym, coopGateDifficulty(ui, *cp));
     // Any band (empty slots too: their defaults) at any difficulty.
     for (int d = 0; d < Career::kDifficulties; ++d)
         for (Career::Profile& p : ui.career().profiles)

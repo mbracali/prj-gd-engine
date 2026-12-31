@@ -66,7 +66,7 @@ public:
         data_.clear();
         headers_.clear();
         const auto have = [&](const std::string& s) { return songInfoIndex(ui_, s) >= 0; };
-        for (const std::string& s : mode == 0 ? campaign::careerSongs(ui_, storeMode_) : campaign::quickplaySongs(ui_))
+        for (const std::string& s : eff() == 0 ? campaign::careerSongs(ui_, storeMode_) : campaign::quickplaySongs(ui_))
             if (have(s)) data_.push_back(s);
         std::string last;
         footer_ = -1;
@@ -76,6 +76,7 @@ public:
             if ((group == "store" || group == "download") && footer_ < 0) footer_ = i - 1;
             if (group != last) headers_.push_back({i, group}), last = group;
         }
+        if (ui_.session().careerCoop) SDL_Log("career co-op: song list mode %d (%s): %d songs", mode, eff() == 0 ? "the band's career" : "quick play", int(data_.size()));
         // The last tier song carries the blurb, the one before when it is inactive.
         if (footer_ < 0) footer_ = int(data_.size()) - 1;
         if (footer_ >= 0 && !active(footer_)) --footer_;
@@ -91,7 +92,7 @@ public:
     // The footer row's blurb (0x822C0070).
     std::string blurb() {
         Career::Profile* p = campaign::profile(ui_);
-        if (mode == 1) {
+        if (eff() == 1) {
             // [I] Port: no footer once the list already holds every tier. GH2
             // lists the tiers every band unlocked but tests only the current
             // band (below); with the port's The Glitches every tier is listed
@@ -106,7 +107,7 @@ public:
                 if (int(campaign::config(ui_).tiers.size()) - 1 <= campaign::status(ui_, *p, d)) return {};
             return ui_.localize("song_quickplay");
         }
-        if (mode != 0 || !p) return {};
+        if (eff() != 0 || !p) return {};
         const int d = campaign::difficulty(ui_), nt = campaign::numTiers(ui_, d), st = campaign::status(ui_, *p, d);
         if (nt <= st) return {};
         const std::string venue = ui_.session().venue;
@@ -151,13 +152,13 @@ public:
             // outside co-op.
             // Quick play in co-op (0x822C3428 / 0x822C34E8 with mode
             // multi_coop): the co-op record's score and stars (Campaign +0x4c).
-            if (mode == 1 && gameCfgValue(ui_, "mode").str() == "multi_coop")
+            if (eff() == 1 && gameCfgValue(ui_, "mode").str() == "multi_coop")
                 if (const Career::CoopEntry* e = campaign::coopEntry(ui_, s)) {
                     if (e->score) r.texts["score.txt"] = std::to_string(e->score);
                     if (!e->perfect && e->stars >= 3 && e->stars <= 5) r.texts["stars.txt"] = std::string(size_t(e->stars), '*');
                     if (e->perfect && e->stars > 2) r.mats["stars_gold.mesh"] = "stars_gold_" + std::to_string(std::min(e->stars, 5)) + ".mat";
                 }
-            if (mode == 0 && p) {
+            if (eff() == 0 && p) {
                 const Career::Entry& e = campaign::record(ui_, *p, d)[s];
                 if (e.score) r.texts["score.txt"] = std::to_string(e.score);
                 if (!e.perfect && e.stars >= 3 && e.stars <= 5) r.texts["stars.txt"] = std::string(size_t(e.stars), '*');
@@ -197,6 +198,10 @@ public:
     }
 
     int mode = 0;
+    // The career co-op lists the band's career (its songs by progress, its records) where quick play would list every song.
+    int eff() {
+        return mode == 1 && ui_.session().careerCoop && gameCfgValue(ui_, "mode").str() == "multi_coop" ? 0 : mode;
+    }
 
 private:
     UiManager& ui_;
@@ -302,7 +307,27 @@ public:
             const int p0 = in.send("player0", "percent_hit", {}).integerValue();
             const int p1 = in.send("player1", "percent_hit", {}).integerValue();
             if (ss.noSave) ss.guitarAwards.clear(), SDL_Log("campaign: finish_coop_song: autoplay, not saved");  // GD02-168
-            else campaign::finishCoopSong(ui_, score, stars, p0, p1, ss.players[0].difficulty, ss.players[1].difficulty);
+            // The guest's rewards come from the host's career (App::mirrorPump adds them when it arrives, maybe before this runs),
+            // so its list is left alone; App::gameLoad empties it for each new song.
+            else if (ss.mirrorGuest) SDL_Log("campaign: finish_coop_song: the guest's career is the host's copy, not saved");
+            else if (ss.careerCoop) {
+                // The career co-op online (host only): the song counts in the band's career as played solo, with the
+                // band's score and stars, the weaker player's accuracy and the easier player's difficulty, and in
+                // co-op's own record and rewards too.
+                const int d0 = ss.players[0].difficulty, d1 = ss.players[1].difficulty;
+                ss.players[0].difficulty = std::min(d0, d1);
+                if (Career::Profile* cp = campaign::profile(ui_)) cp->lastDifficulty = std::min(d0, d1);  // campaign::difficulty() follows it
+                const campaign::FinishResult fr =campaign::finishSong(ui_, score, stars, std::min(p0, p1));
+                std::vector<std::string> awards = ss.guitarAwards;
+                ss.players[0].difficulty = d0;
+                campaign::finishCoopSong(ui_, score, stars, p0, p1, d0, d1);
+                ss.guitarAwards.insert(ss.guitarAwards.begin(), awards.begin(), awards.end());
+                std::string error;
+                if (ui_.saveFile().write(ui_.career(), error)) ui_.career().needsSave = false;
+                else SDL_Log("career co-op: the save failed: %s", error.c_str());
+                SDL_Log("career co-op: %s score %d stars %d: cash %d venue '%s' status %d", ss.song.c_str(), score, stars, fr.cash + fr.statusAward,
+                        fr.newVenue.c_str(), fr.newStatus);
+            } else campaign::finishCoopSong(ui_, score, stars, p0, p1, ss.players[0].difficulty, ss.players[1].difficulty);
             return true;
         }
         if (msg == "num_guitar_awards") return r = Value::integer(int(ss.guitarAwards.size())), true;
@@ -504,6 +529,8 @@ public:
             return result(code == 0 ? kNoError : code), true;
         }
         if (msg == "save_game") {
+            // The career co-op's guest holds the host's career in memory: it never touches its own file.
+            if (ui_.session().mirrorGuest) return result(kNoError), true;
             std::string error;
             const bool ok = ui_.saveFile().write(ui_.career(), error);
             if (!ok) SDL_Log("save: %s", error.c_str());

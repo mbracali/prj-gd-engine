@@ -94,12 +94,23 @@ public:
         for (Step& s : steps_) s.t += ms;
     }
 
-private:
     struct Step {
         float t;
         enum Kind { Down, Up, Strum } kind;
         int fret;
     };
+
+    // Modified for the online mode (not part of the original project): the steps up to `t` are handed to
+    // `fn(kind, fret, time)` instead of driving a Player, so the online test bot can send them to the other machine.
+    template <class Fn>
+    void feedEach(float t, Fn&& fn) {
+        while (next_ < steps_.size() && steps_[next_].t <= t) {
+            const Step& s = steps_[next_++];
+            fn(s.kind, s.fret, s.t);
+        }
+    }
+
+private:
     std::vector<Step> steps_;
     size_t next_ = 0;
 };

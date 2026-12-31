@@ -99,6 +99,11 @@ struct Session {
     // #104). [I] GH2's own autoplay is a debug cheat that nothing checks;
     // GH2DX turns saving off under autoplay (docs/spikes/study_gh2dx.md).
     bool noSave = false;
+    // The career co-op online (docs/online.md): both machines run the host's career. `careerCoop`: the lists of
+    // venues and songs follow the band chosen by the host (profileSlot), not every profile; `mirrorGuest`: this
+    // machine is the guest, whose career is the host's copy in memory and is never saved.
+    bool careerCoop = false;
+    bool mirrorGuest = false;
     std::string lastPreview;
 };
 

@@ -1,5 +1,6 @@
 # SPDX-License-Identifier: LicenseRef-GDE-PolyForm-NC-1.0.0-plus-terms
 # Guitar Dream Engine, https://github.com/mbracali/prj-gd-engine. See LICENSE and LICENSE-ADDITIONAL-TERMS.md.
+# Modified by YOUR NAME on 2026-11-01: online face-off sources, the --onlinetest sources and Winsock on Windows.
 cmake_minimum_required(VERSION 3.24)
 project(gd02 VERSION 1.1.19 LANGUAGES C CXX)
 
@@ -75,6 +76,12 @@ target_sources(gd02 PRIVATE
   src/input/input.cpp
   src/input/input_selftest.cpp
   src/input/midi_in.cpp
+  src/net/coop_sim.cpp
+  src/net/lobby_preview.cpp
+  src/net/lobby_text.cpp
+  src/net/net_socket.cpp
+  src/net/online.cpp
+  src/net/online_lobby.cpp
   src/platform/app_icon.cpp
   src/platform/disc_picker.cpp
   src/platform/paths.cpp
@@ -138,6 +145,7 @@ target_sources(gd02 PRIVATE
   src/ui/script_classes.cpp
   src/ui/ui_manager.cpp
   src/tests/selftest.cpp
+  src/tests/onlinetest.cpp
   src/tests/sfxtest.cpp
   src/tests/facefxtest.cpp
   src/tests/uitest.cpp
@@ -229,6 +237,10 @@ endif()
 
 find_package(Threads REQUIRED)
 target_link_libraries(gd02 PRIVATE Threads::Threads)
+# Online face-off (src/net): Winsock on Windows.
+if(WIN32)
+  target_link_libraries(gd02 PRIVATE ws2_32)
+endif()
 
 target_compile_definitions(gd02 PRIVATE GD02_VERSION="${PROJECT_VERSION}")
 

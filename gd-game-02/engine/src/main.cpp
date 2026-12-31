@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: LicenseRef-GDE-PolyForm-NC-1.0.0-plus-terms
 // Guitar Dream Engine, https://github.com/mbracali/prj-gd-engine. See LICENSE and LICENSE-ADDITIONAL-TERMS.md.
+// Modified by YOUR NAME on 2026-11-01: online face-off command line options and --onlinetest.
 #ifdef _WIN32
 #ifndef WIN32_LEAN_AND_MEAN
 #define WIN32_LEAN_AND_MEAN
@@ -14,6 +15,7 @@
 
 #include <cstdint>
 #include <cstdio>
+#include <cstring>
 #include <cstdlib>
 #include <string>
 
@@ -25,6 +27,7 @@
 #include "render/shadertest.h"
 #include "scene/scenetest.h"
 #include "tests/scripttest.h"
+#include "tests/onlinetest.h"
 #include "tests/selftest.h"
 #include "tests/uitest.h"
 #include "tests/sfxtest.h"
@@ -42,6 +45,10 @@ void usage() {
         "  --song <id>          play one song directly (e.g. yyz), then quit\n"
         "  --difficulty <0-3>   0 Easy, 1 Medium, 2 Hard, 3 Expert (default 3)\n"
         "  --autoplay           play the chart automatically\n"
+        "  --online             online face-off: the lobby (host or join a friend, e.g. over RadminVPN)\n"
+        "  --host               online face-off: host at once (--port <n>, default 28772)\n"
+        "  --join <ip[:port]>   online face-off: join the host at that address\n"
+        "  --onlinetest         check the online protocol over loopback (needs no disc)\n"
         "  --no-fail            the rock meter cannot fail you\n"
         "  --selftest           check the data, auto-play every chart and check the rules headlessly\n"
         "  --scenetest          parse every .milo_xbox scene and report decoded objects per class\n"
@@ -118,6 +125,33 @@ LONG WINAPI logCrash(EXCEPTION_POINTERS* e) {
         GetModuleFileNameA(mod, name, MAX_PATH);
     SDL_Log("crash: exception 0x%08lx at %s+0x%llx", e && e->ExceptionRecord ? e->ExceptionRecord->ExceptionCode : 0ul, name,
             static_cast<unsigned long long>(reinterpret_cast<uintptr_t>(at) - reinterpret_cast<uintptr_t>(mod)));
+    // Modified by YOUR NAME on 2026-11-07: the calls that led to the crash, as offsets into their
+    // modules (addr2line -f -C -e gd02.exe <image base + offset> names them in a build with symbols).
+#if defined(_WIN64)
+    if (e && e->ContextRecord) {
+        CONTEXT ctx = *e->ContextRecord;
+        for (int i = 0; i < 24 && ctx.Rip; ++i) {
+            HMODULE m = nullptr;
+            char mn[MAX_PATH] = "?";
+            if (GetModuleHandleExA(GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS | GET_MODULE_HANDLE_EX_FLAG_UNCHANGED_REFCOUNT,
+                                   reinterpret_cast<LPCSTR>(ctx.Rip), &m))
+                GetModuleFileNameA(m, mn, MAX_PATH);
+            const char* base = std::strrchr(mn, '\\');
+            SDL_Log("crash: call %d: %s+0x%llx", i, base ? base + 1 : mn,
+                    static_cast<unsigned long long>(ctx.Rip - reinterpret_cast<uintptr_t>(m)));
+            DWORD64 imageBase = 0;
+            PRUNTIME_FUNCTION fn = RtlLookupFunctionEntry(ctx.Rip, &imageBase, nullptr);
+            if (fn) {
+                PVOID handlerData = nullptr;
+                DWORD64 frame = 0;
+                RtlVirtualUnwind(UNW_FLAG_NHANDLER, imageBase, ctx.Rip, fn, &ctx, &handlerData, &frame, nullptr);
+            } else {  // a leaf without unwind data: the return address is on top of the stack
+                ctx.Rip = *reinterpret_cast<DWORD64*>(ctx.Rsp);
+                ctx.Rsp += 8;
+            }
+        }
+    }
+#endif
     if (gLogFile) std::fflush(gLogFile);
     return gPrevFilter ? gPrevFilter(e) : EXCEPTION_CONTINUE_SEARCH;
 }
@@ -168,7 +202,7 @@ namespace {
 
 int run(int argc, char** argv) {
     Options opt;
-    bool selftest = false, scenetest = false, shadertest = false, scripttest = false, uitest = false, venuetest = false, sfxtest = false, facefxtest = false, chartest = false;
+    bool selftest = false, scenetest = false, shadertest = false, scripttest = false, uitest = false, venuetest = false, sfxtest = false, facefxtest = false, chartest = false, onlinetest = false;
     std::string viewPath, movie;
     for (int i = 1; i < argc; ++i) {
         std::string a = argv[i];
@@ -182,6 +216,11 @@ int run(int argc, char** argv) {
         if (a == "--song") opt.song = value();
         else if (a == "--difficulty") opt.difficulty = std::atoi(value().c_str());
         else if (a == "--autoplay") opt.autoplay = true;
+        else if (a == "--online") opt.online = true;
+        else if (a == "--host") opt.online = opt.onlineHost = true;
+        else if (a == "--join") opt.online = true, opt.onlineJoin = value();
+        else if (a == "--port") opt.onlinePort = std::atoi(value().c_str());
+        else if (a == "--onlinetest") onlinetest = true;
         else if (a == "--no-fail") opt.noFail = true;
         else if (a == "--selftest") selftest = true;
         else if (a == "--scenetest") scenetest = true;
@@ -207,6 +246,7 @@ int run(int argc, char** argv) {
     // GDALL-083: a test sees only the virtual pads it attaches, never the real ones.
     gd::core::inputs::hidePhysicalControllersIfTestRun(argc, argv, "GD02_KEYS");
     if (shadertest) return runShaderTest();
+    if (onlinetest) return runOnlineChecks() == 0 ? 0 : 1;
     if ((selftest || scenetest || scripttest || uitest || venuetest || sfxtest || facefxtest || chartest || !opt.walk.empty() || !viewPath.empty() || !movie.empty()) && opt.dataPath.empty()) {
         usage();
         return 2;

@@ -121,6 +121,9 @@ public:
     Json toJson() const;
     // false when the JSON is not a gd02 save (or newer than this build).
     bool fromJson(const Json& j);
+    // The same as text (the career co-op sends the host's career to the guest).
+    std::string toText() const;
+    bool fromText(const std::string& text);
 
 private:
     std::map<std::string, std::array<std::vector<HighScore>, kDifficulties>> highScores_;

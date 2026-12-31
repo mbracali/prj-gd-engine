@@ -227,4 +227,6 @@ public:
     // The backdrop's band is posed and its singer framed on the right (tests).
     virtual bool menuBackdropFramed() { return false; }
     virtual void quit() = 0;
+    // The port's ONLINE on the main menu (the online mod): the game leaves the menus for the online lobby.
+    virtual void openOnline() {}
 };

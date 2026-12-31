@@ -717,18 +717,19 @@ void Player::spPhraseMiss(int gem) {
 // sends sp_engage (player, state) to the game (multi_coop's handler plays
 // sp_deploystart.cue).
 void Player::starPowerEngage(bool engaged, float t) {
-    (void)t;
     if (failed_) return;
     engaged_ = engaged;
+    if (engaged && spWindowMs_ > 0) wantUntilMs_ = t + spWindowMs_;
     emit(PlayerEvent::Kind::StarPowerEngage, -1, engaged ? 1.0f : 0.0f);
     if (!mercuryEnabled_ || !engaged || spActive_ || !spReady_) return;
     if (!partner_) {
         spStart(true);
         return;
     }
-    if (!partner_->engaged_) return;
+    if (!partner_->wantsStarPower(t)) return;  // the partner holds the button, or pressed it within the window
     spStart(true);
     partner_->spStart(true);
+    wantUntilMs_ = partner_->wantUntilMs_ = -1e9f;
 }
 
 // 0x822DBA90 [C]: start_using / stop_using.

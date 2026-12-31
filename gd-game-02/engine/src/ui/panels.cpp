@@ -77,6 +77,7 @@ public:
             view->setShowing(t, false);
         view->overlay = [this](gfx::MaterialRenderer& r) { drawItems(r); };
         yellowIcon();
+        orangeIcon();
     }
 
     void setDisplay(const Value& v) {
@@ -112,6 +113,7 @@ public:
                           : kind == "strum" ? (y < (h.y0 + h.y1) * 0.5f ? kPad_DUp : kPad_DDown) : -1;
             if (kind == "fret3" && ui.currentScreen() == "main_screen") ui.openGamepads();
             else if (kind == "fret3" && ui.currentScreen() == "qp_selsong_screen") ui.openCustomSongs();
+            else if (kind == "fret5" && ui.currentScreen() == "main_screen") ui.openOnline();
             else if (b >= 0) ui.buttonDown(b, 0), ui.buttonUp(b, 0);
             return true;
         }
@@ -169,6 +171,35 @@ private:
         bmp.data.assign(px.begin(), px.end());
         dst->bitmap = std::move(bmp);
     }
+
+    // The online mod's ONLINE item (fret5, the orange fret): GH2's help bar has no orange icon either, so the
+    // placeholder texture of the disc's next unused fret (hb_fret5 or hb_fret4, whichever it has) gets the green icon
+    // recoloured orange. Without one the item takes the yellow icon.
+    void orangeIcon() {
+        orangeMat_.clear();
+        for (const char* n : {"hb_fret5", "hb_fret4"}) {
+            scene::Object* o = view->find(std::string(n) + ".tex");
+            auto* dst = o ? o->as<scene::Tex>() : nullptr;
+            scene::Object* green = view->find("hb_fret1.tex");
+            auto* src = green ? green->as<scene::Tex>() : nullptr;
+            std::vector<uint8_t> px;
+            if (!src || !dst || !scene::decodeBitmapRgba(src->bitmap, 0, px)) continue;
+            for (size_t i = 0; i + 3 < px.size(); i += 4) {
+                const uint8_t g = px[i + 1], b = px[i + 2];  // green -> orange
+                px[i] = uint8_t(std::min(255.0f, g * 1.5f)), px[i + 1] = uint8_t(std::min(255.0f, g * 0.7f)), px[i + 2] = uint8_t(b * 0.15f);
+            }
+            scene::Bitmap bmp;
+            bmp.format = scene::Bitmap::Format::RGBA8;
+            bmp.bpp = 32;
+            bmp.width = src->bitmap.levels[0].width, bmp.height = src->bitmap.levels[0].height;
+            bmp.levels.push_back({bmp.width, bmp.height, 0, px.size()});
+            bmp.data.assign(px.begin(), px.end());
+            dst->bitmap = std::move(bmp);
+            orangeMat_ = std::string(n) + ".mat";
+            return;
+        }
+    }
+    std::string orangeMat_;  // the material that carries the orange icon, "" when the disc has none (the yellow one is used)
 
     float prop(const char* key, float def) {
         const Value v = getProp(ui.interp(), key);
@@ -234,11 +265,11 @@ private:
             // `pen` and would run under that anchor, so keep the strum item right
             // of where the buttons end. The max leaves it put when there is room.
             if (kind == "strum") p.pos[0] = std::max(p.pos[0], pen.pos[0] + buttonSpacing);
-            const bool button = kind == "fret1" || kind == "fret2" || kind == "fret3" || kind == "start";
+            const bool button = kind == "fret1" || kind == "fret2" || kind == "fret3" || kind == "fret5" || kind == "start";
             if (button || kind == "strum") {
                 const scene::Mesh* m = kind == "strum" && strumIcon ? strumIcon : icon;
                 const scene::Mat* mat = nullptr;
-                if (m->dir) mat = m->dir->resolve<scene::Mat>("hb_" + kind + ".mat");
+                if (m->dir) mat = m->dir->resolve<scene::Mat>(kind == "fret5" ? (orangeMat_.empty() ? std::string("hb_fret3.mat") : orangeMat_) : "hb_" + kind + ".mat");
                 // GH2 places a Copy of the icon mesh (its own rotation and
                 // scale: help_bar_strum.mesh is 2 wide, 64 units) at the pen
                 // (0x82299950 / 0x8229A818) [C]; drawn at the pen's own
@@ -248,7 +279,12 @@ private:
                 const float spacing = kind == "strum" ? strumSpacing : buttonSpacing;
                 box(boxMid, p.pos, spacing);
                 box(boxLeft, p.pos, 0);
+                // No orange texture on the disc: the yellow icon, tinted orange through the material's colour for this draw.
+                scene::Mat* tint = kind == "fret5" && orangeMat_.empty() ? const_cast<scene::Mat*>(mat) : nullptr;
+                const std::array<float, 4> keep = tint ? tint->color : std::array<float, 4>{};
+                if (tint) tint->color = {1.0f, 0.5f, 0.12f, keep[3]};
                 view->drawMeshAt(r, *m, mat, scene::compose(at, space));
+                if (tint) tint->color = keep;
                 p.pos[0] += spacing;
             }
             // The label: the template's orientation at the pen.
