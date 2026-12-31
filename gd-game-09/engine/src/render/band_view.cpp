@@ -257,6 +257,17 @@ gfx::GpuMesh BandView::skinOnCpu(const scene::Mesh& geom, chr::Skeleton& sk) {
         const scene::MeshVertex& v = geom.verts[i];
         float* o = &out[i * 16];
         float w[4] = {v.color[0], v.color[1], v.color[2], v.color[3]};
+        // gd09 C9 (C8 item 7's last spike): a weight whose bone index is past
+        // the mesh's bone list is dropped (it took bone 0's transform and
+        // flung the vertex) [I]. GD09_SKINOOB_LEGACY=1: bone 0, as before.
+        static const bool oobLegacy = SDL_getenv("GD09_SKINOOB_LEGACY") != nullptr;
+        if (!oobLegacy)
+            for (int k = 0; k < 4; ++k)
+                if (w[k] > 0 && v.bones[k] >= xf.size()) {
+                    if (static const bool skinLog = SDL_getenv("GD09_SKINLOG") != nullptr; skinLog && cs.oob.insert(i).second)
+                        SDL_Log("skinvert %s %zu: weight %d (%.3f) on bone %u of %zu", geom.name.c_str(), i, k, double(w[k]), unsigned(v.bones[k]), xf.size());
+                    w[k] = 0;
+                }
         float sum = w[0] + w[1] + w[2] + w[3];
         if (sum <= 1e-6f) w[0] = 1, sum = 1;
         float p[3] = {0, 0, 0}, nr[3] = {0, 0, 0}, t[3] = {0, 0, 0};

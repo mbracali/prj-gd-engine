@@ -93,6 +93,7 @@ layout(std140) uniform GdMaterial {
     vec4 uAlphaTest;
     vec4 uColor1;
     vec4 uColor2;
+    vec4 uRim;
 };
 layout(std140) uniform GdObject {
     mat4 uModel[4];
@@ -453,6 +454,9 @@ void main() {
     lit.rgb += projLit * uDiffuse.rgb;
 #endif
 #endif
+    // gd09 C9 (r6 1.4): the light reaching the pixel, for a rim light
+    // without rim_always_show.
+    vec3 rimLight = clamp(lit.rgb, 0.0, 1.0);
     lit += vColor;
 #if GD_DBG_POS >= 5
     vec4 dbgLit = lit;
@@ -491,6 +495,13 @@ void main() {
 #endif
 
     vec4 color = glow * uMultipliers.x + lit + vec4(spec, 0.0);
+#if GD_NEEDS_VIEW && ((GD_PER_PIXEL && GD_LIGHTS > 0) || GD_PROJ_LIGHTS > 0)
+    // gd09 C9 (r6 1.4): the rim light, after lighting, before colour adjust [I].
+    if (uRim.w > 0.0) {
+        vec3 rim = uRim.rgb * pow(1.0 - clamp(dot(n, v), 0.0, 1.0), uRim.w);
+        color.rgb += uAlphaTest.z > 0.5 ? rim : rim * max(rimLight.r, max(rimLight.g, rimLight.b));
+    }
+#endif
 #if GD_FOG
     if ((gdFlags() & 8) == 0) color = mix(uFogColor, color, vWorld.w);  // r72 rule 5: no fog on the band skin
 #endif

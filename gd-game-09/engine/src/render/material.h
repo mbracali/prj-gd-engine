@@ -76,6 +76,12 @@ struct Material {
     bool diffuseFlipV = false;
     // A band member's draw (render/band_view.cpp): r72 rules 2, 4 and 5.
     bool band = false;
+    // gd09 C9 (r6 1.4): the Mat 55 rim light: rim_rgb x pow(1 - sat(N.V),
+    // rim_power), added after lighting (unconditionally with rim_always_show,
+    // else scaled by the light reaching the pixel) [I].
+    float rimRgb[3] = {0, 0, 0};
+    float rimPower = 0;
+    bool rimAlways = false;
 };
 
 struct Light {

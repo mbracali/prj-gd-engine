@@ -142,6 +142,13 @@ public:
     std::array<float, 4> color2{}, substrateColor{};
     float deNormal = 0, anisotropy = 0, normDetailTiling = 1, normDetailStrength = 0, substrateDepth = 0;
     std::array<bool, 5> rb2Flags{};  // RB2 rev 47's five trailing u8 [C data], names unknown [Q]
+    // gd09 rev 55 (r6 1.4) [C fields]: the rim light and specular2.
+    std::array<float, 3> rimRgb{};
+    float rimPower = 0;
+    std::string rimMap;
+    bool rimAlwaysShow = false;
+    std::array<float, 4> specular2{};
+    std::array<float, 11> p9Tail{};  // the record's last f32 values as read (the log, GD09_MAT55LOG)
 };
 
 struct MeshVertex {

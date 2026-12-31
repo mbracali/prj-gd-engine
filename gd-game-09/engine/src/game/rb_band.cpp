@@ -2797,9 +2797,11 @@ void Band::p9Place(const std::string& name, const scene::Xfm& xfm, bool shown) {
     // either way. GD09_P9WAYPOINTHIDE_LEGACY=1: 0 hides (C4).
     static const bool hideLegacy = SDL_getenv("GD09_P9WAYPOINTHIDE_LEGACY") != nullptr;
     if (!hideLegacy) {
+        P9Wp& wp = p9Wp_[name];
+        wp.xfm = xfm, wp.placed = true;
         for (auto& m : members_)
             if (m->slot == name && m->character) {
-                m->character->setXfm(xfm);
+                m->character->setXfm(p9WpXfm(name));
                 p9SetStand(*m, shown);
             }
         return;
@@ -2812,6 +2814,40 @@ void Band::p9Place(const std::string& name, const scene::Xfm& xfm, bool shown) {
 }
 
 void Band::p9Teleport(const std::string& name, const scene::Xfm& xfm) {
+    // r6 2.3: `to` is in world (venue) coordinates, the member unparented
+    // from its waypoint (members are placed in world space here); the App
+    // re-places every member at its waypoint at the next shot start, which
+    // puts the saved transform back.
     for (auto& m : members_)
         if (m->slot == name && m->character) m->character->setXfm(xfm);
+}
+
+// gd09 C9 (r6 2.4): the waypoint, 42 units back along its local Y while
+// the member stepped out [C: step_out]. GD09_P9STEPOUT_LEGACY=1: no offset.
+scene::Xfm Band::p9WpXfm(const std::string& slot) const {
+    auto it = p9Wp_.find(slot);
+    if (it == p9Wp_.end()) return {};
+    scene::Xfm x = it->second.xfm;
+    static const bool legacy = SDL_getenv("GD09_P9STEPOUT_LEGACY") != nullptr;
+    if (it->second.out && !legacy)
+        for (size_t c = 0; c < 3; ++c) x.pos[c] += 42.0f * x.rot[3 + c];
+    return x;
+}
+
+void Band::p9SetEnv(const std::string& name, const scene::Environ* env) {
+    for (auto& m : members_)
+        if (m->slot == name && m->character) m->character->slotEnviron = env;
+}
+
+void Band::p9ShotEnv(const scene::BandCamShot& shot, const std::function<const scene::Environ*(const std::string&)>& find) {
+    // The previous shot's overrides end with it (r6 1.2 step 2: saved at
+    // shot start, put back at shot end): the member's own environ again.
+    for (auto& m : members_)
+        if (m->character) m->character->shotEnviron = nullptr;
+    for (const auto& tg : shot.bandTargets) {
+        if (tg.envOverride.empty()) continue;
+        const scene::Environ* e = find(tg.envOverride);
+        if (Member* m = member(tg.target); m && m->character) m->character->shotEnviron = e;
+        if (log || !e || SDL_getenv("GD09_SHOTLOG")) SDL_Log("band: p9 shot %s target %s env_override %s%s", shot.name.c_str(), tg.target.c_str(), tg.envOverride.c_str(), e ? "" : " (not found)");
+    }
 }

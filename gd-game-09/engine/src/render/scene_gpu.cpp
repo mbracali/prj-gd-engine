@@ -745,6 +745,12 @@ Material SceneCache::material(const scene::Mat& mat, const ScenePose* pose) {
     g.emissiveMap = texture(&mat, mat.emissiveMap);
     g.specularMap = texture(&mat, mat.specularMap);
     g.customDiffuseMap = texture(&mat, mat.customDiffuseMap);
+    // gd09 C9 (r6 1.4): the rim light (GD09_RIM_LEGACY=1: none).
+    static const bool rimLegacy = SDL_getenv("GD09_RIM_LEGACY") != nullptr;
+    if (!rimLegacy && mat.rimPower > 0 && (mat.rimRgb[0] > 0 || mat.rimRgb[1] > 0 || mat.rimRgb[2] > 0)) {
+        for (int k = 0; k < 3; ++k) g.rimRgb[k] = mat.rimRgb[size_t(k)];
+        g.rimPower = mat.rimPower, g.rimAlways = mat.rimAlwaysShow;
+    }
     if (mat.twoColor && !mat.twoColorMask.empty()) {
         g.twoColorMask = texture(&mat, mat.twoColorMask);
         for (int k = 0; k < 3; ++k) g.color2[k] = mat.color2[size_t(k)];

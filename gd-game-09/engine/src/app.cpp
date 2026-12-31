@@ -3213,18 +3213,36 @@ void App::updateSong(float t) {
                     }
                 }
                 // r5 spec 5.2: dream_outfit pending -> the outfits, amps and mixer.
-                if (std::string sym; p9_->takeDreamOutfit(sym) && band_) {
+                // gd09 C9 (r6 6.2 item 1): the pending flag waits for the band
+                // (C8 took it while band_ was still null and lost the first
+                // switch). GD09_P9OUTFITWAIT_LEGACY=1: taken either way.
+                static const bool waitLegacy = SDL_getenv("GD09_P9OUTFITWAIT_LEGACY") != nullptr;
+                if (std::string sym; (band_ || waitLegacy) && p9_->takeDreamOutfit(sym) && band_) {
                     const bool abbey = p9_->abbey();
                     const bool useDream = p9_->dream() && (sym.empty() ? !abbey : sym == "dream");
                     band_->p9DreamOutfit(useDream, abbey);
+                }
+                // gd09 C9 (r6 1.2 step 1): each member's `<m>.env` of the current dir, on every dir change.
+                if (band_ && p9_->envGen() != p9_->envApplied) {
+                    p9_->envApplied = p9_->envGen();
+                    for (const char* m : {"george", "john", "paul", "ringo"}) band_->p9SetEnv(m, p9_->memberEnv(m));
                 }
                 // The waypoint configuration places the band (spec 4.10). GD09_P9WAYPOINT_LEGACY=1: chars.milo's spots.
                 static const bool wpLegacy = SDL_getenv("GD09_P9WAYPOINT_LEGACY") != nullptr;
                 if (band_ && p9_->waypoints() && p9_->placement() != p9_->placedApplied && !wpLegacy) {
                     p9_->placedApplied = p9_->placement();
                     const int slot = p9_->slot();
+                    // gd09 C9 (r6 2.1): the entries after the members (the
+                    // members' lights, the mics) take the slot's transform
+                    // as their local one; the byte is unused for them.
+                    // GD09_P9WPLIGHTS_LEGACY=1: left where the venue put them.
+                    static const bool wpLightsLegacy = SDL_getenv("GD09_P9WPLIGHTS_LEGACY") != nullptr;
                     for (const auto& e : p9_->waypoints()->entries)
                         if (slot >= 0 && size_t(slot) < e.slots.size()) {
+                            if (!band_->member(e.object) && !wpLightsLegacy && world_) {
+                                if (scene::Object* o = p9_->findInCurrent(e.object); o && gfx::transOf(o)) world_->pose().setLocal(o, e.slots[size_t(slot)].first);
+                                continue;
+                            }
                             band_->p9Place(e.object, e.slots[size_t(slot)].first, e.slots[size_t(slot)].second);
                             if (SDL_getenv("GD09_SHOTLOG")) {
                                 const scene::Xfm& x = e.slots[size_t(slot)].first;
@@ -4194,6 +4212,10 @@ bool App::loadVenue(const std::string& venue, VenueVariant variant) {
                 std::string hl;
                 for (const auto& h : s.hideList) hl += " " + h;
                 SDL_Log("  near %.2f far %.0f hide%s show %zu", double(s.nearPlane), double(s.farPlane), hl.c_str(), s.showList.size());
+                for (const auto& c : s.p9Crowds) {
+                    const scene::Object* co = s.dir ? s.dir->resolve(c.crowd) : nullptr;
+                    SDL_Log("  crowd '%s' a %u b %u entries %zu (%s)", c.crowd.c_str(), c.a, c.b, c.entries.size(), co ? co->cls.c_str() : "not found");
+                }
             }
             // gd09 (spec 4.2): a BandCamShot's band targets with teleport move
             // the member to the target's transform for the shot (the
@@ -4209,6 +4231,18 @@ bool App::loadVenue(const std::string& venue, VenueVariant variant) {
                     for (const auto& tg : bs->bandTargets)
                         if (tg.teleport) band_->p9Teleport(tg.target, tg.to);
                     band_->p9ShotStart(*bs);  // C7 (r5 2.5): override_group per target
+                    // gd09 C9 (r6 1.2 step 2): each target's env_override for
+                    // the shot (the shot's dir, the current dir, the venue).
+                    // GD09_P9SHOTENV_LEGACY=1: none for P9 shots.
+                    static const bool shotEnvLegacy = SDL_getenv("GD09_P9SHOTENV_LEGACY") != nullptr;
+                    if (!shotEnvLegacy)
+                        band_->p9ShotEnv(*bs, [this, bs](const std::string& n) -> const scene::Environ* {
+                            if (bs->dir)
+                                if (auto* e = bs->dir->resolve<scene::Environ>(n)) return e;
+                            if (scene::Object* o = p9_->findInCurrent(n))
+                                if (auto* e = o->as<scene::Environ>()) return e;
+                            return venue_ ? venue_->find<scene::Environ>(n) : nullptr;
+                        });
                 }
             static const bool legacy = SDL_getenv("GD09_INTRO_LEGACY") != nullptr, noTeleport = SDL_getenv("GD09_NO_TELEPORT") != nullptr;
             if (const auto* bs = dynamic_cast<const scene::BandCamShot*>(&s); bs && band_ && !rbShots_.empty() && (!legacy || rbShotsPicking_))
@@ -4310,8 +4344,11 @@ bool App::loadVenue(const std::string& venue, VenueVariant variant) {
                 // The Enhanced backdrop's own camera (D126): the shot's blur, focused on the singer.
                 if (backdrop_ && backdrop_->fixedCam && d.on && d.maxBlur > 0)
                     r.post().setDof(gfx::DofState::fromShot(backdrop_->focus, d.blurDepth, d.maxBlur, backdrop_->cam.nearPlane, backdrop_->cam.farPlane));
-                else if (d.on && d.maxBlur > 0) r.post().setDof(gfx::DofState::fromShot(d.focus, d.blurDepth, d.maxBlur, c.nearPlane, c.farPlane));
-                else r.post().clearDof();
+                else if (d.on && d.maxBlur > 0) {
+                    gfx::DofState ds = gfx::DofState::fromShot(d.focus, d.blurDepth, d.maxBlur, c.nearPlane, c.farPlane);
+                    ds.minBlur = d.minBlur;  // gd09 C9 (r6 5.2 item 1): the keyframes' min_blur
+                    r.post().setDof(ds);
+                } else r.post().clearDof();
             } else if (venuePostOn_) {
                 r.post().select(venuePost_);
             }
@@ -4468,6 +4505,12 @@ void App::startBand(const SongInfo& info, const Song& song, bool backdrop) {
         cfg.p9Dreamscape = v == "dreamscape";
         cfg.p9DreamOutfit = p9Pref_.dreamscapeOutfit;
         cfg.p9HistOutfit = v == "dreamscape" ? p9Pref_.studioOutfit : cfg.p9Outfit;
+        // gd09 C9 (r6 6.2 item 1): a dreamscape song starts in the outfit the
+        // dream_outfit rule gives for the director's first dir: abbeyroad
+        // (and the empty symbol) the studio outfit, a dream scene the
+        // dreamscape one. GD09_P9OUTFITINIT_LEGACY=1: dreamscape_outfit.
+        if (v == "dreamscape" && !SDL_getenv("GD09_P9OUTFIT") && !SDL_getenv("GD09_P9OUTFITINIT_LEGACY") && !p9Pref_.studioOutfit.empty())
+            cfg.p9Outfit = p9_->abbey() ? p9Pref_.studioOutfit : p9Pref_.dreamscapeOutfit;
         for (size_t i = 0; i < 4; ++i) cfg.p9Instruments[i] = p9Pref_.instruments[i];
         SDL_Log("p9: band song clips %s venue %s instruments %s / %s / %s / %s", cfg.p9SongClips.c_str(), cfg.p9Venue.c_str(),
                 p9Pref_.instruments[0].empty() ? "-" : p9Pref_.instruments[0][0].c_str(), p9Pref_.instruments[1].empty() ? "-" : p9Pref_.instruments[1][0].c_str(),
@@ -5489,6 +5532,11 @@ RbHudView::State App::rbHudState(float t) const {
         if (bonus) {
             const float share = bonus->soloShare(t);
             tr.soloActive = share >= 0, tr.soloPercent = share >= 0 ? int(share * 100) : 0;
+            // Development aid (GD09_SHOTLOG): the solo windows as the HUD sees them.
+            if (static bool was = false; SDL_getenv("GD09_SHOTLOG") && tr.soloActive != was) {
+                was = tr.soloActive;
+                SDL_Log("hud: %s solo %s at %.0f ms", part.c_str(), was ? "start" : "end", double(t));
+            }
             tr.soloResults = bonus->solosDone(), tr.soloToken = bonus->lastSoloToken(), tr.soloPoints = bonus->lastSoloPoints();
         }
         s.tracks.push_back(tr);
@@ -7224,6 +7272,15 @@ void App::drawSong(float t) {
         }
     } else if ((vocal_ || rbTrack_) && sceneCache_) {
         drawWorld();
+        // gd09 C9 (r6 7.1): nothing of the world sorts over the track: the
+        // depth is cleared after the world, as drawTrack does under the
+        // menus (the vocal mic drew through the highway in --song runs).
+        // GD09_TRACKDEPTH_LEGACY=1: not cleared.
+        static const bool trackDepthLegacy = SDL_getenv("GD09_TRACKDEPTH_LEGACY") != nullptr;
+        if (!trackDepthLegacy) {
+            canvas_.flush();
+            canvas_.renderer().device().clear(nullptr, true);
+        }
         drawRbTracks(t, speed);
         if (seats_.empty() && !rbHud_) highway_.drawHud(canvas_, *player_, title);
     } else {

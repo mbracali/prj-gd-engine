@@ -213,7 +213,11 @@ void MaterialRenderer::draw(const GpuMesh& mesh, const Mat4* bones, const Materi
     // 0x823BDA38, RB_COLORCONTROL bit 3); the device set it up once as
     // ALPHAREF 0 / GREATER (0x82303768: 0x823BDE98 0, 0x823BDF00 4) [C]: a
     // pixel is kept when its alpha is above 0 (the shader discards alpha <= y).
-    put4(mb.alphaTest, m.alphaCut ? 1.0f : 0.0f, 0.0f, 0, 0);
+    put4(mb.alphaTest, m.alphaCut ? 1.0f : 0.0f, 0.0f, m.rimAlways ? 1.0f : 0.0f, 0);
+    // gd09 C9: the rim on the band's draws only (r6 1.4 is the characters'
+    // material; most venue Mats carry a default 0.35 / 4 rim [C data] whose
+    // use there is not known [Q]).
+    if (m.band) put4(mb.rim, m.rimRgb[0], m.rimRgb[1], m.rimRgb[2], m.rimPower);
 
     StdObjectBlock ob{};
     const int n = std::clamp(ctx.bones, 1, 4);

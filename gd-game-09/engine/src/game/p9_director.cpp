@@ -234,8 +234,42 @@ void Director::setCurrentDir(const scene::Directory* d) {
     // against _1.._6): each scene change re-runs 5.2 with the empty symbol
     // (historical in abbeyroad, dream elsewhere). GD09_P9DREAMSCENE_LEGACY=1: only the keys.
     static const bool sceneLegacy = SDL_getenv("GD09_P9DREAMSCENE_LEGACY") != nullptr;
-    if (dream_ && !sceneLegacy && std::none_of(sets_.begin(), sets_.end(), [](const auto& k) { return k.prop == "dream_outfit"; })) setDreamOutfit("");
+    // gd09 C9 (r6 6.1, reconciling C8's rule): every dir change sets the
+    // pending flag and keeps the stored symbol (empty by default, else the
+    // last dream_outfit key's), so a song without keys still gets historical
+    // in abbeyroad and dream elsewhere. GD09_P9DREAMPEND_LEGACY=1: C8's rule
+    // (only songs without dream_outfit keys, the symbol reset to empty).
+    static const bool pendLegacy = SDL_getenv("GD09_P9DREAMPEND_LEGACY") != nullptr;
+    if (pendLegacy) {
+        if (dream_ && !sceneLegacy && std::none_of(sets_.begin(), sets_.end(), [](const auto& k) { return k.prop == "dream_outfit"; })) setDreamOutfit("");
+    } else if (dream_ && !sceneLegacy) {
+        dreamPending_ = true;
+    }
+    // gd09 C9 (r6 1.2 step 1): each member's environ is `<m>.env` of the new
+    // current dir (and its sub-dirs / sub-files), null when absent, on every
+    // dir change (venue, minivenue and scene alike). GD09_P9MEMBERENV_LEGACY=1: none.
+    static const bool envLegacy = SDL_getenv("GD09_P9MEMBERENV_LEGACY") != nullptr;
+    memberEnvs_.clear();
+    if (!envLegacy) {
+        std::string found;
+        for (const char* m : kMembers) {
+            const scene::Environ* e = nullptr;
+            for (const scene::Directory* r : dirsOf(d))
+                if (!e) e = r->find<scene::Environ>(std::string(m) + ".env");
+            memberEnvs_[m] = e;
+            found += std::string(" ") + m + (e ? "=" + e->name : "=-");
+        }
+        ++envGen_;
+        SDL_Log("p9: member envs in %s:%s", d->name.c_str(), found.c_str());
+    }
     SDL_Log("p9: current dir %s (%s)", d->name.c_str(), waypoints_ ? waypoints_->name.c_str() : "no waypoints");
+}
+
+scene::Object* Director::findInCurrent(const std::string& name) const {
+    if (!currentDir_) return nullptr;
+    for (const scene::Directory* r : dirsOf(currentDir_))
+        if (scene::Object* o = r->find(name)) return o;
+    return nullptr;
 }
 
 bool Director::drawsPart(const scene::Directory* d) const {
@@ -318,9 +352,14 @@ void Director::update(double songSeconds) {
                 return venue_.find<scene::PostProc>(k.keys[size_t(j)].name);
             };
             static const bool interpLegacy = envOn("GD09_PPINTERP_LEGACY");
+            // gd09 C9 (r6 5.1): every Beatles postproc keyset has interp 0
+            // (step): key i holds until the next key (Hello Goodbye's pink
+            // until h_o_t_film_yellow); only interp >= 1 blends toward the
+            // next [I]. GD09_PPSTEP_LEGACY=1: blend whatever the interp.
+            static const bool stepLegacy = envOn("GD09_PPSTEP_LEGACY");
             if (i < 0) {
                 ppFrom_ = ppTo_ = ppOf(0), ppT_ = 1;
-            } else if (interpLegacy || i + 1 >= int(k.keys.size())) {
+            } else if (interpLegacy || i + 1 >= int(k.keys.size()) || (k.interp == 0 && !stepLegacy)) {
                 ppFrom_ = ppTo_ = ppOf(i), ppT_ = 1;
             } else {
                 ppFrom_ = ppOf(i), ppTo_ = ppOf(i + 1);
@@ -394,11 +433,16 @@ const scene::CamShot* Director::takeShot() {
 const scene::CamShot* Director::pick(const std::string& cat) {
     if (plan_.venue == "blank" || !currentDir_) return nullptr;
     // The category's ordered list in the current dir (and the sub-files it loaded).
-    const std::string key = currentDir_->name + "/" + cat;
+    // gd09 C9 (r6 2.2): in a scene the camera manager's source is the
+    // director's greenscreen dir, not the scene dir [C]. GD09_P9GSSHOTS_LEGACY=1: the scene's.
+    static const bool gsLegacy = envOn("GD09_P9GSSHOTS_LEGACY");
+    const scene::Directory* src = currentDir_;
+    if (!gsLegacy && activeScene_ && currentDir_ == activeScene_ && backdrop_) src = backdrop_;
+    const std::string key = src->name + "/" + cat;
     auto it = order_.find(key);
     if (it == order_.end()) {
         std::vector<const scene::CamShot*> v;
-        for (const scene::Directory* d : dirsOf(currentDir_))
+        for (const scene::Directory* d : dirsOf(src))
             d->forEach([&](scene::Object& o) {
                 if (auto* c = o.as<scene::BandCamShot>(); c && c->category == cat && !c->keyframes.empty()) v.push_back(c);
             });
@@ -407,7 +451,7 @@ const scene::CamShot* Director::pick(const std::string& cat) {
     auto& list = it->second;
     if (list.empty()) {
         static int missing = 0;
-        if (++missing <= 20) SDL_Log("p9: no %s shot in %s", cat.c_str(), currentDir_->name.c_str());
+        if (++missing <= 20) SDL_Log("p9: no %s shot in %s", cat.c_str(), src->name.c_str());
         // gd09 C8 [Q]: game_win_camera's OUTRO_FINALE / OUTRO_VENUE / WIN, in
         // that order: a venue without an outro shot (cavern) takes WIN, the
         // simplest reading. GD09_P9WINFALLBACK_LEGACY=1: none (the last shot stays).
@@ -420,7 +464,28 @@ const scene::CamShot* Director::pick(const std::string& cat) {
     const uint32_t curFlags = current_ ? current_->p9Flags : 0;
     const uint32_t facing = special ? 0xF000u : (~(curFlags & 0xF000u) & 0xF000u);
     static const bool filterLegacy = envOn("GD09_P9FILTER_LEGACY");
+    // gd09 C9 (r6 2.2): the camera manager's find also needs the shot's
+    // "crowd ok": every crowd the shot names must have loaded [I: a crowd
+    // that loaded is a WorldCrowd found in the shot's dir or the venue].
+    // shot_ok is always TRUE in world_objects.dta. GD09_P9CROWDOK_LEGACY=1: not checked.
+    static const bool crowdLegacy = envOn("GD09_P9CROWDOK_LEGACY");
+    auto crowdOk = [&](const scene::CamShot* s) {
+        if (crowdLegacy) return true;
+        auto it = crowdOk_.find(s);
+        if (it != crowdOk_.end()) return it->second;
+        bool ok = true;
+        for (const auto& c : s->p9Crowds) {
+            if (c.crowd.empty()) continue;
+            const scene::Object* o = s->dir ? s->dir->resolve(c.crowd) : nullptr;
+            if (!o) o = venue_.find(c.crowd);
+            if (!o || !o->as<scene::WorldCrowd>()) ok = false;
+        }
+        if (!ok && envOn("GD09_SHOTLOG")) SDL_Log("p9: shot %s: crowd not loaded", s->name.c_str());
+        crowdOk_[s] = ok;
+        return ok;
+    };
     auto passes = [&](const scene::CamShot* s) {
+        if (!crowdOk(s)) return false;
         if (filterLegacy) return true;
         const uint32_t f = s->p9Flags;
         if (config_ && !(f & config_)) return false;
@@ -435,6 +500,9 @@ const scene::CamShot* Director::pick(const std::string& cat) {
             std::rotate(list.begin(), list.begin() + std::ptrdiff_t(i + 1), list.end());
             return s;
         }
+    // Nothing passed: the first acceptable (crowd ok) shot other than the current one.
+    for (const scene::CamShot* s : list)
+        if (s != current_ && crowdOk(s)) return s;
     for (const scene::CamShot* s : list)
         if (s != current_) return s;
     return list.front();

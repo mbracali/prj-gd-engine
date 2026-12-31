@@ -295,6 +295,11 @@ public:
     // gd09 spec 4.10: a member placed at a waypoint configuration's slot.
     void p9Place(const std::string& member, const scene::Xfm& xfm, bool shown);
     void p9Teleport(const std::string& member, const scene::Xfm& xfm);
+    // gd09 C9 (r6 1.2): a member's own environ (`<m>.env` of the current dir).
+    void p9SetEnv(const std::string& member, const scene::Environ* env);
+    // gd09 C9 (r6 1.2 step 2): a P9 shot's per-target env_override for the
+    // shot (resolved by `find`); the previous shot's are put back first.
+    void p9ShotEnv(const scene::BandCamShot& shot, const std::function<const scene::Environ*(const std::string&)>& find);
     // gd09 r5 spec 2 (C7): the P9Director's song.anim keys for the members
     // (body_<m>, hist_clip_<m>, face_clip_<m>, face_weight_<m>, lookat_<m>,
     // sing_<m>, attention_<m>), a BandCamShot's start (override_group per
@@ -319,6 +324,14 @@ private:
     void p9SetupFace(Member& m);
     void p9Measure();
     std::map<const Member*, std::shared_ptr<P9Member>> p9m_;
+    // gd09 C9 (r6 2.4): each member's waypoint transform and whether it
+    // stepped out (the waypoint 42 units back along its local Y).
+    struct P9Wp {
+        scene::Xfm xfm;
+        bool placed = false, out = false;
+    };
+    std::map<std::string, P9Wp> p9Wp_;
+    scene::Xfm p9WpXfm(const std::string& slot) const;
     std::vector<std::unique_ptr<chr::ClipSet>> p9Sets_;
     std::shared_ptr<struct P9Log> p9Log_;
     // gd09 C8 dream_outfit: each member's outfit milos and body set (assembleP9),

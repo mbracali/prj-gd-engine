@@ -699,7 +699,11 @@ void PostFx::end() {
         const float zf = depthAt(dof_.focusDistance), zb = depthAt(dof_.focusDistance * (1 - std::max(dof_.blurDepth, 0.001f)));
         float span = zf - zb;
         if (std::fabs(span) < 1e-7f) span = 1e-7f;
-        b.dof[0] = 1 / span, b.dof[1] = -zf / span, b.dof[2] = ui_ ? std::min(dof_.minBlur, dof_.maxBlur) : 0.0f, b.dof[3] = dof_.maxBlur;
+        // gd09 C9 (r6 5.2 item 1): the world's composite clamps the blur to
+        // [min_blur, max_blur] too (Budokan / Shea 0, Cavern 0.1-0.3, Abbey
+        // Road 0.2) [I: the clamp uses it]. GD09_DOFMIN_LEGACY=1: 0 in the world.
+        static const bool minLegacy = SDL_getenv("GD09_DOFMIN_LEGACY") != nullptr;
+        b.dof[0] = 1 / span, b.dof[1] = -zf / span, b.dof[2] = (ui_ || !minLegacy) ? std::min(dof_.minBlur, dof_.maxBlur) : 0.0f, b.dof[3] = dof_.maxBlur;
     }
     b.bloom[0] = state_.bloomIntensity;
     b.bloom[1] = ui_ ? -1.0f : kUiPlane;  // a panel's PostProc: every pixel

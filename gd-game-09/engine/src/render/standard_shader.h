@@ -92,6 +92,7 @@ struct StdMaterialBlock {
     float alphaTest[4];     // x 1 when alpha cut, y threshold
     float color1[4];        // two-colour: the mask's 0 colour (uDiffuse is white then)
     float color2[4];        // two-colour: the mask's 1 colour
+    float rim[4];           // gd09 rim light: rgb, w power (0: none)
 };
 struct StdObjectBlock {
     float model[4][16];     // bone (or object) transforms

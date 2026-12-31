@@ -470,6 +470,11 @@ void Band::p9Key(const std::string& prop, const std::string& sym, float value) {
         } else if (sym == "step_in" || sym == "step_out") {
             st.oneShot = sym + "2";
             p9Repick(*m, true);
+            // gd09 C9 (r6 2.4): step_out moves the waypoint 42 back, step_in restores it.
+            if (auto it = p9Wp_.find(m->slot); it != p9Wp_.end() && it->second.placed) {
+                it->second.out = sym == "step_out";
+                m->character->setXfm(p9WpXfm(m->slot));
+            }
         } else if (startsWith(sym, "inst")) {
             const int mi = memberIndex(who);
             const std::string slot = sym.substr(4);
@@ -1209,6 +1214,9 @@ bool Band::p9SwapOutfit(Member& m, const std::string& outfit) {
     }
     c->setXfm(m.character->xfm());
     c->visible = m.character->visible;
+    // gd09 C9: the member's environs carry over to the other outfit's character.
+    c->slotEnviron = m.character->slotEnviron;
+    c->shotEnviron = m.character->shotEnviron;
     // The clips the old character's drivers hold (the parsers' first
     // open_strum_clip / all_up, the IK spots) carry over: the parsers send
     // each only when it changes.

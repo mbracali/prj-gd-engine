@@ -17,6 +17,8 @@ namespace scene {
 class BandCamShot;
 class CamShot;
 class Directory;
+class Environ;
+class Object;
 class Milo;
 class PostProc;
 class P9WaypointConfiguration;
@@ -127,6 +129,17 @@ public:
     void setDreamOutfit(const std::string& sym) { if (dream_) dreamOutfit_ = sym, dreamPending_ = true; }
     // The current scene dir's path contains abbeyroad (r5 spec 5.2 step 1).
     bool abbey() const { return currentDir_ && currentDirName().find("abbeyroad") != std::string::npos; }
+    // gd09 C9 (r6 1.2): each member's `<m>.env` in the current dir (and its
+    // sub-dirs), looked up on every dir change (null when absent); envGen()
+    // is bumped with each lookup. Members: george, john, paul, ringo.
+    const scene::Environ* memberEnv(const std::string& member) const {
+        auto it = memberEnvs_.find(member);
+        return it == memberEnvs_.end() ? nullptr : it->second;
+    }
+    int envGen() const { return envGen_; }
+    int envApplied = -1;  // the App's last applied envGen
+    // An object of the current dir (and its sub-files), or null.
+    scene::Object* findInCurrent(const std::string& name) const;
 
 private:
     struct Set {
@@ -172,6 +185,9 @@ private:
     bool ppOverride_ = false, disabled_ = false;
     std::string dreamOutfit_;
     bool dreamPending_ = false;
+    std::map<std::string, const scene::Environ*> memberEnvs_;
+    std::map<const scene::CamShot*, bool> crowdOk_;
+    int envGen_ = 0;
 };
 
 }  // namespace p9

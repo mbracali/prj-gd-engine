@@ -728,12 +728,23 @@ void CameraDirector::showShotCrowd(const scene::CamShot& shot) {
 // list's hidden ones shown; only the objects it changed are remembered.
 // RB 0x8228F6C0 [C] sets exactly those back (the theaters' WorldCrowds,
 // showing FALSE in theater_char.milo, are shown by their shots' show lists).
+// gd09 C9: a hide / show name that is a band member's (george, john ...)
+// is that member's slot (chars.milo's P9Character), not the first object of
+// the name in the venue (the Ringo shots hide john, who stands between the
+// camera and the drums) [I]. GD09_P9HIDEMEMBER_LEGACY=1: the venue's first.
+static const scene::Object* showListObject(const World& world, const std::string& name) {
+    static const bool legacy = SDL_getenv("GD09_P9HIDEMEMBER_LEGACY") != nullptr;
+    if (!legacy && world.band)
+        if (const Band::Member* m = world.band->member(name); m && m->object) return m->object;
+    return world.venue().find(name);
+}
+
 void CameraDirector::applyShowLists(const scene::CamShot& shot) {
     hidByShot_.clear();
     shownByShot_.clear();
     gfx::ScenePose& pose = world_.pose();
     for (const std::string& h : shot.hideList)
-        if (const scene::Object* o = world_.venue().find(h); o && pose.showing(o)) {
+        if (const scene::Object* o = showListObject(world_, h); o && pose.showing(o)) {
             world_.setShowing(o, false);
             hidByShot_.push_back(o);
         }
@@ -753,7 +764,7 @@ void CameraDirector::reapplyShowLists() {
     if (!current_) return;
     gfx::ScenePose& pose = world_.pose();
     for (const std::string& h : current_->hideList)
-        if (const scene::Object* o = world_.venue().find(h); o && pose.showing(o)) {
+        if (const scene::Object* o = showListObject(world_, h); o && pose.showing(o)) {
             world_.setShowing(o, false);
             if (std::find(hidByShot_.begin(), hidByShot_.end(), o) == hidByShot_.end()) hidByShot_.push_back(o);
         }
@@ -1007,7 +1018,11 @@ void CameraDirector::frameShot(const ShotScene& world, const scene::CamShot& sho
         // the sharp rocker) [I]. Menu panels' shots only (evaluate): the
         // song's director keeps such keyframes without DOF. GD09_FOCAL_LEGACY=1: no DOF then.
         static const bool focalLegacy = SDL_getenv("GD09_FOCAL_LEGACY") != nullptr;
-        if (focalFallback && !focalLegacy) {
+        // gd09 C9 (r6 5.2 item 3): the song's shots too (about half the
+        // Beatles keyframes name no focal target; the original blurs them).
+        // GD09_P9FOCAL_LEGACY=1: menu panels' shots only, as before.
+        static const bool songFocalLegacy = SDL_getenv("GD09_P9FOCAL_LEGACY") != nullptr;
+        if ((focalFallback || !songFocalLegacy) && !focalLegacy) {
             if (!hfa && ka.focalTarget.object.empty() && !ka.targets.empty()) hfa = world.targetPoint(ka.targets.front(), fa);
             if (!hfb && kb.focalTarget.object.empty() && !kb.targets.empty()) hfb = world.targetPoint(kb.targets.front(), fb);
         }

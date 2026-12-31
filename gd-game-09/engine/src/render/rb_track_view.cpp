@@ -315,7 +315,9 @@ void RbTrackView::configure(const Config& c, float meanDifficulty) {
     // set_pitch: rotater.grp's local rotation x = pitch, its y / z kept (0
     // in the data) [C data]; Hmx's rotation rows as RbHudView's.
     if (const scene::Object* rot = obj("rotater.grp")) {
-        const float a = c.pitch * 3.14159265f / 180.0f, cx = std::cos(a), sx = std::sin(a);
+        float pitch = c.pitch;
+        if (const char* tp = SDL_getenv("GD09_TRACKPITCH")) pitch = std::strtof(tp, nullptr);  // development aid
+        const float a = pitch * 3.14159265f / 180.0f, cx = std::cos(a), sx = std::sin(a);
         scene::Xfm x = pose_.local(rot);
         x.rot = {1, 0, 0, 0, cx, sx, 0, -sx, cx};
         pose_.setLocal(rot, x);
@@ -357,6 +359,18 @@ void RbTrackView::configure(const Config& c, float meanDifficulty) {
         SDL_Log("CONFIG track %s: screen rect %.3f %.3f %.3f %.3f, cam world pos %.2f %.2f %.2f fwd row %.3f %.3f %.3f, yfov %.3f, top_y %.1f yps %.1f", part_.c_str(),
                 double(screenRect_[0]), double(screenRect_[1]), double(screenRect_[2]), double(screenRect_[3]), double(w.pos[0]), double(w.pos[1]), double(w.pos[2]),
                 double(w.rot[3]), double(w.rot[4]), double(w.rot[5]), double(camFov_), double(topY_), double(yPerSecond_));
+        // gd09 C9: the camera's parent chain (the 16 px track offset hunt).
+        std::string parent = cam_->trans.parent;
+        for (int depth = 0; depth < 8 && !parent.empty(); ++depth) {
+            const scene::Object* po = obj(parent);
+            const scene::Trans* pt = po ? gfx::transOf(po) : nullptr;
+            if (!pt) break;
+            const scene::Xfm l = pose_.local(po), pw = pose_.world(po);
+            SDL_Log("CONFIG track %s: cam parent %s (%s) local pos %.2f %.2f %.2f y row %.3f %.3f %.3f, world pos %.2f %.2f %.2f y row %.3f %.3f %.3f", part_.c_str(), parent.c_str(),
+                    po->cls.c_str(), double(l.pos[0]), double(l.pos[1]), double(l.pos[2]), double(l.rot[3]), double(l.rot[4]), double(l.rot[5]), double(pw.pos[0]), double(pw.pos[1]),
+                    double(pw.pos[2]), double(pw.rot[3]), double(pw.rot[4]), double(pw.rot[5]));
+            parent = pt->parent;
+        }
     }
 }
 

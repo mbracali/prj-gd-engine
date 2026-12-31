@@ -4,6 +4,7 @@
 
 #include <algorithm>
 #include <cmath>
+#include <cstdio>
 #include <cstdlib>
 #include <cstring>
 #include <functional>
@@ -250,7 +251,41 @@ void readMat(In& in, Mat& m) {
         m.normDetailStrength = in.f();
         m.normDetailMap = in.str();
         for (int i = 0; i < 5; ++i) m.rb2Flags[size_t(i)] = in.b();
-        in.raw().skip(72 - 5);
+        // gd09 C9 (r6 1.4): the 4th map name is environ_map (the binary
+        // has no CUSTOM_DIFFUSE shader define: no RB2 skin ramp), and the
+        // 67 bytes after the flags hold rim_rgb, rim_power, rim_map,
+        // rim_always_show, then specular2 and alpha_mask among the rest
+        // [C: field order per r6; I: which of the trailing f32 are
+        // specular2]. GD09_MAT55_LEGACY=1: the old reading (customDiffuseMap,
+        // the 67 bytes skipped).
+        static const bool legacy55 = std::getenv("GD09_MAT55_LEGACY") != nullptr;
+        if (legacy55) {
+            in.raw().skip(72 - 5);
+            return;
+        }
+        m.environMap = m.customDiffuseMap;
+        m.customDiffuseMap.clear();
+        in.fs(m.rimRgb);
+        m.rimPower = in.f();
+        m.rimMap = in.str();
+        m.rimAlwaysShow = in.b();
+        const uint32_t u0 = in.u32();
+        const bool b0 = in.b();
+        m.p9Tail[0] = in.f(), m.p9Tail[1] = in.f();
+        const uint32_t u1 = in.u32();
+        for (size_t i = 2; i < 9; ++i) m.p9Tail[i] = in.f();
+        const bool b1 = in.b();
+        // specular2 (0,0,0,10 on the skins, r6 1.4): the two f32, the u32
+        // (an f32 0 in every record seen) and the first of the seven [I].
+        float u1f;
+        std::memcpy(&u1f, &u1, 4);
+        m.specular2 = {m.p9Tail[0], m.p9Tail[1], u1f, m.p9Tail[2]};
+        static const char* mlog = std::getenv("GD09_MAT55LOG");
+        if (mlog && (!*mlog || m.name.find(mlog) != std::string::npos))
+            std::fprintf(stderr, "mat55 %s: env '%s' rim %.3f %.3f %.3f pow %.2f map '%s' always %d | u0 %u b0 %d f %.3f %.3f u1 %u f7 %.3f %.3f %.3f %.3f %.3f %.3f %.3f b1 %d\n",
+                         m.name.c_str(), m.environMap.c_str(), double(m.rimRgb[0]), double(m.rimRgb[1]), double(m.rimRgb[2]), double(m.rimPower), m.rimMap.c_str(),
+                         int(m.rimAlwaysShow), u0, int(b0), double(m.p9Tail[0]), double(m.p9Tail[1]), u1, double(m.p9Tail[2]), double(m.p9Tail[3]),
+                         double(m.p9Tail[4]), double(m.p9Tail[5]), double(m.p9Tail[6]), double(m.p9Tail[7]), double(m.p9Tail[8]), int(b1));
         return;
     }
     m.environMap = in.str();
