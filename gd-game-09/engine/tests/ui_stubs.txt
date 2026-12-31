@@ -31,3 +31,7 @@ practice_panel set_in_vocal_mode
 # RB's crowd characters (the venues' WorldCrowd members): their enter and
 # clip groups are not animated yet (M5, GD09-007).
 crowd:*
+# C13: worldbase.dta SET_CHAR_ENVS copies a dream venue's Wind.wind onto
+# george's world.wind (kCopyDeep); the characters' wind sway is not
+# simulated, so the copy has nothing to change (seen on Yellow Submarine).
+george::world.wind copy

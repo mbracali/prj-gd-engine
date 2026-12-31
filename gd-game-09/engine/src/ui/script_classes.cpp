@@ -15,6 +15,7 @@
 #include "game/song_db.h"
 #include <vector>
 
+#include "render/rb_prop_anim.h"
 #include "render/scene_gpu.h"
 #include "scene/milo.h"
 #include "scene/ui_objects.h"
@@ -501,6 +502,11 @@ bool ComponentObj::handleNative(Interp& in, const std::string& msg, std::vector<
         std::vector<Value> a = args;
         if (a.size() == 1 && a[0].type == Value::Type::Array && a[0].array) a = *a[0].array;
         if (a.empty()) return setText(std::string()), true;
+        // C13: the token itself as code (options.dta warn_no_signin_screen:
+        // set_ok ({warn_no_signin_screen get text_token} {platform_mgr
+        // get_name ..})): evaluated (the dialog read "[...]").
+        // GD09_TOKENFMT0_LEGACY=1: as before.
+        if (a[0].type == Value::Type::Code && !SDL_getenv("GD09_TOKENFMT0_LEGACY")) a[0] = in.evalValue(a[0]);
         const std::string tok = a[0].str();
         const std::string* loc = ui.locale().find(tok);
         std::vector<Value> rest(a.begin() + 1, a.end());
@@ -803,6 +809,14 @@ Value ComponentObj::getProp(Interp& in, const std::string& key) {
     // A label's or button's locale token (RB shop.dta: {$component get text_token}) [C data: the record].
     if (key == "text_token" && object && !props.count(key))
         if (const auto* l = object->as<scene::UILabel>(); l && l->localize) return Value::symbol(l->textToken);
+    // C13: a PropAnim's rate (loading.dta show_skip: {!= {show_skip.anim get
+    // rate} k30_fps_ui} else it only notifies) [C data: the record's rate].
+    // GD09_ANIMRATE_LEGACY=1: unanswered (0).
+    if (key == "rate" && object && object->cls == "PropAnim" && !props.count(key) && !SDL_getenv("GD09_ANIMRATE_LEGACY")) {
+        std::vector<rbprop::KeySet> sets;
+        uint32_t rate = 0;
+        if (rbprop::parse(object->record, sets, nullptr, &rate)) return Value::integer(int(rate));
+    }
     return ScriptObject::getProp(in, key);
 }
 

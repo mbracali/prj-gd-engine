@@ -2796,6 +2796,12 @@ UiView::LabelText* UiView::layoutLabel(const scene::UILabel& l, const scene::Ban
                 }
             }
             st.align = band->alignment, st.capsMode = band->allCaps ? 2 : 0;
+            // C13: caps_mode 1 is lower case (TextStyle's 1; the story
+            // select's slot_number.lbl draws the locale's "A)" as "a)",
+            // xref2 34) [C data: the label's caps_mode; I: the value's
+            // meaning, from the reference]. GD09_LOWERCAPS_LEGACY=1: off.
+            static const bool lowerLegacy = SDL_getenv("GD09_LOWERCAPS_LEGACY") != nullptr;
+            if (!lowerLegacy && l.capsMode == 1) st.capsMode = 1;
             // RB's UILabel update (RB 0x8226E0A0) raises the font's kerning
             // (+0x1044) by the label's while it lays the text out, then puts
             // it back: the label's kerning adds to the font's [C].
@@ -3001,6 +3007,8 @@ float UiView::drawTemplate(MaterialRenderer& r, const std::string& key, const sc
         if (style) {
             st.size = style->textSize, st.leading = style->leading, st.wrapWidth = style->wrapWidth;
             st.align = align >= 0 ? align : int(style->alignment), st.capsMode = style->allCaps ? 2 : tmpl.capsMode;
+            // C13: a label's caps_mode 1 (lower case), as layoutLabel. GD09_LOWERCAPS_LEGACY=1: off.
+            if (style->capsMode == 1 && !SDL_getenv("GD09_LOWERCAPS_LEGACY")) st.capsMode = 1;
             st.overrideKerning = true, st.kerning = fm.kerning() + style->kerning;  // RB 0x8226E0A0: added to the font's [C]
         }
         const bool ellipsis = style && style->fitText == kFitEllipsis;
@@ -3632,6 +3640,23 @@ void UiView::drawList(MaterialRenderer& r, const scene::Object& o) {
                         }
                     }
                     at = lbl->trans.local;
+                    // C13: the label's place in its list resource includes
+                    // its parent groups' (list_saveselect_players.milo:
+                    // gamertag.lbl at x 145 under profile.grp under
+                    // Group.grp at x -230.8, world -85.6) [C data: the
+                    // records]; the local alone put both SELECT A STORY
+                    // lists about 265 px right (xref2 34).
+                    // GD09_ROWPARENTS_LEGACY=1: the local only.
+                    static const bool rowParentsLegacy = SDL_getenv("GD09_ROWPARENTS_LEGACY") != nullptr;
+                    if (!rowParentsLegacy && lbl->labelRev >= 16 && !listDirLegacy) {
+                        const scene::Object* par = lbl->trans.parent.empty() ? nullptr : res->root().resolve(lbl->trans.parent);
+                        for (int guard = 0; par && par != lbl && guard < 8; ++guard) {
+                            const scene::Trans* pt = transOf(par);
+                            if (!pt) break;
+                            at = scene::compose(at, pt->local);
+                            par = pt->parent.empty() || pt->parent == res->root().name ? nullptr : res->root().resolve(pt->parent);
+                        }
+                    }
                     style = &lbl->style;
                     rowMarkup_ = lbl->markup;
                     if (SDL_getenv("GD09_ROWMARKUPLOG") && it->second.find('<') != std::string::npos)

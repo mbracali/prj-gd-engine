@@ -598,6 +598,11 @@ void installRbNatives(UiManager& ui, Interp& in, std::vector<std::unique_ptr<Scr
         session->on("num_users", [&ui](std::vector<Value>&) { return Value::integer(std::max(1, ui.session().numJoined())); });
     session->on("is_busy", no);
     session->on("disabled", no);
+    // C13: {session is_in_game} (game.dta on_button_held: Start pauses only
+    // in a game): a song is up [I]. Unanswered it read 0 (a mic player's
+    // Start never paused). GD09_CANPAUSE_LEGACY=1: unanswered.
+    if (!SDL_getenv("GD09_CANPAUSE_LEGACY"))
+        session->on("is_in_game", [&ui](std::vector<Value>&) { return Value::integer(ui.inGame() ? 1 : 0); });
     // {session state}: kNetInGame (the .dtb's 2) while a song is loaded
     // (ui/game.dta on_pause) [C data], else 0 [I: the other states' values].
     // {session has_player n}: the one local player [I].

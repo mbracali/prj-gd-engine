@@ -203,6 +203,9 @@ public:
         // captures' part select, pause and song intro; C17).
         // On tour (RB2, a band chosen), the player's rocker's name: the
         // original's tour seldiff shows "Ady", the rocker made (C26).
+        if (msg == "intro_name" && i_ == 0 && !SDL_getenv("GD09_STORYNAME_LEGACY") && ui_.interp().findObject("story") &&
+            ui_.interp().send("gamemode", "in_mode", {Value::symbol("story")}, false).truthy())
+            return r = Value::string(beatlesProfileName()), true;  // C13 (see below)
         if (msg == "intro_name") {
             const auto& pl = ui_.session().players[size_t(i_)];
             if (pl.hasChar && ui_.interp().findObject("tour"))
@@ -216,6 +219,13 @@ public:
         // RB2's BandUser names (charcreator_gender_panel: {$user get
         // player_name}; the band select's char_name / get_user_name): the
         // player's intro name, its character's name (C26) [I].
+        // C13: in story the first player is the signed-in local profile:
+        // its name on the lobby, the track's badge and the results (xref2
+        // 44 "Audit"). GD09_STORYNAME_LEGACY=1: "Player 1".
+        if ((msg == "get" && !args.empty() && args[0].str() == "player_name") || msg == "get_user_name" || msg == "user_name" || msg == "intro_name")
+            if (i_ == 0 && !SDL_getenv("GD09_STORYNAME_LEGACY") && ui_.interp().findObject("story") &&
+                ui_.interp().send("gamemode", "in_mode", {Value::symbol("story")}, false).truthy())
+                return r = Value::string(beatlesProfileName()), true;
         if ((msg == "get" && !args.empty() && args[0].str() == "player_name") || msg == "get_user_name" || msg == "user_name")
             return r = Value::string("Player " + std::to_string(i_ + 1)), true;
         // RB2's BandUser name checks (tour_band_create_panel accept:
@@ -750,6 +760,10 @@ public:
         if (msg == "is_advanced_band_name_ai_active") return r = Value::integer(0), true;
         if (msg == "get_player") return r = Value::obj(in.findObject("player" + std::to_string(std::clamp(intArg(args, 0), 0, 3)))), true;
         if (msg == "is_game_over") return r = Value::integer(props.count("game_over") && props["game_over"].truthy() ? 1 : 0), true;
+        // C13: {game can_pause} (game.dta on_button_held): yes [I: RB's own
+        // (the intro, a net game) not read]; unanswered it read 0 and a
+        // mic player's Start never paused. GD09_CANPAUSE_LEGACY=1: unanswered.
+        if (msg == "can_pause" && !SDL_getenv("GD09_CANPAUSE_LEGACY")) return r = Value::integer(1), true;
         // reset_config (main_panel enter): the players' lobby state goes [I: RB's PlayerConfig reset not read].
         if (msg == "reset_config") {
             for (Session::PlayerCfg& pc : s.players) pc.hasChar = false, pc.slot = -1;

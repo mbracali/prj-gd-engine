@@ -145,6 +145,8 @@ void installGameNatives(UiManager& ui, Interp& in, std::vector<std::unique_ptr<S
 void installRbNatives(UiManager& ui, Interp& in, std::vector<std::unique_ptr<ScriptObject>>& owned);
 // C10: The Beatles' story mode (ui/beatles_story.cpp).
 void installBeatlesStory(UiManager& ui, Interp& in, std::vector<std::unique_ptr<ScriptObject>>& owned);
+// C13: the local profile's name (beatles_story.cpp).
+std::string beatlesProfileName();
 class PanelObj;
 // C10: natives of the story's panel classes (StoryChapterListPanel ...); false when not one.
 bool beatlesPanelNative(PanelObj& panel, Interp& in, const std::string& msg, std::vector<Value>& args, Value& r);

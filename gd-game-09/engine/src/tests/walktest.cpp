@@ -3707,7 +3707,14 @@ WalkDriver::WalkDriver(const std::string& scenario) : scenario_(scenario) {
         // '63) > its song list > Twist And Shout > part and difficulty > the
         // song (ended early) > results > CONTINUE > the chapter's rewards
         // (story_chapter_setcomplete_screen). GD09_WALK_SHOTS: story_*.bmp.
+        // C13: the chapter 1 video on the way to the chapter select (the
+        // walks skip movies), the rewards from the set (5 stars forced, the
+        // song ends early: GD09_STORY_STARS), the save on disk, then
+        // CONTINUE > "Photo Collected for <profile>!" (story_hint_screen) >
+        // the chapter select again, counting the song and its photos.
         endMs_ = 20000;
+        if (!SDL_getenv("GD09_STORY_STARS")) SDL_setenv_unsafe("GD09_STORY_STARS", "5", 1);
+        if (!SDL_getenv("GD09_PROFILE_NAME")) SDL_setenv_unsafe("GD09_PROFILE_NAME", "Audit", 1);
         at("splash_screen", 30000);
         press(kX);
         at("main_screen");
@@ -3755,6 +3762,19 @@ WalkDriver::WalkDriver(const std::string& scenario) : scenario_(scenario) {
         at("story_chapter_setcomplete_screen", 20000);
         wait(2000);
         check("tshot:story_rewards");
+        check("rb_label_has:gamertag.lbl=Audit");
+        check("rb_label_has:photo_progress.lbl=2");
+        check("story_saved:2");
+        key(SDLK_RETURN);  // CONTINUE
+        at("story_hint_screen", 20000);
+        wait(2000);
+        check("tshot:story_photo");
+        check("rb_label_has:name.lbl=Audit");
+        key(SDLK_RETURN);  // CONTINUE
+        at("story_chapter_screen", 20000);
+        wait(2500);
+        check("tshot:story_chapter_after");
+        check("rb_label_has:song_progress_1.lbl=1");
     } else if (scenario == "pause") {
         // gd09 (card C8): RB2's pause (game.dta on_button_held kAction_Start
         // -> pause_screen): the keyboard's Esc pauses, RESUME (gamepad);
@@ -3819,6 +3839,72 @@ WalkDriver::WalkDriver(const std::string& scenario) : scenario_(scenario) {
         wait(800);
         mouseOn("yes.btn", 0), wait(200);
         mouseOn("yes.btn", 1);  // the mouse: yes -> meta_loading_continue_screen
+        at("song_select_screen", 60000);
+    } else if (scenario == "harmony_parts") {
+        // C13: the mic's part choice (seldiff.dta part_select_init: guitar.btn
+        // HARMONY, bass.btn VOCALS; HARMONY disabled unless {meta_performer
+        // set_has_vocal_harmony}): Can't Buy Me Love (vocal_parts 1) sings
+        // the lead (HARMONIES disabled), Yellow Submarine (3) the harmonies. GD09_HARM_DOWNS=<a>,<b>: the downs to each song (default 3,3).
+        SDL_setenv_unsafe("GD09_INSTRUMENT", "vocals", 1);
+        endMs_ = 300000;
+        at("splash_screen", 30000);
+        check("unlock_all_songs");
+        press(kX);
+        at("main_screen");
+        wait(600);
+        press(kX);  // QUICKPLAY
+        at("main_screen_2");
+        wait(1000);
+        press(kX);  // SOLO/BAND QUICKPLAY
+        at("main_screen_3");
+        wait(1000);
+        press(kX);  // local play
+        at("matchmaking_screen", 15000);
+        wait(1500);
+        press(kX);  // join
+        wait(1000);
+        press(kStart);
+        int downs[2] = {3, 2};  // the vocals' first song (Can't Buy Me Love), then two on (Yellow Submarine; the cursor stays)
+        if (const char* d = SDL_getenv("GD09_HARM_DOWNS")) std::sscanf(d, "%d,%d", &downs[0], &downs[1]);
+        for (int k = 0; k < 2; ++k) {
+            const bool harm = k == 1;
+            at("song_select_screen", 60000);
+            wait(1500);
+            for (int i = 0; i < downs[k]; ++i) press(kDown), wait(300);
+            wait(800);
+            press(kX);
+            at("qp_seldiff_screen");
+            wait(2000);
+            steps_.push_back({S::Check, "rb_eval:{meta_performer song}", 0, 0});
+            steps_.push_back({S::Check, "rb_eval:{meta_performer set_has_vocal_harmony}", 0, 0});
+            steps_.push_back({S::Check, std::string("tshot:") + (harm ? "part_harmony" : "part_vocals"), 0, 0});
+            if (harm) {
+                mouseOn("guitar.btn", 0), wait(200);
+                mouseOn("guitar.btn", 1);
+            } else {
+                mouseOn("bass.btn", 0), wait(200);
+                mouseOn("bass.btn", 1);
+            }
+            wait(1500);
+            steps_.push_back({S::Check, std::string("tshot:") + (harm ? "diff_harmony" : "diff_vocals"), 0, 0});
+            mouseOn("easy.btn", 0), wait(400);
+            mouseOn("easy.btn", 1);
+            at("game_screen", 60000);
+            check("song_clock_running", 30000);
+            check("counter:part_is_vocals:1");
+            check(harm ? "counter:vocal_harmony:1" : "counter_max:vocal_harmony:0");
+            check("score_rises", 90000);
+            steps_.push_back({S::Check, std::string("tshot:") + (harm ? "sing_harmony" : "sing_vocals"), 0, 0});
+            key(SDLK_ESCAPE);
+            at("pause_screen", 10000);
+            wait(800);
+            for (int i = 0; i < 5; ++i) press(kDown), wait(250);  // resume, restart, difficulty, vocal options, accomplishments, NEW SONG
+            press(kX);
+            at("confirm_quit_screen", 10000);
+            wait(800);
+            press(kUp), wait(300);
+            press(kX);
+        }
         at("song_select_screen", 60000);
     } else if (scenario == "parts" || scenario == "parts_drum" || scenario == "parts_vocals") {
         // gd09 (card C8): every part and difficulty the difficulty screen
@@ -10258,6 +10344,27 @@ void WalkDriver::runCheck(ui::UiManager& ui, const Step& s, double nowMs) {
         const auto r = ui.host().lastResult(0);
         std::printf("  rb_result: score %d streak %d notes %d/%d (expected %d, %d, %d)\n", r.score, r.longestStreak, r.notesHit, r.gems, sc, st, nh);
         if (!r.valid || r.score != sc || r.longestStreak != st || r.notesHit != nh) return fail("results differ from the original's");
+        return pass();
+    }
+    if (s.screen.rfind("story_saved:", 0) == 0) {
+        // C13: story_saved:<n>: the story save on disk (story_profile.json)
+        // has a used slot holding at least n photos.
+        const int want = std::atoi(s.screen.substr(12).c_str());
+        const char* dir = SDL_getenv("GD09_SAVE_DIR");
+        std::ifstream f((dir && *dir ? std::string(dir) : prefDir()) + "story_profile.json");
+        if (!f) return fail("no story_profile.json");
+        std::stringstream ss;
+        ss << f.rdbuf();
+        int best = -1;
+        try {
+            const Json root = Json::parse(ss.str());
+            for (const Json& sl : root["slots"].a)
+                if (sl["used"].truthy()) best = std::max(best, int(sl["memos"].a.size()));
+        } catch (const std::exception& e) {
+            return fail(std::string("story_profile.json: ") + e.what());
+        }
+        std::printf("  story save: a used slot with %d photos\n", best);
+        if (best < want) return fail("story save: " + std::to_string(best) + " photos, want " + std::to_string(want));
         return pass();
     }
     if (s.screen.rfind("rb_label_has:", 0) == 0) {

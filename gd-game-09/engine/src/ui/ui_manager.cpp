@@ -1009,6 +1009,7 @@ void UiManager::switchScreens() {
             }
     current_ = to;
     currentSinceMs_ = uiMs_;
+    if (PanelObj* lp = panel("loading_panel"); !lp || !to->hasPanel(lp)) loadAudioBlockMs_ = 0;  // C13
     // The keyboard's split layout (P2 on H J K L ;, N / M, B, O) while the
     // two-player menus need a second controller: from the controller select
     // with fewer than two pads, until the main menu [I: the port's].
@@ -1033,6 +1034,12 @@ void UiManager::switchScreens() {
     const bool animIn = to->flag("animate_transition", true) && !headless_;
     to->focusOverride = nullptr;
     for (PanelObj* p : to->panels()) loadPanel(p);
+    // C13: the screen's own (load_panels ...) as its panels load (seldiff.dta:
+    // every local player's set_ready_to_load FALSE), before the slots pick
+    // their state: else a NEW SONG's difficulty screen found the player still
+    // ready from the song before and sat at READY. GD09_LOADPANELS_LEGACY=1: not called.
+    static const bool loadPanelsLegacy = SDL_getenv("GD09_LOADPANELS_LEGACY") != nullptr;
+    if (!loadPanelsLegacy && to->handler("load_panels")) callScript(to, "load_panels");
     // The help bar shows the screen's (helpbar ...) (none: empty); the
     // panels' and the screen's enter scripts may set it after (the dialogs).
     updateHelpbar();
@@ -1197,7 +1204,10 @@ void UiManager::updateTransition() {
         return;
     }
     if (!pending_.empty()) {
-        if (holdingLoadScreen()) return;
+        if (holdingLoadScreen()) {
+            pollLoadAudioBlock();
+            return;
+        }
         ScreenObj* s = screen(pending_);
         const bool back = pendingBack_;
         pending_.clear();
@@ -1219,9 +1229,25 @@ bool UiManager::holdingLoadScreen() const {
     // (the tip / venue art) up that long, for captures of its animation.
     if (static const int holdMs = SDL_getenv("GD09_LOADHOLD_MS") ? std::atoi(SDL_getenv("GD09_LOADHOLD_MS")) : 0; holdMs > 0 && current_->name() == "real_loading_screen")
         return uiMs_ - currentSinceMs_ < holdMs;
+    // C13: the audio loading screens' block (see setLoadAudioBlock).
+    if (loadAudioBlockMs_ > 0 && current_->name() == "real_loading_screen")
+        return !loadSkipped_ && uiMs_ - currentSinceMs_ < std::max(loadAudioBlockMs_, kLoadScreenHoldMs);
     for (const char* n : kHold)
         if (current_->name() == n) return uiMs_ - currentSinceMs_ < kLoadScreenHoldMs;
     return false;
+}
+
+// C13 [I: the native's timing is not read]: the a1 recordings show the
+// load finish ("Press START to continue" fades in, about 2.5-4 s in) and the
+// screen waiting until about 10 s, loading.dta's max_audio_block_time. Our
+// load is done at the 2 s hold: then loading_panel's show_skip handler runs
+// (show_skip.anim animate), once.
+void UiManager::pollLoadAudioBlock() {
+    if (loadAudioBlockMs_ <= 0 || loadSkipShown_ || !current_ || current_->name() != "real_loading_screen") return;
+    if (uiMs_ - currentSinceMs_ < kLoadScreenHoldMs) return;
+    loadSkipShown_ = true;
+    if (PanelObj* lp = panel("loading_panel"); lp && lp->handler("show_skip")) callScript(lp, "show_skip", {});
+    if (SDL_getenv("GD09_UILOG")) SDL_Log("ui: loading show_skip at %.0f ms (block %.0f ms)", uiMs_ - currentSinceMs_, loadAudioBlockMs_);
 }
 
 // The development kit's keyboard cheats (CheatMgr 0x8235C610 loads
@@ -1548,6 +1574,12 @@ void UiManager::buttonDown(int button, int player) {
     if (isDirection(button)) held_[size_t(player)] = {button, 0, false};
     if (splash_ < 0) feedCheats(button);
     if (splash_ < 0 && holdBack(button, player)) return;
+    // C13: Start ends the audio loading screen's wait once its skip prompt shows.
+    if (splash_ < 0 && button == kPad_Start && loadAudioBlockMs_ > 0 && loadSkipShown_ && !loadSkipped_ && current_ && current_->name() == "real_loading_screen") {
+        loadSkipped_ = true;
+        if (SDL_getenv("GD09_UILOG")) SDL_Log("ui: loading skipped by Start");
+        return;
+    }
     if (splash_ >= 0) {
         // The original's splashes can't be skipped [I]; the port skips them
         // all on select, back or Start, as gd01 skips its boot logos.

@@ -116,8 +116,20 @@ private:
     }
     std::string choose() {
         const DataNode* videos = prop("videos");
-        if (!videos || videos->children.size() < 2 || !videos->children[1].isText()) return {};
-        const std::vector<std::string> files = videoFiles(videos->children[1].s);
+        if (!videos || videos->children.size() < 2) return {};
+        std::string key;
+        if (videos->children[1].isText()) key = videos->children[1].s;
+        // C13: (videos {story get_chaptervideo}) (story_chaptermovie_panel):
+        // the expression's value. GD09_CHAPTERVIDEO_LEGACY=1: unread.
+        else if (videos->children[1].type == DataNode::Type::Command && !SDL_getenv("GD09_CHAPTERVIDEO_LEGACY")) {
+            try {
+                key = ui.interp().eval(videos->children[1]).str();
+            } catch (const std::exception& e) {
+                SDL_Log("MoviePanel %s: videos: %s", name().c_str(), e.what());
+            }
+        }
+        if (key.empty()) return {};
+        const std::vector<std::string> files = videoFiles(key);
         if (files.empty()) return {};
         std::string f;
         for (int guard = 0; guard < 64; ++guard) {

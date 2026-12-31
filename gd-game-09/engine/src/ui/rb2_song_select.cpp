@@ -76,6 +76,7 @@ struct AlbumData {
     std::string name;
     int year = 0;
     std::string venue;  // C4: The Beatles' top-level (venue dreamscape) [C data: songs.dtb]
+    std::string recorded;  // C13: (date_recorded "1967-10-02") [C data: songs.dtb]
 };
 const AlbumData* albumOf(UiManager& ui, const std::string& id) {
     static std::map<std::string, AlbumData> all;
@@ -109,6 +110,7 @@ const AlbumData* albumOf(UiManager& ui, const std::string& id) {
                         }
                 }
                 if (const DataNode* v = e.find("venue"); v && v->children.size() > 1) a.venue = v->textAt(1);
+                if (const DataNode* v = e.find("date_recorded"); v && v->children.size() > 1) a.recorded = v->textAt(1);
                 all[e.children[0].s] = a;
             }
         } catch (const std::exception& ex) {
@@ -123,6 +125,11 @@ const AlbumData* albumOf(UiManager& ui, const std::string& id) {
 std::string rbSongVenue(UiManager& ui, const std::string& id) {
     const AlbumData* a = albumOf(ui, id);
     return a ? a->venue : std::string();
+}
+// C13: the song's (date_recorded "YYYY-MM-DD") for the loading panel's date.lbl.
+std::string rbSongRecorded(UiManager& ui, const std::string& id) {
+    const AlbumData* a = albumOf(ui, id);
+    return a ? a->recorded : std::string();
 }
 namespace {
 // The song's album art: <song dir>/gen/<base>_keep.png_xbox [C data: 483

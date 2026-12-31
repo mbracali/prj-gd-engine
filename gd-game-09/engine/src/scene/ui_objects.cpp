@@ -108,6 +108,7 @@ void label(Rd& r, UILabel& l, bool ownVersion = false) {
         t.alignment = r.u32();
         l.capsMode = r.i32();
         t.allCaps = l.capsMode == 2;
+        t.capsMode = l.capsMode;  // C13
         l.markup = r.b();
         t.leading = r.f();
         t.kerning = r.f();
@@ -132,6 +133,7 @@ void label(Rd& r, UILabel& l, bool ownVersion = false) {
     t.alignment = r.u32();
     l.capsMode = r.i32();
     t.allCaps = l.capsMode == 2;
+    t.capsMode = l.capsMode;  // C13
     l.markup = r.b();
     t.leading = r.f();
     t.kerning = r.f();

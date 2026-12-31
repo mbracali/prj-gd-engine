@@ -35,6 +35,7 @@
 
 #include <algorithm>
 #include <cmath>
+#include <cstdio>
 #include <map>
 #include <string>
 #include <vector>
@@ -54,6 +55,7 @@
 namespace ui {
 
 std::string rbSongVenue(UiManager& ui, const std::string& id);  // rb2_song_select.cpp (C4)
+std::string rbSongRecorded(UiManager& ui, const std::string& id);  // rb2_song_select.cpp (C13)
 
 namespace {
 
@@ -505,6 +507,16 @@ public:
             focus = "tip.lbl";
             applyStates();
         }
+        // C13 [I]: on the audio screens no label has the focus: each draws
+        // in its own colour (xref2 60-63: the prompt white, or yellow where
+        // its record names loading.color as at Abbey Road; LOADING orange;
+        // the date white). The C10 first-label focus had made the date
+        // yellow. GD09_LOADNOFOCUS_LEGACY=1: as C10.
+        if (!legacy() && !SDL_getenv("GD09_LOADNOFOCUS_LEGACY") && view && !view->find("tip.lbl") && view->find("skip_to_continue.lbl") && !focus.empty()) {
+            focus.clear();
+            applyStates();
+        }
+        if (!legacy() && audio_) enterAudio();
         if (legacy() || SDL_getenv("GD09_LOADINGTIP_LEGACY")) return;
         ComponentObj* tip = view && view->find("tip.lbl") ? component("tip.lbl") : nullptr;
         if (!tip) return;
@@ -514,7 +526,59 @@ public:
         if (SDL_getenv("GD09_UILOG")) SDL_Log("ui: loading tip %s", tok.c_str());
     }
 
+    void unload() override {
+        chosen_.clear(), audio_ = false;
+        PanelObj::unload();
+    }
+
 private:
+    // C13: the audio screens (loading_audio_<venue>_keep.milo: the venue's
+    // art, date.lbl, LOADING, skip_to_continue.lbl and show_skip.anim).
+    // date.lbl: the song's (date_recorded "1967-10-02") in the locale's
+    // date_format_long_month "%M %e, %Y": "October 2nd, 1967" (xref2 63)
+    // [C data: the token and the field; I: %e as the day with its English
+    // ordinal]. Only Abbey Road's audio_1 saves date.lbl showing; the other
+    // venues keep it hidden (their label's showing flag is 0), so it is
+    // filled on every one. The wait: setLoadAudioBlock with the panel's
+    // max_audio_block_time (10000 ms). GD09_LOADDATE_LEGACY=1: no date;
+    // GD09_LOADWAIT_LEGACY=1: no wait and no skip prompt.
+    void enterAudio() {
+        if (!SDL_getenv("GD09_LOADDATE_LEGACY") && view && view->find("date.lbl"))
+            if (ComponentObj* d = component("date.lbl"))
+                if (const std::string t = longDate(rbSongRecorded(ui, ui.session().song)); !t.empty())
+                    ui.interp().send(d, "set_localized_text", {Value::string(t)}, false);
+        if (SDL_getenv("GD09_LOADWAIT_LEGACY")) return;
+        double block = 10000;
+        if (const DataNode* n = typeDef() ? typeDef()->find("max_audio_block_time") : nullptr;
+            n && n->children.size() > 1 && (n->children[1].type == DataNode::Type::Int || n->children[1].type == DataNode::Type::Float))
+            block = double(n->floatAt(1));
+        ui.setLoadAudioBlock(block);
+        if (SDL_getenv("GD09_UILOG")) SDL_Log("ui: loading audio screen, block %.0f ms", block);
+    }
+    std::string longDate(const std::string& ymd) {
+        int y = 0, m = 0, d = 0;
+        if (std::sscanf(ymd.c_str(), "%d-%d-%d", &y, &m, &d) != 3 || m < 1 || m > 12 || d < 1) return {};
+        static const char* const kMonths[] = {"january", "february", "march",     "april",   "may",      "june",
+                                              "july",    "august",   "september", "october", "november", "december"};
+        const char* suf = (d % 100 >= 11 && d % 100 <= 13) ? "th" : d % 10 == 1 ? "st" : d % 10 == 2 ? "nd" : d % 10 == 3 ? "rd" : "th";
+        std::string f = ui.localize("date_format_long_month");
+        if (f.empty() || f == "date_format_long_month") f = "%M %e, %Y";
+        std::string out;
+        for (size_t i = 0; i < f.size(); ++i) {
+            if (f[i] != '%' || i + 1 >= f.size()) {
+                out += f[i];
+                continue;
+            }
+            const char c = f[++i];
+            if (c == 'M') out += ui.localize(std::string("month_") + kMonths[m - 1]);
+            else if (c == 'e') out += std::to_string(d) + suf;
+            else if (c == 'Y') out += std::to_string(y);
+            else if (c == 'd') out += (d < 10 ? "0" : "") + std::to_string(d);
+            else if (c == 'm') out += (m < 10 ? "0" : "") + std::to_string(m);
+            else out += c;
+        }
+        return out;
+    }
     std::string pickTip(Interp& in) {
         DataNode root;
         try {
@@ -575,9 +639,26 @@ private:
             const DataNode* f = files->find(key);
             return f && f->children.size() > 1 ? f->textAt(1) : std::string();
         };
-        if (const char* force = SDL_getenv("GD09_LOADINGSCREEN"); force && *force) return chosen_ = fileOf(force);
+        if (const char* force = SDL_getenv("GD09_LOADINGSCREEN"); force && *force) {
+            audio_ = std::string(force).find("tips") == std::string::npos;
+            return chosen_ = fileOf(force);
+        }
         const bool story = in.send("gamemode", "in_mode", {Value::symbol("story")}, false).truthy();
-        const DataNode* ctx = root.find(story ? "audio_loading_screen_context" : "tip_loading_screen_context");
+        // C13 [I: the native's pick is not read]: the loading cheat's
+        // "normal" mode mixes text tips and voice-over (audio) tips
+        // (cheats_funcs.dta: random text tip / random generic audio / song
+        // specific audio). The references: quickplay showed the venue's
+        // audio screen five times out of six (xref2 60-63, r8 6: Twist And
+        // Shout's Cavern art; xref 19a a tip), story a text tip (xref2 64).
+        // Quickplay picks audio at those odds (5 in 6); story a text tip. GD09_LOADMODE=audio|tip forces one;
+        // GD09_LOADCTX_LEGACY=1: C4's rule (story audio, quickplay tip).
+        bool audio = story;
+        if (!SDL_getenv("GD09_LOADCTX_LEGACY")) {
+            audio = !story && SDL_rand(6) != 0;
+            if (const char* m = SDL_getenv("GD09_LOADMODE"); m && *m) audio = std::string(m) == "audio";
+        }
+        audio_ = audio;
+        const DataNode* ctx = root.find(audio ? "audio_loading_screen_context" : "tip_loading_screen_context");
         if (!ctx) return {};
         const std::string venue = rbSongVenue(ui, ui.session().song);
         std::vector<std::pair<std::string, int>> pool;
@@ -608,6 +689,7 @@ private:
         return chosen_;
     }
     std::string chosen_;
+    bool audio_ = false;  // C13: an audio_loading_screen_context screen
 };
 
 }  // namespace

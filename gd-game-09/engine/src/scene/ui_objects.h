@@ -51,6 +51,7 @@ struct BandText {
     uint32_t jitterSeed = 0;    // Q: no property; seeds the jitter RNG (@ 0x8214CD88)
     float deltaX = 0, deltaZ = 0, deltaRot = 0;  // per-glyph jitter ranges (units, degrees)
     bool allCaps = false;   // -> Text caps mode 2
+    int capsMode = 0;       // C13: the label's caps_mode (1 lower case)
     float kerning = 0;      // replaces the font's kerning while the text is laid out (@ 0x8214CAC8)
     float textSize = 30;    // -> Text size
     float wrapWidth = 0;    // -> Text wrap width

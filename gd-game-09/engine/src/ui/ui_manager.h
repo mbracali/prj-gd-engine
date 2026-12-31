@@ -108,6 +108,12 @@ public:
     bool exitingEarly(const PanelObj* p) const { return exitedEarly_.count(const_cast<PanelObj*>(p)) > 0; }
     static constexpr double kLoadScreenHoldMs = 2000;  // GD02-155
     bool holdingLoadScreen() const;
+    // C13: the LoadingPanel's audio block (loading.dta max_audio_block_time):
+    // real_loading_screen holds up to blockMs while its voice-over tip would
+    // play; once the load is done the panel's show_skip runs ("Press START to
+    // continue") and Start ends the block. 0: no block.
+    void setLoadAudioBlock(double blockMs) { loadAudioBlockMs_ = blockMs, loadSkipShown_ = false, loadSkipped_ = false; }
+    void pollLoadAudioBlock();
     bool inSplashes() const { return splash_ >= 0; }
     // The game panel is up (the song is the UI's).
     bool inGame() const;
@@ -400,6 +406,8 @@ private:
 
     // screens
     ScreenObj* current_ = nullptr;
+    double loadAudioBlockMs_ = 0;
+    bool loadSkipShown_ = false, loadSkipped_ = false;
     double currentSinceMs_ = 0;  // uiMs_ when current_ was entered (loading screens' hold, GD02-155)
     ScreenObj* next_ = nullptr;  // being transitioned to
     ScreenObj* previous_ = nullptr;
