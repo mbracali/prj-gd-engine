@@ -1135,15 +1135,18 @@ GpuMesh DynamicMesh::upload(const std::vector<float>& verts, const std::vector<u
 }
 
 void drawMesh(MaterialRenderer& r, SceneCache& cache, const scene::Mesh& mesh, const Mat4& world, const ScenePose* pose,
-              const scene::Mat* mat, const float* tint, const GpuMesh* geometry) {
+              const scene::Mat* mat, const float* tint, const GpuMesh* geometry, const Mat4* boneXfms, int boneCount) {
     const GpuMesh* g = geometry ? geometry : cache.mesh(&mesh);
     if (!g || !mesh.dir) return;
     if (!mat) mat = mesh.dir->resolve<scene::Mat>(mesh.mat);
-    const Mat4 bones[1] = {world};
+    const Mat4 one[1] = {world};
+    const bool useBones = boneXfms && boneCount > 1 && g->skinned;
+    const Mat4* bones = useBones ? boneXfms : one;
+    const DrawContext bctx{useBones ? std::min(boneCount, 4) : 1};
     if (!mat) {
         if (!mesh.mat.empty()) shaderaudit::note("mesh without its material", mesh.name + " (" + mesh.mat + ")");  // none named: the data's
         Material plain;
-        r.draw(*g, bones, plain, {1});
+        r.draw(*g, bones, plain, bctx);
         return;
     }
     // The material and its next passes (a loop guard: at most four).
@@ -1208,7 +1211,7 @@ void drawMesh(MaterialRenderer& r, SceneCache& cache, const scene::Mesh& mesh, c
                     LightEnv le = saved;
                     le.lightCount = 0, le.projectedCount = 0, le.envAmbient = {0.5f, 0.5f, 0.5f};
                     r.setLightEnv(le);
-                    r.draw(*g, bones, m, {1});
+                    r.draw(*g, bones, m, bctx);
                     r.setLightEnv(saved);
                     if (mat->nextPass.empty() || !mat->dir) break;
                     const scene::Mat* next = mat->dir->resolve<scene::Mat>(mat->nextPass);
@@ -1271,7 +1274,7 @@ void drawMesh(MaterialRenderer& r, SceneCache& cache, const scene::Mesh& mesh, c
                 if (l != buf) l = buf, SDL_Log("drawrect %s: %s", mesh.name.c_str(), buf);
             }
         }
-        r.draw(*g, bones, m, {1});
+        r.draw(*g, bones, m, bctx);
         if (mat->nextPass.empty() || !mat->dir) break;
         const scene::Mat* next = mat->dir->resolve<scene::Mat>(mat->nextPass);
         mat = next != mat ? next : nullptr;

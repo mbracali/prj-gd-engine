@@ -720,7 +720,7 @@ const scene::Tex* UiView::textureFile(const std::string& rel) {
 void UiView::load(const std::string& path) {
     milo_ = &lib_.load(path);
     pose_.clear();
-    hasPanelDirXfm_ = false;
+    hasPanelDirXfm_ = false, loadedDirXfm_ = false, placedInView_ = false;
     cloth_.reset(), clothChecked_ = false, clothLastMs_ = -1;
     // C17: every panel's directory keeps RndDir rev 10's transform, not only
     // a RenderDir's: options_audio.milo's root "main" stands at x 65, its
@@ -732,22 +732,23 @@ void UiView::load(const std::string& path) {
         if (const scene::Directory& root = milo_->root(); root.self) {
             scene::Xfm dx;
             // C4: a panel drawn through the default UI camera (no Cam of its
-            // own) stands where its objects' local transforms put it: main.milo
-            // (root "main" z 7.52, all.grp parent "main" local 0) has its rows
-            // at y 484 / 511 / 537 / 562 / 590 / 613 in the reference
-            // (07_main_menu), ours 7 px higher with the directory's transform
-            // (477 / 504 / 530 / 554 / 582 / 606) and on them without it
-            // [C data; I: the rule, from this one screen; a panel with its own
-            // camera keeps it, the camera hanging from the directory too].
-            // GD09_CAMLESSDIRXFM_LEGACY=1: every panel keeps it.
+            // own) dropped its directory transform. C12 (r7 1.3): that only
+            // held for main.milo because it is PLACED in a background view
+            // (place_in_view copies the view's world over the dir's local, so
+            // the dir's own saved transform is replaced). Every panel keeps
+            // its transform here; UiManager::drawPanels drops it while the
+            // panel is drawn placed (setPlacedInView). main_popup z 137 then
+            // stands 207 px higher, the sign-in dialog (z 22.56) 34 px [C].
+            // GD09_CAMLESSDIRXFM_LEGACY=1: C4's camera-less rule.
             const auto* own = root.self->as<scene::DirObj>();
             const scene::Object* pc = own && own->hasPanel && !own->panel.cam.empty() ? milo_->find(own->panel.cam) : nullptr;
             const bool camless = !(pc && pc->as<scene::Cam>());
             static const bool camlessLegacy = SDL_getenv("GD09_CAMLESSDIRXFM_LEGACY") != nullptr;
-            if (camless && !camlessLegacy && root.cls == "PanelDir") {
+            static const bool c4 = camlessLegacy || SDL_getenv("GD09_PLACEDDIRXFM_LEGACY") != nullptr;
+            if (c4 && camless && root.cls == "PanelDir") {
                 // nothing: the default camera, the objects' locals
             } else if (renderDirXfm(root.self->record, dx)) {
-                pose_.setDirXfm(&root, dx), panelDirXfm_ = dx, hasPanelDirXfm_ = true;
+                pose_.setDirXfm(&root, dx), panelDirXfm_ = dx, hasPanelDirXfm_ = true, loadedDirXfm_ = true;
             }
         }
     // The character select's door stands closed until a character swings it
@@ -762,6 +763,23 @@ void UiView::load(const std::string& path) {
     particles_.clear();
     // The panel has entered: its ui_enter triggers' animations at their end.
     for (const Trigger& t : triggers("ui_enter")) pose_.setFrame(t.anim, t.endFrame);
+}
+
+// C12 (r7 1.1): background.dta's place_in_view replaces a placed panel's
+// directory transform with the view's world (drawn through the backdrop's
+// camera seen from the view), so its own saved transform is left out while
+// it is placed and comes back when it is not.
+void UiView::setPlacedInView(bool on) {
+    if (on == placedInView_ || !milo_ || !loadedDirXfm_) {
+        placedInView_ = on;
+        return;
+    }
+    placedInView_ = on;
+    if (on) {
+        pose_.clearDirXfm(&milo_->root()), hasPanelDirXfm_ = false;
+    } else {
+        pose_.setDirXfm(&milo_->root(), panelDirXfm_), hasPanelDirXfm_ = true;
+    }
 }
 
 std::vector<UiView::Trigger> UiView::triggers(const std::string& event) const {
@@ -1068,6 +1086,17 @@ void UiView::applyPropAnim(const scene::Object& anim, float frame, int depth) {
                 break;
             }
         }
+        // C12 (r7 2.2): a PropAnim keying a CamShot's frame (the loading tip
+        // screens' PropAnim.anim drives CamShot.shot 0 -> 60 -> 0 under a
+        // UITrigger at scale 0.01): the shot at that frame frames the panel
+        // [C data]. GD09_PROPSHOT_LEGACY=1: ignored.
+        static const bool propShotLegacy = SDL_getenv("GD09_PROPSHOT_LEGACY") != nullptr;
+        if (!propShotLegacy && k.type == 0 && k.prop == "frame" && obj->as<scene::CamShot>()) {
+            const std::string sn = obj->name;
+            frames_[sn] = v[0];
+            animatedShot_ = sn;
+            continue;
+        }
         if (k.type == 5 && k.prop == "position" && transOf(obj)) {
             scene::Xfm x = pose_.local(obj);
             x.pos = {v[0], v[1], v[2]};
@@ -1081,6 +1110,12 @@ void UiView::applyPropAnim(const scene::Object& anim, float frame, int depth) {
             // player is ready) [C data]. Per object: a slot copy's label is its
             // own. GD09_LABELALPHA_LEGACY=1: not applied (the banners always show).
             propAlpha_[obj] = std::clamp(v[0], 0.0f, 1.0f);
+        } else if (const auto* envo = obj->as<scene::Environ>(); envo && k.type == 1 && k.prop == "ambient_color" && !SDL_getenv("GD09_PROPENV_LEGACY")) {
+            // C12 (r7 2.2): the loading tip screens' color.anim keys
+            // Environ.env ambient_color (teal -> green -> teal), the sky's
+            // group environ [C data]. GD09_PROPENV_LEGACY=1: ignored.
+            ScenePose::EnvState& es = pose_.envState(envo);
+            es.hasAmbient = true, es.ambient = {v[0], v[1], v[2], 1.0f};
         } else if (const auto* mat = obj->as<scene::Mat>()) {
             ScenePose::MatState& st = pose_.matState(mat);
             if (k.type == 0 && k.prop == "alpha") st.hasAlpha = true, st.alpha = std::clamp(v[0], 0.0f, 1.0f);
@@ -2020,6 +2055,179 @@ void UiView::drawObject(MaterialRenderer& r, const scene::Object& o, int depth) 
     if (o.as<scene::UIPicture>() || o.as<scene::CheckBox>() || o.as<scene::BandSlider>()) return drawStyleMeshes(r, o);
     if (o.as<scene::PlayerDiffIcon>()) return drawPlayerDiff(r, o);
     if (o.as<scene::StarDisplay>()) return drawStarDisplay(r, o);
+    if (o.as<scene::InstrumentDifficultyDisplay>()) return drawIdd(r, o);
+}
+
+// C12 (r7 3.2-3.4): The Beatles' InstrumentDifficultyDisplay. Its type
+// (ui_objects.dta default: resource/instrument_difficulty_display.milo,
+// difficulty_anim difficulty.anim, vocal_part.mesh with vocal_part1..3.mat,
+// instrument.lbl, no_part.lbl, anim_speed 3) [C data]. After a property
+// change the target frame is has_part ? difficulty + 1 : 0 and the step
+// |current - target|; each draw moves the frame toward the target by
+// seconds x anim_speed x step (so 1/3 s, linear), plays difficulty.anim
+// there (diff_meter.mat alpha 0 at frames 0-1; difficulty.mesh x by tier;
+// red at frame 7), and draws the resource whole under the component, the
+// vocal part mesh (num_vocal_parts > 0, vocal_part<N>.mat), no_part.lbl
+// (no part) and instrument.lbl (show_instrument) as its copies [C].
+// GD09_IDD_LEGACY=1: not drawn.
+UiView::IddState& UiView::iddState(const scene::Object& c) {
+    IddState& st = idd_[c.name];
+    if (!st.init) {
+        st.init = true;
+        if (const auto* d = c.as<scene::InstrumentDifficultyDisplay>()) {
+            st.inst = d->instrumentType, st.difficulty = d->difficulty, st.vocalParts = d->numVocalParts;
+            st.hasPart = d->hasPart, st.showInstrument = d->showInstrument;
+        }
+        st.target = st.cur = st.hasPart ? float(st.difficulty + 1) : 0.0f;
+    }
+    return st;
+}
+
+void UiView::setIdd(const scene::Object& c, const std::string& prop, int value, const std::string& text) {
+    IddState& st = iddState(c);
+    if (prop == "difficulty") st.difficulty = value;
+    else if (prop == "has_part") st.hasPart = value != 0;
+    else if (prop == "num_vocal_parts") st.vocalParts = value;
+    else if (prop == "show_instrument") st.showInstrument = value != 0;
+    else if (prop == "instrument_type") st.inst = text;
+    st.target = st.hasPart ? float(st.difficulty + 1) : 0.0f;
+    st.step = std::fabs(st.cur - st.target);
+}
+
+void UiView::drawIdd(MaterialRenderer& r, const scene::Object& c) {
+    static const bool legacy = SDL_getenv("GD09_IDD_LEGACY") != nullptr;
+    if (legacy) return;
+    const scene::UiStyle style = styles_.style(c.cls, c.header.type);
+    scene::Milo* res = resource(style.resourceFile.empty() ? style.classResourceFile : style.resourceFile);
+    if (!res) return;
+    const auto text = [&](const char* key, const char* def) {
+        if (style.node)
+            if (const ::DataNode* n = style.node->find(key); n && n->children.size() > 1 && n->children[1].isText()) return n->children[1].s;
+        return std::string(def);
+    };
+    float speed = 3;
+    if (style.node)
+        if (const ::DataNode* n = style.node->find("anim_speed"); n && n->children.size() > 1) speed = n->floatAt(1);
+    IddState& st = iddState(c);
+    const uint64_t now = SDL_GetTicksNS();
+    const float dt = st.lastNs ? std::min(0.1f, float(double(now - st.lastNs) / 1e9)) : 0.0f;
+    st.lastNs = now;
+    if (st.cur != st.target) {
+        const float mv = dt * speed * st.step;
+        st.cur = st.cur < st.target ? std::min(st.target, st.cur + mv) : std::max(st.target, st.cur - mv);
+    }
+    if (const scene::Object* anim = res->find(text("difficulty_anim", "difficulty.anim"))) applyPropAnim(*anim, st.cur, 0);
+    const scene::Xfm cw = componentWorld(c);
+    ScenePose rp;
+    const scene::Object* vmesh = res->find(text("vocal_part_mesh", "vocal_part.mesh"));
+    const auto* ilbl = res->find<scene::BandLabel>(text("instrument_label", "instrument.lbl"));
+    const auto* nlbl = res->find<scene::BandLabel>(text("no_part_label", "no_part.lbl"));
+    // The resource whole, its originals of the copies hidden.
+    for (const scene::Object* o : {vmesh, static_cast<const scene::Object*>(ilbl), static_cast<const scene::Object*>(nlbl)})
+        if (o) pose_.setShowing(o, false);
+    {
+        std::set<std::string> held;
+        addDrawChildren(res->root(), held);
+        std::vector<const scene::Object*> roots;
+        for (const auto& o : res->root().objects)
+            if (!held.count(o->name) && drawOf(o.get()) && o.get() != vmesh && o.get() != ilbl && o.get() != nlbl) roots.push_back(o.get());
+        gfx::sortDraws(roots);
+        std::vector<const scene::Object*> flat;
+        std::function<void(const scene::Object*, int)> walk = [&](const scene::Object* o, int depth) {
+            if (depth > 6 || !pose_.showing(o)) return;
+            if (const auto* g = o->as<scene::Group>()) {
+                for (const std::string& m : g->objects)
+                    if (const scene::Object* x = res->find(m)) walk(x, depth + 1);
+                return;
+            }
+            if (o->as<scene::Mesh>() && o != vmesh) flat.push_back(o);
+        };
+        for (const scene::Object* o : roots) walk(o, 0);
+        // The resource's own parent chain, with the anim's locals.
+        auto resWorld = [&](const scene::Object* o) {
+            scene::Xfm x = pose_.local(o);
+            for (int d = 0; d < 8; ++d) {
+                const scene::Trans* t = transOf(o);
+                const scene::Object* p = t && !t->parent.empty() ? res->find(t->parent) : nullptr;
+                if (!p || p == o || !transOf(p)) break;
+                x = scene::compose(x, pose_.local(p)), o = p;
+            }
+            return scene::compose(x, cw);
+        };
+        static const bool iddLog = SDL_getenv("GD09_UILOG") != nullptr;
+        static std::set<const scene::Object*> logged;
+        for (const scene::Object* o : flat) {
+            const auto* m = o->as<scene::Mesh>();
+            if (iddLog && logged.insert(o).second) {
+                std::string b;
+                for (const auto& bn : m->bones) b += " " + bn.name;
+                const scene::Xfm w = resWorld(o);
+                int bad = 0;
+                for (const auto& v : m->verts)
+                    for (int k = 0; k < 4; ++k) bad += v.color[k] > 0 && v.bones[k] != k ? 1 : 0;
+                SDL_Log("ui: idd %s mesh %s bones%s (%d weights off order) at %.2f %.2f %.2f; instrument.lbl align %x fit %u w %.1f", c.name.c_str(), m->name.c_str(), b.c_str(), bad, double(w.pos[0]), double(w.pos[1]), double(w.pos[2]), ilbl ? ilbl->band.alignment : 0u, ilbl ? ilbl->band.fitText : 0u, ilbl ? double(ilbl->band.width) : 0.0); if (ilbl && logged.insert(ilbl).second) { const scene::Xfm lw = rp.world(ilbl); SDL_Log("ui: idd instrument.lbl local %.2f %.2f %.2f parent %s", double(lw.pos[0]), double(lw.pos[1]), double(lw.pos[2]), transOf(ilbl) ? transOf(ilbl)->parent.c_str() : "-"); }
+            }
+            // diff_meter.mesh is skinned to diff_meter_b2.mesh (its left
+            // end) and difficulty.mesh (its right end, moved by the anim):
+            // the fill stretches to the tier [C data: its bones].
+            static const bool skinLegacy = SDL_getenv("GD09_IDDSKIN_LEGACY") != nullptr;
+            if (!m->bones.empty() && !skinLegacy && cache_.mesh(m)) {
+                // Skinned on the CPU in world space (any bone order).
+                std::vector<scene::Xfm> xf(m->bones.size());
+                for (size_t bi = 0; bi < m->bones.size(); ++bi) {
+                    const scene::Object* bo = res->find(m->bones[bi].name);
+                    xf[bi] = scene::compose(m->bones[bi].offset, bo ? resWorld(bo) : resWorld(o));
+                }
+                std::vector<float> out = packVertices(*m);
+                const size_t n = std::min(m->verts.size(), out.size() / 16);
+                for (size_t vi = 0; vi < n; ++vi) {
+                    const scene::MeshVertex& v = m->verts[vi];
+                    float w[4] = {v.color[0], v.color[1], v.color[2], v.color[3]};
+                    for (int k = 0; k < 4; ++k)
+                        if (v.bones[k] >= xf.size()) w[k] = 0;
+                    float sum = w[0] + w[1] + w[2] + w[3];
+                    float p[3] = {0, 0, 0};
+                    for (int k = 0; k < 4; ++k) {
+                        if (w[k] <= 0) continue;
+                        const scene::Xfm& x = xf[v.bones[k]];
+                        for (int cc = 0; cc < 3; ++cc)
+                            p[cc] += w[k] / sum * (v.pos[0] * x.rot[size_t(cc)] + v.pos[1] * x.rot[size_t(3 + cc)] + v.pos[2] * x.rot[size_t(6 + cc)] + x.pos[size_t(cc)]);
+                    }
+                    float* q = &out[vi * 16];
+                    if (sum > 1e-6f) q[0] = p[0], q[1] = p[1], q[2] = p[2];
+                    q[6] = q[7] = q[8] = q[9] = 1;
+                }
+                std::vector<uint16_t> idx;
+                idx.reserve(m->faces.size() * 3);
+                for (const auto& f : m->faces) idx.insert(idx.end(), {f[0], f[1], f[2]});
+                auto& dm = iddMeshes_[c.name + "/" + m->name];
+                if (!dm) dm = std::make_unique<DynamicMesh>(cache_.device());
+                GpuMesh g = dm->upload(out, idx);
+                g.skinned = false;
+                drawMesh(r, cache_, *m, Mat4::identity(), &pose_, findMat(*m, m->mat), nullptr, &g);
+                ++meshesDrawn_;
+            } else {
+                drawMeshAt(r, *m, nullptr, resWorld(o));
+            }
+        }
+    }
+    static const bool iddLog2 = SDL_getenv("GD09_UILOG") != nullptr;
+    if (iddLog2 && (st.lastLogged != st.target || st.lastVp != st.vocalParts)) {
+        st.lastLogged = st.target, st.lastVp = st.vocalParts;
+        SDL_Log("ui: idd %s inst %s difficulty %d has_part %d vocal_parts %d -> frame %.0f", c.name.c_str(), st.inst.c_str(), st.difficulty, int(st.hasPart), st.vocalParts, double(st.target));
+    }
+    if (vmesh && st.vocalParts > 0)
+        if (const auto* m = vmesh->as<scene::Mesh>()) {
+            const std::string mat = text(("vocal_part" + std::to_string(std::clamp(st.vocalParts, 1, 3)) + "_mat").c_str(), "");
+            drawMeshAt(r, *m, mat.empty() ? nullptr : res->find<scene::Mat>(mat), scene::compose(SDL_getenv("GD09_IDDCOPYXFM_LEGACY") ? rp.world(vmesh) : rp.local(vmesh), cw));
+        }
+    if (nlbl && !st.hasPart) drawVenueLabel(r, *nlbl, nlbl->localize ? locale_.text(nlbl->textToken) : nlbl->text, scene::compose(SDL_getenv("GD09_IDDCOPYXFM_LEGACY") ? rp.world(nlbl) : rp.local(nlbl), cw), false);
+    // [I] The copies take their own local under the component (the
+    // resource's Group.grp left out: "each copy gets the component's world
+    // transform"). GD09_IDDCOPYXFM_LEGACY=1: the resource's parent chain.
+    static const bool copyLegacy = SDL_getenv("GD09_IDDCOPYXFM_LEGACY") != nullptr;
+    auto copyWorld = [&](const scene::Object* o) { return copyLegacy ? scene::compose(rp.world(o), cw) : scene::compose(rp.local(o), cw); };
+    if (ilbl && st.showInstrument && !st.inst.empty()) drawVenueLabel(r, *ilbl, st.inst, copyWorld(ilbl), false);
 }
 
 // C10: The Beatles' StarDisplay: its type's resource (ui_objects.dta
@@ -2723,7 +2931,7 @@ void UiView::drawLabel(MaterialRenderer& r, const scene::UILabel& l, const scene
                 if (colorLog) {
                     static std::set<std::string> seen;
                     if (seen.insert(l.name + std::to_string(int(st))).second)
-                        SDL_Log("label %s state %d colour %s %s font %s", l.name.c_str(), int(st), cname.c_str(), uc ? "found" : "missing", drawFont ? drawFont->name.c_str() : "-");
+                        SDL_Log("label %s state %d colour %s %s (%.2f %.2f %.2f; own '%s', dir colours %s/%s/%s/%s) font %s", l.name.c_str(), int(st), cname.c_str(), uc ? "found" : "missing", double(stateColor[0]), double(stateColor[1]), double(stateColor[2]), l.colorName.c_str(), ld->labelColors[0].c_str(), ld->labelColors[1].c_str(), ld->labelColors[2].c_str(), ld->labelColors[3].c_str(), drawFont ? drawFont->name.c_str() : "-");
                 }
             }
         }

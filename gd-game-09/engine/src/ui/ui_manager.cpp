@@ -1215,6 +1215,10 @@ bool UiManager::holdingLoadScreen() const {
                                         "saving_screen", "normal_save_screen", "normal_load_screen", "startup_load_screen",
                                         "startup_create_save_screen", "startup_load_finder_screen"};
     if (!current_) return false;
+    // C12 development aid: GD09_LOADHOLD_MS=<ms> keeps real_loading_screen
+    // (the tip / venue art) up that long, for captures of its animation.
+    if (static const int holdMs = SDL_getenv("GD09_LOADHOLD_MS") ? std::atoi(SDL_getenv("GD09_LOADHOLD_MS")) : 0; holdMs > 0 && current_->name() == "real_loading_screen")
+        return uiMs_ - currentSinceMs_ < holdMs;
     for (const char* n : kHold)
         if (current_->name() == n) return uiMs_ - currentSinceMs_ < kLoadScreenHoldMs;
     return false;
@@ -2176,6 +2180,16 @@ void UiManager::drawView(gfx::UiView& v) {
             } scene(v);
             v.setCameraOverride(CameraDirector::evaluate(scene, *cs, v.frame(v.animatedShot())));
             shotCam = true;
+            // C12: GD09_UILOG logs the followed shot's camera about every second.
+            if (static const bool shotLog = SDL_getenv("GD09_UILOG") != nullptr; shotLog) {
+                static uint64_t lastLog = 0;
+                const uint64_t now = SDL_GetTicks();
+                if (now - lastLog >= 1000) {
+                    lastLog = now;
+                    const gfx::Vec3 p = v.camera().position();
+                    SDL_Log("ui: shot %s frame %.2f camera %.1f %.1f %.1f", v.animatedShot().c_str(), double(v.frame(v.animatedShot())), double(p.x), double(p.y), double(p.z));
+                }
+            }
             static std::unordered_set<std::string> logged;
             if (SDL_getenv("GD09_UILOG") && logged.insert(v.animatedShot()).second) SDL_Log("ui: panel camera follows %s", v.animatedShot().c_str());
         }
@@ -2359,7 +2373,12 @@ void UiManager::drawPanels(ScreenObj* s, bool outgoing) {
         static const int hitchMs = SDL_getenv("GD09_HITCHLOG") ? std::atoi(SDL_getenv("GD09_HITCHLOG")) : 0;
         const uint64_t t0 = hitchMs > 0 ? SDL_GetTicksNS() : 0;
         const bool isPlaced = placed(p);
+        // C12 (r7 1.3): a panel placed in the view (not the backdrop itself)
+        // has its directory transform replaced by the view's world.
+        const bool inView = isPlaced && p != bgPanel && placeOthers;
+        if (inView) p->view->setPlacedInView(true);
         p->draw();
+        if (inView) p->view->setPlacedInView(false);
         if (isPlaced) p->view->clearCameraOverride();
         if (hitchMs > 0 && SDL_GetTicksNS() - t0 > uint64_t(hitchMs) * 250'000ull)
             SDL_Log("hitch: panel %s draw %.1f ms", p->name().c_str(), double(SDL_GetTicksNS() - t0) / 1e6);

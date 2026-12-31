@@ -370,6 +370,18 @@ void readStarDisplay(Rd& r, StarDisplay& o) {
     component(r, o);
 }
 
+// C12: InstrumentDifficultyDisplay rev 0..3 (see ui_objects.h).
+void readInstrumentDifficultyDisplay(Rd& r, InstrumentDifficultyDisplay& o) {
+    checkVersion(o.version, "InstrumentDifficultyDisplay", 0, 3);
+    o.instrumentType = r.str();
+    o.difficulty = int(r.u32());
+    o.hasPart = r.b();
+    if (o.version >= 1) o.colorOverride = r.str();
+    if (o.version >= 2) o.numVocalParts = int(r.u32());
+    if (o.version >= 3) o.showInstrument = r.b();
+    component(r, o);
+}
+
 // C31: PlayerDiffIcon rev 0, two u32s (3 and 2 on the disc: Q the
 // saved num_players / diff), then UIComponent [C data: tour_profile.milo's
 // rating.pdiff].
@@ -487,6 +499,7 @@ const std::map<std::string, UiDecoder>& uiDecoders() {
         {"UIPicture", dec<UIPicture>(readPlain<UIPicture>)},
         {"PlayerDiffIcon", dec<PlayerDiffIcon>(readPlayerDiffIcon)},
         {"StarDisplay", dec<StarDisplay>(readStarDisplay)},
+        {"InstrumentDifficultyDisplay", dec<InstrumentDifficultyDisplay>(readInstrumentDifficultyDisplay)},
         {"UIProxy", dec<UIProxy>(readUIProxy)},
         {"UIButton", dec<BandButton>(readUIButton)},
         {"BandList", dec<UIList>(readUIList)},

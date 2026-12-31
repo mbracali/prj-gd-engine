@@ -161,6 +161,18 @@ public:
     bool forceFraction = false;
 };
 
+// C12 (r7 3.1): The Beatles' InstrumentDifficultyDisplay rev 3 (the song
+// lists' band / guitar / bass / drum / vocals.idd): symbol instrument_type,
+// i32 difficulty, u8 has_part, (rev 1) object name
+// instrument_color_override, (rev 2) i32 num_vocal_parts, (rev 3) u8
+// show_instrument, then UIComponent [C].
+class InstrumentDifficultyDisplay : public UIComponent {
+public:
+    std::string instrumentType, colorOverride;
+    int difficulty = 0, numVocalParts = 0;
+    bool hasPart = false, showInstrument = true;
+};
+
 // UIPicture v0 (PreLoad @ 0x8237E6F0, PostLoad @ 0x8237E740): UIComponent;
 // mesh and tex_file come from the type.
 class UIPicture : public UIComponent {};

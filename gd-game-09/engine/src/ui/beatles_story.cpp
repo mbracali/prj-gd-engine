@@ -89,39 +89,98 @@ StoryState& state() {
     return s;
 }
 
-// SELECT A STORY's slots: the signed-in player's three (A), B), C)).
+// SELECT A STORY's rows (r7 5.1 [C]): BandSelectPanel's band provider
+// entries {kind, user, save, slot}: one spacer (kind 5); per connected
+// local user a block: a signed-in profile gives ONE spacer then a row per
+// save slot (kind 0 a save, 1 an empty slot); a user not connected gives
+// spacer, spacer, kind 3 (story_saveselect_notconnected), spacer; then two
+// more spacers when the session is not local_network. The engine has one
+// local profile (user 0, three slots) and three users not connected.
+// C12: GD09_STORYROWS_LEGACY=1: the three slot rows alone (C10).
 class StoryBandProvider : public ListProvider {
 public:
     explicit StoryBandProvider(UiManager& ui) : ListProvider("story_band_provider", "StoryBandProvider"), ui_(ui) {}
-    int numData() override { return 3; }
-    std::string symbol(int i) override { return "slot" + std::to_string(i); }
+    struct Entry {
+        int kind = 5, user = 0, slot = -1;
+    };
+    static bool legacy() {
+        static const bool l = SDL_getenv("GD09_STORYROWS_LEGACY") != nullptr;
+        return l;
+    }
+    std::vector<Entry> entries() const {
+        std::vector<Entry> e;
+        if (legacy()) {
+            for (int i = 0; i < 3; ++i) e.push_back({state().slots[i].used ? 0 : 1, 0, i});
+            return e;
+        }
+        e.push_back({5, -1, -1});
+        e.push_back({5, 0, -1});
+        for (int i = 0; i < 3; ++i) e.push_back({state().slots[i].used ? 0 : 1, 0, i});
+        for (int u = 1; u < 4; ++u) {
+            e.push_back({5, u, -1});
+            e.push_back({5, u, -1});
+            e.push_back({3, u, -1});
+            e.push_back({5, u, -1});
+        }
+        e.push_back({5, -1, -1});
+        e.push_back({5, -1, -1});
+        return e;
+    }
+    int slotAt(int pos) const {
+        const auto e = entries();
+        return pos >= 0 && pos < int(e.size()) && (e[size_t(pos)].kind == 0 || e[size_t(pos)].kind == 1) ? e[size_t(pos)].slot : -1;
+    }
+    int numData() override { return int(entries().size()); }
+    std::string symbol(int i) override { return "row" + std::to_string(i); }
+    bool active(int i) override { return slotAt(i) >= 0; }
+    // get_default_pos: the current story save's row, else the newest save's
+    // (one save time here: the first used), else the first save row; then,
+    // with no save, the first slot row [I: the reference highlights A)].
+    int defaultPos() const {
+        const auto e = entries();
+        int firstSave = -1, firstSlot = -1;
+        for (size_t i = 0; i < e.size(); ++i) {
+            if (e[i].kind == 0) {
+                if (e[i].slot == state().current) return int(i);
+                if (firstSave < 0) firstSave = int(i);
+            }
+            if ((e[i].kind == 0 || e[i].kind == 1) && firstSlot < 0) firstSlot = int(i);
+        }
+        return firstSave >= 0 ? firstSave : firstSlot >= 0 ? firstSlot : 0;
+    }
     void rows(std::vector<gfx::UiView::ListRow>& out, int sel, int& selRow) override {
         out.clear();
-        for (int i = 0; i < 3; ++i) {
+        const auto e = entries();
+        for (const Entry& en : e) {
             gfx::UiView::ListRow r;
-            r.texts["slot_number.lbl"] = ui_.localize("story_saveselect_slot" + std::to_string(i + 1));
-            if (state().slots[i].used) {
-                r.texts["chapternum.lbl"] = ui_.localize("story_chapter") + " 1";
+            if (en.kind == 0 || en.kind == 1) {
+                r.texts["slot_number.lbl"] = ui_.localize("story_saveselect_slot" + std::to_string(en.slot + 1));
+                if (en.kind == 0) r.texts["chapternum.lbl"] = ui_.localize("story_chapter") + " 1";
+                else r.texts["empty.lbl"] = ui_.localize("story_saveselect_empty");
+            } else if (en.kind == 2 || en.kind == 3 || en.kind == 4) {
+                r.texts["information.lbl"] = ui_.localize(en.kind == 2 ? "story_saveselect_notsignedin" : en.kind == 3 ? "story_saveselect_notconnected" : "story_saveselect_guest");
+                r.disabled = true;
             } else {
-                r.texts["empty.lbl"] = ui_.localize("story_saveselect_empty");
+                r.disabled = true;
             }
             out.push_back(std::move(r));
         }
-        selRow = std::clamp(sel, 0, 2);
+        selRow = std::clamp(sel < 0 || slotAt(sel) < 0 ? defaultPos() : sel, 0, std::max(0, int(e.size()) - 1));
     }
     bool handleNative(Interp& in, const std::string& msg, std::vector<Value>& args, Value& r) override {
         r = Value::integer(0);
         const int pos = args.empty() ? 0 : in.evalValue(args.back()).integerValue();
+        const int slot = slotAt(pos);
         if (msg == "num_data") return r = Value::integer(numData()), true;
-        if (msg == "get_default_pos") return true;
-        if (msg == "is_pos_save") return r = Value::integer(pos >= 0 && pos < 3 && state().slots[pos].used ? 1 : 0), true;
-        if (msg == "is_pos_create_save") return r = Value::integer(pos >= 0 && pos < 3 && !state().slots[pos].used ? 1 : 0), true;
+        if (msg == "get_default_pos") return r = Value::integer(legacy() ? 0 : defaultPos()), true;
+        if (msg == "is_pos_save") return r = Value::integer(slot >= 0 && state().slots[slot].used ? 1 : 0), true;
+        if (msg == "is_pos_create_save") return r = Value::integer(slot >= 0 && !state().slots[slot].used ? 1 : 0), true;
         if (msg == "is_band_local" || msg == "are_all_connected_users_signed_in" || msg == "does_user_own_slot" || msg == "does_user_own_save")
             return r = Value::integer(1), true;
         if (msg == "is_pos_join_online") return true;
         if (msg == "get_pos_user") return r = in.send("game", "get_player_config", {Value::integer(0)}, false), true;
-        if (msg == "get_pos_slot") return r = Value::integer(pos), true;
-        if (msg == "get_progress") return r = Value::integer(pos), true;
+        if (msg == "get_pos_slot") return r = Value::integer(std::max(slot, 0)), true;
+        if (msg == "get_progress") return r = Value::integer(std::max(slot, 0)), true;
         return false;
     }
 
@@ -145,7 +204,15 @@ public:
                 n = ui_.interp().send(cfg, "get", {Value::symbol("player_name")}, false).str();
             if (n.empty() || n == "0") n = "Player " + std::to_string(i + 1);
             r.texts["gamertag.lbl"] = n;
-            if (i > 0) r.texts["description.lbl"] = ui_.localize("story_saveselect_notconnected"), r.disabled = true;
+            // C12 (r7 5.1): padnum (the pad number + 1: icons_story's ring
+            // glyph) and the gamertag; "not connected" is the band list's
+            // information row. GD09_STORYROWS_LEGACY=1: C10's description.
+            if (StoryBandProvider::legacy()) {
+                if (i > 0) r.texts["description.lbl"] = ui_.localize("story_saveselect_notconnected"), r.disabled = true;
+            } else {
+                r.texts["padnum.lbl"] = std::to_string(i + 1);
+                if (i > 0) r.disabled = true;
+            }
             out.push_back(std::move(r));
         }
         selRow = 0;
@@ -269,7 +336,22 @@ public:
             out.push_back(std::move(r));
         }
         selRow = std::clamp(sel, 0, std::max(0, int(out.size()) - 1));
+        // C12 (r7 3.5): the provider's per-row hook sends set_song <row
+        // song> to the details' band / bass / drums / guitar /
+        // vocals_difficulty.idd. GD09_IDD_LEGACY=1: not sent.
+        static const bool iddLegacy = SDL_getenv("GD09_IDD_LEGACY") != nullptr;
+        const std::vector<std::string> v = songs();
+        if (!iddLegacy && !v.empty()) {
+            const std::string song = v[size_t(selRow)];
+            if (song != lastIddSong_)
+                if (PanelObj* p = ui_.panel("story_chapter_songselect_panel")) {
+                    lastIddSong_ = song;
+                    for (const char* n : {"band_difficulty.idd", "bass_difficulty.idd", "drums_difficulty.idd", "guitar_difficulty.idd", "vocals_difficulty.idd"})
+                        if (ComponentObj* c = p->component(n); c && c->object) ui_.interp().send(c, "set_song", {Value::symbol(song)}, false);
+                }
+        }
     }
+    std::string lastIddSong_;
     bool handleNative(Interp&, const std::string& msg, std::vector<Value>& args, Value& r) override {
         r = Value::integer(0);
         if (msg == "num_data") return r = Value::integer(numData()), true;

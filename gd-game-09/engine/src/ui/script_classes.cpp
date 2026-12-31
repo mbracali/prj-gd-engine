@@ -344,6 +344,58 @@ bool ComponentObj::handleNative(Interp& in, const std::string& msg, std::vector<
         panel->view->setStarValues(name(), in.evalValue(args[0]).integerValue(), in.evalValue(args[1]).integerValue());
         return r = Value::integer(0), true;
     }
+    // C12 (r7 3.2/3.3): an InstrumentDifficultyDisplay's set <prop> <v>,
+    // its type's set_song <song> and set_setlist (ui_objects.dta) run here
+    // with song_mgr's answers (gfx::UiView::drawIdd). GD09_IDD_LEGACY=1: unhandled.
+    if (object && object->cls == "InstrumentDifficultyDisplay" && panel->view && !SDL_getenv("GD09_IDD_LEGACY")) {
+        const auto* d = object->as<scene::InstrumentDifficultyDisplay>();
+        auto inst = [&]() {
+            std::string t = d ? d->instrumentType : std::string();
+            if (auto it = iddInst_.find(key.empty() ? name() : key); it != iddInst_.end()) t = it->second;
+            return t;
+        };
+        auto setOne = [&](const std::string& prop, const Value& v) {
+            if (prop == "instrument_type") iddInst_[key.empty() ? name() : key] = v.str(), panel->view->setIdd(*object, prop, 0, v.str());
+            else panel->view->setIdd(*object, prop, v.isNumber() ? v.integerValue() : (v.truthy() ? 1 : 0));
+        };
+        if (msg == "set" && args.size() >= 2) {
+            const std::string prop = args[0].str();
+            if (prop == "difficulty" || prop == "has_part" || prop == "num_vocal_parts" || prop == "show_instrument" || prop == "instrument_type") {
+                setOne(prop, in.evalValue(args[1]));
+                return r = Value::integer(0), true;
+            }
+        }
+        if (msg == "set_song" && !args.empty()) {
+            const Value song = in.evalValue(args[0]);
+            const std::string it = inst();
+            setOne("difficulty", in.send("song_mgr", "rank_tier_for_song", {song, Value::symbol(it)}, false));
+            setOne("has_part", in.send("song_mgr", "part_plays_in_song", {song, Value::symbol(it)}, false));
+            setOne("num_vocal_parts", it == "vocals" ? in.send("song_mgr", "num_vocal_parts", {song}, false) : Value::integer(0));
+            return r = Value::integer(0), true;
+        }
+        if (msg == "set_setlist") {
+            const std::string it = inst();
+            int hi = -1, vp = 0;
+            bool has = false;
+            const int n = in.send("meta_performer", "num_songs", {}, false).integerValue();
+            for (int i = 0; i < n; ++i) {
+                const Value song = in.send("meta_performer", "indexed_song", {Value::integer(i)}, false);
+                hi = std::max(hi, in.send("song_mgr", "rank_tier_for_song", {song, Value::symbol(it)}, false).integerValue());
+                if (in.send("song_mgr", "part_plays_in_song", {song, Value::symbol(it)}, false).truthy()) has = true;
+                if (it == "vocals") vp = std::max(vp, in.send("song_mgr", "num_vocal_parts", {song}, false).integerValue());
+            }
+            if (n <= 0) {
+                const Value song = Value::symbol(panel->ui.session().song);
+                hi = in.send("song_mgr", "rank_tier_for_song", {song, Value::symbol(it)}, false).integerValue();
+                has = in.send("song_mgr", "part_plays_in_song", {song, Value::symbol(it)}, false).truthy();
+                if (it == "vocals") vp = in.send("song_mgr", "num_vocal_parts", {song}, false).integerValue();
+            }
+            setOne("difficulty", Value::integer(std::max(hi, 0)));
+            setOne("has_part", Value::integer(has ? 1 : 0));
+            setOne("num_vocal_parts", Value::integer(vp));
+            return r = Value::integer(0), true;
+        }
+    }
     // C31: a PlayerDiffIcon's set num_players / diff (gfx::UiView::drawPlayerDiff).
     if (msg == "set" && object && object->cls == "PlayerDiffIcon" && panel->view && args.size() >= 2) {
         panel->view->setPlayerDiff(name(), args[0].str(), args[1].isNumber() ? int(args[1].number()) : 0);

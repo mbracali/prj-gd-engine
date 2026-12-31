@@ -37,6 +37,7 @@ public:
     // A directory's own transform (a RenderDir's RndTransformable, read from
     // its record): the objects parented to the directory hang from it.
     void setDirXfm(const scene::Directory* d, const scene::Xfm& x) { dirXfm_[d] = x; }
+    void clearDirXfm(const scene::Directory* d) { dirXfm_.erase(d); }
     struct MatState {
         bool hasColor = false, hasAlpha = false, hasXfm = false;
         float rgb[3] = {1, 1, 1};
@@ -237,8 +238,11 @@ const scene::Mesh* meshGeometry(const scene::Mesh* m);
 // every material its next_pass chain names. `tint` multiplies the colour
 // and alpha (1 1 1 1: none). `geometry` replaces the mesh's cached
 // geometry (meshes built or animated per frame).
+// C12: `boneXfms` (boneCount of them, at most 4) replace the one world
+// matrix for a skinned mesh (a UI resource's bone-driven meter).
 void drawMesh(MaterialRenderer& r, SceneCache& cache, const scene::Mesh& mesh, const Mat4& world, const ScenePose* pose,
-              const scene::Mat* mat = nullptr, const float* tint = nullptr, const GpuMesh* geometry = nullptr);
+              const scene::Mat* mat = nullptr, const float* tint = nullptr, const GpuMesh* geometry = nullptr,
+              const Mat4* boneXfms = nullptr, int boneCount = 1);
 
 // A vertex buffer refilled every frame (built tails, animated vertices):
 // GH2's 64-byte vertex layout with tangents, 16-bit indices.

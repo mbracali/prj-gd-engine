@@ -5,6 +5,7 @@
 #include "data/dta.h"
 #include "data/game_data.h"
 
+#include <cstdlib>
 #include <algorithm>
 
 namespace {
@@ -109,6 +110,12 @@ std::vector<SongInfo> loadSongs(const GameData& data) {
         if (const DataNode* v = entry.find("decade")) s.decade = v->textAt(1);
         if (const DataNode* v = entry.find("vocal_gender")) s.vocalGender = v->textAt(1);
         if (const DataNode* v = entry.find("vocal_parts")) s.vocalParts = v->intAt(1);
+        // C12: The Beatles keeps vocal_parts inside the (song ...) block
+        // (songs.dtb twistandshout: (song ... (vocal_parts 3))) [C data]; the
+        // entry level had none, so every song read 1 singer.
+        // GD09_VOCALPARTS_LEGACY=1: the entry level only.
+        else if (const DataNode* sb = entry.find("song"); sb && !std::getenv("GD09_VOCALPARTS_LEGACY"))
+            if (const DataNode* v2 = sb->find("vocal_parts")) s.vocalParts = v2->intAt(1);
         if (const DataNode* v = entry.find("context")) s.context = v->intAt(1);
         if (const DataNode* r = entry.find("rank")) {
             for (size_t i = 1; i < r->children.size(); ++i) {

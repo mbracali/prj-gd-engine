@@ -1376,6 +1376,32 @@ void installRbNatives(UiManager& ui, Interp& in, std::vector<std::unique_ptr<Scr
         const int t = !a.empty() && a[0].isNumber() ? std::clamp(a[0].integerValue(), 0, 6) : 0;
         return Value::symbol(kTokens[t]);
     });
+    // C12 (r7 3.2): the InstrumentDifficultyDisplay type's set_song:
+    // song_mgr rank_tier_for_song <song> <inst> (the instrument's rank cut
+    // into the tiers, as rank_tier) and part_plays_in_song <song> <inst>
+    // (band always; else the song's tracks name the part) [C data: the
+    // messages; I: their answers from songs.dta]. GD09_IDD_LEGACY=1: absent.
+    if (!SDL_getenv("GD09_IDD_LEGACY")) {
+        songMgr->on("rank_tier_for_song", [&ui](std::vector<Value>& a) {
+            const int i = songInfoIndex(ui, strArg(a, 0));
+            std::string inst = strArg(a, 1);
+            if (inst == "drums") inst = "drum";
+            if (i < 0) return Value::integer(0);
+            const auto& rk = ui.host().songs()[size_t(i)].rank;
+            auto it = rk.find(inst);
+            if (it == rk.end()) return Value::integer(0);
+            return ui.interp().send("song_mgr", "rank_tier", {Value::integer(it->second), Value::symbol(inst)}, false);
+        });
+        songMgr->on("part_plays_in_song", [&ui](std::vector<Value>& a) {
+            std::string inst = strArg(a, 1);
+            if (inst == "drums") inst = "drum";
+            if (inst == "band") return Value::integer(1);
+            const std::vector<std::string> t = songInstruments(ui, strArg(a, 0));
+            if (std::find(t.begin(), t.end(), inst) != t.end()) return Value::integer(1);
+            const int i = songInfoIndex(ui, strArg(a, 0));
+            return Value::integer(i >= 0 && ui.host().songs()[size_t(i)].rank.count(inst) && ui.host().songs()[size_t(i)].rank.at(inst) > 0 ? 1 : 0);
+        });
+    }
     songMgr->on("check_version", yes);
     songMgr->quiet({"is_song_exported", "has_missing_parts"});
     installRb2SongSelect(ui, in, owned);

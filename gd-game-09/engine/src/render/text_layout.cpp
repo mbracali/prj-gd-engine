@@ -97,6 +97,8 @@ namespace {
 struct RunStyle {
     float size = 1, italics = 0;
     std::array<float, 4> color{1, 1, 1, 1};
+    // C12 (r7 5.2): <pre> and <nobreak> turn line breaking off while open.
+    bool pre = false, nobreak = false;
 };
 
 // A markup tag at text[p] ('<'), as 0x821CF108: <sup> / </sup> (size x 0.7
@@ -123,11 +125,17 @@ size_t parseTag(const std::string& text, size_t p, RunStyle& s, const TextStyle&
         // top 236, 655) [I]. GD09_SUP_LEGACY=1: 0.7.
         // Audit 3 rules 5 §4.3: config/band.dta text_superscript_scale 0.42
         // [C data]. GD09_SUP42_LEGACY=1: 0.4.
-        static const float kSup = SDL_getenv("GD09_SUP_LEGACY") ? 0.7f : SDL_getenv("GD09_SUP42_LEGACY") ? 0.4f : 0.42f;
+        // C12 (r7 5.2): The Beatles' markup parser scales <sup> by 0.7 [C];
+        // GD09_SUP07_LEGACY=1: rnd.dta's text_superscript_scale 0.42.
+        static const float kSup = SDL_getenv("GD09_SUP07_LEGACY") ? (SDL_getenv("GD09_SUP_LEGACY") ? 0.7f : SDL_getenv("GD09_SUP42_LEGACY") ? 0.4f : 0.42f) : 0.7f;
         s.size = open ? base.size * kSup : base.size;
         q += 3;
     } else if (starts("it")) {
         s.italics = open ? 0.1f : 0.0f;
+    } else if (starts("pre")) {
+        s.pre = open;
+    } else if (starts("nobreak")) {
+        s.nobreak = open;
     } else if (starts("color")) {
         q += 5;
         if (open) {
@@ -193,6 +201,20 @@ TextLayout layoutText(const FontMetrics* font, const std::string& input, const T
     }
     const float kerning = style.overrideKerning ? style.kerning : font->kerning();
     const float wrap = style.wrapWidth > 0 ? style.wrapWidth : 1e30f;
+    // C12 (r7 5.2): the original never shows its tags; the locale's 64
+    // `<it>` strings reach labels whose markup flag is off (SELECT A STORY's
+    // NOT CONNECTED). A text carrying one of the parser's tags is parsed.
+    // GD09_MARKUPTAGS_LEGACY=1: only with the label's markup flag.
+    bool markupOn = style.markup;
+    if (static const bool legacy = SDL_getenv("GD09_MARKUPTAGS_LEGACY") != nullptr; !legacy && !markupOn && s.find('<') != std::string::npos) {
+        std::string low = s;
+        for (char& ch : low) ch = char(std::tolower(static_cast<unsigned char>(ch)));
+        for (const char* t : {"<it>", "</it>", "<sup>", "</sup>", "<pre>", "</pre>", "<nobreak>", "</nobreak>", "<color ", "</color>"})
+            if (low.find(t) != std::string::npos) {
+                markupOn = true;
+                break;
+            }
+    }
     RunStyle base;
     base.size = style.size, base.italics = style.italics, base.color = style.color;
     RunStyle cur = base;
@@ -229,7 +251,7 @@ TextLayout layoutText(const FontMetrics* font, const std::string& input, const T
                 lineEnd = p;
                 ++p;
                 break;
-            } else if (c == '<' && style.markup) {
+            } else if (c == '<' && markupOn) {
                 p = parseTag(s, p, cur, style);
                 tagSinceBreak = true;
                 continue;
@@ -240,7 +262,7 @@ TextLayout layoutText(const FontMetrics* font, const std::string& input, const T
             // h02_shop; the port drew "SCISSOR / S") [I: the reference frames].
             // GD09_WORDSPLIT_LEGACY=1: split it at the width.
             static const bool splitLegacy = std::getenv("GD09_WORDSPLIT_LEGACY") != nullptr;
-            if (x != 0 && wrap < font->glyph(c).width * cur.size + x && (breakPos != std::string::npos || splitLegacy)) {
+            if (x != 0 && !cur.pre && !cur.nobreak && wrap < font->glyph(c).width * cur.size + x && (breakPos != std::string::npos || splitLegacy)) {
                 wrapped = true;
                 break;
             }
@@ -284,14 +306,23 @@ TextLayout layoutText(const FontMetrics* font, const std::string& input, const T
         unsigned char prev = 0;
         for (size_t q = l.begin; q < l.end && q < s.size(); ++q) {
             const unsigned char c = static_cast<unsigned char>(s[q]);
-            if (c == '<' && style.markup) {
+            if (c == '<' && markupOn) {
                 q = parseTag(s, q, rs, style) - 1;
                 continue;
             }
             const float gw = font->glyph(c).width * rs.size;
             x += font->kern(prev, c, kerning) * rs.size;
             if (gw > 0 && out.verts.size() + 4 <= 65536) {
-                const float sl = rs.size * rs.italics, lh = font->lineHeight(rs.size);
+                const float lh = font->lineHeight(rs.size);
+                // C12 (r7 5.2): the italic shear moves a glyph's top right by
+                // italics x its height, the bottom kept [I: the pivot]. The
+                // quads below add +sl at the top and -sl at the bottom, so sl
+                // is half of it, the whole quad then moved right by sl.
+                // GD09_ITSHEAR_LEGACY=1: +-size x italics.
+                static const bool shearLegacy = SDL_getenv("GD09_ITSHEAR_LEGACY") != nullptr;
+                const float sl = shearLegacy ? rs.size * rs.italics : 0.5f * lh * rs.italics;
+                const float xs = shearLegacy ? 0.0f : sl;
+                const float gx = x + xs;
                 float u0, v0, u1, v1;
                 font->uv(c, u0, v0, u1, v1);
                 const uint16_t b = uint16_t(out.verts.size());
@@ -303,10 +334,10 @@ TextLayout layoutText(const FontMetrics* font, const std::string& input, const T
                     mv.uv[0] = u, mv.uv[1] = v;
                     out.verts.push_back(mv);
                 };
-                vert(x + sl, top, u0, v0);
-                vert(x - sl, top - lh, u0, v1);
-                vert(x - sl + gw, top - lh, u1, v1);
-                vert(x + gw + sl, top, u1, v0);
+                vert(gx + sl, top, u0, v0);
+                vert(gx - sl, top - lh, u0, v1);
+                vert(gx - sl + gw, top - lh, u1, v1);
+                vert(gx + gw + sl, top, u1, v0);
                 out.faces.push_back({b, uint16_t(b + 1), uint16_t(b + 2)});
                 out.faces.push_back({b, uint16_t(b + 2), uint16_t(b + 3)});
             }

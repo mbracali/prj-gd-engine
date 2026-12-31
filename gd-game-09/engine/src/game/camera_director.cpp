@@ -736,20 +736,41 @@ static const scene::Object* showListObject(const World& world, const std::string
     static const bool legacy = SDL_getenv("GD09_P9HIDEMEMBER_LEGACY") != nullptr;
     if (!legacy && world.band)
         if (const Band::Member* m = world.band->member(name); m && m->object) return m->object;
-    return world.venue().find(name);
+    // C12 (r7 4.2): names inside the venue's inline directories (shea_geom's
+    // stage_lights01.mesh in r_n.shot's hide list, right in front of the
+    // lens) resolve too. GD09_HIDEDEEP_LEGACY=1: the top level only.
+    static const bool deepLegacy = SDL_getenv("GD09_HIDEDEEP_LEGACY") != nullptr;
+    return deepLegacy ? world.venue().find(name) : world.venue().findDeep(name);
+}
+
+// A show list's name: the venue's object, its inline directories too (C12).
+static const scene::Object* showOnlyObject(const World& world, const std::string& name) {
+    static const bool deepLegacy = SDL_getenv("GD09_HIDEDEEP_LEGACY") != nullptr;
+    return deepLegacy ? world.venue().find(name) : world.venue().findDeep(name);
 }
 
 void CameraDirector::applyShowLists(const scene::CamShot& shot) {
     hidByShot_.clear();
     shownByShot_.clear();
     gfx::ScenePose& pose = world_.pose();
-    for (const std::string& h : shot.hideList)
-        if (const scene::Object* o = showListObject(world_, h); o && pose.showing(o)) {
+    std::string hideLog;
+    for (const std::string& h : shot.hideList) {
+        const scene::Object* o = showListObject(world_, h);
+        // C12 (r7 4.2): GD09_WORLDLOG lists how each hide-list name resolved
+        // (an inline directory's mesh, shea_geom's stage_lights01.mesh).
+        if (world_.log) {
+            std::string path;
+            for (const scene::Directory* d = o ? o->dir : nullptr; d; d = d->parent) path = "/" + d->name + path;
+            hideLog += " " + h + (o ? (pose.showing(o) ? "=hidden@" : "=already-hidden@") + path : std::string("=UNRESOLVED"));
+        }
+        if (o && pose.showing(o)) {
             world_.setShowing(o, false);
             hidByShot_.push_back(o);
         }
+    }
+    if (world_.log && !hideLog.empty()) SDL_Log("world: shot %s hide list:%s", shot.name.c_str(), hideLog.c_str());
     for (const std::string& n : shot.showList)
-        if (const scene::Object* o = world_.venue().find(n); o && !pose.showing(o)) {
+        if (const scene::Object* o = showOnlyObject(world_, n); o && !pose.showing(o)) {
             world_.setShowing(o, true);
             shownByShot_.push_back(o);
             // C52: a mask the shot shows and also draws over the post (its
@@ -769,7 +790,7 @@ void CameraDirector::reapplyShowLists() {
             if (std::find(hidByShot_.begin(), hidByShot_.end(), o) == hidByShot_.end()) hidByShot_.push_back(o);
         }
     for (const std::string& n : current_->showList)
-        if (const scene::Object* o = world_.venue().find(n); o && !pose.showing(o)) {
+        if (const scene::Object* o = showOnlyObject(world_, n); o && !pose.showing(o)) {
             world_.setShowing(o, true);
             if (std::find(shownByShot_.begin(), shownByShot_.end(), o) == shownByShot_.end()) shownByShot_.push_back(o);
         }

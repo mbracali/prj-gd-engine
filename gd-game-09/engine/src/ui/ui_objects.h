@@ -49,6 +49,8 @@ public:
     scene::UiState state() const;
     void setState(scene::UiState s);
 
+    // C12: an InstrumentDifficultyDisplay's instrument_type set by a script.
+    std::map<std::string, std::string> iddInst_;
     // UIList
     ScriptObject* provider = nullptr;
     int selected = 0;  // provider data index

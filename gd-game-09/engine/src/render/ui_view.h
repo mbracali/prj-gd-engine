@@ -89,6 +89,8 @@ public:
         return true;
     }
     bool hasCameraOverride() const { return hasCamOverride_; }
+    // C12: drawn placed in a background view (its dir transform left out).
+    void setPlacedInView(bool on);
     // C33: the CamShot a trigger of the panel last played (splash.milo's
     // exit.shot on ui_exit) and its frame; empty: none.
     const std::string& animatedShot() const { return animatedShot_; }
@@ -143,6 +145,10 @@ public:
     void setShowing(const std::string& object, bool showing);
     // C10: a StarDisplay's {set_values <stars> <total>} (endgame_helpers.dta set_results).
     void setStarValues(const std::string& component, int stars, int total) { starValues_[component] = {stars, total}; }
+    // C12 (r7 3.3): an InstrumentDifficultyDisplay's properties ({set
+    // difficulty <tier>}, has_part, num_vocal_parts, instrument_type,
+    // show_instrument): the target frame moves to has_part ? difficulty + 1 : 0.
+    void setIdd(const scene::Object& component, const std::string& prop, int value, const std::string& text = std::string());
     // C31: a PlayerDiffIcon's {set num_players <n>} / {set diff <d>}.
     void setPlayerDiff(const std::string& component, const std::string& prop, int value) {
         auto it = playerDiffs_.try_emplace(component, std::array<int, 2>{0, -1}).first;
@@ -437,6 +443,7 @@ private:
     void drawStyleMeshes(MaterialRenderer& r, const scene::Object& component);
     void drawPlayerDiff(MaterialRenderer& r, const scene::Object& component);
     void drawStarDisplay(MaterialRenderer& r, const scene::Object& component);
+    void drawIdd(MaterialRenderer& r, const scene::Object& component);
     void drawPlayerDiffAt(MaterialRenderer& r, const scene::Object& component, const scene::Xfm& world, const std::array<int, 2>& numAndDiff);
     void drawList(MaterialRenderer& r, const scene::Object& list);
     void drawHighlight(MaterialRenderer& r, const scene::Object& highlight);
@@ -481,6 +488,19 @@ private:
     std::map<std::string, std::string> pictureTex_;
     std::map<std::string, std::array<int, 2>> playerDiffs_;  // num_players, diff (-1: none)
     std::map<std::string, std::array<int, 2>> starValues_;   // C10: StarDisplay stars, total
+    struct IddState {
+        bool init = false;
+        std::string inst;
+        int difficulty = 0, vocalParts = 0;
+        bool hasPart = false, showInstrument = true;
+        float cur = 0, target = 0, step = 0;
+        uint64_t lastNs = 0;
+        float lastLogged = -1;
+        int lastVp = -1;
+    };
+    std::map<std::string, IddState> idd_;  // C12: InstrumentDifficultyDisplay
+    std::map<std::string, std::unique_ptr<DynamicMesh>> iddMeshes_;  // its skinned fill
+    IddState& iddState(const scene::Object& component);
     std::map<std::string, bool> pictureHook_;
     std::map<std::string, std::string> meshMat_;  // setMeshMat
     std::map<std::string, ListState> lists_;
@@ -553,7 +573,7 @@ private:
     bool clothChecked_ = false;
     // C17: the panel directory's own transform (RndDir rev 10), what its
     // components parented to the directory hang from.
-    bool hasPanelDirXfm_ = false;
+    bool hasPanelDirXfm_ = false, loadedDirXfm_ = false, placedInView_ = false;
     scene::Xfm panelDirXfm_;
     double clothLastMs_ = -1;
     // The cloth mesh's screen bounds (1280 x 720 units) last frame: where

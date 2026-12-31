@@ -1115,7 +1115,14 @@ void RbHudView::drive(const State& s, float nowMs) {
             }
         } else if (currentStar_ < maxStars - 1) {
             sweepPct_ = s.stars - float(currentStar_);
-            if (sweepPct_ <= 0.95f && currentStar_ < maxStars) sweep(currentStar_, sweepPct_);
+            // C12 (r7 6.2): the frame is min(sweep_pct, 0.95) (scoreboard.dta)
+            // [C]. GD09_SWEEPMIN_LEGACY=1: only while at most 0.95.
+            static const bool minLegacy = SDL_getenv("GD09_SWEEPMIN_LEGACY") != nullptr;
+            if (minLegacy) {
+                if (sweepPct_ <= 0.95f && currentStar_ < maxStars) sweep(currentStar_, sweepPct_);
+            } else if (currentStar_ < maxStars) {
+                sweep(currentStar_, std::min(sweepPct_, 0.95f));
+            }
         }
     }
     // crowd_meter.dta set_crowd: crowd_meter.mnm at the value;

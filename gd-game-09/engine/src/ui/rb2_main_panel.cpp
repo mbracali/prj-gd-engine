@@ -497,6 +497,14 @@ public:
     // GD09_LOADINGTIP_LEGACY=1: tip.lbl as the milo has it (blank).
     void enter() override {
         PanelObj::enter();
+        // C12 [I]: the tip screens draw the tip in its type's focused colour
+        // (yellow) and LOADING in its default one (white) in the reference
+        // (xref 19a, xref2 64); the C10 first-label focus gave LOADING the
+        // yellow. The tip label takes the focus. GD09_LOADTIPFOCUS_LEGACY=1: as C10.
+        if (!legacy() && !SDL_getenv("GD09_LOADTIPFOCUS_LEGACY") && view && view->find("tip.lbl") && focus != "tip.lbl") {
+            focus = "tip.lbl";
+            applyStates();
+        }
         if (legacy() || SDL_getenv("GD09_LOADINGTIP_LEGACY")) return;
         ComponentObj* tip = view && view->find("tip.lbl") ? component("tip.lbl") : nullptr;
         if (!tip) return;

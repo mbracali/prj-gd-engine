@@ -270,6 +270,15 @@ const Venue::Proxy* Venue::proxyOf(const scene::Object* o) const {
     return nullptr;
 }
 
+scene::Object* Venue::findDeep(const std::string& name) const {
+    if (scene::Object* o = find(name)) return o;
+    for (const auto& p : parts_)
+        if (scene::Object* o = p.milo->root().find(name)) return o;
+    for (const scene::Milo* m : uniqueProxyMilos_)
+        if (scene::Object* o = m->root().find(name)) return o;
+    return nullptr;
+}
+
 scene::Object* Venue::find(const std::string& name) const {
     for (const auto& p : parts_)
         if (scene::Object* o = p.milo->root().get(name)) return o;

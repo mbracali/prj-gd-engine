@@ -94,6 +94,9 @@ public:
     // An object of the venue by name: the chain's directories in order (the
     // world first), then the proxies' milos.
     scene::Object* find(const std::string& name) const;
+    // C12: find, then the parts' inline directories too (shea_geom's
+    // stage_lights01.mesh, which a shot's hide list names).
+    scene::Object* findDeep(const std::string& name) const;
     template <class T> T* find(const std::string& name) const {
         scene::Object* o = find(name);
         return o ? o->as<T>() : nullptr;
