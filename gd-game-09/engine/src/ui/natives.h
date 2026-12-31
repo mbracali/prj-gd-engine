@@ -143,6 +143,11 @@ std::unique_ptr<ScriptObject> makeGameClass(UiManager& ui, const std::string& cl
 void installGameNatives(UiManager& ui, Interp& in, std::vector<std::unique_ptr<ScriptObject>>& owned);
 // Rock Band's host objects (ui/rb_natives.cpp).
 void installRbNatives(UiManager& ui, Interp& in, std::vector<std::unique_ptr<ScriptObject>>& owned);
+// C10: The Beatles' story mode (ui/beatles_story.cpp).
+void installBeatlesStory(UiManager& ui, Interp& in, std::vector<std::unique_ptr<ScriptObject>>& owned);
+class PanelObj;
+// C10: natives of the story's panel classes (StoryChapterListPanel ...); false when not one.
+bool beatlesPanelNative(PanelObj& panel, Interp& in, const std::string& msg, std::vector<Value>& args, Value& r);
 
 // Creates the object for {new <Class> <name> ...} (panels, screens,
 // providers); nullptr for an unknown class.

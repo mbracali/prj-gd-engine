@@ -302,17 +302,25 @@ void UiManager::start(bool noSplashes, const std::string& screen) {
         // the archive list]; the order is a TEMPORARY approximation [I], to be
         // checked against the original (a Xenia capture).
         if (splashViews_.empty() && !SDL_getenv("GD09_SPLASH_LEGACY") && interp_.findObject("profile_mgr"))
-            for (const char* s : {"ui/startup/gen/startup_applelogo_keep.milo_xbox", "ui/startup/gen/startup_mtv_keep.milo_xbox",
-                                  "ui/startup/gen/startup_harmonix_keep.milo_xbox", "ui/startup/gen/startup_ea_keep.milo_xbox"})
+            // C10: the order the original shows them (xref 01_boot_mtvgames,
+            // _applecorps, _harmonix, _ea) [M]. GD09_SPLASHDT_LEGACY=1: Apple first.
+            for (const char* s : SDL_getenv("GD09_SPLASHDT_LEGACY")
+                                     ? std::vector<const char*>{"ui/startup/gen/startup_applelogo_keep.milo_xbox", "ui/startup/gen/startup_mtv_keep.milo_xbox",
+                                                                "ui/startup/gen/startup_harmonix_keep.milo_xbox", "ui/startup/gen/startup_ea_keep.milo_xbox"}
+                                     : std::vector<const char*>{"ui/startup/gen/startup_mtv_keep.milo_xbox", "ui/startup/gen/startup_applelogo_keep.milo_xbox",
+                                                                "ui/startup/gen/startup_harmonix_keep.milo_xbox", "ui/startup/gen/startup_ea_keep.milo_xbox"})
                 if (data_.exists(s))
                     if (auto v = makeView(s)) splashViews_.push_back(std::move(v));
         if (splashViews_.empty())
             for (const char* s : {"ui/gen/pub_splash.milo_xbox", "ui/gen/activision_splash.milo_xbox", "ui/gen/harmonix_splash.milo_xbox"})
                 if (auto v = makeView(s)) splashViews_.push_back(std::move(v));
+        if (SDL_getenv("GD09_UILOG")) SDL_Log("ui: %d boot cards", int(splashViews_.size()));
         if (!splashViews_.empty()) {
             splash_ = 0, splashMs_ = 0;
             return;
         }
+    } else if (SDL_getenv("GD09_UILOG")) {
+        SDL_Log("ui: no boot cards (%s)", noSplashes ? "skipped" : "headless");
     }
     gotoScreen(firstScreen_);
 }
@@ -585,6 +593,8 @@ Value UiManager::route(const std::string& msg, std::vector<Value> args) {
     }
     if (current_) {
         if (current_->routeNative(msg, args, r)) return r;
+        // C10: the story song list's pick (StoryChapterSongSelectPanel, no SELECT_MSG of its own).
+        if (PanelObj* fp = current_->focusPanel(); fp && msg == "component_select" && beatlesPanelNative(*fp, interp_, "c10_select", args, r)) return r;
         r = callScript(current_, msg, args);
         if (!r.isUnhandled()) return r;
         if (PanelObj* fp = current_->focusPanel()) {
@@ -1391,8 +1401,16 @@ void UiManager::update() {
     if (PanelObj* t = panel("tutorial"); !t || !t->paused) tutorialMs_ += frameDt_;
     if (gamepadsAtMs_ > 0 && wall >= gamepadsAtMs_) openGamepads();
     if (splash_ >= 0) {
-        splashMs_ += frameDt_;
-        const double minSplashMs = interp_.var("min_splash_time").isNumber() ? interp_.var("min_splash_time").number() * 1000.0 : 3000.0;
+        // C10: a frame's time counts at most 100 ms: the first frames (the
+        // cards' and the intro's loading) took seconds each and skipped all
+        // four cards straight into the intro movie (audit row 7). The Beatles
+        // hold each card (ui (splash_time 2)) (system default.dta) [C data].
+        // GD09_SPLASHDT_LEGACY=1: the whole frame time, 3 s.
+        static const bool dtLegacy = SDL_getenv("GD09_SPLASHDT_LEGACY") != nullptr;
+        splashMs_ += dtLegacy ? frameDt_ : std::min(frameDt_, 100.0);
+        // (An unset min_splash_time reads 0: it held each card no time at all.)
+        const double minVar = interp_.var("min_splash_time").isNumber() ? interp_.var("min_splash_time").number() * 1000.0 : 0.0;
+        const double minSplashMs = dtLegacy ? (interp_.var("min_splash_time").isNumber() ? minVar : 3000.0) : minVar > 0 ? minVar : 2000.0;
         if (splashMs_ >= minSplashMs) {
             splashMs_ = 0;
             if (++splash_ >= int(splashViews_.size())) skipSplashes();
@@ -1519,7 +1537,10 @@ void UiManager::buttonDown(int button, int player) {
     if (splash_ >= 0) {
         // The original's splashes can't be skipped [I]; the port skips them
         // all on select, back or Start, as gd01 skips its boot logos.
-        if (button == kPad_X || button == kPad_Tri || button == kPad_Circle || button == kPad_Start) skipSplashes();
+        if (button == kPad_X || button == kPad_Tri || button == kPad_Circle || button == kPad_Start) {
+            if (SDL_getenv("GD09_UILOG")) SDL_Log("ui: boot cards skipped by button %d (player %d)", button, player);
+            skipSplashes();
+        }
         return;
     }
     routeButton(button, player);
@@ -1828,8 +1849,37 @@ std::vector<Value> UiManager::buttonArgs(int button, int player) {
     int raw = button;
     static const bool rawLegacy = SDL_getenv("GD09_RAWBUTTON_LEGACY") != nullptr;
     if (!rawLegacy && interp_.findObject("profile_mgr")) raw = button == kPad_Tri ? kPad_Circle : button == kPad_Circle ? kPad_Tri : button;
-    return {Value::integer(player), user.type == Value::Type::Object ? user : Value::integer(player), Value::integer(raw), Value::integer(action),
-            Value::integer(player)};
+    const Value u = user.type == Value::Type::Object ? user : Value::integer(player);
+    if (!buttonArgsLegacy()) return {u, Value::integer(raw), Value::integer(action), Value::integer(player)};
+    return {Value::integer(player), u, Value::integer(raw), Value::integer(action), Value::integer(player)};
+}
+
+// C10: every BUTTON_DOWN_MSG handler of the Beatles' scripts reads ($user
+// $raw_button $action $pad_num): with Rock Band 2's five its $action was
+// the raw button, so no (kAction_Confirm ...) case ever ran (the results'
+// CONTINUE did nothing).
+bool UiManager::buttonArgsLegacy() {
+    static const bool legacy = SDL_getenv("GD09_BUTTONARGS_LEGACY") != nullptr;
+    return legacy;
+}
+int UiManager::buttonArgAction(const std::vector<Value>& a) {
+    const size_t i = buttonArgsLegacy() || a.size() >= 5 ? 3 : 2;
+    return i < a.size() ? int(a[i].number()) : 0;
+}
+int UiManager::buttonArgRaw(const std::vector<Value>& a) {
+    const size_t i = buttonArgsLegacy() || a.size() >= 5 ? 2 : 1;
+    return i < a.size() ? int(a[i].number()) : -1;
+}
+int UiManager::buttonArgPlayer(const std::vector<Value>& a) {
+    if (a.empty()) return 0;
+    if (buttonArgsLegacy() || a.size() >= 5) return int(a[0].number());
+    // $user: a player config (player_config<n>), else $pad_num.
+    if (a[0].type == Value::Type::Object && a[0].object) {
+        const std::string& n = a[0].object->name();
+        if (!n.empty() && n.back() >= '0' && n.back() <= '9') return n.back() - '0';
+    }
+    if (a[0].isNumber()) return int(a[0].number());
+    return a.size() > 3 ? int(a[3].number()) : 0;
 }
 
 void UiManager::routeButton(int button, int player) {
@@ -1966,7 +2016,7 @@ bool UiManager::holdBack(int button, int player) {
     PanelObj* fp = current_->focusPanel();
     const DataNode* hb = fp && fp->up ? fp->handler("held_buttons") : nullptr;
     if (!hb || !fp->handler("on_button_held")) return false;
-    const int action = buttonArgs(button, player)[3].integerValue();
+    const int action = buttonArgAction(buttonArgs(button, player));
     static const std::map<std::string, int> kActions = {{"kAction_Confirm", 1}, {"kAction_Cancel", 2}, {"kAction_Option", 3},
                                                         {"kAction_Start", 4}, {"kAction_ViewModify", 5}};
     for (size_t k = 1; k < hb->children.size(); ++k) {

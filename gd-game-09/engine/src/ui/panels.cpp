@@ -310,8 +310,17 @@ public:
         // RB2's {helpbar <slot> <token>} (tour_band_sel.dta refresh_helpbar:
         // {helpbar confirm helpbar_select}): that slot's text, set or added
         // ('' takes it out) [C data: the message; I: the native] (C26).
-        if (rb2_ && std::find(std::begin(kSlots), std::end(kSlots), msg) != std::end(kSlots)) {
-            const std::string token = args.empty() ? std::string() : args[0].str();
+        // C10: the Beatles' {helpbar set_widget <slot> [<token>]} (endgame.dta
+        // update_helpbar: confirm endgame_hb_finishsong = CONTINUE) is the same;
+        // no token takes the slot out. GD09_SETWIDGET_LEGACY=1: unhandled.
+        static const bool widgetLegacy = SDL_getenv("GD09_SETWIDGET_LEGACY") != nullptr;
+        const bool widget = rb2_ && !widgetLegacy && msg == "set_widget" && !args.empty();
+        const std::string slotName = widget ? args[0].str() : msg;
+        if (rb2_ && std::find(std::begin(kSlots), std::end(kSlots), slotName) != std::end(kSlots)) {
+            const size_t ti = widget ? 1 : 0;
+            std::string token = args.size() > ti ? in.evalValue(args[ti]).str() : std::string();
+            if (token == "0") token.clear();
+            const std::string& msg = slotName;
             auto it = std::find_if(config_.begin(), config_.end(), [&](const auto& e) { return e.first == msg; });
             if (token.empty()) {
                 if (it != config_.end()) config_.erase(it);

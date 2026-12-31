@@ -159,9 +159,33 @@ void TextLayout::extent(const TextStyle& style, float& top, float& bottom) const
     bottom = lines.back().y - style.size * style.leading;
 }
 
+// C10: some of The Beatles' locale strings carry UTF-8 (the tip "icons by
+// earning": C2 A0, a no-break space), the fonts' glyphs are by byte
+// (Latin-1): a two-byte sequence for U+0080..U+00FF becomes its byte, a
+// no-break space a space (the tip read "iconsÂ by") [C data: the bytes].
+// GD09_UTF8_LEGACY=1: as is.
+static std::string latin1FromUtf8(const std::string& in) {
+    static const bool legacy = SDL_getenv("GD09_UTF8_LEGACY") != nullptr;
+    if (legacy) return in;
+    std::string out;
+    out.reserve(in.size());
+    for (size_t i = 0; i < in.size(); ++i) {
+        const unsigned char c = static_cast<unsigned char>(in[i]);
+        const unsigned char n = i + 1 < in.size() ? static_cast<unsigned char>(in[i + 1]) : 0;
+        if ((c == 0xC2 || c == 0xC3) && n >= 0x80 && n <= 0xBF) {
+            const unsigned char b = static_cast<unsigned char>(((c & 0x03) << 6) | (n & 0x3F));
+            out += b == 0xA0 ? ' ' : static_cast<char>(b);
+            ++i;
+        } else {
+            out += static_cast<char>(c);
+        }
+    }
+    return out;
+}
+
 TextLayout layoutText(const FontMetrics* font, const std::string& input, const TextStyle& style) {
     TextLayout out;
-    out.text = applyCaps(input, style.capsMode);
+    out.text = applyCaps(latin1FromUtf8(input), style.capsMode);
     const std::string& s = out.text;
     if (!font) {
         out.lines.push_back({0, s.size(), 0, 0, 0});

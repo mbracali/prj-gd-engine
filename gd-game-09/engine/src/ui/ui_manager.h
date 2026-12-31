@@ -153,9 +153,16 @@ public:
     // handlers (sfx), the current screen, its focus panel. Returns the
     // first answer that is not kDataUnhandled.
     Value route(const std::string& msg, std::vector<Value> args);
-    // Rock Band 2's BUTTON_DOWN_MSG / BUTTON_UP_MSG arguments for a press:
-    // ($player_num $player $raw_button $action $pad_num).
+    // The Beatles' BUTTON_DOWN_MSG / BUTTON_UP_MSG arguments for a press:
+    // ($user $raw_button $action $pad_num) (system/run/config/macros.dta)
+    // [C data]; GD09_BUTTONARGS_LEGACY=1: Rock Band 2's ($player_num
+    // $player $raw_button $action $pad_num).
     std::vector<Value> buttonArgs(int button, int player);
+    static bool buttonArgsLegacy();
+    // The parts of a BUTTON_DOWN_MSG argument list (either order).
+    static int buttonArgAction(const std::vector<Value>& args);
+    static int buttonArgRaw(const std::vector<Value>& args);
+    static int buttonArgPlayer(const std::vector<Value>& args);
     // Calls a script handler of `o` if it has one (silently), else returns kDataUnhandled.
     Value callScript(ScriptObject* o, const std::string& msg, std::vector<Value> args = {});
     // Plays an anim / group of a panel over time: frames from..to over

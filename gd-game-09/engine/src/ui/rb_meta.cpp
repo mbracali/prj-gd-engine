@@ -6591,8 +6591,8 @@ public:
             return r = Value::integer(1), true;
         }
         if (msg != "button_down") return false;
-        const int button = args.size() > 2 ? args[2].integerValue() : -1;
-        const int player = args.empty() ? 0 : args[0].integerValue();
+        const int button = UiManager::buttonArgRaw(args);
+        const int player = UiManager::buttonArgPlayer(args);
         const std::string st = state(sl);
         if (button == kPad_Tri) {
             if (st == "choose_char" || st == "choose_part") {
@@ -7890,7 +7890,8 @@ void installRbMeta(UiManager& ui, Interp& in, std::vector<std::unique_ptr<Script
         std::string to = next.type == Value::Type::Object && next.object ? next.object->name() : next.str();
         return to.empty() ? std::string("qp_selsong_screen") : to;
     };
-    in.addBuiltin("get_band_provider", [&m](Interp&, const DataNode&) { return Value::obj(m.bandList); });
+    // C10: The Beatles' story select has its own (ui/beatles_story.cpp).
+    if (!in.findObject("story_band_provider")) in.addBuiltin("get_band_provider", [&m](Interp&, const DataNode&) { return Value::obj(m.bandList); });
     // C26: Rock Band 2's user_provider (tour_band_owner_panel, ui/tour/
     // tour_band_sel.dta: kGameBUPS_LocalBandOwners; mm_choose_char_owner):
     // the signed-in users who can own a band (a character), one per joined

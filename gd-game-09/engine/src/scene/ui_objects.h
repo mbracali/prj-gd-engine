@@ -151,6 +151,16 @@ public:
 // [C data].
 class PlayerDiffIcon : public UIComponent {};
 
+// C10: The Beatles' StarDisplay v0 (coop_endgame.milo's stars.sd): u32
+// stars, u32 total_stars, u8 force_fraction_mode, then UIComponent [C data:
+// 5, 5, 0; the names from band_objects.dta's editor]. Its type
+// (ui_objects.dta) draws resource/star_display.milo's stars.lbl.
+class StarDisplay : public UIComponent {
+public:
+    int stars = 0, totalStars = 0;
+    bool forceFraction = false;
+};
+
 // UIPicture v0 (PreLoad @ 0x8237E6F0, PostLoad @ 0x8237E740): UIComponent;
 // mesh and tex_file come from the type.
 class UIPicture : public UIComponent {};

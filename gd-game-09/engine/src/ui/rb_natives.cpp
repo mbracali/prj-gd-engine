@@ -495,6 +495,7 @@ private:
 }  // namespace
 
 void installRbNatives(UiManager& ui, Interp& in, std::vector<std::unique_ptr<ScriptObject>>& owned) {
+    installBeatlesStory(ui, in, owned);
     {
         auto mm = std::make_unique<ModifierMgr>(ui);
         in.registerObject(mm.get());
@@ -590,6 +591,11 @@ void installRbNatives(UiManager& ui, Interp& in, std::vector<std::unique_ptr<Scr
     session->on("mode", no);  // kNetLocal
     // The local players in the session: player 0 and the band lobby's (wave 02).
     session->on("num_players", [&ui](std::vector<Value>&) { return Value::integer(ui.session().numJoined()); });
+    // C10: The Beatles' {session num_users} (complete.dta set_up_buttons: under
+    // gamemode min_players NEW SONG and REPLAY were disabled, the focus on EXIT):
+    // the same count, at least the one who played [I]. GD09_RESULTS_LEGACY=1: unhandled.
+    if (!SDL_getenv("GD09_RESULTS_LEGACY"))
+        session->on("num_users", [&ui](std::vector<Value>&) { return Value::integer(std::max(1, ui.session().numJoined())); });
     session->on("is_busy", no);
     session->on("disabled", no);
     // {session state}: kNetInGame (the .dtb's 2) while a song is loaded
@@ -712,7 +718,15 @@ void installRbNatives(UiManager& ui, Interp& in, std::vector<std::unique_ptr<Scr
     platform->on("has_player_signin_changed", no);
     platform->on("is_enter_cancel_swapped", no);
     platform->on("is_player_a_guest", no);
-    platform->quiet({"set_notify_ui_location", "disable_xmp", "enable_xmp", "signin"});
+    platform->quiet({"set_notify_ui_location", "disable_xmp", "enable_xmp"});
+    // C10: {platform_mgr signin 1} (a SigninScreen's SIGN IN, main_dialogs.dta):
+    // the local profile is signed in already, so the screen hears its
+    // on_signed_in at once (the dialog pops) [I]. GD09_SIGNIN_LEGACY=1: a no-op.
+    platform->on("signin", [&ui](std::vector<Value>&) {
+        if (!SDL_getenv("GD09_SIGNIN_LEGACY"))
+            if (ScriptObject* sc = ui.interp().findObject(ui.currentScreen()); sc && sc->handler("on_signed_in")) ui.callScript(sc, "on_signed_in", {});
+        return Value::integer(0);
+    });
     // RB2's input_mgr: the user whose input a screen takes (game.dta's pause
     // sets the pausing player's BandUser, pause.dta reads it back); every
     // controller is there (check_controllers: no lost-controller pause) [I:

@@ -298,15 +298,23 @@ bool ComponentObj::handleNative(Interp& in, const std::string& msg, std::vector<
     // fx_panel.dta's choose_movie picks one of fx_widescreen.milo's
     // movie_09 / 15 / 17.trg, each playing its Movie (the flash over the
     // fade through black) [C data]. GD09_FXMOVIES_OFF=1: a stub, as before.
-    if (msg == "trigger" && object && object->as<scene::UITrigger>() && panel->view && !SDL_getenv("GD09_FXMOVIES_OFF")) {
-        for (const gfx::UiView::Trigger& t : panel->view->triggersOf(name())) panel->ui.animateTrigger(panel, t);
+    // C10: play_end_of_anims (endgame_helpers.dta: disable_harmony_grid.trg,
+    // the results' vocal grid hidden unless the singer's) is the trigger with
+    // its anims straight at their last frames. GD09_ENDOFANIMS_LEGACY=1: unhandled.
+    static const bool endLegacy = SDL_getenv("GD09_ENDOFANIMS_LEGACY") != nullptr;
+    const bool toEnd = msg == "play_end_of_anims" && !endLegacy;
+    if ((msg == "trigger" || toEnd) && object && object->as<scene::UITrigger>() && panel->view && !SDL_getenv("GD09_FXMOVIES_OFF")) {
+        for (gfx::UiView::Trigger t : panel->view->triggersOf(name())) {
+            if (toEnd) t.startFrame = t.endFrame, t.delay = 0, t.loop = false, t.blockTransition = false, t.blockSeconds = 0;
+            panel->ui.animateTrigger(panel, t);
+        }
         return r = Value::integer(0), true;
     }
     // A3-012 (rules2 1.1): an EventTrigger of a panel's directory (the
     // tutorial's HideAll.trig): its shows and hides on the panel's objects,
     // then its anims (each to its range, at its rate, after its delay).
     // GD09_EVENTTRIG_LEGACY=1: a stub, as before.
-    if (msg == "trigger" && object && object->as<scene::EventTrigger>() && panel->view && !SDL_getenv("GD09_EVENTTRIG_LEGACY")) {
+    if ((msg == "trigger" || toEnd) && object && object->as<scene::EventTrigger>() && panel->view && !SDL_getenv("GD09_EVENTTRIG_LEGACY")) {
         const auto* t = object->as<scene::EventTrigger>();
         const scene::Directory* d = object->dir;
         const auto resolve = [&](const std::string& n) -> const scene::Object* {
@@ -326,8 +334,14 @@ bool ComponentObj::handleNative(Interp& in, const std::string& msg, std::vector<
             if (a.enable && a.period > 0 && tr.endFrame != tr.startFrame) tr.fps = std::fabs(tr.endFrame - tr.startFrame) / a.period;
             tr.delay = std::max(0.0f, a.delay);
             tr.rate = int(a.rate);
+            if (toEnd) tr.startFrame = tr.endFrame, tr.delay = 0, tr.loop = false;
             panel->ui.animateTrigger(panel, tr);
         }
+        return r = Value::integer(0), true;
+    }
+    // C10: a StarDisplay's set_values <stars> <total> (gfx::UiView::drawStarDisplay).
+    if (msg == "set_values" && object && object->cls == "StarDisplay" && panel->view && args.size() >= 2) {
+        panel->view->setStarValues(name(), in.evalValue(args[0]).integerValue(), in.evalValue(args[1]).integerValue());
         return r = Value::integer(0), true;
     }
     // C31: a PlayerDiffIcon's set num_players / diff (gfx::UiView::drawPlayerDiff).
@@ -438,6 +452,12 @@ bool ComponentObj::handleNative(Interp& in, const std::string& msg, std::vector<
         const std::string tok = a[0].str();
         const std::string* loc = ui.locale().find(tok);
         std::vector<Value> rest(a.begin() + 1, a.end());
+        // C10: an array given by code ({if_else .. (endgame_note_streak
+        // {localize_separated_int ..}) ..}) still holds its arguments' code:
+        // evaluated here (the streak read "{...} NOTE STREAK"). GD09_TOKENFMT_LEGACY=1: as before.
+        static const bool fmtLegacy = SDL_getenv("GD09_TOKENFMT_LEGACY") != nullptr;
+        for (Value& x : rest)
+            if (!fmtLegacy && x.type == Value::Type::Code) x = in.evalValue(x);
         for (Value& x : rest)
             if (x.isText())
                 if (const std::string* l = ui.locale().find(x.str())) x = Value::string(*l);
@@ -703,6 +723,24 @@ bool ComponentObj::handleNative(Interp& in, const std::string& msg, std::vector<
         return true;
     }
     if (msg == "set_name" || msg == "set_rendered") return true;
+    // C10: a directory proxy's {$pxy set_focus {$pxy find difficulty.lbl}} /
+    // {$pxy disable {$pxy find no_instrument.lbl}} (endgame_helpers.dta
+    // set_results: the slot's difficulty drawn in the focus colour, an empty
+    // slot's icon in the disabled one) act on that component inside the
+    // proxy's own directory. GD09_PROXYFOCUS_LEGACY=1: unhandled / the proxy itself.
+    static const bool proxyLegacy = SDL_getenv("GD09_PROXYFOCUS_LEGACY") != nullptr;
+    if (!proxyLegacy && (msg == "set_focus" || msg == "disable" || msg == "enable") && !args.empty() && object && object->as<scene::DirObj>()) {
+        const Value a = in.evalValue(args[0]);
+        auto* c = a.type == Value::Type::Object ? dynamic_cast<ComponentObj*>(a.object) : nullptr;
+        const std::string n = c ? c->name() : a.str();
+        if (!n.empty() && n != "0" && panel->scopedComponent(name(), n)) {
+            if (msg == "set_focus") panel->setScopeFocus(name(), n, false);
+            else if (msg == "disable") panel->disable(name() + "/" + n, kPad_DDown);
+            else panel->enable(name() + "/" + n);
+            return true;
+        }
+        if (msg == "set_focus") return true;
+    }
     if (msg == "enable") return panel->enable(key), true;
     if (msg == "disable") return panel->disable(key, kPad_DDown), true;
     return false;
@@ -1031,6 +1069,18 @@ void PanelObj::enter() {
         for (const scene::UIComponent* c : view->milo()->root().all<scene::UIComponent>())
             if ((c->as<scene::BandButton>() || c->as<scene::UIList>() || c->as<scene::BandSlider>() || c->as<scene::BandTextEntry>()) &&
                 !isDisabled(c->name)) {
+                f = c->name;
+                break;
+            }
+    // C10: a panel with nothing else to focus focuses its first label (the
+    // Beatles' PanelDir takes the first component of its directory: the
+    // results' heading.lbl draws in its focused.color, yellow, as the
+    // original's title; a white title before) [I: from the reference
+    // capture, title 253 248 11]. GD09_LABELFOCUS_LEGACY=1: none.
+    static const bool labelFocusLegacy = SDL_getenv("GD09_LABELFOCUS_LEGACY") != nullptr;
+    if (f.empty() && !labelFocusLegacy && !handler("focus") && view && view->milo())
+        for (const scene::UIComponent* c : view->milo()->root().all<scene::UIComponent>())
+            if (c->as<scene::BandLabel>() && !isDisabled(c->name)) {
                 f = c->name;
                 break;
             }
@@ -1400,6 +1450,7 @@ void PanelObj::draw() {
 }
 
 bool PanelObj::handleNative(Interp& in, const std::string& msg, std::vector<Value>& args, Value& r) {
+    if (beatlesPanelNative(*this, in, msg, args, r)) return true;  // C10: the story panels' natives
     // {$panel iterate <Class> $var body...} (RB's ObjectDir iterate): the
     // body once per object of the class in the panel's milo, $var the
     // component [C data: ui/main.dta, seldiff.dta].
@@ -1420,12 +1471,12 @@ bool PanelObj::handleNative(Interp& in, const std::string& msg, std::vector<Valu
         // Rock Band 2's order ($player_num $player $raw_button $action
         // $pad_num): ui/main/main.dta's splash_panel turns Start into
         // {$this button_down ... kAction_Confirm ...}: the action's button [I].
-        const int action = args[3].integerValue();
-        int raw = int(args[2].number());
+        const int action = UiManager::buttonArgAction(args);
+        int raw = UiManager::buttonArgRaw(args);
         // RB2's $raw_button back to the port's codes (UiManager::buttonArgs swaps kPad_Tri / kPad_Circle).
         if (!SDL_getenv("GD09_RAWBUTTON_LEGACY") && in.findObject("profile_mgr")) raw = raw == kPad_Tri ? kPad_Circle : raw == kPad_Circle ? kPad_Tri : raw;
         const int button = action == 1 ? kPad_X : action == 2 ? kPad_Tri : raw;
-        buttonDown(button, args[0].integerValue());
+        buttonDown(button, UiManager::buttonArgPlayer(args));
         return r = Value::integer(0), true;
     }
     if (msg == "button_down" && !args.empty()) {
@@ -1520,6 +1571,9 @@ bool PanelObj::handleNative(Interp& in, const std::string& msg, std::vector<Valu
     }
     if (msg == "focus_name") return r = Value::symbol(focus), true;
     if (msg == "find" || msg == "find_self") return r = Value::obj(component(argStr(0))), true;
+    // C10: {$this exists instarank.lbl} (endgame.dta ENDGAME_PANEL_COMMON_ENTER:
+    // the leaderboard line hidden when ranking is off). GD09_RESULTS_LEGACY=1: unhandled.
+    if (msg == "exists" && !SDL_getenv("GD09_RESULTS_LEGACY")) return r = Value::integer(component(argStr(0)) ? 1 : 0), true;
     if (msg == "enable") return enable(argStr(0)), true;
     if (msg == "disable") return disable(argStr(0), args.size() > 1 && args[1].isNumber() ? args[1].integerValue() : kPad_DDown), true;
     if (msg == "foreach_player") return r = ui.foreachPlayer(args), true;

@@ -1541,6 +1541,18 @@ public:
         // RB: the performer whose score the solo modes keep (endgame.dta) [I: player 0 for one player].
         if (msg == "is_active_player") return r = Value::integer(intArg(args, 0) == 0 ? 1 : 0), true;  // one local player [I]
         if (msg == "main_performer") return r = Value::obj(ui_.interp().findObject("player0")), true;
+        // C10: {beatmatch is_active_user $user} (endgame_helpers.dta set_results:
+        // an empty slot greys out): the user is a player config whose player
+        // played the song [I: the native is not read]. GD09_RESULTS_LEGACY=1: unhandled.
+        if (msg == "is_active_user" && !SDL_getenv("GD09_RESULTS_LEGACY")) {
+            const Value u = args.empty() ? Value::integer(0) : in.evalValue(args[0]);
+            int n = -1;
+            if (u.type == Value::Type::Object && u.object) {
+                const std::string& nm = u.object->name();
+                if (nm.rfind("player_config", 0) == 0 && nm.size() > 13) n = std::atoi(nm.c_str() + 13);
+            }
+            return r = Value::integer(n == 0 || (n > 0 && ui_.host().gamePlayer(n)) ? 1 : 0), true;
+        }
         // {beatmatch get_result TRUE} (endgame.dta, head to head): kWonTie,
         // kWonBand0 or kWonBand1 by the two sides' scores [I: the native and
         // its argument are not read].

@@ -3674,14 +3674,22 @@ WalkDriver::WalkDriver(const std::string& scenario) : scenario_(scenario) {
         check("shot_drums_results");
         check("rb_result:99925:942:942");  // score, longest streak, notes hit (xn/run4drums' results)
     } else if (scenario == "results") {
-        // gd09 (Rock Band 2, card C8): a song autoplayed to its end, RB2's
+        // gd09 (The Beatles, card C10): a song autoplayed to its end, the
         // results (modes.dta win_screen endgame_waiting_screen, then
-        // endgame_screen coop_endgame_screen: coop_endgame.milo), CONTINUE
-        // back to the song list (continue_screen QP_SELSONG_SCREEN).
+        // endgame_screen coop_endgame_screen: coop_endgame.milo, the song's
+        // title, score, the player's difficulty, % and streak, CONTINUE),
+        // then complete.dta's NEW SONG back to the song list.
         endMs_ = 20000;
         rbQuickplay();
         at("coop_endgame_screen", 60000);
         wait(3000);
+        check("tshot:results");  // GD09_WALK_SHOTS=<dir> keeps title_results.bmp
+        check("rb_label_has:heading.lbl=Hello Goodbye");  // not "kDataUnhandled"
+        check("rb_label_has:streak.lbl=Note Streak");
+        check("rb_label_has:streak.lbl=!{");
+        check("rb_label_has:noteshit.lbl=%");
+        check("rb_label_has:instarank.lbl=!%s");
+        check("rb_label_has:confirm_text.lbl=Continue");  // the help bar's CONTINUE
         key(SDLK_RETURN);  // the keyboard: continue
         // complete.dta: NEW SONG (comp_selsong, the focus), REPLAY, EXIT.
         at("complete_screen", 20000);
@@ -3691,7 +3699,62 @@ WalkDriver::WalkDriver(const std::string& scenario) : scenario_(scenario) {
         mouseOn("0.btn", 1);  // the mouse: NEW SONG -> meta_loading_continue_screen
         at("song_select_screen", 60000);
         expect_ = {"game_screen", "endgame_waiting_screen", "endgame_waiting_complete_screen", "endgame_advance_screen", "coop_endgame_screen",
-                   "complete_screen", "meta_loading_continue_screen", "meta_loading_screen", "autosave_wait_screen", "song_select_screen"};
+                   "complete_screen", "meta_loading_continue_screen", "song_select_screen"};
+    } else if (scenario == "story") {
+        // gd09 (card C10): STORY > LOCAL STORY (the local profile is signed
+        // in) > SELECT A STORY (slot A, a new save) > the story lobby (join,
+        // Start) > the story hub > STORY > the chapter select (The Cavern
+        // '63) > its song list > Twist And Shout > part and difficulty > the
+        // song (ended early) > results > CONTINUE > the chapter's rewards
+        // (story_chapter_setcomplete_screen). GD09_WALK_SHOTS: story_*.bmp.
+        endMs_ = 20000;
+        at("splash_screen", 30000);
+        press(kX);
+        at("main_screen");
+        wait(600);
+        press(kDown), wait(400);
+        press(kX);  // STORY
+        at("main_screen_2");
+        wait(1000);
+        press(kX);  // LOCAL STORY
+        at("story_progress_sel_screen", 15000);
+        wait(1500);
+        check("tshot:story_select");
+        press(kX);  // slot A (empty): a new story
+        at("matchmaking_screen", 15000);
+        wait(1500);
+        press(kX);  // join
+        wait(1000);
+        check("tshot:story_join");
+        press(kStart);
+        at("story_hub_screen", 15000);
+        wait(2000);
+        check("tshot:story_hub");
+        press(kX);  // STORY
+        at("story_chapter_screen", 15000);
+        wait(2500);
+        check("tshot:story_chapter");
+        check("rb_label_has:chapter_1.btn=Cavern");
+        press(kX);  // SELECT CHAPTER
+        at("story_chapter_songselect_screen", 15000);
+        wait(2000);
+        check("tshot:story_songs");
+        press(kX);  // Twist And Shout
+        at("story_chapter_seldiff_screen", 15000);
+        wait(1000);
+        press(kX);  // the part
+        wait(1500);
+        press(kX);  // the difficulty: ready
+        at("game_screen", 60000);
+        check("song_clock_running", 30000);
+        at("coop_endgame_screen", 60000);
+        wait(3000);
+        check("tshot:story_results");
+        check("rb_label_has:heading.lbl=Twist And Shout");
+        key(SDLK_RETURN);  // CONTINUE
+        at("story_chapter_setcomplete_screen", 20000);
+        wait(2000);
+        check("tshot:story_rewards");
     } else if (scenario == "pause") {
         // gd09 (card C8): RB2's pause (game.dta on_button_held kAction_Start
         // -> pause_screen): the keyboard's Esc pauses, RESUME (gamepad);
@@ -10197,6 +10260,46 @@ void WalkDriver::runCheck(ui::UiManager& ui, const Step& s, double nowMs) {
         if (!r.valid || r.score != sc || r.longestStreak != st || r.notesHit != nh) return fail("results differ from the original's");
         return pass();
     }
+    if (s.screen.rfind("rb_label_has:", 0) == 0) {
+        // C10: rb_label_has:<label>=<substr>: a shown label so named (any
+        // panel of the screen, inline directories too) has that text; with
+        // "!" before the substring, none of them does.
+        const std::string rest = s.screen.substr(13);
+        const size_t eq = rest.find('=');
+        const std::string name = rest.substr(0, eq);
+        std::string want = eq == std::string::npos ? std::string() : rest.substr(eq + 1);
+        const bool negate = !want.empty() && want[0] == '!';
+        if (negate) want = want.substr(1);
+        std::string seen;
+        bool found = false;
+        std::vector<ui::PanelObj*> panels = ui.current() ? ui.current()->panels() : std::vector<ui::PanelObj*>{};
+        if (auto* hb = dynamic_cast<ui::PanelObj*>(ui.interp().findObject("helpbar"))) panels.push_back(hb);  // the help bar too
+        for (ui::PanelObj* p : panels) {
+            if (!p->view || !p->view->milo()) continue;
+            std::function<void(const scene::Directory&)> walk = [&](const scene::Directory& d) {
+                for (const auto& o : d.objects)
+                    if (o->name == name && o->as<scene::UILabel>() && p->view->showing(o.get())) {
+                        const std::string t = p->view->text(o.get());
+                        seen += " '" + t + "'";
+                        found = found || t.find(want) != std::string::npos;
+                    }
+                for (const auto& [owner, sub] : d.subdirs)
+                    if (sub) walk(*sub);
+            };
+            walk(p->view->milo()->root());
+        }
+        std::printf("  rb_label_has %s: %s%s\n", rest.c_str(), seen.empty() ? "(none shown)" : "", seen.c_str());
+        if (found == negate) return fail(name + (negate ? " has '" : " lacks '") + want + "'");
+        return pass();
+    }
+    if (s.screen.rfind("rb_texts_lacks:", 0) == 0) {
+        // C10: no text the last rb_texts screen drew contains <substr> (the
+        // results' "kDataUnhandled" title, unfilled "%s").
+        const std::string bad = s.screen.substr(15);
+        if (rbTextsLast_.find(bad) != std::string::npos) return fail("a drawn text has '" + bad + "'");
+        std::printf("  rb_texts_lacks: no '%s'\n", bad.c_str());
+        return pass();
+    }
     if (s.screen.rfind("rb_texts_has:", 0) == 0) {
         // C40: the last rb_texts screen drew a text containing <substr> (case-insensitive).
         auto low = [](std::string t) {
@@ -11053,7 +11156,7 @@ int WalkDriver::finish(ui::UiManager& ui) {
     // gd09's quickplay (Rock Band 2, card C3) reaches a song through RB2's
     // screens; RB2's many script gaps on the way are listed for the later
     // cards, not failed (the walk must still finish).
-    const bool gapsFail = scenario_ != "rb_fuzz" && scenario_ != "quickplay" && scenario_ != "rb2_setlist_card" && scenario_ != "rb2_songlist" && scenario_ != "rb2_mouse" && scenario_ != "rb2_screens" &&
+    const bool gapsFail = scenario_ != "rb_fuzz" && scenario_ != "quickplay" && scenario_ != "story" && scenario_ != "rb2_setlist_card" && scenario_ != "rb2_songlist" && scenario_ != "rb2_mouse" && scenario_ != "rb2_screens" &&
                           scenario_ != "options" && scenario_ != "options_reload" && scenario_ != "extras" && scenario_ != "results" && scenario_ != "rb_realkeys" && scenario_ != "pause" && scenario_ != "lose" &&
                           scenario_.rfind("parts", 0) != 0 &&
                           // C26: the tour reaches a song through the same RB2 song screens (their gaps listed)

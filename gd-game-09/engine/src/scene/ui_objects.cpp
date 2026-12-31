@@ -362,6 +362,14 @@ template <class T> void readPlain(Rd& r, T& o) {
     component(r, o);
 }
 
+// C10: StarDisplay rev 0 (see ui_objects.h).
+void readStarDisplay(Rd& r, StarDisplay& o) {
+    checkVersion(o.version, "StarDisplay", 0, 0);
+    o.stars = int(r.u32()), o.totalStars = int(r.u32());
+    o.forceFraction = r.b();
+    component(r, o);
+}
+
 // C31: PlayerDiffIcon rev 0, two u32s (3 and 2 on the disc: Q the
 // saved num_players / diff), then UIComponent [C data: tour_profile.milo's
 // rating.pdiff].
@@ -478,6 +486,7 @@ const std::map<std::string, UiDecoder>& uiDecoders() {
         {"CheckBox", dec<CheckBox>(readPlain<CheckBox>)},
         {"UIPicture", dec<UIPicture>(readPlain<UIPicture>)},
         {"PlayerDiffIcon", dec<PlayerDiffIcon>(readPlayerDiffIcon)},
+        {"StarDisplay", dec<StarDisplay>(readStarDisplay)},
         {"UIProxy", dec<UIProxy>(readUIProxy)},
         {"UIButton", dec<BandButton>(readUIButton)},
         {"BandList", dec<UIList>(readUIList)},

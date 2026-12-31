@@ -1051,6 +1051,25 @@ public:
         if (msg == "is_set_complete") return r = Value::integer(completed_ ? 1 : 0), true;
         if (msg == "num_completed") return r = Value::integer(completed_ ? 1 : 0), true;
         if (msg == "completed_song") return r = Value::symbol(ui_.session().song), true;
+        // C10: the Beatles' endgame (endgame_helpers.dta set_results: heading.lbl
+        // set_song_name {meta_performer get_completed_song}; the title read
+        // "kDataUnhandled"); quickplay's results are the song's own score and
+        // stars, not a persistent total (is_using_persistent_data) [I: the
+        // natives are not read; story's chapter totals are kept by the story
+        // object]. trigger_song_completion (endgame_waiting_complete_screen):
+        // the song done, its stars kept. GD09_RESULTS_LEGACY=1: unhandled.
+        if (!SDL_getenv("GD09_RESULTS_LEGACY")) {
+            if (msg == "get_completed_song") return r = Value::symbol(ui_.session().song), true;
+            if (msg == "is_using_persistent_data") return r = Value::integer(0), true;
+            if (msg == "trigger_song_completion") {
+                completed_ = true;
+                if (ScriptObject* p = in.findObject("player0")) completedStars_ = in.send(p, "num_stars", {}, false).integerValue();
+                return true;
+            }
+            if (msg == "get_total_stars_capped") return r = Value::integer(completed_ ? std::min(completedStars_, 5) : 0), true;
+            if (msg == "add_sink" || msg == "remove_sink") return true;
+            if (msg == "has_instarank_data") return r = Value::integer(0), true;  // offline: no leaderboard rank
+        }
         if (msg == "restart") return completed_ = false, true;
         if (msg == "advance_song_select_user") return true;
         // No part forced (seldiff.dta limit_track), no lowest difficulty [I].
@@ -1126,6 +1145,13 @@ void installRb2SongSelect(UiManager& ui, Interp& in, std::vector<std::unique_ptr
             if (msg == "foreach_user" || msg == "foreach_local_user") return r = in.send("game", "foreach_player_config", args), true;
             if (msg == "get_num_participants") return r = Value::integer(std::max(1, ui_.session().numJoined())), true;
             if (msg == "is_any_user_signed_in") return r = Value::integer(1), true;
+            // C10: The Beatles' STORY > LOCAL STORY asks
+            // is_any_user_signed_in_and_connected (main.dta story_local): the
+            // port's local profile is signed in (as gd08's), so the story
+            // select opens instead of the "must be signed into a gamer
+            // profile" dialog, whose SIGN IN did nothing [I]. "Connected" is
+            // the controller's, not Xbox Live's. GD09_SIGNIN_LEGACY=1: unhandled.
+            if (msg == "is_any_user_signed_in_and_connected" && !SDL_getenv("GD09_SIGNIN_LEGACY")) return r = Value::integer(1), true;
             if (msg == "does_any_user_have_online_privilege") return r = Value::integer(0), true;
             return false;
         }

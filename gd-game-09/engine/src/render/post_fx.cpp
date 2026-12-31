@@ -354,6 +354,13 @@ PostProcState postProcState(const scene::PostProc& pp, const std::function<Textu
         s.bloomSize = size30;
         s.bloomIntensity *= gain30;
         s.bloomGain30 = gain30;
+        // C10: a threshold above the main menu's 8 blooms nothing: the story
+        // chapter screens' 02testC.pp (threshold 10, intensity 6) blew the
+        // Cavern out in yellow; without its bloom the chapter select and its
+        // song list match xref 40 / 41 [I: measured, whole-frame mean difference 88.5 / 21.8
+        // with it, 1.4 / 1.5 without]. GD09_BLOOM30_THRESH_LEGACY=1: it blooms.
+        static const bool threshLegacy = SDL_getenv("GD09_BLOOM30_THRESH_LEGACY") != nullptr;
+        if (!threshLegacy && pp.bloomThreshold > 8.0f) s.bloomIntensity = 0;
     }
     return s;
 }

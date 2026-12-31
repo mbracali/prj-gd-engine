@@ -1993,6 +1993,54 @@ void UiView::drawObject(MaterialRenderer& r, const scene::Object& o, int depth) 
     }
     if (o.as<scene::UIPicture>() || o.as<scene::CheckBox>() || o.as<scene::BandSlider>()) return drawStyleMeshes(r, o);
     if (o.as<scene::PlayerDiffIcon>()) return drawPlayerDiff(r, o);
+    if (o.as<scene::StarDisplay>()) return drawStarDisplay(r, o);
+}
+
+// C10: The Beatles' StarDisplay: its type's resource (ui_objects.dta
+// (resource_file "resource/star_display.milo") (resource_stars_label
+// "stars.lbl") (resource_star_icon_label "star_icon.lbl")
+// (resource_stars_fraction_label "stars_fraction.lbl")) [C data]. Up to
+// five stars: stars.lbl in its icon font with the locale's <n>_star
+// (5_star "*****", 3_star "***__");
+// more, or force_fraction_mode: stars_fraction.lbl's story_stars_fmt
+// "%i/%i" and star_icon.lbl [C data: the tokens; I: the layout rule].
+// The icon font has '*' but no '_': only the earned stars show.
+// GD09_STARDISPLAY_LEGACY=1: not drawn.
+void UiView::drawStarDisplay(MaterialRenderer& r, const scene::Object& c) {
+    static const bool legacy = SDL_getenv("GD09_STARDISPLAY_LEGACY") != nullptr;
+    const auto* sd = c.as<scene::StarDisplay>();
+    if (legacy || !sd) return;
+    const scene::UiStyle style = styles_.style(c.cls, c.header.type);
+    scene::Milo* res = resource(style.resourceFile.empty() ? style.classResourceFile : style.resourceFile);
+    if (!res) return;
+    std::array<int, 2> v{sd->stars, sd->totalStars};
+    if (auto it = starValues_.find(c.name); it != starValues_.end()) v = it->second;
+    const auto text = [&](const char* key, const char* def) {
+        if (style.node)
+            if (const ::DataNode* n = style.node->find(key); n && n->children.size() > 1 && n->children[1].isText()) return n->children[1].s;
+        return std::string(def);
+    };
+    ScenePose rp;
+    const scene::Xfm cw = componentWorld(c);
+    const int total = std::max(0, v[1]), stars = std::clamp(v[0], 0, std::max(0, v[1]));
+    if (!sd->forceFraction && total <= 5) {
+        if (const auto* l = res->find<scene::BandLabel>(text("resource_stars_label", "stars.lbl"))) {
+            // The locale's <n>_star token (5_star "*****"); none for 0.
+            const std::string tok = std::to_string(stars) + "_star";
+            const std::string str = locale_.find(tok) ? locale_.text(tok) : std::string(size_t(stars), '*');
+            drawVenueLabel(r, *l, str, scene::compose(rp.world(l), cw), false);
+        }
+        return;
+    }
+    if (const auto* l = res->find<scene::BandLabel>(text("resource_stars_fraction_label", "stars_fraction.lbl")))
+    {
+        std::string f = locale_.text("story_stars_fmt");
+        for (const int n : {stars, total})
+            if (const size_t k = f.find_first_of('%'); k != std::string::npos && k + 1 < f.size()) f.replace(k, 2, std::to_string(n));
+        drawVenueLabel(r, *l, f, scene::compose(rp.world(l), cw), false);
+    }
+    if (const auto* l = res->find<scene::BandLabel>(text("resource_star_icon_label", "star_icon.lbl")))
+        drawVenueLabel(r, *l, "*", scene::compose(rp.world(l), cw), false);
 }
 
 // C31 (GAP-040): RB2's PlayerDiffIcon (the band hub's bottom bar: "E" and
