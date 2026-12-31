@@ -1059,6 +1059,10 @@ void installRbNatives(UiManager& ui, Interp& in, std::vector<std::unique_ptr<Scr
         const int t = cmd.children.size() > 1 ? i2.eval(cmd.children[1]).integerValue() : 2;
         return Value::string(t == 0 ? "D" : t == 1 ? "B" : t == 3 ? "V" : "G");
     });
+    // Card C6: {get_font_char_for_harmony_mics <2|3> <level>}: the Harmony
+    // part's icon character [I: the vocal icon; the font's 2- / 3-mic
+    // glyphs are not identified].
+    in.addBuiltin("get_font_char_for_harmony_mics", [](Interp&, const DataNode&) { return Value::string("V"); });
     RbHost* charCache = add(std::make_unique<RbHost>(ui, "char_cache"));
     // The characters' cache: the band's loading is M6's (GD09-008) [I].
     charCache->quiet({"cache_update", "cache_enable", "cache_clear", "iterate", "light_characters", "load_instruments",
@@ -1245,6 +1249,12 @@ void installRbNatives(UiManager& ui, Interp& in, std::vector<std::unique_ptr<Scr
     songMgr->on("song_artist", [&ui](std::vector<Value>& a) {
         const int i = songInfoIndex(ui, strArg(a, 0));
         return Value::string(i >= 0 ? ui.host().songs()[size_t(i)].artist : std::string());
+    });
+    // Card C6: song_mgr num_vocal_parts <song>: songs.dtb's (vocal_parts n)
+    // [C data]; seldiff.dta shows the 2- or 3-mic Harmony icon by it.
+    songMgr->on("num_vocal_parts", [&ui](std::vector<Value>& a) {
+        const int i = songInfoIndex(ui, strArg(a, 0));
+        return Value::integer(i >= 0 ? ui.host().songs()[size_t(i)].vocalParts : 1);
     });
     // song_mgr vocal_gender <song>: songs.dtb's (vocal_gender male|female) [C data].
     songMgr->on("vocal_gender", [&ui](std::vector<Value>& a) {

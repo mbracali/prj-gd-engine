@@ -248,7 +248,12 @@ public:
         }
         if (msg == "get_hardcore_icon_level") return r = Value::integer(0), true;
         if (msg == "get_preferred_score_type") return r = Value::integer(preferredScore_), true;
-        if (msg == "set_preferred_score_type") return preferredScore_ = intArg(args, 0, 2), true;
+        if (msg == "set_preferred_score_type") {
+            preferredScore_ = intArg(args, 0, 2);
+            // Card C6: kScoreHarmony (4, config/macros.dta) plays the harmonies.
+            if (!SDL_getenv("GD09_HARMSELECT_LEGACY")) ui_.session().players[size_t(i_)].harmony = preferredScore_ == 4;
+            return true;
+        }
         return false;
     }
 
@@ -518,6 +523,7 @@ public:
             // kTrackDrum 0, kTrackBass 1, kTrackGuitar 2, kTrackVocals 3) [C data].
             static const char* const kRbTracks[] = {"drum", "bass", "guitar", "vocals"};
             if (const int tt = s.players[p].trackType; tt >= 0 && tt <= 3) setup.parts[p] = kRbTracks[tt];
+            if (s.players[p].trackType == 3 && s.players[p].harmony) setup.parts[p] = "harmony";  // card C6
             setup.leftys[p] = o.lefty[p];
             setup.pads[p] = s.players[p].padnum;
         }

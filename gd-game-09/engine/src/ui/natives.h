@@ -76,6 +76,9 @@ struct Session {
         std::string guitar, skin;
         int padnum = 0;
         int trackType = 2;  // kTrackGuitar (0x822BD6E8)
+        // Card C6: seldiff.dta's part select for a vocalist: Harmony
+        // (set_preferred_score_type kScoreHarmony 4) or Vocals (kScoreVocals 3).
+        bool harmony = false;
         int controllerType = 1;  // RB kControllerGuitar (session_mgr add_local_player, set_controller_type)
         bool participating = false;  // RB: in the session (player 0 always but in a band lobby; the lobby adds the others)
         // RB's GameConfig slot of the player (set_player_slot_num: the band

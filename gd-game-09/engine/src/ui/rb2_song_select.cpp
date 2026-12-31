@@ -986,7 +986,17 @@ public:
             const std::vector<std::string> inst = songInstruments(ui_, ui_.session().song);
             return r = Value::integer(inst.empty() || std::find(inst.begin(), inst.end(), part) != inst.end() ? 1 : 0), true;
         }
-        if (msg == "disband_if_bad_configuration" || msg == "set_has_vocal_harmony") return r = Value::integer(0), true;
+        if (msg == "disband_if_bad_configuration") return r = Value::integer(0), true;
+        // Card C6: no-fail (matchmaking.dta: use_no_fail, is_no_fail_active).
+        if (msg == "use_no_fail") return noFail_ = !args.empty() && args[0].truthy(), r = Value::integer(0), true;
+        if (msg == "is_no_fail_active") return r = Value::integer(noFail_ ? 1 : 0), true;
+        // Card C6: set_has_vocal_harmony: the song (set) has harmony parts
+        // (songs.dtb vocal_parts > 1) [C data; I: the set as its song].
+        // GD09_HARMSELECT_LEGACY=1: never (Harmony disabled, as before).
+        if (msg == "set_has_vocal_harmony") {
+            const int i = SDL_getenv("GD09_HARMSELECT_LEGACY") ? -1 : songInfoIndex(ui_, ui_.session().song);
+            return r = Value::integer(i >= 0 && ui_.host().songs()[size_t(i)].vocalParts > 1 ? 1 : 0), true;
+        }
         if (msg == "is_set_playable_with_parts") return r = Value::integer(1), true;
         // The quickplay setlist: the songs chosen (one outside setlist mode).
         if (msg == "num_songs") return r = Value::integer(sl.songs.empty() ? (ui_.session().song.empty() ? 0 : 1) : int(sl.songs.size())), true;
@@ -1065,6 +1075,7 @@ private:
     }
     UiManager& ui_;
     bool completed_ = false;
+    bool noFail_ = false;  // card C6
     int completedStars_ = 0;
 };
 

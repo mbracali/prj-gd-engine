@@ -6520,6 +6520,14 @@ public:
             }
             if (anyReady && !choosing && enoughPlayers()) r = Value::list({item("cancel", "helpbar_back"), item("start", "matchmaking_pressstart")});
             else r = Value::list({item("cancel", "helpbar_back"), item("confirm", "helpbar_select")});
+            // Card C6: with a player in, BACK's no-fail toggle (toggle_no_fail_off
+            // while it is on, _on while off) [C data: the locale tokens; the
+            // reference's 15_join_nofail: "BACK: TURN NO-FAIL MODE OFF" at the
+            // right]. GD09_NOFAILBACK_LEGACY=1: not listed.
+            if (anyReady && noChars() && !SDL_getenv("GD09_NOFAILBACK_LEGACY")) {
+                const bool on = ui.interp().send("meta_performer", "is_no_fail_active", {}, false).truthy();
+                if (r.type == Value::Type::Array && r.array) r.array->push_back(item("view_modify", on ? "toggle_no_fail_off" : "toggle_no_fail_on"));
+            }
             return true;
         }
         return false;
@@ -6612,6 +6620,18 @@ public:
             ScreenObj::nativeButtonDown(kPad_Tri, player);
             return r = Value::integer(1), true;
         }
+        // Card C6: the Beatles' lobby: BACK (kPad_Select) on a joined slot
+        // toggles no-fail (meta_performer use_no_fail; matchmaking.dta
+        // update_no_fail: the banner's enable / disable triggers and text)
+        // [C data: the handlers, toggle_no_fail_on / _off; I: the button's
+        // owner]. GD09_NOFAILBACK_LEGACY=1: not handled.
+        if (button == kPad_Select && st == "ready" && noChars() && !SDL_getenv("GD09_NOFAILBACK_LEGACY")) {
+            const bool on = in.send("meta_performer", "is_no_fail_active", {}, false).truthy();
+            in.send("meta_performer", "use_no_fail", {Value::integer(on ? 0 : 1)}, false);
+            if (ScriptObject* mp = in.findObject("matchmaking_panel")) ui.callScript(mp, "update_no_fail", {});
+            ui.updateHelpbar();
+            return r = Value::integer(1), true;
+        }
         if (button == kPad_X && st == "join") {
             in.send("gamecfg", "set_player_slot_num", {Value::integer(player), Value::integer(sl.props["slot_num"].integerValue())}, false);
             ui.session().players[size_t(std::clamp(player, 0, 3))].controllerType = ui.host().controllerType(player);
@@ -6665,6 +6685,15 @@ private:
     // The slot a pad not in the lobby would join: the first free one of its kind.
     PlayerSlotObj* freeSlotFor(int player) {
         if (player < 0 || player > 3 || ui.session().joined(player) || !ui.host().padConnected(player)) return nullptr;
+        // Card C6: the keyboard's fallback slot beside a joined controller
+        // is no controller of its own: the original's other slots stay
+        // CONNECT CONTROLLER after the one pad joins (14 / 15_join_*); the
+        // port offered a guitar slot to it (JOIN on slot 4).
+        // GD09_KBJOIN_LEGACY=1: it joins as a pad.
+        static const bool kbLegacy = SDL_getenv("GD09_KBJOIN_LEGACY") != nullptr;
+        if (!kbLegacy && player > 0 && ui.host().padKeyboardOnly(player))
+            for (int q = 0; q < 4; ++q)
+                if (q != player && ui.session().joined(q)) return nullptr;
         const std::string k = kindOfPad(ui.host().controllerType(player));
         for (auto& sl : ui.playerSlots())
             if (sl->playerNum() < 0 && k == kind(*sl)) return sl.get();

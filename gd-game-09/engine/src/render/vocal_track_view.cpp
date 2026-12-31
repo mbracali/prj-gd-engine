@@ -658,6 +658,8 @@ bool VocalTrackView::load(scene::MiloLibrary& lib) {
                           "freestyle_mask.mesh", "debug_score.grp", "vocal_h2h_trim.mesh", "vocal_h2h_background.mesh", "remote_Background.mesh",
                           "spotlight_vocals.mesh", "vocal_track_deploy.mesh", "spotlight_feedback.mesh"})
         if (const scene::Object* o = obj(n)) pose_.setShowing(o, false);
+    static const bool beatlesLegacy = SDL_getenv("GD09_BEATLESVOX_LEGACY") != nullptr;
+    if (!beatlesLegacy && obj("tubes_default")) loadBeatles();
     SDL_Log("RB vocals: trackpanel's vocals (VocalTrackDir, %d objects), env %s", int(vox_->objects.size()), env_ ? "track.env" : "none");
     if (SDL_getenv("GD09_VOCALSCENE_LOG"))
         for (const char* n : {"vocal_warning.mnm", "track_flash_all_on.mnm", "vocal_mask.mnm"})
@@ -775,16 +777,45 @@ void VocalTrackView::drawScene(Canvas& c, const VocalTrack& track, const VocalPl
     pitchLoY_ = wpos("pitch_bottom.trans", 2, 1.0f), pitchHiY_ = wpos("pitch_top.trans", 2, 3.0f);
     tubeZ_ = wpos("now_bar.grp", 1, 0.0f) - 0.02f;  // in front of the background [I]
     rightX_ = wpos("fade_right.mesh", 0, 12.0f), leftX_ = wpos("fade_left.mesh", 0, -12.0f);
+    // Card C6: the Beatles' track names its edges and the now bar by Trans
+    // [C data: track_left / track_right / now_bar.trans].
+    State sp = s;
+    if (beatles_) {
+        nowX_ = wpos("now_bar.trans", 0, nowX_);
+        leftX_ = wpos("track_left.trans", 0, leftX_), rightX_ = wpos("track_right.trans", 0, rightX_);
+        tubeZ_ = wpos("now_bar.trans", 1, tubeZ_ + 0.02f) - 0.02f;
+        if (sp.partCount <= 0) sp.parts[0] = &track, sp.partCount = 1;
+        // num_lyric_lines.anim: frame 1 the lead row, 2 the harmony row too [C data: its keys].
+        const float lines = sp.partCount > 1 ? 2.0f : 1.0f;
+        if (lines != linesFrame_) linesFrame_ = lines, setFrame(obj("num_lyric_lines.anim"), lines);
+        static bool logged = false;
+        if (!logged) {
+            logged = true;
+            auto P = [&](const char* n) {
+                if (const scene::Object* o = obj(n)) {
+                    const scene::Xfm w = pose_.world(o);
+                    SDL_Log("RB vocals: %s at %.2f %.2f %.2f", n, double(w.pos[0]), double(w.pos[1]), double(w.pos[2]));
+                }
+            };
+            for (const char* n : {"now_bar.trans", "track_left.trans", "track_right.trans", "track_top.trans", "track_bottom.trans", "pitch_bottom.trans",
+                                  "pitch_top.trans", "scroller.trans", "lead_lyric_scroller.trans", "harmony_lyric_scroller.trans",
+                                  "semibold_word_lead_agenda02.txt", "semibold_word_harmony_agenda02.txt", "phrase_marker.mesh"})
+                P(n);
+        }
+    }
     // The scroll: the stretch from the now bar to the right fade in kAheadMs [I].
     unitsPerMs_ = (rightX_ - nowX_) / kAheadMs;
     // The pitch range: the notes in view, at least an octave, two semitones
     // of room each side [I: RB's range follows the phrases' notes].
     {
         int lo = 127, hi = 0;
-        for (const VocalNote& n : track.notes) {
-            if (n.ms + n.durationMs < s.t - 1000) continue;
-            if (n.ms > s.t + kAheadMs + 1000) break;
-            if (!n.unpitched) lo = std::min(lo, n.pitch), hi = std::max(hi, n.pitch);
+        for (int k = 0; k < std::max(1, sp.partCount); ++k) {  // C6: every part's notes
+            const VocalTrack& tk = sp.partCount > 0 && sp.parts[k] ? *sp.parts[k] : track;
+            for (const VocalNote& n : tk.notes) {
+                if (n.ms + n.durationMs < s.t - 1000) continue;
+                if (n.ms > s.t + kAheadMs + 1000) break;
+                if (!n.unpitched) lo = std::min(lo, n.pitch), hi = std::max(hi, n.pitch);
+            }
         }
         if (lo > hi) lo = 55, hi = 67;
         float a = float(lo) - 2, b = float(hi) + 2;
@@ -841,10 +872,16 @@ void VocalTrackView::drawScene(Canvas& c, const VocalTrack& track, const VocalPl
     }
     for (const scene::Object* o : gfx::dirDrawList(*vox_)) drawMember(mr, o, vox_, 0);
     drawTambourine(mr, track, judge, s);
-    drawMarkers(mr, track, s);
-    drawTubes(mr, track, s);
-    drawFuse(mr, s);
-    drawLyrics(mr, track, judge, s);
+    if (beatles_) {
+        drawMarkers(mr, *sp.parts[0], s);
+        drawTubesB(mr, sp);
+        drawLyricsB(mr, sp);
+    } else {
+        drawMarkers(mr, track, s);
+        drawTubes(mr, track, s);
+        drawFuse(mr, s);
+        drawLyrics(mr, track, judge, s);
+    }
     // The phrase's rating (phrase_feedback.txt) for a while after it [I: 1.2 s].
     if (const scene::Text* fb = obj("phrase_feedback.txt") ? obj("phrase_feedback.txt")->as<scene::Text>() : nullptr;
         fb && s.lastRating && s.t - s.lastRatingMs < 1200 && s.t >= s.lastRatingMs) {
@@ -1194,4 +1231,234 @@ void VocalTrackView::drawFuse(gfx::MaterialRenderer& mr, const State& s) {
     setEnv(mr);
     if (!fusePr_) fusePr_ = std::make_unique<gfx::ParticleRenderer>(cache_->device());
     fuse_->draw(*fusePr_, mr, *cache_, camera_, gfx::Mat4::identity(), &pose_);
+}
+
+// ---- Card C6: the Beatles' VocalTrackDir (lead + up to two harmonies) ----
+
+namespace {
+
+// A property of an Object's DataArray record by its key: the node after
+// the key symbol (a string / symbol, or a number) [C data: tube_style /
+// font_style records, keys as vocals.dta names them].
+bool recordProp(const Bytes& d, const char* key, std::string* str, float* num) {
+    auto be32 = [&](size_t p) { return uint32_t(d[p]) << 24 | uint32_t(d[p + 1]) << 16 | uint32_t(d[p + 2]) << 8 | uint32_t(d[p + 3]); };
+    const size_t n = std::strlen(key);
+    for (size_t p = 0; p + n + 12 <= d.size(); ++p) {
+        if (be32(p) != n || std::memcmp(&d[p + 4], key, n) != 0) continue;
+        size_t q = p + 4 + n;
+        const uint32_t type = be32(q), v = be32(q + 4);
+        q += 8;
+        if (type == 1 || type == 0) {
+            if (num) {
+                if (type == 1) std::memcpy(num, &v, 4);
+                else *num = float(int(v));
+            }
+            if (str) str->clear();
+            return true;
+        }
+        if (type == 4 || type == 5 || type == 0x12) {  // an object, a symbol, a string
+            if (q + v > d.size()) return false;
+            if (str) str->assign(reinterpret_cast<const char*>(&d[q]), v);
+            return true;
+        }
+        return false;
+    }
+    return false;
+}
+
+// tube_style's colour symbols (green yellow orange brown purple blue white)
+// as RGB [I: the symbol's plain colour; the lyrics' sung syllable takes it].
+std::array<float, 4> styleColor(const std::string& sym) {
+    if (sym == "green") return {0.30f, 0.85f, 0.30f, 1};
+    if (sym == "yellow") return {0.95f, 0.85f, 0.20f, 1};
+    if (sym == "orange") return {1.00f, 0.55f, 0.10f, 1};
+    if (sym == "brown") return {0.70f, 0.45f, 0.20f, 1};
+    if (sym == "purple") return {0.62f, 0.32f, 0.85f, 1};
+    if (sym == "blue") return {0.25f, 0.55f, 1.00f, 1};
+    return {1, 1, 1, 1};
+}
+
+}  // namespace
+
+void VocalTrackView::loadBeatles() {
+    beatles_ = true;
+    auto mat = [&](const std::string& n) { return n.empty() || !obj(n) ? nullptr : obj(n)->as<scene::Mat>(); };
+    if (const scene::Object* ts = obj("tubes_default")) {
+        const Bytes& d = ts->record;
+        static const char* const keys[3] = {"lead", "harmony_1", "harmony_2"};
+        float same = 0;
+        recordProp(d, "same_as_harmony_1", nullptr, &same);
+        recordProp(d, "test_size", nullptr, &tubeSize_);
+        for (int k = 0; k < 3; ++k) {
+            const std::string base = keys[k];
+            std::string back, front, phon, col;
+            const int from = k == 2 && same != 0 ? 1 : k;  // same_as_harmony_1: harmony 2 takes harmony 1's
+            recordProp(d, (std::string(keys[from]) + "_back").c_str(), &back, nullptr);
+            recordProp(d, (std::string(keys[from]) + "_front").c_str(), &front, nullptr);
+            recordProp(d, (base + "_phoneme").c_str(), &phon, nullptr);
+            recordProp(d, (std::string(keys[from]) + "_color").c_str(), &col, nullptr);
+            tubeStyle_[size_t(k)] = {mat(back), mat(front), mat(phon), styleColor(col)};
+            SDL_Log("RB vocals: %s tube back %s front %s phoneme %s colour %s", base.c_str(), back.c_str(), front.c_str(), phon.c_str(), col.c_str());
+        }
+    }
+    auto text = [&](const std::string& n) { return n.empty() || !obj(n) ? nullptr : obj(n)->as<scene::Text>(); };
+    if (const scene::Object* fs = obj("font_agenda_semibold")) {
+        std::string a, b, c, e;
+        recordProp(fs->record, "lead_text", &a, nullptr);
+        recordProp(fs->record, "lead_phoneme_text", &b, nullptr);
+        recordProp(fs->record, "harmony_text", &c, nullptr);
+        recordProp(fs->record, "harmony_phoneme_text", &e, nullptr);
+        leadText_ = text(a), leadPhonemeText_ = text(b), harmText_ = text(c), harmPhonemeText_ = text(e);
+    }
+    // The tube Lines and phoneme groups are the VocalTrackDir's templates
+    // (drawn per note by the view) [I].
+    for (const char* n : {"phoneme_mask.mesh", "harmony_deploy.mesh", "lead_deploy.mesh", "deploy_mask_lyric.mesh", "freestyle_mask01.mesh",
+                          "freestyle_mask_remote.mesh", "freestyle_mask_remote_solo.mesh"})
+        if (const scene::Object* o = obj(n)) pose_.setShowing(o, false);
+    SDL_Log("RB vocals: Beatles tube style (size %.3f), lead text %s, harmony text %s", double(tubeSize_), leadText_ ? "yes" : "no", harmText_ ? "yes" : "no");
+}
+
+// The tubes of every part: one strip per note from its start to its end at
+// its pitch (talkies across the middle) with the part's back mat, then its
+// front (talkies: the phoneme mat), test_size x 2 high (tube_style apply
+// sets the Lines' width so) [C data; I: the strip shape, the caps].
+void VocalTrackView::drawTubesB(gfx::MaterialRenderer& mr, const State& s) {
+    const scene::Mesh* tmpl = obj("now_bar.mesh") ? obj("now_bar.mesh")->as<scene::Mesh>() : nullptr;
+    if (!tmpl) return;
+    verts_.clear(), indices_.clear();
+    struct Range {
+        int layer;
+        const scene::Mat* mat;
+        int first;
+    };
+    std::vector<Range> ranges;
+    const float y = tubeZ_, half = tubeSize_;
+    auto quad = [&](int layer, const scene::Mat* m, float x0, float x1, float z0, float z1, float u0, float u1, float dy) {
+        if (!m || verts_.size() / 16 + 4 > 65000) return;
+        const uint16_t b = uint16_t(verts_.size() / 16);
+        const float q[4][4] = {{x0, z0, u0, 1}, {x1, z0, u1, 1}, {x1, z1, u1, 0}, {x0, z1, u0, 0}};
+        for (const auto& v : q) verts_.insert(verts_.end(), {v[0], y + dy, v[1], 0, -1, 0, 1, 1, 1, 1, v[2], v[3], 1, 0, 0, 1});
+        ranges.push_back({layer, m, int(indices_.size())});
+        for (uint16_t k : {0, 1, 2, 0, 2, 3}) indices_.push_back(uint16_t(b + k));
+    };
+    const float mid = 0.5f * (pitchLoY_ + pitchHiY_);
+    const int n = std::max(1, s.partCount);
+    for (int part = n - 1; part >= 0; --part) {  // the lead drawn last, on top
+        const VocalTrack* t = s.parts[part];
+        if (!t) continue;
+        const TubeStyle& st = tubeStyle_[size_t(part)];
+        for (size_t i = 0; i < t->notes.size(); ++i) {
+            const VocalNote& nt = t->notes[i];
+            if (nt.ms + nt.durationMs < s.t - 1500) continue;
+            if (nt.ms > s.t + kAheadMs) break;
+            const float x0 = std::max(leftX_, xOf(nt.ms, s.t)), x1 = std::min(rightX_, xOf(nt.ms + std::max(nt.durationMs, 60.0f), s.t));
+            if (x1 <= x0) continue;
+            const float z = nt.unpitched ? mid : pitchZ(float(nt.pitch));
+            const scene::Mat* front = nt.unpitched && st.phoneme ? st.phoneme : st.front;
+            const float cap = std::min(2 * half, 0.5f * (x1 - x0));
+            // Layers: 0 the backs, 1 the fronts, a part's above the one after it.
+            const float dy = -0.001f * float(n - part);
+            for (int layer = 0; layer < 2; ++layer) {
+                const scene::Mat* m = layer == 0 ? (nt.unpitched ? nullptr : st.back) : front;
+                const int L = layer * 3 + (2 - part);
+                quad(L, m, x0, x0 + cap, z - half, z + half, 0.0f, 0.5f, dy);
+                quad(L, m, x0 + cap, x1 - cap, z - half, z + half, 0.5f, 0.5f, dy);
+                quad(L, m, x1 - cap, x1, z - half, z + half, 0.5f, 1.0f, dy);
+                // A slide ("+") joins the previous note's end to this one's start.
+                if (nt.slide && i > 0 && !nt.unpitched && !t->notes[i - 1].unpitched) {
+                    const VocalNote& p = t->notes[i - 1];
+                    const float px = xOf(p.ms + p.durationMs, s.t), pz = pitchZ(float(p.pitch));
+                    if (px < x0) quad(L, m, std::max(leftX_, px), x0, std::min(pz, z) - half, std::max(pz, z) + half, 0.5f, 0.5f, dy);
+                }
+            }
+            ++notesDrawn_;
+        }
+    }
+    if (indices_.empty()) return;
+    std::stable_sort(ranges.begin(), ranges.end(), [](const Range& a, const Range& b) { return a.layer < b.layer; });
+    if (!tubeMesh_) tubeMesh_ = std::make_unique<gfx::DynamicMesh>(cache_->device());
+    const gfx::GpuMesh all = tubeMesh_->upload(verts_, indices_);
+    setEnv(mr);
+    for (const Range& r : ranges) {
+        gfx::GpuMesh part = all;
+        part.firstIndex = r.first, part.indexCount = 6;
+        gfx::drawMesh(mr, *cache_, *tmpl, gfx::Mat4::identity(), &pose_, r.mat, nullptr, &part);
+    }
+}
+
+// One lyric row: the syllables of its parts at their notes' x (a word never
+// overlapping the one before it), the row's Text (the phoneme Text for
+// talkies) at its place [C data: the Texts, lyrics.grp / lyrics_harmony.grp].
+// Colours [I]: upcoming the Text's own colour (gold in an Overdrive phrase),
+// the syllable being sung its part's tube colour, sung ones grey.
+void VocalTrackView::drawLyricRow(gfx::MaterialRenderer& mr, const State& s, const std::vector<std::pair<const VocalTrack*, int>>& src,
+                                  const scene::Text* word, const scene::Text* talky) {
+    if (!word) return;
+    struct Syl {
+        const VocalNote* n;
+        const VocalTrack* t;
+        size_t idx;
+        int part;
+    };
+    std::vector<Syl> syl;
+    for (const auto& [t, part] : src) {
+        if (!t) continue;
+        for (size_t i = 0; i < t->notes.size(); ++i) {
+            const VocalNote& n = t->notes[i];
+            if (n.ms + n.durationMs < s.t - 1500) continue;
+            if (n.ms > s.t + kAheadMs) break;
+            if (n.text.empty() || n.slide) continue;
+            // Harmony 2's syllable sung with harmony 1's on the same tick is
+            // the same word: one shown [I].
+            bool dup = false;
+            for (const Syl& o : syl) dup = dup || (o.part != part && o.n->tick == n.tick);
+            if (!dup) syl.push_back({&n, t, i, part});
+        }
+    }
+    std::stable_sort(syl.begin(), syl.end(), [](const Syl& a, const Syl& b) { return a.n->tick < b.n->tick; });
+    const scene::Xfm ww = pose_.world(word);
+    const scene::Xfm tw = talky ? pose_.world(talky) : ww;
+    if (static int logged = 0; logged < 2)
+        ++logged, SDL_Log("RB vocals: lyric row text align 0x%x colour %.2f %.2f %.2f %.2f size %.2f", word->align, double(word->color[0]), double(word->color[1]),
+                          double(word->color[2]), double(word->color[3]), double(word->size));
+    // Upcoming syllables white [I: the Texts' authored colour is the
+    // editor's preview].
+    const std::array<float, 4> own = {1, 1, 1, 1};
+    static const float kGold[4] = {0.94f, 0.75f, 0.16f, 1}, kGrey[4] = {0.43f, 0.43f, 0.43f, 1};
+    float pen = -1e9f;
+    for (const Syl& y : syl) {
+        const VocalNote& n = *y.n;
+        const float x = std::max(xOf(n.ms, s.t), pen);
+        if (x > rightX_) continue;
+        std::string w = n.text;
+        while (!w.empty() && w.back() == '/') w.pop_back();  // a charting mark, not shown [I]
+        if (w.empty()) continue;
+        if (n.joinNext) w += "-";
+        float endMs = n.ms + n.durationMs;
+        for (size_t j = y.idx + 1; j < y.t->notes.size() && y.t->notes[j].slide; ++j) endMs = y.t->notes[j].ms + y.t->notes[j].durationMs;
+        const bool od = n.phrase >= 0 && size_t(n.phrase) < y.t->phrases.size() && y.t->phrases[size_t(n.phrase)].overdrive;
+        const float* tint = s.t < n.ms ? (od ? kGold : own.data()) : s.t <= endMs ? tubeStyle_[size_t(y.part)].color.data() : kGrey;
+        const bool tk = n.unpitched && talky;
+        scene::Xfm at = tk ? tw : ww;
+        at.pos[0] = x;
+        if (x < leftX_) {  // scrolled off the track's left edge
+            pen = x;
+            continue;
+        }
+        const float wd = drawText(mr, &n, tk ? *talky : *word, w, at, tint);
+        pen = x + wd + (n.joinNext ? 0.0f : 0.3f * (tk ? talky : word)->size);
+        if (x >= leftX_) ++lyricsDrawn_;
+    }
+}
+
+// The lead row (lyrics.grp) holds the lead's syllables, the harmony row
+// (lyrics_harmony.grp) harmony 1's and 2's [C data: the two rows and their
+// Texts; num_lyric_lines.anim shows the harmony row at frame 2].
+void VocalTrackView::drawLyricsB(gfx::MaterialRenderer& mr, const State& s) {
+    drawLyricRow(mr, s, {{s.parts[0], 0}}, leadText_, leadPhonemeText_);
+    if (s.partCount > 1) {
+        std::vector<std::pair<const VocalTrack*, int>> h;
+        for (int k = 1; k < s.partCount; ++k) h.push_back({s.parts[k], k});
+        drawLyricRow(mr, s, h, harmText_ ? harmText_ : leadText_, harmPhonemeText_);
+    }
 }

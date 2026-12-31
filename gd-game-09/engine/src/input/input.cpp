@@ -611,6 +611,18 @@ bool Input::padConnected(int slot) const {
     return keyboardSlot() == slot;
 }
 
+bool Input::padHasDevice(int slot) const {
+    if (splitKeyboard_ && slot < 2) return true;
+    if (!playerEnabled(slot)) return false;
+    for (const auto& [id, p] : pads_)
+        if (p.slot == slot) return true;
+    for (const auto& [id, m] : midiDevs_)
+        if (m.slot == slot) return true;
+    for (const auto& [id, x] : kbs_)
+        if (x.slot == slot) return true;
+    return false;
+}
+
 void Input::setPlayerEnabled(int player, bool on) {
     if (player != 1 || p2Enabled_ == on) return;  // player 1 is always on
     p2Enabled_ = on;

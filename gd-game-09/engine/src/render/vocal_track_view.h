@@ -92,6 +92,10 @@ public:
         float labelAtMs = -1e30f;  // the panel's intro (the band's labels pop with it)
         int tambourinePercent = -1;
         bool singing = false;  // the pitch is on the target (the tube's hit glow)
+        // Card C6, the Beatles' harmonies: the vocal parts drawn (parts[0]
+        // the lead, then harmony 1 and 2). partCount 0: `track` alone.
+        const VocalTrack* parts[3] = {nullptr, nullptr, nullptr};
+        int partCount = 0;
     };
     VocalTrackView();
     ~VocalTrackView();
@@ -127,6 +131,31 @@ private:
     void drawMarkers(gfx::MaterialRenderer& mr, const VocalTrack& track, const State& s);
     void drawLyrics(gfx::MaterialRenderer& mr, const VocalTrack& track, const VocalPlayer& judge, const State& s);
     void drawTambourine(gfx::MaterialRenderer& mr, const VocalTrack& track, const VocalPlayer& judge, const State& s);
+    // Card C6: the Beatles' VocalTrackDir (track/vocals.milo of TBRB): its
+    // tube_style (tubes_default: per part back / front / phoneme mats and a
+    // colour), font_style (font_agenda_semibold: lead / harmony word and
+    // phoneme Texts), lyric rows (lyrics.grp / lyrics_harmony.grp, shown by
+    // num_lyric_lines.anim frame 1 or 2), track_left / track_right.trans
+    // [C data]. GD09_BEATLESVOX_LEGACY=1: the RB2 path.
+    bool beatles_ = false;
+    float linesFrame_ = -1;
+    struct TubeStyle {
+        const scene::Mat* back = nullptr;
+        const scene::Mat* front = nullptr;
+        const scene::Mat* phoneme = nullptr;
+        std::array<float, 4> color{1, 1, 1, 1};
+    };
+    std::array<TubeStyle, 3> tubeStyle_;
+    float tubeSize_ = 0.07f;
+    const scene::Text* leadText_ = nullptr;
+    const scene::Text* leadPhonemeText_ = nullptr;
+    const scene::Text* harmText_ = nullptr;
+    const scene::Text* harmPhonemeText_ = nullptr;
+    void loadBeatles();
+    void drawTubesB(gfx::MaterialRenderer& mr, const State& s);
+    void drawLyricsB(gfx::MaterialRenderer& mr, const State& s);
+    void drawLyricRow(gfx::MaterialRenderer& mr, const State& s, const std::vector<std::pair<const VocalTrack*, int>>& src, const scene::Text* word,
+                      const scene::Text* talky);
     // Card C48: the VocalTrackDir's EventTriggers and anims (TransAnim,
     // MatAnim, PropAnim through RbHudView::applyPropAnimTo), as RbHudView
     // plays the panel's: tasks run each frame on pose_.

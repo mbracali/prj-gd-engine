@@ -270,4 +270,6 @@ public:
     virtual bool padIsGamepad(int /*pad*/) { return false; }
     // Whether local player `pad` has a controller (the band lobby).
     virtual bool padConnected(int /*pad*/) { return false; }
+    // Card C6: the pad is the keyboard's fallback slot only (no controller).
+    virtual bool padKeyboardOnly(int /*pad*/) { return false; }
 };

@@ -16,10 +16,12 @@
 #include "data/game_data.h"
 #include "render/anim_rate.h"
 #include "render/draw_order.h"
+#include "render/rb_hud_view.h"
 #include "render/rb_prop_anim.h"
 #include "render/renderer.h"
 #include "render/text_layout.h"
 #include "scene/milo.h"
+#include "scene/ui_objects.h"
 #include "scene/world_objects.h"
 
 RbTrackView::RbTrackView() = default;
@@ -1277,6 +1279,16 @@ void RbTrackView::meterEvents(float nowMs) {
                 pose_.setShowing(txt, total > 1);
                 texts_[txt] = std::to_string(total) + "x";
             }
+            // Card C6: the Beatles' meter has a BandLabel, multiplier.lbl
+            // (streak_multiplier_fmt "%dx"), shown by new_streak.trig and
+            // hidden by end_streak / hide_multiplier.trig [C data].
+            // GD09_MULTLBL_LEGACY=1: not set (not drawn).
+            static const bool lblLegacy = SDL_getenv("GD09_MULTLBL_LEGACY") != nullptr;
+            if (const scene::Object* lbl = streakFx_.dir->get("multiplier.lbl"); lbl && !lblLegacy) {
+                texts_[lbl] = std::to_string(total) + "x";
+                if (total <= 1) pose_.setShowing(lbl, false);
+                else if (w.total <= 1) pose_.setShowing(lbl, true);  // new_streak.trig's show (also when it does not fire)
+            }
             if (total > 1 && w.total > 0) {
                 // The tag's frame before the trigger (card C22): kept below.
                 auto had = mm ? animFrame_.find(mm) : animFrame_.end();
@@ -1321,6 +1333,13 @@ void RbTrackView::meterEvents(float nowMs) {
         }
         const float wipe = mult >= m.maxMultiplier ? 1.0f : float(m.streak % 10) / 10.0f;
         fxSetFrame(streakFx_, streakFx_.dir->get("meter_wipe.mnm"), wipe);
+        // Card C6: the Beatles' glass fill is meter_wipe.anim (meter_wipe.mat's
+        // tex_xfm x from -0.5 at frame 0 to 0 at 1: multiplier_meter.tex slides
+        // in) [C data]; the share as RB2's wipe [I]. The original's glass is
+        // dark with no streak, all teal at 4x [xref 20_song_hellogoodbye_3,
+        // 21_autoplay_hellogoodbye_1]. GD09_STREAKWIPE_LEGACY=1: not driven.
+        static const bool wipeLegacy = SDL_getenv("GD09_STREAKWIPE_LEGACY") != nullptr;
+        if (!wipeLegacy) fxSetFrame(streakFx_, streakFx_.dir->get("meter_wipe.anim"), wipe);
         meterShown_.wipe = wipe;
         meterShown_.multiplier = total > 1 ? std::to_string(total) + "x" : "";
     }
@@ -1613,6 +1632,17 @@ void RbTrackView::drawMember(gfx::MaterialRenderer& mr, gfx::SceneCache& cache, 
         const gfx::TextLayout layout = gfx::layoutText(&fm, str, st);
         if (!textDrawer_) textDrawer_ = std::make_unique<gfx::TextDrawer>(cache);
         textDrawer_->draw(mr, t, *font, layout, gfx::toMat4(pose_.world(t)));
+    } else if (o->as<scene::BandLabel>() && labelHud_) {
+        // Card C6: a BandLabel (the Beatles' multiplier.lbl) through the HUD's
+        // label styles, its string as the meter set it.
+        auto it = texts_.find(o);
+        if (it == texts_.end() || it->second.empty()) return;
+        RbHudView::LabelLayout ll;
+        if (!labelHud_->layoutLabel(*o, it->second, ll) || !ll.layout) return;
+        setEnv(mr, cache, env);
+        if (!textDrawer_) textDrawer_ = std::make_unique<gfx::TextDrawer>(cache);
+        const float rgb[3] = {ll.rgb[0], ll.rgb[1], ll.rgb[2]};
+        textDrawer_->draw(mr, o, *ll.font, *ll.layout, gfx::toMat4(scene::compose(ll.fit, pose_.world(o))), rgb);
     } else if (o->as<scene::DirObj>() && dir) {
         // An inline RndDir in the group (the smasher plate's
         // gem_smashers.grp: gem_smasher0..4, one fret each): its own
@@ -2088,6 +2118,7 @@ void RbTrackView::drawTails(gfx::MaterialRenderer& mr, gfx::SceneCache& cache, c
 }
 
 void RbTrackView::draw(gfx::Renderer& r, gfx::SceneCache& cache, const Song& song, const PlayerView& player, float nowMs, float trackSpeed) {
+    labelHud_ = player.labelHud;
     if (!track_) return;
     int vx, vy, vw, vh;
     r.pictureRect(vx, vy, vw, vh);

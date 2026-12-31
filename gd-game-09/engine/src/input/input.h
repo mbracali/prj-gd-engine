@@ -208,6 +208,9 @@ public:
     // the split keyboard it plays both: P2 on H J K L ; (frets), N / M
     // (strum), B (Star Power), O (Start).
     bool padConnected(int slot) const;
+    // Card C6: a pad, MIDI device or extra keyboard holds the slot (not the
+    // keyboard's fallback slot alone).
+    bool padHasDevice(int slot) const;
     // Players 1..2 (GH2 has two). Player 1 is always on; a player turned off
     // has no device (its device works the menus only) until turned on again.
     static constexpr int kPlayers = 4;  // Rock Band: four local players (wave 02)

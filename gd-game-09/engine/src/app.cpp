@@ -192,7 +192,7 @@ Part partFor(const Song& song, const std::string& instrument, bool coop) {
     (void)coop;
     if (instrument == "bass" && song.hasPart[size_t(Part::Bass)]) return Part::Bass;
     if ((instrument == "drum" || instrument == "drums") && song.hasPart[size_t(Part::Drums)]) return Part::Drums;
-    if (instrument == "vocals" && song.hasPart[size_t(Part::Vocals)]) return Part::Vocals;
+    if ((instrument == "vocals" || instrument == "harmony") && song.hasPart[size_t(Part::Vocals)]) return Part::Vocals;
     return Part::Guitar;
 }
 
@@ -485,6 +485,7 @@ public:
     void applyOptions(float band, float guitar, float fx, bool lefty0, bool lefty1, int syncOffsetMs) override;
     void applyStemVolumes(float crowd, float vocals) override { mixer_.setStemVolumes(crowd, vocals); }
     bool padConnected(int pad) override { return input_.padConnected(pad); }
+    bool padKeyboardOnly(int pad) override { return input_.padConnected(pad) && !input_.padHasDevice(pad); }
     int controllerType(int pad) override;
     bool padIsGamepad(int pad) override;
     void quit() override { running_ = false; }
@@ -689,6 +690,7 @@ private:
         std::unique_ptr<Rules> rules;  // its instrument's (D127); before player: it outlives it
         std::unique_ptr<Player> player;
         std::unique_ptr<VocalPlayer> vocal;
+        bool harmony = false;  // card C6: the harmonies drawn (part "harmony")
         std::unique_ptr<VocalInput> mic;
         std::unique_ptr<Autoplay> bot;
         std::unique_ptr<RbTrackView> track;
@@ -702,6 +704,14 @@ private:
     std::vector<RbSeat> seats_;
     std::vector<GameSetup::RbMember> rbBandSetup_;
     bool player0Out_ = false;
+    // Card C6: player 0 sings the harmonies (part "harmony": seldiff's
+    // Harmony, --part harmony, GD09_HARMONY=1) on a song with 2+ parts.
+    bool harmony_ = false;
+    void harmonyParts(VocalTrackView::State& vs, bool on) const {
+        if (!on || !song_ || song_->harmonyParts < 2) return;
+        vs.partCount = song_->harmonyParts;
+        for (int k = 0; k < vs.partCount; ++k) vs.parts[k] = &song_->harmony[size_t(k)];
+    }
     float rbTrackDiff_ = -1;  // the mean difficulty the gem tracks were configured for
     int rbTrackCount_ = 0;    // card C42: the gem tracks' count they were configured for (N_player_wide)
     std::array<int, 4> fails_{};
@@ -1485,6 +1495,11 @@ bool App::loadSong(const SongInfo& info, int difficulty, bool autoplay, float ba
         // voice from the microphone (or GD09_VOCALS_FILE); player_ plays the
         // empty gem chart and carries the judge's numbers.
         if (part0 == Part::Vocals && song_->vocals.empty()) part0 = Part::Guitar;
+        {
+            static const bool forceHarm = SDL_getenv("GD09_HARMONY") != nullptr;
+            harmony_ = part0 == Part::Vocals && song_->harmonyParts > 1 && (parts_[0] == "harmony" || parts_[0] == "harmonies" || forceHarm);
+            if (harmony_) SDL_Log("vocals: the harmonies, %d parts", song_->harmonyParts);
+        }
         parts_[0] = part0 == Part::Drums ? "drum" : part0 == Part::Bass ? "bass" : part0 == Part::Vocals ? "vocals" : "guitar";
         // The drums, wave 02 (controls B1): the drum chart keeps its native
         // lanes (0 kick, 1 red, 2 yellow, 3 blue, 4 green) and is split so
@@ -2409,6 +2424,7 @@ void App::makeSeats(bool autoplay) {
         Part part = partFor(*song_, m.part == "drums" ? "drum" : m.part, false);
         if (part == Part::Vocals && (song_->vocals.empty() || haveVocals)) part = Part::Guitar;
         if (part == Part::Vocals) haveVocals = true;
+        st.harmony = part == Part::Vocals && m.part == "harmony";
         st.part = part == Part::Drums ? "drum" : part == Part::Bass ? "bass" : part == Part::Vocals ? "vocals" : "guitar";
         st.rules = std::make_unique<Rules>(rulesFor(part));
         const Rules& r = *st.rules;
@@ -2652,6 +2668,7 @@ void App::drawSeats(float t, float speed) {
             // C48: the labels through the HUD's styles, the beat rates, the name.
             vs.hud = rbHud_ && rbHud_->loaded() ? rbHud_.get() : nullptr, vs.tempo = &song_->tempo;
             vs.labelAtMs = rbExtendMs_, vs.playerName = "Player " + std::to_string(seatIx + 2);
+            harmonyParts(vs, st.harmony);
             vocalView_.draw(canvas_, song_->vocals, *st.vocal, vs);
             continue;
         }
@@ -2659,6 +2676,7 @@ void App::drawSeats(float t, float speed) {
         RbTrackView::PlayerView pv;
         const Player* p = st.player.get();
         pv.chart = &p->chart();
+        pv.labelHud = rbHud_ && rbHud_->loaded() ? rbHud_.get() : nullptr;  // card C6
         pv.hit = [p](int i) { return p->gemHit(i) || !p->owned(i); };
         pv.missed = [p, t](int i) { return !p->gemHit(i) && p->chart().gems[size_t(i)].ms < t - 150.0f; };
         pv.phraseIntact = [p](int ph) { return p->phraseIntact(ph); };
@@ -5705,6 +5723,7 @@ void App::drawRbTrack0(float t, float speed) {
         vs.overdriveActive = vocal_->overdriveActive(), vs.overdrive = vocal_->overdrive();
         vs.gemTracks = int(std::count_if(seats_.begin(), seats_.end(), [](const RbSeat& q) { return !q.vocal; }));
         vs.introAtMs = rbExtendMs_, vs.danger = !player0Out_ && vocalRating_ < 0.33f;  // C42
+        harmonyParts(vs, harmony_);
         vocalView_.draw(canvas_, song_->vocals, *vocal_, vs);
         return;
     }
@@ -5719,6 +5738,7 @@ void App::drawRbTrack0(float t, float speed) {
     RbTrackView::PlayerView pv;
     const Player* p = player_.get();
     pv.chart = &p->chart();
+    pv.labelHud = rbHud_ && rbHud_->loaded() ? rbHud_.get() : nullptr;  // card C6
     pv.hit = [p](int i) { return p->gemHit(i) || !p->owned(i); };
     pv.missed = [p, t](int i) { return !p->gemHit(i) && p->chart().gems[size_t(i)].ms < t - 150.0f; };  // [I] the miss window
     pv.phraseIntact = [p](int ph) { return p->phraseIntact(ph); };

@@ -108,6 +108,7 @@ std::vector<SongInfo> loadSongs(const GameData& data) {
         if (const DataNode* v = entry.find("genre")) s.genre = v->textAt(1);
         if (const DataNode* v = entry.find("decade")) s.decade = v->textAt(1);
         if (const DataNode* v = entry.find("vocal_gender")) s.vocalGender = v->textAt(1);
+        if (const DataNode* v = entry.find("vocal_parts")) s.vocalParts = v->intAt(1);
         if (const DataNode* v = entry.find("context")) s.context = v->intAt(1);
         if (const DataNode* r = entry.find("rank")) {
             for (size_t i = 1; i < r->children.size(); ++i) {

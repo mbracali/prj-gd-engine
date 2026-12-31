@@ -50,6 +50,7 @@ struct SongInfo {
     std::string bank;              // (bank sfx/tambourine_bank.milo): the vocal percussion sounds
     std::map<std::string, int> rank;  // (rank (drum 300) (guitar 285) ... (band 300)): the difficulty tiers
     std::string genre, decade, vocalGender;
+    int vocalParts = 1;  // card C6: songs.dtb (vocal_parts 1..3), the harmonies' singers
     int context = 0;               // (context n)
     bool tutorial = false;         // a tutorial / drum trainer / test track (no rank), not in the song lists
     bool unlockable = false;       // (unlockable TRUE): a bonus song, unlocked by the tours only (SongMgr 0x82434020) [C data]

@@ -146,6 +146,13 @@ struct Song {
     std::array<std::array<Chart, kDifficultyCount>, kPartCount> charts;
     std::array<bool, kPartCount> hasPart{};
     VocalTrack vocals;
+    // The Beatles' harmonies (card C6): PART HARM1 .. HARM3 [C data: 40 of
+    // the 45 songs have HARM1 + HARM2, 27 also HARM3]. HARM1 carries the
+    // phrase markers 105 / 106 and the Overdrive, HARM2 its own 105 phrases;
+    // HARM3 has no markers and takes HARM2's phrases [I]. harmonyParts: how
+    // many there are (0 none: the song plays its PART VOCALS only).
+    std::array<VocalTrack, 3> harmony;
+    int harmonyParts = 0;
     std::vector<DrumMix> drumMixes;
     // The bass ranges (gd02 GD02-036): every PART track's notes below pitch
     // 36 (the animation notes 12..15 of RB's tracks are not), [on, off] ms.

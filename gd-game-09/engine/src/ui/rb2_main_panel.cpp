@@ -488,8 +488,69 @@ public:
         }
         return PanelObj::handleNative(in, msg, args, r);
     }
+    // Card C6: the tip screens' tip.lbl shows a tip: config/gen/tips.dtb
+    // (proj9.dta (tips #include tips.dta)): (<token> (weight n) filters), the
+    // filters (instrument ...), (diff ...), (mode_property <prop> <value>)
+    // against player 1's part, difficulty and the mode; one at random by
+    // weight [C data: the list and its filters; I: the pick, the label
+    // filled on enter (the native's random context is not read)].
+    // GD09_LOADINGTIP_LEGACY=1: tip.lbl as the milo has it (blank).
+    void enter() override {
+        PanelObj::enter();
+        if (legacy() || SDL_getenv("GD09_LOADINGTIP_LEGACY")) return;
+        ComponentObj* tip = view && view->find("tip.lbl") ? component("tip.lbl") : nullptr;
+        if (!tip) return;
+        const std::string tok = pickTip(ui.interp());
+        if (tok.empty()) return;
+        tip->setProp(ui.interp(), "text_token", Value::symbol(tok));
+        if (SDL_getenv("GD09_UILOG")) SDL_Log("ui: loading tip %s", tok.c_str());
+    }
 
 private:
+    std::string pickTip(Interp& in) {
+        DataNode root;
+        try {
+            root = parseDtb(ui.data().read("config/gen/tips.dtb"));
+            resolveConditionals(root, {"HX_XBOX", "_SHIP"});
+        } catch (const std::exception& e) {
+            SDL_Log("ui: tips.dtb: %s", e.what());
+            return {};
+        }
+        const Session::PlayerCfg& pc = ui.session().players[0];
+        static const char* const kTracks[] = {"drum", "bass", "guitar", "vocals"};
+        static const char* const kDiffs[] = {"easy", "medium", "hard", "expert"};
+        const std::string inst = kTracks[std::clamp(pc.trackType, 0, 3)], diff = kDiffs[std::clamp(pc.difficulty, 0, 3)];
+        auto listHas = [](const DataNode& f, const std::string& v) {
+            for (size_t k = 1; k < f.children.size(); ++k)
+                if (f.children[k].isText() && f.children[k].s == v) return true;
+            return false;
+        };
+        std::vector<std::pair<std::string, int>> pool;
+        int total = 0;
+        for (const DataNode& e : root.children) {
+            if (!e.isList() || e.children.empty() || !e.children[0].isText()) continue;
+            int weight = 100;
+            if (const DataNode* w = e.find("weight"); w && w->children.size() > 1) weight = w->intAt(1);
+            if (const DataNode* f = e.find("instrument"); f && !listHas(*f, inst)) continue;
+            if (const DataNode* f = e.find("diff"); f && !listHas(*f, diff)) continue;
+            if (const DataNode* f = e.find("mode_property"); f && f->children.size() > 2) {
+                const bool want = f->children[2].isText() ? f->textAt(2) == "TRUE" : f->intAt(2) != 0;
+                const bool have = in.send("gamemode", "get", {Value::symbol(f->textAt(1))}, false).truthy();
+                if (want != have) continue;
+            }
+            if (weight <= 0) continue;
+            pool.emplace_back(e.children[0].s, weight);
+            total += weight;
+        }
+        if (pool.empty() || total <= 0) return {};
+        if (const char* force = SDL_getenv("GD09_LOADINGTIP"); force && *force) return force;  // development aid
+        int pick = int(SDL_rand(total));
+        for (const auto& [k, w] : pool) {
+            if (pick < w) return k;
+            pick -= w;
+        }
+        return pool.back().first;
+    }
     std::string choose(Interp& in) {
         if (!chosen_.empty()) return chosen_;
         DataNode root;

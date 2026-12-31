@@ -303,6 +303,45 @@ Song buildSong(const MidiFile& midi, int hopoThresholdTicks) {
         song.vocals = parseVocals(*track, song.tempo);
         song.hasPart[size_t(Part::Vocals)] = !song.vocals.empty();
     }
+    // Card C6: the harmonies, PART HARM1 .. HARM3 (GD09_HARMONY_LEGACY=1:
+    // not read, as before).
+    static const bool harmLegacy = [] {
+        const char* e = SDL_getenv("GD09_HARMONY_LEGACY");
+        return e && *e && *e != '0';
+    }();
+    if (!harmLegacy) {
+        static const char* const names[3] = {"PART HARM1", "PART HARM2", "PART HARM3"};
+        for (int h = 0; h < 3; ++h) {
+            const MidiTrack* track = findTrack(midi, names[h]);
+            if (!track) break;
+            song.harmony[size_t(h)] = parseVocals(*track, song.tempo);
+            if (song.harmony[size_t(h)].empty()) break;
+            song.harmonyParts = h + 1;
+        }
+        // A part without phrase markers takes the one above's (HARM3 <- HARM2) [I].
+        for (int h = 1; h < song.harmonyParts; ++h) {
+            VocalTrack& v = song.harmony[size_t(h)];
+            if (!v.phrases.empty()) continue;
+            for (const VocalPhrase& src : song.harmony[size_t(h - 1)].phrases) {
+                VocalPhrase ph = src;
+                ph.firstNote = ph.lastNote = -1;
+                v.phrases.push_back(ph);
+            }
+            for (size_t i = 0; i < v.phrases.size(); ++i) {
+                VocalPhrase& ph = v.phrases[i];
+                for (size_t k = 0; k < v.notes.size(); ++k) {
+                    VocalNote& n = v.notes[k];
+                    if (n.tick < ph.startTick || n.tick >= ph.endTick || n.phrase >= 0) continue;
+                    n.phrase = int(i);
+                    if (ph.firstNote < 0) ph.firstNote = int(k);
+                    ph.lastNote = int(k);
+                }
+            }
+        }
+        if (song.harmonyParts)
+            SDL_Log("harmonies: %d parts, first notes at %.0f / %.0f / %.0f ms", song.harmonyParts, double(song.harmony[0].notes.empty() ? -1 : song.harmony[0].notes[0].ms),
+                    double(song.harmony[1].notes.empty() ? -1 : song.harmony[1].notes[0].ms), double(song.harmony[2].notes.empty() ? -1 : song.harmony[2].notes[0].ms));
+    }
     for (const MidiTrack& tr : midi.tracks) {  // tracks named "PART..." (GH2 0x82345B78)
         if (tr.name.rfind("PART", 0) != 0) continue;
         std::map<int, uint32_t> open;

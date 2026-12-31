@@ -18,6 +18,22 @@ namespace gfx {
 
 // ---- Font -------------------------------------------------------------------
 
+namespace {
+// Card C6: the Beatles' Font 17 monospace_numbers_shadow (the HUD score)
+// sets this flag, and the original lays its characters at a fixed pitch,
+// but 17-18 px at 1280 x 720 where a whole cell drew 23-24 [xref
+// 21_autoplay_hellogoodbye_3: "3, 821" starts at 1116 1135 1152 1169 1186,
+// the comma one pitch too]: the pitch is the '0' glyph's advance (0.768
+// cell: 17.9 px) [I: tabular figures as the zero's width]. Other revs keep
+// a cell. GD09_FONTMONO_LEGACY=1: a cell on rev 17 too.
+float fixedPitch(const scene::Font& flagged, const scene::Font& owner) {
+    static const bool legacy = SDL_getenv("GD09_FONTMONO_LEGACY") != nullptr;
+    if (legacy || flagged.version != 17) return 1.0f;
+    const float a = owner.glyphs['0'].advance;
+    return a > 0.05f && a <= 1.5f ? a : 1.0f;
+}
+}  // namespace
+
 FontMetrics::FontMetrics(const scene::Font& font) : font_(font), owner_(&font) {
     // texture_owner chain (RndFont +0x34 ObjOwnerPtr; 0x821D2E40 walks it
     // to the font that owns itself).
@@ -53,7 +69,7 @@ float FontMetrics::kern(unsigned char prev, unsigned char c, float kerning) cons
     return k;
 }
 
-float FontMetrics::advance(unsigned char c) const { return font_.monospace ? 1.0f : owner_->glyphs[c].advance; }
+float FontMetrics::advance(unsigned char c) const { return font_.monospace ? fixedPitch(font_, *owner_) : owner_->glyphs[c].advance; }
 
 void FontMetrics::uv(unsigned char c, float& u0, float& v0, float& u1, float& v1) const {
     const scene::Font::Glyph& g = owner_->glyphs[c];

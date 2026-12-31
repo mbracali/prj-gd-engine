@@ -50,6 +50,9 @@ class RbTrackView {
 public:
     // What the view needs of a player's judge.
     struct PlayerView {
+        // Card C6: the HUD whose label styles lay out the track's BandLabels
+        // (the Beatles' streak meter multiplier.lbl); null: not drawn.
+        class RbHudView* labelHud = nullptr;
         const Chart* chart = nullptr;
         std::function<bool(int gem)> hit;      // hit: not drawn
         std::function<bool(int gem)> missed;   // passed unhit: the miss widget
@@ -317,6 +320,7 @@ private:
     } meterSeen_;
     MeterShown meterShown_;
     std::map<const scene::Object*, std::string> texts_;  // a Text's string set by its script
+    class RbHudView* labelHud_ = nullptr;  // card C6: PlayerView::labelHud for this frame
     std::unique_ptr<gfx::TextDrawer> textDrawer_;
     void meterEvents(float nowMs);
     // One member of a draw group / directory draw list.
