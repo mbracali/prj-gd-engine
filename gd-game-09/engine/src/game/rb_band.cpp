@@ -931,6 +931,10 @@ std::string headerProp(const scene::ObjectHeader& h, const std::string& key) {
 }
 
 // char_objects.dta CharWeightSetter drummer_play get_hand_weight [C data].
+float drumHandWeight(const std::string& g);
+}  // namespace
+float bandDrumHandWeight(const std::string& g) { return drumHandWeight(g); }
+namespace {
 float drumHandWeight(const std::string& g) {
     static const std::map<std::string, float> w = {
         {"hihat_fast", 0.8f}, {"snare_fast", 0.5f}, {"cymbal_r_grab", 0.0f}, {"cymbal_l_grab", 0.0f}, {"cymbal_l_crash", 0.5f},
@@ -1326,7 +1330,7 @@ void Band::rbFaceGroup(Member& m, const scene::CharClipSamples& clip) {
 // CharDriverMidi midi_parser (RB 0x82342168) [C]: the clip starts `length`
 // before its first frame (seconds x its rate for a realtime clip) and
 // blends in over that length.
-bool Band::rbDriverClip(Member& m, const std::string& driver, scene::CharClipSamples* clip, float length) {
+bool Band::rbDriverClip(Member& m, const std::string& driver, scene::CharClipSamples* clip, float length, float blendPct) {
     chr::ClipDriver* d = m.character->driver(driver);
     if (!d || !clip) return false;
     float frames = length;
@@ -1342,7 +1346,8 @@ bool Band::rbDriverClip(Member& m, const std::string& driver, scene::CharClipSam
         const char* e = SDL_getenv("GD09_MIDICLIP_LEGACY");
         return e && *e && *e != '0';
     }();
-    d->playAt(clip, 0, (legacy ? clip->startFrame : 0.0f) - frames, 0, frames);
+    // gd09 r5 spec 3.2: the play node's blend is blend_override_pct x length (1 elsewhere).
+    d->playAt(clip, 0, (legacy ? clip->startFrame : 0.0f) - frames, 0, frames * blendPct);
     if (rbCheck_ && song_ && m.type == "rb_drum" && (driver == "left_hand.dmidi" || driver == "right_hand.dmidi")) {
         // bandcheck drum reach: the note, `length` from now (frame 0 lands there;
         // GD09_MIDICLIP_LEGACY: the clip's first frame).
@@ -2709,6 +2714,25 @@ bool Band::assembleP9(const GameData& data) {
         if (!data.exists(hh)) hh = "char/" + m9 + "/gen/" + m9 + "_headhands_short.milo_xbox";
         add("+1headhands", hh);
         add("+2outfit", "char/" + m9 + "/outfit/gen/" + config_.p9Outfit + ".milo_xbox");
+        // gd09 r5 (C7): the `rigging` category (r4 5.2): george / john
+        // guitar_rh, paul guitar_lh, ringo drum (its dmidis, sticks, IK).
+        if (!p9Legacy()) {
+            const std::string rig = m9 == "ringo" ? "drum" : m9 == "paul" ? "guitar_lh" : "guitar_rh";
+            // [I] The guitar rigging stays out by default: without its IK
+            // (which the port cannot place yet) its string / neck bones
+            // stretched the guitars into long spikes. GD09_P9GUITARRIG=1: in.
+            // The rigging's IK hands are rev 10 (r5 readers): none under
+            // GD09_CHARREV_LEGACY (those undecoded hands crashed the rig).
+            if (!SDL_getenv("GD09_CHARREV_LEGACY") && (m9 == "ringo" || SDL_getenv("GD09_P9GUITARRIG"))) add("+3rigging", "char/rigging/gen/" + rig + ".milo_xbox");
+            // instrument0 (r4 5.4): the member's first instrument outfit
+            // (char/instrument/<x>.milo) [I: only slot 0 is loaded].
+            // GD09_P9INST_LEGACY=1: none.
+            const int mi = m9 == "george" ? 0 : m9 == "john" ? 1 : m9 == "paul" ? 2 : 3;
+            if (!SDL_getenv("GD09_P9INST_LEGACY") && !config_.p9Instruments[size_t(mi)].empty()) {
+                const std::string inst = "char/instrument/gen/" + config_.p9Instruments[size_t(mi)].front() + ".milo_xbox";
+                if (data.exists(inst)) outfits["+4instrument"] = inst;
+            }
+        }
         auto mem = std::make_unique<Member>();
         mem->slot = m9;
         mem->miloPath = base;
@@ -2744,11 +2768,12 @@ bool Band::assembleP9(const GameData& data) {
                 for (const std::string& n : names)
                     if (group.empty() && n.find(want) != std::string::npos) group = n;
             if (group.empty() && !names.empty()) group = names.front();
-            if (!group.empty()) d->playGroup(group, 0);
+            if (!group.empty() && p9Legacy()) d->playGroup(group, 0);
         } else {
             problems_.push_back(m9 + ": no body clips " + rel);
         }
         c.setXfm(slotXfm(*mem));
+        if (!p9Legacy()) p9Assemble(*mem);
         SDL_Log("band: p9 %s outfit %s body %s group %s (%zu pieces)", name, config_.p9Outfit.c_str(), body.c_str(), group.empty() ? "-" : group.c_str(),
                 outfits.size());
         members_.push_back(std::move(mem));

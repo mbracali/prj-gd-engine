@@ -3,6 +3,7 @@
 #pragma once
 
 #include <cstdint>
+#include <functional>
 #include <map>
 #include <string>
 #include <vector>
@@ -94,6 +95,39 @@ public:
     // The waypoint slot of the current configuration (its bit index; the default when none set).
     int slot() const;
 
+    // gd09 r5 spec 2.4: the other song.anim keys (body_<m>, hist_clip_<m>,
+    // face_clip_<m>, face_weight_<m>, lookat_<m>, sing_<m>, attention_<m>,
+    // dream_outfit): symbol / object keys once when their key changes, float
+    // keys every frame with the value between the keys. GD09_P9KEYS_LEGACY=1: not sent.
+    std::function<void(const std::string& prop, const std::string& sym, float value)> onKey;
+    // r5 spec 6.1: the scene trigger to fire (`<trigger>.trig` in `dir`) and
+    // the previous one to reset; the App fires them on the world.
+    std::function<void(const scene::Directory* dir, const std::string& trig, const std::string& resetTrig, const scene::Directory* resetDir)> onTrigger;
+    // r5 spec 8: set_force_postproc pp rate; the forced PostProc and its blend.
+    void setForcePostProc(const scene::PostProc* pp, float rate) { force_ = pp, forceBlend_ = 0, forceRate_ = rate; }
+    const scene::PostProc* forcePostProc() const { return force_; }
+    float forceBlend() const { return forceBlend_; }
+    // r5 spec 8: postproc_interp from the scripts (overrides song.anim's until reset).
+    void setPostProcInterp(const scene::PostProc* from, const scene::PostProc* to, float t) { ppOverride_ = true, ppFrom_ = from, ppTo_ = to, ppT_ = t; }
+    // r5 spec 8: the director stops reading song.anim (game_lost / game_win_camera).
+    void disable() { disabled_ = true; }
+    bool disabled() const { return disabled_; }
+    // Cut to a category now (shot LOSE / WIN ...), if the current dir has one.
+    void forceCategory(const std::string& cat) { category_ = cat, shotDirty_ = true; }
+    // scenetrigger from a script (find_first_abbeyroad, dream_outfit).
+    void sceneTrigger(const std::string& name) { applySceneTrigger(name); }
+    std::string firstAbbeyroad() const;
+    bool dream() const { return dream_; }
+    // r5 spec 5.2: the dream_outfit key's symbol, pending until the band takes it.
+    bool takeDreamOutfit(std::string& sym) {
+        if (!dreamPending_) return false;
+        dreamPending_ = false, sym = dreamOutfit_;
+        return true;
+    }
+    void setDreamOutfit(const std::string& sym) { if (dream_) dreamOutfit_ = sym, dreamPending_ = true; }
+    // The current scene dir's path contains abbeyroad (r5 spec 5.2 step 1).
+    bool abbey() const { return currentDir_ && currentDirName().find("abbeyroad") != std::string::npos; }
+
 private:
     struct Set {
         std::string prop;
@@ -129,6 +163,15 @@ private:
     float ppT_ = 0;
     int cuts_ = 0;
     int placement_ = 0;
+    // r5 spec 6.1 / 8.
+    std::string lastTrig_;
+    const scene::Directory* lastTrigDir_ = nullptr;
+    const scene::PostProc* force_ = nullptr;
+    float forceBlend_ = 0, forceRate_ = 0;
+    double lastSeconds_ = -1;
+    bool ppOverride_ = false, disabled_ = false;
+    std::string dreamOutfit_;
+    bool dreamPending_ = false;
 };
 
 }  // namespace p9

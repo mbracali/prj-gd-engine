@@ -61,6 +61,13 @@ public:
         // era, tempo and instrument body per member (george john paul ringo).
         bool p9 = false;
         std::string p9Outfit, p9Era, p9Tempo;
+        // gd09 r5 (C7): the song's clip milo (char/<m>/song/<songClips>),
+        // the venue clip milo (char/<m>/venue/<venue>), the song milo (the
+        // lip syncs), the historical / dreamscape outfits and the members'
+        // instrument lists (P9SongPref <m>_instrument).
+        std::string p9SongClips, p9Venue, p9SongMilo, p9HistOutfit, p9DreamOutfit;
+        std::array<std::vector<std::string>, 4> p9Instruments;
+        bool p9Dreamscape = false;
         // C30 (GAP-023): the instruments the players play (guitar, bass, drum,
         // vocals). A player without a character of their own plays one of
         // the selectable premades (prefabs.dta (selectable TRUE): guitar6
@@ -288,6 +295,29 @@ public:
     // gd09 spec 4.10: a member placed at a waypoint configuration's slot.
     void p9Place(const std::string& member, const scene::Xfm& xfm, bool shown);
     void p9Teleport(const std::string& member, const scene::Xfm& xfm);
+    // gd09 r5 spec 2 (C7): the P9Director's song.anim keys for the members
+    // (body_<m>, hist_clip_<m>, face_clip_<m>, face_weight_<m>, lookat_<m>,
+    // sing_<m>, attention_<m>), a BandCamShot's start (override_group per
+    // target, 2.5), dream_outfit (5.2) and the song's end.
+    void p9Key(const std::string& prop, const std::string& sym, float value);
+    void p9ShotStart(const scene::BandCamShot& shot);
+    void p9DreamOutfit(bool useDream, bool abbey);
+    // Measurements (GD09_P9BANDLOG=<file>): per-member pose change, drum hits, visemes.
+    struct P9Member;
+    static bool p9Legacy();  // GD09_P9PLAY_LEGACY=1: one fixed play group, as C5
+private:
+    void p9Assemble(Member& m);
+    void p9LoadSong(const MidiFile& midi, const Song* song);
+    void p9Enter(Member& m);
+    void p9Poll(Member& m);
+    void p9PrePoll(Member& m);
+    void p9Repick(Member& m, bool force);
+    void p9PlayGroup(Member& m, const std::string& group, bool restart);
+    void p9SetupFace(Member& m);
+    void p9Measure();
+    std::map<const Member*, std::shared_ptr<P9Member>> p9m_;
+    std::vector<std::unique_ptr<chr::ClipSet>> p9Sets_;
+    std::shared_ptr<struct P9Log> p9Log_;
 private:
     void rbPoll(Member& m);
     static bool winClipLegacy();
@@ -300,7 +330,7 @@ private:
     void rbChangeGroup(Member& m, const std::string& group, uint32_t flags, bool force);  // RB 0x822E5908
     void rbPlayGroup(Member& m);                                       // RB 0x822E4A80
     void rbFaceGroup(Member& m, const scene::CharClipSamples& clip);   // CharClip enter change_face_group (RB 0x822E5850)
-    bool rbDriverClip(Member& m, const std::string& driver, scene::CharClipSamples* clip, float length);  // RB 0x82342168
+    bool rbDriverClip(Member& m, const std::string& driver, scene::CharClipSamples* clip, float length, float blendPct = 1);  // RB 0x82342168
     class RbPart;
     friend class RbPart;
     std::unique_ptr<RbMidiParserSet> rbParsers_;

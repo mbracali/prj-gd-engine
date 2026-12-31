@@ -421,7 +421,15 @@ struct Decoder {
     std::function<std::unique_ptr<Object>()> make;
     std::function<void(Rd&, Object&)> read;
     uint32_t version2 = ~0u;  // Rock Band 2's revision when it reads too (the record's o.version tells them apart)
+    std::vector<uint32_t> more{};  // gd09 (r5 spec 1): further revisions the reader takes
 };
+// gd09 (r5 spec 1): the decoder also takes these revisions.
+// GD09_CHARREV_LEGACY=1: the r5 revisions refused, as before.
+Decoder also(Decoder d, std::initializer_list<uint32_t> revs) {
+    static const bool legacy = SDL_getenv("GD09_CHARREV_LEGACY") != nullptr;
+    if (!legacy) d.more.insert(d.more.end(), revs);
+    return d;
+}
 
 template <class T> Decoder dec(uint32_t version, std::function<void(Rd&, T&)> fn) {
     return {version, [] { return std::make_unique<T>(); }, [fn](Rd& r, Object& o) { fn(r, static_cast<T&>(o)); }};
@@ -486,16 +494,30 @@ const std::map<std::string, Decoder>& charDecoders() {
          }}},
         // CharDriverMidi Pre 0x82185590 (u32 3, CharDriver Pre), Post 0x82185600 (CharDriver Post, ObjPtr<CharClip>).
         // RB2 rev 4: + the MIDI parser's name (drums_kick, eq_bass_parser) [C data: 60 records].
-        {"CharDriverMidi", dec2<CharDriverMidi>(3, 4, [](Rd& r, CharDriverMidi& d, uint32_t v) {
+        // gd09 rev 6 (r5 spec 1.5): + flag_parser, blend_override_pct [C 21/21].
+        {"CharDriverMidi", also(dec2<CharDriverMidi>(3, 4, [](Rd& r, CharDriverMidi& d, uint32_t v) {
              readCharDriverBody(r, d);
              d.inactiveClip = r.str();  // RB PostLoad RB 0x823425A0: the MIDI clip [C]
              if (v >= 4) d.parser = r.str();
-         })},
+             if (v >= 6) d.flagParser = r.str(), d.blendOverridePct = r.f();
+         }), {6})},
         // CharIKHand::Load 0x82174470 (rev 5).
         // RB2 rev 8: + two bools and a float (strum.ikhand: 0, 1, 0.5) [C data: 26 records; meaning Q].
-        {"CharIKHand", dec2<CharIKHand>(6, 8, [](Rd& r, CharIKHand& h, uint32_t v) {
+        // gd09 rev 10 (r5 spec 1.4): the rev 8 layout [C 11/11].
+        {"CharIKHand", also(dec2<CharIKHand>(6, 8, [](Rd& r, CharIKHand& h, uint32_t v) {
              readIKHand(r, h);
              if (v >= 8) h.alwaysIkElbow = r.b(), h.constrainWrist = r.b(), h.wristRadians = r.f();
+         }), {10})},
+        // gd09 CharIKFoot 5 (r5 spec 1.6): its CharIKHand 10 record (with its
+        // own u32 10), other, data, data_index [C 2/2].
+        {"CharIKFoot", dec<CharIKFoot>(5, [](Rd& r, CharIKFoot& f) {
+             r.version({10}, "CharIKFoot's CharIKHand");
+             readIKHand(r, f.hand);
+             f.hand.alwaysIkElbow = r.b(), f.hand.constrainWrist = r.b(), f.hand.wristRadians = r.f();
+             f.header = f.hand.header;
+             f.other = r.str();
+             f.data = r.str();
+             f.dataIndex = r.u32();
          })},
         // CharIKMidi::Load 0x82184950 (rev 4).
         // RB2 rev 5: + anim_blend_weightable (fret_add.drv) and anim_blend_max
@@ -510,7 +532,10 @@ const std::map<std::string, Decoder>& charDecoders() {
         // (stiffness .. max_slack), strands (RB 0x8233A868: root, angle,
         // points RB 0x823372A0: pos, bone, length, radius, outer_radius,
         // side_length; two 3x3 matrices, a u32 hookup flag), simulate.
-        {"CharHair", dec<CharHair>(9, [](Rd& r, CharHair& h) {
+        // gd09 rev 10 / 11 (r5 spec 1.1) [C 108/108]: + rest_pos per point
+        // (rev >= 10), + the Wind's name (rev 11).
+        {"CharHair", also(dec2<CharHair>(9, 11, [](Rd& r, CharHair& h, uint32_t v) {
+             h.rev = v;
              h.header = r.header();
              r.fs(h.params);
              h.strands.resize(r.count(8));
@@ -525,15 +550,18 @@ const std::map<std::string, Decoder>& charDecoders() {
                      p.radius = r.f();
                      p.f60 = r.f();  // outer_radius
                      p.f64 = r.f();  // side_length
+                     if (v >= 10) r.fs(p.restPos), p.hasRestPos = true;
                  }
                  r.fs(s.baseMat);
                  r.fs(s.baseMat2);
                  s.hookupFlags = r.u32();
              }
              h.simulate = r.b();
-         })},
+             if (v >= 11) h.wind = r.str();
+         }), {10})},
         // CharLookAt::Load 0x8216EBB0 (rev 3).
-        {"CharLookAt", dec<CharLookAt>(3, [](Rd& r, CharLookAt& l) {
+        // gd09 rev 4 / 5 (r5 spec 1.3) [C 90/90]: + u8, two floats (rev 4), source_radius (rev 5).
+        {"CharLookAt", also(dec2<CharLookAt>(3, 5, [](Rd& r, CharLookAt& l, uint32_t v) {
              l.header = r.header();
              l.weightable = weightable(r);
              l.source = r.str();
@@ -541,11 +569,18 @@ const std::map<std::string, Decoder>& charDecoders() {
              l.dest = r.str();
              r.fs(l.values);
              l.allowRoll = r.b();
-         })},
+             if (v >= 4) l.flag4 = r.b(), l.value4a = r.f(), l.value4b = r.f();
+             if (v >= 5) l.sourceRadius = r.f();
+         }), {4})},
         // CharEyes::Load RB 0x8232CB58 (rev 7) [C]: weightable, eyes as
         // (eye, upper lid, lower lid), interests, the face servo.
         // RB2 rev 8: + a weight object (look_at_camera.weight) [C data: 6 records].
-        {"CharEyes", dec2<CharEyes>(7, 8, [](Rd& r, CharEyes& e, uint32_t v) {
+        // gd09 rev 17 (r5 spec 1.2) [C 42/42]: interests are names only
+        // (the (str, u32) list is rev 4..8); camera_weight (> 7),
+        // default_interest_categories (> 9), view_direction (> 10),
+        // head_lookat (> 11), max_extrapolation (> 12), max_look_angle (> 13),
+        // six lid factors (> 14), two p9 floats (> 15), a u8 (> 16).
+        {"CharEyes", also(dec2<CharEyes>(7, 8, [](Rd& r, CharEyes& e, uint32_t v) {
              e.header = r.header();
              e.weightable = weightable(r);
              const uint32_t n = r.count(12);
@@ -554,13 +589,76 @@ const std::map<std::string, Decoder>& charDecoders() {
                  e.upperLids.push_back(r.str());
                  e.lowerLids.push_back(r.str());
              }
-             e.interests.resize(r.count(8));
-             for (auto& i : e.interests) {
-                 i.first = r.str();
-                 i.second = r.u32();
+             if (v <= 8) {
+                 e.interests.resize(r.count(8));
+                 for (auto& i : e.interests) {
+                     i.first = r.str();
+                     i.second = r.u32();
+                 }
+             } else {
+                 e.interests.resize(r.count(4));
+                 for (auto& i : e.interests) i.first = r.str();
              }
              e.faceServo = r.str();
-             if (v >= 8) r.str();
+             if (v > 7) e.cameraWeight = r.str();
+             if (v > 9) e.defaultInterestCategories = r.u32();
+             if (v > 10) e.viewDirection = r.str();
+             if (v > 11) e.headLookat = r.str();
+             if (v > 12) e.maxExtrapolation = r.f();
+             if (v > 13) e.maxLookAngleDeg = r.f();
+             if (v > 14) r.fs(e.lid);
+             if (v > 15) e.p9a = r.f(), e.p9b = r.f();
+             if (v > 16) e.p9flag = r.b();
+         }), {17})},
+        // gd09 r5 spec 1.6: the classes the scene test had untyped [C on every record].
+        {"CharInterest", dec<CharInterest>(6, [](Rd& r, CharInterest& c) {
+             c.header = r.header();
+             r.trans(c.trans);
+             c.maxViewAngle = r.f(), c.priority = r.f(), c.minLookTime = r.f(), c.maxLookTime = r.f(), c.refractoryPeriod = r.f();
+             c.dartRulesetOverride = r.str();
+             c.categoryFlags = r.u32();
+             c.overridesMinTargetDist = r.b();
+             c.minTargetDistOverride = r.f();
+         })},
+        {"CharFaceServo", dec<CharFaceServo>(3, [](Rd& r, CharFaceServo& c) {
+             c.header = r.header();
+             c.clips = r.str(), c.blinkLeft = r.str(), c.blinkRight = r.str(), c.blinkLeft2 = r.str(), c.blinkRight2 = r.str();
+         })},
+        {"CharLipSyncDriver", dec<CharLipSyncDriver>(6, [](Rd& r, CharLipSyncDriver& c) {
+             c.header = r.header();
+             c.weightable = weightable(r);
+             c.bones = r.str(), c.clips = r.str(), c.lipsync = r.str(), c.testClip = r.str();
+             c.testWeight = r.f();
+             c.overrideClip = r.str(), c.overrideOptions = r.str();
+             c.applyOverrideAdditively = r.b();
+             c.overrideWeight = r.f();
+         })},
+        {"CharEyeDartRuleset", dec<CharEyeDartRuleset>(1, [](Rd& r, CharEyeDartRuleset& c) {
+             c.header = r.header();
+             c.minRadius = r.f(), c.maxRadius = r.f(), c.onTargetAngleThresh = r.f();
+             c.minDarts = r.u32(), c.maxDarts = r.u32();
+             c.minSecsBetweenDarts = r.f(), c.maxSecsBetweenDarts = r.f(), c.minSecsBetweenSequences = r.f(), c.maxSecsBetweenSequences = r.f();
+             c.scaleWithDistance = r.b();
+             c.referenceDistance = r.f();
+         })},
+        {"CharIKHead", dec<CharIKHead>(3, [](Rd& r, CharIKHead& c) {
+             c.header = r.header();
+             c.weightable = weightable(r);
+             c.head = r.str(), c.spine = r.str(), c.mouth = r.str(), c.target = r.str();
+             c.targetRadius = r.f(), c.headMatWeight = r.f();
+             c.offset = r.str();
+             r.fs(c.offsetScale);
+         })},
+        {"CharSleeve", dec<CharSleeve>(0, [](Rd& r, CharSleeve& c) {
+             c.header = r.header();
+             c.sleeve = r.str(), c.topSleeve = r.str();
+             c.inertia = r.f(), c.gravity = r.f(), c.stiffness = r.f(), c.range = r.f(), c.negLength = r.f(), c.posLength = r.f();
+         })},
+        {"Wind", dec<Wind>(1, [](Rd& r, Wind& w) {
+             w.header = r.header();
+             r.fs(w.prevailing);
+             r.fs(w.random);
+             w.timeLoop = r.f(), w.spaceLoop = r.f();
          })},
         // CharWeightSetter::Load 0x8218DFC0 (rev 3).
         // CharWeightSetter::Load RB 0x8234B6E0 (rev 5) [C]: offset, scale,
@@ -1018,7 +1116,9 @@ void readCharObject(Object& o, const Bytes& record, size_t& pos) {
     }
     // gd09 (spec 4.8): CharClipSamples rev 15 reads with RB2's 14 path plus its tail.
     const bool gd09Clip = (o.cls == "CharClipSamples" && o.version == 15) || (o.cls == "CharBone" && o.version == 8);
-    if (o.version != it->second.version && o.version != it->second.version2 && !gd09Clip)
+    const auto& more = it->second.more;
+    const bool gd09Rev = std::find(more.begin(), more.end(), o.version) != more.end();
+    if (o.version != it->second.version && o.version != it->second.version2 && !gd09Clip && !gd09Rev)
         bad(o.cls + " version " + std::to_string(o.version) + " (decoder reads " + std::to_string(it->second.version) + ")");
     Rd r(record, pos);
     it->second.read(r, o);

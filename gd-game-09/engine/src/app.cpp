@@ -1069,6 +1069,9 @@ private:
     std::string p9SongId_;
     bool p9PendingWorld_ = false;
     bool p9Load(const std::string& songId);
+    void p9GameOver(bool won);  // C7 (r5 spec 8): game_lost / game_win_camera
+    double p9FinaleAt_ = -1;    // game_won_finale's start (song seconds), -1: none
+    int p9FinaleStep_ = 0;
     gfx::PostProcState venuePost_;  // the static shot's PostProc (the director's from M8 phase 2)
     bool venuePostOn_ = false;
     // Keyboard, controllers and touch (input/input.h); Start pauses a song.
@@ -3168,7 +3171,10 @@ void App::updateSong(float t) {
             bool due = true;
             static const bool legacyClock0 = SDL_getenv("GD09_WORLD_CLOCK_LEGACY") != nullptr;
             const int pf = legacyClock0 ? 0 : canvas_.renderer().post().peekWorldFrame(due);
-            if (!chr::hairClockLegacy()) chr::setHairWorldFrame(pf, due);
+            // gd09 C7 (r5 spec 5.1): the Beatles' hair steps at a fixed 60,
+            // one step per 60 Hz tick (no paced gate). GD09_P9HAIR_LEGACY=1: the gate.
+            static const bool p9HairLegacy = SDL_getenv("GD09_P9HAIR_LEGACY") != nullptr;
+            if (!chr::hairClockLegacy() && (!p9_ || p9HairLegacy)) chr::setHairWorldFrame(pf, due);
             band_->update(world_->seconds(), world_->beats(), &cam);
             chr::clearHairWorldFrame();
         }
@@ -3191,6 +3197,25 @@ void App::updateSong(float t) {
                 p9_->setCurrentShot(director_->shot());
                 p9_->update(double(t) / 1000.0);
                 if (const scene::CamShot* s = p9_->takeShot()) director_->forceShot(s);
+                // r5 spec 8: game_won_finale: film_rooftop; +1 s transition_white
+                // forced at 0.5; +3 s transition_white interp + transition_black at 1.
+                if (p9FinaleAt_ >= 0) {
+                    const double dt = double(t) / 1000.0 - p9FinaleAt_;
+                    auto pp = [this](const char* n) { return venue_->find<scene::PostProc>(n); };
+                    if (p9FinaleStep_ == 0) p9_->setPostProcInterp(pp("film_rooftop.pp"), pp("film_rooftop.pp"), 0), p9FinaleStep_ = 1;
+                    if (p9FinaleStep_ == 1 && dt >= 1) p9_->setForcePostProc(pp("transition_white.pp"), 0.5f), p9FinaleStep_ = 2;
+                    if (p9FinaleStep_ == 2 && dt >= 3) {
+                        p9_->setPostProcInterp(pp("transition_white.pp"), pp("transition_white.pp"), 0);
+                        p9_->setForcePostProc(pp("transition_black.pp"), 1);
+                        p9FinaleStep_ = 3;
+                    }
+                }
+                // r5 spec 5.2: dream_outfit pending -> the outfits, amps and mixer.
+                if (std::string sym; p9_->takeDreamOutfit(sym) && band_) {
+                    const bool abbey = p9_->abbey();
+                    const bool useDream = p9_->dream() && (sym.empty() ? !abbey : sym == "dream");
+                    band_->p9DreamOutfit(useDream, abbey);
+                }
                 // The waypoint configuration places the band (spec 4.10). GD09_P9WAYPOINT_LEGACY=1: chars.milo's spots.
                 static const bool wpLegacy = SDL_getenv("GD09_P9WAYPOINT_LEGACY") != nullptr;
                 if (band_ && p9_->waypoints() && p9_->placement() != p9_->placedApplied && !wpLegacy) {
@@ -3301,6 +3326,7 @@ void App::updateSong(float t) {
         wonSent_ = true, overNs_ = now, overT_ = t, outroAtNs_ = now + uint64_t(kExplodeOutroMs * 1e6);
         // GH2's order: the result, then game_over (0x822CB5B8).
         if (band_) band_->expectEndShots(rbShots_.count("WIN") != 0), band_->setResult(true);
+        p9GameOver(true);
         // $encore: the crowd calls for an encore (0x822CA6E0), every player's crowd full.
         if (encoreCheck_)
             for (int p = 0; p < 2; ++p)
@@ -3312,6 +3338,7 @@ void App::updateSong(float t) {
     if (!wonSent_ && !lostSent_ && songLost()) {
         lostSent_ = true, overNs_ = now, overT_ = t, outroAtNs_ = now + uint64_t(kLoseOutroMs * 1e6);
         if (band_) band_->expectEndShots(rbShots_.count("LOSE") != 0), band_->setResult(false);
+        p9GameOver(false);
         ui_->gameEvent("game_lost");
         if (encoreCheck_) ui_->gameEvent("encore_lost");
         ui_->gameEvent("game_over");
@@ -4024,6 +4051,30 @@ bool App::loadVenue(const std::string& venue, VenueVariant variant) {
             for (const auto& p : venue_->parts())
                 if (p.path == songMilo) sm = p.milo;
             p9_ = std::make_unique<p9::Director>(*venue_, sm, p9Pref_, plan);
+            // gd09 C7 (r5 spec 2.4): the members' song.anim keys go to the band.
+            p9_->onKey = [this](const std::string& prop, const std::string& sym, float v) {
+                if (band_) band_->p9Key(prop, sym, v);
+            };
+            // r5 spec 6.1 step 3: reset the previous trigger (its anims
+            // stopped [I]), fire <trigger>.trig of the new current dir.
+            p9_->onTrigger = [this](const scene::Directory* dir, const std::string& trig, const std::string& reset, const scene::Directory* resetDir) {
+                if (!world_) return;
+                auto findTrig = [](const scene::Directory* d, const std::string& n) -> const scene::EventTrigger* {
+                    const scene::EventTrigger* t = nullptr;
+                    if (d)
+                        d->forEach([&](scene::Object& o) {
+                            if (!t && o.name == n) t = o.as<scene::EventTrigger>();
+                        });
+                    return t;
+                };
+                if (!reset.empty())
+                    if (const scene::EventTrigger* r = findTrig(resetDir, reset))
+                        for (const auto& a : r->anims)
+                            if (const scene::Object* o = venue_->find(a.anim)) world_->stopAnimation(o);
+                const scene::EventTrigger* t = findTrig(dir, trig);
+                if (t) world_->trigger(t);
+                if (SDL_getenv("GD09_SHOTLOG")) SDL_Log("p9: scenetrigger fire %s in %s: %s", trig.c_str(), dir ? dir->name.c_str() : "-", t ? "fired" : "not found");
+            };
             SDL_Log("p9: %s world: %zu milos (%s)", plan.venue.c_str(), venue_->parts().size(), p9SongId_.c_str());
         } else
         venue_ = std::make_unique<Venue>(*data_, venue, variant, ui_ ? ui_->interp().language : std::string("eng"));
@@ -4146,6 +4197,7 @@ bool App::loadVenue(const std::string& venue, VenueVariant variant) {
                     }
                     for (const auto& tg : bs->bandTargets)
                         if (tg.teleport) band_->p9Teleport(tg.target, tg.to);
+                    band_->p9ShotStart(*bs);  // C7 (r5 2.5): override_group per target
                 }
             static const bool legacy = SDL_getenv("GD09_INTRO_LEGACY") != nullptr, noTeleport = SDL_getenv("GD09_NO_TELEPORT") != nullptr;
             if (const auto* bs = dynamic_cast<const scene::BandCamShot*>(&s); bs && band_ && !rbShots_.empty() && (!legacy || rbShotsPicking_))
@@ -4213,13 +4265,22 @@ bool App::loadVenue(const std::string& venue, VenueVariant variant) {
                 if (p9_ && !p9ppLegacy) {
                     const std::string camPp = director_->shot()->flag("postprocess");
                     const scene::PostProc* cp = camPp.empty() ? nullptr : venue_->find<scene::PostProc>(camPp);
-                    if (cp) {
-                        r.post().select(ppState(*cp));
+                    // r5 spec 8 (C7): a forced PostProc (win / lose) wins once
+                    // its blend reaches 1, else blends over the choice below.
+                    static const bool forceLegacy = SDL_getenv("GD09_P9FORCEPP_LEGACY") != nullptr;
+                    const scene::PostProc* forced = forceLegacy ? nullptr : p9_->forcePostProc();
+                    if (forced && p9_->forceBlend() >= 1) {
+                        r.post().select(ppState(*forced));
+                    } else if (cp) {
+                        r.post().select(forced ? gfx::blendPostProc(ppState(*cp), ppState(*forced), p9_->forceBlend()) : ppState(*cp));
                     } else if (const scene::PostProc* to = p9_->ppTo()) {
                         gfx::PostProcState st = ppState(*to);
                         if (const scene::PostProc* from = p9_->ppFrom(); from && from != to && p9_->ppT() < 1.0f)
                             st = gfx::blendPostProc(ppState(*from), st, p9_->ppT());
+                        if (forced) st = gfx::blendPostProc(st, ppState(*forced), p9_->forceBlend());
                         r.post().select(st);
+                    } else if (forced) {
+                        r.post().select(ppState(*forced));
                     } else {
                         r.post().reset();
                     }
@@ -4389,6 +4450,17 @@ void App::startBand(const SongInfo& info, const Song& song, bool backdrop) {
         cfg.p9Tempo = p9Pref_.tempo;
         cfg.p9Outfit = v == "budokan" ? "budokan01" : v == "dreamscape" ? p9Pref_.dreamscapeOutfit : v;
         if (const char* o = SDL_getenv("GD09_P9OUTFIT")) cfg.p9Outfit = o;
+        // gd09 C7 (r5 2.4, 4.1): the song / venue clip milos, the lip syncs' milo, the instruments.
+        cfg.p9SongClips = p9Pref_.songClips;
+        cfg.p9Venue = v == "dreamscape" ? std::string("dreamscape") : v;
+        cfg.p9SongMilo = p9::songMiloPath(*data_, p9SongId_);
+        cfg.p9Dreamscape = v == "dreamscape";
+        cfg.p9DreamOutfit = p9Pref_.dreamscapeOutfit;
+        cfg.p9HistOutfit = v == "dreamscape" ? p9Pref_.studioOutfit : cfg.p9Outfit;
+        for (size_t i = 0; i < 4; ++i) cfg.p9Instruments[i] = p9Pref_.instruments[i];
+        SDL_Log("p9: band song clips %s venue %s instruments %s / %s / %s / %s", cfg.p9SongClips.c_str(), cfg.p9Venue.c_str(),
+                p9Pref_.instruments[0].empty() ? "-" : p9Pref_.instruments[0][0].c_str(), p9Pref_.instruments[1].empty() ? "-" : p9Pref_.instruments[1][0].c_str(),
+                p9Pref_.instruments[2].empty() ? "-" : p9Pref_.instruments[2][0].c_str(), p9Pref_.instruments[3].empty() ? "-" : p9Pref_.instruments[3][0].c_str());
     }
     // Co-op: a player on the bass plays the bass track (bass_strum) [C data: char_objects.dta].
     if (!backdrop && mode_ == DevMode::Coop)
@@ -5192,6 +5264,38 @@ void App::rbCutAimProbe() {
     rbAimOff_ += deg > 2.0f;
     rbAimMaxDeg_ = std::max(rbAimMaxDeg_, deg), rbAimMaxPos_ = std::max(rbAimMaxPos_, pos);
     if (SDL_getenv("GD09_SHOTLOG")) SDL_Log("cut aim %s: frame 0 drawn vs posed: %.2f deg, %.2f units", cur->name.c_str(), double(deg), double(pos));
+}
+
+// gd09 C7 (r5 spec 8, world/gen/worldbase.dta): game_lost and
+// game_win_camera stop the director; historical lose: transition_black.pp
+// forced at rate 1; dreamscape: the first abbeyroad minivenue, the LOSE /
+// WIN shot, dream_outfit '' (the historical outfits), film_16mm. The
+// rooftop's game_won_finale steps on in the frame loop [I: the finale only
+// on the rooftop venue]. GD09_P9GAMEOVER_LEGACY=1: none of it.
+void App::p9GameOver(bool won) {
+    if (!p9_ || SDL_getenv("GD09_P9GAMEOVER_LEGACY")) return;
+    auto pp = [this](const char* n) { return venue_ ? venue_->find<scene::PostProc>(n) : nullptr; };
+    p9_->disable();
+    const bool dream = p9_->dream();
+    if (!won) {
+        if (!dream) {
+            p9_->setForcePostProc(pp("transition_black.pp"), 1);
+        } else {
+            if (const std::string a = p9_->firstAbbeyroad(); !a.empty()) p9_->sceneTrigger(a);
+            p9_->forceCategory("LOSE");
+            p9_->setDreamOutfit("");
+            p9_->setPostProcInterp(pp("film_16mm.pp"), pp("film_16mm.pp"), 0);
+        }
+    } else {
+        if (dream) {
+            if (const std::string a = p9_->firstAbbeyroad(); !a.empty()) p9_->sceneTrigger(a);
+            p9_->setDreamOutfit("");
+            p9_->setForcePostProc(pp("film_16mm.pp"), 1);
+        }
+        p9_->forceCategory(venue_ && venue_->name() == "rooftop" ? "OUTRO_FINALE" : dream ? "WIN" : "OUTRO_VENUE");
+        if (venue_ && venue_->name() == "rooftop") p9FinaleAt_ = double(lastT_) / 1000.0, p9FinaleStep_ = 0;
+    }
+    SDL_Log("p9: game %s: director off (%s)", won ? "won" : "lost", dream ? "dreamscape" : "historical");
 }
 
 // The Beatles' song world (gd09 spec 2.2): the song milo's P9SongPref picks

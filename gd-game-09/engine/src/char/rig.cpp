@@ -102,6 +102,13 @@ bool hairSlackKLegacy() {
 // GD09_HAIR_SIMOFF=s<song seconds>: from then on (the same run's renders
 // before / after; the bones go back to their animated locals).
 double gHairLogClockSec = 0;
+// gd09 r5 spec 5.1 (C7): GD09_P9HAIR_LEGACY=1: rev 10/11 hair as rev 9 (no rest_pos reset, settle or wind).
+bool p9HairLegacy() {
+    static const bool v = envSwitch("GD09_P9HAIR_LEGACY");
+    return v;
+}
+std::function<bool(const std::string& wind, const float* pos, double seconds, float* out)> gHairWind;
+double windSeconds = 0;
 bool hairSimOff() {
     static const double at = [] {
         const char* e = SDL_getenv("GD09_HAIR_SIMOFF");
@@ -384,6 +391,8 @@ struct Rig::Impl {
         std::array<float, 8> p{};
         struct Point {
             V3 pos{}, vel{}, prevVel{}, up{};
+            V3 restPos{};          // gd09 rev 10 (r5 spec 5.1): in the root parent's space
+            bool hasRest = false;
             int bone = -1, collide = -1, type = 0;
             float length = 0, radius = 0, band = 0;  // GH2's fields (the legacy collision)
             // RB rev 9 (RB 0x823372A0): radius (+0x64), outer_radius
@@ -407,6 +416,8 @@ struct Rig::Impl {
         };
         std::vector<Strand> strands;
         bool simulate = false, reset = true, hooked = false;
+        bool p9 = false;   // gd09 rev >= 10 (r5 spec 5.1): rest_pos reset, settle steps, wind
+        std::string wind;  // rev 11: the Wind (empty: world.wind)
         bool relValid = false;  // the points' rel is from a step (bandcheck)
         double clock = 0;  // unstepped seconds: the hair steps at GH2's 60 Hz (GD02-050 G1)
         // r67 dev log (GD09_HAIRANGLELOG): each strand's segment directions in
@@ -668,6 +679,8 @@ void Rig::Impl::build() {
             k.name = o->name;
             std::copy_n(h->params.begin(), k.p.size(), k.p.begin());
             k.simulate = h->simulate;
+            k.p9 = h->rev >= 10 && !p9HairLegacy();
+            k.wind = h->wind;
             for (const auto& s : h->strands) {
                 Hair::Strand st;
                 st.root = bone(s.root);
@@ -688,6 +701,7 @@ void Rig::Impl::build() {
                     q.rbRadius = pt.radius;
                     q.outer = pt.f60;
                     q.side = pt.f64;
+                    q.restPos = pt.restPos, q.hasRest = pt.hasRestPos;
                     st.points.push_back(q);
                 }
                 k.strands.push_back(st);
@@ -951,6 +965,7 @@ void Rig::Impl::sort() {
 
 void Rig::Impl::poll(const RigContext& ctx) {
     bool driversDone = false;
+    windSeconds = ctx.faceSongSeconds;
     logBeat = ctx.beat;
     for (IkHand& h : hands) h.reachGoal = -1, h.reachSwing = 0;
     // r67 acceptance aid: GD09_HAIR_HOLDPOSE=<song seconds>: from then on
@@ -1901,6 +1916,14 @@ void Rig::Impl::resetHair(Hair& h) {
             if (i > 0) s.points[i - 1].pos = b.pos;
             if (i + 1 == s.points.size()) p.pos = add(b.pos, mul(row(b.rot, 1), p.length));
         }
+        // gd09 r5 spec 5.1: every point = the root parent's world x rest_pos.
+        if (h.p9) {
+            const int rp = sk.parent(s.root);
+            const scene::Xfm& W = rp >= 0 ? sk.world(rp) : sk.root();
+            for (auto& p : s.points)
+                if (p.hasRest)
+                    p.pos = add(W.pos, add(mul(row(W.rot, 0), p.restPos[0]), add(mul(row(W.rot, 1), p.restPos[1]), mul(row(W.rot, 2), p.restPos[2]))));
+        }
     }
     // r67 B3 (GD09_HAIRLOG): the first segment's rest direction from each
     // candidate frame against the chain's own (the bind shape the reset just
@@ -2120,7 +2143,11 @@ void Rig::Impl::pollHair(Hair& h, double rate) {
             const float in = h.p[2], fr = h.p[5];
             h.p[2] = h.p[5] = 0;
             hairSettling = true;
-            pollHair(h, 15);
+            // gd09 r5 spec 5.1: N settle steps at 60, simulate forced on [I: N = 10].
+            const bool sim = h.simulate;
+            h.simulate = true;
+            for (int n = 0, steps = h.p9 ? 10 : 1; n < steps; ++n) pollHair(h, h.p9 ? 60 : 15);
+            h.simulate = sim;
             hairSettling = false;
             h.p[2] = in, h.p[5] = fr;
         }
@@ -2130,6 +2157,14 @@ void Rig::Impl::pollHair(Hair& h, double rate) {
     const bool measure = hairMeasuring && !hairSettling;
     if (rbCollide || measure) placeCollides();
     const float gravity = hairGravityLegacy() ? h.p[3] * -0.06430447f : float(h.p[3] * -3.8582678 * 60.0 / (rate * rate));
+    // gd09 r5 spec 5.1: the wind at the first strand root, once per step:
+    // displacement += wind x 0.5 x 60 / rate^2. GD09_P9WIND_LEGACY=1: none.
+    V3 windStep{0, 0, 0};
+    if (h.p9 && gHairWind && !hairSettling && !h.strands.empty() && h.strands[0].root >= 0) {
+        float w[3] = {0, 0, 0};
+        const V3 at = sk.world(h.strands[0].root).pos;
+        if (gHairWind(h.wind, at.data(), windSeconds, w)) windStep = mul(V3{w[0], w[1], w[2]}, float(0.5 * 60.0 / (rate * rate)));
+    }
     const float pull = h.p[4] * -0.5f;
     const bool slack = !hairSlackLegacy();
     const size_t ns = h.strands.size();
@@ -2144,6 +2179,7 @@ void Rig::Impl::pollHair(Hair& h, double rate) {
             const V3 old = p.pos;
             p.pos = add(p.pos, p.vel);
             p.pos[2] += gravity;
+            if (h.p9) p.pos = add(p.pos, windStep);
             // RB's neighbour slack [C]: only with side_length >= 0, against
             // the same point of strand (s + 1) % n: out of [side - min_slack,
             // side + max_slack] this point moves by k x delta and the
@@ -2712,6 +2748,8 @@ void Rig::deformAfter() {
 }
 
 void Rig::poll(const RigContext& ctx) { impl_->poll(ctx); }
+
+void setHairWind(std::function<bool(const std::string& wind, const float* pos, double seconds, float* out)> fn) { gHairWind = std::move(fn); }
 
 float Rig::weightOf(const std::string& name) const { return impl_->weightOf(name); }
 

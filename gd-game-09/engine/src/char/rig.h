@@ -28,6 +28,10 @@ namespace chr {
 // resets the hair harder when it raises the venue rate: study_rb2dx);
 // GH2's 60 by default (GD09-102).
 void setHairStepHz(double hz);
+// gd09 r5 spec 5.1 (C7): the Wind sampler the rev 10/11 hair reads once per
+// step (name empty: world.wind; pos the first strand root; seconds the task
+// clock); false when there is no such Wind.
+void setHairWind(std::function<bool(const std::string& wind, const float* pos, double seconds, float* out)> fn);
 // r67 B2: the hair steps at a fixed 60 Hz, whatever the world's paced rate,
 // unless GD09_HAIRRATE_LEGACY=1 (the paced rate, as before).
 bool hairFixedRate();

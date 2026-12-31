@@ -168,6 +168,13 @@ Director::Director(const Venue& venue, const scene::Milo* songMilo, const SongPr
             const bool ok = rbprop::parse(a->record, sets);
             for (auto& k : sets) sets_.push_back({k.prop, std::move(k), -2});
             SDL_Log("p9: song.anim %zu keysets%s", sets_.size(), ok ? "" : " (partial read)");
+            if (envOn("GD09_P9KEYLOG"))
+                for (const auto& st : sets_) {
+                    std::string ks;
+                    for (size_t j = 0; j < st.keys.keys.size() && j < 6; ++j)
+                        ks += " " + std::to_string(int(st.keys.keys[j].frame)) + ":" + (st.keys.type == 0 ? std::to_string(st.keys.keys[j].v[0]) : st.keys.keys[j].name);
+                    SDL_Log("p9: keyset %s type %d interp %d keys %zu:%s", st.prop.c_str(), st.keys.type, st.keys.interp, st.keys.keys.size(), ks.c_str());
+                }
         }
     // Historical: the venue dir is current at once (spec 2.2 step 5).
     // Dreamscape: the first abbeyroad minivenue (find_first_abbeyroad), else the first venue after greenscreendir.
@@ -263,15 +270,40 @@ void Director::applySceneTrigger(const std::string& name) {
     } else {
         SDL_Log("p9: scenetrigger %s: no dir %s", name.c_str(), dir.c_str());
     }
-    // [the trigger part, <trig>.trig, is not fired yet]
+    // r5 spec 6.1 step 3: reset the previous trigger, fire `<trigger>.trig`
+    // in the new current dir. GD09_SCENETRIG_LEGACY=1: not fired, as before.
+    static const bool trigLegacy = envOn("GD09_SCENETRIG_LEGACY");
+    if (trigLegacy || us == std::string::npos || !onTrigger) return;
+    const std::string trig = name.substr(us + 1) + ".trig";
+    onTrigger(currentDir_, trig, lastTrig_, lastTrigDir_);
+    lastTrig_ = trig, lastTrigDir_ = currentDir_;
+}
+
+std::string Director::firstAbbeyroad() const {
+    for (const auto& v : plan_.venues)
+        if (v.find("abbeyroad") != std::string::npos && venueDirs_.count(v)) return v;
+    return {};
 }
 
 void Director::update(double songSeconds) {
     static const bool shotLog = envOn("GD09_SHOTLOG");
     const float frame = float(std::max(1e-6, songSeconds * 30.0));
+    // r5 spec 8: the forced PostProc's blend (blend += dt x rate).
+    const float dt = lastSeconds_ < 0 ? 0.0f : float(std::max(0.0, songSeconds - lastSeconds_));
+    lastSeconds_ = songSeconds;
+    if (force_ && forceBlend_ < 1) forceBlend_ = std::min(1.0f, forceBlend_ + dt * forceRate_);
+    if (disabled_) {
+        if (shotDirty_ && !category_.empty()) {
+            shotDirty_ = false;
+            if (const scene::CamShot* s = pick(category_)) pending_ = s;
+        }
+        return;
+    }
+    static const bool keysLegacy = envOn("GD09_P9KEYS_LEGACY");
     for (Set& s : sets_) {
         const rbprop::KeySet& k = s.keys;
         const int i = keyAt(k, frame);
+        if (s.prop == "postproc" && ppOverride_) continue;
         if (s.prop == "postproc") {
             // postproc_interp(from, to, t) [I: t linear between the two keys' frames].
             auto ppOf = [&](int j) -> const scene::PostProc* {
@@ -294,6 +326,21 @@ void Director::update(double songSeconds) {
             }
             continue;
         }
+        if (k.type == 0 && onKey && !keysLegacy && !k.keys.empty()) {
+            // Float keys (face_weight_<m>, lookat_<m>, sing_<m>): the value
+            // between the two keys [I: linear for every interpolation].
+            float val;
+            if (i < 0) val = k.keys.front().v[0];
+            else if (i + 1 >= int(k.keys.size())) val = k.keys.back().v[0];
+            else {
+                const auto& a = k.keys[size_t(i)];
+                const auto& b = k.keys[size_t(i + 1)];
+                const float t = b.frame > a.frame ? std::clamp((frame - a.frame) / (b.frame - a.frame), 0.0f, 1.0f) : 1.0f;
+                val = k.interp == 0 ? a.v[0] : a.v[0] + (b.v[0] - a.v[0]) * t;
+            }
+            onKey(s.prop, std::string(), val);
+            continue;
+        }
         if (i == s.last || i < 0) continue;
         s.last = i;
         const std::string& v = k.keys[size_t(i)].name;
@@ -307,6 +354,10 @@ void Director::update(double songSeconds) {
             if (b && b != config_) config_ = b, shotDirty_ = true, ++placement_;
         } else if (s.prop == "scenetrigger") {
             applySceneTrigger(v);
+        } else if (s.prop == "dream_outfit") {
+            setDreamOutfit(v);
+        } else if (onKey && !keysLegacy && k.type != 0) {
+            onKey(s.prop, v, 0);
         }
     }
     if (shotDirty_ && !category_.empty()) {

@@ -82,6 +82,7 @@ target_sources(gd09 PRIVATE
   src/game/song_setup.cpp
   src/game/venue.cpp
   src/game/p9_director.cpp
+  src/game/p9_band.cpp
   src/game/world.cpp
   src/game/world_driver.cpp
   src/input/input.cpp

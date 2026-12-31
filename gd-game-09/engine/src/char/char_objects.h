@@ -217,6 +217,10 @@ class CharDriverMidi : public CharDriver {
 public:
     std::string inactiveClip;     // ObjPtr<CharClip> (Q: name; set_inactive_clip)
     std::string parser;           // RB2 rev 4: the MIDI parser (drums_kick, eq_bass_parser) [C data]
+    // gd09 rev 6 (r5 spec 1.5): the flag parser and the blend override
+    // (1.0 on the drum dmidis, 0.75 on the strum ones) [C data].
+    std::string flagParser;
+    float blendOverridePct = 1;
 };
 
 // CharIKHand v5 (0x82174470).
@@ -232,6 +236,14 @@ public:
     // rev 8: always_ik_elbow, constrain_wrist, wrist_radians (strum.ikhand 0 / 1 / 0.5).
     bool alwaysIkElbow = false, constrainWrist = false;
     float wristRadians = 0;
+};
+
+// gd09 CharIKFoot 5 (r5 spec 1.6): a CharIKHand 10 record, then three fields.
+class CharIKFoot : public Object {
+public:
+    CharIKHand hand;  // its CharIKHand record (header, weightable, hand ... wrist)
+    std::string other, data;
+    uint32_t dataIndex = 0;
 };
 
 // CharIKMidi v4 (0x82184950).
@@ -256,6 +268,8 @@ public:
         int type = 0;  // the collision: 0 plane, 1 / 2 outside / inside a sphere, 3 / 4 outside / inside a cylinder
         std::string collide;
         float f60 = 0, f64 = 0;
+        std::array<float, 3> restPos{};  // gd09 rev 10 (r5 spec 1.1): in the root's parent space
+        bool hasRestPos = false;
     };
     struct Strand {
         std::string root;
@@ -266,6 +280,8 @@ public:
     };
     std::vector<Strand> strands;
     bool simulate = false;
+    uint32_t rev = 0;
+    std::string wind;  // gd09 rev 11: a Wind object (world.wind), empty: world.wind [C script]
 };
 
 // CharLookAt v3 (0x8216EBB0).
@@ -275,6 +291,10 @@ public:
     std::string source, pivot, dest;
     std::array<float, 8> values{};  // Q: half_time, min/max yaw, min/max pitch, then 3 more
     bool allowRoll = false;         // Q: name
+    // gd09 rev 4 / 5 (r5 spec 1.3) [Q meaning of the rev 4 fields].
+    bool flag4 = false;
+    float value4a = 0, value4b = 0;
+    float sourceRadius = 0;
 };
 
 // CharEyes v4 (0x82172708).
@@ -286,6 +306,64 @@ public:
     std::string faceServo;          // RB rev 7
     std::string rightLid;  // the right eyelid bone (char_objects.dta right_lid): blinks retarget the eyes (0x82170BA8)
     std::vector<std::pair<std::string, uint32_t>> interests;  // none on the disc
+    // gd09 rev 17 (r5 spec 1.2).
+    std::string cameraWeight, viewDirection, headLookat;
+    uint32_t defaultInterestCategories = 0;
+    float maxExtrapolation = 0, maxLookAngleDeg = 0;
+    // upper_lid_up, upper_lid_down, lower_lid_up_a, lower_lid_up_b, lower_lid_down_a, lower_lid_down_b [I names]
+    std::array<float, 6> lid{};
+    float p9a = 0, p9b = 0;
+    bool p9flag = false;
+};
+
+// gd09 r5 spec 1.6: classes the scene test had untyped [C layouts].
+class CharInterest : public Object {
+public:
+    Trans trans;
+    float maxViewAngle = 0, priority = 0, minLookTime = 0, maxLookTime = 0, refractoryPeriod = 0;
+    std::string dartRulesetOverride;
+    uint32_t categoryFlags = 0;
+    bool overridesMinTargetDist = false;
+    float minTargetDistOverride = 0;
+};
+class CharFaceServo : public Object {
+public:
+    std::string clips, blinkLeft, blinkRight, blinkLeft2, blinkRight2;
+};
+class CharLipSyncDriver : public Object {
+public:
+    CharWeightable weightable;
+    std::string bones, clips, lipsync, testClip;
+    float testWeight = 0;
+    std::string overrideClip, overrideOptions;
+    bool applyOverrideAdditively = false;
+    float overrideWeight = 0;
+};
+class CharEyeDartRuleset : public Object {
+public:
+    float minRadius = 0, maxRadius = 0, onTargetAngleThresh = 0;
+    uint32_t minDarts = 0, maxDarts = 0;
+    float minSecsBetweenDarts = 0, maxSecsBetweenDarts = 0, minSecsBetweenSequences = 0, maxSecsBetweenSequences = 0;
+    bool scaleWithDistance = false;
+    float referenceDistance = 0;
+};
+class CharIKHead : public Object {
+public:
+    CharWeightable weightable;
+    std::string head, spine, mouth, target;
+    float targetRadius = 0, headMatWeight = 0;  // [Q name of the second]
+    std::string offset;
+    std::array<float, 3> offsetScale{};
+};
+class CharSleeve : public Object {
+public:
+    std::string sleeve, topSleeve;
+    float inertia = 0, gravity = 0, stiffness = 0, range = 0, negLength = 0, posLength = 0;
+};
+class Wind : public Object {
+public:
+    std::array<float, 3> prevailing{}, random{};
+    float timeLoop = 0, spaceLoop = 0;
 };
 
 // CharWeightSetter v3 (0x8218DFC0).

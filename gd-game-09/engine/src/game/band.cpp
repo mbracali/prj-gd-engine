@@ -569,6 +569,7 @@ Band::Band(World& world, const GameData& data, const SongInfo& song, Config conf
 }
 
 Band::~Band() {
+    if (!p9m_.empty()) chr::setHairWind(nullptr);  // gd09 C7: the wind sampler captured this band
     if (rbCheck_) rbCheckReport();
     if (log || rbCheck_) {
         std::string ev;
@@ -845,6 +846,11 @@ void Band::pollFaces() {
 }
 
 void Band::loadSong(const MidiFile& midi, const Song* song) {
+    if (!members_.empty() && members_.front()->type == "p9") {
+        song_ = song;
+        if (!p9Legacy()) p9LoadSong(midi, song);
+        return;
+    }
     if (!members_.empty() && startsWith(members_.front()->type, "rb_")) {
         if (!rbLegacy()) return rbLoadSong(midi, song);
         song_ = song;
@@ -942,13 +948,17 @@ void Band::enter() {
     // Clip sets enter first (filter_clips).
     std::set<const chr::ClipSet*> filtered;
     for (auto& m : members_)
-        if (chr::ClipDriver* d = m->character->mainDriver(); d && d->clipSet() && filtered.insert(d->clipSet()).second) filterClips(*m);
+        if (chr::ClipDriver* d = m->character->mainDriver(); d && d->clipSet() && filtered.insert(d->clipSet()).second && (m->type != "p9" || p9Legacy())) filterClips(*m);
     // Character::Enter (0x82153050 -> the pollable's enter: the dta `enter`
     // handler), then GuitarCharacter's own (0x822D3B18) [I: the base enter
     // runs the script first, so the walk schedule's solo teleport wins].
     for (auto& m : members_) {
         if (startsWith(m->type, "rb_")) {
             rbEnter(*m);
+            continue;
+        }
+        if (m->type == "p9") {
+            if (!p9Legacy()) p9Enter(*m);
             continue;
         }
         in.send(m->script.get(), "enter", {}, false);
@@ -1718,6 +1728,7 @@ void Band::update(double seconds, double beats, const std::array<float, 3>* came
     for (auto& m : members_) {
         if (m->type == "guitarist" && entered_) guitarPoll(*m, dB);
         if (startsWith(m->type, "rb_") && entered_) rbPoll(*m);
+        if (m->type == "p9" && entered_ && !p9Legacy()) p9Poll(*m);
     }
     for (auto& m : members_) {
         if (m->frozen && seconds >= m->frozenAt) continue;  // the shot's freeze frame: the pose held
@@ -1732,6 +1743,7 @@ void Band::update(double seconds, double beats, const std::array<float, 3>* came
             const scene::Xfm& cur = sk.local(i);
             if (x.pos != cur.pos || x.rot != cur.rot) sk.setLocal(i, x);
         }
+        if (m->type == "p9" && entered_ && !p9Legacy()) p9PrePoll(*m);
         chr::RigContext ctx;
         ctx.beat = beats, ctx.dBeats = dB, ctx.dSeconds = dS, ctx.seconds = seconds;
         ctx.faceSongSeconds = faceSong, ctx.faceUiSeconds = faceUi;
@@ -1739,4 +1751,5 @@ void Band::update(double seconds, double beats, const std::array<float, 3>* came
         c.poll(ctx);
     }
     if (rbCheck_ && entered_) rbCheckFrame();
+    if (p9Log_ && entered_) p9Measure();
 }
