@@ -1076,7 +1076,17 @@ void installRbNatives(UiManager& ui, Interp& in, std::vector<std::unique_ptr<Scr
     // Card C6: {get_font_char_for_harmony_mics <2|3> <level>}: the Harmony
     // part's icon character [I: the vocal icon; the font's 2- / 3-mic
     // glyphs are not identified].
-    in.addBuiltin("get_font_char_for_harmony_mics", [](Interp&, const DataNode&) { return Value::string("V"); });
+    // C11: instrument_icons.font's glyphs: "2" / "3" the two- / three-mic
+    // icons, "4" / "5" their second row (silver), "@" / "#" the third (gold)
+    // [C data: the font's sheet; I: the level as the row].
+    // GD09_HARMONYICON_LEGACY=1: "V".
+    in.addBuiltin("get_font_char_for_harmony_mics", [](Interp& i2, const DataNode& cmd) {
+        if (SDL_getenv("GD09_HARMONYICON_LEGACY")) return Value::string("V");
+        const int mics = cmd.children.size() > 1 ? i2.eval(cmd.children[1]).integerValue() : 3;
+        const int level = cmd.children.size() > 2 ? i2.eval(cmd.children[2]).integerValue() : 0;
+        static const char* kRows[3][2] = {{"2", "3"}, {"4", "5"}, {"@", "#"}};
+        return Value::string(kRows[std::clamp(level, 0, 2)][mics >= 3 ? 1 : 0]);
+    });
     RbHost* charCache = add(std::make_unique<RbHost>(ui, "char_cache"));
     // The characters' cache: the band's loading is M6's (GD09-008) [I].
     charCache->quiet({"cache_update", "cache_enable", "cache_clear", "iterate", "light_characters", "load_instruments",

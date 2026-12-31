@@ -6750,6 +6750,13 @@ private:
         show(sl, "ui_single_inst", !joined || (!joinedIconLegacy && noChars()));
         show(sl, "ui_multi_inst", false);
         show(sl, "ui_remote_only", false);
+        // C11: a ready Beatles slot's glow: ready.trg pulses ready_glow.tnm
+        // on ready_glow.grp, which the milo saves hidden [C data; I: shown
+        // while the slot is ready, the reference's orange halo in
+        // 15_join_nofail]. GD09_LOBBYGLOW_LEGACY=1: hidden.
+        static const bool glowLegacy = SDL_getenv("GD09_LOBBYGLOW_LEGACY") != nullptr;
+        if (!glowLegacy && noChars() && !sl.scope().empty())
+            if (ComponentObj* c = sl.panel().scopedComponent(sl.scope(), "ready_glow.grp")) in.send(c, "set_showing", {Value::integer(st == "ready" ? 1 : 0)}, false);
         // finding.grp's spinner (a RndDir: the group's showing does not reach it here).
         if (!sl.scope().empty())
             if (ComponentObj* c = sl.panel().scopedComponent(sl.scope(), "loading_spinner_waiting")) in.send(c, "set_showing", {Value::integer(0)}, false);
@@ -6784,7 +6791,16 @@ private:
             const std::string n = u.object ? in.send(u.object, "get", {Value::symbol("player_name")}, false).str() : std::string();
             tag = n.empty() ? "Player " + std::to_string(p + 1) : n;
         }
-        ui.callScript(&sl, "update_names", {Value::string(tag), Value::string(charName), Value::integer(joined ? p + 1 : 0)});
+        // C11: the Beatles' update_names is ($user $pad_num $career_score)
+        // (matchmaking.dta) [C data]: the pad's number for pad_num.lbl (an
+        // icons_story label: "1" is the pad's quadrant ring) and no career
+        // score [I: none kept]. RB2's (name char pad) put the pad number in
+        // career_score.lbl, the large "1". GD09_UPDATENAMES_LEGACY=1: as RB2.
+        static const bool namesLegacy = SDL_getenv("GD09_UPDATENAMES_LEGACY") != nullptr;
+        if (noChars() && !namesLegacy)
+            ui.callScript(&sl, "update_names", {Value::string(tag), Value::integer(joined ? p + 1 : 0), Value::integer(0)});
+        else
+            ui.callScript(&sl, "update_names", {Value::string(tag), Value::string(charName), Value::integer(joined ? p + 1 : 0)});
         // C4: a joinable Beatles slot lists the profile that can join under
         // JOIN (user_name_list.grp's user_name.lst, a gamertag list: name.lbl
         // and pad.lbl, the pad's quadrant ring "1".."4") [C data: the list
@@ -6806,7 +6822,26 @@ private:
                 sl.panel().view->setList(c->key, std::move(rows), 0);
             }
         const std::string k = kind(sl);
-        ui.callScript(&sl, "update_instrument_icons", {Value::string(k == "drum" ? "D" : k == "vocals" ? "V" : "G"), Value::integer(st == "join" || joined ? 1 : 0)});
+        // C11: the Beatles' vocals slot shows the three-mic glyph (the slot
+        // takes up to three mics: instrument_icons font "3", the reference's
+        // 14 / 15_join_*) [C data: the glyph; I: the rule].
+        // GD09_MULTIMIC_LEGACY=1: the one-mic "V".
+        static const bool multiLegacy = SDL_getenv("GD09_MULTIMIC_LEGACY") != nullptr;
+        const char* vocIcon = !multiLegacy && noChars() ? "3" : "V";
+        ui.callScript(&sl, "update_instrument_icons", {Value::string(k == "drum" ? "D" : k == "vocals" ? vocIcon : "G"), Value::integer(st == "join" || joined ? 1 : 0)});
+        // C11: a slot whose icon was never enabled shows it dimmed: frame 0 of
+        // instrument_icon_enabled.anim (slot_instrument_icon.lbl alpha 0.5,
+        // text size 160; frame 10 is the lit icon) [C data: the anim's keys;
+        // I: the not-yet-enabled look, as the original's empty slots in
+        // 14 / 15_join_*]. GD09_LOBBYDIM_LEGACY=1: lit.
+        static const bool dimLegacy = SDL_getenv("GD09_LOBBYDIM_LEGACY") != nullptr;
+        if (!dimLegacy && noChars() && !(st == "join" || joined) && !sl.getProp(in, "icon_enabled").truthy() && !sl.scope().empty() && sl.panel().view)
+            if (ComponentObj* c = sl.panel().scopedComponent(sl.scope(), "instrument_icon_enabled.anim"); c && c->object) {
+                gfx::UiView::Trigger tr;
+                tr.anim = c->object;
+                tr.startFrame = tr.endFrame = 0;
+                ui.animateTrigger(&sl.panel(), tr);
+            }
         // C33b (GAP-041): a joinable slot shows the joining pad's button icon
         // left of "Join" (matchmaking_player's update_join_icons: the
         // guitar's green fret bar at x 275..318 in the original's lobby; the

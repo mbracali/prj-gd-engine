@@ -110,6 +110,19 @@ void BandView::drawCharacter(gfx::MaterialRenderer& mr, chr::Character& c, const
     for (const scene::Mesh* m : meshesToDraw(c, world_ ? &world_->pose() : nullptr)) drawMesh(mr, c, *m);
 }
 
+void BandView::drawCharacterAt(gfx::MaterialRenderer& mr, chr::Character& c, const scene::Xfm& place, bool hdr, bool first) {
+    hdr_ = hdr;
+    if (first) {
+        instMeshes_ = meshesToDraw(c, world_ ? &world_->pose() : nullptr);
+        instSkin_.clear();
+    }
+    instance_ = &place;
+    reuseSkin_ = !first;
+    for (const scene::Mesh* m : instMeshes_) drawMesh(mr, c, *m);
+    instance_ = nullptr;
+    reuseSkin_ = false;
+}
+
 void BandView::drawShadow(gfx::MaterialRenderer& mr, chr::Character& c, const std::array<float, 3>& dir, bool hdr) {
     const scene::Group* g = c.shadowGroup();
     if (!g) return;
@@ -339,13 +352,22 @@ void BandView::drawMesh(gfx::MaterialRenderer& mr, chr::Character& c, const scen
     const int self = sk.find(m.name);
     const scene::Xfm world = self >= 0 ? sk.world(self) : sk.root();
     bones[0] = gfx::toMat4(flattened(world));
+    if (instance_) bones[0] = gfx::toMat4(scene::compose(world, *instance_));
     int boneCount = 1;
     if (g.skinned && !geom->bones.empty() && cpuSkinned(*geom)) {
         // Rock Band's meshes index any number of bones per vertex (four u16
         // indices into the mesh's bone list, docs/formats.md) where the
         // shader's palette has four: skinned here on the CPU, in world space.
-        g = skinOnCpu(*geom, sk);
-        bones[0] = gfx::toMat4(flattened(scene::Xfm{}));
+        if (instance_) {
+            // drawCharacterAt: skinned once at the root, placed by the matrix.
+            auto it = instSkin_.find(geom);
+            if (reuseSkin_ && it != instSkin_.end()) g = it->second;
+            else g = instSkin_[geom] = skinOnCpu(*geom, sk);
+            bones[0] = gfx::toMat4(*instance_);
+        } else {
+            g = skinOnCpu(*geom, sk);
+            bones[0] = gfx::toMat4(flattened(scene::Xfm{}));
+        }
         g.skinned = false;
     } else if (g.skinned && !geom->bones.empty()) {
         boneCount = int(std::min<size_t>(geom->bones.size(), 4));
@@ -353,8 +375,10 @@ void BandView::drawMesh(gfx::MaterialRenderer& mr, chr::Character& c, const scen
             const auto& bone = geom->bones[size_t(i)];
             const int b = sk.find(bone.name);
             bones[i] = b >= 0 ? gfx::toMat4(flattened(scene::compose(bone.offset, sk.world(b)))) : bones[0];
+            if (instance_ && b >= 0) bones[i] = gfx::toMat4(scene::compose(scene::compose(bone.offset, sk.world(b)), *instance_));
         }
     } else {
+        if (instance_) bones[0] = gfx::toMat4(scene::compose(world, *instance_));
         g.skinned = false;
     }
     gfx::DrawContext ctx;
@@ -372,6 +396,12 @@ void BandView::drawMesh(gfx::MaterialRenderer& mr, chr::Character& c, const scen
         skin_->apply(*mat, gm);
         gm.band = true;
         if (forceAlphaWrite) gm.alphaWrite = true;
+        if (crowdTint && gm.diffuseTex) {
+            gm.twoColorAlpha = true;
+            gm.opaqueDiffuse = false;
+            gm.twoColorMask = {};
+            for (int k = 0; k < 3; ++k) gm.color2[k] = gm.color[k], gm.color[k] *= crowdTint[k];
+        }
         // r70 rule 3 development aid: GD09_DRAWLOG=<mesh substring> also logs
         // the band's meshes (CPU-skinned too) whenever what they send changes.
         if (static const char* drawLog = SDL_getenv("GD09_DRAWLOG"); drawLog && m.name.find(drawLog) != std::string::npos) {

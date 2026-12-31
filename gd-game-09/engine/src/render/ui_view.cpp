@@ -848,6 +848,32 @@ void UiView::appendTrigger(const scene::UITrigger& tr0, std::vector<Trigger>& ou
                     // skipped too.
                     static const bool legacy = SDL_getenv("GD09_LOADICON_LEGACY") != nullptr;
                     const auto* f = a->as<scene::AnimFilter>();
+                    // C11: a PropAnim too (background.milo's match_slot0N.trg:
+                    // match_curvesN.anim, the lobby slot's orange beam), its
+                    // range 0 to its last key (gd09 PropAnims leave the
+                    // record's frame range 0) at 30 fps [I: RndAnimatable end
+                    // frame = the last key]. GD09_TRGPROPANIM_LEGACY=1: skipped.
+                    static const bool propLegacy = SDL_getenv("GD09_TRGPROPANIM_LEGACY") != nullptr;
+                    if (!legacy && !f && !propLegacy && a->cls == "PropAnim") {
+                        std::vector<rbprop::KeySet> sets;
+                        float end = 0;
+                        rbprop::parse(a->record, sets, &end);
+                        if (!(end > 0))
+                            for (const auto& k : sets)
+                                for (const auto& kk : k.keys) end = std::max(end, kk.frame);
+                        if (end > 0) {
+                            Trigger tr;
+                            tr.anim = a;
+                            tr.blockTransition = t->blockTransition;
+                            tr.startFrame = 0, tr.endFrame = end;
+                            tr.fps = 30.0f * (an.scale != 0 ? std::fabs(an.scale) : 1.0f);
+                            tr.delay = an.delay;
+                            tr.wait = an.wait;
+                            tr.blockSeconds = block;
+                            out.push_back(tr);
+                        }
+                        continue;
+                    }
                     if (legacy || !f) continue;
                     Trigger tr;
                     tr.anim = a;
@@ -2714,7 +2740,15 @@ void UiView::drawLabel(MaterialRenderer& r, const scene::UILabel& l, const scene
     const bool tinted = la != labelAlpha_.end() || pa != propAlpha_.end();
     const float tint[4] = {1, 1, 1, alpha};
     if (const auto lc = labelColor_.find(l.name); lc != labelColor_.end()) matColor = lc->second.data();
+    // C11: a Beatles panel label's text takes no light: the training
+    // popup's lights left its lowest row (disabled DRUM TRAINER, 0.275 grey)
+    // near-black, where the reference draws the plain grey and PRACTICE MODE
+    // its 0.867 [I: from the reference's colours]. GD09_LABELLIT_LEGACY=1:
+    // lit.
+    static const bool litLegacy = SDL_getenv("GD09_LABELLIT_LEGACY") != nullptr;
+    texts_.unlit = !litLegacy && l.labelRev >= 16;
     texts_.draw(r, &l, *drawFont, lt->layout, wm, matColor, tinted ? tint : nullptr);
+    texts_.unlit = false;
     // Buttons, and RB's labels too (the help bar's actions take clicks).
     if (l.as<scene::BandButton>() || l.cls == "UIButton" || l.bigEndian) addLayoutHit(l.name, lt->layout, wm);
     ++textsDrawn_;

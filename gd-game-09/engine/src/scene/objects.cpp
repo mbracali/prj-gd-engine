@@ -405,6 +405,16 @@ void readMesh(In& in, Mesh& m) {
             v.color[0] = w[0], v.color[1] = w[1], v.color[2] = w[2];
             v.color[3] = std::max(0.0f, 1.0f - w[0] - w[1] - w[2]);
             for (uint16_t& b : v.bones) b = in.u8();
+            // C11: the four index bytes are a UBYTE4 the console fetches from
+            // a big-endian word, so the first weight's index is the LAST byte
+            // [I, measured: in this order no skinned vertex leaves its bone
+            // (Budokan s60's streaks, the hand spike, the 1-bone meshes'
+            // stray index 3 all go)]. GD09_SKINIDX_LEGACY=1: file order.
+            static const bool idxLegacy = [] {
+                const char* e = std::getenv("GD09_SKINIDX_LEGACY");
+                return e && *e == '1';
+            }();
+            if (!idxLegacy) std::swap(v.bones[0], v.bones[3]), std::swap(v.bones[1], v.bones[2]);
             continue;
         }
         for (float& x : v.pos) x = in.f();

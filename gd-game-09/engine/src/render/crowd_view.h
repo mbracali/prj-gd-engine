@@ -62,6 +62,10 @@ public:
 
     // Draws crowd `c` with the Environ `env` (the draw list's); `selectEnv`
     // selects an Environ for the world's camera again (after a card pass).
+    // gd09 extras (game/crowd.h Crowd::Extra): the venue Character `proxy`
+    // stands for; false when it is not an extra.
+    bool drawExtra(gfx::MaterialRenderer& mr, const scene::Object* proxy, const scene::Environ* env, const gfx::Camera& camera, bool hdr,
+                   const std::function<void(const scene::Environ*, const float*)>& selectEnv);
     void draw(gfx::MaterialRenderer& mr, const scene::WorldCrowd& c, const scene::Environ* env, const gfx::Camera& camera, bool hdr,
               const std::function<void(const scene::Environ*)>& selectEnv);
 

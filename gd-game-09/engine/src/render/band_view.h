@@ -47,6 +47,11 @@ public:
               bool hdr, const std::function<void(const scene::Environ*, const float*)>& selectEnv);
     // One character on its own (the --view character viewer).
     void drawCharacter(gfx::MaterialRenderer& mr, chr::Character& c, const gfx::Camera& camera, bool hdr);
+    // gd09 crowd (C11): one character drawn at many placements with the same
+    // pose. The character's root must be the identity; `place` is the
+    // placement's world transform. `first`: the LOD's meshes are gathered and
+    // the CPU skins made (once per frame), later calls reuse them.
+    void drawCharacterAt(gfx::MaterialRenderer& mr, chr::Character& c, const scene::Xfm& place, bool hdr, bool first);
     // Character::DrawShadow (0x82151B98): the shadow group's meshes, every
     // bone flattened along `dir` onto the plane 1.5 above the character
     // (0x8222EE58): the light's y axis, a parallel projection.
@@ -61,6 +66,10 @@ public:
     gfx::CharSkin& skin() { return *skin_; }
     // Materials also write alpha (the crowd's card textures, render/crowd_view.h).
     bool forceAlphaWrite = false;
+    // gd09 crowd (C11): a placement's palette colour, applied where the
+    // diffuse's alpha is 0 (two-colour from the alpha: colour = tint,
+    // colour2 = white); null: none.
+    const float* crowdTint = nullptr;
     // A ScenePose for the materials' animations (the crowd's lighter flame); null: the world's.
     const gfx::ScenePose* matPose = nullptr;
     void resetStats() { meshes_ = 0, fxParticles_ = 0; }
@@ -79,6 +88,10 @@ private:
         std::set<size_t> logged, oob;  // GD09_SKINLOG
     };
     std::map<const scene::Mesh*, CpuSkin> cpuSkin_;
+    const scene::Xfm* instance_ = nullptr;  // drawCharacterAt's placement
+    bool reuseSkin_ = false;
+    std::map<const scene::Mesh*, gfx::GpuMesh> instSkin_;
+    std::vector<const scene::Mesh*> instMeshes_;
     bool cpuSkinned(const scene::Mesh& geom);
     gfx::GpuMesh skinOnCpu(const scene::Mesh& geom, chr::Skeleton& sk);
     scene::Xfm flattened(scene::Xfm x) const;

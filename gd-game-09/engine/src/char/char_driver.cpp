@@ -302,6 +302,8 @@ scene::CharClipSamples* ClipDriver::playGroup(const std::string& group, uint32_t
     if (!set_) return nullptr;
     scene::CharClipGroup* g = set_->group(group);
     scene::CharClipSamples* c = g ? set_->next(*g) : nullptr;
+    if (!c && outfitSet_)
+        if (scene::CharClipGroup* og = outfitSet_->group(group)) c = outfitSet_->next(*og);
     if (!c) {
         SDL_Log("char: %s: no clip in group %s of %s", name_.c_str(), group.c_str(), set_->path().c_str());
         return nullptr;

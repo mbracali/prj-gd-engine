@@ -1340,9 +1340,19 @@ void UiManager::animateTrigger(PanelObj* panel, const gfx::UiView::Trigger& t) {
     case 4: units = kTaskTutorialSeconds; break;
     default: units = kTaskUISeconds;
     }
-    const float from = t.dest ? panel->view->frame(t.anim->name) : t.startFrame;
+    // C11: an anim of a lobby slot's own copy (slot1/instrument_icon_enabled
+    // .anim) goes by its scoped key: by its bare name the four slots' copies
+    // were one animation and the first slot's took every slot's frames.
+    // GD09_SCOPEDTRG_LEGACY=1: the bare name.
+    std::string key = t.anim->name;
+    static const bool scopedLegacy = SDL_getenv("GD09_SCOPEDTRG_LEGACY") != nullptr;
+    if (!scopedLegacy && t.anim->dir && panel->view->find(key) != t.anim) {
+        const std::string k2 = gfx::UiView::scopedKey(t.anim->dir->name, key);
+        if (panel->view->find(k2) == t.anim) key = k2;
+    }
+    const float from = t.dest ? panel->view->frame(key) : t.startFrame;
     const float seconds = t.fps > 0 ? std::abs(t.endFrame - from) / t.fps : 0;
-    animate(panel, t.anim->name, from, t.endFrame, seconds, units, "", t.loop, t.delay);
+    animate(panel, key, from, t.endFrame, seconds, units, "", t.loop, t.delay);
 }
 
 void UiManager::endTask(const std::string& task) {

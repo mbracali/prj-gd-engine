@@ -16,6 +16,8 @@
 #include "script/script.h"
 
 class World;
+// A gd09 WorldCrowd (rev 10): every placement a 3D character (spec r5 7.3).
+bool p9Crowd(const scene::WorldCrowd& c);
 
 // The venue's audience (docs/venues.md "Crowd"): GH2's WorldCrowd at run
 // time, its script type (world_objects.dta WorldCrowd gh2 = crowd.dta), its
@@ -126,6 +128,27 @@ public:
     // does not send start_shot.
     void startShot(const scene::CamShot* shot, bool runScript = false);
     void setFullness(State& s, float a, float b);
+    // gd09 (spec r5 7.2): load_tempo on male_base / female_base at song load.
+    void loadTempo(const std::string& tempo);
+    const std::string& tempo() const { return tempo_; }
+    // gd09 extras (spec r5 7.4): the venue's extras.outfit categories
+    // (detailed_female_crowd01 ...), each given a distinct outfit of its
+    // list (char/extras/<outfit>.milo) at song load; the venue's Character
+    // of the category's name stands for it (shown by the shots' show lists).
+    // A shot's band target of that name places it (teleport) and plays its
+    // clip group (char/extras/body_<sex>/venues/<venue>.milo).
+    struct Extra {
+        std::string category, outfit;
+        const scene::Object* proxy = nullptr;  // the venue's Character
+        std::unique_ptr<chr::Character> character;
+        const scene::Environ* env = nullptr;   // the proxy's environ
+        scene::Xfm place;
+        bool placed = false, shown = false;
+        std::string group;
+    };
+    void loadExtras();
+    Extra* extraFor(const scene::Object* proxy);
+    const std::vector<std::unique_ptr<Extra>>& extras() const { return extras_; }
 
     CrowdAudio& audio() { return *audio_; }
     // Each frame, on the world's clock: the crowd audio and the archetypes'
@@ -161,12 +184,15 @@ private:
     std::vector<std::unique_ptr<ScriptObject>> owned_;
     std::unique_ptr<chr::ClipLibrary> clips_;
     std::vector<std::unique_ptr<Actor>> actors_;
+    std::vector<std::unique_ptr<Extra>> extras_;
     const DataNode* objects_ = nullptr;  // char/char_objects.dta (Character type crowd)
     std::map<std::string, DataNode> scripts_;  // parsed clip scripts
     RandomGen rng_{0x43524f57u};
     double seconds_ = 0, beats_ = 0;
     bool first_ = true, entered_ = false;
+    bool p9Excite_ = false;  // gd09: crowd.dta's globals kept here (enter)
     int revision_ = 0;
     int excitement_ = 2;
-    std::string reaction_;  // the reaction sound playing (0x822DF350 stops it for the next)
+    std::string reaction_;
+    std::string tempo_;  // the reaction sound playing (0x822DF350 stops it for the next)
 };

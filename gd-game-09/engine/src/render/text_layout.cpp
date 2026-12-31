@@ -498,6 +498,7 @@ void TextDrawer::draw(MaterialRenderer& r, const void* key, const scene::Font& f
         }
         DrawContext ctx{1};
         ctx.hdr = hdr;
+        if (unlit) m.useEnviron = false;
         r.draw(e->gpu, bones, m, ctx);
         if (mat->nextPass.empty() || !mat->dir) break;
         const scene::Mat* next = mat->dir->resolve<scene::Mat>(mat->nextPass);

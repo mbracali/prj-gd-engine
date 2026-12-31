@@ -5,6 +5,7 @@
 #include <SDL3/SDL.h>
 
 #include <algorithm>
+#include <cctype>
 #include <cmath>
 #include <cstdlib>
 
@@ -41,6 +42,21 @@ bool crowdLegacy() {
     }();
     return on;
 }
+
+// C11: the gd09 crowd (spec r5 7). GD09_CROWDCHAR_LEGACY=1: as before C11
+// (the crowd characters, their clip sets and tempo not found: no crowd).
+bool crowdCharLegacy() {
+    static const bool on = [] {
+        const char* e = SDL_getenv("GD09_CROWDCHAR_LEGACY");
+        return e && *e == '1';
+    }();
+    return on;
+}
+
+}  // namespace
+// A gd09 WorldCrowd (rev 10: environ_3d / per-placement colours).
+bool p9Crowd(const scene::WorldCrowd& c) { return !crowdCharLegacy() && !c.placementExtra.empty(); }
+namespace {
 
 uint32_t flagsArg(Interp& in, std::vector<Value>& args, size_t k, uint32_t def) {
     if (k >= args.size()) return def;
@@ -202,6 +218,14 @@ private:
             scene::CharClipGroup* g = set ? set->group(a_.group) : nullptr;
             scene::CharClipSamples* clip = g ? set->nextMatching(*g, want) : nullptr;
             if (g && !clip) clip = set->next(*g);
+            // gd09: the tempo outfit's groups (ClipDriver::setOutfitSet).
+            if (!clip)
+                if (chr::ClipSet* os = d.outfitSet())
+                    if (scene::CharClipGroup* og = os->group(a_.group)) {
+                        g = og;
+                        clip = os->nextMatching(*og, want);
+                        if (!clip) clip = os->next(*og);
+                    }
             if (clip) d.playClip(clip, play);
             static const bool glog = SDL_getenv("GD09_CROWDLOG") != nullptr;
             if (glog && clip) SDL_Log("crowd: %s plays %s (group %s, flags %#x)", a_.name.c_str(), clip->name.c_str(), a_.group.c_str(), play);
@@ -280,11 +304,22 @@ Crowd::Crowd(World& world) : world_(world) {
             a.name = ch.character;
             a.height = ch.height;
             a.placements = ch.placements;
-            for (int i = 0; i < int(a.placements.size()); ++i) a.cards.push_back(i);
+            // gd09 (spec r5 7.3): the crowds are 3D characters at each
+            // placement (no cards) [I]. GD09_CROWDCHAR_LEGACY=1: cards.
+            if (p9Crowd(*c)) {
+                for (int i = 0; i < int(a.placements.size()); ++i) a.threeD.push_back(i);
+            } else {
+                for (int i = 0; i < int(a.placements.size()); ++i) a.cards.push_back(i);
+            }
             if ((a.actor = actor(a.name))) a.milo = &a.actor->character->milo();
             s.archetypes.push_back(std::move(a));
         }
         s.script = world.scriptFor(c);
+        if (SDL_getenv("GD09_CROWDLOG")) {
+            int n = 0;
+            for (const auto& a : s.archetypes) n += int(a.placements.size());
+            SDL_Log("crowd: %s: %zu characters, %d placements, lod %d, p9 %d", c->name.c_str(), s.archetypes.size(), n, c->lod, int(p9Crowd(*c)));
+        }
         crowds_.push_back(std::move(s));
     }
 
@@ -337,7 +372,15 @@ Crowd::Actor* Crowd::actor(const std::string& name) {
     const scene::CharacterObj* proxy = v.find<scene::CharacterObj>(name);
     const std::string from = "world/" + v.name() + "/gen/" + v.name() + "_chars.milo_xbox";
     const std::string rel = proxy && !proxy->objectDir.proxyFile.empty() ? proxy->objectDir.proxyFile : "../../../char/crowd/og/" + name + ".milo";
-    const std::string path = scene::findMiloRelative(data, from, rel);
+    std::string path = scene::findMiloRelative(data, from, rel);
+    // gd09 (spec r4 6 / r5 7.1): the venue's crowd Characters are inline
+    // directories without a proxy record the port reads; their milo is
+    // char/crowd/<name>.milo (char/crowd/gen/<name>.milo_xbox) [C files].
+    // GD09_CROWDCHAR_LEGACY=1: the RB2 path only (nothing loads).
+    if (!proxy && !data.exists(path) && !crowdCharLegacy()) {
+        const std::string p9 = scene::findMiloRelative(data, "", "char/crowd/" + name + ".milo");
+        if (data.exists(p9)) path = p9;
+    }
     try {
         a.character = std::make_unique<chr::Character>(data, path, *clips_);
     } catch (const std::exception& e) {
@@ -360,6 +403,7 @@ Crowd::Actor* Crowd::actor(const std::string& name) {
                 chr::ClipSet* set = nullptr;
                 if (const scene::Object* co = v.find(drv->clipsObject))
                     if (const std::string pf = scene::clipSetProxyFile(*co); !pf.empty()) set = clips_->get(from, pf);
+                if (!set && !crowdCharLegacy()) set = clips_->get("", "char/crowd/anim/" + drv->clipsObject + ".milo");  // gd09 (spec r5 7.1)
                 if (!set) set = clips_->get("", "char/crowd/anims/" + drv->clipsObject + ".milo");
                 if (set) {
                     d->setClipSet(set);
@@ -441,6 +485,21 @@ void Crowd::enter() {
         Value on = Value::integer(1);
         if (cfg->handleNative(in, "get", key, on)) audio_->setEnabled(in.evalValue(on).truthy(), world_.seconds());
     }
+    // gd09 (spec r5 7.3): the venue's RndDir of type crowd (world_objects.dta)
+    // keeps crowd.dta's globals: on enter game Okay, authored Idle, no
+    // action, the idle / play flags; its sinks set them (listen). The port
+    // keeps that directory's part here (the P9 chain does not run its type)
+    // [I]. GD09_CROWDEXCITE_LEGACY=1: the globals unset (every crowd Boot).
+    bool p9 = false;
+    for (const State& s : crowds_) p9 = p9 || (s.crowd && p9Crowd(*s.crowd));
+    p9Excite_ = p9 && !SDL_getenv("GD09_CROWDEXCITE_LEGACY");
+    if (p9Excite_) {
+        in.var("crowd.game_excitement") = Value::integer(2);
+        in.var("crowd.authored_excitement") = Value::integer(-1);
+        in.var("crowd.authored_action") = Value::symbol("");
+        in.var("crowd.idle_flags") = Value::integer(chr::kPlayNoBlend | chr::kPlayGraphLoop | chr::kPlayRealTime);
+        in.var("crowd.play_flags") = Value::integer(chr::kPlayNoBlend | chr::kPlayGraphLoop);
+    }
     for (State& s : crowds_)
         if (s.script) in.send(s.script, "enter", {}, false);
     // The archetypes enter with the directory (Character Enter: the dta
@@ -475,6 +534,22 @@ static float fullnessFor(int excitement) {
 void Crowd::startShot(const scene::CamShot* shot, bool runScript) {
     static const bool glog = SDL_getenv("GD09_CROWDLOG") != nullptr;
     if (glog && shot) SDL_Log("crowd: shot %s crowd '%s'", shot->name.c_str(), shot->crowd.c_str());
+    // gd09 extras: the shot's band targets of an extra's name place it and
+    // play its group (spec r5 7.4; the targets' teleport transforms) [I].
+    // Shown while the shot's show list names it (on_outfit_loaded hides
+    // it; the shots' show lists show it) [C data: crowd_closeup's lists].
+    for (auto& x : extras_) x->shown = shot && std::find(shot->showList.begin(), shot->showList.end(), x->category) != shot->showList.end();
+    if (const auto* bs = dynamic_cast<const scene::BandCamShot*>(shot))
+        for (const auto& tg : bs->bandTargets)
+            for (auto& x : extras_)
+                if (x->character && x->category == tg.target) {
+                    x->place = tg.to, x->placed = true;
+                    if (!tg.anim.empty() && tg.anim != x->group)
+                        if (chr::ClipDriver* d = x->character->mainDriver()) {
+                            x->group = tg.anim;
+                            if (!d->playGroup(tg.anim, chr::kPlayNoBlend | chr::kPlayGraphLoop)) SDL_Log("crowd: extra %s has no group %s", x->category.c_str(), tg.anim.c_str());
+                        }
+                }
     if (!shot || shot->crowd.empty()) return;
     State* s = find(shot->crowd);
     if (!s) return;
@@ -508,6 +583,10 @@ void Crowd::startShot(const scene::CamShot* shot, bool runScript) {
     // place), then each pair (archetype, card index) moves to the 3D list
     // (out-of-range pairs are reported and skipped), the 3D list sorted;
     // the fullness is applied again.
+    if (s->crowd && p9Crowd(*s->crowd)) {
+        ++revision_;
+        return;  // gd09: every placement stays 3D
+    }
     for (Archetype& a : s->archetypes) {
         a.cards.clear();
         for (int i = 0; i < int(a.placements.size()); ++i) a.cards.push_back(i);
@@ -546,6 +625,12 @@ void Crowd::update() {
         chr::RigContext ctx;
         ctx.beat = beats, ctx.dBeats = dB, ctx.dSeconds = dS, ctx.seconds = seconds;
         a->character->poll(ctx);
+    }
+    for (auto& x : extras_) {
+        if (!x->character || !x->shown) continue;
+        chr::RigContext ctx;
+        ctx.beat = beats, ctx.dBeats = dB, ctx.dSeconds = dS, ctx.seconds = seconds;
+        x->character->poll(ctx);
     }
 }
 
@@ -675,6 +760,24 @@ void Crowd::listen(Interp& in, const std::string& msg, const std::vector<Value>&
     const double now = world_.seconds();
     syncAudio(in);
     if (world_.silent) audio_->setEnabled(false, now);  // the backdrop: no crowd stream either
+    if (p9Excite_) {
+        static const std::map<std::string, int> authored = {{"crowd_won", -2}, {"crowd_realtime", -1}, {"crowd_mellow", 1}, {"crowd_normal", 2}, {"crowd_intense", 3}};
+        static const std::map<std::string, int> game = {{"game_lost", -3}, {"game_won", -2}, {"game_won_band0", -2}, {"game_won_band1", -2}, {"game_won_tie", -2}, {"game_won_finale", -2}};
+        static const bool xlog = SDL_getenv("GD09_CROWDLOG") != nullptr;
+        if (auto it = authored.find(msg); it != authored.end()) {
+            in.var("crowd.authored_excitement") = Value::integer(it->second);
+            if (xlog) SDL_Log("crowd: authored excitement %d (%s)", it->second, msg.c_str());
+        } else if (auto g = game.find(msg); g != game.end()) {
+            in.var("crowd.game_excitement") = Value::integer(g->second);
+        } else if (msg == "excitement") {
+            in.var("crowd.game_excitement") = Value::integer(arg(0).integerValue());
+            if (xlog) SDL_Log("crowd: game excitement %d", arg(0).integerValue());
+        } else if (msg == "crowd_fists_on" || msg == "crowd_fists_off") {
+            in.var("crowd.authored_action") = Value::symbol(msg == "crowd_fists_on" ? "fists" : "");
+        } else if (msg == "playing_final_cam") {
+            in.var("crowd.play_flags") = Value::integer(chr::kPlayNoBlend | chr::kPlayGraphLoop | chr::kPlayRealTime);
+        }
+    }
     if (msg == "intro_start_msg") {
         // 0x822DFCA8 [C]: crowd_begin (+0x64) whatever $encore, then the stream.
         const bool fast = arg(0).truthy(), encore = arg(1).truthy();
@@ -740,4 +843,136 @@ void Crowd::listen(Interp& in, const std::string& msg, const std::vector<Value>&
     } else if (msg == "encore_outro") {
         audio_->encoreOutro();
     }
+}
+
+// gd09 spec r5 7.2: the director's load_tempo <tempo> on male_base and
+// female_base: clips.outfit (OutfitLoader type crowd_anim) loads
+// char/crowd/anim/<sex>/tempo/<tempo>.milo (default medium), whose groups
+// (bad, ok, great, rooftop_ok, rooftop_great) every crowd character of that
+// sex plays [C files; I binding: one set per sex, attached to each main.drv].
+void Crowd::loadTempo(const std::string& tempoIn) {
+    if (crowdCharLegacy()) return;
+    std::string tempo = tempoIn;
+    for (char& ch : tempo) ch = char(std::tolower(static_cast<unsigned char>(ch)));
+    if (tempo.rfind("ktempo", 0) == 0) tempo = tempo.substr(6);
+    if (tempo != "slow" && tempo != "medium" && tempo != "fast") tempo = "medium";
+    int n = 0;
+    for (auto& a : actors_) {
+        if (!a->character) continue;
+        chr::ClipDriver* d = a->character->mainDriver();
+        if (!d) continue;
+        const std::string sex = a->name.find("female") != std::string::npos ? "female" : "male";
+        chr::ClipSet* set = clips_->get("", "char/crowd/anim/" + sex + "/tempo/" + tempo + ".milo");
+        if (!set) continue;
+        d->setOutfitSet(set);
+        a->character->addSetChannels(d, set);
+        ++n;
+    }
+    tempo_ = tempo;
+    SDL_Log("crowd: load_tempo %s (from '%s'): %d characters", tempo.c_str(), tempoIn.c_str(), n);
+    loadExtras();
+}
+
+// gd09 extras (spec r5 7.4, char/gen/extras.dta): the venue's OutfitLoader of
+// type extras_<venue> names categories, each with its outfits; select_extras
+// gathers every outfit, drops duplicates, shuffles them and gives each
+// category a distinct one [C scripts]. [Q] simplest reading: in category
+// order, the first shuffled outfit of the category's own list not yet taken
+// (any of its list when all are). The loaded character is drawn for the
+// venue's Character of the category's name while that shows; it starts
+// hidden (on_outfit_loaded: set_showing FALSE). GD09_EXTRAS_LEGACY=1: none.
+void Crowd::loadExtras() {
+    static const bool legacy = SDL_getenv("GD09_EXTRAS_LEGACY") != nullptr;
+    if (legacy || !extras_.empty()) return;
+    Venue& v = world_.venue();
+    const GameData& data = v.data();
+    const scene::Object* loader = nullptr;
+    v.forEach([&](scene::Object& o) {
+        if (o.cls == "OutfitLoader" && o.header.type.rfind("extras_", 0) == 0) loader = &o;
+    });
+    if (!loader || !data.exists("char/gen/extras.dtb")) {
+        SDL_Log("crowd: no extras (%s)", loader ? "no char/gen/extras.dtb" : "no extras_* OutfitLoader");
+        return;
+    }
+    const std::string type = loader->header.type, venueName = type.substr(7);
+    DataNode root;
+    try {
+        root = parseDtb(data.read("char/gen/extras.dtb"));
+    } catch (const std::exception& e) {
+        SDL_Log("crowd: extras.dtb: %s", e.what());
+        return;
+    }
+    const DataNode* def = root.find(type);
+    const DataNode* cats = def ? def->find("category") : nullptr;
+    if (!cats) {
+        SDL_Log("crowd: extras: %s has no categories", type.c_str());
+        return;
+    }
+    std::vector<std::pair<std::string, std::vector<std::string>>> list;
+    std::vector<std::string> all;
+    for (size_t i = 1; i < cats->children.size(); ++i) {
+        const DataNode& c = cats->children[i];
+        if (!c.isList() || c.children.empty() || !c.children[0].isText()) continue;
+        std::vector<std::string> outfits;
+        if (const DataNode* os = c.find("outfits"))
+            for (size_t k = 1; k < os->children.size(); ++k) {
+                const DataNode& e = os->children[k];
+                const std::string n = e.isList() && !e.children.empty() ? e.textAt(0) : e.isText() ? e.s : std::string();
+                if (n.empty()) continue;
+                outfits.push_back(n);
+                if (std::find(all.begin(), all.end(), n) == all.end()) all.push_back(n);
+            }
+        list.emplace_back(c.children[0].s, outfits);
+    }
+    SDL_Log("crowd: %s: %zu categories, %zu outfits", type.c_str(), list.size(), all.size());
+    for (size_t i = all.size(); i > 1; --i) std::swap(all[i - 1], all[size_t(rng_.integer(0, int(i)))]);
+    std::vector<std::string> taken;
+    for (const auto& [cat, outfits] : list) {
+        if (outfits.empty()) {
+            SDL_Log("crowd: extra %s: no outfits", cat.c_str());
+            continue;
+        }
+        std::string pick;
+        for (const std::string& o : all)
+            if (std::find(outfits.begin(), outfits.end(), o) != outfits.end() && std::find(taken.begin(), taken.end(), o) == taken.end()) {
+                pick = o;
+                break;
+            }
+        if (pick.empty()) pick = outfits[size_t(rng_.integer(0, int(outfits.size())))];
+        taken.push_back(pick);
+        auto x = std::make_unique<Extra>();
+        x->category = cat, x->outfit = pick;
+        // The venue's Character of the name (in <venue>_char, which the
+        // venue's find does not reach: every object is searched).
+        v.forEach([&](scene::Object& o) {
+            if (!x->proxy && o.name == cat && o.as<scene::CharacterObj>()) x->proxy = &o;
+        });
+        if (!x->proxy) {
+            SDL_Log("crowd: extra %s: no venue Character", cat.c_str());
+            continue;
+        }
+        const std::string path = scene::findMiloRelative(data, "", "char/extras/" + pick + ".milo");
+        try {
+            x->character = std::make_unique<chr::Character>(data, path, *clips_);
+        } catch (const std::exception& e) {
+            SDL_Log("crowd: extra %s: %s: %s", cat.c_str(), path.c_str(), e.what());
+            continue;
+        }
+        const std::string sex = pick.rfind("female", 0) == 0 ? "female" : "male";
+        if (chr::ClipDriver* d = x->character->mainDriver())
+            if (chr::ClipSet* set = clips_->get("", "char/extras/body_" + sex + "/venues/" + venueName + ".milo")) {
+                d->setClipSet(set);
+                x->character->addSetChannels(d, set);
+                d->rng = &rng_;
+            }
+        if (const auto* ch = x->proxy->as<scene::CharacterObj>(); ch && !ch->rnd.environment.empty() && ch->dir) x->env = ch->dir->resolve<scene::Environ>(ch->rnd.environment);
+        SDL_Log("crowd: extra %s = %s (environ %s)", cat.c_str(), pick.c_str(), x->env ? x->env->name.c_str() : "none");
+        extras_.push_back(std::move(x));
+    }
+}
+
+Crowd::Extra* Crowd::extraFor(const scene::Object* proxy) {
+    for (auto& x : extras_)
+        if (x->proxy == proxy) return x->character ? x.get() : nullptr;
+    return nullptr;
 }

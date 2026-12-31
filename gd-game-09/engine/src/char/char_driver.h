@@ -133,6 +133,13 @@ public:
     const std::string& name() const { return name_; }
     ClipSet* clipSet() const { return set_; }
     void setClipSet(ClipSet* set) { set_ = set; }
+    // gd09 crowd (spec r5 7.2): the clip set's outfit (clips.outfit's tempo
+    // milo, loaded by load_tempo) holds the groups bad / ok / great; a group
+    // the set lacks (or whose clips are gone) is looked up there [Q, the
+    // simplest reading: the outfit dir is a sub-directory searched after the
+    // set's own objects].
+    void setOutfitSet(ClipSet* set) { outfitSet_ = set; }
+    ClipSet* outfitSet() const { return outfitSet_; }
 
     // Driver properties.
     float beatScale = 1;          // +0x58
@@ -208,6 +215,7 @@ private:
 
     std::string name_;
     ClipSet* set_ = nullptr;
+    ClipSet* outfitSet_ = nullptr;
     std::vector<Node> chain_;  // oldest first; back() is the newest (+0x34)
     ClipSel lastSel_;          // +0x48
     bool hasLastSel_ = false;

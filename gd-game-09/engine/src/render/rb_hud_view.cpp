@@ -33,6 +33,11 @@ namespace {
 
 constexpr float kFps = 30;  // the triggers' anims (rate k30_fps) [C data]; every rate 30 [I]
 
+bool soloBoxLegacy() {
+    static const bool on = SDL_getenv("GD09_SOLOBOX_LEGACY") != nullptr;
+    return on;
+}
+
 bool isPropAnim(const scene::Object* o) { return o && o->cls == "PropAnim"; }
 
 // A PropAnim's frame range end (its RndAnimatable part) [C data].
@@ -40,6 +45,16 @@ float propAnimEnd(const scene::Object& a) {
     std::vector<rbprop::KeySet> sets;
     float end = 0;
     rbprop::parse(a.record, sets, &end);
+    // C11: gd09's PropAnims leave the record's frame range 0 (player_feedback's
+    // hide_solo.anim, keys 0 / 89 / 90): the end is the last key's frame, so
+    // solo_end.trig's whole-range play hides the solo box at frame 89 [I:
+    // RndAnimatable end frame = the last key]. GD09_SOLOBOX_LEGACY=1: 0.
+    static const bool legacy = SDL_getenv("GD09_SOLOBOX_LEGACY") != nullptr;
+    if (!legacy && (!std::isfinite(end) || end <= 0)) {
+        end = 0;
+        for (const auto& k : sets)
+            for (const auto& kk : k.keys) end = std::max(end, kk.frame);
+    }
     return std::isfinite(end) ? end : 0.0f;
 }
 
@@ -917,12 +932,19 @@ void RbHudView::drive(const State& s, float nowMs) {
                 std::string pts = locale_.text("points");
                 for (char& c : pts) c = char(std::toupper(static_cast<unsigned char>(c)));
                 if (const scene::Object* o = pf->get("score.txt")) texts_[o] = fmtScore(t.soloPoints) + " " + pts;
+                // C11: the Beatles' box names its labels score.lbl (the
+                // number) and points.lbl (the word) [C data: player_feedback_01].
+                if (!soloBoxLegacy()) {
+                    if (const scene::Object* o = pf->get("score.lbl")) texts_[o] = fmtScore(t.soloPoints);
+                    if (const scene::Object* o = pf->get("points.lbl")) texts_[o] = pts;
+                }
                 w.soloResults = t.soloResults;
             }
             if (!t.soloActive && w.solo) trigger(pf, "solo_end.trig", nowMs);
             if (t.soloActive) {
                 const std::string pct = std::to_string(t.soloPercent) + "%";
                 if (const scene::Object* txt = pf->get("solo_percent.txt")) texts_[txt] = pct;
+                if (const scene::Object* lbl = pf->get("solo_percent.lbl"); lbl && !soloBoxLegacy()) texts_[lbl] = pct;  // C11: the Beatles' name
                 // Audit 3 D2 (A3-058): set_percent's frame is v / 100 x
                 // end_frame, but percent_growth.tnm's last segment (scale
                 // keys 0.4 @0, 0.55 @5..25, 0.0001 @30) is solo_end.trig's

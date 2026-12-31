@@ -4027,6 +4027,29 @@ int App::rbIntroErrors(bool print) const {
 }
 
 void App::drawWorld() {
+    // Development aid (C11): GD09_PERFLOG=1 logs each second the frames
+    // shown (worlds drawn), the world's draw time (CPU) and the most crowd
+    // characters drawn in a frame.
+    struct Perf {
+        App& app;
+        uint64_t t0 = SDL_GetTicksNS();
+        ~Perf() {
+            static uint64_t win = 0, worldNs = 0;
+            static int frames = 0, chars = 0;
+            const uint64_t now = SDL_GetTicksNS();
+            worldNs += now - t0, ++frames;
+            if (app.venueView_) chars = std::max(chars, app.venueView_->crowdView().charactersDrawn());
+            if (!win) win = now;
+            if (now - win >= 1000000000ull) {
+                SDL_Log("perf: t %.1f s shot %s: %.1f fps, world draw %.2f ms, crowd characters %d", double(app.lastT_) / 1000.0,
+                        app.director_ && app.director_->shot() ? app.director_->shot()->name.c_str() : "-", double(frames) * 1e9 / double(now - win), double(worldNs) / 1e6 / frames, chars);
+                win = now, worldNs = 0, frames = 0, chars = 0;
+            }
+        }
+    };
+    static const bool perfLog = envOn("GD09_PERFLOG");
+    std::optional<Perf> perf;
+    if (perfLog) perf.emplace(Perf{*this});
     // worldbase.dta's enter forces the intro shot as the game's world enters,
     // before its first frame [C data]: a song loaded, not begun yet, picks its
     // chain now (beginSong starts it again with the clock). The port drew
@@ -4112,6 +4135,8 @@ bool App::loadVenue(const std::string& venue, VenueVariant variant) {
         // C30 (GAP-023): the intro category before this world's scripts run.
         rbIntroCatAtLoad_ = ui_ ? gameCfgValue(*ui_, "intro_category").str() : std::string();
         world_ = std::make_unique<World>(*venue_, ui_ ? &ui_->interp() : nullptr, objects);
+        // C11: the gd09 crowd's tempo (spec r5 7.2: load_tempo <P9SongPref tempo>).
+        if (venue.rfind("p9:", 0) == 0) world_->crowd().loadTempo(p9Pref_.tempo);
         world_->onSound = [this](const std::string& name) {
             if (songLoads_ == 0) ++menuVenueSounds_;  // before the first song: only the backdrop's world
             recordSfx(name);
@@ -4230,6 +4255,32 @@ bool App::loadVenue(const std::string& venue, VenueVariant variant) {
                     }
                     for (const auto& tg : bs->bandTargets)
                         if (tg.teleport) band_->p9Teleport(tg.target, tg.to);
+                    // gd09 C11: a teleport target that is neither a member
+                    // nor an extra (game/crowd.h) is a venue object the shot
+                    // moves for itself (the crowd close-ups' crowd_left01.lit,
+                    // the light on their extras): its world transform for
+                    // the shot, the saved one back at the next shot [I: as
+                    // the members, r6 2.3; parented objects are left].
+                    // GD09_P9TELEPORTOBJ_LEGACY=1: members only.
+                    static const bool objLegacy = SDL_getenv("GD09_P9TELEPORTOBJ_LEGACY") != nullptr;
+                    static const World* teleWorld = nullptr;
+                    static std::vector<std::pair<const scene::Object*, scene::Xfm>> teleSaved;
+                    if (teleWorld != world_.get()) teleSaved.clear(), teleWorld = world_.get();
+                    for (const auto& [o, x] : teleSaved) world_->pose().setLocal(o, x);
+                    teleSaved.clear();
+                    if (!objLegacy)
+                        for (const auto& tg : bs->bandTargets) {
+                            if (!tg.teleport || band_->member(tg.target)) continue;
+                            bool extra = false;
+                            for (const auto& x : world_->crowd().extras()) extra = extra || x->category == tg.target;
+                            if (extra) continue;
+                            const scene::Object* o = p9_->findInCurrent(tg.target);
+                            if (!o && venue_) o = venue_->find(tg.target);
+                            const scene::Trans* t = o ? gfx::transOf(o) : nullptr;
+                            if (!t || !t->parent.empty()) continue;
+                            teleSaved.emplace_back(o, world_->pose().local(o));
+                            world_->pose().setLocal(o, tg.to);
+                        }
                     band_->p9ShotStart(*bs);  // C7 (r5 2.5): override_group per target
                     // gd09 C9 (r6 1.2 step 2): each target's env_override for
                     // the shot (the shot's dir, the current dir, the venue).

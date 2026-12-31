@@ -310,6 +310,7 @@ void World::attach() {
         auto o = std::make_unique<DirScript>(p.milo->root().name, [this](Interp& in, std::vector<Value>& a) { showObjects(in, a); });
         if (const DataNode* def = typeDef(objects_, "RndDir", own->header.type)) o->setTypeDef(def, 1);
         propsFromHeader(*interp_, own->header, o->props);
+        if (SDL_getenv("GD09_CROWDLOG")) SDL_Log("world: dir %s type %s (%s)", p.milo->root().name.c_str(), own->header.type.c_str(), o->typeDef() ? "scripted" : "no type");
         dirObjs_.push_back(std::move(o));
     }
     prevWorld_ = interp_->findObject("world");

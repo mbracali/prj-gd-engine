@@ -135,6 +135,7 @@ void CrowdView::draw(gfx::MaterialRenderer& mr, const scene::WorldCrowd& c, cons
     scene::Xfm mesh;
     if (!c.placementMesh.empty() && c.dir)
         if (const scene::Object* m = c.dir->resolve(c.placementMesh)) mesh = world_.pose().world(m);
+    const bool p9 = p9Crowd(c);
     gfx::RenderDevice& dev = cache_.device();
     const double seconds = world_.seconds();
     for (const Crowd::Archetype& a : s->archetypes) {
@@ -302,13 +303,69 @@ void CrowdView::draw(gfx::MaterialRenderer& mr, const scene::WorldCrowd& c, cons
         // 2. The shot's 3D placements.
         if (n3d > 0) {
             selectEnv(charEnv);
+            // gd09 (C11): the archetype's pose is the same at every placement:
+            // its meshes are gathered and CPU-skinned once at the root, then
+            // drawn with each placement's matrix (drawCharacterAt). The LOD is
+            // chosen at the placement nearest the camera [I].
+            // GD09_CROWDINST_LEGACY=1: the character re-posed and re-skinned
+            // per placement.
+            static const bool instLegacy = SDL_getenv("GD09_CROWDINST_LEGACY") != nullptr;
+            if (p9 && !instLegacy) {
+                const float cx = camera.world.at(0, 3), cy = camera.world.at(1, 3), cz = camera.world.at(2, 3);
+                int nearest = 0;
+                float best = 1e30f;
+                for (int i = 0; i < n3d; ++i) {
+                    const scene::Xfm& p = a.placements[size_t(a.threeD[size_t(i)])];
+                    const float d = (p.pos[0] - cx) * (p.pos[0] - cx) + (p.pos[1] - cy) * (p.pos[1] - cy) + (p.pos[2] - cz) * (p.pos[2] - cz);
+                    if (d < best) best = d, nearest = i;
+                }
+                auto placeOf = [&](int i) {
+                    scene::Xfm x = card.turn;
+                    const scene::Xfm& p = a.placements[size_t(a.threeD[size_t(i)])];
+                    if (!s->rotate) x.rot = p.rot;
+                    x.pos = {p.pos[0], p.pos[1], p.pos[2] - a.height * 0.5f};
+                    return x;
+                };
+                ch.setXfm(placeOf(nearest));
+                ch.updateLod(screenSize(camera, ch.worldSphere()));
+                ch.setXfm(scene::Xfm{});
+                const auto& ex = c.placementExtra;
+                const size_t ai = size_t(&a - s->archetypes.data());
+                static const bool tintLegacy = SDL_getenv("GD09_CROWDTINT_LEGACY") != nullptr;
+                for (int i = 0; i < n3d; ++i) {
+                    const size_t pi = size_t(a.threeD[size_t(i)]);
+                    const scene::Xfm x = placeOf(i);
+                    chars_->crowdTint = !tintLegacy && ai < ex.size() && pi < ex[ai].size() ? ex[ai][pi].data() : nullptr;
+                    const int before = chars_->meshesDrawn();
+                    chars_->drawCharacterAt(mr, ch, x, hdr, i == 0);
+                    drawCalls_ += chars_->meshesDrawn() - before;
+                    ++characters_;
+                }
+                chars_->crowdTint = nullptr;
+                selectEnv(env);
+                continue;
+            }
             for (int i = 0; i < n3d; ++i) {
                 scene::Xfm x = card.turn;
                 const scene::Xfm& p = a.placements[size_t(a.threeD[size_t(i)])];
+                // gd09 (C11): each placement's own rotation (spec r4 4.9: an
+                // Xfm per placement) unless the shot turns the crowd to the
+                // camera [I]. GD09_CROWDCHAR_LEGACY=1: the mesh's.
+                if (p9 && !s->rotate) x.rot = p.rot;
                 x.pos = {p.pos[0], p.pos[1], p.pos[2] - a.height * 0.5f};
                 ch.setXfm(x);
                 const int before = chars_->meshesDrawn();
+                // gd09 (C11, spec r5 7.1): the placement's colour (the 4 f32,
+                // a random1.pal entry) tints the diffuse where its alpha is 0
+                // (the textures' greyscale hair / clothes: data) [I].
+                // GD09_CROWDTINT_LEGACY=1: untinted.
+                const auto& ex = c.placementExtra;
+                const size_t ai = size_t(&a - s->archetypes.data()), pi = size_t(a.threeD[size_t(i)]);
+                static const bool tintLegacy = SDL_getenv("GD09_CROWDTINT_LEGACY") != nullptr;
+                const float* tint = p9 && !tintLegacy && ai < ex.size() && pi < ex[ai].size() ? ex[ai][pi].data() : nullptr;
+                chars_->crowdTint = tint;
                 chars_->drawCharacter(mr, ch, camera, hdr);
+                chars_->crowdTint = nullptr;
                 if (a.actor->lighter) drawFlame(mr, ch, hdr);
                 drawCalls_ += chars_->meshesDrawn() - before;
                 ++characters_;
@@ -316,6 +373,27 @@ void CrowdView::draw(gfx::MaterialRenderer& mr, const scene::WorldCrowd& c, cons
             selectEnv(env);
         }
     }
+}
+
+// gd09 extras: the extra's character at its shot's teleport transform
+// (before any: the proxy's), lit by the proxy's environ [I].
+bool CrowdView::drawExtra(gfx::MaterialRenderer& mr, const scene::Object* proxy, const scene::Environ* env, const gfx::Camera& camera, bool hdr,
+                          const std::function<void(const scene::Environ*, const float*)>& selectEnv) {
+    Crowd::Extra* x = world_.crowd().extraFor(proxy);
+    if (!x) return false;
+    if (!x->shown) return true;
+    chr::Character& ch = *x->character;
+    const scene::Xfm root = x->placed ? x->place : world_.pose().world(proxy);
+    ch.setXfm(root);
+    // The proxy's environ, else the one the venue draws it in [I].
+    const scene::Environ* e = x->env ? x->env : env;
+    // The lights at the character's root, as a band member's (band_view.cpp).
+    if (e) selectEnv(e, root.pos.data());
+    const int before = chars_->meshesDrawn();
+    chars_->drawCharacter(mr, ch, camera, hdr);
+    drawCalls_ += chars_->meshesDrawn() - before;
+    ++characters_;
+    return true;
 }
 
 // lighter_flame (the inline RndDir under bone_R-hand.mesh) and its mesh.

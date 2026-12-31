@@ -765,6 +765,8 @@ void VenueView::drawObject(gfx::MaterialRenderer& mr, const scene::Object* o, co
             if (auto* e = g->dir->resolve<scene::Environ>(g->environment)) env = e;
         for (const std::string& n : g->objects)
             if (const scene::Object* c = g->dir ? g->dir->resolve(n) : nullptr; c && c != g) drawObject(mr, c, env, base, depth + 1);
+    } else if (o->as<scene::CharacterObj>() && crowdView_->drawExtra(mr, o, env, camera_, hdr_, [&](const scene::Environ* e, const float* at) { selectEnv(mr, e, at); })) {
+        // gd09 (C11): an extra (game/crowd.h).
     } else if (o->as<scene::CharacterObj>()) {
         // A band slot: its member, when the band is loaded.
         // More Lights on Venues: a fill on the band (its Environ's ambient raised, gd01's).
