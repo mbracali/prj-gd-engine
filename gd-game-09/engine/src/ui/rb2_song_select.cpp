@@ -43,6 +43,7 @@
 #include <functional>
 #include <map>
 #include <set>
+#include <tuple>
 #include <string>
 #include <vector>
 
@@ -77,6 +78,8 @@ struct AlbumData {
     int year = 0;
     std::string venue;  // C4: The Beatles' top-level (venue dreamscape) [C data: songs.dtb]
     std::string recorded;  // C13: (date_recorded "1967-10-02") [C data: songs.dtb]
+    std::string released;  // C15: (date_released "1963-01-01") [C data: songs.dtb]
+    int track = 0;         // C15: (album_track_number 9) [C data: songs.dtb]
 };
 const AlbumData* albumOf(UiManager& ui, const std::string& id) {
     static std::map<std::string, AlbumData> all;
@@ -111,6 +114,8 @@ const AlbumData* albumOf(UiManager& ui, const std::string& id) {
                 }
                 if (const DataNode* v = e.find("venue"); v && v->children.size() > 1) a.venue = v->textAt(1);
                 if (const DataNode* v = e.find("date_recorded"); v && v->children.size() > 1) a.recorded = v->textAt(1);
+                if (const DataNode* v = e.find("date_released"); v && v->children.size() > 1) a.released = v->textAt(1);
+                if (const DataNode* v = e.find("album_track_number"); v && v->children.size() > 1) a.track = v->intAt(1);
                 all[e.children[0].s] = a;
             }
         } catch (const std::exception& ex) {
@@ -427,6 +432,14 @@ public:
                 // button_icon label whose text is "d" (rb1_icon.lbl "D");
                 // the disc's songs are Rock Band 2's [C data].
                 r.texts["rb2_icon.lbl"] = "d";
+                // C15: The Beatles' row (list_song_select_browser.milo) has
+                // disc.lbl, an icons_story label whose own text is "c" (the
+                // vinyl record; dlc.lbl's "e" the download arrow), before
+                // every disc song's title (xref3 q_sort_*: a record on each
+                // row) [C data: the labels' text; I: the disc songs take
+                // disc.lbl]. GD09_ROWICON_LEGACY=1: no icon.
+                static const bool rowIconLegacy = SDL_getenv("GD09_ROWICON_LEGACY") != nullptr;
+                if (!rowIconLegacy) r.texts["disc.lbl"] = "c";
             }
             out.push_back(std::move(r));
         }
@@ -461,7 +474,7 @@ public:
                             return t;
                         });
                     else
-                        p = std::make_unique<TokenListProvider>(ui_, "sort_provider", [] { return std::vector<std::string>(kSorts, kSorts + kNumSorts); });
+                        p = std::make_unique<TokenListProvider>(ui_, "sort_provider", [] { return sorts(); });
                     in.registerObject(p.get());
                 }
                 return r = Value::obj(p.get()), true;
@@ -510,13 +523,27 @@ public:
         // sync_sort_method, init_highlight) cycles config/song_select.dta's
         // sorts in their order; set_sort picks one by name (card C24).
         if (msg == "next_sort" || msg == "set_sort") {
-            if (msg == "next_sort") sort_ = (sort_ + 1) % kNumSorts;
+            const std::vector<std::string>& all = sorts();
+            if (msg == "next_sort") sort_ = (sort_ + 1) % int(all.size());
             else
-                for (int k = 0; k < kNumSorts; ++k)
-                    if (argStr(args, 0) == kSorts[k]) sort_ = k;
+                for (int k = 0; k < int(all.size()); ++k)
+                    if (argStr(args, 0) == all[size_t(k)]) sort_ = k;
             built_ = false;
             build();
             highlighted_ = 0;
+            // C15: The Beatles' kAction_ViewModify sends only next_sort (no
+            // sync_sort_method / init_highlight as RB2's script did), so the
+            // list, its sort label and the details redraw from here, as the
+            // original's list does at once (xref3 q_sort_1..5: the cursor
+            // back on [Mystery Song]) [I: the original's provider is not
+            // read]. GD09_SORTREFRESH_LEGACY=1: nothing redrawn (audit a2 D3:
+            // the label stayed BY DIFFICULTY).
+            static const bool refreshLegacy = SDL_getenv("GD09_SORTREFRESH_LEGACY") != nullptr;
+            if (msg == "next_sort" && !refreshLegacy)
+                if (ScriptObject* panel = in.findObject("song_select_panel")) {
+                    ui_.callScript(panel, "refresh_selected_song");
+                    ui_.callScript(panel, "update_helpbar");
+                }
             return true;
         }
         if (msg == "set_remote_highlight" || msg == "play_preview" || msg == "unload") return true;
@@ -567,7 +594,7 @@ public:
         }
         if (msg == "get_header_song_count" || msg == "get_header_disc_song_count") return r = Value::integer(headerCount(ix)), true;
         if (msg == "get_header_download_song_count") return true;
-        if (msg == "current_sort") return r = Value::symbol(kSorts[sort_]), true;
+        if (msg == "current_sort") return r = Value::symbol(sorts()[size_t(sort_)]), true;
         if (msg == "sort_difficulty_part") return r = Value::symbol(sortPart()), true;
         if (msg == "get_current_shortcut") {
             for (int i = std::min(ix, int(rows_.size()) - 1); i >= 0; --i)
@@ -733,7 +760,7 @@ private:
             auto it = s->rank.find(part);
             return it != s->rank.end() ? it->second : 0;
         };
-        const std::string sort = kSorts[sort_];
+        const std::string sort = sorts()[size_t(sort_)];
         auto firstChar = [](const std::string& n) {
             const unsigned char c = n.empty() ? 0 : static_cast<unsigned char>(n[0]);
             return std::isalpha(c) ? std::string(1, char(std::toupper(c))) : std::string("store_nonalpha_group");
@@ -750,13 +777,54 @@ private:
             if (sort == "by_genre") return s->genre;
             if (sort == "by_decade") return s->decade;
             if (sort == "by_origin") return "rb2_icon";
+            if (sort == "by_album") {
+                const AlbumData* a = albumOf(ui_, s->id);
+                return a && !a->name.empty() ? a->name : std::string("all_singles");
+            }
+            if (sort == "by_vocal_parts") return "vocal_parts_" + std::to_string(std::clamp(s->vocalParts, 1, 3));
+            if (sort == "by_venue") {
+                const AlbumData* a = albumOf(ui_, s->id);
+                return a ? a->venue : std::string();
+            }
             return "";
+        };
+        // C15: The Beatles' sorts [I: the original's captures, xref3
+        // q_sort_2..4]. by_album: SINGLES (the songs without an
+        // (album_name), the locale's all_singles) first, in release order
+        // (I Want To Hold Your Hand '63 .. Don't Let Me Down '69), then the
+        // albums by their first (date_released), each in (album_track_number)
+        // order. by_vocal_parts: ONE / TWO / THREE VOCAL PARTS (vocal_parts_N),
+        // the songs A-Z. by_venue: the venues in the story's chapter order
+        // (The Cavern, The Ed Sullivan Show, Shea Stadium, Budokan, Abbey Road,
+        // Apple Corps Rooftop), the songs A-Z.
+        std::map<std::string, std::string> albumFirst;
+        if (sort == "by_album")
+            for (const SongInfo* x : songs)
+                if (const AlbumData* a = albumOf(ui_, x->id); a && !a->name.empty()) {
+                    std::string& f = albumFirst[a->name];
+                    if (f.empty() || a->released < f) f = a->released;
+                }
+        auto albumKey = [&](const SongInfo* x) {
+            const AlbumData* a = albumOf(ui_, x->id);
+            if (!a || a->name.empty()) return std::make_tuple(0, std::string(), std::string(), a ? a->released : std::string(), 0);
+            return std::make_tuple(1, albumFirst[a->name], a->name, std::string(), a->track);
+        };
+        auto venueRank = [&](const SongInfo* x) {
+            static const char* const kOrder[] = {"cavern", "sullivan", "shea", "budokan", "dreamscape", "rooftop"};
+            const AlbumData* a = albumOf(ui_, x->id);
+            for (int i = 0; i < 6; ++i)
+                if (a && a->venue == kOrder[i]) return i;
+            return 6;
         };
         std::stable_sort(songs.begin(), songs.end(), [&](const SongInfo* a, const SongInfo* b) {
             if (sort == "by_difficulty" && rankOf(a) != rankOf(b)) return rankOf(a) < rankOf(b);
             if (sort == "by_genre" && key(a->genre) != key(b->genre)) return key(a->genre) < key(b->genre);
             if (sort == "by_decade" && decadeYear(a->decade) != decadeYear(b->decade)) return decadeYear(a->decade) < decadeYear(b->decade);
-            if (sort != "by_song" && sort != "by_origin" && key(a->artist) != key(b->artist)) return key(a->artist) < key(b->artist);
+            if (sort == "by_album" && albumKey(a) != albumKey(b)) return albumKey(a) < albumKey(b);
+            if (sort == "by_vocal_parts" && a->vocalParts != b->vocalParts) return a->vocalParts < b->vocalParts;
+            if (sort == "by_venue" && venueRank(a) != venueRank(b)) return venueRank(a) < venueRank(b);
+            const bool beatlesSort = sort == "by_album" || sort == "by_vocal_parts" || sort == "by_venue";
+            if (sort != "by_song" && sort != "by_origin" && !beatlesSort && key(a->artist) != key(b->artist)) return key(a->artist) < key(b->artist);
             return key(a->name) < key(b->name);
         });
         Interp& in = ui_.interp();
@@ -872,7 +940,7 @@ private:
         explicit SortObj(SongOfferProvider& p) : ScriptObject("song_offer_sort", "SongSort"), p_(p) {}
         bool handleNative(Interp&, const std::string& msg, std::vector<Value>&, Value& r) override {
             r = Value::integer(0);
-            if (msg == "sort_name") return r = Value::symbol(kSorts[p_.sort_]), true;
+            if (msg == "sort_name") return r = Value::symbol(sorts()[size_t(p_.sort_)]), true;
             if (msg == "highlight_shortcut_str") {
                 for (int i = std::min(p_.highlighted_, int(p_.rows_.size()) - 1); i >= 0; --i)
                     if (p_.rows_[size_t(i)].header) return r = Value::string(p_.ui_.localize(p_.rows_[size_t(i)].sym)), true;
@@ -906,8 +974,17 @@ private:
     // config/song_select.dta's sorts, in its order [C data]; the original
     // cycles them in this order (xref/songlist: BY DIFFICULTY > ALPHABETIC
     // BY SONG > ALPHABETIC BY BAND > BY GENRE > BY DECADE > BY LOCATION).
-    static constexpr int kNumSorts = 6;
-    static constexpr const char* kSorts[kNumSorts] = {"by_difficulty", "by_song", "by_artist", "by_genre", "by_decade", "by_origin"};
+    // C15: The Beatles' own set (the scripts name no song list sorts; the
+    // locale has by_difficulty, by_song, by_album, by_vocal_parts,
+    // by_venue): the original cycles BY DIFFICULTY > ALPHABETICAL BY SONG >
+    // BY ALBUM > BY VOCAL PARTS > BY VENUE (audit a2 xref3 q_sort_1..5)
+    // [I: the original's captures]. GD09_SORTS_LEGACY=1: RB2's six.
+    static const std::vector<std::string>& sorts() {
+        static const std::vector<std::string> beatles = {"by_difficulty", "by_song", "by_album", "by_vocal_parts", "by_venue"};
+        static const std::vector<std::string> rb2 = {"by_difficulty", "by_song", "by_artist", "by_genre", "by_decade", "by_origin"};
+        static const bool legacy = SDL_getenv("GD09_SORTS_LEGACY") != nullptr;
+        return legacy ? rb2 : beatles;
+    }
     UiManager& ui_;
     int sort_ = 0;
     bool built_ = false, leaderboards_ = false, builtEmpty_ = true;
@@ -1007,6 +1084,15 @@ public:
         if (msg == "is_set_playable_with_parts") return r = Value::integer(1), true;
         // The quickplay setlist: the songs chosen (one outside setlist mode).
         if (msg == "num_songs") return r = Value::integer(sl.songs.empty() ? (ui_.session().song.empty() ? 0 : 1) : int(sl.songs.size())), true;
+        // C15: the set's n-th song (the InstrumentDifficultyDisplay's
+        // set_setlist reads num_songs / indexed_song: unanswered, the choose
+        // part bar read NO PART, audit a2 D19) [I: the message's answer].
+        // GD09_INDEXEDSONG_LEGACY=1: unanswered.
+        if (msg == "indexed_song" && !SDL_getenv("GD09_INDEXEDSONG_LEGACY")) {
+            const int i = argInt(args, 0);
+            if (i >= 0 && i < int(sl.songs.size())) return r = Value::symbol(sl.songs[size_t(i)]), true;
+            return r = Value::symbol(ui_.session().song), true;
+        }
         if (msg == "songs") {
             std::vector<Value> v;
             for (const std::string& id : sl.songs) v.push_back(Value::symbol(id));

@@ -1552,6 +1552,13 @@ void RbHudView::drawDir(gfx::MaterialRenderer& mr, gfx::SceneCache& cache, const
 void RbHudView::drawElem(gfx::MaterialRenderer& mr, gfx::SceneCache& cache, const scene::Object* o) {
     if (!o) return;
     if (std::find(hiddenElems_.begin(), hiddenElems_.end(), o->name) != hiddenElems_.end()) return;
+    // C15: the song's title card is not drawn behind the pause menu (the
+    // original's pause early in the song, xref 19_pause_menu: no title at
+    // the top left, ours "Hello Goodbye", audit a2 D20) [I: the original's
+    // captures; whether its card fades on in the pause is not known].
+    // GD09_PAUSETITLE_LEGACY=1: drawn.
+    static const bool pauseTitleLegacy = SDL_getenv("GD09_PAUSETITLE_LEGACY") != nullptr;
+    if (pausedNow_ && !pauseTitleLegacy && o->name == "mtv_overlay") return;
     if (!onlyElem_.empty() && o->as<scene::DirObj>() && o->name != onlyElem_) return;
     if (auto* g = o->as<scene::Group>()) {
         if (!pose_.showing(g)) return;
@@ -1611,6 +1618,7 @@ void RbHudView::begin(gfx::Renderer& r, gfx::SceneCache& cache) {
 void RbHudView::draw(gfx::Renderer& r, gfx::SceneCache& cache, const State& state, float nowMs) {
     if (!panel_) return;
     tempo_ = state.tempo;
+    pausedNow_ = state.paused;
     if (nowMs < lastMs_ - 1000.0f) reset(introAtMs_, state.tempo);
     // A3-012: the scripts' trackpanel triggers (tutorial_setup.trig hides
     // star_meter_multiplier, scoreboard and crowd_meter) [C data].

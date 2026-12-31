@@ -113,6 +113,7 @@ public:
         std::string songName, songArtist;
         bool songMaster = true;
         bool mtvOverlay = true;
+        bool paused = false;  // C15: the game paused (pause_screen up)
     };
     // An element's box on the 1280 x 720 picture: from the milo data
     // (its shown meshes through the panel camera).
@@ -267,6 +268,7 @@ private:
     std::vector<std::string> hiddenElems_;  // not drawn here (the tracks, vocals ...)
     float lastMs_ = -1e30f, introAtMs_ = -1e30f;
     bool introPlayed_ = false;
+    bool pausedNow_ = false;  // C15: State::paused of the frame drawn
     // What each element was last sent (its script's own fields).
     struct TrackSeen {
         int mult = 1, total = 0;

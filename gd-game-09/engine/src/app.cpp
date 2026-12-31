@@ -563,6 +563,8 @@ private:
     float songClock();
     void frameSong();
     void frameUi();
+    bool injectDeviceKey(const MenuKeys::Key& k);
+    int movieTick();
     void drawSong(float t);
     void logPerf(uint64_t periodNs, int frames, uint64_t maxNs, uint64_t limitNs);
     void drawWorld();
@@ -2758,7 +2760,15 @@ float App::rbStarsOrProgress(const Player* p, bool progress) const {
     // band_thresholds; difficulty_thresholds still needs Expert for gold.
     // GD09_SOLOSTARS_LEGACY=1: the band's table for one player too.
     static const bool soloLegacy = SDL_getenv("GD09_SOLOSTARS_LEGACY") != nullptr;
-    if (!soloLegacy && seats_.empty() && !player2_) {
+    // C15 (docs/spec/gd09_r9_scenes_shots_post.md 6.1): The Beatles never
+    // reads the plain (thresholds) list: one player takes the band_thresholds
+    // row of its instrument (guitar: gold at 4.52 x base) with the difficulty
+    // gate. The original stays cream at the end of I Feel Fine (69,191, base
+    // 16,633: gold at 75,181) and Come Together (92,450, base 21,272: gold at
+    // 96,149), where ours went gold at 4.0 x (audit a2 D12).
+    // GD09_SOLOTHRESH_LEGACY=1: the (thresholds) list as before.
+    static const bool soloThreshLegacy = SDL_getenv("GD09_SOLOTHRESH_LEGACY") != nullptr;
+    if (!soloLegacy && soloThreshLegacy && seats_.empty() && !player2_) {
         float v = progress ? RbBonus::starProgress(rules_, p->score(), base, bonus, {"(solo)"}, diff)
                            : float(RbBonus::stars(rules_, p->score(), base, bonus, {"(solo)"}, diff));
         if (v >= 6.0f && size_t(5) < rules_.rb.difficultyStarThresholds.size() && diff < rules_.rb.difficultyStarThresholds[5]) v = 5.0f;
@@ -3430,6 +3440,74 @@ void App::frameSong() {
     if (!paused_ && mode_ != DevMode::Practice && (t > song_->endMs + outro || (songLost() && t > failMs_ + (outroDbg >= 0 ? outroDbg : 3000.0f)))) endSong();
 }
 
+// GD09_KEYS's device items (a real key, the mouse, GD09_VIRTUAL_PAD's
+// buttons and axes) go in as their devices' events; false for a plain menu
+// button item (kPad_*), which the caller sends.
+bool App::injectDeviceKey(const MenuKeys::Key& k) {
+    if (k.keycode) {  // a real key, through the input layer (next frame's events)
+        for (int edge : {1, -1}) {
+            if ((edge > 0 && k.edge < 0) || (edge < 0 && k.edge > 0)) continue;
+            SDL_Event e{};
+            e.type = edge > 0 ? SDL_EVENT_KEY_DOWN : SDL_EVENT_KEY_UP;
+            e.key.timestamp = SDL_GetTicksNS();
+            e.key.key = SDL_Keycode(k.keycode);
+            e.key.scancode = SDL_GetScancodeFromKey(e.key.key, nullptr);
+            e.key.down = edge > 0;
+            SDL_PushEvent(&e);
+        }
+    } else if (k.mouse) {  // the mouse, as its events would (menu units)
+        if (k.mouse >= 4) menuWheel(k.mouse == 4 ? -1 : 1);
+        else menuMouse(k.mx, k.my, k.mouse == 2 ? 1 : k.mouse == 3 ? 3 : 0);
+    } else if (k.padAxis >= 0) {
+        if (SDL_Joystick* j = virtualPad_ ? SDL_GetJoystickFromID(virtualPad_) : nullptr)
+            SDL_SetJoystickVirtualAxis(j, k.padAxis, Sint16(std::clamp(k.axisValue, -32768, 32767)));
+        else
+            SDL_Log("GD09_KEYS: a \"j\" item needs GD09_VIRTUAL_PAD");
+    } else if (k.padButton >= 0) {
+        if (SDL_Joystick* j = virtualPad_ ? SDL_GetJoystickFromID(virtualPad_) : nullptr) {
+            // A controller whose d-pad is a hat (the Rock Band guitar's
+            // strum bar, GD09_VIRTUAL_PAD=1bad:0002:rbguitar): jdpup /
+            // jdpdown / jdpleft / jdpright move hat 0 (C14).
+            Uint8 hat = 0;
+            switch (k.padButton) {
+            case SDL_GAMEPAD_BUTTON_DPAD_UP: hat = SDL_HAT_UP; break;
+            case SDL_GAMEPAD_BUTTON_DPAD_DOWN: hat = SDL_HAT_DOWN; break;
+            case SDL_GAMEPAD_BUTTON_DPAD_LEFT: hat = SDL_HAT_LEFT; break;
+            case SDL_GAMEPAD_BUTTON_DPAD_RIGHT: hat = SDL_HAT_RIGHT; break;
+            default: break;
+            }
+            if (hat && SDL_GetNumJoystickHats(j) > 0) SDL_SetJoystickVirtualHat(j, 0, k.edge > 0 ? hat : SDL_HAT_CENTERED);
+            else SDL_SetJoystickVirtualButton(j, k.padButton, k.edge > 0);
+        } else
+            SDL_Log("GD09_KEYS: a \"j\" item needs GD09_VIRTUAL_PAD");
+    } else {
+        return false;
+    }
+    return true;
+}
+
+// C15: the menus' frame while a modal movie plays (the boot's intro,
+// attract videos): GD09_KEYS keeps its wall clock (a plain Start / Confirm /
+// Back item skips the movie, as intro_movie_panel's BUTTON_DOWN_MSG and the
+// player's own keys do; key and pad items reach the player as events) and
+// GD09_SCREENSHOT_AT's wall-clock shots are taken of the movie (they were
+// re-armed in movie time, and overwrote the boot cards' shots of the same
+// names: audit a2's "no boot cards"). GD09_MOVIETICK_LEGACY=1: neither.
+int App::movieTick() {
+    const double now = double(SDL_GetTicksNS()) / 1e6 - uiStartMs_;
+    int r = 0;
+    for (const MenuKeys::Key& k : menuKeys_.due(now)) {
+        if (k.mouse == 2) {
+            r |= kMovieTickSkip;
+            continue;
+        }
+        if (injectDeviceKey(k)) continue;
+        if (k.edge >= 0 && (k.button == ui::kPad_Start || k.button == ui::kPad_X || k.button == ui::kPad_Tri)) r |= kMovieTickSkip;
+    }
+    if (captureMenuScreenshot(canvas_, now, -1e9)) r |= kMovieTickQuit;
+    return r;
+}
+
 // One frame with GH2's menus: the scripted keys, the UI's update (which
 // may start or end the song), the song's rules, then the UI's drawing (the
 // track and HUD are its game panels).
@@ -3441,46 +3519,9 @@ void App::frameUi() {
     input_.poll(SDL_GetTicksNS(), actions_);
     for (const InputEvent& a : actions_) handleAction(a);
     for (const MenuKeys::Key& k : menuKeys_.due(now)) {
-        if (k.keycode) {  // a real key, through the input layer (next frame's events)
-            for (int edge : {1, -1}) {
-                if ((edge > 0 && k.edge < 0) || (edge < 0 && k.edge > 0)) continue;
-                SDL_Event e{};
-                e.type = edge > 0 ? SDL_EVENT_KEY_DOWN : SDL_EVENT_KEY_UP;
-                e.key.timestamp = SDL_GetTicksNS();
-                e.key.key = SDL_Keycode(k.keycode);
-                e.key.scancode = SDL_GetScancodeFromKey(e.key.key, nullptr);
-                e.key.down = edge > 0;
-                SDL_PushEvent(&e);
-            }
-        } else if (k.mouse) {  // the mouse, as its events would (menu units)
-            if (k.mouse >= 4) menuWheel(k.mouse == 4 ? -1 : 1);
-            else menuMouse(k.mx, k.my, k.mouse == 2 ? 1 : k.mouse == 3 ? 3 : 0);
-        } else if (k.padAxis >= 0) {
-            if (SDL_Joystick* j = virtualPad_ ? SDL_GetJoystickFromID(virtualPad_) : nullptr)
-                SDL_SetJoystickVirtualAxis(j, k.padAxis, Sint16(std::clamp(k.axisValue, -32768, 32767)));
-            else
-                SDL_Log("GD09_KEYS: a \"j\" item needs GD09_VIRTUAL_PAD");
-        } else if (k.padButton >= 0) {
-            if (SDL_Joystick* j = virtualPad_ ? SDL_GetJoystickFromID(virtualPad_) : nullptr) {
-                // A controller whose d-pad is a hat (the Rock Band guitar's
-                // strum bar, GD09_VIRTUAL_PAD=1bad:0002:rbguitar): jdpup /
-                // jdpdown / jdpleft / jdpright move hat 0 (C14).
-                Uint8 hat = 0;
-                switch (k.padButton) {
-                case SDL_GAMEPAD_BUTTON_DPAD_UP: hat = SDL_HAT_UP; break;
-                case SDL_GAMEPAD_BUTTON_DPAD_DOWN: hat = SDL_HAT_DOWN; break;
-                case SDL_GAMEPAD_BUTTON_DPAD_LEFT: hat = SDL_HAT_LEFT; break;
-                case SDL_GAMEPAD_BUTTON_DPAD_RIGHT: hat = SDL_HAT_RIGHT; break;
-                default: break;
-                }
-                if (hat && SDL_GetNumJoystickHats(j) > 0) SDL_SetJoystickVirtualHat(j, 0, k.edge > 0 ? hat : SDL_HAT_CENTERED);
-                else SDL_SetJoystickVirtualButton(j, k.padButton, k.edge > 0);
-            } else
-                SDL_Log("GD09_KEYS: a \"j\" item needs GD09_VIRTUAL_PAD");
-        } else {
-            if (k.edge >= 0) ui_->buttonDown(k.button, k.player);
-            if (k.edge <= 0) ui_->buttonUp(k.button, k.player);
-        }
+        if (injectDeviceKey(k)) continue;
+        if (k.edge >= 0) ui_->buttonDown(k.button, k.player);
+        if (k.edge <= 0) ui_->buttonUp(k.button, k.player);
     }
     if (walk_) {
         walk_->poll(*ui_, now);
@@ -5680,6 +5721,7 @@ RbHudView::State App::rbHudState(float t) const {
         const Value v = gameCfgValue(*ui_, "show_mtv_overlay");
         s.mtvOverlay = v.isText() ? v.s == "TRUE" : v.truthy();
     }
+    s.paused = paused_;
     return s;
 }
 
@@ -6163,7 +6205,10 @@ void App::playMovie(const std::string& name) {
     // GD09_ATTRACTOVERLAY_LEGACY=1: none.
     const bool overlay = ui_ && ui_->currentScreen() == "attract_screen" && !SDL_getenv("GD09_ATTRACTOVERLAY_LEGACY");
     if (overlay) setMovieOverlay([this] { ui_->drawMovieOverlay(); });
+    static const bool tickLegacy = SDL_getenv("GD09_MOVIETICK_LEGACY") != nullptr;
+    if (!tickLegacy) setMovieTick([this] { return movieTick(); });
     if (::playMovie(*data_, name, canvas_, mixer_, input_) == WmvPlayer::Result::Quit) running_ = false;
+    if (!tickLegacy) setMovieTick({});
     if (overlay) setMovieOverlay({});
     mixer_.stop();
 }

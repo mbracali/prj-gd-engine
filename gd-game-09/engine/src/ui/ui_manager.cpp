@@ -1765,6 +1765,13 @@ bool UiManager::customSongsHint(float& x0, float& y0, float& x1, float& y1) cons
     // CATEGORY, centre y ~647) left of CHANGE SORTING (x 568..), above BACK
     // (y ~673, x 100..175), which the original shows alone there.
     x0 = 70, y0 = 634, x1 = 300, y1 = 659;
+    // C15: that slot is the help bar's option2, where the original shows
+    // SHOW BASS SCORES (blue, over BACK) with a song highlighted (xref3
+    // q_select_iwanttoholdyourhand_byvenue; audit a2 D13: hidden under the
+    // pill). Now the lower row's middle, under CHANGE SORTING, which the
+    // original leaves empty. GD09_CSPILL_LEGACY=1: the option2 slot.
+    static const bool pillLegacy = SDL_getenv("GD09_CSPILL_LEGACY") != nullptr;
+    if (!pillLegacy) x0 = 540, y0 = 663, x1 = 770, y1 = 688;
     return true;
 }
 

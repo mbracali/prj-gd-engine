@@ -6524,7 +6524,10 @@ public:
             // while it is on, _on while off) [C data: the locale tokens; the
             // reference's 15_join_nofail: "BACK: TURN NO-FAIL MODE OFF" at the
             // right]. GD09_NOFAILBACK_LEGACY=1: not listed.
-            if (anyReady && noChars() && !SDL_getenv("GD09_NOFAILBACK_LEGACY")) {
+            // C15: only in quick play: matchmaking.dta shows no_fail.grp only
+            // {gamemode in_mode qp_coop} [C data]; the story lobby has no
+            // hint (xref2 35/36; audit a2 D15). GD09_STORYNOFAIL_LEGACY=1: every mode.
+            if (anyReady && noChars() && !SDL_getenv("GD09_NOFAILBACK_LEGACY") && noFailMode()) {
                 const bool on = ui.interp().send("meta_performer", "is_no_fail_active", {}, false).truthy();
                 if (r.type == Value::Type::Array && r.array) r.array->push_back(item("view_modify", on ? "toggle_no_fail_off" : "toggle_no_fail_on"));
             }
@@ -6625,7 +6628,7 @@ public:
         // update_no_fail: the banner's enable / disable triggers and text)
         // [C data: the handlers, toggle_no_fail_on / _off; I: the button's
         // owner]. GD09_NOFAILBACK_LEGACY=1: not handled.
-        if (button == kPad_Select && st == "ready" && noChars() && !SDL_getenv("GD09_NOFAILBACK_LEGACY")) {
+        if (button == kPad_Select && st == "ready" && noChars() && !SDL_getenv("GD09_NOFAILBACK_LEGACY") && noFailMode()) {
             const bool on = in.send("meta_performer", "is_no_fail_active", {}, false).truthy();
             in.send("meta_performer", "use_no_fail", {Value::integer(on ? 0 : 1)}, false);
             if (ScriptObject* mp = in.findObject("matchmaking_panel")) ui.callScript(mp, "update_no_fail", {});
@@ -6676,6 +6679,10 @@ private:
         return noChars_ == 1;
     }
     int noChars_ = -1;
+    bool noFailMode() {
+        static const bool legacy = SDL_getenv("GD09_STORYNOFAIL_LEGACY") != nullptr;
+        return legacy || ui.interp().send("gamemode", "in_mode", {Value::symbol("qp_coop")}, false).truthy();
+    }
     static const char* kind(const PlayerSlotObj& sl) {
         const auto it = sl.props.find("slot");
         const std::string k = it == sl.props.end() ? std::string("guitar") : it->second.str();  // makePlayerSlots sets it

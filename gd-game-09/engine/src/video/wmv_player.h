@@ -112,6 +112,13 @@ WmvPlayer::Result playMovie(const GameData& data, const std::string& name, Canva
 // Audit 3 F3: drawn over each picture of the modal movies while set (the
 // attract screen's attract_overlay_panel); empty: nothing.
 void setMovieOverlay(std::function<void()> fn);
+// C15: called once per picture of a modal movie, after it is drawn, while
+// set: the menus' scripted keys (GD09_KEYS) and their wall-clock
+// screenshots go on during the movie. Returns kMovieTickSkip to skip it,
+// kMovieTickQuit to quit the program (the last screenshot taken); empty:
+// the player's own GD09_SCREENSHOT_AT in movie time (--playmovie).
+constexpr int kMovieTickSkip = 1, kMovieTickQuit = 2;
+void setMovieTick(std::function<int()> fn);
 
 // `gd09 --playmovie <name> <disc>`: plays one video in a window and quits
 // (GD09_SCREENSHOT works in it; GD09_SCREENSHOT_AT is in video ms).

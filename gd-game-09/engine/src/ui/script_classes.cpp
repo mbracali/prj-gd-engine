@@ -711,6 +711,15 @@ bool ComponentObj::handleNative(Interp& in, const std::string& msg, std::vector<
         return true;
     }
     if (msg == "set_dirty" || msg == "set_first_showing" || msg == "set_data") return refreshList(), true;
+    // C15: UIList refresh (song_select.dta refresh_selected_song: {song.lst
+    // refresh} when the highlight stays) re-reads the provider's rows: the
+    // song list redraws after CHANGE SORTING (audit a2 D3: unhandled, the old
+    // sort's rows stayed). GD09_LISTREFRESH_LEGACY=1: unhandled.
+    static const bool listRefreshLegacy = SDL_getenv("GD09_LISTREFRESH_LEGACY") != nullptr;
+    if (msg == "refresh" && provider && !listRefreshLegacy) {
+        if (auto* p = dynamic_cast<ListProvider*>(provider)) selected = std::clamp(selected, 0, std::max(0, p->numData() - 1));
+        return refreshList(), true;
+    }
     if (msg == "is_scrolling") return r = Value::integer(0), true;
     if (msg == "num_data") {
         auto* p = dynamic_cast<ListProvider*>(provider);

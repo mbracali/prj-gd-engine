@@ -213,6 +213,13 @@ static void devAxis(SDL_Joystick* j, int axis, Sint16 v) {
 static void measureTextColors(ui::UiManager& ui, const std::string& tag, std::vector<std::string>& bad);
 static void measureRefColors(ui::UiManager& ui, const std::string& tag, std::vector<std::string>& bad);
 
+// C15: Rock Band 2's menu walks retired for The Beatles (see the scenarios).
+static bool retiredRb2Walk(const std::string& scenario) {
+    static const char* const kRetired[] = {"rb_boot", "rb2_screens", "rb2_songlist", "rb2_mouse", "options", "options_reload",
+                                           "extras", "tug_of_war", "score_duel", "band_quickplay"};
+    return !SDL_getenv("GD09_RB2WALKS_LEGACY") && std::any_of(std::begin(kRetired), std::end(kRetired), [&](const char* r) { return scenario == r; });
+}
+
 WalkDriver::WalkDriver(const std::string& scenario) : scenario_(scenario) {
     textColors_ = scenario == "rb_text_colors" || SDL_getenv("GD09_TEXTCOLORS");
     using S = Step;
@@ -395,7 +402,53 @@ WalkDriver::WalkDriver(const std::string& scenario) : scenario_(scenario) {
         at("game_screen", 90000);
         wait(6000);
     };
-    if (scenario == "rb_realkeys") {
+    // C15: Rock Band 2's menu walks (their buttons: tour.btn, options.btn,
+    // community.btn, main_quickplay_screen, main_multimode_screen, the RB2
+    // song sorts) have no Beatles counterpart: retired to a boot to the title
+    // (a smoke test) so a full walk run reads clean. songlist_sorts covers
+    // the song list's sorts. GD09_RB2WALKS_LEGACY=1: the old walks.
+    if (retiredRb2Walk(scenario)) {
+        std::printf("walktest %s: retired (a Rock Band 2 menu flow); boot to the title only\n", scenario.c_str());
+        endMs_ = 30000;
+        at("splash_screen", 30000);
+        wait(500);
+    } else if (scenario == "songlist_sorts") {
+        // C15: The Beatles' song list sorts (song_select.dta: Select = NEXT
+        // CATEGORY): by difficulty, A-Z by song, by album (the singles first),
+        // by vocal parts, by venue, then back to by difficulty; each sort's
+        // first rows (as the original's list, audit a2 D3).
+        endMs_ = 30000;
+        at("splash_screen", 30000);
+        check("unlock_all_songs");
+        press(kX);
+        at("main_screen");
+        wait(600);
+        press(kX);  // QUICKPLAY
+        at("main_screen_2");
+        wait(1000);
+        press(kX);  // SOLO/BAND QUICKPLAY
+        at("main_screen_3");
+        wait(1000);
+        press(kX);  // local play
+        at("matchmaking_screen", 15000);
+        wait(1500);
+        press(kX);  // join
+        wait(1000);
+        press(kStart);
+        at("song_select_screen", 15000);
+        wait(1000);
+        check("songlist_starts f:random_song,f:make_a_setlist,h:generic_tier1,s:hellogoodbye");
+        static const char* const kSortRows[] = {
+            "songlist_starts f:random_song,f:make_a_setlist,h:A,s:aharddaysnight",
+            "songlist_starts f:random_song,f:make_a_setlist,h:all_singles,s:iwanttoholdyourhand",
+            "songlist_starts f:random_song,f:make_a_setlist,h:vocal_parts_1,s:cantbuymelove",
+            "songlist_starts f:random_song,f:make_a_setlist,h:cavern,s:boys",
+            "songlist_starts f:random_song,f:make_a_setlist,h:generic_tier1,s:hellogoodbye"};
+        for (const char* rows : kSortRows) {
+            press(ui::kPad_Select), wait(1200);
+            check(rows);
+        }
+    } else if (scenario == "rb_realkeys") {
         // C14 (owner: "I can't navigate the menus"): the whole way through
         // Rock Band 2's menus with real keyboard keys only (SDL key events
         // through the input layer, as the owner's keyboard: Enter, Escape,
@@ -3808,7 +3861,9 @@ WalkDriver::WalkDriver(const std::string& scenario) : scenario_(scenario) {
         press(kStart);
         at("pause_screen", 10000);
         wait(800);
-        for (int i = 0; i < 3; ++i) press(kDown), wait(250);  // resume, restart, lefty flip, NEW SONG
+        // C15: The Beatles' pause (pause.dta pause_commands): RESUME, RESTART,
+        // CHANGE DIFFICULTY, LEFTY MODE, ACHIEVEMENTS, NEW SONG (RB2's was the 4th).
+        for (int i = 0; i < 5; ++i) press(kDown), wait(250);
         check("print_focus");
         press(kX);
         at("confirm_quit_screen", 10000);
@@ -11263,7 +11318,8 @@ int WalkDriver::finish(ui::UiManager& ui) {
     // gd09's quickplay (Rock Band 2, card C3) reaches a song through RB2's
     // screens; RB2's many script gaps on the way are listed for the later
     // cards, not failed (the walk must still finish).
-    const bool gapsFail = scenario_ != "rb_fuzz" && scenario_ != "quickplay" && scenario_ != "story" && scenario_ != "rb2_setlist_card" && scenario_ != "rb2_songlist" && scenario_ != "rb2_mouse" && scenario_ != "rb2_screens" &&
+    // C15: songlist_sorts and the retired RB2 walks (a boot to the title) list them too.
+    const bool gapsFail = !retiredRb2Walk(scenario_) && scenario_ != "songlist_sorts" && scenario_ != "rb_fuzz" && scenario_ != "quickplay" && scenario_ != "story" && scenario_ != "rb2_setlist_card" && scenario_ != "rb2_songlist" && scenario_ != "rb2_mouse" && scenario_ != "rb2_screens" &&
                           scenario_ != "options" && scenario_ != "options_reload" && scenario_ != "extras" && scenario_ != "results" && scenario_ != "rb_realkeys" && scenario_ != "pause" && scenario_ != "lose" &&
                           scenario_.rfind("parts", 0) != 0 &&
                           // C26: the tour reaches a song through the same RB2 song screens (their gaps listed)

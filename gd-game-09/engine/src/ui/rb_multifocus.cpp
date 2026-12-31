@@ -174,6 +174,14 @@ bool PlayerSlotObj::ready() {
 // C26: RB2's band lobby (matchmaking_screen, a MatchmakingScreen: four
 // slots, COOP_SLOTS_ORDER).
 bool multiSlotScreen(const ScreenObj& screen) {
+    // C15: the story's difficulty screens share qp_seldiff_screen's panel
+    // and handlers (seldiff.dta SELDIFF_SCREEN_HANDLERS: seldiff_panel's
+    // four slots) [C data]: with one slot the other three never ran their
+    // inactive init (select.grp hidden), and seldiff_panel's enter re-showed
+    // their groups, so NO PART / STATIC / READY / WAITING columns drew for
+    // the players not there (audit a2 D5). GD09_STORYSLOTS_LEGACY=1: one slot.
+    static const bool storyLegacy = SDL_getenv("GD09_STORYSLOTS_LEGACY") != nullptr;
+    if (!storyLegacy && (screen.name() == "story_chapter_seldiff_screen" || screen.name() == "story_chapterchallenge_seldiff_screen")) return true;
     return screen.name() == "matchmaking_band_screen" || screen.name() == "qp_seldiff_screen" || screen.className() == "MatchmakingScreen";
 }
 

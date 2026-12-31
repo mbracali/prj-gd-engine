@@ -481,6 +481,11 @@ static std::function<void()>& movieOverlay() {
     return fn;
 }
 void setMovieOverlay(std::function<void()> fn) { movieOverlay() = std::move(fn); }
+static std::function<int()>& movieTick() {
+    static std::function<int()> fn;
+    return fn;
+}
+void setMovieTick(std::function<int()> fn) { movieTick() = std::move(fn); }
 
 WmvPlayer::Result WmvPlayer::play(Canvas& canvas, Mixer& mixer, Input& input) {
     Impl& d = *impl_;
@@ -599,7 +604,12 @@ WmvPlayer::Result WmvPlayer::play(Canvas& canvas, Mixer& mixer, Input& input) {
             call.uniforms[0] = {proj.m, sizeof proj.m};
             dev.draw(call);
             if (movieOverlay()) movieOverlay()();
-            if (captureDebugScreenshot(canvas, true, now)) result = Result::Quit, running = false;
+            if (!movieTick() && captureDebugScreenshot(canvas, true, now)) result = Result::Quit, running = false;
+        }
+        if (movieTick() && running) {
+            const int t = movieTick()();
+            if (t & kMovieTickQuit) result = Result::Quit, running = false;
+            else if (t & kMovieTickSkip) result = Result::Skipped, running = false;
         }
         canvas.end();
         // Without vsync (headless) keep to about 250 frames a second, as the app does.
@@ -779,6 +789,9 @@ bool MenuMovie::draw(Canvas& canvas) {
 #else  // !GD09_VIDEO: built without FFmpeg
 
 struct WmvPlayer::Impl {};
+
+void setMovieOverlay(std::function<void()>) {}
+void setMovieTick(std::function<int()>) {}
 
 WmvPlayer::WmvPlayer() = default;
 WmvPlayer::~WmvPlayer() = default;

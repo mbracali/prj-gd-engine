@@ -1380,6 +1380,31 @@ const std::vector<std::string>& knownClasses() {
     return k;
 }
 
+// C15: The Beatles' SongSelectPanel natives the song list's help bar asks
+// (song_select.dta update_helpbar: get_prefer_bass_leaderboard /
+// get_prefer_harmony_leaderboard pick SHOW BASS SCORES or SHOW GUITAR SCORES
+// ...; toggle_leaderboard_scoretype flips it on kAction_ShellOption) [C data:
+// the messages; I: a flag per player kind, the mini leaderboard itself is not
+// drawn]. They were unhandled. GD09_SONGSELPANEL_LEGACY=1: a plain panel.
+class SongSelectPanelObj : public PanelObj {
+public:
+    SongSelectPanelObj(UiManager& ui, const std::string& name) : PanelObj(ui, name, "SongSelectPanel") {}
+    bool handleNative(Interp& in, const std::string& msg, std::vector<Value>& args, Value& r) override {
+        if (msg == "get_prefer_bass_leaderboard") return r = Value::integer(bass_ ? 1 : 0), true;
+        if (msg == "get_prefer_harmony_leaderboard") return r = Value::integer(harmony_ ? 1 : 0), true;
+        if (msg == "toggle_leaderboard_scoretype") {
+            if (ui.host().controllerType(0) == 2) harmony_ = !harmony_;
+            else bass_ = !bass_;
+            return r = Value::integer(0), true;
+        }
+        if (msg == "new_leaderboard_selection") return r = Value::integer(0), true;
+        return PanelObj::handleNative(in, msg, args, r);
+    }
+
+private:
+    bool bass_ = false, harmony_ = false;
+};
+
 std::unique_ptr<ScriptObject> makeClassObject(UiManager& ui, const std::string& cls, const std::string& name) {
     if (auto m = makeMultiClass(ui, cls, name)) return m;
     if (auto rb = makeRbMetaClass(ui, cls, name)) return rb;  // Rock Band's meta panels (ui/rb_meta.cpp)
@@ -1420,6 +1445,7 @@ std::unique_ptr<ScriptObject> makeClassObject(UiManager& ui, const std::string& 
     if (cls == "GamepadPanel") return makeGamepadPanel(ui, name);
     if (cls == "EnhancedPanel") return makeEnhancedPanel(ui, name);
     if (cls == "CustomSongsPanel") return makeCustomSongsPanel(ui, name);
+    if (cls == "SongSelectPanel" && !SDL_getenv("GD09_SONGSELPANEL_LEGACY")) return std::make_unique<SongSelectPanelObj>(ui, name);
     // GHPanel / UIPanel, and the classes of screens outside quickplay
     // (multiplayer, tutorials: later milestones) as plain panels.
     if (std::find(knownClasses().begin(), knownClasses().end(), cls) != knownClasses().end())

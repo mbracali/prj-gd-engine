@@ -2957,8 +2957,18 @@ void UiView::drawLabel(MaterialRenderer& r, const scene::UILabel& l, const scene
     const auto pa = propAlpha_.find(&l);
     float alpha = la == labelAlpha_.end() ? 1.0f : std::max(0.0f, la->second);
     if (pa != propAlpha_.end()) alpha *= pa->second;
+    // C15: a Beatles button's own alpha (UILabel rev 16's f32 before the
+    // colour name: 1.0 on the main menu's and seldiff's buttons, 0.5 on
+    // story_hub.milo's five) [C data]. The original's hub rows, STORY too,
+    // are drawn at half over the green tunnel (xref2 37: STORY 117 147 21
+    // = half of ours 236 241 34 plus half the backdrop 1 58 15; CHAPTER
+    // CHALLENGES 111 141 121 against 226 232 227): audit a2 D14 "rows not
+    // greyed" [I: the field is the alpha]. GD09_BTNALPHA_LEGACY=1: ignored.
+    static const bool btnAlphaLegacy = SDL_getenv("GD09_BTNALPHA_LEGACY") != nullptr;
+    const bool ownAlpha = !btnAlphaLegacy && l.labelRev >= 16 && l.as<scene::BandButton>() && l.alpha > 0.0f && l.alpha < 1.0f;
+    if (ownAlpha) alpha *= l.alpha;
     if (alpha <= 0.0f) return;
-    const bool tinted = la != labelAlpha_.end() || pa != propAlpha_.end();
+    const bool tinted = la != labelAlpha_.end() || pa != propAlpha_.end() || ownAlpha;
     const float tint[4] = {1, 1, 1, alpha};
     if (const auto lc = labelColor_.find(l.name); lc != labelColor_.end()) matColor = lc->second.data();
     // C11: a Beatles panel label's text takes no light: the training
