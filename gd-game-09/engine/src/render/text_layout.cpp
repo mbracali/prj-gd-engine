@@ -10,6 +10,7 @@
 #include <cstdio>
 #include <cctype>
 #include <cstring>
+#include <set>
 
 #include "render/scene_gpu.h"
 #include "scene/milo.h"
@@ -43,6 +44,15 @@ FontMetrics::FontMetrics(const scene::Font& font) : font_(font), owner_(&font) {
         const scene::Font* next = owner_->dir->resolve<scene::Font>(o);
         if (!next || next == owner_) break;
         owner_ = next;
+    }
+    if (SDL_getenv("GD09_FONTLOG")) {  // development aid (C14): each font's metrics, once
+        static std::set<const scene::Font*> seen;
+        if (seen.insert(owner_).second) {
+            const auto& g = owner_->glyphs[size_t('o')];
+            SDL_Log("FONTLOG %s (owner %s): cell %.1f x %.1f, deprecated size %.2f, spacing %.3f, tex %u x %u, cell uv %.4f %.4f, mono %d, 'o' width %.3f advance %.3f", font.name.c_str(),
+                    owner_->name.c_str(), double(owner_->cellSize[0]), double(owner_->cellSize[1]), double(owner_->deprecatedSize), double(owner_->spacing), owner_->texWidth,
+                    owner_->texHeight, double(owner_->cellUv[0]), double(owner_->cellUv[1]), int(owner_->monospace), double(g.width), double(g.advance));
+        }
     }
 }
 

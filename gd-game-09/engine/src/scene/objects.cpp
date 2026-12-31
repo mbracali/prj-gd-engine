@@ -1291,8 +1291,8 @@ std::unique_ptr<DirObj> decodeDir(const std::string& cls, const std::string& nam
             d->gemTrackWidgets = in.strList();
             for (int i = 0; i < 12; ++i) in.str();
         }
-        in.f();
-        if (own) in.f();
+        const float f0 = in.f();
+        if (own) d->streakMeterTilt = in.f(), d->streakMeterOffset = f0, d->hasStreakMeter = true;
         in.u32(), in.u8();
         d->gemTrackPart = in.str();
         if (own) in.str(), in.str();

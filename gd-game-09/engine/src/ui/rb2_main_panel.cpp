@@ -520,7 +520,8 @@ public:
         if (legacy() || SDL_getenv("GD09_LOADINGTIP_LEGACY")) return;
         ComponentObj* tip = view && view->find("tip.lbl") ? component("tip.lbl") : nullptr;
         if (!tip) return;
-        const std::string tok = pickTip(ui.interp());
+        std::string tok = pickTip(ui.interp());
+        if (const char* t = SDL_getenv("GD09_LOADTIP"); t && *t) tok = t;  // development aid (C14): this tip token
         if (tok.empty()) return;
         tip->setProp(ui.interp(), "text_token", Value::symbol(tok));
         if (SDL_getenv("GD09_UILOG")) SDL_Log("ui: loading tip %s", tok.c_str());

@@ -44,6 +44,14 @@ BandView::BandView(gfx::SceneCache& cache) : cache_(cache) {
 
 BandView::~BandView() = default;
 
+const scene::Environ* BandView::environFor(const scene::Object* slot, const scene::Environ* fallback) const {
+    Band* band = world_ ? world_->band : nullptr;
+    Band::Member* m = band ? band->memberOf(slot) : nullptr;
+    if (!m || !m->character) return nullptr;
+    const chr::Character& c = *m->character;
+    return c.shotEnviron ? c.shotEnviron : c.slotEnviron ? c.slotEnviron : fallback;
+}
+
 bool BandView::draw(gfx::MaterialRenderer& mr, const scene::Object* slot, const scene::Environ* fallback, const gfx::Camera& camera,
                     bool hdr, const std::function<void(const scene::Environ*, const float*)>& selectEnv) {
     Band* band = world_ ? world_->band : nullptr;

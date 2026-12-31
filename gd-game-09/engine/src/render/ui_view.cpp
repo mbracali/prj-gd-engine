@@ -4,6 +4,7 @@
 
 #include <SDL3/SDL.h>
 #include <algorithm>
+#include <cctype>
 #include <cmath>
 #include <cstring>
 #include <functional>
@@ -2737,6 +2738,11 @@ UiView::LabelText* UiView::layoutLabel(const scene::UILabel& l, const scene::Ban
             return nullptr;
         }
         const scene::Font* font = tmpl->dir ? tmpl->dir->resolve<scene::Font>(tmpl->font) : nullptr;
+        if (SDL_getenv("GD09_WRAPLOG"))
+            SDL_Log("label %s type %s template %s font %s size %.2f leading %.2f trans x row %.3f %.3f %.3f y row %.3f %.3f %.3f pos %.1f %.1f %.1f", l.name.c_str(), l.header.type.c_str(),
+                    tmpl->name.c_str(), tmpl->font.c_str(), double(tmpl->size), double(tmpl->leading), double(tmpl->trans.local.rot[0]), double(tmpl->trans.local.rot[1]),
+                    double(tmpl->trans.local.rot[2]), double(tmpl->trans.local.rot[3]), double(tmpl->trans.local.rot[4]), double(tmpl->trans.local.rot[5]),
+                    double(tmpl->trans.local.pos[0]), double(tmpl->trans.local.pos[1]), double(tmpl->trans.local.pos[2]));
         if (!font) {
             problem(l.name + ": template " + tmpl->name + " has no font");
             return nullptr;
@@ -2816,8 +2822,9 @@ UiView::LabelText* UiView::layoutLabel(const scene::UILabel& l, const scene::Ban
         if (band && SDL_getenv("GD09_WRAPLOG") && st.wrapWidth > 0 && lt->layout.lines.size() > 1) {
             std::string ls;
             for (const auto& ln : lt->layout.lines) ls += " | " + std::to_string(int(ln.width)) + " '" + lt->layout.text.substr(ln.begin, std::min<size_t>(ln.end - ln.begin, 18)) + "'";
-            SDL_Log("wrap %s: wrap %.1f size %.1f kern %.3f box %.1f x %.1f fit %u:%s", l.name.c_str(), double(st.wrapWidth), double(st.size), double(st.kerning),
-                    double(band->width), double(band->height), band->fitText, ls.c_str());
+            const scene::Xfm cw = componentWorld(l);
+            SDL_Log("wrap %s: wrap %.1f size %.1f kern %.3f box %.1f x %.1f fit %u:%s (world x row %.3f %.3f %.3f pos %.1f %.1f %.1f)", l.name.c_str(), double(st.wrapWidth), double(st.size), double(st.kerning),
+                    double(band->width), double(band->height), band->fitText, ls.c_str(), double(cw.rot[0]), double(cw.rot[1]), double(cw.rot[2]), double(cw.pos[0]), double(cw.pos[1]), double(cw.pos[2]));
         }
         if (band) {
             jitterText(lt->layout, band->jitterSeed, band->deltaX, band->deltaZ, band->deltaRot);
@@ -3308,9 +3315,9 @@ void UiView::drawList(MaterialRenderer& r, const scene::Object& o) {
     if (SDL_getenv("GD09_LISTLOG")) {
         static std::set<std::string> seen;
         if (seen.insert(o.name).second)
-            SDL_Log("list %s: rows %d shown %d window %d max %d min %.1f pastmin %d pastmax %d circular %d paginate %d", o.name.c_str(), int(s.rows.size()), shown,
+            SDL_Log("list %s: rows %d shown %d window %d max %d min %.1f pastmin %d pastmax %d circular %d paginate %d state %d selected %d highlight %d type %s", o.name.c_str(), int(s.rows.size()), shown,
                     int(list->windowOn), list->maxSlot, double(list->minSlot), int(list->scrollPastMinDisplay), int(list->scrollPastMaxDisplay), int(list->circular),
-                    int(list->paginate));
+                    int(list->paginate), int(st), s.selected, int(list->highlightOn), o.header.type.c_str());
     }
     // A list with more rows than its display_num shows display_num of them
     // from `first`, moved to keep the selected row in view (RB's song list:
@@ -3633,7 +3640,50 @@ void UiView::drawList(MaterialRenderer& r, const scene::Object& o) {
                     // UIListLabels name them per state) [C data: the
                     // colours; I: which state each row takes].
                     if (!hasRgb && lbl->labelRev >= 16 && !listDirLegacy) {
-                        const std::string cn = row == s.selected ? std::string("highlight_focused.color") : lbl->colorName;
+                        std::string cn = row == s.selected ? std::string("highlight_focused.color") : lbl->colorName;
+                        // C14: where that names no colour of the resource, the
+                        // UIListLabel naming this label gives it: its record names
+                        // eight UIColors, <prefix>_active_ and _highlight_ x normal /
+                        // focused / disabled / selecting (list_tutorial_level.milo's
+                        // name_*; list_credits.milo's slot_centered_* ...) [C data:
+                        // the records' names; I: the selected row takes highlight,
+                        // the others active, by the list's state; picked by name,
+                        // the records do not list them in one order]. Before: none
+                        // (the selected tutorial level white; the credits' centered
+                        // rows unseen). GD09_LISTLABELCOLOR_LEGACY=1: as before.
+                        static const bool llcLegacy = SDL_getenv("GD09_LISTLABELCOLOR_LEGACY") != nullptr;
+                        if (!llcLegacy && !res->root().resolve<scene::UIColor>(cn))
+                            for (const auto& ob : res->root().objects) {
+                                if (ob->cls != "UIListLabel") continue;
+                                const auto& rec = ob->record;
+                                std::vector<std::string> names;
+                                for (size_t p = 0; p + 4 <= rec.size();) {
+                                    const uint32_t len = uint32_t(rec[p]) << 24 | uint32_t(rec[p + 1]) << 16 | uint32_t(rec[p + 2]) << 8 | uint32_t(rec[p + 3]);
+                                    if (len >= 4 && len < 128 && p + 4 + len <= rec.size()) {
+                                        const std::string n(reinterpret_cast<const char*>(&rec[p + 4]), len);
+                                        if (std::all_of(n.begin(), n.end(), [](char c) { return std::isprint(static_cast<unsigned char>(c)) != 0; })) {
+                                            names.push_back(n);
+                                            p += 4 + len;
+                                            continue;
+                                        }
+                                    }
+                                    ++p;
+                                }
+                                if (std::find(names.begin(), names.end(), elements[e].name) == names.end()) continue;
+                                std::vector<std::string> colors;
+                                for (const auto& n : names)
+                                    if (n.size() > 6 && n.compare(n.size() - 6, 6, ".color") == 0) colors.push_back(n);
+                                const int si = st == scene::UiState::Focused ? 1 : st == scene::UiState::Disabled ? 2 : st == scene::UiState::Selecting ? 3 : 0;
+                                static const char* const kStates[4] = {"normal", "focused", "disabled", "selecting"};
+                                const std::string want = std::string(row == s.selected ? "highlight_" : "active_") + kStates[si] + ".color";
+                                for (const auto& c : colors)
+                                    if (c.size() >= want.size() && c.compare(c.size() - want.size(), want.size(), want) == 0) cn = c;
+                                if (SDL_getenv("GD09_LISTLOG")) {
+                                    static std::set<std::string> seenC;
+                                    if (seenC.insert(o.name + cn).second) SDL_Log("list %s row %d %s: colour %s (state %d)", o.name.c_str(), row, elements[e].name.c_str(), cn.c_str(), si);
+                                }
+                                break;
+                            }
                         if (const scene::UIColor* uc = cn.empty() ? nullptr : res->root().resolve<scene::UIColor>(cn); uc && uc->decoded) {
                             for (int k = 0; k < 3; ++k) rgb[k] = uc->color[size_t(k)];
                             hasRgb = true;

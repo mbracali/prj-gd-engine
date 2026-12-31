@@ -43,6 +43,8 @@ public:
     // The member standing in venue object `slot`, if any: drawn, true.
     // `selectEnv` selects an Environ (the slot's, else `fallback`) at a
     // position (the character's root: its fake spots, C63).
+    // The environ draw() selects for a band slot's member (null: not a member), shown or not (C14).
+    const scene::Environ* environFor(const scene::Object* slot, const scene::Environ* fallback) const;
     bool draw(gfx::MaterialRenderer& mr, const scene::Object* slot, const scene::Environ* fallback, const gfx::Camera& camera,
               bool hdr, const std::function<void(const scene::Environ*, const float*)>& selectEnv);
     // One character on its own (the --view character viewer).

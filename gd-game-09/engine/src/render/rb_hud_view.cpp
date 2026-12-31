@@ -1442,6 +1442,31 @@ bool RbHudView::layoutLabel(const scene::Object& o, const std::string& str0, Lab
     st.size = l.band.textSize, st.leading = l.band.leading, st.wrapWidth = l.band.wrapWidth;
     st.align = l.band.alignment, st.capsMode = l.band.allCaps ? 2 : 0;
     st.overrideKerning = true, st.kerning = l.band.kerning;
+    // C14: BandLabel's fit 2 (see gfx::fitScale) steps the
+    // text size down 0.2 at a time until the text, laid out at that size in
+    // the box's width, fits the box: a text too wide for one line wraps at
+    // the width of the smaller size. The solo box's solo_rating.lbl (box 12 x
+    // 4.5, size 3) then reads "PERFECT / SOLO!" on two lines, as the
+    // reference does (rec I Feel Fine, song 82.5 s); before, one line was
+    // shrunk to the width [I: the wrap inside the loop; the reference].
+    // GD09_HUDWRAP_LEGACY=1: the label's own wrap width only.
+    static const bool hudWrapLegacy = SDL_getenv("GD09_HUDWRAP_LEGACY") != nullptr;
+    const auto& b = l.band;
+    if (!hudWrapLegacy && b.fitText == 2 && b.width > 0 && b.height > 0 && b.textSize > 0 && st.wrapWidth <= 0 && str.find('\n') == std::string::npos) {
+        for (float size = b.textSize; size > 0.2f; size -= 0.2f) {
+            const float k = size / b.textSize;
+            gfx::TextStyle t = st;
+            t.wrapWidth = b.width / k;
+            const gfx::TextLayout lay = gfx::layoutText(&fm, str, t);
+            if (gfx::fitScale(lay, t, 2, b.width, b.height)[0] >= k - 1e-4f) {
+                if (lay.lines.size() > 1) st.wrapWidth = t.wrapWidth;
+                break;
+            }
+        }
+    }
+    if (static const bool lg = SDL_getenv("GD09_HUDLABELLOG") != nullptr; lg)
+        SDL_Log("HUDLABEL layout %s '%s': fit %d box %.1f x %.1f size %.1f leading %.2f wrap %.1f", o.name.c_str(), str.c_str(), int(b.fitText), double(b.width), double(b.height),
+                double(b.textSize), double(b.leading), double(st.wrapWidth));
     out.layout = std::make_shared<gfx::TextLayout>(gfx::layoutText(&fm, str, st));
     const std::array<float, 2> fit = gfx::fitScale(*out.layout, st, l.band.fitText, l.band.width, l.band.height);
     out.fit = scene::Xfm{};

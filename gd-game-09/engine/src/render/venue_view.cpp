@@ -552,12 +552,40 @@ void VenueView::draw(gfx::Renderer& r, int viewW, int viewH, bool hdr) {
     particleRenderer_->setHdr(hdr);
     gfx::MaterialRenderer& mr = r.materials();
     if (!onlyCrowd_) drawTexRenderers(mr);
+    ++rootLogFrame_;
+    // C14: the environ the band leaves selected for the extras (CrowdView::
+    // drawExtra): its last member's in draw order (Cavern's sorted_band.grp:
+    // george john paul ringo), shown or not (the close-ups hide the band).
+    lastBandEnv_ = nullptr;
+    {
+        std::function<void(const scene::Object*, const scene::Environ*, int)> walk = [&](const scene::Object* o, const scene::Environ* env, int depth) {
+            if (!o || depth > 4) return;
+            if (const auto* g = o->as<scene::Group>()) {
+                if (!g->environment.empty() && g->dir)
+                    if (auto* e = g->dir->resolve<scene::Environ>(g->environment)) env = e;
+                for (const std::string& n : g->objects)
+                    if (const scene::Object* c = g->dir ? g->dir->resolve(n) : nullptr; c && c != g) walk(c, env, depth + 1);
+            } else if (o->as<scene::CharacterObj>()) {
+                if (const scene::Environ* e = bandView_->environFor(o, env)) lastBandEnv_ = e;
+            }
+        };
+        for (const Root& root : roots_) walk(root.object, root.env, 0);
+    }
     for (const Root& root : roots_) {
         if (partFilter_) {
             const scene::Directory* top = root.object->dir;
             while (top && top->parent) top = top->parent;
             if (!partFilter_(top)) continue;
         }
+        if (static const bool rootLog = SDL_getenv("GD09_ROOTLOG") != nullptr; rootLog && rootLogFrame_ == 600)
+            SDL_Log("venue root %s (%s) env %s%s", root.object->name.c_str(), root.object->cls.c_str(), root.env ? root.env->name.c_str() : "-", [&] {
+                std::string l;
+                if (const auto* g = root.object->as<scene::Group>()) {
+                    l = " env '" + g->environment + "':";
+                    for (const std::string& n : g->objects) l += " " + n;
+                }
+                return l;
+            }().c_str());
         drawObject(mr, root.object, root.env, nullptr, 0);
     }
     if (onlyCrowd_) {
@@ -765,7 +793,7 @@ void VenueView::drawObject(gfx::MaterialRenderer& mr, const scene::Object* o, co
             if (auto* e = g->dir->resolve<scene::Environ>(g->environment)) env = e;
         for (const std::string& n : g->objects)
             if (const scene::Object* c = g->dir ? g->dir->resolve(n) : nullptr; c && c != g) drawObject(mr, c, env, base, depth + 1);
-    } else if (o->as<scene::CharacterObj>() && crowdView_->drawExtra(mr, o, env, camera_, hdr_, [&](const scene::Environ* e, const float* at) { selectEnv(mr, e, at); })) {
+    } else if (o->as<scene::CharacterObj>() && crowdView_->drawExtra(mr, o, env, lastBandEnv_, camera_, hdr_, [&](const scene::Environ* e, const float* at) { selectEnv(mr, e, at); })) {
         // gd09 (C11): an extra (game/crowd.h).
     } else if (o->as<scene::CharacterObj>()) {
         // A band slot: its member, when the band is loaded.

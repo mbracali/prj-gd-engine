@@ -4237,7 +4237,8 @@ bool App::loadVenue(const std::string& venue, VenueVariant variant) {
                                 double(tg.to.rot[0]), double(tg.to.rot[1]), double(tg.to.rot[2]), double(tg.to.rot[3]), double(tg.to.rot[4]), double(tg.to.rot[5]), double(tg.to.rot[6]), double(tg.to.rot[7]), double(tg.to.rot[8]));
                 std::string hl;
                 for (const auto& h : s.hideList) hl += " " + h;
-                SDL_Log("  near %.2f far %.0f hide%s show %zu", double(s.nearPlane), double(s.farPlane), hl.c_str(), s.showList.size());
+                SDL_Log("  near %.2f far %.0f hide%s show %zu category '%s' path '%s' ease '%s' clamp %.1f", double(s.nearPlane), double(s.farPlane), hl.c_str(), s.showList.size(),
+                        s.category.c_str(), s.path.c_str(), s.easeAnim.c_str(), double(s.clampHeight));
                 for (const auto& c : s.p9Crowds) {
                     const scene::Object* co = s.dir ? s.dir->resolve(c.crowd) : nullptr;
                     SDL_Log("  crowd '%s' a %u b %u entries %zu (%s)", c.crowd.c_str(), c.a, c.b, c.entries.size(), co ? co->cls.c_str() : "not found");

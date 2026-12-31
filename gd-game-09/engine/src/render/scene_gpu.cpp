@@ -794,11 +794,21 @@ Material SceneCache::material(const scene::Mat& mat, const ScenePose* pose) {
 
 LightEnv SceneCache::lightEnv(const scene::Environ& e, const ScenePose* pose, const float* at) {
     LightEnv env;
-    env.envAmbient = {e.ambientColor[0], e.ambientColor[1], e.ambientColor[2]};
-    env.fog = e.fogEnable;
-    for (int k = 0; k < 4; ++k) env.fogColor[k] = e.fogColor[size_t(k)];
-    env.fogStart = e.fogStart, env.fogEnd = e.fogEnd;
-    if (const ScenePose::EnvState* st = pose ? pose->env(&e) : nullptr) {
+    // C14 (gd09 r8 section 5) [C data; M]: an Environ's ambient_fog_owner
+    // (the record's name after the fog planes) gives it that environ's
+    // ambient and fog. Cavern's george / john / ringo.env name paul.env:
+    // the traced band member and extras all get paul.env's ambient (0.063
+    // 0.071 0.094) while george / john / ringo.env store 0. Before: each
+    // environ's own. GD09_AMBOWNER_LEGACY=1: its own.
+    static const bool ownerLegacy = SDL_getenv("GD09_AMBOWNER_LEGACY") != nullptr;
+    const scene::Environ* af = &e;
+    if (!ownerLegacy && !e.ambientFogOwner.empty() && e.ambientFogOwner != e.name && e.dir)
+        if (const auto* o = e.dir->resolve<scene::Environ>(e.ambientFogOwner)) af = o;
+    env.envAmbient = {af->ambientColor[0], af->ambientColor[1], af->ambientColor[2]};
+    env.fog = af->fogEnable;
+    for (int k = 0; k < 4; ++k) env.fogColor[k] = af->fogColor[size_t(k)];
+    env.fogStart = af->fogStart, env.fogEnd = af->fogEnd;
+    if (const ScenePose::EnvState* st = pose ? pose->env(af) : nullptr) {
         if (st->hasAmbient) env.envAmbient = {st->ambient[0], st->ambient[1], st->ambient[2]};
         if (st->hasFogEnable) env.fog = st->fogEnable;
         if (st->hasFogColor)
@@ -1083,8 +1093,8 @@ LightEnv SceneCache::lightEnv(const scene::Environ& e, const ScenePose* pose, co
     if (SDL_getenv("GD09_ENVLOG")) {
         static std::set<const scene::Environ*> seen;
         if (seen.insert(&e).second) {
-            SDL_Log("environ %s: ambient %.2f %.2f %.2f, %d lights (first %.2f %.2f %.2f range %.0f), color adjust %d (rot %.2f %.2f %.2f / %.2f %.2f %.2f / %.2f %.2f %.2f, pos %.2f %.2f %.2f; b %.2f c %.2f)",
-                    e.name.c_str(), double(env.envAmbient.x), double(env.envAmbient.y), double(env.envAmbient.z), env.lightCount,
+            SDL_Log("environ %s (ambient/fog owner '%s', fog %d %.0f..%.0f %.2f %.2f %.2f): ambient %.2f %.2f %.2f, %d lights (first %.2f %.2f %.2f range %.0f), color adjust %d (rot %.2f %.2f %.2f / %.2f %.2f %.2f / %.2f %.2f %.2f, pos %.2f %.2f %.2f; b %.2f c %.2f)",
+                    e.name.c_str(), e.ambientFogOwner.c_str(), int(env.fog), double(env.fogStart), double(env.fogEnd), double(env.fogColor[0]), double(env.fogColor[1]), double(env.fogColor[2]), double(env.envAmbient.x), double(env.envAmbient.y), double(env.envAmbient.z), env.lightCount,
                     env.lightCount ? double(env.lights[0].color.x) : 0.0, env.lightCount ? double(env.lights[0].color.y) : 0.0,
                     env.lightCount ? double(env.lights[0].color.z) : 0.0, env.lightCount ? double(env.lights[0].range) : 0.0, int(e.useColorAdjust),
                     double(e.colorXfm.xfm.rot[0]), double(e.colorXfm.xfm.rot[1]), double(e.colorXfm.xfm.rot[2]), double(e.colorXfm.xfm.rot[3]),
@@ -1135,14 +1145,12 @@ GpuMesh DynamicMesh::upload(const std::vector<float>& verts, const std::vector<u
 }
 
 void drawMesh(MaterialRenderer& r, SceneCache& cache, const scene::Mesh& mesh, const Mat4& world, const ScenePose* pose,
-              const scene::Mat* mat, const float* tint, const GpuMesh* geometry, const Mat4* boneXfms, int boneCount) {
+              const scene::Mat* mat, const float* tint, const GpuMesh* geometry) {
     const GpuMesh* g = geometry ? geometry : cache.mesh(&mesh);
     if (!g || !mesh.dir) return;
     if (!mat) mat = mesh.dir->resolve<scene::Mat>(mesh.mat);
-    const Mat4 one[1] = {world};
-    const bool useBones = boneXfms && boneCount > 1 && g->skinned;
-    const Mat4* bones = useBones ? boneXfms : one;
-    const DrawContext bctx{useBones ? std::min(boneCount, 4) : 1};
+    const Mat4 bones[1] = {world};
+    const DrawContext bctx{1};
     if (!mat) {
         if (!mesh.mat.empty()) shaderaudit::note("mesh without its material", mesh.name + " (" + mesh.mat + ")");  // none named: the data's
         Material plain;

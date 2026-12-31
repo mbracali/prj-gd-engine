@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: LicenseRef-GDE-PolyForm-NC-1.0.0-plus-terms
 // Guitar Dream Engine, https://github.com/mbracali/prj-gd-engine. See LICENSE and LICENSE-ADDITIONAL-TERMS.md.
+#include <set>
 #include "render/crowd_view.h"
 
 #include <SDL3/SDL.h>
@@ -377,7 +378,7 @@ void CrowdView::draw(gfx::MaterialRenderer& mr, const scene::WorldCrowd& c, cons
 
 // gd09 extras: the extra's character at its shot's teleport transform
 // (before any: the proxy's), lit by the proxy's environ [I].
-bool CrowdView::drawExtra(gfx::MaterialRenderer& mr, const scene::Object* proxy, const scene::Environ* env, const gfx::Camera& camera, bool hdr,
+bool CrowdView::drawExtra(gfx::MaterialRenderer& mr, const scene::Object* proxy, const scene::Environ* env, const scene::Environ* inherited, const gfx::Camera& camera, bool hdr,
                           const std::function<void(const scene::Environ*, const float*)>& selectEnv) {
     Crowd::Extra* x = world_.crowd().extraFor(proxy);
     if (!x) return false;
@@ -386,7 +387,23 @@ bool CrowdView::drawExtra(gfx::MaterialRenderer& mr, const scene::Object* proxy,
     const scene::Xfm root = x->placed ? x->place : world_.pose().world(proxy);
     ch.setXfm(root);
     // The proxy's environ, else the one the venue draws it in [I].
-    const scene::Environ* e = x->env ? x->env : env;
+    // C14 (gd09 r8 section 5) [M; I: the rule]: the traced Cavern extras
+    // (wide shot from behind the crowd) are lit by paul.env's ambient and
+    // its two directionals (paul_left.lit key 1.40 1.09 0.85, paul_right.lit
+    // fill 0.84 0.85 0.89), not by their proxies' crowd_hi_res.env (one dim
+    // light: drawn near black). ringo.env, the last member of sorted_band.grp,
+    // which draws just before them, gives exactly those values (its lights
+    // take paul_left / paul_right's colours, its ambient is paul.env's). So
+    // an extra keeps the environ the band left selected: `inherited`, the
+    // last band member's. GD09_EXTRAENV_LEGACY=1: the proxy's environ.
+    static const bool envLegacy = SDL_getenv("GD09_EXTRAENV_LEGACY") != nullptr;
+    const scene::Environ* e = !envLegacy && inherited ? inherited : x->env ? x->env : env;
+    if (SDL_getenv("GD09_EXTRALOG")) {
+        static std::set<std::pair<const void*, const void*>> seen;
+        if (seen.insert({proxy, inherited}).second)
+            SDL_Log("extra %s: proxy environ %s, drawn under %s, band's %s, at %.1f %.1f %.1f", proxy->name.c_str(), x->env ? x->env->name.c_str() : "-", env ? env->name.c_str() : "-", inherited ? inherited->name.c_str() : "-",
+                    double(root.pos[0]), double(root.pos[1]), double(root.pos[2]));
+    }
     // The lights at the character's root, as a band member's (band_view.cpp).
     if (e) selectEnv(e, root.pos.data());
     const int before = chars_->meshesDrawn();

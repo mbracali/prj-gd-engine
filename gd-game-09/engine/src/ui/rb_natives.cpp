@@ -907,7 +907,13 @@ void installRbNatives(UiManager& ui, Interp& in, std::vector<std::unique_ptr<Scr
     platform->on("player_has_online_privilege", no);
     platform->on("is_confirm_cancel_swapped", no);  // C35: splash.dta first_time_instrument_panel (the how-to labels)
     platform->on("is_connected", no);
-    platform->on("get_name", [](std::vector<Value>&) { return Value::string("Player"); });
+    // C14: the pad's name is the profile's (beatlesProfileName: GD09_PROFILE_NAME,
+    // else $USER), as the story screens show it (C13): warn_no_signin_screen's
+    // {platform_mgr get_name pad} read "Player is not currently signed in".
+    // GD09_PLATFORMNAME_LEGACY=1: "Player".
+    platform->on("get_name", [](std::vector<Value>&) {
+        return Value::string(SDL_getenv("GD09_PLATFORMNAME_LEGACY") ? std::string("Player") : beatlesProfileName());
+    });
     platform->on("get_saving_name", [](std::vector<Value>&) { return Value::string("Rock Band"); });
     profiles->on("get_sync_offset", no);
     profiles->on("get_default_sync_offset_ms", no);

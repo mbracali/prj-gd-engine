@@ -1093,7 +1093,11 @@ public:
             // files; I: which one the panel reads, from the original's text].
             // GD09_CREDITSFILE_LEGACY=1: config/credits.dta.
             static const bool fileLegacy = SDL_getenv("GD09_CREDITSFILE_LEGACY") != nullptr;
-            const char* locCredits = "ui/eng/gen/locale_credits.dtb";
+            // C14: The Beatles keep it under ui/locale/eng/gen/ (the RB2 path
+            // was missing: no file, so config/credits.dtb, also missing, and
+            // an empty scroll). GD09_CREDITSPATH_LEGACY=1: the RB2 path only.
+            static const bool pathLegacy = SDL_getenv("GD09_CREDITSPATH_LEGACY") != nullptr;
+            const char* locCredits = !pathLegacy && ui.data().exists("ui/locale/eng/gen/locale_credits.dtb") ? "ui/locale/eng/gen/locale_credits.dtb" : "ui/eng/gen/locale_credits.dtb";
             const DataNode root = scene::loadPlainDta(ui.data(), !fileLegacy && ui.data().exists(locCredits) ? locCredits : "config/gen/credits.dtb");
             for (const DataNode& l : root.children) {
                 std::vector<std::string> v;

@@ -199,6 +199,8 @@ private:
     int meshes_ = 0, particles_ = 0;
     int labels_ = 0;
     LabelDrawer labelDrawer_;
+    int rootLogFrame_ = 0;  // GD09_ROOTLOG (C14 debug)
+    const scene::Environ* lastBandEnv_ = nullptr;  // C14: the environ the last band member drew with
 };
 
 // Where a band slot stands before the band exists (M9): guitarist0 /

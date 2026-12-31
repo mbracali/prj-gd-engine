@@ -6,6 +6,7 @@
 
 #include <algorithm>
 #include <cmath>
+#include <cstdio>
 #include <set>
 
 #include "data/dta.h"
@@ -540,9 +541,19 @@ const scene::CamShot* CameraDirector::drawShot(const std::vector<std::string>& c
     if (rb && categories.size() == 1 && (order_.count(categories[0]) || std::all_of(shots_.begin(), shots_.end(), [](const scene::CamShot* s) { return dynamic_cast<const scene::BandCamShot*>(s) != nullptr; }))) {
         for (const std::string& cat : categories) {
             auto& list = order_[cat];
-            if (list.empty())
+            if (list.empty()) {
                 for (const scene::CamShot* s : shots_)
                     if (s->category == cat) list.push_back(s);
+                if (SDL_getenv("GD09_SHOTLOG2")) {  // C14 debug: the category's shots in pick order
+                    std::string l;
+                    for (const scene::CamShot* s : list) {
+                        char b[96];
+                        std::snprintf(b, sizeof b, " %s(z %.0f w %.2f)", s->name.c_str(), s->keyframes.empty() ? 0.0 : double(s->keyframes[0].xfm.pos[2]), double(s->selectionWeight));
+                        l += b;
+                    }
+                    SDL_Log("world: category %s order:%s", cat.c_str(), l.c_str());
+                }
+            }
             for (size_t k = 0; k < list.size(); ++k)
                 if (ok(list[k])) {
                     const scene::CamShot* picked = list[k];

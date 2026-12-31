@@ -519,6 +519,10 @@ public:
     // RB2's GemTrackDir (own record): the gem widget names; its part.
     std::vector<std::string> gemTrackWidgets;
     std::string gemTrackPart;
+    // Its streak_meter_offset / streak_meter_tilt (own record: 2.25, -34 on
+    // the disc; set_pitch places streak.grp / streak_meter from them, C14).
+    float streakMeterOffset = 0, streakMeterTilt = 0;
+    bool hasStreakMeter = false;
     RndDirData rnd;
     PanelDirData panel;
     TrackDirData track;

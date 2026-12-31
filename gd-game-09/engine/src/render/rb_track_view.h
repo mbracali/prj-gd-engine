@@ -236,6 +236,8 @@ private:
     scene::Xfm meterBase_;
     bool meterBaseSet_ = false;
     void placeBandMeters();
+    void applyStreakPitch(float pitch);
+    static bool streakPitchLegacy();
     void applyBandRig();
     static bool sideLegacy();
     float pitchDeg_ = -44;

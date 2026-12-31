@@ -323,6 +323,7 @@ void RbTrackView::configure(const Config& c, float meanDifficulty) {
         pose_.setLocal(rot, x);
     }
     pitchDeg_ = c.pitch;
+    applyStreakPitch(c.pitch);
     // set_cam_pos 0 y_pos z_pos: game.cam's local place; set_fov: its y_fov
     // (degrees) [C data].
     scene::Xfm cx = pose_.local(cam_);
@@ -417,6 +418,57 @@ gfx::Mat4 RbTrackView::bandCamera(const gfx::Mat4& camWorld) const {
     place.at(1, 0) = std::sin(a), place.at(1, 1) = std::cos(a);
     place.at(0, 3) = bandSlot_ * bandXOffset_;
     return place.inverseAffine() * camWorld;
+}
+
+// Card C14 (gd09 r8 section 3): set_pitch p's other two steps, for every
+// track. streak.grp's local y = streak_meter_offset x -1 / tan(-(p + 30)
+// deg), its x / z / scale kept; streak_meter's local euler x = streak_meter_
+// tilt + p + 90 degrees, its euler y / z and scale kept. The offset and the
+// tilt are the GemTrackDir's own (2.25 / -34 on the disc): the file's
+// streak.grp y -8.707 is the rule at the file's pitch -44.5. Solo / 2-player
+// wide (-41) puts the group at -11.575, the meter at 15 deg: the hub ~18 px
+// lower at 720p than the stored place. GD09_STREAKPITCH_LEGACY=1: the stored
+// place (and, in a band, C45's measured placeBandMeters).
+bool RbTrackView::streakPitchLegacy() {
+    static const bool legacy = SDL_getenv("GD09_STREAKPITCH_LEGACY") != nullptr;
+    return legacy;
+}
+
+void RbTrackView::applyStreakPitch(float pitch) {
+    if (streakPitchLegacy() || !track_) return;
+    const auto* self = track_->root().self ? track_->root().self->as<scene::DirObj>() : nullptr;
+    if (!self || !self->hasStreakMeter) return;
+    const float kDeg = 3.14159265f / 180.0f;
+    const float t = std::tan(-(pitch + 30.0f) * kDeg);
+    if (const scene::Object* grp = obj("streak.grp"); grp && std::fabs(t) > 1e-4f) {
+        scene::Xfm x = pose_.local(grp);
+        x.pos[1] = -self->streakMeterOffset / t;
+        pose_.setLocal(grp, x);
+        if (SDL_getenv("GD09_METERLOG"))
+            SDL_Log("RB track %s: set_pitch %.2f offset %.3f tilt %.2f: streak.grp y %.3f", part_.c_str(), double(pitch), double(self->streakMeterOffset), double(self->streakMeterTilt),
+                    double(x.pos[1]));
+    }
+    if (const scene::Object* meter = obj("streak_meter")) {
+        scene::Xfm l = pose_.local(meter);
+        // Rows (Hmx) = scale x unit rows of MakeRotMatrix (UiView::setLocalEuler's
+        // form): row 1 = (-sz cx, cz cx, sx), rows 0 / 2 carry y.
+        float sc[3], u[9];
+        for (int r = 0; r < 3; ++r) {
+            sc[r] = std::sqrt(l.rot[size_t(r * 3)] * l.rot[size_t(r * 3)] + l.rot[size_t(r * 3 + 1)] * l.rot[size_t(r * 3 + 1)] + l.rot[size_t(r * 3 + 2)] * l.rot[size_t(r * 3 + 2)]);
+            for (int k = 0; k < 3; ++k) u[r * 3 + k] = sc[r] > 0 ? l.rot[size_t(r * 3 + k)] / sc[r] : 0;
+        }
+        const float ex0 = std::atan2(u[5], std::sqrt(u[3] * u[3] + u[4] * u[4]));
+        const float ez = std::atan2(-u[3], u[4]), ey = std::atan2(-u[2], u[8]);
+        const float ex = (self->streakMeterTilt + pitch + 90.0f) * kDeg;
+        const float cx = std::cos(ex), sx = std::sin(ex), cy = std::cos(ey), sy = std::sin(ey), cz = std::cos(ez), sz = std::sin(ez);
+        const float m[9] = {cz * cy - sz * sx * sy, sz * cy + cz * sx * sy, -cx * sy, -sz * cx, cz * cx, sx, cz * sy + sz * sx * cy, sz * sy - cz * sx * cy, cx * cy};
+        for (int r = 0; r < 3; ++r)
+            for (int k = 0; k < 3; ++k) l.rot[size_t(r * 3 + k)] = m[r * 3 + k] * sc[r];
+        pose_.setLocal(meter, l);
+        if (SDL_getenv("GD09_METERLOG"))
+            SDL_Log("RB track %s: set_pitch %.1f streak.grp y %.3f, streak_meter euler x %.1f (was %.1f) y %.1f z %.1f scale %.3f", part_.c_str(), double(pitch),
+                    double(-self->streakMeterOffset / t), double(ex / kDeg), double(ex0 / kDeg), double(ey / kDeg), double(ez / kDeg), double(sc[0]));
+    }
 }
 
 // Card C45: the band configuration's meters. The GemTrackDir keeps
@@ -2242,7 +2294,10 @@ void RbTrackView::draw(gfx::Renderer& r, gfx::SceneCache& cache, const Song& son
         }
         if (const scene::Object* st = obj("static.grp"); st && !retracted_) pose_.setShowing(st, f >= 0.1f);
     }
-    if (hasBand_ && configured_) applyBandRig(), placeBandMeters();
+    if (hasBand_ && configured_) {
+        applyBandRig();
+        if (streakPitchLegacy()) placeBandMeters();  // C14: set_pitch's rule (configure) covers the band too
+    }
     camera_.world = bandCamera(gfx::toMat4(pose_.world(cam_)));
     camera_.yFov = cam_->yFov, camera_.nearPlane = cam_->nearPlane, camera_.farPlane = cam_->farPlane;
     if (configured_) camera_.yFov = camFov_, camera_.farPlane = camFar_;
