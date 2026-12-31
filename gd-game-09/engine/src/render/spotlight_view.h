@@ -175,6 +175,7 @@ private:
     int slotOf(const void* key);
     struct RbBeam {
         Vec3 pos, dir;
+        Vec3 ex{1, 0, 0};  // gd09 C19: the light's local x (the beam mesh's first face centre)
         float length = 0, rTop = 0, rBottom = 0;
         float color[3] = {0, 0, 0};  // gFogColor: colour x intensity x 8 x brighten
         TextureId xsection;

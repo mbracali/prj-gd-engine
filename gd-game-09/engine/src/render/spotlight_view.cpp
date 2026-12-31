@@ -465,7 +465,9 @@ ProgramDesc rbBeamDesc() {
 // saturation |S| / (|S| + half_distance), a blend toward the cross-section
 // by c86.x and the density term. Port-only slot c0: y picks the mesh
 // walls that shade (0 the far walls, 1 the near walls, 2 both: the pass's
-// cull state is spec [Q]); x 1 when the clip depth is 0..1.
+// cull state is spec [Q]); x 1 when the clip depth is 0..1; z the mesh's
+// side count (0: the C18 round open mesh). Port-only c1..c3 (C19): the
+// light position and length, its local x / z axes and the radii.
 const char* kConeBeamFragment = R"GLSL(
 layout(std140) uniform GdRbBeam {
     mat4 uViewProj;
@@ -491,10 +493,30 @@ void main() {
     vec3 toFrag = vWorld - cam;
     float fragDist = length(toFrag);
     vec3 v = toFrag / max(fragDist, 1e-6);
-    // Which walls shade: the cone's outward normal at the fragment against the view ray.
+    // Which faces shade: the face's outward normal at the fragment against the view ray.
     {
-        vec3 p = vWorld - apex;
-        vec3 outN = k2 * p - dot(d, p) * d;
+        vec3 outN;
+        float N = cP[0].z;
+        if (N < 2.5) {
+            // C18 legacy mesh (32 round sides, open): the analytic cone normal.
+            vec3 p = vWorld - apex;
+            outN = k2 * p - dot(d, p) * d;
+        } else {
+            // gd09 C19 (r12 2): N flat sides whose faces sit at rT .. rB from the axis,
+            // face k centred at 360k/N degrees from the light's local x, plus the
+            // two cap fans (outward -d at the light, +d at the far end).
+            vec3 p = vWorld - cP[1].xyz;
+            float L = cP[1].w, rT = cP[2].w, rB = cP[3].w;
+            float h = dot(p, d);
+            float px = dot(p, cP[2].xyz), pz = dot(p, cP[3].xyz);
+            float step = 6.28318530718 / N;
+            float k = floor(atan(pz, px) / step + 0.5);
+            vec3 c = cos(k * step) * cP[2].xyz + sin(k * step) * cP[3].xyz;
+            float slope = L > 0.0 ? (rB - rT) / L : 0.0;
+            float wallRes = abs(dot(p, c) - slope * h - rT);
+            float capRes = min(abs(h), abs(h - L));
+            outN = wallRes <= capRes ? c - slope * d : (abs(h) < abs(h - L) ? -d : d);
+        }
         bool far = dot(outN, v) > 0.0;
         int mode = int(cP[0].y + 0.5);
         if ((mode == 0 && !far) || (mode == 1 && far)) discard;
@@ -1108,9 +1130,9 @@ void SpotlightView::drawRbBeams(const Camera& camera, int viewW, int viewH, Text
 }
 
 // gd09 C18 (docs/spec/gd09_r10_cuts_beams_bloom.md 2.3 / 2.4): each beam
-// is the spotlight's own beam mesh (a cone wall from top_radius at the
-// light to bottom_radius at `length`, no caps [I: the sections x segments
-// mesh, here 32 segments, one section: the walls are straight]), shaded by
+// is the spotlight's own beam mesh (C19, r12 2: 10 flat sides at
+// top_radius at the light to bottom_radius at `length`, both caps; C18's
+// 32 round open sides under GD09_BEAMMESH32_LEGACY=1), shaded by
 // the cone variant with the apex-based constants. Which walls shade is the
 // pass's cull state [Q]: GD09_BEAMCULL=near|both (default: the far walls,
 // the full chord from outside the cone).
@@ -1125,9 +1147,14 @@ void SpotlightView::drawConeBeams(const Camera& camera, int viewW, int viewH, Te
         const std::string v = e ? e : "";
         return v == "near" ? 1.0f : v == "both" ? 2.0f : 0.0f;
     }();
-    constexpr int kSeg = 32;
+    // gd09 C19 (docs/spec/gd09_r12_beam_mesh_sky.md 2): 10 flat sides, the
+    // ring at r / cos(180/N deg) so the faces sit at r, with both cap fans.
+    // GD09_BEAMMESH32_LEGACY=1: C18's 32 round sides, no caps.
+    static const bool mesh32 = SDL_getenv("GD09_BEAMMESH32_LEGACY") != nullptr;
+    const int kSeg = mesh32 ? 32 : 10;
+    const int perBeam = mesh32 ? kSeg * 6 : kSeg * 12;  // walls (+ two cap fans)
     std::vector<float> v;
-    v.reserve(rbList_.size() * kSeg * 18);
+    v.reserve(rbList_.size() * perBeam * 3);
     struct Consts {
         Vec3 apex;
         float lfull, cos2, c86, c87[4], c88[4];
@@ -1172,16 +1199,31 @@ void SpotlightView::drawConeBeams(const Camera& camera, int viewW, int viewH, Te
         k.c87[0] = N1.x * i1, k.c87[1] = N1.y * i1, k.c87[2] = N1.z * i1, k.c87[3] = dot(cam, N1) * i1;
         k.c88[0] = N2.x * i2, k.c88[1] = N2.y * i2, k.c88[2] = N2.z * i2, k.c88[3] = dot(cam, N2) * i2;
         consts.push_back(k);
-        // The mesh: two rings, kSeg quads between them.
-        Vec3 e1 = cross(b.dir, std::fabs(b.dir.z) < 0.9f ? Vec3{0, 0, 1} : Vec3{1, 0, 0});
-        e1 = normalize(e1);
-        const Vec3 e2 = cross(b.dir, e1);
-        for (int i = 0; i < kSeg; ++i) {
-            const float a0 = 2 * kPi * float(i) / kSeg, a1 = 2 * kPi * float(i + 1) / kSeg;
-            const Vec3 r0 = e1 * std::cos(a0) + e2 * std::sin(a0), r1 = e1 * std::cos(a1) + e2 * std::sin(a1);
-            const Vec3 t0 = b.pos + r0 * rT, t1 = b.pos + r1 * rT, b0 = B + r0 * rB, b1 = B + r1 * rB;
-            const Vec3 q[6] = {t0, b0, b1, t0, b1, t1};
-            for (const Vec3& p : q) v.insert(v.end(), {p.x, p.y, p.z});
+        if (mesh32) {
+            // C18: two rings, kSeg quads between them.
+            Vec3 e1 = cross(b.dir, std::fabs(b.dir.z) < 0.9f ? Vec3{0, 0, 1} : Vec3{1, 0, 0});
+            e1 = normalize(e1);
+            const Vec3 e2 = cross(b.dir, e1);
+            for (int i = 0; i < kSeg; ++i) {
+                const float a0 = 2 * kPi * float(i) / kSeg, a1 = 2 * kPi * float(i + 1) / kSeg;
+                const Vec3 r0 = e1 * std::cos(a0) + e2 * std::sin(a0), r1 = e1 * std::cos(a1) + e2 * std::sin(a1);
+                const Vec3 t0 = b.pos + r0 * rT, t1 = b.pos + r1 * rT, b0 = B + r0 * rB, b1 = B + r1 * rB;
+                const Vec3 q[6] = {t0, b0, b1, t0, b1, t1};
+                for (const Vec3& p : q) v.insert(v.end(), {p.x, p.y, p.z});
+            }
+        } else {
+            // Ring vertices at 180/N + 360k/N degrees from the light's local x
+            // (face k centred at 360k/N), local z = dir x ... kept right-handed
+            // with the shader's c3 axis.
+            const Vec3 e1 = b.ex, e2 = cross(e1, b.dir);
+            const float half = kPi / kSeg, ring = 1.0f / std::cos(half);
+            for (int i = 0; i < kSeg; ++i) {
+                const float a0 = half + 2 * kPi * float(i) / kSeg, a1 = a0 + 2 * kPi / kSeg;
+                const Vec3 r0 = (e1 * std::cos(a0) + e2 * std::sin(a0)) * ring, r1 = (e1 * std::cos(a1) + e2 * std::sin(a1)) * ring;
+                const Vec3 t0 = b.pos + r0 * rT, t1 = b.pos + r1 * rT, b0 = B + r0 * rB, b1 = B + r1 * rB;
+                const Vec3 q[12] = {t0, b0, b1, t0, b1, t1, b.pos, t1, t0, B, b0, b1};
+                for (const Vec3& p : q) v.insert(v.end(), {p.x, p.y, p.z});
+            }
         }
     }
     const size_t bytes = v.size() * sizeof(float);
@@ -1204,7 +1246,13 @@ void SpotlightView::drawConeBeams(const Camera& camera, int viewW, int viewH, Te
         const Consts& k = consts[i];
         RbBeamBlock blk{};
         std::copy(vp.m, vp.m + 16, blk.viewProj);
-        set(blk.c[0], zeroToOne ? 1.0f : 0.0f, wallMode, 0, 0);  // port-only
+        set(blk.c[0], zeroToOne ? 1.0f : 0.0f, wallMode, mesh32 ? 0.0f : float(kSeg), 0);  // port-only
+        if (!mesh32) {
+            const Vec3 e2 = cross(b.ex, b.dir);
+            set(blk.c[1], b.pos.x, b.pos.y, b.pos.z, b.length);
+            set(blk.c[2], b.ex.x, b.ex.y, b.ex.z, b.rTop);
+            set(blk.c[3], e2.x, e2.y, e2.z, b.rBottom);
+        }
         set(blk.c[9], 0.125f, 0.125f, 0.125f, 0.125f);
         set(blk.c[10], cam.x, cam.y, cam.z, 1);
         set(blk.c[25], k.apex.x, k.apex.y, k.apex.z, k.lfull > 0 ? 1 / k.lfull : 0.0f);
@@ -1234,7 +1282,7 @@ void SpotlightView::drawConeBeams(const Camera& camera, int viewW, int viewH, Te
         c.state.src = BlendFactor::One, c.state.dst = BlendFactor::One;
         c.layout = &layout;
         c.vertices = rbVb_;
-        c.first = int(i * kSeg * 6), c.count = kSeg * 6;
+        c.first = int(i * perBeam), c.count = perBeam;
         c.textures[0] = worldDepth;
         c.samplers[0] = {Filter::Nearest, Wrap::Clamp, 0};
         c.textures[1] = density;
@@ -1503,6 +1551,10 @@ void SpotlightView::draw(MaterialRenderer& mr, const Camera& camera, int viewW, 
             // beam along the light's y row (the transform's +0x10, c26).
             RbBeam rb;
             rb.pos = pos, rb.dir = normalize(fwd), rb.length = s->beam.length;
+            {
+                const Vec3 ex = right - rb.dir * dot(right, rb.dir);
+                if (dot(ex, ex) > 1e-8f) rb.ex = normalize(ex);
+            }
             rb.rTop = s->beam.topRadius * s->beam.expand, rb.rBottom = s->beam.bottomRadius * s->beam.expand;
             if (!s->beam.isCone) rb.rTop *= 1 - s->beam.topSideBorder * 0.7f, rb.rBottom *= 1 - s->beam.bottomSideBorder * 0.7f;
             for (int k = 0; k < 3; ++k) rb.color[k] = lit[k] * 8.0f * s->beam.brighten;
