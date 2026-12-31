@@ -80,6 +80,10 @@ void main() {
     vec2 d = 0.5 * uSource.xy;
     vec3 sum = texture(sSrc, vUv + vec2(-d.x, -d.y)).rgb + texture(sSrc, vUv + vec2(d.x, -d.y)).rgb +
                texture(sSrc, vUv + vec2(-d.x, d.y)).rgb + texture(sSrc, vUv + vec2(d.x, d.y)).rgb;
+    // gd09 C20: z -1, a float world buffer clamped as GH2's 10-bit one (each tap at 1).
+    if (uSource.z < -0.5)
+        sum = min(texture(sSrc, vUv + vec2(-d.x, -d.y)).rgb, vec3(1.0)) + min(texture(sSrc, vUv + vec2(d.x, -d.y)).rgb, vec3(1.0)) +
+              min(texture(sSrc, vUv + vec2(-d.x, d.y)).rgb, vec3(1.0)) + min(texture(sSrc, vUv + vec2(d.x, d.y)).rgb, vec3(1.0));
     // (sum / 4) unpacked: x 4 for the world's buffer, x 1 for a panel's (C39).
     fragColor = vec4(sum * ((uSource.w > 0.0 ? uSource.w : 4.0) * 0.25), 0.0);
 }
@@ -120,8 +124,10 @@ void main() {
             float a = 0.0;
             for (int j = 0; j < 4; ++j) {
                 vec2 o = vec2((j & 1) == 0 ? -0.5 : 0.5, (j & 2) == 0 ? -0.5 : 0.5) * t;
-                vec3 c = texture(sSrc, corner + o).rgb * unpack;
-                float m = uThresholds.w < -150.0 ? clamp(dot(uThresholds.rgb, c), 0.0, 1.0) : 1.0;
+                vec4 t4 = texture(sSrc, corner + o);
+                vec3 c = t4.rgb * unpack;
+                // gd09 C20 (r13 1.3): -300, the mask the scene's draws stored in alpha.
+                float m = uThresholds.w < -250.0 ? t4.a : uThresholds.w < -150.0 ? clamp(dot(uThresholds.rgb, c), 0.0, 1.0) : 1.0;
                 rgb += min(c, vec3(1.0));
                 a += m;
             }
@@ -502,6 +508,18 @@ bool PostFx::ensureTargets(int w, int h) {
         hdr_ = device_.createTarget(TargetDesc{w, h, true, TargetFormat::RGBA16F}, error);
         if (!hdr_) SDL_Log("post: no RGBA16F world buffer for HDR (%s); using GH2's", error.c_str());
     }
+    // gd09 C20 (r13 1.3): the stored bloom mask needs an alpha of 8 bits or
+    // more: RGBA16F, its colours clamped at 1 where they are read (the
+    // composite, the DOF collapse, the bloom's level 0), as GH2's 10-bit
+    // buffer clamps them. GD09_BLOOMMASK_LEGACY=1: GH2's buffer, the mask
+    // from the colour.
+    static const bool maskLegacy = SDL_getenv("GD09_BLOOMMASK_LEGACY") != nullptr;
+    storedMask_ = false;
+    if (!hdr_ && !maskLegacy) {
+        hdr_ = device_.createTarget(TargetDesc{w, h, true, TargetFormat::RGBA16F}, error);
+        if (!hdr_) SDL_Log("post: no RGBA16F world buffer for the bloom mask (%s); the mask from the colour", error.c_str());
+    }
+    if (hdr_ && !maskLegacy) storedMask_ = true;
     // GH2's buffer is 2:10:10:10 [C] (colours / 4 by the HDR key); RGBA8
     // keeps the same scale where 10-bit targets fail.
     if (!hdr_) hdr_ = device_.createTarget(TargetDesc{w, h, true, TargetFormat::RGB10A2}, error);
@@ -709,9 +727,12 @@ bool PostFx::begin(const float clear[4]) {
         return false;
     }
     device_.setTarget(hdr_);
-    const float c[4] = {clear[0] * 0.25f, clear[1] * 0.25f, clear[2] * 0.25f, clear[3]};  // the clear colour / 4 [C] (0x823055E8)
+    // gd09 C20 (r13 1.3): the stored bloom mask starts at 0 each frame.
+    const float c[4] = {clear[0] * 0.25f, clear[1] * 0.25f, clear[2] * 0.25f, storedMask_ ? 0.0f : clear[3]};  // the clear colour / 4 [C] (0x823055E8)
     device_.clear(c, true);
     capturing_ = true;
+    maskFrame_ = false;
+    updateBloomMask();
     return true;
 }
 
@@ -745,9 +766,20 @@ void PostFx::endUi() {
     device_.setViewport(uiPrevVp_[0], uiPrevVp_[1], uiPrevVp_[2], uiPrevVp_[3]);
 }
 
+void PostFx::updateBloomMask() {
+    MaterialRenderer& mr = renderer_.materials();
+    const bool on = capturing_ && !ui_ && storedMask_ && state_.bloomPyramid;
+    mr.bloomMaskTarget = on ? hdr_ : TargetId{};
+    mr.bloomMaskInvT = on ? 1.0f / std::max(state_.bloomThreshold, 1.0f) : 0.0f;
+    if (on) maskFrame_ = true;
+}
+
 void PostFx::end() {
     if (!capturing_) return;
     capturing_ = false;
+    updateBloomMask();  // off: nothing after the world writes the mask
+    const bool maskFrame = maskFrame_ && !ui_;
+    maskFrame_ = false;
     if (!ui_) ++worldDraws_;
     // Remove All Effects: none of GH2's own either (its default PostProc
     // draws the world as it is). Bokeh: None skips GH2's depth of field;
@@ -832,6 +864,8 @@ void PostFx::end() {
             const float T = pm == "lum" ? 1.0f : std::max(thr, 1.0f);
             b.thresholds[0] = 0.3f / T, b.thresholds[1] = 0.59f / T, b.thresholds[2] = 0.11f / T;
             b.thresholds[3] = -200;  // the bright pass's luminance marker
+            // gd09 C20 (r13 1.3): level 0 reads the stored mask (the world buffer's alpha).
+            if (maskFrame && state_.bloomPyramid) b.thresholds[3] = -300;
             if (pm == "full") b.thresholds[0] = b.thresholds[1] = b.thresholds[2] = 1, b.thresholds[3] = -100;
         } else if (state_.bloomTint) {
             for (int i = 0; i < 3; ++i) b.thresholds[i] = state_.bloomColor[size_t(i)];
@@ -886,6 +920,7 @@ void PostFx::end() {
         // across then down.
         PostBlock s = b;
         s.source[0] = 1.0f / float(w_), s.source[1] = 1.0f / float(h_);
+        s.source[2] = storedMask_ && !worldF16_ ? -1.0f : 0.0f;  // gd09 C20: the float buffer clamped at 1
         quad(dofA_, program(Pass::Collapse, 0), &hdrTex, &linear, 1, &s, sizeof s);
         for (int pass = 0; pass < 2; ++pass) {
             for (int i = 0; i < 7; ++i) {

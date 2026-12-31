@@ -118,6 +118,15 @@ void CrowdView::cardQuad(const Card& k, float h, float xz[4][2], float uv[4][2])
 
 void CrowdView::draw(gfx::MaterialRenderer& mr, const scene::WorldCrowd& c, const scene::Environ* env, const gfx::Camera& camera, bool hdr,
                      const std::function<void(const scene::Environ*)>& selectEnv) {
+    // gd09 C20 (r13 1.3): the crowd's draws (Budokan's 250 impostor draws,
+    // crowd_mesh.env) leave the stored bloom mask alone (alpha write off).
+    // GD09_BLOOMMASK_LEGACY=1 has no stored mask at all.
+    struct MaskOff {
+        gfx::MaterialRenderer& m;
+        bool was;
+        ~MaskOff() { m.noBloomMask = was; }
+    } maskOff{mr, mr.noBloomMask};
+    mr.noBloomMask = true;
     Crowd& crowd = world_.crowd();
     const Crowd::State* s = nullptr;
     for (const Crowd::State& st : crowd.crowds())

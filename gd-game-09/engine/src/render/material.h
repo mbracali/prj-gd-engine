@@ -156,6 +156,15 @@ public:
     // Every draw writes its alpha (a texture drawn at run time whose alpha
     // its user blends with: RB's song list).
     bool forceAlphaWrite = false;
+    // gd09 C20 (r13 1.3): the stored bloom mask. While draws go to this
+    // target (the world's scene buffer, set by PostFx::begin) the alpha
+    // channel holds the bloom mask: an opaque draw that writes alpha (its
+    // Mat's alpha_write, or any opaque lit material) stores sat(luminance x
+    // bloomMaskInvT); a blended one that writes alpha combines its alpha by
+    // MAX; the rest leave it. bloomMaskInvT 0: off (GD09_BLOOMMASK_LEGACY=1).
+    TargetId bloomMaskTarget{};
+    float bloomMaskInvT = 0;
+    bool noBloomMask = false;  // the draws leave the mask alone (the crowd)
     // The last setFrame's camera and viewport, to change only the lights
     // (a Group's environ while its objects draw).
     void setLightEnv(const LightEnv& env) { setFrame(lastCamera_, env, lastW_, lastH_, sceneDepth_); }

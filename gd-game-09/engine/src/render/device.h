@@ -87,6 +87,10 @@ struct PipelineState {
     CompareFunc depthFunc = CompareFunc::LessEqual;
     Cull cull = Cull::None;
     bool colorWrite = true, alphaWrite = false;
+    // gd09 C20 (r13 1.3): the alpha channel combined by MAX (src ONE, dst
+    // ONE) instead of the colour's equation: a blended draw that writes the
+    // stored bloom mask (the sun-ray particles).
+    bool alphaMax = false;
 };
 
 enum class AttribType : uint8_t { Float, UNorm8 };

@@ -520,6 +520,10 @@ void main() {
                                dot(uColorAdjust[2].xyz, ca) + uColorAdjust[2].w), uColorAdjust[3].xyz, vec3(1.0));
     }
 #endif
+    // gd09 C20 (r13 1.3): an opaque draw that writes the stored bloom mask
+    // puts sat(rgb . (0.3, 0.59, 0.11) / T) of its final, unclamped colour in
+    // alpha (uAlphaTest.w = 1 / T; 0: the alpha as before).
+    if (uAlphaTest.w > 0.0) color.a = clamp(dot(color.rgb, vec3(0.3, 0.59, 0.11)) * uAlphaTest.w, 0.0, 1.0);
 #if GD_HDR
     color.rgb *= 0.25;
 #endif

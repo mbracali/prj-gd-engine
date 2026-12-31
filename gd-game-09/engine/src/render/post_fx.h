@@ -174,8 +174,8 @@ public:
     // The selected PostProc (RndPostProc::Select, 0x821EA0F8: a shot's
     // `postprocess` flag), and `rnd reset_postproc` (0x821E5088: back to
     // the default PostProc, no bloom / luminance map / colour change).
-    void select(const PostProcState& s) { state_ = s; }
-    void reset() { state_ = PostProcState{}; }
+    void select(const PostProcState& s) { state_ = s, updateBloomMask(); }
+    void reset() { state_ = PostProcState{}, updateBloomMask(); }
     const PostProcState& selected() const { return state_; }
     // The frame's depth of field (cleared with clearDof: GH2's DOF off).
     void setDof(const DofState& d) { dof_ = d; }
@@ -266,6 +266,9 @@ private:
     void destroyTargets();
     void quad(TargetId target, ProgramId p, const TextureId* tex, const SamplerState* samp, int slots, const void* block, size_t size);
     void updateFlicker(float dt);
+    // gd09 C20 (r13 1.3): points the material renderer's stored bloom mask
+    // at the world buffer while the world is captured with a rev 30 bloom.
+    void updateBloomMask();
     void present(int x, int y, int pw, int ph);  // the held picture (ldr_) into the picture rect
 
     Renderer& renderer_;
@@ -297,6 +300,11 @@ private:
     uint32_t lastKey_ = 0;
     bool lastDof_ = false;
     bool hdr10_ = true;
+    // gd09 C20 (r13 1.3): the world buffer keeps the bloom mask in its alpha
+    // (RGBA16F, colours / 4 and clamped like GH2's 10-bit buffer where read;
+    // GD09_BLOOMMASK_LEGACY=1: RGB10A2 and the mask from the colour).
+    bool storedMask_ = false;
+    bool maskFrame_ = false;  // this frame's world wrote the stored mask
     BufferId triangle_;
     TextureId noise_;
     uint32_t seed_ = 0x2545f491u;

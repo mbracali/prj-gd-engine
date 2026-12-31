@@ -760,7 +760,7 @@ core::Pipeline CoreDevice::pipeline(const DrawCall& c, const CTarget& t) {
     // The key: shader, state, layout, primitive, target.
     std::string key = std::to_string(prog->shader.id) + ":";
     const uint8_t st[] = {uint8_t(s.blend), uint8_t(s.src), uint8_t(s.dst), uint8_t(s.op), uint8_t(s.depthTest), uint8_t(s.depthWrite),
-                          uint8_t(s.depthFunc), uint8_t(s.cull), uint8_t(s.colorWrite), uint8_t(s.alphaWrite), uint8_t(c.primitive),
+                          uint8_t(s.depthFunc), uint8_t(s.cull), uint8_t(s.colorWrite), uint8_t(s.alphaWrite), uint8_t(s.alphaMax), uint8_t(c.primitive),
                           uint8_t(t.format), uint8_t(t.depth ? 1 : 0)};
     key.append(reinterpret_cast<const char*>(st), sizeof st);
     key.append(reinterpret_cast<const char*>(&c.layout->stride), sizeof c.layout->stride);
@@ -812,6 +812,7 @@ core::Pipeline CoreDevice::pipeline(const DrawCall& c, const CTarget& t) {
     // Local's glBlendFuncSeparate(src, dst, ONE, ONE_MINUS_SRC_ALPHA), one equation.
     b.srcAlpha = core::BlendFactor::One, b.dstAlpha = core::BlendFactor::OneMinusSrcAlpha;
     b.alphaOp = b.colorOp;
+    if (s.alphaMax) b.srcAlpha = core::BlendFactor::One, b.dstAlpha = core::BlendFactor::One, b.alphaOp = core::BlendOp::Max;
     b.writeMask = uint8_t((s.colorWrite ? core::kWriteRGB : 0) | (s.alphaWrite ? core::kWriteA : 0));
     d.colorFormats[0] = t.format;
     d.colorCount = 1;

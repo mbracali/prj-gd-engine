@@ -148,6 +148,14 @@ void MaterialRenderer::draw(const GpuMesh& mesh, const Mat4* bones, const Materi
     if (!c.program) return;
     c.state = materialPipeline(m, &env_);
     if (forceAlphaWrite) c.state.alphaWrite = true;
+    // gd09 C20 (r13 1.3): the stored bloom mask (see material.h).
+    float maskInvT = 0;
+    if (bloomMaskInvT > 0 && !forceAlphaWrite && bloomMaskTarget && device_.currentTarget().id == bloomMaskTarget.id) {
+        const bool writer = !noBloomMask && (m.alphaWrite || (!c.state.blend && m.useEnviron));
+        c.state.alphaWrite = writer;
+        if (writer && !c.state.blend) maskInvT = bloomMaskInvT;
+        else if (writer) c.state.alphaMax = true;
+    }
     c.layout = &meshLayout(mesh.skinned, mesh.tangents);
     c.vertices = mesh.vertices;
     c.vertexOffset = mesh.vertexOffset;
@@ -214,7 +222,8 @@ void MaterialRenderer::draw(const GpuMesh& mesh, const Mat4* bones, const Materi
     // 0x823BDA38, RB_COLORCONTROL bit 3); the device set it up once as
     // ALPHAREF 0 / GREATER (0x82303768: 0x823BDE98 0, 0x823BDF00 4) [C]: a
     // pixel is kept when its alpha is above 0 (the shader discards alpha <= y).
-    put4(mb.alphaTest, m.alphaCut ? 1.0f : 0.0f, 0.0f, m.rimAlways ? 1.0f : 0.0f, 0);
+    // w (gd09 C20): > 0, write the bloom mask sat(luminance x w) in alpha.
+    put4(mb.alphaTest, m.alphaCut ? 1.0f : 0.0f, 0.0f, m.rimAlways ? 1.0f : 0.0f, maskInvT);
     // gd09 C9: the rim on the band's draws only (r6 1.4 is the characters'
     // material; most venue Mats carry a default 0.35 / 4 rim [C data] whose
     // use there is not known [Q]).
