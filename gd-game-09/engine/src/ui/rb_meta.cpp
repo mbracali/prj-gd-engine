@@ -6683,6 +6683,12 @@ private:
     void change(PlayerSlotObj& sl, const std::string& from, const std::string& to) {
         if (from != to) ui.callScript(&sl, "on_state_changed", {Value::symbol(from), Value::symbol(to)});
         for (auto& o : ui.playerSlots()) apply(*o);
+        // C4: The Beatles' screen has its own (update) (matchmaking.dta:
+        // matchmaking_panel update_start_banner / update_no_fail_banner):
+        // run as a slot changes, so PRESS START TO CONTINUE and NO-FAIL MODE
+        // fade in once a player is ready, as the reference's 15_join_nofail
+        // [C data: the handler; I: when it runs]. GD09_MMUPDATE_LEGACY=1: not run.
+        if (handler("update") && !SDL_getenv("GD09_MMUPDATE_LEGACY")) ui.callScript(this, "update");
         if (to == "choose_char") setFocusList(sl);
         ui.updateHelpbar();
     }
@@ -6707,7 +6713,12 @@ private:
         show(sl, "ui_bottom_choose_char", st == "choose_char");
         show(sl, "ui_user_name_list", !joined);
         show(sl, "ui_user_name_joined", joined);
-        show(sl, "ui_single_inst", !joined);
+        // C4: a joined Beatles slot keeps its instrument icon (lit, the
+        // slot highlighted: the reference's 15_join_nofail); RB2's slot shows
+        // the rocker instead [I: the Beatles has no characters to choose].
+        // GD09_JOINEDICON_LEGACY=1: hidden once joined.
+        static const bool joinedIconLegacy = SDL_getenv("GD09_JOINEDICON_LEGACY") != nullptr;
+        show(sl, "ui_single_inst", !joined || (!joinedIconLegacy && noChars()));
         show(sl, "ui_multi_inst", false);
         show(sl, "ui_remote_only", false);
         // finding.grp's spinner (a RndDir: the group's showing does not reach it here).
@@ -6745,6 +6756,26 @@ private:
             tag = n.empty() ? "Player " + std::to_string(p + 1) : n;
         }
         ui.callScript(&sl, "update_names", {Value::string(tag), Value::string(charName), Value::integer(joined ? p + 1 : 0)});
+        // C4: a joinable Beatles slot lists the profile that can join under
+        // JOIN (user_name_list.grp's user_name.lst, a gamertag list: name.lbl
+        // and pad.lbl, the pad's quadrant ring "1".."4") [C data: the list
+        // type, resource/list_gamertag.milo]: the reference's "Player 1" with
+        // its ring (14_join_band) [I: the rows]. GD09_JOINLIST_LEGACY=1: no rows.
+        static const bool joinListLegacy = SDL_getenv("GD09_JOINLIST_LEGACY") != nullptr;
+        if (!joinListLegacy && noChars() && !sl.scope().empty() && sl.panel().view)
+            if (ComponentObj* c = sl.panel().scopedComponent(sl.scope(), "user_name.lst")) {
+                std::vector<gfx::UiView::ListRow> rows;
+                if (st == "join")
+                    for (int q = 0; q < 4; ++q)
+                        if (freeSlotFor(q) == &sl) {
+                            gfx::UiView::ListRow row;
+                            row.texts["name.lbl"] = row.texts["name"] = tag;
+                            row.texts["pad.lbl"] = row.texts["pad"] = std::to_string(q + 1);
+                            rows.push_back(std::move(row));
+                            break;
+                        }
+                sl.panel().view->setList(c->key, std::move(rows), 0);
+            }
         const std::string k = kind(sl);
         ui.callScript(&sl, "update_instrument_icons", {Value::string(k == "drum" ? "D" : k == "vocals" ? "V" : "G"), Value::integer(st == "join" || joined ? 1 : 0)});
         // C33b (GAP-041): a joinable slot shows the joining pad's button icon

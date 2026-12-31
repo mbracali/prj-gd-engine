@@ -39,6 +39,8 @@
 #include <string>
 #include <vector>
 
+#include "data/dta.h"
+#include "data/game_data.h"
 #include "game/camera_director.h"
 #include "render/ui_view.h"
 #include "scene/milo.h"
@@ -50,6 +52,8 @@
 #include "ui/ui_objects.h"
 
 namespace ui {
+
+std::string rbSongVenue(UiManager& ui, const std::string& id);  // rb2_song_select.cpp (C4)
 
 namespace {
 
@@ -451,11 +455,98 @@ private:
     }
 };
 
+// C4: The Beatles' loading panel (ui/loading/loading.dta: LoadingPanel
+// loading_panel, (file [loading_screen_file]) with (loading_screen_file
+// {$this choose_loading_screen})) [C data]. config/gen/loading_screens.dta
+// names the milos (loading_screens (loading_screen_tips
+// "loading_tips_keep.milo") ...) and two contexts: tip_loading_screen_context
+// (the tips; some only for a venue: (venue dreamscape)) and
+// audio_loading_screen_context (the chapter cards, with (new_ar_console))
+// [C data]. Each entry weighs (weight 100) (STD_WEIGHT). The pick: quickplay
+// and the other modes the tips, story the audio cards; the entries whose
+// (venue) is the song's or that name none; one at random by weight [I: the
+// rule; the reference's quickplay loading is a tip screen, 19a_loading_tip].
+// Before this, choose_loading_screen was unhandled: no file, a black screen.
+// GD09_LOADINGSCREEN_LEGACY=1: unhandled. GD09_LOADINGSCREEN=<name> forces one
+// (loading_screen_tips ...) for the comparisons.
+
+class BeatlesLoadingPanel : public PanelObj {
+public:
+    using PanelObj::PanelObj;
+    static bool legacy() {
+        static const bool l = SDL_getenv("GD09_LOADINGSCREEN_LEGACY") != nullptr;
+        return l;
+    }
+    bool handleNative(Interp& in, const std::string& msg, std::vector<Value>& args, Value& r) override {
+        if (!legacy()) {
+            if (msg == "choose_loading_screen") return r = Value::string(choose(in)), true;
+            if (msg == "set_volume_offset_symbol" || msg == "initialize") return r = Value::integer(0), true;
+            if (msg == "exists") {
+                const std::string n = args.empty() ? std::string() : args[0].str();
+                return r = Value::integer(view && !n.empty() && view->find(n) ? 1 : 0), true;
+            }
+        }
+        return PanelObj::handleNative(in, msg, args, r);
+    }
+
+private:
+    std::string choose(Interp& in) {
+        if (!chosen_.empty()) return chosen_;
+        DataNode root;
+        try {
+            root = parseDtb(ui.data().read("config/gen/loading_screens.dtb"));
+            resolveConditionals(root, {"HX_XBOX", "_SHIP"});
+        } catch (const std::exception& e) {
+            SDL_Log("ui: loading_screens.dtb: %s", e.what());
+            return {};
+        }
+        const DataNode* files = root.find("loading_screens");
+        if (!files) return {};
+        auto fileOf = [&](const std::string& key) -> std::string {
+            const DataNode* f = files->find(key);
+            return f && f->children.size() > 1 ? f->textAt(1) : std::string();
+        };
+        if (const char* force = SDL_getenv("GD09_LOADINGSCREEN"); force && *force) return chosen_ = fileOf(force);
+        const bool story = in.send("gamemode", "in_mode", {Value::symbol("story")}, false).truthy();
+        const DataNode* ctx = root.find(story ? "audio_loading_screen_context" : "tip_loading_screen_context");
+        if (!ctx) return {};
+        const std::string venue = rbSongVenue(ui, ui.session().song);
+        std::vector<std::pair<std::string, int>> pool;
+        int total = 0;
+        for (size_t i = 1; i < ctx->children.size(); ++i) {
+            const DataNode& e = ctx->children[i];
+            if (!e.isList() || e.children.empty() || !e.children[0].isText()) continue;
+            int weight = 100;  // STD_WEIGHT ((weight 100))
+            if (const DataNode* w = e.find("weight"); w && w->children.size() > 1) weight = w->intAt(1);
+            if (const DataNode* v = e.find("venue"); v && v->children.size() > 1 && v->textAt(1) != venue) continue;
+            if (const DataNode* c = e.find("new_ar_console"); c && c->children.size() > 1 && c->textAt(1) == "TRUE") continue;  // [I] the older console
+            if (weight <= 0) continue;
+            pool.emplace_back(e.children[0].s, weight);
+            total += weight;
+        }
+        if (pool.empty()) return {};
+        int pick = int(SDL_rand(total));
+        std::string key = pool.back().first;
+        for (const auto& [k, w] : pool) {
+            if (pick < w) {
+                key = k;
+                break;
+            }
+            pick -= w;
+        }
+        chosen_ = fileOf(key);
+        if (SDL_getenv("GD09_UILOG")) SDL_Log("ui: loading_panel chose %s (%s, venue %s, %zu candidates)", chosen_.c_str(), key.c_str(), venue.c_str(), pool.size());
+        return chosen_;
+    }
+    std::string chosen_;
+};
+
 }  // namespace
 
 std::unique_ptr<ScriptObject> makeRb2MainPanel(UiManager& ui, const std::string& cls, const std::string& name) {
     if (cls == "UIPanel" && name == "song_select_details_panel") return std::make_unique<SongSelectDetailsPanel>(ui, name, cls);
     if (cls == "UIPanel" && name == "loading_panel") return std::make_unique<Rb2LoadingPanel>(ui, name, cls);
+    if (cls == "LoadingPanel") return std::make_unique<BeatlesLoadingPanel>(ui, name, cls);
     if (cls != "MainPanel") return nullptr;
     return std::make_unique<MainPanelObj>(ui, name, cls);
 }

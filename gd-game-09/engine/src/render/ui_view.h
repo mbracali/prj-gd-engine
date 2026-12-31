@@ -466,6 +466,7 @@ private:
     std::vector<scene::Milo*> subdirs_;
     std::map<std::string, std::string> overrides_;
     std::map<std::string, float> labelAlpha_;  // C38
+    std::map<const scene::Object*, float> propAlpha_;  // C4: a PropAnim's label alpha (applyPropAnim)
     std::map<std::string, std::array<float, 3>> labelColor_;
     std::map<std::string, float> wrapWidths_;  // set_wrap_width
     std::string focus_;

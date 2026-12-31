@@ -462,6 +462,14 @@ void RbHudView::reset(float introAtMs, const TempoMap* tempo) {
         trigger(sb, "star_battle_off.trig", 0);
         if (const scene::Object* g = sb->get("stars.grp")) pose_.setShowing(g, true);
     }
+    // C4: The Beatles' trackpanel saves crowd_meter (the band meter left of
+    // the track: the tube and each player's instrument icon) hidden; the
+    // modes show it (config/modes.dta (show_crowd_meter TRUE), FALSE in the
+    // practice / tutorial modes) and the reference's every song frame has it
+    // (20_song_*, 21_autoplay_*: the tube at x 70..100, y 245..560) [C data;
+    // I: the panel shows it as the song starts]. GD09_CROWDSHOW_LEGACY=1: hidden.
+    if (!SDL_getenv("GD09_CROWDSHOW_LEGACY"))
+        if (const scene::Object* cm = panelObj("crowd_meter")) pose_.setShowing(cm, true);
     // C30: mtv_overlay hidden until intro_end (fade.anim frame 0:
     // mtv_overlay.showing FALSE, ui.env.fade_max 0) [C data].
     if (scene::Directory* mo = subdir("mtv_overlay")) setFrame(mo->get("fade.anim"), 0);
@@ -1038,7 +1046,14 @@ void RbHudView::drive(const State& s, float nowMs) {
     }
     // TrackPanel poll (0x82803750) [C]: the scoreboard's set_score.
     const std::string score = fmtScore(s.bandScore);
-    if (score != scoreShown_) setText("scoreboard", "score.txt", score), scoreShown_ = score;
+    if (score != scoreShown_) {
+        setText("scoreboard", "score.txt", score), scoreShown_ = score;
+        // C4: The Beatles' scoreboard has a BandLabel, score.lbl, in place of
+        // RB2's score.txt [C data: scoreboard.milo]; the reference shows the
+        // band's score over the stars ("0", 20_song_hellogoodbye_3; "3, 821",
+        // 21_autoplay_hellogoodbye_2). GD09_SCORELBL_LEGACY=1: score.txt only.
+        if (!SDL_getenv("GD09_SCORELBL_LEGACY")) setText("scoreboard", "score.lbl", score);
+    }
     // scoreboard.dta set_num_stars, as the script runs it each update
     // (card C16): star 0 shows at 0; a star reached sweeps full, full.trig,
     // the next star shows and stars_offset.tnm moves the row to keep it
@@ -1375,6 +1390,21 @@ bool RbHudView::layoutLabel(const scene::Object& o, const std::string& str0, Lab
         resources_[file] = res;
     }
     const scene::Text* tmpl = res && !style.textTemplate.empty() ? res->find<scene::Text>(style.textTemplate) : nullptr;
+    // C4: The Beatles' label types are fonts (ui_fonts.dta: a resource_file
+    // only, a UILabelDir milo holding "<type>.txt"), as UiView::layoutLabel
+    // reads them [C data]: that Text, else the milo's first. Without it no
+    // HUD label of the Beatles drew (the score, the crowd meter's icons).
+    // GD09_HUDLABEL16_LEGACY=1: the RB2 template only.
+    static const bool label16Legacy = SDL_getenv("GD09_HUDLABEL16_LEGACY") != nullptr;
+    if (!tmpl && res && style.textTemplate.empty() && !label16Legacy) {
+        tmpl = res->find<scene::Text>(l.header.type + ".txt");
+        if (!tmpl)
+            for (const auto& ro : res->root().objects)
+                if (const auto* t = ro->as<scene::Text>(); t && t->decoded) {
+                    tmpl = t;
+                    break;
+                }
+    }
     const scene::Font* font = tmpl && tmpl->dir ? tmpl->dir->resolve<scene::Font>(tmpl->font) : nullptr;
     if (!font) return false;
     gfx::FontMetrics fm(*font);
@@ -1389,6 +1419,10 @@ bool RbHudView::layoutLabel(const scene::Object& o, const std::string& str0, Lab
     out.fit.rot = {fit[0], 0, 0, 0, 1, 0, 0, 0, fit[1]};
     out.font = font;
     out.rgb = {l.color[0], l.color[1], l.color[2]};
+    // C4: a rev-16 label's colour is its UIColor, by name in its directory
+    // (scoreboard.milo's score.lbl: text_white.color) [C data].
+    if (!label16Legacy && l.labelRev >= 16 && !l.colorName.empty() && o.dir)
+        if (const scene::UIColor* uc = o.dir->resolve<scene::UIColor>(l.colorName); uc && uc->decoded) out.rgb = {uc->color[0], uc->color[1], uc->color[2]};
     if (auto it = labelColors_.find(&o); it != labelColors_.end()) out.rgb = it->second;
     return true;
 }

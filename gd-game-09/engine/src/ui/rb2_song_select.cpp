@@ -75,6 +75,7 @@ struct AlbumData {
     bool art = false;
     std::string name;
     int year = 0;
+    std::string venue;  // C4: The Beatles' top-level (venue dreamscape) [C data: songs.dtb]
 };
 const AlbumData* albumOf(UiManager& ui, const std::string& id) {
     static std::map<std::string, AlbumData> all;
@@ -91,6 +92,23 @@ const AlbumData* albumOf(UiManager& ui, const std::string& id) {
                     a.art = v->children[1].isText() ? v->children[1].s == "TRUE" : v->intAt(1) != 0;
                 if (const DataNode* v = e.find("album_name"); v && v->children.size() > 1) a.name = v->textAt(1);
                 if (const DataNode* v = e.find("year_released"); v && v->children.size() > 1) a.year = v->intAt(1);
+                // C4: The Beatles' songs name no (album_art) or (year_released):
+                // each has its art beside its midi (songs/hellogoodbye/gen/
+                // hellogoodbye_keep.png_xbox) and a (date_released "1967-11-24")
+                // [C data: songs.dtb, the archive]. GD09_ALBUMART_LEGACY=1: as RB2.
+                static const bool artLegacy = SDL_getenv("GD09_ALBUMART_LEGACY") != nullptr;
+                if (!artLegacy) {
+                    if (const DataNode* v = e.find("date_released"); a.year == 0 && v && v->children.size() > 1)
+                        a.year = std::atoi(v->textAt(1).c_str());
+                    if (const DataNode* sn = e.find("song"); !a.art && sn)
+                        if (const DataNode* n = sn->find("name"); n && n->children.size() > 1) {
+                            const std::string base = n->textAt(1);
+                            const size_t sl = base.rfind('/');
+                            if (sl != std::string::npos)
+                                a.art = ui.data().exists(base.substr(0, sl) + "/gen/" + base.substr(sl + 1) + "_keep.png_xbox");
+                        }
+                }
+                if (const DataNode* v = e.find("venue"); v && v->children.size() > 1) a.venue = v->textAt(1);
                 all[e.children[0].s] = a;
             }
         } catch (const std::exception& ex) {
@@ -100,6 +118,13 @@ const AlbumData* albumOf(UiManager& ui, const std::string& id) {
     auto it = all.find(id);
     return it != all.end() ? &it->second : nullptr;
 }
+}  // namespace
+// C4: the song's (venue x) (The Beatles' songs.dtb) for the loading panel.
+std::string rbSongVenue(UiManager& ui, const std::string& id) {
+    const AlbumData* a = albumOf(ui, id);
+    return a ? a->venue : std::string();
+}
+namespace {
 // The song's album art: <song dir>/gen/<base>_keep.png_xbox [C data: 483
 // such files in the archive, songs/aceofspades/gen/aceofspades_keep.png_xbox],
 // as a path from ui/ (UiView::textureFile) [I: the path form].
@@ -326,7 +351,22 @@ public:
         const SongInfo* s = type == 4 ? songById(ui_, token) : nullptr;
         const AlbumData* album = s ? albumOf(ui_, s->id) : nullptr;
         if (msg == "year_released") return r = Value::integer(album ? album->year : 0), true;
-        if (msg == "album_art_path") return r = Value::string(s && album && album->art ? albumArtPath(*s) : "image/blank_album_art_keep.png"), true;
+        if (msg == "album_art_path") {
+            // C4: a function or header row's picture: ui/image/gen/
+            // song_select_random_keep (a "?" over the clouds: [Mystery Song]),
+            // song_select_setlist_keep (the setlist rows), song_select_header_keep
+            // [C data: the archive's textures; I: the pairing by name; the
+            // reference shows the "?" for [Mystery Song], 16_song_select].
+            // GD09_ALBUMART_LEGACY=1: the blank art.
+            static const bool artLegacy = SDL_getenv("GD09_ALBUMART_LEGACY") != nullptr;
+            std::string tex = s && album && album->art ? albumArtPath(*s) : "image/blank_album_art_keep.png";
+            if (!artLegacy && type == 5)
+                tex = token == "random_song" ? "image/song_select_random_keep.png"
+                      : (token == "make_a_setlist" || token == "play_setlist") ? "image/song_select_setlist_keep.png"
+                                                                               : tex;
+            if (!artLegacy && (type == 2 || type == 3)) tex = "image/song_select_header_keep.png";
+            return r = Value::string(tex), true;
+        }
         if (msg == "get_album_name" || msg == "album_name") return r = Value::string(album ? album->name : std::string()), true;
         return false;
     }
@@ -571,6 +611,14 @@ public:
                 highlighted_ = 0;
                 while (highlighted_ < int(rows_.size()) && rows_[size_t(highlighted_)].header) ++highlighted_;
             }
+            // C4: the details card's setlist.grp (its "SETLIST" heading and
+            // list) shows only in setlist mode (song_select.dta
+            // on_change_setlist_mode hides it otherwise) [C data]; the milo's
+            // saved pose shows it, and the reference's card has no SETLIST
+            // (16_song_select). The card is told the mode on entering [I].
+            // GD09_SETLISTGRP_LEGACY=1: not told (SETLIST stays).
+            if (!SDL_getenv("GD09_SETLISTGRP_LEGACY") && in.findObject("song_select_details_panel"))
+                in.send("song_select_details_panel", "on_change_setlist_mode", {}, false);
             return true;
         }
         if (msg == "exit" || msg == "clear_saved_highlight" || msg == "move_back") return true;

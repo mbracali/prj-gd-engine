@@ -1155,7 +1155,13 @@ bool hudPre(In& in, DirObj& d, bool own) {
         // (new_streak.trig, end_streak.trig, show_blue.trig,
         // multi-meter_anim.tnm, multiplier.txt, meter_wipe.mnm,
         // star_deploy.trig, end_overdrive.trig, reset.trig), then RndDir.
-        expectVersion(d.version, 0, cls.c_str());
+        // C4: The Beatles' rev 2 (tracksystem.milo / trackpanel.milo's
+        // streak_meter, streak_meter_vox_top / _bot) reads the same: 4, 1, 4,
+        // the nine names in the own record, then RndDir rev 10 [C data: the
+        // records end at their end marker so]. Undecoded, the multiplier
+        // medallion under the now bar never drew. GD09_STREAKDIR2_LEGACY=1: rev 0 only.
+        static const bool rev2Legacy = std::getenv("GD09_STREAKDIR2_LEGACY") != nullptr;
+        if (rev2Legacy || d.version != 2) expectVersion(d.version, 0, cls.c_str());
         for (int i = 0; i < 3; ++i) u32();
         if (own)
             for (int i = 0; i < 9; ++i) ref();

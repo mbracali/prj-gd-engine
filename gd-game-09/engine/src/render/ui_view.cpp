@@ -382,7 +382,12 @@ void UiView::drawPanelTexRenderers(MaterialRenderer& r) {
         if (!o->as<scene::UIPicture>() || o->record.size() < 12) continue;
         const Bytes& rec = o->record;
         auto u32 = [&](size_t p) { return uint32_t(rec[p]) << 24 | uint32_t(rec[p + 1]) << 16 | uint32_t(rec[p + 2]) << 8 | rec[p + 3]; };
-        if (u32(0) != 1) continue;
+        // C4: The Beatles' UIPicture is rev 2, the same two strings first
+        // (album_art.pic: "../image/blank_album_art_keep.png", "album.mesh")
+        // [C data]; read as rev 1 (its mesh showed no texture: a black square
+        // on the song list). GD09_PICTURE2_LEGACY=1: rev 1 only.
+        static const bool pic2Legacy = SDL_getenv("GD09_PICTURE2_LEGACY") != nullptr;
+        if (u32(0) != 1 && (pic2Legacy || u32(0) != 2)) continue;
         size_t p = 4;
         auto str = [&](std::string& out) {
             if (p + 4 > rec.size()) return false;
@@ -401,6 +406,11 @@ void UiView::drawPanelTexRenderers(MaterialRenderer& r) {
         if (!mat) continue;
         if (const scene::Tex* tex = textureFile(file)) pose_.matState(mat).tex = tex;
         else problem(o->name + ": no texture file " + file);
+        // C4: The Beatles' picture mesh is hidden in the milo
+        // (song_select_details.milo's album.mesh) and shows as its picture
+        // does [I: UIPicture draws its hooked mesh]; the art was never drawn.
+        // GD09_PICTURE2_LEGACY=1: the mesh's own showing.
+        if (!pic2Legacy && u32(0) == 2 && !pose_.showing(mesh) && pose_.showing(o.get())) pose_.setShowing(mesh, true);
     }
     struct Job {
         const scene::Object* rnd = nullptr;
@@ -721,7 +731,24 @@ void UiView::load(const std::string& path) {
     if (static const bool legacy = SDL_getenv("GD09_PANEL_DIRXFM_LEGACY") != nullptr; !legacy)
         if (const scene::Directory& root = milo_->root(); root.self) {
             scene::Xfm dx;
-            if (renderDirXfm(root.self->record, dx)) pose_.setDirXfm(&root, dx), panelDirXfm_ = dx, hasPanelDirXfm_ = true;
+            // C4: a panel drawn through the default UI camera (no Cam of its
+            // own) stands where its objects' local transforms put it: main.milo
+            // (root "main" z 7.52, all.grp parent "main" local 0) has its rows
+            // at y 484 / 511 / 537 / 562 / 590 / 613 in the reference
+            // (07_main_menu), ours 7 px higher with the directory's transform
+            // (477 / 504 / 530 / 554 / 582 / 606) and on them without it
+            // [C data; I: the rule, from this one screen; a panel with its own
+            // camera keeps it, the camera hanging from the directory too].
+            // GD09_CAMLESSDIRXFM_LEGACY=1: every panel keeps it.
+            const auto* own = root.self->as<scene::DirObj>();
+            const scene::Object* pc = own && own->hasPanel && !own->panel.cam.empty() ? milo_->find(own->panel.cam) : nullptr;
+            const bool camless = !(pc && pc->as<scene::Cam>());
+            static const bool camlessLegacy = SDL_getenv("GD09_CAMLESSDIRXFM_LEGACY") != nullptr;
+            if (camless && !camlessLegacy && root.cls == "PanelDir") {
+                // nothing: the default camera, the objects' locals
+            } else if (renderDirXfm(root.self->record, dx)) {
+                pose_.setDirXfm(&root, dx), panelDirXfm_ = dx, hasPanelDirXfm_ = true;
+            }
         }
     // The character select's door stands closed until a character swings it
     // (0x8228F250); the scripts hand it over at TRANSITION_COMPLETE, so it must
@@ -984,6 +1011,11 @@ std::string UiView::text(const std::string& component) const {
 // Griffin_<item>.anim move new_griffin.grp in each <item>_in.grp
 // [C data]), an object's showing, a Mat's alpha / color. Played on its own
 // or as a member of a played Group (ScenePose plays the other members).
+static bool labelPropAlphaLegacy() {
+    static const bool legacy = SDL_getenv("GD09_LABELALPHA_LEGACY") != nullptr;
+    return legacy;
+}
+
 void UiView::applyPropAnim(const scene::Object& anim, float frame, int depth) {
     if (depth > 4) return;
     if (const auto* g = anim.as<scene::Group>()) {
@@ -1016,6 +1048,13 @@ void UiView::applyPropAnim(const scene::Object& anim, float frame, int depth) {
             pose_.setLocal(obj, x);
         } else if (k.type == 3 && k.prop == "showing") {
             pose_.setShowing(obj, v[0] != 0);
+        } else if (k.type == 0 && k.prop == "alpha" && obj->as<scene::UILabel>() && !labelPropAlphaLegacy()) {
+            // C4: a label's alpha (matchmaking.milo's start_fade.anim /
+            // no_fail_fade.anim: PRESS START TO CONTINUE and NO-FAIL MODE at
+            // 0 on frame 0, 1 on frame 30, faded in by start_fade_in.trg as a
+            // player is ready) [C data]. Per object: a slot copy's label is its
+            // own. GD09_LABELALPHA_LEGACY=1: not applied (the banners always show).
+            propAlpha_[obj] = std::clamp(v[0], 0.0f, 1.0f);
         } else if (const auto* mat = obj->as<scene::Mat>()) {
             ScenePose::MatState& st = pose_.matState(mat);
             if (k.type == 0 && k.prop == "alpha") st.hasAlpha = true, st.alpha = std::clamp(v[0], 0.0f, 1.0f);
@@ -2620,9 +2659,14 @@ void UiView::drawLabel(MaterialRenderer& r, const scene::UILabel& l, const scene
     texts_.probeName = l.name;
     setProbeStyle(band, *lt);
     const auto la = labelAlpha_.find(l.name);
-    const float tint[4] = {1, 1, 1, la == labelAlpha_.end() ? 1.0f : std::max(0.0f, la->second)};
+    const auto pa = propAlpha_.find(&l);
+    float alpha = la == labelAlpha_.end() ? 1.0f : std::max(0.0f, la->second);
+    if (pa != propAlpha_.end()) alpha *= pa->second;
+    if (alpha <= 0.0f) return;
+    const bool tinted = la != labelAlpha_.end() || pa != propAlpha_.end();
+    const float tint[4] = {1, 1, 1, alpha};
     if (const auto lc = labelColor_.find(l.name); lc != labelColor_.end()) matColor = lc->second.data();
-    texts_.draw(r, &l, *drawFont, lt->layout, wm, matColor, la == labelAlpha_.end() ? nullptr : tint);
+    texts_.draw(r, &l, *drawFont, lt->layout, wm, matColor, tinted ? tint : nullptr);
     // Buttons, and RB's labels too (the help bar's actions take clicks).
     if (l.as<scene::BandButton>() || l.cls == "UIButton" || l.bigEndian) addLayoutHit(l.name, lt->layout, wm);
     ++textsDrawn_;

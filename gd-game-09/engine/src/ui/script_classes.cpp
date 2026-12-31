@@ -12,6 +12,7 @@
 #include <utility>
 
 #include "data/game_data.h"
+#include "game/song_db.h"
 #include <vector>
 
 #include "render/scene_gpu.h"
@@ -385,6 +386,40 @@ bool ComponentObj::handleNative(Interp& in, const std::string& msg, std::vector<
         return true;
     }
     if (msg == "showing") return r = Value::integer(v && (object ? v->showing(object) : v->showing(name())) ? 1 : 0), true;
+    // C4: The Beatles' BandLabel setters (song_select.dta refresh_details,
+    // seldiff.dta's song.lbl) [C data: the messages; I: the text each
+    // gives]: a song node's title (a song's name, else its token localized:
+    // random_song "[Mystery Song]"), a song's name by its symbol, the
+    // album's name, a plain number. GD09_BANDLABEL_LEGACY=1: unhandled.
+    static const bool bandLabelLegacy = SDL_getenv("GD09_BANDLABEL_LEGACY") != nullptr;
+    if (!bandLabelLegacy && (msg == "set_from_song_select_node" || msg == "set_song_name" || msg == "set_album_name" || msg == "set_int" ||
+                             msg == "set_user_name" || msg == "set_intro_name")) {
+        const auto songName = [&](const std::string& id) -> std::string {
+            for (const SongInfo& si : ui.host().songs())
+                if (si.id == id) return si.name;
+            return std::string();
+        };
+        ScriptObject* node = !args.empty() && args[0].type == Value::Type::Object ? args[0].object : nullptr;
+        if (msg == "set_int") return setText(args.empty() ? std::string() : std::to_string(args[0].integerValue())), true;
+        if (msg == "set_user_name" || msg == "set_intro_name") {
+            // A tag given as text (the lobby's update_names), else the user's
+            // own (BandUser player_name; "Player <pad + 1>" without one) [I].
+            if (!node) return setText(argStr(0)), true;
+            std::string n = in.send(node, "get", {Value::symbol("player_name")}, false).str();
+            if (n.empty() || n == "0") n = "Player " + std::to_string(in.send(node, "get_pad_num", {}, false).integerValue() + 1);
+            return setText(n), true;
+        }
+        if (msg == "set_song_name") {
+            const std::string n = songName(argStr(0));
+            return setText(n.empty() ? ui.localize(argStr(0)) : n), true;
+        }
+        if (!node) return setText(std::string()), true;
+        if (msg == "set_album_name") return setText(in.send(node, "get_album_name", {}, false).str()), true;
+        const int type = in.send(node, "get_node_type", {}, false).integerValue();
+        const std::string tok = in.send(node, "get_token", {}, false).str();
+        const std::string n = type == 4 ? songName(tok) : std::string();
+        return setText(n.empty() ? ui.localize(tok) : n), true;
+    }
     if (msg == "set_text") {
         // A token is localized (UILabel SetTextToken); other text shows as is.
         const std::string s = argStr(0);
@@ -709,6 +744,16 @@ void ComponentObj::setProp(Interp& in, const std::string& key, const Value& v) {
         const scene::Tex* tex = o ? o->as<scene::Tex>() : nullptr;
         if (!t.empty() && !tex) return panel->ui.logOnce("mat set diffuse_tex: no texture " + t);
         panel->view->pose().matState(mat).tex = tex;
+        return;
+    }
+    // C4: a rev-16 label's icon string ({slot_instrument_icon.lbl set icon
+    // $icon_char}, matchmaking.dta update_instrument_icons: each lobby slot's
+    // instrument; the reference's slots read guitar / drum / mic / guitar,
+    // 14_join_band) [C data]: drawn as the label's icon text (UiView::labelString).
+    // GD09_SETICON_LEGACY=1: kept as a property only (every slot the milo's guitar).
+    if (key == "icon" && object && object->as<scene::UILabel>() && !SDL_getenv("GD09_SETICON_LEGACY")) {
+        setText(v.str());
+        ScriptObject::setProp(in, key, v);
         return;
     }
     if (key == "color") return;  // .mat set color (not drawn yet)
