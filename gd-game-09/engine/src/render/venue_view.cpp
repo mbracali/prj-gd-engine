@@ -552,7 +552,14 @@ void VenueView::draw(gfx::Renderer& r, int viewW, int viewH, bool hdr) {
     particleRenderer_->setHdr(hdr);
     gfx::MaterialRenderer& mr = r.materials();
     if (!onlyCrowd_) drawTexRenderers(mr);
-    for (const Root& root : roots_) drawObject(mr, root.object, root.env, nullptr, 0);
+    for (const Root& root : roots_) {
+        if (partFilter_) {
+            const scene::Directory* top = root.object->dir;
+            while (top && top->parent) top = top->parent;
+            if (!partFilter_(top)) continue;
+        }
+        drawObject(mr, root.object, root.env, nullptr, 0);
+    }
     if (onlyCrowd_) {
         envSet_ = false;
         return;

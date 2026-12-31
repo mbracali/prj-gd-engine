@@ -622,6 +622,7 @@ Band::Member* Band::memberOf(const scene::Object* o) const {
 
 // game change_chars 0x822B7670.
 void Band::assemble(const GameData& data, const SongInfo& song) {
+    if (config_.p9 && assembleP9(data)) return;  // gd09: the Beatles (chars.milo's P9Characters)
     if (assembleRb(data, song)) return;  // Rock Band's venue slots
     const SongBand sb = songBand(data, song.id);
     bandList_ = sb.band.empty() ? defaultBand(data) : sb.band;

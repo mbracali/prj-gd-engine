@@ -48,6 +48,7 @@
 #include "game/song_db.h"
 #include "game/song_setup.h"
 #include "game/venue.h"
+#include "game/p9_director.h"
 #include "game/crowd.h"
 #include "game/world.h"
 #include "game/world_driver.h"
@@ -1052,6 +1053,12 @@ private:
     uint64_t fpsLastNs_ = 0, fpsWindowNs_ = 0;
     int fpsFrames_ = 0;
     std::string venuePath_;
+    // The Beatles (gd09 spec 2-3): the song's world plan and its director.
+    std::unique_ptr<p9::Director> p9_;
+    p9::SongPref p9Pref_;
+    std::string p9SongId_;
+    bool p9PendingWorld_ = false;
+    bool p9Load(const std::string& songId);
     gfx::PostProcState venuePost_;  // the static shot's PostProc (the director's from M8 phase 2)
     bool venuePostOn_ = false;
     // Keyboard, controllers and touch (input/input.h); Start pauses a song.
@@ -1639,7 +1646,10 @@ bool App::loadSong(const SongInfo& info, int difficulty, bool autoplay, float ba
     }
     // The venue: without the menus the song's (its quickplay venue or career
     // tier, GD09_VENUE overrides); with them world_panel loads it (worldLoad).
-    if (!ui_ && !debugHighway_) {
+    if ((p9PendingWorld_ || (!ui_ && !SDL_getenv("GD09_P9WORLD_LEGACY") && !p9::songMiloPath(*data_, info.id).empty())) && !debugHighway_) {
+        p9PendingWorld_ = false;
+        p9Load(info.id);
+    } else if (!ui_ && !debugHighway_) {
         const std::string v = venues::fromEnv().empty() ? venues::forSong(*data_, info) : venues::fromEnv();
         const VenueVariant var = mode_ == DevMode::FaceOff || mode_ == DevMode::ProFaceOff ? VenueVariant::Mp
                                  : mode_ == DevMode::Coop                          ? VenueVariant::Coop
@@ -3158,6 +3168,26 @@ void App::updateSong(float t) {
         if (director_) {
             director_->setStarPower(player_->starPowerActive() || (player2_ && player2_->starPowerActive()));
             rbShots(t);
+            // The Beatles' director on the song clock (gd09 spec 3.3 / 3.4).
+            if (p9_) {
+                p9_->setCurrentShot(director_->shot());
+                p9_->update(double(t) / 1000.0);
+                if (const scene::CamShot* s = p9_->takeShot()) director_->forceShot(s);
+                // The waypoint configuration places the band (spec 4.10). GD09_P9WAYPOINT_LEGACY=1: chars.milo's spots.
+                static const bool wpLegacy = SDL_getenv("GD09_P9WAYPOINT_LEGACY") != nullptr;
+                if (band_ && p9_->waypoints() && p9_->placement() != p9_->placedApplied && !wpLegacy) {
+                    p9_->placedApplied = p9_->placement();
+                    const int slot = p9_->slot();
+                    for (const auto& e : p9_->waypoints()->entries)
+                        if (slot >= 0 && size_t(slot) < e.slots.size()) {
+                            band_->p9Place(e.object, e.slots[size_t(slot)].first, e.slots[size_t(slot)].second);
+                            if (SDL_getenv("GD09_SHOTLOG")) {
+                                const scene::Xfm& x = e.slots[size_t(slot)].first;
+                                SDL_Log("p9: place %s slot %d at %.1f %.1f %.1f shown %d", e.object.c_str(), slot, double(x.pos[0]), double(x.pos[1]), double(x.pos[2]), int(e.slots[size_t(slot)].second));
+                            }
+                        }
+                }
+            }
             director_->update();
             // Development aid: GD09_FORCE_SHOT=<CamShot> plays that shot whenever another starts;
             // #N the venue's N-th BandCamShot by name (the rb_look walk's fixed shots).
@@ -3965,6 +3995,19 @@ bool App::loadVenue(const std::string& venue, VenueVariant variant) {
     unloadVenue();
     const uint64_t start = SDL_GetTicksNS();
     try {
+        if (!p9SongId_.empty() && venue.rfind("p9:", 0) == 0) {
+            // The Beatles' world (gd09 spec 2.2): the venue queue, the scene queue, chars.milo, the song milo.
+            const p9::WorldPlan plan = p9::planWorld(*data_, p9Pref_, SDL_getenv("GD09_P9VENUE") ? SDL_getenv("GD09_P9VENUE") : "");
+            std::vector<std::string> roots = plan.paths;
+            const std::string songMilo = p9::songMiloPath(*data_, p9SongId_);
+            if (!songMilo.empty()) roots.push_back(songMilo);
+            venue_ = std::make_unique<Venue>(*data_, plan.venue, roots, ui_ ? ui_->interp().language : std::string("eng"));
+            const scene::Milo* sm = nullptr;
+            for (const auto& p : venue_->parts())
+                if (p.path == songMilo) sm = p.milo;
+            p9_ = std::make_unique<p9::Director>(*venue_, sm, p9Pref_, plan);
+            SDL_Log("p9: %s world: %zu milos (%s)", plan.venue.c_str(), venue_->parts().size(), p9SongId_.c_str());
+        } else
         venue_ = std::make_unique<Venue>(*data_, venue, variant, ui_ ? ui_->interp().language : std::string("eng"));
         for (const auto& p : venue_->problems()) SDL_Log("venue: %s", p.c_str());
         const DataNode* objects = ui_ && ui_->bootTree() ? ui_->bootTree()->find("objects") : nullptr;
@@ -3982,6 +4025,10 @@ bool App::loadVenue(const std::string& venue, VenueVariant variant) {
         }
         venueCache_ = std::make_unique<gfx::SceneCache>(canvas_.renderer().device());
         venueView_ = std::make_unique<VenueView>(*world_, *venueCache_);
+        // gd09 spec 2.4: only the current venue dir (dreamscape: and the
+        // greenscreen backdrop under a scene) draws. GD09_P9DRAWALL_LEGACY=1: every dir.
+        if (p9_ && !SDL_getenv("GD09_P9DRAWALL_LEGACY"))
+            venueView_->setPartFilter([this](const scene::Directory* d) { return !p9_ || p9_->drawsPart(d); });
         // RB2's venue labels (the intro's name cards): laid out with the UI's
         // styles (BandLabel types bipolar_zon / instrument_icons_zon), the
         // text the venue's scripts set. GD09_VENUE_LABELS=0: not drawn.
@@ -4068,11 +4115,28 @@ bool App::loadVenue(const std::string& venue, VenueVariant variant) {
                 for (const auto& h : s.hideList) hl += " " + h;
                 SDL_Log("  near %.2f far %.0f hide%s show %zu", double(s.nearPlane), double(s.farPlane), hl.c_str(), s.showList.size());
             }
+            // gd09 (spec 4.2): a BandCamShot's band targets with teleport move
+            // the member to the target's transform for the shot (the
+            // greenscreen stage); the others go back to their waypoints.
+            // GD09_P9TELEPORT_LEGACY=1: no teleports.
+            if (p9_ && band_ && !SDL_getenv("GD09_P9TELEPORT_LEGACY"))
+                if (const auto* bs = dynamic_cast<const scene::BandCamShot*>(&s)) {
+                    if (p9_->waypoints()) {
+                        const int slot = p9_->slot();
+                        for (const auto& e : p9_->waypoints()->entries)
+                            if (slot >= 0 && size_t(slot) < e.slots.size()) band_->p9Place(e.object, e.slots[size_t(slot)].first, e.slots[size_t(slot)].second);
+                    }
+                    for (const auto& tg : bs->bandTargets)
+                        if (tg.teleport) band_->p9Teleport(tg.target, tg.to);
+                }
             static const bool legacy = SDL_getenv("GD09_INTRO_LEGACY") != nullptr, noTeleport = SDL_getenv("GD09_NO_TELEPORT") != nullptr;
             if (const auto* bs = dynamic_cast<const scene::BandCamShot*>(&s); bs && band_ && !rbShots_.empty() && (!legacy || rbShotsPicking_))
                 band_->rbShotStart(*bs, !noTeleport && !(backdrop_ && backdrop_->noTeleport));
         };
-        director_->onShotOver = [this](const scene::CamShot& s) { rbCamshotEnd(s); };
+        director_->onShotOver = [this](const scene::CamShot& s) {
+            if (p9_) p9_->shotOver();
+            rbCamshotEnd(s);
+        };
         world_->crowd().audio().open();
         if (!ui_)
             director_->provideGameObjects(variant != VenueVariant::Single,
@@ -4109,9 +4173,40 @@ bool App::loadVenue(const std::string& venue, VenueVariant variant) {
             // before the first shot, the static one's).
             if (director_ && director_->shot()) {
                 const scene::PostProc* pp = director_->postProc();
+                // gd09 C5: the world's rev-30 bloom. The main menu's fit (every
+                // pixel tinted, twice the record's gain) blows the venues out
+                // to white. Default: RB2's world mask at the record's gain;
+                // GD09_WORLDBLOOM30=tint keeps the menu fit, =off no bloom
+                // [I: measured on hellogoodbye against the 8 xref stills,
+                // whole-frame mean difference 27.7 tinted, 17.8 off, 17.7 rb2].
+                static const std::string wb30 = SDL_getenv("GD09_WORLDBLOOM30") ? SDL_getenv("GD09_WORLDBLOOM30") : "";
                 auto ppState = [this](const scene::PostProc& p) {
-                    return gfx::postProcState(p, [&](const std::string& t) { return venueCache_->texture(&p, t); });
+                    gfx::PostProcState st = gfx::postProcState(p, [&](const std::string& t) { return venueCache_->texture(&p, t); });
+                    if (p9_ && st.bloomTint && wb30 != "tint") {
+                        st.bloomTint = false;
+                        st.bloomIntensity = wb30 == "off" ? 0.0f : st.bloomIntensity / st.bloomGain30;
+                    }
+                    return st;
                 };
+                // The Beatles (gd09 spec 3.7): the shot's `postprocess`
+                // (cam_postproc), else song.anim's postproc keys, blended
+                // from the previous key to the next. GD09_P9PP_LEGACY=1: the RB2 choice.
+                static const bool p9ppLegacy = SDL_getenv("GD09_P9PP_LEGACY") != nullptr;
+                if (p9_ && !p9ppLegacy) {
+                    const std::string camPp = director_->shot()->flag("postprocess");
+                    const scene::PostProc* cp = camPp.empty() ? nullptr : venue_->find<scene::PostProc>(camPp);
+                    if (cp) {
+                        r.post().select(ppState(*cp));
+                    } else if (const scene::PostProc* to = p9_->ppTo()) {
+                        gfx::PostProcState st = ppState(*to);
+                        if (const scene::PostProc* from = p9_->ppFrom(); from && from != to && p9_->ppT() < 1.0f)
+                            st = gfx::blendPostProc(ppState(*from), st, p9_->ppT());
+                        r.post().select(st);
+                    } else {
+                        r.post().reset();
+                    }
+                    pp = nullptr;
+                } else
                 if (pp) {
                     gfx::PostProcState st = ppState(*pp);
                     // pp_blend_task (band_objects.dta start_shot): from the last selection.
@@ -4178,7 +4273,7 @@ bool App::loadVenue(const std::string& venue, VenueVariant variant) {
     const bool overridesLegacy = camLegacy("GD09_CAMOVERRIDES_LEGACY");
     SDL_Log("venue %s: %zu disabled shots listed, %zu found%s", venue.c_str(), disabledNames.size(), rbVenueDisabled_.size(), overridesLegacy ? " (GD09_CAMOVERRIDES_LEGACY: still picked)" : "");
     for (const auto& p : venue_->parts())
-        for (scene::Object* o : p.milo->root().byClass("BandCamShot")) {
+        for (scene::Object* o : p9_ ? std::vector<scene::Object*>() : p.milo->root().byClass("BandCamShot")) {
             auto* c = o->as<scene::CamShot>();
             if (!c || c->keyframes.empty()) continue;  // a shot with no keyframe frames nothing
             if (anyCoop && c->name.rfind("coop_", 0) != 0) continue;
@@ -4219,6 +4314,7 @@ bool App::loadVenue(const std::string& venue, VenueVariant variant) {
 
 void App::unloadVenue() {
     backdrop_.reset();  // it lives in the venue's world
+    p9_.reset();
     band_.reset();
     worldDraw_ = nullptr;
     director_.reset();
@@ -4266,6 +4362,16 @@ void App::startBand(const SongInfo& info, const Song& song, bool backdrop) {
     if (!world_ || envOn("GD09_NO_BAND")) return;
     Band::Config cfg;
     cfg.players = backdrop ? 1 : twoPlayers(mode_) ? 2 : 1;
+    // gd09 (spec 2.2 steps 5-7): the Beatles' members, their outfit set
+    // (venue_outfit / the song pref's dreamscape_outfit), era and tempo.
+    if (p9_) {
+        const std::string v = venue_ ? venue_->name() : std::string();
+        cfg.p9 = true;
+        cfg.p9Era = v == "budokan" || v == "cavern" || v == "shea" || v == "sullivan" ? "early" : "dream";
+        cfg.p9Tempo = p9Pref_.tempo;
+        cfg.p9Outfit = v == "budokan" ? "budokan01" : v == "dreamscape" ? p9Pref_.dreamscapeOutfit : v;
+        if (const char* o = SDL_getenv("GD09_P9OUTFIT")) cfg.p9Outfit = o;
+    }
     // Co-op: a player on the bass plays the bass track (bass_strum) [C data: char_objects.dta].
     if (!backdrop && mode_ == DevMode::Coop)
         for (int p = 0; p < 2; ++p) cfg.bass[size_t(p)] = parts_[size_t(p)] == "bass";
@@ -5070,9 +5176,44 @@ void App::rbCutAimProbe() {
     if (SDL_getenv("GD09_SHOTLOG")) SDL_Log("cut aim %s: frame 0 drawn vs posed: %.2f deg, %.2f units", cur->name.c_str(), double(deg), double(pos));
 }
 
+// The Beatles' song world (gd09 spec 2.2): the song milo's P9SongPref picks
+// the venue; loadVenue loads the plan's milos and starts the P9Director.
+bool App::p9Load(const std::string& songId) {
+    const std::string path = p9::songMiloPath(*data_, songId);
+    if (path.empty()) {
+        SDL_Log("p9: no song milo for %s", songId.c_str());
+        return false;
+    }
+    p9Pref_ = p9::SongPref();
+    try {
+        scene::MiloLibrary lib(*data_);
+        const scene::Milo& m = lib.load(path);
+        bool found = false;
+        m.root().forEach([&](scene::Object& o) {
+            if (!found && o.cls == "P9SongPref") found = p9::readSongPref(o.record, p9Pref_);
+        });
+        if (!found) SDL_Log("p9: %s: no readable P9SongPref", path.c_str());
+    } catch (const std::exception& e) {
+        SDL_Log("p9: %s: %s", path.c_str(), e.what());
+        return false;
+    }
+    p9SongId_ = songId;
+    SDL_Log("p9: song %s venue %s, %zu minivenues, %zu scenes, dreamscape_camera %#x, song_clips %s", songId.c_str(), p9Pref_.venue.c_str(),
+            p9Pref_.minivenues.size(), p9Pref_.scenes.size(), p9Pref_.dreamscapeCamera, p9Pref_.songClips.c_str());
+    return loadVenue("p9:" + songId, VenueVariant::Single);
+}
+
 // world_panel's milo: ../world/<v>/<v>[_mp|_coop].milo (GD09_VENUE replaces the venue).
 void App::worldLoad(const std::string& path) {
     if (backdrop_) unloadVenue();  // a song: a fresh world, even in the backdrop's venue
+    // The Beatles' gameplay world (gd09 spec 2.2): world/world.milo, then the
+    // song's venue from its P9SongPref. The song may load after the panel:
+    // then loadSong does it. GD09_P9WORLD_LEGACY=1: not loaded (black).
+    if (path == "world/gen/world.milo_xbox" && !SDL_getenv("GD09_P9WORLD_LEGACY")) {
+        if (info_) p9Load(info_->id);
+        else p9PendingWorld_ = true;
+        return;
+    }
     // The music-video venues too (world/video/video_0N): half of a quickplay's
     // songs with (video_venues ...) go there (owner 12-24: "no band playing").
     for (const auto* list : {&venues::names(), &venues::videoNames()})

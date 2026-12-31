@@ -74,6 +74,9 @@ public:
     // world milo itself cannot be loaded. Missing sub-directories and
     // proxies are listed in problems(). `language`: eng fre deu ita esl.
     Venue(const GameData& data, std::string name, VenueVariant variant, const std::string& language = "eng");
+    // The Beatles (gd09 spec 2.2): a world of several roots loaded in order
+    // (venue dirs, scenes, chars.milo, the song milo), each with its sub-files.
+    Venue(const GameData& data, std::string name, const std::vector<std::string>& roots, const std::string& language = "eng");
 
     const std::string& name() const { return name_; }
     VenueVariant variant() const { return variant_; }

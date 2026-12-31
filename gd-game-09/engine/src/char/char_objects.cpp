@@ -5,6 +5,8 @@
 #include <SDL3/SDL.h>
 
 #include <cmath>
+#include <algorithm>
+#include <cmath>
 #include <cstring>
 #include <functional>
 #include <map>
@@ -33,6 +35,7 @@ public:
         return miloU16(q);
     }
     int16_t s16() { return int16_t(u16()); }
+    int32_t i32() { return int32_t(u32()); }
     uint8_t u8() {
         need(1);
         return b_[p_++];
@@ -71,6 +74,7 @@ public:
         bad(std::string(what) + " version " + std::to_string(v));
     }
     ObjectHeader header() { return readObjectHeaderAt(b_, p_); }
+    DataNode array() { return readDataArrayAt(b_, p_); }
     void trans(Trans& t) { readTransAt(b_, p_, t); }
     void draw(Draw& d) { readDrawAt(b_, p_, d); }
     void xfm(Xfm& x) {
@@ -104,7 +108,15 @@ CharWeightable weightable(Rd& r) {
 // viewport, the proxy file and the subdirs; no inline-proxy u32.
 void objectDirPre(Rd& r, ObjectDirData& o) {
     // Rock Band 2: rev 20, a u8 after the current viewport (as scene/objects.cpp) [C data].
-    const uint32_t rev = r.version({19, 20}, "ObjectDir");
+    const uint32_t rev = r.version({19, 20, 22}, "ObjectDir");
+    o.rev = rev;
+    // The Beatles' rev 22 (gd09 spec 2.5): the header's revision and type
+    // first; after the sub-directories a u8 and the inline sub-directory
+    // names (their bodies are cut out of the record by the milo parser).
+    if (rev >= 22) {
+        o.headerRev = r.i32();
+        o.headerType = r.str();
+    }
     uint32_t n = r.count(48);
     o.viewports.resize(n);
     for (auto& v : o.viewports) r.xfm(v);
@@ -113,9 +125,23 @@ void objectDirPre(Rd& r, ObjectDirData& o) {
     o.proxyFile = r.str();
     o.subdirs = r.strs();
     o.inlineProxy = 0;
+    if (rev >= 22) {
+        r.u8();
+        o.inlineSubdirs = r.strs();
+    }
 }
 
 void objectDirPost(Rd& r, ObjectDirData& o, ObjectHeader& h) {
+    if (o.rev >= 22) {
+        o.postRef0 = r.str();
+        o.postRef1 = r.str();
+        h.revision = o.headerRev;
+        h.type = o.headerType;
+        h.hasProps = r.b();
+        if (h.hasProps) h.props = r.array();
+        if (h.revision > 0) h.note = r.str();
+        return;
+    }
     o.postRef0 = r.str();
     o.postRef1 = r.str();
     h = r.header();
@@ -136,7 +162,8 @@ void rndDirPost(Rd& r, ObjectDirData& o, ObjectHeader& h, RndDirData& d) {
 // (rev 10) [C]; CompositeCharacter PreLoad RB 0x822E4260 reads its u32 9 first.
 void characterPre(Rd& r, CharacterObj& c, bool readCompositeVersion) {
     if (readCompositeVersion) c.compositeRev = r.version({9, 18}, "CompositeCharacter");
-    r.version({12}, "Character");
+    if (c.p9) r.version({8}, "P9Character");
+    c.charRev = r.version({12, 15}, "Character");
     r.version({10}, "RndDir");
     objectDirPre(r, c.objectDir);
 }
@@ -221,7 +248,67 @@ constexpr float kRotScale = 0.0006103515625f;    // s16 -> radians (0x821a1a58)
 // [C]: a position or scale is a vec3 padded to 16 bytes, a quaternion 4 s16
 // (compressed) or 4 f32, a one-axis rotation s16 or f32, each sample padded
 // to 16 bytes. The s16 scales are GH2's [I for RB].
+// gd09 spec 4.8: compression 2 packs positions / scales as 3 s16 (x
+// 0.039674062 = 1300/32767), quats 4 s16 / 32767 (>= 3: 4 s8 / 127),
+// one-axis rotations s16 x 0.00061035 rad; each sample padded to 16 bytes.
+// A `times` table (rev 16) maps uniform output frame i to a fractional
+// sample position [I]: the samples are resampled to nTimes frames.
+void bonesData16(Rd& r, CharBonesSamples& s) {
+    const uint32_t comp = s.compression;
+    size_t mem = 0;
+    for (const auto& b : s.bones) {
+        if (b.type <= CharBonesSamples::kScale) mem += comp >= 2 ? 6 : 16;
+        else if (b.type == CharBonesSamples::kQuat) mem += comp >= 3 ? 4 : comp ? 8 : 16;
+        else mem += comp ? 2 : 4;
+    }
+    const size_t sampleSize = (mem + 15) & ~size_t(15);
+    if (sampleSize * s.count > r.left()) bad("sample data past the end");
+    std::vector<float> raw(size_t(s.count) * size_t(s.width));
+    float* out = raw.data();
+    for (uint32_t k = 0; k < s.count; ++k) {
+        const size_t start = r.pos();
+        for (const auto& b : s.bones) {
+            if (b.type <= CharBonesSamples::kScale) {
+                if (comp >= 2) {
+                    for (int i = 0; i < 3; ++i) *out++ = float(r.s16()) * 0.039674062f;
+                } else {
+                    for (int i = 0; i < 3; ++i) *out++ = r.f();
+                    r.f();
+                }
+            } else if (b.type == CharBonesSamples::kQuat) {
+                for (int i = 0; i < 4; ++i) *out++ = comp >= 3 ? float(int8_t(r.u8())) / 127.0f : comp ? float(r.s16()) * kQuatScale : r.f();
+            } else {
+                *out++ = comp ? float(r.s16()) * kRotScale : r.f();
+            }
+        }
+        for (size_t used = r.pos() - start; used < sampleSize; ++used) r.u8();
+    }
+    static const bool timesLegacy = SDL_getenv("GD09_CLIPTIMES_LEGACY") != nullptr;
+    if (s.frames.empty() || s.count == 0 || timesLegacy) {
+        s.values = std::move(raw);
+        return;
+    }
+    const size_t w = size_t(s.width), n = s.frames.size();
+    s.values.assign(n * w, 0.0f);
+    for (size_t i = 0; i < n; ++i) {
+        const float t = std::clamp(s.frames[i], 0.0f, float(s.count - 1));
+        const size_t a = size_t(t), b = std::min<size_t>(a + 1, s.count - 1);
+        const float u = t - float(a);
+        float* o = &s.values[i * w];
+        for (size_t j = 0; j < w; ++j) o[j] = raw[a * w + j] + (raw[b * w + j] - raw[a * w + j]) * u;
+        // Quats renormalised after the lerp.
+        for (size_t bi = 0; bi < s.bones.size(); ++bi)
+            if (s.bones[bi].type == CharBonesSamples::kQuat) {
+                float* q = o + s.offset[bi];
+                const float len = std::sqrt(q[0] * q[0] + q[1] * q[1] + q[2] * q[2] + q[3] * q[3]);
+                if (len > 0) for (int k = 0; k < 4; ++k) q[k] /= len;
+            }
+    }
+    s.count = uint32_t(n);
+}
+
 void bonesData(Rd& r, CharBonesSamples& s) {
+    if (s.revision >= 16) return bonesData16(r, s);
     const bool c = s.compression != 0;
     size_t mem = 0;
     for (const auto& b : s.bones)
@@ -251,7 +338,7 @@ void bonesData(Rd& r, CharBonesSamples& s) {
 // before the transitions, no enter / exit event strings, and each event's
 // name before its frame.
 void charClip(Rd& r, CharClipSamples& k) {
-    k.clipRevision = r.version({9}, "CharClip");
+    k.clipRevision = r.version({9, 12}, "CharClip");
     k.header = r.header();
     k.startFrame = r.f();
     k.endFrame = r.f();
@@ -265,6 +352,7 @@ void charClip(Rd& r, CharClipSamples& k) {
     k.range = r.f();
     k.relativeTo = r.str();
     k.relative = !k.relativeTo.empty();
+    if (k.clipRevision >= 12) r.u32();  // gd09 CharClip 12 (spec 4.8): 2, or -1 on viseme clips
     k.doNotCompress = r.b();
     r.u32();  // the transitions' size [C RB 0x8231A480; meaning I]
     k.transitions.resize(r.count(4));
@@ -292,6 +380,11 @@ void readClipSamples(Rd& r, CharClipSamples& k, uint32_t v) {
         if (v >= 14 && s == &k.third) break;
         bonesHeader(r, *s, v >= 14);
         bonesData(r, *s);
+    }
+    // gd09 rev 15 (spec 4.8): the relative (face) clips' (bone, weight) list.
+    if (v >= 15) {
+        const uint32_t n = r.count(8);
+        for (uint32_t i = 0; i < n; ++i) r.str(), r.f();
     }
 }
 
@@ -349,6 +442,22 @@ const std::map<std::string, Decoder>& charDecoders() {
         {"CharBone", dec2<CharBone>(3, 5, [](Rd& r, CharBone& b, uint32_t v) {
              b.header = r.header();
              r.trans(b.trans);
+             if (v >= 8) {
+                 // gd09 rev 8 (spec 4.7) [C: 421/421]: position / scale /
+                 // rotation contexts, a u32, the target, (context, weight) pairs.
+                 b.position = r.u32() != 0;
+                 b.scale = r.u32() != 0;
+                 b.rotation = r.u32();
+                 r.u32();
+                 b.target = r.str();
+                 const uint32_t n = r.count(8);
+                 for (uint32_t i = 0; i < n; ++i) {
+                     r.u32();
+                     const float w = r.f();
+                     if (i == 0) b.weight = w;
+                 }
+                 return;
+             }
              b.position = r.b();
              b.scale = r.b();
              b.rotation = r.u32();
@@ -641,10 +750,31 @@ const std::map<std::string, Decoder>& charDecoders() {
          })},
         // Character / BandCharacter in a venue's <v>_chars milo: Pre + RndDir PostLoad
         // (Character PostLoad 0x82157678 reads its own fields only for its own record).
-        {"Character", dec<CharacterObj>(12, [](Rd& r, CharacterObj& c) {
+        {"Character", dec2<CharacterObj>(12, 15, [](Rd& r, CharacterObj& c, uint32_t v) {
+             c.charRev = v;
              r.version({10}, "RndDir");
              objectDirPre(r, c.objectDir);
              rndDirPost(r, c.objectDir, c.header, c.rnd);
+         })},
+        // gd09 P9Character rev 8 entries (chars.milo's george .. ringo,
+        // proxies of char/<m>/<m>.milo): Character 15 as an entry (to the
+        // RndDir), then the P9 fields when present (spec 4.6) [I: entries].
+        {"P9Character", dec<CharacterObj>(8, [](Rd& r, CharacterObj& c) {
+             c.p9 = true;
+             c.charRev = r.version({15}, "Character");
+             r.version({10}, "RndDir");
+             objectDirPre(r, c.objectDir);
+             rndDirPost(r, c.objectDir, c.header, c.rnd);
+             if (r.left() >= 8) {
+                 r.u32();
+                 c.p9Tempo = r.str();
+                 c.p9Era = r.str();
+                 c.p9Song = r.str();
+                 c.p9Venue = r.str();
+                 r.u32();
+                 c.p9Waypoint = r.str();
+                 c.p9MicIk = r.str();
+             }
          })},
         {"CompositeCharacter", dec2<CharacterObj>(9, 18, [](Rd& r, CharacterObj& c, uint32_t v) {
              c.composite = true;
@@ -736,12 +866,60 @@ std::unique_ptr<CharacterObj> decodeCharacterDir(const Object& self) {
     c->typed = true;
     c->own = true;
     c->composite = self.cls == "CompositeCharacter";
+    c->p9 = self.cls == "P9Character";
     size_t pos = 0;
     milo_order::Scope order(self.bigEndian);
     c->bigEndian = self.bigEndian;
     Rd r(c->record, pos);
     characterPre(r, *c, c->composite);
     rndDirPost(r, c->objectDir, c->header, c->rnd);
+    if (c->charRev >= 15) {
+        // gd09 spec 4.6: Character rev 15's own fields [C: 403/403].
+        c->lods.resize(r.count(12));
+        for (auto& l : c->lods) {
+            l.screenSize = r.f();
+            l.group = r.str();
+            r.str();
+        }
+        c->shadow = r.str();
+        r.u8();
+        c->sphereBase = r.str();  // driver (bone_pelvis.mesh)
+        for (float& v : c->bounding) v = r.f();
+        c->selfShadow = r.b();
+        r.u32();  // force_lod
+        r.version({10}, "CharacterTesting");
+        auto& t = c->test;
+        t.driver = r.str();
+        t.clip1 = r.str();
+        t.clip2 = r.str();
+        t.teleportTo = r.str();
+        t.walkPath = r.strs();
+        t.showDistMap = r.str();
+        t.transition = r.u32();
+        t.cycleTransition = r.b();
+        t.internalTransition = r.u32();
+        t.b69 = r.b(), t.b6a = r.b(), t.b6b = r.b();
+        t.sym6c = r.str();
+        t.b70 = r.b(), t.b71 = r.b();
+        t.u74 = r.u32();
+        t.sym80 = r.str();
+        r.u32();
+        r.str();
+        if (c->p9) {
+            // P9Character rev 8 (spec 4.6) [C: 12/12].
+            r.u32();
+            c->p9Tempo = r.str();
+            c->p9Era = r.str();
+            c->p9Song = r.str();
+            c->p9Venue = r.str();
+            r.u32();
+            c->p9Waypoint = r.str();
+            c->p9MicIk = r.str();
+        }
+        if (r.left() != 0) bad(std::to_string(r.left()) + " bytes left in the Character record");
+        c->decoded = true;
+        return c;
+    }
     c->lods.resize(r.count(8));
     for (auto& l : c->lods) {
         l.screenSize = r.f();
@@ -838,7 +1016,9 @@ void readCharObject(Object& o, const Bytes& record, size_t& pos) {
         o.header = readObjectHeaderAt(record, pos);
         return;
     }
-    if (o.version != it->second.version && o.version != it->second.version2)
+    // gd09 (spec 4.8): CharClipSamples rev 15 reads with RB2's 14 path plus its tail.
+    const bool gd09Clip = (o.cls == "CharClipSamples" && o.version == 15) || (o.cls == "CharBone" && o.version == 8);
+    if (o.version != it->second.version && o.version != it->second.version2 && !gd09Clip)
         bad(o.cls + " version " + std::to_string(o.version) + " (decoder reads " + std::to_string(it->second.version) + ")");
     Rd r(record, pos);
     it->second.read(r, o);

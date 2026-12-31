@@ -183,6 +183,31 @@ Venue::Venue(const GameData& data, std::string name, VenueVariant variant, const
                 }
 }
 
+Venue::Venue(const GameData& data, std::string name, const std::vector<std::string>& roots, const std::string& language)
+    : data_(data), name_(std::move(name)), language_(language), variant_(VenueVariant::Single),
+      library_(std::make_unique<scene::MiloLibrary>(data)) {
+    if (roots.empty()) throw std::runtime_error("no world for venue " + name_);
+    for (size_t i = 0; i < roots.size(); ++i) loadChain(roots[i], std::string(), i ? 1 : 0);
+    for (size_t i = 0, n = parts_.size(); i < n; ++i) loadProxies(*parts_[i].milo, 0);
+    for (const auto& p : parts_) {
+        auto& linked = p.milo->root().linked;
+        linked.clear();
+        for (const auto& q : parts_)
+            if (q.milo != p.milo) linked.push_back(&q.milo->root());
+    }
+    for (const auto& p : parts_) {
+        const scene::Directory& root = p.milo->root();
+        auto* self = root.self ? root.self->as<scene::DirObj>() : nullptr;
+        if (!self || !self->hasWorld) continue;
+        for (const auto& [meshName, matName] : self->world.matOverrides)
+            if (auto* mesh = root.find<scene::Mesh>(meshName) ? root.find<scene::Mesh>(meshName) : root.find<scene::Mesh>(meshName + ".mesh"))
+                mesh->mat = matName.find('.') == std::string::npos ? matName + ".mat" : matName;
+        for (const std::string& hide : self->world.subdirHides)
+            if (scene::Object* o = root.find(hide))
+                if (auto* d = const_cast<scene::Draw*>(gfx::drawOf(o))) d->showing = false;
+    }
+}
+
 void Venue::loadChain(const std::string& path, const std::string& from, int depth) {
     if (depth > 8) {
         problems_.push_back(path + ": sub-directories nested too deep");

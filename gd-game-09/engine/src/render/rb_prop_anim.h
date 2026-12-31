@@ -47,7 +47,7 @@ struct Key {
     float frame = 0;
 };
 struct KeySet {
-    int type = 0;  // 0 float, 1 colour, 2 object, 3 bool, 4 quat, 5 vector3
+    int type = 0;  // 0 float, 1 colour, 2 object, 3 bool, 4 quat, 5 vector3, 6 symbol (gd09)
     std::string target, prop, sub;
     std::vector<Key> keys;
     int interp = -1;  // rev 9's interpolation (0 step [I], 1 linear [I]); -1 rev 5
@@ -112,6 +112,8 @@ inline bool parse(const Bytes& r, std::vector<KeySet>& out, float* endFrame = nu
             if (k.type == 2) {
                 std::string dir;
                 if (!str(dir) || !str(key.name)) return false;
+            } else if (k.type == 6) {
+                if (!str(key.name)) return false;  // gd09 spec 3.3: symbol keys
             } else if (k.type == 3) {
                 if (p >= r.size()) return false;
                 key.v[0] = r[p++] != 0 ? 1.0f : 0.0f;
@@ -140,7 +142,7 @@ inline bool parse(const Bytes& r, std::vector<KeySet>& out, float* endFrame = nu
         uint32_t type, count;
         if (rev == 9 || rev == 11) {
             uint32_t interp;
-            if (!u32(type) || !u32(v) || type > 5 || !str(k.target) || !path(k) || !u32(interp)) return false;
+            if (!u32(type) || !u32(v) || type > 6 || !str(k.target) || !path(k) || !u32(interp)) return false;
             if (rev == 11) {
                 std::string handler;
                 uint32_t part;

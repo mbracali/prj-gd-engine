@@ -353,6 +353,7 @@ PostProcState postProcState(const scene::PostProc& pp, const std::function<Textu
         s.bloomTint = true;
         s.bloomSize = size30;
         s.bloomIntensity *= gain30;
+        s.bloomGain30 = gain30;
     }
     return s;
 }

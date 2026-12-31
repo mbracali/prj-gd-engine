@@ -76,6 +76,16 @@ public:
     bool ps3PerPixel = false;
     std::string easeAnim;   // Beatles rev 42: the PropAnim easing path_frame [I]
     uint32_t bcsFlags = 0;  // RB2 BandCamShot rev 18: kValid* / kBCSB* flags (0: none read)
+    // gd09 CamShot rev 42 (spec 4.1): the shot flags (configuration bits
+    // 0-10, facing 4096..32768, dream 65536..262144), sync_anim, crowds.
+    uint32_t p9Flags = 0;
+    bool hasP9Flags = false;
+    struct P9Crowd {
+        std::string crowd;
+        uint32_t a = 0, b = 0;
+        std::vector<std::pair<uint32_t, uint32_t>> entries;
+    };
+    std::vector<P9Crowd> p9Crowds;
 
     // The length in frames: every keyframe's duration and blend.
     float lengthFrames() const;
@@ -100,6 +110,11 @@ public:
     // (rendered_guitar.trig, intro_labels.trig ...) [C data; when they fire Q].
     std::vector<std::pair<float, std::string>> triggers;
     std::string trigger1, trigger2;
+    // gd09 BandCamShot rev 27 (spec 4.2).
+    uint32_t minTime = 0, maxTime = 0;
+    std::vector<std::string> nextShots;
+    float crowdAudioVolume = 0;
+    bool resetEventAtStart = false;
 };
 
 // LightPreset v9 (Load @ 0x82243660): a lighting look, keyframes of every
@@ -209,6 +224,23 @@ public:
     bool show3dOnly = false;
     std::string environName;  // RB rev 8 (never "environ": a MinGW macro)
     int lod = 0;          // RB rev 8 [name I]
+    // gd09 rev 10 (spec 4.9): environ_3d and 4 floats per placement [Q: per-instance variation].
+    std::string environ3d;
+    std::vector<std::vector<std::array<float, 4>>> placementExtra;  // per character, per placement
+};
+
+// gd09 P9WaypointConfiguration rev 11 (spec 4.10) [C: 22/22]: per object
+// (members, mics) a transform and an enabled byte per configuration slot
+// (slot i = configuration bit i), and a trigger per slot.
+class P9WaypointConfiguration : public Object {
+public:
+    uint32_t configuration = 0;  // the default bit
+    struct Entry {
+        std::string object;
+        std::vector<std::pair<Xfm, bool>> slots;
+    };
+    std::vector<Entry> entries;
+    std::vector<std::string> triggers;
 };
 
 // EventTrigger v10 (Load @ 0x8225d708): what a venue event (hit_p0_fret1,
@@ -292,6 +324,16 @@ public:
     std::string gradientMap, refractionMap;
     std::array<float, 4> gradient{};
     std::array<float, 14> rev30Tail{};
+    // gd09 spec 4.3 (rev 30 in save order) [C]: the named fields.
+    float kaleidoComplexity = 0, kaleidoSize = 0, kaleidoAngle = 0, kaleidoRadius = 0;
+    bool kaleidoFlipUVs = false;
+    float motionBlurBlend = 0;
+    std::array<float, 4> motionBlurWeight{};
+    float gradientOpacity = 0, gradientIndex = 0, gradientStart = 0, gradientEnd = 0;
+    float refractDist = 0, refractAngle = 0, chromaticAberration = 0;
+    std::array<float, 2> refractScale{}, refractPanning{}, refractVelocity{};
+    std::array<float, 4> vignetteColor{};
+    float vignetteIntensity = 0;
     // Set when a property write (a venue PropAnim key on hue, saturation,
     // lightness, contrast, brightness or a levels colour) rebuilt colorXfm
     // from the parameters (rebuildColorXfm); the transform then stays on.

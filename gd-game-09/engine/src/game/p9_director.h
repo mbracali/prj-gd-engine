@@ -1,0 +1,134 @@
+// SPDX-License-Identifier: LicenseRef-GDE-PolyForm-NC-1.0.0-plus-terms
+// Guitar Dream Engine, https://github.com/mbracali/prj-gd-engine. See LICENSE and LICENSE-ADDITIONAL-TERMS.md.
+#pragma once
+
+#include <cstdint>
+#include <map>
+#include <string>
+#include <vector>
+
+#include "data/bytes.h"
+#include "render/rb_prop_anim.h"
+
+class GameData;
+class Venue;
+namespace scene {
+class BandCamShot;
+class CamShot;
+class Directory;
+class Milo;
+class PostProc;
+class P9WaypointConfiguration;
+}  // namespace scene
+
+// The Beatles: Rock Band's venue pick and camera direction in gameplay
+// (docs/spec/gd09_r4_venue_band.md sections 2 and 3).
+namespace p9 {
+
+// P9SongPref rev 20 (spec 3.1) [C: 45/45].
+struct SongPref {
+    std::string venue;
+    std::vector<std::string> minivenues, scenes;
+    std::vector<std::pair<std::string, std::vector<std::string>>> sceneGroups;
+    std::string dreamscapeOutfit, studioOutfit;
+    std::vector<std::string> instruments[4];  // george john paul ringo
+    std::string tempo, songClips, dreamscapeFont;
+    std::string amps[3], mixer;
+    uint32_t dreamscapeCamera = 0;
+    std::string lyricPart;
+};
+bool readSongPref(const Bytes& record, SongPref& out);
+
+// The song's milo (songs/<id>/gen/<id>.milo_xbox) path, "" if not on the disc.
+std::string songMiloPath(const GameData& data, const std::string& songId);
+// The historical venues and "dreamscape" / "blank" (spec 2.1).
+bool isVenue(const std::string& v);
+bool isHistorical(const std::string& v);
+// The configuration macro's bit (kP9JohnPaul 1 .. kP9RingoSolo 1024; spec 3.5), 0 if unknown.
+uint32_t configurationBit(const std::string& macro);
+
+// The milos a song's world loads (spec 2.2 / 2.3), in load order: the venue
+// queue (historical: <v>; dreamscape: greenscreendir, then the minivenues),
+// the scene queue (dreamscape scenes), then world/shared/chars.milo. Paths
+// are archive paths of existing files.
+struct WorldPlan {
+    std::string venue;  // pick_venue
+    std::vector<std::string> venues, scenes;  // directory names (queue order)
+    std::vector<std::string> paths;           // archive paths, venue dirs first
+};
+WorldPlan planWorld(const GameData& data, const SongPref& pref, const std::string& venueOverride = {});
+
+// The P9Director on the song clock (spec 3.3 - 3.7).
+class Director {
+public:
+    Director(const Venue& venue, const scene::Milo* songMilo, const SongPref& pref, const WorldPlan& plan);
+
+    bool active() const { return !sets_.empty(); }
+    // Each frame: frame = max(1e-6, songSeconds * 30).
+    void update(double songSeconds);
+    // The shot to cut to (once), or nullptr.
+    const scene::CamShot* takeShot();
+    // The camera manager's shot ended (its duration): pick again in the same category [I].
+    void shotOver() { shotDirty_ = true; }
+    void setCurrentShot(const scene::CamShot* s) { current_ = s; }
+
+    // Post-processing (spec 3.7, priority 3): the song.anim keyset's
+    // previous and next PostProc and the fraction between them.
+    const scene::PostProc* ppFrom() const { return ppFrom_; }
+    const scene::PostProc* ppTo() const { return ppTo_; }
+    float ppT() const { return ppT_; }
+
+    // The directory shots are drawn from (the current venue / minivenue / scene).
+    const scene::Directory* currentDir() const { return currentDir_; }
+    std::string currentDirName() const;
+    // The draw filter: true when `d` (a part's root) draws now (spec 2.4).
+    bool drawsPart(const scene::Directory* d) const;
+    uint32_t configuration() const { return config_; }
+    const std::string& category() const { return category_; }
+    int cuts() const { return cuts_; }
+    // The world objects the waypoint configuration placed and their visibility (spec 4.10).
+    const scene::P9WaypointConfiguration* waypoints() const { return waypoints_; }
+    // Bumped when the current dir or the configuration changes (re-place the band).
+    int placement() const { return placement_; }
+    int placedApplied = -1;  // the App's last applied placement
+    // The waypoint slot of the current configuration (its bit index; the default when none set).
+    int slot() const;
+
+private:
+    struct Set {
+        std::string prop;
+        rbprop::KeySet keys;
+        int last = -2;
+    };
+    const scene::CamShot* pick(const std::string& category);
+    void setCurrentDir(const scene::Directory* d);
+    std::vector<const scene::Directory*> dirsOf(const scene::Directory* dir) const;
+    void applySceneTrigger(const std::string& name);
+    int keyAt(const rbprop::KeySet& k, float frame) const;
+
+    const Venue& venue_;
+    SongPref pref_;
+    WorldPlan plan_;
+    bool dream_ = false;
+    std::vector<Set> sets_;
+    std::map<std::string, const scene::Directory*> venueDirs_, sceneDirs_;
+    std::map<const scene::Directory*, std::vector<const scene::Directory*>> owners_;
+    const scene::Directory* currentDir_ = nullptr;
+    const scene::Directory* backdrop_ = nullptr;  // greenscreendir
+    const scene::Directory* charsDir_ = nullptr;
+    const scene::Directory* activeScene_ = nullptr;
+    const scene::P9WaypointConfiguration* waypoints_ = nullptr;
+    std::map<std::string, std::vector<const scene::CamShot*>> order_;  // per category, round-robin
+    const scene::CamShot* current_ = nullptr;
+    const scene::CamShot* pending_ = nullptr;
+    std::string category_;
+    uint32_t config_ = 0;
+    bool shotDirty_ = false;
+    const scene::PostProc* ppFrom_ = nullptr;
+    const scene::PostProc* ppTo_ = nullptr;
+    float ppT_ = 0;
+    int cuts_ = 0;
+    int placement_ = 0;
+};
+
+}  // namespace p9

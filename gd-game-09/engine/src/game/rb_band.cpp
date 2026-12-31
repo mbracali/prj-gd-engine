@@ -2673,3 +2673,99 @@ void Band::rbSetupLipSync(Member& m, const scene::Object& driver) {
         return true;
     };
 }
+
+// ---- gd09: The Beatles' band (docs/spec/gd09_r4_venue_band.md 2.2 step 7, 5) ----
+
+// The four P9Characters of world/shared/chars.milo (proxies of
+// char/<m>/<m>.milo), each assembled from its own milo, its skeleton, its
+// head and hands and its outfit (the `beatle` OutfitLoader's historical /
+// dreamscape set), with the body clips of its instrument (body_guitar:
+// guitar_<era>_<tempo>, body_drum: drum_<era>_<tempo>) on main.drv and a
+// play group running [I: the group choice; kP9Play* flag matching is gd08's].
+// GD09_P9BAND_LEGACY=1: no band.
+bool Band::assembleP9(const GameData& data) {
+    if (SDL_getenv("GD09_P9BAND_LEGACY")) return true;
+    std::map<std::string, const scene::CharacterObj*> slots;
+    world_.venue().forEach([&](scene::Object& o) {
+        auto* c = o.as<scene::CharacterObj>();
+        if (c && !c->own && c->p9) slots.emplace(c->name, c);
+    });
+    if (slots.empty()) return false;
+    const std::string era = config_.p9Era.empty() ? "early" : config_.p9Era;
+    const std::string tempo = config_.p9Tempo.empty() ? "medium" : config_.p9Tempo;
+    for (const char* name : {"george", "john", "paul", "ringo"}) {
+        auto it = slots.find(name);
+        if (it == slots.end()) continue;
+        const std::string m9 = name;
+        const std::string base = "char/" + m9 + "/gen/" + m9 + ".milo_xbox";
+        if (!data.exists(base)) continue;
+        std::map<std::string, std::string> outfits;
+        auto add = [&](const std::string& key, const std::string& path) {
+            if (data.exists(path)) outfits[key] = path;
+            else problems_.push_back(m9 + ": no " + path);
+        };
+        add("+0skeleton", "char/" + m9 + "/gen/" + m9 + "_skeleton.milo_xbox");
+        std::string hh = "char/" + m9 + "/gen/" + m9 + "_headhands_" + (era == "early" ? "short" : "long") + ".milo_xbox";
+        if (!data.exists(hh)) hh = "char/" + m9 + "/gen/" + m9 + "_headhands_short.milo_xbox";
+        add("+1headhands", hh);
+        add("+2outfit", "char/" + m9 + "/outfit/gen/" + config_.p9Outfit + ".milo_xbox");
+        auto mem = std::make_unique<Member>();
+        mem->slot = m9;
+        mem->miloPath = base;
+        mem->object = it->second;
+        mem->type = "p9";
+        for (const auto& [k, p] : outfits) mem->pieces.push_back(p);
+        try {
+            mem->character = std::make_unique<chr::Character>(data, base, *clips_, outfits);
+        } catch (const std::exception& e) {
+            problems_.push_back(m9 + ": " + e.what());
+            SDL_Log("band: %s: %s", name, e.what());
+            continue;
+        }
+        chr::Character& c = *mem->character;
+        // The body clips (5.2: body_* renamed `body`, one clip namespace).
+        const std::string body = m9 == "ringo" ? "drum_" + era + "_" + tempo : "guitar_" + era + "_" + tempo;
+        const std::string rel = "char/" + m9 + "/body/" + body + ".milo";
+        chr::ClipDriver* d = c.mainDriver();
+        if (!d) d = c.driver("main.drv");
+        chr::ClipSet* set = clips_->get("", rel);
+        std::string group;
+        if (d && set) {
+            d->setClipSet(set);
+            c.addSetChannels(d, set);
+            // A play group: song_dlc_play_norm_* first, then any *play_norm*, *play*, else the first.
+            std::vector<std::string> names;
+            set->dir().forEach([&](scene::Object& o) {
+                if (o.as<scene::CharClipGroup>()) names.push_back(o.name);
+            });
+            // The drummer sits (his playing is body_add's [not loaded yet]).
+            const std::vector<const char*> wants = m9 == "ringo" ? std::vector<const char*>{"sit"} : std::vector<const char*>{"play_norm", "play", "idle", "stand"};
+            for (const char* want : wants)
+                for (const std::string& n : names)
+                    if (group.empty() && n.find(want) != std::string::npos) group = n;
+            if (group.empty() && !names.empty()) group = names.front();
+            if (!group.empty()) d->playGroup(group, 0);
+        } else {
+            problems_.push_back(m9 + ": no body clips " + rel);
+        }
+        c.setXfm(slotXfm(*mem));
+        SDL_Log("band: p9 %s outfit %s body %s group %s (%zu pieces)", name, config_.p9Outfit.c_str(), body.c_str(), group.empty() ? "-" : group.c_str(),
+                outfits.size());
+        members_.push_back(std::move(mem));
+    }
+    world_.band = this;
+    return true;
+}
+
+void Band::p9Place(const std::string& name, const scene::Xfm& xfm, bool shown) {
+    for (auto& m : members_)
+        if (m->slot == name && m->character) {
+            m->character->setXfm(xfm);
+            m->character->visible = shown;
+        }
+}
+
+void Band::p9Teleport(const std::string& name, const scene::Xfm& xfm) {
+    for (auto& m : members_)
+        if (m->slot == name && m->character) m->character->setXfm(xfm);
+}

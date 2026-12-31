@@ -183,6 +183,10 @@ public:
     bool selfShadow = false;
     std::string sphereBase;       // ObjPtr<RndTransformable>
     std::array<float, 4> bounding{};  // RB rev 12: centre, radius
+    // gd09 (spec 4.6): Character rev 15, P9Character rev 8's own fields.
+    uint32_t charRev = 0;
+    bool p9 = false;
+    std::string p9Tempo, p9Era, p9Song, p9Venue, p9Waypoint, p9MicIk;
     struct Test {                 // CharacterTest v6 (0x8219B7E0), editor only
         std::string driver, clip1, clip2, teleportTo, showDistMap, sym6c;
         std::vector<std::string> walkPath;

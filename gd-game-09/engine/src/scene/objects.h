@@ -431,6 +431,10 @@ struct ObjectDirData {
     int headerRev = 0;
     std::string headerType;
     std::vector<std::string> inlineSubdirs;
+    // The Beatles' WorldInstance rev 1 (gd09 spec 1): the u8 before the post
+    // names was read with the instance's flag (decodeDir).
+    bool postU8Read = false;
+    uint32_t instanceFlag = 1;  // 0: the shared file's persistent objects follow inline
 };
 // RndDir v9 (PreLoad @ 0x821ba438, PostLoad @ 0x821ba4c8).
 struct RndDirData {
@@ -496,6 +500,7 @@ struct WorldDirData {
     std::vector<std::pair<std::string, std::string>> subdirBitmaps;
     std::vector<std::pair<std::string, std::string>> matOverrides, presetOverrides;  // RB rev 17
     std::vector<std::string> camshots, list160, list174;                            // RB rev 17
+    std::string trailing;                                                            // gd09 rev 18 [Q]
 };
 
 class DirObj : public Object {
@@ -555,6 +560,8 @@ std::unique_ptr<DirObj> decodeDir(const std::string& cls, const std::string& nam
 // The shared sub-records for decoders in other files (scene/ui_objects.cpp):
 // each reads at record[pos] and advances pos; throws on malformed data.
 ObjectHeader readObjectHeaderAt(const Bytes& record, size_t& pos);
+// A DataArray (an object header's properties) at record[pos] (gd09 rev-22 dir headers).
+DataNode readDataArrayAt(const Bytes& record, size_t& pos);
 // The length-prefixed (big-endian u32) printable names in a raw record: the
 // object names a class the port keeps raw refers to.
 std::vector<std::string> recordNames(const Bytes& record);

@@ -103,6 +103,7 @@ struct PostProcState {
     // would switch RB2's mask off) [I: measured on the main menu, the
     // reference's lift over ours 0.25 x (0.77 0.98 0.39) on the clouds].
     bool bloomTint = false;
+    float bloomGain30 = 1;  // the gain folded into bloomIntensity with bloomTint
     bool bloomOn() const { return bloomIntensity > 0 && (bloomTint || !(bloomThreshold >= 4 && bloomColor[3] <= 0)); }
     bool colorXfmOn() const { return xfmOn; }
     bool noiseOn() const { return noiseIntensity != 0 && noiseMap; }

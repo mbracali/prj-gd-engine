@@ -211,7 +211,56 @@ void readBandCamShot18(Rd& r, BandCamShot& c) {
     r.u32();  // [Q]
 }
 
+// gd09 spec 4.2: BandCamShot rev 27 [C: 6227/6227]: CamShot 42, the band
+// targets, zero_time, (frame, trigger) pairs, event_at_start / _end,
+// min_time, max_time, next_shots, crowd_audio_volume, reset_event_at_start.
+void readCamShot42(Rd& r, CamShot& c);
+void readBandCamShot27(Rd& r, BandCamShot& c) {
+    CamShot& base = c;
+    base.version = r.u32();
+    checkVersion(base.version, "CamShot", 42);
+    readCamShot42(r, base);
+    base.version = 27;
+    c.bandTargets.resize(r.count(41));
+    for (auto& t : c.bandTargets) {
+        t.target = r.str();
+        t.teleport = r.b();
+        r.xfm(t.to);
+        t.anim = r.str();
+        t.returns = r.b();
+        t.freeze = r.b();
+        t.freezeDelay = r.f();
+        t.fastForward = r.f();
+        t.forwardEvent = r.str();
+        t.selfShadow = r.b();
+        t.spotCutout = r.b();
+        t.floorShadow = r.b();
+        t.targetIk = r.str();
+        t.worldIk = r.str();
+        t.worldProp = r.str();
+        t.targetProp = r.str();
+        t.envOverride = r.str();
+        r.b();      // teleport_hold
+        r.u32();    // force_lod
+        r.str();    // focus_interest
+        r.str();    // focus_dir
+        for (int i = 0; i < 5; ++i) r.f();  // focus start, duration, headweight, blend in / out
+    }
+    c.zeroTime = r.f();
+    c.triggers.resize(r.count(8));
+    for (auto& [frame, trig] : c.triggers) frame = r.f(), trig = r.str();
+    c.trigger1 = r.str();  // event_at_start
+    c.trigger2 = r.str();  // event_at_end
+    c.minTime = r.u32();
+    c.maxTime = r.u32();
+    c.nextShots = r.strs();
+    if (!c.nextShots.empty()) c.nextShot = c.nextShots.front();
+    c.crowdAudioVolume = r.f();
+    c.resetEventAtStart = r.b();
+}
+
 void readBandCamShot(Rd& r, BandCamShot& c) {
+    if (c.version == 27) return readBandCamShot27(r, c);
     if (c.version == 18) return readBandCamShot18(r, c);
     checkVersion(c.version, "BandCamShot", 14);
     checkVersion(r.u32(), "CamShot", 36);
@@ -354,7 +403,7 @@ void readCamShot38(Rd& r, CamShot& c) {
 // crowd_3d, unused, hide_list, show_list, a u8 (1 on the disc) and a u32
 // [Q], a name (background.milo: "match_to_songEASE.anim", the PropAnim that
 // eases the shot's path_frame [I]) and a u32 [Q].
-void readCamShot42(Rd& r, CamShot& c) {
+void readCamShot42Fitted(Rd& r, CamShot& c) {
     c.header = r.header();
     r.anim(c.anim);
     c.keyframes.resize(r.count(100));
@@ -402,6 +451,74 @@ void readCamShot42(Rd& r, CamShot& c) {
     r.u32();  // [Q]
     c.easeAnim = r.str();
     r.u32();  // [Q]
+}
+
+// gd09 spec 4.1 (CamShot rev 42 in the game's save order) [C: 19/19
+// standalone, 6227/6227 inside BandCamShot]: keys as rev 38's plus a u8;
+// looping, loop_keyframe, near, far, use_dof, filter, clamp_height, path,
+// fade_time, category, platform_only, hide / show lists, glow_spot, draw and
+// post-proc overrides, ps3_per_pixel, flags, sync_anim, crowds.
+// GD09_CAMSHOT42_LEGACY=1: the earlier reader fitted to the data's shape.
+void readCamShot42(Rd& r, CamShot& c) {
+    static const bool legacy = SDL_getenv("GD09_CAMSHOT42_LEGACY") != nullptr;
+    if (legacy) return readCamShot42Fitted(r, c);
+    c.header = r.header();
+    r.anim(c.anim);
+    c.keyframes.resize(r.count(100));
+    for (auto& k : c.keyframes) {
+        k.duration = r.f();
+        k.blend = r.f();
+        k.blendEase = r.f();
+        k.fieldOfView = r.f();
+        r.xfm(k.xfm);
+        r.fs(k.screenOffset);
+        k.blurDepth = r.f();
+        k.maxBlur = r.f();
+        k.minBlur = r.f();
+        k.focusBlurMultiplier = r.f();
+        k.targets.resize(r.count(12));
+        for (auto& t : k.targets) t = camTarget(r);
+        k.focalTarget = camTarget(r);
+        k.parent = camTarget(r);
+        k.useParentRotation = r.b();
+        r.fs(k.shakeMaxAngle);  // shake[2]
+        k.shakeNoiseAmp = k.shakeMaxAngle[0];
+        k.shakeNoiseFreq = k.shakeMaxAngle[1];
+        r.fs(k.shakeMaxAngle);  // shake_max_angle[2]
+        k.zoomFov = r.f();
+        r.b();  // [Q]
+    }
+    c.looping = r.b();
+    c.loopKeyframe = r.i32();
+    c.pathEase = 0;
+    c.nearPlane = r.f();
+    c.farPlane = r.f();
+    c.useDepthOfField = r.b();
+    c.filter = r.f();
+    c.clampHeight = r.f();
+    c.path = r.str();
+    c.fadeTime = r.f();
+    c.category = r.str();
+    c.selectionWeight = 1;
+    c.platformOnly = r.i32();
+    c.hideList = r.strs();
+    c.showList = r.strs();
+    c.glowSpot = r.str();
+    c.drawOverrides = r.strs();
+    c.postProcOverrides = r.strs();
+    c.ps3PerPixel = r.b();
+    c.p9Flags = r.u32();
+    c.hasP9Flags = true;
+    c.easeAnim = r.str();  // sync_anim
+    c.p9Crowds.resize(r.count(16));
+    for (auto& cr : c.p9Crowds) {
+        cr.crowd = r.str();
+        cr.a = r.u32();
+        cr.entries.resize(r.count(8));
+        for (auto& e : cr.entries) e.first = r.u32(), e.second = r.u32();
+        cr.b = r.u32();
+    }
+    if (!c.p9Crowds.empty()) c.crowd = c.p9Crowds.front().crowd;
 }
 
 void readCamShot(Rd& r, CamShot& c) {
@@ -569,7 +686,59 @@ void readSpotlight(Rd& r, Spotlight& s) {
     s.colorOwner = r.str();
 }
 
+// gd09 spec 4.9: WorldCrowd rev 10 [C: 71/71]: a u8 per character entry,
+// a second environ name, 4 f32 after each placement transform.
+void readWorldCrowd10(Rd& r, WorldCrowd& c) {
+    r.draw(c.draw);
+    c.placementMesh = r.str();
+    c.num = r.u32();
+    c.characters.resize(r.count(17));
+    for (auto& ch : c.characters) {
+        ch.character = r.str();
+        ch.height = r.f();
+        ch.density = r.f();
+        ch.radius = r.f();
+        r.b();  // [Q]
+    }
+    c.environName = r.str();
+    c.environ3d = r.str();
+    c.placementExtra.resize(c.characters.size());
+    for (size_t i = 0; i < c.characters.size(); ++i) {
+        auto& ch = c.characters[i];
+        const uint32_t n = r.count(64);
+        ch.placements.resize(n);
+        c.placementExtra[i].resize(n);
+        for (uint32_t k = 0; k < n; ++k) {
+            r.xfm(ch.placements[k]);
+            r.fs(c.placementExtra[i][k]);
+        }
+    }
+    c.lod = r.i32();
+    c.show3dOnly = r.b();
+    c.header = r.header();
+}
+
+void readP9WaypointConfiguration(Rd& r, P9WaypointConfiguration& w) {
+    checkVersion(w.version, "P9WaypointConfiguration", 11);
+    w.header = r.header();
+    w.configuration = r.u32();
+    const uint32_t nConfigs = r.u32();
+    if (nConfigs > 64) bad("implausible configuration count");
+    w.entries.resize(r.count(4 + nConfigs * 49));
+    for (auto& e : w.entries) {
+        e.object = r.str();
+        e.slots.resize(nConfigs);
+        for (auto& [x, on] : e.slots) {
+            r.xfm(x);
+            on = r.b();
+        }
+    }
+    w.triggers.resize(nConfigs);
+    for (auto& t : w.triggers) t = r.str();
+}
+
 void readWorldCrowd(Rd& r, WorldCrowd& c) {
+    if (c.version == 10) return readWorldCrowd10(r, c);
     // WorldCrowd::Load RB 0x822B91E0 (rev 8) [C order per the record].
     checkVersion(c.version, "WorldCrowd", 8);
     r.draw(c.draw);
@@ -666,7 +835,7 @@ void readEventAnim(Rd& r, EventAnim& e) {
 // (rgba), mix and solid (u8) [I: the h_o_t_film_*.pp looks set them], f +
 // rgb + f [Q]; the 4 floats [I: gradient map opacity, index, start, end].
 // The rest is kept unread (p.rev30Tail) [Q].
-void readPostProc30(Rd& r, PostProc& p) {
+void readPostProc30Fitted(Rd& r, PostProc& p) {
     p.header = r.header();
     r.fs(p.bloomColor);
     p.bloomIntensity = r.f();
@@ -717,8 +886,71 @@ void readPostProc30(Rd& r, PostProc& p) {
     }
 }
 
+// gd09 spec 4.3: PostProc rev 30 in the game's save order [C: 318/318].
+// GD09_PP30_LEGACY=1: the earlier fitted reader (mirror / unnamed floats).
+void readPostProc30(Rd& r, PostProc& p) {
+    p.header = r.header();
+    r.fs(p.bloomColor);
+    p.bloomIntensity = r.f();
+    p.bloomThreshold = r.f();
+    p.bloomSize = 0;
+    p.luminanceMap = r.str();
+    checkVersion(r.u32(), "ColorXfm", 0);
+    for (float& v : p.colorXfm) v = r.f();
+    p.hue = r.f();
+    p.saturation = r.f();
+    p.lightness = r.f();
+    p.contrast = r.f();
+    p.brightness = r.f();
+    for (auto& lvl : p.levels) r.fs(lvl);
+    r.fs(p.flickerIntensity);
+    r.fs(p.flickerSecs);
+    r.fs(p.noiseBaseScale);
+    p.noiseTopScale = r.f();
+    p.noiseIntensity = r.f();
+    p.noiseStationary = r.b();
+    p.noiseMap = r.str();
+    p.trailThreshold = r.f();
+    p.trailDuration = r.f();
+    p.emulateFps = r.f();
+    p.posterLevels = r.f();
+    p.posterMin = r.f();
+    p.mirror = 0;  // Beatles has no mirror field
+    p.kaleidoComplexity = r.f();
+    p.kaleidoSize = r.f();
+    p.kaleidoAngle = r.f();
+    p.kaleidoRadius = r.f();
+    p.kaleidoFlipUVs = r.b();
+    p.distortionScale = r.f();
+    p.hallRate = r.f();
+    r.fs(p.hallColor);
+    p.hallMix = r.f();
+    p.hallSolid = r.b();
+    p.motionBlurBlend = r.f();
+    r.fs(p.motionBlurWeight);
+    p.gradientMap = r.str();
+    p.gradientOpacity = r.f();
+    p.gradientIndex = r.f();
+    p.gradientStart = r.f();
+    p.gradientEnd = r.f();
+    p.gradient = {p.gradientOpacity, p.gradientIndex, p.gradientStart, p.gradientEnd};
+    p.refractionMap = r.str();
+    p.refractDist = r.f();
+    r.fs(p.refractScale);
+    r.fs(p.refractPanning);
+    p.refractAngle = r.f();
+    r.fs(p.refractVelocity);
+    p.chromaticAberration = r.f();
+    r.fs(p.vignetteColor);
+    p.vignetteIntensity = r.f();
+    // As rev 20: the 3x3 stored per input channel, read per output channel.
+    for (int a = 0; a < 3; ++a)
+        for (int b = a + 1; b < 3; ++b) std::swap(p.colorXfm[size_t(a * 3 + b)], p.colorXfm[size_t(b * 3 + a)]);
+}
+
 void readPostProc(Rd& r, PostProc& p) {
-    if (p.version == 30) return readPostProc30(r, p);
+    static const bool pp30Legacy = SDL_getenv("GD09_PP30_LEGACY") != nullptr;
+    if (p.version == 30) return pp30Legacy ? readPostProc30Fitted(r, p) : readPostProc30(r, p);
     if (p.version != 20) checkVersion(p.version, "PostProc", 18);
     p.header = r.header();
     r.fs(p.bloomColor);
@@ -927,6 +1159,7 @@ const std::map<std::string, WorldDecoder>& worldDecoders() {
         {"LightPreset", dec<LightPreset>(readLightPreset)},
         {"Spotlight", dec<Spotlight>(readSpotlight)},
         {"WorldCrowd", dec<WorldCrowd>(readWorldCrowd)},
+        {"P9WaypointConfiguration", dec<P9WaypointConfiguration>(readP9WaypointConfiguration)},
         {"EventTrigger", dec<EventTrigger>(readEventTrigger)},
         {"EventAnim", dec<EventAnim>(readEventAnim)},
         {"PostProc", dec<PostProc>(readPostProc)},

@@ -993,12 +993,20 @@ void objectDirPre(In& in, DirObj& d) {
     o.proxyFile = in.str();
     o.subdirs = in.strList();
     o.inlineProxy = 0;  // RB: an inline directory follows the record's end marker (scene/milo.cpp)
-    if (rev >= 22) o.inlineSubdirs = in.strList();
+    // gd09 spec 2.5: `list subdirs, u8, list inlineSubdirs, [inline dirs],
+    // str, str, u8 hasProps` (the u8 comes before the inline list; the two
+    // orders agree only when the list is empty). GD09_ODORDER_LEGACY=1: the
+    // u8 after the inline directories, as before.
+    if (rev >= 22) {
+        static const bool legacy = std::getenv("GD09_ODORDER_LEGACY") != nullptr;
+        if (!legacy) in.u8(), d.objectDir.postU8Read = true;
+        o.inlineSubdirs = in.strList();
+    }
 }
 
 void objectDirPost(In& in, DirObj& d) {
     if (d.objectDir.rev >= 22) {
-        in.u8();  // [Q]
+        if (!d.objectDir.postU8Read) in.u8();  // [Q]
         d.objectDir.postRef0 = in.str();
         d.objectDir.postRef1 = in.str();
         ObjectHeader& h = d.header;
@@ -1062,6 +1070,7 @@ void worldDirPost(In& in, DirObj& d) {
     w.camshots = in.strList();
     w.list160 = in.strList();
     w.list174 = in.strList();
+    if (d.version >= 18) w.trailing = in.str();  // gd09 spec 2.5 [Q: meaning]
 }
 
 void trackDirPost(In& in, DirObj& d) {
@@ -1253,12 +1262,14 @@ std::unique_ptr<DirObj> decodeDir(const std::string& cls, const std::string& nam
     // instance's transform, draw and environ). Drawn as a proxy of that file.
     std::string sharedFile;
     if (cls == "WorldInstance") {
-        expectVersion(d->version, 0, "WorldInstance");
+        // The Beatles: rev 1 (gd09 spec 2.5), the same fields plus a flag.
+        if (d->version != 1) expectVersion(d->version, 0, "WorldInstance");
         sharedFile = in.str();
     }
     if (cls == "WorldDir") {
         // WorldDir PreLoad (0x8224e5c0): its fields, then PanelDir's chain.
-        expectVersion(d->version, kWorldDirRev, "WorldDir");
+        // The Beatles: rev 18 (gd09 spec 2.5), the same leading fields, one more name at the end.
+        if (d->version != 18) expectVersion(d->version, kWorldDirRev, "WorldDir");
         d->world.unknown0 = in.u32();
         d->world.unknown1 = in.u32();
         d->world.hudFile = in.str();
@@ -1291,7 +1302,18 @@ std::unique_ptr<DirObj> decodeDir(const std::string& cls, const std::string& nam
     const auto& od = d->objectDir;
     if (!own && (od.inlineProxy == 1 || od.inlineProxy == 2) && !od.proxyFile.empty()) in.seek(inlineDir(in.pos()));
     // Beatles rev 22: the inline sub-directories, inside this record.
+    // gd09 spec 1/2.5: only names whose directory header actually follows
+    // (entry copies often list names without bodies); the callback returns
+    // the position unchanged when none is there.
     for (size_t i = 0; i < od.inlineSubdirs.size(); ++i) in.seek(inlineDir(in.pos()));
+    // WorldInstance rev 1 (gd09 spec 1): u8 (ObjectDir's), u8 flag; 0: the
+    // shared file's persistent objects follow as an inline directory.
+    if (cls == "WorldInstance" && d->version >= 1 && od.rev >= 22) {
+        if (!d->objectDir.postU8Read) in.u8();
+        d->objectDir.instanceFlag = in.u8();
+        d->objectDir.postU8Read = true;
+        if (d->objectDir.instanceFlag == 0) in.seek(inlineDir(in.pos()));
+    }
     // PostLoad chain, base class first.
     if (cls == "GHTrackDir" || cls == "TrackDir" || cls == "GemTrackDir") trackDirPost(in, *d);
     else if (cls == "PanelDir") panelDirPost(in, *d);
@@ -1350,6 +1372,13 @@ ObjectHeader readObjectHeaderAt(const Bytes& record, size_t& pos) {
     ObjectHeader h = readObjectHeader(in);
     pos = in.pos();
     return h;
+}
+
+DataNode readDataArrayAt(const Bytes& record, size_t& pos) {
+    In in(record, pos);
+    DataNode n = readArray(in, 0);
+    pos = in.pos();
+    return n;
 }
 
 void readTransAt(const Bytes& record, size_t& pos, Trans& t) {

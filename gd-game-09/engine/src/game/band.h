@@ -57,6 +57,10 @@ public:
         // Rock Band: the premade character per instrument (guitar, bass,
         // drum, vocals -> characters.dtb prefab name); empty: the port's pick.
         std::map<std::string, std::string> rbPrefab;
+        // gd09 (spec 2.2 step 7, 5.1-5.2): the Beatles' members' outfit,
+        // era, tempo and instrument body per member (george john paul ringo).
+        bool p9 = false;
+        std::string p9Outfit, p9Era, p9Tempo;
         // C30 (GAP-023): the instruments the players play (guitar, bass, drum,
         // vocals). A player without a character of their own plays one of
         // the selectable premades (prefabs.dta (selectable TRUE): guitar6
@@ -279,6 +283,12 @@ public:
 private:
     void assemble(const GameData& data, const SongInfo& song);
     bool assembleRb(const GameData& data, const SongInfo& song);  // game/rb_band.cpp
+    bool assembleP9(const GameData& data);                        // game/rb_band.cpp (gd09)
+public:
+    // gd09 spec 4.10: a member placed at a waypoint configuration's slot.
+    void p9Place(const std::string& member, const scene::Xfm& xfm, bool shown);
+    void p9Teleport(const std::string& member, const scene::Xfm& xfm);
+private:
     void rbPoll(Member& m);
     static bool winClipLegacy();
     chr::ClipSet* rbRealtimeSet(Member& m);

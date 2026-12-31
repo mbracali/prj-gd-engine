@@ -74,6 +74,10 @@ public:
     // drawVenueLabel): the label, its world transform, `hdr`. Unset: not drawn.
     using LabelDrawer = std::function<void(gfx::MaterialRenderer&, const scene::BandLabel&, const scene::Xfm&, bool)>;
     void setLabelDrawer(LabelDrawer d) { labelDrawer_ = std::move(d); }
+    // gd09 (spec 2.4): which of the world's top-level directories draw now
+    // (the current venue / minivenue / scene); unset: all of them.
+    using PartFilter = std::function<bool(const scene::Directory*)>;
+    void setPartFilter(PartFilter f) { partFilter_ = std::move(f); }
     int labelsDrawn() const { return labels_; }
 
     int meshesDrawn() const { return meshes_; }
@@ -166,6 +170,7 @@ private:
     gfx::Camera camera_;
     const scene::CamShot* shot_ = nullptr;
     std::vector<Root> roots_;
+    PartFilter partFilter_;
     int sdProxies_ = 0, sdProxiesListed_ = 0;
     // A proxy's milo: its own draw list (drawn at the proxy's transform).
     std::unordered_map<const scene::Object*, std::vector<Root>> proxyRoots_;

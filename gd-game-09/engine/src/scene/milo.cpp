@@ -121,25 +121,35 @@ private:
             // Directory classes are decoded field by field, which also tells
             // where an inline proxied directory sits.
             auto inlineDir = [&](size_t p) {
+                // gd09 spec 1: only where a directory header actually is.
+                if (!scanLegacy() && !headerHere(p)) return p;
                 auto d = dir(p, &owner, depth + 1);
                 owner.subdirs.emplace_back(name, std::move(d));
                 return p;
             };
             std::unique_ptr<Object> o;
+            const size_t subdirsBefore = owner.subdirs.size();
             try {
                 o = decodeDir(cls, name, d_, start, isSelf, inlineDir, end);
                 o->record.assign(d_.begin() + std::ptrdiff_t(start), d_.begin() + std::ptrdiff_t(end));
             } catch (const std::exception& e) {
                 // Keep going with the marker split so one bad record does not
                 // lose the file; the object stays undecoded.
-                end = findMarker(d_, start);
-                if (end == std::string::npos) throw std::runtime_error(cls + " " + name + ": no end marker");
                 o = std::make_unique<Object>();
                 o->cls = cls;
                 o->name = name;
                 o->typed = true;
                 o->error = e.what();
-                o->record.assign(d_.begin() + std::ptrdiff_t(start), d_.begin() + std::ptrdiff_t(end));
+                if (scanLegacy()) {
+                    end = findMarker(d_, start);
+                    if (end == std::string::npos) throw std::runtime_error(cls + " " + name + ": no end marker");
+                    o->record.assign(d_.begin() + std::ptrdiff_t(start), d_.begin() + std::ptrdiff_t(end));
+                } else {
+                    // Partial nested directories attached by the failed decode are dropped.
+                    while (owner.subdirs.size() > subdirsBefore) owner.subdirs.pop_back();
+                    size_t p = start;
+                    end = scanRecord(p, name, owner, depth, o->record);
+                }
                 if (o->record.size() >= 4) o->version = be32(o->record.data());
             }
             o->dir = &owner;
@@ -150,22 +160,79 @@ private:
         // Rock Band writes an object's inline sub-directory after the
         // object's own end marker (attached below), not inside its record
         // [C data: every file parses to its end; agents/scratch m1 split.py].
-        end = findMarker(d_, pos);
-        if (end == std::string::npos) throw std::runtime_error(cls + " " + name + ": no end marker");
+        // The Beatles (gd09 spec 1): directory-class entries (Character,
+        // P9Character, CharClipSet ...) hold inline directories *inside* the
+        // record, before its end marker. Non-greedy: before the next marker,
+        // look for a nested header; skip that directory and look again. The
+        // record keeps the owning bytes around the nested ones.
+        // GD09_INLINESCAN_LEGACY=1: the plain marker split.
+        Bytes rec;
+        if (scanLegacy()) {
+            end = findMarker(d_, pos);
+            if (end == std::string::npos) throw std::runtime_error(cls + " " + name + ": no end marker");
+            rec.assign(d_.begin() + std::ptrdiff_t(start), d_.begin() + std::ptrdiff_t(end));
+        } else {
+            size_t p = pos;
+            end = scanRecord(p, name, owner, depth, rec);
+        }
         std::unique_ptr<Object> o;
         if (isSelf) {
             o = std::make_unique<Object>();
             o->cls = cls;
             o->name = name;
-            o->record.assign(d_.begin() + std::ptrdiff_t(start), d_.begin() + std::ptrdiff_t(end));
+            o->record = std::move(rec);
             if (o->record.size() >= 4) o->version = be32(o->record.data());
         } else {
-            o = decodeObject(cls, name, d_.data() + start, end - start);
+            o = decodeObject(cls, name, rec.data(), rec.size());
         }
         o->dir = &owner;
         pos = end + 4;
         attachFollowing(pos, name, owner, depth);
         return o;
+    }
+
+    static bool scanLegacy() {
+        static const bool v = SDL_getenv("GD09_INLINESCAN_LEGACY") != nullptr;
+        return v;
+    }
+    bool headerHere(size_t p) const {
+        if (p + 8 > d_.size() || be32(&d_[p]) != kDirVersion) return false;
+        const size_t m = findMarker(d_, p);
+        return inlineHeaderAt(d_, p, m == std::string::npos ? d_.size() : m);
+    }
+    // From `pos` to the record's end marker, skipping (and attaching to
+    // `owner`) every nested directory found before the next marker; returns
+    // the marker's position, `rec` holds the record without the nested bytes.
+    size_t scanRecord(size_t pos, const std::string& name, Directory& owner, int depth, Bytes& rec) {
+        rec.clear();
+        uint8_t ver[4];
+        const uint8_t be[4] = {0, 0, 0, uint8_t(kDirVersion)};
+        const bool big = be32(be) == kDirVersion;
+        for (int i = 0; i < 4; ++i) ver[i] = big ? be[i] : be[3 - i];
+        for (;;) {
+            const size_t m = findMarker(d_, pos);
+            if (m == std::string::npos) throw std::runtime_error(name + ": no end marker");
+            size_t q = pos, found = std::string::npos;
+            for (;;) {
+                auto it = std::search(d_.begin() + std::ptrdiff_t(q), d_.begin() + std::ptrdiff_t(m), ver, ver + 4);
+                if (it == d_.begin() + std::ptrdiff_t(m)) break;
+                q = size_t(it - d_.begin());
+                if (inlineHeaderAt(d_, q, m)) {
+                    found = q;
+                    break;
+                }
+                ++q;
+            }
+            if (found == std::string::npos) {
+                rec.insert(rec.end(), d_.begin() + std::ptrdiff_t(pos), d_.begin() + std::ptrdiff_t(m));
+                return m;
+            }
+            rec.insert(rec.end(), d_.begin() + std::ptrdiff_t(pos), d_.begin() + std::ptrdiff_t(found));
+            size_t after = found;
+            auto d = dir(after, &owner, depth + 1);
+            owner.subdirs.emplace_back(name, std::move(d));
+            pos = after;
+        }
     }
 
     // The inline directories that follow an object's end marker belong to it.
