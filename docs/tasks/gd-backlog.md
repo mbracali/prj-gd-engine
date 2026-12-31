@@ -1229,8 +1229,9 @@ universal launcher, not released on its own.
 
 | ID | Class | Status | Item | Notes | From |
 |---|---|---|---|---|---|
-| GD09-001 | Original | 🟡 12-30 | Discovery: the disc and its formats, the executable in Ghidra, what gd-game-01 / gd-game-02 give it; plan with the owner (wave 15: gd08 engine as base, Xenia reference) | `gd-game-09/agent-instructions.md`, [docs/platform/adding-a-game.md](../platform/adding-a-game.md) | New 10-28 |
-| GD09-002 | Original | 🟡 12-30 | C1: boots to its own main menu on the gd08 engine (disc, ARK, milo/DTA revisions, launcher module, check.sh gd09) | gd-game-09/agents/CHANGES.md | Wave 15 12-30 |
+| GD09-001 | Original | ✅ 12-30 | Discovery: the disc and its formats, the executable in Ghidra, what gd-game-01 / gd-game-02 give it; plan with the owner (wave 15: gd08 engine as base, Xenia reference) | `gd-game-09/agent-instructions.md`, [docs/platform/adding-a-game.md](../platform/adding-a-game.md) | New 10-28 |
+| GD09-002 | Original | ✅ 12-30 | C1: boots to its own main menu on the gd08 engine (disc, ARK, milo/DTA revisions, launcher module, check.sh gd09) | gd-game-09/agents/CHANGES.md | Wave 15 12-30 |
+| GD09-003 | Original | 🟡 12-31 | C2-C12: menus, quickplay, story, results, venues, director, band, crowd, harmonies to match the original (song audio silent: v16 moggs); open: track offset, Cavern extras, loading art, story movie/photos/save | gd-game-09/agents/PROGRESS.md | Wave 15 12-31 |
 
 
 ## gd-game-10: Guitar Hero: Metallica (Xbox 360)

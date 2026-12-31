@@ -9,7 +9,7 @@ platforms: [Xbox 360, PlayStation 3, Wii]
 based_on: Xbox 360
 guitar_dream_version: "0.0.0"
 ready_to_play: false
-completeness: 0.05
+completeness: 0.5
 # How the launcher recognises this game's disc image (by content, not name).
 iso_signatures:
   - format: xdvdfs          # Xbox 360 disc
