@@ -1054,11 +1054,30 @@ void CameraDirector::frameShot(const ShotScene& world, const scene::CamShot& sho
         // Beatles keyframes name no focal target; the original blurs them).
         // GD09_P9FOCAL_LEGACY=1: menu panels' shots only, as before.
         static const bool songFocalLegacy = SDL_getenv("GD09_P9FOCAL_LEGACY") != nullptr;
+        // gd09 C16 (r9 5.1): no focal target: the average of every resolved
+        // target (the centroid); one-sided focus: that keyframe's distance
+        // for both, no fade; nothing resolves: DOF off.
+        // GD09_DOFCENTROID_LEGACY=1: the first target, max_blur faded.
+        static const bool centroidLegacy = SDL_getenv("GD09_DOFCENTROID_LEGACY") != nullptr;
         if ((focalFallback || !songFocalLegacy) && !focalLegacy) {
-            if (!hfa && ka.focalTarget.object.empty() && !ka.targets.empty()) hfa = world.targetPoint(ka.targets.front(), fa);
-            if (!hfb && kb.focalTarget.object.empty() && !kb.targets.empty()) hfb = world.targetPoint(kb.targets.front(), fb);
+            auto centroid = [&](const auto& k, V3& out) {
+                if (centroidLegacy) return !k.targets.empty() && world.targetPoint(k.targets.front(), out);
+                V3 sum{0, 0, 0}, p;
+                int n = 0;
+                for (const auto& tg : k.targets)
+                    if (world.targetPoint(tg, p)) sum = {sum[0] + p[0], sum[1] + p[1], sum[2] + p[2]}, ++n;
+                if (n) out = {sum[0] / float(n), sum[1] / float(n), sum[2] / float(n)};
+                return n > 0;
+            };
+            if (!hfa && ka.focalTarget.object.empty()) hfa = centroid(ka, fa);
+            if (!hfb && kb.focalTarget.object.empty()) hfb = centroid(kb, fb);
         }
-        if (hfa && hfb) {
+        if (!centroidLegacy && (hfa != hfb)) {
+            const float dd = len(sub(hfa ? fa : fb, x.pos));
+            const float m = ka.focusBlurMultiplier + (kb.focusBlurMultiplier - ka.focusBlurMultiplier) * t;
+            *dof = {true, dd * (1 + m), ka.blurDepth + (kb.blurDepth - ka.blurDepth) * t, ka.maxBlur + (kb.maxBlur - ka.maxBlur) * t,
+                    ka.minBlur + (kb.minBlur - ka.minBlur) * t};
+        } else if (hfa && hfb) {
             const float da = len(sub(fa, x.pos)), db = len(sub(fb, x.pos));
             const float m = ka.focusBlurMultiplier + (kb.focusBlurMultiplier - ka.focusBlurMultiplier) * t;
             const float dd = da + (db - da) * t;

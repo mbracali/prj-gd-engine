@@ -309,6 +309,7 @@ private:
     };
     const PropAnimData& propAnim(const scene::Object* o) const;
     void propAnimFrame(const scene::Object* anim, float frame);
+    bool propAnim2(const scene::Object* anim, const rbprop::KeySet& k, size_t i, float frame, const rbprop::Key& v, scene::Object* o);
     mutable std::unordered_map<const scene::Object*, PropAnimData> propAnims_;
     std::unordered_map<const void*, size_t> propEvents_;
     std::unordered_map<const scene::Object*, std::string> texDraws_;  // texRendererDraw

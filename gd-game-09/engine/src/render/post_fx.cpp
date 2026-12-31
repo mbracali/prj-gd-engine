@@ -91,6 +91,7 @@ void main() {
 uniform sampler2D sSrc;
 vec3 bright(vec2 uv) {
     vec3 c = texture(sSrc, uv).rgb * (uSource.w > 0.0 ? uSource.w : 4.0);
+    if (uThresholds.w < -150.0) return min(c, vec3(1.0)) * clamp(dot(uThresholds.rgb, c), 0.0, 1.0);  // gd09 C16: luminance / T
     if (uThresholds.w < -50.0) return min(c, vec3(1.0)) * uThresholds.rgb;  // rev 30's tinted bloom (bloomTint)
     float m = clamp(dot(uThresholds.rgb, c) + uThresholds.w, 0.0, 1.0);
     return min(c, vec3(1.0)) * m;
@@ -99,6 +100,17 @@ void main() {
     vec2 d = 0.5 * uSource.xy;
     fragColor = vec4(0.25 * (bright(vUv + vec2(-d.x, -d.y)) + bright(vUv + vec2(d.x, -d.y)) +
                              bright(vUv + vec2(-d.x, d.y)) + bright(vUv + vec2(d.x, d.y))), 1.0);
+}
+#elif PASS_COMBINE
+// gd09 C16 (r9 5.2): the pyramid's three levels, averaged here, the composite gain x 3 sums them [Q: the
+// original's combine], times the bloom colour (normalised; the composite
+// scales by its largest channel).
+uniform sampler2D sSrc;
+uniform sampler2D sSrc2;
+uniform sampler2D sSrc3;
+void main() {
+    vec3 s = texture(sSrc, vUv).rgb + texture(sSrc2, vUv).rgb + texture(sSrc3, vUv).rgb;
+    fragColor = vec4(s * (1.0 / 3.0) * uThresholds.rgb, 1.0);
 }
 #elif PASS_COPY
 uniform sampler2D sSrc;
@@ -347,7 +359,10 @@ PostProcState postProcState(const scene::PostProc& pp, const std::function<Textu
     // region means' mean difference 26.8 without the bloom, 13.9 at x1,
     // 5.2 at x2, 11.2 at x3; the record's size field is not identified].
     // GD09_BLOOM30_SIZE=<n> / GD09_BLOOM30_GAIN=<x> try others.
-    if (pp.version == 30) {
+    // gd09 C16 (r9 5.2): rev 30's bloom is the pyramid; GD09_BLOOM30_LEGACY=1: the fitted tinted bloom below.
+    static const bool bloomFitLegacy = SDL_getenv("GD09_BLOOM30_LEGACY") != nullptr;
+    if (pp.version == 30 && !bloomFitLegacy) s.bloomPyramid = true;
+    if (pp.version == 30 && bloomFitLegacy) {
         static const float size30 = SDL_getenv("GD09_BLOOM30_SIZE") ? float(SDL_atof(SDL_getenv("GD09_BLOOM30_SIZE"))) : 10.0f;
         static const float gain30 = SDL_getenv("GD09_BLOOM30_GAIN") ? float(SDL_atof(SDL_getenv("GD09_BLOOM30_GAIN"))) : 2.0f;
         s.bloomTint = true;
@@ -432,7 +447,7 @@ PostFx::~PostFx() {
 
 void PostFx::destroyTargets() {
     historyValid_ = false;
-    for (TargetId* t : {&hdr_, &dofA_, &dofB_, &bloomHalf_, &bloomA_, &bloomB_, &ldr_, &ldrPrev_}) {
+    for (TargetId* t : {&hdr_, &dofA_, &dofB_, &bloomHalf_, &bloomA_, &bloomB_, &bloomL2a_, &bloomL2b_, &bloomL3a_, &bloomL3b_, &bloomSum_, &ldr_, &ldrPrev_}) {
         if (*t) device_.destroyTarget(*t);
         *t = {};
     }
@@ -462,17 +477,30 @@ bool PostFx::ensureTargets(int w, int h) {
     const int hw = std::max(1, w / 2), hh = std::max(1, h / 2), qw = std::max(1, w / 4), qh = std::max(1, h / 4);
     // The DOF and bloom buffers are 8-bit in GH2 (the screen's format, 0x821D5E30) [I]: they clamp at 1.
     const TargetFormat dofFormat = f16 ? TargetFormat::RGBA16F : TargetFormat::RGBA8;
-    dofA_ = device_.createTarget(TargetDesc{hw, hh, false, dofFormat}, error);
-    dofB_ = device_.createTarget(TargetDesc{hw, hh, false, dofFormat}, error);
+    // gd09 C16 (r9 5.1): the DOF buffer is a quarter of the picture
+    // (W/4 x H/4). GD09_DOF_LEGACY=1: half (640 x 320 at 720p's scale).
+    static const bool dofLegacy = SDL_getenv("GD09_DOF_LEGACY") != nullptr;
+    const int dw = dofLegacy ? hw : qw, dh = dofLegacy ? hh : qh;
+    dofW_ = dw, dofH_ = dh;
+    dofA_ = device_.createTarget(TargetDesc{dw, dh, false, dofFormat}, error);
+    dofB_ = device_.createTarget(TargetDesc{dw, dh, false, dofFormat}, error);
     if (f16 && (!dofA_ || !dofB_)) {
         if (dofA_) device_.destroyTarget(dofA_);
         if (dofB_) device_.destroyTarget(dofB_);
-        dofA_ = device_.createTarget(TargetDesc{hw, hh, false, TargetFormat::RGBA8}, error);
-        dofB_ = device_.createTarget(TargetDesc{hw, hh, false, TargetFormat::RGBA8}, error);
+        dofA_ = device_.createTarget(TargetDesc{dw, dh, false, TargetFormat::RGBA8}, error);
+        dofB_ = device_.createTarget(TargetDesc{dw, dh, false, TargetFormat::RGBA8}, error);
     }
     bloomHalf_ = device_.createTarget(TargetDesc{hw, hh, false, TargetFormat::RGBA8}, error);
     bloomA_ = device_.createTarget(TargetDesc{qw, qh, false, TargetFormat::RGBA8}, error);
     bloomB_ = device_.createTarget(TargetDesc{qw, qh, false, TargetFormat::RGBA8}, error);
+    {
+        const int w16 = std::max(1, w / 16), h16 = std::max(1, h / 16), w64 = std::max(1, w / 64), h64 = std::max(1, h / 64);
+        bloomL2a_ = device_.createTarget(TargetDesc{w16, h16, false, TargetFormat::RGBA8}, error);
+        bloomL2b_ = device_.createTarget(TargetDesc{w16, h16, false, TargetFormat::RGBA8}, error);
+        bloomL3a_ = device_.createTarget(TargetDesc{w64, h64, false, TargetFormat::RGBA8}, error);
+        bloomL3b_ = device_.createTarget(TargetDesc{w64, h64, false, TargetFormat::RGBA8}, error);
+        bloomSum_ = device_.createTarget(TargetDesc{qw, qh, false, TargetFormat::RGBA8}, error);
+    }
     if (!hdr_ || !dofA_ || !dofB_ || !bloomHalf_ || !bloomA_ || !bloomB_) {
         SDL_Log("post: cannot make the buffers (%s); post-processing off", error.c_str());
         destroyTargets();
@@ -494,6 +522,7 @@ ProgramDesc PostFx::describe(Pass pass, uint32_t key) {
     def("PASS_DOWNSAMPLE", pass == Pass::Downsample);
     def("PASS_BLUR", pass == Pass::Blur7 || pass == Pass::Blur15);
     def("PASS_COPY", pass == Pass::Copy);
+    def("PASS_COMBINE", pass == Pass::Combine);
     switch (pass) {
     case Pass::Collapse:
         d.name = "downsample_collapse";
@@ -510,6 +539,10 @@ ProgramDesc PostFx::describe(Pass pass, uint32_t key) {
     case Pass::Copy:
         d.name = "post_copy";
         d.samplers = {"sSrc"};
+        return d;
+    case Pass::Combine:
+        d.name = "bloom_combine";
+        d.samplers = {"sSrc", "sSrc2", "sSrc3"};
         return d;
     case Pass::Blur7:
     case Pass::Blur15: {
@@ -570,7 +603,7 @@ uint32_t PostFx::compositeKey(const PostProcState& s, bool dof) {
 
 std::vector<ProgramDesc> PostFx::allPrograms() {
     std::vector<ProgramDesc> all;
-    for (Pass p : {Pass::Collapse, Pass::Bright, Pass::Downsample, Pass::Blur7, Pass::Blur15, Pass::Debug, Pass::Copy})
+    for (Pass p : {Pass::Collapse, Pass::Bright, Pass::Downsample, Pass::Blur7, Pass::Blur15, Pass::Debug, Pass::Copy, Pass::Combine})
         all.push_back(describe(p, postkey::All));
     const uint32_t bits[7] = {postkey::ColorXfm, postkey::Noise, postkey::Dof, postkey::Bloom, postkey::LumMap, postkey::HdrOut, postkey::Fog};
     for (uint32_t m = 0; m < 128; ++m) {
@@ -703,7 +736,11 @@ void PostFx::end() {
     if (dof) {
         const float n = dof_.nearPlane, f = dof_.farPlane;
         auto depthAt = [&](float d) { return d < n ? 0.0f : (f - f * n / d) / (f - n); };
-        const float zf = depthAt(dof_.focusDistance), zb = depthAt(dof_.focusDistance * (1 - std::max(dof_.blurDepth, 0.001f)));
+        float zf = depthAt(dof_.focusDistance);
+        const float zb = depthAt(dof_.focusDistance * (1 - std::max(dof_.blurDepth, 0.001f)));
+        // gd09 C16 (r9 5.1): zFocus at least zEdge + 0.001 (GD09_DOF_LEGACY=1: only the span guard).
+        static const bool dofLegacy = SDL_getenv("GD09_DOF_LEGACY") != nullptr;
+        if (!dofLegacy) zf = std::max(zf, zb + 0.001f);
         float span = zf - zb;
         if (std::fabs(span) < 1e-7f) span = 1e-7f;
         // gd09 C9 (r6 5.2 item 1): the world's composite clamps the blur to
@@ -745,7 +782,17 @@ void PostFx::end() {
         // GD09_UI_BLOOM_MASK=panel: every panel pixel blooms (C29's rule);
         // =colour: the world's rule.
         static const std::string maskRule = SDL_getenv("GD09_UI_BLOOM_MASK") ? SDL_getenv("GD09_UI_BLOOM_MASK") : "";
-        if (state_.bloomTint) {
+        if (state_.bloomPyramid) {
+            // gd09 C16 (r9 5.2): (0.3, 0.59, 0.11) / T, T = max(threshold, 1).
+            // The mask is sat(luminance / T) [I: the curve; the constant is C].
+            // Test aid: GD09_BLOOM9_PASS=lum (T ignored: the main menu 9.0
+            // against 2.8 fitted, but Rooftop's sky goes orange) or full (every pixel).
+            static const std::string pm = SDL_getenv("GD09_BLOOM9_PASS") ? SDL_getenv("GD09_BLOOM9_PASS") : "";
+            const float T = pm == "lum" ? 1.0f : std::max(thr, 1.0f);
+            b.thresholds[0] = 0.3f / T, b.thresholds[1] = 0.59f / T, b.thresholds[2] = 0.11f / T;
+            b.thresholds[3] = -200;  // the bright pass's luminance marker
+            if (pm == "full") b.thresholds[0] = b.thresholds[1] = b.thresholds[2] = 1, b.thresholds[3] = -100;
+        } else if (state_.bloomTint) {
             for (int i = 0; i < 3; ++i) b.thresholds[i] = state_.bloomColor[size_t(i)];
             b.thresholds[3] = -100;  // the bright pass's tint marker
         } else if (ui_ && maskRule == "panel") {
@@ -802,8 +849,12 @@ void PostFx::end() {
         for (int pass = 0; pass < 2; ++pass) {
             for (int i = 0; i < 7; ++i) {
                 const float o = kDofTaps[i] * dofSpread;
-                s.taps[i][0] = pass == 0 ? o / kDofLowW : 0;
-                s.taps[i][1] = pass == 0 ? 0 : o / kDofLowH;
+                // gd09 C16 (r9 5.1): uv step = tap x 0.666 x (W/4) / 204800 across and
+                // x (H/4) / 64800 down (0.666/640, 0.666/360 at 720p).
+                static const bool dofLegacy = SDL_getenv("GD09_DOF_LEGACY") != nullptr;
+                const float sx = dofLegacy ? 1.0f / kDofLowW : float(dofW_) / 204800.0f, sy = dofLegacy ? 1.0f / kDofLowH : float(dofH_) / 64800.0f;
+                s.taps[i][0] = pass == 0 ? o * sx : 0;
+                s.taps[i][1] = pass == 0 ? 0 : o * sy;
                 s.taps[i][2] = 1.0f / 7;
             }
             const TextureId src = device_.targetTexture(pass == 0 ? dofA_ : dofB_);
@@ -821,10 +872,57 @@ void PostFx::end() {
         quad(bloomHalf_, program(Pass::Bright, 0), &hdrTex, &point, 1, &s, sizeof s);
         const TextureId half = device_.targetTexture(bloomHalf_);
         quad(bloomA_, program(Pass::Downsample, 0), &half, &linear, 1, &s, sizeof s);
+        if (state_.bloomPyramid) {
+            // gd09 C16 (r9 5.2): levels W/4, W/16, W/64, each from the one
+            // before, blurred with the 15-tap gaussian (offsets -6.5 .. 7.5
+            // texels of the level, across then down), then summed.
+            static constexpr float kW[15] = {.01593f, .02708f, .04242f, .06125f, .08151f, .09997f, .11299f, .1177f,
+                                             .11299f, .09997f, .08151f, .06125f, .04242f, .02708f, .01593f};
+            auto blur = [&](TargetId a, TargetId bt, int lw, int lh) {
+                for (int pass = 0; pass < 2; ++pass) {
+                    for (int i = 0; i < 15; ++i) {
+                        const float o = float(i) - 6.5f;
+                        s.taps[i][0] = pass == 0 ? o / float(lw) : 0;
+                        s.taps[i][1] = pass == 0 ? 0 : o / float(lh);
+                        s.taps[i][2] = kW[i];
+                    }
+                    const TextureId src = device_.targetTexture(pass == 0 ? a : bt);
+                    quad(pass == 0 ? bt : a, program(Pass::Blur15, 0), &src, &linear, 1, &s, sizeof s);
+                }
+            };
+            const int qw = std::max(1, w_ / 4), qh = std::max(1, h_ / 4), w16 = std::max(1, w_ / 16), h16 = std::max(1, h_ / 16),
+                      w64 = std::max(1, w_ / 64), h64 = std::max(1, h_ / 64);
+            blur(bloomA_, bloomB_, qw, qh);
+            // A 4x reduction: four bilinear fetches one source texel off the centre.
+            PostBlock dn = s;
+            dn.source[3] = 1;
+            dn.source[0] = 2.0f / float(qw), dn.source[1] = 2.0f / float(qh);
+            const TextureId l1 = device_.targetTexture(bloomA_);
+            quad(bloomL2a_, program(Pass::Collapse, 0), &l1, &linear, 1, &dn, sizeof dn);
+            blur(bloomL2a_, bloomL2b_, w16, h16);
+            dn.source[0] = 2.0f / float(w16), dn.source[1] = 2.0f / float(h16);
+            const TextureId l2 = device_.targetTexture(bloomL2a_);
+            quad(bloomL3a_, program(Pass::Collapse, 0), &l2, &linear, 1, &dn, sizeof dn);
+            blur(bloomL3a_, bloomL3b_, w64, h64);
+            // The colour constant bloom_color.rgb x bloom_intensity, split into its
+            // direction (here) and its largest channel (the composite's gain).
+            float col[3], mx = 0;
+            for (int i = 0; i < 3; ++i) col[i] = std::max(0.0f, state_.bloomColor[size_t(i)] * state_.bloomIntensity), mx = std::max(mx, col[i]);
+            PostBlock cb = s;
+            // The levels summed [Q: the combine; summed is closer on the main menu
+            // and Budokan s90 than averaged]; test aid GD09_BLOOM9_AVG=1 averages them.
+            static const float levelGain = SDL_getenv("GD09_BLOOM9_AVG") ? 1.0f : 3.0f;
+            for (int i = 0; i < 3; ++i) cb.thresholds[i] = mx > 0 ? col[i] / mx : 0.0f;
+            mx *= levelGain;
+            const TextureId lv[3] = {device_.targetTexture(bloomA_), device_.targetTexture(bloomL2a_), device_.targetTexture(bloomL3a_)};
+            const SamplerState ls[3] = {linear, linear, linear};
+            quad(bloomSum_, program(Pass::Combine, 0), lv, ls, 3, &cb, sizeof cb);
+            b.bloom[0] = mx;
+        }
         const float step = state_.bloomSize / 7.0f, fall = std::log(0.1f) / 49.0f;
         float sum = 1;
         for (int i = 1; i < 8; ++i) sum += 2 * std::exp(fall * float(i * i));
-        for (int pass = 0; pass < 2; ++pass) {
+        for (int pass = 0; pass < 2 && !state_.bloomPyramid; ++pass) {
             const float dx = pass == 0 ? 0 : step / 320.0f, dy = pass == 0 ? step / 180.0f : 0;
             s.taps[0][0] = s.taps[0][1] = 0;
             s.taps[0][2] = 1 / sum;
@@ -847,7 +945,7 @@ void PostFx::end() {
     // drawer, gfx::UiView::drawSpotlights).
     const bool fog = fog_.on && fog_.beams && fog_.density;
     if (fog) b.fog[0] = fog_.c82x, b.fog[1] = fog_.c82y, b.fog[2] = fog_.c91x;
-    TextureId tex[9] = {hdrTex, device_.targetTexture(dofA_), device_.targetDepth(hdr_), device_.targetTexture(bloomA_),
+    TextureId tex[9] = {hdrTex, device_.targetTexture(dofA_), device_.targetDepth(hdr_), device_.targetTexture(bloom && state_.bloomPyramid ? bloomSum_ : bloomA_),
                         state_.luminanceMap, state_.noiseMap ? state_.noiseMap : noise_, fog ? fog_.beams : noise_, fog ? fog_.density : noise_, noise_};
     // The noise map (s13, 0x827D9190): Function_8246AC70(13, 1) sets the
     // fetch constant's mag / min filter linear and its mip filter (bits 23-24)

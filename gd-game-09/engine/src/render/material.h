@@ -51,6 +51,7 @@ struct Material {
     bool intensify = false;
     bool cull = true;
     bool perPixelLit = false;
+    bool noProjLights = false;  // gd09 C16: Mat rev 55 proj_lights off (the second flag)
     bool normalize = false;
     ZMode zMode = ZMode::Normal;
     TexGen texGen = TexGen::None;

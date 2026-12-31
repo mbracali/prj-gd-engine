@@ -248,6 +248,15 @@ void VenueView::build() {
                 const scene::Object* dr = o.dir->resolve(t->drawName);
                 SDL_Log("venue texrenderer listed %s (dirs %s): draw '%s' (%s) cam '%s' out '%s' showing %d force %d", o.name.c_str(), path.c_str(),
                         t->drawName.c_str(), dr ? dr->cls.c_str() : "-", t->cam.c_str(), t->outputTexture.c_str(), int(t->draw.showing), int(t->force));
+                if (!t->decoded) {
+                    std::string hx;
+                    for (size_t i = 0; i < t->record.size() && i < 200; ++i) {
+                        char h[4];
+                        SDL_snprintf(h, sizeof h, "%02x", t->record[i]);
+                        hx += h;
+                    }
+                    SDL_Log("venue texrenderer %s rev %u undecoded (%s) %zu bytes: %s", o.name.c_str(), t->version, t->error.c_str(), t->record.size(), hx.c_str());
+                }
             });
     for (const scene::Directory* d : dirs)
         d->forEach([&](scene::Object& o) {
@@ -544,6 +553,23 @@ void VenueView::draw(gfx::Renderer& r, int viewW, int viewH, bool hdr) {
         cam.pos = {camera_.world.m[12], camera_.world.m[13], camera_.world.m[14]};
         world_.pose().setCamera(cam);
         world_.pose().setCamParentsFollow(true);
+        // gd09 C16 (r9 1.3): a world dir whose own transform names a Cam
+        // parent (every dreamscape scene and greenscreendir: world.cam) hangs
+        // from the drawn shot camera, so its backdrop sits in front of the
+        // shot; objects parented to the dir follow it. GD09_SCENECAM_LEGACY=1: not.
+        static const bool sceneCamLegacy = SDL_getenv("GD09_SCENECAM_LEGACY") != nullptr;
+        if (!sceneCamLegacy)
+            for (const auto& part : world_.venue().parts()) {
+                const scene::Directory& r = part.milo->root();
+                const auto* own = r.self ? r.self->as<scene::DirObj>() : nullptr;
+                if (static std::set<const scene::Directory*> seen; SDL_getenv("GD09_SHOTLOG") && seen.insert(&r).second)
+                    SDL_Log("venue: dir %s own %d parent '%s' local %.0f %.0f %.0f", r.name.c_str(), own ? 1 : 0, own ? own->rnd.trans.parent.c_str() : "",
+                            own ? double(own->rnd.trans.local.pos[0]) : 0.0, own ? double(own->rnd.trans.local.pos[1]) : 0.0, own ? double(own->rnd.trans.local.pos[2]) : 0.0);
+                if (!own || own->rnd.trans.parent.empty()) continue;
+                const scene::Object* par = r.find(own->rnd.trans.parent);
+                const std::string& pn = own->rnd.trans.parent;
+                if ((par && par->as<scene::Cam>()) || (!par && pn.size() > 4 && pn.compare(pn.size() - 4, 4, ".cam") == 0)) world_.pose().setDirXfm(&r, scene::compose(own->rnd.trans.local, cam));
+            }
     }
     particleRenderer_->resetStats();
     std::fill(systemDrawn_.begin(), systemDrawn_.end(), 0);
@@ -747,6 +773,11 @@ void VenueView::drawTexRenderers(gfx::MaterialRenderer& mr) {
             st.texId = dev.targetTexture(tr.id);
             st.flipV = true;
         }
+        // gd09 C16 (r9 4.1): the output texture reaches the projected lights
+        // that name it (Hello Goodbye's flower_projection01/02.lit).
+        // GD09_PROJRT_LEGACY=1: materials only.
+        static const bool projRtLegacy = SDL_getenv("GD09_PROJRT_LEGACY") != nullptr;
+        if (!projRtLegacy) pose.setTexTarget(tr.out, dev.targetTexture(tr.id));
     }
     camera_ = cam0;
     viewW_ = w0, viewH_ = h0;
@@ -983,7 +1014,8 @@ void VenueView::drawMesh(gfx::MaterialRenderer& mr, const scene::Mesh& m, const 
     gfx::DrawContext ctx;
     ctx.bones = boneCount;
     ctx.hdr = hdr_;
-    const scene::Mat* mat = m.dir->resolve<scene::Mat>(m.mat);
+    const scene::Mat* mat = world_.pose().meshMat(&m);  // gd09 C16: a PropAnim mat key
+    if (!mat) mat = m.dir->resolve<scene::Mat>(m.mat);
     if (!mat) {
         if (!m.mat.empty()) gfx::shaderaudit::note("venue mesh without its material", m.name + " (" + m.mat + ")");  // none named: the data's
         // Development aid (C36): GD09_MATLESS_LOG=1 logs the mat-less meshes

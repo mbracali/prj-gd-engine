@@ -1067,6 +1067,7 @@ private:
     std::string venuePath_;
     // The Beatles (gd09 spec 2-3): the song's world plan and its director.
     std::unique_ptr<p9::Director> p9_;
+    const scene::EventTrigger* p9SlotTrig_ = nullptr;  // gd09 C16: the slot trigger fired last
     p9::SongPref p9Pref_;
     std::string p9SongId_;
     bool p9PendingWorld_ = false;
@@ -3208,7 +3209,26 @@ void App::updateSong(float t) {
             if (p9_) {
                 p9_->setCurrentShot(director_->shot());
                 p9_->update(double(t) / 1000.0);
-                if (const scene::CamShot* s = p9_->takeShot()) director_->forceShot(s);
+                // gd09 C16 (r9 3.1): the dir change's placement (and envs,
+                // outfits, start trigger) comes before the cut, so the new
+                // shot's teleports are not undone. GD09_P9PLACEORDER_LEGACY=1: cut first.
+                static const bool placeOrderLegacy = SDL_getenv("GD09_P9PLACEORDER_LEGACY") != nullptr;
+                const scene::CamShot* p9Cut = p9_->takeShot();
+                if (p9Cut && placeOrderLegacy) director_->forceShot(p9Cut), p9Cut = nullptr;
+                // gd09 C16 (r9 0): the new current dir's start trigger; the previous one reset.
+                auto p9Reset = [this](const scene::EventTrigger* r) {
+                    if (!r || !world_) return;
+                    for (const auto& a : r->anims) {
+                        const scene::Object* o = r->dir ? r->dir->resolve(a.anim) : nullptr;
+                        if (!o) o = venue_->find(a.anim);
+                        if (o) world_->stopAnimation(o);
+                    }
+                };
+                if (const scene::EventTrigger *fire = nullptr, *reset = nullptr; world_ && p9_->takeStartTrigger(fire, reset)) {
+                    p9Reset(reset);
+                    if (fire) world_->trigger(fire);
+                    if (SDL_getenv("GD09_SHOTLOG")) SDL_Log("p9: start trigger %s (reset %s) at %.2f s", fire ? fire->name.c_str() : "-", reset ? reset->name.c_str() : "-", double(t) / 1000.0);
+                }
                 // r5 spec 8: game_won_finale: film_rooftop; +1 s transition_white
                 // forced at 0.5; +3 s transition_white interp + transition_black at 1.
                 if (p9FinaleAt_ >= 0) {
@@ -3259,7 +3279,22 @@ void App::updateSong(float t) {
                                 SDL_Log("p9: place %s slot %d at %.1f %.1f %.1f shown %d", e.object.c_str(), slot, double(x.pos[0]), double(x.pos[1]), double(x.pos[2]), int(e.slots[size_t(slot)].second));
                             }
                         }
+                    // gd09 C16 (r9 0): the slot's trigger, when it differs from
+                    // the one fired last: reset that one, fire this one
+                    // (Abbey Road's ns_kP9*_lights.trig, Shea's ns_vox_hide).
+                    // GD09_P9SLOTTRIG_LEGACY=1: none.
+                    static const bool slotTrigLegacy = SDL_getenv("GD09_P9SLOTTRIG_LEGACY") != nullptr;
+                    const auto& trs = p9_->waypoints()->triggers;
+                    const scene::EventTrigger* st = nullptr;
+                    if (slot >= 0 && size_t(slot) < trs.size() && !trs[size_t(slot)].empty()) st = p9_->findTrig(p9_->currentDir(), trs[size_t(slot)]);
+                    if (!slotTrigLegacy && world_ && st != p9SlotTrig_) {
+                        p9Reset(p9SlotTrig_);
+                        if (st) world_->trigger(st);
+                        if (SDL_getenv("GD09_SHOTLOG")) SDL_Log("p9: slot %d trigger %s", slot, st ? st->name.c_str() : "-");
+                        p9SlotTrig_ = st;
+                    }
                 }
+                if (p9Cut) director_->forceShot(p9Cut);
             }
             director_->update();
             // Development aid: GD09_FORCE_SHOT=<CamShot> plays that shot whenever another starts;
@@ -4153,7 +4188,12 @@ bool App::loadVenue(const std::string& venue, VenueVariant variant) {
             // stopped [I]), fire <trigger>.trig of the new current dir.
             p9_->onTrigger = [this](const scene::Directory* dir, const std::string& trig, const std::string& reset, const scene::Directory* resetDir) {
                 if (!world_) return;
-                auto findTrig = [](const scene::Directory* d, const std::string& n) -> const scene::EventTrigger* {
+                // gd09 C16 (r9 1.2): the lookup also reaches the dir's sub-files
+                // (abbeyroad01default -> abbeyroad01.milo's keyboard_organ.trig).
+                // GD09_P9TRIGSUB_LEGACY=1: the dir and its inline sub-dirs only.
+                static const bool subLegacy = SDL_getenv("GD09_P9TRIGSUB_LEGACY") != nullptr;
+                auto findTrig = [this](const scene::Directory* d, const std::string& n) -> const scene::EventTrigger* {
+                    if (!subLegacy && p9_) return p9_->findTrig(d, n);
                     const scene::EventTrigger* t = nullptr;
                     if (d)
                         d->forEach([&](scene::Object& o) {
@@ -4343,7 +4383,7 @@ bool App::loadVenue(const std::string& venue, VenueVariant variant) {
                 band_->rbShotStart(*bs, !noTeleport && !(backdrop_ && backdrop_->noTeleport));
         };
         director_->onShotOver = [this](const scene::CamShot& s) {
-            if (p9_) p9_->shotOver();
+            if (p9_) p9_->shotOver(s);
             rbCamshotEnd(s);
         };
         world_->crowd().audio().open();
@@ -4536,6 +4576,7 @@ bool App::loadVenue(const std::string& venue, VenueVariant variant) {
 void App::unloadVenue() {
     backdrop_.reset();  // it lives in the venue's world
     p9_.reset();
+    p9SlotTrig_ = nullptr;
     band_.reset();
     worldDraw_ = nullptr;
     director_.reset();

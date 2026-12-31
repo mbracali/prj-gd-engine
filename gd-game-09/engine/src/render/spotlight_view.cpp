@@ -670,6 +670,10 @@ void SpotlightView::init() {
         const TexLevel lv{&white, 4};
         error.clear();
         white_ = device_.createTexture(td, &lv, error);
+        const uint32_t black = 0xff000000u;
+        const TexLevel lb{&black, 4};
+        error.clear();
+        black_ = device_.createTexture(td, &lb, error);
     }
     const float tri[6] = {-1, -1, 3, -1, -1, 3};
     triangle_ = device_.createBuffer(BufferKind::Vertex, sizeof tri, tri, false);
@@ -695,6 +699,7 @@ SpotlightView::~SpotlightView() {
     if (densityTarget_) device_.destroyTarget(densityTarget_);
     if (rbVb_) device_.destroyBuffer(rbVb_);
     if (white_) device_.destroyTexture(white_);
+    if (black_) device_.destroyTexture(black_);
 }
 
 std::vector<ProgramDesc> SpotlightView::allPrograms() { return {visDesc(), flareDesc(), beamDesc(), beamCompDesc(), rbBeamDesc()}; }
@@ -870,7 +875,12 @@ void SpotlightView::drawRbBeams(const Camera& camera, int viewW, int viewH, Text
     }();
     const Mat4 vp = camera.viewProj(zeroToOne);
     TextureId density = densityDrawn_ ? device_.targetTexture(densityTarget_) : TextureId{};
-    if (!density) density = white_;  // 0x822A9D88: no proxy -> the drawer's texture or black8x8 [I: none drawn]
+    // gd09 C16 (r9 3.1): a drawer without a proxy has no density map, so the
+    // composite adds only beam x base x 0.01 x total x 32 (Rooftop 0.32 x the
+    // beam, not 0.51 with the smoke term on a white map).
+    // GD09_BEAMDENSITY_LEGACY=1: white, as before.
+    static const bool densLegacy = SDL_getenv("GD09_BEAMDENSITY_LEGACY") != nullptr;
+    if (!density) density = densLegacy || !black_ ? white_ : black_;  // 0x822A9D88: no proxy -> the drawer's texture or black8x8
     auto set = [](float* c, float x, float y, float z, float w) { c[0] = x, c[1] = y, c[2] = z, c[3] = w; };
     for (size_t i = 0; i < rbList_.size(); ++i) {
         const RbBeam& b = rbList_[i];
@@ -928,6 +938,13 @@ void SpotlightView::drawRbBeams(const Camera& camera, int viewW, int viewH, Text
     fog_.c82x = base * 0.01f;
     fog_.c82y = smoke * 0.01f * (1 - base * 0.01f);
     fog_.c91x = total * 32.0f;
+    if (static int bl = 0; SDL_getenv("GD09_BEAMLOG") && bl++ % 600 == 0) {
+        SDL_Log("beams: %zu drawn, total %.3f base %.3f smoke %.3f range %.1f density %s -> composite x (%.4f + %.4f d) x %.2f", rbList_.size(), double(total), double(base),
+                double(smoke), double(drawerParams_.range), densityDrawn_ ? "map" : "none", double(fog_.c82x), double(fog_.c82y), double(fog_.c91x));
+        for (const RbBeam& b : rbList_)
+            SDL_Log("beams:   len %.0f r %.0f..%.0f colour %.2f %.2f %.2f pos %.0f %.0f %.0f", double(b.length), double(b.rTop), double(b.rBottom), double(b.color[0]), double(b.color[1]),
+                    double(b.color[2]), double(b.pos.x), double(b.pos.y), double(b.pos.z));
+    }
     if (SDL_getenv("GD09_BEAM_PROBE")) probeBeams();
     // A development aid: GD09_BEAM_DUMP=<prefix> saves the beam buffer and the density map (BMP) each frame.
     static int dumpFrame = 0;

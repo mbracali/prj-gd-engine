@@ -2171,6 +2171,10 @@ static const scene::PostProc* panelPostProc(const gfx::UiView& v) {
             const gfx::PostProcState s = gfx::postProcState(*pp, [](const std::string&) { return gfx::TextureId{}; });
             SDL_Log("ui:   %s bloom colour %.3f %.3f %.3f alpha %.3f threshold %.3f intensity %.3f size %.2f", name.c_str(), double(s.bloomColor[0]),
                     double(s.bloomColor[1]), double(s.bloomColor[2]), double(s.bloomColor[3]), double(s.bloomThreshold), double(s.bloomIntensity), double(s.bloomSize));
+            SDL_Log("ui:   %s xfm on %d rows (%.3f %.3f %.3f | %.3f %.3f %.3f | %.3f %.3f %.3f) bias %.3f %.3f %.3f hsl %.1f %.1f %.1f c %.1f b %.1f in %.3f..%.3f out %.3f..%.3f", name.c_str(), int(s.xfmOn),
+                    double(s.colorXfm[0]), double(s.colorXfm[1]), double(s.colorXfm[2]), double(s.colorXfm[3]), double(s.colorXfm[4]), double(s.colorXfm[5]), double(s.colorXfm[6]),
+                    double(s.colorXfm[7]), double(s.colorXfm[8]), double(s.colorXfm[9]), double(s.colorXfm[10]), double(s.colorXfm[11]), double(pp->hue), double(pp->saturation),
+                    double(pp->lightness), double(pp->contrast), double(pp->brightness), double(pp->levels[0][0]), double(pp->levels[1][0]), double(pp->levels[2][0]), double(pp->levels[3][0]));
         }
     }
     return pp;

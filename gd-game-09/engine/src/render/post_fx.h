@@ -104,7 +104,15 @@ struct PostProcState {
     // reference's lift over ours 0.25 x (0.77 0.98 0.39) on the clouds].
     bool bloomTint = false;
     float bloomGain30 = 1;  // the gain folded into bloomIntensity with bloomTint
-    bool bloomOn() const { return bloomIntensity > 0 && (bloomTint || !(bloomThreshold >= 4 && bloomColor[3] <= 0)); }
+    // gd09 C16 (r9 5.2): the Beatles' bloom, a three-level pyramid (W/4,
+    // W/16, W/64, each a 15-tap gaussian) of luminance / max(threshold, 1),
+    // coloured bloom_color x bloom_intensity; on when the intensity or the
+    // colour's alpha is above 0.
+    bool bloomPyramid = false;
+    bool bloomOn() const {
+        if (bloomPyramid) return bloomIntensity > 0 || bloomColor[3] > 0;
+        return bloomIntensity > 0 && (bloomTint || !(bloomThreshold >= 4 && bloomColor[3] <= 0));
+    }
     bool colorXfmOn() const { return xfmOn; }
     bool noiseOn() const { return noiseIntensity != 0 && noiseMap; }
 };
@@ -251,7 +259,7 @@ public:
     static std::string keyName(uint32_t key);
 
 private:
-    enum class Pass : uint8_t { Composite, Collapse, Bright, Downsample, Blur7, Blur15, Debug, Copy };
+    enum class Pass : uint8_t { Composite, Collapse, Bright, Downsample, Blur7, Blur15, Debug, Copy, Combine };
     static ProgramDesc describe(Pass pass, uint32_t key);
     ProgramId program(Pass pass, uint32_t key);
     bool ensureTargets(int w, int h);
@@ -274,6 +282,8 @@ private:
     int uiPrevVp_[4] = {0, 0, 0, 0};
     int w_ = 0, h_ = 0;
     TargetId hdr_, dofA_, dofB_, bloomHalf_, bloomA_, bloomB_;
+    int dofW_ = 1, dofH_ = 1;
+    TargetId bloomL2a_, bloomL2b_, bloomL3a_, bloomL3b_, bloomSum_;  // gd09 C16: the pyramid's levels and their sum
     TargetId ldr_;  // the composite's result when the port's chain follows, or when the world is paced
     // Trails / hall of time: the previous post output (rgb + the history
     // mask in alpha), swapped with ldr_ each post-processed frame.

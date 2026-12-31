@@ -95,6 +95,7 @@ template <class A> const A* keysOf(const A& a) {
 void ScenePose::clear() {
     local_.clear();
     dirXfm_.clear();
+    meshMats_.clear();
     mats_.clear();
     showing_.clear();
     meshAnims_.clear();
@@ -164,9 +165,24 @@ scene::Xfm ScenePose::world(const scene::Object* o, const scene::Xfm& own) const
     const bool toDir = t && o->dir && !o->dir->proxyRoot.empty() && t->parent == o->dir->proxyRoot;
     if (toDir) {
         if (auto it = dirBase_.find(o->dir); it != dirBase_.end() && it->second && it->second != o) x = scene::compose(own, world(it->second));
+        // gd09 C16 (r9 1.3): a dreamscape scene's own file (its root named as
+        // the parent) hung from the shot camera.
+        else if (auto jt = dirXfm_.find(o->dir); jt != dirXfm_.end() && !SDL_getenv("GD09_SCENECAM_LEGACY")) x = scene::compose(own, jt->second);
     } else if (t && t->parent.empty() && o->dir && !dirBase_.empty())
         if (auto it = dirBase_.find(o->dir); it != dirBase_.end() && it->second && it->second != o) x = scene::compose(own, world(it->second));
-    if (t && !t->parent.empty() && o->dir && !toDir) {
+    // gd09 C16 (r9 1.3): parented to its own dir by name, with a dir
+    // transform set (a dreamscape scene hung from the shot camera): that,
+    // even when the name also resolves to an object elsewhere (the linked
+    // milos). GD09_SCENECAM_LEGACY=1: the resolve first, as before.
+    static const bool dirFirstLegacy = SDL_getenv("GD09_SCENECAM_LEGACY") != nullptr;
+    bool dirHit = false;
+    if (!dirFirstLegacy && t && !t->parent.empty() && o->dir && !toDir && !dirXfm_.empty())
+        for (const scene::Directory* d = o->dir; d; d = d->parent)
+            if (d->name == t->parent) {
+                if (auto it = dirXfm_.find(d); it != dirXfm_.end()) x = scene::compose(own, it->second), dirHit = true;
+                break;
+            }
+    if (t && !t->parent.empty() && o->dir && !toDir && !dirHit) {
         const scene::Object* p = o->dir->resolve(t->parent);
         // Parented to its own directory (not an object of it): a RndDir is
         // a RndTransformable too (RB's RndDir rev 10 keeps one), so the
@@ -175,6 +191,7 @@ scene::Xfm ScenePose::world(const scene::Object* o, const scene::Xfm& own) const
         // to the left) [C data; I: the root directory's world is its local].
         if (!p && t->parent == o->dir->name)
             if (auto it = dirXfm_.find(o->dir); it != dirXfm_.end()) x = scene::compose(own, it->second);
+
         if (p && p != o && transOf(p)) {
             // A Cam parent in a pose that draws through a camera (the venue's:
             // VenueView sets the shot's camera each frame, setCamParentsFollow) is that camera: what
@@ -733,6 +750,11 @@ Material SceneCache::material(const scene::Mat& mat, const ScenePose* pose) {
     g.alphaCut = mat.alphaCut, g.alphaWrite = mat.alphaWrite;
     g.intensify = mat.intensify, g.cull = mat.cull;
     g.perPixelLit = mat.perPixelLit, g.normalize = mat.normalize;
+    // gd09 C16 (r9 4.1): rev 55's second flag is proj_lights [C data: the
+    // projected-on curtains, floor and riser have it, curtain_back not].
+    // GD09_PROJFLAG_LEGACY=1: every material takes the projected lights.
+    static const bool projFlagLegacy = SDL_getenv("GD09_PROJFLAG_LEGACY") != nullptr;
+    g.noProjLights = !projFlagLegacy && mat.version == 55 && !mat.rb2Flags[1];
     g.zMode = ZMode(std::clamp(mat.zMode, 0, 4));
     g.texGen = TexGen(std::clamp(mat.texGen, 0, 5));
     g.texWrap = TexWrap(std::clamp(mat.texWrap, 0, 4));
@@ -767,11 +789,13 @@ Material SceneCache::material(const scene::Mat& mat, const ScenePose* pose) {
         if (s->hasAlpha) g.alpha = s->alpha;
         if (s->hasXfm) texXfm = s->texXfm;
         if (s->tex) g.diffuseTex = texture(s->tex);
+        else if (s->texCleared) g.diffuseTex = TextureId{};
         if (s->texId.id) g.diffuseTex = s->texId;
+        if (s->hasBlend) g.blend = MatBlend(std::clamp(s->blend, 0, 7));
         if (s->hasEmissive) g.emissiveMultiplier = s->emissiveMultiplier;
         if (s->hasEmissiveMap) g.emissiveMap = s->emissiveTex ? texture(s->emissiveTex) : TextureId{};
     }
-    if (!g.diffuseTex && !mat.diffuseTex.empty() && mat.dir)
+    if (!g.diffuseTex && !mat.diffuseTex.empty() && mat.dir && !(pose && pose->mat(&mat) && pose->mat(&mat)->texCleared))
         if (const auto* t = mat.dir->resolve<scene::Tex>(mat.diffuseTex); t && t->bitmap.empty() && t->file.empty()) g.unfilled = true;
     // C52 audit: GD09_TEXGEN1LOG=1 logs once each tex_gen 1 material whose
     // translation x is not 0 (the materials the A.2 t.x sign touches).
@@ -986,7 +1010,10 @@ LightEnv SceneCache::lightEnv(const scene::Environ& e, const ScenePose* pose, co
             // GD09_PROJ_NOTEX=1: no texture for any (before C50).
             static const bool noTex = SDL_getenv("GD09_PROJ_NOTEX") != nullptr;
             static const bool targetTex = SDL_getenv("GD09_PROJ_TARGETTEX") != nullptr;
-            if (!noTex && (!target || targetTex)) env.spot[slot] = id;
+            // gd09 C16 (r9 4.1): a venue's projector binds its render target.
+            // GD09_PROJRT_LEGACY=1: the empty slot, as the menu's.
+            static const bool projRtLegacy = SDL_getenv("GD09_PROJRT_LEGACY") != nullptr;
+            if (!noTex && (!target || targetTex || (venue_ && !projRtLegacy))) env.spot[slot] = id;
             Light& g = env.lights[env.lightCount++];
             g.color = color;
             g.range = 0;
@@ -1148,6 +1175,7 @@ void drawMesh(MaterialRenderer& r, SceneCache& cache, const scene::Mesh& mesh, c
               const scene::Mat* mat, const float* tint, const GpuMesh* geometry) {
     const GpuMesh* g = geometry ? geometry : cache.mesh(&mesh);
     if (!g || !mesh.dir) return;
+    if (!mat && pose) mat = pose->meshMat(&mesh);
     if (!mat) mat = mesh.dir->resolve<scene::Mat>(mesh.mat);
     const Mat4 bones[1] = {world};
     const DrawContext bctx{1};

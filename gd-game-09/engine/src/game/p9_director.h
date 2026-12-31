@@ -17,6 +17,7 @@ namespace scene {
 class BandCamShot;
 class CamShot;
 class Directory;
+class EventTrigger;
 class Environ;
 class Object;
 class Milo;
@@ -71,8 +72,23 @@ public:
     void update(double songSeconds);
     // The shot to cut to (once), or nullptr.
     const scene::CamShot* takeShot();
-    // The camera manager's shot ended (its duration): pick again in the same category [I].
-    void shotOver() { shotDirty_ = true; }
+    // The camera manager's shot ended (its duration). gd09 C16 (r9 4.2): only
+    // INTRO_VENUE re-picks and OUTRO_MULTI re-picks OUTRO_MULTI; every other
+    // category holds its last keyframe. GD09_P9SHOTOVER_LEGACY=1: always re-pick.
+    void shotOver(const scene::CamShot& s);
+    // gd09 C16 (r9 0 / 1.2): the start trigger of the dir that became current
+    // (custom_start_trigger for venue-type dirs, else ns_start.trig) and the
+    // previous one to reset; pending until the App fires it on the world.
+    bool takeStartTrigger(const scene::EventTrigger*& fire, const scene::EventTrigger*& reset) {
+        if (!startPending_) return false;
+        startPending_ = false, fire = startTrig_, reset = startReset_, startReset_ = nullptr;
+        return true;
+    }
+    // An EventTrigger `name` in `dir`, its inline sub-dirs and the sub-files it
+    // loaded (r9 1.2 lookup scope), never the cross-milo linked set; or null.
+    const scene::EventTrigger* findTrig(const scene::Directory* dir, const std::string& name) const;
+    // The objects of `dir` and its sub-files (no linked dirs), or null.
+    scene::Object* findLocal(const scene::Directory* dir, const std::string& name) const;
     void setCurrentShot(const scene::CamShot* s) { current_ = s; }
 
     // Post-processing (spec 3.7, priority 3): the song.anim keyset's
@@ -188,6 +204,13 @@ private:
     std::map<std::string, const scene::Environ*> memberEnvs_;
     std::map<const scene::CamShot*, bool> crowdOk_;
     int envGen_ = 0;
+    // gd09 C16.
+    const scene::EventTrigger* startTrig_ = nullptr;
+    const scene::EventTrigger* startReset_ = nullptr;
+    bool startPending_ = false;
+    bool configDirty_ = false;
+    uint32_t camSeed_ = 0;
+    void shuffle(std::vector<const scene::CamShot*>& list) const;
 };
 
 }  // namespace p9

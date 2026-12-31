@@ -225,6 +225,7 @@ public:
     bool force = false;
     float impostorHeight = 0;
     std::array<uint8_t, 4> flags{};  // rev 8 [Q]
+    uint8_t flag5 = 0;               // rev 9 [Q]
 };
 
 // PatchRenderer rev 1 (Load RB 0x822D3998) [C]: a TexRenderer, two symbols

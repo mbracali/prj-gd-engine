@@ -41,8 +41,9 @@ uint32_t standardKey(const Material& m, const LightEnv* env, const DrawContext& 
     k |= uint32_t(std::clamp(ctx.bones, 1, 4) - 1) << WeightsShift;
     if (ctx.lit && !ctx.particles && m.perPixelLit && ctx.shadowBuffer) k |= ShadowBuffer;
     if (env && m.useEnviron && ctx.lit && !ctx.particles) {
-        k |= uint32_t(std::clamp(env->lightCount, 0, 7)) << LightsShift;
-        k |= uint32_t(std::clamp(env->projectedCount, 0, 3)) << ProjLightsShift;
+        const int proj = m.noProjLights ? 0 : std::clamp(env->projectedCount, 0, 3);
+        k |= uint32_t(std::clamp(env->lightCount - (m.noProjLights ? env->projectedCount : 0), 0, 7)) << LightsShift;
+        k |= uint32_t(proj) << ProjLightsShift;
         if (env->directional) k |= DirLights;
     }
     // Fog only for blends that replace or darken the frame.

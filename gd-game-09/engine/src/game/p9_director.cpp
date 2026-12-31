@@ -7,6 +7,7 @@
 #include <algorithm>
 #include <cmath>
 #include <cstring>
+#include <random>
 #include <set>
 
 #include "data/game_data.h"
@@ -51,6 +52,28 @@ struct Rd {
 const char* const kMembers[] = {"george", "john", "paul", "ringo"};
 
 bool envOn(const char* k) { return SDL_getenv(k) != nullptr; }
+
+// gd09 C16 (r9 4.4): the camera manager's generator, an R250-style lagged
+// XOR generator seeded through a linear congruence; range(lo, hi) = lo + r mod (hi - lo).
+struct LaggedXor {
+    uint32_t w[256] = {};
+    int p = 0, q = 103;
+    explicit LaggedXor(uint32_t seed) {
+        for (uint32_t& x : w) {
+            const uint32_t s1 = seed * 1103515245u + 12345u, s2 = s1 * 1103515245u + 12345u;
+            x = (s2 & 0x7FFF0000u) | (s1 >> 16);
+            seed = s2;
+        }
+    }
+    uint32_t next() {
+        w[p] ^= w[q];
+        const uint32_t r = w[p];
+        p = p >= 248 ? 0 : p + 1;
+        q = q >= 248 ? 0 : q + 1;
+        return r;
+    }
+    int range(int lo, int hi) { return hi > lo ? lo + int(next() % uint32_t(hi - lo)) : lo; }
+};
 
 std::string dirName(const std::string& path) {
     // world/dreamscape/abbeyroad01/gen/abbeyroad01.milo_xbox -> abbeyroad01
@@ -194,7 +217,52 @@ Director::Director(const Venue& venue, const scene::Milo* songMilo, const SongPr
                     break;
                 }
     }
+    // gd09 C16 (r9 4.4): the camera seed, per session (net_random_seed);
+    // GD09_CAMSEED=<n> fixes it for tests and audits.
+    if (const char* cs = SDL_getenv("GD09_CAMSEED")) camSeed_ = uint32_t(std::strtoul(cs, nullptr, 0));
+    else camSeed_ = std::random_device{}();
+    SDL_Log("p9: camera seed %u", camSeed_);
     setCurrentDir(start);
+}
+
+scene::Object* Director::findLocal(const scene::Directory* dir, const std::string& name) const {
+    if (!dir) return nullptr;
+    // Directory::find also reaches the linked dirs (the other milos of the
+    // world); the dir's own objects, inline dirs and sub-files come first.
+    std::function<scene::Object*(const scene::Directory*)> local = [&](const scene::Directory* d) -> scene::Object* {
+        if (scene::Object* o = d->get(name)) return o;
+        for (const auto& [owner, sd] : d->subdirs)
+            if (scene::Object* o = local(sd.get())) return o;
+        return nullptr;
+    };
+    for (const scene::Directory* r : dirsOf(dir))
+        if (scene::Object* o = local(r)) return o;
+    return nullptr;
+}
+
+const scene::EventTrigger* Director::findTrig(const scene::Directory* dir, const std::string& name) const {
+    scene::Object* o = findLocal(dir, name);
+    return o ? o->as<scene::EventTrigger>() : nullptr;
+}
+
+void Director::shuffle(std::vector<const scene::CamShot*>& v) const {
+    // r9 4.4: re-seeded for every category; for i: j = i + rnd mod (n - i), swap.
+    LaggedXor g(camSeed_);
+    const int n = int(v.size());
+    for (int i = 0; i < n; ++i) std::swap(v[size_t(i)], v[size_t(g.range(i, n))]);
+}
+
+void Director::shotOver(const scene::CamShot& s) {
+    static const bool legacy = envOn("GD09_P9SHOTOVER_LEGACY");
+    if (legacy) {
+        shotDirty_ = true;
+        return;
+    }
+    const auto* b = dynamic_cast<const scene::BandCamShot*>(&s);
+    const std::string cat = b ? b->category : std::string();
+    if (cat == "OUTRO_MULTI") category_ = cat, shotDirty_ = true;
+    else if (cat == "INTRO_VENUE") shotDirty_ = true;
+    // LOSE / WIN / OUTRO_VENUE: game_outro (the App's game-over path); others hold.
 }
 
 std::string Director::currentDirName() const {
@@ -254,13 +322,40 @@ void Director::setCurrentDir(const scene::Directory* d) {
         std::string found;
         for (const char* m : kMembers) {
             const scene::Environ* e = nullptr;
-            for (const scene::Directory* r : dirsOf(d))
-                if (!e) e = r->find<scene::Environ>(std::string(m) + ".env");
+            // gd09 C16 (r9 3.2): the dir and its own sub-files first, never
+            // the linked scene milos (Lucy's abbeyroad01 george.env, not the
+            // greenscreen scenes'). GD09_P9ENVLOCAL_LEGACY=1: Directory::find per root.
+            static const bool localLegacy = envOn("GD09_P9ENVLOCAL_LEGACY");
+            if (!localLegacy) {
+                if (scene::Object* o = findLocal(d, std::string(m) + ".env")) e = o->as<scene::Environ>();
+            } else
+                for (const scene::Directory* r : dirsOf(d))
+                    if (!e) e = r->find<scene::Environ>(std::string(m) + ".env");
             memberEnvs_[m] = e;
             found += std::string(" ") + m + (e ? "=" + e->name : "=-");
         }
         ++envGen_;
         SDL_Log("p9: member envs in %s:%s", d->name.c_str(), found.c_str());
+    }
+    // gd09 C16 (r9 0 / 1.2): the start trigger. Reset the previous one, then
+    // fire the dir's custom_start_trigger when the dir is of type venue, else
+    // ns_start.trig in the dir and its sub-files. GD09_P9STARTTRIG_LEGACY=1: none.
+    static const bool startLegacy = envOn("GD09_P9STARTTRIG_LEGACY");
+    std::string dtype, custom;
+    if (const auto* own = d->self ? d->self->as<scene::DirObj>() : nullptr) {
+        dtype = own->header.type;
+        if (own->header.hasProps)
+            for (const auto& kv : own->header.props.children)
+                if (kv.children.size() > 1 && kv.children[0].str == "custom_start_trigger") custom = kv.children[1].str;
+    }
+    if (!startLegacy) {
+        const scene::EventTrigger* t = nullptr;
+        if (dtype == "venue" && !custom.empty()) t = findTrig(d, custom);
+        if (!t) t = findTrig(d, "ns_start.trig");
+        if (!startPending_) startReset_ = startTrig_;
+        startTrig_ = t, startPending_ = true;
+        SDL_Log("p9: start trigger of %s (type '%s'%s%s): %s", d->name.c_str(), dtype.c_str(), custom.empty() ? "" : ", custom ", custom.c_str(),
+                t ? t->name.c_str() : "none");
     }
     SDL_Log("p9: current dir %s (%s)", d->name.c_str(), waypoints_ ? waypoints_->name.c_str() : "no waypoints");
 }
@@ -397,7 +492,14 @@ void Director::update(double songSeconds) {
         } else if (s.prop == "configuration") {
             const uint32_t b = configurationBit(v);
             if (shotLog) SDL_Log("p9: configuration %s (%u) at frame %.1f", v.c_str(), b, double(frame));
-            if (b && b != config_) config_ = b, shotDirty_ = true, ++placement_;
+            // gd09 C16 (r9 4.5): no cut; the waypoints apply at the next cut.
+            // GD09_P9CONFIGCUT_LEGACY=1: a cut and the re-placement at once.
+            static const bool cfgLegacy = envOn("GD09_P9CONFIGCUT_LEGACY");
+            if (b && b != config_) {
+                config_ = b;
+                if (cfgLegacy) shotDirty_ = true, ++placement_;
+                else configDirty_ = true;
+            }
         } else if (s.prop == "scenetrigger") {
             applySceneTrigger(v);
         } else if (s.prop == "dream_outfit") {
@@ -427,6 +529,8 @@ const scene::CamShot* Director::takeShot() {
     const scene::CamShot* s = pending_;
     pending_ = nullptr;
     if (s) current_ = s, ++cuts_;
+    // r9 4.1: a cut applies a pending configuration (the members re-placed).
+    if (s && configDirty_) configDirty_ = false, ++placement_;
     return s;
 }
 
@@ -446,9 +550,26 @@ const scene::CamShot* Director::pick(const std::string& cat) {
             d->forEach([&](scene::Object& o) {
                 if (auto* c = o.as<scene::BandCamShot>(); c && c->category == cat && !c->keyframes.empty()) v.push_back(c);
             });
+        // gd09 C16 (r9 4.4): each list shuffled once with the camera seed.
+        // GD09_P9SHUFFLE_LEGACY=1: file order.
+        static const bool shufLegacy = envOn("GD09_P9SHUFFLE_LEGACY");
+        if (!shufLegacy) shuffle(v);
         it = order_.emplace(key, std::move(v)).first;
     }
     auto& list = it->second;
+    static const bool pickLegacy = envOn("GD09_P9PICK_LEGACY");
+    // r9 4.3 step 6: nothing passed (or an empty category): the first CamShot
+    // of the source dir and its sub-files, any category, unchecked, that is
+    // not the current shot.
+    auto fallback = [&]() -> const scene::CamShot* {
+        const scene::CamShot* f = nullptr;
+        for (const scene::Directory* d : dirsOf(src))
+            d->forEach([&](scene::Object& o) {
+                if (auto* c = o.as<scene::CamShot>(); c && !f && c != current_ && !c->keyframes.empty()) f = c;
+            });
+        if (envOn("GD09_SHOTLOG")) SDL_Log("p9: %s: nothing passed, fallback %s", cat.c_str(), f ? f->name.c_str() : "-");
+        return f;
+    };
     if (list.empty()) {
         static int missing = 0;
         if (++missing <= 20) SDL_Log("p9: no %s shot in %s", cat.c_str(), src->name.c_str());
@@ -457,6 +578,8 @@ const scene::CamShot* Director::pick(const std::string& cat) {
         // simplest reading. GD09_P9WINFALLBACK_LEGACY=1: none (the last shot stays).
         static const bool fbLegacy = SDL_getenv("GD09_P9WINFALLBACK_LEGACY") != nullptr;
         if (!fbLegacy && (cat == "OUTRO_FINALE" || cat == "OUTRO_VENUE")) return pick(cat == "OUTRO_FINALE" ? "OUTRO_VENUE" : "WIN");
+        // Gameplay categories fall back too; the game-over ones keep the old shot.
+        if (!pickLegacy && cat != "WIN" && cat != "LOSE" && cat != "OUTRO_VENUE" && cat != "OUTRO_FINALE") return fallback();
         return nullptr;
     }
     const bool special = cat.rfind("dc_", 0) == 0 || cat == "WIN" || cat == "LOSE" || cat == "INTRO_VENUE" || cat == "OUTRO_VENUE" ||
@@ -488,18 +611,24 @@ const scene::CamShot* Director::pick(const std::string& cat) {
         if (!crowdOk(s)) return false;
         if (filterLegacy) return true;
         const uint32_t f = s->p9Flags;
-        if (config_ && !(f & config_)) return false;
+        // r9 4.3 step 3: a zero mask passes nothing (GD09_P9PICK_LEGACY=1: skipped).
+        if (pickLegacy) {
+            if (config_ && !(f & config_)) return false;
+        } else if (!(f & config_)) return false;
         if (!(f & facing)) return false;
-        if (dream_ && pref_.dreamscapeCamera && !(f & pref_.dreamscapeCamera)) return false;
+        if (dream_ && (pref_.dreamscapeCamera || !pickLegacy) && !(f & pref_.dreamscapeCamera)) return false;
         return true;
     };
     for (size_t i = 0; i < list.size(); ++i)
         if (passes(list[i])) {
             const scene::CamShot* s = list[i];
-            // Round-robin: the chosen shot and every one skipped before it move to the end.
-            std::rotate(list.begin(), list.begin() + std::ptrdiff_t(i + 1), list.end());
+            // r9 4.3 step 5: only the chosen shot moves to the end (GD09_P9PICK_LEGACY=1:
+            // it and every one skipped before it).
+            if (pickLegacy) std::rotate(list.begin(), list.begin() + std::ptrdiff_t(i + 1), list.end());
+            else list.erase(list.begin() + std::ptrdiff_t(i)), list.push_back(s);
             return s;
         }
+    if (!pickLegacy) return fallback();
     // Nothing passed: the first acceptable (crowd ok) shot other than the current one.
     for (const scene::CamShot* s : list)
         if (s != current_ && crowdOk(s)) return s;

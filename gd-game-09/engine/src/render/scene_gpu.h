@@ -52,6 +52,9 @@ public:
         bool hasEmissive = false, hasEmissiveMap = false;
         float emissiveMultiplier = 1;
         const scene::Tex* emissiveTex = nullptr;
+        // gd09 C16 (r9 2.2): a PropAnim's blend symbol; an empty diffuse_tex clears the texture.
+        bool hasBlend = false, texCleared = false;
+        int blend = 0;
     };
 
     void clear();
@@ -69,6 +72,12 @@ public:
     static float endFrame(const scene::Object* anim);
 
     void setLocal(const scene::Object* o, const scene::Xfm& x) { local_[o] = x; }
+    // gd09 C16 (r9 2.2): a PropAnim `mat` key on a Mesh: it draws with that Mat from then on.
+    void setMeshMat(const scene::Object* mesh, const scene::Mat* m) { meshMats_[mesh] = m; }
+    const scene::Mat* meshMat(const scene::Object* mesh) const {
+        auto it = meshMats_.find(mesh);
+        return it == meshMats_.end() ? nullptr : it->second;
+    }
     void resetLocal(const scene::Object* o) { local_.erase(o); }
     scene::Xfm local(const scene::Object* o) const;
     // The camera being drawn: the transforms' billboard constraints face it.
@@ -139,6 +148,7 @@ public:
 private:
     std::map<const scene::Directory*, const scene::Object*> dirBase_;
     std::map<const scene::Directory*, scene::Xfm> dirXfm_;
+    std::unordered_map<const scene::Object*, const scene::Mat*> meshMats_;
     void transAnim(const scene::TransAnim& a, float frame);
     void matAnim(const scene::MatAnim& a, float frame);
 

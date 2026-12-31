@@ -483,10 +483,16 @@ void readTexRendererBody(In& in, TexRenderer& t, uint32_t rev) {
     }
     if (rev > 7)
         for (uint8_t& f : t.flags) f = uint8_t(in.b());
+    if (rev > 8) t.flag5 = uint8_t(in.b());  // gd09 C16: rev 9's fifth byte [Q: name]
 }
 
 // RB1 rev 3, RB2 rev 8 (the only two on their discs).
 void expectTexRendererVersion(uint32_t rev) {
+    // gd09 C16 (r9 4.1): The Beatles' rev 9 (performancespace03's
+    // light_projector.rndtex, renderlady.rndtex) [C data: both records end
+    // so]. GD09_TEXREN9_LEGACY=1: refused, as before.
+    static const bool rev9Legacy = std::getenv("GD09_TEXREN9_LEGACY") != nullptr;
+    if (rev == 9 && !rev9Legacy) return;
     if (rev != 8) expectVersion(rev, 3, "TexRenderer");
 }
 

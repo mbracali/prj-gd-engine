@@ -191,6 +191,7 @@ private:
     BufferId rbVb_;
     size_t rbVbSize_ = 0;
     TextureId white_;
+    TextureId black_;  // gd09 C16: black8x8_keep.bmp, the density map without a proxy
     Fog fog_;
     int rbBeamsDrawn_ = 0;
     bool densityDrawn_ = false;

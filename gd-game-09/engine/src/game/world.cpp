@@ -16,6 +16,7 @@
 #include "game/band.h"
 #include "game/crowd.h"
 #include "render/rb_prop_anim.h"
+#include "scene/anim.h"
 #include "scene/ui_objects.h"
 #include "scene/world_objects.h"
 #include "scene/synth_objects.h"
@@ -575,6 +576,101 @@ const World::PropAnimData& World::propAnim(const scene::Object* o) const {
     return it->second;
 }
 
+// gd09 C16 (r9 2.2): Trans position / rotation / scale (the local transform;
+// rotation keeps the scale, scale keeps the rotation; quaternions nlerp'd
+// when the set is linear), a Mesh's `mat`, a Mat's tex_xfm x / z / scales,
+// blend and an empty diffuse_tex, an Environ's ambient_color. True when handled.
+bool World::propAnim2(const scene::Object* anim, const rbprop::KeySet& k, size_t i, float frame, const rbprop::Key& v, scene::Object* o) {
+    const std::string& pr = k.prop;
+    if ((pr == "position" || pr == "rotation" || pr == "scale") && gfx::transOf(o)) {
+        scene::Xfm x = pose_.local(o);
+        auto rowLen = [&](int r) { return std::sqrt(x.rot[size_t(r * 3)] * x.rot[size_t(r * 3)] + x.rot[size_t(r * 3 + 1)] * x.rot[size_t(r * 3 + 1)] + x.rot[size_t(r * 3 + 2)] * x.rot[size_t(r * 3 + 2)]); };
+        if (pr == "position") {
+            if (k.type == 5) x.pos = {v.v[0], v.v[1], v.v[2]};
+            else if (k.sub == "x" || k.sub == "y" || k.sub == "z") x.pos[size_t(k.sub[0] - 'x')] = v.v[0];
+            else return false;
+        } else if (pr == "rotation") {
+            if (k.type != 4) return false;
+            scene::Quat q{v.v[0], v.v[1], v.v[2], v.v[3]};
+            if (k.interp == 1 && i + 1 < k.keys.size() && frame > k.keys[i].frame) {
+                const rbprop::Key& a = k.keys[i];
+                const rbprop::Key& b = k.keys[i + 1];
+                const float span = b.frame - a.frame, t = span > 0 ? std::clamp((frame - a.frame) / span, 0.0f, 1.0f) : 1.0f;
+                const float dot = a.v[0] * b.v[0] + a.v[1] * b.v[1] + a.v[2] * b.v[2] + a.v[3] * b.v[3], sg = dot < 0 ? -1.0f : 1.0f;
+                float l = 0;
+                for (size_t c = 0; c < 4; ++c) q[c] = a.v[c] + (sg * b.v[c] - a.v[c]) * t, l += q[c] * q[c];
+                l = std::sqrt(l);
+                if (l > 1e-6f)
+                    for (float& c : q) c /= l;
+            }
+            const float s0 = rowLen(0), s1 = rowLen(1), s2 = rowLen(2);
+            scene::quatToRot(q, x.rot);
+            const float sc[3] = {s0, s1, s2};
+            for (int r = 0; r < 3; ++r)
+                for (int c = 0; c < 3; ++c) x.rot[size_t(r * 3 + c)] *= sc[r] > 1e-6f ? sc[r] : 1.0f;
+        } else {
+            std::array<float, 3> sc{};
+            if (k.type == 5) sc = {v.v[0], v.v[1], v.v[2]};
+            else if (k.sub == "x" || k.sub == "y" || k.sub == "z") sc = {rowLen(0), rowLen(1), rowLen(2)}, sc[size_t(k.sub[0] - 'x')] = v.v[0];
+            else return false;
+            for (int r = 0; r < 3; ++r) {
+                const float l = rowLen(r);
+                for (int c = 0; c < 3; ++c) x.rot[size_t(r * 3 + c)] = l > 1e-6f ? x.rot[size_t(r * 3 + c)] / l * sc[size_t(r)] : (r == c ? sc[size_t(r)] : 0.0f);
+            }
+        }
+        pose_.setLocal(o, x);
+        return true;
+    }
+    if (pr == "mat" && k.type == 2 && o->as<scene::Mesh>()) {
+        const scene::Mat* m = nullptr;
+        if (!v.name.empty()) {
+            m = anim->dir ? anim->dir->resolve<scene::Mat>(v.name) : nullptr;
+            if (!m && o->dir) m = o->dir->resolve<scene::Mat>(v.name);
+            if (!m) m = venue_.find<scene::Mat>(v.name);
+        }
+        pose_.setMeshMat(o, m);
+        return true;
+    }
+    if (auto* m = o->as<scene::Mat>()) {
+        auto& st = pose_.matState(m);
+        if (pr == "tex_xfm" && (k.sub == "x" || k.sub == "z")) {
+            if (!st.hasXfm) st.texXfm = m->texXfm, st.hasXfm = true;
+            st.texXfm.pos[k.sub == "x" ? 0 : 2] = v.v[0];
+            return true;
+        }
+        if (pr == "tex_xfm" && (k.sub == "x_scale" || k.sub == "y_scale" || k.sub == "z_scale")) {
+            if (!st.hasXfm) st.texXfm = m->texXfm, st.hasXfm = true;
+            const int r = k.sub[0] - 'x';
+            auto& R = st.texXfm.rot;
+            const float l = std::sqrt(R[size_t(r * 3)] * R[size_t(r * 3)] + R[size_t(r * 3 + 1)] * R[size_t(r * 3 + 1)] + R[size_t(r * 3 + 2)] * R[size_t(r * 3 + 2)]);
+            for (int c = 0; c < 3; ++c) R[size_t(r * 3 + c)] = l > 1e-6f ? R[size_t(r * 3 + c)] / l * v.v[0] : (r == c ? v.v[0] : 0.0f);
+            return true;
+        }
+        if (pr == "blend" && (k.type == 6 || k.type == 2)) {
+            static const char* const kNames[] = {"kBlendDest", "kBlendSrc", "kBlendAdd", "kBlendSrcAlpha", "kBlendSrcAlphaAdd", "kBlendSubtract", "kBlendMultiply", "kBlendPreMultAlpha"};
+            for (int b = 0; b < 8; ++b)
+                if (v.name == kNames[b]) st.hasBlend = true, st.blend = b;
+            return true;
+        }
+        if (pr == "blend" && k.type == 0) {
+            st.hasBlend = true, st.blend = int(v.v[0] + 0.5f);
+            return true;
+        }
+        if (pr == "diffuse_tex" && v.name.empty()) {
+            st.tex = nullptr, st.texCleared = true;
+            return true;
+        }
+        if (pr == "diffuse_tex") st.texCleared = false;  // the existing setter takes the name
+        return false;
+    }
+    if (auto* e = o->as<scene::Environ>(); e && pr == "ambient_color") {
+        auto& st = pose_.envState(e);
+        st.hasAmbient = true, st.ambient = {v.v[0], v.v[1], v.v[2], 1};
+        return true;
+    }
+    return false;
+}
+
 void World::propAnimFrame(const scene::Object* anim, float frame) {
     static const bool off = SDL_getenv("GD09_PROPANIM_OFF") != nullptr;
     if (off) return;
@@ -598,6 +694,10 @@ void World::propAnimFrame(const scene::Object* anim, float frame) {
             o = anim->dir ? const_cast<scene::Object*>(anim->dir->resolve(k.target)) : nullptr;
             if (!o) o = const_cast<scene::Object*>(venue_.find(k.target));
         }
+        // gd09 C16 (r9 2.2): the dreamscape PropAnim properties.
+        // GD09_PROPANIM2_LEGACY=1: not applied, as before.
+        static const bool prop2Legacy = SDL_getenv("GD09_PROPANIM2_LEGACY") != nullptr;
+        if (!prop2Legacy && o && propAnim2(anim, k, i, frame, v, o)) continue;
         if (k.prop == "showing" && o) {
             pose_.setShowing(o, v.v[0] > 0.5f);
         } else if (auto* sm = o ? o->as<scene::ScreenMask>() : nullptr) {
