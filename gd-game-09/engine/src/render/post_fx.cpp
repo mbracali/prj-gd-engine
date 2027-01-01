@@ -355,6 +355,13 @@ const VertexLayout& triangleLayout() {
 
 }  // namespace
 
+namespace {
+bool uiBloomLegacy() {
+    static const bool v = SDL_getenv("GD09_UIBLOOM_LEGACY") != nullptr;
+    return v;
+}
+}  // namespace
+
 PostProcState postProcState(const scene::PostProc& pp, const std::function<TextureId(const std::string&)>& texture) {
     PostProcState s;
     s.bloomColor = pp.bloomColor;
@@ -748,6 +755,15 @@ bool PostFx::beginUi(const PostProcState& s) {
     device_.currentViewport(uiPrevVp_[0], uiPrevVp_[1], uiPrevVp_[2], uiPrevVp_[3]);
     uiSaved_ = state_;
     state_ = s;
+    // gd09 C21 (a3 item 1; a spec gap: r9 5.2 / r10 3 / r13 1.3 cover the
+    // world's lit shaders only): a panel's rev 30 bloom. Every panel pixel
+    // feeds the pyramid's level 0 at mask 1 (end()), as if the panel's unlit
+    // shaders wrote alpha 1; a threshold above 8 blooms nothing (C10: the
+    // story chapter screens' 02testC.pp, threshold 10) [I: measured against
+    // the original, the main menu 1.0 / story hub 1.2 / song list 1.3 from
+    // 23.1 / 29.4 / 14.5 with luminance / T]. GD09_UIBLOOM_LEGACY=1: the
+    // world's luminance / T mask in panels too (C16..C20).
+    if (state_.bloomPyramid && !uiBloomLegacy() && state_.bloomThreshold > 8.0f) state_.bloomIntensity = 0, state_.bloomColor[3] = 0;
     device_.setTarget(hdr_);
     device_.setViewport(0, 0, w, h);
     const float c[4] = {0, 0, 0, 0};
@@ -867,6 +883,8 @@ void PostFx::end() {
             // gd09 C20 (r13 1.3): level 0 reads the stored mask (the world buffer's alpha).
             if (maskFrame && state_.bloomPyramid) b.thresholds[3] = -300;
             if (pm == "full") b.thresholds[0] = b.thresholds[1] = b.thresholds[2] = 1, b.thresholds[3] = -100;
+            // gd09 C21: a panel's pixels all bloom (beginUi).
+            if (ui_ && !uiBloomLegacy()) b.thresholds[0] = b.thresholds[1] = b.thresholds[2] = 1, b.thresholds[3] = -100;
         } else if (state_.bloomTint) {
             for (int i = 0; i < 3; ++i) b.thresholds[i] = state_.bloomColor[size_t(i)];
             b.thresholds[3] = -100;  // the bright pass's tint marker

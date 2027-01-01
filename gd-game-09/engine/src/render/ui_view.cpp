@@ -1061,6 +1061,45 @@ static bool labelPropAlphaLegacy() {
     return legacy;
 }
 
+namespace {
+// GD09_ENVALPHA_LEGACY=1: an environ's ambient alpha is not drawn (before C21).
+bool envAlphaLegacy() {
+    static const bool v = SDL_getenv("GD09_ENVALPHA_LEGACY") != nullptr;
+    return v;
+}
+}  // namespace
+
+// C21: a group's environ fades the group's objects by its ambient alpha when
+// a PropAnim that its panel's script plays keys that alpha: the animated
+// value once applied, else the stored one (credits_pause.milo's
+// fade_hint.env / fade.env 0: hidden until faded in, fade_text.env 1;
+// fade.anim / fade_pausehint.anim played by credits_pause_panel's
+// show_self / hide_self / show_hint) [C data]. Environs faded by anims the
+// panel's native code or its UITriggers play (the help bar's start_fade.anim
+// on text_highlight.env, stored 0; main_popup_bg.milo's enter.trg / exit.trg
+// fade text.anim on art.env) stay at 1: those players are not reproduced
+// to the frame here (the help bar's texts and the Player Settings popup
+// went missing) [I].
+float UiView::envAlphaOf(const scene::Environ& e) {
+    if (envAlphaLegacy()) return 1;
+    auto it = alphaKeyedEnvs_.find(&e);
+    if (it == alphaKeyedEnvs_.end()) {
+        bool keyed = false;
+        if (e.dir && !scriptAnims_.empty())
+            for (const auto& ob : e.dir->objects) {
+                if (ob->cls != "PropAnim" || !scriptAnims_.count(ob->name)) continue;
+                std::vector<rbprop::KeySet> sets;
+                rbprop::parse(ob->record, sets);
+                for (const rbprop::KeySet& k : sets) keyed = keyed || (k.prop == "ambient_alpha" && k.target == e.name);
+            }
+        it = alphaKeyedEnvs_.emplace(&e, keyed).first;
+        if (SDL_getenv("GD09_ENVALPHA_LOG")) SDL_Log("envalpha %s (dir %s): %s, stored %.2f", e.name.c_str(), e.dir ? e.dir->name.c_str() : "-", keyed ? "faded" : "not faded", double(e.ambientColor[3]));
+    }
+    if (!it->second) return 1;
+    if (const ScenePose::EnvState* st = pose_.env(&e); st && st->hasAmbientAlpha) return st->ambientAlpha;
+    return std::clamp(e.ambientColor[3], 0.0f, 1.0f);
+}
+
 void UiView::applyPropAnim(const scene::Object& anim, float frame, int depth) {
     if (depth > 4) return;
     if (const auto* g = anim.as<scene::Group>()) {
@@ -1117,6 +1156,14 @@ void UiView::applyPropAnim(const scene::Object& anim, float frame, int depth) {
             // group environ [C data]. GD09_PROPENV_LEGACY=1: ignored.
             ScenePose::EnvState& es = pose_.envState(envo);
             es.hasAmbient = true, es.ambient = {v[0], v[1], v[2], 1.0f};
+        } else if (const auto* enva = obj->as<scene::Environ>(); enva && k.type == 0 && k.prop == "ambient_alpha" && !envAlphaLegacy()) {
+            // C21: an environ's ambient_alpha (credits_pause.milo's fade.anim
+            // and fade_pausehint.anim: fade.env / fade_text.env / fade_hint.env
+            // 0 on frame 0 up to 1, the pause menu and its hint faded in and
+            // out) [C data]; drawn as its groups' alpha (envAlphaOf).
+            ScenePose::EnvState& es = pose_.envState(enva);
+            es.hasAmbientAlpha = true, es.ambientAlpha = std::clamp(v[0], 0.0f, 1.0f);
+            if (SDL_getenv("GD09_ENVALPHA_LOG")) SDL_Log("envalpha %s (dir %s) <- %s frame %.1f: %.2f", enva->name.c_str(), enva->dir ? enva->dir->name.c_str() : "-", anim.name.c_str(), double(frame), double(v[0]));
         } else if (const auto* mat = obj->as<scene::Mat>()) {
             ScenePose::MatState& st = pose_.matState(mat);
             if (k.type == 0 && k.prop == "alpha") st.hasAlpha = true, st.alpha = std::clamp(v[0], 0.0f, 1.0f);
@@ -1744,8 +1791,12 @@ void UiView::drawObject(MaterialRenderer& r, const scene::Object& o, int depth) 
         if (!g->environment.empty() && o.dir) env = o.dir->resolve<scene::Environ>(g->environment);
         const LightEnv saved = env ? r.lightEnv() : LightEnv{};
         if (env) r.setLightEnv(cache_.lightEnv(*env, &pose_));
-        for (const std::string& name : g->objects)
-            if (const scene::Object* c = o.dir ? o.dir->resolve(name) : find(name); c && c != &o) drawObject(r, *c, depth + 1);
+        const float savedAlpha = envAlpha_;
+        if (env) envAlpha_ *= envAlphaOf(*env);
+        if (envAlpha_ > 0.0f)
+            for (const std::string& name : g->objects)
+                if (const scene::Object* c = o.dir ? o.dir->resolve(name) : find(name); c && c != &o) drawObject(r, *c, depth + 1);
+        envAlpha_ = savedAlpha;
         if (env) r.setLightEnv(saved);
         return;
     }
@@ -1862,7 +1913,8 @@ void UiView::drawObject(MaterialRenderer& r, const scene::Object& o, int depth) 
                 clothBounds(*m);
                 return;
             }
-        drawMesh(r, cache_, *m, toMat4(pose_.world(m)), &pose_, findMat(*m, mm != meshMat_.end() ? mm->second : m->mat));
+        const float envTint[4] = {1, 1, 1, envAlpha_};
+        drawMesh(r, cache_, *m, toMat4(pose_.world(m)), &pose_, findMat(*m, mm != meshMat_.end() ? mm->second : m->mat), envAlpha_ < 1.0f ? envTint : nullptr);
         ++meshesDrawn_;
         return;
     }
@@ -2957,6 +3009,7 @@ void UiView::drawLabel(MaterialRenderer& r, const scene::UILabel& l, const scene
     const auto pa = propAlpha_.find(&l);
     float alpha = la == labelAlpha_.end() ? 1.0f : std::max(0.0f, la->second);
     if (pa != propAlpha_.end()) alpha *= pa->second;
+    alpha *= envAlpha_;  // C21: its group's environ alpha
     // C15: a Beatles button's own alpha (UILabel rev 16's f32 before the
     // colour name: 1.0 on the main menu's and seldiff's buttons, 0.5 on
     // story_hub.milo's five) [C data]. The original's hub rows, STORY too,
@@ -2968,7 +3021,7 @@ void UiView::drawLabel(MaterialRenderer& r, const scene::UILabel& l, const scene
     const bool ownAlpha = !btnAlphaLegacy && l.labelRev >= 16 && l.as<scene::BandButton>() && l.alpha > 0.0f && l.alpha < 1.0f;
     if (ownAlpha) alpha *= l.alpha;
     if (alpha <= 0.0f) return;
-    const bool tinted = la != labelAlpha_.end() || pa != propAlpha_.end() || ownAlpha;
+    const bool tinted = la != labelAlpha_.end() || pa != propAlpha_.end() || ownAlpha || envAlpha_ < 1.0f;
     const float tint[4] = {1, 1, 1, alpha};
     if (const auto lc = labelColor_.find(l.name); lc != labelColor_.end()) matColor = lc->second.data();
     // C11: a Beatles panel label's text takes no light: the training
@@ -3325,9 +3378,9 @@ void UiView::drawList(MaterialRenderer& r, const scene::Object& o) {
     if (SDL_getenv("GD09_LISTLOG")) {
         static std::set<std::string> seen;
         if (seen.insert(o.name).second)
-            SDL_Log("list %s: rows %d shown %d window %d max %d min %.1f pastmin %d pastmax %d circular %d paginate %d state %d selected %d highlight %d type %s", o.name.c_str(), int(s.rows.size()), shown,
+            SDL_Log("list %s: rows %d shown %d window %d max %d min %.1f pastmin %d pastmax %d circular %d paginate %d state %d selected %d highlight %d type %s spacing %.2f fade %d scroll %.2f", o.name.c_str(), int(s.rows.size()), shown,
                     int(list->windowOn), list->maxSlot, double(list->minSlot), int(list->scrollPastMinDisplay), int(list->scrollPastMaxDisplay), int(list->circular),
-                    int(list->paginate), int(st), s.selected, int(list->highlightOn), o.header.type.c_str());
+                    int(list->paginate), int(st), s.selected, int(list->highlightOn), o.header.type.c_str(), double(list->spacing), list->fadeOffset, double(list->scrollTime));
     }
     // A list with more rows than its display_num shows display_num of them
     // from `first`, moved to keep the selected row in view (RB's song list:
@@ -3506,6 +3559,20 @@ void UiView::drawList(MaterialRenderer& r, const scene::Object& o) {
             drawMesh(r, cache_, *am, toMat4(scene::compose(am->trans.local, scene::compose(moveXfm(ao, 0, 0), lw))), &pose_, findMat(*am, am->mat), nullptr);
             ++meshesDrawn_;
         }
+    // C21: The Beatles' circular lists (Player Settings' INSTRUMENT ICON and
+    // LYRIC STYLE, BandList type spin: list_spin.milo, a UIListDir whose
+    // UIListArrows back_arrow / new_arrow name back.mesh / next.mesh) show
+    // both arrowheads always, focused or not and with one row (the
+    // original's < NORMAL >, < SCROLLING > beside the focused LEFTY MODE)
+    // [C data: the records, circular 1; M: a2/xref3 m_menu4]. GD09_LISTARROWS_LEGACY=1: none.
+    static const bool listArrowsLegacy = SDL_getenv("GD09_LISTARROWS_LEGACY") != nullptr;
+    if (!listArrowsLegacy && list->circular && !swatch && res->root().cls == "UIListDir" && !style.node->find("back_arrow") &&
+        std::any_of(res->root().objects.begin(), res->root().objects.end(), [](const auto& ob) { return ob->cls == "UIListArrow"; }))
+        for (const char* an : {"back.mesh", "next.mesh"})
+            if (const scene::Mesh* am = res->find<scene::Mesh>(an); am && cache_.mesh(am)) {
+                drawMesh(r, cache_, *am, toMat4(scene::compose(am->trans.local, lw)), &pose_, findMat(*am, am->mat), nullptr);
+                ++meshesDrawn_;
+            }
     // A3-070: the default BandSwatch's arrows (back.mesh / next.mesh) where the
     // resource places them, around the shown swatches [I: the original's popup].
     if (swatch)

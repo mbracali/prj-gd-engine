@@ -471,6 +471,13 @@ bool ComponentObj::handleNative(Interp& in, const std::string& msg, std::vector<
         if (msg == "set_user_name" || msg == "set_intro_name") {
             // A tag given as text (the lobby's update_names), else the user's
             // own (BandUser player_name; "Player <pad + 1>" without one) [I].
+            // C21: a pad number (options.dta SET_UP_GAMERTAG: {gamertag.lbl
+            // set_user_name $pad_num}) names that pad's player, "Player <pad
+            // + 1>" signed out (the original's Player Settings: "Player 1")
+            // [C data: the macro; I: the text]. GD09_USERNAME_PAD_LEGACY=1: the number.
+            static const bool padLegacy = SDL_getenv("GD09_USERNAME_PAD_LEGACY") != nullptr;
+            if (!node && !padLegacy && !args.empty() && (args[0].type == Value::Type::Int || args[0].type == Value::Type::Float))
+                return setText("Player " + std::to_string(std::max(0, args[0].integerValue()) + 1)), true;
             if (!node) return setText(argStr(0)), true;
             std::string n = in.send(node, "get", {Value::symbol("player_name")}, false).str();
             if (n.empty() || n == "0") n = "Player " + std::to_string(in.send(node, "get_pad_num", {}, false).integerValue() + 1);
@@ -544,6 +551,10 @@ bool ComponentObj::handleNative(Interp& in, const std::string& msg, std::vector<
     }
     if (msg == "frame") return r = Value::real(v ? v->frame(animKey) : 0), true;
     if (msg == "end_frame") return r = Value::real(v ? v->endFrame(animKey) : 0), true;
+    // C21: RndAnimatable start_frame (credits_pause_panel hide_hint animates
+    // fade_pausehint.anim from its frame back to its start_frame) [C data:
+    // the script; I: 0, where every UI anim's keys begin]. GD09_STARTFRAME_LEGACY=1: unhandled.
+    if (msg == "start_frame" && !SDL_getenv("GD09_STARTFRAME_LEGACY")) return r = Value::real(0), true;
     if (msg == "animate" && directory) {
         // The milo itself ({lag animate}, options.dta's sync animation): a
         // RndDir's frame is every animatable's of it, its end their last
@@ -1065,6 +1076,17 @@ void PanelObj::load() {
             ui.logOnce("ui: panel " + name() + ": cannot load " + path + ": " + error);
         }
         if (view) ui.panelViewLoaded(this), ui.portPanelLoaded(this);
+        // C21: the anims this panel's script names (credits_pause_panel's
+        // fade.anim, fade_pausehint.anim): their environ fades are drawn.
+        if (view && typeDef()) {
+            std::set<std::string> anims;
+            std::function<void(const DataNode&)> walk = [&](const DataNode& n) {
+                if (n.isText() && n.s.size() > 5 && n.s.compare(n.s.size() - 5, 5, ".anim") == 0) anims.insert(n.s);
+                for (const DataNode& c : n.children) walk(c);
+            };
+            walk(*typeDef());
+            view->setScriptAnims(std::move(anims));
+        }
         // RB2: the other panels' groups in this milo (<panel>.grp, see
         // set_loaded_dir_shared) start hidden [I].
         if (view && view->milo())

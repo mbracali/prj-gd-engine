@@ -512,6 +512,17 @@ private:
     std::map<std::string, std::unique_ptr<scene::Tex>> texFiles_;
     std::map<std::string, const scene::Tex*> miloTexFiles_;
     float rowAlpha_ = 1;
+    // C21: the alpha of the environ of the groups being drawn (envAlphaOf).
+    float envAlpha_ = 1;
+    float envAlphaOf(const scene::Environ& e);
+    std::map<const scene::Environ*, bool> alphaKeyedEnvs_;
+    std::set<std::string> scriptAnims_;
+
+public:
+    // C21: the anims the panel's own script names (envAlphaOf).
+    void setScriptAnims(std::set<std::string> anims) { scriptAnims_ = std::move(anims), alphaKeyedEnvs_.clear(); }
+
+private:
     bool rowMarkup_ = false;  // rules5 §4.3: the list row label's own markup flag  // rules5 §4.2: the list row being drawn's fade  // "milo:" textures (the library keeps their milos)
     std::vector<MaskDraw> masks_;
     std::vector<Hit> hits_;

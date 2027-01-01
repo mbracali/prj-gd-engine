@@ -110,6 +110,9 @@ public:
         // RB2 colour adjust levels set by a PropAnim (in_lo / in_hi / out_lo / out_hi).
         bool hasLevels = false;
         std::array<float, 4> inLo{}, inHi{}, outLo{}, outHi{};
+        // C21: a PropAnim's ambient_alpha (a panel's group fade).
+        bool hasAmbientAlpha = false;
+        float ambientAlpha = 1;
     };
     struct LightState {
         bool hasColor = false, hasRange = false;

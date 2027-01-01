@@ -1104,6 +1104,11 @@ public:
                 for (const DataNode& c : l.children) v.push_back(c.isText() ? c.s : std::string());
                 lines_.push_back(v);
             }
+            if (SDL_getenv("GD09_UILOG")) {
+                size_t firstText = 0;
+                while (firstText < lines_.size() && (lines_[firstText].size() < 2)) ++firstText;
+                SDL_Log("credits: %zu rows, the first with text %zu", lines_.size(), firstText);
+            }
         } catch (const std::exception& e) {
             ui.logOnce(std::string("credits: ") + e.what());
         }
@@ -1122,8 +1127,10 @@ public:
     // [I] Port (universal_mechanisms.md 1.1.1): the original credits only
     // leave with back (red); here green, select, Start (Enter), a click or a
     // tap leave them too, as back does (the next poll, outside the routing).
+    // C21: not Start: credits_screen's BUTTON_DOWN_MSG pauses on it (RESUME /
+    // SKIP CREDITS) [C data]. GD09_CREDITSPAUSE_LEGACY=1: Start leaves too.
     bool buttonDown(int button, int player) override {
-        if (button == kPad_X || button == kPad_Start || button == kPad_Circle) return leave_ = true;
+        if (button == kPad_X || button == kPad_Circle || (button == kPad_Start && pauseLegacy())) return leave_ = true;
         return PanelObj::buttonDown(button, player);
     }
     bool mouse(float x, float y, bool click) override {
@@ -1140,6 +1147,7 @@ public:
             ui.buttonUp(kPad_Tri, 0);
             return;
         }
+        if (paused_) return;  // C21: credits_screen's handle_pause
         const int before = int(pos_);
         // Audit 3 batch 5 (A3-032): the original scrolls 53 px/s at 720p,
         // ours a 45 px row a second (45.0 px/s): a row every 45/53 s [I:
@@ -1155,6 +1163,10 @@ public:
     }
     bool handleNative(Interp& in, const std::string& msg, std::vector<Value>& args, Value& r) override {
         if (msg == "num_lines") return r = Value::integer(int(lines_.size())), true;
+        // C21: {credits_panel pause_panel TRUE|FALSE} (credits_screen's
+        // handle_pause / handle_unpause) holds the scroll [C data: the
+        // script; I: what it holds].
+        if (msg == "pause_panel" && !pauseLegacy()) return paused_ = !args.empty() && args[0].truthy(), true;
         return PanelObj::handleNative(in, msg, args, r);
     }
 
@@ -1162,8 +1174,17 @@ private:
     void update() {
         if (!view) return;
         std::vector<gfx::UiView::ListRow> rows;
+        // C21: the whole window, display_num (30) rows and the one coming in:
+        // credits.lst's 30 slots of 25.5 reach above the screen, the visible
+        // ones are its lower half, so the 32 empty rows before the title fill
+        // the screen at the start and the title comes in from the bottom at
+        // once (the original's at 3 s) [C data: display_num, the spacing; M:
+        // xref4 x_credits_3s / 10s]. With 17 rows only the top slots (off
+        // screen) were filled and the title first showed at about 22 s.
+        // GD09_CREDITSROWS_LEGACY=1: 17 rows.
+        static const int window = SDL_getenv("GD09_CREDITSROWS_LEGACY") ? 17 : 31;
         const int first = int(pos_);
-        for (int i = first; i < int(lines_.size()) && i < first + 17; ++i) {
+        for (int i = first; i < int(lines_.size()) && i < first + window; ++i) {
             gfx::UiView::ListRow r;
             r.slot = float(i) - pos_;
             const auto& l = lines_[size_t(i)];
@@ -1184,9 +1205,13 @@ private:
         }
         view->setList("credits.lst", std::move(rows), -1);
     }
+    static bool pauseLegacy() {
+        static const bool v = SDL_getenv("GD09_CREDITSPAUSE_LEGACY") != nullptr;
+        return v;
+    }
     std::vector<std::vector<std::string>> lines_;
     float pos_ = 0;
-    bool leave_ = false;
+    bool leave_ = false, paused_ = false;
 };
 
 // Screens: GHScreen and its relatives.
