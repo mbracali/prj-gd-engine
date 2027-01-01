@@ -179,6 +179,11 @@ Director::Director(const Venue& venue, const scene::Milo* songMilo, const SongPr
         else if (n == "chars") charsDir_ = root;
     }
     if (auto it = venueDirs_.find("greenscreendir"); it != venueDirs_.end()) backdrop_ = it->second;
+    // gd09 C23 (r15 section 2): the director's reset copies film_16mm.pp
+    // (a name wired in the director) into its working PostProc.
+    pp16mm_ = venue_.find<scene::PostProc>("film_16mm.pp");
+    ppThreshold_ = pp16mm_ ? pp16mm_->bloomThreshold : -1.0f;
+    SDL_Log("p9: working PostProc reset from film_16mm.pp: %s (bloom threshold %.2f)", pp16mm_ ? "found" : "not found", double(ppThreshold_));
     // Sub-files draw with their owners (greenscreen.milo with the scenes).
     for (const auto* m : {&venueDirs_, &sceneDirs_})
         for (const auto& [n, d] : *m)
@@ -357,8 +362,16 @@ void Director::setCurrentDir(const scene::Directory* d) {
         startTrig_ = t, startPending_ = true;
         SDL_Log("p9: start trigger of %s (type '%s'%s%s): %s", d->name.c_str(), dtype.c_str(), custom.empty() ? "" : ", custom ", custom.c_str(),
                 t ? t->name.c_str() : "none");
+        flushStartTrigger();  // C23: at once (the App's handler fires it)
     }
     SDL_Log("p9: current dir %s (%s)", d->name.c_str(), waypoints_ ? waypoints_->name.c_str() : "no waypoints");
+}
+
+void Director::flushStartTrigger() {
+    static const bool orderLegacy = envOn("GD09_STARTTRIGORDER_LEGACY");
+    if (orderLegacy || !startPending_ || !onStartTrigger) return;
+    if (!onStartTrigger(startTrig_, startReset_)) return;  // no world yet: stays pending
+    startPending_ = false, startReset_ = nullptr;
 }
 
 scene::Object* Director::findInCurrent(const std::string& name) const {
@@ -428,6 +441,7 @@ void Director::update(double songSeconds) {
     // r5 spec 8: the forced PostProc's blend (blend += dt x rate).
     const float dt = lastSeconds_ < 0 ? 0.0f : float(std::max(0.0, songSeconds - lastSeconds_));
     lastSeconds_ = songSeconds;
+    flushStartTrigger();  // C23: the initial dir's, before any key of this frame
     if (force_ && forceBlend_ < 1) forceBlend_ = std::min(1.0f, forceBlend_ + dt * forceRate_);
     if (disabled_) {
         if (shotDirty_ && !category_.empty()) {
@@ -456,7 +470,13 @@ void Director::update(double songSeconds) {
             // fading out. GD09_PPBLEND_LEGACY=1: C9's step for interp 0
             // (key i held until the next key).
             static const bool stepC9 = envOn("GD09_PPBLEND_LEGACY");
-            if (i < 0) {
+            // gd09 C23 (r15 section 2) [C]: before the first key the working
+            // PostProc is the reset's copy of film_16mm.pp (from and to).
+            // GD09_PPTHRESH_LEGACY=1: the first key's (C9).
+            static const bool stickyLegacy = envOn("GD09_PPTHRESH_LEGACY");
+            if (i < 0 && pp16mm_ && !stickyLegacy) {
+                ppFrom_ = ppTo_ = pp16mm_, ppT_ = 1;
+            } else if (i < 0) {
                 ppFrom_ = ppTo_ = ppOf(0), ppT_ = 1;
             } else if (interpLegacy || i + 1 >= int(k.keys.size()) || (k.interp == 0 && stepC9)) {
                 ppFrom_ = ppTo_ = ppOf(i), ppT_ = 1;

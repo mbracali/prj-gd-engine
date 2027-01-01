@@ -8,6 +8,7 @@
 #include <cmath>
 #include <cstdio>
 #include <cstring>
+#include <map>
 #include <set>
 
 #include "app_ids.h"
@@ -816,6 +817,13 @@ void VenueView::drawObject(gfx::MaterialRenderer& mr, const scene::Object* o, co
     if (!inTexPass_ && texOnly_.count(o)) return;  // r67 A1
     if (onlyCrowd_ && (o->as<scene::Mesh>() || o->as<scene::CharacterObj>() || o->as<scene::ParticleSys>())) return;
     if (auto* m = o->as<scene::Mesh>()) {
+        // gd09 C23 test aid (r15 section 5): the environ a rainbow_screen mesh draws with.
+        if (static const bool kl = SDL_getenv("GD09_ENVKEYLOG") != nullptr; kl && m->name.rfind("rainbow", 0) == 0) {
+            static std::map<const scene::Object*, const scene::Environ*> last;
+            if (auto it = last.find(m); it == last.end() || it->second != env)
+                last[m] = env, SDL_Log("envdraw: mesh %s@%zu draws with %s@%zu", m->name.c_str(), size_t(reinterpret_cast<uintptr_t>(m)), env ? env->name.c_str() : "-",
+                                       size_t(reinterpret_cast<uintptr_t>(env)));
+        }
         selectEnv(mr, env);
         drawMesh(mr, *m, base);
     } else if (auto* g = o->as<scene::Group>()) {

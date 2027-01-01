@@ -93,6 +93,13 @@ struct PostProcState {
     // contrast, brightness != 0, or levels other than the default at 8
     // bits; then the stored matrix as stored (section 3).
     bool xfmOn = false;
+    // gd09 C23 (docs/spec/gd09_r15_postproc_blend_triggers.md section 1):
+    // the ColorXfm's inputs, so the director's blend can lerp them and
+    // rebuild the matrix (scene::buildColorXfm). hasParams: filled from a
+    // scene::PostProc (postProcState).
+    bool hasParams = false;
+    float hue = 0, saturation = 0, lightness = 0, contrast = 0, brightness = 0;
+    std::array<std::array<float, 4>, 4> levels{{{0, 0, 0, 0}, {1, 1, 1, 1}, {0, 0, 0, 0}, {1, 1, 1, 1}}};  // in_lo, in_hi, out_lo, out_hi
     bool posterOn() const { return posterLevels * posterMin >= 1; }
     bool mirrorOn() const { return mirror > 0; }
     bool trailsOn() const { return trailThreshold < 1 && trailDuration > 0; }
@@ -126,6 +133,8 @@ PostProcState postProcState(const scene::PostProc& pp, const std::function<Textu
 PostProcState blendPostProc(const PostProcState& from, const PostProcState& to, float t);
 // gd09 C22 (docs/spec/gd09_r14_dreamscape_rules.md section 1): the Beatles
 // director's postproc_interp: every number lerped, the rest `to`'s for t > 0.
+// gd09 C23 (r15 section 1): the colour transform from the lerped parameters
+// (rebuilt), the bloom threshold and the hall of time `from`'s, not lerped.
 PostProcState interpPostProc(const PostProcState& from, const PostProcState& to, float t);
 
 // Depth of field, set per frame by the camera director. GH2 [C]: a CamShot

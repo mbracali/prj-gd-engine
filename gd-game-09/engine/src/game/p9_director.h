@@ -79,6 +79,13 @@ public:
     // gd09 C16 (r9 0 / 1.2): the start trigger of the dir that became current
     // (custom_start_trigger for venue-type dirs, else ns_start.trig) and the
     // previous one to reset; pending until the App fires it on the world.
+    // gd09 C23 (docs/spec/gd09_r15_postproc_blend_triggers.md 4.2): when set
+    // (the App, once its world exists; returns false without one), the start
+    // trigger fires at once as the dir becomes current, inside the
+    // scenetrigger apply and before the scenetrigger's own trigger; a start
+    // still pending (the initial dir) fires at the top of the next update.
+    // GD09_STARTTRIGORDER_LEGACY=1: pending until the App takes it after update.
+    std::function<bool(const scene::EventTrigger* fire, const scene::EventTrigger* reset)> onStartTrigger;
     bool takeStartTrigger(const scene::EventTrigger*& fire, const scene::EventTrigger*& reset) {
         if (!startPending_) return false;
         startPending_ = false, fire = startTrig_, reset = startReset_, startReset_ = nullptr;
@@ -96,6 +103,13 @@ public:
     const scene::PostProc* ppFrom() const { return ppFrom_; }
     const scene::PostProc* ppTo() const { return ppTo_; }
     float ppT() const { return ppT_; }
+    // gd09 C23 (r15 section 2) [C]: the working PostProc's bloom threshold.
+    // At song start film_16mm.pp's (the PostProc the director copies on its
+    // reset, 3 on the disc); the key blend never writes it, only a full copy
+    // (a forced PostProc at full blend, the shot's override) does, and the
+    // new value then stays. Negative: film_16mm.pp was not found.
+    float ppThreshold() const { return ppThreshold_; }
+    void setPpThreshold(float t) { ppThreshold_ = t; }
 
     // The directory shots are drawn from (the current venue / minivenue / scene).
     const scene::Directory* currentDir() const { return currentDir_; }
@@ -190,6 +204,9 @@ private:
     const scene::PostProc* ppFrom_ = nullptr;
     const scene::PostProc* ppTo_ = nullptr;
     float ppT_ = 0;
+    const scene::PostProc* pp16mm_ = nullptr;  // film_16mm.pp (C23)
+    float ppThreshold_ = -1;
+    void flushStartTrigger();
     int cuts_ = 0;
     int placement_ = 0;
     // r5 spec 6.1 / 8.

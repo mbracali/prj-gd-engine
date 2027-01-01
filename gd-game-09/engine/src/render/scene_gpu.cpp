@@ -1152,6 +1152,18 @@ LightEnv SceneCache::lightEnv(const scene::Environ& e, const ScenePose* pose, co
             }
         }
     }
+    // gd09 C23 test aid (r15 section 5): GD09_ENVKEYLOG=rainbow (any value)
+    // logs each change of the colour adjust a rainbow_screen environ draws with.
+    if (static const bool kl = SDL_getenv("GD09_ENVKEYLOG") != nullptr; kl && e.name.rfind("rainbow", 0) == 0) {
+        static std::map<const scene::Environ*, std::string> last;
+        const ScenePose::EnvState* st = pose ? pose->env(&e) : nullptr;
+        char b[320];
+        SDL_snprintf(b, sizeof b, "use %d keyed %d hue %.1f rows %.3f %.3f %.3f %.3f / %.3f %.3f %.3f %.3f", int(e.useColorAdjust), st ? int(st->hasHsl) : -1,
+                     st ? double(st->hue) : double(e.colorXfm.hue), double(env.colorAdjustRows[0][0]), double(env.colorAdjustRows[0][1]), double(env.colorAdjustRows[0][2]),
+                     double(env.colorAdjustRows[0][3]), double(env.colorAdjustRows[1][0]), double(env.colorAdjustRows[1][1]), double(env.colorAdjustRows[1][2]),
+                     double(env.colorAdjustRows[1][3]));
+        if (last[&e] != b) last[&e] = b, SDL_Log("envdraw: %s@%zu %s", e.name.c_str(), size_t(reinterpret_cast<uintptr_t>(&e)), b);
+    }
     if (SDL_getenv("GD09_ENVLOG")) {
         static std::set<const scene::Environ*> seen;
         if (seen.insert(&e).second) {

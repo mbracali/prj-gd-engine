@@ -4209,6 +4209,22 @@ bool App::loadVenue(const std::string& venue, VenueVariant variant) {
                 if (t) world_->trigger(t);
                 if (SDL_getenv("GD09_SHOTLOG")) SDL_Log("p9: scenetrigger fire %s in %s: %s", trig.c_str(), dir ? dir->name.c_str() : "-", t ? "fired" : "not found");
             };
+            // gd09 C23 (r15 4.2): the start trigger fired at once when the dir
+            // becomes current (the previous one reset first); false while
+            // there is no world (the initial dir: at the first update).
+            p9_->onStartTrigger = [this](const scene::EventTrigger* fire, const scene::EventTrigger* reset) {
+                if (!world_ || !venue_) return false;
+                if (reset)
+                    for (const auto& a : reset->anims) {
+                        const scene::Object* o = reset->dir ? reset->dir->resolve(a.anim) : nullptr;
+                        if (!o) o = venue_->find(a.anim);
+                        if (o) world_->stopAnimation(o);
+                    }
+                if (fire) world_->trigger(fire);
+                if (SDL_getenv("GD09_SHOTLOG"))
+                    SDL_Log("p9: start trigger %s (reset %s) fired at once", fire ? fire->name.c_str() : "-", reset ? reset->name.c_str() : "-");
+                return true;
+            };
             SDL_Log("p9: %s world: %zu milos (%s)", plan.venue.c_str(), venue_->parts().size(), p9SongId_.c_str());
         } else
         venue_ = std::make_unique<Venue>(*data_, venue, variant, ui_ ? ui_->interp().language : std::string("eng"));
@@ -4448,23 +4464,36 @@ bool App::loadVenue(const std::string& venue, VenueVariant variant) {
                     // its blend reaches 1, else blends over the choice below.
                     static const bool forceLegacy = SDL_getenv("GD09_P9FORCEPP_LEGACY") != nullptr;
                     const scene::PostProc* forced = forceLegacy ? nullptr : p9_->forcePostProc();
+                    // gd09 C23 (r15 section 2) [C]: the world's bloom threshold is
+                    // the director's sticky one: a full copy (forced at full
+                    // blend, the shot's override) sets it, the key blend never
+                    // does. GD09_PPTHRESH_LEGACY=1: the selected / lerped PostProc's.
+                    static const bool stickyLegacy = SDL_getenv("GD09_PPTHRESH_LEGACY") != nullptr;
+                    const bool sticky = !stickyLegacy && p9_->ppThreshold() >= 0;
+                    gfx::PostProcState st;
+                    bool any = true;
                     if (forced && p9_->forceBlend() >= 1) {
-                        r.post().select(ppState(*forced));
+                        st = ppState(*forced);
+                        if (sticky) p9_->setPpThreshold(forced->bloomThreshold);
                     } else if (cp) {
-                        r.post().select(forced ? gfx::blendPostProc(ppState(*cp), ppState(*forced), p9_->forceBlend()) : ppState(*cp));
+                        st = ppState(*cp);
+                        if (sticky) p9_->setPpThreshold(cp->bloomThreshold);
+                        if (forced) st = gfx::blendPostProc(st, ppState(*forced), p9_->forceBlend());
                     } else if (const scene::PostProc* to = p9_->ppTo()) {
-                        gfx::PostProcState st = ppState(*to);
+                        st = ppState(*to);
                         // gd09 C22 (r14 1): postproc_interp's lerp; GD09_PPINTERPFIELDS_LEGACY=1: blendPostProc's subset.
                         static const bool interpFieldsLegacy = SDL_getenv("GD09_PPINTERPFIELDS_LEGACY") != nullptr;
                         if (const scene::PostProc* from = p9_->ppFrom(); from && from != to && p9_->ppT() < 1.0f)
                             st = interpFieldsLegacy ? gfx::blendPostProc(ppState(*from), st, p9_->ppT()) : gfx::interpPostProc(ppState(*from), st, p9_->ppT());
                         if (forced) st = gfx::blendPostProc(st, ppState(*forced), p9_->forceBlend());
-                        r.post().select(st);
                     } else if (forced) {
-                        r.post().select(ppState(*forced));
+                        st = ppState(*forced);
                     } else {
-                        r.post().reset();
+                        any = false;
                     }
+                    if (any && sticky) st.bloomThreshold = p9_->ppThreshold();
+                    if (any) r.post().select(st);
+                    else r.post().reset();
                     pp = nullptr;
                 } else
                 if (pp) {

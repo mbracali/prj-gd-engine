@@ -583,7 +583,15 @@ ProgramDesc StandardShaders::describe(uint32_t key) {
     def("GD_HDR", (key & Hdr) != 0);
     def("GD_COLOR_ADJUST", (key & ColorAdjust) != 0);
     static const bool adjustFinal = SDL_getenv("GD09_ADJUST_FINAL") != nullptr;
-    def("GD_ADJUST_LIT", !adjustFinal);
+    // gd09 C23 (docs/spec/gd09_r15_postproc_blend_triggers.md section 5)
+    // [I: the original's unlit standard variants (no light constants) read
+    // the environ's colour adjust too; on an unlit draw the light sum is a
+    // flat colour, so the adjust goes on the final colour there (Hello
+    // Goodbye's rainbow_screen.env hue keys turn the textured projector)].
+    // GD09_ADJUSTUNLIT_LEGACY=1: on the light sum for every draw (C19).
+    static const bool unlitLegacy = SDL_getenv("GD09_ADJUSTUNLIT_LEGACY") != nullptr;
+    const bool unlit = lights(key) == 0 && projLights(key) == 0;
+    def("GD_ADJUST_LIT", !adjustFinal && (unlitLegacy || !unlit));
     def("GD_FADE", fade(key));
     def("GD_PROJ_LIGHTS", projLights(key));
     def("GD_REGULAR", std::max(0, lights(key) - projLights(key)));

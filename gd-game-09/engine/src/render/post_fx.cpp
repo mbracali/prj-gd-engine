@@ -370,6 +370,9 @@ PostProcState postProcState(const scene::PostProc& pp, const std::function<Textu
     s.bloomIntensity = pp.bloomIntensity;
     s.luminanceMap = pp.luminanceMap.empty() ? TextureId{} : texture(pp.luminanceMap);
     s.colorXfm = pp.colorXfm;
+    s.hasParams = true;
+    s.hue = pp.hue, s.saturation = pp.saturation, s.lightness = pp.lightness, s.contrast = pp.contrast, s.brightness = pp.brightness;
+    s.levels = pp.levels;
     // The ColorXfm's switch (docs/spec/gd09_postproc_fx.md section 2) [C]:
     // on when hue, saturation, lightness, contrast or brightness is not 0, or
     // the levels (quantised to 8 bits) are not in 0..1 -> out 0..1; then the
@@ -453,18 +456,50 @@ PostProcState blendPostProc(const PostProcState& from, const PostProcState& to, 
 // threshold, the flicker, the grain, the frame rate, posterize, the mirror,
 // trails, the hall of time); every other field (maps, flags, the colour
 // transform's switch) is `to`'s once t > 0, else `from`'s.
+//
+// gd09 C23 (docs/spec/gd09_r15_postproc_blend_triggers.md section 1) [C:
+// two traced frames]: the colour transform's PARAMETERS (hue, saturation,
+// lightness, contrast, brightness, the four level colours) are lerped and
+// the matrix rebuilt from them (scene::buildColorXfm), not the stored
+// matrices lerped; the bloom threshold is not written (the director's
+// sticky one, section 2); bloom colour and intensity are lerped apart (K
+// = colour x intensity in the pass); the hall of time is `from`'s (rate 0
+// when `from` has none), not lerped. GD09_PPPARAMBLEND_LEGACY=1: C22's lerp.
 PostProcState interpPostProc(const PostProcState& from, const PostProcState& to, float t) {
     t = std::clamp(t, 0.0f, 1.0f);
     if (t <= 0) return from;
+    static const bool paramLegacy = SDL_getenv("GD09_PPPARAMBLEND_LEGACY") != nullptr;
     auto mix = [t](float a, float b) { return a + (b - a) * t; };
     PostProcState s = to;
     for (size_t i = 0; i < s.bloomColor.size(); ++i) s.bloomColor[i] = mix(from.bloomColor[i], to.bloomColor[i]);
-    s.bloomThreshold = mix(from.bloomThreshold, to.bloomThreshold);
+    s.bloomThreshold = paramLegacy ? mix(from.bloomThreshold, to.bloomThreshold) : from.bloomThreshold;
     s.bloomSize = mix(from.bloomSize, to.bloomSize);
     s.bloomIntensity = mix(from.bloomIntensity, to.bloomIntensity);
-    // A transform that is off draws as identity (postProcState), so the
-    // lerp runs between what each side shows.
-    for (size_t i = 0; i < s.colorXfm.size(); ++i) s.colorXfm[i] = mix(from.colorXfm[i], to.colorXfm[i]);
+    if (!paramLegacy && from.hasParams && to.hasParams) {
+        s.hue = mix(from.hue, to.hue), s.saturation = mix(from.saturation, to.saturation), s.lightness = mix(from.lightness, to.lightness);
+        s.contrast = mix(from.contrast, to.contrast), s.brightness = mix(from.brightness, to.brightness);
+        for (size_t l = 0; l < 4; ++l)
+            for (size_t c = 0; c < 4; ++c) s.levels[l][c] = mix(from.levels[l][c], to.levels[l][c]);
+        std::array<float, 9> A;
+        std::array<float, 3> b;
+        scene::buildColorXfm(s.hue, s.saturation, s.lightness, s.contrast, s.brightness, s.levels[0], s.levels[1], s.levels[2], s.levels[3], A, b);
+        for (size_t i = 0; i < 9; ++i) s.colorXfm[i] = A[i];
+        for (size_t i = 0; i < 3; ++i) s.colorXfm[9 + i] = b[i];
+        // The switch from the lerped parameters (postProcState's rule), or
+        // either side's forced-on transform (a keyed rebuild).
+        auto q = [](float v) { return int(std::lround(double(v) * 255.0)); };
+        bool levels = false;
+        for (size_t c = 0; c < 3; ++c)
+            levels = levels || q(s.levels[0][c]) != 0 || q(s.levels[1][c]) != 255 || q(s.levels[2][c]) != 0 || q(s.levels[3][c]) != 255;
+        s.xfmOn = s.hue != 0 || s.saturation != 0 || s.lightness != 0 || s.contrast != 0 || s.brightness != 0 || levels || from.xfmOn || to.xfmOn;
+    } else {
+        // A transform that is off draws as identity (postProcState), so the
+        // lerp runs between what each side shows.
+        for (size_t i = 0; i < s.colorXfm.size(); ++i) s.colorXfm[i] = mix(from.colorXfm[i], to.colorXfm[i]);
+        // The switch is to's, but a transform on either side must still draw
+        // while it fades (the identity side contributes identity) [I].
+        s.xfmOn = to.xfmOn || from.xfmOn;
+    }
     for (size_t i = 0; i < 2; ++i) {
         s.flickerIntensity[i] = mix(from.flickerIntensity[i], to.flickerIntensity[i]);
         s.flickerSecs[i] = mix(from.flickerSecs[i], to.flickerSecs[i]);
@@ -476,11 +511,14 @@ PostProcState interpPostProc(const PostProcState& from, const PostProcState& to,
     s.posterLevels = mix(from.posterLevels, to.posterLevels), s.posterMin = mix(from.posterMin, to.posterMin);
     s.mirror = mix(from.mirror, to.mirror);
     s.trailThreshold = mix(from.trailThreshold, to.trailThreshold), s.trailDuration = mix(from.trailDuration, to.trailDuration);
-    s.hallRate = mix(from.hallRate, to.hallRate), s.hallMix = mix(from.hallMix, to.hallMix);
-    for (size_t i = 0; i < 3; ++i) s.hallColor[i] = mix(from.hallColor[i], to.hallColor[i]);
-    // The switch is to's, but a transform on either side must still draw
-    // while it fades (the identity side contributes identity) [I].
-    s.xfmOn = to.xfmOn || from.xfmOn;
+    if (paramLegacy) {
+        s.hallRate = mix(from.hallRate, to.hallRate), s.hallMix = mix(from.hallMix, to.hallMix);
+        for (size_t i = 0; i < 3; ++i) s.hallColor[i] = mix(from.hallColor[i], to.hallColor[i]);
+    } else if (from.hallRate == 0) {
+        s.hallRate = 0;
+    } else {
+        s.hallRate = from.hallRate, s.hallMix = from.hallMix, s.hallColor = from.hallColor, s.hallSolid = from.hallSolid;
+    }
     return s;
 }
 
