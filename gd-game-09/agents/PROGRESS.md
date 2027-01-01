@@ -16,3 +16,9 @@ Mode: **new game** (wave 15, 12-30, branch feature/wave15-insects). Base: gd08 e
 - Reference: Xenia works (HOWTO ~/gd-scratch/gd09/xn/); stills under ~/gd-scratch/gd09/xref/ and a1/xref2/.
 - Check: `tools/check.sh gd09` (boot, selftest, quickplay, results and story walks). Launcher: `scripts/build.sh linux --only 09`.
   Specs: docs/spec/gd09_*.md.
+
+- 12-31..01-01 run 2 (C13-C23, research r8-r15, audits a2/a3):
+  - Loading screens, chapter movie, rewards and photos, story save; Beatles song-list sorts and bass-score toggle (Custom Songs on the orange fret).
+  - Venue start triggers, dreamscape scenes, seeded shot pick, DOF, three-level bloom with a stored mask, cone beams with the original mesh, PostProc parameter cross-fades, Environ colour keys, CharCollide camera parents, particle and light keys.
+  - Verified on the Vulkan path (NVIDIA window and AMD offscreen): 120 fps at vsync 120; menus 1.0-4.0, Rooftop sky and Budokan match.
+  - Released as playable at 58% (gd09 0.0.1, launcher 1.1.21). Open items: backlog GD09-004.

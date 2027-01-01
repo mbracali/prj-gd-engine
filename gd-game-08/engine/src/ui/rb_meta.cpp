@@ -3957,7 +3957,7 @@ public:
         struct Shown {
             RbCharPreview* p;
             scene::Xfm at;
-            std::string environ;
+            std::string environName;
         };
         std::vector<Shown> slotChars;
         auto& slots = ui.playerSlots();
@@ -4058,7 +4058,7 @@ public:
                 if (logged2++ % 120 == 0) SDL_Log("practice space creator not shown (showing %d view %d)", showing ? 1 : 0, view ? 1 : 0);
             }
             for (const Shown& sc : slotChars) {
-                const int n = sc.p->draw(ui, *view, sc.at, sc.environ);
+                const int n = sc.p->draw(ui, *view, sc.at, sc.environName);
                 static int logged3 = 0;
                 if (SDL_getenv("GD08_SHOTLOG") && logged3++ % 120 == 0) SDL_Log("practice space slot char: %d meshes", n);
             }

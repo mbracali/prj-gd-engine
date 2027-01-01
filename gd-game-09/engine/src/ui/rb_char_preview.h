@@ -62,7 +62,7 @@ public:
     // Draws it at `at` through the view's camera and environment; the
     // meshes drawn (0 without a character).
     // `environ`: the Environ lighting the character (the panel's own when empty or not found).
-    int draw(UiManager& ui, gfx::UiView& view, const scene::Xfm& at, const std::string& environ = {});
+    int draw(UiManager& ui, gfx::UiView& view, const scene::Xfm& at, const std::string& environName = {});
     chr::Character* character() { return ch_.get(); }
     // The preview drawn last (the walks' checks), or null.
     static RbCharPreview* drawnLast() { return last_; }
