@@ -1214,15 +1214,25 @@ universal launcher, not released on its own.
 
 | ID | Class | Status | Item | Notes | From |
 |---|---|---|---|---|---|
-| GD08-001 | Original | ❌ | Discovery: the disc and its formats, the executable in Ghidra, what gd-game-01 / gd-game-02 give it; plan with the owner | `gd-game-08/agent-instructions.md`, [docs/platform/adding-a-game.md](../platform/adding-a-game.md) | New 10-28 |
+| GD08-001 | Original | ✅ 12-22 | Discovery: the disc and its formats, the executable in Ghidra, what gd-game-01 / gd-game-02 give it; plan with the owner | `gd-game-08/agent-instructions.md`, [docs/platform/adding-a-game.md](../platform/adding-a-game.md) | New 10-28 |
 | GD08-002 | Original | ❌ | Discovery notes from RB2DX: RB2's DTA vs RB1's, the fields RB2 needs for RB1 songs (format 3, base_points) [study_rb2dx] |  | Colabs 02 (docs/spikes/colabs02.md) |
+| GD08-003 | Original | ✅ 12-22 | Run 1: boot, menus, song list, all 84 songs play (mogg v12), RB2 HUD, full loop, band on stage, vocal track, Options/Extras/Training/Store screens (M1-M6 done, M7-M8 partly) | gd-game-08/agents/CHANGES.md C1-C13 | Wave 14 12-22 |
+| GD08-004 | Original | 🟡 12-28 | Tour: band list (tour band, rb_band_provider is_pos_band), then the tour itself | gd-game-08/agents/CHANGES.md C12 | Wave 14 12-22 |
+| GD08-005 | Original | ❌ | Training: start a lesson; Extras: Modify Game (modifier_mgr) | gd-game-08/agents/CHANGES.md C12 | Wave 14 12-22 |
+| GD08-006 | Original | 🟡 12-30 | Band (two-colour clothes, outfit colours, right hand, rigs playing done 12-25..28; skin maps, hair step/reset, drummer after cuts done 12-30): drummer's right-hand stick, hair/cloth physics, two-colour clothes and prefab outfit colours, shot self-shadow/spot/floor-shadow flags | gd-game-08/agents/CHANGES.md C7-C13 | Wave 14 12-22 |
+| GD08-007 | Original | 🟡 | Vocals: live meters, beat markers, tambourine gems, tube line shape | gd-game-08/agents/CHANGES.md C10 | Wave 14 12-22 |
+| GD08-008 | Original | ✅ 12-23 | Xenia reference captures (works: boot + mogg patches, GPU traces) (Windows build hangs on EA logo; Linux build asserts in game at PC 0x821D0634) | gd-game-08/agents/LIST.md | Wave 14 12-22 |
+| GD08-009 | Original | 🟡 12-28 | Match the original: full audits docs/spec/gd08_gaps.md + gd08_gaps2.md; open: tentacle projected light, UI DOF/creator/hub framing, lobby rocker, video_02 blue, fail static bands, score drift, dialog wraps | gd-game-08/agents/PROGRESS.md | Wave 14 12-28 |
 
 
 ## gd-game-09: The Beatles: Rock Band (Xbox 360)
 
 | ID | Class | Status | Item | Notes | From |
 |---|---|---|---|---|---|
-| GD09-001 | Original | ❌ | Discovery: the disc and its formats, the executable in Ghidra, what gd-game-01 / gd-game-02 give it; plan with the owner | `gd-game-09/agent-instructions.md`, [docs/platform/adding-a-game.md](../platform/adding-a-game.md) | New 10-28 |
+| GD09-001 | Original | ✅ 12-30 | Discovery: the disc and its formats, the executable in Ghidra, what gd-game-01 / gd-game-02 give it; plan with the owner (wave 15: gd08 engine as base, Xenia reference) | `gd-game-09/agent-instructions.md`, [docs/platform/adding-a-game.md](../platform/adding-a-game.md) | New 10-28 |
+| GD09-002 | Original | ✅ 12-30 | C1: boots to its own main menu on the gd08 engine (disc, ARK, milo/DTA revisions, launcher module, check.sh gd09) | gd-game-09/agents/CHANGES.md | Wave 15 12-30 |
+| GD09-003 | Original | ✅ 01-01 | C2-C23: menus, quickplay, story, results, venues, director, band, crowd, harmonies to match the original (song audio silent: v16 moggs); done through the r4-r15 specs and audits a1-a3 | gd-game-09/agents/PROGRESS.md | Wave 15 12-31 |
+| GD09-004 | Original | 🟡 01-01 | Release: playable at 58% (gd09 0.0.1, launcher 1.1.21). Open: song audio (v16 moggs silent), Come Together brightness and John colour at s70, Within You s10-13 ramp and s70/s80 backdrop, Hello Goodbye s60, faces slightly dark, Shea extras pose, track intro late, results saturation | gd-game-09/agents/PROGRESS.md | Wave 15 01-01 |
 
 
 ## gd-game-10: Guitar Hero: Metallica (Xbox 360)
