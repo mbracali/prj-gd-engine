@@ -124,6 +124,9 @@ PostProcState postProcState(const scene::PostProc& pp, const std::function<Textu
 // PostProcBlendTask (RB 0x8220A508) [C]: `from` towards `to` by t (0..1);
 // the maps are the destination's from the start.
 PostProcState blendPostProc(const PostProcState& from, const PostProcState& to, float t);
+// gd09 C22 (docs/spec/gd09_r14_dreamscape_rules.md section 1): the Beatles
+// director's postproc_interp: every number lerped, the rest `to`'s for t > 0.
+PostProcState interpPostProc(const PostProcState& from, const PostProcState& to, float t);
 
 // Depth of field, set per frame by the camera director. GH2 [C]: a CamShot
 // with focal targets calls Rnd::SetDOF (vtable +0x70, DX 0x82302728) with

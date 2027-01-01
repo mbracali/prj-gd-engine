@@ -28,6 +28,9 @@ public:
     int size() const { return int(nodes_.size()); }
     const std::string& name(int i) const { return nodes_[size_t(i)].object->name; }
     const scene::Object* object(int i) const { return nodes_[size_t(i)].object; }
+    // gd09 C22: a CharCollide / CharCuff node (not a RndTransformable; after
+    // every other node): only its world transform is for looking up.
+    bool extra(int i) const { return nodes_[size_t(i)].extra; }
     int parent(int i) const { return nodes_[size_t(i)].parent; }
     const std::vector<int>& children(int i) const { return nodes_[size_t(i)].children; }
 
@@ -57,6 +60,7 @@ private:
         std::vector<int> children;
         scene::Xfm local, bind, world;
         bool dirty = true;
+        bool extra = false;
     };
     void dirty(int i);
     std::vector<Node> nodes_;

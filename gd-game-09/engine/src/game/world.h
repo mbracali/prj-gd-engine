@@ -190,6 +190,9 @@ public:
 
     // An EventTrigger by name (or nullptr) and firing it directly.
     void trigger(const scene::EventTrigger* t);
+    // gd09 C22: `name` in the sub-files (ObjectDir subdirs loaded as venue
+    // parts) of `d`, and their inline directories, or nullptr.
+    const scene::Object* findInSubFiles(const scene::Directory& d, const std::string& name) const;
     void setTriggerEnabled(const scene::EventTrigger* t, bool on);
 
     // Shows / hides a drawable (Draw showing).

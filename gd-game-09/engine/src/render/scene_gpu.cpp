@@ -12,6 +12,7 @@
 #include "render/texture_codec.h"
 #include "scene/milo.h"
 #include "scene/ui_objects.h"
+#include "scene/world_objects.h"
 
 namespace gfx {
 
@@ -100,6 +101,7 @@ void ScenePose::clear() {
     showing_.clear();
     meshAnims_.clear();
     animFrames_.clear();
+    keyedFrames_.clear();
     envs_.clear();
     lights_.clear();
     texTargets_.clear();
@@ -110,7 +112,7 @@ void ScenePose::forget(const std::unordered_set<const scene::Object*>& objects) 
     auto drop = [&](auto& map) {
         for (auto it = map.begin(); it != map.end();) it = objects.count(it->first) ? map.erase(it) : std::next(it);
     };
-    drop(local_), drop(mats_), drop(showing_), drop(animFrames_), drop(envs_), drop(lights_);
+    drop(local_), drop(mats_), drop(showing_), drop(animFrames_), drop(keyedFrames_), drop(envs_), drop(lights_);
     for (auto it = texTargets_.begin(); it != texTargets_.end();) it = objects.count(it->first) ? texTargets_.erase(it) : std::next(it);
     for (auto it = meshAnims_.begin(); it != meshAnims_.end();)
         it = objects.count(it->first) || objects.count(it->second.anim) ? meshAnims_.erase(it) : std::next(it);
@@ -887,6 +889,13 @@ LightEnv SceneCache::lightEnv(const scene::Environ& e, const ScenePose* pose, co
             if (st->hasColor) g.color = {st->color[0], st->color[1], st->color[2]};
             if (st->hasRange) g.range = st->range;
         }
+        // gd09 C22 (r14 6): the light's own keyed range and intensity.
+        if (const ScenePose::LightState* st = pose && owner != l ? pose->light(l) : nullptr; st && st->hasRange) g.range = st->range;
+        if (const ScenePose::LightState* st = pose ? pose->light(l) : nullptr; st && st->hasIntensity)
+            g.color = {g.color.x * st->intensity, g.color.y * st->intensity, g.color.z * st->intensity};
+        const ScenePose::LightState* lst = pose ? pose->light(l) : nullptr;
+        const float topRadius = lst && lst->hasTopRadius ? lst->topRadius : l->topRadius;
+        const float botRadius = lst && lst->hasBotRadius ? lst->botRadius : l->botRadius;
         if (rbEnv && std::max({g.color.x, g.color.y, g.color.z}) * 255.0f < 0.5f) {
             --env.lightCount;  // RB skips a light black in 8 bits [C]
             continue;
@@ -904,7 +913,7 @@ LightEnv SceneCache::lightEnv(const scene::Environ& e, const ScenePose* pose, co
             const Vec3 v{at[0] - w.pos[0], at[1] - w.pos[1], at[2] - w.pos[2]};
             const float R = g.range > 0 ? g.range : 10000.0f, fs = l->falloffStart;
             const float a = y.x * v.x + y.y * v.y + y.z * v.z;
-            const float radius = l->topRadius + (l->botRadius - l->topRadius) * a / R;
+            const float radius = topRadius + (botRadius - topRadius) * a / R;
             float I = 0;
             float ratio = 0;
             if (radius >= 0.001f) {
@@ -958,9 +967,16 @@ LightEnv SceneCache::lightEnv(const scene::Environ& e, const ScenePose* pose, co
     if (rbEnv && e.dir && !projLegacy)
         for (const std::string& name : e.lights) {
             auto* l = e.dir->resolve<scene::Light>(name);
-            if (!l || !l->bigEndian || l->type != 3 || l->texture.empty() || env.lightCount >= 7 || env.projectedCount >= 3) continue;
+            if (!l || !l->bigEndian || l->type != 3 || env.lightCount >= 7 || env.projectedCount >= 3) continue;
             if (pose && !pose->showing(l)) continue;
-            const scene::Tex* tex = e.dir->resolve<scene::Tex>(l->texture);
+            // gd09 C22 (r14 6): keyed texture / radii / range / intensity.
+            const ScenePose::LightState* lst = pose ? pose->light(l) : nullptr;
+            const std::string& texName = lst && lst->hasTexture ? lst->texture : l->texture;
+            if (texName.empty()) continue;
+            const float topRadius = lst && lst->hasTopRadius ? lst->topRadius : l->topRadius;
+            const float botRadius = lst && lst->hasBotRadius ? lst->botRadius : l->botRadius;
+            const float lrange = lst && lst->hasRange ? lst->range : l->range;
+            const scene::Tex* tex = e.dir->resolve<scene::Tex>(texName);
             if (!tex) continue;
             TextureId id = pose ? pose->texTarget(tex) : TextureId{};
             const bool target = id.id != 0;
@@ -983,21 +999,22 @@ LightEnv SceneCache::lightEnv(const scene::Environ& e, const ScenePose* pose, co
             // GD09_PROJ_ONLY=<substring>: only the floor spots so named (debug).
             if (static const char* only = SDL_getenv("GD09_PROJ_ONLY"); only && !target && name.find(only) == std::string::npos) continue;
             if (!id.id) continue;
-            const float k = l->range > 0 ? (l->botRadius - l->topRadius) / l->range : 0.0f;
-            if (l->topRadius <= 0 && k <= 0) continue;
+            const float k = lrange > 0 ? (botRadius - topRadius) / lrange : 0.0f;
+            if (topRadius <= 0 && k <= 0) continue;
             const scene::Light* owner = l;
             if (!l->colorOwner.empty())
                 if (auto* o = e.dir->resolve<scene::Light>(l->colorOwner)) owner = o;
             Vec3 color{owner->color[0], owner->color[1], owner->color[2]};
             if (const ScenePose::LightState* st = pose ? pose->light(owner) : nullptr; st && st->hasColor)
                 color = {st->color[0], st->color[1], st->color[2]};
+            if (lst && lst->hasIntensity) color = {color.x * lst->intensity, color.y * lst->intensity, color.z * lst->intensity};
             if (std::max({color.x, color.y, color.z}) * 255.0f < 0.5f) continue;
             const scene::Xfm w = pose ? pose->world(l) : l->trans.world;
             const Mat4 toLocal = toMat4(w).inverseAffine();
             Mat4 proj;
             proj.at(0, 0) = 1, proj.at(0, 1) = 0, proj.at(0, 2) = 0, proj.at(0, 3) = 0;
             proj.at(1, 0) = 0, proj.at(1, 1) = 0, proj.at(1, 2) = target ? 1.0f : -1.0f, proj.at(1, 3) = 0;
-            proj.at(2, 0) = 0, proj.at(2, 1) = k, proj.at(2, 2) = 0, proj.at(2, 3) = l->topRadius;
+            proj.at(2, 0) = 0, proj.at(2, 1) = k, proj.at(2, 2) = 0, proj.at(2, 3) = topRadius;
             proj.at(3, 0) = 0, proj.at(3, 1) = 0, proj.at(3, 2) = 0, proj.at(3, 3) = 1;
             const int slot = env.projectedCount++;
             env.spotXfm[slot] = proj * toLocal;
@@ -1067,7 +1084,25 @@ LightEnv SceneCache::lightEnv(const scene::Environ& e, const ScenePose* pose, co
         // band_bw_hicontrast01's green row 100x its blue one, out 0.39 over
         // 1/255]. H comes back from the stored rows and the file's levels.
         const ScenePose::EnvState* st = pose ? pose->env(&e) : nullptr;
-        if (st && st->hasLevels) {
+        // gd09 C22 (r14 2 / 3) [C]: with any of the nine inputs keyed, the
+        // whole transform from them (the keyed value, else the file's) by the
+        // rebuild that reproduces every stored Environ matrix; no recovery
+        // from the stored rows. GD09_ENVREBUILD_LEGACY=1: C21's levels-only
+        // recovery below.
+        static const bool rebuildLegacy = SDL_getenv("GD09_ENVREBUILD_LEGACY") != nullptr;
+        if (st && (st->hasLevels || st->hasHsl) && !rebuildLegacy) {
+            const auto& f = e.colorXfm;
+            std::array<float, 9> A;
+            std::array<float, 3> t;
+            const bool h = st->hasHsl, l = st->hasLevels;
+            scene::buildColorXfm(h ? st->hue : f.hue, h ? st->saturation : f.saturation, h ? st->lightness : f.lightness, h ? st->contrast : f.contrast,
+                                 h ? st->brightness : f.brightness, l ? st->inLo : f.inLo, l ? st->inHi : f.inHi, l ? st->outLo : f.outLo,
+                                 l ? st->outHi : f.outHi, A, t);
+            for (int c = 0; c < 3; ++c) {
+                for (int k = 0; k < 3; ++k) env.colorAdjustRows[c][k] = A[size_t(c * 3 + k)];
+                env.colorAdjustRows[c][3] = t[size_t(c)];
+            }
+        } else if (st && st->hasLevels) {
             const auto& f = e.colorXfm;
             auto scale = [](float lo, float hi, float olo, float ohi) {
                 float d = hi - lo;

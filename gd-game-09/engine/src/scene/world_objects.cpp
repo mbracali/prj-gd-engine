@@ -1008,7 +1008,9 @@ void readPostProc(Rd& r, PostProc& p) {
 // offset -1.924; contrast 25 -> 1.3299 / -0.1649).
 }  // namespace
 
-void rebuildColorXfm(PostProc& p) {
+void buildColorXfm(float hue, float saturation, float lightness, float contrast, float brightness, const std::array<float, 4>& inLo,
+                   const std::array<float, 4>& inHi, const std::array<float, 4>& outLo, const std::array<float, 4>& outHi, std::array<float, 9>& outA,
+                   std::array<float, 3>& outT) {
     using M3 = std::array<float, 9>;
     M3 A{1, 0, 0, 0, 1, 0, 0, 0, 1};
     std::array<float, 3> t{0, 0, 0};
@@ -1025,48 +1027,63 @@ void rebuildColorXfm(PostProc& p) {
     };
     auto diag = [&](float g, float o) { apply(M3{g, 0, 0, 0, g, 0, 0, 0, g}, {o, o, o}); };
     // 1. Hue (degrees): cyclic channel mixing, built in 120-degree segments
-    // with the cosine / sine of (h / 120 x 90 degrees) [I: the shape; hue
-    // is 0 on every venue PostProc a PropAnim keys].
-    if (p.hue != 0) {
-        float h = std::fmod(p.hue, 360.0f);
+    // with the cosine / sine of (h / 120 x 90 degrees). gd09 C22 (r14 3)
+    // [C: with it every stored PostProc (254) and Environ (524) matrix on
+    // the disc rebuilds from its parameters]: the step is the transpose of
+    // R(a) x P^n (P rows (0,0,1), (1,0,0), (0,1,0); R rows (c,0,s), (s,c,0),
+    // (0,s,c)); R = c I + s P commutes with P, so the transpose is the same
+    // product of the transposed factors. GD09_HUEXFM_LEGACY=1: R x P^n
+    // untransposed (191 of 254 PostProcs).
+    static const bool hueLegacy = SDL_getenv("GD09_HUEXFM_LEGACY") != nullptr;
+    if (hue != 0) {
+        float h = std::fmod(hue, 360.0f);
         if (h < 0) h += 360.0f;
         while (h >= 120.0f) {
-            apply(M3{0, 0, 1, 1, 0, 0, 0, 1, 0}, {0, 0, 0});  // r <- b, g <- r, b <- g
+            if (hueLegacy) apply(M3{0, 0, 1, 1, 0, 0, 0, 1, 0}, {0, 0, 0});  // r <- b, g <- r, b <- g
+            else apply(M3{0, 1, 0, 0, 0, 1, 1, 0, 0}, {0, 0, 0});            // P transposed
             h -= 120.0f;
         }
         const float a = h / 120.0f * 1.57079633f, c = std::cos(a), s = std::sin(a);
-        apply(M3{c, 0, s, s, c, 0, 0, s, c}, {0, 0, 0});
+        if (hueLegacy) apply(M3{c, 0, s, s, c, 0, 0, s, c}, {0, 0, 0});
+        else apply(M3{c, s, 0, 0, c, s, s, 0, c}, {0, 0, 0});
     }
     // 2. Saturation.
-    if (p.saturation != 0) {
-        const float s = p.saturation / 100.0f, k = s <= 0 ? 1 + 2.0f / 3.0f * s : 1 + s, o = (1 - k) / 2;
+    if (saturation != 0) {
+        const float s = saturation / 100.0f, k = s <= 0 ? 1 + 2.0f / 3.0f * s : 1 + s, o = (1 - k) / 2;
         apply(M3{k, o, o, o, k, o, o, o, k}, {0, 0, 0});
     }
     // 3. Lightness.
-    if (p.lightness != 0) {
-        const float l = p.lightness / 100.0f;
+    if (lightness != 0) {
+        const float l = lightness / 100.0f;
         if (l < 0) diag(1 + l, 0);
         else diag(1 - l, l);
     }
     // 4. Contrast.
-    if (p.contrast != 0) {
-        const float c = p.contrast / 100.0f, g = c <= 0 ? 1 + 0.99213f * c : 1 / (1 - 0.9921875f * c);
+    if (contrast != 0) {
+        const float c = contrast / 100.0f, g = c <= 0 ? 1 + 0.99213f * c : 1 / (1 - 0.9921875f * c);
         diag(g, (1 - g) / 2);
     }
     // 5. Brightness.
-    if (p.brightness != 0) diag(1, p.brightness / 200.0f);
-    // 6. Levels, per channel.
+    if (brightness != 0) diag(1, brightness / 200.0f);
+    // 6. Levels, per channel, last.
     {
         M3 S{};
         std::array<float, 3> ts{};
         for (size_t c = 0; c < 3; ++c) {
-            const float in = p.levels[1][c] - p.levels[0][c];
-            const float g = in != 0 ? (p.levels[3][c] - p.levels[2][c]) / in : 0.0f;
+            const float in = inHi[c] - inLo[c];
+            const float g = in != 0 ? (outHi[c] - outLo[c]) / in : 0.0f;
             S[c * 3 + c] = g;
-            ts[c] = p.levels[2][c] - p.levels[0][c] * g;
+            ts[c] = outLo[c] - inLo[c] * g;
         }
         apply(S, ts);
     }
+    outA = A, outT = t;
+}
+
+void rebuildColorXfm(PostProc& p) {
+    std::array<float, 9> A;
+    std::array<float, 3> t;
+    buildColorXfm(p.hue, p.saturation, p.lightness, p.contrast, p.brightness, p.levels[0], p.levels[1], p.levels[2], p.levels[3], A, t);
     for (size_t i = 0; i < 9; ++i) p.colorXfm[i] = A[i];
     for (size_t i = 0; i < 3; ++i) p.colorXfm[9 + i] = t[i];
     p.xfmRebuilt = true;

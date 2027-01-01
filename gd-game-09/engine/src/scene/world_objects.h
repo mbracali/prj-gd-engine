@@ -345,6 +345,12 @@ public:
 // saturation, lightness, contrast, brightness and the levels, into
 // colorXfm (rows per output channel, then the 3 offsets); sets xfmRebuilt.
 void rebuildColorXfm(PostProc& p);
+// The rebuild itself (docs/spec/gd09_r14_dreamscape_rules.md section 3),
+// shared with the Environ's colour adjust: A per output channel (rows, out
+// = A v + t); the disc stores A transposed (per input channel), then t.
+void buildColorXfm(float hue, float saturation, float lightness, float contrast, float brightness, const std::array<float, 4>& inLo,
+                   const std::array<float, 4>& inHi, const std::array<float, 4>& outLo, const std::array<float, 4>& outHi, std::array<float, 9>& A,
+                   std::array<float, 3>& t);
 
 // RndFlare v4 (Load @ 0x8220ddb8): a lens flare sprite.
 class Flare : public Object {

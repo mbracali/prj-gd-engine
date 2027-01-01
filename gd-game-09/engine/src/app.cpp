@@ -4454,8 +4454,10 @@ bool App::loadVenue(const std::string& venue, VenueVariant variant) {
                         r.post().select(forced ? gfx::blendPostProc(ppState(*cp), ppState(*forced), p9_->forceBlend()) : ppState(*cp));
                     } else if (const scene::PostProc* to = p9_->ppTo()) {
                         gfx::PostProcState st = ppState(*to);
+                        // gd09 C22 (r14 1): postproc_interp's lerp; GD09_PPINTERPFIELDS_LEGACY=1: blendPostProc's subset.
+                        static const bool interpFieldsLegacy = SDL_getenv("GD09_PPINTERPFIELDS_LEGACY") != nullptr;
                         if (const scene::PostProc* from = p9_->ppFrom(); from && from != to && p9_->ppT() < 1.0f)
-                            st = gfx::blendPostProc(ppState(*from), st, p9_->ppT());
+                            st = interpFieldsLegacy ? gfx::blendPostProc(ppState(*from), st, p9_->ppT()) : gfx::interpPostProc(ppState(*from), st, p9_->ppT());
                         if (forced) st = gfx::blendPostProc(st, ppState(*forced), p9_->forceBlend());
                         r.post().select(st);
                     } else if (forced) {

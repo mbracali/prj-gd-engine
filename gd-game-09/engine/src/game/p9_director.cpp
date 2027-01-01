@@ -332,6 +332,7 @@ void Director::setCurrentDir(const scene::Directory* d) {
                 for (const scene::Directory* r : dirsOf(d))
                     if (!e) e = r->find<scene::Environ>(std::string(m) + ".env");
             memberEnvs_[m] = e;
+            if (e && envOn("GD09_ENVKEYLOG")) SDL_Log("p9: member env %s@%zu", e->name.c_str(), size_t(reinterpret_cast<uintptr_t>(e)));
             found += std::string(" ") + m + (e ? "=" + e->name : "=-");
         }
         ++envGen_;
@@ -447,14 +448,17 @@ void Director::update(double songSeconds) {
                 return venue_.find<scene::PostProc>(k.keys[size_t(j)].name);
             };
             static const bool interpLegacy = envOn("GD09_PPINTERP_LEGACY");
-            // gd09 C9 (r6 5.1): every Beatles postproc keyset has interp 0
-            // (step): key i holds until the next key (Hello Goodbye's pink
-            // until h_o_t_film_yellow); only interp >= 1 blends toward the
-            // next [I]. GD09_PPSTEP_LEGACY=1: blend whatever the interp.
-            static const bool stepLegacy = envOn("GD09_PPSTEP_LEGACY");
+            // gd09 C22 (r14 1) [C]: the keyset's interp handler always
+            // cross-fades key i into key i + 1 by the linear fraction,
+            // whatever the keyset's interpolation flag (0 on every Beatles
+            // keyset): Within You's black -> grey -> colour ramps, Hello
+            // Goodbye's bright.pp flashes decaying, Yellow Submarine's white
+            // fading out. GD09_PPBLEND_LEGACY=1: C9's step for interp 0
+            // (key i held until the next key).
+            static const bool stepC9 = envOn("GD09_PPBLEND_LEGACY");
             if (i < 0) {
                 ppFrom_ = ppTo_ = ppOf(0), ppT_ = 1;
-            } else if (interpLegacy || i + 1 >= int(k.keys.size()) || (k.interp == 0 && !stepLegacy)) {
+            } else if (interpLegacy || i + 1 >= int(k.keys.size()) || (k.interp == 0 && stepC9)) {
                 ppFrom_ = ppTo_ = ppOf(i), ppT_ = 1;
             } else {
                 ppFrom_ = ppOf(i), ppTo_ = ppOf(i + 1);

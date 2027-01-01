@@ -5,6 +5,8 @@
 #include <SDL3/SDL.h>
 
 #include <algorithm>
+#include <cstdint>
+#include <map>
 #include <cmath>
 #include <functional>
 #include <set>
@@ -675,6 +677,14 @@ void World::propAnimFrame(const scene::Object* anim, float frame) {
     static const bool off = SDL_getenv("GD09_PROPANIM_OFF") != nullptr;
     if (off) return;
     const PropAnimData& d = propAnim(anim);
+    if (static const bool kl = SDL_getenv("GD09_ENVKEYLOG") != nullptr; kl) {
+        static std::map<const scene::Object*, float> lastF;
+        if (auto it = lastF.find(anim); it == lastF.end() || std::fabs(it->second - frame) > 20) {
+            lastF[anim] = frame;
+            SDL_Log("propanim: %s@%zu (dir %s) frame %.1f, %zu key sets", anim->name.c_str(), size_t(reinterpret_cast<uintptr_t>(anim)),
+                    anim->dir ? anim->dir->name.c_str() : "-", double(frame), d.sets.size());
+        }
+    }
     for (const rbprop::KeySet& k : d.sets) {
         if (k.keys.empty()) continue;
         // The value at `frame`.
@@ -743,6 +753,31 @@ void World::propAnimFrame(const scene::Object* anim, float frame) {
                 st.hasLevels = true;
                 *lv = {v.v[0], v.v[1], v.v[2], v.v[3]};
             }
+            // gd09 C22 (r14 2) [C data]: the five float inputs too (Come
+            // Together's Char_colors.anim saturation / contrast / lightness
+            // on the member envs, the studio's color_BW_shift.anim, Hello
+            // Goodbye's rainbow_screen.env hue); scene_gpu rebuilds the
+            // whole transform. GD09_ENVHSL_LEGACY=1: dropped (levels only).
+            static const bool hslLegacy = SDL_getenv("GD09_ENVHSL_LEGACY") != nullptr;
+            float* num = k.prop == "hue" ? &st.hue : k.prop == "saturation" ? &st.saturation : k.prop == "lightness" ? &st.lightness
+                       : k.prop == "contrast" ? &st.contrast : k.prop == "brightness" ? &st.brightness : nullptr;
+            if (num && !hslLegacy && k.type == 0) {
+                if (!st.hasHsl) {
+                    const auto& c = e->colorXfm;
+                    st.hue = c.hue, st.saturation = c.saturation, st.lightness = c.lightness, st.contrast = c.contrast, st.brightness = c.brightness;
+                }
+                st.hasHsl = true;
+                *num = v.v[0];
+            }
+            if ((num || lv) && SDL_getenv("GD09_ENVKEYLOG")) {
+                static std::map<std::string, float> last;
+                const std::string key = e->name + "@" + std::to_string(reinterpret_cast<uintptr_t>(e)) + "." + k.prop;
+                if (auto it = last.find(key); it == last.end() || std::fabs(it->second - v.v[0]) > 0.5f) {
+                    last[key] = v.v[0];
+                    SDL_Log("envkey: %s %s = %.3f %.3f %.3f (anim %s frame %.1f)", key.c_str(), k.prop.c_str(), double(v.v[0]), double(v.v[1]), double(v.v[2]),
+                            anim ? anim->name.c_str() : "-", double(frame));
+                }
+            }
         } else if (auto* pp = o ? o->as<scene::PostProc>() : nullptr) {
             // C36: a key on a PostProc sets that property (docs/spec/
             // gd09_postproc_fx.md section 3 / 8.2, rev 2) [C]; a colour
@@ -802,10 +837,33 @@ void World::propAnimFrame(const scene::Object* anim, float frame) {
                     if (seen.insert(pr + "/" + k.sub).second) SDL_Log("world: PostProc key %s.%s %s not applied", pp->name.c_str(), pr.c_str(), k.sub.c_str());
                 }
             }
+        } else if (auto* ps = o ? o->as<scene::ParticleSys>() : nullptr; ps && k.prop == "frame" && k.type == 0) {
+            // gd09 C22 (r14 5) [C data]: Yellow Submarine's bubble01..06.anim
+            // key mr_bubbles0N.part `frame` 0 -> 101..120: the system's own
+            // time (render/particles.h setKeyedFrame).
+            // GD09_PARTFRAME_LEGACY=1: not applied.
+            static const bool partFrameLegacy = SDL_getenv("GD09_PARTFRAME_LEGACY") != nullptr;
+            if (!partFrameLegacy) pose_.setKeyedFrame(ps, v.v[0]);
         } else if (auto* l = o ? o->as<scene::Light>() : nullptr) {
+            // gd09 C22 (r14 6) [C data]: range (abbeyroad01 room_lights.anim's
+            // back_wall.lit 235 / 140 / 161), intensity, top / bottom radius
+            // and texture (the ocean's spot_switch) too.
+            // GD09_LIGHTKEYS_LEGACY=1: only the colour.
+            static const bool lightKeysLegacy = SDL_getenv("GD09_LIGHTKEYS_LEGACY") != nullptr;
+            auto& st = pose_.lightState(l);
             if (k.prop == "color") {
-                auto& st = pose_.lightState(l);
                 st.hasColor = true, st.color = {v.v[0], v.v[1], v.v[2], 1};
+            } else if (lightKeysLegacy) {
+            } else if (k.prop == "range" && k.type == 0) {
+                st.hasRange = true, st.range = v.v[0];
+            } else if (k.prop == "intensity" && k.type == 0) {
+                st.hasIntensity = true, st.intensity = v.v[0];
+            } else if (k.prop == "topradius" && k.type == 0) {
+                st.hasTopRadius = true, st.topRadius = v.v[0];
+            } else if (k.prop == "botradius" && k.type == 0) {
+                st.hasBotRadius = true, st.botRadius = v.v[0];
+            } else if (k.prop == "texture") {
+                st.hasTexture = true, st.texture = v.name;
             }
         } else if (o && o->as<scene::TexRenderer>() && k.prop == "draw" && k.type == 2) {
             // The object the renderer draws into its texture (RB2's video_03:
@@ -1032,6 +1090,28 @@ void World::stopSound(const std::string& name) {
     if (const scene::Object* o = venue_.find(name); o && synth_) synth_->stop(*o);
 }
 
+const scene::Object* World::findInSubFiles(const scene::Directory& d, const std::string& name) const {
+    std::string curPath;
+    for (const auto& p : venue_.parts())
+        if (&p.milo->root() == &d) curPath = p.path;
+    const auto* own = d.self ? d.self->as<scene::DirObj>() : nullptr;
+    if (!own || curPath.empty()) return nullptr;
+    std::function<const scene::Object*(const scene::Directory&)> local = [&](const scene::Directory& x) -> const scene::Object* {
+        if (const scene::Object* o = x.get(name)) return o;
+        for (const auto& [owner, sd] : x.subdirs)
+            if (sd)
+                if (const scene::Object* o = local(*sd)) return o;
+        return nullptr;
+    };
+    for (const std::string& sub : own->objectDir.subdirs) {
+        const std::string sp = scene::findMiloRelative(venue_.data(), curPath, sub);
+        for (const auto& p : venue_.parts())
+            if (p.path == sp && &p.milo->root() != &d)
+                if (const scene::Object* o = local(p.milo->root())) return o;
+    }
+    return nullptr;
+}
+
 void World::trigger(const scene::EventTrigger* t) {
     if (!t || !t->dir) return;
     if (auto it = triggers_.find(t); it != triggers_.end() && !it->second.enabled) return;
@@ -1041,6 +1121,17 @@ void World::trigger(const scene::EventTrigger* t) {
         if (a.anim.empty()) continue;
         const scene::Object* o = d.resolve(a.anim);
         if (!o) o = venue_.find(a.anim);
+        // gd09 C22 (r14 2.1) [C data]: Come Together's wallfade triggers
+        // (cometogether_BW_normal.trig: Char_colors.anim 300, color_BW_shift
+        // .anim 1000) name anims of its sub-file abbeyroad01.milo's inline
+        // dirs (abbey_road01_char / _geom), which neither lookup reaches.
+        // GD09_TRIGSUBFILE_LEGACY=1: not looked for.
+        static const bool subFileLegacy = SDL_getenv("GD09_TRIGSUBFILE_LEGACY") != nullptr;
+        if (!o && !subFileLegacy) o = findInSubFiles(d, a.anim);
+        if (static const bool kl = SDL_getenv("GD09_ENVKEYLOG") != nullptr; kl)
+            SDL_Log("trigger %s: anim %s -> %s@%zu (%s, dir %s) enable %d range %.1f..%.1f type %s", t->name.c_str(), a.anim.c_str(), o ? o->name.c_str() : "-",
+                    size_t(reinterpret_cast<uintptr_t>(o)), o ? o->cls.c_str() : "-", o && o->dir ? o->dir->name.c_str() : "-", int(a.enable), double(a.start),
+                    double(a.end), a.type.c_str());
         if (!o) continue;
         AnimArgs args;
         args.blend = a.blend, args.wait = a.wait, args.delay = a.delay;

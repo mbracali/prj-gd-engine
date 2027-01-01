@@ -447,6 +447,43 @@ PostProcState blendPostProc(const PostProcState& from, const PostProcState& to, 
     return s;
 }
 
+// gd09 C22 (docs/spec/gd09_r14_dreamscape_rules.md section 1) [C]: the
+// Beatles director's postproc_interp(from, to, t): every number lerped (the
+// colour transform's stored 3x4, the bloom's colour / intensity /
+// threshold, the flicker, the grain, the frame rate, posterize, the mirror,
+// trails, the hall of time); every other field (maps, flags, the colour
+// transform's switch) is `to`'s once t > 0, else `from`'s.
+PostProcState interpPostProc(const PostProcState& from, const PostProcState& to, float t) {
+    t = std::clamp(t, 0.0f, 1.0f);
+    if (t <= 0) return from;
+    auto mix = [t](float a, float b) { return a + (b - a) * t; };
+    PostProcState s = to;
+    for (size_t i = 0; i < s.bloomColor.size(); ++i) s.bloomColor[i] = mix(from.bloomColor[i], to.bloomColor[i]);
+    s.bloomThreshold = mix(from.bloomThreshold, to.bloomThreshold);
+    s.bloomSize = mix(from.bloomSize, to.bloomSize);
+    s.bloomIntensity = mix(from.bloomIntensity, to.bloomIntensity);
+    // A transform that is off draws as identity (postProcState), so the
+    // lerp runs between what each side shows.
+    for (size_t i = 0; i < s.colorXfm.size(); ++i) s.colorXfm[i] = mix(from.colorXfm[i], to.colorXfm[i]);
+    for (size_t i = 0; i < 2; ++i) {
+        s.flickerIntensity[i] = mix(from.flickerIntensity[i], to.flickerIntensity[i]);
+        s.flickerSecs[i] = mix(from.flickerSecs[i], to.flickerSecs[i]);
+        s.noiseBaseScale[i] = mix(from.noiseBaseScale[i], to.noiseBaseScale[i]);
+    }
+    s.noiseTopScale = mix(from.noiseTopScale, to.noiseTopScale);
+    s.noiseIntensity = mix(from.noiseIntensity, to.noiseIntensity);
+    s.emulateFps = mix(from.emulateFps, to.emulateFps);
+    s.posterLevels = mix(from.posterLevels, to.posterLevels), s.posterMin = mix(from.posterMin, to.posterMin);
+    s.mirror = mix(from.mirror, to.mirror);
+    s.trailThreshold = mix(from.trailThreshold, to.trailThreshold), s.trailDuration = mix(from.trailDuration, to.trailDuration);
+    s.hallRate = mix(from.hallRate, to.hallRate), s.hallMix = mix(from.hallMix, to.hallMix);
+    for (size_t i = 0; i < 3; ++i) s.hallColor[i] = mix(from.hallColor[i], to.hallColor[i]);
+    // The switch is to's, but a transform on either side must still draw
+    // while it fades (the identity side contributes identity) [I].
+    s.xfmOn = to.xfmOn || from.xfmOn;
+    return s;
+}
+
 // Rnd::SetDOF, DX 0x82302728 [C]: on when max_blur > 0; blur_depth at least
 // 0.001; the focus and the point focus * (1 - blur_depth) become depth
 // buffer values (0 when nearer than the near plane).

@@ -46,6 +46,7 @@ void usage() {
         "  --autoplay           play the chart automatically\n"
         "  --no-fail            the rock meter cannot fail you\n"
         "  --selftest           check the data, auto-play every chart and check the rules headlessly\n"
+        "  --xfmtest            rebuild every stored PostProc / Environ colour transform and count the matches\n"
         "  --scenetest          parse every .milo_xbox scene and report decoded objects per class\n"
         "  --scripttest         load every script, run the boot scripts with stub objects and report (GD09_UILOG=1 logs\n"
         "                       UNHANDLED / STUB / UNKNOWN script messages once each, also in the game)\n"
@@ -173,7 +174,7 @@ namespace {
 
 int run(int argc, char** argv) {
     Options opt;
-    bool videotest = false, selftest = false, scenetest = false, shadertest = false, scripttest = false, uitest = false, venuetest = false, sfxtest = false, facefxtest = false, chartest = false;
+    bool videotest = false, selftest = false, scenetest = false, shadertest = false, scripttest = false, uitest = false, venuetest = false, sfxtest = false, facefxtest = false, chartest = false, xfmtest = false;
     std::string viewPath, movie;
     for (int i = 1; i < argc; ++i) {
         std::string a = argv[i];
@@ -201,6 +202,7 @@ int run(int argc, char** argv) {
         else if (a == "--uitest") uitest = true;
         else if (a == "--venuetest") venuetest = true;
         else if (a == "--chartest") chartest = true;
+        else if (a == "--xfmtest") xfmtest = true;
         else if (a == "--sfxtest") sfxtest = true;
         else if (a == "--videotest") videotest = true;
         else if (a == "--facefxtest") facefxtest = true;
@@ -215,7 +217,7 @@ int run(int argc, char** argv) {
     // GDALL-083: a test sees only the virtual pads it attaches, never the real ones.
     gd::core::inputs::hidePhysicalControllersIfTestRun(argc, argv, "GD09_KEYS");
     if (shadertest) return runShaderTest();
-    if ((videotest || selftest || scenetest || scripttest || uitest || venuetest || sfxtest || facefxtest || chartest || !opt.walk.empty() || !viewPath.empty() || !movie.empty()) && opt.dataPath.empty()) {
+    if ((videotest || xfmtest || selftest || scenetest || scripttest || uitest || venuetest || sfxtest || facefxtest || chartest || !opt.walk.empty() || !viewPath.empty() || !movie.empty()) && opt.dataPath.empty()) {
         usage();
         return 2;
     }
@@ -224,6 +226,7 @@ int run(int argc, char** argv) {
     if (uitest) return runUiTest(opt.dataPath);
     if (venuetest) return runVenueTest(opt.dataPath);
     if (chartest) return runCharTest(opt.dataPath);
+    if (xfmtest) return runColorXfmTest(opt.dataPath);
     if (sfxtest) return runSfxTest(opt.dataPath);
     if (videotest) return runVideoTest(opt.dataPath);
     if (facefxtest) return runFaceFxTest(opt.dataPath);

@@ -723,6 +723,19 @@ void installRbNatives(UiManager& ui, Interp& in, std::vector<std::unique_ptr<Scr
     platform->on("has_player_signin_changed", no);
     platform->on("is_enter_cancel_swapped", no);
     platform->on("is_player_a_guest", no);
+    // gd09 C22 (a3 / c21 Options sub-screens): The Beatles asks by user
+    // (options.dta warn_no_signin_goto_screen: {platform_mgr
+    // is_user_signed_in $user}, {platform_mgr is_user_a_guest $user}). The
+    // same answers: unhandled, they sent Player / Game / A/V Settings
+    // through warn_no_signin_screen, whose panels (dialog_panel only) drop
+    // background_panel, so the backdrop re-entered (its ui_enter triggers
+    // again) in a glowing state the original, going straight from the
+    // OPTIONS popup, never shows [C data: main.dta / options*.dta screens;
+    // I: the original's profile signed in]. GD09_USERSIGNIN_LEGACY=1: unhandled.
+    if (!SDL_getenv("GD09_USERSIGNIN_LEGACY")) {
+        platform->on("is_user_signed_in", yes);
+        platform->on("is_user_a_guest", no);
+    }
     platform->quiet({"set_notify_ui_location", "disable_xmp", "enable_xmp"});
     // C10: {platform_mgr signin 1} (a SigninScreen's SIGN IN, main_dialogs.dta):
     // the local profile is signed in already, so the screen hears its

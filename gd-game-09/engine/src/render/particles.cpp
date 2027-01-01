@@ -302,7 +302,7 @@ void ParticleSystem::emit(float frame, float dt) {
 
 int ParticleSystem::launch(int n) {
     int started = 0;
-    const float now = def_->frameDrive ? frame_ : std::max(lastClock_, 0.0f);
+    const float now = def_->frameDrive || keyed_ ? frame_ : std::max(lastClock_, 0.0f);
     for (; started < n && !free_.empty(); ++started) {
         const uint32_t i = free_.back();
         free_.pop_back();
@@ -328,9 +328,25 @@ void ParticleSystem::warmUp(float now) {
     }
 }
 
+void ParticleSystem::killAll() {
+    for (uint32_t i : alive_) free_.push_back(i);
+    alive_.clear();
+    emitCount_ = 0;
+}
+
+void ParticleSystem::setKeyedFrame(float frame) {
+    if (!keyed_ || frame < frame_) {
+        // The first key, or the frame going back: a fresh run from here.
+        killAll();
+        lastFrame_ = frame;
+    }
+    keyed_ = true;
+    frame_ = frame;
+}
+
 void ParticleSystem::poll(float clockFrames) {
     if (!def_->preserved.empty()) return;
-    const bool frameDriven = def_->frameDrive;
+    const bool frameDriven = def_->frameDrive || keyed_;
     const float now = frameDriven ? frame_ : clockFrames;
     if (warmUpPending_) {
         warmUp(now);
@@ -478,8 +494,10 @@ void ParticleSet::sync(const ScenePose& pose) {
         for (ParticleSystem& s : systems_)
             if (&s.def() == target) s.applyAnim(*a, *f);
     }
-    for (ParticleSystem& s : systems_)
-        if (const float* f = pose.animFrame(&s.def())) s.setFrame(*f);
+    for (ParticleSystem& s : systems_) {
+        if (const float* f = pose.keyedFrame(&s.def())) s.setKeyedFrame(*f);
+        else if (const float* f = pose.animFrame(&s.def())) s.setFrame(*f);
+    }
 }
 
 void ParticleSet::setFrame(float frame) {

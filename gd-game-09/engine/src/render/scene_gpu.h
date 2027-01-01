@@ -110,6 +110,11 @@ public:
         // RB2 colour adjust levels set by a PropAnim (in_lo / in_hi / out_lo / out_hi).
         bool hasLevels = false;
         std::array<float, 4> inLo{}, inHi{}, outLo{}, outHi{};
+        // gd09 C22 (r14 2): hue / saturation / lightness / contrast /
+        // brightness keys; with any of the nine keyed the whole transform is
+        // rebuilt from them (scene::buildColorXfm).
+        bool hasHsl = false;
+        float hue = 0, saturation = 0, lightness = 0, contrast = 0, brightness = 0;
         // C21: a PropAnim's ambient_alpha (a panel's group fade).
         bool hasAmbientAlpha = false;
         float ambientAlpha = 1;
@@ -118,6 +123,11 @@ public:
         bool hasColor = false, hasRange = false;
         std::array<float, 4> color{};
         float range = 0;
+        // gd09 C22 (r14 6): PropAnim intensity (times the colour [I]),
+        // top / bottom radius and projected texture keys.
+        bool hasIntensity = false, hasTopRadius = false, hasBotRadius = false, hasTexture = false;
+        float intensity = 1, topRadius = 0, botRadius = 0;
+        std::string texture;
     };
     const EnvState* env(const scene::Environ* e) const;
     EnvState& envState(const scene::Environ* e) { return envs_[e]; }
@@ -147,6 +157,12 @@ public:
     // frame-driven systems run on it) or a ParticleSysAnim, or nullptr. The
     // running systems (render/particles.h) read them.
     const float* animFrame(const scene::Object* o) const;
+    // gd09 C22 (r14 5): a PropAnim `frame` key on a ParticleSys.
+    void setKeyedFrame(const scene::Object* o, float frame) { keyedFrames_[o] = frame; }
+    const float* keyedFrame(const scene::Object* o) const {
+        auto it = keyedFrames_.find(o);
+        return it == keyedFrames_.end() ? nullptr : &it->second;
+    }
 
 private:
     std::map<const scene::Directory*, const scene::Object*> dirBase_;
@@ -164,6 +180,7 @@ private:
     std::unordered_map<const scene::Object*, bool> showing_;
     std::unordered_map<const scene::Mesh*, MeshAnimState> meshAnims_;
     std::unordered_map<const scene::Object*, float> animFrames_;
+    std::unordered_map<const scene::Object*, float> keyedFrames_;
     std::unordered_map<const scene::Environ*, EnvState> envs_;
     std::unordered_map<const scene::Light*, LightState> lights_;
     std::unordered_map<const scene::Tex*, TextureId> texTargets_;

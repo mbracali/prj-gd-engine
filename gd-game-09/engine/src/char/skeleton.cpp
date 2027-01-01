@@ -5,9 +5,34 @@
 #include <algorithm>
 #include <cmath>
 
+#include <SDL3/SDL_stdinc.h>
+
+#include "char/char_objects.h"
 #include "render/scene_gpu.h"
 
 namespace chr {
+
+namespace {
+
+// gd09 C22 (r14 4): a CharCollide (head.coll) or CharCuff has its own Trans
+// (not a RndTransformable for gfx::transOf); a camera's parent / focal /
+// target subpart can name one (Within You's dc_g_singcu: parent george
+// head.coll). GD09_COLLXFM_LEGACY=1: not in the skeleton (the camera fell
+// back to the character's root).
+const scene::Trans* extraTrans(const scene::Object* o) {
+    static const bool legacy = SDL_getenv("GD09_COLLXFM_LEGACY") != nullptr;
+    if (legacy || !o) return nullptr;
+    if (auto* c = o->as<scene::CharCollide>()) return &c->trans;
+    if (auto* c = o->as<scene::CharCuff>()) return &c->trans;
+    return nullptr;
+}
+
+const scene::Trans* nodeTrans(const scene::Object* o) {
+    const scene::Trans* t = gfx::transOf(o);
+    return t ? t : extraTrans(o);
+}
+
+}  // namespace
 
 void Skeleton::build(const scene::Directory& dir) {
     nodes_.clear();
@@ -21,8 +46,19 @@ void Skeleton::build(const scene::Directory& dir) {
         index_.emplace(o->name, int(nodes_.size()));
         nodes_.push_back(n);
     }
+    // The collides after every transformable, so the existing indices stay.
+    for (const auto& o : dir.objects) {
+        const scene::Trans* t = extraTrans(o.get());
+        if (!t || index_.count(o->name)) continue;
+        Node n;
+        n.object = o.get();
+        n.local = n.bind = t->local;
+        n.extra = true;
+        index_.emplace(o->name, int(nodes_.size()));
+        nodes_.push_back(n);
+    }
     for (size_t i = 0; i < nodes_.size(); ++i) {
-        const scene::Trans* t = gfx::transOf(nodes_[i].object);
+        const scene::Trans* t = nodeTrans(nodes_[i].object);
         if (!t || t->parent.empty() || t->parent == dir.name) continue;
         auto it = index_.find(t->parent);
         if (it == index_.end() || it->second == int(i)) continue;

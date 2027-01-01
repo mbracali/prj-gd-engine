@@ -69,6 +69,11 @@ public:
     void reset();
     // RndAnimatable::SetFrame: the frame a frame-driven system runs on.
     void setFrame(float frame) { frame_ = frame; }
+    // gd09 C22 (r14 5): a PropAnim `frame` key (Yellow Submarine's
+    // bubbleNN.anim on mr_bubblesNN.part): the system runs on the keyed
+    // frame from then on (moves and emits by its change, 30 a second), and
+    // a frame going backwards restarts it [I].
+    void setKeyedFrame(float frame);
     // ParticleSysAnim::SetFrame on this copy.
     void applyAnim(const scene::ParticleSysAnim& anim, float frame);
     // Where the system is this frame: its world transform and the world
@@ -152,6 +157,8 @@ private:
     float emitCount_ = 0;
     float frame_ = 0, lastFrame_ = 0, lastClock_ = -1;
     bool started_ = false, warmUpPending_ = false, emitting_ = true;
+    bool keyed_ = false;  // gd09 C22: setKeyedFrame
+    void killAll();
     long long startedTotal_ = 0;
     int pollsSinceDraw_ = 0;  // RB +0x104
     float firstDt_ = -1;      // card C49: setFirstDt

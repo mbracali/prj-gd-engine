@@ -15,3 +15,8 @@
 // line each. Returns 0 when everything passed; 1 when not; 2 when the data
 // cannot be read.
 int runSelfTest(const std::string& dataPath);
+
+// `gd09 --xfmtest <disc>` (gd09 C22): rebuilds every stored PostProc (camera
+// milos) and Environ (world/) colour transform from its parameters and
+// counts the matches (docs/spec/gd09_r14_dreamscape_rules.md section 3).
+int runColorXfmTest(const std::string& dataPath);

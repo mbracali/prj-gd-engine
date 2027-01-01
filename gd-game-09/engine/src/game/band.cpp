@@ -1709,6 +1709,10 @@ bool Band::objectXfm(const std::string& name, const std::string& subpart, scene:
     chr::Character* c = character(name);
     if (!c) return false;
     if (!subpart.empty() && c->worldOf(subpart, out)) return true;
+    if (!subpart.empty()) {  // gd09 C22 (r14 4): an unresolved subpart is noted, once
+        static std::set<std::string> seen;
+        if (seen.insert(name + ":" + subpart).second) SDL_Log("band: %s has no %s; the character's root stands in", name.c_str(), subpart.c_str());
+    }
     out = c->xfm();
     return true;
 }
@@ -1738,7 +1742,7 @@ void Band::update(double seconds, double beats, const std::array<float, 3>* came
         // EventTrigger anims): their local transforms from the world's pose.
         for (int i = 0; i < sk.size(); ++i) {
             const std::string& n = sk.name(i);
-            if (startsWith(n, "bone_") || startsWith(n, "spot_")) continue;
+            if (startsWith(n, "bone_") || startsWith(n, "spot_") || sk.extra(i)) continue;
             const scene::Xfm x = world_.pose().local(sk.object(i));
             const scene::Xfm& cur = sk.local(i);
             if (x.pos != cur.pos || x.rot != cur.rot) sk.setLocal(i, x);

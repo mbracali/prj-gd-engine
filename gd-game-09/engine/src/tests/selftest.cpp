@@ -37,6 +37,8 @@
 #include "game/song_setup.h"
 #include "input/input_selftest.h"
 #include "scene/milo.h"
+#include "scene/world_objects.h"
+#include <functional>
 
 namespace {
 
@@ -945,6 +947,77 @@ int animFilterSelfTest() {
     return bad;
 }
 
+// gd09 C22 (docs/spec/gd09_r14_dreamscape_rules.md section 3): the
+// colour-transform rebuild (scene::buildColorXfm) from each stored
+// PostProc's and Environ's hue / saturation / lightness / contrast /
+// brightness / levels against its stored matrix (within 0.002): every
+// PostProc of the camera milos and every Environ
+// under world/. The spec counts 254 / 254 and 524 / 524.
+int runColorXfmCheck(const GameData& data) {
+    int ppAll = 0, ppOk = 0, envAll = 0, envOk = 0;
+    std::vector<std::string> ppBad, envBad;
+    auto near = [](float a, float b) { return std::fabs(a - b) <= 0.002f; };
+    std::vector<std::string> paths = data.paths();
+    std::sort(paths.begin(), paths.end());
+    std::function<void(const scene::Directory&, const std::string&, bool, bool)> walk = [&](const scene::Directory& d, const std::string& path, bool world, bool camera) {
+        for (const auto& o : d.objects) {
+            if (!o) continue;
+            if (auto* pp = o->as<scene::PostProc>(); pp && camera) {
+                std::array<float, 9> A;
+                std::array<float, 3> t;
+                scene::buildColorXfm(pp->hue, pp->saturation, pp->lightness, pp->contrast, pp->brightness, pp->levels[0], pp->levels[1], pp->levels[2],
+                                     pp->levels[3], A, t);
+                // The loader holds PostProcs per output channel (A).
+                bool ok = true;
+                for (size_t i = 0; i < 9; ++i) ok = ok && near(A[i], pp->colorXfm[i]);
+                for (size_t i = 0; i < 3; ++i) ok = ok && near(t[i], pp->colorXfm[9 + i]);
+                ++ppAll, ppOk += ok;
+                if (!ok && ppBad.size() < 8) ppBad.push_back(path + ":" + pp->name);
+            } else if (auto* e = o->as<scene::Environ>(); e && world) {
+                const auto& c = e->colorXfm;
+                std::array<float, 9> A;
+                std::array<float, 3> t;
+                scene::buildColorXfm(c.hue, c.saturation, c.lightness, c.contrast, c.brightness, c.inLo, c.inHi, c.outLo, c.outHi, A, t);
+                // Stored per input channel: A transposed, then t.
+                bool ok = true;
+                for (int r = 0; r < 3; ++r)
+                    for (int k = 0; k < 3; ++k) ok = ok && near(A[size_t(r * 3 + k)], c.xfm.rot[size_t(k * 3 + r)]);
+                for (size_t i = 0; i < 3; ++i) ok = ok && near(t[i], c.xfm.pos[i]);
+                ++envAll, envOk += ok;
+                if (!ok && envBad.size() < 8) envBad.push_back(path + ":" + e->name);
+            }
+        }
+        for (const auto& [n, sub] : d.subdirs)
+            if (sub) walk(*sub, path, world, camera);
+    };
+    for (const std::string& p : paths) {
+        if (p.size() < 10 || p.compare(p.size() - 10, 10, ".milo_xbox") != 0) continue;
+        const bool world = p.rfind("world/", 0) == 0;
+        const bool camera = p.find("camera") != std::string::npos;
+        if (!world && !camera) continue;
+        try {
+            std::unique_ptr<scene::Milo> m = scene::loadMilo(data, p);
+            walk(m->root(), p, world, camera);
+        } catch (const std::exception&) {
+        }
+    }
+    const bool pass = ppAll > 0 && envAll > 0 && ppOk == ppAll && envOk == envAll;
+    std::printf("%s  colour transform rebuild: %d / %d PostProcs, %d / %d Environs match their stored matrix\n", pass ? "PASS" : "FAIL", ppOk, ppAll, envOk, envAll);
+    for (const auto& b : ppBad) std::printf("        PostProc mismatch %s\n", b.c_str());
+    for (const auto& b : envBad) std::printf("        Environ mismatch %s\n", b.c_str());
+    return pass ? 0 : 1;
+}
+
+int runColorXfmTest(const std::string& dataPath) {
+    try {
+        GameData data(dataPath);
+        return runColorXfmCheck(data);
+    } catch (const std::exception& e) {
+        std::fprintf(stderr, "xfmtest: %s\n", e.what());
+        return 2;
+    }
+}
+
 int runSelfTest(const std::string& dataPath) {
     try {
         const int modFailures = scriptModSelfTest() + animFilterSelfTest();
@@ -961,6 +1034,7 @@ int runSelfTest(const std::string& dataPath) {
             return f ? 1 : 0;
         }
         int scriptFailures = checkScripts(data);
+        const int xfmFailures = runColorXfmCheck(data);  // gd09 C22: about a second
         std::vector<SongInfo> songs = loadSongs(data);
         std::printf("%zu songs; slop %.0f ms, head %d, tail %d, hopo_threshold %d ticks\n", songs.size(), rules.slopMs,
                     rules.headPoints, rules.tailPoints, rules.hopoThresholdTicks);
@@ -1281,7 +1355,7 @@ int runSelfTest(const std::string& dataPath) {
                     g_moggV16, g_tutorialChannelNotes);
         std::printf(chartFailures ? "%d chart(s) not fully hit\n" : "all charts fully hit\n", chartFailures);
         // RB's PC wording (scene/pc_strings.cpp, wave 02): counted.
-        return moggFailures || modFailures || wordingFailures || chartFailures || audioFailures || scriptFailures || ruleFailures || inputFailures || bassFailures ? 1 : 0;
+        return xfmFailures || moggFailures || modFailures || wordingFailures || chartFailures || audioFailures || scriptFailures || ruleFailures || inputFailures || bassFailures ? 1 : 0;
     } catch (const std::exception& ex) {
         std::fprintf(stderr, "self-test failed: %s\n", ex.what());
         return 2;

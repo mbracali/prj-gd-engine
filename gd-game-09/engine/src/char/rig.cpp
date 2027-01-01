@@ -518,7 +518,11 @@ struct Rig::Impl {
 
     Impl(const scene::Directory& d, Skeleton& s) : sk(s), dir(d) {}
 
-    int bone(const std::string& n) const { return n.empty() ? -1 : sk.find(n); }
+    int bone(const std::string& n) const {
+        if (n.empty()) return -1;
+        const int i = sk.find(n);
+        return i >= 0 && sk.extra(i) ? -1 : i;  // gd09 C22: the rig's lookups as before the collide nodes
+    }
     std::string nameOf(int i) const { return i >= 0 ? sk.name(i) : std::string(); }
     std::string parentName(int i) const { return i >= 0 && sk.parent(i) >= 0 ? sk.name(sk.parent(i)) : std::string(); }
 
