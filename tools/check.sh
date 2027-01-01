@@ -5,7 +5,9 @@
 # The per-card quick gate for agents (under 5 minutes): memguard, build,
 # selftest (if fast), the headless quickplay walk, and recorded-session replays.
 #
-#   tools/check.sh <game>        game: gd07, 07 or 7 (gd07 and gd08 are wired; others exit 2)
+#   tools/check.sh <game>        game: gd07, 07 or 7 (gd07, gd08 and gd09 are wired; others exit 2)
+#                                gd09: as gd08, plus the results walk (song end > results > NEW SONG)
+#                                and the story walk (LOCAL STORY > a chapter song > its rewards)
 #                                gd08 (new game): build, a headless boot to the main menu (Start
 #                                pressed on the title screen), the selftest, one song autoplayed
 #                                (--song, 20 s of song time, mix RMS > 0.01); then the quickplay walk (--walktest quickplay:
@@ -31,9 +33,11 @@ case "$g" in
       engine="$root/gd-game-07/engine" build="build/devv" target=gd07 ;;
   08) iso_default="$root/original_isos/X360 - Rock Band 2 (USA).iso"
       engine="$root/gd-game-08/engine" build="build/devv" target=gd08 boot_step=1 song_id=aceofspades selftest_default=150 ;;
-  *) echo "check: gd$g not wired (only gd07 and gd08 so far)"; exit 2 ;;
+  09) iso_default="$root/original_isos/X360 - Beatles, The - Rock Band (World) (En,Fr,De,Es,It).iso"
+      engine="$root/gd-game-09/engine" build="build/devv" target=gd09 boot_step=1 ;;
+  *) echo "check: gd$g not wired (only gd07, gd08 and gd09 so far)"; exit 2 ;;
 esac
-boot_step="${boot_step:-0}" song_id="${song_id:-}" walk_skip="${walk_skip:-}"
+boot_step="${boot_step:-0}" song_id="${song_id:-}" walk_skip="${walk_skip:-}" selftest_skip="${selftest_skip:-}"
 iso="${CHECK_ISO:-$iso_default}"
 bin="$engine/$build/$target"
 logs="${GD_SCRATCH:-$HOME/gd-scratch}/gd$g/check"
@@ -88,9 +92,11 @@ fi
 
 # 3. selftest (skipped when slower than the limit)
 t0=$SECONDS
-if ! "$root/tools/memguard.sh" check >/dev/null 2>&1; then rc=99; else
+if [ -n "$selftest_skip" ]; then rc=98
+elif ! "$root/tools/memguard.sh" check >/dev/null 2>&1; then rc=99; else
 headless "$selftest_secs" "$logs/selftest.log" "$logs/save-selftest" --selftest; rc=$?; fi
-if [ $rc = 99 ]; then row selftest FAIL 0 "memguard STOP/low RAM, not run"
+if [ $rc = 98 ]; then row selftest SKIP 0 "$selftest_skip"
+elif [ $rc = 99 ]; then row selftest FAIL 0 "memguard STOP/low RAM, not run"
 elif [ $rc = 0 ]; then row selftest PASS $((SECONDS - t0)) ""
 elif [ $rc = 124 ] || [ $rc = 137 ]; then row selftest SKIP $((SECONDS - t0)) "slower than ${selftest_secs}s, skipped (run it by hand)"
 else row selftest FAIL $((SECONDS - t0)) "exit $rc: $(grep -m1 "^FAIL " "$logs/selftest.log" | cut -c1-100)"; fi
@@ -140,8 +146,8 @@ elif [ $rc = 1 ] && [ -n "$stutter" ] && ! grep -q 'walktest quickplay: FAILED' 
 else row walk:quickplay FAIL $secs "exit $rc: $(grep -m1 -o 'walktest quickplay: FAILED.*' "$logs/walk-quickplay.log" | cut -c1-120)"; fi
 fi
 
-# 4b. gd08 only: song end > results > complete > back to the song list (pause/lose walks stay manual: time budget)
-if [ "$g" = 08 ] && [ -z "$walk_skip" ]; then
+# 4b. gd08 and gd09: song end > results > complete > back to the song list (pause/lose walks stay manual: time budget)
+if { [ "$g" = 08 ] || [ "$g" = 09 ]; } && [ -z "$walk_skip" ]; then
 t0=$SECONDS
 rm -rf "$logs/save-results"; : >"$logs/walk-results.log"
 if ! "$root/tools/memguard.sh" check >/dev/null 2>&1; then rc=99; else
@@ -167,6 +173,20 @@ elif [ $rc = 0 ]; then row walk:realkeys PASS $secs ""
 elif [ $rc = 124 ] || [ $rc = 137 ]; then row walk:realkeys FAIL $secs "timeout 90s"
 elif [ $rc -gt 128 ]; then row walk:realkeys FAIL $secs "crash (signal $((rc - 128)))"
 else row walk:realkeys FAIL $secs "exit $rc: $(grep -m1 -E 'FAIL [^U]|walktest rb_realkeys: FAILED' "$logs/walk-realkeys.log" | cut -c1-120)"; fi
+fi
+
+# 4d. gd09 only (card C10): story mode, from STORY > LOCAL STORY through a chapter song to its rewards
+if [ "$g" = 09 ] && [ -z "$walk_skip" ]; then
+t0=$SECONDS
+rm -rf "$logs/save-story"; : >"$logs/walk-story.log"
+if ! "$root/tools/memguard.sh" check >/dev/null 2>&1; then rc=99; else
+headless "$walk_secs" "$logs/walk-story.log" "$logs/save-story" --walktest story; rc=$?; fi
+secs=$((SECONDS - t0))
+if [ $rc = 99 ]; then row walk:story FAIL 0 "memguard STOP/low RAM, not run"
+elif [ $rc = 0 ]; then row walk:story PASS $secs ""
+elif [ $rc = 124 ] || [ $rc = 137 ]; then row walk:story FAIL $secs "timeout ${walk_secs}s"
+elif [ $rc -gt 128 ]; then row walk:story FAIL $secs "crash (signal $((rc - 128)))"
+else row walk:story FAIL $secs "exit $rc: $(grep -m1 -o 'walktest story: FAILED.*' "$logs/walk-story.log" | cut -c1-120)"; fi
 fi
 
 # 5. recorded sessions (tapes)

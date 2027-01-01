@@ -182,7 +182,7 @@ void RbCharPreview::poll(double dtMs) {
     ch_->poll(ctx);
 }
 
-int RbCharPreview::draw(UiManager& ui, gfx::UiView& v, const scene::Xfm& at, const std::string& environ) {
+int RbCharPreview::draw(UiManager& ui, gfx::UiView& v, const scene::Xfm& at, const std::string& environName) {
     if (!ch_ || hidden || ui.headless() || !ui.sceneCache()) return 0;
     if (!view_) view_ = std::make_unique<BandView>(*ui.sceneCache());
     ch_->setXfm(at);
@@ -190,7 +190,7 @@ int RbCharPreview::draw(UiManager& ui, gfx::UiView& v, const scene::Xfm& at, con
     ui.canvas().flush();
     int vx, vy, vw, vh;
     r.pictureRect(vx, vy, vw, vh);
-    r.materials().setFrame(v.camera(), environ.empty() ? v.environment() : v.environment(environ), vw, vh);
+    r.materials().setFrame(v.camera(), environName.empty() ? v.environment() : v.environment(environName), vw, vh);
     view_->resetStats();
     // C54: the character's textures go through the menus' cache as they are
     // (Sharper Text and Sprites upscaling included). C47 turned the upscale

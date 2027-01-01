@@ -1,5 +1,10 @@
 # Guitar Dream Universal Launcher: changes
 
+## 1.1.21
+
+- New game: The Beatles: Rock Band joins the launcher as a playable preview (58%): boot cards and intro movie, every menu, Quickplay and Story with saves, rewards and photos, all the venues and dreamscapes with the full band playing, the crowd, harmonies, the original camera director, lighting, bloom and colour grading, results and credits. Songs play silent for now (their audio format is not supported yet).
+- On the Beatles song list the blue fret toggles bass scores as in the original; Custom Songs moved to the orange fret.
+
 ## 1.1.20
 
 - New game: Guitar Hero: Van Halen joins the launcher as an early preview (12% playable): boot with the intro videos, the main menu and Quickplay songs with audio, highway and HUD, through to the results.
